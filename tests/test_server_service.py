@@ -131,7 +131,7 @@ class FakeBackend:
 
 
 def make_service(path: Path, backend: FakeBackend) -> ServerService:
-    return ServerService(SessionStore(path / "tyloinfer.server.sqlite3"), backend)
+    return ServerService(SessionStore(path / "server.sqlite3"), backend)
 
 
 def completed_deltas() -> tuple[BackendDelta, ...]:
@@ -475,7 +475,7 @@ def test_session_stream_keeps_slow_prefill_alive_and_cancels_pending_read(
     async def run() -> None:
         backend = SlowBackend()
         service = ServerService(
-            SessionStore(tmp_path / "tyloinfer.server.sqlite3"),
+            SessionStore(tmp_path / "server.sqlite3"),
             backend,
             stream_keepalive_seconds=0.01,
         )

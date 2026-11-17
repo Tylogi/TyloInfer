@@ -99,7 +99,7 @@ def test_kv_memory_policy_is_persisted_with_quantization_off(tmp_path, placement
     async def run():
         memory = {'placement': placement, 'allocation': allocation, 'ram_preallocated': preallocated,
             'gpu_budget_bytes': (1 << 30) if explicit else None, 'ram_budget_bytes': (1 << 30) if explicit else None}
-        from tyloinfer.server.protocol.models import KvMemorySettings
+        from server.protocol.models import KvMemorySettings
         memory = KvMemorySettings.model_validate(memory).model_dump()
         pool.load = AsyncMock(return_value={'instance_id': str(uuid4()), 'model': model.resource.name, 'context_size': 32768})
         await pool.configure_context(_TestJobContext(), {'instance_id': str(instance.id), 'context_size': 32768,

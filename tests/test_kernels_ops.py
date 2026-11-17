@@ -11,7 +11,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from tyloinfer.kernels.gated_delta_net import gated_delta_net  # noqa: E402
+from kernels.gated_delta_net import gated_delta_net  # noqa: E402
 
 
 def _gdn_ref(q, k, v, g, beta):

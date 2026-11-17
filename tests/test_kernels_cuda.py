@@ -13,28 +13,28 @@ if not torch.cuda.is_available():
 if shutil.which("cl") is None and shutil.which("cl.exe") is None:
     pytest.skip("MSVC cl 不在 PATH（source vcvars64 或用 Developer Prompt 运行）", allow_module_level=True)
 
-from tyloinfer.kernels.cuda.gated_delta_net import gated_delta_net as gdn_cuda  # noqa: E402
-from tyloinfer.kernels.gated_delta_net import gated_delta_net as gdn_ref  # noqa: E402
-from tyloinfer.kernels.cuda._ext import ext  # noqa: E402
+from kernels.cuda.gated_delta_net import gated_delta_net as gdn_cuda  # noqa: E402
+from kernels.gated_delta_net import gated_delta_net as gdn_ref  # noqa: E402
+from kernels.cuda._ext import ext  # noqa: E402
 import torch.nn.functional as F  # noqa: E402
-from tyloinfer.kernels.cuda.norm import rms_norm, l2_norm  # noqa: E402
-from tyloinfer.kernels.cuda.acc import acc  # noqa: E402
-from tyloinfer.kernels.cuda.rope import rope  # noqa: E402
-from tyloinfer.kernels.cuda.attention import (  # noqa: E402
+from kernels.cuda.norm import rms_norm, l2_norm  # noqa: E402
+from kernels.cuda.acc import acc  # noqa: E402
+from kernels.cuda.rope import rope  # noqa: E402
+from kernels.cuda.attention import (  # noqa: E402
     attention,
     sliding_window_attention,
     sliding_window_attention_cached,
 )
-from tyloinfer.kernels.cuda.kv_cache import (  # noqa: E402
+from kernels.cuda.kv_cache import (  # noqa: E402
     KVCache,
     SlidingWindowKVCache,
     kv_cache_write,
     kv_cache_write_ring,
 )
-from tyloinfer.kernels.cuda.activation import gelu_mul, silu_mul  # noqa: E402
-from tyloinfer.kernels.cuda.embedding import embedding  # noqa: E402
-from tyloinfer.kernels.cuda.sampling import sample, sample_greedy  # noqa: E402
-from tyloinfer.kernels.cuda.ssm_conv import ssm_conv_silu  # noqa: E402
+from kernels.cuda.activation import gelu_mul, silu_mul  # noqa: E402
+from kernels.cuda.embedding import embedding  # noqa: E402
+from kernels.cuda.sampling import sample, sample_greedy  # noqa: E402
+from kernels.cuda.ssm_conv import ssm_conv_silu  # noqa: E402
 
 DEV = "cuda"
 

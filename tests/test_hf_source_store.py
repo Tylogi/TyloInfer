@@ -5,7 +5,7 @@ import struct
 from pathlib import Path
 
 import numpy as np
-from safetensors.numpy import save_file
+import pytest
 
 from tyloinfer.formats.assets import MODEL_CONFIG_ASSET, MODEL_GRAPH_ASSET
 from tyloinfer.formats.hf_source import HfSourceTensorStore
@@ -65,6 +65,7 @@ def test_hf_source_store_exposes_registered_architecture_canonically(
 
 
 def test_hf_source_store_builds_generic_split_expert_views(tmp_path: Path) -> None:
+    save_file = pytest.importorskip("safetensors.numpy").save_file
     root = tmp_path / "glm"
     _write_config(
         root,
@@ -130,5 +131,5 @@ def test_hf_source_store_reads_native_mx_in_generic_expert_view(
     for expert in range(2):
         weight = MxTensor(MXFP4_DTYPE, (2, 32), np.full((2, 16), 0x21 + expert, np.uint8),
             np.full((2, 1), 127 + expert, np.uint8))
-        from tyloinfer.formats.hf_source import _dequantize_mx
+        from formats.hf_source import _dequantize_mx
         np.testing.assert_array_equal(bank[expert], _dequantize_mx(weight))

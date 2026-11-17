@@ -10,7 +10,8 @@ export interface StudioLocation {
 }
 
 export const STUDIO_PATHS = {
-  overview: '/',
+  root: '/',
+  overview: '/inference',
   chat: '/chat',
   models: '/models',
   server: '/runtime',

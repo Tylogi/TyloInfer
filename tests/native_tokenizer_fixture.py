@@ -3,7 +3,7 @@ import json
 import pytest
 
 def _worker_tokenizer(tmp_path, *, cacheable_tokens=False):
-    from tyloinfer.server.runtime.hf_tokenizer import ensure_hf_tokenizer_gguf
+    from server.runtime.hf_tokenizer import ensure_hf_tokenizer_gguf
     from tests.test_hf_native_models import _hf_fixture
     tokenizer_source = tmp_path / "tokenizer-source"
     _hf_fixture(tokenizer_source)

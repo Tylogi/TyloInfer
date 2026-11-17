@@ -1224,6 +1224,18 @@ void check_grouped_shared() {
     const auto down = make(GGML_TYPE_IQ4_NL, K, N, false);
     const auto sg = make(GGML_TYPE_IQ4_XS, N, K, true), su = make(GGML_TYPE_Q4_K, N, K, true);
     const auto sd = make(GGML_TYPE_IQ4_NL, K, N, true);
+    {
+        // One expert spills a single route into a second 8-row tile.
+        constexpr int rows = 9;
+        const auto iq2 = make(GGML_TYPE_IQ2_XXS, N, K, false);
+        const auto ids = zeros({rows, 1}, int32);
+        const auto row = astype(sin(arange(K, float32) * .023f), bfloat16);
+        const auto input = broadcast_to(row, {rows, K});
+        const auto plan = MlxGgufPrefillPlan::from_topk(input, ids, E, 8);
+        const auto output = plan.restore(plan.gate_up(iq2, up));
+        compare(output, broadcast_to(slice(output, {0, 0, 0}, {1, 1, N}), output.shape()),
+            0.f, "GGUF Gate/Up keeps identical inputs consistent across tiles of one expert");
+    }
     for (bool shared : {false, true}) for (bool broadcast : {false, true}) {
         const array ids({2, 2, -1, E, E + 1, 4}, {1, 6}, int32);
         const auto input = astype(reshape(sin(arange((broadcast ? 1 : 6) * K, float32) * .017f),
@@ -1595,8 +1607,10 @@ void check_normalized_projections() {
         auto* context = ggml_init({2 << 20, nullptr, false});
         auto* file = gguf_init_empty();
         gguf_set_val_str(file, "general.architecture", "test");
-        for (int i = 0; i < 4; ++i) {
-            const auto type = i % 2 ? GGML_TYPE_IQ3_S : GGML_TYPE_IQ2_S;
+        const std::array types{GGML_TYPE_IQ2_S, GGML_TYPE_IQ3_S, GGML_TYPE_IQ2_S,
+            GGML_TYPE_IQ3_S, GGML_TYPE_Q8_0, GGML_TYPE_Q4_1};
+        for (std::size_t i = 0; i < types.size(); ++i) {
+            const auto type = types[i];
             auto* tensor = ggml_new_tensor_2d(context, type, K, N);
             ggml_set_name(tensor, ("matrix." + std::to_string(i) + ".weight").c_str());
             const auto bytes = packed(type, K, N);
@@ -1607,6 +1621,26 @@ void check_normalized_projections() {
         gguf_free(file); ggml_free(context);
         if (!written) throw std::runtime_error("cannot write normalized GGUF fixture");
         const MfqContainer model(cleanup.file);
+        for (std::size_t i = 4; i < types.size(); ++i) {
+            const auto name = "matrix." + std::to_string(i) + ".weight";
+            const auto full = MlxLinear::load(model, name);
+            const auto compact = MlxLinear::load(model, name, MlxLinear::GgufAccess::projection_only);
+            const auto row_lookup = MlxLinear::load(model, name, MlxLinear::GgufAccess::row_lookup);
+            const auto ids = array({0, N - 1}, int32);
+            const auto* lookup = row_lookup.gguf_weight_ref();
+            if (lookup->native_weight_ref() ||
+                !all(full.gguf_weight_ref()->embedding(ids, float32) == lookup->embedding(ids, float32)).item<bool>())
+                throw std::runtime_error("row-only GGUF changed lookup or retained native storage");
+            if (full.gguf_weight_ref()->packed_nbytes() !=
+                compact.gguf_weight_ref()->packed_nbytes() + ggml_row_size(types[i], K) * N)
+                throw std::runtime_error("projection-only GGUF still holds a row-major copy");
+            for (const int rows : {1, 65}) {
+                const auto input = astype(reshape(sin(arange(rows * K, float32) * .013f), {rows, K}), bfloat16);
+                if (!all(view(full(input), uint16) == view(compact(input), uint16)).item<bool>())
+                    throw std::runtime_error("projection-only GGUF changed output bits");
+            }
+        }
+
         std::vector<MlxLinear> weights;
         for (int i = 0; i < 4; ++i) {
             weights.emplace_back(MlxGgufWeight::load(model, "matrix." + std::to_string(i) + ".weight", true));
@@ -1941,6 +1975,15 @@ void check_native_stack() {
     const auto shared_projections = std::span(shared.data(), std::size_t(3));
     MlxNativeGgufMoe moe{{routed[0], routed[1], routed[2]}, {shared[0], shared[1], shared[2]},
         router, scalar, arange(E, uint32), top_k};
+    for (const int rows : {8, 18, 48}) {
+        const auto anchor = astype(reshape(cos(arange(K, float32) * .023f), {1, K}), bfloat16);
+        const auto same = broadcast_to(anchor, {rows, K});
+        const auto other = concatenate({anchor, broadcast_to(-anchor, {rows - 1, K})}, 0);
+        const auto one = slice(mlx_native_gguf_moe(moe, same, true), {0, 0}, {1, K});
+        const auto two = slice(mlx_native_gguf_moe(moe, other, true), {0, 0}, {1, K});
+        if (!all(one == two).item<bool>())
+            throw std::runtime_error("a verification MoE row changed with other rows' expert occupancy");
+    }
     std::array<int, 3> routed_order{0, 1, 2}, shared_order{0, 1, 2};
     const auto reference_moe = [&](const MlxNativeGgufMoe& weights, const array& input) {
         const int count = int(input.size() / K);

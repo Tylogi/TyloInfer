@@ -30,7 +30,7 @@ from tyloinfer.architectures.nemotron_h import (
 )
 
 if TYPE_CHECKING:
-    from tyloinfer.formats.assets import RuntimeAsset
+    from formats.assets import RuntimeAsset
 
 CANONICAL_TENSOR_SCHEMA_VERSION = 1
 CANONICAL_TENSOR_NAMESPACE = "mfq.tensor"
@@ -426,7 +426,7 @@ def _canonical_scale_companion(
         if not source_name.endswith(source_suffix):
             continue
         weight_source = source_name.removesuffix(source_suffix) + ".weight"
-        weight = resolved_sources.get(weight_source)
+        weight = resolved_sources.get(weight_source) or resolved_sources.get(weight_source.removesuffix('.weight') + '.weight_packed')
         if weight is None or not weight.canonical_name.endswith(".weight"):
             return None
         return weight.canonical_name.removesuffix(".weight") + canonical_suffix
@@ -492,6 +492,10 @@ def map_source_tensor_name(
             raise ValueError("model architecture has no canonical tensor schema")
         return None
     normalized = mlx_source_tensor_name(source_name)
+    quantization = config.get('quantization_config')
+    if (normalized.endswith('.weight_packed') and isinstance(quantization, Mapping)
+            and quantization.get('quant_method') == 'compressed-tensors'):
+        normalized = normalized.removesuffix('.weight_packed') + '.weight'
     auxiliary = next((suffix for suffix in (".scales", ".biases") if normalized.endswith(suffix)), None)
     mapped = registration.source_mapper(
         normalized if auxiliary is None else normalized[:-len(auxiliary)] + ".weight",
@@ -639,6 +643,8 @@ def _qwen35_source_mapper(
     topology: GraphTopology,
     _config: Mapping[str, object],
 ) -> TensorNameMapping | None:
+    if source_name.startswith(('language_model.', 'visual.')):
+        source_name = 'model.' + source_name
     roots = {
         "model.language_model.embed_tokens.weight": (
             "model.token_embedding.weight",
@@ -2472,7 +2478,7 @@ def _minicpmo_source_assets(
     _root: Path,
     _config: Mapping[str, object],
 ) -> Sequence["RuntimeAsset"]:
-    from tyloinfer.formats.assets import minicpmo45_resampler_pos_embed_asset
+    from formats.assets import minicpmo45_resampler_pos_embed_asset
 
     return (minicpmo45_resampler_pos_embed_asset(),)
 
@@ -2481,7 +2487,7 @@ def _deepseek_v41_source_assets(
     root: Path,
     config: Mapping[str, object],
 ) -> Sequence["RuntimeAsset"]:
-    from tyloinfer.formats.assets import deepseek_v41_engram_asset
+    from formats.assets import deepseek_v41_engram_asset
 
     text = text_section(config)
     layer_ids = text.get("engram_layer_ids", ())

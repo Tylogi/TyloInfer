@@ -90,7 +90,7 @@ def test_new_author_repositories_appear_once_and_survive_offline_restart(tmp_pat
 
 
 def test_author_discovery_paginates_and_filters_private_and_other_owners(monkeypatch):
-    import tyloinfer.server.services.hub as hub
+    import server.services.hub as hub
     requests = []
     def respond(request):
         requests.append(request)
@@ -207,7 +207,7 @@ def test_corrupt_official_cache_is_ignored(tmp_path, content) -> None:
 
 
 def test_metadata_deadline_cancels_slow_source(monkeypatch) -> None:
-    from tyloinfer.server.services import hub
+    from server.services import hub
 
     async def run() -> None:
         canceled = asyncio.Event()
@@ -228,7 +228,7 @@ def test_metadata_deadline_cancels_slow_source(monkeypatch) -> None:
 
 
 def test_huggingface_metadata_uses_one_bounded_request(monkeypatch) -> None:
-    from tyloinfer.server.services import hub
+    from server.services import hub
     import huggingface_hub
 
     requests = []
@@ -252,7 +252,7 @@ def test_huggingface_metadata_uses_one_bounded_request(monkeypatch) -> None:
 
 
 def test_modelscope_metadata_and_listing_run_in_parallel(monkeypatch) -> None:
-    from tyloinfer.server.services import hub
+    from server.services import hub
     import sys
     from types import SimpleNamespace
     config = SimpleNamespace(get_default_config=lambda: SimpleNamespace(endpoint='https://modelscope.cn', token=None))
@@ -296,8 +296,8 @@ def test_modelscope_metadata_and_listing_run_in_parallel(monkeypatch) -> None:
 def test_metadata_client_uses_configured_proxy_when_proxy_discovery_fails(
     monkeypatch, endpoint, explicit, expected
 ) -> None:
-    from tyloinfer.server.api import network
-    from tyloinfer.server.services import hub
+    from server.api import network
+    from server.services import hub
 
     def unavailable():
         raise OSError("settings unavailable")
@@ -320,7 +320,7 @@ def test_metadata_client_uses_configured_proxy_when_proxy_discovery_fails(
 
 @pytest.mark.parametrize("failure", (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadTimeout, httpx.RemoteProtocolError))
 def test_unreachable_direct_connection_falls_back_to_proxy_once(monkeypatch, failure) -> None:
-    from tyloinfer.server.services import hub
+    from server.services import hub
 
     async def run() -> None:
         calls = []
@@ -343,7 +343,7 @@ def test_unreachable_direct_connection_falls_back_to_proxy_once(monkeypatch, fai
 
 
 def test_failed_proxy_fallback_is_not_retried(monkeypatch) -> None:
-    from tyloinfer.server.services import hub
+    from server.services import hub
 
     async def run() -> None:
         calls = []
@@ -364,7 +364,7 @@ def test_failed_proxy_fallback_is_not_retried(monkeypatch) -> None:
 
 
 def test_concurrent_direct_failures_share_one_proxy_pool(monkeypatch) -> None:
-    from tyloinfer.server.services import hub
+    from server.services import hub
 
     async def run() -> None:
         created = []
@@ -395,7 +395,7 @@ def test_concurrent_direct_failures_share_one_proxy_pool(monkeypatch) -> None:
 
 @pytest.mark.parametrize("status", (200, 401, 404, 503))
 def test_direct_http_response_does_not_trigger_proxy_retry(monkeypatch, status) -> None:
-    from tyloinfer.server.services import hub
+    from server.services import hub
 
     async def run() -> None:
         created = []
@@ -473,7 +473,7 @@ class FakeHub:
 def test_hub_search_and_info_are_normalized(tmp_path: Path) -> None:
     async def run() -> None:
         service = ServerService(
-            SessionStore(tmp_path / "tyloinfer.server.sqlite3"),
+            SessionStore(tmp_path / "server.sqlite3"),
             FakeBackend(),
             hub_catalog=FakeHub(),
         )
@@ -507,7 +507,7 @@ def test_hub_failures_are_retryable_gateway_errors(tmp_path: Path) -> None:
 
     async def run() -> None:
         service = ServerService(
-            SessionStore(tmp_path / "tyloinfer.server.sqlite3"),
+            SessionStore(tmp_path / "server.sqlite3"),
             FakeBackend(),
             hub_catalog=BrokenHub(),
         )
@@ -533,7 +533,7 @@ def test_hub_failures_are_retryable_gateway_errors(tmp_path: Path) -> None:
 def test_official_catalog_and_repository_link_resolution(tmp_path: Path) -> None:
     async def run() -> None:
         service = ServerService(
-            SessionStore(tmp_path / "tyloinfer.server.sqlite3"),
+            SessionStore(tmp_path / "server.sqlite3"),
             FakeBackend(),
             hub_catalog=FakeHub(),
         )

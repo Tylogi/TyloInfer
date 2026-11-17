@@ -367,7 +367,7 @@ __global__ void gdn_decode_core_kernel(const void* qkv,const Gate* output_gate,
     Output* output,block_q8_1* quantized_output,float* convolution_out,float* recurrent_out,int key_heads,int value_heads,
     int width,int taps,int layout,float convolution_eps,double norm_eps,bool silu_gate,
     bool transposed_state,int64_t as0,int64_t as2,int64_t bs0,int64_t bs2,
-    float* workspace,const int64_t* state_addresses,int64_t qkv_stride,int64_t gate_stride,bool warp_reductions,float* checkpoint_convolution,float* checkpoint_recurrent,bool qkv_float,bool tiled_heads,GdnHeadDivisors divisors) {
+    float* workspace,const int64_t* state_addresses,int64_t qkv_stride,int64_t gate_stride,bool warp_reductions,float* checkpoint_convolution,float* checkpoint_recurrent,bool qkv_float,bool tiled_heads,GdnHeadDivisors divisors,bool position_major) {
     if constexpr(FixedWidth>0)width=FixedWidth;
     if constexpr(FixedTaps>0)taps=FixedTaps;
     const int bh=blockIdx.x/tiles,tile=blockIdx.x%tiles;
@@ -633,7 +633,11 @@ __global__ void gdn_decode_core_kernel(const void* qkv,const Gate* output_gate,
         const float gate=silu_gate?__fmul_rn(z,sigmoid):sigmoid;
         const float scaled=__fmul_rn(__fmul_rn(attended[tid],inverse),norm_weight[tid]);
         const auto rounded=static_cast<Output>(__fmul_rn(scaled,gate));
-        if(quantized_output)tyloi::cuda::gguf::store_q8(float(rounded),index,quantized_output);
+        if(quantized_output) {
+            if(position_major)tyloi::cuda::gguf::store_q8_position_major(float(rounded),index,int64_t(value_heads)*width,
+                int(gridDim.x)/(value_heads*tiles),quantized_output);
+            else tyloi::cuda::gguf::store_q8(float(rounded),index,quantized_output);
+        }
         else output[index]=rounded;
     }
     if constexpr(InplaceConv) {
@@ -721,15 +725,14 @@ void decode(const Decode& a,cudaStream_t stream) {
             a.state_addresses,a.qkv_stride0,a.gate_stride0,
             a.warp_reductions,
             a.checkpoint_conv,
-            a.checkpoint_state,a.qkv_float,a.tiled,head_divisors);
+            a.checkpoint_state,a.qkv_float,a.tiled,head_divisors,a.position_major);
         };
         if(a.checkpoint_conv)dispatch.template operator()<true>();
         else dispatch.template operator()<false>();
         };
         const auto* option=tyloi::cuda::env_lookup("TYLOINFER_GDN_BROADCAST_NORMALIZATION");
         const int mode=option?std::atoi(option):
-            (a.width==128 && a.taps==4 &&
-             a.transposed && Tiles==4 && threads==256?2:0);
+            (a.width==128 && a.taps==4 && threads==256?2:0);
         if constexpr(FixedWidth==128 && FixedTaps==4) {
             if(mode==2){normalizations.template operator()<2>();return;}
             if(mode==3){normalizations.template operator()<3>();return;}

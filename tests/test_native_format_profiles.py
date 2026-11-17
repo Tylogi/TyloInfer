@@ -1,6 +1,4 @@
 import struct
-import re
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -9,9 +7,6 @@ from tyloinfer.formats.compat import canonical_dtype
 from tyloinfer.formats.header import TENSOR_DTYPES, TYLOINFER_SUFFIXES
 from tyloinfer.formats.inspection import inspect_tensor
 from tyloinfer.formats.io import open_mmap, unpack_tensor_payload
-
-
-ROOT = Path(__file__).resolve().parents[1]
 
 
 def nint_metadata(bits, rows=2, width=32):

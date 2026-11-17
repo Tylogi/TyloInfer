@@ -10,7 +10,7 @@ if not torch.cuda.is_available():
     pytest.skip("CUDA unavailable", allow_module_level=True)
 
 from tyloinfer.formats.tq import TQTensor, fixed_codebook, pack_states, unpack_states  # noqa: E402
-from tyloinfer.kernels.cuda.tq import ParallelProjections, Projection, SwiGLU, SwiGLUFFN, weighted_reduce  # noqa: E402
+from kernels.cuda.tq import ParallelProjections, Projection, SwiGLU, SwiGLUFFN, weighted_reduce  # noqa: E402
 
 
 def fixture(rows, width, columns=False, seed=7, groupsize=512):
@@ -377,7 +377,7 @@ def test_prefill_workspace_large_row_tiles_and_group_tails(dtype, groups):
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
 def test_embedding_row_views_replay_mixed_tables(dtype):
     import ctypes as ct
-    from tyloinfer.kernels.cuda.tq import ProjectionView
+    from kernels.cuda.tq import ProjectionView
 
     columns = 273
     tensors = [fixture(1, columns, columns=i % 2 == 1, groupsize=16 << i, seed=1842 + i) for i in range(3)]
@@ -410,7 +410,7 @@ def test_embedding_row_views_replay_mixed_tables(dtype):
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
 def test_routed_view_tables_reuse_graph_with_new_expert_ids(dtype):
-    from tyloinfer.kernels.cuda.tq import ProjectionView
+    from kernels.cuda.tq import ProjectionView
 
     experts, routes, width, hidden, output = 3, 3, 273, 19, 33
     operators, matrices, tables = {}, {}, {}
@@ -466,7 +466,7 @@ def test_routed_view_tables_reuse_graph_with_new_expert_ids(dtype):
 @pytest.mark.parametrize("pair", [False, True])
 def test_indexed_token_reuse_and_updated_graph(dtype, tile, columns, pair, monkeypatch):
     import ctypes as ct
-    from tyloinfer.kernels.cuda.tq import IndexedProjectionJob, ProjectionView
+    from kernels.cuda.tq import IndexedProjectionJob, ProjectionView
 
     monkeypatch.setattr(torch.backends.cuda.matmul, "allow_tf32", False)
     rows, width = 19, 273
@@ -538,7 +538,7 @@ def test_indexed_token_reuse_and_updated_graph(dtype, tile, columns, pair, monke
 @pytest.mark.parametrize("columns", [False, True])
 def test_wide_indexed_projection_tails_and_changed_graph(width, groupsize, tile, columns):
     import ctypes as ct
-    from tyloinfer.kernels.cuda.tq import IndexedWideProjectionJob
+    from kernels.cuda.tq import IndexedWideProjectionJob
 
     rows = 19
     data = [fixture(rows, width, columns, seed=191 + j, groupsize=groupsize) for j in range(2)]
@@ -595,7 +595,7 @@ def test_wide_indexed_projection_tails_and_changed_graph(width, groupsize, tile,
 @pytest.mark.parametrize("limit", [0., .1])
 def test_wide_indexed_swiglu_mixed_scales_and_changed_graph(width, groupsizes, columns, limit):
     import ctypes as ct
-    from tyloinfer.kernels.cuda.tq import IndexedWidePairJob
+    from kernels.cuda.tq import IndexedWidePairJob
 
     rows, tile = 19, 8
     data = [fixture(rows, width, columns[j], seed=193 + j, groupsize=groupsizes[j]) for j in range(2)]
@@ -676,7 +676,7 @@ def test_route_weighted_output_and_graph(dtype, tokens, routes, width):
 @pytest.mark.parametrize("capacity,counts", [(37, (37, 31, 1)), (160, (160, 137, 1))])
 def test_prefill_batched_moe_graph_and_scatter(width, hidden, limit, implementation, capacity, counts):
     import ctypes as ct
-    from tyloinfer.kernels.cuda.tq import PrefillMoeJob, library
+    from kernels.cuda.tq import PrefillMoeJob, library
 
     if implementation == "wmma" and torch.cuda.get_device_capability()[0] < 7:
         pytest.skip("FP16 WMMA m16n16k16 requires SM70")

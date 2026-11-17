@@ -119,3 +119,11 @@ std::vector<::tyloi::DenseTensor> minicpm_flash128_kv_cast_cuda(
     double scale, ::tyloi::DenseTensor partial_o,
     ::tyloi::DenseTensor partial_m,
     ::tyloi::DenseTensor partial_l, int64_t max_parts);
+
+::tyloi::DenseTensor attention_cache_relative_swa_cuda(
+    ::tyloi::DenseTensor q, ::tyloi::DenseTensor k_cache, ::tyloi::DenseTensor v_cache,
+    ::tyloi::DenseTensor seq_len, ::tyloi::DenseTensor relative_bias, ::tyloi::DenseTensor sinks,
+    double scale, int64_t window, int64_t planned_length);
+
+::tyloi::DenseTensor attention_mla_latent_selected_cuda(const ::tyloi::DenseTensor&,const ::tyloi::DenseTensor&,const ::tyloi::DenseTensor&,const ::tyloi::DenseTensor&,double);
+::tyloi::DenseTensor mla_group_token_indices_cuda(const ::tyloi::DenseTensor&,const ::tyloi::DenseTensor&,int64_t,int64_t,int64_t,int64_t,int64_t,bool);

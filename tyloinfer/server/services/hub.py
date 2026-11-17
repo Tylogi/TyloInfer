@@ -121,7 +121,7 @@ class _DirectFirstTransport(httpx.AsyncBaseTransport):
 
 
 def _metadata_client(endpoint: str, **kwargs: Any) -> httpx.AsyncClient:
-    from tyloinfer.server.api.network import system_proxy_environment
+    from server.api.network import system_proxy_environment
 
     environment = system_proxy_environment()
     parsed = urlparse(endpoint)
@@ -767,7 +767,7 @@ class HubCatalog:
         return await asyncio.wait_for(fetch(repo_id, revision, system_profile()), timeout=_METADATA_DEADLINE)
 
     async def probe_download_sources(self, sources) -> dict[str, Any]:
-        from tyloinfer.server.api.network import hub_download_url, probe_download_route
+        from server.api.network import hub_download_url, probe_download_route
         async def probe(source) -> dict[str, Any]:
             result = {'provider': source.provider, 'repo_id': source.repo_id, 'bytes_per_second': 0.0}
             try:
@@ -974,6 +974,17 @@ class HubCatalog:
         provider, repo_id, revision = resolve_hub_reference(reference, fallback_provider)
         return await self.info(provider, repo_id, revision, profile=profile)
 
+    def _official_snapshot(self, profile: HubSystemProfile, *, refreshing: bool) -> OfficialModelList:
+        models = [self._official_model(spec, profile) for spec in self._official_specs()]
+        models.sort(key=lambda model: model.published_at or model.updated_at or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
+        return OfficialModelList(system=profile, data=models, refreshing=refreshing)
+
+    async def official_local(self, *, profile: HubSystemProfile | None = None) -> OfficialModelList:
+        """Project loaded catalog state without refreshing metadata or touching the cache."""
+        profile = profile or system_profile()
+        refreshing = self._refresh_task is not None and not self._refresh_task.done()
+        return self._official_snapshot(profile, refreshing=refreshing)
+
     async def official(
         self, *, profile: HubSystemProfile | None = None, refresh: bool = False
     ) -> OfficialModelList:
@@ -988,9 +999,7 @@ class HubCatalog:
             refreshing = True
         elif not refreshing:
             refreshing = self._start_detail_refresh(profile)
-        models = [self._official_model(spec, profile) for spec in self._official_specs()]
-        models.sort(key=lambda model: model.published_at or model.updated_at or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
-        return OfficialModelList(system=profile, data=models, refreshing=refreshing)
+        return self._official_snapshot(profile, refreshing=refreshing)
 
     async def _refresh_official_cache(
         self, profile: HubSystemProfile

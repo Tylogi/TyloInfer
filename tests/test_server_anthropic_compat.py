@@ -258,8 +258,8 @@ def test_ping_and_task_cancellation_close_underlying_generation():
 
 @pytest.mark.parametrize("stream", [False, True])
 def test_unloaded_models_fail_before_committing_a_stream(tmp_path, stream):
-    from tyloinfer.server.runtime.runtime_pool import RuntimePool
-    from tyloinfer.server.state.catalog import ModelCatalog
+    from server.runtime.runtime_pool import RuntimePool
+    from server.state.catalog import ModelCatalog
 
     async def run():
         pool = RuntimePool(ModelCatalog([]), tmp_path / "runtime")

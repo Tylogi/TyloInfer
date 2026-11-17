@@ -31,7 +31,6 @@ beforeEach(() => {
   useJobStore.getState().setJobs([]);
   vi.mocked(modelsApi.officialHubModels).mockResolvedValue(catalog);
   vi.mocked(modelsApi.downloadDirectory).mockResolvedValue({ directory: null, actual_directory: '/workspace/models', default_directory: '/workspace/models', disk_total_bytes: 2048 * 2 ** 30, disk_free_bytes: 200 * 2 ** 30 });
-  vi.mocked(jobsApi.jobKinds).mockResolvedValue([{ kind: 'download.modelscope' }]);
   Element.prototype.scrollIntoView = vi.fn();
 });
 afterEach(() => { vi.useRealTimers(); vi.clearAllMocks(); useJobStore.getState().setJobs([]); });
@@ -93,7 +92,7 @@ it('displays and changes the real server download folder before submitting anoth
   await screen.findByText('/workspace/models');
   fireEvent.click(screen.getByRole('button', { name: 'Change' }));
   expect(await screen.findByRole('dialog', { name: 'Choose download folder' })).toBeInTheDocument();
-  const use = await screen.findByRole('button', { name: 'Use this folder' });
+  const use = await screen.findByRole('button', { name: 'Select folder' });
   await waitFor(() => expect(use).toBeEnabled());
   fireEvent.click(use);
   await screen.findByText('/chosen/downloads');

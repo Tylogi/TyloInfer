@@ -634,7 +634,7 @@ class ServerService:
                 or sort == "relevance"
                 or direction == "asc"
             ):
-                from tyloinfer.server.services.hub_search import HubSearchCursorError
+                from server.services.hub_search import HubSearchCursorError
 
                 selected = (
                     tuple(formats.split(","))
@@ -721,6 +721,15 @@ class ServerService:
                     profile=self._hub_system_profile(),
                 )
             return await self.hub_catalog.info(provider, repo_id, revision)
+        except HubError as error:
+            raise ServiceError(502, "model_hub_error", str(error), retryable=True) from error
+
+    async def local_official_hub_models(self) -> OfficialModelList:
+        snapshot = getattr(self.hub_catalog, "official_local", None)
+        if not callable(snapshot):
+            raise ServiceError(501, "local_official_catalog_unavailable", "Local official catalog snapshots are unavailable.")
+        try:
+            return await snapshot(profile=self._hub_system_profile())
         except HubError as error:
             raise ServiceError(502, "model_hub_error", str(error), retryable=True) from error
 
@@ -1229,6 +1238,20 @@ class ServerService:
                 "model directory is unavailable",
             ) from error
 
+    async def model_companion_reference(self, model_id: str) -> dict[str, str]:
+        if self.catalog is None:
+            raise ServiceError(501, "model_catalog_unavailable", "model catalog is unavailable")
+        try:
+            artifact = await self.catalog.get(model_id, refresh=True)
+        except ModelArtifactNotFoundError as error:
+            raise ServiceError(404, "model_artifact_not_found", "model artifact is unavailable") from error
+        if artifact.resource.format != "gguf" or not artifact.resource.complete:
+            raise ServiceError(422, "invalid_gguf_companion", "Select a complete registered GGUF artifact")
+        path = artifact.path.resolve()
+        if not path.is_file():
+            raise ServiceError(404, "model_artifact_not_found", "model artifact is unavailable")
+        return {"model_id": artifact.resource.id, "format": "gguf", "path": str(path)}
+
     async def model_artifact_directory(self, model_id: str) -> ModelDirectoryList:
         if self.catalog is None:
             raise ServiceError(
@@ -1309,6 +1332,19 @@ class ServerService:
                 "Could not delete all model files; check permissions and refresh the list",
             ) from error
 
+    async def model_load_plan(self, model_id: str, **options):
+        planner = getattr(self.runtime_manager, "model_load_plan", None)
+        if self.catalog is None or planner is None:
+            raise ServiceError(501, "model_load_plan_unavailable", "model load planning is unavailable")
+        try:
+            artifact = await self.catalog.get(model_id)
+        except ModelArtifactNotFoundError as error:
+            raise ServiceError(404, "model_artifact_not_found", "model artifact is unavailable") from error
+        try:
+            return await planner(artifact, **options)
+        except (ValueError, OSError) as error:
+            raise ServiceError(422, "model_load_plan_unavailable", "checkpoint memory requirements cannot be read") from error
+
     async def model_cache_profile(
         self, model_id: str, *, include_recurrent: bool = False
     ) -> ModelCacheProfile | None:
@@ -1378,6 +1414,8 @@ class ServerService:
     async def register_model_directory(
         self,
         request: RegisterModelDirectoryRequest,
+        *,
+        allow_empty: bool = False,
     ) -> ModelArtifactList:
         if self.catalog is None:
             raise ServiceError(
@@ -1389,6 +1427,8 @@ class ServerService:
             return await self.catalog.register_directory(
                 directory_id=request.directory_id,
                 path=request.path,
+                allow_empty=allow_empty,
+                file_name=request.file_name,
             )
         except ModelDirectoryNotFoundError as error:
             raise ServiceError(

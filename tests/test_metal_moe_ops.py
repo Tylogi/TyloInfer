@@ -11,7 +11,7 @@ try:
 except RuntimeError:
     pytest.skip("Metal device unavailable", allow_module_level=True)
 
-from tyloinfer.kernels.metal.moe_ops import (  # noqa: E402
+from kernels.metal.moe_ops import (  # noqa: E402
     add_shared_gate,
     apply_expert_scale,
     geglu_split,

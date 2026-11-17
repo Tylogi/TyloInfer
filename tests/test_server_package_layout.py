@@ -43,9 +43,9 @@ def test_server_modules_live_only_in_functional_packages(
     module: str,
     group: str,
 ) -> None:
-    module_name = f"tyloinfer.server.{group}.{module}"
+    module_name = f"server.{group}.{module}"
     grouped = importlib.import_module(module_name)
-    server_root = Path(__file__).resolve().parents[1] / "tyloinfer" / "server"
+    server_root = Path(__file__).resolve().parents[2] / "studio" / "server"
 
     assert grouped.__name__ == module_name
     assert Path(grouped.__file__).resolve() == server_root / group / f"{module}.py"
@@ -53,7 +53,7 @@ def test_server_modules_live_only_in_functional_packages(
 
 
 def test_api_routes_are_split_by_feature() -> None:
-    api_root = Path(__file__).resolve().parents[1] / "tyloinfer" / "server" / "api"
+    api_root = Path(__file__).resolve().parents[2] / "studio" / "server" / "api"
     route_files = {
         path.name: path.read_text(encoding="utf-8")
         for path in (api_root / "routes").glob("*.py")

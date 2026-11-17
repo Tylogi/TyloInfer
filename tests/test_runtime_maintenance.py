@@ -16,6 +16,11 @@ from tests.test_runtime_memory_policy import GIB, artifact
 from tests.test_server_openai_compat import _Service
 
 
+@pytest.fixture(autouse=True)
+def isolated_gpu_capacity(monkeypatch):
+    monkeypatch.setattr('server.runtime.runtime_pool.gpu_memory_status', lambda: [])
+
+
 class MaintenanceBackend(BudgetBackend):
     def __init__(self):
         super().__init__(GIB, 3 * GIB, GIB, 2 * GIB, 8 * GIB, [])
@@ -80,7 +85,7 @@ def test_automatic_cache_maintenance_queues_inference_and_yields_to_waiters(tmp_
 
 @pytest.mark.parametrize("cancel", [False, True])
 def test_maintenance_timeout_and_cancellation_release_queue_and_slot(tmp_path, monkeypatch, cancel):
-    monkeypatch.setattr("tyloinfer.server.runtime.runtime_pool._RUNTIME_MAINTENANCE_WAIT_SECONDS", .03)
+    monkeypatch.setattr("server.runtime.runtime_pool._RUNTIME_MAINTENANCE_WAIT_SECONDS", .03)
     async def run():
         pool, instance, backend = runtime(tmp_path)
         async with pool._runtime_control_lease(instance.id):
@@ -190,8 +195,11 @@ def test_concurrent_prefix_trim_does_not_block_generation(tmp_path, automatic):
     asyncio.run(run())
 
 
-def test_prefix_budget_does_not_resend_unchanged_disk_limit(tmp_path):
+def test_prefix_budget_does_not_resend_unchanged_disk_limit(tmp_path, monkeypatch):
     async def run():
+        # A hot (device-side) prefix cache only exists on a unified-memory host.
+        monkeypatch.setattr("server.runtime.runtime_pool.memory_topology",
+            lambda: {"memory_architecture": "unified"})
         pool, instance, backend = runtime(tmp_path)
         instance.prefix_dynamic_budget = instance.prefix_concurrent_maintenance = True
         instance.prefix_disk_capacity = 100 * GIB
@@ -223,7 +231,7 @@ def test_disk_scan_is_nonexclusive_but_actual_eviction_protects_requests(tmp_pat
                 assert release.wait(2)
             return {"prefix_cache_total_disk_bytes": 2 if over_budget and not evict else 0,
                 "prefix_cache_total_disk_max_bytes": 1}
-        monkeypatch.setattr("tyloinfer.server.runtime.runtime_pool.maintain_prefix_disk_budget", maintain)
+        monkeypatch.setattr("server.runtime.runtime_pool.maintain_prefix_disk_budget", maintain)
         maintenance = asyncio.create_task(pool._maintain_prefix_disk_budget(force=True))
         await wait_until(entered.is_set)
         pending = asyncio.create_task(request(pool))
@@ -294,7 +302,7 @@ def test_openai_request_waits_for_maintenance_without_returning_error(tmp_path, 
 
 @pytest.mark.parametrize("stream", [False, True])
 def test_openai_maintenance_timeout_is_http_503_with_retry_after(tmp_path, monkeypatch, stream):
-    monkeypatch.setattr("tyloinfer.server.runtime.runtime_pool._RUNTIME_MAINTENANCE_WAIT_SECONDS", .01)
+    monkeypatch.setattr("server.runtime.runtime_pool._RUNTIME_MAINTENANCE_WAIT_SECONDS", .01)
     async def run():
         pool, instance, backend = runtime(tmp_path)
         app = create_app(_Service(pool))

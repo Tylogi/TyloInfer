@@ -7,7 +7,7 @@ import pytest
 
 mx = pytest.importorskip("mlx.core")
 
-from tyloinfer.kernels.metal.flash_next import (  # noqa: E402
+from kernels.metal.flash_next import (  # noqa: E402
     glm5_dense_mla_attention,
     glm5_kda_forget_gate,
     glm5_kpool_scores,

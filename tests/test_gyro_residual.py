@@ -6,7 +6,7 @@ import struct
 import numpy as np
 import pytest
 
-from tyloinfer import _gyro_fit
+import _gyro_fit
 from tyloinfer.formats.gguf_residual import RowResidual
 from tyloinfer.formats.gyro import FORMATS, codebook, decode_row
 from tyloinfer.runtime.gguf_residual import OnlineResidual, fit_residual

@@ -34,7 +34,7 @@ def _request(name: str, *, temperature: float = 0.4) -> CreateGenerationPresetRe
 
 def test_generation_presets_persist_update_and_delete(tmp_path: Path) -> None:
     async def scenario() -> None:
-        database = tmp_path / "tyloinfer.server.sqlite3"
+        database = tmp_path / "server.sqlite3"
         service = ServerService(SessionStore(database), FakeBackend())
         created = await service.create_generation_preset(_request("Precise"))
         assert created.model == "model-a"
@@ -68,7 +68,7 @@ def test_generation_presets_persist_update_and_delete(tmp_path: Path) -> None:
 
 
 def test_schema_eight_database_migrates_to_generation_presets(tmp_path: Path) -> None:
-    database = tmp_path / "tyloinfer.server.sqlite3"
+    database = tmp_path / "server.sqlite3"
     with sqlite3.connect(database) as connection:
         connection.execute("CREATE TABLE schema_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         connection.execute("INSERT INTO schema_meta(key, value) VALUES ('schema_version', '8')")

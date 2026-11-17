@@ -5,7 +5,7 @@ import asyncio
 import numpy as np
 import pytest
 
-from bench.tq_random import random_tensor
+from tests.tq_random import random_tensor
 from tyloinfer.formats.companions import with_engram_shards
 from tyloinfer.formats.header import FileHeader
 from tyloinfer.formats.io import open_mmap, save
@@ -18,7 +18,7 @@ from tyloinfer.tools.split_mfq import split_mfq
 
 def test_official_root_file_and_tinfer_assets(tmp_path):
     import json
-    from tyloinfer.formats.assets import MODEL_CONFIG_ASSET
+    from formats.assets import MODEL_CONFIG_ASSET
 
     first = tmp_path / 'Q3/model-Q3.tq'
     last = tmp_path / 'Q3/model-Q3-00003-of-00003.tq'
@@ -127,7 +127,7 @@ def test_tq_hub_variant_includes_shared_engram_and_has_header_candidates():
     variant, = _model_variants(files, HubSystemProfile(platform='test', machine='test', backend='unknown'))
     assert set(variant.files) == set(names)
     assert variant.format == 'tq'  # The serialized container remains MFQ1.
-    from tyloinfer.server.protocol.models import HubModelInfo
+    from server.protocol.models import HubModelInfo
     info = HubModelInfo(provider='huggingface', repo_id='Tylogi/model-TQ', revision='main', files=files)
     assert len(HubCatalog._missing_mfq_files(info)) == 4
     assert HubCatalog._is_official_repo(info.repo_id)

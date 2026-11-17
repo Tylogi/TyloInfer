@@ -151,7 +151,7 @@ def _remote_app(
 
 def test_cluster_registers_probes_and_routes_matching_model(tmp_path: Path) -> None:
     async def run() -> None:
-        store = SessionStore(tmp_path / "tyloinfer.server.sqlite3")
+        store = SessionStore(tmp_path / "server.sqlite3")
         response_requests: list[dict[str, object]] = []
         requested_paths: list[str] = []
         client = httpx.AsyncClient(
@@ -196,7 +196,7 @@ def test_cluster_registers_probes_and_routes_matching_model(tmp_path: Path) -> N
                     }
                 ],
                 sampling=__import__(
-                    "tyloinfer.server.protocol.models", fromlist=["SamplingParams"]
+                    "server.protocol.models", fromlist=["SamplingParams"]
                 ).SamplingParams(),
                 session_id=UUID("33333333-3333-4333-8333-333333333333"),
             ):
@@ -210,7 +210,7 @@ def test_cluster_registers_probes_and_routes_matching_model(tmp_path: Path) -> N
                     model="remote-model",
                     messages=[{"role": "user", "content": "edited"}],
                     sampling=__import__(
-                        "tyloinfer.server.protocol.models", fromlist=["SamplingParams"]
+                        "server.protocol.models", fromlist=["SamplingParams"]
                     ).SamplingParams(),
                     session_id=UUID("33333333-3333-4333-8333-333333333333"),
                 )
@@ -283,21 +283,21 @@ def test_cluster_registers_probes_and_routes_matching_model(tmp_path: Path) -> N
 
 def test_remote_node_configuration_never_persists_secret(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("REMOTE_NODE_TOKEN", "private-token")
-    store = SessionStore(tmp_path / "tyloinfer.server.sqlite3")
+    store = SessionStore(tmp_path / "server.sqlite3")
     node = store.create_remote_node(
         __import__(
-            "tyloinfer.server.protocol.models", fromlist=["CreateRemoteNodeRequest"]
+            "server.protocol.models", fromlist=["CreateRemoteNodeRequest"]
         ).CreateRemoteNodeRequest(
             name="secure", url="https://worker.example", api_key_env="REMOTE_NODE_TOKEN"
         )
     )
     assert node.api_key_env == "REMOTE_NODE_TOKEN"
-    assert b"private-token" not in (tmp_path / "tyloinfer.server.sqlite3").read_bytes()
+    assert b"private-token" not in (tmp_path / "server.sqlite3").read_bytes()
 
 
 def test_cluster_falls_back_to_legacy_runtime_inventory(tmp_path: Path) -> None:
     async def run() -> None:
-        store = SessionStore(tmp_path / "tyloinfer.server.sqlite3")
+        store = SessionStore(tmp_path / "server.sqlite3")
         requested_paths: list[str] = []
         client = httpx.AsyncClient(
             transport=_remote_app(
@@ -325,7 +325,7 @@ def test_cluster_falls_back_to_legacy_runtime_inventory(tmp_path: Path) -> None:
 
 def test_stateless_remote_stream_releases_ephemeral_session(tmp_path: Path) -> None:
     async def run() -> None:
-        store = SessionStore(tmp_path / "tyloinfer.server.sqlite3")
+        store = SessionStore(tmp_path / "server.sqlite3")
         requested_paths: list[str] = []
         client = httpx.AsyncClient(
             transport=_remote_app(requested_paths=requested_paths)
@@ -346,7 +346,7 @@ def test_stateless_remote_stream_releases_ephemeral_session(tmp_path: Path) -> N
                     model="remote-model",
                     messages=[{"role": "user", "content": "hello"}],
                     sampling=__import__(
-                        "tyloinfer.server.protocol.models", fromlist=["SamplingParams"]
+                        "server.protocol.models", fromlist=["SamplingParams"]
                     ).SamplingParams(),
                 )
             ]
@@ -361,7 +361,7 @@ def test_stateless_remote_stream_releases_ephemeral_session(tmp_path: Path) -> N
                 model="remote-model",
                 messages=[{"role": "user", "content": "stop early"}],
                 sampling=__import__(
-                    "tyloinfer.server.protocol.models", fromlist=["SamplingParams"]
+                    "server.protocol.models", fromlist=["SamplingParams"]
                 ).SamplingParams(),
             )
             assert (await anext(interrupted)).content_delta == "remote"
@@ -389,7 +389,7 @@ def test_interrupted_remote_stream_discards_persistent_session(
             },
         }
         requested_paths: list[str] = []
-        store = SessionStore(tmp_path / "tyloinfer.server.sqlite3")
+        store = SessionStore(tmp_path / "server.sqlite3")
         store.create_remote_node(
             CreateRemoteNodeRequest(name="worker-a", url="http://worker-a:8090")
         )
@@ -436,7 +436,7 @@ def test_remote_completion_without_terminal_revision_is_not_reused(
     }
 
     async def run() -> None:
-        store = SessionStore(tmp_path / "tyloinfer.server.sqlite3")
+        store = SessionStore(tmp_path / "server.sqlite3")
         store.create_remote_node(
             CreateRemoteNodeRequest(name="worker-a", url="http://worker-a:8090")
         )
@@ -462,7 +462,7 @@ def test_remote_completion_without_terminal_revision_is_not_reused(
 
 def test_cluster_routes_when_remote_metrics_are_unavailable(tmp_path: Path) -> None:
     async def run() -> None:
-        store = SessionStore(tmp_path / "tyloinfer.server.sqlite3")
+        store = SessionStore(tmp_path / "server.sqlite3")
         client = httpx.AsyncClient(
             transport=_remote_app(runtime_status_code=404)
         )
@@ -505,7 +505,7 @@ def test_cluster_serializes_probe_with_node_configuration_changes(
                 return httpx.Response(200, json={})
             return httpx.Response(404)
 
-        store = SessionStore(tmp_path / "tyloinfer.server.sqlite3")
+        store = SessionStore(tmp_path / "server.sqlite3")
         resource = store.create_remote_node(
             CreateRemoteNodeRequest(
                 name="worker-a",
@@ -538,7 +538,7 @@ def test_cluster_serializes_probe_with_node_configuration_changes(
 
 def test_disabled_remote_node_stops_advertising_stale_models(tmp_path: Path) -> None:
     async def run() -> None:
-        store = SessionStore(tmp_path / "tyloinfer.server.sqlite3")
+        store = SessionStore(tmp_path / "server.sqlite3")
         client = httpx.AsyncClient(transport=_remote_app())
         cluster = ClusterBackend(FakeBackend(), store, client=client)
         service = ServerService(store, cluster, cluster=cluster)
@@ -593,7 +593,7 @@ def test_cluster_bounds_control_and_media_requests(tmp_path: Path) -> None:
                 )
             return httpx.Response(404)
 
-        store = SessionStore(tmp_path / "tyloinfer.server.sqlite3")
+        store = SessionStore(tmp_path / "server.sqlite3")
         node = store.create_remote_node(
             CreateRemoteNodeRequest(name="worker-a", url="http://worker-a:8090")
         )
@@ -645,7 +645,7 @@ def test_cluster_close_serializes_with_refresh_and_is_idempotent(
                 return httpx.Response(200, json={})
             return httpx.Response(404)
 
-        store = SessionStore(tmp_path / "tyloinfer.server.sqlite3")
+        store = SessionStore(tmp_path / "server.sqlite3")
         store.create_remote_node(
             CreateRemoteNodeRequest(name="worker-a", url="http://worker-a:8090")
         )
@@ -694,7 +694,7 @@ def test_retired_node_sessions_are_released_concurrently(tmp_path: Path) -> None
                 active -= 1
             return httpx.Response(204)
 
-        store = SessionStore(tmp_path / "tyloinfer.server.sqlite3")
+        store = SessionStore(tmp_path / "server.sqlite3")
         node = store.create_remote_node(
             CreateRemoteNodeRequest(
                 name="worker-a",
@@ -767,7 +767,7 @@ def test_cluster_fails_over_before_the_first_remote_delta(tmp_path: Path) -> Non
                 return httpx.Response(204)
             return httpx.Response(404)
 
-        store = SessionStore(tmp_path / "tyloinfer.server.sqlite3")
+        store = SessionStore(tmp_path / "server.sqlite3")
         broken = store.create_remote_node(
             CreateRemoteNodeRequest(name="a-broken", url="http://a-broken:8090")
         )
@@ -783,7 +783,7 @@ def test_cluster_fails_over_before_the_first_remote_delta(tmp_path: Path) -> Non
                 model="remote-model",
                 messages=[{"role": "user", "content": "hello"}],
                 sampling=__import__(
-                    "tyloinfer.server.protocol.models", fromlist=["SamplingParams"]
+                    "server.protocol.models", fromlist=["SamplingParams"]
                 ).SamplingParams(),
                 session_id=UUID("33333333-3333-4333-8333-333333333333"),
             )
@@ -815,7 +815,7 @@ def test_cluster_never_replays_after_a_remote_delta(tmp_path: Path) -> None:
                 return httpx.Response(200, json={})
             return httpx.Response(404)
 
-        store = SessionStore(tmp_path / "tyloinfer.server.sqlite3")
+        store = SessionStore(tmp_path / "server.sqlite3")
         store.create_remote_node(
             CreateRemoteNodeRequest(name="worker-a", url="http://worker-a:8090")
         )
@@ -841,7 +841,7 @@ def test_cluster_never_replays_after_a_remote_delta(tmp_path: Path) -> None:
                 model="remote-model",
                 messages=[{"role": "user", "content": "hello"}],
                 sampling=__import__(
-                    "tyloinfer.server.protocol.models", fromlist=["SamplingParams"]
+                    "server.protocol.models", fromlist=["SamplingParams"]
                 ).SamplingParams(),
             ):
                 received.append(delta)
@@ -891,7 +891,7 @@ def test_remote_node_reconfiguration_retires_bound_sessions(tmp_path: Path) -> N
                 return httpx.Response(204)
             return httpx.Response(404)
 
-        store = SessionStore(tmp_path / "tyloinfer.server.sqlite3")
+        store = SessionStore(tmp_path / "server.sqlite3")
         node = store.create_remote_node(
             CreateRemoteNodeRequest(name="worker-a", url="http://old-worker:8090")
         )
@@ -989,7 +989,7 @@ def test_session_creation_retries_after_node_reconfiguration(tmp_path: Path) -> 
                 return httpx.Response(204)
             return httpx.Response(404)
 
-        store = SessionStore(tmp_path / "tyloinfer.server.sqlite3")
+        store = SessionStore(tmp_path / "server.sqlite3")
         node = store.create_remote_node(
             CreateRemoteNodeRequest(name="worker-a", url="http://old-worker:8090")
         )

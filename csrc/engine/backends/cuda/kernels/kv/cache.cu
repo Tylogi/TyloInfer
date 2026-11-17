@@ -160,7 +160,7 @@ __global__ void kv_cache_write_ring_positions_kernel(
     scalar_t* __restrict__ k_cache,
     scalar_t* __restrict__ v_cache,
     const int64_t* __restrict__ positions,
-    int B, int H, int T, int D, int capacity, int source_start)
+    int B, int H, int T, int D, int capacity, int source_start, bool separate_positions)
 {
     const int kept = T - source_start;
     const size_t n = (size_t)B * H * kept * D;
@@ -174,7 +174,7 @@ __global__ void kv_cache_write_ring_positions_kernel(
         const size_t h0 = t0 / kept;
         const int h = (int)(h0 % H);
         const int b = (int)(h0 / H);
-        const int slot = (int)(positions[t] % capacity);
+        const int slot = (int)(positions[(separate_positions ? size_t(b) * T : 0) + t] % capacity);
         const size_t src = (((size_t)b * H + h) * T + t) * D + d;
         const size_t dst = (((size_t)b * H + h) * capacity + slot) * D + d;
         k_cache[dst] = k[src];
@@ -201,10 +201,10 @@ template<class T> void write_t(void* kc, void* vc, const void* k, const void* v,
         kv_cache_write_flat_kernel<T><<<grid,256,0,stream>>>(static_cast<const T*>(k),static_cast<const T*>(v),static_cast<T*>(kc),static_cast<T*>(vc),p,B,H,N,D,cap,rank);
     }
 }
-template<class T> void ring_t(void* kc,void* vc,const void* k,const void* v,const int64_t* p,int64_t start,int B,int H,int N,int D,int cap,cudaStream_t stream) {
+template<class T> void ring_t(void* kc,void* vc,const void* k,const void* v,const int64_t* p,int64_t start,int B,int H,int N,int D,int cap,cudaStream_t stream,bool separate_positions=false) {
     const int first=std::max(0,N-cap); const size_t n=size_t(B)*H*(N-first)*D;
     const int grid=int(std::min<size_t>(4096,(n+255)/256));
-    if(p) kv_cache_write_ring_positions_kernel<T><<<grid,256,0,stream>>>(static_cast<const T*>(k),static_cast<const T*>(v),static_cast<T*>(kc),static_cast<T*>(vc),p,B,H,N,D,cap,first);
+    if(p) kv_cache_write_ring_positions_kernel<T><<<grid,256,0,stream>>>(static_cast<const T*>(k),static_cast<const T*>(v),static_cast<T*>(kc),static_cast<T*>(vc),p,B,H,N,D,cap,first,separate_positions);
     else kv_cache_write_ring_kernel<T><<<grid,256,0,stream>>>(static_cast<const T*>(k),static_cast<const T*>(v),static_cast<T*>(kc),static_cast<T*>(vc),start,B,H,N,D,cap,first);
 }
 }
@@ -218,9 +218,9 @@ void ring(void* kc,void* vc,const void* k,const void* v,int64_t start,int B,int 
     else if (type==NumericType::f16 || type==NumericType::bf16) ring_t<uint16_t>(kc,vc,k,v,nullptr,start,B,H,N,D,cap,stream);
     else throw std::invalid_argument("unsupported KV dtype"); check();
 }
-void ring_positions(void* kc,void* vc,const void* k,const void* v,const int64_t* p,int B,int H,int N,int D,int cap,NumericType type,cudaStream_t stream) {
-    if (type==NumericType::f32) ring_t<uint32_t>(kc,vc,k,v,p,0,B,H,N,D,cap,stream);
-    else if (type==NumericType::f16 || type==NumericType::bf16) ring_t<uint16_t>(kc,vc,k,v,p,0,B,H,N,D,cap,stream);
+void ring_positions(void* kc,void* vc,const void* k,const void* v,const int64_t* p,int B,int H,int N,int D,int cap,NumericType type,cudaStream_t stream,bool separate_positions) {
+    if (type==NumericType::f32) ring_t<uint32_t>(kc,vc,k,v,p,0,B,H,N,D,cap,stream,separate_positions);
+    else if (type==NumericType::f16 || type==NumericType::bf16) ring_t<uint16_t>(kc,vc,k,v,p,0,B,H,N,D,cap,stream,separate_positions);
     else throw std::invalid_argument("unsupported KV dtype"); check();
 }
 }

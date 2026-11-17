@@ -6,7 +6,7 @@ from tyloinfer.server.state.storage import SCHEMA_VERSION, SessionStore
 
 
 def test_artifact_lineage_tracks_validation_and_schema_migration(tmp_path: Path) -> None:
-    database = tmp_path / "tyloinfer.server.sqlite3"
+    database = tmp_path / "server.sqlite3"
     store = SessionStore(database)
     producer = store.create_job("reference.wikitext2", {"model": "source", "context_size": 512})
     validation = store.create_job("evaluate.wikitext2", {"model": "candidate"})

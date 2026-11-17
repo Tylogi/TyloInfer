@@ -28,6 +28,7 @@ from tyloinfer.server.runtime.host_memory import (
     host_memory_snapshot,
     metal_allocation_limit,
     process_physical_footprint,
+    process_resident_bytes,
     total_physical_memory,
 )
 from tyloinfer.server.services.jobs import JobCancelledError, JobContext, JobExecutionError
@@ -67,10 +68,13 @@ from tyloinfer.server.runtime.backend import (
     preflight_backend_request,
 )
 from tyloinfer.server.runtime.client import HttpRuntimeClient, StdioRuntimeClient
+from tyloinfer.server.runtime.d1_support import d1_launch_configuration, is_d1_config
+from tyloinfer.server.runtime.d1_adapter import D1DecisionBackend
 from tyloinfer.server.runtime.prefix_disk_budget import maintain_prefix_disk_budget, inspect_prefix_cache, purge_prefix_cache, read_prefix_cache_tokens, prefix_cache_identity
 from tyloinfer.server.runtime.prefix_cache_text import decode_prefix_cache_tokens
 from tyloinfer.server.runtime.qsa_kv_policy import QSA_KV_BUFFER_BYTES, qsa_index_requirement
 from tyloinfer.server.runtime.kv_budget import checkpoint_kv_budget, check_ssd_capacity
+from tyloinfer.server.runtime.qsa_cache_policy import apply_qsa_cache_defaults, resolve_qsa_cache_mode
 from tyloinfer.server.runtime.native import (
     NativeRuntimeError,
     append_native_prefill_chunk_override,
@@ -160,6 +164,12 @@ def _job_error(code: str, message: str, *, retryable: bool = False) -> JobExecut
     return JobExecutionError(ErrorDetail(code=code, message=message, retryable=retryable))
 
 
+def _draft_display_name(path: Path | None) -> str | None:
+    if path is None:
+        return None
+    return path.stem if path.suffix.casefold() == '.gguf' else path.name
+
+
 class _Runtime(BaseModel):
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
@@ -186,6 +196,8 @@ class _Runtime(BaseModel):
     request_capacity: int = 1
     mtp_supported: bool = False
     mtp_available: bool = False
+    dflash2_path: Path | None = None
+    dflash2_enabled: bool = False
     qsa_kv_offload_supported: bool = False
     kv_quantization_supported: bool = False
     kv_memory_supported: bool = False
@@ -405,6 +417,8 @@ class RuntimePool:
         self._load_failures: dict[str, _CachedLoadFailure] = {}
         self._runtime_revival_at: dict[str, float] = {}
         self._loading_artifact_ids: dict[str, str] = {}
+        self._loading_dflash2_paths: dict[str, Path] = {}
+        self._dflash2_replacements: dict[str, asyncio.Task[Any] | None] = {}
         self._load_requests: dict[str, ModelLoadRequest] = {}
         self._reserved_ports: set[int] = set()
         self._load_ports: dict[str, int] = {}
@@ -476,7 +490,7 @@ class RuntimePool:
             try:
                 await self.load(
                     context,  # type: ignore[arg-type]
-                    request.model_dump(mode="python"),
+                    request.model_dump(mode="python", exclude_unset=True),
                 )
             except BaseException:
                 async with self._lock:
@@ -560,6 +574,8 @@ class RuntimePool:
 
     async def load(self, context: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
         try:
+            if payload.get("replace_instance_id") is not None:
+                return await self._replace_dflash2(context, ModelLoadRequest.model_validate(payload))
             return await self._load(context, payload)
         finally:
             owner = asyncio.current_task()
@@ -568,6 +584,84 @@ class RuntimePool:
                     if self._resident_load_owners[name] is owner:
                         self._resident_load_limits.pop(name, None)
                         self._resident_load_owners.pop(name, None)
+
+    async def _dflash2_artifact(self, target: DiscoveredModel, draft_id: str) -> DiscoveredModel:
+        architecture = target.resource.architecture.casefold()
+        draft_type = {"hy_v4_flash": "dfly2", "inkling2_loop": "dspark"}.get(architecture)
+        if self.backend not in {"metal", "cuda"} or (
+            draft_type is None and not architecture.startswith("qwen4_exp")
+        ) or (draft_type is not None and self.backend != "cuda"):
+            raise _job_error("dflash2_unsupported", "The target architecture does not support an external draft on this backend")
+        try:
+            draft = await self.catalog.get(draft_id)
+        except ModelArtifactNotFoundError as error:
+            raise _job_error("dflash2_not_found", "The DFlash2 draft is no longer registered") from error
+        if draft.resource.asset_kind != "dflash2" or not draft.resource.complete:
+            raise _job_error("dflash2_invalid", "Select a complete, registered DFlash2 checkpoint")
+        if draft.resource.architecture != (draft_type or "dflash2"):
+            raise _job_error("dflash2_incompatible", "The external draft uses a different target architecture")
+        path_exists = draft.path.is_file() if draft_type == "dspark" else draft.path.is_dir()
+        if not path_exists:
+            raise _job_error("dflash2_invalid", "Select a complete, registered DFlash2 checkpoint")
+        if draft_type is not None:
+            # The native loader validates the target geometry and projection tensors.
+            return draft
+        config = target.source_config or {}
+        if isinstance(config.get("text_config"), dict):
+            config = config["text_config"]
+        draft_config = draft.source_config or {}
+        for key in ("hidden_size", "vocab_size"):
+            if key in config and config[key] != draft_config.get(key):
+                raise _job_error("dflash2_incompatible", "DFlash2 draft geometry does not match the target")
+        layers = (draft_config.get("dflash_config") or {}).get("target_layer_ids")
+        if not isinstance(layers, list) or not layers or any(type(layer) is not int or layer < 0 for layer in layers):
+            raise _job_error("dflash2_invalid", "DFlash2 checkpoint has no valid capture layers")
+        target_layers = config.get("num_hidden_layers")
+        if type(target_layers) is int and max(layers) >= target_layers:
+            raise _job_error("dflash2_incompatible", "DFlash2 draft capture layers exceed the target")
+        return draft
+
+    async def _replace_dflash2(self, context: JobContext, request: ModelLoadRequest) -> dict[str, Any]:
+        async with self._lock:
+            instance = self._instances.get(request.replace_instance_id)
+            if instance is None or request.model not in {instance.artifact.resource.id, instance.artifact.resource.name}:
+                raise _job_error("runtime_instance_not_found", "Select the current model instance")
+        if request.dflash2_artifact_id is None:
+            raise _job_error("dflash2_invalid", "Select a DFlash2 draft to load")
+        draft = await self._dflash2_artifact(instance.artifact, request.dflash2_artifact_id)
+        name = instance.artifact.resource.name
+        async with self._lock:
+            if (self._instances.get(instance.id) is not instance or instance.state != RuntimeInstanceState.READY
+                    or instance.active_requests or instance.queued_requests or instance.control_leases
+                    or name in self._dflash2_replacements or draft.path.resolve() in self._deleting_model_paths):
+                raise _job_error("runtime_busy", "Wait for the model to become idle before loading a draft", retryable=True)
+            previous = self._load_requests[name].model_copy(deep=True)
+            updated = previous.model_copy(update={
+                "model": name, "artifact_uri": f"mfq://{instance.artifact.resource.id}",
+                "dflash2_artifact_id": draft.resource.id, "dflash2_enabled": True,
+            })
+            context.raise_if_cancelled()
+            self._dflash2_replacements[name] = asyncio.current_task()
+            self._mark_instance_unloading_locked(instance)
+        try:
+            await self._retire_instance(instance)
+            return await self._load(context, updated.model_dump(mode="json"))
+        except BaseException:
+            try:
+                await self._retire_instance(instance)
+                for item in list(self._instances.values()):
+                    if item.artifact.resource.name == name and item.state == RuntimeInstanceState.LOADING:
+                        await self._retire_instance(item)
+                async with self._lock:
+                    if event := self._load_events.get(name):
+                        self._finish_model_load_locked(name, event, None)
+                await self._load(_MemoryPlanContext(context, recovery=True), previous.model_dump(mode="json"))
+            except BaseException as error:
+                await context.log(f"Could not restore the previous model configuration: {type(error).__name__}")
+            raise
+        finally:
+            async with self._lock:
+                self._dflash2_replacements.pop(name, None)
 
     async def _load(self, context: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
         request = ModelLoadRequest.model_validate(payload)
@@ -591,6 +685,9 @@ class RuntimePool:
         async with self._lock:
             if artifact.path.resolve() in self._deleting_model_paths:
                 raise _job_error("model_delete_busy", "Model files are being deleted; retry after deletion finishes")
+            owner = self._dflash2_replacements.get(artifact.resource.name)
+            if owner is not None and owner is not asyncio.current_task():
+                raise _job_error("runtime_busy", "DFlash2 draft loading is in progress", retryable=True)
         if not artifact.resource.loadable:
             raise _job_error(
                 (
@@ -600,19 +697,57 @@ class RuntimePool:
                 ),
                 artifact.resource.error or "model artifact is incomplete",
             )
+        draft = await self._dflash2_artifact(artifact, request.dflash2_artifact_id) if request.dflash2_artifact_id else None
+        configured_draft = self.runtime_environment.get("TYLOINFER_DFLASH2_DRAFT")
+        draft_path = draft.path if draft is not None else (
+            Path(configured_draft) if configured_draft and self.backend in {"cuda", "metal"} and not is_d1_config(artifact.source_config)
+            and artifact.resource.architecture != "hy_v4_flash"
+            else None
+        )
+        if is_d1_config(artifact.source_config):
+            if self.backend not in {'cuda', 'metal'}:
+                raise _job_error('backend_unsupported', 'd1 native serving requires CUDA or Metal')
+            if len(request.device_ids) > 1:
+                raise _job_error('unsupported_device', 'd1 requires a single device')
+            request = request.model_copy(update={'prefix_cache_enabled': False})
         if artifact.resource.gguf_companion_required and not request.gguf_companions:
             raise _job_error("gguf_companion_required", "Select the external Engram tables before loading this GGUF model")
         try:
             native_gguf_companion_arguments(artifact.path, request.gguf_companions, self.backend)
             if request.gguf_companions:
-                from tyloinfer.server.runtime.native_metadata import NativeModelInspector
+                from server.runtime.native_metadata import NativeModelInspector
                 await asyncio.to_thread(NativeModelInspector(self.executable, self.backend), artifact.path,
                     request.gguf_companions)
         except (NativeRuntimeError, OSError, ValueError, subprocess.SubprocessError) as error:
             raise _job_error("invalid_gguf_companion", str(error)) from error
-        from tyloinfer.server.runtime.load_context import apply_load_context
+        defaults = request.context_management
+        fixed_qsa = False
+        planned_vram_limit = None
+        if defaults is not None and defaults.reserve_percent is not None:
+            plan = await self.model_load_plan(
+                artifact, requested=request.context_size, reserve=defaults.reserve_percent,
+                precision=defaults.precision, preallocate=defaults.vram_preallocated,
+                device_ids=request.device_ids, streamed_jev=request.jev_weights == 'stream',
+                yarn_enabled=request.yarn_enabled,
+                ssd_kv=(request.kv_memory.placement == 'auto_ssd' if 'kv_memory' in request.model_fields_set
+                        else not defaults.automatic and defaults.ssd_kv),
+                ram_preallocated=(request.kv_memory.ram_preallocated if 'kv_memory' in request.model_fields_set
+                                  else defaults.automatic or defaults.ram_preallocated),
+            )
+            if not plan.usable:
+                reason = plan.reason or "memory_limit"
+                message = {
+                    "memory_unavailable": "Could not measure the available memory or model KV geometry",
+                    "precision_unsupported": "The selected KV precision is unavailable for this model",
+                }.get(reason, f"With these load settings, the maximum context is {plan.max_context:,} tokens")
+                raise _job_error("model_load_" + reason, message)
+            fixed_qsa = plan.precisions == [8, 4]
+            planned_vram_limit = plan.gpu_budget_bytes
+            request = request.model_copy(update={"context_size": plan.context_size,
+                "context_management": defaults.model_copy(update={"precision": plan.precision})})
+        from server.runtime.load_context import apply_load_context, supports_kv_quantization
         try:
-            request = apply_load_context(request, artifact.resource.architecture, self.backend)
+            request = apply_load_context(request, artifact.resource.architecture, self.backend, fixed_qsa=fixed_qsa)
         except ValueError as error:
             raise _job_error("kv_ssd_required", "Disabling RAM preallocation requires SSD KV") from error
         if 'qsa_kv_offload' not in request.model_fields_set:
@@ -623,24 +758,38 @@ class RuntimePool:
             saved_memory = self.context_policy.model_kv_memory.get(artifact.resource.name)
             if saved_memory is not None:
                 request = request.model_copy(update={"kv_memory": saved_memory})
+        architecture = artifact.resource.architecture.casefold()
+        cuda_qsa = self.backend == "cuda" and architecture.startswith("qwen4_exp")
+        cuda_hy4 = self.backend == "cuda" and architecture == "hy_v4_flash"
         if request.kv_memory.allocation == "dynamic" and request.kv_memory.placement in {"ram", "auto_ssd"}:
             raise _job_error("kv_dynamic_unavailable", "Experimental dynamic KV requires VRAM or automatic without SSD")
-        if request.kv_memory != KvMemorySettings() and (self.backend != "cuda" or
-                not artifact.resource.architecture.casefold().startswith("qwen4_exp")):
+        if request.kv_memory != KvMemorySettings() and not (cuda_qsa or cuda_hy4):
             raise _job_error("kv_memory_unsupported", "Configurable KV placement currently requires the CUDA QSA backend")
         if 'kv_quantization' not in request.model_fields_set:
             saved_quantization = self.context_policy.model_kv_quantization.get(artifact.resource.name)
             if saved_quantization is not None:
                 request = request.model_copy(update={"kv_quantization": saved_quantization})
-        if request.kv_quantization.enabled and (self.backend not in {"cuda", "metal"} or not artifact.resource.architecture.casefold().startswith(
-            ("qwen4_exp", "qwen3.5", "qwen3_5", "qwen35"))):
-            raise _job_error("kv_quantization_unsupported", "TurboQuant KV is not supported by this model/backend")
+            elif not cuda_qsa and self.backend in {"cuda", "metal"} and architecture.startswith(
+                    ("qwen4_exp", "qwen3.5", "qwen3_5", "qwen35", "sensenova_loop")):
+                request = request.model_copy(update={"kv_quantization": KvQuantizationSettings(enabled=True, bits=8)})
+        if request.kv_quantization.enabled:
+            if cuda_hy4:
+                if (request.kv_memory.placement == 'vram' or request.kv_memory.allocation == 'dynamic'
+                        or request.kv_quantization.bits not in {2, 3, 4, 6, 8}):
+                    raise _job_error("kv_quantization_unsupported", "Hy4 packed latent KV requires preallocated automatic or RAM placement and a whole-bit precision")
+            elif not supports_kv_quantization(architecture, self.backend):
+                raise _job_error("kv_quantization_unsupported", "TurboQuant KV is not supported by this model/backend")
         if request.yarn_enabled and (self.backend not in {"cuda", "metal"} or artifact.resource.yarn_context_capacity is None):
             raise _job_error("yarn_unsupported", "YaRN extension is not supported by this model/backend")
         resolved = self.resolve_context_size(artifact, request.context_size, yarn_enabled=request.yarn_enabled)
         request = request.model_copy(update={"context_size": resolved,
             "qsa_kv_offload": request.qsa_kv_offload.model_copy(update={"target_context": resolved})})
-        if self.backend == "cuda" and artifact.resource.architecture.casefold().startswith("qwen4_exp"):
+        if cuda_qsa:
+            if not request.qsa_kv_offload.enabled:
+                environment = {**os.environ, **self.runtime_environment}
+                kv_memory = apply_qsa_cache_defaults(artifact, request.kv_memory, request.kv_quantization, environment)
+                if kv_memory is not request.kv_memory:
+                    request = request.model_copy(update={"kv_memory": kv_memory})
             await asyncio.to_thread(self._validate_kv_memory_budget, artifact, request)
         if request.qsa_kv_offload.enabled:
             await self._validate_qsa_kv_policy(artifact, request.qsa_kv_offload, yarn_enabled=request.yarn_enabled)
@@ -707,7 +856,7 @@ class RuntimePool:
                 f"row-streamed={artifact.always_streamed_bytes / gib:.2f} GiB; "
                 f"experts={artifact.routed_expert_bytes / gib:.2f} GiB"
             )
-        request_capacity = native_request_capacity(
+        request_capacity = 1 if is_d1_config(artifact.source_config) else native_request_capacity(
             backend=self.backend,
             routed_expert_bytes=artifact.routed_expert_bytes,
             requested=self.max_requests_per_instance,
@@ -717,9 +866,13 @@ class RuntimePool:
             artifact,
             request,
         )
+        if draft is not None:
+            incoming_bytes += draft.resource.total_bytes
         async with self._lock:
             if self._closed:
                 raise RuntimeManagementError("runtime pool is closed")
+            if draft_path is not None and draft_path.resolve() in self._deleting_model_paths:
+                raise _job_error("dflash2_busy", "The DFlash2 draft is being deleted", retryable=True)
             if (
                 self.max_runtime_memory_bytes is not None
                 and incoming_bytes > self.max_runtime_memory_bytes
@@ -756,6 +909,11 @@ class RuntimePool:
                 raise RuntimeManagementError("runtime pool is closed")
             if artifact.path.resolve() in self._deleting_model_paths:
                 raise _job_error("model_delete_busy", "Model files are being deleted; retry after deletion finishes")
+            if draft_path is not None and draft_path.resolve() in self._deleting_model_paths:
+                raise _job_error("dflash2_busy", "The DFlash2 draft is being deleted", retryable=True)
+            owner = self._dflash2_replacements.get(model_name)
+            if owner is not None and owner is not asyncio.current_task():
+                raise _job_error("runtime_busy", "DFlash2 draft loading is in progress", retryable=True)
             existing = next(
                 (
                     item
@@ -872,6 +1030,8 @@ class RuntimePool:
             self._load_events[model_name] = load_event
             self._load_errors.pop(model_name, None)
             self._load_failures.pop(model_name, None)
+            if draft_path is not None:
+                self._loading_dflash2_paths[model_name] = draft_path.resolve()
             self._loading_artifact_ids[model_name] = artifact.resource.id
             if port:
                 self._load_ports[model_name] = port
@@ -905,7 +1065,10 @@ class RuntimePool:
                 artifact,
                 request,
                 port=port,
+                dflash2_path=draft_path,
             )
+            if planned_vram_limit is not None:
+                process_environment["TYLOINFER_CUDA_VRAM_LIMIT_GIB"] = str(planned_vram_limit / (1 << 30))
             await context.progress(0.02, message="Starting runtime process")
             process = await asyncio.create_subprocess_exec(
                 *command,
@@ -947,7 +1110,8 @@ class RuntimePool:
             if self.transport == "stdio"
             else HttpRuntimeClient(f"http://127.0.0.1:{port}")
         )
-        backend = OpenAIChatBackend(
+        backend_class = D1DecisionBackend if is_d1_config(artifact.source_config) else OpenAIChatBackend
+        backend = backend_class(
             runtime_client,
             local_tensor_files=True,
             model_type=artifact.resource.architecture,
@@ -967,6 +1131,8 @@ class RuntimePool:
             context_size=request.context_size,
             device_ids=self._cuda_device_ids(request) if self.backend == "cuda" else [],
             sampling_defaults=request.sampling_defaults,
+            dflash2_path=draft_path,
+            dflash2_enabled=draft_path is not None and request.dflash2_enabled,
             idle_ttl_seconds=(
                 request.idle_ttl_seconds
                 if request.idle_ttl_seconds is not None
@@ -1122,12 +1288,14 @@ class RuntimePool:
             self.inference_policy = policy.model_copy()
         return self.inference_policy.model_dump()
 
-    async def _validate_qsa_kv_policy(self, artifact: DiscoveredModel, policy: Any, *, yarn_enabled: bool | None = None) -> int:
+    async def _validate_qsa_kv_policy(self, artifact: DiscoveredModel, policy: Any, *,
+        yarn_enabled: bool | None = None, packed_kv: bool = False) -> int:
         if self.backend not in {"metal", "cuda"}:
             raise _job_error("qsa_kv_offload_unsupported", "KV offload requires a Metal or CUDA QSA backend")
         try:
             return await asyncio.to_thread(qsa_index_requirement, artifact, policy.target_context,
-                policy.budget_bytes if policy.enabled else None, maximum_context=self._context_limit(artifact, yarn_enabled), cuda=self.backend == "cuda")
+                policy.budget_bytes if policy.enabled else None, maximum_context=self._context_limit(artifact, yarn_enabled),
+                cuda=self.backend == "cuda", packed_kv=packed_kv)
         except (ValueError, OSError, KeyError) as error:
             raise _job_error("qsa_kv_configuration_invalid", str(error)) from error
 
@@ -1142,7 +1310,8 @@ class RuntimePool:
         policy = request.qsa_kv_offload
         target = target_context or instance.context_size
         policy = policy.model_copy(update={"target_context": instance.context_size})
-        required = await self._validate_qsa_kv_policy(instance.artifact, policy.model_copy(update={"target_context": target})) if supported else None
+        required = await self._validate_qsa_kv_policy(instance.artifact, policy.model_copy(update={"target_context": target}),
+            packed_kv=request.kv_quantization.enabled) if supported else None
         return {"supported": supported, "architecture": architecture, "policy": policy.model_dump(),
             "required_index_bytes": required, "buffer_bytes": min(QSA_KV_BUFFER_BYTES, policy.budget_bytes // 4),
             "target_context": target, "reason": None if supported else "model_or_backend_unsupported"}
@@ -1412,7 +1581,7 @@ class RuntimePool:
         experts = [min(total, item.routed_expert_bytes) for item, total in zip(artifacts, totals)]
         dense = [total - expert for total, expert in zip(totals, experts)]
         ceiling = self._resident_total_limit(policy)
-        prefixes = policy.prefix_limit_bytes if policy.prefix_limit_bytes is not None else 2 << 30
+        prefixes = self._prefix_total_limit(policy)
         limit = policy.model_limit_bytes
         if ceiling is not None:
             available = max(0, ceiling - prefixes - (2 << 30))
@@ -1439,8 +1608,11 @@ class RuntimePool:
         hot = {item.resource.name: share + (index < remainder) for index, item in enumerate(artifacts)}
         return limits, hot
 
-    def _prefix_total_limit(self) -> int:
-        return self.memory_policy.prefix_limit_bytes if self.memory_policy.prefix_limit_bytes is not None else 2 << 30
+    def _prefix_total_limit(self, policy: RuntimeMemoryPolicy | None = None) -> int:
+        if self.backend == "cuda" and memory_topology()["memory_architecture"] == "discrete":
+            return 0
+        limit = (policy if policy is not None else self.memory_policy).prefix_limit_bytes
+        return limit if limit is not None else 2 << 30
 
     def _prefix_ram_total_limit(self) -> int:
         if self.backend != "cuda" or memory_topology()["memory_architecture"] != "discrete":
@@ -1509,8 +1681,8 @@ class RuntimePool:
             self._prefix_disk_checked_at = time.monotonic()
 
     async def reclaim_prefix_disk_for_download(self, destination: Path) -> None:
-        from tyloinfer.server.runtime.disk_budget import DiskBudget, volume
-        from tyloinfer.server.runtime.prefix_disk_budget import _scan_blocks, _remove_block
+        from server.runtime.disk_budget import DiskBudget, volume
+        from server.runtime.prefix_disk_budget import _scan_blocks, _remove_block
         import shutil
         directory = self._prefix_cache_directory()
         if volume(directory) != volume(destination):
@@ -1844,6 +2016,8 @@ class RuntimePool:
                     pinned=item.pinned,
                     mtp_supported=item.mtp_supported,
                     mtp_available=item.mtp_available,
+                    dflash2_draft=_draft_display_name(item.dflash2_path),
+                    dflash2_enabled=item.dflash2_enabled,
                     qsa_kv_offload_supported=item.qsa_kv_offload_supported,
                     kv_quantization_supported=item.kv_quantization_supported,
                     kv_memory_supported=item.kv_memory_supported,
@@ -1880,6 +2054,11 @@ class RuntimePool:
                     status_code=409,
                 )
             updates: dict[str, Any] = {}
+            if request.dflash2_enabled is not None:
+                if instance.dflash2_path is None:
+                    raise BackendError("dflash2_not_loaded", "Load a DFlash2 draft first", status_code=409)
+                instance.dflash2_enabled = request.dflash2_enabled
+                updates["dflash2_enabled"] = request.dflash2_enabled
             if "pinned" in request.model_fields_set:
                 instance.pinned = bool(request.pinned)
                 updates["pin"] = instance.pinned
@@ -1914,6 +2093,8 @@ class RuntimePool:
                 pinned=instance.pinned,
                 mtp_supported=instance.mtp_supported,
                 mtp_available=instance.mtp_available,
+                dflash2_draft=_draft_display_name(instance.dflash2_path),
+                dflash2_enabled=instance.dflash2_enabled,
                 qsa_kv_offload_supported=instance.qsa_kv_offload_supported,
                 kv_quantization_supported=instance.kv_quantization_supported,
                 kv_memory_supported=instance.kv_memory_supported,
@@ -1957,6 +2138,13 @@ class RuntimePool:
                 raise BackendError("runtime_maintenance_timeout", "runtime maintenance did not finish in time; retry the request",
                     retryable=True, status_code=503) from None
 
+    def _require_generation_model(self, instance: _Runtime) -> None:
+        if (self.backend == "metal" and instance.artifact.resource.structured_decisions
+                and not is_d1_config(instance.artifact.source_config)):
+            raise BackendError(
+                "generation_unavailable", "D3 is a decision model; use /v1/systemone", status_code=501,
+            )
+
     async def preflight(
         self,
         *,
@@ -1992,6 +2180,9 @@ class RuntimePool:
                 response_format=response_format,
             )
             return
+        self._require_generation_model(instance)
+        if is_d1_config(instance.artifact.source_config):
+            await instance.backend.preflight(model=instance.artifact.resource.name)
         async with self._lock:
             await self._wait_for_runtime_maintenance_locked(instance)
             queue_full = (
@@ -2036,6 +2227,7 @@ class RuntimePool:
                 async for delta in fallback_stream:
                     yield delta
             return
+        self._require_generation_model(instance)
         assert instance.request_slots is not None
         async with self._lock:
             await self._wait_for_runtime_maintenance_locked(instance, global_only=True)
@@ -2070,6 +2262,8 @@ class RuntimePool:
                     self._session_routes[session_id] = instance.id
                 self._last_instance_id = instance.id
             effective_sampling = self._apply_inference_policy(self._sampling_for_instance(instance, sampling))
+            if instance.dflash2_path is not None and not instance.dflash2_enabled and effective_sampling.enable_mtp:
+                effective_sampling = effective_sampling.model_copy(update={"enable_mtp": False})
             request_id = None
             performance = None
             usage = None
@@ -2145,11 +2339,14 @@ class RuntimePool:
     async def model_deletion_guard(self, artifact: DiscoveredModel) -> AsyncIterator[None]:
         path = artifact.path.resolve()
         async with self._lock:
-            if path in self._deleting_model_paths or artifact.resource.name in self._loading_model_names or any(
-                (item.artifact.path.resolve() == path or item.artifact.resource.name == artifact.resource.name)
+            if (path in self._deleting_model_paths or path in self._loading_dflash2_paths.values()
+                    or artifact.resource.name in self._loading_model_names
+                    or artifact.resource.name in self._dflash2_replacements or any(
+                (item.artifact.path.resolve() == path or item.artifact.resource.name == artifact.resource.name
+                 or (item.dflash2_path is not None and item.dflash2_path.resolve() == path))
                 and item.state != RuntimeInstanceState.FAILED
                 for item in self._instances.values()
-            ):
+            )):
                 raise BackendError("model_delete_busy", "Unload the model and wait for loading to finish before deleting it", status_code=409)
             self._deleting_model_paths.add(path)
         try:
@@ -2229,6 +2426,48 @@ class RuntimePool:
             if instance is not None:
                 await self._release_control_lease(instance)
 
+    async def decide(self, *, model: str, payload: dict[str, Any]) -> dict[str, Any]:
+        instance = await self._select(model, session_id=None)
+        if instance is not None and instance.state == RuntimeInstanceState.LOADING:
+            await self._wait_for_model_ready(instance.artifact.resource.name)
+            instance = await self._select(model, session_id=None)
+        if instance is None:
+            instance = await self._ensure_model_loaded_with_revival(model)
+        if instance is None:
+            operation = getattr(self.fallback, "decide", None)
+            if not callable(operation):
+                raise BackendError("decisions_unavailable", "no decision runtime is available", status_code=501)
+            return await operation(model=model, payload=payload)
+        async with self._lock:
+            await self._wait_for_runtime_maintenance_locked(instance, global_only=True)
+            if self._instances.get(instance.id) is not instance or instance.state != RuntimeInstanceState.READY:
+                raise BackendError("model_not_ready", "the decision runtime is not ready", status_code=409, retryable=True)
+            if instance.active_requests or instance.queued_requests or instance.control_leases:
+                raise BackendError("runtime_busy", "decision reads require an idle runtime", status_code=409, retryable=True)
+            instance.control_leases += 1
+        pending = None
+        try:
+            operation = getattr(instance.backend, "decide", None)
+            if not callable(operation):
+                raise BackendError("decisions_unavailable", "decision reads are unavailable for this runtime", status_code=501)
+            pending = asyncio.create_task(operation(model=instance.artifact.resource.name, payload=payload))
+            return await asyncio.shield(pending)
+        finally:
+            if pending is None or pending.done():
+                await self._release_control_lease(instance)
+            else:
+                # A disconnected caller cannot cancel a native control already
+                # executing. Keep maintenance excluded until its response ends.
+                async def finish() -> None:
+                    try:
+                        with suppress(Exception, asyncio.CancelledError):
+                            await pending
+                    finally:
+                        await self._decrement_control_lease(instance)
+                task = asyncio.create_task(finish(), name=f"tyloinfer-decision-drain-{instance.id}")
+                self._lease_release_tasks.add(task)
+                task.add_done_callback(self._finish_control_lease_release)
+
     async def capabilities(
         self,
         instance_id: UUID | None = None,
@@ -2279,6 +2518,7 @@ class RuntimePool:
             ) = self._runtime_memory_pressure_locked()
             memory_status = {
                 **memory_topology(),
+                "backend": self.backend,
                 "mtp_service_enabled": self.inference_policy.mtp_enabled,
                 "runtime_memory_budget_bytes": self._resident_total_limit(),
                 "runtime_memory_effective_budget_bytes": effective_memory_budget,
@@ -2410,6 +2650,7 @@ class RuntimePool:
                 for item in self._instances.values()
                 if item.state in {RuntimeInstanceState.READY, RuntimeInstanceState.BUSY}
             ]
+            replacing = set(self._dflash2_replacements)
         data = []
         for instance in managed:
             data.append(
@@ -2421,6 +2662,9 @@ class RuntimePool:
                     "instance_id": str(instance.id),
                 }
             )
+        for model in sorted(replacing - {entry["id"] for entry in data}):
+            # Retain the provider ID while the replacement worker starts.
+            data.append({"id": model, "object": "model", "model": model, "state": "loading"})
         if not data and self.fallback is not None:
             return await self.fallback.runtime_models()
         return {"object": "list", "data": data}
@@ -2490,7 +2734,7 @@ class RuntimePool:
         if not isinstance(base_url, str) or not base_url:
             return {"active": False, "reason": "backend_not_supported"}
         try:
-            from tyloinfer.runtime.minicpmo45_realtime import (
+            from runtime.minicpmo45_realtime import (
                 RealtimeGateway,
                 _backend_token2wav_steps,
             )
@@ -2530,6 +2774,35 @@ class RuntimePool:
         finally:
             assert instance is not None
             await self._release_control_lease(instance)
+
+    async def model_load_plan(self, artifact: DiscoveredModel, *, requested: int | None, reserve: int,
+            precision: float | None, preallocate: bool, device_ids: list[str], streamed_jev: bool,
+            yarn_enabled: bool | None = None, ssd_kv: bool = False, ram_preallocated: bool = True):
+        from server.runtime.kv_budget import available_ssd_bytes
+        from server.runtime.load_plan import plan_model_load
+        maximum = self._context_limit(artifact, yarn_enabled) or self.context_policy.fallback_context_size
+        if self.context_policy.max_context_size is not None and requested is None:
+            maximum = min(maximum, self.context_policy.max_context_size)
+        selection_request = ModelLoadRequest(model=artifact.resource.name, device_ids=device_ids)
+        selected = self._cuda_device_ids(selection_request)
+        status = await self.runtime_status()
+        ssd_bytes = 0
+        if self.backend == "cuda":
+            # Use physical availability even when an active worker reports its own allocator budget.
+            gpu_devices = await asyncio.to_thread(gpu_memory_status)
+            if gpu_devices:
+                status["gpu_devices"] = gpu_devices
+            if self.runtime_environment.get("TYLOINFER_CUDA_VRAM_LIMIT_GIB", os.environ.get("TYLOINFER_CUDA_VRAM_LIMIT_GIB")):
+                status["load_plan_vram_ceiling"] = self._cuda_device_vram_limit(selection_request)
+            if ssd_kv and artifact.resource.architecture.casefold() == "hy_v4_flash":
+                try:
+                    ssd_bytes = await asyncio.to_thread(available_ssd_bytes, self._prefix_cache_directory())
+                except ValueError:
+                    pass
+        return await asyncio.to_thread(plan_model_load, artifact, status, maximum=maximum,
+            requested=requested, reserve=reserve, precision=precision, preallocate=preallocate,
+            device_id=selected[0] if selected else "0", streamed_jev=streamed_jev,
+            ssd_bytes=ssd_bytes, ram_preallocated=ram_preallocated)
 
     def resolve_context_size(self, artifact: DiscoveredModel, explicit: int | None = None,
         *, ignore_override: bool = False, yarn_enabled: bool | None = None) -> int:
@@ -2895,6 +3168,7 @@ class RuntimePool:
             self._load_events.clear()
             self._loading_model_names.clear()
             self._loading_artifact_ids.clear()
+            self._loading_dflash2_paths.clear()
             self._load_failures.clear()
             self._load_ports.clear()
             self._load_bytes.clear()
@@ -3483,6 +3757,7 @@ class RuntimePool:
             event.set()
             return
         artifact_id = self._loading_artifact_ids.pop(model, None)
+        self._loading_dflash2_paths.pop(model, None)
         if error is None:
             self._load_errors.pop(model, None)
             self._load_failures.pop(model, None)
@@ -3655,6 +3930,21 @@ class RuntimePool:
             0,
             artifact.resource.total_bytes - artifact.always_streamed_bytes,
         )
+        if self.backend == 'cuda' and artifact.resource.structured_decisions and artifact.resource.jev_weight_memory is not None:
+            estimate = artifact.resource.jev_weight_memory
+            return estimate.stream_vram_bytes if request.jev_weights == 'stream' else estimate.resident_vram_bytes
+        if self.backend == "cuda" and artifact.resource.structured_decisions and request.jev_weights == "stream":
+            # Only two layer images and non-layer, non-embedding weights stay on the GPU.
+            layers: dict[str, int] = {}
+            for name, tensor in (artifact.source_tensors or {}).items():
+                match = re.search(r"(?:model\.block|(?:model\.)?(?:language_model\.)?layers)\.(\d+)\.", name)
+                if match:
+                    key = match[1]
+                    size = int(tensor.get("nbytes", 0))
+                    layers[key] = layers.get(key, 0) + size + 255
+            if layers:
+                embedding = artifact.resource.estimated_weight_bytes_by_role.get("embedding", 0)
+                return max(0, total_bytes - sum(layers.values()) - embedding) + 2 * max(layers.values())
         cache_gb = request.moe_gpu_cache_gb
         streamed_bytes = artifact.routed_expert_bytes
         if streamed_bytes <= 0:
@@ -3698,7 +3988,14 @@ class RuntimePool:
             return request.device_ids[:1]
         # Without explicit model parallelism the worker only uses visible GPU 0.
         visible = self.runtime_environment.get("CUDA_VISIBLE_DEVICES", os.environ.get("CUDA_VISIBLE_DEVICES", "0"))
-        return [visible.split(",")[0].strip()]
+        selected = visible.split(",", 1)[0].strip()
+        if selected.startswith("GPU-"):
+            matches = [device.device_id or str(index)
+                for index, device in enumerate(hardware_identity().gpu_memory)
+                if device.device_uuid and device.device_uuid.lower().startswith(selected.lower())]
+            if len(matches) == 1:
+                selected = matches[0]
+        return [selected]
 
     def _cuda_discrete_device_capacity(self, request: ModelLoadRequest) -> int | None:
         hardware = hardware_identity()
@@ -4097,6 +4394,11 @@ class RuntimePool:
         stream = process.stderr if self.transport == "stdio" else process.stdout
         if stream is None:
             return
+        config = instance.artifact.source_config or {}
+        text_config = config.get("text_config")
+        layer_count = config.get("num_hidden_layers")
+        if layer_count is None and isinstance(text_config, dict):
+            layer_count = text_config.get("num_hidden_layers")
         async for line in self._log_lines(stream):
             job_context = instance.context_job if isinstance(instance.context_job, JobContext) else context
             message = line.decode("utf-8", errors="replace").rstrip()
@@ -4125,7 +4427,15 @@ class RuntimePool:
                 elif message == "mfq_load_progress stage=finalizing":
                     value = 0.94
                     data = {"phase": "finalizing"}
-                else:
+                elif self.backend in {"cuda", "hip"} and type(layer_count) is int and layer_count > 0:
+                    layer = re.fullmatch(r"loading layer (\d{1,6}) \S+ (?:CUDA(?:-streamed)?|CPU)", message)
+                    if layer and (completed := int(layer[1])) < layer_count:
+                        value = 0.02 + 0.90 * completed / layer_count
+                        data = {"phase": "weights", "completed": completed, "total": layer_count}
+                    elif message.startswith("runtime_sampling_prepare "):
+                        value = 0.94
+                        data = {"phase": "finalizing"}
+                if value is None:
                     compile_match = re.fullmatch(r"mfq_load_progress stage=(compiling|warming) completed=(\d{1,10}) total=(\d{1,10})", message)
                     if compile_match:
                         phase = compile_match.group(1)
@@ -4315,6 +4625,8 @@ class RuntimePool:
             ("resident_weight_bytes", "resident_weight_bytes"),
             ("resident_buffer_bytes", "resident_buffer_bytes"),
             ("ram_expert_bytes", "ram_expert_payload_bytes"),
+            ("ram_embedding_bytes", "ram_embedding_bytes"),
+            ("ram_weight_bytes", "ram_weight_bytes"),
             ("ram_kv_bytes", "qsa_kv_ram_bytes"),
             ("ram_kv_limit_bytes", "qsa_kv_ram_limit_bytes"),
             ("prefix_cache_ram_bytes", "prefix_cache_ram_bytes"),
@@ -4384,6 +4696,9 @@ class RuntimePool:
                     for field in ("resident_bytes", "resident_weight_bytes", "resident_buffer_bytes", "kv_bytes",
                         "prefix_cache_bytes", "memory_total_bytes", "memory_available_bytes")
                     if measured(status.get(f"gpu_{index}_{field}"))}
+                physical_free = status.get(f"gpu_{index}_physical_memory_available_bytes")
+                if measured(physical_free):
+                    fields["memory_available_bytes"] = int(physical_free)
                 devices.append({"device_id": device_ids[index] if index < len(device_ids) else str(index), **fields})
             values["devices"] = devices
         return RuntimeMemoryResources(**values)
@@ -4530,6 +4845,19 @@ class RuntimePool:
                 return port
         raise RuntimeManagementError("unable to reserve a unique runtime port")
 
+    def _qsa_cache_mode(self, artifact: DiscoveredModel, request: ModelLoadRequest) -> str:
+        if getattr(self, 'backend', 'cuda') != 'cuda':
+            return 'legacy'
+        environment = {**os.environ, **getattr(self, 'runtime_environment', {})}
+        return resolve_qsa_cache_mode(artifact, request.kv_memory, request.kv_quantization, environment)
+
+    def _checkpoint_kv_budget(self, artifact: DiscoveredModel, request: ModelLoadRequest):
+        context = self.resolve_context_size(artifact, request.context_size, yarn_enabled=request.yarn_enabled)
+        mode = RuntimePool._qsa_cache_mode(self, artifact, request)
+        if mode != 'legacy':
+            return checkpoint_kv_budget(artifact, context, request.kv_memory, request.kv_quantization, qsa_mode=mode)
+        return checkpoint_kv_budget(artifact, context, request.kv_memory, request.kv_quantization)
+
     def _cuda_expert_host_budget(self, artifact: DiscoveredModel, request: ModelLoadRequest) -> int:
         return self._cuda_expert_host_budget_plan(artifact, request).bytes
 
@@ -4542,9 +4870,7 @@ class RuntimePool:
         # KV has priority over the evictable expert tier. Price the target KV
         # before filling RAM, so SSD experts do not consume its reservation.
         try:
-            plan = checkpoint_kv_budget(artifact,
-                self.resolve_context_size(artifact, request.context_size, yarn_enabled=request.yarn_enabled),
-                request.kv_memory, request.kv_quantization)
+            plan = RuntimePool._checkpoint_kv_budget(self, artifact, request)
         except ValueError:
             # Missing/unsupported KV metadata is validated by its own path.
             plan = None
@@ -4595,13 +4921,20 @@ class RuntimePool:
         )
 
     def _kv_ram_limit(self, artifact: DiscoveredModel, request: ModelLoadRequest) -> int | None:
+        if (self.backend == 'cuda' and artifact.resource.format == 'gguf'
+                and (artifact.resource.architecture.casefold() == 'hy_v4_flash'
+                     or RuntimePool._qsa_cache_mode(self, artifact, request) != 'legacy')):
+            # Optional expert RAM can retreat as independent request stores
+            # grow. Do not freeze the initial single-context complement into
+            # a shared multi-request KV ceiling. Explicit user caps still hold.
+            return request.kv_memory.ram_budget_bytes
         _, available = host_memory_capacity()
         limit = request.kv_memory.ram_budget_bytes
         if available is not None:
             resident_weights = max(0, artifact.resource.total_bytes - artifact.always_streamed_bytes)
             host_experts = max(0, resident_weights - self._estimated_load_bytes(artifact, request))
             if (self.backend == "cuda" and (request.moe_gpu_cache_gb or 0) > 0
-                    and supports_cuda_ram_expert_pipeline(artifact.path)):
+                    and (artifact.resource.format == 'gguf' or supports_cuda_ram_expert_pipeline(artifact.path))):
                 budget = self._cuda_expert_host_budget(artifact, request)
                 host_experts = min(host_experts, budget)
             available = max(0, available - host_experts - (2 << 30))
@@ -4609,10 +4942,17 @@ class RuntimePool:
         return limit
 
     def _validate_kv_memory_budget(self, artifact: DiscoveredModel, request: ModelLoadRequest):
+        if self.backend == 'cuda' and artifact.resource.architecture.casefold() == 'hy_v4_flash':
+            return None  # Native IndexPool validates its live cache tiers after loading weights.
         try:
-            plan = checkpoint_kv_budget(artifact,
-                self.resolve_context_size(artifact, request.context_size, yarn_enabled=request.yarn_enabled),
-                request.kv_memory, request.kv_quantization)
+            plan = RuntimePool._checkpoint_kv_budget(self, artifact, request)
+            if plan.cache_mode != 'legacy':
+                limit = request.kv_memory.ram_budget_bytes
+                if limit is not None and limit < plan.ram_required_bytes:
+                    raise ValueError('kv_memory_insufficient: QSA RAM budget cannot hold its selected precision and mandatory working set')
+                if request.kv_memory.placement == 'auto_ssd':
+                    check_ssd_capacity(self._prefix_cache_directory(), plan.ssd_capacity_bytes + (64 << 20))
+                return plan
             if request.kv_memory.placement == "auto_ssd":
                 # Dynamic RAM may need to release every cold block. Verify that
                 # SSD can hold the complete L1 overflow before loading weights.
@@ -4632,7 +4972,12 @@ class RuntimePool:
         request: ModelLoadRequest,
         *,
         port: int,
+        dflash2_path: Path | None = None,
     ) -> tuple[list[str], dict[str, str]]:
+        if is_d1_config(artifact.source_config):
+            resolved = self.resolve_context_size(artifact, request.context_size, yarn_enabled=request.yarn_enabled)
+            return d1_launch_configuration(self.executable, artifact, request.model_copy(update={'context_size': resolved}),
+                transport=self.transport, port=port, backend=self.backend, environment=self.runtime_environment)
         request_capacity = native_request_capacity(
             backend=self.backend,
             routed_expert_bytes=artifact.routed_expert_bytes,
@@ -4653,6 +4998,8 @@ class RuntimePool:
             "--model-name",
             artifact.resource.name,
         ])
+        if artifact.resource.structured_decisions and self.backend == "cuda":
+            command.extend(["--jev-weights", request.jev_weights])
         append_native_prefill_chunk_override(command, request.prefill_chunk_size)
         yarn_enabled = self.context_policy.model_yarn_enabled.get(artifact.resource.name, False) if request.yarn_enabled is None else request.yarn_enabled
         if (self.backend in {"cuda", "metal"} and yarn_enabled
@@ -4667,6 +5014,11 @@ class RuntimePool:
             )
         command.extend(native_tokenizer_arguments(artifact.path, self.backend))
         command.extend(native_gguf_companion_arguments(artifact.path, request.gguf_companions, self.backend))
+        if dflash2_path is not None:
+            command.extend(["--dflash2-draft", str(dflash2_path)])
+        if self.backend == "metal" and artifact.resource.architecture == "hy_v4_flash":
+            if dfly2_path := self.runtime_environment.get("TYLOINFER_DFLY2_DRAFT"):
+                command.extend(["--dfly2-draft", dfly2_path])
         if request.moe_gpu_cache_gb is not None:
             command.extend(["--moe-gpu-cache-gb", str(request.moe_gpu_cache_gb)])
 
@@ -4674,7 +5026,9 @@ class RuntimePool:
             self.executable, self.backend, model=artifact.path
         )
         process_environment.update(self.runtime_environment)
-        from tyloinfer.server.runtime.disk_budget import DiskBudget
+        if request.dflash2_artifact_id:
+            process_environment.pop("TYLOINFER_MTP_NATIVE_GGUF", None)
+        from server.runtime.disk_budget import DiskBudget
         process_environment['TYLOINFER_DISK_BUDGET_DIR'] = str(DiskBudget().root)
         if self.backend == "cuda":
             process_environment.setdefault("TYLOINFER_MEMORY_ARCHITECTURE", memory_topology()["memory_architecture"])
@@ -4742,10 +5096,25 @@ class RuntimePool:
                 # Older expert containers use the resident CPU loader, followed
                 # by the same bounded GPU cache; they must not read SSD per step.
                 process_environment.setdefault("TYLOINFER_DISABLE_MOE_SSD_RANGES", "1")
+        if self.backend == 'cuda' and artifact.resource.format == 'gguf' and artifact.routed_expert_bytes > 0:
+            process_environment['TYLOINFER_MOE_HOST_CACHE_BYTES'] = str(self._cuda_expert_host_budget(artifact, request))
+            device_limit = self._cuda_device_vram_limit(request)
+            if device_limit is not None:
+                process_environment.setdefault('TYLOINFER_CUDA_VRAM_LIMIT_GIB', str(device_limit / float(1 << 30)))
+        qsa_mode = self._qsa_cache_mode(artifact, request)
+        qsa_plan = self._checkpoint_kv_budget(artifact, request) if qsa_mode != 'legacy' else None
+        if self.backend == 'cuda':
+            process_environment['TYLOINFER_QSA_CACHE_MODE'] = qsa_mode
+            if qsa_plan is not None:
+                process_environment.setdefault('TYLOINFER_QSA_TQ_DIRECTORY', str(self._prefix_cache_directory() / 'qsa-kv'))
+                logger.info('qsa_cache_policy mode=%s ram_required_bytes=%d working_set_bytes=%d gpu_budget_bytes=%d ssd_capacity_bytes=%d',
+                    qsa_mode, qsa_plan.ram_required_bytes, qsa_plan.ram_working_set_bytes,
+                    qsa_plan.gpu_budget_bytes, qsa_plan.ssd_capacity_bytes)
         process_environment["TYLOINFER_KV_TURBOQUANT_BITS"] = str(request.kv_quantization.bits if request.kv_quantization.enabled else 0)
         if self.backend == "cuda" and request.context_management is not None:
             defaults = request.context_management
-            process_environment["TYLOINFER_KV_VRAM_PREALLOCATED"] = "1" if defaults.automatic or defaults.vram_preallocated else "0"
+            preallocated = defaults.vram_preallocated or (defaults.reserve_percent is None and defaults.automatic)
+            process_environment["TYLOINFER_KV_VRAM_PREALLOCATED"] = "1" if preallocated else "0"
         if self.backend == "cuda":
             process_environment["TYLOINFER_KV_PLACEMENT"] = request.kv_memory.placement
             process_environment["TYLOINFER_KV_ALLOCATION"] = request.kv_memory.allocation
@@ -4755,6 +5124,8 @@ class RuntimePool:
                 process_environment["TYLOINFER_KV_GPU_BUDGET_BYTES"] = str(request.kv_memory.gpu_budget_bytes)
             ram_limit = self._kv_ram_limit(artifact, request)
             if ram_limit is not None:
+                if qsa_plan is not None:
+                    ram_limit = max(0, ram_limit - qsa_plan.ram_working_set_bytes)
                 process_environment["TYLOINFER_KV_RAM_LIMIT_BYTES"] = str(ram_limit)
         process_environment.pop("TYLOINFER_QSA_KV_BUDGET_BYTES", None)
         process_environment.pop("TYLOINFER_QSA_KV_TARGET_CONTEXT", None)
@@ -4767,6 +5138,10 @@ class RuntimePool:
             process_environment["TYLOINFER_QSA_KV_BUDGET_BYTES"] = str(request.qsa_kv_offload.budget_bytes)
             if self.backend == "cuda":
                 ram_budget = request.qsa_kv_offload.ram_budget_bytes
+                if artifact.resource.architecture.casefold() == "hy_v4_flash":
+                    process_environment["TYLOINFER_KV_PLACEMENT"] = "auto_ssd"
+                    if ram_budget is not None:
+                        process_environment["TYLOINFER_KV_RAM_LIMIT_BYTES"] = str(ram_budget)
                 if memory_topology()["memory_architecture"] == "unified":
                     ram_budget = 0
                 elif ram_budget is None:
@@ -4813,12 +5188,4 @@ class RuntimePool:
 
     @staticmethod
     def _process_resident_bytes(pid: int) -> int | None:
-        try:
-            output = subprocess.check_output(
-                ["ps", "-o", "rss=", "-p", str(pid)],
-                text=True,
-                timeout=1,
-            ).strip()
-            return int(output) * 1024 if output else None
-        except (OSError, ValueError, subprocess.SubprocessError):
-            return None
+        return process_resident_bytes(pid)

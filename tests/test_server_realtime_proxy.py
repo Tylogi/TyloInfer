@@ -41,7 +41,7 @@ def test_runtime_realtime_websocket_is_forwarded_without_protocol_translation(
         async with websockets.serve(upstream, "127.0.0.1", 0) as upstream_server:
             upstream_port = upstream_server.sockets[0].getsockname()[1]
             service = ServerService(
-                SessionStore(tmp_path / "tyloinfer.server.sqlite3"),
+                SessionStore(tmp_path / "server.sqlite3"),
                 OpenAIChatBackend(
                     HttpRuntimeClient(f"http://127.0.0.1:{upstream_port}")
                 ),

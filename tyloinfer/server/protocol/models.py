@@ -309,10 +309,15 @@ class ErrorDetail(ProtocolModel):
     details: dict[str, Any] = Field(default_factory=dict)
 
 
+class PromptTokenDetails(ProtocolModel):
+    cached_tokens: int = Field(ge=0)
+
+
 class TokenUsage(ProtocolModel):
     prompt_tokens: int = Field(ge=0)
     completion_tokens: int = Field(ge=0)
     total_tokens: int = Field(ge=0)
+    prompt_tokens_details: PromptTokenDetails | None = None
 
 
 class ToolFunctionDefinition(ProtocolModel):
@@ -542,6 +547,7 @@ class QsaKvStorageSettings(ProtocolModel):
 
 
 class KvMemorySettings(ProtocolModel):
+    qsa_mode: Literal["auto", "fp16", "affine8", "tq4", "legacy"] = "auto"
     placement: Literal["auto", "auto_ssd", "vram", "ram"] = "auto"
     allocation: Literal["preallocated", "dynamic"] = "preallocated"
     gpu_budget_bytes: int | None = Field(default=None, ge=1, le=1 << 50)
@@ -599,6 +605,8 @@ class ConfigureQsaKvOffloadRequest(ProtocolModel):
 
 
 class ModelLoadContextSettings(ProtocolModel):
+    reserve_percent: Literal[5, 10, 20] | None = None
+    precision: Literal[2, 2.5, 3, 3.5, 4, 6, 8, 16] | None = None
     automatic: bool = Field(default=True, strict=True)
     ssd_kv: bool = Field(default=False, strict=True)
     ram_preallocated: bool = Field(default=True, strict=True)
@@ -606,15 +614,29 @@ class ModelLoadContextSettings(ProtocolModel):
     kv_quantization: KvQuantizationSettings = Field(default_factory=KvQuantizationSettings)
 
 
+class ModelLoadPlan(ProtocolModel):
+    max_context: int
+    context_size: int | None
+    precision: float
+    precisions: list[float]
+    usable: bool
+    gpu_budget_bytes: int | None = None
+    reason: Literal['model_limit', 'memory_limit', 'memory_unavailable', 'precision_unsupported'] | None = None
+
+
 class ModelLoadRequest(ProtocolModel):
     model: str = Field(min_length=1, max_length=255)
     artifact_uri: str | None = Field(default=None, min_length=1)
     gguf_companions: list[Annotated[str, Field(min_length=1)]] = Field(default_factory=list, max_length=16)
+    dflash2_artifact_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+    dflash2_enabled: bool = True
+    replace_instance_id: UUID | None = None
     device_ids: list[str] = Field(default_factory=list)
     idle_ttl_seconds: int | None = Field(default=None, ge=0)
     pin: bool = False
     context_size: int | None = Field(default=None, ge=512, le=2147483647)
     yarn_enabled: bool | None = Field(default=None, strict=True)
+    jev_weights: Literal["stream", "vram"] = "stream"
     prefill_chunk_size: Literal["auto"] | Annotated[int, Field(ge=1, le=8192)] = "auto"
     moe_gpu_cache_gb: float | None = Field(
         default=None,
@@ -826,6 +848,8 @@ class RuntimeMemoryResources(ProtocolModel):
     prefix_cache_ram_blocks: int | None = Field(default=None, ge=0)
     ram_experts: bool | None = None
     ram_expert_bytes: int | None = Field(default=None, ge=0)
+    ram_embedding_bytes: int | None = Field(default=None, ge=0)
+    ram_weight_bytes: int | None = Field(default=None, ge=0)
     ram_kv: bool | None = None
     ram_kv_bytes: int | None = Field(default=None, ge=0)
     ram_kv_limit_bytes: int | None = Field(default=None, ge=0)
@@ -863,6 +887,8 @@ class RuntimeInstanceResource(ProtocolModel):
     pinned: bool = False
     mtp_supported: bool = False
     mtp_available: bool = False
+    dflash2_draft: str | None = None
+    dflash2_enabled: bool = False
     qsa_kv_offload_supported: bool = False
     kv_quantization_supported: bool = False
     kv_memory_supported: bool = False
@@ -876,6 +902,7 @@ class RuntimeInstanceResource(ProtocolModel):
 class UpdateRuntimeInstanceRequest(ProtocolModel):
     pinned: bool | None = None
     idle_ttl_seconds: int | None = Field(default=None, ge=0)
+    dflash2_enabled: bool | None = None
 
     @model_validator(mode="after")
     def validate_update(self) -> UpdateRuntimeInstanceRequest:
@@ -883,6 +910,8 @@ class UpdateRuntimeInstanceRequest(ProtocolModel):
             raise ValueError("at least one runtime policy field is required")
         if "pinned" in self.model_fields_set and self.pinned is None:
             raise ValueError("pinned must be boolean")
+        if "dflash2_enabled" in self.model_fields_set and self.dflash2_enabled is None:
+            raise ValueError("dflash2_enabled must be boolean")
         return self
 
 
@@ -922,14 +951,23 @@ class RuntimeLogList(ProtocolModel):
     data: list[RuntimeLogEntry]
 
 
+class JevWeightMemoryEstimate(ProtocolModel):
+    stream_vram_bytes: int = Field(ge=0)
+    stream_ram_bytes: int = Field(ge=0)
+    resident_vram_bytes: int = Field(ge=0)
+
+
 class ModelArtifactResource(ProtocolModel):
     id: str = Field(pattern=r"^[0-9a-f]{32}$")
     name: str = Field(min_length=1, max_length=255)
     architecture: str = Field(min_length=1, max_length=128)
     format: Literal["tq", "hf", "gguf"] = "tq"
-    asset_kind: Literal['model', 'ple', 'engram'] = 'model'
+    asset_kind: Literal['model', 'ple', 'engram', 'dflash2'] = 'model'
+    dflash2_target: str | None = Field(default=None, max_length=128)
     owned_file_bytes: int | None = Field(default=None, ge=0)
     gguf_companion_required: bool = False
+    structured_decisions: bool = False
+    jev_weight_memory: JevWeightMemoryEstimate | None = None
     shard_count: int = Field(ge=1)
     missing_shards: int = Field(default=0, ge=0)
     total_bytes: int = Field(ge=0)
@@ -992,12 +1030,14 @@ class ModelDirectoryList(ProtocolModel):
     files: list[ModelDirectoryFile] = Field(default_factory=list)
     can_open_directory: bool = False
     can_open_in_finder: bool = False
+    shortcuts: list[ModelDirectoryEntry] = Field(default_factory=list)
     data: list[ModelDirectoryEntry]
 
 
 class RegisterModelDirectoryRequest(ProtocolModel):
     directory_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     path: str | None = Field(default=None, min_length=1, max_length=4096)
+    file_name: str | None = Field(default=None, min_length=1, max_length=512)
 
     @model_validator(mode="after")
     def validate_source(self) -> RegisterModelDirectoryRequest:

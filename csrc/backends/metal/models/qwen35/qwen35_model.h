@@ -117,7 +117,8 @@ Qwen35TensorMetadata inspect_qwen35_tensor_metadata(
 void validate_qwen35_model_bindings(
     const MfqContainer& model,
     const Config& config,
-    const Qwen35TensorNames& names);
+    const Qwen35TensorNames& names,
+    bool trained_readout = false);
 
 MlxRmsNorm load_qwen35_rms_norm(
     const MfqContainer& model,

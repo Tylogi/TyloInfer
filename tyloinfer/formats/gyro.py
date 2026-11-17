@@ -1,7 +1,7 @@
 """GGUF Gyro row encodings; the normative codebook is from AgentionAI.
 
 Copyright 2026 AgentionAI (Laurent Zuijdwijk), Apache-2.0.
-See ``tyloinfer/_gyro/NOTICE`` for attribution and the upstream reference.
+See ``studio/_gyro/NOTICE`` for attribution and the upstream reference.
 """
 
 from __future__ import annotations
@@ -42,7 +42,7 @@ def row_bytes(format: str | int, columns: int) -> int:
 
 @lru_cache(maxsize=1)
 def codebook() -> np.ndarray:
-    value = np.frombuffer(files("tyloinfer._gyro").joinpath("codebook_f16.bin").read_bytes(), "<f2")
+    value = np.frombuffer(files("_gyro").joinpath("codebook_f16.bin").read_bytes(), "<f2")
     if value.size != 4096:
         raise ValueError("invalid Gyro codebook")
     return value.reshape(2048, 2)

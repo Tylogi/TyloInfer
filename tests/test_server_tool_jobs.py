@@ -28,7 +28,7 @@ def _download_disk_capacity(monkeypatch):
     import shutil
 
     capacity = shutil._ntuple_diskusage(4 << 30, 1 << 30, 3 << 30)
-    monkeypatch.setattr("tyloinfer.server.runtime.disk_budget.shutil.disk_usage", lambda _: capacity)
+    monkeypatch.setattr("server.runtime.disk_budget.shutil.disk_usage", lambda _: capacity)
 
 
 @pytest.fixture(autouse=True)
@@ -116,7 +116,7 @@ def _model(path: Path) -> None:
 def test_tool_process_retains_only_a_bounded_output_tail(
     tmp_path: Path, monkeypatch
 ) -> None:
-    import tyloinfer.server.services.tool_jobs as tool_jobs
+    import server.services.tool_jobs as tool_jobs
 
     class Context:
         def __init__(self) -> None:
@@ -163,8 +163,8 @@ def test_tool_process_retains_only_a_bounded_output_tail(
 @pytest.mark.parametrize('force_kill', [False, True])
 def test_cancelled_tool_stops_process_and_releases_download_locks(tmp_path, monkeypatch, system, force_kill):
     from types import SimpleNamespace
-    import tyloinfer.server.services.tool_jobs as tool_jobs
-    from tyloinfer.server.services.jobs import JobCancelledError
+    import server.services.tool_jobs as tool_jobs
+    from server.services.jobs import JobCancelledError
 
     async def run():
         calls = []
@@ -221,7 +221,7 @@ async def _wait(store: SessionStore, job_id) -> object:
     return store.get_job(job_id)
 
 
-def test_container_validation_and_workspace_path_boundary(tmp_path: Path) -> None:
+def test_workspace_path_boundary(tmp_path: Path) -> None:
     async def run() -> None:
         model_dir = tmp_path / "models"
         model_dir.mkdir()
@@ -232,15 +232,6 @@ def test_container_validation_and_workspace_path_boundary(tmp_path: Path) -> Non
             #!/usr/bin/env python3
             import sys
             print('MFQ container OK version=2 architecture=test shards=1 records=1')
-            """,
-        )
-        diagnostics = _executable(
-            tmp_path / "mfq-diagnostics",
-            """\
-            #!/usr/bin/env python3
-            import sys
-            assert '--check-mfq-container' in sys.argv
-            print('MFQ container OK via diagnostics')
             """,
         )
         python = _executable(
@@ -263,7 +254,6 @@ def test_container_validation_and_workspace_path_boundary(tmp_path: Path) -> Non
                 modelscope=None,
                 huggingface=None,
                 runtime=runtime,
-                diagnostics=diagnostics,
             ),
         )
         store = SessionStore(tmp_path / "jobs.sqlite3")
@@ -271,13 +261,6 @@ def test_container_validation_and_workspace_path_boundary(tmp_path: Path) -> Non
         kinds = {item.kind: item for item in manager.kinds().data}
         assert not {'model.quantize', 'calibrate.imatrix', 'artifact.import'} & kinds.keys()
         artifact = (await catalog.list()).data[0]
-
-        checked = await manager.submit(
-            CreateJobRequest(kind="model.validate", payload={"model": artifact.name})
-        )
-        result = await _wait(store, checked.id)
-        assert result.status == JobStatus.SUCCEEDED
-        assert result.result["summary"] == "MFQ container OK via diagnostics"
 
         with pytest.raises(Exception, match='workspace-relative'):
             handlers._input(str(tmp_path))

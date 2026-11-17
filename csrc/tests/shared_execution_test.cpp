@@ -116,6 +116,38 @@ void batch_test() {
         if (key == "continuous_batching_active" || key == "continuous_batching_prefilling") assert(value == 0);
 }
 
+void batch_prefix_cursor_test() {
+    struct CachedOps : BatchOps {
+        int& snapshots;
+        explicit CachedOps(int& value):snapshots(value) {}
+        std::size_t prepare(const std::shared_ptr<Request>& request) {
+            return request->id=="hot" ? 3 : 0;
+        }
+        std::size_t prefix_tokens(const std::shared_ptr<Request>&) const { return 3; }
+        void commit_prefix(const std::shared_ptr<Request>& request) {
+            if(request->prefill_offset==3)++snapshots;
+        }
+    };
+    int snapshots=0;
+    BatchExecution<CachedOps> ops(snapshots);
+    RequestExecutor executor(2);
+    std::map<std::string,InferenceMetrics> finished;
+    const auto drain=[&] {
+        for(int ticks=0;ticks<40 && !executor.empty();++ticks) {
+            const auto result=executor.step({"cold","hot"},ops);
+            for(const auto& event:result.events) {
+                assert(!std::holds_alternative<Failed>(event.data));
+                if(const auto* done=std::get_if<Completed>(&event.data))finished[event.id]=done->metrics;
+            }
+        }
+        assert(executor.empty());
+    };
+    executor.admit(batch_request("cold"),nullptr,batch_info(),ops);drain();
+    assert(snapshots==1 && finished["cold"].cached_tokens==0 && finished["cold"].prefill_tokens==5);
+    executor.admit(batch_request("hot"),nullptr,batch_info(),ops);drain();
+    assert(snapshots==1 && finished["hot"].cached_tokens==3 && finished["hot"].prefill_tokens==2);
+}
+
 void packed_prefill_plain_sample_test() {
     struct PackedOps : BatchOps {
         std::vector<std::vector<std::string>>& groups;
@@ -1511,7 +1543,8 @@ struct MediaTestOps {
     }
     tyloi::StepSequence<Tensor> vision(Tensor, Tensor, Tensor) {
         calls += 'V';
-        co_yield Tensor{{1, 4, 3}, 7};
+        Tensor result{{1, 4, 3}, 7};
+        co_yield std::move(result);
     }
     Tensor resample(Tensor t, Tensor) {
         calls += 'R';
@@ -1521,7 +1554,8 @@ struct MediaTestOps {
     void reset_audio() { calls += 'A'; }
     tyloi::StepSequence<Tensor> audio(Tensor, Tensor) {
         calls += 'U';
-        co_yield Tensor{{1, 3, 4}, 20};
+        Tensor result{{1, 3, 4}, 20};
+        co_yield std::move(result);
     }
     auto audio_lengths(Tensor) {
         calls += 'L';
@@ -1771,6 +1805,9 @@ struct ParameterLoader {
     static Tensor gdn(GdnWeights w, const tyloi::models::qwen4_exp::Config &) { return w[0]; }
     static Tensor qsa(QsaWeights w, const tyloi::models::qwen4_exp::Config &) { return w[0]; }
     template <class... Args> static Tensor moe(Args &&...) { return "moe"; }
+    Tensor dense_ffn(const std::string& p,const mfq::models::qwen4_exp::Config&) {
+        linear(p+".gate.weight");linear(p+".up.weight");return linear(p+".down.weight");
+    }
     static Tensor gated_mlp(Tensor gate, Tensor, Tensor, double) { return gate; }
     auto embedding(const std::string &name) {
         return std::pair{dense(name), std::array<int64_t, 2>{32, bad_shard ? 7 : 8}};
@@ -1794,7 +1831,7 @@ struct ParameterLoader {
 static void family_parameter_loading_test() {
     using namespace tyloi::models;
     qwen4_exp::Config q{};
-    q.hidden = 8; q.streams = 2; q.ngram = 2; q.ngram_heads = 1; q.shards = 2;
+    q.hidden = 8; q.streams = 2; q.ngram = 2; q.ngram_heads = 1; q.shards = 2;q.experts=8;
     q.layer_types = {"linear_attention", "full_attention"}; q.ple_layers = {1};
     q.predictor_layers = 3; // Predictor depth is independent of the backbone schedule.
     ParameterLoader qops;
@@ -1811,6 +1848,15 @@ static void family_parameter_loading_test() {
     }
     qops.bad_shard = true;
     try { qops.block(q, 0, false); assert(false); } catch (const std::runtime_error &) {}
+    auto dense_qsa=q;dense_qsa.experts=0;dense_qsa.streams=1;dense_qsa.ple_layers.clear();
+    ParameterLoader dense_ops;
+    const auto dense_block=dense_ops.block(dense_qsa,1,false);
+    assert(dense_block.ffn=="model.block.1.mlp.down.weight");
+    assert(dense_block.attention_gr=="model.block.1.attention.norm.weight" &&
+        dense_block.ffn_gr=="model.block.1.mlp.norm.weight");
+    assert(std::none_of(dense_ops.names.begin(),dense_ops.names.end(),[](const auto& name) {
+        return name.find("experts")!=std::string::npos || name.find("mhc")!=std::string::npos || name.find("router")!=std::string::npos;
+    }));
 
     glm5_next::Config g{};
     g.hidden = 8; g.predictor_layers = 3;
@@ -2040,6 +2086,7 @@ int main() {
     predictor_flow_test();
     nemotron_predictor_flow_test();
     batch_test();
+    batch_prefix_cursor_test();
     packed_prefill_plain_sample_test();
     batch_failure_test();
     batch_recoverable_failure_test();

@@ -41,7 +41,7 @@ NOW = datetime(2026, 8, 10, tzinfo=timezone.utc)
 
 
 def make_store(tmp_path) -> SessionStore:
-    return SessionStore(tmp_path / "tyloinfer.server.sqlite3")
+    return SessionStore(tmp_path / "server.sqlite3")
 
 
 def test_download_progress_data_survives_reopen_and_final_progress(tmp_path):
@@ -55,7 +55,7 @@ def test_download_progress_data_survives_reopen_and_final_progress(tmp_path):
 
 
 def test_session_persists_in_wal_mode(tmp_path) -> None:
-    path = tmp_path / "tyloinfer.server.sqlite3"
+    path = tmp_path / "server.sqlite3"
     store = SessionStore(path)
     created = store.create_session(
         CreateSessionRequest(model="model-a", mode=SessionMode.FULL_DUPLEX),

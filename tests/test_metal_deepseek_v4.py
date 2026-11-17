@@ -13,7 +13,7 @@ try:
 except RuntimeError:
     pytest.skip("Metal device unavailable", allow_module_level=True)
 
-from tyloinfer.kernels.metal.deepseek_v4 import (  # noqa: E402
+from kernels.metal.deepseek_v4 import (  # noqa: E402
     attention_dsv4_sparse,
     dsv4_build_decode_plan,
     dsv4_build_prefill_plan,
@@ -25,7 +25,7 @@ from tyloinfer.kernels.metal.deepseek_v4 import (  # noqa: E402
     dsv4_indexer_scores_decode,
     dsv4_topk512,
 )
-from tyloinfer.kernels.metal.deepseek_v4_hc import (  # noqa: E402
+from kernels.metal.deepseek_v4_hc import (  # noqa: E402
     dsv4_hc_post,
     dsv4_hc_pre,
 )

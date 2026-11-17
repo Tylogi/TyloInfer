@@ -51,9 +51,9 @@ def test_moe_role_estimates_keep_embedding_in_ram_and_ple_on_ssd():
 
 def test_local_and_remote_dense_ple_estimates_match(tmp_path):
     import numpy as np
-    from tyloinfer.formats.header import FileHeader
-    from tyloinfer.formats.io import save
-    from tyloinfer.server.state.catalog import ModelCatalog
+    from formats.header import FileHeader
+    from formats.io import save
+    from server.state.catalog import ModelCatalog
 
     path = tmp_path / 'model.tq'
     save(path, FileHeader(model_arch='test', version=2), {
@@ -209,7 +209,7 @@ def test_embedded_config_reads_only_the_small_asset_range():
 
 
 def test_parameter_metadata_and_mtp_survive_catalog_snapshot(tmp_path):
-    from tyloinfer.server.protocol.models import ModelCacheProfile, ModelParameterBreakdown
+    from server.protocol.models import ModelCacheProfile, ModelParameterBreakdown
     import time
 
     catalog = HubCatalog(cache_path=tmp_path / 'hub.json')
@@ -231,7 +231,7 @@ def test_parameter_metadata_and_mtp_survive_catalog_snapshot(tmp_path):
 
 
 def test_default_source_prefers_inspected_metadata_and_keeps_source_order_on_ties():
-    from tyloinfer.server.protocol.models import ModelCacheProfile
+    from server.protocol.models import ModelCacheProfile
 
     catalog = HubCatalog()
     catalog._discovered_sources.update((provider, 'Tylogi/DeepSeek-V4-Flash-0731-EW-TQ')
@@ -277,7 +277,7 @@ def test_dynamic_model_identity_description_and_publication_sort(monkeypatch):
 
 
 def test_discovered_models_get_capabilities_from_metadata_not_a_builtin_catalog():
-    from tyloinfer.server.protocol.models import ModelParameterBreakdown
+    from server.protocol.models import ModelParameterBreakdown
 
     catalog = HubCatalog()
     repo = 'Tylogi/New-Model-TQ'

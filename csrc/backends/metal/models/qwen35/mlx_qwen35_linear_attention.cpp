@@ -71,11 +71,12 @@ std::optional<array> load_optional_dense_vector(
 
 std::optional<MlxLinear> load_optional_linear(
     const MfqContainer& model,
-    const std::optional<std::string>& name) {
+    const std::optional<std::string>& name,
+    MlxLinear::GgufAccess gguf_access) {
     if (!name.has_value() || !model.contains(*name)) {
         return std::nullopt;
     }
-    return MlxLinear::load(model, *name);
+    return MlxLinear::load(model, *name, gguf_access);
 }
 
 bool is_conv_weight_shape(
@@ -121,7 +122,8 @@ MlxQwen35LinearAttentionBlock::load(
     const MfqContainer& model,
     const Config& config,
     const Qwen35TensorNames& names,
-    std::size_t layer_index) {
+    std::size_t layer_index,
+    MlxLinear::GgufAccess gguf_access) {
     if (layer_index >=
         static_cast<std::size_t>(config.num_hidden_layers)) {
         throw std::runtime_error(
@@ -135,9 +137,9 @@ MlxQwen35LinearAttentionBlock::load(
 
     const auto resolved = names.layer(layer_index);
     auto split_qk =
-        load_optional_linear(model, resolved.linear_qk);
+        load_optional_linear(model, resolved.linear_qk, gguf_access);
     auto split_value =
-        load_optional_linear(model, resolved.linear_value);
+        load_optional_linear(model, resolved.linear_value, gguf_access);
     const bool split_input =
         split_qk.has_value() && split_value.has_value();
     if (split_qk.has_value() != split_value.has_value()) {
@@ -148,7 +150,7 @@ MlxQwen35LinearAttentionBlock::load(
     std::optional<MlxLinear> combined_qkv;
     if (!split_input) {
         combined_qkv =
-            MlxLinear::load(model, resolved.linear_qkv);
+            MlxLinear::load(model, resolved.linear_qkv, gguf_access);
     }
 
     auto convolution_weight =
@@ -168,9 +170,9 @@ MlxQwen35LinearAttentionBlock::load(
         std::move(combined_qkv),
         std::move(split_qk),
         std::move(split_value),
-        MlxLinear::load(model, resolved.linear_z),
-        MlxLinear::load(model, resolved.linear_alpha),
-        MlxLinear::load(model, resolved.linear_beta),
+        MlxLinear::load(model, resolved.linear_z, gguf_access),
+        MlxLinear::load(model, resolved.linear_alpha, gguf_access),
+        MlxLinear::load(model, resolved.linear_beta, gguf_access),
         std::move(convolution_weight),
         std::move(convolution_bias),
         load_dense_vector(model, resolved.linear_dt_bias),
@@ -178,13 +180,13 @@ MlxQwen35LinearAttentionBlock::load(
         MlxRmsNorm(
             load_dense_vector(model, resolved.linear_norm),
             static_cast<float>(config.rms_norm_eps)),
-        MlxLinear::load(model, resolved.linear_output),
+        MlxLinear::load(model, resolved.linear_output, gguf_access),
         load_qwen35_rms_norm(
             model,
             resolved.ffn_norm,
             config.rms_norm_eps,
             config.legacy_tensor_layout.norm_weight_offset),
-        MlxQwen35DenseSwiGlu::load(model, resolved));
+        MlxQwen35DenseSwiGlu::load(model, resolved, gguf_access));
 }
 
 MlxQwen35LinearAttentionBlock::MlxQwen35LinearAttentionBlock(
@@ -521,7 +523,7 @@ MlxQwen35LinearAttentionBlock::snapshot_cache(bool detached) const {
         : cache_.view();
     auto convolution = tyloi::metal::array(snapshot.convolution);
     auto recurrent = tyloi::metal::array(snapshot.recurrent);
-    if (detached) mlx::core::eval(convolution, recurrent);
+    if (detached) detail::eval_with_timing({convolution, recurrent});
     return {
         std::move(convolution),
         std::move(recurrent),
@@ -583,6 +585,17 @@ array MlxQwen35LinearAttentionBlock::forward(
 }
 
 array MlxQwen35LinearAttentionBlock::forward(
+    const array& input,
+    int position_offset,
+    bool use_cache) {
+    auto residual = input + forward_attention(input, position_offset, use_cache);
+    tyloi::metal::profile_eval("qwen35.linear_attention.output", residual);
+    residual = residual + forward_feed_forward(residual);
+    tyloi::metal::profile_eval("qwen35.ffn", residual);
+    return residual;
+}
+
+array MlxQwen35LinearAttentionBlock::forward_attention(
     const array& input,
     int position_offset,
     bool use_cache) {
@@ -711,11 +724,7 @@ array MlxQwen35LinearAttentionBlock::forward(
         auto projected = output_(decoded.output);
         if (projected.dtype() != activation_dtype)
             projected = mlx::core::astype(projected, activation_dtype);
-        auto residual = input + projected;
-        tyloi::metal::profile_eval("qwen35.linear_attention.output", residual);
-        residual = residual + ffn_.forward_normalized(residual, ffn_norm_);
-        tyloi::metal::profile_eval("qwen35.ffn", residual);
-        return residual;
+        return projected;
     }
     const auto beta = mlx::core::sigmoid(beta_logits);
     if (tyloi::profiling::active()) {
@@ -812,20 +821,28 @@ array MlxQwen35LinearAttentionBlock::forward(
     const auto gated_value =
         normalized_value *
         (z * mlx::core::sigmoid(z));
-    auto residual = input + output_(
-        mlx::core::astype(
-            gated_value,
-            activation_dtype));
-    tyloi::metal::profile_eval("qwen35.linear_attention.output", residual);
-    residual = residual + ffn_.forward_normalized(residual, ffn_norm_);
-    tyloi::metal::profile_eval("qwen35.ffn", residual);
-    return residual;
+    return output_(mlx::core::astype(gated_value, activation_dtype));
 }
 
 array MlxQwen35LinearAttentionBlock::forward_speculative(
     const array& input,
     int position_offset,
     int confirmed_tokens) {
+    return forward_speculative_impl(input, position_offset, confirmed_tokens, false);
+}
+
+array MlxQwen35LinearAttentionBlock::forward_attention_speculative(
+    const array& input,
+    int position_offset,
+    int confirmed_tokens) {
+    return forward_speculative_impl(input, position_offset, confirmed_tokens, true);
+}
+
+array MlxQwen35LinearAttentionBlock::forward_speculative_impl(
+    const array& input,
+    int position_offset,
+    int confirmed_tokens,
+    bool attention_only) {
     if (input.ndim() != 3 || input.shape(0) <= 0 ||
         input.shape(1) <= confirmed_tokens || confirmed_tokens <= 0 ||
         input.shape(2) != config_.hidden_size) {
@@ -858,7 +875,8 @@ array MlxQwen35LinearAttentionBlock::forward_speculative(
     projected_.tokens = tokens;
     projected_.split = true;
     try {
-        return forward(input, position_offset, true);
+        return attention_only ? forward_attention(input, position_offset, true)
+                              : forward(input, position_offset, true);
     } catch (...) {
         const auto saved = cache_.checkpoint();
         cache_.view() = saved.state;

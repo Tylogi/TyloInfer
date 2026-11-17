@@ -1,6 +1,8 @@
 #include "qwen35_model.h"
 
 #include "engine/weights/encoding/quant/nint_blob.h"
+#include "tyloinfer/channel_fp8.h"
+#include "tyloinfer/loop_layer_plan.h"
 #if TYLOINFER_ENABLE_MFQ_COMPAT
 #include "mlx_nint.h"
 #include "mlx_nint8_zero.h"
@@ -122,7 +124,8 @@ bool is_dense_float_dtype(const std::string& dtype) {
 }
 
 bool is_supported_linear_dtype(const std::string& dtype) {
-    return is_dense_float_dtype(dtype) || dtype == "TQ" || is_mx_dtype(dtype) || is_gguf_dtype(dtype)
+    return is_dense_float_dtype(dtype) || dtype == "TQ" || is_mx_dtype(dtype) || is_gguf_dtype(dtype) ||
+        dtype == channel_fp8::dtype
 #if TYLOINFER_ENABLE_MFQ_COMPAT
         || is_nint_dtype(dtype) || is_nint8_zero_dtype(dtype) || is_vq_dtype(dtype)
 #endif
@@ -296,7 +299,7 @@ Qwen35TensorMetadata inspect_qwen35_tensor_metadata(
     Qwen35TensorMetadata metadata;
     metadata.dtype = record.dtype;
 
-    if (is_gguf_dtype(record.dtype)) {
+    if (is_gguf_dtype(record.dtype) || record.dtype == channel_fp8::dtype) {
         metadata.shape = model.tensor_shape(name);
         metadata.packed = true;
         metadata.axis = 0;
@@ -455,7 +458,8 @@ Qwen35TensorMetadata inspect_qwen35_tensor_metadata(
 void validate_qwen35_model_bindings(
     const MfqContainer& model,
     const Config& config,
-    const Qwen35TensorNames& names) {
+    const Qwen35TensorNames& names,
+    bool trained_readout) {
     require_tensor(
         model,
         names.token_embedding,
@@ -472,7 +476,7 @@ void validate_qwen35_model_bindings(
             names.output,
             {config.vocab_size, config.hidden_size},
             false);
-    } else if (!config.tie_word_embeddings) {
+    } else if (!config.tie_word_embeddings && !trained_readout) {
         throw std::runtime_error(
             "Qwen3.5 model is missing untied output tensor: " +
             names.output);
@@ -481,7 +485,7 @@ void validate_qwen35_model_bindings(
     for (std::size_t index = 0;
          index < config.layer_types.size();
          ++index) {
-        const auto layer = names.layer(index);
+        const auto layer = names.layer(config.weight_layer(index));
         require_tensor(
             model,
             layer.attention_norm,

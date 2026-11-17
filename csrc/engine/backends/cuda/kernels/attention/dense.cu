@@ -16,6 +16,7 @@
 #include <cfloat>
 #include <climits>
 #include <cstdlib>
+#include <type_traits>
 #include <utility>
 
 #include "../reduce.cuh"
@@ -623,7 +624,7 @@ __global__ void attention_cache_decode_split_reduce_kernel(
     }
 }
 
-template <int BD, typename scalar_t>
+template <int BD, typename scalar_t, bool Relative>
 __global__ void attention_cache_swa_kernel(
     const scalar_t* __restrict__ q,
     const scalar_t* __restrict__ k,
@@ -631,7 +632,7 @@ __global__ void attention_cache_swa_kernel(
     const int64_t* __restrict__ seq_len,
     scalar_t* __restrict__ out,
     int Hq, int Hk, int T, int capacity, int D, int rep,
-    int window, float scale)
+    int window, float scale, const float* relative_bias, const float* sinks, int extent)
 {
     constexpr int NW = BD / 32;
     const int qv = blockIdx.x;
@@ -650,8 +651,8 @@ __global__ void attention_cache_swa_kernel(
     if (tid < D) q_s[tid] = (float)q[(size_t)qv * D + tid];
     __syncthreads();
 
-    float m = -1e30f;
-    float l = 0.0f;
+    float m = Relative ? sinks[qv] : -1e30f;
+    float l = Relative ? 1.0f : 0.0f;
     float O = 0.0f;
     for (int64_t pos = start; pos < end; ++pos) {
         const int slot = (int)(pos % capacity);
@@ -659,7 +660,11 @@ __global__ void attention_cache_swa_kernel(
         const float kd = tid < D ? (float)k[kv_idx] : 0.0f;
         float dot = tid < D ? q_s[tid] * kd : 0.0f;
         dot = block_sum<NW>(dot);
-        const float score = dot * scale;
+        const auto distance = qpos - pos;
+        float score = dot * scale;
+        if constexpr (Relative) {
+            if (distance < extent) score += relative_bias[int64_t(qv) * extent + distance];
+        }
         const float m_new = fmaxf(m, score);
         const float fac = expf(m - m_new);
         const float p = expf(score - m_new);
@@ -671,7 +676,7 @@ __global__ void attention_cache_swa_kernel(
     if (tid < D) out[(size_t)qv * D + tid] = (scalar_t)(O / (l > 0.0f ? l : 1.0f));
 }
 
-template <int BD, typename scalar_t>
+template <int BD, typename scalar_t, bool Relative>
 __global__ void attention_cache_swa_split_part_kernel(
     const scalar_t* __restrict__ q,
     const scalar_t* __restrict__ k,
@@ -681,7 +686,7 @@ __global__ void attention_cache_swa_split_part_kernel(
     float* __restrict__ partial_m,
     float* __restrict__ partial_l,
     int Hq, int Hk, int T, int capacity, int D, int rep,
-    int window, int parts, float scale)
+    int window, int parts, float scale, const float* relative_bias, const float* sinks, int extent)
 {
     constexpr int NW = BD / 32;
     const int part = blockIdx.x % parts;
@@ -704,8 +709,9 @@ __global__ void attention_cache_swa_split_part_kernel(
     if (tid < D) q_s[tid] = (float)q[(size_t)qv * D + tid];
     __syncthreads();
 
-    float m = -1e30f;
-    float l = 0.0f;
+    const bool has_sink = Relative && part == 0;
+    float m = has_sink ? sinks[qv] : -1e30f;
+    float l = has_sink ? 1.0f : 0.0f;
     float O = 0.0f;
     for (int64_t pos = start; pos < end; ++pos) {
         const int slot = (int)(pos % capacity);
@@ -713,7 +719,11 @@ __global__ void attention_cache_swa_split_part_kernel(
         const float kd = tid < D ? (float)k[kv_idx] : 0.0f;
         float dot = tid < D ? q_s[tid] * kd : 0.0f;
         dot = block_sum<NW>(dot);
-        const float score = dot * scale;
+        const auto distance = qpos - pos;
+        float score = dot * scale;
+        if constexpr (Relative) {
+            if (distance < extent) score += relative_bias[int64_t(qv) * extent + distance];
+        }
         const float m_new = fmaxf(m, score);
         const float fac = expf(m - m_new);
         const float p = expf(score - m_new);
@@ -725,8 +735,60 @@ __global__ void attention_cache_swa_split_part_kernel(
     const size_t stat = (size_t)qv * parts + part;
     if (tid < D) partial_o[stat * D + tid] = O;
     if (tid == 0) {
-        partial_m[stat] = start < end ? m : -1e30f;
-        partial_l[stat] = start < end ? l : 0.0f;
+        partial_m[stat] = m;
+        partial_l[stat] = l;
+    }
+}
+
+template<int D,class Scalar,bool Split,int Warps>
+__global__ void relative_swa_warp(
+    const Scalar* q,const Scalar* k,const Scalar* v,const int64_t* lengths,
+    const float* bias,const float* sinks,Scalar* output,float* partial_output,
+    float* partial_max,float* partial_sum,int total,int heads,int kv_heads,int tokens,
+    int capacity,int window,int extent,int parts,float scale) {
+    const int lane=threadIdx.x%32;
+    const int row=blockIdx.x*Warps+threadIdx.x/32;
+    if (row>=total*parts) return;
+    const int part=row%parts,query=row/parts;
+    const int batch=query/(tokens*heads);
+    const int key_head=query/tokens%heads/(heads/kv_heads);
+    const int64_t qpos=lengths[batch]-tokens+query%tokens;
+    const int64_t end=qpos+1;
+    const int64_t start=max(int64_t(0),end-window);
+    const int64_t first=start+(end-start)*part/parts;
+    const int64_t last=start+(end-start)*(part+1)/parts;
+    const auto bank=(int64_t(batch)*kv_heads+key_head)*capacity*D;
+    float q_values[D/32],acc[D/32]{};
+    for (int i=0;i<D/32;++i) q_values[i]=float(q[int64_t(query)*D+lane+i*32]);
+    float maximum=part==0?sinks[query]:-1e30f;
+    float denominator=part==0?1.f:0.f;
+    int slot=int(first%capacity);
+    for (auto token=first;token<last;++token) {
+        const auto at=bank+int64_t(slot)*D+lane;
+        float dot=0;
+        #pragma unroll
+        for (int i=0;i<D/32;++i) dot+=q_values[i]*float(k[at+i*32]);
+        for (int offset=16;offset;offset/=2) dot+=__shfl_down_sync(0xffffffff,dot,offset);
+        const auto distance=qpos-token;
+        float score=__shfl_sync(0xffffffff,dot,0)*scale;
+        if (distance<extent) score+=bias[int64_t(query)*extent+distance];
+        const float next=fmaxf(maximum,score);
+        const float prev=expf(maximum-next);
+        const float value=expf(score-next);
+        #pragma unroll
+        for (int i=0;i<D/32;++i) acc[i]=acc[i]*prev+value*float(v[at+i*32]);
+        denominator=denominator*prev+value;
+        maximum=next;
+        if (++slot==capacity) slot=0;
+    }
+    if constexpr (Split) {
+        #pragma unroll
+        for (int i=0;i<D/32;++i) partial_output[int64_t(row)*D+lane+i*32]=acc[i];
+        if (!lane) {partial_max[row]=maximum;partial_sum[row]=denominator;}
+    } else {
+        const float inv=denominator>0?1.f/denominator:1.f;
+        #pragma unroll
+        for (int i=0;i<D/32;++i) output[int64_t(query)*D+lane+i*32]=Scalar(acc[i]*inv);
     }
 }
 
@@ -758,14 +820,34 @@ template<int BD,class T> void split_t(const Args& a,cudaStream_t s) {
     else attention_cache_decode_split_part_kernel<BD,T><<<total*a.parts,BD,shared,s>>>(q,k,v,a.lengths,a.partial_o,a.partial_m,a.partial_l,a.batch,a.heads,a.kv_heads,a.keys,a.width,rep,a.parts,a.workspace_parts,a.scale,int(a.dynamic_parts));
     attention_cache_decode_split_reduce_kernel<BD,T><<<total,BD,0,s>>>(a.partial_o,a.partial_m,a.partial_l,a.lengths,static_cast<T*>(a.out),total,a.heads,a.parts,a.workspace_parts,a.width,int(a.dynamic_parts));
 }
-template<int BD,class T> void swa_t(const Args& a,cudaStream_t s) {
+template<int BD,class T,bool Relative> void swa_impl(const Args& a,cudaStream_t s) {
     const int total=a.batch*a.heads*a.tokens,rep=a.heads/a.kv_heads,shared=a.width*sizeof(float);
     auto q=static_cast<const T*>(a.q);auto k=static_cast<const T*>(a.k);auto v=static_cast<const T*>(a.v);auto out=static_cast<T*>(a.out);
-    if(a.parts==1) attention_cache_swa_kernel<BD,T><<<total,BD,shared,s>>>(q,k,v,a.lengths,out,a.heads,a.kv_heads,a.tokens,a.keys,a.width,rep,a.window,a.scale);
+    if constexpr(Relative && (BD==64 || BD==128 || BD==256)) {
+        if(a.width==BD) {
+            const auto launch=[&]<int Warps,bool Split>() {
+                relative_swa_warp<BD,T,Split,Warps><<<(total*a.parts+Warps-1)/Warps,Warps*32,0,s>>>(
+                    q,k,v,a.lengths,a.relative_bias,a.sinks,out,a.partial_o,a.partial_m,a.partial_l,
+                    total,a.heads,a.kv_heads,a.tokens,a.keys,a.window,a.relative_extent,a.parts,a.scale);
+                if constexpr(Split)attention_split_reduce_kernel<BD,T><<<total,BD,0,s>>>(
+                    a.partial_o,a.partial_m,a.partial_l,out,total,a.parts,a.width);
+            };
+            if(a.parts>1 && total>=128)launch.template operator()<4,true>();
+            else if(a.parts>1)launch.template operator()<1,true>();
+            else if(total<256)launch.template operator()<1,false>();
+            else launch.template operator()<4,false>();
+            return;
+        }
+    }
+    if(a.parts==1) attention_cache_swa_kernel<BD,T,Relative><<<total,BD,shared,s>>>(q,k,v,a.lengths,out,a.heads,a.kv_heads,a.tokens,a.keys,a.width,rep,a.window,a.scale,a.relative_bias,a.sinks,a.relative_extent);
     else {
-        attention_cache_swa_split_part_kernel<BD,T><<<total*a.parts,BD,shared,s>>>(q,k,v,a.lengths,a.partial_o,a.partial_m,a.partial_l,a.heads,a.kv_heads,a.tokens,a.keys,a.width,rep,a.window,a.parts,a.scale);
+        attention_cache_swa_split_part_kernel<BD,T,Relative><<<total*a.parts,BD,shared,s>>>(q,k,v,a.lengths,a.partial_o,a.partial_m,a.partial_l,a.heads,a.kv_heads,a.tokens,a.keys,a.width,rep,a.window,a.parts,a.scale,a.relative_bias,a.sinks,a.relative_extent);
         attention_split_reduce_kernel<BD,T><<<total,BD,0,s>>>(a.partial_o,a.partial_m,a.partial_l,out,total,a.parts,a.width);
     }
+}
+template<int BD,class T> void swa_t(const Args& a,cudaStream_t s) {
+    if(a.relative_bias || a.sinks)swa_impl<BD,T,true>(a,s);
+    else swa_impl<BD,T,false>(a,s);
 }
 #define ATTENTION_DISPATCH(F) \
     if(a.type==NumericType::f16) { if(a.width<=64)F<64,half>(a,s);else if(a.width<=128)F<128,half>(a,s);else if(a.width<=256)F<256,half>(a,s);else F<512,half>(a,s); } \

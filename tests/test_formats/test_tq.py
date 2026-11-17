@@ -98,8 +98,8 @@ def test_reject_reserved_row_descriptor_bits(bit):
 
 
 def test_model_container_roundtrip(tmp_path):
-    from tyloinfer.formats.header import FileHeader
-    from tyloinfer.formats.io import open_mmap, save
+    from formats.header import FileHeader
+    from formats.io import open_mmap, save
     t = tensor_fixture()
     path = tmp_path / "tq.tq"
     save(path, FileHeader(version=2, model_arch="tq_test",

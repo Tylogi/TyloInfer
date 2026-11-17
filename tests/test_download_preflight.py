@@ -58,7 +58,7 @@ def test_incomplete_downloads_and_other_destinations_are_not_blocked(tmp_path, s
         files = [HubModelFile(name='first.tq', byte_size=5), HubModelFile(name='second.tq', byte_size=6)]
         hub = SimpleNamespace(download_files=AsyncMock(return_value=SimpleNamespace(files=files)))
         service = ServerService(SessionStore(tmp_path / 'state.sqlite3'), FakeBackend(), hub_catalog=hub, tool_handlers=handlers)
-        from tyloinfer.server.protocol.models import CreateJobRequest
+        from server.protocol.models import CreateJobRequest
         await service._check_download_job(CreateJobRequest(kind='download.modelscope', payload=payload))
         if state == 'different_folder':
             hub.download_files.assert_not_called()
@@ -68,8 +68,8 @@ def test_incomplete_downloads_and_other_destinations_are_not_blocked(tmp_path, s
 
 def test_concurrent_submissions_reuse_one_download_task(tmp_path):
     async def run():
-        from tyloinfer.server.protocol.models import CreateJobRequest
-        from tyloinfer.server.services.jobs import JobManager
+        from server.protocol.models import CreateJobRequest
+        from server.services.jobs import JobManager
         handlers = make_handlers(tmp_path)
         store = SessionStore(tmp_path / 'state.sqlite3')
         waiting = asyncio.Event()

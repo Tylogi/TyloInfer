@@ -30,7 +30,7 @@ def build_openapi_schema() -> dict[str, Any]:
         "frameSchema": "#/components/schemas/RealtimeFrame",
         "events": REALTIME_EVENTS,
     }
-    from tyloinfer.server.protocol.models import RealtimeFrame
+    from server.protocol.models import RealtimeFrame
 
     realtime_schema = RealtimeFrame.model_json_schema(ref_template="#/components/schemas/{model}")
     nested_schemas = realtime_schema.pop("$defs", {})

@@ -9,16 +9,17 @@ import { formatNumber } from '../../app/formatters';
 import { ModelPressureBars } from './ModelMemoryPressure';
 import { availableResidentMemory, hasSeparateVram } from '../runtime/memoryArchitecture';
 import { ModelDeleteDialog } from './ModelDeleteDialog';
-import { availableLoadMemory } from './loadMemoryEstimate';
+import { availableLoadPools, estimateModelWeights } from './loadMemoryEstimate';
+import { readLoadContext } from './loadContextDefaults';
 import { serverCapabilities } from '../../app/serverCapabilities';
 import { groupCheckpoints } from './checkpointGroups';
 
 /** Render catalog artifacts and connect lifecycle actions to their human-readable names. */
-export function LocalCheckpoints({ catalog }: { catalog: ReturnType<typeof useModelCatalog> }) {
+export function LocalCheckpoints({ catalog, capabilities: suppliedCapabilities = {}, companionMode = 'both' }: { catalog: ReturnType<typeof useModelCatalog>; capabilities?: { files?: boolean; settings?: boolean; deletion?: boolean; companions?: boolean }; companionMode?: 'path' | 'registered-id' | 'both' }) {
   const { tr } = useSettings();
   const { runtime, artifacts, busy, instances, modelFilter,
     setModelFilter, filteredArtifacts, unloadInstance, loadArtifact, chooseModelDirectory, openModelFiles, prepareModelDeletion } = catalog;
-  const capabilities = serverCapabilities();
+  const capabilities = { ...serverCapabilities(), ...suppliedCapabilities };
   const [status, setStatus] = useState('all');
   const [architecture, setArchitecture] = useState('all');
   const [format, setFormat] = useState('all');
@@ -28,21 +29,22 @@ export function LocalCheckpoints({ catalog }: { catalog: ReturnType<typeof useMo
   const isComponent = (item: typeof artifacts[number]) => !!item.asset_kind && item.asset_kind !== 'model';
   const components = artifacts.filter(isComponent).length;
   useEffect(() => { setCompanions({}); }, [catalog.connectionRevision]);
-  const isLoaded = (name: string) => instances.some(item => item.model === name && item.state !== 'failed') || name === runtime?.model;
+  const activeInstances = new Map(instances.filter(item => item.state !== 'failed').map(item => [item.model, item]));
   const visibleArtifacts = filteredArtifacts.filter(item =>
     (architecture === 'all' || item.architecture === architecture) && (format === 'all' || item.format === format) &&
-    (status === 'all' || status === 'loaded' && isLoaded(item.name) || status === 'loadable' && item.loadable ||
+    (status === 'all' || status === 'loaded' && activeInstances.has(item.name) || status === 'loadable' && item.loadable ||
       status === 'incomplete' && !item.complete || status === 'components' && isComponent(item) || status === 'unavailable' && !item.loadable && !isComponent(item)))
     .sort((a, b) => sort === 'name' ? a.name.localeCompare(b.name) : sort === 'size'
       ? b.total_bytes - a.total_bytes : (Date.parse(b.modified_at) || 0) - (Date.parse(a.modified_at) || 0));
-  const families = groupCheckpoints(visibleArtifacts);
+  const families = groupCheckpoints(visibleArtifacts, artifacts);
   const filterCount = [status, architecture, format].filter(value => value !== 'all').length;
   const separate = hasSeparateVram(runtime);
-  const available = separate ? runtime?.runtime_memory_headroom_bytes : availableResidentMemory(runtime);
-  const loadMemory = availableLoadMemory(runtime, catalog.loadDeviceIds);
-  const system = separate ? { physical_memory_bytes: runtime?.host_memory_total_bytes, memory_pools: [
-    { kind: 'vram' as const, capacity_bytes: runtime?.device_memory_total_bytes },
-    { kind: 'ram' as const, capacity_bytes: runtime?.host_memory_total_bytes },
+  const available = availableResidentMemory(runtime);
+  const { vram, ram } = availableLoadPools(runtime, catalog.loadDeviceIds);
+  const loadMemory = separate ? vram == null || ram == null ? null : vram + ram : available;
+  const system = separate ? { memory_pools: [
+    { kind: 'vram' as const, capacity_bytes: vram },
+    { kind: 'ram' as const, capacity_bytes: ram },
   ] } : undefined;
   const gib = (bytes?: number | null) => bytes == null ? '—' : `${formatNumber(bytes / 2 ** 30, 1)} GiB`;
   return (
@@ -75,7 +77,7 @@ export function LocalCheckpoints({ catalog }: { catalog: ReturnType<typeof useMo
         <div className="checkpoint-family-groups">
           {families.map((family, familyIndex) => <TMPanel className="model-catalog-panel model-library-panel checkpoint-family-panel" key={family.key}>
             <header className="checkpoint-family-heading">
-              <h3>{family.name || tr('其它', 'Other')}</h3>
+              <h3>{family.key === 'jev' ? tr('Jev 决策模型', 'Jev decision models') : family.name || tr('其它', 'Other')}</h3>
               <span>{(() => {
                 const count = family.models.reduce((sum, group) => sum + group.artifacts.filter(isComponent).length, 0);
                 return tr(`${family.count - count} 个版本${count ? ` · ${count} 个配套资产` : ''}`,
@@ -88,12 +90,22 @@ export function LocalCheckpoints({ catalog }: { catalog: ReturnType<typeof useMo
                 <h4 className="checkpoint-model-heading" id={`${headingId}-${familyIndex}-${modelIndex}`}>{group.name}</h4>
             {group.artifacts.map((item) => {
               const component = isComponent(item);
+              const companion = companions[item.id]?.trim();
+              const isCompanionId = /^[0-9a-f]{32}$/.test(companion || '');
+              const validCompanion = Boolean(companion && (companionMode === 'path'
+                || (companionMode === 'both' && /^(?:\/(?!\/)|[A-Za-z]:[\\/])/.test(companion))
+                || artifacts.some(candidate => candidate.id === companion && candidate.id !== item.id && candidate.format === 'gguf' && candidate.complete === true && isCompanionId)));
               const componentLabel = item.asset_kind === 'engram' ? tr('可独立使用的Engram', 'Independently usable Engram')
-                : tr('可独立使用的PLE', 'Independently usable PLE');
-              const instance = instances.find(
-                (candidate) => candidate.model === item.name && candidate.state !== 'failed',
-              );
-              const loaded = Boolean(instance) || item.name === runtime?.model;
+                : item.asset_kind === 'dflash2' ? item.architecture === 'dfly2' ? tr('DFly2 草稿', 'DFly2 draft')
+                  : item.architecture === 'dspark' ? tr('DSpark 草稿', 'DSpark draft')
+                  : item.dflash2_target ? tr('DFlash2 草稿', 'DFlash2 draft')
+                  : tr('DFlash2 草稿 · 目标未知', 'DFlash2 draft · Target unknown') : tr('可独立使用的PLE', 'Independently usable PLE');
+              const instance = activeInstances.get(item.name);
+              const loaded = Boolean(instance);
+              const placement = instance?.memory?.ram_weight_bytes != null
+                ? instance.memory.ram_weight_bytes > 0 ? 'stream' : 'vram'
+                : (catalog.loadContextForModel?.(item.name) ?? readLoadContext(item.name)).jev_weights ?? 'stream';
+              const memory = estimateModelWeights(item, placement);
               const streamsExperts = !loaded && item.loadable && (item.estimated_weight_bytes_by_role?.experts ?? 0) > 0
                 && loadMemory != null && item.estimated_resident_weight_bytes != null && item.estimated_resident_weight_bytes > loadMemory;
               const unavailableLabel = item.support_error ? tr('后端暂不支持', 'Backend unsupported') : item.complete && item.format === 'hf'
@@ -111,7 +123,10 @@ export function LocalCheckpoints({ catalog }: { catalog: ReturnType<typeof useMo
                     <small>{gib(item.total_bytes)} · {item.missing_shards
                       ? tr(`${item.shard_count} 个分片，缺 ${item.missing_shards} 片`, `${item.shard_count} shards, ${item.missing_shards} missing`)
                       : tr(`${item.shard_count} 个分片`, `${item.shard_count} shards`)}</small>
-                    {!component && <small>{tr('预计常驻内存', 'Estimated resident memory')} {gib(item.estimated_resident_weight_bytes)}
+                    {!component && <small>{item.structured_decisions
+                      ? <>{tr('预计显存常驻', 'Estimated resident VRAM')} {gib(memory?.vram)}
+                          {placement === 'stream' && <> · {tr('RAM 流式权重', 'RAM-streamed weights')} {gib(memory?.ram)}</>}</>
+                      : <>{tr('预计常驻内存', 'Estimated resident memory')} {gib(item.estimated_resident_weight_bytes)}</>}
                       {(item.ssd_ple_bytes ?? 0) > 0 && ` · SSD PLE ${gib(item.ssd_ple_bytes)}`}</small>}
                     {instance && <small className="model-library-runtime">{instance.state === 'busy' ? tr('使用中', 'Busy')
                       : instance.state === 'loading' ? tr('加载中', 'Loading') : instance.state === 'unloading' ? tr('卸载中', 'Unloading') : tr('就绪', 'Ready')}
@@ -121,10 +136,15 @@ export function LocalCheckpoints({ catalog }: { catalog: ReturnType<typeof useMo
                     {!component && <ModelLoadProgress model={item.name} artifactId={item.id} />}
                     {!loaded && item.gguf_companion_required && <details className="model-companion-picker">
                       <summary>{tr('Engram 配套文件', 'Engram companion')}</summary>
-                      <input aria-label={tr(`Engram 路径：${item.name}`, `Engram path: ${item.name}`)}
-                        disabled={busy} value={companions[item.id] ?? ''}
+                      {companionMode !== 'path' &&
+                        <select aria-label={tr(`Engram 配套资产：${item.name}`, `Engram companion: ${item.name}`)} disabled={busy} value={isCompanionId ? companion : ''} onChange={event => setCompanions(previous => ({ ...previous, [item.id]: event.target.value }))}>
+                          <option value="">{tr('选择已登记 GGUF 配套资产', 'Select a registered GGUF companion')}</option>
+                          {artifacts.filter(candidate => candidate.id !== item.id && candidate.format === 'gguf' && candidate.complete === true && /^[0-9a-f]{32}$/.test(candidate.id)).map(candidate => <option key={candidate.id} value={candidate.id}>{candidate.name}</option>)}
+                        </select>}
+                      {companionMode !== 'registered-id' && <input aria-label={tr(`Engram 路径：${item.name}`, `Engram path: ${item.name}`)}
+                        disabled={busy} value={companionMode === 'both' && isCompanionId ? '' : companions[item.id] ?? ''}
                         placeholder={tr('服务端的 GGUF/TQ/MFQ 表文件或 Engram 文件夹', 'Server-side GGUF/TQ/MFQ table file or Engram folder')}
-                        onChange={event => setCompanions(previous => ({ ...previous, [item.id]: event.target.value }))} />
+                        onChange={event => setCompanions(previous => ({ ...previous, [item.id]: event.target.value }))} />}
                     </details>}
                   </div>
                   {!component && <div className="local-checkpoint-resources">
@@ -133,23 +153,22 @@ export function LocalCheckpoints({ catalog }: { catalog: ReturnType<typeof useMo
                       {streamsExperts && <small className="model-streaming-notice" id={`expert-streaming-${item.id}`} title={streamingNotice}>{streamingNotice}</small>}
                     </div>
                     <div className="local-checkpoint-memory">
-                    <ModelPressureBars weights={item.estimated_resident_weight_bytes} roles={item.estimated_weight_bytes_by_role}
+                    <ModelPressureBars weights={memory?.total} roles={item.estimated_weight_bytes_by_role}
+                      combineMemory={item.structured_decisions && placement === 'stream'}
                       system={system} available={available} combineMoe showDetails={false}
                       label={tr('预计占剩余可用内存', 'Estimated share of remaining available memory')}
                       tr={tr} />
                     </div>
                   </div>}
-                  <div className="model-row-controls"><div className="model-row-actions"><ModelVendorMark name={item.name} architecture={item.architecture} /><button className="model-files-action" disabled={busy} onClick={() => void openModelFiles(item.id)} type="button"><Icon name="folder" size={13} />{tr('模型文件', 'Model files')}</button>
+                  <div className="model-row-controls"><div className="model-row-actions"><ModelVendorMark name={item.name} architecture={item.architecture} />{capabilities.files !== false && <button className="model-files-action" disabled={busy} onClick={() => void openModelFiles(item.id)} type="button"><Icon name="folder" size={13} />{tr('模型文件', 'Model files')}</button>}
                   {!component && <>
-                  <button className="model-settings-action" aria-label={tr(`配置模型：${item.name}`, `Configure model: ${item.name}`)}
+                  {capabilities.settings !== false && <button className="model-settings-action" aria-label={tr(`配置模型：${item.name}`, `Configure model: ${item.name}`)}
                     title={tr('模型设置', 'Model settings')} disabled={busy || !item.loadable && !loaded}
-                    onClick={() => catalog.openModelSettings(item.name)} type="button"><Icon name="settings" size={14} /></button>{instance ? (
+                    onClick={() => catalog.openModelSettings(item.name)} type="button"><Icon name="settings" size={14} /></button>}{instance ? (
                     <button className="model-load-action" disabled={busy || instance.state !== 'ready'}
                       onClick={() => void unloadInstance(instance.id)} type="button">
                       {tr('卸载', 'Unload')}
                     </button>
-                  ) : loaded ? (
-                    <em className="model-load-action">{tr('已加载', 'Loaded')}</em>
                   ) : (
                     <button className="model-load-action" disabled={busy || !item.loadable || (item.gguf_companion_required && !companions[item.id]?.trim())} title={!item.loadable ? item.support_error || item.error || unavailableLabel : undefined}
                       aria-describedby={!item.loadable ? `checkpoint-unavailable-${item.id}` : streamsExperts ? `expert-streaming-${item.id}` : undefined}

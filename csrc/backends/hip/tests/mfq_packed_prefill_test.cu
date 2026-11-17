@@ -1,7 +1,7 @@
 #include "backend.h"
 #include <cuda_runtime.h>
-#include "tyloinfer/kernels/hip/fp8_sq.h"
-#include "tyloinfer/kernels/hip/mxfp4_sq.h"
+#include "backends/hip/kernels/fp8_sq.h"
+#include "backends/hip/kernels/mxfp4_sq.h"
 #include <cmath>
 #include <cstdlib>
 #include <iostream>

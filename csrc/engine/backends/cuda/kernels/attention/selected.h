@@ -11,6 +11,8 @@ using ::tyloi::DenseTensor;
 void values(std::initializer_list<const DenseTensor*> tensors);
 DenseTensor promoted_matmul(const DenseTensor& left, const DenseTensor& right);
 DenseTensor dots(const DenseTensor& query, const DenseTensor& keys);
+std::pair<DenseTensor,DenseTensor> prepare_indices(const DenseTensor&,int64_t cache_length,int tile,
+    tyloi::cuda::HotKvView hot = {});
 DenseTensor dense(const DenseTensor& query, const DenseTensor& key, const DenseTensor& value,
     int64_t offset, double scale, tyloi::cuda::HotKvView hot = {});
 DenseTensor sparse(const DenseTensor& query, const DenseTensor& key, const DenseTensor& value,

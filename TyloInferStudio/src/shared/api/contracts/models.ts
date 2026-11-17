@@ -5,9 +5,16 @@ export interface ModelArtifact {
   name: string;
   architecture: string;
   format: 'tq' | 'hf' | 'gguf';
-  asset_kind?: 'model' | 'ple' | 'engram';
+  asset_kind?: 'model' | 'ple' | 'engram' | 'dflash2';
+  dflash2_target?: string | null;
   owned_file_bytes?: number | null;
   gguf_companion_required?: boolean;
+  structured_decisions?: boolean;
+  jev_weight_memory?: {
+    stream_vram_bytes: number;
+    stream_ram_bytes: number;
+    resident_vram_bytes: number;
+  } | null;
   shard_count: number;
   missing_shards?: number;
   total_bytes: number;
@@ -175,6 +182,7 @@ export interface ModelDirectoryList {
   can_open_directory?: boolean;
   can_open_in_finder?: boolean;
   data: ModelDirectoryEntry[];
+  shortcuts?: ModelDirectoryEntry[];
 }
 
 export interface HubModelSummary {

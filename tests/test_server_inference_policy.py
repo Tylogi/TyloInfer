@@ -43,7 +43,7 @@ def test_service_mtp_policy_controls_api_and_chat_without_reloading_and_survives
             context_size=4096, sampling_defaults=SamplingParams(enable_mtp=True, temperature=0.4),
             state=RuntimeInstanceState.READY, request_slots=asyncio.Semaphore(1))
         pool._instances[instance.id] = instance
-        store = SessionStore(tmp_path / "studio.sqlite3")
+        store = SessionStore(tmp_path / "sqlite3")
         service = ServerService(store, pool, runtime_manager=pool, catalog=catalog)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(service)), base_url="http://test") as client:
             response = await client.get("/api/v1/runtime/inference-policy")
@@ -114,7 +114,7 @@ def test_service_mtp_policy_also_controls_fallback_requests(tmp_path):
 def test_inference_policy_updates_require_admin_scope(tmp_path):
     async def run():
         pool = RuntimePool(ModelCatalog([]), tmp_path / "runtime", automatic_memory_budget=False)
-        store = SessionStore(tmp_path / "studio.sqlite3")
+        store = SessionStore(tmp_path / "sqlite3")
         service = ServerService(store, pool, runtime_manager=pool)
         app = create_app(service, api_keys=ApiKeyManager(store, "root-secret"))
         root = {"Authorization": "Bearer root-secret"}

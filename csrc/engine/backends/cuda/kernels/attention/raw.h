@@ -10,6 +10,9 @@ struct Args {
     const void* k = nullptr;
     const void* v = nullptr;
     const int64_t* lengths = nullptr;
+    const float* relative_bias = nullptr;
+    const float* sinks = nullptr;
+    int relative_extent = 0;
     void* out = nullptr;
     float* partial_o = nullptr;
     float* partial_m = nullptr;

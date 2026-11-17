@@ -18,6 +18,7 @@
 struct Dsv4PoolState;
 struct FullBlock;
 namespace mfq::cuda {struct QsaTqSession;}
+namespace mfq::cache {struct PagedPrefixReadLease;}
 namespace mfq::models::deepseek_v41 { struct EngramHashSnapshot; }
 
 struct FullBlockSessionState {
@@ -87,6 +88,8 @@ enum class HybridBlockSessionStateKind {
     Recurrent,
     // The block keeps no cache state, so a checkpoint only records position.
     Stateless,
+    AttentionConvolution,
+    LatentAttention,
 };
 
 struct HybridBlockSessionState {
@@ -95,6 +98,9 @@ struct HybridBlockSessionState {
     FullBlockSessionState full_attention;
     mfq_tensor_backend::Tensor convolution_state;
     mfq_tensor_backend::Tensor recurrent_state;
+    mfq_tensor_backend::Tensor index_pool, pending_values, pending_logits;
+    int64_t group_size = 0;
+    int latent_device = -1;
 };
 
 struct Qwen4BlockSessionState {
@@ -169,6 +175,7 @@ public:
 
     void raw(const void* data, size_t size);
     void tensor(const mfq_tensor_backend::Tensor& source);
+    void tensor(const mfq_tensor_backend::Tensor& source,int device);
     CudaPagedPayload finish() &&;
 
 private:
@@ -178,7 +185,8 @@ private:
 class CudaPagedReader {
 public:
     explicit CudaPagedReader(const std::vector<uint8_t>& bytes)
-        : cursor_(bytes.data()), end_(bytes.data() + bytes.size()) {}
+        : data_(bytes.data()), size_(bytes.size()) {}
+    explicit CudaPagedReader(const mfq::cache::PagedPrefixReadLease& lease);
 
     template <typename T>
     T scalar(const char* name) {
@@ -186,12 +194,15 @@ public:
             throw CudaSessionStateError(
                 std::string("truncated CUDA paged cache ") + name);
         }
+        std::array<uint8_t,sizeof(T)> temporary;
+        const auto* input=data_?data_+offset_:temporary.data();
+        if(data_)offset_+=sizeof(T);
+        else raw(temporary.data(),temporary.size(),name);
         using Unsigned = std::make_unsigned_t<T>;
         Unsigned value = 0;
         for (size_t index = 0; index < sizeof(T); ++index) {
-            value |= static_cast<Unsigned>(cursor_[index]) << (index * 8);
+            value |= static_cast<Unsigned>(input[index]) << (index * 8);
         }
-        cursor_ += sizeof(T);
         return static_cast<T>(value);
     }
 
@@ -199,16 +210,20 @@ public:
     std::pair<mfq_tensor_backend::Tensor, int> tensor();
     void skip(size_t bytes,const char* name);
     void expect_end() const;
-    size_t remaining() const;
+    size_t remaining() const {return size_-offset_;}
+    size_t position() const {return offset_;}
+    size_t size() const {return size_;}
     void skip(size_t bytes) {
         if(bytes>remaining())throw CudaSessionStateError("truncated CUDA paged cache range");
-        cursor_+=bytes;
+        offset_+=bytes;
     }
 
 private:
 
-    const uint8_t* cursor_;
-    const uint8_t* end_;
+    const uint8_t* data_=nullptr;
+    const mfq::cache::PagedPrefixReadLease* lease_=nullptr;
+    size_t size_=0,offset_=0,window_offset_=0;
+    std::vector<uint8_t> window_;
 };
 
 struct CudaDecodedPagedLayer {
@@ -277,6 +292,10 @@ void restore_session_prefix_tensor(
     const mfq_tensor_backend::Tensor& source,
     int64_t dimension,
     int64_t capacity);
+
+// Retain the latest visible rows in the physical slots of a smaller ring.
+mfq_tensor_backend::Tensor capture_session_ring_tensor(
+    const mfq_tensor_backend::Tensor& source,int64_t dimension,int64_t position,int64_t window);
 
 FullBlockSessionState capture_full_attention_session_state(
     const FullBlock& block,

@@ -3,6 +3,7 @@
 // Native Qwen4-Exp model graph and generation lifecycle.
 
 #include "mfq_container.h"
+#include "../dflash2/mlx_dflash2.h"
 #include "mlx_mtp.h"
 #include "mlx_prefix_cache.h"
 #include "mlx_transformer.h"
@@ -101,12 +102,17 @@ struct MlxQwen4TextSessionState {
     std::vector<MlxQwen4LayerCacheSnapshot> layers;
     std::vector<MlxQwen4LayerCacheSnapshot> mtp_layers;
     std::optional<mlx::core::array> last_hidden;
+    std::optional<MlxDFlash2Context> dflash;
     int cache_position = 0;
     int cache_batch = 0;
     std::size_t bytes = 0;
 };
 
 struct MlxQwen4RequestCache;
+struct MlxQwen4RequestTree {
+    std::vector<std::int64_t> tokens;
+    std::vector<int> parents;
+};
 
 std::pair<std::int32_t, mlx::core::array> qwen4_mtp_logits_from_state(
     const MfqContainer& model, const MfqContainer& predictor_source,
@@ -155,6 +161,16 @@ public:
         const std::vector<std::shared_ptr<MlxQwen4RequestCache>>& caches,
         const std::vector<std::vector<std::int64_t>>& tokens,
         std::optional<mlx::core::array>* packed_logits = nullptr);
+    std::vector<std::pair<mlx::core::array, mlx::core::array>> forward_request_windows(
+        const std::vector<std::shared_ptr<MlxQwen4RequestCache>>& caches,
+        const std::vector<std::vector<std::int64_t>>& tokens,
+        std::optional<mlx::core::array>* packed_logits, bool native_mtp);
+    bool can_verify_request_tree(const MlxQwen4RequestCache& cache) const;
+    mlx::core::array forward_request_trees(
+        const std::vector<std::shared_ptr<MlxQwen4RequestCache>>& caches,
+        const std::vector<MlxQwen4RequestTree>& trees, std::size_t* dense_qsa_lanes = nullptr,
+        int tuned_dflash_width = 0);
+    void resolve_request_tree(MlxQwen4RequestCache& cache, int node);
     void resolve_request(MlxQwen4RequestCache& cache, int accepted_drafts);
     int request_cache_position(const MlxQwen4RequestCache& cache) const;
     MlxMtpEngineCallbacks request_mtp_callbacks(const std::shared_ptr<MlxQwen4RequestCache>& cache,
@@ -234,6 +250,10 @@ public:
     std::vector<std::pair<std::string, double>> mtp_session_metrics() const;
 
 private:
+    mlx::core::array forward_request_trees_with_hidden(
+        const std::vector<std::shared_ptr<MlxQwen4RequestCache>>& caches,
+        const std::vector<MlxQwen4RequestTree>& trees, std::size_t* dense_qsa_lanes,
+        int tuned_dflash_width, std::optional<mlx::core::array>* packed_hidden);
     std::int32_t generate_prepared_impl(
         const MlxPreparedPrompt& prompt,
         const MlxSamplingParams& sampling,

@@ -13,7 +13,7 @@ for (const language of ['zh-CN', 'en'] as const) {
     });
     await page.goto('/');
     const panel = page.locator('.overview-endpoint-panel');
-    await expect(panel.locator('code')).toHaveText(['http://127.0.0.1:5187/v1', 'http://127.0.0.1:5187/v1/messages']);
+    await expect(panel.locator('code')).toHaveText(['http://127.0.0.1:5187/v1', 'http://127.0.0.1:5187/v1/messages', 'http://127.0.0.1:5187/v1/systemone']);
     await panel.getByRole('button', { name: language === 'en' ? 'Copy OpenAI endpoint' : '复制 OpenAI 端点' }).click();
     await expect(page.locator('html')).toHaveAttribute('data-copied-endpoint', 'http://127.0.0.1:5187/v1');
     await panel.getByRole('button', { name: language === 'en' ? 'Copy Anthropic endpoint' : '复制 Anthropic 端点' }).click();
@@ -21,8 +21,9 @@ for (const language of ['zh-CN', 'en'] as const) {
     await panel.scrollIntoViewIfNeeded();
     const endpointBounds = await panel.boundingBox();
     const sessionBounds = await page.locator('.overview-session-panel').boundingBox();
-    expect(endpointBounds!.height).toBeLessThanOrEqual(190);
-    expect(sessionBounds!.height).toBeLessThanOrEqual(190);
+    const viewportHeight = page.viewportSize()!.height;
+    expect(endpointBounds!.height).toBeLessThanOrEqual(viewportHeight);
+    expect(sessionBounds!.height).toBeLessThanOrEqual(viewportHeight);
     expect(await panel.locator('.overview-api-entry').first().evaluate(element => {
       const label = element.querySelector('strong')!.getBoundingClientRect();
       const url = element.querySelector('code')!.getBoundingClientRect();

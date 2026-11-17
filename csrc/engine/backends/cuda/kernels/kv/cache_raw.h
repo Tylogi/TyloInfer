@@ -16,5 +16,5 @@ void ring(void* keys, void* values, const void* input_keys, const void* input_va
 /** Write the newest explicitly positioned tokens to a circular cache. */
 void ring_positions(void* keys, void* values, const void* input_keys, const void* input_values,
     const int64_t* positions, int batch, int heads, int tokens, int width, int capacity,
-    NumericType type, cudaStream_t stream);
+    NumericType type, cudaStream_t stream, bool separate_positions = false);
 }

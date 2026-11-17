@@ -30,6 +30,9 @@ MlxMoeTopKResult moe_topk(
     float scale = 1.0f,
     bool route_groups = true);
 
+MlxMoeTopKResult moe_sigmoid_topk(const mlx::core::array& logits, int top_k,
+    const std::optional<mlx::core::array>& bias, float scale);
+
 // Small-M normalized top-6 sqrt-softplus router hot path. Compute up to 16
 // FP16/BF16 router rows and selection weights in one Metal dispatch.
 bool moe_dense_router_topk_supported(

@@ -1,5 +1,5 @@
 import { lazy, Suspense } from 'react';
-import { Route, Routes } from 'react-router';
+import { Navigate, Route, Routes } from 'react-router';
 import { StudioUpdateProvider } from './features/settings/UpdateManager';
 import { RuntimeProvider } from './app/RuntimeProvider';
 import { ChatProvider } from './features/chat/ChatProvider';
@@ -49,7 +49,8 @@ export default function App() {
           <Suspense fallback={<main className="fatal-workspace"><LoadingPage /></main>}>
             <Routes>
               <Route element={<StudioShell />}>
-                <Route index element={<OverviewPage />} />
+                <Route index element={<Navigate to="/inference" replace />} />
+                <Route path="inference" element={<OverviewPage />} />
                 <Route path="chat" element={<ChatPage />} />
                 <Route path="models" element={<ModelsPage />} />
                 <Route path="runtime" element={<ConnectionsPage />} />

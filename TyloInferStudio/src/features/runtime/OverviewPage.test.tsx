@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { RuntimeStatus, RuntimeInstance } from '../../shared/api/contracts/runtime';
 import { OverviewPage } from './OverviewPage';
+import { setApiBaseUrl } from '../../shared/api/client';
 
 const state = vi.hoisted(() => ({ runtime: null as RuntimeStatus | null, models: [], instances: [] as RuntimeInstance[],
   connectionRevision: 0, refreshRuntime: vi.fn() }));

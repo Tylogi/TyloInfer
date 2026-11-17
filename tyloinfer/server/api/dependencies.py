@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Annotated
 
 from fastapi import Depends, Request, WebSocket
@@ -56,7 +57,12 @@ async def authorize_websocket(websocket: WebSocket) -> bool:
     supplied = authorization[7:] if authorization.startswith("Bearer ") else ""
     if not supplied:
         supplied = websocket.query_params.get("access_token", "")
-    authenticated = api_keys.authenticate(supplied, include_root=False) if api_keys is not None else None
+    authenticated = (
+        # Key lookup writes last_used_at, so it must not run on the event loop.
+        await asyncio.to_thread(api_keys.authenticate, supplied, include_root=False)
+        if api_keys is not None
+        else None
+    )
     if policy.matches(supplied) or (
         authenticated is not None and api_keys and api_keys.permits(authenticated, "inference")
     ):

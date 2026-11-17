@@ -1,8 +1,8 @@
-# `mfq build`
+# `tyloinfer build`
 
-`mfq build` compiles the native inference runtime for the current machine. It
+`tyloinfer build` compiles the native inference runtime for the current machine. It
 detects Metal or CUDA, invokes CMake, and records the resulting executable so
-that [`mfq serve`](serve.md) can find it without a binary path.
+that [`tyloinfer serve`](serve.md) can find it without a binary path.
 
 The `mfq` command must come from an MFQ source checkout containing
 `csrc/CMakeLists.txt`. MFQ derives the repository root from the installed
@@ -27,7 +27,7 @@ uv sync
 Build with automatic backend detection:
 
 ```shell
-uv run mfq build
+uv run tyloinfer build
 ```
 
 Automatic backend selection uses:
@@ -39,8 +39,8 @@ Backend detection does not check every compiler dependency. Requirements are
 listed below. Pass the backend explicitly when debugging a build:
 
 ```shell
-uv run mfq build --backend metal
-uv run mfq build --backend cuda
+uv run tyloinfer build --backend metal
+uv run tyloinfer build --backend cuda
 ```
 
 ## Native format profiles
@@ -136,7 +136,7 @@ selected backend in the manifest:
 uv run -m json.tool build/tyloi-engine.json
 ```
 
-`mfq serve` reads this manifest automatically. If the executable exists, it is
+`tyloinfer serve` reads this manifest automatically. If the executable exists, it is
 used directly. If it was deleted, MFQ rebuilds it in the recorded directory with
 the recorded configuration.
 
@@ -146,14 +146,14 @@ Use `--build-dir` when the build tree belongs on another disk:
 
 ```shell
 cd /path/to/MFQ
-uv run mfq build --build-dir /mnt/fast-build/mfq
+uv run tyloinfer build --build-dir /mnt/fast-build/mfq
 ```
 
 The manifest records the absolute build directory and executable path. A later
-`mfq serve` command finds this custom build without another option:
+`tyloinfer serve` command finds this custom build without another option:
 
 ```shell
-uv run mfq serve --model /models/model.mfq
+uv run tyloinfer serve --model /models/model.gguf
 ```
 
 Both commands must use the `mfq` installation associated with the same source
@@ -162,10 +162,10 @@ checkout. The current working directory may change between them.
 ## Forward CMake configuration arguments
 
 Arguments after `--` are passed to the CMake configure command. The separator
-is required so the arguments are not parsed as `mfq build` options.
+is required so the arguments are not parsed as `tyloinfer build` options.
 
 ```shell
-uv run mfq build --backend cuda -- \
+uv run tyloinfer build --backend cuda -- \
   -DCMAKE_CUDA_ARCHITECTURES=90 \
   -DGGML_CCACHE=OFF
 ```
@@ -200,7 +200,7 @@ For a source checkout managed by uv:
 
 ```shell
 uv sync --extra metal
-uv run mfq build
+uv run tyloinfer build
 ```
 
 ### CUDA
@@ -234,8 +234,8 @@ produced.
 ### Inspect the exact commands
 
 ```shell
-uv run mfq build --dry-run --backend cuda -- \
+uv run tyloinfer build --dry-run --backend cuda -- \
   -DCMAKE_CUDA_ARCHITECTURES=90
 ```
 
-Next: [`mfq serve`](serve.md).
+Next: [`tyloinfer serve`](serve.md).

@@ -143,9 +143,9 @@ def test_retirement_preserves_headroom_until_host_release_arrives(tmp_path, monk
     now = 100.0
     snapshot = HostMemorySnapshot(128 << 30, 24 << 30, 0, 0, 96 << 30)
     monkeypatch.setattr(host_memory.time, 'monotonic', lambda: now)
-    monkeypatch.setattr('tyloinfer.server.runtime.runtime_pool.host_memory_snapshot', lambda: snapshot)
-    monkeypatch.setattr('tyloinfer.server.runtime.runtime_pool.metal_allocation_limit', lambda: 108 << 30)
-    monkeypatch.setattr('tyloinfer.server.runtime.runtime_pool.process_physical_footprint',
+    monkeypatch.setattr('server.runtime.runtime_pool.host_memory_snapshot', lambda: snapshot)
+    monkeypatch.setattr('server.runtime.runtime_pool.metal_allocation_limit', lambda: 108 << 30)
+    monkeypatch.setattr('server.runtime.runtime_pool.process_physical_footprint',
         lambda pid: (96 << 30 if process_alive[0] else None) if pid == 123 else 0)
     process_alive = [True]
     asyncio.run(run())
@@ -179,9 +179,9 @@ def test_explicit_metal_kernel_limit_overrides_recommendation(monkeypatch):
 def test_live_budget_includes_own_usage_but_not_pending_capacity(tmp_path, monkeypatch):
     gib = 1 << 30
     snapshot = HostMemorySnapshot(128 * gib, 5 * gib, 30 * gib, 10 * gib, 80 * gib, external=12 * gib)
-    monkeypatch.setattr("tyloinfer.server.runtime.runtime_pool.host_memory_snapshot", lambda: snapshot)
-    monkeypatch.setattr("tyloinfer.server.runtime.runtime_pool.process_physical_footprint", lambda pid: 80 * gib if pid == 123 else 0)
-    monkeypatch.setattr("tyloinfer.server.runtime.runtime_pool.metal_allocation_limit", lambda: 108 * gib)
+    monkeypatch.setattr("server.runtime.runtime_pool.host_memory_snapshot", lambda: snapshot)
+    monkeypatch.setattr("server.runtime.runtime_pool.process_physical_footprint", lambda pid: 80 * gib if pid == 123 else 0)
+    monkeypatch.setattr("server.runtime.runtime_pool.metal_allocation_limit", lambda: 108 * gib)
     pool = RuntimePool(ModelCatalog([]), tmp_path / "runtime", max_runtime_memory_bytes=120 * gib)
     memory = RuntimePool._memory_resources({"metal_wired_bytes": 80 * gib})
     item = SimpleNamespace(state=RuntimeInstanceState.READY, process=SimpleNamespace(pid=123), memory=memory)
@@ -196,9 +196,9 @@ def test_live_budget_includes_own_usage_but_not_pending_capacity(tmp_path, monke
 def test_automatic_budget_preview_ignores_only_the_manual_total_cap(tmp_path, monkeypatch):
     gib = 1 << 30
     snapshot = HostMemorySnapshot(128 * gib, 100 * gib, 0, 0, 0)
-    monkeypatch.setattr("tyloinfer.server.runtime.runtime_pool.host_memory_snapshot", lambda: snapshot)
-    monkeypatch.setattr("tyloinfer.server.runtime.runtime_pool.process_physical_footprint", lambda _: 0)
-    monkeypatch.setattr("tyloinfer.server.runtime.runtime_pool.metal_allocation_limit", lambda: 108 * gib)
+    monkeypatch.setattr("server.runtime.runtime_pool.host_memory_snapshot", lambda: snapshot)
+    monkeypatch.setattr("server.runtime.runtime_pool.process_physical_footprint", lambda _: 0)
+    monkeypatch.setattr("server.runtime.runtime_pool.metal_allocation_limit", lambda: 108 * gib)
     pool = RuntimePool(ModelCatalog([]), tmp_path / "runtime", max_runtime_memory_bytes=120 * gib)
     policy = RuntimeMemoryPolicy(total_limit_bytes=30 * gib, model_limit_bytes=24 * gib, prefix_limit_bytes=2 * gib)
     pool.memory_policy = policy
@@ -229,10 +229,10 @@ def test_automatic_budget_preview_keeps_device_capacity_on_discrete_backends(tmp
 
 def test_metal_limit_only_caps_gpu_memory_not_cpu_cache(tmp_path, monkeypatch):
     gib = 1 << 30
-    monkeypatch.setattr("tyloinfer.server.runtime.runtime_pool.host_memory_snapshot",
+    monkeypatch.setattr("server.runtime.runtime_pool.host_memory_snapshot",
         lambda: HostMemorySnapshot(128 * gib, 40 * gib, 0, 0, 80 * gib))
-    monkeypatch.setattr("tyloinfer.server.runtime.runtime_pool.process_physical_footprint", lambda pid: 86 * gib if pid == 123 else 0)
-    monkeypatch.setattr("tyloinfer.server.runtime.runtime_pool.metal_allocation_limit", lambda: 80 * gib)
+    monkeypatch.setattr("server.runtime.runtime_pool.process_physical_footprint", lambda pid: 86 * gib if pid == 123 else 0)
+    monkeypatch.setattr("server.runtime.runtime_pool.metal_allocation_limit", lambda: 80 * gib)
     pool = RuntimePool(ModelCatalog([]), tmp_path / "runtime", max_runtime_memory_bytes=120 * gib)
     memory = RuntimePool._memory_resources({"metal_wired_bytes": 80 * gib})
     pool._instances[uuid4()] = SimpleNamespace(state=RuntimeInstanceState.READY, process=SimpleNamespace(pid=123), memory=memory)
@@ -242,10 +242,10 @@ def test_metal_limit_only_caps_gpu_memory_not_cpu_cache(tmp_path, monkeypatch):
 @pytest.mark.parametrize("total, free, active, expected", [(8, 2, 4, 0), (16, 3, 8, 2), (32, 8, 12, 8)])
 def test_fresh_install_balanced_budget_on_small_macs(tmp_path, monkeypatch, total, free, active, expected):
     gib = 1 << 30
-    monkeypatch.setattr("tyloinfer.server.runtime.runtime_pool.total_physical_memory", lambda: total * gib)
-    monkeypatch.setattr("tyloinfer.server.runtime.runtime_pool.process_physical_footprint", lambda _: 0)
-    monkeypatch.setattr("tyloinfer.server.runtime.runtime_pool.metal_allocation_limit", lambda: total * gib)
-    monkeypatch.setattr("tyloinfer.server.runtime.runtime_pool.host_memory_snapshot",
+    monkeypatch.setattr("server.runtime.runtime_pool.total_physical_memory", lambda: total * gib)
+    monkeypatch.setattr("server.runtime.runtime_pool.process_physical_footprint", lambda _: 0)
+    monkeypatch.setattr("server.runtime.runtime_pool.metal_allocation_limit", lambda: total * gib)
+    monkeypatch.setattr("server.runtime.runtime_pool.host_memory_snapshot",
         lambda: HostMemorySnapshot(total * gib, free * gib, active * gib, 0, 0))
     pool = RuntimePool(ModelCatalog([]), tmp_path / "runtime", backend="metal")
     assert pool.automatic_memory_budget
@@ -254,9 +254,9 @@ def test_fresh_install_balanced_budget_on_small_macs(tmp_path, monkeypatch, tota
 
 def test_balanced_budget_excludes_server_and_all_runtime_cpu_pages(tmp_path, monkeypatch):
     gib = 1 << 30
-    monkeypatch.setattr("tyloinfer.server.runtime.runtime_pool.process_physical_footprint", lambda _: 2 * gib)
-    monkeypatch.setattr("tyloinfer.server.runtime.runtime_pool.metal_allocation_limit", lambda: 108 * gib)
-    monkeypatch.setattr("tyloinfer.server.runtime.runtime_pool.host_memory_snapshot",
+    monkeypatch.setattr("server.runtime.runtime_pool.process_physical_footprint", lambda _: 2 * gib)
+    monkeypatch.setattr("server.runtime.runtime_pool.metal_allocation_limit", lambda: 108 * gib)
+    monkeypatch.setattr("server.runtime.runtime_pool.host_memory_snapshot",
         lambda: HostMemorySnapshot(128 * gib, 4 * gib, 20 * gib, 8 * gib, 80 * gib, external=12 * gib))
     pool = RuntimePool(ModelCatalog([]), tmp_path / "runtime", max_runtime_memory_bytes=120 * gib)
     pool._resident_process_usage_locked = lambda: (20 * gib, 4 * gib)
@@ -269,9 +269,9 @@ def test_balanced_budget_excludes_server_and_all_runtime_cpu_pages(tmp_path, mon
 def test_only_new_host_paging_under_low_headroom_triggers_pressure(monkeypatch, counter):
     snapshot = HostMemorySnapshot(128 << 30, 8 << 30, 0, 0, 100 << 30,
         compression_bytes=1 << 40, swapout_bytes=1 << 40)
-    monkeypatch.setattr("tyloinfer.server.runtime.runtime_pool.host_memory_snapshot", lambda: snapshot)
+    monkeypatch.setattr("server.runtime.runtime_pool.host_memory_snapshot", lambda: snapshot)
     now = 100.0
-    monkeypatch.setattr("tyloinfer.server.runtime.runtime_pool.time.monotonic", lambda: now)
+    monkeypatch.setattr("server.runtime.runtime_pool.time.monotonic", lambda: now)
     pool = RuntimePool(ModelCatalog([]), "runtime", max_runtime_memory_bytes=100 << 30)
     pool._observe_host_memory_pressure_locked()
     assert pool._host_vm_pressure_until == 0
@@ -295,7 +295,7 @@ def test_host_paging_reaper_retires_idle_lru_not_busy_queued_or_pinned(tmp_path,
             max_runtime_memory_bytes=100 << 30, metric_interval_seconds=0.25)
         snapshot = HostMemorySnapshot(128 << 30, 11 << 30, 0, 0, 100 << 30,
             compression_bytes=0, swapout_bytes=0)
-        monkeypatch.setattr("tyloinfer.server.runtime.runtime_pool.host_memory_snapshot", lambda: snapshot)
+        monkeypatch.setattr("server.runtime.runtime_pool.host_memory_snapshot", lambda: snapshot)
         instances = []
         for index, name in enumerate(("old", "queued", "busy", "pinned")):
             _model(tmp_path / f"{name}.tq")

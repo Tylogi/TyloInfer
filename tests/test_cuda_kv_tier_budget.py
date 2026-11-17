@@ -45,7 +45,7 @@ def test_cuda_geometry_matches_packed_rows_and_full_indexer(monkeypatch, bits):
         layer_types=['linear_attention'] * 3 + ['full_attention'], num_key_value_heads=2, head_dim=256,
         indexer_head_dim=128, indexer_compress_ratio=8), include_recurrent=False, predictor_layers=1, cuda=True)
     assert profile is not None
-    monkeypatch.setattr('tyloinfer.server.services.model_memory.checkpoint_cache_profile', lambda *a, **kw: profile)
+    monkeypatch.setattr('server.services.model_memory.checkpoint_cache_profile', lambda *a, **kw: profile)
     plan = checkpoint_kv_budget(None, 65537, KvMemorySettings(), KvQuantizationSettings(enabled=bits is not None, bits=bits or 4))
     assert plan.indexer_bytes == 2 * 128 * (65537 + math.ceil(65537 / 8)) * 2
     row_bytes = 256 * 4 if bits is None else (2 + math.ceil(256 * math.floor(bits)/32) + math.ceil(256 * math.ceil(bits)/32))*4
@@ -69,7 +69,7 @@ def test_placement_allocation_and_precision_budget(monkeypatch, placement, alloc
     profile = cache_profile(dict(model_type='qwen4_exp', max_position_embeddings=1048576, num_hidden_layers=1,
         layer_types=['full_attention'], num_key_value_heads=1, head_dim=256,
         indexer_head_dim=128, indexer_compress_ratio=8), include_recurrent=False, cuda=True)
-    monkeypatch.setattr('tyloinfer.server.services.model_memory.checkpoint_cache_profile', lambda *a, **kw: profile)
+    monkeypatch.setattr('server.services.model_memory.checkpoint_cache_profile', lambda *a, **kw: profile)
     settings = KvMemorySettings(placement=placement, allocation=allocation, gpu_budget_bytes=(1 << 30) if explicit else None)
     quantization = KvQuantizationSettings(enabled=bits is not None, bits=bits or 4)
     if allocation == 'dynamic' and placement in {'ram', 'auto_ssd'}:
@@ -99,17 +99,17 @@ def test_placement_allocation_and_precision_budget(monkeypatch, placement, alloc
 def test_ram_kv_budget_subtracts_only_nonresident_experts(
     tmp_path, monkeypatch, cache_gib, available_gib, ram_limit_gib, expected_gib,
 ):
-    from tyloinfer.server.protocol.models import ModelLoadRequest
-    from tyloinfer.server.runtime.runtime_pool import RuntimePool
-    from tyloinfer.server.state.catalog import ModelCatalog
+    from server.protocol.models import ModelLoadRequest
+    from server.runtime.runtime_pool import RuntimePool
+    from server.state.catalog import ModelCatalog
 
     def gib(value):
         return None if value is None else value << 30
 
-    monkeypatch.setattr('tyloinfer.server.runtime.runtime_pool.host_memory_capacity',
+    monkeypatch.setattr('server.runtime.runtime_pool.host_memory_capacity',
                         lambda: (32 << 30, gib(available_gib)))
-    monkeypatch.setattr('tyloinfer.server.runtime.runtime_pool.supports_cuda_ram_expert_pipeline', lambda path: False)
-    artifact = SimpleNamespace(resource=SimpleNamespace(total_bytes=70 << 30, format='tq'),
+    monkeypatch.setattr('server.runtime.runtime_pool.supports_cuda_ram_expert_pipeline', lambda path: False)
+    artifact = SimpleNamespace(resource=SimpleNamespace(total_bytes=70 << 30, format='tq', structured_decisions=False),
                                always_streamed_bytes=30 << 30, routed_expert_bytes=36 << 30,
                                path=tmp_path / 'fixture.tq')
     pool = RuntimePool(ModelCatalog([]), tmp_path / 'runtime', backend='cuda')
@@ -121,13 +121,13 @@ def test_ram_kv_budget_subtracts_only_nonresident_experts(
 @pytest.mark.parametrize('preallocated,ram_limit,expected_ssd', [(True, None, 64 << 20), (True, 0, 72 << 20),
     (True, 2 << 20, 70 << 20), (False, None, 72 << 20), (False, 0, 72 << 20)])
 def test_ssd_admission_uses_ram_preallocation(tmp_path, monkeypatch, preallocated, ram_limit, expected_ssd):
-    from tyloinfer.server.protocol.models import ModelLoadRequest
-    from tyloinfer.server.runtime.runtime_pool import RuntimePool
-    from tyloinfer.server.runtime.kv_budget import KvTierBudget
+    from server.protocol.models import ModelLoadRequest
+    from server.runtime.runtime_pool import RuntimePool
+    from server.runtime.kv_budget import KvTierBudget
     plan = KvTierBudget(1 << 20, 64 << 20, 57 << 20, 8 << 20, .6)
-    monkeypatch.setattr('tyloinfer.server.runtime.runtime_pool.checkpoint_kv_budget', lambda *a: plan)
+    monkeypatch.setattr('server.runtime.runtime_pool.checkpoint_kv_budget', lambda *a: plan)
     checks = []
-    monkeypatch.setattr('tyloinfer.server.runtime.runtime_pool.check_ssd_capacity', lambda path, size: checks.append(size))
+    monkeypatch.setattr('server.runtime.runtime_pool.check_ssd_capacity', lambda path, size: checks.append(size))
     pool = SimpleNamespace(resolve_context_size=lambda *a, **kw: 131072,
         _kv_ram_limit=lambda *a: (16 << 20) if ram_limit is None else ram_limit,
         _prefix_cache_directory=lambda: tmp_path)

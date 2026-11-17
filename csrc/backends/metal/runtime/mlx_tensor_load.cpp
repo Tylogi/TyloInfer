@@ -1,4 +1,5 @@
 #include "mlx_tensor.h"
+#include "tyloinfer/channel_fp8.h"
 #include "mfq_container.h"
 #include "mlx_kernel_prepare.h"
 #include "engine/backends/metal/native/allocation.h"
@@ -134,7 +135,7 @@ array load_dense_array(
 
 MlxLinear MlxLinear::load(
     const MfqContainer& model,
-    const std::string& name) {
+    const std::string& name, GgufAccess gguf_access) {
     const auto finish = [](MlxLinear result) {
         if (mlx_predequantize_fp16_enabled()) {
             result.materialize_fp16();
@@ -157,6 +158,11 @@ MlxLinear MlxLinear::load(
         return result;
     };
     const auto& record = model.record(name);
+    if (record.dtype == channel_fp8::dtype) {
+        auto weight = MlxChannelFp8Weight::from_blob(model.read(name));
+        model.record_prepared(name);
+        return finish(MlxLinear(std::move(weight)));
+    }
 #if TYLOINFER_ENABLE_MFQ_COMPAT
     if (is_nint8_zero_dtype(record.dtype)) return finish(MlxLinear(MlxNint8ZeroWeight::from_blob(model.map_record(name).view())));
     if (is_nint_dtype(record.dtype)) return finish(MlxLinear(MlxNintWeight::from_blob(model.map_record(name).view())));
@@ -165,7 +171,11 @@ MlxLinear MlxLinear::load(
     if (is_mxfp4_sq_dtype(record.dtype)) return finish(MlxLinear(MlxMxfp4SqWeight::from_blob(model.map_record(name).view())));
 #endif
     if (record.dtype == "TQ") return finish(MlxLinear(MlxTqWeight::load(model, name)));
-    if (is_gguf_dtype(record.dtype)) return finish(MlxLinear(MlxGgufWeight::load(model, name, true)));
+    if (is_gguf_dtype(record.dtype)) {
+        const bool can_drop_rows = record.dtype == "GGUF_Q8_0" || record.dtype == "GGUF_Q4_1";
+        const bool retain_rows = gguf_access != GgufAccess::projection_only || !can_drop_rows || mlx_predequantize_fp16_enabled();
+        return finish(MlxLinear(MlxGgufWeight::load(model, name, gguf_access != GgufAccess::row_lookup, retain_rows)));
+    }
     if (record.dtype == "MLX-AFFINE") return finish(MlxLinear(MlxAffineWeight::load(model, name)));
     if (is_mx_dtype(record.dtype)) {
         return finish(MlxLinear(

@@ -8,8 +8,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from tyloinfer.server.protocol.models import KvMemorySettings, KvQuantizationSettings
-    from tyloinfer.server.state.catalog import DiscoveredModel
+    from server.protocol.models import KvMemorySettings, KvQuantizationSettings
+    from server.state.catalog import DiscoveredModel
 
 
 def kv_resident_fraction(context: int) -> float:
@@ -41,6 +41,9 @@ class KvTierBudget:
     gpu_budget_bytes: int
     ram_required_bytes: int
     fraction: float
+    cache_mode: str = "legacy"
+    ram_working_set_bytes: int = 0
+    ssd_capacity_bytes: int = 0
 
 
 def kv_tier_budget(context: int, indexer_bytes: int, raw_bytes: int,
@@ -55,8 +58,11 @@ def kv_tier_budget(context: int, indexer_bytes: int, raw_bytes: int,
 
 
 def checkpoint_kv_budget(artifact: DiscoveredModel, context: int,
-    settings: KvMemorySettings, quantization: KvQuantizationSettings) -> KvTierBudget:
-    from tyloinfer.server.services.model_memory import checkpoint_cache_profile
+    settings: KvMemorySettings, quantization: KvQuantizationSettings, *, qsa_mode: str = 'legacy') -> KvTierBudget:
+    if qsa_mode != 'legacy':
+        from server.runtime.qsa_cache_policy import qsa_cache_budget
+        return qsa_cache_budget(artifact, context, settings, qsa_mode)
+    from server.services.model_memory import checkpoint_cache_profile
 
     if settings.allocation == "dynamic" and settings.placement not in {"auto", "vram"}:
         raise ValueError("kv_dynamic_unavailable: dynamic VRAM requires GPU-resident KV")
@@ -92,14 +98,18 @@ def checkpoint_kv_budget(artifact: DiscoveredModel, context: int,
     return KvTierBudget(indexer, raw, plan.gpu_budget_bytes, required, plan.fraction)
 
 
-def check_ssd_capacity(directory: Path, required: int) -> None:
+def available_ssd_bytes(directory: Path) -> int:
     # Check the containing volume without creating/preallocating a spill file.
     existing = directory
     while not existing.exists() and existing != existing.parent:
         existing = existing.parent
     try:
-        free = shutil.disk_usage(existing).free
+        return shutil.disk_usage(existing).free
     except OSError as error:
         raise ValueError(f"kv_ssd_insufficient: cannot inspect SSD KV volume: {error}") from error
+
+
+def check_ssd_capacity(directory: Path, required: int) -> None:
+    free = available_ssd_bytes(directory)
     if free < required:
         raise ValueError(f"kv_ssd_insufficient: SSD KV needs {required} bytes; {free} bytes available")

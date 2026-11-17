@@ -218,7 +218,8 @@ static ::tyloi::DenseTensor attention_cache_decode_split_impl_cuda(
 
 static ::tyloi::DenseTensor attention_cache_swa_impl_cuda(
     ::tyloi::DenseTensor q, ::tyloi::DenseTensor k_cache, ::tyloi::DenseTensor v_cache,
-    ::tyloi::DenseTensor seq_len, double scale, int64_t window, int64_t planned_length)
+    ::tyloi::DenseTensor seq_len, double scale, int64_t window, int64_t planned_length,
+    const ::tyloi::DenseTensor& relative_bias = {}, const ::tyloi::DenseTensor& sinks = {})
 {
     TYLOINFER_RUNTIME_CHECK(q.is_cuda() && q.is_contiguous(), "attention_cache_swa: q must be cuda contiguous");
     TYLOINFER_RUNTIME_CHECK(k_cache.is_cuda() && k_cache.is_contiguous() &&
@@ -248,10 +249,22 @@ static ::tyloi::DenseTensor attention_cache_swa_impl_cuda(
     TYLOINFER_RUNTIME_CHECK(k_cache.size(0) == B && k_cache.size(3) == D, "attention_cache_swa: cache shape mismatch");
     TYLOINFER_RUNTIME_CHECK(Hq % Hk == 0, "attention_cache_swa: GQA requires Hq % Hk == 0");
 
+    const bool relative = relative_bias.defined() || sinks.defined();
+    if(relative) {
+        TYLOINFER_RUNTIME_CHECK(relative_bias.is_cuda() && relative_bias.device()==q.device() &&
+            relative_bias.is_contiguous() && relative_bias.scalar_type()==::tyloi::kFloat32 && relative_bias.dim()==4 &&
+            relative_bias.size(0)==B && relative_bias.size(1)==Hq && relative_bias.size(2)==T &&
+            relative_bias.size(3)>0 && relative_bias.size(3)<=INT_MAX && sinks.is_cuda() &&
+            sinks.device()==q.device() && sinks.is_contiguous() && sinks.scalar_type()==::tyloi::kFloat32 &&
+            sinks.dim()==3 && sinks.size(0)==B && sinks.size(1)==Hq && sinks.size(2)==T,
+            "relative SWA expects f32 bias [B,Hq,T,extent] and sinks [B,Hq,T]");
+        TYLOINFER_RUNTIME_CHECK(planned_length>=T && capacity>=std::min(planned_length,window+T-1),
+            "relative SWA cache must retain the oldest query's complete window");
+    }
     auto out = ::tyloi::cuda::empty_like(q);
     const int total = B * Hq * T;
     const int visible_keys = planned_length > 0 ? std::min<int64_t>(window, planned_length) : static_cast<int>(window);
-    int parts = total < 128 && visible_keys >= 512 ? (visible_keys + 255) / 256 : 1;
+    int parts = (total < 128 || (relative && T>1 && T<=8)) && visible_keys >= 512 ? (visible_keys + 255) / 256 : 1;
     parts = std::max(1, std::min(parts, 16));
     TYLOINFER_RUNTIME_CHECK(D<=512, "attention_cache_swa: D>512 unsupported, got ", D);
     ::tyloi::DenseTensor po,pm,pl;
@@ -264,8 +277,19 @@ static ::tyloi::DenseTensor attention_cache_swa_impl_cuda(
     a.q=q.data_ptr(); a.k=k_cache.data_ptr(); a.v=v_cache.data_ptr(); a.out=out.data_ptr(); a.lengths=seq_len.data_ptr<int64_t>();
     a.partial_o=po.defined()?po.data_ptr<float>():nullptr; a.partial_m=pm.defined()?pm.data_ptr<float>():nullptr; a.partial_l=pl.defined()?pl.data_ptr<float>():nullptr;
     a.batch=B; a.heads=Hq; a.kv_heads=Hk; a.tokens=T; a.keys=capacity; a.width=D; a.scale=float(scale); a.parts=parts; a.window=int(window); a.type=attention_type(q);
+    a.relative_bias=relative?relative_bias.data_ptr<float>():nullptr;
+    a.sinks=relative?sinks.data_ptr<float>():nullptr;
+    a.relative_extent=relative?int(relative_bias.size(3)):0;
     tyloi::cuda::attention_raw::cache_swa(a,mfq_current_cuda_stream());
     return out;
+}
+
+::tyloi::DenseTensor attention_cache_relative_swa_cuda(
+    ::tyloi::DenseTensor q, ::tyloi::DenseTensor k_cache, ::tyloi::DenseTensor v_cache,
+    ::tyloi::DenseTensor seq_len, ::tyloi::DenseTensor relative_bias, ::tyloi::DenseTensor sinks,
+    double scale, int64_t window, int64_t planned_length) {
+    TYLOINFER_RUNTIME_CHECK(relative_bias.defined() && sinks.defined(),"relative SWA requires both bias and sinks");
+    return attention_cache_swa_impl_cuda(q,k_cache,v_cache,seq_len,scale,window,planned_length,relative_bias,sinks);
 }
 
 ::tyloi::DenseTensor attention_cache_swa_cuda(

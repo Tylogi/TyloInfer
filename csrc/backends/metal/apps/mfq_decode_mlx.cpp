@@ -15,6 +15,8 @@
 #include "mlx_moe.h"
 #include "mlx_resident_budget.h"
 #include "mlx_qwen4_causal_lm.h"
+#include "mlx_inkling2.h"
+#include "mlx_hy4.h"
 #include "mlx_qwen35_causal_lm.h"
 #include "engine/backends/metal/native/stream.h"
 #include "mlx_tensor.h"
@@ -125,6 +127,7 @@ struct Arguments {
     std::vector<std::filesystem::path> gguf_companions;
     std::filesystem::path sampling_profile;
     std::filesystem::path dflash2_draft;
+    std::filesystem::path dfly2_draft;
     bool help = false;
 };
 
@@ -309,6 +312,8 @@ Arguments parse_arguments(int argc, char** argv) {
                 require_value("--sampling-profile");
         } else if (value == "--dflash2-draft") {
             result.dflash2_draft = require_value("--dflash2-draft");
+        } else if (value == "--dfly2-draft") {
+            result.dfly2_draft = require_value("--dfly2-draft");
         } else if (value == "--no-generation-warmup") {
             result.generation_warmup = false;
         } else if (value == "--help" || value == "-h") {
@@ -317,6 +322,8 @@ Arguments parse_arguments(int argc, char** argv) {
             usage_error("unknown option: " + value);
         }
     }
+    if (!result.dflash2_draft.empty() && !result.dfly2_draft.empty())
+        usage_error("select one draft checkpoint");
     return result;
 }
 
@@ -374,6 +381,7 @@ void print_help() {
         << "  --tokenizer PATH       external tokenizer GGUF when not embedded\n"
         << "  --sampling-profile P  explicit runtime sampling profile JSON\n"
         << "  --dflash2-draft PATH  experimental DFlash2 checkpoint for supported Qwen text models\n"
+        << "  --dfly2-draft PATH    Hy4 Flash BF16 drafter shard with config.json in the same directory\n"
         << "  --no-generation-warmup  skip model-executing load warmup; retain kernel preparation\n";
 }
 
@@ -740,7 +748,12 @@ std::shared_ptr<tyloi::cache::PagedPrefixCache> make_metal_paged_cache(
         if (!container.source_paths().empty()) config.model_path = container.source_paths().front();
         config.compatibility_key = metal_prefix_cache_compatibility_key(
             container, Codec::name, context_size);
-        if constexpr (recurrent) config.compatibility_key += tyloi::engine::kv_quantization_tag();
+        if constexpr (recurrent || std::is_same_v<Runtime, tyloi::metal::MlxHy4Runtime>)
+            config.compatibility_key += tyloi::engine::kv_quantization_tag();
+        if constexpr (std::is_same_v<Runtime, tyloi::metal::MlxHy4Runtime>) {
+            if (tyloi::engine::kv_quantization().enabled())
+                config.compatibility_key += "\nhy4-indexpool-fp16-v1";
+        }
         if constexpr (recurrent) {
             const auto native_context = [&] {
                 if constexpr (std::is_same_v<Runtime, tyloi::metal::MlxQwen4CausalLm>)
@@ -850,14 +863,15 @@ public:
         const std::string& requested_session,
         const std::vector<std::int64_t>& prompt,
         std::size_t maximum_prefix_tokens,
-        bool require_mtp = false, std::string_view media_key = {}) {
+        bool require_mtp = false, std::string_view media_key = {},
+        const std::function<bool(const SessionState&)>& accept = {}) {
         if constexpr (Codec::available) {
             if (paged_cache_) {
                 return restore_paged(
                     runtime,
                     requested_session,
                     prompt,
-                    maximum_prefix_tokens, require_mtp, media_key);
+                    maximum_prefix_tokens, require_mtp, media_key, accept);
             }
         }
         if (requested_session.empty() || max_sessions_ == 0 ||
@@ -893,6 +907,7 @@ public:
         if (selected_session.empty()) return 0;
         auto& selected = states_.at(selected_session)[selected_snapshot];
         try {
+            if (accept && !accept(selected.state)) return 0;
             runtime.restore_text_session_state(selected.state);
             selected.last_used = ++clock_;
             ++hits_;
@@ -1208,7 +1223,8 @@ private:
         const std::string& requested_session,
         const std::vector<std::int64_t>& prompt,
         std::size_t maximum_prefix_tokens,
-        bool require_mtp, std::string_view media_key) {
+        bool require_mtp, std::string_view media_key,
+        const std::function<bool(const SessionState&)>& accept) {
         if (max_sessions_ == 0 || !runtime.supports_text_session_state() ||
             prompt.size() < 2) {
             return 0;
@@ -1283,6 +1299,10 @@ private:
             return 0;
         }
         try {
+            if (accept && !accept(*decoded)) {
+                paged_cache_->record_match(0);
+                return 0;
+            }
             runtime.restore_text_session_state(std::move(*decoded));
             if (!requested_session.empty()) {
                 bind_paged_session(
@@ -1613,6 +1633,26 @@ std::int32_t generate_with_prefill_metrics(
         prefix_cache);
 }
 
+template <class Model>
+std::int32_t generate_with_prefill_metrics(
+    tyloi::metal::MlxTextBackboneRuntime<Model>& runtime,
+    const std::vector<std::int64_t>& prompt,
+    const tyloi::metal::MlxSamplingParams& sampling,
+    std::int32_t max_tokens,
+    const std::function<bool(std::int64_t)>& callback,
+    const std::function<void(MfqPrefillTiming)>& on_prefill,
+    const MfqPromptCachePlan& cache_plan,
+    const MfqTokenConstraintPtr& token_constraint,
+    int prefill_chunk_size,
+    const tyloi::metal::MlxPrefixCacheHooks& prefix_cache = {}) {
+    return runtime.generate(prompt, sampling, max_tokens, callback,
+        [on_prefill](std::size_t tokens, double ms) {
+            if (on_prefill) on_prefill(MfqPrefillTiming{tokens, ms, 0.0, ms});
+        }, token_constraint, cache_plan.stable_prefix_tokens > 0 ?
+            std::optional<std::size_t>(cache_plan.stable_prefix_tokens) : std::nullopt,
+        prefill_chunk_size, prefix_cache);
+}
+
 std::int32_t generate_with_prefill_metrics(
     tyloi::metal::MlxNemotronHCausalLm& runtime,
     const std::vector<std::int64_t>& prompt,
@@ -1802,6 +1842,7 @@ public:
             if (configured_batch_capacity > 1) {
                 tyloi::metal::MlxQwen4BatchOperations::Hooks hooks;
                 hooks.block_size = session_cache->block_size_tokens();
+                hooks.dflash2 = runtime_components.dflash2;
                 hooks.restore = [this](auto& request) {
                     request.prefix = session_cache->normalize_stable_prefix_tokens(std::min(
                         request.cache_plan.stable_prefix_tokens, request.prompt.size()));
@@ -1810,11 +1851,26 @@ public:
                         request.prefix = 0;
                         return std::size_t{0};
                     }
-                    return session_cache->restore_best(runtime_holder->value(), request.cache_plan.session_id,
-                        request.prompt, std::min(request.prefix, request.prompt.size() - 1), request.mtp);
+                    const auto limit = std::min(request.prefix, request.prompt.size() - 1);
+                    if (!request.dflash_context) {
+                        return session_cache->restore_best(runtime_holder->value(), request.cache_plan.session_id,
+                            request.prompt, limit, request.mtp);
+                    }
+                    const auto& draft = *runtime_components.dflash2;
+                    tyloi::metal::MlxDFlash2Context restored_draft;
+                    const auto restored = session_cache->restore_best(runtime_holder->value(),
+                        request.cache_plan.session_id, request.prompt, limit, false, draft.prefix_cache_key(),
+                        [&](const auto& state) {
+                            if (!state.dflash || state.dflash->position != state.cache_position) return false;
+                            draft.restore_context(restored_draft, *state.dflash);
+                            return true;
+                        });
+                    if (restored) request.dflash_context = std::move(restored_draft);
+                    return restored;
                 };
                 hooks.store = [this](auto& request, auto state) {
-                    session_cache->store(request.cache_plan.session_id, std::move(state));
+                    const std::string_view key = state.dflash ? runtime_components.dflash2->prefix_cache_key() : std::string_view{};
+                    session_cache->store(request.cache_plan.session_id, std::move(state), key);
                 };
                 batching = std::make_unique<MetalBatch>(prefill_chunk_size, prefill_chunk_size,
                     runtime_holder->value(), std::move(hooks));
@@ -1826,9 +1882,10 @@ public:
 
     std::size_t request_capacity() const override { return batching_capacity; }
     bool can_batch(const tyloi::engine::EngineRequest& request) const override {
-        return batching && !request.input.media &&
-            !(runtime_components.speculative_generate && request.input.sampling.enable_mtp) &&
-            !(request.input.sampling.enable_mtp && runtime_components.mtp_available && !batch_mtp_enabled);
+        if (!batching || request.input.media) return false;
+        if (runtime_components.dflash2 && tyloi::metal::mlx_dflash2_sampling_supported(request.input.sampling))
+            return true;
+        return !(request.input.sampling.enable_mtp && runtime_components.mtp_available && !batch_mtp_enabled);
     }
     void execute(const std::vector<tyloi::engine::RequestId>& eligible) override {
         if (!batching || batching->empty() || eligible.empty()) return;
@@ -1940,16 +1997,30 @@ public:
                     (!cache_plan.session_id.empty() ||
                      session_cache->persistent_prefix_enabled()) &&
                     loaded_runtime.supports_text_session_state();
+                std::size_t restored = 0;
+                double restore_ms = 0.0;
                 if (cache_enabled) {
-                    const auto restored = session_cache->restore_best(
+                    bool native_mtp_available = runtime_components.mtp_available;
+                    if constexpr (requires { loaded_runtime.supports_mtp(); }) {
+                        // A loaded DFlash2 draft also sets the advertised MTP flag.
+                        if (runtime_components.dflash2)
+                            native_mtp_available = loaded_runtime.supports_mtp();
+                    }
+                    const auto restore_started = std::chrono::steady_clock::now();
+                    restored = session_cache->restore_best(
                         loaded_runtime,
                         cache_plan.session_id,
                         prompt,
-                        stable_prefix_tokens, parameters.enable_mtp && runtime_components.mtp_available &&
+                        stable_prefix_tokens, parameters.enable_mtp && native_mtp_available &&
                             sampling.max_tokens > 1, media_key);
+                    if (restored)
+                        restore_ms = std::chrono::duration<double, std::milli>(
+                            std::chrono::steady_clock::now() - restore_started).count();
                     if constexpr (std::is_same_v<Runtime, tyloi::metal::MlxDeepseekV41CausalLm>)
                         if (request.vision && restored == 0) loaded_runtime.reset_cache(1);
                 }
+                if constexpr (requires { Runtime::prefix_checkpoints; })
+                    if (restored == 0) loaded_runtime.reset_cache(1);
                 auto effective_cache_plan = cache_plan;
                 effective_cache_plan.stable_prefix_tokens = cache_enabled
                     ? stable_prefix_tokens
@@ -1959,7 +2030,8 @@ public:
                 std::size_t last_checkpoint = 0;
                 if constexpr (std::is_same_v<Runtime, tyloi::metal::MlxQwen35CausalLm> ||
                     std::is_same_v<Runtime, tyloi::metal::MlxQwen4CausalLm> ||
-                    std::is_same_v<Runtime, tyloi::metal::MlxDeepseekV41CausalLm>) {
+                    std::is_same_v<Runtime, tyloi::metal::MlxDeepseekV41CausalLm> ||
+                    requires { Runtime::prefix_checkpoints; }) {
                     if (cache_enabled) {
                         prefix_hooks.block_size = session_cache->block_size_tokens();
                         prefix_hooks.input_tokens = stable_prefix_tokens;
@@ -1971,7 +2043,8 @@ public:
                                     loaded_runtime.capture_text_session_state(
                                         std::vector<std::int64_t>(cache_tokens.begin(),
                                             cache_tokens.begin() + static_cast<std::ptrdiff_t>(position)),
-                                        std::is_same_v<Runtime, tyloi::metal::MlxDeepseekV41CausalLm> &&
+                                        (std::is_same_v<Runtime, tyloi::metal::MlxDeepseekV41CausalLm> ||
+                                            requires { Runtime::prefix_checkpoints; }) &&
                                             !session_cache->persistent_prefix_enabled()), media_key);
                                 last_checkpoint = position;
                             } catch (const std::exception& error) {
@@ -1986,11 +2059,16 @@ public:
                     cache_tokens.push_back(token);
                     return !callback || callback(token);
                 };
+                std::size_t prefilled = 0;
+                const auto report_prefill = [&](MfqPrefillTiming timing) {
+                    prefilled += timing.prompt_tokens;
+                    on_prefill(timing);
+                };
                 const auto generated = [&] {
                     if constexpr (std::is_same_v<Runtime, tyloi::metal::MlxDeepseekV41CausalLm>) {
                         if (request.vision) return loaded_runtime.generate_multimodal(prompt, images, parameters,
                             sampling.max_tokens, cached_callback, [&](std::size_t tokens, double ms) {
-                                on_prefill(MfqPrefillTiming{tokens, ms, 0.0, ms});
+                                report_prefill(MfqPrefillTiming{tokens, ms, 0.0, ms});
                             }, token_constraint, effective_cache_plan.stable_prefix_tokens, prefill_chunk_size, prefix_hooks);
                     }
                     return generate_with_prefill_metrics(
@@ -1999,12 +2077,16 @@ public:
                     parameters,
                     sampling.max_tokens,
                     cached_callback,
-                    on_prefill,
+                    report_prefill,
                     effective_cache_plan,
                     token_constraint,
                     prefill_chunk_size,
                     prefix_hooks);
                 }();
+                if (restored && prefilled == prompt.size() - restored) {
+                    job.cached_tokens = restored;
+                    job.prefix_restore_ms = restore_ms;
+                }
                 if (!prefix_hooks && cache_enabled &&
                     loaded_runtime.cache_position() ==
                         static_cast<int>(stable_prefix_tokens)) {
@@ -2215,6 +2297,18 @@ public:
         return std::visit([&](auto value) -> tyloi::engine::ControlResult {
             using T = std::decay_t<decltype(value)>;
             if constexpr (std::is_same_v<T, tyloi::engine::RuntimeMetrics>) return metrics();
+            else if constexpr (std::is_same_v<T, tyloi::engine::DecisionTokens>) {
+                if constexpr (requires(Runtime& runtime) { runtime.decide(value); }) {
+                    std::lock_guard<std::mutex> lock(*runtime_mutex);
+                    if (!runtime_holder->has_value()) throw std::runtime_error("model runtime is unavailable");
+                    mlx::core::set_default_device(mlx::core::Device::gpu);
+                    mlx::core::set_default_stream(runtime_stream);
+                    tyloi::metal::MlxResidentBudgetScope budget_scope(
+                        [this](std::size_t bytes) { enforce_memory_budget(bytes); },
+                        [this](std::size_t bytes) { return optional_memory_fits(bytes); });
+                    return runtime_holder->value().decide(value);
+                } else throw std::invalid_argument("decision reads are unavailable for this model");
+            }
             else if constexpr (std::is_same_v<T, tyloi::engine::ScoreTokens>) {
                 if constexpr (requires(Runtime& runtime, mlx::core::array ids) { runtime.score_forward(ids, false); }) {
                     std::lock_guard<std::mutex> lock(*runtime_mutex);
@@ -2422,7 +2516,11 @@ private:
                 qsa_offload_supported = config.mtp_num_hidden_layers > 0 ||
                     std::find(config.layer_types.begin(), config.layer_types.end(), "full_attention") != config.layer_types.end();
             }
-        }
+        } else if constexpr (requires(const Runtime& value) { value.qsa_kv_offload_stats(); })
+            qsa_offload_supported = 1;
+        constexpr bool kv_quantization_supported = std::is_same_v<Runtime, tyloi::metal::MlxQwen4CausalLm> ||
+            std::is_same_v<Runtime, tyloi::metal::MlxQwen35CausalLm> ||
+            std::is_same_v<Runtime, tyloi::metal::MlxHy4Runtime>;
         std::vector<std::pair<std::string, double>> metrics{
             {"mlx_active_bytes", static_cast<double>(tyloi::metal::active_memory())},
 #if TYLOINFER_ENABLE_MFQ_COMPAT
@@ -2434,10 +2532,8 @@ private:
             {"ssd_expert_pooled_staging_count", static_cast<double>(tyloi::metal::MlxMfeWeight::pooled_staging_count())},
 #endif
             {"qsa_kv_offload_supported", qsa_offload_supported},
-            {"kv_quantization_supported", (std::is_same_v<Runtime, tyloi::metal::MlxQwen4CausalLm> ||
-                std::is_same_v<Runtime, tyloi::metal::MlxQwen35CausalLm>) ? 1.0 : 0.0},
-            {"kv_quantization_bits", (std::is_same_v<Runtime, tyloi::metal::MlxQwen4CausalLm> ||
-                std::is_same_v<Runtime, tyloi::metal::MlxQwen35CausalLm>) ? tyloi::engine::kv_quantization().bits : 0.0},
+            {"kv_quantization_supported", kv_quantization_supported ? 1.0 : 0.0},
+            {"kv_quantization_bits", kv_quantization_supported ? tyloi::engine::kv_quantization().bits : 0.0},
             {"mlx_cache_bytes", static_cast<double>(tyloi::metal::cache_memory())},
             {"mlx_cache_limit_bytes", static_cast<double>(allocator_cache_limit)},
             {"mlx_peak_bytes", static_cast<double>(tyloi::metal::peak_memory())},
@@ -2490,6 +2586,7 @@ private:
                 metrics.emplace_back("qsa_kv_ssd_bytes", offload ? static_cast<double>(offload->disk_bytes) : 0.0);
                 metrics.emplace_back("qsa_kv_pending_bytes", offload ? static_cast<double>(offload->pending_bytes) : 0.0);
                 metrics.emplace_back("qsa_kv_hot_limit_bytes", offload ? static_cast<double>(offload->hot_limit) : 0.0);
+                metrics.emplace_back("qsa_kv_resident_index_bytes", offload ? static_cast<double>(offload->index_bytes) : 0.0);
                 metrics.emplace_back("qsa_kv_budget_bytes", offload ? static_cast<double>(offload->budget_bytes) : 0.0);
                 metrics.emplace_back("qsa_kv_ssd_read_bytes", offload ? static_cast<double>(offload->read_bytes) : 0.0);
                 metrics.emplace_back("qsa_kv_ssd_written_bytes", offload ? static_cast<double>(offload->written_bytes) : 0.0);
@@ -2716,6 +2813,9 @@ private:
 
     void warm_runtime() {
         if (!generation_warmup) return;
+        if constexpr (requires(const Runtime& runtime) { runtime.supports_decisions(); }) {
+            if (runtime_holder->value().supports_decisions()) return;
+        }
         tyloi::metal::MlxResidentBudgetScope budget_scope([this](std::size_t bytes) {
             enforce_memory_budget(bytes);
         }, [this](std::size_t bytes) { return optional_memory_fits(bytes); });
@@ -2911,7 +3011,7 @@ auto make_runtime(
             std::is_same_v<Runtime, tyloi::metal::MlxQwen35CausalLm>) {
             tyloi::metal::configure_mlx_dflash2(runtime_components, runtime_holder, arguments.dflash2_draft, preparation_sampling);
             runtime_components.prepare_speculative();
-            std::cout << "DFlash2 experimental: unconstrained text without penalties; DFlash2 requests bypass prefix reuse and batching"
+            std::cout << "DFlash2 experimental: unconstrained text without penalties; Flash-Next supports continuous batching"
                       << std::endl;
         } else throw std::invalid_argument("DFlash2 currently requires a supported Qwen target");
     }
@@ -2938,7 +3038,13 @@ auto make_runtime(
             static_cast<bool>(runtime_components.duplex);
         transport_config.model_capabilities = std::move(capabilities);
     }
-    auto text = container.contains(tokenizer_asset)
+    bool decisions = false;
+    if constexpr (requires(const Runtime& value) { value.supports_decisions(); })
+        decisions = runtime_holder->value().supports_decisions();
+    auto text = decisions
+        ? tyloi::engine::TextProcessor::load(*container.native_source(), arguments.tokenizer_gguf.string(),
+              static_cast<std::int32_t>(vocabulary_size), transport_config.model_type)
+        : container.contains(tokenizer_asset)
         ? std::make_unique<tyloi::engine::TextProcessor>(container.read(tokenizer_asset),
               static_cast<std::int32_t>(vocabulary_size), transport_config.model_type)
         : std::make_unique<tyloi::engine::TextProcessor>(arguments.tokenizer_gguf.string(),
@@ -2951,8 +3057,10 @@ auto make_runtime(
     info.capabilities = *transport_config.model_capabilities;
     info.multimodal = static_cast<bool>(runtime_components.multimodal_generate);
     info.duplex = static_cast<bool>(runtime_components.duplex);
+    info.decisions = decisions;
     info.reload = true;
-    info.probability = requires(Runtime& runtime, mlx::core::array ids) { runtime.score_forward(ids, false); };
+    info.probability = !decisions &&
+        requires(Runtime& runtime, mlx::core::array ids) { runtime.score_forward(ids, false); };
     auto reload_runtime = [&container, weight_memory, loader = std::move(load_runtime)](std::int64_t context) {
         container.observe_load_records([](std::size_t completed, std::size_t total) {
             std::cerr << "mfq_load_progress completed=" << completed
@@ -3016,6 +3124,8 @@ auto load_runtime(
         std::chrono::steady_clock::now();
     const auto graph = tyloi::metal::effective_model_graph(container);
     const auto& backbone = graph.backbone;
+    if (!arguments.dfly2_draft.empty() && backbone != "hy_v4_flash")
+        throw std::invalid_argument("--dfly2-draft requires a Hy4 Flash target");
     const bool native_hf =
         container.header().extra_json.count("source.format") != 0 &&
         container.header().extra_json.at("source.format") ==
@@ -3151,6 +3261,24 @@ auto load_runtime(
             config.max_position_embeddings,
             config.vocab,
             runtime_executor, weight_memory, allocation_log);
+    }
+
+    if (backbone == "inkling2_loop" || backbone == "hy_v4_flash") {
+        const auto config = nlohmann::json::parse(container.read_text("__mfq_asset__/model_config.json"));
+        const auto context = config.at("max_position_embeddings").get<int>();
+        const auto run = [&]<class Runtime>(auto... options) {
+            auto load = [&container, context, options...](std::int64_t requested) {
+                if (requested < 1) throw std::invalid_argument("invalid Metal text context");
+                return Runtime::load(container, static_cast<int>(std::min<std::int64_t>(requested, context)), options...);
+            };
+            auto runtime = load(arguments.context_size);
+            const int vocab = runtime.vocabulary();
+            release_model_load_staging_memory(runtime_stream);
+            return run_loaded_runtime(arguments, container, std::move(runtime), load,
+                backbone, context, vocab, runtime_stream);
+        };
+        if (backbone == "inkling2_loop") return run.template operator()<tyloi::metal::MlxInkling2Runtime>();
+        return run.template operator()<tyloi::metal::MlxHy4Runtime>(arguments.dfly2_draft.string());
     }
 
     if (backbone == "nemotron_h") {
@@ -3306,7 +3434,7 @@ auto load_runtime(
             runtime_executor, weight_memory, allocation_log);
     }
 
-    if (backbone != "qwen3_5") {
+    if (backbone != "qwen3_5" && backbone != "sensenova_loop") {
         throw std::runtime_error(
             "unsupported native Metal backbone implementation: " + backbone);
     }
@@ -3385,6 +3513,8 @@ int main(int argc, char** argv) {
         if (arguments.inspect_model_json) {
             nlohmann::json result{{"architecture", model.header().architecture},
                 {"paths", model.source_paths()}, {"tensors", nlohmann::json::object()}};
+            if (const auto* source = model.native_source())
+                result["structured_decisions"] = bool(tyloi::decision_model_spec(*source));
             nlohmann::json shapes = nlohmann::json::object();
             if (const auto found = model.header().extra_json.find("tensor_shapes"); found != model.header().extra_json.end())
                 shapes = nlohmann::json::parse(found->second);

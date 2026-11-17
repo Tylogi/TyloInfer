@@ -97,11 +97,11 @@ def test_metal_runtime_pool_derives_a_safe_default_memory_budget(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        "tyloinfer.server.runtime.runtime_pool.total_physical_memory",
+        "server.runtime.runtime_pool.total_physical_memory",
         lambda: 128 << 30,
     )
     monkeypatch.setattr(
-        "tyloinfer.server.runtime.runtime_pool.metal_allocation_limit",
+        "server.runtime.runtime_pool.metal_allocation_limit",
         lambda: 110 << 30,
     )
 
@@ -134,17 +134,17 @@ def test_automatic_memory_budget_tracks_current_reclaimable_memory(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     gib = 1 << 30
-    monkeypatch.setattr("tyloinfer.server.runtime.runtime_pool.process_physical_footprint", lambda _: 0)
+    monkeypatch.setattr("server.runtime.runtime_pool.process_physical_footprint", lambda _: 0)
     monkeypatch.setattr(
-        "tyloinfer.server.runtime.runtime_pool.total_physical_memory",
+        "server.runtime.runtime_pool.total_physical_memory",
         lambda: 128 * gib,
     )
     monkeypatch.setattr(
-        "tyloinfer.server.runtime.runtime_pool.metal_allocation_limit",
+        "server.runtime.runtime_pool.metal_allocation_limit",
         lambda: 110 * gib,
     )
     monkeypatch.setattr(
-        "tyloinfer.server.runtime.runtime_pool.host_memory_snapshot",
+        "server.runtime.runtime_pool.host_memory_snapshot",
         lambda: HostMemorySnapshot(
             total=128 * gib,
             free=4 * gib,
@@ -180,11 +180,11 @@ def test_automatic_memory_pressure_uses_soft_and_hard_watermarks(
     gib = 1 << 30
     reclaimable_gib = 12
     monkeypatch.setattr(
-        "tyloinfer.server.runtime.runtime_pool.total_physical_memory",
+        "server.runtime.runtime_pool.total_physical_memory",
         lambda: 128 * gib,
     )
     monkeypatch.setattr(
-        "tyloinfer.server.runtime.runtime_pool.host_memory_snapshot",
+        "server.runtime.runtime_pool.host_memory_snapshot",
         lambda: HostMemorySnapshot(
             total=128 * gib,
             free=reclaimable_gib * gib,
@@ -235,11 +235,11 @@ def test_load_pressure_reclaims_shared_host_cache_before_model_memory(
             return 512 << 20
 
         monkeypatch.setattr(
-            "tyloinfer.server.runtime.runtime_pool.total_physical_memory",
+            "server.runtime.runtime_pool.total_physical_memory",
             lambda: 128 * gib,
         )
         monkeypatch.setattr(
-            "tyloinfer.server.runtime.runtime_pool.host_memory_snapshot",
+            "server.runtime.runtime_pool.host_memory_snapshot",
             snapshot,
         )
         pool = RuntimePool(
@@ -426,6 +426,7 @@ def _fake_stdio_runtime(path: Path) -> None:
             #!/usr/bin/env python3
             import argparse
             import json
+            import os
             import sys
 
             parser = argparse.ArgumentParser()
@@ -460,7 +461,8 @@ def _fake_stdio_runtime(path: Path) -> None:
                         'max_context': args.ctx_size,
                     }
                 elif op == 'status':
-                    data = {'status': 'ok', 'model': args.model_name}
+                    data = {'status': 'ok', 'model': args.model_name, 'kv_quantization_supported': 1,
+                            'kv_quantization_bits': float(os.getenv('TYLOINFER_KV_TURBOQUANT_BITS', '0'))}
                 elif op == 'models':
                     data = {'models': [{'name': args.model_name, 'type': 'qwen35'}]}
                 else:
@@ -490,6 +492,7 @@ def _fake_runtime(path: Path) -> None:
             #!/usr/bin/env python3
             import argparse
             import json
+            import os
             from http.server import BaseHTTPRequestHandler, HTTPServer
 
             parser = argparse.ArgumentParser()
@@ -520,7 +523,8 @@ def _fake_runtime(path: Path) -> None:
                             'max_context': args.ctx_size,
                         }
                     elif self.path == '/runtime/status':
-                        payload = {'status': 'ok', 'model': args.model_name}
+                        payload = {'status': 'ok', 'model': args.model_name, 'kv_quantization_supported': 1,
+                                   'kv_quantization_bits': float(os.getenv('TYLOINFER_KV_TURBOQUANT_BITS', '0'))}
                     elif self.path == '/runtime/models':
                         payload = {'models': [{'name': args.model_name, 'type': 'qwen35'}]}
                     else:
@@ -761,7 +765,7 @@ def test_native_hf_metal_auto_streaming_reserves_its_expert_cache(
         routed_expert_bytes=8 << 30,
     )
     monkeypatch.setattr(
-        "tyloinfer.server.runtime.runtime_pool.total_physical_memory",
+        "server.runtime.runtime_pool.total_physical_memory",
         lambda: 6 << 30,
     )
     request = ModelLoadRequest(model="native-hf")
@@ -942,7 +946,7 @@ def test_catalog_excludes_only_ple_table_payloads_from_resident_weights(tmp_path
 
 
 def test_local_and_download_resident_estimates_use_the_same_tensor_metadata(tmp_path: Path) -> None:
-    from tyloinfer.server.services.hub_metadata import estimated_resident_weight_bytes, inspect_mfq_header
+    from server.services.hub_metadata import estimated_resident_weight_bytes, inspect_mfq_header
 
     model = tmp_path / "metadata.tq"
     tensors = {
@@ -1052,6 +1056,29 @@ def test_catalog_expands_registered_external_shard_set(tmp_path: Path) -> None:
     asyncio.run(run())
 
 
+def test_directory_locations_separate_shortcuts_and_roots(tmp_path: Path, monkeypatch) -> None:
+    first_drive, second_drive = tmp_path / "drive-one", tmp_path / "drive-two"
+    first_drive.mkdir()
+    second_drive.mkdir()
+    models = first_drive / "models"
+    models.mkdir()
+    monkeypatch.setattr(ModelCatalog, "_system_browse_roots", staticmethod(lambda: [first_drive, second_drive]))
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: models))
+    catalog = ModelCatalog([models])
+
+    locations = asyncio.run(catalog.browse_directories())
+    assert locations.current_id is None
+    assert [entry.name for entry in locations.shortcuts] == ["models"]
+    assert [entry.name for entry in locations.data] == ["drive-one", "drive-two"]
+    first = asyncio.run(catalog.browse_directories(locations.data[0].id))
+    child = asyncio.run(catalog.browse_directories(first.data[0].id))
+    assert child.current_id == locations.shortcuts[0].id
+    assert child.parent_id == first.current_id
+    second = asyncio.run(catalog.browse_directories(locations.data[1].id))
+    assert second.current_path == str(second_drive.resolve())
+    assert not second.shortcuts
+
+
 def test_common_server_browses_and_registers_external_model_directories(
     tmp_path: Path,
 ) -> None:
@@ -1064,13 +1091,14 @@ def test_common_server_browses_and_registers_external_model_directories(
         native_picker_dir = tmp_path / "native-picker-model"
         native_picker_dir.mkdir()
         _model(native_picker_dir / "desktop.tq", architecture="minicpmo45")
+        _model(native_picker_dir / "other.tq", architecture="qwen35")
         catalog = ModelCatalog(
             [model_dir],
             cache_seconds=0,
             browse_roots=[external_dir],
         )
         service = ServerService(
-            SessionStore(tmp_path / "tyloinfer.server.sqlite3"),
+            SessionStore(tmp_path / "server.sqlite3"),
             IdleBackend(),
             catalog=catalog,
         )
@@ -1118,12 +1146,17 @@ def test_common_server_browses_and_registers_external_model_directories(
 
                 native_registered = await client.post(
                     "/api/v1/models/directories/register",
-                    json={"path": str(native_picker_dir)},
+                    json={"directory_id": jumped.json()["current_id"], "file_name": "desktop.tq"},
                 )
                 assert native_registered.status_code == 200
                 assert [
                     artifact["name"] for artifact in native_registered.json()["data"]
                 ] == ["desktop"]
+                outside = await client.post(
+                    "/api/v1/models/directories/register",
+                    json={"directory_id": jumped.json()["current_id"], "file_name": "../external-model/portable.tq"},
+                )
+                assert outside.status_code == 400
                 models = await client.get("/api/v1/models", params={"refresh": True})
                 assert [artifact["name"] for artifact in models.json()["data"]] == [
                     "desktop",
@@ -1246,14 +1279,14 @@ def test_file_manager_opens_only_a_browsed_directory_by_opaque_id(tmp_path: Path
             calls.append((command, kwargs))
             if failure is not None:
                 raise failure
-        monkeypatch.setattr("tyloinfer.server.services.desktop.sys.platform", platform)
+        monkeypatch.setattr("server.services.desktop.sys.platform", platform)
         monkeypatch.delenv("DISPLAY", raising=False)
         monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
         monkeypatch.setenv(display, ":0")
-        monkeypatch.setattr("tyloinfer.server.services.desktop.shutil.which", lambda name: "/usr/bin/xdg-open")
-        monkeypatch.setattr("tyloinfer.server.services.desktop.os.startfile",
+        monkeypatch.setattr("server.services.desktop.shutil.which", lambda name: "/usr/bin/xdg-open")
+        monkeypatch.setattr("server.services.desktop.os.startfile",
             lambda path, operation: open_directory([path, operation]), raising=False)
-        monkeypatch.setattr("tyloinfer.server.services.service.subprocess.run", open_directory)
+        monkeypatch.setattr("server.services.service.subprocess.run", open_directory)
         try:
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(service)), base_url="http://test") as client:
                 listing = (await client.get("/api/v1/models/directories", params={"path": str(directory)})).json()
@@ -1291,21 +1324,21 @@ def test_file_manager_is_disabled_without_a_desktop_opener(tmp_path: Path, monke
     async def run() -> None:
         catalog = ModelCatalog([tmp_path])
         service = ServerService(SessionStore(tmp_path / "server.sqlite3"), IdleBackend(), catalog=catalog)
-        monkeypatch.setattr("tyloinfer.server.services.desktop.sys.platform", platform)
+        monkeypatch.setattr("server.services.desktop.sys.platform", platform)
         monkeypatch.delenv("DISPLAY", raising=False)
         monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
         if display:
             monkeypatch.setenv("DISPLAY", display)
-        monkeypatch.delattr("tyloinfer.server.services.desktop.os.startfile", raising=False)
-        monkeypatch.setattr("tyloinfer.server.services.desktop.shutil.which", lambda name: opener)
+        monkeypatch.delattr("server.services.desktop.os.startfile", raising=False)
+        monkeypatch.setattr("server.services.desktop.shutil.which", lambda name: opener)
         calls = []
-        monkeypatch.setattr("tyloinfer.server.services.desktop.subprocess.run", lambda *args, **kwargs: calls.append(args))
+        monkeypatch.setattr("server.services.desktop.subprocess.run", lambda *args, **kwargs: calls.append(args))
         try:
             listing = await service.model_directories(path=str(tmp_path))
             assert not listing.can_open_directory
             assert not listing.can_open_in_finder
-            from tyloinfer.server.protocol.models import OpenModelDirectoryRequest
-            from tyloinfer.server.services.service import ServiceError
+            from server.protocol.models import OpenModelDirectoryRequest
+            from server.services.service import ServiceError
             with pytest.raises(ServiceError) as error:
                 await service.open_model_directory(OpenModelDirectoryRequest(directory_id=listing.current_id))
             assert error.value.status_code == 501
@@ -1324,7 +1357,7 @@ def test_common_server_rejects_directories_without_mfq_models(tmp_path: Path) ->
         empty_dir.mkdir()
         catalog = ModelCatalog([model_dir], cache_seconds=0, browse_roots=[empty_dir])
         service = ServerService(
-            SessionStore(tmp_path / "tyloinfer.server.sqlite3"),
+            SessionStore(tmp_path / "server.sqlite3"),
             IdleBackend(),
             catalog=catalog,
         )
@@ -1340,6 +1373,13 @@ def test_common_server_rejects_directories_without_mfq_models(tmp_path: Path) ->
                 )
                 assert response.status_code == 400
                 assert response.json()["error"]["code"] == "model_registration_failed"
+                selection = await client.post(
+                    "/api/v1/models/directories/register",
+                    params={"allow_empty": True},
+                    json={"directory_id": directory_id},
+                )
+                assert selection.status_code == 200
+                assert selection.json() == {"data": []}
                 assert not (model_dir / ".tq-files.json").exists()
         finally:
             await service.aclose()
@@ -1348,7 +1388,7 @@ def test_common_server_rejects_directories_without_mfq_models(tmp_path: Path) ->
 
 
 def test_empty_runtime_pool_reports_idle_state(tmp_path: Path, monkeypatch) -> None:
-    from tyloinfer.server.runtime import runtime_pool
+    from server.runtime import runtime_pool
     topology = {'memory_architecture': 'discrete', 'unified_memory': False,
                 'host_memory_total_bytes': 64 << 30, 'device_memory_total_bytes': 24 << 30,
                 'prefix_cache_hot_tier': 'vram', 'prefix_cache_cold_tier': 'ssd'}
@@ -1367,6 +1407,7 @@ def test_empty_runtime_pool_reports_idle_state(tmp_path: Path, monkeypatch) -> N
         assert status.pop("prefix_cache_total_disk_max_bytes") > 0
         assert status == {
             **topology,
+            "backend": "metal",
             "mtp_service_enabled": True,
             "prefix_cache_total_hot_bytes": 0,
             "prefix_cache_total_hot_max_bytes": 2 << 30,
@@ -1407,7 +1448,7 @@ def test_empty_runtime_pool_keeps_management_api_available(tmp_path: Path) -> No
         catalog = ModelCatalog([model_dir], cache_seconds=0)
         pool = RuntimePool(catalog, tmp_path / "runtime")
         service = ServerService(
-            SessionStore(tmp_path / "tyloinfer.server.sqlite3"),
+            SessionStore(tmp_path / "server.sqlite3"),
             pool,
             catalog=catalog,
             runtime_manager=pool,
@@ -1460,7 +1501,7 @@ def test_openai_models_advertises_complete_catalog_models_before_load(
         catalog = ModelCatalog([model_dir], cache_seconds=0)
         pool = RuntimePool(catalog, tmp_path / "runtime")
         service = ServerService(
-            SessionStore(tmp_path / "tyloinfer.server.sqlite3"),
+            SessionStore(tmp_path / "server.sqlite3"),
             pool,
             catalog=catalog,
             runtime_manager=pool,
@@ -1501,7 +1542,7 @@ def test_openai_models_keeps_local_catalog_visible_when_runtime_listing_fails(
         _model(tmp_path / "available.tq", architecture="qwen35")
         catalog = ModelCatalog([tmp_path], cache_seconds=0)
         service = ServerService(
-            SessionStore(tmp_path / "tyloinfer.server.sqlite3"),
+            SessionStore(tmp_path / "server.sqlite3"),
             UnavailableBackend(),
             catalog=catalog,
         )
@@ -1610,7 +1651,7 @@ def test_catalog_registered_shard_resolves_its_complete_external_family(tmp_path
 def test_managed_runtime_retries_timed_out_startup_probe(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from tyloinfer.server.runtime.backend import OpenAIChatBackend
+    from server.runtime.backend import OpenAIChatBackend
 
     async def run() -> None:
         _model(tmp_path / "tiny.tq", architecture="qwen35")
@@ -1673,7 +1714,7 @@ def test_managed_runtime_loads_and_unloads_through_persistent_jobs(tmp_path: Pat
             startup_timeout_seconds=5,
             max_instances=1,
         )
-        store = SessionStore(tmp_path / "tyloinfer.server.sqlite3")
+        store = SessionStore(tmp_path / "server.sqlite3")
         service = ServerService(
             store,
             pool,
@@ -1764,7 +1805,7 @@ def test_managed_runtime_dispatches_qwen4_mfq_to_native_cpp(tmp_path: Path) -> N
             startup_timeout_seconds=5,
             max_instances=1,
         )
-        store = SessionStore(tmp_path / "tyloinfer.server.sqlite3")
+        store = SessionStore(tmp_path / "server.sqlite3")
         service = ServerService(store, pool, catalog=catalog, runtime_manager=pool)
         transport = httpx.ASGITransport(app=create_app(service))
         try:
@@ -1886,8 +1927,17 @@ def test_managed_native_runtime_leaves_default_prefill_chunk_to_model_autotune(
 
 @pytest.mark.parametrize("backend", ["cuda", "metal"])
 def test_managed_native_runtime_leaves_continuous_batching_validation_to_worker(
-    tmp_path: Path, backend: str,
+    tmp_path: Path, backend: str, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(
+        "server.runtime.runtime_pool.host_memory_capacity",
+        lambda: (32 << 30, 24 << 30),
+    )
+    monkeypatch.setattr(
+        "server.runtime.runtime_pool.host_commit_capacity",
+        lambda: (None, None),
+    )
+
     async def run() -> None:
         model = tmp_path / "tiny.tq"
         _model(model, architecture="qwen4_exp")
@@ -1948,7 +1998,7 @@ def test_runtime_instances_keep_model_bound_mtp_capabilities(tmp_path: Path) -> 
             startup_timeout_seconds=5,
             max_instances=2,
         )
-        store = SessionStore(tmp_path / "tyloinfer.server.sqlite3")
+        store = SessionStore(tmp_path / "server.sqlite3")
         service = ServerService(store, pool, catalog=catalog, runtime_manager=pool)
         transport = httpx.ASGITransport(app=create_app(service))
         try:
@@ -1986,7 +2036,7 @@ def test_concurrent_loads_reserve_the_catalog_name(tmp_path: Path) -> None:
             startup_timeout_seconds=5,
             max_instances=2,
         )
-        store = SessionStore(tmp_path / "tyloinfer.server.sqlite3")
+        store = SessionStore(tmp_path / "server.sqlite3")
         service = ServerService(store, pool, catalog=catalog, runtime_manager=pool)
         transport = httpx.ASGITransport(app=create_app(service))
         try:
@@ -2038,7 +2088,7 @@ def test_failed_runtime_start_does_not_leave_a_stuck_pool_slot(tmp_path: Path) -
             startup_timeout_seconds=5,
             max_instances=1,
         )
-        store = SessionStore(tmp_path / "tyloinfer.server.sqlite3")
+        store = SessionStore(tmp_path / "server.sqlite3")
         service = ServerService(store, pool, catalog=catalog, runtime_manager=pool)
         app = create_app(service)
         async with app.router.lifespan_context(app):
@@ -2470,7 +2520,7 @@ def test_runtime_controls_target_the_requested_model_instance(tmp_path: Path) ->
         pool._last_instance_id = first.id
         pool._load_requests["second"] = ModelLoadRequest(model="second", context_size=4096)
         service = ServerService(
-            SessionStore(tmp_path / "tyloinfer.server.sqlite3"),
+            SessionStore(tmp_path / "server.sqlite3"),
             pool,
             catalog=catalog,
             runtime_manager=pool,
@@ -2756,7 +2806,7 @@ def test_request_driven_model_loads_coalesce_and_restore_exact_settings(
             startup_timeout_seconds=5,
             max_instances=1,
         )
-        store = SessionStore(tmp_path / "tyloinfer.server.sqlite3")
+        store = SessionStore(tmp_path / "server.sqlite3")
         service = ServerService(store, pool, catalog=catalog, runtime_manager=pool)
         app = create_app(service)
         async with app.router.lifespan_context(app):
@@ -2882,7 +2932,7 @@ def test_runtime_pool_evicts_idle_lru_but_preserves_pinned_models(
             startup_timeout_seconds=5,
             max_instances=1,
         )
-        store = SessionStore(tmp_path / "tyloinfer.server.sqlite3")
+        store = SessionStore(tmp_path / "server.sqlite3")
         service = ServerService(store, pool, catalog=catalog, runtime_manager=pool)
         app = create_app(service)
         async with app.router.lifespan_context(app):
@@ -3072,7 +3122,7 @@ def test_runtime_pool_unloads_an_idle_ttl_model(tmp_path: Path) -> None:
             metric_interval_seconds=0.25,
             default_idle_ttl_seconds=0,
         )
-        store = SessionStore(tmp_path / "tyloinfer.server.sqlite3")
+        store = SessionStore(tmp_path / "server.sqlite3")
         service = ServerService(store, pool, catalog=catalog, runtime_manager=pool)
         app = create_app(service)
         async with app.router.lifespan_context(app):
@@ -3126,7 +3176,7 @@ def test_runtime_pool_close_waits_for_an_inflight_idle_unload(tmp_path: Path) ->
             await original_stop_process(instance)  # type: ignore[arg-type]
 
         pool._stop_process = controlled_stop  # type: ignore[method-assign]
-        store = SessionStore(tmp_path / "tyloinfer.server.sqlite3")
+        store = SessionStore(tmp_path / "server.sqlite3")
         service = ServerService(store, pool, catalog=catalog, runtime_manager=pool)
         app = create_app(service)
         async with app.router.lifespan_context(app):
@@ -3423,7 +3473,7 @@ def test_started_runtime_is_registered_in_the_instances_api(tmp_path: Path) -> N
                 pin=True,
             ),
         )
-        store = SessionStore(tmp_path / "tyloinfer.server.sqlite3")
+        store = SessionStore(tmp_path / "server.sqlite3")
         service = ServerService(
             store,
             pool,
@@ -3538,7 +3588,7 @@ def test_started_runtime_monitor_reports_abnormal_exit(tmp_path: Path) -> None:
         )
         session_id = uuid4()
         pool._session_routes[session_id] = instance_id
-        store = SessionStore(tmp_path / "tyloinfer.server.sqlite3")
+        store = SessionStore(tmp_path / "server.sqlite3")
         service = ServerService(
             store,
             pool,
@@ -3943,7 +3993,7 @@ def test_runtime_instance_policy_updates_without_reload(tmp_path: Path) -> None:
             idle_ttl_seconds=300,
         )
         service = ServerService(
-            SessionStore(tmp_path / "tyloinfer.server.sqlite3"),
+            SessionStore(tmp_path / "server.sqlite3"),
             pool,
             catalog=catalog,
             runtime_manager=pool,
@@ -3995,7 +4045,7 @@ def test_minicpmo_voice_component_activates_in_the_managed_runtime(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def run() -> None:
-        import tyloinfer.runtime.minicpmo45_realtime as realtime
+        import runtime.minicpmo45_realtime as realtime
 
         model = tmp_path / "voice.tq"
         _model(model, architecture="minicpmo45")

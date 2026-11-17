@@ -16,7 +16,8 @@ from tyloinfer.server.state.catalog import ModelCatalog
 
 def make_handlers(workspace: Path) -> ToolJobHandlers:
     return ToolJobHandlers(ModelCatalog([workspace / 'models']),
-        ToolJobPaths(workspace, Path(sys.executable), None, None, None, internal_modelscope=True, internal_huggingface=True))
+        ToolJobPaths(workspace, Path(sys.executable), Path(sys.executable), Path(sys.executable), None,
+                     internal_modelscope=True, internal_huggingface=True))
 
 
 def test_download_directory_api_persists_and_uses_server_folder_ids(tmp_path: Path) -> None:
@@ -53,7 +54,7 @@ def test_download_directory_api_persists_and_uses_server_folder_ids(tmp_path: Pa
 
 
 def test_download_space_uses_selected_filesystem_and_updates_free_bytes(tmp_path, monkeypatch):
-    from tyloinfer.server.services import download_directory
+    from server.services import download_directory
     default = tmp_path / 'models'
     chosen = tmp_path / 'external'
     chosen.mkdir()
@@ -81,7 +82,7 @@ def test_download_space_uses_selected_filesystem_and_updates_free_bytes(tmp_path
 
 
 def test_unavailable_download_drive_keeps_path_without_reporting_another_disk(tmp_path, monkeypatch):
-    from tyloinfer.server.services import download_directory
+    from server.services import download_directory
     settings = download_directory.DownloadDirectorySettings(tmp_path, tmp_path / 'models')
     selected = tmp_path / 'unmounted' / 'models'
     settings.selected = selected
@@ -120,7 +121,7 @@ def test_downloads_keep_their_chosen_folder_and_register_external_results(tmp_pa
             artifacts.append(values)
         monkeypatch.setattr(handlers.catalog, 'register_directory', register)
         monkeypatch.setattr(handlers, '_run_download', transfer)
-        monkeypatch.setattr('tyloinfer.server.services.tool_jobs.download_environment', environment)
+        monkeypatch.setattr('server.services.tool_jobs.download_environment', environment)
         context = SimpleNamespace(log=ignore, progress=ignore, artifact=artifact)
         execute = getattr(handlers, f'download_{provider}')
         result = await execute(context, {'repo_id': 'example/model', 'destination': f'models/{provider}/example/model/S4', 'download_directory': str(chosen)})

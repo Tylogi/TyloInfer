@@ -23,6 +23,18 @@ def budget(tmp_path, monkeypatch):
     return DiskBudget()
 
 
+@pytest.fixture
+def budget_real_volume(tmp_path, monkeypatch):
+    """Same budget root, without the fake free space.
+
+    The native prefix cache and QSA KV store call std::filesystem::space, so a
+    reservation has to be sized against the volume's real free space or the
+    guard decision depends on how full the test machine's disk is.
+    """
+    monkeypatch.setenv('TYLOINFER_DISK_BUDGET_DIR', str(tmp_path / 'reservations'))
+    return DiskBudget()
+
+
 def test_concurrent_downloads_cannot_reserve_the_same_space(budget, tmp_path, monkeypatch):
     monkeypatch.setattr(shutil, 'disk_usage', lambda path: SimpleNamespace(free=100))
     def reserve():
@@ -49,7 +61,7 @@ def test_concurrent_downloads_cannot_reserve_the_same_space(budget, tmp_path, mo
 def test_dead_process_releases_reservation_without_losing_live_ones(budget, tmp_path):
     live = budget.reserve(tmp_path, 123)
     try:
-        code = 'from pathlib import Path; from tyloinfer.server.runtime.disk_budget import DiskBudget; import os,sys; x=DiskBudget().reserve(Path(sys.argv[1]),456); os._exit(0)'
+        code = 'from pathlib import Path; from server.runtime.disk_budget import DiskBudget; import os,sys; x=DiskBudget().reserve(Path(sys.argv[1]),456); os._exit(0)'
         subprocess.run([sys.executable, '-c', code, str(tmp_path)], check=True)
         assert budget.reserved(tmp_path) == 123
         assert len(list(budget.root.glob('*.lease'))) == 1
@@ -58,7 +70,7 @@ def test_dead_process_releases_reservation_without_losing_live_ones(budget, tmp_
 
 
 def test_other_volume_does_not_consume_download_space(budget, tmp_path, monkeypatch):
-    from tyloinfer.server.runtime import disk_budget
+    from server.runtime import disk_budget
     monkeypatch.setattr(disk_budget, 'volume', lambda path: 1 if path.name == 'one' else 2)
     monkeypatch.setattr(shutil, 'disk_usage', lambda path: SimpleNamespace(free=100))
     first = budget.reserve(tmp_path / 'one', 90)
@@ -143,8 +155,8 @@ def test_duplicate_destination_is_rejected_until_download_ends(budget, tmp_path)
 
 @pytest.mark.parametrize('loaded', [False, True])
 def test_download_reclaims_lru_prefix_blocks_and_preserves_hot_budget(budget, tmp_path, monkeypatch, loaded):
-    from tyloinfer.server.runtime.runtime_pool import RuntimePool
-    from tyloinfer.server.protocol.models import RuntimeInstanceState
+    from server.runtime.runtime_pool import RuntimePool
+    from server.protocol.models import RuntimeInstanceState
     from tests.test_prefix_disk_budget import block
     directory = tmp_path / 'cache'
     old = block(directory, 'a', '1')
@@ -184,7 +196,7 @@ def native_writer(tmp_path_factory):
     compiler = shutil.which('c++')
     if not compiler or os.name == 'nt':
         pytest.skip('native C++ compiler required')
-    root = Path(__file__).resolve().parents[1]
+    root = Path(__file__).resolve().parents[2]
     output = tmp_path_factory.mktemp('disk-native') / 'writer'
     source = r'''
 #include "mfq_paged_prefix_cache.h"
@@ -220,9 +232,9 @@ int main(int argc, char** argv) {
     return output
 
 
-def test_native_prefix_and_active_kv_respect_python_download_reservation(budget, tmp_path, native_writer):
+def test_native_prefix_and_active_kv_respect_python_download_reservation(budget_real_volume, tmp_path, native_writer):
     free = shutil.disk_usage(tmp_path).free
-    reservation = budget.reserve(tmp_path, free + (1 << 30), reclaimable=1 << 30)
+    reservation = budget_real_volume.reserve(tmp_path, free + (1 << 30), reclaimable=1 << 30)
     try:
         result = subprocess.run([str(native_writer), str(tmp_path)], capture_output=True, text=True, timeout=10, check=True)
         assert result.stdout.startswith('0 ')

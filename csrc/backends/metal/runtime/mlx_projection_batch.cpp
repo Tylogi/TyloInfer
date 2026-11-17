@@ -218,6 +218,7 @@ std::vector<array> MlxProjectionBatch::project(
         : input.size() /
             static_cast<std::size_t>(input.shape(-1));
     std::vector<array> outputs(impl_->linears.size(), input);
+    std::optional<MlxChannelFp8Weight::Activation> fp8_activation;
     for (const auto& segment : impl_->segments) {
         const bool affine_vector = rows == 1 && std::all_of(segment.indices.begin(), segment.indices.end(),
             [&](const auto index) { return impl_->linears[index].affine_weight_ref() != nullptr; });
@@ -259,7 +260,13 @@ std::vector<array> MlxProjectionBatch::project(
                     continue;
                 }
             }
-            outputs[index] = impl_->linears[index](input);
+            const auto* fp8 = impl_->linears[index].channel_fp8_weight_ref();
+            if (rows && fp8 && fp8->dynamic_activations() && input.shape(-1) == fp8->input_size()) {
+                if (!fp8_activation) fp8_activation.emplace(MlxChannelFp8Weight::quantize(input));
+                outputs[index] = fp8->matmul(input, *fp8_activation);
+            } else {
+                outputs[index] = impl_->linears[index](input);
+            }
         }
     }
     return outputs;
@@ -289,6 +296,10 @@ array MlxProjectionBatch::swiglu(
         }
     }
     if (limit == 0.0f) {
+        if (const auto* gate = impl_->linears[0].channel_fp8_weight_ref()) {
+            if (const auto* up = impl_->linears[1].channel_fp8_weight_ref())
+                if (auto fused = gate->fused_swiglu(*up, input)) return std::move(*fused);
+        }
         if (const auto* gate = impl_->linears[0].gguf_weight_ref(); gate && gate->native_weight_ref()) {
             if (const auto* up = impl_->linears[1].gguf_weight_ref(); up && up->native_weight_ref())
                 return mlx_native_gguf_swiglu(*gate->native_weight_ref(), *up->native_weight_ref(), input);

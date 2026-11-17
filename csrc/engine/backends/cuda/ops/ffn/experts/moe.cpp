@@ -1,5 +1,6 @@
 #include "engine/backends/cuda/ops/ffn/experts/launch.h"
 #include "engine/backends/cuda/ops/projection/quant.h"
+#include "engine/backends/cuda/native/resident_allocations.h"
 #include "engine/backends/cuda/ops/projection/nint/input.h"
 #include "engine/backends/cuda/ops/projection/vq/nvq1.h"
 #include "moe.h"
@@ -104,11 +105,20 @@ MoeActivationWorkspace MoeScratch::activation_workspace(
     if (it == activation_workspaces.end() || it->second.qx.size(0) < input_rows) {
         // Publish both allocations together so an allocation failure cannot
         // leave new Q8 storage paired with an old scale buffer.
+        const tyloi::cuda::ResidentAllocationScope permanent;
         MoeActivationWorkspace workspace;
+#ifdef TYLOINFER_NATIVE_CUDA_RUNTIME
+        {
+        // The capacity bucket outlives a request's borrowed expert workspace.
+        const tyloi::cuda::ResidentAllocationScope resident;
+#endif
         workspace.qx = ::tyloi::cuda::empty(
             {capacity, groups * gs}, x.options().dtype(::tyloi::kInt8));
         workspace.xscale = ::tyloi::cuda::empty(
             {capacity, groups}, x.options().dtype(::tyloi::kFloat32));
+#ifdef TYLOINFER_NATIVE_CUDA_RUNTIME
+        }
+#endif
         it = activation_workspaces.insert_or_assign(key, std::move(workspace)).first;
     }
     return {it->second.qx.narrow(0, 0, input_rows),
@@ -584,7 +594,8 @@ MoeActivationWorkspace MoeScratch::prefill_activation_workspace(
                 neuron_len, output);
             continue;
         }
-        if (pool.family == MixedMoeFamily::Nvq && use_f16_mma) {
+        if (pool.family == MixedMoeFamily::Nvq &&
+                !mixed_uses_quantized_activation(pool.family,use_f16_mma,use_kl_mmq)) {
             nvq_moe_grouped_matmul_pool_f16_cuda(
                 pool.nvq.indices_packed, pool.nvq.aux_packed,
                 pool.nvq.sub_scale_packed, pool.nvq.neuron_scale,

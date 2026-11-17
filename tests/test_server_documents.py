@@ -100,7 +100,7 @@ def test_text_read_is_bounded_before_decoding(tmp_path: Path, monkeypatch) -> No
 def test_document_is_persisted_and_expanded_for_backend(tmp_path: Path) -> None:
     async def scenario() -> None:
         backend = FakeBackend((BackendDelta(content_delta="ok", finish_reason="stop"),))
-        store = SessionStore(tmp_path / "tyloinfer.server.sqlite3")
+        store = SessionStore(tmp_path / "server.sqlite3")
         service = ServerService(store, backend)
         data = b"A persistent document"
         media = await service.upload_media(data, "text/plain", hashlib.sha256(data).hexdigest())
@@ -113,7 +113,7 @@ def test_document_is_persisted_and_expanded_for_backend(tmp_path: Path) -> None:
         session = await service.create_session(CreateSessionRequest(model="model-a"))
         from uuid import uuid4
 
-        from tyloinfer.server.protocol.models import CreateResponseRequest
+        from server.protocol.models import CreateResponseRequest
 
         prepared = await service.prepare_response(
             session.id,

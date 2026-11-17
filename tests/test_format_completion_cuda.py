@@ -9,15 +9,15 @@ if not torch.cuda.is_available():
 
 from tyloinfer.formats.mx import MxTensor  # noqa: E402
 from tyloinfer.formats.nint8_zero import Nint8ZeroTensor  # noqa: E402
-from tyloinfer.kernels.cuda._ext import ext  # noqa: E402
-from tyloinfer.kernels.cuda.mx_matmul import (  # noqa: E402
+from kernels.cuda._ext import ext  # noqa: E402
+from kernels.cuda.mx_matmul import (  # noqa: E402
     mx_backward_input,
     mx_dequantize,
     mx_embedding,
     mx_matmul,
     to_gpu_mx,
 )
-from tyloinfer.kernels.cuda.nint8_zero_matmul import (  # noqa: E402
+from kernels.cuda.nint8_zero_matmul import (  # noqa: E402
     nint8_zero_backward_input,
     nint8_zero_dequantize,
     nint8_zero_matmul,

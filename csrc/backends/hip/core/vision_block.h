@@ -5,7 +5,7 @@
 
 #include "models/common/vision_block.h"
 
-#include "backend.h"
+#include "mfq_tensor_backend.h"
 
 #include <array>
 #include <cmath>

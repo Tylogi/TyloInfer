@@ -29,7 +29,7 @@ def test_runtime_profiles_persist_and_detect_artifact_drift(tmp_path: Path) -> N
         _model(model_path)
         catalog = ModelCatalog([tmp_path], cache_seconds=0)
         artifact = (await catalog.list()).data[0]
-        database = tmp_path / "tyloinfer.server.sqlite3"
+        database = tmp_path / "server.sqlite3"
         service = ServerService(
             SessionStore(database),
             FakeBackend(),
@@ -80,7 +80,7 @@ def test_runtime_profiles_persist_and_detect_artifact_drift(tmp_path: Path) -> N
 
 
 def test_runtime_profile_schema_nine_migrates(tmp_path: Path) -> None:
-    database = tmp_path / "tyloinfer.server.sqlite3"
+    database = tmp_path / "server.sqlite3"
     store = SessionStore(database)
     with store._connection() as connection:
         connection.execute("UPDATE schema_meta SET value = '9' WHERE key = 'schema_version'")

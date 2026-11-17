@@ -21,6 +21,10 @@ export function openAIEndpoint(serviceUrl?: string | null): string | null {
   return url.toString().replace(/\/$/, '');
 }
 
+export function jevEndpoint(serviceUrl?: string | null): string | null {
+  return openAIEndpoint(serviceUrl) ? `${openAIEndpoint(serviceUrl)}/systemone` : null;
+}
+
 /** Build a supported separate-port Anthropic endpoint without exposing desktop resource origins. */
 export function anthropicEndpoint(serviceUrl: string | null | undefined, port: number | null | undefined): string | null {
   if (port == null || !Number.isInteger(port) || port < 1 || port > 65535) return null;

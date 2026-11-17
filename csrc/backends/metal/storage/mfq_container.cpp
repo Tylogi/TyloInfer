@@ -261,9 +261,6 @@ MfqContainer::MfqContainer(std::filesystem::path path, std::string hf_source_pre
                 gguf_source_->read_asset(name).size()});
         header_.record_count = static_cast<std::uint32_t>(records_.size());
         legacy_tensor_layout_ = gguf_source_->tensor_layout();
-        // shortcut: GGUF source omits Qwen35 layout flags; remove with the shared Loader migration.
-        if (header_.architecture == "qwen35" || header_.architecture == "qwen35moe")
-            legacy_tensor_layout_ = {0.0, false, true};
         return;
     }
     tyloi::models::MfqSource source(std::move(path));

@@ -4,9 +4,33 @@ import type { ModelArtifact } from '../../shared/api/types';
 import type { useModelCatalog } from './useModelCatalog';
 import { LocalCheckpoints } from './LocalCheckpoints';
 import userEvent from '@testing-library/user-event';
+import { DEFAULT_LOAD_CONTEXT } from './loadContextDefaults';
 
 vi.mock('../settings/SettingsProvider', () => ({ useSettings: () => ({ tr: (_zh: string, en: string) => en }) }));
 vi.mock('./ModelLoadProgress', () => ({ ModelLoadProgress: () => null }));
+
+it('shows streamed Jev placement and updates pressure when full VRAM is selected', () => {
+  const GiB = 2 ** 30;
+  const artifact = { id: 'decision', name: 'd3-turbo', architecture: 'qwen35', format: 'hf',
+    shard_count: 1, total_bytes: 20 * GiB, estimated_resident_weight_bytes: 20 * GiB,
+    jev_weight_memory: { stream_vram_bytes: GiB / 2, stream_ram_bytes: 16 * GiB, resident_vram_bytes: 16 * GiB },
+    structured_decisions: true, tensor_count: 1, record_count: 1, dtypes: [], complete: true,
+    loadable: true, modified_at: '' } as ModelArtifact;
+  const catalog = { runtime: { memory_architecture: 'discrete', device_memory_total_bytes: 24 * GiB,
+    host_memory_total_bytes: 64 * GiB, device_free_bytes: 16 * GiB,
+    host_memory_available_bytes: 50 * GiB }, artifacts: [artifact], filteredArtifacts: [artifact], instances: [],
+    busy: false, modelFilter: '', setModelFilter: vi.fn(), unloadInstance: vi.fn(), loadArtifact: vi.fn(),
+    chooseModelDirectory: vi.fn(), openModelFiles: vi.fn(), loadContextForModel: () => DEFAULT_LOAD_CONTEXT,
+  } as unknown as ReturnType<typeof useModelCatalog>;
+  const { rerender } = render(<LocalCheckpoints catalog={catalog} />);
+  expect(screen.getByText('Estimated resident VRAM', { exact: false })).toHaveTextContent('0.5 GiB · RAM-streamed weights 16 GiB');
+  expect(screen.getByRole('progressbar', { name: 'VRAM + RAM pressure: 25.0%' })).toBeInTheDocument();
+  rerender(<LocalCheckpoints catalog={{ ...catalog,
+    loadContextForModel: () => ({ ...DEFAULT_LOAD_CONTEXT, jev_weights: 'vram' }) }} />);
+  expect(screen.getByText('Estimated resident VRAM', { exact: false })).toHaveTextContent('16 GiB');
+  expect(screen.queryByText('RAM-streamed weights', { exact: false })).toBeNull();
+  expect(screen.getByRole('progressbar', { name: 'VRAM pressure: 100.0%' })).toBeInTheDocument();
+});
 
 it('passes an explicit external Engram path only for the selected GGUF model', async () => {
   const artifact = { id: 'xq', name: 'XQ', architecture: 'deepseek_v41', format: 'gguf', shard_count: 16,
@@ -29,7 +53,30 @@ it('passes an explicit external Engram path only for the selected GGUF model', a
   expect(screen.getByRole('button', { name: 'Load' })).toBeDisabled();
 });
 
-it('opens deletion confirmation by ID and prevents deleting loaded models', async () => {
+it('selects only complete registered GGUF companion identities when embedded in the Agent product', async () => {
+  const artifact = { id: 'a'.repeat(32), name: 'Main GGUF', architecture: 'deepseek_v41', format: 'gguf', shard_count: 1,
+    gguf_companion_required: true, total_bytes: 100, complete: true, loadable: true, modified_at: '' } as ModelArtifact;
+  const table = { ...artifact, id: 'b'.repeat(32), name: 'Registered table', asset_kind: 'engram', gguf_companion_required: false, loadable: false } as ModelArtifact;
+  const incomplete = { ...table, id: 'c'.repeat(32), name: 'Incomplete table', complete: false };
+  const loadArtifact = vi.fn();
+  const catalog = { runtime: null, artifacts: [artifact, table, incomplete], filteredArtifacts: [artifact], instances: [], busy: false,
+    modelFilter: '', setModelFilter: vi.fn(), unloadInstance: vi.fn(), loadArtifact, chooseModelDirectory: vi.fn(), openModelFiles: vi.fn() } as unknown as ReturnType<typeof useModelCatalog>;
+  const view = render(<LocalCheckpoints catalog={catalog} companionMode="registered-id" />);
+  expect(screen.getByRole('button', { name: 'Load' })).toBeDisabled();
+  await userEvent.click(screen.getByText('Engram companion'));
+  const picker = screen.getByRole('combobox', { name: 'Engram companion: Main GGUF' });
+  expect(within(picker).queryByRole('option', { name: 'Incomplete table' })).toBeNull();
+  expect(screen.queryByRole('textbox', { name: /Engram path/ })).toBeNull();
+  await userEvent.selectOptions(picker, table.id);
+  await userEvent.click(screen.getByRole('button', { name: 'Load' }));
+  expect(loadArtifact).toHaveBeenCalledExactlyOnceWith('Main GGUF', [table.id]);
+  catalog.connectionRevision = 1;
+  view.rerender(<LocalCheckpoints catalog={catalog} companionMode="registered-id" />);
+  expect(picker).toHaveValue('');
+  expect(screen.getByRole('button', { name: 'Load' })).toBeDisabled();
+});
+
+it('uses the instance list for unload, reload and deletion while the summary is stale', async () => {
   const artifact = { id: 'a', name: 'Model', architecture: 'qwen35', format: 'tq', shard_count: 1,
     total_bytes: 100, tensor_count: 1, record_count: 1, dtypes: [], complete: true, loadable: true, modified_at: '' } as ModelArtifact;
   const prepareModelDeletion = vi.fn();
@@ -42,23 +89,39 @@ it('opens deletion confirmation by ID and prevents deleting loaded models', asyn
   await userEvent.click(screen.getByRole('button', { name: 'Delete model: Model' }));
   expect(prepareModelDeletion).toHaveBeenCalledExactlyOnceWith('a');
   catalog.runtime = { model: 'Model' };
+  catalog.instances = [{ id: 'instance', model: 'Model', state: 'ready' } as typeof catalog.instances[number]];
   view.rerender(<LocalCheckpoints catalog={catalog} />);
   expect(screen.getByRole('button', { name: 'Delete model: Model' })).toBeDisabled();
+  await userEvent.click(screen.getByRole('button', { name: 'Unload' }));
+  expect(catalog.unloadInstance).toHaveBeenCalledExactlyOnceWith('instance');
+
+  catalog.instances = [];
+  view.rerender(<LocalCheckpoints catalog={catalog} />);
+  const load = screen.getByRole('button', { name: 'Load' });
+  expect(load).toBeEnabled();
+  await userEvent.click(load);
+  expect(catalog.loadArtifact).toHaveBeenCalledExactlyOnceWith('Model');
+  expect(screen.getByRole('button', { name: 'Delete model: Model' })).toBeEnabled();
 });
 
-it('uses one combined MoE pressure bar without capacity details, matching the download page', () => {
+it('updates the combined MoE pressure and SSD warning from the same live memory sample', () => {
   const GiB = 2 ** 30;
   const artifact: ModelArtifact = { id: 'a', name: 'MoE', architecture: 'qwen4_exp', format: 'tq',
     shard_count: 1, total_bytes: 133 * GiB, estimated_resident_weight_bytes: 83 * GiB, ssd_ple_bytes: 50 * GiB,
     estimated_weight_bytes_by_role: { dense: 2 * GiB, experts: 80 * GiB, embedding: GiB },
     tensor_count: 1, record_count: 1, dtypes: [], complete: true, loadable: true, modified_at: '2026-10-11' };
   const catalog = { runtime: { memory_architecture: 'discrete', device_memory_total_bytes: 24 * GiB,
-    host_memory_total_bytes: 64 * GiB, runtime_memory_headroom_bytes: 8 * GiB },
+    host_memory_total_bytes: 64 * GiB, host_memory_available_bytes: 56 * GiB, device_free_bytes: 16 * GiB },
     artifacts: [artifact], filteredArtifacts: [artifact], instances: [], busy: false,
     modelFilter: '', setModelFilter: vi.fn(), unloadInstance: vi.fn(), loadArtifact: vi.fn(),
     chooseModelDirectory: vi.fn(), openModelFiles: vi.fn() } as unknown as ReturnType<typeof useModelCatalog>;
-  render(<LocalCheckpoints catalog={catalog} />);
+  const { rerender } = render(<LocalCheckpoints catalog={catalog} />);
+  expect(screen.getByRole('progressbar', { name: 'VRAM + RAM pressure: 115.3%' })).toBeInTheDocument();
+  expect(screen.getByText(/Experts that do not fit/)).toBeInTheDocument();
+  catalog.runtime = { ...catalog.runtime, host_memory_available_bytes: 64 * GiB, device_free_bytes: 24 * GiB };
+  rerender(<LocalCheckpoints catalog={catalog} />);
   expect(screen.getByRole('progressbar', { name: 'VRAM + RAM pressure: 94.3%' })).toBeInTheDocument();
+  expect(screen.queryByText(/Experts that do not fit/)).not.toBeInTheDocument();
   expect(screen.getAllByRole('progressbar')).toHaveLength(1);
   expect(document.querySelector('.variant-memory-caption')).toBeNull();
   expect(screen.getByText(/SSD PLE 50/)).toBeInTheDocument();

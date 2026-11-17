@@ -31,7 +31,7 @@ for (const architecture of ['discrete', 'unified'] as const) {
     await page.route('**/api/runtime/memory-policy', route => route.fulfill({ json: {
       total_limit_bytes: null, model_limit_bytes: null, prefix_limit_bytes: null, effective_total_limit_bytes: null,
     } }));
-    await page.goto('/');
+    await page.goto('/inference');
     await expect(page.locator('.memory-tier')).toHaveCount(separate ? 8 : 5);
     await expect(page.getByText(separate ? '显存常驻权重和缓冲区' : '常驻专家与稠密权重', { exact: true })).toBeVisible();
     if (separate) {
@@ -40,7 +40,7 @@ for (const architecture of ['discrete', 'unified'] as const) {
       await expect(page.locator('[data-tier="ram-experts"]')).toContainText('30 GiB / 43 GiB');
       await expect(page.locator('[data-tier="ram-kv"]')).toContainText('2 GiB / 13 GiB');
       await expect(page.locator('[data-tier="ram-prefix"]')).toContainText('1 GiB / 11 GiB');
-      await expect(page.getByText('内存流式加载专家', { exact: true })).toBeVisible();
+      await expect(page.getByText('内存流式加载权重', { exact: true })).toBeVisible();
       await expect(page.getByText('内存流式 KV', { exact: true })).toBeVisible();
     } else await expect(page.locator('[data-tier="weights"]')).toContainText('10 GiB / 22 GiB');
     await page.goto('/resources');

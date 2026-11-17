@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
-import { PauseIcon, PlayIcon } from '@phosphor-icons/react';
+import { LogUpdateControl } from './LogUpdateControl';
+import { PlayIcon, PauseIcon } from '@phosphor-icons/react';
 import { jobsApi } from '../../shared/api/resources/jobs';
 import type { JobResource } from '../../shared/api/types';
 import { useRuntime } from '../../app/RuntimeProvider';

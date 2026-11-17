@@ -17,7 +17,8 @@ class MlxQwen35DenseSwiGlu {
 public:
     static MlxQwen35DenseSwiGlu load(
         const MfqContainer& model,
-        const Qwen35ResolvedLayerNames& names);
+        const Qwen35ResolvedLayerNames& names,
+        MlxLinear::GgufAccess gguf_access = MlxLinear::GgufAccess::general);
 
     MlxQwen35DenseSwiGlu(
         MlxLinear gate,
@@ -72,7 +73,8 @@ public:
         const MfqContainer& model,
         const Config& config,
         const Qwen35TensorNames& names,
-        std::size_t layer_index);
+        std::size_t layer_index,
+        MlxLinear::GgufAccess gguf_access = MlxLinear::GgufAccess::general);
 
     MlxQwen35FullAttentionBlock(
         Config config,
@@ -114,11 +116,18 @@ public:
         const mlx::core::array& positions,
         int position_offset,
         bool use_cache);
+    mlx::core::array forward_decision(const mlx::core::array& input, int state_tokens);
 
     mlx::core::array operator()(
         const mlx::core::array& input,
         bool use_cache) {
         return forward(input, use_cache);
+    }
+
+    mlx::core::array forward_attention(const mlx::core::array& input,
+        const mlx::core::array* positions, int position_offset, bool use_cache, int state_tokens = 0);
+    mlx::core::array forward_feed_forward(const mlx::core::array& input) const {
+        return ffn_.forward_normalized(input, ffn_norm_);
     }
 
     void reset_cache(
@@ -152,7 +161,8 @@ private:
         const mlx::core::array& input,
         const mlx::core::array* positions,
         int position_offset,
-        bool use_cache);
+        bool use_cache,
+        int state_tokens = 0);
 
     Config config_;
     MlxYarnScaling yarn_;
@@ -166,7 +176,7 @@ private:
     std::optional<MlxRmsNorm> key_norm_;
     MlxRmsNorm ffn_norm_;
     MlxQwen35DenseSwiGlu ffn_;
-    std::unique_ptr<MlxKvCache> cache_;
+    std::optional<MlxKvCache> cache_;
     int cache_batch_ = 0;
 };
 

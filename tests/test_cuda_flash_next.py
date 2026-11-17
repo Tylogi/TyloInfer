@@ -79,7 +79,7 @@ def run(request):
                 process.wait(timeout=5)
         assert process.returncode == 0, process.stderr.read()
     else:
-        from tyloinfer.kernels.cuda._ext import ext
+        from kernels.cuda._ext import ext
         module = ext()
         torch.backends.cuda.matmul.allow_tf32 = False
         stream = torch.cuda.Stream()

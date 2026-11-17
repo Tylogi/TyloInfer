@@ -30,7 +30,6 @@ from tyloinfer.server.services.jobs import JobContext, JobExecutionError, TypedJ
 from tyloinfer.server.services.download_directory import DownloadDirectorySettings
 from tyloinfer.server.runtime.disk_budget import DiskBudget, volume
 from tyloinfer.server.state.catalog import ModelArtifactNotFoundError, ModelCatalog
-from tyloinfer.server.state.storage import StorageError
 
 _TOOL_OUTPUT_TAIL_LINES = 4096
 _TOOL_TERMINATE_TIMEOUT_SECONDS = 10.0
@@ -71,10 +70,6 @@ class HuggingFaceDownloadPayload(_Payload):
     expected_bytes: int | None = Field(default=None, ge=0)
 
 
-class ContainerValidationPayload(_Payload):
-    model: str = Field(min_length=1, max_length=255)
-
-
 @dataclass(frozen=True)
 class ToolJobPaths:
     work_root: Path
@@ -82,7 +77,6 @@ class ToolJobPaths:
     modelscope: Path | None
     huggingface: Path | None
     runtime: Path | None
-    diagnostics: Path | None = None
     standalone_cli: bool = False
     internal_modelscope: bool = False
     internal_huggingface: bool = False
@@ -114,7 +108,7 @@ class ToolJobHandlers:
         cache = self.runtime_manager._prefix_cache_directory()
         if volume(cache) != volume(directory):
             return 0
-        from tyloinfer.server.runtime.prefix_disk_budget import _scan_blocks
+        from server.runtime.prefix_disk_budget import _scan_blocks
 
         return sum(block.size for block in _scan_blocks(cache))
 
@@ -135,17 +129,8 @@ class ToolJobHandlers:
             )
         return status
 
-    def _mfq_command(self, *arguments: str) -> list[str]:
-        command = [str(self.paths.python)]
-        if not self.paths.standalone_cli:
-            command.extend(["-m", "tyloinfer.cli"])
-        command.extend(arguments)
-        return command
-
     def handlers(self) -> dict[str, Any]:
-        result: dict[str, Any] = {
-            "model.validate": TypedJobHandler(self.validate_container, ContainerValidationPayload),
-        }
+        result: dict[str, Any] = {}
         if self.voice_component is not None:
             result["component.voice_output.install"] = TypedJobHandler(
                 self.install_voice_output, VoiceOutputInstallPayload
@@ -180,17 +165,8 @@ class ToolJobHandlers:
     ) -> dict[str, Any]:
         request = ModelScopeDownloadPayload.model_validate(payload)
         destination = self._download_output(request.destination, request.download_directory)
-        if self.paths.internal_modelscope:
-            argv = self._mfq_command(
-                "_hub-download",
-                "--provider",
-                "modelscope",
-                "--repo-id",
-                request.repo_id,
-            )
-        else:
-            executable = self._required_executable(self.paths.modelscope, "ModelScope")
-            argv = [str(executable), "download", request.repo_id]
+        executable = self._required_executable(self.paths.modelscope, "ModelScope")
+        argv = [str(executable), "download", request.repo_id]
         argv.extend(
             [
                 "--repo-type",
@@ -204,17 +180,9 @@ class ToolJobHandlers:
             ]
         )
         if request.include:
-            if self.paths.internal_modelscope:
-                for pattern in request.include:
-                    argv.extend(["--include", pattern])
-            else:
-                argv.extend(["--include", *request.include])
+            argv.extend(["--include", *request.include])
         if request.exclude:
-            if self.paths.internal_modelscope:
-                for pattern in request.exclude:
-                    argv.extend(["--exclude", pattern])
-            else:
-                argv.extend(["--exclude", *request.exclude])
+            argv.extend(["--exclude", *request.exclude])
         env, proxy = await self._download_environment("modelscope", request)
         await context.log("Download connection: proxy" if proxy else "Download connection: direct")
         await context.progress(0.01, message="Starting ModelScope download")
@@ -227,17 +195,8 @@ class ToolJobHandlers:
     ) -> dict[str, Any]:
         request = HuggingFaceDownloadPayload.model_validate(payload)
         destination = self._download_output(request.destination, request.download_directory)
-        if self.paths.internal_huggingface:
-            argv = self._mfq_command(
-                "_hub-download",
-                "--provider",
-                "huggingface",
-                "--repo-id",
-                request.repo_id,
-            )
-        else:
-            executable = self._required_executable(self.paths.huggingface, "Hugging Face")
-            argv = [str(executable), "download", request.repo_id]
+        executable = self._required_executable(self.paths.huggingface, "Hugging Face")
+        argv = [str(executable), "download", request.repo_id]
         argv.extend(
             [
                 "--repo-type",
@@ -471,26 +430,6 @@ class ToolJobHandlers:
                 if self.runtime_manager is not None:
                     self.runtime_manager._prefix_disk_checked_at = 0.0
 
-    async def validate_container(
-        self, context: JobContext, payload: dict[str, Any]
-    ) -> dict[str, Any]:
-        request = ContainerValidationPayload.model_validate(payload)
-        artifact = await self._model(request.model)
-        diagnostics = self._required_executable(
-            self.paths.diagnostics or self.paths.runtime, "TyloInfer diagnostics"
-        )
-        output = await self._run(
-            context,
-            [str(diagnostics), "--model", str(artifact.path), "--check-mfq-container"],
-        )
-        with suppress(ValueError, StorageError):
-            await context.validate_artifact(self._artifact_uri(artifact.path))
-        return {
-            "model_id": artifact.resource.name,
-            "artifact_id": artifact.resource.id,
-            "summary": output[-1] if output else "ok",
-        }
-
     async def _run(
         self,
         context: JobContext,
@@ -617,7 +556,7 @@ class ToolJobHandlers:
         if not destination.is_relative_to(self.model_root) and any(
             destination.is_relative_to(root) for root in self.download_directories.roots.values()
         ):
-            from tyloinfer.server.state.catalog import ModelRegistrationError
+            from server.state.catalog import ModelRegistrationError
 
             try:
                 await self.catalog.register_directory(path=destination)

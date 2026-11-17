@@ -99,8 +99,6 @@ where = ["."]
 include = ["tyloinfer*"]
 
 [tool.setuptools.package-data]
-"tyloinfer._gyro" = ["*.h", "*.inc", "*.c", "*.bin", "LICENSE", "NOTICE"]
-"tyloinfer.kernels.metal" = ["tq_decode.h", "tq_matmul.h"]
 "tyloinfer.server" = [
     "state/*.sql",
 ]

@@ -11,7 +11,7 @@ try:
 except RuntimeError:
     pytest.skip("Metal device unavailable", allow_module_level=True)
 
-from tyloinfer.kernels.metal.sampling import (  # noqa: E402
+from kernels.metal.sampling import (  # noqa: E402
     sample,
     sample_apply_penalties,
     sample_greedy,

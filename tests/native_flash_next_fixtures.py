@@ -4,8 +4,8 @@ import numpy as np
 
 
 def synthetic_tq_experts(weights, *, experts=None, intermediate=None, prefix='', seed=2342):
-    from bench.tq_smoke_fixture import matrix
-    from tyloinfer.formats.tq import TQExpertTensor
+    from tests.tq_smoke_fixture import matrix
+    from formats.tq import TQExpertTensor
     result = dict(weights)
     rng = np.random.default_rng(seed)
     for name, value in list(weights.items()):
@@ -30,7 +30,7 @@ def synthetic_tq_experts(weights, *, experts=None, intermediate=None, prefix='',
 
 
 def glm_model_fixture(attention_types, sparse_ffn):
-    from tyloinfer.architectures.flash_next import Glm5NextConfig
+    from architectures.flash_next import Glm5NextConfig
     rng=np.random.default_rng(5303)
     h,d,heads,rank,nope,vwidth,index=32,32,2,16,16,16,128
     layers=len(attention_types)
@@ -96,7 +96,7 @@ def glm_model_fixture(attention_types, sparse_ffn):
 
 
 def qwen_model_fixture(interval=2,silu_gate=False,ple=True,hidden=16):
-    from tyloinfer.architectures.flash_next import Qwen4ExpConfig
+    from architectures.flash_next import Qwen4ExpConfig
     rng=np.random.default_rng(3805);rand=lambda shape,s=.05:rng.normal(scale=s,size=shape).astype(np.float32)
     h,streams,d,heads,kv,ih=hidden,2,32,2,1,8
     kinds=["full_attention" if (i+1)%interval==0 else "linear_attention" for i in range(2)]
@@ -163,9 +163,9 @@ def independent_qwen_attention(config, weights):
 
 
 def write_qwen_fixture(path,config,weights,predictor=False):
-    from tyloinfer.formats.io import save
-    from tyloinfer.formats.header import FileHeader
-    from tyloinfer.formats.assets import MODEL_CONFIG_ASSET,MODEL_GRAPH_ASSET
+    from formats.io import save
+    from formats.header import FileHeader
+    from formats.assets import MODEL_CONFIG_ASSET,MODEL_GRAPH_ASSET
     graph=dict(schema_version=1,architecture="qwen4_exp",canonical_naming=dict(namespace="mfq.tensor",version=1,component_roots=["model"]),
         topology=dict(text_layers=2),graph=dict(kind="causal_lm",backbone="qwen4_exp"),
         components=[dict(kind="text",tensor_root="model",implementation="qwen4_exp",policy="decoder")],capabilities=["text"])

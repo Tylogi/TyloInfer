@@ -84,7 +84,7 @@ async def _generate(client, prompt: str, *, enable_mtp: bool, media=None, max_to
 
 
 async def _run(path: Path, body) -> None:
-    from tyloinfer.server.runtime.client import StdioRuntimeClient
+    from server.runtime.client import StdioRuntimeClient
 
     with (path.parent / "worker.log").open("wb") as log:
         process = await asyncio.create_subprocess_exec(
@@ -120,7 +120,7 @@ def test_metal_worker_serves_nemotron_text_and_mtp(tmp_path: Path) -> None:
 
 
 def test_metal_worker_serves_nemotron_radio_image(tmp_path: Path) -> None:
-    from tyloinfer.server.vision.decode import _tensor
+    from server.vision.decode import _tensor
 
     path = write_fixture(tmp_path, mtp=False, vision=True)
     rows, columns = radio.VISION_GRIDS[0]

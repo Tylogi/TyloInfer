@@ -1,5 +1,6 @@
 import asyncio
 import json
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -44,6 +45,19 @@ def test_requirement_includes_predictor_and_actual_index_storage(tmp_path):
     assert qsa_index_requirement(model, 262144) == 13 * (128 * (9 * 2 + 65536 * 4) + 2)
 
 
+def test_hy4_requirement_counts_only_target_index_pools(tmp_path):
+    model = replace(artifact(tmp_path), source_config={
+        "model_type": "hy_v4_flash", "max_position_embeddings": 1048576,
+        "num_hidden_layers": 42, "layer_types": ["index_pool_attention"] * 12 + ["sliding_attention"] * 30,
+        "kv_lora_rank": 512, "rotary_dim": 64, "sliding_window": 512,
+        "index_pool": {"key_head_dim": 128, "group_size": 4, "token_budget": 2048},
+    }, source_tensors={"predictor.block.0.stub.weight": {}})
+    assert qsa_index_requirement(model, 8192, 256 << 10) == 12 * (128 * (18 + 8192) + 2)
+    assert qsa_index_requirement(model, 8192, 256 << 10, packed_kv=True) == 12 * (128 * (18 + 4096) + 2)
+    with pytest.raises(ValueError, match="microblock I/O"):
+        qsa_index_requirement(model, 8192, 128 << 10)
+
+
 def test_yarn_extended_streaming_context_uses_the_enabled_model_limit(tmp_path, monkeypatch):
     model = artifact(tmp_path)
     pool = RuntimePool(ModelCatalog([]), tmp_path / 'native', backend='metal')
@@ -59,7 +73,7 @@ def test_yarn_extended_streaming_context_uses_the_enabled_model_limit(tmp_path, 
     pool._load_requests[model.resource.name] = ModelLoadRequest(model=model.resource.name, context_size=678920)
     info = asyncio.run(pool.qsa_kv_offload_info(instance.id))
     assert info['target_context'] == 678920 and info['required_index_bytes'] == expected
-    monkeypatch.setattr('tyloinfer.server.runtime.runtime_pool.native_tokenizer_arguments', lambda *_: [])
+    monkeypatch.setattr('server.runtime.runtime_pool.native_tokenizer_arguments', lambda *_: [])
     argv, environment = pool._launch_configuration(model, ModelLoadRequest(model=model.resource.name,
         qsa_kv_offload=policy), port=0)
     assert argv[argv.index('--ctx-size') + 1] == '678920'
@@ -86,7 +100,7 @@ def test_impossible_microblock_buffer_is_rejected_before_reloading(tmp_path):
 def test_non_qsa_config_cannot_bypass_capability_with_its_name(tmp_path):
     model = artifact(tmp_path, "qwen3_5_text")
     pool = RuntimePool(ModelCatalog([]), tmp_path / "native", backend="metal")
-    with pytest.raises(JobExecutionError, match="QSA only"):
+    with pytest.raises(JobExecutionError, match="supported sparse attention model"):
         asyncio.run(pool._validate_qsa_kv_policy(model, QsaKvOffloadPolicy(enabled=True)))
 
 
@@ -95,20 +109,20 @@ def test_cuda_qsa_offload_supports_ram_budget_and_unified_devices(tmp_path, monk
     pool = RuntimePool(ModelCatalog([]), tmp_path / "native", backend="cuda")
     policy = QsaKvOffloadPolicy(enabled=True, ram_budget_bytes=3 << 30)
     assert asyncio.run(pool._validate_qsa_kv_policy(model, policy)) > 0
-    monkeypatch.setattr("tyloinfer.server.runtime.runtime_pool.native_tokenizer_arguments", lambda *_: [])
-    monkeypatch.setattr("tyloinfer.server.runtime.runtime_pool.memory_topology", lambda: {"memory_architecture": "discrete"})
+    monkeypatch.setattr("server.runtime.runtime_pool.native_tokenizer_arguments", lambda *_: [])
+    monkeypatch.setattr("server.runtime.runtime_pool.memory_topology", lambda: {"memory_architecture": "discrete"})
     _, environment = pool._launch_configuration(model, ModelLoadRequest(model=model.resource.name, qsa_kv_offload=policy), port=0)
     assert environment["TYLOINFER_QSA_KV_RAM_BUDGET_BYTES"] == str(3 << 30)
-    monkeypatch.setattr("tyloinfer.server.runtime.runtime_pool.memory_topology", lambda: {"memory_architecture": "unified"})
+    monkeypatch.setattr("server.runtime.runtime_pool.memory_topology", lambda: {"memory_architecture": "unified"})
     _, environment = pool._launch_configuration(model, ModelLoadRequest(model=model.resource.name, qsa_kv_offload=policy), port=0)
     assert environment["TYLOINFER_QSA_KV_RAM_BUDGET_BYTES"] == "0"
 
 
 def test_cuda_ram_budget_automatic_sizing_and_stale_environment(tmp_path, monkeypatch):
     model = artifact(tmp_path)
-    monkeypatch.setattr("tyloinfer.server.runtime.runtime_pool.native_tokenizer_arguments", lambda *_: [])
-    monkeypatch.setattr("tyloinfer.server.runtime.runtime_pool.memory_topology", lambda: {"memory_architecture": "discrete"})
-    monkeypatch.setattr("tyloinfer.server.runtime.runtime_pool.host_memory_capacity", lambda: (32 << 30, 8 << 30))
+    monkeypatch.setattr("server.runtime.runtime_pool.native_tokenizer_arguments", lambda *_: [])
+    monkeypatch.setattr("server.runtime.runtime_pool.memory_topology", lambda: {"memory_architecture": "discrete"})
+    monkeypatch.setattr("server.runtime.runtime_pool.host_memory_capacity", lambda: (32 << 30, 8 << 30))
     pool = RuntimePool(ModelCatalog([]), tmp_path / "native", backend="cuda",
         runtime_environment={"TYLOINFER_QSA_KV_RAM_BUDGET_BYTES": "999"})
     _, environment = pool._launch_configuration(model, ModelLoadRequest(model=model.resource.name,
@@ -128,7 +142,7 @@ def test_cuda_selected_context_buffer_is_validated_before_reload(tmp_path):
 
 def test_launch_off_is_not_overridden_by_inherited_environment(tmp_path, monkeypatch):
     model = artifact(tmp_path)
-    monkeypatch.setattr("tyloinfer.server.runtime.runtime_pool.native_tokenizer_arguments", lambda *_: [])
+    monkeypatch.setattr("server.runtime.runtime_pool.native_tokenizer_arguments", lambda *_: [])
     pool = RuntimePool(ModelCatalog([]), tmp_path / "native", backend="metal",
         runtime_environment={"TYLOINFER_QSA_KV_BUDGET_BYTES": "123", "TYLOINFER_QSA_KV_TARGET_CONTEXT": "456"})
     _, environment = pool._launch_configuration(model, ModelLoadRequest(model=model.resource.name), port=0)

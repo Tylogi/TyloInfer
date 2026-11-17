@@ -823,7 +823,7 @@ def build_app(gateway: RealtimeGateway, web_root: Path | None = None) -> Any:
     from fastapi import FastAPI
     from starlette.background import BackgroundTask
 
-    from tyloinfer.server.api.static import SPAStaticFiles
+    from server.api.static import SPAStaticFiles
 
     root = (web_root or DEFAULT_WEB_ROOT).resolve()
     if not (root / "index.html").is_file():

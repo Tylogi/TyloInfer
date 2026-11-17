@@ -258,7 +258,7 @@ def test_load_failure_cleanup_keeps_logs_after_progress_or_job_lifetime_ends(tmp
 
 
 def test_runtime_output_drain_has_a_deadline_and_reports_incomplete_output(tmp_path, monkeypatch):
-    monkeypatch.setattr("tyloinfer.server.runtime.runtime_pool._RUNTIME_OUTPUT_DRAIN_TIMEOUT_SECONDS", .01)
+    monkeypatch.setattr("server.runtime.runtime_pool._RUNTIME_OUTPUT_DRAIN_TIMEOUT_SECONDS", .01)
 
     async def run():
         path = tmp_path / "model.tq"

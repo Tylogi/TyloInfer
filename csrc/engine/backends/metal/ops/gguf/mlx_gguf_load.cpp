@@ -33,7 +33,7 @@ bool MlxGgufWeight::supports_native(const MfqContainer& model, const std::string
     return mlx_native_gguf_supported(format, int(shape[shape.size() - 2]), int(shape.back()));
 }
 
-MlxGgufWeight MlxGgufWeight::load(const MfqContainer& model, const std::string& name, bool native_projection) {
+MlxGgufWeight MlxGgufWeight::load(const MfqContainer& model, const std::string& name, bool native_projection, bool retain_row_major) {
     Shape shape;
     for (const auto d : model.tensor_shape(name)) {
         if (d <= 0 || d > INT_MAX) throw std::invalid_argument("invalid GGUF tensor dimension");
@@ -80,10 +80,11 @@ MlxGgufWeight MlxGgufWeight::load(const MfqContainer& model, const std::string& 
             tyloi::weights::observe_weight(tyloi::metal::tensor(plane));
         }
         result.native_ = std::make_shared<MlxNativeGgufWeight>(std::move(prepared));
+        if (!retain_row_major) result.bytes_ = tyloi::metal::tensor(zeros({0}, uint8));
     }
     if (!result.native_ && gguf_staged_enabled() && result.expert_count() <= 512)
         MlxGgufStagedPrefill::prepare(result);
-    tyloi::metal::AllocationScope::record(tyloi::metal::array(result.bytes_));
+    if (result.bytes_.nbytes()) tyloi::metal::AllocationScope::record(tyloi::metal::array(result.bytes_));
     if (result.planes_) for (const auto& plane : *result.planes_) {
         tyloi::metal::AllocationScope::record(tyloi::metal::array(plane));
         tyloi::weights::observe_weight(plane);

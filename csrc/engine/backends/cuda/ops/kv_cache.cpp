@@ -110,7 +110,7 @@ std::vector<::tyloi::DenseTensor> kv_cache_write_ring_positions_cuda(
     TYLOINFER_RUNTIME_CHECK(k.is_cuda() && k.is_contiguous() && v.is_cuda() && v.is_contiguous(),
                 "kv_cache_write_ring_positions: inputs must be cuda contiguous");
     TYLOINFER_RUNTIME_CHECK(positions.is_cuda() && positions.is_contiguous() &&
-                positions.scalar_type() == ::tyloi::kInt64 && positions.dim() == 1,
+                positions.scalar_type() == ::tyloi::kInt64,
                 "kv_cache_write_ring_positions: positions must be cuda contiguous int64[T]");
     TYLOINFER_RUNTIME_CHECK(k_cache.scalar_type() == v_cache.scalar_type() &&
                 k_cache.scalar_type() == k.scalar_type() && k_cache.scalar_type() == v.scalar_type(),
@@ -131,10 +131,12 @@ std::vector<::tyloi::DenseTensor> kv_cache_write_ring_positions_cuda(
     const int capacity = (int)k_cache.size(2);
     TYLOINFER_RUNTIME_CHECK(capacity > 0 && k_cache.size(0) == B && k_cache.size(1) == H && k_cache.size(3) == D,
                 "kv_cache_write_ring_positions: cache shape mismatch");
-    TYLOINFER_RUNTIME_CHECK(positions.size(0) == T,
+    const bool separate_positions=positions.dim()==2;
+    TYLOINFER_RUNTIME_CHECK((positions.dim()==1 && positions.size(0)==T) ||
+                (separate_positions && positions.size(0)==B && positions.size(1)==T),
                 "kv_cache_write_ring_positions: positions length mismatch");
     if (T == 0) return {k_cache, v_cache};
 
-    tyloi::cuda::kv_cache_raw::ring_positions(k_cache.data_ptr(), v_cache.data_ptr(), k.data_ptr(), v.data_ptr(), positions.data_ptr<int64_t>(), B, H, T, D, capacity, raw_type(k_cache.scalar_type()), mfq_current_cuda_stream());
+    tyloi::cuda::kv_cache_raw::ring_positions(k_cache.data_ptr(), v_cache.data_ptr(), k.data_ptr(), v.data_ptr(), positions.data_ptr<int64_t>(), B, H, T, D, capacity, raw_type(k_cache.scalar_type()), mfq_current_cuda_stream(), separate_positions);
     return {k_cache, v_cache};
 }

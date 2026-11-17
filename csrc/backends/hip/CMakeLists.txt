@@ -1,7 +1,6 @@
 # Native HIP backend (AMD ROCm).
 #
-# Mirrors backends/cuda: the shared kernels live in the Python package
-# (TYLOINFER_HIP_KERNEL_ROOT), tensor/storage/engine/model code in this tree.
+# Native kernels and tensor/storage/model code live in this backend tree.
 # Kernel sources were produced by hipify and are fixed up incrementally;
 # tensor-core tile paths that rely on NVIDIA-only MMA intrinsics are
 # excluded from the source lists until they gain MFMA or direct-path
@@ -15,7 +14,7 @@ endif()
 enable_language(HIP)
 
 set(TYLOINFER_HIP_ROOT "${CMAKE_CURRENT_SOURCE_DIR}")
-set(TYLOINFER_HIP_KERNEL_ROOT "${TYLOINFER_REPOSITORY_ROOT}/tyloinfer/kernels/hip")
+set(TYLOINFER_HIP_KERNEL_ROOT "${TYLOINFER_HIP_ROOT}/kernels")
 
 set(TYLOINFER_HIP_ARCHITECTURES "gfx942" CACHE STRING
     "HIP architectures compiled into MFQ HIP targets")
@@ -447,13 +446,6 @@ if(BUILD_TESTING)
     target_link_libraries(mfq-hip-nint-q8-test PRIVATE
         mfq-hip-core mfq-hip-native-kernels mfq-hip-storage
         mfq-hip-runtime mfq-runtime-communication mfq-model-graph)
-    add_executable(mfq-hip-nint-bench ${TYLOINFER_REPOSITORY_ROOT}/bench/hip_nint_bench.cpp)
-    target_include_directories(mfq-hip-nint-bench PRIVATE ${TYLOINFER_HIP_TEST_INCLUDES})
-    target_compile_definitions(mfq-hip-nint-bench PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1)
-    target_link_libraries(mfq-hip-nint-bench PRIVATE
-        mfq-hip-core mfq-hip-native-kernels mfq-hip-storage
-        mfq-hip-runtime mfq-runtime-communication mfq-model-graph)
-    target_compile_features(mfq-hip-nint-bench PRIVATE cxx_std_20)
     mfq_add_hip_test(mfq-hip-nint-rows-test
         ${TYLOINFER_HIP_ROOT}/tests/mfq_nint_rows_test.cu)
     target_link_libraries(mfq-hip-nint-rows-test PRIVATE
@@ -503,3 +495,4 @@ if(BUILD_TESTING)
     mfq_add_hip_test(mfq-hip-recurrent-mixer-test ${TYLOINFER_HIP_ROOT}/tests/recurrent_mixer_ops_test.hip)
     target_link_libraries(mfq-hip-recurrent-mixer-test PRIVATE mfq-hip-core mfq-hip-native-kernels)
 endif()
+

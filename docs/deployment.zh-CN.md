@@ -1,7 +1,7 @@
 # 服务部署与性能设置
 
 以下以 **Windows / Linux、单张 NVIDIA GPU、MFQ 权重**为例，推荐配置针对
-Qwen3.8-Flash-Next 等需要 RAM 流式专家的模型。完整参数见 [`mfq serve`](cli/serve.md)。
+Qwen3.8-Flash-Next 等需要 RAM 流式专家的模型。完整参数见 [`tyloinfer serve`](cli/serve.md)。
 
 ## 1. 构建当前版本
 
@@ -13,7 +13,7 @@ Linux 使用 GCC / Clang。详细要求见[构建说明](cli/build.md#backend-re
 git clone https://github.com/Tylogi/TyloInfer.git MFQ
 cd MFQ
 uv sync
-uv run mfq build --backend cuda --build-type Release -j 8
+uv run tyloinfer build --backend cuda --build-type Release -j 8
 ```
 
 原生 CUDA 推理无需安装 PyTorch。**更新源码后重新执行构建命令**；已有的托管二进制
@@ -24,13 +24,13 @@ uv run mfq build --backend cuda --build-type Release -j 8
 Linux：
 
 ```shell
-uv run mfq serve --backend cuda --model "/models/model-00001-of-00005.mfq" --context-size 32768 --max-runtime-instances 1 --port 8090 --no-web-ui
+uv run tyloinfer serve --backend cuda --model "/models/model-00001-of-00005.gguf" --context-size 32768 --max-runtime-instances 1 --port 8090 --no-web-ui
 ```
 
 Windows PowerShell：
 
 ```powershell
-uv run mfq serve --backend cuda --model "./Models/model-00001-of-00005.mfq" --context-size 32768 --max-runtime-instances 1 --port 8090 --no-web-ui
+uv run tyloinfer serve --backend cuda --model "./Models/model-00001-of-00005.gguf" --context-size 32768 --max-runtime-instances 1 --port 8090 --no-web-ui
 ```
 
 替换模型路径；分片模型指定第一片，并保留全部配套分片和共享表文件。
@@ -90,12 +90,12 @@ PowerShell 使用 `curl.exe`。加载返回 `202` 和操作 ID，通过
 
 ## 4. 快路径是否需要手工开启？
 
-**通过 `mfq serve` 加载受支持的 CUDA MoE 模型时，大部分已自动配置。**
+**通过 `tyloinfer serve` 加载受支持的 CUDA MoE 模型时，大部分已自动配置。**
 服务会选择专家缓存、RAM 锁页、两阶段 FFN、传输复用、整层 prefill 和异步上传；
 CUDA Graph、主要融合算子默认开启。通常不需要复制一长串环境变量。
 
 直接执行 `tyloi-engine` 不会经过 Python 服务的缓存和内存规划，部分原生默认值不同。
-部署应使用 `mfq serve`；`--running-executable` 仅在明确需要使用匹配的预编译运行时
+部署应使用 `tyloinfer serve`；`--running-executable` 仅在明确需要使用匹配的预编译运行时
 时指定，避免误用另一份旧二进制。
 
 旧的实验环境变量会覆盖服务默认配置。速度异常时，检查启动环境中是否遗留

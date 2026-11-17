@@ -36,11 +36,12 @@ MlxGgufRoutePlan gguf_route_plan(const mlx::core::array& ids, int experts, bool 
 class MlxGgufWeight {
 public:
     std::vector<std::shared_ptr<tyloi::TensorStorage>> backings() const;
-    static MlxGgufWeight load(const MfqContainer& model, const std::string& name, bool native_projection = false);
+    static MlxGgufWeight load(const MfqContainer& model, const std::string& name,
+        bool native_projection = false, bool retain_row_major = true);
     static bool supports_native(const MfqContainer& model, const std::string& name);
     const MlxNativeGgufWeight* native_weight_ref() const noexcept { return native_.get(); }
     static MlxGgufWeight from_bytes(std::string_view dtype,
-        std::span<const std::uint8_t> bytes, mlx::core::Shape shape);
+        std::span<const std::uint8_t> bytes, mlx::core::Shape shape, bool stage = true);
     static MlxGgufWeight from_bytes(std::string_view dtype,
         std::span<const std::uint8_t> bytes, mlx::core::Shape shape,
         const tyloi::source::Source& source, const std::string& name);
@@ -57,6 +58,7 @@ public:
         const std::vector<std::string>& dtypes, mlx::core::array table,
         std::shared_ptr<tyloi::metal::ResidentAllocations> residency);
     mlx::core::array matmul(const mlx::core::array& input) const;
+    mlx::core::array matmul_q8_bf16(const mlx::core::array& input) const;
     mlx::core::array grouped_row_matmul(const mlx::core::array& input, int groups) const;
     mlx::core::array swiglu(const MlxGgufWeight& up, const mlx::core::array& input) const;
     mlx::core::array embedding(const mlx::core::array& ids,
@@ -88,7 +90,7 @@ public:
 private:
     static MlxGgufWeight from_bytes_impl(std::string_view dtype,
         std::span<const std::uint8_t> bytes, mlx::core::Shape shape,
-        const tyloi::source::Source* source, const std::string& name);
+        const tyloi::source::Source* source, const std::string& name, bool stage = true);
     friend class MlxGgufPrefillPlan;
     friend class MlxGgufStagedPrefill;
     static MlxGgufWeight allocate_packed(std::string_view dtype, mlx::core::Shape shape,

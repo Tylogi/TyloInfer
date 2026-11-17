@@ -91,6 +91,24 @@ void attention_shapes(const DenseTensor& query, const DenseTensor& key, const De
         "selected-attention dimensions disagree");
 }
 
+std::pair<DenseTensor,DenseTensor> prepare_indices(const DenseTensor& indices,int64_t cache_length,int tile,tyloi::cuda::HotKvView hot) {
+    TYLOINFER_RUNTIME_CHECK(indices.is_cuda() && indices.is_contiguous() && indices.dim()==3 &&
+        indices.scalar_type()==::tyloi::kInt32 && indices.size(0)>0 && indices.size(1)>0 && indices.size(2)>0 &&
+        tile>0 && indices.size(2)<=std::numeric_limits<int>::max()-tile && cache_length>0 &&
+        cache_length<=std::numeric_limits<int>::max(),"invalid selected attention index geometry");
+    const int64_t source=indices.size(2);
+    const int64_t padded=(source+tile-1)/tile*tile;
+    const auto rows=indices.numel()/source;
+    TYLOINFER_RUNTIME_CHECK(rows<=std::numeric_limits<int64_t>::max()/padded,"selected attention index workspace is too large");
+    const std::vector<int64_t> shape{indices.size(0),indices.size(1),padded};
+    auto safe=::tyloi::cuda::empty(shape,indices.options());
+    auto mask=::tyloi::cuda::empty(shape,indices.options().dtype(::tyloi::kFloat16));
+    raw::prepare_indices(indices.data_ptr<int32_t>(),safe.data_ptr<int32_t>(),mask.data_ptr(),
+        rows,int(source),int(padded),int(cache_length),hot_view(hot),mfq_current_cuda_stream());
+    TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
+    return {std::move(safe),std::move(mask)};
+}
+
 static DenseTensor sparse_impl(const DenseTensor& q, const DenseTensor& k, const DenseTensor& v,
     const DenseTensor& selected, double scale, bool v_is_k_view,
     const DenseTensor& gate, bool half_output, bool fused_query = false, tyloi::cuda::HotKvView hot = {}) {
@@ -122,27 +140,7 @@ static DenseTensor sparse_impl(const DenseTensor& q, const DenseTensor& k, const
     const bool use_mla_mma = v_is_k_view && q.size(3) == 512;
     if (use_qsa_mma || use_mla_mma) {
         const int index_tile=mma::selection_alignment(use_qsa_mma?256:512,use_qsa_mma?256:512,q.get_device());
-        const int64_t source_count = indices.size(2);
-        TYLOINFER_RUNTIME_CHECK(
-            source_count <= std::numeric_limits<int>::max() - index_tile &&
-            key.size(2) <= std::numeric_limits<int>::max(),
-            "sparse attention exceeds 32-bit index geometry");
-        const int64_t padded_count =
-            ((source_count + index_tile - 1) / index_tile) * index_tile;
-        auto shape = indices.sizes().vec();
-        shape[2] = padded_count;
-        auto safe_indices = ::tyloi::cuda::empty(shape, indices.options());
-        auto mask = ::tyloi::cuda::empty(shape, query.options().dtype(::tyloi::kFloat16));
-        TYLOINFER_RUNTIME_CHECK(
-            indices.size(0) <= std::numeric_limits<int64_t>::max() /
-                indices.size(1),
-            "sparse attention row count is too large");
-        const int64_t rows = indices.size(0) * indices.size(1);
-        TYLOINFER_RUNTIME_CHECK(
-            rows <= std::numeric_limits<int64_t>::max() / padded_count,
-            "sparse attention index workspace is too large");
-        raw::prepare_indices(indices.data_ptr<int32_t>(),safe_indices.data_ptr<int32_t>(),mask.data_ptr(),rows,int(source_count),int(padded_count),int(key.size(2)),hot_view(use_qsa_mma?hot:tyloi::cuda::HotKvView{}),mfq_current_cuda_stream());
-        TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
+        auto [safe_indices,mask]=prepare_indices(indices,key.size(2),index_tile,use_qsa_mma?hot:tyloi::cuda::HotKvView{});
         if (use_qsa_mma) {
             if(hot.mapping)return run_mma(
                 query,key,value,safe_indices,mask,DenseTensor{},DenseTensor{},scale,

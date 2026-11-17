@@ -6,7 +6,7 @@ torch = pytest.importorskip("torch")
 if not torch.cuda.is_available():
     pytest.skip("CUDA unavailable", allow_module_level=True)
 
-from tyloinfer.kernels.cuda._ext import ext
+from kernels.cuda._ext import ext
 
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.float32])

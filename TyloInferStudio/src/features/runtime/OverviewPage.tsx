@@ -5,21 +5,20 @@ import {
   Icon,
   ScreenHeader,
   SectionLabel,
-  TMPanel,
-  ModelMonogram,
   EmptyPanel,
 } from '../../app/display';
-import { errorMessage, formatNumber } from '../../app/formatters';
+import { errorMessage } from '../../app/formatters';
 import { runtimeModelNames } from './modelSelection';
 import { ServingStatisticsPanel, ServingTotalsPanel } from './ServingStatisticsPanel';
 import { RuntimeHero } from './RuntimeHero';
+import { useServingStatistics } from './useServingStatistics';
 import { MemoryHierarchy } from './MemoryHierarchy';
 import { residentMemoryCapacity } from './memoryArchitecture';
-import { anthropicEndpoint, openAIEndpoint } from './endpoint';
+import { anthropicEndpoint, jevEndpoint, openAIEndpoint } from './endpoint';
 import { getApiBaseUrl, getApiToken } from '../../shared/api/client';
 import { runtimeApi } from '../../shared/api/resources/runtime';
 import { toast } from '../../stores/toastStore';
-import { ModelVendorMark } from '../../app/ModelVendorMark';
+import { OverviewModels, OverviewEndpoints } from './OverviewPanels';
 import { AppearanceControls } from '../../app/AppearanceControls';
 
 /** Render native instance availability and leave unavailable service telemetry unreported. */
@@ -37,7 +36,7 @@ export function OverviewPage() {
   } = useRuntime();
   const { tr } = useSettings();
   const [scope, setScope] = useState<'session' | 'alltime'>('session');
-  const native = runtime?.source === 'native-instances';
+  const { data: servingStatistics, error: servingError } = useServingStatistics(scope, connectionRevision);
   const [endpointCopied, setEndpointCopied] = useState<string | null>(null);
   const serviceUrl = studio?.service_url || getApiBaseUrl();
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -50,8 +49,9 @@ export function OverviewPage() {
   const availableModelNames = runtimeModelNames(models, instances);
   const openAIUrl = openAIEndpoint(serviceUrl);
   const endpoints = [
-    { id: 'openai', label: tr('OpenAI 兼容端点', 'OpenAI-compatible endpoint'), url: openAIUrl },
-    { id: 'anthropic', label: tr('Anthropic 兼容端点', 'Anthropic-compatible endpoint'), url: openAIUrl ? `${openAIUrl}/messages` : null },
+    { id: 'openai', name: 'OpenAI', label: tr('OpenAI 兼容端点', 'OpenAI-compatible endpoint'), url: openAIUrl },
+    { id: 'anthropic', name: 'Anthropic', label: tr('Anthropic 兼容端点', 'Anthropic-compatible endpoint'), url: openAIUrl ? `${openAIUrl}/messages` : null },
+    { id: 'jev', name: 'Jev', label: tr('Jev 决策端点', 'Jev decision endpoint'), url: jevEndpoint(serviceUrl) },
   ];
   async function copyEndpoint(id: string, endpoint: string) {
     try {
@@ -81,65 +81,9 @@ export function OverviewPage() {
         }
       />
       <RuntimeHero />
-      {availableModelNames.length > 1 && (
-        <>
-          <SectionLabel
-            title={tr('已加载模型', 'Loaded models')}
-            subtitle={tr(
-              `${availableModelNames.length} 个可用于推理`,
-              `${availableModelNames.length} available for inference`,
-            )}
-          />
-          <TMPanel className="overview-models-panel">
-            <div className="overview-model-grid">
-              {availableModelNames.map((name) => {
-                const instance = instances.find(
-                  (candidate) => candidate.model === name && candidate.state !== 'failed',
-                );
-                const selected = name === model;
-                const stateLabel =
-                  instance?.state === 'busy' ? tr('使用中', 'Busy') : tr('就绪', 'Ready');
-                const details = [
-                  instance?.devices.join(' + ') || instance?.backend,
-                  instance?.context_size ? `${formatNumber(instance.context_size)} ctx` : null,
-                  instance?.active_requests != null ? tr(`${instance.active_requests} 个活动请求`, `${instance.active_requests} active requests`) : instance?.active_sessions != null
-                    ? tr(
-                        `${instance.active_sessions} 个会话`,
-                        `${instance.active_sessions} sessions`,
-                      )
-                    : null,
-                ]
-                  .filter(Boolean)
-                  .join(' · ');
-                return (
-                  <button
-                    aria-pressed={selected}
-                    className={`overview-model-card${selected ? ' selected' : ''}`}
-                    disabled={busy || selected}
-                    key={name}
-                    onClick={() => selectModel(name)}
-                    type="button"
-                  >
-                    <ModelMonogram name={name} state="ready" />
-                    <span className="overview-model-copy">
-                      <strong title={name}>{name}</strong>
-                      <small>{details || stateLabel}</small>
-                    </span>
-                    <span className="model-identity-trailing">
-                      <ModelVendorMark name={name} architecture={name === runtime?.model ? runtime.model_capabilities?.architecture_family || runtime.model_type : undefined} />
-                      <span className="runtime-status-pill ready">
-                        <i />
-                        {selected ? tr('当前', 'Current') : stateLabel}
-                      </span>
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </TMPanel>
-        </>
-      )}
-      <ServingStatisticsPanel unavailable={tr('原生服务暂未提供汇总统计。', 'The native server does not provide aggregate statistics yet.')} scope={scope} onScopeChange={setScope} />
+      <OverviewModels names={availableModelNames} instances={instances} runtime={runtime} selectedModel={model}
+        busy={busy} selectModel={selectModel} tr={tr} />
+      <ServingStatisticsPanel data={servingStatistics} error={servingError} scope={scope} onScopeChange={setScope} model={model} />
       <SectionLabel title={tr('资源概览', 'Resource overview')} />
       {runtime ? (
         <MemoryHierarchy instances={instances} runtime={runtime} connectionRevision={connectionRevision}
@@ -155,26 +99,8 @@ export function OverviewPage() {
         />
       )}
       <div className="overview-footer-grid">
-        <TMPanel className="overview-endpoint-panel">
-          <div className="overview-panel-title">
-            <Icon name="link" size={15} />
-            <h2>{tr('API 端点', 'API endpoints')}</h2>
-          </div>
-          <div className="overview-api-list">
-            {endpoints.map(({ id, label, url }) => (
-              <div className="overview-api-entry" key={id} data-protocol={id}>
-                  <strong title={label}>{id === 'openai' ? 'OpenAI' : 'Anthropic'}</strong>
-                  {url ? <code title={url}>{url}</code> : <span>{tr('暂不可用', 'Unavailable')}</span>}
-                  <button aria-label={tr(`复制 ${id === 'openai' ? 'OpenAI' : 'Anthropic'} 端点`, `Copy ${id === 'openai' ? 'OpenAI' : 'Anthropic'} endpoint`)}
-                    className={endpointCopied === id ? 'copied' : ''} disabled={!url}
-                    onClick={() => { if (url) void copyEndpoint(id, url); }} type="button">
-                    <Icon name={endpointCopied === id ? 'check' : 'copy'} size={14} />
-                  </button>
-              </div>
-            ))}
-          </div>
-        </TMPanel>
-        <ServingTotalsPanel scope={scope} runtime={runtime} />
+        <OverviewEndpoints endpoints={endpoints} copied={endpointCopied} copyEndpoint={(id, url) => void copyEndpoint(id, url)} tr={tr} />
+        <ServingTotalsPanel data={servingStatistics} scope={scope} runtime={runtime} model={model} />
       </div>
     </section>
   );

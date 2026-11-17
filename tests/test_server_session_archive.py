@@ -15,7 +15,7 @@ from tests.test_server_service import FakeBackend
 
 def test_session_archive_round_trips_messages_media_and_documents(tmp_path: Path) -> None:
     async def run() -> None:
-        service = ServerService(SessionStore(tmp_path / "tyloinfer.server.sqlite3"), FakeBackend())
+        service = ServerService(SessionStore(tmp_path / "server.sqlite3"), FakeBackend())
         transport = httpx.ASGITransport(app=create_app(service))
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
             session = (

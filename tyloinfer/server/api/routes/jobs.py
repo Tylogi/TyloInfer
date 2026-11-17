@@ -34,10 +34,10 @@ event_router = APIRouter()
 )
 async def create_job(service: ServiceDependency, body: CreateJobRequest) -> JobResource:
     if body.kind == "runtime.context.configure":
-        from tyloinfer.server.services.service import ServiceError
+        from server.services.service import ServiceError
         raise ServiceError(403, "use_context_endpoint", "configure context through /api/v1/runtime/context")
     if body.kind == "runtime.memory.configure":
-        from tyloinfer.server.services.service import ServiceError
+        from server.services.service import ServiceError
         raise ServiceError(403, "use_memory_policy_endpoint", "configure memory through /api/v1/runtime/memory-policy")
     return await service.create_job(body)
 
@@ -129,10 +129,10 @@ async def cancel_job(service: ServiceDependency, job_id: UUID) -> JobResource:
 async def retry_job(service: ServiceDependency, job_id: UUID) -> JobResource:
     job = await service.get_job(job_id)
     if job.kind == "runtime.context.configure":
-        from tyloinfer.server.services.service import ServiceError
+        from server.services.service import ServiceError
         raise ServiceError(403, "use_context_endpoint", "configure context through /api/v1/runtime/context")
     if job.kind == "runtime.memory.configure":
-        from tyloinfer.server.services.service import ServiceError
+        from server.services.service import ServiceError
         raise ServiceError(403, "use_memory_policy_endpoint", "configure memory through /api/v1/runtime/memory-policy")
     return await service.retry_job(job_id)
 

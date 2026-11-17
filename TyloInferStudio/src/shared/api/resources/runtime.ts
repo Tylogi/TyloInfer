@@ -48,6 +48,7 @@ export interface RuntimeContextPolicy {
 export interface KvMemorySettings {
   placement: 'auto' | 'auto_ssd' | 'vram' | 'ram';
   allocation: 'preallocated' | 'dynamic';
+  ram_preallocated?: boolean;
 }
 
 export interface KvQuantizationSettings {
@@ -135,6 +136,9 @@ export interface PrefixCacheText {
 }
 
 export const runtimeApi = {
+  servingStatistics(scope: 'session' | 'alltime', signal?: AbortSignal): Promise<ServingStatistics> {
+    return request(`/api/runtime/serving?scope=${scope}`, { signal });
+  },
   authenticationPolicy(): Promise<RuntimeAuthenticationPolicy> {
     return request('/api/auth/policy');
   },
@@ -188,7 +192,7 @@ export const runtimeApi = {
     return (await request<{ data: NativeRuntimeInstance[] }>('/api/runtime/instances')).data.map(adaptNativeInstance);
   },
 
-  configureInstance(instanceId: string, policy: { pinned: boolean; idle_ttl_seconds: number | null }): Promise<RuntimeInstance> {
+  configureInstance(instanceId: string, policy: { pinned?: boolean; idle_ttl_seconds?: number | null; dflash2_enabled?: boolean }): Promise<RuntimeInstance> {
     return request(`/api/runtime/instances/${encodeURIComponent(instanceId)}`, { method: 'PATCH', body: JSON.stringify(policy) });
   },
 

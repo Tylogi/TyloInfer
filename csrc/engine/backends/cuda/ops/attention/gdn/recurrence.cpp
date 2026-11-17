@@ -1,6 +1,7 @@
 #include "backend.h"
 #include "env.h"
 #include "engine/backends/cuda/kernels/recurrent/gdn/raw.h"
+#include "engine/backends/cuda/kernels/projection/gguf/linear.h"
 #include <cuda_runtime.h>
 #include <cmath>
 #include <cstdlib>
@@ -141,7 +142,7 @@ static std::vector<::tyloi::DenseTensor> gdn_decode_core_impl(
     double convolution_eps,double norm_eps,bool silu_gate,bool output_half,
     bool transposed_state,::tyloi::DenseTensor workspace,bool inplace_state,
     ::tyloi::DenseTensor state_addresses,
-    ::tyloi::DenseTensor checkpoint_convolution={},::tyloi::DenseTensor checkpoint_recurrent={},bool tiled_heads=false,bool quantize_output=false) {
+    ::tyloi::DenseTensor checkpoint_convolution={},::tyloi::DenseTensor checkpoint_recurrent={},bool tiled_heads=false,bool quantize_output=false,bool position_major=false) {
     constexpr int threads=256;
     const int tiles=[] {
         const char* value=tyloi::cuda::env_lookup("TYLOINFER_GDN_DECODE_TILES");
@@ -197,8 +198,9 @@ static std::vector<::tyloi::DenseTensor> gdn_decode_core_impl(
     TYLOINFER_RUNTIME_CHECK(dt_bias.numel()==value_heads && a_log.numel()==value_heads && norm_weight.numel()==width,
         "GDN decode core vector width disagrees");
     MfqCudaGuard guard(device);
+    TYLOINFER_RUNTIME_CHECK(!position_major || quantize_output,"GDN position-major output requires Q8 preparation");
     auto output=quantize_output
-        ? ::tyloi::cuda::empty({batch*value_heads*(width/32)*int64_t(sizeof(block_q8_1))},qkv.options().dtype(::tyloi::kUInt8))
+        ? ::tyloi::cuda::empty({position_major?int64_t(tyloi::cuda::gguf::interleaved_activation_bytes(batch,value_heads*width)):batch*value_heads*(width/32)*int64_t(sizeof(block_q8_1))},qkv.options().dtype(::tyloi::kUInt8))
         : ::tyloi::cuda::empty({batch,1,value_heads*width},qkv.options().dtype(output_half?::tyloi::kFloat16: ::tyloi::kFloat32));
     const auto* conv_option=tyloi::cuda::env_lookup("TYLOINFER_GDN_INPLACE_CONV");
     const bool conv_default=transposed_state;
@@ -227,7 +229,7 @@ static std::vector<::tyloi::DenseTensor> gdn_decode_core_impl(
     args.gate_half=alpha.scalar_type()==::tyloi::kFloat16;args.transposed=transposed_state;args.inplace_conv=inplace_conv;
     args.warp_reductions=!reductions || reductions[0]!='0';
     args.probe=tyloi::cuda::env_lookup("TYLOINFER_GDN_PROBE_RESOURCES")!=nullptr;
-    args.tiled=tiled_heads;args.qkv_float=qkv.scalar_type()==::tyloi::kFloat32;args.quantize_output=quantize_output;
+    args.tiled=tiled_heads;args.qkv_float=qkv.scalar_type()==::tyloi::kFloat32;args.quantize_output=quantize_output;args.position_major=position_major;
     args.alpha_stride0=alpha.stride(0);args.alpha_stride2=alpha.stride(2);
     args.beta_stride0=beta.stride(0);args.beta_stride2=beta.stride(2);
     args.qkv_stride0=qkv.stride(0);args.gate_stride0=output_gate.stride(0);
@@ -245,9 +247,9 @@ std::vector<::tyloi::DenseTensor> gdn_decode_core_cuda(
     double convolution_eps, double norm_eps, bool silu_gate, bool output_half,
     bool transposed_state,
     ::tyloi::DenseTensor workspace,bool inplace_state,
-    ::tyloi::DenseTensor state_addresses,bool tiled_heads,bool quantize_output) {
+    ::tyloi::DenseTensor state_addresses,bool tiled_heads,bool quantize_output,bool position_major) {
     return gdn_decode_core_impl(qkv,output_gate,alpha,beta,convolution_state,recurrent_state,convolution_weight,dt_bias,a_log,norm_weight,
-        key_heads,value_heads,width,convolution_eps,norm_eps,silu_gate,output_half,transposed_state,workspace,inplace_state,state_addresses,{}, {},tiled_heads,quantize_output);
+        key_heads,value_heads,width,convolution_eps,norm_eps,silu_gate,output_half,transposed_state,workspace,inplace_state,state_addresses,{}, {},tiled_heads,quantize_output,position_major);
 }
 
 std::vector<::tyloi::DenseTensor> gdn_decode_core_checkpoint_cuda(
@@ -261,7 +263,7 @@ std::vector<::tyloi::DenseTensor> gdn_decode_core_checkpoint_cuda(
     bool transposed_state,
     ::tyloi::DenseTensor workspace,bool inplace_state,
     ::tyloi::DenseTensor checkpoint_convolution,
-    ::tyloi::DenseTensor checkpoint_recurrent,bool tiled_heads,bool quantize_output) {
+    ::tyloi::DenseTensor checkpoint_recurrent,bool tiled_heads,bool quantize_output,bool position_major) {
     return gdn_decode_core_impl(qkv,output_gate,alpha,beta,convolution_state,recurrent_state,convolution_weight,dt_bias,a_log,norm_weight,
-        key_heads,value_heads,width,convolution_eps,norm_eps,silu_gate,output_half,transposed_state,workspace,inplace_state,{},checkpoint_convolution,checkpoint_recurrent,tiled_heads,quantize_output);
+        key_heads,value_heads,width,convolution_eps,norm_eps,silu_gate,output_half,transposed_state,workspace,inplace_state,{},checkpoint_convolution,checkpoint_recurrent,tiled_heads,quantize_output,position_major);
 }

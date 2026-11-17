@@ -7,7 +7,7 @@ if not mx.metal.is_available():
     pytest.skip("Metal unavailable", allow_module_level=True)
 
 from tyloinfer.formats.tq import TQTensor, fixed_codebook
-from tyloinfer.kernels.metal.tq import Projection
+from kernels.metal.tq import Projection
 
 
 def fixture(rows, width, columns=False, seed=7, gs=512):
@@ -76,7 +76,7 @@ def test_reject_wrong_geometry():
 
 def test_fixed_book_all_states():
     kernel = mx.fast.metal_kernel(name="tq_book_all_states", input_names=["states"],
-        output_names=["values"], header=(Path(__file__).resolve().parents[1] / "tyloinfer/kernels/metal/tq_decode.h").read_text(),
+        output_names=["values"], header=(Path(__file__).resolve().parents[2] / "studio/kernels/metal/tq_decode.h").read_text(),
         source="uint i = thread_position_in_grid.x; ((device half4*)values)[i] = tq_book(((device const uint4*)states)[i]);")
     result = kernel(inputs=[mx.arange(65536, dtype=mx.uint32)], grid=(16384, 1, 1),
         threadgroup=(128, 1, 1), output_shapes=[(65536,)], output_dtypes=[mx.float16])[0]
@@ -86,17 +86,17 @@ def test_fixed_book_all_states():
 @pytest.mark.parametrize("columns,gs", [(False, 16), (False, 32), (False, 512), (True, 512)])
 @pytest.mark.parametrize("bits", range(1, 9))
 def test_decode_eight_ring_wrap(columns, gs, bits):
-    from bench.tq_decode import random_tensor
+    from tests.tq_decode import random_tensor
     tensor = random_tensor(9, 768, seed=341, bits=(bits, bits), gs=gs, columns=columns)
     kernel = mx.fast.metal_kernel(name="tq_decode_eight_reference", input_names=["words", "desc", "scales", "relative"],
-        output_names=["y"], header=(Path(__file__).resolve().parents[1] / "tyloinfer/kernels/metal/tq_decode.h").read_text(),
+        output_names=["y"], header=(Path(__file__).resolve().parents[2] / "studio/kernels/metal/tq_decode.h").read_text(),
         source="""
 uint row = thread_position_in_grid.y, col = thread_position_in_grid.x * 8u;
 TqDecoded8 value = tq_decode8<COLUMNS, 768, GS>(words, desc[row], scales, relative, row, col);
 *(device half4*)(y + row * 768u + col) = value.first;
 *(device half4*)(y + row * 768u + col + 4u) = value.second;
 """)
-    from tyloinfer.formats.tq import RELATIVE
+    from formats.tq import RELATIVE
     result = kernel(inputs=[mx.array(tensor.packed.view(np.uint32)), mx.array(tensor.descriptors),
                             mx.array(tensor.scales), mx.array(RELATIVE)],
         grid=(96, 9, 1), threadgroup=(32, 1, 1), output_shapes=[(9, 768)], output_dtypes=[mx.float16],
@@ -106,7 +106,7 @@ TqDecoded8 value = tq_decode8<COLUMNS, 768, GS>(words, desc[row], scales, relati
 
 @pytest.mark.parametrize("mean", [1.1, 2.3, 4.5, 7.9])
 def test_fake_tensor_byte_budget(mean):
-    from bench.tq_decode import random_tensor
+    from tests.tq_decode import random_tensor
     rows, width = 128, 768
     overhead = 64 + rows * 8 + (rows * 2 + 1) // 2
     target = round(overhead + rows * width * mean / 8)
@@ -120,7 +120,7 @@ def test_fake_tensor_byte_budget(mean):
 @pytest.mark.parametrize("bits", range(1, 9))
 @pytest.mark.parametrize("width,columns,gs", [(640, False, 512), (1025, False, 16), (513, True, 512)])
 def test_each_precision_ring_wrap(bits, width, columns, gs):
-    from bench.tq_decode import random_tensor
+    from tests.tq_decode import random_tensor
     tensor = random_tensor(11, width, seed=132, bits=(bits, bits), gs=gs, columns=columns)
     op = Projection(tensor, input_columns=width)
     x = np.random.default_rng(19).normal(size=(2, width)).astype(np.float32)

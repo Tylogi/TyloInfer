@@ -25,9 +25,9 @@ class RamBackend(CacheBackend):
 
 
 def test_ram_prefixes_yield_to_pressure_and_model_loads(tmp_path, monkeypatch):
-    monkeypatch.setattr('tyloinfer.server.runtime.runtime_pool.memory_topology', lambda: {'memory_architecture': 'discrete'})
+    monkeypatch.setattr('server.runtime.runtime_pool.memory_topology', lambda: {'memory_architecture': 'discrete'})
     available = [4 * GIB]
-    monkeypatch.setattr('tyloinfer.server.runtime.runtime_pool.host_memory_capacity', lambda: (64 * GIB, available[0]))
+    monkeypatch.setattr('server.runtime.runtime_pool.host_memory_capacity', lambda: (64 * GIB, available[0]))
 
     async def run():
         pool = RuntimePool(ModelCatalog([]), tmp_path / 'runtime', backend='cuda')

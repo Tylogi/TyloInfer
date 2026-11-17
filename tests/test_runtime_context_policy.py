@@ -139,7 +139,7 @@ def test_automatic_resolution_and_launch_arguments(tmp_path, monkeypatch):
     assert pool.resolve_context_size(model, 8192) == 8192
     assert pool.resolve_context_size(model, ignore_override=True) == 65536
     assert pool.resolve_context_size(artifact(tmp_path, None), ignore_override=True) == 32768
-    monkeypatch.setattr('tyloinfer.server.runtime.runtime_pool.native_tokenizer_arguments', lambda *_: [])
+    monkeypatch.setattr('server.runtime.runtime_pool.native_tokenizer_arguments', lambda *_: [])
     argv, _ = pool._launch_configuration(model, ModelLoadRequest(model='model'), port=0)
     assert '120000' in argv and 'None' not in argv
 

@@ -63,7 +63,7 @@ def test_mxfp8_roundtrips_native_block32_and_row1x32_geometries(
     scales = np.full(scale_shape, 127, dtype=np.uint8)
     tensor = MxTensor("MXFP8", shape, values, scales)
 
-    from tyloinfer.formats.mx import pack_mx, unpack_mx
+    from formats.mx import pack_mx, unpack_mx
 
     restored = unpack_mx("MXFP8", pack_mx(tensor))
     assert restored.shape == shape

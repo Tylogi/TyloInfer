@@ -10,8 +10,13 @@ tyloi::state::KvQuantization cuda_kv_quantization();
 int cuda_kv_packed_width(int dimension, int bits);
 std::string cuda_kv_quantization_tag();
 ::tyloi::DenseTensor cuda_kv_encode(const ::tyloi::DenseTensor&, int bits, bool value);
+::tyloi::DenseTensor cuda_kv_encode_mla(const ::tyloi::DenseTensor&, int latent, int rotary, int bits);
 ::tyloi::DenseTensor cuda_kv_decode(const ::tyloi::DenseTensor&, int dimension, int bits,
     bool value, ::tyloi::ScalarType dtype = ::tyloi::kFloat16);
+// MLA rows contain independent latent and RoPE components. Only the populated
+// rows of each compacted batch lane are decoded when lengths are supplied.
+::tyloi::DenseTensor cuda_kv_decode_mla(const ::tyloi::DenseTensor&, int latent, int rotary,
+    int bits, const ::tyloi::DenseTensor& lengths = {});
 
 // Packed rows contain the FP32 norm followed by bit-packed centroid indices.
 // Both resident and paged attention consume these rows without a floating KV copy.

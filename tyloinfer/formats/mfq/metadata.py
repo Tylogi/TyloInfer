@@ -68,7 +68,7 @@ def inspect_tensor(dtype: str, blob: memoryview, *, rows: bool = False) -> Tenso
             if rows:
                 child = blob[offset:offset + payload]
                 try:
-                    from tyloinfer.formats.inspection import inspect_tensor as inspect_child
+                    from formats.inspection import inspect_tensor as inspect_child
                     item = inspect_child(label, child, rows=True)
                     if math.prod(item.shape) != count * outputs * width:
                         raise ValueError('MFE cohort shape differs')

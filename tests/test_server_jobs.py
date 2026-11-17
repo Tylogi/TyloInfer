@@ -30,7 +30,7 @@ class IdleBackend:
 
 
 def make_store(tmp_path: Path) -> SessionStore:
-    return SessionStore(tmp_path / "tyloinfer.server.sqlite3")
+    return SessionStore(tmp_path / "server.sqlite3")
 
 
 def test_job_storage_lifecycle_and_restart_recovery(tmp_path: Path) -> None:

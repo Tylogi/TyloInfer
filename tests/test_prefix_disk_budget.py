@@ -2,6 +2,8 @@ import os
 import struct
 from pathlib import Path
 
+import pytest
+
 from tyloinfer.server.runtime.prefix_disk_budget import maintain_prefix_disk_budget
 
 
@@ -32,7 +34,7 @@ def test_disk_budget_is_shared_across_model_namespaces(tmp_path):
 def test_auto_budget_uses_available_space_plus_existing_cache(tmp_path, monkeypatch):
     path = block(tmp_path, 'a', '1')
     free = 4 << 30
-    monkeypatch.setattr('tyloinfer.server.runtime.prefix_disk_budget.shutil.disk_usage', lambda _: type('Disk', (), {'free': free})())
+    monkeypatch.setattr('server.runtime.prefix_disk_budget.shutil.disk_usage', lambda _: type('Disk', (), {'free': free})())
     result = maintain_prefix_disk_budget(tmp_path, None, evict=True)
     assert result['prefix_cache_total_disk_max_bytes'] == (free + path.stat().st_size) // 2
     assert path.exists()
@@ -43,7 +45,12 @@ def test_eviction_never_follows_links_or_deletes_unmanaged_files(tmp_path):
     external = tmp_path / 'external'
     path = block(external, 'b', '2')
     cache.mkdir()
-    (cache / ('b' * 64)).symlink_to(external / ('b' * 64), target_is_directory=True)
+    try:
+        (cache / ('b' * 64)).symlink_to(external / ('b' * 64), target_is_directory=True)
+    except OSError as error:
+        if getattr(error, 'winerror', None) == 1314:
+            pytest.skip('Symbolic link creation requires Windows developer mode or privilege')
+        raise
     owned = block(cache, 'a', '1')
     (owned.parent / ('2' * 64 + '.tqkv')).symlink_to(path)
     unrelated = owned.parent / 'notes.txt'

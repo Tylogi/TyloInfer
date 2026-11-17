@@ -26,7 +26,7 @@ def test_identity_matches_native_encoding_and_output_vocabulary_padding():
 def test_identity_matches_hf_to_native_gguf_import(tmp_path):
     from gguf import GGUFReader
 
-    from tyloinfer.server.runtime.hf_tokenizer import _write_tokenizer_gguf
+    from server.runtime.hf_tokenizer import _write_tokenizer_gguf
 
     tokenizer = Tokenizer(models.BPE({"a": 0, "b": 1, "ab": 2}, [("a", "b")]))
     tokenizer.add_special_tokens(["<pad>"])

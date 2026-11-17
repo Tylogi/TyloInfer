@@ -29,7 +29,7 @@ async def authentication_policy(request: Request) -> dict[str, bool]:
 
 @router.put("/api/v1/auth/policy", responses=ERROR_RESPONSES, tags=["auth"])
 async def configure_authentication_policy(request: Request, body: AuthenticationPolicyRequest) -> dict[str, bool]:
-    from tyloinfer.server.api.network import is_loopback_bind_host
+    from server.api.network import is_loopback_bind_host
 
     listener = getattr(request.app.state, "listener", None)
     if not body.enabled and listener is not None and not is_loopback_bind_host(listener.config.host):

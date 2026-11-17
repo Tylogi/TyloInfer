@@ -50,6 +50,7 @@ export function useModelCatalog() {
   const modelSettingsTriggerRef = useRef<HTMLElement | null>(null);
   const preferences = settingsModel ? loadPreferences[settingsModel] ?? defaultPreferences(settingsModel) : defaultPreferences('');
   const { pinned: loadPinned, deviceIds: loadDeviceIds, idleTtl: loadIdleTtl, context: loadContext } = preferences;
+  const loadContextForModel = (name: string) => loadPreferences[name]?.context ?? readLoadContext(name);
   function changePreferences(change: Partial<LoadPreferences>) {
     if (settingsModel) setLoadPreferences(current => ({ ...current, [settingsModel]: { ...current[settingsModel] ?? defaultPreferences(settingsModel), ...change } }));
   }
@@ -179,12 +180,12 @@ export function useModelCatalog() {
   const filteredArtifacts = useMemo(
     () =>
       artifacts.filter((item) =>
-        item.name.toLowerCase().includes(modelFilter.trim().toLowerCase()),
+        [item.name, item.dflash2_target].some(name => name?.toLowerCase().includes(modelFilter.trim().toLowerCase())),
       ),
     [artifacts, modelFilter],
   );
   /** Resolve the selected display name to a catalog ID and submit its explicit load preferences. */
-  async function loadArtifact(name: string, companions?: string[]) {
+  async function loadArtifact(name: string, companions?: string[], draft?: { id: string; instanceId?: string }) {
     const current = connectionScope();
     if (busy) return;
     setBusy(true);
@@ -197,10 +198,12 @@ export function useModelCatalog() {
       if (!artifact) throw new Error(tr('模型已不在本地目录中，请刷新。', 'The model is no longer in the catalog. Refresh and try again.'));
       await modelsApi.loadModel(artifact.id, options.context.context_size, 'auto', {
         pin: options.pinned,
+        ...(artifact.structured_decisions ? { jev_weights: options.context.jev_weights } : {}),
         device_ids: options.deviceIds,
         idle_ttl_seconds: options.idleTtl,
-        ...(!options.context.automatic ? { context_management: options.context } : {}),
+        context_management: options.context,
         ...(companions?.length ? { gguf_companions: companions } : {}),
+        ...(draft ? { dflash2_artifact_id: draft.id, replace_instance_id: draft.instanceId } : {}),
       });
       if (!current()) return;
       navigate(STUDIO_PATHS.models);
@@ -243,16 +246,14 @@ export function useModelCatalog() {
             ),
         );
       }
-      const loaded =
-        instances.some((item) => item.model === artifact.name && item.state !== 'failed') ||
-        runtime?.model === artifact.name;
+      const loaded = instances.some((item) => item.model === artifact.name && item.state !== 'failed');
       if (!loaded && !artifact.gguf_companion_required) {
         const options = loadPreferences[artifact.name] ?? defaultPreferences(artifact.name);
         await modelsApi.loadModel(artifact.id, options.context.context_size, 'auto', {
           pin: options.pinned,
           device_ids: options.deviceIds,
           idle_ttl_seconds: options.idleTtl,
-          ...(!options.context.automatic ? { context_management: options.context } : {}),
+          context_management: options.context,
         });
         if (!current()) return;
       }
@@ -444,6 +445,7 @@ export function useModelCatalog() {
     filteredArtifacts,
     loadPinned,
     loadContext,
+    loadContextForModel,
     setLoadContext,
     loadDeviceIds,
     setLoadDeviceIds,

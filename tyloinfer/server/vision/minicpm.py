@@ -312,7 +312,7 @@ class MiniCPMO45VisionProcessor:
         return f"<|audio_start|>{'<unk>' * pooled}<|audio_end|>"
 
     def _prepare_audio(self, data: bytes) -> list[np.ndarray]:
-        from tyloinfer.runtime.minicpmo45_realtime import MiniCPMOMel
+        from runtime.minicpmo45_realtime import MiniCPMOMel
 
         waveform = self._decode_audio(data)
         if waveform.size < self.minimum_audio_samples:

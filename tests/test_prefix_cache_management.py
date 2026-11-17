@@ -89,7 +89,7 @@ def test_text_integrity_and_missing_legacy_text_are_explicit(tmp_path):
 
 def test_low_disk_space_reclaims_below_quota_to_preserve_headroom(tmp_path, monkeypatch):
     path = block(tmp_path, 'a', '1')
-    monkeypatch.setattr('tyloinfer.server.runtime.prefix_disk_budget.shutil.disk_usage', lambda _: type('Disk', (), {'free': 1})())
+    monkeypatch.setattr('server.runtime.prefix_disk_budget.shutil.disk_usage', lambda _: type('Disk', (), {'free': 1})())
     result = maintain_prefix_disk_budget(tmp_path, 100 << 30, evict=True)
     assert result['prefix_cache_total_disk_max_bytes'] == 0 and not path.exists()
 
@@ -164,7 +164,7 @@ def test_inference_starting_during_read_only_drain_cancels_purge_without_deletio
 
 
 def test_read_only_drain_timeout_keeps_cache_and_does_not_claim_maintenance(tmp_path, monkeypatch):
-    import tyloinfer.server.runtime.runtime_pool as runtime_module
+    import server.runtime.runtime_pool as runtime_module
     from types import SimpleNamespace
     async def run():
         pool = RuntimePool(ModelCatalog([]), tmp_path / 'runtime')
@@ -251,7 +251,12 @@ def test_text_sidecar_symlink_is_neither_read_nor_deleted(tmp_path):
     external = tmp_path / 'private.txt'
     external.write_text('keep')
     sidecar = path.with_name(path.name + '.tokens')
-    sidecar.symlink_to(external)
+    try:
+        sidecar.symlink_to(external)
+    except OSError as error:
+        if getattr(error, "winerror", None) == 1314:
+            pytest.skip("creating symlinks requires Windows developer mode or privilege")
+        raise
     assert read_prefix_cache_tokens(tmp_path, 'a' * 64, '1' * 64)['reason'] == 'text_not_saved'
     purge_prefix_cache(tmp_path)
     assert external.read_text() == 'keep' and sidecar.is_symlink()
@@ -274,7 +279,7 @@ def test_purge_reports_partial_sidecar_failure_without_losing_released_count(tmp
 
 
 def test_invalid_tokenizer_returns_unavailable_instead_of_server_error(tmp_path):
-    from tyloinfer.server.runtime.prefix_cache_text import decode_prefix_cache_tokens
+    from server.runtime.prefix_cache_text import decode_prefix_cache_tokens
     (tmp_path / 'tokenizer.json').write_text('invalid tokenizer')
     with pytest.raises(ValueError):
         decode_prefix_cache_tokens(tmp_path, [42])

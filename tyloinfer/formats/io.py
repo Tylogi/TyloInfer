@@ -618,8 +618,8 @@ def _open_single_mmap(
 def open_mmap(path: str | Path, *, cache: bool = False) -> MMapTensorStore:
     """Open a single-file or sharded MFQ as one lazy tensor mapping."""
 
-    from tyloinfer.formats.assets import is_asset_record
-    from tyloinfer.formats.shards import (
+    from formats.assets import is_asset_record
+    from formats.shards import (
         parse_shard_path,
         shard_paths_from_any,
         split_values,

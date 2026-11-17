@@ -1,6 +1,6 @@
-# `mfq serve`
+# `tyloinfer serve`
 
-`mfq serve` starts the API and Web UI, with or without an initial model. It
+`tyloinfer serve` starts the API and Web UI, with or without an initial model. It
 selects the C++ executable and manages workers on private loopback ports.
 
 For copyable CUDA deployment commands and performance settings, see the
@@ -21,7 +21,7 @@ does not require PyTorch or LibTorch.
 Start an idle server:
 
 ```shell
-uv run mfq serve
+uv run tyloinfer serve
 ```
 
 Open the model catalog in TyloInfer or the Web UI to load a discovered model.
@@ -29,7 +29,7 @@ To load one model before the server becomes available, pass its existing MFQ
 path:
 
 ```shell
-uv run mfq serve --model /models/model.mfq
+uv run tyloinfer serve --model /models/model.gguf
 ```
 
 The server listens on `http://127.0.0.1:8090` by default. `Ctrl-C` stops the
@@ -38,12 +38,12 @@ file.
 
 Without `--running-executable`, run through uv from the checkout that supplies
 the installed `mfq` package. The first run may compile the runtime, so the
-[`mfq build` requirements](build.md#backend-requirements) apply. Packaged
+[`tyloinfer build` requirements](build.md#backend-requirements) apply. Packaged
 runtimes do not need CMake, `nvcc`, or a source tree.
 
 ## How the native runtime is selected
 
-`mfq serve` detects the host backend and selects the runtime in this order:
+`tyloinfer serve` detects the host backend and selects the runtime in this order:
 
 1. `--running-executable` uses a prebuilt binary and skips managed-build
    lookup, compiler detection, and compilation.
@@ -64,7 +64,7 @@ build directory. `--build-dir` changes only the CMake build tree; the manifest
 remains under `<repo>/build`.
 
 Source installations use the managed build automatically, including a custom
-`mfq build --build-dir`. Packaged distributions pass their bundled worker with
+`tyloinfer build --build-dir`. Packaged distributions pass their bundled worker with
 `--running-executable`.
 
 ## Application and private listeners
@@ -72,8 +72,8 @@ Source installations use the managed build automatically, including a custom
 `--host` and `--port` control only the user-facing FastAPI/Uvicorn listener:
 
 ```shell
-uv run mfq serve \
-  --model /models/model.mfq \
+uv run tyloinfer serve \
+  --model /models/model.gguf \
   --host 0.0.0.0 \
   --port 9000
 ```
@@ -90,7 +90,7 @@ starting the listener:
 
 ```shell
 TYLOINFER_SERVER_API_KEY='replace-with-a-secret' \
-  uv run mfq serve --model /models/model.mfq --host 0.0.0.0
+  uv run tyloinfer serve --model /models/model.gguf --host 0.0.0.0
 ```
 
 `--api-key-env` changes the name of the environment variable read by the
@@ -116,11 +116,11 @@ To use another variable name:
 
 ```shell
 TYLOINFER_PRODUCTION_KEY='replace-with-a-secret' \
-  uv run mfq serve --model /models/model.mfq --api-key-env TYLOINFER_PRODUCTION_KEY
+  uv run tyloinfer serve --model /models/model.gguf --api-key-env TYLOINFER_PRODUCTION_KEY
 ```
 
 In PowerShell, set `$env:TYLOINFER_SERVER_API_KEY = 'replace-with-a-secret'` before
-running `uv run mfq serve`. TyloInfer desktop can store this token in its
+running `uv run tyloinfer serve`. TyloInfer desktop can store this token in its
 **Remote MFQ Server API key** field. The standalone browser UI currently has no
 credential prompt, so use it without server authentication only on a trusted
 loopback listener, or connect through the desktop application when
@@ -160,10 +160,10 @@ Explicit Web UI modes:
 
 ```shell
 # Serve an existing Web UI build.
-uv run mfq serve --model /models/model.mfq --web-root /srv/mfq-web
+uv run tyloinfer serve --model /models/model.gguf --web-root /srv/mfq-web
 
 # Start only the API.
-uv run mfq serve --model /models/model.mfq --no-web-ui
+uv run tyloinfer serve --model /models/model.gguf --no-web-ui
 ```
 
 `--web-root` and `--no-web-ui` are mutually exclusive. When neither is given,
@@ -176,7 +176,7 @@ Without it, the server stays idle until Studio, the Web UI, or the model API
 loads a model. Repeat `--model-dir` to add discovery roots:
 
 ```shell
-uv run mfq serve \
+uv run tyloinfer serve \
   --model /models/default.mfq \
   --model-dir /models/team-a \
   --model-dir /models/team-b
@@ -214,8 +214,8 @@ files. User-selected tool-job paths remain restricted to the current working
 directory.
 
 ```shell
-uv run mfq serve \
-  --model /models/model.mfq \
+uv run tyloinfer serve \
+  --model /models/model.gguf \
   --data-dir /var/lib/mfq \
   --work-dir /srv/mfq-work
 ```
@@ -226,8 +226,8 @@ persistent paths. MFQ resolves data, work, and model paths before startup.
 ## Runtime controls
 
 ```shell
-uv run mfq serve \
-  --model /models/model.mfq \
+uv run tyloinfer serve \
+  --model /models/model.gguf \
   --context-size 32768 \
   --prefill-chunk-size auto \
   --runtime-startup-timeout 1800
@@ -312,7 +312,7 @@ debugging runtime or server startup.
 
 Model loading is included in the startup deadline. Increase
 `--runtime-startup-timeout` for large models or slower storage, then inspect the
-native worker output printed by `mfq serve`.
+native worker output printed by `tyloinfer serve`.
 
 ### The public port is already in use
 

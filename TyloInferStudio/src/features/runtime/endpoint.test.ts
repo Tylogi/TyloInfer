@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { anthropicEndpoint, openAIEndpoint } from './endpoint';
+import { anthropicEndpoint, jevEndpoint, openAIEndpoint } from './endpoint';
 import { setApiBaseUrl } from '../../shared/api/client';
 
 afterEach(() => { setApiBaseUrl(''); vi.unstubAllGlobals(); });
@@ -13,6 +13,7 @@ it.each([
   ['http://[::1]:8090', 'http://[::1]:8090/v1'],
 ])('produces an SDK base URL from %s without duplicate /v1', (source, expected) => {
   expect(openAIEndpoint(source)).toBe(expected);
+  expect(jevEndpoint(source)).toBe(`${expected}/systemone`);
 });
 
 it('keeps OpenAI /v1 while Anthropic uses the actual separate port and full request path', () => {

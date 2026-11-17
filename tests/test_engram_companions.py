@@ -175,7 +175,7 @@ def test_explicit_exclusion_cannot_silently_produce_an_incomplete_model(tmp_path
 
 def test_different_precision_downloads_can_queue_in_the_shared_directory(tmp_path):
     async def run():
-        from tyloinfer.server.services.jobs import JobManager
+        from server.services.jobs import JobManager
         handlers = make_handlers(tmp_path)
         store = SessionStore(tmp_path / 'queue.db')
         waiting = asyncio.Event()
@@ -255,8 +255,8 @@ def test_download_progress_ignores_other_tiers_but_counts_shared_tables_and_part
 
 def test_resuming_old_download_persists_new_engram_dependency(tmp_path):
     async def run():
-        from tyloinfer.server.services.jobs import JobManager
-        from tyloinfer.server.protocol.models import ErrorDetail
+        from server.services.jobs import JobManager
+        from server.protocol.models import ErrorDetail
         handlers = make_handlers(tmp_path)
         store = SessionStore(tmp_path / 'resume.db')
         primary = 'Q3/model-EW-Q3-00001-of-00003.tq'

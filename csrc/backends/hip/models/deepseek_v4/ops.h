@@ -8,8 +8,8 @@
 #include "models/deepseek_v4/causal_lm.h"
 
 #include "core/causal_model.h"
-#include "tyloinfer/kernels/hip/deepseek_v4_attention.h"
-#include "tyloinfer/kernels/hip/deepseek_v4_hc.h"
+#include "backends/hip/kernels/deepseek_v4_attention.h"
+#include "backends/hip/kernels/deepseek_v4_hc.h"
 #include "core/block.h"
 #include "models/deepseek_v4/config.h"
 #include "core/ffn.h"

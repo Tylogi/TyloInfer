@@ -62,7 +62,7 @@ def test_instance_status_timeout_returns_a_valid_http_error(tmp_path, backend_st
 
 def test_runtime_metrics_and_logs_persist_and_filter(tmp_path: Path) -> None:
     async def run() -> None:
-        store = SessionStore(tmp_path / "tyloinfer.server.sqlite3")
+        store = SessionStore(tmp_path / "server.sqlite3")
         service = ServerService(store, StatusBackend())  # type: ignore[arg-type]
         store.append_runtime_log(
             RuntimeLogLevel.INFO,
@@ -96,7 +96,7 @@ def test_runtime_metrics_and_logs_persist_and_filter(tmp_path: Path) -> None:
         finally:
             await service.aclose()
 
-        reopened = SessionStore(tmp_path / "tyloinfer.server.sqlite3")
+        reopened = SessionStore(tmp_path / "server.sqlite3")
         assert reopened.list_runtime_metrics()[0].values["last_request"]["id"] == "request-a"
         assert len(reopened.list_runtime_logs()) == 2
 
@@ -107,7 +107,7 @@ def test_runtime_metric_history_has_a_bounded_retention_window(
     tmp_path: Path, monkeypatch,
 ) -> None:
     monkeypatch.setattr(storage_module, "_MAX_RUNTIME_METRICS", 3)
-    store = SessionStore(tmp_path / "tyloinfer.server.sqlite3")
+    store = SessionStore(tmp_path / "server.sqlite3")
     for value in range(5):
         store.append_runtime_metric({"value": value})
 
@@ -134,7 +134,7 @@ def test_completed_requests_are_persisted_without_status_polling(tmp_path: Path)
         _model(path)
         catalog = ModelCatalog([tmp_path], cache_seconds=0)
         pool = RuntimePool(catalog, tmp_path / "runtime", automatic_memory_budget=False)
-        store = SessionStore(tmp_path / "tyloinfer.server.sqlite3")
+        store = SessionStore(tmp_path / "server.sqlite3")
         pool.store = store
         instance = _Runtime(id=uuid4(), artifact=await catalog.resolve_path(path),
             backend=Backend(), process=SimpleNamespace(returncode=None), port=0,
@@ -293,7 +293,7 @@ def test_inference_waits_for_exclusive_maintenance_but_not_read_only_monitoring(
 
 
 def test_runtime_logs_default_to_latest_window_and_preserve_incremental_order(tmp_path: Path) -> None:
-    store = SessionStore(tmp_path / "tyloinfer.server.sqlite3")
+    store = SessionStore(tmp_path / "server.sqlite3")
     for value in range(8):
         store.append_runtime_log(RuntimeLogLevel.INFO, str(value), instance_id=INSTANCE_ID)
     store.append_runtime_log(RuntimeLogLevel.ERROR, "service error")
@@ -306,7 +306,7 @@ def test_runtime_logs_default_to_latest_window_and_preserve_incremental_order(tm
 
 def test_runtime_log_api_distinguishes_latest_and_explicit_cursor(tmp_path: Path) -> None:
     async def run() -> None:
-        store = SessionStore(tmp_path / "tyloinfer.server.sqlite3")
+        store = SessionStore(tmp_path / "server.sqlite3")
         for value in range(5):
             store.append_runtime_log(RuntimeLogLevel.INFO, str(value))
         service = ServerService(store, StatusBackend())  # type: ignore[arg-type]

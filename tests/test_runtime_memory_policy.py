@@ -76,7 +76,7 @@ def test_auto_prefix_budget_does_not_multiply_with_model_count(tmp_path):
 
 
 def test_metal_launch_passes_cache_limits_to_native_environment(tmp_path, monkeypatch):
-    monkeypatch.setattr('tyloinfer.server.runtime.runtime_pool.native_tokenizer_arguments', lambda *_: [])
+    monkeypatch.setattr('server.runtime.runtime_pool.native_tokenizer_arguments', lambda *_: [])
     pool = RuntimePool(ModelCatalog([]), tmp_path / 'runtime', backend='metal')
     pool.memory_policy = RuntimeMemoryPolicy(prefix_disk_limit_bytes=512 << 20)
     _, environment = pool._launch_configuration(artifact(tmp_path, 'a', 1),

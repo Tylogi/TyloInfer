@@ -52,8 +52,8 @@ async def probe_download_sources(service: ServiceDependency, body: HubDownloadPr
 @hub_router.post('/api/v1/hub/download-reuse', response_model=HubDownloadReuseResponse,
                  responses=ERROR_RESPONSES, tags=['models'])
 async def download_reuse(service: ServiceDependency, body: HubDownloadReuseRequest) -> HubDownloadReuseResponse:
-    from tyloinfer.server.services.hub import HubError
-    from tyloinfer.server.services.jobs import JobExecutionError
+    from server.services.hub import HubError
+    from server.services.jobs import JobExecutionError
     if service.tool_handlers is None:
         raise ServiceError(422, 'download_unavailable', 'Model downloads are unavailable on this server.')
     try:
@@ -73,7 +73,7 @@ async def download_directory(service: ServiceDependency) -> dict[str, str | int 
 
 @hub_router.put("/api/v1/hub/download-directory", responses=ERROR_RESPONSES, tags=["models"])
 async def configure_download_directory(service: ServiceDependency, body: ConfigureDownloadDirectoryRequest) -> dict[str, str | int | bool | None]:
-    from tyloinfer.server.state.catalog import ModelDirectoryNotFoundError
+    from server.state.catalog import ModelDirectoryNotFoundError
     try:
         settings = service.tool_handlers.download_directories
         directory = (service.catalog.directory_path(body.directory_id) if body.directory_id else None) if 'directory_id' in body.model_fields_set else settings.selected
@@ -83,6 +83,16 @@ async def configure_download_directory(service: ServiceDependency, body: Configu
         raise ServiceError(400, "invalid_download_directory", str(error)) from error
     except OSError:
         raise ServiceError(500, "download_directory_save_failed", "could not save download directory") from None
+
+
+@hub_router.get(
+    "/api/v1/hub/official/local",
+    response_model=OfficialModelList,
+    responses=ERROR_RESPONSES,
+    tags=["models"],
+)
+async def local_official_hub_models(service: ServiceDependency) -> OfficialModelList:
+    return await service.local_official_hub_models()
 
 
 @hub_router.get(
@@ -226,8 +236,9 @@ async def open_model_directory(service: ServiceDependency, body: OpenModelDirect
 async def register_model_directory(
     service: ServiceDependency,
     body: RegisterModelDirectoryRequest,
+    allow_empty: bool = False,
 ) -> ModelArtifactList:
-    return await service.register_model_directory(body)
+    return await service.register_model_directory(body, allow_empty=allow_empty)
 
 
 @router.get(
@@ -238,6 +249,11 @@ async def register_model_directory(
 )
 async def model_artifact_directory(service: ServiceDependency, model_id: str) -> ModelDirectoryList:
     return await service.model_artifact_directory(model_id)
+
+
+@router.get("/api/v1/models/{model_id}/companion-reference", responses=ERROR_RESPONSES, tags=["models"])
+async def model_companion_reference(service: ServiceDependency, model_id: Annotated[str, Path(pattern=r"^[0-9a-f]{32}$")]) -> dict[str, str]:
+    return await service.model_companion_reference(model_id)
 
 
 @router.get("/api/v1/models/{model_id}/deletion", response_model=ModelDeletionPlan, responses=ERROR_RESPONSES, tags=["models"])
@@ -255,6 +271,21 @@ async def delete_model_artifact(service: ServiceDependency, model_id: str, body:
 async def model_cache_profile(service: ServiceDependency, model_id: str,
     include_recurrent: bool = False) -> ModelCacheProfile | None:
     return await service.model_cache_profile(model_id, include_recurrent=include_recurrent)
+
+
+@router.get("/api/v1/models/{model_id}/load-plan", response_model=ModelLoadPlan,
+            responses=ERROR_RESPONSES, tags=["models"])
+async def model_load_plan(service: ServiceDependency, model_id: str,
+    reserve: Annotated[int, Query(ge=5, le=20)] = 10,
+    context_size: Annotated[int | None, Query(ge=512, le=2147483647)] = None,
+    precision: float | None = None, preallocate: bool = True,
+    device: Annotated[str | None, Query(max_length=64, pattern=r"^[A-Za-z0-9_-]+$")] = None,
+    streamed_jev: bool = True, ssd_kv: bool = False, ram_preallocated: bool = True) -> ModelLoadPlan:
+    if reserve not in (5, 10, 20):
+        raise ServiceError(422, "invalid_memory_reserve", "Memory reserve must be 5, 10 or 20 percent")
+    return await service.model_load_plan(model_id, requested=context_size, reserve=reserve,
+        precision=precision, preallocate=preallocate, device_ids=[device] if device else [],
+        streamed_jev=streamed_jev, ssd_kv=ssd_kv, ram_preallocated=ram_preallocated)
 
 
 @router.get("/api/v1/models/{model_id}/analysis", response_model=CheckpointAnalysis,

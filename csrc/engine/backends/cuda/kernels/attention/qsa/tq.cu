@@ -50,8 +50,10 @@ __device__ float warp_max(float value) {
 }
 
 template<int W> __global__ void restore_modes(const float* keys,const float* values,
-    const float* ks,const float* vs,float* out_k,float* out_v,int heads,int width) {
+    const float* ks,const float* vs,float* out_k,float* out_v,int heads,int width,RestoreTailIndex index) {
     const int d=threadIdx.x,head=blockIdx.x,block=blockIdx.y,kind=blockIdx.z;
+    if(!head && !block && !kind)
+        for(int i=d;i<index.elements;i+=W)index.destination[i]=__half2float(__ushort_as_half(index.source[i]));
     const float* input=kind?values:keys;const float* signs=kind?vs:ks;
     float* output=kind?out_v:out_k;
     __shared__ float work[4*W];
@@ -83,12 +85,24 @@ __global__ void group_selected(const int32_t* tokens,SelectedBlock* blocks,int c
 __device__ float read_input(const void* x,bool fp16,int64_t at) {
     return fp16?__half2float(reinterpret_cast<const half*>(x)[at]):reinterpret_cast<const float*>(x)[at];
 }
-__global__ void stage_append(const void* keys,const void* values,const void* index,bool kh,bool vh,bool ih,
+template<bool PoolStarts=false> __global__ void stage_append(const void* keys,const void* values,const void* index,bool kh,bool vh,bool ih,
     const float* old_k,const float* old_v,const float* old_i,float* k,float* v,float* raw,
     int tokens,int prior,int heads,int width,int iw,int64_t kt,int64_t ks,int64_t vt,int64_t vs,int64_t it,
-    const int64_t* position=nullptr,int staged=0) {
+    const int64_t* position=nullptr,int staged=0,GraphPoolStarts pool={}) {
     if(position)prior=int(*position&3);
     const int64_t at=int64_t(blockIdx.x)*blockDim.x+threadIdx.x,channels=int64_t(heads)*width,cols=2*channels+iw;
+    if constexpr(PoolStarts) {
+        const int blocks=staged/4;
+        if(at<int64_t(pool.axes)*blocks) {
+            const auto begin=(at/blocks)*tokens;
+            const auto end=begin+tokens-1;
+            const auto first=pool.int32_positions?int64_t(static_cast<const int32_t*>(pool.absolute)[begin]):
+                static_cast<const int64_t*>(pool.absolute)[begin];
+            const auto last=pool.int32_positions?int64_t(static_cast<const int32_t*>(pool.absolute)[end]):
+                static_cast<const int64_t*>(pool.absolute)[end];
+            pool.output[at]=min(first-prior+(at%blocks)*4,last);
+        }
+    }
     if(at>=int64_t(position?staged:tokens+prior)*cols)return;
     const auto row=at/cols,col=at%cols;
     if(row>=tokens+prior) {
@@ -120,7 +134,8 @@ __global__ void pack_archive(const uint8_t* k,const uint8_t* v,const float* raw,
     else if(at-2*bytes<values)reinterpret_cast<half*>(output+2*bytes)[at-2*bytes]=__float2half_rn(raw[at-2*bytes]);
 }
 __global__ void archive_indexer(const int16_t* codes,const uint16_t* scales,const int16_t* zero,
-        uint16_t* output,int width,int64_t start,const int64_t* position) {
+        uint16_t* output,int width,int64_t start,const int64_t* position,bool complete_only) {
+    if(complete_only && ((*position&3)!=3))return;
     const auto block=position?*position/4:start+blockIdx.x;
     auto* destination=output+int64_t(blockIdx.x)*(width+2);
     for(int d=threadIdx.x;d<width;d+=blockDim.x)destination[d]=uint16_t(codes[block*width+d]);
@@ -232,7 +247,8 @@ template<int W,bool Query=false> __global__ void append_pending(const void* keys
 }
 
 __global__ void finalize_pending(const float* km,const float* vm,const float* raw,const TqBlockView* destination,
-    TqBlockView* views,const int64_t* position,uint8_t* archive,int rows,int iw,int slots) {
+    TqBlockView* views,const int64_t* position,uint8_t* archive,int rows,int iw,int slots,bool complete_only) {
+    if(complete_only && ((*position&3)!=3))return;
     const int row=blockIdx.x,kind=blockIdx.y,d=threadIdx.x,lane=d&31,warp=d/32;
     const auto view=destination[(*position/4)%slots];
     if((view.key_bits&255u)==0 && (view.value_bits&255u)==0) {
@@ -314,7 +330,8 @@ template<int W,bool F16> __global__ void prepare_modes(const void* keys,const vo
     for(int mode=0;mode<4;++mode) {
         const auto at=((int64_t(block)*heads+head)*4+mode)*W+d;
         const auto value=work[mode*W+d]*rsqrtf(float(W));
-        output[at]=value;if(pending)pending[at]=__float2half_rn(value);
+        if(output)output[at]=value;
+        if(pending)pending[at]=__float2half_rn(value);
     }
     if(auto* rotated=kind?rotated_v:rotated_k)for(int t=0;t<4;++t) {
         float value=0;
@@ -323,14 +340,15 @@ template<int W,bool F16> __global__ void prepare_modes(const void* keys,const vo
     }
 }
 
-template<bool Records=false> __global__ void affine_encode(const float* input,int16_t* output,uint16_t* scales,
-                            int16_t* zero,int width,const int64_t* position=nullptr,int capacity=INT_MAX) {
-    const int input_row=blockIdx.x,lane=threadIdx.x;
-    const int64_t row=position?*position/4+input_row:input_row;
-    if(row>=capacity)return;
+__device__ __forceinline__ float affine_value(float x) {return x;}
+__device__ __forceinline__ float affine_value(half x) {return __half2float(x);}
+
+template<bool Records,typename Input> __device__ __forceinline__ void affine_encode_row(const Input* input,
+        int16_t* output,uint16_t* scales,int16_t* zero,int width,int64_t row) {
+    const int lane=threadIdx.x;
     float lo=0,hi=0;
     for (int d=lane;d<width;d+=32) {
-        const auto x=input[int64_t(input_row)*width+d];lo=fminf(lo,x);hi=fmaxf(hi,x);
+        const float x=affine_value(input[d]);lo=fminf(lo,x);hi=fmaxf(hi,x);
     }
     lo=warp_min(lo);hi=warp_max(hi);
     // Keep the range subtraction and reciprocal multiplication separately
@@ -345,9 +363,25 @@ template<bool Records=false> __global__ void affine_encode(const float* input,in
         else {scales[row]=__half_as_ushort(scale);zero[row]=int16_t(zp);}
     }
     for (int d=lane;d<width;d+=32) {
-        const int code=max(-32768,min(32767,int(nearbyintf(input[int64_t(input_row)*width+d]/s))+zp));
+        const float x=affine_value(input[d]);
+        const int code=max(-32768,min(32767,int(nearbyintf(x/s))+zp));
         output[int64_t(row)*(width+(Records?2:0))+d]=int16_t(code);
     }
+}
+
+template<bool Records> __global__ void affine_encode(const float* input,int16_t* output,uint16_t* scales,
+        int16_t* zero,int width,const int64_t* position=nullptr,int capacity=INT_MAX,bool complete_only=false) {
+    if(complete_only && ((*position&3)!=3))return;
+    const int64_t input_row=blockIdx.x;
+    const int64_t row=position?*position/4+input_row:input_row;
+    if(row>=0 && row<capacity)affine_encode_row<Records>(input+input_row*width,output,scales,zero,width,row);
+}
+
+template<typename Input> __global__ void affine_encode_at(const Input* input,int64_t stride,int16_t* records,
+        const void* positions,bool wide_positions,int width,int capacity) {
+    const int64_t i=blockIdx.x;
+    const int64_t row=wide_positions?static_cast<const int64_t*>(positions)[i]:static_cast<const int32_t*>(positions)[i];
+    if(row>=0 && row<capacity)affine_encode_row<true>(input+i*stride,records,nullptr,nullptr,width,row);
 }
 
 // A single-query warp shares its query across four keys and four heads.
@@ -355,18 +389,33 @@ template<bool Records=false> __global__ void affine_encode(const float* input,in
 // Multi-query warps retain two keys and one head at a time to bound register
 // lifetimes. Both paths accumulate in FP32 before descending XOR reductions.
 constexpr int affine_score_threads=256;
-template<int QT,bool Records=false,bool Pairs=false> __global__ __launch_bounds__(affine_score_threads,QT==1?4:1)
+template<int QT,bool Records=false,bool Pairs=false,bool Weighted=false> __global__ __launch_bounds__(affine_score_threads,QT==1?4:1)
 void affine_scores(const float* query,const int16_t* keys,const uint16_t* scales,
-    const int16_t* zero,const int64_t* positions,float* output,int queries,int heads,int width,int blocks,int pool=4) {
+    const int16_t* zero,const int64_t* positions,float* output,int queries,int heads,int width,int blocks,int pool=4,
+    const float* head_weights=nullptr,bool reserve_tail=false) {
     constexpr int Rows=QT==1?4:2;
     const int lane=threadIdx.x&31,base=(blockIdx.x*(affine_score_threads/32)+threadIdx.x/32)*Rows,first=blockIdx.y*QT;
     if(base>=blocks)return;
+    if constexpr (Weighted) {
+        const auto batch=int64_t(blockIdx.z);
+        query+=batch*queries*heads*width;
+        keys+=batch*blocks*(width+2);
+        positions+=batch*queries;
+        output+=batch*queries*blocks;
+        head_weights+=batch*queries*heads;
+    }
     // Unpacked index rows each represent four tokens.
     const int pooling=Records?pool:4;
     bool active[QT][Rows];bool any=false;
     #pragma unroll
     for(int q=0;q<QT;++q){
-        const auto limit=first+q<queries?(positions?(positions[first+q]+1)/pooling:blocks):0;
+        int64_t limit=0;
+        if (first+q<queries) {
+            if constexpr (Weighted) {
+                const auto position=positions[first+q];
+                if (position>=0) limit=int64_t((uint64_t(position)+!reserve_tail)/pooling);
+            } else limit=positions?(positions[first+q]+1)/pooling:blocks;
+        }
         #pragma unroll
         for(int r=0;r<Rows;++r){active[q][r]=first+q<queries && base+r<blocks && base+r<limit;any|=active[q][r];}
     }
@@ -432,8 +481,14 @@ void affine_scores(const float* query,const int16_t* keys,const uint16_t* scales
         for(int q=0;q<QT;++q){
             #pragma unroll
             for(int h=0;h<HT;++h)if(QT!=1 || first_head+h<heads){
+                float weight=1.f;
+                if constexpr (Weighted) weight=first+q<queries?head_weights[int64_t(first+q)*heads+first_head+h]:0.f;
                 #pragma unroll
-                for(int r=0;r<Rows;++r)score[q][r]+=fmaxf(warp_sum(dot[q][h][r]),0.f);
+                for(int r=0;r<Rows;++r) {
+                    const float positive=fmaxf(warp_sum(dot[q][h][r]),0.f);
+                    if constexpr (Weighted) score[q][r]=fmaf(positive,weight,score[q][r]);
+                    else score[q][r]+=positive;
+                }
             }
         }
     }
@@ -442,7 +497,7 @@ void affine_scores(const float* query,const int16_t* keys,const uint16_t* scales
         for(int q=0;q<QT;++q)if(first+q<queries){
             #pragma unroll
             for(int r=0;r<Rows;++r)if(base+r<blocks)output[int64_t(first+q)*blocks+base+r]=
-                active[q][r]?score[q][r]*(Records?rsqrtf(float(width)):1.f):-CUDART_INF_F;
+                active[q][r]?score[q][r]*(Weighted?rsqrtf(float(width)*heads):Records?rsqrtf(float(width)):1.f):-CUDART_INF_F;
         }
     }
 }
@@ -552,9 +607,9 @@ __device__ int row_bits(const uint8_t* data,int rows,int row,int uniform) {
     return 1+(code&7);
 }
 
-template<int W,bool F16> __global__ void prepare_affine8(const void* keys,const void* values,
+template<int W,bool F16,bool Pending> __global__ void prepare_affine8(const void* keys,const void* values,
     const float* ks,const float* vs,uint8_t* key_images,uint8_t* value_images,
-    int tokens,int heads,int width) {
+    int tokens,int heads,int width,Affine8Pending pending) {
     const int d=threadIdx.x,head=blockIdx.x,block=blockIdx.y,kind=blockIdx.z;
     const auto* input=kind?values:keys;
     const auto* signs=kind?vs:ks;
@@ -582,8 +637,21 @@ template<int W,bool F16> __global__ void prepare_affine8(const void* keys,const 
         }
     }
     const int ring=d/256,lane=d&31,warp=d/32;
+    if constexpr(Pending) {
+        auto* rotated=kind?pending.rotated_values:pending.rotated_keys;
+        for(int t=0;t<4;++t) {
+            // Pending rows keep the original FP32 inverse H4 order.
+            float value=0;
+            for(int m=0;m<4;++m)value+=((__popc(unsigned(t&m))&1)?-.5f:.5f)*y[m];
+            rotated[((int64_t(block)*4+t)*heads+head)*W+d]=value*rsqrtf(float(W));
+        }
+    }
     for(int m=0;m<4;++m) {
         y[m]*=rsqrtf(float(W));
+        if constexpr(Pending) {
+            auto* modes=reinterpret_cast<half*>(kind?pending.values:pending.keys);
+            modes[((int64_t(block)*heads+head)*4+m)*W+d]=__float2half_rn(y[m]);
+        }
         const float lo=warp_min(fminf(y[m],0.f)),hi=warp_max(fmaxf(y[m],0.f));
         if(!lane){ranges[m*64+warp]=lo;ranges[m*64+32+warp]=hi;}
     }
@@ -825,9 +893,11 @@ template<int W,bool Snapshots,int SG> __device__ __forceinline__ void sparse_att
             const bool causal=valid && (selected_block.token_mask&(1u<<t)) && int64_t(selected_block.id)*4+t<=boundary;
             scores[t]=causal?dot:-CUDART_INF_F;block_top=fmaxf(block_top,scores[t]);
         }
-        float block_mass=0;
-        for (int t=0;t<4;++t){weights[t]=isfinite(scores[t])?expf(scores[t]-block_top):0;block_mass+=weights[t];}
-        if(active && !lane) block_log_mass[row*count+slot]=block_mass>0?block_top+logf(block_mass):-CUDART_INF_F;
+        for (int t=0;t<4;++t)weights[t]=isfinite(scores[t])?expf(scores[t]-block_top):0;
+        if(block_log_mass && active && !lane) {
+            const float block_mass=((weights[0]+weights[1])+weights[2])+weights[3];
+            block_log_mass[row*count+slot]=block_mass>0?block_top+logf(block_mass):-CUDART_INF_F;
+        }
         const float top=fmaxf(maximum,block_top);
         const float factor=isfinite(maximum)?expf(maximum-top):0;
         mass*=factor;
@@ -943,10 +1013,12 @@ template<int W,bool Snapshots> __global__ void sparse_attention_mma(const float*
             const float weight=isfinite(score)?expf(score-top):0;
             mass[r]=mass[r]*factors[r]+warp_sum(weight);maximum[r]=top;
             if(lane<16)probability[local*16+lane]=__float2half_rn(weight);
-            const float sum2=weight+__shfl_xor_sync(0xffffffff,weight,1);
-            const float sum4=sum2+__shfl_xor_sync(0xffffffff,sum2,2);
-            if(active && lane<16 && !(lane&3) && first+lane/4<end)
-                block_log_mass[(int64_t(token)*heads+head)*count+first+lane/4]=sum4>0?top+logf(sum4):-CUDART_INF_F;
+            if(block_log_mass) {
+                const float sum2=weight+__shfl_xor_sync(0xffffffff,weight,1);
+                const float sum4=sum2+__shfl_xor_sync(0xffffffff,sum2,2);
+                if(active && lane<16 && !(lane&3) && first+lane/4<end)
+                    block_log_mass[(int64_t(token)*heads+head)*count+first+lane/4]=sum4>0?top+logf(sum4):-CUDART_INF_F;
+            }
         }
         __syncthreads();
         for(int column=warp;column<W/16;column+=4) {
@@ -1055,7 +1127,7 @@ template<int W,bool Half> __global__ void merge_output(const float* partial,cons
             factors[p]=factor;local_mass+=factor*stats[at+1];
         }
         const float mass=warp_sum(local_mass);
-        if(!d){denominator=mass;log_norm[row]=mass>0?maximum+logf(mass):-CUDART_INF_F;}
+        if(!d){denominator=mass;if(log_norm)log_norm[row]=mass>0?maximum+logf(mass):-CUDART_INF_F;}
     }
     __syncthreads();
     float sum=0;
@@ -1073,7 +1145,7 @@ template<int W,bool Half> __global__ void merge_output(const float* partial,cons
     }
 }
 
-__global__ void observe_mass(const SelectedBlock* selected,const int64_t* positions,const float* block_log_mass,
+template<bool Mass> __global__ void observe_selection(const SelectedBlock* selected,const int64_t* positions,const float* block_log_mass,
     const float* log_norm,float* hits,float* mass,int heads,int count) {
     // Each warp reads adjacent blocks for one query head. Four warps share
     // the head reduction, keeping those reads coalesced while shortening
@@ -1088,6 +1160,10 @@ __global__ void observe_mass(const SelectedBlock* selected,const int64_t* positi
         const auto visible=positions[token]-int64_t(block.id)*4+1;
         const auto causal_mask=visible<=0?0u:visible>=4?15u:(1u<<int(visible))-1;
         active=block.id>=0 && (block.token_mask&causal_mask);
+    }
+    if constexpr(!Mass) {
+        if(active)atomicAdd(hits+block.id,1.f);
+        return;
     }
     float value=0;
     for (int h=warp;active && h<heads;h+=head_warps) {
@@ -1143,10 +1219,22 @@ template<int W,bool Snapshots> int launch_attention(const void* query,const floa
 #undef ATTEND
     if(output_half)merge_output<W,true><<<queries*heads,W,0,stream>>>(partial,stats,vs,output,log_norm,width,parts,gate,gate_half,heads,gt,gh);
     else merge_output<W,false><<<queries*heads,W,0,stream>>>(partial,stats,vs,output,log_norm,width,parts,gate,gate_half,heads,gt,gh);
-    if (hits && mass)observe_mass<<<dim3((count+31)/32,queries),dim3(32,4),0,stream>>>(selected,positions,block_log_mass,log_norm,hits,mass,heads,count);
+    if(hits) {
+        if(!mass)return tq_observe_selection_hits(selected,positions,hits,queries,count,stream);
+        observe_selection<true><<<dim3((count+31)/32,queries),dim3(32,4),0,stream>>>(
+            selected,positions,block_log_mass,log_norm,hits,mass,heads,count);
+    }
     return int(cudaGetLastError());
 }
 } // namespace
+
+int tq_observe_selection_hits(const SelectedBlock* selected,const int64_t* positions,
+        float* hits,int queries,int count,cudaStream_t stream) {
+    if(!selected || !positions || !hits || queries<=0 || count<=0)return int(cudaErrorInvalidValue);
+    observe_selection<false><<<dim3(unsigned((int64_t(count)+31)/32),queries),32,0,stream>>>(
+        selected,positions,nullptr,nullptr,hits,nullptr,0,count);
+    return int(cudaGetLastError());
+}
 
 int tq_attention_partitions(int queries,int heads,int kv_heads,int padded,int count,
     bool fp16,bool fp16_math,bool snapshots) {
@@ -1172,7 +1260,8 @@ int tq_snapshot_blocks(const uint64_t* table,const SelectedBlock* selected,TqBlo
 int tq_prepare_modes(const void* keys,const void* values,bool fp16,const float* ks,const float* vs,
     float* km,float* vm,uint16_t* pending_k,uint16_t* pending_v,
     int tokens,int heads,int width,int padded,cudaStream_t stream,float* rotated_k,float* rotated_v) {
-    if(!keys || !values || !ks || !vs || !km || !vm || tokens<=0 || heads<=0 || width<=0 || width>padded)
+    if(!keys || !values || !ks || !vs || ((!km || !vm) && (!pending_k || !pending_v)) ||
+        tokens<=0 || heads<=0 || width<=0 || width>padded)
         return int(cudaErrorInvalidValue);
 #define PREPARE(W,F) prepare_modes<W,F><<<dim3(heads,(tokens+3)/4,2),W,0,stream>>>(keys,values,ks,vs,km,vm,reinterpret_cast<half*>(pending_k),reinterpret_cast<half*>(pending_v),tokens,heads,width,rotated_k,rotated_v)
     if(fp16) {switch(padded){case 256:PREPARE(256,true);break;case 512:PREPARE(512,true);break;case 1024:PREPARE(1024,true);break;default:return int(cudaErrorInvalidValue);}}
@@ -1182,14 +1271,27 @@ int tq_prepare_modes(const void* keys,const void* values,bool fp16,const float* 
 }
 
 int tq_prepare_affine8(const void* keys,const void* values,bool fp16,const float* ks,const float* vs,
-    uint8_t* ki,uint8_t* vi,int tokens,int heads,int width,int padded,cudaStream_t stream) {
+    uint8_t* ki,uint8_t* vi,int tokens,int heads,int width,int padded,cudaStream_t stream,const Affine8Pending* pending) {
     if(!keys || !values || !ks || !vs || !ki || !vi || tokens<=0 || heads<=0 || width<=0 || width>padded)
         return int(cudaErrorInvalidValue);
-#define AFFINE(W,F) prepare_affine8<W,F><<<dim3(heads,(tokens+3)/4,2),W,0,stream>>>(keys,values,ks,vs,ki,vi,tokens,heads,width)
+    if(pending && (!pending->keys || !pending->values || !pending->rotated_keys || !pending->rotated_values))
+        return int(cudaErrorInvalidValue);
+#define AFFINE(W,F) do { \
+    const dim3 grid(heads,(tokens+3)/4,2); \
+    if(pending)prepare_affine8<W,F,true><<<grid,W,0,stream>>>(keys,values,ks,vs,ki,vi,tokens,heads,width,*pending); \
+    else prepare_affine8<W,F,false><<<grid,W,0,stream>>>(keys,values,ks,vs,ki,vi,tokens,heads,width,{}); \
+} while(false)
     if(fp16){switch(padded){case 256:AFFINE(256,true);break;case 512:AFFINE(512,true);break;case 1024:AFFINE(1024,true);break;default:return int(cudaErrorInvalidValue);}}
     else {switch(padded){case 256:AFFINE(256,false);break;case 512:AFFINE(512,false);break;case 1024:AFFINE(1024,false);break;default:return int(cudaErrorInvalidValue);}}
 #undef AFFINE
-    return int(cudaGetLastError());
+    const auto status=cudaGetLastError();
+    if(pending && status==cudaSuccess)if(const auto* trace=std::getenv("TYLOINFER_TRACE_KERNEL_DISPATCH");trace && trace[0]=='1') {
+        static std::atomic<bool> reported{false};
+        if(!reported.exchange(true,std::memory_order_relaxed))std::fprintf(stderr,
+            "native_qsa_affine8_pending actual_match=1 tokens=%d heads=%d width=%d padded=%d fused_rotation=1\n",
+            tokens,heads,width,padded);
+    }
+    return int(status);
 }
 
 int tq_decode_modes(const TqBlockView* blocks,float* keys,float* values,const uint16_t* relative,
@@ -1209,9 +1311,9 @@ int indexer_affine16_encode(const float* input,int16_t* output,uint16_t* scales,
     affine_encode<false><<<rows,32,0,stream>>>(input,output,scales,zero,width);return int(cudaGetLastError());
 }
 int indexer_affine16_append(const float* input,int16_t* output,uint16_t* scales,int16_t* zero,
-    const int64_t* position,int width,cudaStream_t stream) {
+    const int64_t* position,int width,cudaStream_t stream,bool complete_only) {
     if(!input || !output || !scales || !zero || !position || width<=0)return int(cudaErrorInvalidValue);
-    affine_encode<false><<<1,32,0,stream>>>(input,output,scales,zero,width,position);return int(cudaGetLastError());
+    affine_encode<false><<<1,32,0,stream>>>(input,output,scales,zero,width,position,INT_MAX,complete_only);return int(cudaGetLastError());
 }
 int indexer_affine16_append_batch(const float* input,int16_t* output,uint16_t* scales,int16_t* zero,
     const int64_t* position,int rows,int width,int capacity,cudaStream_t stream) {
@@ -1237,6 +1339,22 @@ int indexer_affine16_pack(const float* input,int16_t* output,int rows,int width,
     if(!input || !output || rows<=0 || width<=0)return int(cudaErrorInvalidValue);
     affine_encode<true><<<rows,32,0,stream>>>(input,output,nullptr,nullptr,width);return int(cudaGetLastError());
 }
+int indexer_affine16_pack_at(const void* input,bool half_input,int64_t row_stride,int16_t* records,
+        const void* positions,bool wide_positions,int rows,int width,int capacity,cudaStream_t stream) {
+    if(!input || !records || !positions || rows<1 || width<1 || width>INT_MAX-2 ||
+            row_stride<width || capacity<rows)return int(cudaErrorInvalidValue);
+    if(half_input)affine_encode_at<<<rows,32,0,stream>>>(static_cast<const half*>(input),row_stride,records,
+        positions,wide_positions,width,capacity);
+    else affine_encode_at<<<rows,32,0,stream>>>(static_cast<const float*>(input),row_stride,records,
+        positions,wide_positions,width,capacity);
+    const auto status=cudaGetLastError();
+    if(status==cudaSuccess)if(const auto* trace=std::getenv("TYLOINFER_TRACE_KERNEL_DISPATCH");trace && trace[0]=='1') {
+        static std::atomic<unsigned> printed{0};const unsigned path=rows==1?1u:2u;
+        if(!(printed.fetch_or(path)&path))std::fprintf(stderr,
+            "native_indexer_affine16_pack_at actual_match=1 rows=%d width=%d source_half=%d\n",rows,width,int(half_input));
+    }
+    return int(status);
+}
 int indexer_affine16_unpack(const int16_t* records,float* output,int rows,int width,cudaStream_t stream) {
     if(!records || !output || rows<=0 || width<=0)return int(cudaErrorInvalidValue);
     const auto n=int64_t(rows)*width;
@@ -1256,6 +1374,23 @@ int indexer_affine16_record_scores(const float* query,const int16_t* records,con
 #undef RECORD_SCORES
     return int(cudaGetLastError());
 }
+int index_pool_affine16_scores(const float* query,const int16_t* records,const float* head_weights,
+    const int64_t* positions,float* output,int queries,int heads,int width,int blocks,int pool,bool reserve_tail,
+    cudaStream_t stream,void* workspace,std::size_t workspace_bytes,int batches) {
+    if(!query || !records || !head_weights || !positions || !output || queries<=0 || heads<=0 ||
+        width<=0 || width>INT_MAX-2 || blocks<=0 || pool<=0 || batches<=0 ||
+        batches>std::numeric_limits<uint16_t>::max() || queries>INT_MAX/batches)
+        return int(cudaErrorInvalidValue);
+    const auto status=launch_affine_scores_integer(query,records,nullptr,nullptr,positions,output,
+        queries,heads,width,blocks,1,pool,workspace,workspace_bytes,stream,head_weights,reserve_tail,batches);
+    if (status!=int(cudaErrorNotSupported)) return status;
+    constexpr int queries_per_block = 4;
+    const dim3 grid(unsigned((int64_t(blocks)+15)/16),
+        unsigned((int64_t(queries)+queries_per_block-1)/queries_per_block),unsigned(batches));
+    affine_scores<queries_per_block,true,false,true><<<grid,affine_score_threads,0,stream>>>(
+        query,records,nullptr,nullptr,positions,output,queries,heads,width,blocks,pool,head_weights,reserve_tail);
+    return int(cudaGetLastError());
+}
 int tq8_fit_online(const float* rows,const uint16_t* codebook,const uint8_t* candidates,
     int bins,float bin_min,float bin_step,float book_rms,float relative,uint16_t* anchors,
     uint8_t* payload,uint8_t* trace,float* sse,int count,cudaStream_t stream) {
@@ -1266,10 +1401,11 @@ int tq8_fit_online(const float* rows,const uint16_t* codebook,const uint8_t* can
     return int(cudaGetLastError());
 }
 int tq_restore_modes(const float* keys,const float* values,const float* ks,const float* vs,
-    float* out_k,float* out_v,int blocks,int heads,int width,int padded,cudaStream_t stream) {
-    if(!keys || !values || !ks || !vs || !out_k || !out_v || blocks<=0 || heads<=0 || width<=0 || width>padded)
+    float* out_k,float* out_v,int blocks,int heads,int width,int padded,cudaStream_t stream,const RestoreTailIndex* index) {
+    if(!keys || !values || !ks || !vs || !out_k || !out_v || blocks<=0 || heads<=0 || width<=0 || width>padded ||
+        (index && (!index->source || !index->destination || index->elements<=0 || blocks!=1)))
         return int(cudaErrorInvalidValue);
-#define RESTORE(W) restore_modes<W><<<dim3(heads,blocks,2),W,0,stream>>>(keys,values,ks,vs,out_k,out_v,heads,width)
+#define RESTORE(W) restore_modes<W><<<dim3(heads,blocks,2),W,0,stream>>>(keys,values,ks,vs,out_k,out_v,heads,width,index?*index:RestoreTailIndex{})
     switch(padded){case 256:RESTORE(256);break;case 512:RESTORE(512);break;case 1024:RESTORE(1024);break;default:return int(cudaErrorInvalidValue);}
 #undef RESTORE
     return int(cudaGetLastError());
@@ -1288,7 +1424,7 @@ int tq_stage_append(const void* keys,const void* values,const void* index,bool k
     if(!keys || !values || !index || !k || !v || !raw || tokens<=0 || prior<0 || prior>3 || heads<=0 || width<=0 || iw<=0 ||
        (prior && (!old_k || !old_v || !old_i)))return int(cudaErrorInvalidValue);
     const auto total=int64_t(tokens+prior)*(int64_t(2)*heads*width+iw);
-    stage_append<<<unsigned((total+255)/256),256,0,stream>>>(keys,values,index,kh,vh,ih,old_k,old_v,old_i,k,v,raw,tokens,prior,heads,width,iw,kt,ks,vt,vs,it);
+    stage_append<><<<unsigned((total+255)/256),256,0,stream>>>(keys,values,index,kh,vh,ih,old_k,old_v,old_i,k,v,raw,tokens,prior,heads,width,iw,kt,ks,vt,vs,it);
     return int(cudaGetLastError());
 }
 int tq_commit_tail(const float* k,const float* v,const float* raw,float* out_k,float* out_v,float* out_i,
@@ -1307,10 +1443,10 @@ int tq_pack_archive(const uint8_t* k,const uint8_t* v,const float* raw,uint8_t* 
     return int(cudaGetLastError());
 }
 int tq_archive_indexer(const int16_t* codes,const uint16_t* scales,const int16_t* zero,
-        uint8_t* archive,std::size_t offset,int blocks,int width,int64_t start,const int64_t* position,cudaStream_t stream) {
+        uint8_t* archive,std::size_t offset,int blocks,int width,int64_t start,const int64_t* position,cudaStream_t stream,bool complete_only) {
     if(!codes || !scales || !zero || !archive || (offset&1) || blocks<=0 || width<=0 ||
-            (!position && (start<0 || start>INT64_MAX-blocks)) || (position && blocks!=1))return int(cudaErrorInvalidValue);
-    archive_indexer<<<blocks,128,0,stream>>>(codes,scales,zero,reinterpret_cast<uint16_t*>(archive+offset),width,start,position);
+            (!position && (complete_only || start<0 || start>INT64_MAX-blocks)) || (position && blocks!=1))return int(cudaErrorInvalidValue);
+    archive_indexer<<<blocks,128,0,stream>>>(codes,scales,zero,reinterpret_cast<uint16_t*>(archive+offset),width,start,position,complete_only);
     return int(cudaGetLastError());
 }
 int tq_copy_pending_tail(PendingTail source,PendingTail destination,int heads,int width,int padded,int iw,cudaStream_t stream) {
@@ -1325,14 +1461,27 @@ int tq_copy_pending_tail(PendingTail source,PendingTail destination,int heads,in
 }
 int tq_stage_graph_batch(const void* keys,const void* values,const void* index,bool kh,bool vh,bool ih,
     PendingTail previous,const int64_t* position,float* k,float* v,float* raw,int tokens,int staged,int heads,int width,int iw,
-    int64_t kt,int64_t ks,int64_t vt,int64_t vs,int64_t it,cudaStream_t stream) {
+    int64_t kt,int64_t ks,int64_t vt,int64_t vs,int64_t it,cudaStream_t stream,const GraphPoolStarts* pool) {
     if(!keys || !values || !index || !position || !previous.key || !previous.value || !previous.index || !k || !v || !raw ||
        tokens<1 || tokens>8 || staged<(tokens+3+3)/4*4 || heads<=0 || width<=0 || iw<=0 || kt<=0 || ks<=0 || vt<=0 || vs<=0 || it<=0)
         return int(cudaErrorInvalidValue);
-    const auto total=int64_t(staged)*(2LL*heads*width+iw);
+    if(pool && (!pool->absolute || !pool->output || pool->axes<1 || staged%4))return int(cudaErrorInvalidValue);
+    const auto data_elements=int64_t(staged)*(int64_t(2)*heads*width+iw);
+    const auto total=pool?std::max(data_elements,int64_t(pool->axes)*(staged/4)):data_elements;
     if((total+255)/256>INT_MAX)return int(cudaErrorInvalidValue);
-    stage_append<<<unsigned((total+255)/256),256,0,stream>>>(keys,values,index,kh,vh,ih,previous.key,previous.value,previous.index,k,v,raw,
-        tokens,0,heads,width,iw,kt,ks,vt,vs,it,position,staged);return int(cudaGetLastError());
+    const auto grid=unsigned((total+255)/256);
+    if(pool)stage_append<true><<<grid,256,0,stream>>>(keys,values,index,kh,vh,ih,previous.key,previous.value,previous.index,k,v,raw,
+        tokens,0,heads,width,iw,kt,ks,vt,vs,it,position,staged,*pool);
+    else stage_append<><<<grid,256,0,stream>>>(keys,values,index,kh,vh,ih,previous.key,previous.value,previous.index,k,v,raw,
+        tokens,0,heads,width,iw,kt,ks,vt,vs,it,position,staged);
+    const auto status=cudaGetLastError();
+    if(pool && status==cudaSuccess)if(const auto* trace=std::getenv("TYLOINFER_TRACE_KERNEL_DISPATCH");trace && trace[0]=='1') {
+        static std::atomic<bool> reported{false};
+        if(!reported.exchange(true,std::memory_order_relaxed))std::fprintf(stderr,
+            "native_qsa_batch_pool_starts actual_match=1 tokens=%d axes=%d int32_positions=%d\n",
+            tokens,pool->axes,int(pool->int32_positions));
+    }
+    return int(status);
 }
 int tq_publish_graph_batch(const PendingBatchPublication& b,cudaStream_t stream) {
     if(!b.position || !b.keys || !b.values || !b.fp16_keys || !b.fp16_values || !b.raw_keys || !b.raw_values || !b.raw_index ||
@@ -1361,9 +1510,9 @@ int tq_append_pending(const void* key,const void* value,const void* index,bool k
     return int(cudaGetLastError());
 }
 int tq_finalize_pending(const float* km,const float* vm,const float* raw,const TqBlockView* destination,
-    TqBlockView* views,const int64_t* position,uint8_t* archive,int rows,int iw,int slots,cudaStream_t stream) {
+    TqBlockView* views,const int64_t* position,uint8_t* archive,int rows,int iw,int slots,cudaStream_t stream,bool complete_only) {
     if(!km || !vm || !raw || !destination || !views || !position || !archive || rows<=0 || iw<=0 || slots<=0)return int(cudaErrorInvalidValue);
-    finalize_pending<<<dim3(rows,2),256,0,stream>>>(km,vm,raw,destination,views,position,archive,rows,iw,slots);
+    finalize_pending<<<dim3(rows,2),256,0,stream>>>(km,vm,raw,destination,views,position,archive,rows,iw,slots,complete_only);
     return int(cudaGetLastError());
 }
 int tq_initialize_destinations(uint8_t* payload,TqBlockView* output,int bytes,int slots,cudaStream_t stream) {
@@ -1386,7 +1535,7 @@ int tq_sparse_attention_staged(const uint16_t* staged_keys,const uint16_t* stage
     int queries,int heads,int kv_heads,int width,int padded,int count,int parts,int64_t ts,int64_t hs,cudaStream_t stream,bool snapshots,
     const void* gate,bool gate_half,bool output_half,int64_t gt,int64_t gh,bool query_half,bool allow_fp16_math,bool query_pre_rotated) {
     if (!query || !ks || !vs || !relative || !blocks || !selected || !positions || !output || !rotated ||
-        !partial || !stats || !block_log_mass || !log_norm || queries<=0 || heads<=0 || kv_heads<=0 ||
+        !partial || !stats || (mass && (!hits || !block_log_mass || !log_norm)) || queries<=0 || heads<=0 || kv_heads<=0 ||
         heads%kv_heads || width<=0 || width>padded || count<=0 || parts<=0 || parts>128 || ts<=0 || hs<=0 || (gate && (gt<=0 || gh<=0)))
         return int(cudaErrorInvalidValue);
 #define CALL(W,S) launch_attention<W,S>(query,ks,vs,relative,blocks,selected,positions,output,rotated,partial,stats,block_log_mass,log_norm,hits,mass,queries,heads,kv_heads,width,count,parts,ts,hs,stream,gate,gate_half,output_half,gt,gh,query_half,allow_fp16_math,query_pre_rotated,staged_keys,staged_values)

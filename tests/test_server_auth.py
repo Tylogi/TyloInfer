@@ -1,18 +1,20 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from pathlib import Path
 
 import httpx
 
 from tyloinfer.server.api import create_app
 from tyloinfer.server.api.auth import ApiKeyManager, hash_api_key
+from tyloinfer.server.protocol.models import CreateApiKeyRequest
 from tyloinfer.server.state.storage import SCHEMA_VERSION, SessionStore
 
 
 def test_scoped_keys_rotate_revoke_and_never_persist_plaintext(tmp_path: Path) -> None:
     async def run() -> None:
-        database = tmp_path / "tyloinfer.server.sqlite3"
+        database = tmp_path / "server.sqlite3"
         store = SessionStore(database)
         manager = ApiKeyManager(store, "root-secret")
         app = create_app(api_keys=manager)
@@ -89,8 +91,50 @@ def test_scoped_keys_rotate_revoke_and_never_persist_plaintext(tmp_path: Path) -
     asyncio.run(run())
 
 
+def test_scoped_key_lookup_does_not_block_the_event_loop(tmp_path: Path) -> None:
+    """A key lookup writes last_used_at; that write must not stall the event loop."""
+
+    async def run() -> None:
+        store = SessionStore(tmp_path / "server.sqlite3")
+        manager = ApiKeyManager(store, "root-secret")
+        token = manager.create(CreateApiKeyRequest(name="slow", scopes=["inference"])).token
+        entered, release, returned = threading.Event(), threading.Event(), threading.Event()
+        lookup = store.authenticate_api_key
+
+        def slow_lookup(key_hash: str, **kwargs: object):
+            result = lookup(key_hash, **kwargs)
+            entered.set()
+            release.wait(5)
+            returned.set()
+            return result
+
+        store.authenticate_api_key = slow_lookup
+        answered = asyncio.Event()
+        app = create_app(api_keys=manager)
+
+        async def health(client: httpx.AsyncClient) -> None:
+            assert (await client.get("/health")).status_code == 200
+            answered.set()
+
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            health_task = asyncio.create_task(health(client))
+            authed = asyncio.create_task(
+                client.get("/v1/models", headers={"Authorization": f"Bearer {token}"})
+            )
+            assert await asyncio.to_thread(entered.wait, 5)
+            # /health has to be served while the credential write is still blocked.
+            await asyncio.wait_for(answered.wait(), 1)
+            assert not returned.is_set()
+            release.set()
+            # 501 comes from the contract-only app, so the request passed authentication.
+            assert (await authed).status_code == 501
+            await health_task
+
+    asyncio.run(run())
+
+
 def test_api_key_schema_eleven_migrates(tmp_path: Path) -> None:
-    database = tmp_path / "tyloinfer.server.sqlite3"
+    database = tmp_path / "server.sqlite3"
     store = SessionStore(database)
     with store._connection() as connection:
         connection.execute("UPDATE schema_meta SET value = '11' WHERE key = 'schema_version'")

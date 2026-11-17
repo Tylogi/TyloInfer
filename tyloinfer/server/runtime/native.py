@@ -152,7 +152,7 @@ def native_tokenizer_arguments(model: str | Path, backend: str) -> list[str]:
     if model_path.is_dir():
         tokenizer = ensure_hf_tokenizer_gguf(model_path)
     elif model_path.is_file():
-        from tyloinfer.formats.gguf import gguf_part_paths, is_gguf_path
+        from formats.gguf import gguf_part_paths, is_gguf_path
         if is_gguf_path(model_path) and len(gguf_part_paths(model_path)) > 1:
             return []
         with model_path.open("rb") as stream:
@@ -181,7 +181,7 @@ def native_tokenizer_arguments(model: str | Path, backend: str) -> list[str]:
 def native_gguf_companion_arguments(model: str | Path, companions: list[str], backend: str) -> list[str]:
     if not companions:
         return []
-    from tyloinfer.formats.gguf import gguf_is_table_component, gguf_part_paths, is_gguf_path
+    from formats.gguf import gguf_is_table_component, gguf_part_paths, is_gguf_path
     if backend != "metal" or not is_gguf_path(model):
         raise NativeRuntimeError("External GGUF tables currently require a GGUF model on Metal")
     arguments, seen = [], set()

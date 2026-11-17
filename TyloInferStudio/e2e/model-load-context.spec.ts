@@ -26,21 +26,17 @@ test('load context defaults reach the model load request and remain readable in 
     return route.fulfill({ json: { operation_id: 'load', status: 'accepted' } });
   });
   await openModelSettings(page, 'Qwen3.5', 'zh-CN');
-  const panel = page.getByRole('region', { name: '上下文管理' });
-  await expect(panel.getByRole('spinbutton')).toHaveAttribute('placeholder', '自动');
-  await expect(panel.getByRole('combobox', { name: '估算模型' })).toHaveCount(0);
-  await expect(panel.getByText(/当前剩余/)).toContainText('15 GiB');
-  await expect(panel.getByLabel('预计总占用', { exact: true })).toHaveText('13 GiB');
+  const panel = page.getByRole('region', { name: '加载选项' });
+  await expect(panel.getByRole('spinbutton')).toHaveValue('40960');
+  await expect(panel.getByRole('radio', { name: /普通/ })).toBeChecked();
+  await expect(panel.getByRole('combobox', { name: 'KV 精度' })).toContainText('自动 · INT8');
   expect(writes).toHaveLength(0);
-  await expect(panel.getByRole('button', { name: '高级' })).toHaveAttribute('aria-expanded', 'false');
-  await panel.getByRole('checkbox', { name: '自动' }).uncheck();
-  await expect(panel.getByRole('checkbox', { name: 'RAM 预分配', exact: true })).toHaveCount(0);
-  await expect(panel.getByRole('checkbox', { name: 'SSD KV' })).toHaveCount(0);
-  await expect(panel).not.toContainText('SSD KV');
-  await panel.getByRole('checkbox', { name: 'VRAM 预分配' }).uncheck();
-  await panel.getByRole('combobox', { name: '默认 KV 量化档位' }).selectOption('4');
+  await panel.getByRole('radio', { name: /安全/ }).check();
+  await expect(panel.getByRole('spinbutton')).toHaveValue('20480');
+  await panel.getByRole('combobox', { name: 'KV 分配' }).selectOption('dynamic');
+  await expect(panel.getByRole('spinbutton')).toHaveValue('131072');
+  await panel.getByRole('combobox', { name: 'KV 精度' }).selectOption('4');
   await panel.getByRole('spinbutton').fill('65536');
-  await expect(panel.getByLabel('预计总占用', { exact: true })).toHaveText('9.5 GiB');
   for (const theme of ['light', 'dark']) {
     await page.evaluate(value => { document.documentElement.dataset.theme = value; }, theme);
     await panel.scrollIntoViewIfNeeded();
@@ -50,13 +46,11 @@ test('load context defaults reach the model load request and remain readable in 
   await page.reload();
   await openModelSettings(page, 'Qwen3.5', 'zh-CN');
   await expect(panel.getByRole('spinbutton')).toHaveValue('65536');
-  await expect(panel.getByRole('combobox', { name: '估算模型' })).toHaveCount(0);
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: '加载', exact: true }).click();
   await expect.poll(() => writes.length).toBe(1);
   expect(writes[0]).toMatchObject({ context_size: 65536, context_management: {
-    automatic: false, ssd_kv: false, ram_preallocated: true, vram_preallocated: false,
-    kv_quantization: { enabled: true, bits: 4, algorithm: 'turboquant' },
+    reserve_percent: 20, precision: 4, vram_preallocated: false,
   } });
   expect(writes[0].context_management).not.toHaveProperty('context_size');
 });

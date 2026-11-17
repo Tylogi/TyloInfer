@@ -16,7 +16,7 @@ from tests.test_server_models import _TestJobContext
 
 @pytest.fixture(autouse=True)
 def fixed_host_capacity(monkeypatch):
-    monkeypatch.setattr('tyloinfer.server.runtime.runtime_pool.host_memory_snapshot', lambda: None)
+    monkeypatch.setattr('server.runtime.runtime_pool.host_memory_snapshot', lambda: None)
 
 
 class BudgetBackend:
@@ -110,7 +110,7 @@ def test_busy_worker_capacity_is_reserved_and_not_mutated(tmp_path):
 
 
 def test_cuda_global_budget_cannot_be_given_to_one_physical_gpu(tmp_path, monkeypatch):
-    monkeypatch.setattr('tyloinfer.server.runtime.runtime_pool.gpu_memory_status', lambda: [
+    monkeypatch.setattr('server.runtime.runtime_pool.gpu_memory_status', lambda: [
         {'id': '0', 'memory_available_bytes': 2 * GIB},
         {'id': '2', 'memory_available_bytes': 10 * GIB}])
 
@@ -282,7 +282,7 @@ def test_unsupported_runtime_cannot_claim_manual_total_enforcement(tmp_path, act
 
 def test_load_reservation_is_shared_and_passed_to_native(tmp_path, monkeypatch):
     async def run():
-        monkeypatch.setattr('tyloinfer.server.runtime.runtime_pool.native_tokenizer_arguments', lambda *_: [])
+        monkeypatch.setattr('server.runtime.runtime_pool.native_tokenizer_arguments', lambda *_: [])
         pool = RuntimePool(ModelCatalog([]), tmp_path / 'runtime', max_runtime_memory_bytes=8 * GIB)
         await pool._rebalance_resident_budget(additional_bytes=6 * GIB, prospective_model='a')
         _, environment = pool._launch_configuration(artifact(tmp_path, 'a', 5), ModelLoadRequest(model='a'), port=0)
