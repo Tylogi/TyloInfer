@@ -481,7 +481,9 @@ static std::vector<::tyloi::DenseTensor> gdn_window_impl(const ::tyloi::DenseTen
  if(out_of_place && !batch_journal)snapshots.final_state=next_state.data_ptr<float>();
  ::tyloi::DenseTensor updates;
  if(batch_journal || mode==GdnWindowMode::RecordUpdates || out_of_place) {
-  const tyloi::cuda::ResidentAllocationScope resident;
+  using tyloi::cuda::GraphAllocationPlan;
+  const tyloi::cuda::ResidentAllocationScope resident(
+      !GraphAllocationPlan::current() && !GraphAllocationPlan::warming());
   updates=batch_journal?::tyloi::cuda::empty({batch,tokens,nv,257},state.options()):
    ::tyloi::cuda::empty({tokens,nv,257},state.options());
  }
