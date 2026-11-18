@@ -132,9 +132,8 @@ auto with_loaded_cuda_model(
     } else source=mfq::open_model_source(options.model_path);
     if(!execution.dflash2_draft_path.empty()) {
         const auto backbone=cuda_backbone(source->resolved_model_graph().backbone);
-        if(backbone!=CudaBackbone::qwen4_exp && backbone!=CudaBackbone::generic_qwen &&
-           backbone!=CudaBackbone::hy_v4_flash && backbone!=CudaBackbone::inkling2_loop)
-            throw std::invalid_argument("the target model does not support an external block draft");
+        if(backbone!=CudaBackbone::qwen4_exp)
+            throw std::invalid_argument("This DFlash2 loader requires a Qwen4 target model");
     }
     auto load = [&]<typename Model>() {
         auto started = std::chrono::steady_clock::now();
