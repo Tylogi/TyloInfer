@@ -10,7 +10,6 @@
 #include "storage/weight_loader.h"
 #include "storage/moe_expert_cache.h"
 #include "runtime/kv_offload.h"
-#include "runtime/qsa_ram_cache.h"
 #include "runtime/kv_expert_loan.h"
 #include "runtime/layer_weight_stream.h"
 #include "mfq_cuda_resident_allocations.h"
@@ -47,7 +46,6 @@ struct CudaEngineState {
     Model& language;
     DecodeGraphCache graph;
     TextSessionCache cache;
-    std::shared_ptr<void> ram_prefix_reclaimer,ram_expert_reclaimer,ram_duplicate_reclaimer,ram_budget_reserver,ram_pinned_reclaimer;
     std::unique_ptr<ContinuousBatch<CudaBatchOperations<Model>>> batching;
     const qwen4_exp::Qwen4ExpMtp* batch_predictor = nullptr;
     bool duplex_active = false;
@@ -331,32 +329,6 @@ struct CudaEngineState {
             }
             else throw std::invalid_argument("trained D3 decisions require a Qwen3.5/Qwen3.8 backbone");
         }
-        ram_prefix_reclaimer=register_qsa_ram_reclaimer(execution->layer_placement.primary_device(),
-            mfq_current_cuda_stream(),cache.ram_reclaimer());
-        ram_duplicate_reclaimer=register_qsa_ram_reclaimer(execution->layer_placement.primary_device(),
-            mfq_current_cuda_stream(),[weak=std::weak_ptr<CudaExecutionContext>(execution)](std::size_t bytes) {
-                auto owner=weak.lock();if(!owner)return std::size_t(0);
-                return reclaim_routed_expert_duplicates(*owner,bytes);
-            });
-        ram_budget_reserver=register_qsa_ram_budget_reserver(execution->layer_placement.primary_device(),
-            mfq_current_cuda_stream(),[weak=std::weak_ptr<CudaExecutionContext>(execution)](std::size_t bytes) {
-                auto owner=weak.lock();if(!owner)return std::size_t(0);
-                return share_routed_expert_host(*owner,bytes);
-            });
-        ram_expert_reclaimer=register_qsa_ram_capacity_reclaimer(execution->layer_placement.primary_device(),
-            mfq_current_cuda_stream(),[weak=std::weak_ptr<CudaExecutionContext>(execution)](std::size_t bytes) {
-                auto owner=weak.lock();if(!owner)return std::size_t(0);
-                const auto free=mfq::sample_host_memory().available_host_bytes();
-                const auto maximum=std::numeric_limits<std::size_t>::max();
-                return reclaim_routed_optional_host(*owner,bytes>maximum-free?maximum:free+bytes);
-            });
-        ram_pinned_reclaimer=register_qsa_pinned_reclaimer(execution->layer_placement.primary_device(),
-            mfq_current_cuda_stream(),[weak=std::weak_ptr<CudaExecutionContext>(execution)](std::size_t bytes) {
-                auto owner=weak.lock();if(!owner)return std::size_t(0);
-                return reclaim_routed_expert_pinned(*owner,bytes);
-            });
-        if constexpr (std::is_same_v<Model,InklingCausalLm>)
-            place_inkling_experts(language,config.continuous_batch.max_sequences);
         initial_expert_budget=routed_expert_cache_budget_bytes(*execution);
         if (execution->qsa_kv_store)
             execution->qsa_kv_store->set_ram_reservation([this](std::size_t bytes) {
@@ -541,7 +513,6 @@ struct CudaEngineState {
         return batching && batch_compatible(request, cache.persistent_prefix_enabled(), bool(components.mtp));
     }
     ~CudaEngineState() {
-        ram_pinned_reclaimer.reset();ram_budget_reserver.reset();ram_duplicate_reclaimer.reset();ram_expert_reclaimer.reset();ram_prefix_reclaimer.reset();
         language.restore_decode_workspace={};
         language.reclaim_decode_workspace={};
         if(components.mtp)components.mtp->decode_workspace_changed={};
