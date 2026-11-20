@@ -32,6 +32,10 @@ extern "C" TYLOINFER_TRELLIS_API int mfq_tq_swiglu(TrellisProjectionView gate,Tr
     const void* x,void* hidden,int dtype,int warps,int rows_per_block,cudaStream_t stream);
 extern "C" TYLOINFER_TRELLIS_API int mfq_tq_ffn(TrellisProjectionView gate,TrellisProjectionView up,
     TrellisProjectionView down,const void* x,void* hidden,void* output,int dtype,cudaStream_t stream);
+extern "C" TYLOINFER_TRELLIS_API int mfq_tq_decode_rows(TrellisProjectionView weight,
+    int first,int count,void* output,cudaStream_t stream);
+int tq_decode_scaled_rows(TrellisProjectionView weight, int first, int count,
+    std::int32_t* exponents, void* output, cudaStream_t stream);
 
 // Device arrays of ordinary projections, with per-row precision dispatch.
 // The caller validates views before uploading them. max_rows must cover every
@@ -202,10 +206,11 @@ struct TrellisPrefillMoeJob {
 // Scratch bytes: align16(B*T*max(K,H)*2)+align16(B*T*H*2)+B*T*max(K,H)*2.
 // Scratch must not alias input, pairs, plans, slots or compressed images.
 // There are no allocations, persistent expanded weights or BLAS dependencies.
+// Gate and Up must be ready at launch; Down waits on the supplied event.
 extern "C" TYLOINFER_TRELLIS_API int mfq_tq_prefill_moe(const TrellisPrefillMoeJob* jobs,
     const int64_t* slots,const void* input,void* pairs,int batch,int capacity,
     int input_width,int hidden_width,int routes,float limit,void* activations,
-    uint64_t activation_bytes,cudaStream_t stream);
+    uint64_t activation_bytes,cudaEvent_t down_ready,cudaStream_t stream);
 
 // The same plan with bounded decoded FP16 tiles and batched cuBLAS GEMM.
 // All FP16 activations/bias semantics match mfq_tq_prefill_moe. The caller
@@ -216,7 +221,14 @@ extern "C" TYLOINFER_TRELLIS_API int mfq_tq_prefill_moe_gemm(const TrellisPrefil
     const int64_t* slots,const void* input,void* pairs,int batch,int capacity,
     int input_width,int hidden_width,int routes,float limit,void* workspace,
     uint64_t workspace_bytes,void* activations,uint64_t activation_bytes,
-    void* blas,cudaStream_t stream);
+    void* blas,cudaEvent_t down_ready,cudaStream_t stream);
+
+// The WMMA launch packs only valid routes. Adjacent bounds delimit each job.
+extern "C" TYLOINFER_TRELLIS_API int mfq_tq_prefill_moe_compact(const TrellisPrefillMoeJob* jobs,
+    const int64_t* slots,const int64_t* bounds,const void* input,void* pairs,int batch,int capacity,
+    int64_t first_slot,int64_t rows,int input_width,int hidden_width,int routes,float limit,
+    void* workspace,uint64_t workspace_bytes,void* activations,uint64_t activation_bytes,
+    cudaEvent_t down_ready,cudaStream_t stream);
 
 // Gate/Up are ready on entry. Join the caller's Down transfer only after
 // activation, allowing its DMA to overlap the first projection.

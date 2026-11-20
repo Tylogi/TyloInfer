@@ -2814,7 +2814,10 @@ public:
             CpuTimer source_timer(profile_?&source_prepare_ms_:nullptr);
             auto wire=[&] {
                 CpuTimer timer(profile_?&source_slice_ms_:nullptr);
-                if(!prefetched.empty())return std::move(prefetched.at(source_images.at(expert)));
+                // Earlier admissions can evict a hit that was absent from the initial miss batch.
+                if(const auto prepared=source_images.find(expert);
+                        !prefetched.empty() && prepared!=source_images.end())
+                    return std::move(prefetched.at(prepared->second));
                 return table.slice_rows(std::uint64_t(expert)*out,std::uint64_t(expert+1)*out);
             }();
             // Only source misses allocate new host images. Reclaim optional

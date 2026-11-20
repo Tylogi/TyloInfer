@@ -1,5 +1,5 @@
 #pragma once
-#include "routed_prefill_f16.cuh"
+#include "engine/backends/cuda/kernels/moe/routed_prefill_f16.cuh"
 // Long per-expert groups decode bounded FP16 weight tiles and reuse them in
 // batched GEMM. FP32 intermediates preserve bias-before-half-rounding semantics.
 namespace tq_prefill_batch_gemm {
@@ -111,14 +111,6 @@ extern "C" int mfq_tq_prefill_moe_gemm_staged(const TrellisPrefillMoeJob* jobs,c
     return int(cudaGetLastError());
 }
 
-extern "C" int mfq_tq_prefill_moe_gemm(const TrellisPrefillMoeJob* jobs,const int64_t* slots,
-        const void* input,void* pairs,int batch,int capacity,int input_width,int hidden_width,
-        int routes,float limit,void* workspace,uint64_t workspace_bytes,void* activations,
-        uint64_t activation_bytes,void* blas,cudaStream_t stream) {
-    return mfq_tq_prefill_moe_gemm_staged(jobs,slots,input,pairs,batch,capacity,input_width,hidden_width,
-        routes,limit,workspace,workspace_bytes,activations,activation_bytes,blas,nullptr,stream);
-}
-
 namespace tq_prefill_compact {
 __global__ void activate(const TrellisPrefillMoeJob* jobs,const int64_t* bounds,
         const float* values,half* output,int capacity,int width,float limit) {
@@ -153,7 +145,7 @@ int project(const TrellisPrefillMoeJob* jobs,const int64_t* bounds,const half* i
         tq_prefill_batch_gemm::pp_batch_decode<Role><<<dim3(1,(count+1)/2,batch),128,0,stream>>>(
             jobs,int(first),tile,count,columns,static_cast<half*>(workspace));
         auto error=cudaGetLastError();if(error)return int(error);
-        error=routed_prefill_f16::launch_product(bounds,static_cast<const half*>(workspace),input,output,
+        error=tyloi::cuda::routed_prefill_f16::launch_product(bounds,static_cast<const half*>(workspace),input,output,
             batch,capacity,tile,count,columns,rows,int(first),stream);
         if(error)return int(error);
     }
@@ -183,7 +175,7 @@ extern "C" int mfq_tq_prefill_moe_compact(const TrellisPrefillMoeJob* jobs,const
             (uint64_t(capacity)*output_width+255)/256>INT_MAX)return -1;
     auto* x=static_cast<half*>(activations);
     auto* values=reinterpret_cast<float*>(static_cast<uint8_t*>(activations)+input_bytes);
-    routed_prefill_f16::gather<<<(uint64_t(rows)*input_width+1023)/1024,128,0,stream>>>(
+    tyloi::cuda::routed_prefill_f16::gather<<<(uint64_t(rows)*input_width+1023)/1024,128,0,stream>>>(
         slots,static_cast<const half*>(input),x,first_slot,rows,input_width,routes);
     auto error=cudaGetLastError();if(error)return int(error);
     int status=tq_prefill_compact::project<0>(jobs,bounds,x,values,batch,capacity,input_width,2*hidden_width,
