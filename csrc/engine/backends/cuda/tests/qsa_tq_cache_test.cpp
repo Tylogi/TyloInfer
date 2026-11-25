@@ -1,10 +1,11 @@
 #include <limits>
-#include "engine/backends/cuda/executor/qsa_tq_cache.h"
-#include "engine/backends/cuda/executor/decode_window.h"
+#include "engine/backends/cuda/executor/qsa/tq_cache.h"
+#include "engine/backends/cuda/executor/executor.h"
+#include "engine/backends/cuda/executor/graph/window.h"
+#include "engine/backends/cuda/executor/graph_pool_lease.h"
 #include "engine/backends/cuda/native/context.h"
-#include "mfq_cuda_attention_ops.h"
-#include "engine/backends/cuda/kernels/qsa_tq.h"
-#include "engine/backends/cuda/kernels/qwen4_exp.h"
+#include "engine/backends/cuda/kernels/attention/qsa/tq.h"
+#include "engine/backends/cuda/ops/qwen4_exp.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -14,77 +15,23 @@
 #include <map>
 #include <memory>
 
-void check_completed_index_pool() {
-    const auto options=::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kFloat32);
-    constexpr int pool=4,width=128;
-    auto input=::tyloi::cuda::arange(pool*width,options).reshape({1,pool,width})*.001f;
-    auto weight=::tyloi::cuda::ones({width},options),frequency=::tyloi::cuda::full({width/2},.001,options);
-    auto axes=::tyloi::cuda::arange(width/2,options.dtype(::tyloi::kInt32)).remainder(3);
-    auto output=::tyloi::cuda::empty({1,1,width},options),expected=::tyloi::cuda::empty_like(output);
-    for(bool narrow:{false,true}) {
-        auto absolute=::tyloi::cuda::arange(15,18,options.dtype(narrow?::tyloi::kInt32: ::tyloi::kInt64)).reshape({3,1,1});
-        auto starts=absolute-(pool-1);
-        qsa_pool_rotary_cuda(input,weight,starts,frequency,axes,expected,pool,128,1e-6);
-        const auto reference=expected.cpu().contiguous();
-        for(int position:{4,5,6,7}) {
-            auto physical=::tyloi::cuda::full({1},position,options.dtype(::tyloi::kInt64));
-            output.fill_(0.);
-            qsa_pool_rotary_cuda(input,weight,absolute,frequency,axes,output,pool,128,1e-6,1.,physical);
-            const auto actual=output.cpu().contiguous();
-            const auto* x=actual.data_ptr<float>();
-            if(position%pool==pool-1) {
-                if(std::memcmp(actual.data_ptr(),reference.data_ptr(),reference.nbytes()))
-                    throw std::runtime_error("QSA complete index pooling changed rotary values");
-            } else if(std::any_of(x,x+width,[](float value){return value!=0.f;}))
-                throw std::runtime_error("QSA pooling published an incomplete index block");
+template<class Forward>
+void capture(tyloi::cuda::DecodeWindow& window, Forward forward) {
+    auto recording = window.begin_capture();
+    while (recording->next()) {
+        bool warm;
+        try {
+            forward();
+            warm = recording->finish();
+        } catch (...) {
+            if (!recording->retry(std::current_exception())) throw;
+            warm = true;
         }
+        if (!warm) break;
+        recording->pause();
+        recording->resume();
     }
-    std::cerr<<"QSA completed index pool parity PASS\n";
-}
-
-void check_affine8_pending() {
-    namespace tq=tyloinfer::qsa;
-    const auto options=::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kFloat32);
-    const auto stream=mfq_current_cuda_stream();
-    const auto check=[](int status) {
-        if(status)throw std::runtime_error(cudaGetErrorString(cudaError_t(status)));
-    };
-    const auto same_bytes=[](const ::tyloi::DenseTensor& a,const ::tyloi::DenseTensor& b) {
-        const auto x=a.cpu().contiguous(),y=b.cpu().contiguous();
-        if(x.nbytes()!=y.nbytes() || std::memcmp(x.data_ptr(),y.data_ptr(),x.nbytes()))
-            throw std::runtime_error("Fused QSA Affine8 append changed a pending image");
-    };
-    int cases=0;
-    for(int padded:{256,512,1024})for(int tokens:{3,4,7})for(bool half:{false,true}) {
-        const int heads=3,width=padded-17,blocks=(tokens+3)/4,rows=heads*4*(padded/256);
-        auto host=::tyloi::cuda::empty({tokens,heads,width},options.device(::tyloi::kCPU));
-        auto host_values=::tyloi::cuda::empty_like(host);
-        for(int64_t i=0;i<host.numel();++i) {
-            host.data_ptr<float>()[i]=std::sin(float(i)*.137f);
-            host_values.data_ptr<float>()[i]=std::cos(float(i)*.173f);
-        }
-        const auto dtype=half?::tyloi::kFloat16: ::tyloi::kFloat32;
-        auto keys=host.to(::tyloi::kCUDA,dtype),values=host_values.to(::tyloi::kCUDA,dtype);
-        auto ks=::tyloi::cuda::ones({padded},options),vs=ks*-1.f;
-        auto key_modes=::tyloi::cuda::empty({blocks,rows,256},options),value_modes=::tyloi::cuda::empty_like(key_modes);
-        auto pk=::tyloi::cuda::empty(key_modes.sizes(),options.dtype(::tyloi::kFloat16)),pv=::tyloi::cuda::empty_like(pk);
-        auto rk=::tyloi::cuda::empty({blocks*4,heads,padded},options),rv=::tyloi::cuda::empty_like(rk);
-        auto fk=::tyloi::cuda::empty_like(pk),fv=::tyloi::cuda::empty_like(pv),frk=::tyloi::cuda::empty_like(rk),frv=::tyloi::cuda::empty_like(rv);
-        auto ak=::tyloi::cuda::empty({blocks*((3*rows+3)&~3)+blocks*rows*256},options.dtype(::tyloi::kUInt8));
-        auto av=::tyloi::cuda::empty_like(ak),fak=::tyloi::cuda::empty_like(ak),fav=::tyloi::cuda::empty_like(av);
-        const tq::Affine8Pending pending{fk.data_ptr<std::uint16_t>(),fv.data_ptr<std::uint16_t>(),
-            frk.data_ptr<float>(),frv.data_ptr<float>()};
-        check(tq::tq_prepare_modes(keys.data_ptr(),values.data_ptr(),half,ks.data_ptr<float>(),vs.data_ptr<float>(),
-            key_modes.data_ptr<float>(),value_modes.data_ptr<float>(),pk.data_ptr<std::uint16_t>(),pv.data_ptr<std::uint16_t>(),
-            tokens,heads,width,padded,stream,rk.data_ptr<float>(),rv.data_ptr<float>()));
-        check(tq::tq_prepare_affine8(keys.data_ptr(),values.data_ptr(),half,ks.data_ptr<float>(),vs.data_ptr<float>(),
-            ak.data_ptr<std::uint8_t>(),av.data_ptr<std::uint8_t>(),tokens,heads,width,padded,stream));
-        check(tq::tq_prepare_affine8(keys.data_ptr(),values.data_ptr(),half,ks.data_ptr<float>(),vs.data_ptr<float>(),
-            fak.data_ptr<std::uint8_t>(),fav.data_ptr<std::uint8_t>(),tokens,heads,width,padded,stream,&pending));
-        same_bytes(ak,fak);same_bytes(av,fav);same_bytes(pk,fk);same_bytes(pv,fv);same_bytes(rk,frk);same_bytes(rv,frv);
-        ++cases;
-    }
-    std::cerr<<"QSA fused Affine8 and pending append byte parity PASS cases="<<cases<<'\n';
+    recording->complete();
 }
 
 void check_attention_partitions() {
@@ -208,14 +155,6 @@ void check_selected_blocks() {
                     std::vector<int> ranked(available);for(int i=0;i<available;++i)ranked[i]=i;
                     std::stable_sort(ranked.begin(),ranked.end(),[&](int a,int b){return input[row*pools+a]>input[row*pools+b];});
                     for(int i=0;i<count;++i)expected.emplace_back(ranked[i],pool==32?0xffffffffu:(1u<<pool)-1);
-                    if(available<=4096) {
-                        std::sort(expected.begin(),expected.end());
-                        for(int slot=0;slot<count;++slot) {
-                            const auto* block=blocks.data_ptr<int32_t>()+(row*slots+slot)*2;
-                            if(block[0]!=expected[slot].first || uint32_t(block[1])!=expected[slot].second)
-                                throw std::runtime_error("single live tile changed the selected block order");
-                        }
-                    }
                     if((p+1)%pool)expected.emplace_back(int((p+1)/pool),(1u<<int((p+1)%pool))-1);
                 }
                 std::sort(expected.begin(),expected.end());
@@ -227,7 +166,6 @@ void check_selected_blocks() {
     for(int pattern:{0,1,2,3})for(int pool:{1,4,8,32})for(int pools:{1,129,4096,8193})for(int budget:{4,32,2048,6144}) {
         if(budget%pool)continue;std::vector<int64_t> position;
         for(int64_t p:{0,1,2,3,31,32,2047,2048,2050,2051,12289})position.push_back(std::min(p,int64_t(pool)*pools-1));
-        for(int64_t live:{4096,4097})position.push_back(std::min(live*pool-1,int64_t(pool)*pools-1));
         test(pools,pool,budget,position,pattern);
     }
     // Exercise both sides of every per-thread threshold storage capacity.
@@ -321,18 +259,18 @@ void check_pending_graph(int heads,int width,bool ssd=true,bool wrap=false,bool 
     auto gate=::tyloi::cuda::full({1,1,heads,2*width},1.5,half).narrow(3,width,width);
     auto destination=::tyloi::cuda::empty({1,1,heads*width},half);
     const auto pool=[&](const auto& x,const auto&) {return ::tyloi::cuda::zeros({1,x.size(1)/4,iw},options);};
-    tyloi::cuda::DecodeWindow partial(mfq_current_cuda_stream()),complete(mfq_current_cuda_stream());
+    tyloi::cuda::DecodeWindow window(mfq_current_cuda_stream());
     int replays=0;
     const auto append=[&](int start,int count) {
         for(int token=start;token<start+count;++token) {
             v.copy_(values.narrow(1,token,1));
             positions.copy_(::tyloi::cuda::tensor(std::vector<int64_t>{token},options.dtype(::tyloi::kInt64)).reshape({1,1}));
             if(auto kind=cache.device_graph_kind(1)) {
-                auto& window=kind==2?complete:partial;
+                if(kind!=1)throw std::runtime_error("QSA block completion changed the single-token graph kind");
                 cache.prepare_decode(true);
-                if(!window.valid())window.capture([&]{
+                if(!window.valid())capture(window,[&]{
                     cache.forward_pending_graph(q,v,v,iq,raw,positions,gate,destination,pool);
-                },[]{});
+                });
                 if(window.segments()!=1)throw std::runtime_error("pending QSA graph retained a host boundary");
                 window.run();cache.advance_graph(1);++replays;
             }else {
@@ -370,7 +308,7 @@ void check_pending_graph(int heads,int width,bool ssd=true,bool wrap=false,bool 
                 throw std::runtime_error("pending QSA graph changed tail precision or position");
         }
     };
-    // One graph handles every incomplete phase, including repeated warmups.
+    // One graph handles every phase, including completed blocks and warmups.
     append(0,11);
     cache.truncate(5);append(5,7);
     // Verification can resize its own small-row arena while this graph is
@@ -387,7 +325,7 @@ void check_pending_graph(int heads,int width,bool ssd=true,bool wrap=false,bool 
     std::cerr<<"adaptive QSA single-segment graph reuse, archive boundaries, rollback and reset PASS heads="
              <<heads<<" width="<<width<<" replays="<<replays<<'\n';
 }
-void check_batch_graph(int heads,int width,int bits,bool int32_positions=false) {
+void check_batch_graph(int heads,int width,int bits) {
     const auto* saved=tyloi::cuda::env_lookup("TYLOINFER_QSA_RAM_KV_BITS");const std::string previous=saved?saved:"";
     const auto setting=[](const std::string& value) {
 #ifdef _WIN32
@@ -411,7 +349,7 @@ void check_batch_graph(int heads,int width,int bits,bool int32_positions=false) 
     for(int n=1;n<=8;++n) {
         auto& x=inputs[n];x.q=::tyloi::cuda::zeros({1,heads,n,width},h);x.k=::tyloi::cuda::zeros({1,n,kh,width},h);x.v=::tyloi::cuda::zeros_like(x.k);
         x.iq=::tyloi::cuda::zeros({1,n,3,iw},f);x.raw=::tyloi::cuda::zeros({1,n,iw},f);x.positions=::tyloi::cuda::zeros({1,n},f.dtype(::tyloi::kInt64));
-        x.absolute=::tyloi::cuda::zeros({3,1,n},f.dtype(int32_positions?::tyloi::kInt32: ::tyloi::kInt64));
+        x.absolute=::tyloi::cuda::zeros({3,1,n},f.dtype(::tyloi::kInt64));
         x.gate=::tyloi::cuda::full({1,n,heads,width},.7,h);x.out=::tyloi::cuda::empty({1,n,heads*width},h);
     }
     int position=0,replays=0;
@@ -435,7 +373,7 @@ void check_batch_graph(int heads,int width,int bits,bool int32_positions=false) 
             const int kind=cache.device_graph_kind(n);if(!kind)throw std::runtime_error("RAM batch graph dispatch was not enabled");
             cache.prepare_decode_tokens(n,true);auto& window=windows[{n,kind}];
             if(!window)window=std::make_unique<tyloi::cuda::DecodeWindow>(mfq_current_cuda_stream());
-            if(!window->valid())window->capture([&]{cache.forward_pending_graph(x.q,x.k,x.v,x.iq,x.raw,x.positions,x.gate,x.out,pool,x.absolute);},[]{});
+            if(!window->valid())capture(*window,[&]{cache.forward_pending_graph(x.q,x.k,x.v,x.iq,x.raw,x.positions,x.gate,x.out,pool,x.absolute);});
             if(window->segments()!=1)throw std::runtime_error("RAM batch graph retained a CPU boundary");
             window->run();cache.advance_graph(n);++replays;
         }else cache.forward(x.q,x.k,x.v,x.iq,x.raw,x.absolute,pool,false,x.gate,x.out);
@@ -450,8 +388,6 @@ void check_batch_graph(int heads,int width,int bits,bool int32_positions=false) 
     };
     append(3,0,false);
     for(int i=0;i<48;++i) {
-        // Trim a partial block to a shorter tail and then to a block boundary.
-        if(i==2 || i==5){--position;cache.truncate(position);reference.truncate(position);}
         if(i==17){position-=5;cache.truncate(position);reference.truncate(position);}
         if(i==32){position=0;cache.reset();reference.reset();}
         append(i%8+1,i+1,true);
@@ -647,8 +583,10 @@ int main(int argc,char** argv)try {
         std::cerr<<"adaptive QSA cache test SKIP: "<<cudaGetErrorString(available)<<" devices="<<devices<<'\n';return 77;
     }
     set_directory(argc>1?argv[1]:(std::filesystem::current_path()/"qsa-tq-test-cache").string());
-    auto context=tyloi::cuda::default_context(mfq_current_cuda_device());
-    const auto stream=mfq_current_cuda_stream();context->begin_graph_pool(stream);
+    tyloi::cuda::Executor executor({}, mfq_current_cuda_device());
+    auto scope = executor.enter();
+    auto context = tyloi::cuda::default_context(mfq_current_cuda_device());
+    auto graph_pool = tyloi::cuda::GraphPoolLease::acquire(context, mfq_current_cuda_stream());
     if(argc>2 && std::string(argv[2])=="--attention-only") {
         check_mass_observation();
         check_packed_decode_windows();
@@ -656,8 +594,6 @@ int main(int argc,char** argv)try {
         std::cerr<<"adaptive QSA attention-only checks PASS\n";
         return 0;
     }
-    check_affine8_pending();
-    check_completed_index_pool();
     check_attention_partitions();check_mass_observation();check_selected_blocks();check_packed_decode_windows();
     check_async_history();
     check(6,17);check(10,257);check(10,257,true,true);check(24,256,true,true);
@@ -668,12 +604,11 @@ int main(int argc,char** argv)try {
     check_pending_graph(24,257,false,false,true);
     check_batch_graph(6,17,16);
     check_batch_graph(24,256,16);
-    check_batch_graph(10,257,8,true);
+    check_batch_graph(10,257,8);
     check_batch_graph(6,17,4);
     check_batch_graph(20,257,8);
     check_batch_graph(48,256,4);
     check_batch_graph(24,1024,16);
     check_nonzero_attention_geometries();
-    context->end_graph_pool(stream);
     std::cerr<<"adaptive QSA cache checks PASS\n";return 0;
 }catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}

@@ -55,6 +55,39 @@ The build uses the monorepo's Vite toolchain and emits a single lazy `window.__M
 
 The bare package row in `cordis.patch.yml` carries both Host and Client halves. The Host export deliberately has no business implementation. Compatibility is currently limited to the pinned `0.2.2-rc.2` DSH release; broader compatibility is not claimed.
 
+## Linux Agent with the native core
+
+From the repository root, use Node.js 24.9 or newer. Both installs use the repository lockfiles.
+
+```sh
+export PATH="$NODE_BIN:$PATH"
+npm ci --prefix TyloInferStudio --no-audit --no-fund
+npm ci --prefix dsh --no-audit --no-fund
+test -e plugins/node_modules || ln -s ../dsh/node_modules plugins/node_modules
+node plugins/studio/build.mjs
+```
+
+Set `CORE` to the native server executable, `MODEL_DIR` to the model directory and `STATE` to a private state directory. Run each service in its own terminal.
+
+```sh
+"$CORE" --host 127.0.0.1 --port 8090 --data-dir "$STATE/core" --model-dir "$MODEL_DIR"
+python3 scripts/agent_host.py --state-root "$STATE/dsh" --core-url http://127.0.0.1:8090/v1 --port 8091
+```
+
+Check `/health` on the core and `/tyloinfer/status` on the Agent. Load a chat model in **Inference engine → Models**. The provider registers it automatically. In the Agent's model settings, match the loaded context size and set an output limit such as 128 tokens. Select the model and send a message. The core also serves Anthropic requests at `POST /v1/messages` on the same port.
+
+The authenticated chat smoke test uses the saved Agent settings and needs no browser download.
+
+```sh
+node plugins/host/tests/independent-host-smoke.mjs "$STATE/dsh" native "$MODEL_ID"
+```
+
+To access the Agent from another machine, forward the Agent port over SSH and open the private URL from `$STATE/dsh/connection.json` in the client browser. Keep the same local and remote port so the connection URL remains valid.
+
+```sh
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8091:127.0.0.1:8091 "$SSH_TARGET"
+```
+
 ## DSBot
 
 Build the installable bundle from the repository root:
@@ -63,6 +96,12 @@ Build the installable bundle from the repository root:
 node plugins/studio/build.mjs --dsbot
 ```
 
-Install `plugins/studio/dist/dsbot` into the chosen DS Bot profile using DSH's `dsh plugin --profile <profile> add file:<bundle-directory>` command. This bundle includes the Host bridge and adds the **Inference engine** controls above Settings at the bottom of the sidebar. The TyloInfer provider defaults to `http://127.0.0.1:8090/v1`. After loading a model, select its automatically registered ID in the DS Bot model settings and configure its context and output limits. See the [model registration and output budget guide](../../docs/agent-host.md#模型登记和输出预算).
+Install the bundle into an existing DS Bot profile.
+
+```sh
+DSH_HOME="$DSBOT_HOME" dsh/node_modules/.bin/dsh plugin --profile "$DSBOT_PROFILE" add "file:$PWD/plugins/studio/dist/dsbot"
+```
+
+The bundle adds **Inference engine** above Settings at the bottom of the sidebar. TyloInfer defaults to `http://127.0.0.1:8090/v1`. After loading a model, select it in the DS Bot model settings and set its context and output limits.
 
 Verified with DS Bot `0.3.8` on DSH `0.2.2-rc.2` Web. DS Bot's theme, settings and default model stay under the host profile's control.

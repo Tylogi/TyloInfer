@@ -1,4 +1,4 @@
-#include "engine/weights/encoding/qsa_tq_cpu.h"
+#include "engine/tensor/encoding/qsa/tq_cpu.h"
 #include "components/ggml/include/ggml.h"
 #include <algorithm>
 #include <cmath>

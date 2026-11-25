@@ -105,7 +105,7 @@ std::vector<tyloi::state::KvView> MtpState::views() const {
     return result;
 }
 
-MtpSessionState MtpState::capture(int64_t target_position, const ::tyloi::Tensor& hidden) const {
+MtpSessionState MtpState::capture(int64_t target_position, const ::tyloi::Tensor& hidden, bool host) const {
     const auto position = target_position - 1;
     if (position <= 0 || position > position_ || !hidden.defined() || hidden.is_encoded() ||
         hidden.dim() != 3 || hidden.size(0) != 1 || hidden.size(1) != 1 || hidden.size(2) != hidden_)
@@ -116,9 +116,10 @@ MtpSessionState MtpState::capture(int64_t target_position, const ::tyloi::Tensor
     blocks.reserve(kv_.size());
     for (size_t index = 0; index < kv_.size(); ++index) {
         tyloi::ops::DeviceScope guard(layout_[index].device);
-        blocks.push_back(capture_kv(kv_[index], position, saved.bytes));
+        blocks.push_back(capture_kv(kv_[index], position, saved.bytes, host));
     }
-    auto saved_hidden = tyloi::ops::clone(hidden);
+    auto saved_hidden = capture_session_tensor(hidden, host);
+    if (saved_hidden.device() != hidden.device()) saved.last_target_hidden_destination = hidden.device();
     saved.bytes += session_tensor_bytes(saved_hidden);
     saved.last_target_hidden = std::move(saved_hidden);
     return saved;
@@ -129,6 +130,8 @@ MtpState::Restore MtpState::prepare(const MtpSessionState& saved) const {
     const auto& hidden = saved.last_target_hidden;
     if (saved.cache_pos <= 0 || blocks == nullptr || blocks->size() != kv_.size() ||
         !hidden.defined() || hidden.is_encoded() || hidden.dim() != 3 ||
+        (saved.last_target_hidden_destination && (!hidden.device().is_cpu() ||
+            !saved.last_target_hidden_destination->is_cuda())) ||
         hidden.size(0) != 1 || hidden.size(1) != 1 || hidden.size(2) != hidden_)
         throw CudaSessionStateError("Qwen MTP session state is incompatible");
     for (size_t index = 0; index < blocks->size(); ++index) {
@@ -162,12 +165,30 @@ public:
         for (const auto& block : std::get<std::vector<KvSnapshot>>(saved_.payload)) {
             add_kv_restore_growth(result, block);
         }
+        if (saved_.last_target_hidden_destination) {
+            const auto device = *saved_.last_target_hidden_destination;
+            const auto bytes = session_tensor_bytes(saved_.last_target_hidden);
+            auto entry = std::find_if(result.begin(), result.end(), [device](const auto& item) {
+                return item.first == device;
+            });
+            if (entry == result.end()) result.emplace_back(device, bytes);
+            else {
+                if (bytes > std::numeric_limits<std::size_t>::max() - entry->second)
+                    throw std::overflow_error("MTP session hidden allocation size overflow");
+                entry->second += bytes;
+            }
+        }
         return result;
     }
-    void stage() override { state_.stage(candidate_, saved_); }
+    void stage() override {
+        state_.stage(candidate_, saved_);
+        hidden_ = saved_.last_target_hidden_destination
+            ? ops::copy(saved_.last_target_hidden, *saved_.last_target_hidden_destination) : saved_.last_target_hidden;
+    }
+    Tensor target_hidden() const override { return hidden_; }
     std::vector<::tyloi::Tensor> storage() const override {
         std::vector<::tyloi::Tensor> result;
-        if (saved_.last_target_hidden) result.push_back(saved_.last_target_hidden);
+        if (hidden_) result.push_back(hidden_);
         for (const auto& kv : candidate_.kv) {
             if (kv.physical_key) result.push_back(kv.physical_key);
             if (kv.physical_value) result.push_back(kv.physical_value);
@@ -180,6 +201,7 @@ private:
     MtpState& state_;
     MtpSessionState saved_;
     MtpState::Restore candidate_;
+    Tensor hidden_;
 };
 } // namespace
 

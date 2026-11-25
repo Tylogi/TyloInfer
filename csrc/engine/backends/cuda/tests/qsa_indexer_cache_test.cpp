@@ -1,17 +1,105 @@
 #include "engine/backends/cuda/executor/qsa_indexer.h"
+#include "engine/backends/cuda/executor/executor.h"
+#include "engine/backends/cuda/ops/norm/launch.h"
 #include "engine/backends/cuda/ops/rope/rope.h"
 #include "engine/backends/cuda/native/context.h"
+#include "engine/ops/qsa.h"
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
 #include <cstring>
+#include <vector>
 
 using namespace tyloi::cuda;
+
+namespace {
+void check_split_projections(const ::tyloi::TensorOptions& options) {
+    using namespace ::tyloi;
+    constexpr int width = 64, tokens = 4;
+    constexpr double eps = 1e-6;
+    std::vector<float> source(tokens * width), scale(width, .5f), diagonal(width * width);
+    for (std::size_t i = 0; i < source.size(); ++i) source[i] = std::sin(float(i) * .137f);
+    for (int i = 0; i < width; ++i) diagonal[i * width + i] = 1.f;
+    const auto input = cuda::tensor(source, options).reshape({1, tokens, width}).to(kFloat16);
+    const auto identity = cuda::tensor(diagonal, options).reshape({width, width});
+    const auto twice = identity * 2;
+    const auto pair = cuda::cat({identity, twice}, 0);
+    ::tyloi::ops::QsaWeights weights;
+    weights.input_projection = {identity, identity, identity, twice};
+    weights.has_gate = true;
+    weights.split_index_projection = {identity, twice};
+    weights.index_pre_key_norm = cuda::tensor(scale, options);
+    ::tyloi::ops::Qsa qsa(weights, {1, 1, width, 1, width, 4, 4, 16, eps, width, 10000.,
+        {}, false, {}, input.device(), {}});
+    const auto parts = qsa.project_inputs(input);
+    if (parts.size() != 4 || parts[3].scalar_type() != kFloat32 ||
+            (parts[3].dense().narrow(-1, 0, width) - input.to(kFloat32)).abs().max().item<float>() > 1e-6f)
+        throw std::runtime_error("QSA split Indexer lost the FP32 query projection");
+    const auto gate = parts[0].dense().narrow(-1, width, width);
+    if ((gate - input * 2).abs().max().item<float>() > 1e-6f)
+        throw std::runtime_error("QSA moved the gate of a split Indexer");
+
+    const auto from_pair = weights.index_key(parts[3], width, width, eps).dense().cpu();
+    const auto from_key = weights.project_index_key(input, width, width, eps).dense().cpu();
+    const auto cpu = input.to(kFloat32).cpu();
+    for (int row = 0; row < tokens; ++row) {
+        const auto start = row * width;
+        double squares = 0;
+        for (int i = 0; i < width; ++i) {
+            const auto value = 2. * cpu.data_ptr<float>()[start + i];
+            squares += value * value;
+        }
+        for (int i = 0; i < width; ++i) {
+            const auto expected = cpu.data_ptr<float>()[start + i] / std::sqrt(squares / width + eps);
+            if (std::abs(from_pair.data_ptr<float>()[start + i] - expected) > 3e-6 ||
+                    std::abs(from_key.data_ptr<float>()[start + i] - expected) > 3e-6)
+                throw std::runtime_error("Indexer pre-key normalization disagrees with the history projection");
+        }
+    }
+
+    weights.input_projection = {identity, identity, identity, pair, twice};
+    weights.split_index_projection = {};
+    ::tyloi::ops::Qsa joined(weights, {1, 1, width, 1, width, 4, 4, 16, eps, width, 10000.,
+        {}, false, {}, input.device(), {}});
+    const auto combined = joined.project_inputs(input);
+    if ((combined[3].dense().to(kFloat32) - parts[3].dense()).abs().max().item<float>() > 1e-6f)
+        throw std::runtime_error("QSA joined Indexer projection changed");
+}
+
+void check_complete_pool(const ::tyloi::TensorOptions& options) {
+    constexpr int width = 64, pool = 4;
+    const auto positions = options.dtype(::tyloi::kInt64);
+    RotaryEmbedding rotary(width, 256, 10000., {16, 8, 8}, true, true);
+    std::vector<float> values(pool * width);
+    for (std::size_t i = 0; i < values.size(); ++i)
+        values[i] = std::sin(float(i) * .137f);
+    const auto raw = ::tyloi::cuda::tensor(values, options).reshape({1, pool, width});
+    const auto weight = ::tyloi::cuda::zeros({width}, options);
+    const auto completion = ::tyloi::cuda::tensor(std::vector<int64_t>{35}, positions);
+    const auto absolute = ::tyloi::cuda::tensor(std::vector<int64_t>{70, 110, 21}, positions).reshape({3, 1, 1});
+    for (const bool explicit_first : {false, true}) {
+        const auto first = ::tyloi::cuda::tensor(std::vector<int64_t>{17, 62, 5, int64_t(explicit_first)}, positions);
+        const auto starts = explicit_first ? first.narrow(0, 0, 3).reshape({3, 1, 1}) : absolute - 3;
+        for (const auto& input : {raw, raw.to(::tyloi::kFloat16), qsa_indexer::encode(raw)}) {
+            const auto reference = rotary.pool_normalized(input, weight, starts, pool, 1e-6).cpu();
+            const auto result = rotary.pool_normalized(input, weight, absolute, pool, 1e-6, completion, first).cpu();
+            if (result.sizes() != reference.sizes() || result.scalar_type() != reference.scalar_type() ||
+                std::memcmp(result.data_ptr(), reference.data_ptr(), reference.nbytes()))
+                throw std::runtime_error("Compact Indexer pool used the wrong block start");
+        }
+    }
+}
+}
+
 int main()try {
  int devices=0;const auto status=cudaGetDeviceCount(&devices);
  if(status==cudaErrorNoDevice || status==cudaErrorInsufficientDriver || !devices){std::cout<<"SKIP: CUDA device unavailable\n";return 77;}
  TYLOINFER_RUNTIME_CHECK(status==cudaSuccess,"CUDA device query failed");
+ Executor executor({}, mfq_current_cuda_device());
+ auto scope=executor.enter();
  const auto f=::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kFloat32);
+ check_split_projections(f);
+ check_complete_pool(f);
  int cases=0;double affine_sse=0,half_sse=0;
  for(int w:{17,64,128,256})for(int m:{1,2,3,4,7,8,16,39}) {
   std::vector<float> x(2*65*w),q(2*m*3*w);
@@ -32,7 +120,7 @@ int main()try {
  }
  if(affine_sse>=half_sse*.05)throw std::runtime_error("Affine encoding accidentally inherited FP16 rounding");
  for(int width:{17,64,128,256}) {
-  auto rope=std::make_shared<RotaryEmbedding>(width-width%2,256,10000.);
+  auto rope=std::make_shared<RotaryEmbedding>(width-width%2,256,10000.,std::vector<int64_t>{},false,true);
   std::vector<float> values(52*width),weights(width);for(size_t i=0;i<values.size();++i)values[i]=std::sin(float(i)*.137f)*.4f;for(int i=0;i<width;++i)weights[i]=.01f*std::cos(float(i));
   auto raw=::tyloi::cuda::tensor(values,f).reshape({1,52,width});
   auto weight=::tyloi::cuda::tensor(weights,f);
@@ -40,7 +128,15 @@ int main()try {
   auto decoded=qsa_indexer::decode(encoded);
   for(int pool:{1,4}) {
    auto pos=::tyloi::cuda::arange(52/pool,f.dtype(::tyloi::kInt64))*pool;
-   auto expected=qsa_indexer::encode(rope->pool_normalized(decoded,weight,pos,pool,1e-6));
+   auto pooled=rope->pool_normalized(decoded,weight,pos,pool,1e-6);
+   auto mean=decoded.reshape({1,52/pool,pool,width}).mean(2);
+   auto normalized=grouped_rms_norm_cuda(mean,weight,width,1e-6,1.0);
+   auto reference=rope->forward(normalized.unsqueeze(1),pos).squeeze(1).contiguous().cpu();
+   auto fused=pooled.contiguous().cpu();
+   for(int64_t i=0;i<fused.numel();++i)
+    if(std::abs(fused.data_ptr<float>()[i]-reference.data_ptr<float>()[i])>2e-6f)
+     throw std::runtime_error("Fused pooling differs from the composed FP32 path");
+   auto expected=qsa_indexer::encode(pooled);
    auto actual=rope->pool_normalized(encoded,weight,pos,pool,1e-6);
    auto a=actual.contiguous().cpu(),e=expected.contiguous().cpu();
    if(std::memcmp(a.data_ptr(),e.data_ptr(),size_t(a.numel()*2)))throw std::runtime_error("Fused INT16 pool differs from FP32 source -> affine reference");

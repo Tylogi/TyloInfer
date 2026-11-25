@@ -1,4 +1,7 @@
-#include "engine/backends/cuda/kernels/mfq_cuda_paged_kv.h"
+#include "engine/backends/cuda/ops/attention/kv/paged.h"
+#include "engine/backends/cuda/executor/executor.h"
+#include "engine/ops/ops.h"
+#include "engine/state/kv/paged.h"
 #include "tensor.h"
 
 #include <cuda_runtime_api.h>
@@ -22,11 +25,41 @@ void require(bool condition, const char * message) {
     if (!condition) throw std::runtime_error(message);
 }
 
-std::vector<float> float_values(const Tensor & tensor) {
+std::vector<float> float_values(const DenseTensor & tensor) {
     auto host = tensor.to(tyloi::kCPU, tyloi::kFloat32)
         .contiguous();
     return std::vector<float>(
         host.data_ptr<float>(), host.data_ptr<float>() + host.numel());
+}
+
+void check_view_publication() {
+    using tyloi::state::PagedKv;
+    const Device gpu{DeviceType::cuda, mfq_current_cuda_device()};
+    PagedKv pool({{gpu, 1, 64}, {gpu, 2, 64}}, 2048, 2, false);
+    PagedKv::Sequence first, second;
+    PagedKv::ViewBinding first_binding, second_binding;
+    const auto initial = pool.prepare_views(first, 1, first_binding);
+    require(initial.size() == 2 && initial[0].page_table.same_view(initial[1].page_table),
+            "layers did not share the published sequence table");
+    require(!initial[0].key_chunk_ptrs.same_view(initial[1].key_chunk_ptrs),
+            "layer views incorrectly shared KV backing");
+    require(pool.prepare_views(first, 16, first_binding).empty(),
+            "binding refreshed while the page table and storage were unchanged");
+    const auto next = pool.prepare_views(first, 17, first_binding);
+    require(next.size() == 2 && next[0].page_table.same_view(initial[0].page_table),
+            "CUDA page publication replaced a live page table address");
+    const auto pages = tyloi::ops::read_integers(initial[0].page_table);
+    require(pages[0] >= 0 && pages[1] >= 0 && pages[0] != pages[1] && pages[2] == -1,
+            "page publication did not update the original table");
+    require(pool.prepare_views(second, 1024, second_binding).size() == 2,
+            "second sequence did not acquire views");
+    require(pool.prepare_views(first, 17, first_binding).size() == 2,
+            "shared physical backing growth did not refresh the first sequence");
+    pool.release(first);
+    require(pool.prepare_views(first, 1, first_binding).size() == 2,
+            "releasing and reusing a sequence kept older layer views");
+    pool.release(first);
+    pool.release(second);
 }
 
 void check_kernels() {
@@ -204,6 +237,9 @@ int main() {
         (void)cudaGetLastError();
         return 77;
     }
+    tyloi::cuda::Executor executor({}, mfq_current_cuda_device());
+    const auto execution = executor.enter();
+    check_view_publication();
     check_kernels();
     std::cout << "paged_kv_test PASS page_size=4 chunks=2 gqa=4 split=1\n";
     return 0;

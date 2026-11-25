@@ -29,7 +29,6 @@ export function createPageApi(connection) {
     }))),
     analysis: (modelId, signal) => call('models/analysis', { model_id: modelId }, signal),
     cacheProfile: (modelId, includeRecurrent, signal) => call('models/cache-profile', { model_id: modelId, ...(includeRecurrent === undefined ? {} : { include_recurrent: includeRecurrent }) }, signal, false, true),
-    loadPlan: (modelId, params, signal) => call('models/load-plan', { model_id: modelId, ...params }, signal),
     directory: (modelId, signal) => call('models/directory', { model_id: modelId }, signal),
     browseDirectory: (path, signal) => call('models/browse-directory', { path }, signal),
     openDirectory: (directoryId, signal) => call('models/open-directory', { directory_id: directoryId }, signal, true),

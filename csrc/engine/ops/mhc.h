@@ -17,4 +17,8 @@ MhcResult mhc_collapse(const Tensor& residual, const Tensor& previous_pre, const
 Tensor mhc_input(const Tensor& residual, const Tensor& previous_pre, const Tensor& norm, double rms_eps);
 /** Expand a computed branch back into its original residual streams. */
 Tensor mhc_expand(const Tensor& branch, const Tensor& residual, const MhcResult& mix);
+struct TwoStreamMix { Tensor branch, post, combination; };
+TwoStreamMix mix_two_streams(const Tensor& streams, const Tensor& function, const Tensor& bias,
+    float pre_scale, int iterations, bool fixed_identity);
+Tensor merge_two_streams(const Tensor& streams, const Tensor& branch, const TwoStreamMix& mix);
 } // namespace tyloi::ops

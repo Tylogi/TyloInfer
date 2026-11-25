@@ -1,12 +1,14 @@
 #pragma once
 
 #include "engine/requests/policy.h"
+#include "engine/generation/prefill/budget.h"
 #include "engine/executor.h"
 #include "engine/memory/kv.h"
 #include "engine/weights/cache/cache.h"
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <span>
 #include <unordered_map>
 #include <utility>
@@ -32,6 +34,11 @@ public:
     // Referenced owners outlive Budget; bind within their execution scope and unbind before retirement.
     void bind(bool predictor);
     void unbind() noexcept;
+    void bind_dense_graph_retirement(std::function<bool()> retire);
+    void bind_idle_graph_release(std::function<bool(Device)> release);
+    bool retire_borrowed_dense_graphs();
+    void restore_dense(Device device, std::size_t reserve);
+    void restore_dense(Device device, std::span<const std::pair<Device, std::size_t>> growth);
 
     class Change {
     public:
@@ -56,18 +63,28 @@ public:
     // Call within the owner's execution scope.
     void reclaim(std::size_t bytes);
     void reclaim_kv(Device device, std::size_t bytes);
-    void reserve_kv(Device device, std::size_t bytes);
+    void reserve_kv(Device device, std::size_t bytes, bool prefill = false);
     void reserve_ram(std::size_t bytes);
     /** Relieve immediate host pressure before compacting live KV. */
     void reclaim_ram(std::size_t shortage);
     std::size_t reclaim_ram_capacity(std::size_t shortage);
     /** Keep capacity available for active RAM KV workers until they release it. */
     void share_ram(const void* worker, std::size_t bytes);
-    void reserve(std::span<const std::pair<Device, std::size_t>> growth);
+    void reserve(std::span<const std::pair<Device, std::size_t>> growth, bool prefill = false);
+    void reserve_graph(std::span<const std::pair<Device, std::size_t>> growth);
     void workspace(Device device, std::size_t bytes);
-    std::int64_t tiled_workspace(Device device, weights::Loan& loan, const Workspace& request);
+    std::int64_t tiled_workspace(Device device, weights::Loan& loan, const Workspace& request,
+        bool allow_dense_loan = true);
+    struct BatchWorkspace {
+        std::size_t bytes = 0;
+        std::size_t ordinary_bytes = 0;
+        bool borrow = false;
+    };
+    std::size_t batch_prefill_floor(std::size_t state_growth, bool allow_borrow) const;
     PrefillChunk batch(Device device, std::size_t row_bytes, PrefillChunk chunk,
-        std::size_t growth = 0);
+        const std::function<PrefillWorkspaceBytes(std::int64_t)>& demand, bool allow_borrow,
+        BatchWorkspace* admitted_workspace = nullptr);
+    void open_batch_workspace(Device device, const BatchWorkspace&, weights::Loan&);
     void request(Device device, bool retire_decode);
     bool retained_prefill(std::size_t tokens, bool resumed) const;
     std::int64_t prefill(std::size_t tokens, std::int64_t limit,
@@ -79,6 +96,8 @@ public:
 private:
     ::tyloi::Executor::Memory memory(Device device) const;
     std::size_t trim_prefix(std::size_t bytes, Device device);
+    void prefill_workspace(Device device, std::size_t bytes);
+    void prefill_borrow_dense(Device device, std::size_t bytes);
     ::tyloi::Executor& executor_;
     ::tyloi::weights::Memory& weight_memory_;
     ::tyloi::weights::Cache& weights_;
@@ -90,6 +109,9 @@ private:
     std::size_t initial_expert_budget_ = 0;
     std::size_t allocation_ceiling_ = 0;
     std::unordered_map<const void*, std::size_t> ram_shares_;
+    std::function<bool()> retire_dense_graphs_;
+    std::function<bool(Device)> release_idle_graph_;
+    bool release_idle_graph(Device device, std::size_t bytes);
 };
 
 } // namespace tyloi::engine

@@ -53,7 +53,7 @@ describe('Studio 过渡源码与静态样式契约（非行为测试）', () => 
     expect(sessions).toContain('sessionsApi.createSession(undefined, mode)');
     expect(sessions).toContain('modelAvailable');
     expect(sessions).toContain('historyLoadedId === activeId');
-    expect(runtime).toContain('projectNativeRuntime(nextInstances, selectedRef.current)');
+    expect(runtime).toContain('projectNativeRuntime(nextInstances, selectedRef.current, backend)');
     expect(runtime).not.toContain('runtimeApi.runtimeStatus(');
     expect(APP).toContain('No model loaded');
   });

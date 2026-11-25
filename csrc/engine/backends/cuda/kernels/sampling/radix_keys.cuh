@@ -4,7 +4,7 @@
 // keys removes the duplicate radix payload and the inter-stage re-encoding.
 template<typename Scalar,int Items,bool CompactRows=false,bool Conditional=false>
 __global__ void sample_radix_keys_first(const Scalar* logits,uint64_t* output,int vocab,int top_k,
-        const volatile int32_t* enabled=nullptr) {
+        const volatile int32_t* enabled=nullptr, float temperature=1.0f) {
     if constexpr(Conditional)if(!*enabled)return;
     using Sort=cub::BlockRadixSort<uint64_t,SAMPLE_BD,Items>;
     __shared__ typename Sort::TempStorage temporary;
@@ -24,7 +24,7 @@ __global__ void sample_radix_keys_first(const Scalar* logits,uint64_t* output,in
             const uint32_t raw=__float_as_uint(value);
             const uint32_t ordered=raw^((raw&0x80000000u)?0xffffffffu:0x80000000u);
             keys[item]=index<vocab?(uint64_t(ordered)<<32)|(0xffffffffu-uint32_t(index)):0;
-        } else keys[item]=index<vocab?sample_make_sort_key(float(logits[index]),index):0;
+        } else keys[item]=index<vocab?sample_make_sort_key(float(logits[index])/temperature,index):0;
     }
     Sort(temporary).SortDescending(keys);
     #pragma unroll
@@ -73,7 +73,7 @@ __global__ void sample_radix_keys_reduce(const uint64_t* input,uint64_t* output,
 
 template<bool Bitonic>
 __global__ void sample_radix_keys_finish(const uint64_t* input,const float* random,int64_t* out,
-        int count,int top_k,float temperature,float top_p) {
+        int count,int top_k,float top_p) {
     using Sort=cub::BlockRadixSort<uint64_t,SAMPLE_BD,1>;
     __shared__ typename Sort::TempStorage temporary;
     __shared__ float top_vals[SAMPLE_RADIX_MAX_TOP_K];
@@ -84,13 +84,13 @@ __global__ void sample_radix_keys_finish(const uint64_t* input,const float* rand
         key[0]=sample_bitonic_key(key[0],staging);
     }else Sort(temporary).SortDescending(key);
     if(threadIdx.x<top_k) {
-        top_vals[threadIdx.x]=sample_sort_key_value(key[0])/temperature;
+        top_vals[threadIdx.x]=sample_sort_key_value(key[0]);
         top_idxs[threadIdx.x]=key[0]?int(0xffffffffu-uint32_t(key[0])):INT_MAX;
     }
     __syncthreads();
     if(threadIdx.x!=0)return;
     const float max_v=top_vals[0];
-    float probs[SAMPLE_RADIX_MAX_TOP_K];
+    auto* probs = top_vals;
     float sum=0.f;
     for(int j=0;j<top_k;++j) {
         probs[j]=expf(top_vals[j]-max_v);

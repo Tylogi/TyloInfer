@@ -56,7 +56,8 @@ void write_ram_page(SessionBlockWriter& w,const state::qsa::Session& s,size_t st
     if(exact && s.tokens%4) {write_tail(w,s.tail_keys);write_tail(w,s.tail_values);write_tail(w,s.tail_index);}
 }
 
-void read_ram_page(SessionBlockReader& r,state::qsa::Session& s,size_t start,size_t count,bool exact) {
+void read_ram_page(SessionBlockReader& r,state::qsa::Session& s,size_t start,size_t count,bool exact,
+        const std::shared_ptr<const qsa::RamKvReadSource>& source) {
     require(start<=size_t(std::numeric_limits<int64_t>::max()) &&
         count<=size_t(std::numeric_limits<int64_t>::max())-start,"invalid compressed QSA prefix boundary");
     std::array<uint32_t,6> geometry{};for(auto& n:geometry)n=r.scalar<uint32_t>("QSA geometry");
@@ -102,6 +103,22 @@ void read_ram_page(SessionBlockReader& r,state::qsa::Session& s,size_t start,siz
         const auto actual=kb==0 && vb==0?qsa::RamKvTier::Fp16:
             kb==qsa::affine8_tag && vb==qsa::affine8_tag?qsa::RamKvTier::Affine8:qsa::RamKvTier::Tq4;
         require(tier==3 || unsigned(actual)==tier,"QSA payload precision does not match its RAM tier");
+        if(source) {
+            const auto offset=r.offset();
+            const auto kv_bytes=key_bytes+value_bytes;
+            source->validate(offset,kv_bytes+ilen);
+            auto backing=std::make_shared<qsa::RamKvBacking>();
+            backing->source=source;backing->offset=offset;
+            backing->key_bytes=key_bytes;backing->value_bytes=value_bytes;
+            backing->key_bits=uint8_t(kb);backing->value_bits=uint8_t(vb);
+            backing->key_state_bits=uint8_t(ks);backing->value_state_bits=uint8_t(vs);
+            backing->tier=actual;b.backing=std::move(backing);
+            auto archive=std::make_shared<state::qsa::IndexArchive>();
+            archive->bind(source,offset+kv_bytes,ilen);
+            r.skip(kv_bytes+ilen,"QSA key/value/index");
+            s.kv->blocks.push_back(std::move(b));s.index.push_back(std::move(archive));
+            continue;
+        }
         auto data=std::make_shared<std::vector<uint8_t>>(key_bytes+value_bytes);
         r.raw(data->data(),data->size(),"QSA key/value");
         auto image=std::make_shared<qsa::RamKvImage>();image->owner=data;

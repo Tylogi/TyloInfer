@@ -6,6 +6,7 @@
 // resolved through the runtime API, without linking the driver library.
 
 #include <cstdint>
+#include <span>
 #include <vector>
 
 namespace tyloi::cuda::vmm {
@@ -29,8 +30,11 @@ public:
     VmmRange& operator=(const VmmRange&) = delete;
 
     /// Reserves `bytes` (rounded up to whole chunks) of addresses, nothing mapped.
-    bool reserve(uint64_t bytes);
-    /// Unmaps and frees every chunk, then the addresses.
+    bool reserve(uint64_t bytes, uint64_t segment_bytes = 0);
+    /// Maps equal-sized, single-chunk ranges into one contiguous alias.
+    /// The original ranges retain ownership and must outlive the alias.
+    bool alias(std::span<const VmmRange* const> sources);
+    /// Unmaps every chunk, releases owned chunks, then frees the addresses.
     void release();
     uint8_t* base() const { return (uint8_t*) (uintptr_t) base_; }
     uint64_t granularity() const { return gran_; }
@@ -40,7 +44,7 @@ public:
     /// Maps chunks [lo, hi) that are not mapped yet, each to `take()` or, when that returns 0, to a new chunk.
     /// Readable and writable when it returns; false: out of memory (what was mapped stays mapped).
     template <class Take> bool map_range(int64_t lo, int64_t hi, Take take);
-    /// Unmaps chunk i and hands back its physical chunk (0 when it was not mapped).
+    /// Unmaps chunk i and hands back its owned physical chunk, if any.
     VmmChunk unmap(int64_t i);
 
 private:
@@ -53,10 +57,12 @@ private:
     unsigned long long base_ = 0;
     uint64_t gran_ = 0;
     int device_ = -1;
+    bool owns_chunks_ = true;
     std::vector<VmmChunk> h_;   // per chunk: its physical chunk, 0 = unmapped
 };
 
 template <class Take> bool VmmRange::map_range(int64_t lo, int64_t hi, Take take) {
+    if (!owns_chunks_) return false;
     lo = lo < 0 ? 0 : lo;
     hi = hi > chunks() ? chunks() : hi;
     int64_t run = -1;   // access is set once per run of newly mapped chunks (it costs as much as the map)

@@ -78,7 +78,8 @@ std::size_t qwen4_layer_bytes(const tyloi::models::qwen4_exp::LayerSnapshot& lay
     if(layer.ram)bytes+=layer.ram->resident_bytes();
     return bytes;
 }
-MtpSessionState read_qwen4_mtp(SessionBlockReader& reader,uint32_t version) {
+using PageSource = std::shared_ptr<const tyloinfer::qsa::RamKvReadSource>;
+MtpSessionState read_qwen4_mtp(SessionBlockReader& reader,uint32_t version,const PageSource& source) {
     MtpSessionState state;state.cache_pos=reader.scalar<int64_t>("MTP position");
     std::optional<::tyloi::Device> hidden_device; auto hidden=read_optional(reader,hidden_device);
     if(hidden)state.bytes=session_tensor_bytes(hidden);
@@ -94,7 +95,7 @@ MtpSessionState read_qwen4_mtp(SessionBlockReader& reader,uint32_t version) {
         if(kind) {
             if(length<=0 || uint64_t(length)>SIZE_MAX)throw CudaSessionStateError("invalid Qwen4 MTP RAM QSA length");
             auto ram=std::make_shared<::tyloi::state::qsa::Session>();
-            read_ram_page(reader,*ram,0,size_t(length),true);layer.ram=std::move(ram);
+            read_ram_page(reader,*ram,0,size_t(length),true,source);layer.ram=std::move(ram);
         } else {
             layer.keys=read_optional(reader,layer.devices[0]);layer.values=read_optional(reader,layer.devices[1]);layer.index=read_optional(reader,layer.devices[2]);
         }
@@ -224,7 +225,8 @@ bool checkpoint_needs_update(const SessionBlockPayload& payload,const TextSessio
     return !mtp;
 }
 
-TextSessionState decode_session(const std::vector<SessionBlockPayload>& payloads,
+template<class Load>
+static TextSessionState decode_pages(std::size_t count, Load load,
     const std::vector<int64_t>& tokens,size_t block_size) {
     TextSessionState state;state.tokens=tokens;state.cache_pos=int64_t(tokens.size());
     tyloi::models::qwen4_exp::Snapshot snapshot;
@@ -233,11 +235,12 @@ TextSessionState decode_session(const std::vector<SessionBlockPayload>& payloads
     std::vector<std::shared_ptr<::tyloi::state::qsa::Session>> ram;
     std::vector<uint32_t> kinds;
     size_t position=0;
-    for(size_t i=0;i<payloads.size();++i) {
-        if(!payloads[i])throw CudaSessionStateError("null Qwen4 prefix payload");
-        SessionBlockReader reader(*payloads[i]);const auto header=read_qwen4_header(reader);
+    for(size_t i=0;i<count;++i) {
+        const auto [page,source]=load(i);
+        if(!page)throw CudaSessionStateError("null Qwen4 prefix payload");
+        SessionBlockReader reader(*page);const auto header=read_qwen4_header(reader);
         if(header.start!=position || header.count>tokens.size()-position ||
-            header.count>block_size || (i+1<payloads.size() && header.count!=block_size) ||
+            header.count>block_size || (i+1<count && header.count!=block_size) ||
             (i && header.layers!=layers.size()))throw CudaSessionStateError("incompatible Qwen4 prefix chain");
         if(!i){layers.resize(header.layers);fragments.resize(header.layers);ram.resize(header.layers);kinds.resize(header.layers);}
         position+=header.count;
@@ -247,7 +250,7 @@ TextSessionState decode_session(const std::vector<SessionBlockPayload>& payloads
             kinds[layer]=kind;
             if(kind) {
                 if(!ram[layer])ram[layer]=std::make_shared<::tyloi::state::qsa::Session>();
-                read_ram_page(reader,*ram[layer],header.start,header.count,header.exact);
+                read_ram_page(reader,*ram[layer],header.start,header.count,header.exact,source);
             } else {
                 for(size_t field=0;field<3;++field) {
                     std::optional<::tyloi::Device> device; auto tensor=read_optional(reader,device);
@@ -273,12 +276,12 @@ TextSessionState decode_session(const std::vector<SessionBlockPayload>& payloads
             state.decode_position_delta=header.version>=2 ? reader.scalar<int64_t>("position delta") : 0;
             state.mtp.reset();
             const auto mtp=header.version>=3 ? uint32_t(header.mtp) : reader.scalar<uint32_t>("MTP presence");
-            if(mtp)state.mtp=read_qwen4_mtp(reader,header.version);
+            if(mtp)state.mtp=read_qwen4_mtp(reader,header.version,source);
         }
-        if(i+1==payloads.size() && !header.exact)throw CudaSessionStateError("Qwen4 prefix has no exact recurrent checkpoint");
+        if(i+1==count && !header.exact)throw CudaSessionStateError("Qwen4 prefix has no exact recurrent checkpoint");
         reader.expect_end();
     }
-    if(payloads.empty() || position!=tokens.size() || !snapshot.positions || !snapshot.positions.defined() || snapshot.positions.size(-1)!=int64_t(position))
+    if(!count || position!=tokens.size() || !snapshot.positions || !snapshot.positions.defined() || snapshot.positions.size(-1)!=int64_t(position))
         throw CudaSessionStateError("Qwen4 prefix boundary mismatch");
     for(size_t i=0;i<layers.size();++i) {
         auto& layer=layers[i];std::array<::tyloi::Tensor*,3> fields{&layer.keys,&layer.values,&layer.index};
@@ -287,13 +290,66 @@ TextSessionState decode_session(const std::vector<SessionBlockPayload>& payloads
             layer.ram=std::move(ram[i]);
         }
         for(size_t j=0;j<3;++j)if(!fragments[i][j].empty()) {
-            if(fragments[i][j].size()!=payloads.size())throw CudaSessionStateError("incomplete Qwen4 QSA prefix chain");
+            if(fragments[i][j].size()!=count)throw CudaSessionStateError("incomplete Qwen4 QSA prefix chain");
             *fields[j]=fragments[i][j].size()==1?fragments[i][j].front(): concatenate_session_tensors(fragments[i][j],1);
         }
         state.bytes+=qwen4_layer_bytes(layer);
     }
     state.bytes+=session_tensor_bytes(snapshot.positions)+(state.mtp?state.mtp->bytes:0);
     state.payload=std::move(snapshot);return state;
+}
+
+TextSessionState decode_session(const std::vector<SessionBlockPayload>& payloads,
+        const std::vector<int64_t>& tokens,std::size_t block_size) {
+    return decode_pages(payloads.size(),[&](std::size_t i) {
+        return std::pair{payloads[i],PageSource{}};
+    },tokens,block_size);
+}
+
+TextSessionState decode_prefix(tyloi::cache::PrefixBlockStore& cache,
+        std::vector<tyloi::cache::BlockHash>& blocks, const std::vector<std::int64_t>& prompt) {
+    const auto block_size=cache.block_size_tokens();
+    const auto leases=cache.borrow_prefix(blocks);
+    std::vector<SessionBlockPayload> hot(blocks.size());
+    std::size_t position=0, exact_pages=0, exact_tokens=0;
+    for(std::size_t i=0;i<blocks.size();++i) {
+        SessionBlockPayload prefix;
+        if(const auto& lease=leases[i]) {
+            constexpr std::size_t header_bytes=qwen4_magic.size()+5*sizeof(std::uint32_t);
+            prefix=std::make_shared<const std::vector<std::uint8_t>>(
+                lease->read_range(0,std::min(header_bytes,lease->payload_bytes)));
+        } else {
+            auto loaded=cache.load_prefix({blocks[i]});
+            if(loaded.empty())break;
+            prefix=hot[i]=std::move(loaded.front());
+        }
+        SessionBlockReader reader(*prefix);
+        const auto header=read_qwen4_header(reader);
+        if(header.start!=position || header.count>block_size || header.count>prompt.size()-position)
+            throw CudaSessionStateError("invalid Qwen4 prefix chain");
+        position+=header.count;
+        if(header.exact){exact_pages=i+1;exact_tokens=position;}
+        if(header.count!=block_size)break;
+    }
+    blocks.resize(exact_pages);
+    if(!exact_pages)return {};
+    std::vector<std::int64_t> tokens(prompt.begin(),prompt.begin()+exact_tokens);
+    std::size_t disk_hits=0;
+    auto state=decode_pages(exact_pages,[&](std::size_t i) {
+        const auto& lease=leases[i];
+        if(!lease)return std::pair{hot[i],PageSource{}};
+        auto source=std::make_shared<tyloinfer::qsa::RamKvReadSource>();
+        source->bytes=lease->payload_bytes;
+        source->read_range=lease->read_range;
+        source->read_range_into=lease->read_range_into;
+        source->read_ranges_into=lease->read_ranges_into;
+        source->file_reader=lease->file_reader;source->file_offset=lease->file_offset;
+        auto page=std::make_shared<const std::vector<std::uint8_t>>(source->read(0,source->bytes));
+        ++disk_hits;
+        return std::pair{std::move(page),PageSource(std::move(source))};
+    },tokens,block_size);
+    if(disk_hits)cache.record_borrow_hits(disk_hits);
+    return state;
 }
 
 } // namespace tyloi::models::qwen4_exp

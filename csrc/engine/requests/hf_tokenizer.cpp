@@ -1,0 +1,247 @@
+#include "engine/requests/hf_tokenizer.h"
+
+#include "components/ggml/include/gguf.h"
+#include "engine/requests/tokenizer.h"
+#include "nlohmann/json.hpp"
+
+#include <algorithm>
+#include <memory>
+#include <stdexcept>
+#include <unordered_map>
+
+namespace tyloi::engine {
+namespace {
+
+using Json = nlohmann::json;
+constexpr std::string_view definition_asset = "__mfq_asset__/hf/tokenizer.json";
+constexpr std::string_view settings_asset = "__mfq_asset__/hf/tokenizer_config.json";
+constexpr std::string_view generation_asset = "__mfq_asset__/hf/generation_config.json";
+constexpr std::string_view template_asset = "__mfq_asset__/hf/chat_template.jinja";
+constexpr int maximum_vocabulary = 1 << 20;
+
+Json read_json(const source::Source& source, std::string_view name) {
+    if (!source.has_asset(name)) return Json::object();
+    const auto bytes = source.read_asset(name);
+    const auto* first = reinterpret_cast<const char*>(bytes.data());
+    if (bytes.empty()) throw std::invalid_argument("empty HF tokenizer asset");
+    auto value = Json::parse(first, first + bytes.size());
+    if (!value.is_object()) throw std::invalid_argument("invalid HF tokenizer asset");
+    return value;
+}
+
+const Json& field(const Json& value, const char* name) {
+    static const Json missing;
+    const auto found = value.find(name);
+    return found == value.end() ? missing : *found;
+}
+
+constexpr auto tekken = R"re([^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+)re";
+
+bool has_tekken_split(const Json& step) {
+    const auto& type = field(step, "type");
+    if (type == "Split") return field(field(step, "pattern"), "Regex") == tekken;
+    const auto& children = field(step, "pretokenizers");
+    return type == "Sequence" && children.is_array() &&
+        std::any_of(children.begin(), children.end(), has_tekken_split);
+}
+
+const char* tokenizer_pre(std::string_view type, const Json& definition) {
+    for (const auto prefix : {"qwen3_5", "qwen3_6", "qwen3_8", "qwen4_exp"})
+        if (type.starts_with(prefix)) return "qwen35";
+    if (type.starts_with("glm5_next") || type.starts_with("glm_moe_dsa")) return "glm4";
+    if (type.starts_with("gemma4")) return "gemma4";
+    if (type.starts_with("minicpmo")) return "qwen2";
+    if (type.starts_with("deepseek_v4")) return "joyai-llm";
+    if (has_tekken_split(field(definition, "pre_tokenizer"))) return "tekken";
+    throw std::invalid_argument("unsupported native HF tokenizer family");
+}
+
+int checked_id(const Json& value, int limit) {
+    if (value.is_number_unsigned()) {
+        const auto id = value.get<std::uint64_t>();
+        if (id < std::uint64_t(limit)) return int(id);
+    } else if (value.is_number_integer()) {
+        const auto id = value.get<std::int64_t>();
+        if (id >= 0 && id < limit) return int(id);
+    }
+    throw std::invalid_argument("HF tokenizer token ID is outside its vocabulary");
+}
+
+const Json* first_integer(const Json& value) {
+    if (value.is_number_integer()) return &value;
+    if (value.is_array())
+        for (const auto& entry : value)
+            if (entry.is_number_integer()) return &entry;
+    return nullptr;
+}
+
+std::string token_content(const Json& value) {
+    const auto& content = value.is_object() ? field(value, "content") : value;
+    return content.is_string() ? content.get<std::string>() : std::string{};
+}
+
+bool adds_bos(const Json& processor, const std::string& token) {
+    const auto& type = field(processor, "type");
+    if (type == "Sequence") {
+        const auto& children = field(processor, "processors");
+        return children.is_array() && std::any_of(children.begin(), children.end(),
+            [&](const auto& child) { return adds_bos(child, token); });
+    }
+    const auto& single = field(processor, "single");
+    return type == "TemplateProcessing" && single.is_array() && !single.empty() && !token.empty() &&
+        field(field(single[0], "SpecialToken"), "id") == token;
+}
+
+bool has_template(const Json& value) {
+    return value.is_string() && value.get_ref<const std::string&>().find_first_not_of(" \t\r\n") != std::string::npos;
+}
+
+void set_templates(gguf_context* metadata, const source::Source& source, const Json& settings) {
+    const auto& configured = field(settings, "chat_template");
+    if (has_template(configured)) {
+        gguf_set_val_str(metadata, "tokenizer.chat_template", configured.get_ref<const std::string&>().c_str());
+    } else if (configured.is_array() && !configured.empty()) {
+        for (const auto& entry : configured) {
+            const auto key = entry.at("name").get<std::string>();
+            const auto value = entry.at("template").get<std::string>();
+            const auto name = key == "default" ? std::string("tokenizer.chat_template") :
+                "tokenizer.chat_template." + key;
+            gguf_set_val_str(metadata, name.c_str(), value.c_str());
+        }
+    } else if (source.has_asset(template_asset)) {
+        const auto bytes = source.read_asset(template_asset);
+        if (bytes.empty()) throw std::invalid_argument("empty HF chat template");
+        const std::string value(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+        if (value.find_first_not_of(" \t\r\n") == std::string::npos)
+            throw std::invalid_argument("empty HF chat template");
+        gguf_set_val_str(metadata, "tokenizer.chat_template", value.c_str());
+    }
+}
+
+void set_strings(gguf_context* metadata, const char* key, const std::vector<std::string>& strings) {
+    std::vector<const char*> pointers;
+    pointers.reserve(strings.size());
+    for (const auto& value : strings) pointers.push_back(value.c_str());
+    gguf_set_arr_str(metadata, key, pointers.data(), pointers.size());
+}
+
+} // namespace
+
+bool has_embedded_hf_tokenizer(const source::Source& source) noexcept {
+    return source.has_asset(kModelConfigAsset) && source.has_asset(definition_asset) &&
+        source.has_asset(settings_asset);
+}
+
+std::vector<std::uint8_t> hf_tokenizer_gguf(const source::Source& source) {
+    if (!has_embedded_hf_tokenizer(source)) throw std::invalid_argument("incomplete embedded HF tokenizer");
+    const auto config = read_json(source, kModelConfigAsset);
+    const auto definition = read_json(source, definition_asset);
+    const auto settings = read_json(source, settings_asset);
+    const auto generation = read_json(source, generation_asset);
+    const auto& text = field(config, "text_config");
+    const auto& model = definition.at("model");
+    const auto& vocab = model.at("vocab");
+    const auto& raw_merges = model.at("merges");
+    const auto& added = field(definition, "added_tokens");
+    if (model.at("type") != "BPE" || !vocab.is_object() || !raw_merges.is_array() ||
+            !(added.is_array() || added.is_null()))
+        throw std::invalid_argument("invalid HF BPE tokenizer");
+
+    auto* configured = first_integer(field(config, "vocab_size"));
+    if (!configured) configured = first_integer(field(text, "vocab_size"));
+    const auto vocabulary = configured ? checked_id(*configured, maximum_vocabulary + 1) : 0;
+    std::vector<std::string> tokens(vocabulary);
+    std::vector<std::int32_t> types(vocabulary, TYLOINFER_TEXT_TOKEN_TYPE_UNUSED);
+    std::unordered_map<std::string, int> ids;
+    ids.reserve(vocab.size() + added.size());
+    const auto put = [&](const Json& value, std::string token, std::int32_t type) {
+        if (token.empty()) throw std::invalid_argument("empty HF vocabulary entry");
+        const int id = checked_id(value, maximum_vocabulary);
+        if (std::size_t(id) >= tokens.size()) {
+            tokens.resize(id + 1);
+            types.resize(id + 1, TYLOINFER_TEXT_TOKEN_TYPE_UNUSED);
+        }
+        ids.insert_or_assign(token, id);
+        tokens[id] = std::move(token);
+        types[id] = type;
+    };
+    for (const auto& entry : vocab.items()) put(entry.value(), entry.key(), TYLOINFER_TEXT_TOKEN_TYPE_NORMAL);
+    for (const auto& entry : added) {
+        const auto token = entry.at("content").get<std::string>();
+        const auto control = field(entry, "special") == true || token.starts_with("<|fim_") ||
+            token == "<|repo_name|>" || token == "<|file_sep|>" || token == "</s>";
+        put(entry.at("id"), token, control ? TYLOINFER_TEXT_TOKEN_TYPE_CONTROL :
+            TYLOINFER_TEXT_TOKEN_TYPE_USER_DEFINED);
+    }
+    if (tokens.empty()) throw std::invalid_argument("empty HF vocabulary");
+    for (std::size_t id = 0; id < tokens.size(); ++id)
+        if (tokens[id].empty()) tokens[id] = "[PAD" + std::to_string(id) + "]";
+
+    std::vector<std::string> merges;
+    merges.reserve(raw_merges.size());
+    for (const auto& raw : raw_merges) {
+        if (raw.is_string()) merges.push_back(raw.get<std::string>());
+        else if (raw.is_array() && raw.size() == 2)
+            merges.push_back(raw[0].get<std::string>() + " " + raw[1].get<std::string>());
+        else throw std::invalid_argument("invalid HF BPE merge");
+    }
+
+    const std::unique_ptr<gguf_context, decltype(&gguf_free)> metadata(gguf_init_empty(), gguf_free);
+    if (!metadata) throw std::bad_alloc();
+    gguf_set_val_str(metadata.get(), "general.architecture", "llama");
+    gguf_set_val_str(metadata.get(), "tokenizer.ggml.model", "gpt2");
+    gguf_set_val_str(metadata.get(), "tokenizer.ggml.pre",
+        tokenizer_pre(config.value("model_type", ""), definition));
+    set_strings(metadata.get(), "tokenizer.ggml.tokens", tokens);
+    set_strings(metadata.get(), "tokenizer.ggml.merges", merges);
+    gguf_set_arr_data(metadata.get(), "tokenizer.ggml.token_type", GGUF_TYPE_INT32, types.data(), types.size());
+
+    int eos = -1;
+    for (const auto role : {"bos", "eos", "unk", "pad"}) {
+        const auto key = std::string(role) + "_token";
+        const auto setting = ids.find(token_content(field(settings, key.c_str())));
+        const auto id_key = key + "_id";
+        int id = setting != ids.end() ? setting->second : -1;
+        for (const auto* candidate : {&config, &text, &generation}) {
+            if (id >= 0) break;
+            if (const auto* value = first_integer(field(*candidate, id_key.c_str())))
+                id = checked_id(*value, static_cast<int>(tokens.size()));
+        }
+        if (id < 0) continue;
+        const auto gguf_key = "tokenizer.ggml." + (key == "pad_token" ? std::string("padding_token_id") :
+            key == "unk_token" ? std::string("unknown_token_id") : id_key);
+        gguf_set_val_u32(metadata.get(), gguf_key.c_str(), static_cast<std::uint32_t>(id));
+        if (key == "eos_token") eos = id;
+    }
+
+    std::vector<std::uint32_t> ends;
+    const auto add_end = [&](const Json& value) {
+        if (!value.is_number_integer()) return;
+        const auto id = std::uint32_t(checked_id(value, static_cast<int>(tokens.size())));
+        if (std::find(ends.begin(), ends.end(), id) == ends.end()) ends.push_back(id);
+    };
+    for (const auto* candidate : {&generation, &config, &text, &settings}) {
+        const auto& value = field(*candidate, "eos_token_id");
+        if (value.is_array()) for (const auto& end : value) add_end(end);
+        else add_end(value);
+    }
+    if (eos >= 0) add_end(eos);
+    if (ends.size() > 1 || (!ends.empty() && eos < 0))
+        gguf_set_arr_data(metadata.get(), "tokenizer.ggml.eog_token_ids", GGUF_TYPE_UINT32, ends.data(), ends.size());
+
+    const auto& bos_setting = field(settings, "add_bos_token");
+    if (bos_setting.is_boolean() || definition.contains("post_processor"))
+        gguf_set_val_bool(metadata.get(), "tokenizer.ggml.add_bos_token", bos_setting.is_boolean() ?
+            bos_setting.get<bool>() : adds_bos(field(definition, "post_processor"),
+                token_content(field(settings, "bos_token"))));
+    const auto& eos_setting = field(settings, "add_eos_token");
+    if (eos_setting.is_boolean())
+        gguf_set_val_bool(metadata.get(), "tokenizer.ggml.add_eos_token", eos_setting.get<bool>());
+    set_templates(metadata.get(), source, settings);
+
+    std::vector<std::uint8_t> result(gguf_get_meta_size(metadata.get()));
+    gguf_get_meta_data(metadata.get(), result.data());
+    return result;
+}
+
+} // namespace tyloi::engine

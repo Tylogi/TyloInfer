@@ -130,23 +130,17 @@ std::vector<tyloi::models::MtpStep> Predictor::batch_step(
     auto trace_for = [&](int layer) {
         return options.trace && options.trace_layer == layer ? options.trace : nullptr;
     };
+    models::AttentionRowBatch attention_batch;
     for (std::size_t layer_index = 0; layer_index < layers.size(); ++layer_index) {
         const auto& layer = layers[layer_index];
-        std::vector<Tensor> residuals, outputs;
-        residuals.reserve(rows.size());
-        outputs.reserve(rows.size());
-        for (std::size_t index = 0; index < rows.size(); ++index) {
-            auto row_input = ops::slice(current, 0, static_cast<std::int64_t>(index),
-                                        static_cast<std::int64_t>(index + 1));
-            const auto cache = states[index]->views();
-            const auto result = layer.attention.forward(
-                row_input, steps[index], cache.at(layer_index), rope,
-                trace_for(layer.attention.layer));
-            residuals.push_back(result[0]);
-            outputs.push_back(result[1]);
-        }
-        current = full_ffn(layer.ffn, layer.ffn_norm, ops::cat(residuals, 0),
-                           ops::cat(outputs, 0), layer.attention.rms_norm_eps,
+        std::vector<models::AttentionRow> lanes;
+        lanes.reserve(rows.size());
+        for (std::size_t index = 0; index < rows.size(); ++index)
+            lanes.push_back({steps[index], states[index]->views().at(layer_index)});
+        auto output = layer.attention.forward_rows(current, lanes, rope, attention_batch,
+                                                   trace_for(layer.attention.layer));
+        current = full_ffn(layer.ffn, layer.ffn_norm, std::move(output[0]),
+                           std::move(output[1]), layer.attention.rms_norm_eps,
                            layer.attention.norm_weight_offset,
                            layer.attention.official_bf16,
                            layer.attention.attention_output_gate,

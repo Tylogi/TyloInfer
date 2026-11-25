@@ -176,6 +176,14 @@ void prepare_experts(std::span<const Tensor> gate_up, const Tensor& down,
 }
 
 Cache::Cache() : data_(std::make_unique<Resources>()) {}
+
+void Cache::register_dense(const std::shared_ptr<DenseProjections>&) {}
+bool Cache::has_dense_projections() const noexcept { return false; }
+bool Cache::has_borrowed_dense() const noexcept { return false; }
+std::size_t Cache::borrowed_dense_bytes(Device) const noexcept { return 0; }
+std::uint64_t Cache::dense_bytes_borrowed() const noexcept { return 0; }
+void Cache::borrow_dense(Device, std::size_t, std::size_t, const std::function<void(std::size_t)>&) {}
+void Cache::restore_dense(Device, std::size_t) {}
 Cache::~Cache() {
     try { retire(); } catch (...) { std::terminate(); }
 }
@@ -255,6 +263,8 @@ bool Cache::legacy_experts_resident() const { return false; }
 bool Cache::needs_finalize() const { return false; }
 void Cache::finalize(std::size_t, std::size_t) {}
 Cache::PrefillBudget Cache::prefill_budget(bool) const { return {}; }
+Cache::PrefillReservation::PrefillReservation(Cache&, Device, std::size_t) {}
+Cache::PrefillReservation::~PrefillReservation() = default;
 
 void Cache::resize(std::size_t bytes) {
     if (data_->groups.empty()) { data_->configured = bytes; return; }
@@ -381,13 +391,14 @@ void Cache::drain() const {
 }
 void Cache::finish_exchange() const { drain(); }
 void Cache::admit_routes(Device) {}
+void Cache::schedule_route_admission(Device) {}
 void Cache::retire_prefill() { drain(); }
 void Cache::discard_prefill() {}
 void Cache::settle() { drain(); }
 void Cache::request(bool) { drain(); }
 std::size_t Cache::storage_workspace_reserve() const { return 0; }
 bool Cache::lend_decode_storage(std::size_t) { return false; }
-void Cache::prepare(Stage, Device device, const source::Source*) { require_metal(device); }
+void Cache::prepare(Stage, Device device, const source::Source*, std::optional<std::size_t>) { require_metal(device); }
 void Cache::trace(const char*, bool wait, const source::Source*) { if (wait) drain(); }
 void Cache::bind(engine::Budget& budget, Device device, bool) { require_metal(device); data_->budget = &budget; }
 void Cache::unbind() noexcept { data_->budget = nullptr; }
@@ -417,6 +428,8 @@ void KvRegion::reset() { impl_.reset(); }
 void KvRegion::advance(std::int64_t) {}
 void KvRegion::protect(std::int64_t) {}
 std::size_t KvRegion::bytes() const { return 0; }
+bool Cache::supports_graph_residency_restore(Device) const { return false; }
+bool Cache::restore_graph_residency(Device device, std::size_t) { require_metal(device); return false; }
 void Cache::prepare_kv() {}
 KvRegion Cache::lend_kv(const Tensor&, std::int64_t, std::size_t, bool, std::int64_t) { return {}; }
 KvRegion Cache::lend_kv(const Tensor&) { return {}; }
@@ -433,12 +446,17 @@ std::size_t Loan::begin(std::size_t bytes) { impl_->cache.workspace(bytes); retu
 std::size_t Loan::predictor(std::size_t bytes) { impl_->cache.workspace(bytes); return 0; }
 std::size_t Loan::transfer_bytes() const { return 0; }
 void Loan::suspend() {}
+void Loan::set_route_hint(const std::shared_ptr<RoutedWeightPool>&,
+        std::shared_ptr<const PrefillRouteJournal>) {}
 void Loan::finish() {}
 void Loan::finish(Tensor& output) {
     Tensor* slot = &output;
     finish(std::span<Tensor* const>(&slot, 1));
 }
 void Loan::finish(std::span<Tensor* const> outputs) {
+    detach(outputs);
+}
+void Loan::detach(std::span<Tensor* const> outputs) {
     for (std::size_t i = 0; i < outputs.size(); ++i) {
         if (!outputs[i]) throw std::invalid_argument("loan output slot is null");
         for (std::size_t j = 0; j < i; ++j)
@@ -453,7 +471,9 @@ Cache::Routes::~Routes() = default;
 void Cache::Routes::begin(Cache&, int) {}
 void Cache::Routes::begin_prefill(Cache&, int) {}
 bool Cache::Routes::begin_prefill(Cache&, std::span<const int>) { return false; }
+void Cache::Routes::inherit_prefill_displacements(Routes&) noexcept {}
 void Cache::Routes::detach_prefill() noexcept {}
+void Cache::Routes::finish_loan(Loan& loan) const { loan.finish(); }
 void Cache::Routes::finish_prefill(bool) {}
 void Cache::Routes::finish_prefill(std::span<const std::uint8_t>) {}
 void Cache::Routes::resolve(int, bool) {}

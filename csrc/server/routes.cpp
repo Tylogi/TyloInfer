@@ -11,7 +11,7 @@ namespace tyloi::server {
 namespace {
 
 void health(const Services&, const httplib::Request&, httplib::Response& response) {
-    set_json(response, {{"status", "ok"}, {"service", "tyloinfer-server"}, {"protocol_version", "1.0"}});
+    set_json(response, {{"status", "ok"}, {"service", "tyloinfer-server"}, {"protocol_version", "1.0"}, {"management_api", "/api"}});
 }
 
 void identity(const Services& services, const httplib::Request&, httplib::Response& response) {
@@ -47,6 +47,7 @@ const std::vector<Route>& route_table() {
 
         {"GET", "/api/models/([^/]+)/analysis", Scope::inference, model_analysis},
         {"GET", "/api/models/([^/]+)/cache-profile", Scope::inference, model_cache_profile},
+        {"GET", "/api/models/([^/]+)/companion-reference", Scope::models, model_companion_reference},
         {"GET", "/api/models/([^/]+)/deletion", Scope::inference, model_deletion},
         {"POST", "/api/models/([^/]+)/delete", Scope::models, model_delete},
 
@@ -54,6 +55,8 @@ const std::vector<Route>& route_table() {
         {"GET", "/api/runtime/instances", Scope::inference, runtime_instances},
         {"GET", "/api/runtime/instances/([^/]+)", Scope::inference, runtime_instance},
         {"GET", "/api/runtime/resources", Scope::inference, runtime_resources},
+        {"GET", "/api/runtime/serving", Scope::inference, runtime_serving},
+        {"GET", "/api/runtime/listener", Scope::inference, runtime_listener},
         {"GET", "/api/runtime/model-aliases", Scope::inference, runtime_aliases_get},
         {"PUT", "/api/runtime/model-aliases", Scope::admin, runtime_aliases_put},
 
@@ -90,6 +93,7 @@ const std::vector<Route>& route_table() {
 
         // api/jobs.cpp
         {"GET", "/api/jobs", Scope::jobs, jobs},
+        {"GET", "/api/jobs/kinds", Scope::jobs, jobs_kinds},
         {"DELETE", "/api/jobs/completed", Scope::jobs, jobs_clear},
         {"DELETE", "/api/jobs/([0-9a-f-]{36})", Scope::jobs, job_delete},
         {"GET", "/api/jobs/([0-9a-f-]{36})", Scope::jobs, job_get},
@@ -120,6 +124,8 @@ const std::vector<Route>& route_table() {
         {"GET", "/v1/models/(.+)", Scope::inference, compat_model},
         {"POST", "/api/inference/requests/([0-9a-f-]{36})/cancel", Scope::inference, inference_cancel},
         {"POST", "/v1/chat/completions", Scope::inference, chat_completions},
+        {"POST", "/v1/decisions", Scope::inference, decisions},
+        {"POST", "/v1/systemone", Scope::inference, decisions},
 
         // api/sessions.cpp
         {"POST", "/api/sessions", Scope::inference, sessions_create},

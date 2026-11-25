@@ -23,6 +23,8 @@ struct MfqPromptCachePlan {
     std::string session_id;
     size_t stable_prefix_tokens = 0;
     bool cache_output_tokens = false;
+    size_t system_prefix_tokens = 0;
+    size_t minimum_cached_tokens = 0;
 };
 
 namespace tyloi::engine {
@@ -31,6 +33,7 @@ enum class InferenceInputErrorCode {
     Invalid,
     Unsupported,
     ContextLength,
+    PrefixCacheMiss,
 };
 
 class InferenceInputError final : public std::runtime_error {

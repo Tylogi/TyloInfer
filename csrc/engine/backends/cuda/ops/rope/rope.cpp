@@ -4,6 +4,7 @@
 #include "yarn.h"
 
 #include "engine/backends/cuda/ops/attention/launch.h"
+#include "engine/backends/cuda/native/resident_allocations.h"
 
 #include <algorithm>
 #include <array>
@@ -355,7 +356,7 @@ RotaryEmbedding::RotaryEmbedding(int64_t dimension, int64_t maximum, double base
                                bool fused,tyloi::ops::YarnScaling yarn)
     : dimension_(dimension), maximum_(maximum), base_(base), sections_(std::move(sections)),
       interleaved_(interleaved),yarn_(yarn) {
-    fused_ = fused && !yarn_.enabled();
+    fused_ = fused;
     if (!(dimension > 0 && dimension % 2 == 0 && maximum > 0 &&
                           std::isfinite(base) && base > 0))
         throw std::runtime_error("invalid rotary configuration");
@@ -368,7 +369,7 @@ RotaryEmbedding::RotaryEmbedding(int64_t dimension, int64_t maximum, double base
 
 bool RotaryEmbedding::fused() const {
     if (const auto* executor = Executor::active())
-        return executor->compute().rotary.value_or(fused_) && !yarn_.enabled();
+        return executor->compute().rotary.value_or(fused_);
     return fused_;
 }
 
@@ -377,6 +378,7 @@ RotaryEmbedding::Prepared RotaryEmbedding::prepare_parameters(const DenseTensor&
     std::lock_guard lock(prepared_mutex_);
     auto& cached = prepared_[value.get_device()];
     if (!cached.frequencies.defined()) {
+        ResidentAllocationScope resident;
         Prepared next;
         auto pair = ::tyloi::cuda::arange(pairs, value.options().dtype(::tyloi::kInt64));
         next.frequencies = ::tyloi::cuda::pow(::tyloi::cuda::full({pairs}, base_, value.options().dtype(::tyloi::kFloat32)),
@@ -401,14 +403,37 @@ RotaryEmbedding::Prepared RotaryEmbedding::prepare_parameters(const DenseTensor&
     return cached;
 }
 
+DenseTensor RotaryEmbedding::pool_normalized(const DenseTensor& index, const DenseTensor& weight,
+        const DenseTensor& positions, int64_t pool, double eps, const DenseTensor& completion_position,
+        const DenseTensor& first_position, bool complete_only) const {
+    if (!fused() || !index.is_cuda() || index.dim() != 3 || index.size(0) != 1 ||
+        index.size(1) <= 0 || pool <= 0 || index.size(1) % pool != 0)
+        return {};
+    const auto type = index.scalar_type();
+    const auto width = index.size(2) - (type == ::tyloi::kInt16 ? 2 : 0);
+    if (width < dimension_ || width > 256 ||
+        (type != ::tyloi::kFloat16 && type != ::tyloi::kFloat32 && type != ::tyloi::kInt16) ||
+        (positions.scalar_type() != ::tyloi::kInt32 && positions.scalar_type() != ::tyloi::kInt64))
+        return {};
+    const auto prepared = prepare_parameters(index);
+    auto output = ::tyloi::cuda::empty({1, index.size(1) / pool, index.size(2)}, index.options());
+    qsa_pool_rotary_cuda(index, weight.to(::tyloi::kFloat32).contiguous(), positions.contiguous(),
+        prepared.frequencies, prepared.axes, output, pool, maximum_, eps, yarn_attention_factor(yarn_),
+        completion_position, first_position, complete_only);
+    return output;
+}
+
 bool RotaryEmbedding::pool_normalized_into(const DenseTensor& index,const DenseTensor& weight,const DenseTensor& positions,
         const DenseTensor& cache_positions,const DenseTensor& output,int64_t pool,int64_t maximum,double eps) const {
-    if(!fused() || index.dim()!=3 || index.size(0)!=1 || index.size(2)>256 || index.size(2)<dimension_ ||
-        cache_positions.numel()>32 || (index.scalar_type()!=::tyloi::kFloat16 && index.scalar_type()!=::tyloi::kFloat32) ||
+    if (!fused() || !index.is_cuda() || index.dim() != 3 || index.size(0) != 1) return false;
+    const auto type = index.scalar_type();
+    const auto width = index.size(2) - (type == ::tyloi::kInt16 ? 2 : 0);
+    if(width > 256 || width < dimension_ || cache_positions.numel()>32 ||
+        (type != ::tyloi::kFloat16 && type != ::tyloi::kFloat32 && type != ::tyloi::kInt16) ||
         (positions.scalar_type()!=::tyloi::kInt32 && positions.scalar_type()!=::tyloi::kInt64))return false;
     const auto prepared=prepare_parameters(index);
     qsa_pool_rotary_cache_cuda(index,weight.to(::tyloi::kFloat32).contiguous(),positions.contiguous(),cache_positions,
-        prepared.frequencies,prepared.axes,output,pool,maximum,maximum_,eps);
+        prepared.frequencies,prepared.axes,output,pool,maximum,maximum_,eps,yarn_attention_factor(yarn_));
     return true;
 }
 
@@ -423,7 +448,7 @@ DenseTensor RotaryEmbedding::forward_normalized(const DenseTensor& value, const 
         ? positions.contiguous() : positions.to(::tyloi::kInt32).contiguous();
     return rotary_normalized_cached_cuda(value, weight.to(::tyloi::kFloat32).contiguous(), active_positions,
         prepared.frequencies, prepared.axes, maximum_, eps, key_cache, cache_positions,
-        projected_value, value_cache);
+        projected_value, value_cache, yarn_attention_factor(yarn_));
 }
 
 std::vector<DenseTensor> RotaryEmbedding::forward_normalized_grouped(
@@ -442,7 +467,8 @@ std::vector<DenseTensor> RotaryEmbedding::forward_normalized_grouped(
     auto active_positions=positions.scalar_type()==::tyloi::kInt32 || positions.scalar_type()==::tyloi::kInt64
         ? positions.contiguous():positions.to(::tyloi::kInt32).contiguous();
     return rotary_normalized_grouped_cuda(values,active_weights,active_positions,prepared.frequencies,
-        prepared.axes,maximum_,eps,cache_entry,key_cache,cache_positions,projected_value,value_cache);
+        prepared.axes,maximum_,eps,cache_entry,key_cache,cache_positions,projected_value,value_cache,
+        {},yarn_attention_factor(yarn_));
 }
 
 ::tyloi::DenseTensor RotaryEmbedding::forward(const DenseTensor &value, const DenseTensor &positions) const {
@@ -460,7 +486,7 @@ std::vector<DenseTensor> RotaryEmbedding::forward_normalized_grouped(
     if(fused()) {
         const auto prepared = prepare_parameters(value);
         return rotary_embedding_cached_cuda(input.contiguous(),positions.to(::tyloi::kInt32).contiguous(),
-            prepared.frequencies,prepared.axes,maximum_);
+            prepared.frequencies,prepared.axes,maximum_,yarn_attention_factor(yarn_));
     }
     auto f = input.to(::tyloi::kFloat32);
     auto pair = ::tyloi::cuda::arange(pairs, value.options().dtype(::tyloi::kInt64));

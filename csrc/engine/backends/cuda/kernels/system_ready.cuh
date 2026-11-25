@@ -37,4 +37,10 @@ __device__ __forceinline__ void wait_system_ready(const std::uint32_t* address) 
     __threadfence_system();
 #endif
 }
+
+__device__ __forceinline__ void wait_system_ready_at(const std::uint64_t* addresses, std::int64_t index) {
+    if (!addresses) return;
+    const auto word = static_cast<const volatile std::uint64_t*>(addresses)[index];
+    wait_system_ready(reinterpret_cast<const std::uint32_t*>(word));
+}
 }

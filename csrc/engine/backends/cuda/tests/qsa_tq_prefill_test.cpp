@@ -1,5 +1,6 @@
 
-#include "engine/backends/cuda/kernels/qsa_tq.h"
+#include "engine/backends/cuda/executor/executor.h"
+#include "engine/backends/cuda/kernels/attention/qsa/tq.h"
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/native/tensor/backend.h"
 #include "nlohmann/json.hpp"
@@ -160,6 +161,8 @@ int main() try {
     int devices = 0;
     if (cudaGetDeviceCount(&devices) != cudaSuccess || !devices)
         return 77;
+    tyloi::cuda::Executor executor({}, mfq_current_cuda_device());
+    auto scope = executor.enter();
     auto stream = tyloi::cuda::stream_from_pool(false);
     tyloi::cuda::StreamGuard guard(stream);
     ::tyloi::cuda::NoGradGuard nograd;

@@ -8,6 +8,7 @@ import type { useModelCatalog } from './useModelCatalog';
 export function ModelLoadPolicy({ catalog }: { catalog: ReturnType<typeof useModelCatalog> }) {
   const { tr } = useSettings();
   const { loadPinned, setLoadPinned, loadIdleTtl, setLoadIdleTtl } = catalog;
+  const artifact = catalog.artifacts.find(item => item.name === catalog.settingsModel);
   return (
     <TMPanel className="model-catalog-panel model-load-policy">
       <div className="panel-heading">
@@ -29,14 +30,25 @@ export function ModelLoadPolicy({ catalog }: { catalog: ReturnType<typeof useMod
             </option>)}
           </select>}
         />}
-        {catalog.runtime?.backend === 'cuda' && catalog.artifacts.some(item =>
-          item.name === catalog.settingsModel && item.structured_decisions) && <SettingRow
+        {(artifact?.jev_weight_policy ?? (catalog.runtime?.backend === 'cuda' && artifact?.structured_decisions)) && <SettingRow
           title={tr('全部载入显存', 'Load all Jev weights into VRAM')}
           detail={tr('默认仅保留两层权重缓冲，按层从 RAM 传入显存。开启后全部权重常驻显存，需要足够的空余显存。',
             'By default, two layer buffers stream weights from RAM. Enable to keep all weights in VRAM; sufficient free VRAM is required.')}
           trailing={<Switch label={tr('全部载入显存', 'Load all Jev weights into VRAM')}
             checked={catalog.loadContext.jev_weights === 'vram'}
             onCheckedChange={checked => catalog.setLoadContext({ ...catalog.loadContext, jev_weights: checked ? 'vram' : 'stream' })} />}
+        />}
+        {artifact?.manual_kv_settings && <SettingRow
+          title={tr('批处理并发数', 'Batch concurrency')}
+          detail={tr('限制此模型同时生成的请求数。填 0 使用单请求路径。', 'Maximum concurrent generation requests for this model. Use 0 for the single-request path.')}
+          trailing={<input type="number" aria-label={tr('批处理并发数', 'Batch concurrency')}
+            min={0} max={2147483647} step={1} value={catalog.loadContext.continuous_batching ?? ''} placeholder="0"
+            onChange={event => {
+              const received = event.currentTarget.value;
+              const count = Number(received);
+              if (received === '' || Number.isInteger(count) && count >= 0 && count <= 2147483647)
+                catalog.setLoadContext({ ...catalog.loadContext, continuous_batching: received === '' ? undefined : count });
+            }} />}
         />}
         <SettingRow
           title={tr('固定到内存', 'Pin in memory')}

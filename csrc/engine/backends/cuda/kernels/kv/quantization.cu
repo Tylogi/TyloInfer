@@ -12,7 +12,6 @@
 #include <map>
 #include <mutex>
 #include <tuple>
-#include <type_traits>
 #include <vector>
 
 namespace tyloi::cuda {
@@ -73,18 +72,12 @@ Tables tables(int width, int bits, bool value, const ::tyloi::Device& device) {
     TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(mfq_get_current_cuda_stream()));
     cached.emplace(key,result);return result;
 }
-template<class Input>
-__global__ void encode_kernel(const Input* input,uint32_t* out,const float* centers,const float* signs,
+template<class Input> __global__ void encode_kernel(const Input* input,uint32_t* out,const float* centers,const float* signs,
         int d,int w,int bits,int packed,int input_stride,int output_stride) {
     const int lane=threadIdx.x,row=blockIdx.x;
     __shared__ float work[1024],norms[1024];
     __shared__ uint32_t codes[1024];
-    float x=0.f;
-    if (lane<d) {
-        const auto value=input[int64_t(row)*input_stride+lane];
-        if constexpr (std::is_same_v<Input,__half>) x=__half2float(value);
-        else x=value;
-    }
+    const float x=lane<d?float(input[int64_t(row)*input_stride+lane]):0.f;
     work[lane]=x*signs[lane];norms[lane]=x*x;__syncthreads();
     for(int stride=w/2;stride;stride/=2){if(lane<stride)norms[lane]+=norms[lane+stride];__syncthreads();}
     const float norm=sqrtf(norms[0]);
@@ -110,11 +103,10 @@ __device__ float code(const uint32_t* row,int d,int bits,const float* centers) {
     if(shift+bits>32)value|=row[2+offset/32]<<(32-shift);
     return centers[value&((1u<<bits)-1)];
 }
-template<class Output>
-__global__ void decode_kernel(const uint32_t* input,Output* out,const float* centers,const float* signs,
-        int d,int w,int bits,int input_stride,int output_stride,int capacity,const int32_t* lengths) {
+template<class Output> __global__ void decode_kernel(const uint32_t* input,Output* out,const float* centers,const float* signs,
+        int d,int w,int bits,int input_stride,int output_stride,int capacity=0,const int32_t* lengths=nullptr) {
     const int lane=threadIdx.x,row=blockIdx.x;
-    if (lengths && row%capacity>=lengths[row/capacity]) return;
+    if(lengths && row%capacity>=lengths[row/capacity])return;
     __shared__ float work[1024];
     const auto* source=input+int64_t(row)*input_stride;
     work[lane]=code(source,lane,bits,centers);__syncthreads();
@@ -122,11 +114,7 @@ __global__ void decode_kernel(const uint32_t* input,Output* out,const float* cen
         const float a=work[lane&~stride],b=work[lane|stride];__syncthreads();
         work[lane]=(lane&stride)?a-b:a+b;__syncthreads();
     }
-    if(lane<d) {
-        const float value=work[lane]*signs[lane]*__uint_as_float(source[0])/sqrtf(float(w));
-        if constexpr (std::is_same_v<Output,__half>) out[int64_t(row)*output_stride+lane]=__float2half_rn(value);
-        else out[int64_t(row)*output_stride+lane]=value;
-    }
+    if(lane<d)out[int64_t(row)*output_stride+lane]=Output(work[lane]*signs[lane]*__uint_as_float(source[0])/sqrtf(float(w)));
 }
 struct CacheView {
     const uint32_t* data;
@@ -270,68 +258,74 @@ std::string cuda_kv_quantization_tag(){auto q=cuda_kv_quantization();return q.en
     if(rows)encode_kernel<<<unsigned(rows),w,0,mfq_get_current_cuda_stream()>>>(input.data_ptr<float>(),reinterpret_cast<uint32_t*>(output.data_ptr()),table.centers.data_ptr<float>(),table.signs.data_ptr<float>(),d,w,bits,p,d,p);
     TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();return output;
 }
-::tyloi::DenseTensor cuda_kv_encode_mla(const ::tyloi::DenseTensor& source,int latent,int rotary,int bits) {
-    const auto latent_words=cuda_kv_packed_width(latent,bits);
-    const auto rotary_words=cuda_kv_packed_width(rotary,bits);
-    const auto width=latent+rotary,packed=latent_words+rotary_words;
-    TYLOINFER_RUNTIME_CHECK(source.is_cuda() && source.dim()==3 && source.scalar_type()==::tyloi::kFloat16 &&
-        source.is_contiguous() && source.size(2)==width,"invalid MLA cache input");
-    const auto count=source.numel()/width;
-    TYLOINFER_RUNTIME_CHECK(count<=std::numeric_limits<int>::max(),"MLA KV encode grid overflow");
-    MfqCudaGuard guard(source.get_device());
-    auto output=::tyloi::cuda::empty({source.size(0),source.size(1),packed},source.options().dtype(::tyloi::kInt32));
-    if (!count) return output;
-    const auto* input=reinterpret_cast<const __half*>(source.data_ptr());
-    auto* destination=reinterpret_cast<uint32_t*>(output.data_ptr());
-    const auto encode=[&](int dim,int words,int input_offset,int output_offset) {
-        const auto rotation=rotation_width(dim);
-        const auto table=tables(rotation,bits,false,source.device());
-        encode_kernel<<<unsigned(count),rotation,0,mfq_get_current_cuda_stream()>>>(input+input_offset,
-            destination+output_offset,table.centers.data_ptr<float>(),table.signs.data_ptr<float>(),
-            dim,rotation,bits,words,width,packed);
-        TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
-    };
-    encode(latent,latent_words,0,0);
-    encode(rotary,rotary_words,latent,latent_words);
-    return output;
-}
 ::tyloi::DenseTensor cuda_kv_decode(const ::tyloi::DenseTensor& source,int d,int bits,bool value,::tyloi::ScalarType dtype) {
     const int w=rotation_width(d),p=cuda_kv_packed_width(d,bits);
     if (!(source.is_cuda()&&source.dim()>0&&source.scalar_type()==::tyloi::kInt32&&source.size(-1)==p))
         throw std::runtime_error("invalid packed TurboQuant tensor");
     MfqCudaGuard guard(source.get_device());auto input=source.contiguous();auto shape=source.sizes().vec();shape.back()=d;
     auto output=::tyloi::cuda::empty(shape,source.options().dtype(::tyloi::kFloat32));const auto rows=source.numel()/p;
-    TYLOINFER_RUNTIME_CHECK(rows<=std::numeric_limits<int>::max(),"TurboQuant decode grid overflow");auto table=tables(w,bits,value,source.device());
-    if(rows)decode_kernel<<<unsigned(rows),w,0,mfq_get_current_cuda_stream()>>>(reinterpret_cast<const uint32_t*>(input.data_ptr()),output.data_ptr<float>(),table.centers.data_ptr<float>(),table.signs.data_ptr<float>(),d,w,bits,p,d,0,nullptr);
+    if (!(rows<=std::numeric_limits<int>::max()))
+        throw std::runtime_error("TurboQuant decode grid overflow");auto table=tables(w,bits,value,source.device());
+    if(rows)decode_kernel<<<unsigned(rows),w,0,mfq_get_current_cuda_stream()>>>(reinterpret_cast<const uint32_t*>(input.data_ptr()),output.data_ptr<float>(),table.centers.data_ptr<float>(),table.signs.data_ptr<float>(),d,w,bits,p,d);
     TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();return output.to(dtype);
 }
-::tyloi::DenseTensor cuda_kv_decode_mla(const ::tyloi::DenseTensor& source,int latent,int rotary,int bits,const ::tyloi::DenseTensor& lengths) {
-    const auto latent_words=cuda_kv_packed_width(latent,bits);
-    const auto packed=latent_words+cuda_kv_packed_width(rotary,bits);
-    TYLOINFER_RUNTIME_CHECK(source.is_cuda() && source.dim()==3 && source.scalar_type()==::tyloi::kInt32 &&
-        source.is_contiguous() && source.size(2)==packed,"invalid compact MLA cache");
-    const auto count=source.numel()/packed;
-    TYLOINFER_RUNTIME_CHECK(count<=std::numeric_limits<int>::max(),"MLA KV decode grid overflow");
-    const auto bounded=lengths.defined();
-    TYLOINFER_RUNTIME_CHECK(!bounded || (lengths.device()==source.device() && lengths.dim()==1 &&
-        lengths.scalar_type()==::tyloi::kInt32 && lengths.is_contiguous() && lengths.size(0)==source.size(0)),
-        "invalid compact MLA cache lengths");
+DenseTensor cuda_kv_encode_latent(const DenseTensor& source, int latent, int rotary, int bits) {
+    if (!source.is_cuda() || source.dim() < 2 || source.scalar_type() != kFloat16 ||
+            !source.is_contiguous() || source.size(-1) != int64_t(latent) + rotary)
+        throw std::invalid_argument("invalid latent KV input");
+    const auto latent_words = cuda_kv_packed_width(latent, bits);
+    const auto rotary_words = cuda_kv_packed_width(rotary, bits);
+    const auto width = latent + rotary, packed = latent_words + rotary_words;
+    const auto rows = source.numel() / width;
+    if (rows > std::numeric_limits<int>::max()) throw std::overflow_error("latent KV encode grid overflow");
     MfqCudaGuard guard(source.get_device());
-    auto output=::tyloi::cuda::empty({source.size(0),source.size(1),latent+rotary},source.options().dtype(::tyloi::kFloat16));
-    if (!count) return output;
-    const auto* input=reinterpret_cast<const uint32_t*>(source.data_ptr());
-    auto* destination=reinterpret_cast<__half*>(output.data_ptr());
-    const auto* sizes=bounded?lengths.data_ptr<int32_t>():nullptr;
-    const auto decode=[&](int dim,int input_offset,int output_offset) {
-        const auto width=rotation_width(dim);
-        const auto table=tables(width,bits,false,source.device());
-        decode_kernel<<<unsigned(count),width,0,mfq_get_current_cuda_stream()>>>(input+input_offset,
-            destination+output_offset,table.centers.data_ptr<float>(),table.signs.data_ptr<float>(),
-            dim,width,bits,packed,latent+rotary,int(source.size(1)),sizes);
+    auto shape = source.sizes().vec();
+    shape.back() = packed;
+    auto output = cuda::empty(shape, source.options().dtype(kInt32));
+    const auto launch = [&](int dim, int words, int input_offset, int output_offset) {
+        const int rotation = rotation_width(dim);
+        const auto table = tables(rotation, bits, false, source.device());
+        encode_kernel<<<unsigned(rows), rotation, 0, mfq_get_current_cuda_stream()>>>(
+            source.data_ptr<__half>() + input_offset, output.data_ptr<uint32_t>() + output_offset,
+            table.centers.data_ptr<float>(), table.signs.data_ptr<float>(), dim, rotation, bits, words, width, packed);
         TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
     };
-    decode(latent,0,0);
-    decode(rotary,latent_words,latent);
+    if (rows) {
+        launch(latent, latent_words, 0, 0);
+        launch(rotary, rotary_words, latent, latent_words);
+    }
+    return output;
+}
+
+DenseTensor cuda_kv_decode_latent(const DenseTensor& source, int latent, int rotary, int bits, const DenseTensor& lengths) {
+    const auto latent_words = cuda_kv_packed_width(latent, bits);
+    const auto packed = latent_words + cuda_kv_packed_width(rotary, bits);
+    if (!source.is_cuda() || source.dim() < 2 || source.scalar_type() != kInt32 ||
+            !source.is_contiguous() || source.size(-1) != packed)
+        throw std::invalid_argument("invalid packed latent KV input");
+    const auto rows = source.numel() / packed;
+    if (rows > std::numeric_limits<int>::max()) throw std::overflow_error("latent KV decode grid overflow");
+    if(lengths.defined() && (source.dim()!=3 || lengths.device()!=source.device() || lengths.dim()!=1 ||
+            lengths.scalar_type()!=kInt32 || !lengths.is_contiguous() || lengths.size(0)!=source.size(0)))
+        throw std::invalid_argument("invalid latent KV populated lengths");
+    MfqCudaGuard guard(source.get_device());
+    const auto width = latent + rotary;
+    auto shape = source.sizes().vec();
+    shape.back() = width;
+    auto output = cuda::empty(shape, source.options().dtype(kFloat16));
+    const auto launch = [&](int dim, int input_offset, int output_offset) {
+        const int rotation = rotation_width(dim);
+        const auto table = tables(rotation, bits, false, source.device());
+        decode_kernel<<<unsigned(rows), rotation, 0, mfq_get_current_cuda_stream()>>>(
+            source.data_ptr<uint32_t>() + input_offset, output.data_ptr<__half>() + output_offset,
+            table.centers.data_ptr<float>(), table.signs.data_ptr<float>(), dim, rotation, bits, packed, width,
+            lengths.defined()?int(source.size(1)):0,lengths.defined()?lengths.data_ptr<int32_t>():nullptr);
+        TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
+    };
+    if (rows) {
+        launch(latent, 0, 0);
+        launch(rotary, latent_words, latent);
+    }
     return output;
 }
 void cuda_kv_write_paged(const QuantizedKvPages& pages,const ::tyloi::DenseTensor& keys,const ::tyloi::DenseTensor& values,const ::tyloi::DenseTensor& positions) {

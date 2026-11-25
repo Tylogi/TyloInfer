@@ -60,6 +60,7 @@ tyloi::Tensor tyloi::weights::Cache::routed_tq(
         auto cache = std::make_shared<TqCache>(bytes, data_->host_bytes, data_->host_limit,
             !explicit_budget, data_->exec);
         ::tyloi::register_host_cache(cache);
+        data_->routed_pools.emplace_back(cache);
         data_->tq = std::move(cache);
     }
     auto cache = data_->tq;
@@ -70,6 +71,6 @@ tyloi::Tensor tyloi::weights::Cache::routed_tq(
     result->input = input;
     result->slices = std::move(slices);
     result->source_id = cache->add(std::move(table), output,
-        !parallel.enabled() && name.starts_with("predictor."));
+        !parallel.enabled() && name.starts_with("predictor."), name);
     return result;
 }

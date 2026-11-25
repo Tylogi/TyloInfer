@@ -1,10 +1,13 @@
+#include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/executor/options.h"
-#include "engine/backends/cuda/native/scope.h"
+#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/native/tensor/backend.h"
 
 #include <barrier>
+#include <chrono>
 #include <cstdlib>
 #include <iostream>
+#include <memory>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -20,9 +23,8 @@ void set_option(const char* name, const char* value) {
 // active one: launch a slow host callback and retire the context set.
 static void check_drain() {
     using namespace tyloi::cuda;
-    using namespace tyloi;
-    ContextSet contexts;
-    ContextGuard guard(contexts);
+    tyloi::cuda::Executor executor({}, 0);
+    auto scope = executor.enter();
     auto auxiliary = stream_from_pool(false, 0);
     StreamGuard active(auxiliary);
     Event finished;
@@ -30,23 +32,25 @@ static void check_drain() {
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }, nullptr));
     finished.record(auxiliary.stream());
-    contexts.clear();
+    executor.contexts().clear();
     if (!finished.ready()) throw std::runtime_error("reset missed an auxiliary consumer");
 }
 
-// Each thread guards its own ContextSet: contexts, streams, BLAS handles and
+// Each thread enters its own Executor: contexts, streams, BLAS handles and
 // graph captures must stay isolated, and nested guards must not leak streams.
 static void check_contexts() {
     using namespace tyloi::cuda;
     using namespace tyloi;
-    ContextSet context_sets[2];
+    std::unique_ptr<tyloi::cuda::Executor> executors[2];
     std::shared_ptr<Context> contexts[2];
     std::barrier ready(2);
     std::exception_ptr errors[2];
     std::thread workers[2];
     for (int i = 0; i < 2; ++i) workers[i] = std::thread([&, i] {
         try {
-            CudaScope scope(0, context_sets[i]);
+            auto& executor = executors[i];
+            executor = std::make_unique<tyloi::cuda::Executor>(tyloi::cuda::Executor::Options{}, 0);
+            auto scope = executor->enter();
             contexts[i] = default_context(0);
             auto options = TensorOptions().device(kCUDA).dtype(kFloat32);
             auto input = full({32, 32}, double(i + 1), options);
@@ -87,21 +91,24 @@ static void check_contexts() {
          contexts[0]->memory_pool() == contexts[1]->memory_pool()))
         throw std::runtime_error("Engine native resources are shared");
     {
-        CudaScope first(0, context_sets[0]);
+        auto first = executors[0]->enter();
         auto stream = stream_from_pool(false, 0);
         StreamGuard active(stream);
-        { CudaScope same(0, context_sets[0]);
-          if (current_stream().stream() != stream.stream())
+        { auto same = executors[0]->enter();
+          if (&tyloi::cuda::Executor::current() != executors[0].get() ||
+              current_stream().stream() != stream.stream())
             throw std::runtime_error("same Engine lost its stream override"); }
-        { CudaScope second(0, context_sets[1]);
-          if (current_stream().stream() == stream.stream())
+        { auto second = executors[1]->enter();
+          if (&tyloi::cuda::Executor::current() != executors[1].get() ||
+              current_stream().stream() == stream.stream())
             throw std::runtime_error("nested Engine inherited a stream override"); }
-        if (current_stream().stream() != stream.stream())
+        if (&tyloi::cuda::Executor::current() != executors[0].get() ||
+            current_stream().stream() != stream.stream())
             throw std::runtime_error("Engine scope did not restore its stream");
     }
     contexts[0].reset();
-    context_sets[0].clear();
-    CudaScope survivor(0, context_sets[1]);
+    executors[0].reset();
+    auto survivor = executors[1]->enter();
     auto value = full({4}, 3.0, TensorOptions().device(kCUDA));
     if (value.sum().item<float>() != 12.0f)
         throw std::runtime_error("peer Engine teardown changed survivor");
@@ -109,7 +116,7 @@ static void check_contexts() {
 #endif
 
 int main() try {
-    using namespace tyloi::cuda::runtime_options;
+    using namespace tyloi::cuda::options;
     // Presence, first-character and exact-value controls have distinct meanings.
     set_option("TYLOINFER_NINT_ROUTE_ROW_WORKSPACE", nullptr);
     if (nint_route_row_workspace()) return 1;

@@ -19,14 +19,15 @@ public:
     void activate(models::BatchState&) override;
     void release(models::BatchState&) override;
     BatchGrowth decode_growth(std::span<const BatchRow>) const override;
+    BatchGrowth step_growth(std::span<const BatchGrowthRow>, const ForwardOptions&) const override;
     void prepare_decode(std::span<const BatchRow>) override;
     std::size_t prefill_row_bytes() const override;
     StepSequence<std::vector<Decoded>> prefill(std::vector<models::BatchState*>, std::vector<Tensor>) override;
-    StepSequence<std::vector<Decoded>> verify(std::vector<models::BatchState*>, std::vector<Tensor>) override;
+    StepSequence<std::vector<Decoded>> verify(std::vector<models::BatchState*>, std::vector<Tensor>,
+        std::span<const VerificationRow>) override;
     Tensor decode(std::span<const BatchRow>, Tensor ids, const Tensor& host_ids) override;
     StepSequence<std::unique_ptr<Plan>> plan(std::span<const BatchRow>, bool) override { return {}; }
-    StepSequence<std::optional<Tensor>> capture(std::span<const BatchRow>, const Tensor&,
-        const Tensor&, bool, const Plan&) override { return {}; }
+    StepSequence<std::optional<Tensor>> capture(std::span<const BatchRow>, const Tensor&, bool, const Plan&) override { return {}; }
     void clear() override {}
     engine::Metrics metrics() const override;
 

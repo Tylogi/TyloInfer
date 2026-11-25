@@ -11,8 +11,10 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -45,6 +47,19 @@ void test_jinja_template_arguments() {
         try { render(source); } catch (const std::exception &) { failed = true; }
         require(failed, "Jinja invalid dictionary arguments were accepted");
     }
+}
+
+void test_jinja_string_format() {
+    const std::string source = "{{ 'L{{{}}}.{}'.format(payload, 7) }}";
+    jinja::context context(source);
+    context.set_val("payload", jinja::mk_val<jinja::value_string>(jinja::string("<data>", true)));
+    const auto program = jinja::parse_from_tokens(jinja::lexer().tokenize(source));
+    const auto output = jinja::runtime::gather_string_parts(jinja::runtime(context).execute(program))->as_string();
+    require(output.str() == "L{<data>}.7", "Jinja string format did not expand fields and escaped braces");
+    std::string user_input;
+    for (const auto & part : output.parts)
+        if (part.is_input) user_input += part.val;
+    require(user_input == "<data>", "Jinja string format lost input provenance");
 }
 
 constexpr const char * kTekkenRegex =
@@ -157,9 +172,29 @@ std::filesystem::path write_tokenizer_fixture() {
     return path;
 }
 
+void render_embedded_template(const char * path) {
+    std::unique_ptr<mfq_text_context, decltype(&mfq_text_free)> context(mfq_text_load_file(path), mfq_text_free);
+    require(context != nullptr, "cannot load tokenizer metadata");
+    require(mfq_text_get_chat_template(context.get(), nullptr) != nullptr, "tokenizer has no embedded chat template");
+    auto templates = common_chat_templates_init(context.get(), "");
+    common_chat_templates_inputs inputs;
+    inputs.messages = {{"user", "Suggest a short checklist for a library opening in the morning."}};
+    const auto applied = common_chat_templates_apply(templates.get(), inputs);
+    require(!applied.prompt.empty(), "embedded chat template rendered an empty prompt");
+    std::printf("rendered_prompt_bytes=%zu generation_prompt_bytes=%zu\n",
+        applied.prompt.size(), applied.generation_prompt.size());
+}
+
 }  // namespace
 
-int main() try {
+int main(int argc, char ** argv) try {
+    if (argc == 3 && std::string_view(argv[1]) == "--render-template") {
+        render_embedded_template(argv[2]);
+        return 0;
+    }
+    require(argc == 1, "expected --render-template and a GGUF path");
+    test_jinja_dictionary_arguments();
+    test_jinja_string_format();
     test_jinja_template_arguments();
     test_tekken_regex_split();
     const auto path = write_tokenizer_fixture();

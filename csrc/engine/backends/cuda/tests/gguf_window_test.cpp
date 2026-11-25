@@ -1,5 +1,5 @@
-#include "../kernels/gguf.h"
-#include "../kernels/gguf_window.h"
+#include "engine/backends/cuda/kernels/projection/gguf/linear.h"
+#include "engine/backends/cuda/kernels/projection/gguf/window.h"
 #include "components/ggml/include/ggml.h"
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>

@@ -1,12 +1,43 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createCoreBridge } from '../core-bridge.js';
+import { createCoreBridge, discoverProviderModels } from '../core-bridge.js';
 
 const id = '11111111-1111-4111-8111-111111111111';
 const owner = { principal: { kind: 'owner' } };
 const health = { service: 'tyloinfer-server', protocol_version: '1.0' };
 const json = (value, status = 200) => Response.json(value, { status });
 const job = (status = 'running', extra = {}) => ({ id, kind: 'model.load', status, cancel_requested: false, ...extra });
+test('auto discovery uses native loaded chat instances, aliases and unique selectors', async () => {
+  const other = '22222222-2222-4222-8222-222222222222';
+  const loaded = (model, instance_id = id) => ({ model, instance_id, state: 'loaded' });
+  const calls = [];
+  const responses = {
+    '/health': { ...health, management_api: '/api' },
+    '/api/runtime/instances': { data: [
+      { ...loaded('fixture'), context_size: 8192, default_max_tokens: 4096 },
+      loaded('duplicate'), loaded('duplicate', other),
+      { ...loaded('decision'), capabilities: { features: { text: false } } },
+      { ...loaded('stopping'), state: 'unloading' },
+    ] },
+    '/api/runtime/model-aliases': { aliases: { fixture: 'chat' } },
+  };
+  assert.deepEqual(await discoverProviderModels(path => {
+    calls.push(path);
+    return responses[path];
+  }), [{ id: 'chat', contextWindow: 8192, maxTokens: 4096 }, { id }, { id: other }]);
+  assert.deepEqual(calls, ['/health', '/api/runtime/instances', '/api/runtime/model-aliases']);
+});
+test('auto discovery keeps the legacy route and rejects malformed inventories', async () => {
+  const models = { data: [{ id: 'fixture' }, { id: 'fixture' }] };
+  const responses = {
+    '/health': health,
+    '/api/v1/runtime/models': models,
+    '/api/v1/runtime/model-aliases': { aliases: { fixture: 'chat' } },
+  };
+  assert.deepEqual(await discoverProviderModels(path => responses[path]), [{ id: 'chat' }]);
+  models.data.push({ id: 123 });
+  assert.equal(await discoverProviderModels(path => responses[path]), null);
+});
 function harness(route, options = {}) {
   const calls = [];
   const bridge = createCoreBridge({
@@ -20,6 +51,39 @@ function harness(route, options = {}) {
   });
   return { calls, call: (endpoint, payload, signal = new AbortController().signal, peer = owner) => bridge(endpoint, payload, signal, peer) };
 }
+
+test('native model loads resolve the catalog artifact and preserve checked model options', async () => {
+  const artifact = 'a'.repeat(32);
+  const h = harness((url, init) => {
+    if (url.pathname === '/api/models') return json({ data: [{ id: artifact, name: 'fixture', manual_kv_settings: true, sparse_attention: true }] });
+    assert.equal(url.pathname, '/api/models/load');
+    assert.deepEqual(JSON.parse(init.body), { artifact_id: artifact,
+      requirements: { context_size: 32768, continuous_batching: 4, context_management: { automatic: false, qsa_mode: 'affine8' } },
+      policy: { pin: true } });
+    return json({ status: 'accepted', operation_id: id }, 202);
+  }, { health: { ...health, management_api: '/api' } });
+  const result = await h.call('models/load', { request: { model: 'fixture', context_size: 32768, pin: true,
+    continuous_batching: 4, context_management: { reserve_percent: 10, precision: 8, vram_preallocated: true } } });
+  assert.equal(result.ok, true);
+  assert.equal(result.value.operation_id, id);
+});
+
+test('native model loads forward a draft artifact ID and reject instance replacement', async () => {
+  const artifact = 'a'.repeat(32);
+  const draft = 'b'.repeat(32);
+  const h = harness((url, init) => {
+    if (url.pathname === '/api/models') return json({ data: [{ id: artifact, name: 'fixture' }] });
+    assert.equal(url.pathname, '/api/models/load');
+    assert.deepEqual(JSON.parse(init.body), { artifact_id: artifact, dflash2_artifact_id: draft,
+      requirements: {}, policy: { pin: false } });
+    return json({ status: 'accepted', operation_id: id }, 202);
+  }, { health: { ...health, management_api: '/api' } });
+  const request = { model: 'fixture', dflash2_artifact_id: draft };
+  assert.equal((await h.call('models/load', { request })).ok, true);
+  assert.equal((await h.call('models/load', { request: { ...request, replace_instance_id: id } })).error.code,
+    'tyloinfer/operation-not-supported');
+  assert.equal(h.calls.filter(call => call.method === 'POST').length, 1);
+});
 
 test('large expert analysis keeps its full response while other reads retain the shared limit', async () => {
   const artifact = 'a'.repeat(32);

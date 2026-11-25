@@ -1,6 +1,6 @@
 #include "engine/models/qwen4_exp/ops.h"
 #include "engine/models/qwen4_exp/state.h"
-#include "engine/models/qwen4_exp/taps.h"
+#include "engine/models/common/target_taps.h"
 #include "engine/models/common/mtp.h"
 #include "engine/weights/cache/workspace.h"
 
@@ -94,7 +94,7 @@ Tensor Model::forward(Input input, models::State& state_value, const ForwardOpti
     const auto* mtp = predictor();
     const auto targets = device.is_cuda() && input.raw_hidden && mtp
         ? mtp->target_layers() : std::span<const std::int64_t>{};
-    Taps taps(targets, metadata.hc_mult, device);
+    TargetTaps taps(targets, metadata.hc_mult, device);
     state->begin_forward();
     const auto trace = [&] {
         if (input.trace) input.trace->push_back(ops::clone(ops::cast(ops::copy(hidden, device), kFloat32)));

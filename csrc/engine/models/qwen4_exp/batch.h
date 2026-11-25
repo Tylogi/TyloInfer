@@ -15,12 +15,13 @@ public:
     bool supports_mtp() const noexcept override { return true; }
     bool supports_packed() const override { return true; }
     std::size_t prefill_row_bytes() const override;
+    bool supports_prefill_workspace_loan() const override;
     StepSequence<std::vector<Decoded>> prefill(std::vector<BatchState*>, std::vector<Tensor>) override;
-    StepSequence<std::vector<Decoded>> verify(std::vector<BatchState*>, std::vector<Tensor>) override;
+    StepSequence<std::vector<Decoded>> verify(std::vector<BatchState*>, std::vector<Tensor>,
+        std::span<const VerificationRow>) override;
     Tensor decode(std::span<const BatchRow>, Tensor ids, const Tensor& host_ids) override;
     StepSequence<std::unique_ptr<Plan>> plan(std::span<const BatchRow>, bool) override { return {}; }
-    StepSequence<std::optional<Tensor>> capture(std::span<const BatchRow>, const Tensor&,
-        const Tensor&, bool, const Plan&) override { return {}; }
+    StepSequence<std::optional<Tensor>> capture(std::span<const BatchRow>, const Tensor&, bool, const Plan&) override { return {}; }
     void clear() override {}
     engine::Metrics metrics() const override { return {}; }
 protected:

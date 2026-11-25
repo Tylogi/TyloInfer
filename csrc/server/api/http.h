@@ -6,6 +6,7 @@
 #include "errors.h"
 #include "httplib.h"
 #include "instance.h"
+#include "engine/config.h"
 #include <algorithm>
 #include <cctype>
 #include <atomic>
@@ -14,13 +15,16 @@
 #include <optional>
 
 namespace tyloi::server {
-inline constexpr std::size_t http_workers = 4;
+inline constexpr std::size_t http_initial_workers = 4;
+inline constexpr std::size_t http_stream_limit = engine::max_continuous_batch_sequences;
+// Keep one worker available to serve control requests while streams are active.
+inline constexpr std::size_t http_max_workers = http_stream_limit + 1;
 // Every API route except a media upload stays under this request body cap.
 inline constexpr std::size_t json_payload_bytes = 1024 * 1024;
 struct StreamSlot {
     std::shared_ptr<std::atomic<std::size_t>> active;
     explicit StreamSlot(std::shared_ptr<std::atomic<std::size_t>> count) : active(std::move(count)) {
-        if (active->fetch_add(1) >= http_workers - 1) {
+        if (active->fetch_add(1) >= http_stream_limit) {
             --*active;
             throw ApiError(429, "stream_connections_full", "server streaming connections are full");
         }

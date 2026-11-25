@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/models/common/loop.h"
 #include "engine/models/common/vision/grid_vision.h"
 #include "engine/models/source/legacy_names.h"
 #include "engine/models/source/model_graph.h"
@@ -15,7 +16,16 @@
 
 namespace tyloi::models::qwen35 {
 
+struct LoopConfig {
+    LoopLayerPlan layers;
+    std::int64_t mhc_start, mhc_end;
+    int iterations;
+    float pre_scale;
+    bool fixed_identity;
+};
+
 struct Config : ModelConfig {
+    std::optional<LoopConfig> loop;
     TensorLayout legacy_tensor_layout;
     std::string text_model_type;
     tyloi::ops::YarnScaling yarn;

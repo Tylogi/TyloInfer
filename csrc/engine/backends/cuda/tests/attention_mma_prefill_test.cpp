@@ -1,7 +1,7 @@
-#include "engine/backends/cuda/kernels/mfq_cuda_attention_ops.h"
-#include "engine/backends/cuda/native/context.h"
-#include "engine/backends/cuda/executor/decode_window.h"
-#include "engine/backends/cuda/executor/graph_pool_lease.h"
+#include "engine/backends/cuda/ops/attention/launch.h"
+#include "engine/backends/cuda/executor/executor.h"
+#include "engine/backends/cuda/native/graph.h"
+#include "engine/backends/cuda/native/tensor/backend.h"
 
 #include <algorithm>
 #include <cmath>
@@ -72,8 +72,8 @@ int main() try {
         throw std::runtime_error("cannot query CUDA capabilities");
     // The shared 32-column FP16 MMA body requires Volta instructions.
     if (properties.major < 7) return 77;
-    const auto stream = mfq_current_cuda_stream();
-    auto pool = tyloi::cuda::GraphPoolLease::acquire(tyloi::cuda::default_context(device), stream);
+    tyloi::cuda::Executor executor({}, device);
+    auto scope = executor.enter();
     ::tyloi::cuda::NoGradGuard guard;
     const auto cpu = ::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(::tyloi::kFloat32);
     Errors errors;
@@ -94,9 +94,14 @@ int main() try {
         const auto check = [&] { verify(output, q, k, v, errors); ++cases; };
         body(); check();
         if (dynamic) {
-            tyloi::cuda::DecodeWindow graph(stream);
-            graph.capture(body, [] {}, [&] { output = {}; });
-            for (float factor : {.25f, -.5f, 0.f}) { q.copy_(q * factor); graph.run(); check(); }
+            tyloi::cuda::Graph graph;
+            graph.prepare_memory();
+            body();
+            output = {};
+            graph.capture_begin();
+            body();
+            graph.capture_end();
+            for (float factor : {.25f, -.5f, 0.f}) { q.copy_(q * factor); graph.replay(); check(); }
         }
     };
     for (int ratio : {1, 2, 3, 6, 12})

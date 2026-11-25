@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/tensor/tensor.h"
+#include "engine/ops/mhc.h"
 
 #include <span>
 
@@ -73,5 +74,8 @@ void index_fill(Tensor& value, std::int64_t dim, const Tensor& indices, double n
 Tensor expand(const Tensor& value, std::span<const std::int64_t> shape);
 Tensor unsqueeze(const Tensor& value, std::int64_t dim);
 Tensor select(const Tensor& value, std::int64_t dim, std::int64_t index);
+tyloi::ops::TwoStreamMix mix_two_streams(const Tensor& streams, const Tensor& function, const Tensor& bias,
+    float pre_scale, int iterations, bool fixed_identity);
+Tensor merge_two_streams(const Tensor& streams, const Tensor& branch, const tyloi::ops::TwoStreamMix& mix);
 
 }  // namespace tyloi::metal::ops

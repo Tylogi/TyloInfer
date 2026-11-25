@@ -10,6 +10,9 @@ export interface ModelArtifact {
   owned_file_bytes?: number | null;
   gguf_companion_required?: boolean;
   structured_decisions?: boolean;
+  sparse_attention?: boolean;
+  manual_kv_settings?: boolean;
+  jev_weight_policy?: boolean;
   jev_weight_memory?: {
     stream_vram_bytes: number;
     stream_ram_bytes: number;
@@ -22,6 +25,7 @@ export interface ModelArtifact {
   estimated_weight_bytes_by_role?: Partial<Record<'dense' | 'experts' | 'embedding', number>>;
   ssd_ple_bytes?: number | null;
   context_capacity?: number | null;
+  yarn_context_capacity?: number | null;
   tensor_count: number;
   record_count: number;
   dtypes: string[];

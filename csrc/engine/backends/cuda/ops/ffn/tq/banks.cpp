@@ -1,12 +1,19 @@
 #include "engine/backends/cuda/ops/ffn/tq/banks.h"
+#include "engine/backends/cuda/ops/ffn/graph.h"
+#include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/native/profile.h"
 #include "engine/backends/cuda/executor/tq/resources.h"
 #include "engine/backends/cuda/executor/graph/window.h"
+#include "engine/backends/cuda/executor/graph/routed.h"
+#include "engine/backends/cuda/executor/graph/routed_resident.h"
 #include "engine/backends/cuda/executor/options.h"
 #include "engine/weights/tq/cache.h"
+#include "engine/weights/cache/routed_storage.h"
 #include "engine/weights/moe/routed_groups.h"
+#include "engine/weights/moe/prepare/prefill_uploads.h"
 #include "engine/backends/cuda/ops/projection/tq/layout.h"
 #include "engine/backends/cuda/ops/ffn/tq/routed.h"
+#include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/native/memory.h"
 #include "components/error.h"
 #include "env.h"
@@ -20,6 +27,8 @@
 #include <climits>
 #include <cstring>
 #include <cstdio>
+#include <numeric>
+#include <optional>
 #include <stdexcept>
 #include <string>
 
@@ -34,28 +43,88 @@ bool tq_graph_supports_tokens(std::int64_t tokens)noexcept {
 
 namespace {
 
-struct TqGraphLease {std::array<std::vector<::tyloi::encoding::TqTensor>,3> weights;void clear(){for(auto& w:weights)w.clear();}};
+using Phase = tyloi::weights::RoutedPhase;
+
+struct TqGraphJobPlane {
+    std::size_t offset = 0;
+    unsigned capacity = 0, count = 0;
+    int tile = 0, kind = 0;
+};
+
+std::pair<std::array<TqGraphJobPlane, 13>, std::size_t> tq_graph_plan(
+        std::size_t slots, int tokens, bool wide) {
+    std::array<TqGraphJobPlane, 13> planes{};
+    std::size_t bytes = 0;
+    const auto route_bytes = slots * sizeof(std::int64_t);
+    for (int i = 0; i < int(planes.size()); ++i) {
+        auto& plane = planes[i];
+        // GU1..4, GU8, Down1..4, Down5..8, in execution order.
+        plane.kind = i < 4 ? 0 : i == 4 ? 1 : i < 9 ? 2 : 3;
+        plane.tile = i < 4 ? i + 1 : i == 4 ? 8 : i - 4;
+        plane.offset = bytes;
+        plane.capacity = plane.tile > tokens || ((plane.kind == 1 || plane.kind == 3) && !wide)
+            ? 0 : unsigned(slots / plane.tile);
+        const auto entry = plane.kind == 1 ? sizeof(TrellisIndexedWidePairJob)
+            : plane.kind == 3 ? sizeof(TrellisIndexedWideProjectionJob) : sizeof(TrellisIndexedProjectionJob);
+        if (plane.capacity > (std::size_t(INT64_MAX) - route_bytes - bytes) / entry)
+            throw std::overflow_error("TQ graph plan size exceeds tensor limits");
+        bytes += plane.capacity * entry;
+    }
+    return {planes, bytes};
+}
+
+bool tq_graph_mapped(int device, std::size_t slots, ::tyloi::ScalarType type) {
+    int can_map = 0;
+    TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&can_map, cudaDevAttrCanMapHostMemory, device));
+    const auto* option = tyloi::cuda::env_lookup("TYLOINFER_TQ_GRAPH_MAPPED_ROUTES");
+    return can_map && (type == ::tyloi::kInt32 || type == ::tyloi::kInt64) &&
+        slots <= (type == ::tyloi::kInt64 ? INT_MAX / 2 : INT_MAX) && (!option || option[0] != '0');
+}
+
+std::size_t tq_graph_upload_bytes(const TqMoeBanks& banks, std::size_t slots, int device, bool mapped) {
+#if CUDART_VERSION >= 11060
+    if (!mapped || !tyloi::cuda::default_context(device)->supports_async_allocations()) return 0;
+    std::vector<std::int64_t> experts(banks.gate->experts);
+    std::iota(experts.begin(), experts.end(), std::int64_t{0});
+    const auto maximum = std::min(slots, experts.size());
+    const auto bytes = banks.gate->cache->peak_expert_bytes(
+        {banks.gate->source_id, banks.up->source_id, banks.down->source_id}, experts);
+    if (maximum && bytes && bytes <= std::size_t(INT64_MAX) / maximum) return maximum * bytes;
+#else
+    (void)banks; (void)slots; (void)device; (void)mapped;
+#endif
+    return 0;
+}
+
+struct TqGraphLease {
+    std::array<std::vector<::tyloi::encoding::TqTensor>, 3> weights;
+    void clear() { for (auto& weight : weights) weight.clear(); }
+};
 const char tq_graph_lease_identity=0;
 struct TqMoeGraphStage {
     std::array<std::shared_ptr<const tyloi::TqBank>,3> banks;
     std::shared_ptr<TqGraphLease> lease;
+    tyloi::cuda::RoutedGraphWorkspace& replay;
     MfqCudaStream stream;
     std::unique_ptr<tyloi::cuda::HostBuffer> host_ids;
+    std::unique_ptr<tyloi::cuda::DecodeWindow::Signal> ready, down_ready;
     std::array<::tyloi::DenseTensor,3> views;
     ::tyloi::DenseTensor input,ids,weights,hidden,pairs,result,plan,route_snapshot;
+    ::tyloi::DenseTensor resident_slots;
+    std::optional<tyloi::cuda::RoutedGraphResident> resident_table;
     ::tyloi::ScalarType route_dtype;
     void* mapped_routes=nullptr;
     std::vector<int64_t> widened_routes;
     int routes,type,tokens;
     std::size_t slots=0,route_bytes=0,plan_bytes=0;
     bool wide=false,resident=false;
-    struct Plane {std::size_t offset=0;unsigned capacity=0,count=0;int tile=0,kind=0;};
-    std::array<Plane,13> planes{};
+    std::array<TqGraphJobPlane,13> planes{};
     struct KernelChunk {int plane;std::size_t first,segment;unsigned capacity;cudaGraphNode_t node;};
     std::vector<KernelChunk> kernels;
     TqMoeGraphStage(TqExec& exec,const TqMoeBanks& b,const ::tyloi::DenseTensor& source,int count,::tyloi::ScalarType route_type,
-                   std::shared_ptr<TqGraphLease> l)
-        :banks{b.gate,b.up,b.down},lease(std::move(l)),stream(mfq_get_current_cuda_stream(source.get_device())),
+                   std::shared_ptr<TqGraphLease> l, tyloi::cuda::DecodeWindow& window)
+        :banks{b.gate,b.up,b.down},lease(std::move(l)),replay(tyloi::cuda::RoutedGraphWorkspace::of(window)),
+         stream(mfq_get_current_cuda_stream(source.get_device())),
          route_dtype(route_type),
          routes(count),type(tq_detail::dtype(source.scalar_type())),tokens(int(source.size(0))) {
         slots=std::size_t(tokens)*routes;
@@ -77,31 +146,34 @@ struct TqMoeGraphStage {
             }
         }
         route_bytes=slots*sizeof(int64_t);
-        if(tokens>1) {
+        const bool map = tq_graph_mapped(source.get_device(), slots, route_dtype);
+        if (const auto bytes = tq_graph_upload_bytes(b, slots, source.get_device(), map)) {
+            try {
+                replay.upload.reserve(bytes, source.options());
+                auto gate = window.signal();
+                down_ready = window.signal();
+                ready = std::move(gate);
+            } catch (const MfqResourceExhausted&) {}
+        }
+        if(tokens>1 || ready) {
             wide=type==0 && exec.get(source.get_device())->indexed_mma();
-            for(int i=0;i<int(planes.size());++i) {
-                auto& plane=planes[i];
-                // GU1..4, GU8, Down1..4, Down5..8, in execution order.
-                plane.kind=i<4?0:i==4?1:i<9?2:3;
-                plane.tile=i<4?i+1:i==4?8:i-4;
-                plane.offset=plan_bytes;
-                // Every job consumes tile distinct routing slots. This bound
-                // reserves less metadata than giving every tile all slots.
-                plane.capacity=(plane.kind==1 || plane.kind==3) && !wide?0:unsigned(slots/plane.tile);
-                const auto bytes=plane.kind==1?sizeof(TrellisIndexedWidePairJob):
-                    plane.kind==3?sizeof(TrellisIndexedWideProjectionJob):sizeof(TrellisIndexedProjectionJob);
-                if(plane.capacity>(std::size_t(INT64_MAX)-route_bytes-plan_bytes)/bytes)
-                    throw std::overflow_error("TQ graph plan size exceeds tensor limits");
-                plan_bytes+=plane.capacity*bytes;
-            }
+            auto [layout, bytes] = tq_graph_plan(slots, tokens, wide);
+            planes = layout;
+            plan_bytes = bytes;
             plan=::tyloi::cuda::empty({static_cast<int64_t>(plan_bytes)},source.options().dtype(::tyloi::kUInt8));
             kernels.reserve(planes.size()*((slots+65534)/65535));
         }
-        int can_map=0;TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&can_map,cudaDevAttrCanMapHostMemory,source.get_device()));
-        const auto* mapped_option=tyloi::cuda::env_lookup("TYLOINFER_TQ_GRAPH_MAPPED_ROUTES");
-        const bool integral=route_dtype==::tyloi::kInt32 || route_dtype==::tyloi::kInt64;
-        const auto words=slots*(route_dtype==::tyloi::kInt64?2:1);
-        const bool map=can_map && integral && words<=INT_MAX && (!mapped_option || mapped_option[0]!='0');
+        if (tokens == 1 && ready && banks[0]->experts <= INT_MAX && routes <= 65535 &&
+                std::ranges::none_of(views, [](const auto& view) { return view.defined(); }) &&
+                std::ranges::all_of(banks, [&](const auto& bank) { return bank->cache == banks[0]->cache; })) {
+            constexpr auto view_bytes = std::int64_t(sizeof(TrellisProjectionView));
+            try {
+                auto selected = ::tyloi::cuda::empty({3 * std::int64_t(slots) * view_bytes},
+                    source.options().dtype(::tyloi::kUInt8));
+                resident_table.emplace(banks[0]->experts, 3 * view_bytes, true);
+                resident_slots = std::move(selected);
+            } catch (const MfqResourceExhausted&) {}
+        }
         // The first cache line is the publication flag. Int64 IDs are copied
         // as two int32 words, preserving their full range without narrowing.
         host_ids=std::make_unique<tyloi::cuda::HostBuffer>(64+route_bytes+plan_bytes,map);
@@ -110,7 +182,7 @@ struct TqMoeGraphStage {
             route_snapshot=::tyloi::cuda::empty({tokens,count},source.options().dtype(route_dtype));
             if(route_dtype==::tyloi::kInt32)widened_routes.resize(slots);
         }
-        if(tokens==1)for(int role=0;role<3;++role)views[role]=banks[role]->cache->views(
+        if(tokens==1 && !ready)for(int role=0;role<3;++role)views[role]=banks[role]->cache->views(
             banks[role]->source_id,nullptr,{},source.get_device());
         tyloi::cuda::charge_tensor_host_bytes(host_ids->size());
     }
@@ -142,6 +214,33 @@ struct TqMoeGraphStage {
         tyloi::cuda::tensor_host_bytes.fetch_sub(host_ids->size());
         if(restore)(void)cudaSetDevice(previous);
     }
+    std::array<std::uint64_t, 3> sources() const {
+        return {banks[0]->source_id, banks[1]->source_id, banks[2]->source_id};
+    }
+    std::shared_ptr<void> retain_residency() {
+        auto* cache = banks[0]->cache.get();
+        auto reader = replay.retain(*cache);
+        cache->refresh_resident(sources(), stream.device(),
+            resident_table->views<TrellisProjectionView>(), resident_table->snapshot);
+        resident_table->publish_uploads();
+        return reader;
+    }
+    void compute_resident_slots(const void* input_values, const int64_t* device_ids,
+            float limit, tyloi::cuda::DecodeWindow& window) {
+        const auto experts = banks[0]->experts;
+        auto* selected = resident_slots.data_ptr<TrellisProjectionView>();
+        const auto native = stream.stream();
+        const auto* mapped_resident = resident_table->mapped_views<TrellisProjectionView>();
+        tq_detail::status(mfq_tq_snapshot_resident_slots(mapped_resident, mapped_resident + experts,
+            mapped_resident + 2 * experts, resident_table->mapped_ready(), device_ids, selected, routes, int(experts),
+            native, resident_table->mapped_upload_ready()));
+        tq_detail::status(mfq_tq_resident_slot_swiglu(selected, selected + routes, input_values, hidden.data_ptr(),
+            routes, int(banks[1]->out), type, limit, native));
+        window.mark_current("resident_gate_up_end");
+        tq_detail::status(mfq_tq_resident_slot_down(selected + 2 * routes, hidden.data_ptr(), pairs.data_ptr(),
+            routes, int(banks[2]->out), int(banks[1]->out), type, native));
+        window.mark_current("resident_down_end");
+    }
     void compute_resident(const void* input_values,const int64_t* device_ids,float limit,
                           tyloi::cuda::DecodeWindow& window) {
         auto* gate_up=reinterpret_cast<TrellisIndexedProjectionJob*>(plan.data_ptr());
@@ -161,53 +260,70 @@ struct TqMoeGraphStage {
         tq_detail::status(mfq_tq_indexed(down,hidden.data_ptr(),pairs.data_ptr(),
             int(slots),int(banks[2]->out),type,tile,native));
     }
-    void load(tyloi::cuda::DecodeWindow* window=nullptr, int row_offset=0,
-              int row_total=0, bool independent=false, bool observe=false) {
+    void wait_routes() {
+        if (mapped_routes) tyloi::cuda::wait_route_publication(
+            static_cast<const uint32_t*>(host_ids->data()), stream.stream());
+        else TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream.stream()));
+    }
+    std::span<const int64_t> routes_cpu() const {
+        if (mapped_routes && route_dtype == ::tyloi::kInt32) return widened_routes;
+        return {static_cast<const int64_t*>(route_data()), slots};
+    }
+    void load(tyloi::cuda::DecodeWindow* window=nullptr) {
         const MfqCudaStreamGuard guard(stream);
-        const auto* selected=static_cast<const int64_t*>(route_data());
-        if(mapped_routes && route_dtype==::tyloi::kInt32) {
+        const auto transfer = window && ready ? window->transfer_scope() : nullptr;
+        TqCache::UploadArena arena{replay.upload.device, 0, replay.upload.host};
+        arena.packet = &replay.upload;
+        if(mapped_routes && route_dtype==::tyloi::kInt32)
             std::copy_n(static_cast<const int32_t*>(route_data()),slots,widened_routes.data());
-            selected=widened_routes.data();
-        }
         std::vector<int64_t> unique;
         std::vector<std::vector<int64_t>> grouped;
-        tyloi::weights::group_routed_experts({selected,slots},banks[0]->experts,unique,
-            tokens==1?nullptr:&grouped);
-        if(window && observe)banks[0]->cache->observe_routes(
-            {banks[0]->source_id,banks[1]->source_id,banks[2]->source_id},
-            {selected,slots},tokens,row_offset,row_total,stream.device(),independent);
-        // The preceding GPU segment has consumed the prior layer's images.
-        // Keep one live layer across all TQ sources, independently of cache
-        // ownership, so graph capture cannot pin every layer's experts.
+        tyloi::weights::group_routed_experts(routes_cpu(),banks[0]->experts,unique,
+            tokens==1 && !ready?nullptr:&grouped);
+        if (window && resident_table) {
+            std::vector<int64_t> hits;
+            tyloi::weights::partition_resident_experts(unique, hits,
+                [&](int64_t expert) { return resident_table->snapshot.ready(expert); }, &grouped);
+            if (!hits.empty()) banks[0]->cache->touch_resident(sources(), stream.device(), hits);
+        }
+        // The next route publication follows the previous layer's last read.
+        // Each window keeps only the currently routed layer's images alive.
         lease->clear();
-        for(int role=0;role<3;++role) {
-            const auto& bank=*banks[role];
-            lease->weights[role]=bank.cache->get(bank.source_id,unique.data(),unique.size(),stream.device());
-            if(tokens==1) {
-                const auto table=bank.cache->views(bank.source_id,unique.data(),
-                    lease->weights[role],stream.device());
-                if(table.data_ptr()!=views[role].data_ptr())throw std::logic_error("TQ graph view table address changed");
+        banks[0]->cache->prepare_graph_layer(sources(), unique, stream.device(),
+            ready ? &arena : nullptr, window != nullptr, lease->weights, [&](Phase phase) {
+            if (!transfer) return;
+            if (phase == Phase::gate_up) {
+                const auto jobs = tq_ops::make_indexed_jobs(lease->weights[0], lease->weights[1], {},
+                    grouped, 0, routes, banks[0]->input, banks[1]->out, banks[2]->out, wide, tokens);
+                write_jobs(jobs, 0, 5);
+                // The mapped job snapshot follows this publication. With no
+                // DMA or pending producer, its host release is sufficient.
+                ready->publish(!arena.pending, true);
+                arena.pending = false;
+            } else {
+                const auto jobs = tq_ops::make_indexed_jobs({}, {}, lease->weights[2],
+                    grouped, 0, routes, banks[0]->input, banks[1]->out, banks[2]->out, wide, tokens);
+                write_jobs(jobs, 5, int(planes.size()));
+                down_ready->publish(!arena.pending, true);
             }
+        });
+        if (tokens == 1 && !ready) {
+            for (std::size_t role = 0; role < banks.size(); ++role) {
+                const auto& bank = *banks[role];
+                const auto table = bank.cache->views(bank.source_id, unique.data(), lease->weights[role], stream.device());
+                if (table.data_ptr() != views[role].data_ptr())
+                    throw std::logic_error("TQ graph view table address changed");
+            }
+            return;
         }
-        if(tokens==1)return;
-        const auto jobs=tq_ops::make_indexed_jobs(lease->weights[0],lease->weights[1],lease->weights[2],
-            grouped,0,routes,banks[0]->input,banks[1]->out,banks[2]->out,wide);
-        auto* packet=static_cast<std::uint8_t*>(route_data())+route_bytes;
-        std::memset(packet,0,plan_bytes);
-        for(int i=0;i<int(planes.size());++i) {
-            auto& plane=planes[i];
-            const auto fill=[&](const auto& jobs) {
-                if(jobs.size()>plane.capacity)throw std::overflow_error("TQ graph job count exceeds prepared plan");
-                plane.count=unsigned(jobs.size());
-                if(!jobs.empty())std::memcpy(packet+plane.offset,jobs.data(),jobs.size()*sizeof(jobs[0]));
-            };
-            if(plane.kind==0)fill(jobs.gate_up[plane.tile-1]);
-            else if(plane.kind==1)fill(jobs.wide_gate_up);
-            else if(plane.kind==2)fill(jobs.down[plane.tile-1]);
-            else fill(jobs.wide[plane.tile-5]);
+        if (!transfer) {
+            const auto jobs = tq_ops::make_indexed_jobs(lease->weights[0], lease->weights[1], lease->weights[2],
+                grouped, 0, routes, banks[0]->input, banks[1]->out, banks[2]->out, wide, tokens);
+            write_jobs(jobs, 0, int(planes.size()));
+            TYLOINFER_CUDA_CHECK(cudaMemcpyAsync(plan.data_ptr(), plan_data(), plan_bytes,
+                cudaMemcpyHostToDevice, stream.stream()));
         }
-        TYLOINFER_CUDA_CHECK(cudaMemcpyAsync(plan.data_ptr(),packet,plan_bytes,cudaMemcpyHostToDevice,stream.stream()));
-        if(window)for(const auto& kernel:kernels) {
+        if(window && !ready)for(const auto& kernel:kernels) {
             const auto count=kernel.first>=planes[kernel.plane].count?0:
                 unsigned(std::min<std::size_t>(kernel.capacity,planes[kernel.plane].count-kernel.first));
             window->set_kernel_rows(kernel.segment,kernel.node,count);
@@ -222,10 +338,42 @@ struct TqMoeGraphStage {
                     type,tokens,jobs,planes[4].count,mask,plan_bytes);
         }
     }
-    void indexed(float limit,tyloi::cuda::DecodeWindow& window,bool recording,const void* input_values) {
+
+    std::uint8_t* plan_data() const {
+        return static_cast<std::uint8_t*>(route_data()) + route_bytes;
+    }
+
+    void write_jobs(const tq_ops::IndexedJobs& jobs, int first, int last) {
+        auto* packet = plan_data();
+        const auto offset = planes[first].offset;
+        const auto end = last == int(planes.size()) ? plan_bytes : planes[last].offset;
+        std::memset(packet + offset, 0, end - offset);
+        for(int i=first;i<last;++i) {
+            auto& plane=planes[i];
+            const auto fill=[&](const auto& jobs) {
+                if(jobs.size()>plane.capacity)throw std::overflow_error("TQ graph job count exceeds prepared plan");
+                plane.count=unsigned(jobs.size());
+                if(!jobs.empty())std::memcpy(packet+plane.offset,jobs.data(),jobs.size()*sizeof(jobs[0]));
+            };
+            if(plane.kind==0)fill(jobs.gate_up[plane.tile-1]);
+            else if(plane.kind==1)fill(jobs.wide_gate_up);
+            else if(plane.kind==2)fill(jobs.down[plane.tile-1]);
+            else fill(jobs.wide[plane.tile-5]);
+        }
+    }
+    void join_indexed(Phase phase) {
+        if (!ready) return;
+        const auto* payload = static_cast<const std::byte*>(mapped_routes) + 64 + route_bytes;
+        const auto offset = planes[5].offset;
+        if (phase == Phase::gate_up) ready->snapshot(payload, plan.data_ptr(), offset);
+        else down_ready->snapshot(payload + offset, plan.data_ptr<std::byte>() + offset, plan_bytes - offset);
+    }
+    void indexed(Phase phase,float limit,tyloi::cuda::DecodeWindow& window,bool recording,const void* input_values) {
 #if CUDART_VERSION >= 11060
-        if(recording)kernels.clear();
-        for(int i=0;i<int(planes.size());++i) {
+        const int begin = phase == Phase::gate_up ? 0 : 5;
+        const int end = phase == Phase::gate_up ? 5 : int(planes.size());
+        if (recording && begin == 0) kernels.clear();
+        for (int i = begin; i < end; ++i) {
             const auto& plane=planes[i];
             for(std::size_t first=0;first<plane.capacity;first+=65535) {
                 const auto capacity=unsigned(std::min<std::size_t>(65535,plane.capacity-first));
@@ -243,7 +391,7 @@ struct TqMoeGraphStage {
                     int(banks[2]->out),type,plane.tile,stream.stream()));
                 else tq_detail::status(mfq_tq_indexed_wide(reinterpret_cast<const TrellisIndexedWideProjectionJob*>(address)+first,
                     hidden.data_ptr(),pairs.data_ptr(),int(count),int(banks[2]->out),type,plane.tile,stream.stream()));
-                if(recording) {
+                if(recording && !ready) {
                     cudaStreamCaptureStatus capture;const cudaGraphNode_t* dependencies=nullptr;std::size_t n=0;
                     // CUDA 13 folded the versioned capture queries into the unversioned API
                     // and added an edge-data output before the dependency count.
@@ -256,21 +404,20 @@ struct TqMoeGraphStage {
                     kernels.push_back({i,first,window.segments()-1,capacity,dependencies[0]});
                 }
             }
-            if(i==4)window.mark_current("gate_up_end");
         }
 #else
-        (void)limit;(void)window;(void)recording;
+        (void)phase;(void)limit;(void)window;(void)recording;(void)input_values;
         throw std::runtime_error("multi-token TQ graph plan updates require CUDA11.6 or newer");
 #endif
     }
 };
 ::tyloi::DenseTensor tq_graph_forward(TqExec& exec,const TqMoeBanks& banks,const ::tyloi::DenseTensor& source,const ::tyloi::DenseTensor& ids,
         const ::tyloi::DenseTensor& weights,float limit,tyloi::cuda::DecodeWindow& window,
-        int row_offset,int row_total,bool independent,bool observe) {
+        int row_offset,int row_total,bool independent,bool prefill,bool observe) {
     window.mark_current("expert_begin");
     auto lease=window.workspace<TqGraphLease>(&tq_graph_lease_identity,[]{return std::make_shared<TqGraphLease>();});
     auto stage=window.workspace<TqMoeGraphStage>(banks.up.get(),[&] {
-        return std::make_shared<TqMoeGraphStage>(exec,banks,source,int(ids.size(1)),ids.scalar_type(),lease);
+        return std::make_shared<TqMoeGraphStage>(exec,banks,source,int(ids.size(1)),ids.scalar_type(),lease,window);
     });
     if(stage->banks[0]!=banks.gate || stage->banks[1]!=banks.up || stage->banks[2]!=banks.down ||
        stage->routes!=ids.size(1) || stage->input.sizes()!=source.sizes() || stage->input.scalar_type()!=source.scalar_type() ||
@@ -279,65 +426,122 @@ struct TqMoeGraphStage {
     const bool views=::tyloi::cuda::options::window_input_views() && source.is_contiguous() &&
         ids.is_contiguous() && weights.is_contiguous() && weights.scalar_type()==::tyloi::kFloat32;
     if(tyloi::cuda::env_lookup("TYLOINFER_TQ_PROFILE_CACHE")) {
-        const unsigned mode=(stage->mapped_routes?(stage->route_dtype==::tyloi::kInt32?1u:2u):4u)|(views?8u:0u);
+        const unsigned mode=(stage->mapped_routes?(stage->route_dtype==::tyloi::kInt32?1u:2u):4u)|
+            (views?8u:0u)|(stage->resident_table?16u:0u);
         static std::atomic<unsigned> seen{0};const unsigned bit=1u<<mode;
         if(!(seen.fetch_or(bit,std::memory_order_relaxed)&bit))
-            std::fprintf(stderr,"tq_graph_handoff mapped_routes=%d route_bits=%d input_views=%d\n",
-                int(stage->mapped_routes!=nullptr),stage->route_dtype==::tyloi::kInt32?32:64,int(views));
+            std::fprintf(stderr,"tq_graph_handoff mapped_routes=%d route_bits=%d input_views=%d fixed_upload=%d mixed_slots=%d\n",
+                int(stage->mapped_routes!=nullptr),stage->route_dtype==::tyloi::kInt32?32:64,int(views),
+                int(bool(stage->ready)),int(bool(stage->resident_table)));
     }
     if(!views){stage->input.copy_(source);stage->weights.copy_(weights);}
     const int64_t* device_ids=nullptr;
     if(views && ids.scalar_type()==::tyloi::kInt64)device_ids=ids.data_ptr<int64_t>();
-    else if(stage->tokens==1 || !stage->mapped_routes || !views) {
+    else if((stage->tokens==1 && !stage->ready) || !stage->mapped_routes || stage->resident_table) {
         stage->ids.copy_(ids);device_ids=stage->ids.data_ptr<int64_t>();
     }
     const auto* input_values=views?source.data_ptr():stage->input.data_ptr();
+    const auto reduce = [&] {
+        window.mark_current("down_end");
+        tq_detail::status(mfq_tq_weighted_reduce(stage->pairs.data_ptr(),
+            views ? weights.data_ptr<float>() : stage->weights.data_ptr<float>(), stage->result.data_ptr(),
+            stage->tokens,stage->routes,int(banks.down->out),stage->type,stage->stream.stream()));
+        window.mark_current("hot_end");
+        return stage->result;
+    };
     if(stage->resident) {
         window.mark_current("hot_begin");
         stage->compute_resident(input_values,device_ids,limit,window);
-    } else {
-        stage->publish_routes(ids,views,device_ids);
-        window.mark_current("cpu_wait_begin");
-        cudaStreamCaptureStatus capture;
-        TYLOINFER_CUDA_CHECK(cudaStreamIsCapturing(stage->stream.stream(),&capture));
-        if(capture==cudaStreamCaptureStatusNone) {
-            // DecodeWindow also calls the body during preparation/warmup. Execute
-            // real transfers there; host_barrier itself only records a callback.
-            if(stage->mapped_routes)tyloi::cuda::wait_route_publication(static_cast<const uint32_t*>(stage->host_ids->data()),stage->stream.stream());
-            else TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stage->stream.stream()));
-            stage->load();
-        }
-        window.enroll({stage.get(),[stage]{stage->reset_routes();},[stage,&window,row_offset,row_total,independent,observe] {
-            if(!stage->mapped_routes)return;
-            tyloi::cuda::wait_route_publication(static_cast<const uint32_t*>(stage->host_ids->data()),stage->stream.stream());
-            stage->load(&window,row_offset,row_total,independent,observe);
-        },[lease]{lease->clear();},[]{},[lease]{lease->clear();},{}});
-        window.host_barrier([stage,&window,row_offset,row_total,independent,observe] {
-            if(!stage->mapped_routes)stage->load(&window,row_offset,row_total,independent,observe);
-        });
-        window.mark_current("hot_begin");
-        if(stage->tokens>1)stage->indexed(limit,window,capture==cudaStreamCaptureStatusActive,input_values);
-        else {
-            tq_detail::status(mfq_tq_routed_swiglu(reinterpret_cast<const TrellisProjectionView*>(stage->views[0].data_ptr()),
+        return reduce();
+    }
+    stage->publish_routes(ids,views,device_ids);
+    window.mark_current("cpu_wait_begin");
+    cudaStreamCaptureStatus capture;
+    TYLOINFER_CUDA_CHECK(cudaStreamIsCapturing(stage->stream.stream(),&capture));
+    const bool recording = capture == cudaStreamCaptureStatusActive;
+    auto task = tyloi::cuda::routed_graph_task(stage.get(), {stage->ready.get(), stage->down_ready.get()},
+        [stage] { stage->reset_routes(); }, {}, [lease] { lease->clear(); },
+        [stage, row_offset, row_total, independent, prefill, observe] {
+            if (observe) stage->banks[0]->cache->observe_routes(stage->sources(), stage->routes_cpu(),
+                stage->tokens, row_offset, row_total, stage->stream.device(), independent, prefill);
+        }, stage->resident_table
+            ? std::function<std::shared_ptr<void>()>([stage] { return stage->retain_residency(); })
+            : std::function<std::shared_ptr<void>()>{});
+    tyloi::cuda::prepare_routed_graph(window, capture != cudaStreamCaptureStatusNone,
+        stage->mapped_routes != nullptr, bool(stage->ready),
+        std::move(task), [stage] { stage->wait_routes(); },
+        [stage] { stage->wait_routes(); stage->load(); }, [stage, &window] { stage->load(&window); });
+    if (stage->ready) stage->pairs.zero_();
+    const bool indexed = stage->tokens > 1 || bool(stage->ready);
+    window.mark_current("hot_begin");
+    return tyloi::cuda::execute_routed_moe([&] {
+            if (stage->resident_table && recording)
+                stage->compute_resident_slots(input_values, device_ids, limit, window);
+        }, [&](Phase phase) {
+            if (recording) stage->join_indexed(phase);
+        }, [&] {
+            if (indexed) stage->indexed(Phase::gate_up, limit, window, recording, input_values);
+            else tq_detail::status(mfq_tq_routed_swiglu(
+                reinterpret_cast<const TrellisProjectionView*>(stage->views[0].data_ptr()),
                 reinterpret_cast<const TrellisProjectionView*>(stage->views[1].data_ptr()),device_ids,
                 input_values,stage->hidden.data_ptr(),stage->routes,int(banks.up->out),stage->type,limit,stage->stream.stream()));
             window.mark_current("gate_up_end");
-            tq_detail::status(mfq_tq_routed_down(reinterpret_cast<const TrellisProjectionView*>(stage->views[2].data_ptr()),
+        }, [&] {
+            if (indexed) stage->indexed(Phase::down, limit, window, recording, input_values);
+            else tq_detail::status(mfq_tq_routed_down(
+                reinterpret_cast<const TrellisProjectionView*>(stage->views[2].data_ptr()),
                 device_ids,stage->hidden.data_ptr(),stage->pairs.data_ptr(),stage->routes,
                 int(banks.down->out),int(banks.up->out),stage->type,stage->stream.stream()));
+        }, reduce);
+}
+}
+
+void TqMoeBanks::graph_requirements(tyloi::Device device, std::int64_t rows,
+        std::int64_t routes, std::size_t tiles, tyloi::cuda::RoutedGraphRequirements& result) const {
+    using namespace tyloi;
+    constexpr auto element = sizeof(std::uint16_t);
+    constexpr auto view_bytes = sizeof(TrellisProjectionView);
+    const auto slots = static_cast<std::size_t>(rows * routes);
+    const auto host = Device(kCPU);
+    const auto add = [&](Device target, std::size_t bytes) { result.add(target, bytes, tiles); };
+    add(device, std::size_t(rows) * (gate->input + down->out) * element);
+    add(device, slots * ((up->out + down->out) * element + sizeof(std::int64_t) + sizeof(float)));
+    const std::array banks{gate, up, down};
+    const auto has_view = [&](const auto& bank) {
+        return bank->cache->resident_views(bank->source_id, device.index).defined();
+    };
+    const bool view_geometry = rows <= 8 && routes <= 32 && gate->experts <= INT_MAX;
+    if (view_geometry && std::ranges::all_of(banks, has_view)) {
+        add(device, 2 * slots * sizeof(TrellisIndexedProjectionJob));
+        return;
+    }
+    const bool mapped = tq_graph_mapped(device.index, slots, kInt32);
+    const auto images = tq_graph_upload_bytes(*this, slots, device.index, mapped);
+    result.peak_images = std::max(result.peak_images, images);
+    if (images) {
+        for (const auto& [target, bytes] : cuda::DecodeWindow::fixed_growth(device, false, false, 2))
+            add(target, bytes);
+    }
+    const auto plan_bytes = rows > 1 || images
+        ? tq_graph_plan(slots, int(rows), cuda::Executor::current().tq()->get(device.index)->indexed_mma()).second : 0;
+    add(host, 64 + slots * sizeof(std::int64_t) + plan_bytes);
+    add(device, plan_bytes);
+    if (mapped) add(device, slots * sizeof(std::int32_t));
+    if (rows == 1) {
+        if (!images) add(device, 3 * std::size_t(gate->experts) * view_bytes);
+        else if (gate->experts <= INT_MAX && routes <= 65535 &&
+                (!view_geometry || std::ranges::none_of(banks, has_view))) {
+            const auto experts = std::size_t(gate->experts);
+            const auto readiness = (experts * (3 * view_bytes + 1) + 7) & ~std::size_t{7};
+            add(host, readiness + experts * sizeof(std::uint64_t));
+            add(device, 3 * slots * view_bytes);
         }
     }
-    window.mark_current("down_end");
-    tq_detail::status(mfq_tq_weighted_reduce(stage->pairs.data_ptr(),views?weights.data_ptr<float>():stage->weights.data_ptr<float>(),stage->result.data_ptr(),
-        stage->tokens,stage->routes,int(banks.down->out),stage->type,stage->stream.stream()));
-    window.mark_current("hot_end");
-    return stage->result;
-}
 }
 
 ::tyloi::DenseTensor TqMoeBanks::forward(TqExec& exec,::tyloi::DenseTensor input_value,::tyloi::DenseTensor ids,
         ::tyloi::DenseTensor weights,float limit,CudaProfiler* profiler,std::int64_t expert_begin,std::int64_t expert_end,
-        std::int64_t row_offset,std::int64_t row_total,bool independent)const {
+        std::int64_t row_offset,std::int64_t row_total,bool independent,bool prefill)const {
     const auto phase=[&](const char* name,auto&& operation) {
         return profiler?profiler->measure(name,operation):operation();
     };
@@ -365,7 +569,7 @@ struct TqMoeGraphStage {
     const MfqCudaGuard guard(source.get_device());
     if(auto* window=tyloi::cuda::DecodeWindow::recording();!partitioned && window && tq_graph_supports_tokens(tokens) && ids.device()==source.device())
         return tq_graph_forward(exec,*this,source,ids,weights,limit,*window,
-            int(row_offset),int(row_total),independent,observe);
+            int(row_offset),int(row_total),independent,prefill,observe);
     auto result=::tyloi::cuda::empty({tokens,width},source.options());
     if(!tokens)return result;
     const auto type=tq_detail::dtype(source.scalar_type());
@@ -380,7 +584,7 @@ struct TqMoeGraphStage {
     tyloi::weights::group_routed_experts(host,up->experts,unique,&slots,expert_begin,expert_end);
     if(observe)gate->cache->observe_routes(
         {gate->source_id,up->source_id,down->source_id},host,int(tokens),
-        int(row_offset),int(row_total),source.get_device(),independent);
+        int(row_offset),int(row_total),source.get_device(),independent,prefill);
     if(unique.empty())return ::tyloi::cuda::zeros({tokens,width},source.options());
     // Choose GEMM by each expert's actual token count. A long prompt can
     // still have many sparsely selected experts that belong in indexed jobs.
@@ -464,52 +668,60 @@ struct TqMoeGraphStage {
         const auto image_per_expert=gate->cache->peak_expert_bytes(source_banks,{unique.data(),prefill_groups});
         // Image leases and compute scratch have independent live budgets.
         // Account for allocated scratch before admitting compressed misses.
-        const auto image_available=free_bytes();
+        const auto admission = prefill
+            ? gate->cache->refine_startup_prefill(source_banks, {unique.data(), prefill_groups}, source.get_device())
+            : 0;
+        const auto image_available = free_bytes();
         const auto image_batch=tyloi::weights::routed_prefill_group_capacity(
             prefill_groups,image_per_expert,image_available);
-        const auto group_ends=tyloi::weights::routed_prefill_group_ends(
-            {slots.data(),prefill_groups},image_batch);
+        tyloi::weights::PrefillExpertUploads transfers(stream);
+        const auto& transfer=transfers.stream();
+        std::size_t stage_count = 1;
+        auto stream_waves = [&](std::size_t first, std::size_t available) {
+            const auto remaining = prefill_groups - first;
+            tyloi::weights::PrefillExpertUploads::Waves waves;
+            if (!gate->cache->resident_views(gate->source_id, source.get_device()).defined())
+                waves = transfers.reserve_waves(remaining, tyloi::weights::routed_prefill_group_capacity(
+                    remaining, image_per_expert, transfers.scratch_capacity(available)),
+                    image_per_expert, available, source.options());
+            auto ends = tyloi::weights::routed_prefill_group_ends(
+                {slots.data() + first, remaining}, waves.experts ? waves.experts : image_batch);
+            for (auto& end : ends) end += first;
+            stage_count = waves.buffers ? waves.buffers
+                : (ends.size() > 1 && image_per_expert <= available / 2 ? transfers.max_buffers : 1);
+            return ends;
+        };
+        auto group_ends = admission
+            ? tyloi::weights::routed_prefill_group_ends({slots.data(), admission}, image_batch)
+            : stream_waves(0, image_available);
         if(tyloi::cuda::env_lookup("TYLOINFER_TQ_PROFILE_CACHE"))std::fprintf(stderr,
             "tq_prefill_moe jobs=%zu gemm_jobs=%zu scratch=%lld decoded=%lld image_batch=%zu\n",
             prefill_groups,gemm_groups,static_cast<long long>(activations.numel()),
             static_cast<long long>(decoded.defined()?decoded.numel():0),image_batch);
-        const auto transfer=tyloi::cuda::stream_from_pool(false,source.get_device());
-        const std::size_t stage_count=group_ends.size()>1 && image_per_expert<=image_available/2 ? 2 : 1;
         struct Stage {
             std::array<std::vector<::tyloi::encoding::TqTensor>,3> banks;
-            TqCache::UploadArena arena;
-            tyloi::cuda::Event gate_up,down,used;
+            tyloi::cuda::Event gate_up,down;
         };
-        std::array<Stage,2> stages;
-        const auto stage_bytes=image_batch*image_per_expert;
-        if(stage_bytes<=INT64_MAX && !gate->cache->resident_views(gate->source_id,source.get_device()).defined() &&
-            context->workspace_allocations_fit(std::vector<std::size_t>(stage_count,stage_bytes),
-                image_available,stream.stream())) {
-            try {
-                for(std::size_t i=0;i<stage_count;++i)stages[i].arena.image=::tyloi::cuda::empty(
-                    {static_cast<int64_t>(stage_bytes)},source.options().dtype(::tyloi::kUInt8));
-            } catch(const MfqResourceExhausted&) {
-                for(auto& stage:stages)stage.arena={};
-            }
-            if(stages[0].arena.image.defined()) {
-                tyloi::cuda::Event allocated;
-                allocated.record(stream.stream());
-                TYLOINFER_CUDA_CHECK(cudaStreamWaitEvent(transfer.stream(),allocated.get(),0));
-                for(std::size_t i=0;i<stage_count;++i)stages[i].arena.image.record_stream(
-                    reinterpret_cast<std::uintptr_t>(transfer.stream()),transfer.lifetime());
-            }
-        }
+        std::array<Stage,transfers.max_buffers> stages;
         std::size_t group=0;
         std::size_t begin=0;
-        for(const auto end:group_ends) {
+        for (std::size_t wave = 0; begin < prefill_groups;) {
+            if (wave == group_ends.size()) {
+                // Do not claim transient storage before the startup groups
+                // have consumed their newly released resident capacity.
+                group_ends = stream_waves(begin, free_bytes());
+                wave = 0;
+            }
+            const auto end = group_ends[wave++];
             const auto count=end-begin;
-            auto& stage=stages[group++%stage_count];
+            const auto slot=group++%stage_count;
+            auto& stage=stages[slot];
             if(!stage.banks[0].empty()) {
-                stage.used.synchronize();
+                transfers.wait_until_consumed(slot);
                 stage.banks={};
             }
-            stage.arena.used=0;
-            auto* arena=stage.arena.image.defined()?&stage.arena:nullptr;
+            TqCache::UploadArena stage_arena{transfers.begin(slot)};
+            auto* arena=stage_arena.image.defined()?&stage_arena:nullptr;
             phase("tq.moe.weights",[&] {
                 const MfqCudaStreamGuard guard(transfer);
                 stage.banks[0]=gate->cache->get(gate->source_id,unique.data()+begin,count,source.get_device(),arena);
@@ -573,7 +785,8 @@ struct TqMoeGraphStage {
                     activations.data_ptr(),activations.nbytes(),stage.down.get(),stream.stream()));return 0;});
                 tile+=tile_count;
             }
-            stage.used.record(stream.stream());
+            transfers.finish(slot);
+            if (end < prefill_groups) transfers.submit_compute();
             begin=end;
         }
     }

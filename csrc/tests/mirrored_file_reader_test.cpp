@@ -1,4 +1,4 @@
-#include "engine/weights/encoding/mirrored_file_reader.h"
+#include "engine/weights/encoding/readers/mirrored.h"
 #include <algorithm>
 #include <array>
 #include <chrono>

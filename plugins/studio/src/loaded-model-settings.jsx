@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ModelSettingsDialogView } from '../../../studio/web/src/features/models/ModelSettingsDialogView.tsx';
-import { DFlash2Controls } from '../../../studio/web/src/features/models/DFlash2Controls.tsx';
-import { ModelContextSettingsView } from '../../../studio/web/src/features/runtime/ModelContextSettingsView.tsx';
+import { ModelSettingsDialogView } from '../../../TyloInferStudio/src/features/models/ModelSettingsDialogView.tsx';
+import { DFlash2Controls } from '../../../TyloInferStudio/src/features/models/DFlash2Controls.tsx';
+import { ModelContextSettingsView } from '../../../TyloInferStudio/src/features/runtime/ModelContextSettingsView.tsx';
 import { ConfirmationDialog } from './shared-primitives.jsx';
 import { terminalStates } from './model-api.js';
 import { bytes, CoreError, Facts } from './page-kit.jsx';
@@ -82,7 +82,7 @@ export function LoadedModelSettings({ model, inventory, runtime, api, mutation, 
       configureInstance={(instanceId, policy) => requestConfirmation('residency', { instance_id: instanceId, policy })} disabled={Boolean(blocked)}
       dflash2={<DFlash2Controls model={model} artifacts={inventory.models} instance={instance} backend={runtime?.backend}
         disabled={Boolean(blocked)} loadReady={Boolean(instance)} downloadAvailable={draftDownloadAvailable} serviceEnabled={runtime?.mtp_service_enabled}
-        onDownload={onDownloadDraft} onLoad={draftId => onLoadDraft(draftId, instance.id)} tr={tr}
+        onDownload={onDownloadDraft} onLoad={draftId => onLoadDraft(draftId)} tr={tr}
         onToggle={instance ? async enabled => {
           const result = await mutation.run(signal => api.configureInstance(instance.id, { dflash2_enabled: enabled }, signal));
           if (result) await refresh();

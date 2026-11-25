@@ -306,11 +306,11 @@ void Executor::configure_kv(std::shared_ptr<KvMemoryManager> memory, std::shared
     kv_offload_ = offload;
 }
 
-void Executor::init_kv() {
+void Executor::init_kv(const engine::KvOptions& policy, bool explicit_policy) {
     if (!owned_contexts_) throw std::logic_error("KV initialization requires the root CUDA executor");
     const auto options = cuda::options::qsa_kv_offload();
-    if (!options.gpu_budget_bytes) {
-        configure_kv(std::make_shared<KvMemoryManager>(), {});
+    if (explicit_policy || policy.qsa_ram_bits || !options.gpu_budget_bytes) {
+        configure_kv(std::make_shared<KvMemoryManager>(policy), {});
         return;
     }
     state::KvOffloadConfig config;
@@ -511,6 +511,7 @@ void Executor::stage_layer(std::size_t index) {
 bool Executor::prepare_routed_graph(Device device) {
     if (!device.is_cuda() || device.index < 0)
         throw std::invalid_argument("routed graph requires a CUDA device");
+    if (tq()->empty()) return false;
     tq()->get(device.index)->prepare_graph();
     return true;
 }

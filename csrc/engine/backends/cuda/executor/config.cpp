@@ -175,8 +175,8 @@ bool graph_allowed(const CudaLoadConfig& config, Executor& executor,
     const bool streamed_graph = info.graph == models::GraphOwner::model && !requires_resident;
     return info.decode_graph && config.dense_cpu_layer_count == 0 && config.dsv4_cpu_offload_layers.empty() &&
         !executor.attention_options().kernels.decode_aten &&
-        (!routing.host_ids_required || streamed_graph) && !routing.shared_slots &&
-        !(routing.fixed_views && (requires_resident || moe_parallel_config(config).enabled())) &&
+        !routing.shared_slots && (!routing.needs_expert_staging ||
+            (streamed_graph && !moe_parallel_config(config).enabled())) &&
         model_parallel_cuda_graph_enabled(config, executor);
 }
 
@@ -194,8 +194,9 @@ void configure_generation(tyloi::engine::Config& runtime, const CudaLoadConfig& 
         !config.dsv4_cpu_offload_layers.empty();
     runtime.continuous_batch.cached_slots = config.weights.min_slots;
     const bool allowed = graph_allowed(config, executor, weights, info);
-    runtime.decode_graph.enabled &= allowed;
-    runtime.continuous_batch.cuda_graph &= allowed && !weights.routing().host_ids_required;
+    const bool predictor_graph = info.predictor_graph && model_parallel_cuda_graph_enabled(config, executor);
+    runtime.decode_graph.enabled &= allowed || predictor_graph;
+    runtime.continuous_batch.cuda_graph &= allowed;
 }
 
 void configure_placement(CudaLoadConfig& config, Collectives& collectives, int primary) {

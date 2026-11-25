@@ -209,7 +209,8 @@ Tensor Gdn::prepare_independent_batch(const std::vector<std::pair<const Gdn*, St
 Tensor Gdn::forward_independent_batch(State&, const Tensor&, const std::vector<Tensor>&, const Tensor&) const {
     throw std::logic_error("Metal GDN independent batches are unsupported");
 }
-Tensor Gdn::forward_graph(State&, const Tensor&, std::int64_t, std::vector<Tensor>&, std::vector<Tensor>&) const {
+Tensor Gdn::forward_graph(State&, const Tensor&, std::int64_t, std::vector<Tensor>&,
+        std::vector<Tensor>&, const std::vector<Tensor>&) const {
     throw std::logic_error("Metal GDN graph capture is unsupported");
 }
 void Gdn::bind_graph_checkpoint(State&, const std::vector<Tensor>&, const std::vector<Tensor>&, std::int64_t) const {

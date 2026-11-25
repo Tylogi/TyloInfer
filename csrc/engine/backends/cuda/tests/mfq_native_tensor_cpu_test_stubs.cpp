@@ -1,4 +1,4 @@
-#include "tensor.h"
+#include "engine/backends/cuda/native/tensor/tensor.h"
 
 #include <stdexcept>
 

@@ -1,5 +1,5 @@
 #include "env.h"
-#include "mfq_cuda_quant_ops.h"
+#include "engine/backends/cuda/ops/projection/quant.h"
 
 #include <cuda_runtime_api.h>
 #include <cstdint>

@@ -867,21 +867,6 @@ std::shared_ptr<::tyloi::MfeTensor> load_mfe_cpu_offloaded(
 }
 
 namespace tyloi::weights {
-bool Cache::needs_finalize() const {
-    const auto& moe = data_->moe;
-    return moe_expert_cache_has_sources(moe) && !moe_expert_cache_finalized(moe);
-}
-
-void Cache::finalize(std::size_t reserve, std::size_t kv_charge) {
-    if (needs_finalize())
-        finalize_moe_expert_cache(data_->moe, reserve, kv_charge);
-    if (data_->device_bytes && (data_->tq || data_->ggml)) {
-        const auto ceiling = moe_expert_cache_has_sources(data_->moe)
-            ? std::min(*data_->device_bytes, moe_expert_cache_budget_bytes(data_->moe)) : *data_->device_bytes;
-        resize(ceiling);
-    }
-}
-
 std::vector<::tyloi::Tensor> Loader::group(const std::vector<std::string>& names,
     size_t prefix, const std::vector<tyloi::TensorParallelSlice>* slices, bool preserve_boundaries) const {
     std::vector<::tyloi::Tensor> layers;
@@ -1044,22 +1029,31 @@ std::vector<::tyloi::Tensor> Loader::routed_gate_up(const std::string& mlp_prefi
 }
 
 ::tyloi::Tensor tyloi::weights::Loader::embedding(const std::string& name, bool independent_output,
-        std::size_t* host_bytes) const {
+        std::size_t* host_bytes, EmbeddingMode mode) const {
     if (host_bytes) *host_bytes = 0;
-    if (options.force_device_embedding) return weight(name);
+    const bool streamed = mode == EmbeddingMode::streamed;
+    if (mode == EmbeddingMode::device || (!independent_output && !streamed) ||
+            placement.tensor.enabled() || !placement.target.is_cuda())
+        return weight(name);
+    const int device = cuda_device(placement);
+    const auto* mapped = tyloi::cuda::env_lookup("TYLOINFER_EMBEDDING_MAPPED");
+    const bool mapped_control = mapped && mapped[0] == '2';
+    if (mapped && mapped[0] != '1' && !mapped_control) return weight(name);
+    if (!mapped) {
+        if (!tyloi::cuda::separate_memory(device)) return weight(name);
+        const auto& tensors = source.tensors();
+        const bool routed = std::any_of(tensors.begin(), tensors.end(), [](const TensorMetadata& tensor) {
+            return tensor.name.starts_with("model.block.") && tensor.name.find(".mlp.experts.") != std::string::npos;
+        });
+        if (!streamed && !routed) return weight(name);
+    }
     const bool table = !source.find_tensor(name) && tyloi::is_tq_table(source, name);
-    const auto* mapped=tyloi::cuda::env_lookup("TYLOINFER_EMBEDDING_MAPPED");
-    const bool mapped_control=mapped && mapped[0]=='2';
-    const bool use_mapped=mapped ? mapped[0]=='1' || mapped_control :
-        options.mapped_embedding;
     const auto dtype = table ? std::string("TQ") : tyloi::require_tensor(source,name).dtype;
     const bool nint=tyloi::mfq_compat_enabled && dtype=="NINT";
-    const bool tq = options.mapped_embedding && dtype == "TQ";
-    const bool gguf = options.mapped_embedding && tyloi::gguf::is_quantized(dtype);
-    if(use_mapped && independent_output &&
-            !placement.tensor.enabled() && !placement.target.is_cpu() &&
-            (dtype=="BF16" || dtype=="F16" || dtype=="F32" || nint || tq || gguf)) {
-        MfqCudaGuard guard(cuda_device(placement));
+    const bool tq = dtype == "TQ";
+    const bool gguf = tyloi::gguf::is_quantized(dtype);
+    if (dtype == "BF16" || dtype == "F16" || dtype == "F32" || nint || tq || gguf) {
+        MfqCudaGuard guard(device);
         try {
             const tyloi::cuda::AllocationScope weight_memory;
             if(nint || tq || gguf) {
@@ -1073,11 +1067,11 @@ std::vector<::tyloi::Tensor> Loader::routed_gate_up(const std::string& mlp_prefi
                     }
                     auto mapped_weight = std::make_shared<tyloi::GgmlQuantizedTensor>(*packed);
                     bytes = packed->packed.nbytes();
-                    mapped_weight->packed = map_embedding_storage(packed->packed, cuda_device(placement), mapped_control);
+                    mapped_weight->packed = map_embedding_storage(packed->packed, device, mapped_control);
                     result = std::move(mapped_weight);
                 } else if (const auto* packed = cpu.representation<tyloi::encoding::TqTensor>()) {
                     bytes = packed->image().nbytes();
-                    auto image = map_embedding_storage(packed->image(), cuda_device(placement), mapped_control);
+                    auto image = map_embedding_storage(packed->image(), device, mapped_control);
                     result = std::make_shared<tyloi::encoding::TqTensor>(
                         image, packed->size(0), packed->size(1), packed->layout());
                 } else {
@@ -1086,7 +1080,7 @@ std::vector<::tyloi::Tensor> Loader::routed_gate_up(const std::string& mlp_prefi
                     for (const auto* field : {&packed_nint->q_packed, &packed_nint->sub_scale,
                                              &packed_nint->sub_min, &packed_nint->q8_zero_scale})
                         bytes += field->nbytes();
-                    result = map_nint_embedding(cpu, cuda_device(placement), mapped_control);
+                    result = map_nint_embedding(cpu, device, mapped_control);
                 }
                 if (host_bytes) *host_bytes = bytes;
                 std::cerr<<"mapped_token_embedding rows="<<result.size(0)<<" width="<<result.size(1)
@@ -1094,7 +1088,7 @@ std::vector<::tyloi::Tensor> Loader::routed_gate_up(const std::string& mlp_prefi
                 return result;
             }
             auto cpu=host_value(name);
-            auto result=map_dense_embedding(cpu,cuda_device(placement),mapped_control);
+            auto result=map_dense_embedding(cpu,device,mapped_control);
             if (host_bytes) *host_bytes = cpu.nbytes();
             std::cerr<<"mapped_token_embedding bytes="<<cpu.numel()*cpu.element_size()
                      <<" rows="<<cpu.size(0)<<" width="<<cpu.size(1)<<" dtype="<<dtype

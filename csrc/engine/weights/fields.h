@@ -8,6 +8,13 @@
 #include <utility>
 #include <vector>
 
+namespace tyloi::weights {
+struct DenseProjections {
+    std::vector<Tensor> gate_up;
+    Tensor down;
+};
+}
+
 namespace tyloi::weights::fields {
 
 /** Enumerate owning tensor handles and reject unsupported sharded streaming. */

@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import z from '@deepseek-ai/schemastery';
-import { createCoreBridge, readJson } from './core-bridge.js';
+import { corePathPrefix, createCoreBridge, discoverProviderModels, readJson } from './core-bridge.js';
 
 // Cordis 4.1 declares FiberState.ACTIVE as a compile-time enum, not a JS export.
 const ACTIVE_STATE = 2;
@@ -84,7 +84,7 @@ export function apply(ctx, config) {
     if (!selected?.baseURL || !ctx.settings.writable) return;
     const root = new URL(selected.baseURL);
     if (!['http:', 'https:'].includes(root.protocol) || root.username || root.password || root.search || root.hash) return;
-    const prefix = root.pathname.replace(/\/v1\/?$/, '').replace(/\/$/, '');
+    const prefix = corePathPrefix(root);
     const credential = selected.apiKeyEnv ? (await ctx.get('credentials')?.resolve(selected.apiKeyEnv))?.value : '';
     if (selected.apiKeyEnv && !credential) return;
     const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(config.maintenanceTimeoutMs)]);
@@ -96,28 +96,28 @@ export function apply(ctx, config) {
       if (!response.ok) throw new Error('TyloInfer discovery is unavailable');
       return readJson(response, credential, 4 * 1024 * 1024);
     }
-    const health = await read('/health');
-    if (health?.service !== 'tyloinfer-server' || health.protocol_version !== '1.0') return;
-    const [listing, mappings] = await Promise.all([
-      read('/api/v1/runtime/models'), read('/api/v1/runtime/model-aliases'),
-    ]);
-    const validId = id => typeof id === 'string' && id.trim() && !/[\x00-\x1f\x7f]/.test(id);
-    if (!Array.isArray(listing?.data) || listing.data.some(model => !validId(model?.id))) return;
-    const aliases = mappings?.aliases ?? {};
-    const ids = [...new Set(listing.data.map(({ id }) => Object.hasOwn(aliases, id) && validId(aliases[id]) ? aliases[id] : id))];
+    const discovered = await discoverProviderModels(read);
+    if (!discovered) return;
     const current = providerSettings();
     const currentProvider = current?.value?.providers?.[config.provider];
     if (lifetime.signal.aborted || !matchesProvider(currentProvider, selected)) return;
     const previous = Array.isArray(currentProvider.models) ? currentProvider.models : [];
-    if (ids.length !== previous.length || ids.some((id, index) => id !== previous[index]?.id)) {
-      const existing = new Map(previous.map(model => [model.id, model]));
+    const existing = new Map(previous.map(model => [model.id, model]));
+    const models = discovered.map(model => ({
+      ...model, ...existing.get(model.id),
+      ...(model.contextWindow !== undefined && { contextWindow: model.contextWindow }),
+    }));
+    if (models.length !== previous.length || models.some((model, index) => {
+      const saved = previous[index];
+      return model.id !== saved?.id || model.contextWindow !== saved.contextWindow || model.maxTokens !== saved.maxTokens;
+    })) {
       await ctx.settings.mutate(current.ns, [{ op: 'set', path: ['providers', config.provider, 'models'],
-        value: ids.map(id => existing.get(id) ?? { id }) }], current.revision);
+        value: models }], current.revision);
     }
     const defaultModel = ctx.get('agentDefaultModel');
     const selection = defaultModel?.currentSelection();
-    if (!lifetime.signal.aborted && ids.length && selection?.provider === config.provider && !selection.model) {
-      await defaultModel.saveSelection({ provider: config.provider, model: ids[0] });
+    if (!lifetime.signal.aborted && models.length && selection?.provider === config.provider && !selection.model) {
+      await defaultModel.saveSelection({ provider: config.provider, model: models[0].id });
     }
   }
   function scheduleDiscovery(delay = 0) {
@@ -170,7 +170,7 @@ export function apply(ctx, config) {
       try {
         const base = new URL(selected.baseURL);
         if (!['http:', 'https:'].includes(base.protocol) || base.username || base.password) throw new Error('endpoint');
-        base.pathname = base.pathname.replace(/\/v1\/?$/, '') + '/health';
+        base.pathname = corePathPrefix(base) + '/health';
         base.search = base.hash = '';
         const headers = {};
         if (selected.apiKeyEnv) {
@@ -196,10 +196,16 @@ export function apply(ctx, config) {
     timeoutMs: config.requestTimeoutMs,
     maintenanceTimeoutMs: config.maintenanceTimeoutMs,
   });
+  const discoveredOperations = new Set();
   ctx.effect(() => ctx.connection.rpc.handle('/tyloinfer', async (endpoint, payload, signal, peer) => {
     const result = await bridge(endpoint, payload, signal, peer);
     if (!result.ok) return result;
-    if (endpoint === 'service/configure' && payload?.resource === 'model_aliases' ||
+    if (endpoint === 'operations/get' && result.value.status === 'succeeded' &&
+        !discoveredOperations.has(result.value.id)) {
+      discoveredOperations.add(result.value.id);
+      if (discoveredOperations.size > 128) discoveredOperations.delete(discoveredOperations.values().next().value);
+      scheduleDiscovery();
+    } else if (endpoint === 'service/configure' && payload?.resource === 'model_aliases' ||
         endpoint === 'service/configure-listener' || endpoint === 'service/configure-authentication') {
       scheduleDiscovery();
     }

@@ -9,6 +9,10 @@
 #include "jobs/jobs.h"
 #include "instance.h"
 
+#include <charconv>
+#include <cmath>
+#include <limits>
+
 namespace tyloi::server {
 namespace {
 using json = nlohmann::json;
@@ -34,6 +38,12 @@ json artifacts(const std::vector<ModelCatalog::Artifact>& entries, const EngineI
             {"shard_count", item.shard_count}, {"missing_shards", item.missing_shards}, {"total_bytes", item.total_bytes},
             {"tensor_count", item.tensor_count}, {"record_count", item.record_count}, {"dtypes", item.dtypes},
             {"context_capacity", item.context_capacity ? json(*item.context_capacity) : json(nullptr)},
+            {"yarn_context_capacity", item.yarn_context_capacity ? json(*item.yarn_context_capacity) : json(nullptr)},
+            {"sparse_attention", item.sparse_attention}, {"structured_decisions", item.structured_decisions},
+            {"asset_kind", item.asset_kind}, {"gguf_companion_required", item.gguf_companion_required},
+            {"dflash2_target", item.dflash2_target ? json(*item.dflash2_target) : json(nullptr)},
+            {"manual_kv_settings", instances.backend() == "cuda" && support.supported && !item.structured_decisions},
+            {"jev_weight_policy", instances.backend() == "cuda" && support.supported && item.structured_decisions},
             {"complete", item.complete}, {"error", item.error.empty() ? json(nullptr) : json(item.error)},
             {"loadable", support.supported}, {"support_error", support.reason.empty() ? json(nullptr) : json(support.reason)},
             {"modified_at", item.modified_at}});
@@ -74,16 +84,12 @@ void valid_token(const std::string& token) {
             [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); }))
         throw ApiError(400, "invalid_request", "token must be a SHA-256 hexadecimal digest");
 }
-} // namespace
 
-// The context policy only supplies a default when the request omits context_size. A declared artifact
-// capacity still wins over fallback_context_size, max_context_size pins the size only where its cap
-// bites, and 0 leaves the choice to the native factory.
-std::int64_t policy_context_size(const ModelCatalog::Artifact& artifact, const json& policy) {
+std::int64_t policy_context_size(const ModelCatalog::Artifact& artifact, const json& policy, bool yarn) {
     const auto& overrides = policy.at("model_overrides");
     const auto override = overrides.find(artifact.name);
     const auto capacity = artifact.context_capacity.value_or(2147483647);
-    if (override != overrides.end()) return std::min(override.value().get<std::int64_t>(), capacity);
+    if (override != overrides.end()) return yarn ? override->get<std::int64_t>() : std::min(override->get<std::int64_t>(), capacity);
     if (artifact.context_capacity) {
         const auto& cap = policy.at("max_context_size");
         if (!cap.is_null()) {
@@ -93,6 +99,136 @@ std::int64_t policy_context_size(const ModelCatalog::Artifact& artifact, const j
         return 0;
     }
     return policy.at("fallback_context_size").get<std::int64_t>();
+}
+
+std::optional<bool> optional_bool(const json& body, const char* field) {
+    if (!body.contains(field)) return {};
+    if (!body[field].is_boolean()) throw ApiError(400, "invalid_request", std::string(field) + " must be a boolean");
+    return body[field].get<bool>();
+}
+
+engine::QsaCacheMode qsa_mode(const json& input, bool allow_legacy = false) {
+    using Mode = engine::QsaCacheMode;
+    if (input == "automatic") return Mode::automatic;
+    if (allow_legacy && input == "legacy") return Mode::legacy;
+    if (allow_legacy && input == "fp16") return Mode::fp16;
+    if (input == "affine8") return Mode::affine8;
+    if (input == "tq4") return Mode::tq4;
+    if (input == "adaptive") return Mode::adaptive;
+    throw ApiError(400, "invalid_request", "unsupported qsa_mode");
+}
+
+void apply_quantization(engine::KvLoadOptions& kv, const json& quantization) {
+    const double bits = quantization.value("enabled", false) ? quantization.at("bits").get<double>() : 0;
+    kv.turboquant_k_bits = std::floor(bits);
+    kv.turboquant_v_bits = std::ceil(bits);
+}
+
+void apply_memory(engine::KvLoadOptions& kv, const json& memory) {
+    kv.placement = memory.at("placement").get<std::string>();
+    kv.dynamic = memory.at("allocation") == "dynamic";
+    kv.ram_preallocated = memory.at("ram_preallocated").get<bool>();
+    const auto budget = [&memory](const char* name) -> std::optional<std::size_t> {
+        const auto& bytes = memory.at(name);
+        if (bytes.is_null()) return {};
+        if (bytes.get<std::uint64_t>() > std::numeric_limits<std::size_t>::max())
+            throw ApiError(400, "invalid_request", std::string(name) + " exceeds address space");
+        return bytes.get<std::size_t>();
+    };
+    kv.gpu_budget_bytes = budget("gpu_budget_bytes");
+    kv.ram_budget_bytes = budget("ram_budget_bytes");
+    if (memory.contains("qsa_mode")) kv.qsa_mode = qsa_mode(memory.at("qsa_mode"), true);
+}
+} // namespace
+
+LoadOptions model_load_options(const ModelCatalog::Artifact& artifact, const RuntimePolicies& policies,
+        const json& requirements, const std::string& backend, const std::filesystem::path& ssd_kv_directory) {
+    const auto policy = policies.context_policy();
+    const auto value = [&](const char* request, const char* stored) {
+        if (requirements.contains(request) && !requirements.at(request).is_null()) return requirements.at(request);
+        return policy.at(stored).value(artifact.name, json{});
+    };
+    LoadOptions options;
+    const auto yarn = value("yarn_enabled", "model_yarn_enabled");
+    if (!yarn.is_null()) options.yarn_context_extension = optional_bool(json{{"yarn_enabled", yarn}}, "yarn_enabled").value();
+    options.context_size = requirements.value("context_size", json{}).is_null()
+        ? policy_context_size(artifact, policy, options.yarn_context_extension)
+        : integer(requirements, "context_size", 0, 1, 2147483647);
+    if (const auto chunk = requirements.value("prefill_chunk_size", json{}); !chunk.is_null() && chunk != "auto")
+        options.prefill_chunk_size = integer(requirements, "prefill_chunk_size", 0, 0, 8192);
+    if (!requirements.value("continuous_batching", json{}).is_null())
+        options.continuous_batching = static_cast<int>(integer(requirements, "continuous_batching", 0, 0, std::numeric_limits<int>::max()));
+    if (const auto devices = requirements.value("device_ids", json{}); !devices.is_null()) {
+        if (!devices.is_array() || devices.size() != 1 || !devices.front().is_string() || backend != "cuda")
+            throw ApiError(400, "invalid_request", "device_ids requires a single CUDA device index");
+        std::string_view id = devices.front().get_ref<const std::string&>();
+        if (id.rfind("cuda:", 0) == 0) id.remove_prefix(5);
+        const auto [end, status] = std::from_chars(id.data(), id.data() + id.size(), options.device_index);
+        if (status != std::errc{} || end != id.data() + id.size() || options.device_index < 0)
+            throw ApiError(400, "invalid_request", "device_ids requires a non-negative CUDA device index");
+    }
+    if (const auto companions = requirements.value("gguf_companions", json{}); !companions.is_null()) {
+        if (!companions.is_array() || (artifact.format != "gguf" && !companions.empty()))
+            throw ApiError(400, "invalid_request", "gguf_companions requires an array of files for a GGUF model");
+        for (const auto& entry : companions) {
+            if (!entry.is_string()) throw ApiError(400, "invalid_request", "GGUF companion files must be specified as paths");
+            const auto& name = entry.get_ref<const std::string&>();
+            if (name.find('\0') != std::string::npos) throw ApiError(400, "invalid_request", "invalid GGUF companion path");
+            const auto path = std::filesystem::u8path(name);
+            if (!path.is_absolute()) throw ApiError(400, "invalid_request", "GGUF companion paths must be absolute");
+            options.gguf_companions.push_back(path);
+        }
+    }
+    if (const auto jev = requirements.value("jev_weights", json{}); !jev.is_null()) {
+        if (jev != "stream" && jev != "vram") throw ApiError(400, "invalid_request", "jev_weights must be stream or vram");
+        if (!artifact.structured_decisions) throw ApiError(400, "invalid_request", "jev_weights requires a decision model");
+        options.jev_full_vram = jev == "vram";
+    }
+    if (artifact.structured_decisions && !options.jev_full_vram) options.jev_full_vram = false;
+
+    auto& kv = options.kv;
+    if (backend == "cuda" && artifact.sparse_attention) {
+        kv.qsa_mode = engine::QsaCacheMode::automatic;
+        kv.ssd_directory = path_utf8(ssd_kv_directory);
+    }
+    const auto offload = value("qsa_kv_offload", "model_qsa_kv_offload");
+    if (!offload.is_null()) {
+        const auto settings = checked_qsa_kv(offload);
+        const bool enabled = settings.at("enabled").get<bool>();
+        if (enabled && !artifact.sparse_attention) throw ApiError(400, "qsa_kv_offload_unsupported", "SSD KV requires sparse attention");
+        if (artifact.sparse_attention) kv.placement = enabled ? "auto_ssd" : "auto";
+        if (enabled) {
+            kv.gpu_budget_bytes = settings.at("budget_bytes").get<std::size_t>();
+            if (!settings.at("ram_budget_bytes").is_null()) kv.ram_budget_bytes = settings.at("ram_budget_bytes").get<std::size_t>();
+        }
+    }
+    const auto memory = value("kv_memory", "model_kv_memory");
+    if (!memory.is_null()) apply_memory(kv, checked_kv_memory(memory));
+    const auto quantization = value("kv_quantization", "model_kv_quantization");
+    if (!quantization.is_null()) apply_quantization(kv, checked_kv_quantization(quantization));
+
+    if (const auto manual = requirements.value("context_management", json{}); !manual.is_null()) {
+        fields(manual, {"automatic", "ssd_kv", "ram_preallocated", "vram_preallocated", "kv_quantization", "qsa_mode"});
+        const auto ssd = optional_bool(manual, "ssd_kv");
+        const auto ram = optional_bool(manual, "ram_preallocated");
+        const auto vram = optional_bool(manual, "vram_preallocated");
+        if (!optional_bool(manual, "automatic").value_or(true)) {
+            if (backend != "cuda") throw ApiError(501, "kv_memory_unsupported", "manual KV settings require the CUDA backend");
+            if (artifact.sparse_attention) {
+                if (ssd) kv.placement = *ssd ? "auto_ssd" : "auto";
+                if (ram) kv.ram_preallocated = ram;
+                if (manual.contains("qsa_mode")) kv.qsa_mode = qsa_mode(manual.at("qsa_mode"));
+            } else if (vram) kv.vram_preallocated = vram;
+            if (manual.contains("kv_quantization")) apply_quantization(kv, checked_kv_quantization(manual.at("kv_quantization")));
+        }
+    }
+    if (kv.placement == "auto_ssd" && (backend != "cuda" || !artifact.sparse_attention))
+        throw ApiError(400, "qsa_kv_offload_unsupported", "SSD KV requires CUDA sparse attention");
+    if (kv.ram_preallocated == false && kv.placement != "auto_ssd")
+        throw ApiError(400, "kv_ssd_required", "disabling RAM preallocation requires SSD KV");
+    if (kv.qsa_mode && !artifact.sparse_attention)
+        throw ApiError(400, "qsa_kv_offload_unsupported", "QSA precision requires sparse attention");
+    return options;
 }
 
 // POST /api/models/load and POST /api/runtime/profiles/{id}/load end in this same job; each route
@@ -120,7 +256,10 @@ void models_list(const Services& services, const httplib::Request& request, http
     const auto refresh = request.get_param_value("refresh");
     if (request.has_param("refresh") && refresh != "true" && refresh != "false" && refresh != "1" && refresh != "0")
         throw ApiError(400, "invalid_request", "refresh must be a boolean");
-    set_json(response, artifacts(catalog.list(refresh == "true" || refresh == "1"), instances));
+    auto entries = catalog.list(refresh == "true" || refresh == "1");
+    if (!boolean_query(request, "include_components"))
+        entries.erase(std::remove_if(entries.begin(), entries.end(), [](const auto& item) { return item.asset_kind != "model"; }), entries.end());
+    set_json(response, artifacts(entries, instances));
 }
 
 void models_browse(const Services& services, const httplib::Request& request, httplib::Response& response) {
@@ -172,16 +311,25 @@ void models_load(const Services& services, const httplib::Request& request, http
     auto& jobs = services.jobs;
     auto& policies = services.policies;
     const auto body = parse_json(request);
-    fields(body, {"artifact_id", "requirements", "policy"});
+    fields(body, {"artifact_id", "dflash2_artifact_id", "requirements", "policy"});
     const auto artifact_id = selector(body, "artifact_id");
     const auto artifact = catalog.resolve(artifact_id);
     if (artifact.id != artifact_id) throw ApiError(400, "invalid_request", "loading requires an artifact ID");
     const auto requirements = body.value("requirements", json::object());
-    fields(requirements, {"context_size"});
-    LoadOptions options;
-    options.context_size = integer(requirements, "context_size", 0, 1, 2147483647);
-    if (!requirements.contains("context_size"))
-        options.context_size = policy_context_size(artifact, policies.context_policy());
+    fields(requirements, {"context_size", "prefill_chunk_size", "continuous_batching", "yarn_enabled", "jev_weights",
+        "context_management", "qsa_kv_offload", "kv_quantization", "kv_memory", "device_ids", "gguf_companions"});
+    if (requirements.contains("context_size") && requirements.at("context_size").is_null())
+        throw ApiError(400, "invalid_request", "omit context_size to use the model default");
+    auto options = model_load_options(artifact, policies, requirements, services.backend, services.ssd_kv_directory);
+    if (body.contains("dflash2_artifact_id")) {
+        const auto id = selector(body, "dflash2_artifact_id");
+        if (services.backend != "cuda" || artifact.asset_kind != "model" || artifact.structured_decisions)
+            throw ApiError(400, "invalid_request", "block drafts require a compatible CUDA text model");
+        const auto draft = catalog.resolve(id);
+        if (draft.id != id || draft.asset_kind != "dflash2" || !draft.complete)
+            throw ApiError(400, "invalid_request", "a registered block draft artifact ID is required");
+        options.dflash2_draft = draft.path;
+    }
     const auto policy_body = body.value("policy", json::object());
     fields(policy_body, {"pin", "idle_ttl_seconds"});
     LoadPolicy policy;
@@ -192,7 +340,6 @@ void models_load(const Services& services, const httplib::Request& request, http
     if (policy_body.contains("idle_ttl_seconds"))
         policy.idle_ttl = std::chrono::seconds(integer(policy_body, "idle_ttl_seconds", 0, 1, 2147483647));
     if (policy.pin && policy.idle_ttl) throw ApiError(400, "invalid_request", "pinned instances cannot have an idle timeout");
-    policy.mtp_enabled = policies.inference_policy().at("mtp_enabled").get<bool>();
     const auto operation = submit_model_load(jobs, instances, artifact_id, options, policy, body);
     accept(response, operation);
 }
@@ -221,6 +368,14 @@ void model_analysis(const Services& services, const httplib::Request& request, h
 void model_cache_profile(const Services& services, const httplib::Request& request, httplib::Response& response) {
     set_json(response, model_cache_profile_json(services.catalog.resolve(request.matches[1]),
         boolean_query(request, "include_recurrent"), services.backend == "cuda"));
+}
+
+void model_companion_reference(const Services& services, const httplib::Request& request, httplib::Response& response) {
+    const auto selector = request.matches[1].str();
+    const auto artifact = services.catalog.resolve(selector);
+    if (artifact.id != selector || !artifact.complete || artifact.format != "gguf" || artifact.asset_kind == "model")
+        throw ApiError(400, "invalid_request", "a registered GGUF companion artifact is required");
+    set_json(response, {{"model_id", artifact.id}, {"format", artifact.format}, {"path", path_utf8(artifact.path)}});
 }
 
 void model_deletion(const Services& services, const httplib::Request& request, httplib::Response& response) {

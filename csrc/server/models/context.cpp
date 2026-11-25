@@ -45,7 +45,7 @@ YarnLimits yarn_limits(const json& config) {
     const json empty = json::object();
     const json& text = config.contains("text_config") && config["text_config"].is_object()
         ? config["text_config"]
-        : config.contains("language_config") && config["language_config"].is_object() ? config["language_config"] : empty;
+        : config.contains("language_config") && config["language_config"].is_object() ? config["language_config"] : config;
     result.native = declared(config);
     std::string model_type = text.value("model_type", config.value("model_type", ""));
     std::replace(model_type.begin(), model_type.end(), '-', '_');

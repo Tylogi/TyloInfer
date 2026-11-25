@@ -2,10 +2,14 @@
 
 
 #include "engine/backends/cuda/executor/executor.h"
+#include "engine/backends/cuda/native/env.h"
+#include "engine/backends/cuda/ops/gguf/projection.h"
 #include "engine/backends/cuda/ops/norm/launch.h"
 #include "engine/backends/cuda/native/branches.h"
 #include "engine/backends/cuda/native/collectives.h"
 
+#include <cstdio>
+#include <array>
 #include <optional>
 #include <stdexcept>
 #include <utility>
@@ -128,7 +132,7 @@ std::optional<DenseTensor> mlp_residual(DenseTensor input, DenseTensor residual,
     const auto& options = executor.options();
     if (options.dense.fp32_residual) return std::nullopt;
     if (executor.mmq().mode == KlMmqMode::Default) {
-        if (auto fused = weights.prefill_residual(project, executor.profiler(), input, residual))
+        if (auto fused = weights.project_residual(project, executor.profiler(), input, residual))
             return fused;
     }
     if (!options.projection.nvq_fusion ||
@@ -137,6 +141,50 @@ std::optional<DenseTensor> mlp_residual(DenseTensor input, DenseTensor residual,
     return executor.profiler().measure(
         recurrent ? "linear.ffn_down_residual" : "full.ffn_down_residual",
         [&] { return weights.fused(executor.profiler(), std::move(input), std::move(residual)); });
+}
+
+std::optional<DenseTensor> mlp_residual_rms(const DenseTensor& residual, const DenseTensor& value,
+        const DenseTensor& norm, double eps, double offset, std::span<const ::tyloi::Tensor> gate_up,
+        const ::tyloi::Tensor& down, tyloi::ops::MlpActivation activation, double limit) {
+    if (!residual.is_cuda() || residual.scalar_type() != kFloat16 || residual.dim() < 1 ||
+        residual.size(-1) <= 0 || gate_up.size() != 2 ||
+        activation != tyloi::ops::MlpActivation::silu_gated || limit > 0)
+        return std::nullopt;
+    const auto rows = residual.numel() / residual.size(-1);
+    const auto* gate = gate_up[0].representation<GgmlQuantizedTensor>();
+    const auto* up = gate_up[1].representation<GgmlQuantizedTensor>();
+    const auto* output = down.representation<GgmlQuantizedTensor>();
+    if (!gate || !up || !output || !output->packed.is_cuda() || output->packed.device() != residual.device() ||
+        output->out != residual.size(-1) || gate->out != output->neuron_len || up->out != gate->out ||
+        (rows == 1 && !gguf::supports_gated_residual(*output)))
+        return std::nullopt;
+    auto& executor = Executor::current();
+    if (executor.options().dense.fp32_residual || executor.mmq().mode != KlMmqMode::Default)
+        return std::nullopt;
+
+    const std::vector<GgmlQuantizedTensor> weights{*gate, *up};
+    auto& profiler = executor.profiler();
+    DenseTensor sum;
+    auto packet = profiler.measure("ffn.residual_norm_q8", [&] {
+        return gguf::prepare_acc_rms_input(weights, residual, value, norm, eps, offset, sum);
+    });
+    if (packet.shape.empty()) return std::nullopt;
+    const auto parts = profiler.measure("ffn.gate_up", [&] { return gguf::project_input(packet, weights); });
+    auto result = profiler.measure("ffn.down_residual", [&] {
+        if (rows == 1) return gguf::gated_residual(*output, parts[0], parts[1], sum);
+        const auto project = executor.projector(Executor::current_ffn());
+        auto projected = project.gated(down, parts[1], parts[0], InputGateMode::Silu);
+        return acc_cuda(sum, projected.to(kFloat16).contiguous());
+    });
+    if (const auto* trace = env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH"); trace && trace[0] == '1') {
+        static thread_local std::array<bool, 32> reported{};
+        if (!reported.at(rows - 1)) {
+            reported[rows - 1] = true;
+            std::fprintf(stderr, "native_gguf_ffn_acc_rms actual_match=1 q8_pack=1 aligned_m1=%d rows=%lld\n",
+                int(packet.aligned_m1), static_cast<long long>(rows));
+        }
+    }
+    return result;
 }
 
 } // namespace tyloi::cuda::ops

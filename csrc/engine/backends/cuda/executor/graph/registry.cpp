@@ -10,16 +10,25 @@
 
 namespace tyloi::cuda {
 namespace {
+struct HostRegistrationSchedule;
+thread_local HostRegistrationSchedule* draining_schedule = nullptr;
+
 struct HostRegistrationSchedule {
     std::mutex mutex;
     std::condition_variable changed;
     unsigned active=0;
     GraphRetirement* retired=nullptr;
+    void enqueue(GraphRetirement* item) noexcept {
+        item->next = retired;
+        retired = item;
+    }
     void drain()noexcept {
+        auto* previous = std::exchange(draining_schedule, this);
         while(retired) {
             auto* item=retired;retired=item->next;
             item->dispose(item->owner);
         }
+        draining_schedule = previous;
     }
 };
 HostRegistrationSchedule& host_registration_schedule() {
@@ -53,8 +62,15 @@ std::unique_lock<std::mutex> try_host_registration() {
     state.drain();return lock;
 }
 void retire_graph_resource(GraphRetirement* item)noexcept {
-    auto& state=host_registration_schedule();std::lock_guard lock(state.mutex);
-    item->next=state.retired;state.retired=item;
+    auto& state = host_registration_schedule();
+    // Resource owners may themselves own deferred resources. The current
+    // drain holds the lock and will dispose these after their parent returns.
+    if (draining_schedule == &state) {
+        state.enqueue(item);
+        return;
+    }
+    std::lock_guard lock(state.mutex);
+    state.enqueue(item);
     if(!state.active)state.drain();
 }
 struct CapturedGraph::Impl {

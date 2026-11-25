@@ -1,4 +1,5 @@
 void check_strided_inner_copy() {
+    using namespace tyloi;
     using namespace tyloi::cuda;
     int cases=0;
     for(const auto type:{kFloat32,kFloat16,kBFloat16,kInt64})

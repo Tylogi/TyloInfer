@@ -12,6 +12,16 @@ void qsa_pool_rotary_cache_cuda(
     const ::tyloi::DenseTensor& output, int64_t pool, int64_t maximum, int64_t rotary_maximum,
     double eps, double attention_factor = 1.0);
 
+// For a single completed pool, positions are the last token's rotary
+// coordinates. An optional first position stores three axes and a valid flag.
+void qsa_pool_rotary_cuda(
+    const ::tyloi::DenseTensor& index, const ::tyloi::DenseTensor& weight,
+    const ::tyloi::DenseTensor& positions, const ::tyloi::DenseTensor& frequencies,
+    const ::tyloi::DenseTensor& axes, const ::tyloi::DenseTensor& output,
+    int64_t pool, int64_t rotary_maximum, double eps, double attention_factor = 1.0,
+    const ::tyloi::DenseTensor& completion_position = {}, const ::tyloi::DenseTensor& first_position = {},
+    bool complete_only = false);
+
 ::tyloi::DenseTensor rotary_embedding_cached_cuda(
     ::tyloi::DenseTensor input, ::tyloi::DenseTensor positions,
     ::tyloi::DenseTensor frequencies, ::tyloi::DenseTensor axes,
@@ -32,6 +42,21 @@ std::vector<::tyloi::DenseTensor> rotary_normalized_grouped_cuda(
     ::tyloi::DenseTensor projected_value,::tyloi::DenseTensor value_cache,
     const std::vector<::tyloi::DenseTensor>& entry_positions = {}, double attention_factor = 1.0);
 
+::tyloi::DenseTensor qk_norm_rope_cache_cuda(
+    ::tyloi::DenseTensor query, ::tyloi::DenseTensor key,
+    ::tyloi::DenseTensor value, ::tyloi::DenseTensor query_weight,
+    ::tyloi::DenseTensor key_weight, ::tyloi::DenseTensor positions,
+    ::tyloi::DenseTensor write_positions, ::tyloi::DenseTensor cosine,
+    ::tyloi::DenseTensor sine, ::tyloi::DenseTensor key_cache,
+    ::tyloi::DenseTensor value_cache, int64_t rotary_dim, double eps, double weight_offset);
+::tyloi::DenseTensor qk_norm_rope_paged_cache_cuda(
+    ::tyloi::DenseTensor query, ::tyloi::DenseTensor key,
+    ::tyloi::DenseTensor value, ::tyloi::DenseTensor query_weight,
+    ::tyloi::DenseTensor key_weight, ::tyloi::DenseTensor positions,
+    ::tyloi::DenseTensor write_positions, ::tyloi::DenseTensor cosine,
+    ::tyloi::DenseTensor sine, ::tyloi::DenseTensor key_chunks,
+    ::tyloi::DenseTensor value_chunks, ::tyloi::DenseTensor pages, int64_t page_size,
+    int64_t pages_per_chunk, int64_t rotary_dim, double eps, double weight_offset);
 ::tyloi::DenseTensor minicpm_qk_norm_rope_cache_write_bf16_cuda(
     ::tyloi::DenseTensor q, ::tyloi::DenseTensor k, ::tyloi::DenseTensor v,
     ::tyloi::DenseTensor q_weight, ::tyloi::DenseTensor k_weight,
@@ -59,6 +84,8 @@ std::vector<::tyloi::DenseTensor> rotary_normalized_grouped_cuda(
     ::tyloi::DenseTensor q, ::tyloi::DenseTensor k_cache, ::tyloi::DenseTensor v_cache,
     ::tyloi::DenseTensor seq_len, double scale, int64_t window, int64_t planned_length);
 ::tyloi::DenseTensor mfq_attention_mma256_cuda(::tyloi::DenseTensor q, ::tyloi::DenseTensor k, ::tyloi::DenseTensor v, double scale);
+::tyloi::DenseTensor mfq_attention_mma256_prefix_cuda(
+    ::tyloi::DenseTensor q, ::tyloi::DenseTensor k, ::tyloi::DenseTensor v, double scale);
 ::tyloi::DenseTensor mfq_attention_mma128_cuda(::tyloi::DenseTensor q, ::tyloi::DenseTensor k, ::tyloi::DenseTensor v, double scale);
 ::tyloi::DenseTensor minicpm_flash128_q_cast_cuda(
     ::tyloi::DenseTensor q);

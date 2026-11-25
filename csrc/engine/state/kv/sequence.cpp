@@ -43,6 +43,10 @@ void KvOffloadSequence::append(const Tensor& source) {
     if (source.device() != device || source.is_encoded() ||
         source.dim() != 2 || source.size(1) != width_ || source.size(0) <= 0)
         throw std::invalid_argument("invalid CUDA KV rows");
+    if (host_only()) {
+        append_host_only(ops::contiguous(ops::cast(source, dtype_)).relocated(Device{kCPU, 0}), true);
+        return;
+    }
     const auto offset = position_;
     const auto previous_count = blocks_.size();
     const auto previous_tail = position_ % block_rows_ ? blocks_.back() : KvOffloadStore::BlockPtr{};
@@ -66,9 +70,70 @@ void KvOffloadSequence::append(const Tensor& source) {
     }
 }
 
+void KvOffloadSequence::append_host(const Tensor& source) {
+    if (source.device() != Device{kCPU, 0} || source.is_encoded() || source.scalar_type() != dtype_ ||
+        source.dim() != 2 || source.size(1) != width_ || source.size(0) <= 0)
+        throw std::invalid_argument("invalid host KV rows");
+    if (host_only()) {
+        append_host_only(ops::contiguous(source), false);
+        return;
+    }
+    const auto device = store_->config().device;
+    const auto bytes = std::size_t(width_) * scalar_size(dtype_);
+    const auto chunk = std::max(block_rows_, int64_t(store_->config().buffer_bytes / bytes));
+    const auto offset = position_;
+    const auto previous_count = blocks_.size();
+    const auto previous_tail = position_ % block_rows_ ? blocks_.back() : KvOffloadStore::BlockPtr{};
+    try {
+        for (int64_t start = 0; start < source.size(0); start += chunk) {
+            auto part = ops::contiguous(ops::slice(source, 0, start, start + std::min(chunk, source.size(0) - start)));
+            append(part.relocated(device));
+        }
+    } catch (...) {
+        blocks_.resize(previous_count - bool(previous_tail));
+        if (previous_tail) blocks_.push_back(previous_tail);
+        position_ = offset;
+        if (!offset) options_ = {};
+        throw;
+    }
+}
+
+KvOffloadSequence::Bookmark KvOffloadSequence::bookmark() const {
+    Bookmark saved;
+    saved.owner = store_;
+    saved.blocks.assign(blocks_.begin(), blocks_.end());
+    saved.position = position_;
+    saved.width = width_;
+    saved.block_rows = block_rows_;
+    saved.dtype = dtype_;
+    return saved;
+}
+
+void KvOffloadSequence::restore_host(const Tensor& source, const Bookmark& saved) {
+    if (position_ || source.device() != Device{kCPU, 0} || source.is_encoded() || source.scalar_type() != dtype_ ||
+        source.dim() != 2 || source.size(1) != width_ || source.size(0) <= 0)
+        throw std::invalid_argument("invalid streamed KV checkpoint");
+    KvOffloadSequence restored(store_, width_, block_rows_, dtype_);
+    if (saved.owner.lock() == store_ && saved.position == source.size(0) && saved.width == width_ &&
+            saved.block_rows == block_rows_ && saved.dtype == dtype_) {
+        restored.blocks_.reserve(saved.blocks.size());
+        for (const auto& previous : saved.blocks) {
+            auto block = previous.lock();
+            if (!block) break;
+            restored.blocks_.push_back(std::move(block));
+        }
+        restored.position_ = std::min(saved.position, int64_t(restored.blocks_.size()) * block_rows_);
+        restored.options_ = source.options().device(store_->config().device).pinned_memory(false);
+    }
+    if (restored.position_ < source.size(0))
+        restored.append_host(ops::slice(source, 0, restored.position_, source.size(0)));
+    *this = std::move(restored);
+}
+
 void KvOffloadSequence::truncate(int64_t position) {
     if (position < 0 || position > position_) throw std::out_of_range("CUDA KV trim exceeds its sequence");
     if (position == position_) return;
+    if (truncate_host(position)) return;
     const auto full = position / block_rows_, tail = position % block_rows_;
     KvOffloadStore::BlockPtr remainder;
     if (tail) {

@@ -228,10 +228,26 @@ void Engine::install(std::unique_ptr<tyloi::Executor::Graph> graph) {
         info.reload = true;
         if (text_) info.chat = text_->chat_template_capabilities();
         info.decisions = model_info_.decision_readout && text_ && text_->supports_decisions();
+        info.mtp_available = predictor != nullptr;
         auto scope = executor_->enter();
         tyloi::weights::LoadScope memory_load(*ledger_);
         budget_.emplace(*executor_, *ledger_, *weights_, *cache_, config_.device);
         budget_->bind(predictor != nullptr);
+        budget_->bind_idle_graph_release([this](Device device) {
+            return batch_ && batch_->release_idle_graph(device);
+        });
+        budget_->bind_dense_graph_retirement([this] {
+            if (serial_state_ && serial_state_->speculating()) return false;
+            drain();
+            if (graph_) graph_->invalidate();
+            if (batch_ && !batch_->release_weight_graphs()) return false;
+            if (serial_state_) {
+                budget_->reserve(serial_state_->graph_exit_growth());
+                serial_state_->release_graphs();
+            }
+            drain();
+            return true;
+        });
         executor_->bind_budget(&*budget_);
         if (!batch_ && config_.continuous_batch.max_sequences)
             batch_ = engine::make_batch(*model_, *executor_, *weights_, *budget_, *cache_, config_, forward_options_, predictor_execution_.get());
@@ -250,11 +266,11 @@ void Engine::install(std::unique_ptr<tyloi::Executor::Graph> graph) {
                 predictor->reset(*idle_state_->predictor, 1);
             }
         }
-        models::DecodeOptions decode;
-        decode.routed = weights_->routing().fixed_views;
-        decode.enabled = config_.decode_graph.enabled && decode.routed;
-        engine::warmup(*model_, *idle_state_, *executor_, *weights_, *budget_, config_.device, decode);
-        weights_->prepare(::tyloi::weights::Cache::Stage::loaded, config_.device, source_.get());
+        auto decode = engine::model_graph_policy(model_->info(), config_.decode_graph.enabled);
+        const auto batch_workspace = batch_ && decode.enabled ? batch_->warmup() : std::nullopt;
+        if (!batch_workspace)
+            engine::warmup(*model_, *idle_state_, *executor_, *weights_, *budget_, config_.device, decode);
+        weights_->prepare(::tyloi::weights::Cache::Stage::loaded, config_.device, source_.get(), batch_workspace);
         drain();
         ready_ = true;
     } catch (...) {
@@ -442,8 +458,7 @@ ControlResult Engine::control_command(ControlRequest request) {
 }
 
 bool Engine::can_batch(const EngineRequest& request) const {
-    return !request.decision && batch_ && batch_compatible(request, cache_->persistent_prefix_enabled(),
-        model_->predictor() != nullptr, batch_->supports_sessions(), batch_->supports_mtp());
+    return batch_ && batch_->accepts(request);
 }
 
 bool Engine::exclusive() const { return false; }

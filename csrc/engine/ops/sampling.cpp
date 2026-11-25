@@ -70,6 +70,15 @@ Tensor sample_greedy(const Tensor& logits_tensor) {
 #endif
 }
 
+std::size_t sample_workspace_bytes(Device device, std::int64_t vocabulary, std::int64_t top_k,
+                                   bool greedy, bool constrained) {
+#if TYLOINFER_HAS_CUDA
+    if (device.is_cuda())
+        return ::sample_workspace_bytes_cuda(vocabulary, top_k, greedy, constrained);
+#endif
+    return 0;
+}
+
 Tensor sample_stochastic(const Tensor& logits_tensor, const Tensor& random_tensor,
                                           double temperature, std::int64_t top_k, double top_p) {
 #if TYLOINFER_HAS_METAL
@@ -141,8 +150,8 @@ std::pair<std::vector<float>, std::vector<std::int64_t>> read_topk(
     require_cuda(logits);
     if (logits.dim() != 2 || logits.size(0) < 1 || count < 1 || count > 64 || count > logits.size(1))
         throw std::invalid_argument("top-k logits must be [rows,vocab] with count in [1,min(vocab,64)]");
-    const auto* option = force_compact ? nullptr : cuda::env_lookup("TYLOINFER_MTP_RADIX_TOPK");
-    if (force_compact || (option && option[0] == '1' && logits.size(0) <= 32))
+    const auto* option = cuda::env_lookup("TYLOINFER_MTP_RADIX_TOPK");
+    if (logits.size(0) <= 32 && (force_compact || (option && option[0] == '1')))
         return unpack_topk(owner(::sample_top_k_compact_cuda(logits, count)), count);
     auto selected = ::tyloi::cuda::topk(logits, count, -1, true, true);
     auto values = std::get<0>(selected).to(kCPU, kFloat32).contiguous();

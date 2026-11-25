@@ -5,6 +5,7 @@
 #include "engine/generation/decode.h"
 #include "engine/generation/prefill/prefill.h"
 #include "engine/generation/prefill/activity.h"
+#include "engine/generation/prefill/budget.h"
 #include "engine/generation/sampling.h"
 #include "engine/models/causal_model.h"
 #include "engine/models/common/mtp.h"
@@ -30,6 +31,61 @@
 #include <vector>
 
 namespace tyloi::engine {
+mtp::PrimedHistory mtp::prime_history(const models::Mtp& model, models::MtpState& state,
+        Executor& target_execution, Executor& predictor_execution,
+        weights::Cache& weights, Budget& budget, Device device, Tensor hidden, Tensor ids, Tensor positions,
+        models::ForwardOptions options, bool measure) {
+    options.serial_experts = false;
+    const auto wanted = std::min(ids.size(1), max_prefill_compute_chunk);
+    auto rows = std::min(wanted, model.prefill_chunk_size(wanted));
+    if (rows <= 0) throw std::logic_error("invalid predictor prefill chunk");
+    if (wanted > rows && model.prefill_workspace_bytes(wanted)) {
+        const auto memory = target_execution.memory({&device, 1}).front();
+        const auto admits = [&](std::int64_t candidate) {
+            if (candidate <= rows) return true;
+            auto bytes = model.prefill_workspace_bytes(candidate);
+            if (!bytes || bytes > memory.allocatable) return false;
+            const auto hidden_rows = ops::slice(hidden, 1, 0, candidate);
+            const auto id_rows = ops::slice(ids, 1, 0, candidate);
+            const auto pos_rows = positions ? ops::slice(positions, -1, 0, candidate) : Tensor{};
+            for (const auto& [placement, growth] : model.growth(state, hidden_rows, id_rows, pos_rows, options)) {
+                if (!growth) continue;
+                if (placement != device && !(memory.pool && placement.is_cpu())) return false;
+                bytes = prefill_budget_add(bytes, growth);
+            }
+            return bytes <= memory.allocatable;
+        };
+        rows = std::max(rows, select_prefill_chunk(wanted, admits));
+    }
+    if (rows != ids.size(1)) {
+        hidden = ops::slice(hidden, 1, 0, rows);
+        ids = ops::slice(ids, 1, 0, rows);
+        if (positions) positions = ops::slice(positions, -1, 0, rows);
+    }
+    ids = ops::contiguous(ids);
+    budget.reserve(model.growth(state, hidden, ids, positions, options));
+    auto scope = ops::dense_scope(&predictor_execution, device);
+    auto timer = measure ? predictor_execution.timer() : nullptr;
+    std::optional<weights::Loan> workspace;
+    if (const auto bytes = model.prefill_workspace_bytes(ids.size(1)))
+        workspace.emplace(weights, bytes);
+    double elapsed = 0;
+    {
+        auto result = model.prefill(state, ops::copy(hidden, device), ids, positions, options);
+        predictor_execution.submit(state.storage());
+        if (timer) {
+            timer->stop({result.sample_hidden, result.chain_hidden, result.sample_logits, result.sample_compact});
+            elapsed = timer->elapsed_ms();
+        } else {
+            const std::array<Tensor, 4> roots{
+                result.sample_hidden, result.chain_hidden, result.sample_logits, result.sample_compact};
+            predictor_execution.submit(roots);
+        }
+    }
+    if (workspace) workspace->finish();
+    return {rows, elapsed};
+}
+
 namespace {
 struct MtpOps {
     using Tensor = ::tyloi::Tensor;
@@ -166,13 +222,6 @@ struct MtpOps {
         executor.submit(outputs);
         return hidden;
     }
-    bool draft_target_graph(bool routed) const {
-        const auto routing = weights.routing();
-        if (!device.is_cuda() || routing.host_ids_required) return false;
-        if (info.graph == models::GraphOwner::executor)
-            return !routing.fixed_views && !routing.shared_slots;
-        return routed || !routing.shared_slots;
-    }
     Tensor target_forward(Tensor ids, Tensor* raw = nullptr, int64_t confirmed = 0, bool queued = false) {
         weights.admit_routes(device);
         target_transfer_bytes = 0;
@@ -185,20 +234,15 @@ struct MtpOps {
         projected_target_hidden = {}; projected_target_logits = {}; projected_target_compact = {};
         projected_target_ids = {};
         projected_target_tokens.clear();
-        if (graph_enabled && (!prepared || !prepared->transformed())) {
+        if (graph_enabled && info.decode_graph && (!prepared || !prepared->transformed())) {
             budget.reserve(state.graph_exit_growth());
             budget.reserve(state.growth(input, options));
-            models::DecodeOptions policy;
+            auto policy = model_graph_policy(info, graph_enabled);
             policy.projection = models::DecodeOptions::Projection::hidden;
-            policy.routed = weights.routing().fixed_views;
-            const bool draft_graph = draft_target_graph(policy.routed);
-            policy.enabled = policy.routed || draft_graph;
-            if (draft_graph) {
-                policy.reserve_until = target_extent;
-                if (sampler_ && !penalties && sampler().greedy()) {
-                    policy.readout = queued ? models::DecodeOptions::Readout::verification
-                                            : models::DecodeOptions::Readout::greedy;
-                }
+            policy.reserve_until = target_extent;
+            if (sampler_ && !penalties && sampler().greedy()) {
+                policy.readout = queued ? models::DecodeOptions::Readout::verification
+                                        : models::DecodeOptions::Readout::greedy;
             }
             policy.compact_sampling = sampler_ && !penalties && !sampler().greedy() &&
                 sampler().params().top_k > 0 && sampler().params().top_k <= 64;
@@ -246,10 +290,8 @@ struct MtpOps {
         auto ids = slice(input_ids, 1, chunk.offset, chunk.count);
         models::Input input;
         input.ids = std::move(ids); input.raw_hidden = capture_raw ? &raw : nullptr; input.advance = true;
-        if (prepared && prepared->transformed()) {
-            if (prepared->embeddings) input.embeddings = slice(prepared->embeddings, 1, chunk.offset, chunk.count);
-            if (prepared->positions) input.positions = slice(prepared->positions, -1, chunk.offset, chunk.count);
-        }
+        if (prepared && prepared->transformed())
+            slice_prepared_prefill(input, *prepared, chunk.offset, chunk.count);
         const std::array<Device, 1> devices{device};
         const auto available = executor.memory(devices).front().allocatable;
         const bool host = capture_raw && mtp.host_prompt_history(chunk.count, available, info.raw_row_bytes);
@@ -367,8 +409,9 @@ struct MtpOps {
         return result;
     }
     models::MtpDraft greedy_draft(const Tensor& hidden, const Tensor& ids, int depth, Tensor context = {}) {
-        if (!graph_enabled || (prepared && prepared->transformed()) ||
-            !draft_target_graph(weights.routing().fixed_views)) return {};
+        if (!graph_enabled || (prepared && prepared->transformed())) return {};
+        if (context && mtp.blockwise_drafting())
+            reserve_target_context(predictor.position(), context.size(1), false);
         auto predictor_options = options;
         predictor_options.serial_experts = false;
         bool initialized = false;
@@ -383,6 +426,7 @@ struct MtpOps {
         return std::move(*result);
     }
     Tensor draft_block(const Tensor& ids, int depth, bool& initialized, const Tensor& context) {
+        if (context) reserve_target_context(predictor.position(), context.size(1), false);
         auto result = drive_draft(mtp.draft_block(predictor, ids, depth,
                 graph_enabled && (!prepared || !prepared->transformed()), context),
             depth, initialized);
@@ -391,34 +435,37 @@ struct MtpOps {
         projected_predictor_greedy = -1;
         return std::move(*result);
     }
-    int64_t predictor_prefill_chunk_size(int64_t requested) const { return mtp.prefill_chunk_size(requested); }
+    void reserve_target_context(std::int64_t start, std::int64_t rows, bool prefill) {
+        budget.reserve(mtp.target_context_growth(predictor, start, rows), prefill);
+    }
+    int64_t predictor_prefill_limit(int64_t requested) const { return std::min(requested, prefill_chunk_size); }
     bool stream_prompt_history(int64_t tokens) const { return mtp.stream_prompt_history(tokens); }
     bool bootstrap_before_publication() const { return mtp.bootstrap_before_publication(); }
     std::size_t predictor_history_merge_limit() const { return mtp.predictor_history_merge_limit(); }
     std::size_t predictor_history_flush_threshold() const { return mtp.predictor_history_flush_threshold(); }
     std::size_t predictor_parked_history_flush_threshold() const { return mtp.predictor_parked_history_flush_threshold(); }
     double end_predictor_prefill() { weights.prepare(weights::Cache::Stage::decode, device, source); return 0; }
-    double predictor_prefill(Tensor hidden, Tensor ids, Tensor positions) {
-        auto predictor_options = options;
-        predictor_options.serial_experts = false;
-        budget.reserve(mtp.growth(predictor, hidden, ids, positions, predictor_options));
-        auto scope = ops::dense_scope(&predictor_execution, device);
-        auto timer = predictor_execution.timer();
-        weights::Loan workspace(weights);
-        const auto bytes = mtp.prefill_workspace_bytes(ids.size(1));
-        if (bytes) workspace.begin(bytes);
-        hidden = ops::copy(hidden, device);
-        models::MtpStep result;
-        result = mtp.prefill(predictor, hidden, ids, positions, predictor_options);
-        predictor_execution.submit(predictor.storage());
-        timer->stop({result.sample_hidden, result.chain_hidden, result.sample_logits, result.sample_compact});
-        const auto elapsed = timer->elapsed_ms();
-        if (bytes) workspace.finish();
+    ::tyloi::engine::mtp::PrimedHistory predictor_prefill(Tensor hidden, Tensor ids, Tensor positions) {
+        const auto primed = ::tyloi::engine::mtp::prime_history(mtp, predictor, executor, predictor_execution, weights, budget,
+            device, std::move(hidden), std::move(ids), std::move(positions), options, true);
         projected_predictor_hidden = {}; projected_predictor_logits = {}; projected_predictor_compact = {};
         projected_predictor_greedy = -1;
-        return elapsed;
+        return primed;
     }
     void trace_prompt_prefill(double target_ms, double predictor_ms, double workspace_ms) const {
+        const bool needs_model_graph = graph_enabled && info.graph == models::GraphOwner::model &&
+            (!prepared || !prepared->transformed());
+        if (!needs_model_graph && budget.retire_borrowed_dense_graphs()) {
+            const auto width = std::min({std::int64_t(mtp.maximum_draft_depth()) + 1,
+                input_ids.size(1), info.max_context - state.position()});
+            if (width > 0) {
+                models::Input next;
+                next.ids = ops::slice(input_ids, 1, 0, width);
+                next.confirmed = width > 1 ? 1 : 0;
+                next.advance = true;
+                budget.restore_dense(device, state.growth(next, options));
+            }
+        }
         if (!mtp.teacher_forced_prompt_prime()) weights.prepare(weights::Cache::Stage::decode, device, source);
         std::cerr << "runtime_mtp_prefill target_ms=" << target_ms << " predictor_ms=" << predictor_ms
                   << " predictor_workspace_ms=" << workspace_ms << " streamed=0" << std::endl;
@@ -521,8 +568,8 @@ void require_execution(bool condition, const char *message) {
 // The complete speculative transaction lives here. Ops submits native target /
 // predictor work and numerical sampling; acceptance and commit order are shared.
 Generation speculative_sequence(MtpOps ops, InferenceRequest &request, InferenceOutput &output,
-    int64_t prefill_chunk_size, size_t reused_tokens, ::tyloi::Tensor restored,
-    ::tyloi::Tensor *session_last_hidden, size_t stable_prefix_tokens = 0) {
+    int64_t prefill_chunk_size, double prefill_prepare_ms, size_t reused_tokens, ::tyloi::Tensor restored,
+    ::tyloi::Tensor *session_last_hidden, size_t stable_prefix_tokens) {
     const auto &prompt = request.prompt;
     const auto &sampling = request.sampling;
     const auto &token_constraint = request.token_constraint;
@@ -534,6 +581,7 @@ Generation speculative_sequence(MtpOps ops, InferenceRequest &request, Inference
     auto &predictor = ops.predictor;
     auto &mtp_state = ops.mtp_state;
     const auto append_blockwise_context=[&](Tensor context,int64_t start) {
+        ops.reserve_target_context(start, context.size(1), false);
         auto scope = ops::dense_scope(&ops.predictor_execution, ops.device);
         mtp.append_target_context(predictor,std::move(context),start);
         ops.predictor_execution.submit(predictor.storage());
@@ -622,8 +670,8 @@ Generation speculative_sequence(MtpOps ops, InferenceRequest &request, Inference
     {
         Tensor raw, hidden;
         std::vector<Tensor> raw_chunks;
-        double prefill_ms = 0.0;
-        double target_prefill_ms=0.0, predictor_prefill_ms=0.0, predictor_workspace_ms=0.0;
+        double prefill_ms = prefill_prepare_ms;
+        double target_prefill_ms=prefill_prepare_ms, predictor_prefill_ms=0.0, predictor_workspace_ms=0.0;
         const auto checkpoint=(mtp.blockwise_drafting() || mtp.teacher_forced_prompt_prime()) && session_last_hidden &&
             stable_prefix_tokens>reused_tokens && stable_prefix_tokens<prompt.size()
             ?static_cast<int64_t>(stable_prefix_tokens):int64_t(0);
@@ -631,16 +679,24 @@ Generation speculative_sequence(MtpOps ops, InferenceRequest &request, Inference
         int64_t primed_prefix=static_cast<int64_t>(reused_tokens);
         bool stream_boundary_pair_pending=false;
         const auto prime_blockwise=[&](Tensor context,int64_t position,bool seed) {
-            if(seed) {
-                auto scope = ops::dense_scope(&ops.predictor_execution, ops.device);
-                mtp.seed_target_context(predictor, context,position);
-                ops.predictor_execution.submit(predictor.storage());
-            } else append_blockwise_context(context, position - ops.size(context, 1));
+            const auto start = position - context.size(1);
+            ops.reserve_target_context(start, context.size(1), true);
+            auto scope = ops::dense_scope(&ops.predictor_execution, ops.device);
+            auto timer = ops.predictor_execution.timer();
+            if (seed) mtp.seed_target_context(predictor, context, position);
+            else mtp.append_target_context(predictor, context, start);
+            ops.predictor_execution.submit(predictor.storage());
+            timer->stop();
+            const auto elapsed = timer->elapsed_ms();
+            prefill_ms += elapsed;
+            predictor_prefill_ms += elapsed;
+            require_execution(predictor.position() == position, "block predictor prompt history did not advance");
         };
         const auto context_window = mtp.target_context_window();
+        const bool stream_target_history = mtp.blockwise_drafting() && context_window == 0;
         const bool stream_prompt_history = mtp.teacher_forced_prompt_prime() && !mtp.blockwise_drafting() &&
             ops.stream_prompt_history(ops.size(input_ids, 1));
-        const int64_t predictor_chunk = ops.predictor_prefill_chunk_size(prefill_chunk_size);
+        const int64_t predictor_chunk = ops.predictor_prefill_limit(prefill_chunk_size);
         auto prime_rows = [&](Tensor prime_hidden, int64_t ids_offset, int64_t pairs) {
             if (pairs <= 0) return;
 
@@ -651,11 +707,10 @@ Generation speculative_sequence(MtpOps ops, InferenceRequest &request, Inference
                 auto ids = ops.slice(input_ids, 1, ids_offset + chunk.offset, chunk.count);
                 auto positions = positioned_prompt
                     ? ops.slice(prepared_positions, -1, ids_offset + chunk.offset, chunk.count) : Tensor{};
-                {
-                    const auto elapsed=ops.predictor_prefill(std::move(prime), std::move(ids), std::move(positions));
-                    prefill_ms+=elapsed;predictor_prefill_ms+=elapsed;
-                }
-                offset += chunk.count;
+                const auto history = ops.predictor_prefill(std::move(prime), std::move(ids), std::move(positions));
+                prefill_ms += history.elapsed_ms;
+                predictor_prefill_ms += history.elapsed_ms;
+                offset += history.rows;
             }
             {
                 const auto elapsed=ops.end_predictor_prefill();
@@ -678,7 +733,10 @@ Generation speculative_sequence(MtpOps ops, InferenceRequest &request, Inference
                 return ops.prefill(chunk, first < end);
             }();
             hidden = std::move(step.hidden);
-            if (stream_prompt_history) {
+            if (stream_target_history) {
+                prime_blockwise(step.raw, end, offset == 0);
+                raw = ops.clone(ops.slice(step.raw, 1, chunk.count - 1, chunk.count));
+            } else if (stream_prompt_history) {
                 if (offset == static_cast<int64_t>(reused_tokens) && reused_tokens > 0)
                     prime_rows(restored_last_hidden, offset, 1);
                 if(stream_boundary_pair_pending) {
@@ -711,7 +769,7 @@ Generation speculative_sequence(MtpOps ops, InferenceRequest &request, Inference
             if(offset==checkpoint) {
                 // Keep an exact checkpoint before the final prompt token so
                 // an identical retry can reuse the prefix and recompute logits.
-                if(stream_prompt_history) {
+                if (stream_prompt_history || stream_target_history) {
                     *session_last_hidden=raw;
                 } else {
                     auto context=raw_chunks.size()==1?std::move(raw_chunks.front()):ops.concatenate(raw_chunks,1);
@@ -744,7 +802,7 @@ Generation speculative_sequence(MtpOps ops, InferenceRequest &request, Inference
             co_return;
         if (transformed_prompt)
             state.set_position_delta(prepared->decode_position_delta);
-        if (!stream_prompt_history)
+        if (!stream_prompt_history && !stream_target_history)
             raw = raw_chunks.size() == 1 ? std::move(raw_chunks.front()) : ops.concatenate(raw_chunks, 1);
         raw_chunks.clear();
         auto committed_last_hidden = ops.slice(raw, 1, ops.size(raw, 1) - 1, 1);
@@ -783,12 +841,12 @@ Generation speculative_sequence(MtpOps ops, InferenceRequest &request, Inference
             !token_constraint || initial_constraint, "MTP token constraint clone is incomplete");
         int32_t pending = ops.sample_constrained(logits, counts, initial_constraint);
 
-        if (mtp.blockwise_drafting()) {
+        if (mtp.blockwise_drafting() && !stream_target_history) {
             prime_blockwise(raw,ops.size(input_ids,1),!reused_tokens && !prompt_context_seeded);
         }
 
         if (mtp.teacher_forced_prompt_prime() && !stream_prompt_history) {
-            const int64_t chunk_size = ops.predictor_prefill_chunk_size(prefill_chunk_size);
+            const int64_t chunk_size = ops.predictor_prefill_limit(prefill_chunk_size);
             Tensor prime_hidden;
             int64_t prime_ids_offset = 1;
             int64_t pairs = ops.size(raw, 1) - 1;
@@ -817,13 +875,12 @@ Generation speculative_sequence(MtpOps ops, InferenceRequest &request, Inference
                 auto positions = positioned_prompt
                     ? ops.slice(prepared_positions, -1, prime_ids_offset + chunk.offset, chunk.count)
                     : Tensor{};
-                {
-                    const auto elapsed=ops.predictor_prefill(std::move(prime), std::move(ids), std::move(positions));
-                    prefill_ms+=elapsed;predictor_prefill_ms+=elapsed;
-                }
+                const auto history = ops.predictor_prefill(std::move(prime), std::move(ids), std::move(positions));
+                prefill_ms += history.elapsed_ms;
+                predictor_prefill_ms += history.elapsed_ms;
                 if (output.result.cancelled)
                     co_return;
-                offset += chunk.count;
+                offset += history.rows;
                 if(offset == pairs) {
                     const auto elapsed=ops.end_predictor_prefill();
                     prefill_ms+=elapsed;predictor_workspace_ms+=elapsed;
@@ -1391,20 +1448,19 @@ Generation speculative_sequence(MtpOps ops, InferenceRequest &request, Inference
 Generation generate_mtp(const models::CausalModel& model, models::State& state,
     Executor& executor, Executor& predictor_execution, weights::Cache& weights, Budget& budget,
     const ModelSource* source, mtp::State& mtp_state, InferenceRequest& request, InferenceOutput& output,
-    std::int64_t prefill_chunk_size, std::int64_t prefill_compute_chunk, const models::Prepared* prepared, std::size_t reused_tokens,
+    std::int64_t prefill_chunk_size, std::int64_t prefill_compute_chunk, double prefill_prepare_ms,
+    const models::Prepared* prepared, std::size_t reused_tokens,
     Tensor restored_last_hidden, Tensor* session_last_hidden, std::size_t stable_prefix_tokens,
     Device device, models::ForwardOptions options, bool profile, bool graph_enabled) {
     auto* predictor = model.predictor();
     if (!model.supports_speculation() || !predictor) throw std::invalid_argument("this model has no speculative predictor");
     if (!state.predictor || !state.predictor->belongs_to(*predictor))
         throw std::invalid_argument("predictor state is unavailable or belongs to another model");
-    if (prepared && prepared->image_mask && prepared->image_mask.defined())
-        throw std::invalid_argument("MTP image participation masks are unsupported");
     MtpOps ops{model, state, executor, predictor_execution, weights, budget, source, model.info(),
         *predictor, *state.predictor, mtp_state, prepared, device, options, profile, output,
         prefill_compute_chunk, graph_enabled};
     ops.target_graph_captures = weights.activity().graph_captures;
-    return speculative_sequence(std::move(ops), request, output, prefill_chunk_size, reused_tokens,
+    return speculative_sequence(std::move(ops), request, output, prefill_chunk_size, prefill_prepare_ms, reused_tokens,
         std::move(restored_last_hidden), session_last_hidden, stable_prefix_tokens);
 }
 }

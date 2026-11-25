@@ -7,15 +7,25 @@ namespace tyloi {
 class Executor;
 class ModelSource;
 namespace weights { class Cache; }
-namespace models { class CausalModel; class State; }
+namespace models { class CausalModel; struct Mtp; class MtpState; class State; }
 namespace engine {
 class Budget;
-namespace mtp { struct State; }
+namespace mtp {
+struct State;
+struct PrimedHistory {
+    std::int64_t rows;
+    double elapsed_ms;
+};
+PrimedHistory prime_history(const models::Mtp&, models::MtpState&, Executor& target_execution, Executor& predictor_execution,
+    weights::Cache&, Budget&, Device, Tensor hidden, Tensor ids, Tensor positions,
+    models::ForwardOptions options, bool measure = false);
+}
 Generation generate_mtp(const models::CausalModel& model, models::State& state,
     ::tyloi::Executor& executor, ::tyloi::Executor& predictor_execution,
     weights::Cache& weights, Budget& budget, const ModelSource* source,
     mtp::State& mtp_state, InferenceRequest& request, InferenceOutput& output,
-    std::int64_t prefill_chunk_size, std::int64_t prefill_compute_chunk, const models::Prepared* prepared,
+    std::int64_t prefill_chunk_size, std::int64_t prefill_compute_chunk, double prefill_prepare_ms,
+    const models::Prepared* prepared,
     std::size_t reused_tokens, Tensor restored_last_hidden, Tensor* session_last_hidden,
     std::size_t stable_prefix_tokens, Device device, models::ForwardOptions options, bool profile, bool graph_enabled);
 }

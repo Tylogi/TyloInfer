@@ -4,6 +4,9 @@
 #include <cstdint>
 
 namespace tyloi::cuda::sampling_raw {
+// A merge of two full candidate groups must fit in one reduction tile.
+inline constexpr int block_size = 256;
+inline constexpr int radix_max_top_k = block_size / 2;
 /** Select argmax, optionally using caller-owned chunk buffers. */
 void greedy(const void*, int64_t*, float*, int64_t*, int rows, int vocab, NumericType, cudaStream_t);
 /** Sample temperature-scaled full softmax. */

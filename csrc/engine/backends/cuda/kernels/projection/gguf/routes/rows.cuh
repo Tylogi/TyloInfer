@@ -24,22 +24,26 @@ __device__ __forceinline__ float q8_dot_subrow(const std::uint8_t* weight,
     else if constexpr(Parts==2)sum=partial[0]+partial[1];
     else sum=(partial[0]+partial[2])+(partial[1]+partial[3]);
     #pragma unroll
-    for(int step=Lanes/2;step;step>>=1)sum+=__shfl_down_sync(0xffffffffu,sum,step,Lanes);
+    for (int step = Lanes / 2; step; step >>= 1)
+        sum += __shfl_down_sync(__activemask(), sum, step, Lanes);
     return sum;
 }
 template<int Format,int Lanes>
 __global__ void __launch_bounds__(128) project_routed_subrow_q8(const std::uint64_t* addresses,
         std::uint64_t stride,int experts,int rows,int columns,const std::int64_t* ids,int slots,
-        int routes,const block_q8_1* input,bool routed_input,float* output,bool preserve_missing) {
+        int routes,const block_q8_1* input,bool routed_input,float* output,bool preserve_missing,
+        const RouteGroup* groups) {
     const auto index=blockIdx.x*(128/Lanes)+threadIdx.x/Lanes;
     if(index>=unsigned(slots)*unsigned(rows))return;
-    const int row=int(index)%rows,slot=int(index)/rows,lane=threadIdx.x%Lanes;
-    const auto expert=ids[slot];
+    const int row=int(index)%rows,group=int(index)/rows,lane=threadIdx.x%Lanes;
+    if (groups && group >= groups[0].count) return;
+    const int slot = groups ? groups[group + 1].slots[0] : group;
+    const auto expert = groups ? groups[group + 1].expert : ids[slot];
     const auto address=expert>=0 && expert<experts?addresses[expert]:0;
     float sum=0;
     if(address)sum=q8_dot_subrow<Format,Lanes>(reinterpret_cast<const std::uint8_t*>(address)+std::uint64_t(row)*stride,
         input+(routed_input?slot:slot/routes)*(columns/32),columns,lane);
-    if(!lane && (address || !preserve_missing))output[index]=sum;
+    if (!lane && (address || !preserve_missing)) output[slot * rows + row] = sum;
 }
 }
 }

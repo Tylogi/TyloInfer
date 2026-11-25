@@ -97,12 +97,11 @@ describe('useModelCatalog', () => {
 
   it('forwards explicitly selected GGUF companions with the model load request', async () => {
     state.ready = true;
-    vi.mocked(modelsApi.modelArtifacts).mockResolvedValue([{ ...artifact, id: 'xq-id', name: 'XQ' }]);
     const load = vi.spyOn(modelsApi, 'loadModel').mockResolvedValue({ operation_id: 'load', status: 'accepted' });
     const { result } = renderHook(useModelCatalog, { wrapper: Wrapper });
     await waitFor(() => expect(result.current.artifacts).toHaveLength(1));
-    await act(async () => result.current.loadArtifact('XQ', ['/models/engram']));
-    expect(load).toHaveBeenCalledExactlyOnceWith('xq-id', null, 'auto', expect.objectContaining({
+    await act(async () => result.current.loadArtifact(artifact.name, ['/models/engram']));
+    expect(load).toHaveBeenCalledExactlyOnceWith(artifact.id, null, 'auto', expect.objectContaining({
       gguf_companions: ['/models/engram'],
     }));
   });
@@ -321,7 +320,6 @@ describe('useModelCatalog', () => {
     state.refreshRuntime.mockReturnValue(new Promise<void>((done) => { resolve = done; }));
     const { result, rerender } = renderHook(useModelCatalog, { wrapper: Wrapper });
     await waitFor(() => expect(result.current.artifacts).toHaveLength(1));
-    state.refreshRuntime.mockClear();
     let pending!: Promise<void>;
     await act(async () => { pending = result.current.loadArtifact(artifact.name); await Promise.resolve(); });
     expect(state.refreshRuntime).toHaveBeenCalledWith(false);
@@ -515,7 +513,6 @@ describe('useModelCatalog', () => {
       pin: true,
       idle_ttl_seconds: 300,
       device_ids: ['2'],
-      context_management: DEFAULT_LOAD_CONTEXT,
     });
     expect(state.refreshRuntime).toHaveBeenCalledWith(false);
     expect(state.setSelectedModel).toHaveBeenCalledWith('Local Model');
@@ -532,13 +529,13 @@ describe('useModelCatalog', () => {
     act(() => result.current.setLoadContext({ ...DEFAULT_LOAD_CONTEXT, jev_weights: 'vram' }));
     await act(async () => result.current.loadArtifact(artifact.name));
     expect(load).toHaveBeenCalledWith(artifact.id, null, 'auto', expect.objectContaining({ jev_weights: 'vram' }));
-    expect(load.mock.calls[0][3]?.context_management?.reserve_percent).toBe(10);
+    expect(load.mock.calls[0][3]).not.toHaveProperty('context_management');
   });
 
   it('isolates context, devices and residency choices by model and connection', async () => {
     state.ready = true;
     vi.mocked(modelsApi.modelArtifacts).mockResolvedValue([
-      { ...artifact, id: 'model-a', name: 'Model A' }, { ...artifact, id: 'model-b', name: 'Model B' },
+      { ...artifact, name: 'Model A', id: 'artifact-a' }, { ...artifact, name: 'Model B', id: 'artifact-b' },
     ]);
     const load = vi.spyOn(modelsApi, 'loadModel').mockResolvedValue({ operation_id: 'load', status: 'accepted' });
     const { result, rerender } = renderHook(useModelCatalog, { wrapper: Wrapper });
@@ -547,17 +544,17 @@ describe('useModelCatalog', () => {
     act(() => {
       result.current.setLoadPinned(true);
       result.current.setLoadDeviceIds(['2']);
-      result.current.setLoadContext({ ...DEFAULT_LOAD_CONTEXT, context_size: 8192 });
+      result.current.setLoadContext({ ...DEFAULT_LOAD_CONTEXT, automatic: false, context_size: 8192 });
     });
     act(() => result.current.openModelSettings('Model B'));
     expect(result.current.loadPinned).toBe(false);
     expect(result.current.loadDeviceIds).toEqual([]);
     expect(result.current.loadContext.context_size).toBeNull();
     await act(async () => result.current.loadArtifact('Model B'));
-    expect(load).toHaveBeenLastCalledWith('model-b', null, 'auto', expect.objectContaining({ pin: false, device_ids: [], idle_ttl_seconds: null }));
+    expect(load).toHaveBeenLastCalledWith('artifact-b', null, 'auto', { pin: false, device_ids: [], idle_ttl_seconds: null });
     await act(async () => result.current.loadArtifact('Model A'));
-    expect(load).toHaveBeenLastCalledWith('model-a', 8192, 'auto', expect.objectContaining({ pin: true, device_ids: ['2'],
-      context_management: expect.objectContaining({ reserve_percent: 10, context_size: 8192 }) }));
+    expect(load).toHaveBeenLastCalledWith('artifact-a', 8192, 'auto', expect.objectContaining({ pin: true, device_ids: ['2'],
+      context_management: expect.objectContaining({ automatic: false, context_size: 8192 }) }));
     act(() => result.current.openModelSettings('Model A'));
     setApiBaseUrl('https://another.invalid'); state.connectionRevision++;
     rerender();

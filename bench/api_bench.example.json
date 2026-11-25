@@ -1,0 +1,92 @@
+{
+  "timeout_seconds": 180,
+  "profiles": {
+    "vram": {
+      "url": "http://127.0.0.1:8000",
+      "model": "benchmark-model",
+      "kv": "vram"
+    },
+    "ram": {
+      "url": "http://127.0.0.1:8001",
+      "model": "benchmark-model",
+      "kv": "ram"
+    },
+    "ssd": {
+      "url": "http://127.0.0.1:8002",
+      "model": "benchmark-model",
+      "kv": "ssd"
+    }
+  },
+  "cases": [
+    {
+      "name": "4k-vram-cold",
+      "profile": "vram",
+      "mode": "ordinary",
+      "round": "cold",
+      "concurrency": [1],
+      "prompt_tokens": 4096,
+      "max_output_tokens": 128
+    },
+    {
+      "name": "4k-vram-hot",
+      "profile": "vram",
+      "mode": "ordinary",
+      "round": "hot",
+      "concurrency": [1, 2, 3],
+      "prompt_tokens": 4096,
+      "max_output_tokens": 128
+    },
+    {
+      "name": "4k-vram-spec",
+      "profile": "vram",
+      "mode": "spec",
+      "round": "hot",
+      "concurrency": [1, 2, 3],
+      "prompt_tokens": 4096,
+      "max_output_tokens": 128,
+      "max_drafts": 3
+    },
+    {
+      "name": "8k-ram-hot",
+      "profile": "ram",
+      "mode": "ordinary",
+      "round": "hot",
+      "concurrency": [1, 2, 3],
+      "prompt_tokens": 8192,
+      "max_output_tokens": 128
+    },
+    {
+      "name": "128k-ssd-suffix",
+      "profile": "ssd",
+      "mode": "ordinary",
+      "round": "hot",
+      "concurrency": [1],
+      "prefix": "preseeded",
+      "prompt_files": ["prompts/prefix-128k.txt"],
+      "session_ids": ["benchmark-prefix-128k"],
+      "append_text": "\nExplain the main tradeoffs in one paragraph.\n",
+      "expected_prompt_tokens": 131072,
+      "min_cached_tokens": 130816,
+      "max_prefill_tokens": 256,
+      "max_output_tokens": 128,
+      "accept": {
+        "min_cached_tokens": {"min": 130816}
+      }
+    },
+    {
+      "name": "1m-ssd-suffix",
+      "profile": "ssd",
+      "mode": "ordinary",
+      "round": "hot",
+      "concurrency": [1],
+      "prefix": "preseeded",
+      "prompt_files": ["prompts/prefix-1m.txt"],
+      "session_ids": ["benchmark-prefix-1m"],
+      "append_file": "prompts/append-2048.txt",
+      "expected_prompt_tokens": 1048448,
+      "min_cached_tokens": 1046400,
+      "max_prefill_tokens": 2048,
+      "max_output_tokens": 128
+    }
+  ]
+}

@@ -61,6 +61,34 @@ TextSessionState SessionOps::decode(
     return decode_paged_session(payloads, tokens, block_size);
 }
 
+TextSessionState SessionOps::load_prefix(tyloi::cache::PrefixBlockStore& cache,
+        std::vector<tyloi::cache::BlockHash>& blocks,
+        const std::vector<std::int64_t>& prompt, bool borrow) {
+    if(blocks.empty())return {};
+    if(borrow) {
+        if(const auto first=cache.borrow(blocks.front());first && first->payload_bytes>=8) {
+            std::array<std::uint8_t,8> magic{};
+            first->read_range_into(0,magic.data(),magic.size());
+            constexpr std::array<std::uint8_t,8> qwen4{'M','F','Q','C','U','D','2',0};
+            if(magic==qwen4)return tyloi::models::qwen4_exp::decode_prefix(cache,blocks,prompt);
+        }
+    }
+    const auto block_size=cache.block_size_tokens();
+    auto payloads=cache.load_prefix(blocks);
+    payloads.resize(decodable_blocks(payloads));
+    blocks.resize(payloads.size());
+    if(payloads.empty())return {};
+    std::size_t matched=0;
+    for(const auto& payload:payloads) {
+        const auto count=token_count(payload);
+        if(!count || count>block_size || count>prompt.size()-matched)
+            throw CudaSessionStateError("invalid paged prefix token count");
+        matched+=count;
+    }
+    const std::vector<std::int64_t> tokens(prompt.begin(),prompt.begin()+matched);
+    return decode(payloads,tokens,block_size);
+}
+
 SessionBlockPayload SessionOps::encode(
     const Snapshot& state, std::size_t block_size, std::size_t index) {
     if (state.kind() == TextSessionStateKind::Qwen4)

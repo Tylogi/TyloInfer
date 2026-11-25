@@ -78,6 +78,9 @@ bool decode_graph_detail::same_layout(const Layout& expected,
         expected.shape.size() != static_cast<std::size_t>(candidate.dim())) return false;
     for (std::size_t dimension = 0; dimension < expected.shape.size(); ++dimension)
         if (expected.shape[dimension] != candidate.size(dimension)) return false;
+    if (const auto* buffer = candidate.representation<::tyloi::DenseTensor>())
+        return expected.buffers.size() == 1 && expected.buffers.front() &&
+            same_tensor_layout(*expected.buffers.front(), *buffer);
     const auto right = candidate.buffers();
     if (expected.buffers.size() != right.size()) return false;
     for (std::size_t index = 0; index < expected.buffers.size(); ++index) {

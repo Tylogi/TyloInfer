@@ -9,20 +9,24 @@
 #include <optional>
 
 namespace tyloi::weights { class Cache; }
-namespace tyloi::models { class CausalModel; class State; }
+namespace tyloi::models { class CausalModel; class State; struct Info; }
 
 namespace tyloi::engine {
 class Budget;
+
+models::DecodeOptions model_graph_policy(const models::Info& info, bool enabled);
 
 /** Coordinate graph phases and synthetic warmup resources in the runtime. */
 class Capture {
 public:
     /** Borrow resource owners that outlive this coordinator and its numerical jobs. */
-    Capture(Executor& executor, weights::Cache& weights, Budget& budget, Device device);
+    Capture(Executor& executor, weights::Cache& weights, Budget& budget, Device device,
+            std::optional<std::size_t> dense_replay_growth = std::nullopt);
     /** Restore any remaining warmup policy after the caller retires its job. */
     ~Capture();
     /** Apply one model-reported graph boundary. */
-    void step(GraphRequest request);
+    void step(GraphRequest request, bool needs_routed_restore = false,
+        std::optional<std::size_t>* deferred_workspace = nullptr);
     /** Release warmup allocations and restore the prior cache policy. */
     void finish();
     /** Drain both resource owners, propagating the first failure. */
@@ -32,6 +36,7 @@ private:
     weights::Cache& weights_;
     Budget& budget_;
     Device device_;
+    std::optional<std::size_t> dense_replay_growth_;
     std::unique_ptr<weights::Cache::Warmup> warmup_;
     bool target_ = false;
 };
@@ -39,7 +44,8 @@ private:
 /** Drive model-owned decode phases and return no value when ordinary forward is needed. */
 std::optional<models::Decoded> decode(const models::CausalModel& model, models::State& state,
     Executor& executor, weights::Cache& weights, Budget& budget, const models::ForwardOptions& options,
-    models::Input input, models::DecodeOptions decode_options);
+    models::Input input, models::DecodeOptions decode_options,
+    std::optional<std::size_t> dense_replay_growth = std::nullopt);
 /** Drive optional model warmup phases within the execution owner. */
 void warmup(const models::CausalModel& model, models::State& state, Executor& executor,
     weights::Cache& weights, Budget& budget, Device device, models::DecodeOptions options);

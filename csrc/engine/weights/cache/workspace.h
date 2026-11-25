@@ -9,6 +9,8 @@
 
 namespace tyloi::weights {
 class Cache;
+class PrefillRouteJournal;
+class RoutedWeightPool;
 
 // Keep allocations made in this scope outside borrowed expert workspace.
 class Resident {
@@ -53,6 +55,10 @@ public:
     std::size_t predictor(std::size_t bytes);
     std::size_t transfer_bytes() const;
     void suspend();
+    void set_route_hint(const std::shared_ptr<RoutedWeightPool>& pool,
+        std::shared_ptr<const PrefillRouteJournal> hint);
+    /** Move any borrowed outputs to independent storage before stopping the compute timer. */
+    void detach(std::span<Tensor* const> outputs);
     void finish();
     /** Replace the output in place before returning borrowed storage; preserve it if cloning fails. */
     void finish(Tensor& output);

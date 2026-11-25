@@ -1,10 +1,7 @@
-#include "engine/models/source.h"
-#include "engine/models/source/hf_source.h"
+#include "components/ggml/include/gguf.h"
 #include "engine/models/source/gguf_source.h"
-#include "engine/weights/encoding/row_residual.h"
+#include "engine/weights/source/row_residual.h"
 #include "row_residual_fixture.h"
-#include "engine/weights/gguf.h"
-#include "gguf.h"
 #include "nlohmann/json.hpp"
 #include <cstring>
 #include <iostream>

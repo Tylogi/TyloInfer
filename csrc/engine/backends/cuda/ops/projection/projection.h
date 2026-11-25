@@ -96,7 +96,7 @@ public:
         const TqMoeBanks& banks, ::tyloi::DenseTensor input,
         ::tyloi::DenseTensor ids, ::tyloi::DenseTensor weights,
         float swiglu_limit = 0, std::int64_t row_offset = 0,
-        std::int64_t row_total = 0, bool independent = false) const;
+        std::int64_t row_total = 0, bool independent = false, bool prefill = false) const;
 
 private:
     CudaProfiler& profiler_;

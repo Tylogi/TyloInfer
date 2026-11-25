@@ -1,4 +1,5 @@
 #include "fetch.h"
+#include "engine/io/path.h"
 #include "storage/files.h"
 #include <curl/curl.h>
 #include <openssl/evp.h>
@@ -174,7 +175,7 @@ std::string hash(const fs::path& path, const Hub::Control& control) {
     std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> digest(EVP_MD_CTX_new(), EVP_MD_CTX_free);
     if (!digest || EVP_DigestInit_ex(digest.get(), EVP_sha256(), nullptr) != 1)
         throw Error(Error::io, "checksum_failed", "could not initialize file checksum");
-    std::ifstream input(path, std::ios::binary);
+    std::ifstream input(tyloi::native_path(path), std::ios::binary);
     if (!input) throw Error(Error::io, "download_read_failed", "could not read downloaded file");
     std::array<char, 64 * 1024> buffer;
     while (input) {
@@ -207,7 +208,7 @@ void save(const Fetch& fetch, const std::string& path, const Hub::File& file,
         }
         if (fs::exists(partial) && fs::exists(meta)) {
             if (fs::file_size(meta) > 16384) throw Error(Error::integrity, "download_state_invalid", "partial file metadata is too large");
-            std::ifstream saved(meta); const auto value = Json::parse(saved);
+            std::ifstream saved(tyloi::native_path(meta)); const auto value = Json::parse(saved);
             if (value.value("identity", "") != identity) throw Error(Error::conflict, "download_changed", "partial file belongs to a different source");
             transfer.offset = fs::file_size(partial);
             transfer.saved_etag = value.value("etag", "");
@@ -218,7 +219,8 @@ void save(const Fetch& fetch, const std::string& path, const Hub::File& file,
         }
         if (transfer.offset != file.size || !fs::exists(partial)) {
             auto handle = open(fetch, path);
-            transfer.output.open(partial, std::ios::binary | (transfer.offset ? std::ios::app : std::ios::trunc));
+            transfer.output.open(tyloi::native_path(partial), std::ios::binary |
+                (transfer.offset ? std::ios::app : std::ios::trunc));
             if (!transfer.output) throw Error(Error::io, "download_write_failed", "could not open partial download");
             std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> headers(nullptr, curl_slist_free_all);
             if (transfer.offset) {

@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
-import { ModelLoadContextView } from '../../../studio/web/src/features/models/ModelLoadContextView.tsx';
-import { ModelLoadPolicy } from '../../../studio/web/src/features/models/ModelLoadPolicy.tsx';
-import { DFlash2Controls } from '../../../studio/web/src/features/models/DFlash2Controls.tsx';
-import { Icon, SettingRow } from '../../../studio/web/src/app/display.tsx';
+import { ModelLoadContextView } from '../../../TyloInferStudio/src/features/models/ModelLoadContextView.tsx';
+import { ModelLoadPolicy } from '../../../TyloInferStudio/src/features/models/ModelLoadPolicy.tsx';
+import { DFlash2Controls } from '../../../TyloInferStudio/src/features/models/DFlash2Controls.tsx';
+import { Icon, SettingRow } from '../../../TyloInferStudio/src/app/display.tsx';
 import { Dialog } from './shared-primitives.jsx';
 import { PageTabs } from './page-navigation.jsx';
 
@@ -29,7 +29,7 @@ export function ModelLoadDialog({ model, mode, options, onOptions, runtime, api,
           onLoad={draftId => onLoad({ ...nativeLoadRequest(model, options), dflash2_artifact_id: draftId }, companionIds)} />
         <section role="tabpanel" aria-label={tab === 'context' ? tr('上下文与 KV', 'Context and KV') : tr('驻留与设备', 'Residency and device')}>
           {tab === 'context' ? <ModelLoadContextView value={options.context} onChange={context => patch({ context })} disabled={disabled}
-            model={model} device={options.devices[0]} readPlan={api.loadPlan} onReadyChange={setReady} /> : <ModelLoadPolicy catalog={catalog} />}
+            models={[model]} runtime={{ ...runtime, source: 'native-instances' }} onReadyChange={setReady} /> : <ModelLoadPolicy catalog={catalog} />}
         </section>
         <div className="model-settings-actions model-load-actions">
           <button type="button" onClick={onClose}>{t('dismiss')}</button>

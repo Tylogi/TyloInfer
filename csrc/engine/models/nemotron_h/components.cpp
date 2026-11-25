@@ -57,7 +57,7 @@ tyloi::StepSequence<tyloi::models::Prepared> Model::prepare(
 }
 
 Components load_components(Model& model, const tyloi::weights::Loader& weights,
-        bool load_optional_components
+        bool load_optional_components, bool native_predictor
         ) {
     Components result;
     if (!load_optional_components) return result;
@@ -67,7 +67,7 @@ Components load_components(Model& model, const tyloi::weights::Loader& weights,
         result.radio_vision.emplace(CudaRadioPromptComponent::load(
             weights, vision, component->input_contract, component->position_policy));
     }
-    if (!model.graph.has_component("predictor")) return result;
+    if (!native_predictor || !model.graph.has_component("predictor")) return result;
     if (!supports_speculation(model))
         throw std::runtime_error("invalid Nemotron-H predictor model");
     auto predictor = Mtp::load_if_present(
@@ -86,7 +86,8 @@ void load(std::unique_ptr<tyloi::models::CausalModel>& owner, std::shared_ptr<co
     owner = std::make_unique<Model>(read(std::move(source), definition, options.context));
     auto* model = static_cast<Model*>(owner.get());
     load(*model, weights, placement, options.gpu_layers, options.expert_parallel);
-    model->parts = std::make_unique<Components>(load_components(*model, weights, options.optional_components));
+    model->parts = std::make_unique<Components>(load_components(*model, weights,
+        options.optional_components, options.native_predictor));
 }
 
 

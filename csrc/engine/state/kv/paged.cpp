@@ -90,8 +90,7 @@ PagedKv::Growth PagedKv::construction_growth(const std::vector<Layout>& layouts,
     return growth;
 }
 
-PagedKv::Growth PagedKv::ensure_growth(
-        const std::vector<std::pair<const Sequence*, int64_t>>& sequences) const {
+PagedKv::Growth PagedKv::ensure_growth(const Requirements& sequences) const {
     size_t additional = 0;
     std::unordered_set<const Sequence*> seen;
     Growth growth;
@@ -122,10 +121,10 @@ PagedKv::Growth PagedKv::ensure_growth(
                 sequence->page_tables_.end(), [device](const auto& item) {
                     return item.first == device;
                 });
-            if (found == sequence->page_tables_.end())
+            if (found == sequence->page_tables_.end() || !found->second.defined())
                 add_growth(growth, device, multiply(
                     static_cast<size_t>(logical_pages_per_sequence_), sizeof(std::int32_t)));
-            else if (pages_changed && device.is_metal())
+            else if (device.is_metal() && (pages_changed || sequence->table_dirty_ || !sequence->table_revision_))
                 add_growth(growth, device, multiply(
                     static_cast<size_t>(logical_pages_per_sequence_), sizeof(std::int32_t)));
         }
@@ -224,6 +223,7 @@ bool PagedKv::ensure_tokens(Sequence& sequence, int64_t token_count) {
     sequence.page_generations_.insert(
         sequence.page_generations_.end(), additional_pages, generation);
     sequence.owner_ = identity_;
+    sequence.table_dirty_ = true;
     publish_allocator_metrics();
     return true;
 }
@@ -240,12 +240,17 @@ void PagedKv::release(Sequence& sequence) {
     }
     sequence.page_tables_.clear();
     sequence.host_page_table_.reset();
+    sequence.table_revision_ = 0;
+    sequence.table_dirty_ = false;
 }
 
 void PagedKv::update(Sequence& sequence) {
     require(validate(sequence) &&
         sequence.physical_pages_.size() <= static_cast<size_t>(logical_pages_per_sequence_),
         "Paged KV received an invalid sequence handle");
+    require(table_revision_ != std::numeric_limits<std::uint64_t>::max(),
+        "Paged KV table revision exhausted");
+    sequence.table_dirty_ = true;
     if (!sequence.host_page_table_)
         sequence.host_page_table_ = std::make_shared<std::vector<std::int32_t>>(
             static_cast<size_t>(logical_pages_per_sequence_), -1);
@@ -277,12 +282,34 @@ void PagedKv::update(Sequence& sequence) {
                 logical_pages_per_sequence_));
         }
     }
+    sequence.table_revision_ = ++table_revision_;
+    sequence.table_dirty_ = false;
     page_table_updates_metric_.fetch_add(1, std::memory_order_relaxed);
+}
+
+std::vector<KvView> PagedKv::prepare_views(Sequence& sequence, int64_t tokens, ViewBinding& binding) {
+    ensure_tokens(sequence, tokens);
+    if (sequence.table_dirty_ || !sequence.table_revision_) update(sequence);
+    if (binding.owner_ == identity_ && binding.table_revision_ == sequence.table_revision_ &&
+            binding.storage_pages_ == storage_pages_)
+        return {};
+    std::vector<KvView> views;
+    views.reserve(layers_.size());
+    for (size_t index = 0; index < layers_.size(); ++index)
+        views.push_back(layer_view(index, sequence));
+    binding.owner_ = identity_;
+    binding.table_revision_ = sequence.table_revision_;
+    binding.storage_pages_ = storage_pages_;
+    return views;
 }
 
 tyloi::state::KvView PagedKv::view(size_t index, const Sequence& sequence) const {
     require(validate(sequence) && !sequence.page_tables_.empty(),
         "Paged KV view sequence is unavailable");
+    return layer_view(index, sequence);
+}
+
+KvView PagedKv::layer_view(size_t index, const Sequence& sequence) const {
     const auto& pool = layers_.at(index);
     tyloi::state::KvView cache;
     if (pool.layout.device.is_metal()) {
@@ -352,13 +379,19 @@ void PagedKv::write(const Sequence& sequence, size_t index,
         value.size(1) == pool.layout.heads && key.size(2) >= tokens && value.size(2) >= tokens &&
         key.size(3) == pool.key_width && value.size(3) == pool.value_width,
         "Paged KV write tensor geometry is invalid");
+    // A strided host slice cannot be copied directly to a GPU page. Transfer
+    // this layer once, then scatter the pages on the same stream.
+    const auto key_rows = pool.layout.device.is_cuda() && key.device().is_cpu()
+        ? ops::copy(ops::contiguous(key), pool.layout.device) : key;
+    const auto value_rows = pool.layout.device.is_cuda() && value.device().is_cpu()
+        ? ops::copy(ops::contiguous(value), pool.layout.device) : value;
     int64_t remaining = tokens;
     int64_t offset = 0;
     for (size_t logical = 0; remaining > 0; ++logical) {
         const auto physical = sequence.physical_pages_.at(logical);
         const auto count = std::min<int64_t>(remaining, kPageSize);
-        const auto source_key = ops::slice(key, 2, offset, offset + count);
-        const auto source_value = ops::slice(value, 2, offset, offset + count);
+        const auto source_key = ops::slice(key_rows, 2, offset, offset + count);
+        const auto source_value = ops::slice(value_rows, 2, offset, offset + count);
         if (pool.layout.device.is_metal()) {
             const auto start = static_cast<int64_t>(physical) * kPageSize;
             ops::copy_into(ops::slice(pool.storage.physical_key, 2, start, start + count),
@@ -460,6 +493,11 @@ void PagedKv::ensure_storage(size_t required_pages) {
             pending.push_back(std::move(chunk));
         }
         const size_t chunk_index = storage_pages_ / kPagesPerChunk;
+        for (auto& layer : layers_) if (layer.layout.device.is_cuda()) {
+            for (auto* chunks : {&layer.k_chunks, &layer.v_chunks})
+                if (chunks->size() == chunks->capacity())
+                    chunks->reserve(std::max<std::size_t>(1, chunks->size() * 2));
+        }
         for (size_t index = 0; index < layers_.size(); ++index) {
             auto & layer = layers_[index];
             auto & chunk = pending[index];

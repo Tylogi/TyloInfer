@@ -28,10 +28,27 @@ public:
     ~DecodeStream();
     void require_current() const;
     std::unique_ptr<tyloi::Executor::Scope> enter();
+    void publish_to(const StreamHandle& consumer);
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
+class DecodeWindow;
+
+// One pinned upload contains token IDs, model positions, and active KV lengths.
+class BatchDecodeInputs {
+public:
+    void allocate(DecodeWindow& window, Device device, std::int64_t rows);
+    void set(std::int64_t row, std::int64_t token, std::int64_t position, std::int64_t length);
+    void upload();
+    const Tensor& tensor() const noexcept { return device_; }
+
+private:
+    Tensor host_, device_;
+};
+
+Tensor batch_graph_readout(Tensor logits, bool greedy);
+
 // Resident and codec-free streamed KV share a model graph with host I/O tasks.
 // Reads requiring a foreground device codec retain explicit host boundaries;
 // expert operators keep their GPU body and host tasks within each submission.
@@ -42,6 +59,8 @@ public:
         std::function<void()> reset, serve, finish, cancel;
         std::function<void()> cleanup;
         std::function<void()> release_warm_output;
+        // Pins pointers used by the GPU until the final segment has completed.
+        std::function<std::shared_ptr<void>()> retain_replay;
     };
     struct GpuPhase {
         int from_layer,layer;
@@ -53,6 +72,8 @@ public:
     explicit DecodeWindow(cudaStream_t stream,bool layer_profile=false,bool independent_sequences=false);
     explicit DecodeWindow(bool layer_profile,bool independent_sequences=false);
     bool independent_sequences() const noexcept {return independent_sequences_;}
+    bool allows_mapped_qsa_indexer() const noexcept {return mapped_qsa_indexer_ && !independent_sequences_;}
+    void allow_mapped_qsa_indexer() noexcept {mapped_qsa_indexer_=true;}
     bool layer_profiling() const noexcept {return layer_profile_;}
     ~DecodeWindow();
     DecodeWindow(const DecodeWindow&)=delete;
@@ -66,6 +87,7 @@ public:
         bool finish();
         bool retry(std::exception_ptr failure);
         void pause();
+        bool ready_to_record() const noexcept;
         std::vector<std::pair<Device,std::size_t>> growth() const;
         void resume();
         void release_warm_outputs();
@@ -80,7 +102,9 @@ public:
     static std::vector<std::pair<Device,std::size_t>> fixed_growth(
         Device device,bool layer_profile,bool compact_sampling,std::size_t signals);
     void prepare_pool();
+    void share_pool(const DecodeWindow& other);
     Tensor buffer(const std::vector<int64_t>& shape,const TensorOptions& options,bool zero=false);
+    void upload_input(DenseTensor& device, DenseTensor& staging, const DenseTensor& source);
     void retain(std::span<const Tensor> owners);
     void retain_result(Tensor value);
     bool matches(std::span<const Tensor> owners) const;
@@ -91,9 +115,14 @@ public:
         ~Signal();
         void reset();
         void wait_route();
+        void begin_upload_timing();
         void wait_device();
+        void publish_routes(const std::int32_t* ids, std::int32_t* mapped, int count);
         void set_mapped_rows(bool mapped) noexcept;
-        void publish(bool mapped);
+        const std::uint32_t* admission_flag() const noexcept;
+        void snapshot(const void* mapped_source, void* destination, std::size_t bytes) const;
+        bool probe_transfer_signal() const;
+        void publish(bool mapped, bool transfer_signal = false);
         void cancel() noexcept;
     private:
         friend class DecodeWindow;
@@ -138,11 +167,11 @@ private:
     cudaStream_t stream_;
     Capture* capture_=nullptr;
     void prepare_recording_branch(const std::shared_ptr<Context>& context,const StreamHandle& stream);
-    struct BranchPool;
-    std::vector<std::shared_ptr<BranchPool>> branch_pools_;
+    struct StreamPool;
+    std::vector<std::shared_ptr<StreamPool>> branch_pools_;
     GraphRegistry graphs_;
     std::unique_ptr<GraphAllocationPlan> allocation_plan_;
-    std::unique_ptr<Graph> pool_;
+    std::shared_ptr<StreamPool> pool_;
     struct Ownership;
     std::unique_ptr<Ownership> ownership_;
     std::vector<Tensor> buffers_;
@@ -158,6 +187,7 @@ private:
     int profile_layer_=-1;
     bool layer_profile_;
     bool independent_sequences_;
+    bool mapped_qsa_indexer_=false;
     std::string profile_role_="unknown";
     int profile_rows_=1;
     std::map<int,std::string> profile_kinds_;
@@ -168,6 +198,7 @@ private:
     std::vector<Barrier> barriers_;
     bool recording_segments_=false;
     bool failed_=false;
+    bool input_upload_pending_ = false;
     int64_t capture_ns_=0,replay_ns_=0,reset_ns_=0,launch_ns_=0,serve_ns_=0,wait_ns_=0,finish_ns_=0,profile_ns_=0;
     uint64_t replays_=0,async_replays_=0;
     uint64_t dropped_profiles_=0;

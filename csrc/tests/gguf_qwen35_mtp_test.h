@@ -57,9 +57,10 @@ void qwen35_nextn_companion_source(const std::filesystem::path& directory) {
             gguf_write_to_file(last.get(),last_shard.string().c_str(),false),"Qwen nextn shard fixture write failed");
     }
     const tyloi::models::GgufSource split(last_shard);
-    require(nlohmann::json::parse(plain.model_config_json()).value("mtp_num_hidden_layers",0)==0,"plain Qwen GGUF gained a predictor");
+    require(nlohmann::json::parse(tyloi::models::config_json(plain)).value("mtp_num_hidden_layers",0)==0,
+        "plain Qwen GGUF gained a predictor");
     for(const auto* source:{&standalone,&combined,&split}) {
-        const auto config=nlohmann::json::parse(source->model_config_json());
+        const auto config=nlohmann::json::parse(tyloi::models::config_json(*source));
         require(config.at("num_hidden_layers")==1 && config.at("layer_types").size()==1 &&
             config.at("mtp_num_hidden_layers")==1 && !config.at("mtp_use_dedicated_embeddings").get<bool>(),
             "Qwen GGUF nextn changed backbone depth or failed predictor inference");
@@ -67,8 +68,8 @@ void qwen35_nextn_companion_source(const std::filesystem::path& directory) {
             source->find_tensor("predictor.block.0.attention.query.weight") &&
             source->find_tensor("predictor.block.0.mlp.down.weight") && !source->find_tensor("model.block.1.attention.query.weight"),
             "Qwen nextn tensor roles were not normalized");
-        require(source->canonical_tensor_name("blk.1.nextn.eh_proj.weight")=="predictor.fusion.weight",
-            "Qwen nextn stored tensor name was lost");
+        require(!source->find_tensor("blk.1.nextn.eh_proj.weight"),
+            "Qwen nextn published a second tensor under the stored name");
     }
     require(combined.tensors().size()==standalone.tensors().size(),"Qwen MTP companion duplicated backbone tensors");
     require(combined.read("model.token_embedding.weight")==plain.read("model.token_embedding.weight"),

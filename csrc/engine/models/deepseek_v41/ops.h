@@ -980,6 +980,7 @@ struct Model : tyloi::models::CausalModel {
     tyloi::StepSequence<tyloi::models::Prefill> prefill(tyloi::models::Input,
         tyloi::models::State&, const tyloi::models::ForwardOptions&,
         const tyloi::models::PrefillOptions&) const override;
+    std::unique_ptr<tyloi::models::Batch> make_batch(const tyloi::models::BatchConfig&) const override;
 
     // ---- speculative contract used by the MTP sequence
     bool supports_speculation() const override;

@@ -1,5 +1,9 @@
 #include "execution_fixture.h"
-#include "models/deepseek_v41/vision.h"
+#include "engine/models/deepseek_v41/vision.h"
+#include "engine/models/deepseek_v41/state.h"
+#include "engine/generation/prefill/prefill.h"
+#include "engine/requests/output.h"
+#include "engine/weights/loader.h"
 #include <iostream>
 
 namespace {
@@ -13,6 +17,7 @@ struct Source final:tyloi::ModelSource {
     std::vector<tyloi::TensorMetadata> records;
     std::unordered_map<std::string,std::vector<std::byte>> blobs;
     mutable int reads=0;
+    mutable int tower_reads=0;
     void add(std::string name,std::vector<int64_t> shape,std::vector<float> values) {
         uint32_t rank=uint32_t(shape.size());std::vector<std::byte> blob(4+8*shape.size()+4*values.size());
         std::memcpy(blob.data(),&rank,4);std::memcpy(blob.data()+4,shape.data(),8*shape.size());
@@ -37,7 +42,9 @@ struct Source final:tyloi::ModelSource {
     void read_range_into(std::string_view name,uint64_t offset,std::byte* target,std::size_t bytes) const override {
         const auto& data=blobs.at(std::string(name));
         check(offset<=data.size() && bytes<=data.size()-offset,"vision fixture read is out of bounds");
-        ++reads;std::memcpy(target,data.data()+offset,bytes);
+        ++reads;
+        if (!name.starts_with("vision.special_token.")) ++tower_reads;
+        std::memcpy(target,data.data()+offset,bytes);
     }
     const std::vector<std::string>& assets() const noexcept override{static const std::vector<std::string> values;return values;}
     bool has_asset(std::string_view) const noexcept override{return false;}
@@ -66,21 +73,31 @@ std::shared_ptr<Source> fixture() {
     return s;
 }
 
-CudaPreparedPrompt run(Vision& vision,DeepseekV41CausalLm& language,
+models::Prepared run(Vision& vision,deepseek_v41::Model& language,
                        const std::vector<int64_t>& ids,const MfqMultimodalInput& media) {
-    CudaPreparedPrompt result;auto preparation=vision.prepare(language,ids,media);
+    models::Prepared result;auto preparation=vision.prepare(language,language.media,ids,media);
     int steps=0;while(auto step=preparation.next()){if(step.value)result=std::move(*step.value);else ++steps;}
     check(result.embeddings.defined() && steps>0,"vision preparation did not yield a prepared prompt");return result;
 }
 
 void test() {
-    TestExecution execution;DeepseekV41CausalLm language;language.execution=&execution;
+    TestExecution execution;
+    deepseek_v41::Model language;
+    language.primary_device=execution.device.index;
     auto& config=language.config;config.hidden=16;config.vocab=8;config.image_token_id=7;
     config.vision={1,8,1,12,2,3,64,12,10000.};
-    language.embed.kind=QuantLinearKind::Dense;
-    language.embed.dense=tb::ones({8,16},tyloi::TensorOptions().device(tyloi::kCUDA).dtype(tyloi::kFloat16))*.5;
-    language.shared=std::make_shared<SharedState>();
-    auto source=fixture();auto vision=Vision::load(source,config);
+    config.max_position_embeddings=64;
+    language.metadata.hidden_size=16;
+    language.metadata.max_position_embeddings=64;
+    language.metadata.hc_mult=4;
+    language.metadata.rms_norm_eps=1e-6f;
+    const auto options=tyloi::TensorOptions().device(execution.device).dtype(tyloi::kFloat16);
+    language.embed=tb::full({8,16},.5,options);
+    language.output_norm=tb::ones({16},options.dtype(tyloi::kFloat32));
+    language.tables.engram_parameters=std::make_shared<const EngramHashState::Parameters>(
+        EngramHashState::Parameters{.vocabulary=8,.max_ngram_size=2,.heads=1});
+    auto source=fixture();
+    auto vision=Vision::load(source,execution.weights.loader(*source,{}, {.target=execution.device}),config);
     check(source->reads==0,"text-only loading materialized vision weights");
     MfqMultimodalInput media;media.processor=MfqMultimodalProcessor::deepseek_v41;media.processor_name="deepseek_v41";
     media.pixel_shape={1,20,12};media.pixel_values.assign(240,.3f);media.vision_grid={4,5,2,2};
@@ -88,7 +105,7 @@ void test() {
     std::vector<int64_t> ids{1,7,7,7,7,7,7,7,7,2};
     auto prepared=run(vision,language,ids,media);
     check(!prepared.positions.defined(),"DeepSeek-V4.1 Vision must retain implicit causal cache positions");
-    auto actual=prepared.embeddings.to(tyloi::kCPU,tyloi::kFloat32).contiguous();
+    auto actual=prepared.embeddings.dense().to(tyloi::kCPU,tyloi::kFloat32).contiguous();
     const auto* data=actual.data_ptr<float>();
     for(int col=0;col<16;++col) {
         check(data[col]==.5f && data[9*16+col]==.5f,"vision replacement modified text embeddings");
@@ -118,19 +135,36 @@ void test() {
         }
     }
     check(prepared.image_mask.is_cpu() && prepared.image_mask.numel()==10,"vision prompt mask storage differs");
-    {
-        CudaImageMaskScope scope(language,&prepared,0,5);
-        check(language.shared->text_row_ids==std::vector<int64_t>{0},"prepared chunk image mask selected image rows for Engram");
+    auto target=language.make_state();
+    auto& state=dynamic_cast<deepseek_v41::State&>(*target);
+    state.reset(1);
+    state.cache_pos=1;
+    state.shared->previous_pre=tb::ones({1,5,4},options);
+    tyloi::engine::InferenceRequest request;
+    tyloi::engine::InferenceOutput output(request,nullptr,{});
+    for (int offset : {0,5}) {
+        models::Input input;
+        input.ids=tyloi::ops::reshape(tyloi::ops::tensor(
+            std::span<const std::int64_t>{ids}.subspan(offset,5),execution.device),{1,5});
+        tyloi::engine::slice_prepared_prefill(input,prepared,offset,5);
+        const auto* mask=input.image_mask.dense().data_ptr<std::uint8_t>();
+        for (int i=0;i<5;++i)
+            check(mask[i]==(offset+i>0 && offset+i<9),"image mask did not follow its token chunk");
+        input.advance=true;
+        const auto result=tyloi::engine::prefill(language,state,execution.executor,
+            execution.weights,execution.budget,{},std::move(input),5,output);
+        check(result.hidden.defined() && !state.shared->image_mask.defined() && state.shared->text_row_ids.empty(),
+            "image participation survived the target forward");
     }
-    check(!language.shared->image_mask.defined(),"image participation survived the prepared prefill scope");
-    const auto reads=source->reads;auto cached=run(vision,language,ids,media);
-    check(source->reads-reads==3 && cached.cache_key==prepared.cache_key,"image cache reloaded the vision tower");
+    check(state.position()==11,"vision chunks did not advance the target cursor");
+    const auto reads=source->tower_reads;auto cached=run(vision,language,ids,media);
+    check(source->tower_reads==reads && cached.cache_key==prepared.cache_key,"image cache reloaded the vision tower");
     media.image_bounds[3]=8;
     try{run(vision,language,ids,media);throw std::logic_error("malformed image span was accepted");}
     catch(const std::invalid_argument&){}
     media.image_bounds[3]=9;
     media.pixel_values[0]+=.1f;
-    {auto cancelled=vision.prepare(language,ids,media);check(bool(cancelled.next()),"vision preparation made no cancellable progress");}
+    {auto cancelled=vision.prepare(language,language.media,ids,media);check(bool(cancelled.next()),"vision preparation made no cancellable progress");}
     run(vision,language,ids,media);
     std::cout<<"DeepSeek-V4.1 streamed vision, padding, sentinels, mask, cache and cancellation PASS\n";
 }

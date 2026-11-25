@@ -449,6 +449,8 @@ json runtime_generate_body(const json & params) {
         }
         if (params["cache"].contains("enabled"))
             body["mfq_prefix_cache_enabled"] = params["cache"]["enabled"];
+        if (params["cache"].contains("minimum_cached_tokens"))
+            body["mfq_min_cached_tokens"] = params["cache"]["minimum_cached_tokens"];
     }
     if (params.contains("sampling")) {
         if (!params["sampling"].is_object()) {
@@ -638,6 +640,16 @@ RequestInput parse_input(
     }
     work.stops = parse_stops(body);
     work.prefix_cache_enabled = boolean_field(body, "mfq_prefix_cache_enabled", true);
+    if (body.contains("mfq_min_cached_tokens")) {
+        const auto minimum = integer_field(body, "mfq_min_cached_tokens", 0);
+        if (minimum <= 0 || !std::in_range<std::size_t>(minimum))
+            throw ApiError(400, "invalid_request_error", "minimum cached tokens must be a positive integer",
+                           "mfq_min_cached_tokens");
+        if (!work.prefix_cache_enabled || body.contains("mfq_multimodal"))
+            throw ApiError(400, "invalid_request_error", "minimum cached tokens requires enabled prefix cache and text-only input",
+                           "mfq_min_cached_tokens");
+        work.cache_plan.minimum_cached_tokens = static_cast<std::size_t>(minimum);
+    }
     if (body.contains("mfq_benchmark_prompt_tokens")) {
         const auto count = integer_field(body, "mfq_benchmark_prompt_tokens", 0);
         if (count < 1 || count > 1048576) {
@@ -651,43 +663,6 @@ RequestInput parse_input(
     return work;
 }
 
-
-RequestMetricValues request_metric_values(
-        const CompletionResult & result, const RequestMetrics & metrics) {
-    const auto finished = RequestMetrics::Clock::now();
-    RequestMetricValues values;
-    values.prefill_tokens = metrics.saw_prefill
-        ? metrics.prefill_tokens
-        : 0;
-    values.generation_ms =
-        std::chrono::duration<double, std::milli>(finished - metrics.started).count();
-    values.ttft_ms = metrics.saw_token
-        ? std::chrono::duration<double, std::milli>(
-              metrics.first_token - metrics.started).count()
-        : values.generation_ms;
-    values.prefill_ms = metrics.saw_prefill ? metrics.prefill_ms : 0.0;
-    values.multimodal_ms = metrics.saw_prefill
-        ? metrics.multimodal_ms
-        : 0.0;
-    values.model_prefill_ms = metrics.saw_prefill
-        ? metrics.model_prefill_ms
-        : 0.0;
-    values.prefill_tps = metrics.saw_prefill && metrics.prefill_ms > 0.0
-        ? 1000.0 * metrics.prefill_tokens / metrics.prefill_ms
-        : 0.0;
-    values.decode_ms = metrics.saw_token
-        ? std::chrono::duration<double, std::milli>(
-              metrics.last_token - metrics.first_token).count()
-        : 0.0;
-    values.generation_tps = values.generation_ms > 0.0
-        ? 1000.0 * result.completion_tokens / values.generation_ms
-        : 0.0;
-    values.decode_tps =
-        result.completion_tokens > 1 && values.decode_ms > 0.0
-        ? 1000.0 * (result.completion_tokens - 1) / values.decode_ms
-        : 0.0;
-    return values;
-}
 
 json usage_json(size_t prompt_tokens, int32_t completion_tokens) {
     return {
@@ -851,6 +826,7 @@ void CompletionStream::cancel() {
 void throw_request_failure(const engine::Failed& failure) {
     if (failure.code == "invalid_request") throw ApiError(400, "invalid_request_error", failure.message);
     if (failure.code == "unsupported_input") throw ApiError(501, "unsupported_parameter", failure.message);
+    if (failure.code == "prefix_cache_miss") throw ApiError(409, "prefix_cache_miss", failure.message, "mfq_min_cached_tokens");
     if (failure.code == "resource_exhausted") throw ApiError(503, "resource_exhausted", failure.message);
     throw ApiError(500, failure.code, failure.message);
 }
@@ -863,7 +839,10 @@ std::optional<std::vector<common_chat_msg_diff>> CompletionStream::next() {
             using T = std::decay_t<decltype(data)>;
             if constexpr (std::is_same_v<T, tyloi::engine::OutputDelta>) {
                 if (!data.token_ids.empty()) {
-                    if (!generated_tokens_) first_token_ = std::chrono::steady_clock::now();
+                    if (!generated_tokens_) {
+                        first_token_ = std::chrono::steady_clock::now();
+                        first_step_tokens_ = data.token_ids.size();
+                    }
                     generated_tokens_ += data.token_ids.size();
                 }
                 for (const auto& diff : data.diffs) {
@@ -912,7 +891,7 @@ json CompletionStream::progress() const {
     return {{"phase", generated_tokens_ ? "generating" : "prefilling"},
         {"processed_tokens", processed_tokens_}, {"generated_tokens", generated_tokens_},
         {"prefill_tps", prefill_tps_}, {"elapsed_seconds", elapsed},
-        {"decode_tps", decode > 0 ? (generated_tokens_ - 1) / decode : 0},
+        {"decode_tps", decode > 0 ? (generated_tokens_ - first_step_tokens_) / decode : 0},
         {"updated_at", unix_time_seconds()}};
 }
 

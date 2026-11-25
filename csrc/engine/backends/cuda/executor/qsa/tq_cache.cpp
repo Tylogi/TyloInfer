@@ -1,10 +1,13 @@
 #include "engine/backends/cuda/kernels/attention/qsa/ram.h"
+#include "components/error.h"
 #include "engine/backends/cuda/executor/qsa/tq_cache.h"
 #include "engine/backends/cuda/executor/qsa/ram_cache.h"
 #include "engine/state/kv/qsa/session.h"
 #include "engine/backends/cuda/kernels/attention/qsa/tq_fa.h"
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/executor/graph/window.h"
+#include "engine/backends/cuda/kernels/moe/pipeline.h"
+#include "engine/backends/cpu/ops/attention/qsa_indexer.h"
 #include "engine/backends/cuda/kernels/attention/qsa/tq.h"
 #include "engine/backends/cuda/kernels/attention/qsa/tq_encode.h"
 #include "engine/backends/cuda/native/resident_allocations.h"
@@ -23,6 +26,7 @@
 #include <map>
 #include <limits>
 #include <numeric>
+#include <string_view>
 #include <unordered_map>
 
 namespace tyloi::cuda {
@@ -89,7 +93,27 @@ std::shared_ptr<TqCodecArena> shared_codec_arena(int device,cudaStream_t stream)
     return host.to(options.dtype(::tyloi::kFloat32));
 }
 }
-bool qsa_tq_cache_enabled() {const auto* s=tyloi::cuda::env_lookup("TYLOINFER_QSA_ADAPTIVE_TQ");return (s && std::string(s)=="1") || option("TYLOINFER_QSA_RAM_KV_BITS",0)!=0;}
+bool qsa_cpu_indexer_requested() {
+    const auto* cpu=env_lookup("TYLOINFER_QSA_CPU_INDEXER");
+    return cpu && cpu[0]=='1';
+}
+
+std::optional<int> qsa_tq_cache_bits() {
+    if (const auto* value=env_lookup("TYLOINFER_QSA_CACHE_MODE"); value && *value) {
+        const std::string_view mode(value);
+        if (mode=="legacy") return {};
+        if (mode=="fp16") return 16;
+        if (mode=="affine8") return 8;
+        if (mode=="tq4") return 4;
+        if (mode=="adaptive" || mode=="auto") return 0;
+        throw std::invalid_argument("invalid QSA cache mode");
+    }
+    const auto bits=option("TYLOINFER_QSA_RAM_KV_BITS",0);
+    if (bits==16 || bits==8 || bits==4) return int(bits);
+    if (bits) throw std::invalid_argument("QSA RAM KV bits must be 16, 8 or 4");
+    const auto* adaptive=env_lookup("TYLOINFER_QSA_ADAPTIVE_TQ");
+    return adaptive && std::string_view(adaptive)=="1" ? std::optional<int>(0) : std::nullopt;
+}
 
 struct QsaTqCache::Impl {
     // Adjacent layers share one pinned transfer image on their worker thread.
@@ -140,6 +164,12 @@ struct QsaTqCache::Impl {
         }
     } history_transfer;
     ::tyloi::DenseTensor ks,vs,relative,views,index_codes,index_scales,index_zero,hits,mass;
+    struct IndexPointers {
+        std::int16_t* codes=nullptr;
+        std::uint16_t* scales=nullptr;
+        std::int16_t* zero=nullptr;
+    } device_index;
+    bool host_indexer=false;
     ::tyloi::DenseTensor tail_k,tail_v,tail_index,pending_k,pending_v;
     ::tyloi::DenseTensor tail_storage_k,tail_storage_v,tail_storage_index,pending_modes_k,pending_modes_v;
     ::tyloi::DenseTensor rotated_tail_k,rotated_tail_v;
@@ -153,10 +183,24 @@ struct QsaTqCache::Impl {
     std::uint8_t* graph_archive_mapped=nullptr;
     std::shared_ptr<ImageBatch> graph_image;
     ::tyloi::DenseTensor canonical_slab;
+    int64_t canonical_cycle=-1;
+    int destination_slots() const { return ram?2:int(interval/4); }
     struct AttentionWorkspace {
         int queries=0,pools=0,parts=0;
         ::tyloi::DenseTensor ranked,blocks,rotated,partial,stats,logmass,norm,indexer;
+        float* block_mass_data()const{return logmass.defined()?logmass.data_ptr<float>():nullptr;}
+        float* log_normalizer_data()const{return norm.defined()?norm.data_ptr<float>():nullptr;}
     } decode_attention,prefill_attention,pending_attention;
+    std::shared_ptr<const AttentionWorkspace> shared_pending_attention;
+    std::optional<GraphScratchKey> pending_attention_key;
+    GraphScratchKey graph_scratch_key(int parts) const {
+        return {device, reinterpret_cast<std::uintptr_t>(mfq_current_cuda_stream()),
+            capacity, parts, heads, padded, (budget+6)/4, index_heads, index_width};
+    }
+    static auto& graph_scratch() {
+        static thread_local std::map<GraphScratchKey, std::weak_ptr<const AttentionWorkspace>> workspaces;
+        return workspaces;
+    }
     std::array<AttentionWorkspace,7> batch_attention;
     struct BatchAppendWorkspace {
         ::tyloi::DenseTensor key,value,index,modes_key,modes_value,fp16_key,fp16_value,rotated_key,rotated_value,packed;
@@ -184,9 +228,12 @@ struct QsaTqCache::Impl {
         batch_prepared=false;
     }
     std::unique_ptr<tq::TqPrefillGraph> prefill_graph;
+    std::optional<QsaRamPrefillStage> prefill_layer_stage;
+    std::int64_t prefill_layer_end=0;
     std::unique_ptr<tq::AdaptiveCache> cache;
     std::unique_ptr<QsaRamCache> ram;
     int ram_bits=0;
+    bool fixed_precision=false;
     std::shared_ptr<tyloi::cache::QsaKvStore> raw_index_store;
     std::vector<std::shared_ptr<state::qsa::IndexArchive>> index_archive;
     std::vector<std::shared_ptr<ImageBatch>> owners;
@@ -211,7 +258,8 @@ struct QsaTqCache::Impl {
     std::once_flag bind_encoder;
     std::shared_ptr<TqCodecArena> encoder;
 
-    Impl(int64_t max,int h,int kh,int w,int ih,int iw,int b,const ::tyloi::TensorOptions& opts,bool ssd)
+    Impl(int64_t max,int h,int kh,int w,int ih,int iw,int b,const ::tyloi::TensorOptions& opts,bool ssd,
+         std::optional<int> fixed_bits,std::string path,bool fixed)
         :maximum(max),heads(h),kv_heads(kh),width(w),padded(w<=256?256:w<=512?512:1024),index_heads(ih),
          index_width(iw),budget(b),rows(0),capacity(0),options(opts),ssd_cache(ssd) {
         if(max<=0 || max>INT_MAX-3 || h<=0 || kh<=0 || h%kh || w<=0 || w>1024 || ih<=0 || iw<=0 || b<=0 || b%4)
@@ -220,23 +268,43 @@ struct QsaTqCache::Impl {
         // Native compact images have 32-bit lengths and integer row strides.
         if(row_count>(INT_MAX-16)/259)throw std::invalid_argument("adaptive QSA image stride exceeds 32 bits");
         rows=int(row_count);capacity=int((max+3)/4);
-        ram_bits=int(option("TYLOINFER_QSA_RAM_KV_BITS",0));
+        ram_bits=fixed_bits ? *fixed_bits : qsa_tq_cache_bits().value_or(0);
+        fixed_precision=fixed;
         if(ram_bits && ram_bits!=16 && ram_bits!=8 && ram_bits!=4)throw std::invalid_argument("QSA RAM KV bits must be 16, 8 or 4");
         check(cudaGetDevice(&device));stream=current_stream(device);
         const auto update=option("TYLOINFER_QSA_TQ_UPDATE_TOKENS",128);
         if(update!=128 && update!=256)throw std::invalid_argument("adaptive QSA update interval must be 128 or 256");
         interval=unsigned(update);
         byte_budget=option("TYLOINFER_QSA_TQ_BUDGET_BYTES",0);
-        const auto* path=tyloi::cuda::env_lookup("TYLOINFER_QSA_TQ_DIRECTORY");
-        if(ssd_cache && (!path || !*path))throw std::invalid_argument("adaptive QSA requires TYLOINFER_QSA_TQ_DIRECTORY for its original KV cache");
+        if (path.empty())
+            if (const auto* configured=env_lookup("TYLOINFER_QSA_TQ_DIRECTORY")) path=configured;
+        if(ssd_cache && path.empty())throw std::invalid_argument("SSD QSA requires a directory for its original KV cache");
         static std::atomic<std::uint64_t> next{0};
         if(ssd_cache)directory=(std::filesystem::path(path)/("sequence-"+std::to_string(++next))).string();
         ks=signs(padded,false,options);vs=signs(padded,true,options);
         std::array<__half,16> rel;for(int i=0;i<16;++i)rel[i]=__float2half_rn(std::exp2(-2.f+4.f*i/15.f));
         relative=upload(rel.data(),sizeof(rel),options);
-        views=::tyloi::cuda::zeros({capacity,int64_t(sizeof(tq::TqBlockView))},options.dtype(::tyloi::kUInt8));
-        index_codes=::tyloi::cuda::empty({capacity,index_width},options.dtype(::tyloi::kInt16));
-        index_scales=::tyloi::cuda::empty({capacity},options.dtype(::tyloi::kFloat16));index_zero=::tyloi::cuda::empty({capacity},options.dtype(::tyloi::kInt16));
+        const bool mapped_metadata=ram_bits && qsa_host_metadata_enabled(device,!ssd_cache);
+        views=qsa_descriptor_table(capacity,sizeof(tq::TqBlockView),options,mapped_metadata);
+        if(ram_bits && qsa_cpu_indexer_requested()) {
+            int mapped=0,unified=0;
+            check(cudaDeviceGetAttribute(&mapped,cudaDevAttrCanMapHostMemory,device));
+            check(cudaDeviceGetAttribute(&unified,cudaDevAttrUnifiedAddressing,device));
+            if(!mapped || !unified)
+                throw std::runtime_error("CPU QSA indexer requires mapped host memory");
+            host_indexer=true;
+        }
+        const auto index_options=host_indexer?options.device(kCPU).pinned_memory(true):options;
+        index_codes=cuda::empty({capacity,index_width},index_options.dtype(kInt16));
+        index_scales=cuda::empty({capacity},index_options.dtype(kFloat16));
+        index_zero=cuda::empty({capacity},index_options.dtype(kInt16));
+        const auto alias=[&](const DenseTensor& tensor) {
+            void* pointer=tensor.data_ptr();
+            if(host_indexer)check(cudaHostGetDevicePointer(&pointer,tensor.data_ptr(),0));
+            return pointer;
+        };
+        device_index={static_cast<std::int16_t*>(alias(index_codes)),
+            static_cast<std::uint16_t*>(alias(index_scales)),static_cast<std::int16_t*>(alias(index_zero))};
         hits=::tyloi::cuda::zeros({capacity},options.dtype(::tyloi::kFloat32));mass=::tyloi::cuda::zeros({capacity},options.dtype(::tyloi::kFloat32));
         canonical_bytes=ram_bits==16?std::size_t(rows)*512:((3*rows+3)&~3)+256*rows;
         tail_storage_k=::tyloi::cuda::empty({1,4,kv_heads,width},options.dtype(::tyloi::kFloat32));tail_storage_v=::tyloi::cuda::empty_like(tail_storage_k);
@@ -258,7 +326,8 @@ struct QsaTqCache::Impl {
     void initialize_cache() {
         if(ram_bits) {
             ram=std::make_unique<QsaRamCache>(capacity,rows,(budget+6)/4,ram_bits,options,views,ssd_cache,directory+"/ram-kv",
-                [this](const auto& images,const auto& precision){return reencode(images,precision);});
+                [this](const auto& images,const auto& precision){return reencode(images,precision);},!fixed_precision);
+            if(host_indexer)ram->charge_host_storage(std::array{index_codes,index_scales,index_zero});
             tyloi::cache::QsaKvStoreConfig index;index.budget_bytes=index.buffer_bytes=4ULL<<20;index.directory=directory+"/index-tail";
             if(ssd_cache)raw_index_store=std::make_shared<tyloi::cache::QsaKvStore>(index);
             return;
@@ -279,6 +348,9 @@ struct QsaTqCache::Impl {
         if(ssd_cache)raw_index_store=std::make_shared<tyloi::cache::QsaKvStore>(index);
     }
     std::size_t index_archive_bytes()const {return std::size_t(index_width)*8+(ram?std::size_t(index_width+2)*2:0);}
+    static bool append_grows(const DenseTensor& buffer, std::int64_t rows) {
+        return !buffer.defined() || buffer.size(1) < rows;
+    }
     void save_index(std::vector<std::uint8_t> bytes) {
         auto image=std::make_shared<state::qsa::IndexArchive>();
         if(ssd_cache){image->store=raw_index_store;image->block=raw_index_store->write(std::move(bytes));}
@@ -434,52 +506,253 @@ struct QsaTqCache::Impl {
         check(cudaEventRecord(submitted.done,mfq_current_cuda_stream()));uploads.push_back(std::move(submitted));
         retain_images(group,ids);
     }
-    AttentionWorkspace& prepare_workspace(int queries,int pools,int parts,bool pending=false) {
+    int score_pool_capacity(std::int64_t live_pools, int previous) const {
+        int pools = std::max(1, previous);
+        while (pools < live_pools)
+            pools = std::min(capacity, pools > capacity / 2 ? capacity : pools * 2);
+        return pools;
+    }
+
+    int prefill_score_pools(std::int64_t live_pools) const {
+        return score_pool_capacity(live_pools, prefill_attention.pools);
+    }
+
+    static std::size_t prefill_score_budget() {
+        return option("TYLOINFER_QSA_PREFILL_SCORE_BYTES", 64ULL << 20);
+    }
+
+    std::int64_t prefill_query_limit(int pools) const {
+        return std::max<std::int64_t>(16, prefill_score_budget() / (sizeof(float) * std::size_t(pools)));
+    }
+
+    struct AttentionSizes {
+        std::int64_t indexer, ranked, blocks, rotated, partial, stats, logmass, norm;
+
+        std::size_t bytes() const {
+            return indexer + blocks + sizeof(float) * (ranked + rotated + partial + stats + logmass + norm);
+        }
+
+        bool fits(const Context& context, std::size_t ordinary, cudaStream_t stream) const {
+            return context.workspace_allocations_fit({std::size_t(indexer), std::size_t(ranked) * sizeof(float),
+                std::size_t(blocks), std::size_t(rotated) * sizeof(float), std::size_t(partial) * sizeof(float),
+                std::size_t(stats) * sizeof(float), std::size_t(logmass) * sizeof(float),
+                std::size_t(norm) * sizeof(float)}, ordinary, stream);
+        }
+    };
+
+    AttentionSizes attention_sizes(int queries, int pools, int parts, bool small,
+            bool observe_mass, bool gpu_scores) const {
+        const auto count = (budget + 6) / 4;
+        const auto q = std::int64_t(queries);
+        auto partial = q * heads * parts * padded;
+        if (!small && padded == 256) {
+            const auto bytes = tq::tq_prefill_attention_scratch(queries, heads, 4 * pools);
+            partial = std::max(partial, std::int64_t((bytes + 3) / 4));
+        }
+        const auto indexer = gpu_scores ? tq::indexer_affine16_score_scratch(queries, index_heads, index_width) : 0;
+        return {std::int64_t(indexer), gpu_scores ? q * pools : 0,
+            q * count * std::int64_t(sizeof(tq::SelectedBlock)), q * heads * padded,
+            partial, q * heads * parts * 2, observe_mass ? q * heads * count : 0,
+            observe_mass ? q * heads : 0};
+    }
+
+    AttentionWorkspace& prepare_workspace(int queries,int pools,int parts,bool pending=false,bool gpu_scores=true) {
         const bool small=queries<=8;
+        const bool decode=small && append_small;
+        const bool observe_mass=!ram || decode || pending;
         // Captured GPU-only calls retain these addresses across eager prefill
         // and multi-row verification, which may resize the other arenas.
-        auto& a=pending?graph_workspace(queries):small?decode_attention:prefill_attention;
-        if(a.queries>=queries && a.pools>=pools && a.parts==parts)return a;
-        // These buffers survive this call and may coexist with a borrowed
-        // expert workspace. Never retain an expert-loan allocation here.
-        ResidentAllocationScope resident;
-        const int count=(budget+6)/4;
-        int p=small?capacity:std::max(1,a.pools);
-        while(p<pools)p=std::min(capacity,p>capacity/2?capacity:2*p);
-        const auto score_budget=option("TYLOINFER_QSA_PREFILL_SCORE_BYTES",64ULL<<20);
-        const auto score_queries=std::max<std::size_t>(16,score_budget/(sizeof(float)*std::size_t(p)));
-        const int q=small?std::max(queries,a.queries):std::max(queries,int(std::min<std::size_t>(a.queries,score_queries)));
-        a.queries=q;a.pools=p;a.parts=parts;
+        auto& current=pending?graph_workspace(queries):decode?decode_attention:prefill_attention;
+        std::optional<GraphScratchKey> key;
+        if(pending && queries==1) {
+            key=graph_scratch_key(parts);
+            if(pending_attention_key==key)return current;
+            const auto found=graph_scratch().find(*key);
+            if(found!=graph_scratch().end())if(auto workspace=found->second.lock()) {
+                current=*workspace;
+                shared_pending_attention=std::move(workspace);
+                pending_attention_key=key;
+                return current;
+            }
+        }else if(pending && current.queries>=queries && current.pools>=pools && current.parts==parts &&
+                 current.ranked.defined()==gpu_scores)return current;
+        AttentionWorkspace fresh;
+        auto& a=key?fresh:current;
+        // Only decode buffers outlive the prefill workspace loan.
+        ResidentAllocationScope resident(pending || decode);
+        const int p = small && (decode || pending) ? capacity : score_pool_capacity(pools, a.pools);
+        const int reusable_queries = pending && small ? a.queries
+            : int(std::min<std::int64_t>(a.queries, prefill_query_limit(p)));
+        const int q=std::max(queries,reusable_queries);
         const auto f=options.dtype(::tyloi::kFloat32);
-        const auto indexer_bytes=tq::indexer_affine16_score_scratch(q,index_heads,index_width);
-        a.indexer=indexer_bytes?::tyloi::cuda::empty({int64_t(indexer_bytes)},options.dtype(::tyloi::kUInt8)): ::tyloi::DenseTensor{};
-        a.ranked=::tyloi::cuda::empty({int64_t(q)*p},f);a.blocks=::tyloi::cuda::empty({int64_t(q)*count*int64_t(sizeof(tq::SelectedBlock))},options.dtype(::tyloi::kUInt8));
-        a.rotated=::tyloi::cuda::empty({int64_t(q)*heads*padded},f);
-        auto partial_elements=int64_t(q)*heads*parts*padded;
-        if(!small && padded==256) {
-            const auto bytes=tq::tq_prefill_attention_scratch(q,heads,4*p);
-            partial_elements=std::max(partial_elements,int64_t((bytes+3)/4));
+        const auto bytes=options.dtype(::tyloi::kUInt8);
+        const auto ensure=[&](DenseTensor& buffer,int64_t elements,const TensorOptions& storage) {
+            if(!elements) { buffer={}; return; }
+            if(!pending) {
+                if(buffer.defined() && buffer.scalar_type()==storage.scalar_type() &&
+                    buffer.device()==storage.target_device() && buffer.numel()>=elements)return;
+                // Eager consumers are ordered on this stream. Free a smaller
+                // allocation before growing it so both do not count at peak.
+                buffer={};
+            }
+            buffer=::tyloi::cuda::empty({elements},storage);
+        };
+        const auto sizes = attention_sizes(q, p, parts, small, observe_mass, gpu_scores);
+        try {
+            ensure(a.indexer, sizes.indexer, bytes);
+            ensure(a.ranked, sizes.ranked, f);
+            ensure(a.blocks, sizes.blocks, bytes);
+            ensure(a.rotated, sizes.rotated, f);
+            ensure(a.partial, sizes.partial, f);
+            ensure(a.stats, sizes.stats, f);
+            if (observe_mass) {
+                ensure(a.logmass, sizes.logmass, f);
+                ensure(a.norm, sizes.norm, f);
+            }
+        } catch (...) {
+            if(!pending)a={};
+            throw;
         }
-        a.partial=::tyloi::cuda::empty({partial_elements},f);
-        a.stats=::tyloi::cuda::empty({int64_t(q)*heads*parts*2},f);a.logmass=::tyloi::cuda::empty({int64_t(q)*heads*count},f);a.norm=::tyloi::cuda::empty({int64_t(q)*heads},f);
-        return a;
+        a.queries=q;a.pools=p;a.parts=parts;
+        if(key) {
+            // QSA layers on the same stream consume these temporaries in order.
+            // Existing captures retain their tensor owners if the geometry changes.
+            auto workspace=std::make_shared<const AttentionWorkspace>(std::move(fresh));
+            auto& workspaces=graph_scratch();
+            std::erase_if(workspaces,[](const auto& entry){return entry.second.expired();});
+            workspaces[*key]=workspace;
+            current=*workspace;
+            shared_pending_attention=std::move(workspace);
+            pending_attention_key=key;
+        }
+        return current;
     }
     void indexer_scores(const ::tyloi::DenseTensor& query,const ::tyloi::DenseTensor& positions,::tyloi::DenseTensor output,
-                        int queries,int pools,AttentionWorkspace& scratch,bool batched_prefill=false) {
+                        int queries,int pools,AttentionWorkspace& scratch,bool batched_prefill=false,
+                        const IndexPointers* staged=nullptr) {
+        const auto& index=staged?*staged:device_index;
         // Small forward calls preserve decode numerics, including eager warmup.
         // Batched prefill retains its caller-owned integer query workspace.
         if(batched_prefill) {
-            check(tq::indexer_affine16_scores(query.data_ptr<float>(),index_codes.data_ptr<std::int16_t>(),
-                index_scales.data_ptr<std::uint16_t>(),index_zero.data_ptr<std::int16_t>(),positions.data_ptr<int64_t>(),
+            check(tq::indexer_affine16_scores(query.data_ptr<float>(),index.codes,
+                index.scales,index.zero,positions.data_ptr<int64_t>(),
                 output.data_ptr<float>(),queries,index_heads,index_width,pools,mfq_current_cuda_stream(),
                 scratch.indexer.defined()?scratch.indexer.data_ptr():nullptr,
                 scratch.indexer.defined()?scratch.indexer.nbytes():0));
             return;
         }
-        check(tq::indexer_affine16_scores(query.data_ptr<float>(),index_codes.data_ptr<std::int16_t>(),
-            index_scales.data_ptr<std::uint16_t>(),index_zero.data_ptr<std::int16_t>(),positions.data_ptr<int64_t>(),
+        check(tq::indexer_affine16_scores(query.data_ptr<float>(),index.codes,
+            index.scales,index.zero,positions.data_ptr<int64_t>(),
             output.data_ptr<float>(),queries,index_heads,index_width,pools,mfq_current_cuda_stream()));
     }
+
+    void select_host(const DenseTensor& query,const DenseTensor& positions,int queries,int pools,
+            const DenseTensor& selected) const {
+        cpu::qsa_indexer_topk(query.data_ptr<float>(),positions.data_ptr<std::int64_t>(),
+            queries,index_heads,index_width,index_codes.data_ptr<std::int16_t>(),
+            index_scales.data_ptr<std::uint16_t>(),index_zero.data_ptr<std::int16_t>(),
+            pools,budget,mfq_get_num_threads(),selected.data_ptr<std::int32_t>());
+    }
+
+    DenseTensor select_host_eager(const DenseTensor& query,const DenseTensor& positions,int queries,int pools) const {
+        auto host=options.device(kCPU);
+        auto q=query.to(host.dtype(kFloat32));
+        auto pos=positions.to(host.dtype(kInt64));
+        auto selected=cuda::empty({1,queries,(budget+6)/4,2},host.dtype(kInt32));
+        select_host(q,pos,queries,pools,selected);
+        return selected.to(options.dtype(kInt32));
+    }
+
+    DenseTensor select_host_graph(const DenseTensor& query,const DenseTensor& positions,int queries,
+            AttentionWorkspace& scratch) {
+        auto* window=DecodeWindow::recording();
+        if(!window)throw std::logic_error("CPU QSA indexer requires an active decode window");
+        struct Publication {
+            DenseTensor query,positions,selected,control;
+            std::uint32_t* mapped=nullptr;
+            float* mapped_query=nullptr;
+            std::int64_t* mapped_positions=nullptr;
+            tq::SelectedBlock* mapped_selected=nullptr;
+            bool ready=false;
+            std::uint32_t* flags() const {return control.data_ptr<std::uint32_t>();}
+            void reset() {
+                flags()[0]=flags()[1]=0;
+                std::atomic_thread_fence(std::memory_order_seq_cst);
+                ready=false;
+            }
+            void publish() noexcept {
+                ready=true;
+                publish_mapped_flag(flags()+1);
+            }
+            void cancel() noexcept {
+                if(ready)return;
+                std::memset(selected.data_ptr(),0xff,selected.nbytes());
+                publish();
+            }
+        };
+        const auto stream=mfq_current_cuda_stream();
+        const auto buffers=window->workspace<Publication>(&scratch,[&] {
+            auto result=std::make_shared<Publication>();
+            const auto host=options.device(kCPU).pinned_memory(true);
+            result->query=cuda::empty({query.numel()},host.dtype(kFloat32));
+            result->positions=cuda::empty({queries},host.dtype(kInt64));
+            result->selected=cuda::empty({1,queries,(budget+6)/4,2},host.dtype(kInt32));
+            const auto* task=env_lookup("TYLOINFER_QSA_CPU_INDEXER_GRAPH_TASK");
+            if(task && *task ? task[0]=='1' : window->allows_mapped_qsa_indexer()) {
+                result->control=cuda::empty({2},host.dtype(kInt32));
+                const auto map=[](const DenseTensor& tensor){
+                    void* address=nullptr;
+                    check(cudaHostGetDevicePointer(&address,tensor.data_ptr(),0));
+                    return address;
+                };
+                result->mapped=static_cast<std::uint32_t*>(map(result->control));
+                result->mapped_query=static_cast<float*>(map(result->query));
+                result->mapped_positions=static_cast<std::int64_t*>(map(result->positions));
+                result->mapped_selected=static_cast<tq::SelectedBlock*>(map(result->selected));
+            }
+            return result;
+        });
+        cudaStreamCaptureStatus capture;
+        check(cudaStreamIsCapturing(stream,&capture));
+        const bool warm=capture==cudaStreamCaptureStatusNone;
+        auto output=scratch.blocks.narrow(0,0,buffers->selected.nbytes());
+        const auto score=[this,buffers,queries]{
+            select_host(buffers->query,buffers->positions,queries,capacity,buffers->selected);
+        };
+        if(buffers->mapped) {
+            if(warm)buffers->reset();
+            const auto serve=[score,buffers,stream]{
+                try {wait_route_publication(buffers->flags(),stream);}
+                catch(const std::exception& error) {
+                    throw std::runtime_error(std::string("CPU QSA Indexer: ")+error.what());
+                }
+                score();
+                buffers->publish();
+            };
+            window->enroll({buffers.get(),[buffers]{buffers->reset();},serve,{},[buffers]{buffers->cancel();}});
+            check(tq::tq_publish_indexer_request(query.data_ptr<float>(),positions.data_ptr<std::int64_t>(),
+                query.numel(),queries,buffers->mapped_query,buffers->mapped_positions,buffers->mapped,stream));
+            if(warm)serve();
+            wait_mapped_flag(buffers->mapped+1,stream);
+            check(cudaGetLastError());
+            check(tq::tq_import_indexer_selection(buffers->mapped_selected,output.data_ptr<tq::SelectedBlock>(),
+                int(output.nbytes()/sizeof(tq::SelectedBlock)),stream));
+            if(env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH")) {
+                static std::atomic<bool> reported=false;
+                if(!reported.exchange(true))std::fprintf(stderr,
+                    "native_qsa_cpu_indexer_graph_task actual_match=1 queries=%d heads=%d width=%d\n",
+                    queries,index_heads,index_width);
+            }
+        } else {
+            check(cudaMemcpyAsync(buffers->query.data_ptr(),query.data_ptr(),query.nbytes(),cudaMemcpyDeviceToHost,stream));
+            check(cudaMemcpyAsync(buffers->positions.data_ptr(),positions.data_ptr(),buffers->positions.nbytes(),cudaMemcpyDeviceToHost,stream));
+            window->host_barrier(score);
+            if(warm){check(cudaStreamSynchronize(stream));score();}
+            check(cudaMemcpyAsync(output.data_ptr(),buffers->selected.data_ptr(),output.nbytes(),cudaMemcpyHostToDevice,stream));
+        }
+        return output;
+    }
+
     void drain() {
         for(auto it=uploads.begin();it!=uploads.end();) {
             const auto result=cudaEventQuery(it->done);
@@ -520,7 +793,15 @@ struct QsaTqCache::Impl {
     void publish_pending(const ::tyloi::DenseTensor& k,const ::tyloi::DenseTensor& v,int64_t id) {
         pending_k=k;pending_v=v;
         pending_view={k.data_ptr<std::uint8_t>(),v.data_ptr<std::uint8_t>(),0,0};
-        check(cudaMemcpyAsync(views.data_ptr<std::uint8_t>()+id*sizeof(pending_view),&pending_view,sizeof(pending_view),cudaMemcpyHostToDevice,mfq_current_cuda_stream()));
+        auto* destination=views.data_ptr<tq::TqBlockView>()+id;
+        if(views.is_pinned()) {
+            // Publish from the ordered model stream even when the table
+            // resides in mapped RAM and the prior attention is in flight.
+            check(tq::tq_publish_contiguous_views(pending_view,destination,1,1,mfq_current_cuda_stream()));
+        } else {
+            check(cudaMemcpyAsync(destination,&pending_view,sizeof(pending_view),
+                cudaMemcpyHostToDevice,mfq_current_cuda_stream()));
+        }
     }
     bool graph_host_boundary=false,graph_ssd_task=false;
     ::tyloi::DenseTensor stage_pending(const ::tyloi::DenseTensor& selected,int queries,int count,const ::tyloi::DenseTensor& positions,int appended) {
@@ -528,7 +809,8 @@ struct QsaTqCache::Impl {
         if((graph_ssd_task || graph_host_boundary) && queries!=appended)
             throw std::logic_error("QSA SSD graph requires matching append and query widths");
         if(graph_ssd_task)return ram->stage_graph_task(selected,queries,count,views,positions,appended);
-        if(!graph_host_boundary)return ram->stage(selected,queries,count,views,positions,tokens,appended);
+        if(!graph_host_boundary)
+            return ram->stage(selected,queries,count,views,positions,tokens,appended,false,queries==1);
         auto* window=DecodeWindow::recording();
         if(!window)throw std::logic_error("SSD QSA graph requires its decode window host boundary");
         cudaStreamCaptureStatus capture;check(cudaStreamIsCapturing(mfq_current_cuda_stream(),&capture));
@@ -598,21 +880,24 @@ struct QsaTqCache::Impl {
         auto first=starts.narrow(-1,0,1);
         first.copy_(::tyloi::cuda::where(graph_first_position.narrow(0,3,1)>0,graph_first(absolute),first-phase));
         auto pooled=pool(batch.index,starts).to(::tyloi::kFloat32).contiguous();
-        check(tq::indexer_affine16_append_batch(pooled.data_ptr<float>(),index_codes.data_ptr<std::int16_t>(),index_scales.data_ptr<std::uint16_t>(),
-            index_zero.data_ptr<std::int16_t>(),positions.data_ptr<int64_t>(),blocks,index_width,capacity,mfq_current_cuda_stream()));
+        check(tq::indexer_affine16_append_batch(pooled.data_ptr<float>(),device_index.codes,device_index.scales,
+            device_index.zero,positions.data_ptr<int64_t>(),blocks,index_width,capacity,mfq_current_cuda_stream()));
         tq::PendingBatchPublication publication{
             positions.data_ptr<int64_t>(),canonical_k,canonical_v,batch.fp16_key.data_ptr<std::uint16_t>(),batch.fp16_value.data_ptr<std::uint16_t>(),
             batch.key.data_ptr<float>(),batch.value.data_ptr<float>(),batch.index.data_ptr<float>(),batch.rotated_key.data_ptr<float>(),batch.rotated_value.data_ptr<float>(),
-            index_codes.data_ptr<std::int16_t>(),index_scales.data_ptr<std::uint16_t>(),index_zero.data_ptr<std::int16_t>(),graph_destination.data_ptr<tq::TqBlockView>(),
+            device_index.codes,device_index.scales,device_index.zero,graph_destination.data_ptr<tq::TqBlockView>(),
             views.data_ptr<tq::TqBlockView>(),graph_archive_mapped?graph_archive_mapped:graph_archive.data_ptr<std::uint8_t>(),committed_tail(),
-            n,kv_heads,width,padded,index_width,int(canonical_bytes),int(interval/4),bool(ram)};
+            n,kv_heads,width,padded,index_width,int(canonical_bytes),destination_slots(),bool(ram)};
         check(tq::tq_publish_graph_batch(publication,mfq_current_cuda_stream()));
         if(!graph_archive_mapped)check(cudaMemcpyAsync(graph_archive_host.data_ptr(),graph_archive.data_ptr(),graph_archive.numel(),cudaMemcpyDeviceToHost,mfq_current_cuda_stream()));
         if(!output.defined())return {};
         const int count=(budget+6)/4;
-        auto ranked=a.ranked.narrow(0,0,int64_t(rows)*capacity).reshape({1,rows,capacity});
-        indexer_scores(index_query,query_positions,ranked,rows,capacity,a);
-        auto selected=mfq_qwen4_exp::live_topk_selected_blocks(ranked,query_positions,4,std::min(budget/4,capacity),budget);
+        auto selected=[&] {
+            if(host_indexer)return select_host_graph(index_query,query_positions,rows,a);
+            auto ranked=a.ranked.narrow(0,0,int64_t(rows)*capacity).reshape({1,rows,capacity});
+            indexer_scores(index_query,query_positions,ranked,rows,capacity,a);
+            return mfq_qwen4_exp::live_topk_selected_blocks(ranked,query_positions,4,std::min(budget/4,capacity),budget);
+        }();
         cudaStreamCaptureStatus status;check(cudaStreamIsCapturing(mfq_current_cuda_stream(),&status));const bool observe=status!=cudaStreamCaptureStatusNone;
         const auto operands=stage_pending(selected,rows,count,positions,n);
         check(tq::tq_sparse_attention(q.data_ptr(),ks.data_ptr<float>(),vs.data_ptr<float>(),relative.data_ptr<std::uint16_t>(),operands.data_ptr<tq::TqBlockView>(),
@@ -624,7 +909,8 @@ struct QsaTqCache::Impl {
     }
     ::tyloi::DenseTensor forward_pending_graph(const ::tyloi::DenseTensor& query,const ::tyloi::DenseTensor& key,const ::tyloi::DenseTensor& value,const ::tyloi::DenseTensor& iq,
         const ::tyloi::DenseTensor& raw,const ::tyloi::DenseTensor& positions,const ::tyloi::DenseTensor& gate,::tyloi::DenseTensor output,
-        const QsaTqCache::Pool& pool,const ::tyloi::DenseTensor& absolute_positions) {
+        const QsaTqCache::Pool& pool,const ::tyloi::DenseTensor& absolute_positions,
+        const QsaTqCache::CompletePool& complete_pool) {
         if(key.size(1)>1)return forward_pending_batch(query,key,value,iq,raw,positions,gate,std::move(output),pool,absolute_positions);
         if(!pending_graph || key.size(1)!=1)throw std::logic_error("QSA device graph was not prepared");
         const auto mark=[](const char* phase){if(auto* window=DecodeWindow::recording())window->mark_current(phase);};
@@ -649,31 +935,46 @@ struct QsaTqCache::Impl {
             rotated_tail_k.data_ptr<float>(),rotated_tail_v.data_ptr<float>(),
             ks.data_ptr<float>(),vs.data_ptr<float>(),pending_k.data_ptr<std::uint16_t>(),pending_v.data_ptr<std::uint16_t>(),views.data_ptr<tq::TqBlockView>(),
             kv_heads,width,padded,index_width,k.stride(2),v.stride(2),mfq_current_cuda_stream(),
-            graph_complete?pending_modes_k.data_ptr<float>():nullptr,graph_complete?pending_modes_v.data_ptr<float>():nullptr,output.defined()?&prepared_query:nullptr));
-        if(graph_complete) {
+            pending_modes_k.data_ptr<float>(),pending_modes_v.data_ptr<float>(),output.defined()?&prepared_query:nullptr));
+        // Capture a single program. The live position gates completed blocks.
+        {
             if(!pool)throw std::logic_error("complete QSA graph requires indexer pooling");
             check(tq::tq_finalize_pending(pending_modes_k.data_ptr<float>(),pending_modes_v.data_ptr<float>(),tail_storage_index.data_ptr<float>(),
                 graph_destination.data_ptr<tq::TqBlockView>(),views.data_ptr<tq::TqBlockView>(),positions.data_ptr<int64_t>(),
-                graph_archive_mapped?graph_archive_mapped:graph_archive.data_ptr<std::uint8_t>(),rows,index_width,int(interval/4),mfq_current_cuda_stream()));
+                graph_archive_mapped?graph_archive_mapped:graph_archive.data_ptr<std::uint8_t>(),rows,index_width,destination_slots(),mfq_current_cuda_stream(),true));
             auto starts=absolute_positions.defined()?absolute_positions:positions;
             if(starts.dim()==1)starts=starts.reshape({1,1});
-            starts=starts-3;
-            starts=::tyloi::cuda::where(graph_first_position.narrow(0,3,1)>0,graph_first(starts),starts);
-            auto pooled=pool(tail_storage_index,starts).to(::tyloi::kFloat32).contiguous();
-            check(tq::indexer_affine16_append(pooled.data_ptr<float>(),index_codes.data_ptr<std::int16_t>(),index_scales.data_ptr<std::uint16_t>(),
-                index_zero.data_ptr<std::int16_t>(),positions.data_ptr<int64_t>(),index_width,mfq_current_cuda_stream()));
-            if(ram)check(tq::tq_archive_indexer(index_codes.data_ptr<std::int16_t>(),index_scales.data_ptr<std::uint16_t>(),index_zero.data_ptr<std::int16_t>(),
+            auto pooled=complete_pool?complete_pool(tail_storage_index,starts,positions,graph_first_position):Tensor{};
+            if(pooled.defined()) {
+                if(cuda::env_flag("TYLOINFER_TRACE_KERNEL_DISPATCH", false)) {
+                    static std::atomic<bool> reported{false};
+                    if(!reported.exchange(true))std::fprintf(stderr,
+                        "native_qsa_indexer_pool_complete actual_match=1 position_offset_in_kernel=1\n");
+                }
+            } else {
+                starts=starts-3;
+                starts=::tyloi::cuda::where(graph_first_position.narrow(0,3,1)>0,graph_first(starts),starts);
+                pooled=pool(tail_storage_index,starts);
+            }
+            pooled=pooled.to(::tyloi::kFloat32).contiguous();
+            check(tq::indexer_affine16_append(pooled.data_ptr<float>(),device_index.codes,device_index.scales,
+                device_index.zero,positions.data_ptr<int64_t>(),index_width,mfq_current_cuda_stream(),true));
+            if(ram)check(tq::tq_archive_indexer(device_index.codes,device_index.scales,device_index.zero,
                 graph_archive_mapped?graph_archive_mapped:graph_archive.data_ptr<std::uint8_t>(),2*canonical_bytes+8*index_width,
-                1,index_width,0,positions.data_ptr<int64_t>(),mfq_current_cuda_stream()));
+                1,index_width,0,positions.data_ptr<int64_t>(),mfq_current_cuda_stream(),true));
             if(!graph_archive_mapped)check(cudaMemcpyAsync(graph_archive_host.data_ptr(),graph_archive.data_ptr(),graph_archive.numel(),cudaMemcpyDeviceToHost,mfq_current_cuda_stream()));
         }
         if(!output.defined())return {};
         const int columns=budget+3,count=(columns+3)/4,parts=a.parts;
         mark("qsa_cache_append_end");
-        auto ranked=a.ranked.narrow(0,0,capacity).reshape({1,1,capacity});auto index_query=iq.to(::tyloi::kFloat32).contiguous();
-        indexer_scores(index_query,positions,ranked,1,capacity,a);
-        mark("qsa_cache_scores_end");
-        auto blocks=mfq_qwen4_exp::live_topk_selected_blocks(ranked,positions,4,std::min(budget/4,capacity),budget);
+        const auto index_query=iq.to(::tyloi::kFloat32).contiguous();
+        auto blocks=[&] {
+            if(host_indexer)return select_host_graph(index_query,positions,1,a);
+            auto ranked=a.ranked.narrow(0,0,capacity).reshape({1,1,capacity});
+            indexer_scores(index_query,positions,ranked,1,capacity,a);
+            mark("qsa_cache_scores_end");
+            return mfq_qwen4_exp::live_topk_selected_blocks(ranked,positions,4,std::min(budget/4,capacity),budget);
+        }();
         mark("qsa_cache_select_end");
         // Graph preparation runs this body repeatedly without committing a
         // token. Only the recorded replay may update its hit/attention history.
@@ -760,8 +1061,16 @@ struct QsaTqCache::Impl {
         const ::tyloi::DenseTensor& gate,::tyloi::DenseTensor output,bool fp16_math,const ::tyloi::DenseTensor& full_positions) {
         cancel_batch_warmup();finish_history();
         const auto t=keys.size(1),start=tokens;
+        struct PrefillScratchLifetime {
+            AttentionWorkspace& workspace;
+            bool release;
+            ~PrefillScratchLifetime(){if(release)workspace={};}
+        } prefill_scratch{prefill_attention,t>8};
         pending_graph=false;
         append_small=t<=8;
+        // RAM pressure uses selection hits. Attention mass is consumed only by
+        // the device cache's precision policy.
+        auto* prefill_mass=ram && !append_small?nullptr:mass.data_ptr<float>();
         if(keys.size(0)!=1 || t<=0 || t>maximum-tokens || keys.size(2)!=kv_heads || keys.size(3)!=width ||
            values.sizes()!=keys.sizes() || raw.size(0)!=1 || raw.size(1)!=t || raw.size(2)!=index_width)
             throw std::invalid_argument("adaptive QSA input geometry mismatch");
@@ -772,9 +1081,16 @@ struct QsaTqCache::Impl {
         const int prior=int(tokens%4),staged=int(t)+prior;
         if(append_capacity<staged) {
             ResidentAllocationScope resident;
-            append_capacity=staged;
-            append_k=::tyloi::cuda::empty({1,append_capacity,kv_heads,width},options.dtype(::tyloi::kFloat32));append_v=::tyloi::cuda::empty_like(append_k);
-            append_index=::tyloi::cuda::empty({1,append_capacity,index_width},options.dtype(::tyloi::kFloat32));
+            const auto f32 = options.dtype(::tyloi::kFloat32);
+            // Each replacement still covers the old capacity. Publish the
+            // larger extent only when every input buffer can hold it.
+            if (append_grows(append_k, staged))
+                append_k = ::tyloi::cuda::empty({1, staged, kv_heads, width}, f32);
+            if (append_grows(append_v, staged))
+                append_v = ::tyloi::cuda::empty({1, staged, kv_heads, width}, f32);
+            if (append_grows(append_index, staged))
+                append_index = ::tyloi::cuda::empty({1, staged, index_width}, f32);
+            append_capacity = staged;
         }
         auto k=append_k.narrow(1,0,staged),v=append_v.narrow(1,0,staged),r=append_index.narrow(1,0,staged);
         check(tq::tq_stage_append(input_k.data_ptr(),input_v.data_ptr(),input_r.data_ptr(),input_k.scalar_type()==::tyloi::kFloat16,
@@ -812,9 +1128,9 @@ struct QsaTqCache::Impl {
                 ?full_positions.index_select(-1,starts)
                 :starts+(active.narrow(-1,0,1)-start);
             auto pooled=pool(r.narrow(1,0,span),block_positions).to(::tyloi::kFloat32).contiguous();
-            check(tq::indexer_affine16_encode(pooled.data_ptr<float>(),index_codes.data_ptr<std::int16_t>()+base*index_width,
-                index_scales.data_ptr<std::uint16_t>()+base,index_zero.data_ptr<std::int16_t>()+base,int(complete),index_width,mfq_current_cuda_stream()));
-            if(ram)check(tq::tq_archive_indexer(index_codes.data_ptr<std::int16_t>(),index_scales.data_ptr<std::uint16_t>(),index_zero.data_ptr<std::int16_t>(),
+            check(tq::indexer_affine16_encode(pooled.data_ptr<float>(),device_index.codes+base*index_width,
+                device_index.scales+base,device_index.zero+base,int(complete),index_width,mfq_current_cuda_stream()));
+            if(ram)check(tq::tq_archive_indexer(device_index.codes,device_index.scales,device_index.zero,
                 archive.data_ptr<std::uint8_t>(),2*complete*canonical_bytes+8*complete*index_width,int(complete),index_width,base,nullptr,mfq_current_cuda_stream()));
             {
                 archive_lease=lease_archive();auto& arena=*archive_lease->arena;
@@ -906,11 +1222,7 @@ struct QsaTqCache::Impl {
         // Bound indexer scores independently of the projection/FFN chunk.
         // A long target context must not multiply every layer's score arena
         // by the complete 8K compute tile. Query tiles preserve causal positions.
-        const auto score_budget=option("TYLOINFER_QSA_PREFILL_SCORE_BYTES",64ULL<<20);
-        auto score_pools=std::max(1,prefill_attention.pools);
-        while(score_pools<tokens/4)score_pools=std::min(capacity,score_pools>capacity/2?capacity:2*score_pools);
-        const auto row_bytes=std::size_t(score_pools)*sizeof(float);
-        const auto query_limit=std::max<int64_t>(16,int64_t(score_budget/row_bytes));
+        auto query_limit = prefill_query_limit(prefill_score_pools(tokens / 4));
         // Until the first forward is complete, every canonical KV image is
         // already on the GPU. Do not publish RAM replacements between score
         // tiles: their query offsets are not evidence of pre-existing history.
@@ -920,19 +1232,96 @@ struct QsaTqCache::Impl {
         ::tyloi::DenseTensor decoded_operands,requested_blocks;
         bool decode_staging_attempted=false;
         const auto prefill_queries=t;
+        const int pools=int(tokens/4),columns=budget+3,count=(columns+3)/4;
+        const auto context=default_context(device);
+        const auto stream=mfq_current_cuda_stream();
+        DenseTensor index_stage;
+        IndexPointers staged_index;
+        bool host_scores=host_indexer && append_small;
+        if(host_indexer && !append_small && pools) {
+            // Scores reread the same live keys across query tiles. Copy the
+            // original affine representation once, after encoding on this stream.
+            const int64_t codes=int64_t(pools)*index_width;
+            const int64_t elements=codes+2LL*pools;
+            const auto bytes=std::size_t(elements)*sizeof(std::int16_t);
+            if(context->workspace_allocations_fit({bytes},context->available_memory(),stream)) {
+                try {
+                    index_stage=::tyloi::cuda::empty({elements},options.dtype(::tyloi::kInt16));
+                } catch(const MfqResourceExhausted&) {
+                    (void)cudaGetLastError();
+                }
+            }
+            if(index_stage.defined()) {
+                auto* values=index_stage.data_ptr<std::int16_t>();
+                const auto scale_bytes=std::size_t(pools)*sizeof(std::int16_t);
+                check(cudaMemcpyAsync(values,index_codes.data_ptr(),std::size_t(codes)*sizeof(std::int16_t),cudaMemcpyHostToDevice,stream));
+                check(cudaMemcpyAsync(values+codes,index_scales.data_ptr(),scale_bytes,cudaMemcpyHostToDevice,stream));
+                check(cudaMemcpyAsync(values+codes+pools,index_zero.data_ptr(),scale_bytes,cudaMemcpyHostToDevice,stream));
+                staged_index={values,reinterpret_cast<std::uint16_t*>(values+codes),values+codes+pools};
+            } else {
+                host_scores=true;
+                query_limit=8;
+            }
+        }
+        const auto partitions=[&](int queries,bool half) {
+            return tq::tq_attention_partitions(queries,heads,kv_heads,padded,count,half,fp16_math,bool(ram && queries<=8));
+        };
+        if(!append_small) {
+            // Score tiles can shrink without changing the model's prefill chunk.
+            const auto headroom = [&] {
+                return engine::prefill_budget_add(context->available_memory(), context->reusable_workspace_bytes());
+            };
+            auto ordinary = headroom();
+            const auto planned_pools = prefill_score_pools(pools);
+            for(;;) {
+                const auto tiles=(t+query_limit-1)/query_limit;
+                const int queries=int((t+tiles-1)/tiles);
+                const auto parts = partitions(queries, query.scalar_type() == ::tyloi::kFloat16);
+                const auto scratch = attention_sizes(queries, planned_pools, parts, queries <= 8, !ram, !host_scores);
+                if (queries > 1 && !scratch.fits(*context, ordinary, stream)) {
+                    query_limit = std::max<int64_t>(1, queries / 2);
+                    continue;
+                }
+                try {
+                    prepare_workspace(queries, pools, parts, false, !host_scores);
+                    break;
+                } catch(const MfqResourceExhausted&) {
+                    prefill_attention={};
+                    if(index_stage.defined()) {
+                        index_stage={};staged_index={};host_scores=true;query_limit=8;
+                    } else {
+                        if(queries<=1)throw;
+                        query_limit=std::max<int64_t>(1,queries/2);
+                    }
+                    (void)cudaGetLastError();
+                    context->reclaim_idle_memory();
+                    ordinary = headroom();
+                }
+            }
+            if(host_indexer && index_stage.defined()) {
+                if(const auto* trace=env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH");trace && trace[0]=='1') {
+                    static std::atomic<bool> reported{false};
+                    if(!reported.exchange(true))std::fprintf(stderr,"native_qsa_prefill_indexer_stage actual_match=1 pools=%d bytes=%zu\n",pools,index_stage.nbytes());
+                }
+            }
+        }
         const auto attend=[&](const ::tyloi::DenseTensor& query,const ::tyloi::DenseTensor& iq,
                 const ::tyloi::DenseTensor& gate,::tyloi::DenseTensor output,int64_t start) {
             const auto t=query.size(2);
             auto q=supported(query)?query:query.to(::tyloi::kFloat32);if(q.stride(3)!=1)q=q.contiguous();
             auto absolute=::tyloi::cuda::arange(start,start+t,options.dtype(::tyloi::kInt64));
             ::tyloi::DenseTensor blocks;
-            const int pools=int(tokens/4),columns=budget+3,count=(columns+3)/4;
-            const int parts=tq::tq_attention_partitions(int(t),heads,kv_heads,padded,count,q.scalar_type()==::tyloi::kFloat16,fp16_math,bool(ram && t<=8));
-            auto& scratch=prepare_workspace(int(t),pools,parts);
+            const int parts=partitions(int(t),q.scalar_type()==::tyloi::kFloat16);
+            auto& scratch=prepare_workspace(int(t),pools,parts,false,!host_scores);
             if(pools) {
-                auto ranked=scratch.ranked.narrow(0,0,t*pools).reshape({1,t,pools});auto index_query=iq.to(::tyloi::kFloat32).contiguous();
-                indexer_scores(index_query,absolute,ranked,int(t),pools,scratch,!append_small);
-                blocks=mfq_qwen4_exp::live_topk_selected_blocks(ranked,absolute,4,std::min(budget/4,pools),budget);
+                const auto index_query=iq.to(::tyloi::kFloat32).contiguous();
+                if(host_scores)blocks=select_host_eager(index_query,absolute,int(t),pools);
+                else {
+                    auto ranked=scratch.ranked.narrow(0,0,t*pools).reshape({1,t,pools});
+                    indexer_scores(index_query,absolute,ranked,int(t),pools,scratch,!append_small,
+                        index_stage.defined()?&staged_index:nullptr);
+                    blocks=mfq_qwen4_exp::live_topk_selected_blocks(ranked,absolute,4,std::min(budget/4,pools),budget);
+                }
             } else {
                 auto ids=::tyloi::cuda::arange(columns,absolute.options()).reshape({1,1,columns}).expand({1,t,columns});
                 auto selected=::tyloi::cuda::where(ids<=absolute.reshape({1,t,1}),ids,::tyloi::cuda::full_like(ids,-1)).to(::tyloi::kInt32).contiguous();
@@ -946,31 +1335,84 @@ struct QsaTqCache::Impl {
             if(g.defined() && (g.dim()!=4 || g.size(0)!=1 || g.size(1)!=t || g.size(2)!=heads || g.size(3)!=width))
                 throw std::invalid_argument("adaptive QSA gate geometry mismatch");
             if(g.defined() && g.stride(3)!=1)g=g.contiguous();
-            if(ram && t>8 && !fresh_prefill) {
+            if(ram && !append_small && !fresh_prefill) {
                 // Preserve original mixed precision and copy one layer once for
                 // all query tiles. If available workspace cannot hold it,
                 // stream each selected union through the bounded RAM arena.
                 commit_archive();drain();
                 if(!layer_stage_attempted) {
                     layer_stage_attempted=true;
-                    layer_stage=ram->stage_prefill(std::size_t(tokens/4));
+                    const auto blocks=std::size_t(tokens/4);
+                    const auto reserve=std::size_t(prefill_layer_end/4);
+                    if(prefill_layer_stage || tokens/4<=prefill_queries*int64_t(count)) {
+                        try {
+                            if(prefill_layer_stage) {
+                                layer_stage=ram->stage_prefill(blocks,reserve,&*prefill_layer_stage);
+                                if(!layer_stage)prefill_layer_stage.reset();
+                            }
+                            if (!layer_stage) {
+                                const auto next = std::clamp(prefill_layer_end - tokens, int64_t(0), prefill_queries);
+                                const auto next_blocks = (next + tokens % 4) / 4;
+                                const auto next_images = std::size_t(next_blocks) * 2 * canonical_bytes;
+                                layer_stage = ram->stage_prefill(blocks, reserve, nullptr, next_images);
+                            }
+                            if (layer_stage && reserve > blocks &&
+                                std::size_t(layer_stage->views.size(0)) > std::min(blocks + 1, std::size_t(capacity)))
+                                prefill_layer_stage = layer_stage;
+                        } catch(const MfqResourceExhausted&) {
+                            prefill_layer_stage.reset();
+                            (void)cudaGetLastError();
+                        }
+                    }
                 }
                 if(!layer_stage) {
                     const auto grouped=blocks.reshape({t,-1});
-                    for(int64_t begin=0;begin<t;begin+=8) {
-                        const int n=int(std::min<int64_t>(8,t-begin));
-                        auto selected=grouped.narrow(0,begin,n);
-                        auto operands=ram->stage(selected,n,count,views,{},tokens-remainder,int(remainder));
-                        const int split=tq::tq_attention_partitions(n,heads,kv_heads,padded,count,
+                    // Selected blocks outlive the score workspace. Recall needs
+                    // only its attention workspace before it can publish KV.
+                    prefill_attention={};
+                    struct RecallStage {
+                        QsaRamCache& cache;
+                        ~RecallStage() { cache.release_prefill_stage(); }
+                    } recall_stage{*ram};
+                    const auto split_for=[&](int n) {
+                        return tq::tq_attention_partitions(n,heads,kv_heads,padded,count,
                             q.scalar_type()==::tyloi::kFloat16,fp16_math,true);
-                        auto& tile=prepare_workspace(n,pools,split);
+                    };
+                    const int wanted=int(std::min<int64_t>(8,t));
+                    int rows=wanted;
+                    for(;;) {
+                        const int tail=int(t%rows);
+                        const int splits=tail?std::max(split_for(rows),split_for(tail)):split_for(rows);
+                        try {
+                            ram->prepare_prefill_stage(rows);
+                            prepare_workspace(rows,pools,splits,false,false);
+                            break;
+                        } catch(const MfqResourceExhausted&) {
+                            if(rows==1)throw;
+                            ram->release_prefill_stage();
+                            prefill_attention={};
+                            (void)cudaGetLastError();
+                            context->reclaim_idle_memory();
+                            rows/=2;
+                        }
+                    }
+                    if(rows<wanted) {
+                        if(const auto* trace=env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH");trace && trace[0]=='1')
+                            std::fprintf(stderr,"native_qsa_prefill_stage_budget requested=%d actual=%d\n",wanted,rows);
+                    }
+                    const auto& tile=prefill_attention;
+                    for(int64_t begin=0;begin<t;begin+=rows) {
+                        const int n=int(std::min<int64_t>(rows,t-begin));
+                        auto selected=grouped.narrow(0,begin,n);
+                        const int split=split_for(n);
+                        auto operands=ram->stage(selected,n,count,views,{},tokens-remainder,int(remainder),false,false,true);
                         auto tile_query=q.narrow(2,begin,n),tile_positions=absolute.narrow(0,begin,n);
                         auto tile_output=output.reshape({t,heads,width}).narrow(0,begin,n);
                         auto tile_gate=g.defined()?g.narrow(1,begin,n): ::tyloi::DenseTensor{};
                         check(tq::tq_sparse_attention_staged(nullptr,nullptr,tile_query.data_ptr(),ks.data_ptr<float>(),vs.data_ptr<float>(),
                             relative.data_ptr<std::uint16_t>(),operands.data_ptr<tq::TqBlockView>(),selected.data_ptr<tq::SelectedBlock>(),
                             tile_positions.data_ptr<int64_t>(),tile_output.data_ptr(),tile.rotated.data_ptr<float>(),tile.partial.data_ptr<float>(),
-                            tile.stats.data_ptr<float>(),tile.logmass.data_ptr<float>(),tile.norm.data_ptr<float>(),hits.data_ptr<float>(),mass.data_ptr<float>(),
+                            tile.stats.data_ptr<float>(),tile.block_mass_data(),tile.log_normalizer_data(),hits.data_ptr<float>(),prefill_mass,
                             n,heads,kv_heads,width,padded,count,split,tile_query.stride(2),tile_query.stride(1),mfq_current_cuda_stream(),true,
                             tile_gate.defined()?tile_gate.data_ptr():nullptr,tile_gate.defined() && tile_gate.scalar_type()==::tyloi::kFloat16,
                             tile_output.scalar_type()==::tyloi::kFloat16,tile_gate.defined()?tile_gate.stride(1):0,tile_gate.defined()?tile_gate.stride(2):0,
@@ -1026,7 +1468,7 @@ struct QsaTqCache::Impl {
                 a.query=q.data_ptr();a.key_signs=ks.data_ptr<float>();a.value_signs=vs.data_ptr<float>();
                 a.selected=blocks.data_ptr<tq::SelectedBlock>();a.positions=absolute.data_ptr<int64_t>();a.output=output.data_ptr();
                 a.rotated=scratch.rotated.data_ptr<float>();a.temporary=scratch.partial.data_ptr<float>();a.temporary_bytes=scratch.partial.nbytes();
-                a.logmass=scratch.logmass.data_ptr<float>();a.norm=scratch.norm.data_ptr<float>();a.hits=hits.data_ptr<float>();a.mass=mass.data_ptr<float>();
+                a.logmass=scratch.block_mass_data();a.norm=scratch.log_normalizer_data();a.hits=hits.data_ptr<float>();a.mass=prefill_mass;
                 a.queries=int(t);a.heads=heads;a.kv_heads=kv_heads;a.width=width;a.kv_rows=int(block_count*4);a.count=count;
                 a.query_token_stride=q.stride(2);a.query_head_stride=q.stride(1);a.query_half=q.scalar_type()==::tyloi::kFloat16;
                 a.gate=g.defined()?g.data_ptr():nullptr;a.gate_half=g.defined() && g.scalar_type()==::tyloi::kFloat16;a.output_half=output.scalar_type()==::tyloi::kFloat16;
@@ -1035,14 +1477,14 @@ struct QsaTqCache::Impl {
                 const auto status=prefill_graph->run(a);
                 if(status!=int(cudaErrorNotSupported)){check(status);fa_used=true;}
             }
-            const bool streamed_ram=ram && t<=8 && !layer_stage;
+            const bool streamed_ram=ram && append_small && !layer_stage;
             const auto operands=streamed_ram?ram->stage(blocks,int(t),count,views,{},
                 archive_committed?tokens-remainder:start,archive_committed?int(remainder):int(t)):
                 layer_stage?layer_stage->views:views;
             if(!fa_used)check(tq::tq_sparse_attention_staged(decoded_operands.defined()?static_cast<const std::uint16_t*>(decoded_operands.data_ptr()):nullptr,
                 decoded_operands.defined()?static_cast<const std::uint16_t*>(decoded_operands.data_ptr())+staged_elements/2:nullptr,q.data_ptr(),ks.data_ptr<float>(),vs.data_ptr<float>(),relative.data_ptr<std::uint16_t>(),operands.data_ptr<tq::TqBlockView>(),
                 blocks.data_ptr<tq::SelectedBlock>(),absolute.data_ptr<int64_t>(),output.data_ptr(),scratch.rotated.data_ptr<float>(),scratch.partial.data_ptr<float>(),scratch.stats.data_ptr<float>(),
-                scratch.logmass.data_ptr<float>(),scratch.norm.data_ptr<float>(),hits.data_ptr<float>(),mass.data_ptr<float>(),int(t),heads,kv_heads,width,padded,count,parts,
+                scratch.block_mass_data(),scratch.log_normalizer_data(),hits.data_ptr<float>(),prefill_mass,int(t),heads,kv_heads,width,padded,count,parts,
                 q.stride(2),q.stride(1),mfq_current_cuda_stream(),streamed_ram,g.defined()?g.data_ptr():nullptr,g.defined() && g.scalar_type()==::tyloi::kFloat16,
                 output.scalar_type()==::tyloi::kFloat16,g.defined()?g.stride(1):0,g.defined()?g.stride(2):0,q.scalar_type()==::tyloi::kFloat16,fp16_math));
             if(!fresh_prefill){commit_archive();drain();}
@@ -1063,7 +1505,7 @@ struct QsaTqCache::Impl {
             }
             if(tyloi::cuda::env_lookup("TYLOINFER_TRACE_QSA_TQ"))std::fprintf(stderr,
                 "native_qsa_prefill_score_tiles actual_match=1 queries=%lld limit=%lld score_budget=%zu pools=%d\n",
-                (long long)t,(long long)query_limit,score_budget,capacity);
+                (long long)t,(long long)query_limit,prefill_score_budget(),capacity);
         }else output=attend(query,iq,gate,std::move(output),start);
         commit_archive();drain();
         update_history(start);
@@ -1074,6 +1516,7 @@ struct QsaTqCache::Impl {
         return output;
     }
     void truncate(int64_t keep) {
+        prefill_layer_stage.reset();
         cancel_batch_warmup();
         if(keep<0 || keep>tokens)throw std::invalid_argument("invalid adaptive QSA truncation");
         if(keep==tokens)return;
@@ -1115,8 +1558,9 @@ struct QsaTqCache::Impl {
         }
     }
 };
-QsaTqCache::QsaTqCache(int64_t max,int heads,int kv_heads,int width,int index_heads,int index_width,int budget,const ::tyloi::TensorOptions& options,bool ssd)
-    :impl_(std::make_unique<Impl>(max,heads,kv_heads,width,index_heads,index_width,budget,options,ssd)){}
+QsaTqCache::QsaTqCache(int64_t max,int heads,int kv_heads,int width,int index_heads,int index_width,int budget,
+        const ::tyloi::TensorOptions& options,bool ssd,std::optional<int> ram_bits,std::string directory,bool fixed_precision)
+    :impl_(std::make_unique<Impl>(max,heads,kv_heads,width,index_heads,index_width,budget,options,ssd,ram_bits,std::move(directory),fixed_precision)){}
 QsaTqCache::~QsaTqCache()=default;
 int64_t QsaTqCache::position()const{return impl_->tokens;}
 void QsaTqCache::reset(){impl_->truncate(0);}
@@ -1137,6 +1581,48 @@ void QsaTqCache::release_idle(){
         "native_qsa_tq_idle_metadata actual_match=1 released_bytes=%zu\n",bytes);
 }
 void QsaTqCache::set_budget(std::size_t bytes){impl_->byte_budget=bytes;}
+std::size_t QsaTqCache::prefill_resident_growth_bytes(std::int64_t rows) const {
+    const auto& a = *impl_;
+    if (rows <= 0 || rows > a.maximum - a.tokens)
+        throw std::invalid_argument("invalid QSA prefill growth window");
+    const auto staged = rows + a.tokens % 4;
+    const auto complete = staged / 4;
+    const auto kv_fields = std::int64_t(a.kv_heads) * a.width;
+    const auto fields = (int(Impl::append_grows(a.append_k, staged)) + int(Impl::append_grows(a.append_v, staged)))
+        * kv_fields + (Impl::append_grows(a.append_index, staged) ? a.index_width : 0);
+    const auto append = fields ? make_contiguous_view(nullptr, std::array<std::int64_t, 2>{staged, fields},
+        kFloat32, a.options.target_device()).nbytes() : 0;
+    const auto canonical = 2 * complete * a.canonical_bytes;
+    const auto archive = engine::prefill_budget_add(canonical, complete * a.index_archive_bytes());
+    const auto archive_growth = !a.archive.defined() || a.archive.nbytes() < archive ? archive : 0;
+    return engine::prefill_budget_add(append, engine::prefill_budget_add(canonical, archive_growth));
+}
+
+engine::PrefillWorkspaceBytes QsaTqCache::prefill_workspace_bytes(std::int64_t rows) const {
+    if (rows <= 8) return {};
+    const auto resident = prefill_resident_growth_bytes(rows);
+    const auto& a = *impl_;
+    const auto pools = (a.tokens + rows) / 4;
+    const auto score_pools = a.prefill_score_pools(pools);
+    const auto limit = a.prefill_query_limit(score_pools);
+    const auto tiles = (rows + limit - 1) / limit;
+    const int queries = int((rows + tiles - 1) / tiles);
+    const auto count = (a.budget + 6) / 4;
+    const auto partitions = [&](bool fp16) {
+        return tq::tq_attention_partitions(queries, a.heads, a.kv_heads, a.padded, count, fp16, true,
+            a.ram && queries <= 8);
+    };
+    const auto scratch = a.attention_sizes(queries, score_pools, std::max(partitions(false), partitions(true)),
+        queries <= 8, !a.ram, true).bytes();
+    const auto index_stage = a.host_indexer ? std::size_t(pools) * (a.index_width + 2) * sizeof(std::int16_t) : 0;
+    // The query limit bounds the ranked score matrix. Charge the remaining
+    // attention scratch separately so each allocation fits its actual tier.
+    const auto score = engine::prefill_budget_add(scratch, index_stage);
+    const auto encode = a.ram_bits == 16
+        ? std::size_t((rows + a.tokens % 4) / 4) * 2 * a.rows * 256 * sizeof(float) : 0;
+    return {resident, std::max(score, encode)};
+}
+
 int64_t QsaTqCache::prefill_rows(int64_t requested)const {
     if(requested<=8)return requested;
     const auto& a=*impl_;
@@ -1153,30 +1639,59 @@ int64_t QsaTqCache::prefill_rows(int64_t requested)const {
     // Charge that bounded tile once, then price only append work per input
     // row; charging every row for the complete context splits weight GEMMs
     // and repeatedly reconstructs the same historical KV layer.
-    const auto score_budget=option("TYLOINFER_QSA_PREFILL_SCORE_BYTES",64ULL<<20);
     const auto allowance=bytes/4;
     const auto append_row_bytes=std::max<int64_t>(1,int64_t(a.kv_heads)*a.padded*16+int64_t(a.index_width)*4);
     for(int attempt=0;attempt<3;++attempt) {
-        auto score_pools=std::max(1,a.prefill_attention.pools);
-        const auto active=(a.tokens+rows+3)/4;
-        while(score_pools<active)score_pools=std::min(a.capacity,score_pools>a.capacity/2?a.capacity:2*score_pools);
-        const auto queries=std::min(rows,std::max<int64_t>(16,int64_t(score_budget/(4ULL*score_pools))));
+        const auto score_pools = a.prefill_score_pools((a.tokens + rows) / 4);
+        const auto queries = std::min(rows, a.prefill_query_limit(score_pools));
         const auto parts=tq::tq_attention_partitions(int(queries),a.heads,a.kv_heads,a.padded,count,false,true);
         const auto partial=std::max(int64_t(a.heads)*parts*a.padded*4,int64_t(a.heads)*a.padded*4+7*score_pools+8);
         const auto query_bytes=partial+int64_t(a.heads)*a.padded*4+int64_t(a.heads)*parts*8+
-            int64_t(a.heads)*count*4+8LL*score_pools+int64_t(count)*sizeof(tq::SelectedBlock);
+            8LL*score_pools+int64_t(count)*sizeof(tq::SelectedBlock);
         const auto fixed=std::size_t(queries)*query_bytes+
             tq::indexer_affine16_score_scratch(int(queries),a.index_heads,a.index_width);
-        const auto next=fixed<allowance?std::min(requested,std::max<int64_t>(1,int64_t((allowance-fixed)/append_row_bytes))):
+        auto next=fixed<allowance?std::min(requested,std::max<int64_t>(1,int64_t((allowance-fixed)/append_row_bytes))):
             std::min(rows,std::max<int64_t>(1,int64_t(allowance/std::max<int64_t>(1,query_bytes+append_row_bytes))));
+        const auto append_allowance = fixed < allowance ? allowance - fixed : allowance;
+        if (next > 1 && prefill_resident_growth_bytes(next) > append_allowance) {
+            auto high = next - 1;
+            next = 1;
+            while (next < high) {
+                const auto candidate = next + (high - next + 1) / 2;
+                if (prefill_resident_growth_bytes(candidate) <= append_allowance) next = candidate;
+                else high = candidate - 1;
+            }
+        }
         if(next>=rows)break;
         rows=next>=32?next/32*32:next;
     }
     return rows;
 }
+QsaTqCache::PrefillScope::PrefillScope(QsaTqCache& cache,std::int64_t end) {
+    auto& state=*cache.impl_;
+    if(end<=state.tokens || end>state.maximum)
+        throw std::invalid_argument("invalid QSA prefill layer extent");
+    if(state.prefill_layer_end) {
+        if(end>state.prefill_layer_end)throw std::logic_error("QSA prefill exceeds its layer extent");
+        return;
+    }
+    state.prefill_layer_end=end;
+    owner_=&cache;
+}
+
+QsaTqCache::PrefillScope::~PrefillScope() {
+    if(owner_)owner_->release_prefill_workspace();
+}
+
 void QsaTqCache::release_prefill_workspace() {
+    impl_->prefill_layer_stage.reset();
+    impl_->prefill_layer_end=0;
     impl_->prefill_attention=Impl::AttentionWorkspace{};
-    if(!impl_->append_small) {
+    // Small query tiles of a prompt can also use the eager decode arena.
+    impl_->decode_attention=Impl::AttentionWorkspace{};
+    if (impl_->ram) impl_->ram->release_prefill_stage();
+    impl_->archive={};
+    if(!impl_->append_small || impl_->append_capacity>8+3) {
         impl_->append_k={};impl_->append_v={};impl_->append_index={};
         impl_->append_capacity=0;impl_->append_small=true;
     }
@@ -1185,23 +1700,38 @@ void QsaTqCache::release_prefill_workspace() {
 int QsaTqCache::device_graph_kind(int64_t tokens,int64_t offset)const{
     const auto available=impl_->maximum-impl_->tokens;
     if(tokens<1 || tokens>8 || offset<0 || offset>available || tokens>available-offset)return 0;
-    const int kind=tokens==1?((impl_->tokens+offset)%4==3?2:1):3;
-    return kind+(impl_->ram && !impl_->ram->graph_safe()?4:0);
+    const int kind=tokens==1?1:3;
+    if (!impl_->ram || impl_->ram->graph_safe()) return kind;
+    return kind | (impl_->ram->graph_task_supported() ? 8 : 4);
 }
-bool QsaTqCache::pending_supported()const{return !impl_->ssd_cache && (!impl_->ram || impl_->ram->graph_safe());}
-std::vector<std::pair<tyloi::Device,std::size_t>> QsaTqCache::graph_growth(int64_t queries)const {
-    if(!pending_supported() || !device_graph_kind(queries))return {};
+bool QsaTqCache::pending_supported()const {
+    return impl_->ram ? impl_->ram->graph_safe() || impl_->ram->graph_task_supported() : !impl_->ssd_cache;
+}
+int QsaTqCache::pending_graph_kind(std::int64_t tokens) const {
+    if (!impl_->ram && impl_->ssd_cache) return 0;
+    const auto kind = device_graph_kind(tokens);
+    return kind & 4 ? 0 : kind;
+}
+std::vector<std::pair<tyloi::Device,std::size_t>> QsaTqCache::graph_growth(int64_t queries,
+        GraphScratchPlan* scratch)const {
+    if (queries < 1 || queries > 8) throw std::invalid_argument("invalid QSA graph growth width");
     const auto& s=*impl_;
     const auto& a=queries==1?s.pending_attention:s.batch_attention.at(std::size_t(queries-2));
     const int parts=a.parts>0?a.parts:tq::tq_attention_partitions(int(queries),s.heads,s.kv_heads,s.padded,(s.budget+6)/4,false,true);
     const auto q=std::size_t(queries),p=std::size_t(s.capacity),count=std::size_t((s.budget+6)/4);
     std::size_t gpu=0,host=0;
-    if(a.queries<queries || a.pools<s.capacity || a.parts!=parts) {
+    bool new_workspace=a.queries<queries || a.pools<s.capacity || a.parts!=parts;
+    if(queries==1) {
+        const auto key=s.graph_scratch_key(parts);
+        const auto found=Impl::graph_scratch().find(key);
+        const bool exists=found!=Impl::graph_scratch().end() && !found->second.expired();
+        new_workspace=!exists && (!scratch || scratch->insert(key).second);
+    }
+    if(new_workspace) {
         gpu+=tq::indexer_affine16_score_scratch(int(queries),s.index_heads,s.index_width)+q*p*4+
             q*count*sizeof(tq::SelectedBlock)+q*s.heads*s.padded*4+q*s.heads*parts*s.padded*4+
             q*s.heads*parts*2*4+q*s.heads*count*4+q*s.heads*4;
     }
-    if(!s.graph_first_position.defined())gpu+=4*sizeof(std::int64_t);
     if(queries>1) {
         const auto& b=s.batch_append.at(std::size_t(queries-2));
         if(!b.key.defined()) {
@@ -1213,14 +1743,14 @@ std::vector<std::pair<tyloi::Device,std::size_t>> QsaTqCache::graph_growth(int64
             s.rotated_tail_k.nbytes()+s.rotated_tail_v.nbytes();
     }
     const auto blocks=(s.tokens%4+queries)/4;
-    if(blocks || queries>1) {
-        if(!s.graph_destination.defined()) {
-            const auto archive=2*(2*s.canonical_bytes+s.index_archive_bytes());
-            gpu+=sizeof(tq::TqBlockView)*(s.interval/4)+archive;host+=archive;
-        }
-        const auto slots=std::size_t(s.interval/4),slot=std::size_t(s.tokens/4)%slots;
-        if(!s.canonical_slab.defined() || !slot || slot+blocks>slots)gpu+=2*s.canonical_bytes*slots;
+    const auto slots=s.destination_slots(),slot=int(s.tokens/4)%slots;
+    if(!s.graph_first_position.defined())gpu+=4*sizeof(std::int64_t);
+    if(!s.graph_destination.defined()) {
+        const auto archive=2*(2*s.canonical_bytes+s.index_archive_bytes());
+        gpu+=sizeof(tq::TqBlockView)*slots+archive;host+=archive;
     }
+    if(!s.canonical_slab.defined() || (!s.ram && (s.tokens/4/slots!=s.canonical_cycle || slot+blocks>slots)))
+        gpu+=2*s.canonical_bytes*slots;
     const auto end=s.tokens+queries;
     if((s.byte_budget || s.ram) && end/s.interval!=s.tokens/s.interval &&
             (!s.history_transfer.host.defined() || s.history_transfer.host.numel()<2*(end/4)))
@@ -1230,7 +1760,7 @@ std::vector<std::pair<tyloi::Device,std::size_t>> QsaTqCache::graph_growth(int64
     if(host)result.emplace_back(tyloi::Device{tyloi::DeviceType::cpu,0},host);
     return result;
 }
-std::vector<QsaTqCache::Tensor> QsaTqCache::graph_tensors(int64_t queries,int kind)const {
+std::vector<QsaTqCache::Tensor> QsaTqCache::graph_tensors(int64_t queries,int)const {
     if(queries<1 || queries>8)return {};
     const auto& s=*impl_;
     const auto& a=queries==1?s.pending_attention:s.batch_attention.at(std::size_t(queries-2));
@@ -1238,20 +1768,18 @@ std::vector<QsaTqCache::Tensor> QsaTqCache::graph_tensors(int64_t queries,int ki
     const auto add=[&](const Tensor& t){if(t.defined())tensors.push_back(t);};
     for(const auto* t:{&s.ks,&s.vs,&s.relative,&s.views,&s.index_codes,&s.index_scales,&s.index_zero,&s.hits,&s.mass,
             &s.tail_storage_k,&s.tail_storage_v,&s.tail_storage_index,&s.rotated_tail_k,&s.rotated_tail_v,
-            &a.ranked,&a.rotated,&a.partial,&a.stats,&a.logmass,&a.norm})add(*t);
+            &a.indexer,&a.ranked,&a.blocks,&a.rotated,&a.partial,&a.stats,&a.logmass,&a.norm})add(*t);
     if(queries==1) {
         add(s.pending_k);add(s.pending_v);
-        if(kind==2){add(s.pending_modes_k);add(s.pending_modes_v);}
+        add(s.pending_modes_k);add(s.pending_modes_v);
     }else {
         const auto& b=s.batch_append.at(std::size_t(queries-2));
         for(const auto* t:{&s.seed_k,&s.seed_v,&s.seed_index,&s.seed_rotated_k,&s.seed_rotated_v,
                 &b.key,&b.value,&b.index,&b.modes_key,&b.modes_value,&b.fp16_key,&b.fp16_value,
                 &b.rotated_key,&b.rotated_value,&b.packed})add(*t);
     }
-    if(queries>1 || kind==2) {
-        add(s.graph_first_position);add(s.graph_destination);add(s.graph_archive_host);
-        if(!s.graph_archive_mapped)add(s.graph_archive);
-    }
+    add(s.graph_first_position);add(s.graph_destination);add(s.graph_archive_host);
+    if(!s.graph_archive_mapped)add(s.graph_archive);
     if(s.ram){auto stage=s.ram->graph_tensors();tensors.insert(tensors.end(),stage.begin(),stage.end());}
     return tensors;
 }
@@ -1281,8 +1809,10 @@ void QsaTqCache::prepare_decode_tokens(int64_t queries,bool allow_pending,int ho
     impl_->graph_complete=impl_->graph_blocks!=0;
     if(impl_->pending_graph) {
         ResidentAllocationScope resident;
-        if(!impl_->graph_first_position.defined())impl_->graph_first_position=::tyloi::cuda::zeros({4},impl_->options.dtype(::tyloi::kInt64));
         const auto prior=impl_->tokens%4;
+        const bool pool_positions=impl_->graph_complete || queries>1;
+        if(!impl_->graph_first_position.defined())
+            impl_->graph_first_position=::tyloi::cuda::zeros({4},impl_->options.dtype(::tyloi::kInt64));
         if(history.defined()) {
             const bool scalar=history.dim()==1 || (history.dim()==2 && history.size(0)==1);
             const bool axes=(history.dim()==2 && history.size(0)==3) ||
@@ -1290,9 +1820,10 @@ void QsaTqCache::prepare_decode_tokens(int64_t queries,bool allow_pending,int ho
             if((!scalar && !axes) || (history.scalar_type()!=::tyloi::kInt64 && history.scalar_type()!=::tyloi::kInt32) ||
                     history.size(-1)<impl_->tokens || history.device()!=impl_->ks.device())
                 throw std::invalid_argument("QSA graph history position geometry mismatch");
-            if(prior)impl_->graph_first_position.narrow(0,0,axes?3:1).copy_(history.narrow(-1,impl_->tokens-prior,1).reshape({axes?3:1}));
+            if(pool_positions && prior)impl_->graph_first_position.narrow(0,0,axes?3:1).copy_(
+                history.narrow(-1,impl_->tokens-prior,1).reshape({axes?3:1}));
         }
-        impl_->graph_first_position.narrow(0,3,1).fill_(history.defined() && prior?1:0);
+        if(pool_positions)impl_->graph_first_position.narrow(0,3,1).fill_(history.defined() && prior?1:0);
         // This arena belongs to one fixed cache geometry and CUDA device.
         // Keep its plan across token replays, avoiding a device query per layer.
         auto& scratch=impl_->graph_workspace(int(queries));
@@ -1317,13 +1848,14 @@ void QsaTqCache::prepare_decode_tokens(int64_t queries,bool allow_pending,int ho
                 impl_->seed_rotated_k=::tyloi::cuda::empty_like(impl_->rotated_tail_k);impl_->seed_rotated_v=::tyloi::cuda::empty_like(impl_->rotated_tail_v);
             }
         }
-        if(impl_->graph_complete || queries>1) {
+        {
+            const int slots=impl_->destination_slots(),slot=int(impl_->tokens/4)%slots;
+            const auto cycle=impl_->tokens/4/slots;
             if(!impl_->graph_destination.defined()) {
-                impl_->graph_destination=::tyloi::cuda::empty({int64_t(sizeof(tq::TqBlockView)*(impl_->interval/4))},impl_->options.dtype(::tyloi::kUInt8));
+                impl_->graph_destination=::tyloi::cuda::empty({int64_t(sizeof(tq::TqBlockView)*slots)},impl_->options.dtype(::tyloi::kUInt8));
                 // M<=8 can complete two four-token blocks. Keep addresses
                 // stable when single-row and verification graphs alternate.
                 const int64_t bytes=2*(2*impl_->canonical_bytes+impl_->index_archive_bytes());
-                impl_->graph_archive=::tyloi::cuda::empty({bytes},impl_->options.dtype(::tyloi::kUInt8));
                 impl_->graph_archive_host=::tyloi::cuda::empty({bytes},impl_->options.device(::tyloi::kCPU).dtype(::tyloi::kUInt8).pinned_memory(true));
                 // Coalesced encoder stores avoid a tiny copy-engine transfer
                 // between this layer and its attention kernels. Completion of
@@ -1331,22 +1863,28 @@ void QsaTqCache::prepare_decode_tokens(int64_t queries,bool allow_pending,int ho
                 void* mapped=nullptr;
                 if(cudaHostGetDevicePointer(&mapped,impl_->graph_archive_host.data_ptr(),0)==cudaSuccess)
                     impl_->graph_archive_mapped=static_cast<std::uint8_t*>(mapped);
-                else (void)cudaGetLastError();
+                else {
+                    (void)cudaGetLastError();
+                    impl_->graph_archive=::tyloi::cuda::empty({bytes},impl_->options.dtype(::tyloi::kUInt8));
+                }
                 if(const auto* trace=tyloi::cuda::env_lookup("TYLOINFER_TRACE_QSA_TQ");trace && trace[0]=='1')
                     std::fprintf(stderr,"native_qsa_tq_archive mapped=%d bytes=%lld\n",int(mapped!=nullptr),static_cast<long long>(bytes));
             }
-            const int slots=int(impl_->interval/4),slot=int(impl_->tokens/4)%slots;
             // Prepare a policy interval's destinations on-device, removing
             // the small pageable H2D descriptor copy from each fourth step.
-            if(!impl_->canonical_slab.defined() || !slot || slot+impl_->graph_blocks>slots) {
+            if(!impl_->canonical_slab.defined() || (!impl_->ram &&
+                    (cycle!=impl_->canonical_cycle || slot+impl_->graph_blocks>slots))) {
                 impl_->canonical_slab=::tyloi::cuda::empty({int64_t(2*impl_->canonical_bytes*slots)},impl_->options.dtype(::tyloi::kUInt8));
                 const auto initialize=impl_->ram_bits==16?tq::tq_initialize_fp16_destinations:tq::tq_initialize_destinations;
                 check(initialize(impl_->canonical_slab.data_ptr<std::uint8_t>(),impl_->graph_destination.data_ptr<tq::TqBlockView>(),
                     int(impl_->canonical_bytes),slots,mfq_current_cuda_stream()));
+                impl_->canonical_cycle=cycle;
             }
-            impl_->graph_image=std::make_shared<Impl::ImageBatch>();
-            impl_->graph_image->payload=queries>1?impl_->canonical_slab:
-                impl_->canonical_slab.narrow(0,int64_t(2*impl_->canonical_bytes*slot),int64_t(2*impl_->canonical_bytes));
+            if(!impl_->ram && impl_->graph_complete) {
+                impl_->graph_image=std::make_shared<Impl::ImageBatch>();
+                impl_->graph_image->payload=queries>1?impl_->canonical_slab:
+                    impl_->canonical_slab.narrow(0,int64_t(2*impl_->canonical_bytes*slot),int64_t(2*impl_->canonical_bytes));
+            }
         }
         if(prior) {
             if(impl_->tail_k.data_ptr()!=impl_->tail_storage_k.data_ptr())impl_->tail_storage_k.narrow(1,0,prior).copy_(impl_->tail_k);
@@ -1375,8 +1913,9 @@ void QsaTqCache::advance_graph(int64_t tokens,int64_t attention_rows){
     if(attention_rows!=0)impl_->update_history(attention_rows==1?start+tokens-1:start);
 }
 QsaTqCache::Tensor QsaTqCache::forward_pending_graph(const Tensor& q,const Tensor& k,const Tensor& v,const Tensor& iq,const Tensor& raw,
-    const Tensor& positions,const Tensor& gate,Tensor output,const Pool& pool,const Tensor& absolute){
-    return impl_->forward_pending_graph(q,k,v,iq,raw,positions,gate,std::move(output),pool,absolute);}
+    const Tensor& positions,const Tensor& gate,Tensor output,const Pool& pool,const Tensor& absolute,
+    const CompletePool& complete_pool){
+    return impl_->forward_pending_graph(q,k,v,iq,raw,positions,gate,std::move(output),pool,absolute,complete_pool);}
 QsaTqCache::Tensor QsaTqCache::forward(const Tensor& q,const Tensor& k,const Tensor& v,const Tensor& iq,const Tensor& raw,
     const Tensor& positions,const Pool& pool,bool history_only,const Tensor& gate,Tensor output,bool fp16_math,const Tensor& full_positions){
     return impl_->forward(q,k,v,iq,raw,positions,pool,history_only,gate,std::move(output),fp16_math,full_positions);
@@ -1399,9 +1938,14 @@ std::optional<QsaRamMemory> QsaTqCache::ram_memory()const {
     if(impl_->raw_index_store)result.index_disk=impl_->raw_index_store->stats().disk_bytes;
     return result;
 }
+
+std::size_t QsaTqCache::host_indexer_bytes()const {
+    const auto& s=*impl_;
+    return s.host_indexer?s.index_codes.nbytes()+s.index_scales.nbytes()+s.index_zero.nbytes():0;
+}
 std::vector<QsaTqCache::Tensor> QsaTqCache::resident_tensors()const {
     const auto& s=*impl_;
-    std::vector<Tensor> result{s.ks,s.vs,s.relative,s.views,s.index_codes,s.index_scales,s.index_zero,s.hits,s.mass,
+    std::vector<Tensor> result{s.ks,s.vs,s.relative,s.views.is_pinned()?Tensor{}:s.views,s.index_codes,s.index_scales,s.index_zero,s.hits,s.mass,
         s.tail_storage_k,s.tail_storage_v,s.tail_storage_index,s.rotated_tail_k,s.rotated_tail_v,s.canonical_slab};
     if(s.ram) {
         auto ram=s.ram->resident_tensors();result.insert(result.end(),ram.begin(),ram.end());
@@ -1447,7 +1991,7 @@ std::size_t QsaTqCache::fresh_session_growth() const {
     const auto& s=*impl_;
     std::size_t bytes=0;
     const auto add=[&](const Tensor& tensor) {
-        if(!tensor.defined())return;
+        if(!tensor.defined() || tensor.is_pinned())return;
         const auto size=std::size_t(tensor.numel())*tensor.element_size();
         if(bytes>std::numeric_limits<std::size_t>::max()-size)
             throw std::overflow_error("QSA session allocation size overflow");
@@ -1524,13 +2068,25 @@ void QsaTqCache::restore_session(const state::qsa::Session& state,bool borrow_pr
         const auto flush=[&] {
             if(!filled)return;
             const auto* input=staging.data_ptr<std::uint8_t>();const auto n=filled;
-            check(cudaMemcpy2DAsync(s.index_codes.data_ptr<std::int16_t>()+begin*s.index_width,s.index_width*2,
-                input,stride,s.index_width*2,n,cudaMemcpyHostToDevice,mfq_current_cuda_stream()));
-            check(cudaMemcpy2DAsync(s.index_scales.data_ptr<std::uint16_t>()+begin,2,
-                input+2*s.index_width,stride,2,n,cudaMemcpyHostToDevice,mfq_current_cuda_stream()));
-            check(cudaMemcpy2DAsync(s.index_zero.data_ptr<std::int16_t>()+begin,2,
-                input+2*s.index_width+2,stride,2,n,cudaMemcpyHostToDevice,mfq_current_cuda_stream()));
-            check(cudaStreamSynchronize(mfq_current_cuda_stream()));
+            const auto code_bytes=sizeof(std::int16_t)*s.index_width;
+            auto* codes=s.index_codes.data_ptr<std::int16_t>()+begin*s.index_width;
+            auto* scales=s.index_scales.data_ptr<std::uint16_t>()+begin;
+            auto* zero=s.index_zero.data_ptr<std::int16_t>()+begin;
+            if(s.host_indexer) {
+                for(std::size_t row=0;row<n;++row) {
+                    const auto* record=input+row*stride;
+                    std::memcpy(codes+row*s.index_width,record,code_bytes);
+                    std::memcpy(scales+row,record+code_bytes,sizeof(*scales));
+                    std::memcpy(zero+row,record+code_bytes+sizeof(*scales),sizeof(*zero));
+                }
+            } else {
+                const auto stream=mfq_current_cuda_stream();
+                check(cudaMemcpy2DAsync(codes,code_bytes,input,stride,code_bytes,n,cudaMemcpyHostToDevice,stream));
+                check(cudaMemcpy2DAsync(scales,sizeof(*scales),input+code_bytes,stride,sizeof(*scales),n,cudaMemcpyHostToDevice,stream));
+                check(cudaMemcpy2DAsync(zero,sizeof(*zero),input+code_bytes+sizeof(*scales),
+                    stride,sizeof(*zero),n,cudaMemcpyHostToDevice,stream));
+                check(cudaStreamSynchronize(stream));
+            }
             begin+=filled;filled=0;
         };
         tyloinfer::ScopedFileReadWindow reads(borrow_prefix);

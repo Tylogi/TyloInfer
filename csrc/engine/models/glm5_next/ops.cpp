@@ -24,15 +24,15 @@ namespace {
 DenseTensor dense_ffn(const tyloi::models::Mlp& weights, const DenseTensor& source) {
     DenseTensor hidden;
     {
-        auto g = ::tyloi::ops::project(source, weights.gate_up[0]).dense();
-        auto u = ::tyloi::ops::project(source, weights.gate_up[1]).dense();
+        auto g = ::tyloi::ops::project(source, weights.gate_up()[0]).dense();
+        auto u = ::tyloi::ops::project(source, weights.gate_up()[1]).dense();
         const auto limit = weights.swiglu_limit;
         // GLM retains its unconditional clamp, including a zero limit.
         g = ::tyloi::cuda::clamp_max(g, limit);
         u = ::tyloi::cuda::clamp(u, -limit, limit);
         hidden = (g * ::tyloi::cuda::sigmoid(g)) * u;
     }
-    return ::tyloi::ops::project(hidden, weights.down).dense();
+    return ::tyloi::ops::project(hidden, weights.down()).dense();
 }
 
 DenseTensor feed_forward(const tyloi::models::Ffn& weights, const DenseTensor& x) {
@@ -165,7 +165,7 @@ void load(std::unique_ptr<tyloi::models::CausalModel>& owner,
     if (options.expert_parallel && model.config.experts <= 0)
         throw std::invalid_argument("--expert-parallel requires a model with routed experts");
     load(model, weights, placement, options.gpu_layers);
-    load_components(model, weights, options.optional_components);
+    load_components(model, weights, options.optional_components && options.native_predictor);
 }
 
 void load(Model& model, const ::tyloi::weights::Loader& weights,

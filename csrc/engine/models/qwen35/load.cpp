@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <iostream>
+#include <map>
 #include <optional>
 #include <stdexcept>
 #include <utility>
@@ -133,6 +134,26 @@ struct LayerLoader : TransformerWeightLoader {
         linear_output(attention, linear + "output.weight");
     }
 };
+
+Mlp share_loop_mlp(const Mlp& weights) {
+    Mlp shared{weights.projections, weights.activation, weights.swiglu_limit, {}};
+    if (weights.important_neurons)
+        shared.important_neurons = std::make_unique<Mlp>(share_loop_mlp(*weights.important_neurons));
+    return shared;
+}
+
+Layer share_loop_layer(const Layer& source, int visit) {
+    Layer layer;
+    layer.device = source.device;
+    layer.loop_mix = source.loop_mix;
+    std::visit([&](const auto& weights) {
+        using Block = std::decay_t<decltype(weights)>;
+        auto& shared = layer.weights.emplace<Block>(
+            Block{weights.attention, weights.ffn_norm, share_loop_mlp(std::get<Mlp>(weights.ffn))});
+        if constexpr (std::is_same_v<Block, Full>) shared.attention.layer = visit;
+    }, source.weights);
+    return layer;
+}
 
 std::optional<Predictor> load_predictor(LayerLoader&, const Model&, tyloi::state::KvQuantization);
 
@@ -291,6 +312,10 @@ void load(Model& model, const ::tyloi::weights::Loader& weights,
 #else
     constexpr bool streamed = false;
 #endif
+    if (config.loop && ((!model.device.is_cuda() && !model.device.is_metal()) || placed_cpu_layers > 0 || streamed ||
+            weights.placement.tensor.enabled()))
+        throw std::invalid_argument("SenseNova loop requires GPU-resident text layers");
+
     if (model.decision) {
         if (!model.device.is_cuda() || (model.decision->attention != DecisionAttention::causal &&
                 (cpu_layers > 0 || model.kv_quantization.enabled())))
@@ -320,25 +345,23 @@ void load(Model& model, const ::tyloi::weights::Loader& weights,
     if (options.load_input_output) {
         const auto output_name = std::string("model.output.weight");
         const bool independent_output = !config.tie_word_embeddings && weights.has(output_name);
-        auto tables = weights;
-#if TYLOINFER_HAS_CUDA
-        if (streamed && cuda::separate_memory(model.device.index)) tables.options.mapped_embedding = true;
-        if (model.decision && !streamed) tables.options.force_device_embedding = true;
-#endif
-        model.embed = tables.embedding("model.token_embedding.weight", independent_output || streamed,
-            &model.ram_embedding_bytes);
+        using Mode = ::tyloi::weights::Loader::EmbeddingMode;
+        const auto mode = streamed ? Mode::streamed : model.decision ? Mode::device : Mode::automatic;
+        model.embed = weights.embedding("model.token_embedding.weight", independent_output,
+            &model.ram_embedding_bytes, mode);
         model.output_norm = weights.tensor("model.output_norm.weight");
         if (config.tie_word_embeddings || !weights.has(output_name)) {
             model.lm_head = weights.placement.tensor.enabled()
                 ? weights.weight("model.token_embedding.weight", TensorParallelAxis::Output)
                 : model.embed;
         } else if (streamed && model.decision) {
-            model.lm_head = tables.embedding(output_name, true, &model.ram_head_bytes);
+            model.lm_head = weights.embedding(output_name, true, &model.ram_head_bytes, mode);
         } else {
             model.lm_head = weights.weight(output_name, TensorParallelAxis::Output);
         }
         if (options.load_layers) {
             model.layers.reserve(static_cast<std::size_t>(config.num_hidden_layers));
+            std::map<std::pair<int, int>, int> loop_sources;
             for (int index = 0; index < config.num_hidden_layers; ++index) {
                 const int device = placement.device_for_layer(index);
                 const bool cpu = index < cpu_layers;
@@ -346,11 +369,38 @@ void load(Model& model, const ::tyloi::weights::Loader& weights,
                           << config.layer_types.at(static_cast<std::size_t>(index)) << ' '
                           << (streamed ? "CUDA-streamed" : cpu ? "CPU" : "device") << std::endl;
                 const auto target = cpu ? ::tyloi::Device(::tyloi::kCPU) : ::tyloi::Device(model.device.type, device);
-                model.layers.push_back(load_layer(
-                    weights.for_layer(streamed ? Device(kCPU) : target), config, index,
+                const auto loader = weights.for_layer(streamed ? Device(kCPU) : target);
+                const auto source_index = config.loop ? int(config.loop->layers.source_layer(index)) : index;
+                if (config.loop) {
+                    const auto [first, added] = loop_sources.try_emplace({source_index, device}, index);
+                    if (!added) {
+                        model.layers.push_back(share_loop_layer(model.layers.at(first->second), index));
+                        continue;
+                    }
+                }
+                auto layer = load_layer(loader, config, source_index,
                     config.layer_types.at(static_cast<std::size_t>(index)), options.mirror_scalars,
-                    "model", model.kv_quantization));
-                model.layers.back().device = target;
+                    "model", model.kv_quantization);
+                layer.device = target;
+                if (!streamed) std::visit([&](const auto& block) {
+                    if (const auto* dense = std::get_if<Mlp>(&block.ffn))
+                        weights.cache().register_dense(dense->projections);
+                }, layer.weights);
+                if (config.loop) {
+                    if (auto* full = std::get_if<Full>(&layer.weights)) full->attention.layer = index;
+                    const auto physical = config.loop->layers.physical_layer(index);
+                    if (config.loop->mhc_start <= physical && physical < config.loop->mhc_end) {
+                        ops::DeviceScope layer_scope(target);
+                        const auto root = "model.block." + std::to_string(source_index);
+                        const auto parameter = [&](const char* name) {
+                            return ops::contiguous(ops::cast(loader.tensor(root + name), kFloat32));
+                        };
+                        layer.loop_mix = std::make_shared<LoopMix>(LoopMix{
+                            parameter(".attention.mhc.pre.function"), parameter(".attention.mhc.pre.bias"),
+                            parameter(".mlp.mhc.pre.function"), parameter(".mlp.mhc.pre.bias")});
+                    }
+                }
+                model.layers.push_back(std::move(layer));
             }
 #if TYLOINFER_HAS_CUDA
             if (streamed)
@@ -378,31 +428,30 @@ void load_vision(Model& model, const ::tyloi::weights::Loader& weights, bool res
 }
 
 void load_components(Model& model, const ::tyloi::weights::Loader& weights,
-        const LayerPlacementConfig& placement, int cpu_layers, bool cpu_offload,
-        bool resident, bool preallocate, const std::string& dflash2_draft_path) {
+        const LayerPlacementConfig& placement, int cpu_layers, const tyloi::models::LoadOptions& options) {
     const bool mtp_allowed =
-        !placement.enabled() && cpu_layers == 0 && !cpu_offload &&
+        !placement.enabled() && cpu_layers == 0 && options.cpu_offload_layers.empty() &&
         !weights.cache().routing().shared_slots;
 
-    load_vision(model, weights, resident);
-    if (!dflash2_draft_path.empty()) {
+    load_vision(model, weights, options.vision_resident);
+    if (!options.dflash2_draft_path.empty()) {
 #if TYLOINFER_HAS_CUDA
         if (!mtp_allowed || !weights.cache().empty() || model.metadata.num_experts ||
             !model.device.is_cuda() || !model.supports_speculation())
             throw std::invalid_argument("DFlash2 requires dense device-resident Qwen3.5 layers");
         const auto& m = model.metadata;
-        model.mtp = dflash2::load(model, dflash2_draft_path, model.device,
+        model.mtp = dflash2::load(model, options.dflash2_draft_path, model.device,
             m.hidden_size, m.vocab_size, m.num_hidden_layers);
         return;
 #else
         throw std::invalid_argument("DFlash2 requires CUDA");
 #endif
     }
-    if (model.graph.has_component("predictor")) {
+    if (options.native_predictor && model.graph.has_component("predictor")) {
         if (mtp_allowed && model.metadata.num_experts == 0 && model.supports_speculation()) {
             LayerLoader loader{{weights}};
             auto predictor = load_predictor(loader, model, model.kv_quantization);
-            if (predictor) model.mtp = std::make_unique<Mtp>(std::move(*predictor), preallocate);
+            if (predictor) model.mtp = std::make_unique<Mtp>(std::move(*predictor), options.preallocate);
         } else {
             std::cerr
                 << "qwen_mtp unavailable: requires dense device-resident Qwen blocks\n";
@@ -425,11 +474,12 @@ std::optional<tyloi::models::qwen35::Predictor> load_predictor(LayerLoader& load
             throw std::runtime_error("Qwen model source contains an incomplete MTP head");
         return {};
     }
-    if (!(config.mtp_num_hidden_layers > 0 && !config.mtp_use_dedicated_embeddings))
-        throw std::runtime_error("Qwen MTP requires declared predictor layers and shared embeddings");
+    if (config.mtp_num_hidden_layers <= 0)
+        throw std::runtime_error("Qwen MTP requires declared predictor layers");
     tyloi::models::qwen35::Predictor model;
     model.config = config;
-    model.embedding = target.embed;
+    model.embedding = config.mtp_use_dedicated_embeddings
+        ? loader.weights.embedding("predictor.token_embedding.weight", false) : target.embed;
     model.rope = target.rope;
     model.device = target.device;
     model.hidden_norm = loader.weights.tensor("predictor.hidden_norm.weight");

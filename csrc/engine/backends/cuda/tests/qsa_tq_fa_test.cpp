@@ -1,9 +1,9 @@
 #include "mfq_cuda_activation_ops.h"
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
-#include "engine/backends/cuda/kernels/qsa_tq.h"
-#include "engine/backends/cuda/kernels/qsa_tq_fa.h"
-#include "engine/backends/cuda/kernels/gguf.h"
+#include "engine/backends/cuda/kernels/attention/qsa/tq_fa.h"
+#include "engine/backends/cuda/kernels/projection/gguf/linear.h"
+#include "engine/backends/cuda/native/env.h"
 #include <vector>
 #include <algorithm>
 #include <cstring>

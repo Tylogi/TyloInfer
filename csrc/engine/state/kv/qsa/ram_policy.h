@@ -71,7 +71,7 @@ inline long double ram_batch_tail_bytes(std::size_t blocks,const std::array<long
 // Nominal compressed capacity, including bounded complete-batch tails. It
 // describes the full context even when some blocks currently live on SSD.
 inline std::size_t ram_precision_target(std::size_t blocks,const std::array<long double,3>& b,
-        RamKvTier canonical,unsigned quantize_tokens=2048) {
+        RamKvTier canonical,unsigned quantize_tokens=2048,bool adaptive_precision=true) {
     if(unsigned(canonical)>2 || !quantize_tokens || quantize_tokens%4)
         throw std::invalid_argument("Invalid RAM precision target");
     if(!blocks)return 0;
@@ -79,7 +79,7 @@ inline std::size_t ram_precision_target(std::size_t blocks,const std::array<long
     const auto mixed=canonical==RamKvTier::Fp16?(b[0]+3.L*b[1]+16.L*b[2])/20.L:
         canonical==RamKvTier::Affine8?b[2]+(b[1]-b[2])*affine_blocks/blocks:b[2];
     const auto slack=ram_batch_tail_bytes(blocks,b,canonical,quantize_tokens);
-    const auto target=std::min(b[unsigned(canonical)],mixed+slack);
+    const auto target=adaptive_precision?std::min(b[unsigned(canonical)],mixed+slack):b[unsigned(canonical)];
     const auto maximum=std::numeric_limits<std::size_t>::max();
     return target>=static_cast<long double>(maximum)?maximum:
         std::size_t(target)+(target>static_cast<long double>(std::size_t(target)));
@@ -147,30 +147,35 @@ inline RamPressurePlan plan_ram_pressure(const std::vector<RamPressureBlock>& bl
         if(tier<3)add_bytes(result.ram_bytes,block.bytes[tier]);
         for(unsigned i=0;i<3;++i)precision_bytes[i]+=block.bytes[i];
     }
-    if(!config.adaptive_precision) {
-        std::vector<std::size_t> candidates;
+    if(!config.adaptive_precision && !result.fits()) {
+        std::vector<std::size_t> cold;
         for(std::size_t i=0;i<blocks.size();++i) {
-            const auto& b=blocks[i];
-            if(unsigned(b.tier)<3 && !b.pinned && b.tokens==4)candidates.push_back(i);
-            else if(unsigned(b.tier)<3)result.needs_readers=true;
+            const auto& block=blocks[i];
+            if(block.tier==RamKvTier::Ssd)continue;
+            if(block.pinned || block.tokens!=4)result.needs_readers=true;
+            else cold.push_back(i);
         }
-        if(result.fits())return result;
-        if(!config.ssd_enabled){result.needs_ssd=!candidates.empty();return result;}
-        std::sort(candidates.begin(),candidates.end(),[&](auto a,auto b) {
+        if(!config.ssd_enabled) {
+            result.needs_ssd=!cold.empty();
+            return result;
+        }
+        std::sort(cold.begin(),cold.end(),[&](std::size_t a,std::size_t b) {
             return blocks[a].last_access!=blocks[b].last_access?
                 blocks[a].last_access<blocks[b].last_access:blocks[a].id<blocks[b].id;
         });
-        for(auto i:candidates) {
+        for(const auto i:cold) {
             if(result.fits())break;
-            const auto& b=blocks[i];const auto tier=unsigned(b.tier);
-            if(result.actions.empty() || result.actions.back().from!=b.tier)
-                result.actions.push_back({b.tier,RamKvTier::Ssd});
-            auto& action=result.actions.back();action.blocks.push_back(i);
-            action.tokens+=b.tokens;action.saved_bytes+=b.bytes[tier];
-            result.ram_bytes-=b.bytes[tier];result.tokens[tier]-=b.tokens;result.tokens[3]+=b.tokens;
+            const auto& block=blocks[i];
+            const auto tier=unsigned(block.tier);
+            if(result.actions.empty() || result.actions.back().from!=block.tier)
+                result.actions.push_back({block.tier,RamKvTier::Ssd});
+            auto& action=result.actions.back();
+            action.blocks.push_back(i);action.tokens+=4;action.saved_bytes+=block.bytes[tier];
+            result.ram_bytes-=block.bytes[tier];result.tokens[tier]-=4;result.tokens[3]+=4;
         }
         return result;
     }
+    if(!config.adaptive_precision)return result;
     const auto floors=ram_precision_floors(total,budget,precision_bytes,config.canonical_tier,config.quantize_tokens);
     result.minimum_fp16=floors[0];result.minimum_affine8=floors[1];
     if(result.fits())return result;

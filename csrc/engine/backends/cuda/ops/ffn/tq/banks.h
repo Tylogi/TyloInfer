@@ -10,6 +10,7 @@
 
 struct CudaProfiler;
 class TqExec;
+namespace tyloi::cuda { struct RoutedGraphRequirements; }
 
 bool tq_graph_supports_tokens(std::int64_t tokens) noexcept;
 
@@ -19,13 +20,16 @@ struct TqMoeBanks {
     std::shared_ptr<const tyloi::TqBank> gate, up, down;
     std::vector<tyloi::TensorParallelSlice> slices;
 
+    void graph_requirements(::tyloi::Device device, std::int64_t rows, std::int64_t routes,
+        std::size_t tiles, ::tyloi::cuda::RoutedGraphRequirements& result) const;
+
     ::tyloi::DenseTensor forward(
         TqExec&, ::tyloi::DenseTensor input,
         ::tyloi::DenseTensor ids, ::tyloi::DenseTensor weights,
         float swiglu_limit = 0, CudaProfiler* profiler = nullptr,
         std::int64_t expert_begin = 0, std::int64_t expert_end = -1,
         std::int64_t row_offset = 0, std::int64_t row_total = 0,
-        bool independent = false) const;
+        bool independent = false, bool prefill = false) const;
 };
 
 TqMoeBanks tq_banks(::tyloi::Tensor gate,

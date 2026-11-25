@@ -1,6 +1,7 @@
 #include "engine/weights/rows/stage.h"
 #include "engine/backends/cuda/ops/row_stage.h"
 #include "engine/backends/cuda/ops/gguf/rows.h"
+#include "engine/backends/cuda/executor/working_set.h"
 #include "engine/weights/encoding/rows.h"
 #include "engine/weights/rows/gguf.h"
 #include "engine/weights/rows/gguf_read.h"
@@ -141,17 +142,21 @@ RowReader::RowReader(std::shared_ptr<const Source> source) : impl_(std::make_uni
 #endif
 }
 RowReader::~RowReader() = default;
-bool RowReader::prefetch(const std::vector<std::int64_t>& ids, const std::vector<std::int64_t>& shape, bool early_prefix) {
-    if (impl_->gguf) return impl_->gguf->issue(ids, shape);
-    if (impl_->tq) return impl_->tq->issue(ids, shape);
+bool RowReader::prefetch(const std::vector<std::int64_t>& ids, const std::vector<std::int64_t>& shape, bool early_prefix,
+        RowPrefetchGroup* group) {
+    if (impl_->gguf) return impl_->gguf->issue(ids, shape, group);
+    if (impl_->tq) return impl_->tq->issue(ids, shape, group);
 #if TYLOINFER_ENABLE_MFQ_COMPAT
-    if (impl_->nint) { impl_->nint->issue(ids, shape, early_prefix); return true; }
+    if (impl_->nint) { impl_->nint->issue(ids, shape, early_prefix, group); return true; }
 #endif
     return false;
 }
 Tensor RowReader::collect(const std::vector<std::int64_t>& ids, const std::vector<std::int64_t>& shape, const Device& device) {
-    if (impl_->gguf)
-        return cuda::gguf::lookup_rows(impl_->source->gguf, impl_->source->rows, ids, shape, device, impl_->gguf);
+    if (impl_->gguf) {
+        auto* packet = device.is_cuda() && shape.size() > 1 && shape[1] > 8
+            ? cuda::eager_gguf_row_packet() : nullptr;
+        return cuda::gguf::lookup_rows(impl_->source->gguf, impl_->source->rows, ids, shape, device, impl_->gguf, packet);
+    }
     if (!impl_->source->dense.empty()) {
         auto transfer = stage(shape, device);
         transfer->upload(ids, shape);

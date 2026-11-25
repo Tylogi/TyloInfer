@@ -36,6 +36,14 @@ public:
         std::shared_ptr<const Identity> owner_;
         std::shared_ptr<std::vector<std::int32_t>> host_page_table_;
         std::vector<std::pair<Device, ::tyloi::Tensor>> page_tables_;
+        std::uint64_t table_revision_ = 0;
+        bool table_dirty_ = false;
+    };
+    class ViewBinding {
+        friend class PagedKv;
+        std::shared_ptr<const Identity> owner_;
+        std::uint64_t table_revision_ = 0;
+        size_t storage_pages_ = 0;
     };
     struct Stats {
         int64_t page_size = 0;
@@ -55,13 +63,16 @@ public:
     PagedKv& operator=(const PagedKv&) = delete;
 
     using Growth = std::vector<std::pair<Device, std::size_t>>;
+    using Requirements = std::vector<std::pair<const Sequence*, int64_t>>;
     static Growth construction_growth(const std::vector<Layout>& layers, int64_t context,
                                       int32_t sequences, bool preallocate);
-    Growth ensure_growth(const std::vector<std::pair<const Sequence*, int64_t>>& sequences) const;
+    Growth ensure_growth(const Requirements& sequences) const;
 
     bool ensure_tokens(Sequence& sequence, int64_t tokens);
     void release(Sequence& sequence);
     void update(Sequence& sequence);
+    // Publish new pages and return layer views when the binding needs to change.
+    std::vector<KvView> prepare_views(Sequence& sequence, int64_t tokens, ViewBinding& binding);
     // Metal physical pages have shape [1,H,physical_pages*page_size,width].
     // Reacquire after growth or update; old views retain old backing and do not follow replacements.
     // Consumers must retire before pages are released/reused or this store is destroyed.
@@ -96,6 +107,7 @@ private:
     static Growth storage_growth(const std::vector<Layout>& layers, size_t maximum_pages,
                                  size_t current_pages, size_t required_pages);
     bool validate(const Sequence& sequence) const noexcept;
+    KvView layer_view(size_t layer, const Sequence& sequence) const;
     void publish_allocator_metrics() noexcept;
     void ensure_storage(size_t required_pages);
 
@@ -106,6 +118,7 @@ private:
     std::shared_ptr<const Identity> identity_ = std::make_shared<Identity>();
     std::vector<std::uint64_t> page_generations_;
     std::uint64_t generation_ = 1;
+    std::uint64_t table_revision_ = 0;
     std::vector<Pool> layers_;
     size_t storage_pages_ = 0;
     size_t reserved_bytes_ = 0;

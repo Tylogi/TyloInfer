@@ -17,6 +17,8 @@
 #include "engine/models/nemotron_h/load.h"
 #include "engine/models/minicpmo45/text/load.h"
 #include "engine/models/minicpmo45/model.h"
+#include "engine/models/inkling2/load.h"
+#include "engine/models/hy4_flash/load.h"
 #endif
 
 #include <stdexcept>
@@ -38,6 +40,8 @@ enum class ModelFamily {
     nemotron_h,
     minicpmo45,
     minicpmo_tts,
+    inkling2,
+    hy4_flash,
 #endif
 };
 
@@ -60,6 +64,8 @@ ModelFamily select_family(const tyloi::ModelGraph& model_graph, tyloi::Device ta
         if (model_graph.backbone == "nemotron_h") return ModelFamily::nemotron_h;
         if (model_graph.backbone == "minicpmo45") return ModelFamily::minicpmo45;
         if (model_graph.backbone == "minicpmo_tts") return ModelFamily::minicpmo_tts;
+        if (model_graph.backbone == "inkling2_loop") return ModelFamily::inkling2;
+        if (model_graph.backbone == "hy_v4_flash") return ModelFamily::hy4_flash;
 #endif
         return ModelFamily::unsupported;
     }
@@ -120,9 +126,14 @@ void load(
         throw std::invalid_argument("Jev decision models require CUDA Qwen");
     if (!cuda_qwen && options.stream_layer_weights.value_or(false))
         throw std::invalid_argument("layer weight streaming requires CUDA Qwen");
-    if (!options.dflash2_draft_path.empty() && ((family != ModelFamily::qwen35 && family != ModelFamily::qwen4_exp) ||
-            !weights.placement.target.is_cuda() || !options.optional_components))
-        throw std::invalid_argument("DFlash2 requires a CUDA Qwen3.5 or Qwen4 target");
+    if (!options.dflash2_draft_path.empty()) {
+        bool supported = family == ModelFamily::qwen35 || family == ModelFamily::qwen4_exp;
+#if TYLOINFER_HAS_CUDA
+        supported = supported || family == ModelFamily::hy4_flash;
+#endif
+        if (!supported || !weights.placement.target.is_cuda() || !options.optional_components)
+            throw std::invalid_argument("block drafts require a CUDA Qwen3.5, Qwen4 or Hy4 target");
+    }
     switch (family) {
 #if TYLOINFER_HAS_CUDA
     case ModelFamily::glm_dsa:
@@ -150,8 +161,7 @@ void load(
         if (options.optional_components)
             ::tyloi::models::qwen35::load_components(
                 static_cast<::tyloi::models::qwen35::Model&>(*owner), weights, placement,
-                cpu_layers, !options.cpu_offload_layers.empty(), options.vision_resident, options.preallocate,
-                options.dflash2_draft_path);
+                cpu_layers, options);
         return;
     }
     case ModelFamily::qwen4_exp:
@@ -169,6 +179,12 @@ void load(
         return;
     case ModelFamily::minicpmo_tts:
         ::tyloi::cuda::minicpmo45::load(owner, std::move(source), definition, weights, placement, options);
+        return;
+    case ModelFamily::inkling2:
+        inkling2::load(owner, std::move(source), definition, weights, placement, options);
+        return;
+    case ModelFamily::hy4_flash:
+        hy4_flash::load(owner, std::move(source), definition, weights, placement, options);
         return;
 #endif
     case ModelFamily::unsupported:

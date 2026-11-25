@@ -13,14 +13,20 @@ namespace {
 template<class T,bool Contiguous> struct ActivationView {
     const T* input;
     std::int64_t columns,row_stride,column_stride;
+    __device__ bool active(std::int64_t, std::int64_t) const { return true; }
     __device__ float4 operator()(std::int64_t i) const {
         const auto at=Contiguous?i:(i/columns)*row_stride+(i%columns)*column_stride;
         const auto stride=Contiguous?1:column_stride;
         return make_float4(float(input[at]),float(input[at+stride]),float(input[at+2*stride]),float(input[at+3*stride]));
     }
 };
-template<bool Half> struct HiddenView {
+template<bool Half, bool Masked> struct HiddenView {
     const float *gate,*up; float limit;
+    const std::uint32_t* active_slots;
+    __device__ bool active(std::int64_t start, std::int64_t columns) const {
+        if constexpr (Masked) return (*active_slots & (1u << (start / columns))) != 0;
+        return true;
+    }
     __device__ float4 operator()(std::int64_t i) const {
         return make_float4(swiglu_q8_value<Half>(gate[i],up[i],limit),swiglu_q8_value<Half>(gate[i+1],up[i+1],limit),
             swiglu_q8_value<Half>(gate[i+2],up[i+2],limit),swiglu_q8_value<Half>(gate[i+3],up[i+3],limit));
@@ -32,6 +38,7 @@ __global__ void rotate_quantize(Read read,std::int64_t count,std::int64_t column
     const int lane=threadIdx.x%32;
     for(auto tile=std::int64_t(blockIdx.x)*4+threadIdx.x/32;tile<(count+127)/128;
             tile+=std::int64_t(gridDim.x)*4) {
+        if (!read.active(tile * 128, columns)) continue;
         const auto start=tile*128+lane*4;
         float v[4]{};
         if(start<count) {
@@ -157,6 +164,38 @@ __global__ void prepare_resident(const std::uint64_t* mapped,std::uint64_t* devi
         if(ids[i]==expert)group.slots[group.count++]=int(i);
 }
 
+template<class Id>
+__global__ void split_resident_m1(const std::uint64_t* mapped, const std::uint8_t* ready, std::uint64_t* device,
+        const Id* ids, std::int64_t* wide_ids, int slots, std::int64_t experts, RouteGroup* resident,
+        RouteGroup* streamed, std::uint32_t* masks, const std::uint64_t* admission_ready) {
+    const int slot = threadIdx.x;
+    const auto expert = slot < slots ? ids[slot] : -1;
+    if constexpr (sizeof(Id) < sizeof(std::int64_t)) {
+        if (slot < slots) wide_ids[slot] = expert;
+    }
+    const bool valid = expert >= 0 && expert < experts;
+    const bool is_resident = valid && ready[expert] != 0;
+    const auto resident_slots = __ballot_sync(0xffffffffu, is_resident);
+    const auto streamed_slots = __ballot_sync(0xffffffffu, valid && !is_resident);
+    if (!slot) {
+        resident[0].count = __popc(resident_slots);
+        streamed[0].count = __popc(streamed_slots);
+        masks[0] = resident_slots;
+        masks[1] = streamed_slots;
+    }
+    if (!valid) return;
+    const auto mask = is_resident ? resident_slots : streamed_slots;
+    auto& group = (is_resident ? resident : streamed)[1 + __popc(mask & ((1u << slot) - 1))];
+    group.expert = expert;
+    group.slots[0] = slot;
+    group.count = 1;
+    for (int i = 0; i < slot; ++i)
+        if (ids[i] == expert) return;
+    if (is_resident) detail::wait_system_ready_at(admission_ready, expert);
+    for (int role = 0; role < 3; ++role)
+        device[role * experts + expert] = is_resident ? mapped[role * experts + expert] : 0;
+}
+
 template<typename Input, bool PublishCpu, bool Contiguous>
 __global__ void prepare_input(const Input* input, std::int64_t count,
     std::int64_t columns, std::int64_t row_stride, std::int64_t column_stride,
@@ -194,6 +233,37 @@ bool try_prepare_resident_routes(const std::uint64_t* mapped,std::uint64_t* devi
         "slots="+std::to_string(slots)+" groups="+std::to_string(groups!=nullptr)+
         " clock="+std::to_string(start_clock!=nullptr)+" layer_admission_guard="+std::to_string(admission_ready!=nullptr));
     return true;
+}
+
+template<class Id>
+static void launch_resident_route_split(const std::uint64_t* mapped, const std::uint8_t* ready,
+        std::uint64_t* device, const Id* ids, std::int64_t* wide_ids, int slots, std::int64_t experts,
+        RouteGroup* resident, RouteGroup* streamed, std::uint32_t* masks, cudaStream_t stream,
+        const std::uint64_t* admission_ready) {
+    if (!ready || slots < 1 || slots > 32 || experts < 1)
+        throw std::invalid_argument("GGUF single-row expert split geometry");
+    split_resident_m1<Id><<<1, 32, 0, stream>>>(mapped, ready, device, ids, wide_ids, slots, experts,
+        resident, streamed, masks, admission_ready);
+    const auto result = cudaGetLastError();
+    if (result != cudaSuccess) throw std::runtime_error(cudaGetErrorString(result));
+    if (dispatch_trace::enabled()) dispatch_trace::record(stream, "gguf_split_resident_m1",
+        reinterpret_cast<const void*>(split_resident_m1<Id>), "slots=" + std::to_string(slots) +
+        " widen_ids=" + std::to_string(wide_ids != nullptr) +
+        " layer_admission_guard=" + std::to_string(admission_ready != nullptr));
+}
+
+void split_resident_routes_m1(const std::uint64_t* mapped, const std::uint8_t* ready, std::uint64_t* device,
+        const std::int64_t* ids, int slots, std::int64_t experts, RouteGroup* resident,
+        RouteGroup* streamed, std::uint32_t* masks, cudaStream_t stream, const std::uint64_t* admission_ready) {
+    launch_resident_route_split(mapped, ready, device, ids, nullptr, slots, experts,
+        resident, streamed, masks, stream, admission_ready);
+}
+
+void split_resident_routes_m1(const std::uint64_t* mapped, const std::uint8_t* ready, std::uint64_t* device,
+        const std::int32_t* ids, std::int64_t* wide_ids, int slots, std::int64_t experts, RouteGroup* resident,
+        RouteGroup* streamed, std::uint32_t* masks, cudaStream_t stream, const std::uint64_t* admission_ready) {
+    launch_resident_route_split(mapped, ready, device, ids, wide_ids, slots, experts,
+        resident, streamed, masks, stream, admission_ready);
 }
 
 void prepare_moe_input(const void* input, InputType type, std::int64_t tokens,
@@ -246,10 +316,20 @@ bool try_prepare_rotated_moe_input(const void* input,InputType type,std::int64_t
     return true;
 }
 bool try_quantize_rotated_moe_hidden(const float* gate,const float* up,std::int64_t rows,
-        std::int64_t columns,bool half,float limit,const std::int8_t* signs,int block,void* packed,cudaStream_t stream) {
+        std::int64_t columns,bool half,float limit,const std::int8_t* signs,int block,void* packed,cudaStream_t stream,
+        const std::uint32_t* active_slots) {
     if(!rotation_geometry(rows,columns,block))return false;
-    if(half)launch_rotation<HiddenView<true>,true>({gate,up,limit},rows,columns,signs,block,packed,nullptr,stream);
-    else launch_rotation<HiddenView<false>,false>({gate,up,limit},rows,columns,signs,block,packed,nullptr,stream);
+    if(active_slots && (rows > 32 || columns % 128))return false;
+    const auto launch = [&]<bool Half, bool Masked>() {
+        launch_rotation<HiddenView<Half,Masked>,Half>({gate,up,limit,active_slots},
+            rows,columns,signs,block,packed,nullptr,stream);
+    };
+    const auto select = [&]<bool Half>() {
+        if (active_slots) launch.template operator()<Half,true>();
+        else launch.template operator()<Half,false>();
+    };
+    if (half) select.template operator()<true>();
+    else select.template operator()<false>();
     return true;
 }
 void materialize_moe_hidden(const float* gate,const float* up,std::int64_t rows,

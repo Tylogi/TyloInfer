@@ -527,6 +527,13 @@ target_link_libraries(tyloinfer-metal-dflash2-test PRIVATE mfq-metal-engine)
 target_compile_features(tyloinfer-metal-dflash2-test PRIVATE cxx_std_20)
 set_target_properties(tyloinfer-metal-dflash2-test PROPERTIES BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib")
 add_test(NAME tyloinfer-metal-dflash2-test COMMAND tyloinfer-metal-dflash2-test)
+
+add_executable(tyloinfer-metal-qwen35-native-batch-test
+    ${PROJECT_SOURCE_DIR}/backends/metal/tests/qwen35_native_batch_test.cpp)
+target_link_libraries(tyloinfer-metal-qwen35-native-batch-test PRIVATE mfq-metal-engine)
+target_compile_features(tyloinfer-metal-qwen35-native-batch-test PRIVATE cxx_std_20)
+set_target_properties(tyloinfer-metal-qwen35-native-batch-test PROPERTIES BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib")
+add_test(NAME tyloinfer-metal-qwen35-native-batch-test COMMAND tyloinfer-metal-qwen35-native-batch-test)
 target_link_libraries(tyloinfer-metal-affine-test PRIVATE mfq-metal-runtime)
 target_compile_features(tyloinfer-metal-affine-test PRIVATE cxx_std_20)
 set_target_properties(tyloinfer-metal-affine-test PROPERTIES BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib")
@@ -602,6 +609,12 @@ add_test(NAME tyloinfer-metal-gguf-projection-alignment-test COMMAND tyloinfer-m
 add_test(NAME tyloinfer-metal-gguf-projection-shared-test COMMAND tyloinfer-metal-gguf-projection-moe-test check-shared)
 add_test(NAME tyloinfer-metal-gguf-projection-cache-test COMMAND tyloinfer-metal-gguf-projection-moe-test check-cache)
 set_tests_properties(tyloinfer-metal-gguf-projection-shared-test PROPERTIES SKIP_RETURN_CODE 77)
+add_executable(tyloinfer-metal-gguf-staged-pair-test
+    ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_gguf_staged_pair_test.cpp)
+target_link_libraries(tyloinfer-metal-gguf-staged-pair-test PRIVATE mfq-metal-runtime mfq-ggml)
+mfq_configure_metal(tyloinfer-metal-gguf-staged-pair-test)
+set_target_properties(tyloinfer-metal-gguf-staged-pair-test PROPERTIES BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib")
+add_test(NAME tyloinfer-metal-gguf-staged-pair-test COMMAND tyloinfer-metal-gguf-staged-pair-test)
 add_test(NAME tyloinfer-metal-gguf-projection-alignment-no-nax-test
     COMMAND ${CMAKE_COMMAND} -E env TYLOINFER_METAL_DISABLE_NAX=1 $<TARGET_FILE:tyloinfer-metal-gguf-projection-moe-test> check-alignment)
 add_test(NAME tyloinfer-metal-gguf-projection-moe-no-nax-test
@@ -1601,6 +1614,7 @@ add_executable(mfq-metal-sparse-attention-test
 target_link_libraries(mfq-metal-sparse-attention-test PRIVATE
     mfq-metal-runtime
 )
+mfq_configure_metal(mfq-metal-sparse-attention-test)
 target_compile_features(
     mfq-metal-sparse-attention-test PRIVATE cxx_std_20)
 set_target_properties(mfq-metal-sparse-attention-test PROPERTIES

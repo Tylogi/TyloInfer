@@ -1,6 +1,7 @@
-#include "engine/backends/cuda/kernels/deepseek_v4_hc.h"
-#include "engine/backends/cuda/kernels/deepseek_v4_attention.h"
-#include "csrc/backends/cuda/kernels/deepseek_v41.h"
+#include "engine/backends/cuda/kernels/ffn/hyperconnection.h"
+#include "engine/backends/cuda/executor/executor.h"
+#include "engine/backends/cuda/kernels/attention/deepseek_v4.h"
+#include "engine/backends/cuda/kernels/attention/deepseek_v41.h"
 #include "context.h"
 #include "tensor.h"
 
@@ -365,6 +366,8 @@ int main() {
     int devices = 0;
     if (cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0) return 77;
     try {
+        tyloi::cuda::Executor executor({}, mfq_current_cuda_device());
+        const auto execution = executor.enter();
         check_single_pass_prepare(1, 1, 5120);
         check_single_pass_prepare(2, 3, 33);
         check_single_pass_prepare(1, 17, 5120);

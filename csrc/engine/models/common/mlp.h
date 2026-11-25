@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/ops/ops.h"
+#include "engine/weights/fields.h"
 
 #include <memory>
 #include <vector>
@@ -8,11 +9,15 @@
 namespace tyloi::models {
 
 struct Mlp {
-    std::vector<Tensor> gate_up;
-    Tensor down;
+    std::shared_ptr<weights::DenseProjections> projections = std::make_shared<weights::DenseProjections>();
     ops::MlpActivation activation = ops::MlpActivation::silu_gated;
     double swiglu_limit = 0.0;
     std::unique_ptr<Mlp> important_neurons;
+
+    const std::vector<Tensor>& gate_up() const noexcept { return projections->gate_up; }
+    std::vector<Tensor>& gate_up() noexcept { return projections->gate_up; }
+    const Tensor& down() const noexcept { return projections->down; }
+    Tensor& down() noexcept { return projections->down; }
 };
 
 Tensor mlp(const Mlp& weights, const Tensor& input);

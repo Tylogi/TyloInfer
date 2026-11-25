@@ -4,6 +4,8 @@
 #include "engine/generation/prefill/budget.h"
 #include "engine/weights/cache/cache.h"
 #include "engine/backends/cuda/executor/options.h"
+#include "engine/backends/cuda/executor/qsa/tq_cache.h"
+#include "engine/backends/cuda/executor/qsa/ram_cache.h"
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/native/device.h"
@@ -53,9 +55,109 @@ engine::KvOptions kv_memory_options() {
     o.auto_stream_threshold=int64_t(setting("TYLOINFER_KV_AUTO_STREAM_MIN_CONTEXT",65536));
     o.resident_cells=int64_t(setting("TYLOINFER_KV_RESIDENT_CELLS",32768));
     if (const auto* p=tyloi::cuda::env_lookup("TYLOINFER_RUNTIME_PREFIX_CACHE_DIR")) o.directory=p;
+    o.qsa_ram_bits = qsa_tq_cache_bits();
+    o.qsa_fixed_precision = env_lookup("TYLOINFER_QSA_CACHE_MODE") && o.qsa_ram_bits.value_or(0)>0;
+    if (const auto* p=tyloi::cuda::env_lookup("TYLOINFER_QSA_TQ_DIRECTORY")) o.qsa_directory=p;
     return o;
 }
-KvMemoryManager::KvMemoryManager(engine::KvOptions options):options_(std::move(options)) {}
+KvMemoryManager::KvMemoryManager(engine::KvOptions options):options_(std::move(options)) {
+    if (options_.placement!="auto" && options_.placement!="auto_ssd" &&
+            options_.placement!="vram" && options_.placement!="ram")
+        throw std::invalid_argument("invalid KV placement");
+    if (options_.dynamic && (options_.placement=="ram" || options_.placement=="auto_ssd"))
+        throw std::invalid_argument("kv_dynamic_unavailable: experimental dynamic KV requires VRAM or automatic without SSD");
+    if (!options_.ram_preallocated && options_.placement!="auto_ssd")
+        throw std::invalid_argument("kv_ssd_required: disabling RAM preallocation requires SSD KV");
+}
+std::shared_ptr<CompactQsaAllocation> KvMemoryManager::register_compact_index(std::size_t bytes) {
+    std::size_t required=bytes;
+    for(auto it=compact_indexes_.begin();it!=compact_indexes_.end();) {
+        if(const auto index=it->lock()) {
+            required=engine::prefill_budget_add(required,index->index_bytes);
+            ++it;
+        } else it=compact_indexes_.erase(it);
+    }
+    if(options_.gpu_budget && required>options_.gpu_budget)
+        throw std::runtime_error("kv_budget_below_indexer: VRAM KV budget must cover the complete target indexer cache");
+    auto index=std::make_shared<CompactQsaAllocation>(CompactQsaAllocation{bytes,{}});
+    compact_indexes_.push_back(index);
+    return index;
+}
+std::shared_ptr<PackedKvAllocation> KvMemoryManager::add_packed(PackedKvLayout layout) {
+    if (ready_ || !packed_.expired()) throw std::logic_error("packed KV layout must be registered once before finalization");
+    if (!layout.device.is_cuda() || layout.device.index < 0 || layout.maximum <= 0 || !layout.resident_bytes ||
+            !layout.packed_bytes || layout.staging_bytes < 4096)
+        throw std::invalid_argument("invalid packed KV layout");
+    auto allocation = std::make_shared<PackedKvAllocation>(PackedKvAllocation{layout, {}});
+    packed_ = allocation;
+    return allocation;
+}
+
+void KvMemoryManager::finalize_packed(PackedKvAllocation& allocation, weights::Cache& cache,
+        std::size_t minimum_experts) {
+    const auto& layout = allocation.layout;
+    const auto context = default_context(layout.device.index);
+    const auto reserve = engine::prefill_budget_add(options::workspace_reserve_bytes(), minimum_experts);
+    const auto fixed = engine::prefill_budget_add(reserve, layout.fixed_device_bytes);
+    auto available = context->available_memory();
+    const auto required = engine::prefill_budget_add(fixed, layout.index_bytes);
+    if (available < required) {
+        context->reclaim_idle_memory();
+        available = context->available_memory();
+    }
+    if (layout.index_bytes) {
+        const auto* force = env_lookup("TYLOINFER_QSA_CPU_INDEXER");
+        const bool requested = force && force[0] == '1';
+        const bool automatic = !force && available < required && options_.placement != "vram" &&
+            !options_.gpu_budget && engine::available_kv_ram(options_) >= layout.index_bytes;
+        if (requested || automatic) {
+            int mapped = 0, unified = 0;
+            TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&mapped, cudaDevAttrCanMapHostMemory, layout.device.index));
+            TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&unified, cudaDevAttrUnifiedAddressing, layout.device.index));
+            if (requested && engine::available_kv_ram(options_) < layout.index_bytes)
+                cache.reserve(engine::prefill_budget_add(layout.index_bytes, std::size_t(1) << 30));
+            allocation.host_indexer = mapped && unified && engine::available_kv_ram(options_) >= layout.index_bytes;
+            if (requested && !allocation.host_indexer)
+                throw std::runtime_error("kv_ram_insufficient: cannot place the Indexer cache in mapped RAM");
+        }
+    }
+    const auto index = allocation.host_indexer ? 0 : layout.index_bytes;
+    const auto fixed_total = engine::prefill_budget_add(fixed, index);
+    if (available < fixed_total) throw std::runtime_error(insufficient);
+    if (options_.gpu_budget && options_.gpu_budget < index)
+        throw std::runtime_error("kv_budget_below_indexer: VRAM KV budget must cover the complete target indexer cache");
+    auto resident_room = available - fixed_total;
+    if (options_.gpu_limit) resident_room = std::min(resident_room, options_.gpu_limit);
+    if (options_.gpu_budget) resident_room = std::min(resident_room, options_.gpu_budget - index);
+    if (!layout.packed_requested && options_.placement != "ram" && layout.resident_bytes <= resident_room) {
+        gpu_budget_ = engine::prefill_budget_add(index, layout.resident_bytes);
+        return;
+    }
+
+    const engine::KvDemand demand{.raw = layout.packed_bytes, .index = index,
+        .reserve = fixed, .per_cell = layout.block_bytes, .stream_buffer = layout.staging_bytes, .maximum = layout.maximum,
+        .discrete = separate_memory(layout.device.index), .packed_stream = true,
+        .host_index_bytes = allocation.host_indexer ? layout.index_bytes : 0};
+    auto placement = engine::Budget::place_kv(options_, demand, available, cache);
+    if (placement.disk_needed)
+        std::cerr << "runtime_kv_warning code=kv_ssd_overflow target_spill_bytes=" << *placement.disk_needed
+            << " message=KV may spill to SSD; long-context latency and disk usage will increase\n";
+    auto config = std::move(placement.offload.value());
+    config.device = layout.device;
+    gpu_budget_ = engine::prefill_budget_add(index, config.gpu_budget_bytes);
+    ram_required_ = layout.packed_bytes - placement.gpu;
+    offload_ = std::make_shared<state::KvOffloadStore>(std::move(config));
+    if (setting("TYLOINFER_KV_EXPERT_LOAN", 1)) {
+        cache.prepare_kv();
+        lending_ = true;
+        offload_->lend(cache);
+    }
+    allocation.offload = offload_;
+    std::cerr << "runtime_kv_memory placement=" << options_.placement << " allocation=packed raw_bytes="
+        << layout.packed_bytes << " index_bytes=" << index << " host_index_bytes=" << demand.host_index_bytes
+        << " streaming=1\n";
+}
+
 std::shared_ptr<KvMemoryAllocation> KvMemoryManager::add(int64_t maximum,int64_t heads,int64_t kw,int64_t vw,
         int64_t iw,int64_t pool,const ::tyloi::TensorOptions& options,int64_t selected_columns) {
     if (ready_) {
@@ -90,6 +192,12 @@ void KvMemoryManager::finalize(tyloi::weights::Cache& cache, std::size_t minimum
     if(!options_.ram_preallocated && options_.placement!="auto_ssd")throw std::invalid_argument("kv_ssd_required: disabling RAM preallocation requires SSD KV");
     std::size_t raw=0,index=0;
     for (auto& weak:allocations_) if(auto a=weak.lock()){raw+=a->layout.raw_bytes();index+=a->layout.index_bytes();}
+    if (auto packed = packed_.lock()) {
+        if (raw) throw std::logic_error("packed and planar KV placements cannot share one arena");
+        finalize_packed(*packed, cache, minimum_experts);
+        ready_ = true;
+        return;
+    }
     if (!raw) {ready_=true;return;}
     const bool admission=budget_ && options_.additional_request;
     auto device=tyloi::Device(tyloi::kCUDA);
@@ -258,12 +366,47 @@ std::vector<std::pair<std::string,double>> KvMemoryManager::metrics() const {
     std::size_t gpu=0,ram=0,capacity=0,vmm=0;
     int64_t resident_cells=0;
     const auto loan=lending_?cache_->kv_metrics():tyloi::weights::Cache::KvMetrics{};
+    if (const auto packed = packed_.lock()) {
+        const auto& layout = packed->layout;
+        capacity = engine::prefill_budget_add(layout.index_bytes,
+            offload_ ? layout.packed_bytes : layout.resident_bytes);
+        if (offload_) {
+            const auto& config = offload_->config();
+            gpu = config.gpu_hot_bytes();
+            ram = config.ram_preallocated ? config.ram_budget_bytes : 0;
+        }
+    }
     for(auto& weak:allocations_)if(auto a=weak.lock()){
         gpu+=a->gpu_bytes();ram+=a->ram_bytes();capacity+=a->layout.raw_bytes()+a->layout.index_bytes();
         if(a->virtual_keys_)vmm+=a->gpu_bytes()-a->layout.index_bytes();
         if(a->hot.defined())resident_cells=resident_cells?std::min(resident_cells,a->hot.keys.size(2)):a->hot.keys.size(2);
     }
-    return {{"kv_memory_supported",capacity?1.0:0.0},{"kv_memory_dynamic",options_.dynamic?1.0:0.0},
+    std::size_t compact_disk=0,compact_payload=0,metadata_ram=0,metadata_gpu=0,indexer_ram=0;
+    std::uint64_t compact_reads=0,compact_writes=0;
+    bool compact=false,compact_ram=false;
+    std::set<const void*> ram_pools;
+    for(const auto& weak:compact_indexes_)if(const auto index=weak.lock()) {
+        const auto cache=index->cache.lock();
+        if(!cache)continue;
+        compact=true;
+        gpu+=index->index_bytes;
+        capacity+=index->index_bytes;
+        const auto host_index=cache->host_indexer_bytes();
+        capacity+=host_index;
+        indexer_ram+=host_index;
+        if(const auto memory=cache->ram_memory()) {
+            compact_ram=true;
+            compact_disk+=memory->disk+memory->index_disk;
+            compact_payload+=memory->payload;
+            metadata_ram+=memory->metadata_ram;
+            metadata_gpu+=memory->metadata_device;
+            compact_reads+=memory->ssd_read_bytes;
+            compact_writes+=memory->ssd_written_bytes;
+            if(ram_pools.insert(memory->pool).second)ram+=memory->allocated;
+        }
+    }
+    auto result=std::vector<std::pair<std::string,double>>{
+        {"kv_memory_supported",capacity?1.0:0.0},{"kv_memory_dynamic",options_.dynamic?1.0:0.0},
         {"kv_memory_preallocated",options_.dynamic?0.0:1.0},{"kv_memory_capacity_bytes",double(capacity)},
         {"kv_memory_gpu_bytes",double(gpu+(offload_?offload_->lent_bytes():0)-loan.bytes)},{"kv_memory_ram_bytes",double(ram)},
         {"kv_memory_expert_loan_bytes",double(loan.bytes)},
@@ -274,5 +417,12 @@ std::vector<std::pair<std::string,double>> KvMemoryManager::metrics() const {
         {"kv_memory_vmm_bytes",double(vmm)}, {"kv_memory_auto_ram",automatic_ram_?1.0:0.0},
         {"kv_memory_resident_cells",double(resident_cells)},
         {"kv_memory_ssd_enabled",options_.placement=="auto_ssd"?1.0:0.0}};
+    if(compact)result.insert(result.end(),{
+        {"qsa_kv_offload_enabled",ssd_enabled()?1.0:0.0},{"qsa_kv_ram_enabled",compact_ram?1.0:0.0},
+        {"qsa_kv_ram_bytes",double(compact_payload)},{"qsa_kv_ssd_bytes",double(compact_disk)},
+        {"qsa_kv_metadata_ram_bytes",double(metadata_ram)},{"qsa_kv_metadata_gpu_bytes",double(metadata_gpu)},
+        {"qsa_indexer_ram_bytes",double(indexer_ram)},
+        {"qsa_kv_ssd_read_bytes",double(compact_reads)},{"qsa_kv_ssd_written_bytes",double(compact_writes)}});
+    return result;
 }
 }

@@ -1,5 +1,5 @@
 #pragma once
-#include "../kernels/qsa_tq.h"
+#include "engine/backends/cuda/kernels/attention/qsa/tq.h"
 #include "engine/backends/cuda/native/tensor/backend.h"
 #include "engine/backends/cuda/native/context.h"
 #include <stdexcept>

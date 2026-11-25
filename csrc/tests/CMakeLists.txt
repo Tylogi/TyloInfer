@@ -7,6 +7,15 @@ else()
     add_compile_options(-UNDEBUG)
 endif()
 
+function(tyloinfer_link_engine_test target)
+    target_link_libraries(${target} PRIVATE mfq-engine)
+    if(TARGET mfq-cuda-engine)
+        target_link_libraries(${target} PRIVATE mfq-cuda-engine)
+    elseif(TARGET mfq-metal-engine)
+        target_link_libraries(${target} PRIVATE mfq-metal-engine)
+    endif()
+endfunction()
+
 add_executable(tyloinfer-benchmark-validation-test benchmark_validation_test.cpp)
 target_include_directories(tyloinfer-benchmark-validation-test PRIVATE
     ${TYLOINFER_REPOSITORY_ROOT}/bench
@@ -25,16 +34,19 @@ target_compile_features(tyloinfer-cuda-tensor-view-test PRIVATE cxx_std_20)
 add_test(NAME tyloinfer-cuda-tensor-view-test COMMAND tyloinfer-cuda-tensor-view-test)
 
 add_executable(tyloinfer-native-tensor-test
-    ${PROJECT_SOURCE_DIR}/engine/backends/cuda/native/env.cpp
-    ${PROJECT_SOURCE_DIR}/engine/backends/cuda/native/tensor/tensor.cpp
-    ${PROJECT_SOURCE_DIR}/engine/backends/cuda/tests/mfq_native_tensor_cpu_test_stubs.cpp
     ${PROJECT_SOURCE_DIR}/engine/backends/cuda/tests/mfq_native_tensor_test.cpp
 )
-target_include_directories(tyloinfer-native-tensor-test PRIVATE
-    ${PROJECT_SOURCE_DIR}
-    ${PROJECT_SOURCE_DIR}/engine/backends/cuda/native
-    ${PROJECT_SOURCE_DIR}/engine/backends/cuda/native/tensor
-)
+tyloinfer_link_engine_test(tyloinfer-native-tensor-test)
+if(NOT TARGET mfq-cuda-core)
+    target_sources(tyloinfer-native-tensor-test PRIVATE
+        ${PROJECT_SOURCE_DIR}/engine/backends/cuda/native/env.cpp
+        ${PROJECT_SOURCE_DIR}/engine/backends/cuda/native/tensor/tensor.cpp
+        ${PROJECT_SOURCE_DIR}/engine/backends/cuda/tests/mfq_native_tensor_cpu_test_stubs.cpp
+    )
+    target_include_directories(tyloinfer-native-tensor-test PRIVATE
+        ${PROJECT_SOURCE_DIR}/engine/backends/cuda/native
+    )
+endif()
 target_compile_features(tyloinfer-native-tensor-test PRIVATE cxx_std_20)
 add_test(NAME tyloinfer-native-tensor-test COMMAND tyloinfer-native-tensor-test)
 
@@ -48,7 +60,7 @@ add_test(NAME tyloinfer-paged-kv-allocator-test COMMAND tyloinfer-paged-kv-alloc
 add_executable(tyloinfer-session-snapshot-cache-test
     session_snapshot_cache_test.cpp
 )
-target_link_libraries(tyloinfer-session-snapshot-cache-test PRIVATE mfq-engine)
+tyloinfer_link_engine_test(tyloinfer-session-snapshot-cache-test)
 target_compile_features(tyloinfer-session-snapshot-cache-test PRIVATE cxx_std_17)
 add_test(NAME tyloinfer-session-snapshot-cache-test
     COMMAND tyloinfer-session-snapshot-cache-test)
@@ -88,7 +100,12 @@ add_test(NAME tyloinfer-text-emitter-test COMMAND tyloinfer-text-emitter-test)
 
 add_executable(tyloinfer-prefill-budget-test prefill_budget_test.cpp)
 target_link_libraries(tyloinfer-prefill-budget-test PRIVATE mfq-engine)
-target_compile_features(tyloinfer-prefill-budget-test PRIVATE cxx_std_17)
+target_compile_features(tyloinfer-prefill-budget-test PRIVATE cxx_std_20)
+if(MSVC)
+    target_compile_options(tyloinfer-prefill-budget-test PRIVATE /UNDEBUG)
+else()
+    target_compile_options(tyloinfer-prefill-budget-test PRIVATE -UNDEBUG)
+endif()
 add_test(NAME tyloinfer-prefill-budget-test COMMAND tyloinfer-prefill-budget-test)
 
 if(TARGET mfq-tokenizer)
@@ -116,14 +133,12 @@ add_executable(tyloinfer-gguf-model-source-test gguf_model_source_test.cpp)
 target_include_directories(tyloinfer-gguf-model-source-test PRIVATE ${PROJECT_SOURCE_DIR})
 target_link_libraries(tyloinfer-gguf-model-source-test PRIVATE mfq-model-source mfq-json mfq-ggml)
 add_test(NAME tyloinfer-gguf-model-source-test COMMAND tyloinfer-gguf-model-source-test)
+add_test(NAME tyloinfer-gguf-qwen35-nextn-companion-test
+    COMMAND tyloinfer-gguf-model-source-test --qwen35-nextn-companion)
 tyloinfer_add_core_test(tyloinfer-file-range-reader-test file_range_reader_test.cpp)
 tyloinfer_add_core_test(tyloinfer-mirrored-file-reader-test mirrored_file_reader_test.cpp)
 tyloinfer_add_core_test(tyloinfer-moe-dispatch-plan-test moe_dispatch_plan_test.cpp)
-if(TYLOINFER_BUILD_BENCHES)
-add_executable(mfq-moe-residency-bench ${PROJECT_SOURCE_DIR}/../bench/moe_residency_bench.cpp)
-target_link_libraries(mfq-moe-residency-bench PRIVATE mfq-core)
-target_compile_features(mfq-moe-residency-bench PRIVATE cxx_std_17)
-endif()
+target_link_libraries(tyloinfer-moe-dispatch-plan-test PRIVATE mfq-cpu-execution)
 tyloinfer_add_core_test(tyloinfer-nint-rows-test nint_rows_test.cpp)
 tyloinfer_add_core_test(tyloinfer-quant-expert-range-test quant_expert_range_test.cpp)
 tyloinfer_add_core_test(tyloinfer-host-parallel-test host_parallel_test.cpp)
@@ -156,7 +171,7 @@ target_compile_features(tyloinfer-deepseek-v41-config-test PRIVATE cxx_std_20)
 tyloinfer_add_core_test(tyloinfer-model-config-test model_config_test.cpp)
 target_link_libraries(tyloinfer-model-config-test PRIVATE mfq-engine)
 add_executable(tyloinfer-sampling-test sampling_test.cpp)
-target_link_libraries(tyloinfer-sampling-test PRIVATE mfq-engine)
+tyloinfer_link_engine_test(tyloinfer-sampling-test)
 target_compile_features(tyloinfer-sampling-test PRIVATE cxx_std_17)
 add_test(NAME tyloinfer-sampling-test COMMAND tyloinfer-sampling-test)
 add_executable(tyloinfer-moe-cache-policy-test moe_cache_policy_test.cpp)
@@ -196,7 +211,7 @@ target_link_libraries(tyloinfer-inference-test PRIVATE mfq-engine)
 add_test(NAME tyloinfer-inference-test COMMAND tyloinfer-inference-test)
 
 add_executable(tyloinfer-request-executor-test request_executor_test.cpp)
-target_link_libraries(tyloinfer-request-executor-test PRIVATE mfq-engine)
+tyloinfer_link_engine_test(tyloinfer-request-executor-test)
 add_test(NAME tyloinfer-request-executor-test COMMAND tyloinfer-request-executor-test)
 
 add_executable(tyloinfer-shared-execution-test shared_execution_test.cpp)
@@ -210,7 +225,7 @@ target_compile_features(tyloinfer-mtp-policy-test PRIVATE cxx_std_20)
 add_test(NAME tyloinfer-mtp-policy-test COMMAND tyloinfer-mtp-policy-test)
 
 add_executable(tyloinfer-speculative-commit-test speculative_commit_test.cpp)
-target_link_libraries(tyloinfer-speculative-commit-test PRIVATE mfq-engine)
+tyloinfer_link_engine_test(tyloinfer-speculative-commit-test)
 target_compile_features(tyloinfer-speculative-commit-test PRIVATE cxx_std_20)
 add_test(NAME tyloinfer-speculative-commit-test COMMAND tyloinfer-speculative-commit-test)
 
@@ -239,6 +254,11 @@ if(TARGET mfq-paged-prefix-cache)
     )
     target_compile_features(tyloinfer-paged-prefix-cache-test PRIVATE cxx_std_17)
     add_test(NAME tyloinfer-paged-prefix-cache-test COMMAND tyloinfer-paged-prefix-cache-test)
+endif()
+
+if(TARGET mfq-protocol)
+    tyloinfer_add_core_test(tyloinfer-protocol-timing-test protocol_timing_test.cpp)
+    target_link_libraries(tyloinfer-protocol-timing-test PRIVATE mfq-protocol)
 endif()
 
 if(TARGET mfq-runtime-communication)

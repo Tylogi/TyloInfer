@@ -69,14 +69,14 @@ void copy_host_range(const HostCopy& copy) {
 }
 void copy_host_ranges(const std::vector<HostCopy>& copies) {
     std::size_t bytes=0;
-    int large=0;
+    std::size_t bulk_ranges = 0;
     for(const auto& copy:copies) {
         if(copy.bytes && (!copy.destination || !copy.source))
             throw std::invalid_argument("host copy range has a null endpoint");
         if(copy.bytes>std::numeric_limits<std::size_t>::max()-bytes)
             throw std::overflow_error("host copy batch size overflow");
         bytes+=copy.bytes;
-        if(copy.bytes>=(1u<<20))large=std::min(4,large+1);
+        if (copy.bytes >= (256u << 10)) ++bulk_ranges;
     }
     const auto copy=[&](std::int64_t begin,std::int64_t end) {
         for(auto i=begin;i<end;++i) {
@@ -84,8 +84,9 @@ void copy_host_ranges(const std::vector<HostCopy>& copies) {
             copy_upload(part.destination,part.source,part.bytes);
         }
     };
-    const int threads=std::min(large,int(std::max(1u,std::thread::hardware_concurrency())));
-    if(bytes<(4u<<20) || threads<2) {
+    const auto threads = static_cast<int>(std::min({bulk_ranges, bytes / (2u << 20),
+        std::size_t(4), std::size_t(std::max(1u, std::thread::hardware_concurrency()))}));
+    if(threads<2) {
         copy(0,std::int64_t(copies.size()));return;
     }
     static HostParallelPool pool({},false);

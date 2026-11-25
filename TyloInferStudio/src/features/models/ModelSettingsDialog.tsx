@@ -33,7 +33,7 @@ export function ModelSettingsDialog({ catalog }: { catalog: ReturnType<typeof us
         if (current()) addJob(job);
         return job;
       }}
-      onLoad={draftId => catalog.loadArtifact(artifact.name, undefined, { id: draftId, instanceId: instance?.id })}
+      onLoad={draftId => catalog.loadArtifact(artifact.name, undefined, draftId)}
       onToggle={instance ? async enabled => {
         const updated = await runtimeApi.configureInstance(instance.id, { dflash2_enabled: enabled });
         await refreshRuntime(false);

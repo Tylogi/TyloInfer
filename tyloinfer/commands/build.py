@@ -341,6 +341,7 @@ def create_build_plan(
         build_type,
         "--target",
         target,
+        *(["tyloinfer-d1-native"] if selected == "cuda" else []),
         "-j",
         str(parallelism),
     ]

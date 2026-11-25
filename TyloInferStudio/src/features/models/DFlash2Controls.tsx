@@ -40,7 +40,6 @@ export function DFlash2Controls({ model, artifacts, instance, backend, disabled,
 }) {
   const [selected, setSelected] = useState('');
   const [pending, setPending] = useState(false);
-  const [confirm, setConfirm] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const target = model && draftTarget(model.architecture, backend);
@@ -52,8 +51,7 @@ export function DFlash2Controls({ model, artifacts, instance, backend, disabled,
     ?? drafts.find(item => item.name === flashNextDraftName) ?? drafts[0];
   const busy = Boolean(disabled || pending);
   const loaded = Boolean(instance?.dflash2_draft && ['ready', 'busy'].includes(instance.state));
-  const reloadBusy = instance && (instance.state !== 'ready' || (instance.queued_requests ?? 0) > 0);
-  const loadDisabled = busy || !loadReady || !model.loadable || !draft || reloadBusy || instance?.dflash2_draft === draft.name;
+  const loadDisabled = busy || !loadReady || !model.loadable || !draft || Boolean(instance);
   const status = instance?.dflash2_draft
     ? loaded ? tr('已加载', 'Loaded') + ' · ' + instance.dflash2_draft : tr('草稿加载中', 'Loading draft')
     : draft ? tr('草稿已下载', 'Draft downloaded')
@@ -79,7 +77,7 @@ export function DFlash2Controls({ model, artifacts, instance, backend, disabled,
       <SettingRow title={target.model + ' · ' + tr('草稿', 'Draft')} detail={status}
         trailing={drafts.length > 1 ? <select aria-label={tr(`${target.draft} 草稿`, `${target.draft} draft`)}
           value={draft?.id ?? ''} disabled={busy}
-          onChange={event => { setSelected(event.target.value); setConfirm(false); }}>
+          onChange={event => { setSelected(event.target.value); }}>
           {drafts.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
         </select> : undefined} />
       <div className="model-settings-actions">
@@ -89,18 +87,9 @@ export function DFlash2Controls({ model, artifacts, instance, backend, disabled,
         </button>}
         <button type="button" disabled={Boolean(loadDisabled)} onClick={() => {
           if (!draft) return;
-          if (instance) setConfirm(true);
-          else void run(() => onLoad(draft.id));
+          void run(() => onLoad(draft.id));
         }}>{tr(`加载 ${target.draft} 草稿`, `Load ${target.draft} draft`)}</button>
       </div>
-      {confirm && draft && <div className="model-settings-actions dflash2-confirmation">
-        <span>{tr('加载会重载主模型并清空活动 KV。', 'Loading reloads the target model and clears its active KV.')}</span>
-        <button type="button" onClick={() => setConfirm(false)}>{tr('取消', 'Cancel')}</button>
-        <button type="button" disabled={Boolean(loadDisabled)} onClick={() => {
-          setConfirm(false);
-          void run(() => onLoad(draft.id));
-        }}>{tr('重载并加载', 'Reload and load')}</button>
-      </div>}
       {target.download && downloadAvailable === false && <p role="status">{tr('当前服务未启用 Hugging Face 下载。', 'Hugging Face downloads are disabled on this server.')}</p>}
       {loaded && onToggle && <SettingRow title={tr(`启用 ${target.draft}`, `Enable ${target.draft}`)}
         detail={serviceEnabled === false ? tr('服务 MTP 总开关已关闭。', 'Service MTP is off.') :

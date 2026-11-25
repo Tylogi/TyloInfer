@@ -1,6 +1,10 @@
 #include "engine/generation/batch/ops.h"
 #include "engine/engine.h"
 
+#if TYLOINFER_HAS_CUDA
+#include "engine/backends/cuda/ops/tensor.h"
+#endif
+
 #include "components/error.h"
 #include "engine/memory/budget.h"
 #include "engine/config.h"
@@ -8,6 +12,7 @@
 #include "engine/generation/batch/batch.h"
 #include "engine/generation/batch/driver.h"
 #include "engine/generation/decode.h"
+#include "engine/generation/mtp/generation.h"
 #include "engine/generation/mtp/sampling.h"
 #include "engine/generation/prefill/budget.h"
 #include "engine/generation/sampling.h"
@@ -18,11 +23,13 @@
 #include "engine/ops/ops.h"
 #include "engine/state/session/sessions.h"
 #include "engine/weights/cache/cache.h"
+#include "engine/weights/cache/workspace.h"
 
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <climits>
+#include <cstdio>
 #include <exception>
 #include <optional>
 #include <stdexcept>
@@ -32,19 +39,11 @@
 
 namespace tyloi::engine {
 
-bool batch_compatible(const EngineRequest& request, bool persistent_prefix, bool has_mtp, bool sessions, bool mtp) {
-    const auto& input = request.input;
-    return !input.media && (sessions || (input.cache_plan.session_id.empty() &&
-           !(input.prefix_cache_enabled &&
-               (request.token_ids.empty() || input.cache_plan.stable_prefix_tokens) &&
-               persistent_prefix))) &&
-           (!(input.sampling.enable_mtp && has_mtp) || mtp);
-}
-
 namespace {
 
 struct BatchRow : BatchRequest {
     using BatchRequest::BatchRequest;
+    std::optional<weights::Cache::Routes> planned_prefill_routes;
     std::optional<Sampler> sampler;
     Tensor counts, ids;
     std::vector<std::unique_ptr<Executor::Timer>> timers;
@@ -64,6 +63,9 @@ struct BatchRow : BatchRequest {
     mtp::GenerationStats mtp_stats;
     mtp::DepthPolicy::Clock::time_point started;
     std::int64_t predictor_base = 0;
+    std::int64_t predictor_token = 0;
+    std::vector<Tensor> predictor_history;
+    std::vector<std::int64_t> predictor_history_ids;
     std::size_t accepted = 0, route_offset = 0;
     bool unresolved = false;
 };
@@ -75,9 +77,12 @@ std::exception_ptr prefill_failure(std::exception_ptr failure) {
         if (dynamic_cast<const MfqResourceExhausted*>(&error) ||
             message.starts_with("CUDA process VRAM limit exceeded:") ||
             message.starts_with("CUDA VRAM limit exceeded:") ||
-            message.starts_with("CUDA pinned allocation failed:"))
+            message.starts_with("CUDA pinned allocation failed:")) {
+            if (environment_enabled("TYLOINFER_TRACE_RESIDENCY_MEMORY", false))
+                std::fprintf(stderr, "batch_prefill_resource_error %s\n", message.c_str());
             return std::make_exception_ptr(InferenceInputError(InferenceInputErrorCode::ContextLength,
                 "insufficient GPU or pinned RAM for prefill workspace; reduce concurrent requests or the packed prefill token budget"));
+        }
     } catch (...) {}
     return failure;
 }
@@ -95,22 +100,97 @@ public:
     using Request = BatchRow;
     using State = BatchState<Request>;
     using Sample = models::BatchSample;
-    struct Decoded { Tensor logits; std::vector<std::int64_t> greedy; bool speculative = false; };
+    struct Decoded { Tensor logits; std::vector<std::int64_t> sampled; bool speculative = false; };
     static constexpr bool isolate_prefill_failures = true;
     static constexpr bool isolate_context_growth_failures = true;
 
     Ops(models::CausalModel& model, std::unique_ptr<models::Batch> batch, Executor& executor,
         weights::Cache& weights, Budget& budget, state::Sessions& sessions, ContinuousBatchConfig config,
-        Device device, std::size_t workspace, bool packed, std::int64_t packed_tokens,
+        Device device, bool packed, std::int64_t packed_tokens,
         models::ForwardOptions forward, Executor* predictor_execution)
         : model_(model), batch_(std::move(batch)), executor_(executor), weights_(weights), budget_(&budget), sessions_(sessions),
-          config_(std::move(config)), device_(device), workspace_(workspace), packed_(packed), packed_tokens_(packed_tokens),
+          config_(std::move(config)), device_(device), packed_(packed), packed_tokens_(packed_tokens),
           forward_(std::move(forward)), mtp_(model.predictor()), predictor_execution_(predictor_execution) {
-        if (!batch_ || config_.max_sequences == 0 || config_.max_sequences > 32)
+        if (!batch_ || config_.max_sequences == 0 || config_.max_sequences > max_continuous_batch_sequences)
             throw std::invalid_argument("continuous batching supports 1..32 requests");
     }
 
     void bind(Budget& budget) noexcept { budget_ = &budget; }
+    std::optional<std::size_t> warmup(std::int64_t prefill_chunk) {
+        if (!config_.cuda_graph || max_context() < 2 || !weights_.supports_graph_residency_restore(device_))
+            return std::nullopt;
+        const auto start = std::chrono::steady_clock::now();
+        auto scope = executor_.enter();
+        weights::Cache::Warmup freeze_routes(weights_, false);
+        std::unique_ptr<models::BatchState> row;
+        const auto release = [&] {
+            executor_.drain();
+            if (row) batch_->release(*row);
+            row.reset();
+            batch_->retire(0);
+            executor_.reclaim(device_);
+        };
+        try {
+            constexpr auto margin = std::size_t(64) << 20;
+            row = batch_->make_state(1);
+            reserve(row->initial_growth_bytes(), margin);
+            row->initialize();
+            const std::int64_t token = 17 % vocab_size();
+            const auto host = ops::reshape(ops::tensor(std::span{&token, 1}, Device(kCPU)), {1, 1});
+            reserve(row->prefill_growth_bytes(1), margin);
+            run_prefill({row.get()}, {ops::copy(host, device_)});
+            reserve(batch_->activate_growth(*row), margin);
+            batch_->activate(*row);
+            const std::vector<models::BatchRow> rows{{row.get(), token, row->position(), 1, true, false}};
+            reserve(batch_->decode_growth(rows), margin);
+            batch_->prepare_decode(rows);
+            auto plan = plan_graph(rows, false);
+            if (plan && plan->restores_routed_on_install) {
+                reserve_batch(*budget_, device_, plan->growth, margin, false, true);
+                std::optional<std::size_t> workspace;
+                auto output = capture_batch(*batch_, executor_, weights_, *budget_, device_, rows, host,
+                    false, *plan, false, &workspace);
+                if (output && workspace && batch_->pause_decode(*row)) {
+                    row->reset_for_next_request();
+                    executor_.submit(row->storage());
+                    executor_.drain();
+                    const auto prompt_rows = std::min(prefill_chunk, max_context());
+                    const auto workspace_bytes = row->prefill_workspace_bytes(prompt_rows);
+                    const auto prefill_floor = budget_->batch_prefill_floor(primary_growth_bytes(
+                        row->prefill_growth_bytes(prompt_rows),
+                        prefill_budget_add(workspace_bytes.ordinary, workspace_bytes.loanable)),
+                        batch_->supports_prefill_workspace_loan());
+                    idle_state_ = std::move(row);
+                    paused_graph_ = idle_state_.get();
+                    if (environment_enabled("TYLOINFER_TRACE_RESIDENCY_POOLS", false))
+                        std::fprintf(stderr, "runtime_batch_graph_warmup rows=1 workspace_bytes=%zu prefill_floor=%zu elapsed_ms=%.3f\n",
+                            *workspace, prefill_floor, std::chrono::duration<double, std::milli>(
+                                std::chrono::steady_clock::now() - start).count());
+                    return std::max(*workspace, prefill_floor);
+                }
+            }
+        } catch (...) {
+            const auto failure = prefill_failure(std::current_exception());
+            release();
+            try { std::rethrow_exception(failure); }
+            catch (const InferenceInputError& error) {
+                if (error.code == InferenceInputErrorCode::ContextLength) return std::nullopt;
+                throw;
+            }
+        }
+        release();
+        return std::nullopt;
+    }
+    bool accepts(const EngineRequest& request) const {
+        const auto& input = request.input;
+        if (request.decision || input.media) return false;
+        const bool persistent_prefix = input.prefix_cache_enabled &&
+            (request.token_ids.empty() || input.cache_plan.stable_prefix_tokens) &&
+            sessions_.persistent_prefix_enabled();
+        const bool needs_session = !input.cache_plan.session_id.empty() || persistent_prefix;
+        const bool needs_predictor = input.sampling.enable_mtp && mtp_;
+        return (!needs_session || supports_sessions()) && (!needs_predictor || supports_mtp());
+    }
     bool supports_sessions() const noexcept { return batch_->supports_sessions(); }
     bool supports_mtp() const noexcept {
         return batch_->supports_mtp() && mtp_ && !mtp_->blockwise_drafting() && predictor_execution_;
@@ -146,8 +226,33 @@ public:
         auto scope=executor_.enter();
         std::exception_ptr failure;
         try { weights_.finish_exchange(); } catch (...) { failure=std::current_exception(); }
-        try { batch_->clear(); } catch (...) { if (!failure) failure=std::current_exception(); }
+        try { leave_decode_graph(); } catch (...) { if (!failure) failure=std::current_exception(); }
         if (failure) std::rethrow_exception(failure);
+    }
+    void suspend_prefill(const std::shared_ptr<Request>& request) {
+        if (paused_graph_ && request && request->state.get() == paused_graph_) return;
+        suspend_decode();
+    }
+    bool release_idle_graph(Device device) {
+        if (device != device_ || !paused_graph_) return false;
+        // pause_decode already left the attention replay layout.
+        batch_->clear();
+        paused_graph_ = nullptr;
+        idle_state_.reset();
+        return true;
+    }
+    bool release_weight_graphs() {
+        if (unresolved_) return false;
+        auto scope = executor_.enter();
+        suspend_decode();
+        for (const auto& weak : requests_) {
+            const auto request = weak.lock();
+            auto* target = request && request->state ? request->state->target() : nullptr;
+            if (!target) continue;
+            budget_->reserve(target->graph_exit_growth());
+            target->release_graphs();
+        }
+        return true;
     }
     void resume_decode(std::int64_t position) {
         auto scope=executor_.enter();
@@ -155,7 +260,7 @@ public:
     }
     std::int64_t prepare(const std::shared_ptr<Request>& request) {
         auto scope = executor_.enter();
-        suspend_decode();
+        if (!idle_state_) suspend_decode();
         initialize(request, {});
         auto* target = request->state->target();
         if (supports_sessions() && !target)
@@ -166,9 +271,12 @@ public:
         if (!request->caching) return 0;
         request->prefix = std::min(request->cache_plan.stable_prefix_tokens, request->prompt.size() - 1);
         const auto restored = sessions_.restore_best(*target, executor_, weights_, *budget_, request->speculative ? mtp_ : nullptr,
-            request->cache_plan.session_id, request->prompt, request->cache_plan.stable_prefix_tokens);
+            request->cache_plan.session_id, request->prompt, request->cache_plan.stable_prefix_tokens, {}, [&] {
+                if (paused_graph_ == request->state.get()) leave_decode_graph();
+            });
         request->raw = restored.mtp_last_target_hidden;
         request->checkpoint = restored.tokens;
+        decode_residency_dirty_ |= restored.tokens != 0;
         return static_cast<std::int64_t>(restored.tokens);
     }
     std::int64_t prefix_tokens(const std::shared_ptr<Request>& request) const {
@@ -178,32 +286,44 @@ public:
         auto scope = executor_.enter();
         if (!request->state) weights_.finish_exchange();
         initialize(request, chunk);
-        std::size_t primary=0;
-        for (const auto& [device, bytes] : request->state->prefill_growth_bytes(chunk.count)) {
-            if (device==device_) primary=prefill_budget_add(primary,bytes);
-            else if (bytes && device.is_cpu()) budget_->reserve_ram(bytes);
-            else if (bytes) budget_->reserve_kv(device,prefill_budget_add(bytes,std::size_t(64)<<20));
-        }
-        return budget_->batch(device_, batch_->prefill_row_bytes(), chunk,
-            primary);
+        const auto borrowed = weights_.dense_bytes_borrowed();
+        const auto started = std::chrono::steady_clock::now();
+        weights::Cache::Routes planning;
+        if (chunk.count > 8 && chunk.count <= INT_MAX)
+            planning.begin_prefill(weights_, static_cast<int>(chunk.count));
+        auto planned = budget_->batch(device_, batch_->prefill_row_bytes(), chunk, [&](std::int64_t count) {
+            auto workspace = request->state->prefill_workspace_bytes(count);
+            workspace.ordinary = primary_growth_bytes(request->state->prefill_growth_bytes(count), workspace.ordinary);
+            return workspace;
+        }, batch_->supports_prefill_workspace_loan());
+        planning.detach_prefill();
+        request->planned_prefill_routes.emplace(std::move(planning));
+        if (weights_.dense_bytes_borrowed() != borrowed)
+            request->packed_ms += std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - started).count();
+        return planned;
     }
     std::size_t prefill_batch_limit() const { return packed_ && batch_->supports_packed() ? config_.max_sequences : 1; }
     std::int64_t prefill_batch_token_budget() const { return packed_tokens_; }
 
     PrefillBatchResult<Sample> prefill(const std::shared_ptr<Request>& request, PrefillChunk chunk) {
+        decode_residency_dirty_ = true;
         try {
             auto scope = executor_.enter();
             initialize(request, chunk);
             auto timer = executor_.timer();
-            reserve(request->state->prefill_growth_bytes(chunk.count),std::size_t(256)<<20,true);
-            if (chunk.count > 1024) weights_.workspace(workspace_);
-            std::vector<models::BatchState*> states{request->state.get()};
-            std::vector<Tensor> ids{ops::contiguous(ops::slice(request->ids,1,chunk.offset,chunk.offset+chunk.count))};
             weights::Cache::Routes routes;
             const int rows = chunk.count > 8 && chunk.count <= INT_MAX ? static_cast<int>(chunk.count) : 0;
             const bool publish = routes.begin_prefill(weights_,
                 rows ? std::span<const int>{&rows, 1} : std::span<const int>{}) && rows;
-            auto result = run_prefill(std::move(states), std::move(ids)).at(0);
+            inherit_prefill_displacements(routes, *request);
+            const auto workspace = admit_prefill(chunk.count, request->state->prefill_growth_bytes(chunk.count),
+                request->state->prefill_workspace_bytes(chunk.count));
+            auto loan = open_prefill_workspace(workspace);
+            weights::Cache::PrefillReservation reservation(weights_, device_, workspace.bytes);
+            std::vector<models::BatchState*> states{request->state.get()};
+            std::vector<Tensor> ids{ops::contiguous(ops::slice(request->ids,1,chunk.offset,chunk.offset+chunk.count))};
+            auto result = run_prefill(std::move(states), std::move(ids), {}, loan.get()).at(0);
             routes.detach_prefill();
             prime_prompt(request, chunk, result.raw);
             auto hidden = std::move(result.hidden);
@@ -213,8 +333,9 @@ public:
                     ops::reshape(model_.logits(ops::select(hidden,1,-1)), {1,-1}),
                     request->counts, cursor(request));
             timer->stop({hidden, next});
+            if (loan) routes.finish_loan(*loan);
             request->timers.push_back(std::move(timer));
-            if (request->state->position() == static_cast<std::int64_t>(request->prefix)) checkpoint(request);
+            checkpoint_prefill(request);
             PrefillBatchResult<Sample> sample{finish(request, std::move(next)), {}};
             if (publish) {
                 auto publication = std::make_shared<weights::Cache::Routes>(std::move(routes));
@@ -229,6 +350,7 @@ public:
     std::vector<PrefillBatchResult<Sample>> prefill_batch(
         const std::vector<std::pair<std::shared_ptr<Request>, PrefillChunk>>& items) {
         auto scope = executor_.enter();
+        decode_residency_dirty_ |= !items.empty();
         weights_.retire_decode();
         std::vector<PrefillBatchResult<Sample>> result(items.size());
         std::vector<std::size_t> ready;
@@ -238,40 +360,53 @@ public:
         }
         const auto execute = [&](auto&& self, const std::vector<std::size_t>& rows) -> void {
             if (rows.empty()) return;
-            models::BatchGrowth growth;
-            for (auto row : rows) merge_growth(growth,items[row].first->state->prefill_growth_bytes(items[row].second.count));
-            try { reserve(growth,std::size_t(256)<<20,true); }
+            if (rows.size() == 1) {
+                const auto row = rows.front();
+                try { result[row] = prefill(items[row].first, items[row].second); }
+                catch (...) { result[row].failure = prefill_failure(std::current_exception()); }
+                return;
+            }
+            std::vector<models::BatchGrowthRow> spans;
+            spans.reserve(rows.size());
+            std::int64_t tokens = 0;
+            PrefillWorkspaceBytes workspace;
+            for (auto row : rows) {
+                const auto& [request, chunk] = items[row];
+                tokens += chunk.count;
+                spans.push_back({request->state.get(), chunk.count});
+                // Attention consumes the temporary arena one request at a time.
+                const auto lane = request->state->prefill_workspace_bytes(chunk.count);
+                workspace.ordinary = std::max(workspace.ordinary, lane.ordinary);
+                workspace.loanable = std::max(workspace.loanable, lane.loanable);
+            }
+            auto timer = executor_.timer();
+            Budget::BatchWorkspace admission;
+            try { admission = admit_prefill(tokens, batch_->step_growth(spans, forward_), workspace); }
             catch (const InferenceInputError& error) {
                 if (error.code != InferenceInputErrorCode::ContextLength) throw;
-                if (rows.size()==1) { result[rows.front()].failure=std::current_exception(); return; }
                 const auto middle=rows.begin()+rows.size()/2;
                 self(self, std::vector<std::size_t>(rows.begin(),middle));
                 self(self, std::vector<std::size_t>(middle,rows.end()));
                 return;
             }
             try {
-                if (rows.size()==1) {
-                    const auto row=rows.front();
-                    result[row]=prefill(items[row].first,items[row].second);
-                    return;
-                }
-                std::vector<models::BatchState*> states;
-                std::vector<Tensor> ids;
-                std::int64_t tokens=0;
-                for (auto row : rows) {
-                    const auto& [request,chunk]=items[row];
-                    states.push_back(request->state.get());
-                    ids.push_back(ops::contiguous(ops::slice(request->ids,1,chunk.offset,chunk.offset+chunk.count)));
-                    tokens+=chunk.count;
-                }
-                auto timer=executor_.timer();
-                if (tokens>1024) weights_.workspace(workspace_);
                 std::vector<int> prompt_rows;
                 if (tokens > 8 && tokens <= INT_MAX)
                     for (const auto row : rows) prompt_rows.push_back(static_cast<int>(items[row].second.count));
                 weights::Cache::Routes routes;
                 const bool publish = routes.begin_prefill(weights_, prompt_rows) && !prompt_rows.empty();
-                auto outputs=run_prefill(std::move(states),std::move(ids));
+                for (const auto row : rows)
+                    inherit_prefill_displacements(routes, *items[row].first);
+                auto loan = open_prefill_workspace(admission);
+                weights::Cache::PrefillReservation reservation(weights_, device_, admission.bytes);
+                std::vector<models::BatchState*> states;
+                std::vector<Tensor> ids;
+                for (auto row : rows) {
+                    const auto& [request,chunk]=items[row];
+                    states.push_back(request->state.get());
+                    ids.push_back(ops::contiguous(ops::slice(request->ids,1,chunk.offset,chunk.offset+chunk.count)));
+                }
+                auto outputs=run_prefill(std::move(states),std::move(ids),{},loan.get());
                 routes.detach_prefill();
                 if (outputs.size()!=rows.size()) throw std::runtime_error("invalid packed prefill output count");
                 std::vector<Tensor> hidden;
@@ -299,11 +434,12 @@ public:
                 executor_.submit(hidden);
                 executor_.submit(next);
                 timer->stop();
+                if (loan) routes.finish_loan(*loan);
                 const auto milliseconds=timer->elapsed_ms();
                 for (auto row : rows) {
                     items[row].first->packed_ms += milliseconds*items[row].second.count/tokens;
                     const auto& request = items[row].first;
-                    if (request->state->position() == static_cast<std::int64_t>(request->prefix)) checkpoint(request);
+                    checkpoint_prefill(request);
                     result[row].sample=finish(items[row].first,std::move(next[row]));
                 }
                 if (publish) {
@@ -338,6 +474,7 @@ public:
     }
     void discard_prefill(const std::shared_ptr<Request>& request) {
         auto scope=executor_.enter();
+        request->planned_prefill_routes.reset();
         suspend_decode();
         rollback(request);
         drain_predictor();
@@ -352,9 +489,24 @@ public:
         for (const auto& request : retired) rollback(request);
         drain_predictor();
         executor_.drain();
+        const bool alone = retired.size() == 1 && std::none_of(requests_.begin(), requests_.end(), [&](const auto& weak) {
+            const auto request = weak.lock();
+            return request && request->state && request != retired.front();
+        });
         for (const auto& request : retired) {
             if (request->completed) checkpoint(request);
-            if (request->state) batch_->release(*request->state);
+            if (request->state) {
+                if (alone && request->completed && batch_->pause_decode(*request->state)) {
+                    if (auto* target = request->state->target()) target->predictor.reset();
+                    request->state->reset_for_next_request();
+                    idle_state_ = std::move(request->state);
+                    paused_graph_ = idle_state_.get();
+                    executor_.submit(idle_state_->storage());
+                    executor_.drain();
+                } else {
+                    batch_->release(*request->state);
+                }
+            }
             request->state.reset(); request->ids={}; request->timers.clear(); request->packed_ms=0;
             request->raw={}; request->verified={}; request->depth.reset();
         }
@@ -362,14 +514,21 @@ public:
         const bool active=std::any_of(requests_.begin(),requests_.end(),[](const auto& weak) {
             const auto request=weak.lock(); return request && request->state;
         });
-        if (!active) { weights_.retire_decode(); executor_.reclaim(device_); }
+        if (!active) {
+            weights_.retire_decode();
+            executor_.reclaim(device_);
+            if (budget_->retire_borrowed_dense_graphs()) budget_->restore_dense(device_, 0);
+        }
     }
     Decoded decode(State& state) {
         auto scope=executor_.enter();
-        weights_.admit_routes(device_);
+        paused_graph_ = nullptr;
         if (std::any_of(state.active.begin(),state.active.end(),[](const auto& request) {
             return request->eligible && request->speculative;
-        })) return decode_mtp(state);
+        })) {
+            if (!decode_residency_dirty_) weights_.admit_routes(device_);
+            return decode_mtp(state);
+        }
         std::vector<models::BatchRow> rows;
         std::vector<std::int64_t> tokens;
         for (const auto& request : state.active) {
@@ -383,23 +542,38 @@ public:
             request->row=std::int64_t(tokens.size());
             tokens.push_back(request->pending_token);
         }
+        batch_->prefetch_decode_rows(rows);
+        // The first step after prefill restores residency using the measured
+        // workspace allowance before it begins admitting additional experts.
+        if (!decode_residency_dirty_) weights_.admit_routes(device_);
         auto host=ops::reshape(ops::tensor(tokens,Device(kCPU)), {-1,1});
-        auto ids=ops::copy(host,device_);
         const bool greedy=config_.greedy && std::all_of(state.active.begin(),state.active.end(),[](const auto& request) {
             return !request->eligible || (request->sampler->greedy() && !request->sampler->has_penalties() && !request->token_constraint);
         });
         std::optional<Tensor> captured;
+        const bool restore_dense = prepare_dense_decode();
         try {
             reserve(batch_->decode_growth(rows),std::size_t(64)<<20);
             batch_->prepare_decode(rows);
             if (config_.cuda_graph) {
                 auto plan=plan_graph(rows,greedy);
                 if (plan) {
+                    constexpr auto margin = std::size_t(64) << 20;
                     if (plan->rebuild) {
                         executor_.reclaim(device_);
-                        reserve(plan->growth,std::size_t(64)<<20);
+                        reserve_batch(*budget_, device_, plan->growth, margin, false, true);
                     }
-                    captured=capture_batch(*batch_,executor_,weights_,*budget_,device_,rows,ids,host,greedy,*plan);
+                    const auto workspace = primary_growth_bytes(plan->growth, margin);
+                    const bool defer_routed_restore = decode_residency_dirty_ && plan->restores_routed_on_install &&
+                        weights_.supports_graph_residency_restore(device_);
+                    if (defer_routed_restore) {
+                        if (restore_dense) budget_->restore_dense(device_, workspace);
+                    } else {
+                        restore_decode_residency(workspace, restore_dense, !plan->rebuild);
+                    }
+                    captured=capture_batch(*batch_,executor_,weights_,*budget_,device_,rows,host,greedy,*plan,
+                        defer_routed_restore);
+                    if (captured && defer_routed_restore) decode_residency_dirty_ = false;
                 }
             }
         } catch (const std::exception& error) {
@@ -412,21 +586,50 @@ public:
                 "insufficient GPU or pinned RAM for the batch decode workspace; reduce concurrent requests");
         }
         if (!captured) {
-            models::BatchGrowth growth;
-            for (const auto& row:rows) if (row.eligible) merge_growth(growth,row.state->prefill_growth_bytes(1));
-            reserve(growth,std::size_t(64)<<20);
+            leave_decode_graph();
+            std::vector<models::BatchGrowthRow> spans;
+            spans.reserve(rows.size());
+            for (const auto& row : rows) if (row.eligible) spans.push_back({row.state, 1});
+            const auto growth = batch_->step_growth(spans, forward_);
+            constexpr auto margin = std::size_t(64) << 20;
+            reserve(growth, margin);
+            restore_decode_residency(primary_growth_bytes(growth, margin), restore_dense);
         }
-        auto output=captured ? std::move(*captured) : batch_->decode(rows,std::move(ids),host);
+        auto output=captured ? std::move(*captured) : batch_->decode(rows,ops::copy(host,device_),host);
         if (!captured) {
             std::vector<models::BatchState*> states;
             for (const auto& row:rows) if (row.eligible) states.push_back(row.state);
             submit_batch(executor_,std::span<const Tensor>{&output,1},states);
-        }
+        } else weights_.schedule_route_admission(device_);
         std::vector<std::int64_t> selected;
         if (greedy) {
             selected=ops::read_integers(captured ? output : ops::sample_greedy(ops::contiguous(output)));
             ++greedy_batches_;
         }
+#if TYLOINFER_HAS_CUDA
+        else if (device_.is_cuda() &&
+                std::none_of(state.active.begin(),state.active.end(),[](const auto& request) {
+                    return request->eligible && (request->token_constraint || request->sampler->has_penalties());
+                })) {
+            std::vector<Tensor> samples;
+            samples.reserve(tokens.size());
+            for (const auto& request:state.active) if (request->eligible) {
+                auto logits=ops::reshape(ops::contiguous(ops::slice(output,0,request->row,request->row+1)),{1,-1});
+                auto& sampler=*request->sampler;
+                if (sampler.greedy()) {
+                    samples.push_back(ops::sample_greedy(logits));
+                    continue;
+                }
+                // Each request owns its pinned draw until the batched readback.
+                const auto& host=sampler.next_random();
+                auto random=sampler.device_random();
+                cuda::ops::copy_into(random.dense(),host.dense(),true);
+                const auto& params=sampler.params();
+                samples.push_back(ops::sample_stochastic(logits,random,params.temperature,params.top_k,params.top_p));
+            }
+            selected=ops::read_integers(samples.size()==1 ? samples.front() : ops::cat(samples,0));
+        }
+#endif
         ++decode_batches_; decode_tokens_+=tokens.size();
         return {std::move(output),std::move(selected)};
     }
@@ -438,7 +641,7 @@ public:
             result.token = result.tokens.back();
             return result;
         }
-        if (!decoded.greedy.empty()) return {{},decoded.greedy.at(std::size_t(request->row)),{}};
+        if (!decoded.sampled.empty()) return {{},decoded.sampled.at(std::size_t(request->row)),{}};
         auto next=sample_logits(*request->sampler,ops::slice(decoded.logits,0,request->row,request->row+1),
             request->counts,cursor(request));
         const auto token=ops::item(next);
@@ -468,6 +671,36 @@ public:
     }
 
 private:
+    static void inherit_prefill_displacements(weights::Cache::Routes& routes, Request& request) {
+        if (!request.planned_prefill_routes) return;
+        routes.inherit_prefill_displacements(*request.planned_prefill_routes);
+        request.planned_prefill_routes.reset();
+    }
+    void leave_decode_graph() {
+        const auto growth = batch_->graph_exit_growth();
+        if (!growth.empty()) budget_->reserve(growth);
+        batch_->clear();
+        paused_graph_ = nullptr;
+        idle_state_.reset();
+    }
+    bool prepare_dense_decode() {
+        if (!decode_residency_dirty_ || !weights_.has_borrowed_dense()) return false;
+        const bool unfinished = std::any_of(requests_.begin(), requests_.end(), [](const auto& weak) {
+            const auto request = weak.lock();
+            return request && request->state &&
+                request->state->position() < static_cast<std::int64_t>(request->prompt.size());
+        });
+        return !unfinished && budget_->retire_borrowed_dense_graphs();
+    }
+    void restore_decode_residency(std::optional<std::size_t> workspace = std::nullopt, bool restore_dense = false,
+            bool reuse_graph = false) {
+        if (!decode_residency_dirty_) return;
+        if (restore_dense) budget_->restore_dense(device_, workspace.value_or(0));
+        if (reuse_graph) weights_.retire_prefill();
+        if (!reuse_graph || !weights_.restore_graph_residency(device_, workspace.value_or(0)))
+            weights_.prepare(weights::Cache::Stage::decode, device_, nullptr, workspace);
+        decode_residency_dirty_ = false;
+    }
     void drain_predictor() {
         if (!predictor_execution_) return;
         auto scope=predictor_execution_->enter();
@@ -500,23 +733,23 @@ private:
         return *target->predictor;
     }
     void prime(const std::shared_ptr<Request>& request, Tensor hidden, Tensor ids) {
-        auto options=forward_;
-        options.serial_experts=false;
-        const auto count=ids.size(1);
-        const auto limit=mtp_->prefill_chunk_size(count);
-        if (limit<=0) throw std::logic_error("invalid batch predictor prefill chunk");
-        for (std::int64_t first=0;first<count;first+=limit) {
-            const auto last=std::min(count,first+limit);
-            auto chunk=ops::contiguous(ops::slice(hidden,1,first,last));
-            auto tokens=ops::contiguous(ops::slice(ids,1,first,last));
-            auto& state=predictor(request);
-            budget_->reserve(mtp_->growth(state,chunk,tokens,{},options));
-            auto scope=ops::dense_scope(predictor_execution_,device_);
-            auto result=mtp_->prefill(state,chunk,tokens,{},options);
-            predictor_execution_->submit(state.storage());
-            const std::array<Tensor,3> roots{result.sample_hidden,result.chain_hidden,result.sample_logits};
-            predictor_execution_->submit(roots);
+        auto& state = predictor(request);
+        const auto count = ids.size(1);
+        for (std::int64_t first = 0; first < count;) {
+            const auto last = first + std::min(count - first, max_prefill_compute_chunk);
+            const auto history = mtp::prime_history(*mtp_, state, executor_, *predictor_execution_, weights_, *budget_,
+                device_, ops::slice(hidden, 1, first, last), ops::slice(ids, 1, first, last), {}, forward_);
+            first += history.rows;
         }
+    }
+    void flush_predictor_history(const std::shared_ptr<Request>& request) {
+        if (request->predictor_history_ids.empty()) return;
+        auto hidden = request->predictor_history.size() == 1
+            ? request->predictor_history.front() : ops::cat(request->predictor_history, 1);
+        auto ids = ids_for(request->predictor_history_ids);
+        prime(request, std::move(hidden), std::move(ids));
+        request->predictor_history.clear();
+        request->predictor_history_ids.clear();
     }
     void prime_prompt(const std::shared_ptr<Request>& request, PrefillChunk chunk, const Tensor& raw) {
         if (!request->speculative) return;
@@ -554,13 +787,18 @@ private:
         std::vector<Row> active;
         for (const auto& request:requests) if (request->speculative) {
             request->started=mtp::DepthPolicy::Clock::now();
-            request->predictor_base=predictor(request).position();
-            if (request->predictor_base!=request->state->position()-1 || !request->raw)
+            auto& state = predictor(request);
+            const auto pending = static_cast<std::int64_t>(request->predictor_history_ids.size());
+            if (state.position() + pending != request->state->position() - 1 || !request->raw)
                 throw std::logic_error("batch MTP committed history mismatch");
+            request->predictor_token = request->pending_token;
             const auto remaining=std::min<std::int64_t>(request->generation_limit-request->produced-1,
                 max_context()-request->state->position()-1);
             const auto depth=std::max(0,int(std::min<std::int64_t>(request->depth->depth(),remaining)));
-            if (depth) active.push_back({request,request->raw,ids_for({request->pending_token}),
+            if (!depth) continue;
+            flush_predictor_history(request);
+            request->predictor_base = state.position();
+            active.push_back({request,request->raw,ids_for({request->pending_token}),
                 request->counts ? ops::clone(request->counts) : Tensor{},depth});
         }
         auto options=forward_;
@@ -595,18 +833,42 @@ private:
                 logits=ops::reshape(model_.logits(input,true,models::LogitPrecision::input),
                     {std::int64_t(active.size()),vocab_size()});
             }
+            std::vector<Tensor> adjusted;
+            std::vector<MfqSamplingParams> parameters;
+            adjusted.reserve(active.size());
+            parameters.reserve(active.size());
+            for (std::size_t i = 0; i < active.size(); ++i) {
+                const auto& row = active[i];
+                const auto& request = *row.request;
+                parameters.push_back(mtp_->draft_sampling(request.sampling, compact(request)));
+                auto projected = outputs[i].sample_logits
+                    ? ops::reshape(outputs[i].sample_logits, {1, vocab_size()})
+                    : ops::slice(logits, 0, i, i + 1);
+                adjusted.push_back(probability_logits(std::move(projected), row.counts, parameters.back()));
+            }
+
+            std::vector<std::int64_t> greedy_tokens;
+            std::vector<mtp::CompactDistribution> proposals;
+            if (adjusted.size() > 1 && std::ranges::all_of(adjusted, [&](const auto& value) {
+                    return value.scalar_type() == adjusted.front().scalar_type() &&
+                        value.device() == adjusted.front().device();
+                })) {
+                if (std::ranges::all_of(active, [](const auto& row) { return row.request->sampler->greedy(); })) {
+                    greedy_tokens = ops::read_integers(ops::sample_greedy(ops::cat(adjusted, 0)));
+                } else if (std::ranges::all_of(active, [&](const auto& row) { return compact(*row.request); })) {
+                    proposals = mtp::compact_rows(ops::cat(adjusted, 0), parameters);
+                }
+            }
             for (std::size_t i=0;i<active.size();++i) {
                 auto& row=active[i];
                 auto& request=*row.request;
-                const auto sampling=mtp_->draft_sampling(request.sampling,compact(request));
-                auto projected=outputs[i].sample_logits
-                    ? ops::reshape(outputs[i].sample_logits,{1,vocab_size()})
-                    : ops::slice(logits,0,i,i+1);
-                auto values=probability_logits(std::move(projected),row.counts,sampling);
+                const auto& sampling = parameters[i];
+                const auto& values = adjusted[i];
                 std::int32_t token;
-                if (request.sampler->greedy()) token=ops::item(ops::sample_greedy(values));
+                if (request.sampler->greedy())
+                    token = greedy_tokens.empty() ? ops::item(ops::sample_greedy(values)) : greedy_tokens[i];
                 else if (compact(request)) {
-                    auto proposal=mtp::compact_rows(values,sampling).at(0);
+                    auto proposal = proposals.empty() ? mtp::compact_rows(values, sampling).at(0) : std::move(proposals[i]);
                     token=mtp::sample_compact(proposal,request.sampler->next_uniform());
                     request.compact_proposals.push_back(std::move(proposal));
                 } else {
@@ -624,31 +886,95 @@ private:
             std::erase_if(active,[&](const auto& row) { return row.depth<=depth+1; });
         }
     }
-    void verify(const std::shared_ptr<Request>& request) {
+    struct VerificationRanks {
+        std::vector<std::int32_t> greedy;
+        std::vector<mtp::CompactDistribution> compact;
+    };
+
+    std::vector<VerificationRanks> rank_verification(const std::vector<std::shared_ptr<Request>>& requests) {
+        std::vector<VerificationRanks> ranks(requests.size());
+        for (const bool greedy : {true, false}) {
+            std::vector<std::size_t> lanes;
+            std::vector<Tensor> logits;
+            std::vector<MfqSamplingParams> parameters;
+            for (std::size_t lane = 0; lane < requests.size(); ++lane) {
+                const auto& request = *requests[lane];
+                if (request.counts || request.token_constraint ||
+                    request.sampler->greedy() != greedy ||
+                    (!greedy && (request.drafts.empty() || !compact(request)))) continue;
+
+                const auto& values = request.verified.logits;
+                if (!logits.empty() && (values.device() != logits.front().device() ||
+                    values.scalar_type() != logits.front().scalar_type())) continue;
+
+                const auto rows = request.drafts.size() + 1;
+                lanes.push_back(lane);
+                logits.push_back(ops::reshape(values, {static_cast<std::int64_t>(rows), vocab_size()}));
+                if (!greedy) parameters.insert(parameters.end(), rows, request.sampling);
+            }
+            if (lanes.size() < 2) continue;
+            const auto packed = ops::cat(logits, 0);
+            std::size_t offset = 0;
+            if (greedy) {
+                const auto selected = ops::read_integers(ops::sample_greedy(packed));
+                for (const auto lane : lanes) {
+                    const auto count = requests[lane]->drafts.size() + 1;
+                    ranks[lane].greedy.assign(selected.begin() + offset, selected.begin() + offset + count);
+                    offset += count;
+                }
+            } else {
+                auto selected = mtp::compact_rows(packed, parameters);
+                for (const auto lane : lanes) {
+                    const auto count = requests[lane]->drafts.size() + 1;
+                    auto& target = ranks[lane].compact;
+                    target.reserve(count);
+                    for (std::size_t i = 0; i < count; ++i) target.push_back(std::move(selected[offset + i]));
+                    offset += count;
+                }
+            }
+        }
+        return ranks;
+    }
+
+    void verify(const std::shared_ptr<Request>& request, VerificationRanks ranks) {
         auto& value=*request;
         const auto count=value.drafts.size();
         auto logits=ops::reshape(value.verified.logits,{std::int64_t(count)+1,vocab_size()});
         auto counts=value.counts ? ops::clone(value.counts) : Tensor{};
         mtp::ChainVerification result;
         if (!count) {
-            auto next=sample_logits(*value.sampler,ops::slice(logits,0,0,1),counts,cursor(request));
-            result={0,std::int32_t(ops::item(next)),true};
-        } else {
-            std::vector<std::int32_t> targets;
-            std::vector<mtp::CompactDistribution> compact_targets;
-            std::vector<std::vector<float>> probabilities;
-            for (std::size_t i=0;i<=count;++i) {
-                auto row=probability_logits(ops::slice(logits,0,i,i+1),counts,value.sampling);
-                if (value.sampler->greedy()) targets.push_back(ops::item(ops::sample_greedy(row)));
-                else if (compact(value)) compact_targets.push_back(mtp::compact_rows(row,value.sampling).at(0));
-                else probabilities.push_back(mtp::probabilities(row,value.sampling));
-                if (counts && i<count) ops::add_token_counts(counts,ids_for({value.drafts[i]}));
+            if (!ranks.greedy.empty()) result = {0, ranks.greedy.front(), true};
+            else {
+                auto next = sample_logits(*value.sampler, ops::slice(logits, 0, 0, 1), counts, cursor(request));
+                result = {0, std::int32_t(ops::item(next)), true};
             }
-            if (value.sampler->greedy()) result=mtp::verify_greedy(value.drafts,targets);
+        } else {
+            auto& targets = ranks.greedy;
+            auto& compact_targets = ranks.compact;
+            std::vector<std::vector<float>> probabilities;
+            const bool greedy = value.sampler->greedy();
+            const bool compact_sampling = compact(value);
+            if (targets.empty() && compact_targets.empty()) {
+                if (!counts && greedy) {
+                    const auto ranked = ops::read_integers(ops::sample_greedy(ops::contiguous(logits)));
+                    targets.assign(ranked.begin(), ranked.end());
+                } else if (!counts && compact_sampling) {
+                    compact_targets = mtp::compact_rows(ops::contiguous(logits), value.sampling);
+                } else {
+                    for (std::size_t i = 0; i <= count; ++i) {
+                        auto row = probability_logits(ops::slice(logits, 0, i, i + 1), counts, value.sampling);
+                        if (greedy) targets.push_back(ops::item(ops::sample_greedy(row)));
+                        else if (compact_sampling) compact_targets.push_back(mtp::compact_rows(row, value.sampling).at(0));
+                        else probabilities.push_back(mtp::probabilities(row, value.sampling));
+                        if (counts && i < count) ops::add_token_counts(counts, ids_for({value.drafts[i]}));
+                    }
+                }
+            }
+            if (greedy) result=mtp::verify_greedy(value.drafts,targets);
             else {
                 std::vector<double> uniforms(count);
                 std::generate(uniforms.begin(),uniforms.end(),[&] { return value.sampler->next_uniform(); });
-                result=compact(value)
+                result=compact_sampling
                     ? mtp::verify_compact_chain(value.drafts,value.compact_proposals,compact_targets,uniforms,value.sampler->next_uniform())
                     : mtp::verify_stochastic_chain(value.drafts,value.proposals,probabilities,uniforms,value.sampler->next_uniform());
             }
@@ -675,6 +1001,7 @@ private:
         value.candidates.push_back(result.next_token);
     }
     Decoded decode_mtp(State& state) {
+        const bool restore_dense = prepare_dense_decode();
         std::vector<std::shared_ptr<Request>> requests;
         std::vector<models::BatchState*> states;
         for (const auto& request:state.active) if (request->eligible) {
@@ -684,41 +1011,49 @@ private:
             requests.push_back(request);
             states.push_back(request->state.get());
         }
-        suspend_decode();
+        weights_.finish_exchange();
         const auto draft_started=mtp::DepthPolicy::Clock::now();
         draft(requests);
         const auto draft_ms=std::chrono::duration<double,std::milli>(mtp::DepthPolicy::Clock::now()-draft_started).count();
         for (const auto& request:requests) if (request->speculative) request->mtp_stats.head_ms+=draft_ms;
         std::vector<Tensor> ids;
-        models::BatchGrowth growth;
+        ids.reserve(requests.size());
+        std::vector<models::VerificationRow> verification;
+        verification.reserve(requests.size());
+        std::vector<models::BatchGrowthRow> spans;
+        spans.reserve(requests.size());
         std::size_t tokens=0;
         for (const auto& request:requests) {
             std::vector<std::int64_t> window{request->pending_token};
             window.insert(window.end(),request->drafts.begin(),request->drafts.end());
-            ids.push_back(ids_for(std::move(window)));
-            models::Input input;
-            input.ids=ids.back(); input.confirmed=request->drafts.empty() ? 0 : 1;
-            merge_growth(growth,request->state->target()->growth(input,forward_));
+            verification.push_back({std::move(window), request->generation_limit-request->produced});
+            ids.push_back(ops::reshape(ops::tensor(verification.back().tokens, Device(kCPU)), {1, -1}));
+            spans.push_back({request->state.get(), ids.back().size(1), &ids.back(), request->drafts.empty() ? 0 : 1});
             request->route_offset=tokens;
             tokens+=ids.back().size(1);
         }
-        reserve(growth,std::size_t(64)<<20);
+        constexpr auto margin = std::size_t(64) << 20;
+        const auto growth = batch_->step_growth(spans, forward_);
+        reserve(growth, margin);
+        restore_decode_residency(primary_growth_bytes(growth, margin), restore_dense);
         routes_=std::make_unique<weights::Cache::Routes>();
         routes_->begin(weights_,int(tokens));
         route_keep_.assign(tokens,0);
         unresolved_=requests.size();
         auto timer=executor_.timer();
-        auto outputs=run_prefill(std::move(states),std::move(ids),true);
+        auto outputs=run_prefill(std::move(states),std::move(ids),verification);
         if (outputs.size()!=requests.size()) throw std::logic_error("invalid MTP target output count");
         timer->stop();
-        const auto elapsed=timer->elapsed_ms();
-        for (std::size_t i=0;i<requests.size();++i) {
-            const auto& request=requests[i];
-            request->verified=std::move(outputs[i]);
-            request->unresolved=true;
-            verify(request);
-            if (request->speculative) request->mtp_stats.target_ms+=elapsed;
+        for (std::size_t i = 0; i < requests.size(); ++i) {
+            requests[i]->verified = std::move(outputs[i]);
+            requests[i]->unresolved = true;
         }
+        auto ranks = rank_verification(requests);
+        for (std::size_t i = 0; i < requests.size(); ++i)
+            verify(requests[i], std::move(ranks[i]));
+        const auto elapsed = timer->elapsed_ms();
+        for (const auto& request : requests)
+            if (request->speculative) request->mtp_stats.target_ms += elapsed;
         ++mtp_batches_; ++decode_batches_; decode_tokens_+=tokens;
         return {{},{},true};
     }
@@ -759,10 +1094,17 @@ private:
                     std::vector<std::int64_t> ids(request->drafts.begin(),request->drafts.begin()+accepted);
                     prime(request,ops::slice(request->verified.raw,1,0,accepted),ids_for(std::move(ids)));
                 }
-            } else prime(request,request->raw,ids_for({request->history.at(base+1)}));
+            } else {
+                request->predictor_history.push_back(std::move(request->raw));
+                request->predictor_history_ids.push_back(request->predictor_token);
+                const auto limit = request->depth->parked() ? mtp_->predictor_parked_history_flush_threshold()
+                                                            : mtp_->predictor_history_flush_threshold();
+                if (request->predictor_history_ids.size() >= limit) flush_predictor_history(request);
+            }
             request->raw=ops::clone(ops::slice(request->verified.raw,1,accepted,accepted+1));
             executor_.submit(std::span<const Tensor>{&request->raw,1});
-            if (state.position()!=target->position()-1)
+            const auto pending = static_cast<std::int64_t>(request->predictor_history_ids.size());
+            if (state.position() + pending != target->position() - 1)
                 throw std::logic_error("batch MTP committed predictor boundary mismatch");
             const auto finished=mtp::DepthPolicy::Clock::now();
             const int depth=request->drafts.size();
@@ -783,19 +1125,47 @@ private:
         request->verified={}; request->drafts.clear(); request->proposals.clear();
         request->compact_proposals.clear(); request->candidates.clear();
     }
+    void checkpoint_prefill(const std::shared_ptr<Request>& request) {
+        const auto position = static_cast<std::size_t>(request->state->position());
+        if (position == request->prefix || position == request->cache_plan.system_prefix_tokens)
+            checkpoint(request);
+    }
     void checkpoint(const std::shared_ptr<Request>& request) {
         if (!request->caching || !request->state ||
             request->state->position() == static_cast<std::int64_t>(request->checkpoint)) return;
+        if (request->speculative) flush_predictor_history(request);
         const auto saved = save_session(*request->state->target(), sessions_,
             request->cache_plan.session_id, request->history, {},
             request->speculative ? mtp_ : nullptr, request->raw);
         if (saved) request->checkpoint = saved;
     }
+    std::size_t primary_growth_bytes(const models::BatchGrowth& growth, std::size_t workspace) const {
+        for (const auto& [device, bytes] : growth)
+            if (device == device_) workspace = prefill_budget_add(workspace, bytes);
+        return workspace;
+    }
+    Budget::BatchWorkspace admit_prefill(std::int64_t tokens, models::BatchGrowth growth, PrefillWorkspaceBytes workspace) {
+        workspace.ordinary = primary_growth_bytes(growth, workspace.ordinary);
+        std::erase_if(growth, [&](const auto& item) { return item.first == device_; });
+        reserve(growth, std::size_t(64) << 20);
+        Budget::BatchWorkspace admission;
+        budget_->batch(device_, batch_->prefill_row_bytes(), {0, tokens},
+            [workspace](std::int64_t) { return workspace; }, batch_->supports_prefill_workspace_loan(), &admission);
+        return admission;
+    }
+    std::unique_ptr<weights::Loan> open_prefill_workspace(const Budget::BatchWorkspace& admission) {
+        if (!admission.borrow) return {};
+        auto loan = std::make_unique<weights::Loan>(weights_);
+        budget_->open_batch_workspace(device_, admission, *loan);
+        return loan;
+    }
     void reserve(const models::BatchGrowth& values, std::size_t margin, bool primary=false) {
         reserve_batch(*budget_,device_,values,margin,primary);
     }
-    std::vector<models::Decoded> run_prefill(std::vector<models::BatchState*> states, std::vector<Tensor> ids, bool verify=false) {
-        return tyloi::engine::prefill_batch(*batch_,executor_,weights_,*budget_,device_,std::move(states),std::move(ids),verify);
+    std::vector<models::Decoded> run_prefill(std::vector<models::BatchState*> states, std::vector<Tensor> ids,
+            std::span<const models::VerificationRow> verification = {}, weights::Loan* loan = nullptr) {
+        return tyloi::engine::prefill_batch(*batch_,executor_,weights_,*budget_,device_,std::move(states),std::move(ids),
+            verification,loan);
     }
     std::unique_ptr<models::Batch::Plan> plan_graph(const std::vector<models::BatchRow>& rows, bool greedy) {
         return plan_batch(*batch_,executor_,weights_,*budget_,device_,rows,greedy);
@@ -809,10 +1179,13 @@ private:
             });
             if (!active) { weights_.retire_decode(); executor_.reclaim(device_); }
             requests_.push_back(request);
-            auto state=batch_->make_state(static_cast<std::int64_t>(request->prompt.size()));
-            reserve(state->initial_growth_bytes(),std::size_t(64)<<20);
-            request->state=std::move(state);
-            request->state->initialize();
+            if (idle_state_) request->state = std::move(idle_state_);
+            else {
+                auto state=batch_->make_state(static_cast<std::int64_t>(request->prompt.size()));
+                reserve(state->initial_growth_bytes(),std::size_t(64)<<20);
+                request->state=std::move(state);
+                request->state->initialize();
+            }
             request->speculative = request->sampling.enable_mtp && supports_mtp();
             if (request->speculative) {
                 auto* target=request->state->target();
@@ -846,15 +1219,17 @@ private:
         return {std::move(next),token,{request->prompt.size(),ms,0.0,ms}};
     }
     models::CausalModel& model_;
+    std::unique_ptr<models::BatchState> idle_state_;
     std::unique_ptr<models::Batch> batch_;
+    models::BatchState* paused_graph_ = nullptr;
     Executor& executor_;
     weights::Cache& weights_;
     Budget* budget_;
     state::Sessions& sessions_;
     ContinuousBatchConfig config_;
     Device device_;
-    std::size_t workspace_;
     bool packed_;
+    bool decode_residency_dirty_ = false;
     std::int64_t packed_tokens_;
     models::ForwardOptions forward_;
     models::Mtp* mtp_;
@@ -893,7 +1268,7 @@ std::unique_ptr<Batch> make_batch(models::CausalModel& model, Executor& executor
     }
     return std::make_unique<ContinuousBatch<Ops>>(config.generation.prefill_chunk_size,
         config.continuous_batch.prefill_token_budget,model,std::move(batch),executor,weights,budget,
-        sessions,config.continuous_batch,config.device,config.workspace_reserve,config.continuous_batch.packed_prefill,
+        sessions,config.continuous_batch,config.device,config.continuous_batch.packed_prefill,
         config.continuous_batch.packed_tokens,forward,predictor_execution);
 }
 } // namespace tyloi::engine

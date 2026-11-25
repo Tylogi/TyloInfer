@@ -12,6 +12,12 @@ set(TYLOINFER_MODEL_ASSEMBLY_SOURCES
 set(TYLOINFER_MODEL_ASSEMBLY_SOURCES "${TYLOINFER_MODEL_ASSEMBLY_SOURCES}" PARENT_SCOPE)
 
 set(TYLOINFER_CUDA_MODEL_SOURCES
+    ${PROJECT_SOURCE_DIR}/engine/models/hy4_flash/config.cpp
+    ${PROJECT_SOURCE_DIR}/engine/models/hy4_flash/dfly2_config.cpp
+    ${PROJECT_SOURCE_DIR}/engine/models/hy4_flash/dfly2.cpp
+    ${PROJECT_SOURCE_DIR}/engine/models/hy4_flash/model.cpp
+    ${PROJECT_SOURCE_DIR}/engine/models/inkling2/config.cpp
+    ${PROJECT_SOURCE_DIR}/engine/models/inkling2/model.cpp
     ${PROJECT_SOURCE_DIR}/engine/models/dflash2/load.cpp
     ${PROJECT_SOURCE_DIR}/engine/models/dflash2/forward.cpp
     ${PROJECT_SOURCE_DIR}/engine/models/dflash2/state.cpp

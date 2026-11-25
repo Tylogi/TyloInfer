@@ -47,6 +47,17 @@ __global__ void await_host(const std::uint32_t* ready,std::uint64_t* waited_unti
         __threadfence_system();
     }
 }
+__global__ void snapshot_payload(const std::uint32_t* ready, const std::uint64_t* source,
+        std::uint64_t* destination, std::size_t words) {
+    __shared__ bool published;
+    if (!threadIdx.x) {
+        detail::wait_system_ready(ready);
+        published = detail::load_system_acquire(ready) == 1;
+    }
+    __syncthreads();
+    for (std::size_t word = threadIdx.x; word < words; word += blockDim.x)
+        destination[word] = published ? source[word] : 0;
+}
 __global__ void notify_host(std::uint32_t* ready) {
     publish_host_flag(ready);
 }
@@ -391,6 +402,15 @@ void wait_mapped_plan(const std::uint32_t* flag,const std::int32_t* host_kind,st
         int experts,const std::uint32_t* host_abort,std::uint32_t* device_abort,cudaStream_t stream) {
     await_plan<<<1,experts ? 256 : 1,0,stream>>>(flag,host_kind,device_kind,experts,host_abort,device_abort);
 }
+void snapshot_mapped_payload(const std::uint32_t* ready, const void* source, void* destination,
+        std::size_t bytes, cudaStream_t stream) {
+    if (!source || !destination || !bytes || bytes % sizeof(std::uint64_t))
+        throw std::invalid_argument("invalid mapped payload geometry");
+    snapshot_payload<<<1,128,0,stream>>>(ready, static_cast<const std::uint64_t*>(source),
+        static_cast<std::uint64_t*>(destination), bytes / sizeof(std::uint64_t));
+    const auto status = cudaGetLastError();
+    if (status != cudaSuccess) throw std::runtime_error(cudaGetErrorString(status));
+}
 void signal_mapped_flag(std::uint32_t* flag, cudaStream_t stream) {
     notify_host<<<1, 1, 0, stream>>>(flag);
 }
@@ -429,8 +449,11 @@ void moe_snapshot_mapped(const void* table,const uint32_t* cancelled,void* snaps
 }
 void moe_copy_mapped(const void* table,const uint32_t* cancelled,int blocks,int threads,cudaStream_t stream) {
     const auto* option=tyloi::cuda::env_lookup("TYLOINFER_MOE_COPY_RANGES");
-    if(option && option[0]=='1')copy_mapped_ranges<-1><<<blocks,std::min(threads,256),0,stream>>>(static_cast<const uint64_t*>(table),cancelled);
-    else copy_mapped<-1><<<blocks,threads,0,stream>>>(static_cast<const uint64_t*>(table),cancelled);
+    const bool ranges=!option || option[0]=='1';
+    const auto function=ranges?copy_mapped_ranges<-1>:copy_mapped<-1>;
+    function<<<blocks,ranges?std::min(threads,256):threads,0,stream>>>(static_cast<const uint64_t*>(table),cancelled);
+    if(dispatch_trace::enabled())dispatch_trace::record(stream,"moe_mapped_copy",
+        reinterpret_cast<const void*>(function),"contiguous_ranges="+std::to_string(ranges));
 }
 void moe_copy_mapped_phase(const void* table,const uint32_t* cancelled,int blocks,int threads,int phase,cudaStream_t stream) {
     const auto* option=tyloi::cuda::env_lookup("TYLOINFER_MOE_COPY_RANGES");

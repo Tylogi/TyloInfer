@@ -89,10 +89,12 @@ __global__ void quantize_q8(const Input* input, std::int64_t count, block_q8_1* 
     const auto i = std::int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
     if (i < count)store_q8(input[i],i,output); // complete 32-lane blocks
 }
-template<bool Half>
-__global__ void swiglu_q8(const float* gate,const float* up,std::int64_t count,float limit,block_q8_1* output) {
+template<bool Half, bool Masked>
+__global__ void swiglu_q8(const float* gate,const float* up,std::int64_t count,float limit,block_q8_1* output,
+        std::int64_t columns,const std::uint32_t* active_slots) {
     const auto i=std::int64_t(blockIdx.x)*blockDim.x+threadIdx.x;
     if(i>=count)return;
+    if constexpr(Masked)if(!(*active_slots & (1u << (i / columns))))return;
     const auto value=swiglu_q8_value<Half>(gate[i],up[i],limit);
     store_q8(value,i,output);
 }
@@ -131,13 +133,16 @@ template<int Format, bool Routed>
 __global__ void project_q8(const std::uint8_t* packed, const std::uint64_t* addresses,
     std::uint64_t stride, std::int64_t experts, std::int64_t rows, std::int64_t columns,
     const std::int64_t* ids, std::int64_t tokens, std::int64_t routes,
-    const block_q8_1* input, bool routed_input, void* output,bool preserve_missing=false,bool half_output=false) {
+    const block_q8_1* input, bool routed_input, void* output,bool preserve_missing=false,bool half_output=false,
+    const RouteGroup* groups=nullptr) {
     const auto index = std::int64_t(blockIdx.x) * 4 + threadIdx.y;
     const auto count = Routed ? tokens * routes * rows : rows;
     if (index >= count) return;
     const auto row = Routed ? index % rows : index;
-    const auto slot = Routed ? index / rows : 0;
-    const auto expert = Routed ? ids[slot] : 0;
+    const auto group = Routed ? index / rows : 0;
+    if (Routed && groups && group >= groups[0].count) return;
+    const auto slot = Routed && groups ? groups[group + 1].slots[0] : group;
+    const auto expert = Routed ? (groups ? groups[group + 1].expert : ids[slot]) : 0;
     const auto address = Routed ? (expert >= 0 && expert < experts ? addresses[expert] : 0) :
         reinterpret_cast<std::uint64_t>(packed);
     const auto* weight = reinterpret_cast<const std::uint8_t*>(address) + row * stride;
@@ -146,7 +151,7 @@ __global__ void project_q8(const std::uint8_t* packed, const std::uint64_t* addr
         const auto input_row = Routed ? (routed_input ? slot : slot / routes) : token;
         const float value = address ? q8_dot<Format>(weight, input + input_row * (columns / 32), columns, lane) : 0.f;
         if (!lane && (address || !preserve_missing)) {
-            if constexpr(Routed)store_projection(static_cast<float*>(output),index,value);
+            if constexpr(Routed)store_projection(static_cast<float*>(output),slot * rows + row,value);
             else store_projection(output,token*rows+row,value,half_output);
         }
     }
@@ -209,8 +214,12 @@ bool single_token_dense_cooperative(std::int64_t rows,std::int64_t parts,std::ui
         return active>0 && blocks<std::uint64_t(sms)*std::uint64_t(active);
     }
 }
+template<bool Masked>
 __global__ void snapshot_addresses(const std::uint64_t* mapped,std::uint64_t* device,
-        const std::int64_t* ids,std::int64_t slots,std::int64_t experts,const std::uint32_t* admission_ready) {
+        const std::int64_t* ids,std::int64_t slots,std::int64_t experts,const std::uint32_t* admission_ready,
+        int banks, const std::uint32_t* active_slots) {
+    if constexpr (Masked) if (!*active_slots) return;
+    __shared__ bool admitted;
     if(admission_ready) {
         if(!threadIdx.x) {
             const auto* observed=reinterpret_cast<const volatile std::uint32_t*>(admission_ready);
@@ -219,16 +228,22 @@ __global__ void snapshot_addresses(const std::uint64_t* mapped,std::uint64_t* de
                 __nanosleep(64);
 #endif
             }
+            admitted = *observed == 1;
             __threadfence_system();
         }
         __syncthreads();
     }
     const auto slot=std::int64_t(blockIdx.x)*blockDim.x+threadIdx.x;
     if(slot>=slots)return;
+    if constexpr (Masked) if (!(*active_slots & (1u << slot))) return;
     const auto expert=ids[slot];
     if(expert<0 || expert>=experts)return;
     for(std::int64_t earlier=0;earlier<slot;++earlier)if(ids[earlier]==expert)return;
-    for(int role=0;role<3;++role)device[role*experts+expert]=mapped[role*experts+expert];
+    const bool accepted = !admission_ready || admitted;
+    for (int role = 0; role < banks; ++role) {
+        const auto offset = role * experts + expert;
+        device[offset] = accepted ? mapped[offset] : 0;
+    }
 }
 __global__ void group_routes(const std::int64_t* ids,std::int64_t count,int capacity,RouteGroup* groups) {
     const auto slot=std::int64_t(blockIdx.x)*blockDim.x+threadIdx.x;
@@ -898,15 +913,21 @@ void matvec_q8_f16(ggml_type type,const void* packed,std::uint64_t stride,std::i
 }
 
 void quantize_moe_hidden(const float* gate,const float* up,std::int64_t rows,std::int64_t columns,
-        bool half_output,float limit,void* output,cudaStream_t stream) {
+        bool half_output,float limit,void* output,cudaStream_t stream,const std::uint32_t* active_slots) {
     q8_row_bytes(columns);if(!rows)return;
-    const auto launch=[&](auto half) {
-        swiglu_q8<decltype(half)::value><<<unsigned((rows*columns+255)/256),256,0,stream>>>(
-            gate,up,rows*columns,limit,static_cast<block_q8_1*>(output));
+    if(active_slots && (rows < 0 || rows > 32))throw std::invalid_argument("GGUF SwiGLU slot mask geometry");
+    const auto launch=[&]<bool Half,bool Masked>() {
+        swiglu_q8<Half,Masked><<<unsigned((rows*columns+255)/256),256,0,stream>>>(
+            gate,up,rows*columns,limit,static_cast<block_q8_1*>(output),columns,active_slots);
         if(tyloi::cuda::dispatch_trace::enabled())tyloi::cuda::dispatch_trace::record(stream,"gguf_moe_swiglu_q8",
-            reinterpret_cast<const void*>(swiglu_q8<decltype(half)::value>),"half="+std::to_string(half_output));
+            reinterpret_cast<const void*>(swiglu_q8<Half,Masked>),
+            "half="+std::to_string(Half)+" slot_mask="+std::to_string(Masked));
     };
-    if(half_output)launch(std::true_type{});else launch(std::false_type{});
+    const auto select=[&]<bool Half>() {
+        if(active_slots)launch.template operator()<Half,true>();
+        else launch.template operator()<Half,false>();
+    };
+    if(half_output)select.template operator()<true>();else select.template operator()<false>();
     checked_launch();
 }
 
@@ -935,10 +956,11 @@ void gate_up_swiglu_q8_f16(const void* gate_up,int64_t tokens,int64_t width,
 void routed_matvec_q8(ggml_type type, const std::uint64_t* addresses,
     std::uint64_t stride, std::int64_t experts, std::int64_t rows, std::int64_t columns,
     const std::int64_t* ids, std::int64_t tokens, std::int64_t routes,
-    const void* input, bool routed_input, float* output, cudaStream_t stream,bool preserve_missing) {
+    const void* input, bool routed_input, float* output, cudaStream_t stream,bool preserve_missing,
+    const RouteGroup* groups) {
     if (!tokens || !rows || !routes) return;
     if(try_compact_routed_project_async(CompactFormat(type),addresses,stride,experts,rows,columns,
-            ids,nullptr,tokens,routes,input,routed_input,output,stream,preserve_missing))return;
+            ids,groups,tokens,routes,input,routed_input,output,stream,preserve_missing))return;
     // The compact indexing path needs 32-bit element and activation-block
     // offsets. Large tensors retain the original 64-bit implementation.
     const bool compact=experts>0 && experts<=INT_MAX && rows>0 && rows<=INT_MAX && columns>0 && columns<=INT_MAX &&
@@ -954,7 +976,7 @@ void routed_matvec_q8(ggml_type type, const std::uint64_t* addresses,
                 const auto count=tokens*routes*rows;
                 project_routed_subrow_q8<Format,Lanes><<<unsigned((count+128/Lanes-1)/(128/Lanes)),128,0,stream>>>(
                     addresses,stride,int(experts),int(rows),int(columns),ids,int(tokens*routes),int(routes),
-                    static_cast<const block_q8_1*>(input),routed_input,output,preserve_missing);
+                    static_cast<const block_q8_1*>(input),routed_input,output,preserve_missing,groups);
                 if(tyloi::cuda::dispatch_trace::enabled())tyloi::cuda::dispatch_trace::record(stream,
                     "gguf_routed_subrow",reinterpret_cast<const void*>(project_routed_subrow_q8<Format,Lanes>),
                     "format="+std::to_string(Format)+" M="+std::to_string(tokens)+" lanes="+std::to_string(Lanes));
@@ -965,7 +987,8 @@ void routed_matvec_q8(ggml_type type, const std::uint64_t* addresses,
                 // Wide reductions already fill a warp. Preserve the original
                 // dot rather than serializing its fragments into sub-rows.
                 project_q8<Format,true><<<unsigned((tokens*routes*rows+3)/4),dim3(32,4),0,stream>>>(nullptr,addresses,
-                    stride,experts,rows,columns,ids,tokens,routes,static_cast<const block_q8_1*>(input),routed_input,output,preserve_missing);
+                    stride,experts,rows,columns,ids,tokens,routes,static_cast<const block_q8_1*>(input),
+                    routed_input,output,preserve_missing,false,groups);
                 if(tyloi::cuda::dispatch_trace::enabled())tyloi::cuda::dispatch_trace::record(stream,"gguf_routed_warp",
                     reinterpret_cast<const void*>(project_q8<Format,true>),"format="+std::to_string(Format)+" M="+std::to_string(tokens));
             }
@@ -983,7 +1006,8 @@ void routed_matvec_q8(ggml_type type, const std::uint64_t* addresses,
     switch (type) {
 #define TYLOINFER_GGUF_ROUTED_Q8(name) case GGML_TYPE_##name: \
         project_q8<GGML_TYPE_##name, true><<<blocks, threads, 0, stream>>>(nullptr, addresses, stride, \
-            experts, rows, columns, ids, tokens, routes, static_cast<const block_q8_1*>(input), routed_input, output,preserve_missing); break;
+            experts, rows, columns, ids, tokens, routes, static_cast<const block_q8_1*>(input), routed_input, \
+            output,preserve_missing,false,groups); break;
         TYLOINFER_GGUF_FORMATS(TYLOINFER_GGUF_ROUTED_Q8)
 #undef TYLOINFER_GGUF_ROUTED_Q8
         default: throw std::invalid_argument("unsupported CUDA GGUF integer routed projection");
@@ -1001,13 +1025,23 @@ void prepare_route_groups(const std::int64_t* ids,std::int64_t slots,int tokens,
 }
 void snapshot_routed_addresses(const std::uint64_t* mapped,std::uint64_t* device,
         const std::int64_t* ids,std::int64_t slots,std::int64_t experts,cudaStream_t stream,
-        const std::uint32_t* admission_ready) {
+        const std::uint32_t* admission_ready, int banks, const std::uint32_t* active_slots) {
+    if (banks < 1 || banks > 3) throw std::invalid_argument("invalid GGUF snapshot bank count");
+    if (active_slots && (slots < 0 || slots > 32))
+        throw std::invalid_argument("invalid GGUF snapshot slot mask");
     if(!slots)return;
-    snapshot_addresses<<<unsigned((slots+127)/128),128,0,stream>>>(mapped,device,ids,slots,experts,admission_ready);
+    const auto launch = [&]<bool Masked>() {
+        const auto function = snapshot_addresses<Masked>;
+        function<<<unsigned((slots+127)/128),128,0,stream>>>(mapped,device,ids,slots,experts,
+            admission_ready,banks,active_slots);
+        if(tyloi::cuda::dispatch_trace::enabled())tyloi::cuda::dispatch_trace::record(stream,
+            "gguf_resident_snapshot",reinterpret_cast<const void*>(function),
+            "slots="+std::to_string(slots)+" layer_admission_guard="+std::to_string(admission_ready!=nullptr)+
+            " slot_mask="+std::to_string(Masked));
+    };
+    if (active_slots) launch.template operator()<true>();
+    else launch.template operator()<false>();
     checked_launch();
-    if(tyloi::cuda::dispatch_trace::enabled())tyloi::cuda::dispatch_trace::record(stream,
-        "gguf_resident_snapshot",reinterpret_cast<const void*>(snapshot_addresses),
-        "slots="+std::to_string(slots)+" layer_admission_guard="+std::to_string(admission_ready!=nullptr));
 }
 bool supports_shared_routed_decode(ggml_type type) noexcept {
     switch(type) {
@@ -1033,11 +1067,12 @@ void projection_check(cudaError_t status) {
 template<int Format,int Lanes>
 bool launch_direct_projection_pair(const RoutedProjectionLaunch& a) {
     const void* function;
-    if constexpr(StagedPreparedDot<Format>::words) {
-        constexpr int Threads=256;
+    constexpr bool staged = StagedPreparedDot<Format>::words != 0;
+    if (staged || a.groups) {
+        constexpr int Threads=staged ? 256 : 128;
         project_gate_up_table_q8<Format,Lanes><<<dim3(unsigned((a.rows+Threads/Lanes-1)/(Threads/Lanes)),unsigned(a.tokens*a.routes)),Threads,0,a.stream>>>(
             a.gate_addresses,a.up_addresses,a.gate_stride,a.up_stride,a.experts,a.rows,a.columns,a.tokens*a.routes,
-            a.ids,a.routes,static_cast<const block_q8_1*>(a.input),a.gate,a.up,a.preserve_missing);
+            a.ids,a.groups,a.routes,static_cast<const block_q8_1*>(a.input),a.gate,a.up,a.preserve_missing);
         function=reinterpret_cast<const void*>(project_gate_up_table_q8<Format,Lanes>);
     } else {
         project_gate_up_direct_q8<Format,Lanes><<<unsigned((int64_t(a.tokens)*a.routes*a.rows+128/Lanes-1)/(128/Lanes)),128,0,a.stream>>>(
@@ -1047,8 +1082,8 @@ bool launch_direct_projection_pair(const RoutedProjectionLaunch& a) {
     }
     if(tyloi::cuda::dispatch_trace::enabled())tyloi::cuda::dispatch_trace::record(a.stream,"gguf_routed_gate_up_direct",function,
         "format="+std::to_string(Format)+" M=1 lanes="+std::to_string(Lanes)+
-        " expert_cta="+std::to_string(bool(StagedPreparedDot<Format>::words))+
-        " shared_lookup="+std::to_string(bool(StagedPreparedDot<Format>::words)));
+        " expert_cta="+std::to_string(staged || a.groups)+
+        " shared_lookup="+std::to_string(staged)+" slot_groups="+std::to_string(a.groups!=nullptr));
     return true;
 }
 template<int Format,int Capacity,int Lanes,bool Paired,bool Quantized>
@@ -1091,7 +1126,7 @@ template<int Format,bool Paired,bool Quantized>
 bool launch_projection_format(const RoutedProjectionLaunch& a) {
     if(a.columns%Dot<Format>::qk)return false;
     const int64_t items=int64_t(a.columns)/Dot<Format>::qk*Dot<Format>::parts;
-    if constexpr(Paired && !Quantized)if(a.tokens==1) {
+    if constexpr(Paired && !Quantized)if(a.tokens == 1) {
         if(items<64 && Dot<Format>::qk<=64)return launch_direct_projection_pair<Format,8>(a);
         if(items<128)return launch_direct_projection_pair<Format,16>(a);
         return launch_direct_projection_pair<Format,32>(a);
@@ -1155,7 +1190,8 @@ void grouped_routed_matvec_q8(ggml_type type,const std::uint64_t* addresses,
     if(try_compact_routed_project_async(CompactFormat(type),addresses,stride,experts,rows,columns,
             ids,groups,tokens,routes,input,routed_input,output,stream,preserve_missing))return;
     if(!groups || tokens<=1 || tokens*routes>INT_MAX) {
-        routed_matvec_q8(type,addresses,stride,experts,rows,columns,ids,tokens,routes,input,routed_input,output,stream,preserve_missing);return;
+        routed_matvec_q8(type,addresses,stride,experts,rows,columns,ids,tokens,routes,input,routed_input,
+            output,stream,preserve_missing,tokens == 1 ? groups : nullptr);return;
     }
     if(!rows || !routes)return;
     if(try_planar_routed_q8<false>(type,addresses,nullptr,stride,0,experts,rows,columns,ids,groups,tokens,routes,

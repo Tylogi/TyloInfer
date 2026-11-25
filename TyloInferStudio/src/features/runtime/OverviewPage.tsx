@@ -38,7 +38,7 @@ export function OverviewPage() {
   const [scope, setScope] = useState<'session' | 'alltime'>('session');
   const { data: servingStatistics, error: servingError } = useServingStatistics(scope, connectionRevision);
   const [endpointCopied, setEndpointCopied] = useState<string | null>(null);
-  const serviceUrl = studio?.service_url || getApiBaseUrl();
+  const serviceUrl = studio?.service_url || getApiBaseUrl() || window.location.origin;
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(
     () => () => {

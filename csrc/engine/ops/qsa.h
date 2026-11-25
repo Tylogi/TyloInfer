@@ -1,7 +1,9 @@
 #pragma once
 
 #include "engine/ops/ops.h"
+#include "engine/generation/prefill/budget.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -18,6 +20,38 @@ struct QsaWeights {
     std::vector<Tensor> input_projection;
     Tensor output, query_norm, key_norm, index_query_norm, index_key_norm;
     bool has_gate = false;
+    // Separate indexer projections consume FP32 activations. A joined
+    // projection remains part of input_projection and keeps its original dtype.
+    std::array<Tensor, 2> split_index_projection{};
+    Tensor index_pre_key_norm;
+
+    bool split_indexer() const { return split_index_projection[0].defined(); }
+    bool valid_input_projections() const {
+        return split_indexer() == split_index_projection[1].defined() &&
+            input_projection.size() == 3u + !split_indexer() + has_gate;
+    }
+    Tensor project_indexer(const Tensor& input) const {
+        if (!split_indexer()) return project(input, input_projection[3]);
+        const auto fp32 = cast(input, kFloat32);
+        const std::array<Tensor, 2> parts{
+            project(fp32, split_index_projection[0]), project(fp32, split_index_projection[1])};
+        return cat(parts, -1);
+    }
+    Tensor index_key(const Tensor& projected, std::int64_t query_width, std::int64_t width,
+                     double eps) const {
+        return normalize_index_key(slice(projected, -1, query_width, query_width + width), eps);
+    }
+    Tensor project_index_key(const Tensor& input, std::int64_t query_width, std::int64_t width,
+                             double eps) const {
+        if (!split_indexer()) return index_key(project_indexer(input), query_width, width, eps);
+        return normalize_index_key(project(cast(input, kFloat32), split_index_projection[1]), eps);
+    }
+
+private:
+    Tensor normalize_index_key(const Tensor& key, double eps) const {
+        return index_pre_key_norm.defined()
+            ? rms_norm(contiguous(key), index_pre_key_norm, eps, 0.0, key.scalar_type()) : key;
+    }
 };
 
 /** Geometry and rotary policy for pooled sparse attention. */
@@ -52,6 +86,18 @@ public:
         friend class Qsa;
     };
 
+    /** Keep staged operands valid across tiles of a single prefill layer. */
+    class LayerPrefill {
+    public:
+        LayerPrefill(State& state, std::int64_t end);
+        ~LayerPrefill();
+        LayerPrefill(const LayerPrefill&) = delete;
+        LayerPrefill& operator=(const LayerPrefill&) = delete;
+    private:
+        struct Impl;
+        std::unique_ptr<Impl> impl_;
+    };
+
     /** Keep host staging capacity borrowed during prefill, within the supplied states' lifetime. */
     class HostLoan {
     public:
@@ -77,6 +123,7 @@ public:
         struct Request {
             std::vector<std::pair<const Qsa*, State*>> layers;
             std::int64_t position = 0, maximum = 0, reserve = 0;
+            std::int64_t width = 1;
         };
         /** Describe a request's capacity, private unmanaged growth and pending append kind. */
         struct Row { std::int64_t capacity = 0; std::size_t growth = 0; int pending_kind = 0; };
@@ -111,6 +158,8 @@ public:
         const std::vector<Row>& rows() const;
         /** Owning handles for fixed pending cache storage referenced by capture. */
         std::vector<Tensor> storage() const;
+        /** Attach optional packed RAM KV replicas after the graph owns its required storage. */
+        void activate_ram_cache(std::size_t replay_growth = 0) const;
         /** Prepare one attention layer at its original execution boundary. */
         void prepare(std::size_t request_index, std::size_t qsa_index, const Tensor& positions) const;
         /** Prepare all attention layers of a request in order. */
@@ -147,6 +196,8 @@ public:
     std::size_t growth_bytes(const State&, std::int64_t tokens) const;
     /** Plan cache allocation for a batch window, including a pending batch reset. */
     std::size_t allocation_bytes(const State&, std::int64_t batch, std::int64_t tokens, bool reset) const;
+    /** Estimate additional temporary memory for prefill, separate from backing growth. */
+    engine::PrefillWorkspaceBytes prefill_workspace_bytes(const State&, std::int64_t tokens) const;
     /** Plan temporary copies needed when leaving an unmanaged graph cache. */
     std::size_t exit_growth(const State&, std::int64_t tokens) const;
     /** Plan copies needed to restore the current unmanaged graph cache. */
@@ -179,7 +230,7 @@ public:
     void reset(State&) const;
     /** Prepare graph cache storage and pooled positions. */
     void prepare_graph(State&, const Tensor& positions, std::int64_t capacity,
-        std::int64_t pending_tokens = 0) const;
+        std::int64_t pending_tokens = 0, int host_mode = 0) const;
     /** Advance the request after a graph replay. */
     void advance_graph(State&, std::int64_t tokens, std::int64_t attention_rows = -1) const;
     /** Truncate request cache to the accepted prefix. */

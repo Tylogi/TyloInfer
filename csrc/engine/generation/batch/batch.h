@@ -11,18 +11,21 @@
 namespace tyloi::engine {
 
 class Budget;
+struct EngineRequest;
 
 class Batch {
   public:
     virtual ~Batch() = default;
     // Bind before accepting requests; the budget must outlive the batch.
     virtual void bind(Budget&) = 0;
+    virtual std::optional<std::size_t> warmup() { return std::nullopt; }
     virtual Generation generate(std::string id, InferenceRequest&, InferenceOutput&) = 0;
     virtual void step(const std::vector<std::string>& eligible) = 0;
     virtual Metrics metrics() const = 0;
     virtual void release_idle_buffers() = 0;
-    virtual bool supports_sessions() const noexcept { return false; }
-    virtual bool supports_mtp() const noexcept { return false; }
+    virtual bool release_idle_graph(Device) { return false; }
+    virtual bool release_weight_graphs() { return false; }
+    virtual bool accepts(const EngineRequest&) const { return false; }
 };
 
 // Request metadata shared by batch drivers; the scheduler owns lifecycle and output.
@@ -143,8 +146,15 @@ template <class Ops> class ContinuousBatch : public Batch {
     }
   public:
     void bind(Budget& budget) override { operations.bind(budget); }
-    bool supports_sessions() const noexcept override { return operations.supports_sessions(); }
-    bool supports_mtp() const noexcept override { return operations.supports_mtp(); }
+    std::optional<std::size_t> warmup() override {
+        if constexpr (requires { operations.warmup(prefill_chunk_size); }) return operations.warmup(prefill_chunk_size);
+        return std::nullopt;
+    }
+    bool accepts(const EngineRequest& request) const override {
+        if constexpr (requires { operations.accepts(request); })
+            return operations.accepts(request);
+        return false;
+    }
     bool empty() const noexcept { return requests.empty(); }
     void invalidate_runtime_policy() {
         if constexpr (requires { operations.invalidate_runtime_policy(); }) operations.invalidate_runtime_policy();
@@ -152,6 +162,15 @@ template <class Ops> class ContinuousBatch : public Batch {
     void release_idle_buffers() override {
         if(!empty())throw std::runtime_error("cannot release active batch buffers");
         operations.suspend_decode();
+    }
+    bool release_idle_graph(Device device) override {
+        if constexpr (requires { operations.release_idle_graph(device); })
+            return operations.release_idle_graph(device);
+        return false;
+    }
+    bool release_weight_graphs() override {
+        if constexpr (requires { operations.release_weight_graphs(); }) return operations.release_weight_graphs();
+        return false;
     }
     template <class... Args>
     explicit ContinuousBatch(int64_t chunk_size, int64_t token_budget, Args&&... args)
@@ -171,12 +190,15 @@ template <class Ops> class ContinuousBatch : public Batch {
         ExecutionCleanup cleanup{output.cleanup_failure, [&] { release(*work); }};
         work->output = &output;
         const auto reused = operations.prepare(work->request);
-        const auto prefix = operations.prefix_tokens(work->request);
+        require_cached_prefix(input.cache_plan.minimum_cached_tokens, static_cast<std::size_t>(reused));
         const auto prompt_tokens = static_cast<int64_t>(input.prompt.size());
+        const auto prefix = std::clamp(operations.prefix_tokens(work->request), int64_t{0}, prompt_tokens);
+        const auto system = static_cast<int64_t>(
+            std::min(input.cache_plan.system_prefix_tokens, static_cast<std::size_t>(prefix)));
         double elapsed = 0.0;
         auto offset = reused;
         while (offset < prompt_tokens && !output.stopped()) {
-            const auto end = offset < prefix ? std::min(prompt_tokens, prefix) : prompt_tokens;
+            const auto end = offset < system ? system : offset < prefix ? prefix : prompt_tokens;
             auto chunk = operations.prefill_chunk(work->request, next_prefill_chunk(end, offset, prefill_chunk_size));
             work->schedule_prefill(chunk);
             co_yield StepState::advanced;
@@ -210,7 +232,9 @@ template <class Ops> class ContinuousBatch : public Batch {
                     work->delta.reset();
                     co_yield std::move(delta);
                     if (output.stopped()) break;
+                    // The scheduler can execute this newly queued work on its next pass.
                     work->schedule_decode();
+                    co_yield StepState::advanced;
                     while (!work->ready() && !output.stopped()) co_yield StepState::waiting;
                     // A stopped output still has to publish the delta cached by
                     // step() once. release() handles a row with no delta.
@@ -295,7 +319,10 @@ template <class Ops> class ContinuousBatch : public Batch {
                     prefill_work.push_back(it->second);
                     items.emplace_back(it->second->request,chunk);
                 }
-                operations.suspend_decode();
+                if constexpr (requires { operations.suspend_prefill(items.front().first); })
+                    operations.suspend_prefill(items.size() == 1 ? items.front().first : nullptr);
+                else
+                    operations.suspend_decode();
                 PrefillActivity prefill_activity;
                 prefilling_operation = true;
                 std::vector<PrefillBatchResult<Sample>> samples;

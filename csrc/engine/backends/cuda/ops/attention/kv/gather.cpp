@@ -1,6 +1,7 @@
 #include "engine/backends/cuda/ops/attention/kv/storage.h"
 
 #include "engine/backends/cuda/kernels/moe/pipeline.h"
+#include "engine/backends/cuda/native/stream.h"
 #include "engine/backends/cuda/native/tensor/backend.h"
 
 #include <algorithm>
@@ -8,6 +9,19 @@
 #include <cstring>
 #include <limits>
 #include <stdexcept>
+
+namespace tyloi::ops {
+
+struct KvGatherUploadFence {
+    cuda::Event ready;
+    bool pending = false;
+
+    ~KvGatherUploadFence() {
+        if (pending) (void)cudaEventSynchronize(ready.get());
+    }
+};
+
+} // namespace tyloi::ops
 
 namespace tyloi::cuda::ops {
 namespace {
@@ -84,6 +98,15 @@ std::size_t gather_kv(std::span<const tyloi::ops::KvGatherRow> selected,
     if (cold_bytes > host.nbytes() || cold_bytes > upload.nbytes())
         throw std::invalid_argument("CUDA KV gather staging workspace is too small");
 
+    MfqCudaGuard guard(output.device().index);
+    const auto stream = current_stream().stream();
+    if (!work.upload_fence) work.upload_fence = std::make_shared<tyloi::ops::KvGatherUploadFence>();
+    auto& fence = *work.upload_fence;
+    if (fence.pending) {
+        fence.ready.synchronize();
+        fence.pending = false;
+    }
+
     auto* host_data = static_cast<std::uint8_t*>(host.data_ptr());
     auto* upload_data = static_cast<std::uint8_t*>(upload.data_ptr());
     auto* destination = static_cast<std::uint8_t*>(output.data_ptr());
@@ -123,12 +146,17 @@ std::size_t gather_kv(std::span<const tyloi::ops::KvGatherRow> selected,
     header[1] = static_cast<std::int64_t>(total);
     header[2] = header[3] = 0;
 
-    MfqCudaGuard guard(output.device().index);
-    const auto stream = current_stream().stream();
-    if (cold_bytes)
-        TYLOINFER_NATIVE_CUDA_CHECK(cudaMemcpyAsync(upload_data, host_data, cold_bytes, cudaMemcpyHostToDevice, stream));
-    TYLOINFER_NATIVE_CUDA_CHECK(cudaMemcpyAsync(device_descriptors.data_ptr(), header, descriptor_bytes,
-                                               cudaMemcpyHostToDevice, stream));
+    try {
+        if (cold_bytes)
+            TYLOINFER_NATIVE_CUDA_CHECK(cudaMemcpyAsync(upload_data, host_data, cold_bytes, cudaMemcpyHostToDevice, stream));
+        TYLOINFER_NATIVE_CUDA_CHECK(cudaMemcpyAsync(device_descriptors.data_ptr(), header, descriptor_bytes,
+                                                   cudaMemcpyHostToDevice, stream));
+        fence.ready.record(stream);
+        fence.pending = true;
+    } catch (...) {
+        (void)cudaStreamSynchronize(stream);
+        throw;
+    }
     const auto blocks = std::min<std::size_t>(256, total / 4096 + (total % 4096 != 0));
     moe_copy_mapped(device_descriptors.data_ptr(),
         reinterpret_cast<const std::uint32_t*>(device_descriptors.data_ptr<std::int64_t>() + 2),

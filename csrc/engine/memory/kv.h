@@ -20,13 +20,22 @@ struct KvOptions {
     bool additional_request = false;
     std::int64_t auto_stream_threshold = 65536, resident_cells = 32768;
     std::string directory;
+    // Empty selects ordinary KV. Zero selects adaptive TQ. Positive values
+    // select the fixed RAM image precision.
+    std::optional<int> qsa_ram_bits;
+    bool qsa_fixed_precision = false;
+    std::string qsa_directory;
 };
+
+std::size_t available_kv_ram(const KvOptions&);
 
 struct KvDemand {
     std::size_t raw = 0, index = 0, reserve = 0, per_cell = 0, metadata = 0,
                 initial_mapped = 0, stream_buffer = 0, allocations = 0;
     std::int64_t maximum = 0, cells = 0;
     bool discrete = false, dynamic_available = false, admission = false;
+    bool packed_stream = false;
+    std::size_t host_index_bytes = 0;
 };
 
 struct KvPlacement {

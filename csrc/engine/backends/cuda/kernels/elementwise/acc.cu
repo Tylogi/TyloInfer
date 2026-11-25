@@ -34,7 +34,7 @@ __global__ void acc_bf16_kernel(
     }
 }
 
-constexpr int ACC_RMS_BD = 256;
+constexpr int ACC_RMS_BD = tyloi::cuda::acc_raw::rms_threads;
 
 template <int BD>
 __global__ void acc_rms_norm_bf16_kernel(
@@ -295,12 +295,7 @@ void rms(const void* a, const void* b, const float* w, void* sum, void* norm,
         acc_rms_norm_bf16_kernel<ACC_RMS_BD><<<N, ACC_RMS_BD, 0, stream>>>(static_cast<const __nv_bfloat16*>(a), static_cast<const __nv_bfloat16*>(b), w, static_cast<__nv_bfloat16*>(sum), static_cast<__nv_bfloat16*>(norm), N, D, eps, offset);
     else if (input == NumericType::f16 && output == NumericType::f16 &&
             (added == NumericType::f16 || added == NumericType::f32)) {
-        const auto aligned=[](const void* p,std::size_t alignment) {
-            return (reinterpret_cast<std::uintptr_t>(p)&(alignment-1))==0;
-        };
-        if(D>=2*ACC_RMS_BD*4 && D%2==0 && aligned(a,alignof(half2)) &&
-                aligned(b,added==NumericType::f32?alignof(float2):alignof(half2)) &&
-                aligned(w,alignof(float2)) && aligned(sum,alignof(half2)) && aligned(norm,alignof(half2))) {
+        if (f16_rms_pairs(D, a, b, added==NumericType::f32, w, sum, norm)) {
             const auto launch=[&]<class Added>() {
                 acc_rms_norm_f16x2_kernel<Added,ACC_RMS_BD><<<N,ACC_RMS_BD,0,stream>>>(
                     static_cast<const half2*>(a),static_cast<const Added*>(b),

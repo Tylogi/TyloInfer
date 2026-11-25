@@ -52,8 +52,10 @@ struct RequestMetricValues {
     size_t prefill_tokens = 0;
     size_t cached_tokens = 0;
     double prefix_restore_ms = 0.0;
+    size_t first_step_tokens = 0;
     double generation_ms = 0.0;
     double ttft_ms = 0.0;
+    double first_step_ms = 0.0;
     double prefill_ms = 0.0;
     double prefill_tps = 0.0;
     double multimodal_ms = 0.0;
@@ -202,6 +204,7 @@ private:
     bool terminal_ = false;
     std::size_t result_bytes_ = 0;
     std::size_t generated_tokens_ = 0;
+    std::size_t first_step_tokens_ = 0;
     std::size_t processed_tokens_ = 0;
     double prefill_ms_ = 0.0;
     double prefill_tps_ = 0.0;

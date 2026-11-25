@@ -1,5 +1,6 @@
 #include "media.h"
 #include "instance.h"
+#include "engine/io/path.h"
 #include "storage/sqlite.h"
 
 #include <openssl/evp.h>
@@ -106,16 +107,16 @@ Json Media::put(sqlite3* database, const std::string& data, const std::string& m
         if (error.kind != Error::not_found) throw;
     }
     const auto key = digest.substr(0, 2) + "/" + digest.substr(2, 2) + "/" + digest;
-    const auto destination = root_ / fs::u8path(key);
+    const auto destination = tyloi::native_path(root_ / fs::u8path(key));
     fs::create_directories(destination.parent_path());
     if (!fs::exists(destination)) {
         const auto temporary = destination.parent_path() / (digest + "." + normalize_uuid({}) + ".upload");
         bool stored = false;
         std::error_code ignored;
         try {
-            std::ofstream output(path_utf8(temporary), std::ios::binary);
+            std::ofstream output(temporary, std::ios::binary);
             output.write(data.data(), static_cast<std::streamsize>(data.size()));
-            output.flush();
+            output.close();
             if (!output) throw std::runtime_error("cannot write media blob");
             fs::permissions(temporary, fs::perms::owner_read | fs::perms::owner_write, fs::perm_options::replace, ignored);
             fs::rename(temporary, destination, ignored);

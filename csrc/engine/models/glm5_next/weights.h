@@ -11,8 +11,8 @@ namespace tyloi::models::glm5_next {
 template <class Loader>
 ::tyloi::models::Mlp load_dense_ffn(Loader &ops, const std::string &p, double limit) {
     ::tyloi::models::Mlp result;
-    result.gate_up = {ops.weight(p + ".gate.weight"), ops.weight(p + ".up.weight")};
-    result.down = ops.weight(p + ".down.weight");
+    result.gate_up() = {ops.weight(p + ".gate.weight"), ops.weight(p + ".up.weight")};
+    result.down() = ops.weight(p + ".down.weight");
     result.swiglu_limit = limit;
     return result;
 }

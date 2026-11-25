@@ -23,6 +23,8 @@
 
 namespace tyloi::cuda {
 
+namespace vmm { class VmmRange; }
+
 void record_gpu_timestamp(uint64_t* timestamps, std::size_t index, cudaStream_t stream);
 
 StreamHandle current_stream(int device = -1);
@@ -77,10 +79,11 @@ class GraphAllocationPlan {
 public:
     ~GraphAllocationPlan();
     struct Miss final : std::exception {
-        int device;
-        cudaStream_t stream;
+        std::shared_ptr<Context> context;
+        StreamHandle stream;
         std::size_t bytes, required;
-        Miss(int d,cudaStream_t s,std::size_t b,std::size_t n):device(d),stream(s),bytes(b),required(n) {}
+        Miss(std::shared_ptr<Context> owner, StreamHandle participant, std::size_t b, std::size_t n)
+            : context(std::move(owner)), stream(std::move(participant)), bytes(b), required(n) {}
         const char* what() const noexcept override {return "CUDA graph scratch plan is incomplete";}
     };
     void begin();
@@ -104,7 +107,8 @@ private:
     struct Event {Key key;std::size_t first;bool allocate,persistent=false;};
     std::map<Key,Bucket> buckets_;
     std::map<std::pair<int,cudaStream_t>,std::shared_ptr<Context>> owned_pools_;
-    void ensure_pool(const std::shared_ptr<Context>& context,cudaStream_t stream);
+    std::map<std::pair<int,cudaStream_t>,StreamHandle> streams_;
+    void ensure_pool(const std::shared_ptr<Context>& context,const StreamHandle& stream);
     std::map<std::pair<int,std::uintptr_t>,Lifetime> live_;
     std::vector<Event> events_;
     bool conservative_=false;
@@ -122,6 +126,7 @@ public:
     BlasHandle& blas(cudaStream_t stream);
     std::size_t reusable_workspace_bytes() const;
     bool has_graph_pool(cudaStream_t stream) const;
+    bool retain_graph_pool(cudaStream_t stream);
     std::size_t graph_available(cudaStream_t stream,std::size_t bytes) const;
     void graph_strict_warmup(cudaStream_t stream,bool enabled);
     std::shared_ptr<ParallelBatchMatmulContext> parallel_blas;
@@ -133,6 +138,7 @@ public:
     // Process-owned pages, including idle allocator pages and CUDA libraries.
     std::size_t resident_memory_usage() const;
     std::size_t available_memory() const;
+    std::size_t available_routed_weight_memory(std::size_t workspace_reserve) const;
     void reclaim_idle_memory();
     // Temporarily reuse already charged expert-cache storage on one ordered
     // compute stream. Graph/resident allocations never enter this workspace.
@@ -144,6 +150,7 @@ public:
     // Keep the backing owner until all already-published suballocations retire.
     void retire_workspace_loan() noexcept;
     bool workspace_loan_active() const;
+    bool owns_workspace_allocation(void* pointer) const;
     std::size_t workspace_available() const;
     std::size_t workspace_largest_available(cudaStream_t stream = nullptr) const;
     bool workspace_allocations_fit(const std::vector<std::size_t>& allocations,
@@ -154,6 +161,9 @@ public:
     void set_memory_limit(std::size_t bytes);
 
     void* allocate(std::size_t bytes, cudaStream_t stream = nullptr);
+    void* try_allocate_routed_segment(std::size_t bytes, cudaStream_t stream);
+    std::size_t routed_segment_bytes(void* base) const;
+    void retire_routed_segment(void* pointer, cudaStream_t stream) noexcept;
     void release(
         void* pointer,
         std::size_t bytes,
@@ -169,6 +179,7 @@ public:
 private:
     struct GraphPool {
         cudaMemPool_t memory = nullptr;
+        std::size_t owners = 1;
         bool capturing = false;
         bool warming = false;
         bool strict_warmup = false;
@@ -183,12 +194,17 @@ private:
     cudaMemPool_t resident_pool_ = nullptr;
     bool async_allocations_ = false;
     std::shared_ptr<AllocationBudget> allocation_budget_;
+    struct RoutedSegments;
+    std::unique_ptr<RoutedSegments> routed_segments_;
+    void reclaim_routed_segments(bool synchronized);
     void trim_pool_pages() const;
     mutable std::mutex graph_pool_mutex_;
     // A tensor may use a larger cached graph block and outlive its pool.
     // Account/free the allocation's capacity, not that tensor's logical bytes.
     std::unordered_map<void*,std::size_t> graph_allocation_sizes_;
     struct WorkspaceLoan {
+        ~WorkspaceLoan();
+        int device=-1;
         cudaStream_t stream=nullptr;
         std::thread::id thread;
         bool enabled=true;
@@ -197,6 +213,8 @@ private:
         std::unordered_map<void*,std::size_t> live;
         std::vector<std::pair<std::uintptr_t,std::size_t>> touched;
         std::shared_ptr<void> backing;
+        std::unique_ptr<vmm::VmmRange> alias;
+        std::vector<std::uintptr_t> alias_origins;
     };
     std::unique_ptr<WorkspaceLoan> workspace_loan_;
     std::unordered_map<cudaStream_t, GraphPool> graph_pools_;

@@ -1,15 +1,18 @@
 #include "engine/backends/cuda/native/tensor/backend.h"
-#include "engine/backends/cuda/kernels/mfq_cuda_linear_attention_ops.h"
-#include "engine/backends/cuda/kernels/mfq_cuda_gdn_replay_ops.h"
+#include "engine/backends/cuda/ops/attention/gdn/launch.h"
+#include "engine/backends/cuda/ops/attention/gdn/replay.h"
 #include "engine/backends/cuda/native/context.h"
-#include "../kernels/gguf.h"
+#include "engine/backends/cuda/executor/executor.h"
+#include "engine/backends/cuda/executor/graph/window.h"
+#include "engine/backends/cuda/kernels/projection/gguf/linear.h"
+#include <array>
 #include <vector>
 #include <cmath>
 #include <cstring>
 #include <iostream>
 #include <algorithm>
 namespace tb=tyloi::cuda;
-using tyloi::DenseTensor;
+using Tensor = tyloi::DenseTensor;
 Tensor data(std::vector<int64_t> shape,int salt,float scale,tyloi::ScalarType dtype=tyloi::kFloat32) {
  int64_t n=1;for(auto d:shape)n*=d;std::vector<float> values(n);
  for(int64_t i=0;i<n;++i)values[i]=std::sin(float(i)*.173f+salt)*scale;
@@ -26,12 +29,39 @@ void exact(const Tensor& a,const Tensor& b,const char* label) {
   throw std::runtime_error(std::string(label)+" bytes differ first="+std::to_string(first)+" max="+std::to_string(peak));
  }
 }
+template<class Execute, class Restore>
+void capture(tyloi::cuda::DecodeWindow& window, Execute execute, Restore restore) {
+    auto recording = window.begin_capture();
+    while (recording->next()) {
+        bool warm;
+        try {
+            execute();
+            warm = recording->finish();
+        } catch (...) {
+            if (!recording->retry(std::current_exception())) throw;
+            warm = true;
+        }
+        if (!warm) break;
+        restore();
+        recording->pause();
+        recording->resume();
+    }
+    recording->complete();
+}
+
+void replay(tyloi::cuda::DecodeWindow& graph) {
+    if (!graph.enqueue_if_device_only()) throw std::logic_error("GDN test graph requires host work");
+}
+
 int main(int argc,char** argv)try {
+ int devices=0;
+ if(cudaGetDeviceCount(&devices)!=cudaSuccess || devices==0)return 77;
  const bool benchmark=argc==2 && std::string(argv[1])=="--bench";
  const bool replay_benchmark=argc==2 && std::string(argv[1])=="--replay-bench";
  const bool snapshot_benchmark=argc==2 && std::string(argv[1])=="--snapshot-bench";
  const bool recorded_benchmark=argc==2 && std::string(argv[1])=="--recorded-bench";
- const auto context=tyloi::cuda::default_context(mfq_current_cuda_device());
+ tyloi::cuda::Executor executor({}, mfq_current_cuda_device());
+ auto scope=executor.enter();
  const auto stream=mfq_current_cuda_stream();
  int cases=0,replays=0;
  for(int tokens:{2,3,4,5,6,7,8})for(int combination=0;combination<64;++combination) {
@@ -166,15 +196,16 @@ int main(int argc,char** argv)try {
    cases+=2;
   }
   if(recorded_benchmark && tokens<=4 && (combination==3 || combination==35)) {
-   tyloi::cuda::Graph graph;std::vector<Tensor> owned;
+   tyloi::cuda::DecodeWindow graph(stream);std::vector<Tensor> owned;
    const auto execute=[&]{owned=gdn_replay_window_cuda(qkv,gate,alpha,beta,replay_conv,replay_state,weight,bias,a,norm,
     nk,nv,1e-6,eps,silu,output_half,transposed,false,tiled,true,true,true);};
-   graph.prepare_memory();execute();mfq_cuda_synchronize();owned.clear();
-   graph.capture_begin();execute();graph.capture_end();
+   capture(graph, execute, [&] {
+    owned.clear();replay_conv.copy_(initial_conv);replay_state.copy_(initial_state);
+   });
    std::vector<float> samples(5);
    for(auto& sample:samples) {
     cudaEvent_t begin,end;TYLOINFER_CUDA_CHECK(cudaEventCreate(&begin));TYLOINFER_CUDA_CHECK(cudaEventCreate(&end));
-    TYLOINFER_CUDA_CHECK(cudaEventRecord(begin,stream));for(int i=0;i<100;++i)graph.replay();
+    TYLOINFER_CUDA_CHECK(cudaEventRecord(begin,stream));for(int i=0;i<100;++i)replay(graph);
     TYLOINFER_CUDA_CHECK(cudaEventRecord(end,stream));TYLOINFER_CUDA_CHECK(cudaEventSynchronize(end));
     TYLOINFER_CUDA_CHECK(cudaEventElapsedTime(&sample,begin,end));sample*=10;
     cudaEventDestroy(begin);cudaEventDestroy(end);
@@ -184,20 +215,20 @@ int main(int argc,char** argv)try {
     <<" verify_us="<<samples[2]<<std::endl;
   }
   if((replay_benchmark || snapshot_benchmark) && tokens<=4 && (combination==3 || combination==35))for(int keep=1;keep<=tokens;++keep) {
-   tyloi::cuda::Graph graph;std::vector<Tensor> owned;
+   tyloi::cuda::DecodeWindow graph(stream);std::vector<Tensor> owned;
    const auto execute=[&]{
     if(snapshot_benchmark) {
      owned={candidate()};
      if(keep<tokens){conv[1].copy_(cc[1][keep-confirmed]);state[1].copy_(cs[1][keep-confirmed]);}
     }else {owned=read_window();commit_prefix(keep);}
    };
-   graph.prepare_memory();execute();mfq_cuda_synchronize();owned.clear();
-   replay_conv.copy_(initial_conv);replay_state.copy_(initial_state);reset(1);
-   graph.capture_begin();execute();graph.capture_end();
+   capture(graph, execute, [&] {
+    owned.clear();replay_conv.copy_(initial_conv);replay_state.copy_(initial_state);reset(1);
+   });
    std::vector<float> samples(5);
    for(auto& sample:samples) {
     cudaEvent_t begin,end;TYLOINFER_CUDA_CHECK(cudaEventCreate(&begin));TYLOINFER_CUDA_CHECK(cudaEventCreate(&end));
-    TYLOINFER_CUDA_CHECK(cudaEventRecord(begin,stream));for(int i=0;i<100;++i)graph.replay();
+    TYLOINFER_CUDA_CHECK(cudaEventRecord(begin,stream));for(int i=0;i<100;++i)replay(graph);
     TYLOINFER_CUDA_CHECK(cudaEventRecord(end,stream));TYLOINFER_CUDA_CHECK(cudaEventSynchronize(end));
     TYLOINFER_CUDA_CHECK(cudaEventElapsedTime(&sample,begin,end));sample*=10;
     cudaEventDestroy(begin);cudaEventDestroy(end);
@@ -208,7 +239,7 @@ int main(int argc,char** argv)try {
   }
   if(combination==3 || combination==35) {
    {
-   tyloi::cuda::Graph rank_graph;std::vector<Tensor> rank_owned;
+   tyloi::cuda::DecodeWindow rank_graph(stream);std::vector<Tensor> rank_owned;
    auto rank_conv=::tyloi::cuda::empty_like(initial_conv),rank_state=::tyloi::cuda::empty_like(initial_state);
    const auto rank_execute=[&] {
     rank_owned=gdn_verify_window_cuda(qkv,gate,alpha,beta,initial_conv,initial_state,weight,bias,a,norm,
@@ -216,11 +247,10 @@ int main(int argc,char** argv)try {
     if(!try_gdn_replay_updates_cuda(qkv,rank_owned[3],initial_conv,initial_state,
        rank_conv,rank_state,tokens-1,transposed))throw std::runtime_error("rank-update Graph dispatch failed");
    };
-   rank_graph.prepare_memory();rank_execute();mfq_cuda_synchronize();rank_owned.clear();
-   rank_graph.capture_begin();rank_execute();rank_graph.capture_end();
+   capture(rank_graph, rank_execute, [&] { rank_owned.clear(); });
    auto rank_base=qkv.clone();
    for(float amplitude:{.3f,.8f,1.1f}) {
-    qkv.copy_(rank_base*amplitude);rank_graph.replay();
+    qkv.copy_(rank_base*amplitude);replay(rank_graph);
     auto reference_conv=initial_conv.clone(),reference_state=initial_state.clone();
     const auto reference=gdn_replay_window_cuda(qkv.narrow(1,0,tokens-1),gate.narrow(1,0,tokens-1),
       alpha.narrow(1,0,tokens-1),beta.narrow(1,0,tokens-1),reference_conv,reference_state,
@@ -230,17 +260,12 @@ int main(int argc,char** argv)try {
    }
    qkv.copy_(rank_base);
    }
-   tyloi::cuda::Graph oldgraph,newgraph;Tensor oldout,newout;
-   oldgraph.prepare_memory();oldout=old();cudaStreamSynchronize(::tyloi::cuda::current_stream());oldout={};reset(0);
-   oldgraph.capture_begin();oldout=old();oldgraph.capture_end();
-   {
-    tyloi::cuda::GraphWarmupScope warm(context,stream);
-    newout=candidate(true,tokens<=4);mfq_cuda_synchronize();newout={};reset(1);
-   }
-   newgraph.capture_begin_shared();newout=candidate(true,tokens<=4);newgraph.capture_end();
+   tyloi::cuda::DecodeWindow oldgraph(stream),newgraph(stream);Tensor oldout,newout;
+   capture(oldgraph, [&] { oldout=old(); }, [&] { oldout={};reset(0); });
+   capture(newgraph, [&] { newout=candidate(true,tokens<=4); }, [&] { newout={};reset(1); });
    auto base=qkv.clone();reset(0);reset(1);
    for(float amplitude:{.3f,.8f,1.1f}) {
-    qkv.copy_(base*amplitude);oldgraph.replay();newgraph.replay();check(newout,oldout,tokens<=4);++replays;
+    qkv.copy_(base*amplitude);replay(oldgraph);replay(newgraph);check(newout,oldout,tokens<=4);++replays;
    }
    if(benchmark) {
    std::vector<float> times[2];
@@ -248,7 +273,7 @@ int main(int argc,char** argv)try {
     const int kind=(sample+order)%2;reset(kind);cudaStreamSynchronize(::tyloi::cuda::current_stream());
     cudaEvent_t start,end;TYLOINFER_CUDA_CHECK(cudaEventCreate(&start));TYLOINFER_CUDA_CHECK(cudaEventCreate(&end));
     TYLOINFER_CUDA_CHECK(cudaEventRecord(start,stream));
-    for(int i=0;i<100;++i)(kind?newgraph:oldgraph).replay();
+    for(int i=0;i<100;++i)replay(kind?newgraph:oldgraph);
     TYLOINFER_CUDA_CHECK(cudaEventRecord(end,stream));TYLOINFER_CUDA_CHECK(cudaEventSynchronize(end));
     float ms;TYLOINFER_CUDA_CHECK(cudaEventElapsedTime(&ms,start,end));times[kind].push_back(ms*10);
     TYLOINFER_CUDA_CHECK(cudaEventDestroy(start));TYLOINFER_CUDA_CHECK(cudaEventDestroy(end));
@@ -256,6 +281,63 @@ int main(int argc,char** argv)try {
    for(auto& v:times)std::sort(v.begin(),v.end());
    std::cout<<"gdn_register_window tokens="<<tokens<<" heads="<<nv<<" old_us="<<times[0][2]<<" new_us="<<times[1][2]<<std::endl;
    }
+  }
+ }
+ for(const int batch:{2,3}) {
+  constexpr int nk=2,nv=6,channels=(2*nk+nv)*128,width=nv*128;
+  const int tokens=batch==2?4:3,rows=batch*tokens;
+  const bool position_major=rows<=8;
+  auto qkv=data({batch,tokens,channels+17},211,.3f,tyloi::kFloat16).narrow(2,0,channels);
+  auto gate=data({batch,tokens,width+5},212,2.f,tyloi::kFloat16).narrow(2,0,width);
+  auto alpha=data({batch,tokens,nv*2},213,.8f,tyloi::kFloat16).slice(2,0,nv*2,2);
+  auto beta=data({batch,tokens,nv*2},214,.6f,tyloi::kFloat16).slice(2,0,nv*2,2);
+  auto weight=data({4,channels},215,.19f),bias=data({nv},216,1.3f);
+  auto a=data({nv},217,.3f),norm=data({128},218,1.3f);
+  std::vector<Tensor> conv(batch),state(batch),original_conv(batch),original_state(batch);
+  std::vector<std::array<const Tensor*,3>> pointers;
+  for(int lane=0;lane<batch;++lane) {
+   original_conv[lane]=data({1,3,channels},230+lane,.2f);
+   original_state[lane]=data({1,nv,128,128},240+lane,.1f);
+   conv[lane]=original_conv[lane].clone();
+   state[lane]=original_state[lane].clone();
+   pointers.push_back({&conv[lane],&state[lane],nullptr});
+  }
+  auto addresses=gdn_decode_state_addresses(pointers,qkv.device());
+  const auto run=[&](bool packed) {
+   return gdn_verify_window_cuda(qkv,gate,alpha,beta,conv[0],state[0],weight,bias,a,norm,
+    nk,nv,1e-6,1e-6,true,true,true,true,packed,packed&&position_major,addresses);
+  };
+  tyloi::cuda::DecodeWindow graph(stream);
+  std::vector<Tensor> result,packed;
+  capture(graph,[&] { result=run(false);packed=run(true); },[&] { result.clear();packed.clear(); });
+  const auto input=qkv.clone();
+  for(float amplitude:{.3f,1.1f}) {
+   qkv.copy_(input*amplitude);
+   replay(graph);
+   std::vector<Tensor> reference;
+   for(int lane=0;lane<batch;++lane) {
+    auto single=gdn_verify_window_cuda(qkv.narrow(0,lane,1),gate.narrow(0,lane,1),
+     alpha.narrow(0,lane,1),beta.narrow(0,lane,1),conv[lane],state[lane],weight,bias,a,norm,
+     nk,nv,1e-6,1e-6,true,true,true,true);
+    reference.push_back(single[0]);
+    exact(result[0].narrow(0,lane,1),single[0],"independent window output");
+    exact(result[3].narrow(0,lane,1).reshape({tokens,nv,257}),single[3],"independent window journal");
+    exact(packed[3],result[3],"independent packed window journal");
+    exact(conv[lane],original_conv[lane],"independent convolution unchanged");
+    exact(state[lane],original_state[lane],"independent recurrence unchanged");
+   }
+   if(result[1].defined() || result[2].defined() || packed[1].defined() || packed[2].defined())
+    throw std::runtime_error("independent verification materialized full checkpoint state");
+   auto projected=tb::cat(reference,0);
+   const auto bytes=position_major?tb::gguf::interleaved_activation_bytes(rows,width):
+    rows*tb::gguf::q8_row_bytes(width);
+   auto expected=tb::empty({int64_t(bytes)},projected.options().dtype(tyloi::kUInt8));
+   if(position_major)
+    tb::gguf::quantize_input_interleaved(projected.data_ptr(),true,rows,width,expected.data_ptr(),nullptr,stream);
+   else
+    tb::gguf::quantize_input_f16(projected.data_ptr(),rows,width,expected.data_ptr(),stream);
+   exact(packed[0],expected,"independent window Q8 output");
+   ++replays;
   }
  }
  {

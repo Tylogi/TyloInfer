@@ -282,6 +282,16 @@ public:
         return result;
     }
 
+    std::size_t cache_demand() const {
+        std::size_t result = 0;
+        for (const auto& [signature, arena] : arenas_) {
+            const auto slots = std::size_t(std::max(arena->minimum_slots, arena->registered_experts));
+            if (slots && arena->slot_bytes > (SIZE_MAX - result) / slots) return SIZE_MAX;
+            result += slots * arena->slot_bytes;
+        }
+        return result;
+    }
+
     void set_profile(tyloi::MoeCacheProfile profile) {
         if (finalized_ || !sources_.empty()) {
             throw std::runtime_error(

@@ -1,6 +1,8 @@
 #include "engine/backends/cuda/executor/gdn_recorded_replay_batch.h"
-#include "engine/backends/cuda/executor/decode_window.h"
+#include "engine/backends/cuda/executor/executor.h"
+#include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/backends/cuda/executor/graph_pool_lease.h"
+#include "engine/ops/gdn.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -17,6 +19,27 @@ static void exact(const ::tyloi::DenseTensor& a,const ::tyloi::DenseTensor& b,co
  if(x.sizes()!=y.sizes()||x.scalar_type()!=y.scalar_type()||std::memcmp(x.data_ptr(),y.data_ptr(),x.nbytes()))throw std::runtime_error(label);
 }
 static void check(cudaError_t e){if(e!=cudaSuccess)throw std::runtime_error(cudaGetErrorString(e));}
+
+static void check_prefill_state_backing() {
+    using namespace tyloi;
+    const Device device(kCUDA, mfq_current_cuda_device());
+    constexpr int hidden = 32, width = 128, channels = 3 * width;
+    ops::GdnWeights weights;
+    weights.input_projection = {data({channels, hidden}, .1f, .01f),
+        data({width, hidden}, .2f, .01f), data({1, hidden}, .3f, .01f), data({1, hidden}, .4f, .01f)};
+    weights.output = data({hidden, width}, .5f, .01f);
+    weights.conv = data({channels, 4}, .6f, .01f);
+    weights.dt_bias = data({1}, .7f, .01f);
+    weights.a_log = data({1}, .8f, .01f);
+    weights.norm = cuda::ones({width}, weights.a_log.options());
+    ops::Gdn gdn(std::move(weights), 1, 1, width, 4, 1e-6, false, device);
+    ops::Gdn::State state;
+    if (gdn.ordinary_growth_bytes(state, 1, 129).first != gdn.ordinary_growth_bytes(state, 1, 17).first)
+        throw std::runtime_error("GDN persistent state was budgeted against the full prompt");
+    (void)gdn.forward_chunk(state, data({1, 129, hidden}, .9f, .1f), true);
+    if (!state.conv.defined() || state.conv.backing_nbytes() != state.conv.nbytes())
+        throw std::runtime_error("GDN convolution state retained the prompt's backing");
+}
 struct Fixture {
  std::vector<Batch::Layer> layers;
  std::vector<::tyloi::DenseTensor> initial,reference_state,reference_conv;
@@ -43,8 +66,30 @@ struct Fixture {
  }
  void verify(){for(size_t i=0;i<layers.size();++i){exact(layers[i].convolution,reference_conv[i],"Batch convolution differs");exact(layers[i].recurrent,reference_state[i],"Batch recurrence differs");}}
 };
+template<class Execute, class Restore>
+void capture(tyloi::cuda::DecodeWindow& window, Execute execute, Restore restore) {
+    auto recording = window.begin_capture();
+    while (recording->next()) {
+        bool warm;
+        try {
+            execute();
+            warm = recording->finish();
+        } catch (...) {
+            if (!recording->retry(std::current_exception())) throw;
+            warm = true;
+        }
+        if (!warm) break;
+        restore();
+        recording->pause();
+        recording->resume();
+    }
+    recording->complete();
+}
+
 int main(int argc,char** argv)try {
  int devices=0;if(cudaGetDeviceCount(&devices)!=cudaSuccess||!devices)return 77;
+ tyloi::cuda::Executor executor({}, mfq_current_cuda_device());
+ auto scope = executor.enter();
  const auto stream=mfq_current_cuda_stream();auto pool=tyloi::cuda::GraphPoolLease::acquire(tyloi::cuda::default_context(mfq_current_cuda_device()),stream);::tyloi::cuda::NoGradGuard guard;
  if(argc==2 && std::string(argv[1])=="--copy-batch-override-check") {
   const auto* option=tyloi::cuda::env_lookup("TYLOINFER_RECURRENT_COPY_BATCH");
@@ -63,11 +108,12 @@ int main(int argc,char** argv)try {
   }
   check(cudaGraphDestroy(captured));
   if(copies!=int(f.layers.size()) || kernels!=2)throw std::runtime_error("Copy batch override did not select individual copies");
-  tyloi::cuda::DecodeWindow graph(stream);graph.capture([&]{batch->run(2);},[]{});
+  tyloi::cuda::DecodeWindow graph(stream);capture(graph, [&]{batch->run(2);}, [&]{f.reset();});
   for(auto& layer:f.layers)layer.qkv.copy_(layer.qkv*-.25f);
   f.reset();f.reference(2);graph.run();f.verify();
   std::cout<<"Recorded GDN copy batch override PASS exact_states=12 changed_graphs=1\n";return 0;
  }
+ check_prefill_state_backing();
  int cases=0,graph_cases=0,rejections=0;
  for(int tokens:{1,2,3,4,5,6,7,8}) {
   Fixture f(3,tokens);std::vector<::tyloi::DenseTensor> scratch{f.layers.front().convolution}; // Must replace an aliased workspace.
@@ -75,7 +121,7 @@ int main(int argc,char** argv)try {
   if(scratch.front().data_ptr()==f.layers.front().convolution.data_ptr())throw std::runtime_error("Aliased scratch reused");
   std::vector<::tyloi::DenseTensor> immutable;for(const auto& x:f.layers)immutable.push_back(x.initial_convolution.clone());
   for(int keep=1;keep<=tokens;++keep){f.reset();f.reference(keep);batch->run(keep);f.verify();for(size_t i=0;i<f.layers.size();++i)exact(f.layers[i].initial_convolution,immutable[i],"Initial convolution changed");cases+=int(f.layers.size())*2;}
-  tyloi::cuda::DecodeWindow graph(stream);graph.capture([&]{batch->run(std::max(1,tokens-1));},[]{});
+  tyloi::cuda::DecodeWindow graph(stream);capture(graph, [&]{batch->run(std::max(1,tokens-1));}, [&]{f.reset();});
   for(float factor:{.75f,-.25f,0.f}){for(auto& x:f.layers){x.qkv.copy_(x.qkv*factor);x.updates.copy_(x.updates*factor);}f.reset();f.reference(std::max(1,tokens-1));graph.run();f.verify();++graph_cases;}
   // One shared output cannot belong to two layers in a parallel commit.
   auto invalid=f.layers;invalid.push_back(invalid.front());auto before=f.layers.front().recurrent.clone();
@@ -89,7 +135,7 @@ int main(int argc,char** argv)try {
  if(!small_batch||!large_batch)throw std::runtime_error("Shared workspace batch rejected");
  for(int keep:{1,3,4}){small.reset();small.reference(keep);small_batch->run(keep);small.verify();cases+=6;}
  for(int keep:{1,7,8}){large.reset();large.reference(keep);large_batch->run(keep);large.verify();cases+=6;}
- tyloi::cuda::DecodeWindow lifetime_graph(stream);lifetime_graph.capture([&]{small_batch->run(3);},[]{});
+ tyloi::cuda::DecodeWindow lifetime_graph(stream);capture(lifetime_graph, [&]{small_batch->run(3);}, [&]{small.reset();});
  large_batch.reset();shared.clear();
  for(float scale:{.5f,-.5f}){for(auto& x:small.layers)x.qkv.copy_(x.qkv*scale);small.reset();small.reference(3);lifetime_graph.run();small.verify();++graph_cases;}
  Fixture alias(1,3);alias.reset();alias.layers[0].convolution.copy_(alias.layers[0].initial_convolution);

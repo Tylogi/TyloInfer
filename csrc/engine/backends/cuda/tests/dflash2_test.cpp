@@ -1,14 +1,22 @@
-#include "engine/models/dflash2/dflash2.h"
+#include "engine/models/dflash2/model.h"
 #include "engine/models/dflash2/weight_quant.h"
-#include "engine/backends/cuda/executor/sampling.h"
-#include "models/qwen35/ops.h"
-#include "engine/backends/cuda/kernels/mfq_cuda_sampling_ops.h"
+#include "engine/models/common/target_taps.h"
+#include "engine/models/causal_model.h"
+#include "engine/backends/cuda/executor/executor.h"
+#include "engine/backends/cuda/ops/sampling/launch.h"
 #include "engine/backends/cuda/native/context.h"
-#include "engine/backends/cuda/executor/decode_window.h"
+#include "engine/backends/cuda/native/memory.h"
+#include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/backends/cuda/executor/graph_pool_lease.h"
-#include "engine/backends/cuda/kernels/dflash2.h"
+#include "engine/backends/cuda/kernels/attention/dflash2/attention.h"
 #include "components/ggml/src/ggml-quants.h"
-#include "engine/models/source/hf_source.h"
+#include "engine/models/source/gguf_source.h"
+#include "engine/weights/prepare/gguf_weight.h"
+#include "engine/generation/decode.h"
+#include "engine/config.h"
+#include "engine/memory/budget.h"
+#include "engine/state/session/cache.h"
+#include "engine/weights/memory.h"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -26,6 +34,31 @@
 
 namespace {
 void require(bool condition, const char* message) { if (!condition) throw std::runtime_error(message); }
+
+template<class Body, class Release>
+void capture_window(tyloi::cuda::DecodeWindow& window, Body body, Release release) {
+    window.prepare_pool();
+    auto recording = window.begin_capture();
+    while (recording->next()) {
+        bool warm = false;
+        try {
+            body();
+            warm = recording->finish();
+        } catch (...) {
+            const auto failure = std::current_exception();
+            if (!recording->retry(failure)) std::rethrow_exception(failure);
+            warm = true;
+        }
+        if (warm) {
+            release();
+            recording->release_warm_outputs();
+            recording->pause();
+            recording->resume();
+        }
+    }
+    recording->complete();
+}
+
 void check_draft_inputs() {
     namespace df=tyloi::cuda::dflash2;
     const auto context=tyloi::cuda::default_context(mfq_current_cuda_device());
@@ -45,7 +78,7 @@ void check_draft_inputs() {
             for(int r=0;r<rows;++r)require(y[r+1]==start+r && (r==0 || x[r+1]==-7),"Draft positions or mask IDs differ");
         };
         run();compare(42);++cases;
-        tyloi::cuda::DecodeWindow graph(stream);graph.capture(run,[]{});
+        tyloi::cuda::DecodeWindow graph(stream);capture_window(graph,run,[]{});
         for(int64_t token:{int64_t(0),int64_t(17),int64_t(248319)}) {
             anchor.copy_(::tyloi::cuda::full({1},token,options));graph.run();compare(token);++replays;
         }
@@ -76,7 +109,7 @@ void check_draft_inputs() {
             };
             run();compare();++cases;
             if(rows==8 && width==257) {
-                tyloi::cuda::DecodeWindow graph(stream);graph.capture(run,[]{});
+                tyloi::cuda::DecodeWindow graph(stream);capture_window(graph,run,[]{});
                 for(float factor:{.91f,-.37f,0.f}){input.copy_(saved*factor);graph.run();compare();++replays;}
             }
         }
@@ -86,26 +119,24 @@ void check_draft_inputs() {
     std::cout<<"Draft preparation tails/types/guards cases="<<cases<<" changing graph replays="<<replays<<" PASS\n";
 }
 void check_dense_target_hidden() {
-    const auto context=tyloi::cuda::default_context(mfq_current_cuda_device());
+    using tyloi::models::TargetTaps;
+    const tyloi::Device device(tyloi::kCUDA, mfq_current_cuda_device());
+    const std::array<std::int64_t, 3> layers{1,4,7};
     int cases=0;
     for(int rows:{1,3,17})for(auto dtype:{::tyloi::kFloat16,::tyloi::kFloat32}) {
-        tyloi::cuda::Qwen35Model target;
-        const auto options=::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kFloat32);
+        const auto options=::tyloi::TensorOptions().device(device).dtype(::tyloi::kFloat32);
         auto hidden=::tyloi::cuda::arange(rows*32,options).reshape({1,rows,32}).to(dtype);
-        target.adapter_begin_forward(true);
-        require(target.adapter_raw_hidden(hidden,{ }).data_ptr()==hidden.data_ptr(),
+        require(TargetTaps({},1,device).finish(hidden).dense().data_ptr()==hidden.data_ptr(),
             "Dense target without external draft changed its raw hidden state");
-        target.hidden_capture=std::make_shared<tyloi::cuda::Qwen35HiddenCapture>();
-        target.hidden_capture->layers={1,4,7};
         for(int pass=0;pass<2;++pass) {
-            target.adapter_begin_forward(true);
+            TargetTaps taps(layers,1,device);
             std::vector<::tyloi::DenseTensor> expected;
             for(int layer=0;layer<8;++layer) {
                 auto value=(hidden.to(::tyloi::kFloat32)+float(layer+pass*10)).to(dtype);
-                target.adapter_capture_hidden(value);
+                taps.capture(layer,value);
                 if(layer==1 || layer==4 || layer==7)expected.push_back(value.to(::tyloi::kFloat32));
             }
-            const auto actual=target.adapter_raw_hidden(hidden,{}),reference=::tyloi::cuda::cat(expected,-1);
+            const auto actual=taps.finish(hidden).dense(),reference=::tyloi::cuda::cat(expected,-1);
             const auto actual_host=actual.cpu(),reference_host=reference.cpu();
             require(actual.sizes().vec()==std::vector<int64_t>({1,rows,96}) &&
                 actual.scalar_type()==::tyloi::kFloat32 &&
@@ -113,14 +144,11 @@ void check_dense_target_hidden() {
                 "Dense DFlash2 taps changed layer order, dtype, token rows or request contents");
             ++cases;
         }
-        target.adapter_begin_forward(true);
-        target.adapter_capture_hidden(hidden);
+        TargetTaps incomplete(layers,1,device);
+        incomplete.capture(1,hidden);
         bool rejected=false;
-        try{(void)target.adapter_raw_hidden(hidden,{});}catch(const std::exception&){rejected=true;}
+        try{(void)incomplete.finish(hidden);}catch(const std::exception&){rejected=true;}
         require(rejected,"Dense DFlash2 accepted missing target layers");
-        target.adapter_begin_forward(false);
-        require(target.adapter_raw_hidden(hidden,{}).data_ptr()==hidden.data_ptr(),
-            "Ordinary dense decoding retained external draft taps");
         ++cases;
     }
     std::cout<<"Dense DFlash2 target taps order/dtype/multiple requests/disabled/missing layers cases="<<cases<<" PASS\n";
@@ -403,7 +431,7 @@ void check_mapped_selector(bool staged=false) {
     for(int rank:{1,33,256})for(int count:{1,16,64}) {
         constexpr int vocab=1024;
         auto source=pattern({2,vocab,rank}).to(::tyloi::kBFloat16);
-        Tensor pinned;void* alias=nullptr;
+        tyloi::DenseTensor pinned;void* alias=nullptr;
         if(!staged) {
             pinned=::tyloi::cuda::empty(source.sizes(),source.options().pinned_memory(true));pinned.copy_(source);
             TYLOINFER_NATIVE_CUDA_CHECK(cudaHostGetDevicePointer(&alias,pinned.data_ptr(),0));
@@ -418,7 +446,7 @@ void check_mapped_selector(bool staged=false) {
         }
         auto compact=compact_host.to(::tyloi::kCUDA),previous=::tyloi::cuda::zeros({1},compact.options());
         auto actual=::tyloi::cuda::full({vocab},-INFINITY,hidden.options()),expected=::tyloi::cuda::empty_like(actual);
-        const auto launch=[&](const std::uint16_t* pre,const std::uint16_t* post,Tensor& out,bool compact_successor=false) {
+        const auto launch=[&](const std::uint16_t* pre,const std::uint16_t* post,tyloi::DenseTensor& out,bool compact_successor=false) {
             selector_logits(compact.data_ptr<std::int64_t>(),count,previous.data_ptr<std::int64_t>(),pre,post,
                 hidden.data_ptr<float>(),out.data_ptr<float>(),rank,vocab,stream,compact_successor);
         };
@@ -531,16 +559,16 @@ void pointwise_benchmark(bool fused) {
 }
 void check_device_enqueue() {
     using namespace tyloi::cuda;
-    const auto context=default_context();const auto stream=mfq_current_cuda_stream();context->begin_graph_pool(stream);
-    struct Release {std::shared_ptr<Context> c;cudaStream_t s;~Release(){c->end_graph_pool(s);}} release{context,stream};
+    const auto context=default_context();const auto stream=mfq_current_cuda_stream();
+    const auto lease=GraphPoolLease::acquire(context,stream);
     auto input=::tyloi::cuda::full({32},1,::tyloi::TensorOptions().device(::tyloi::kCUDA));::tyloi::DenseTensor output;
-    DecodeWindow pure(stream);pure.capture([&]{output=input+2;},[]{},[&]{output={};});
+    DecodeWindow pure(stream);capture_window(pure,[&]{output=input+2;},[&]{output={};});
     for(int value:{1,3,7}) {
         input.fill_(value);require(pure.enqueue_if_device_only(),"pure GPU window did not enqueue asynchronously");
         require(output.cpu().data_ptr<float>()[0]==value+2,"asynchronous graph returned stale activation contents");
     }
     int notifications=0;DecodeWindow host(stream);
-    host.capture([&]{output=input+3;host.enroll({&notifications,[]{},[&]{++notifications;},[]{},[]{}});},[]{},[&]{output={};});
+    capture_window(host,[&]{output=input+3;host.enroll({&notifications,[]{},[&]{++notifications;},[]{},[]{}});},[&]{output={};});
     const int before=notifications;
     require(!host.enqueue_if_device_only() && notifications==before,"asynchronous enqueue discarded required host tasks");
     host.run();require(notifications==before+1,"host window failed after declining asynchronous enqueue");
@@ -1171,23 +1199,137 @@ struct ContextOverlapMode {
     }
     ~ContextOverlapMode(){set(present?old.c_str():nullptr);}
 };
+
+using tyloi::DenseTensor;
+using tyloi::Device;
+using tyloi::Tensor;
+namespace ops = tyloi::ops;
+namespace draft_model = tyloi::models::dflash2;
+
+class DraftTarget final : public tyloi::models::CausalModel {
+public:
+    Tensor table, head;
+    tyloi::models::Info info() const override { return {}; }
+    MfqModelCapabilities capabilities() const override { return {}; }
+    tyloi::engine::Metrics metrics() const override { return {}; }
+    std::unique_ptr<tyloi::models::State> make_state() const override { return {}; }
+    tyloi::StepSequence<tyloi::models::Prepared> prepare(const std::vector<std::int64_t>&,
+            const MfqMultimodalInput&, tyloi::models::State&) const override { return {}; }
+    Tensor embedding(const Tensor& ids, int) const override { return ops::embedding(ids, table); }
+    Tensor normalize(const Tensor& hidden, std::int64_t, std::int64_t) const override { return hidden; }
+    Tensor softcap(const Tensor& logits) const override { return logits; }
+    Tensor logits(const Tensor& hidden, bool, tyloi::models::LogitPrecision) const override {
+        return ops::project(hidden, head);
+    }
+    Tensor forward(tyloi::models::Input, tyloi::models::State&,
+            const tyloi::models::ForwardOptions&) const override {
+        throw std::logic_error("Draft fixture only exposes its embedding and output head");
+    }
+};
+
+struct DraftExecution {
+    tyloi::cuda::Executor& executor = tyloi::cuda::Executor::current();
+    Device device{tyloi::kCUDA, mfq_current_cuda_device()};
+    tyloi::engine::SessionCache sessions{{}, {}};
+    tyloi::weights::Memory memory;
+    tyloi::weights::Cache weights;
+    tyloi::engine::Budget budget{executor, memory, weights, sessions, device};
+
+    DraftExecution() { executor.bind_budget(&budget); }
+    ~DraftExecution() { executor.bind_budget(nullptr); }
+
+    template<class T>
+    T run(tyloi::StepSequence<T> job, int& captures, std::size_t& workspace) {
+        tyloi::engine::Capture capture(executor, weights, budget, device);
+        std::optional<T> result;
+        captures = 0;
+        workspace = 0;
+        while (auto step = job.next()) {
+            if (step.graph) {
+                captures += step.graph->phase == tyloi::GraphPhase::ready;
+                for (const auto& [target, bytes] : step.graph->growth)
+                    if (target == device) workspace = std::max(workspace, bytes);
+                capture.step(*step.graph);
+            }
+            if (step.value) result = std::move(*step.value);
+        }
+        capture.finish();
+        require(result.has_value(), "Draft produced no numeric result");
+        return std::move(*result);
+    }
+};
+
+class DraftCase {
+public:
+    DraftCase(DraftExecution& execution, const DraftTarget& target,
+            const std::filesystem::path& directory, int hidden = 64, int vocabulary = 1024, int layers = 1)
+        : execution_(execution), target_(target),
+          draft_(draft_model::load(target, directory, execution.device, hidden, vocabulary, layers)),
+          state_(draft_->make_state()) {
+        reset();
+    }
+
+    const auto& model() const { return *draft_; }
+    std::int64_t position() const { return state_->position(); }
+    void seed(const Tensor& hidden, std::int64_t end) { draft_->seed_target_context(*state_, hidden, end); }
+    void append(const Tensor& hidden, std::int64_t start) { draft_->append_target_context(*state_, hidden, start); }
+    DenseTensor block(const Tensor& anchor, int depth, const Tensor& context = {}) {
+        return execution_.run(draft_->draft_block(*state_, anchor, depth, true, context),
+            captures, workspace).dense();
+    }
+    DenseTensor select(const Tensor& logits, const Tensor& previous) {
+        return draft_->draft_next(*state_, logits, previous).dense();
+    }
+    std::vector<std::int64_t> greedy(const Tensor& anchor, int depth) {
+        const auto draft = execution_.run(draft_->greedy_draft(target_, {state_.get(), {}, anchor}, depth, {}),
+            captures, workspace);
+        return ops::read_integers(ops::slice(draft.ids, 1, 1, depth + 1));
+    }
+    MtpSessionState snapshot(std::int64_t position, const Tensor& hidden) const {
+        return draft_->capture_session_state(*state_, position, hidden);
+    }
+    bool supports_prefix() const { return draft_->supports_session_state(*state_); }
+    void restore(const MtpSessionState& snapshot) {
+        auto restore = state_->prepare_restore(snapshot);
+        execution_.budget.reserve(restore->growth());
+        restore->stage();
+        execution_.executor.submit(restore->storage());
+        execution_.executor.drain();
+        restore->publish();
+    }
+    void reset() {
+        execution_.budget.reserve(draft_->reset_growth(*state_, 1));
+        draft_->reset(*state_, 1);
+    }
+
+    int captures = 0;
+    std::size_t workspace = 0;
+
+private:
+    DraftExecution& execution_;
+    const DraftTarget& target_;
+    std::unique_ptr<draft_model::Draft> draft_;
+    std::unique_ptr<tyloi::models::MtpState> state_;
+};
+
+decltype(auto) rings(auto& snapshot) {
+    return std::get<std::vector<KvSnapshot>>(snapshot.payload);
+}
+
 void context_overlap_reference(const std::filesystem::path& directory) {
     fixture(directory,3,true);
-    CudaExecutionContext execution;
-    tyloi::cuda::Qwen4CausalLm target;target.execution=&execution;
-    target.metadata.hidden_size=64;target.metadata.vocab_size=1024;target.metadata.num_hidden_layers=1;
-    target.embed.kind=target.lm_head.kind=QuantLinearKind::Dense;
-    target.embed.dense=pattern({1024,64},.3f).to(::tyloi::kCUDA);
-    target.lm_head.dense=pattern({1024,64},.7f).to(::tyloi::kCUDA);
+    DraftExecution execution;
+    DraftTarget target;
+    target.table=pattern({1024,64},.3f).to(execution.device);
+    target.head=pattern({1024,64},.7f).to(execution.device);
     GraphMode graphs("0");ContextOverlapMode overlap("0");
-    auto eager=tyloi::cuda::dflash2::load(execution,target,directory);
-    GraphMode::set("1");auto serial=tyloi::cuda::dflash2::load(execution,target,directory);
-    ContextOverlapMode::set("1");auto parallel=tyloi::cuda::dflash2::load(execution,target,directory);
+    auto eager=std::make_unique<DraftCase>(execution,target,directory);
+    GraphMode::set("1");auto serial=std::make_unique<DraftCase>(execution,target,directory);
+    ContextOverlapMode::set("1");auto parallel=std::make_unique<DraftCase>(execution,target,directory);
     const auto history=pattern({1,35,64},.1f).to(::tyloi::kCUDA);
-    GraphMode::set("0");eager->seed_target_context(history,35);
-    GraphMode::set("1");serial->seed_target_context(history,35);parallel->seed_target_context(history,35);
+    GraphMode::set("0");eager->seed(history,35);
+    GraphMode::set("1");serial->seed(history,35);parallel->seed(history,35);
     const auto anchor=::tyloi::cuda::full({1,1},3,history.options().dtype(::tyloi::kInt64));
-    const MtpTarget projection(target);
     const auto exact=[](const ::tyloi::DenseTensor& a,const ::tyloi::DenseTensor& b,const char* message) {
         const auto x=a.cpu().contiguous(),y=b.cpu().contiguous();
         require(x.scalar_type()==y.scalar_type() && x.sizes()==y.sizes() &&
@@ -1195,111 +1337,108 @@ void context_overlap_reference(const std::filesystem::path& directory) {
     };
     // Prompt splitting must not switch the draft's arithmetic. The same raw
     // features and absolute positions must produce the same committed rings.
-    auto partitioned=tyloi::cuda::dflash2::load(execution,target,directory);
+    auto partitioned=std::make_unique<DraftCase>(execution,target,directory);
     for(int offset=0;offset<history.size(1);offset+=8)
-        partitioned->append_target_context(history.narrow(1,offset,std::min<int64_t>(8,history.size(1)-offset)),offset);
+        partitioned->append(history.narrow(1,offset,std::min<int64_t>(8,history.size(1)-offset)),offset);
     const auto seed_last=history.narrow(1,history.size(1)-1,1);
-    const auto bulk_state=serial->capture_session_state(history.size(1),seed_last);
-    const auto split_state=partitioned->capture_session_state(history.size(1),seed_last);
-    for(std::size_t layer=0;layer<bulk_state.qwen4_blocks.size();++layer) {
-        exact(bulk_state.qwen4_blocks[layer].keys,split_state.qwen4_blocks[layer].keys,
+    const auto bulk_state=serial->snapshot(history.size(1),seed_last);
+    const auto split_state=partitioned->snapshot(history.size(1),seed_last);
+    for(std::size_t layer=0;layer<rings(bulk_state).size();++layer) {
+        exact(rings(bulk_state)[layer].k.dense(),rings(split_state)[layer].k.dense(),
             "DFlash2 prompt splitting changed the committed K ring");
-        exact(bulk_state.qwen4_blocks[layer].values,split_state.qwen4_blocks[layer].values,
+        exact(rings(bulk_state)[layer].v.dense(),rings(split_state)[layer].v.dense(),
             "DFlash2 prompt splitting changed the committed V ring");
     }
     partitioned.reset();
     int64_t position=35;int step=0;
     for(int rows:{1,4,2,3,8,1,7,4,2,3,1,8,5,6,2,4}) {
         const auto features=pattern({1,rows,64},.31f*(++step)).to(::tyloi::kCUDA);
-        GraphMode::set("0");eager->append_target_context(features,position);
-        const auto expected=eager->draft_block(projection,anchor,3).clone();
-        GraphMode::set("1");serial->append_target_context(features,position);
-        const auto baseline=serial->draft_block(projection,anchor,3).clone();
-        parallel->append_target_context_for_draft(features,position);
-        const auto actual=parallel->draft_block(projection,anchor,3).clone();
-        const bool initialized=parallel->take_graph_initialization();
-        if(step==1)require(initialized,"DFlash2 initial context graph preparation was not reported");
-        else if(step<=7)require(!initialized,"DFlash2 captured another draft graph when only the committed row count changed");
+        GraphMode::set("0");eager->append(features,position);
+        const auto expected=eager->block(anchor,3).clone();
+        GraphMode::set("1");ContextOverlapMode::set("0");serial->append(features,position);
+        const auto baseline=serial->block(anchor,3).clone();
+        ContextOverlapMode::set("1");
+        const auto actual=parallel->block(anchor,3,features).clone();
+        const bool graph=tyloi::cuda::default_context()->supports_async_allocations();
+        require(parallel->captures==int(graph && (step==1 || step==5 || step==10)),
+            "DFlash2 graph reuse did not follow committed ring ownership");
         // No host copy between parallel append and block launch: the event
         // edges themselves must protect its attention reads of the KV rings.
         exact(expected,baseline,"DFlash2 serial graph changed the nonzero-attention eager result");
         exact(expected,actual,"DFlash2 overlapped block read stale or partially updated KV");
         position+=rows;const auto last=features.narrow(1,rows-1,1);
-        const auto saved=eager->capture_session_state(position,last);
-        const auto state=parallel->capture_session_state(position,last);
+        const auto saved=eager->snapshot(position,last);
+        const auto state=parallel->snapshot(position,last);
         for(int layer=0;layer<3;++layer) {
-            exact(saved.qwen4_blocks[layer].keys,state.qwen4_blocks[layer].keys,"DFlash2 overlapped key ring differs");
-            exact(saved.qwen4_blocks[layer].values,state.qwen4_blocks[layer].values,"DFlash2 overlapped value ring differs");
+            exact(rings(saved)[layer].k.dense(),rings(state)[layer].k.dense(),"DFlash2 overlapped key ring differs");
+            exact(rings(saved)[layer].v.dense(),rings(state)[layer].v.dense(),"DFlash2 overlapped value ring differs");
         }
         if(step==1) {
             auto empty=saved;
-            for(auto& layer:empty.qwen4_blocks) {
-                layer.keys=::tyloi::cuda::zeros(layer.keys.sizes(),layer.keys.options());
-                layer.values=::tyloi::cuda::zeros(layer.values.sizes(),layer.values.options());
+            for(auto& layer:rings(empty)) {
+                layer.k=::tyloi::cuda::zeros(layer.k.dense().sizes(),layer.k.dense().options());
+                layer.v=::tyloi::cuda::zeros(layer.v.dense().sizes(),layer.v.dense().options());
             }
-            serial->restore_session_state(empty);
-            const auto missing=serial->draft_block(projection,anchor,3);
+            serial->restore(empty);
+            const auto missing=serial->block(anchor,3);
             require((missing-expected).abs().max().item<float>()>1e-6f,
                 "DFlash2 overlap fixture failed to make logits depend on committed KV");
-            serial->restore_session_state(saved);
+            serial->restore(saved);
         }
         if(step==4 || step==9) {
             {
                 const MfqCudaStreamGuard other(mfq_get_stream_from_pool(false,0));
-                parallel->reset();parallel->restore_session_state(saved);
+                parallel->reset();parallel->restore(saved);
             }
             // Restore writes ran on another stream; the next block must wait
             // for those writes even though its last update used per-layer gates.
-            exact(expected,parallel->draft_block(projection,anchor,3),"DFlash2 cross-stream prefix restore raced draft attention");
-            // A draft immediately after restore has no pending context batch
-            // and may prepare its separate standalone graph. Consume that
-            // maintenance event before checking the next commit width.
-            (void)parallel->take_graph_initialization();
+            exact(expected,parallel->block(anchor,3),"DFlash2 cross-stream prefix restore raced draft attention");
         }
         if(step==7) {
             const auto next=pattern({1,2,64},1.7f).to(::tyloi::kCUDA);
             for(int row=0;row<2;++row) {
-                GraphMode::set("0");eager->append_target_context(next.narrow(1,row,1),position+row);
-                GraphMode::set("1");serial->append_target_context(next.narrow(1,row,1),position+row);
-                parallel->append_target_context_for_draft(next.narrow(1,row,1),position+row);
+                GraphMode::set("0");eager->append(next.narrow(1,row,1),position+row);
+                GraphMode::set("1");serial->append(next.narrow(1,row,1),position+row);
             }
+            (void)parallel->block(anchor,3,next);
             position+=2;
         }
     }
     parallel.reset();serial.reset();eager.reset();
     std::cout<<"DFlash2 three-layer context overlap exact eager/serial logits and KV, ring wraps, consecutive commits, cross-stream prefix restore PASS\n";
 }
-void context_graph_reference(CudaExecutionContext& execution,tyloi::cuda::Qwen4CausalLm& target,
+void context_graph_reference(DraftExecution& execution,const DraftTarget& target,
     const std::filesystem::path& directory) {
-    GraphMode mode("0");auto eager=tyloi::cuda::dflash2::load(execution,target,directory);
-    auto graphed=tyloi::cuda::dflash2::load(execution,target,directory);
+    GraphMode mode("0");auto eager=std::make_unique<DraftCase>(execution,target,directory);
+    auto graphed=std::make_unique<DraftCase>(execution,target,directory);
     const auto options=::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kFloat32);
     auto history=::tyloi::cuda::full({1,33,64},.2,options);
-    eager->seed_target_context(history,33);graphed->seed_target_context(history,33);
+    const auto anchor=tyloi::cuda::full({1,1},3,options.dtype(tyloi::kInt64));
+    eager->seed(history,33);graphed->seed(history,33);
     int64_t position=33;int step=0;
     for(int rows:{1,4,2,1,4}) {
         auto features=::tyloi::cuda::full({1,rows,64},(++step%2)?.3:-.4,options);
-        GraphMode::set("0");eager->append_target_context(features,position);
-        GraphMode::set("1");graphed->append_target_context(features,position);position+=rows;
+        GraphMode::set("0");eager->append(features,position);
+        GraphMode::set("1");(void)graphed->block(anchor,1,features);position+=rows;
         auto last=features.narrow(1,rows-1,1);
-        const auto expected=eager->capture_session_state(position,last),actual=graphed->capture_session_state(position,last);
+        const auto expected=eager->snapshot(position,last),actual=graphed->snapshot(position,last);
         const auto bits=[](const ::tyloi::DenseTensor& a,const ::tyloi::DenseTensor& b) {
             const auto x=a.cpu(),y=b.cpu();return x.nbytes()==y.nbytes() && !std::memcmp(x.data_ptr(),y.data_ptr(),x.nbytes());
         };
-        require(bits(expected.qwen4_blocks[0].keys,actual.qwen4_blocks[0].keys) &&
-                bits(expected.qwen4_blocks[0].values,actual.qwen4_blocks[0].values),
+        require(bits(rings(expected)[0].k.dense(),rings(actual)[0].k.dense()) &&
+                bits(rings(expected)[0].v.dense(),rings(actual)[0].v.dense()),
                 "DFlash2 context graph changed committed rings or reused stale positions/activations");
-        require(actual.qwen4_blocks[0].values.abs().max().item<float>()>0,
+        require(rings(actual)[0].v.dense().abs().max().item<float>()>0,
                 "DFlash2 context graph fixture did not exercise nonzero KV writes");
         if(step==2 || step==3) {
-            const auto expected_keys=expected.qwen4_blocks[0].keys.cpu(),expected_values=expected.qwen4_blocks[0].values.cpu();
+            const auto expected_keys=rings(expected)[0].k.dense().cpu(),expected_values=rings(expected)[0].v.dense().cpu();
             const tyloi::cuda::StreamGuard other(tyloi::cuda::stream_from_pool());
-            const auto snapshot=graphed->capture_session_state(position,last);
-            require(bits(snapshot.qwen4_blocks[0].keys,expected_keys) && bits(snapshot.qwen4_blocks[0].values,expected_values),
+            const auto snapshot=graphed->snapshot(position,last);
+            require(bits(rings(snapshot)[0].k.dense(),expected_keys) && bits(rings(snapshot)[0].v.dense(),expected_values),
                 "DFlash2 asynchronous context snapshot raced another stream");
-            if(step==3){graphed->reset();graphed->restore_session_state(expected);}
+            if(step==3){graphed->reset();graphed->restore(expected);}
         }
-        if(step==3)eager->restore_session_state(expected);
+        if(step==3)eager->restore(expected);
     }
     graphed.reset();eager.reset();
     std::cout<<"DFlash2 changing context graphs M1/2/4 + restored prefix exact KV bytes PASS\n";
@@ -1307,7 +1446,17 @@ void context_graph_reference(CudaExecutionContext& execution,tyloi::cuda::Qwen4C
 void model_parity(const std::filesystem::path& directory,const std::filesystem::path& case_path,
                   const std::filesystem::path& real_head={},bool benchmark_overlap=false,bool overlap_parity=false) {
     using namespace tyloi::cuda;
-    const auto config=tyloi::cuda::dflash2::Config::load(directory);
+    nlohmann::json json;
+    std::ifstream config_file(directory/"config.json");
+    require(bool(config_file>>json),"DFlash2 parity draft config missing");
+    const auto& d=json.at("dflash_config");
+    const struct {
+        int hidden,vocabulary,block,mask;
+        std::vector<std::int64_t> target_layers;
+    } config{json.at("hidden_size"),json.at("vocab_size"),d.at("block_size"),d.at("mask_token_id"),
+        d.at("target_layer_ids").get<std::vector<std::int64_t>>()};
+    require(!config.target_layers.empty() && config.hidden>0 && config.block>1 &&
+        config.mask>=0 && config.mask<config.vocabulary,"DFlash2 parity draft config differs");
     std::ifstream file(case_path,std::ios::binary);int32_t header[4]{};
     require(bool(file.read(reinterpret_cast<char*>(header),sizeof(header))),"DFlash2 parity case header missing");
     const int rows=header[0],anchor=header[1],vocabulary=header[2],width=config.hidden;
@@ -1319,46 +1468,44 @@ void model_parity(const std::filesystem::path& directory,const std::filesystem::
     const int64_t head_bytes=int64_t(vocabulary)*(width/32)*34;
     file.seekg(int64_t(vocabulary)*sizeof(int32_t)+head_bytes+(config.block-1)*(sizeof(int32_t)+sizeof(float)),std::ios::cur);
     require(bool(file.read(reinterpret_cast<char*>(reference.data()),reference.size()*sizeof(float))),"DFlash2 parity reference rows missing");
-    CudaExecutionContext execution;Qwen4CausalLm target;target.execution=&execution;
-    target.metadata.hidden_size=width;target.metadata.vocab_size=config.vocabulary;
-    target.metadata.num_hidden_layers=config.target_layers.back()+1;
-    target.embed.kind=target.lm_head.kind=QuantLinearKind::Dense;
+    DraftExecution execution;
+    DraftTarget target;
     const auto options=::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kFloat16);
-    target.embed.dense=::tyloi::cuda::zeros({config.vocabulary,width},options);
+    target.table=::tyloi::cuda::zeros({config.vocabulary,width},options);
     auto embeddings=::tyloi::cuda::tensor(embedding).reshape({2,width}).to(::tyloi::kCUDA).to(::tyloi::kFloat16);
-    target.embed.dense.select(0,anchor).copy_(embeddings.select(0,0));
-    target.embed.dense.select(0,config.mask).copy_(embeddings.select(0,1));
+    target.table.dense().select(0,anchor).copy_(embeddings.select(0,0));
+    target.table.dense().select(0,config.mask).copy_(embeddings.select(0,1));
     // An identity target head reveals the already normalized draft rows in
     // its first H logits, without adding a production debugging API.
     if(real_head.empty()) {
-        target.lm_head.dense=::tyloi::cuda::zeros({config.vocabulary,width},options);
+        target.head=::tyloi::cuda::zeros({config.vocabulary,width},options);
         auto identity=::tyloi::cuda::zeros({width,width},options.device(::tyloi::kCPU).dtype(::tyloi::kFloat32));
         for(int i=0;i<width;++i)identity.data_ptr<float>()[int64_t(i)*(width+1)]=1.f;
-        target.lm_head.dense.narrow(0,0,width).copy_(identity.to(::tyloi::kCUDA).to(::tyloi::kFloat16));
+        target.head.dense().narrow(0,0,width).copy_(identity.to(::tyloi::kCUDA).to(::tyloi::kFloat16));
     } else {
         tyloi::models::GgufSource source(real_head);
-        target.lm_head.kind=QuantLinearKind::Gguf;
-        target.lm_head.gguf=load_gguf_weight(source,"model.output.weight",target.embed.dense.get_device());
-        require(target.lm_head.gguf.out==config.vocabulary && target.lm_head.gguf.neuron_len==width,
+        auto head=tyloi::weights::load_gguf(source,"model.output.weight",execution.device);
+        require(head.out==config.vocabulary && head.neuron_len==width,
             "DFlash2 parity target head geometry differs");
         if(!benchmark_overlap && !overlap_parity) {
-            const auto packed=target.lm_head.gguf.packed.cpu();
+            const auto packed=head.packed.cpu();
             std::ofstream output(case_path.parent_path()/"target-head.bin",std::ios::binary);
             output.write(static_cast<const char*>(packed.data_ptr()),packed.nbytes());
             require(bool(output),"Could not export target head for Strata parity");
         }
-        std::cout<<"parity_head type="<<int(target.lm_head.gguf.type)<<" vocabulary="<<config.vocabulary<<'\n';
+        std::cout<<"parity_head type="<<int(head.type)<<" vocabulary="<<config.vocabulary<<'\n';
+        target.head=Tensor{std::make_shared<tyloi::GgmlQuantizedTensor>(std::move(head))};
     }
     const auto history=::tyloi::cuda::tensor(taps).reshape({1,rows,width*int64_t(config.target_layers.size())}).to(::tyloi::kCUDA);
     auto id=::tyloi::cuda::tensor(std::vector<int64_t>{anchor}).reshape({1,1}).to(::tyloi::kCUDA);
     if(overlap_parity) {
+        require(rows>=tyloi::cuda::dflash2::kQ8TileRows,"DFlash2 parity history is too short");
         GraphMode graphs("0");ContextOverlapMode overlap("0");
-        auto eager=tyloi::cuda::dflash2::load(execution,target,directory);
-        ContextOverlapMode::set("1");auto combined=tyloi::cuda::dflash2::load(execution,target,directory);
+        auto eager=std::make_unique<DraftCase>(execution,target,directory,width,config.vocabulary,int(config.target_layers.back()+1));
+        ContextOverlapMode::set("1");auto combined=std::make_unique<DraftCase>(execution,target,directory,width,config.vocabulary,int(config.target_layers.back()+1));
         const int64_t start=int64_t(rows)+header[3];
-        eager->seed_target_context(history,start);combined->seed_target_context(history,start);
-        const MtpTarget projection(target);
-        const auto exact=[](const ::tyloi::DenseTensor& a,const ::tyloi::DenseTensor& b,const char* message) {
+        eager->seed(history,start);combined->seed(history,start);
+            const auto exact=[](const ::tyloi::DenseTensor& a,const ::tyloi::DenseTensor& b,const char* message) {
             const auto x=a.cpu().contiguous(),y=b.cpu().contiguous();
             require(x.scalar_type()==y.scalar_type() && x.sizes()==y.sizes() &&
                 !std::memcmp(x.data_ptr(),y.data_ptr(),x.nbytes()),message);
@@ -1366,20 +1513,20 @@ void model_parity(const std::filesystem::path& directory,const std::filesystem::
         for(int step=0;step<16;++step) {
             const int count=1+step%tyloi::cuda::dflash2::kQ8TileRows;
             const auto features=history.narrow(1,(step*13)%(rows-count+1),count);
-            GraphMode::set("0");eager->append_target_context(features,eager->cache_position());
-            const auto expected=eager->draft_block(projection,id,std::min(3,eager->maximum_draft_depth())).clone();
-            GraphMode::set("1");combined->append_target_context_for_draft(features,combined->cache_position());
-            const auto actual=combined->draft_block(projection,id,std::min(3,combined->maximum_draft_depth())).clone();
+            GraphMode::set("0");eager->append(features,eager->position());
+            const auto expected=eager->block(id,std::min(3,eager->model().maximum_draft_depth())).clone();
+            GraphMode::set("1");ContextOverlapMode::set("1");
+            const auto actual=combined->block(id,std::min(3,combined->model().maximum_draft_depth()),features).clone();
             exact(expected,actual,"Real DFlash2 fixed-context graph changed draft logits");
-            require(combined->take_graph_initialization()==(step==0),
+            require(combined->captures==int(step==0 && default_context()->supports_async_allocations()),
                 "Real DFlash2 commit width caused additional graph preparation");
             const auto last=features.narrow(1,count-1,1);
-            const auto reference=eager->capture_session_state(eager->cache_position(),last);
-            const auto state=combined->capture_session_state(combined->cache_position(),last);
-            for(std::size_t layer=0;layer<reference.qwen4_blocks.size();++layer) {
-                exact(reference.qwen4_blocks[layer].keys,state.qwen4_blocks[layer].keys,
+            const auto reference=eager->snapshot(eager->position(),last);
+            const auto state=combined->snapshot(combined->position(),last);
+            for(std::size_t layer=0;layer<rings(reference).size();++layer) {
+                exact(rings(reference)[layer].k.dense(),rings(state)[layer].k.dense(),
                     "Real DFlash2 padded commit changed K or an untouched ring cell");
-                exact(reference.qwen4_blocks[layer].values,state.qwen4_blocks[layer].values,
+                exact(rings(reference)[layer].v.dense(),rings(state)[layer].v.dense(),
                     "Real DFlash2 padded commit changed V or an untouched ring cell");
             }
         }
@@ -1387,20 +1534,21 @@ void model_parity(const std::filesystem::path& directory,const std::filesystem::
         return;
     }
     if(benchmark_overlap) {
+        require(rows>=4,"DFlash2 parity history is too short");
         GraphMode graphs("1");ContextOverlapMode overlap("0");
-        std::array<std::unique_ptr<MtpModule>,2> drafts;
-        drafts[0]=tyloi::cuda::dflash2::load(execution,target,directory);
-        ContextOverlapMode::set("1");drafts[1]=tyloi::cuda::dflash2::load(execution,target,directory);
-        for(auto& draft:drafts)draft->seed_target_context(history,int64_t(rows)+header[3]);
-        const MtpTarget projection(target);const auto stream=mfq_current_cuda_stream();
+        std::array<std::unique_ptr<DraftCase>,2> drafts;
+        drafts[0]=std::make_unique<DraftCase>(execution,target,directory,width,config.vocabulary,int(config.target_layers.back()+1));
+        ContextOverlapMode::set("1");drafts[1]=std::make_unique<DraftCase>(execution,target,directory,width,config.vocabulary,int(config.target_layers.back()+1));
+        for(auto& draft:drafts)draft->seed(history,int64_t(rows)+header[3]);
+        const auto stream=mfq_current_cuda_stream();
         std::vector<::tyloi::DenseTensor> expected;float median[2]{};
-        const auto round=[&](MtpModule& draft,int iteration) {
+        const auto round=[&](DraftCase& draft,int iteration) {
             const int count=1+iteration%4;
             const auto features=history.narrow(1,(iteration*13)%(rows-count+1),count);
-            draft.append_target_context_for_draft(features,draft.cache_position());
-            return draft.draft_block(projection,id,3);
+            return draft.block(id,3,features);
         };
         for(int mode=0;mode<2;++mode) {
+            ContextOverlapMode::set(mode ? "1" : "0");
             for(int i=0;i<16;++i) {
                 const auto logits=round(*drafts[mode],i);
                 if(i>=12) {
@@ -1424,12 +1572,13 @@ void model_parity(const std::filesystem::path& directory,const std::filesystem::
         drafts[1].reset();drafts[0].reset();
         std::cout<<"dflash_context_draft_block_gain percent="<<100.f*(median[0]-median[1])/median[0]<<'\n';return;
     }
-    auto draft=tyloi::cuda::dflash2::load(execution,target,directory);
-    draft->seed_target_context(history,int64_t(rows)+header[3]);
-    const int count=real_head.empty()?std::min(3,draft->maximum_draft_depth()):draft->maximum_draft_depth();
+    auto draft=std::make_unique<DraftCase>(execution,target,directory,width,config.vocabulary,int(config.target_layers.back()+1));
+    draft->seed(history,int64_t(rows)+header[3]);
+    const auto maximum=draft->model().maximum_draft_depth();
+    const int count=real_head.empty()?std::min(3,maximum):maximum;
     if(!real_head.empty()) {
-        const auto logits=draft->draft_block(MtpTarget(target),id,count).contiguous().cpu();
-        const auto tokens=draft->draft_greedy_tokens(id);
+        const auto logits=draft->block(id,count).contiguous().cpu();
+        const auto tokens=draft->greedy(id,count);
         nlohmann::json report{{"tokens",tokens},{"position",int64_t(rows)+header[3]},{"requested",count}};
         std::ofstream(case_path.parent_path()/"native-head.json")<<report.dump(2)<<'\n';
         std::ofstream output(case_path.parent_path()/"native-head-logits.f32",std::ios::binary);
@@ -1438,7 +1587,7 @@ void model_parity(const std::filesystem::path& directory,const std::filesystem::
         std::cout<<"DFlash2 real input and target head "<<report.dump()<<'\n';
         return;
     }
-    const auto logits=draft->draft_block(MtpTarget(target),id,count).narrow(-1,0,width).contiguous().cpu();
+    const auto logits=draft->block(id,count).narrow(-1,0,width).contiguous().cpu();
     double minimum=1.;
     for(int row=0;row<count;++row) {
         double dot=0,aa=0,bb=0;
@@ -1454,100 +1603,101 @@ void model_parity(const std::filesystem::path& directory,const std::filesystem::
 }
 void run(const std::filesystem::path& directory,bool shared_pool=false) {
     fixture(directory);
-    CudaExecutionContext execution;
-    tyloi::cuda::Qwen4CausalLm target;
-    target.execution = &execution;
-    target.metadata.hidden_size = 64; target.metadata.vocab_size = 1024; target.metadata.num_hidden_layers = 1;
-    target.embed.kind = target.lm_head.kind = QuantLinearKind::Dense;
+    DraftExecution execution;
+    DraftTarget target;
     const auto options = ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kFloat32);
-    target.embed.dense = ::tyloi::cuda::full({1024,64}, .01, options);
+    target.table = ::tyloi::cuda::full({1024,64}, .01, options);
     auto head = ::tyloi::cuda::full({1024,64}, -1000. / 64, options.device(::tyloi::kCPU));
     for (int rank = 0; rank < 15; ++rank) head.select(0, 700 + rank).fill_((15.f - rank) / 64);
     head.select(0, 777).fill_(0);
-    target.lm_head.dense = head.to(::tyloi::kCUDA);
+    target.head = head.to(::tyloi::kCUDA);
     const auto graph_context=tyloi::cuda::default_context();
-    if(shared_pool)graph_context->begin_graph_pool(mfq_current_cuda_stream());
+    const auto pool=shared_pool ? tyloi::cuda::GraphPoolLease::acquire(graph_context,mfq_current_cuda_stream()) : nullptr;
     context_graph_reference(execution,target,directory);
-    int workspace_notifications=0;
-    auto draft = tyloi::cuda::dflash2::load(execution, target, directory);
-    draft->decode_workspace_changed=[&]{++workspace_notifications;};
-    require(draft->blockwise_drafting(), "DFlash2 block adapter missing");
-    require(!draft->extra_decode_workspace_bytes(3),"DFlash2 priced unprepared graph scratch as already resident");
+    auto draft = std::make_unique<DraftCase>(execution,target,directory);
+    require(draft->model().blockwise_drafting(), "DFlash2 block adapter missing");
     auto history = ::tyloi::cuda::zeros({1,33,64}, options);
-    draft->seed_target_context(history, 33);
-    require(draft->cache_position() == 33, "DFlash2 prompt tail did not advance");
+    draft->seed(history, 33);
+    require(draft->position() == 33, "DFlash2 prompt tail did not advance");
     bool invalid = false;
-    try { draft->append_target_context(history.narrow(1,0,1),34); } catch (const std::invalid_argument&) { invalid = true; }
-    require(invalid && draft->cache_position() == 33, "DFlash2 accepted an uncommitted context gap");
-    draft->append_target_context(history.narrow(1,0,1),33);
-    require(draft->supports_session_state(), "DFlash2 disabled prefix reuse");
-    const auto saved = draft->capture_session_state(34, history.narrow(1,0,1));
-    draft->append_target_context(history.narrow(1,0,1),34);
-    draft->restore_session_state(saved);
-    auto legacy=saved;
-    for(auto& block:legacy.qwen4_blocks){block.keys=block.keys.to(::tyloi::kFloat32);block.values=block.values.to(::tyloi::kFloat32);}
-    draft->restore_session_state(legacy);
-    const auto restored=draft->capture_session_state(34,saved.last_target_hidden);
-    for(std::size_t i=0;i<restored.qwen4_blocks.size();++i) {
-        for(const auto& pair:{std::pair{restored.qwen4_blocks[i].keys,saved.qwen4_blocks[i].keys},
-                std::pair{restored.qwen4_blocks[i].values,saved.qwen4_blocks[i].values}}) {
+    try { draft->append(history.narrow(1,0,1),34); } catch (const std::invalid_argument&) { invalid = true; }
+    require(invalid && draft->position() == 33, "DFlash2 accepted an uncommitted context gap");
+    draft->append(history.narrow(1,0,1),33);
+    require(draft->supports_prefix(), "DFlash2 disabled prefix reuse");
+    const auto saved = draft->snapshot(34, history.narrow(1,0,1));
+    draft->append(history.narrow(1,0,1),34);
+    draft->restore(saved);
+    if (draft->model().compact_kv) {
+        auto legacy = saved;
+        for (auto& layer : rings(legacy)) {
+            layer.k = ops::cast(layer.k,tyloi::kFloat32);
+            layer.v = ops::cast(layer.v,tyloi::kFloat32);
+        }
+        draft->restore(legacy);
+    }
+    auto incompatible=saved;
+    for(auto& layer:rings(incompatible)) {
+        layer.k=ops::cast(layer.k,tyloi::kFloat16);
+        layer.v=ops::cast(layer.v,tyloi::kFloat16);
+    }
+    bool rejected=false;
+    try { draft->restore(incompatible); } catch(const CudaSessionStateError&) { rejected=true; }
+    require(rejected,"DFlash2 accepted a snapshot with a different KV format");
+    const auto restored=draft->snapshot(34,saved.last_target_hidden);
+    for(std::size_t i=0;i<rings(restored).size();++i) {
+        for(const auto& pair:{std::pair{rings(restored)[i].k.dense(),rings(saved)[i].k.dense()},
+                std::pair{rings(restored)[i].v.dense(),rings(saved)[i].v.dense()}}) {
             const auto a=pair.first.cpu(),b=pair.second.cpu();
             require(a.scalar_type()==b.scalar_type() && a.nbytes()==b.nbytes() &&
-                !std::memcmp(a.data_ptr(),b.data_ptr(),a.nbytes()),"Legacy F32 draft KV failed prefix restore");
+                !std::memcmp(a.data_ptr(),b.data_ptr(),a.nbytes()),"DFlash2 failed to restore committed KV");
         }
     }
-    require(draft->cache_position() == 34 && saved.bytes > 64 * sizeof(float), "DFlash2 prefix snapshot lost its KV rings");
-    const MtpTarget projection(target);
+    require(draft->position() == 34 && saved.bytes > 64 * sizeof(float), "DFlash2 prefix snapshot lost its KV rings");
     auto previous = ::tyloi::cuda::full({1,1}, 3, options.dtype(::tyloi::kInt64));
-    auto logits = draft->draft_block(projection, previous, 3);
+    auto logits = draft->block( previous, 3);
     const auto* graph_setting=tyloi::cuda::env_lookup("TYLOINFER_DFLASH2_GRAPH");
-    const bool graph_enabled=mfq_cuda_graph_capture_supported() && graph_context->supports_async_allocations() &&
+    const bool graph_enabled=graph_context->supports_async_allocations() &&
         (!graph_setting || graph_setting[0]!='0');
-    if(graph_enabled) {
-        const auto bytes=draft->extra_decode_workspace_bytes(3),wide=draft->extra_decode_workspace_bytes(7);
-        require(bytes && *bytes>0 && wide && *wide>=*bytes && workspace_notifications>0,
-            "DFlash2 prepared graph did not publish its bounded transient requirement");
-    } else require(!draft->extra_decode_workspace_bytes(3),"DFlash2 eager path discarded its conservative reserve");
-    const auto prepared_notifications=workspace_notifications;
+    require(draft->captures==int(graph_enabled) && (draft->workspace>0)==graph_enabled,
+        "DFlash2 capture did not publish its temporary allocation requirement");
     require(logits.sizes().vec() == std::vector<int64_t>({1,3,1024}), "DFlash2 draft shape differs");
     for (int row = 0; row < 3; ++row) {
-        auto selected = draft->draft_next(logits.narrow(1,row,1), previous);
+        auto selected = draft->select(logits.narrow(1,row,1), previous);
         require(sample_greedy_cuda(selected.reshape({1,1024})).item<int64_t>() == 777,
             "DFlash2 selector ignored the predecessor/successor score");
         previous.fill_(777);
     }
     previous.fill_(3);
-    (void)draft->draft_block(projection,previous,3);
-    require(workspace_notifications==prepared_notifications,"DFlash2 restored workspace during an unchanged graph replay");
-    require(draft->draft_greedy_tokens(previous)==std::vector<int32_t>({777,777,777}),
+    (void)draft->block(previous,3);
+    require(draft->captures==0 && draft->workspace==0,"DFlash2 restored workspace during an unchanged graph replay");
+    require(draft->greedy(previous,3)==std::vector<std::int64_t>({777,777,777}),
         "DFlash2 module greedy walk lost the current compact block or anchor");
     for(int depth:{4,6,7}) {
-        require(draft->draft_block(projection,previous,depth).size(1)==depth,
+        require(draft->block(previous,depth).size(1)==depth,
             "DFlash2 eight-row block truncated a supported draft depth");
-        require(draft->draft_greedy_tokens(previous)==std::vector<int32_t>(depth,777),
+        require(draft->greedy(previous,depth)==std::vector<std::int64_t>(depth,777),
             "DFlash2 wide greedy walk lost a proposal or reused stale rows");
     }
     previous.fill_(777);
-    draft->append_target_context(history.narrow(1,0,1),34);
-    require(draft->draft_block(projection,previous,1).size(1)==1,
+    draft->append(history.narrow(1,0,1),34);
+    require(draft->block(previous,1).size(1)==1,
         "DFlash2 cached graph failed to change draft depth");
-    draft->restore_session_state(saved);
-    require(draft->draft_block(projection,previous,2).size(1)==2,
+    draft->restore(saved);
+    require(draft->block(previous,2).size(1)==2,
         "DFlash2 cached graph lost restored prefix rings");
     draft->reset();
-    require(draft->cache_position() == 0, "DFlash2 reset retained context");
-    draft->seed_target_context(history,33);
-    require(draft->draft_block(projection,previous,3).size(1)==3,
+    require(draft->position() == 0, "DFlash2 reset retained context");
+    draft->seed(history,33);
+    require(draft->block(previous,3).size(1)==3,
         "DFlash2 cached graph could not restart a fresh request");
     draft.reset();
     require(graph_context->has_graph_pool(mfq_current_cuda_stream())==shared_pool,
         "DFlash2 released another model's graph pool or retained its own");
-    if(shared_pool)graph_context->end_graph_pool(mfq_current_cuda_stream());
-    tyloi::cuda::Qwen4HiddenCapture capture;
-    capture.layers = {0,2}; capture.begin(true);
+    const std::array<std::int64_t,2> layers{0,2};
+    tyloi::models::TargetTaps capture(layers,4,execution.device);
     const auto hidden = ::tyloi::cuda::arange(48, options).reshape({1,2,24});
-    capture.capture(0, hidden, 4); capture.capture(2, hidden + 10, 4);
-    const auto combined = capture.result({});
+    capture.capture(0, hidden); capture.capture(2, hidden + 10);
+    const auto combined = capture.finish({}).dense();
     require(combined.sizes().vec() == std::vector<int64_t>({1,2,12}), "DFlash2 target feature width differs");
     const auto first = hidden.reshape({1,2,4,6}).mean(2);
     require((combined.narrow(-1,0,6)-first).abs().max().item<float>() == 0.f &&
@@ -1570,7 +1720,8 @@ int main(int argc, char** argv) {
     try {
         // Keep the stream owner alive across short, independently allocated
         // fixtures and their graph executables, including instrumented runs.
-        const auto context=tyloi::cuda::default_context(mfq_current_cuda_device());
+        tyloi::cuda::Executor executor({}, mfq_current_cuda_device());
+        auto execution = executor.enter();
         std::cout<<std::unitbuf;
         if(argc==2 && std::string(argv[1])=="--draft-input-check"){check_draft_inputs();return 0;}
         if(argc==2 && std::string(argv[1])=="--dense-target-hidden-check"){check_dense_target_hidden();return 0;}

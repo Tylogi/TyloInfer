@@ -143,7 +143,7 @@ Json system_profile(const std::string& backend) {
     utsname names{};
     if (uname(&names) == 0) { platform = names.sysname; machine = names.machine; }
 #endif
-    const auto normalized = backend == "cuda" ? "cuda" : backend == "hip" ? "rocm" : backend.empty() ? "cpu" : "unknown";
+    const auto normalized = backend == "cuda" ? "cuda" : backend == "metal" ? "metal" : backend == "hip" ? "rocm" : backend.empty() ? "cpu" : "unknown";
     const auto capacity = physical ? Json(physical) : Json(nullptr);
     return {{"platform", platform}, {"machine", machine}, {"backend", normalized}, {"cpu_name", nullptr},
         {"cpu_cores", static_cast<int>(std::max(1u, std::thread::hardware_concurrency()))},
@@ -369,10 +369,15 @@ void hub_resolve(const Services& services, const httplib::Request& request, http
     const auto body = parse_json(request); fields(body, {"reference", "fallback_provider"});
     auto name = text(body, "reference", true), fallback = text(body, "fallback_provider");
     auto selected = provider(fallback.empty() ? "huggingface" : fallback);
-    static const std::regex url(R"(https://(huggingface\.co|modelscope\.cn)/(?:models/)?([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/?)");
+    static const std::regex url(R"(https://(?:www\.)?(huggingface\.co|modelscope\.cn)/(?:models/)?([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(?:/tree/([A-Za-z0-9_.-]+))?/?(?:\?[^#]*)?(?:#.*)?)");
     std::smatch match;
-    if (std::regex_match(name, match, url)) { selected = match[1] == "huggingface.co" ? Hub::Provider::hf : Hub::Provider::ms; name = match[2]; }
-    set_json(response, repository(services.hub.info({selected, name, {}}, {request.is_connection_closed, {}})));
+    std::string revision;
+    if (std::regex_match(name, match, url)) {
+        selected = match[1] == "huggingface.co" ? Hub::Provider::hf : Hub::Provider::ms;
+        revision = match[3].str();
+        name = match[2].str();
+    }
+    set_json(response, repository(services.hub.info({selected, name, revision}, {request.is_connection_closed, {}})));
 }
 
 void hub_reuse(const Services& services, const httplib::Request& request, httplib::Response& response) {
@@ -419,6 +424,12 @@ void jobs_submit(const Services& services, const httplib::Request& request, http
     const auto body = parse_json(request); fields(body, {"kind", "payload"});
     if (!body.contains("payload")) throw ApiError(400, "invalid_request", "payload is required");
     set_json(response, services.jobs.get(submit_download_job(services.hub, services.catalog, services.jobs, text(body, "kind", true), body.at("payload"))), 202);
+}
+
+void jobs_kinds(const Services&, const httplib::Request&, httplib::Response& response) {
+    auto data = Json::array();
+    for (const auto* kind : submittable_kinds()) data.push_back({{"kind", kind}});
+    set_json(response, {{"data", std::move(data)}});
 }
 
 void job_retry(const Services& services, const httplib::Request& request, httplib::Response& response) {

@@ -30,12 +30,12 @@ class NativeStreamSignal {
 #endif
     }
 public:
-    static bool submit(std::uint32_t* mapped,cudaStream_t stream) {
+    static bool submit(std::uint32_t* mapped,cudaStream_t stream,bool probe=false) {
         const auto write=entry();
         if(!write || !mapped)return false;
         const StreamContext context(stream);
         const auto result=write(reinterpret_cast<CUstream>(stream),reinterpret_cast<CUdeviceptr>(mapped),1,0);
-        if(result==CUDA_ERROR_NOT_SUPPORTED)return false;
+        if(result==CUDA_ERROR_NOT_SUPPORTED || (probe && result==CUDA_ERROR_INVALID_VALUE))return false;
         if(result!=CUDA_SUCCESS)throw std::runtime_error("CUDA stream completion signal failed: "+std::to_string(result));
         return true;
     }

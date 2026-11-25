@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ModelDirectoryDialog } from '../../../studio/web/src/features/models/ModelDirectoryDialog.tsx';
+import { ModelDirectoryDialog } from '../../../TyloInferStudio/src/features/models/ModelDirectoryDialog.tsx';
 import { ConfirmationDialog } from './shared-primitives.jsx';
 import { terminalStates } from './model-api.js';
 import { Facts } from './page-kit.jsx';

@@ -2,6 +2,8 @@
 
 #include "engine/tensor/encoding/ggml.h"
 
+#include <string>
+
 namespace tyloi::weights { class GgmlExpertCache; }
 
 namespace tyloi {
@@ -13,6 +15,7 @@ public:
     DenseTensor resident_addresses;
     std::shared_ptr<weights::GgmlExpertCache> cache;
     Device target;
+    std::string name;
     std::uint32_t source_id = 0;
     std::int64_t experts = 0;
     std::int64_t expert_bytes = 0;

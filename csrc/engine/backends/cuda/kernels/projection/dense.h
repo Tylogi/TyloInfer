@@ -1,5 +1,6 @@
 #pragma once
 #include "backend.h"
+#include <vector>
 
 #include "engine/weights/encoding/quant/nint_tensor.h"
 ::tyloi::DenseTensor try_dense_f32_projection_cuda(
@@ -8,6 +9,11 @@
     const ::tyloi::DenseTensor& input, const ::tyloi::DenseTensor& weight);
 int nint_float_projection_resident_blocks(int device);
 
+::tyloi::DenseTensor try_gr_bf16_prefill_projection_cuda(
+    const ::tyloi::DenseTensor& input, const ::tyloi::DenseTensor& weight);
+std::vector<::tyloi::DenseTensor> try_gr_bf16_down_injection_cuda(
+    const ::tyloi::DenseTensor& input,const ::tyloi::DenseTensor& weight,
+    const ::tyloi::DenseTensor& injection,int64_t streams);
 ::tyloi::DenseTensor try_gr_bf16_down_cuda(
     const ::tyloi::DenseTensor& input,const ::tyloi::DenseTensor& weight,int64_t streams);
 ::tyloi::DenseTensor try_gr_bf16_injection_cuda(

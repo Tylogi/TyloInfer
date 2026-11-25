@@ -162,11 +162,11 @@ bool try_gated_residual_post_out(const DenseTensor& branch,const DenseTensor& re
             (overlap(output,residual) && output.data_ptr()!=residual.data_ptr()))return false;
     const MfqCudaGuard guard(residual.device());
     const auto count=output.numel();const int hidden=int(branch.size(-1));
-    const auto stream=mfq_current_cuda_stream();
+    const auto stream = mfq_get_current_cuda_stream(residual.get_device());
     raw::post(branch.data_ptr(),residual.data_ptr(),injection.data_ptr(),output.data_ptr(),
         count,hidden,int(streams),raw_type(branch),raw_type(residual),raw_type(injection),stream);
     TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
-    for(const auto& t:{branch,residual,injection,output})t.record_stream(reinterpret_cast<std::uintptr_t>(stream));
+    for (const auto& t : {branch, residual, injection, output}) mfq_cuda_record_stream(t, stream);
     if(const auto* trace=tyloi::cuda::env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH");trace && trace[0]=='1' && branch.numel()/hidden>32) {
         static std::atomic<unsigned> reported{0};
         const bool inplace=output.data_ptr()==residual.data_ptr();const unsigned bit=inplace?1:2;
@@ -304,10 +304,16 @@ static DenseTensor live_topk_impl(const DenseTensor& scores,const DenseTensor& p
     TYLOINFER_CUDA_CHECK(raw::prepare_live_topk());
     do {
         const int tiles=int((int64_t(columns)+4095)/4096);
-        auto next=::tyloi::cuda::empty({1,rows,tiles*count},scores.options());
-        auto next_ids=::tyloi::cuda::empty(next.sizes(),scores.options().dtype(::tyloi::kInt64));
+        const bool write_candidates = tiles > 1 || !selected.defined();
+        DenseTensor next, next_ids;
+        if (write_candidates) {
+            next = ::tyloi::cuda::empty({1, rows, tiles * count}, scores.options());
+            next_ids = ::tyloi::cuda::empty(next.sizes(), scores.options().dtype(::tyloi::kInt64));
+        }
         raw::live_topk(keys.data_ptr<float>(),ids.defined()?ids.data_ptr<int64_t>():nullptr,
-            next.data_ptr<float>(),next_ids.data_ptr<int64_t>(),positions.data_ptr<int64_t>(),rows,columns,pools,
+            write_candidates ? next.data_ptr<float>() : nullptr,
+            write_candidates ? next_ids.data_ptr<int64_t>() : nullptr,
+            positions.data_ptr<int64_t>(),rows,columns,pools,
             int(pool),int(count),stage,compact,selected.defined()?selected.data_ptr<int32_t>():nullptr,
             int(budget),emit_blocks,mfq_current_cuda_stream());
         ++stage;

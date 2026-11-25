@@ -3,7 +3,7 @@
 #include "models/catalog.h"
 #include "instance.h"
 #include "server_test_process.h"
-#include "mfq_paged_prefix_cache.h"
+#include "prefix_blocks.h"
 #include "httplib.h"
 #include <nlohmann/json.hpp>
 #include <atomic>
@@ -12,7 +12,7 @@
 #include <sstream>
 #include <regex>
 
-using namespace mfq::server;
+using namespace tyloi::server;
 using namespace std::chrono_literals;
 namespace fs = std::filesystem;
 using Json = nlohmann::json;
@@ -32,7 +32,7 @@ template<class Action> void wait(Action action) {
     const auto deadline = std::chrono::steady_clock::now() + 10s;
     while (!action()) { CHECK(std::chrono::steady_clock::now() < deadline); std::this_thread::sleep_for(10ms); }
 }
-std::string digest(const std::string& value) { return mfq::cache::block_hash_hex(mfq::cache::sha256(value)); }
+std::string digest(const std::string& value) { return tyloi::cache::block_hash_hex(tyloi::cache::sha256(value)); }
 struct Environment {
     std::string name; std::optional<std::string> saved;
     static void set(const std::string& key, const std::optional<std::string>& value) {
@@ -181,16 +181,31 @@ void modules() {
     origin.files["config.json/subfile"] = "overlap";
     invalid = request("overlap"); invalid.include = {};
     error("invalid_download_path", [&] { hub.download(invalid); }); origin.files.erase("config.json/subfile");
-    fs::create_directories(temporary.root / "external"); hub.configure(temporary.root / "external");
-    { Hub restored(temporary.root, origin.network()); CHECK(restored.directory().actual == temporary.root / "external"); CHECK(restored.download(request("configured")).path == temporary.root / "external/configured"); }
+    const auto external = temporary.root / "external";
+    fs::create_directories(external);
+    hub.configure(external);
+    {
+        Hub restored(temporary.root, origin.network());
+        CHECK(fs::equivalent(restored.directory().actual, external));
+        CHECK(fs::equivalent(restored.download(request("configured")).path, external / "configured"));
+    }
     fs::rename(temporary.root / "download-directory.json", temporary.root / "saved.json");
     fs::create_directory(temporary.root / "download-directory.json");
     error("download_settings_save_failed", [&] { hub.configure({}); });
-    CHECK(hub.directory().actual == temporary.root / "external");
+    CHECK(fs::equivalent(hub.directory().actual, external));
     fs::remove(temporary.root / "download-directory.json"); fs::rename(temporary.root / "saved.json", temporary.root / "download-directory.json");
     hub.configure({});
-    fs::create_directory_symlink(temporary.root / "external", temporary.root / "models/link");
-    error("unsafe_download_path", [&] { hub.download(request("link/escape")); });
+    std::error_code link_error;
+    fs::create_directory_symlink(temporary.root / "external", temporary.root / "models/link", link_error);
+#ifdef _WIN32
+    if (link_error == std::error_code(ERROR_PRIVILEGE_NOT_HELD, std::system_category()))
+        std::cout << "Symlink fixture skipped because Windows denied symlink creation\n";
+    else
+#endif
+    {
+        CHECK(!link_error);
+        error("unsafe_download_path", [&] { hub.download(request("link/escape")); });
+    }
     for (int behavior : {0, 2, 3, 4}) {
         const auto name = "resume-" + std::to_string(behavior); auto req = request(name);
         origin.mode = 1;
@@ -339,7 +354,9 @@ void routes(const fs::path& executable) {
         Json catalog;
         wait([&] { catalog = server.get("/api/hub/official"); return !catalog["refreshing"].get<bool>(); });
         CHECK(catalog["data"].size() == 1 && catalog["system"]["memory_pools"].size() == 1 && catalog["system"]["cpu_cores"] >= 1);
-        CHECK(catalog["system"]["backend"] == "cpu" && catalog["system"]["physical_memory_bytes"].is_number());
+        const auto backend = server.get("/api/runtime/instances").at("backend").get<std::string>();
+        const auto expected_backend = backend.empty() ? "cpu" : backend == "hip" ? "rocm" : backend;
+        CHECK(catalog["system"]["backend"] == expected_backend && catalog["system"]["physical_memory_bytes"].is_number());
         const auto& official = catalog["data"][0];
         CHECK(official["name"] == "tylogi-flash-next" && official["sources"].size() == 2 && official["variants"].size() == 1);
         CHECK(official["id"].get<std::string>().rfind("tylogi-", 0) == 0 && official["configuration"]["status"] == "unknown");

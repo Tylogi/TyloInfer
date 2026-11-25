@@ -1,4 +1,5 @@
 #include "execution_fixture.h"
+#include "engine/ops/ops.h"
 #include "engine/weights/loader.h"
 #include "memory_tensor_source.h"
 
@@ -10,15 +11,16 @@ static void check(bool ok, const char* message) {
 
 static void check_dense_loading() {
     using namespace tyloi::cuda;
-using namespace tyloi;
+    using namespace tyloi;
     MemoryTensorSource source;
     TestExecution execution;
-    CudaScope scope(execution);
+    const auto gpu = execution.weights.loader(source, {}, {.target = execution.device});
+    const auto cpu = gpu.for_layer(Device(kCPU));
     const uint32_t rank = 2;
     const int64_t shape[] = {2, 2};
     const size_t header = sizeof(rank) + sizeof(shape);
-    auto same = [](DenseTensor value, const DenseTensor &expected) {
-        value = value.cpu().contiguous();
+    auto same = [](const Tensor& actual, const DenseTensor& expected) {
+        const auto value = actual.dense().cpu().contiguous();
         return value.scalar_type() == expected.scalar_type() && value.sizes() == expected.sizes() &&
                std::memcmp(value.data_ptr(), expected.data_ptr(), expected.nbytes()) == 0;
     };
@@ -26,41 +28,38 @@ using namespace tyloi;
              {"BF16", kBFloat16}, {"F16", kFloat16}, {"F32", kFloat32}, {"I64", kInt64}, {"I32", kInt32}}) {
         const auto expected = tensor(std::vector<float>{-3.25, 0, 1.125, 7}).reshape({2, 2}).to(dtype);
         source.records[0].dtype = name;
+        source.records[0].stored_dtype = name;
         source.bytes.resize(header + expected.nbytes());
         std::memcpy(source.bytes.data(), &rank, sizeof(rank));
         std::memcpy(source.bytes.data() + sizeof(rank), shape, sizeof(shape));
         std::memcpy(source.bytes.data() + header, expected.data_ptr(), expected.nbytes());
         source.records[0].nbytes = source.bytes.size();
         if (name == "F32" || name == "F16" || name == "BF16") {
-            for (bool cpu_layer : {false, true}) {
-                execution.loading_cpu_layer = cpu_layer;
-                const auto linear = load_quant_linear(execution, source, "weight");
-                check(linear.is_dense() && linear.dense.is_cuda() != cpu_layer &&
-                          same(quant_linear_reference_weight(linear), expected),
+            for (const auto& loader : {gpu, cpu}) {
+                const auto linear = loader.weight("weight");
+                check(linear.device() == loader.placement.target && same(linear, expected),
                       "linear loader changed dtype, values or placement");
-                if (!cpu_layer && name == "F32") {
-                    auto input = tensor(std::vector<float>{1, 2}).reshape({1, 2}).to(kCUDA);
-                    auto reference = tensor(std::vector<float>{-3.25, 15.125}).reshape({1, 2});
-                    check(same(linear.forward(execution, input), reference), "loaded linear output changed");
-                    auto group = load_quant_group(execution, source, {"weight", "weight"});
-                    auto outputs = group.forward(execution, input);
-                    check(outputs.size() == 2 && same(outputs[0], reference) && same(outputs[1], reference),
-                          "loaded linear group output changed");
-                    auto paired = load_paired_gate_up(execution, source, {"weight", "weight"}, linear);
-                    outputs = paired.forward(execution, input);
-                    check(outputs.size() == 2 && same(outputs[0], reference) && same(outputs[1], reference),
-                          "paired projection loading changed");
-                }
             }
-            execution.loading_cpu_layer = false;
+            if (name == "F32") {
+                const Tensor input = tensor(std::vector<float>{1, 2}).reshape({1, 2}).to(execution.device);
+                const auto reference = tensor(std::vector<float>{-3.25, 15.125}).reshape({1, 2});
+                const auto linear = gpu.weight("weight");
+                check(same(tyloi::ops::project(input, linear), reference), "loaded linear output changed");
+                const auto verify_group = [&](const std::vector<Tensor>& group) {
+                    const auto outputs = tyloi::ops::project_group(input, group);
+                    check(outputs.size() == 2 && same(outputs[0], reference) && same(outputs[1], reference),
+                          "loaded projection group output changed");
+                };
+                verify_group(gpu.group({"weight", "weight"}));
+                verify_group(gpu.gate_up({"weight", "weight"}, linear));
+            }
         }
-        auto native = load_dense_native_gpu(execution, source, "weight");
-        check(same(native, expected), "dense native dtype/value changed");
+        const auto native = gpu.native("weight");
+        check(native.device() == execution.device && same(native, expected), "dense native dtype/value changed");
         const auto promoted = name == "BF16" || name == "F16" ? kFloat32 : dtype;
-        for (bool cpu_layer : {false, true}) {
-            execution.loading_cpu_layer = cpu_layer;
-            auto value = load_dense_gpu(execution, source, "weight");
-            check(value.is_cuda() != cpu_layer && value.scalar_type() == promoted &&
+        for (const auto& loader : {gpu, cpu}) {
+            const auto value = loader.tensor("weight");
+            check(value.device() == loader.placement.target && value.scalar_type() == promoted &&
                       same(value, expected.to(promoted)), "dense load placement/promotion changed");
         }
     }
@@ -68,7 +67,7 @@ using namespace tyloi;
     auto rejects = [&] {
         source.records[0].nbytes = source.bytes.size();
         bool rejected = false;
-        try { (void)load_dense_cpu(execution, source, "weight"); }
+        try { (void)cpu.host("weight"); }
         catch (const std::exception&) { rejected = true; }
         check(rejected, "malformed dense tensor accepted");
     };

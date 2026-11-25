@@ -1,21 +1,21 @@
 import { RuntimeCache } from './runtime-cache.jsx';
 import { useLogHistory } from './log-history.jsx';
-import { OverviewModels, OverviewEndpoints } from '../../../studio/web/src/features/runtime/OverviewPanels.tsx';
-import { runtimeModelNames } from '../../../studio/web/src/features/runtime/modelSelection.ts';
+import { OverviewModels, OverviewEndpoints } from '../../../TyloInferStudio/src/features/runtime/OverviewPanels.tsx';
+import { runtimeModelNames } from '../../../TyloInferStudio/src/features/runtime/modelSelection.ts';
 import { ConfirmationDialog } from './shared-primitives.jsx';
 import { terminalStates } from './model-api.js';
 import React, { useEffect, useRef, useState } from 'react';
 import { ReadOnlyJobDetails, ReadOnlyLogDetails } from './log-details.jsx';
 import { CacheInventory } from './cache-inventory.jsx';
 import { bytes, CoreError, EmptyGuidance, number } from './page-kit.jsx';
-import { Icon, SectionLabel, TMPanel } from '../../../studio/web/src/app/display.tsx';
-import { RuntimeHeroView } from '../../../studio/web/src/features/runtime/RuntimeHeroView.tsx';
-import { resolveRuntimeHero } from '../../../studio/web/src/features/runtime/runtimeHeroState.ts';
-import { MemoryHierarchy } from '../../../studio/web/src/features/runtime/MemoryHierarchy.tsx';
-import { ResourceAllocationView } from '../../../studio/web/src/features/runtime/ResourceAllocationView.tsx';
-import { ResourceMonitorView } from '../../../studio/web/src/features/runtime/ResourceMonitorView.tsx';
-import { ServingStatisticsPanel, ServingTotalsPanel } from '../../../studio/web/src/features/runtime/ServingStatisticsPanel.tsx';
-import { residentMemoryCapacity } from '../../../studio/web/src/features/runtime/memoryArchitecture.ts';
+import { Icon, SectionLabel, TMPanel } from '../../../TyloInferStudio/src/app/display.tsx';
+import { RuntimeHeroView } from '../../../TyloInferStudio/src/features/runtime/RuntimeHeroView.tsx';
+import { resolveRuntimeHero } from '../../../TyloInferStudio/src/features/runtime/runtimeHeroState.ts';
+import { MemoryHierarchy } from '../../../TyloInferStudio/src/features/runtime/MemoryHierarchy.tsx';
+import { ResourceAllocationView } from '../../../TyloInferStudio/src/features/runtime/ResourceAllocationView.tsx';
+import { ResourceMonitorView } from '../../../TyloInferStudio/src/features/runtime/ResourceMonitorView.tsx';
+import { ServingStatisticsPanel, ServingTotalsPanel } from '../../../TyloInferStudio/src/features/runtime/ServingStatisticsPanel.tsx';
+import { residentMemoryCapacity } from '../../../TyloInferStudio/src/features/runtime/memoryArchitecture.ts';
 
 export function OverviewContent({ values, inventory, api, tr, go, refreshKey, selectedModel, selectModel, loading }) {
   const instances = values.instances?.value?.data ?? inventory?.instances ?? [];

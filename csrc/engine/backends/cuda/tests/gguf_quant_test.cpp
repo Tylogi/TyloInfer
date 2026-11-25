@@ -1,5 +1,9 @@
-#include "../kernels/gguf.h"
-#include "../kernels/gguf_compact.h"
+#include "engine/backends/cuda/kernels/projection/gguf/linear.h"
+#include "engine/backends/cuda/kernels/projection/gguf/input.h"
+#include "engine/backends/cuda/kernels/hadamard/transform.h"
+#include "engine/backends/cuda/kernels/projection/gguf/compact/compact.h"
+#include "engine/backends/cuda/kernels/projection/gguf/quad/decode.h"
+#include "engine/backends/cuda/kernels/projection/gguf/quad/storage.h"
 #include "engine/weights/encoding/gguf_quant.h"
 #include "components/ggml/src/ggml-quants.h"
 #include <cuda_fp16.h>
@@ -7,9 +11,12 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <vector>
+
+void run_gguf_iq_codebooks();
 
 void check(cudaError_t error) {
     if (error != cudaSuccess) throw std::runtime_error(cudaGetErrorString(error));
@@ -20,6 +27,82 @@ template<typename T> struct DeviceArray {
     ~DeviceArray() { cudaFree(data); }
     DeviceArray(const DeviceArray&) = delete;
 };
+
+void check_quad_decode_views() {
+    namespace gguf = tyloi::cuda::gguf;
+    int cases = 0;
+    for (auto type : {GGML_TYPE_IQ1_S, GGML_TYPE_IQ1_M, GGML_TYPE_IQ2_XXS, GGML_TYPE_IQ2_XS,
+                     GGML_TYPE_IQ2_S, GGML_TYPE_IQ3_XXS, GGML_TYPE_IQ3_S, GGML_TYPE_Q2_K})
+    for (int rows : {1, 3, 4, 7, 17})
+    for (int columns : {256, 768}) {
+        const auto stride = tyloi::gguf::row_bytes(type, columns);
+        std::vector<std::uint8_t> image(rows * stride);
+        for (std::size_t i = 0; i < image.size(); ++i)
+            image[i] = (i * 29 + i / 7 + 17) & 63;
+        DeviceArray<std::uint8_t> native(image.size()), packed(image.size());
+        check(cudaMemcpy(native.data, image.data(), image.size(), cudaMemcpyHostToDevice));
+        gguf::pack_quad_storage(type, native.data, stride, rows, columns, packed.data, nullptr);
+        DeviceArray<float> unpacked(rows * columns);
+        gguf::dequantize_rows(type, native.data, stride, rows, columns, unpacked.data, false, nullptr);
+        std::vector<float> reference(rows * columns);
+        check(cudaMemcpy(reference.data(), unpacked.data, reference.size() * sizeof(float), cudaMemcpyDeviceToHost));
+
+        for (int begin : {0, rows - 1}) {
+            const int view = rows - begin;
+            const std::vector<std::int64_t> ids{view - 1, 0, -1, view, view / 2,
+                std::numeric_limits<std::int64_t>::min(), std::numeric_limits<std::int64_t>::max()};
+            DeviceArray<std::int64_t> selected(ids.size());
+            check(cudaMemcpy(selected.data, ids.data(), ids.size() * sizeof(ids[0]), cudaMemcpyHostToDevice));
+            for (bool gather : {false, true})
+            for (int offset : {0, 1}) {
+                const auto count = gather ? static_cast<int>(ids.size()) : view;
+                const auto verify = [&](auto cast, bool half) {
+                    using Element = decltype(cast(0.f));
+                    std::vector<Element> actual(count * columns + 2, cast(-13.f)), expected = actual;
+                    for (int row = 0; row < count; ++row) {
+                        const auto id = gather ? ids[row] : row;
+                        for (int column = 0; column < columns; ++column) {
+                            expected[offset + row * columns + column] = cast(id >= 0 && id < view
+                                ? reference[(begin + id) * columns + column] : 0.f);
+                        }
+                    }
+                    DeviceArray<Element> output(actual.size());
+                    const auto bytes = actual.size() * sizeof(Element);
+                    check(cudaMemcpy(output.data, actual.data(), bytes, cudaMemcpyHostToDevice));
+                    gguf::decode_quad_rows(type, packed.data, rows, columns, begin, view,
+                        gather ? selected.data : nullptr, count, output.data + offset, half, nullptr);
+                    check(cudaMemcpy(actual.data(), output.data, bytes, cudaMemcpyDeviceToHost));
+                    if (std::memcmp(actual.data(), expected.data(), bytes))
+                        throw std::runtime_error("GGUF quad decoder changed a view, gather, alignment or guard");
+                    ++cases;
+                };
+                verify([](float value) { return value; }, false);
+                verify([](float value) { return ggml_fp32_to_fp16(value); }, true);
+            }
+            std::vector<std::int32_t> exponents(view);
+            for (int row = 0; row < view; ++row) exponents[row] = row % 13 - 6;
+            DeviceArray<std::int32_t> scales(view);
+            check(cudaMemcpy(scales.data, exponents.data(), view * sizeof(exponents[0]), cudaMemcpyHostToDevice));
+            for (int offset : {0, 1}) {
+                std::vector<ggml_fp16_t> actual(view * columns + 2, ggml_fp32_to_fp16(-13.f)), expected = actual;
+                for (int row = 0; row < view; ++row)
+                    for (int column = 0; column < columns; ++column)
+                        expected[offset + row * columns + column] =
+                            ggml_fp32_to_fp16(std::ldexp(reference[(begin + row) * columns + column], -exponents[row]));
+                DeviceArray<ggml_fp16_t> output(actual.size());
+                const auto bytes = actual.size() * sizeof(ggml_fp16_t);
+                check(cudaMemcpy(output.data, actual.data(), bytes, cudaMemcpyHostToDevice));
+                gguf::decode_quad_rows_scaled(type, packed.data, rows, columns, begin, view,
+                    scales.data, output.data + offset, nullptr);
+                check(cudaMemcpy(actual.data(), output.data, bytes, cudaMemcpyDeviceToHost));
+                if (std::memcmp(actual.data(), expected.data(), bytes))
+                    throw std::runtime_error("GGUF quad decoder changed row exponents or alignment");
+                ++cases;
+            }
+        }
+    }
+    std::printf("GGUF quad decode row views, gather, guards and exponents PASS cases=%d\n", cases);
+}
 
 void check_type(ggml_type type, int columns, int rows=5) {
     const auto stride = tyloi::gguf::row_bytes(type, columns);
@@ -823,10 +906,58 @@ void bench_interleaved_gate_up(int tokens,int rows,int columns,int experts,int r
     check(cudaStreamDestroy(stream));
 }
 
+void check_rotated_moe_packets() {
+    using namespace tyloi::cuda;
+    constexpr int rows = 2, width = 256, block = 64, elements = rows * width;
+    const auto bytes = rows * gguf::q8_row_bytes(width);
+    std::vector<__half> input(elements);
+    std::vector<float> gate(elements), up(elements);
+    std::vector<std::int8_t> signs(width);
+    for (int i = 0; i < elements; ++i) {
+        gate[i] = float((17 * i + i / 13) % 63 - 31) / 16;
+        up[i] = float((11 * i + i / 7) % 35 - 17) / 8;
+        input[i] = __float2half_rn(gate[i]);
+    }
+    for (int i = 0; i < width; ++i) signs[i] = i % 5 ? 1 : -1;
+    DeviceArray<__half> values(elements), rotated(elements);
+    DeviceArray<float> device_gate(elements), device_up(elements);
+    DeviceArray<std::int8_t> device_signs(width);
+    DeviceArray<std::uint8_t> fused(bytes), reference(bytes);
+    check(cudaMemcpy(values.data, input.data(), elements * sizeof(__half), cudaMemcpyHostToDevice));
+    check(cudaMemcpy(device_gate.data, gate.data(), elements * sizeof(float), cudaMemcpyHostToDevice));
+    check(cudaMemcpy(device_up.data, up.data(), elements * sizeof(float), cudaMemcpyHostToDevice));
+    check(cudaMemcpy(device_signs.data, signs.data(), width, cudaMemcpyHostToDevice));
+    std::vector<std::uint8_t> result(bytes), expected(bytes);
+    for (bool hidden : {false, true}) {
+        const bool launched = hidden
+            ? gguf::try_quantize_rotated_moe_hidden(device_gate.data, device_up.data, rows, width,
+                  true, 0, device_signs.data, block, fused.data, nullptr)
+            : gguf::try_prepare_rotated_moe_input(values.data, gguf::InputType::Float16, rows, width,
+                  width, 1, device_signs.data, block, fused.data, nullptr, nullptr);
+        if (!launched) throw std::runtime_error("Indexed expert rotation did not launch");
+        if (hidden) gguf::materialize_moe_hidden(device_gate.data, device_up.data, rows, width,
+            true, 0, values.data, nullptr);
+        hadamard::apply_f16(values.data, device_signs.data, rotated.data, rows, width, block, false, nullptr);
+        gguf::quantize_input_f16(rotated.data, rows, width, reference.data, nullptr);
+        check(cudaMemcpy(result.data(), fused.data, bytes, cudaMemcpyDeviceToHost));
+        check(cudaMemcpy(expected.data(), reference.data, bytes, cudaMemcpyDeviceToHost));
+        if (result != expected) throw std::runtime_error("Indexed expert rotation changed the Q8 packet");
+    }
+}
+
 int main(int argc,char** argv) {
     int devices = 0;
     if (cudaGetDeviceCount(&devices) != cudaSuccess || !devices) return 77;
     try {
+        if (argc == 2 && std::strcmp(argv[1], "--iq-codebook-check") == 0) {
+            run_gguf_iq_codebooks();
+            return 0;
+        }
+        if (argc == 2 && std::strcmp(argv[1], "--quad-decode-check") == 0) {
+            check_quad_decode_views();
+            return 0;
+        }
+        if (argc == 1) check_rotated_moe_packets();
         if(argc==2 && std::strcmp(argv[1],"--compact-shared-check")==0) {
             // Odd K-block counts and row tails exercise the cooperative
             // original-codebook load, absent experts and grouped M=1..8.

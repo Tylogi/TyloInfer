@@ -11,10 +11,12 @@ class GgufPrefillInputScope {
     struct Impl;std::unique_ptr<Impl> impl_;
     GgufPrefillInputScope();
 public:
+    struct MmqInput { DenseTensor activation, exponents; };
     explicit GgufPrefillInputScope(const ::tyloi::DenseTensor& input);
     ~GgufPrefillInputScope();
     static bool lookup(const ::tyloi::DenseTensor& input,
         ::tyloi::DenseTensor& half,::tyloi::DenseTensor& exponents);
+    static MmqInput prepare_mmq(const DenseTensor& input, int type);
     static std::unique_ptr<GgufPrefillInputScope> prepare_rms(
         const ::tyloi::DenseTensor& input,const ::tyloi::DenseTensor& weight,
         double eps,double offset,::tyloi::DenseTensor& normalized);

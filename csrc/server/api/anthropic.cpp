@@ -3,6 +3,7 @@
 #include "http.h"
 #include "instance.h"
 #include "models/instances.h"
+#include "models/serving.h"
 
 #include <map>
 #include <regex>
@@ -63,12 +64,14 @@ Json content(const Json& block) {
 
 engine::InferenceInput parse_messages(const Json& body, const MfqSamplingParams& defaults) {
     fields(body, {"model", "messages", "max_tokens", "system", "stream", "temperature", "top_p", "top_k", "tools",
-        "tool_choice", "thinking", "metadata", "stop_sequences", "enable_mtp", "enable_thinking", "seed", "mfq_session_id"});
+        "tool_choice", "thinking", "metadata", "stop_sequences", "enable_mtp", "mtp_max_draft_tokens",
+        "enable_thinking", "seed", "mfq_session_id"});
     text(body.value("model", Json()), "model");
     const auto maximum = tyloi::protocol::integer_field(body, "max_tokens", 0);
     if (maximum < 1 || maximum > INT32_MAX) throw ProtocolError(400, "invalid_request_error", "max_tokens must be a positive 32-bit integer", "max_tokens");
     Json converted{{"max_tokens", maximum}, {"stream", boolean(body, "stream")}};
-    for (const auto* field : {"temperature", "top_p", "top_k", "seed", "mfq_session_id", "enable_mtp", "enable_thinking"})
+    for (const auto* field : {"temperature", "top_p", "top_k", "seed", "mfq_session_id", "enable_mtp",
+                             "mtp_max_draft_tokens", "enable_thinking"})
         if (body.contains(field)) converted[field] = body[field];
     if (body.contains("temperature")) {
         if (!body["temperature"].is_number()) throw ProtocolError(400, "invalid_request_error", "temperature must be numeric", "temperature");
@@ -309,11 +312,13 @@ void anthropic_messages(const Services& services, const httplib::Request& reques
                 generation->message.append(*diffs);
             }
             generation->message.finish(*generation->completion);
+            const auto& completion = *generation->completion;
+            record_serving_request(services.storage, instance->id, id, instance->model, completion.prompt_tokens, completion.result, completion.metrics);
             set_json(response, generation->message.resource()); return;
         }
         response.set_header("Cache-Control", "no-cache"); response.set_header("X-Accel-Buffering", "no");
         response.set_chunked_content_provider("text/event-stream; charset=utf-8",
-            [generation, disconnected](std::size_t, httplib::DataSink& sink) {
+            [generation, instance, &storage = services.storage, id, disconnected](std::size_t, httplib::DataSink& sink) {
                 auto& completion = *generation->completion;
                 try {
                     if (!send(sink, {{"type", "message_start"}, {"message", generation->message.resource()}})) { completion.cancel(); return false; }
@@ -326,11 +331,13 @@ void anthropic_messages(const Services& services, const httplib::Request& reques
                             heartbeat = engine::Clock::now();
                         }
                     }
-                    for (const auto& event : generation->message.finish(completion)) if (!send(sink, event)) return false;
+                    const auto terminal = generation->message.finish(completion);
+                    record_serving_request(storage, instance->id, id, instance->model, completion.prompt_tokens, completion.result, completion.metrics);
+                    for (const auto& event : terminal) if (!send(sink, event)) return false;
                 } catch (...) {
                     send(sink, compat_error(describe_failure(std::current_exception()), true));
                 }
-                sink.done(); return false;
+                sink.done(); return true;
             }, [generation](bool) {});
 }
 }

@@ -19,6 +19,7 @@
 
 
 namespace tyloi::weights { class ExpertBatch; }
+namespace tyloi::state { struct RecurrentView; }
 
 namespace tyloi::ops {
 
@@ -42,6 +43,8 @@ struct AttentionInput {
     // Positions are the contiguous tail ending at each length, which must be in [tokens, capacity].
     bool contiguous_tail = false;
     std::int64_t bidirectional_prefix = 0;
+    // The caller generated write positions [cache_position, cache_position + tokens).
+    bool sequential_kv = false;
 };
 struct AttentionConfig {
     bool bf16 = false, sliding = false;
@@ -251,11 +254,15 @@ std::optional<std::array<Tensor, 2>> linear_readout(const Tensor& attended, cons
     const ScaledProjection& scaled_gate, const Tensor& linear_norm, const Tensor& out_weight,
     const Tensor& residual, const Tensor& ffn_norm, double eps, double offset);
 struct LinearDecode { Tensor output, updates; };
+Tensor prepare_linear_decode_rows(std::span<const state::RecurrentView> rows,
+        std::int64_t key_heads, std::int64_t value_heads, std::int64_t width, std::int64_t taps);
 std::optional<LinearDecode> linear_decode(const Tensor& qkv, const Tensor& gate,
     const Tensor& alpha, const Tensor& beta, Tensor& convolution, Tensor& recurrent,
+        Tensor& decode_workspace,
     const Tensor& conv_weight, const Tensor& dt_bias, const Tensor& a_log,
     const Tensor& norm, const Tensor& out_weight, std::int64_t key_heads,
-    std::int64_t value_heads, std::int64_t width, double eps, bool transposed, bool tiled, bool verify);
+    std::int64_t value_heads, std::int64_t width, double eps, bool transposed, bool tiled, bool verify,
+    const Tensor& addresses = {});
 void linear_replay(Tensor& convolution, Tensor& recurrent, const Tensor& qkv,
     const Tensor& updates, std::int64_t retained_tokens, bool transposed);
 Tensor silu_project(const Tensor& input, const Tensor& gate, const Tensor& weight);
@@ -340,6 +347,8 @@ inline Tensor empty(std::initializer_list<std::int64_t> shape, const TensorOptio
     return empty(std::span<const std::int64_t>(shape.begin(), shape.size()), options);
 }
 Tensor sample_greedy(const Tensor& logits);
+std::size_t sample_workspace_bytes(Device device, std::int64_t vocabulary, std::int64_t top_k,
+                                   bool greedy, bool constrained);
 // Synchronous owned host reads.
 std::vector<float> read_floats(const Tensor& input);
 std::vector<std::int64_t> read_integers(const Tensor& input);

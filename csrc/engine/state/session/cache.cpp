@@ -1,12 +1,14 @@
 #include "engine/state/session/cache.h"
 
 #include "engine/config.h"
+#include "engine/memory/host.h"
 #include "engine/models/common/mtp.h"
 #include "engine/models/session/cache.h"
 #include "engine/models/state.h"
 
 #include <algorithm>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 
@@ -43,10 +45,12 @@ SessionResult SessionCache::control(const SessionCommand &command) {
 
 SessionCache::SessionCache(const SessionCacheConfig &session_config, const PrefixCacheConfig &prefix_config,
         std::shared_ptr<tyloi::cache::PagedPrefixCache> paged_cache, bool supported,
-        int disabled_reason, bool native_hot_snapshots)
+        int disabled_reason, bool native_hot_snapshots, bool host_snapshots)
     : snapshots_([&] {
           auto configuration = session_config.snapshots;
-          if (native_hot_snapshots) configuration.max_bytes = prefix_config.enabled ? prefix_config.hot_bytes : 0;
+          if (host_snapshots) configuration.max_bytes = prefix_config.enabled
+              ? std::min<std::uint64_t>(prefix_config.ram_bytes, std::numeric_limits<std::size_t>::max()) : 0;
+          else if (native_hot_snapshots) configuration.max_bytes = prefix_config.enabled ? prefix_config.hot_bytes : 0;
           return configuration;
       }()), paged_cache_(std::move(paged_cache)),
       paged_bindings_(paged_cache_, snapshots_.max_sessions()),
@@ -54,106 +58,136 @@ SessionCache::SessionCache(const SessionCacheConfig &session_config, const Prefi
       paged_hot_budget_(paged_cache_ ? prefix_config.hot_bytes : 0),
       paged_ram_budget_(paged_cache_ && native_hot_snapshots ? prefix_config.ram_bytes : 0),
       trace_(session_config.trace), supported_(supported), disabled_reason_(disabled_reason),
-      native_hot_snapshots_(native_hot_snapshots) {}
+      native_hot_snapshots_(native_hot_snapshots && !host_snapshots), host_snapshots_(host_snapshots) {
+    if (host_snapshots_ && paged_cache_)
+        throw std::invalid_argument("host snapshots cannot replace a paged prefix cache");
+}
 
 bool SessionCache::persistent_prefix_enabled() const noexcept {
-    return static_cast<bool>(paged_cache_) || (native_hot_snapshots_ && supported_ && snapshots_.enabled());
+    return static_cast<bool>(paged_cache_) ||
+        ((native_hot_snapshots_ || host_snapshots_) && supported_ && snapshots_.enabled());
 }
 
 Restore SessionCache::restore_best(tyloi::models::State &state, tyloi::Executor& executor,
         tyloi::weights::Cache& weights, Budget& budget, tyloi::models::Mtp *mtp,
         const std::string &requested_session, const std::vector<int64_t> &prompt,
-        size_t maximum_prefix_tokens, const std::string &input_key) {
-    if (!supported_) return {};
+        size_t maximum_prefix_tokens, const std::string &input_key,
+        const std::function<void()>& before_restore) {
+    if (!supported_ || prompt.size() < 2) return {};
     if (mtp && (!state.predictor || !state.predictor->belongs_to(*mtp) ||
                 !mtp->supports_session_state(*state.predictor))) return {};
-    if (paged_cache_ && !native_hot_snapshots_) {
-        auto restored = restore_paged(state, executor, weights, budget, requested_session,
-                                      prompt, maximum_prefix_tokens, mtp, input_key);
-        if (restored.tokens) return restored;
+    const auto limit = std::min(maximum_prefix_tokens, prompt.size() - 1);
+    const auto restore_paged_match = [&](PagedMatch candidate) {
+        if (before_restore) before_restore();
+        return restore_paged(std::move(candidate), state, executor, weights, budget,
+            requested_session, prompt.size(), mtp);
+    };
+    const bool paged = paged_cache_ && snapshots_.max_sessions() && state.supports_paged_text_session_state();
+    if (paged && !native_hot_snapshots_) {
+        if (auto match = find_paged(prompt, limit, 0, mtp, input_key))
+            return restore_paged_match(std::move(*match));
+        paged_cache_->record_match(0);
     }
     if (!state.supports_text_session_state()) return {};
     auto match = snapshots_.find_best(
-        native_hot_snapshots_ && requested_session.empty() ? "\x01prefix-global" : requested_session,
+        (native_hot_snapshots_ || host_snapshots_) && requested_session.empty() ? "\x01prefix-global" : requested_session,
         prompt, maximum_prefix_tokens, [&](const Snapshot &saved) {
             return saved.input_key == input_key && (!mtp || saved.mtp.has_value());
         });
-    if (!match) {
-        if (paged_cache_ && native_hot_snapshots_)
-            return restore_paged(state, executor, weights, budget, requested_session,
-                                 prompt, maximum_prefix_tokens, mtp, input_key);
-        return {};
+    const auto restore_hot = [&](const Snapshot& snapshot) {
+        if (before_restore) before_restore();
+        Restore restored{match->tokens(), {}};
+        restored.mtp_last_target_hidden = tyloi::state::restore(state, snapshot, executor, weights, budget, mtp);
+        snapshots_.record_hit(*match);
+        if (paged && native_hot_snapshots_) paged_cache_->record_match(restored.tokens);
+        if (trace_)
+            std::cerr << "runtime_session_cache action=hit session=" << requested_session
+                      << " source=" << match->session_id << " reused_tokens=" << restored.tokens
+                      << " prefill_tokens=" << prompt.size() - restored.tokens << '\n';
+        return restored;
+    };
+    const auto hot_tokens = match ? match->tokens() : 0;
+    if (paged && native_hot_snapshots_ && hot_tokens < limit) {
+        std::optional<PagedMatch> candidate;
+        try {
+            candidate = find_paged(prompt, limit, hot_tokens, mtp, input_key);
+        } catch (const std::exception& error) {
+            if (!match) throw;
+            if (trace_) std::cerr << "runtime_session_cache action=skip_paged error=" << error.what() << '\n';
+        }
+        if (candidate) {
+            if (!match)
+                return restore_paged_match(std::move(*candidate));
+            // A longer restore may trim the hot cache while reserving active KV.
+            const auto fallback = *match->state;
+            try {
+                return restore_paged_match(std::move(*candidate));
+            } catch (const std::exception& error) {
+                if (trace_) std::cerr << "runtime_session_cache action=skip_paged error=" << error.what() << '\n';
+                return restore_hot(fallback);
+            }
+        }
     }
-    Restore restored{match->tokens(), {}};
-    restored.mtp_last_target_hidden = tyloi::state::restore(state, *match->state, executor, weights, budget, mtp);
-    snapshots_.record_hit(*match);
-    if (paged_cache_ && native_hot_snapshots_) paged_cache_->record_match(match->tokens());
-    if (trace_) {
-        std::cerr << "runtime_session_cache action=hit session=" << requested_session
-                  << " source=" << match->session_id << " reused_tokens=" << match->tokens()
-                  << " prefill_tokens=" << prompt.size() - match->tokens() << std::endl;
-    }
-    return restored;
+    if (match) return restore_hot(*match->state);
+    if (paged && native_hot_snapshots_) paged_cache_->record_match(0);
+    return {};
 }
 
-Restore SessionCache::restore_paged(tyloi::models::State &state, tyloi::Executor& executor,
-        tyloi::weights::Cache& weights, Budget& budget, const std::string &requested_session,
-        const std::vector<int64_t> &prompt, size_t maximum_prefix_tokens,
-        tyloi::models::Mtp* mtp, const std::string& input_key) {
-    if (snapshots_.max_sessions() == 0 || !state.supports_paged_text_session_state() || prompt.size() < 2)
-        return {};
-    const auto limit = std::min(maximum_prefix_tokens, prompt.size() - 1);
+std::optional<SessionCache::PagedMatch> SessionCache::find_paged(const std::vector<int64_t>& prompt,
+        std::size_t limit, std::size_t better_than, const tyloi::models::Mtp* mtp, const std::string& input_key) {
     std::vector<int64_t> candidate(prompt.begin(), prompt.begin() + static_cast<std::ptrdiff_t>(limit));
-    auto match = paged_cache_->match(candidate, input_key, false);
-    if (match.matched_tokens == 0) {
-        paged_cache_->record_match(0);
-        return {};
-    }
-    auto payloads = paged_cache_->blocks.load_prefix(match.blocks);
-    payloads.resize(SessionOps::decodable_blocks(payloads));
-    if (payloads.empty()) {
-        paged_cache_->record_match(0);
-        return {};
-    }
-    if (payloads.size() != match.blocks.size()) {
-        match.blocks.resize(payloads.size());
-        match.matched_tokens = payloads.size() * paged_cache_->block_size_tokens();
-    }
-    match.matched_tokens = 0;
-    for (const auto& payload : payloads) {
-        const auto count = SessionOps::token_count(payload);
-        if (count == 0 || count > paged_cache_->block_size_tokens() || count > limit - match.matched_tokens)
-            throw CudaSessionStateError("invalid paged prefix token count");
-        match.matched_tokens += count;
-    }
-    if (match.matched_tokens > limit)
-        throw CudaSessionStateError("paged prefix exceeds the requested prefix");
-    std::vector<int64_t> matched_tokens(prompt.begin(), prompt.begin() + static_cast<std::ptrdiff_t>(match.matched_tokens));
-    auto snapshot = SessionOps::decode(payloads, matched_tokens, paged_cache_->block_size_tokens());
-    if (snapshot.tokens.empty()) { paged_cache_->record_match(0); return {}; }
+    auto& blocks = paged_cache_->blocks;
+    std::shared_ptr<const tyloi::cache::PagedPrefixReadLease> checkpoint_lease;
+    const auto accept = [&](const tyloi::cache::BlockHash& hash) {
+        if (native_hot_snapshots_) {
+            if (auto lease = blocks.borrow(hash)) {
+                // The session codec determines checkpoint usability from its header.
+                constexpr std::size_t header_bytes = 64;
+                auto header = std::make_shared<const std::vector<std::uint8_t>>(
+                    lease->read_range(0, std::min(header_bytes, lease->payload_bytes)));
+                if (!SessionOps::decodable_blocks({header})) return false;
+                checkpoint_lease = std::move(lease);
+                return true;
+            }
+        }
+        return SessionOps::decodable_blocks(blocks.load_prefix({hash})) != 0;
+    };
+    auto match = paged_cache_->match_checkpoint(candidate, input_key, better_than, accept);
+    if (match.matched_tokens <= better_than) return {};
+    auto snapshot = SessionOps::load_prefix(blocks, match.blocks, candidate, native_hot_snapshots_);
+    if (snapshot.tokens.size() <= better_than || (mtp && !snapshot.mtp)) return {};
     snapshot.input_key = input_key;
-    if (mtp && !snapshot.mtp) { paged_cache_->record_match(0); return {}; }
-    Restore restored{match.matched_tokens, {}};
-    restored.mtp_last_target_hidden = tyloi::state::restore(state, snapshot, executor, weights, budget, mtp);
-    if (native_hot_snapshots_)
+    return PagedMatch{std::move(snapshot), std::move(match.blocks)};
+}
+
+Restore SessionCache::restore_paged(PagedMatch match, tyloi::models::State &state,
+        tyloi::Executor& executor, tyloi::weights::Cache& weights, Budget& budget,
+        const std::string& requested_session, std::size_t prompt_tokens, tyloi::models::Mtp* mtp) {
+    Restore restored{match.snapshot.tokens.size(), {}};
+    restored.mtp_last_target_hidden = tyloi::state::restore(state, match.snapshot, executor, weights, budget, mtp);
+    if (native_hot_snapshots_ && snapshots_.enabled())
         snapshots_.store(requested_session.empty() ? "\x01prefix-" + std::to_string(++anonymous_snapshots_) : requested_session,
-            std::move(snapshot), [](const Snapshot &saved, const Snapshot &candidate) {
+            std::move(match.snapshot), [](const Snapshot &saved, const Snapshot &candidate) {
                 return saved.tokens == candidate.tokens && saved.input_key == candidate.input_key;
             });
-    if (!requested_session.empty()) paged_bindings_.bind(requested_session, match.blocks, match.matched_tokens);
-    paged_cache_->record_match(match.matched_tokens);
+    if (!requested_session.empty()) paged_bindings_.bind(requested_session, std::move(match.blocks), restored.tokens);
+    paged_cache_->record_match(restored.tokens);
     if (trace_) {
         std::cerr << "runtime_session_cache action=paged_hit session=" << requested_session
-                  << " reused_tokens=" << match.matched_tokens
-                  << " prefill_tokens=" << prompt.size() - match.matched_tokens << std::endl;
+                  << " reused_tokens=" << restored.tokens
+                  << " prefill_tokens=" << prompt_tokens - restored.tokens << '\n';
     }
     return restored;
 }
 
 void SessionCache::store(const std::string &session_id, Snapshot state) {
-    reserve_ram(state.bytes);
-    if (!supported_)
-        return;
+    if (!supported_) return;
+    if (host_snapshots_) {
+        if (!snapshots_.enabled() || state.bytes > snapshots_.max_bytes()) return;
+        bool host = true;
+        state.tensors([&](const Tensor& value) { host &= value.device().is_cpu(); });
+        if (!host) throw std::logic_error("RAM prefix state contains a device tensor");
+    } else reserve_ram(state.bytes);
     const bool paged_mtp = SessionOps::paged_mtp(state);
     bool paged_media = state.input_key.empty();
     paged_media |= SessionOps::paged_media(state);
@@ -161,7 +195,7 @@ void SessionCache::store(const std::string &session_id, Snapshot state) {
         store_paged(session_id, state);
         if (!native_hot_snapshots_) return;
     }
-    if ((!native_hot_snapshots_ && session_id.empty()) || !snapshots_.enabled())
+    if ((!native_hot_snapshots_ && !host_snapshots_ && session_id.empty()) || !snapshots_.enabled())
         return;
     if (state.bytes > snapshots_.max_bytes()) {
         if (trace_) {
@@ -172,7 +206,8 @@ void SessionCache::store(const std::string &session_id, Snapshot state) {
         return;
     }
     const auto stored = snapshots_.store(
-        native_hot_snapshots_ && session_id.empty() ? "\x01prefix-" + std::to_string(++anonymous_snapshots_) : session_id,
+        (native_hot_snapshots_ || host_snapshots_) && session_id.empty()
+            ? "\x01prefix-" + std::to_string(++anonymous_snapshots_) : session_id,
         std::move(state), [](const Snapshot &saved, const Snapshot &candidate) {
         return saved.tokens == candidate.tokens && saved.input_key == candidate.input_key;
     });
@@ -270,7 +305,16 @@ std::vector<std::pair<std::string, double>> SessionCache::metrics() const {
             static_cast<double>(snapshots_.max_snapshots_per_session())},
         {"prefix_cache_max_bytes", static_cast<double>(snapshots_.max_bytes())},
     };
-    if (native_hot_snapshots_) {
+    if (host_snapshots_) {
+        result.insert(result.end(), {{"prefix_cache_dynamic_budget", 1.0},
+            {"prefix_cache_ram_bytes", static_cast<double>(value.bytes)},
+            {"prefix_cache_ram_blocks", static_cast<double>(value.snapshots)},
+            {"prefix_cache_ram_hits", static_cast<double>(value.hits)},
+            {"prefix_cache_ram_max_bytes", static_cast<double>(snapshots_.max_bytes())},
+            {"prefix_cache_ram_pressure_bytes", static_cast<double>(host_pressure_bytes_)},
+            {"prefix_cache_hot_bytes", 0.0}, {"prefix_cache_hot_blocks", 0.0},
+            {"prefix_cache_disk_bytes", 0.0}, {"prefix_cache_disk_blocks", 0.0}});
+    } else if (native_hot_snapshots_) {
         result.insert(result.end(), {{"prefix_cache_native_hot", 1.0}, {"prefix_cache_dynamic_budget", 1.0},
             {"prefix_cache_hot_bytes", static_cast<double>(value.bytes)},
             {"prefix_cache_hot_blocks", static_cast<double>(value.snapshots)},
@@ -309,7 +353,7 @@ uint64_t SessionCache::trim_hot(uint64_t target_bytes) {
         return 0;
     const auto released = paged_cache_->blocks.trim_hot(target_bytes);
     if (released > 0)
-        SessionOps::release_host_cache();
+        trim_host_cache();
     return released;
 }
 
@@ -321,7 +365,7 @@ uint64_t SessionCache::set_hot_limit(uint64_t max_bytes) {
     if (!paged_cache_) return 0;
     paged_hot_budget_ = max_bytes;
     const auto released = paged_cache_->blocks.set_hot_limit(max_bytes);
-    if (released > 0) SessionOps::release_host_cache();
+    if (released > 0) trim_host_cache();
     return released;
 }
 
@@ -332,22 +376,35 @@ uint64_t SessionCache::set_disk_limit(uint64_t max_bytes) {
 }
 
 uint64_t SessionCache::set_ram_limit(uint64_t max_bytes) {
+    if (host_snapshots_) return snapshots_.set_limit(std::min<std::uint64_t>(
+        max_bytes, std::numeric_limits<std::size_t>::max()));
     if (!paged_cache_ || !native_hot_snapshots_) return 0;
     paged_ram_budget_ = max_bytes;
     const auto released = paged_cache_->blocks.set_hot_limit(max_bytes);
-    if (released) SessionOps::release_host_cache();
+    if (released) trim_host_cache();
     return released;
 }
 
 void SessionCache::reserve_ram(uint64_t bytes) {
-    if (paged_cache_ && native_hot_snapshots_ && paged_cache_->blocks.reserve_ram(bytes))
-        SessionOps::release_host_cache();
+    if (host_snapshots_) {
+        if (!bytes || !snapshots_.metrics().bytes) return;
+        const auto available = sample_host_memory().available_host_bytes();
+        const auto reserve = tyloi::cache::PrefixBlockStoreConfig{}.min_free_ram_bytes;
+        const auto free = available > reserve ? available - reserve : 0;
+        if (bytes > free) {
+            const auto used = snapshots_.metrics().bytes;
+            const auto released = snapshots_.trim(used - std::min<std::uint64_t>(used, bytes - free));
+            host_pressure_bytes_ += released;
+            if (released) trim_host_cache();
+        }
+    } else if (paged_cache_ && native_hot_snapshots_ && paged_cache_->blocks.reserve_ram(bytes))
+        trim_host_cache();
 }
 
 uint64_t SessionCache::refresh_disk_index() {
     if (!paged_cache_) return 0;
     const auto removed = paged_cache_->blocks.refresh_disk_index();
-    if (removed > 0) SessionOps::release_host_cache();
+    if (removed > 0) trim_host_cache();
     return removed;
 }
 

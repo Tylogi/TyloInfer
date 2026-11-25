@@ -86,7 +86,7 @@ void job_events_stream(const Services& services, const httplib::Request& request
                 const auto frame = "event: error\ndata: " + nlohmann::json{{"error", describe_failure(std::current_exception()).detail}}.dump() + "\n\n";
                 sink.write(frame.data(), frame.size());
             }
-            sink.done(); return false;
+            sink.done(); return true;
         }, [slot](bool) {});
 }
 

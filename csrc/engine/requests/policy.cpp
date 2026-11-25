@@ -1,9 +1,18 @@
 #include "policy.h"
+#include "request.h"
 
 #include <algorithm>
 #include <stdexcept>
 
 namespace tyloi::engine {
+
+void require_cached_prefix(std::size_t minimum, std::size_t restored) {
+    if (restored < minimum)
+        throw InferenceInputError(InferenceInputErrorCode::PrefixCacheMiss,
+            "cached prefix has " + std::to_string(restored) + " tokens; " +
+                std::to_string(minimum) + " required",
+            "mfq_min_cached_tokens");
+}
 
 GenerationPlan plan_generation(
         std::span<const std::int64_t> prompt,

@@ -310,9 +310,11 @@ template<class B,class R,class I>
 void post_t(const void* b,const void* r,const void* i,void* o,int64_t count,int hidden,int streams,cudaStream_t stream) {
     using O=ResidualOutput<B,R,I>;
     gated_residual_post_kernel<B,R,I><<<int((count+255)/256),256,0,stream>>>(static_cast<const B*>(b),static_cast<const R*>(r),static_cast<const I*>(i),static_cast<O*>(o),count,hidden,streams);
+    constexpr int type_flags = (std::is_same_v<B, float> ? 4 : 0) |
+        (std::is_same_v<R, float> ? 2 : 0) | (std::is_same_v<I, float> ? 1 : 0);
     if(dispatch_trace::enabled())dispatch_trace::record(stream,"gr_residual_post",reinterpret_cast<const void*>(gated_residual_post_kernel<B,R,I>),
         "M="+std::to_string(count/(int64_t(hidden)*streams))+" hidden="+std::to_string(hidden)+" streams="+std::to_string(streams)+
-        " type_flags="+std::to_string((std::is_same_v<B,float>?4:0)|(std::is_same_v<R,float>?2:0)|(std::is_same_v<I,float>?1:0))+
+        " type_flags="+std::to_string(type_flags)+
         " inplace="+std::to_string(o==r));
 }
 void post(const void* b,const void* r,const void* i,void* o,int64_t count,int hidden,int streams,NumericType bt,NumericType rt,NumericType it,cudaStream_t stream) {

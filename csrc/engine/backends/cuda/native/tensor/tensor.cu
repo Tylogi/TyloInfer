@@ -4,6 +4,7 @@
 
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/native/memory.h"
+#include "engine/backends/cuda/native/resident_allocations.h"
 #include "engine/backends/cuda/native/stream.h"
 #include "engine/backends/cuda/native/device.h"
 #include "components/error.h"
@@ -14,6 +15,7 @@
 #include <cuda_runtime_api.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -82,7 +84,7 @@ namespace {
 
 std::shared_ptr<TensorStorage> allocate_cuda_storage(
     std::size_t bytes,
-    const Device& device) {
+    const Device& device, bool routed_segment = false) {
     auto context = default_context(device.index);
     const auto allocation_stream = current_stream(device.index);
     struct StreamUses {
@@ -91,8 +93,10 @@ std::shared_ptr<TensorStorage> allocate_cuda_storage(
         std::vector<Use> streams;
     };
     auto uses = std::make_shared<StreamUses>();
-    void* pointer = context->allocate(bytes, allocation_stream.stream());
-    auto owner = std::shared_ptr<void>(pointer, [context, allocation_stream, bytes, uses](void* value) {
+    void* pointer = routed_segment ? context->try_allocate_routed_segment(bytes, allocation_stream.stream()) : nullptr;
+    const bool mapped = pointer != nullptr;
+    if (!mapped) pointer = context->allocate(bytes, allocation_stream.stream());
+    auto owner = std::shared_ptr<void>(pointer, [context, allocation_stream, bytes, uses, mapped](void* value) {
         // record_stream registers future consumers, not just work already
         // queued at registration. Fence their last uses when storage dies.
         try {
@@ -103,7 +107,8 @@ std::shared_ptr<TensorStorage> allocate_cuda_storage(
                 TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamWaitEvent(allocation_stream.stream(), consumed.get(), 0));
             }
         } catch (...) { (void)cudaDeviceSynchronize(); }
-        context->release(value, bytes, allocation_stream.stream());
+        if (mapped) context->retire_routed_segment(value, allocation_stream.stream());
+        else context->release(value, bytes, allocation_stream.stream());
     });
     auto storage = std::make_shared<TensorStorage>();
     storage->owner = std::move(owner);
@@ -498,6 +503,16 @@ DenseTensor empty_cuda(std::span<const std::int64_t> shape, const TensorOptions&
     return DenseTensor(std::move(storage), descriptor);
 }
 
+DenseTensor allocate_routed_segment(Device device, std::size_t bytes) {
+    if (!device.is_cuda() || !bytes || bytes > std::size_t(INT64_MAX))
+        throw std::invalid_argument("invalid CUDA routed segment geometry");
+    const std::array shape{static_cast<std::int64_t>(bytes)};
+    const RoutedWeightAllocationScope routed;
+    auto storage = allocate_cuda_storage(bytes, device, true);
+    auto descriptor = make_contiguous_view(storage->base, shape, kUInt8, device);
+    return DenseTensor(std::move(storage), descriptor);
+}
+
 DenseTensor empty_pinned(std::span<const std::int64_t> shape, const TensorOptions& options) {
     if (!options.target_device().is_cpu()) {
         throw std::invalid_argument("empty_pinned requires a CPU device");
@@ -545,7 +560,11 @@ void copy_cuda(DenseTensor& destination, const DenseTensor& source, bool non_blo
                 destination.sizes(), destination.options());
             peer_destination = &staged_destination;
         }
-        {
+        staged_source.record_stream(reinterpret_cast<std::uintptr_t>(source_stream.stream()), source_stream.lifetime());
+        peer_destination->record_stream(reinterpret_cast<std::uintptr_t>(stream.stream()), stream.lifetime());
+        Event copied;
+        bool submitted = false;
+        try {
             DeviceGuard source_guard(source_device);
             Event source_ready;
             source_ready.record(source_stream.stream());
@@ -557,15 +576,24 @@ void copy_cuda(DenseTensor& destination, const DenseTensor& source, bool non_blo
                     peer_destination->data_ptr(), destination_device,
                     staged_source.data_ptr(), source_device,
                     peer_destination->nbytes(), stream.stream()));
-                staged_source.record_stream(
-                    reinterpret_cast<std::uintptr_t>(stream.stream()));
+                submitted = true;
+                copied.record(stream.stream());
             }
+            // The source allocator retires its storage against a stream on
+            // the source device after the destination has finished reading.
+            TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamWaitEvent(
+                source_stream.stream(), copied.get(), 0));
+        } catch (...) {
+            if (submitted) (void)cudaStreamSynchronize(stream.stream());
+            throw;
         }
         if (staged_destination.defined()) {
             copy_cuda(destination, staged_destination);
         }
         return;
     }
+    if (destination.is_cuda()) destination.record_stream(reinterpret_cast<std::uintptr_t>(stream.stream()), stream.lifetime());
+    if (source.is_cuda()) source.record_stream(reinterpret_cast<std::uintptr_t>(stream.stream()), stream.lifetime());
     if (destination.scalar_type() == source.scalar_type() &&
         destination.is_contiguous() && source.is_contiguous()) {
         TYLOINFER_NATIVE_CUDA_CHECK(cudaMemcpyAsync(

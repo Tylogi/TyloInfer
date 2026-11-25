@@ -53,8 +53,9 @@ template<bool Compact,class Value,bool Affine=false>
 __global__ void qsa_pool_rotary_cache_kernel(const Value* index,const float* weight,const void* positions,
         bool wide_positions,const int64_t* cache,const float* frequencies,const int32_t* selected_axes,Value* output,
         int tokens,int width,int pool,int maximum,int rotary_maximum,int pairs,int axes,float eps,
-        int64_t row_stride,int64_t column_stride,double attention_factor) {
+        int64_t row_stride,int64_t column_stride,double attention_factor,const int64_t* first_position,bool complete_only) {
     const int token=blockIdx.x,column=threadIdx.x;
+    if constexpr(Compact)if(complete_only && cache[token]%pool!=pool-1)return;
     const int64_t block=Compact?int64_t(token):cache[token]/pool,start=block*pool;
     // A verify batch can touch one block repeatedly. Only its last query writes
     // the pooled entry; all queries observe the same completed raw cache.
@@ -86,14 +87,21 @@ __global__ void qsa_pool_rotary_cache_kernel(const Value* index,const float* wei
     const float inverse=__fdiv_rn(1.f,__fsqrt_rn(__fadd_rn(__fdiv_rn(partial[0],float(width)),eps)));
     using Normal=std::conditional_t<Affine,float,Value>;
     const auto normalized=[&](int col){return Normal(__fmul_rn(__fmul_rn(means[col],inverse),__fadd_rn(weight[col],1.f)));};
+    const auto pool_position=[&](int axis) {
+        if constexpr(Compact) {
+            if(first_position && first_position[3]>0)return first_position[axis];
+        }
+        const auto absolute=rotary_position(positions,wide_positions,int64_t(axis)*tokens+token);
+        if constexpr(!Compact)return absolute+start-cache[token];
+        return cache?absolute-cache[token]%pool:absolute;
+    };
     if constexpr(Affine) {
         float value=0;
         if(column<width) {
             if(column>=2*pairs)value=normalized(column);
             else {
                 const int pair=column%pairs;int axis=selected_axes[pair];if(axis>=axes)axis=0;
-                int64_t raw=rotary_position(positions,wide_positions,int64_t(axis)*tokens+token);
-                if constexpr(!Compact)raw+=start-cache[token];
+                const auto raw=pool_position(axis);
                 const int pos=max(0,min(rotary_maximum-1,int(raw)));
                 const float angle=__fmul_rn(float(pos),frequencies[pair]);
                 double sine,cosine;::sincos(double(angle),&sine,&cosine);
@@ -120,8 +128,7 @@ __global__ void qsa_pool_rotary_cache_kernel(const Value* index,const float* wei
     if(column>=width-pairs)return;
     if(column>=pairs){output[block*width+column+pairs]=normalized(column+pairs);return;}
     int axis=selected_axes[column];if(axis>=axes)axis=0;
-    int64_t raw=rotary_position(positions,wide_positions,int64_t(axis)*tokens+token);
-    if constexpr(!Compact)raw+=start-cache[token];
+    const auto raw=pool_position(axis);
     int position;
     position=wide_positions?__double2int_rz(double(raw)):int(raw);
     position=max(0,min(rotary_maximum-1,position));
@@ -605,14 +612,14 @@ void pool(const Pool& p,cudaStream_t stream) {
         constexpr bool Affine=std::is_same_v<Value,int16_t>;
         if(p.compact) {
             qsa_pool_rotary_cache_kernel<true,Value,Affine><<<unsigned(p.tokens),threads,0,stream>>>(
-                source,p.weight,p.positions,p.wide_positions,nullptr,p.frequencies,p.selected_axes,target,
+                source,p.weight,p.positions,p.wide_positions,p.cache_positions,p.frequencies,p.selected_axes,target,
                 p.tokens,p.width,p.pool,p.maximum,p.rotary_maximum,p.pairs,p.axes,p.eps,
-                p.row_stride,p.column_stride,p.attention_factor);
+                p.row_stride,p.column_stride,p.attention_factor,p.first_position,p.complete_only);
         } else {
             qsa_pool_rotary_cache_kernel<false,Value,Affine><<<unsigned(p.tokens),threads,0,stream>>>(
                 source,p.weight,p.positions,p.wide_positions,p.cache_positions,p.frequencies,p.selected_axes,target,
                 p.tokens,p.width,p.pool,p.maximum,p.rotary_maximum,p.pairs,p.axes,p.eps,
-                p.row_stride,p.column_stride,p.attention_factor);
+                p.row_stride,p.column_stride,p.attention_factor,nullptr,false);
         }
     };
     if(p.type==PoolType::f16)launch(static_cast<const __half*>(p.input),static_cast<__half*>(p.output));

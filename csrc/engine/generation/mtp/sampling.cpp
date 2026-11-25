@@ -1,7 +1,9 @@
 #include "engine/generation/mtp/sampling.h"
 #include "engine/ops/ops.h"
 
+#include <algorithm>
 #include <cstdint>
+#include <stdexcept>
 #include <utility>
 
 namespace tyloi::engine::mtp {
@@ -31,6 +33,24 @@ std::vector<float> probabilities(const Tensor& logits, const MfqSamplingParams& 
 std::vector<CompactDistribution> compact_rows(
         const Tensor& logits, const MfqSamplingParams& parameters, bool force_compact) {
     return distributions(ops::read_topk(logits, parameters.top_k, force_compact), parameters);
+}
+
+std::vector<CompactDistribution> compact_rows(
+        const Tensor& logits, std::span<const MfqSamplingParams> parameters) {
+    if (parameters.empty() || logits.dim() != 2 || std::size_t(logits.size(0)) != parameters.size())
+        throw std::invalid_argument("compact sampling rows differ from request parameters");
+    const auto count = std::ranges::max(parameters, {}, &MfqSamplingParams::top_k).top_k;
+    if (std::ranges::any_of(parameters, [](const auto& value) { return value.top_k < 1; }))
+        throw std::invalid_argument("compact sampling rows require a positive top-k");
+    const auto [values, tokens] = ops::read_topk(logits, count, true);
+    std::vector<CompactDistribution> result;
+    result.reserve(parameters.size());
+    for (std::size_t i = 0; i < parameters.size(); ++i) {
+        const auto offset = i * count;
+        result.push_back(compact_distribution_from_topk(values.data() + offset, tokens.data() + offset,
+            parameters[i].top_k, parameters[i].temperature, parameters[i].top_p));
+    }
+    return result;
 }
 
 std::vector<CompactDistribution> compact_rows_from_packed(

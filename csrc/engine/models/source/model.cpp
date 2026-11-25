@@ -18,7 +18,8 @@
 namespace tyloi {
 
 std::shared_ptr<const ModelSource> open_model_source(
-        const std::filesystem::path& path) {
+        const std::filesystem::path& path,
+        std::vector<std::filesystem::path> gguf_companions) {
     for (const char* environment :
          {"TYLOINFER_TENSOR_OVERLAY", "TYLOINFER_EXPERT_OVERLAY"}) {
         const char* overlay = std::getenv(environment);
@@ -29,6 +30,11 @@ std::shared_ptr<const ModelSource> open_model_source(
         }
     }
 
+    if (!gguf_companions.empty()) {
+        if (!is_gguf_file(path))
+            throw std::invalid_argument("GGUF companions require a GGUF backbone");
+        return std::make_shared<models::GgufSource>(path, std::move(gguf_companions));
+    }
     const auto filename=path.filename().u8string();
     const std::u8string fixture_suffix=u8".tq-fixture.json";
     if(filename.size()>=fixture_suffix.size() &&

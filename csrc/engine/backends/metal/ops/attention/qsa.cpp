@@ -112,7 +112,7 @@ struct Qsa::Impl {
         if (!config.device.is_metal() || config.heads <= 0 || config.kv_heads <= 0 || config.heads % config.kv_heads ||
             config.width <= 0 || config.index_heads <= 0 || config.index_width <= 0 || config.pool <= 0 ||
             config.budget <= 0 || config.budget % config.pool || config.maximum <= 0 ||
-            !tyloi::state::kv_bits_valid(config.quantization.bits) || weights.input_projection.size() != (weights.has_gate ? 5 : 4))
+            !tyloi::state::kv_bits_valid(config.quantization.bits) || !weights.valid_input_projections())
             throw std::invalid_argument("invalid Metal QSA configuration");
     }
 };
@@ -127,6 +127,10 @@ struct Qsa::HostLoan::Impl {};
 Qsa::HostLoan::HostLoan(std::span<State* const>, std::size_t base_bytes, std::int64_t, std::int64_t)
     : bytes_(base_bytes) {}
 Qsa::HostLoan::~HostLoan() = default;
+
+struct Qsa::LayerPrefill::Impl {};
+Qsa::LayerPrefill::LayerPrefill(State&, std::int64_t) {}
+Qsa::LayerPrefill::~LayerPrefill() = default;
 void Qsa::HostLoan::prepare() {}
 void Qsa::HostLoan::collect() {}
 Qsa::Qsa(QsaWeights weights, QsaConfig config) : impl_(std::make_unique<Impl>(std::move(weights), std::move(config))) {}
@@ -156,6 +160,7 @@ std::size_t Qsa::allocation_bytes(const State& state, std::int64_t batch, std::i
                                measure(state.impl_->values, impl_->config.kv_heads * impl_->value_width, impl_->cache_type)),
                      measure(state.impl_->index, impl_->config.index_width, kFloat16));
 }
+engine::PrefillWorkspaceBytes Qsa::prefill_workspace_bytes(const State&, std::int64_t) const { return {}; }
 std::size_t Qsa::growth_bytes(const State& state, std::int64_t tokens) const {
     const auto& storage = state.impl_->keys.storage();
     return allocation_bytes(state, storage.defined() ? storage.size(0) : 1, tokens, false);
@@ -225,13 +230,15 @@ void Qsa::truncate(State& state, std::int64_t keep) const {
 void Qsa::prepare_graph(State&, const Tensor&, std::int64_t, std::int64_t) const { throw std::logic_error("Metal QSA does not support graphs"); }
 void Qsa::advance_graph(State&, std::int64_t, std::int64_t) const { throw std::logic_error("Metal QSA does not support graphs"); }
 std::vector<Tensor> Qsa::project_inputs(const Tensor& input) const {
-    auto result = project_group(input, impl_->weights.input_projection);
-    if (impl_->weights.has_gate) {
+    const auto& w = impl_->weights;
+    auto result = project_group(input, w.input_projection);
+    if (w.has_gate) {
         auto b = input.size(0), t = input.size(1), h = impl_->config.heads, d = impl_->config.width;
-        std::array<Tensor, 2> pair{reshape(result[0], {b, t, h, d}), reshape(result[4], {b, t, h, d})};
+        std::array<Tensor, 2> pair{reshape(result[0], {b, t, h, d}), reshape(result.back(), {b, t, h, d})};
         result[0] = reshape(cat(pair, -1), {b, t, 2 * h * d});
         result.pop_back();
     }
+    if (w.split_indexer()) result.push_back(w.project_indexer(input));
     return result;
 }
 Tensor Qsa::project_output(const Tensor& input) const { return project(input, impl_->weights.output); }
@@ -259,7 +266,7 @@ Tensor Qsa::forward(State& state, const Tensor& hidden, const Tensor& positions,
     if (projections.empty()) {
         if (history_only) {
             projections.resize(4);
-            for (int i = 1; i < 4; ++i) projections[i] = project(hidden, w.input_projection[i]);
+            for (int i = 1; i < 3; ++i) projections[i] = project(hidden, w.input_projection[i]);
         } else projections = project_inputs(hidden);
     }
     if (projections.size() != 4) throw std::invalid_argument("QSA requires four projected inputs");
@@ -267,8 +274,10 @@ Tensor Qsa::forward(State& state, const Tensor& hidden, const Tensor& positions,
     key = transpose(normalized(key, w.key_norm), 1, 2);
     key = transpose(rotate(key, pos, grid), 1, 2);
     auto value = reshape(projections[2], {b, t, c.kv_heads, c.width});
-    auto raw = slice(projections[3], -1, c.index_heads * c.index_width,
-                     (c.index_heads + 1) * c.index_width);
+    const auto index_query_width = c.index_heads * c.index_width;
+    auto raw = projections[3].defined()
+        ? w.index_key(projections[3], index_query_width, c.index_width, c.eps)
+        : w.project_index_key(hidden, index_query_width, c.index_width, c.eps);
     auto encode = [&](const Tensor& input, int bits, bool is_value) {
         return c.quantization.enabled() ? tensor(metal::mlx_kv_encode(array(input), bits, is_value)) : cast(input, kFloat16);
     };

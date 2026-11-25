@@ -101,6 +101,10 @@ public:
     virtual std::vector<tyloi::Tensor*> graph_state() = 0;
     virtual bool supports_text_session_state() const = 0;
     virtual bool supports_paged_text_session_state() const = 0;
+    // The complete checkpoint can be retained on the host and restored in place.
+    virtual bool supports_host_text_session_state() const noexcept { return false; }
+    virtual ::TextSessionState capture_host_text_session_state(
+        const std::vector<std::int64_t>& tokens) const;
     virtual ::TextSessionState capture_text_session_state(
         const std::vector<std::int64_t>& tokens) const;
     // Preparation validates without submitting copies; the candidate owns staged backing.

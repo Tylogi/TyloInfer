@@ -19,6 +19,7 @@ struct DecisionText {
     std::vector<DecisionTextRead> reads;
     std::map<std::string, std::string> chat_template_kwargs;
     std::string cache_salt;
+    std::string model_format_request;
     bool prefix_cache = true, full_vocabulary = true;
 };
 
@@ -40,6 +41,7 @@ struct DecisionReadResult {
     double prefill_ms = 0.0, confidence = 0.0;
     std::optional<double> label_mass;
     std::optional<bool> argmax_is_label;
+    std::optional<double> score;
 };
 
 } // namespace tyloi::engine

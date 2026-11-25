@@ -23,6 +23,7 @@ inline std::int64_t kv_capacity_for(bool sliding, std::int64_t capacity,
 
 struct Model;
 struct DecodeGraphs;
+class Batch;
 
 // Linear attention keeps the projected rows until a speculative pass has
 // either been committed or replayed from its confirmed prefix.
@@ -115,6 +116,7 @@ public:
     TextSessionStateKind text_session_state_kind() const;
     bool supports_text_session_state() const override;
     bool supports_paged_text_session_state() const override;
+    TextSessionState capture_host_text_session_state(const std::vector<std::int64_t>& tokens) const override;
     TextSessionState capture_text_session_state(
         const std::vector<std::int64_t>& tokens) const override;
     std::unique_ptr<tyloi::models::Restore> prepare_restore(
@@ -137,15 +139,18 @@ public:
     std::int64_t batch = 0;
 
 private:
+    friend class Batch;
+    TextSessionState capture_session(const std::vector<std::int64_t>& tokens, bool host) const;
     std::vector<std::pair<tyloi::Device, std::size_t>> growth_for(
         std::int64_t batch, std::int64_t tokens, const tyloi::models::Input&,
-        const tyloi::models::ForwardOptions&) const;
+        const tyloi::models::ForwardOptions&, tyloi::state::PagedKv::Requirements* shared_pages = nullptr) const;
     const Model* owner_;
     std::vector<Layout> layout_;
     std::int64_t max_position_embeddings_;
     bool transposed_;
     tyloi::state::PagedKv* paged_kv_ = nullptr;
     tyloi::state::PagedKv::Sequence pages_;
+    tyloi::state::PagedKv::ViewBinding page_views_;
 };
 
 } // namespace tyloi::models::qwen35

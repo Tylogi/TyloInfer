@@ -6,6 +6,20 @@
 
 namespace tyloi::cuda::acc_raw {
 
+inline constexpr int rms_threads = 256;
+
+// The pair and scalar reductions round at different points. Fused packet
+// producers must use the same tree and input alignment as the standalone RMS.
+inline bool f16_rms_pairs(std::int64_t width, const void* residual, const void* projection,
+        bool projection_float, const void* weight, const void* sum, const void* normalized) noexcept {
+    const auto aligned = [](const void* pointer, std::uintptr_t alignment) {
+        return (reinterpret_cast<std::uintptr_t>(pointer) & (alignment - 1)) == 0;
+    };
+    return width >= 2 * rms_threads * 4 && width % 2 == 0 && aligned(residual, 4) &&
+        aligned(projection, projection_float ? 8 : 4) && aligned(weight, 8) &&
+        aligned(sum, 4) && aligned(normalized, 4);
+}
+
 /** Add two contiguous activation buffers. */
 void add(const void*, const void*, void*, int count, NumericType, cudaStream_t);
 /** Add and normalize contiguous rows, with the requested normalized output type. */

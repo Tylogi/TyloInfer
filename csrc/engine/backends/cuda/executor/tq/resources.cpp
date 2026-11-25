@@ -114,17 +114,6 @@ TqGemmResources::TqGemmResources(int device) : device_(device), blas_(device) {
         &major, cudaDevAttrComputeCapabilityMajor, device));
     indexed_mma_ = major >= 8;
     prefill_mma_ = major >= 7;
-
-    int supported = 0;
-    const auto registered = cudaDeviceGetAttribute(
-        &supported, cudaDevAttrHostRegisterSupported, device);
-    if (registered == cudaSuccess) {
-        host_register_ = supported != 0;
-    } else if (registered == cudaErrorInvalidValue) {
-        (void)cudaGetLastError();
-    } else {
-        TYLOINFER_CUDA_CHECK(registered);
-    }
 }
 
 TqGemmResources::~TqGemmResources() noexcept {
@@ -153,7 +142,6 @@ std::vector<::tyloi::DenseTensor> TqGemmResources::storage() const {
     return result;
 }
 bool TqGemmResources::prefill_mma() const noexcept { return prefill_mma_; }
-bool TqGemmResources::host_register() const noexcept { return host_register_; }
 int TqGemmResources::device() const noexcept { return device_; }
 
 std::shared_ptr<TqPrefillPlan> TqGemmResources::prefill_plan(std::int64_t bytes) {

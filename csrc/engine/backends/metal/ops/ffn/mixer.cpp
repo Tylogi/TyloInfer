@@ -131,7 +131,7 @@ Residual::Result Residual::pre_after(const Tensor& input, const Tensor& residual
         impl_->config.hidden, impl_->config.streams, impl_->config.eps)));
 }
 
-Tensor Residual::post(const Tensor& input, const Tensor& residual, const Tensor& gate) const {
+Tensor Residual::post(const Tensor& input, const Tensor& residual, const Tensor& gate, const Tensor&) const {
     if (!impl_) throw std::logic_error("gated-residual operator is not initialized");
     return metal::tensor(metal::qwen4_gated_residual_post(metal::array(input), metal::array(residual),
         metal::array(gate), impl_->config.streams));

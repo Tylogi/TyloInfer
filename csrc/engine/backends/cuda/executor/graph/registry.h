@@ -28,6 +28,19 @@ struct GraphRetirement {
 // Retire without allocating when a replay evicts cached resources.
 void retire_graph_resource(GraphRetirement*)noexcept;
 
+template<class T, class... Args>
+std::shared_ptr<T> make_graph_resource(Args&&... args) {
+    struct Owner {
+        T value;
+        GraphRetirement retirement;
+        explicit Owner(Args&&... arguments)
+            : value(std::forward<Args>(arguments)...),
+              retirement{this, [](void* owner) noexcept { delete static_cast<Owner*>(owner); }} {}
+    };
+    auto* owner = new Owner(std::forward<Args>(args)...);
+    return {&owner->value, [owner](T*) noexcept { retire_graph_resource(&owner->retirement); }};
+}
+
 class CapturedGraph {
 public:
     ~CapturedGraph();

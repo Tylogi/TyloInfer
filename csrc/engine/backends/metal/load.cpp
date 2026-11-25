@@ -88,7 +88,7 @@ std::unique_ptr<Engine> assemble(EngineOptions options, Engine* target) {
                     throw std::invalid_argument("expert cache budget is outside the supported range");
                 weights->configure(static_cast<std::size_t>(bytes), {}, false, {});
             }
-            source = open_model_source(options.model_path);
+            source = open_model_source(options.model_path, options.gguf_companions);
             auto definition = models::config_json(*source, options.config_path);
             auto loader = weights->loader(*source, {}, {.target = options.device});
             LayerPlacementConfig placement;

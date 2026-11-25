@@ -1,20 +1,54 @@
-#include "engine/backends/cuda/kernels/float_projection.h"
+#include "engine/backends/cuda/kernels/projection/dense.h"
 #include "engine/backends/cuda/ops/projection/quant_linear.h"
-#include "engine/backends/cuda/executor/execution.h"
-#include "dense_f32_projection_test.h"
-#include "gated_residual.h"
-#include "engine/backends/cuda/kernels/qwen4_exp.h"
-#include "engine/backends/cuda/executor/decode_window.h"
-#include "engine/backends/cuda/kernels/mfq_cuda_shared_gate.h"
+#include "engine/backends/cuda/executor/executor.h"
+#include "engine/backends/cuda/executor/graph/window.h"
+#include "engine/backends/cuda/native/env.h"
+#include "engine/backends/cuda/ops/ffn/experts/shared_gate.h"
+#include "engine/backends/cuda/ops/qwen4_exp.h"
+#include "engine/ops/residual.h"
 #include <cmath>
 #include <iostream>
 #include <cstdlib>
 #include <algorithm>
 #include <array>
 #include <cstring>
-
+#include <exception>
+#include <utility>
+#include <vector>
 
 namespace {
+template<class Forward, class Release = void(*)()>
+void capture_window(tyloi::cuda::DecodeWindow& window, Forward&& forward, Release release = +[]{}) {
+    auto recording = window.begin_capture();
+    while (recording->next()) {
+        bool warm;
+        try {
+            forward();
+            warm = recording->finish();
+        } catch (...) {
+            if (!recording->retry(std::current_exception())) throw;
+            warm = true;
+        }
+        if (!warm) break;
+        release();
+        recording->release_warm_outputs();
+        recording->pause();
+        recording->resume();
+    }
+    recording->complete();
+}
+
+tyloi::ops::Residual make_residual(const ::tyloi::DenseTensor& norm, const ::tyloi::DenseTensor& down,
+        const ::tyloi::DenseTensor& up, const ::tyloi::DenseTensor& injection, int64_t streams) {
+    return tyloi::ops::Residual({norm, down, up, injection}, {norm.size(0)/streams, streams, 1e-6, false, norm.device()});
+}
+
+std::vector<::tyloi::DenseTensor> residual_outputs(const tyloi::ops::Residual& layer,
+        const ::tyloi::DenseTensor& input, const ::tyloi::DenseTensor& branch, const ::tyloi::DenseTensor& prior) {
+    auto output = branch.defined() ? layer.pre_after(branch, input, prior) : layer.pre(input);
+    return {std::move(output.mixed.dense()), std::move(output.residual.dense()), std::move(output.gate.dense())};
+}
+
 ::tyloi::DenseTensor pattern(int64_t count,float phase) {
     auto x=::tyloi::cuda::empty({count},::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(::tyloi::kFloat32));
     for(int64_t i=0;i<count;++i)x.data_ptr<float>()[i]=std::sin(float(i)*.17f+phase)*.08f;
@@ -73,40 +107,6 @@ void check_dense(int width,int outputs,int rows,::tyloi::ScalarType dtype) {
             throw std::runtime_error("BF16 dense projection changed a token when grouped with other tokens");
     }
 }
-void check_injection(int width,int streams,int rows,::tyloi::ScalarType dtype,bool offset,bool graph=false) {
-    auto input=pattern(int64_t(rows)*width+int(offset),.19f).to(dtype)
-        .narrow(0,int(offset),int64_t(rows)*width).reshape({1,rows,width});
-    auto weight=pattern(int64_t(streams)*width+int(offset),.47f).to(::tyloi::kBFloat16)
-        .narrow(0,int(offset),int64_t(streams)*width).reshape({streams,width});
-    auto output=try_gr_bf16_injection_cuda(input,weight,streams);
-    const auto verify=[&] {
-        if(!output.defined() || output.scalar_type()!=::tyloi::kFloat32 ||
-                output.sizes().vec()!=std::vector<int64_t>{1,rows,streams})
-            throw std::runtime_error("BF16 residual injection changed output shape or precision");
-        const auto x=input.to(::tyloi::kFloat32).cpu().contiguous(),w=weight.to(::tyloi::kFloat32).cpu().contiguous();
-        const auto actual=output.cpu().contiguous();
-        for(int row=0;row<rows;++row)for(int stream=0;stream<streams;++stream) {
-            double sum=0;
-            for(int k=0;k<width;++k)sum+=double(x.data_ptr<float>()[row*width+k])*w.data_ptr<float>()[stream*width+k];
-            const auto expected=2.0/(1.0+std::exp(-sum/streams));
-            if(!std::isfinite(actual.data_ptr<float>()[row*streams+stream]) ||
-                    std::abs(actual.data_ptr<float>()[row*streams+stream]-expected)>3e-6)
-                throw std::runtime_error("BF16 residual injection differs from the independent FP32-input dot");
-        }
-    };
-    verify();
-    if(graph) {
-        const auto context=tyloi::cuda::default_context(input.get_device());
-        context->begin_graph_pool(mfq_current_cuda_stream());
-        struct PoolEnd {std::shared_ptr<tyloi::cuda::Context> context;
-            ~PoolEnd(){context->end_graph_pool(mfq_current_cuda_stream());}} pool_end{context};
-        tyloi::cuda::DecodeWindow window(mfq_current_cuda_stream());
-        window.capture([&]{output=try_gr_bf16_injection_cuda(input,weight,streams);},[]{},[&]{output={};});
-        for(float scale:{0.f,-.75f,1.25f}) {
-            input.fill_(scale);window.run();verify();
-        }
-    }
-}
 void check_prefill_mix(int hidden,int rank,int streams,int rows,bool strided,bool graph=false) {
     auto input=pattern(int64_t(rows)*rank+1,.17f).narrow(0,1,int64_t(rows)*rank).reshape({1,rows,rank});
     auto weight=pattern(int64_t(hidden)*streams*rank+1,.31f).to(::tyloi::kBFloat16)
@@ -145,7 +145,7 @@ void check_prefill_mix(int hidden,int rank,int streams,int rows,bool strided,boo
             struct PoolEnd {std::shared_ptr<tyloi::cuda::Context> context;
                 ~PoolEnd(){context->end_graph_pool(mfq_current_cuda_stream());}} pool_end{context};
             tyloi::cuda::DecodeWindow window(mfq_current_cuda_stream());
-            window.capture([&]{output=compute();},[]{});
+            capture_window(window,[&]{output=compute();});
             for(float value:{.001f,-.007f}) {input.fill_(value);window.run();compare(output);}
         }
     }
@@ -159,7 +159,7 @@ std::vector<::tyloi::DenseTensor> prefill_read_reference(const ::tyloi::DenseTen
         updated=p[0];normalized=p[1];
     } else normalized=mfq_qwen4_exp::grouped_rms_norm(input,norm,input.size(-1)/streams,1e-6);
     const auto project=[](const ::tyloi::DenseTensor& x,const ::tyloi::DenseTensor& w) {
-        if(auto result=try_gr_bf16_prefill_projection_cuda(x,w);result.defined())return result;
+        if (auto result = try_gr_bf16_prefill_projection_cuda(x, w); result.defined()) return result;
         return ::tyloi::cuda::matmul(x.to(::tyloi::kFloat32),w.transpose(0,1).to(::tyloi::kFloat32));
     };
     auto low=mfq_qwen4_exp::gated_residual_bottleneck(project(normalized,down),streams);
@@ -182,23 +182,23 @@ void check_prefill_read(int hidden,int rank,int streams,int rows,bool after,bool
         down=down.transpose(0,1).contiguous().transpose(0,1);
         up=up.transpose(0,1).contiguous().transpose(0,1);
     }
-    const auto compute=[&]{return try_gated_residual_bf16_cuda(input,norm,down,up,injection,streams,1e-6,branch,prior);};
+    const auto layer=make_residual(norm,down,up,injection,streams);
+    const auto compute=[&]{return residual_outputs(layer,input,branch,prior);};
     auto actual=compute();
-    int major=0;TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&major,cudaDevAttrComputeCapabilityMajor,input.get_device()));
-    const auto* setting=tyloi::cuda::env_lookup("TYLOINFER_GR_PREFILL_BF16");
-    if(major<8 || (setting && setting[0]=='0')) {
-        if(!actual.empty())throw std::runtime_error("compact GR prefill ignored capability/explicit disable");return;
-    }
     const auto compare=[&](const auto& values) {
         const auto expected=prefill_read_reference(input,norm,down,up,injection,streams,branch,prior);
-        if(values.size()!=3)throw std::runtime_error("compact GR prefill did not activate");
+        if(values.size()!=3)throw std::runtime_error("GR prefill did not produce three outputs");
         for(int i=0;i<3;++i) {
             if(values[i].sizes()!=expected[i].sizes() || values[i].scalar_type()!=expected[i].scalar_type())
-                throw std::runtime_error("compact GR prefill changed output shape/dtype");
+                throw std::runtime_error("GR prefill changed output shape/dtype");
             const auto error=(values[i]-expected[i]).abs().max().template item<float>();
             const auto scale=expected[i].abs().max().template item<float>();
             if(!std::isfinite(error) || error>(i==1?0.f:scale*1e-4f+2e-6f))
-                throw std::runtime_error("compact GR prefill differs from independent normalization/projections/mix");
+                throw std::runtime_error("GR prefill mismatch: output=" + std::to_string(i) +
+                    " rows=" + std::to_string(rows) + " hidden=" + std::to_string(hidden) +
+                    " rank=" + std::to_string(rank) + " streams=" + std::to_string(streams) +
+                    " types=" + std::to_string(types) + " error=" + std::to_string(error) +
+                    " scale=" + std::to_string(scale));
         }
     };
     compare(actual);
@@ -206,12 +206,12 @@ void check_prefill_read(int hidden,int rank,int streams,int rows,bool after,bool
         const auto context=tyloi::cuda::default_context(input.get_device());context->begin_graph_pool(mfq_current_cuda_stream());
         struct PoolEnd {std::shared_ptr<tyloi::cuda::Context> context;
             ~PoolEnd(){context->end_graph_pool(mfq_current_cuda_stream());}} pool_end{context};
-        tyloi::cuda::DecodeWindow window(mfq_current_cuda_stream());window.capture([&]{actual=compute();},[]{});
+        tyloi::cuda::DecodeWindow window(mfq_current_cuda_stream());capture_window(window,[&]{actual=compute();});
         for(float value:{0.f,-.007f}) {input.fill_(value);window.run();compare(actual);}
     }
     norm.fill_(-1);actual=compute();
     if(actual[0].abs().max().item<float>()!=0 || (actual[2]-1).abs().max().item<float>()!=0)
-        throw std::runtime_error("compact GR prefill lost norm offset/zero projection identity");
+        throw std::runtime_error("GR prefill lost norm offset/zero projection identity");
 }
 void benchmark_prefill_mix(int hidden,int rank,int streams,int rows,int sets,int iterations,bool full=false,bool after=false) {
     if(hidden<1 || rank<1 || streams<1 || rows<=32 || sets<1 || iterations<sets)
@@ -223,6 +223,7 @@ void benchmark_prefill_mix(int hidden,int rank,int streams,int rows,int sets,int
     auto prior=after?pattern(int64_t(rows)*streams,.71f).reshape({1,rows,streams}): ::tyloi::DenseTensor{};
     std::vector<::tyloi::DenseTensor> weights,old_output(sets),new_output(sets);
     std::vector<::tyloi::DenseTensor> down,injection;
+    std::vector<tyloi::ops::Residual> layers;
     std::vector<std::vector<::tyloi::DenseTensor>> old_full(sets),new_full(sets);
     std::vector<std::unique_ptr<tyloi::cuda::DecodeWindow>> old_graphs,new_graphs;
     for(int i=0;i<sets;++i)weights.push_back(pattern(int64_t(hidden)*streams*rank,.31f+i*.11f)
@@ -230,6 +231,7 @@ void benchmark_prefill_mix(int hidden,int rank,int streams,int rows,int sets,int
     if(full)for(int i=0;i<sets;++i) {
         down.push_back(pattern(int64_t(hidden)*streams*rank,.47f+i*.11f).to(::tyloi::kBFloat16).reshape({rank,hidden*streams}));
         injection.push_back(pattern(int64_t(hidden)*streams*streams,.61f+i*.11f).to(::tyloi::kBFloat16).reshape({streams,hidden*streams}));
+        layers.push_back(make_residual(norm,down[i],weights[i],injection[i],streams));
     }
     const auto stream=mfq_current_cuda_stream();
     const auto context=tyloi::cuda::default_context(input.get_device());context->begin_graph_pool(stream);
@@ -237,15 +239,15 @@ void benchmark_prefill_mix(int hidden,int rank,int streams,int rows,int sets,int
         ~PoolEnd(){context->end_graph_pool(stream);}} pool_end{context,stream};
     for(int i=0;i<sets;++i) {
         auto old=std::make_unique<tyloi::cuda::DecodeWindow>(stream);
-        old->capture([&]{
+        capture_window(*old,[&]{
             if(full){old_full[i]=prefill_read_reference(input,norm,down[i],weights[i],injection[i],streams,branch,prior);old_output[i]=old_full[i][0];}
             else old_output[i]=mfq_qwen4_exp::gated_residual_mix(
-                try_gr_bf16_prefill_projection_cuda(input,weights[i]),normalized,streams);},[]{});
+                try_gr_bf16_prefill_projection_cuda(input,weights[i]),normalized,streams);});
         auto current=std::make_unique<tyloi::cuda::DecodeWindow>(stream);
-        current->capture([&]{
-            if(full){new_full[i]=try_gated_residual_bf16_cuda(input,norm,down[i],weights[i],injection[i],streams,1e-6,branch,prior);new_output[i]=new_full[i].at(0);}
+        capture_window(*current,[&]{
+            if(full){new_full[i]=residual_outputs(layers[i],input,branch,prior);new_output[i]=new_full[i].at(0);}
             else new_output[i]=try_gr_bf16_up_mix_cuda(input,normalized,weights[i],streams);
-            if(!new_output[i].defined())throw std::runtime_error("GR prefill mix benchmark did not select fused kernel");},[]{});
+            if(!new_output[i].defined())throw std::runtime_error("GR prefill mix benchmark did not produce output");});
         old_graphs.push_back(std::move(old));new_graphs.push_back(std::move(current));
     }
     for(int i=0;i<sets;++i)if((old_output[i]-new_output[i]).abs().max().item<float>()>(full?1e-4f:3e-6f))
@@ -263,8 +265,9 @@ void benchmark_prefill_mix(int hidden,int rank,int streams,int rows,int sets,int
         TYLOINFER_CUDA_CHECK(cudaEventElapsedTime(&elapsed,begin.get(),end.get()));times[mode].push_back(elapsed/iterations);
     }
     for(auto& t:times)std::sort(t.begin(),t.end());
-    std::printf("gr_prefill_%s M=%d hidden=%d K=%d streams=%d sets=%d iterations=%d old_ms=%.6f fused_ms=%.6f median5=1\n",
-        after?"read_after":full?"read":"mix",rows,hidden,rank,streams,sets,iterations,times[0][2],times[1][2]);
+    std::printf("gr_prefill_%s M=%d hidden=%d K=%d streams=%d sets=%d iterations=%d reference_ms=%.6f %s_ms=%.6f median5=1\n",
+        after?"read_after":full?"read":"mix",rows,hidden,rank,streams,sets,iterations,times[0][2],
+        full?"runtime":"fused",times[1][2]);
 }
 void check_shared_gate_multiply(int width,int rows,::tyloi::ScalarType input_type,::tyloi::ScalarType expert_type,bool graph) {
     auto x=pattern(int64_t(rows)*width+1,.29f).to(input_type).narrow(0,1,int64_t(rows)*width).reshape({rows,width});
@@ -289,7 +292,7 @@ void check_shared_gate_multiply(int width,int rows,::tyloi::ScalarType input_typ
         struct PoolEnd {std::shared_ptr<tyloi::cuda::Context> context;
             ~PoolEnd(){context->end_graph_pool(mfq_current_cuda_stream());}} pool_end{context};
         ::tyloi::DenseTensor actual;tyloi::cuda::DecodeWindow window(mfq_current_cuda_stream());
-        window.capture([&]{actual=compute();},[]{},[&]{actual={};});
+        capture_window(window,[&]{actual=compute();},[&]{actual={};});
         for(float value:{.01f,-.07f,100.f}) {x.fill_(value);expert.fill_(value*.001f);window.run();compare(actual);}
     }
     for(float sign:{-1.f,1.f}) {x.fill_(100.f);weight.fill_(sign*100.f);compare(compute());}
@@ -306,9 +309,9 @@ void benchmark_shared_gate_multiply(int rows,int width,int outputs,int iteration
     struct PoolEnd {std::shared_ptr<tyloi::cuda::Context> context;
         ~PoolEnd(){context->end_graph_pool(mfq_current_cuda_stream());}} pool_end{context};
     ::tyloi::DenseTensor result[2];tyloi::cuda::DecodeWindow before(mfq_current_cuda_stream()),after(mfq_current_cuda_stream());
-    before.capture([&]{result[0]=::tyloi::cuda::sigmoid(dense_projection(x,weight))*expert;},[]{});
-    after.capture([&]{auto output=try_shared_gate_multiply_cuda(x,weight,expert);
-        if(!output)throw std::runtime_error("FP32 gate benchmark did not use the fused entry");result[1]=*output;},[]{});
+    capture_window(before,[&]{result[0]=::tyloi::cuda::sigmoid(dense_projection(x,weight))*expert;});
+    capture_window(after,[&]{auto output=try_shared_gate_multiply_cuda(x,weight,expert);
+        if(!output)throw std::runtime_error("FP32 gate benchmark did not use the fused entry");result[1]=*output;});
     before.run();after.run();
     if((result[0]-result[1]).abs().max().item<float>()>2e-6f)throw std::runtime_error("FP32 gate benchmark parity failed");
     std::array<std::vector<float>,2> times;
@@ -348,7 +351,7 @@ void check_shared_gate(int width,int rows,bool graph) {
             ~PoolEnd(){context->end_graph_pool(mfq_current_cuda_stream());}} pool_end{context};
         ::tyloi::DenseTensor actual;
         tyloi::cuda::DecodeWindow window(mfq_current_cuda_stream());
-        window.capture([&]{actual=compute();},[]{},[&]{actual={};});
+        capture_window(window,[&]{actual=compute();},[&]{actual={};});
         for(float value:{.01f,-.07f,100.f}) {x.fill_(value);window.run();compare(actual);}
     }
     for(float sign:{-1.f,1.f}) {
@@ -412,7 +415,8 @@ void check_combined(int hidden,int rank,int streams,int rows,::tyloi::ScalarType
                 throw std::runtime_error("combined BF16 GR differs from independent norm/projections/post");
         }
     };
-    const auto compute=[&]{return try_gated_residual_bf16_cuda(x,norm,down,up,inject,streams,1e-6,branch,prior);};
+    const auto layer=make_residual(norm,down,up,inject,streams);
+    const auto compute=[&]{return residual_outputs(layer,x,branch,prior);};
     compare(compute());
     if(graph) {
         const auto context=tyloi::cuda::default_context(x.get_device());
@@ -423,7 +427,7 @@ void check_combined(int hidden,int rank,int streams,int rows,::tyloi::ScalarType
         } pool_end{context};
         std::vector<::tyloi::DenseTensor> actual;
         tyloi::cuda::DecodeWindow window(mfq_current_cuda_stream());
-        window.capture([&]{actual=compute();},[]{},[&]{actual.clear();});
+        capture_window(window,[&]{actual=compute();},[&]{actual.clear();});
         for(float value:{.01f,-.07f}) {x.fill_(value);if(after)branch.fill_(value*2);window.run();compare(actual);}
     }
 }
@@ -459,7 +463,7 @@ void check_post_mixed(int hidden,int streams,int rows,int mode,bool graph=false)
             ~PoolEnd(){context->end_graph_pool(mfq_current_cuda_stream());}} pool_end{context};
         ::tyloi::DenseTensor output;
         tyloi::cuda::DecodeWindow window(mfq_current_cuda_stream());
-        window.capture([&]{output=mfq_qwen4_exp::gated_residual_post(branch,residual,injection,streams);},[]{});
+        capture_window(window,[&]{output=mfq_qwen4_exp::gated_residual_post(branch,residual,injection,streams);});
         for(float value:{.007f,-.003f}) {branch.fill_(value);window.run();compare(output,reference());}
     }
 }
@@ -491,9 +495,9 @@ void benchmark_post(int hidden,int streams,int rows,int iterations) {
     struct PoolEnd {std::shared_ptr<tyloi::cuda::Context> context;cudaStream_t stream;
         ~PoolEnd(){context->end_graph_pool(stream);}} pool_end{context,stream};
     tyloi::cuda::DecodeWindow old_graph(stream),new_graph(stream);
-    old_graph.capture([&]{old.copy_(old+(branch.unsqueeze(-2)*injection.unsqueeze(-1)).reshape(old.sizes()));},[]{});
-    new_graph.capture([&]{if(!mfq_qwen4_exp::try_gated_residual_post_out(branch,current,injection,current,streams))
-        throw std::runtime_error("inplace mixed GR residual post did not activate");},[]{});
+    capture_window(old_graph,[&]{old.copy_(old+(branch.unsqueeze(-2)*injection.unsqueeze(-1)).reshape(old.sizes()));});
+    capture_window(new_graph,[&]{if(!mfq_qwen4_exp::try_gated_residual_post_out(branch,current,injection,current,streams))
+        throw std::runtime_error("inplace mixed GR residual post did not activate");});
     old.copy_(initial);current.copy_(initial);
     std::array<std::vector<float>,2> times;
     for(int trial=0;trial<5;++trial)for(int pass=0;pass<2;++pass) {
@@ -521,10 +525,12 @@ void benchmark_projection(int hidden,int rank,int streams,int rows,int sets,int 
     const auto context=tyloi::cuda::default_context(input.get_device());
     const auto stream=mfq_current_cuda_stream();
     std::vector<::tyloi::DenseTensor> down,up,inject,low,gates,mixed;
+    std::vector<tyloi::ops::Residual> layers;
     for(int i=0;i<sets;++i) {
         down.push_back(pattern(int64_t(rank)*width,.3f+i*.07f).to(::tyloi::kBFloat16).reshape({rank,width}));
         up.push_back(pattern(int64_t(rank)*width,.7f+i*.09f).to(::tyloi::kBFloat16).reshape({width,rank}));
         inject.push_back(pattern(int64_t(streams)*width,.5f+i*.11f).to(::tyloi::kBFloat16).reshape({streams,width}));
+        if(full_read)layers.push_back(make_residual(norm,down[i],up[i],inject[i],streams));
     }
     low.resize(sets);gates.resize(sets);mixed.resize(sets);
     context->begin_graph_pool(stream);
@@ -535,7 +541,7 @@ void benchmark_projection(int hidden,int rank,int streams,int rows,int sets,int 
     for(int i=0;i<sets;++i) {
         const auto make=[&](auto operation) {
             auto graph=std::make_unique<Window>(stream);
-            graph->capture(operation,[]{},[]{});return graph;
+            capture_window(*graph,operation);return graph;
         };
         if(!full_read) {
         down_graphs.push_back(make([&] {
@@ -550,8 +556,7 @@ void benchmark_projection(int hidden,int rank,int streams,int rows,int sets,int 
         }
         combined_graphs.push_back(make([&] {
             if(full_read) {
-                auto outputs=try_gated_residual_bf16_cuda(input,norm,down[i],up[i],inject[i],streams,1e-6,branch,prior);
-                if(outputs.size()!=3)throw std::runtime_error("full GR benchmark did not select its fused path");
+                auto outputs=residual_outputs(layers[i],input,branch,prior);
                 mixed[i]=outputs[0];low[i]=outputs[1];gates[i]=outputs[2];
             } else {
                 auto outputs=try_gr_bf16_down_injection_cuda(input,down[i],inject[i],streams);
@@ -582,6 +587,8 @@ int main(int argc,char** argv) {
     int devices=0;if(cudaGetDeviceCount(&devices)!=cudaSuccess || !devices)return 77;
     try {
         const auto context=tyloi::cuda::default_context(mfq_current_cuda_device());
+        tyloi::cuda::Executor executor({}, mfq_current_cuda_device());
+        auto scope=executor.enter();
         std::cout<<std::unitbuf;
         if(argc==8 && std::string(argv[1])=="--projection-bench") {
             benchmark_projection(std::stoi(argv[2]),std::stoi(argv[3]),std::stoi(argv[4]),
@@ -593,22 +600,10 @@ int main(int argc,char** argv) {
         if(argc==2 && std::string(argv[1])=="--post-mixed-check") {
             for(int mode=0;mode<8;++mode) {
                 check_post_mixed(37,5,4,mode,mode==3);check_post_mixed(129,3,133,mode);
+                check_post_mixed(768,3,137,mode);
             }
             check_post_mixed(2560,4,4,3);check_post_alias_rejection();
             std::cout<<"GR post all8 dtype modes/bit-exact product rounding/exact-alias/overlap-rejection/changed graphs PASS\n";return 0;
-        }
-        if(argc==2 && std::string(argv[1])=="--injection-check") {
-            for(int rows:{1,2,3,4,5,6})for(auto type:{::tyloi::kFloat16,::tyloi::kFloat32}) {
-                check_injection(33,3,rows,type,true);
-                check_injection(1025,7,rows,type,false);
-            }
-            check_injection(10240,4,1,::tyloi::kFloat32,false,true);
-            check_injection(513,1,4,::tyloi::kFloat16,true,true);
-            if(try_gr_bf16_injection_cuda(pattern(7*33,.1f).reshape({7,33}),
-                    pattern(3*33,.2f).to(::tyloi::kBFloat16).reshape({3,33}),3).defined())
-                throw std::runtime_error("BF16 injection bypassed the larger-window fallback");
-            std::cout<<"BF16 GR injection: FP32-input reference, tails, offsets, arbitrary streams and changing graphs PASS\n";
-            return 0;
         }
         if(argc==8 && std::string(argv[1])=="--gr-read-bench") {
             benchmark_projection(std::stoi(argv[2]),std::stoi(argv[3]),std::stoi(argv[4]),
@@ -631,7 +626,7 @@ int main(int argc,char** argv) {
             check_prefill_read(127,96,3,137,false,false);check_prefill_read(129,128,17,35,false,false);
             check_prefill_read(29,7,3,67,false,false);check_prefill_read(2560,320,4,133,true,false);
             for(int types=1;types<8;++types)check_prefill_read(37,35,3,33,true,false,false,types);
-            std::cout<<"BF16 compact GR prefill reference/FP32 injection/narrow rank/arbitrary streams/views/graphs PASS\n";return 0;
+            std::cout<<"BF16 GR prefill reference/FP32 injection/narrow rank/arbitrary streams/views/graphs PASS\n";return 0;
         }
         if(argc==2 && std::string(argv[1])=="--prefill-mix-check") {
             check_prefill_mix(37,35,5,33,true);check_prefill_mix(65,47,1,129,false,true);
@@ -655,14 +650,6 @@ int main(int argc,char** argv) {
             std::cout<<"shared gate48cases+changinggraphs+overflow/precision checks PASS\n";
             return 0;
         }
-        if(argc==2 && std::string(argv[1])=="--dense-f32-check") {
-            tyloi::cuda::test::check_dense_f32_windows();return 0;
-        }
-        if(argc==6 && std::string(argv[1])=="--dense-f32-bench") {
-            tyloi::cuda::test::benchmark_dense_f32_windows(std::stoi(argv[2]),std::stoi(argv[3]),
-                std::stoi(argv[4]),std::stoi(argv[5]));return 0;
-        }
-        tyloi::cuda::test::check_dense_f32_windows();
         check_prefill(129,17,33,true);check_prefill(768,129,97,false);check_prefill(10240,320,33,false);
         for(int rows:{1,2,3,4,5,6})for(auto dtype:{::tyloi::kFloat16,::tyloi::kFloat32,::tyloi::kBFloat16})
             check_dense(257,17,rows,dtype);

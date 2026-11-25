@@ -2,11 +2,14 @@
 
 #include "engine/weights/placement.h"
 
+#include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <optional>
 #include <string>
 #include <unordered_set>
+#include <vector>
 
 namespace tyloi::engine { class Engine; }
 
@@ -15,6 +18,7 @@ namespace tyloi::engine {
 struct LoadOptions {
     Device device{};
     std::string model_path, config_path, tokenizer_model;
+    std::vector<std::filesystem::path> gguf_companions;
     std::string moe_cache_profile_path;
     std::unordered_set<int> cpu_offload_layers;
     ParallelConfig tensor_parallel, expert_parallel;
@@ -30,7 +34,19 @@ struct LoadOptions {
     std::optional<bool> jev_full_vram;
 };
 
+enum class QsaCacheMode { automatic, legacy, fp16, affine8, tq4, adaptive };
+
+struct KvLoadOptions {
+    std::optional<std::string> placement;
+    std::optional<bool> dynamic, ram_preallocated, vram_preallocated;
+    std::optional<std::size_t> gpu_budget_bytes, ram_budget_bytes;
+    std::optional<double> turboquant_k_bits, turboquant_v_bits;
+    std::optional<QsaCacheMode> qsa_mode;
+    std::string ssd_directory;
+};
+
 struct EngineOptions : LoadOptions {
+    KvLoadOptions kv;
     int continuous_batching = 0;
     // Zero selects Auto; the resolved runtime limit is always positive.
     int64_t prefill_chunk_size = 0;

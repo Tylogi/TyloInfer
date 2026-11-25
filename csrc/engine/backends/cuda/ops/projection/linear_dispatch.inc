@@ -77,7 +77,7 @@ static tyloi::DenseTensor scaled_prefill(
     using namespace tyloi;
     using namespace tyloi::cuda;
     const bool packed_input = input_exponents.defined();
-    const auto* setting = env_lookup("TYLOINFER_GGUF_PREFILL_TENSORCORE");
+    const auto* setting = prefill_tensorcore_setting();
     if ((setting && setting[0] != '1' && setting[0] != 'a') || !input.is_cuda() ||
         input.device() != weight.device() || input.scalar_type() != (packed_input ? kFloat16 : kFloat32) ||
         !input.is_contiguous() ||

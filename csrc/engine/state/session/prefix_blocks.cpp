@@ -1225,6 +1225,11 @@ public:
         return result;
     }
 
+    void record_borrow_hits(std::size_t count) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        metrics_.disk_hits+=count;
+    }
+
     std::vector<PagedPrefixPayload> load_prefix(
         const std::vector<BlockHash>& hashes) {
         const auto directory_lease = acquire_directory_read(directory_);
@@ -2541,6 +2546,10 @@ std::shared_ptr<const PagedPrefixReadLease> PrefixBlockStore::borrow(const Block
 }
 std::vector<std::shared_ptr<const PagedPrefixReadLease>> PrefixBlockStore::borrow_prefix(const std::vector<BlockHash>& blocks) {
     return implementation_->borrow_prefix(blocks);
+}
+
+void PrefixBlockStore::record_borrow_hits(std::size_t count) {
+    implementation_->record_borrow_hits(count);
 }
 
 bool PrefixBlockStore::invalidate(const BlockHash& block) {

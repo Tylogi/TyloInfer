@@ -67,13 +67,17 @@ Tensor Ffn::additive(const Tensor& value, std::span<const Tensor> weights, const
 }
 std::optional<Tensor> Ffn::residual(const Tensor&, const Tensor&, std::span<const Tensor>, const Tensor&,
                                     MlpActivation, double, bool) { return std::nullopt; }
+std::optional<Tensor> Ffn::residual_rms(const Tensor&, const Tensor&, const Tensor&, double, double,
+        std::span<const Tensor>, const Tensor&, MlpActivation, double) { return std::nullopt; }
 std::optional<std::vector<Tensor>> linear_shared(const Tensor&, std::span<const Tensor>,
                                                   const Tensor&, std::span<const Tensor>) { return std::nullopt; }
 Tensor silu_project(const Tensor& input, const Tensor& gate, const Tensor& weight) {
     return project(multiply(input, silu(gate)), weight);
 }
 Tensor sigmoid_project(const Tensor& input, const Tensor& gate, const Tensor& weight) {
-    return project(tensor(array(input) * mx::sigmoid(array(gate))), weight);
+    auto value = array(gate);
+    if (gate.dim() == input.dim() + 1) value = mx::reshape(value, array(input).shape());
+    return project(tensor(array(input) * mx::sigmoid(value)), weight);
 }
 
 Tensor axial_rope(const Tensor& input, const std::vector<std::int32_t>& positions, double theta) {
@@ -171,9 +175,11 @@ std::array<Tensor, 2> linear_gates(const Tensor& alpha, const Tensor& beta,
     auto result = metal::gated_delta_gates(array(alpha), array(beta), array(bias), -mx::exp(array(a_log)));
     return {tensor(std::move(result.gate)), tensor(std::move(result.beta))};
 }
+Tensor prepare_linear_decode_rows(std::span<const state::RecurrentView>,
+        std::int64_t, std::int64_t, std::int64_t, std::int64_t) { return {}; }
 std::optional<LinearDecode> linear_decode(const Tensor&, const Tensor&, const Tensor&, const Tensor&,
-        Tensor&, Tensor&, const Tensor&, const Tensor&, const Tensor&, const Tensor&, const Tensor&,
-        std::int64_t, std::int64_t, std::int64_t, double, bool, bool, bool) {
+        Tensor&, Tensor&, Tensor&, const Tensor&, const Tensor&, const Tensor&, const Tensor&, const Tensor&,
+        std::int64_t, std::int64_t, std::int64_t, double, bool, bool, bool, const Tensor&) {
     return std::nullopt;
 }
 std::vector<Tensor> project_group_rms(const Tensor&, const Tensor&, std::span<const Tensor>,

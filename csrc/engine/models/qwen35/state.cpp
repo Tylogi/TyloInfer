@@ -65,7 +65,12 @@ bool hybrid_layout(const State& state) {
 }
 
 void validate_linear_snapshot(const Layout& model_layer, const LinearLayout& layer,
-                             const tyloi::state::Recurrent::State& mixer, bool transposed) {
+                             const tyloi::state::Recurrent::State& mixer, bool transposed,
+                             bool allow_host = false) {
+    const auto on_device = [&](const Tensor& tensor) {
+        return on_layer_device(tensor, model_layer) ||
+            (allow_host && model_layer.device.is_cuda() && tensor.device().is_cpu());
+    };
     const auto width = 2 * layer.key_heads * layer.key_dim +
                        layer.value_heads * layer.value_dim;
     if (!(mixer.defined() && mixer.transposed == transposed &&
@@ -79,8 +84,8 @@ void validate_linear_snapshot(const Layout& model_layer, const LinearLayout& lay
           mixer.recurrent.size(1) == layer.value_heads &&
           mixer.recurrent.size(2) == layer.value_dim &&
           mixer.recurrent.size(3) == layer.value_dim &&
-          on_layer_device(mixer.convolution, model_layer) &&
-          on_layer_device(mixer.recurrent, model_layer)))
+          mixer.convolution.device() == mixer.recurrent.device() &&
+          on_device(mixer.convolution) && on_device(mixer.recurrent)))
         throw CudaSessionStateError("Qwen recurrent session topology changed");
 }
 
@@ -183,6 +188,7 @@ void State::bind_pages(tyloi::state::PagedKv& pool) {
         throw std::invalid_argument("Qwen3.5 state is already bound to another paged KV pool");
     release_graphs();
     paged_kv_ = &pool;
+    page_views_ = {};
     for (std::size_t index = 0; index < layers.size(); ++index) {
         if (const auto* full = std::get_if<FullLayout>(&layout_[index].attention))
             require_state(!full->sliding, "Qwen3.5 sliding attention cannot use paged KV");
@@ -197,8 +203,8 @@ void State::prepare_pages(std::int64_t end) {
     require_state(batch == 1, "Qwen3.5 paged State supports one request row");
     require_state(end > 0 && end <= max_position_embeddings_,
                   "Qwen3.5 paged KV position is invalid");
-    const auto changed = paged_kv_->ensure_tokens(pages_, end);
-    if (changed) paged_kv_->update(pages_);
+    auto views = paged_kv_->prepare_views(pages_, end, page_views_);
+    if (views.empty()) return;
     std::size_t paged_layer = 0;
     for (std::size_t index = 0; index < layers.size(); ++index) {
         auto* cache = std::get_if<tyloi::state::KvView>(&layers[index]);
@@ -206,7 +212,7 @@ void State::prepare_pages(std::int64_t end) {
         const auto& full = std::get<FullLayout>(layout_[index].attention);
         require_state(!full.sliding,
                       "Qwen3.5 sliding attention cannot use paged KV");
-        *cache = paged_kv_->view(paged_layer++, pages_);
+        *cache = std::move(views.at(paged_layer++));
     }
 }
 
@@ -261,7 +267,7 @@ std::vector<std::pair<tyloi::Device, std::size_t>> State::growth_for(
 
 std::vector<std::pair<tyloi::Device, std::size_t>> State::growth_for(
         std::int64_t next_batch, std::int64_t tokens, const tyloi::models::Input& input,
-        const tyloi::models::ForwardOptions& options) const {
+        const tyloi::models::ForwardOptions& options, tyloi::state::PagedKv::Requirements* shared_pages) const {
     if (batch <= 0 || tokens <= 0 || next_batch != batch || cache_pos < 0 ||
         cache_pos > max_position_embeddings_ || tokens > max_position_embeddings_ - cache_pos ||
         input.suffix || input.confirmed < 0 || speculative_start >= 0 || options.primary < 0 ||
@@ -292,9 +298,10 @@ std::vector<std::pair<tyloi::Device, std::size_t>> State::growth_for(
         else found->second = std::max(found->second, bytes);
     };
     if (paged_kv_) {
-        for (const auto& [device, bytes] : paged_kv_->ensure_growth(
-                 {{&pages_, cache_pos + tokens}}))
-            add(device, bytes);
+        if (shared_pages) shared_pages->emplace_back(&pages_, cache_pos + tokens);
+        else
+            for (const auto& [device, bytes] : paged_kv_->ensure_growth({{&pages_, cache_pos + tokens}}))
+                add(device, bytes);
     }
     for (std::size_t i = 0; i < layers.size(); ++i) {
         const auto& layout = layout_[i];
@@ -339,11 +346,15 @@ std::vector<std::pair<tyloi::Device, std::size_t>> State::growth_for(
                 static_cast<std::int64_t>(width), linear.conv_kernel,
                 linear.value_heads, linear.value_dim, linear.value_dim, transposed_).bytes;
             if (!state.mixer.defined()) add(device, state_bytes);
+            const auto& attention = std::get<Linear>(owner_->layers.at(i).weights).attention;
+            if (device.is_cuda() && tokens == 1 && attention.decode_window() && !state.mixer.decode_workspace()) {
+                const auto columns = multiply(linear.value_heads, sum(linear.value_dim, 1));
+                add(device, multiply(multiply(batch, columns), sizeof(float)));
+            }
             if (input.confirmed > 0) {
                 add(device, state_bytes);
                 const auto rows = multiply(batch, tokens);
                 auto projection = sum(sum(width, value), multiply(4, linear.value_heads));
-                const auto& attention = std::get<Linear>(owner_->layers.at(i).weights).attention;
                 if (device.is_cuda() && attention.verify_window(batch, tokens)) {
                     // QKV plus normalized key, rank-one delta and decay per row.
                     const auto records = multiply(sum(multiply(2, linear.value_dim), 1), linear.value_heads);
@@ -470,6 +481,7 @@ std::vector<::tyloi::Tensor> State::storage() const {
             const auto& linear = std::get<LinearState>(state);
             append(linear.mixer.view().convolution);
             append(linear.mixer.view().recurrent);
+            append(linear.mixer.decode_workspace());
         }
     }
     return result;
@@ -494,6 +506,14 @@ bool State::supports_paged_text_session_state() const {
 
 TextSessionState State::capture_text_session_state(
     const std::vector<std::int64_t>& tokens) const {
+    return capture_session(tokens, false);
+}
+
+TextSessionState State::capture_host_text_session_state(const std::vector<std::int64_t>& tokens) const {
+    return capture_session(tokens, true);
+}
+
+TextSessionState State::capture_session(const std::vector<std::int64_t>& tokens, bool host) const {
     const auto kind = text_session_state_kind();
     require_state(kind != TextSessionStateKind::Unsupported && batch == 1 && cache_pos > 0 &&
                       static_cast<std::size_t>(cache_pos) == tokens.size() &&
@@ -507,11 +527,16 @@ TextSessionState State::capture_text_session_state(
     std::size_t paged_layer = 0;
     const auto capture_full = [&](const FullLayout& full,
                                   const tyloi::state::KvView& cache) {
-        if (!cache.paged()) return capture_kv(cache, cache_pos, state.bytes);
+        if (!cache.paged()) return capture_kv(cache, cache_pos, state.bytes, host);
         require_state(paged_kv_ != nullptr,
                       "Qwen paged KV cache has no owning pool");
         const auto [key, value] = paged_kv_->read(pages_, paged_layer++, cache_pos);
         KvSnapshot saved{key, value, full.capacity, false};
+        if (host && key.device().is_cuda()) {
+            saved.destination = key.device();
+            saved.k = tyloi::ops::copy(key, Device(kCPU));
+            saved.v = tyloi::ops::copy(value, Device(kCPU));
+        }
         state.bytes += session_tensor_bytes(saved.k);
         state.bytes += session_tensor_bytes(saved.v);
         return saved;
@@ -552,15 +577,15 @@ TextSessionState State::capture_text_session_state(
             const auto& linear = std::get<LinearState>(layers[index]);
             require_state(!linear.mixer.pending() && !projected(linear.projected),
                           "Qwen recurrent session state has a pending speculative pass");
-            const auto snapshot = linear.mixer.snapshot();
+            const auto& snapshot = linear.mixer.view();
             validate_linear_snapshot(layout, std::get<LinearLayout>(layout.attention), snapshot,
                                      !layout.device.is_cpu() && transposed_);
             saved.kind = HybridBlockSessionStateKind::Recurrent;
-            saved.convolution = snapshot.convolution;
-            saved.recurrent = snapshot.recurrent;
+            saved.convolution = capture_session_tensor(snapshot.convolution, host);
+            saved.recurrent = capture_session_tensor(snapshot.recurrent, host);
             saved.transposed = snapshot.transposed;
-            state.bytes += session_tensor_bytes(snapshot.convolution);
-            state.bytes += session_tensor_bytes(snapshot.recurrent);
+            state.bytes += session_tensor_bytes(saved.convolution);
+            state.bytes += session_tensor_bytes(saved.recurrent);
         }
         saved_layers.push_back(std::move(saved));
     }
@@ -607,7 +632,7 @@ State::Restore State::prepare(const TextSessionState& state) const {
                 validate_linear_snapshot(layout, std::get<LinearLayout>(layout.attention),
                                          tyloi::state::Recurrent::State{
                                              saved.convolution, saved.recurrent, saved.transposed},
-                                         !layout.device.is_cpu() && transposed_);
+                                         !layout.device.is_cpu() && transposed_, true);
             }
         }
     }
@@ -647,8 +672,18 @@ public:
                 it->second += bytes;
             }
         };
+        std::vector<std::pair<Device, std::size_t>> staging;
         const auto add_kv = [&](const KvSnapshot& kv) {
-            add_kv_restore_growth(result, kv);
+            if (!target_.pool) add_kv_restore_growth(result, kv);
+            else if (kv.target_device().is_cuda() && kv.k.device().is_cpu()) {
+                const auto bytes = session_tensor_bytes(kv.k) + session_tensor_bytes(kv.v);
+                const auto device = kv.target_device();
+                auto item = std::find_if(staging.begin(), staging.end(), [device](const auto& value) {
+                    return value.first == device;
+                });
+                if (item == staging.end()) staging.emplace_back(device, bytes);
+                else item->second = std::max(item->second, bytes);
+            }
         };
         if (target_.pool) {
             for (const auto& [device, bytes] : target_.pool->ensure_growth(
@@ -656,19 +691,20 @@ public:
                 add(device, bytes);
         }
         if (const auto* blocks = std::get_if<std::vector<KvSnapshot>>(&snapshot_.payload)) {
-            if (!target_.pool)
-                for (const auto& block : *blocks) add_kv(block);
+            for (const auto& block : *blocks) add_kv(block);
         } else {
-            for (const auto& block : std::get<std::vector<HybridBlockSessionState>>(snapshot_.payload)) {
-                if (block.kind == HybridBlockSessionStateKind::FullAttention) {
-                    if (!target_.pool) add_kv(block.full_attention);
-                }
+            const auto& hybrid = std::get<std::vector<HybridBlockSessionState>>(snapshot_.payload);
+            for (std::size_t index = 0; index < hybrid.size(); ++index) {
+                const auto& block = hybrid[index];
+                if (block.kind == HybridBlockSessionStateKind::FullAttention) add_kv(block.full_attention);
                 else {
-                    add(block.convolution.device(), session_tensor_bytes(block.convolution));
-                    add(block.recurrent.device(), session_tensor_bytes(block.recurrent));
+                    const auto device = state_.layout()[index].device;
+                    add(device, session_tensor_bytes(block.convolution));
+                    add(device, session_tensor_bytes(block.recurrent));
                 }
             }
         }
+        for (const auto& [device, bytes] : staging) add(device, bytes);
         if (predictor_) for (const auto& [device, bytes] : predictor_->growth()) add(device, bytes);
         return result;
     }
@@ -759,18 +795,23 @@ void State::stage(Restore& restore, const TextSessionState& state) const {
             // Candidate owns copy targets through the caller's asynchronous drain.
             linear.mixer.view().convolution = tyloi::ops::empty(
                 {convolution.size(0), convolution.size(1), convolution.size(2)},
-                convolution.options());
+                convolution.options().device(layout.device));
             linear.mixer.view().recurrent = tyloi::ops::empty(
                 {recurrent.size(0), recurrent.size(1), recurrent.size(2), recurrent.size(3)},
-                recurrent.options());
-            linear.mixer.restore(tyloi::state::Recurrent::State{convolution, recurrent, saved.transposed});
+                recurrent.options().device(layout.device));
+            tyloi::ops::copy_into(linear.mixer.view().convolution, convolution);
+            tyloi::ops::copy_into(linear.mixer.view().recurrent, recurrent);
+            linear.mixer.view().transposed = saved.transposed;
         }
     }
 }
 
 void State::publish(Restore&& restore) noexcept {
     release_graphs();
-    if (restore.pool) std::swap(pages_,restore.pages);
+    if (restore.pool) {
+        std::swap(pages_, restore.pages);
+        page_views_ = {};
+    }
     layers.swap(restore.layers);
     cache_pos = restore.cache_pos;
     decode_position_delta = restore.decode_position_delta;

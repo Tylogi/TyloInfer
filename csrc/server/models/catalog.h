@@ -17,11 +17,14 @@ public:
     struct Artifact {
         std::filesystem::path path;
         std::string id, name, architecture = "unknown", format, modified_at, error;
+        std::string asset_kind = "model";
+        std::optional<std::string> dflash2_target;
         std::uint64_t total_bytes = 0;
         std::size_t shard_count = 0, missing_shards = 0, tensor_count = 0, record_count = 0;
         std::vector<std::string> dtypes;
-        std::optional<std::int64_t> context_capacity;
-        bool complete = false;
+        std::optional<std::int64_t> context_capacity, yarn_context_capacity;
+        bool complete = false, sparse_attention = false, structured_decisions = false;
+        bool gguf_companion_required = false;
     };
     struct DirectorySource { std::string id; std::filesystem::path path; };
     struct DirectoryEntry { std::string id, name; std::size_t model_file_count; };

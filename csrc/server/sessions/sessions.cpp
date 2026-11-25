@@ -1,6 +1,7 @@
 #include "sessions.h"
 #include "storage/sqlite.h"
 #include "models/errors.h"
+#include "models/serving.h"
 #include "instance.h"
 #include "protocol.h"
 #include "engine/state/session/prefix_blocks.h"
@@ -803,6 +804,9 @@ void Sessions::save(Reply::State& state) {
             metrics["sampling"]["enable_vision"] = state.sampling.enable_vision;
             tyloi::protocol::add_request_runtime_metrics(metrics, state.metrics);
             performance = std::move(metrics);
+            if (state.status == "completed" && state.instance)
+                record_serving_request(access.database, state.instance->id, state.native_id, state.instance->model,
+                    state.usage.prompt_tokens, result, state.metrics);
         }
         Statement write(access.database, "UPDATE responses SET status=?,output_message_id=?,output_json=?,finish_reason=?,usage_json=?,performance_json=?,error_json=?,completed_at=? WHERE id=? AND status='running'");
         write.bind(1, state.status); write.bind(2, message_id); write.bind(3, output.dump()); write.bind(4, state.resource["finish_reason"]);

@@ -1,7 +1,9 @@
 #include "moe.h"
 
 #include "engine/backends/cuda/executor/options.h"
+#include "engine/backends/cuda/kernels/projection/gguf/linear.h"
 #include "engine/backends/cuda/ops/ffn/experts/shared_gate.h"
+#include "engine/backends/cuda/ops/gguf/projection.h"
 #include "engine/backends/cuda/ops/projection/projection.h"
 #include "engine/weights/encoding/tq/tensor.h"
 #include "env.h"
@@ -51,15 +53,45 @@ MoeSharedExpert::MoeSharedExpert(::tyloi::Tensor gate,::tyloi::Tensor up,
 #endif
 }
 
+DenseTensor MoeSharedExpert::scale_output(const Projector& project, const DenseTensor& source,
+        const DenseTensor& output, int64_t rows) const {
+    const auto fused = ::tyloi::cuda::options::shared_gate_fused();
+    const auto* weight = scalar_gate.representation<DenseTensor>();
+    if ((!fused || *fused) && weight && !weight->is_encoded())
+        if (auto result = try_shared_gate_multiply_cuda(source, *weight, output)) return std::move(*result);
+    auto scale = preserve_rows(source, rows, [&](const DenseTensor& part) {
+        if (part.size(0) <= 6) return gate(project, part);
+        return ::tyloi::cuda::sigmoid(project.run(scalar_gate, part));
+    });
+    return scale * output;
+}
+
 DenseTensor MoeSharedExpert::raw(const Projector& project,const DenseTensor& source) const {
     const auto& shared_g=projections[0];
     const auto& shared_u=projections[1];
     const auto& shared_d=projections[2];
+    const std::array<::tyloi::Tensor, 2> weights{shared_g, shared_u};
     if(tq) {
-        const std::array<::tyloi::Tensor, 2> weights{shared_g, shared_u};
         const auto group = project.group(weights);
         auto output=project.run(shared_d,project.swiglu(group,source));
-        return ::tyloi::cuda::sigmoid(project.run(scalar_gate,source))*output;
+        return scale_output(project, source, output);
+    }
+    const auto* down = shared_d.representation<GgmlQuantizedTensor>();
+    if (source.is_cuda() && source.size(0) >= 1 && source.size(0) <= 32 && source.scalar_type() == kFloat16 &&
+            shared_g.size(0) == shared_u.size(0) && shared_g.representation<GgmlQuantizedTensor>() &&
+            shared_u.representation<GgmlQuantizedTensor>()) {
+        const auto gate_up = project.run(weights, source, weights.size()).front().contiguous();
+        auto output = down ? gguf::project_swiglu(*down, gate_up) : DenseTensor{};
+        if (!output.defined()) {
+            const auto width = shared_g.size(0);
+            const auto stream = cuda::current_stream(gate_up.get_device());
+            auto hidden = cuda::empty({source.size(0), width}, gate_up.options());
+            mfq_cuda_record_stream(gate_up, stream);
+            mfq_cuda_record_stream(hidden, stream);
+            gguf::gate_up_swiglu_f16(gate_up.data_ptr(), source.size(0), width, hidden.data_ptr(), 0.f, stream.stream());
+            output = project.run(shared_d, hidden);
+        }
+        return scale_output(project, source, output);
     }
     DenseTensor hidden;
     {
@@ -69,7 +101,7 @@ DenseTensor MoeSharedExpert::raw(const Projector& project,const DenseTensor& sou
     }
     auto output=project.run(shared_d,hidden);
     hidden={};
-    return ::tyloi::cuda::sigmoid(project.run(scalar_gate,source))*output;
+    return scale_output(project, source, output);
 }
 
 DenseTensor MoeSharedExpert::forward(const Projector& project,const DenseTensor& source,int64_t rows) const {
@@ -102,10 +134,7 @@ DenseTensor MoeSharedExpert::forward(const Projector& project,const DenseTensor&
         };
         auto gate=projection(0,source),up=projection(1,source);
         auto output=projection(2,(gate*::tyloi::cuda::sigmoid(gate))*up);
-        auto scale=preserve_rows(source,rows,[&](const DenseTensor& part) {
-            return ::tyloi::cuda::sigmoid(project.run(scalar_gate,part));
-        });
-        return scale*output;
+        return scale_output(project, source, output, rows);
     }
     return preserve_rows(source,rows,[&](const DenseTensor& part){return raw(project,part);});
 }

@@ -1,0 +1,90 @@
+#include "engine/backends/cuda/ops/sampling/launch.h"
+#include "engine/backends/cuda/executor/executor.h"
+#include "engine/generation/mtp/sampling.h"
+#include "engine/ops/ops.h"
+
+#include <cmath>
+#include <cstdlib>
+#include <iostream>
+#include <stdexcept>
+#include <vector>
+
+namespace {
+void check_verification_rows(tyloi::Device device) {
+    namespace engine = tyloi::engine;
+    namespace ops = tyloi::ops;
+    constexpr int vocabulary = 257;
+    for (const int rows : {2, 33}) {
+        std::vector<float> logits(rows * vocabulary);
+        std::vector<MfqSamplingParams> parameters(rows);
+        for (int row = 0; row < rows; ++row) {
+            parameters[row].top_k = row % 2 ? 41 : 7;
+            parameters[row].temperature = row % 2 ? 0.6 : 0.8;
+            parameters[row].top_p = 0.95;
+            for (int token = 0; token < vocabulary; ++token)
+                logits[row * vocabulary + token] = float((token * 17 + row * 83) % vocabulary) / 100.0f;
+        }
+        auto packed = ops::reshape(ops::tensor(logits, device), {rows, vocabulary});
+        const auto greedy = ops::read_integers(ops::sample_greedy(packed));
+        const auto selected = engine::mtp::compact_rows(packed, parameters);
+        for (int row = 0; row < rows; ++row) {
+            const auto values = ops::contiguous(ops::slice(packed, 0, row, row + 1));
+            if (greedy[row] != ops::item(ops::sample_greedy(values)))
+                throw std::runtime_error("packed verification selected a different greedy token");
+            const auto expected = engine::mtp::compact_rows(values, parameters[row]).front();
+            const auto& actual = selected[row];
+            if (actual.tokens != expected.tokens)
+                throw std::runtime_error("packed verification selected different top-k candidates");
+            for (std::size_t i = 0; i < actual.probabilities.size(); ++i)
+                if (std::abs(actual.probabilities[i] - expected.probabilities[i]) > 1e-6f)
+                    throw std::runtime_error("packed verification changed a candidate probability");
+        }
+    }
+}
+
+void setting(const char* key, const char* value) {
+#ifdef _WIN32
+    if (_putenv_s(key, value) != 0) throw std::runtime_error("cannot set sampling test option");
+#else
+    if (setenv(key, value, 1) != 0) throw std::runtime_error("cannot set sampling test option");
+#endif
+}
+}
+
+int main() try {
+    int devices = 0;
+    if (cudaGetDeviceCount(&devices) != cudaSuccess || !devices) return 77;
+    tyloi::cuda::Executor executor({}, mfq_current_cuda_device());
+    auto scope = executor.enter();
+    check_verification_rows(tyloi::Device(tyloi::kCUDA, mfq_current_cuda_device()));
+    const auto cpu = tyloi::TensorOptions().device(tyloi::kCPU).dtype(tyloi::kFloat32);
+    setting("TYLOINFER_SAMPLE_RADIX_ITEMS", "8");
+    setting("TYLOINFER_SAMPLE_KEY_BITONIC", "1");
+    for (const int vocabulary : {257, 2049, 65539}) {
+        std::vector<float> values(vocabulary);
+        for (int i = 0; i < vocabulary; ++i)
+            values[i] = std::sin(i * 0.101f) + std::cos(i * 0.202f) * 0.27f;
+        auto logits = tyloi::cuda::tensor(values, cpu).reshape({1, vocabulary}).to(tyloi::kCUDA);
+        for (const int top_k : {64, 65, 100, 127, 128, 129}) {
+            for (const float draw : {0.07f, 0.51f, 0.92f}) {
+                auto random = tyloi::cuda::tensor(std::vector<float>{draw}, cpu).to(tyloi::kCUDA);
+                setting("TYLOINFER_SAMPLE_RADIX_TOPK", "0");
+                const auto expected = sample_top_k_top_p_cuda(
+                    logits, random, 0.6, top_k, 0.95).item<std::int64_t>();
+                setting("TYLOINFER_SAMPLE_RADIX_TOPK", "1");
+                for (const char* keys : {"0", "1"}) {
+                    setting("TYLOINFER_SAMPLE_RADIX_KEYS", keys);
+                    const auto actual = sample_top_k_top_p_cuda(
+                        logits, random, 0.6, top_k, 0.95).item<std::int64_t>();
+                    if (actual != expected)
+                        throw std::runtime_error("radix sampler differs from reference at top_k=" +
+                            std::to_string(top_k) + " and vocab=" + std::to_string(vocabulary));
+                }
+            }
+        }
+    }
+    return 0;
+} catch (const std::exception& error) {
+    std::cerr << error.what() << '\n';
+    return 1;
+}

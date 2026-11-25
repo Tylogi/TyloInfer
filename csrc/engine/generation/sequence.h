@@ -17,11 +17,17 @@ class Tensor;
 enum class StepState { waiting, advanced, complete };
 
 /** Report graph allocation, input readiness and synthetic startup boundaries. */
-enum class GraphPhase { admit, prepare, ready, warmup, target, settle };
+enum class GraphPhase { admit, prepare, ready, before_recording, installed, warmup, target, settle };
 
 struct GraphRequest {
+    // A constructor preserves the vector's ownership when GCC lowers co_yield.
+    explicit GraphRequest(GraphPhase phase, bool* prepared = nullptr,
+            std::vector<std::pair<Device, std::size_t>> growth = {})
+        : phase(phase), prepared(prepared), growth(std::move(growth)) {}
+
     GraphPhase phase;
-    bool* prepared = nullptr;
+    bool* prepared;
+    // On installation this describes only temporary work outside replay.
     std::vector<std::pair<Device, std::size_t>> growth;
 };
 
@@ -93,7 +99,7 @@ template <class T> class StepSequence {
             return {};
         }
         std::suspend_always yield_value(GraphRequest request) {
-            step = {StepState::advanced, {}, {}, request};
+            step = {StepState::advanced, {}, {}, std::move(request)};
             return {};
         }
         std::suspend_always yield_value(LayerEvent event) {

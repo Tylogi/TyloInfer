@@ -183,7 +183,7 @@ json decision_result_json(const DecisionRequest &request,
                 score += j * read.probabilities[j];
                 legend[question.options[j]] = question.legend[j];
             }
-            answer["score"] = score;
+            answer["score"] = read.score.value_or(score);
             answer["legend"] = std::move(legend);
         }
         answer["probabilities"] = std::move(probabilities);

@@ -90,6 +90,12 @@ MtpSessionState Mtp::capture_session_state(const tyloi::models::MtpState& value,
     return state<MtpState>(value).capture(position, hidden);
 }
 
+std::optional<MtpSessionState> Mtp::capture_host_session_state(const tyloi::models::MtpState& value,
+        std::int64_t position, const Tensor& hidden) const {
+    tyloi::ops::DeviceScope guard(model_.device);
+    return state<MtpState>(value).capture(position, hidden, true);
+}
+
 #if !TYLOINFER_HAS_CUDA
 StepSequence<tyloi::models::MtpDraft> Mtp::greedy_draft(const tyloi::models::CausalModel&,
         tyloi::models::MtpRow, int, const tyloi::models::ForwardOptions&) const {

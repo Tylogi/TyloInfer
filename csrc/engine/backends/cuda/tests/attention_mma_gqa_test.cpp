@@ -1,18 +1,13 @@
-#include "engine/backends/cuda/kernels/mfq_cuda_attention_ops.h"
-#include "engine/backends/cuda/native/context.h"
-#include "engine/backends/cuda/executor/decode_window.h"
+#include "engine/backends/cuda/ops/attention/launch.h"
+#include "engine/backends/cuda/executor/executor.h"
+#include "engine/backends/cuda/native/graph.h"
+#include "engine/backends/cuda/native/tensor/tensor.h"
 #include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
 
 
-struct Scratch {
-    std::shared_ptr<tyloi::cuda::Context> context=tyloi::cuda::default_context(mfq_current_cuda_device());
-    cudaStream_t stream=mfq_current_cuda_stream();
-    Scratch(){context->begin_graph_pool(stream);}
-    ~Scratch(){context->end_graph_pool(stream);}
-};
 int main()try {
     std::cout.setf(std::ios::unitbuf);
     std::cout<<"GQA MMA test entry\n";
@@ -20,6 +15,8 @@ int main()try {
     cudaDeviceProp prop{};cudaGetDeviceProperties(&prop,0);
     // The existing FP16 MMA instruction path requires Volta or newer.
     if(prop.major<7)return 77;
+    tyloi::cuda::Executor executor({}, mfq_current_cuda_device());
+    auto scope=executor.enter();
     const auto options=::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kFloat32);
     int cases=0;
     for(int width:{256,512})for(int ratio:{1,2,3,4,6,8,12})for(int length:{1,65,4097}) {
@@ -40,8 +37,14 @@ int main()try {
         auto body=[&]{output=width==256
             ?mfq_attention_mma256_decode_cuda(q,k,v,lens,1./16,length,mask,kv_max,meta)
             :mfq_attention_mma512_decode_cuda(q,k,v,lens,1./16,length,mask,kv_max,meta);};
-        Scratch scratch;tyloi::cuda::DecodeWindow graph(mfq_current_cuda_stream());
-        body();graph.capture(body,[]{},[&]{output={};});graph.run();
+        tyloi::cuda::Graph graph;
+        graph.prepare_memory();
+        body();
+        output={};
+        graph.capture_begin();
+        body();
+        graph.capture_end();
+        graph.replay();
         auto actual=output.to(::tyloi::kCPU,::tyloi::kFloat32).contiguous();
         float worst=0;
         for(int64_t i=0;i<actual.numel();++i) {
@@ -63,10 +66,15 @@ int main()try {
         auto lens=::tyloi::cuda::ones({batch},options.dtype(::tyloi::kInt64));
         auto mask=::tyloi::cuda::empty({batch,capacity},options.dtype(::tyloi::kFloat16)),kv_max=::tyloi::cuda::empty({batch},options.dtype(::tyloi::kInt32));
         auto meta=::tyloi::cuda::empty({8*1024*1024},options),reference_meta=::tyloi::cuda::empty_like(meta);
-        Scratch scratch;::tyloi::DenseTensor output;tyloi::cuda::DecodeWindow graph(mfq_current_cuda_stream());
-        graph.capture([&]{output=attention_glm_mla576_decode_cuda(q,kv,lens,1./16,capacity,mask,kv_max,meta);},[]{},[&]{output={};});
+        tyloi::cuda::Graph graph;
+        graph.prepare_memory();
+        const auto body=[&]{return attention_glm_mla576_decode_cuda(q,kv,lens,1./16,capacity,mask,kv_max,meta);};
+        body();
+        graph.capture_begin();
+        auto output=body();
+        graph.capture_end();
         for(int length:{1,7,31,32,33,63,64,65,129}) {
-            lens.fill_(length);graph.run();auto actual=output.to(::tyloi::kCPU,::tyloi::kFloat32).contiguous();
+            lens.fill_(length);graph.replay();auto actual=output.to(::tyloi::kCPU,::tyloi::kFloat32).contiguous();
             auto expected=attention_glm_mla576_cached_cuda(q,kv,length,mask,kv_max,reference_meta,1./16)
                 .to(::tyloi::kCPU,::tyloi::kFloat32).contiguous();
             if(actual.sizes()!=expected.sizes())throw std::runtime_error("MLA prefix shape differs");

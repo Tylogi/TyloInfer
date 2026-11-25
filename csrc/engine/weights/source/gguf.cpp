@@ -5,20 +5,75 @@
 #include "nlohmann/json.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <fstream>
 #include <iomanip>
+#include <limits>
+#include <regex>
 #include <string>
 #include <stdexcept>
 #include <sstream>
+#include <unordered_map>
 #include <utility>
 
 namespace tyloi {
+namespace {
+
+std::vector<std::filesystem::path> raw_part_paths(const std::filesystem::path& path) {
+    const auto filename = path.filename().u8string();
+    if (filename.find(u8".gguf.part-") == decltype(filename)::npos) return {};
+    static const std::regex pattern(R"((.+\.gguf)\.part-([0-9]{1,5})-of-([0-9]{1,5}))");
+    const std::string name(filename.begin(), filename.end());
+    std::smatch match;
+    if (!std::regex_match(name, match, pattern)) throw std::runtime_error("invalid GGUF raw part filename");
+    const auto index = std::stoi(match[2]), count = std::stoi(match[3]);
+    if (index < 1 || index > count) throw std::runtime_error("invalid GGUF raw part number");
+    const auto stem = match[1].str() + ".part-", suffix = "-of-" + match[3].str();
+    const auto part_path = [&] (int i, int width) {
+        std::ostringstream name;
+        name << stem << std::setfill('0') << std::setw(width) << i << suffix;
+        return path.parent_path() / std::filesystem::u8path(name.str());
+    };
+    auto width = static_cast<int>(match[2].length());
+    if (width > 1 && match[2].str().front() != '0' &&
+        !std::filesystem::is_regular_file(part_path(1, width)) &&
+        std::filesystem::is_regular_file(part_path(1, 1)))
+        width = 1;
+    std::vector<std::filesystem::path> parts;
+    parts.reserve(count);
+    for (int i = 1; i <= count; ++i)
+        parts.push_back(std::filesystem::absolute(part_path(i, width)));
+    return parts;
+}
+
+} // namespace
 
 bool is_gguf_file(const std::filesystem::path& path) {
-    std::ifstream file(path, std::ios::binary);
-    char magic[4]{};
-    return file.read(magic, 4) && std::memcmp(magic, "GGUF", 4) == 0;
+    try {
+        const auto parts = raw_part_paths(path);
+        if (!parts.empty() && !std::filesystem::is_regular_file(path)) return false;
+        char magic[4]{};
+        std::size_t bytes = 0;
+        const auto read = [&](const std::filesystem::path& part) {
+            std::ifstream file(part, std::ios::binary);
+            if (!file) return false;
+            file.read(magic + bytes, sizeof(magic) - bytes);
+            bytes += static_cast<std::size_t>(file.gcount());
+            return bytes == sizeof(magic);
+        };
+        if (parts.empty()) return read(path) && std::memcmp(magic, "GGUF", sizeof(magic)) == 0;
+        for (const auto& part : parts) {
+            if (!std::filesystem::is_regular_file(part)) return false;
+            const auto previous = bytes;
+            if (read(part)) return std::memcmp(magic, "GGUF", sizeof(magic)) == 0;
+            if (bytes == previous) return false;
+        }
+        return false;
+    } catch (const std::exception&) {
+        return false;
+    }
 }
 
 namespace gguf {
@@ -27,11 +82,193 @@ using json = nlohmann::json;
 using Gguf = std::unique_ptr<gguf_context, decltype(&gguf_free)>;
 using Ggml = std::unique_ptr<ggml_context, decltype(&ggml_free)>;
 
+namespace {
+bool sparse_row_table(std::string_view name) {
+    return name == "per_layer_token_embd.weight" || name == "model.associative_memory.embedding.weight" ||
+        name.find(".position_embedding.ngram.shard.") != std::string_view::npos;
+}
+} // namespace
+
+class File {
+public:
+    File(std::vector<std::filesystem::path> paths, FileReadMode mode) : paths_(std::move(paths)) {
+        parts_.reserve(paths_.size());
+        for (const auto& path : paths_) {
+            if (!std::filesystem::is_regular_file(path))
+                throw std::runtime_error("missing GGUF file part: " + path.filename().string());
+            auto reader = std::make_unique<FileRangeReader>(path, mode);
+            const auto bytes = reader->size();
+            if (!bytes || bytes > std::numeric_limits<std::uint64_t>::max() - size_)
+                throw std::runtime_error("invalid GGUF file part size");
+            parts_.push_back({size_, std::move(reader)});
+            size_ += bytes;
+        }
+    }
+
+    const auto& paths() const noexcept { return paths_; }
+    std::uint64_t size() const noexcept { return size_; }
+    FileReadStats stats() const noexcept {
+        FileReadStats result;
+        for (const auto& part : parts_) add_file_read_stats(result, part.reader->stats());
+        return result;
+    }
+
+    void read(std::uint64_t offset, std::byte* destination, std::size_t size) const {
+        if (parts_.size() == 1) {
+            parts_.front().reader->read(offset, destination, size);
+            return;
+        }
+        visit({offset, destination, size}, [](const auto& reader, const ReadSpan& piece) {
+            reader.read(piece.offset, piece.destination, piece.size);
+        });
+    }
+
+    enum class SpanMode { contiguous, coalesced, independent };
+    void read_spans(const std::vector<ReadSpan>& spans, SpanMode mode) const {
+        const auto read = [mode](const FileRangeReader& reader, const std::vector<ReadSpan>& group) {
+            switch (mode) {
+                case SpanMode::contiguous: reader.read_contiguous(group); break;
+                case SpanMode::coalesced: reader.read_coalesced(group); break;
+                case SpanMode::independent: reader.read_batch(group); break;
+            }
+        };
+        if (parts_.size() == 1) {
+            read(*parts_.front().reader, spans);
+            return;
+        }
+        const FileRangeReader* previous = nullptr;
+        std::vector<ReadSpan> group;
+        for (const auto& span : spans) visit(span, [&](const FileRangeReader& reader, const ReadSpan& piece) {
+            if (previous != &reader && !group.empty()) {
+                read(*previous, group);
+                group.clear();
+            }
+            previous = &reader;
+            group.push_back(piece);
+        });
+        if (!group.empty()) read(*previous, group);
+    }
+
+    Gguf parse(ggml_context** tensors) const {
+        struct HeaderReader {
+            const File& file;
+            std::exception_ptr error;
+            std::uint64_t begin = 0;
+            std::vector<std::byte> cache;
+        } reader{*this, {}, 0, {}};
+        const auto callback = [](void* state, void* output, std::uint64_t offset, std::size_t bytes) -> std::size_t {
+            auto& reader = *static_cast<HeaderReader*>(state);
+            constexpr std::size_t cache_bytes = 64 * 1024;
+            try {
+                if (offset > reader.file.size() || bytes > reader.file.size() - offset || !bytes) return 0;
+                if (bytes > cache_bytes) {
+                    reader.file.read(offset, static_cast<std::byte*>(output), bytes);
+                } else {
+                    if (offset < reader.begin || offset - reader.begin > reader.cache.size() ||
+                        bytes > reader.cache.size() - (offset - reader.begin)) {
+                        reader.begin = offset;
+                        reader.cache.resize(std::min<std::uint64_t>(cache_bytes, reader.file.size() - offset));
+                        reader.file.read(offset, reader.cache.data(), reader.cache.size());
+                    }
+                    std::memcpy(output, reader.cache.data() + (offset - reader.begin), bytes);
+                }
+                return bytes;
+            } catch (...) {
+                reader.error = std::current_exception();
+                return 0;
+            }
+        };
+        Gguf result(gguf_init_from_callback(callback, &reader, 1 << 20, size_, {true, tensors}), gguf_free);
+        if (reader.error) std::rethrow_exception(reader.error);
+        return result;
+    }
+
+private:
+    struct Part {
+        std::uint64_t begin;
+        std::unique_ptr<FileRangeReader> reader;
+    };
+
+    template<typename Apply> void visit(ReadSpan span, Apply apply) const {
+        if (span.offset > size_ || span.size > size_ - span.offset)
+            throw std::out_of_range("GGUF part read exceeds file size");
+        if (!span.size) return;
+        if (!span.destination) throw std::invalid_argument("GGUF part destination is null");
+        auto part = std::upper_bound(parts_.begin(), parts_.end(), span.offset,
+            [](std::uint64_t offset, const Part& part) { return offset < part.begin; }) - 1;
+        while (span.size) {
+            const auto local = span.offset - part->begin;
+            const auto size = static_cast<std::size_t>(
+                std::min<std::uint64_t>(span.size, part->reader->size() - local));
+            apply(*part->reader, ReadSpan{local, span.destination, size});
+            span.offset += size;
+            span.destination += size;
+            span.size -= size;
+            ++part;
+        }
+    }
+
+    std::vector<std::filesystem::path> paths_;
+    std::vector<Part> parts_;
+    std::uint64_t size_ = 0;
+};
+
+namespace {
+
+template<class Read>
+void visit_pieces(const Record& record, ReadSpan span, Read read) {
+    if (!span.size) return;
+    auto piece = std::upper_bound(record.pieces.begin(), record.pieces.end(), span.offset,
+        [](auto offset, const auto& entry) { return offset < entry.begin; }) - 1;
+    while (span.size) {
+        const auto within = span.offset - piece->begin;
+        const auto bytes = static_cast<std::size_t>(std::min<std::uint64_t>(span.size, piece->nbytes - within));
+        read(*piece->file, ReadSpan{piece->offset + within, span.destination, bytes});
+        span.offset += bytes;
+        span.destination += bytes;
+        span.size -= bytes;
+        ++piece;
+    }
+}
+
+bool disjoint_destinations(const std::vector<ReadSpan>& spans) {
+    std::uintptr_t previous_end = 0;
+    bool ordered = true;
+    for (const auto& span : spans) if (span.size) {
+        const auto begin = reinterpret_cast<std::uintptr_t>(span.destination);
+        if (span.size > UINTPTR_MAX - begin)
+            throw std::invalid_argument("GGUF tensor destination range overflow");
+        ordered &= begin >= previous_end;
+        previous_end = begin + span.size;
+    }
+    if (ordered) return true;
+    std::vector<std::pair<std::uintptr_t, std::uintptr_t>> destinations;
+    destinations.reserve(spans.size());
+    for (const auto& span : spans) if (span.size) {
+        const auto begin = reinterpret_cast<std::uintptr_t>(span.destination);
+        destinations.emplace_back(begin, begin + span.size);
+    }
+    std::sort(destinations.begin(), destinations.end());
+    for (std::size_t i = 1; i < destinations.size(); ++i)
+        if (destinations[i].first < destinations[i - 1].second) return false;
+    return true;
+}
+
+} // namespace
+
 void Record::read(std::uint64_t relative_offset, std::byte* destination, std::size_t size) const {
     if (relative_offset > tensor.nbytes || size > tensor.nbytes - relative_offset)
         throw std::out_of_range("GGUF tensor read exceeds its byte range");
+    if (!size) return;
+    if (!destination) throw std::invalid_argument("GGUF tensor destination is null");
+    if (!pieces.empty()) {
+        visit_pieces(*this, {relative_offset, destination, size}, [](const File& file, ReadSpan range) {
+            file.read(range.offset, range.destination, range.size);
+        });
+        return;
+    }
     if (!inline_bytes.empty()) {
-        if (size) std::memcpy(destination, inline_bytes.data() + relative_offset, size);
+        std::memcpy(destination, inline_bytes.data() + relative_offset, size);
         return;
     }
     if (relative_offset < prefix.size()) {
@@ -48,8 +285,31 @@ void Record::read(const std::vector<ReadSpan>& spans) const {
             throw std::out_of_range("GGUF tensor read exceeds its byte range");
         if (span.size && !span.destination) throw std::invalid_argument("GGUF tensor destination is null");
     }
-    if (!prefix.empty() || !inline_bytes.empty()) {
+    const bool sparse = sparse_row_table(tensor.name);
+    const bool expert_bank = tensor.shape && tensor.shape->size() == 3;
+    const bool parallel_read = spans.size() > 1 && (sparse || expert_bank || !pieces.empty());
+    if (!prefix.empty() || !inline_bytes.empty() || (parallel_read && !disjoint_destinations(spans))) {
         for (const auto& span : spans) read(span.offset, span.destination, span.size);
+        return;
+    }
+    if (!pieces.empty()) {
+        std::unordered_map<const File*, std::vector<ReadSpan>> files;
+        for (const auto& span : spans)
+            visit_pieces(*this, span, [&](const File& source, ReadSpan range) { files[&source].push_back(range); });
+        for (auto& [source, ranges] : files)
+            source->read_spans(ranges, File::SpanMode::independent);
+        return;
+    }
+    if (parallel_read) {
+        std::vector<ReadSpan> ranges = spans;
+        for (auto& range : ranges) range.offset += offset;
+        // Expert selections are large independent ranges. Submit the whole
+        // packet to the reader without a second coalescing buffer.
+        if (expert_bank && !sparse)
+            std::stable_sort(ranges.begin(), ranges.end(), [](const auto& a, const auto& b) {
+                return a.offset < b.offset;
+            });
+        file->read_spans(ranges, sparse ? File::SpanMode::coalesced : File::SpanMode::independent);
         return;
     }
     std::vector<ReadSpan> destinations;
@@ -61,14 +321,14 @@ void Record::read(const std::vector<ReadSpan>& spans) const {
             destinations.push_back({offset + spans[end].offset, spans[end].destination, spans[end].size});
             next += spans[end++].size;
         }
-        file->read_contiguous(destinations);
+        file->read_spans(destinations, File::SpanMode::contiguous);
         begin = end;
     }
 }
 
 std::optional<TensorFileRange> Record::file_range() const {
-    if (!prefix.empty() || !inline_bytes.empty()) return std::nullopt;
-    return TensorFileRange{path, offset, tensor.nbytes};
+    if (!file || file->paths().size() != 1 || !prefix.empty() || !inline_bytes.empty()) return std::nullopt;
+    return TensorFileRange{file->paths().front(), offset, tensor.nbytes};
 }
 
 namespace {
@@ -121,36 +381,49 @@ json metadata_value(const gguf_context* ctx, int64_t id) {
 struct Shard::Impl {
     Gguf context;
     Ggml tensors;
-    std::shared_ptr<FileRangeReader> file;
-    std::filesystem::path path;
-    std::uint64_t file_size;
+    std::shared_ptr<const File> file;
 
-    Impl(Gguf context, Ggml tensors, std::shared_ptr<FileRangeReader> file,
-         std::filesystem::path path, std::uint64_t file_size)
-        : context(std::move(context)), tensors(std::move(tensors)),
-          file(std::move(file)), path(std::move(path)), file_size(file_size) {}
+    Impl(Gguf context, Ggml tensors, std::shared_ptr<const File> file)
+        : context(std::move(context)), tensors(std::move(tensors)), file(std::move(file)) {}
 };
 
 Shard::Shard(const std::filesystem::path& path, int split_count,
              std::size_t split_no) {
+    auto parts = raw_part_paths(path);
+    auto mode = model_file_read_mode();
+    std::shared_ptr<const File> file;
+    if (!parts.empty()) file = std::make_shared<File>(parts, mode);
+    else parts.push_back(std::filesystem::absolute(path));
     ggml_context* raw = nullptr;
-    Gguf context(gguf_init_from_file(path.string().c_str(), {true, &raw}), gguf_free);
+    auto context = file ? file->parse(&raw)
+                        : Gguf(gguf_init_from_file(path.string().c_str(), {true, &raw}), gguf_free);
     Ggml tensors(raw, ggml_free);
     if (!context) throw std::runtime_error("invalid GGUF file: " + path.filename().string());
     if (gguf_get_n_tensors(context.get()) > (1 << 20))
         throw std::runtime_error("GGUF has too many tensor records");
+    const auto split_count_key = gguf_find_key(context.get(), "split.count");
+    if (file && split_count_key >= 0 && scalar_value(context.get(), split_count_key) != 1)
+        throw std::runtime_error("raw GGUF parts must contain one complete GGUF file");
     if (split_count > 1) {
         const auto split_no_key = gguf_find_key(context.get(), "split.no");
-        const auto split_count_key = gguf_find_key(context.get(), "split.count");
         if (split_no_key < 0 || split_count_key < 0 ||
             scalar_value(context.get(), split_no_key) != split_no ||
             scalar_value(context.get(), split_count_key) != split_count)
             throw std::runtime_error("inconsistent GGUF shard metadata");
     }
-    const auto file_size = std::filesystem::file_size(path);
-    auto file_reader = std::make_shared<FileRangeReader>(path, model_file_read_mode());
-    impl_ = std::make_unique<Impl>(std::move(context), std::move(tensors),
-                                   std::move(file_reader), path, file_size);
+    const auto* configured = std::getenv("TYLOINFER_MODEL_FILE_IO");
+    const bool standalone_rows = gguf_get_n_tensors(context.get()) == 1 &&
+        sparse_row_table(gguf_get_tensor_name(context.get(), 0));
+    if (standalone_rows && (!configured || !*configured)) {
+        // Standalone sparse tables issue independent, coalesced sector reads.
+        try {
+            file = std::make_shared<File>(parts, FileReadMode::Direct);
+        } catch (const std::runtime_error&) {
+            // Keep buffered I/O on filesystems without direct read support.
+        }
+    }
+    if (!file) file = std::make_shared<File>(std::move(parts), mode);
+    impl_ = std::make_unique<Impl>(std::move(context), std::move(tensors), std::move(file));
 }
 
 Shard::~Shard() = default;
@@ -202,11 +475,16 @@ ShardTensorInfo Shard::tensor(std::int64_t index) const {
     return {name, std::move(shape), static_cast<int>(gguf_get_tensor_type(impl_->context.get(), index)),
             ggml_nelements(tensor), gguf_get_data_offset(impl_->context.get()),
             gguf_get_tensor_offset(impl_->context.get(), index),
-            gguf_get_tensor_size(impl_->context.get(), index), impl_->file_size,
-            impl_->path, impl_->file};
+            gguf_get_tensor_size(impl_->context.get(), index), impl_->file->size(), impl_->file};
 }
 
+const std::vector<std::filesystem::path>& Shard::source_paths() const noexcept { return impl_->file->paths(); }
+std::shared_ptr<const File> Shard::retain_file() const noexcept { return impl_->file; }
+
+FileReadStats file_read_stats(const File& file) noexcept { return file.stats(); }
+
 int splits(const std::filesystem::path& path) {
+    if (!raw_part_paths(path).empty()) return 1;
     Gguf context(gguf_init_from_file(path.string().c_str(), {true, nullptr}), gguf_free);
     if (!context) throw std::runtime_error("invalid GGUF file: " + path.filename().string());
     const auto key = gguf_find_key(context.get(), "split.count");

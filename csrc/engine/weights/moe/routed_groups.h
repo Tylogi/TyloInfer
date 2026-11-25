@@ -7,9 +7,23 @@
 #include <span>
 #include <stdexcept>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace tyloi::weights {
+
+enum class RoutedPhase { gate_up, down };
+
+// Publish Gate/Up as soon as its sources are staged. The Down source can be
+// prepared while those DMA transfers and projections are running.
+template<class Prepare, class Publish>
+void prepare_routed_projections(std::size_t projections, Prepare prepare, Publish publish) {
+    const auto down = projections - 1;
+    for (std::size_t role = 0; role < down; ++role) prepare(role);
+    publish(RoutedPhase::gate_up);
+    prepare(down);
+    publish(RoutedPhase::down);
+}
 
 // Keep first-use expert order and validate IDs outside the local partition too.
 inline void group_routed_experts(std::span<const std::int64_t> ids, std::int64_t experts,
@@ -46,6 +60,26 @@ inline void group_routed_experts(std::span<const std::int64_t> ids, std::int64_t
             (*slots)[position->second].push_back(std::int64_t(i));
         }
     }
+}
+
+// Keep the original routing slots and their first-use order after filtering
+// images that the graph will read from its resident snapshot.
+template<class Ready>
+void partition_resident_experts(std::vector<std::int64_t>& experts, std::vector<std::int64_t>& resident,
+        Ready ready, std::vector<std::vector<std::int64_t>>* slots = nullptr) {
+    resident.clear();
+    std::size_t cold = 0;
+    for (std::size_t i = 0; i < experts.size(); ++i) {
+        if (ready(experts[i])) {
+            resident.push_back(experts[i]);
+            continue;
+        }
+        experts[cold] = experts[i];
+        if (slots && cold != i) (*slots)[cold] = std::move((*slots)[i]);
+        ++cold;
+    }
+    experts.resize(cold);
+    if (slots) slots->resize(cold);
 }
 
 // Sorted groups avoid padding a member below half the leading route count.

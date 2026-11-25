@@ -1,10 +1,10 @@
-#include "engine/weights/encoding/fp8_sq_blob.h"
+#include "engine/weights/encoding/sq/fp8_blob.h"
 #include "engine/models/source/hf_source.h"
-#include "engine/models/source/hf_source.h"
+#include "engine/models/source/mfq.h"
 #include "engine/models/source/mfq_source.h"
+#include "engine/models/source/model_config.h"
 #include "engine/weights/source/mapped.h"
-#include "engine/weights/source/mapped.h"
-#include "engine/weights/encoding/tq_rows.h"
+#include "engine/weights/encoding/tq/rows.h"
 
 #include <algorithm>
 #include <array>
@@ -185,11 +185,17 @@ void test_shared_engram_shards(const std::filesystem::path& root, const std::str
     write_shared_fixture(shared, 1, table_name);
     const auto unrelated = root / "Engram" / ("other-EW-Engram-MXFP8-00002-of-00003" + suffix);
     write_shared_fixture(unrelated, 1, table_name);
+    const auto shard = tyloi::archive::read(shared);
+    tyloi::models::check_engram(shard.path, shard.records);
+    require(shard.path == std::filesystem::canonical(shared) && shard.records.size() == 1 &&
+            shard.records.front().tensor.name == table_name,
+            "explicit Engram archive read included unrelated model shards");
+    const auto& record = shard.records.front();
     for (auto mode : {tyloi::FileReadMode::Buffered, tyloi::FileReadMode::Direct}) {
-        const auto source = tyloi::models::MfqSource::open_engram_shard(shared, mode);
-        require(source->source_paths() == std::vector<std::filesystem::path>{std::filesystem::canonical(shared)},
-                "explicit Engram reader discovered unrelated model shards");
-        require(source->read(table_name).size() == 14, "explicit Engram shard read failed");
+        tyloi::FileRangeReader reader(shard.path, mode);
+        std::vector<std::byte> bytes(record.tensor.nbytes);
+        reader.read(record.offset, bytes.data(), bytes.size());
+        require(bytes.size() == 14 && std::to_integer<int>(bytes[12]) == 11, "explicit Engram shard read failed");
     }
     bool incomplete_rejected = false;
     try { tyloi::models::MfqSource incomplete(shared); }
@@ -201,7 +207,7 @@ void test_shared_engram_shards(const std::filesystem::path& root, const std::str
         write_shared_fixture(first, 0, "model.token_embedding.weight");
         write_shared_fixture(last, 2, "model.output.weight");
         for (auto mode : {tyloi::FileReadMode::Buffered, tyloi::FileReadMode::Direct}) {
-            tyloi::MfqModelSource source(last, mode);
+            tyloi::models::MfqSource source(last, mode);
             require(source.source_paths().size() == 3, "shared checkpoint lost shards");
             require(source.source_paths()[1] == std::filesystem::canonical(shared), "shared table was copied or not resolved");
             const auto bytes = source.read(table_name);
@@ -211,14 +217,14 @@ void test_shared_engram_shards(const std::filesystem::path& root, const std::str
         const auto entrypoint = root / precision / ("model-EW-" + precision + suffix);
         std::filesystem::rename(first, entrypoint);
         for (const auto& entry : {entrypoint, last}) {
-            tyloi::MfqModelSource source(entry);
+            tyloi::models::MfqSource source(entry);
             require(source.source_paths().size() == 3, "root entrypoint lost shards");
             require(source.source_paths()[0] == std::filesystem::canonical(entrypoint), "root entrypoint was not resolved");
             require(source.source_paths()[1] == std::filesystem::canonical(shared), "root entrypoint lost shared table");
         }
         write_shared_fixture(first, 0, "model.token_embedding.weight");
         bool duplicate_rejected = false;
-        try { tyloi::MfqModelSource source(entrypoint); }
+        try { tyloi::models::MfqSource source(entrypoint); }
         catch (const std::runtime_error&) { duplicate_rejected = true; }
         require(duplicate_rejected, "ambiguous root entrypoint was accepted");
         std::filesystem::remove(first);
@@ -226,7 +232,7 @@ void test_shared_engram_shards(const std::filesystem::path& root, const std::str
     }
     const auto first = root / "Q3" / ("model-EW-Q3-00001-of-00003" + suffix);
     auto rejects = [&] {
-        try { tyloi::MfqModelSource source(first); return false; }
+        try { tyloi::models::MfqSource source(first); return false; }
         catch (const std::runtime_error&) { return true; }
     };
     const auto duplicate = root / "Engram" / ("model-EW-Engram-MXFP4-00002-of-00003" + suffix);
@@ -236,7 +242,10 @@ void test_shared_engram_shards(const std::filesystem::path& root, const std::str
     write_shared_fixture(shared, 1, "model.output.other.weight");
     require(rejects(), "shared filename allowed a non-table substitution");
     bool table_only_rejected = false;
-    try { (void)tyloi::models::MfqSource::open_engram_shard(shared); }
+    try {
+        const auto invalid = tyloi::archive::read(shared);
+        tyloi::models::check_engram(invalid.path, invalid.records);
+    }
     catch (const std::runtime_error&) { table_only_rejected = true; }
     require(table_only_rejected, "explicit Engram reader accepted non-table weights");
     write_shared_fixture(shared, 1, table_name, "wrong-architecture");
@@ -252,14 +261,14 @@ void test_shared_engram_shards(const std::filesystem::path& root, const std::str
     // An ordinary complete checkpoint remains loadable beside unusable tables.
     write_shared_fixture(root / "Q3" / ("model-EW-Q3-00002-of-00003" + suffix), 1, table_name);
     write_shared_fixture(shared, 1, "invalid.weight");
-    tyloi::MfqModelSource legacy(first);
+    tyloi::models::MfqSource legacy(first);
     require(legacy.source_paths()[1].parent_path().filename() == "Q3", "legacy shard was replaced");
 }
 
 void test_tinfer_assets(const std::filesystem::path& root) {
     const auto file = root / "tinfer-assets.tq";
     write_mfq(file, "model.token_embedding.weight", 1, "__tinfer_asset__/model_config.json");
-    tyloi::MfqModelSource source(file);
+    tyloi::models::MfqSource source(file);
     require(source.has_asset("__mfq_asset__/model_config.json"), "Tinfer config asset was not normalized");
     require(source.tensors().size() == 1, "Tinfer assets leaked into tensor enumeration");
     require(source.assets() == std::vector<std::string>{"__mfq_asset__/model_config.json"}, "Tinfer asset list differs");
@@ -318,9 +327,9 @@ int main() {
         write_hf_fp8_128(root / "hf-fp8-128-explicit", true);
 
         {
-        tyloi::MfqModelSource mfq_source(mfq_path);
-        tyloi::MfqModelSource legacy_mfq_source(legacy_mfq_path);
-        tyloi::MfqModelSource legacy_gguf_source(legacy_gguf_path);
+        tyloi::models::MfqSource mfq_source(mfq_path);
+        tyloi::models::MfqSource legacy_mfq_source(legacy_mfq_path);
+        tyloi::models::MfqSource legacy_gguf_source(legacy_gguf_path);
         tyloi::models::HfSource hf_source(hf_path);
         const tyloi::ModelSource& generic_hf = hf_source;
         require(!generic_hf.mapped_tensor_reader("model.token_embedding.weight"),
@@ -333,7 +342,7 @@ int main() {
         // The retained reader must outlive the source and preserve canonical
         // legacy-name binding, including strict tensor-relative bounds.
         auto retained = [&] {
-            tyloi::MfqModelSource temporary(legacy_gguf_path);
+            tyloi::models::MfqSource temporary(legacy_gguf_path);
             return temporary.tensor_reader("model.token_embedding.weight");
         }();
         std::vector<std::byte> retained_bytes(14);
@@ -347,7 +356,7 @@ int main() {
 
         for(auto mode:{tyloi::FileReadMode::Buffered,tyloi::FileReadMode::Direct}) {
             auto batch=[&] {
-                tyloi::MfqModelSource temporary(legacy_gguf_path,mode);
+                tyloi::models::MfqSource temporary(legacy_gguf_path,mode);
                 return temporary.tensor_batch_reader("model.token_embedding.weight");
             }();
             require(bool(batch),"retained source is missing its batch reader");
@@ -361,7 +370,7 @@ int main() {
 
         {
             auto mapped=[&] {
-                tyloi::MfqModelSource temporary(legacy_gguf_path);
+                tyloi::models::MfqSource temporary(legacy_gguf_path);
                 return temporary.mapped_tensor_reader("model.token_embedding.weight");
             }();
             std::vector<std::byte> all(14);mapped(0,all.data(),all.size());require_bytes(all);
@@ -382,7 +391,7 @@ int main() {
             for(auto& worker:readers)worker.get();
         }
         {
-            tyloi::MfqModelSource large(root/"mapped-large.mfq");
+            tyloi::models::MfqSource large(root/"mapped-large.mfq");
             auto ordinary=large.tensor_reader("model.token_embedding.weight");
             const tyloi::ModelSource& generic=large;
             auto mapped=generic.mapped_tensor_reader("model.token_embedding.weight");
@@ -400,7 +409,7 @@ int main() {
 
         {
             auto batch=[&] {
-                tyloi::MfqModelSource temporary(legacy_gguf_path);
+                tyloi::models::MfqSource temporary(legacy_gguf_path);
                 return temporary.mapped_tensor_batch_reader("model.token_embedding.weight");
             }();
             require(bool(batch),"retained mapped batch reader missing");
@@ -427,10 +436,10 @@ int main() {
             }));
             for(auto& worker:readers)worker.get();
             auto large_batch=[&] {
-                tyloi::MfqModelSource temporary(root/"mapped-large.mfq");
+                tyloi::models::MfqSource temporary(root/"mapped-large.mfq");
                 return temporary.mapped_tensor_batch_reader("model.token_embedding.weight");
             }();
-            tyloi::MfqModelSource large(root/"mapped-large.mfq");
+            tyloi::models::MfqSource large(root/"mapped-large.mfq");
             const auto expected=large.read("model.token_embedding.weight");
             constexpr size_t count=4357,width=67;
             std::vector<std::byte> received(count*width);
@@ -459,17 +468,18 @@ int main() {
         }
 
         {
-            tyloi::MfqModelSource direct(legacy_gguf_path,tyloi::FileReadMode::Direct);
+            tyloi::models::MfqSource direct(legacy_gguf_path,tyloi::FileReadMode::Direct);
             require(direct.supports_parallel_tensor_reads(), "direct source refused independent reads");
-            tyloi::MfqModelSource buffered(legacy_gguf_path,tyloi::FileReadMode::Buffered);
+            tyloi::models::MfqSource buffered(legacy_gguf_path,tyloi::FileReadMode::Buffered);
             require(!buffered.supports_parallel_tensor_reads(), "seek-based source advertised parallel reads");
             require_bytes(direct.read("model.token_embedding.weight"));
-            require(direct.model_config_json()==legacy_gguf_source.model_config_json(),"direct assets differ");
+            require(tyloi::models::config_json(direct) == tyloi::models::config_json(legacy_gguf_source),
+                "direct assets differ");
             const auto stats=direct.file_read_stats();
             require(stats.mode==tyloi::FileReadMode::Direct && stats.files==1 && stats.calls>0 &&
                     stats.staging_bytes==0 && stats.errors==0,"direct model source accounting differs");
             auto direct_retained=[&] {
-                tyloi::MfqModelSource temporary(legacy_gguf_path,tyloi::FileReadMode::Direct);
+                tyloi::models::MfqSource temporary(legacy_gguf_path,tyloi::FileReadMode::Direct);
                 return temporary.tensor_reader("model.token_embedding.weight");
             }();
             direct_retained(0,retained_bytes.data(),retained_bytes.size());
@@ -490,14 +500,13 @@ int main() {
             "legacy MFQ tensor name was not canonicalized");
         require_bytes(
             legacy_mfq_source.read("model.token_embedding.weight"));
-        const auto& gguf_compatibility =
-            legacy_gguf_source.legacy_tensor_compatibility();
+        const auto gguf_layout = legacy_gguf_source.tensor_layout();
         require(
-            gguf_compatibility.canonical_to_stored.at(
-                "model.token_embedding.weight") == "token_embd.weight" &&
-                gguf_compatibility.layout.norm_weight_offset == 0.0 &&
-                !gguf_compatibility.layout.linear_attention_a_is_log &&
-                gguf_compatibility.layout.qwen_gdn_gguf_layout,
+            legacy_gguf_source.find_tensor("model.token_embedding.weight") &&
+                !legacy_gguf_source.find_tensor("token_embd.weight") &&
+                gguf_layout.norm_weight_offset == 0.0 &&
+                !gguf_layout.linear_attention_a_is_log &&
+                gguf_layout.qwen_gdn_gguf_layout,
             "legacy MFQ tensor layout was not preserved");
         require_bytes(
             legacy_gguf_source.read("model.token_embedding.weight"));
@@ -514,9 +523,9 @@ int main() {
             std::byte ignored{};
             source->read_range_into(
                 "model.token_embedding.weight", 2, &ignored, 0);
-            require(source->resolved_model_graph().backbone == "qwen3_5",
+            require(tyloi::models::graph(*source).backbone == "qwen3_5",
                     "model graph differs by source format");
-            require(source->model_config_json() ==
+            require(tyloi::models::config_json(*source) ==
                         R"({"model_type":"qwen3_5"})",
                     "model config differs by source format");
         }

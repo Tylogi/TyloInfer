@@ -5,6 +5,7 @@
 #include "engine/backends/cuda/native/resident_allocations.h"
 #include "engine/backends/cuda/native/tensor/backend.h"
 #include "engine/backends/cuda/kernels/projection/gguf/quad/storage.h"
+#include "engine/backends/cuda/ops/gguf/projection.h"
 #include "engine/weights/cache/ggml.h"
 #include "engine/weights/cache/resources.h"
 #include "engine/weights/encoding/gguf_quant.h"
@@ -271,6 +272,7 @@ Tensor Cache::routed_gguf(const source::Source& source, const std::string& name,
 
     auto bank = std::make_shared<GgmlExpertBank>();
     bank->target = target;
+    bank->name = name;
     bank->experts = experts;
     bank->expert_bytes = static_cast<std::int64_t>(stride * out);
     bank->image.type = type;
@@ -298,8 +300,7 @@ Tensor Cache::routed_gguf(const source::Source& source, const std::string& name,
             TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamSynchronize(stream.stream()));
             offset += bytes;
         }
-        if (!bank->image.rotation && !bank->image.correction &&
-                !(type >= GGML_TYPE_TQ2_T && type <= GGML_TYPE_TQK4)) {
+        if (cuda::gguf::supports_indexed_routed(bank->image)) {
             auto addresses = cuda::empty({experts}, TensorOptions{}.device(kCPU).dtype(kInt64));
             const auto base = reinterpret_cast<std::uintptr_t>(bank->image.packed.data_ptr());
             for (std::int64_t expert = 0; expert < experts; ++expert)
@@ -311,6 +312,7 @@ Tensor Cache::routed_gguf(const source::Source& source, const std::string& name,
         auto cache = std::make_shared<GgmlExpertCache>(data_->device_bytes.value_or(0),
             data_->host_bytes, data_->host_limit);
         register_host_cache(cache);
+        data_->routed_pools.emplace_back(cache);
         data_->ggml = std::move(cache);
     }
     bank->cache = data_->ggml;

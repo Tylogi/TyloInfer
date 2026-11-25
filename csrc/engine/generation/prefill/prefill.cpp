@@ -8,6 +8,7 @@
 #include "engine/requests/output.h"
 #include "engine/weights/cache/cache.h"
 #include "engine/weights/cache/workspace.h"
+#include "engine/weights/moe/residency/retention.h"
 
 #include <algorithm>
 #include <array>
@@ -23,6 +24,21 @@
 
 namespace tyloi::engine {
 
+void slice_prepared_prefill(models::Input& input, const models::Prepared& prepared,
+        std::int64_t offset, std::int64_t count) {
+    const auto end = offset + count;
+    if (prepared.embeddings)
+        input.embeddings = ops::contiguous(ops::slice(prepared.embeddings, 1, offset, end));
+    if (prepared.positions)
+        input.positions = ops::contiguous(ops::slice(prepared.positions, -1, offset, end));
+    if (prepared.image_mask) {
+        if (prepared.image_mask.dim() != 2 || prepared.image_mask.size(0) != input.ids.size(0) ||
+            prepared.image_mask.size(1) != static_cast<std::int64_t>(prepared.token_ids.size()))
+            throw std::invalid_argument("prepared image mask must cover every prompt token");
+        input.image_mask = ops::contiguous(ops::slice(prepared.image_mask, 1, offset, end));
+    }
+}
+
 void exit_unmanaged_graph(models::State& state, weights::Cache& weights, Budget& budget) {
     const auto growth = state.graph_exit_growth();
     if (growth.empty()) return;
@@ -32,12 +48,10 @@ void exit_unmanaged_graph(models::State& state, weights::Cache& weights, Budget&
 }
 
 std::int64_t prefill_span(const models::CausalModel& model, const models::State& state,
-        const weights::Cache& weights, const Budget& budget, std::int64_t tokens, std::int64_t compute,
+        const Budget& budget, std::int64_t tokens, std::int64_t compute,
         std::size_t reused, std::size_t stable, bool transformed) {
-    const auto routing = weights.routing();
     models::PrefillOptions policy{tokens, compute, 0, 0, transformed,
-        budget.retained_prefill(tokens, state.position() > 0), routing.fixed_views,
-        routing.shared_slots, !routing.fixed_views || tokens <= 8};
+        budget.retained_prefill(tokens, state.position() > 0)};
     const auto plan = model.prefill_plan(state, policy);
     if (!reused && (!stable || stable == std::size_t(tokens)) && plan.layered)
         return plan.max_span > 0 ? std::min(tokens, plan.max_span) : tokens;
@@ -66,18 +80,13 @@ models::Prefill prefill(const models::CausalModel& model, models::State& state, 
         const bool transformed = bool(input.embeddings) || bool(input.positions) || bool(input.lengths) ||
             bool(input.cache_positions) || bool(input.image_mask) || bool(input.trace) ||
             input.suffix || input.confirmed != 0 || input.bidirectional_prefix != 0;
-        const auto routing = weights.routing();
-        const bool decode_windows = !routing.fixed_views || tokens <= 8;
         models::PrefillOptions policy{tokens, compute, 0, 0, transformed,
-            budget.retained_prefill(tokens, state.position() > 0),
-            routing.fixed_views, routing.shared_slots, decode_windows, raw_host};
+            budget.retained_prefill(tokens, state.position() > 0), raw_host};
         const auto plan = model.prefill_plan(state, policy);
-        for (const auto& [device, bytes] : state.reset_growth(input.ids.size(0)))
-            if (bytes) budget.reserve_kv(device, prefill_budget_add(bytes, std::size_t(64) << 20));
-        if (!plan.layered)
-            for (const auto& [device, bytes] : state.growth(input, options))
-                if (bytes) budget.reserve_kv(device, prefill_budget_add(bytes, std::size_t(64) << 20));
-        if (!transformed && tokens <= 128 && (decode_windows || input.raw_hidden)) {
+        budget.reserve(state.reset_growth(input.ids.size(0)), true);
+        if (!plan.layered) budget.reserve(state.growth(input, options), true);
+        if (!transformed && device.is_cuda() && (tokens <= 8 ||
+            (tokens <= 128 && (policy.retained || input.raw_hidden)))) {
             std::vector<Tensor> hidden_rows, raw_rows;
             for (std::int64_t offset = 0; offset < tokens && !output.stopped();) {
                 const auto rows = state.position() == 0 ? std::int64_t(1) : std::min<std::int64_t>(4, tokens - offset);
@@ -86,9 +95,7 @@ models::Prefill prefill(const models::CausalModel& model, models::State& state, 
                 part.advance = true; part.confirmed = rows > 1 ? 1 : 0;
                 Tensor raw;
                 if (input.raw_hidden) part.raw_hidden = &raw;
-                models::DecodeOptions decode_options;
-                decode_options.enabled = routing.fixed_views && !routing.host_ids_required;
-                decode_options.routed = routing.fixed_views;
+                const auto decode_options = model_graph_policy(model.info(), true);
                 budget.reserve(state.graph_exit_growth());
                 auto decoded = engine::decode(model, state, executor, weights, budget, options, part, decode_options);
                 if (!decoded && offset == 0) break;
@@ -96,7 +103,7 @@ models::Prefill prefill(const models::CausalModel& model, models::State& state, 
                 if (decoded) hidden = ops::clone(decoded->hidden);
                 else {
                     exit_unmanaged_graph(state, weights, budget);
-                    budget.reserve(state.growth(part, options));
+                    budget.reserve(state.growth(part, options), true);
                     hidden = model.forward(std::move(part), state, options);
                 }
                 executor.submit(state.storage());
@@ -117,11 +124,15 @@ models::Prefill prefill(const models::CausalModel& model, models::State& state, 
             }
         }
         exit_unmanaged_graph(state, weights, budget);
-        if (!plan.layered) budget.reserve(state.growth(input, options));
+        if (!plan.layered) budget.reserve(state.growth(input, options), true);
         job = model.prefill(input, state, options, policy);
         while (!output.stopped()) {
             StepResult<models::Prefill> step;
-            { auto scope = work->enter(); step = job.next(); }
+            {
+                const weights::PrefillExpertResidency residency;
+                auto scope = work->enter();
+                step = job.next();
+            }
             if (step.layer) {
                 if (step.state != StepState::advanced || step.value || step.workspace || step.graph)
                     throw std::logic_error("invalid prefill layer event");
@@ -166,7 +177,11 @@ models::Prefill prefill(const models::CausalModel& model, models::State& state, 
                 work->finish();
                 auto* raw = input.raw_hidden;
                 if (state.position() == 0) weights.finish_exchange();
-                { auto scope = executor.enter(); result.hidden = model.forward(std::move(input), state, options); }
+                {
+                    const weights::PrefillExpertResidency residency;
+                    auto scope = executor.enter();
+                    result.hidden = model.forward(std::move(input), state, options);
+                }
                 if (raw) result.raw = *raw;
                 executor.submit(state.storage());
                 timer->stop({result.hidden, result.raw});

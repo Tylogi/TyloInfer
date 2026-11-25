@@ -41,7 +41,7 @@ set(TYLOINFER_CUDA_LOADING_SOURCES
     ${PROJECT_SOURCE_DIR}/engine/weights/encoding/rows.cpp
     ${PROJECT_SOURCE_DIR}/engine/weights/rows/source.cpp
     ${PROJECT_SOURCE_DIR}/engine/weights/rows/cache.cpp
-    ${PROJECT_SOURCE_DIR}/engine/weights/rows/prefetch.cpp
+    ${PROJECT_SOURCE_DIR}/engine/weights/prefetch.cpp
     ${PROJECT_SOURCE_DIR}/engine/weights/rows/tq.cpp
     ${PROJECT_SOURCE_DIR}/engine/weights/rows/gguf.cpp
     ${PROJECT_SOURCE_DIR}/engine/weights/rows/gguf_read.cpp
@@ -115,6 +115,7 @@ target_link_libraries(mfq-cuda-engine PRIVATE
     mfq-cuda-core
     mfq-cuda-native-kernels
     mfq-cuda-storage
+    tyloinfer-d1-serving
 )
 target_compile_definitions(mfq-cuda-engine PRIVATE NOMINMAX TYLOINFER_HAS_CUDA=1 TYLOINFER_HAS_METAL=0)
 if(MSVC)

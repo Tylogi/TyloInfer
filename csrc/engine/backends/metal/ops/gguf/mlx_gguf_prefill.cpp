@@ -483,6 +483,10 @@ array gguf_routed_ffn(const std::array<MlxGgufWeight, 3>& w, const array& input,
         w[0].expert_count() != w[1].expert_count() || w[0].expert_count() != w[2].expert_count() ||
         w[2].input_size() != w[0].output_size() || w[2].output_size() != w[0].input_size())
         throw std::invalid_argument("GGUF FFN projections and routes disagree");
+    if (unique_per_token) {
+        if (auto paired = MlxGgufStagedPrefill::routed_pair_ffn(w, input, ids, probabilities, limit))
+            return std::move(*paired);
+    }
     const bool compact_decode = gguf_compact_ffn_available(w[0], w[1], w[2], ids);
     if ((gguf_expert_prefill_available(input) || compact_decode) &&
         !w[0].has_mixed_formats() && !w[1].has_mixed_formats() && !w[2].has_mixed_formats()) {

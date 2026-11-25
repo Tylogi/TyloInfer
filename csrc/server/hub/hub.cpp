@@ -1,5 +1,6 @@
 #include "hub.h"
 #include "fetch.h"
+#include "engine/io/path.h"
 #include "instance.h"
 #include "storage/files.h"
 #include "engine/state/session/prefix_blocks.h"
@@ -57,7 +58,7 @@ void safe(const fs::path& root, const fs::path& path) {
 }
 Json read(const fs::path& path) {
     if (fs::file_size(path) > 16 * 1024 * 1024) throw Error(Error::io, "download_state_invalid", "download state is too large");
-    std::ifstream input(path);
+    std::ifstream input(tyloi::native_path(path));
     return Json::parse(input);
 }
 fs::path absolute(const std::string& value) {
@@ -104,7 +105,7 @@ void patterns(const std::vector<std::string>& values, std::size_t limit) {
 }
 void publish(const fs::path& from, const fs::path& to) {
 #ifdef _WIN32
-    const bool ok = MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_WRITE_THROUGH);
+    const bool ok = MoveFileExW(tyloi::native_path(from).c_str(), tyloi::native_path(to).c_str(), MOVEFILE_WRITE_THROUGH);
 #elif defined(__APPLE__)
     const bool ok = ::renamex_np(from.c_str(), to.c_str(), RENAME_EXCL) == 0;
 #else

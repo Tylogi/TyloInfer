@@ -32,6 +32,8 @@ struct PrefixCacheConfig {
     bool enabled = true;
 };
 
+inline constexpr std::size_t max_continuous_batch_sequences = 32;
+
 struct ContinuousBatchConfig {
     std::size_t max_sequences = 0;
     std::int64_t prefill_token_budget = 2048;

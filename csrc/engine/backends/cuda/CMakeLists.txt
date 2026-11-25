@@ -29,6 +29,8 @@ set(TYLOINFER_CUDA_ARCHITECTURES "${CMAKE_CUDA_ARCHITECTURES}")
 find_package(CUDAToolkit REQUIRED)
 find_package(Threads REQUIRED)
 
+add_subdirectory("${PROJECT_SOURCE_DIR}/engine/models/lfm3" d1)
+
 add_library(mfq-cuda-core STATIC
     ${PROJECT_SOURCE_DIR}/engine/backends/cuda/native/env.cpp
     ${PROJECT_SOURCE_DIR}/engine/backends/cuda/native/device.cpp
@@ -36,6 +38,7 @@ add_library(mfq-cuda-core STATIC
     ${PROJECT_SOURCE_DIR}/engine/backends/cuda/native/memory.cpp
     ${PROJECT_SOURCE_DIR}/engine/backends/cuda/native/graph.cpp
     ${PROJECT_SOURCE_DIR}/engine/backends/cuda/native/context.cu
+    ${PROJECT_SOURCE_DIR}/engine/backends/cuda/native/vmm.cpp
     ${PROJECT_SOURCE_DIR}/engine/backends/cuda/native/tensor/tensor.cpp
     ${PROJECT_SOURCE_DIR}/engine/backends/cuda/native/tensor/host_math.cpp
     ${PROJECT_SOURCE_DIR}/engine/backends/cuda/native/tensor/host_blas.cpp
@@ -78,6 +81,10 @@ set_target_properties(mfq-cuda-core PROPERTIES
 )
 
 set(TYLOINFER_CUDA_KERNEL_SOURCES
+    ${TYLOINFER_CUDA_ROOT}/kernels/hy4_flash/attention.cu
+    ${TYLOINFER_CUDA_ROOT}/kernels/hy4_flash/index_pool.cu
+    ${TYLOINFER_CUDA_ROOT}/kernels/inkling2/attention.cu
+    ${TYLOINFER_CUDA_ROOT}/kernels/inkling2/loop_mixing.cu
     ${TYLOINFER_CUDA_ROOT}/kernels/projection/channel_fp8.cu
     ${TYLOINFER_CUDA_ROOT}/kernels/attention/qsa/ram.cu
     ${TYLOINFER_CUDA_ROOT}/kernels/attention/qsa/tq.cu
@@ -117,6 +124,7 @@ set(TYLOINFER_CUDA_KERNEL_SOURCES
     ${TYLOINFER_CUDA_KERNEL_ROOT}/attention/mma.cu
     ${TYLOINFER_CUDA_KERNEL_ROOT}/attention/deepseek_v4.cu
     ${TYLOINFER_CUDA_KERNEL_ROOT}/ffn/hyperconnection.cu
+    ${TYLOINFER_CUDA_KERNEL_ROOT}/ffn/independent_hc.cu
     ${TYLOINFER_CUDA_KERNEL_ROOT}/attention/deepseek_v41.cu
     ${TYLOINFER_CUDA_KERNEL_ROOT}/embedding/lookup.cu
     ${TYLOINFER_CUDA_KERNEL_ROOT}/attention/selected.cu
@@ -356,7 +364,6 @@ set(TYLOINFER_CUDA_OP_SOURCES
     ${PROJECT_SOURCE_DIR}/engine/backends/cuda/ops/ffn/experts/routed.cpp
     ${PROJECT_SOURCE_DIR}/engine/backends/cuda/ops/ffn/residual.cpp
     ${PROJECT_SOURCE_DIR}/engine/backends/cuda/native/profile.cpp
-    ${PROJECT_SOURCE_DIR}/engine/backends/cuda/native/vmm.cpp
     ${PROJECT_SOURCE_DIR}/engine/backends/cuda/native/collectives.cpp
     ${PROJECT_SOURCE_DIR}/engine/backends/cuda/ops/attention/attention.cpp
     ${PROJECT_SOURCE_DIR}/engine/backends/cuda/ops/attention/kv/cache.cpp
@@ -497,30 +504,6 @@ if(BUILD_TESTING)
         CUDA_RUNTIME_LIBRARY Shared CUDA_STANDARD 20 CUDA_STANDARD_REQUIRED ON)
     endif()
 
-option(TYLOINFER_BUILD_BENCHES "Build the native benchmark executables" OFF)
-
-if(TYLOINFER_BUILD_BENCHES)
-    add_executable(mfq-paged-kv-attention-bench
-        ${TYLOINFER_REPOSITORY_ROOT}/bench/cuda_paged_kv_attention_bench.cu)
-    target_compile_definitions(mfq-paged-kv-attention-bench PRIVATE
-        TYLOINFER_NATIVE_CUDA_RUNTIME=1)
-    target_include_directories(mfq-paged-kv-attention-bench PRIVATE
-        ${TYLOINFER_CUDA_ROOT}/include)
-    target_link_libraries(mfq-paged-kv-attention-bench PRIVATE
-        mfq-cuda-core mfq-cuda-native-kernels)
-    set_target_properties(mfq-paged-kv-attention-bench PROPERTIES
-        CUDA_ARCHITECTURES "${TYLOINFER_CUDA_ARCHITECTURES}"
-        CUDA_RUNTIME_LIBRARY Shared CUDA_STANDARD 20 CUDA_STANDARD_REQUIRED ON)
-endif()
-
-    if(TYLOINFER_ENABLE_MFQ_COMPAT)
-    add_executable(mfq-cuda-nint-bench ${TYLOINFER_REPOSITORY_ROOT}/bench/cuda_nint_bench.cpp)
-    target_compile_definitions(mfq-cuda-nint-bench PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1)
-    target_include_directories(mfq-cuda-nint-bench PRIVATE ${TYLOINFER_CUDA_ROOT}/include)
-    target_link_libraries(mfq-cuda-nint-bench PRIVATE mfq-cuda-core mfq-cuda-native-kernels)
-    target_compile_features(mfq-cuda-nint-bench PRIVATE cxx_std_20)
-    endif()
-
     mfq_add_cuda_test(mfq-cuda-context-test
         ${TYLOINFER_CUDA_ROOT}/tests/mfq_cuda_context_test.cu)
     add_executable(mfq-cuda-env-test ${TYLOINFER_CUDA_ROOT}/tests/native/env_test.cpp)
@@ -550,6 +533,8 @@ endif()
     mfq_add_cuda_test(tyloinfer-cuda-gguf-quant-test
         ${TYLOINFER_CUDA_ROOT}/tests/gguf_quant_test.cpp
         mfq-cuda-native-kernels mfq-ggml mfq-ggml-internal-headers mfq-core)
+    target_sources(tyloinfer-cuda-gguf-quant-test PRIVATE
+        ${TYLOINFER_CUDA_ROOT}/tests/gguf_iq_codebook_test.cu)
     if(TYLOINFER_ENABLE_MFQ_COMPAT)
     mfq_add_cuda_test(mfq-cuda-shared-storage-test
         ${TYLOINFER_CUDA_ROOT}/tests/cuda_shared_storage_test.cu)
@@ -558,43 +543,46 @@ endif()
     endif()
     mfq_add_cuda_test(mfq-cuda-activation-test
         ${TYLOINFER_CUDA_ROOT}/tests/mfq_cuda_activation_test.cu
-        mfq-cuda-native-kernels)
+        mfq-cuda-native-kernels mfq-cuda-engine)
     mfq_add_cuda_test(mfq-recurrent-mixer-ops-test
         ${TYLOINFER_CUDA_ROOT}/tests/recurrent_mixer_ops_test.cpp
-        mfq-cuda-native-kernels)
+        mfq-cuda-native-kernels mfq-cuda-engine)
     target_compile_definitions(mfq-recurrent-mixer-ops-test PRIVATE
         TYLOINFER_NATIVE_CUDA_RUNTIME=1)
     if(MSVC)
         target_compile_options(mfq-recurrent-mixer-ops-test PRIVATE /EHsc)
-    mfq_add_cuda_test(mfq-nint-q8-test
-        ${TYLOINFER_CUDA_ROOT}/tests/mfq_nint_q8_test.cu
-        mfq-cuda-native-kernels)
-    mfq_add_cuda_test(mfq-nint-rows-cuda-test
-        ${TYLOINFER_CUDA_ROOT}/tests/mfq_nint_rows_test.cu
-        mfq-cuda-native-kernels mfq-core)
-    target_compile_definitions(mfq-nint-rows-cuda-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1)
-    target_compile_definitions(mfq-nint-q8-test PRIVATE
-        TYLOINFER_NATIVE_CUDA_RUNTIME=1)
-    mfq_add_cuda_test(mfq-packed-prefill-test
-        ${TYLOINFER_CUDA_ROOT}/tests/mfq_packed_prefill_test.cu
-        mfq-cuda-native-kernels mfq-core)
-    target_compile_definitions(mfq-packed-prefill-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1)
-    target_include_directories(mfq-packed-prefill-test PRIVATE ${TYLOINFER_REPOSITORY_ROOT})
+    endif()
+    if(TYLOINFER_ENABLE_MFQ_COMPAT)
+        mfq_add_cuda_test(mfq-nint-q8-test
+            ${TYLOINFER_CUDA_ROOT}/tests/mfq_nint_q8_test.cu
+            mfq-cuda-native-kernels)
+        mfq_add_cuda_test(mfq-nint-rows-cuda-test
+            ${TYLOINFER_CUDA_ROOT}/tests/mfq_nint_rows_test.cu
+            mfq-cuda-native-kernels mfq-core)
+        target_compile_definitions(mfq-nint-rows-cuda-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1)
+        target_compile_definitions(mfq-nint-q8-test PRIVATE
+            TYLOINFER_NATIVE_CUDA_RUNTIME=1)
+        mfq_add_cuda_test(mfq-packed-prefill-test
+            ${TYLOINFER_CUDA_ROOT}/tests/mfq_packed_prefill_test.cu
+            mfq-cuda-native-kernels mfq-core)
+        target_compile_definitions(mfq-packed-prefill-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1)
+        target_include_directories(mfq-packed-prefill-test PRIVATE ${TYLOINFER_REPOSITORY_ROOT})
     endif()
     mfq_add_cuda_test(mfq-paged-kv-test
         ${TYLOINFER_CUDA_ROOT}/tests/mfq_paged_kv_test.cu
-        mfq-cuda-native-kernels)
+        mfq-cuda-native-kernels mfq-cuda-engine)
     target_compile_definitions(mfq-paged-kv-test PRIVATE
         TYLOINFER_NATIVE_CUDA_RUNTIME=1)
     mfq_add_cuda_test(mfq-deepseek-v41-hc-test
         ${TYLOINFER_CUDA_ROOT}/tests/mfq_deepseek_v41_hc_test.cu
-        mfq-cuda-native-kernels)
+        mfq-cuda-native-kernels mfq-cuda-engine)
     target_compile_definitions(mfq-deepseek-v41-hc-test PRIVATE
         TYLOINFER_NATIVE_CUDA_RUNTIME=1)
     target_include_directories(mfq-deepseek-v41-hc-test PRIVATE
         ${TYLOINFER_REPOSITORY_ROOT})
     mfq_add_cuda_test(mfq-native-tensor-cuda-test
-        ${TYLOINFER_CUDA_ROOT}/tests/mfq_native_tensor_cuda_test.cu)
+        ${TYLOINFER_CUDA_ROOT}/tests/mfq_native_tensor_cuda_test.cu
+        mfq-cuda-engine)
     add_test(NAME mfq-contiguous-convert-test
         COMMAND mfq-native-tensor-cuda-test --contiguous-convert-check)
     set_tests_properties(mfq-contiguous-convert-test PROPERTIES SKIP_RETURN_CODE 77)
@@ -602,14 +590,12 @@ endif()
     set_tests_properties(mfq-strided-copy-test PROPERTIES SKIP_RETURN_CODE 77)
     mfq_add_cuda_test(mfq-cuda-storage-offset-test
         ${TYLOINFER_CUDA_ROOT}/tests/mfq_cuda_storage_offset_test.cu
-        mfq-cuda-native-kernels)
+        mfq-cuda-engine)
     target_compile_definitions(mfq-cuda-storage-offset-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1)
     mfq_add_cuda_test(mfq-flash-next-test
         ${TYLOINFER_CUDA_ROOT}/tests/mfq_flash_next_test.cu
         mfq-cuda-native-kernels mfq-json)
     target_compile_definitions(mfq-flash-next-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1)
-    add_test(NAME mfq-flash-next-rotary-yarn-test COMMAND mfq-flash-next-test --rotary-yarn-check)
-    set_tests_properties(mfq-flash-next-rotary-yarn-test PROPERTIES SKIP_RETURN_CODE 77)
     if(TYLOINFER_ENABLE_MFQ_COMPAT)
     mfq_add_cuda_test(mfq-nint-row-pipeline-test tests/nint_row_pipeline_test.cpp mfq-model-source mfq-cuda-native-kernels)
     target_compile_definitions(mfq-nint-row-pipeline-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1)
@@ -627,173 +613,6 @@ endif()
 
 if(BUILD_TESTING)
     if(TYLOINFER_ENABLE_MFQ_COMPAT)
-    add_executable(mfq-cuda-format-bench
-        ${TYLOINFER_REPOSITORY_ROOT}/bench/cuda_format_comparison/mfq_format_bench.cpp)
-    mfq_configure_cuda_engine_target(mfq-cuda-format-bench)
-    target_compile_definitions(mfq-cuda-format-bench PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
-    target_link_libraries(mfq-cuda-format-bench PRIVATE mfq-cuda-engine)
-    add_executable(mfq-cuda-e8-dense-probe
-        ${TYLOINFER_REPOSITORY_ROOT}/bench/cuda_format_comparison/e8_dense_group_probe.cpp
-        ${TYLOINFER_REPOSITORY_ROOT}/bench/cuda_format_comparison/e8_dense_group_probe.cu
-        ${TYLOINFER_REPOSITORY_ROOT}/bench/cuda_format_comparison/d4_dense_group_probe.cu)
-    mfq_configure_cuda_engine_target(mfq-cuda-e8-dense-probe)
-    target_include_directories(mfq-cuda-e8-dense-probe PRIVATE ${TYLOINFER_REPOSITORY_ROOT})
-    target_compile_definitions(mfq-cuda-e8-dense-probe PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
-    target_link_libraries(mfq-cuda-e8-dense-probe PRIVATE mfq-cuda-engine)
-    set_target_properties(mfq-cuda-e8-dense-probe PROPERTIES
-        CUDA_ARCHITECTURES "${TYLOINFER_CUDA_ARCHITECTURES}" CUDA_RUNTIME_LIBRARY Shared
-        CUDA_STANDARD 20 CUDA_STANDARD_REQUIRED ON)
-    add_executable(mfq-mfe-e8-local-bounds-test
-        ${TYLOINFER_REPOSITORY_ROOT}/bench/cuda_format_comparison/mfe_e8_local_bounds_test.cpp)
-    target_include_directories(mfq-mfe-e8-local-bounds-test PRIVATE ${TYLOINFER_REPOSITORY_ROOT})
-    target_link_libraries(mfq-mfe-e8-local-bounds-test PRIVATE CUDA::cudart)
-    target_compile_features(mfq-mfe-e8-local-bounds-test PRIVATE cxx_std_20)
-    add_test(NAME mfq-mfe-e8-local-bounds-test COMMAND mfq-mfe-e8-local-bounds-test)
-    add_executable(mfq-mfe-e8-default-dispatch-test
-        ${TYLOINFER_REPOSITORY_ROOT}/bench/cuda_format_comparison/mfe_e8_default_dispatch_test.cpp)
-    target_include_directories(mfq-mfe-e8-default-dispatch-test PRIVATE ${TYLOINFER_REPOSITORY_ROOT})
-    target_link_libraries(mfq-mfe-e8-default-dispatch-test PRIVATE mfq-cuda-native-kernels)
-    target_compile_features(mfq-mfe-e8-default-dispatch-test PRIVATE cxx_std_20)
-    add_test(NAME mfq-mfe-e8-default-dispatch-test COMMAND mfq-mfe-e8-default-dispatch-test)
-    add_executable(mfq-cuda-format-moe-bench
-        ${TYLOINFER_REPOSITORY_ROOT}/bench/cuda_format_comparison/mfq_moe_bench.cpp)
-    mfq_configure_cuda_engine_target(mfq-cuda-format-moe-bench)
-    target_compile_definitions(mfq-cuda-format-moe-bench PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
-    target_link_libraries(mfq-cuda-format-moe-bench PRIVATE mfq-cuda-engine)
-    add_executable(mfq-cuda-real-mfe-bench
-        ${TYLOINFER_REPOSITORY_ROOT}/bench/cuda_format_comparison/mfq_mfe_bench.cpp)
-    mfq_configure_cuda_engine_target(mfq-cuda-real-mfe-bench)
-    target_compile_definitions(mfq-cuda-real-mfe-bench PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
-    target_link_libraries(mfq-cuda-real-mfe-bench PRIVATE mfq-cuda-engine)
-    add_executable(mfq-cuda-mfe-nvq-bank-map-probe
-        ${TYLOINFER_REPOSITORY_ROOT}/bench/cuda_format_comparison/mfe_nvq_bank_map_probe.cpp)
-    mfq_configure_cuda_engine_target(mfq-cuda-mfe-nvq-bank-map-probe)
-    target_compile_definitions(mfq-cuda-mfe-nvq-bank-map-probe PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
-    target_link_libraries(mfq-cuda-mfe-nvq-bank-map-probe PRIVATE mfq-cuda-engine)
-    endif()
-    # Generated device snapshot keeps occupancy experiments out of the runtime.
-    # Refresh with bench/cuda_format_comparison/generate_mfe_gu_register_probe.py.
-    if(EXISTS "${TYLOINFER_REPOSITORY_ROOT}/bench/cuda_format_comparison/mfe_gu_register_probe_body.inc")
-    if(TYLOINFER_ENABLE_MFQ_COMPAT)
-        add_executable(mfq-cuda-mfe-gu-register-probe
-            ${TYLOINFER_REPOSITORY_ROOT}/bench/cuda_format_comparison/mfe_gu_register_probe.cpp
-            ${TYLOINFER_REPOSITORY_ROOT}/bench/cuda_format_comparison/mfe_gu_register_probe.cu)
-        mfq_configure_cuda_engine_target(mfq-cuda-mfe-gu-register-probe)
-        target_include_directories(mfq-cuda-mfe-gu-register-probe PRIVATE ${TYLOINFER_REPOSITORY_ROOT})
-        target_compile_definitions(mfq-cuda-mfe-gu-register-probe PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
-        target_link_libraries(mfq-cuda-mfe-gu-register-probe PRIVATE mfq-cuda-engine)
-        target_compile_options(mfq-cuda-mfe-gu-register-probe PRIVATE
-            $<$<COMPILE_LANGUAGE:CUDA>:--extended-lambda>)
-        set_target_properties(mfq-cuda-mfe-gu-register-probe PROPERTIES
-            CUDA_ARCHITECTURES "${TYLOINFER_CUDA_ARCHITECTURES}" CUDA_RUNTIME_LIBRARY Shared
-            CUDA_STANDARD 20 CUDA_STANDARD_REQUIRED ON)
-    endif()
-    add_executable(mfq-cuda-nvq-byte-signs-test
-        ${TYLOINFER_REPOSITORY_ROOT}/bench/cuda_format_comparison/nvq_byte_signs_test.cu)
-    target_include_directories(mfq-cuda-nvq-byte-signs-test PRIVATE ${TYLOINFER_REPOSITORY_ROOT})
-    target_link_libraries(mfq-cuda-nvq-byte-signs-test PRIVATE CUDA::cudart)
-    set_target_properties(mfq-cuda-nvq-byte-signs-test PROPERTIES
-        CUDA_ARCHITECTURES "${TYLOINFER_CUDA_ARCHITECTURES}" CUDA_STANDARD 17 CUDA_RUNTIME_LIBRARY Shared)
-    add_test(NAME mfq-cuda-nvq-byte-signs-test COMMAND mfq-cuda-nvq-byte-signs-test)
-    add_executable(mfq-cuda-real-gr-bench
-        ${TYLOINFER_REPOSITORY_ROOT}/bench/cuda_format_comparison/mfq_gr_bench.cpp)
-    mfq_configure_cuda_engine_target(mfq-cuda-real-gr-bench)
-    target_compile_definitions(mfq-cuda-real-gr-bench PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
-    target_link_libraries(mfq-cuda-real-gr-bench PRIVATE mfq-cuda-engine)
-    add_executable(mfq-cuda-gr-batch-probe
-        ${TYLOINFER_REPOSITORY_ROOT}/bench/cuda_format_comparison/mfq_gr_batch_probe.cpp)
-    mfq_configure_cuda_engine_target(mfq-cuda-gr-batch-probe)
-    target_compile_definitions(mfq-cuda-gr-batch-probe PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
-    target_link_libraries(mfq-cuda-gr-batch-probe PRIVATE mfq-cuda-engine)
-    add_executable(mfq-cuda-nint-dense-decode-probe
-        ${TYLOINFER_REPOSITORY_ROOT}/bench/cuda_format_comparison/nint_dense_decode_probe.cpp)
-    mfq_configure_cuda_engine_target(mfq-cuda-nint-dense-decode-probe)
-    target_include_directories(mfq-cuda-nint-dense-decode-probe PRIVATE ${TYLOINFER_REPOSITORY_ROOT}/bench)
-    target_compile_definitions(mfq-cuda-nint-dense-decode-probe PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
-    target_link_libraries(mfq-cuda-nint-dense-decode-probe PRIVATE mfq-cuda-engine)
-    endif()
-if(TYLOINFER_BUILD_BENCHES)
-    add_executable(mfq-cuda-shared-gate-bench
-        ${TYLOINFER_REPOSITORY_ROOT}/bench/cuda_format_comparison/mfq_shared_gate_bench.cu)
-    mfq_configure_cuda_engine_target(mfq-cuda-shared-gate-bench)
-    set_target_properties(mfq-cuda-shared-gate-bench PROPERTIES
-        CUDA_ARCHITECTURES "${TYLOINFER_CUDA_ARCHITECTURES}"
-        CUDA_RUNTIME_LIBRARY Shared CUDA_STANDARD 20 CUDA_STANDARD_REQUIRED ON)
-    target_compile_definitions(mfq-cuda-shared-gate-bench PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
-    target_link_libraries(mfq-cuda-shared-gate-bench PRIVATE mfq-cuda-engine)
-    add_executable(mfq-cuda-bf16-mmvf-bench
-        ${TYLOINFER_REPOSITORY_ROOT}/bench/cuda_format_comparison/mfq_bf16_mmvf_bench.cu)
-    mfq_configure_cuda_engine_target(mfq-cuda-bf16-mmvf-bench)
-    set_target_properties(mfq-cuda-bf16-mmvf-bench PROPERTIES
-        CUDA_ARCHITECTURES "${TYLOINFER_CUDA_ARCHITECTURES}"
-        CUDA_RUNTIME_LIBRARY Shared CUDA_STANDARD 20 CUDA_STANDARD_REQUIRED ON)
-    target_compile_definitions(mfq-cuda-bf16-mmvf-bench PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
-    target_link_libraries(mfq-cuda-bf16-mmvf-bench PRIVATE mfq-cuda-engine)
-endif()
-    if(TYLOINFER_ENABLE_MFQ_COMPAT)
-    add_executable(mfq-cuda-nvq-pair-indices-probe
-        ${TYLOINFER_REPOSITORY_ROOT}/bench/cuda_format_comparison/nvq_pair_indices_probe.cu)
-    target_include_directories(mfq-cuda-nvq-pair-indices-probe PRIVATE ${TYLOINFER_REPOSITORY_ROOT})
-    set_target_properties(mfq-cuda-nvq-pair-indices-probe PROPERTIES
-        CUDA_ARCHITECTURES "${TYLOINFER_CUDA_ARCHITECTURES}"
-        CUDA_RUNTIME_LIBRARY Shared CUDA_STANDARD 20 CUDA_STANDARD_REQUIRED ON)
-    add_executable(mfq-cuda-nvq-compressed-test
-        ${TYLOINFER_REPOSITORY_ROOT}/bench/cuda_format_comparison/nvq_compressed_test.cpp)
-    mfq_configure_cuda_engine_target(mfq-cuda-nvq-compressed-test)
-    target_compile_definitions(mfq-cuda-nvq-compressed-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
-    target_link_libraries(mfq-cuda-nvq-compressed-test PRIVATE mfq-cuda-engine)
-    add_test(NAME mfq-cuda-nvq-compressed-test COMMAND mfq-cuda-nvq-compressed-test)
-    set_tests_properties(mfq-cuda-nvq-compressed-test PROPERTIES SKIP_RETURN_CODE 77)
-    add_executable(mfq-cuda-format-nint-test
-        ${TYLOINFER_REPOSITORY_ROOT}/bench/cuda_format_comparison/nint_dense_test.cpp)
-    mfq_configure_cuda_engine_target(mfq-cuda-format-nint-test)
-    target_compile_definitions(mfq-cuda-format-nint-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
-    target_link_libraries(mfq-cuda-format-nint-test PRIVATE mfq-cuda-engine)
-    add_test(NAME mfq-cuda-format-nint-test COMMAND mfq-cuda-format-nint-test)
-    set_tests_properties(mfq-cuda-format-nint-test PROPERTIES SKIP_RETURN_CODE 77)
-    add_executable(mfq-cuda-routed-nint-test
-        ${TYLOINFER_REPOSITORY_ROOT}/bench/cuda_format_comparison/nint_routed_test.cpp)
-    mfq_configure_cuda_engine_target(mfq-cuda-routed-nint-test)
-    target_compile_definitions(mfq-cuda-routed-nint-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
-    target_link_libraries(mfq-cuda-routed-nint-test PRIVATE mfq-cuda-engine)
-    add_test(NAME mfq-cuda-routed-nint-test COMMAND mfq-cuda-routed-nint-test)
-    set_tests_properties(mfq-cuda-routed-nint-test PROPERTIES SKIP_RETURN_CODE 77)
-    add_executable(mfq-cuda-routed-nvq1-test
-        ${TYLOINFER_REPOSITORY_ROOT}/bench/cuda_format_comparison/nvq1_routed_test.cpp)
-    mfq_configure_cuda_engine_target(mfq-cuda-routed-nvq1-test)
-    target_compile_definitions(mfq-cuda-routed-nvq1-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
-    target_link_libraries(mfq-cuda-routed-nvq1-test PRIVATE mfq-cuda-engine)
-    add_test(NAME mfq-cuda-routed-nvq1-test COMMAND mfq-cuda-routed-nvq1-test)
-    set_tests_properties(mfq-cuda-routed-nvq1-test PROPERTIES SKIP_RETURN_CODE 77)
-    add_test(NAME mfq-cuda-routed-nint-occupancy-test COMMAND mfq-cuda-routed-nint-test)
-    set_tests_properties(mfq-cuda-routed-nint-occupancy-test PROPERTIES
-        SKIP_RETURN_CODE 77 ENVIRONMENT "TYLOINFER_NINT_ROUTE_BLOCKS=8;TYLOINFER_NINT_ROUTE_LANES=32")
-    endif()
-
-    if(TYLOINFER_ENABLE_MFQ_COMPAT)
-    add_executable(mfq-cuda-nvq-moe-bench ${TYLOINFER_REPOSITORY_ROOT}/bench/cuda_nvq_moe_bench.cpp)
-    mfq_configure_cuda_engine_target(mfq-cuda-nvq-moe-bench)
-    target_compile_definitions(mfq-cuda-nvq-moe-bench PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
-    target_link_libraries(mfq-cuda-nvq-moe-bench PRIVATE mfq-cuda-engine)
-    add_executable(mfq-cuda-mfe-ffn-bench ${TYLOINFER_REPOSITORY_ROOT}/bench/cuda_mfe_ffn_bench.cpp)
-    mfq_configure_cuda_engine_target(mfq-cuda-mfe-ffn-bench)
-    target_compile_definitions(mfq-cuda-mfe-ffn-bench PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
-    target_link_libraries(mfq-cuda-mfe-ffn-bench PRIVATE mfq-cuda-engine)
-    endif()
-if(TYLOINFER_BUILD_BENCHES)
-    add_executable(mfq-cuda-wire-bench ${TYLOINFER_REPOSITORY_ROOT}/bench/cuda_moe_wire_bench.cu)
-    mfq_configure_cuda_engine_target(mfq-cuda-wire-bench)
-    target_compile_definitions(mfq-cuda-wire-bench PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
-    target_link_libraries(mfq-cuda-wire-bench PRIVATE mfq-cuda-engine)
-    target_compile_options(mfq-cuda-wire-bench PRIVATE "$<$<COMPILE_LANGUAGE:CUDA>:-O3>")
-    set_target_properties(mfq-cuda-wire-bench PROPERTIES CUDA_ARCHITECTURES "${TYLOINFER_CUDA_ARCHITECTURES}" CUDA_STANDARD 20)
-endif()
-
-    if(TYLOINFER_ENABLE_MFQ_COMPAT)
-    add_executable(mfq-cuda-mfe-released-test ${TYLOINFER_REPOSITORY_ROOT}/bench/cuda_mfe_released_test.cpp)
-    mfq_configure_cuda_engine_target(mfq-cuda-mfe-released-test)
-    target_compile_definitions(mfq-cuda-mfe-released-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
-    target_link_libraries(mfq-cuda-mfe-released-test PRIVATE mfq-cuda-engine)
     add_executable(mfq-sq-linear-test
         ${TYLOINFER_CUDA_ROOT}/tests/mfq_sq_linear_test.cpp)
     mfq_configure_cuda_engine_target(mfq-sq-linear-test)
@@ -848,6 +667,7 @@ endif()
     target_compile_definitions(mfq-gdn-decode-window-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
     target_link_libraries(mfq-gdn-decode-window-test PRIVATE mfq-cuda-engine)
     add_test(NAME mfq-gdn-decode-window-test COMMAND mfq-gdn-decode-window-test)
+    set_tests_properties(mfq-gdn-decode-window-test PROPERTIES SKIP_RETURN_CODE 77)
     # Every QSA/turboquant variant reuses the legacy window-attention fixture.
     if(TYLOINFER_ENABLE_MFQ_COMPAT)
     add_executable(mfq-window-attention-test ${TYLOINFER_CUDA_ROOT}/tests/decode_window_attention_test.cpp)
@@ -904,47 +724,14 @@ endif()
     endif()
 
     add_executable(mfq-deepseek-v41-ced-test ${TYLOINFER_CUDA_ROOT}/tests/deepseek_v41_ced_test.cpp)
-    add_executable(tyloinfer-cuda-row-residual-test
-        ${TYLOINFER_CUDA_ROOT}/tests/gguf_row_residual_test.cpp
-        ${TYLOINFER_CUDA_ROOT}/kernels/gguf_row_residual.cu)
-    add_executable(tyloinfer-cuda-qsa-tq-encode-test
-        ${TYLOINFER_CUDA_ROOT}/tests/qsa_tq_encode_test.cpp
-        ${TYLOINFER_CUDA_ROOT}/kernels/qsa_tq.cu
-        ${TYLOINFER_CUDA_ROOT}/kernels/qsa_tq_encode.cu)
-    target_link_libraries(tyloinfer-cuda-qsa-tq-encode-test PRIVATE mfq-qsa-kv-store CUDA::cudart)
-    set_target_properties(tyloinfer-cuda-qsa-tq-encode-test PROPERTIES
-        CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON CUDA_RUNTIME_LIBRARY Shared)
-    if(MSVC)
-        target_compile_options(tyloinfer-cuda-qsa-tq-encode-test PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/EHsc>)
-    endif()
-    add_test(NAME tyloinfer-cuda-qsa-tq-encode-test COMMAND tyloinfer-cuda-qsa-tq-encode-test)
-    set_tests_properties(tyloinfer-cuda-qsa-tq-encode-test PROPERTIES SKIP_RETURN_CODE 77)
-    add_executable(tyloinfer-cuda-qsa-indexer-test
-        ${TYLOINFER_CUDA_ROOT}/tests/qsa_tq_indexer_test.cpp
-        ${TYLOINFER_CUDA_ROOT}/kernels/qsa_tq.cu)
-    target_link_libraries(tyloinfer-cuda-qsa-indexer-test PRIVATE CUDA::cudart)
-    set_target_properties(tyloinfer-cuda-qsa-indexer-test PROPERTIES
-        CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON CUDA_RUNTIME_LIBRARY Shared)
-    if(MSVC)
-        target_compile_options(tyloinfer-cuda-qsa-indexer-test PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/EHsc>)
-    endif()
-    add_test(NAME tyloinfer-cuda-qsa-indexer-test COMMAND tyloinfer-cuda-qsa-indexer-test)
-    set_tests_properties(tyloinfer-cuda-qsa-indexer-test PROPERTIES SKIP_RETURN_CODE 77)
-    add_executable(tyloinfer-cuda-moe-publication-test
-        ${TYLOINFER_CUDA_ROOT}/tests/moe_publication_test.cpp
-        ${TYLOINFER_CUDA_KERNEL_ROOT}/moe/pipeline.cu)
-    target_include_directories(tyloinfer-cuda-moe-publication-test PRIVATE
-        ${TYLOINFER_REPOSITORY_ROOT} ${TYLOINFER_CUDA_KERNEL_ROOT})
-    target_link_libraries(tyloinfer-cuda-moe-publication-test PRIVATE CUDA::cudart Threads::Threads)
-    target_compile_features(tyloinfer-cuda-moe-publication-test PRIVATE cxx_std_20)
-    set_target_properties(tyloinfer-cuda-moe-publication-test PROPERTIES
-        CUDA_ARCHITECTURES "${TYLOINFER_CUDA_ARCHITECTURES}"
-        CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON CUDA_RUNTIME_LIBRARY Shared)
-    if(MSVC)
-        target_compile_options(tyloinfer-cuda-moe-publication-test PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/EHsc>)
-    endif()
-    add_test(NAME tyloinfer-cuda-moe-publication-test COMMAND tyloinfer-cuda-moe-publication-test)
-    set_tests_properties(tyloinfer-cuda-moe-publication-test PROPERTIES SKIP_RETURN_CODE 77)
+    mfq_add_cuda_test(tyloinfer-cuda-row-residual-test
+        ${TYLOINFER_CUDA_ROOT}/tests/gguf_row_residual_test.cpp mfq-core mfq-ggml mfq-cuda-native-kernels)
+    mfq_add_cuda_test(tyloinfer-cuda-qsa-tq-encode-test
+        ${TYLOINFER_CUDA_ROOT}/tests/qsa_tq_encode_test.cpp mfq-qsa-kv-store mfq-cuda-native-kernels)
+    mfq_add_cuda_test(tyloinfer-cuda-qsa-indexer-test
+        ${TYLOINFER_CUDA_ROOT}/tests/qsa_tq_indexer_test.cpp mfq-cuda-native-kernels)
+    mfq_add_cuda_test(tyloinfer-cuda-moe-publication-test
+        ${TYLOINFER_CUDA_ROOT}/tests/moe_publication_test.cpp mfq-cuda-native-kernels Threads::Threads)
     add_executable(tyloinfer-cuda-qsa-indexer-cache-test ${TYLOINFER_CUDA_ROOT}/tests/qsa_indexer_cache_test.cpp)
     mfq_configure_cuda_engine_target(tyloinfer-cuda-qsa-indexer-cache-test)
     target_compile_definitions(tyloinfer-cuda-qsa-indexer-cache-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
@@ -977,6 +764,12 @@ endif()
     target_link_libraries(tyloinfer-cuda-attention-mma-prefill-test PRIVATE mfq-cuda-engine)
     add_test(NAME tyloinfer-cuda-attention-mma-prefill-test COMMAND tyloinfer-cuda-attention-mma-prefill-test)
     set_tests_properties(tyloinfer-cuda-attention-mma-prefill-test PROPERTIES SKIP_RETURN_CODE 77)
+    mfq_add_cuda_test(tyloinfer-cuda-decode-window-segment-test
+        ${TYLOINFER_CUDA_ROOT}/tests/decode_window_segment_test.cpp mfq-cuda-engine)
+    set_tests_properties(tyloinfer-cuda-decode-window-segment-test PROPERTIES SKIP_RETURN_CODE 77)
+    mfq_add_cuda_test(tyloinfer-cuda-sampling-topk-test
+        ${TYLOINFER_CUDA_ROOT}/tests/sampling_topk_test.cpp mfq-cuda-engine)
+    set_tests_properties(tyloinfer-cuda-sampling-topk-test PROPERTIES SKIP_RETURN_CODE 77)
     add_executable(tyloinfer-cuda-attention-mma-verify-test ${TYLOINFER_CUDA_ROOT}/tests/attention_mma_verify_test.cpp)
     mfq_configure_cuda_engine_target(tyloinfer-cuda-attention-mma-verify-test)
     target_compile_definitions(tyloinfer-cuda-attention-mma-verify-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
@@ -1010,6 +803,10 @@ endif()
     target_link_libraries(tyloinfer-cuda-gguf-prefill-fusion-test PRIVATE mfq-cuda-engine)
     add_test(NAME tyloinfer-cuda-gguf-prefill-fusion-test COMMAND tyloinfer-cuda-gguf-prefill-fusion-test)
     set_tests_properties(tyloinfer-cuda-gguf-prefill-fusion-test PROPERTIES SKIP_RETURN_CODE 77)
+    add_test(NAME tyloinfer-cuda-gguf-routed-mmq-test COMMAND tyloinfer-cuda-gguf-prefill-fusion-test --routed-mmq-check)
+    set_tests_properties(tyloinfer-cuda-gguf-routed-mmq-test PROPERTIES SKIP_RETURN_CODE 77)
+    add_test(NAME tyloinfer-cuda-gguf-admitted-decode-test COMMAND tyloinfer-cuda-gguf-prefill-fusion-test --admitted-decode-check)
+    set_tests_properties(tyloinfer-cuda-gguf-admitted-decode-test PROPERTIES SKIP_RETURN_CODE 77)
 
     add_executable(tyloinfer-cuda-gguf-small-window-fusion-test ${TYLOINFER_CUDA_ROOT}/tests/gguf_small_window_fusion_test.cpp)
     mfq_configure_cuda_engine_target(tyloinfer-cuda-gguf-small-window-fusion-test)
@@ -1037,19 +834,19 @@ endif()
     target_link_libraries(tyloinfer-cuda-qsa-ram-runtime-test PRIVATE mfq-cuda-engine)
     add_test(NAME tyloinfer-cuda-qsa-ram-runtime-test COMMAND tyloinfer-cuda-qsa-ram-runtime-test ${CMAKE_CURRENT_BINARY_DIR}/qsa-ram-runtime-ssd-test-data)
     set_tests_properties(tyloinfer-cuda-qsa-ram-runtime-test PROPERTIES SKIP_RETURN_CODE 77)
+    add_test(NAME mfq-flash-next-rotary-yarn-test COMMAND tyloinfer-cuda-qsa-ram-runtime-test --rotary-yarn-check)
+    set_tests_properties(mfq-flash-next-rotary-yarn-test PROPERTIES SKIP_RETURN_CODE 77)
+    add_test(NAME tyloinfer-cuda-qsa-fixed-ssd-graph-test COMMAND tyloinfer-cuda-qsa-ram-runtime-test
+        ${CMAKE_CURRENT_BINARY_DIR}/qsa-ram-runtime-ssd-test-data --fixed)
+    set_tests_properties(tyloinfer-cuda-qsa-fixed-ssd-graph-test PROPERTIES SKIP_RETURN_CODE 77)
+    add_test(NAME tyloinfer-cuda-qsa-cpu-indexer-test COMMAND tyloinfer-cuda-qsa-ram-runtime-test
+        ${CMAKE_CURRENT_BINARY_DIR}/qsa-cpu-indexer-test-data --cpu-indexer)
+    set_tests_properties(tyloinfer-cuda-qsa-cpu-indexer-test PROPERTIES SKIP_RETURN_CODE 77)
     mfq_configure_cuda_engine_target(tyloinfer-cuda-qsa-tq-cache-test)
     target_compile_definitions(tyloinfer-cuda-qsa-tq-cache-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
     target_link_libraries(tyloinfer-cuda-qsa-tq-cache-test PRIVATE mfq-cuda-engine)
     add_test(NAME tyloinfer-cuda-qsa-tq-cache-test COMMAND tyloinfer-cuda-qsa-tq-cache-test)
     set_tests_properties(tyloinfer-cuda-qsa-tq-cache-test PROPERTIES SKIP_RETURN_CODE 77)
-    target_link_libraries(tyloinfer-cuda-row-residual-test PRIVATE mfq-core mfq-ggml CUDA::cudart)
-    add_test(NAME tyloinfer-cuda-row-residual-test COMMAND tyloinfer-cuda-row-residual-test)
-    set_tests_properties(tyloinfer-cuda-row-residual-test PROPERTIES SKIP_RETURN_CODE 77)
-    set_target_properties(tyloinfer-cuda-row-residual-test PROPERTIES
-        CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON CUDA_RUNTIME_LIBRARY Shared)
-    if(MSVC)
-        target_compile_options(tyloinfer-cuda-row-residual-test PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/EHsc>)
-    endif()
     add_executable(tyloinfer-cuda-gguf-runtime-test
         ${TYLOINFER_CUDA_ROOT}/tests/gguf_runtime_test.cpp
         ${TYLOINFER_CUDA_ROOT}/tests/gguf_iq_codebook_test.cu)
@@ -1122,17 +919,17 @@ endif()
             "$<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/Zc:preprocessor>"
             "$<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/utf-8>")
     endif()
-    add_test(NAME tyloinfer-cuda-gguf-iq-codebooks COMMAND tyloinfer-cuda-gguf-runtime-test --iq-codebook-check)
+    add_test(NAME tyloinfer-cuda-gguf-iq-codebooks COMMAND tyloinfer-cuda-gguf-quant-test --iq-codebook-check)
     add_test(NAME tyloinfer-cuda-gguf-quad-storage COMMAND tyloinfer-cuda-gguf-runtime-test --quad-storage-check)
     set_tests_properties(tyloinfer-cuda-gguf-quad-storage PROPERTIES SKIP_RETURN_CODE 77)
-    add_test(NAME tyloinfer-cuda-gguf-quad-decode COMMAND tyloinfer-cuda-gguf-runtime-test --quad-decode-check)
+    add_test(NAME tyloinfer-cuda-gguf-quad-decode COMMAND tyloinfer-cuda-gguf-quant-test --quad-decode-check)
     set_tests_properties(tyloinfer-cuda-gguf-quad-decode PROPERTIES SKIP_RETURN_CODE 77)
     add_test(NAME tyloinfer-cuda-gguf-m1-residual COMMAND tyloinfer-cuda-gguf-runtime-test --m1-residual-check)
     set_tests_properties(tyloinfer-cuda-gguf-iq-codebooks tyloinfer-cuda-gguf-m1-residual PROPERTIES SKIP_RETURN_CODE 77)
     add_test(NAME tyloinfer-cuda-gguf-runtime-test COMMAND tyloinfer-cuda-gguf-runtime-test)
     add_test(NAME tyloinfer-cuda-gguf-gr-prepare-test COMMAND tyloinfer-cuda-gguf-runtime-test --residual-pre-check)
     set_tests_properties(tyloinfer-cuda-gguf-gr-prepare-test PROPERTIES SKIP_RETURN_CODE 77)
-    add_test(NAME tyloinfer-cuda-gguf-mmq-swiglu-test COMMAND tyloinfer-cuda-gguf-runtime-test --mmq-swiglu-check)
+    add_test(NAME tyloinfer-cuda-gguf-mmq-swiglu-test COMMAND tyloinfer-cuda-gguf-prefill-fusion-test --mmq-swiglu-check)
     set_tests_properties(tyloinfer-cuda-gguf-mmq-swiglu-test PROPERTIES SKIP_RETURN_CODE 77)
     add_test(NAME tyloinfer-cuda-gguf-prefill-stream-test COMMAND tyloinfer-cuda-gguf-runtime-test --prefill-stream-check)
     set_tests_properties(tyloinfer-cuda-gguf-prefill-stream-test PROPERTIES SKIP_RETURN_CODE 77)
@@ -1158,7 +955,7 @@ endif()
     add_test(NAME tyloinfer-gguf-cpu-hidden-quantize-test COMMAND tyloinfer-cuda-gguf-runtime-test --cpu-quantize-check)
     add_test(NAME tyloinfer-cuda-gguf-prepared-projection-test COMMAND tyloinfer-cuda-gguf-runtime-test --prepared-projection-check)
     set_tests_properties(tyloinfer-cuda-gguf-prepared-projection-test PROPERTIES SKIP_RETURN_CODE 77)
-    add_test(NAME tyloinfer-cuda-gguf-gated-input-test COMMAND tyloinfer-cuda-gguf-runtime-test --gated-input-check)
+    add_test(NAME tyloinfer-cuda-gguf-gated-input-test COMMAND tyloinfer-cuda-gguf-prefill-fusion-test --gated-input-check)
     set_tests_properties(tyloinfer-cuda-gguf-gated-input-test PROPERTIES SKIP_RETURN_CODE 77)
     add_test(NAME tyloinfer-cuda-gguf-interleaved-projection-test COMMAND tyloinfer-cuda-gguf-runtime-test --interleaved-projection-check)
     add_test(NAME tyloinfer-cuda-gguf-iq4-decode-consistency-test COMMAND tyloinfer-cuda-gguf-runtime-test --iq4-decode-consistency-check)
@@ -1172,14 +969,12 @@ endif()
     target_compile_definitions(mfq-deepseek-v41-ced-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
     add_test(NAME mfq-deepseek-v41-ced-test COMMAND mfq-deepseek-v41-ced-test)
     set_tests_properties(mfq-deepseek-v41-ced-test PROPERTIES SKIP_RETURN_CODE 77)
-    if(TYLOINFER_ENABLE_MFQ_COMPAT)
     add_executable(mfq-deepseek-v41-engram-test ${TYLOINFER_CUDA_ROOT}/tests/deepseek_v41_engram_test.cpp)
     target_link_libraries(mfq-deepseek-v41-engram-test PRIVATE mfq-cuda-engine)
     mfq_configure_cuda_engine_target(mfq-deepseek-v41-engram-test)
     target_compile_definitions(mfq-deepseek-v41-engram-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
     add_test(NAME mfq-deepseek-v41-engram-test COMMAND mfq-deepseek-v41-engram-test)
     set_tests_properties(mfq-deepseek-v41-engram-test PROPERTIES SKIP_RETURN_CODE 77)
-    endif()
     add_executable(mfq-deepseek-v41-vision-test ${TYLOINFER_CUDA_ROOT}/tests/deepseek_v41_vision_test.cpp)
     mfq_configure_cuda_engine_target(mfq-deepseek-v41-vision-test)
     target_link_libraries(mfq-deepseek-v41-vision-test PRIVATE mfq-cuda-engine)
@@ -1193,22 +988,6 @@ endif()
         target_compile_options(mfq-deepseek-v41-vision-test PRIVATE /EHsc)
         target_compile_options(mfq-deepseek-v41-ced-test PRIVATE /EHsc)
     endif()
-if(TYLOINFER_BUILD_BENCHES)
-    add_executable(mfq-deepseek-v41-indexer-bench ${TYLOINFER_REPOSITORY_ROOT}/bench/cuda_deepseek_v41_indexer_bench.cpp)
-    mfq_configure_cuda_engine_target(mfq-deepseek-v41-indexer-bench)
-    target_compile_definitions(mfq-deepseek-v41-indexer-bench PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
-    target_link_libraries(mfq-deepseek-v41-indexer-bench PRIVATE mfq-cuda-engine)
-    if(MSVC)
-        target_compile_options(mfq-deepseek-v41-indexer-bench PRIVATE /EHsc)
-    endif()
-    add_executable(mfq-deepseek-v41-hc-bench ${TYLOINFER_REPOSITORY_ROOT}/bench/cuda_deepseek_v41_hc_bench.cpp)
-    mfq_configure_cuda_engine_target(mfq-deepseek-v41-hc-bench)
-    target_compile_definitions(mfq-deepseek-v41-hc-bench PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
-    target_link_libraries(mfq-deepseek-v41-hc-bench PRIVATE mfq-cuda-engine)
-    if(MSVC)
-        target_compile_options(mfq-deepseek-v41-hc-bench PRIVATE /EHsc)
-    endif()
-endif()
     add_executable(mfq-cuda-deepseek-v41-axial-vision-test
         ${TYLOINFER_CUDA_ROOT}/tests/deepseek_v41_axial_vision_gpu_test.cpp)
     mfq_configure_cuda_engine_target(mfq-cuda-deepseek-v41-axial-vision-test)

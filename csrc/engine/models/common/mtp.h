@@ -12,8 +12,10 @@
 #include <algorithm>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <span>
 #include <stdexcept>
+#include <string_view>
 
 namespace tyloi::models {
 
@@ -105,8 +107,13 @@ struct Mtp {
         return tyloi::engine::mtp::kMaximumDraftDepth;
     }
     virtual bool blockwise_drafting() const noexcept { return false; }
+    virtual std::string_view session_cache_key() const noexcept { return {}; }
     virtual std::span<const std::int64_t> target_layers() const noexcept { return {}; }
+    // Zero means the predictor needs every committed target row. A bounded
+    // predictor can seed from just the final window before the first draft.
     virtual std::int64_t target_context_window() const noexcept { return 0; }
+    virtual std::vector<std::pair<Device, std::size_t>> target_context_growth(
+        const MtpState&, std::int64_t, std::int64_t) const { return {}; }
     virtual std::unique_ptr<tyloi::engine::mtp::DepthPolicy> depth_policy(
             int maximum_depth, tyloi::engine::mtp::PolicyState& state) const {
         return std::make_unique<tyloi::engine::mtp::AdaptivePolicy>(maximum_depth, &state);
@@ -133,6 +140,8 @@ struct Mtp {
         throw std::runtime_error(
             "this CUDA MTP predictor has no session state");
     }
+    virtual std::optional<MtpSessionState> capture_host_session_state(
+        const MtpState&, std::int64_t, const Tensor&) const { return {}; }
     virtual void restore_session_state(MtpState&, const MtpSessionState&) const {
         throw std::runtime_error(
             "this CUDA MTP predictor has no session state");

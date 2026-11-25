@@ -28,11 +28,12 @@ void quantize_mmq_q8_1_cuda(
 void quantize_mmq_q8_1_cuda_f16(const half * x, void * output, ggml_type type,
         int64_t width, int64_t padded_width, int rows, cudaStream_t stream, const half * gate = nullptr, bool silu = true);
 
+
 // Gate/Up rows are [gate, up]. Apply SwiGLU before the existing Q8_1 MMQ
 // quantizer, including its padded row and 128-block zero guard.
 void quantize_swiglu_mmq_q8_1_cuda(const float * gate_up, void * output,
         ggml_type type, int64_t width, int64_t padded_width, int rows,
-        float limit, cudaStream_t stream);
+        float limit, cudaStream_t stream, int rounding = 0);
 
 void quantize_mmq_fp4_cuda(const float *   x,
                              const int32_t * ids,

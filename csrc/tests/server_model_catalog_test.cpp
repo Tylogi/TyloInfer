@@ -13,7 +13,7 @@
 #include <string>
 
 namespace fs = std::filesystem;
-using mfq::server::ModelCatalog;
+using tyloi::server::ModelCatalog;
 
 namespace {
 
@@ -74,6 +74,18 @@ void write_gguf(const fs::path& path, const char* tensor, int split_no = 0, int 
     ggml_free(tensors);
 }
 
+void write_hf_draft(const fs::path& path, const char* config, const char* tensor) {
+    fs::create_directories(path);
+    std::ofstream(path / "config.json") << config;
+    const auto header = std::string("{\"") + tensor +
+        "\":{\"dtype\":\"BF16\",\"shape\":[1],\"data_offsets\":[0,2]}}";
+    std::ofstream weights(path / "model.safetensors", std::ios::binary);
+    write_scalar(weights, std::uint64_t(header.size()));
+    weights << header;
+    write_scalar(weights, std::uint16_t{0});
+    require(weights.good(), "draft fixture write failed");
+}
+
 const ModelCatalog::Artifact* find(const std::vector<ModelCatalog::Artifact>& artifacts, const std::string& name) {
     const auto found = std::find_if(artifacts.begin(), artifacts.end(),
         [&](const auto& item) { return item.name == name; });
@@ -93,6 +105,11 @@ int main() {
         write_gguf(models / "beta.gguf", "output_norm.weight");
         write_gguf(models / "ple-table.gguf", "per_layer_token_embd.weight");
         write_gguf(models / "split-00001-of-00002.gguf", "output_norm.weight", 0, 2);
+        write_hf_draft(models / "dfly-weights",
+            R"({"model_type":"hy_v4_flash","dfly_num_hidden_layers":1})", "model.dfly_layers.0.input_layernorm.weight");
+        write_hf_draft(models / "dflash-weights",
+            R"({"model_type":"qwen3_5","dflash_config":{"target_model_name_or_path":"example/target"}})",
+            "model.norm.weight");
 
         ModelCatalog catalog({models});
         auto artifacts = catalog.list(true);
@@ -104,6 +121,12 @@ int main() {
             "GGUF artifact discovery failed");
         require(find(artifacts, "ple-table") == nullptr,
             "a GGUF that only holds PLE tables is listed as a standalone model");
+        const auto* dfly = find(artifacts, "dfly-weights");
+        require(dfly && dfly->complete && dfly->asset_kind == "dflash2" && dfly->architecture == "dfly2" &&
+            dfly->dflash2_target == "Hy4 Flash", "DFly2 was not discovered as a registered draft");
+        const auto* dflash = find(artifacts, "dflash-weights");
+        require(dflash && dflash->complete && dflash->asset_kind == "dflash2" && dflash->architecture == "dflash2" &&
+            dflash->dflash2_target == "target", "DFlash2 target metadata was not discovered");
         const auto* split = find(artifacts, "split");
         require(split && split->format == "gguf" && !split->complete && split->missing_shards == 1,
             "incomplete GGUF shard set is not reported");

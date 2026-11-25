@@ -3,13 +3,17 @@
 #include "instance.h"
 #include "instance_json.h"
 #include "models/instances.h"
+#include "models/serving.h"
 #include "protocol.h"
+#include "storage/sqlite.h"
+#include "storage/storage.h"
 
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <charconv>
 #include <cstdint>
+#include <fstream>
 #include <limits>
 #include <map>
 #include <mutex>
@@ -189,12 +193,79 @@ ResourceMonitor& monitor() {
     return instance;
 }
 
+double epoch_seconds() {
+    return std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+}
 } // namespace
+
+void record_serving_request(sqlite3* database, const std::string& instance, const std::string& id,
+        const std::string& model, std::size_t prompt_tokens, const engine::InferenceResult& result,
+        const engine::InferenceMetrics& metrics) noexcept {
+    if (result.cancelled) return;
+    try {
+        const auto perf = protocol::request_metric_values(result, metrics);
+        const auto completion = static_cast<std::size_t>(std::max(0, result.completion_tokens));
+        const std::array measurements{double(prompt_tokens), double(perf.prefill_tokens), double(completion),
+            double(prompt_tokens - std::min(prompt_tokens, perf.prefill_tokens)), perf.prefill_ms, perf.decode_ms, perf.ttft_ms,
+            double(completion - std::min(completion, perf.first_step_tokens))};
+        sqlite::Statement write(database, "INSERT OR IGNORE INTO serving_requests VALUES (?,?,?,?,?,?,?,?,?,?,?,?)");
+        write.bind(1, instance);
+        write.bind(2, id);
+        write.bind(3, model);
+        write.bind(4, json(epoch_seconds()).dump());
+        for (std::size_t i = 0; i < measurements.size(); ++i)
+            write.bind(static_cast<int>(i) + 5, json(measurements[i]).dump());
+        write.step();
+    } catch (const std::exception&) { /* Serving statistics cannot fail a completed request. */ }
+}
+
+void record_serving_request(Storage& storage, const std::string& instance, const std::string& id,
+        const std::string& model, std::size_t prompt_tokens, const engine::InferenceResult& result,
+        const engine::InferenceMetrics& metrics) noexcept {
+    try {
+        auto access = storage.access();
+        record_serving_request(access.database, instance, id, model, prompt_tokens, result, metrics);
+    } catch (const std::exception&) { /* Serving statistics cannot fail a completed request. */ }
+}
+
+void runtime_serving(const Services& services, const httplib::Request& request, httplib::Response& response) {
+    const auto scope = request.has_param("scope") ? request.get_param_value("scope") : "session";
+    if (scope != "session" && scope != "alltime") throw ApiError(400, "invalid_request", "scope must be session or alltime");
+    const auto model = request.get_param_value("model");
+    const auto activity = services.instances.list();
+    auto rows = json::array();
+    for (const auto& item : activity) {
+        if (!model.empty() && item.model != model) continue;
+        rows.push_back({{"instance_id", item.id}, {"model", item.model}, {"state", instance_json(item).at("state")},
+            {"active_requests", item.execution.requests}, {"queued_requests", 0},
+            {"sample_age_seconds", std::chrono::duration<double>(engine::Clock::now() - item.execution.captured).count()},
+            {"requests", json::array()}});
+    }
+    std::array<double, 9> values{};
+    {
+        auto access = services.storage.access();
+        sqlite::Statement read(access.database, "SELECT COUNT(*), COALESCE(SUM(prompt_tokens),0), COALESCE(SUM(prefill_tokens),0),"
+            " COALESCE(SUM(completion_tokens),0), COALESCE(SUM(cached_tokens),0), COALESCE(SUM(prefill_ms),0),"
+            " COALESCE(SUM(decode_ms),0), COALESCE(SUM(ttft_ms),0), COALESCE(SUM(decode_tokens),0) FROM serving_requests"
+            " WHERE (? IS NULL OR completed_at >= CAST(? AS REAL)) AND (? IS NULL OR model=?)");
+        const json since = scope == "session" ? json(std::to_string(services.started_at)) : json(nullptr);
+        const json filter = model.empty() ? json(nullptr) : json(model);
+        read.bind(1, since); read.bind(2, since); read.bind(3, filter); read.bind(4, filter);
+        if (read.step())
+            for (std::size_t i = 0; i < values.size(); ++i) values[i] = std::stod(read.column(static_cast<int>(i)).get<std::string>());
+    }
+    const auto& [completed, prompt, prefill, generated, cached, pp_ms, decode_ms, ttft_ms, decode] = values;
+    const auto rate = [](double numerator, double denominator) -> json { return denominator > 0 ? json(numerator / denominator) : json(nullptr); };
+    set_json(response, {{"scope", scope}, {"started_at", services.started_at}, {"activity", std::move(rows)}, {"totals", {
+        {"completed_requests", completed}, {"prompt_tokens", prompt}, {"prefill_tokens", prefill},
+        {"completion_tokens", generated}, {"cached_tokens", cached}, {"prefill_tps", rate(1000 * prefill, pp_ms)},
+        {"decode_tps", rate(1000 * decode, decode_ms)}, {"ttft_ms", rate(ttft_ms, completed)}, {"cache_hit_rate", rate(100 * cached, prompt)}}}});
+}
 
 void runtime_instances(const Services& services, const httplib::Request&, httplib::Response& response) {
     auto data = json::array();
     for (const auto& item : services.instances.list()) data.push_back(instance_json(item));
-    set_json(response, {{"data", std::move(data)}});
+    set_json(response, {{"data", std::move(data)}, {"backend", services.backend}});
 }
 
 void runtime_instance(const Services& services, const httplib::Request& request, httplib::Response& response) {
@@ -209,6 +280,10 @@ void runtime_instance(const Services& services, const httplib::Request& request,
 
 void runtime_resources(const Services& services, const httplib::Request&, httplib::Response& response) {
     set_json(response, monitor().sample(services.instances.list()));
+}
+
+void runtime_listener(const Services& services, const httplib::Request&, httplib::Response& response) {
+    set_json(response, {{"host", services.host}, {"port", services.port}, {"anthropic_port", services.port}, {"configurable", false}});
 }
 
 

@@ -193,7 +193,7 @@ public:
                 {"vision_available", vision_available},
                 {"video_available", video_available},
                 {"mtp_supported", capability_profile.mtp},
-                {"mtp_available", false},
+                {"mtp_available", engine.info().mtp_available},
                 {"vision_enabled_default", sampling_defaults.enable_vision},
                 {"mtp_enabled_default", sampling_defaults.enable_mtp},
                 {"max_context", active_context.load()},
@@ -224,7 +224,7 @@ public:
             value["vision_available"] = vision_available;
             value["video_available"] = video_available;
             value["mtp_supported"] = capability_profile.mtp;
-            value["mtp_available"] = false;
+            value["mtp_available"] = engine.info().mtp_available;
             value["vision_enabled_default"] =
                 sampling_defaults.enable_vision;
             value["mtp_enabled_default"] = sampling_defaults.enable_mtp;
@@ -832,11 +832,13 @@ public:
                     continue;
                 }
                 if (op == "decide") {
-                    if (!engine.info().decisions)
+                    const auto info = engine.info();
+                    if (!info.decisions)
                         throw ApiError(501, "decisions_unavailable", "decision reads are unavailable for this model");
                     auto decision = parse_decision_request(params, true);
                     if (!decision.model.empty() && decision.model != config_.model_name)
                         throw ApiError(404, "model_not_found", "the requested decision model is not served", "model");
+                    if (info.model_type == "lfm3_d1") decision.input.model_format_request = params.dump();
                     auto done = std::make_shared<std::atomic<bool>>(false);
                     auto submitted = std::make_shared<std::atomic<bool>>(false);
                     tasks.push_back({std::thread([&, id, decision = std::move(decision), done, submitted]() mutable {

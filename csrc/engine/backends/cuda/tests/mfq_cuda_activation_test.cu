@@ -1,7 +1,8 @@
 #include "context.h"
+#include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/native/device.h"
 #include "engine/backends/cuda/native/memory.h"
-#include "engine/backends/cuda/kernels/mfq_cuda_kernels.h"
+#include "engine/backends/cuda/kernels/elementwise.h"
 #include "tensor.h"
 
 #include <cuda_fp16.h>
@@ -128,6 +129,8 @@ int main() {
     if (devices == 0) {
         return 77;
     }
+    tyloi::cuda::Executor executor({}, mfq_current_cuda_device());
+    const auto execution = executor.enter();
 
     int checked = 0;
     for (auto dtype : {tyloi::kFloat16, tyloi::kFloat32}) {

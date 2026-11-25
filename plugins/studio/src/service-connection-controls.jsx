@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { SettingRow } from '../../../studio/web/src/app/display.tsx';
+import { SettingRow } from '../../../TyloInferStudio/src/app/display.tsx';
 import { CoreError } from './page-kit.jsx';
 
 export function ListenerControls({ listener, api, mutation, disabled, tr }) {

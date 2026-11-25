@@ -2,20 +2,26 @@
 #include "engine/backends/cuda/native/tensor/backend.h"
 #include "engine/state/kv/qsa/adaptive_cache.h"
 #include "engine/backends/cuda/executor/qsa/ram_cache.h"
+#include "engine/generation/prefill/budget.h"
+#include <cstdint>
 #include <functional>
 #include <memory>
+#include <set>
+#include <tuple>
 
 namespace tyloi::state::qsa { struct Session; }
 
 namespace tyloi::cuda {
-// Experimental adaptive QSA placement. Ordinary cache modes remain unchanged.
-bool qsa_tq_cache_enabled();
+std::optional<int> qsa_tq_cache_bits();
+bool qsa_cpu_indexer_requested();
 class QsaTqCache {
 public:
     using Tensor=::tyloi::DenseTensor;
     using Pool=std::function<Tensor(const Tensor&,const Tensor&)>;
+    using CompletePool=std::function<Tensor(const Tensor&,const Tensor&,const Tensor&,const Tensor&)>;
     QsaTqCache(int64_t maximum,int heads,int kv_heads,int width,int index_heads,int index_width,int budget,
-               const ::tyloi::TensorOptions& options,bool ssd_cache=false);
+               const ::tyloi::TensorOptions& options,bool ssd_cache=false,
+               std::optional<int> ram_bits={},std::string directory={},bool fixed_precision=false);
     ~QsaTqCache();
     int64_t position() const;
     void reset();
@@ -25,15 +31,33 @@ public:
     void collect();
     void release_idle();
     void set_budget(std::size_t bytes);
+    // Additional device bytes for cache encoding, outside the workspace loan.
+    std::size_t prefill_resident_growth_bytes(std::int64_t rows) const;
+    // Peak temporary device bytes for an append, including resident encoding storage.
+    engine::PrefillWorkspaceBytes prefill_workspace_bytes(std::int64_t rows) const;
     // Attention scratch follows the live allocator budget independently of FFN.
     int64_t prefill_rows(int64_t requested) const;
     void release_prefill_workspace();
+    class PrefillScope {
+    public:
+        PrefillScope(QsaTqCache& cache, std::int64_t end);
+        ~PrefillScope();
+        PrefillScope(const PrefillScope&) = delete;
+        PrefillScope& operator=(const PrefillScope&) = delete;
+    private:
+        QsaTqCache* owner_ = nullptr;
+    };
     // Low bits: partial M1, complete M1, or M2..8. Bit 2 requests host
     // staging boundaries; a model applies it to all its QSA layers so the
     // captured boundary count remains stable as individual layers spill.
     int device_graph_kind(int64_t tokens,int64_t offset=0) const;
+    int pending_graph_kind(std::int64_t tokens) const;
     bool pending_supported() const;
-    std::vector<std::pair<tyloi::Device,std::size_t>> graph_growth(int64_t tokens) const;
+    using GraphScratchKey = std::tuple<int, std::uintptr_t, int, int, int, int, int, int, int>;
+    using GraphScratchPlan = std::set<GraphScratchKey>;
+    // Prices a pending graph layout already admitted by pending_graph_kind.
+    std::vector<std::pair<tyloi::Device,std::size_t>> graph_growth(int64_t tokens,
+        GraphScratchPlan* scratch = nullptr) const;
     std::vector<Tensor> graph_tensors(int64_t tokens,int kind) const;
     bool pending_graph_enabled() const;
     void prepare_decode(bool allow_pending_graph=false);
@@ -42,7 +66,7 @@ public:
     void advance_graph(int64_t tokens,int64_t attention_rows=-1);
     Tensor forward_pending_graph(const Tensor& query,const Tensor& key,const Tensor& value,const Tensor& iq,
         const Tensor& raw_index,const Tensor& cache_positions,const Tensor& gate,Tensor output,
-        const Pool& pool={},const Tensor& absolute_positions={});
+        const Pool& pool={},const Tensor& absolute_positions={},const CompletePool& complete_pool={});
     Tensor forward(const Tensor& query,const Tensor& keys,const Tensor& values,const Tensor& iq,
                    const Tensor& raw_index,const Tensor& positions,const Pool& pool,bool history_only=false,
                    const Tensor& gate={},Tensor output={},bool fp16_math=true,const Tensor& full_positions={});
@@ -50,6 +74,7 @@ public:
     // Observe I/O without finishing pending history or changing cache policy.
     std::uint64_t ssd_read_bytes() const;
     std::optional<QsaRamMemory> ram_memory()const;
+    std::size_t host_indexer_bytes()const;
     QsaRamCache* ram() noexcept;
     std::size_t prefill_host_bytes(std::int64_t end, std::int64_t rows) const;
     std::vector<Tensor> resident_tensors()const;

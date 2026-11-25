@@ -93,7 +93,8 @@ std::vector<::tyloi::DenseTensor> try_gated_residual_bf16_prefill_cuda(
     const MfqCudaGuard guard(input.get_device());
     int major=0;TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&major,cudaDevAttrComputeCapabilityMajor,input.get_device()));
     if(major<8)return {}; // BF16 DenseTensor Core projections and cp.async in up/mix.
-    const auto stream=mfq_current_cuda_stream();
+    const auto stream_handle = mfq_get_current_cuda_stream(input.get_device());
+    const auto stream = stream_handle.stream();
     if(marker)marker("begin");
     auto source=input.contiguous();
     auto branch_values=branch.defined()?branch.contiguous(): ::tyloi::DenseTensor{};
@@ -142,7 +143,7 @@ std::vector<::tyloi::DenseTensor> try_gated_residual_bf16_prefill_cuda(
         gr_bf16_prefill_projection_kernel<false><<<unsigned(rows*rank),256,0,stream>>>(updated.data_ptr<float>(),
             scale.data_ptr<float>(),rms.data_ptr<float>(),static_cast<const uint16_t*>(dw.data_ptr()),low.data_ptr<float>(),int(hidden),int(streams),int(rank));
         TYLOINFER_CUDA_CHECK(cudaGetLastError());
-        dw.record_stream(reinterpret_cast<std::uintptr_t>(stream));
+        mfq_cuda_record_stream(dw, stream_handle);
     }
     if(marker)marker("down");
     low=mfq_qwen4_exp::gated_residual_bottleneck(low,streams);
@@ -164,7 +165,7 @@ std::vector<::tyloi::DenseTensor> try_gated_residual_bf16_prefill_cuda(
         TYLOINFER_CUDA_CHECK(cudaGetLastError());
     }
     for(const auto& t:{source,branch_values,prior_values,updated,scale,image,rms,low,mixed,iw,gates})
-        if(t.defined())t.record_stream(reinterpret_cast<std::uintptr_t>(stream));
+        if (t.defined()) mfq_cuda_record_stream(t, stream_handle);
     if(marker){marker("inject");marker("end");}
     if(const auto* trace=tyloi::cuda::env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH");trace && trace[0]=='1') {
         static std::once_flag reported;

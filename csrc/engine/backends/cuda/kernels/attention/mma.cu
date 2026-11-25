@@ -1,6 +1,7 @@
 #include "engine/backends/cuda/native/env.h"
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <math_constants.h>
 #include <cuda_fp16.h>
 #include "engine/backends/cuda/native/tensor/backend.h"
@@ -255,7 +256,7 @@ static MfqAttentionMmaCache & mfq_attention_mma_swa_cache(
     return cache;
 }
 
-template<int DKQ, int DV, int ncols1, int ncols2, bool prefix = false>
+template<int DKQ, int DV, int ncols1, int ncols2, bool Prefix = false>
 static ::tyloi::DenseTensor mfq_attention_mma_launch(
     ::tyloi::DenseTensor q, ::tyloi::DenseTensor k, ::tyloi::DenseTensor v, double scale,
     bool sliding, int window)
@@ -266,7 +267,7 @@ static ::tyloi::DenseTensor mfq_attention_mma_launch(
     const int T = (int)q.size(2);
     const int D = (int)q.size(3);
     const int Hk = (int)k.size(1);
-    const int K = (int)k.size(2);
+    const int K = Prefix ? static_cast<int>(k.size(2)) : T;
 
     int device = 0;
     cudaDeviceProp properties{};
@@ -303,17 +304,14 @@ static ::tyloi::DenseTensor mfq_attention_mma_launch(
                  : shared_q + shared_kv + shared_mask);
 
     const auto bounds = [&] {
-        if constexpr(prefix)
-            return ::tyloi::cuda::full({B},K,q.options().dtype(::tyloi::kInt64));
-        else
-            return sliding ? mfq_attention_mma_swa_cache(B,T,window,ncols1,nbatch_fa).kv_range
-                           : mfq_attention_mma_cache(B,T,ncols1,nbatch_fa).kv_range;
+        if constexpr (Prefix)
+            return ::tyloi::cuda::full({B}, K, q.options().dtype(::tyloi::kInt64));
+        return sliding ? mfq_attention_mma_swa_cache(B, T, window, ncols1, nbatch_fa).kv_range
+                       : mfq_attention_mma_cache(B, T, ncols1, nbatch_fa).kv_range;
     }();
     auto out = ::tyloi::cuda::empty({B, T, Hq, DV}, q.options());
-    using Kernel = decltype(&flash_attn_ext_f16<
-        DKQ, DV, ncols1, ncols2, false, false, !prefix, prefix>);
-    Kernel kernel = flash_attn_ext_f16<
-        DKQ, DV, ncols1, ncols2, false, false, !prefix, prefix>;
+    using Bound = std::conditional_t<Prefix, std::int64_t, int>;
+    const auto kernel = flash_attn_ext_f16<DKQ, DV, ncols1, ncols2, false, false, !Prefix, Prefix>;
     static bool shared_limit_set[32] = {};
     if (!(device >= 0 && device < 32))
         throw std::runtime_error("mfq_attention_mma256: unsupported CUDA device index");
@@ -337,7 +335,7 @@ static ::tyloi::DenseTensor mfq_attention_mma_launch(
         reinterpret_cast<const char*>(k.data_ptr<mfq_half>()),
         reinterpret_cast<const char*>(v.data_ptr<mfq_half>()),
         mask_pointer,
-        nullptr, reinterpret_cast<const typename mfq_fattn_bound_type<prefix>::type*>(bounds.data_ptr()),
+        nullptr, reinterpret_cast<const Bound*>(bounds.data_ptr()),
         static_cast<float*>(out.data_ptr()), nullptr,
         (float)scale, 0.0f, 1.0f, 1.0f, n_head_log2, 0.0f,
         D, ne01, Hq, B,
@@ -364,14 +362,21 @@ static ::tyloi::DenseTensor mfq_attention_mma_launch(
 }
 
 ::tyloi::DenseTensor mfq_attention_mma256_prefix_cuda(
-    ::tyloi::DenseTensor q, ::tyloi::DenseTensor k, ::tyloi::DenseTensor v, double scale)
-{
-    const auto ratio=q.size(1)/k.size(1);
-    if(ratio==4 && k.size(2)%FATTN_KQ_STRIDE==0)
-        return mfq_attention_mma_launch<256,256,16,4,true>(q,k,v,scale,false,0);
-    if(ratio==8 && k.size(2)%FATTN_KQ_STRIDE==0)
-        return mfq_attention_mma_launch<256,256,8,8,true>(q,k,v,scale,false,0);
-    return mfq_attention_mma_launch<256,256,32,1,true>(q,k,v,scale,false,0);
+        ::tyloi::DenseTensor q, ::tyloi::DenseTensor k, ::tyloi::DenseTensor v, double scale) {
+    if (!(q.is_cuda() && q.is_contiguous() && q.scalar_type() == ::tyloi::kFloat32 &&
+          k.is_cuda() && k.is_contiguous() && k.scalar_type() == ::tyloi::kFloat16 &&
+          v.is_cuda() && v.is_contiguous() && v.scalar_type() == ::tyloi::kFloat16 &&
+          q.dim() == 4 && k.dim() == 4 && v.sizes() == k.sizes() &&
+          q.device() == k.device() && q.device() == v.device() && q.size(0) == k.size(0) &&
+          q.size(3) == 256 && k.size(3) == 256 && k.size(1) > 0 &&
+          q.size(1) % k.size(1) == 0 && q.size(2) > 0 && k.size(2) >= q.size(2)))
+        throw std::invalid_argument("invalid causal prefix MMA attention geometry");
+    const auto ratio = q.size(1) / k.size(1);
+    if (k.size(2) % FATTN_KQ_STRIDE == 0) {
+        if (ratio == 4) return mfq_attention_mma_launch<256, 256, 16, 4, true>(q, k, v, scale, false, 0);
+        if (ratio == 8) return mfq_attention_mma_launch<256, 256, 8, 8, true>(q, k, v, scale, false, 0);
+    }
+    return mfq_attention_mma_launch<256, 256, 32, 1, true>(q, k, v, scale, false, 0);
 }
 
 ::tyloi::DenseTensor mfq_attention_mma256_cuda(

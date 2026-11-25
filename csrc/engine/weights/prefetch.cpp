@@ -1,9 +1,11 @@
-#include "engine/weights/rows/prefetch.h"
+#include "engine/weights/prefetch.h"
 
 #include <array>
 #include <condition_variable>
+#include <memory>
 #include <mutex>
 #include <queue>
+#include <stdexcept>
 #include <thread>
 #include <utility>
 
@@ -52,9 +54,35 @@ private:
 };
 } // namespace
 
-void submit_row_read(std::packaged_task<void()> job) {
+void submit_weight_prefetch(std::packaged_task<void()> job) {
     static Workers workers;
     workers.submit(std::move(job));
+}
+
+void RowPrefetchGroup::require_new_reader(const void* reader) const {
+    for (const auto& job : jobs_)
+        if (job.reader == reader) throw std::logic_error("row prefetch must submit before replacing a pending read");
+}
+
+void RowPrefetchGroup::add(const void* reader, std::packaged_task<void()> job) {
+    jobs_.push_back({reader, std::move(job)});
+}
+
+std::size_t RowPrefetchGroup::submit() {
+    const auto count = jobs_.size();
+    if (!count) return 0;
+    auto jobs = std::make_unique<decltype(jobs_)>();
+    jobs->swap(jobs_);
+    submit_weight_prefetch(std::packaged_task<void()>(
+        [jobs = std::move(jobs)] {
+            for (auto& job : *jobs) job.run();
+        }));
+    return count;
+}
+
+void submit_row_prefetch(const void* reader, std::packaged_task<void()> job, RowPrefetchGroup* group) {
+    if (group) group->add(reader, std::move(job));
+    else submit_weight_prefetch(std::move(job));
 }
 
 } // namespace tyloi::weights

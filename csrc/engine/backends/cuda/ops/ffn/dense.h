@@ -43,4 +43,8 @@ std::optional<tyloi::DenseTensor> mlp_residual(
     tyloi::ops::MlpActivation activation, double swiglu_limit,
     bool recurrent);
 
+std::optional<tyloi::DenseTensor> mlp_residual_rms(const DenseTensor& residual, const DenseTensor& value,
+    const DenseTensor& norm, double eps, double offset, std::span<const ::tyloi::Tensor> gate_up,
+    const ::tyloi::Tensor& down, tyloi::ops::MlpActivation activation, double limit);
+
 } // namespace tyloi::cuda::ops

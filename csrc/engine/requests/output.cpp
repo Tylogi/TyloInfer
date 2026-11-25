@@ -9,6 +9,7 @@
 namespace tyloi::engine {
 
 void InferenceMetrics::mark_prefill(const MfqPrefillTiming& timing) {
+    prefill_end = Clock::now();
     prefill_tokens = timing.prompt_tokens;
     prefill_ms = timing.llm_ms;
     multimodal_ms = timing.multimodal_ms;
@@ -16,10 +17,12 @@ void InferenceMetrics::mark_prefill(const MfqPrefillTiming& timing) {
     saw_prefill = timing.llm_ms > 0.0 || timing.model_ms > 0.0;
 }
 
-void InferenceMetrics::mark_token() {
+void InferenceMetrics::mark_token(std::size_t tokens) {
+    if (!tokens) return;
     const auto now = Clock::now();
     if (!saw_token) {
         first_token = now;
+        first_step_tokens = tokens;
         saw_token = true;
     }
     last_token = now;
@@ -70,7 +73,6 @@ TokenOutput InferenceOutput::append(const std::vector<std::int64_t>& tokens) {
     TokenOutput output;
     for (auto token : tokens) {
         if (stopped()) break;
-        metrics.mark_token();
         ++result.completion_tokens;
         output.token_ids.push_back(token);
         if (tokenizer_ ? tokenizer_->is_eog(token) : request_.stop_token_ids.contains(token)) {
@@ -86,6 +88,7 @@ TokenOutput InferenceOutput::append(const std::vector<std::int64_t>& tokens) {
             result.finish_reason = "stop";
         }
     }
+    metrics.mark_token(output.token_ids.size());
     return output;
 }
 

@@ -1,4 +1,4 @@
-#include "mtp_metrics.h"
+#include "engine/generation/mtp/policy.h"
 #include <array>
 #include <iostream>
 #include <source_location>
@@ -82,7 +82,7 @@ int main() {
     {
         for(bool batch:{false,true}) {
             PolicyState state;
-            GenerationPolicy<DsparkDepthController> fixed(3,false,&state,true,batch,3);
+            AdaptivePolicy fixed(3, &state, true, batch, 3);
             for(int i=0;i<40;++i) {
                 fixed.observe(3,0,1000.0);
                 fixed.observe_plain(1.0);
@@ -381,7 +381,7 @@ int main() {
         // Keep CUDA on the previously measured policy, including host gaps,
         // excluded maintenance, parking and retry.
         using Clock=BatchDepthPolicy::Clock;
-        GenerationPolicy<DsparkDepthController> policy(3,false,nullptr,true,true);
+        AdaptivePolicy policy(3, nullptr, true, true);
         v1::BatchDepthPolicy previous({"cuda-mtp"},3);
         Clock::time_point cursor{};
         std::uint64_t reentries=0;
@@ -473,7 +473,7 @@ int main() {
             }
             for(int i=0;i<128;++i)seed.observe(1,1,100.0);
             state.remember(seed);
-            GenerationPolicy<DsparkDepthController> policy(1,false,&state,true);
+            AdaptivePolicy policy(1, &state, true);
             for(int cycle=0;cycle<256 && !policy.parked();++cycle) {
                 const int depth=policy.depth();policy.observe(depth,depth,depth?100.0:20.0);
             }
@@ -491,7 +491,7 @@ int main() {
         }
     }
     {
-        GenerationPolicy<DsparkDepthController> policy(3,false,nullptr,true);
+        AdaptivePolicy policy(3, nullptr, true);
         for(int cycle=0;cycle<300 && !policy.parked();++cycle) {
             const auto depth=policy.depth();
             policy.observe(depth,depth,depth?80.0+30.0*depth:20.0);
@@ -570,7 +570,7 @@ int main() {
     }
     {
         PolicyState state;
-        GenerationPolicy<DsparkDepthController> policy(3, false, &state);
+        AdaptivePolicy policy(3, &state);
         for (int cycle = 0; cycle < 64 && !policy.parked(); ++cycle) {
             const int depth = policy.depth();
             policy.observe(depth, 0, depth ? 100.0 : 20.0);
@@ -594,10 +594,6 @@ int main() {
             else policy.observe(policy.depth(), policy.depth(), policy.depth() ? 21.0 : 20.0);
         }
         require(!policy.parked() && policy.depth() > 0);
-        GenerationPolicy<DsparkDepthController> legacy(3, true, &state);
-        for (int cycle = 0; cycle < 100; ++cycle)
-            legacy.observe(legacy.depth(), 0, legacy.depth() ? 100.0 : 20.0);
-        require(!legacy.parked() && legacy.parks() == 0 && legacy.reentries() == 0);
     }
     {
         DepthController latency(3,nullptr,7.0,1.15,true,60.0);
@@ -665,7 +661,7 @@ int main() {
         }
         require(!continuation.warming_up());
         PolicyState state;
-        GenerationPolicy<DsparkDepthController> policy(3,false,&state,true);
+        AdaptivePolicy policy(3, &state, true);
         require(policy.depth()==1);
         for(int cycle=0;cycle<96 && !policy.parked();++cycle)
             policy.observe(policy.depth(),0,policy.depth()?100.0:20.0);
@@ -764,102 +760,6 @@ int main() {
             require(!park.probe_ready());
         }
         require(tyloi::engine::PrefillActivity::recent() && !park.probe_ready());
-    }
-    {
-        DsparkDepthController controller(3);
-        require(controller.depth() == 2);
-        controller.observe(2, 2, 30.0);
-        controller.observe(2, 2, 29.0);
-        controller.observe(0, 0, 22.0);
-        controller.observe(0, 0, 21.0);
-        controller.observe(0, 0, 23.0);
-        controller.observe(2,2,29.0);
-        for(int cycle=0;cycle<12;++cycle) {
-            const int depth=controller.depth();controller.observe(depth,depth,26.0+depth);
-        }
-        require(controller.depth() == 3);
-        require(controller.measured_cycle_ms(3).has_value());
-        require(controller.conditional_acceptance(0) > 0.6);
-    }
-    {
-        DsparkDepthController controller(1);
-        controller.observe(1, 0, 80.0);
-        controller.observe(1, 0, 75.0);
-        controller.observe(0, 0, 40.0);
-        controller.observe(0, 0, 39.0);
-        controller.observe(0, 0, 41.0);
-        controller.observe(1, 0, 75.0);
-        require(controller.depth() == 0);
-        require(controller.measured_cycle_ms(0).has_value());
-    }
-    {
-        DsparkDepthController controller(3);
-        controller.observe(2, 0, 70.0);
-        controller.observe(2, 0, 65.0);
-        controller.observe(0, 0, 30.0);
-        controller.observe(0, 0, 29.0);
-        controller.observe(0, 0, 31.0);
-        controller.observe(2,0,62.0);
-        require(controller.depth() == 0);
-        // Depth zero is a reversible scheduling choice, not a permanent exit
-        // from the common MTP state machine. Periodic exploration must remain
-        // able to probe speculation again when runtime conditions change.
-        bool probed_speculation = false;
-        for (int cycle = 0; cycle < 240; ++cycle) {
-            const int used_depth = controller.depth();
-            if (used_depth > 0) {
-                probed_speculation = true;
-                break;
-            }
-            controller.observe(0, 0, 30.0);
-        }
-        require(probed_speculation);
-    }
-    {
-        DsparkDepthController controller(3);
-        controller.observe(2,2,9000.0,false);
-        require(controller.depth()==2 && !controller.measured_cycle_ms(2));
-        controller.observe(1,1,20.0);
-        require(controller.depth()==2 && !controller.measured_cycle_ms(2));
-        for (const auto [depth,ms] : std::array<std::pair<int,double>,6>{
-                {{2,700.0},{2,657.0},{0,60.0},{0,30.0},{0,20.0},{2,35.0}}}) {
-            require(controller.depth()==depth);
-            controller.observe(depth,depth,ms);
-        }
-        require(controller.depth()>0 && *controller.measured_cycle_ms(2)==35.0);
-    }
-    {
-        DsparkDepthController controller(5);
-        require(controller.depth()==2 && controller.maximum_depth()==5);
-        bool explored_maximum=false;
-        for(int cycle=0;cycle<1500;++cycle) {
-            const int depth=controller.depth();explored_maximum|=depth==5;
-            controller.observe(depth,depth,depth?24.0+2*depth:20.0);
-        }
-        require(explored_maximum && controller.depth()==5);
-        require(DsparkDepthController(1).depth()==1);
-        require(DsparkDepthController(3,5).depth()==3);
-        require(DsparkDepthController(3,0).depth()==1);
-    }
-    {
-        // SSD verification can cost several ordinary decode cycles. Charge
-        // exploration against the width being probed, keeping costly losing
-        // probes within their time budget while still retrying every width.
-        DsparkDepthController controller(3);
-        constexpr std::array<double,4> cost{200.0,600.0,900.0,1200.0};
-        for(int i=0;i<8;++i) {
-            const int depth=controller.depth();controller.observe(depth,0,cost[depth]);
-        }
-        require(controller.depth()==0);
-        double elapsed=0,probing=0;std::array<int,4> visits{};
-        while(elapsed<120000.0) {
-            const int depth=controller.depth();
-            elapsed+=cost[depth];if(depth)probing+=cost[depth];++visits[depth];
-            controller.observe(depth,0,cost[depth]);
-        }
-        std::cout<<"DSpark costly probe time fraction="<<probing/elapsed<<std::endl;
-        require(probing/elapsed<=0.18);
-        require(visits[1]>=4 && visits[2]>=4 && visits[3]>=4);
     }
     {
         const std::array<int32_t, 4> drafts{11, 12, 13, 14};

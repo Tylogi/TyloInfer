@@ -43,9 +43,9 @@ models::Ffn load_ffn(Loader& ops, const Config& config, int layer, std::string_v
     ffn.router = ops.router_parameter(prefix + "router.weight");
     if (ops.has(prefix + "router.bias"))
         ffn.router_bias = ops.router_parameter(prefix + "router.bias");
-    ffn.shared.down = ops.linear(prefix + "shared_expert.down.weight");
-    ffn.shared.gate_up = ops.gate_up({prefix + "shared_expert.gate.weight",
-                                     prefix + "shared_expert.up.weight"}, ffn.shared.down);
+    ffn.shared.down() = ops.linear(prefix + "shared_expert.down.weight");
+    ffn.shared.gate_up() = ops.gate_up({prefix + "shared_expert.gate.weight",
+                                     prefix + "shared_expert.up.weight"}, ffn.shared.down());
     ffn.shared_gate = ops.router_parameter(prefix + "shared_expert.router.weight");
     ffn.top_k = config.num_experts_per_tok;
     ffn.routing = config.routing();

@@ -98,6 +98,26 @@ Config Config::from_json(
         throw std::runtime_error("invalid Qwen model configuration");
     }
 
+    if (graph.architecture == "sensenova_loop") {
+        const auto& loop = text.at("loop");
+        const auto& mhc = loop.at("mhc");
+        const auto first = loop.at("start").get<std::int64_t>();
+        const auto end = loop.at("end").get<std::int64_t>();
+        LoopLayerPlan plan(config.num_hidden_layers, first, end,
+            loop.at("count").get<std::int64_t>(), LoopLayerNumbering::execution);
+        const auto start = mhc.at("start").get<std::int64_t>();
+        const auto stop = mhc.at("end").get<std::int64_t>();
+        const auto iterations = mhc.at("iterations").get<int>();
+        const auto scale = mhc.at("pre_scale").get<float>();
+        const bool same_region = stop <= first || (start >= first && stop <= end) || start >= end;
+        if (config.num_experts || start < 0 || stop <= start || stop > plan.weight_layers() ||
+            !same_region || mhc.at("streams").get<int>() != 2 || iterations < 1 ||
+            iterations > 20 || !std::isfinite(scale) || scale <= 0)
+            throw std::invalid_argument("invalid SenseNova loop or mHC configuration");
+        config.loop.emplace(LoopConfig{plan, start, stop, iterations, scale,
+            mhc.at("fixed_identity").get<bool>()});
+    }
+
     const nlohmann::json empty = nlohmann::json::object();
     const auto& rope_parameters = text.contains("rope_parameters")
         ? text.at("rope_parameters") : empty;

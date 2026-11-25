@@ -17,6 +17,7 @@ public:
 namespace models { void validate_model_source(const ModelSource& source); }
 
 std::shared_ptr<const ModelSource> open_model_source(
-    const std::filesystem::path& path);
+    const std::filesystem::path& path,
+    std::vector<std::filesystem::path> gguf_companions = {});
 
 } // namespace tyloi

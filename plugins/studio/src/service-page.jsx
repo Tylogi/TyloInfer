@@ -1,11 +1,11 @@
 import React, { useMemo, useState } from 'react';
-import { InferencePolicyView } from '../../../studio/web/src/features/connections/InferencePolicyView.tsx';
-import { ModelAliasMappingView } from '../../../studio/web/src/features/connections/ModelAliasMappingView.tsx';
-import { RemoteRoutingView } from '../../../studio/web/src/features/connections/RemoteRoutingView.tsx';
-import { runtimeModelNames } from '../../../studio/web/src/features/runtime/modelSelection.ts';
+import { InferencePolicyView } from '../../../TyloInferStudio/src/features/connections/InferencePolicyView.tsx';
+import { ModelAliasMappingView } from '../../../TyloInferStudio/src/features/connections/ModelAliasMappingView.tsx';
+import { RemoteRoutingView } from '../../../TyloInferStudio/src/features/connections/RemoteRoutingView.tsx';
+import { runtimeModelNames } from '../../../TyloInferStudio/src/features/runtime/modelSelection.ts';
 import { useServiceConfirmation } from './service-confirmation.jsx';
 import { CoreError } from './page-kit.jsx';
-import { Icon, SectionLabel, SettingRow, TMPanel } from '../../../studio/web/src/app/display.tsx';
+import { Icon, SectionLabel, SettingRow, TMPanel } from '../../../TyloInferStudio/src/app/display.tsx';
 import { PageTabs } from './page-navigation.jsx';
 import { MemoryControls } from './memory-controls.jsx';
 import { GlobalContext } from './global-context.jsx';

@@ -67,11 +67,14 @@ public:
             throw CudaSessionStateError("DFlash2 session state is incompatible");
         for (const auto& block : *payload) {
             validate_kv(block);
+            const auto dtype = block.k.scalar_type();
+            const bool compatible_dtype = dtype == ring_dtype(model) ||
+                (model.compact_kv && dtype == kFloat32);
             if (!block.ring || block.capacity != model.config.window || block.target_device() != model.device ||
                 block.k.is_encoded() || block.v.is_encoded() || !block.k.is_contiguous() || !block.v.is_contiguous() ||
                 block.k.size(0) != 1 || block.k.size(1) != model.config.kv_heads ||
                 block.k.size(2) != model.config.window || block.k.size(3) != model.config.dimension ||
-                block.v.size(3) != model.config.dimension || block.k.scalar_type() != ring_dtype(model))
+                block.v.size(3) != model.config.dimension || !compatible_dtype)
                 throw CudaSessionStateError("DFlash2 session ring geometry is incompatible");
         }
     }
@@ -80,7 +83,7 @@ public:
         std::vector<std::pair<Device, std::size_t>> result;
         const auto& payload = std::get<std::vector<KvSnapshot>>(saved_.payload);
         for (const auto& block : payload) for (const auto* ring : {&block.k, &block.v}) {
-            add_growth(result, state_.model.device, ring->nbytes());
+            add_growth(result, state_.model.device, std::size_t(ring->numel()) * scalar_size(ring_dtype(state_.model)));
             if (ring->device().is_cpu()) add_growth(result, state_.model.device, ring->nbytes());
         }
         if (saved_.last_target_hidden.device().is_cpu())
@@ -99,7 +102,7 @@ public:
             for (const auto& [source, destination] : {
                     std::pair{&block.k, &keys_}, std::pair{&block.v, &values_}}) {
                 auto ring = ops::empty({model.config.window, model.config.kv_heads, model.config.dimension},
-                    TensorOptions().device(device).dtype(source->scalar_type()));
+                    TensorOptions().device(device).dtype(ring_dtype(model)));
                 auto target = ops::transpose(ops::reshape(ring,
                     {1, model.config.window, model.config.kv_heads, model.config.dimension}), 1, 2);
                 Tensor staged = *source;

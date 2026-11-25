@@ -1,5 +1,5 @@
-#include "engine/weights/encoding/row_residual.h"
-#include "../kernels/gguf_row_residual.h"
+#include "engine/weights/source/row_residual.h"
+#include "../kernels/projection/gguf/residual/row_residual.h"
 #include "components/ggml/include/ggml.h"
 #include "tests/row_residual_fixture.h"
 #include <cuda_runtime.h>

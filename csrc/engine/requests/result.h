@@ -45,9 +45,11 @@ struct InferenceMetrics {
     using Clock = std::chrono::steady_clock;
 
     Clock::time_point started = Clock::now();
+    Clock::time_point prefill_end;
     Clock::time_point first_token;
     Clock::time_point last_token;
     std::size_t prefill_tokens = 0;
+    std::size_t first_step_tokens = 0;
     double prefill_ms = 0.0;
     double multimodal_ms = 0.0;
     double model_prefill_ms = 0.0;
@@ -56,7 +58,7 @@ struct InferenceMetrics {
     mtp::GenerationStats mtp;
 
     void mark_prefill(const MfqPrefillTiming& timing);
-    void mark_token();
+    void mark_token(std::size_t tokens = 1);
 };
 
 struct InferenceResult {

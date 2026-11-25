@@ -35,6 +35,38 @@ mlx::core::array patterned_half(
         mlx::core::float16);
 }
 
+void test_masked_dense_mla() {
+    using namespace mlx::core;
+    constexpr int batch = 4, tokens = 3, heads = 8, keys = 521, dimension = 576, values = 512;
+    constexpr float scale = 0.08f;
+    const auto q = patterned_half(batch * heads * tokens * dimension,
+        {batch, heads, tokens, dimension}, 7, 0.002f);
+    const auto kv = patterned_half(batch * keys * dimension, {batch, keys, dimension}, 11, 0.002f);
+    const auto stop = reshape(array({0, 1, 2, 31, 92, 120, 210, 220, 230, 510, 517, 521}),
+        {batch, tokens, 1});
+    const auto mask = arange(keys, int32) < stop;
+    const auto sinks = astype(arange(heads, int32), float32) * 0.03f - 0.1f;
+    const auto scores = matmul(astype(q, float32),
+        expand_dims(transpose(astype(kv, float32), {0, 2, 1}), 1)) * scale;
+    const auto masked = where(expand_dims(mask, 1), scores, array(-std::numeric_limits<float>::infinity()));
+    const auto logits = concatenate({masked, broadcast_to(reshape(sinks, {1, heads, 1, 1}),
+        {batch, heads, tokens, 1})}, -1);
+    const auto weights = slice(softmax(logits, -1), {0, 0, 0, 0}, {batch, heads, tokens, keys});
+    const auto value = expand_dims(slice(astype(kv, float32), {0, 0, 0}, {batch, keys, values}), 1);
+    const auto expected = transpose(matmul(weights, value), {0, 2, 1, 3});
+    const auto output = tyloi::metal::mlx_masked_dense_mla_attention(q, kv, mask, sinks, scale, values);
+    const auto error = max(abs(astype(output, float32) - expected)).item<float>();
+    if (!std::isfinite(error) || error > 0.001f)
+        throw std::runtime_error("masked dense MLA differs from the expanded attention reference");
+    const auto packed_q = reshape(transpose(q, {0, 2, 1, 3}), {batch * tokens, heads, 1, dimension});
+    const auto packed = tyloi::metal::mlx_masked_dense_mla_attention(packed_q, kv,
+        reshape(mask, {batch * tokens, 1, keys}), sinks, scale, values,
+        floor_divide(arange(batch * tokens, int32), array(tokens)));
+    const auto packed_error = max(abs(astype(reshape(packed, output.shape()), float32) - expected)).item<float>();
+    if (!std::isfinite(packed_error) || packed_error > 0.001f)
+        throw std::runtime_error("packed dense MLA differs from the expanded attention reference");
+}
+
 void test_block_gqa_matches_expanded_reference(
     float query_scale, float key_scale, int batch = 1, int queries = 3,
     int keys = 20, mlx::core::Dtype dtype = mlx::core::float16) {
@@ -103,14 +135,14 @@ void test_block_gqa_matches_expanded_reference(
         Shape{batch, queries, expanded},
         int32);
 
-    auto actual = mfq::metal::mlx_sparse_block_gqa_attention(
+    auto actual = tyloi::metal::mlx_sparse_block_gqa_attention(
         query,
         key,
         value,
         blocks,
         query_offset,
         block_size);
-    auto normalized = mfq::metal::mlx_sparse_block_gqa_attention(
+    auto normalized = tyloi::metal::mlx_sparse_block_gqa_attention(
         astype(query, float32),
         astype(key, float32),
         astype(value, float32),
@@ -216,10 +248,10 @@ void test_block_gqa_decode(int block_size) {
                 }
                 array blocks(ids.begin(), Shape{1, 1, count});
                 setenv("TYLOINFER_METAL_SPARSE_GQA_DECODE_GATHER", "0", 1);
-                auto expected = mfq::metal::mlx_sparse_block_gqa_attention(
+                auto expected = tyloi::metal::mlx_sparse_block_gqa_attention(
                     query, key, value, blocks, keys - 1, block_size);
                 setenv("TYLOINFER_METAL_SPARSE_GQA_DECODE_GATHER", "1", 1);
-                auto actual = mfq::metal::mlx_sparse_block_gqa_attention(
+                auto actual = tyloi::metal::mlx_sparse_block_gqa_attention(
                     query, key, value, blocks, keys - 1, block_size);
                 if (actual.shape() != expected.shape() || actual.dtype() != dtype) {
                     throw std::runtime_error("sparse GQA decode shape/dtype mismatch");
@@ -279,10 +311,10 @@ void test_block_gqa_small_m(int block_size, int inner_stride) {
                         }
                         array blocks(ids.begin(), Shape{batch, rows, count});
                         setenv("TYLOINFER_METAL_SPARSE_GQA_DECODE_GATHER", "0", 1);
-                        auto expected = mfq::metal::mlx_sparse_block_gqa_attention(
+                        auto expected = tyloi::metal::mlx_sparse_block_gqa_attention(
                             query, key, value, blocks, offset, block_size);
                         setenv("TYLOINFER_METAL_SPARSE_GQA_DECODE_GATHER", "1", 1);
-                        auto actual = mfq::metal::mlx_sparse_block_gqa_attention(
+                        auto actual = tyloi::metal::mlx_sparse_block_gqa_attention(
                             query, key, value, blocks, offset, block_size);
                         if (actual.shape() != Shape{batch, rows, 24, 256} ||
                             actual.dtype() != dtype) {
@@ -327,7 +359,7 @@ void benchmark_block_gqa_decode() {
         array blocks(ids.begin(), Shape{1, 1, count});
         eval(query, key, value, blocks);
         auto execute = [&] {
-            auto output = mfq::metal::mlx_sparse_block_gqa_attention(
+            auto output = tyloi::metal::mlx_sparse_block_gqa_attention(
                 query, key, value, blocks, keys - 1, 4);
             output.eval();
         };
@@ -365,7 +397,7 @@ void test_indexer_topk(int width, int rows, int heads, int batch, int offset, bo
         input = contiguous(transpose(input, {0, 2, 1, 3}));
         input = transpose(input, {0, 2, 1, 3});
     }
-    auto actual = mfq::metal::mlx_sparse_indexer_topk512(input, offset, 4);
+    auto actual = tyloi::metal::mlx_sparse_indexer_topk512(input, offset, 4);
     eval(actual);
     const auto* indices = actual.data<std::int32_t>();
     for (int row = 0; row < batch * rows; ++row) {
@@ -401,7 +433,7 @@ void test_indexer_topk_rejects_invalid_geometry() {
             Shape{1, 1, 4, 32769}, Shape{1, 4, 750}}) {
         bool rejected = false;
         try {
-            mfq::metal::mlx_sparse_indexer_topk512(zeros(shape), 2998, 4);
+            tyloi::metal::mlx_sparse_indexer_topk512(zeros(shape), 2998, 4);
         } catch (const std::invalid_argument&) { rejected = true; }
         if (!rejected) throw std::runtime_error("sparse indexer accepted invalid shape");
     }
@@ -409,7 +441,7 @@ void test_indexer_topk_rejects_invalid_geometry() {
             std::pair{std::numeric_limits<int>::max(), 4}}) {
         bool rejected = false;
         try {
-            mfq::metal::mlx_sparse_indexer_topk512(
+            tyloi::metal::mlx_sparse_indexer_topk512(
                 zeros(Shape{1, 2, 4, 750}), params.first, params.second);
         } catch (const std::invalid_argument&) { rejected = true; }
         if (!rejected) throw std::runtime_error("sparse indexer accepted invalid visibility");
@@ -450,10 +482,10 @@ void test_qsa_prefill(int tokens, int keys, mlx::core::Dtype dtype, bool tied, i
             pooled = pooled + reshape(cos(arange(pooled.size(), float32)) * .00001f, pooled.shape());
         }
     }
-    auto actual = mfq::metal::mlx_qsa_prefill_attention(
+    auto actual = tyloi::metal::mlx_qsa_prefill_attention(
         query, key, value, index, astype(pooled, float32), offset);
     if (view != 0) {
-        auto copied = mfq::metal::mlx_qsa_prefill_attention(
+        auto copied = tyloi::metal::mlx_qsa_prefill_attention(
             contiguous(query), key, value, index, astype(pooled, float32), offset);
         auto matches = all(equal(actual, copied));
         auto difference = max(abs(astype(actual, float32) - astype(copied, float32)));
@@ -478,8 +510,8 @@ void test_qsa_prefill(int tokens, int keys, mlx::core::Dtype dtype, bool tied, i
         auto scores = reshape(matmul(reshape(astype(iq, float32),
             Shape{1, rows * 4, 128}), transpose(astype(pooled, float32), {0, 2, 1})),
             Shape{1, rows, 4, keys / 4});
-        auto blocks = mfq::metal::mlx_sparse_indexer_topk512(scores, offset + dense_rows, 4);
-        parts.push_back(mfq::metal::mlx_sparse_block_gqa_attention(
+        auto blocks = tyloi::metal::mlx_sparse_indexer_topk512(scores, offset + dense_rows, 4);
+        parts.push_back(tyloi::metal::mlx_sparse_block_gqa_attention(
             slice(query, Shape{0, 0, dense_rows, 0}, Shape{1, 24, tokens, 256}),
             key, value, blocks, offset + dense_rows, 4));
     }
@@ -510,14 +542,14 @@ void test_qsa_prefill_rejects_invalid_geometry() {
     for (int offset : {-1, 2050, std::numeric_limits<int>::max()}) {
         bool rejected = false;
         try {
-            mfq::metal::mlx_qsa_prefill_attention(query, key, key, index, pooled, offset);
+            tyloi::metal::mlx_qsa_prefill_attention(query, key, key, index, pooled, offset);
         } catch (const std::invalid_argument&) { rejected = true; }
         if (!rejected) throw std::runtime_error("QSA prefill accepted an invalid cache position");
     }
     for (const Shape& shape : {Shape{1, 32, 3, 128}, Shape{1, 32, 4, 127}}) {
         bool rejected = false;
         try {
-            mfq::metal::mlx_qsa_prefill_attention(
+            tyloi::metal::mlx_qsa_prefill_attention(
                 query, key, key, zeros(shape, float16), pooled, 2051);
         } catch (const std::invalid_argument&) { rejected = true; }
         if (!rejected) throw std::runtime_error("QSA prefill accepted invalid index geometry");
@@ -533,7 +565,7 @@ void test_small_indexer_scores() {
         for (const int keys : {0, 31, 1024, 1025, 2053}) {
         const auto query = astype(reshape(sin(arange(2 * rows * 4 * 128, float32) * .017f), {2, rows, 4, 128}), dtype);
         const auto pool = reshape(cos(arange(2 * keys * 128, float32) * .013f), {2, keys, 128});
-        const auto actual = mfq::metal::mlx_sparse_indexer_dot_scores(query, pool);
+        const auto actual = tyloi::metal::mlx_sparse_indexer_dot_scores(query, pool);
         if (keys) {
             const auto floating_query = contiguous(astype(query, float32));
             eval(actual, floating_query, pool);
@@ -565,7 +597,7 @@ void test_latent_value_prefix() {
     const auto storage = contiguous(broadcast_to(key_rows, {1, 2 * keys + 1, 576}));
     const auto key_view = slice(storage, {0, 1, 0}, {1, 2 * keys + 1, 576}, {1, 2, 1});
     for (const int queries : {1, 2}) {
-        const auto latent = mfq::metal::mlx_sparse_selected_mla_attention(
+        const auto latent = tyloi::metal::mlx_sparse_selected_mla_attention(
             zeros({1, 32, queries, 576}), key_view, zeros({1, queries, 32}, int32),
             broadcast_to(where(arange(32) == array(0), array(0.0f), array(-std::numeric_limits<float>::infinity())),
                 {1, queries, 32}), zeros({32}), 0.0625f, 512);
@@ -574,11 +606,28 @@ void test_latent_value_prefix() {
             throw std::runtime_error("sparse MLA value prefix disagrees with the strided-cache reference");
         }
     }
+
+    constexpr int queries = 16, heads = 32, width = 576, values = 512, selected = 2048, history = 2153;
+    const auto q = patterned_half(heads * queries * width, {1, heads, queries, width}, 7, 0.002f);
+    const auto storage_with_offset = patterned_half((history + 1) * width,
+        {1, history + 1, width}, 11, 0.003f);
+    const auto resident = slice(storage_with_offset, {0, 1, 0}, {1, history + 1, width});
+    const auto index = reshape(arange(queries * selected, int32), {1, queries, selected});
+    const auto ids = where(index % 7 == 0, array(-1), (index * 23) % history);
+    const auto mask = where(ids >= 0, array(0.0f), array(-std::numeric_limits<float>::infinity()));
+    const auto sinks = astype(arange(heads, int32), float32) * 0.03f - 0.1f;
+    const auto reference = tyloi::metal::mlx_gathered_mla_attention(q,
+        tyloi::metal::mlx_gather_selected_mla_rows(resident, ids), mask, sinks, 0.0625f, values);
+    const auto optimized = tyloi::metal::mlx_sparse_selected_mla_attention(q, resident, ids, mask, sinks, 0.0625f, values);
+    const auto error = max(abs(reference - optimized)).item<float>();
+    if (optimized.shape() != Shape{1, queries, heads, values} || !std::isfinite(error) || error > 0.0005f)
+        throw std::runtime_error("indexed MLA prefill disagrees with the gathered reference");
 }
 
 int main(int argc, char** argv) {
     try {
         mlx::core::set_default_device(mlx::core::Device::gpu);
+        test_masked_dense_mla();
         test_latent_value_prefix();
         if (argc == 2 && std::string(argv[1]) == "--latent-only") return 0;
         if (argc == 2 && std::string(argv[1]) == "--small-m-only") {

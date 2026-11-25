@@ -27,6 +27,7 @@ void models_unload(const Services&, const httplib::Request&, httplib::Response&)
 // api/artifacts.cpp
 void model_analysis(const Services&, const httplib::Request&, httplib::Response&);
 void model_cache_profile(const Services&, const httplib::Request&, httplib::Response&);
+void model_companion_reference(const Services&, const httplib::Request&, httplib::Response&);
 void model_deletion(const Services&, const httplib::Request&, httplib::Response&);
 void model_delete(const Services&, const httplib::Request&, httplib::Response&);
 
@@ -34,6 +35,8 @@ void model_delete(const Services&, const httplib::Request&, httplib::Response&);
 void runtime_instances(const Services&, const httplib::Request&, httplib::Response&);
 void runtime_instance(const Services&, const httplib::Request&, httplib::Response&);
 void runtime_resources(const Services&, const httplib::Request&, httplib::Response&);
+void runtime_serving(const Services&, const httplib::Request&, httplib::Response&);
+void runtime_listener(const Services&, const httplib::Request&, httplib::Response&);
 void runtime_aliases_get(const Services&, const httplib::Request&, httplib::Response&);
 void runtime_aliases_put(const Services&, const httplib::Request&, httplib::Response&);
 
@@ -88,6 +91,7 @@ void hub_resolve(const Services&, const httplib::Request&, httplib::Response&);
 void hub_reuse(const Services&, const httplib::Request&, httplib::Response&);
 void hub_probe(const Services&, const httplib::Request&, httplib::Response&);
 void jobs_submit(const Services&, const httplib::Request&, httplib::Response&);
+void jobs_kinds(const Services&, const httplib::Request&, httplib::Response&);
 void job_retry(const Services&, const httplib::Request&, httplib::Response&);
 
 // api/anthropic.cpp
@@ -99,6 +103,7 @@ void compat_root(const Services&, const httplib::Request&, httplib::Response&);
 void compat_models(const Services&, const httplib::Request&, httplib::Response&);
 void compat_model(const Services&, const httplib::Request&, httplib::Response&);
 void inference_cancel(const Services&, const httplib::Request&, httplib::Response&);
+void decisions(const Services&, const httplib::Request&, httplib::Response&);
 void chat_completions(const Services&, const httplib::Request&, httplib::Response&);
 
 // api/sessions.cpp

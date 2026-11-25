@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { MemoryBudgetControlsView } from '../../../studio/web/src/features/connections/MemoryBudgetControlsView.tsx';
-import { PrefixCacheControlsView } from '../../../studio/web/src/features/connections/PrefixCacheControlsView.tsx';
-import { hasSeparateVram } from '../../../studio/web/src/features/runtime/memoryArchitecture.ts';
-import { SectionLabel, SettingRow, TMPanel } from '../../../studio/web/src/app/display.tsx';
+import { MemoryBudgetControlsView } from '../../../TyloInferStudio/src/features/connections/MemoryBudgetControlsView.tsx';
+import { PrefixCacheControlsView } from '../../../TyloInferStudio/src/features/connections/PrefixCacheControlsView.tsx';
+import { hasSeparateVram } from '../../../TyloInferStudio/src/features/runtime/memoryArchitecture.ts';
+import { SectionLabel, SettingRow, TMPanel } from '../../../TyloInferStudio/src/app/display.tsx';
 import { ConfirmationDialog } from './shared-primitives.jsx';
 import { CacheDirectoryControl } from './cache-directory.jsx';
 import { bytes, CoreError, Facts } from './page-kit.jsx';

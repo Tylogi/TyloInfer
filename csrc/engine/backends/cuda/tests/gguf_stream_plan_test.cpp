@@ -1,4 +1,4 @@
-#include "../kernels/gguf.h"
+#include "engine/backends/cuda/kernels/projection/gguf/linear.h"
 #include "engine/backends/cuda/kernels/moe/pipeline.h"
 #include <cuda_runtime.h>
 #include <algorithm>
@@ -109,7 +109,7 @@ void run(int slots,int variant,bool cpu,bool grouped,bool addressed,int& cases,i
         gg::snapshot_stream_plan(p,stream.value);
     };
     const auto verify=[&] {
-        equal(old,fresh,stream.value);equal(old_addresses,fresh_addresses,stream.value);
+        equal(old,fresh,stream.value);
         equal(old_mask,fresh_mask,stream.value);equal(old_groups,fresh_groups,stream.value);
         const auto header=read(fresh,stream.value);
         const bool empty=count==~std::uint64_t(0),abort=variant==4 || (!empty && count>std::uint64_t(capacity));
@@ -119,6 +119,9 @@ void run(int slots,int variant,bool cpu,bool grouped,bool addressed,int& cases,i
         auto expected=std::vector<std::uint64_t>(3*experts,0xa5a5a5a5a5a5a5a5ULL);
         if(addressed)for(int i=0;i<slots;++i)if(selected[i]>=0 && selected[i]<experts)
             for(int role=0;role<3;++role)expected[role*experts+selected[i]]=addresses.host[role*experts+selected[i]];
+        if(!abort)equal(old_addresses,fresh_addresses,stream.value);
+        else if(addressed)for(int i=0;i<slots;++i)if(selected[i]>=0 && selected[i]<experts)
+            for(int role=0;role<3;++role)expected[role*experts+selected[i]]=0;
         if(read(fresh_addresses,stream.value)!=expected)
             throw std::runtime_error("Stream-plan selected pointers differ from independent CPU reference");
         ++cases;
@@ -144,22 +147,33 @@ void run(int slots,int variant,bool cpu,bool grouped,bool addressed,int& cases,i
         verify();
     }
 }
-void resident_bypass(int tokens,int& cases) {
+void resident_bypass(int tokens,int& cases,bool separate,int tables=3) {
     const int slots=tokens*7,experts=19,capacity=slots*3,words=4+capacity*4;
     Stream stream;Mapped<std::uint64_t> source(words),resident(3*experts),mapped(3*experts);
     Mapped<std::uint32_t> flags(5);Mapped<std::int32_t> cpu(slots);Mapped<gg::RouteGroup> groups(slots+1);
+    Mapped<std::uint8_t> resident_ready(experts);
     Device<std::uint64_t> output(words),addresses(3*experts);Device<std::int64_t> ids(slots);
+    Device<std::int32_t> route_ids(slots);
     Device<std::int32_t> device_cpu(slots);Device<gg::RouteGroup> device_groups(slots+1);
     gg::StreamPlanSnapshot p;p.ready=flags.device;p.cancelled=flags.device+1;p.mapped=source.device;
     p.snapshot=output.data;p.capacity=capacity;p.host_groups=groups.device;p.device_groups=device_groups.data;
     p.group_capacity=slots;p.mapped_addresses=mapped.device;p.addresses=addresses.data;
     p.ids=ids.data;p.selected_slots=slots;p.experts=experts;
+    p.address_tables=tables;
     gg::ResidentStreamPlan r;r.addresses=resident.device;r.ready=flags.device+2;
     r.gate_up_done=flags.device+3;r.down_done=flags.device+4;
+    if(separate) {
+        p.ids=nullptr;p.addresses=nullptr;p.mapped_addresses=nullptr;
+        r.route_ids=route_ids.data;
+    } else if(tables!=3) {
+        p.ids=nullptr;
+        p.ids32=route_ids.data;
+    }
     Graph graphs[3];
     for(int kind=0;kind<3;++kind) {
         p.cpu_slots=kind==1?cpu.device:nullptr;p.device_slots=kind==1?device_cpu.data:nullptr;p.slots=kind==1?slots:0;
-        r.addresses=kind==2?nullptr:resident.device;
+        r.addresses=kind==2 || separate?nullptr:resident.device;
+        r.expert_ready=kind!=2 && separate?resident_ready.device:nullptr;
         check(cudaStreamBeginCapture(stream.value,cudaStreamCaptureModeThreadLocal));
         gg::snapshot_stream_plan(p,r,stream.value);check(cudaStreamEndCapture(stream.value,&graphs[kind].graph));
         check(cudaGraphInstantiate(&graphs[kind].exec,graphs[kind].graph,0));
@@ -177,26 +191,40 @@ void resident_bypass(int tokens,int& cases) {
         for(int i=0;i<slots;++i)cpu.host[i]=i%3==0;
         const auto publish_resident=[&] {
             for(int i=0;i<3*experts;++i)resident.host[i]=0x123400000000ULL+std::uint64_t(i)*0x100;
-            if(variant==1 || variant==3 || variant==4)
+            std::fill_n(resident_ready.host,experts,1);
+            if(variant==1 || variant==3 || variant==4) {
                 resident.host[(variant==1?0:variant==3?1:2)*experts+selected[0]]=0;
+                resident_ready.host[selected[0]]=0;
+            }
         };
         publish_resident();
         for(int i=0;i<3*experts;++i)mapped.host[i]=fast?0:0x223400000000ULL+std::uint64_t(i)*0x100;
         flags.host[0]=0;flags.host[1]=variant==5;flags.host[2]=variant==2?0:1;flags.host[3]=flags.host[4]=0;
         if(variant==2)std::fill(resident.host,resident.host+resident.count,0);
         check(cudaMemcpyAsync(ids.data,selected.data(),selected.size()*sizeof(std::int64_t),cudaMemcpyHostToDevice,stream.value));
+        std::vector<std::int32_t> selected32;
+        if(separate || tables!=3) {
+            selected32.reserve(selected.size());
+            for(auto id:selected)selected32.push_back(static_cast<std::int32_t>(id));
+            check(cudaMemcpyAsync(route_ids.data,selected32.data(),selected32.size()*sizeof(std::int32_t),
+                cudaMemcpyHostToDevice,stream.value));
+        }
         initialize(output,stream.value);initialize(addresses,stream.value);initialize(device_groups,stream.value);initialize(device_cpu,stream.value);
         check(cudaStreamSynchronize(stream.value));
         auto& graph=graphs[variant==6?1:variant==9?2:0];
         for(int replay=0;replay<2;++replay) {
             flags.host[0]=0;flags.host[3]=flags.host[4]=0;
-            if(variant==2){flags.host[2]=0;std::fill(resident.host,resident.host+resident.count,0);}
+            if(variant==2){
+                flags.host[2]=0;
+                std::fill(resident.host,resident.host+resident.count,0);
+                std::fill_n(resident_ready.host,experts,0);
+            }
             check(cudaGraphLaunch(graph.exec,stream.value));
             std::thread publisher;
             if(!fast || variant==2)publisher=std::thread([&] {
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
                 if(variant==2){publish_resident();std::atomic_thread_fence(std::memory_order_seq_cst);flags.host[2]=1;}
-                else {std::atomic_thread_fence(std::memory_order_seq_cst);flags.host[0]=1;}
+                else {std::atomic_thread_fence(std::memory_order_seq_cst);flags.host[0]=variant==5?2:1;}
             });
             const auto started=std::chrono::steady_clock::now();auto status=cudaStreamQuery(stream.value);
             while(status==cudaErrorNotReady && std::chrono::steady_clock::now()-started<std::chrono::seconds(2)) {
@@ -215,8 +243,8 @@ void resident_bypass(int tokens,int& cases) {
                     source.host[word]:0xa5a5a5a5a5a5a5a5ULL))
                 throw std::runtime_error("Resident snapshot overwrote a descriptor payload boundary");
             auto expected=std::vector<std::uint64_t>(3*experts,0xa5a5a5a5a5a5a5a5ULL);
-            for(auto expert:selected)if(expert>=0 && expert<experts)for(int role=0;role<3;++role)
-                expected[role*experts+expert]=fast?0:mapped.host[role*experts+expert];
+            for(auto expert:selected)if(!separate && expert>=0 && expert<experts)for(int role=0;role<tables;++role)
+                expected[role*experts+expert]=fast || abort?0:mapped.host[role*experts+expert];
             if(read(addresses,stream.value)!=expected)throw std::runtime_error("Resident snapshot changed selected pointer bounds");
             if(read(device_groups,stream.value)[0].count!=(fast || abort?0:1))
                 throw std::runtime_error("Resident snapshot lost its empty streamed group count");
@@ -247,7 +275,9 @@ int main() {
         for(bool cpu:{false,true})for(bool grouped:{false,true})for(bool addressed:{false,true})
             run(slots,variant,cpu,grouped,addressed,cases,delayed);
         int resident_cases=0;
-        for(int tokens=1;tokens<=8;++tokens)resident_bypass(tokens,resident_cases);
+        for(int tokens=1;tokens<=8;++tokens)resident_bypass(tokens,resident_cases,false);
+        resident_bypass(1,resident_cases,true);
+        for(int tables:{1,2})resident_bypass(1,resident_cases,false,tables);
         std::cout<<"Stream-plan snapshots: "<<cases<<" exact/reference cases, "<<delayed
             <<" delayed host-publication graph replays, "<<resident_cases<<" resident/miss/CPU/cancel Graph cases PASS\n";return 0;
     }catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}

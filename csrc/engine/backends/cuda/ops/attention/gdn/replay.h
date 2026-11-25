@@ -18,6 +18,8 @@ struct GdnReplayLayer {
 // unchanged until the caller commits the full window or replays a prefix.
 // Returns output, final convolution, final recurrence, and [T,Hv,257]
 // normalized-key/rank-one-delta/decay records for exact prefix replay.
+// With independent [B,3] state addresses, returns output and [B,T,Hv,257]
+// records. The final-state slots are empty until callers apply their accepted prefixes.
 std::vector<::tyloi::DenseTensor> gdn_verify_window_cuda(
     const ::tyloi::DenseTensor& qkv,const ::tyloi::DenseTensor& output_gate,
     const ::tyloi::DenseTensor& alpha,const ::tyloi::DenseTensor& beta,
@@ -26,7 +28,8 @@ std::vector<::tyloi::DenseTensor> gdn_verify_window_cuda(
     const ::tyloi::DenseTensor& a_log,const ::tyloi::DenseTensor& norm_weight,
     int key_heads,int value_heads,double convolution_eps,double norm_eps,
     bool silu_gate,bool output_half,bool transposed_state,bool tiled_heads=false,
-    bool quantize_output=false,bool position_major=false,bool batch_journal=false);
+    bool quantize_output=false,bool position_major=false,
+    const ::tyloi::DenseTensor& state_addresses = {});
 // Apply verification's recorded rank-one updates and convolution history in
 // one state-only launch. Exact input/output aliases are supported; partial
 // aliases and unsupported geometry return false before modifying outputs.
@@ -35,7 +38,7 @@ bool try_gdn_replay_updates_cuda(
     const ::tyloi::DenseTensor& initial_convolution,const ::tyloi::DenseTensor& initial_recurrent,
     ::tyloi::DenseTensor& convolution,::tyloi::DenseTensor& recurrent,
     std::int64_t retained_tokens,bool transposed_state,
-    const ::tyloi::DenseTensor& retained_by_sequence={});
+    const ::tyloi::DenseTensor& retained_by_sequence = {});
 // The descriptors and next-convolution buffers persist across windows. State
 // commits run across layers, followed by one convolution-history copy.
 void gdn_replay_commit_layers_cuda(const ::tyloi::DenseTensor& descriptors,
@@ -50,5 +53,3 @@ std::vector<::tyloi::DenseTensor> gdn_replay_window_cuda(
     const ::tyloi::DenseTensor& a_log,const ::tyloi::DenseTensor& norm_weight,
     int key_heads,int value_heads,double convolution_eps,double norm_eps,
     bool silu_gate,bool output_half,bool transposed_state,bool commit,bool tiled_heads=false,bool record_updates=false,bool quantize_output=false,bool position_major=false);
-
-bool try_gdn_replay_state_cuda(const ::tyloi::DenseTensor&,const ::tyloi::DenseTensor&,const ::tyloi::DenseTensor&,const ::tyloi::DenseTensor&,const ::tyloi::DenseTensor&,const ::tyloi::DenseTensor&,const ::tyloi::DenseTensor&,::tyloi::DenseTensor&,::tyloi::DenseTensor&,int64_t,bool,bool,const ::tyloi::DenseTensor& retained_by_sequence = {});

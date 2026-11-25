@@ -11,8 +11,7 @@ def jev_weight_memory(tensors: dict, config: dict, *, trained_readout: bool) -> 
     for name, record in tensors.items():
         if d1:
             name = name.removeprefix('model.language_model.')
-            name = re.sub(r'^layers\.(\d+)\.', r'model.block.\1.', name)
-            name = re.sub(r'^blk\.(\d+)\.', r'model.block.\1.', name)
+            name = re.sub(r'^(?:layers|blk)\.(\d+)\.', r'model.block.\1.', name)
             name = {'embed_tokens.weight': 'model.token_embedding.weight', 'token_embd.weight': 'model.token_embedding.weight',
                     'embedding_norm.weight': 'model.output_norm.weight', 'output_norm.weight': 'model.output_norm.weight'}.get(name, name)
         layer = re.match(r'^model\.block\.(\d+)\.', name)

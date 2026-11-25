@@ -48,21 +48,16 @@ std::shared_ptr<tyloi::cache::PagedPrefixCache> make_paged_prefix_cache(
     return std::make_shared<tyloi::cache::PagedPrefixCache>(std::move(cache));
 }
 
-void SessionOps::release_host_cache() {
-    (void)tyloi::reclaim_host_caches(std::numeric_limits<std::size_t>::max());
-    tyloi::trim_host_cache();
-}
-
 std::unique_ptr<tyloi::state::Sessions> make_sessions(
         const tyloi::ModelSource& source,
         const tyloi::engine::SessionCacheConfig& session_config,
         const tyloi::engine::PrefixCacheConfig& prefix_config,
         std::int64_t maximum_context, bool supported, bool paged,
-        tyloi::Device device, bool separate_memory, std::string_view kv_fingerprint) {
+        tyloi::Device device, bool separate_memory, std::string_view kv_fingerprint, bool host_snapshots) {
     return std::make_unique<tyloi::engine::SessionCache>(
         session_config, prefix_config,
         make_paged_prefix_cache(source, maximum_context, paged, prefix_config, device, separate_memory, kv_fingerprint),
-        supported, supported ? 0 : 1, separate_memory);
+        supported, supported ? 0 : 1, separate_memory, separate_memory && !paged && host_snapshots);
 }
 
 } // namespace tyloi::models

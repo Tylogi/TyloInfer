@@ -73,8 +73,8 @@ Tensor moe(const Moe& weights, const Tensor& input, bool serial_experts,
         throw std::invalid_argument("MoE input must be nonempty [rows,width]");
     if (!weights.router || weights.router.dim() != 2 ||
         weights.router.size(1) != input.size(1) || weights.top_k <= 0 ||
-        weights.top_k > weights.router.size(0) || !weights.shared.down ||
-        weights.shared.gate_up.empty() || !weights.down || weights.gate_up.empty() ||
+        weights.top_k > weights.router.size(0) || !weights.shared.down() ||
+        weights.shared.gate_up().empty() || !weights.down || weights.gate_up.empty() ||
         (weights.gate_up.size() != 1 && weights.gate_up.size() != 2))
         throw std::runtime_error("incomplete MoE FFN state");
     if (bool(weights.latent_in) != bool(weights.latent_out))

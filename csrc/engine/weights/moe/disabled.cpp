@@ -21,6 +21,7 @@ std::vector<std::pair<std::string, double>> moe_expert_memory_metrics(const std:
 void finalize_moe_expert_cache(const std::shared_ptr<MoeExpertCache>& cache, std::size_t kv_growth_reserve, std::size_t kv_budget_charge) {}
 
 std::size_t moe_expert_cache_minimum_bytes(const std::shared_ptr<MoeExpertCache>& cache) { return {}; }
+std::size_t moe_expert_cache_demand(const std::shared_ptr<MoeExpertCache>& cache) { return 0; }
 
 std::size_t moe_expert_cache_budget_bytes(const std::shared_ptr<MoeExpertCache>& cache) { return {}; }
 

@@ -100,7 +100,7 @@ void load(std::unique_ptr<tyloi::models::CausalModel>& owner,
     model->primary_device = placement.primary_device();
     model->needs_host_tokens = options.host_tokens;
     load_weights(*model, weights, placement, options.engram_cache_rows, true);
-    model->mtp = load_components(*model, weights, options.optional_components);
+    model->mtp = load_components(*model, weights, options.optional_components, options.native_predictor);
 }
 
 } // namespace tyloi::cuda::deepseek_v41

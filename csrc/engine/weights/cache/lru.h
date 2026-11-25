@@ -1,13 +1,17 @@
 #pragma once
 
 #include <cassert>
+#include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <list>
 #include <optional>
 #include <stdexcept>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
+#include <vector>
 
 namespace tyloi::weights {
 
@@ -17,19 +21,40 @@ template<class Key, class Value, class Hash = std::hash<Key>> class Lru {
         Value value;
         std::size_t bytes;
         typename std::list<Key>::iterator recent;
+        typename std::list<Key>::iterator preferred;
+        bool prefer = false;
+        std::int64_t order;
     };
     std::list<Key> recent_;
+    std::list<Key> preferred_;
+    std::unordered_set<Key, Hash> preferred_keys_;
+    const void* preference_owner_ = nullptr;
+    std::optional<std::size_t> preference_revision_;
     std::unordered_map<Key, Entry, Hash> entries_;
     std::optional<std::size_t> limit_;
     std::size_t used_ = 0, evictions_ = 0;
+    std::size_t revision_ = 0;
+    std::int64_t newest_order_ = 0, coldest_order_ = 0;
+
+    std::int64_t next_order(bool cold = false) {
+        if (newest_order_ == std::numeric_limits<std::int64_t>::max() ||
+                coldest_order_ == std::numeric_limits<std::int64_t>::min()) {
+            newest_order_ = coldest_order_ = 0;
+            for (auto it = recent_.rbegin(); it != recent_.rend(); ++it)
+                entries_.at(*it).order = ++newest_order_;
+        }
+        return cold ? --coldest_order_ : ++newest_order_;
+    }
 
     void evict() {
         const auto entry = entries_.find(recent_.back());
         assert(entry != entries_.end() && entry->second.bytes <= used_);
         used_ -= entry->second.bytes;
+        if (entry->second.prefer) preferred_.erase(entry->second.preferred);
         entries_.erase(entry);
         recent_.pop_back();
         ++evictions_;
+        ++revision_;
     }
 
 public:
@@ -39,6 +64,10 @@ public:
 
     std::size_t used() const noexcept { return used_; }
     std::size_t evictions() const noexcept { return evictions_; }
+    std::size_t revision() const noexcept { return revision_; }
+    std::size_t available() const noexcept {
+        return limit_.value_or(std::numeric_limits<std::size_t>::max()) - used_;
+    }
     std::optional<std::size_t> limit() const noexcept { return limit_; }
     bool empty() const noexcept { return entries_.empty(); }
     const auto& entries() const noexcept { return entries_; }
@@ -50,14 +79,15 @@ public:
         return entry == entries_.end() ? nullptr : &entry->second.value;
     }
     Value& at(const Key& key) { return entries_.at(key).value; }
+    const Value& at(const Key& key) const { return entries_.at(key).value; }
 
     // Key pointers remain valid until their entry is erased.
     const Key* oldest() const noexcept {
         return recent_.empty() ? nullptr : &recent_.back();
     }
-    template<class Set> const Key* oldest(const Set& protected_keys) const {
+    template<class Protected> const Key* oldest_unless(Protected is_protected) const {
         for (auto key = recent_.rbegin(); key != recent_.rend(); ++key)
-            if (!protected_keys.contains(*key)) return &*key;
+            if (!is_protected(*key)) return &*key;
         return nullptr;
     }
 
@@ -66,8 +96,10 @@ public:
         if (entry == entries_.end()) return false;
         assert(entry->second.bytes <= used_);
         used_ -= entry->second.bytes;
+        if (entry->second.prefer) preferred_.erase(entry->second.preferred);
         recent_.erase(entry->second.recent);
         entries_.erase(entry);
+        ++revision_;
         return true;
     }
 
@@ -78,14 +110,62 @@ public:
     void clear() noexcept {
         entries_.clear();
         recent_.clear();
+        preferred_.clear();
+        preferred_keys_.clear();
+        preference_owner_ = nullptr;
+        preference_revision_.reset();
         used_ = 0;
+        newest_order_ = coldest_order_ = 0;
+        ++revision_;
     }
 
     Value* get(const Key& key) {
         const auto entry = entries_.find(key);
         if (entry == entries_.end()) return nullptr;
+        entry->second.order = next_order();
         recent_.splice(recent_.begin(), recent_, entry->second.recent);
+        if (entry->second.prefer)
+            preferred_.splice(preferred_.begin(), preferred_, entry->second.preferred);
         return &entry->second.value;
+    }
+
+    // Placement changes rebuild this index once. Ordinary host insertions and
+    // touches preserve its order without another cache-wide scan.
+    template<class Keys>
+    void prefer_eviction(const void* owner, std::size_t revision, Keys keys) {
+        if (preference_owner_ == owner && preference_revision_ == revision) return;
+        auto next_keys = keys();
+        std::vector<std::pair<const Key*, Entry*>> candidates;
+        candidates.reserve(std::min(next_keys.size(), entries_.size()));
+        for (const auto& key : next_keys) {
+            const auto entry = entries_.find(key);
+            if (entry != entries_.end()) candidates.emplace_back(&key, &entry->second);
+        }
+        std::sort(candidates.begin(), candidates.end(), [](const auto& a, const auto& b) {
+            return a.second->order > b.second->order;
+        });
+        std::list<Key> next;
+        for (const auto& [key, entry] : candidates) next.push_back(*key);
+        for (const auto& key : preferred_) entries_.at(key).prefer = false;
+        for (auto it = next.begin(); it != next.end(); ++it) {
+            auto& entry = entries_.at(*it);
+            entry.preferred = it;
+            entry.prefer = true;
+        }
+        preferred_.swap(next);
+        preferred_keys_.swap(next_keys);
+        preference_owner_ = owner;
+        preference_revision_ = revision;
+    }
+
+    void reserve_preferred(std::size_t bytes) {
+        while (!preferred_.empty() && available() < bytes) evict(preferred_.back());
+    }
+
+    std::size_t trim_preferred(std::size_t bytes) {
+        const auto before = used_;
+        while (!preferred_.empty() && before - used_ < bytes) evict(preferred_.back());
+        return before - used_;
     }
 
     // Free cached handles before the caller allocates a new physical payload.
@@ -103,14 +183,20 @@ public:
     void put(const Key& key, Value value, std::size_t bytes, bool cold = false) {
         if (entries_.count(key)) throw std::logic_error("duplicate weight cache entry");
         if (!reserve(bytes)) return;
+        const auto order = next_order(cold);
         const auto position = recent_.insert(cold ? recent_.end() : recent_.begin(), key);
+        auto preferred = preferred_.end();
         try {
-            entries_.emplace(key, Entry{std::move(value), bytes, position});
+            const bool prefer = preferred_keys_.contains(key);
+            if (prefer) preferred = preferred_.insert(cold ? preferred_.end() : preferred_.begin(), key);
+            entries_.emplace(key, Entry{std::move(value), bytes, position, preferred, prefer, order});
         } catch (...) {
+            if (preferred != preferred_.end()) preferred_.erase(preferred);
             recent_.erase(position);
             throw;
         }
         used_ += bytes;
+        ++revision_;
         assert(!limit_ || used_ <= *limit_);
     }
 

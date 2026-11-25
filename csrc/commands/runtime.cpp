@@ -4,9 +4,13 @@
 #include "engine/engine.h"
 #include "engine/generation/mtp/limits.h"
 #include "engine/load.h"
+#if TYLOINFER_CLI_CUDA
+#include "engine/models/lfm3/serving.h"
+#endif
 #include "engine/models/source/decision.h"
 #include "engine/models/source/model.h"
 #include "engine/models/source/model_config.h"
+#include "engine/requests/hf_tokenizer.h"
 #include "transport/include/transport.h"
 #include "nlohmann/json.hpp"
 
@@ -33,6 +37,7 @@ void print_help() {
         << '\n'
         << "Runtime options:\n"
         << "  --model PATH                    model or split-model shard\n"
+        << "  --gguf-companion PATH           additional GGUF tensors (repeatable)\n"
         << "  --inspect-model-json            inspect metadata without loading GPU weights\n"
         << "  --config PATH                   external model config\n"
         << "  --transport TYPE                stdio or http\n"
@@ -51,7 +56,7 @@ void print_help() {
         << "  -ngl, --n-gpu-layers N          non-negative GPU layer count\n"
         << "  --cpu-offload-layers RANGES     explicit CPU-offloaded layers\n"
         << "  --moe-cache-profile PATH        MoE cache profile\n"
-        << "  --dflash2-draft PATH             CUDA DFlash2 draft checkpoint for Qwen3.5 or Qwen4\n"
+        << "  --dflash2-draft PATH             CUDA DFlash2 (Qwen) or DFly2 (Hy4) draft checkpoint\n"
         << "  --jev-weights stream|vram       Jev weight placement (default stream)\n"
         << "  --tensor-parallel DEVICES       device count or comma-separated IDs\n"
         << "  --tensor-split WEIGHTS          tensor-parallel weights\n"
@@ -170,16 +175,23 @@ std::string read_runtime_asset_text(
 }
 
 int run_transport_runtime(RuntimeOptions& options) {
-    auto source = tyloi::open_model_source(options.model_path);
     if (!options.config_path.empty()) {
         throw std::runtime_error(
             "model runtime does not accept an external model config");
     }
-    if (!source->has_asset(tyloi::kModelConfigAsset) ||
-            (!source->has_asset(tyloi::kTokenizerGgufAsset) &&
-             options.tokenizer_model.empty())) {
-        throw std::runtime_error(
-            "model runtime requires model config and tokenizer GGUF");
+    bool d1 = false;
+#if TYLOINFER_CLI_CUDA
+    if (options.device.is_cuda())
+        d1 = models::lfm3::d1::has_model_config(std::filesystem::u8path(options.model_path));
+#endif
+    std::shared_ptr<const ModelSource> source;
+    if (!d1) {
+        source = tyloi::open_model_source(options.model_path, options.gguf_companions);
+        if (!source->has_asset(tyloi::kModelConfigAsset) ||
+                (!source->has_asset(tyloi::kTokenizerGgufAsset) && options.tokenizer_model.empty() &&
+                    !tyloi::engine::has_embedded_hf_tokenizer(*source))) {
+            throw std::runtime_error("model runtime requires model config and a supported tokenizer");
+        }
     }
 
     auto engine = tyloi::engine::load(options);
@@ -198,18 +210,18 @@ int run_transport_runtime(RuntimeOptions& options) {
     transport_config.max_context = info.max_context;
     transport_config.vocab_size = info.vocab_size;
     transport_config.model_capabilities = info.capabilities;
-    const auto& runtime_assets = *source;
-    const auto embedded_profile = runtime_assets.metadata().find(
-        "runtime.sampling.v1");
+    std::string embedded_profile;
+    if (source) {
+        if (const auto found = source->metadata().find("runtime.sampling.v1"); found != source->metadata().end())
+            embedded_profile = found->second;
+    }
     transport_config.runtime_profile = resolve_mfq_runtime_profile(
         options.model_path,
         info.capabilities.family,
         transport_config.model_type,
         transport_config.model_name,
-        embedded_profile == runtime_assets.metadata().end()
-            ? std::string()
-            : embedded_profile->second,
-        read_runtime_asset_text(runtime_assets, tyloi::kModelConfigAsset),
+        embedded_profile,
+        source ? read_runtime_asset_text(*source, tyloi::kModelConfigAsset) : std::string{},
         options.runtime_sampling_profile);
     const auto* draft = tyloi::engine::environment_value("TYLOINFER_DFLASH2_DRAFT");
     if (options.device.is_cuda() && (!options.dflash2_draft_path.empty() || (draft && *draft)))
@@ -225,7 +237,7 @@ int run_transport_runtime(RuntimeOptions& options) {
 int execute_runtime(RuntimeOptions options) {
     return with_command_errors([&]() -> int {
         if (options.inspect_model_json) {
-            const auto source = tyloi::open_model_source(options.model_path);
+            const auto source = tyloi::open_model_source(options.model_path, options.gguf_companions);
             nlohmann::json result{{"architecture", source->architecture()},
                 {"config", nlohmann::json::parse(tyloi::models::config_json(*source, options.config_path))},
                 {"paths", nlohmann::json::array()}, {"tensors", nlohmann::json::object()}};

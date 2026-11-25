@@ -275,13 +275,19 @@ void Graph::capture_end() {
                   << " allocation_only=" << allocation_only
                   << " free_only=" << free_only << '\n';
     }
+    const bool trace_submission = tyloi::cuda::env_flag("TYLOINFER_TRACE_MOE_SERVE", false);
+    if (trace_submission) std::cerr << "native_cuda_graph instantiate=begin\n";
     TYLOINFER_NATIVE_CUDA_CHECK(cudaGraphInstantiate(&executable_, graph_, 0));
+    if (trace_submission) std::cerr << "native_cuda_graph instantiate=end\n";
     // A first replay may block in the driver while it uploads a large graph.
     // Prepare it before replay can wait for CPU-produced mapped flags.
     if (const char* upload = tyloi::cuda::env_lookup("TYLOINFER_NATIVE_CUDA_GRAPH_UPLOAD");
         upload == nullptr || std::atoi(upload) != 0) {
+        if (trace_submission) std::cerr << "native_cuda_graph upload=begin\n";
         TYLOINFER_NATIVE_CUDA_CHECK(cudaGraphUpload(executable_, stream_.stream()));
+        if (trace_submission) std::cerr << "native_cuda_graph upload_sync=begin\n";
         TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamSynchronize(stream_.stream()));
+        if (trace_submission) std::cerr << "native_cuda_graph upload_sync=end\n";
         default_context(stream_.device_index())->check_memory_limit();
     }
 }

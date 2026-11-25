@@ -19,9 +19,11 @@
 #include "engine/weights/cache/cache.h"
 
 #include <algorithm>
+#include <chrono>
 #include <exception>
 #include <iostream>
 #include <stdexcept>
+#include <utility>
 
 namespace tyloi::engine {
 
@@ -31,13 +33,16 @@ std::size_t save_session(models::State& state, state::Sessions& sessions,
     const auto position = state.position();
     if (position <= 0 || static_cast<std::size_t>(position) > history.size()) return 0;
     if (mtp && (!last_hidden || !last_hidden.defined() || position <= 1)) return 0;
+    if (sessions.host_snapshots() && !sessions.persistent_prefix_enabled()) return 0;
     try {
         std::vector<std::int64_t> tokens(history.begin(), history.begin() + position);
-        auto saved = state.capture_text_session_state(tokens);
+        const bool host = sessions.host_snapshots();
+        auto saved = host ? state.capture_host_text_session_state(tokens) : state.capture_text_session_state(tokens);
         saved.input_key = input_key;
         if (mtp) {
-            saved.mtp = mtp->capture_session_state(*state.predictor, position, last_hidden);
-            saved.bytes += saved.mtp->bytes;
+            saved.mtp = host ? mtp->capture_host_session_state(*state.predictor, position, last_hidden)
+                             : std::optional<MtpSessionState>(mtp->capture_session_state(*state.predictor, position, last_hidden));
+            if (saved.mtp) saved.bytes += saved.mtp->bytes;
         }
         sessions.store(session, std::move(saved));
         return static_cast<std::size_t>(position);
@@ -71,6 +76,7 @@ struct Plain {
     std::int64_t pending_host = 0;
     bool graph_active = false;
     bool graph_prepared = false;
+    bool dense_restore_pending = false;
 
     Tensor project(const Tensor& hidden, bool capped) {
         auto last = ops::contiguous(ops::select(hidden, 1, -1));
@@ -83,13 +89,9 @@ struct Plain {
         models::Input model_input;
         model_input.ids = ops::slice(full_ids, 1, chunk.offset, chunk.offset + chunk.count);
         model_input.advance = true;
-        if (prepared && prepared->transformed()) {
-            if (prepared->embeddings) model_input.embeddings = ops::slice(prepared->embeddings, 1, chunk.offset, chunk.offset + chunk.count);
-            if (prepared->positions) model_input.positions = ops::slice(prepared->positions, -1, chunk.offset, chunk.offset + chunk.count);
-        }
         model_input.ids = ops::contiguous(model_input.ids);
-        if (model_input.embeddings) model_input.embeddings = ops::contiguous(model_input.embeddings);
-        if (model_input.positions) model_input.positions = ops::contiguous(model_input.positions);
+        if (prepared && prepared->transformed())
+            slice_prepared_prefill(model_input, *prepared, chunk.offset, chunk.count);
         auto result = engine::prefill(model, state, executor, weights, budget, forward_options,
             std::move(model_input), chunk_size, output);
         auto hidden = std::move(result.hidden);
@@ -106,6 +108,17 @@ struct Plain {
     int64_t first_token() {
         const auto token = ops::item(pending);
         pending_host = token;
+        // Model-owned Graphs admit their workspace during the first decode
+        // step. Keep the borrowed space available through that admission.
+        const bool needs_model_graph = config.decode_graph.enabled &&
+            info.graph == models::GraphOwner::model && (!prepared || !prepared->transformed());
+        dense_restore_pending = needs_model_graph && weights.has_borrowed_dense();
+        if (!needs_model_graph && budget.retire_borrowed_dense_graphs()) {
+            models::Input next;
+            next.ids = ops::reshape(pending, {1, 1});
+            next.advance = true;
+            budget.restore_dense(config.device, state.growth(next, forward_options));
+        }
         weights.prepare(::tyloi::weights::Cache::Stage::decode, config.device, source);
         graph_active = config.decode_graph.enabled &&
             (!prepared || !prepared->transformed()) && !input.token_constraint && info.decode_graph &&
@@ -119,7 +132,10 @@ struct Plain {
     }
     int64_t advance() {
         weights.admit_routes(config.device);
-        if (!graph_prepared && config.decode_graph.enabled && (!prepared || !prepared->transformed())) {
+        const bool restore_dense = std::exchange(dense_restore_pending, false) &&
+            budget.retire_borrowed_dense_graphs();
+        if (!graph_prepared && config.decode_graph.enabled && info.graph == models::GraphOwner::model &&
+            (!prepared || !prepared->transformed())) {
             models::Input model_input;
             model_input.ids = ops::reshape(pending, {1, 1});
             const std::vector<std::int64_t> host{pending_host};
@@ -127,16 +143,19 @@ struct Plain {
             model_input.advance = true;
             budget.reserve(state.graph_exit_growth());
             reserve(model_input);
-            models::DecodeOptions policy;
+            auto policy = model_graph_policy(info, config.decode_graph.enabled);
             policy.projection = sampler.greedy() && !penalties && !input.token_constraint
                 ? models::DecodeOptions::Projection::greedy : models::DecodeOptions::Projection::logits;
-            const auto routing = weights.routing();
-            policy.routed = routing.fixed_views;
-            policy.enabled = policy.routed ||
-                (routing.host_ids_required && info.graph == models::GraphOwner::model);
+            std::optional<std::size_t> replay_growth;
+            if (restore_dense)
+                replay_growth = policy.projection == models::DecodeOptions::Projection::greedy
+                    ? sizeof(std::int64_t) : ops::sample_workspace_bytes(config.device, info.vocab_size,
+                        sampler.params().top_k, sampler.greedy(), bool(input.token_constraint));
             policy.reserve_until = std::min<std::int64_t>(info.max_context,
                 std::int64_t(input.prompt.size()) + std::min<std::int64_t>(input.sampling.max_tokens, 256));
-            if (auto result = engine::decode(model, state, executor, weights, budget, forward_options, std::move(model_input), policy)) {
+            if (auto result = engine::decode(model, state, executor, weights, budget, forward_options,
+                    std::move(model_input), policy, replay_growth)) {
+                weights.schedule_route_admission(config.device);
                 if (graph_active && penalties) ops::add_token_counts(graph.counts, ops::contiguous(pending));
                 graph_active = false;
                 pending = policy.projection == models::DecodeOptions::Projection::greedy
@@ -151,6 +170,7 @@ struct Plain {
             model_input.ids = ops::reshape(pending, {1, 1});
             model_input.advance = true;
             exit_unmanaged_graph(state, weights, budget);
+            if (restore_dense) budget.restore_dense(config.device, state.growth(model_input, forward_options));
             reserve(model_input);
             auto profile = config.profile_decode ? executor.profile("runtime.decode") : nullptr;
             auto hidden = info.streamed_weights
@@ -264,15 +284,27 @@ struct Native {
     }
     void release() {
         trace_expert_cache("end");
-        try { reset(); }
+        try {
+            reset();
+            if (budget.retire_borrowed_dense_graphs()) budget.restore_dense(config.device, 0);
+        }
         catch (...) { graph.invalidate(); throw; }
         if (std::uncaught_exceptions()) graph.invalidate();
     }
+    std::pair<std::int64_t, double> plan_prefill(std::size_t rows) {
+        const auto borrowed = weights.dense_bytes_borrowed();
+        const auto started = std::chrono::steady_clock::now();
+        const auto chunk_size = budget.prefill(rows, config.generation.prefill_chunk_size,
+            info.prefill_row_bytes, state.position() > 0, config.prefill_chunk_auto);
+        const double borrow_ms = weights.dense_bytes_borrowed() == borrowed ? 0.0
+            : std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+        return {chunk_size, borrow_ms};
+    }
     Generation plain(InferenceRequest& input, InferenceOutput& output, std::size_t reused, std::size_t stable) {
         const auto& prompt = input.prompt;
-        const auto chunk_size = budget.prefill(prompt.size() - reused, config.generation.prefill_chunk_size,
-            info.prefill_row_bytes, state.position() > 0, config.prefill_chunk_auto);
-        const auto logical_chunk = prefill_span(model, state, weights, budget, prompt.size(), chunk_size, reused,
+        const auto system = std::min(stable, input.cache_plan.system_prefix_tokens);
+        const auto [chunk_size, borrow_ms] = plan_prefill(prompt.size() - reused);
+        const auto logical_chunk = prefill_span(model, state, budget, prompt.size(), chunk_size, reused,
             stable, prepared && prepared->transformed());
         auto full_ids = ops::reshape(ops::tensor(std::span<const int64_t>(prompt),
             config.device), {1, -1});
@@ -283,19 +315,22 @@ struct Native {
         Plain plain{model, state, executor, budget, graph, weights, info, config,
                     forward_options, source, input, output, prepared, chunk_size,
                     std::move(full_ids), std::move(sampler), penalties};
-        double elapsed = 0.0;
+        double elapsed = borrow_ms;
         auto offset = static_cast<std::int64_t>(reused);
         const auto prompt_tokens = static_cast<std::int64_t>(prompt.size());
         const auto stable_tokens = static_cast<std::int64_t>(stable);
+        const auto system_tokens = static_cast<std::int64_t>(system);
         while (offset < prompt_tokens && !output.stopped()) {
-            const auto end = offset < stable_tokens ? std::min(prompt_tokens, stable_tokens) : prompt_tokens;
+            const auto end = offset < system_tokens ? system_tokens
+                : offset < stable_tokens ? stable_tokens : prompt_tokens;
             const auto chunk = next_prefill_chunk(end, offset, logical_chunk);
             {
                 PrefillActivity activity;
                 elapsed += plain.prefill(chunk);
             }
             offset += chunk.count;
-            co_yield PrefillProgress{{static_cast<std::size_t>(offset - reused), elapsed, 0.0, elapsed}};
+            co_yield PrefillProgress{{static_cast<std::size_t>(offset - reused), elapsed, 0.0, elapsed},
+                offset == system_tokens || offset == stable_tokens};
         }
         if (output.stopped()) co_return;
         auto token = plain.first_token();
@@ -309,12 +344,11 @@ struct Native {
     Generation speculate(InferenceRequest& input, InferenceOutput& output, std::size_t reused,
                          const Tensor& restored, Hidden* last_hidden) {
         if (!predictor_execution) throw std::invalid_argument("predictor executor is unavailable");
-        const auto chunk_size = budget.prefill(input.prompt.size() - reused, config.generation.prefill_chunk_size,
-            info.prefill_row_bytes, state.position() > 0, config.prefill_chunk_auto);
-        const auto logical_chunk = prefill_span(model, state, weights, budget, input.prompt.size(), chunk_size, reused,
+        const auto [chunk_size, borrow_ms] = plan_prefill(input.prompt.size() - reused);
+        const auto logical_chunk = prefill_span(model, state, budget, input.prompt.size(), chunk_size, reused,
             prefix_boundary, prepared && prepared->transformed());
         return generate_mtp(model, state, executor, *predictor_execution, weights, budget, source,
-            mtp_state, input, output, logical_chunk, chunk_size, prepared ? &*prepared : nullptr, reused, restored,
+            mtp_state, input, output, logical_chunk, chunk_size, borrow_ms, prepared ? &*prepared : nullptr, reused, restored,
             last_hidden, prefix_boundary, config.device, forward_options, config.profile_mtp, config.decode_graph.enabled);
     }
 };
@@ -344,13 +378,13 @@ Generation generate_session(Native& ops, InferenceRequest& request, InferenceOut
         restored = session_cache.restore_best(state, ops.executor, ops.weights, ops.budget,
             use_mtp ? mtp : nullptr, cache_plan.session_id, prompt, plan.stable_prefix_tokens, input_key);
     }
+    require_cached_prefix(cache_plan.minimum_cached_tokens, restored.tokens);
     if (restored.tokens || use_mtp)
         ops.graph.invalidate();
     if (!restored.tokens) ops.reset();
     std::vector<int64_t> history = prompt;
     Tensor last_target_hidden;
     std::size_t last_snapshot = 0;
-    bool initial_snapshot_attempted = false;
     const auto snapshot = [&] {
         const auto position = state.position();
         if (!caching || output.result.cancelled ||
@@ -368,13 +402,7 @@ Generation generate_session(Native& ops, InferenceRequest& request, InferenceOut
     while (auto step = sequence.next()) {
         auto& event = step.value;
         if (auto *progress = event ? std::get_if<PrefillProgress>(&*event) : nullptr;
-            progress && !use_mtp && caching &&
-            progress->timing.prompt_tokens + restored.tokens == prefix_boundary)
-            snapshot();
-        if (auto *progress = event ? std::get_if<PrefillProgress>(&*event) : nullptr;
-            progress && progress->session_boundary && use_mtp && caching &&
-            !initial_snapshot_attempted) {
-            initial_snapshot_attempted = true;
+            progress && progress->session_boundary && caching) {
             snapshot();
         }
         if (auto *delta = event ? std::get_if<OutputDelta>(&*event) : nullptr) {
@@ -410,8 +438,6 @@ Generation generate_request(Native& ops, InferenceRequest& request, InferenceOut
         throw std::invalid_argument("prefill chunk size must be positive");
     if (prepared && prepared->token_ids != prompt)
         throw std::invalid_argument("prepared prompt token IDs disagree");
-    if (prepared && prepared->image_mask && prepared->image_mask.defined())
-        throw std::invalid_argument("model cannot apply an image participation mask");
     const auto occupied =
         static_cast<int64_t>(prompt.size()) +
         (prepared && prepared->transformed() ? prepared->decode_position_delta : 0);

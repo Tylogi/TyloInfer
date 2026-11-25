@@ -4,6 +4,7 @@
 #include "api/errors.h"
 #include "api/http.h"
 #include "api/failure.h"
+#include "api/models.h"
 #include "hub/hub.h"
 #include "media/media.h"
 #include "sessions/sessions.h"
@@ -213,8 +214,12 @@ int run(const Config& config, const std::atomic<bool>& stop_requested, EngineFac
     if (const auto* ca = std::getenv("SSL_CERT_FILE"); ca && *ca) hub_network.ca = fs::u8path(ca);
     Hub hub(data_dir, std::move(hub_network));
     const std::string backend = factory.backend;
-    EngineInstances instances(models, storage, std::move(factory));
     RuntimePolicies policies(storage);
+    const auto ssd_kv_directory = data_dir / "qsa-kv";
+    EngineInstances instances(models, storage, std::move(factory), [&](const ModelCatalog::Artifact& artifact) {
+        LoadPolicy policy;
+        return std::pair{model_load_options(artifact, policies, json::object(), backend, ssd_kv_directory), policy};
+    }, policies.mtp_switch());
     RuntimeProfiles profiles(storage, models);
     PrefixCache prefix_cache(storage, models, instances);
     VoiceOutput voice(config.data_dir);
@@ -223,7 +228,8 @@ int run(const Config& config, const std::atomic<bool>& stop_requested, EngineFac
     Jobs jobs(storage, [](std::exception_ptr exception) { return describe_failure(exception).detail; });
     auto streams = std::make_shared<std::atomic<std::size_t>>(0);
     Services services{instance, auth, storage, models, instances, jobs, sessions, media, hub,
-        policies, profiles, prefix_cache, voice, config.host, config.port, backend, streams};
+        policies, profiles, prefix_cache, voice, config.host, config.port, backend, ssd_kv_directory,
+        std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count(), streams};
     httplib::Server http;
     http.set_socket_options([](socket_t socket) {
         // A public listener must fail on conflicts, not share traffic via SO_REUSEPORT.
@@ -235,7 +241,7 @@ int run(const Config& config, const std::atomic<bool>& stop_requested, EngineFac
         if (!httplib::set_socket_opt(socket, SOL_SOCKET, option, 1))
             throw std::runtime_error("cannot configure exclusive HTTP listener");
     });
-    http.new_task_queue = [] { return new httplib::ThreadPool(http_workers, 0, 32); };
+    http.new_task_queue = [] { return new httplib::ThreadPool(http_initial_workers, http_max_workers, http_stream_limit); };
     // Uploads are the only large payloads; the pre-routing check keeps every other route at the small cap.
     http.set_payload_max_length(Media::max_bytes);
     http.set_read_timeout(5);

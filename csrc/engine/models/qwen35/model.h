@@ -37,17 +37,22 @@ struct Linear {
     ::tyloi::models::Ffn ffn;
 };
 
+struct LoopMix {
+    Tensor attention, attention_bias, ffn, ffn_bias;
+};
+
 struct Layer {
     std::variant<Full, Linear> weights;
     tyloi::Device device;
+    std::shared_ptr<const LoopMix> loop_mix;
 
     template<class Visitor>
     void visit_tensors(Visitor visit) {
         const auto add = [&](Tensor& value) { if (value.defined()) visit(value); };
         const auto group = [&](std::vector<Tensor>& values) { for (auto& value : values) add(value); };
         const auto mlp_fields = [&](auto&& walk, Mlp& mlp) -> void {
-            group(mlp.gate_up);
-            add(mlp.down);
+            group(mlp.gate_up());
+            add(mlp.down());
             if (mlp.important_neurons) walk(walk, *mlp.important_neurons);
         };
         std::visit([&](auto& block) {

@@ -56,7 +56,7 @@ describe('RuntimeProvider 故障状态', () => {
     vi.restoreAllMocks();
     vi.mocked(studioStatus).mockResolvedValue(null);
     vi.mocked(studioCredential).mockResolvedValue('');
-    vi.spyOn(runtimeApi, 'runtimeInstances').mockResolvedValue([]);
+    vi.spyOn(runtimeApi, 'runtimeInstances').mockResolvedValue({ data: [] });
     vi.spyOn(jobsApi, 'jobs').mockResolvedValue([]);
     vi.spyOn(modelsApi, 'modelArtifacts').mockResolvedValue([]);
     vi.spyOn(runtimeApi, 'voiceOutputComponent').mockResolvedValue({} as Awaited<ReturnType<typeof runtimeApi.voiceOutputComponent>>);
@@ -203,7 +203,7 @@ describe('RuntimeProvider 故障状态', () => {
     const loading = { id: 'instance-a', model: 'test-model', state: 'loading', devices: [],
       active_sessions: 0, queued_requests: 0 } as RuntimeInstance;
     vi.mocked(jobsApi.jobs).mockResolvedValue([activeJob]);
-    vi.mocked(runtimeApi.runtimeInstances).mockResolvedValue([loading]);
+    vi.mocked(runtimeApi.runtimeInstances).mockResolvedValue({ data: [loading] });
     vi.spyOn(jobsApi, 'streamJobEvents').mockImplementation(() => new Promise<void>(() => {}));
     const view = render(<RuntimeProvider><RuntimeFixture /></RuntimeProvider>);
     try {
@@ -214,7 +214,7 @@ describe('RuntimeProvider 故障状态', () => {
       expect(useJobStore.getState().activeJobIds).toEqual([]);
       expect(capturedRuntime.runtime?.runtime_state).toBe('loading');
       const calls = vi.mocked(runtimeApi.runtimeInstances).mock.calls.length;
-      vi.mocked(runtimeApi.runtimeInstances).mockResolvedValue([]);
+      vi.mocked(runtimeApi.runtimeInstances).mockResolvedValue({ data: [] });
       await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
       expect(runtimeApi.runtimeInstances).toHaveBeenCalledTimes(calls + 1);
       expect(capturedRuntime.runtime?.runtime_state).toBe('idle');

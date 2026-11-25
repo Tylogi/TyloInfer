@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
+#include <memory>
 #include <span>
 
 namespace tyloi::ops {
@@ -21,9 +22,12 @@ inline Tensor storage_view(const Tensor& arena, std::size_t offset,
 void bind_kv_chunk(Tensor keys, Tensor values, std::size_t index,
     const Tensor& key_chunk, const Tensor& value_chunk);
 
+struct KvGatherUploadFence;
+
 struct KvGatherWorkspace {
     Tensor rows, upload, host, descriptors, device_descriptors;
     std::int64_t heads = 1, key_width = 0;
+    mutable std::shared_ptr<KvGatherUploadFence> upload_fence;
 };
 
 struct KvGatherRow {
@@ -32,7 +36,7 @@ struct KvGatherRow {
 };
 
 // Copies CPU rows into pinned staging before submission; returns uploaded bytes.
-// The caller waits for the prior consumer before reusing the fixed workspace.
+// The caller orders GPU consumers before reuse, and the backend protects pinned uploads.
 std::size_t gather_kv(std::span<const KvGatherRow> rows, const KvGatherWorkspace& workspace);
 
 } // namespace tyloi::ops

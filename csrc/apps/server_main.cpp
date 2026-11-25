@@ -25,6 +25,7 @@ tyloi::server::EngineFactory native_engine_factory() {
 #if defined(TYLOINFER_SERVER_CUDA) || defined(TYLOINFER_SERVER_METAL)
 #ifdef TYLOINFER_SERVER_CUDA
     factory.backend = "cuda";
+    factory.d1_decisions = true;
 #else
     factory.backend = "metal";
 #endif
@@ -40,12 +41,19 @@ tyloi::server::EngineFactory native_engine_factory() {
     factory.load = [](const std::filesystem::path& path, const tyloi::server::LoadOptions& request) {
         tyloi::engine::EngineOptions options;
 #ifdef TYLOINFER_SERVER_CUDA
-        options.device = tyloi::Device(tyloi::DeviceType::cuda, 0);
+        options.device = tyloi::Device(tyloi::DeviceType::cuda, request.device_index);
 #else
         options.device = tyloi::Device(tyloi::DeviceType::metal, 0);
 #endif
         options.model_path = tyloi::server::path_utf8(path);
+        options.gguf_companions = request.gguf_companions;
+        options.dflash2_draft_path = tyloi::server::path_utf8(request.dflash2_draft);
         options.context_size = request.context_size;
+        options.prefill_chunk_size = request.prefill_chunk_size;
+        options.continuous_batching = request.continuous_batching;
+        options.yarn_context_extension = request.yarn_context_extension;
+        options.jev_full_vram = request.jev_full_vram;
+        options.kv = request.kv;
         return tyloi::engine::load(std::move(options));
     };
 #endif

@@ -113,7 +113,7 @@ bool read_sequential_files(const std::vector<RamKvReadInto>& requests,std::uint6
         }
     };
     try {
-        static thread_local tyloi::HostParallelPool readers;
+        static tyloi::HostParallelPool readers;
         readers.run(0,static_cast<std::int64_t>(groups.size()),1,int(threads),read_group);
     }catch(...) {
         completed=done.load(std::memory_order_relaxed);
@@ -326,9 +326,39 @@ struct RamKvStore::Impl {
     std::size_t ram_bytes()const {
         return counters.ram_bytes;
     }
+    RamPressurePlan plan_fixed(std::size_t budget,bool ssd_enabled)const {
+        RamPressurePlan result;
+        result.budget_bytes=budget;result.ram_bytes=counters.ram_bytes;result.tokens=counters.tokens;
+        std::array<Lru::const_iterator,3> next{higher_lru[0].begin(),higher_lru[1].begin(),tq4_lru.begin()};
+        while(!result.fits()) {
+            std::optional<unsigned> oldest;
+            for(unsigned tier=0;tier<next.size();++tier) {
+                const auto end=lru_for(tier).end();
+                auto& it=next[tier];
+                while(it!=end && entries[it->second].image.use_count()!=1) {
+                    result.needs_readers=true;
+                    ++it;
+                }
+                if(it!=end && (!oldest || *it<*next[*oldest]))oldest=tier;
+            }
+            if(!oldest)break;
+            if(!ssd_enabled){result.needs_ssd=true;break;}
+            const auto tier=*oldest;
+            const auto from=RamKvTier(tier);
+            const auto id=(next[tier]++)->second;
+            const auto bytes=entries[id].image->bytes();
+            if(result.actions.empty() || result.actions.back().from!=from)
+                result.actions.push_back({from,RamKvTier::Ssd});
+            auto& action=result.actions.back();
+            action.blocks.push_back(id);action.tokens+=4;action.saved_bytes+=bytes;
+            result.ram_bytes-=bytes;result.tokens[tier]-=4;result.tokens[3]+=4;
+        }
+        return result;
+    }
     RamPressurePlan plan(std::size_t budget,const RamPressureConfig& policy)const {
         if(!policy.quantize_tokens || policy.quantize_tokens%4 || unsigned(policy.canonical_tier)>2)
             throw std::invalid_argument("QSA RAM quantization batch must contain complete four-token blocks");
+        if(!policy.adaptive_precision)return plan_fixed(budget,policy.ssd_enabled);
         RamPressurePlan result;result.budget_bytes=budget;result.ram_bytes=counters.ram_bytes;result.tokens=counters.tokens;
         const auto floors=ram_precision_floors(4*std::uint64_t(entries.size()),budget,precision_bytes,policy.canonical_tier,policy.quantize_tokens);
         result.minimum_fp16=floors[0];result.minimum_affine8=floors[1];
@@ -567,7 +597,7 @@ RamPressurePlan RamKvStore::maintain(std::size_t budget,bool allow_ssd) {
                s.entries[id].image.use_count()>references[i]+1)
                 return s.observed(budget,true,allow_ssd);
         }
-        if(action.from==RamKvTier::Fp16 || action.from==RamKvTier::Affine8) {
+        if(action.to!=RamKvTier::Ssd && (action.from==RamKvTier::Fp16 || action.from==RamKvTier::Affine8)) {
             // Appends can raise a protected floor while the codec runs.
             // Check the live population against the same target budget.
             const auto floors=ram_precision_floors(4*std::uint64_t(s.entries.size()),budget,
@@ -634,7 +664,8 @@ RamKvImagePtr RamKvStore::Impl::admit_loaded(std::size_t id,const Entry& origina
         if(id>=s.entries.size() || s.entries[id].generation!=original.generation || s.entries[id].tier!=RamKvTier::Ssd)return image;
         auto used=s.ram_bytes();
         if(bytes>budget)return image;
-        for(const auto& [access,victim]:s.tq4_lru) {
+        const auto& victims_lru=s.lru_for(s.config.pressure.adaptive_precision?2u:unsigned(tier));
+        for(const auto& [access,victim]:victims_lru) {
             if(used<=budget-bytes || access>=original.access)break;
             const auto& e=s.entries[victim];if(e.image.use_count()!=1)continue;
             victims.emplace_back(victim,e);used-=e.image->bytes();
@@ -677,10 +708,11 @@ RamKvImagePtr RamKvStore::Impl::admit_loaded(std::size_t id,const Entry& origina
     index.commit();
     for(std::size_t i=0;i<victims.size();++i) {
         auto& e=s.entries[victims[i].first];s.account_precision(e,-1);
-        s.tq4_lru.erase(e.lru);e.lru={};
+        const auto previous_tier=unsigned(e.tier);
+        s.lru_for(previous_tier).erase(e.lru);e.lru={};
         e.image.reset();e.tier=RamKvTier::Ssd;e.backing=backing[i];e.generation=changes[i].generation;
         s.account_precision(e,1);
-        s.counters.ram_bytes-=victims[i].second.image->bytes();s.counters.tokens[2]-=4;s.counters.tokens[3]+=4;
+        s.counters.ram_bytes-=victims[i].second.image->bytes();s.counters.tokens[previous_tier]-=4;s.counters.tokens[3]+=4;
         ++s.counters.spilled_blocks;
         if(!victims[i].second.backing)s.counters.ssd_written_bytes+=victims[i].second.image->bytes();
         else if(victims[i].second.backing->store!=s.config.session_ssd)s.counters.prefix_reused_bytes+=victims[i].second.image->bytes();
@@ -913,12 +945,17 @@ std::size_t RamKvStore::release_idle_metadata() {
     const auto bytes=s.entries.capacity()*sizeof(Impl::Entry);
     std::vector<Impl::Entry>().swap(s.entries);return bytes;
 }
+bool RamKvStore::has_spilled_blocks() const {
+    auto& s = *impl_;
+    std::lock_guard lock(s.mutex);
+    return s.counters.tokens[static_cast<unsigned>(RamKvTier::Ssd)] != 0;
+}
 RamKvStoreStats RamKvStore::stats()const {
     auto& s=*impl_;std::lock_guard<std::mutex> lock(s.mutex);auto result=s.counters;
     result.blocks=s.entries.size();
     if(s.config.session_ssd)result.session_disk_bytes=s.config.session_ssd->stats().disk_bytes;
     result.resident_target_bytes=ram_precision_target(result.blocks,s.precision_bytes,
-        s.config.pressure.canonical_tier,s.config.pressure.quantize_tokens);
+        s.config.pressure.canonical_tier,s.config.pressure.quantize_tokens,s.config.pressure.adaptive_precision);
     return result;
 }
 MicroblockImage RamKvSnapshotBlock::read()const {
@@ -1019,6 +1056,11 @@ void RamKvStore::restore(const RamKvSnapshot& state,std::size_t budget,bool borr
             src.image->key_bits==affine8_tag && src.image->value_bits==affine8_tag?RamKvTier::Affine8:RamKvTier::Tq4):
             src.backing->tier;
     };
+    const auto encoding_tier=[&](std::size_t id) {
+        const auto target=metadata[id].tier;
+        if(target!=RamKvTier::Ssd)return target;
+        return s.config.pressure.adaptive_precision?RamKvTier::Tq4:actual_tier(state.blocks[id]);
+    };
     std::size_t maximum_source=0;
     for(std::size_t id=0;id<metadata.size();++id)
         maximum_source=std::max({maximum_source,metadata[id].bytes[0],source_bytes(state.blocks[id])});
@@ -1040,7 +1082,7 @@ void RamKvStore::restore(const RamKvSnapshot& state,std::size_t budget,bool borr
             if(full && charge>staging_limit-staged)break;
             staged+=charge;
             if(read) {
-                const auto actual=unsigned(actual_tier(src));const auto desired=std::min(unsigned(target),2u);
+                const auto actual=unsigned(actual_tier(src));const auto desired=unsigned(encoding_tier(end));
                 for(unsigned tier=1;tier<=desired;++tier)if(actual<tier)++conversions[tier-1];
             }
             ++end;
@@ -1076,7 +1118,7 @@ void RamKvStore::restore(const RamKvSnapshot& state,std::size_t budget,bool borr
         for(unsigned tier=0;tier<3;++tier) {
             std::vector<RamKvImagePtr> source;std::vector<std::size_t> ids;
             for(std::size_t j=0;j<count;++j)if(images[j]) {
-                const auto target=metadata[begin+j].tier==RamKvTier::Ssd?RamKvTier::Tq4:metadata[begin+j].tier;
+                const auto target=encoding_tier(begin+j);
                 const auto& src=state.blocks[begin+j];
                 // SSD is a placement, not an encoding. A RAM-only paged
                 // decoder may own the retained SSD image in a host buffer.
@@ -1095,7 +1137,7 @@ void RamKvStore::restore(const RamKvSnapshot& state,std::size_t budget,bool borr
             const auto id=begin+j;const auto& src=state.blocks[id];const auto target=metadata[id].tier;
             if(target==RamKvTier::Ssd) {
                 if(!backing[j]) {
-                    backing[j]=s.spill({images[j],{},src.bytes,0,src.access,RamKvTier::Tq4});
+                    backing[j]=s.spill({images[j],{},src.bytes,0,src.access,encoding_tier(id)});
                     written_bytes+=backing[j]->key_bytes+backing[j]->value_bytes;
                 }
                 entries.push_back({{},backing[j],src.bytes,0,src.access,target});

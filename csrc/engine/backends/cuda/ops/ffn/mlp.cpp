@@ -303,17 +303,30 @@ const tyloi::NvqTensor* nvq_of(const ::tyloi::Tensor& linear) {
 }  // namespace
 #endif
 
-std::optional<DenseTensor> Mlp::prefill_residual(const Projector& project,
+std::optional<DenseTensor> Mlp::project_residual(const Projector& project,
         CudaProfiler& profiler, const DenseTensor& input, const DenseTensor& residual) const {
-    if (activation != ActivationKind::silu_gated || swiglu_limit > 0 ||
+    if (activation != ActivationKind::silu_gated || swiglu_limit > 0 || parallel() ||
         !input.is_cuda() || input.scalar_type() != kFloat16 || !input.is_contiguous() ||
-        input.dim() != 2 || input.size(0) <= 32 || input.size(1) <= 0 ||
+        input.dim() != 2 || (input.size(0) != 1 && input.size(0) <= 32) || input.size(1) <= 0 ||
         residual.device() != input.device() || residual.scalar_type() != kFloat16 ||
         !residual.is_contiguous() || residual.sizes() != input.sizes() ||
         !down || down.dim() != 2 || gate_up.layers.size() != 2 || gate_up.outs.size() != 2 ||
         gate_up.outs[0] != gate_up.outs[1] || gate_up.outs[0] != down.size(1) ||
         down.device() != input.device() || down.size(0) != residual.size(1)) return std::nullopt;
     const auto* ggml = down.representation<GgmlQuantizedTensor>();
+    if (input.size(0) == 1) {
+        if (!ggml || !gguf::supports_gated_residual(*ggml)) return std::nullopt;
+        auto parts = profiler.measure("ffn.gate_up", [&] { return project.run(gate_up, input); });
+        return profiler.measure("ffn.down_residual", [&] {
+            const auto& gate = parts[0];
+            const auto& up = parts[1];
+            if (gate.scalar_type() == kFloat16 && up.scalar_type() == kFloat16 &&
+                gate.is_contiguous() && up.is_contiguous())
+                return gguf::gated_residual(*ggml, gate, up, residual);
+            auto output = project.gated(down, up, gate, InputGateMode::Silu);
+            return acc_cuda(residual, output.to(kFloat16).contiguous());
+        });
+    }
     const auto* fp8 = down.representation<ChannelFp8Tensor>();
     const auto* trellis = down.representation<encoding::TqTensor>();
     const bool decode_weight = down.representation<DenseTensor>() ||

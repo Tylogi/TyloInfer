@@ -2,13 +2,13 @@
 #include "../linear.h"
 namespace tyloi::cuda::gguf::stream_plan_detail {
 struct Header {std::uint64_t count;std::uint32_t abort;int group_count;};
-__device__ __forceinline__ void read_header(const StreamPlanSnapshot& p,Header& state) {
+__device__ __forceinline__ void read_header(const StreamPlanSnapshot& p,Header& state,bool cancelled=false) {
     if(threadIdx.x)return;
     const auto* source=static_cast<const std::uint64_t*>(p.mapped);
     auto* destination=static_cast<std::uint64_t*>(p.snapshot);
     state.count=source[0];const bool empty=state.count==~std::uint64_t(0);
     if(empty)state.count=0;
-    state.abort=*reinterpret_cast<const volatile std::uint32_t*>(p.cancelled) || state.count>p.capacity;
+    state.abort=cancelled || *reinterpret_cast<const volatile std::uint32_t*>(p.cancelled) || state.count>p.capacity;
     destination[0]=state.abort?0:state.count;destination[1]=source[1];
     destination[2]=state.abort?1u:empty?2u:0u;destination[3]=state.abort || empty?0:source[3];
     state.group_count=p.host_groups?p.host_groups[0].count:0;

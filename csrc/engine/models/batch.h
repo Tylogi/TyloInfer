@@ -4,6 +4,7 @@
 #include "engine/requests/result.h"
 #include "engine/metrics.h"
 #include "engine/generation/sequence.h"
+#include "engine/generation/prefill/budget.h"
 #include "engine/models/input.h"
 
 #include <cstdint>
@@ -57,8 +58,12 @@ public:
     virtual BatchGrowth initial_growth_bytes() const = 0;
     /** Initialize request backing after runtime admission. */
     virtual void initialize() = 0;
+    /** Reset the sequence after pausing its Graph, retaining reusable backing. */
+    virtual void reset_for_next_request() { initialize(); }
     /** Return backing required for the next token span. */
     virtual BatchGrowth prefill_growth_bytes(std::int64_t tokens) const = 0;
+    /** Peak extra per-request memory on the primary batch device. */
+    virtual engine::PrefillWorkspaceBytes prefill_workspace_bytes(std::int64_t) const { return {}; }
 };
 
 /** Describe one active request, including rows paused by the scheduler. */
@@ -66,6 +71,18 @@ struct BatchRow {
     BatchState* state;
     std::int64_t token, position, remaining;
     bool eligible, greedy;
+};
+
+struct VerificationRow {
+    std::vector<std::int64_t> tokens;
+    std::int64_t remaining;
+};
+
+struct BatchGrowthRow {
+    BatchState* state;
+    std::int64_t tokens;
+    const Tensor* verification_ids = nullptr;
+    std::int64_t confirmed = 0;
 };
 
 /** Own batch computation and graph state; request scheduling stays in the Engine. */
@@ -78,6 +95,8 @@ public:
         BatchGrowth growth;
         /** Whether the captured layout must be rebuilt. */
         bool rebuild = false;
+        /** Whether capture publishes an installed boundary before first replay. */
+        bool restores_routed_on_install = false;
     };
     virtual ~Batch() = default;
     /** Plan batch-wide backing before initialization. */
@@ -98,6 +117,8 @@ public:
     virtual void activate(BatchState&) {}
     /** Release a request before its numerical state is destroyed. */
     virtual void release(BatchState&) {}
+    /** Leave the replay layout without releasing the captured program. */
+    virtual bool pause_decode(BatchState&) { return false; }
     /** Resume the aggregate state after prompt processing. */
     virtual void resume(std::int64_t) {}
     /** Update aggregate state after requests are retired. */
@@ -106,16 +127,24 @@ public:
     virtual void recover() {}
     /** Plan backing needed before preparing the active decode rows. */
     virtual BatchGrowth decode_growth(std::span<const BatchRow>) const { return {}; }
+    /** Plan one set of token spans, including any capacity shared by its requests. */
+    virtual BatchGrowth step_growth(std::span<const BatchGrowthRow>, const ForwardOptions&) const;
+    /** Submit immutable host row reads before waiting on weight residency. */
+    virtual void prefetch_decode_rows(std::span<const BatchRow>) {}
     /** Prepare active rows after their backing has been admitted. */
     virtual void prepare_decode(std::span<const BatchRow>) {}
     /** Return numerical workspace bytes per prompt row for runtime admission. */
     virtual std::size_t prefill_row_bytes() const = 0;
+    /** Persistent allocations and returned outputs support a scoped scratch loan. */
+    virtual bool supports_prefill_workspace_loan() const { return false; }
     /** Compute independent prompt spans in row order, yielding resource boundaries. */
     virtual StepSequence<std::vector<Decoded>> prefill(std::vector<BatchState*> states,
         std::vector<Tensor> ids) = 0;
-    /** Compute ragged speculative target rows when the batch supports it. */
+    /** Compute ragged speculative target rows from host IDs. */
     virtual StepSequence<std::vector<Decoded>> verify(std::vector<BatchState*>,
-        std::vector<Tensor>) { throw std::logic_error("batched MTP verification is unsupported"); }
+        std::vector<Tensor>, std::span<const VerificationRow>) {
+        throw std::logic_error("batched MTP verification is unsupported");
+    }
     /** Compute one ordinary decode step for each supplied row. */
     virtual Tensor decode(std::span<const BatchRow> rows, Tensor ids,
         const Tensor& host_ids) = 0;
@@ -123,7 +152,9 @@ public:
     virtual tyloi::StepSequence<std::unique_ptr<Plan>> plan(std::span<const BatchRow> rows, bool greedy) = 0;
     /** Execute an admitted graph, returning no result when ordinary decode is required. */
     virtual StepSequence<std::optional<Tensor>> capture(std::span<const BatchRow> rows,
-        const Tensor& ids, const Tensor& host_ids, bool greedy, const Plan& plan) = 0;
+        const Tensor& host_ids, bool greedy, const Plan& plan) = 0;
+    /** Report transient backing needed to leave the captured cache layout. */
+    virtual BatchGrowth graph_exit_growth() const { return {}; }
     /** Retire graphs before releasing or changing request backing. */
     virtual void clear() = 0;
     /** Report numerical graph capture and replay metrics. */

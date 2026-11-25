@@ -32,6 +32,42 @@
 #include "engine/ops/ops.h"
 
 namespace {
+struct GgufProjectionBucket {
+    const tyloi::GgmlQuantizedTensor* first;
+    std::vector<std::size_t> positions;
+};
+
+std::vector<GgufProjectionBucket> group_gguf_inputs(std::span<const tyloi::Tensor> weights) {
+    std::vector<GgufProjectionBucket> buckets;
+    for (std::size_t i = 0; i < weights.size(); ++i) {
+        const auto* weight = weights[i].representation<tyloi::GgmlQuantizedTensor>();
+        if (!weight || !weight->packed.is_cuda() || weight->correction) continue;
+        auto bucket = std::ranges::find_if(buckets, [&](const GgufProjectionBucket& item) {
+            return item.first->packed.device() == weight->packed.device() &&
+                item.first->neuron_len == weight->neuron_len &&
+                tyloi::cuda::gguf::same_input_basis(*item.first, *weight);
+        });
+        if (bucket == buckets.end()) buckets.push_back({weight, {i}});
+        else bucket->positions.push_back(i);
+    }
+    std::erase_if(buckets, [](const auto& bucket) { return bucket.positions.size() < 2; });
+    return buckets;
+}
+
+void project_gguf_inputs(std::span<const tyloi::Tensor> weights,
+        std::span<const GgufProjectionBucket> buckets, const tyloi::DenseTensor& input,
+        std::vector<tyloi::DenseTensor>& output) {
+    for (const auto& bucket : buckets) {
+        std::vector<tyloi::GgmlQuantizedTensor> group;
+        group.reserve(bucket.positions.size());
+        for (const auto i : bucket.positions)
+            group.push_back(*weights[i].representation<tyloi::GgmlQuantizedTensor>());
+        auto result = tyloi::cuda::gguf::project_group(group, input);
+        for (std::size_t i = 0; i < result.size(); ++i)
+            output[bucket.positions[i]] = std::move(result[i]);
+    }
+}
+
 #if TYLOINFER_ENABLE_MFQ_COMPAT
 bool extend_rows(tyloi::DenseTensor& first, const tyloi::DenseTensor& next) {
     if (!first.defined() || !next.defined() || !first.is_contiguous() || !next.is_contiguous() ||
@@ -797,7 +833,7 @@ bool Projector::grouped(std::span<const ::tyloi::Tensor> weights) const {
         all_nint = false;
 #endif
     }
-    return tq_count >= 2 || all_nint || all_fp8 || all_gguf;
+    return tq_count >= 2 || all_nint || all_fp8 || all_gguf || !group_gguf_inputs(weights).empty();
 }
 
 std::vector<::tyloi::DenseTensor> Projector::run(
@@ -871,6 +907,7 @@ std::vector<::tyloi::DenseTensor> Projector::run(
             outputs[projections.indices[i]] = std::move(grouped[j++]);
             if (projections.joined && i == 0) i += projections.prefix - 1;
         }
+        project_gguf_inputs(projections.weights, group_gguf_inputs(projections.weights), x, outputs);
         for (size_t i = 0; i < projections.weights.size(); ++i) {
             if (projections.joined && i > 0 && i < projections.prefix) {
                 continue;
@@ -888,7 +925,8 @@ std::vector<::tyloi::DenseTensor> Projector::run(
 
     if (!projections.group.nint_grouped && !projections.group.layers.empty() &&
             x.is_cuda() && (x.numel() / x.size(-1) > 8 ||
-                projections.group.layers.front().representation<tyloi::GgmlQuantizedTensor>())) {
+                projections.group.layers.front().representation<tyloi::GgmlQuantizedTensor>() ||
+                !group_gguf_inputs(weights).empty())) {
         return join(run(projections.group, x));
     }
     if (projections.group.nint_grouped && x.is_cuda() &&
@@ -941,6 +979,18 @@ std::vector<::tyloi::DenseTensor> Projector::run(
     if (!x.defined() || x.dim() < 1)
         throw std::invalid_argument("projection input must have a last dimension");
     check_projection_device(weight, x.device());
+    if (x.dim() == 3 && gate.dim() == 4) {
+        if (gate.size(0) != x.size(0) || gate.size(1) != x.size(1) ||
+                !gate.size(3) || x.size(2) % gate.size(3) || x.size(2) / gate.size(3) != gate.size(2))
+            throw std::invalid_argument("projection head gate shape does not match input");
+        if (mmq_.mode == KlMmqMode::Default && (mode == InputGateMode::Sigmoid || mode == InputGateMode::Silu)) {
+            if (const auto* ggml = weight.representation<GgmlQuantizedTensor>()) {
+                auto output = gguf::project_gated(*ggml, x, gate, mode == InputGateMode::Silu);
+                if (output.defined()) return output;
+            }
+        }
+        gate = gate.contiguous().reshape(x.sizes());
+    }
     auto width = x.size(-1);
     const auto* shards = weight.representation<tyloi::ShardedTensor>();
     if ((!shards || shards->axis == TensorParallelAxis::Output) &&
@@ -988,6 +1038,12 @@ std::vector<::tyloi::DenseTensor> Projector::run(
     }
     if (!(mode == InputGateMode::Sigmoid || mode == InputGateMode::Silu))
         throw std::runtime_error("input gate mode must be sigmoid or SiLU");
+    if (mmq_.mode == KlMmqMode::Default) {
+        if (const auto* ggml = weight.representation<GgmlQuantizedTensor>()) {
+            auto output = gguf::project_gated(*ggml, x, gate, mode == InputGateMode::Silu);
+            if (output.defined()) return output;
+        }
+    }
     auto local_gate = gate.to(x.scalar_type());
     auto gated = mode == InputGateMode::Sigmoid
         ? x * ::tyloi::cuda::sigmoid(local_gate)
@@ -1024,6 +1080,14 @@ std::vector<::tyloi::DenseTensor> Projector::run(
         for (const auto& layer : group.layers)
             weights.push_back(*layer.representation<tyloi::GgmlQuantizedTensor>());
         return gguf::project_group(weights, std::move(x));
+    }
+    const auto gguf_buckets = group_gguf_inputs(group.layers);
+    if (!gguf_buckets.empty()) {
+        std::vector<::tyloi::DenseTensor> outputs(group.layers.size());
+        project_gguf_inputs(group.layers, gguf_buckets, x, outputs);
+        for (std::size_t i = 0; i < outputs.size(); ++i)
+            if (!outputs[i].defined()) outputs[i] = run(group.layers[i], x);
+        return outputs;
     }
     if (x.numel() / x.size(-1) > 8 && !group.layers.empty() &&
         std::all_of(group.layers.begin(), group.layers.end(), [&](const auto& layer) {

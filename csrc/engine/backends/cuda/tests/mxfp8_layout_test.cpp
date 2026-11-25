@@ -1,6 +1,9 @@
-#include "engine/weights/mx.h"
-#include "mfq_cuda_quant_ops.h"
-#include "mfq_cuda_moe_ops.h"
+#include "engine/weights/encoding/mx/blob.h"
+#include "engine/weights/prepare/quant.h"
+#include "engine/backends/cuda/ops/projection/quant.h"
+#include "engine/backends/cuda/ops/projection/mx/tensor.h"
+#include "engine/backends/cuda/ops/ffn/experts/launch.h"
+#include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/native/tensor/backend.h"
 #include <array>
 #include <cmath>
@@ -50,7 +53,7 @@ void check(int block_rows,int block_columns,int outputs,int width,int groups=1,
         const auto raw=uint8_t((i*37+11)%240);blob.push_back((raw&127)==127?uint8_t(raw-1):raw);
     }
     for(int i=0;i<scale_rows*scale_columns;++i)blob.push_back(uint8_t(119+(i*7)%5));
-    auto cpu=unpack_mxfp8(blob);
+    auto cpu=tyloi::mxfp8::unpack(blob);
     require(cpu.block_rows==block_rows && cpu.block_columns==block_columns,"MXFP8 scale block was discarded");
     auto weight=to_device_mxfp8(cpu,true);
     if(shifted) {
@@ -242,7 +245,7 @@ void benchmark_native_mxfp8(Mxfp8BenchPath path,Mxfp8BenchBatch batch=Mxfp8Bench
         }
         auto values=tb::tensor(bytes).reshape({outputs,width}).to(tyloi::kCUDA);
         auto scales=tb::full({(outputs+31)/32,width/32},127,options);
-        Mxfp8Weight weight;weight.values=values;weight.scales=scales;
+        tyloi::Mxfp8Tensor weight;weight.values=values;weight.scales=scales;
         weight.out=outputs;weight.neuron_len=width;
         CudaProfiler profiler;
         const std::vector<int> row_counts=prefill?std::vector<int>{128,1024,4080}:
@@ -284,6 +287,10 @@ void benchmark_native_mxfp8(Mxfp8BenchPath path,Mxfp8BenchBatch batch=Mxfp8Bench
     }
 }
 int main(int argc,char** argv) try {
+    int devices = 0;
+    if (cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0) return 77;
+    tyloi::cuda::Executor executor({}, mfq_current_cuda_device());
+    const auto execution = executor.enter();
     if(argc==2 && std::string(argv[1])=="--bench-decode") {benchmark_native_mxfp8(Mxfp8BenchPath::PackedSimt);return 0;}
     if(argc==2 && std::string(argv[1])=="--bench-decode-tc") {benchmark_native_mxfp8(Mxfp8BenchPath::PackedTensorCore);return 0;}
     if(argc==2 && std::string(argv[1])=="--bench-native-prefill") {benchmark_native_mxfp8(Mxfp8BenchPath::PackedTensorCore,Mxfp8BenchBatch::Prefill);return 0;}

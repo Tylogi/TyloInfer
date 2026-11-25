@@ -5,7 +5,9 @@
 #include "engine/backends/cuda/ops/attention/kv/hot_cache.h"
 #include "engine/weights/cache/workspace.h"
 
+#include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -14,6 +16,28 @@ namespace tyloi::engine { class Budget; }
 namespace tyloi::cuda {
 
 engine::KvOptions kv_memory_options();
+class QsaTqCache;
+class QsaRamCache;
+struct QsaSharedRamStageCache;
+
+struct CompactQsaAllocation {
+    std::size_t index_bytes;
+    std::weak_ptr<QsaTqCache> cache;
+};
+
+struct PackedKvLayout {
+    Device device;
+    std::int64_t maximum = 0;
+    std::size_t resident_bytes = 0, packed_bytes = 0;
+    std::size_t index_bytes = 0, fixed_device_bytes = 0, staging_bytes = 0, block_bytes = 0;
+    bool packed_requested = false;
+};
+
+struct PackedKvAllocation {
+    PackedKvLayout layout;
+    std::shared_ptr<state::KvOffloadStore> offload;
+    bool host_indexer = false;
+};
 
 struct KvMemoryAllocation {
     KvMemoryAllocation() = default;
@@ -51,6 +75,8 @@ public:
     std::shared_ptr<KvMemoryAllocation> add(std::int64_t maximum, std::int64_t heads,
         std::int64_t key_width, std::int64_t value_width, std::int64_t index_width,
         std::int64_t pool, const TensorOptions& options, std::int64_t selected_columns = 0);
+    std::shared_ptr<CompactQsaAllocation> register_compact_index(std::size_t bytes);
+    std::shared_ptr<PackedKvAllocation> add_packed(PackedKvLayout layout);
     // Cache outlives the manager and its allocations; call before expert arenas.
     void finalize(weights::Cache& cache, std::size_t minimum_experts = 0);
     std::vector<std::pair<Device, std::size_t>> growth(std::int64_t tokens) const;
@@ -59,13 +85,20 @@ public:
     std::shared_ptr<state::KvOffloadStore> offload() const { return offload_; }
     bool dynamic() const { return options_.dynamic; }
     bool ssd_enabled() const { return options_.placement == "auto_ssd"; }
+    const engine::KvOptions& policy() const noexcept { return options_; }
     std::size_t growth_reserve() const;
     std::size_t expert_budget_charge() const;
     std::vector<std::pair<std::string, double>> metrics() const;
 
 private:
+    friend class QsaRamCache;
+    void finalize_packed(PackedKvAllocation&, weights::Cache&, std::size_t minimum_experts);
+    std::mutex qsa_stage_mutex_;
+    std::map<int,std::weak_ptr<QsaSharedRamStageCache>> qsa_stage_caches_;
     engine::KvOptions options_;
     std::vector<std::weak_ptr<KvMemoryAllocation>> allocations_;
+    std::vector<std::weak_ptr<CompactQsaAllocation>> compact_indexes_;
+    std::weak_ptr<PackedKvAllocation> packed_;
     std::shared_ptr<state::KvOffloadStore> offload_;
     engine::Budget* budget_ = nullptr;
     bool ready_ = false, automatic_ram_ = false;

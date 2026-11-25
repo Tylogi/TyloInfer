@@ -1,5 +1,5 @@
-#include "components/io/file_range_reader.h"
-#include "components/io/async_range_reader.h"
+#include "engine/io/file_range_reader.h"
+#include "engine/io/async_range_reader.h"
 
 #include <algorithm>
 #include <array>
@@ -13,6 +13,7 @@
 #include <stdexcept>
 #include <string>
 #include <system_error>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -49,6 +50,11 @@ void exercise_retained_files(const std::filesystem::path& base) {
     std::vector<std::future<void>> jobs;
     for(unsigned i=0;i<4;++i)jobs.push_back(std::async(std::launch::async,[&,i]{check(i);}));
     for(auto& job:jobs)job.get();
+    std::packaged_task<void()> exiting_reader([&] { check(8); });
+    auto read_finished = exiting_reader.get_future();
+    std::thread scheduler(std::move(exiting_reader));
+    scheduler.join();
+    read_finished.get();
     std::byte guard{0x5a};bool rejected=false;
     try{tyloi::FileRangeReader::read_many({{readers[0],{0,&guard,1}},{readers[1],{readers[1]->size(),&guard,1}}});}
     catch(const std::out_of_range&){rejected=true;}

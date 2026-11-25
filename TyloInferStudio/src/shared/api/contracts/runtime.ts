@@ -272,6 +272,7 @@ export interface RuntimeInstance {
   backend?: string;
   active_requests?: number;
   max_requests?: number;
+  decisions_available?: boolean;
   capabilities?: ModelCapabilities;
   metrics_age_ms?: number;
   metrics?: Record<string, unknown>;

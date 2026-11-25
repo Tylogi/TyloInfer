@@ -29,7 +29,7 @@ IndexedJobs make_indexed_jobs(
     std::span<const ::tyloi::encoding::TqTensor> down,
     const std::vector<std::vector<std::int64_t>>& slots,
     std::size_t begin, std::int64_t routes, std::int64_t input,
-    std::int64_t hidden, std::int64_t output, bool wide = false);
+    std::int64_t hidden, std::int64_t output, bool wide = false, std::size_t max_rows = 8);
 
 ::tyloi::DenseTensor routed_projection(
     const ::tyloi::TqBank& weight, ::tyloi::DenseTensor source, ::tyloi::DenseTensor ids);

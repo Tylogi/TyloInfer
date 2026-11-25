@@ -3,6 +3,8 @@
 #include "backend.h"
 
 #include <cstdint>
+#include <array>
+#include <span>
 #include <vector>
 
 std::vector<::tyloi::DenseTensor> linear_gate_beta_cuda(
@@ -19,6 +21,10 @@ std::vector<::tyloi::DenseTensor> gdn_tiled_cuda(
 std::vector<::tyloi::DenseTensor> gdn_transposed_tiled_cuda(
     ::tyloi::DenseTensor q, ::tyloi::DenseTensor k, ::tyloi::DenseTensor v,
     ::tyloi::DenseTensor g, ::tyloi::DenseTensor beta, MfqOptional<::tyloi::DenseTensor> state);
+std::vector<::tyloi::DenseTensor> linear_conv_qkv_gate_prefill_cuda(
+    ::tyloi::DenseTensor state, ::tyloi::DenseTensor qkv, ::tyloi::DenseTensor weight,
+    ::tyloi::DenseTensor alpha, ::tyloi::DenseTensor beta, ::tyloi::DenseTensor dt_bias,
+    ::tyloi::DenseTensor a_log, int64_t nk, int64_t nv, int64_t width, double eps);
 std::vector<::tyloi::DenseTensor> linear_conv_qkv_gate_short_cuda(
     ::tyloi::DenseTensor state,::tyloi::DenseTensor qkv,
     ::tyloi::DenseTensor weight,::tyloi::DenseTensor alpha,
@@ -55,6 +61,9 @@ std::vector<::tyloi::DenseTensor> linear_conv_qkv_gate_decode_cuda(
 // Optional CUDA int64 [B,3] addresses select independently owned convolution,
 // recurrent states and counters. This requires inplace_state; convolution is committed
 // after every core CTA completes, and the returned state aliases row zero.
+int gdn_decode_tiles(int device, std::int64_t batch, std::int64_t value_heads);
+tyloi::DenseTensor gdn_decode_state_addresses(
+    std::span<const std::array<const tyloi::DenseTensor*, 3>> rows, tyloi::Device device);
 std::vector<::tyloi::DenseTensor> gdn_decode_core_cuda(
     ::tyloi::DenseTensor qkv, ::tyloi::DenseTensor output_gate,
     ::tyloi::DenseTensor alpha, ::tyloi::DenseTensor beta,

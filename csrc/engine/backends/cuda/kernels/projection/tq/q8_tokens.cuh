@@ -1,11 +1,9 @@
-#include "gr_bf16_projection.cuh"
 
 #pragma once
 #include "compact.cuh"
+#include "../../ffn/residual/bf16_activation.cuh"
+#include "../../kernel_dispatch_trace.h"
 #include <climits>
-#include <atomic>
-#include <cstdio>
-#include <cstdlib>
 
 // The fixed book before its final FP16 rounding is affine in the byte sum
 // of state*0x83dcd12d. Center at 510: integers fit signed 10 bits. This avoids
@@ -103,10 +101,9 @@ __device__ __forceinline__ void q8_dispatch(TrellisProjectionView m,int row,cons
     switch((d>>32)&7){CASE(1);CASE(2);CASE(3);CASE(4);CASE(5);CASE(6);CASE(7);CASE(8);}
     #undef CASE
 }
-
-template<int DT,int T,int Activation=0>
+template<int DT,int T>
 __device__ __forceinline__ void q8_contraction_row(TrellisProjectionView m,const uint32_t* input,Scalar<DT>* output,
-        int qcolumns,int groups,int streams,int row) {
+        int qcolumns,int groups,int streams,int row,int activation) {
     constexpr int warps=8,batch=32;
     const int warp=threadIdx.x/32,lane=threadIdx.x&31;
     const int tiles=(m.input_columns+511)/512;
@@ -143,48 +140,18 @@ __device__ __forceinline__ void q8_contraction_row(TrellisProjectionView m,const
             for(int step=16;step;step/=2)result[t]+=__shfl_down_sync(0xffffffff,result[t],step);
             if(lane==0) {
                 if(m.bias)result[t]+=__ldg(m.bias+row);
-                if constexpr(Activation) {
-                    const float low=__fdiv_rn(result[t],float(streams)),gate=1.f/(1.f+expf(-low));
-                    result[t]=__fmul_rn(Activation==2?2.f:low,gate);
-                }
+                if(activation)result[t]=tyloi::cuda::detail::gr_activate(result[t],streams,activation==2);
                 output[size_t(t)*m.rows+row]=scalar_round<DT>(result[t]);
             }
         }
     }
 }
 
-template<int DT,int T,int Activation=0>
+template<int DT,int T>
 __global__ __launch_bounds__(256)
 void q8_contraction_projection(TrellisProjectionView m,const uint32_t* input,Scalar<DT>* output,
-        int qcolumns,int groups,int streams=1) {
-    q8_contraction_row<DT,T,Activation>(m,input,output,qcolumns,groups,streams,int(blockIdx.x));
-}
-
-template<int T,bool Contraction>
-__global__ __launch_bounds__(256)
-void q8_residual_down_injection(TrellisProjectionView m,const uint32_t* quant,const float* input,
-        const uint16_t* injection,float* output,float* gates,int qc,int streams,int blocks) {
-    if(int(blockIdx.x)>=blocks) {
-        mfq_gr_detail::gr_bf16_activated_row<T>(input,injection,gates,m.input_columns,
-            streams,streams,int(blockIdx.x)-blocks,true);
-        return;
-    }
-    if constexpr(Contraction)q8_contraction_row<2,T,1>(m,quant,output,qc,1,streams,int(blockIdx.x));
-    else {
-        const int row=int(blockIdx.x)*8+threadIdx.x/32;
-        if(row>=m.rows)return;
-        float value[T]{};q8_dispatch<T>(m,row,quant,qc,value);
-        #pragma unroll
-        for(int t=0;t<T;++t) {
-            #pragma unroll
-            for(int step=16;step;step/=2)value[t]+=__shfl_down_sync(0xffffffff,value[t],step);
-            if(!(threadIdx.x&31)) {
-                if(m.bias)value[t]+=__ldg(m.bias+row);
-                const float low=__fdiv_rn(value[t],float(streams)),gate=1.f/(1.f+expf(-low));
-                output[size_t(t)*m.rows+row]=__fmul_rn(low,gate);
-            }
-        }
-    }
+        int qcolumns,int groups) {
+    q8_contraction_row<DT,T>(m,input,output,qcolumns,groups,1,int(blockIdx.x),0);
 }
 
 static int tq_q8_contraction(TrellisProjectionView m,bool& enabled) {
@@ -204,14 +171,6 @@ static int tq_q8_contraction(TrellisProjectionView m,bool& enabled) {
     // while it supplies fewer than four CTAs per SM, on any supported GPU.
     enabled=(uint64_t(m.rows)+3)/4<uint64_t(last.sms)*4;
     return 0;
-}
-static void tq_trace_q8_contraction(TrellisProjectionView m,int tokens) {
-    const auto* trace=std::getenv("TYLOINFER_TRACE_KERNEL_DISPATCH");
-    if(!trace || trace[0]!='1')return;
-    static std::atomic<unsigned> seen{0};const auto bit=1u<<tokens;
-    if(!(seen.fetch_or(bit,std::memory_order_relaxed)&bit))
-        std::fprintf(stderr,"native_tq_q8_contraction actual_match=1 tokens=%d K=%d N=%d warps=8 ordered_accumulation=1\n",
-            tokens,m.input_columns,m.rows);
 }
 template<int DT,bool Parallel>
 __global__ void q8_prepare(TrellisProjectionView plain,const TrellisProjectionJob* jobs,
@@ -258,11 +217,11 @@ __global__ void q8_prepare(TrellisProjectionView plain,const TrellisProjectionJo
         }
     }
 }
-template<int DT,int T,bool Parallel,int Activation=0>
+template<int DT,int T,bool Parallel>
 __global__ __launch_bounds__(128)
 void q8_projection(TrellisProjectionView plain,const TrellisProjectionJob* jobs,int count,
         const uint32_t* input,Scalar<DT>* output,int qcolumns,int groups,
-        int joined_count=0,int joined_rows=0,int streams=1) {
+        int joined_count=0,int joined_rows=0) {
     TrellisProjectionJob job{};job.weight=plain;int begin=0,index=0;
     if constexpr(Parallel) {
         int hi=count;
@@ -284,47 +243,12 @@ void q8_projection(TrellisProjectionView plain,const TrellisProjectionJob* jobs,
         for(int step=16;step;step/=2)value[t]+=__shfl_down_sync(0xffffffff,value[t],step);
         if((threadIdx.x&31)==0) {
             if(m.bias)value[t]+=__ldg(m.bias+row);
-            if constexpr(Activation) {
-                const float low=__fdiv_rn(value[t],float(streams));
-                const float gate=1.f/(1.f+expf(-low));
-                value[t]=__fmul_rn(Activation==2?2.f:low,gate);
-            }
             const bool joined=Parallel && projection<joined_count;
             const size_t offset=Parallel?size_t(job.output_offset)*(joined?1:T):0;
             output[offset+size_t(t)*(joined?joined_rows:m.rows)+row]=scalar_round<DT>(value[t]);
         }
     }
 }
-
-template<int T>
-__global__ __launch_bounds__(128)
-void q8_residual_mix(TrellisProjectionView m,const uint32_t* input,const float* normalized,
-        float* output,int qcolumns,int streams) {
-    const int hidden=m.rows/streams,column=blockIdx.x*4+threadIdx.x/32,lane=threadIdx.x&31;
-    if(column>=hidden)return;
-    float result[T]{};
-    // Keep the singleton projection's dot/reduction tree and stream-order
-    // additions. The expanded projection never needs a temporary output.
-    for(int stream=0;stream<streams;++stream) {
-        const int row=stream*hidden+column;
-        float value[T]{};q8_dispatch<T>(m,row,input,qcolumns,value);
-        #pragma unroll
-        for(int t=0;t<T;++t) {
-            #pragma unroll
-            for(int step=16;step;step/=2)value[t]+=__shfl_down_sync(0xffffffff,value[t],step);
-            if(lane==0) {
-                if(m.bias)value[t]+=__ldg(m.bias+row);
-                const float gate=1.f/(1.f+expf(-value[t]));
-                result[t]=__fadd_rn(result[t],__fmul_rn(gate,normalized[size_t(t)*m.rows+row]));
-            }
-        }
-    }
-    if(lane==0) {
-        #pragma unroll
-        for(int t=0;t<T;++t)output[size_t(t)*hidden+column]=__fdiv_rn(result[t],float(streams));
-    }
-}
-
 // __grid_constant__ (SM70+) lets every thread address the same parameter
 // image without making a local copy. Older targets read the existing device
 // plan. 32 descriptors plus other arguments fit the 4-KiB parameter limit.
@@ -369,13 +293,13 @@ static_assert(sizeof(TqInlineProjectionPlan)+256<=4096,"projection parameters ex
 #undef TQ_GRID_CONSTANT
 
 static int tq_prepare_q8_tokens(TrellisProjectionView m,const void* x,void* y,
-        int tokens,int groups,int dtype,void* scratch,uint64_t bytes,cudaStream_t stream) {
+        int tokens,int groups,int dtype,void* scratch,uint64_t bytes,cudaStream_t stream,int& qc) {
     if(!x || !y || x==y || tokens<1 || tokens>4 || groups<1 || groups>65535 || (dtype!=0 && dtype!=2) ||
        m.rows<1 || m.rows%groups || m.input_columns<1 || m.input_columns>INT_MAX-511 ||
        m.input_columns>INT_MAX/groups || m.input_columns>m.stored_columns || m.stored_columns%32 ||
        !m.words || !m.descriptors || !m.scales || !m.relative ||
        (!m.columns && (m.gslog<4 || m.gslog>20)))return -1;
-    const int qc=int((uint64_t(m.input_columns)+511)/512*512);
+    qc=int((uint64_t(m.input_columns)+511)/512*512);
     const uint64_t slot_bytes=uint64_t(tokens)*(qc/16)*24;
     const uint64_t required=uint64_t(groups)*slot_bytes;
     if(!scratch || scratch==x || scratch==y || (reinterpret_cast<uintptr_t>(scratch)&15) || bytes<required)return -1;
@@ -385,69 +309,152 @@ static int tq_prepare_q8_tokens(TrellisProjectionView m,const void* x,void* y,
     #undef PREPARE
     return int(cudaGetLastError());
 }
+
 extern "C" int mfq_tq_q8_tokens(TrellisProjectionView m,const void* x,void* y,
         int tokens,int groups,int dtype,void* scratch,uint64_t bytes,cudaStream_t stream) {
-    const int prepared=tq_prepare_q8_tokens(m,x,y,tokens,groups,dtype,scratch,bytes,stream);
+    int qc=0;
+    const int prepared=tq_prepare_q8_tokens(m,x,y,tokens,groups,dtype,scratch,bytes,stream,qc);
     if(prepared)return prepared;
-    bool contraction=false;const int dispatch=tq_q8_contraction(m,contraction);if(dispatch)return dispatch;
-    const int qc=int((uint64_t(m.input_columns)+511)/512*512);
     const auto* quant=static_cast<const uint32_t*>(scratch);
+    bool contraction=false;
+    if(const int status=tq_q8_contraction(m,contraction))return status;
     #define RUN(D,T) do { \
-        if(contraction)q8_contraction_projection<D,T><<<m.rows,256,0,stream>>>(m,quant,static_cast<Scalar<D>*>(y),qc,groups); \
-        else q8_projection<D,T,false><<<(m.rows+3)/4,128,0,stream>>>(m,nullptr,0,quant,static_cast<Scalar<D>*>(y),qc,groups); \
-    }while(false)
+        if(contraction)q8_contraction_projection<D,T><<<unsigned(m.rows),256,0,stream>>>(m,quant,static_cast<Scalar<D>*>(y),qc,groups); \
+        else q8_projection<D,T,false><<<(uint64_t(m.rows)+3)/4,128,0,stream>>>(m,nullptr,0,quant,static_cast<Scalar<D>*>(y),qc,groups); \
+    } while(false)
     #define TOKENS(D) if(tokens==1){RUN(D,1);}else if(tokens==2){RUN(D,2);}else if(tokens==3){RUN(D,3);}else {RUN(D,4);}
     if(dtype==0){TOKENS(0);}else{TOKENS(2);}
     #undef TOKENS
     #undef RUN
-    const auto result=cudaGetLastError();
-    if(result==cudaSuccess && contraction)tq_trace_q8_contraction(m,tokens);
-    return int(result);
-}
-extern "C" int mfq_tq_q8_residual_tokens(TrellisProjectionView m,const float* x,const float* normalized,
-        float* output,int tokens,int streams,bool injection,void* scratch,uint64_t bytes,cudaStream_t stream) {
-    if(streams<1 || (normalized && (m.rows%streams || normalized==output || normalized==scratch)))return -1;
-    const int prepared=tq_prepare_q8_tokens(m,x,output,tokens,1,2,scratch,bytes,stream);
-    if(prepared)return prepared;
-    bool contraction=false;
-    if(!normalized){const int dispatch=tq_q8_contraction(m,contraction);if(dispatch)return dispatch;}
-    const int qc=int((uint64_t(m.input_columns)+511)/512*512);
-    const auto* quant=static_cast<const uint32_t*>(scratch);
-    #define RUN(T) do { \
-        if(normalized)q8_residual_mix<T><<<(uint64_t(m.rows/streams)+3)/4,128,0,stream>>>(m,quant,normalized,output,qc,streams); \
-        else if(contraction) { \
-            if(injection)q8_contraction_projection<2,T,2><<<m.rows,256,0,stream>>>(m,quant,output,qc,1,streams); \
-            else q8_contraction_projection<2,T,1><<<m.rows,256,0,stream>>>(m,quant,output,qc,1,streams); \
-        } \
-        else if(injection)q8_projection<2,T,false,2><<<(uint64_t(m.rows)+3)/4,128,0,stream>>>(m,nullptr,0,quant,output,qc,1,0,0,streams); \
-        else q8_projection<2,T,false,1><<<(uint64_t(m.rows)+3)/4,128,0,stream>>>(m,nullptr,0,quant,output,qc,1,0,0,streams); \
-    }while(false)
-    if(tokens==1){RUN(1);}else if(tokens==2){RUN(2);}else if(tokens==3){RUN(3);}else{RUN(4);}
-    #undef RUN
-    const auto result=cudaGetLastError();
-    if(result==cudaSuccess && contraction)tq_trace_q8_contraction(m,tokens);
-    return int(result);
-}
-extern "C" int mfq_tq_q8_residual_down(TrellisProjectionView m,const float* input,
-        const uint16_t* injection,float* output,float* gates,int tokens,int streams,
-        void* scratch,uint64_t bytes,cudaStream_t stream) {
-    if(streams<1 || !injection || !gates || gates==input || gates==output || gates==scratch ||
-            reinterpret_cast<const void*>(injection)==scratch)return -1;
-    const int prepared=tq_prepare_q8_tokens(m,input,output,tokens,1,2,scratch,bytes,stream);
-    if(prepared)return prepared;
-    bool contraction=false;const int dispatch=tq_q8_contraction(m,contraction);if(dispatch)return dispatch;
-    const int qc=int((uint64_t(m.input_columns)+511)/512*512);
-    const int blocks=contraction?m.rows:int((uint64_t(m.rows)+7)/8);
-    if(streams>INT_MAX-blocks)return -1;
-    const auto* quant=static_cast<const uint32_t*>(scratch);
-    #define RUN(T) do { \
-        if(contraction)q8_residual_down_injection<T,true><<<blocks+streams,256,0,stream>>>(m,quant,input,injection,output,gates,qc,streams,blocks); \
-        else q8_residual_down_injection<T,false><<<blocks+streams,256,0,stream>>>(m,quant,input,injection,output,gates,qc,streams,blocks); \
-    }while(false)
-    if(tokens==1){RUN(1);}else if(tokens==2){RUN(2);}else if(tokens==3){RUN(3);}else{RUN(4);}
-    #undef RUN
     return int(cudaGetLastError());
 }
+
+template<int Rows,bool DenseInjection,bool Contraction>
+__global__ void q8_residual_activation(TrellisProjectionView matrix,const uint32_t* quant,
+        const float* input,const uint16_t* injection,float* output,float* gates,
+        int columns,int streams,int weight_blocks,bool gate) {
+    constexpr int threads=Rows==1 && !Contraction?128:256;
+    if constexpr(DenseInjection) {
+        if(int(blockIdx.x)>=weight_blocks) {
+            tyloi::cuda::detail::gr_bf16_activated_row<Rows,float,threads>(input,injection,gates,matrix.input_columns,
+                streams,streams,int(blockIdx.x)-weight_blocks,true);
+            return;
+        }
+    }
+    if constexpr(Contraction) {
+        q8_contraction_row<2,Rows>(matrix,quant,output,columns,1,streams,int(blockIdx.x),gate?2:1);
+    } else {
+        const auto row=std::int64_t(blockIdx.x)*(threads/32)+threadIdx.x/32;
+        if(row>=matrix.rows)return;
+        float values[Rows]{};
+        q8_dispatch<Rows>(matrix,int(row),quant,columns,values);
+        #pragma unroll
+        for(int i=0;i<Rows;++i) {
+            #pragma unroll
+            for(int step=16;step;step/=2)values[i]+=__shfl_down_sync(0xffffffffu,values[i],step);
+            if((threadIdx.x&31)==0) {
+                if(matrix.bias)values[i]+=__ldg(matrix.bias+row);
+                output[size_t(i)*matrix.rows+row]=tyloi::cuda::detail::gr_activate(values[i],streams,gate);
+            }
+        }
+    }
+}
+
+template<int Rows>
+__global__ void q8_residual_mix(TrellisProjectionView matrix,const uint32_t* quant,const float* normalized,
+        float* output,int columns,int streams) {
+    const int hidden=matrix.rows/streams, lane=threadIdx.x&31;
+    const auto dimension=std::int64_t(blockIdx.x)*4+threadIdx.x/32;
+    if(dimension>=hidden)return;
+    float result[Rows]{};
+    // Match the separate projection's reduction and the GR stream order.
+    for(int stream=0;stream<streams;++stream) {
+        const auto row=stream*hidden+dimension;
+        float values[Rows]{};
+        q8_dispatch<Rows>(matrix,int(row),quant,columns,values);
+        #pragma unroll
+        for(int i=0;i<Rows;++i) {
+            #pragma unroll
+            for(int step=16;step;step/=2)values[i]+=__shfl_down_sync(0xffffffffu,values[i],step);
+            if(lane==0) {
+                if(matrix.bias)values[i]+=__ldg(matrix.bias+row);
+                const float gate=1.f/(1.f+expf(-values[i]));
+                result[i]=__fadd_rn(result[i],__fmul_rn(gate,normalized[size_t(i)*matrix.rows+row]));
+            }
+        }
+    }
+    if(lane==0) {
+        #pragma unroll
+        for(int i=0;i<Rows;++i)output[size_t(i)*hidden+dimension]=__fdiv_rn(result[i],float(streams));
+    }
+}
+
+static int tq_residual(TrellisProjectionView matrix,const float* input,const float* normalized,
+        const uint16_t* injection,float* output,float* gates,int rows,int streams,bool gate,
+        void* scratch,uint64_t bytes,cudaStream_t stream) {
+    int columns=0;
+    const int prepared=tq_prepare_q8_tokens(matrix,input,output,rows,1,2,scratch,bytes,stream,columns);
+    if(prepared)return prepared;
+    const auto* quant=static_cast<const uint32_t*>(scratch);
+    bool contraction=false;
+    if(!normalized)
+        if(const int status=tq_q8_contraction(matrix,contraction))return status;
+    const auto launch=[&](auto count) {
+        constexpr int Rows=decltype(count)::value;
+        if(normalized) {
+            const auto blocks=(std::int64_t(matrix.rows/streams)+3)/4;
+            constexpr auto kernel=q8_residual_mix<Rows>;
+            kernel<<<unsigned(blocks),128,0,stream>>>(matrix,quant,normalized,output,columns,streams);
+            const int status=int(cudaGetLastError());
+            if(!status && tyloi::cuda::dispatch_trace::enabled())
+                tyloi::cuda::dispatch_trace::record(stream,"tq_residual_mix",reinterpret_cast<const void*>(kernel),
+                    "M="+std::to_string(rows)+" K="+std::to_string(matrix.input_columns)+" N="+std::to_string(matrix.rows));
+            return status;
+        }
+        const auto project=[&](auto strategy) {
+            constexpr bool Contraction=decltype(strategy)::value;
+            constexpr int threads=Rows==1 && !Contraction?128:256,warps=threads/32;
+            const std::int64_t weight_blocks=Contraction?matrix.rows:(std::int64_t(matrix.rows)+warps-1)/warps;
+            const auto kernel=injection?q8_residual_activation<Rows,true,Contraction>:q8_residual_activation<Rows,false,Contraction>;
+            if(injection) {
+                if(streams>INT_MAX-weight_blocks)return -1;
+                kernel<<<unsigned(weight_blocks+streams),threads,0,stream>>>(
+                    matrix,quant,input,injection,output,gates,columns,streams,int(weight_blocks),false);
+            } else {
+                kernel<<<unsigned(weight_blocks),threads,0,stream>>>(
+                    matrix,quant,input,nullptr,output,nullptr,columns,streams,int(weight_blocks),gate);
+            }
+            const int status=int(cudaGetLastError());
+            if(!status && tyloi::cuda::dispatch_trace::enabled())
+                tyloi::cuda::dispatch_trace::record(stream,injection?"tq_residual_down_injection":"tq_residual_activation",
+                    reinterpret_cast<const void*>(kernel),"M="+std::to_string(rows)+" K="+std::to_string(matrix.input_columns)+
+                    " N="+std::to_string(matrix.rows)+" contraction="+std::to_string(Contraction));
+            return status;
+        };
+        return contraction?project(std::true_type{}):project(std::false_type{});
+    };
+    switch(rows) {
+        case 1:return launch(std::integral_constant<int,1>{});
+        case 2:return launch(std::integral_constant<int,2>{});
+        case 3:return launch(std::integral_constant<int,3>{});
+        default:return launch(std::integral_constant<int,4>{});
+    }
+}
+
+extern "C" int mfq_tq_q8_residual_tokens(TrellisProjectionView matrix,const float* input,const float* normalized,
+        float* output,int rows,int streams,bool injection,void* scratch,uint64_t bytes,cudaStream_t stream) {
+    if(streams<1 || (normalized && (matrix.rows%streams || normalized==output || normalized==scratch)))return -1;
+    return tq_residual(matrix,input,normalized,nullptr,output,nullptr,rows,streams,injection,scratch,bytes,stream);
+}
+
+extern "C" int mfq_tq_q8_residual_down(TrellisProjectionView matrix,const float* input,
+        const uint16_t* injection,float* output,float* gates,int rows,int streams,
+        void* scratch,uint64_t bytes,cudaStream_t stream) {
+    if(streams<1 || !injection || !gates || gates==input || gates==output || gates==scratch ||
+            static_cast<const void*>(injection)==scratch)return -1;
+    return tq_residual(matrix,input,nullptr,injection,output,gates,rows,streams,false,scratch,bytes,stream);
+}
+
 extern "C" int mfq_tq_q8_parallel_tokens(const TrellisProjectionJob* host_jobs,const TrellisProjectionJob* jobs,int count,int blocks,
         const void* x,void* y,int tokens,int stride,int dtype,void* scratch,uint64_t bytes,
         int joined_count,int joined_rows,cudaStream_t stream) {

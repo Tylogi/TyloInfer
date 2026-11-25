@@ -4,6 +4,7 @@
 #include <cstring>
 #include <iterator>
 #include <list>
+#include <limits>
 #include <mutex>
 #include <stdexcept>
 #include <unordered_map>
@@ -33,6 +34,11 @@ struct RowCache::Impl {
     std::list<Entry> lru;
     std::unordered_map<std::uint64_t, std::list<Entry>::iterator> entries;
     std::size_t used = 0;
+    const std::size_t maximum_bytes, maximum_rows;
+
+    explicit Impl(std::optional<std::size_t> rows)
+        : maximum_bytes(rows ? std::numeric_limits<std::size_t>::max() : kCacheBytes),
+          maximum_rows(rows.value_or(std::numeric_limits<std::size_t>::max())) {}
 
     std::size_t evict() {
         auto it = std::prev(lru.end());
@@ -52,7 +58,8 @@ struct RowCache::Impl {
     }
 };
 
-RowCache::RowCache() : impl_(std::make_unique<Impl>()) {}
+RowCache::RowCache(std::optional<std::size_t> maximum_rows)
+    : impl_(std::make_unique<Impl>(maximum_rows)) {}
 RowCache::~RowCache() = default;
 
 std::size_t RowCache::copy(std::uint64_t key, std::byte* out, std::size_t capacity) {
@@ -69,7 +76,7 @@ std::size_t RowCache::copy(std::uint64_t key, std::byte* out, std::size_t capaci
 }
 
 void RowCache::insert(std::uint64_t key, const std::byte* source, std::size_t bytes) {
-    if (!bytes || bytes > kCacheBytes - 128) return;
+    if (!bytes || !impl_->maximum_rows || bytes > impl_->maximum_bytes - 128) return;
     {
         std::lock_guard lock(impl_->mutex);
         if (impl_->find(key)) return;
@@ -78,9 +85,10 @@ void RowCache::insert(std::uint64_t key, const std::byte* source, std::size_t by
     std::lock_guard lock(impl_->mutex);
     if (impl_->find(key)) return;
     const auto backing = data->bytes.capacity();
-    if (backing > kCacheBytes - 128) return;
+    if (backing > impl_->maximum_bytes - 128) return;
     const auto cost = backing + 128;
-    while (impl_->used > kCacheBytes - cost) impl_->evict();
+    while (impl_->used > impl_->maximum_bytes - cost || impl_->lru.size() >= impl_->maximum_rows)
+        impl_->evict();
     impl_->lru.emplace_front(key, std::move(data));
     try {
         impl_->entries.emplace(key, impl_->lru.begin());
@@ -98,8 +106,8 @@ std::size_t RowCache::reclaim(std::size_t bytes) {
     return released;
 }
 
-std::shared_ptr<RowCache> make_row_cache() {
-    auto cache = std::shared_ptr<RowCache>(new RowCache());
+std::shared_ptr<RowCache> make_row_cache(std::optional<std::size_t> maximum_rows) {
+    auto cache = std::shared_ptr<RowCache>(new RowCache(maximum_rows));
     register_host_cache(cache);
     return cache;
 }

@@ -1,7 +1,9 @@
 #include "engine/ops/ops.h"
+#include "engine/ops/mhc.h"
 
 #if TYLOINFER_HAS_CUDA
 #include "engine/backends/cuda/executor/executor.h"
+#include "engine/backends/cuda/kernels/ffn/independent_hc.h"
 #include "engine/backends/cuda/ops/tensor.h"
 #include "engine/backends/cuda/ops/norm/rms.h"
 #include "engine/backends/cuda/ops/norm/layer.h"
@@ -808,4 +810,33 @@ Tensor log_negative(const Tensor& value) {
     throw std::invalid_argument("log_negative requires a compiled device");
 #endif
 }
+TwoStreamMix mix_two_streams(const Tensor& streams, const Tensor& function, const Tensor& bias,
+        float pre_scale, int iterations, bool fixed_identity) {
+#if TYLOINFER_HAS_METAL
+    if (streams.defined() && streams.is_metal())
+        return metal::ops::mix_two_streams(streams, function, bias, pre_scale, iterations, fixed_identity);
+#endif
+#if TYLOINFER_HAS_CUDA
+    auto mix = cuda::two_stream_mhc_prepare(dense(streams), dense(function), dense(bias),
+        1e-6f, pre_scale, iterations, fixed_identity);
+    return {owner(std::move(mix.branch)), owner(std::move(mix.post)),
+        mix.combination.defined() ? owner(std::move(mix.combination)) : Tensor{}};
+#else
+    throw std::invalid_argument("two-stream mHC requires a compiled accelerator");
+#endif
+}
+
+Tensor merge_two_streams(const Tensor& streams, const Tensor& branch, const TwoStreamMix& mix) {
+#if TYLOINFER_HAS_METAL
+    if (streams.defined() && streams.is_metal())
+        return metal::ops::merge_two_streams(streams, branch, mix);
+#endif
+#if TYLOINFER_HAS_CUDA
+    return owner(cuda::two_stream_mhc_merge(dense(streams), dense(branch),
+        {{}, dense(mix.post), mix.combination ? dense(mix.combination) : DenseTensor{}}));
+#else
+    throw std::invalid_argument("two-stream mHC requires a compiled accelerator");
+#endif
+}
+
 } // namespace tyloi::ops

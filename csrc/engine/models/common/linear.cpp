@@ -1,9 +1,14 @@
 #include "engine/models/common/linear.h"
 #include "engine/ops/ops.h"
+#include "engine/weights/sharded.h"
 
 #include <stdexcept>
 
 namespace tyloi::models {
+
+bool LinearAttention::decode_window() const {
+    return key_dim == value_dim && !split_in_proj && !dense_out_proj && (!conv_bias || !conv_bias.numel());
+}
 
 bool LinearAttention::verify_window(std::int64_t batch, std::int64_t tokens) const {
     return !split_in_proj && !dense_out_proj && (!conv_bias || !conv_bias.numel()) &&
@@ -13,6 +18,24 @@ bool LinearAttention::verify_window(std::int64_t batch, std::int64_t tokens) con
 
 LinearOutput LinearAttention::forward(
     const Tensor& input, LinearView state, LinearInputs* captured, const Tensor& ffn_norm) const {
+    return run(input, state, captured, ffn_norm, {});
+}
+
+Tensor LinearAttention::prepare_decode_rows(std::span<const LinearView> states) const {
+    if (!decode_window() || !out_proj || out_proj.representation<ShardedTensor>()) return {};
+    return ops::prepare_linear_decode_rows(states, key_heads, value_heads, value_dim, conv_kernel);
+}
+
+LinearOutput LinearAttention::forward_rows(const Tensor& input, LinearView first,
+                                           const Tensor& addresses) const {
+    if (!addresses || input.dim() != 3 || input.size(0) < 2 || input.size(1) != 1 ||
+            input.size(0) != addresses.size(0))
+        return {};
+    return run(input, first, nullptr, {}, addresses);
+}
+
+LinearOutput LinearAttention::run(const Tensor& input, LinearView state, LinearInputs* captured,
+                                  const Tensor& ffn_norm, const Tensor& addresses) const {
     if (!dense_ab_tail && split_in_proj && !split_dense_zab && !z_proj)
         throw std::runtime_error("linear attention Z projection is missing");
     if (!dense_out_proj && !out_proj)
@@ -96,17 +119,17 @@ LinearOutput LinearAttention::forward(
         }
     }
     const bool verify = captured && verify_window(B, T);
-    if (verify || (!captured && T == 1 && key_dim == value_dim &&
-        !split_in_proj && !dense_out_proj && (!conv_bias || !conv_bias.numel()))) {
+    if (verify || (!captured && T == 1 && decode_window())) {
         auto output = ops::linear_decode(qkv, ops::reshape(z, {B, T, vsz}),
             ops::reshape(alpha, {B, T, nv}), ops::reshape(beta, {B, T, nv}),
-            state.convolution, state.recurrent, conv_weight, dt_bias, a_log, linear_norm,
-            out_proj, key_heads, nv, dv, rms_norm_eps, state.transposed, tiled_v_heads, verify);
+            state.convolution, state.recurrent, state.decode_workspace, conv_weight, dt_bias, a_log, linear_norm,
+            out_proj, key_heads, nv, dv, rms_norm_eps, state.transposed, tiled_v_heads, verify, addresses);
         if (output) {
             if (captured) *captured = {{}, {}, qkv, {}, {}, B, T, false, output->updates};
             return {input, ops::reshape(output->output, {B, T, H}), {}};
         }
     }
+    if (addresses) return {};
     std::array<Tensor, 2> gates;
     std::array<Tensor, 3> qkv_values;
     auto prepared = prefill ? ops::linear_prefill(state.convolution, qkv, scaled[0],

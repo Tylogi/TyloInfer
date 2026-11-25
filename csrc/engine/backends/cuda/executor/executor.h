@@ -19,6 +19,7 @@
 class TqExec;
 namespace tyloi::weights { class Cache; class LayerStream; }
 namespace tyloi::state { class KvOffloadStore; }
+namespace tyloi::engine { struct KvOptions; }
 
 namespace tyloi::cuda {
 
@@ -37,6 +38,7 @@ public:
     std::unique_ptr<tyloi::Executor::Profile> profile(const char* name) override;
     std::unique_ptr<tyloi::Executor::Graph> graph() override;
     bool prepare_routed_graph(Device device) override;
+    bool requires_state_on_submit() const noexcept override { return false; }
     std::vector<tyloi::Executor::Memory> memory(std::span<const tyloi::Device> devices) const override;
     void reclaim(tyloi::Device device) override;
     void set_memory_limit(tyloi::Device device, std::size_t bytes) override;
@@ -55,7 +57,7 @@ public:
     static Executor& current();
     static Executor* active() noexcept;
     /** Create the root executor's KV owner before model loading. */
-    void init_kv();
+    void init_kv(const engine::KvOptions& policy, bool explicit_policy = false);
     /** Finalize KV mappings after model loading and publish them to the weight cache. */
     void finalize_kv(tyloi::weights::Cache& weights);
     void bind_layer_stream(const std::shared_ptr<weights::LayerStream>& stream);

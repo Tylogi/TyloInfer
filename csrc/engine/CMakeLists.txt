@@ -77,6 +77,7 @@ add_library(mfq-engine STATIC
     requests/policy.cpp
     requests/processor.cpp
     requests/tokenizer.cpp
+    requests/hf_tokenizer.cpp
     scheduler/scheduler.cpp
     scheduler/request.cpp
     state/session/paged.cpp

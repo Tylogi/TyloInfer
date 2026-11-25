@@ -1,9 +1,11 @@
 #pragma once
 
 #include "engine/tensor/tensor.h"
+#include "engine/state/recurrent/state.h"
 
 #include <array>
 #include <cstdint>
+#include <span>
 #include <vector>
 
 namespace tyloi::models {
@@ -15,11 +17,7 @@ struct LinearInputs {
     Tensor updates;
 };
 
-struct LinearView {
-    Tensor& convolution;
-    Tensor& recurrent;
-    bool transposed;
-};
+using LinearView = state::RecurrentView;
 
 struct LinearOutput { Tensor residual, output, normalized; };
 
@@ -35,8 +33,15 @@ struct LinearAttention {
 
     LinearOutput forward(const Tensor& input, LinearView state,
                          LinearInputs* captured = nullptr, const Tensor& ffn_norm = {}) const;
+    Tensor prepare_decode_rows(std::span<const LinearView> states) const;
+    LinearOutput forward_rows(const Tensor& input, LinearView first,
+                              const Tensor& addresses) const;
     bool verify_window(std::int64_t batch, std::int64_t tokens) const;
+    bool decode_window() const;
     void replay(LinearView state, const LinearInputs& inputs, std::int64_t retained_tokens) const;
+private:
+    LinearOutput run(const Tensor& input, LinearView state, LinearInputs* captured,
+                     const Tensor& ffn_norm, const Tensor& addresses) const;
 };
 
 } // namespace tyloi::models

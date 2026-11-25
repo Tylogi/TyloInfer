@@ -8,8 +8,8 @@ redistributable release.
 The default provider starts with an empty model list and connects to the local
 inference API. The Host periodically registers loaded model IDs or their
 serving aliases, preserving settings for matching IDs. Select a registered
-model and configure its context and output budgets in DSH. See the
-[model registration and output budget guide](../../docs/agent-host.md#模型登记和输出预算).
+model and configure its context and output budgets in DSH. See
+[Linux Agent setup](../studio/README.md#linux-agent-with-the-native-core).
 Other official provider routes and their credential services remain available.
 
 The product Client package is separate. Its browser build must be loaded by the
@@ -38,5 +38,5 @@ for local validation; never publish that file or log its contents.
 
 Web chat against a loaded TyloInfer model was verified with the pinned DSH
 release in both the standalone Agent and DS Bot 0.3.8. The
-[launch guide](../../docs/agent-host.md) covers both installations. The legacy
+[launch guide](../studio/README.md#linux-agent-with-the-native-core) covers both installations. The legacy
 SDK prototype stays in the compatibility-test directory.

@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <iosfwd>
 #include <memory>
@@ -18,20 +19,21 @@
 namespace tyloi::engine { class Budget; }
 
 namespace tyloi::weights {
+struct DenseProjections;
 // The owner drains consumers and enters the target device scope before workspace operations.
 class Cache {
 public:
     struct Routing {
         bool shared_slots = false;
-        bool fixed_views = false;
-        bool host_ids_required = false;
+        bool needs_expert_staging = false;
         bool storage_misses = false;
     };
-    enum class Stage { loaded, decode, snapshot };
+    enum class Stage { loaded, decode, graph_installed, snapshot };
     struct PrefillBudget {
         std::size_t reserve_bytes = 0;
         std::size_t lendable_bytes = 0;
         std::size_t transfer_bytes = 0;
+        bool routed_loan_enabled = false;
     };
     struct Activity {
         std::uint64_t streamed_bytes = 0;
@@ -56,6 +58,8 @@ public:
         void begin_prefill(Cache& cache, int rows);
         bool begin_prefill(Cache& cache, std::span<const int> request_rows);
         void detach_prefill() noexcept;
+        void inherit_prefill_displacements(Routes& preceding) noexcept;
+        void finish_loan(Loan& loan) const;
         void finish_prefill(bool complete);
         void finish_prefill(std::span<const std::uint8_t> accepted);
         void resolve(int rows, bool cancelled);
@@ -95,6 +99,17 @@ public:
         std::unique_ptr<Impl> impl_;
     };
 
+    class PrefillReservation {
+    public:
+        PrefillReservation(Cache& cache, Device device, std::size_t workspace);
+        ~PrefillReservation();
+        PrefillReservation(const PrefillReservation&) = delete;
+        PrefillReservation& operator=(const PrefillReservation&) = delete;
+    private:
+        Cache* cache_ = nullptr;
+        std::size_t previous_ = 0;
+    };
+
     Cache();
     ~Cache();
     Cache(const Cache&) = delete;
@@ -124,6 +139,7 @@ public:
     void drain() const;
     void finish_exchange() const;
     void admit_routes(Device device);
+    void schedule_route_admission(Device device);
     void retire_prefill();
     void discard_prefill();
     void settle();
@@ -133,10 +149,23 @@ public:
     void clear_workspace() noexcept;
     PrefillBudget prefill_budget(bool allow_borrow) const;
     void workspace(std::size_t bytes);
+    void register_dense(const std::shared_ptr<DenseProjections>& projections);
+    bool has_dense_projections() const noexcept;
+    bool has_borrowed_dense() const noexcept;
+    std::size_t borrowed_dense_bytes(Device device) const noexcept;
+    std::uint64_t dense_bytes_borrowed() const noexcept;
+    void borrow_dense(Device device, std::size_t required, std::size_t reserved_ram,
+        const std::function<void(std::size_t)>& reserve_ram);
+    void restore_dense(Device device, std::size_t reserve);
     void request(bool retire_decode);
     std::size_t storage_workspace_reserve() const;
     bool lend_decode_storage(std::size_t workspace);
-    void prepare(Stage stage, Device device, const source::Source* source);
+    // A decode admission may provide the still-unmaterialized workspace and
+    // growth allowance. Callers without an admitted shape retain the startup allowance.
+    void prepare(Stage stage, Device device, const source::Source* source,
+        std::optional<std::size_t> admitted_workspace = std::nullopt);
+    bool supports_graph_residency_restore(Device device) const;
+    bool restore_graph_residency(Device device, std::size_t transient);
     void prepare_kv();
     KvRegion lend_kv(const Tensor& backing, std::int64_t capacity, std::size_t row_bytes,
         bool prefix, std::int64_t ratio = 1);
@@ -167,6 +196,9 @@ private:
         std::int64_t output, std::int64_t input);
     Tensor routed_gguf(const source::Source& source, const std::string& name, Device target);
     void restore_workspace(std::size_t reserve_bytes, const source::Source* source);
+    void resize_budget(std::size_t bytes, bool preserve_fixed_capacity = false);
+    bool join_route_admission() const;
+    void run_route_admission(Device device, std::size_t reserve);
     std::size_t prefill_workspace_capacity() const noexcept;
     void append_workspace_metrics(std::vector<std::pair<std::string, double>>& metrics) const;
     void retire();

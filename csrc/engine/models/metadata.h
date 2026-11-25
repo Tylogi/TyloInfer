@@ -35,6 +35,7 @@ struct Info {
     GraphOwner graph = GraphOwner::executor;
     std::size_t raw_row_bytes = 0;
     bool decision_readout = false, streamed_weights = false;
+    bool predictor_graph = false;
 };
 
 struct CausalLmMetadata {

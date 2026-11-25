@@ -1,5 +1,6 @@
 #include "prefix_cache.h"
 
+#include <algorithm>
 #include <stdexcept>
 #include <utility>
 
@@ -28,14 +29,12 @@ BlockHash PagedPrefixCache::block_hash(
         token_count, extra_key);
 }
 
-PrefixMatch PagedPrefixCache::match(
+PrefixMatch PagedPrefixCache::match_full(
     const std::vector<std::int64_t>& token_ids,
-    std::string_view extra_key,
-    bool record_query) {
+    std::string_view extra_key) {
     PrefixMatch result;
     BlockHash parent{};
     const auto block_size = block_size_tokens();
-    if (record_query) ++queries_;
     for (std::size_t index = 0;
          index < token_ids.size() / block_size; ++index) {
         const auto hash = block_hash(
@@ -46,21 +45,56 @@ PrefixMatch PagedPrefixCache::match(
         result.blocks.push_back(hash);
         result.matched_tokens += block_size;
     }
-    for (const auto count : blocks.tail_lengths(
-             parent, token_ids.size() - result.matched_tokens)) {
+    return result;
+}
+
+bool PagedPrefixCache::append_tail(
+    PrefixMatch& result, const std::vector<std::int64_t>& token_ids, std::string_view extra_key,
+    std::size_t better_than, const std::function<bool(const BlockHash&)>& is_checkpoint) {
+    if (token_ids.size() <= result.matched_tokens) return false;
+    const auto parent = result.blocks.empty() ? BlockHash{} : result.blocks.back();
+    const auto maximum = std::min(block_size_tokens() - 1, token_ids.size() - result.matched_tokens);
+    if (result.matched_tokens + maximum <= better_than) return false;
+    for (const auto count : blocks.tail_lengths(parent, maximum)) {
+        if (result.matched_tokens + count <= better_than) break;
         const auto hash = block_hash(
             parent, token_ids.data() + result.matched_tokens,
             count, extra_key);
-        if (!blocks.contains(hash, parent, count)) continue;
+        if (!blocks.contains(hash, parent, count) || (is_checkpoint && !is_checkpoint(hash))) continue;
         result.blocks.push_back(hash);
         result.matched_tokens += count;
-        break;
+        return true;
     }
+    return false;
+}
+
+PrefixMatch PagedPrefixCache::match(
+    const std::vector<std::int64_t>& token_ids,
+    std::string_view extra_key,
+    bool record_query) {
+    if (record_query) ++queries_;
+    auto result = match_full(token_ids, extra_key);
+    append_tail(result, token_ids, extra_key, 0);
     if (record_query && result.matched_tokens) {
         ++hits_;
         hit_tokens_ += result.matched_tokens;
     }
     return result;
+}
+
+PrefixMatch PagedPrefixCache::match_checkpoint(
+    const std::vector<std::int64_t>& token_ids, std::string_view extra_key,
+    std::size_t better_than, const std::function<bool(const BlockHash&)>& is_checkpoint) {
+    if (token_ids.size() <= better_than) return {};
+    auto result = match_full(token_ids, extra_key);
+    for (;;) {
+        if (append_tail(result, token_ids, extra_key, better_than, is_checkpoint)) return result;
+        if (result.matched_tokens <= better_than) return {};
+        if (is_checkpoint(result.blocks.back())) return result;
+        // A full transfer page can hide a shorter tail that owns the exact state.
+        result.blocks.pop_back();
+        result.matched_tokens -= block_size_tokens();
+    }
 }
 
 void PagedPrefixCache::record_match(std::size_t matched_tokens) {

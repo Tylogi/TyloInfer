@@ -40,6 +40,8 @@ public:
     bool supports_session_state(const tyloi::models::MtpState&) const noexcept override { return true; }
     MtpSessionState capture_session_state(const tyloi::models::MtpState& state, int64_t target_cache_position,
         const ::tyloi::Tensor& last_target_hidden) const override;
+    std::optional<MtpSessionState> capture_host_session_state(const tyloi::models::MtpState& state,
+        std::int64_t target_cache_position, const Tensor& last_target_hidden) const override;
 
     bool teacher_forced_prompt_prime() const noexcept override { return true; }
     bool target_bootstrap_decode() const noexcept override { return false; }

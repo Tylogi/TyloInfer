@@ -8,10 +8,54 @@
 #include <utility>
 #include <algorithm>
 
-constexpr int SAMPLE_BD = 256;
+constexpr int SAMPLE_BD = tyloi::cuda::sampling_raw::block_size;
 constexpr int SAMPLE_GREEDY_CHUNK = 4096;
 constexpr int SAMPLE_MAX_TOP_K = 1024;
-constexpr int SAMPLE_RADIX_MAX_TOP_K = 64;
+constexpr int SAMPLE_RADIX_MAX_TOP_K = tyloi::cuda::sampling_raw::radix_max_top_k;
+
+namespace {
+int greedy_chunks(int vocabulary, int rows) {
+    return vocabulary >= 16384 && rows <= 65535
+        ? (vocabulary - 1) / SAMPLE_GREEDY_CHUNK + 1 : 0;
+}
+
+struct TopKWorkspace {
+    bool radix, keys;
+    int items;
+    std::int64_t capacity;
+};
+
+TopKWorkspace top_k_workspace(int vocabulary, int rows, std::int64_t top_k) {
+    const char* radix_env = tyloi::cuda::env_lookup("TYLOINFER_SAMPLE_RADIX_TOPK");
+    const bool radix = rows == 1 && top_k <= SAMPLE_RADIX_MAX_TOP_K && (!radix_env || radix_env[0] != '0');
+    const char* key_env = radix ? tyloi::cuda::env_lookup("TYLOINFER_SAMPLE_RADIX_KEYS") : nullptr;
+    const bool keys = radix && (!key_env || key_env[0] != '0');
+    const char* item_env = keys ? tyloi::cuda::env_lookup("TYLOINFER_SAMPLE_RADIX_ITEMS") : nullptr;
+    const int requested = item_env ? std::atoi(item_env) : (vocabulary <= 8192 ? 1 : vocabulary <= 65536 ? 4 : 8);
+    const int items = requested == 8 ? 8 : requested == 1 ? 1 : 4;
+    const int span = keys ? SAMPLE_BD * items : SAMPLE_BD;
+    const auto blocks = (vocabulary - 1) / span + 1;
+    return {radix, keys, items, radix ? std::int64_t(blocks) * top_k : 0};
+}
+}
+
+std::size_t sample_workspace_bytes_cuda(std::int64_t vocabulary, std::int64_t top_k,
+                                      bool greedy, bool constrained) {
+    if (vocabulary <= 0 || vocabulary > INT_MAX)
+        throw std::invalid_argument("invalid sampling vocabulary");
+    std::size_t bytes = sizeof(std::int64_t);
+    if (greedy)
+        bytes += std::size_t(greedy_chunks(int(vocabulary), 1)) * (sizeof(float) + sizeof(std::int64_t));
+    else if (top_k > 0) {
+        if (top_k > std::min<std::int64_t>(vocabulary, SAMPLE_MAX_TOP_K))
+            throw std::invalid_argument("invalid sampling top-k");
+        const auto workspace = top_k_workspace(int(vocabulary), 1, top_k);
+        bytes += std::size_t(workspace.capacity) *
+            (workspace.keys ? 2 * sizeof(std::int64_t) : 2 * (sizeof(float) + sizeof(std::int32_t)));
+    }
+    if (constrained) bytes += std::size_t(vocabulary) * sizeof(float) + sizeof(std::int64_t);
+    return bytes;
+}
 
 static tyloi::cuda::NumericType sample_type(const ::tyloi::DenseTensor& x) {
     return x.scalar_type() == ::tyloi::kFloat16 ? tyloi::cuda::NumericType::f16 :
@@ -31,8 +75,7 @@ static tyloi::cuda::NumericType sample_type(const ::tyloi::DenseTensor& x) {
     int V = (int)logits.size(1);
     auto out = ::tyloi::cuda::empty({B}, logits.options().dtype(::tyloi::kInt64));
     ::tyloi::DenseTensor values, indices;
-    if (V >= 16384 && B <= 65535) {
-        const int chunks = (V + SAMPLE_GREEDY_CHUNK - 1) / SAMPLE_GREEDY_CHUNK;
+    if (const int chunks = greedy_chunks(V, B)) {
         values = ::tyloi::cuda::empty({B, chunks}, logits.options().dtype(::tyloi::kFloat32));
         indices = ::tyloi::cuda::empty({B, chunks}, logits.options().dtype(::tyloi::kInt64));
     }
@@ -129,19 +172,11 @@ static ::tyloi::DenseTensor sample_top_k_compact_impl(
         throw std::runtime_error("sample_top_k_top_p: top_k must be in [1, min(V,1024)]");
     auto out = ::tyloi::cuda::empty({B}, logits.options().dtype(::tyloi::kInt64));
 
-    const char* radix_env = tyloi::cuda::env_lookup("TYLOINFER_SAMPLE_RADIX_TOPK");
-    const bool radix = B == 1 && top_k <= SAMPLE_RADIX_MAX_TOP_K && (!radix_env || radix_env[0] != '0');
-    const char* key_env = radix ? tyloi::cuda::env_lookup("TYLOINFER_SAMPLE_RADIX_KEYS") : nullptr;
-    const bool keys = radix && (!key_env || key_env[0] != '0');
-    const char* item_env = keys ? tyloi::cuda::env_lookup("TYLOINFER_SAMPLE_RADIX_ITEMS") : nullptr;
-    const int requested = item_env ? std::atoi(item_env) : (V <= 8192 ? 1 : V <= 65536 ? 4 : 8);
-    const int items = requested == 8 ? 8 : requested == 1 ? 1 : 4;
+    const auto [radix, keys, items, capacity] = top_k_workspace(V, B, top_k);
     const char* bitonic_env = keys ? tyloi::cuda::env_lookup("TYLOINFER_SAMPLE_KEY_BITONIC") : nullptr;
     const bool bitonic = !bitonic_env || bitonic_env[0] != '0';
     ::tyloi::DenseTensor a, b, c, d;
     if (radix) {
-        const int blocks = keys ? (V + SAMPLE_BD * items - 1) / (SAMPLE_BD * items) : (V + SAMPLE_BD - 1) / SAMPLE_BD;
-        const int64_t capacity = int64_t(blocks) * top_k;
         a = ::tyloi::cuda::empty({capacity}, logits.options().dtype(keys ? ::tyloi::kInt64 : ::tyloi::kFloat32));
         b = ::tyloi::cuda::empty({capacity}, logits.options().dtype(keys ? ::tyloi::kInt64 : ::tyloi::kInt32));
         if (!keys) {
@@ -203,7 +238,8 @@ void sample_publish_packets_cuda(::tyloi::DenseTensor packets,int64_t* mapped_pa
     if (!(mapped_packets && reinterpret_cast<std::uintptr_t>(mapped_packets)%alignof(int64_t)==0))
         throw std::runtime_error("packet publication requires an aligned mapped output alias");
     const MfqCudaGuard guard(packets.get_device());
-    const auto stream=mfq_current_cuda_stream();packets.record_stream(reinterpret_cast<std::uintptr_t>(stream));
+    const auto stream = mfq_get_current_cuda_stream(packets.get_device());
+    mfq_cuda_record_stream(packets, stream);
     tyloi::cuda::sampling_raw::publish_packets(packets.data_ptr<int64_t>(),mapped_packets,count,stream);
     TYLOINFER_CUDA_CHECK(cudaGetLastError());
 }
@@ -216,8 +252,8 @@ void sample_export_greedy_ids_cuda(::tyloi::DenseTensor packets,::tyloi::DenseTe
         throw std::runtime_error("greedy packet export requires contiguous int64 packets and IDs on one CUDA device");
     const auto count=packets.numel();if(!count)return;
     const MfqCudaGuard guard(packets.get_device());
-    const auto stream=mfq_current_cuda_stream();
-    for(const auto& tensor:{packets,ids})tensor.record_stream(reinterpret_cast<std::uintptr_t>(stream));
+    const auto stream = mfq_get_current_cuda_stream(packets.get_device());
+    for (const auto& tensor : {packets, ids}) mfq_cuda_record_stream(tensor, stream);
     tyloi::cuda::sampling_raw::export_greedy_ids(packets.data_ptr<int64_t>(),ids.data_ptr<int64_t>(),mapped,count,stream);
     TYLOINFER_CUDA_CHECK(cudaGetLastError());
 }
@@ -241,8 +277,8 @@ void sample_export_greedy_ids_cuda(::tyloi::DenseTensor packets,::tyloi::DenseTe
         throw std::runtime_error("greedy probability output must be contiguous int64 CUDA [B] on the logit device");
     if(!batch)return output;
     auto partial=::tyloi::cuda::empty({batch,chunks,2},logits.options().dtype(::tyloi::kInt64));
-    const auto stream=mfq_current_cuda_stream();
-    for(const auto& tensor:{logits,partial,output})tensor.record_stream(reinterpret_cast<std::uintptr_t>(stream));
+    const auto stream = mfq_get_current_cuda_stream(logits.get_device());
+    for (const auto& tensor : {logits, partial, output}) mfq_cuda_record_stream(tensor, stream);
     tyloi::cuda::sampling_raw::greedy_probability(logits.data_ptr(),partial.data_ptr<int64_t>(),
         output.data_ptr<int64_t>(),batch,vocabulary,chunks,probability_enabled,sample_type(logits),stream);
     TYLOINFER_CUDA_CHECK(cudaGetLastError());

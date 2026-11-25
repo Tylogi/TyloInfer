@@ -2599,6 +2599,9 @@ std::uint64_t moe_expert_graph_captures(const std::shared_ptr<MoeExpertCache>& c
 std::size_t moe_expert_cache_minimum_bytes(const std::shared_ptr<MoeExpertCache>& cache) {
     return cache ? cache->minimum_bytes() : 0;
 }
+std::size_t moe_expert_cache_demand(const std::shared_ptr<MoeExpertCache>& cache) {
+    return cache ? cache->cache_demand() : 0;
+}
 bool moe_expert_cache_ssd_experts(const std::shared_ptr<MoeExpertCache>& cache) {
     return cache && cache->ssd_experts();
 }

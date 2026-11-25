@@ -1,10 +1,11 @@
-#include "inference.h"
-#include "chat-peg-parser.h"
-#include "generation_policy.h"
-#include "engine/weights/gguf.h"
+#include "components/ggml/include/gguf.h"
+#include "engine/models/prepare.h"
+#include "engine/requests/output.h"
+#include "engine/requests/policy.h"
 #include <cassert>
 int main() {
     using namespace tyloi::engine;
+    using tyloi::models::stop_token_ids;
     InferenceMetrics metrics;
     metrics.mark_token();
     assert(metrics.saw_token && metrics.first_token == metrics.last_token);
@@ -29,14 +30,14 @@ int main() {
     assert(output.result.finish_reason == "cancelled");
     assert(output.metrics.last_token == last);
     assert(output.finish().diffs.empty());
-    assert(model_stop_token_ids(R"({"eos_token_id":[0,7,7,-1,32,"8",true,1.5,18446744073709551615]})", 32) ==
+    assert(stop_token_ids(R"({"eos_token_id":[0,7,7,-1,32,"8",true,1.5,18446744073709551615]})", 32) ==
         (std::unordered_set<std::int64_t>{0, 7}));
-    assert(model_stop_token_ids(R"({"eos_token_id":3,"text_config":{"eos_token_id":[4,5]}})", 32) ==
+    assert(stop_token_ids(R"({"eos_token_id":3,"text_config":{"eos_token_id":[4,5]}})", 32) ==
         (std::unordered_set<std::int64_t>{4, 5}));
-    assert(model_stop_token_ids(R"({"eos_token_id":0,"text_config":{}})", 32).contains(0));
-    assert(model_stop_token_ids(R"({"eos_token_id":7,"text_config":{"eos_token_id":[]}})", 32).empty());
-    assert(model_stop_token_ids("{}", 32).empty());
-    assert(model_stop_token_ids("invalid", 32).empty());
+    assert(stop_token_ids(R"({"eos_token_id":0,"text_config":{}})", 32).contains(0));
+    assert(stop_token_ids(R"({"eos_token_id":7,"text_config":{"eos_token_id":[]}})", 32).empty());
+    assert(stop_token_ids("{}", 32).empty());
+    assert(stop_token_ids("invalid", 32).empty());
     for (const auto eos : {0, 7}) {
         InferenceRequest raw;
         raw.sampling.max_tokens = 64;

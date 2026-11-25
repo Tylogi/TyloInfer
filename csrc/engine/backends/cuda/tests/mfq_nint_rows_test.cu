@@ -1,5 +1,5 @@
-#include "mfq_cuda_quant_ops.h"
-#include "../../../tests/nint_row_fixture.h"
+#include "engine/backends/cuda/ops/projection/quant.h"
+#include "tests/nint_row_fixture.h"
 #include <cstring>
 #include <iostream>
 #include <stdexcept>

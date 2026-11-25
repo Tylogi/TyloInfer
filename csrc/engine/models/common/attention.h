@@ -6,6 +6,8 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <span>
+#include <vector>
 
 namespace tyloi::models {
 
@@ -21,6 +23,26 @@ struct AttentionStep {
     // Positions are the contiguous tail ending at each length, which must be in [tokens, capacity].
     bool contiguous_tail = false;
     std::int64_t bidirectional_prefix = 0;
+    // The caller generated write positions [cache_position, cache_position + tokens).
+    bool sequential_kv = false;
+};
+
+struct AttentionRow {
+    AttentionStep step;
+    state::KvView cache;
+};
+
+// Keep the joined metadata for one forward or graph recording. The recorded
+// copies still read the current row metadata on every graph replay.
+class AttentionRowBatch {
+    friend struct FullAttention;
+    struct Metadata {
+        Device device;
+        std::vector<std::array<Tensor, 4>> sources;
+        std::array<Tensor, 4> joined;
+    };
+    std::optional<AttentionRow> join_paged_decode_rows(std::span<const AttentionRow> rows);
+    std::vector<Metadata> metadata_;
 };
 
 struct FullAttention {
@@ -50,6 +72,15 @@ struct FullAttention {
         const tyloi::Tensor& input, const AttentionStep& step,
         tyloi::state::KvView cache, const tyloi::ops::RopeTable& rope,
         tyloi::ops::Trace* trace = nullptr, bool history_only = false) const;
+    std::array<Tensor, 2> forward_rows(const Tensor& input, std::span<const AttentionRow> rows,
+                                      const ops::RopeTable& rope, AttentionRowBatch& batch,
+                                      ops::Trace* trace = nullptr) const;
+private:
+    struct Heads { Tensor residual, query, key, value, gate; };
+    Heads project_heads(const Tensor& input, ops::Trace* trace) const;
+    Tensor attend(const Heads& heads, const AttentionStep& step, state::KvView cache,
+                  const ops::RopeTable& rope, ops::Trace* trace, bool history_only) const;
+    Tensor project_output(const Tensor& values, const Tensor& gate, ops::Trace* trace) const;
 };
 
 } // namespace tyloi::models

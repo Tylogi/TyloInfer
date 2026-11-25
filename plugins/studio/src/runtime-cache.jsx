@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { PrefixCacheOverview } from '../../../studio/web/src/features/runtime/PrefixCacheOverview.tsx';
+import { PrefixCacheOverview } from '../../../TyloInferStudio/src/features/runtime/PrefixCacheOverview.tsx';
 import { ConfirmationDialog } from './shared-primitives.jsx';
 import { bytes, Facts } from './page-kit.jsx';
 import { isOperationId, terminalStates } from './model-api.js';

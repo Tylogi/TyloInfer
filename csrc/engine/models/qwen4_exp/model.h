@@ -74,7 +74,8 @@ public:
         return ngram_hashes(host.data(), host_ids.size(0), count, ngram_, heads_, eos_,
             multipliers_, offsets_, vocab_, state.context, true).next;
     }
-    void prefetch(State& state, const Tensor& host_ids, bool early_prefix = false) const {
+    void prefetch(State& state, const Tensor& host_ids, bool early_prefix = false,
+            weights::RowPrefetchGroup* group = nullptr) const {
         if (!source_) return;
         if (!(host_ids.is_cpu() && host_ids.dim() == 2))
             throw std::runtime_error("PLE prefetch requires host token IDs");
@@ -83,11 +84,11 @@ public:
         const auto b = host_ids.size(0), t = host_ids.size(1);
         if (cacheable_hashes(b, t)) {
             const auto& hashes = graph_hashes(state, host);
-            state.reader->prefetch(hashes.ids, {b, t, (ngram_ - 1) * heads_}, early_prefix);
+            state.reader->prefetch(hashes.ids, {b, t, (ngram_ - 1) * heads_}, early_prefix, group);
         } else {
             auto hashes = ngram_hashes(host.data(), b, t, ngram_, heads_, eos_,
                 multipliers_, offsets_, vocab_, state.context, true);
-            state.reader->prefetch(hashes.ids, {b, t, (ngram_ - 1) * heads_}, early_prefix);
+            state.reader->prefetch(hashes.ids, {b, t, (ngram_ - 1) * heads_}, early_prefix, group);
         }
     }
     std::shared_ptr<RowStage> graph_stage(State& state, int64_t b, int64_t t, const Device& device) const {
@@ -101,7 +102,7 @@ public:
             throw std::runtime_error("PLE graph requires prepared range rows");
         return weights::RowReader::stage_growth(source_, {b, t, (ngram_ - 1) * heads_}, device);
     }
-    void upload_graph(State& state, const Tensor& host_ids, RowStage& stage) const {
+    Context stage_graph(State& state, const Tensor& host_ids, RowStage& stage) const {
         if (!(graph_supported() && host_ids.is_cpu() && host_ids.dim() == 2))
             throw std::runtime_error("PLE graph requires host token IDs");
         const auto host = ops::read_integers(host_ids);
@@ -109,13 +110,16 @@ public:
         if (cacheable_hashes(b, t)) {
             auto& hashes = graph_hashes(state, host);
             stage.upload_graph(hashes.ids, {b, t, (ngram_ - 1) * heads_});
-            restore(state, std::move(hashes.next));
-        } else {
-            auto hashes = ngram_hashes(host.data(), b, t, ngram_, heads_, eos_,
-                multipliers_, offsets_, vocab_, state.context, true);
-            stage.upload_graph(hashes.ids, {b, t, (ngram_ - 1) * heads_});
-            restore(state, std::move(hashes.next));
+            state.hash_ready = false;
+            return std::move(hashes.next);
         }
+        auto hashes = ngram_hashes(host.data(), b, t, ngram_, heads_, eos_,
+            multipliers_, offsets_, vocab_, state.context, true);
+        stage.upload_graph(hashes.ids, {b, t, (ngram_ - 1) * heads_});
+        return std::move(hashes.next);
+    }
+    void upload_graph(State& state, const Tensor& host_ids, RowStage& stage) const {
+        restore(state, stage_graph(state, host_ids, stage));
     }
     Tensor forward(State& state, const Tensor& ids, bool cache, Tensor* hashed_ids = nullptr,
                    const Tensor& host_ids = {}) const {
@@ -275,6 +279,9 @@ public:
     std::vector<std::pair<Device, std::size_t>> graph_stage_growth(int64_t tokens, const Device& device) const {
         return embedding_.graph_stage_growth(1, tokens, device);
     }
+    NgramEmbedding::Context stage_graph(State& state, const Tensor& host_ids, RowStage& stage) const {
+        return embedding_.stage_graph(state.embedding, host_ids, stage);
+    }
     void upload_graph(State& state, const Tensor& host_ids, RowStage& stage) const { embedding_.upload_graph(state.embedding, host_ids, stage); }
     NgramEmbedding::Context graph_prefix_context(const State& state, const Tensor& host_ids, int64_t count) const {
         return embedding_.prefix_context(state.embedding, host_ids, count);
@@ -300,7 +307,10 @@ public:
         const std::array<Tensor, 2> parts{prefix, suffix};
         return ops::cat(parts, 1);
     }
-    void prefetch_tokens(State& state, const Tensor& ids, bool early_prefix = false) const { embedding_.prefetch(state.embedding, ids, early_prefix); }
+    void prefetch_tokens(State& state, const Tensor& ids, bool early_prefix = false,
+            weights::RowPrefetchGroup* group = nullptr) const {
+        embedding_.prefetch(state.embedding, ids, early_prefix, group);
+    }
     Tensor forward(State& state, const Tensor& x, const Tensor& ids, bool cache,
         int64_t confirmed = 0, const Tensor& host_ids = {}, int64_t cache_position = -1) const {
         if (!(x.dim() == 3 && ids.dim() == 2 && x.size(0) == ids.size(0) &&

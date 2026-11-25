@@ -1,7 +1,11 @@
+#include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/native/env.h"
+#include "engine/backends/cuda/native/allocation.h"
 #include "engine/backends/cuda/native/context.h"
-#include "tensor.h"
 #include "engine/backends/cuda/native/matmul_rows.h"
+#include "engine/backends/cuda/native/resident_allocations.h"
+#include "engine/backends/cuda/native/memory.h"
+#include "engine/backends/cuda/native/tensor/backend.h"
 #include "engine/weights/memory.h"
 #include <cstring>
 
@@ -33,14 +37,14 @@ void require_close(float actual, float expected, float tolerance, const char* me
     }
 }
 
-std::vector<float> host_values(const tyloi::cuda::DenseTensor& value) {
-    auto host = value.contiguous().to(tyloi::cuda::kCPU, tyloi::cuda::kFloat32);
+std::vector<float> host_values(const tyloi::DenseTensor& value) {
+    auto host = value.contiguous().to(tyloi::kCPU, tyloi::kFloat32);
     return std::vector<float>(
         host.data_ptr<float>(), host.data_ptr<float>() + host.numel());
 }
 
-std::vector<std::int64_t> host_int64_values(const tyloi::cuda::DenseTensor& value) {
-    auto host = value.contiguous().to(tyloi::cuda::kCPU, tyloi::cuda::kInt64);
+std::vector<std::int64_t> host_int64_values(const tyloi::DenseTensor& value) {
+    auto host = value.contiguous().to(tyloi::kCPU, tyloi::kInt64);
     return std::vector<std::int64_t>(
         host.data_ptr<std::int64_t>(),
         host.data_ptr<std::int64_t>() + host.numel());
@@ -124,35 +128,32 @@ using namespace tyloi;
 void check_weight_memory() {
     using namespace tyloi::cuda;
 using namespace tyloi;
-    WeightMemoryLedger ledger,nested;
+    tyloi::weights::Memory ledger,nested;
     DenseTensor weight,view;
     auto table=std::make_shared<int>(1);
     {
-        const WeightMemoryLoadScope loading(ledger);
+        const tyloi::weights::LoadScope loading(ledger);
         auto workspace=zeros({16384},TensorOptions{}.device(kCUDA));
         {
-            const WeightAllocationScope weights;
+            const AllocationScope weights;
             weight=zeros({16},TensorOptions{}.dtype(kFloat32).device(kCUDA));
             view=weight.narrow(0,0,4);
             auto replaced=zeros({32},weight.options());
             require(ledger.resident_bytes()==192,"weight ledger excludes unrelated workspace and shared views");
             {
-                const WeightMemoryLoadScope inner(nested);
+                const tyloi::weights::LoadScope inner(nested);
                 auto other=zeros({8},weight.options());
                 require(nested.resident_bytes()==32 && ledger.resident_bytes()==192,"nested weight ledger isolates engines");
             }
             require(nested.resident_bytes()==0,"weight ledger releases expired allocations");
         }
-        observe_streamed_ple(table,4096);
-        observe_streamed_embedding(table,2048);
-        require(ledger.embedding_bytes()==2048 && nested.embedding_bytes()==0,"mapped embedding telemetry isolates model ledgers");
+        tyloi::weights::observe_streamed_ple(table,4096);
         require(ledger.resident_bytes()==64 && ledger.ple_bytes()==4096,"weight ledger drops replaced projections and counts PLE payload");
     }
     weight={};
     require(ledger.resident_bytes()==64,"weight view retains its full allocation");
     view={};table.reset();
     require(ledger.resident_bytes()==0 && ledger.ple_bytes()==0,"telemetry must not retain weights or tables");
-    require(ledger.embedding_bytes()==0,"embedding telemetry must not retain host tables");
 }
 
 #include "matmul_rows_test.h"
@@ -171,6 +172,8 @@ int main(int argc,char** argv) try {
     using namespace tyloi::cuda;
 using namespace tyloi;
     const Device cuda_device{DeviceType::cuda, 0};
+    tyloi::cuda::Executor execution({}, cuda_device.index);
+    auto scope = execution.enter();
     if(argc==2 && std::string(argv[1])=="--strided-copy-check") {check_strided_inner_copy();return 0;}
     if(argc==2 && std::string(argv[1])=="--where-broadcast-check") {check_where_broadcast();return 0;}
     check_where_broadcast();
@@ -211,6 +214,24 @@ using namespace tyloi;
         return 0;
     }
     if(argc!=1)throw std::invalid_argument("unknown native tensor check");
+    {
+        auto context = default_context(cuda_device.index);
+        constexpr auto bytes = std::size_t(2) << 20;
+        const auto before = context->memory_stats().allocated;
+        auto segment = allocate_routed_segment(cuda_device, bytes);
+        auto retained = segment.narrow(0, bytes / 2, bytes / 2);
+        retained.fill_(7);
+        segment = {};
+        context->reclaim_idle_memory();
+        require(context->memory_stats().allocated >= before + bytes,
+            "routed backing was released while one image remained");
+        require(retained.cpu().data_ptr<std::uint8_t>()[0] == 7,
+            "routed segment reclaim modified a retained image");
+        retained = {};
+        context->reclaim_idle_memory();
+        require(context->memory_stats().allocated == before,
+            "retired routed backing was not returned to the device budget");
+    }
     check_weight_memory();
     check_strided_reshape();
 
@@ -644,7 +665,7 @@ using namespace tyloi;
         {
             StreamGuard selected(short_lived);
             TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamWaitEvent(short_lived.stream(),ready.get(),0));
-            retained_consumer.record_stream(reinterpret_cast<std::uintptr_t>(short_lived.stream()),short_lived.lifetime());
+            mfq_cuda_record_stream(retained_consumer, short_lived);
             // A later raw registration must preserve existing ownership.
             retained_consumer.record_stream(reinterpret_cast<std::uintptr_t>(short_lived.stream()));
             auto result=retained_consumer.square();

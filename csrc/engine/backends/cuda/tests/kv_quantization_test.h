@@ -10,13 +10,13 @@ using namespace tyloi;
         const auto raw_rotary=data({batch,capacity,rotary},33,.5f).to(::tyloi::kFloat16);
         const auto x=cuda_kv_encode(raw_latent,bits,false);
         const auto y=cuda_kv_encode(raw_rotary,bits,false);
-        const auto combined=cuda_kv_encode_mla(::tyloi::cuda::cat({raw_latent,raw_rotary},-1),latent,rotary,bits);
+        const auto combined=cuda_kv_encode_latent(::tyloi::cuda::cat({raw_latent,raw_rotary},-1),latent,rotary,bits);
         const auto separate=::tyloi::cuda::cat({x,y},-1).to(::tyloi::kCPU),packed=combined.to(::tyloi::kCPU);
         if (std::memcmp(separate.data_ptr(),packed.data_ptr(),packed.nbytes())!=0)
             throw std::runtime_error("Compact MLA quantization changed the packed bytes");
         auto expected=::tyloi::cuda::cat({cuda_kv_decode(x,latent,bits,false),cuda_kv_decode(y,rotary,bits,false)},-1).to(::tyloi::kCPU);
         auto lengths=::tyloi::cuda::tensor(std::vector<int32_t>{2,0,capacity}).to(::tyloi::kCUDA);
-        auto decoded=cuda_kv_decode_mla(combined,latent,rotary,bits,lengths).to(::tyloi::kCPU);
+        auto decoded=cuda_kv_decode_latent(combined,latent,rotary,bits,lengths).to(::tyloi::kCPU);
         for (int row:{0,2}) {
             const auto count=row==0?2:capacity;
             const auto a=expected.select(0,row).narrow(0,0,count);

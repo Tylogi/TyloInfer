@@ -460,7 +460,7 @@ static __global__ void quantize_mmq_q8_1(
         const Input * __restrict__ x, const int32_t * __restrict__ ids, void * __restrict__ vy,
         const int64_t ne00, const int64_t s01, const int64_t s02, const int64_t s03,
         const int64_t ne0, const int ne1, const int ne2, const int n_expert_used, const float limit = 0.f,
-        const half * gate = nullptr, bool silu = true) {
+        const int rounding = 0, const half * gate = nullptr, bool silu = true) {
 
     constexpr int vals_per_scale = ds_layout == MMQ_Q8_1_DS_LAYOUT_D2S6 ? 64 : 32;
     constexpr int vals_per_sum   = ds_layout == MMQ_Q8_1_DS_LAYOUT_D2S6 ? 16 : 32;
@@ -506,6 +506,16 @@ static __global__ void quantize_mmq_q8_1(
             const auto * x4 = reinterpret_cast<const float4 *>(x);
             const float4 gv=x4[(2*base_idx+i00)/4],uv=x4[(2*base_idx+ne00+i00)/4];
             const auto activation=[&](float g,float u) {
+                if(rounding) {
+                    const auto half_round=[](float x){return __half2float(__float2half_rn(x));};
+                    g=half_round(g);u=half_round(u);
+                    if(limit>0.f) {
+                        g=fminf(g,limit);u=fmaxf(-limit,fminf(u,limit));
+                        return half_round(g/(1.f+expf(-g))*u);
+                    }
+                    const auto silu=rounding==2?g*half_round(1.f/(1.f+expf(-g))):g/(1.f+expf(-g));
+                    return half_round(half_round(silu)*u);
+                }
                 if(limit>0.f){g=fminf(g,limit);u=fmaxf(-limit,fminf(u,limit));}
                 return g/(1.f+__expf(-g))*u;
             };
@@ -530,7 +540,7 @@ static __global__ void quantize_mmq_q8_1(
                                  as_float(packed.y), as_float(packed.y >> 16));
             }
         } else {
-            xi = reinterpret_cast<const float4 *>(x)[(base_idx+i00)/4];
+            xi = x4[(base_idx+i00)/4];
         }
     }
     float amax = fabsf(xi.x);
@@ -631,15 +641,15 @@ static void launch_mmq_q8_1(
     switch (mmq_get_q8_1_ds_layout(type_src0)) {
         case MMQ_Q8_1_DS_LAYOUT_D4:
             quantize_mmq_q8_1<MMQ_Q8_1_DS_LAYOUT_D4, false, false, Input, Gated>
-                <<<num_blocks, block_size, 0, stream>>>(x, ids, vy, ne00, s01, s02, s03, ne0, ne1, ne2, 0, 0.f, gate, silu);
+                <<<num_blocks, block_size, 0, stream>>>(x, ids, vy, ne00, s01, s02, s03, ne0, ne1, ne2, 0, 0.f, 0, gate, silu);
             break;
         case MMQ_Q8_1_DS_LAYOUT_DS4:
             quantize_mmq_q8_1<MMQ_Q8_1_DS_LAYOUT_DS4, false, false, Input, Gated>
-                <<<num_blocks, block_size, 0, stream>>>(x, ids, vy, ne00, s01, s02, s03, ne0, ne1, ne2, 0, 0.f, gate, silu);
+                <<<num_blocks, block_size, 0, stream>>>(x, ids, vy, ne00, s01, s02, s03, ne0, ne1, ne2, 0, 0.f, 0, gate, silu);
             break;
         case MMQ_Q8_1_DS_LAYOUT_D2S6:
             quantize_mmq_q8_1<MMQ_Q8_1_DS_LAYOUT_D2S6, false, false, Input, Gated>
-                <<<num_blocks, block_size, 0, stream>>>(x, ids, vy, ne00, s01, s02, s03, ne0, ne1, ne2, 0, 0.f, gate, silu);
+                <<<num_blocks, block_size, 0, stream>>>(x, ids, vy, ne00, s01, s02, s03, ne0, ne1, ne2, 0, 0.f, 0, gate, silu);
             break;
         default:
             GGML_ABORT("fatal error");
@@ -663,20 +673,20 @@ void quantize_mmq_q8_1_cuda_f16(const half * x, void * output, ggml_type type,
 
 void quantize_swiglu_mmq_q8_1_cuda(const float * gate_up, void * output,
         const ggml_type type, const int64_t width, const int64_t padded_width,
-        const int rows, const float limit, cudaStream_t stream) {
+        const int rows, const float limit, cudaStream_t stream, const int rounding) {
     GGML_ASSERT(width>0 && width%4==0 && padded_width>=width && padded_width%QK8_1_MMQ==0 && rows>0);
     const dim3 grid(rows,(padded_width+4*CUDA_QUANTIZE_BLOCK_SIZE_MMQ-1)/(4*CUDA_QUANTIZE_BLOCK_SIZE_MMQ));
     const dim3 block(CUDA_QUANTIZE_BLOCK_SIZE_MMQ);
     switch(mmq_get_q8_1_ds_layout(type)) {
         case MMQ_Q8_1_DS_LAYOUT_D4:
             quantize_mmq_q8_1<MMQ_Q8_1_DS_LAYOUT_D4,false,true><<<grid,block,0,stream>>>(
-                gate_up,nullptr,output,width,width,int64_t(rows)*width,int64_t(rows)*width,padded_width,rows,1,0,limit);break;
+                gate_up,nullptr,output,width,width,int64_t(rows)*width,int64_t(rows)*width,padded_width,rows,1,0,limit,rounding);break;
         case MMQ_Q8_1_DS_LAYOUT_DS4:
             quantize_mmq_q8_1<MMQ_Q8_1_DS_LAYOUT_DS4,false,true><<<grid,block,0,stream>>>(
-                gate_up,nullptr,output,width,width,int64_t(rows)*width,int64_t(rows)*width,padded_width,rows,1,0,limit);break;
+                gate_up,nullptr,output,width,width,int64_t(rows)*width,int64_t(rows)*width,padded_width,rows,1,0,limit,rounding);break;
         case MMQ_Q8_1_DS_LAYOUT_D2S6:
             quantize_mmq_q8_1<MMQ_Q8_1_DS_LAYOUT_D2S6,false,true><<<grid,block,0,stream>>>(
-                gate_up,nullptr,output,width,width,int64_t(rows)*width,int64_t(rows)*width,padded_width,rows,1,0,limit);break;
+                gate_up,nullptr,output,width,width,int64_t(rows)*width,int64_t(rows)*width,padded_width,rows,1,0,limit,rounding);break;
         default:GGML_ABORT("fatal error");
     }
 }

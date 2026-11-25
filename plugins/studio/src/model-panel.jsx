@@ -1,8 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { terminalStates } from './model-api.js';
 import { Dialog, Switch } from './shared-primitives.jsx';
-import { ModelMonogram } from '../../../studio/web/src/app/display.tsx';
-import { flashNextDraft } from '../../../studio/web/src/features/models/DFlash2Controls.tsx';
+import { ModelMonogram } from '../../../TyloInferStudio/src/app/display.tsx';
+import { flashNextDraft } from '../../../TyloInferStudio/src/features/models/DFlash2Controls.tsx';
 import { LoadedModelSettings } from './loaded-model-settings.jsx';
 import { ModelLoadDialog } from './model-load-dialog.jsx';
 import { defaultLoadOptions, loadModelDrafts, saveModelDrafts } from './model-load-options.js';
@@ -60,7 +60,7 @@ export function ModelManagement({ state, actions, t, tr, api, mutation, runtime,
       draftDownloadAvailable={draftDownloadAvailable} onDownloadDraft={downloadDraft} />}
     {selection && selection.kind === 'configure' && loaded && <LoadedModelSettings key={selection.model.id} model={selection.model} inventory={state.inventory} runtime={runtime} api={api} mutation={mutation} refresh={refresh} refreshKey={refreshKey} tr={tr} onClose={close} triggerRef={trigger} disabled={state.writePending || active || Boolean(state.uncertainty) || Boolean(state.inventoryError)}
       draftDownloadAvailable={draftDownloadAvailable} onDownloadDraft={downloadDraft}
-      onLoadDraft={(draftId, instanceId) => load({ model: selection.model.id, dflash2_artifact_id: draftId, replace_instance_id: instanceId }, [])} />}
+      onLoadDraft={draftId => load({ model: selection.model.id, dflash2_artifact_id: draftId }, [])} />}
     {selection?.kind === 'unload' && <Dialog open title={t('confirmUnload')} closeLabel={tr('关闭', 'Close')} className="model-unload-dialog" returnFocusRef={trigger} onOpenChange={open => { if (!open && !state.writePending) close(); }}>
       <form aria-label={t('confirmUnload')} onSubmit={unload}>
         <div className="model-unload-content">

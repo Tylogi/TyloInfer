@@ -138,6 +138,87 @@ function managedJob(value, id, jobKinds) {
   return value;
 }
 
+function nativeInstance(value) {
+  if (!record(value) || typeof value.instance_id !== 'string') return value;
+  return { ...value, id: value.instance_id, pinned: value.policy?.pin === true, idle_ttl_seconds: value.policy?.idle_ttl_seconds ?? null,
+    state: value.state === 'loaded' ? (value.active_requests > 0 ? 'busy' : 'ready') : value.state, devices: [] };
+}
+
+export function corePathPrefix(base) {
+  return base.pathname.replace(/\/v1\/?$/, '').replace(/\/$/, '');
+}
+
+export async function discoverProviderModels(read) {
+  const health = await read('/health');
+  if (health?.service !== 'tyloinfer-server' || health.protocol_version !== '1.0') return null;
+  const native = health.management_api === '/api';
+  const [listing, mapping] = await Promise.all(native ? [
+    read('/api/runtime/instances'), read('/api/runtime/model-aliases'),
+  ] : [
+    read('/api/v1/runtime/models'), read('/api/v1/runtime/model-aliases'),
+  ]);
+  if (!Array.isArray(listing?.data)) return null;
+  const validId = id => typeof id === 'string' && id.trim() && !/[\x00-\x1f\x7f]/.test(id);
+  const aliases = record(mapping?.aliases) ? mapping.aliases : {};
+  const selector = id => Object.hasOwn(aliases, id) && validId(aliases[id]) ? aliases[id] : id;
+  if (!native) {
+    if (listing.data.some(model => !validId(model?.id))) return null;
+    return [...new Set(listing.data.map(model => selector(model.id)))].map(id => ({ id }));
+  }
+
+  if (listing.data.some(model => !record(model) || typeof model.state !== 'string')) return null;
+  const loaded = listing.data.filter(model => model.state === 'loaded' && model.capabilities?.features?.text !== false);
+  if (loaded.some(model => !validId(model.model) || !uuid(model.instance_id))) return null;
+  const counts = new Map();
+  for (const model of loaded) {
+    const selected = selector(model.model);
+    counts.set(selected, (counts.get(selected) ?? 0) + 1);
+  }
+  const positive = value => Number.isSafeInteger(value) && value > 0;
+  return loaded.map(model => {
+    const selected = selector(model.model);
+    const id = counts.get(selected) === 1 ? selected : model.instance_id;
+    const contextWindow = positive(model.context_size) ? model.context_size : undefined;
+    const maxTokens = positive(model.default_max_tokens)
+      ? Math.min(model.default_max_tokens, contextWindow ?? Infinity) : undefined;
+    return { id, ...(contextWindow !== undefined && { contextWindow }), ...(maxTokens !== undefined && { maxTokens }) };
+  });
+}
+
+function nativeLoadRequest(input, artifact) {
+  const requirements = {};
+  for (const key of ['context_size', 'prefill_chunk_size', 'continuous_batching', 'device_ids', 'jev_weights', 'yarn_enabled',
+    'qsa_kv_offload', 'kv_memory', 'kv_quantization', 'gguf_companions']) {
+    if (input[key] != null && (!Array.isArray(input[key]) || input[key].length)) requirements[key] = input[key];
+  }
+  if (input.context_management) {
+    const settings = input.context_management;
+    if (typeof settings.automatic === 'boolean') requirements.context_management = settings;
+    else if (artifact.manual_kv_settings) {
+      if (settings.reserve_percent != null && settings.reserve_percent !== 10) {
+        throw new BridgeFailure('tyloinfer/operation-not-supported', 'This core does not accept a custom memory reserve on load');
+      }
+      if (settings.precision != null || settings.vram_preallocated === false) {
+        const precision = settings.precision;
+        if (artifact.sparse_attention && precision != null && ![4, 8].includes(precision)) {
+          throw new BridgeFailure('tyloinfer/operation-not-supported', 'Select INT8 or TQ4 for fixed sparse-attention KV');
+        }
+        requirements.context_management = { automatic: false,
+          ...(settings.vram_preallocated === false && !artifact.sparse_attention ? { vram_preallocated: false } : {}),
+          ...(precision != null && (artifact.sparse_attention ? { qsa_mode: precision === 8 ? 'affine8' : 'tq4' }
+            : { kv_quantization: { algorithm: 'turboquant', enabled: true, bits: precision } })) };
+      }
+    }
+  }
+  if (input.replace_instance_id != null) {
+    throw new BridgeFailure('tyloinfer/operation-not-supported', 'Unload the instance before loading it with a new draft');
+  }
+  return { artifact_id: artifact.id,
+    ...(input.dflash2_artifact_id != null ? { dflash2_artifact_id: input.dflash2_artifact_id } : {}),
+    requirements, policy: { pin: input.pin === true,
+    ...(input.pin !== true && input.idle_ttl_seconds != null ? { idle_ttl_seconds: input.idle_ttl_seconds } : {}) } };
+}
+
 export function createCoreBridge({ getProvider, resolveCredential, prepareProviderUpdate, fetchImpl = globalThis.fetch,
   timeoutMs = 5000, maintenanceTimeoutMs = 30000, maxResponseBytes }) {
   let changingConnection = false;
@@ -161,7 +242,7 @@ export function createCoreBridge({ getProvider, resolveCredential, prepareProvid
       if (!['http:', 'https:'].includes(base.protocol) || base.username || base.password || base.search || base.hash) {
         throw new BridgeFailure('tyloinfer/core-incompatible', 'The core endpoint is not a supported credential-free HTTP URL');
       }
-      const prefix = base.pathname.replace(/\/v1\/?$/, '').replace(/\/$/, '');
+      const prefix = corePathPrefix(base);
       const signal = AbortSignal.any([callerSignal ?? new AbortController().signal, AbortSignal.timeout(call.maintenance ? maintenanceTimeoutMs : timeoutMs)]);
       signal.throwIfAborted();
       const headers = {};
@@ -172,10 +253,11 @@ export function createCoreBridge({ getProvider, resolveCredential, prepareProvid
         credential = resolved.value;
         headers.Authorization = 'Bearer ' + credential;
       }
+      let native = false;
       const request = async (path, method = 'GET', body, query = '', options = {}) => {
         signal.throwIfAborted();
         const url = new URL(base);
-        url.pathname = prefix + path;
+        url.pathname = prefix + (native ? path.replace(/^\/api\/v1\//, '/api/') : path);
         url.search = query;
         url.hash = '';
         const write = !['GET', 'HEAD'].includes(method) && options.readOnly !== true;
@@ -193,12 +275,16 @@ export function createCoreBridge({ getProvider, resolveCredential, prepareProvid
           ...(!options.privateResult && record(value?.error) ? { core_error: value.error } : {}),
           retryable: false,
         });
+        if (native && /^\/api\/v1\/runtime\/instances(?:\/[^/]+)?$/.test(path)) {
+          value = Array.isArray(value?.data) ? { ...value, data: value.data.map(nativeInstance) } : nativeInstance(value);
+        }
         return { value, status: response.status };
       };
       const health = (await request('/health')).value;
       if (health?.service !== 'tyloinfer-server' || health?.protocol_version !== '1.0') {
         throw new BridgeFailure('tyloinfer/core-incompatible', 'The endpoint is not a compatible TyloInfer core');
       }
+      native = health.management_api === '/api';
       if (call.listenerChange) {
         const listener = (await request('/api/v1/runtime/listener')).value;
         if (listener?.configurable !== true) {
@@ -236,7 +322,8 @@ export function createCoreBridge({ getProvider, resolveCredential, prepareProvid
         const anthropic = port === null ? null : new URL(openai);
         if (anthropic) anthropic.port = String(port);
         return { ok: true, value: { base_url: base.toString(), openai_base_url: openai.toString(),
-          anthropic_base_url: anthropic?.toString() ?? null, anthropic_port: port, protocol_version: health.protocol_version } };
+          anthropic_base_url: anthropic?.toString() ?? null, anthropic_port: port, protocol_version: health.protocol_version,
+          ...(native ? { management_api: '/api' } : {}) } };
       }
       if (Object.hasOwn(call, 'directoryId')) {
         const directory = (await request('/api/v1/models/directories', 'GET', undefined, new URLSearchParams({ directory_id: call.directoryId }).toString())).value;
@@ -283,6 +370,23 @@ export function createCoreBridge({ getProvider, resolveCredential, prepareProvid
         return { ok: true, value: response.value };
       }
       if (call.kind === 'read') {
+        if (native && call.resource === 'model_load_plan')
+          throw new BridgeFailure('tyloinfer/operation-not-supported', 'The core does not provide a load preview', { http_status: 404 });
+        if (native && ['status', 'loaded_models', 'capabilities'].includes(call.resource)) {
+          const snapshot = (await request('/api/v1/runtime/instances')).value;
+          if (!Array.isArray(snapshot?.data)) throw new BridgeFailure('tyloinfer/core-invalid-response', 'The core returned invalid runtime instances');
+          const instanceId = new URLSearchParams(call.query).get('instance_id');
+          const loaded = snapshot.data.filter(item => item.state === 'ready' || item.state === 'busy');
+          const model = instanceId ? loaded.find(item => item.id === instanceId) : loaded[0];
+          if (call.resource === 'loaded_models') return { ok: true, value: { data: loaded.map(item => ({ id: item.model })) } };
+          const capabilities = model?.capabilities;
+          if (call.resource === 'capabilities') return { ok: true, value: capabilities ? { model: model.model,
+            model_type: capabilities.architecture_family, model_capabilities: capabilities, vision_available: capabilities.features.image_input,
+            mtp_available: capabilities.features.mtp, duplex_available: capabilities.features.full_duplex } : null };
+          return { ok: true, value: { backend: snapshot.backend, runtime_state: model?.state ?? 'idle',
+            ...(model ? { model: model.model, instance_id: model.id, max_context: model.context_size,
+              active_requests: model.active_requests, model_capabilities: capabilities } : {}) } };
+        }
         const value = call.resource === 'health' ? health : (await request(call.path, 'GET', undefined, call.query, {
           analysis: call.resource === 'model_analysis',
         })).value;
@@ -348,17 +452,30 @@ export function createCoreBridge({ getProvider, resolveCredential, prepareProvid
         }
         return { ok: true, value: cancelled };
       }
-      if (call.format === 'job') await requireJobHandler(call.jobKinds);
+      if (call.format === 'job' && (!native || call.path === '/api/v1/jobs')) await requireJobHandler(call.jobKinds);
       if (call.format === 'empty') {
         const response = await request(call.path, call.method, call.body, '', { empty: true });
         if (response.status !== 204) throw unknownOutcome(operationId);
         return { ok: true, value: null };
+      }
+      if (native && call.path === '/api/v1/models/load') {
+        const input = JSON.parse(call.body);
+        const catalog = (await request('/api/v1/models')).value;
+        const artifacts = Array.isArray(catalog?.data) ? catalog.data : [];
+        const artifact = artifacts.find(item => item.id === input.model)
+          ?? artifacts.find(item => item.name === input.model);
+        if (!artifact) throw new BridgeFailure('tyloinfer/core-rejected', 'The selected model is no longer registered', { http_status: 404 });
+        call.body = JSON.stringify(nativeLoadRequest(input, artifact));
       }
       const accepted = await request(call.path, call.method, call.body, call.query, { privateResult: Boolean(call.authChange) });
       if (call.format === 'accepted') {
         if (accepted.status !== 202 || !record(accepted.value) || !uuid(accepted.value.operation_id) || accepted.value.status !== 'accepted') throw unknownOutcome(null);
       } else if (call.format === 'job') {
         if (accepted.status !== 202) throw unknownOutcome(null);
+        if (native && uuid(accepted.value?.operation_id)) {
+          operationId = accepted.value.operation_id;
+          accepted.value = (await request('/api/v1/jobs/' + operationId)).value;
+        }
         try { managedJob(accepted.value, null, call.jobKinds); }
         catch { throw unknownOutcome(null); }
       } else if (accepted.status !== (call.status ?? 200) || !call.validResult(accepted.value)) throw unknownOutcome(null);

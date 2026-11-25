@@ -1,6 +1,6 @@
-#include "engine/backends/cuda/kernels/mfq_cuda_cache_ops.h"
-#include "mfq_cuda_quant_ops.h"
-#include "engine/backends/cuda/kernels/mfq_cuda_embedding_ops.h"
+#include "engine/backends/cuda/executor/executor.h"
+#include "engine/backends/cuda/ops/attention/kv/launch.h"
+#include "engine/backends/cuda/ops/embedding.h"
 
 #include <array>
 #include <cstring>
@@ -127,6 +127,8 @@ int main() {
     int devices = 0;
     if (cudaGetDeviceCount(&devices) != cudaSuccess || !devices) return 77;
     try {
+        tyloi::cuda::Executor executor({}, mfq_current_cuda_device());
+        auto scope = executor.enter();
         embedding_cases();
         for (auto dtype : {kFloat16, kBFloat16, kFloat32})
             for (int width : {8, 9})

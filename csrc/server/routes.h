@@ -10,6 +10,7 @@
 
 #include <atomic>
 #include <cstddef>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
@@ -47,6 +48,8 @@ struct Services {
     std::string host;
     int port;  // the bound listener port; run() fills it in after binding
     std::string backend;
+    std::filesystem::path ssd_kv_directory;
+    double started_at;
     std::shared_ptr<std::atomic<std::size_t>> streams;
 };
 

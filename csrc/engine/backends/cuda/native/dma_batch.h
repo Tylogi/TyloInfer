@@ -7,8 +7,22 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdio>
+#include <span>
 
 namespace tyloi::cuda {
+
+// A running graph can wait on a host-submitted copy. Its transfer must be
+// scheduled independently of the dependent compute.
+class WaitingComputeScope {
+    inline static thread_local unsigned depth_ = 0;
+public:
+    WaitingComputeScope() { ++depth_; }
+    WaitingComputeScope(const WaitingComputeScope&) = delete;
+    WaitingComputeScope& operator=(const WaitingComputeScope&) = delete;
+    ~WaitingComputeScope() { --depth_; }
+    static bool active() noexcept { return depth_ != 0; }
+};
+
 // CUDA 13 Driver API, resolved by ABI version while retaining CUDA 12 builds.
 // https://docs.nvidia.com/cuda/archive/13.0.0/cuda-driver-api/group__CUDA__MEM.html
 // The Windows source-alias requirement follows Strata's MIT dma_batch.hpp.
@@ -50,7 +64,7 @@ public:
     // Owners outlive submission. Host sources use their registered device
     // alias; device sources already provide a device-visible address.
     template<class Alias>
-    static bool submit(const std::vector<DmaCopy>& copies,cudaStream_t stream,int mode,Alias&& alias) {
+    static bool submit(std::span<const DmaCopy> copies,cudaStream_t stream,int mode,Alias&& alias) {
         if(!mode || copies.empty() || !entry())return false;
         const StreamContext context(stream);
         constexpr std::size_t capacity=128;
@@ -77,7 +91,10 @@ public:
             if(!p.sources[index])return false;
             p.destinations[index]=reinterpret_cast<CUdeviceptr>(copy.destination);p.sizes[index]=copy.bytes;
         }
-        Attributes attributes;attributes.flags=mode>=2?1u:0u;
+        const auto waiting = WaitingComputeScope::active();
+        Attributes attributes;
+        // CU_MEMCPY_FLAG_PREFER_OVERLAP_WITH_COMPUTE
+        attributes.flags = mode >= 2 && !waiting ? 1u : 0u;
         for(std::size_t begin=0;begin<copies.size();begin+=capacity) {
             auto& p=packet(begin/capacity);const auto count=std::min(capacity,copies.size()-begin);
             std::size_t first=0;
@@ -100,6 +117,13 @@ public:
                 }
                 throw std::runtime_error(detail);
             }
+        }
+        if (const auto* trace = env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH"); trace && trace[0] == '1') {
+            static std::atomic<unsigned> reported{0};
+            const auto bit = 1u << unsigned(waiting);
+            if (!(reported.fetch_or(bit, std::memory_order_relaxed) & bit))
+                std::fprintf(stderr, "native_routed_dma_dispatch waiting_consumer=%d overlap_hint=%u\n",
+                    int(waiting), attributes.flags);
         }
         if(!extra_packets.empty()) {
             static std::atomic<bool> reported{false};

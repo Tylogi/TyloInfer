@@ -1,7 +1,7 @@
 #include "engine/weights/encoding/quant/mfe_quant_expert_store.h"
 #include "engine/backends/cpu/native/host_parallel.h"
 #include "engine/weights/encoding/quant/packed_nint_expert_store.h"
-#include "engine/models/source.h"
+#include "engine/models/source/model.h"
 #include "nint_row_fixture.h"
 
 #include <atomic>

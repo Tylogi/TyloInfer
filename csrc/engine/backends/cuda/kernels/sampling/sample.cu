@@ -19,9 +19,9 @@
 #include <type_traits>
 #include <cuda/atomic>
 
-constexpr int SAMPLE_BD = 256;
+constexpr int SAMPLE_BD = tyloi::cuda::sampling_raw::block_size;
 constexpr int SAMPLE_MAX_TOP_K = 1024;
-constexpr int SAMPLE_RADIX_MAX_TOP_K = 64;
+constexpr int SAMPLE_RADIX_MAX_TOP_K = tyloi::cuda::sampling_raw::radix_max_top_k;
 
 __global__ void sample_publish_packets(const int64_t* packets,int64_t* mapped,int64_t count) {
     for(auto i=int64_t(blockIdx.x)*blockDim.x+threadIdx.x;i<count;i+=int64_t(gridDim.x)*blockDim.x) {
@@ -124,6 +124,7 @@ __global__ void sample_probability_finish(const SampleProbabilityStats* partial,
 __device__ __forceinline__ uint64_t sample_make_sort_key(float value, int index)
 {
     if (isnan(value)) value = -FLT_MAX;
+    if (value == 0.0f) value = 0.0f;
     const uint32_t raw = __float_as_uint(value);
     const uint32_t ordered = raw ^ ((raw & 0x80000000u) ? 0xffffffffu : 0x80000000u);
     return ((uint64_t)ordered << 32) | (uint64_t)(0xffffffffu - (uint32_t)index);
@@ -142,13 +143,14 @@ __global__ void sample_top_k_radix_stage1_kernel(
     float* __restrict__ out_vals,
     int* __restrict__ out_idxs,
     int V,
-    int top_k)
+    int top_k,
+    float temperature)
 {
     using BlockSort = cub::BlockRadixSort<uint64_t, SAMPLE_BD, 1, int>;
     __shared__ typename BlockSort::TempStorage sort_storage;
     const int i = blockIdx.x * SAMPLE_BD + threadIdx.x;
     const int index = i < V ? i : INT_MAX;
-    const float value = i < V ? (float)logits[i] : -FLT_MAX;
+    const float value = i < V ? float(logits[i]) / temperature : -FLT_MAX;
     uint64_t keys[1] = {i < V ? sample_make_sort_key(value, index) : 0};
     int sorted_indices[1] = {index};
     BlockSort(sort_storage).SortDescending(keys, sorted_indices);
@@ -189,7 +191,6 @@ __global__ void sample_top_k_radix_finish_kernel(
     int64_t* __restrict__ out,
     int count,
     int top_k,
-    float temperature,
     float top_p)
 {
     using BlockSort = cub::BlockRadixSort<uint64_t, SAMPLE_BD, 1, int>;
@@ -203,14 +204,14 @@ __global__ void sample_top_k_radix_finish_kernel(
     int sorted_indices[1] = {index};
     BlockSort(sort_storage).SortDescending(keys, sorted_indices);
     if (threadIdx.x < top_k) {
-        top_vals[threadIdx.x] = sample_sort_key_value(keys[0]) / temperature;
+        top_vals[threadIdx.x] = sample_sort_key_value(keys[0]);
         top_idxs[threadIdx.x] = sorted_indices[0];
     }
     __syncthreads();
     if (threadIdx.x != 0) return;
 
     const float max_v = top_vals[0];
-    float probs[SAMPLE_RADIX_MAX_TOP_K];
+    auto* probs = top_vals;
     float sum = 0.0f;
     for (int j = 0; j < top_k; ++j) {
         probs[j] = expf(top_vals[j] - max_v);
@@ -679,9 +680,9 @@ template<class T> void topk_t(const void* x,const float* random,int64_t* out,voi
     if (keys) {
         const int blocks=(V+SAMPLE_BD*items-1)/(SAMPLE_BD*items);
         auto* first=static_cast<uint64_t*>(a);auto* second=static_cast<uint64_t*>(b);
-        if(items==8)sample_radix_keys_first<T,8><<<blocks,SAMPLE_BD,0,s>>>(static_cast<const T*>(x),first,V,k);
-        else if(items==4)sample_radix_keys_first<T,4><<<blocks,SAMPLE_BD,0,s>>>(static_cast<const T*>(x),first,V,k);
-        else sample_radix_keys_first<T,1><<<blocks,SAMPLE_BD,0,s>>>(static_cast<const T*>(x),first,V,k);
+        if(items==8)sample_radix_keys_first<T,8><<<blocks,SAMPLE_BD,0,s>>>(static_cast<const T*>(x),first,V,k,nullptr,t);
+        else if(items==4)sample_radix_keys_first<T,4><<<blocks,SAMPLE_BD,0,s>>>(static_cast<const T*>(x),first,V,k,nullptr,t);
+        else sample_radix_keys_first<T,1><<<blocks,SAMPLE_BD,0,s>>>(static_cast<const T*>(x),first,V,k,nullptr,t);
         int count=blocks*k;
         while(count>SAMPLE_BD) {
             int next=(count+SAMPLE_BD-1)/SAMPLE_BD;
@@ -689,14 +690,14 @@ template<class T> void topk_t(const void* x,const float* random,int64_t* out,voi
             else sample_radix_keys_reduce<false><<<next,SAMPLE_BD,0,s>>>(first,second,count,k);
             std::swap(first,second);count=next*k;
         }
-        if(bitonic)sample_radix_keys_finish<true><<<1,SAMPLE_BD,0,s>>>(first,random,out,count,k,t,p);
-        else sample_radix_keys_finish<false><<<1,SAMPLE_BD,0,s>>>(first,random,out,count,k,t,p);
+        if(bitonic)sample_radix_keys_finish<true><<<1,SAMPLE_BD,0,s>>>(first,random,out,count,k,p);
+        else sample_radix_keys_finish<false><<<1,SAMPLE_BD,0,s>>>(first,random,out,count,k,p);
         return;
     }
     const int blocks=(V+SAMPLE_BD-1)/SAMPLE_BD;
     auto* va=static_cast<float*>(a);auto* ia=static_cast<int*>(b);
     auto* vb=static_cast<float*>(c);auto* ib=static_cast<int*>(d);
-    sample_top_k_radix_stage1_kernel<T><<<blocks,SAMPLE_BD,0,s>>>(static_cast<const T*>(x),va,ia,V,k);
+    sample_top_k_radix_stage1_kernel<T><<<blocks,SAMPLE_BD,0,s>>>(static_cast<const T*>(x),va,ia,V,k,t);
     int count=blocks*k;bool first=true;
     while(count>SAMPLE_BD) {
         const int next=(count+SAMPLE_BD-1)/SAMPLE_BD;
@@ -704,7 +705,7 @@ template<class T> void topk_t(const void* x,const float* random,int64_t* out,voi
         else sample_top_k_radix_reduce_kernel<<<next,SAMPLE_BD,0,s>>>(vb,ib,va,ia,count,k);
         count=next*k;first=!first;
     }
-    sample_top_k_radix_finish_kernel<<<1,SAMPLE_BD,0,s>>>(first?va:vb,first?ia:ib,random,out,count,k,t,p);
+    sample_top_k_radix_finish_kernel<<<1,SAMPLE_BD,0,s>>>(first?va:vb,first?ia:ib,random,out,count,k,p);
 }
 template<class T> void penalties_t(void* x,const int32_t* counts,int V,float p,float f,float r,cudaStream_t s) {
     sample_apply_penalties_kernel<T><<<(V+255)/256,256,0,s>>>(static_cast<T*>(x),counts,V,p,f,r);

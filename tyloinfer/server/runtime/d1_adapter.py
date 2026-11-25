@@ -17,6 +17,7 @@ from tyloinfer.runtime.d1_reference import (
 )
 from tyloinfer.server.runtime.backend import OpenAIChatBackend
 from tyloinfer.server.runtime.client import BackendError
+from tyloinfer.runtime.d1_contract import median_level
 
 
 def invalid(message: str):
@@ -93,6 +94,10 @@ def prepare_request(body: dict, model: str) -> dict:
 
 
 class D1DecisionBackend(OpenAIChatBackend):
+    @staticmethod
+    def _decision_score(probabilities: dict[str, float]) -> float:
+        return median_level([probabilities[str(i)] for i in range(len(probabilities))])
+
     async def preflight(self, **kwargs):
         raise BackendError('generation_unavailable', 'd1 is a decision model; use /v1/systemone', status_code=501)
 

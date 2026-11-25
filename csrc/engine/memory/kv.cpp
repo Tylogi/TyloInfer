@@ -37,6 +37,13 @@ std::size_t host_available() {
 }
 } // namespace
 
+std::size_t available_kv_ram(const KvOptions& options) {
+    const auto available = host_available();
+    constexpr auto reserve = std::size_t(1) << 30;
+    const auto free = available > reserve ? available - reserve : 0;
+    return options.ram_limit_set ? std::min(free, options.ram_limit) : free;
+}
+
 KvPlacement Budget::place_kv(const KvOptions& options, const KvDemand& demand,
         std::size_t available, weights::Cache& cache) {
     if (!options.ram_preallocated && options.placement != "auto_ssd")
@@ -48,10 +55,8 @@ KvPlacement Budget::place_kv(const KvOptions& options, const KvDemand& demand,
     if (options.gpu_limit) result.gpu = std::min(result.gpu, options.gpu_limit);
     result.cells = demand.cells;
     const auto ram_available = [&] {
-        const auto available_ram = host_available();
-        auto ram = available_ram > (std::size_t(1) << 30) ? available_ram - (std::size_t(1) << 30) : 0;
-        if (options.ram_limit_set) ram = std::min(ram, options.ram_limit);
-        return ram;
+        const auto available = available_kv_ram(options);
+        return available - std::min(available, demand.host_index_bytes);
     };
     auto ram = ram_available();
     auto& gpu = result.gpu;
@@ -59,12 +64,77 @@ KvPlacement Budget::place_kv(const KvOptions& options, const KvDemand& demand,
     const auto raw = demand.raw;
     const bool automatic = options.placement == "auto" || options.placement == "auto_ssd";
     const bool tiered = options.budget_policy && demand.discrete;
-    if (tiered) {
+    const auto target_gpu = [&] {
         if (options.gpu_budget && options.gpu_budget < demand.index)
             throw std::runtime_error("kv_budget_below_indexer: VRAM KV budget must cover the complete target indexer cache");
-        const auto desired = options.gpu_budget ? options.gpu_budget - demand.index :
+        return options.gpu_budget ? options.gpu_budget - demand.index :
             (options.placement == "vram" || options.dynamic ? std::max(raw, demand.initial_mapped) :
              options.placement == "ram" ? 0 : std::size_t(std::ceil(raw * kv_resident_fraction(demand.maximum))));
+    };
+    const auto ensure_ram = [&](std::size_t required) {
+        if (!options.ram_preallocated) return;
+        const bool can_spill = options.placement == "auto_ssd";
+        if (options.ram_limit_set && required > options.ram_limit) {
+            if (!can_spill) return;
+            required = options.ram_limit;
+        }
+        if (required <= ram) return;
+        if (can_spill) {
+            if (cache.reclaim_host_duplicates(required - ram)) trim_host_cache();
+        } else {
+            cache.reserve(prefill_budget_add(prefill_budget_add(required, demand.host_index_bytes),
+                std::size_t(1) << 30));
+        }
+        ram = ram_available();
+    };
+    const auto check_disk = [&](std::size_t needed) {
+        auto directory = std::filesystem::path(options.directory);
+        if (directory.empty()) throw std::runtime_error("kv_ssd_insufficient: SSD KV directory is required");
+        while (!std::filesystem::exists(directory)) {
+            auto parent = directory.parent_path();
+            if (parent.empty() || parent == directory)
+                throw std::runtime_error("kv_ssd_insufficient: SSD KV has no accessible parent directory");
+            directory = std::move(parent);
+        }
+        if (std::filesystem::space(directory).available < prefill_budget_add(needed, 64ULL << 20))
+            throw std::runtime_error("kv_ssd_insufficient: insufficient disk space for the target cold KV capacity");
+    };
+    if (demand.packed_stream) {
+        if (options.dynamic)
+            throw std::invalid_argument("kv_dynamic_unavailable: dynamic KV requires a resident cache");
+        const auto staging = demand.stream_buffer;
+        if (staging < 4096 || staging > gpu) throw std::runtime_error(insufficient);
+        const auto desired = target_gpu();
+        if (options.gpu_budget && options.placement != "ram" && desired > gpu)
+            throw std::runtime_error("kv_vram_insufficient: explicit KV VRAM budget exceeds available capacity after weights and workspace");
+        // An explicit KV budget limits the stored rows, while the I/O workspace
+        // is charged separately against the device's available capacity.
+        const auto target = (tiered || options.gpu_budget) ? desired : raw;
+        gpu = options.placement == "ram" ? 0 : std::min({raw, target, gpu - staging});
+        if (gpu < raw && demand.per_cell) gpu -= gpu % demand.per_cell;
+        if (options.placement == "vram" && gpu < raw)
+            throw std::runtime_error("kv_vram_insufficient: configured KV cache does not fit in available VRAM");
+        const auto required = raw - gpu;
+        if (options.ram_preallocated) ensure_ram(required);
+        if (options.placement != "auto_ssd" && required > ram) throw std::runtime_error(insufficient);
+        if (options.placement == "auto_ssd" && (!options.ram_preallocated || required > ram)) {
+            const auto disk = options.ram_preallocated ? required - ram : required;
+            check_disk(disk);
+            result.disk_needed = disk;
+        }
+        state::KvOffloadConfig config;
+        config.buffer_bytes = staging;
+        config.gpu_budget_bytes = prefill_budget_add(gpu, staging);
+        config.ram_budget_bytes = std::min(ram, required);
+        config.preallocate = true;
+        config.ram_preallocated = options.ram_preallocated;
+        config.ssd_enabled = options.placement == "auto_ssd";
+        config.directory = options.directory;
+        result.offload = std::move(config);
+        return result;
+    }
+    if (tiered) {
+        const auto desired = target_gpu();
         if (!demand.admission && options.gpu_budget && desired > gpu)
             throw std::runtime_error("kv_vram_insufficient: explicit KV VRAM budget exceeds available capacity after weights and workspace");
         gpu = std::min(gpu, desired);
@@ -74,10 +144,7 @@ KvPlacement Budget::place_kv(const KvOptions& options, const KvDemand& demand,
             cells = std::min<std::int64_t>(demand.maximum, gpu / demand.per_cell);
             gpu = std::size_t(cells) * demand.per_cell;
             const auto required = raw - gpu;
-            if (required > ram) {
-                cache.reserve(prefill_budget_add(required, std::size_t(1) << 30));
-                ram = ram_available();
-            }
+            ensure_ram(required);
             if (options.placement != "auto_ssd" && required > ram) throw std::runtime_error(insufficient);
             if (options.ram_preallocated && required <= ram) {
                 result.exclusive = cells > 0;
@@ -85,11 +152,7 @@ KvPlacement Budget::place_kv(const KvOptions& options, const KvDemand& demand,
             } else {
                 if (options.placement != "auto_ssd") throw std::runtime_error(insufficient);
                 const auto disk_needed = options.ram_preallocated ? required - std::min(required, ram) : required;
-                auto directory = std::filesystem::path(options.directory);
-                if (directory.empty()) throw std::runtime_error("kv_ssd_insufficient: SSD KV directory is required");
-                while (!std::filesystem::exists(directory) && directory.has_parent_path()) directory = directory.parent_path();
-                if (std::filesystem::space(directory).available < prefill_budget_add(disk_needed, 64ULL << 20))
-                    throw std::runtime_error("kv_ssd_insufficient: insufficient disk space for the target cold KV capacity");
+                check_disk(disk_needed);
                 state::KvOffloadConfig config;
                 config.buffer_bytes = demand.stream_buffer;
                 config.gpu_budget_bytes = prefill_budget_add(gpu, config.buffer_bytes);

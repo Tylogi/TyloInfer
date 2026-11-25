@@ -63,12 +63,16 @@ template<int Format,int Lanes>
 __global__ void __launch_bounds__(StagedPreparedDot<Format>::words?256:128)
 project_gate_up_table_q8(const uint64_t* gate_addresses,const uint64_t* up_addresses,
         uint64_t gate_stride,uint64_t up_stride,int experts,int rows,int columns,int slots,
-        const int64_t* ids,int routes,const block_q8_1* input,float* gate,float* up,bool preserve_missing) {
+        const int64_t* ids,const RouteGroup* groups,int routes,const block_q8_1* input,float* gate,float* up,bool preserve_missing) {
     using F=StagedPreparedDot<Format>;
     constexpr int Threads=F::words?256:128;
-    const int slot=blockIdx.y,row=int(blockIdx.x)*(Threads/Lanes)+threadIdx.x/Lanes;
+    const auto group_index = int(blockIdx.y);
+    if (groups && group_index >= groups[0].count) return;
+    const auto* group = groups ? groups + 1 + group_index : nullptr;
+    const int slot=group ? group->slots[0] : group_index;
+    const int row=int(blockIdx.x)*(Threads/Lanes)+threadIdx.x/Lanes;
     const int lane=threadIdx.x%Lanes;
-    const auto expert=ids[slot];
+    const auto expert=group ? group->expert : ids[slot];
     const auto ga=expert>=0 && expert<experts?gate_addresses[expert]:0;
     const auto ua=expert>=0 && expert<experts?up_addresses[expert]:0;
     const auto index=int64_t(slot)*rows+row;

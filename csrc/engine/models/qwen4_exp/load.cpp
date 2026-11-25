@@ -82,19 +82,27 @@ struct LayerLoader : tyloi::weights::Loader {
         tyloi::ops::QsaWeights w;
         for(const auto* name:{"query","key","value"})
             w.input_projection.push_back(weight(p+"."+name+".weight"));
-        w.input_projection.push_back(weight(p+".indexer.query_key.weight"));
+        if (has(p + ".indexer.query_key.weight")) {
+            w.input_projection.push_back(weight(p + ".indexer.query_key.weight"));
+        } else {
+            w.split_index_projection = {weight(p + ".indexer.query.weight"),
+                                        weight(p + ".indexer.key.weight")};
+        }
         w.output=weight(p+".output.weight");
         w.query_norm=dense(p+".query_norm.weight");
         w.key_norm=dense(p+".key_norm.weight");
         w.index_query_norm=dense(p+".indexer.query_norm.weight");
         w.index_key_norm=dense(p+".indexer.key_norm.weight");
+        if (has(p + ".indexer.pre_key_norm.weight"))
+            w.index_pre_key_norm = dense(p + ".indexer.pre_key_norm.weight");
         if(has(p+".gate.weight")) {
             w.input_projection.push_back(weight(p+".gate.weight"));
             w.has_gate=true;
         }
         w.input_projection = weights::pack_projections(
             std::move(w.input_projection), options.grouped, placement.target.is_cpu());
-        for (auto* norm : {&w.query_norm, &w.key_norm, &w.index_query_norm, &w.index_key_norm})
+        for (auto* norm : {&w.query_norm, &w.key_norm, &w.index_query_norm, &w.index_key_norm,
+                           &w.index_pre_key_norm})
             if (norm->defined()) *norm = tyloi::ops::contiguous(tyloi::ops::cast(*norm, tyloi::kFloat32));
         tyloi::ops::QsaConfig geometry{c.heads, c.kv_heads, c.width, c.index_heads, c.index_width,
             c.pool, c.budget, c.maximum, c.eps, c.rotary, c.rope_base, c.sections, c.interleaved,
@@ -104,16 +112,16 @@ struct LayerLoader : tyloi::weights::Loader {
     Ffn ffn(const std::string& root, const Config& c, int layer) const {
         if (!c.experts) {
             Mlp result;
-            result.down = weight(root + ".down.weight", TensorParallelAxis::Input);
-            if (!(result.down.dim() == 2 && result.down.size(0) == c.hidden &&
-                result.down.size(1) == c.moe_width))
+            result.down() = weight(root + ".down.weight", TensorParallelAxis::Input);
+            if (!(result.down().dim() == 2 && result.down().size(0) == c.hidden &&
+                result.down().size(1) == c.moe_width))
                 throw std::runtime_error("dense Qwen4 FFN down projection disagrees with its config");
-            result.gate_up = gate_up({root + ".gate.weight", root + ".up.weight"}, result.down);
-            if (!(result.gate_up.size() == 2 || (result.gate_up.size() == 1 &&
+            result.gate_up() = gate_up({root + ".gate.weight", root + ".up.weight"}, result.down());
+            if (!(result.gate_up().size() == 2 || (result.gate_up().size() == 1 &&
                 c.moe_width <= std::numeric_limits<std::int64_t>::max() / 2)))
                 throw std::runtime_error("invalid dense Qwen4 FFN projection group");
-            const auto rows = result.gate_up.size() == 1 ? c.moe_width * 2 : c.moe_width;
-            for (const auto& projection : result.gate_up)
+            const auto rows = result.gate_up().size() == 1 ? c.moe_width * 2 : c.moe_width;
+            for (const auto& projection : result.gate_up())
                 if (!(projection.dim() == 2 && projection.size(0) == rows && projection.size(1) == c.hidden))
                     throw std::runtime_error("dense Qwen4 FFN gate/up projections disagree with its config");
             return result;
@@ -123,15 +131,15 @@ struct LayerLoader : tyloi::weights::Loader {
         f.down = routed(root + ".experts.down.weight", layer, c.experts, c.hidden, c.moe_width);
         f.router = weight(root + ".router.weight");
         f.shared_gate = weight(root + ".shared_expert.router.weight");
-        f.shared.gate_up = {weight(root + ".shared_expert.gate.weight"), weight(root + ".shared_expert.up.weight")};
-        f.shared.down = weight(root + ".shared_expert.down.weight");
+        f.shared.gate_up() = {weight(root + ".shared_expert.gate.weight"), weight(root + ".shared_expert.up.weight")};
+        f.shared.down() = weight(root + ".shared_expert.down.weight");
         f.routing = c.routing();
         f.top_k = c.topk;
         f.layer = layer;
         if (!(f.router && f.router.dim() == 2 && f.router.size(0) == c.experts &&
             f.router.size(1) == c.hidden &&
             f.top_k > 0 && f.top_k <= f.router.size(0) && f.shared_gate &&
-            f.shared.gate_up[0] && f.shared.gate_up[1] && f.shared.down &&
+            f.shared.gate_up()[0] && f.shared.gate_up()[1] && f.shared.down() &&
             f.down && f.down.dim() == 3 && f.down.size(0) == c.experts &&
             f.down.size(1) == c.hidden && f.down.size(2) == c.moe_width))
             throw std::runtime_error("Qwen4 shared and routed expert projections are incomplete");
@@ -321,6 +329,8 @@ void load(Model& model, const tyloi::weights::Loader& tensors, LayerPlacementCon
                       << (cpu ? "CPU" : device.is_cuda() ? "CUDA" : "Metal") << std::endl;
             LayerLoader placed{tensors.for_layer(cpu ? Device(kCPU) : device), options.yarn, options.kv_quantization};
             auto block = placed.layer(model.config, layer, false);
+            if (const auto* dense = std::get_if<Mlp>(&block->ffn))
+                tensors.cache().register_dense(dense->projections);
             model.layers.push_back(std::move(block));
         }
     }

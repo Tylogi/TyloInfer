@@ -66,6 +66,7 @@ std::vector<std::pair<std::string, double>> moe_expert_memory_metrics(
 void finalize_moe_expert_cache(
     const std::shared_ptr<MoeExpertCache>& cache, std::size_t kv_growth_reserve = 0, std::size_t kv_budget_charge = 0);
 std::size_t moe_expert_cache_minimum_bytes(const std::shared_ptr<MoeExpertCache>& cache);
+std::size_t moe_expert_cache_demand(const std::shared_ptr<MoeExpertCache>& cache);
 std::size_t moe_expert_cache_budget_bytes(const std::shared_ptr<MoeExpertCache>& cache);
 std::size_t moe_expert_source_bytes(const std::shared_ptr<MoeExpertCache>& cache);
 void resize_moe_expert_cache(const std::shared_ptr<MoeExpertCache>& cache, std::size_t bytes);

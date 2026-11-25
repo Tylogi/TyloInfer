@@ -11,6 +11,8 @@ namespace tyloi { class TqTable; }
 
 namespace tyloi::weights {
 
+class RowPrefetchGroup;
+
 struct TqRow {
     TqRowImageLayout image;
     std::uint32_t width, group;
@@ -30,7 +32,8 @@ public:
         std::vector<std::shared_ptr<TqTable>> tables, std::int64_t rows_per_shard);
     explicit TqRead(std::shared_ptr<const Source> source);
     ~TqRead();
-    bool issue(const std::vector<std::int64_t>& ids, const std::vector<std::int64_t>& shape);
+    bool issue(const std::vector<std::int64_t>& ids, const std::vector<std::int64_t>& shape,
+        RowPrefetchGroup* group = nullptr);
     bool matches(const std::vector<std::int64_t>& ids, const std::vector<std::int64_t>& shape) const;
     TqSelection collect(const std::vector<std::int64_t>& ids, const std::vector<std::int64_t>& shape,
                         std::uint8_t* target, std::size_t capacity);

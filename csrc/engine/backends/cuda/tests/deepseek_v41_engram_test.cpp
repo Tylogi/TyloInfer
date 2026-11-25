@@ -1,6 +1,9 @@
-#include "models/deepseek_v41/engram.h"
+#include "engine/models/deepseek_v41/engram.h"
 #include "context.h"
-#include "../../../tests/nint_row_fixture.h"
+#include "engine/backends/cuda/executor/executor.h"
+#if TYLOINFER_ENABLE_MFQ_COMPAT
+#include "tests/nint_row_fixture.h"
+#endif
 #include <atomic>
 #include <iostream>
 
@@ -12,7 +15,7 @@ void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
 }
 
-class Rows final : public tyloi::ModelSource {
+class Rows final : public tyloi::source::Source {
   public:
     static constexpr int count = 11, width = 64;
     bool batched;
@@ -23,12 +26,14 @@ class Rows final : public tyloi::ModelSource {
     std::vector<float> nint_reference;
     std::vector<tyloi::TensorMetadata> records;
     Rows(bool batch,bool nint=false,bool mapping=false) : batched(batch), data(56 + count * (width + width / 32), 0),mapped(mapping) {
+#if TYLOINFER_ENABLE_MFQ_COMPAT
         if(nint) {
             auto fixture=tyloi::test::fixture(count,width,24,6);
             data=std::move(fixture.blob);nint_reference=std::move(fixture.reference);
             records.push_back({"table","NINT","NINT",{},data.size()});
             return;
         }
+#endif
         std::memcpy(data.data(), "MXT1", 4); data[4] = 1; data[5] = 8;
         const uint64_t header[]{count, width, count, width, count, width / 32};
         std::memcpy(data.data() + 8, header, sizeof(header));
@@ -45,7 +50,6 @@ class Rows final : public tyloi::ModelSource {
     const std::vector<std::filesystem::path>& source_paths() const noexcept override {
         static const std::vector<std::filesystem::path> paths; return paths;
     }
-    std::string_view architecture() const noexcept override { return "deepseek_v41"; }
     const std::unordered_map<std::string,std::string>& metadata() const noexcept override {
         static const std::unordered_map<std::string,std::string> metadata; return metadata;
     }
@@ -83,9 +87,10 @@ class Rows final : public tyloi::ModelSource {
     }
     bool has_asset(std::string_view) const noexcept override { return false; }
     std::vector<std::byte> read_asset(std::string_view) const override { return {}; }
-    std::optional<tyloi::ModelGraph> model_graph() const override { return {}; }
     float decoded(int row, int col) const {
+#if TYLOINFER_ENABLE_MFQ_COMPAT
         if(!nint_reference.empty())return float(mfq_half(nint_reference[row*width+col]));
+#endif
         const auto value = engram_detail::decode_e4m3(data[56 + row * width + col]);
         const int scale = data[56 + count * width + row * (width / 32) + col / 32];
         return value * std::ldexp(1.f, scale - 127);
@@ -95,10 +100,11 @@ class Rows final : public tyloi::ModelSource {
 void check_rows(bool batched, size_t capacity,bool nint=false,bool mapped=false) {
     Rows source(batched,nint,mapped);
     auto table = EngramTable::load(source,"table", Rows::count, Rows::width, capacity);
-    const auto device = tb::Device(tyloi::kCUDA, 0);
+    const auto device = tyloi::Device(tyloi::kCUDA, 0);
+    auto state = table->make_state();
     const auto check = [&](const std::vector<int64_t>& ids, int batch, int tokens, int columns) {
-        table->prefetch(ids.data(), ids.size());
-        auto result = table->gather(ids.data(),batch,tokens,columns,device).to(tyloi::kFloat32).cpu();
+        table->prefetch(*state, ids.data(), ids.size());
+        auto result = table->gather(*state, ids.data(),batch,tokens,columns,device).to(tyloi::kFloat32).cpu();
         for (size_t row = 0; row < ids.size(); ++row) for (int col = 0; col < Rows::width; ++col)
             require(result.data_ptr<float>()[row * Rows::width + col] == source.decoded(int(ids[row]),col),
                     "Engram packed gather changed values/order");
@@ -107,15 +113,21 @@ void check_rows(bool batched, size_t capacity,bool nint=false,bool mapped=false)
     const int reads = source.reads;
     check({7,2,7,1,2,1},1,2,3);
     require(source.reads == reads,"identical Engram row request repeated SSD reads");
+    if (capacity >= 3 || capacity == 0) {
+        state = table->make_state();
+        check({7,2,7,1,2,1},1,2,3);
+        require(capacity ? source.reads == reads : source.reads > reads,
+            "Engram table cache did not preserve the inter-request row capacity");
+    }
     check({9,0,3,8,10,3,4,2,9,8,6,5},2,2,3);
     check({1,7,1},1,1,3);
     int64_t invalid = Rows::count;
     bool rejected = false;
-    try { table->prefetch(&invalid,1); } catch(const std::out_of_range&) { rejected = true; }
+    try { table->prefetch(*state, &invalid,1); } catch(const std::out_of_range&) { rejected = true; }
     require(rejected,"Engram accepted an out of bounds row");
     // A discarded asynchronous request must complete before cache reuse.
     const int64_t first[]{8,9}, second[]{4,6};
-    table->prefetch(first,2); table->prefetch(second,2);
+    table->prefetch(*state, first,2); table->prefetch(*state, second,2);
     check({4,6},1,1,2);
     require((source.mapped_reads>0)==mapped,"Engram row source did not use the selected reader");
 }
@@ -126,7 +138,8 @@ void check_bad_row(bool scale) {
     auto table = EngramTable::load(source,"table",Rows::count,Rows::width,2);
     int64_t row = 0;
     bool rejected = false;
-    try { table->gather(&row,1,1,1,tb::Device(tyloi::kCUDA,0)); }
+    auto state = table->make_state();
+    try { table->gather(*state, &row,1,1,1,tyloi::Device(tyloi::kCUDA,0)); }
     catch(const std::runtime_error&) { rejected = true; }
     require(rejected,"Engram accepted a non-finite encoded row");
 }
@@ -189,10 +202,14 @@ void benchmark_gate() {
 int main(int argc,char** argv) try {
     int devices=0;
     if(cudaGetDeviceCount(&devices)!=cudaSuccess || !devices)return 77;
+    tyloi::cuda::Executor executor({}, 0);
+    auto scope = executor.enter();
     if(argc==2 && std::string(argv[1])=="--bench") {benchmark_gate();return 0;}
     check_rows(true,64); check_rows(false,2); check_rows(false,0);
+#if TYLOINFER_ENABLE_MFQ_COMPAT
     check_rows(true,64,true);check_rows(false,2,true);check_rows(false,0,true);
     check_rows(true,64,true,true);check_rows(false,2,true,true);check_rows(false,0,true,true);
+#endif
     check_bad_row(false); check_bad_row(true);
     check_gate(1,1,5120,false); check_gate(2,3,67,true); check_gate(1,128,5120,false);
     std::cout<<"DeepSeek-V4.1 Engram row pipeline and fused gate tests passed\n";

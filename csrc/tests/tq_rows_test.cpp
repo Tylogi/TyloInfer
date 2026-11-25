@@ -1,4 +1,8 @@
-#include "engine/weights/encoding/tq_rows.h"
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
+
+#include "engine/weights/encoding/tq/rows.h"
 #include "engine/weights/encoding/format_features.h"
 #include "engine/weights/encoding/tensor_dtype.h"
 

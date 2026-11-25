@@ -4,6 +4,7 @@
 #include "engine/models/input.h"
 
 #include <vector>
+#include <span>
 
 namespace tyloi::models::qwen35 {
 
@@ -22,12 +23,14 @@ struct ForwardRow {
     const ::tyloi::models::ForwardOptions& options);
 
 void replay_layers(const Model& model, State& state, std::int64_t retained);
+std::vector<Tensor> prepare_linear_decode_rows(const Model& model, std::span<State* const> states);
 #if TYLOINFER_HAS_CUDA
 StepSequence<bool> replay_graph(const Model& model, State& state, std::int64_t retained, bool capture);
 #endif
 
 ::tyloi::StepSequence<std::vector<::tyloi::models::Decoded>> forward_batch(
     const Model& model, std::vector<ForwardRow> rows,
-    const ::tyloi::models::ForwardOptions& options, bool advance = true);
+    const ::tyloi::models::ForwardOptions& options, bool advance = true, bool capture = false,
+    std::span<const Tensor> linear_addresses = {}, Tensor* normalized_batch = nullptr);
 
 } // namespace tyloi::models::qwen35

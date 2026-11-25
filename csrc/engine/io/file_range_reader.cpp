@@ -303,7 +303,9 @@ struct FileRangeReader::Impl {
         const auto threads=int(std::min<std::size_t>({8,
             std::max(1u,std::thread::hardware_concurrency()),ranges.size()/12}));
         if(threads<2) {buffered_read_queue(ranges.data(),ranges.size());return;}
-        static thread_local HostParallelPool submissions({},false);
+        // Joining nested workers from Windows thread-local teardown can
+        // deadlock while the thread is exiting. The queue owns this pool.
+        static HostParallelPool submissions({}, false);
         const auto caller=std::this_thread::get_id();std::atomic<unsigned> assisted{0};
         submissions.run(0,static_cast<std::int64_t>(ranges.size()),std::int64_t((ranges.size()+threads-1)/threads),threads,[&](auto first,auto end) {
             if(std::this_thread::get_id()!=caller)assisted.fetch_add(1,std::memory_order_relaxed);

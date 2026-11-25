@@ -1,6 +1,7 @@
 #pragma once
 #include "engine/backends/cuda/native/memory.h"
 #include "tensor.h"
+#include <atomic>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -24,7 +25,9 @@ class MoePinnedExpertArena {
             const mfq::cuda::PinnedReclaimPause optional;
             return mfq::cuda::HostBuffer(bytes,true);
         }
-        explicit State(std::size_t bytes):storage(optional_storage(bytes)) {
+        std::shared_ptr<std::atomic_size_t> releases;
+        explicit State(std::size_t bytes,std::shared_ptr<std::atomic_size_t> released)
+            :storage(optional_storage(bytes)),releases(std::move(released)) {
             TYLOINFER_NATIVE_CUDA_CHECK(cudaHostGetDevicePointer(&mapped,storage.data(),0));
             free.emplace(0,bytes);fits.emplace(bytes,0);tyloi::cuda::charge_tensor_host_bytes(bytes);
         }
@@ -47,6 +50,7 @@ class MoePinnedExpertArena {
             }
             size_interval.value()={interval.mapped(),interval.key()};
             free.insert(std::move(interval));fits.insert(std::move(size_interval));
+            if(releases)releases->fetch_add(1,std::memory_order_release);
         }
     };
 public:
@@ -106,7 +110,8 @@ public:
         std::size_t offset() const {return interval.key();}
         const void* allocation_id() const {return state.get();}
     };
-    explicit MoePinnedExpertArena(std::size_t bytes):state_(std::make_shared<State>(bytes)) {}
+    explicit MoePinnedExpertArena(std::size_t bytes,std::shared_ptr<std::atomic_size_t> releases={})
+        :state_(std::make_shared<State>(bytes,std::move(releases))) {}
     std::shared_ptr<Block> allocate(std::size_t bytes) {
         if(!bytes || bytes>SIZE_MAX-15)return {};
         bytes=(bytes+15)&~std::size_t(15);

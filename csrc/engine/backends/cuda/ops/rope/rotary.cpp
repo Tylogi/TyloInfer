@@ -56,7 +56,8 @@ void qsa_pool_rotary_cache_cuda(const ::tyloi::DenseTensor& index,const ::tyloi:
 void qsa_pool_rotary_cuda(const ::tyloi::DenseTensor& index,const ::tyloi::DenseTensor& weight,
         const ::tyloi::DenseTensor& positions,const ::tyloi::DenseTensor& frequencies,
         const ::tyloi::DenseTensor& axes,const ::tyloi::DenseTensor& output,
-        int64_t pool,int64_t rotary_maximum,double eps,double attention_factor) {
+        int64_t pool,int64_t rotary_maximum,double eps,double attention_factor,
+        const ::tyloi::DenseTensor& completion_position,const ::tyloi::DenseTensor& first_position,bool complete_only) {
 
     if (!(index.is_cuda() && index.dim()==3 && index.size(0)==1 && index.size(1)>0 &&
         index.size(1)<=INT_MAX && index.size(2)>0 && index.size(2)<=(index.scalar_type()==::tyloi::kInt16?258:256) && pool>0 && pool<=INT_MAX &&
@@ -77,13 +78,25 @@ void qsa_pool_rotary_cuda(const ::tyloi::DenseTensor& index,const ::tyloi::Dense
         frequencies.numel()<=(index.size(2)-(index.scalar_type()==::tyloi::kInt16?2:0))/2 && axes.device()==index.device() && axes.is_contiguous() &&
         axes.scalar_type()==::tyloi::kInt32 && axes.sizes()==frequencies.sizes()))
         throw std::runtime_error("invalid compact pooled rotary storage");
+    const auto position_axes = positions.dim()==1 ? 1 : positions.size(0);
+    if ((complete_only && !completion_position.defined()) ||
+        (completion_position.defined() &&
+            (tokens!=1 || completion_position.device()!=index.device() || !completion_position.is_contiguous() ||
+             completion_position.scalar_type()!=::tyloi::kInt64 || completion_position.numel()!=1)) ||
+        (first_position.defined() &&
+            (!completion_position.defined() || first_position.device()!=index.device() ||
+             !first_position.is_contiguous() || first_position.scalar_type()!=::tyloi::kInt64 ||
+             first_position.numel()!=4 || (position_axes!=1 && position_axes!=3))))
+        throw std::runtime_error("invalid compact pooled rotary completion position");
     MfqCudaGuard guard(index.device());const int width=int(index.size(2))-(index.scalar_type()==::tyloi::kInt16?2:0);
-    raw::Pool args{index.data_ptr(),weight.data_ptr<float>(),positions.data_ptr(),nullptr,
+    raw::Pool args{index.data_ptr(),weight.data_ptr<float>(),positions.data_ptr(),
+        completion_position.defined()?completion_position.data_ptr<int64_t>():nullptr,
         frequencies.data_ptr<float>(),axes.data_ptr<int32_t>(),output.data_ptr(),int(tokens),width,int(pool),int(index.size(1)),
         int(rotary_maximum),int(frequencies.numel()),positions.dim()==1?1:int(positions.size(0)),float(eps),
         index.stride(1),index.stride(2),positions.scalar_type()==::tyloi::kInt64,true,attention_factor,
         index.scalar_type()==::tyloi::kFloat16?raw::PoolType::f16:
-        index.scalar_type()==::tyloi::kInt16?raw::PoolType::affine:raw::PoolType::f32};
+        index.scalar_type()==::tyloi::kInt16?raw::PoolType::affine:raw::PoolType::f32,
+        first_position.defined()?first_position.data_ptr<int64_t>():nullptr,complete_only};
     raw::pool(args,mfq_current_cuda_stream());
     TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
 }

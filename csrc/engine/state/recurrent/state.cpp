@@ -31,8 +31,10 @@ void Recurrent::reset(int64_t batch) {
     if (defined() && state_.convolution.size(0) == batch && state_.recurrent.size(0) == batch) {
         ::tyloi::ops::fill(state_.convolution, 0);
         ::tyloi::ops::fill(state_.recurrent, 0);
+        if (decode_workspace_) ::tyloi::ops::fill(decode_workspace_, 0);
     } else {
         state_ = {};
+        decode_workspace_ = {};
     }
 }
 

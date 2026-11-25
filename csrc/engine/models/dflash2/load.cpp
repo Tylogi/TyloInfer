@@ -99,9 +99,9 @@ struct Loader {
         if (stride > std::uint64_t(std::numeric_limits<std::int64_t>::max() / padded_rows))
             throw std::invalid_argument("DFlash2 tiled linear size overflows");
         auto tiles = cuda::empty({std::int64_t(padded_rows * stride)}, TensorOptions().device(device).dtype(kUInt8));
-        const auto stream = mfq_current_cuda_stream();
-        packed.record_stream(reinterpret_cast<std::uintptr_t>(stream));
-        tiles.record_stream(reinterpret_cast<std::uintptr_t>(stream));
+        const auto stream = mfq_get_current_cuda_stream(device.index);
+        mfq_cuda_record_stream(packed, stream);
+        mfq_cuda_record_stream(tiles, stream);
         if (q4) cuda::dflash2::q4_tile(packed.data_ptr(), tiles.data_ptr(), int(rows), int(columns), stream);
         else cuda::dflash2::q8_tile(packed.data_ptr(), tiles.data_ptr(), int(rows), int(columns), stream);
         return {std::move(tiles), int(rows), int(columns), int(padded_rows), q4};

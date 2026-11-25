@@ -1,4 +1,5 @@
 #include "engine/weights/memory.h"
+#include "engine/weights/fields.h"
 
 #if TYLOINFER_HAS_CUDA
 #include "engine/backends/cuda/native/allocation.h"
@@ -22,6 +23,10 @@ void Memory::observe(const Tensor& tensor) {
         else
             weights_.push_back(storage);
     }
+}
+
+void Memory::observe(const std::shared_ptr<DenseProjections>& weights) {
+    dense_projections_.push_back(weights);
 }
 
 void Memory::observe_ple(const std::shared_ptr<void>& owner, std::size_t bytes) {
@@ -53,6 +58,16 @@ std::size_t Memory::resident_bytes(int index, const Device* device) const {
     for (const auto& backing : backings_)
         if (auto owner = backing.owner.lock())
             count(backing.identity, backing.device, backing.bytes);
+    const auto count_tensor = [&](const Tensor& tensor) {
+        for (const auto& storage : tensor.backings())
+            if (storage)
+                count(storage->owner ? storage->owner.get() : storage->base, storage->device, storage->bytes);
+    };
+    for (const auto& weak : dense_projections_)
+        if (const auto weights = weak.lock()) {
+            count_tensor(weights->down);
+            for (const auto& tensor : weights->gate_up) count_tensor(tensor);
+        }
     return bytes;
 }
 
@@ -85,5 +100,9 @@ void observe_streamed_ple(const std::shared_ptr<void>& owner, std::size_t bytes)
 void observe_weight(const Tensor& tensor) {
     if (loading_weight_memory)
         loading_weight_memory->observe(tensor);
+}
+
+void observe_dense_projections(const std::shared_ptr<DenseProjections>& weights) {
+    if (loading_weight_memory) loading_weight_memory->observe(weights);
 }
 }

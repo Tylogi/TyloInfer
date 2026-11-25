@@ -2,9 +2,9 @@ import { createRequire } from 'node:module';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-const require = createRequire(new URL('../../../studio/web/package.json', import.meta.url));
+const require = createRequire(new URL('../../../TyloInferStudio/package.json', import.meta.url));
 const { request } = require('@playwright/test');
-const [state, phase] = process.argv.slice(2);
+const [state, phase, nativeModel] = process.argv.slice(2);
 const canonical = value => Array.isArray(value) ? value.map(canonical) : value && typeof value === 'object'
   ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value;
 const digest = value => createHash('sha256').update(JSON.stringify(canonical(value))).digest('hex');
@@ -27,8 +27,34 @@ try {
   };
   stage = 'actual-version-and-independent-core';
   const status = await (await client.get(connection.origin + '/tyloinfer/status')).json();
-  if (status.core.connected || status.dsh_version !== '0.2.2-rc.2' || status.version !== '0.1.0') throw new Error();
-  if (phase === 'before') {
+  if (status.dsh_version !== '0.2.2-rc.2' || status.version !== '0.1.0') throw new Error();
+  if (phase === 'native') {
+    if (!nativeModel || !status.core.connected || !status.core.protocol_compatible) throw new Error();
+    stage = 'native-provider-discovery';
+    const deadline = Date.now() + 16000;
+    let model;
+    while (Date.now() < deadline && !model) {
+      const settings = await rpc('settings/describe');
+      const provider = settings.namespaces.find(row => row.ns === 'llm-pi-ai')?.value?.providers?.tyloinfer;
+      model = provider?.models?.find(entry => entry.id === nativeModel);
+      if (!model) await new Promise(resolve => setTimeout(resolve, 250));
+    }
+    if (!model) throw new Error();
+    stage = 'native-model-output-settings';
+    if (!Number.isSafeInteger(model.maxTokens) || model.maxTokens <= 0) throw new Error();
+    stage = 'native-session-create';
+    const created = await rpc('session/create', { request: {} });
+    stage = 'native-model-selection';
+    await rpc('session/selectModel', { request: { sessionId: created.sessionId, provider: 'tyloinfer', model: nativeModel } });
+    stage = 'native-prompt';
+    const prompted = await rpc('session/prompt', { request: { sessionId: created.sessionId, requestId: randomUUID(),
+      mode: 'queue', content: [{ type: 'text', text: 'What is two plus two? Reply using only the English spelling.' }] } });
+    if (prompted.accepted !== true) throw new Error();
+    stage = 'native-chat-response';
+    const finished = await rpc('session/wait', { request: { sessionId: created.sessionId, timeoutMs: 20000 } });
+    if (finished.reason !== 'idle' || !/\bfour\b/i.test(JSON.stringify(finished.output))) throw new Error();
+  } else if (phase === 'before') {
+    if (status.core.connected) throw new Error();
     stage = 'external-model-catalog';
     const catalog = await rpc('session/modelCatalog');
     if (!JSON.stringify(catalog).includes('fixture-external-model')) throw new Error();
@@ -63,6 +89,7 @@ try {
     const checkpoint = { sessionId: created.sessionId, providers: digest(row.value.providers) };
     await writeFile(join(state, 'independent-checkpoint.json'), JSON.stringify(checkpoint), { flag: 'wx', mode: 0o600 });
   } else {
+    if (status.core.connected) throw new Error();
     stage = 'cold-restart-persistence';
     const checkpoint = JSON.parse(await readFile(join(state, 'independent-checkpoint.json'), 'utf8'));
     const sessions = await rpc('session/list', { _request: {} });
@@ -80,7 +107,7 @@ try {
     const next = await rpc('session/wait', { request: { sessionId: checkpoint.sessionId, afterSeq: finished.state.cursor, timeoutMs: 20000 } });
     if (next.reason !== 'idle' || !JSON.stringify(next.output).includes('fixture-external-response')) throw new Error();
   }
-  console.log('INDEPENDENT_HOST_PHASE_PASS; PHASE=' + phase + '; AUTHENTICATED=true; CORE_REQUIRED=false');
+  console.log('INDEPENDENT_HOST_PHASE_PASS; PHASE=' + phase + '; AUTHENTICATED=true; CORE_REQUIRED=' + (phase === 'native'));
 } catch {
   console.log('INDEPENDENT_HOST_PHASE_FAILED; PHASE=' + phase + '; STAGE=' + stage);
   process.exitCode = 1;

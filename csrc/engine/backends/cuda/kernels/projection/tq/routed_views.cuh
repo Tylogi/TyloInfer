@@ -1,13 +1,13 @@
 #pragma once
 
 __global__ void tq_prepare_resident_indexed_kernel(const TrellisProjectionView* gate,const TrellisProjectionView* up,
-        const TrellisProjectionView* down,const int64_t* ids,TrellisIndexedProjectionJob* gu,TrellisIndexedProjectionJob* dn,
-        int slots,int routes,int experts,int input,int hidden,int output,int tile) {
+        const TrellisProjectionView* down,const int64_t* ids,TrellisIndexedProjectionJob* gate_up,
+        TrellisIndexedProjectionJob* output_jobs,int slots,int routes,int experts,int input,int hidden,int output,int tile) {
     const auto slot=int64_t(blockIdx.x)*blockDim.x+threadIdx.x;
     if(slot>=slots)return;
     TrellisIndexedProjectionJob g{},d{};
     const auto expert=ids[slot];
-    if(expert>=0 && expert<experts && gate[expert].words && up[expert].words && down[expert].words) {
+    if(expert>=0 && expert<experts) {
         int preceding=0;
         for(int64_t i=0;i<slot;++i)preceding+=ids[i]==expert;
         if(preceding%tile==0) {
@@ -20,53 +20,51 @@ __global__ void tq_prepare_resident_indexed_kernel(const TrellisProjectionView* 
             d.count=g.count;
         }
     }
-    gu[slot]=g;dn[slot]=d;
+    gate_up[slot]=g;output_jobs[slot]=d;
 }
+
 extern "C" int mfq_tq_prepare_resident_indexed(const TrellisProjectionView* gate,const TrellisProjectionView* up,
-        const TrellisProjectionView* down,const int64_t* ids,TrellisIndexedProjectionJob* gu,TrellisIndexedProjectionJob* dn,
-        int slots,int routes,int experts,int input,int hidden,int output,int tile,cudaStream_t stream) {
-    if(!gate || !up || !down || !ids || !gu || !dn || gu==dn || slots<1 || routes<1 || slots%routes ||
-       experts<1 || input<1 || hidden<1 || output<1 || tile<1 || tile>4)return -1;
-    tq_prepare_resident_indexed_kernel<<<(uint64_t(slots)+127)/128,128,0,stream>>>(
-        gate,up,down,ids,gu,dn,slots,routes,experts,input,hidden,output,tile);
+        const TrellisProjectionView* down,const int64_t* ids,TrellisIndexedProjectionJob* gate_up,
+        TrellisIndexedProjectionJob* output_jobs,int slots,int routes,int experts,int input,int hidden,int output,
+        int tile,cudaStream_t stream) {
+    if(!gate || !up || !down || !ids || !gate_up || !output_jobs || gate_up==output_jobs ||
+        slots<1 || routes<1 || slots%routes || experts<1 || input<1 || hidden<1 || output<1 || tile<1 || tile>4)
+        return -1;
+    tq_prepare_resident_indexed_kernel<<<(uint64_t(slots)+127)/128,128,0,stream>>>(gate,up,down,ids,
+        gate_up,output_jobs,slots,routes,experts,input,hidden,output,tile);
     return int(cudaGetLastError());
 }
 
-__global__ void tq_snapshot_resident_kernel(const TrellisProjectionView* gate,const TrellisProjectionView* up,
-        const TrellisProjectionView* down,const int64_t* ids,TrellisProjectionView* selected,int routes,int experts) {
+__global__ void tq_snapshot_resident_slots(const TrellisProjectionView* gate,const TrellisProjectionView* up,
+        const TrellisProjectionView* down,const uint8_t* ready,const int64_t* ids,TrellisProjectionView* selected,
+        int routes,int experts,const std::uint64_t* admission_ready) {
     for(int slot=threadIdx.x;slot<routes;slot+=blockDim.x) {
         const auto expert=ids[slot];
         TrellisProjectionView g{},u{},d{};
-        if(expert>=0 && expert<experts) {
+        if(expert>=0 && expert<experts && ready[expert]) {
+            tyloi::cuda::detail::wait_system_ready_at(admission_ready, expert);
             g=gate[expert];u=up[expert];d=down[expert];
-            if(!g.words || !u.words || !d.words){g={};u={};d={};}
         }
         selected[slot]=g;selected[routes+slot]=u;selected[2*routes+slot]=d;
     }
 }
-extern "C" int mfq_tq_snapshot_resident(const TrellisProjectionView* gate,const TrellisProjectionView* up,
-        const TrellisProjectionView* down,const int64_t* ids,TrellisProjectionView* selected,
-        int routes,int experts,cudaStream_t stream) {
-    if(!gate || !up || !down || !ids || !selected || routes<1 || experts<1)return -1;
-    tq_snapshot_resident_kernel<<<1,128,0,stream>>>(gate,up,down,ids,selected,routes,experts);
+
+extern "C" int mfq_tq_snapshot_resident_slots(const TrellisProjectionView* gate,const TrellisProjectionView* up,
+        const TrellisProjectionView* down,const uint8_t* ready,const int64_t* ids,TrellisProjectionView* slots,
+        int routes,int experts,cudaStream_t stream,const std::uint64_t* admission_ready) {
+    if(!gate || !up || !down || !ready || !ids || !slots || routes<1 || routes>65535 || experts<1)return -1;
+    tq_snapshot_resident_slots<<<1,128,0,stream>>>(gate,up,down,ready,ids,slots,routes,experts,admission_ready);
     return int(cudaGetLastError());
 }
 
-template<int DT,bool Guarded=false,int Partition=0>
+template<int DT,bool SlotViews=false>
 __global__ __launch_bounds__(256)
 void tq_routed_gu_kernel(const TrellisProjectionView* gate,const TrellisProjectionView* up,
-        const int64_t* ids,const Scalar<DT>* x,Scalar<DT>* hidden,float limit,int stride,const uint32_t* cancelled=nullptr,
-        const TrellisProjectionView* resident_mask=nullptr,int experts=0) {
-    if constexpr(Guarded)if(cancelled && *cancelled)return;
+        const int64_t* ids,const Scalar<DT>* x,Scalar<DT>* hidden,float limit,int stride) {
     const int warp=threadIdx.x/32,role=warp&1,slot=warp/2;
-    const auto expert=ids[blockIdx.y];
-    if constexpr(Partition) {
-        if(expert<0 || expert>=experts)return;
-        const bool resident=resident_mask[blockIdx.y].words!=nullptr;
-        if(resident!=(Partition==1))return;
-    }
-    const auto at=Partition==1 || Partition==3?int64_t(blockIdx.y):expert;
-    const auto m=role?up[at]:gate[at];
+    const auto expert=SlotViews?int64_t(blockIdx.y):ids[blockIdx.y];
+    const auto m=role?up[expert]:gate[expert];
+    if constexpr(SlotViews) if(!gate[expert].words)return;
     const int row=blockIdx.x*4+slot;
     float value=row<m.rows?matrix_dot<DT,1,false>(m,row,x):0.f;
     #pragma unroll
@@ -84,19 +82,13 @@ void tq_routed_gu_kernel(const TrellisProjectionView* gate,const TrellisProjecti
     }
 }
 
-template<int DT,bool Guarded=false,int Partition=0>
+template<int DT,bool SlotViews=false>
 __global__ __launch_bounds__(128)
 void tq_routed_down_kernel(const TrellisProjectionView* weights,const int64_t* ids,
-        const Scalar<DT>* hidden,Scalar<DT>* output,int xs,int ys,const uint32_t* cancelled=nullptr,
-        const TrellisProjectionView* resident_mask=nullptr,int experts=0) {
-    if constexpr(Guarded)if(cancelled && *cancelled)return;
-    const auto expert=ids[blockIdx.y];
-    if constexpr(Partition) {
-        if(expert<0 || expert>=experts)return;
-        const bool resident=resident_mask[blockIdx.y].words!=nullptr;
-        if(resident!=(Partition==1))return;
-    }
-    const auto m=weights[Partition==1 || Partition==3?int64_t(blockIdx.y):expert];
+        const Scalar<DT>* hidden,Scalar<DT>* output,int xs,int ys) {
+    const auto expert=SlotViews?int64_t(blockIdx.y):ids[blockIdx.y];
+    const auto m=weights[expert];
+    if constexpr(SlotViews) if(!m.words)return;
     const int row=blockIdx.x*4+threadIdx.x/32;
     if(row>=m.rows)return;
     float value=matrix_dot<DT,1,true>(m,row,hidden+std::size_t(blockIdx.y)*xs);
@@ -129,72 +121,23 @@ extern "C" int mfq_tq_routed_down(const TrellisProjectionView* down,const int64_
     return int(cudaGetLastError());
 }
 
-extern "C" int mfq_tq_routed_guarded_swiglu(const TrellisProjectionView* gate,const TrellisProjectionView* up,
-        const int64_t* ids,const void* x,void* hidden,int routes,int rows,int dtype,float limit,
-        const uint32_t* cancelled,cudaStream_t stream) {
-    if(!gate || !up || !ids || !x || !hidden || !cancelled || x==hidden || routes<1 || routes>65535 || rows<1 ||
+extern "C" int mfq_tq_resident_slot_swiglu(const TrellisProjectionView* gate,const TrellisProjectionView* up,
+        const void* x,void* hidden,int routes,int rows,int dtype,float limit,cudaStream_t stream) {
+    if(!gate || !up || !x || !hidden || x==hidden || routes<1 || routes>65535 || rows<1 ||
        !std::isfinite(limit) || limit<0)return -1;
-    #define GUARDED_GU(D) tq_routed_gu_kernel<D,true><<<dim3((uint64_t(rows)+3)/4,routes),256,0,stream>>>( \
-        gate,up,ids,static_cast<const Scalar<D>*>(x),static_cast<Scalar<D>*>(hidden),limit,rows,cancelled)
-    if(dtype==0){GUARDED_GU(0);}else if(dtype==1){GUARDED_GU(1);}else if(dtype==2){GUARDED_GU(2);}else return -1;
-    #undef GUARDED_GU
-    return int(cudaGetLastError());
-}
-extern "C" int mfq_tq_routed_guarded_down(const TrellisProjectionView* down,const int64_t* ids,
-        const void* hidden,void* output,int routes,int rows,int width,int dtype,
-        const uint32_t* cancelled,cudaStream_t stream) {
-    if(!down || !ids || !hidden || !output || !cancelled || hidden==output || routes<1 || routes>65535 || rows<1 || width<1)return -1;
-    #define GUARDED_DOWN(D) tq_routed_down_kernel<D,true><<<dim3((uint64_t(rows)+3)/4,routes),128,0,stream>>>( \
-        down,ids,static_cast<const Scalar<D>*>(hidden),static_cast<Scalar<D>*>(output),width,rows,cancelled)
-    if(dtype==0){GUARDED_DOWN(0);}else if(dtype==1){GUARDED_DOWN(1);}else if(dtype==2){GUARDED_DOWN(2);}else return -1;
-    #undef GUARDED_DOWN
+    #define RESIDENT_SLOT_GU(D) tq_routed_gu_kernel<D,true><<<dim3((uint64_t(rows)+3)/4,routes),256,0,stream>>>( \
+        gate,up,nullptr,static_cast<const Scalar<D>*>(x),static_cast<Scalar<D>*>(hidden),limit,rows)
+    if(dtype==0){RESIDENT_SLOT_GU(0);}else if(dtype==1){RESIDENT_SLOT_GU(1);}else if(dtype==2){RESIDENT_SLOT_GU(2);}else return -1;
+    #undef RESIDENT_SLOT_GU
     return int(cudaGetLastError());
 }
 
-static int tq_partition_swiglu(const TrellisProjectionView* gate,const TrellisProjectionView* up,
-        const TrellisProjectionView* resident_mask,const int64_t* ids,const void* x,void* hidden,
-        int routes,int experts,int rows,int dtype,float limit,bool resident,const uint32_t* cancelled,cudaStream_t stream,
-        bool slot_views) {
-    if(!gate || !up || !resident_mask || !ids || !x || !hidden || x==hidden || routes<1 || routes>65535 ||
-       experts<1 || rows<1 || !std::isfinite(limit) || limit<0 || (!resident && !cancelled))return -1;
-    #define PARTITION_GU(D,P) tq_routed_gu_kernel<D,true,P><<<dim3((uint64_t(rows)+3)/4,routes),256,0,stream>>>( \
-        gate,up,ids,static_cast<const Scalar<D>*>(x),static_cast<Scalar<D>*>(hidden),limit,rows,cancelled,resident_mask,experts)
-    #define SELECT_GU(D) if(resident){PARTITION_GU(D,1);}else if(slot_views){PARTITION_GU(D,3);}else{PARTITION_GU(D,2);}
-    if(dtype==0){SELECT_GU(0);}else if(dtype==1){SELECT_GU(1);}else if(dtype==2){SELECT_GU(2);}else return -1;
-    #undef SELECT_GU
-    #undef PARTITION_GU
+extern "C" int mfq_tq_resident_slot_down(const TrellisProjectionView* down,const void* hidden,void* output,
+        int routes,int rows,int width,int dtype,cudaStream_t stream) {
+    if(!down || !hidden || !output || hidden==output || routes<1 || routes>65535 || rows<1 || width<1)return -1;
+    #define RESIDENT_SLOT_DOWN(D) tq_routed_down_kernel<D,true><<<dim3((uint64_t(rows)+3)/4,routes),128,0,stream>>>( \
+        down,nullptr,static_cast<const Scalar<D>*>(hidden),static_cast<Scalar<D>*>(output),width,rows)
+    if(dtype==0){RESIDENT_SLOT_DOWN(0);}else if(dtype==1){RESIDENT_SLOT_DOWN(1);}else if(dtype==2){RESIDENT_SLOT_DOWN(2);}else return -1;
+    #undef RESIDENT_SLOT_DOWN
     return int(cudaGetLastError());
-}
-static int tq_partition_down(const TrellisProjectionView* down,const TrellisProjectionView* resident_mask,
-        const int64_t* ids,const void* hidden,void* output,int routes,int experts,int rows,int width,int dtype,
-        bool resident,const uint32_t* cancelled,cudaStream_t stream,bool slot_views) {
-    if(!down || !resident_mask || !ids || !hidden || !output || hidden==output || routes<1 || routes>65535 ||
-       experts<1 || rows<1 || width<1 || (!resident && !cancelled))return -1;
-    #define PARTITION_DOWN(D,P) tq_routed_down_kernel<D,true,P><<<dim3((uint64_t(rows)+3)/4,routes),128,0,stream>>>( \
-        down,ids,static_cast<const Scalar<D>*>(hidden),static_cast<Scalar<D>*>(output),width,rows,cancelled,resident_mask,experts)
-    #define SELECT_DOWN(D) if(resident){PARTITION_DOWN(D,1);}else if(slot_views){PARTITION_DOWN(D,3);}else{PARTITION_DOWN(D,2);}
-    if(dtype==0){SELECT_DOWN(0);}else if(dtype==1){SELECT_DOWN(1);}else if(dtype==2){SELECT_DOWN(2);}else return -1;
-    #undef SELECT_DOWN
-    #undef PARTITION_DOWN
-    return int(cudaGetLastError());
-}
-extern "C" int mfq_tq_partition_swiglu(const TrellisProjectionView* gate,const TrellisProjectionView* up,
-        const TrellisProjectionView* resident_mask,const int64_t* ids,const void* x,void* hidden,
-        int routes,int experts,int rows,int dtype,float limit,bool resident,const uint32_t* cancelled,cudaStream_t stream) {
-    return tq_partition_swiglu(gate,up,resident_mask,ids,x,hidden,routes,experts,rows,dtype,limit,resident,cancelled,stream,false);
-}
-extern "C" int mfq_tq_partition_down(const TrellisProjectionView* down,const TrellisProjectionView* resident_mask,
-        const int64_t* ids,const void* hidden,void* output,int routes,int experts,int rows,int width,int dtype,
-        bool resident,const uint32_t* cancelled,cudaStream_t stream) {
-    return tq_partition_down(down,resident_mask,ids,hidden,output,routes,experts,rows,width,dtype,resident,cancelled,stream,false);
-}
-extern "C" int mfq_tq_partition_slot_swiglu(const TrellisProjectionView* gate,const TrellisProjectionView* up,
-        const TrellisProjectionView* resident_mask,const int64_t* ids,const void* x,void* hidden,
-        int routes,int experts,int rows,int dtype,float limit,const uint32_t* cancelled,cudaStream_t stream) {
-    return tq_partition_swiglu(gate,up,resident_mask,ids,x,hidden,routes,experts,rows,dtype,limit,false,cancelled,stream,true);
-}
-extern "C" int mfq_tq_partition_slot_down(const TrellisProjectionView* down,const TrellisProjectionView* resident_mask,
-        const int64_t* ids,const void* hidden,void* output,int routes,int experts,int rows,int width,int dtype,
-        const uint32_t* cancelled,cudaStream_t stream) {
-    return tq_partition_down(down,resident_mask,ids,hidden,output,routes,experts,rows,width,dtype,false,cancelled,stream,true);
 }

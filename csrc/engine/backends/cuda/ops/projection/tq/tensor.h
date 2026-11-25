@@ -17,6 +17,10 @@ gguf::GgufPrefillProduct prefill_product(const encoding::TqTensor& weight, const
     const DenseTensor& input_exponents = {});
 DenseTensor project_prefill_residual(const ::tyloi::encoding::TqTensor& weight,
     const DenseTensor& input, const DenseTensor& residual);
+DenseTensor residual_epilogue(const encoding::TqTensor& weight, DenseTensor input,
+    const DenseTensor& normalized, std::int64_t streams, bool injection);
+std::vector<DenseTensor> residual_down(const encoding::TqTensor& weight, DenseTensor input,
+    const DenseTensor& injection, std::int64_t streams);
 DenseTensor groupwise(const ::tyloi::encoding::TqTensor& weight, BlasResources*, DenseTensor input, std::int64_t groups);
 DenseTensor embedding(const ::tyloi::encoding::TqTensor& weight, DenseTensor ids);
 void validate_group(const std::vector<::tyloi::encoding::TqTensor>& weights);

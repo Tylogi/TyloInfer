@@ -11,8 +11,8 @@ import os
 import re
 import struct
 import sys
-from collections.abc import Callable
 from dataclasses import dataclass, replace
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from time import monotonic
@@ -21,44 +21,25 @@ from tyloinfer.architectures.tensor_schema import (
     graph_spec_for_source_names,
     map_source_tensor_name,
 )
-from tyloinfer.formats.assets import HF_TOKENIZER_CONFIG_ASSET, MODEL_CONFIG_ASSET, is_asset_record
+from tyloinfer.formats.assets import is_asset_record, MODEL_CONFIG_ASSET, HF_TOKENIZER_CONFIG_ASSET
 from tyloinfer.formats.compat import canonical_dtype
-from tyloinfer.formats.gguf import (
-    gguf_dspark_tensor_count,
-    gguf_is_table_component,
-    gguf_part_paths,
-    is_gguf_path,
-    matching_gguf_shard_paths,
-    parse_gguf_shard_path,
-)
 from tyloinfer.formats.header import TYLOINFER_SUFFIXES
 from tyloinfer.formats.io import open_mmap
-from tyloinfer.formats.shards import matching_shard_paths as _matching_tq_shards
-from tyloinfer.formats.shards import parse_shard_path as _parse_tq_shard
+from tyloinfer.formats.shards import matching_shard_paths as _matching_tq_shards, parse_shard_path as _parse_tq_shard
+from tyloinfer.formats.gguf import gguf_is_table_component, gguf_part_paths, is_gguf_path, matching_gguf_shard_paths, parse_gguf_shard_path
 from tyloinfer.server.protocol.models import (
-    JevWeightMemoryEstimate,
     ModelArtifactList,
     ModelArtifactResource,
+    JevWeightMemoryEstimate,
     ModelDirectoryEntry,
     ModelDirectoryFile,
     ModelDirectoryList,
 )
-from tyloinfer.server.runtime.d1_support import d1_assets, d1_gguf_metadata, is_d1_config
-from tyloinfer.server.services.desktop import directory_opener
+from tyloinfer.server.state.model_weights import estimated_resident_weight_bytes, estimated_weight_roles, jev_weight_memory, weight_role
 from tyloinfer.server.services.model_context import declared_context_size, yarn_context_limits
-from tyloinfer.server.state.model_weights import (
-    estimated_resident_weight_bytes,
-    estimated_weight_roles,
-    jev_weight_memory,
-    weight_role,
-)
-from tyloinfer.server.state.table_components import (
-    TableComponent,
-    component_base,
-    component_resource,
-    inspect_table_component,
-    table_record_kind,
-)
+from tyloinfer.server.services.desktop import directory_opener
+from tyloinfer.server.runtime.d1_support import d1_assets, d1_gguf_metadata, is_d1_config
+from tyloinfer.server.state.table_components import TableComponent, component_base, component_resource, inspect_table_component, table_record_kind
 
 MODEL_FILE_INDEX = ".tq-files.json"
 _MODEL_SUFFIXES = (*TYLOINFER_SUFFIXES, '.gguf')
@@ -72,30 +53,6 @@ _ALWAYS_STREAMED_RE = re.compile(
     r"|\.position_embedding\.ngram\.shard\.\d+\.(?:weight|scales|biases))$"
 )
 _LOGGER = logging.getLogger(__name__)
-_PUBLIC_MODEL_NAME = re.compile(r"(?:[\w.-]+/)?([A-Za-z0-9][A-Za-z0-9_.-]{0,127})", re.ASCII)
-_DFLASH2_NAME = re.compile(r"([A-Za-z0-9][A-Za-z0-9_.-]{0,127}?)[-_]dflash[-_]?2(?:[-_].+)?", re.IGNORECASE)
-
-
-def _dflash2_target_name(name: str, config: dict) -> str | None:
-    draft = config["dflash_config"]
-    for value in (
-        draft.get("target_model_name_or_path"),
-        config.get("target_model_name_or_path"),
-        config.get("base_model_name_or_path"),
-    ):
-        if isinstance(value, str) and (match := _PUBLIC_MODEL_NAME.fullmatch(value)):
-            return match[1]
-
-    # The published Flash-Next draft omits the target name and may be installed under an alias.
-    if (
-        config.get("architectures") == ["DFlash2DraftModel"]
-        and (config.get("hidden_size"), config.get("vocab_size"), config.get("num_target_layers")) == (2560, 248320, 48)
-        and draft.get("target_layer_ids") == [5, 15, 25, 35, 45]
-    ):
-        return "Qwen3.8-Flash-Next"
-    if match := _DFLASH2_NAME.fullmatch(name):
-        return match[1]
-    return None
 
 
 class ModelArtifactNotFoundError(LookupError):
@@ -123,7 +80,6 @@ class DiscoveredModel:
     source_config: dict | None = None
     source_tensors: dict | None = None
     file_paths: tuple[Path, ...] = ()
-    source_cache_layout: dict | None = None
 
 
 def parse_shard_path(path: Path):
@@ -337,10 +293,8 @@ class ModelCatalog:
         *,
         directory_id: str | None = None,
         path: str | Path | None = None,
-        allow_empty: bool = False,
-        file_name: str | None = None,
     ) -> ModelArtifactList:
-        """Register a single model file or the models below one directory."""
+        """Register every MFQ container below one server-side directory."""
 
         if (directory_id is None) == (path is None):
             raise ModelRegistrationError("exactly one directory source is required")
@@ -359,13 +313,11 @@ class ModelCatalog:
             raise ModelRegistrationError("the server has no writable model catalog")
 
         async with self._registration_lock:
-            if file_name is None:
-                registration_paths = await asyncio.to_thread(self._registration_paths, selected)
-            else:
-                registration_paths = [await asyncio.to_thread(self._registration_file, selected, file_name)]
+            registration_paths = await asyncio.to_thread(
+                self._registration_paths,
+                selected,
+            )
             if not registration_paths:
-                if allow_empty:
-                    return ModelArtifactList(data=[])
                 raise ModelRegistrationError("selected directory contains no supported models")
             index_path = self.roots[0] / MODEL_FILE_INDEX
             previous = index_path.read_bytes() if index_path.is_file() else None
@@ -377,11 +329,11 @@ class ModelCatalog:
                 await self._snapshot(refresh=True)
                 raise
 
-        if file_name is None:
-            selected_models = [item.resource for item in models.values() if item.path.resolve().is_relative_to(selected)]
-        else:
-            registered = registration_paths[0]
-            selected_models = [item.resource for item in models.values() if registered in item.file_paths]
+        selected_models = [
+            item.resource
+            for item in models.values()
+            if item.path.resolve().is_relative_to(selected)
+        ]
         return ModelArtifactList(
             data=sorted(selected_models, key=lambda item: (item.name.casefold(), item.id))
         )
@@ -392,25 +344,20 @@ class ModelCatalog:
         self._directory_ids[identifier] = resolved
         return identifier
 
-    @staticmethod
-    def _system_browse_roots() -> list[Path]:
-        if os.name != "nt":
-            return [Path(os.sep)]
-        from ctypes import windll
-
-        drives = windll.kernel32.GetLogicalDrives()
-        return [Path(f"{chr(ord('A') + index)}:\\") for index in range(26) if drives & (1 << index)]
-
-    @staticmethod
-    def _available_directories(candidates: list[Path]) -> list[Path]:
+    def _browse_roots(self) -> list[Path]:
+        candidates = (
+            [*self.roots, Path.home(), Path(Path.home().anchor or os.sep)]
+            if self.browse_roots is None
+            else list(self.browse_roots)
+        )
         result: list[Path] = []
         seen: set[Path] = set()
         for candidate in candidates:
             try:
                 resolved = candidate.expanduser().resolve(strict=True)
-                if not resolved.is_dir() or resolved in seen:
-                    continue
-            except (OSError, RuntimeError):
+            except OSError:
+                continue
+            if not resolved.is_dir() or resolved in seen:
                 continue
             seen.add(resolved)
             result.append(resolved)
@@ -443,11 +390,11 @@ class ModelCatalog:
         except OSError:
             return 0
 
-    def _directory_entry(self, path: Path, *, count_models: bool = True) -> ModelDirectoryEntry:
+    def _directory_entry(self, path: Path) -> ModelDirectoryEntry:
         return ModelDirectoryEntry(
             id=self._directory_id(path),
             name=self._directory_name(path),
-            model_file_count=self._immediate_model_count(path) if count_models else 0,
+            model_file_count=self._immediate_model_count(path),
         )
 
     def _browse_directories(
@@ -456,20 +403,13 @@ class ModelCatalog:
         path: str | Path | None,
     ) -> ModelDirectoryList:
         if directory_id is None and path is None:
-            if self.browse_roots is not None:
-                return ModelDirectoryList(data=[
-                    self._directory_entry(folder) for folder in self._available_directories(list(self.browse_roots))
-                ])
-            roots = self._available_directories(self._system_browse_roots())
-            shortcuts = self._available_directories([*self.roots, Path.home()])
             return ModelDirectoryList(
-                data=[self._directory_entry(folder, count_models=False) for folder in roots],
-                shortcuts=[self._directory_entry(folder, count_models=False) for folder in shortcuts if folder not in roots],
+                data=[self._directory_entry(path) for path in self._browse_roots()]
             )
         if path is not None:
             try:
                 current = Path(path).expanduser().resolve(strict=True)
-            except (OSError, RuntimeError) as error:
+            except OSError as error:
                 raise ModelDirectoryNotFoundError(str(path)) from error
         else:
             current = self._directory_ids.get(directory_id or "")
@@ -477,9 +417,12 @@ class ModelCatalog:
             raise ModelDirectoryNotFoundError(str(path) if path is not None else directory_id)
         try:
             entries = list(current.iterdir())
+            children = sorted(
+                (item.resolve() for item in entries if item.is_dir()),
+                key=lambda item: (item.name.casefold(), item.name),
+            )
         except OSError as error:
             raise ModelDirectoryNotFoundError(self._directory_name(current)) from error
-        children = sorted(self._available_directories(entries), key=lambda item: (item.name.casefold(), item.name))
         files = []
         for item in entries:
             with contextlib.suppress(OSError):
@@ -496,20 +439,8 @@ class ModelCatalog:
             files=files,
             can_open_directory=directory_opener() is not None,
             can_open_in_finder=sys.platform == "darwin",
-            data=[self._directory_entry(path, count_models=parent is not None) for path in children],
+            data=[self._directory_entry(path) for path in children],
         )
-
-    @staticmethod
-    def _registration_file(directory: Path, name: str) -> Path:
-        if any(char in name for char in ('/', '\\', ':', '\0')) or name in ('.', '..'):
-            raise ModelRegistrationError("select a model file in the current directory")
-        try:
-            path = (directory / name).resolve(strict=True)
-        except (OSError, RuntimeError) as error:
-            raise ModelRegistrationError("selected model file is unavailable") from error
-        if path.parent != directory.resolve() or not path.is_file() or not _is_model_path(path):
-            raise ModelRegistrationError("selected file is not a supported model in the current directory")
-        return path
 
     @staticmethod
     def _registration_paths(directory: Path) -> list[Path]:
@@ -866,7 +797,7 @@ class ModelCatalog:
     def _inspect_source(self, root: Path, path: Path) -> DiscoveredModel:
         if not is_gguf_path(path):
             artifact = self._inspect(root, path)
-            if artifact.resource.asset_kind == "dflash2" or is_d1_config(artifact.source_config):
+            if is_d1_config(artifact.source_config):
                 return artifact
             decision = artifact.resource.structured_decisions
             if (artifact.resource.format != 'hf' or not artifact.resource.complete
@@ -903,8 +834,7 @@ class ModelCatalog:
                     'jev_weight_memory': JevWeightMemoryEstimate(**decision_memory) if decision_memory else None,
                 })
                 return replace(artifact, resource=resource, routed_expert_bytes=roles['experts'],
-                    always_streamed_bytes=streamed, source_config=config, source_tensors=tensors,
-                    source_cache_layout=metadata.get('qsa_cache_layout'))
+                    always_streamed_bytes=streamed, source_config=config, source_tensors=tensors)
             except Exception as failure:
                 return replace(artifact, resource=artifact.resource.model_copy(update={
                     'loadable': False, 'error': str(failure).replace(str(root), '<model-root>'),
@@ -935,16 +865,6 @@ class ModelCatalog:
                 raise parse_error
             if missing:
                 raise ValueError(f'GGUF checkpoint is missing {missing} shard(s)')
-            if draft_tensors := gguf_dspark_tensor_count(path):
-                resource = ModelArtifactResource(
-                    id=identifier, name=name, architecture='dspark', format='gguf',
-                    asset_kind='dflash2', dflash2_target='Inkling 2 Mini',
-                    shard_count=count, total_bytes=sum(stat.st_size for stat in stats),
-                    tensor_count=draft_tensors, record_count=draft_tensors,
-                    complete=True, loadable=False,
-                    modified_at=datetime.fromtimestamp(max(stat.st_mtime for stat in stats), timezone.utc),
-                )
-                return DiscoveredModel(resource, path, file_paths=paths)
             if gguf_is_table_component(path):
                 raise ValueError('This GGUF is a shared table, not a standalone model')
             metadata = d1_gguf_metadata(path) or self._inspect_native_metadata(path, signature)
@@ -960,9 +880,7 @@ class ModelCatalog:
                 dtype, size = record['dtype'], int(record['nbytes'])
                 if dtype.startswith('GGUF_') and dtype[5:] not in supported:
                     unsupported.add(dtype)
-                if _is_always_streamed_tensor(tensor) or (
-                    architecture == 'hy_v4_flash' and tensor == 'per_layer_token_embd.weight'
-                ):
+                if _is_always_streamed_tensor(tensor):
                     streamed += size
                     continue
                 role = weight_role(tensor)
@@ -991,8 +909,7 @@ class ModelCatalog:
             tensor_count=len(tensors), record_count=len(tensors), dtypes=sorted({item['dtype'] for item in tensors.values()}),
             complete=not missing, loadable=loadable, error=error,
             modified_at=datetime.fromtimestamp(max((stat.st_mtime for stat in stats), default=path.stat().st_mtime), timezone.utc))
-        return DiscoveredModel(resource, path, experts, streamed, config, tensors, paths,
-            metadata.get('qsa_cache_layout') if tensors else None)
+        return DiscoveredModel(resource, path, experts, streamed, config, tensors, paths)
 
     def _inspect_native_metadata(self, path: Path, signature: tuple) -> dict:
         if self._native_inspector is None:
@@ -1169,8 +1086,6 @@ class ModelCatalog:
             model_type = config.get("model_type") if isinstance(config, dict) else None
             if not isinstance(model_type, str) or not model_type:
                 raise ValueError("HF config.json has no model_type")
-            is_dflash2 = isinstance(config.get("dflash_config"), dict)
-            may_be_dfly2 = model_type == "hy_v4_flash" and type(config.get("dfly_num_hidden_layers")) is int
             index_path = path / "model.safetensors.index.json"
             indexed_names: set[str] | None = None
             if index_path.is_file():
@@ -1183,19 +1098,17 @@ class ModelCatalog:
                     for key, value in weight_map.items()
                 ):
                     raise ValueError("invalid Safetensors weight_map entry")
-                if (is_dflash2 or may_be_dfly2) and any(Path(value).name != value or not value.endswith(".safetensors") for value in weight_map.values()):
-                    raise ValueError("DFlash2 index must reference Safetensors files in the draft directory")
                 indexed_names = set(weight_map)
                 shard_paths = tuple(path / item for item in sorted(set(weight_map.values())))
             else:
                 shard_paths = tuple(sorted(path.glob("*.safetensors")))
             if not shard_paths or any(not item.is_file() for item in shard_paths):
                 raise ValueError("HF checkpoint is missing Safetensors shards")
+            d1 = is_d1_config(config)
             tensors: set[str] = set()
             tensor_sizes: dict[str, int] = {}
             tensor_dtypes: dict[str, str] = {}
-            tensor_metadata: dict[str, dict] = {}
-            d1 = is_d1_config(config)
+            decision_tensors: dict[str, dict] = {}
             dtypes: set[str] = set()
             for shard in shard_paths:
                 for tensor_name, entry in ModelCatalog._safetensors_header(shard).items():
@@ -1220,14 +1133,10 @@ class ModelCatalog:
                     tensor_sizes[tensor_name] = offsets[1] - offsets[0]
                     tensor_dtypes[tensor_name] = entry["dtype"]
                     if d1:
-                        tensor_metadata[tensor_name] = {'nbytes': offsets[1] - offsets[0],
-                            'dtype': entry['dtype'], 'shape': entry.get('shape')}
+                        decision_tensors[tensor_name] = {"nbytes": tensor_sizes[tensor_name], "dtype": entry["dtype"], "shape": entry.get("shape")}
                     dtypes.add(entry["dtype"])
             if indexed_names is not None and not indexed_names.issubset(tensors):
                 raise ValueError("Safetensors index references missing tensors")
-            is_dfly2 = may_be_dfly2 and bool(tensors) and all(
-                tensor.startswith("model.dfly_layers.") for tensor in tensors
-            )
             stats = tuple(item.stat() for item in shard_paths)
             fingerprint = "\0".join(
                 [
@@ -1239,24 +1148,7 @@ class ModelCatalog:
                     ),
                 ]
             )
-            if is_dflash2 or is_dfly2:
-                fingerprint += "\0" + json.dumps(config, sort_keys=True, separators=(",", ":"))
             identifier = hashlib.sha256(fingerprint.encode("utf-8")).hexdigest()[:32]
-            if is_dflash2 or is_dfly2:
-                resource = ModelArtifactResource(
-                    id=identifier, name=name, architecture="dfly2" if is_dfly2 else "dflash2", format="hf",
-                    asset_kind="dflash2",
-                    dflash2_target="Hy4 Flash" if is_dfly2 else _dflash2_target_name(name, config),
-                    shard_count=len(shard_paths),
-                    total_bytes=sum(stat.st_size for stat in stats),
-                    tensor_count=len(tensors), record_count=len(tensors) + 1,
-                    dtypes=sorted(dtypes), complete=True, loadable=False,
-                    modified_at=datetime.fromtimestamp(max(stat.st_mtime for stat in stats), timezone.utc),
-                )
-                files = (path / "config.json", *shard_paths)
-                if index_path.is_file():
-                    files += (index_path,)
-                return DiscoveredModel(resource, path, source_config=config, file_paths=files)
             if d1:
                 d1_assets(path)
             loadable = d1 or graph_spec_for_source_names(config, sorted(tensors)) is not None
@@ -1279,13 +1171,14 @@ class ModelCatalog:
                     role_dtypes = by_role[weight_role(canonical_name)]
                     role_dtypes[dtype] = role_dtypes.get(dtype, 0) + tensor_bytes
             native, yarn_capacity, yarn_factor = yarn_context_limits(config, model_type)
+            decision_memory = jev_weight_memory(decision_tensors, config, trained_readout=False) if d1 else None
             resource = ModelArtifactResource(
                 id=identifier,
                 name=name,
                 architecture='lfm3_d1-hf' if d1 else f"{model_type}-hf-full-mfq",
                 format="hf",
                 structured_decisions=d1 or (path / "decision_config.json").is_file(),
-                jev_weight_memory=jev_weight_memory(tensor_metadata, config, trained_readout=False) if d1 else None,
+                jev_weight_memory=JevWeightMemoryEstimate(**decision_memory) if decision_memory else None,
                 shard_count=len(shard_paths),
                 total_bytes=sum(stat.st_size for stat in stats),
                 estimated_resident_weight_bytes=estimated_resident_weight_bytes(sum(weight_bytes_by_dtype.values()), weight_bytes_by_dtype),

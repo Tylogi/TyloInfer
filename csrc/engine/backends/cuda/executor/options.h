@@ -146,6 +146,7 @@ std::optional<bool> moe_prefill_host_maps();
 std::optional<char> gr_up_group_coefficients();
 std::optional<bool> gr_dense_bf16_direct();
 std::optional<int> mfe_token_group_capacity();
+bool moe_direct_ram();
 std::optional<std::int64_t> moe_ram_pin_bytes();
 std::optional<std::int64_t> moe_ram_pin_reserve_bytes();
 } // namespace tyloi::cuda::options

@@ -174,6 +174,9 @@ export const runtimeApi = {
   runtimeResources(signal?: AbortSignal): Promise<RuntimeResources> {
     return request('/api/runtime/resources', { signal });
   },
+  servingStatistics(scope: ServingStatistics['scope'], signal?: AbortSignal): Promise<ServingStatistics> {
+    return request(`/api/runtime/serving?scope=${scope}`, { signal });
+  },
   modelAliases(): Promise<{ aliases: Record<string, string> }> {
     return request('/api/runtime/model-aliases');
   },
@@ -188,8 +191,9 @@ export const runtimeApi = {
   },
 
   /** Read and adapt native instances while preserving unreported telemetry as unknown. */
-  async runtimeInstances(): Promise<RuntimeInstance[]> {
-    return (await request<{ data: NativeRuntimeInstance[] }>('/api/runtime/instances')).data.map(adaptNativeInstance);
+  async runtimeInstances(): Promise<{ data: RuntimeInstance[]; backend?: string }> {
+    const { data, backend } = await request<{ data: NativeRuntimeInstance[]; backend?: string }>('/api/runtime/instances');
+    return { data: data.map(adaptNativeInstance), backend };
   },
 
   configureInstance(instanceId: string, policy: { pinned?: boolean; idle_ttl_seconds?: number | null; dflash2_enabled?: boolean }): Promise<RuntimeInstance> {

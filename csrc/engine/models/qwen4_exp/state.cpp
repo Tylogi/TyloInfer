@@ -94,6 +94,10 @@ void State::publish_restore(State& candidate) noexcept {
 }
 
 void State::reset(std::int64_t new_batch) {
+    reset(new_batch, false);
+}
+
+void State::reset(std::int64_t new_batch, bool retain_batch_storage) {
     cache_pos = decode_position_delta = 0;
     speculative_start = -1;
     speculative_confirmed = 0;
@@ -101,7 +105,7 @@ void State::reset(std::int64_t new_batch) {
     speculative_suffix_journal = false;
     speculative_prefix_retention = false;
     const bool retain = graph_registry && graph_registry->reset(new_batch, reuse_decode_graphs);
-    for (auto& layer : layers) layer->retain_graph_storage = retain;
+    for (auto& layer : layers) layer->retain_graph_storage = retain || retain_batch_storage;
     if (!retain) graph_registry.reset();
     positions = {};
     batch = new_batch;

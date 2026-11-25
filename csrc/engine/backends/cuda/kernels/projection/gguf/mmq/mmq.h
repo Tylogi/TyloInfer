@@ -17,8 +17,11 @@ void quantize(const float* input,const std::int32_t* ids,void* output,int type,
     std::int64_t columns,std::int64_t rows,cudaStream_t stream);
 void quantize_f16(const void* input,void* output,int type,
     std::int64_t columns,std::int64_t rows,cudaStream_t stream,const void* gate=nullptr,bool silu=true);
+enum class SwigluRounding { fp32, fp16, fp16_separate_sigmoid };
 void swiglu_quantize(const float* gate_up,void* output,int type,
-    std::int64_t columns,std::int64_t rows,float limit,cudaStream_t stream);
+    std::int64_t columns,std::int64_t rows,float limit,cudaStream_t stream,
+    SwigluRounding rounding=SwigluRounding::fp32);
+bool same_activation_layout(int first,int second);
 // Quantize a physical token once, then write identical Q8 rows to its routed
 // compact positions. inverse[physical_token * routes + route] is a permutation.
 void quantize_scatter(const float* input,const std::int32_t* inverse,void* output,int type,

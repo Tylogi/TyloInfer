@@ -1,31 +1,22 @@
 #pragma once
 
-// Minimal CudaExecutionContext fixture for kernel tests: no weights are
-// loaded, only the executor/context machinery a Block forward needs.
-
-#include "engine/backends/cuda/executor/execution.h"
 #include "engine/backends/cuda/executor/executor.h"
-#include "engine/backends/cuda/executor/options.h"
-
-#include <memory>
-#include <utility>
+#include "engine/backends/cuda/native/tensor/backend.h"
+#include "engine/config.h"
+#include "engine/memory/budget.h"
+#include "engine/state/session/cache.h"
+#include "engine/weights/cache/cache.h"
+#include "engine/weights/memory.h"
 
 struct TestExecution {
-    std::unique_ptr<tyloi::cuda::Executor> executor;
-    tyloi::cuda::CudaLoadConfig config;
-    tyloi::cuda::RoutedCache weights;
-    std::shared_ptr<tyloi::cuda::KvMemoryManager> kv;
-    std::shared_ptr<tyloi::cuda::KvOffloadStore> offload;
-    std::unique_ptr<CudaExecutionContext> execution;
+    tyloi::Device device{tyloi::kCUDA, mfq_current_cuda_device()};
+    tyloi::cuda::Executor executor{{}, device.index};
+    std::unique_ptr<tyloi::Executor::Scope> scope = executor.enter();
+    tyloi::engine::SessionCache sessions{{}, {}};
+    tyloi::weights::Memory memory;
+    tyloi::weights::Cache weights;
+    tyloi::engine::Budget budget{executor, memory, weights, sessions, device};
 
-    TestExecution() {
-        auto [loaded, numeric] = tyloi::cuda::load_cuda_execution_config();
-        config = std::move(loaded);
-        executor = std::make_unique<tyloi::cuda::Executor>(std::move(numeric), 0);
-        execution = std::make_unique<CudaExecutionContext>(
-            *executor, config, weights, kv, offload);
-    }
-
-    operator CudaExecutionContext&() { return *execution; }
-    CudaExecutionContext* operator->() { return execution.get(); }
+    TestExecution() { executor.bind_budget(&budget); }
+    ~TestExecution() { executor.bind_budget(nullptr); }
 };

@@ -18,7 +18,7 @@ using compact_detail::ternary_four;
 struct alignas(4) Q8 { __half d, s; std::int8_t qs[32]; };
 static_assert(sizeof(Q8) == 36);
 
-template<int Bits,int Steps,int Tile,bool Paired,bool Shared,bool Narrow>
+template<int Bits,int Steps,int Tile,bool Paired,bool Shared,bool Narrow,bool GroupedM1=false>
 __global__ void project_compact_routed(const std::uint64_t* addresses,const std::uint64_t* second_addresses,
         std::uint64_t stride,std::uint64_t second_stride,std::int64_t experts,std::int64_t rows,std::int64_t columns,
         const std::int64_t* ids,const RouteGroup* groups,std::int64_t slots,std::int64_t routes,
@@ -28,13 +28,11 @@ __global__ void project_compact_routed(const std::uint64_t* addresses,const std:
     constexpr int Bytes=2+Bits*Steps/8,WarpWidth=Narrow?16:32,RowTile=(Shared?8:4)*(Narrow?2:1);
     const int lane=threadIdx.x%WarpWidth,local=lane%(WarpWidth/2);
     if constexpr(Paired)if(blockIdx.z) {addresses=second_addresses;stride=second_stride;output=second_output;}
-    // Tile 1 is the ungrouped entry selected below. Its slot is already
-    // bounded by this loop, so no route-group table or per-fragment slot
-    // validation is needed. Wider fallback tiles still accept route groups.
-    const auto group_count=Tile==1?slots:(groups?std::int64_t(groups[0].count):slots);
+    constexpr bool grouped=Tile!=1 || GroupedM1;
+    const auto group_count=grouped && groups?std::int64_t(groups[0].count):slots;
     for(auto group=std::int64_t(blockIdx.y);group<group_count;group+=gridDim.y) {
         const auto count=Tile==1?1:(groups?groups[group+1].count:1);
-        const auto expert=Tile==1?ids[group]:(groups?groups[group+1].expert:ids[group]);
+        const auto expert=grouped && groups?groups[group+1].expert:ids[group];
         const auto pointer=expert>=0 && expert<experts?addresses[expert]:0;
         if(!pointer && preserve_missing)continue;
         // A uniform expert pointer guards the cooperative load. Reuse this
@@ -51,7 +49,7 @@ __global__ void project_compact_routed(const std::uint64_t* addresses,const std:
             std::int64_t selected[Tile];const Q8* activation[Tile];
             #pragma unroll
             for(int m=0;m<Tile;++m)if(m<entries) {
-                const auto slot=Tile==1?group:(groups?std::int64_t(groups[group+1].slots[first+m]):group);
+                const auto slot=grouped && groups?std::int64_t(groups[group+1].slots[first+m]):group;
                 selected[m]=slot;
                 activation[m]=(Tile==1 || (slot>=0 && slot<slots))?input+(routed?slot:slot/routes)*(columns/32):input;
             }
@@ -517,7 +515,7 @@ bool try_compact_routed_project(CompactFormat format,const std::uint64_t* addres
                 const auto amortized=[&](int row_tile) {
                     return allow_shared_lookup && std::min<std::int64_t>(rows,row_tile)*(columns/128)>=(Narrow?256:128);
                 };
-                if(groups) {
+                if(groups && Tile>1) {
                     const auto staged=[&]<bool Shared,bool Decoded>() {
                         constexpr int Threads=256,RowTile=(Narrow?2:1)*Threads/(Narrow?8:16);
                         const auto function=[] {
@@ -562,8 +560,8 @@ bool try_compact_routed_project(CompactFormat format,const std::uint64_t* addres
                     if(amortized((Narrow?2:1)*256/(Narrow?8:16)) && staged.template operator()<true,false>())return true;
                     if(staged.template operator()<false,false>())return true;
                 }
-                const auto direct=[&]<bool Shared>() {
-                    const auto function=project_compact_routed<Bits,Steps,Tile,Paired,Shared,Narrow>;
+                const auto direct=[&]<bool Shared,bool GroupedM1>() {
+                    const auto function=project_compact_routed<Bits,Steps,Tile,Paired,Shared,Narrow,GroupedM1>;
                     constexpr int shared=Shared?8192:0,Threads=Shared?256:128,RowTile=Threads/(Narrow?16:32);
                     {
                         cudaFuncAttributes attributes{};check(cudaFuncGetAttributes(&attributes,function));
@@ -573,16 +571,20 @@ bool try_compact_routed_project(CompactFormat format,const std::uint64_t* addres
                     }
                     const dim3 grid(unsigned(std::min<std::int64_t>(65535,(rows+RowTile-1)/RowTile)),
                         unsigned(std::min<std::int64_t>(65535,slots)),Paired?2:1);
-                    project_compact_routed<Bits,Steps,Tile,Paired,Shared,Narrow><<<grid,Threads,shared,stream>>>(addresses,second_addresses,stride,second_stride,
+                    function<<<grid,Threads,shared,stream>>>(addresses,second_addresses,stride,second_stride,
                         experts,rows,columns,ids,groups,slots,routes,static_cast<const Q8*>(input),routed_input,output,second_output,preserve_missing);
                     check(cudaGetLastError());
                     if(dispatch_trace::enabled())dispatch_trace::record(stream,"gguf_compact_routed",
                         reinterpret_cast<const void*>(function),"format="+std::to_string(int(format))+" token_tile="+std::to_string(Tile)+
-                        " k_groups=2 codebook=fp16 row_lanes="+std::to_string(Narrow?8:16)+" paired="+std::to_string(Paired)+" shared_lookup="+std::to_string(Shared)+" factored_scale="+std::to_string(Tile==1)+" group_metadata="+std::to_string(Tile!=1));
+                        " k_groups=2 codebook=fp16 row_lanes="+std::to_string(Narrow?8:16)+" paired="+std::to_string(Paired)+" shared_lookup="+std::to_string(Shared)+" factored_scale="+std::to_string(Tile==1)+" group_metadata="+std::to_string(Tile!=1 || GroupedM1));
                     return true;
                 };
-                if(amortized(Narrow?16:8) && direct.template operator()<true>())return true;
-                return direct.template operator()<false>();
+                const auto run=[&]<bool GroupedM1>() {
+                    if(amortized(Narrow?16:8) && direct.template operator()<true,GroupedM1>())return true;
+                    return direct.template operator()<false,GroupedM1>();
+                };
+                if constexpr(Tile==1)if(groups)return run.template operator()<true>();
+                return run.template operator()<false>();
             };
             const auto tile=[&]<bool Paired>() {
                 const auto run=[&]<int Tile>() {
@@ -590,7 +592,7 @@ bool try_compact_routed_project(CompactFormat format,const std::uint64_t* addres
                     if(!launch.template operator()<Tile,Paired,false>())
                         throw std::runtime_error("compact GGUF routed kernel exceeds device resources");
                 };
-                if(!groups)run.template operator()<1>();
+                if(tokens==1 || !groups)run.template operator()<1>();
                 else if(tokens==2)run.template operator()<2>();
                 else run.template operator()<4>();
             };

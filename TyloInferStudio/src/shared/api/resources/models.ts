@@ -15,34 +15,14 @@ import type {
 import { request } from '../client';
 import type { KvQuantizationSettings } from './runtime';
 
+export type QsaCacheMode = 'automatic' | 'affine8' | 'tq4' | 'adaptive';
 export interface ModelLoadContextSettings {
-  reserve_percent?: 5 | 10 | 20;
-  precision?: number | null;
-  automatic?: boolean;
-  ssd_kv?: boolean;
-  ram_preallocated?: boolean;
+  automatic: boolean;
+  ssd_kv: boolean;
+  ram_preallocated: boolean;
   vram_preallocated: boolean;
-  kv_quantization?: KvQuantizationSettings;
-}
-
-export interface ModelLoadPlan {
-  max_context: number;
-  context_size: number | null;
-  precision: number;
-  precisions: number[];
-  usable: boolean;
-  reason: 'model_limit' | 'memory_limit' | 'memory_unavailable' | 'precision_unsupported' | null;
-}
-
-export interface ModelLoadPlanQuery {
-  reserve: 5 | 10 | 20;
-  context_size?: number;
-  precision?: number;
-  preallocate: boolean;
-  device?: string;
-  streamed_jev: boolean;
-  ssd_kv?: boolean;
-  ram_preallocated?: boolean;
+  kv_quantization: KvQuantizationSettings;
+  qsa_mode?: QsaCacheMode;
 }
 
 export interface DownloadDirectoryStatus {
@@ -143,41 +123,31 @@ export const modelsApi = {
     artifactId: string,
     contextSize: number | null = null,
     prefillChunkSize: number | 'auto' = 'auto',
-    policy: { jev_weights?: 'stream' | 'vram'; pin?: boolean; idle_ttl_seconds?: number | null; device_ids?: string[]; context_management?: ModelLoadContextSettings; gguf_companions?: string[]; dflash2_artifact_id?: string; replace_instance_id?: string } = {},
+    options: { jev_weights?: 'stream' | 'vram'; pin?: boolean; idle_ttl_seconds?: number | null; device_ids?: string[]; context_management?: ModelLoadContextSettings; gguf_companions?: string[]; continuous_batching?: number; yarn_enabled?: boolean; dflash2_artifact_id?: string } = {},
   ): Promise<{ operation_id: string; status: 'accepted' }> {
+    const context = options.context_management;
     return request('/api/models/load', {
       method: 'POST',
       body: JSON.stringify({
         artifact_id: artifactId,
-        ...(policy.dflash2_artifact_id ? { dflash2_artifact_id: policy.dflash2_artifact_id } : {}),
-        ...(policy.replace_instance_id ? { replace_instance_id: policy.replace_instance_id } : {}),
+        ...(options.dflash2_artifact_id ? { dflash2_artifact_id: options.dflash2_artifact_id } : {}),
         requirements: {
           ...(contextSize == null ? {} : { context_size: contextSize }),
           ...(prefillChunkSize === 'auto' ? {} : { prefill_chunk_size: prefillChunkSize }),
-          ...(policy.jev_weights ? { jev_weights: policy.jev_weights } : {}),
-          ...(policy.context_management ? { context_management: {
-            reserve_percent: policy.context_management.reserve_percent,
-            precision: policy.context_management.precision,
-            automatic: policy.context_management.automatic,
-            ssd_kv: policy.context_management.ssd_kv,
-            ram_preallocated: policy.context_management.ram_preallocated,
-            vram_preallocated: policy.context_management.vram_preallocated,
-            kv_quantization: policy.context_management.kv_quantization,
+          jev_weights: options.jev_weights,
+          continuous_batching: options.continuous_batching,
+          yarn_enabled: options.yarn_enabled,
+          ...(context && !context.automatic ? { context_management: {
+            automatic: context.automatic, ssd_kv: context.ssd_kv,
+            ram_preallocated: context.ram_preallocated, vram_preallocated: context.vram_preallocated,
+            kv_quantization: context.kv_quantization, qsa_mode: context.qsa_mode,
           } } : {}),
-          ...(policy.device_ids?.length ? { device_ids: policy.device_ids } : {}),
-          ...(policy.gguf_companions?.length ? { gguf_companions: policy.gguf_companions } : {}),
+          ...(options.device_ids?.length ? { device_ids: options.device_ids } : {}),
+          ...(options.gguf_companions?.length ? { gguf_companions: options.gguf_companions } : {}),
         },
-        policy: {
-          pin: policy.pin ?? false,
-          ...(!policy.pin && policy.idle_ttl_seconds != null ? { idle_ttl_seconds: policy.idle_ttl_seconds } : {}),
-        },
+        policy: { pin: options.pin ?? false, ...(!options.pin && options.idle_ttl_seconds != null ? { idle_ttl_seconds: options.idle_ttl_seconds } : {}) },
       }),
     });
-  },
-
-  modelLoadPlan(id: string, params: ModelLoadPlanQuery, signal?: AbortSignal): Promise<ModelLoadPlan> {
-    const query = new URLSearchParams(Object.entries(params).map(([key, value]) => [key, String(value)]));
-    return request('/api/models/' + encodeURIComponent(id) + '/load-plan?' + query, { signal });
   },
 
 

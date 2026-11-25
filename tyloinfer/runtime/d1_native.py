@@ -65,6 +65,7 @@ class D1Native:
             encoding="utf-8",
             bufsize=1,
             shell=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         self._reader = threading.Thread(target=self._read_frames, daemon=True)
         self._reader.start()

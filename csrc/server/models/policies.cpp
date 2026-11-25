@@ -117,13 +117,15 @@ json kv_quantization(const json& value, const std::string& path) {
 }
 
 json kv_memory(const json& value, const std::string& path) {
-    reject_unknown(value, path, {"placement", "allocation", "gpu_budget_bytes", "ram_preallocated", "ram_budget_bytes"});
+    reject_unknown(value, path, {"placement", "allocation", "gpu_budget_bytes", "ram_preallocated", "ram_budget_bytes", "qsa_mode"});
     json settings;
     settings["placement"] = choice_field(value, "placement", "auto", {"auto", "auto_ssd", "vram", "ram"});
     settings["allocation"] = choice_field(value, "allocation", "preallocated", {"preallocated", "dynamic"});
     settings["gpu_budget_bytes"] = optional_integer_field(value, "gpu_budget_bytes", 1, 1LL << 50);
     settings["ram_preallocated"] = boolean_field(value, "ram_preallocated", true);
     settings["ram_budget_bytes"] = optional_integer_field(value, "ram_budget_bytes", 0, 1LL << 50);
+    if (value.contains("qsa_mode"))
+        settings["qsa_mode"] = choice_field(value, "qsa_mode", "automatic", {"automatic", "legacy", "fp16", "affine8", "tq4", "adaptive"});
     if (!settings["ram_preallocated"].get<bool>() && settings["placement"] != "auto_ssd")
         throw rejected(path + ".ram_preallocated",
             "kv_ssd_required: disabling RAM preallocation requires SSD KV");
@@ -231,6 +233,10 @@ json merge(const json& saved, const json& body) {
 }
 } // namespace
 
+json checked_qsa_kv(const json& value) { return qsa_settings(value, "qsa_kv_offload"); }
+json checked_kv_quantization(const json& value) { return kv_quantization(value, "kv_quantization"); }
+json checked_kv_memory(const json& value) { return kv_memory(value, "kv_memory"); }
+
 RuntimePolicies::RuntimePolicies(Storage& storage) : storage_(storage) {}
 
 json RuntimePolicies::context_policy() const {
@@ -258,7 +264,17 @@ json RuntimePolicies::put_inference_policy(const json& body) {
     auto access = storage_.access();
     const auto policy = validate_inference(body);
     write_policy(access.database, inference_key, policy);
+    if (mtp_enabled_) mtp_enabled_->store(policy.at("mtp_enabled").get<bool>(), std::memory_order_relaxed);
     return policy;
+}
+
+std::shared_ptr<const std::atomic_bool> RuntimePolicies::mtp_switch() {
+    auto access = storage_.access();
+    if (!mtp_enabled_) {
+        const auto saved = read_policy(access.database, inference_key);
+        mtp_enabled_ = std::make_shared<std::atomic_bool>(saved.is_null() || saved.at("mtp_enabled").get<bool>());
+    }
+    return mtp_enabled_;
 }
 
 json RuntimePolicies::memory_policy() const {

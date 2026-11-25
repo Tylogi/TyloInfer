@@ -3,8 +3,12 @@
 #include "engine/backends/cuda/ops/attention/launch.h"
 #include "engine/backends/cuda/ops/attention/kv/paged.h"
 #include "engine/backends/cuda/kernels/attention/deepseek_v4.h"
+#include "engine/backends/cuda/kernels/attention_mma_verify.h"
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/ops/attention/scratch.h"
+#include "engine/backends/cuda/native/context.h"
+#include "engine/generation/prefill/budget.h"
+#include "components/error.h"
 
 #include <algorithm>
 #include <cmath>
@@ -160,10 +164,56 @@ void check_rope_kv_devices(const tyloi::ops::AttentionInput& input,
 std::optional<tyloi::DenseTensor> ops::norm_rope_kv(const tyloi::ops::AttentionInput& input,
     const tyloi::state::KvView& kv, const tyloi::ops::RopeTable& table,
     const tyloi::DenseTensor& q_norm, const tyloi::DenseTensor& k_norm, double eps, double offset) {
-    if (!rope_kv_supported(input, kv, table) || kv.quantization.enabled() ||
-        !q_norm.defined() || !k_norm.defined() ||
+    if (kv.quantization.enabled() || !q_norm.defined() || !k_norm.defined() ||
         !Executor::current().attention_options().fused_qk_rope_kv)
         return std::nullopt;
+    if (kv.dtype == tyloi::ScalarType::float16) {
+        if (!kv.defined() || kv.ring || !input.query.is_cuda() || !table.cos || !table.sin ||
+            Executor::current().attention_options().write_aten ||
+            (table.sections && table.sections.numel() != 0) ||
+            table.rotary_dim <= 0 || table.rotary_dim % 2 != 0 ||
+            (kv.paged() ? input.query.size(2) != 1 || !input.sequence_lengths
+                        : input.query.size(2) != 1 && input.cache_position == 0))
+            return std::nullopt;
+        const auto& q = dense(input.query);
+        const auto& k = dense(input.key);
+        const auto& v = dense(input.value);
+        const auto& cos = dense(table.cos);
+        const auto& sin = dense(table.sin);
+        const auto& pos = dense(input.positions);
+        const auto& slots = dense(input.write_positions);
+        const auto t = q.size(2);
+        const auto width = q.size(3);
+        const auto f32 = [&](const tyloi::DenseTensor& tensor) {
+            return tensor.device() == q.device() && tensor.scalar_type() == tyloi::kFloat32 &&
+                   tensor.is_contiguous();
+        };
+        const auto position_shape = [&](const tyloi::DenseTensor& tensor) {
+            return (tensor.dim() == 1 && tensor.size(0) == t) ||
+                   (tensor.dim() == 2 && tensor.size(0) == q.size(0) && tensor.size(1) == t);
+        };
+        if ((q.scalar_type() != tyloi::kFloat16 && q.scalar_type() != tyloi::kFloat32) ||
+            q.scalar_type() != k.scalar_type() || k.scalar_type() != v.scalar_type() ||
+            q.stride(3) != 1 || k.stride(3) != 1 || v.stride(3) != 1 ||
+            !f32(q_norm) || !f32(k_norm) || !f32(cos) || !f32(sin) ||
+            q_norm.dim() != 1 || k_norm.dim() != 1 ||
+            q_norm.numel() != width || k_norm.numel() != width ||
+            width < table.rotary_dim || cos.dim() != 2 || cos.size(1) != table.rotary_dim / 2 ||
+            cos.sizes() != sin.sizes() || !position_shape(pos) || !position_shape(slots))
+            return std::nullopt;
+        check_rope_kv_devices(input, kv, table);
+        MfqCudaGuard guard(q.get_device());
+        return tyloi::ops::measure("full.qk_norm_rope_kv_write", [&] {
+            const auto rope_pos = pos.to(q.device(), tyloi::kInt64).contiguous();
+            if (kv.paged())
+                return qk_norm_rope_paged_cache_cuda(q, k, v, q_norm, k_norm, rope_pos, slots, cos, sin,
+                    dense_kv_buffer(kv.key_chunk_ptrs), dense_kv_buffer(kv.value_chunk_ptrs),
+                    dense_kv_buffer(kv.page_table), kv.page_size, kv.pages_per_chunk, table.rotary_dim, eps, offset);
+            return qk_norm_rope_cache_cuda(q, k, v, q_norm, k_norm, rope_pos, slots, cos, sin,
+                dense_kv_buffer(kv.physical_key), dense_kv_buffer(kv.physical_value), table.rotary_dim, eps, offset);
+        });
+    }
+    if (!rope_kv_supported(input, kv, table)) return std::nullopt;
     check_rope_kv_devices(input, kv, table);
     check_device(input.query, q_norm);
     check_device(input.query, k_norm);
@@ -279,12 +329,49 @@ tyloi::ops::AttentionResult ops::attention(const tyloi::ops::AttentionInput& inp
                 value_cache.scalar_type() == attention_dtype))
                 throw std::runtime_error("contiguous tail attention cache dtype is incompatible");
             const auto capacity = key_cache.size(2);
+            if (!config.official_bf16 && config.kernels.mma_decode &&
+                request.planned_kv_length >= tokens && request.planned_kv_length <= capacity) {
+                auto output = try_attention_mma_verify_cuda(
+                    q, key_cache, value_cache, lengths, attn_scale, request.planned_kv_length);
+                if (output.defined()) {
+                    attention_token_major = true;
+                    return output;
+                }
+            }
             return attention_cache_swa_planned_cuda(
                 q.to(attention_dtype).contiguous(), key_cache, value_cache,
                 lengths, attn_scale, capacity, request.planned_kv_length);
         }
         if (kv.quantization.enabled()) {
             attention_token_major = true;
+            // Decode just this layer's contiguous prefix for tensor-core prefill.
+            if (input.sequential_kv && tokens >= 32 && head_dim == 256 && !config.sliding &&
+                !public_kv.ring && !kv.paged() && !request.sequence_lengths && !request.attention_mask &&
+                config.kernels.mma_prefill) {
+                const auto visible = request.cache_position + tokens;
+                int major = 0;
+                TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, q.get_device()));
+                const auto context = default_context(q.get_device());
+                const auto add = tyloi::engine::prefill_budget_add;
+                const auto available = add(add(context->available_memory(), context->reusable_workspace_bytes()),
+                    context->workspace_available());
+                const auto bytes = std::size_t(batch) * head_dim *
+                    (std::size_t(kv_heads) * visible * 12 + std::size_t(heads) * tokens * 8);
+                if (major >= 7 && visible <= kv.physical_key.size(2) &&
+                    visible <= kv.physical_value.size(2) && bytes <= available) {
+                    try {
+                        return profiler.measure("full.quantized_prefill_mma", [&] {
+                            auto key = cuda_kv_decode(kv.physical_key.narrow(2, 0, visible), int(head_dim),
+                                kv.quantization.key_bits(), false);
+                            auto value = cuda_kv_decode(kv.physical_value.narrow(2, 0, visible), int(head_dim),
+                                kv.quantization.value_bits(), true);
+                            return mfq_attention_mma256_prefix_cuda(q.to(kFloat32).contiguous(), key, value, attn_scale);
+                        });
+                    } catch (const MfqResourceExhausted&) {
+                        context->reclaim_idle_memory();
+                    }
+                }
+            }
             const auto capacity = request.planned_kv_length > 0
                                       ? request.planned_kv_length
                                       : request.cache_position + tokens;
@@ -407,7 +494,7 @@ tyloi::ops::AttentionResult ops::attention(const tyloi::ops::AttentionInput& inp
                                                      attn_scale, config.window);
             }
             if (!config.sliding && tokens >= 32 && head_dim == 256 &&
-                (heads == 4 * kv_heads || heads == 8 * kv_heads) && mma_attention_enabled) {
+                kv_heads > 0 && heads % kv_heads == 0 && mma_attention_enabled) {
                 attention_token_major = true;
                 return mfq_attention_mma256_cuda(q.to(::tyloi::kFloat32).contiguous(), kh, vh,
                                                  attn_scale);
@@ -436,11 +523,24 @@ tyloi::ops::AttentionResult ops::attention(const tyloi::ops::AttentionInput& inp
                 if (dynamic_parts)
                     parts = request.decode_attention_parts;
                 parts = std::min<std::int64_t>(parts, scratch.partial_o.size(1));
-                return attention_paged_cache_decode_cuda(
-                    qh, kv.key_chunk_ptrs, kv.value_chunk_ptrs, kv.page_table,
-                    request.sequence_lengths.value(), attn_scale, kv.page_size,
-                    kv.pages_per_chunk, kv.heads, scratch.partial_o, scratch.partial_m,
-                    scratch.partial_l, parts, dynamic_parts);
+                const auto attend = [&](const DenseTensor& query, const DenseTensor& lengths) {
+                    const auto rows = query.size(0) * query.size(1);
+                    return attention_paged_cache_decode_cuda(
+                        query, kv.key_chunk_ptrs, kv.value_chunk_ptrs, kv.page_table,
+                        lengths, attn_scale, kv.page_size, kv.pages_per_chunk, kv.heads,
+                        scratch.partial_o.narrow(0, 0, rows), scratch.partial_m.narrow(0, 0, rows),
+                        scratch.partial_l.narrow(0, 0, rows), parts, dynamic_parts);
+                };
+                const auto& lengths = request.sequence_lengths.value();
+                if (tokens == 1) return attend(qh, lengths);
+                // The final length is dynamic in a graph. Each query sees only
+                // its own causal prefix, including writes from this window.
+                std::vector<DenseTensor> output;
+                output.reserve(tokens);
+                for (std::int64_t token = 0; token < tokens; ++token)
+                    output.push_back(attend(qh.narrow(2, token, 1).contiguous(),
+                        lengths + (token + 1 - tokens)));
+                return cuda::cat(output, 2);
             }
             if (aten_decode_enabled) {
                 const std::int64_t visible_len =
@@ -477,8 +577,9 @@ tyloi::ops::AttentionResult ops::attention(const tyloi::ops::AttentionInput& inp
                     request.sequence_lengths.value(), attn_scale, visible_len, scratch.mask,
                     scratch.kv_max, scratch.meta);
             }
-            if (!config.sliding && tokens == 1 && mma_decode_enabled && heads == 8 * kv_heads &&
-                (head_dim == 256 || head_dim == 512)) {
+            if (!config.sliding && tokens == 1 && mma_decode_enabled &&
+                kv_heads > 0 && heads % kv_heads == 0 &&
+                (head_dim == 256 || (head_dim == 512 && heads == 8 * kv_heads))) {
                 const std::int64_t kv_tile = head_dim == 512 ? 32 : 64;
                 scratch.mma(batch, kv_heads, head_dim, planned_len, kv_tile, q.device());
                 attention_token_major = true;

@@ -128,6 +128,8 @@ struct StreamPlanSnapshot {
     std::uint64_t* addresses=nullptr;
     const std::int64_t* ids=nullptr;
     std::int64_t selected_slots=0,experts=0;
+    const std::int32_t* ids32=nullptr;
+    int address_tables=3;
 };
 void snapshot_stream_plan(const StreamPlanSnapshot&,cudaStream_t stream);
 // A stable, GPU-readable residency table can prove that no selected expert
@@ -138,6 +140,10 @@ struct ResidentStreamPlan {
     const std::uint32_t* ready=nullptr;
     std::uint32_t* gate_up_done=nullptr;
     std::uint32_t* down_done=nullptr;
+    // When the resident and streamed passes share a partition, use its
+    // replay-stable readiness map. The resident pass owns pending DMA waits.
+    const std::uint8_t* expert_ready=nullptr;
+    const std::int32_t* route_ids=nullptr;
 };
 void snapshot_stream_plan(const StreamPlanSnapshot&,const ResidentStreamPlan&,cudaStream_t stream);
 // Preserve the native per-expert FP16 rounding before summation. Optional
@@ -167,7 +173,7 @@ void prepare_route_groups(const std::int64_t* ids,std::int64_t slots,int tokens,
 // Snapshot only selected pointers; the host table is stable after its doorbell.
 void snapshot_routed_addresses(const std::uint64_t* mapped,std::uint64_t* device,
     const std::int64_t* ids,std::int64_t slots,std::int64_t experts,cudaStream_t stream,
-    const std::uint32_t* admission_ready=nullptr);
+    const std::uint32_t* admission_ready=nullptr, int banks=3, const std::uint32_t* active_slots=nullptr);
 void grouped_routed_matvec_q8(ggml_type type,const std::uint64_t* expert_addresses,
     std::uint64_t row_bytes,std::int64_t experts,std::int64_t rows,std::int64_t columns,
     const std::int64_t* ids,const RouteGroup* groups,std::int64_t tokens,std::int64_t routes,
@@ -243,7 +249,7 @@ std::uint64_t q8_row_bytes(std::int64_t columns);
 void quantize_input(const float* input, std::int64_t tokens, std::int64_t columns,
     void* packed, cudaStream_t stream);
 void quantize_moe_hidden(const float* gate,const float* up,std::int64_t rows,std::int64_t columns,
-    bool half_output,float limit,void* packed,cudaStream_t stream);
+    bool half_output,float limit,void* packed,cudaStream_t stream,const std::uint32_t* active_slots=nullptr);
 void matvec_q8(ggml_type type, const void* packed, std::uint64_t row_bytes,
     std::int64_t rows, std::int64_t columns, const void* input,
     std::int64_t tokens, float* output, cudaStream_t stream);
@@ -254,7 +260,8 @@ void routed_matvec(ggml_type type, const std::uint64_t* expert_addresses,
 void routed_matvec_q8(ggml_type type, const std::uint64_t* expert_addresses,
     std::uint64_t row_bytes, std::int64_t experts, std::int64_t rows, std::int64_t columns,
     const std::int64_t* ids, std::int64_t tokens, std::int64_t routes,
-    const void* input, bool routed_input, float* output, cudaStream_t stream,bool preserve_missing=false);
+    const void* input, bool routed_input, float* output, cudaStream_t stream,bool preserve_missing=false,
+    const RouteGroup* groups=nullptr);
 // Normalize only FP32 operands; FP16 operands use llama.cpp's direct GEMM mode.
 void pack_scaled_f16_unit(const float* input, void* output, std::int32_t* exponents,
     std::int64_t rows, std::int64_t columns, cudaStream_t stream);

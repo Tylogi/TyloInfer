@@ -10,6 +10,11 @@ namespace tyloi::engine {
 
 inline constexpr int64_t max_prefill_compute_chunk = 8192;
 
+struct PrefillWorkspaceBytes {
+    std::size_t ordinary = 0;
+    std::size_t loanable = 0;
+};
+
 inline std::size_t prefill_budget_add(std::size_t a, std::size_t b) {
     return a > std::numeric_limits<std::size_t>::max() - b
         ? std::numeric_limits<std::size_t>::max() : a + b;
@@ -79,6 +84,19 @@ inline int64_t select_prefill_chunk(int64_t tokens, int64_t limit,
     return select_prefill_chunk(tokens,limit,available,[&](int64_t rows) {
         return workspace.bytes(rows);
     },false);
+}
+
+// Cache allocation can grow in steps as a chunk crosses a boundary. Check
+// the demand for each candidate, including candidates below the full span.
+template<class Fits>
+std::int64_t select_prefill_chunk(std::int64_t wanted, Fits fits) {
+    if (wanted <= 0) throw std::invalid_argument("invalid prefill workspace geometry");
+    wanted = std::min(wanted, max_prefill_compute_chunk);
+    if (fits(wanted)) return wanted;
+    constexpr std::int64_t alignment = 256;
+    for (auto rows = (wanted - 1) / alignment * alignment; rows > 0; rows -= alignment)
+        if (fits(rows)) return rows;
+    return 0;
 }
 
 } // namespace tyloi::engine

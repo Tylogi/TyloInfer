@@ -91,11 +91,12 @@ public:
     Tensor project_output(const Tensor&) const;
     /** Prepare stable addresses for independent request rows when supported. */
     static Tensor prepare_independent_batch(const std::vector<std::pair<const Gdn*, State*>>& rows);
-    /** Run one independent batch using prepared state addresses. */
+    /** Run one independent batch using prepared state addresses and project its output. */
     Tensor forward_independent_batch(State&, const Tensor&, const std::vector<Tensor>&, const Tensor&) const;
     /** Execute a graph window and update its supplied checkpoints. */
     Tensor forward_graph(State&, const Tensor&, std::int64_t confirmed,
-        std::vector<Tensor>& checkpoint_conv, std::vector<Tensor>& checkpoint_state) const;
+        std::vector<Tensor>& checkpoint_conv, std::vector<Tensor>& checkpoint_state,
+        const std::vector<Tensor>& projections = {}) const;
     /** Bind graph checkpoints for speculative rollback. */
     void bind_graph_checkpoint(State&, const std::vector<Tensor>& conv,
         const std::vector<Tensor>& recurrent, std::int64_t position) const;

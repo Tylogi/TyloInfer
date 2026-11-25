@@ -21,8 +21,8 @@ Mlp load_dense_ffn(Loader& ops, const ModelConfig& config, const std::string& pr
     Mlp result;
     const auto down = prefix + "down.weight", gate = prefix + "gate.weight",
                up = prefix + "up.weight";
-    result.down = ops.linear(down);
-    result.gate_up = ops.gate_up({gate, up}, result.down);
+    result.down() = ops.linear(down);
+    result.gate_up() = ops.gate_up({gate, up}, result.down());
     ops.important_neurons(config.hidden_size, config.intermediate_size, result, down, gate, up);
     return result;
 }
@@ -89,7 +89,7 @@ Moe load_moe_weights(Loader& ops, const std::string& prefix, int layer,
     result.router = ops.router_parameter(prefix + "router.weight");
     if (router_bias_required || ops.has(prefix + "router.bias"))
         result.router_bias = ops.router_parameter(prefix + "router.bias");
-    result.shared.down = ops.linear(prefix + "shared_expert.down.weight");
+    result.shared.down() = ops.linear(prefix + "shared_expert.down.weight");
     const auto shared_gate = prefix + "shared_expert.gate.weight";
     const auto shared_up = prefix + "shared_expert.up.weight";
     if (ungated_shared) {
@@ -98,9 +98,9 @@ Moe load_moe_weights(Loader& ops, const std::string& prefix, int layer,
                 "ungated shared expert requires Up without a Gate at layer " +
                 std::to_string(layer));
         result.shared.activation = tyloi::ops::MlpActivation::relu_squared;
-        result.shared.gate_up = ops.gate_up({shared_up}, result.shared.down);
+        result.shared.gate_up() = ops.gate_up({shared_up}, result.shared.down());
     } else {
-        result.shared.gate_up = ops.gate_up({shared_gate, shared_up}, result.shared.down);
+        result.shared.gate_up() = ops.gate_up({shared_gate, shared_up}, result.shared.down());
     }
     return result;
 }

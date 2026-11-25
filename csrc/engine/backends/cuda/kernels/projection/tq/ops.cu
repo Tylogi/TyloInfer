@@ -3,6 +3,7 @@
 #define TRELLIS_PAIR_BOOK 1
 #include "decode.cuh"
 #include "ops.h"
+#include "../../system_ready.cuh"
 #include <cuda_bf16.h>
 #include <cublas_v2.h>
 #include <type_traits>

@@ -495,6 +495,10 @@ std::optional<int> mfe_token_group_capacity() {
     }
     return std::nullopt;
 }
+bool moe_direct_ram() {
+    return tyloi::cuda::env_flag("TYLOINFER_MOE_DIRECT_RAM", true);
+}
+
 std::optional<std::int64_t> moe_ram_pin_bytes() {
     if (const auto* value = tyloi::cuda::env_lookup("TYLOINFER_MOE_RAM_PIN_GIB")) {
         char* end=nullptr;
@@ -679,7 +683,7 @@ std::pair<tyloi::cuda::CudaLoadConfig, tyloi::cuda::Executor::Options> tyloi::cu
     result.weights.preload = tyloi::cuda::env_flag("TYLOINFER_MOE_PRELOAD_ALL",false);
     result.cache.assert_resident = tyloi::cuda::env_flag("TYLOINFER_MOE_ASSERT_RESIDENT",false);
     result.cache.ram_pcie = tyloi::cuda::env_flag("TYLOINFER_MOE_RAM_PCIE",false);
-    result.cache.direct_ram = tyloi::cuda::env_flag("TYLOINFER_MOE_DIRECT_RAM",true);
+    result.cache.direct_ram = options::moe_direct_ram();
     result.cache.adapt = tyloi::cuda::env_flag("TYLOINFER_MOE_RESIDENCY_ADAPT",true);
     result.cache.warm = tyloi::cuda::env_flag("TYLOINFER_MOE_RESIDENCY_WARM",true);
     result.cache.projection_heat = tyloi::cuda::env_flag("TYLOINFER_MOE_RESIDENCY_PROJECTION_HEAT",true);
@@ -703,6 +707,5 @@ std::pair<tyloi::cuda::CudaLoadConfig, tyloi::cuda::Executor::Options> tyloi::cu
         result.cache.ram_fraction = fraction;
     }
     result.weights.quant.heterogeneous = numeric.projection.moe.heterogeneous;
-    result.weights.mapped_embedding = result.cache.pipeline && result.cache.ram_pcie;
     return {std::move(result), std::move(numeric)};
 }

@@ -165,7 +165,8 @@ void KvMemoryAllocation::materialize(const engine::KvOptions& policy, const engi
     if(lending) {
         expert_regions_.push_back(lending->lend_kv(index,layout.maximum,std::size_t(layout.index_width)*2,false));
         expert_regions_.push_back(lending->lend_kv(pooled,layout.pooled_rows(),std::size_t(layout.index_width)*2,false,layout.pool));
-        if(hot.exclusive() || (!host && !offload)) {
+        // A virtual KV range has no physical backing beyond its committed rows.
+        if (hot.exclusive() || (!virtual_keys_ && !host && !offload)) {
             const auto& k=hot.exclusive()?hot.keys:keys.dense();
             const auto& v=hot.exclusive()?hot.values:values.dense();
             for(int64_t h=0;h<layout.heads;++h) {

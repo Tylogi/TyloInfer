@@ -1,15 +1,11 @@
 #include "engine/backends/cuda/kernels/float_projection.h"
-#include "float_projection.h"
-#include "runtime/required_workspace.h"
-#include "runtime/row_packet_prefetch.h"
 #include "engine/backends/cuda/ops/gguf/gguf_weight.h"
 #include "engine/models/source/hf_source.h"
 #include "engine/backends/cpu/native/gguf_cpu.h"
 #include "engine/backends/cpu/native/topology.h"
 #include "engine/backends/cpu/native/host_memory.h"
-#include "tyloinfer/runtime.h"
 #include "../ops/gguf/gguf_cpu_executor.h"
-#include "runtime/routed_adaptive_slots.h"
+#include "../ops/gguf/gguf_adaptive_slots.h"
 #include "../ops/gguf/gguf_host_snapshot.h"
 #include "../ops/gguf/gguf_decode_dma.h"
 #include "../ops/gguf/gguf_rotation.h"
@@ -28,19 +24,14 @@
 #include "../kernels/gguf_mmq.h"
 #include "engine/backends/cuda/executor/execution.h"
 #include "engine/backends/cuda/ops/projection/quant_linear.h"
+#include "engine/backends/cuda/ops/projection/prefill.h"
 #include "engine/weights/loader.h"
-#include "mfq_cuda_activation_ops.h"
-#include "cuda_execution.h"
-#include "quant_linear.h"
-#include "prefill_projection.h"
-#include "storage/weight_loader.h"
 #include "engine/weights/moe/pinned_copy_plan.h"
 #include "engine/weights/moe/pinned_expert_arena.h"
 #include "engine/backends/cuda/kernels/mfq_cuda_moe_ops.h"
 #include "engine/backends/cuda/kernels/mfq_cuda_norm_ops.h"
 #include "engine/backends/cuda/executor/decode_window.h"
 #include "engine/backends/cuda/kernels/moe/pipeline.h"
-#include "runtime/routed_cache_resources.h"
 #include "engine/backends/cuda/native/dma_batch.h"
 #include "components/ggml/src/ggml-quants.h"
 #include "engine/backends/cuda/native/resident_allocations.h"
@@ -49,6 +40,7 @@
 #include "recurrent_copy_batch_test.h"
 #include "gguf_cpu_activation_test.h"
 #include "gguf_cpu_quantize_test.h"
+#include "gguf_gated_input_test.h"
 #include "gguf_input_test.h"
 #include "gguf_rotation_test.h"
 #include "gguf_resident_prepare_test.h"
@@ -712,35 +704,7 @@ void run_decode_dma() {
     }
     dma.synchronize();
     require(dma.copies()==3*count,"Decode DMA copy accounting omitted a phase or packet");
-    ready[0]=ready[1]=0;
-    dma.submit_phase(nullptr,0,0,false,ready,ready_device);
-    require(ready[0]==1 && !ready[1],"Empty Gate/Up submission published Down readiness");
-    dma.submit_phase(nullptr,0,0,true,ready+1,ready_device+1);
-    require(ready[1]==1,"Empty Down submission did not publish its readiness");
-    const std::array<tyloi::cuda::MoeMappedCopyDescriptor,2> phased{{
-        {reinterpret_cast<std::uint64_t>(target.data_ptr()),reinterpret_cast<std::uint64_t>(mapped),0,stride},
-        {reinterpret_cast<std::uint64_t>(target.data_ptr())+stride,reinterpret_cast<std::uint64_t>(mapped)+stride,stride,stride}}};
-    ready[0]=ready[1]=0;
-    dma.submit_phase(phased.data(),1,stride,false,ready,ready_device);
-    dma.synchronize();
-    require(ready[0]==1 && !ready[1],"Gate/Up could not complete independently of Down preparation");
-    auto early=target.cpu();
-    require(std::memcmp(early.data_ptr(),bytes,stride)==0,"Early Gate/Up phase changed compressed bytes");
-    dma.submit_phase(phased.data()+1,1,stride,true,ready+1,ready_device+1);
-    dma.synchronize();
-    auto completed=target.cpu();
-    require(ready[1]==1 && std::memcmp(completed.data_ptr(),bytes,2*stride)==0,
-        "Separated Down submission changed compressed bytes or lost completion");
-    for(const bool down:{false,true}) {
-        const std::array<tyloi::cuda::MoeMappedCopyDescriptor,2> invalid{phased[down?1:0],phased[down?0:1]};
-        ready[0]=ready[1]=0;const auto copied=dma.bytes();bool rejected=false;
-        try{dma.submit_phase(invalid.data(),invalid.size(),stride,down,ready+(down?1:0),ready_device+(down?1:0));}
-        catch(const std::invalid_argument&){rejected=true;}
-        require(rejected && !ready[0] && !ready[1] && copied==dma.bytes(),
-            "Invalid independent phase partially submitted or published completion");
-    }
-    require(dma.copies()==3*count+2,"Independent decode DMA phases changed copy accounting");
-    std::cout<<"GGUF decode DMA bytes/tails/empty phases/multiple packets/independent phases/preflight rejection PASS stream_signals="
+    std::cout<<"GGUF decode DMA bytes/tails/empty phases/multiple packets/preflight rejection PASS stream_signals="
         <<dma.signals()<<" batches="<<dma.batches()<<'\n';
 }
 void run_prefill_arena_reuse() {
@@ -912,25 +876,6 @@ void run_prefill_precision() {
         }
     }
     std::cout<<"GGUF all-format FP16/FP32 prefill, quad row tails and cross-stream metadata PASS cases="<<cases<<'\n';
-}
-void run_fused_dense_activation() {
-    namespace gg=tyloi::cuda::gguf;
-    int cases=0;
-    for(int rows:{1,3,32})for(int width:{32,96,16640})
-    for(auto dtype:{::tyloi::kFloat16,::tyloi::kFloat32})for(bool silu:{false,true}) {
-        auto host=::tyloi::cuda::empty({rows,width},::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(::tyloi::kFloat32));
-        auto other=::tyloi::cuda::empty_like(host);
-        for(int64_t i=0;i<host.numel();++i){host.data_ptr<float>()[i]=std::sin(float(i)*.173f)*20.f;other.data_ptr<float>()[i]=std::cos(float(i)*.31f)*.73f;}
-        auto gate=host.to(::tyloi::kCUDA,dtype),up=other.to(::tyloi::kCUDA,dtype);
-        auto hidden=(up*(silu?::tyloi::cuda::silu(gate): ::tyloi::cuda::sigmoid(gate))).to(::tyloi::kFloat32).contiguous();
-        auto expected=::tyloi::cuda::empty({int64_t(rows*gg::q8_row_bytes(width))},gate.options().dtype(::tyloi::kUInt8)),actual=::tyloi::cuda::empty_like(expected);
-        gg::quantize_input(hidden.data_ptr<float>(),rows,width,expected.data_ptr(),mfq_current_cuda_stream());
-        gg::quantize_gated_input(up.data_ptr(),gate.data_ptr(),dtype==::tyloi::kFloat16,rows,width,silu,actual.data_ptr(),mfq_current_cuda_stream());
-        const auto a=actual.cpu(),b=expected.cpu();
-        require(std::memcmp(a.data_ptr(),b.data_ptr(),a.nbytes())==0,"GGUF fused input gate changed ordinary Q8 packet bits");
-        ++cases;
-    }
-    std::cout<<"GGUF fused sigmoid/SiLU product/Q8, FP16/FP32 dtype boundaries: "<<cases<<" cases PASS\n";
 }
 
 void run_weight_packet_preferences() {
@@ -1205,30 +1150,6 @@ void run_residual_rms_order() {
     std::cout<<"Residual RMS/Q8 exact M1 versus M2..8, native/interleaved: "<<cases<<" cases + "<<graphs<<" changed-input Graph replays PASS\n";
 }
 
-void run_fused_rms_activation() {
-    namespace gg=tyloi::cuda::gguf;
-    int cases=0;
-    for(int batch:{1,2})for(int tokens:{1,3,17})for(int width:{32,96,128,320})for(bool strided:{false,true}) {
-        constexpr int heads=3;
-        auto host=::tyloi::cuda::empty({batch,heads,tokens,width},::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(::tyloi::kFloat32));
-        auto gh=::tyloi::cuda::empty({batch,tokens,heads*width+(strided?64:0)},host.options()),wh=::tyloi::cuda::empty({width},host.options());
-        for(int64_t i=0;i<host.numel();++i)host.data_ptr<float>()[i]=i<tokens*width?0.f:std::sin(float(i)*.173f)*2.f;
-        for(int64_t i=0;i<gh.numel();++i)gh.data_ptr<float>()[i]=std::cos(float(i)*.31f)*20.f;
-        for(int i=0;i<width;++i)wh.data_ptr<float>()[i]=std::cos(float(i)*.27f)*.73f;
-        auto input=host.to(::tyloi::kCUDA),gate=gh.to(::tyloi::kCUDA).narrow(2,strided?16:0,heads*width),weight=wh.to(::tyloi::kCUDA);
-        auto normalized=rms_norm_cuda(input.reshape({-1,width}),weight,1e-5).reshape_as(input)
-            .transpose(1,2).contiguous().reshape({batch,tokens,heads*width});
-        auto expected=::tyloi::cuda::empty({int64_t(batch*tokens*gg::q8_row_bytes(heads*width))},input.options().dtype(::tyloi::kUInt8)),actual=::tyloi::cuda::empty_like(expected);
-        auto contiguous_gate=gate.contiguous();
-        gg::quantize_gated_input(normalized.data_ptr(),contiguous_gate.data_ptr(),false,batch*tokens,heads*width,true,expected.data_ptr(),mfq_current_cuda_stream());
-        gg::quantize_rms_gated_input(input.data_ptr<float>(),gate.data_ptr<float>(),weight.data_ptr<float>(),
-            batch,heads,tokens,width,gate.stride(0),gate.stride(1),1e-5f,actual.data_ptr(),mfq_current_cuda_stream());
-        auto a=actual.cpu(),e=expected.cpu();
-        require(std::memcmp(a.data_ptr(),e.data_ptr(),a.nbytes())==0,"GGUF fused RMSNorm/SiLU/Q8 changed packed activation bits");
-        ++cases;
-    }
-    std::cout<<"GGUF grouped RMSNorm/SiLU/Q8, including zero heads and strided gates: "<<cases<<" exact cases PASS\n";
-}
 
 void run_small_f32_projection() {
     int cases=0,graphs=0;
@@ -1397,11 +1318,11 @@ void run_global_prefill_admission() {
 void run_strata_adaptive_slots() {
     const std::vector<std::vector<float>> usage{{5.f,3.f,8.f,4.f},{0.f,7.f,1.f}};
     const auto resident=[](std::size_t layer,std::size_t expert){return layer==0?expert<2:expert==0;};
-    const auto swaps=tyloi::cuda::adaptive_slot_swaps(usage,resident);
+    const auto swaps=tyloi::cuda::gguf::adaptive_slot_swaps(usage,resident);
     require(swaps.size()==2 && swaps[0].layer==1 && swaps[0].in==1 && swaps[0].out==0 &&
         swaps[1].layer==0 && swaps[1].in==2 && swaps[1].out==1,
         "Strata adaptive slots changed minimum gain, same-layer victims or global gain order");
-    require(tyloi::cuda::adaptive_slot_swaps(usage,resident,1).size()==1,
+    require(tyloi::cuda::gguf::adaptive_slot_swaps(usage,resident,1).size()==1,
         "Strata adaptive slot swap cap was ignored");
 }
 void run_unmanaged_bank_learning() {
@@ -1731,20 +1652,6 @@ void run_borrowed_gguf_prefill(bool quantized_prefill=false) {
     try {
         GgufPrefillWorkspaceLoan loan(execution.gguf_expert_cache);
         require(loan.begin(lendable)>0,"GGUF second prefill did not borrow its cache tail");
-        const auto borrowed=context->workspace_largest_available(mfq_current_cuda_stream());
-        require(borrowed>context->available_memory(),"GGUF nested reservation fixture did not price borrowed storage");
-        const auto retained=gguf_prefill_lendable_bytes(execution.gguf_expert_cache);
-        tyloi::cuda::reserve_routed_workspace(execution,borrowed);
-        require(context->workspace_loan_active() &&
-            gguf_prefill_lendable_bytes(execution.gguf_expert_cache)==retained &&
-            context->workspace_largest_available(mfq_current_cuda_stream())==borrowed,
-            "nested workspace reservation retired or changed an active GGUF loan");
-        bool rejected=false;
-        try {tyloi::cuda::reserve_routed_workspace(execution,borrowed+context->available_memory()+4096);}
-        catch(const MfqResourceExhausted&) {rejected=true;}
-        require(rejected && context->workspace_loan_active() &&
-            gguf_prefill_lendable_bytes(execution.gguf_expert_cache)==retained,
-            "insufficient nested reservation corrupted its live GGUF loan");
         auto output=banks.forward(x,ids,weights);
         loan.suspend();context->set_memory_limit(old_limit);
         auto preserved=output.clone();output={};
@@ -1868,10 +1775,6 @@ void run_slot_transition_ram_coverage() {
     for(int expert=0;expert<5;++expert){ids.fill_(expert);graph.run();check_moe(output,banks,x,ids,scales);}
     reclaim_gguf_expert_duplicates(cache,1);
     require(metric("ssd_expert_payload_bytes")==0,"Slot transition fixture does not initially cover every expert");
-    const auto reads_before_budget_update=source.read_calls();
-    restore_gguf_decode_workspace(cache,0,0,false);
-    require(metric("gguf_strata_slot_cache_bytes")==0 && source.read_calls()==reads_before_budget_update,
-        "Budget update rebuilt existing expert residency");
     restore_gguf_decode_workspace(cache,0,0);
     require(metric("gguf_strata_slot_cache_bytes")==2*expert_bytes,"Slot transition did not seed the fixed arena");
     require(metric("ssd_expert_payload_bytes")==0,
@@ -2380,36 +2283,6 @@ void run_pinned_hole_under_pressure() {
         source.read_calls()==reads,
         "Pinned interval reuse changed the result or reread an already resident expert");
     std::cout<<"GGUF physical pressure reuses pinned holes without unique eviction or SSD reread PASS\n";
-}
-void run_critical_pinned_reclaim() {
-    ScopedSnapshot snapshot("0");
-    ScopedSnapshot slots("0","TYLOINFER_GGUF_STRATA_CACHE");
-    Source source;source.add("pin-source",{8,256,256},GGML_TYPE_Q4_0);
-    CudaExecutionContext execution;
-    execution.config.moe_host_cache_bytes=8ULL<<20;
-    execution.config.moe_device_cache_bytes=0;
-    auto bank=std::make_shared<GgufRoutedWeight>(execution,source,"pin-source");
-    auto x=::tyloi::cuda::full({1,1,256},.001,::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kFloat16));
-    auto ids=::tyloi::cuda::zeros({1,1},x.options().dtype(::tyloi::kInt64));
-    auto expected=bank->forward(x,ids).cpu();
-    const auto metric=[&](const char* name) {
-        for(const auto& [key,value]:gguf_expert_memory_metrics(execution.gguf_expert_cache))
-            if(key==name)return std::size_t(value);
-        throw std::runtime_error("Missing pinned reclaim metric");
-    };
-    const auto before=metric("ram_expert_pinned_reserved_bytes");
-    require(before>0,"Pinned reclaim fixture has no pinned arena");
-    require(reclaim_gguf_expert_pinned(execution.gguf_expert_cache,0)==0,
-        "Zero pinned request discarded expert RAM");
-    const auto released=reclaim_gguf_expert_pinned(execution.gguf_expert_cache,4096);
-    require(released>0 && released==before-metric("ram_expert_pinned_reserved_bytes"),
-        "Critical pinned reclaim did not return physical locked pages");
-    const auto actual=bank->forward(x,ids).cpu();
-    require(actual.nbytes()==expected.nbytes() && std::memcmp(actual.data_ptr(),expected.data_ptr(),actual.nbytes())==0,
-        "Pinned reclaim changed expert bytes after source reload");
-    require(metric("ram_expert_pinned_reserved_bytes")==before-released,
-        "Optional expert cache immediately reclaimed critical pinned quota");
-    std::cout<<"GGUF critical pinned quota: actual arena release/no repinning/source reload parity PASS\n";
 }
 void run_pinned_interval_compaction() {
     auto arena=std::make_shared<MoePinnedExpertArena>(1024);
@@ -3111,70 +2984,26 @@ public:
 #endif
     }
 };
-
-void run_mmq_prefill_input_reuse() {
-    namespace mmq=tyloi::cuda::gguf::mmq;
-    const auto device=mfq_current_cuda_device();
-    if(!mmq::fits(GGML_TYPE_IQ2_XS,128,device) || !mmq::fits(GGML_TYPE_IQ3_XXS,128,device) ||
-            !mmq::fits(GGML_TYPE_Q4_K,128,device))return;
-    ScopedEnvironment precise("TYLOINFER_PREFILL_TENSORCORE","0");
-    auto host=::tyloi::cuda::empty({512,256},::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(::tyloi::kFloat32));
-    for(int64_t i=0;i<host.numel();++i)host.data_ptr<float>()[i]=std::sin(float(i)*.052f);
-    const auto same_bytes=[](const ::tyloi::DenseTensor& a,const ::tyloi::DenseTensor& b) {
-        if(!a.defined() || !b.defined())return a.defined()==b.defined();
-        const auto x=a.cpu().contiguous(),y=b.cpu().contiguous();
-        return x.nbytes()==y.nbytes() && std::memcmp(x.data_ptr(),y.data_ptr(),x.nbytes())==0;
+void check_prefill_tensorcore_setting() {
+    ScopedEnvironment shared("TYLOINFER_PREFILL_TENSORCORE", nullptr);
+    ScopedEnvironment legacy("TYLOINFER_GGUF_PREFILL_TENSORCORE", nullptr);
+    const auto check = [](const char* expected) {
+        const auto* actual = tyloi::cuda::prefill_tensorcore_setting();
+        if (expected ? (!actual || std::strcmp(actual, expected) != 0) : actual != nullptr)
+            throw std::runtime_error("Unexpected prefill Tensor Core setting");
     };
-    const auto half=host.to(::tyloi::kCUDA,::tyloi::kFloat16);
-    const auto converted=half.to(::tyloi::kFloat32);
-    for(const auto type:{GGML_TYPE_IQ3_XXS,GGML_TYPE_Q4_K,GGML_TYPE_Q2_K}) {
-        const auto actual=PrefillInputScope::prepare_mmq(half,type);
-        auto expected=::tyloi::cuda::empty_like(actual.activation);
-        mmq::quantize(converted.data_ptr<float>(),nullptr,expected.data_ptr(),type,256,512,mfq_current_cuda_stream());
-        require(same_bytes(actual.activation,expected),"Direct FP16 MMQ input changed the FP32-converted packet");
-
-        auto gate=(half*-17.).contiguous();
-        auto gated=::tyloi::cuda::empty_like(half);
-        if(!mmq::fits(type,128,device))continue;
-        Source source;source.add("weight",{128,256},type);
-        auto weight=load_gguf_weight(source,"weight",device);
-        weight.repack_inplace();
-        for(const bool silu:{false,true}) {
-            const auto stream=mfq_current_cuda_stream();
-            tyloi::cuda::materialize_gated_input(half.data_ptr(),gate.data_ptr(),true,half.numel(),
-                silu,gated.data_ptr(),stream);
-            auto expected_packet=PrefillInputScope::prepare_mmq(gated,type);
-            auto fused_packet=::tyloi::cuda::empty_like(expected_packet.activation);
-            mmq::quantize_f16(half.data_ptr(),fused_packet.data_ptr(),type,256,512,stream,gate.data_ptr(),silu);
-            require(same_bytes(fused_packet,expected_packet.activation),"Fused gate changed the MMQ packet");
-
-            auto input_view=half.unsqueeze(0),gate_view=gate.unsqueeze(0);
-            const auto expected_output=weight.forward(gated.unsqueeze(0));
-            const auto fused_output=weight.try_forward_gated_mmq(input_view,gate_view,silu);
-            require(same_bytes(fused_output,expected_output),"Fused MMQ gated projection changed its output");
-            require(fused_output.sizes()==expected_output.sizes() && !input_view.defined() && !gate_view.defined(),
-                "Fused MMQ gated projection lost shape or retained its inputs");
-        }
-    }
-    for(auto dtype:{::tyloi::kFloat32,::tyloi::kFloat16}) {
-        const auto input=host.to(::tyloi::kCUDA,dtype);
-        const auto other=input*-1.;
-        const auto expected=PrefillInputScope::prepare_mmq(input,GGML_TYPE_IQ3_XXS);
-        const auto distinct_layout=PrefillInputScope::prepare_mmq(input,GGML_TYPE_Q4_K);
-        const auto distinct_input=PrefillInputScope::prepare_mmq(other,GGML_TYPE_IQ2_XS);
-        const PrefillInputScope scope(input);
-        const auto first=PrefillInputScope::prepare_mmq(input,GGML_TYPE_IQ2_XS);
-        const auto shared=PrefillInputScope::prepare_mmq(input,GGML_TYPE_IQ3_XXS);
-        require(shared.activation.data_ptr()==first.activation.data_ptr(),"Compatible MMQ products did not share their activation");
-        require(same_bytes(shared.activation,expected.activation) && same_bytes(shared.exponents,expected.exponents),
-            "Shared MMQ activation changed exact input bytes");
-        const auto different=PrefillInputScope::prepare_mmq(input,GGML_TYPE_Q4_K);
-        require(same_bytes(different.activation,distinct_layout.activation),"MMQ input reused an incompatible Q8 layout");
-        const auto unrelated=PrefillInputScope::prepare_mmq(other,GGML_TYPE_IQ2_XS);
-        require(same_bytes(unrelated.activation,distinct_input.activation),"MMQ input reused another tensor's activation");
-    }
-    std::cout<<"GGUF precise prefill shared and gated MMQ activation bytes PASS\n";
+    check(nullptr);
+    legacy.set("0");
+    check("0");
+    shared.set("1");
+    check("1");
+    legacy.set("1");
+    shared.set("0");
+    check("0");
+    shared.set("auto");
+    check("auto");
 }
+
 void run_gguf_residual_activation(int bench_tokens=0,int bench_columns=0,int bench_streams=0) {
     namespace gg=tyloi::cuda::gguf;
     const bool benchmark=bench_tokens>0;
@@ -4983,59 +4812,6 @@ void run_admission_failure_and_lifetime() {
     }
     require(observed.expired(),"GGUF asynchronous admission retained a destroyed model cache");
 }
-void run_required_workspace_lifecycle() {
-    using tyloi::cuda::RequiredWorkspaceLease;
-    const auto device=::tyloi::Device(::tyloi::kCUDA,mfq_current_cuda_device());
-    Source source;source.enable_parallel_reads();source.add("lease-table",{11,160},GGML_TYPE_IQ4_NL);
-    auto table=std::make_shared<GgufRowTable>(source,"lease-table");
-    const auto plan=gguf_row_stage_resources({table},{1,8192,16},device);
-    require(plan.pinned_bytes==14680064 && plan.host_bytes==29360128 && plan.gpu_bytes==56623104,
-        "GGUF packed-row workspace plan omitted packet/prefetch/output or changed geometry");
-    std::array<std::weak_ptr<RowStage>,4> observed;
-    const auto baseline=tyloi::cuda::tensor_host_bytes.load();
-    {
-        std::array<std::unique_ptr<RequiredWorkspaceLease>,4> leases;
-        for(unsigned row=0;row<4;++row) {
-            leases[row]=std::make_unique<RequiredWorkspaceLease>(device.index,mfq_current_cuda_stream());
-            observed[row]=leases[row]->acquire(plan,[&]{return make_gguf_row_stage({table},11,{1,8192,16},device);});
-        }
-        require(tyloi::cuda::tensor_host_bytes.load()==baseline+4*plan.pinned_bytes,
-            "Four required packet owners did not account for independent pinned storage");
-        leases[1].reset();require(observed[1].expired(),"Cancelled row workspace retained its owner");
-        require(tyloi::cuda::tensor_host_bytes.load()==baseline+3*plan.pinned_bytes,
-            "Cancellation did not return exact owned pinned bytes");
-        bool rejected=false;std::thread other([&] {
-            try{leases[0]->acquire(plan,[]() -> std::shared_ptr<RowStage> {
-                throw std::runtime_error("Off-thread factory was called");
-            });}catch(const std::logic_error&){rejected=true;}
-        });other.join();require(rejected,"Required workspace admitted a non-owning thread");
-    }
-    for(const auto& stage:observed)require(stage.expired(),"Retired required workspace leaked a stage");
-    require(tyloi::cuda::tensor_host_bytes.load()==baseline,"Required workspace retirement leaked locked storage");
-    {
-        Source failing;failing.enable_parallel_reads();failing.add("failed-table",{11,160},GGML_TYPE_IQ4_NL);
-        auto input_table=std::make_shared<GgufRowTable>(failing,"failed-table");
-        std::weak_ptr<RowStage> failed_owner;
-        try {
-            RequiredWorkspaceLease lease(device.index,mfq_current_cuda_stream());
-            const auto small=gguf_row_stage_resources({input_table},{17},device);
-            auto stage=lease.acquire(small,[&]{return make_gguf_row_stage({input_table},11,{17},device);});
-            failed_owner=stage;failing.fail_next_read(true);
-            stage->prefetch(std::vector<int64_t>(17,3),{17});
-            stage->upload(std::vector<int64_t>(17,3),{17});
-            throw std::logic_error("Expected row source failure was not reported");
-        }catch(const std::runtime_error& error) {
-            require(std::string(error.what())=="fixture single read failure","Workspace replaced a background source failure");
-        }
-        require(failed_owner.expired(),"Failed background row read retained workspace ownership");
-        RequiredWorkspaceLease recovered(device.index,mfq_current_cuda_stream());
-        const auto small=gguf_row_stage_resources({input_table},{17},device);
-        auto stage=recovered.acquire(small,[&]{return make_gguf_row_stage({input_table},11,{17},device);});
-        stage->upload(std::vector<int64_t>(17,4),{17});stage->decode();
-        require(stage->output().cpu().numel()==17*160,"Row workspace did not recover after cancellation/failure");
-    }
-    std::cout<<"Required workspace: exact IQ4_NL geometry/four owners/thread boundary/cancellation/failure/recovery PASS\n";
-}
 void run_row_prefetch() {
     const auto device=::tyloi::Device(::tyloi::kCUDA,mfq_current_cuda_device());
     for(bool batched:{false,true}) {
@@ -5049,25 +4825,6 @@ void run_row_prefetch() {
             for(int row=0;row<count;++row)for(int k=0;k<256;++k)
                 require(values.data_ptr<float>()[row*256+k]==float(mfq_half(expected.data_ptr<float>()[(ids[row]%11)*256+k])),
                     "GGUF asynchronous PLE changed shard, duplicate or row ordering");
-        }
-        std::array<std::shared_ptr<RowStage>,4> stages;
-        std::array<std::vector<int64_t>,4> grouped_ids;
-        for(int row=0;row<4;++row) {
-            stages[row]=make_gguf_row_stage({table,table},11,{1,17},device);
-            for(int i=0;i<17;++i)grouped_ids[row].push_back((row+7*i)%22);
-        }
-        {
-            tyloi::cuda::RowPacketPrefetch::Group reads;
-            for(int row=0;row<4;++row)reads.start([&,row] {
-                require(stages[row]->prefetch(grouped_ids[row],{1,17}),"Grouped PLE rejected an independent reader");
-            });
-            for(int row=0;row<4;++row) {
-                reads.wait(row);stages[row]->upload_graph(grouped_ids[row],{1,17});stages[row]->decode();
-                const auto values=stages[row]->output().to(::tyloi::kFloat32).cpu();
-                for(int i=0;i<17;++i)for(int k=0;k<256;++k)
-                    require(values.data_ptr<float>()[i*256+k]==float(mfq_half(expected.data_ptr<float>()[(grouped_ids[row][i]%11)*256+k])),
-                        "Grouped PLE changed an independent packet or row order");
-            }
         }
         const auto reads=source.read_calls();
         {auto cancelled=prefetch_gguf_shards({table},11,{0,1,1},{3},device);}
@@ -5088,17 +4845,6 @@ void run_row_prefetch() {
     require(rejected,"PLE I/O did not run on its CPU worker or swallowed its error");
     collect=prefetch_gguf_shards({table},11,{7,1,7},{3},device);
     require(collect().numel()==3*256,"Asynchronous PLE could not recover after a read failure");
-    std::atomic<unsigned> finished=0;bool group_failed=false;
-    tyloi::cuda::RowPacketPrefetch failed_packet,finished_packet;
-    try {
-        tyloi::cuda::RowPacketPrefetch::Group reads;
-        reads.start([&]{failed_packet.start({0},{1},1,[](void*) -> std::size_t {
-            throw std::runtime_error("grouped fixture failure");
-        });});
-        reads.start([&]{finished_packet.start({1},{1},1,[&](void*) -> std::size_t {++finished;return 0;});});
-        reads.wait(0);
-    }catch(const std::runtime_error& error){group_failed=std::string(error.what())=="grouped fixture failure";}
-    require(group_failed && finished==1,"Failed grouped PLE did not propagate or join its remaining readers");
     std::cout<<"GGUF asynchronous PLE shard/duplicate/tail ordering, cancellation, background failure and retry PASS\n";
 }
 void run() {
@@ -5986,7 +5732,7 @@ int main(int argc,char** argv) {
         catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}
     }
     if(argc==2 && std::strcmp(argv[1],"--gated-input-check")==0) {
-        try{run_fused_dense_activation();run_fused_rms_activation();return 0;}
+        try{gguf_gated_input_test::check();return 0;}
         catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}
     }
     if(argc==2 && std::strcmp(argv[1],"--small-f32-projection-check")==0) {
@@ -6033,7 +5779,7 @@ int main(int argc,char** argv) {
         catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}
     }
     if(argc==2 && std::strcmp(argv[1],"--prefill-precision-check")==0) {
-        try{run_scaled_dense_prefill();run_streamed_dense_prefill();run_prefill_precision();run_mmq_prefill_input_reuse();return 0;}
+        try{check_prefill_tensorcore_setting();run_scaled_dense_prefill();run_streamed_dense_prefill();run_prefill_precision();return 0;}
         catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}
     }
     if(argc==2 && std::strcmp(argv[1],"--mmq-scatter-check")==0) {
@@ -6063,10 +5809,6 @@ int main(int argc,char** argv) {
     if(argc==2 && std::strcmp(argv[1],"--mmq-schedule-check")==0) {
         try{run_mmq_moe();run_mmq_moe(true);
             std::cout<<"GGUF MMQ unequal expert counts/multiple groups/tail/mixed+joined reference PASS\n";return 0;}
-        catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}
-    }
-    if(argc==2 && std::strcmp(argv[1],"--pinned-workspace-check")==0) {
-        try{run_critical_pinned_reclaim();run_required_workspace_lifecycle();run_row_prefetch();return 0;}
         catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}
     }
     if(argc==2 && std::strcmp(argv[1],"--expert-image-check")==0) {
@@ -6121,6 +5863,6 @@ int main(int argc,char** argv) {
         try{bench_resident_overlap(argc>2?std::stoi(argv[2]):0,argc>3 && std::string(argv[3])=="half",std::strcmp(argv[1],"--resident-overlap-rotating-bench")==0);return 0;}catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}
     }
     try{run_mapped_flag_wait();run_timed_mapped_flag_wait();run_cpu_auto_balance();run_mmq_scatter();run_split_expert_copy();run_host_snapshot();run_host_snapshot(true);run_mmq_products();run_mmq_moe();run_compact_mmq_gather();run_inplace_mmq_moe();run_strata_adaptive_slots();run_pinned_copy_plan();run_decode_dma();run_resident_pool_separation();run_fused_expert_reduce();run_cpu_experts();run_borrowed_gguf_prefill();run_borrowed_gguf_prefill(true);}catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}
-    try { run_residual_rms_order();run();run_weight_packet_preferences();run_corrected_normalized_input();run_gguf_iq_codebooks();run_m1_residual();run_small_f32_projection();run_m1_affine_k();run_aligned_m1();run_dense_format_pairs();run_long_dense_pairs();run_dense_projection_overlap();run_fused_normalized_input();run_fused_residual_normalized_input();run_fused_dense_activation();run_fused_rms_activation();run_scaled_dense_prefill();run_fused_hidden_quantization(); run_combined_moe(); run_combined_moe(true);run_combined_moe(false,true);run_prefill_arena_reuse();run_failed_expert_batch(); run_global_prefill_admission(); run_projection_group();run_projection_group(false);run_combined_row_storage();run_shared_quantization(); run_direct_chain(); run_exclusive_cache();run_exclusive_cache(true); run_multi_packet(); run_prompt_admission();run_speculative_admission();run_fixed_speculative_admission();run_host_event_retirement();run_admission_failure_and_lifetime(); std::cout << "GGUF cache/prefill/graph/row-stage/slicing/combined-MoE/exclusive-cache/multi-packet/prompt+speculative-admission passed\n"; }
+    try { run_residual_rms_order();run();run_weight_packet_preferences();run_corrected_normalized_input();run_gguf_iq_codebooks();run_m1_residual();run_small_f32_projection();run_m1_affine_k();run_aligned_m1();run_dense_format_pairs();run_long_dense_pairs();run_dense_projection_overlap();run_fused_normalized_input();run_fused_residual_normalized_input();gguf_gated_input_test::check();run_scaled_dense_prefill();run_fused_hidden_quantization(); run_combined_moe(); run_combined_moe(true);run_combined_moe(false,true);run_prefill_arena_reuse();run_failed_expert_batch(); run_global_prefill_admission(); run_projection_group();run_projection_group(false);run_combined_row_storage();run_shared_quantization(); run_direct_chain(); run_exclusive_cache();run_exclusive_cache(true); run_multi_packet(); run_prompt_admission();run_speculative_admission();run_fixed_speculative_admission();run_host_event_retirement();run_admission_failure_and_lifetime(); std::cout << "GGUF cache/prefill/graph/row-stage/slicing/combined-MoE/exclusive-cache/multi-packet/prompt+speculative-admission passed\n"; }
     catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

@@ -2,6 +2,7 @@
 
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/native/device.h"
+#include "engine/backends/cuda/native/env.h"
 #include "engine/tensor/tensor.h"
 
 #include <algorithm>
@@ -12,6 +13,11 @@
 #include <vector>
 
 namespace tyloi::cuda {
+
+inline const char* prefill_tensorcore_setting() {
+    const auto* value = env_lookup("TYLOINFER_PREFILL_TENSORCORE");
+    return value ? value : env_lookup("TYLOINFER_GGUF_PREFILL_TENSORCORE");
+}
 
 bool can_prefill_f16_residual(std::int64_t tokens, std::int64_t rows,
     std::int64_t columns, Device device, const DenseTensor& residual);
@@ -49,7 +55,7 @@ inline std::int64_t prefill_weight_rows(std::int64_t rows, std::uint64_t bytes_p
         if (candidate <= 0 || std::uint64_t(candidate) >
                 std::numeric_limits<std::size_t>::max() / bytes_per_row) return false;
         const auto bytes = std::size_t(candidate) * std::size_t(bytes_per_row);
-        const std::vector<std::size_t> allocations = double_buffer
+        const std::vector<std::size_t> allocations = double_buffer && candidate < rows
             ? std::vector<std::size_t>{bytes, bytes} : std::vector<std::size_t>{bytes};
         return context->workspace_allocations_fit(allocations, ordinary, stream);
     };

@@ -1,10 +1,12 @@
 #include "engine/models/source/model_config.h"
 #include "catalog.h"
+#include "context.h"
 #include "errors.h"
 #include "instance.h"
 #include "storage/files.h"
 #include "engine/weights/source/gguf.h"
 #include "engine/models/source/model.h"
+#include "engine/models/source/decision.h"
 #include "engine/state/session/prefix_blocks.h"
 
 #include <algorithm>
@@ -167,6 +169,42 @@ ModelCatalog::Artifact inspect(const fs::path& path, const std::vector<fs::path>
         }
     }
     try {
+        if (result.format == "gguf" && result.shard_count == 1 && tyloi::is_gguf_file(path)) {
+            const tyloi::gguf::Shard header(path);
+            const auto names = header.names();
+            if (header.scalar("general.architecture") == "lfm3" && header.scalar("lfm3.decision.type") == "lfm3-d1") {
+                const auto root = path.parent_path();
+                result.architecture = "lfm3_d1";
+                result.structured_decisions = true;
+                result.tensor_count = result.record_count = names.size();
+                if (!fs::is_regular_file(root / "config.json") || !fs::is_regular_file(root / "tokenizer.json") ||
+                    !fs::is_regular_file(root / "calibration.json")) {
+                    result.error = "D1 GGUF requires matching config.json, tokenizer.json and calibration.json beside the weights";
+                    return result;
+                }
+                if (fs::file_size(root / "config.json") > (1u << 20))
+                    throw std::runtime_error("D1 config exceeds its size limit");
+                std::ifstream config(root / "config.json", std::ios::binary);
+                const auto definition = json::parse(config);
+                if (definition.value("architectures", json::array()) != json::array({"D1Model"}))
+                    throw std::runtime_error("D1 GGUF assets do not identify a D1Model");
+                result.context_capacity = context_capacity(definition);
+                result.complete = true;
+                return result;
+            }
+            static const std::regex engram_tensor(R"(blk\.[0-9]+\.engram_embd\.weight)");
+            const auto table = [](const std::string& tensor) {
+                return tensor == "per_layer_token_embd.weight" || std::regex_match(tensor, engram_tensor);
+            };
+            if (!names.empty() && std::all_of(names.begin(), names.end(), table)) {
+                result.asset_kind = std::all_of(names.begin(), names.end(), [](const auto& tensor) {
+                    return tensor == "per_layer_token_embd.weight";
+                }) ? "ple" : "engram";
+                result.complete = true;
+                result.tensor_count = result.record_count = names.size();
+                return result;
+            }
+        }
         const std::shared_ptr<const tyloi::ModelSource> source = tyloi::open_model_source(path);
         auto architecture = std::string(source->architecture());
         result.architecture = architecture.empty() ? "unknown" : architecture;
@@ -194,6 +232,56 @@ ModelCatalog::Artifact inspect(const fs::path& path, const std::vector<fs::path>
         result.record_count = result.tensor_count + (hf ? 1 : source->assets().size());
         result.dtypes.assign(dtypes.begin(), dtypes.end());
         result.context_capacity = context_capacity(config);
+        result.yarn_context_capacity = yarn_limits(config).extended;
+        const auto text = config.find("text_config");
+        const auto& decoder = text != config.end() && text->is_object() ? *text : config;
+        result.sparse_attention = decoder.contains("indexer_head_dim") && decoder.contains("indexer_compress_ratio");
+        result.structured_decisions = tyloi::models::decision_spec(*source).has_value();
+        if (hf) {
+            const auto dflash = config.find("dflash_config");
+            const auto dfly_layers = config.find("dfly_num_hidden_layers");
+            const bool dfly = architecture == "hy_v4_flash" && dfly_layers != config.end() &&
+                dfly_layers->is_number_integer() && !source->tensors().empty() &&
+                std::all_of(source->tensors().begin(), source->tensors().end(), [](const auto& tensor) {
+                    return std::string_view(tensor.name).rfind("model.dfly_layers.", 0) == 0;
+                });
+            if (dfly) {
+                result.asset_kind = "dflash2";
+                result.architecture = "dfly2";
+                result.dflash2_target = "Hy4 Flash";
+            } else if (dflash != config.end() && dflash->is_object()) {
+                result.asset_kind = "dflash2";
+                result.architecture = "dflash2";
+                // A compatibility label is public metadata, never a filesystem selector.
+                static const std::regex target_name(R"((?:[A-Za-z0-9_.-]+/)?([A-Za-z0-9][A-Za-z0-9_.-]{0,127}))");
+                for (const auto* value : {&*dflash, &config}) {
+                    for (const auto* field : {"target_model_name_or_path", "base_model_name_or_path"}) {
+                        const auto hint = value->find(field);
+                        if (hint == value->end() || !hint->is_string()) continue;
+                        std::smatch match;
+                        if (std::regex_match(hint->get_ref<const std::string&>(), match, target_name)) {
+                            result.dflash2_target = match[1].str();
+                            break;
+                        }
+                    }
+                    if (result.dflash2_target) break;
+                }
+            }
+        }
+        if (hf && config.value("architectures", json::array()) == json::array({"D1Model"})) {
+            result.architecture = "lfm3_d1";
+            result.structured_decisions = true;
+            if (!fs::is_regular_file(path / "calibration.json") || !fs::is_regular_file(path / "tokenizer.json"))
+                throw std::runtime_error("D1 requires compatible calibration and tokenizer assets");
+        }
+        if (result.format == "gguf") {
+            const auto layers = decoder.value("engram_layer_ids", json::array());
+            if (layers.is_array()) result.gguf_companion_required = std::any_of(layers.begin(), layers.end(), [&](const auto& layer) {
+                if (!layer.is_number_integer()) return false;
+                const auto name = "model.block." + std::to_string(layer.template get<std::int64_t>()) + ".associative_memory.embedding.weight";
+                return std::none_of(source->tensors().begin(), source->tensors().end(), [&](const auto& tensor) { return tensor.name == name; });
+            });
+        }
         result.modified_at = modified_at(latest);
         result.complete = true;
     } catch (const std::exception& error) {

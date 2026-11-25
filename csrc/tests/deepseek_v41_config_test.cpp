@@ -1,6 +1,6 @@
-#include "models/deepseek_v41/config.h"
-#include "models/deepseek_v41/causal_lm.h"
-#include "models/deepseek_v41/engram.h"
+#include "engine/models/deepseek_v41/config.h"
+#include "engine/models/deepseek_v41/causal_lm.h"
+#include "engine/models/deepseek_v41/hash.h"
 
 #include "nlohmann/json.hpp"
 

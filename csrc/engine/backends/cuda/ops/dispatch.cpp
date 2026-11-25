@@ -1,9 +1,12 @@
 #include "engine/ops/ops.h"
 #include "engine/ops/ffn.h"
+#include "engine/state/recurrent/state.h"
 
 #include "components/error.h"
 #include "engine/backends/cuda/executor/executor.h"
+#include "engine/backends/cuda/executor/options.h"
 #include "engine/backends/cuda/native/context.h"
+#include "engine/backends/cuda/native/resident_allocations.h"
 #include "engine/weights/encoding/quant/nint_tensor.h"
 #include "engine/weights/encoding/quant/nvq_tensor.h"
 #include "engine/weights/encoding/tq/tensor.h"
@@ -44,8 +47,10 @@
 #include "engine/backends/cuda/ops/norm/launch.h"
 #include <stdexcept>
 #include <algorithm>
+#include <atomic>
 #include <cassert>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <exception>
 #include <iostream>
@@ -424,7 +429,7 @@ RoutedExperts Ffn::routed(const Tensor& input_tensor, const Tensor& weights_tens
             result = profiler.measure("moe.tq", [&] {
                 return project.run(b.tq, routed_input, ids, weights,
                                    static_cast<float>(spec.swiglu_limit),
-                                   b.route.row_offset, b.route.row_total, mode.batch_serial);
+                                   b.route.row_offset, b.route.row_total, mode.batch_serial, b.route.prefill);
             });
         }
         reduced = true;
@@ -433,31 +438,41 @@ RoutedExperts Ffn::routed(const Tensor& input_tensor, const Tensor& weights_tens
             (!b.ungated && !b.dense_gate && !b.dense_gate_up)))
             throw std::runtime_error("dense routed MoE requires compatible Gate, Up and Down banks");
         const auto& rows = b.ggml_rows;
-        const auto selected = [&](const Tensor& bank, const DenseTensor& input) {
-            return rows ? project.run(bank, input, *rows)
-                        : ::dense_routed_projection(bank.dense(), input, ids);
-        };
-        auto expert_input = x;
-        DenseTensor up_value;
-        DenseTensor gate_value;
-        if (!b.split && !b.ungated) {
-            auto gate_up = profiler.measure(rows ? "moe.gguf_gate_up" : "moe.dense_gate_up", [&] {
-                return selected(gate, expert_input);
-            });
-            const auto width = gate_up.size(-1) / 2;
-            gate_value = gate_up.narrow(-1, 0, width);
-            up_value = gate_up.narrow(-1, width, width);
-        } else {
-            up_value = profiler.measure(rows ? "moe.gguf_up" : "moe.dense_up", [&] {
-                return selected(up, expert_input);
+        DenseTensor pairs;
+        if (rows && rows->tokens > 32 && b.split && spec.activation == MlpActivation::silu_gated &&
+                !mode.batch_serial) {
+            pairs = profiler.measure("moe.gguf_prefill", [&] {
+                return cuda::gguf::project_prefill_moe(*gate.representation<GgmlExpertBank>(),
+                    *up.representation<GgmlExpertBank>(), *down.representation<GgmlExpertBank>(),
+                    *rows, x, spec.swiglu_limit);
             });
         }
-        if (b.split)
-            gate_value = profiler.measure(rows ? "moe.gguf_gate" : "moe.dense_gate", [&] { return selected(gate, expert_input); });
-        auto hidden = profiler.measure(rows ? "moe.gguf_activation" : "moe.dense_activation", [&] {
-            return cuda::expert_activation(spec.activation, std::move(gate_value), std::move(up_value), spec.swiglu_limit);
-        });
-        auto pairs = profiler.measure(rows ? "moe.gguf_down" : "moe.dense_down", [&] { return selected(down, hidden); });
+        if (!pairs.defined()) {
+            const auto selected = [&](const Tensor& bank, const DenseTensor& input) {
+                return rows ? project.run(bank, input, *rows)
+                            : ::dense_routed_projection(bank.dense(), input, ids);
+            };
+            DenseTensor up_value;
+            DenseTensor gate_value;
+            if (!b.split && !b.ungated) {
+                auto gate_up = profiler.measure(rows ? "moe.gguf_gate_up" : "moe.dense_gate_up", [&] {
+                    return selected(gate, x);
+                });
+                const auto width = gate_up.size(-1) / 2;
+                gate_value = gate_up.narrow(-1, 0, width);
+                up_value = gate_up.narrow(-1, width, width);
+            } else {
+                up_value = profiler.measure(rows ? "moe.gguf_up" : "moe.dense_up", [&] {
+                    return selected(up, x);
+                });
+            }
+            if (b.split)
+                gate_value = profiler.measure(rows ? "moe.gguf_gate" : "moe.dense_gate", [&] { return selected(gate, x); });
+            auto hidden = profiler.measure(rows ? "moe.gguf_activation" : "moe.dense_activation", [&] {
+                return cuda::expert_activation(spec.activation, std::move(gate_value), std::move(up_value), spec.swiglu_limit);
+            });
+            pairs = profiler.measure(rows ? "moe.gguf_down" : "moe.dense_down", [&] { return selected(down, hidden); });
+        }
         result = profiler.measure(rows ? "moe.gguf_reduce" : "moe.dense_reduce", [&] { return moe_weighted_reduce_cuda(pairs, weights); });
         stats.record(spec.layer, ids, weights, pairs,
                      static_cast<int>(gate.size(0)));
@@ -723,6 +738,17 @@ std::optional<Tensor> Ffn::residual(const Tensor& value, const Tensor& residual,
     if (!result) return std::nullopt;
     return owner(std::move(*result));
 }
+std::optional<Tensor> Ffn::residual_rms(const Tensor& residual, const Tensor& value, const Tensor& norm,
+        double eps, double offset, std::span<const Tensor> gate_up, const Tensor& down,
+        MlpActivation activation, double limit) {
+    const auto* r = residual.representation<DenseTensor>();
+    const auto* v = value.representation<DenseTensor>();
+    const auto* w = norm.representation<DenseTensor>();
+    if (!r || !v || !w) return std::nullopt;
+    auto result = cuda::ops::mlp_residual_rms(*r, *v, *w, eps, offset, gate_up, down, activation, limit);
+    if (!result) return std::nullopt;
+    return owner(std::move(*result));
+}
 std::array<Tensor, 2> linear_gates(const Tensor& alpha, const Tensor& beta, const Tensor& dt_bias, const Tensor& a_log) {
     compatible(alpha, beta); compatible(alpha, dt_bias); compatible(alpha, a_log);
     const auto& a = dense(alpha); const auto& b = dense(beta);
@@ -839,11 +865,53 @@ Tensor linear_recur(const Tensor& query, const Tensor& key, const Tensor& value,
     return owner(cuda::stack(outputs, 2));
 }
 
+Tensor prepare_linear_decode_rows(std::span<const state::RecurrentView> rows,
+        std::int64_t nk, std::int64_t nv, std::int64_t width, std::int64_t taps) {
+    if (rows.size() < 2 || !cuda::options::gdn_independent_batch() ||
+        !cuda::options::batch_attention_projections() ||
+        (width != 32 && width != 64 && width != 128) || nk <= 0 || nv <= 0 || nv % nk ||
+        nk > (std::numeric_limits<int>::max() / width - nv) / 2 || taps < 2 ||
+        taps > std::numeric_limits<int>::max() ||
+        rows.size() > static_cast<std::size_t>(std::numeric_limits<int>::max() / nv / 4) ||
+        rows.size() > 65535 || !rows.front().recurrent)
+        return {};
+    const auto inplace = cuda::options::gdn_inplace_state();
+    if (inplace && !*inplace) return {};
+    const auto device = rows.front().recurrent.device();
+    if (!device.is_cuda() || cuda::Executor::current().mmq().mode != KlMmqMode::Default) return {};
+    const auto valid = [&](const Tensor& tensor, std::span<const std::int64_t> shape) {
+        const auto* value = tensor.representation<DenseTensor>();
+        return value && value->defined() && value->device() == device &&
+            value->scalar_type() == kFloat32 && value->is_contiguous() && value->sizes() == IntArrayRef(shape);
+    };
+    const std::array conv_shape{std::int64_t{1}, taps - 1, (2 * nk + nv) * width};
+    const std::array state_shape{std::int64_t{1}, nv, width, width};
+    const std::array scratch_shape{std::int64_t{1}, nv, width + 1};
+    for (const auto& row : rows)
+        if (row.transposed != rows.front().transposed || !valid(row.convolution, conv_shape) ||
+                !valid(row.recurrent, state_shape))
+            return {};
+    const bool counters = gdn_decode_tiles(device.index, static_cast<std::int64_t>(rows.size()), nv) > 1;
+    std::vector<std::array<const DenseTensor*, 3>> addresses;
+    addresses.reserve(rows.size());
+    for (const auto& row : rows) {
+        if (counters && !valid(row.decode_workspace, scratch_shape)) {
+            const cuda::ResidentAllocationScope resident;
+            row.decode_workspace = owner(cuda::zeros(scratch_shape, dense(row.recurrent).options()));
+        }
+        addresses.push_back({&dense(row.convolution), &dense(row.recurrent),
+                             counters ? &dense(row.decode_workspace) : nullptr});
+    }
+    return owner(gdn_decode_state_addresses(addresses, device));
+}
+
 std::optional<LinearDecode> linear_decode(const Tensor& qkv, const Tensor& gate,
         const Tensor& alpha, const Tensor& beta, Tensor& convolution, Tensor& recurrent,
+        Tensor& decode_workspace,
         const Tensor& conv_weight, const Tensor& dt_bias, const Tensor& a_log,
         const Tensor& norm, const Tensor& out_weight, std::int64_t nk,
-        std::int64_t nv, std::int64_t width, double eps, bool transposed, bool tiled, bool verify) {
+        std::int64_t nv, std::int64_t width, double eps, bool transposed, bool tiled, bool verify,
+        const Tensor& addresses) {
     const std::array<const Tensor*, 10> tensors{
         &qkv, &gate, &alpha, &beta, &convolution, &recurrent, &conv_weight, &dt_bias, &a_log, &norm};
     for (const auto* tensor : tensors)
@@ -865,6 +933,12 @@ std::optional<LinearDecode> linear_decode(const Tensor& qkv, const Tensor& gate,
     auto weight = dense(conv_weight);
     const auto& dt = dense(dt_bias); const auto& log = dense(a_log); const auto& scale = dense(norm);
     const auto batch = x.size(0), tokens = x.size(1), channels = (2 * nk + nv) * width;
+    const bool independent = addresses.defined();
+    const auto state_batch = independent ? 1 : batch;
+    if (independent && (verify || !addresses.representation<DenseTensor>() ||
+            addresses.device() != x.device() || addresses.scalar_type() != kInt64 ||
+            addresses.dim() != 2 || addresses.size(0) != batch || addresses.size(1) != 3))
+        return std::nullopt;
     const auto real = [&](const DenseTensor& t) {
         return t.is_cuda() && t.device() == x.device() && t.is_contiguous() && t.scalar_type() == kFloat32;
     };
@@ -873,8 +947,8 @@ std::optional<LinearDecode> linear_decode(const Tensor& qkv, const Tensor& gate,
         (x.scalar_type() != kFloat16 && x.scalar_type() != kFloat32) ||
         !real(conv) || !real(state) || !real(weight) || !real(dt) || !real(log) || !real(scale) ||
         conv.dim() != 3 || conv.size(1) < 1 ||
-        conv.sizes().vec() != std::vector<std::int64_t>({batch, conv.size(1), channels}) ||
-        state.sizes().vec() != std::vector<std::int64_t>({batch, nv, width, width}) ||
+        conv.sizes().vec() != std::vector<std::int64_t>({state_batch, conv.size(1), channels}) ||
+        state.sizes().vec() != std::vector<std::int64_t>({state_batch, nv, width, width}) ||
         dt.numel() != nv || log.numel() != nv || scale.numel() != width) return std::nullopt;
     const auto taps = conv.size(1) + 1;
     if ((verify && (taps != 4 || nv > 65535)) || taps > std::numeric_limits<int>::max() ||
@@ -894,15 +968,45 @@ std::optional<LinearDecode> linear_decode(const Tensor& qkv, const Tensor& gate,
         return std::nullopt;
     const bool quantized = out && !cuda::gguf::original_input(*out);
     const bool position_major = verify && quantized && cuda::gguf::position_major_q8(*out, tokens);
+    const int tiles = verify ? 0 : gdn_decode_tiles(x.get_device(), batch, nv);
+    DenseTensor workspace;
+    if (!independent && tiles > 1) {
+        const std::array shape{batch, nv, width + 1};
+        if (decode_workspace && real(dense(decode_workspace)) && dense(decode_workspace).sizes() == IntArrayRef(shape)) {
+            workspace = dense(decode_workspace);
+            if (cuda::env_flag("TYLOINFER_TRACE_KERNEL_DISPATCH", false)) {
+                static std::atomic<bool> reported{};
+                if (!reported.exchange(true))
+                    std::fprintf(stderr, "native_gdn_decode_workspace actual_match=1 reuse=1 bytes=%zu\n",
+                        workspace.nbytes());
+            }
+        } else {
+            cudaStreamCaptureStatus capture = cudaStreamCaptureStatusNone;
+            const auto stream = cuda::current_stream(x.get_device()).stream();
+            TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamIsCapturing(stream, &capture));
+            if (capture == cudaStreamCaptureStatusNone) {
+                const cuda::ResidentAllocationScope resident;
+                workspace = cuda::zeros(shape, conv.options());
+                decode_workspace = owner(workspace);
+            }
+        }
+    }
     auto result = verify
         ? gdn_verify_window_cuda(x, z, a, b, conv, state, weight, dt, log, scale,
               nk, nv, eps, eps, true, false, transposed, tiled, quantized, position_major)
         : gdn_decode_core_cuda(x, z, a, b, conv, state, weight, dt, log, scale,
-              nk, nv, width, eps, eps, true, false, transposed, {}, true, {}, tiled, quantized);
+              nk, nv, width, eps, eps, true, false, transposed, workspace, true,
+              independent ? dense(addresses) : DenseTensor{}, tiled, quantized);
     Tensor output = quantized
         ? owner(cuda::gguf::project_q8(*out, result[0], batch * tokens, kFloat32, position_major))
         : project(owner(result[0]), out_weight);
-    if (result[1].data_ptr() != conv.data_ptr()) conv.copy_(result[1]);
+    if (!independent && result[1].data_ptr() != conv.data_ptr()) conv.copy_(result[1]);
+    if (independent && cuda::env_flag("TYLOINFER_TRACE_KERNEL_DISPATCH", false)) {
+        static thread_local std::int64_t last_reported_batch = 0;
+        if (std::exchange(last_reported_batch, batch) != batch)
+            std::fprintf(stderr, "native_gdn_independent_decode actual_match=1 rows=%lld tiles=%d\n",
+                static_cast<long long>(batch), tiles);
+    }
     if (verify) state.copy_(result[2]);
     return LinearDecode{std::move(output), verify ? owner(std::move(result[3])) : Tensor{}};
 }

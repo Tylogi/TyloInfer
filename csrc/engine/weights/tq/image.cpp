@@ -18,17 +18,26 @@ std::pair<std::size_t, std::size_t> image_offsets(const tyloi::TqLayout& layout)
 }
 }
 
-std::vector<std::uint8_t> tq_image(
-        const std::vector<std::uint8_t>& blob, const tyloi::TqLayout& layout) {
-    // Keep the packed words aligned in the single image consumed by CUDA.
+std::size_t tq_image_bytes(const tyloi::TqLayout& layout) {
+    return image_offsets(layout).second + 32;
+}
+
+void write_tq_image(std::span<std::uint8_t> image, std::span<const std::uint8_t> blob,
+                    const tyloi::TqLayout& layout) {
     const auto [words_offset, relative_offset] = image_offsets(layout);
     if (layout.packed > blob.size() || layout.packed_bytes > blob.size() - layout.packed)
         throw std::invalid_argument("TQ image source is too short");
-    std::vector<std::uint8_t> image(relative_offset + 32);
+    if (image.size() < relative_offset + 32) throw std::invalid_argument("TQ image destination is too short");
     std::memcpy(image.data(), blob.data(), layout.packed);
-    std::memcpy(image.data() + words_offset,
-                blob.data() + layout.packed, layout.packed_bytes);
+    std::memset(image.data() + layout.packed, 0, words_offset - layout.packed);
+    std::memcpy(image.data() + words_offset, blob.data() + layout.packed, layout.packed_bytes);
     std::memcpy(image.data() + relative_offset, tyloi::kTqRelative, sizeof(tyloi::kTqRelative));
+}
+
+std::vector<std::uint8_t> tq_image(
+        const std::vector<std::uint8_t>& blob, const tyloi::TqLayout& layout) {
+    std::vector<std::uint8_t> image(tq_image_bytes(layout));
+    write_tq_image(image, blob, layout);
     return image;
 }
 

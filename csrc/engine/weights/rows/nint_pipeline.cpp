@@ -2,6 +2,7 @@
 #include "backend.h"
 #include "engine/memory/host.h"
 #include "engine/weights/rows/nint_pipeline.h"
+#include "engine/weights/prefetch.h"
 #include "engine/weights/rows/nint_cache.h"
 #include "engine/weights/source/mapped.h"
 #include "engine/backends/cuda/ops/projection/quant.h"
@@ -170,11 +171,16 @@ struct NintRowPipeline::Impl {
         if(worker.joinable())worker.join();
         if(pending.valid())pending.wait();
     }
-    std::future<Gathered> submit(std::vector<int64_t> ids,uint64_t sequence,RowClock::time_point issued,GatherStats carried) {
-        if(!reuse_worker)return std::async(std::launch::async,
+    std::future<Gathered> submit(std::vector<int64_t> ids,uint64_t sequence,RowClock::time_point issued,GatherStats carried,
+            tyloi::weights::RowPrefetchGroup* group) {
+        if(!reuse_worker && !group)return std::async(std::launch::async,
             [this,ids=std::move(ids),sequence,issued,carried]{return gather(ids,sequence,issued,carried);});
         std::packaged_task<Gathered()> next([this,ids=std::move(ids),sequence,issued,carried]{return gather(ids,sequence,issued,carried);});
         auto result=next.get_future();
+        if(group) {
+            group->add(this, std::packaged_task<void()>([next=std::move(next)]() mutable { next(); }));
+            return result;
+        }
         {
             std::lock_guard<std::mutex> lock(work_mutex);
             // issue() consumes the preceding future before submitting again.
@@ -257,8 +263,10 @@ struct NintRowPipeline::Impl {
 NintRowPipeline::NintRowPipeline(std::shared_ptr<const NintRowSource> data,
     std::shared_ptr<tyloi::NintRowCache> cache):impl_(std::make_unique<Impl>(std::move(data),std::move(cache))){}
 NintRowPipeline::~NintRowPipeline()=default;
-void NintRowPipeline::issue(const std::vector<int64_t>& ids,const std::vector<int64_t>& shape,bool early_prefix) {
+void NintRowPipeline::issue(const std::vector<int64_t>& ids,const std::vector<int64_t>& shape,bool early_prefix,
+        tyloi::weights::RowPrefetchGroup* group) {
     auto& s=*impl_;if(s.current_ids==ids && s.current_shape==shape && (s.ready || s.pending.valid()))return;
+    if(group)group->require_new_reader(&s);
     if(s.pending.valid())s.ready.emplace(s.pending.get());
     // Attribute the hint's actual I/O to the window that consumes it; otherwise
     // moving reads earlier would incorrectly appear to reduce source bytes.
@@ -282,7 +290,7 @@ void NintRowPipeline::issue(const std::vector<int64_t>& ids,const std::vector<in
     s.early_prefix=early_prefix;
     const auto issued=s.profile?RowClock::now():RowClock::time_point{};
     const auto sequence=++s.serial;
-    s.pending=s.submit(ids,sequence,issued,carried);
+    s.pending=s.submit(ids,sequence,issued,carried,group);
 }
 ::tyloi::Tensor NintRowPipeline::collect(const std::vector<int64_t>& ids,const std::vector<int64_t>& shape,const ::tyloi::Device& device) {
     auto& s=*impl_;

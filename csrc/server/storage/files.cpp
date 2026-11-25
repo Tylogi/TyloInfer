@@ -1,4 +1,5 @@
 #include "files.h"
+#include "engine/io/path.h"
 #include "instance.h"
 
 #include <cerrno>
@@ -18,7 +19,7 @@ namespace tyloi::server {
 
 void write_json(const std::filesystem::path& path, const nlohmann::json& value) {
     std::filesystem::create_directories(path.parent_path());
-    const auto temporary = path.parent_path() / (".tyloinfer-" + normalize_uuid({}) + ".tmp");
+    const auto temporary = tyloi::native_path(path.parent_path() / (".tyloinfer-" + normalize_uuid({}) + ".tmp"));
     int descriptor = -1;
     bool created = false;
     try {
@@ -46,7 +47,8 @@ void write_json(const std::filesystem::path& path, const nlohmann::json& value) 
         if (_commit(descriptor)) throw std::system_error(errno, std::generic_category());
         _close(descriptor);
         descriptor = -1;
-        if (!MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+        if (!MoveFileExW(temporary.c_str(), tyloi::native_path(path).c_str(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
             throw std::runtime_error("cannot replace JSON file");
 #else
         if (::fsync(descriptor)) throw std::system_error(errno, std::generic_category());

@@ -3,6 +3,8 @@
 #include "stream.h"
 #include "device.h"
 #include "resident_allocations.h"
+#include "vmm.h"
+#include "prefill_allocations.h"
 #include "components/error.h"
 #include "process_memory.h"
 #include <cuda.h>
@@ -80,7 +82,13 @@ void record_gpu_timestamp(uint64_t* timestamps, std::size_t index, cudaStream_t 
     record_gpu_timestamp_kernel<<<1,1,0,stream>>>(timestamps,index);
     TYLOINFER_NATIVE_CUDA_CHECK(cudaGetLastError());
 }
-namespace { thread_local bool resident_allocations=false,routed_weight_allocations=false; }
+namespace {
+thread_local bool resident_allocations=false,routed_weight_allocations=false,prefill_allocations=false;
+}
+PrefillAllocationScope::PrefillAllocationScope(bool enabled) noexcept : previous_(prefill_allocations) {
+    prefill_allocations = enabled;
+}
+PrefillAllocationScope::~PrefillAllocationScope() noexcept { prefill_allocations = previous_; }
 ResidentAllocationScope::ResidentAllocationScope(bool enabled) noexcept
     :previous_(resident_allocations) {resident_allocations=enabled;}
 void ResidentAllocationScope::finish() noexcept {
@@ -101,6 +109,7 @@ struct AllocationBudget {
     std::size_t shared_graph_pool_users=0;
     cudaMemPool_t resident_memory_pool=nullptr;
     cudaMemPool_t routed_weight_memory_pool=nullptr;
+    cudaMemPool_t prefill_memory_pool=nullptr;
     std::size_t limit = 0;
     std::atomic<std::size_t> allocated{},peak{};
 #ifdef _WIN32
@@ -255,8 +264,21 @@ void BlasHandle::set_stream(cudaStream_t stream) {
     TYLOINFER_NATIVE_CUDA_CHECK(cublasSetStream(handle_, stream));
 }
 
+struct Context::RoutedSegments {
+    struct Segment {
+        vmm::VmmRange address;
+        std::optional<Event> retired;
+        bool retiring = false;
+        std::uint64_t unfenced_ticket = 0;
+    };
+    std::mutex mutex;
+    std::unordered_map<void*, std::unique_ptr<Segment>> blocks;
+    std::atomic_uint64_t unfenced_issued{0};
+    std::atomic_uint64_t unfenced_synchronized{0};
+};
+
 Context::Context(int device)
-    : device_(device), stream_(device), blas_(device) {
+    : device_(device), stream_(device), blas_(device), routed_segments_(std::make_unique<RoutedSegments>()) {
     DeviceGuard guard(device_);
     allocation_budget_=device_allocation_budget(device_);
     blas_.set_stream(stream_.get());
@@ -303,6 +325,8 @@ Context::~Context() noexcept {
     }
     internal::on_device_noexcept(device_, [&] {
         (void)cudaStreamSynchronize(stream_.get());
+        if (!routed_segments_->blocks.empty() && cudaDeviceSynchronize() == cudaSuccess)
+            reclaim_routed_segments(true);
         parallel_blas.reset();
         std::lock_guard lock(allocation_budget_->graph_memory_mutex);
         for (auto memory : {resident_pool_, pool_}) {
@@ -386,6 +410,11 @@ std::optional<std::size_t> shared_memory_available(int device) {
     return std::nullopt;
 }
 
+std::size_t routed_host_pinning_room(int device, std::size_t host_headroom, std::size_t reserve) {
+    const auto room = std::min(host_headroom, shared_memory_available(device).value_or(host_headroom));
+    return room - std::min(room, reserve);
+}
+
 std::pair<std::uint64_t,std::uint64_t> Context::pool_memory_stats() const {
     DeviceGuard guard(device_);
     std::uint64_t used=0,reserved=0;
@@ -457,12 +486,120 @@ std::size_t Context::available_memory() const {
     return free;
 }
 
+std::size_t Context::available_routed_weight_memory(std::size_t workspace_reserve) const {
+    const auto available = available_memory();
+    const auto headroom = available - std::min(available, workspace_reserve);
+    if (!async_allocations_) return headroom;
+    DeviceGuard guard(device_);
+    std::uint64_t used = 0, reserved = 0;
+    {
+        std::lock_guard lock(allocation_budget_->graph_memory_mutex);
+        const auto pool = allocation_budget_->routed_weight_memory_pool;
+        if (!pool) return headroom;
+        TYLOINFER_NATIVE_CUDA_CHECK(cudaMemPoolGetAttribute(pool, cudaMemPoolAttrUsedMemCurrent, &used));
+        TYLOINFER_NATIVE_CUDA_CHECK(cudaMemPoolGetAttribute(pool, cudaMemPoolAttrReservedMemCurrent, &reserved));
+    }
+    // An existing routed pool page can be reused by another routed image
+    // without consuming the separate space left for compute or graphs.
+    const auto idle = reserved - std::min(reserved, used);
+    return headroom + std::min<std::uint64_t>(idle, SIZE_MAX - headroom);
+}
+
+
+void* Context::try_allocate_routed_segment(std::size_t bytes, cudaStream_t stream) {
+    if (!bytes) return nullptr;
+    DeviceGuard guard(device_);
+    cudaStreamCaptureStatus capture;
+    TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamIsCapturing(stream, &capture));
+    if (capture != cudaStreamCaptureStatusNone) return nullptr;
+
+    reclaim_routed_segments(false);
+    auto segment = std::make_unique<RoutedSegments::Segment>();
+    if (!segment->address.reserve(bytes, bytes)) return nullptr;
+    const auto capacity = segment->address.granularity();
+    if (capacity > available_memory()) return nullptr;
+    check_memory_limit(capacity);
+    allocation_budget_->acquire(capacity);
+    try {
+        if (!segment->address.map_range(0, 1, [] { return vmm::VmmChunk(0); })) {
+            segment.reset();
+            allocation_budget_->release(capacity);
+            return nullptr;
+        }
+        check_memory_limit();
+        auto* pointer = segment->address.base();
+        std::lock_guard lock(routed_segments_->mutex);
+        routed_segments_->blocks.emplace(pointer, std::move(segment));
+        if (tyloi::cuda::env_flag("TYLOINFER_TRACE_RESIDENCY_POOLS", false) &&
+                routed_segments_->blocks.size() == 1)
+            std::cerr << "runtime_routed_segment active=1 capacity=" << capacity << '\n';
+        return pointer;
+    } catch (...) {
+        segment.reset();
+        allocation_budget_->release(capacity);
+        throw;
+    }
+}
+
+std::size_t Context::routed_segment_bytes(void* base) const {
+    std::lock_guard lock(routed_segments_->mutex);
+    const auto segment = routed_segments_->blocks.find(base);
+    if (segment == routed_segments_->blocks.end() || segment->second->retiring) return 0;
+    return segment->second->address.granularity();
+}
+
+void Context::retire_routed_segment(void* pointer, cudaStream_t stream) noexcept {
+    internal::on_device_noexcept(device_, [&] {
+        std::lock_guard lock(routed_segments_->mutex);
+        auto& segment = *routed_segments_->blocks.at(pointer);
+        segment.retiring = true;
+        try {
+            segment.retired.emplace();
+            segment.retired->record(stream);
+        } catch (...) {
+            // Keep the mapping until an explicit device synchronization.
+            segment.retired.reset();
+            segment.unfenced_ticket = routed_segments_->unfenced_issued.fetch_add(1, std::memory_order_release) + 1;
+        }
+    });
+}
+
+void Context::reclaim_routed_segments(bool shutting_down) {
+    std::lock_guard lock(routed_segments_->mutex);
+    const auto fenced = routed_segments_->unfenced_synchronized.load(std::memory_order_acquire);
+    for (auto entry = routed_segments_->blocks.begin(); entry != routed_segments_->blocks.end();) {
+        auto& segment = *entry->second;
+        if (segment.retiring && (shutting_down || (segment.retired && segment.retired->ready()) ||
+                (segment.unfenced_ticket && segment.unfenced_ticket <= fenced))) {
+            const auto capacity = segment.address.granularity();
+            entry = routed_segments_->blocks.erase(entry);
+            allocation_budget_->release(capacity);
+        } else {
+            ++entry;
+        }
+    }
+}
+
 void Context::reclaim_idle_memory() {
     DeviceGuard guard(device_);
     // Phase transitions must retire frees on all compute/transfer streams.
     // Trimming unused pages leaves live graph-pool allocations untouched.
+    const auto unfenced = routed_segments_->unfenced_issued.load(std::memory_order_acquire);
     TYLOINFER_NATIVE_CUDA_CHECK(cudaDeviceSynchronize());
+    auto synchronized = routed_segments_->unfenced_synchronized.load(std::memory_order_relaxed);
+    while (synchronized < unfenced &&
+           !routed_segments_->unfenced_synchronized.compare_exchange_weak(synchronized, unfenced,
+               std::memory_order_release, std::memory_order_relaxed)) {}
+    reclaim_routed_segments(false);
     trim_pool_pages();
+    if (tyloi::cuda::env_flag("TYLOINFER_TRACE_RESIDENCY_POOLS", false)) {
+        const auto ordinary = reusable_workspace_bytes();
+        const auto routed = available_routed_weight_memory(SIZE_MAX);
+        const auto [used, reserved] = pool_memory_stats();
+        std::fprintf(stderr, "cuda_pool_memory used=%llu reserved=%llu ordinary_idle=%zu routed_idle=%zu local_usage=%zu\n",
+            static_cast<unsigned long long>(used), static_cast<unsigned long long>(reserved),
+            ordinary, routed, local_memory_usage());
+    }
     if(const auto* trace=tyloi::cuda::env_lookup("TYLOINFER_TRACE_RESIDENCY_MEMORY");trace && trace[0]=='1') {
         std::lock_guard lock(graph_pool_mutex_);
         std::size_t cached=0,blocks=0;
@@ -507,12 +644,17 @@ void Context::check_memory_limit(std::size_t additional) const {
     }
 }
 
+Context::WorkspaceLoan::~WorkspaceLoan() {
+    if (alias) internal::on_device_noexcept(device, [&] { alias->release(); });
+}
+
 void Context::begin_workspace_loan(const std::vector<std::pair<void*,std::size_t>>& regions,
                                   cudaStream_t stream,
                                   std::shared_ptr<void> backing) {
     std::lock_guard lock(graph_pool_mutex_);
     if(workspace_loan_)throw Error("CUDA workspace loan is already active");
     auto loan=std::make_unique<WorkspaceLoan>();
+    loan->device=device_;
     loan->stream=stream;loan->thread=std::this_thread::get_id();
     for(const auto& [pointer,bytes]:regions) {
         const auto raw=reinterpret_cast<std::uintptr_t>(pointer);
@@ -525,6 +667,40 @@ void Context::begin_workspace_loan(const std::vector<std::pair<void*,std::size_t
         const auto next=std::next(it);
         if(next==loan->free.end())break;
         if(it->first+it->second>next->first)throw Error("overlapping CUDA workspace loan regions");
+    }
+    if (backing && loan->free.size() > 1) {
+        // Independent live allocations cannot be joined by their addresses.
+        // Registered VMM segments can share a new contiguous virtual range.
+        std::lock_guard segments(routed_segments_->mutex);
+        std::map<std::size_t, std::vector<const vmm::VmmRange*>> groups;
+        for (const auto& [base, bytes] : loan->free) {
+            const auto segment = routed_segments_->blocks.find(reinterpret_cast<void*>(base));
+            if (segment == routed_segments_->blocks.end() || segment->second->retiring) continue;
+            const auto& address = segment->second->address;
+            if (address.granularity() == bytes) groups[bytes].push_back(&address);
+        }
+        const auto largest = std::ranges::max_element(groups, {}, [](const auto& group) {
+            return group.second.size() > 1 ? group.first * group.second.size() : 0;
+        });
+        if (largest != groups.end() && largest->second.size() > 1) {
+            const DeviceGuard guard(device_);
+            auto alias = std::make_unique<vmm::VmmRange>();
+            if (alias->alias(largest->second)) {
+                loan->alias_origins.reserve(largest->second.size());
+                for (const auto* origin : largest->second) {
+                    const auto base = reinterpret_cast<std::uintptr_t>(origin->base());
+                    loan->alias_origins.push_back(base);
+                    loan->free.erase(base);
+                }
+                loan->free.emplace(reinterpret_cast<std::uintptr_t>(alias->base()),
+                    largest->first * largest->second.size());
+                loan->alias = std::move(alias);
+            }
+        }
+    }
+    for(auto it=loan->free.begin();it!=loan->free.end();++it) {
+        const auto next=std::next(it);
+        if(next==loan->free.end())break;
         // Keep a gap between distinct allocations even when the allocator
         // happened to place them adjacently. Never coalesce across their bounds.
         if(it->first+it->second==next->first)it->second-=256;
@@ -570,6 +746,10 @@ void Context::retire_workspace_loan() noexcept {
 bool Context::workspace_loan_active() const {
     std::lock_guard lock(graph_pool_mutex_);
     return bool(workspace_loan_);
+}
+bool Context::owns_workspace_allocation(void* pointer) const {
+    std::lock_guard lock(graph_pool_mutex_);
+    return workspace_loan_ && workspace_loan_->live.contains(pointer);
 }
 std::size_t Context::workspace_available() const {
     std::lock_guard lock(graph_pool_mutex_);
@@ -624,7 +804,26 @@ std::vector<std::pair<void*,std::size_t>> Context::workspace_touched_regions() c
     std::lock_guard lock(graph_pool_mutex_);
     std::vector<std::pair<void*,std::size_t>> result;
     if(!workspace_loan_)return result;
-    auto ranges=workspace_loan_->touched;
+    const auto& loan = *workspace_loan_;
+    auto ranges = loan.touched;
+    if (loan.alias) {
+        ranges.clear();
+        const auto base = reinterpret_cast<std::uintptr_t>(loan.alias->base());
+        const auto gran = loan.alias->granularity();
+        for (const auto& [begin, size] : loan.touched) {
+            if (begin < base || begin - base >= gran * loan.alias_origins.size()) {
+                ranges.emplace_back(begin, size);
+                continue;
+            }
+            for (std::size_t offset = begin - base, remaining = size; remaining;) {
+                const auto within = offset % gran;
+                const auto part = std::min<std::size_t>(remaining, gran - within);
+                ranges.emplace_back(loan.alias_origins.at(offset / gran) + within, part);
+                offset += part;
+                remaining -= part;
+            }
+        }
+    }
     std::sort(ranges.begin(),ranges.end());
     for(const auto& [begin,size]:ranges) {
         if(!result.empty()) {
@@ -643,6 +842,16 @@ std::vector<std::pair<void*,std::size_t>> Context::workspace_touched_regions() c
 namespace {
 thread_local GraphAllocationPlan* graph_allocation_plan=nullptr;
 thread_local GraphAllocationPlan* graph_warmup_plan=nullptr;
+StreamHandle graph_stream(const std::shared_ptr<Context>& context, cudaStream_t stream) {
+    const auto device = context->device();
+    if (const auto active = active_streams.find(device);
+            active != active_streams.end() && active->second.stream() == stream && active->second.lifetime())
+        return active->second;
+    auto& primary = context->stream();
+    if (primary.get() == stream)
+        return StreamHandle(device, stream, std::shared_ptr<Stream>(context, &primary));
+    return StreamHandle(device, stream);
+}
 std::size_t graph_size_class(std::size_t bytes) {
     if(bytes<4096)return bytes;
     std::size_t capacity=4096;
@@ -662,10 +871,14 @@ GraphAllocationPlan::~GraphAllocationPlan() {
         context->end_graph_pool(key.second);
     }
 }
-void GraphAllocationPlan::ensure_pool(const std::shared_ptr<Context>& context,cudaStream_t stream) {
+void GraphAllocationPlan::ensure_pool(const std::shared_ptr<Context>& context, const StreamHandle& participant) {
+    const auto stream = participant.stream();
+    const auto key = std::make_pair(context->device(), stream);
+    auto [owner, inserted] = streams_.try_emplace(key, participant);
+    if (!inserted && !owner->second.lifetime()) owner->second = participant;
     if(context->has_graph_pool(stream))return;
     context->begin_graph_pool(stream);
-    try {owned_pools_.emplace(std::make_pair(context->device(),stream),context);}
+    try {owned_pools_.emplace(key,context);}
     catch(...) {context->end_graph_pool(stream);throw;}
 }
 void GraphAllocationPlan::begin_warmup() {
@@ -681,7 +894,7 @@ std::vector<std::pair<std::shared_ptr<Context>,StreamHandle>> GraphAllocationPla
         const auto [device,stream,size]=key;
         if(std::none_of(result.begin(),result.end(),[&](const auto& value) {
             return value.second.device_index()==device && value.second.stream()==stream;
-        }))result.emplace_back(bucket.context,StreamHandle(device,stream));
+        }))result.emplace_back(bucket.context,streams_.at({device,stream}));
     }
     return result;
 }
@@ -711,10 +924,11 @@ void GraphAllocationPlan::freeze() {
 }
 void GraphAllocationPlan::observe(Context& context,cudaStream_t stream,void* pointer,std::size_t bytes) {
     if(!pointer)return;
-    ensure_pool(context.shared_from_this(),stream);
+    auto owner = context.shared_from_this();
+    ensure_pool(owner,graph_stream(owner,stream));
     Key key{context.device(),stream,graph_size_class(bytes)};
     auto& bucket=buckets_[key];
-    if(!bucket.context)bucket.context=context.shared_from_this();
+    if(!bucket.context)bucket.context=std::move(owner);
     const auto first=events_.size();
     events_.push_back({key,first,true});
     try {
@@ -737,9 +951,9 @@ bool GraphAllocationPlan::release_pool(int device,cudaStream_t stream) noexcept 
     return owned_pools_.erase({device,stream})!=0;
 }
 void GraphAllocationPlan::add(const Miss& miss) {
-    Key key{miss.device,miss.stream,miss.bytes};
+    Key key{miss.stream.device_index(),miss.stream.stream(),miss.bytes};
     auto& bucket=buckets_[key];
-    if(!bucket.context)bucket.context=default_context(miss.device);
+    if(!bucket.context)bucket.context=miss.context;
     ensure_pool(bucket.context,miss.stream);
     bucket.peak=std::max(bucket.peak,miss.required);
 }
@@ -851,8 +1065,12 @@ void* Context::allocate(std::size_t bytes, cudaStream_t stream) {
                 // A failed bookkeeping allocation can only cause extra restore.
                 loan.touched.emplace_back(base,aligned);
                 loan.live.emplace(result,aligned);
-                loan.free.erase(best);
-                if(size>aligned)loan.free.emplace(base+aligned,size-aligned);
+                auto interval = loan.free.extract(best);
+                if (size > aligned) {
+                    interval.key() = base + aligned;
+                    interval.mapped() = size - aligned;
+                    loan.free.insert(std::move(interval));
+                }
                 reused=result;
             }
         }
@@ -865,16 +1083,20 @@ void* Context::allocate(std::size_t bytes, cudaStream_t stream) {
         return reused;
     }
     if(capture_pool_miss)throw Error("CUDA graph capture requested an un-warmed allocation of " + std::to_string(bytes) + " bytes");
-    if(strict_warmup_miss)throw GraphAllocationPlan::Miss(device_,allocation_stream,bytes,required_blocks);
-    if(GraphAllocationPlan::warming() && !resident_allocations && !pooled_allocation)
-        throw GraphAllocationPlan::Miss(device_,allocation_stream,graph_size_class(bytes),1);
+    if (strict_warmup_miss || (GraphAllocationPlan::warming() && !resident_allocations && !pooled_allocation)) {
+        auto owner = shared_from_this();
+        const auto size = strict_warmup_miss ? bytes : graph_size_class(bytes);
+        const auto count = strict_warmup_miss ? required_blocks : 1;
+        throw GraphAllocationPlan::Miss(owner,graph_stream(owner,allocation_stream),size,count);
+    }
     void* pointer = nullptr;
     const bool async=async_allocations_;
-    if(async && resident_allocations && !pooled_allocation) {
+    if(async && (resident_allocations || prefill_allocations) && !pooled_allocation) {
         // Pack the many small recurrent tensors into their own pages instead
         // of paying cudaMalloc's WDDM allocation granularity for every layer.
         std::lock_guard lock(allocation_budget_->graph_memory_mutex);
-        auto& memory=routed_weight_allocations?allocation_budget_->routed_weight_memory_pool:
+        auto& memory = !resident_allocations ? allocation_budget_->prefill_memory_pool :
+            routed_weight_allocations ? allocation_budget_->routed_weight_memory_pool :
             allocation_budget_->resident_memory_pool;
         if(!memory) {
             cudaMemPoolProps properties{};
@@ -885,6 +1107,13 @@ void* Context::allocate(std::size_t bytes, cudaStream_t stream) {
             try {
                 std::uint64_t threshold=std::numeric_limits<std::uint64_t>::max();
                 TYLOINFER_NATIVE_CUDA_CHECK(cudaMemPoolSetAttribute(memory,cudaMemPoolAttrReleaseThreshold,&threshold));
+                if (resident_allocations && routed_weight_allocations) {
+                    // Expert admission must not wait for a graph that is
+                    // itself waiting for this cache to supply the weights.
+                    int dependencies = 0;
+                    TYLOINFER_NATIVE_CUDA_CHECK(cudaMemPoolSetAttribute(
+                        memory, cudaMemPoolReuseAllowInternalDependencies, &dependencies));
+                }
                 allocation_budget_->graph_memory_pools.emplace(memory,false);
             } catch(...) {(void)cudaMemPoolDestroy(memory);memory=nullptr;throw;}
         }
@@ -971,8 +1200,15 @@ void Context::release(
                     else return;
                 } else {
                     const auto base=reinterpret_cast<std::uintptr_t>(pointer),size=it->second;
-                    auto entry=loan.free.emplace(base,size).first;
                     loan.live.erase(it);
+                    decltype(loan.free.begin()) entry;
+                    try {
+                        entry = loan.free.emplace(base,size).first;
+                    } catch (...) {
+                        // Keep the dirty interval and return the backing with
+                        // the lease even when this slice cannot be reused.
+                        return;
+                    }
                     if(entry!=loan.free.begin()) {
                         auto before=std::prev(entry);
                         if(before->first+before->second==entry->first) {
@@ -1032,6 +1268,13 @@ void Context::release(
 
 bool Context::has_graph_pool(cudaStream_t stream) const {
     std::lock_guard lock(graph_pool_mutex_);return graph_pools_.count(stream)!=0;
+}
+bool Context::retain_graph_pool(cudaStream_t stream) {
+    std::lock_guard lock(graph_pool_mutex_);
+    const auto found = graph_pools_.find(stream);
+    if (found == graph_pools_.end()) return false;
+    ++found->second.owners;
+    return true;
 }
 void Context::begin_graph_pool(cudaStream_t stream) {
     if (stream == nullptr) {
@@ -1143,6 +1386,7 @@ void Context::end_graph_pool(cudaStream_t stream) noexcept {
             std::lock_guard lock(graph_pool_mutex_);
             const auto found = graph_pools_.find(stream);
             if (found == graph_pools_.end()) return;
+            if (--found->second.owners) return;
             for (const auto& [bytes, pointers] : found->second.available)
                 for (void* pointer : pointers) graph_allocation_sizes_.erase(pointer);
             pool = std::move(found->second);

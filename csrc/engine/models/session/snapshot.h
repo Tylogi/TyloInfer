@@ -4,6 +4,7 @@
 #include "engine/models/deepseek_v4/snapshot.h"
 #include "engine/models/deepseek_v41/snapshot.h"
 #include "engine/models/glm_dsa/snapshot.h"
+#include "engine/models/hy4_flash/snapshot.h"
 #include "engine/models/qwen4_exp/snapshot.h"
 
 #include <memory>
@@ -21,6 +22,7 @@ enum class TextSessionStateKind : int {
     GlmDsa,
     Qwen4,
     DeepseekV41,
+    Hy4Flash,
 };
 
 struct MtpSessionState {
@@ -31,6 +33,7 @@ struct MtpSessionState {
     ::tyloi::Tensor last_target_hidden;
     int64_t cache_pos = 0;
     size_t bytes = 0;
+    std::optional<::tyloi::Device> last_target_hidden_destination;
 };
 
 using TextSessionPayload = std::variant<
@@ -40,7 +43,8 @@ using TextSessionPayload = std::variant<
     std::vector<tyloi::models::deepseek_v4::BlockSnapshot>,
     std::vector<tyloi::models::glm_dsa::BlockSnapshot>,
     tyloi::models::qwen4_exp::Snapshot,
-    tyloi::models::deepseek_v41::Snapshot>;
+    tyloi::models::deepseek_v41::Snapshot,
+    tyloi::models::hy4_flash::Snapshot>;
 
 struct TextSessionState {
     std::vector<int64_t> tokens;

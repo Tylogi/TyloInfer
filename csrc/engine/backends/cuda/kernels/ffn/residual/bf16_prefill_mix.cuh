@@ -181,9 +181,10 @@ __global__ __launch_bounds__(256,2) void gr_bf16_prefill_mix_kernel(
     auto inverse=rms.defined()?rms.contiguous(): ::tyloi::DenseTensor{};
     auto shape=input.sizes().vec();shape.back()=weight.size(0)/streams;
     auto output=::tyloi::cuda::empty(shape,input.options().dtype(::tyloi::kFloat32));
-    const auto stream=mfq_current_cuda_stream();
-    for(const auto& tensor:{x,w,norm,output,scale,inverse})if(tensor.defined())
-        tensor.record_stream(reinterpret_cast<std::uintptr_t>(stream));
+    const auto stream_handle = mfq_get_current_cuda_stream(input.get_device());
+    const auto stream = stream_handle.stream();
+    for (const auto& tensor : {x, w, norm, output, scale, inverse})
+        if (tensor.defined()) mfq_cuda_record_stream(tensor, stream_handle);
     const auto launch=[&](auto value,auto reconstruct) {
         using Value=decltype(value);
         constexpr bool rebuild=decltype(reconstruct)::value;

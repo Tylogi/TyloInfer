@@ -48,7 +48,7 @@ struct Input {
 
 struct PrefillOptions {
     std::int64_t tokens = 0, compute = 0, first = 0, last = 0;
-    bool transformed = false, retained = false, routed = false, coordinated = false, split = false;
+    bool transformed = false, retained = false;
     bool raw_host = false;
 };
 
@@ -78,9 +78,10 @@ struct DecodeOptions {
     enum class Projection { hidden_only, hidden, logits, greedy };
     enum class Readout { none, greedy, verification };
     Projection projection = Projection::hidden_only;
-    bool routed = false, compact_sampling = false, enabled = true;
+    bool compact_sampling = false, enabled = true;
     std::int64_t reserve_until = 0;
     Readout readout = Readout::none;
+    std::size_t replay_growth = 0;
 };
 
 struct Decoded {
@@ -108,6 +109,7 @@ struct Prepared {
     bool transformed() const noexcept {
         return (embeddings && embeddings.defined()) ||
             (positions && positions.defined()) ||
+            (image_mask && image_mask.defined()) ||
             decode_position_delta != 0;
     }
 };

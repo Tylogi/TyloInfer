@@ -193,7 +193,7 @@ def tiny_checkpoint(tmp_path):
     tokenizers = pytest.importorskip("tokenizers")
     from safetensors.torch import save_file
 
-    from runtime.lfm3_reference import Lfm3TextReference
+    from tyloinfer.runtime.lfm3_reference import Lfm3TextReference
 
     data = config()
     # A real tokenizer and real random safetensors, not a mocked forward.

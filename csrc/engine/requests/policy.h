@@ -7,6 +7,8 @@
 
 namespace tyloi::engine {
 
+void require_cached_prefix(std::size_t minimum, std::size_t restored);
+
 struct GenerationConfig {
     std::int64_t prefill_chunk_size = 2048;
 };

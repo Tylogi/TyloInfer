@@ -45,14 +45,19 @@ IndexedJobs make_indexed_jobs(
         std::span<const ::tyloi::encoding::TqTensor> down,
         const std::vector<std::vector<std::int64_t>>& slots,
         std::size_t begin, std::int64_t routes, std::int64_t input,
-        std::int64_t hidden, std::int64_t output, bool wide) {
+        std::int64_t hidden, std::int64_t output, bool wide, std::size_t max_rows) {
     IndexedTiles gate_up, down_tiles;
     WideTiles wide_tiles;
     std::vector<TrellisIndexedWidePairJob> wide_gate_up;
-    for (std::size_t i = 0; i < gate.size(); ++i) {
+    const bool prepare_gate_up = !gate.empty();
+    const bool prepare_down = !down.empty();
+    const auto short_rows = std::min<std::size_t>(4, max_rows);
+    const auto wide_rows = std::min<std::size_t>(8, max_rows);
+    const bool wide_down = wide && wide_rows > short_rows;
+    for (std::size_t i = 0; i < std::max(gate.size(), down.size()); ++i) {
         const auto& rows = slots[begin + i];
-        const auto complete = wide ? rows.size() / 8 * 8 : 0;
-        for (std::size_t start = 0; start < complete; start += 8) {
+        const auto complete = wide && wide_rows == 8 ? rows.size() / 8 * 8 : 0;
+        for (std::size_t start = 0; prepare_gate_up && start < complete; start += 8) {
             TrellisIndexedWidePairJob job{};
             job.weight = tyloi::cuda::tq::view(gate[i]);
             job.second = tyloi::cuda::tq::view(up[i]);
@@ -65,13 +70,15 @@ IndexedJobs make_indexed_jobs(
             wide_gate_up.push_back(job);
         }
         // Keep incomplete MMA groups in the short SIMT kernel.
-        auto chunks = (rows.size() - complete + 3) / 4;
-        for (std::size_t start = complete; start < rows.size(); --chunks) {
+        auto chunks = (rows.size() - complete + short_rows - 1) / short_rows;
+        for (std::size_t start = complete; (prepare_gate_up || !wide_down) && start < rows.size(); --chunks) {
             const auto tile = (rows.size() - start + chunks - 1) / chunks;
             TrellisIndexedProjectionJob gu{}, dn{};
-            gu.weight = tyloi::cuda::tq::view(gate[i]);
-            gu.second = tyloi::cuda::tq::view(up[i]);
-            dn.weight = tyloi::cuda::tq::view(down[i]);
+            if (prepare_gate_up) {
+                gu.weight = tyloi::cuda::tq::view(gate[i]);
+                gu.second = tyloi::cuda::tq::view(up[i]);
+            }
+            if (prepare_down && !wide_down) dn.weight = tyloi::cuda::tq::view(down[i]);
             gu.count = dn.count = int(tile);
             for (int t = 0; t < gu.count; ++t) {
                 const auto slot = rows[start + t];
@@ -80,12 +87,12 @@ IndexedJobs make_indexed_jobs(
                 dn.input_offsets[t] = slot * hidden;
                 dn.output_offsets[t] = slot * output;
             }
-            gate_up[tile - 1].push_back(gu);
-            if (!wide) down_tiles[tile - 1].push_back(dn);
+            if (prepare_gate_up) gate_up[tile - 1].push_back(gu);
+            if (prepare_down && !wide_down) down_tiles[tile - 1].push_back(dn);
             start += tile;
         }
-        if (wide) {
-            auto down_chunks = (rows.size() + 7) / 8;
+        if (prepare_down && wide_down) {
+            auto down_chunks = (rows.size() + wide_rows - 1) / wide_rows;
             for (std::size_t start = 0; start < rows.size(); --down_chunks) {
                 const auto tile = (rows.size() - start + down_chunks - 1) / down_chunks;
                 TrellisIndexedWideProjectionJob job{};

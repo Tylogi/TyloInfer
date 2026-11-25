@@ -4,6 +4,7 @@
 #include "engine/models/prepare.h"
 
 #include "constraint.h"
+#include "hf_tokenizer.h"
 #include "policy.h"
 #include "tokenizer.h"
 
@@ -117,8 +118,10 @@ std::unique_ptr<TextProcessor> TextProcessor::load(const ModelSource& source,
         result = std::make_unique<TextProcessor>(std::vector<std::uint8_t>(
             reinterpret_cast<const std::uint8_t*>(bytes.data()),
             reinterpret_cast<const std::uint8_t*>(bytes.data()) + bytes.size()), vocabulary, model_type);
-    } else {
+    } else if (!tokenizer_path.empty()) {
         result = std::make_unique<TextProcessor>(tokenizer_path, vocabulary, model_type);
+    } else {
+        result = std::make_unique<TextProcessor>(hf_tokenizer_gguf(source), vocabulary, model_type);
     }
     if (!decision) return result;
     auto& spec = result->impl_->decision.emplace(*decision);
@@ -196,6 +199,7 @@ InferenceRequest TextProcessor::prepare(
     work.stops = std::move(input.stops);
 
     std::string prompt = std::move(input.prompt);
+    std::vector<std::int64_t> system_prefix;
     bool parse_special = false;
     if (input.chat) {
         if (!input.chat_input) {
@@ -255,6 +259,29 @@ InferenceRequest TextProcessor::prepare(
                     work.cache_plan.stable_prefix_tokens = impl_->tokenizer->tokenize(
                         prompt.substr(0, prompt.size() - policy.first.size()), true).size();
             }
+            if (input.prefix_cache_enabled && !input.media && !input.benchmark_prompt_tokens &&
+                    (impl_->model_type == "qwen4_exp" || impl_->model_type == "qwen4")) {
+                const auto end = std::find_if(inputs.messages.begin(), inputs.messages.end(),
+                    [](const auto& message) { return message.role != "system"; });
+                if (end != inputs.messages.begin() && end != inputs.messages.end()) {
+                    // Recurrent state can only be restored at a captured boundary.
+                    // Re-render the system messages with the same tools and options.
+                    inputs.messages.erase(end, inputs.messages.end());
+                    const auto continuation = inputs.continue_final_message;
+                    inputs.continue_final_message = COMMON_CHAT_CONTINUATION_NONE;
+                    inputs.add_generation_prompt = false;
+                    inputs.grammar.clear();
+                    inputs.json_schema.clear();
+                    try {
+                        const auto prefix = common_chat_templates_apply(impl_->templates.get(), inputs).prompt;
+                        if (!prefix.empty() && prompt.starts_with(prefix))
+                            system_prefix = impl_->tokenizer->tokenize(prefix, true);
+                    } catch (const std::exception&) {
+                        // Some templates require a user message.
+                    }
+                    inputs.continue_final_message = continuation;
+                }
+            }
             work.token_constraint = make_chat_token_constraint(
                 *impl_->tokenizer, params);
             work.chat_parser.format = params.format;
@@ -299,10 +326,18 @@ InferenceRequest TextProcessor::prepare(
         work.cache_plan.stable_prefix_tokens = work.prompt.size();
     if (!input.chat) work.cache_plan.cache_output_tokens = true;
     models::prepare_prefix(impl_->model_type, *impl_->tokenizer, input, work);
+    if (!system_prefix.empty()) {
+        const auto mismatch = std::mismatch(system_prefix.begin(), system_prefix.end(),
+            work.prompt.begin(), work.prompt.end());
+        work.cache_plan.system_prefix_tokens = std::min(
+            static_cast<std::size_t>(mismatch.first - system_prefix.begin()),
+            work.cache_plan.stable_prefix_tokens);
+    }
 
     if (!input.prefix_cache_enabled) {
         work.cache_plan.stable_prefix_tokens = 0;
         work.cache_plan.cache_output_tokens = false;
+        work.cache_plan.system_prefix_tokens = 0;
     }
     if (input.media) {
         const auto suffix_tokens = work.prompt.size() - std::min(

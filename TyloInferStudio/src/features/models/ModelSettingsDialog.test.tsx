@@ -4,10 +4,10 @@ import { ModelSettingsDialog } from './ModelSettingsDialog';
 import { DEFAULT_LOAD_CONTEXT } from './loadContextDefaults';
 import type { useModelCatalog } from './useModelCatalog';
 
-vi.mock('../../app/RuntimeProvider', () => ({ useRuntime: () => ({ refreshRuntime: vi.fn() }) }));
+vi.mock('../../app/RuntimeProvider', () => ({ useRuntime: () => ({ refreshRuntime: vi.fn(), runtime: { source: 'native-instances' } }) }));
 vi.mock('../settings/SettingsProvider', () => ({ useSettings: () => ({ tr: (_zh: string, en: string) => en }) }));
 
-it('shows native instance policies as read-only and never mounts unsupported context controls', () => {
+it('allows live residency changes while keeping KV configuration for the next load', () => {
   const fetchMock = vi.fn();
   vi.stubGlobal('fetch', fetchMock);
   const catalog = {
@@ -16,17 +16,17 @@ it('shows native instance policies as read-only and never mounts unsupported con
     modelSettingsTriggerRef: { current: null }, setSettingsModel: vi.fn(),
   } as unknown as ReturnType<typeof useModelCatalog>;
   render(<ModelSettingsDialog catalog={catalog} />);
-  expect(screen.getByText(/cannot change context or KV/)).toBeInTheDocument();
+  expect(screen.getByText(/Set the next-load context size/)).toBeInTheDocument();
   fireEvent.click(screen.getByRole('tab', { name: 'Residency and device' }));
-  expect(screen.getByText(/cannot update residency/)).toBeInTheDocument();
-  expect(screen.getByRole('switch', { name: 'Pin in memory' })).toBeDisabled();
+  expect(screen.getByText(/Applies immediately to this running instance/)).toBeInTheDocument();
+  expect(screen.getByRole('switch', { name: 'Pin in memory' })).toBeEnabled();
   expect(screen.getByRole('combobox', { name: 'Idle unload' })).toBeDisabled();
   expect(screen.getByRole('button', { name: 'Apply' })).toBeDisabled();
   expect(fetchMock).not.toHaveBeenCalled();
 });
 
 it('retains saved unsupported KV preferences and allows explicitly restoring Automatic', () => {
-  const fetchMock = vi.fn();
+  const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) });
   vi.stubGlobal('fetch', fetchMock);
   const change = vi.fn();
   const catalog = {
@@ -37,8 +37,8 @@ it('retains saved unsupported KV preferences and allows explicitly restoring Aut
     loadPinned: false, loadIdleTtl: null,
   } as unknown as ReturnType<typeof useModelCatalog>;
   render(<ModelSettingsDialog catalog={catalog} />);
-  expect(screen.getAllByText(/Saved manual KV settings cannot be applied/)[0]).toBeVisible();
+  expect(screen.getByText(/cannot apply the saved manual KV settings/)).toBeVisible();
   fireEvent.click(screen.getByRole('checkbox', { name: 'Automatic' }));
   expect(change).toHaveBeenCalledWith(expect.objectContaining({ automatic: true, ssd_kv: true }));
-  expect(fetchMock).not.toHaveBeenCalled();
+  expect(fetchMock.mock.calls.every(([, request]) => !request?.method)).toBe(true);
 });

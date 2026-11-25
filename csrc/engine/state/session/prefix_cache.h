@@ -43,6 +43,11 @@ public:
         const std::vector<std::int64_t>& token_ids,
         std::string_view extra_key = {},
         bool record_query = true);
+    // Select the longest matched prefix whose final page is a checkpoint.
+    // Only endpoints with more tokens than better_than are probed.
+    PrefixMatch match_checkpoint(
+        const std::vector<std::int64_t>& token_ids, std::string_view extra_key,
+        std::size_t better_than, const std::function<bool(const BlockHash&)>& is_checkpoint);
     void record_match(std::size_t matched_tokens);
 
     BlockHash store(
@@ -63,6 +68,10 @@ public:
     PrefixBlockStore blocks;
 
 private:
+    PrefixMatch match_full(const std::vector<std::int64_t>& token_ids, std::string_view extra_key);
+    bool append_tail(PrefixMatch& match, const std::vector<std::int64_t>& token_ids,
+        std::string_view extra_key, std::size_t better_than,
+        const std::function<bool(const BlockHash&)>& is_checkpoint = {});
     std::atomic<std::uint64_t> queries_{0};
     std::atomic<std::uint64_t> hits_{0};
     std::atomic<std::uint64_t> hit_tokens_{0};

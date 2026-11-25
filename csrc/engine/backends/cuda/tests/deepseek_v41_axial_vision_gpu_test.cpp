@@ -1,7 +1,10 @@
-#include "execution_fixture.h"
-#include "engine/models/common/vision/axial_patch_vision.h"
-
-#include "engine/models/source.h"
+#include "engine/backends/cuda/executor/executor.h"
+#include "engine/models/deepseek_v41/axial_patch_encoder.h"
+#include "engine/models/source/model.h"
+#include "engine/ops/ops.h"
+#include "engine/weights/cache/cache.h"
+#include "engine/weights/cache/workspace.h"
+#include "engine/weights/loader.h"
 
 #include <cuda_runtime.h>
 
@@ -143,7 +146,11 @@ int main(int argc, char** argv) try {
     }
     const auto arguments = parse(argc, argv);
     auto source = tyloi::open_model_source(arguments.model);
-    TestExecution execution;
+    const tyloi::Device device{tyloi::kCUDA, 0};
+    tyloi::cuda::Executor execution({}, device.index);
+    auto scope = execution.enter();
+    tyloi::weights::Cache weights;
+    const auto loader = weights.loader(*source, {}, {.target = device});
     tyloi::cuda::axial_patch_vision::Config config{
         arguments.hidden,
         arguments.layers,
@@ -157,7 +164,7 @@ int main(int argc, char** argv) try {
     };
     auto tower =
         tyloi::cuda::axial_patch_vision::CudaAxialPatchVisionTower::load(
-            execution, *source, config);
+            loader, config);
     const auto values = read_floats(arguments.patches);
     const auto expected =
         static_cast<std::size_t>(arguments.height) * arguments.width *
@@ -166,7 +173,7 @@ int main(int argc, char** argv) try {
         throw std::invalid_argument(
             "patch file size disagrees with the requested grid");
     }
-    auto patches = tyloi::cuda::from_blob(
+    auto patches = tyloi::ops::from_blob(
                        const_cast<float*>(values.data()),
                        {static_cast<std::int64_t>(arguments.height) *
                             arguments.width,
@@ -174,14 +181,19 @@ int main(int argc, char** argv) try {
                        tyloi::TensorOptions()
                            .dtype(tyloi::kFloat32)
                            .device(tyloi::kCPU))
-                       .clone()
-                       .to(tyloi::kCUDA);
-    auto encoded = tower.encode(
-        execution, std::move(patches), arguments.height, arguments.width);
-    auto host = encoded.to(
-                          tyloi::kCPU,
-                          tyloi::kFloat32)
-                    .contiguous();
+                       .relocated(device);
+    auto steps = tower.encode_steps(std::move(patches), arguments.height, arguments.width);
+    tyloi::weights::Loan loan(weights);
+    tyloi::Tensor encoded;
+    while (auto step = steps.next()) {
+        if (step.workspace) {
+            const auto work = *step.workspace;
+            if (work.bytes) loan.begin(work.bytes);
+            else loan.finish(*work.output);
+        } else if (step.value) encoded = std::move(*step.value);
+    }
+    if (!encoded) throw std::runtime_error("axial vision produced no output");
+    auto host = encoded.dense().to(tyloi::kFloat32).to(tyloi::Device{tyloi::kCPU}).contiguous();
     if (host.dim() != 2 || host.size(1) != config.output_hidden) {
         throw std::runtime_error(
             "axial vision output geometry mismatch");

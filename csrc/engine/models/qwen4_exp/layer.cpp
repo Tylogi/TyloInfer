@@ -25,7 +25,7 @@ Tensor feed_forward(const Ffn& ffn, const Tensor& input, std::int64_t projection
         prefill_offset, prefill_rows ? prefill_rows : source.size(0), weights.activation, prefill_rows != 0);
     const ops::ExpertSpec spec{weights.activation, weights.swiglu_limit, weights.layer};
     auto output = ops::Ffn::routed_shared(source, selected.weights, batch,
-        weights.shared.gate_up, weights.shared.down, source, weights.shared_gate,
+        weights.shared.gate_up(), weights.shared.down(), source, weights.shared_gate,
         spec, projection_rows);
     return ops::reshape(output, shape);
 }

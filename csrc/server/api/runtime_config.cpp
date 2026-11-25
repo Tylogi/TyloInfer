@@ -88,17 +88,13 @@ void profile_load(const Services& services, const httplib::Request& request, htt
         throw ApiError(400, "invalid_request", "allow_drift must be a boolean");
     const auto profile = profiles.load_request(normalize_uuid(request.matches[1]), body.value("allow_drift", false));
     const auto& load = profile.request;
-    LoadOptions options;
-    options.context_size = load.contains("context_size") && !load["context_size"].is_null()
-        ? load["context_size"].get<std::int64_t>()
-        : policy_context_size(profile.artifact, policies.context_policy());
+    const auto options = model_load_options(profile.artifact, policies, load, services.backend, services.ssd_kv_directory);
     LoadPolicy policy;
     policy.pin = load.value("pin", false);
     if (load.contains("idle_ttl_seconds") && !load["idle_ttl_seconds"].is_null())
         policy.idle_ttl = std::chrono::seconds(load["idle_ttl_seconds"].get<std::int64_t>());
     if (policy.pin && policy.idle_ttl)
         throw ApiError(400, "invalid_request", "pinned instances cannot have an idle timeout");
-    policy.mtp_enabled = policies.inference_policy().at("mtp_enabled").get<bool>();
     const auto operation = submit_model_load(services.jobs, services.instances, profile.artifact.id, options, policy, load);
     accept(response, operation);
 }

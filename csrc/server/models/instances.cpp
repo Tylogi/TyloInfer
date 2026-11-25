@@ -4,6 +4,7 @@
 #include "runtime_profile.h"
 #include "instance.h"
 #include "engine/models/source/model.h"
+#include "engine/requests/hf_tokenizer.h"
 
 #include <algorithm>
 #include <system_error>
@@ -36,12 +37,13 @@ InstanceInfo EngineInstance::snapshot() const {
     const auto execution = engine_->snapshot();
     const auto state = close_failed_ || !execution.status.healthy ? InstanceInfo::State::failed :
         stopping_ ? InstanceInfo::State::unloading : InstanceInfo::State::loaded;
-    return {state, id, model, artifact_id, backend, engine_->info(), execution, policy_};
+    return {state, id, model, artifact_id, backend, engine_->info(), execution, policy_, sampling_.max_tokens};
 }
 
 std::shared_ptr<engine::Output> EngineInstance::submit(engine::EngineRequest request) {
     std::lock_guard guard(admission_);
     if (!accepting_ || stopping_) throw ModelError(ModelError::Kind::stopping, "model_stopping", "engine instance is stopping");
+    if (mtp_enabled_ && !mtp_enabled_->load(std::memory_order_relaxed)) request.input.sampling.enable_mtp = false;
     last_activity_ = engine::Clock::now();
     auto lifetime = std::make_shared<RequestLifetime>();
     lifetime->instance = shared_from_this();
@@ -80,19 +82,28 @@ void LoadControl::checkpoint(Phase phase) const {
     check();
 }
 
-EngineInstances::EngineInstances(ModelCatalog& catalog, Storage& storage, EngineFactory factory)
-    : catalog_(catalog), storage_(storage), factory_(std::move(factory)), aliases_(read_aliases()) {}
+EngineInstances::EngineInstances(ModelCatalog& catalog, Storage& storage, EngineFactory factory, LoadDefaults defaults,
+        std::shared_ptr<const std::atomic_bool> mtp_enabled)
+    : catalog_(catalog), storage_(storage), factory_(std::move(factory)), load_defaults_(std::move(defaults)),
+      mtp_enabled_(std::move(mtp_enabled)), aliases_(read_aliases()) {}
 EngineInstances::~EngineInstances() { try { shutdown(); } catch (...) {} }
 
 EngineInstances::Support EngineInstances::support(const ModelCatalog::Artifact& artifact) const {
     if (!artifact.complete) return {false, artifact.error};
+    if (artifact.asset_kind != "model") return {false, "companion tables do not run as standalone models"};
     if (!factory_.load) return {false, "this server has no model execution backend"};
+    if (artifact.architecture == "lfm3_d1") {
+        if (!factory_.d1_decisions) return {false, "D1 is unavailable on this backend"};
+        if (artifact.format == "hf" && !std::filesystem::is_regular_file(artifact.path / "tokenizer.gguf"))
+            return {false, "Native D1 needs tokenizer.gguf beside the HF checkpoint"};
+        return {true, {}};
+    }
     try {
         auto source = tyloi::open_model_source(artifact.path);
         if (!factory_.unavailable_reason) return {false, "execution backend does not provide a support query"};
         auto reason = factory_.unavailable_reason(*source);
         if (!reason.empty()) return {false, std::move(reason)};
-        if (!source->has_asset(tyloi::kTokenizerGgufAsset) && !source->has_asset("__mfq_asset__/hf/tokenizer.json"))
+        if (!source->has_asset(tyloi::kTokenizerGgufAsset) && !engine::has_embedded_hf_tokenizer(*source))
             return {false, "model has no native tokenizer assets"};
         return {true, {}};
     } catch (const std::exception&) { return {false, "execution support could not be determined"}; }
@@ -113,7 +124,9 @@ std::shared_ptr<EngineInstance> EngineInstances::acquire(const std::string& mode
         std::lock_guard guard(mutex_);
         for (const auto& [name, alias] : aliases_) if (alias == model) { source = name; break; }
     }
-    return open(catalog_.resolve(source), {}, {}, {}, true, cancelled);
+    const auto artifact = catalog_.resolve(source);
+    const auto [options, policy] = load_defaults_ ? load_defaults_(artifact) : std::pair{LoadOptions{}, LoadPolicy{}};
+    return open(artifact, options, {}, policy, true, cancelled);
 }
 
 std::shared_ptr<EngineInstance> EngineInstances::open(const ModelCatalog::Artifact& artifact, LoadOptions options,
@@ -158,8 +171,10 @@ std::shared_ptr<EngineInstance> EngineInstances::create(const ModelCatalog::Arti
     if (!factory_.load) throw ModelError(ModelError::Kind::unavailable, "backend_unavailable", "this server has no model execution backend");
     const auto supported = support(artifact);
     if (!supported.supported) throw ModelError(ModelError::Kind::invalid, "model_not_loadable", supported.reason);
+    if (artifact.gguf_companion_required && options.gguf_companions.empty())
+        throw ModelError(ModelError::Kind::invalid, "gguf_companion_required", "select the GGUF companion table for this checkpoint");
     const auto capacity = artifact.context_capacity.value_or(2147483647);
-    if (options.context_size < 0 || options.context_size > capacity)
+    if (options.context_size < 0 || (!options.yarn_context_extension && options.context_size > capacity))
         throw ModelError(ModelError::Kind::invalid, "invalid_request", "model loading options are outside their supported ranges");
     if (policy.idle_ttl && (policy.pin || policy.idle_ttl->count() < 1))
         throw ModelError(ModelError::Kind::invalid, "invalid_request", "idle timeout requires an unpinned model and a positive duration");
@@ -181,9 +196,7 @@ std::shared_ptr<EngineInstance> EngineInstances::create(const ModelCatalog::Arti
     if (!engine) throw std::runtime_error("engine factory returned no engine");
     auto instance = std::make_shared<EngineInstance>(artifact, factory_.backend, std::move(engine));
     instance->policy_ = policy;
-    // shortcut: the inference policy only lowers the instance default; a request that names
-    // enable_mtp explicitly still wins, until per-request policy application lands with the runtime work package.
-    if (!policy.mtp_enabled) instance->sampling_.enable_mtp = false;
+    instance->mtp_enabled_ = mtp_enabled_;
     try {
         control.checkpoint(LoadControl::Phase::initializing);
         if (stopping_) throw ModelError(ModelError::Kind::stopping, "server_stopping", "server is stopping");

@@ -1,3 +1,4 @@
+#include "../ffn/residual/bf16_activation.cuh"
 #include "dense.h"
 #include "engine/backends/cuda/native/context.h"
 #include <stdexcept>
@@ -157,67 +158,14 @@ __global__ void __launch_bounds__(128) dense_bf16_projection_kernel(
     }
 }
 
-template<class Input>
-__device__ __forceinline__ float4 gr_dense_input4(const Input* input) {
-    if constexpr(std::is_same_v<Input,float>)return *reinterpret_cast<const float4*>(input);
-    else {
-        const uint2 x=*reinterpret_cast<const uint2*>(input);
-        return make_float4(__half2float(__ushort_as_half(x.x)),__half2float(__ushort_as_half(x.x>>16)),
-            __half2float(__ushort_as_half(x.y)),__half2float(__ushort_as_half(x.y>>16)));
-    }
-}
-__device__ __forceinline__ float4 gr_dense_weight4(const uint16_t* weight) {
-    const uint2 w=*reinterpret_cast<const uint2*>(weight);
-    return make_float4(__uint_as_float(w.x<<16),__uint_as_float(w.x&0xffff0000u),
-        __uint_as_float(w.y<<16),__uint_as_float(w.y&0xffff0000u));
-}
-__device__ __forceinline__ float gr_dense_dot4(float sum,float4 w,float4 x) {
-    sum=fmaf(w.x,x.x,sum);sum=fmaf(w.y,x.y,sum);
-    sum=fmaf(w.z,x.z,sum);return fmaf(w.w,x.w,sum);
-}
 template<int Rows,class Input>
 __global__ void __launch_bounds__(Rows==1?128:256) gr_bf16_down_kernel(
         const Input* input,const uint16_t* weight,float* output,int width,int rank,int streams,
         const uint16_t* injection,float* injection_output) {
     const bool injecting=int(blockIdx.x)>=rank;
-    const int row=injecting?int(blockIdx.x)-rank:int(blockIdx.x),tid=threadIdx.x,lane=tid&31,warp=tid>>5;
-    const auto* matrix=injecting?injection:weight;
-    // Preserve the singleton's accumulation order. Multiple independent rows
-    // use more warps to shorten each thread's serial projection loop.
-    constexpr int threads=Rows==1?128:256,warps=threads/32;
-    float sums[Rows]{};
-    if(width%4==0 && reinterpret_cast<std::uintptr_t>(input)%(4*sizeof(Input))==0 &&
-            reinterpret_cast<std::uintptr_t>(matrix)%8==0)for(int column=tid*4;column<width;column+=threads*4) {
-        const float4 w=gr_dense_weight4(matrix+size_t(row)*width+column);
-        #pragma unroll
-        for(int m=0;m<Rows;++m)sums[m]=gr_dense_dot4(sums[m],w,
-            gr_dense_input4(input+size_t(m)*width+column));
-    }else for(int column=tid;column<width;column+=threads) {
-        const float w=__uint_as_float(uint32_t(matrix[size_t(row)*width+column])<<16);
-        #pragma unroll
-        for(int m=0;m<Rows;++m)sums[m]=fmaf(w,float(input[size_t(m)*width+column]),sums[m]);
-    }
-    __shared__ float partial[Rows][warps];
-    #pragma unroll
-    for(int m=0;m<Rows;++m) {
-        #pragma unroll
-        for(int offset=16;offset>0;offset>>=1)sums[m]+=__shfl_down_sync(0xffffffffu,sums[m],offset);
-        if(lane==0)partial[m][warp]=sums[m];
-    }
-    __syncthreads();
-    if(tid<Rows) {
-        float sum;
-        if constexpr(warps==4)sum=(partial[tid][0]+partial[tid][2])+(partial[tid][1]+partial[tid][3]);
-        else {
-            const float s0=partial[tid][0]+partial[tid][4],s1=partial[tid][1]+partial[tid][5];
-            const float s2=partial[tid][2]+partial[tid][6],s3=partial[tid][3]+partial[tid][7];
-            sum=(s0+s2)+(s1+s3);
-        }
-        const float low=__fdiv_rn(sum,float(streams));
-        const float gate=1.f/(1.f+expf(-low));
-        if(injecting)injection_output[size_t(tid)*streams+row]=__fmul_rn(2.f,gate);
-        else output[size_t(tid)*rank+row]=__fmul_rn(low,gate);
-    }
+    const int row=injecting?int(blockIdx.x)-rank:int(blockIdx.x);
+    tyloi::cuda::detail::gr_bf16_activated_row<Rows>(input,injecting?injection:weight,
+        injecting?injection_output:output,width,injecting?streams:rank,streams,row,injecting);
 }
 template<int Rows,class Normalized>
 __global__ void __launch_bounds__(256) gr_bf16_up_mix_kernel(
@@ -244,8 +192,8 @@ __global__ void __launch_bounds__(256) gr_bf16_up_mix_kernel(
                     __uint_as_float(packed.w<<16),__uint_as_float(packed.w&0xffff0000u));
                 #pragma unroll
                 for(int m=0;m<Rows;++m) {
-                    sums[m]=gr_dense_dot4(sums[m],w0,gr_dense_input4(input+size_t(m)*rank+begin));
-                    sums[m]=gr_dense_dot4(sums[m],w1,gr_dense_input4(input+size_t(m)*rank+begin+4));
+                    sums[m]=tyloi::cuda::detail::gr_dense_dot4(sums[m],w0,tyloi::cuda::detail::gr_dense_input4(input+size_t(m)*rank+begin));
+                    sums[m]=tyloi::cuda::detail::gr_dense_dot4(sums[m],w1,tyloi::cuda::detail::gr_dense_input4(input+size_t(m)*rank+begin+4));
                 }
             }else for(int k=part;k<rank;k+=8) {
                 const float w=__uint_as_float(uint32_t(weight[size_t(row)*rank+k])<<16);
@@ -599,8 +547,8 @@ namespace {
     if(reinterpret_cast<std::uintptr_t>(w.data_ptr())%16)w=w.clone();
     auto shape=input.sizes().vec();shape.back()=weight.size(0);
     auto output=::tyloi::cuda::empty(shape,input.options().dtype(::tyloi::kFloat32));
-    const auto stream=mfq_current_cuda_stream();
-    for(const auto& tensor:{x,w,output})tensor.record_stream(reinterpret_cast<std::uintptr_t>(stream));
+    const auto stream = mfq_get_current_cuda_stream(input.get_device());
+    for (const auto& tensor : {x, w, output}) mfq_cuda_record_stream(tensor, stream);
     auto& blas=tyloi::cuda::default_context(input.get_device())->blas();blas.set_stream(stream);
     const float alpha=1.f,beta=0.f;
     const auto status=cublasGemmEx(blas.get(),CUBLAS_OP_T,CUBLAS_OP_N,int(weight.size(0)),int(rows),int(weight.size(1)),

@@ -50,6 +50,8 @@ struct Pool {
     bool wide_positions, compact;
     double attention_factor;
     PoolType type;
+    const int64_t* first_position = nullptr;
+    bool complete_only = false;
 };
 
 void pool(const Pool&, cudaStream_t);

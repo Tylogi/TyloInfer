@@ -1,7 +1,7 @@
 #include "qsa_reader_fixture.h"
-#include "engine/weights/encoding/qsa_ram_store.h"
+#include "engine/state/kv/qsa/ram_store.h"
 #include "engine/state/disk_budget.h"
-#include "engine/weights/encoding/file_read_window.h"
+#include "engine/weights/encoding/readers/window.h"
 #if defined(TYLOINFER_TEST_PREFIX_BORROW)
 #include "engine/state/session/prefix_cache.h"
 #endif
@@ -1089,6 +1089,39 @@ int main(int argc,char** argv)try {
     assert(no_prefix.backing(0)->store==session);
     assert(no_prefix.read(0,0)->key[0]==9 && !no_prefix.resident(0));
     assert(no_prefix.stats().prefix_reused_bytes==0);
+    {
+        auto affine8=fixed;
+        affine8.pressure.canonical_tier=tq::RamKvTier::Affine8;
+        affine8.pressure.adaptive_precision=false;
+        const auto unexpected_encode=[](const auto&, auto)->std::vector<tq::RamKvImagePtr> {
+            throw std::logic_error("Fixed INT8 KV invoked the re-encoder");
+        };
+        tq::RamKvStore source(affine8,allocate,unexpected_encode,[](const auto&){});
+        for(unsigned i=0;i<4;++i)source.append(image(31+i,512,254),{1024,512,256},i);
+        if(!source.maintain(1024).fits() || source.stats().tokens[1]!=8 || source.stats().tokens[3]!=8)
+            throw std::runtime_error("Fixed INT8 fixture did not fill its RAM and SSD tiers");
+        for(std::size_t id=0;id<2;++id) {
+            source.touch({id},100+id);
+            const auto cold=source.source(id);
+            if(cold.tier!=tq::RamKvTier::Ssd || !cold.backing || cold.backing->tier!=tq::RamKvTier::Affine8)
+                throw std::runtime_error("Fixed INT8 fixture did not retain an Affine8 SSD block");
+            const auto packed=source.read_cpu(cold);
+            source.admit_read(id,cold.generation,packed,1024);
+            const auto hot=source.resident(id);
+            const auto victim=source.source(id+2);
+            const auto usage=source.stats();
+            if(!hot || hot->key[0]!=31+id || hot->key_bits!=254 || victim.image ||
+                    victim.tier!=tq::RamKvTier::Ssd || !victim.backing ||
+                    victim.backing->tier!=tq::RamKvTier::Affine8 || usage.ram_bytes!=1024 ||
+                    usage.tokens!=std::array<std::uint64_t,4>{0,8,0,8} || usage.promoted_blocks!=id+1)
+                throw std::runtime_error("Fixed INT8 admission evicted the wrong LRU entry or changed tier accounting");
+        }
+        const auto snapshot=source.snapshot(4);
+        tq::RamKvStore restored(affine8,allocate,unexpected_encode,[](const auto&){});
+        restored.restore(*snapshot,0,false);
+        const auto recalled=restored.read(3,0,false);
+        assert(restored.stats().tokens[3]==16 && recalled->key_bits==254 && recalled->key[0]==34);
+    }
     // New online blocks accumulate in Affine8. A TQ4 target consumes one
     // complete2048-token batch and leaves the partial next batch untouched.
     tq::RamKvStoreConfig batched;batched.pressure.canonical_tier=tq::RamKvTier::Tq4;

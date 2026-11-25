@@ -10,7 +10,7 @@
 namespace tyloi::cuda::deepseek_v41 {
 
 std::unique_ptr<tyloi::models::Mtp> load_components(
-        Model& model, const tyloi::weights::Loader& weights, bool load_optional_components
+        Model& model, const tyloi::weights::Loader& weights, bool load_optional_components, bool native_predictor
         ) {
     if (!load_optional_components) return {};
     for (const auto& component : model.graph.components)
@@ -21,7 +21,7 @@ std::unique_ptr<tyloi::models::Mtp> load_components(
             deepseek_v41_runtime::Vision::load(model.source, weights,
                 model.config));
     }
-    if (!model.graph.has_component("predictor")) return {};
+    if (!native_predictor || !model.graph.has_component("predictor")) return {};
     if (!(model.supports_suffix_speculation() && model.tables.engram_parameters))
         throw std::runtime_error("invalid DeepSeek-V4.1 DSpark model");
     return deepseek_v41_runtime::load_dspark_if_present(

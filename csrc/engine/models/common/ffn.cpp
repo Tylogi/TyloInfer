@@ -8,18 +8,18 @@ namespace tyloi::models {
 namespace {
 
 Tensor dense_ffn(const Mlp& weights, const Tensor& input, bool bf16) {
-    if (!weights.down) throw std::runtime_error("FFN down projection is missing");
+    if (!weights.down()) throw std::runtime_error("FFN down projection is missing");
     if (bf16)
-        return ops::Ffn::bf16(input, weights.gate_up, weights.down,
+        return ops::Ffn::bf16(input, weights.gate_up(), weights.down(),
             weights.activation, weights.swiglu_limit);
     if (weights.important_neurons) {
         const auto& extra = *weights.important_neurons;
-        if (!extra.down) throw std::runtime_error("FFN down projection is missing");
-        return ops::Ffn::additive(input, weights.gate_up, weights.down,
-            weights.activation, weights.swiglu_limit, extra.gate_up, extra.down,
+        if (!extra.down()) throw std::runtime_error("FFN down projection is missing");
+        return ops::Ffn::additive(input, weights.gate_up(), weights.down(),
+            weights.activation, weights.swiglu_limit, extra.gate_up(), extra.down(),
             extra.activation, extra.swiglu_limit);
     }
-    return ops::Ffn::dense(input, weights.gate_up, weights.down,
+    return ops::Ffn::dense(input, weights.gate_up(), weights.down(),
         weights.activation, weights.swiglu_limit);
 }
 
@@ -32,11 +32,23 @@ Tensor project_ffn(const Moe& weights, const Tensor& input, bool bf16, bool seri
     return moe(weights, input, serial_experts);
 }
 
+std::optional<Tensor> normalized_ffn(const Mlp& weights, const Tensor& norm, const Tensor& residual,
+        const Tensor& value, double epsilon, double offset) {
+    if (weights.important_neurons) return std::nullopt;
+    return ops::Ffn::residual_rms(residual, value, norm, epsilon, offset,
+        weights.gate_up(), weights.down(), weights.activation, weights.swiglu_limit);
+}
+
 template <class Weights>
 Tensor full(const Weights& weights, const Tensor& norm,
     const Tensor& residual, const Tensor& attention_output,
     double epsilon, double offset, bool bf16, bool trace,
     ops::Trace* trace_output, bool serial_experts = false) {
+    if constexpr (std::is_same_v<Weights, Mlp>) {
+        if (!bf16 && !(trace && trace_output))
+            if (auto fused = normalized_ffn(weights, norm, residual, attention_output, epsilon, offset))
+                return std::move(*fused);
+    }
     const auto batch = residual.size(0), tokens = residual.size(1), width = residual.size(2);
     auto pair = ops::residual_norm(residual, attention_output, norm, epsilon, offset, bf16);
     auto input = ops::reshape(pair[1], {batch * tokens, width});
@@ -46,8 +58,8 @@ Tensor full(const Weights& weights, const Tensor& norm,
     if constexpr (!std::is_same_v<Weights, Moe>) {
         if (!bf16 && !weights.important_neurons) {
             auto flat_residual = ops::reshape(pair[0], {batch * tokens, width});
-            if (auto fused = ops::Ffn::residual(input, flat_residual, weights.gate_up,
-                    weights.down, weights.activation, weights.swiglu_limit))
+            if (auto fused = ops::Ffn::residual(input, flat_residual, weights.gate_up(),
+                    weights.down(), weights.activation, weights.swiglu_limit))
                 return ops::reshape(*fused, {batch, tokens, width});
         }
     }
@@ -66,8 +78,8 @@ Tensor linear(const Weights& weights, const std::array<Tensor, 2>& pair, bool se
     if constexpr (!std::is_same_v<Weights, Moe>) {
         if (!weights.important_neurons) {
             auto flat_residual = ops::reshape(pair[0], {batch * tokens, width});
-            if (auto fused = ops::Ffn::residual(input, flat_residual, weights.gate_up,
-                    weights.down, weights.activation, weights.swiglu_limit, true))
+            if (auto fused = ops::Ffn::residual(input, flat_residual, weights.gate_up(),
+                    weights.down(), weights.activation, weights.swiglu_limit, true))
                 return ops::reshape(*fused, {batch, tokens, width});
         }
     }
@@ -78,7 +90,7 @@ Tensor linear(const Weights& weights, const std::array<Tensor, 2>& pair, bool se
 } // namespace
 
 Tensor mlp(const Mlp& weights, const Tensor& input) {
-    if (weights.gate_up.empty() || !weights.down)
+    if (weights.gate_up().empty() || !weights.down())
         throw std::logic_error("MLP weights are missing");
     return dense_ffn(weights, input, false);
 }
@@ -106,6 +118,14 @@ Tensor linear_ffn(const Ffn& weights, const std::array<Tensor, 2>& prepared, boo
     return std::visit([&](const auto& value) {
         return linear(value, prepared, serial_experts);
     }, weights);
+}
+
+Tensor linear_ffn(const Ffn& weights, const Tensor& norm, const Tensor& residual, const Tensor& attention_output,
+        double epsilon, double offset, bool serial_experts) {
+    if (const auto* mlp = std::get_if<Mlp>(&weights))
+        if (auto fused = normalized_ffn(*mlp, norm, residual, attention_output, epsilon, offset))
+            return std::move(*fused);
+    return linear_ffn(weights, ops::recurrent_norm(residual, attention_output, norm, epsilon, offset), serial_experts);
 }
 
 Tensor feed_forward(const Ffn& weights, const Tensor& input,

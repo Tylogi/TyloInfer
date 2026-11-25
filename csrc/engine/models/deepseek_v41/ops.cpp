@@ -351,6 +351,16 @@ void Model::validate_forward(std::int64_t, std::int64_t tokens, std::int64_t cac
         state.reset(B);
         state.allocate();
     }
+    struct ImageMaskScope {
+        State& state;
+        bool active;
+        ~ImageMaskScope() { if (active) state.set_image_mask({}); }
+    } image_mask_scope{state, bool(input.image_mask)};
+    if (input.image_mask) {
+        if (input.image_mask.dim() != 2 || input.image_mask.size(0) != B || input.image_mask.size(1) != T)
+            throw std::invalid_argument("DeepSeek-V4.1 image mask must match the current token chunk");
+        state.set_image_mask(std::move(input.image_mask));
+    }
     auto positions = ::tyloi::cuda::arange(state.cache_pos, state.cache_pos + T,
                                            ::tyloi::TensorOptions()
                                                .device(::tyloi::kCUDA)
@@ -395,6 +405,199 @@ void Model::validate_forward(std::int64_t, std::int64_t tokens, std::int64_t cac
     if (input.raw_hidden)
         *input.raw_hidden = state.shared->dspark_target_hidden();
     return std::make_shared<DenseTensor>(std::move(finalized));
+}
+
+namespace {
+
+using namespace tyloi::models;
+
+::tyloi::Tensor decode_rows(const Model& model, std::span<State* const> states,
+                            const DenseTensor& device_ids, const DenseTensor& host_ids) {
+    const auto count = device_ids.size(0);
+    const auto primary = device_ids.device();
+    const auto position_options = TensorOptions{}.device(primary).dtype(kInt64);
+    std::vector<DenseTensor> positions;
+    positions.reserve(states.size());
+    for (auto* state : states) {
+        state->begin_forward(false);
+        positions.push_back(::tyloi::cuda::full({1}, state->cache_pos + state->decode_position_delta, position_options));
+    }
+    auto hidden = model.prepare_hidden(model.embed_tokens(device_ids), count, 1);
+    for (auto& owned : model.blocks) {
+        auto& block = *owned;
+        std::vector<DenseTensor> previous_pre;
+        std::vector<DenseTensor> lanes;
+        previous_pre.reserve(states.size());
+        lanes.reserve(states.size());
+        for (std::size_t row = 0; row < states.size(); ++row) {
+            auto& state = *states[row];
+            auto& shared = *state.shared;
+            auto& layer = shared.layers.at(static_cast<std::size_t>(block.layer));
+            if (layer.position != state.cache_pos || shared.image_mask.defined())
+                throw std::runtime_error("DeepSeek-V4.1 batch input/cache mismatch");
+            block.set_token_ids(shared, device_ids.narrow(0, row, 1));
+            shared.enter_layer(block.layer, model.num_hidden_layers(), 1, 1,
+                state.cache_pos, primary, host_ids.narrow(0, row, 1));
+            auto lane = hidden.narrow(0, row, 1);
+            if (block.engram) lane = tyloi::ops::measure("deepseek_v41.engram", [&] {
+                return block.engram->forward(*shared.engram_states.at(static_cast<std::size_t>(block.layer)),
+                    lane, shared.engram_hashes, shared.text_rows, &shared.text_row_ids);
+            });
+            previous_pre.push_back(shared.previous_pre);
+            lanes.push_back(std::move(lane));
+        }
+        if (block.engram) hidden = ::tyloi::cuda::cat(lanes, 0).contiguous();
+        auto attention_mix = block.collapse(hidden, ::tyloi::cuda::cat(previous_pre, 0).contiguous(),
+            block.attention_mhc_function, block.attention_mhc_scale, block.attention_mhc_base,
+            block.attention_norm, "deepseek_v41.mhc.attention.collapse");
+        lanes.clear();
+        for (std::size_t row = 0; row < states.size(); ++row) {
+            auto& state = *states[row];
+            auto& layer = state.shared->layers.at(static_cast<std::size_t>(block.layer));
+            const bool truncated_local = std::exchange(layer.replay_local_window, false);
+            lanes.push_back(tyloi::ops::measure("deepseek_v41.attention", [&] {
+                return block.attention_forward(*state.shared, attention_mix.branch.narrow(0, row, 1),
+                    positions[row], state.cache_pos, mfq_nullopt, truncated_local);
+            }));
+        }
+        hidden = block.expand(::tyloi::cuda::cat(lanes, 0).contiguous(), hidden, attention_mix,
+            "deepseek_v41.mhc.attention.expand");
+        auto ffn_mix = block.collapse(hidden, attention_mix.next_pre, block.mlp_mhc_function,
+            block.mlp_mhc_scale, block.mlp_mhc_base, block.mlp_norm, "deepseek_v41.mhc.mlp.collapse");
+        auto output = tyloi::ops::measure("deepseek_v41.mlp", [&] {
+            return tyloi::models::moe(block.mlp, ffn_mix.branch.reshape({count, model.hidden_size()}),
+                false, device_ids).dense().reshape({count, 1, model.hidden_size()});
+        });
+        hidden = block.expand(output, hidden, ffn_mix, "deepseek_v41.mhc.mlp.expand");
+        for (std::size_t row = 0; row < states.size(); ++row)
+            states[row]->shared->previous_pre = ffn_mix.next_pre.narrow(0, row, 1);
+    }
+    std::vector<DenseTensor> final;
+    final.reserve(states.size());
+    for (std::size_t row = 0; row < states.size(); ++row)
+        final.push_back(deepseek_v41_runtime::finalize_hidden(*states[row]->shared, hidden.narrow(0, row, 1)));
+    auto normalized = model.normalize_hidden(::tyloi::cuda::cat(final, 0).contiguous(),
+        model.output_norm, count, 1);
+    auto logits = tyloi::ops::reshape(model.logits(normalized), {count, -1});
+    for (auto* state : states) state->advance(1);
+    return logits;
+}
+
+class ContinuousBatch final : public Batch {
+    struct Row final : BatchState {
+        explicit Row(const ContinuousBatch& batch)
+            : owner(batch), request(const_cast<Model&>(batch.model_)) {}
+
+        State* target() noexcept override { return &request; }
+        std::int64_t position() const override { return request.position(); }
+        std::vector<::tyloi::Tensor> storage() const override { return request.storage(); }
+        std::size_t resident_bytes() const override {
+            std::vector<std::shared_ptr<TensorStorage>> handles;
+            for (const auto& tensor : storage()) {
+                const auto backing = tensor.backings();
+                handles.insert(handles.end(), backing.begin(), backing.end());
+            }
+            return backing_bytes(handles);
+        }
+        BatchGrowth initial_growth_bytes() const override { return request.reset_growth(1); }
+        void initialize() override { request.reset(1); }
+        BatchGrowth prefill_growth_bytes(std::int64_t tokens) const override {
+            return request.growth(Input{.ids = owner.shape_.expand({1, tokens})}, owner.config_.forward);
+        }
+
+        const ContinuousBatch& owner;
+        State request;
+    };
+
+    State& request(BatchState* state) const {
+        auto* row = dynamic_cast<Row*>(state);
+        if (!row || &row->owner != this)
+            throw std::invalid_argument("DeepSeek-V4.1 row belongs to another batch");
+        return row->request;
+    }
+
+public:
+    ContinuousBatch(const Model& model, BatchConfig config) : model_(model), config_(std::move(config)),
+        shape_(::tyloi::cuda::zeros({1, 1}, TensorOptions{}.device(kCPU).dtype(kInt64))) {}
+
+    bool supports_sessions() const noexcept override { return true; }
+    std::size_t prefill_row_bytes() const override { return model_.info().prefill_row_bytes; }
+    std::unique_ptr<BatchState> make_state(std::int64_t tokens) override {
+        if (tokens <= 0 || tokens > model_.max_position_embeddings())
+            throw std::invalid_argument("invalid DeepSeek-V4.1 batch prompt length");
+        return std::make_unique<Row>(*this);
+    }
+
+    StepSequence<std::vector<Decoded>> prefill(std::vector<BatchState*> rows,
+                                               std::vector<::tyloi::Tensor> ids) override {
+        if (rows.empty() || rows.size() != ids.size())
+            throw std::invalid_argument("invalid DeepSeek-V4.1 batch prompts");
+        std::vector<Decoded> results;
+        results.reserve(rows.size());
+        for (std::size_t row = 0; row < rows.size(); ++row) {
+            auto& state = request(rows[row]);
+            Input input{.ids = std::move(ids[row])};
+            const auto tokens = input.shape().second;
+            PrefillOptions policy{.tokens = tokens, .compute = tokens};
+            ::tyloi::Tensor hidden;
+            if (model_.prefill_plan(state, policy).layered) {
+                auto run = model_.prefill(std::move(input), state, config_.forward, policy);
+                while (auto step = run.next()) {
+                    if (step.graph) co_yield std::move(*step.graph);
+                    else if (step.layer) co_yield *step.layer;
+                    else if (step.workspace) co_yield *step.workspace;
+                    else if (step.value && step.value->hidden) hidden = std::move(step.value->hidden);
+                    else co_yield step.state;
+                }
+                if (!hidden) throw std::runtime_error("DeepSeek-V4.1 prefill produced no hidden state");
+            } else hidden = model_.forward(std::move(input), state, config_.forward);
+            results.push_back({.hidden = tyloi::ops::slice(hidden, 1, hidden.size(1) - 1, hidden.size(1))});
+        }
+        co_yield std::move(results);
+    }
+
+    ::tyloi::Tensor decode(std::span<const BatchRow> rows, ::tyloi::Tensor ids,
+                            const ::tyloi::Tensor& host_ids) override {
+        const auto [count, tokens] = Input{.ids = ids}.shape();
+        std::vector<State*> states;
+        for (const auto& row : rows) if (row.eligible) {
+            auto& state = request(row.state);
+            if (state.position() != row.position || state.position() <= 0 ||
+                state.batch != 1 || state.speculative_start >= 0)
+                throw std::invalid_argument("invalid DeepSeek-V4.1 active request state");
+            model_.validate_forward(1, 1, state.position(), false, false);
+            states.push_back(&state);
+        }
+        if (states.size() != static_cast<std::size_t>(count) || tokens != 1 ||
+            !host_ids || host_ids.device().type != kCPU || host_ids.dense().sizes() != ids.dense().sizes())
+            throw std::invalid_argument("invalid DeepSeek-V4.1 decode batch geometry");
+        if (states.size() == 1) {
+            auto hidden = model_.forward(Input{.ids = std::move(ids)}, *states.front(), config_.forward);
+            return tyloi::ops::reshape(model_.logits(hidden), {1, -1});
+        }
+        return decode_rows(model_, states, model_.device_ids(ids.dense()), host_ids.dense());
+    }
+
+    StepSequence<std::unique_ptr<Plan>> plan(std::span<const BatchRow>, bool) override { co_return; }
+    StepSequence<std::optional<::tyloi::Tensor>> capture(std::span<const BatchRow>,
+        const ::tyloi::Tensor&, bool, const Plan&) override { co_return; }
+    void clear() override {}
+    tyloi::engine::Metrics metrics() const override { return {}; }
+
+private:
+    const Model& model_;
+    BatchConfig config_;
+    DenseTensor shape_;
+};
+
+} // namespace
+
+std::unique_ptr<tyloi::models::Batch> Model::make_batch(const tyloi::models::BatchConfig& config) const {
+    if (!config.slots || config.cpu_offload || blocks.empty() ||
+        !std::all_of(blocks.begin(), blocks.end(), [this](const auto& block) {
+            return !block->cpu_offloaded && block->cuda_device == primary_device;
+        })) return {};
+    return std::make_unique<ContinuousBatch>(*this, config);
 }
 
 } // namespace tyloi::cuda::deepseek_v41

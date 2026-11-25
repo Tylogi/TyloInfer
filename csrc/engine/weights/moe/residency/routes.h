@@ -47,6 +47,7 @@ public:
             std::vector<float>(std::size_t(bundle.experts)),
             std::vector<float>(std::size_t(bundle.experts)), {},
             std::vector<std::uint64_t>((std::size_t(bundle.experts) + 63) / 64),
+            {},
             {}});
     }
 
@@ -216,9 +217,18 @@ public:
         history.prefill_reset = false;
     }
 
-    void prefill_counts(std::size_t bundle, std::span<const int32_t> counts, int rows, int routes) {
+    void seed(std::size_t bundle, std::span<const float> heat) {
         auto& history = histories_.at(bundle);
-        if (rows < 1 || routes < 1 || counts.size() != history.heat.size())
+        if (heat.size() != history.heat.size())
+            throw std::invalid_argument("invalid expert profile geometry");
+        std::copy(heat.begin(), heat.end(), history.heat.begin());
+    }
+
+    void prefill_counts(std::size_t bundle, std::span<const int32_t> counts, int rows, int routes,
+            std::span<const float> recent = {}, bool seed_decode = true) {
+        auto& history = histories_.at(bundle);
+        if (rows < 1 || routes < 1 || counts.size() != history.heat.size() ||
+                (!recent.empty() && recent.size() != counts.size()))
             throw std::invalid_argument("invalid prefill route geometry");
         const auto expected = std::uint64_t(rows) * std::uint64_t(routes);
         std::uint64_t total = 0;
@@ -228,8 +238,17 @@ public:
             total += std::uint64_t(count);
         }
         if (total != expected) throw std::invalid_argument("invalid prefill route counts");
+        auto& scores = seed_decode ? history.heat : history.refill;
+        scores.resize(counts.size());
         for (std::size_t expert = 0; expert < counts.size(); ++expert)
-            history.heat[expert] = expert_prefill_usage(std::uint64_t(counts[expert]), std::size_t(rows));
+            scores[expert] = expert_prefill_usage(std::uint64_t(counts[expert]), std::size_t(rows));
+        for (std::size_t expert = 0; expert < recent.size(); ++expert)
+            scores[expert] += recent[expert];
+        // Use the same replacement margin for vacant slots after either a
+        // cold or warm prompt. Cold scores already reside in decode heat.
+        history.refill_margin = expert_replacement_margin * expert_prefill_usage(1, rows);
+        if (!seed_decode) return;
+        history.refill.clear();
         std::fill(history.observations.begin(), history.observations.end(), 0.0f);
         history.prefill_reset = false;
     }
@@ -269,6 +288,16 @@ public:
         const auto& history = histories_.at(bundle);
         return history.heat.at(std::size_t(expert)) + history.observations.at(std::size_t(expert));
     }
+    float refill_heat(std::size_t bundle, int expert) const {
+        const auto& scores = histories_.at(bundle).refill;
+        return total_heat(bundle, expert) + (scores.empty() ? 0.f : scores.at(std::size_t(expert)));
+    }
+    float refill_margin(std::size_t bundle) const { return histories_.at(bundle).refill_margin; }
+    void clear_refill_heat(std::size_t bundle) {
+        auto& history = histories_.at(bundle);
+        history.refill.clear();
+        history.refill_margin = 0.f;
+    }
     Stats stats() const noexcept {
         return {observed_.load(), windows_.load(), committed_.load(), discarded_.load(),
                 cancels_.load(), heat_routes_.load()};
@@ -281,8 +310,10 @@ private:
         std::vector<int32_t> ids;
         std::vector<std::uint64_t> seen;
         std::vector<std::uint8_t> published, learning;
+        std::vector<float> refill;
         int rows = 0, routes = 0;
         bool prefill_reset = false;
+        float refill_margin = 0.f;
     };
 
     static void prefill_values(std::vector<float>& values, std::span<const int32_t> ids, int rows) {

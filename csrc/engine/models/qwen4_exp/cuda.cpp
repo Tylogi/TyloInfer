@@ -4,11 +4,9 @@
 #include "engine/backends/cuda/native/scope.h"
 #include "engine/backends/cuda/executor/graph/decode.h"
 #include "engine/backends/cuda/executor/options.h"
-#include "engine/backends/cuda/executor/tq/resources.h"
-#include "engine/backends/cuda/ops/ffn/tq/banks.h"
+#include "engine/backends/cuda/ops/ffn/graph.h"
 #include "engine/backends/cuda/ops/ffn/experts/launch.h"
 #include "engine/backends/cuda/ops/ffn/experts/shared_gate.h"
-#include "engine/backends/cuda/ops/gguf/projection.h"
 #include "engine/backends/cuda/kernels/projection/gguf/linear.h"
 #include "engine/backends/cuda/ops/sampling/launch.h"
 #include "engine/backends/cuda/ops/qwen4_exp.h"
@@ -22,14 +20,13 @@
 #include "model.h"
 #include "engine/models/qwen4_exp/snapshot.h"
 #include "engine/models/qwen4_exp/batch.h"
-#include "engine/models/qwen4_exp/taps.h"
+#include "engine/models/common/target_taps.h"
 #include "engine/models/common/mtp.h"
 #include "predictor.h"
 #include "engine/models/common/load.h"
 #include "engine/weights/encoding/quant/nint_rows.h"
-#include "engine/weights/encoding/tq/tensor.h"
-#include "engine/weights/tq/source.h"
-#include "engine/weights/moe/ggml_bank.h"
+#include "engine/weights/moe/prepare/projection.h"
+#include "engine/weights/prefetch.h"
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/backends/cuda/executor/graph_pool_lease.h"
 #include "engine/backends/cuda/ops/profile.h"
@@ -48,6 +45,7 @@
 #include "engine/backends/cuda/native/graph.h"
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <chrono>
@@ -59,13 +57,6 @@
 namespace tyloi::models::qwen4_exp {
 using namespace ::tyloi::cuda;
 namespace {
-
-bool routed_graph_supported(const Ffn& weights) {
-    const auto* routed = std::get_if<Moe>(&weights);
-    if (!routed || routed->gate_up.size() != 2 || !routed->down) return false;
-    const auto banks = ::tq_banks(routed->gate_up[0], routed->gate_up[1], routed->down);
-    return banks.gate && banks.up && banks.down;
-}
 
 struct GraphCheckpoint {
     std::vector<::tyloi::Tensor> gdn_conv, gdn_state;
@@ -86,6 +77,19 @@ void add_growth(std::vector<std::pair<Device, std::size_t>>& growth, Device devi
             throw std::overflow_error("Qwen4 graph growth overflow");
         found->second += bytes;
     }
+}
+
+bool expert_graph_requirements(const Ffn& weights, Device device, std::int64_t rows,
+        std::size_t tiles = 1, RoutedGraphRequirements* result = nullptr) {
+    const auto* moe = std::get_if<Moe>(&weights);
+    return !moe || routed_graph_requirements(moe->gate_up, moe->down, device, rows, moe->top_k, tiles, result);
+}
+
+void add_expert_growth(std::vector<std::pair<Device, std::size_t>>& growth,
+        Device device, const RoutedGraphRequirements& experts) {
+    for (const auto& [target, bytes] : experts.tables) add_growth(growth, target, bytes);
+    add_growth(growth, device, experts.peak_images);
+    add_growth(growth, Device(kCPU), experts.peak_images);
 }
 
 tyloi::ops::Residual::Result graph_attention(const qwen4_exp::Layer& weights, qwen4_exp::LayerState& state,
@@ -111,6 +115,35 @@ tyloi::ops::Residual::Result graph_attention(const qwen4_exp::Layer& weights, qw
     mark("ffn_pre_end");
     attention_output={};
     return ffn_result;
+}
+
+GraphCheckpoint retain_graph_checkpoint(GraphCheckpoint& shared, const Layer& layer, LayerState& state,
+        std::size_t count) {
+    const auto retain = [count](std::vector<Tensor>& backing, const Tensor& shape) {
+        while (backing.size() < count) backing.push_back(::tyloi::cuda::empty_like(shape.dense()));
+        return std::vector<Tensor>(backing.begin(), backing.begin() + count);
+    };
+    GraphCheckpoint checkpoint;
+    if (layer.gdn) {
+        const auto tensors = layer.gdn->graph_state(state.gdn);
+        checkpoint.gdn_conv = retain(shared.gdn_conv, *tensors[0]);
+        checkpoint.gdn_state = retain(shared.gdn_state, *tensors[1]);
+    }
+    if (layer.ple) checkpoint.ple_conv = retain(shared.ple_conv, layer.ple->conv_state(state.ple));
+    return checkpoint;
+}
+
+void checkpoint_growth(std::vector<std::pair<Device, std::size_t>>& growth,
+        const GraphCheckpoint& shared, const Layer& layer, LayerState& state, std::size_t count) {
+    const auto add = [&](const Tensor& shape, std::size_t ready) {
+        if (count > ready) add_growth(growth, shape.device(), shape.nbytes(), count - ready);
+    };
+    if (layer.gdn) {
+        const auto tensors = layer.gdn->graph_state(state.gdn);
+        add(*tensors[0], shared.gdn_conv.size());
+        add(*tensors[1], shared.gdn_state.size());
+    }
+    if (layer.ple) add(layer.ple->conv_state(state.ple), shared.ple_conv.size());
 }
 
 } // namespace
@@ -251,8 +284,8 @@ StepSequence<MtpStep> Predictor::graph_step(const CausalModel& target, MtpRow ro
     const auto& block = *layers.front();
     const auto tokens = row.ids.size(1), start = request->position();
     if (!request->positions[0] || block.device != device || !block.qsa || block.gdn || block.ple ||
-        tokens > config.maximum - start ||
-        (mode != MtpStepMode::history && (!tq_graph_supports_tokens(tokens) || !routed_graph_supported(block.ffn))))
+        tokens > config.maximum - start || (mode != MtpStepMode::history &&
+            !expert_graph_requirements(block.ffn, device, mode == MtpStepMode::tail ? 1 : tokens)))
         co_return;
     if (mode == MtpStepMode::tail && tokens == 1) mode = MtpStepMode::full;
     const auto* history_chain = cuda::env_lookup("TYLOINFER_MTP_HISTORY_CHAIN");
@@ -306,6 +339,12 @@ StepSequence<MtpStep> Predictor::graph_step(const CausalModel& target, MtpRow ro
     if (capture) {
         co_yield GraphPhase::ready;
         auto fixed = DecodeWindow::fixed_growth(device, false, readout, 0);
+        if (readout) {
+            RoutedGraphRequirements experts;
+            if (!expert_graph_requirements(block.ffn, device, mode == MtpStepMode::tail ? 1 : tokens, 1, &experts))
+                co_return;
+            add_expert_growth(fixed, device, experts);
+        }
         add_growth(fixed, device, row.hidden.nbytes());
         add_growth(fixed, device, std::size_t(tokens) * (2 * sizeof(int64_t) + (pool_positions ? 6 : 3) * sizeof(int32_t)));
         if (readout) add_growth(fixed, Device(kCPU), 65 * sizeof(int64_t));
@@ -504,17 +543,15 @@ namespace {
 
 
 } // namespace
-bool Model::prefetch_token_rows(State& state,const ::tyloi::Tensor& host_ids) {
-    if (!state.reuse_decode_graphs || !state.graph_registry) return false;
-    bool issued=false;
+std::size_t Model::prefetch_token_rows(State& state,const ::tyloi::Tensor& host_ids,bool early_prefix) const {
+    weights::RowPrefetchGroup group;
     for(std::size_t i=0;i<layers.size();++i) {
         const auto& block=layers[i];
         if(block->ple && block->ple->graph_supported()) {
-            block->ple->prefetch_tokens(state.layers[i]->ple,host_ids,true);
-            issued=true;
+            block->ple->prefetch_tokens(state.layers[i]->ple,host_ids,early_prefix,&group);
         }
     }
-    return issued;
+    return group.submit();
 }
 
 struct Qwen4DecodeGraph final : DecodeGraph {
@@ -557,25 +594,8 @@ struct Qwen4DecodeGraph final : DecodeGraph {
             for(const auto& block:weights) {
                 auto& b=*block;
                 if(b.ple)ple.push_back(std::make_unique<PleStage>(b.ple.get(),layers[layer]->ple,tokens,hidden,device,window));
-                if(confirmed) {
-                    auto& shared=shared_checkpoints[layer];
-                    GraphCheckpoint checkpoint;
-                    if(b.gdn) {
-                        const auto state=b.gdn->graph_state(layers[layer]->gdn);
-                        while(shared.gdn_conv.size()<std::size_t(tokens-confirmed)) {
-                            shared.gdn_conv.push_back(::tyloi::cuda::empty_like(state[0]->dense()));
-                            shared.gdn_state.push_back(::tyloi::cuda::empty_like(state[1]->dense()));
-                        }
-                        checkpoint.gdn_conv.assign(shared.gdn_conv.begin(),shared.gdn_conv.begin()+tokens-confirmed);
-                        checkpoint.gdn_state.assign(shared.gdn_state.begin(),shared.gdn_state.begin()+tokens-confirmed);
-                    }
-                    if(b.ple) {
-                        while(shared.ple_conv.size()<std::size_t(tokens-confirmed))
-                            shared.ple_conv.push_back(::tyloi::cuda::empty_like(b.ple->conv_state(layers[layer]->ple).dense()));
-                        checkpoint.ple_conv.assign(shared.ple_conv.begin(),shared.ple_conv.begin()+tokens-confirmed);
-                    }
-                    checkpoints.push_back(std::move(checkpoint));
-                }
+                if (confirmed) checkpoints.push_back(retain_graph_checkpoint(shared_checkpoints[layer],
+                    b, *layers[layer], tokens - confirmed));
                 ++layer;
             }
         }
@@ -645,8 +665,7 @@ struct Qwen4DecodeGraph final : DecodeGraph {
     }
 
     tyloi::StepSequence<tyloi::models::Decoded> run(const qwen4_exp::Model& model,
-            tyloi::models::Input input, tyloi::models::DecodeOptions options, tyloi::ops::Qsa::Graph graph,
-            std::vector<std::pair<Device, std::size_t>> expert_tables, std::size_t expert_images) {
+            tyloi::models::Input input, tyloi::models::DecodeOptions options, tyloi::ops::Qsa::Graph graph) {
         auto ids=model.device_ids(input.ids).dense();
         const auto tokens=static_cast<int>(ids.size(1));
         const auto confirmed=static_cast<int>(input.confirmed);
@@ -695,11 +714,7 @@ struct Qwen4DecodeGraph final : DecodeGraph {
             graph.layout();
         }
         kv_capacity = graph.rows().front().capacity;
-        {
-            auto required = growth(kv_capacity);
-            add_growth(required, model.device, expert_images);
-            co_yield tyloi::GraphRequest{tyloi::GraphPhase::admit, nullptr, std::move(required)};
-        }
+        co_yield tyloi::GraphRequest{tyloi::GraphPhase::admit, nullptr, growth(kv_capacity)};
         const auto observed=[&] {
             auto result=graph.storage();
             for(std::size_t i=0;i<model.layers.size();++i) {
@@ -716,8 +731,10 @@ struct Qwen4DecodeGraph final : DecodeGraph {
             const auto ple_count = std::count_if(model.layers.begin(), model.layers.end(),
                 [](const auto& layer) { return bool(layer->ple); });
             auto fixed = DecodeWindow::fixed_growth(device, ::tyloi::cuda::options::layer_timings(), kind == 4 && tokens > 1, ple_count);
-            for (const auto& [target, bytes] : expert_tables) add_growth(fixed, target, bytes);
-            add_growth(fixed, device, expert_images);
+            RoutedGraphRequirements experts;
+            for (const auto& block : model.layers)
+                if (!expert_graph_requirements(block->ffn, device, tokens, 1, &experts)) co_return;
+            add_expert_growth(fixed, device, experts);
             add_growth(fixed, device, std::size_t(tokens) * sizeof(int64_t), 3);
             add_growth(fixed, Device(kCPU), std::size_t(tokens) * sizeof(int64_t), 66);
             for (std::size_t i = 0; i < model.layers.size(); ++i) {
@@ -727,28 +744,19 @@ struct Qwen4DecodeGraph final : DecodeGraph {
                 if (!confirmed) continue;
                 const GraphCheckpoint empty;
                 const auto& shared = i < shared_checkpoints.size() ? shared_checkpoints[i] : empty;
-                const auto count = std::size_t(tokens - confirmed);
-                if (layer.gdn) {
-                    const auto tensors = layer.gdn->graph_state(request.layers[i]->gdn);
-                    if (shared.gdn_conv.size() < count)
-                        add_growth(fixed, tensors[0]->device(), tensors[0]->nbytes(), count - shared.gdn_conv.size());
-                    if (shared.gdn_state.size() < count)
-                        add_growth(fixed, tensors[1]->device(), tensors[1]->nbytes(), count - shared.gdn_state.size());
-                }
-                if (layer.ple && shared.ple_conv.size() < count) {
-                    const auto& tensor = layer.ple->conv_state(request.layers[i]->ple);
-                    add_growth(fixed, tensor.device(), tensor.nbytes(), count - shared.ple_conv.size());
-                }
+                checkpoint_growth(fixed, shared, layer, *request.layers[i], tokens - confirmed);
             }
             co_yield tyloi::GraphRequest{tyloi::GraphPhase::admit, nullptr, std::move(fixed)};
             owner=std::make_unique<Cell>(tokens,model.config.hidden,device,model.layers,request.layers,confirmed,shared_checkpoints);
+            if(!model.config.experts)owner->window.allow_mapped_qsa_indexer();
         }
         owner->window.set_profile_geometry(want_raw?"mtp_target":"target_decode",tokens);
         auto& cell=*owner;
         if(kind==4 && tokens>1 && !verify)cell.window.set_compact_sampling(options.compact_sampling,"target",tokens);
         // A retained graph's first replay can still pay cold transfer/cache
         // costs after prefill. Exclude that replay from steady MTP policy data.
-        result.initialized=!cell.window.valid() || !(cell.used_kinds&(1u<<result_kind));
+        const bool install = !cell.window.valid();
+        result.initialized=install || !(cell.used_kinds&(1u<<result_kind));
         if(!cell.ple.empty()) {
             if(input.host_ids) {
                 if (!(!input.host_ids.dense().is_cuda() && input.host_ids.dense().scalar_type()==::tyloi::kInt64 &&
@@ -768,7 +776,7 @@ struct Qwen4DecodeGraph final : DecodeGraph {
             const auto* early_ple=tyloi::cuda::env_lookup("TYLOINFER_PLE_EARLY_ISSUE");
             if(!early_ple || early_ple[0]!='0')
                 for(const auto& stage:cell.ple)stage->ple->prefetch_tokens(*stage->state,cell.host_ids);
-            co_yield tyloi::GraphPhase::ready;
+            if (!cell.window.valid()) co_yield tyloi::GraphPhase::ready;
             // Prefix restoration and eager prefill update the same KV/index
             // storage; refresh pooled keys even when this graph is already valid.
             graph.prepare(0, request.positions);
@@ -799,7 +807,7 @@ struct Qwen4DecodeGraph final : DecodeGraph {
                     try {
                     cell.window.mark(-1,"window_begin");
                     auto hidden=model.repeat_hidden(model.embed_tokens(cell.ids),model.metadata.hc_mult).dense();
-                    qwen4_exp::Taps taps(tap_layers,model.metadata.hc_mult,model.device);
+                    models::TargetTaps taps(tap_layers,model.metadata.hc_mult,model.device);
                     std::size_t ple_index=0;int layer=0;
                     std::optional<tyloi::ops::Residual::Result> pending_residual;
                     const auto chain_setting=::tyloi::cuda::options::gr_chain_ffn_post();
@@ -880,9 +888,9 @@ struct Qwen4DecodeGraph final : DecodeGraph {
                         cell.verification={};
                         recording->release_warm_outputs();
                         recording->pause();
-                        auto scratch_growth = recording->growth();
-                        add_growth(scratch_growth, model.device, expert_images);
-                        co_yield tyloi::GraphRequest{tyloi::GraphPhase::admit, nullptr, std::move(scratch_growth)};
+                        const auto phase = recording->ready_to_record()
+                            ? tyloi::GraphPhase::before_recording : tyloi::GraphPhase::admit;
+                        co_yield tyloi::GraphRequest{phase, nullptr, recording->growth()};
                         recording->resume();
                     }
                 }
@@ -898,6 +906,15 @@ struct Qwen4DecodeGraph final : DecodeGraph {
                     <<" confirmed="<<confirmed<<" qsa_pending_device="<<graph.pending_kind()
                     <<" segments="<<cell.window.segments()<<" count="<<request.decode_graph_captures
                     <<" ms="<<cell.window.capture_ms()<<'\n';
+            }
+            if (!startup_warmup) {
+                graph.activate_ram_cache(options.replay_growth);
+                if (install && tokens == 1 && options.readout != tyloi::models::DecodeOptions::Readout::verification) {
+                    std::vector<std::pair<Device, std::size_t>> pending;
+                    if (result_kind != 2)
+                        add_growth(pending, model.device, std::size_t(model.info().vocab_size), sizeof(float) * 8);
+                    co_yield tyloi::GraphRequest{tyloi::GraphPhase::installed, nullptr, std::move(pending)};
+                }
             }
             cell.window.run();cell.used_kinds|=1u<<result_kind;
             if(confirmed) {
@@ -946,8 +963,7 @@ tyloi::StepSequence<tyloi::models::Decoded> qwen4_exp::Model::decode(
         const tyloi::models::ForwardOptions&, const tyloi::models::DecodeOptions& options) const {
     auto& state=dynamic_cast<qwen4_exp::State&>(value);
     if (!state.belongs_to(*this)) throw std::invalid_argument("Qwen4 state belongs to a different model");
-    // shortcut: dense Qwen4 stays eager until its FFN and state replay pass device acceptance.
-    if (!config.experts || !options.enabled || !streamed_decode_graphs() || !input.ids || input.embeddings ||
+    if (!options.enabled || !streamed_decode_graphs() || !input.ids || input.embeddings ||
         input.positions || input.lengths || input.cache_positions || input.image_mask || input.suffix ||
         state.speculative_start>=0) co_return;
     auto ids=input.ids.dense();
@@ -960,37 +976,9 @@ tyloi::StepSequence<tyloi::models::Decoded> qwen4_exp::Model::decode(
     if(ids.dim()!=2 || ids.size(0)!=1 || ids.size(1)<1 || ids.size(1)>8 ||
         (state.cache_pos!=0 && state.positions.dim()!=1) || input.confirmed<0 ||
         (input.confirmed && input.confirmed>=ids.size(1))) co_return;
-    if(options.routed && !tq_graph_supports_tokens(ids.size(1)))co_return;
-    const bool ggml = !options.routed && !hidden;
-    // shortcut: streamed GGML Graph admits one ordinary token, until batch and verification replay are ported.
-    if (ggml && (ids.size(1) != 1 || input.raw_hidden || input.confirmed)) co_return;
-    std::vector<std::pair<Device, std::size_t>> expert_tables;
-    std::size_t expert_images = 0;
     for (const auto& block : layers) {
         if (block->device != device || (block->ple && !block->ple->graph_supported())) co_return;
-        if (!ggml) {
-            if (!routed_graph_supported(block->ffn)) co_return;
-            continue;
-        }
-        const auto* moe = std::get_if<Moe>(&block->ffn);
-        if (!moe || moe->gate_up.empty() || moe->gate_up.size() > 2 || !moe->down ||
-            moe->top_k <= 0 || moe->top_k > 16) co_return;
-        std::vector<std::pair<Device, std::size_t>> layer_images;
-        const Tensor* banks[] = {&moe->gate_up.front(),
-            moe->gate_up.size() == 2 ? &moe->gate_up.back() : &moe->down, &moe->down};
-        for (const auto* weight : std::span{banks}.first(moe->gate_up.size() + 1)) {
-            const auto* bank = weight->representation<GgmlExpertBank>();
-            if (!bank || gguf::original_input(bank->image) || !gguf::supports_m1_aligned(bank->image.type))
-                co_return;
-            if (bank->resident_addresses.defined()) continue;
-            add_growth(layer_images, device, bank->expert_bytes, moe->top_k);
-            add_growth(expert_tables, device, sizeof(std::uint64_t), bank->experts);
-            add_growth(expert_tables, Device(kCPU), sizeof(std::uint64_t), bank->experts);
-        }
-        if (!layer_images.empty()) {
-            expert_images = std::max(expert_images, layer_images.front().second);
-            add_growth(expert_tables, Device(kCPU), sizeof(std::int32_t), moe->top_k);
-        }
+        if (!expert_graph_requirements(block->ffn, device, ids.size(1))) co_return;
     }
     if (!(state.cache_pos+ids.size(1)<=max_position_embeddings()))
         throw std::runtime_error("MFQ window exceeds context");
@@ -1002,7 +990,7 @@ tyloi::StepSequence<tyloi::models::Decoded> qwen4_exp::Model::decode(
     if(!state.graph_registry)state.graph_registry=std::make_unique<Qwen4DecodeGraph>(*this,state);
     graph = dynamic_cast<Qwen4DecodeGraph*>(state.graph_registry.get());
     if (!graph) throw std::logic_error("Qwen4 state has a different graph implementation");
-    auto job=graph->run(*this,std::move(input),options,std::move(attention),std::move(expert_tables),expert_images);
+    auto job=graph->run(*this,std::move(input),options,std::move(attention));
     while(auto step=job.next()) co_yield std::move(step);
 }
 
@@ -1015,10 +1003,11 @@ tyloi::StepSequence<tyloi::models::Decoded> qwen4_exp::Model::warmup(
     const auto* setting=tyloi::cuda::env_lookup("TYLOINFER_QWEN4_WARMUP_GRAPHS");
     if(!state.reuse_decode_graphs || (setting && setting[0]=='0') || !options.enabled ||
         max_position_embeddings()<32 || !streamed_decode_graphs()) co_return;
-    for(std::size_t i=0;i<layers.size();++i) {
-        const auto& block=*layers[i];
-        if(block.device != device || !routed_graph_supported(block.ffn) || (block.qsa && !block.qsa->graph_capacity(*state.layers[i]->qsa)) ||
-            (block.ple && !block.ple->graph_supported())) co_return;
+    for (std::size_t i = 0; i < layers.size(); ++i) {
+        const auto& block = *layers[i];
+        if (block.device != device || (block.qsa && !block.qsa->graph_capacity(*state.layers[i]->qsa)) ||
+            (block.ple && !block.ple->graph_supported()) ||
+            !expert_graph_requirements(block.ffn, device, 1)) co_return;
     }
     struct Reset {
         qwen4_exp::State& state;
@@ -1030,20 +1019,17 @@ tyloi::StepSequence<tyloi::models::Decoded> qwen4_exp::Model::warmup(
     const auto start=std::chrono::steady_clock::now();
     co_yield tyloi::GraphPhase::warmup;
     const auto tensor_options=::tyloi::TensorOptions().device(device).dtype(::tyloi::kInt64);
-    std::vector<int64_t> warm_ids(16);
-    for(std::size_t i=0;i<warm_ids.size();++i)warm_ids[i]=int64_t((i*7919+17)%metadata.vocab_size);
-    auto ids=::tyloi::cuda::tensor(warm_ids,tensor_options.device(::tyloi::kCPU)).to(device).reshape({1,16});
+    auto ids = ::tyloi::cuda::tensor(std::vector<std::int64_t>{17 % metadata.vocab_size},
+        tensor_options.device(::tyloi::kCPU)).to(device).reshape({1, 1});
     co_yield tyloi::GraphRequest{tyloi::GraphPhase::admit,nullptr,state.reset_growth(1)};
     state.reset(1);
     tyloi::models::ForwardOptions forward_options;
     forward_options.primary=device.index;
-    for(int row=0;row<(options.routed?1:16);++row) {
-        tyloi::models::Input input;
-        input.ids=ids.narrow(1,row,1);
-        co_yield tyloi::GraphRequest{tyloi::GraphPhase::admit,nullptr,state.growth(input,forward_options)};
-        (void)forward(std::move(input),state,forward_options);
-        co_yield tyloi::StepState::advanced;
-    }
+    tyloi::models::Input seed;
+    seed.ids = ids;
+    co_yield tyloi::GraphRequest{tyloi::GraphPhase::admit, nullptr, state.growth(seed, forward_options)};
+    (void)forward(std::move(seed), state, forward_options);
+    co_yield tyloi::StepState::advanced;
     co_yield tyloi::GraphPhase::target;
     if(!state.graph_registry)state.graph_registry=std::make_unique<Qwen4DecodeGraph>(*this,state);
     auto* graph=dynamic_cast<Qwen4DecodeGraph*>(state.graph_registry.get());
@@ -1071,22 +1057,30 @@ tyloi::StepSequence<tyloi::models::Decoded> qwen4_exp::Model::warmup(
 
 namespace tyloi::models::qwen4_exp {
 using namespace ::tyloi::cuda;
-struct Qwen4BatchDecodeGraph::Impl {
-    using DenseTensor = ::tyloi::DenseTensor;
+struct BatchGraphBuffers {
+    DenseTensor ids, pinned_ids, logits, raw;
+    std::vector<DenseTensor> positions, cache_positions;
+    std::vector<std::vector<std::shared_ptr<RowStage>>> ple;
+    std::vector<std::vector<GraphCheckpoint>> checkpoints;
+};
+
+struct Qwen4BatchDecodeGraph::Impl : BatchGraphBuffers {
     qwen4_exp::Model& model;
     DecodeStream stream;
     std::unique_ptr<DecodeWindow> window;
-    struct Variant { std::unique_ptr<DecodeWindow> window; DenseTensor logits; std::uint64_t touched; };
+    struct Variant {
+        BatchGraphBuffers buffers;
+        std::unique_ptr<DecodeWindow> window;
+        std::uint64_t touched;
+    };
     std::map<std::vector<int>, Variant> variants;
     std::vector<int> signature;
     std::uint64_t clock = 0;
     std::vector<State*> requests;
     std::vector<int64_t> capacities;
-    std::vector<DenseTensor> positions, cache_positions, position_storage;
+    std::vector<DenseTensor> position_storage;
     std::vector<DenseTensor> gdn_addresses;
-    std::vector<std::vector<std::shared_ptr<RowStage>>> ple;
-    DenseTensor ids, logits;
-    bool greedy = false;
+    std::vector<std::vector<GraphCheckpoint>> shared_checkpoints;
     int64_t captures = 0, replays = 0;
     explicit Impl(qwen4_exp::Model& owner)
         : model(owner) {}
@@ -1095,9 +1089,10 @@ struct Qwen4BatchDecodeGraph::Impl {
         const auto found = variants.find(key);
         return found == variants.end() ? nullptr : found->second.window.get();
     }
-    void select(const std::vector<int>& key, bool rebuild) {
+    void select(const std::vector<int>& key, bool rebuild, std::size_t rows) {
+        auto& buffers = static_cast<BatchGraphBuffers&>(*this);
         if (key != signature && window)
-            variants.insert_or_assign(signature, Variant{std::move(window), std::move(logits), ++clock});
+            variants.insert_or_assign(signature, Variant{std::move(buffers), std::move(window), ++clock});
         if (rebuild) {
             variants.erase(key);
             while (variants.size() >= 4) {
@@ -1106,13 +1101,14 @@ struct Qwen4BatchDecodeGraph::Impl {
                 variants.erase(oldest);
             }
             window = std::make_unique<DecodeWindow>(cuda::options::layer_timings(), true);
-            window->set_profile_geometry("batch_decode", static_cast<int>(key.size()));
-            logits = {};
+            if (!variants.empty()) window->share_pool(*variants.begin()->second.window);
+            window->set_profile_geometry("batch_decode", static_cast<int>(rows));
+            buffers = {};
         } else if (!window) {
             auto variant = variants.extract(key);
             if (variant.empty()) throw std::logic_error("Qwen4 batch graph variant was retired");
             window = std::move(variant.mapped().window);
-            logits = std::move(variant.mapped().logits);
+            buffers = std::move(variant.mapped().buffers);
         }
         signature = key;
     }
@@ -1127,30 +1123,62 @@ struct Qwen4BatchDecodeGraph::Impl {
         }
         return owners;
     }
-    void clear() {
-        if (requests.empty() && !window) return;
+    void drop_windows() {
         window.reset();
-        variants.clear(); signature.clear();
-        for (auto* request : requests) {
-            for (std::size_t i = 0; i < request->layers.size(); ++i) {
-                const auto& weights = *model.layers[i];
-                auto& state = *request->layers[i];
-                if (weights.qsa) weights.qsa->leave_graph(*state.qsa);
-            }
+        variants.clear();
+        signature.clear();
+        capacities.clear();
+        position_storage.clear();
+        gdn_addresses.clear();
+        shared_checkpoints.clear();
+        static_cast<BatchGraphBuffers&>(*this) = {};
+    }
+    void leave_attention_graph(State& request) {
+        for (std::size_t i = 0; i < request.layers.size(); ++i) {
+            const auto& weights = *model.layers[i];
+            if (weights.qsa) weights.qsa->leave_graph(*request.layers[i]->qsa);
         }
-        requests.clear(); capacities.clear(); positions.clear(); cache_positions.clear(); position_storage.clear(); ple.clear();gdn_addresses.clear();
-        ids = {}; logits = {};
+    }
+    void clear() {
+        drop_windows();
+        for (auto* request : requests) leave_attention_graph(*request);
+        requests.clear();
     }
 };
 Qwen4BatchDecodeGraph::Qwen4BatchDecodeGraph(qwen4_exp::Model& model)
     : graph_(std::make_unique<Impl>(model)) {}
 Qwen4BatchDecodeGraph::~Qwen4BatchDecodeGraph() = default;
+BatchGrowth Qwen4BatchDecodeGraph::exit_growth() const {
+    BatchGrowth growth;
+    const auto& model = graph_->model;
+    for (auto* request : graph_->requests)
+        for (std::size_t i = 0; i < model.layers.size(); ++i)
+            if (const auto& attention = model.layers[i]->qsa)
+                add_growth(growth, model.layers[i]->device,
+                    attention->graph_exit_growth_bytes(*request->layers[i]->qsa));
+    return growth;
+}
+bool Qwen4BatchDecodeGraph::pause(State& state) {
+    if (!graph_->window || !graph_->window->valid() || graph_->requests.size() != 1 ||
+        graph_->requests.front() != &state || !exit_growth().empty()) return false;
+    graph_->leave_attention_graph(state);
+    return true;
+}
+
+void Qwen4BatchDecodeGraph::release(State& state) {
+    const auto found = std::find(graph_->requests.begin(), graph_->requests.end(), &state);
+    if (found == graph_->requests.end()) return;
+    graph_->drop_windows();
+    graph_->requests.erase(found);
+}
 void Qwen4BatchDecodeGraph::clear() { graph_->clear(); }
 int64_t Qwen4BatchDecodeGraph::captures() const { return graph_->captures; }
 int64_t Qwen4BatchDecodeGraph::replays() const { return graph_->replays; }
 tyloi::StepSequence<Qwen4BatchDecodeGraph::Plan> Qwen4BatchDecodeGraph::plan(
-        std::vector<State*> requests, bool greedy) {
-    if (requests.empty()) co_return;
+        std::vector<State*> requests, bool greedy, std::int64_t width, bool verification) {
+    if (requests.empty() || width <= 0 ||
+        (verification && std::any_of(requests.begin(), requests.end(),
+            [](const State* state) { return state->speculative_start >= 0; }))) co_return;
     auto& graph = *graph_;
     auto& model = graph.model;
     std::vector<tyloi::ops::Qsa::Graph::Request> rows;
@@ -1158,6 +1186,9 @@ tyloi::StepSequence<Qwen4BatchDecodeGraph::Plan> Qwen4BatchDecodeGraph::plan(
         tyloi::ops::Qsa::Graph::Request row;
         row.position = request->position();
         row.maximum = model.max_position_embeddings();
+        row.width = width;
+        if (row.position < 0 || row.position > row.maximum || width > row.maximum - row.position)
+            co_return;
         for (std::size_t i = 0; i < model.layers.size(); ++i)
             if (model.layers[i]->qsa)
                 row.layers.emplace_back(model.layers[i]->qsa.get(), request->layers[i]->qsa.get());
@@ -1172,25 +1203,37 @@ tyloi::StepSequence<Qwen4BatchDecodeGraph::Plan> Qwen4BatchDecodeGraph::plan(
         }
     }
     const auto batch = static_cast<int64_t>(requests.size());
+    Plan plan;
+    plan.width = width;
+    plan.verification = verification;
     auto stream_scope=graph.stream.enter();
     attention->admit();
-    Plan plan;
     for (const auto& row : attention->rows()) plan.signature.push_back(row.pending_kind);
+    plan.signature.push_back(static_cast<int>(width));
+    plan.signature.push_back(verification ? 2 : greedy ? 1 : 0);
     const auto* window = graph.find(plan.signature);
-    bool reuse = graph.requests == requests && graph.window && graph.greedy == greedy;
+    bool reuse = graph.requests == requests && graph.window;
     if (reuse) for (int64_t row = 0; row < batch; ++row)
-        reuse = reuse && requests[row]->position() + 1 <= graph.capacities[row];
+        reuse = reuse && requests[row]->position() + width <= graph.capacities[row];
     if (reuse && window) reuse = window->valid() && window->matches(graph.storage(*attention, requests));
-    if (!reuse) {
-        std::vector<std::pair<Device, std::size_t>> exit_growth;
-        for (auto* request : graph.requests)
-            for (std::size_t i = 0; i < model.layers.size(); ++i)
-                if (model.layers[i]->qsa)
-                    add_growth(exit_growth, model.layers[i]->device,
-                        model.layers[i]->qsa->graph_exit_growth_bytes(*request->layers[i]->qsa));
+    if (!reuse || !window) {
+        const auto ffn_rows = batch * width;
+        const auto tile = cuda::options::continuous_ffn_tile().value_or(8);
+        const auto rows_per_tile = ffn_rows > 8 ? std::min<std::int64_t>(ffn_rows, tile) : ffn_rows;
+        if (rows_per_tile <= 0) co_return;
+        const auto tiles = (ffn_rows + rows_per_tile - 1) / rows_per_tile;
+        for (const auto& block : model.layers)
+            if (!expert_graph_requirements(block->ffn, model.device, rows_per_tile, tiles, &plan.experts))
+                co_return;
         stream_scope.reset();
-        if (!exit_growth.empty())
-            co_yield tyloi::GraphRequest{tyloi::GraphPhase::admit, nullptr, std::move(exit_growth)};
+        co_yield tyloi::GraphPhase::ready;
+        stream_scope = graph.stream.enter();
+    }
+    if (!reuse) {
+        auto growth = exit_growth();
+        stream_scope.reset();
+        if (!growth.empty())
+            co_yield tyloi::GraphRequest{tyloi::GraphPhase::admit, nullptr, std::move(growth)};
         stream_scope = graph.stream.enter();
         graph.clear();
         window = nullptr;
@@ -1211,31 +1254,43 @@ tyloi::StepSequence<Qwen4BatchDecodeGraph::Plan> Qwen4BatchDecodeGraph::plan(
     co_yield std::move(plan);
 }
 
-tyloi::StepSequence<::tyloi::Tensor> Qwen4BatchDecodeGraph::run(
+tyloi::StepSequence<Qwen4BatchDecodeGraph::Output> Qwen4BatchDecodeGraph::run(
         const std::vector<State*>& requests,
-        const ::tyloi::Tensor& ids_handle,const ::tyloi::Tensor& host_ids_handle,bool greedy,const Plan& plan,bool prepared) {
-    const auto& ids = ids_handle.dense();
+        const ::tyloi::Tensor& host_ids_handle, bool greedy, const Plan& plan, bool prepared) {
     const auto& host_ids = host_ids_handle.dense();
     auto& graph = *graph_;
     auto& model = graph.model;
     const auto batch = static_cast<int64_t>(requests.size());
-    auto stream_scope=graph.stream.enter();
-    graph.greedy = greedy;
-    stream_scope.reset();
-    co_yield tyloi::GraphRequest{tyloi::GraphPhase::admit, nullptr, plan.attention->growth()};
-    stream_scope = graph.stream.enter();
+    const auto width = plan.width;
+    const auto confirmed = plan.verification && width > 1 ? std::int64_t(1) : 0;
+    if (!plan.rebuild && !plan.growth.empty())
+        co_yield tyloi::GraphRequest{tyloi::GraphPhase::admit, nullptr, plan.growth};
+    if (!host_ids.is_cpu() || !host_ids.is_contiguous() || host_ids.scalar_type() != kInt64 ||
+        host_ids.dim() != 2 || host_ids.size(0) != batch || host_ids.size(1) != width)
+        throw std::invalid_argument("invalid batch graph input tokens");
+    const auto device = model.device;
+    const auto tokens = host_ids.options().device(device);
+    const auto consumer = ::tyloi::cuda::current_stream(device.index);
+    auto stream_scope = graph.stream.enter();
     plan.attention->materialize();
     const bool fresh = !plan.capacities.empty();
     if (plan.rebuild) {
-        auto fixed = DecodeWindow::fixed_growth(ids.device(), ::tyloi::cuda::options::layer_timings(), false, 0);
-        if (fresh) add_growth(fixed, ids.device(), std::size_t(batch) * sizeof(int64_t), 3);
-        for (std::size_t i = 0; fresh && i < model.layers.size(); ++i) {
+        auto fixed = DecodeWindow::fixed_growth(device, ::tyloi::cuda::options::layer_timings(), false, 0);
+        add_expert_growth(fixed, device, plan.experts);
+        add_growth(fixed, device, host_ids.nbytes(), 3);
+        add_growth(fixed, Device(kCPU), host_ids.nbytes());
+        for (std::size_t i = 0; i < model.layers.size(); ++i) {
             const auto& layer = *model.layers[i];
-            if (layer.ple) for (const auto& [device, bytes] : layer.ple->graph_stage_growth(1, ids.device()))
-                add_growth(fixed, device, bytes, std::size_t(batch));
-            if (layer.gdn && batch > 1 && ::tyloi::cuda::options::batch_attention_projections() &&
+            if (layer.ple) for (const auto& [target, bytes] : layer.ple->graph_stage_growth(width, device))
+                add_growth(fixed, target, bytes, std::size_t(batch));
+            if (confirmed) for (std::size_t row = 0; row < requests.size(); ++row) {
+                const GraphCheckpoint empty;
+                const auto& shared = graph.shared_checkpoints.empty() ? empty : graph.shared_checkpoints[row][i];
+                checkpoint_growth(fixed, shared, layer, *requests[row]->layers[i], width - confirmed);
+            }
+            if (fresh && layer.gdn && batch > 1 && ::tyloi::cuda::options::batch_attention_projections() &&
                     ::tyloi::cuda::options::gdn_independent_batch()) {
-                add_growth(fixed, ids.device(), std::size_t(batch) * sizeof(int64_t), 3);
+                add_growth(fixed, device, std::size_t(batch) * sizeof(int64_t), 3);
                 add_growth(fixed, Device(kCPU), std::size_t(batch) * sizeof(int64_t), 3);
             }
         }
@@ -1243,25 +1298,15 @@ tyloi::StepSequence<::tyloi::Tensor> Qwen4BatchDecodeGraph::run(
         co_yield tyloi::GraphRequest{tyloi::GraphPhase::admit, nullptr, std::move(fixed)};
         stream_scope = graph.stream.enter();
     }
-    graph.select(plan.signature, plan.rebuild);
+    graph.select(plan.signature, plan.rebuild, requests.size());
     if (fresh) {
         graph.requests = requests;
         graph.capacities = plan.capacities;
-        graph.ids = graph.window->buffer(ids.sizes().vec(),ids.options()).dense();
-        graph.ple.resize(batch);
         graph.position_storage.resize(batch);
-        for (int64_t row = 0; row < batch; ++row) {
-            auto& state = *requests[row];
-            graph.positions.push_back(graph.window->buffer({1},ids.options()).dense());
-            graph.cache_positions.push_back(graph.window->buffer({1},ids.options()).dense());
-            graph.ple[row].resize(state.layers.size());
-            for (std::size_t i = 0; i < state.layers.size(); ++i) {
-                const auto& weights = *model.layers[i];
-                auto& layer = *state.layers[i];
-                if (weights.gdn) weights.gdn->initialize_request_cache(layer.gdn);
-                if (weights.ple) graph.ple[row][i] = weights.ple->graph_stage(layer.ple,1,ids.device());
-            }
-        }
+        for (auto* state : requests)
+            for (std::size_t i = 0; i < state->layers.size(); ++i)
+                if (const auto& gdn = model.layers[i]->gdn)
+                    gdn->initialize_request_cache(state->layers[i]->gdn);
         graph.gdn_addresses.resize(model.layers.size());
         if(batch>1 && ::tyloi::cuda::options::batch_attention_projections() && ::tyloi::cuda::options::gdn_independent_batch())
             for(std::size_t i=0;i<model.layers.size();++i) {
@@ -1274,10 +1319,48 @@ tyloi::StepSequence<::tyloi::Tensor> Qwen4BatchDecodeGraph::run(
                 if(rows.size()==requests.size())graph.gdn_addresses[i]=tyloi::ops::Gdn::prepare_independent_batch(rows).dense();
             }
     }
-    // Cached MFE owns its graph pool; dense execution needs its own.
-    if (plan.rebuild && !prepared) graph.window->prepare_pool();
-    graph.ids.copy_(ids);
-    std::vector<std::tuple<qwen4_exp::Ple*,qwen4_exp::Ple::State*,qwen4_exp::NgramEmbedding::Context>> ple_contexts;
+    if (plan.rebuild) {
+        graph.ids = graph.window->buffer(host_ids.sizes().vec(), tokens).dense();
+        graph.pinned_ids = graph.window->buffer(host_ids.sizes().vec(),
+            host_ids.options().pinned_memory(true)).dense();
+        graph.ple.resize(batch);
+        if (confirmed) {
+            graph.checkpoints.resize(batch);
+            if (graph.shared_checkpoints.empty())
+                graph.shared_checkpoints.resize(batch, std::vector<GraphCheckpoint>(model.layers.size()));
+        }
+        for (int64_t row = 0; row < batch; ++row) {
+            auto& state = *requests[row];
+            graph.positions.push_back(graph.window->buffer({width}, tokens).dense());
+            graph.cache_positions.push_back(graph.window->buffer({width}, tokens).dense());
+            graph.ple[row].resize(state.layers.size());
+            if (confirmed) graph.checkpoints[row].resize(state.layers.size());
+            for (std::size_t i = 0; i < state.layers.size(); ++i) {
+                const auto& weights = *model.layers[i];
+                auto& layer = *state.layers[i];
+                if (weights.ple) graph.ple[row][i] = weights.ple->graph_stage(layer.ple, width, device);
+                if (confirmed) graph.checkpoints[row][i] = retain_graph_checkpoint(
+                    graph.shared_checkpoints[row][i], weights, layer, width - confirmed);
+            }
+        }
+        if (!prepared) graph.window->prepare_pool();
+    }
+    graph.window->upload_input(graph.ids, graph.pinned_ids, host_ids);
+    std::vector<::tyloi::DenseTensor> host_rows;
+    host_rows.reserve(requests.size());
+    for (int64_t row = 0; row < batch; ++row) {
+        host_rows.push_back(host_ids.narrow(0, row, 1));
+        model.prefetch_token_rows(*requests[row], host_rows.back());
+    }
+    struct PleReplay {
+        qwen4_exp::Ple* weights;
+        qwen4_exp::Ple::State* state;
+        qwen4_exp::NgramEmbedding::Context next;
+        std::vector<qwen4_exp::NgramEmbedding::Context> prefix;
+        const GraphCheckpoint* checkpoint;
+        std::int64_t position;
+    };
+    std::vector<PleReplay> next_ple_contexts;
     for (int64_t row = 0; row < batch; ++row) {
         auto& state = *requests[row];
         mfq_qwen4_exp::fill_decode_positions(graph.cache_positions[row],graph.positions[row],
@@ -1287,8 +1370,12 @@ tyloi::StepSequence<::tyloi::Tensor> Qwen4BatchDecodeGraph::run(
             const auto& weights = *model.layers[i];
             auto& layer = *state.layers[i];
             if (weights.ple) {
-                if(!graph.window->valid())ple_contexts.emplace_back(weights.ple.get(),&layer.ple,weights.ple->session_context(layer.ple));
-                weights.ple->upload_graph(layer.ple,host_ids.narrow(0,row,1),*graph.ple[row][i]);
+                auto context = weights.ple->stage_graph(layer.ple, host_rows[row], *graph.ple[row][i]);
+                PleReplay update{weights.ple.get(), &layer.ple, std::move(context), {},
+                    confirmed ? &graph.checkpoints[row][i] : nullptr, state.cache_pos + confirmed};
+                if (confirmed) for (int64_t prefix = confirmed; prefix < width; ++prefix)
+                    update.prefix.push_back(weights.ple->graph_prefix_context(layer.ple, host_rows[row], prefix));
+                next_ple_contexts.push_back(std::move(update));
             }
         }
     }
@@ -1333,9 +1420,12 @@ tyloi::StepSequence<::tyloi::Tensor> Qwen4BatchDecodeGraph::run(
                         auto x = hidden.narrow(0,row,1);
                         auto& layer = *requests[row]->layers[i];
                         graph.ple[row][i]->decode();
-                        auto rows = graph.ple[row][i]->output().dense().reshape({1,1,model.hidden_size()});
-                        positional.push_back(x + block.ple->forward_chunk(
-                            layer.ple,x,graph.ids.narrow(0,row,1),true,{},rows).dense());
+                        auto rows = graph.ple[row][i]->output().dense().reshape({1, width, model.hidden_size()});
+                        auto ids = graph.ids.narrow(0, row, 1);
+                        auto output = confirmed
+                            ? block.ple->forward_graph(layer.ple, x, ids, rows, confirmed, graph.checkpoints[row][i].ple_conv)
+                            : block.ple->forward_chunk(layer.ple, x, ids, true, {}, rows);
+                        positional.push_back(x + output.dense());
                     }
                     hidden = join_request_outputs(positional,0);
                     graph.window->mark(static_cast<int>(i),"ple_end");
@@ -1344,8 +1434,10 @@ tyloi::StepSequence<::tyloi::Tensor> Qwen4BatchDecodeGraph::run(
                     ? block.attention_gr.pre_after(hidden,pending_residual->residual,pending_residual->gate,tyloi::ops::ResidualRole::attention)
                     : block.attention_gr.pre(hidden,tyloi::ops::ResidualRole::attention);
                 graph.window->mark(static_cast<int>(i),"attention_core_begin");
-                const bool project_batch=batch>1 && ::tyloi::cuda::options::batch_attention_projections();
-                const auto projections=project_batch && block.gdn ? block.gdn->project_inputs(mix.mixed) : std::vector<::tyloi::Tensor>{};
+                const bool project_batch = batch > 1 && ::tyloi::cuda::options::batch_attention_projections();
+                const bool project_gdn = project_batch && block.gdn &&
+                    (!confirmed || ::tyloi::cuda::options::gdn_batch_projection().value_or(true));
+                const auto projections = project_gdn ? block.gdn->project_inputs(mix.mixed) : std::vector<Tensor>{};
                 std::vector<::tyloi::DenseTensor> attended;
                 DenseTensor attention;
                 if(project_batch && block.qsa) {
@@ -1354,19 +1446,29 @@ tyloi::StepSequence<::tyloi::Tensor> Qwen4BatchDecodeGraph::run(
                     for (std::size_t row = 0; row < requests.size(); ++row)
                         rows.push_back({requests[row]->layers[i]->qsa.get(),graph.positions[row],graph.cache_positions[row]});
                     attention=block.qsa->forward_independent_graph(mix.mixed,rows).dense();
-                } else if(project_batch && block.gdn && graph.gdn_addresses[i].defined())
+                } else if (project_gdn && !confirmed && graph.gdn_addresses[i].defined())
                     attention=block.gdn->forward_independent_batch(requests[0]->layers[i]->gdn,mix.mixed,projections,graph.gdn_addresses[i]).dense();
+                const bool gdn_projected = project_batch && block.gdn && attention.defined();
                 if(!attention.defined())for (int64_t row = 0; row < batch; ++row) {
                     auto& layer = *requests[row]->layers[i];
                     auto attention_input = mix.mixed.dense().narrow(0,row,1);
                     std::vector<::tyloi::Tensor> projected;
                     for(const auto& value:projections)projected.push_back(value.dense().narrow(0,row,1));
-                    attended.push_back((block.gdn ? block.gdn->forward_chunk(layer.gdn,attention_input,true,std::move(projected),!project_batch)
-                        : block.qsa->forward_graph(*layer.qsa,attention_input,graph.positions[row],graph.cache_positions[row],
-                            std::move(projected),!project_batch)).dense());
+                    if (block.gdn && confirmed) {
+                        auto& checkpoint = graph.checkpoints[row][i];
+                        attended.push_back(block.gdn->forward_graph(layer.gdn, attention_input, confirmed,
+                            checkpoint.gdn_conv, checkpoint.gdn_state, projected).dense());
+                    } else {
+                        auto output = block.gdn
+                            ? block.gdn->forward_chunk(layer.gdn, attention_input, true, std::move(projected), !project_batch)
+                            : block.qsa->forward_graph(*layer.qsa, attention_input, graph.positions[row],
+                                graph.cache_positions[row], std::move(projected), !project_batch);
+                        attended.push_back(output.dense());
+                    }
                 }
                 if(!attention.defined())attention=join_request_outputs(attended,0);
-                if(project_batch)attention=(block.gdn ? block.gdn->project_output(attention)
+                if (project_batch && !gdn_projected && (!block.gdn || !confirmed))
+                    attention=(block.gdn ? block.gdn->project_output(attention)
                     : block.qsa->project_output(attention)).dense();
                 graph.window->mark(static_cast<int>(i),"attention_core_end");
                 auto ffn_mix = block.ffn_gr.pre_after(std::move(attention),mix.residual,mix.gate,tyloi::ops::ResidualRole::ffn);
@@ -1381,9 +1483,13 @@ tyloi::StepSequence<::tyloi::Tensor> Qwen4BatchDecodeGraph::run(
                 else {hidden=block.ffn_gr.post(ffn_output,ffn_mix.residual,ffn_mix.gate).dense();pending_residual.reset();}
                 graph.window->mark(static_cast<int>(i),"block_end");
             }
-            auto finalized=qwen4_finalize_hidden(model, std::move(hidden),batch,1);
-            graph.logits = greedy ? qwen4_next_token(model,qwen4_last_hidden(std::move(finalized)))
-                .reshape({batch,1}) : qwen4_logits_from_hidden(model, std::move(finalized)).reshape({batch,-1});
+            if (plan.verification) graph.raw = hidden;
+            auto finalized = qwen4_finalize_hidden(model, std::move(hidden), batch, width);
+            if (plan.verification)
+                graph.logits = qwen4_logits_from_hidden(model, std::move(finalized)).reshape({batch, width, -1});
+            else
+                graph.logits = greedy ? qwen4_next_token(model, qwen4_last_hidden(std::move(finalized))).reshape({batch, 1})
+                    : qwen4_logits_from_hidden(model, std::move(finalized)).reshape({batch, -1});
             graph.window->mark(-1,"window_end");
             warm=recording->finish();
             } catch (...) { failure = std::current_exception(); }
@@ -1393,7 +1499,8 @@ tyloi::StepSequence<::tyloi::Tensor> Qwen4BatchDecodeGraph::run(
             }
             for (const auto& saved : recurrent) saved.tensor->dense().copy_(saved.snapshot);
             if(warm) {
-                graph.logits={};
+                graph.logits = {};
+                graph.raw = {};
                 recording->release_warm_outputs();
                 recording->pause();
                 stream_scope.reset();
@@ -1404,6 +1511,7 @@ tyloi::StepSequence<::tyloi::Tensor> Qwen4BatchDecodeGraph::run(
             }
             recording->complete();
             graph.window->retain_result(graph.logits);
+            if (graph.raw.defined()) graph.window->retain_result(graph.raw);
             graph.window->retain(graph.storage(*plan.attention, requests));
         }
         catch(const std::exception& error) {
@@ -1419,23 +1527,52 @@ tyloi::StepSequence<::tyloi::Tensor> Qwen4BatchDecodeGraph::run(
             graph.clear();
             (void)cudaGetLastError();
             for(const auto& saved:recurrent)saved.tensor->dense().copy_(saved.snapshot);
-            for(auto& [layer,layer_state,context]:ple_contexts)layer->restore_graph_context(*layer_state,std::move(context));
             throw;
         }
         ++graph.captures;
+        if (cuda::options::layer_timings())
+            std::cerr << "runtime_batch_graph_capture rows=" << requests.size()
+                << " count=" << graph.captures << " ms=" << graph.window->capture_ms() << '\n';
+    }
+    plan.attention->activate_ram_cache();
+    if (plan.rebuild && !plan.verification) {
+        std::vector<std::pair<Device, std::size_t>> pending;
+        if (!greedy) add_growth(pending, device, graph.logits.nbytes(), 8);
+        stream_scope.reset();
+        co_yield tyloi::GraphRequest{tyloi::GraphPhase::installed, nullptr, std::move(pending)};
+        stream_scope = graph.stream.enter();
     }
     graph.window->run();
+    for (auto& update : next_ple_contexts) {
+        update.weights->restore_graph_context(*update.state, std::move(update.next));
+        if (update.checkpoint) update.weights->bind_graph_checkpoint(*update.state,
+            update.checkpoint->ple_conv, std::move(update.prefix), update.position);
+    }
     ++graph.replays;
     for (std::size_t row=0;row<requests.size();++row) {
         auto& state = *requests[row];
-        for (std::size_t i = 0; i < state.layers.size(); ++i)
-            if (model.layers[i]->qsa) model.layers[i]->qsa->advance_graph(*state.layers[i]->qsa,1);
-        state.positions=append_decode_positions(state.positions ? state.positions.dense() : DenseTensor{},
-            graph.positions[row], graph.position_storage[row],model.max_position_embeddings());
-        ++state.cache_pos;
+        if (confirmed) {
+            state.speculative_start = state.cache_pos;
+            state.speculative_confirmed = confirmed;
+            state.speculative_prefix_retention = true;
+        }
+        for (std::size_t i = 0; i < state.layers.size(); ++i) {
+            const auto& weights = *model.layers[i];
+            auto& layer = *state.layers[i];
+            if (weights.qsa) weights.qsa->advance_graph(*layer.qsa, width);
+            if (confirmed && weights.gdn) {
+                const auto& checkpoint = graph.checkpoints[row][i];
+                weights.gdn->bind_graph_checkpoint(layer.gdn, checkpoint.gdn_conv,
+                    checkpoint.gdn_state, state.cache_pos + confirmed);
+            }
+        }
+        state.positions = append_decode_positions(state.positions ? state.positions.dense() : DenseTensor{},
+            graph.positions[row], graph.position_storage[row], model.max_position_embeddings());
+        state.cache_pos += width;
     }
+    graph.stream.publish_to(consumer);
     stream_scope.reset();
-    co_yield ::tyloi::Tensor(graph.logits);
+    co_yield Output{graph.logits, graph.raw};
 }
 
 namespace {
@@ -1444,18 +1581,38 @@ class CudaBatch final : public Batch {
 public:
     CudaBatch(Model& model, const BatchConfig& config)
         : Batch(model, config, cuda::options::batch_attention_projections()) {
-        if (config.graph && model.config.experts) graph_ = std::make_unique<Qwen4BatchDecodeGraph>(model);
+        if (config.graph) graph_ = std::make_unique<Qwen4BatchDecodeGraph>(model);
     }
-    void release(BatchState&) override { clear(); }
+    void release(BatchState& request) override {
+        if (auto* state = dynamic_cast<State*>(request.target()); state && graph_) graph_->release(*state);
+    }
+    bool pause_decode(BatchState& request) override {
+        auto* state = dynamic_cast<State*>(request.target());
+        return state && graph_ && graph_->pause(*state);
+    }
     Tensor decode(std::span<const BatchRow> rows, Tensor ids, const Tensor& host_ids) override {
         auto policy = cuda::Executor::current_ffn();
         policy.batch_serial = active(rows).size() > 8;
         auto scope = cuda::Executor::current().enter(policy);
         return Batch::decode(rows, std::move(ids), host_ids);
     }
+    void prefetch_decode_rows(std::span<const BatchRow> rows) override {
+        if (!graph_ || model_.config.ple_layers.empty()) return;
+        for (const auto& row : rows) if (row.eligible) {
+            auto* state = dynamic_cast<State*>(row.state->target());
+            if (!state || !state->belongs_to(model_)) continue;
+            const std::array<std::int64_t, 1> token{row.token};
+            const auto ids = ::tyloi::ops::reshape(::tyloi::ops::tensor(token, Device(kCPU)), {1, 1});
+            const auto count = model_.prefetch_token_rows(*state, ids, true);
+            if (count && cuda::env_flag("TYLOINFER_TRACE_KERNEL_DISPATCH", false)) {
+                static std::atomic<bool> reported{};
+                if (!reported.exchange(true))
+                    std::fprintf(stderr, "runtime_row_prefetch grouped_reads=%zu before_routed_admission=1\n", count);
+            }
+        }
+    }
     StepSequence<std::unique_ptr<Plan>> plan(std::span<const BatchRow> rows, bool greedy) override {
         if (!graph_) co_return;
-        co_yield GraphPhase::ready;
         auto job = graph_->plan(active(rows), greedy);
         std::optional<Qwen4BatchDecodeGraph::Plan> layout;
         while (auto step = job.next()) {
@@ -1467,19 +1624,20 @@ public:
         auto plan = std::make_unique<GraphPlan>();
         plan->growth = layout->growth;
         plan->rebuild = layout->rebuild;
+        plan->restores_routed_on_install = layout->rebuild && !layout->verification;
         plan->layout = std::move(*layout);
         co_yield std::unique_ptr<Plan>(std::move(plan));
     }
     StepSequence<std::optional<Tensor>> capture(std::span<const BatchRow> rows,
-            const Tensor& ids, const Tensor& host_ids, bool greedy, const Plan& plan) override {
+            const Tensor& host_ids, bool greedy, const Plan& plan) override {
         const auto& layout = static_cast<const GraphPlan&>(plan).layout;
         bool prepared = false;
         if (layout.rebuild) co_yield GraphRequest{GraphPhase::prepare, &prepared};
         auto requests = active(rows);
         std::optional<Tensor> result;
-        auto job = graph_->run(requests, ids, host_ids, greedy, layout, prepared);
+        auto job = graph_->run(requests, host_ids, greedy, layout, prepared);
         for (;;) {
-            StepResult<Tensor> step;
+            StepResult<Qwen4BatchDecodeGraph::Output> step;
             {
                 auto policy = cuda::Executor::current_ffn();
                 policy.batch_serial = requests.size() > 8;
@@ -1488,18 +1646,82 @@ public:
             }
             if (!step) break;
             if (step.graph) co_yield *step.graph;
-            else if (step.value) result = std::move(*step.value);
+            else if (step.value) result = std::move(step.value->logits);
             else co_yield step.state;
         }
         co_yield std::move(result);
     }
+    StepSequence<std::vector<Decoded>> verify(std::vector<BatchState*> batch, std::vector<Tensor> ids,
+            std::span<const VerificationRow> verification) override {
+        const auto width = ids.empty() ? 0 : ids.front().size(1);
+        std::vector<State*> requests;
+        std::optional<Qwen4BatchDecodeGraph::Plan> layout;
+        if (graph_ && width > 0 && batch.size() == ids.size() && verification.size() == ids.size() &&
+                std::all_of(ids.begin(), ids.end(), [width](const auto& row) { return row.size(1) == width; })) {
+            for (auto* row : batch) {
+                auto* request = dynamic_cast<State*>(row->target());
+                if (!request || !request->belongs_to(model_))
+                    throw std::logic_error("Qwen4 verification state belongs to a different model");
+                requests.push_back(request);
+            }
+            auto planner = graph_->plan(requests, false, width, true);
+            while (auto step = planner.next()) {
+                if (step.graph) co_yield *step.graph;
+                else if (step.value) layout = std::move(*step.value);
+                else co_yield step.state;
+            }
+        }
+        if (!layout) {
+            auto growth = graph_exit_growth();
+            if (!growth.empty()) co_yield GraphRequest{GraphPhase::admit, nullptr, std::move(growth)};
+            clear();
+            auto fallback = Batch::verify(std::move(batch), std::move(ids), verification);
+            while (auto step = fallback.next()) co_yield std::move(step);
+            co_return;
+        }
+        bool prepared = false;
+        if (layout->rebuild) {
+            co_yield GraphRequest{GraphPhase::admit, nullptr, layout->growth};
+            co_yield GraphRequest{GraphPhase::prepare, &prepared};
+        }
+        auto host = ::tyloi::ops::cat(ids, 0);
+        auto job = graph_->run(requests, host, false, *layout, prepared);
+        for (;;) {
+            StepResult<Qwen4BatchDecodeGraph::Output> step;
+            {
+                auto policy = cuda::Executor::current_ffn();
+                policy.batch_serial = requests.size() * width > 8;
+                auto scope = cuda::Executor::current().enter(policy);
+                step = job.next();
+            }
+            if (!step) break;
+            if (step.graph) co_yield *step.graph;
+            else if (step.value) {
+                std::vector<Decoded> outputs(requests.size());
+                for (std::size_t i = 0; i < outputs.size(); ++i) {
+                    outputs[i].logits = ::tyloi::ops::slice(step.value->logits, 0, i, i + 1);
+                    outputs[i].raw = ::tyloi::ops::slice(step.value->raw, 0, i, i + 1);
+                    outputs[i].initialized = layout->rebuild;
+                }
+                ++verification_replays_;
+                verification_tokens_ += outputs.size() * width;
+                co_yield std::move(outputs);
+            } else co_yield step.state;
+        }
+    }
+    BatchGrowth graph_exit_growth() const override {
+        return graph_ ? graph_->exit_growth() : BatchGrowth{};
+    }
     void clear() override { if (graph_) graph_->clear(); }
     engine::Metrics metrics() const override {
         return {{"continuous_batching_cuda_graph_captures", double(graph_ ? graph_->captures() : 0)},
-                {"continuous_batching_cuda_graph_replays", double(graph_ ? graph_->replays() : 0)}};
+                {"continuous_batching_cuda_graph_replays", double(graph_ ? graph_->replays() : 0)},
+                {"continuous_batching_mtp_target_graph_replays", double(verification_replays_)},
+                {"continuous_batching_mtp_target_graph_tokens", double(verification_tokens_)}};
     }
 private:
     std::unique_ptr<Qwen4BatchDecodeGraph> graph_;
+    std::uint64_t verification_replays_ = 0, verification_tokens_ = 0;
 };
 } // namespace
 
@@ -1515,10 +1737,11 @@ tyloi::models::PrefillPlan qwen4_exp::Model::prefill_plan(
     if (!state.belongs_to(*this)) throw std::invalid_argument("Qwen4 state belongs to a different model");
     const auto enabled=::tyloi::cuda::options::moe_prefill_layer_major();
     const auto whole=::tyloi::cuda::options::moe_prefill_layer();
-    if (!config.experts || (enabled && *enabled==0) || (whole && *whole==0) || (!policy.routed && !whole) ||
-        policy.tokens<=128 || policy.tokens>16384 || state.speculative_start>=0 ||
-        (!policy.routed && (!host_tokens || !policy.coordinated)) || policy.transformed ||
+    if (!config.experts || (enabled && *enabled==0) || (whole && *whole==0) ||
+        policy.tokens<=128 || policy.tokens>16384 || state.speculative_start>=0 || policy.transformed ||
         policy.compute<=8 || policy.first!=0 || (policy.last!=0 && policy.last!=policy.tokens)) return {false,8192};
+    // Layer-major only amortizes layer staging across multiple compute tiles.
+    if (!whole && policy.tokens <= policy.compute) return {false, 8192};
     for (const auto& block:layers)
         if (block->device.is_cpu() || block->device.index!=device.index) return {false,8192};
     return {true,policy.tokens};
@@ -1642,10 +1865,13 @@ tyloi::StepSequence<tyloi::models::Prefill> qwen4_exp::Model::prefill(
     if (batch_experts && batch_tokens < 1024)
         throw std::runtime_error("expert prefill batch must cover at least 1024 tokens");
     const auto started=std::chrono::steady_clock::now();
-    std::optional<qwen4_exp::Taps> taps(std::in_place,tap_layers,model.metadata.hc_mult,model.device);
+    std::optional<models::TargetTaps> taps(std::in_place,tap_layers,model.metadata.hc_mult,model.device);
     int layer=0;
     for(auto& block:model.layers) {
         auto& layer_state=*state.layers[layer];
+        std::optional<tyloi::ops::Qsa::LayerPrefill> attention_workspace;
+        if(layer_state.qsa && tokens>compute_chunk)
+            attention_workspace.emplace(*layer_state.qsa,cache_start+tokens);
         capture.suspend(); co_yield tyloi::LayerEvent{tyloi::LayerEvent::Phase::begin, tyloi::LayerEvent::Mode::tiled}; capture.resume();
         prefetch(std::size_t(layer) + 1);
         DenseTensor next_hidden=hidden;
@@ -1731,6 +1957,7 @@ tyloi::StepSequence<tyloi::models::Prefill> qwen4_exp::Model::prefill(
                 throw std::runtime_error("layer-major decoder output dtype changed within a layer");
             next_hidden.narrow(1,begin,count).copy_(output);
         }
+        attention_workspace.reset();
         // Attention's decoded matrices are no longer needed by FFN. Keep
         // reuse within each phase, without retaining both sets at peak memory.
         if(tokens>9216) { capture.suspend(); co_yield tyloi::LayerEvent{tyloi::LayerEvent::Phase::clear}; capture.resume(); }
@@ -1780,16 +2007,15 @@ tyloi::StepSequence<tyloi::models::Prefill> qwen4_exp::Model::prefill(
             for(int64_t begin=0;begin<tokens;begin+=compute_chunk) {
                 capture.suspend(); co_yield tyloi::StepState::advanced; capture.resume();
                 const auto count=std::min(compute_chunk,tokens-begin);
-                if(mfq_qwen4_exp::try_gated_residual_post_out(ffn_output.narrow(1,begin,count),
-                    next_hidden.narrow(1,begin,count),ffn_gate.narrow(1,begin,count),
-                    post_hidden.narrow(1,begin,count),model.metadata.hc_mult))continue;
+                const auto destination=post_hidden.narrow(1,begin,count);
                 auto output=qwen_block.ffn_gr.post(ffn_output.narrow(1,begin,count),
-                    next_hidden.narrow(1,begin,count),ffn_gate.narrow(1,begin,count));
+                    next_hidden.narrow(1,begin,count),ffn_gate.narrow(1,begin,count),destination).dense();
+                if(output.data_ptr()==destination.data_ptr())continue;
                 if(begin==0 && output.scalar_type()!=next_hidden.scalar_type())
                     post_hidden=::tyloi::cuda::empty(next_hidden.sizes(),output.options());
                 if (!(output.scalar_type()==post_hidden.scalar_type()))
                     throw std::runtime_error("expert-batched residual dtype changed");
-                post_hidden.narrow(1,begin,count).copy_(output.dense());
+                post_hidden.narrow(1,begin,count).copy_(output);
             }
             next_hidden=std::move(post_hidden);
         }

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "engine/io/read_span.h"
+#include "engine/io/file_range_reader.h"
 #include "engine/weights/source/tensor.h"
 
 #include <nlohmann/json_fwd.hpp>
@@ -16,13 +16,14 @@
 
 namespace tyloi {
 
-class FileRangeReader;
-
 bool is_gguf_file(const std::filesystem::path& path);
 
 } // namespace tyloi
 
 namespace tyloi::gguf {
+
+class File;
+FileReadStats file_read_stats(const File& file) noexcept;
 
 struct ShardTensorInfo {
     std::string name;
@@ -33,8 +34,7 @@ struct ShardTensorInfo {
     std::uint64_t tensor_offset = 0;
     std::uint64_t nbytes = 0;
     std::uint64_t file_size = 0;
-    std::filesystem::path path;
-    std::shared_ptr<FileRangeReader> file;
+    std::shared_ptr<const File> file;
 };
 
 class Shard {
@@ -49,6 +49,8 @@ public:
     std::vector<std::byte> tokenizer() const;
     std::vector<std::string> names() const;
     ShardTensorInfo tensor(std::int64_t index) const;
+    const std::vector<std::filesystem::path>& source_paths() const noexcept;
+    std::shared_ptr<const File> retain_file() const noexcept;
 
 private:
     struct Impl;
@@ -56,12 +58,17 @@ private:
 };
 
 struct Record {
+    struct Piece {
+        std::uint64_t begin, nbytes, offset;
+        std::shared_ptr<const File> file;
+    };
+
     TensorMetadata tensor;
-    std::shared_ptr<FileRangeReader> file;
-    std::filesystem::path path;
+    std::shared_ptr<const File> file;
     std::uint64_t offset = 0;
     std::vector<std::byte> prefix;
     std::vector<std::byte> inline_bytes;
+    std::vector<Piece> pieces;
 
     void read(std::uint64_t relative_offset, std::byte* destination, std::size_t size) const;
     void read(const std::vector<ReadSpan>& spans) const;

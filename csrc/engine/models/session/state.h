@@ -139,7 +139,10 @@ void add_kv_restore_growth(std::vector<std::pair<::tyloi::Device, std::size_t>>&
 KvSnapshot capture_kv(
     const tyloi::state::KvView& cache,
     int64_t cache_pos,
-    size_t& bytes);
+    size_t& bytes,
+    bool host = false);
+
+::tyloi::Tensor capture_session_tensor(const ::tyloi::Tensor& tensor, bool host);
 
 /** Reject a KV snapshot whose layout cannot be restored. */
 void validate_kv(const KvSnapshot& state);

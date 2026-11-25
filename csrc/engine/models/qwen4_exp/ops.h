@@ -61,7 +61,7 @@ struct Model : tyloi::models::CausalModel {
     // ---- speculative contract used by the MTP sequence
     bool supports_speculation() const noexcept override { return true; }
     bool supports_suffix_speculation() const noexcept override { return true; }
-    bool prefetch_token_rows(State& state, const ::tyloi::Tensor& ids);
+    std::size_t prefetch_token_rows(State& state, const ::tyloi::Tensor& ids, bool early_prefix = false) const;
 
     // ---- weights and load-time state
     tyloi::models::CausalLmMetadata metadata;

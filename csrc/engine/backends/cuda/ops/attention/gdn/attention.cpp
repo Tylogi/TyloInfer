@@ -9,6 +9,7 @@
 #include "engine/backends/cuda/native/resident_allocations.h"
 #include "engine/backends/cuda/native/matmul_rows.h"
 #include "engine/backends/cuda/ops/attention/gdn/launch.h"
+#include "engine/backends/cuda/ops/gguf/projection.h"
 #include "engine/backends/cuda/ops/norm/launch.h"
 #include "engine/backends/cuda/ops/qwen4_exp.h"
 #include "engine/backends/cuda/native/env.h"
@@ -117,14 +118,11 @@ class GdnCore {
         const std::array<int64_t,4> conv{batch, kernel_ - 1, 2 * nk_ + nv_, d_};
         const std::array<int64_t,4> recurrent{batch, nv_, d_, d_};
         const auto joined_bytes = bytes(joined), conv_bytes = bytes(conv), recurrent_bytes = bytes(recurrent);
-        if (!request.conv.dense().defined() && batch == 1 && !request.impl_->resident) add(retained, joined_bytes);
-        else add(temporary, joined_bytes);
-        if (batch > 1) add(temporary, conv_bytes);
+        add(temporary, joined_bytes);
         if (!request.conv.dense().defined()) {
             add(temporary, conv_bytes);
-            if (batch > 1 && !request.impl_->resident) { temporary -= conv_bytes; add(retained, conv_bytes); }
-            if (request.impl_->resident) add(retained, conv_bytes);
-        }
+            add(retained, conv_bytes);
+        } else if (batch > 1) add(temporary, conv_bytes);
         if (request.recurrent.dense().defined()) add(temporary, recurrent_bytes);
         else {
             add(retained, recurrent_bytes);
@@ -175,6 +173,9 @@ class GdnCore {
     std::vector<::tyloi::Tensor*> graph_state(State& request) { return {&request.conv, &request.recurrent}; }
     std::vector<DenseTensor> project_inputs(const DenseTensor& x) const;
     DenseTensor project_output(const DenseTensor& x) const;
+    const GgmlQuantizedTensor* q8_output_weight(const DenseTensor& source) const;
+    DenseTensor project_output_q8(const GgmlQuantizedTensor& weight, const DenseTensor& packed,
+        const DenseTensor& source, bool position_major) const;
     static DenseTensor prepare_independent_batch(const std::vector<std::pair<const GdnCore*, State*>>& rows) {
         if(rows.size()<2 || rows.size()>32)return {};
         const auto inplace=::tyloi::cuda::options::gdn_inplace_state();
@@ -209,14 +210,12 @@ class GdnCore {
             row.second->conv.dense().device()!=first_state.recurrent.dense().device() || row.second->impl_->core_workspace.dense().device()!=first_state.recurrent.dense().device() ||
             row.first->w_->conv.dense().data_ptr()!=first.w_->conv.dense().data_ptr() || row.first->w_->norm.dense().data_ptr()!=first.w_->norm.dense().data_ptr() ||
             row.first->w_->dt_bias.dense().data_ptr()!=first.w_->dt_bias.dense().data_ptr() || row.first->w_->a_log.dense().data_ptr()!=first.w_->a_log.dense().data_ptr())return {};
-        auto addresses=::tyloi::cuda::empty({int64_t(rows.size()),3},first_state.recurrent.dense().options().device(::tyloi::kCPU).dtype(::tyloi::kInt64));
-        auto* values=addresses.data_ptr<int64_t>();
-        for(std::size_t i=0;i<rows.size();++i) {
-            values[3*i]=reinterpret_cast<int64_t>(rows[i].second->conv.dense().data_ptr());
-            values[3*i+1]=reinterpret_cast<int64_t>(rows[i].second->recurrent.dense().data_ptr());
-            values[3*i+2]=reinterpret_cast<int64_t>(rows[i].second->impl_->core_workspace.dense().data_ptr());
-        }
-        return addresses.to(first_state.recurrent.dense().device());
+        std::vector<std::array<const DenseTensor*, 3>> sources;
+        sources.reserve(rows.size());
+        for (const auto& row : rows)
+            sources.push_back({&row.second->conv.dense(), &row.second->recurrent.dense(),
+                               &row.second->impl_->core_workspace.dense()});
+        return gdn_decode_state_addresses(sources, first_state.recurrent.dense().device());
     }
     DenseTensor forward_independent_batch(State& request, const DenseTensor& x,const std::vector<DenseTensor>& projections,
                                      const DenseTensor& addresses) {
@@ -226,7 +225,7 @@ class GdnCore {
                 int(projections[2].scalar_type()),int(projections[3].scalar_type()),(long long)x.size(0));
         if(!addresses.defined() || projections.size()!=4 || x.size(1)!=1 ||
             (x.scalar_type()!=::tyloi::kFloat16 && x.scalar_type()!=::tyloi::kFloat32) ||
-            projections[0].scalar_type()!=::tyloi::kFloat16 ||
+            (projections[0].scalar_type()!=::tyloi::kFloat16 && projections[0].scalar_type()!=::tyloi::kFloat32) ||
             projections[1].scalar_type()!=projections[2].scalar_type() ||
             projections[2].scalar_type()!=projections[3].scalar_type() ||
             (projections[1].scalar_type()!=::tyloi::kFloat16 && projections[1].scalar_type()!=::tyloi::kFloat32))return {};
@@ -237,21 +236,29 @@ class GdnCore {
             weight=weight.reshape({(2*nk_+nv_)*d_,1,kernel_});
         const auto stride_setting=::tyloi::cuda::options::gdn_strided_projections();
         const auto direct=[&](const DenseTensor& value){return !stride_setting || *stride_setting?value:value.contiguous();};
+        const auto* q8_output = q8_output_weight(x);
         auto result=gdn_decode_core_cuda(direct(projections[0]),direct(projections[1]),
             projections[2].reshape({x.size(0),1,nv_}),projections[3].reshape({x.size(0),1,nv_}),
             request.conv.dense(),request.recurrent.dense(),weight,w_->dt_bias.dense().to(::tyloi::kFloat32).contiguous(),w_->a_log.dense().to(::tyloi::kFloat32).contiguous(),
             w_->norm.dense().to(::tyloi::kFloat32).contiguous(),nk_,nv_,d_,1e-6,eps_,silu_gate_,
-            x.scalar_type()==::tyloi::kFloat16,true,request.impl_->core_workspace.dense(),true,addresses,w_->tiled_heads);
-        return result[0];
+            x.scalar_type()==::tyloi::kFloat16,true,request.impl_->core_workspace.dense(),true,
+            addresses,w_->tiled_heads,q8_output != nullptr);
+        if(auto* window=tyloi::cuda::DecodeWindow::recording())window->mark_current("gdn_recurrence_end");
+        return q8_output ? project_output_q8(*q8_output, result[0], x, false) : project_output(result[0]);
     }
     DenseTensor forward_graph(State& request, const DenseTensor& x,int64_t confirmed,
-                         std::vector<DenseTensor>& checkpoint_conv,std::vector<DenseTensor>& checkpoint_state) {
-        if(!confirmed)return forward_chunk(request, x,true);
-        const auto batch=::tyloi::cuda::options::gdn_batch_projection();
-        const bool grouped=tyloi::cuda::Executor::current().compute().attention_grouped.value_or(grouped_projection_) && ::tyloi::ops::grouped(w_->input_projection) && x.size(1)<=8 && (!batch || *batch);
-        // Only recurrence is split at the confirmation boundary. Both parts
-        // share the input projections and one output projection.
-        std::vector<DenseTensor> projected;if(grouped)projected=project_inputs(x);
+                         std::vector<DenseTensor>& checkpoint_conv,std::vector<DenseTensor>& checkpoint_state,
+                         std::vector<DenseTensor> projected = {}) {
+        if (!confirmed) return forward_chunk(request, x, true, std::move(projected));
+        if (projected.empty()) {
+            const auto batch = ::tyloi::cuda::options::gdn_batch_projection();
+            if (tyloi::cuda::Executor::current().compute().attention_grouped.value_or(grouped_projection_) &&
+                    ::tyloi::ops::grouped(w_->input_projection) && x.size(1) <= 8 && (!batch || *batch))
+                projected = project_inputs(x);
+        }
+        const bool grouped = !projected.empty();
+        if (grouped && projected.size() != 4)
+            throw std::invalid_argument("GDN graph requires four input projections");
         const auto* window_option=tyloi::cuda::env_lookup("TYLOINFER_MTP_GDN_REGISTER_WINDOW");
         const auto inplace_option=::tyloi::cuda::options::gdn_inplace_state();
         const auto* checkpoint_option=tyloi::cuda::env_lookup("TYLOINFER_MTP_GDN_FUSED_CHECKPOINT");
@@ -260,7 +267,8 @@ class GdnCore {
             (!inplace_option || *inplace_option) && (!checkpoint_option || checkpoint_option[0]!='0') &&
             d_==128 && kernel_==4 && fused_core_ && fused_decode_ && fused_preparation_ &&
             fused_output_ && transposed_state_ && request.conv.dense().defined() && request.recurrent.dense().defined() &&
-            projected.size()==4 && projected[0].scalar_type()==::tyloi::kFloat16 &&
+            projected.size()==4 &&
+            (projected[0].scalar_type()==::tyloi::kFloat16 || projected[0].scalar_type()==::tyloi::kFloat32) &&
             projected[1].scalar_type()==projected[2].scalar_type() &&
             projected[2].scalar_type()==projected[3].scalar_type() &&
             (projected[1].scalar_type()==::tyloi::kFloat16 || projected[1].scalar_type()==::tyloi::kFloat32) &&
@@ -269,12 +277,17 @@ class GdnCore {
             const auto channels=(2*nk_+nv_)*d_;
             if(weight.dim()==2 && weight.size(0)==channels && weight.size(1)==kernel_)
                 weight=weight.reshape({channels,1,kernel_});
+            const auto* q8_output = q8_output_weight(x);
+            const bool position_major = q8_output && cuda::gguf::position_major_q8(*q8_output, x.size(1));
             auto decoded=gdn_decode_window_cuda(projected[0],projected[1],projected[2].reshape({1,x.size(1),nv_}),
                 projected[3].reshape({1,x.size(1),nv_}),request.conv.dense(),request.recurrent.dense(),weight,w_->dt_bias.dense().to(::tyloi::kFloat32).contiguous(),
                 w_->a_log.dense().to(::tyloi::kFloat32).contiguous(),w_->norm.dense().to(::tyloi::kFloat32).contiguous(),int(nk_),int(nv_),int(confirmed),
-                1e-6,eps_,silu_gate_,x.scalar_type()==::tyloi::kFloat16,true,checkpoint_conv,checkpoint_state,w_->tiled_heads);
+                1e-6,eps_,silu_gate_,x.scalar_type()==::tyloi::kFloat16,true,checkpoint_conv,checkpoint_state,
+                w_->tiled_heads,q8_output != nullptr,position_major);
             request.conv.dense().copy_(decoded[1]);
-            return project_output(decoded[0]);
+            if(auto* window=tyloi::cuda::DecodeWindow::recording())window->mark_current("gdn_recurrence_end");
+            return q8_output ? project_output_q8(*q8_output, decoded[0], x, position_major)
+                             : project_output(decoded[0]);
         }
         const auto slice=[&](int64_t begin,int64_t count) {
             std::vector<DenseTensor> result;for(const auto& value:projected)result.push_back(value.narrow(1,begin,count));
@@ -391,29 +404,35 @@ class GdnCore {
             }
             if (!(projections.size()==4))
                 throw std::runtime_error("GDN input projection count mismatch");
-            if(projections[0].scalar_type()==::tyloi::kFloat16 &&
+            if((projections[0].scalar_type()==::tyloi::kFloat16 || projections[0].scalar_type()==::tyloi::kFloat32) &&
                 projections[1].scalar_type()==projections[2].scalar_type() &&
                 projections[2].scalar_type()==projections[3].scalar_type() &&
                 (projections[1].scalar_type()==::tyloi::kFloat16 || projections[1].scalar_type()==::tyloi::kFloat32)) {
                 auto weight=w_->conv.dense().to(::tyloi::kFloat32).contiguous();
                 if(weight.dim()==2 && weight.size(0)==channels && weight.size(1)==kernel_)
                     weight=weight.reshape({channels,1,kernel_});
-                if(!request.impl_->core_workspace.dense().defined())request.impl_->core_workspace.dense()=::tyloi::cuda::zeros({b,nv_,d_+1},options);
+                if (!request.impl_->core_workspace.dense().defined()) {
+                    const ::tyloi::cuda::ResidentAllocationScope resident;
+                    request.impl_->core_workspace.dense() = ::tyloi::cuda::zeros({b,nv_,d_+1}, options);
+                }
                 const auto stride_setting=::tyloi::cuda::options::gdn_strided_projections();
                 const auto direct=[&](const DenseTensor& value){return !stride_setting || *stride_setting?value:value.contiguous();};
+                const auto* q8_output = project_output ? q8_output_weight(x) : nullptr;
                 const auto decode=[&](bool checkpoint) {
                   auto qkv=direct(projections[0]),gate=direct(projections[1]);
                   auto alpha=projections[2].reshape({b,t,nv_}),beta=projections[3].reshape({b,t,nv_});
                   if(checkpoint)return gdn_decode_core_checkpoint_cuda(qkv,gate,alpha,beta,previous,request.recurrent.dense(),
                     weight,w_->dt_bias.dense().to(::tyloi::kFloat32).contiguous(),w_->a_log.dense().to(::tyloi::kFloat32).contiguous(),
                     w_->norm.dense().to(::tyloi::kFloat32).contiguous(),nk_,nv_,d_,1e-6,eps_,silu_gate_,
-                    x.scalar_type()==::tyloi::kFloat16,true,request.impl_->core_workspace.dense(),true,checkpoint_conv,checkpoint_state,w_->tiled_heads);
+                    x.scalar_type()==::tyloi::kFloat16,true,request.impl_->core_workspace.dense(),true,
+                    checkpoint_conv,checkpoint_state,w_->tiled_heads,q8_output != nullptr);
                   return gdn_decode_core_cuda(qkv,gate,
                     projections[2].reshape({b,t,nv_}),projections[3].reshape({b,t,nv_}),previous,request.recurrent.dense(),
                     weight,w_->dt_bias.dense().to(::tyloi::kFloat32).contiguous(),w_->a_log.dense().to(::tyloi::kFloat32).contiguous(),
                     w_->norm.dense().to(::tyloi::kFloat32).contiguous(),nk_,nv_,d_,1e-6,eps_,silu_gate_,
                     x.scalar_type()==::tyloi::kFloat16,true,request.impl_->core_workspace.dense(),
-                    [] {const auto value=::tyloi::cuda::options::gdn_inplace_state();return !value || *value;}(), {}, w_->tiled_heads);
+                    [] {const auto value=::tyloi::cuda::options::gdn_inplace_state();return !value || *value;}(),
+                    {}, w_->tiled_heads, q8_output != nullptr);
                 };
                 const auto* checkpoint_option=tyloi::cuda::env_lookup("TYLOINFER_MTP_GDN_FUSED_CHECKPOINT");
                 const bool fused_snapshot=checkpoint_conv.defined() && checkpoint_state.defined() &&
@@ -429,42 +448,62 @@ class GdnCore {
                             static_cast<long long>(d_),static_cast<long long>(nv_));
                     }
                 }
-                auto output=project_output?this->project_output(decoded[0]):decoded[0];
+                if(auto* window=tyloi::cuda::DecodeWindow::recording())window->mark_current("gdn_recurrence_end");
+                auto output = q8_output ? project_output_q8(*q8_output, decoded[0], x, false)
+                              : project_output ? this->project_output(decoded[0]) : decoded[0];
                 if(request.conv.dense().data_ptr()!=decoded[1].data_ptr())request.conv.dense().copy_(decoded[1]);
                 if(request.recurrent.dense().data_ptr()!=decoded[2].data_ptr())request.recurrent.dense().copy_(decoded[2]);
                 return output;
             }
         }
-                const auto project = [&] {
-                DenseTensor projected;
-                if(!projections.empty())projected=projections[0];
-                else if(tyloi::cuda::Executor::current().compute().attention_grouped.value_or(grouped_projection_) && ::tyloi::ops::grouped(w_->input_projection)) {
+        const auto project = [&] {
+                if (projections.empty() && ((t > 8 && prefill_fused) ||
+                    (tyloi::cuda::Executor::current().compute().attention_grouped.value_or(grouped_projection_) &&
+                     ::tyloi::ops::grouped(w_->input_projection)))) {
                     projections=project_inputs(x);
                     if (!(projections.size()==4))
                         throw std::runtime_error("GDN input projection count mismatch");
-                    projected=projections[0];
-                } else projected=project_qkv(x);
+                }
+                auto projected=projections.empty()?project_qkv(x):projections[0];
                 if (!(projected.sizes().vec() == std::vector<int64_t>({b, t, channels})))
                     throw std::runtime_error("Qwen4 GDN projection width mismatch");
                 return projected;
             };
         const auto convolve = [&](DenseTensor projected) {
-                if(prefill_fused && projected.scalar_type()==::tyloi::kFloat16) {
+                if(prefill_fused && (projected.scalar_type()==::tyloi::kFloat16 ||
+                    projected.scalar_type()==::tyloi::kFloat32)) {
                     return ::tyloi::ops::measure("prefill.gdn_conv_qkv",[&] {
                         auto weight=w_->conv.dense().to(::tyloi::kFloat32).contiguous();
                         if(weight.dim()==2 && weight.size(0)==channels && weight.size(1)==kernel_)
                             weight=weight.reshape({channels,1,kernel_});
                         const auto short_option=::tyloi::cuda::options::gdn_short_fusion();
-                        if(t<=8 && (!short_option || *short_option) && projections.size()==4 &&
-                            projections[2].scalar_type()==projections[3].scalar_type() &&
-                            (projections[2].scalar_type()==::tyloi::kFloat16 || projections[2].scalar_type()==::tyloi::kFloat32)) {
-                            const auto stride_setting=::tyloi::cuda::options::gdn_strided_projections();
-                            const auto direct=[&](const DenseTensor& value){return !stride_setting || *stride_setting?value:value.contiguous();};
-                            auto qkv=linear_conv_qkv_gate_short_cuda(previous,direct(projected),weight,
-                                direct(projections[2].reshape({b,t,nv_})),direct(projections[3].reshape({b,t,nv_})),
-                                w_->dt_bias.dense().to(::tyloi::kFloat32).contiguous(),w_->a_log.dense().to(::tyloi::kFloat32).contiguous(),nk_,nv_,d_,1e-6);
-                            prepared_gates={qkv[4],qkv[5]};
-                            return std::array<DenseTensor,4>{qkv[0],qkv[1],qkv[2],qkv[3]};
+                        if((t>8 || !short_option || *short_option) && projections.size()==4) {
+                            auto alpha=projections[2], beta=projections[3];
+                            const auto floating=[](const DenseTensor& value) {
+                                const auto type=value.scalar_type();
+                                return type==::tyloi::kFloat16 || type==::tyloi::kFloat32 || type==::tyloi::kBFloat16;
+                            };
+                            if(t>8 && floating(alpha) && floating(beta) &&
+                                (alpha.scalar_type()!=beta.scalar_type() || alpha.scalar_type()==::tyloi::kBFloat16)) {
+                                alpha=alpha.to(::tyloi::kFloat32);
+                                beta=beta.to(::tyloi::kFloat32);
+                            }
+                            if(alpha.scalar_type()==beta.scalar_type() &&
+                                (alpha.scalar_type()==::tyloi::kFloat16 || alpha.scalar_type()==::tyloi::kFloat32) &&
+                                alpha.device()==projected.device() && beta.device()==projected.device() &&
+                                alpha.numel()==b*t*nv_ && beta.numel()==alpha.numel()) {
+                                const auto stride_setting=::tyloi::cuda::options::gdn_strided_projections();
+                                const auto direct=[&](const DenseTensor& value) {
+                                    const bool row_strided=value.stride(2)==1 && value.stride(1)>=value.size(2) &&
+                                        (b==1 || value.stride(0)/t>=value.stride(1));
+                                    return (!stride_setting || *stride_setting) && row_strided?value:value.contiguous();
+                                };
+                                auto qkv=linear_conv_qkv_gate_prefill_cuda(previous,direct(projected),weight,
+                                    direct(alpha.reshape({b,t,nv_})),direct(beta.reshape({b,t,nv_})),
+                                    w_->dt_bias.dense().to(::tyloi::kFloat32).contiguous(),w_->a_log.dense().to(::tyloi::kFloat32).contiguous(),nk_,nv_,d_,1e-6);
+                                prepared_gates={qkv[4],qkv[5]};
+                                return std::array<DenseTensor,4>{qkv[0],qkv[1],qkv[2],qkv[3]};
+                            }
                         }
                         auto qkv=linear_conv_qkv_prefill_cuda(previous,
                             projected.narrow(-1,0,2*kw).contiguous(),
@@ -590,6 +629,7 @@ class GdnCore {
                 auto projected_gate=projections.empty()
                     ?project_weight(w_->input_projection[w_->qkv_count],x)
                     :strided?projections[1]:projections[1].contiguous();
+                projections.clear();
                 if(fused_decode_ && fused_output_ && attended.is_contiguous() &&
                     attended.scalar_type()==::tyloi::kFloat32 && (projected_gate.is_contiguous() ||
                         (strided && projected_gate.dim()==3 && projected_gate.stride(2)==1)) &&
@@ -622,7 +662,9 @@ class GdnCore {
                     const bool resident = request.impl_->resident || (convolution[3].is_cuda() &&
                         ::tyloi::cuda::default_context(convolution[3].get_device())->workspace_loan_active());
                     ::tyloi::cuda::ResidentAllocationScope allocation(resident);
-                    request.conv.dense()=resident?convolution[3].clone():convolution[3];
+                    const auto& tail = convolution[3];
+                    // A contiguous tail can still own the entire prompt convolution.
+                    request.conv.dense() = resident || tail.backing_nbytes() > tail.nbytes() ? tail.clone() : tail;
                 }
                 if(request.recurrent.dense().defined()) {if(request.recurrent.dense().data_ptr()!=next.data_ptr())request.recurrent.dense().copy_(next);}
                 else {
@@ -747,6 +789,26 @@ inline DenseTensor GdnCore::project_output(const DenseTensor& source) const {
     if(window)window->mark_current("gdn_output_begin");
     auto output=project_weight(w_->output,source);
     if(window)window->mark_current("gdn_output_end");
+    return output;
+}
+
+inline const GgmlQuantizedTensor* GdnCore::q8_output_weight(const DenseTensor& source) const {
+    const auto* weight = w_->output.representation<GgmlQuantizedTensor>();
+    if (!weight || !weight->packed.is_cuda() || weight->packed.device() != source.device() ||
+        weight->neuron_len != nv_ * d_ || cuda::gguf::original_input(*weight) ||
+        cuda::Executor::current().mmq().mode != KlMmqMode::Default)
+        return nullptr;
+    return weight;
+}
+
+inline DenseTensor GdnCore::project_output_q8(const GgmlQuantizedTensor& weight, const DenseTensor& packed,
+        const DenseTensor& source, bool position_major) const {
+    auto* window = cuda::DecodeWindow::recording();
+    if (window) window->mark_current("gdn_output_begin");
+    const auto batch = source.size(0), tokens = source.size(1);
+    auto output = cuda::gguf::project_q8(weight, packed, batch * tokens, source.scalar_type(), position_major)
+        .reshape({batch, tokens, weight.out});
+    if (window) window->mark_current("gdn_output_end");
     return output;
 }
 } // namespace detail
@@ -904,14 +966,15 @@ Tensor Gdn::forward_independent_batch(State& state, const Tensor& input,
     return result;
 }
 Tensor Gdn::forward_graph(State& state, const Tensor& input, std::int64_t confirmed,
-        std::vector<Tensor>& checkpoint_conv, std::vector<Tensor>& checkpoint_state) const {
+        std::vector<Tensor>& checkpoint_conv, std::vector<Tensor>& checkpoint_state,
+        const std::vector<Tensor>& projections) const {
     std::optional<MfqCudaGuard> guard;
     if (impl_->target.is_cuda()) guard.emplace(impl_->target);
     auto conv = views(checkpoint_conv);
     auto recurrent = views(checkpoint_state);
     DenseTensor result;
     try {
-        result = impl_->core.forward_graph(state, input.dense(), confirmed, conv, recurrent);
+        result = impl_->core.forward_graph(state, input.dense(), confirmed, conv, recurrent, views(projections));
         publish(checkpoint_conv, conv);
         publish(checkpoint_state, recurrent);
         return hold(result);

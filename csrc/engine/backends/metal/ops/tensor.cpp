@@ -695,4 +695,70 @@ Tensor log_negative(const Tensor& value) {
     return metal::tensor(mlx::core::log(-input(value), gpu_stream()));
 }
 
+tyloi::ops::TwoStreamMix mix_two_streams(const Tensor& streams, const Tensor& function, const Tensor& bias,
+        float pre_scale, int iterations, bool fixed_identity) {
+    namespace mx = mlx::core;
+    const auto& residual = input(streams);
+    const auto& matrix = input(function);
+    const auto& offset = input(bias);
+    const auto count = fixed_identity ? 4 : 8;
+    if (residual.ndim() != 4 || residual.shape(0) <= 0 || residual.shape(1) <= 0 ||
+            residual.shape(2) != 2 || residual.shape(3) <= 0 || residual.shape(3) > std::numeric_limits<int>::max() / 2 ||
+            matrix.shape() != mx::Shape{count, 2 * residual.shape(3)} || offset.shape() != mx::Shape{count} ||
+            !std::isfinite(pre_scale) || pre_scale <= 0 || (!fixed_identity && iterations <= 0))
+        throw std::invalid_argument("invalid Metal two-stream mHC geometry");
+    const auto batch = residual.shape(0), tokens = residual.shape(1), width = residual.shape(3);
+    const auto stream = gpu_stream();
+    auto normalized = mx::fast::rms_norm(mx::reshape(mx::astype(residual, mx::float32, stream),
+        {batch, tokens, 2 * width}, stream), std::nullopt, 1e-6f, stream);
+    auto projected = mx::add(mx::matmul(normalized, mx::transpose(matrix, {1, 0}, stream), stream), offset, stream);
+    auto pre = mx::sigmoid(mx::slice(projected, {0, 0, 0}, {batch, tokens, 2}, stream), stream);
+    auto post = mx::sigmoid(mx::slice(projected, {0, 0, 2}, {batch, tokens, 4}, stream), stream) * mx::array(2.0f);
+    auto branch = mx::squeeze(mx::matmul(mx::expand_dims(mx::astype(pre, residual.dtype(), stream), -2, stream),
+        residual, stream), -2, stream) * mx::array(pre_scale, residual.dtype());
+    Tensor combination;
+    if (!fixed_identity) {
+        if (batch > std::numeric_limits<int>::max() / tokens)
+            throw std::overflow_error("Metal mHC row count exceeds int32 limit");
+        static const auto sinkhorn = mx::fast::metal_kernel("two_stream_mhc_sinkhorn", {"logits"}, {"result"}, R"METAL(
+            const uint row = thread_position_in_grid.x;
+            if (row >= uint(logits_shape[0])) return;
+            const auto input = logits + row * 4;
+            float a = input[0], b = input[1], c = input[2], d = input[3];
+            const auto logaddexp = [](float u, float v) {
+                return max(u, v) + metal::log(1.f + metal::exp(-abs(u - v)));
+            };
+            for (int i = 0; i < ITERATIONS; ++i) {
+                float l = logaddexp(a, b), r = logaddexp(c, d);
+                a -= l; b -= l; c -= r; d -= r;
+                l = logaddexp(a, c); r = logaddexp(b, d);
+                a -= l; b -= r; c -= l; d -= r;
+            }
+            auto output = result + row * 4;
+            output[0] = metal::exp(a); output[1] = metal::exp(b);
+            output[2] = metal::exp(c); output[3] = metal::exp(d);
+            )METAL");
+        const auto rows = batch * tokens;
+        const auto logits = mx::contiguous(mx::reshape(mx::slice(projected, {0, 0, 4}, {batch, tokens, 8}, stream),
+            {rows, 4}, stream));
+        auto coefficients = sinkhorn({logits}, {logits.shape()}, {mx::float32}, {rows, 1, 1},
+            {std::min(rows, 128), 1, 1}, {{"ITERATIONS", iterations}}, std::nullopt, false, {}).front();
+        combination = metal::tensor(mx::reshape(coefficients, {batch, tokens, 2, 2}, stream));
+    }
+    return {metal::tensor(std::move(branch)), metal::tensor(std::move(post)), std::move(combination)};
+}
+
+Tensor merge_two_streams(const Tensor& streams, const Tensor& branch, const tyloi::ops::TwoStreamMix& mix) {
+    namespace mx = mlx::core;
+    const auto& residual = input(streams);
+    const auto& update = input(branch);
+    const auto& post = input(mix.post);
+    const auto stream = gpu_stream();
+    auto mixed = mix.combination
+        ? mx::matmul(mx::astype(input(mix.combination), residual.dtype(), stream), residual, stream)
+        : residual;
+    return metal::tensor(mixed + mx::expand_dims(mx::astype(post, update.dtype(), stream), -1, stream) *
+        mx::expand_dims(update, -2, stream));
+}
+
 }  // namespace tyloi::metal::ops

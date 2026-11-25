@@ -38,6 +38,7 @@ set_target_properties(mfq-cpu-execution PROPERTIES POSITION_INDEPENDENT_CODE ON)
 add_library(mfq-cpu-ops STATIC
     ops/tensor.cpp
     ops/tensor.h
+    ops/attention/qsa_indexer.cpp
     native/features.cpp
     native/features.h
     native/host_memory_copy.cpp
@@ -58,16 +59,16 @@ target_compile_features(mfq-cpu-ops PRIVATE cxx_std_20)
 set_target_properties(mfq-cpu-ops PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|X86_64|i.86)$")
-    target_sources(mfq-cpu-ops PRIVATE native/host_memory_copy_avx2.cpp)
+    target_sources(mfq-cpu-ops PRIVATE native/host_memory_copy_avx2.cpp ops/attention/qsa_indexer_avx2.cpp)
     if(TYLOINFER_ENABLE_MFQ_COMPAT)
         target_sources(mfq-cpu-ops PRIVATE ops/projection/packed_nint_avx2.cpp ops/projection/quant_dot_avx2.cpp ops/projection/nvq_group_avx2.cpp)
     endif()
     target_compile_definitions(mfq-cpu-ops PRIVATE TYLOINFER_CPU_PACKED_AVX2=1)
     if(MSVC)
-        set_source_files_properties(ops/projection/packed_nint_avx2.cpp ops/projection/quant_dot_avx2.cpp ops/projection/nvq_group_avx2.cpp native/host_memory_copy_avx2.cpp PROPERTIES
+        set_source_files_properties(ops/projection/packed_nint_avx2.cpp ops/projection/quant_dot_avx2.cpp ops/projection/nvq_group_avx2.cpp native/host_memory_copy_avx2.cpp ops/attention/qsa_indexer_avx2.cpp PROPERTIES
             COMPILE_OPTIONS "/arch:AVX2;/fp:precise")
     else()
-        set_source_files_properties(ops/projection/packed_nint_avx2.cpp ops/projection/quant_dot_avx2.cpp ops/projection/nvq_group_avx2.cpp native/host_memory_copy_avx2.cpp PROPERTIES
+        set_source_files_properties(ops/projection/packed_nint_avx2.cpp ops/projection/quant_dot_avx2.cpp ops/projection/nvq_group_avx2.cpp native/host_memory_copy_avx2.cpp ops/attention/qsa_indexer_avx2.cpp PROPERTIES
             COMPILE_OPTIONS "-mavx2;-ffp-contract=off")
     endif()
 endif()
@@ -75,9 +76,4 @@ add_library(mfq::cpu-ops ALIAS mfq-cpu-ops)
 
 if(MSVC)
     target_compile_options(mfq-cpu-execution PRIVATE /EHsc)
-endif()
-
-if(BUILD_TESTING AND TYLOINFER_ENABLE_MFQ_COMPAT)
-    add_executable(mfq-cpu-nvq-bench ${TYLOINFER_REPOSITORY_ROOT}/bench/cpu_nvq_bench.cpp)
-    target_link_libraries(mfq-cpu-nvq-bench PRIVATE mfq-cpu-ops)
 endif()

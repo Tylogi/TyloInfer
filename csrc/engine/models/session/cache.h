@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/models/session/snapshot.h"
+#include "engine/state/session/prefix_blocks.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -32,6 +33,10 @@ struct SessionOps {
         const std::vector<SessionBlockPayload>& payloads,
         const std::vector<std::int64_t>& tokens,
         std::size_t block_size);
+    static TextSessionState load_prefix(
+        tyloi::cache::PrefixBlockStore& cache,
+        std::vector<tyloi::cache::BlockHash>& blocks,
+        const std::vector<std::int64_t>& prompt, bool borrow);
     static SessionBlockPayload encode(
         const Snapshot& state, std::size_t block_size, std::size_t index);
     static bool paged_mtp(const Snapshot& state);
@@ -42,7 +47,6 @@ struct SessionOps {
     static std::size_t decodable_blocks(
         const std::vector<SessionBlockPayload>& payloads);
     static std::size_t token_count(const SessionBlockPayload& payload);
-    static void release_host_cache();
 };
 
 std::shared_ptr<tyloi::cache::PagedPrefixCache>
@@ -58,6 +62,7 @@ std::unique_ptr<tyloi::state::Sessions> make_sessions(
     const tyloi::engine::SessionCacheConfig& session_config,
     const tyloi::engine::PrefixCacheConfig& prefix_config,
     std::int64_t maximum_context, bool supported, bool paged,
-    tyloi::Device device, bool separate_memory, std::string_view kv_fingerprint);
+    tyloi::Device device, bool separate_memory, std::string_view kv_fingerprint,
+    bool host_snapshots = false);
 
 } // namespace tyloi::models

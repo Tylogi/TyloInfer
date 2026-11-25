@@ -158,6 +158,7 @@ public:
     // Reset invalidates entries but may leave a large vector capacity. An idle
     // request boundary can return it without touching retained snapshot data.
     std::size_t release_idle_metadata();
+    bool has_spilled_blocks() const;
     RamKvStoreStats stats()const;
     std::shared_ptr<RamKvSnapshot> snapshot(std::size_t blocks)const;
     void restore(const RamKvSnapshot& state,std::size_t budget,bool borrow_prefix,

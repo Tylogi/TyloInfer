@@ -563,7 +563,7 @@ int run_mfq_http_transport(
             {"vision_available", vision_available},
             {"video_available", video_available},
             {"mtp_supported", model_capability_profile.mtp},
-            {"mtp_available", false},
+            {"mtp_available", engine.info().mtp_available},
             {"vision_enabled_default", sampling_defaults.enable_vision},
             {"mtp_enabled_default", sampling_defaults.enable_mtp},
             {"max_context", active_context.load()},
@@ -605,7 +605,7 @@ int run_mfq_http_transport(
         status["vision_available"] = vision_available;
         status["video_available"] = video_available;
         status["mtp_supported"] = model_capability_profile.mtp;
-        status["mtp_available"] = false;
+        status["mtp_available"] = engine.info().mtp_available;
         status["vision_enabled_default"] = sampling_defaults.enable_vision;
         status["mtp_enabled_default"] = sampling_defaults.enable_mtp;
         status["duplex_available"] = static_cast<bool>(duplex);
@@ -862,11 +862,14 @@ int run_mfq_http_transport(
     const auto decide = [&](const httplib::Request& req, httplib::Response& res) {
         if (!authorized(req, res, config.api_key)) return;
         try {
-            if (!engine.info().decisions)
+            const auto info = engine.info();
+            if (!info.decisions)
                 throw ApiError(501, "decisions_unavailable", "decision reads are unavailable for this model");
-            auto decision = parse_decision_request(parse_body(req), req.path == "/runtime/decide");
+            const auto body = parse_body(req);
+            auto decision = parse_decision_request(body, req.path == "/runtime/decide");
             if (!decision.model.empty() && decision.model != config.model_name)
                 throw ApiError(404, "model_not_found", "the requested decision model is not served", "model");
+            if (info.model_type == "lfm3_d1") decision.input.model_format_request = body.dump();
             tyloi::engine::EngineRequest work;
             const auto id = work.id = request_id("decide-");
             work.decision = std::move(decision.input);
@@ -880,6 +883,7 @@ int run_mfq_http_transport(
     };
     server.Post("/runtime/decide", decide);
     server.Post("/v1/decisions", decide);
+    server.Post("/v1/systemone", decide);
 
     server.Post("/runtime/score", [&](const httplib::Request& req, httplib::Response& res) {
         if (!authorized(req, res, config.api_key)) return;
@@ -1003,6 +1007,8 @@ int run_mfq_http_transport(
                         }
                         static constexpr char done[] = "data: [DONE]\n\n";
                         if (!sink.write(done, sizeof(done) - 1)) return false;
+                    } catch (const ApiError& error) {
+                        write_sse(sink, error_body(error.what(), error.type, error.param));
                     } catch (const std::exception & error) {
                         write_sse(sink, error_body(error.what(), "runtime_error"));
                     }

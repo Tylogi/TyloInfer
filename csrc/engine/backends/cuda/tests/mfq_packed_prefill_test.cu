@@ -1,7 +1,7 @@
 #include "env.h"
 #include "backend.h"
-#include "csrc/backends/cuda/kernels/fp8_sq.h"
-#include "csrc/backends/cuda/kernels/mxfp4_sq.h"
+#include "engine/backends/cuda/kernels/projection/sq/fp8.h"
+#include "engine/backends/cuda/kernels/projection/sq/mxfp4.h"
 #include <cmath>
 #include <cstdlib>
 #include <iostream>

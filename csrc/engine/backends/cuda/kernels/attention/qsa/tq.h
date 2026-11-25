@@ -37,7 +37,6 @@ int tq_snapshot_blocks(const std::uint64_t* table,const SelectedBlock* selected,
 // final four-token block and padded channel dimensions are zero-filled.
 // Optional rotated outputs are [ceil(tokens/4)*4,heads,padded_width], allowing
 // subsequent single-token appends to reuse rotations of the incomplete tail.
-// Float modes can be omitted when both FP16 pending images are requested.
 int tq_prepare_modes(const void* keys,const void* values,bool fp16,
     const float* key_signs,const float* value_signs,float* key_modes,float* value_modes,
     std::uint16_t* pending_keys,std::uint16_t* pending_values,
@@ -47,28 +46,16 @@ int tq_prepare_modes(const void* keys,const void* values,bool fp16,
 // Canonical images are independent per four-token block and per K/V kind.
 // R=heads*4*(padded_width/256); bytes per image=align4(3*R)+256*R.
 // Layout: FP16 scales[R], INT8 zero points[R], alignment, INT8 codes[R,256].
-struct Affine8Pending {
-    std::uint16_t* keys;
-    std::uint16_t* values;
-    float* rotated_keys;
-    float* rotated_values;
-};
 int tq_prepare_affine8(const void* keys,const void* values,bool fp16,
     const float* key_signs,const float* value_signs,std::uint8_t* key_images,
-    std::uint8_t* value_images,int tokens,int heads,int width,int padded_width,cudaStream_t stream,
-    const Affine8Pending* pending=nullptr);
+    std::uint8_t* value_images,int tokens,int heads,int width,int padded_width,cudaStream_t stream);
 
 // Unpack H4/RHT modes to [blocks, heads, 4, padded_width] for each K/V kind.
 int tq_decode_modes(const TqBlockView* blocks,float* keys,float* values,
     const std::uint16_t* relative,int count,int heads,int padded_width,cudaStream_t stream);
-struct RestoreTailIndex {
-    const std::uint16_t* source;
-    float* destination;
-    int elements;
-};
 int tq_restore_modes(const float* keys,const float* values,const float* key_signs,
     const float* value_signs,float* restored_keys,float* restored_values,
-    int blocks,int heads,int width,int padded_width,cudaStream_t stream,const RestoreTailIndex* index=nullptr);
+    int blocks,int heads,int width,int padded_width,cudaStream_t stream);
 // The native QSA selector returns contiguous four-token groups plus a tail.
 int tq_group_selected(const std::int32_t* tokens,SelectedBlock* blocks,
     int queries,int columns,cudaStream_t stream);
@@ -86,7 +73,7 @@ int tq_pack_archive(const std::uint8_t* keys,const std::uint8_t* values,const fl
 // Copy the exact pooled INT16 Affine index beside its immutable raw archive.
 int tq_archive_indexer(const std::int16_t* codes,const std::uint16_t* scales,
     const std::int16_t* zero,std::uint8_t* archive,std::size_t offset,int blocks,int width,
-      std::int64_t start,const std::int64_t* position,cudaStream_t stream,bool complete_only=false);
+    std::int64_t start,const std::int64_t* position,cudaStream_t stream,bool complete_only=false);
 // Single-token incomplete block: append raw tails, H4/RHT, and publish FP16
 // modes on device. The logical position remains live across graph replays.
 // Optional query rotation shares the append launch. The result uses the
@@ -108,17 +95,10 @@ struct PendingTail {
 // Preserve a replay's committed four-token prefix across capture warmups.
 int tq_copy_pending_tail(PendingTail source,PendingTail destination,int heads,int width,
     int padded_width,int index_width,cudaStream_t stream);
-struct GraphPoolStarts {
-    const void* absolute;
-    std::int64_t* output;
-    int axes;
-    bool int32_positions;
-};
 int tq_stage_graph_batch(const void* keys,const void* values,const void* index,bool key_fp16,bool value_fp16,bool index_fp16,
     PendingTail previous,const std::int64_t* position,float* staged_keys,float* staged_values,float* staged_index,
     int tokens,int staged_tokens,int heads,int width,int index_width,std::int64_t key_token_stride,std::int64_t key_head_stride,
-    std::int64_t value_token_stride,std::int64_t value_head_stride,std::int64_t index_token_stride,cudaStream_t stream,
-    const GraphPoolStarts* pool=nullptr);
+    std::int64_t value_token_stride,std::int64_t value_head_stride,std::int64_t index_token_stride,cudaStream_t stream);
 struct PendingBatchPublication {
     const std::int64_t* position;
     const std::uint8_t* keys;
@@ -152,7 +132,7 @@ int tq_append_pending(const void* key,const void* value,const void* index,bool k
 // each replay can own a different immutable image without recapturing.
 int tq_finalize_pending(const float* key_modes,const float* value_modes,const float* raw_index,
     const TqBlockView* destination,TqBlockView* views,const std::int64_t* position,
-      std::uint8_t* archive,int rows,int index_width,int destination_slots,cudaStream_t stream,bool complete_only=false);
+    std::uint8_t* archive,int rows,int index_width,int destination_slots,cudaStream_t stream,bool complete_only=false);
 int tq_initialize_destinations(std::uint8_t* payload,TqBlockView* destinations,int image_bytes,int slots,cudaStream_t stream);
 int tq_initialize_fp16_destinations(std::uint8_t* payload,TqBlockView* destinations,int image_bytes,int slots,cudaStream_t stream);
 // Publish fixed-size K/V planes directly on device. The base flags are
@@ -170,7 +150,7 @@ int indexer_affine16_record_scores(const float* query,const std::int16_t* record
 int indexer_affine16_encode(const float* input, std::int16_t* output,
     std::uint16_t* scales, std::int16_t* zero, int rows, int width, cudaStream_t stream);
 int indexer_affine16_append(const float* input,std::int16_t* output,std::uint16_t* scales,
-      std::int16_t* zero,const std::int64_t* position,int width,cudaStream_t stream,bool complete_only=false);
+    std::int16_t* zero,const std::int64_t* position,int width,cudaStream_t stream,bool complete_only=false);
 int indexer_affine16_append_batch(const float* input,std::int16_t* output,std::uint16_t* scales,
     std::int16_t* zero,const std::int64_t* position,int rows,int width,int capacity,cudaStream_t stream);
 int indexer_affine16_scores(const float* query, const std::int16_t* keys,
@@ -188,14 +168,9 @@ int indexer_affine16_scores(const float* query,const std::int16_t* keys,
 int indexer_affine16_record_scores(const float* query,const std::int16_t* records,
     const std::int64_t* positions,float* output,int queries,int heads,int width,int blocks,
     int pool,cudaStream_t stream,void* workspace,std::size_t workspace_bytes);
-
-// IndexPool uses learned, signed weights after ReLU. A reserved tail masks
-// the entire current group from TopK so the attention path can append it once.
-// Each batch lane has its own records, positions, and queries.
-int index_pool_affine16_scores(const float* query, const std::int16_t* records,
-    const float* head_weights, const std::int64_t* positions, float* output,
-    int queries, int heads, int width, int blocks, int pool, bool reserve_tail,
-    cudaStream_t stream, void* workspace, std::size_t workspace_bytes, int batches=1);
+int index_pool_affine16_scores(const float* query,const std::int16_t* records,const float* head_weights,
+    const std::int64_t* positions,float* output,int queries,int heads,int width,int blocks,int pool,bool reserve_tail,
+    cudaStream_t stream,void* workspace,std::size_t workspace_bytes,int batches);
 
 // Online TQ8: full 16-bit serialized states, sparse candidate transitions.
 // candidates: [bins, 256 destination symbols, 8 predecessor symbols].
@@ -209,14 +184,10 @@ int tq8_fit_online(const float* rows, const std::uint16_t* codebook,
 // Workspace sizes in floats: partial=queries*heads*parts*padded_width,
 // partial_stats=queries*heads*parts*2, block_log_mass=queries*heads*selected,
 // log_norm=queries*heads, rotated_query=queries*heads*padded_width.
-// block_log_mass and log_norm may be null when mass observation is disabled.
 // Choose bounded partial storage from the actual kernel occupancy. Both
 // graph preparation and eager execution must use this same plan.
 int tq_attention_partitions(int queries,int heads,int kv_heads,int padded,int count,
     bool query_fp16,bool allow_fp16_math,bool snapshots=false);
-
-int tq_observe_selection_hits(const SelectedBlock* selected,const std::int64_t* positions,
-    float* hits,int queries,int count,cudaStream_t stream);
 
 int tq_sparse_attention(const void* query, const float* key_signs, const float* value_signs,
     const std::uint16_t* relative, const TqBlockView* blocks, const SelectedBlock* selected,
@@ -233,6 +204,8 @@ int tq_sparse_attention(const void* query, const float* key_signs, const float* 
 // Transient FP16 token tiles retain the exact operands of the streaming MMA
 // kernel. Compressed resident/archive images remain unchanged.
 bool tq_prefill_staging_available(int heads,int kv_heads,int padded);
+int tq_observe_selection_hits(const SelectedBlock* selected,const std::int64_t* positions,
+    float* hits,int queries,int count,cudaStream_t stream);
 int tq_stage_attention_blocks(const TqBlockView* blocks,const std::uint16_t* relative,
     std::uint16_t* keys,std::uint16_t* values,int count,int heads,int padded,cudaStream_t stream,
     const SelectedBlock* selected,int queries,int selected_count,std::uint32_t* requested);

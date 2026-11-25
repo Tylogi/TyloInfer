@@ -19,7 +19,7 @@ struct Components {
 };
 
 Components load_components(Model& model, const tyloi::weights::Loader& weights,
-    bool load_optional_components
+    bool load_optional_components, bool native_predictor = true
     );
 
 } // namespace tyloi::cuda::nemotron_h

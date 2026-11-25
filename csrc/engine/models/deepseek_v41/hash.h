@@ -49,15 +49,17 @@ class EngramHashState {
         std::int64_t pad_id = 0;
         std::vector<std::int64_t> layer_ids,table_rows,primes,offsets,multipliers;
         std::vector<std::int32_t> token_map;
+        bool unsigned_modulo = false;
     };
     EngramHashState(int vocabulary, int max_ngram_size, int heads, std::int64_t pad_id,
                     std::vector<std::int64_t> layer_ids, std::vector<std::int64_t> table_rows,
                     std::vector<std::int64_t> primes, std::vector<std::int64_t> offsets,
-                    std::vector<std::int64_t> multipliers, std::vector<std::int32_t> token_map)
+                    std::vector<std::int64_t> multipliers, std::vector<std::int32_t> token_map,
+                    bool unsigned_modulo = false)
         : parameters_(std::make_shared<const Parameters>(Parameters{
               vocabulary, max_ngram_size, heads, pad_id, std::move(layer_ids),
               std::move(table_rows), std::move(primes), std::move(offsets),
-              std::move(multipliers), std::move(token_map)})) {}
+              std::move(multipliers), std::move(token_map), unsigned_modulo})) {}
 
     explicit EngramHashState(std::shared_ptr<const Parameters> parameters)
         : parameters_(std::move(parameters)) {
@@ -229,7 +231,7 @@ class EngramHashState {
                 bool blocked = false;
                 for (int shift = 0; shift < parameters_->max_ngram_size; ++shift) {
                     const auto source = row[prefix + token - shift];
-                    blocked = blocked || source == kDeadToken;
+                    blocked = source == kDeadToken || (blocked && !parameters_->unsigned_modulo);
                     ngram_tokens[static_cast<std::size_t>(shift)] =
                         blocked ? parameters_->pad_id : source;
                 }
@@ -249,7 +251,9 @@ class EngramHashState {
                             const int column = (shift - 1) * parameters_->heads + head;
                             const auto bucket = static_cast<std::size_t>(layer * columns + column);
                             const auto prime = parameters_->primes[bucket];
-                            auto remainder = signed_hash % prime;
+                            auto remainder = parameters_->unsigned_modulo
+                                ? static_cast<std::int64_t>(rolling % static_cast<std::uint64_t>(prime))
+                                : signed_hash % prime;
                             if (remainder < 0)
                                 remainder += prime;
                             const auto hash = remainder + parameters_->offsets[bucket];
@@ -261,7 +265,9 @@ class EngramHashState {
                                 ((static_cast<std::size_t>(layer) * batch + bi) * tokens + token) *
                                     columns +
                                 column;
-                            result.values[output] = hash;
+                            result.values[output] = parameters_->unsigned_modulo &&
+                                compressed[static_cast<std::size_t>(bi) * tokens + token] == kDeadToken
+                                ? kDeadToken : hash;
                         }
                     }
                 }

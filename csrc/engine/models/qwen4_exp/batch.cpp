@@ -1,5 +1,6 @@
 #include "engine/models/qwen4_exp/batch.h"
 #include "engine/models/qwen4_exp/ops.h"
+#include "engine/weights/cache/workspace.h"
 
 #include <algorithm>
 #include <array>
@@ -34,8 +35,20 @@ public:
             if (const auto& gdn = model_.layers[i]->gdn)
                 gdn->initialize_request_cache(state.layers[i]->gdn, false);
     }
+    void reset_for_next_request() override { state.reset(1, true); }
     BatchGrowth prefill_growth_bytes(std::int64_t tokens) const override {
         return state.batch_growth(tokens);
+    }
+    engine::PrefillWorkspaceBytes prefill_workspace_bytes(std::int64_t tokens) const override {
+        engine::PrefillWorkspaceBytes peak;
+        for (std::size_t i = 0; i < model_.layers.size(); ++i) {
+            const auto& qsa = model_.layers[i]->qsa;
+            if (!qsa) continue;
+            const auto layer = qsa->prefill_workspace_bytes(*state.layers[i]->qsa, tokens);
+            peak.ordinary = std::max(peak.ordinary, layer.ordinary);
+            peak.loanable = std::max(peak.loanable, layer.loanable);
+        }
+        return peak;
     }
     std::vector<Tensor> storage() const override { return state.storage(); }
     State state;
@@ -60,6 +73,8 @@ Rows prepare(const Model& model, const std::vector<State*>& states, const std::v
             chunk.size(1) <= model.max_position_embeddings() - state.cache_pos))
             throw std::runtime_error("invalid Qwen4 batch input");
         state.begin_forward();
+        // The full position history survives the numerical workspace.
+        const weights::Resident resident;
         auto current = ops::arange(state.cache_pos, state.cache_pos + chunk.size(1), model.device);
         if (state.decode_position_delta) current = ops::add(current, state.decode_position_delta);
         result.current.push_back(current);
@@ -94,7 +109,7 @@ Tensor layer(const Layer& weights, const std::vector<State*>& requests, std::siz
                 rows.full[row].size(-1) - ids[row].size(1));
             values.push_back(ops::add(input, ple));
         }
-        hidden = ops::cat(values, axis);
+        hidden = values.size() == 1 ? ops::contiguous(values.front()) : ops::cat(values, axis);
     }
     auto mix = weights.attention_gr.pre(hidden);
     const bool any_speculative = confirmed_rows && std::any_of(
@@ -125,12 +140,13 @@ Tensor layer(const Layer& weights, const std::vector<State*>& requests, std::siz
                     nullptr, std::move(row_projections), !project));
         }
     }
-    auto attention = ops::cat(attended, axis);
+    auto attention = attended.size() == 1 ? ops::contiguous(attended.front()) : ops::cat(attended, axis);
     if (project) attention = weights.gdn ? weights.gdn->project_output(attention)
                                         : weights.qsa->project_output(attention);
     auto ffn = weights.ffn_gr.pre_after(attention, mix.residual, mix.gate);
     auto output = tyloi::models::qwen4_exp::feed_forward(weights.ffn, ffn.mixed);
-    return weights.ffn_gr.post(output, ffn.residual, ffn.gate);
+    const auto destination = !decode && !confirmed_rows ? ffn.residual : Tensor{};
+    return weights.ffn_gr.post(output, ffn.residual, ffn.gate, destination);
 }
 } // namespace
 
@@ -144,6 +160,7 @@ Batch::Batch(Model& model, const BatchConfig& config, bool batch_attention_proje
 }
 
 std::unique_ptr<BatchState> Batch::make_state(std::int64_t) { return std::make_unique<Request>(model_); }
+bool Batch::supports_prefill_workspace_loan() const { return model_.device.is_cuda(); }
 std::size_t Batch::prefill_row_bytes() const {
     return std::size_t(model_.metadata.hidden_size) * model_.metadata.hc_mult * sizeof(float) * 8;
 }
@@ -165,7 +182,7 @@ StepSequence<std::vector<Decoded>> Batch::prefill(std::vector<BatchState*> batch
 }
 
 StepSequence<std::vector<Decoded>> Batch::verify(std::vector<BatchState*> batch,
-        std::vector<Tensor> ids) {
+        std::vector<Tensor> ids, std::span<const VerificationRow>) {
     return forward(std::move(batch), std::move(ids), true);
 }
 
@@ -199,19 +216,37 @@ StepSequence<std::vector<Decoded>> Batch::forward(std::vector<BatchState*> batch
             requests[row]->speculative_confirmed = 1;
         }
     }
-    auto rows = prepare(model_, requests, ids);
-    auto all_ids = ops::cat(ids, 1);
-    auto all_host = ops::copy(all_ids, Device(kCPU));
+    auto packed = ids.size() == 1 ? ops::contiguous(ids.front()) : ops::cat(ids, 1);
+    auto all_ids = verify ? ops::copy(packed, model_.device) : packed;
+    auto all_host = verify ? std::move(packed) : ops::copy(all_ids, Device(kCPU));
     std::vector<Tensor> host;
-    for (std::size_t row = 0; row < requests.size(); ++row)
-        host.push_back(ops::slice(all_host, 1, rows.offsets[row], rows.offsets[row + 1]));
-    if (requests.size() == 1 && model_.host_tokens)
-        for (std::size_t i = 0; i < model_.layers.size(); ++i)
-            if (model_.layers[i]->ple) model_.layers[i]->ple->prefetch_tokens(requests[0]->layers[i]->ple, host[0]);
+    host.reserve(requests.size());
+    std::int64_t offset = 0;
+    for (auto& row : ids) {
+        const auto end = offset + row.size(1);
+        host.push_back(ops::slice(all_host, 1, offset, end));
+        if (verify) row = ops::slice(all_ids, 1, offset, end);
+        offset = end;
+    }
+    auto rows = prepare(model_, requests, ids);
+    // Prefill already has host token IDs for the row reader.
+    const bool single_ple_prefetch = requests.size() == 1 && (!verify || model_.host_tokens);
+    const auto prefetch_ple = [&](std::size_t index) {
+        if (index < model_.layers.size() && model_.layers[index]->ple)
+            model_.layers[index]->ple->prefetch_tokens(requests.front()->layers[index]->ple, host.front());
+    };
+    if (single_ple_prefetch) {
+        if (verify) {
+            for (std::size_t i = 0; i < model_.layers.size(); ++i) prefetch_ple(i);
+        } else {
+            prefetch_ple(0);
+        }
+    }
     auto hidden = model_.repeat_hidden(model_.embed_tokens(all_ids), model_.metadata.hc_mult);
     const auto* confirmed_rows = verify ? &confirmed : nullptr;
     for (std::size_t i = 0; i < model_.layers.size(); ++i) {
         co_yield LayerEvent{LayerEvent::Phase::begin, requests.size() > 1 ? LayerEvent::Mode::packed : LayerEvent::Mode::single};
+        if (single_ple_prefetch && !verify) prefetch_ple(i + 1);
         hidden = layer(*model_.layers[i], requests, i, ids, host, rows,
             std::move(hidden), false, true, confirmed_rows);
         co_yield LayerEvent{LayerEvent::Phase::end};

@@ -29,6 +29,9 @@ void prepare_request(Request &current, const TextProcessor *text, const EngineIn
     }
     const auto plan = plan_generation(input.prompt, info.vocab_size, info.max_context,
         input.sampling.max_tokens, input.cache_plan.stable_prefix_tokens);
+    if (input.vision && input.cache_plan.minimum_cached_tokens)
+        throw InferenceInputError(InferenceInputErrorCode::Invalid,
+            "minimum cached tokens requires text-only input", "mfq_min_cached_tokens");
     input.sampling.max_tokens = plan.generation_tokens;
     input.cache_plan.stable_prefix_tokens = plan.stable_prefix_tokens;
     try {
@@ -58,9 +61,10 @@ void finish_request(const RequestId &id, Request &request, bool &healthy, std::v
     } catch (const MfqResourceExhausted &error) {
         events.push_back({id, Failed{healthy ? "resource_exhausted" : "backend_failure", error.what(), healthy}});
     } catch (const InferenceInputError &error) {
-        const auto code = !healthy                                            ? "backend_failure"
-                          : error.code == InferenceInputErrorCode::Unsupported ? "unsupported_input"
-                                                                               : "invalid_request";
+        const auto code = !healthy                                              ? "backend_failure"
+                          : error.code == InferenceInputErrorCode::Unsupported  ? "unsupported_input"
+                          : error.code == InferenceInputErrorCode::PrefixCacheMiss ? "prefix_cache_miss"
+                                                                                   : "invalid_request";
         events.push_back({id, Failed{code, error.what()}});
     } catch (const std::invalid_argument &error) {
         events.push_back(

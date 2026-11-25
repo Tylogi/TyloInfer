@@ -133,7 +133,13 @@ void add_kv_restore_growth(std::vector<std::pair<::tyloi::Device, std::size_t>>&
     return target;
 }
 
-KvSnapshot capture_kv(const tyloi::state::KvView &cache, int64_t cache_pos, size_t &bytes) {
+::tyloi::Tensor capture_session_tensor(const ::tyloi::Tensor& tensor, bool host) {
+    if (host && !tensor.device().is_cpu())
+        return tyloi::ops::copy(tyloi::ops::contiguous(tensor), ::tyloi::Device(tyloi::kCPU));
+    return tyloi::ops::clone(tensor);
+}
+
+KvSnapshot capture_kv(const tyloi::state::KvView &cache, int64_t cache_pos, size_t &bytes, bool host) {
     if (cache.physical_key.device().is_metal() || cache.physical_value.device().is_metal()) {
         const auto& key = cache.physical_key;
         const auto& value = cache.physical_value;
@@ -173,8 +179,9 @@ KvSnapshot capture_kv(const tyloi::state::KvView &cache, int64_t cache_pos, size
     state.ring = cache.ring;
     const int64_t saved_tokens =
         state.ring ? state.capacity : std::min<int64_t>(cache_pos, state.capacity);
-    state.k = tyloi::ops::clone(tyloi::ops::slice(cache.physical_key, 2, 0, saved_tokens));
-    state.v = tyloi::ops::clone(tyloi::ops::slice(cache.physical_value, 2, 0, saved_tokens));
+    state.k = capture_session_tensor(tyloi::ops::slice(cache.physical_key, 2, 0, saved_tokens), host);
+    state.v = capture_session_tensor(tyloi::ops::slice(cache.physical_value, 2, 0, saved_tokens), host);
+    if (state.k.device() != cache.physical_key.device()) state.destination = cache.physical_key.device();
     bytes += session_tensor_bytes(state.k);
     bytes += session_tensor_bytes(state.v);
     return state;
@@ -250,7 +257,15 @@ void restore_kv(tyloi::state::KvView &cache, const KvSnapshot &state, int64_t he
             compatible = target.size(i) == shape[static_cast<std::size_t>(i)];
         if (!compatible)
             target = tyloi::ops::empty(shape, ::tyloi::TensorOptions().dtype(source.scalar_type()).device(state.target_device()));
-        tyloi::ops::copy_into(tyloi::ops::slice(target, 2, 0, source.size(2)), source);
+        const auto live = tyloi::ops::slice(target, 2, 0, source.size(2));
+        if (live.is_contiguous()) tyloi::ops::copy_into(live, source);
+        else {
+            // Each head is a contiguous range even when its reserved capacity
+            // exceeds the committed host prefix.
+            for (std::int64_t head = 0; head < source.size(1); ++head)
+                tyloi::ops::copy_into(tyloi::ops::slice(live, 1, head, head + 1),
+                    tyloi::ops::slice(source, 1, head, head + 1));
+        }
         return target;
     };
     cache.physical_key = restore(cache.physical_key, state.k);

@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { DownloadDirectoryView } from '../../../studio/web/src/features/models/DownloadDirectoryView.tsx';
-import { ModelDirectoryDialog } from '../../../studio/web/src/features/models/ModelDirectoryDialog.tsx';
+import { DownloadDirectoryView } from '../../../TyloInferStudio/src/features/models/DownloadDirectoryView.tsx';
+import { ModelDirectoryDialog } from '../../../TyloInferStudio/src/features/models/ModelDirectoryDialog.tsx';
 import { ConfirmationDialog } from './shared-primitives.jsx';
 import { CoreError, Facts } from './page-kit.jsx';
 

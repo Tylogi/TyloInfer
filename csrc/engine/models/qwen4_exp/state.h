@@ -67,6 +67,7 @@ public:
     void preallocate() override {}
     std::vector<std::pair<tyloi::Device, std::size_t>> preallocate_growth() const override { return {}; }
     void reset(std::int64_t batch) override;
+    void reset(std::int64_t batch, bool retain_batch_storage);
     void release_graphs() override;
     std::int64_t position() const noexcept override { return cache_pos; }
     bool speculating() const noexcept override { return speculative_start >= 0; }

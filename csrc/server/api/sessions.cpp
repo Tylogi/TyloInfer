@@ -151,7 +151,7 @@ void session_respond(const Services& services, const httplib::Request& request, 
                 send({{"type", "error"}, {"error", failure.detail}});
             }
             if (connected) sink.done();
-            return false;
+            return connected;
         }, [stream](bool) {});
 }
 

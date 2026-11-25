@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import os
 import time
 from collections.abc import AsyncIterator, Sequence
@@ -185,9 +186,11 @@ class OpenAIChatBackend:
                 raise BackendProtocolError(f"invalid native {key}")
         return result
 
-    async def decide(self, *, model: str, payload: dict[str, Any]) -> dict[str, Any]:
-        import math
+    @staticmethod
+    def _decision_score(probabilities: dict[str, float]) -> float:
+        return math.fsum(int(key) * probability for key, probability in probabilities.items())
 
+    async def decide(self, *, model: str, payload: dict[str, Any]) -> dict[str, Any]:
         result = await self._runtime.decide({**payload, "model": model})
         questions = payload.get("questions")
         if not isinstance(result, dict) or result.get("object") != "structured_decision":
@@ -225,7 +228,7 @@ class OpenAIChatBackend:
             if kind == "score":
                 score = answer.get("score")
                 if type(score) not in {int, float} or not math.isfinite(score) or \
-                        not 0 <= score <= len(criteria) - 1:
+                        not math.isclose(score, self._decision_score(probabilities), abs_tol=1e-6):
                     raise BackendProtocolError("invalid native decision score")
                 if answer.get("legend") != {str(i): value for i, value in enumerate(criteria)}:
                     raise BackendProtocolError("invalid native decision score legend")

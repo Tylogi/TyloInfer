@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ModelBrowserView } from '../../../studio/web/src/features/models/ModelBrowserView.tsx';
-import { DownloadQueueView } from '../../../studio/web/src/features/models/DownloadQueueView.tsx';
-import { useDownloadReuseView } from '../../../studio/web/src/features/models/useDownloadReuseView.ts';
-import { parseHubReference } from '../../../studio/web/src/features/models/hubReference.ts';
-import { Icon } from '../../../studio/web/src/app/display.tsx';
+import { ModelBrowserView } from '../../../TyloInferStudio/src/features/models/ModelBrowserView.tsx';
+import { DownloadQueueView } from '../../../TyloInferStudio/src/features/models/DownloadQueueView.tsx';
+import { useDownloadReuseView } from '../../../TyloInferStudio/src/features/models/useDownloadReuseView.ts';
+import { parseHubReference } from '../../../TyloInferStudio/src/features/models/hubReference.ts';
+import { Icon } from '../../../TyloInferStudio/src/app/display.tsx';
 import { bytes, CoreError, Facts, rows } from './page-kit.jsx';
 import { ConfirmationDialog } from './shared-primitives.jsx';
 import { DownloadDirectory } from './download-directory.jsx';

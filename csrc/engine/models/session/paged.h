@@ -44,7 +44,7 @@ private:
 class SessionBlockReader {
 public:
     explicit SessionBlockReader(const std::vector<uint8_t>& bytes)
-        : cursor_(bytes.data()), end_(bytes.data() + bytes.size()) {}
+        : start_(bytes.data()), cursor_(bytes.data()), end_(bytes.data() + bytes.size()) {}
 
     template <typename T>
     T scalar(const char* name) {
@@ -62,6 +62,8 @@ public:
     }
 
     void raw(void* destination, size_t size, const char* name);
+    void skip(size_t size, const char* name);
+    size_t offset() const noexcept { return static_cast<size_t>(cursor_ - start_); }
     /** Read a host tensor and its original accelerator index. */
     std::pair<::tyloi::Tensor, int> tensor() { return tensor(false); }
     void skip_tensor() { (void)tensor(true); }
@@ -72,6 +74,7 @@ public:
 private:
     std::pair<::tyloi::Tensor, int> tensor(bool skip);
 
+    const uint8_t* start_;
     const uint8_t* cursor_;
     const uint8_t* end_;
     ::tyloi::Device tensor_device_{::tyloi::DeviceType::cpu, 0};

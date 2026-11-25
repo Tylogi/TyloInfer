@@ -5,6 +5,7 @@
 #include "quantize.cuh"
 #include "head_gate.h"
 #include "../../kernel_dispatch_trace.h"
+#include "../../elementwise/acc_raw.h"
 #include <climits>
 #include <algorithm>
 #include <stdexcept>
@@ -397,11 +398,10 @@ static void quantize_acc_rms_input_impl(const void* residual,const void* project
         if constexpr(PositionMajor)if(dispatch_trace::enabled())dispatch_trace::record(stream,"gguf_interleaved_acc_rms_q8",
             reinterpret_cast<const void*>(kernel),"M="+std::to_string(rows)+" native_packet="+std::to_string(native!=nullptr));
     };
+    const bool pairs=acc_raw::f16_rms_pairs(width,residual,projection,projection_float,weight,sum,normalized);
     const auto typed=[&]<class Added>() {
-        // Packet layout and token count must preserve the M1 RMS addition
-        // tree; changing it can change Q8 rounding and the selected token.
-        if(width>=4*1024)launch.template operator()<Added,1024>();
-        else launch.template operator()<Added,256>();
+        if(pairs)launch.template operator()<Added,acc_raw::rms_threads,true>();
+        else launch.template operator()<Added,acc_raw::rms_threads,false>();
     };
     if(projection_float)typed.template operator()<float2>();else typed.template operator()<half2>();
     checked(cudaGetLastError());

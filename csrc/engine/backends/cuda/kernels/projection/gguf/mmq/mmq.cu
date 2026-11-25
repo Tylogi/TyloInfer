@@ -149,7 +149,7 @@ void quantize(const float* input,const std::int32_t* ids,void* output,int type,
 }
 void quantize_f16(const void* input,void* output,int type,std::int64_t columns,std::int64_t rows,cudaStream_t stream,
         const void* gate,bool silu) {
-    if(!supported(type) || columns%ggml_blck_size(ggml_type(type)) || rows<=0 || rows>INT_MAX ||
+    if(!supported(type) || columns<=0 || columns%4 || columns%ggml_blck_size(ggml_type(type)) || rows<=0 || rows>INT_MAX ||
             (reinterpret_cast<std::uintptr_t>(input)|reinterpret_cast<std::uintptr_t>(gate))%alignof(uint2))
         throw std::invalid_argument("GGUF FP16 MMQ activation geometry differs");
     clear_activation_guard(output,activation_bytes(rows,columns),stream);
@@ -173,12 +173,17 @@ void quantize_scatter(const float* input,const std::int32_t* inverse,void* outpu
     quantize_scatter_mmq_q8_1_cuda(input,inverse,output,ggml_type(type),columns,columns,
         pad_columns(columns),tokens,rows,routes,stream);check();
 }
+bool same_activation_layout(int first,int second) {
+    return supported(first) && supported(second) &&
+        mmq_get_q8_1_ds_layout(ggml_type(first))==mmq_get_q8_1_ds_layout(ggml_type(second));
+}
 void swiglu_quantize(const float* gate_up,void* output,int type,
-        std::int64_t columns,std::int64_t rows,float limit,cudaStream_t stream) {
+        std::int64_t columns,std::int64_t rows,float limit,cudaStream_t stream,SwigluRounding rounding) {
     if(!supported(type) || columns%ggml_blck_size(ggml_type(type)) || rows<=0 || rows>INT_MAX)
         throw std::invalid_argument("GGUF MMQ SwiGLU activation geometry differs");
     (void)activation_bytes(rows,columns);
-    quantize_swiglu_mmq_q8_1_cuda(gate_up,output,ggml_type(type),columns,pad_columns(columns),int(rows),limit,stream);
+    quantize_swiglu_mmq_q8_1_cuda(gate_up,output,ggml_type(type),columns,pad_columns(columns),int(rows),limit,stream,
+        static_cast<int>(rounding));
     check();
     if(const auto* trace=tyloi::cuda::env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH");trace && trace[0]=='1') {
         static std::atomic<bool> reported{false};
@@ -276,6 +281,7 @@ void gather(const Copy (&copies)[3],int experts,cudaStream_t stream) {
     };
     for(int role=0;role<3;++role) {
         const auto& job=copies[role];
+        if(!job.bytes && !job.guard_bytes)continue;
         for(int expert=0;expert<experts;++expert)append(job.source[expert],
             static_cast<std::uint8_t*>(job.destination)+expert*job.stride+job.offset,job.bytes);
         append(nullptr,static_cast<std::uint8_t*>(job.destination)+experts*job.stride,job.guard_bytes);

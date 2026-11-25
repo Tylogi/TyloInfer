@@ -1,4 +1,4 @@
-#include "engine/weights/encoding/qsa_ram_policy.h"
+#include "engine/state/kv/qsa/ram_policy.h"
 #include <algorithm>
 #include <cstdio>
 #include <limits>
@@ -126,6 +126,23 @@ int main()try {
         }
     }
     auto pinned=blocks;for(auto& b:pinned)b.pinned=true;
+    {
+        auto fixed=fixture(4);
+        for(auto& block:fixed)block.tier=tq::RamKvTier::Affine8;
+        const auto bytes=fixed.front().bytes[1];
+        auto config=tq::RamPressureConfig{2048,true,tq::RamKvTier::Affine8,false};
+        const auto spilled=tq::plan_ram_pressure(fixed,2*bytes,config);
+        require(spilled.fits() && spilled.actions.size()==1 && spilled.tokens[2]==0,
+            "Fixed INT8 must spill encoded bytes directly");
+        require(spilled.actions.front().from==tq::RamKvTier::Affine8 &&
+            spilled.actions.front().to==tq::RamKvTier::Ssd && spilled.tokens[3]==8,
+            "Fixed INT8 spilled from a different precision");
+        config.ssd_enabled=false;
+        const auto exhausted=tq::plan_ram_pressure(fixed,2*bytes,config);
+        require(!exhausted.fits() && exhausted.needs_ssd && exhausted.actions.empty(),
+            "Fixed INT8 demoted without SSD");
+        ++cases;
+    }
     auto plan=tq::plan_ram_pressure(pinned,MiB,{2048,true});
     require(!plan.fits() && plan.needs_readers && plan.actions.empty(),"Active readers were discarded under pressure");++cases;
     auto tail=blocks;tail.back().tokens=3;

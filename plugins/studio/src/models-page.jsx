@@ -1,9 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ModelDeleteDialog } from '../../../studio/web/src/features/models/ModelDeleteDialog.tsx';
-import { LocalCheckpoints } from '../../../studio/web/src/features/models/LocalCheckpoints.tsx';
-import { Icon, SectionLabel, TMPanel } from '../../../studio/web/src/app/display.tsx';
+import { ModelDeleteDialog } from '../../../TyloInferStudio/src/features/models/ModelDeleteDialog.tsx';
+import { LocalCheckpoints } from '../../../TyloInferStudio/src/features/models/LocalCheckpoints.tsx';
+import { Icon, SectionLabel, TMPanel } from '../../../TyloInferStudio/src/app/display.tsx';
 import { CoreError } from './page-kit.jsx';
-import { ModelLibrarySummary } from '../../../studio/web/src/features/models/ModelLibrarySummary.tsx';
+import { ModelLibrarySummary } from '../../../TyloInferStudio/src/features/models/ModelLibrarySummary.tsx';
 import { ModelManagement } from './model-panel.jsx';
 import { ModelRegistration } from './model-registration.jsx';
 

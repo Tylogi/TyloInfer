@@ -22,7 +22,7 @@ Model::Model(Model&&) noexcept = default;
 Model& Model::operator=(Model&&) noexcept = default;
 
 tyloi::models::Info Model::info() const {
-    const bool decode_graph = device.is_cuda() && config.experts > 0;
+    const bool decode_graph = device.is_cuda();
     auto result = tyloi::models::Info{metadata.vocab_size, config.maximum, metadata.model_type,
         std::size_t(metadata.hidden_size) * sizeof(float) * 8, decode_graph, decode_graph};
     result.streamed_kv = device.is_cuda() && std::any_of(layers.begin(), layers.end(),
@@ -141,7 +141,7 @@ void load_components(
         throw std::invalid_argument("DFlash2 requires CUDA");
 #endif
     }
-    if (!model.graph.has_component("predictor")) return;
+    if (!load_options.native_predictor || !model.graph.has_component("predictor")) return;
     if (!model.supports_speculation())
         throw std::runtime_error("invalid Qwen4 predictor model");
     auto predictor = Predictor::load_if_present(

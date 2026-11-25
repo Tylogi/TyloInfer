@@ -5,6 +5,7 @@
 #include <cuda.h>
 #include <cuda_runtime.h>
 
+#include <limits>
 #include <mutex>
 
 namespace tyloi::cuda::vmm {
@@ -99,21 +100,48 @@ void vmm_chunk_free(VmmChunk h) {
     if (h != 0 && api().ok) api().release((CUmemGenericAllocationHandle) h);
 }
 
-bool VmmRange::reserve(uint64_t bytes) {
+bool VmmRange::reserve(uint64_t bytes, uint64_t segment_bytes) {
     release();
     const Api& a = api();
     int device = -1;
-    if (!a.ok || bytes == 0 || cudaGetDevice(&device) != cudaSuccess) return false;
-    const uint64_t gran = device_granularity(device);
-    if (!gran) return false;
-    const uint64_t n = (bytes + gran - 1) / gran;
+    if (!a.ok || !bytes || cudaGetDevice(&device) != cudaSuccess) return false;
+    const auto minimum = device_granularity(device);
+    if (!minimum) return false;
+    const auto units = segment_bytes ? (segment_bytes - 1) / minimum + 1 : 1;
+    constexpr auto maximum = std::numeric_limits<std::size_t>::max();
+    if (units > maximum / minimum) return false;
+    const auto segment = units * minimum;
+    const auto count = (bytes - 1) / segment + 1;
+    if (count > maximum / segment || count > std::uint64_t(INT64_MAX)) return false;
+    std::vector<VmmChunk> handles(static_cast<std::size_t>(count));
     CUdeviceptr p = 0;
-    if (a.reserve(&p, (size_t) (n * gran), 0, 0, 0) != CUDA_SUCCESS) return false;
-    base_ = (unsigned long long) p;
+    if (a.reserve(&p, static_cast<std::size_t>(count * segment), 0, 0, 0) != CUDA_SUCCESS) return false;
+    base_ = p;
     device_ = device;
-    gran_ = gran;
-    h_.assign((size_t) n, 0);
+    gran_ = segment;
+    h_.swap(handles);
     return true;
+}
+
+bool VmmRange::alias(std::span<const VmmRange* const> sources) {
+    if (sources.empty() || !sources.front()) return false;
+    const auto gran = sources.front()->gran_;
+    int device = -1;
+    if (!gran || sources.size() > std::numeric_limits<std::size_t>::max() / gran ||
+            cudaGetDevice(&device) != cudaSuccess) return false;
+    for (const auto* source : sources)
+        if (!source || source == this || !source->owns_chunks_ || source->device_ != device ||
+                source->gran_ != gran || source->chunks() != 1 || !source->mapped(0)) return false;
+    if (!reserve(sources.size() * gran, gran)) return false;
+    owns_chunks_ = false;
+    for (std::size_t i = 0; i < sources.size(); ++i)
+        if (!map_one(static_cast<int64_t>(i), sources[i]->h_[0])) {
+            release();
+            return false;
+        }
+    if (set_access(0, chunks())) return true;
+    release();
+    return false;
 }
 
 void VmmRange::release() {
@@ -124,6 +152,7 @@ void VmmRange::release() {
     base_ = 0;
     gran_ = 0;
     device_ = -1;
+    owns_chunks_ = true;
     h_.clear();
 }
 
@@ -165,7 +194,7 @@ VmmChunk VmmRange::unmap(int64_t i) {
     const VmmChunk h = h_[(size_t) i];
     if (a.unmap((CUdeviceptr) (base_ + (uint64_t) i * gran_), (size_t) gran_) != CUDA_SUCCESS) return 0;
     h_[(size_t) i] = 0;
-    return h;
+    return owns_chunks_ ? h : 0;
 }
 
 }  // namespace tyloi::cuda::vmm
@@ -178,7 +207,8 @@ uint64_t vmm_granularity() { return 0; }
 VmmChunk vmm_chunk_new() { return 0; }
 VmmChunk VmmRange::new_chunk() const { return 0; }
 void vmm_chunk_free(VmmChunk) {}
-bool VmmRange::reserve(uint64_t) { return false; }
+bool VmmRange::reserve(uint64_t, uint64_t) { return false; }
+bool VmmRange::alias(std::span<const VmmRange* const>) { return false; }
 void VmmRange::release() {}
 int64_t VmmRange::mapped_count() const { return 0; }
 bool VmmRange::map_one(int64_t, VmmChunk) { return false; }

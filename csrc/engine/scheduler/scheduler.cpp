@@ -19,7 +19,7 @@ std::size_t request_bytes(const EngineRequest& request) {
         input.cache_plan.session_id.size() + request.token_ids.size() * sizeof(std::int64_t);
     for (const auto& stop : input.stops) bytes += sizeof(stop) + stop.size();
     if (const auto& decision = request.decision) {
-        bytes += decision->cache_salt.size();
+        bytes += decision->cache_salt.size() + decision->model_format_request.size();
         for (const auto& [key, value] : decision->chat_template_kwargs)
             bytes += sizeof(key) + sizeof(value) + key.size() + value.size();
         for (const auto& read : decision->reads) {

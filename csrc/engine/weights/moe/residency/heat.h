@@ -9,6 +9,8 @@ namespace tyloi::engine {
 inline constexpr std::uint64_t expert_usage_interval = 4;
 inline constexpr float expert_usage_retention = .7f;
 inline constexpr float expert_replacement_margin = 1.5f;
+inline constexpr float expert_min_admission_heat = 2.f;
+inline constexpr std::size_t expert_replacements_per_window = 96;
 
 inline float expert_usage_decay(std::uint64_t windows) {
     return windows == expert_usage_interval ? expert_usage_retention :

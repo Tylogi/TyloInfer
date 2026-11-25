@@ -100,6 +100,7 @@ public:
     }
     double next_uniform() { return std::generate_canonical<double, 53>(rng_); }
     Tensor& random_host() noexcept { return random_host_; }
+    const Tensor& device_random() const noexcept { return random_device_; }
     const Tensor& next_random() {
         ops::fill(random_host_, next_uniform_float());
         return random_host_;

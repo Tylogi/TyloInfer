@@ -18,7 +18,6 @@ import { readLoadContext, saveLoadContext, type LoadContextDefaults } from './lo
 type LoadPreferences = { context: LoadContextDefaults; pinned: boolean; deviceIds: string[]; idleTtl: number | null };
 const defaultPreferences = (name: string): LoadPreferences => ({ context: readLoadContext(name), pinned: false, deviceIds: [], idleTtl: null });
 
-/** Manage model registration, artifact loads and per-model browser preferences. */
 export function useModelCatalog() {
   const {
     runtime,
@@ -180,31 +179,22 @@ export function useModelCatalog() {
   const filteredArtifacts = useMemo(
     () =>
       artifacts.filter((item) =>
-        [item.name, item.dflash2_target].some(name => name?.toLowerCase().includes(modelFilter.trim().toLowerCase())),
+        item.name.toLowerCase().includes(modelFilter.trim().toLowerCase()),
       ),
     [artifacts, modelFilter],
   );
-  /** Resolve the selected display name to a catalog ID and submit its explicit load preferences. */
-  async function loadArtifact(name: string, companions?: string[], draft?: { id: string; instanceId?: string }) {
+  async function loadArtifact(name: string, companions?: string[], draftId?: string) {
     const current = connectionScope();
     if (busy) return;
     setBusy(true);
     try {
-      if (artifacts.some(item => item.name === name && item.asset_kind && item.asset_kind !== 'model')) {
+      const artifact = artifacts.find(item => item.name === name);
+      if (!artifact) throw new Error(tr('无法找到模型文件。', 'The model artifact is unavailable.'));
+      if (artifact.asset_kind && artifact.asset_kind !== 'model') {
         throw new Error(tr('配套资产不能单独作为模型加载。', 'Companion assets cannot be loaded as standalone models.'));
       }
       const options = loadPreferences[name] ?? defaultPreferences(name);
-      const artifact = artifacts.find(item => item.name === name);
-      if (!artifact) throw new Error(tr('模型已不在本地目录中，请刷新。', 'The model is no longer in the catalog. Refresh and try again.'));
-      await modelsApi.loadModel(artifact.id, options.context.context_size, 'auto', {
-        pin: options.pinned,
-        ...(artifact.structured_decisions ? { jev_weights: options.context.jev_weights } : {}),
-        device_ids: options.deviceIds,
-        idle_ttl_seconds: options.idleTtl,
-        context_management: options.context,
-        ...(companions?.length ? { gguf_companions: companions } : {}),
-        ...(draft ? { dflash2_artifact_id: draft.id, replace_instance_id: draft.instanceId } : {}),
-      });
+      await requestLoad(artifact, options, companions, draftId);
       if (!current()) return;
       navigate(STUDIO_PATHS.models);
       await refreshRuntime(false);
@@ -218,7 +208,19 @@ export function useModelCatalog() {
     }
   }
 
-  /** Refresh registered artifacts and automatically load a single supported model by ID. */
+  function requestLoad(artifact: ModelArtifact, options: LoadPreferences, companions?: string[], draftId?: string) {
+    const { context } = options;
+    return modelsApi.loadModel(artifact.id, context.context_size, 'auto', {
+      ...(artifact.structured_decisions ? { jev_weights: context.jev_weights } : {}),
+      pin: options.pinned, device_ids: options.deviceIds, idle_ttl_seconds: options.idleTtl,
+      ...(!context.automatic ? { context_management: context } : {}),
+      ...(context.continuous_batching !== undefined ? { continuous_batching: context.continuous_batching } : {}),
+      ...(context.yarn_enabled !== undefined ? { yarn_enabled: context.yarn_enabled } : {}),
+      ...(companions?.length ? { gguf_companions: companions } : {}),
+      ...(draftId ? { dflash2_artifact_id: draftId } : {}),
+    });
+  }
+
   async function finishModelRegistration(names: string[], current: () => boolean) {
     if (!current()) return;
     const request = ++artifactRequest.current;
@@ -239,22 +241,19 @@ export function useModelCatalog() {
       const artifact = registered[0];
       if (!artifact.loadable) {
         throw new Error(
-          artifact.support_error || artifact.error ||
+          artifact.error ||
             tr(
               '所选模型不完整或无法加载。',
               'The selected model is incomplete or cannot be loaded.',
             ),
         );
       }
-      const loaded = instances.some((item) => item.model === artifact.name && item.state !== 'failed');
+      const loaded =
+        instances.some((item) => item.model === artifact.name && item.state !== 'failed') ||
+        runtime?.model === artifact.name;
       if (!loaded && !artifact.gguf_companion_required) {
         const options = loadPreferences[artifact.name] ?? defaultPreferences(artifact.name);
-        await modelsApi.loadModel(artifact.id, options.context.context_size, 'auto', {
-          pin: options.pinned,
-          device_ids: options.deviceIds,
-          idle_ttl_seconds: options.idleTtl,
-          context_management: options.context,
-        });
+        await requestLoad(artifact, options);
         if (!current()) return;
       }
     }

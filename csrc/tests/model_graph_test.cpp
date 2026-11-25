@@ -175,7 +175,7 @@ int main() {
                 generic.components.size() == 1,
             "legacy generic decoder compatibility escaped normalization");
 
-        const auto aliases = tyloi::make_legacy_tensor_aliases(
+        const auto aliases = tyloi::models::legacy_names(
             "qwen3_8-hf-mfq",
             R"json({"model_type":"qwen3_5","num_hidden_layers":1})json",
             {
@@ -199,7 +199,7 @@ int main() {
                 "model.language_model.layers.0.mlp.down_proj.weight.in_high",
             "derived legacy tensor alias was not canonicalized");
 
-        const auto qwen4_source = tyloi::make_legacy_tensor_aliases(
+        const auto qwen4_source = tyloi::models::legacy_names(
             "qwen4_exp-hf-full-mfq",
             R"json({"model_type":"qwen4_exp","text_config":{"model_type":"qwen4_exp_text","num_hidden_layers":2,"mtp_num_hidden_layers":1}})json",
             {
@@ -227,7 +227,7 @@ int main() {
                 "mtp.fc_hidden.weight",
             "registered Qwen4 HF source was not canonicalized");
 
-        const auto glm5_source = tyloi::make_legacy_tensor_aliases(
+        const auto glm5_source = tyloi::models::legacy_names(
             "glm5_next-hf-full-mfq",
             R"json({"model_type":"glm5_next","text_config":{"model_type":"glm5_next_text","num_hidden_layers":2,"layer_types":["linear_attention","full_attention"]}})json",
             {
@@ -255,7 +255,7 @@ int main() {
                 "model.visual.blocks.0.attn.qkv.weight",
             "registered GLM5 HF source was not canonicalized");
 
-        const auto minicpmo_aliases = tyloi::make_legacy_tensor_aliases(
+        const auto minicpmo_aliases = tyloi::models::legacy_names(
             "minicpmo45",
             R"json({"model_type":"minicpmo","num_hidden_layers":1})json",
             {
@@ -283,7 +283,7 @@ int main() {
                 "tts.head_code.0.parametrizations.weight.original0",
             "legacy MiniCPM-o component aliases were not canonicalized");
 
-        const auto glm_aliases = tyloi::make_legacy_tensor_aliases(
+        const auto glm_aliases = tyloi::models::legacy_names(
             "glm_moe_dsa",
             R"json({"model_type":"glm_moe_dsa","num_hidden_layers":1})json",
             {
@@ -303,7 +303,7 @@ int main() {
                 "model.layers.0.mlp.shared_experts.down_proj.weight",
             "legacy GLM DSA aliases were not canonicalized");
 
-        const auto deepseek_aliases = tyloi::make_legacy_tensor_aliases(
+        const auto deepseek_aliases = tyloi::models::legacy_names(
             "deepseek_v4",
             R"json({"model_type":"deepseek_v4"})json",
             {
@@ -343,7 +343,7 @@ int main() {
                 "mtp.0.ffn.gate.bias_vl",
             "legacy DeepSeek-V4 aliases were not canonicalized");
 
-        const auto v41_aliases = tyloi::make_legacy_tensor_aliases(
+        const auto v41_aliases = tyloi::models::legacy_names(
             "deepseek_v41",
             R"json({"model_type":"deepseek_v41"})json",
             {
@@ -367,7 +367,7 @@ int main() {
                 "mtp.0.markov_head.embed.weight",
             "legacy DeepSeek-V4.1 aliases were not canonicalized");
 
-        const auto gemma_aliases = tyloi::make_legacy_tensor_aliases(
+        const auto gemma_aliases = tyloi::models::legacy_names(
             "gemma4",
             R"json({"model_type":"gemma4","num_hidden_layers":1})json",
             {
@@ -383,7 +383,7 @@ int main() {
                 "model.language_model.layers.0.router.per_expert_scale",
             "legacy Gemma4 aliases were not canonicalized");
 
-        const auto canonical_wins = tyloi::make_legacy_tensor_aliases(
+        const auto canonical_wins = tyloi::models::legacy_names(
             "qwen3_8-hf-mfq",
             R"json({"model_type":"qwen3_5","num_hidden_layers":1})json",
             {

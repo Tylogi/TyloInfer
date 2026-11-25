@@ -1,6 +1,6 @@
-#include "../kernels/qsa_tq_encode.h"
-#include "../kernels/qsa_tq.h"
-#include "engine/weights/encoding/qsa_tq_cpu.h"
+#include "../kernels/attention/qsa/tq_encode.h"
+#include "../kernels/attention/qsa/tq.h"
+#include "engine/tensor/encoding/qsa/tq_cpu.h"
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
 #include <algorithm>

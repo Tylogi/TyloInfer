@@ -26,17 +26,17 @@ inline void load_important_branch(const tyloi::weights::Loader& weights,
             "important-neuron FFN requires matching gate/up/down .in_high records");
     }
     auto high = std::make_unique<Mlp>();
-    high->down = weights.weight(down_high, TensorParallelAxis::Input);
-    high->gate_up = weights.gate_up({gate_high, up_high}, high->down);
+    high->down() = weights.weight(down_high, TensorParallelAxis::Input);
+    high->gate_up() = weights.gate_up({gate_high, up_high}, high->down());
     high->swiglu_limit = f.swiglu_limit;
     high->activation = f.activation;
 
-    if (f.gate_up.size() != 2 || high->gate_up.size() != 2 ||
-        f.gate_up[0].size(0) != f.gate_up[1].size(0) || high->gate_up[0].size(0) != high->gate_up[1].size(0) ||
-        f.down.size(0) != hidden_size || high->down.size(0) != hidden_size ||
-        f.down.size(1) != f.gate_up[0].size(0) ||
-        high->down.size(1) != high->gate_up[0].size(0) ||
-        f.down.size(1) + high->down.size(1) != intermediate_size) {
+    if (f.gate_up().size() != 2 || high->gate_up().size() != 2 ||
+        f.gate_up()[0].size(0) != f.gate_up()[1].size(0) || high->gate_up()[0].size(0) != high->gate_up()[1].size(0) ||
+        f.down().size(0) != hidden_size || high->down().size(0) != hidden_size ||
+        f.down().size(1) != f.gate_up()[0].size(0) ||
+        high->down().size(1) != high->gate_up()[0].size(0) ||
+        f.down().size(1) + high->down().size(1) != intermediate_size) {
         throw std::runtime_error("important-neuron FFN tensor shapes disagree with model config");
     }
     f.important_neurons = std::move(high);

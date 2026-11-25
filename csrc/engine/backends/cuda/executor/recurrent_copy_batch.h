@@ -11,7 +11,7 @@ class RecurrentCopyBatch {
     RecurrentCopyBatch* previous_=nullptr;
     std::vector<Copy> owners_;
     std::vector<DmaCopy> copies_;
-    cudaStream_t stream_=nullptr;
+    StreamHandle stream_;
     int device_=-1;
     bool enabled_=false;
     std::size_t batched_=0;
@@ -30,8 +30,8 @@ class RecurrentCopyBatch {
         if(overlaps(destination.data_ptr(),destination.nbytes(),source.data_ptr(),source.nbytes())) {
             flush();destination.copy_(source);return;
         }
-        const auto stream=current_stream(destination.get_device()).stream();
-        if(device_!=destination.get_device() || stream_!=stream) {
+        const auto stream = current_stream(destination.get_device());
+        if (device_ != destination.get_device() || stream_.stream() != stream.stream()) {
             flush();device_=destination.get_device();stream_=stream;
         }
         // CUDA batch copies are unordered. A data dependency must form a new
@@ -61,8 +61,8 @@ public:
         if(copies_.empty())return;
         DeviceGuard guard(device_);
         for(const auto& owner:owners_) {
-            owner.destination.record_stream(reinterpret_cast<std::uintptr_t>(stream_));
-            owner.source.record_stream(reinterpret_cast<std::uintptr_t>(stream_));
+            mfq_cuda_record_stream(owner.destination, stream_);
+            mfq_cuda_record_stream(owner.source, stream_);
         }
         copy_recurrent_states(copies_.data(),copies_.size(),stream_);
         batched_+=copies_.size();

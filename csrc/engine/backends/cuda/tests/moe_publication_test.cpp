@@ -1,10 +1,15 @@
 #include "engine/backends/cuda/kernels/moe/pipeline.h"
+#include "engine/backends/cuda/kernels/projection/gguf/input.h"
+#include "engine/backends/cuda/kernels/projection/gguf/linear.h"
+#include "engine/backends/cuda/kernels/projection/gguf/routes/expert_copy.h"
 #include <cuda_fp16.h>
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstring>
 #include <iostream>
+#include <memory>
 #include <stdexcept>
 #include <vector>
 
@@ -120,6 +125,172 @@ void run_acquire(int count) {
         }
     }
 }
+void run_address_snapshot(std::uint32_t admission, int banks) {
+    Stream stream;
+    constexpr std::size_t experts = 4;
+    constexpr std::uint64_t guard = 0xa5a5a5a5a5a5a5a5ULL;
+    constexpr std::array<std::int64_t, 4> selected{3, 1, 3, 0};
+    Mapped mapped(128 + 3 * experts * sizeof(std::uint64_t));
+    Device ids(sizeof(selected)), table(3 * experts * sizeof(std::uint64_t));
+    auto* host = reinterpret_cast<std::uint64_t*>(mapped.host + 128);
+    for (std::size_t index = 0; index < 3 * experts; ++index) host[index] = 100 + index;
+    *reinterpret_cast<std::uint32_t*>(mapped.host) = admission;
+    check(cudaMemcpyAsync(ids.value, selected.data(), sizeof(selected), cudaMemcpyHostToDevice, stream.value));
+    check(cudaMemsetAsync(table.value, 0xa5, 3 * experts * sizeof(std::uint64_t), stream.value));
+    tyloi::cuda::gguf::snapshot_routed_addresses(
+        reinterpret_cast<const std::uint64_t*>(mapped.device + 128), static_cast<std::uint64_t*>(table.value),
+        static_cast<const std::int64_t*>(ids.value), selected.size(), experts, stream.value,
+        reinterpret_cast<const std::uint32_t*>(mapped.device), banks);
+    std::array<std::uint64_t, 3 * experts> output{};
+    check(cudaMemcpyAsync(output.data(), table.value, sizeof(output), cudaMemcpyDeviceToHost, stream.value));
+    check(cudaStreamSynchronize(stream.value));
+    for (std::size_t index = 0; index < output.size(); ++index) {
+        const bool requested = index < banks * experts &&
+            std::find(selected.begin(), selected.end(), static_cast<std::int64_t>(index % experts)) != selected.end();
+        const auto expected = requested ? (admission == 1 ? host[index] : 0) : guard;
+        if (output[index] != expected)
+            throw std::runtime_error("Mapped expert address snapshot used an invalid bank or admission flag");
+    }
+}
+
+void run_resident_split_m1() {
+    using namespace tyloi::cuda::gguf;
+    Stream stream, upload;
+    constexpr std::int64_t experts = 4;
+    constexpr std::array<std::int32_t, 6> selected{3, 1, 3, -1, 0, experts};
+    constexpr std::size_t group_capacity = selected.size() + 1;
+    constexpr std::size_t view_bytes = 3 * experts * sizeof(std::uint64_t);
+    constexpr std::size_t admission_offset = (view_bytes + experts + 7) & ~std::size_t{7};
+    constexpr std::size_t signal_offset = admission_offset + experts * sizeof(std::uint64_t);
+    Mapped mapped(signal_offset + 2 * sizeof(std::uint32_t));
+    auto* signals = reinterpret_cast<std::uint64_t*>(mapped.host + admission_offset);
+    std::fill_n(signals, experts, 0);
+    signals[0] = reinterpret_cast<std::uintptr_t>(mapped.device + signal_offset);
+    signals[2] = reinterpret_cast<std::uintptr_t>(mapped.device + signal_offset + sizeof(std::uint32_t));
+    *reinterpret_cast<std::uint32_t*>(mapped.host + signal_offset + sizeof(std::uint32_t)) = 0;
+    Device completion(sizeof(std::uint32_t));
+    Device ids(sizeof(selected)), table(3 * experts * sizeof(std::uint64_t));
+    Device wide_ids(selected.size() * sizeof(std::int64_t));
+    Device resident(group_capacity * sizeof(RouteGroup)), streamed(group_capacity * sizeof(RouteGroup));
+    Device masks(2 * sizeof(std::uint32_t));
+    check(cudaMemcpyAsync(ids.value, selected.data(), sizeof(selected), cudaMemcpyHostToDevice, stream.value));
+    check(cudaMemsetAsync(completion.value, 1, sizeof(std::uint32_t), upload.value));
+    check(cudaStreamSynchronize(upload.value));
+    Graph graph;
+    check(cudaStreamBeginCapture(stream.value, cudaStreamCaptureModeGlobal));
+    split_resident_routes_m1(reinterpret_cast<const std::uint64_t*>(mapped.device),
+        reinterpret_cast<const std::uint8_t*>(mapped.device + view_bytes),
+        static_cast<std::uint64_t*>(table.value), static_cast<const std::int32_t*>(ids.value),
+        static_cast<std::int64_t*>(wide_ids.value),
+        selected.size(), experts, static_cast<RouteGroup*>(resident.value),
+        static_cast<RouteGroup*>(streamed.value), static_cast<std::uint32_t*>(masks.value), stream.value,
+        reinterpret_cast<const std::uint64_t*>(mapped.device + admission_offset));
+    check(cudaStreamEndCapture(stream.value, &graph.value));
+    check(cudaGraphInstantiate(&graph.executable, graph.value, 0));
+    auto* host = reinterpret_cast<std::uint64_t*>(mapped.host);
+    auto* ready = reinterpret_cast<std::uint8_t*>(mapped.host + view_bytes);
+    for (const bool prefer_resident : {true, false}) {
+        for (std::size_t i = 0; i < 3 * experts; ++i) host[i] = 100 + i;
+        std::fill_n(ready, experts, 1);
+        // Populated descriptors alone cannot make a pending image readable.
+        ready[prefer_resident ? 1 : 3] = 0;
+        auto* admission = reinterpret_cast<std::uint32_t*>(mapped.host + signal_offset);
+        *admission = 0;
+        check(cudaMemcpyAsync(admission, completion.value, sizeof(*admission), cudaMemcpyDeviceToHost, upload.value));
+        const auto submitted = cudaStreamQuery(upload.value);
+        if (submitted != cudaErrorNotReady) check(submitted);
+        check(cudaGraphLaunch(graph.executable, stream.value));
+        std::array<RouteGroup, group_capacity> hot{}, cold{};
+        std::array<std::uint32_t, 2> flags{};
+        std::array<std::uint64_t, 3 * experts> addresses{};
+        std::array<std::int64_t, selected.size()> widened{};
+        check(cudaMemcpyAsync(hot.data(), resident.value, sizeof(hot), cudaMemcpyDeviceToHost, stream.value));
+        check(cudaMemcpyAsync(cold.data(), streamed.value, sizeof(cold), cudaMemcpyDeviceToHost, stream.value));
+        check(cudaMemcpyAsync(flags.data(), masks.value, sizeof(flags), cudaMemcpyDeviceToHost, stream.value));
+        check(cudaMemcpyAsync(addresses.data(), table.value, sizeof(addresses), cudaMemcpyDeviceToHost, stream.value));
+        check(cudaMemcpyAsync(widened.data(), wide_ids.value, sizeof(widened), cudaMemcpyDeviceToHost, stream.value));
+        check(cudaStreamSynchronize(stream.value));
+        if (!std::equal(widened.begin(), widened.end(), selected.begin()))
+            throw std::runtime_error("Single-row expert split changed a route ID during conversion");
+        const std::uint32_t expected = prefer_resident ? 0b010101 : 0b010010;
+        if (flags[0] != expected || flags[1] != (0b010111 ^ expected))
+            throw std::runtime_error("Single-row expert split classified a route incorrectly");
+        const auto validate = [&](const auto& groups, std::uint32_t mask) {
+            int count = 0;
+            for (std::size_t slot = 0; slot < selected.size(); ++slot) {
+                if (!(mask & (1u << slot))) continue;
+                const auto& group = groups[++count];
+                if (group.count != 1 || group.expert != selected[slot] || group.slots[0] != slot)
+                    throw std::runtime_error("Single-row expert split lost an original slot");
+            }
+            if (groups[0].count != count) throw std::runtime_error("Single-row expert split count differs");
+        };
+        validate(hot, flags[0]);
+        validate(cold, flags[1]);
+        for (int group = 1; group <= hot[0].count; ++group) {
+            for (int role = 0; role < 3; ++role) {
+                const auto index = role * experts + hot[group].expert;
+                if (addresses[index] != host[index])
+                    throw std::runtime_error("Single-row expert split lost a resident pointer");
+            }
+        }
+    }
+}
+
+void run_expert_copy_plan(std::size_t descriptors) {
+    using namespace tyloi::cuda;
+    using namespace tyloi::cuda::gguf;
+    constexpr std::size_t bytes = 37;
+    constexpr std::size_t stride = 48;
+    const auto capacity = expert_copy_descriptors(descriptors > 1, descriptors, 1);
+    Stream stream;
+    Mapped ready(128), packet(expert_copy_bytes(capacity));
+    std::vector<std::unique_ptr<Mapped>> sources;
+    Device plan(expert_copy_bytes(capacity)), destination(descriptors * stride);
+    auto* cards = reinterpret_cast<std::uint64_t*>(packet.host);
+    cards[0] = descriptors;
+    cards[1] = descriptors * stride;
+    for (std::size_t i = 0; i < descriptors; ++i) {
+        auto& source = sources.emplace_back(std::make_unique<Mapped>(bytes));
+        auto* descriptor = cards + 4 + 4 * i;
+        descriptor[0] = reinterpret_cast<std::uintptr_t>(destination.value) + i * stride;
+        descriptor[1] = reinterpret_cast<std::uintptr_t>(source->device);
+        descriptor[2] = i * stride;
+        descriptor[3] = bytes;
+    }
+    StreamPlanSnapshot snapshot;
+    snapshot.ready = reinterpret_cast<const std::uint32_t*>(ready.device);
+    snapshot.mapped = packet.device;
+    snapshot.snapshot = plan.value;
+    snapshot.cancelled = reinterpret_cast<const std::uint32_t*>(packet.device) + 4;
+    snapshot.capacity = capacity;
+    Graph graph;
+    check(cudaStreamBeginCapture(stream.value, cudaStreamCaptureModeGlobal));
+    snapshot_stream_plan(snapshot, stream.value);
+    moe_copy_mapped(plan.value, static_cast<const std::uint32_t*>(plan.value) + 4, 1, 64, stream.value);
+    check(cudaGetLastError());
+    check(cudaStreamEndCapture(stream.value, &graph.value));
+    check(cudaGraphInstantiate(&graph.executable, graph.value, 0));
+    std::uint8_t seed = 0xa5;
+    for (const auto admission : {1u, 2u, 1u}) {
+        *reinterpret_cast<std::uint32_t*>(ready.host) = admission;
+        cards[2] = admission == 2;
+        for (std::size_t i = 0; i < sources.size(); ++i)
+            std::memset(sources[i]->host, seed + i, bytes);
+        std::vector<unsigned char> data(descriptors * stride), expected(data.size(), 0);
+        if (admission == 1) {
+            for (std::size_t i = 0; i < descriptors; ++i)
+                std::memset(expected.data() + i * stride, seed + i, bytes);
+        }
+        check(cudaMemsetAsync(destination.value, 0, data.size(), stream.value));
+        check(cudaGraphLaunch(graph.executable, stream.value));
+        check(cudaMemcpyAsync(data.data(), destination.value, data.size(), cudaMemcpyDeviceToHost, stream.value));
+        check(cudaStreamSynchronize(stream.value));
+        if (data != expected)
+            throw std::runtime_error("GGUF graph copied an incorrect expert packet");
+        ++seed;
+    }
+}
 }
 int main()try {
     int devices=0;
@@ -133,6 +304,13 @@ int main()try {
     int cases=0;
     for(int input:{0,31,4096,32771})for(int routes:{0,1,10,32,33,80,257}){run(input,routes);++cases;}
     for(int count:{0,1,31,4096,32771})run_acquire(count);
+    for (int banks : {1, 2, 3}) {
+        run_address_snapshot(1, banks);
+        run_address_snapshot(2, banks);
+    }
+    run_expert_copy_plan(1);
+    run_expert_copy_plan(5);
+    run_resident_split_m1();
     std::cout<<"Mapped route/input publication and notification: "<<cases<<" geometries, 16 retained Graph replays each PASS\n";
     std::cout<<"Delayed CPU-to-GPU acquire and payload visibility: 5 geometries, 16 retained Graph replays each PASS\n";
     return 0;

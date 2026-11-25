@@ -17,7 +17,8 @@ bool try_prepare_rotated_moe_input(const void* input, InputType type, std::int64
     const std::int8_t* signs, int block, void* packed, float* mapped_cpu, cudaStream_t stream);
 bool try_quantize_rotated_moe_hidden(const float* gate, const float* up,
     std::int64_t rows, std::int64_t columns, bool half, float limit,
-    const std::int8_t* signs, int block, void* packed, cudaStream_t stream);
+    const std::int8_t* signs, int block, void* packed, cudaStream_t stream,
+    const std::uint32_t* active_slots=nullptr);
 void materialize_moe_hidden(const float* gate, const float* up, std::int64_t rows,
     std::int64_t columns, bool half, float limit, void* output, cudaStream_t stream);
 // One slot per thread permits a cooperative address/group snapshot. Larger
@@ -26,4 +27,11 @@ bool try_prepare_resident_routes(const std::uint64_t* mapped, std::uint64_t* dev
     const std::int64_t* ids, std::int64_t slots, std::int64_t experts, int group_capacity,
     RouteGroup* groups, const std::uint32_t* admission_ready, std::uint64_t* start_clock,
     cudaStream_t stream);
+void split_resident_routes_m1(const std::uint64_t* mapped, const std::uint8_t* ready, std::uint64_t* device,
+    const std::int64_t* ids, int slots, std::int64_t experts, RouteGroup* resident,
+    RouteGroup* streamed, std::uint32_t* masks, cudaStream_t stream,
+    const std::uint64_t* admission_ready = nullptr);
+void split_resident_routes_m1(const std::uint64_t* mapped, const std::uint8_t* ready, std::uint64_t* device,
+    const std::int32_t* ids, std::int64_t* wide_ids, int slots, std::int64_t experts, RouteGroup* resident,
+    RouteGroup* streamed, std::uint32_t* masks, cudaStream_t stream, const std::uint64_t* admission_ready);
 }

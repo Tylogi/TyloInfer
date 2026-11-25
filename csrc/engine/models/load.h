@@ -36,6 +36,7 @@ struct LoadOptions {
     std::size_t engram_cache_rows = 16'384;
     bool host_tokens = false;
     bool optional_components = true;
+    bool native_predictor = true;
     tyloi::state::KvQuantization kv_quantization;
     std::string dflash2_draft_path;
     std::optional<bool> stream_layer_weights;

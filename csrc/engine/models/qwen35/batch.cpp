@@ -135,8 +135,28 @@ std::vector<State*> Batch::active(std::span<const BatchRow> rows) const {
     return states;
 }
 BatchGrowth Batch::decode_growth(std::span<const BatchRow> rows) const {
+    std::vector<BatchGrowthRow> spans;
+    spans.reserve(rows.size());
+    for (const auto& row : rows) if (row.eligible) {
+        if (row.state->position() != row.position) throw std::runtime_error("Qwen batch position mismatch");
+        spans.push_back({row.state, 1});
+    }
+    return step_growth(spans, config_.forward);
+}
+
+BatchGrowth Batch::step_growth(std::span<const BatchGrowthRow> rows, const ForwardOptions& options) const {
+    if (!pages_) return models::Batch::step_growth(rows, options);
     BatchGrowth result;
-    for (const auto* state:active(rows)) add(result,state->growth_for(1,1,config_.forward));
+    state::PagedKv::Requirements requirements;
+    requirements.reserve(rows.size());
+    for (const auto& row : rows) {
+        models::Input input;
+        if (row.verification_ids) input.ids = *row.verification_ids;
+        input.confirmed = row.confirmed;
+        const auto& state = request(*row.state).state;
+        add(result, state.growth_for(1, row.tokens, input, options, &requirements));
+    }
+    if (!requirements.empty()) add(result, pages_->ensure_growth(requirements));
     return result;
 }
 void Batch::prepare_decode(std::span<const BatchRow> rows) {
@@ -148,7 +168,9 @@ std::size_t Batch::prefill_row_bytes() const {
 StepSequence<std::vector<Decoded>> Batch::prefill(std::vector<models::BatchState*> states,std::vector<Tensor> ids) {
     return forward(std::move(states),std::move(ids),false);
 }
-StepSequence<std::vector<Decoded>> Batch::verify(std::vector<models::BatchState*> states,std::vector<Tensor> ids) {
+StepSequence<std::vector<Decoded>> Batch::verify(std::vector<models::BatchState*> states,std::vector<Tensor> ids,
+        std::span<const VerificationRow>) {
+    for (auto& row : ids) row = ops::copy(row, model_.device);
     return forward(std::move(states),std::move(ids),true);
 }
 StepSequence<std::vector<Decoded>> Batch::forward(std::vector<models::BatchState*> states,
@@ -164,14 +186,13 @@ StepSequence<std::vector<Decoded>> Batch::forward(std::vector<models::BatchState
     }
     auto options=config_.forward;
     options.serial_experts=options.serial_experts || has_cached_moe();
-    auto job=forward_batch(model_,std::move(rows),options);
+    Tensor normalized_batch;
+    auto job=forward_batch(model_,std::move(rows),options,true,false,{},verify ? &normalized_batch : nullptr);
     while (auto step=job.next()) {
         if (step.value) {
             auto output=std::move(*step.value);
             if (verify) {
-                std::vector<Tensor> hidden;
-                for (const auto& row:output) hidden.push_back(row.hidden);
-                auto logits=model_.logits(ops::cat(hidden,1));
+                auto logits=model_.logits(normalized_batch);
                 std::int64_t offset=0;
                 for (auto& row:output) {
                     row.logits=ops::slice(logits,1,offset,offset+row.hidden.size(1));
@@ -201,15 +222,18 @@ Tensor Batch::decode(std::span<const BatchRow> rows,Tensor ids,const Tensor&) {
     }
     auto options=config_.forward;
     options.serial_experts=options.serial_experts || has_cached_moe();
-    auto job=forward_batch(model_,std::move(inputs),options);
-    std::vector<Tensor> hidden;
+    Tensor normalized_batch;
+    auto job=forward_batch(model_,std::move(inputs),options,true,false,{},&normalized_batch);
+    std::size_t returned = 0;
     while (auto step=job.next()) {
-        if (step.value) for (const auto& row:*step.value) hidden.push_back(row.hidden);
+        if (step.value) returned = step.value->size();
         else if (!step.layer) throw std::logic_error("unexpected ordinary Qwen batch decode event");
     }
-    if (!(hidden.size()==states.size()))
+    if (returned != states.size() || !normalized_batch)
         throw std::runtime_error("Qwen batch decode returned no hidden rows");
-    return ops::reshape(model_.logits(ops::cat(hidden,0)),{std::int64_t(states.size()),-1});
+    const auto count = static_cast<std::int64_t>(states.size());
+    auto packed = ops::reshape(normalized_batch, {count, 1, normalized_batch.size(-1)});
+    return ops::reshape(model_.logits(packed), {count, -1});
 }
 bool Batch::has_cached_moe() const {
     return std::any_of(model_.layers.begin(),model_.layers.end(),[](const auto& layer) {

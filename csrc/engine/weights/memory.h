@@ -8,15 +8,19 @@
 
 namespace tyloi::weights {
 
+struct DenseProjections;
+
 class Memory {
     struct Payload { std::weak_ptr<void> owner; std::size_t bytes; };
     struct Backing { std::weak_ptr<void> owner; const void* identity; Device device; std::size_t bytes; };
     std::vector<std::weak_ptr<tyloi::TensorStorage>> weights_;
     std::vector<Backing> backings_;
+    std::vector<std::weak_ptr<DenseProjections>> dense_projections_;
     std::vector<Payload> ple_;
 
 public:
     void observe(const Tensor& tensor);
+    void observe(const std::shared_ptr<DenseProjections>& weights);
     void observe_ple(const std::shared_ptr<void>& owner, std::size_t bytes);
     std::size_t resident_bytes(int device = -1) const;
     std::size_t resident_bytes(Device device) const;
@@ -40,4 +44,5 @@ public:
 
 void observe_streamed_ple(const std::shared_ptr<void>& owner, std::size_t bytes);
 void observe_weight(const Tensor& tensor);
+void observe_dense_projections(const std::shared_ptr<DenseProjections>& weights);
 }

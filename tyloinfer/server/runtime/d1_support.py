@@ -78,7 +78,7 @@ def d1_launch_configuration(executable: Path, artifact, request, *, transport: s
     binary = find_native_runtime_resource(executable, name)
     if binary is None:
         raise NativeRuntimeError(f'the {backend} runtime installation is missing tyloinfer-d1-native')
-    command = [sys.executable, '-m', 'server.runtime.d1_worker', '--native', str(binary),
+    command = [sys.executable, '-m', 'tyloinfer.server.runtime.d1_worker', '--native', str(binary),
                '--assets', str(root), '--weights', str(artifact.path), '--model-name', artifact.resource.name,
                '--ctx-size', str(request.context_size), '--transport', transport,
                '--jev-weights', request.jev_weights]

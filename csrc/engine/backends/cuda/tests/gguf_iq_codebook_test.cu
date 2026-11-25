@@ -1,8 +1,8 @@
-#include "engine/backends/cuda/kernels/gguf.h"
+#include "engine/backends/cuda/kernels/projection/gguf/linear.h"
 #include "engine/weights/encoding/gguf_quant.h"
 #include "ggml-cuda/common.cuh"
-#include "engine/backends/cuda/kernels/gguf_decode.cuh"
-#include "engine/backends/cuda/kernels/gguf_dot.cuh"
+#include "engine/backends/cuda/kernels/projection/gguf/decode.cuh"
+#include "engine/backends/cuda/kernels/projection/gguf/dot/dot.cuh"
 #include <cstdio>
 #include <stdexcept>
 namespace tyloi::cuda::gguf {namespace {

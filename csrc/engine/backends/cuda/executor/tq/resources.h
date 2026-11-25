@@ -36,7 +36,6 @@ public:
 
     bool indexed_mma() const noexcept;
     bool prefill_mma() const noexcept;
-    bool host_register() const noexcept;
     int device() const noexcept;
     std::shared_ptr<TqPrefillPlan> prefill_plan(std::int64_t bytes);
     void retain(const MfqCudaStream& stream);
@@ -56,7 +55,6 @@ private:
     int device_;
     bool indexed_mma_ = false;
     bool prefill_mma_ = false;
-    bool host_register_ = false;
     mutable std::mutex mutex_;
     tyloi::cuda::BlasResources blas_;
     std::vector<std::shared_ptr<TqPrefillPlan>> prefill_plans_;

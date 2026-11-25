@@ -1,6 +1,6 @@
 #include "engine/weights/rows/gguf_read.h"
 #include "engine/weights/rows/gguf.h"
-#include "engine/weights/rows/prefetch.h"
+#include "engine/weights/prefetch.h"
 #include "engine/backends/cpu/native/host_parallel.h"
 #include "engine/backends/cuda/native/tensor/tensor.h"
 
@@ -110,19 +110,21 @@ GgufRead::GgufRead(std::vector<std::shared_ptr<GgufRows>> tables, std::int64_t r
 }
 GgufRead::~GgufRead() { clear(); }
 
-bool GgufRead::issue(const std::vector<std::int64_t>& ids, const std::vector<std::int64_t>& shape) {
+bool GgufRead::issue(const std::vector<std::int64_t>& ids, const std::vector<std::int64_t>& shape,
+        RowPrefetchGroup* group) {
     impl_->validate(ids, shape);
     if (!impl_->parallel) return false;
     if (impl_->pending.valid() && impl_->ids == ids && impl_->shape == shape) return true;
+    if (group) group->require_new_reader(this);
     clear();
     auto job = impl_->make_job(ids);
     auto future = job->result.get_future();
     impl_->ids = ids;
     impl_->shape = shape;
-    submit_row_read(std::packaged_task<void()>([job = std::move(job)] {
+    submit_row_prefetch(this, std::packaged_task<void()>([job = std::move(job)] {
         try { read(*job); job->result.set_value(std::move(job->packet)); }
         catch (...) { job->result.set_exception(std::current_exception()); }
-    }));
+    }), group);
     impl_->pending = std::move(future);
     return true;
 }

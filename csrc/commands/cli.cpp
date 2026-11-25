@@ -167,6 +167,8 @@ bool parse_load_option(
         ArgCursor& args,
         tyloi::engine::LoadOptions& result) {
     if (option == "--model") result.model_path = args.value(option);
+    else if (option == "--gguf-companion" || option == "--ple-gguf")
+        result.gguf_companions.emplace_back(std::filesystem::u8path(args.value(option)));
     else if (option == "--config") result.config_path = args.value(option);
     else if (option == "--yarn-context-extension") result.yarn_context_extension = true;
     else if (option == "--threads" || option == "-t") {

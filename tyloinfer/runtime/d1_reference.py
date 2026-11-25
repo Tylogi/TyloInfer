@@ -292,7 +292,7 @@ class D1TextReference:
         import torch
         from safetensors import safe_open
 
-        from runtime.lfm3_reference import Lfm3TextReference
+        from tyloinfer.runtime.lfm3_reference import Lfm3TextReference
 
         root = Path(directory).resolve(strict=True)
         if not root.is_dir():
@@ -361,7 +361,7 @@ class D1TextReference:
         model.load_state_dict(tensors, strict=True, assign=True)
         # Nonpersistent RoPE buffers were constructed on meta and are not in
         # the checkpoint. Materialize them explicitly on the chosen device.
-        from runtime.lfm3_reference import inverse_frequencies
+        from tyloinfer.runtime.lfm3_reference import inverse_frequencies
 
         for kind, layer in zip(contract.text.layer_types, model.layers, strict=True):
             if kind != "conv":

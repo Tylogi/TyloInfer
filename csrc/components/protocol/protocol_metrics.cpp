@@ -47,6 +47,8 @@ json request_metric_values_json(
     return {
         {"prefill_tokens", values.prefill_tokens},
         {"ttft_ms", values.ttft_ms},
+        {"first_step_ms", values.first_step_ms},
+        {"first_step_tokens", values.first_step_tokens},
         {"prefill_ms", values.prefill_ms},
         {"prefill_tps", values.prefill_tps},
         {"multimodal_ms", values.multimodal_ms},

@@ -3,6 +3,8 @@
 #include "http.h"
 #include "instance.h"
 #include "models/instances.h"
+#include "models/serving.h"
+#include "decision.h"
 #include "protocol.h"
 #include <charconv>
 #include <map>
@@ -82,6 +84,27 @@ void inference_cancel(const Services& services, const httplib::Request& request,
     set_json(response, {{"cancel_requested", instance->cancel(normalize_uuid(request.matches[1]))}});
 }
 
+void decisions(const Services& services, const httplib::Request& request, httplib::Response& response) {
+    const auto body = parse_json(request);
+    auto decision = tyloi::protocol::parse_decision_request(body);
+    if (decision.model.empty())
+        throw ApiError(400, "invalid_request", "model must select a registered decision model or loaded instance");
+    StreamSlot slot(services.streams);
+    const auto instance = services.instances.acquire(decision.model, request.is_connection_closed);
+    const auto capabilities = instance->snapshot().capabilities;
+    if (!capabilities.decisions)
+        throw ApiError(501, "decisions_unavailable", "decision reads are unavailable for this model");
+    if (capabilities.model_type == "lfm3_d1") decision.input.model_format_request = body.dump();
+    engine::EngineRequest work;
+    const auto id = work.id = normalize_uuid({});
+    work.decision = std::move(decision.input);
+    auto outbox = instance->submit(std::move(work));
+    response.set_header("X-Request-ID", id);
+    const auto reads = tyloi::protocol::collect_decisions(
+        *outbox, request.is_connection_closed, [&] { instance->cancel(id); });
+    set_json(response, tyloi::protocol::decision_result_json(decision, reads, instance->model));
+}
+
 void chat_completions(const Services& services, const httplib::Request& request, httplib::Response& response) {
     auto& models = services.instances;
     const auto active = services.streams;
@@ -106,6 +129,7 @@ void chat_completions(const Services& services, const httplib::Request& request,
         while (completion->next()) if (disconnected()) { completion->cancel(); return; }
         const auto& result = completion->result;
         if (result.cancelled) throw ApiError(409, "request_cancelled", "native generation was cancelled");
+        record_serving_request(services.storage, instance->id, id, instance->model, completion->prompt_tokens, result, completion->metrics);
         json message{{"role", "assistant"}, {"content", result.text}};
         if (!result.reasoning_text.empty()) message["reasoning_content"] = result.reasoning_text;
         if (!result.tool_calls.empty()) {
@@ -121,7 +145,7 @@ void chat_completions(const Services& services, const httplib::Request& request,
     response.set_header("Cache-Control", "no-cache");
     response.set_header("X-Accel-Buffering", "no");
     response.set_chunked_content_provider("text/event-stream; charset=utf-8",
-        [generation, id, created, model, include_usage, disconnected](std::size_t, httplib::DataSink& sink) {
+        [generation, instance, &storage = services.storage, id, created, model, include_usage, disconnected](std::size_t, httplib::DataSink& sink) {
             const auto& completion = generation->completion;
             try {
                 std::map<std::size_t, common_chat_tool_call> identities;
@@ -148,6 +172,7 @@ void chat_completions(const Services& services, const httplib::Request& request,
                     }
                 }
                 if (completion->result.cancelled) throw ApiError(409, "request_cancelled", "native generation was cancelled");
+                record_serving_request(storage, instance->id, id, instance->model, completion->prompt_tokens, completion->result, completion->metrics);
                 if (!sse(sink, chunk(id, created, model, json::object(), completion->result.finish_reason))) return false;
                 if (include_usage) {
                     auto usage = chunk(id, created, model, json::object());
@@ -161,7 +186,7 @@ void chat_completions(const Services& services, const httplib::Request& request,
                 sse(sink, compat_error(describe_failure(std::current_exception()), false));
             }
             sink.done();
-            return false;
+            return true;
         }, [generation](bool) {});
 }
 

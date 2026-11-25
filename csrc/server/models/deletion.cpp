@@ -10,7 +10,10 @@
 #include <system_error>
 
 #ifdef _WIN32
-#include <sys/stat.h>
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 #else
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -76,7 +79,7 @@ std::vector<fs::path> shard_group(const fs::path& source, bool gguf) {
 
 bool reserved_name(const std::string& value) {
     const auto relative = fs::u8path(value);
-    if (relative.is_absolute() || relative.empty() || lowercase(relative.extension()) != ".safetensors") return true;
+    if (relative.has_root_path() || relative.empty() || lowercase(path_utf8(relative.extension())) != ".safetensors") return true;
     return std::any_of(relative.begin(), relative.end(), [](const fs::path& part) { return part == ".."; });
 }
 
@@ -117,15 +120,25 @@ struct Identity {
 
 bool identity(const fs::path& path, Identity& result) {
 #ifdef _WIN32
-    struct _stat64 info;
-    if (::_wstat64(path.c_str(), &info) != 0) return false;
-    result.regular = (info.st_mode & _S_IFMT) == _S_IFREG;
-    result.symlink = (info.st_mode & _S_IFMT) == _S_IFLNK;
-    result.device = static_cast<std::uint64_t>(info.st_dev);
-    result.inode = static_cast<std::uint64_t>(info.st_ino);
-    result.size = static_cast<std::uint64_t>(info.st_size);
-    result.modified_ns = static_cast<std::uint64_t>(info.st_mtime) * 1000000000ULL;
-    result.created_ns = static_cast<std::uint64_t>(info.st_ctime) * 1000000000ULL;
+    const auto file = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+        FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    BY_HANDLE_FILE_INFORMATION info{};
+    FILE_ATTRIBUTE_TAG_INFO tag{};
+    const auto valid = GetFileInformationByHandle(file, &info) &&
+        (!(info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
+            GetFileInformationByHandleEx(file, FileAttributeTagInfo, &tag, sizeof(tag)));
+    CloseHandle(file);
+    if (!valid) return false;
+    const auto join = [](DWORD high, DWORD low) { return (std::uint64_t(high) << 32) | low; };
+    result.regular = !(info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT));
+    result.symlink = tag.ReparseTag == IO_REPARSE_TAG_SYMLINK;
+    result.device = info.dwVolumeSerialNumber;
+    result.inode = join(info.nFileIndexHigh, info.nFileIndexLow);
+    result.size = join(info.nFileSizeHigh, info.nFileSizeLow);
+    result.modified_ns = join(info.ftLastWriteTime.dwHighDateTime, info.ftLastWriteTime.dwLowDateTime) * 100;
+    result.created_ns = join(info.ftCreationTime.dwHighDateTime, info.ftCreationTime.dwLowDateTime) * 100;
 #else
     struct stat info;
     if (::lstat(path_utf8(path).c_str(), &info) != 0) return false;

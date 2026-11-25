@@ -24,7 +24,7 @@ it('resolves a native repository and submits a download without keyword search r
   const onJobCreated = vi.fn();
   const onError = vi.fn();
   render(<ModelBrowser capabilities={serverCapabilities()}
-    tab="community" onTabChange={vi.fn()} jobKinds={[{ kind: 'download.huggingface' }]}
+    tab="community" onTabChange={vi.fn()}
     onError={onError} onJobCreated={onJobCreated} tr={(_, en) => en} />);
   fireEvent.change(screen.getByRole('textbox', { name: 'Search models' }), { target: { value: 'https://huggingface.co/owner/native/tree/main' } });
   fireEvent.click(screen.getByRole('button', { name: 'Search' }));
@@ -57,7 +57,6 @@ it.each([3, 60])('downloads all shared Engram dependencies into one repository d
   vi.mocked(jobsApi.createJob).mockResolvedValue({ id: 'engram-download', kind: 'download.modelscope',
     status: 'queued', progress: 0, cancel_requested: false, payload: {}, created_at: '', updated_at: '' });
   render(<ModelBrowser tab="official" onTabChange={vi.fn()}
-    jobKinds={[{ kind: 'download.modelscope' }]}
     onError={vi.fn()} onJobCreated={vi.fn()} tr={(_, en) => en} />);
   const button = await screen.findByRole('button', { name: 'Download' });
   await waitFor(() => expect(button).toBeEnabled());
@@ -81,7 +80,7 @@ it('uses one combined MoE pressure bar and includes applied KV in its total', as
   first.variants[0] = { ...first.variants[0], estimated_resident_weight_bytes: 83 * GiB,
     estimated_weight_bytes_by_role: { dense: 2 * GiB, experts: 80 * GiB, embedding: GiB } };
   vi.mocked(modelsApi.officialHubModels).mockResolvedValue(data);
-  render(<ModelBrowser tab="official" onTabChange={vi.fn()} jobKinds={[]} onError={vi.fn()} onJobCreated={vi.fn()} tr={(_, en) => en} />);
+  render(<ModelBrowser tab="official" onTabChange={vi.fn()} onError={vi.fn()} onJobCreated={vi.fn()} tr={(_, en) => en} />);
   expect(await screen.findByRole('progressbar', { name: 'VRAM + RAM pressure: 94.3%' })).toBeInTheDocument();
   expect(screen.getAllByRole('progressbar')).toHaveLength(1);
   expect(screen.getByText('83.0 GiB / 88.0 GiB')).toBeInTheDocument();
@@ -138,7 +137,7 @@ it.each([25, 50])('shows reusable Engram and reduces download size for %i GiB al
   vi.mocked(modelsApi.downloadReuse).mockResolvedValue({ reusable_files: {
     [tableA]: 25 * 2 ** 30, ...(size === 50 ? { [tableB]: 25 * 2 ** 30 } : {}),
   } });
-  render(<ModelBrowser tab="official" onTabChange={vi.fn()} jobKinds={[]} onError={vi.fn()} onJobCreated={vi.fn()} tr={(_, en) => en} />);
+  render(<ModelBrowser tab="official" onTabChange={vi.fn()} onError={vi.fn()} onJobCreated={vi.fn()} tr={(_, en) => en} />);
   expect(await screen.findByText(`Engram reusable · ${size}.0 GiB`)).toBeInTheDocument();
   expect(screen.getByText(`Download needed ${70 - size}.0 GiB`)).toBeInTheDocument();
   expect(document.querySelector('.model-variant small')).toHaveTextContent('file 70.0 GiB');
@@ -149,7 +148,7 @@ it('clears previous-directory reuse immediately and ignores late responses', asy
   let resolveOld!: (value: { reusable_files: Record<string, number> }) => void;
   vi.mocked(modelsApi.downloadReuse).mockImplementation(payload => payload.download_directory === '/old'
     ? new Promise(resolve => { resolveOld = resolve; }) : Promise.resolve({ reusable_files: {} }));
-  const props = { tab: 'official' as const, onTabChange: vi.fn(), jobKinds: [], onError: vi.fn(), onJobCreated: vi.fn(), tr: (_: string, en: string) => en };
+  const props = { tab: 'official' as const, onTabChange: vi.fn(), onError: vi.fn(), onJobCreated: vi.fn(), tr: (_: string, en: string) => en };
   const view = render(<ModelBrowser {...props} downloadDirectory="/old" />);
   await waitFor(() => expect(resolveOld).toBeDefined());
   view.rerender(<ModelBrowser {...props} downloadDirectory="/new" />);
@@ -163,7 +162,7 @@ it('refreshes reuse after a download completes and marks complete tiers download
   vi.mocked(modelsApi.downloadReuse).mockResolvedValueOnce({ reusable_files: {} }).mockResolvedValue({ reusable_files: {
     [primary]: 20 * 2 ** 30, [tableA]: 25 * 2 ** 30, [tableB]: 25 * 2 ** 30,
   } });
-  render(<ModelBrowser tab="official" onTabChange={vi.fn()} jobKinds={[]} onError={vi.fn()} onJobCreated={vi.fn()} tr={(_, en) => en} />);
+  render(<ModelBrowser tab="official" onTabChange={vi.fn()} onError={vi.fn()} onJobCreated={vi.fn()} tr={(_, en) => en} />);
   await screen.findByText('Download needed 70.0 GiB');
   act(() => useJobStore.getState().setJobs([{ id: 'new-table', kind: 'download.modelscope',
     status: 'succeeded', progress: 1, cancel_requested: false, payload: {}, created_at: '', updated_at: '' }]));
@@ -187,7 +186,7 @@ it('automatically selects the faster measured source without overriding a manual
     provider, repo_id, revision: revision || 'master', downloads: 0, likes: 0, total_bytes: 42,
     files: [], tags: [], architectures: [], modalities: [], gated: false, variants: first.variants,
   }));
-  render(<ModelBrowser tab="official" onTabChange={vi.fn()} jobKinds={[]} onError={vi.fn()} onJobCreated={vi.fn()} tr={(_, en) => en} />);
+  render(<ModelBrowser tab="official" onTabChange={vi.fn()} onError={vi.fn()} onJobCreated={vi.fn()} tr={(_, en) => en} />);
   await waitFor(() => expect(screen.getByRole('option', { name: 'Auto · ModelScope' })).toBeInTheDocument());
   expect(screen.getByRole('combobox', { name: 'Download source' })).toHaveValue('auto');
   fireEvent.change(screen.getByRole('combobox', { name: 'Download source' }), { target: { value: '0' } });
@@ -209,7 +208,7 @@ it.each(['zh', 'en'])('shows file minus PLE as resident weights rather than runt
   };
   data.data[0].configuration = variant.configuration;
   vi.mocked(modelsApi.officialHubModels).mockResolvedValue(data);
-  render(<ModelBrowser tab="official" onTabChange={vi.fn()} jobKinds={[]} onError={vi.fn()} onJobCreated={vi.fn()} tr={(zh, en) => language === 'zh' ? zh : en} />);
+  render(<ModelBrowser tab="official" onTabChange={vi.fn()} onError={vi.fn()} onJobCreated={vi.fn()} tr={(zh, en) => language === 'zh' ? zh : en} />);
   expect(await screen.findByText(language === 'zh'
     ? 'TQ · 文件 110.0 GiB · 常驻 80.0 GiB · SSD PLE 30.0 GiB'
     : 'TQ · file 110.0 GiB · resident 80.0 GiB · SSD PLE 30.0 GiB')).toBeInTheDocument();
@@ -224,7 +223,7 @@ it.each([undefined, null, 0])('does not repeat resident size when no PLE is stre
   data.data[0].variants[0].ssd_ple_bytes = ple;
   data.data[0].variants[0].configuration.required_memory_bytes = 80 * 2 ** 30;
   vi.mocked(modelsApi.officialHubModels).mockResolvedValue(data);
-  render(<ModelBrowser tab="official" onTabChange={vi.fn()} jobKinds={[]} onError={vi.fn()} onJobCreated={vi.fn()} tr={(_, en) => en} />);
+  render(<ModelBrowser tab="official" onTabChange={vi.fn()} onError={vi.fn()} onJobCreated={vi.fn()} tr={(_, en) => en} />);
   expect(await screen.findByText('first-S4')).toBeInTheDocument();
   expect(document.querySelector('.model-variant small')).toHaveTextContent('TQ · file');
   expect(screen.queryByText(/resident weight baseline/)).not.toBeInTheDocument();
@@ -237,7 +236,7 @@ it('does not show negative resident weights for inconsistent PLE metadata', asyn
   data.data[0].variants[0].byte_size = 10 * 2 ** 30;
   data.data[0].variants[0].ssd_ple_bytes = 12 * 2 ** 30;
   vi.mocked(modelsApi.officialHubModels).mockResolvedValue(data);
-  render(<ModelBrowser tab="official" onTabChange={vi.fn()} jobKinds={[]} onError={vi.fn()} onJobCreated={vi.fn()} tr={(_, en) => en} />);
+  render(<ModelBrowser tab="official" onTabChange={vi.fn()} onError={vi.fn()} onJobCreated={vi.fn()} tr={(_, en) => en} />);
   expect(await screen.findByText('TQ · file 10.0 GiB · resident — · SSD PLE 12.0 GiB')).toBeInTheDocument();
 });
 
@@ -252,7 +251,7 @@ it.each([true, false])('shows logical parameter components and the requested nin
   data.data[0].supports_ssd_streaming = true;
   data.data[0].attention_profile = { sparse: true, compressed: !ple, hybrid: ple };
   vi.mocked(modelsApi.officialHubModels).mockResolvedValue(data);
-  render(<ModelBrowser tab="official" onTabChange={vi.fn()} jobKinds={[]} onError={vi.fn()} onJobCreated={vi.fn()} tr={(zh) => zh} />);
+  render(<ModelBrowser tab="official" onTabChange={vi.fn()} onError={vi.fn()} onJobCreated={vi.fn()} tr={(zh) => zh} />);
   expect(await screen.findByText(ple ? '176.2B（4.2B 稠密 + 120.8B 路由专家 + 51.2B PLE）' : '125B（4.2B 稠密 + 120.8B 路由专家）')).toBeInTheDocument();
   expect(document.querySelector('.model-mtp-support dd')).toHaveTextContent('是');
   expect([...document.querySelectorAll('.model-metadata-grid > div > dt')].map((item) => item.textContent)).toEqual(['架构', '参数', '激活参数', '模态', 'MTP支持', '注意力类型', '下载', '收藏', '发布时间']);
@@ -271,7 +270,7 @@ it('keeps exactly one MTP property and calculator after repeated model switches'
   data.data[0].mtp_supported = true;
   data.data[1].mtp_supported = false;
   vi.mocked(modelsApi.officialHubModels).mockResolvedValue(data);
-  const view = render(<ModelBrowser tab="official" onTabChange={vi.fn()} jobKinds={[]} onError={vi.fn()} onJobCreated={vi.fn()} tr={(_, en) => en} />);
+  const view = render(<ModelBrowser tab="official" onTabChange={vi.fn()} onError={vi.fn()} onJobCreated={vi.fn()} tr={(_, en) => en} />);
   await screen.findByText('first-S4');
   for (let index = 0; index < 8; index += 1) {
     fireEvent.click(screen.getByText('KV Cache curve & calculator'));
@@ -297,7 +296,7 @@ it('keeps one MTP property with the selected source metadata after repeated sour
     downloads: 0, likes: 0, total_bytes: 42, files: [], tags: [], architectures: [],
     modalities: [], gated: false, variants: first.variants,
   }));
-  const view = render(<ModelBrowser tab="official" onTabChange={vi.fn()} jobKinds={[]} onError={vi.fn()} onJobCreated={vi.fn()} tr={(_, en) => en} />);
+  const view = render(<ModelBrowser tab="official" onTabChange={vi.fn()} onError={vi.fn()} onJobCreated={vi.fn()} tr={(_, en) => en} />);
   await screen.findByText('first-S4');
   for (let index = 0; index < 8; index += 1) {
     await act(async () => {
@@ -314,7 +313,7 @@ it.each(['zh', 'en'])('translates model modalities for the current language: %s'
   const data = catalog(false, true);
   data.data[0].modalities = ['text', 'image', 'video', 'audio'];
   vi.mocked(modelsApi.officialHubModels).mockResolvedValue(data);
-  render(<ModelBrowser tab="official" onTabChange={vi.fn()} jobKinds={[]} onError={vi.fn()} onJobCreated={vi.fn()} tr={(zh, en) => language === 'zh' ? zh : en} />);
+  render(<ModelBrowser tab="official" onTabChange={vi.fn()} onError={vi.fn()} onJobCreated={vi.fn()} tr={(zh, en) => language === 'zh' ? zh : en} />);
   expect(await screen.findByText(language === 'zh' ? '文本 · 图像 · 视频 · 音频' : 'text · image · video · audio')).toBeInTheDocument();
 });
 
@@ -323,7 +322,7 @@ it('uses the same nine-cell layout for third-party models', async () => {
   vi.mocked(modelsApi.resolveHubModel).mockResolvedValue({ provider: 'huggingface', repo_id: 'owner/model', revision: 'master',
     downloads: 1234, likes: 56, total_bytes: 42, files: [], tags: [], architectures: ['test'],
     modalities: ['text'], mtp_supported: false, gated: false, variants: [], published_at: '2026-10-01T00:00:00Z' });
-  const view = render(<ModelBrowser tab="community" onTabChange={vi.fn()} jobKinds={[]} onError={vi.fn()} onJobCreated={vi.fn()} tr={(zh) => zh} />);
+  const view = render(<ModelBrowser tab="community" onTabChange={vi.fn()} onError={vi.fn()} onJobCreated={vi.fn()} tr={(zh) => zh} />);
   fireEvent.change(screen.getByPlaceholderText('模型名称、owner/repo 或仓库链接'), { target: { value: 'owner/model' } });
   await act(async () => fireEvent.click(screen.getByRole('button', { name: '查找' })));
   expect([...view.container.querySelectorAll('.model-metadata-grid > div > dt')].map((item) => item.textContent)).toEqual(['架构', '参数', '激活参数', '模态', 'MTP支持', '注意力类型', '下载', '收藏', '发布时间']);
@@ -341,7 +340,7 @@ it('applies KV planning to every precision tier and recommendations without chan
       required_memory_bytes: gib * 2 ** 30, available_memory_bytes: 10 * 2 ** 30 } }));
   first.configuration = first.variants[0].configuration;
   vi.mocked(modelsApi.officialHubModels).mockResolvedValue(data);
-  render(<ModelBrowser tab="official" onTabChange={vi.fn()} jobKinds={[]} onError={vi.fn()} onJobCreated={vi.fn()} tr={(_, en) => en} />);
+  render(<ModelBrowser tab="official" onTabChange={vi.fn()} onError={vi.fn()} onJobCreated={vi.fn()} tr={(_, en) => en} />);
   await screen.findByText('S8');
   expect(screen.getByRole('progressbar', { name: 'Estimated share of runtime budget: 80.0%' })).toBeInTheDocument();
   fireEvent.click(screen.getByText('KV Cache curve & calculator'));
@@ -369,7 +368,7 @@ it('renders immediately and preserves the chosen card while metadata arrives', a
   vi.mocked(modelsApi.officialHubModels)
     .mockResolvedValueOnce(catalog(true, false))
     .mockResolvedValueOnce(catalog(false, true));
-  const view = render(<ModelBrowser tab="official" onTabChange={vi.fn()} jobKinds={[]} onError={vi.fn()} onJobCreated={vi.fn()} tr={(_, en) => en} />);
+  const view = render(<ModelBrowser tab="official" onTabChange={vi.fn()} onError={vi.fn()} onJobCreated={vi.fn()} tr={(_, en) => en} />);
   await act(async () => {});
   expect(screen.getByRole('button', { name: 'Refreshing' })).toBeDisabled();
   fireEvent.click(screen.getByRole('button', { name: /secondTest/ }));
@@ -396,7 +395,7 @@ it('refreshes a renamed repository into one card with both current sources', asy
   vi.mocked(modelsApi.officialHubModels).mockResolvedValueOnce(data).mockResolvedValueOnce({
     ...data, data: [{ ...data.data[0], sources: [hf, ms] }],
   });
-  render(<ModelBrowser tab="official" onTabChange={vi.fn()} jobKinds={[]} onError={vi.fn()} onJobCreated={vi.fn()} tr={(_, en) => en} />);
+  render(<ModelBrowser tab="official" onTabChange={vi.fn()} onError={vi.fn()} onJobCreated={vi.fn()} tr={(_, en) => en} />);
   await screen.findByText('first-S4');
   fireEvent.click(screen.getByRole('button', { name: /secondTest/ }));
   expect(screen.getByRole('button', { name: oldRepo })).toBeInTheDocument();
@@ -411,7 +410,7 @@ it('cancels catalog requests and polling on unmount', async () => {
   vi.useFakeTimers();
   vi.mocked(modelsApi.officialHubModels).mockResolvedValue(catalog(true, false));
   const onError = vi.fn();
-  const view = render(<ModelBrowser tab="official" onTabChange={vi.fn()} jobKinds={[]} onError={onError} onJobCreated={vi.fn()} tr={(_, en) => en} />);
+  const view = render(<ModelBrowser tab="official" onTabChange={vi.fn()} onError={onError} onJobCreated={vi.fn()} tr={(_, en) => en} />);
   await act(async () => {});
   const signal = vi.mocked(modelsApi.officialHubModels).mock.calls[0][1]!;
   view.unmount();
@@ -433,7 +432,7 @@ it('does not discard a source detail request when the catalog is updated', async
   vi.mocked(modelsApi.officialHubModels).mockResolvedValueOnce(initial).mockResolvedValueOnce(completed);
   let finish!: (info: HubModelInfo) => void;
   vi.mocked(modelsApi.hubModelInfo).mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
-  const view = render(<ModelBrowser tab="official" onTabChange={vi.fn()} jobKinds={[]} onError={vi.fn()} onJobCreated={vi.fn()} tr={(_, en) => en} />);
+  const view = render(<ModelBrowser tab="official" onTabChange={vi.fn()} onError={vi.fn()} onJobCreated={vi.fn()} tr={(_, en) => en} />);
   await act(async () => {});
   fireEvent.change(screen.getByRole('combobox', { name: 'Download source' }), { target: { value: '1' } });
   await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
@@ -458,7 +457,7 @@ it.each([
   const data = catalog(false, false);
   data.system = { ...data.system, ...hardware };
   vi.mocked(modelsApi.officialHubModels).mockResolvedValue(data);
-  render(<ModelBrowser tab="official" onTabChange={vi.fn()} jobKinds={[]} onError={vi.fn()} onJobCreated={vi.fn()} tr={(_, en) => en} />);
+  render(<ModelBrowser tab="official" onTabChange={vi.fn()} onError={vi.fn()} onJobCreated={vi.fn()} tr={(_, en) => en} />);
   expect(await screen.findByText(summary)).toBeInTheDocument();
   expect(screen.getByRole('img', { name: badge }).querySelector('svg')).toHaveAttribute('fill', 'none');
   expect(screen.queryByText(/test · test/)).not.toBeInTheDocument();
@@ -473,7 +472,7 @@ it.each([
   const data = catalog(false, false);
   data.system = { ...data.system, memory_pools: pools, runtime_memory_budget_bytes: 96 * 2 ** 30 };
   vi.mocked(modelsApi.officialHubModels).mockResolvedValue(data);
-  render(<ModelBrowser tab="official" onTabChange={vi.fn()} jobKinds={[]} onError={vi.fn()} onJobCreated={vi.fn()} tr={(_, en) => en} />);
+  render(<ModelBrowser tab="official" onTabChange={vi.fn()} onError={vi.fn()} onJobCreated={vi.fn()} tr={(_, en) => en} />);
   await screen.findByText(capacities[0]);
   const rows = document.querySelectorAll('.detected-memory-pool');
   expect(rows).toHaveLength(capacities.length);

@@ -107,11 +107,11 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
     const jobVersion = ++jobRequestVersion.current;
     if (!quiet) setLoading(true);
     try {
-      const [nextInstances, nextJobs, artifacts] = await Promise.all([
+      const [{ data: nextInstances, backend }, nextJobs, artifacts] = await Promise.all([
         runtimeApi.runtimeInstances(), jobsApi.jobs(100), modelsApi.modelArtifacts(),
       ]);
       if (!mounted.current || version !== requestVersion.current) return false;
-      const { runtime: status, models: nextModels, capabilities: nextCapabilities } = projectNativeRuntime(nextInstances, selectedRef.current);
+      const { runtime: status, models: nextModels, capabilities: nextCapabilities } = projectNativeRuntime(nextInstances, selectedRef.current, backend);
       const nextArtifactNames = Object.fromEntries(artifacts.map(item => [item.id, item.name]));
       setInstances(nextInstances);
       setArtifactNames(nextArtifactNames);

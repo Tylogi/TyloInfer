@@ -1,7 +1,8 @@
 #include "engine/models/source/gguf_source.h"
 #include "engine/models/source/model_config.h"
 #include "components/ggml/include/ggml.h"
-#include "engine/weights/gguf.h"
+#include "components/ggml/include/gguf.h"
+#include "engine/weights/source/gguf.h"
 #include "components/json/nlohmann/json.hpp"
 
 #include <algorithm>
@@ -29,42 +30,36 @@ std::vector<std::byte> read_tensor(
 } // namespace
 
 void require(bool ok, const char* message) { if (!ok) throw std::runtime_error(message); }
-void grouped_source_reads(const tyloi::models::GgufSource& source) {
-    const auto reader=source.tensor_group_reader();
-    require(reader==source.tensor_group_reader(),"grouped tensor readers do not share a source identity");
-    std::vector<std::vector<std::byte>> expected,actual;
-    expected.reserve(source.tensors().size());actual.reserve(source.tensors().size());
-    for(const auto& tensor:source.tensors()) {
-        expected.push_back(source.read(tensor.name));actual.emplace_back(expected.back().size(),std::byte{0x5a});
+void batched_tensor_reads(const tyloi::ModelSource& source) {
+    for (const auto& tensor : source.tensors()) {
+        const auto read = source.tensor_batch_reader(tensor.name);
+        const auto expected = source.read(tensor.name);
+        std::vector<std::byte> actual(expected.size(), std::byte{0x5a});
+        const auto half = actual.size() / 2;
+        read({{half, actual.empty() ? nullptr : actual.data() + half, actual.size() - half},
+            {0, actual.data(), half}, {tensor.nbytes, nullptr, 0}});
+        require(actual == expected, "batched GGUF tensor reads changed bytes");
+        read({});
+        if (tensor.nbytes >= 32) {
+            std::array<std::byte, 32> aliased{}, reference{};
+            std::memcpy(reference.data(), expected.data() + 1, 19);
+            std::memcpy(reference.data() + 7, expected.data() + 3, 15);
+            read({{1, aliased.data(), 19}, {3, aliased.data() + 7, 15}});
+            require(aliased == reference, "batched GGUF reads changed overlapping destination order");
+        }
+        if (!tensor.nbytes) continue;
+        for (const auto bad : {tyloi::ReadSpan{tensor.nbytes, actual.data(), 1}, tyloi::ReadSpan{0, nullptr, 1}}) {
+            std::byte unchanged{0x5a};
+            bool rejected = false;
+            try { read({{0, &unchanged, 1}, bad}); }
+            catch (const std::exception&) { rejected = true; }
+            require(rejected && unchanged == std::byte{0x5a}, "batched GGUF read failed to validate every range before writing");
+        }
     }
-    std::vector<tyloi::models::GgufSource::NamedReadSpan> spans;
-    for(std::size_t i=source.tensors().size();i-->0;) {
-        const auto& tensor=source.tensors()[i];const auto half=actual[i].size()/2;
-        spans.push_back({tensor.name,{half,actual[i].empty()?nullptr:actual[i].data()+half,actual[i].size()-half}});
-        spans.push_back({tensor.name,{0,actual[i].data(),half}});
-        spans.push_back({tensor.name,{tensor.nbytes,nullptr,0}});
-    }
-    (*reader)(spans);
-    require(actual==expected,"grouped cross-tensor reads changed bytes");
-    (*reader)({});
-    if(source.tensors().empty())return;
-    const auto& first=source.tensors().front();
-    std::array<std::byte,32> aliased{},reference{};
-    for(const auto& tensor:source.tensors())if(tensor.nbytes>=32 && first.nbytes>=32) {
-        const auto a=source.tensor_reader(first.name),b=source.tensor_reader(tensor.name);
-        a(1,reference.data(),19);b(3,reference.data()+7,15);
-        (*reader)({{first.name,{1,aliased.data(),19}},{tensor.name,{3,aliased.data()+7,15}}});
-        require(aliased==reference,"grouped reads changed overlapping destination order");break;
-    }
-    const auto rejects=[&](tyloi::models::GgufSource::NamedReadSpan bad) {
-        std::byte unchanged{0x5a};bool rejected=false;
-        try{(*reader)({{first.name,{0,&unchanged,1}},bad});}catch(const std::exception&){rejected=true;}
-        require(rejected && unchanged==std::byte{0x5a},"grouped read failed to validate all ranges before writing");
-    };
-    rejects({"missing-group-tensor",{0,nullptr,0}});
-    rejects({first.name,{first.nbytes,nullptr,1}});
-    rejects({first.name,{0,nullptr,1}});
-    if(first.nbytes>=2)rejects({first.name,{0,reinterpret_cast<std::byte*>(UINTPTR_MAX),2}});
+    bool missing = false;
+    try { (void)source.tensor_batch_reader("missing-batch-tensor"); }
+    catch (const std::out_of_range&) { missing = true; }
+    require(missing, "batch reader accepted a missing GGUF tensor");
 }
 #include "gguf_qwen35_mtp_test.h"
 struct MirrorSetting {
@@ -89,7 +84,7 @@ void raw_part_source(const std::filesystem::path& path, const std::vector<std::f
     std::ifstream input(path, std::ios::binary);
     const std::vector<char> bytes((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
     const tyloi::models::GgufSource complete(path, companions);
-    grouped_source_reads(complete);
+    batched_tensor_reads(complete);
     std::vector<std::size_t> cuts{0, first_cut, bytes.size() / 2 + 3, bytes.size() - 7, bytes.size()};
     if (count != 4) {
         cuts = {0, first_cut};
@@ -112,7 +107,10 @@ void raw_part_source(const std::filesystem::path& path, const std::vector<std::f
         require(source->architecture() == complete.architecture() && source->metadata() == complete.metadata() &&
             source->tensors().size() == complete.tensors().size(), "raw parts changed model metadata");
         require(source->source_paths().size() == parts.size() + companions.size(), "raw parts source paths missing");
-        grouped_source_reads(dynamic_cast<const tyloi::models::GgufSource&>(*source));
+        batched_tensor_reads(*source);
+        const auto io = source->file_read_stats();
+        require(io.files == source->source_paths().size() && io.logical_bytes > 0,
+            "GGUF raw parts are missing from source file telemetry");
         for (const auto& tensor : complete.tensors()) {
             const auto expected = complete.read(tensor.name);
             require(source->read(tensor.name) == expected, "raw part tensor bytes changed");
@@ -128,15 +126,14 @@ void raw_part_source(const std::filesystem::path& path, const std::vector<std::f
             require(source->read_asset(asset) == complete.read_asset(asset), "raw parts changed tokenizer or assets");
     }
     tyloi::ModelSource::TensorReader retained;
-    std::shared_ptr<const tyloi::models::GgufSource::TensorGroupReader> retained_group;
-    std::string retained_name;
+    tyloi::ModelSource::TensorBatchReader retained_batch;
     std::vector<std::byte> expected;
     {
         const tyloi::models::GgufSource source(parts.back(), companions);
         const auto name = source.tensors().front().name;
         expected = source.read(name);
         retained = source.tensor_reader(name);
-        retained_name=name;retained_group=source.tensor_group_reader();
+        retained_batch = source.tensor_batch_reader(name);
     }
     std::vector<std::byte> actual(expected.size());
     retained(0, actual.data(), actual.size());
@@ -146,8 +143,8 @@ void raw_part_source(const std::filesystem::path& path, const std::vector<std::f
     retained(0, actual.data(), actual.size());
     require(actual == expected, "retained raw part reader changed after rename");
     std::fill(actual.begin(),actual.end(),std::byte{0});
-    (*retained_group)({{retained_name,{0,actual.data(),actual.size()}}});
-    require(actual==expected,"grouped reader expired or reopened a renamed source");
+    retained_batch({{0, actual.data(), actual.size()}});
+    require(actual == expected, "batch reader expired or reopened a renamed source");
     bool missing = false;
     try { tyloi::models::GgufSource invalid(parts.front(), companions); } catch (const std::runtime_error&) { missing = true; }
     require(missing, "incomplete raw GGUF parts accepted");
@@ -292,7 +289,7 @@ void deepseek_source(const std::filesystem::path& directory) {
     const auto path = directory / "deepseek.gguf";
     require(gguf_write_to_file(file, path.string().c_str(), false), "DeepSeek fixture write failed");
     const tyloi::models::GgufSource source(path);
-    require(json::parse(source.model_config_json()) == config, "DeepSeek embedded config changed");
+    require(json::parse(tyloi::models::config_json(source)) == config, "DeepSeek embedded config changed");
     const auto name = "model.block.1.associative_memory.embedding.weight";
     const auto* table = source.find_tensor(name);
     require(table && table->dtype == "GGUF_ENGRAM_MXFP8" && table->nbytes == 8 * 264 &&
@@ -337,6 +334,7 @@ void qwen4_source(const std::filesystem::path& directory) {
     auto* tensors = ggml_init({2 << 20, nullptr, false});
     auto* main = gguf_init_empty();
     gguf_set_val_str(main, "general.architecture", "qwen4exp");
+    gguf_set_val_u32(main, "agention.trellis.state_bits", 15);
     const char* tags[]{"model", "test"};
     gguf_set_arr_str(main, "general.tags", tags, 2);
     for (const auto& pair : std::vector<std::pair<const char*, uint32_t>>{
@@ -509,6 +507,10 @@ void qwen4_source(const std::filesystem::path& directory) {
     require(packed_down && packed_down->dtype == "GGUF_Q2_0" && packed_down->nbytes == 108 &&
         *packed_down->shape == std::vector<int64_t>({2, 3, 64}), "GGUF Q2_0 expert metadata wrong");
     const auto packed_bytes = source.read(packed_down->name);
+    std::array<std::byte, 16> ordered{};
+    source.tensor_batch_reader(packed_down->name)({{8, ordered.data(), ordered.size()}, {0, ordered.data(), ordered.size()}});
+    require(std::equal(ordered.begin(), ordered.end(), packed_bytes.begin()),
+        "GGUF expert batch changed caller order for overlapping destinations");
     const auto* packed_gate = source.find_tensor("model.block.0.mlp.experts.gate.weight");
     require(packed_gate && packed_gate->dtype == "GGUF_PTQ1_0" && packed_gate->nbytes == 336 &&
         *packed_gate->shape == std::vector<int64_t>({2, 3, 256}), "GGUF PTQ1_0 expert metadata wrong");
@@ -554,21 +556,21 @@ void qwen4_source(const std::filesystem::path& directory) {
     add_predictor("mtp.fc_hidden.weight", GGML_TYPE_BF16, {256, 256});
     add_predictor("mtp.layers.0.self_attn.q_proj.weight", GGML_TYPE_BF16, {512, 256});
     add_predictor("mtp.layers.0.mlp.gate.weight", GGML_TYPE_BF16, {4, 256});
-    add_predictor("mtp.layers.0.mlp.experts.gate_up_proj", GGML_TYPE_Q2_0, {4, 256, 256});
+    add_predictor("mtp.layers.0.mlp.experts.gate_up_proj", GGML_TYPE_TQK4, {4, 256, 256});
     add_predictor("mtp.layers.0.mlp.experts.down_proj", GGML_TYPE_Q2_0, {4, 256, 128});
     const auto predictor_path = directory / "predictor.gguf";
     require(gguf_write_to_file(predictor, predictor_path.string().c_str(), false), "GGUF predictor write failed");
-    const tyloi::models::GgufSource with_predictor(main_path, {table_path, predictor_path});
-    const auto predictor_config = nlohmann::json::parse(tyloi::models::config_json(with_predictor));
+    const auto with_predictor = tyloi::open_model_source(main_path, {table_path, predictor_path});
+    const auto predictor_config = nlohmann::json::parse(tyloi::models::config_json(*with_predictor));
     require(predictor_config["mtp_num_hidden_layers"] == 1, "GGUF companion predictor was not declared");
-    require(with_predictor.find_tensor("predictor.block.0.mlp.experts.gate_up.weight") &&
-        *with_predictor.find_tensor("predictor.block.0.mlp.experts.gate_up.weight")->shape ==
+    require(with_predictor->find_tensor("predictor.block.0.mlp.experts.gate_up.weight") &&
+        *with_predictor->find_tensor("predictor.block.0.mlp.experts.gate_up.weight")->shape ==
             std::vector<int64_t>({4, 256, 256}), "GGUF fused predictor experts were not normalized");
-    const auto predictor_norm = read_tensor(with_predictor, "predictor.embedding_norm.weight");
+    const auto predictor_norm = read_tensor(*with_predictor, "predictor.embedding_norm.weight");
     float original_norm = 0;
     std::memcpy(&original_norm, predictor_norm.data() + 12, 4);
     require(original_norm == .25f, "raw MTP companion norm was converted as a folded main-model norm");
-    require(with_predictor.read(packed_down->name) == packed_bytes, "MTP companion changed backbone weights");
+    require(with_predictor->read(packed_down->name) == packed_bytes, "MTP companion changed backbone weights");
     {
         auto* canonical_tensors = ggml_init({3 << 20, nullptr, false});
         auto* canonical = gguf_init_empty();
@@ -596,7 +598,7 @@ void qwen4_source(const std::filesystem::path& directory) {
         const auto canonical_path = directory / "canonical-predictor.gguf";
         require(gguf_write_to_file(canonical, canonical_path.string().c_str(), false), "canonical MTP write failed");
         const tyloi::models::GgufSource canonical_source(main_path, {table_path, canonical_path});
-        const auto canonical_config = nlohmann::json::parse(canonical_source.model_config_json());
+        const auto canonical_config = nlohmann::json::parse(tyloi::models::config_json(canonical_source));
         require(canonical_config["mtp_num_hidden_layers"] == 1, "canonical MTP layer count differs");
         require(canonical_source.find_tensor("predictor.block.0.mlp.experts.gate.weight") &&
             canonical_source.find_tensor("predictor.block.0.mlp.experts.up.weight") &&
@@ -605,6 +607,77 @@ void qwen4_source(const std::filesystem::path& directory) {
         float delta = 0; std::memcpy(&delta, norm.data() + 12, 4);
         require(delta == .25f, "canonical MTP norm no longer uses the backbone convention");
         gguf_free(canonical); ggml_free(canonical_tensors);
+    }
+    {
+        auto* nextn_tensors=ggml_init({3<<20,nullptr,false});
+        auto* nextn=gguf_init_empty();
+        auto* backbone=gguf_init_from_file(main_path.string().c_str(),{true,nullptr});
+        require(backbone,"NextN backbone header read failed");
+        gguf_set_kv(nextn,backbone);
+        gguf_free(backbone);
+        gguf_set_val_u32(nextn,"qwen4exp.block_count",5);
+        gguf_set_val_u32(nextn,"qwen4exp.nextn_predict_layers",1);
+        const auto add=[&](const char* name,ggml_type type,std::vector<int64_t> shape) {
+            std::reverse(shape.begin(),shape.end());
+            auto* tensor=ggml_new_tensor(nextn_tensors,type,int(shape.size()),shape.data());
+            ggml_set_name(tensor,name);
+            std::memset(tensor->data,0,ggml_nbytes(tensor));
+            if(type==GGML_TYPE_F32)
+                std::fill_n(static_cast<float*>(tensor->data),ggml_nelements(tensor),1.25f);
+            gguf_add_tensor(nextn,tensor);
+            return tensor;
+        };
+        add("token_embd.weight",GGML_TYPE_Q8_0,{3,256});
+        add("output.weight",GGML_TYPE_Q8_0,{3,256});
+        add("blk.4.nextn.enorm.weight",GGML_TYPE_F32,{256});
+        add("blk.4.nextn.hnorm.weight",GGML_TYPE_F32,{512});
+        add("blk.4.nextn.hc_head_norm.weight",GGML_TYPE_F32,{512});
+        add("blk.4.nextn.hc_head_down.weight",GGML_TYPE_Q8_0,{64,512});
+        add("blk.4.nextn.hc_head_up.weight",GGML_TYPE_Q8_0,{512,64});
+        auto* fusion=add("blk.4.nextn.eh_proj.weight",GGML_TYPE_Q8_0,{256,512});
+        auto* packed=static_cast<std::byte*>(fusion->data);
+        for(std::size_t i=0;i<ggml_nbytes(fusion);++i)packed[i]=std::byte(i%251);
+        add("blk.4.attn_q.weight",GGML_TYPE_Q8_0,{512,256});
+        add("blk.4.ffn_gate_inp.weight",GGML_TYPE_F32,{4,256});
+        add("blk.4.ffn_gate_exps.weight",GGML_TYPE_Q8_0,{4,128,256});
+        add("blk.4.ffn_up_exps.weight",GGML_TYPE_Q8_0,{4,128,256});
+        add("blk.4.ffn_down_exps.weight",GGML_TYPE_Q8_0,{4,256,128});
+        add("blk.4.indexer.q_proj.weight",GGML_TYPE_BF16,{128,256});
+        add("blk.4.indexer.k_proj.weight",GGML_TYPE_BF16,{128,256});
+        const auto nextn_path=directory/"nextn-predictor.gguf";
+        require(gguf_write_to_file(nextn,nextn_path.string().c_str(),false),"NextN predictor write failed");
+        const tyloi::models::GgufSource composed(main_path,{table_path,nextn_path});
+        const auto config=nlohmann::json::parse(tyloi::models::config_json(composed));
+        require(config["num_hidden_layers"]==4 && config["mtp_num_hidden_layers"]==1,
+            "NextN companion changed backbone depth or lost its predictor");
+        require(composed.read("model.token_embedding.weight")==source.read("model.token_embedding.weight"),
+            "NextN companion replaced backbone embeddings");
+        require(!composed.find_tensor("model.block.4.attention.query.weight") &&
+            composed.find_tensor("predictor.block.0.attention.indexer.query_key.weight"),
+            "NextN predictor aliases or indexer composition differ");
+        require(!composed.find_tensor("blk.4.nextn.eh_proj.weight") &&
+            composed.find_tensor("predictor.fusion.weight"),"NextN fusion source alias was lost");
+        const auto norm=composed.read("predictor.mhc.pre.norm.weight");
+        float delta=0;std::memcpy(&delta,norm.data()+12,4);
+        require(delta==.25f,"NextN head norm did not use the backbone convention");
+        const auto row=ggml_row_size(GGML_TYPE_Q8_0,256);
+        for(int part=0;part<2;++part) {
+            const auto name=part?"predictor.fusion.hidden.weight":"predictor.fusion.embedding.weight";
+            const auto* info=composed.find_tensor(name);
+            require(info && info->dtype=="GGUF_Q8_0" && *info->shape==std::vector<int64_t>{256,256},
+                "NextN fusion split changed shape or precision");
+            const auto bytes=composed.read(name);
+            for(int r=0;r<256;++r)
+                require(std::memcmp(bytes.data()+r*row,packed+(2*r+part)*row,row)==0,
+                    "NextN fusion split changed packed quantization blocks");
+        }
+        gguf_set_val_u32(nextn,"qwen4exp.expert_count",8);
+        require(gguf_write_to_file(nextn,nextn_path.string().c_str(),false),"invalid NextN predictor write failed");
+        bool rejected=false;
+        try { tyloi::models::GgufSource invalid(main_path,{table_path,nextn_path}); }
+        catch(const std::runtime_error&) { rejected=true; }
+        require(rejected,"incompatible NextN expert geometry was accepted");
+        gguf_free(nextn);ggml_free(nextn_tensors);
     }
     add_predictor("mtp.unsupported.weight", GGML_TYPE_F32, {1});
     require(gguf_write_to_file(predictor, predictor_path.string().c_str(), false), "GGUF invalid predictor write failed");
@@ -623,7 +696,6 @@ void qwen4_source(const std::filesystem::path& directory) {
     truncated = false;
     try { mixed_batch({{0, &target, 1}}); } catch (const std::runtime_error&) { truncated = true; }
     require(truncated, "mixed batch reader accepted a truncated backing file");
-}
 }
 
 namespace {
@@ -744,7 +816,7 @@ void qwen35_nextn_source(const std::filesystem::path& directory) {
         gguf_set_val_u32(header, "qwen35.nextn_predict_layers", predictors);
         require(gguf_write_to_file(header, path.string().c_str(), false), "NextN fixture write failed");
         tyloi::models::GgufSource source(path);
-        const auto config = nlohmann::json::parse(source.model_config_json());
+        const auto config = nlohmann::json::parse(tyloi::models::config_json(source));
         require(config.at("num_hidden_layers") == 3 - predictors && config.at("layer_types").size() == 3 - predictors,
             "GGUF NextN blocks leaked into the ordinary backbone");
         require(config.at("layer_types").at(0) == "linear_attention", "NextN changed the backbone attention types");
@@ -779,7 +851,7 @@ void qwen35_nextn_source(const std::filesystem::path& directory) {
     require(gguf_write_to_file(header, path.string().c_str(), false), "MTP fixture write failed");
     {
         tyloi::models::GgufSource source(path);
-        const auto config = nlohmann::json::parse(source.model_config_json());
+        const auto config = nlohmann::json::parse(tyloi::models::config_json(source));
         require(config.at("num_hidden_layers") == 2 && config.at("mtp_num_hidden_layers") == 1,
             "GGUF NextN MTP geometry lost");
         require(config.at("mtp_use_dedicated_embeddings") == false, "shared MTP embeddings became dedicated");
@@ -795,12 +867,88 @@ void qwen35_nextn_source(const std::filesystem::path& directory) {
     }
     gguf_free(header); ggml_free(tensors);
 }
+} // namespace
 
-int main() {
+void hy4_engram_source(const std::filesystem::path& directory) {
+    auto main = std::unique_ptr<gguf_context, decltype(&gguf_free)>(gguf_init_empty(), gguf_free);
+    auto table = std::unique_ptr<gguf_context, decltype(&gguf_free)>(gguf_init_empty(), gguf_free);
+    auto tensors = std::unique_ptr<ggml_context, decltype(&ggml_free)>(ggml_init({4096, nullptr, false}), ggml_free);
+    gguf_set_val_str(main.get(), "general.architecture", "hy_v4_flash");
+    gguf_set_val_u32(main.get(), "hy_v4_flash.embedding_length_per_layer_input", 4);
+    gguf_set_val_u32(main.get(), "hy_v4_flash.block_count", 3);
+    gguf_set_val_u32(main.get(), "hy_v4_flash.nextn_predict_layers", 1);
+    gguf_set_val_u32(main.get(), "hy_v4_flash.attention.sliding_window", 32);
+    gguf_set_val_u32(main.get(), "hy_v4_flash.attention.indexer.top_k", 16);
+    gguf_set_val_u32(main.get(), "hy_v4_flash.attention.indexer.kpool", 4);
+    gguf_set_val_bool(main.get(), "hy_v4_flash.attention.indexer.kpool_select_tail", true);
+    gguf_set_val_u32(main.get(), "hy_v4_flash.attention.indexer.head_count", 2);
+    gguf_set_val_u32(main.get(), "hy_v4_flash.attention.indexer.key_length", 8);
+    gguf_set_val_u32(main.get(), "hy_v4_flash.rope.dimension_count", 4);
+    const std::array<bool, 3> sliding{false, true, false};
+    const std::array<bool, 2> sparse{true, false};
+    gguf_set_arr_data(main.get(), "hy_v4_flash.attention.sliding_window_pattern", GGUF_TYPE_BOOL,
+                      sliding.data(), sliding.size());
+    gguf_set_arr_data(main.get(), "hy_v4_flash.attention.indexer.types", GGUF_TYPE_BOOL,
+                      sparse.data(), sparse.size());
+    gguf_set_val_u16(main.get(), "split.no", 0);
+    gguf_set_val_u16(main.get(), "split.count", 2);
+    gguf_set_val_u16(table.get(), "split.no", 1);
+    gguf_set_val_u16(table.get(), "split.count", 2);
+    auto* weight = ggml_new_tensor_2d(tensors.get(), GGML_TYPE_F32, 2, 2);
+    ggml_set_name(weight, "token_embd.weight");
+    std::memset(weight->data, 0, ggml_nbytes(weight));
+    gguf_add_tensor(main.get(), weight);
+    for (const auto* role : {"blk.0.ffn_norm.weight", "blk.0.post_attention_norm.weight", "blk.0.post_ffw_norm.weight",
+                             "blk.0.ffn_routed_down.weight", "blk.0.indexer_compressor_ape.weight",
+                             "blk.2.attn_kv_a_mqa.weight", "blk.2.nextn.eh_proj.weight"}) {
+        auto* tensor = ggml_new_tensor_2d(tensors.get(), GGML_TYPE_F32, 2, 2);
+        ggml_set_name(tensor, role);
+        std::memset(tensor->data, 0, ggml_nbytes(tensor));
+        gguf_add_tensor(main.get(), tensor);
+    }
+    auto* rows = ggml_new_tensor_2d(tensors.get(), GGML_TYPE_F8_E4M3, 4, 3);
+    ggml_set_name(rows, "per_layer_token_embd.weight");
+    const std::array<uint8_t, 12> bytes{0x00, 0x38, 0x40, 0xb8, 0x3c, 0x00, 0x02, 0x18, 0x01, 0x76, 0x00, 0x7e};
+    std::memcpy(rows->data, bytes.data(), bytes.size());
+    gguf_add_tensor(table.get(), rows);
+    const auto primary = directory / "hy4-00001-of-00002.gguf";
+    const auto secondary = directory / "hy4-00002-of-00002.gguf";
+    require(gguf_write_to_file(main.get(), primary.string().c_str(), false) &&
+            gguf_write_to_file(table.get(), secondary.string().c_str(), false), "Hy4 GGUF fixture write failed");
+    const tyloi::models::GgufSource model(primary);
+    const auto config = nlohmann::json::parse(tyloi::models::config_json(model));
+    require(config.at("num_hidden_layers") == 2 && config.at("mtp_num_hidden_layers") == 1 &&
+            config.at("layer_types") == nlohmann::json::array({"index_pool_attention", "sliding_attention"}) &&
+            config.at("index_pool").at("group_size") == 4 &&
+            config.at("index_pool").at("select_tail") == true, "Hy4 GGUF IndexPool geometry differs");
+    for (const auto* role : {"model.block.0.mlp.norm.weight", "model.block.0.attention.output_norm.weight",
+                             "model.block.0.mlp.output_norm.weight", "model.block.0.mlp.latent.down.weight",
+                             "model.block.0.attention.indexer.pool.position_bias",
+                             "predictor.block.0.attention.key_value_a.weight", "predictor.fusion.weight"})
+        require(model.find_tensor(role) != nullptr, "Hy4 GGUF parameter was assigned to the wrong operation");
+    const std::string name = "model.associative_memory.embedding.weight";
+    const auto* meta = model.find_tensor(name);
+    require(meta && meta->dtype == "F8_E4M3" && meta->nbytes == bytes.size() && meta->shape ==
+            std::vector<int64_t>({3, 4}), "Hy4 Engram FP8 row geometry differs");
+    const auto range = model.tensor_file_range(name);
+    require(range && range->path == secondary, "Hy4 Engram was not retained as an SSD-backed range");
+    const auto row = model.read(name, 4, 4);
+    require(row.size() == 4 && std::memcmp(row.data(), bytes.data() + 4, 4) == 0,
+            "Hy4 Engram row read changed the FP8 payload");
+}
+
+int main(int argc, char** argv) {
+    const bool companion_only = argc == 2 && std::string_view(argv[1]) == "--qwen35-nextn-companion";
+    if (argc != 1 && !companion_only) return 2;
     const auto directory = std::filesystem::temp_directory_path() /
         ("tinfer-gguf-test-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     std::filesystem::create_directory(directory);
     try {
+        if (companion_only) {
+            qwen35_nextn_companion_source(directory);
+            std::filesystem::remove_all(directory);
+            return 0;
+        }
         auto* tensors = ggml_init({1 << 20, nullptr, false});
         auto* gguf = gguf_init_empty();
         gguf_set_val_str(gguf, "general.architecture", "qwen35");
@@ -856,11 +1004,11 @@ int main() {
         gguf_free(gguf); ggml_free(tensors);
         auto source = tyloi::open_model_source(path);
         require(source->architecture() == "qwen35", "architecture lost");
-        const auto& layout=source->legacy_tensor_compatibility().layout;
+        const auto layout=source->tensor_layout();
         require(layout.norm_weight_offset==0.0 && !layout.linear_attention_a_is_log &&
             layout.qwen_gdn_gguf_layout,"canonical Qwen GGUF tensor conventions lost");
-        require(source->legacy_tensor_compatibility().canonical_to_stored.empty(),
-            "canonical GGUF source exposed raw-name remapping");
+        require(!source->find_tensor("token_embd.weight") && !source->find_tensor("output_norm.weight"),
+            "canonical GGUF source exposed stored tensor names");
         const auto* table = source->find_tensor("model.token_embedding.weight");
         require(table && table->dtype == "GGUF_Q4_K" && *table->shape == std::vector<int64_t>({3, 256}), "GGUF quantized metadata wrong");
         const auto data = read_tensor(*source, table->name);
@@ -892,10 +1040,13 @@ int main() {
         try { source->read_range_into(table->name, 1, nullptr, table->nbytes); } catch (const std::out_of_range&) { bounded = true; }
         require(bounded, "out-of-range GGUF read accepted");
         const auto reader = source->tensor_reader(table->name);
-        const auto io_before=source->file_read_stats();std::byte probe{};
-        reader(0,&probe,1);const auto io_after=source->file_read_stats();
-        require(io_after.files>0 && io_after.calls>io_before.calls &&
-            io_after.logical_bytes==io_before.logical_bytes+1,"GGUF reads or retained staging memory are missing from telemetry");
+        const auto io_before = source->file_read_stats();
+        std::byte probe{};
+        reader(0, &probe, 1);
+        const auto io_after = source->file_read_stats();
+        require(probe == data.front() && io_after.files == 1 && io_after.calls > io_before.calls &&
+            io_after.logical_bytes == io_before.logical_bytes + 1,
+            "GGUF reads are missing from source file telemetry");
         source.reset();
         std::byte value{};
         reader(0, &value, 1);
@@ -909,6 +1060,7 @@ int main() {
         qwen35_nextn_companion_source(directory);
         compact_formats(directory);
         deepseek_source(directory);
+        hy4_engram_source(directory);
         std::filesystem::remove_all(directory);
         return 0;
     } catch (const std::exception& error) {

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/backends/cuda/ops/ffn/graph.h"
 #include "engine/models/qwen4_exp/ops.h"
 #include "engine/models/qwen4_exp/state.h"
 #include <memory>
@@ -15,15 +16,22 @@ class Qwen4BatchDecodeGraph {
         std::vector<int> signature;
         std::vector<int64_t> capacities;
         std::vector<std::pair<Device, std::size_t>> growth;
+        ::tyloi::cuda::RoutedGraphRequirements experts;
         std::unique_ptr<tyloi::ops::Qsa::Graph> attention;
-        bool rebuild = false;
+        std::int64_t width = 1;
+        bool rebuild = false, verification = false;
     };
+    struct Output { Tensor logits, raw; };
     explicit Qwen4BatchDecodeGraph(Model&);
     ~Qwen4BatchDecodeGraph();
-    tyloi::StepSequence<Plan> plan(std::vector<State*>, bool greedy);
-    tyloi::StepSequence<::tyloi::Tensor> run(
+    tyloi::StepSequence<Plan> plan(std::vector<State*>, bool greedy,
+        std::int64_t width = 1, bool verification = false);
+    tyloi::StepSequence<Output> run(
         const std::vector<State*>&,
-        const ::tyloi::Tensor&,const ::tyloi::Tensor&,bool greedy,const Plan&,bool prepared);
+        const ::tyloi::Tensor& host_ids, bool greedy, const Plan&, bool prepared);
+    BatchGrowth exit_growth() const;
+    bool pause(State&);
+    void release(State&);
     void clear();
     int64_t captures() const;
     int64_t replays() const;

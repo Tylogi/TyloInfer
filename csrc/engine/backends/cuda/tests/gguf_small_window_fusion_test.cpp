@@ -1,8 +1,11 @@
-#include "engine/backends/cuda/ops/gguf/gguf_weight.h"
-#include "engine/backends/cuda/ops/projection/quant_linear.h"
-#include "../kernels/gguf.h"
-#include "engine/backends/cuda/native/context.h"
-#include "engine/backends/cuda/kernels/mfq_cuda_norm_ops.h"
+#include "engine/backends/cuda/executor/executor.h"
+#include "engine/backends/cuda/kernels/projection/gguf/linear.h"
+#include "engine/backends/cuda/kernels/projection/gguf/quad/storage.h"
+#include "engine/backends/cuda/native/graph.h"
+#include "engine/backends/cuda/ops/gguf/projection.h"
+#include "engine/backends/cuda/ops/norm/launch.h"
+#include "engine/backends/cuda/ops/projection/projection.h"
+#include "engine/ops/ops.h"
 #include "nlohmann/json.hpp"
 #include <algorithm>
 #include <cmath>
@@ -11,9 +14,13 @@
 #include <iostream>
 #include <stdexcept>
 #include <string_view>
+#include <utility>
 
 
 namespace gg=tyloi::cuda::gguf;
+using tyloi::DenseTensor;
+using tyloi::GgmlQuantizedTensor;
+using tyloi::Tensor;
 static void require(bool condition,const char* message) {if(!condition)throw std::runtime_error(message);}
 static void same(const ::tyloi::DenseTensor& a,const ::tyloi::DenseTensor& b,const char* message) {
     auto x=a.cpu(),y=b.cpu();
@@ -27,6 +34,52 @@ static ::tyloi::DenseTensor values(std::vector<int64_t> shape,::tyloi::ScalarTyp
 }
 static ::tyloi::DenseTensor gated(const ::tyloi::DenseTensor& up,const ::tyloi::DenseTensor& gate,bool silu) {
     return up*(silu?::tyloi::cuda::silu(gate): ::tyloi::cuda::sigmoid(gate));
+}
+static GgmlQuantizedTensor quantized_weight(ggml_type type,int rows,int columns) {
+    auto host=values({rows,columns},tyloi::kFloat32).cpu();
+    auto importance=tyloi::cuda::ones({columns},host.options());
+    const auto row_bytes=ggml_row_size(type,columns);
+    auto bytes=tyloi::cuda::empty({static_cast<int64_t>(rows*row_bytes)},host.options().dtype(tyloi::kUInt8));
+    require(ggml_quantize_chunk(type,host.data_ptr<float>(),bytes.data_ptr(),0,rows,columns,
+        importance.data_ptr<float>())==bytes.nbytes(),"synthetic GGUF quantization failed");
+    GgmlQuantizedTensor weight;
+    weight.type=type;
+    weight.out=rows;
+    weight.neuron_len=columns;
+    weight.row_bytes=row_bytes;
+    weight.packed=bytes.to(tyloi::kCUDA);
+    if(gg::supports_quad_storage(type)) {
+        const auto stream=tyloi::cuda::current_stream();
+        const auto native=std::exchange(weight.packed,tyloi::cuda::empty_like(weight.packed));
+        gg::pack_quad_storage(type,native.data_ptr(),row_bytes,rows,columns,weight.packed.data_ptr(),stream.stream());
+        TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream.stream()));
+        weight.quad_storage_rows=rows;
+    }
+    return weight;
+}
+
+static DenseTensor rms_gated_projection(const GgmlQuantizedTensor& weight,const DenseTensor& input,
+        const DenseTensor& gate,const DenseTensor& norm,bool silu,bool fused) {
+    const auto batch=input.size(0),heads=input.size(1),tokens=input.size(2),width=input.size(3);
+    const auto rows=batch*tokens,columns=heads*width;
+    const bool interleaved=gg::position_major_q8(weight,rows);
+    const auto bytes=interleaved ? gg::interleaved_activation_bytes(rows,columns) : rows*gg::q8_row_bytes(columns);
+    auto packed=tyloi::cuda::empty({static_cast<int64_t>(bytes)},input.options().dtype(tyloi::kUInt8));
+    const auto stream=tyloi::cuda::current_stream().stream();
+    if(fused) {
+        if(interleaved) gg::quantize_rms_gated_input_interleaved(input.data_ptr<float>(),gate.data_ptr<float>(),
+            norm.data_ptr<float>(),batch,heads,tokens,width,gate.stride(0),gate.stride(1),1e-5,silu,packed.data_ptr(),stream);
+        else gg::quantize_rms_gated_input(input.data_ptr<float>(),gate.data_ptr<float>(),norm.data_ptr<float>(),
+            batch,heads,tokens,width,gate.stride(0),gate.stride(1),1e-5,silu,packed.data_ptr(),stream);
+    } else {
+        auto normalized=rms_norm_cuda(input.reshape({-1,width}),norm,1e-5)
+            .reshape_as(input).transpose(1,2).contiguous().reshape({batch,tokens,columns});
+        auto materialized=gated(normalized,gate.contiguous(),silu);
+        if(interleaved) gg::quantize_input_interleaved(materialized.data_ptr(),false,rows,columns,
+            packed.data_ptr(),nullptr,stream);
+        else gg::quantize_input(materialized.data_ptr<float>(),rows,columns,packed.data_ptr(),stream);
+    }
+    return gg::project_q8(weight,packed,rows,tyloi::kFloat32,interleaved);
 }
 static double measure(const std::function<::tyloi::DenseTensor()>& fn) {
     tyloi::cuda::Graph graph;graph.prepare_memory();{auto warm=fn();}
@@ -46,7 +99,10 @@ static double measure(const std::function<::tyloi::DenseTensor()>& fn) {
 #include "gguf_small_window_rms_test.h"
 int main(int argc,char** argv)try {
     int count=0;if(cudaGetDeviceCount(&count)!=cudaSuccess || !count)return 77;
-    const MfqCudaGuard guard(0);const auto stream=mfq_get_current_cuda_stream(0);
+    const MfqCudaGuard guard(0);
+    tyloi::cuda::Executor executor({},0);
+    auto execution=executor.enter();
+    const auto stream=mfq_get_current_cuda_stream(0);
     if(argc>1 && std::string_view(argv[1])=="--rms-only") {
         small_window_rms_checks();TYLOINFER_CUDA_CHECK(cudaDeviceSynchronize());ggml_quantize_free();return 0;
     }
@@ -93,52 +149,51 @@ int main(int argc,char** argv)try {
             batch,heads,tokens,width,gate.stride(0),gate.stride(1),1e-5,silu,actual.data_ptr(),stream.stream());
         same(actual,expected,"grouped RMS/gate changed its position-major packet");++cases;
     }
-    CudaExecutionContext execution;int projections=0;
+    const auto projector=executor.projector(tyloi::cuda::Executor::current_ffn());
+    int projections=0;
     for(auto type:{GGML_TYPE_IQ3_XXS,GGML_TYPE_IQ3_S,GGML_TYPE_IQ4_XS}) {
         const int rows=36,columns=512,heads=4,width=columns/heads;
-        auto host=values({rows,columns},::tyloi::kFloat32).cpu();auto importance=::tyloi::cuda::ones({columns},host.options());
-        const auto row_bytes=ggml_row_size(type,columns);
-        auto bytes=::tyloi::cuda::empty({int64_t(rows*row_bytes)},host.options().dtype(::tyloi::kUInt8));
-        require(ggml_quantize_chunk(type,host.data_ptr<float>(),bytes.data_ptr(),0,rows,columns,
-            importance.data_ptr<float>())==bytes.nbytes(),"synthetic GGUF quantization failed");
-        QuantLinear linear;linear.kind=QuantLinearKind::Gguf;
-        linear.gguf={bytes.to(::tyloi::kCUDA),type,rows,columns,uint64_t(row_bytes)};linear.gguf.repack_inplace();
+        auto image=std::make_shared<GgmlQuantizedTensor>(quantized_weight(type,rows,columns));
+        const Tensor weight=image;
         for(int tokens:{1,2,3,4,5,8,32})for(auto dtype:{::tyloi::kFloat16,::tyloi::kFloat32})for(bool silu:{false,true}) {
-            auto up=values({1,tokens,columns},dtype),gate=values({1,tokens,columns},dtype,.5f);
-            const auto expected=linear.forward(execution,gated(up,gate,silu));
-            same(linear.forward_input_mul(execution,up,gate,silu?2:1),expected,"GGUF gated projection bypassed or changed the fused path");
-            auto head_gate=gate.reshape({1,tokens,heads,width});
-            same(linear.forward_input_head_mul(execution,up,head_gate,silu?2:1),expected,"GGUF head-gated projection changed output");
+            auto up=values({1,tokens,columns},dtype);
+            auto head_gate=values({1,tokens,heads,width+7},dtype,.5f).narrow(3,0,width);
+            auto gate=head_gate.contiguous().reshape_as(up);
+            const auto mode=silu?InputGateMode::Silu:InputGateMode::Sigmoid;
+            const auto expected=projector.run(weight,gated(up,gate,silu));
+            const auto fused=gg::project_gated(*image,up,gate,silu);
+            require(fused.defined(),"eligible GGUF gate rejected fused Q8 preparation");
+            same(projector.gated(weight,up,gate,mode),expected,"GGUF gated projection changed the unfused result");
+            same(fused,expected,"GGUF fused Q8 preparation or projection changed the unfused result");
+            require(gg::project_gated(*image,up,head_gate,silu).defined(),"eligible strided head gate missed Q8 preparation");
+            same(projector.gated(weight,up,head_gate,mode),expected,"GGUF head-gated projection changed output");
             auto attended=up.to(::tyloi::kFloat32).reshape({1,tokens,heads,width}).transpose(1,2).contiguous();
             auto norm=values({width},::tyloi::kFloat32,.8f),fg=gate.to(::tyloi::kFloat32);
-            auto normalized=rms_norm_cuda(attended.reshape({-1,width}),norm,1e-5)
-                .reshape_as(attended).transpose(1,2).contiguous().reshape({1,tokens,columns});
-            const auto reference=linear.forward(execution,gated(normalized,fg,silu));
-            same(linear.forward_input_rms_gate(execution,attended,fg,norm,1e-5,silu),reference,"GGUF grouped RMS/gate projection changed output");
-            projections+=3;
+            same(rms_gated_projection(*image,attended,fg,norm,silu,true),
+                rms_gated_projection(*image,attended,fg,norm,silu,false),"GGUF grouped RMS/gate projection changed output");
+            projections+=4;
             if(benchmark && tokens>=2 && tokens<=4 && dtype==::tyloi::kFloat16 && silu) {
-                double old_us=measure([&]{return linear.forward(execution,gated(up,gate,true));});
-                double new_us=measure([&]{return linear.forward_input_mul(execution,up,gate,2);});
+                double old_us=measure([&]{return projector.run(weight,gated(up,gate,true));});
+                double new_us=measure([&]{return projector.gated(weight,up,gate,InputGateMode::Silu);});
                 std::cout<<nlohmann::json{{"format",ggml_type_name(type)},{"M",tokens},{"rows",rows},{"K",columns},
                     {"ordinary_us",old_us},{"fused_us",new_us},{"ratio",new_us/old_us},{"scope","gating, Q8 packing and projection"}}.dump()<<std::endl;
             }
             if(tokens==3 && dtype==::tyloi::kFloat16 && silu) {
                 {
-                tyloi::cuda::Graph graph;graph.prepare_memory();{auto warm=linear.forward_input_mul(execution,up,gate,2);}
-                graph.capture_begin();auto output=linear.forward_input_mul(execution,up,gate,2);graph.capture_end();
+                tyloi::cuda::Graph graph;graph.prepare_memory();{auto warm=projector.gated(weight,up,head_gate,InputGateMode::Silu);}
+                graph.capture_begin();auto output=projector.gated(weight,up,head_gate,InputGateMode::Silu);graph.capture_end();
                 for(int iteration=0;iteration<3;++iteration) {
                     up.copy_(values({1,tokens,columns},dtype,float(iteration)*.3f));graph.replay();
-                    same(output,linear.forward(execution,gated(up,gate,true)),"changing-input Graph replay changed fused projection");
+                    same(output,projector.run(weight,gated(up,gate,true)),"changing-input Graph replay changed fused projection");
                 }
                 }
                 tyloi::cuda::Graph rms_graph;rms_graph.prepare_memory();
-                {auto warm=linear.forward_input_rms_gate(execution,attended,fg,norm,1e-5,true);}
-                rms_graph.capture_begin();auto rms_output=linear.forward_input_rms_gate(execution,attended,fg,norm,1e-5,true);rms_graph.capture_end();
+                {auto warm=rms_gated_projection(*image,attended,fg,norm,true,true);}
+                rms_graph.capture_begin();auto rms_output=rms_gated_projection(*image,attended,fg,norm,true,true);rms_graph.capture_end();
                 for(int iteration=0;iteration<3;++iteration) {
                     attended.copy_(values({1,heads,tokens,width},::tyloi::kFloat32,float(iteration)*.4f));rms_graph.replay();
-                    auto normalized_reference=rms_norm_cuda(attended.reshape({-1,width}),norm,1e-5)
-                        .reshape_as(attended).transpose(1,2).contiguous().reshape({1,tokens,columns});
-                    same(rms_output,linear.forward(execution,gated(normalized_reference,fg,true)),"changing-input RMS/gate Graph replay changed projection");
+                    same(rms_output,rms_gated_projection(*image,attended,fg,norm,true,false),
+                        "changing-input RMS/gate Graph replay changed projection");
                 }
             }
         }

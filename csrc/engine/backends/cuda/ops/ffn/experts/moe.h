@@ -77,6 +77,8 @@ public:
     ::tyloi::Tensor scalar_gate;
 private:
     ::tyloi::DenseTensor raw(const Projector&, const ::tyloi::DenseTensor&) const;
+    ::tyloi::DenseTensor scale_output(const Projector&, const ::tyloi::DenseTensor& source,
+        const ::tyloi::DenseTensor& output, std::int64_t rows = 0) const;
     bool tq = false, row_parallel = false;
 };
 

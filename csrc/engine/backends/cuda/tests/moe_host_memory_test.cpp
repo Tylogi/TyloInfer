@@ -1,5 +1,5 @@
-#include "engine/weights/moe/residency.h"
-#include "engine/weights/moe/host_cache_policy.h"
+#include "engine/memory/host.h"
+#include "engine/weights/moe/host/policy.h"
 
 #include <iostream>
 #include <stdexcept>
@@ -14,7 +14,7 @@ void require(bool value, const char* message) {
 
 int main() {
     try {
-        using MemorySample = MoeResidencyManager::MemorySample;
+        using MemorySample = tyloi::HostMemorySample;
         const MemorySample physical{1000, 8ull << 30};
         require(physical.available_host_bytes() == (8ull << 30),
             "platforms without commit accounting must keep physical headroom");

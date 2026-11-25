@@ -1,4 +1,4 @@
-#include "../kernels/qsa_tq.h"
+#include "../kernels/attention/qsa/tq.h"
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
 #include <algorithm>

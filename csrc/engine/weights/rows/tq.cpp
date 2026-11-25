@@ -1,6 +1,6 @@
 #include "engine/weights/rows/tq.h"
 #include "engine/weights/rows/cache.h"
-#include "engine/weights/rows/prefetch.h"
+#include "engine/weights/prefetch.h"
 #include "engine/weights/encoding/tq/table.h"
 #include "engine/weights/source/mapped.h"
 #include "engine/backends/cpu/native/host_parallel.h"
@@ -142,8 +142,10 @@ TqRead::TqRead(std::shared_ptr<const Source> source) : impl_(std::make_unique<Im
 }
 TqRead::~TqRead() { clear(); }
 
-bool TqRead::issue(const std::vector<std::int64_t>& ids, const std::vector<std::int64_t>& shape) {
+bool TqRead::issue(const std::vector<std::int64_t>& ids, const std::vector<std::int64_t>& shape,
+        RowPrefetchGroup* group) {
     if (matches(ids, shape)) return true;
+    if (group) group->require_new_reader(this);
     clear();
     if (ids.empty() || !impl_->source->parallel) return false;
     // shortcut: cap speculative stage images, revisit if large prompt prefetch is needed.
@@ -163,7 +165,7 @@ bool TqRead::issue(const std::vector<std::int64_t>& ids, const std::vector<std::
     auto pending = job.get_future();
     impl_->ids = ids;
     impl_->shape = shape;
-    submit_row_read(std::move(job));
+    submit_row_prefetch(this, std::move(job), group);
     impl_->packet = std::move(packet);
     impl_->pending = std::move(pending);
     return true;

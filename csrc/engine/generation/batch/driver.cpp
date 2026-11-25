@@ -5,6 +5,7 @@
 #include "engine/generation/prefill/budget.h"
 #include "engine/weights/cache/cache.h"
 #include "engine/weights/cache/workspace.h"
+#include "engine/weights/moe/residency/retention.h"
 
 #include <algorithm>
 #include <array>
@@ -15,7 +16,7 @@
 
 namespace tyloi::engine {
 void reserve_batch(Budget& budget, Device primary_device, const models::BatchGrowth& values,
-        std::size_t margin, bool primary) {
+        std::size_t margin, bool primary, bool graph_workspace) {
     models::BatchGrowth growth;
     for(const auto& [device,bytes]:values) {
         auto found=std::find_if(growth.begin(),growth.end(),[&](const auto& value){return value.first==device;});
@@ -36,11 +37,16 @@ void reserve_batch(Budget& budget, Device primary_device, const models::BatchGro
             admission.emplace_back(device, requested);
         }
     }
-    budget.reserve(admission);
+    if (graph_workspace) budget.reserve_graph(admission);
+    else budget.reserve(admission);
 }
 
 void submit_batch(Executor& executor, std::span<const Tensor> outputs,
         std::span<models::BatchState* const> states) {
+    if (!executor.requires_state_on_submit()) {
+        executor.submit(outputs);
+        return;
+    }
     std::vector<Tensor> retained(outputs.begin(),outputs.end());
     for(const auto* state:states) {
         auto storage=state->storage();
@@ -61,18 +67,22 @@ void submit_batch(Executor& executor, std::span<const models::Decoded> outputs,
 
 std::vector<models::Decoded> prefill_batch(models::Batch& batch, Executor& executor, weights::Cache& weights,
         Budget& budget, Device device, std::vector<models::BatchState*> states, std::vector<Tensor> ids,
-        bool verify) {
+        std::span<const models::VerificationRow> verification, weights::Loan* prefill_loan) {
     Capture capture(executor,weights,budget,device);
     auto work=executor.work();
     std::unique_ptr<weights::Loan> loan;
     StepSequence<std::vector<models::Decoded>> job;
     std::optional<std::vector<models::Decoded>> result;
     try {
-        job = verify ? batch.verify(states, std::move(ids))
-                     : batch.prefill(states, std::move(ids));
+        job = verification.empty() ? batch.prefill(states, std::move(ids))
+                                   : batch.verify(states, std::move(ids), verification);
         for(;;) {
             StepResult<std::vector<models::Decoded>> step;
-            { auto scope=work->enter(); step=job.next(); }
+            {
+                const weights::PrefillExpertResidency residency(verification.empty());
+                auto scope = work->enter();
+                step = job.next();
+            }
             const int events=int(bool(step.value))+int(bool(step.layer))+int(bool(step.workspace))+int(bool(step.graph));
             if(events>1 || (step.state==StepState::complete && events))
                 throw std::logic_error("invalid batch prefill event");
@@ -86,7 +96,7 @@ std::vector<models::Decoded> prefill_batch(models::Batch& batch, Executor& execu
                     if(loan || request.output || request.extra)throw std::logic_error("invalid batch workspace acquisition");
                     loan=std::make_unique<weights::Loan>(weights);
                     if (request.tile) {
-                        const auto admitted = budget.tiled_workspace(device, *loan, request);
+                        const auto admitted = budget.tiled_workspace(device, *loan, request, verification.empty());
                         *request.tile->compute = admitted;
                     } else loan->begin(request.bytes);
                 } else {
@@ -100,7 +110,15 @@ std::vector<models::Decoded> prefill_batch(models::Batch& batch, Executor& execu
         if(!result)throw std::runtime_error("batch prefill ended without a result");
         if(loan)throw std::logic_error("batch prefill ended while workspace is borrowed");
         submit_batch(executor,*result,states);
-        capture.finish(); work->finish(); job={}; return std::move(*result);
+        capture.finish(); work->finish(); job={};
+        if (prefill_loan) {
+            std::vector<Tensor*> outputs;
+            for (auto& row : *result)
+                for (auto* output : {&row.hidden, &row.raw, &row.logits, &row.compact, &row.ids})
+                    if (*output) outputs.push_back(output);
+            prefill_loan->detach(outputs);
+        }
+        return std::move(*result);
     } catch(...) {
         auto failure=std::current_exception();
         try { capture.drain(); } catch(...) {}
@@ -140,21 +158,26 @@ std::unique_ptr<models::Batch::Plan> plan_batch(models::Batch& batch, Executor& 
 
 std::optional<Tensor> capture_batch(models::Batch& batch, Executor& executor,
         weights::Cache& weights, Budget& budget, Device device, const std::vector<models::BatchRow>& rows,
-        const Tensor& ids, const Tensor& host_ids, bool greedy, const models::Batch::Plan& plan) {
+        const Tensor& host_ids, bool greedy, const models::Batch::Plan& plan, bool needs_routed_restore,
+        std::optional<std::size_t>* deferred_workspace) {
     Capture capture(executor,weights,budget,device);
     StepSequence<std::optional<Tensor>> job;
     std::optional<std::optional<Tensor>> result;
     try {
-        job=batch.capture(rows,ids,host_ids,greedy,plan);
+        job=batch.capture(rows,host_ids,greedy,plan);
         while (auto step=job.next()) {
             if (step.state!=StepState::advanced || step.layer || step.workspace ||
                 (step.graph && step.value) || result)
                 throw std::logic_error("invalid batch capture event");
-            if (step.graph) capture.step(*step.graph);
+            if (step.graph) {
+                capture.step(*step.graph, needs_routed_restore, deferred_workspace);
+                if (step.graph->phase == GraphPhase::installed) needs_routed_restore = false;
+            }
             else if (step.value) result.emplace(std::move(*step.value));
         }
         if (!result) throw std::runtime_error("batch capture ended without a result");
         if (*result) {
+            if (needs_routed_restore) throw std::logic_error("batch graph skipped its residency boundary");
             std::vector<models::BatchState*> states;
             for (const auto& row:rows) if (row.eligible) states.push_back(row.state);
             submit_batch(executor,std::span<const Tensor>{&**result,1},states);

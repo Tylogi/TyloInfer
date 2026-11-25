@@ -92,7 +92,7 @@ def test_d1_uses_common_private_http_and_keeps_median(tmp_path):
 
 
 @pytest.mark.parametrize('score', [0.85, 1.0, 0.0])
-def test_common_score_validation_does_not_recompute_model_readout(score):
+def test_decision_adapters_validate_their_model_readout(score):
     async def run():
         class Client:
             async def decide(self, body):
@@ -100,9 +100,14 @@ def test_common_score_validation_does_not_recompute_model_readout(score):
                     'probabilities': {'0': .4, '1': .35, '2': .25}, 'confidence': .4,
                     'legend': {'0': 'a', '1': 'b', '2': 'c'}}}, 'usage': {'input_tokens': 3, 'output_tokens': 0},
                     'diagnostics': {'x': {'normalization': 'labels', 'label_mass': None, 'argmax_is_label': None}}}
-        backend = OpenAIChatBackend(Client())
-        result = await backend.decide(model='any', payload={'questions': {'x': {'type': 'score', 'criteria': ['a', 'b', 'c']}}})
-        assert result['answers']['x']['score'] == score
+        payload = {'questions': {'x': {'type': 'score', 'criteria': ['a', 'b', 'c']}}}
+        for backend, expected in [(OpenAIChatBackend(Client()), .85), (D1DecisionBackend(Client()), 1.0)]:
+            if score == expected:
+                result = await backend.decide(model='any', payload=payload)
+                assert result['answers']['x']['score'] == score
+            else:
+                with pytest.raises(BackendProtocolError, match='decision score'):
+                    await backend.decide(model='any', payload=payload)
     asyncio.run(run())
 
 
@@ -172,7 +177,7 @@ def test_managed_d1_rejects_chat_before_committing_stream(tmp_path):
 
     from tests.test_runtime_maintenance import runtime
     from tests.test_server_openai_compat import _Service
-    from server.api import create_app as create_public_app
+    from tyloinfer.server.api import create_app as create_public_app
 
     async def run():
         pool, instance, _ = runtime(tmp_path)
@@ -194,11 +199,11 @@ def test_managed_d1_rejects_chat_before_committing_stream(tmp_path):
 ])
 def test_managed_d1_rejects_unsupported_load_capabilities(tmp_path, monkeypatch, backend, options, code):
     from tests.test_server_models import _TestJobContext
-    from server.protocol.models import RuntimeMemoryPolicy
-    from server.runtime.runtime_pool import RuntimePool
-    from server.services.jobs import JobExecutionError
+    from tyloinfer.server.protocol.models import RuntimeMemoryPolicy
+    from tyloinfer.server.runtime.runtime_pool import RuntimePool
+    from tyloinfer.server.services.jobs import JobExecutionError
 
-    monkeypatch.setattr('server.runtime.runtime_pool.hardware_identity', lambda: SimpleNamespace(gpu_memory=[]))
+    monkeypatch.setattr('tyloinfer.server.runtime.runtime_pool.hardware_identity', lambda: SimpleNamespace(gpu_memory=[]))
 
     async def run():
         root = assets(tmp_path / 'decision')
@@ -227,13 +232,13 @@ def test_hf_catalog_recognizes_d1_without_a_d3_config(tmp_path):
 @pytest.mark.parametrize('backend', ['cuda', 'metal'])
 @pytest.mark.parametrize('placement', ['stream', 'vram'])
 def test_managed_d1_forwards_weight_placement_and_reports_ram(tmp_path, monkeypatch, backend, placement):
-    from server.protocol.models import ModelLoadRequest
-    from server.runtime.d1_support import d1_launch_configuration
-    from server.runtime.runtime_pool import RuntimePool
+    from tyloinfer.server.protocol.models import ModelLoadRequest
+    from tyloinfer.server.runtime.d1_support import d1_launch_configuration
+    from tyloinfer.server.runtime.runtime_pool import RuntimePool
 
     root = assets(tmp_path / 'decision')
     artifact = ModelCatalog._inspect_hf(tmp_path, root)
-    monkeypatch.setattr('server.runtime.d1_support.find_native_runtime_resource', lambda *_args: tmp_path / 'native')
+    monkeypatch.setattr('tyloinfer.server.runtime.d1_support.find_native_runtime_resource', lambda *_args: tmp_path / 'native')
     request = ModelLoadRequest(model=root.name, context_size=2048, jev_weights=placement)
     metallib = tmp_path / 'mlx.metallib'
     metallib.touch()
@@ -254,7 +259,7 @@ def test_managed_d1_forwards_weight_placement_and_reports_ram(tmp_path, monkeypa
 
 @pytest.mark.parametrize('gguf', [False, True])
 def test_d1_memory_estimate_streams_layers_and_tied_embeddings(gguf):
-    from server.state.model_weights import jev_weight_memory
+    from tyloinfer.server.state.model_weights import jev_weight_memory
 
     names = ['blk.0.ffn_gate.weight', 'blk.1.ffn_gate.weight', 'token_embd.weight', 'output_norm.weight'] if gguf else [
         'model.language_model.layers.0.feed_forward.w1.weight', 'model.language_model.layers.1.feed_forward.w1.weight',

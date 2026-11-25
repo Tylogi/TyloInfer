@@ -1,6 +1,7 @@
 #include "engine/generation/decode.h"
 #include "engine/models/causal_model.h"
 #include "engine/memory/budget.h"
+#include "engine/generation/prefill/budget.h"
 
 #include <algorithm>
 #include <array>
@@ -9,20 +10,51 @@
 #include <utility>
 
 namespace tyloi::engine {
-Capture::Capture(Executor& executor, weights::Cache& weights, Budget& budget, Device device)
-    : executor_(executor), weights_(weights), budget_(budget), device_(device) {}
+models::DecodeOptions model_graph_policy(const models::Info& info, bool enabled) {
+    models::DecodeOptions options;
+    options.enabled = enabled && info.decode_graph;
+    return options;
+}
+
+Capture::Capture(Executor& executor, weights::Cache& weights, Budget& budget, Device device,
+        std::optional<std::size_t> dense_replay_growth)
+    : executor_(executor), weights_(weights), budget_(budget), device_(device),
+      dense_replay_growth_(dense_replay_growth) {}
 Capture::~Capture() = default;
-void Capture::step(GraphRequest request) {
-    budget_.reserve(request.growth);
+void Capture::step(GraphRequest request, bool needs_routed_restore, std::optional<std::size_t>* deferred_workspace) {
+    if (request.phase != GraphPhase::installed) budget_.reserve_graph(request.growth);
     switch (request.phase) {
     case GraphPhase::admit: break;
     case GraphPhase::prepare: {
-        const bool prepared = weights_.routing().fixed_views && executor_.prepare_routed_graph(device_);
+        const bool prepared = executor_.prepare_routed_graph(device_);
         if (request.prepared) *request.prepared = prepared;
         break;
     }
     case GraphPhase::ready:
         weights_.retire_prefill(); weights_.finish_exchange(); drain(); break;
+    case GraphPhase::before_recording:
+        if (dense_replay_growth_ && !warmup_ && weights_.has_borrowed_dense()) {
+            auto remaining = *dense_replay_growth_;
+            dense_replay_growth_.reset();
+            for (const auto& [device, bytes] : request.growth)
+                if (device == device_) remaining = prefill_budget_add(remaining, bytes);
+            drain();
+            budget_.restore_dense(device_, remaining);
+        }
+        break;
+    case GraphPhase::installed: {
+        if (warmup_) break;
+        std::size_t remaining = 0;
+        for (const auto& [device, bytes] : request.growth)
+            if (device == device_) remaining = prefill_budget_add(remaining, bytes);
+        if (deferred_workspace) {
+            *deferred_workspace = std::max(deferred_workspace->value_or(0), remaining);
+            break;
+        }
+        if (!weights_.restore_graph_residency(device_, remaining) && needs_routed_restore)
+            weights_.prepare(weights::Cache::Stage::decode, device_, nullptr, remaining);
+        break;
+    }
     case GraphPhase::warmup:
         if (warmup_) throw std::logic_error("graph warmup already started");
         warmup_ = std::make_unique<weights::Cache::Warmup>(weights_, true);
@@ -54,8 +86,8 @@ void Capture::drain() {
 namespace {
 std::optional<models::Decoded> run_decode(StepSequence<models::Decoded> job,
         models::State& state, Executor& executor, weights::Cache& weights, Budget& budget, Device device,
-        bool require_result) {
-    Capture capture(executor, weights, budget, device);
+        bool require_result, std::optional<std::size_t> dense_replay_growth = std::nullopt) {
+    Capture capture(executor, weights, budget, device, dense_replay_growth);
     auto work = executor.work();
     std::optional<models::Decoded> result;
     bool observed = false;
@@ -92,11 +124,12 @@ std::optional<models::Decoded> run_decode(StepSequence<models::Decoded> job,
 
 std::optional<models::Decoded> decode(const models::CausalModel& model, models::State& state,
         Executor& executor, weights::Cache& weights, Budget& budget, const models::ForwardOptions& options,
-        models::Input input, models::DecodeOptions decode_options) {
+        models::Input input, models::DecodeOptions decode_options, std::optional<std::size_t> dense_replay_growth) {
     const auto device = input.ids.device();
     auto* raw = input.raw_hidden;
+    decode_options.replay_growth = dense_replay_growth.value_or(0);
     auto result = run_decode(model.decode(std::move(input), state, options, decode_options),
-        state, executor, weights, budget, device, true);
+        state, executor, weights, budget, device, true, dense_replay_growth);
     if (raw && result && result->raw) *raw = result->raw;
     return result;
 }

@@ -199,7 +199,8 @@ RowReader::RowReader(std::shared_ptr<const Source> source) : impl_(std::make_uni
     impl_->source = std::move(source);
 }
 RowReader::~RowReader() = default;
-bool RowReader::prefetch(const std::vector<std::int64_t>&, const std::vector<std::int64_t>&, bool) { return false; }
+bool RowReader::prefetch(const std::vector<std::int64_t>&, const std::vector<std::int64_t>&, bool,
+        RowPrefetchGroup*) { return false; }
 Tensor RowReader::collect(const std::vector<std::int64_t>& ids, const std::vector<std::int64_t>& shape, const Device& device) {
     auto selected = stage(shape, device);
     selected->upload(ids, shape);

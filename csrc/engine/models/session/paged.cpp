@@ -65,6 +65,11 @@ void SessionBlockReader::raw(void *destination, size_t size, const char *name) {
     cursor_ += size;
 }
 
+void SessionBlockReader::skip(size_t size, const char* name) {
+    if (remaining() < size) throw CudaSessionStateError(std::string("truncated CUDA paged cache ") + name);
+    cursor_ += size;
+}
+
 std::pair<::tyloi::Tensor, int> SessionBlockReader::tensor(bool skip) {
     const auto dtype_value = scalar<int32_t>("dtype");
     const auto device = scalar<int32_t>("device");

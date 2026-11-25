@@ -1,8 +1,7 @@
-#include "engine/backends/cuda/kernels/dflash2.h"
-#include "engine/backends/cuda/native/context.h"
+#include "engine/backends/cuda/kernels/attention/dflash2/attention.h"
+#include "engine/backends/cuda/executor/executor.h"
+#include "engine/backends/cuda/native/graph.h"
 #include "engine/models/dflash2/weight_quant.h"
-#include "engine/backends/cuda/executor/decode_window.h"
-#include "engine/backends/cuda/executor/graph_pool_lease.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -61,9 +60,9 @@ void check_cpu() {
     std::cout << "Q4/Q8 CPU F32/F16/BF16 reference and thread overrides: " << cases << " PASS\n";
 }
 void check_gpu() {
-    const auto context = tyloi::cuda::default_context(mfq_current_cuda_device());
+    tyloi::cuda::Executor executor({}, mfq_current_cuda_device());
+    auto scope = executor.enter();
     const auto stream = mfq_current_cuda_stream();
-    const auto lease = tyloi::cuda::GraphPoolLease::acquire(context, stream);
     int cases = 0, replays = 0;
     // Non-tile dimensions exercise padded columns, rows and segment boundaries.
     for (auto [columns, first_rows] : {std::pair{32, 1}, std::pair{544, 33}, std::pair{1536, 65}}) {
@@ -140,11 +139,14 @@ void check_gpu() {
                 compare();
                 ++cases;
                 if (count == 3 && (tokens == 3 || tokens == 7 || tokens == 17)) {
-                    tyloi::cuda::DecodeWindow graph(stream);
-                    graph.capture(run, [] {});
+                    tyloi::cuda::Graph graph;
+                    graph.prepare_memory();
+                    graph.capture_begin();
+                    run();
+                    graph.capture_end();
                     for (float phase : {1.1f, -2.3f, 0.f}) {
                         input.copy_(values(tokens, columns, phase));
-                        graph.run();
+                        graph.replay();
                         compare();
                         ++replays;
                     }

@@ -162,6 +162,9 @@ public:
     // only file handles and small checksum buffers; missing entries are null.
     std::vector<std::shared_ptr<const PagedPrefixReadLease>> borrow_prefix(
         const std::vector<BlockHash>& blocks);
+    // Record file pages accepted by the session codec. Borrowing a lease to
+    // inspect a candidate header does not count as a cache hit.
+    void record_borrow_hits(std::size_t count);
 
     // Remove a block that passed file-integrity checks but failed the
     // runtime codec's semantic validation. This rare path waits for an

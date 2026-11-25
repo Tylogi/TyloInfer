@@ -36,6 +36,16 @@ bool short_q8(::tyloi::ScalarType type,int64_t tokens) {
         (type==::tyloi::kFloat32 || type==::tyloi::kFloat16);
 }
 
+int residual_rows(const tyloi::encoding::TqTensor& weight, const tyloi::DenseTensor& input,
+        std::int64_t streams) {
+    using namespace tyloi;
+    if(!input.defined() || !input.is_cuda() || !weight.is_cuda() || input.device()!=weight.device() ||
+            input.dim()<1 || input.size(-1)<=0 || input.size(-1)!=weight.size(1) || streams<1 || streams>INT_MAX ||
+            (input.scalar_type()!=kFloat32 && input.scalar_type()!=kBFloat16))return 0;
+    const auto rows=input.numel()/weight.size(1);
+    return rows>=1 && rows<=4?int(rows):0;
+}
+
 void project_tokens(const TrellisProjectionView& view,tyloi::cuda::BlasResources* gemm,
         const void* input,void* output,int tokens,
         int type,void* workspace=nullptr,std::uint64_t workspace_bytes=0) {
@@ -104,7 +114,7 @@ bool scaled_prefill(const tyloi::encoding::TqTensor& weight,
     if (packed_input && (input_exponents.device() != source.device() || input_exponents.scalar_type() != kInt32 ||
         !input_exponents.is_contiguous() || input_exponents.numel() != tokens))
         return false;
-    const auto* setting = env_lookup("TYLOINFER_GGUF_PREFILL_TENSORCORE");
+    const auto* setting = prefill_tensorcore_setting();
     if (tokens <= 32 || tokens > INT_MAX ||
         (setting && setting[0] != '1' && setting[0] != 'a') ||
         ((!setting || setting[0] == 'a') && tokens < 512)) return false;
@@ -170,6 +180,49 @@ tyloi::cuda::gguf::GgufPrefillProduct tyloi::cuda::tq::prefill_product(
     gguf::GgufPrefillProduct product;
     scaled_prefill(weight, input, {}, &product, input_exponents);
     return product;
+}
+
+tyloi::DenseTensor tyloi::cuda::tq::residual_epilogue(const encoding::TqTensor& weight, DenseTensor input,
+        const DenseTensor& normalized, std::int64_t streams, bool injection) {
+    const int rows=residual_rows(weight,input,streams);
+    if(!rows)return {};
+    auto shape=input.sizes().vec();
+    shape.back()=weight.size(0);
+    if(normalized.defined()) {
+        if(shape.back()%streams || normalized.device()!=input.device() || !normalized.is_contiguous() ||
+                normalized.scalar_type()!=kFloat32 || normalized.sizes().vec()!=shape)return {};
+        shape.back()/=streams;
+    }
+    const MfqCudaGuard guard(input.device());
+    const auto scratch=projection_workspace(weight,rows,kFloat32);
+    if(!scratch.defined())return {};
+    const auto source=input.to(kFloat32).contiguous();
+    auto output=::tyloi::cuda::empty(shape,source.options());
+    tq_detail::status(mfq_tq_q8_residual_tokens(view(weight),source.data_ptr<float>(),
+        normalized.defined()?normalized.data_ptr<float>():nullptr,output.data_ptr<float>(),rows,
+        int(streams),injection,scratch.data_ptr(),scratch.nbytes(),mfq_current_cuda_stream()));
+    return output;
+}
+
+std::vector<tyloi::DenseTensor> tyloi::cuda::tq::residual_down(const encoding::TqTensor& weight, DenseTensor input,
+        const DenseTensor& injection, std::int64_t streams) {
+    const int rows=residual_rows(weight,input,streams);
+    if(!rows || !injection.defined() || injection.device()!=input.device() ||
+            injection.scalar_type()!=kBFloat16 || !injection.is_contiguous() || injection.dim()!=2 ||
+            injection.size(0)!=streams || injection.size(1)!=weight.size(1))return {};
+    const MfqCudaGuard guard(input.device());
+    const auto scratch=projection_workspace(weight,rows,kFloat32);
+    if(!scratch.defined())return {};
+    const auto source=input.to(kFloat32).contiguous();
+    auto shape=input.sizes().vec();
+    shape.back()=weight.size(0);
+    auto output=::tyloi::cuda::empty(shape,source.options());
+    shape.back()=streams;
+    auto gates=::tyloi::cuda::empty(shape,source.options());
+    tq_detail::status(mfq_tq_q8_residual_down(view(weight),source.data_ptr<float>(),
+        static_cast<const uint16_t*>(injection.data_ptr()),output.data_ptr<float>(),gates.data_ptr<float>(),
+        rows,int(streams),scratch.data_ptr(),scratch.nbytes(),mfq_current_cuda_stream()));
+    return {std::move(output),std::move(gates)};
 }
 
 ::tyloi::DenseTensor tyloi::cuda::tq::project(const ::tyloi::encoding::TqTensor& weight, BlasResources* blas,DenseTensor input) {

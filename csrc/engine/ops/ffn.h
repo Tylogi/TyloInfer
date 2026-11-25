@@ -19,6 +19,9 @@ struct Ffn {
     static std::optional<Tensor> residual(const Tensor& input, const Tensor& residual,
         std::span<const Tensor> gate_up, const Tensor& down,
         MlpActivation activation, double limit, bool recurrent = false);
+    static std::optional<Tensor> residual_rms(const Tensor& residual, const Tensor& value,
+        const Tensor& norm, double eps, double offset, std::span<const Tensor> gate_up,
+        const Tensor& down, MlpActivation activation, double limit);
 
     // Select the supported activation dtype without changing the model's input.
     static ScalarType input_type(const Tensor& bank, ScalarType input);

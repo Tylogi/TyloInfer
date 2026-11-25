@@ -1,5 +1,6 @@
 #pragma once
 #include <cuda_runtime_api.h>
+#include <cstddef>
 #include <cstdint>
 namespace tyloi::cuda {
 struct MoeMappedCopyDescriptor {
@@ -22,6 +23,8 @@ void wait_mapped_flag(const uint32_t* flag,cudaStream_t,std::uint64_t* waited_un
 void wait_mapped_plan(const uint32_t* flag,const int32_t* host_kind,int32_t* device_kind,
     int experts,const uint32_t* host_abort,uint32_t* device_abort,cudaStream_t);
 void signal_mapped_flag(uint32_t* flag,cudaStream_t);
+void snapshot_mapped_payload(const uint32_t* ready, const void* source, void* destination,
+    std::size_t bytes, cudaStream_t stream);
 void moe_stamp_clock(std::uint64_t* clock,cudaStream_t);
 void moe_update_dispatch_maps(const uint64_t* pointers,int maps,int experts,
     const int32_t* kind,const uint32_t* abort,cudaStream_t);

@@ -1,10 +1,16 @@
-#include "engine/weights/moe/cache_policy.h"
+#include "engine/weights/moe/residency/cache_policy.h"
+#include "engine/weights/moe/residency/retention.h"
+#include "engine/weights/cache/routed_sources.h"
+#include "engine/weights/cache/routed_placement.h"
 
+#include <array>
 #include <cstdint>
 #include <iostream>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace {
@@ -13,6 +19,150 @@ void require(bool condition, const char * message) {
     if (!condition) {
         throw std::runtime_error(message);
     }
+}
+
+void test_retention_ranks_only_required_victims() {
+    using tyloi::weights::ExpertRetention;
+    std::vector<ExpertRetention> items{
+        {10, 0, 6, 1.f, true}, {11, 0, 4, 1.f, true}, {12, 0, 2, 1.f, true},
+        {20, 0, 12, 4.f, false}, {21, 0, 2, 3.f, false}, {22, 0, 6, 2.75f, false}};
+    tyloi::weights::ExpertRetentionIndex index;
+    const std::array<std::uint64_t, 3> sources{2, 5, 6};
+    index.reserve(sources);
+    index.bind(sources, 0, items.size());
+    const auto image = [](std::uint64_t source, std::uint32_t expert) { return (source << 32) | expert; };
+    require(index.contains(image(5, 2), items) && !index.contains(image(6, 4), items),
+        "expert projections did not share the original retention decision");
+    tyloi::weights::select_expert_retention(items, 12, false);
+    require(items[0].retained && items[1].retained && !items[2].retained &&
+            !items[3].retained && items[4].retained && !items[5].retained,
+        "a rejected replacement changed the victim ordering");
+    for (const auto source : sources)
+        require(!index.contains(image(source, 2), items) && index.contains(image(source, 4), items),
+            "expert projections did not see the updated retention decision");
+    require(!index.contains(image(4, 4), items) && !index.contains(image(5, 6), items),
+        "retention index matched an unregistered image");
+}
+
+void test_distinct_routed_host_sources() {
+    using tyloi::weights::Lru;
+    using tyloi::weights::reserve_distinct_routed_sources;
+    Lru<int, int> host(12), resident(12);
+    host.put(1, 1, 4); // The oldest image is the only RAM copy.
+    host.put(2, 2, 4);
+    host.put(3, 3, 4);
+    resident.put(2, 2, 4);
+    resident.put(3, 3, 4);
+    int indexed = 0;
+    const auto key = [&](int image) { ++indexed; return image; };
+    reserve_distinct_routed_sources(host, 0, resident, key);
+    require(indexed == 0 && host.used() == 12, "unpressured RAM copies were discarded or indexed");
+    host.get(2);
+    reserve_distinct_routed_sources(host, 4, resident, key);
+    require(host.find(1) && host.find(2) && !host.find(3),
+        "source admission did not evict the oldest GPU duplicate before the sole RAM image");
+    require(indexed == 2, "source admission did not index resident placement once");
+    host.put(4, 4, 4);
+    reserve_distinct_routed_sources(host, 4, resident, key);
+    require(host.find(1) && host.find(4) && !host.find(2) && indexed == 2,
+        "another source admission rescanned unchanged placement or discarded a unique image");
+
+    resident.erase(2);
+    resident.put(4, 4, 4);
+    reserve_distinct_routed_sources(host, 8, resident, key);
+    require(host.find(1) && !host.find(4) && indexed == 4,
+        "GPU placement changes did not refresh duplicate preference");
+    host.put(4, 4, 4);
+    host.put(5, 5, 4);
+    reserve_distinct_routed_sources(host, 4, resident, key);
+    require(host.find(1) && host.find(5) && !host.find(4) && indexed == 4,
+        "a newly inserted GPU backup lost preference or forced another full index");
+    host.put(4, 4, 4);
+    resident.erase(4);
+    reserve_distinct_routed_sources(host, 4, resident, key);
+    require(host.find(1) && host.find(4) && host.find(5),
+        "a former GPU backup was discarded after its last device copy left");
+
+    Lru<int, int> cold(12), copies(12);
+    cold.put(1, 1, 4);
+    cold.put(2, 2, 4, true);
+    cold.put(3, 3, 4, true);
+    copies.put(2, 2, 4);
+    copies.put(3, 3, 4);
+    reserve_distinct_routed_sources(cold, 4, copies, [](int image) { return image; });
+    require(cold.find(1) && cold.find(2) && !cold.find(3),
+        "duplicate indexing changed cold-insertion LRU order");
+    cold.get(2);
+    tyloi::weights::limit_routed_host(cold, 4, copies, [](int key) { return key; });
+    require(cold.used() == 4 && cold.find(1) && !cold.find(2),
+        "shared RAM limit discarded a sole host copy before a device duplicate");
+
+    Lru<int, std::shared_ptr<int>> held(8);
+    Lru<int, int> devices(8);
+    held.put(1, std::make_shared<int>(11), 4);
+    held.put(2, std::make_shared<int>(22), 4);
+    auto lease = held.at(2);
+    const std::weak_ptr<int> lifetime = lease;
+    devices.put(21, 0, 4);
+    devices.put(22, 0, 4);
+    const auto image = [](int device_key) { return device_key / 10; };
+    devices.erase(21);
+    reserve_distinct_routed_sources(held, 4, devices, image);
+    require(held.find(1) && !held.find(2) && held.available() == 4 && !lifetime.expired() && *lease == 22,
+        "logical duplicate release invalidated a live DMA lease or ignored another GPU copy");
+    lease.reset();
+    require(lifetime.expired(), "released source backing outlived its last lease");
+    held.put(2, std::make_shared<int>(33), 4);
+    devices.clear();
+    const auto removed = tyloi::weights::trim_distinct_routed_sources(held, 8, devices, image);
+    require(removed == 0 && held.find(1) && held.find(2),
+        "duplicate trimming evicted sole RAM images after device clear");
+
+    Lru<int, int> backing(20);
+    for (int key = 1; key <= 5; ++key) backing.put(key, key, 4);
+    tyloi::weights::reserve_routed_backup_room(backing, 8, std::unordered_set<int>{2, 4},
+        [](int key) { return key > 1; });
+    require(backing.available() == 8 && backing.find(1) && backing.find(2) && backing.find(4),
+        "slot writeback displaced a unique source or another selected swap's backup");
+}
+
+void test_workspace_loan_restores_the_complete_expert() {
+    using tyloi::weights::RoutedDisplacements;
+    const std::array<std::uint64_t, 3> banks{1, 2, 3};
+    const auto key = [](std::uint64_t bank, std::uint32_t expert) { return (bank << 32) | expert; };
+    RoutedDisplacements placement;
+    placement.register_banks(0, banks);
+    std::unordered_set<std::uint64_t> resident{key(1, 7), key(2, 7), key(3, 7), key(1, 8)};
+    placement.displace(0, key(2, 7), [&](auto image) { return resident.contains(image); },
+        [&](auto image) { resident.erase(image); });
+    require(resident.size() == 1 && resident.contains(key(1, 8)),
+        "a workspace loan split the expert or displaced an unrelated slot");
+    const auto ready = [&](auto image) { return resident.contains(image); };
+    require(!placement.pending(1, ready) && placement.pending(0, ready)->size() == 3,
+        "workspace displacement was lost or exposed on another device");
+    resident.insert(key(2, 7));
+    const auto* incomplete = placement.pending(0, ready);
+    require(incomplete && incomplete->size() == 2 && RoutedDisplacements::contains(incomplete, banks, 7),
+        "partial restore forgot the slot's remaining projections");
+    resident.insert(key(1, 7));
+    resident.insert(key(3, 7));
+    require(!placement.pending(0, ready), "restored slot still held a displacement record");
+
+    const std::array rows{16};
+    tyloi::weights::PrefillRouteJournal first(rows), second(rows), third(rows);
+    first.displace(0, key(1, 7));
+    second.displace(0, key(1, 8));
+    second.displace(1, key(2, 9));
+    placement.finish_prefill(first);
+    placement.finish_prefill(second);
+    placement.finish_prefill(third);
+    const auto* first_device = placement.prompt_images(0);
+    const auto* second_device = placement.prompt_images(1);
+    require(first_device && second_device && first_device->size() == 2 && second_device->size() == 1,
+        "a later prompt chunk discarded earlier displacements");
+    placement.retire_prompt(0);
+    require(!placement.prompt_images(0) && placement.prompt_images(1)->contains(key(2, 9)),
+        "retiring one device discarded another device's prompt displacements");
 }
 
 void test_lru_replaces_oldest_non_inflight_slot() {
@@ -175,13 +325,16 @@ int main() {
             require(fresh.replaced==encoder,"decode did not restore ordinary GPU LRU");
         }
         test_lru_replaces_oldest_non_inflight_slot();
+        test_distinct_routed_host_sources();
+        test_workspace_loan_restores_the_complete_expert();
+        test_retention_ranks_only_required_victims();
         test_inflight_slot_is_not_replaced();
         test_all_inflight_slots_reject_replacement();
         test_failed_lease_can_be_discarded();
         test_budget_planner_honors_minimums_and_hard_limit();
         test_budget_planner_rejects_insufficient_budget();
         test_budget_planner_caps_registered_experts();
-        std::cout << "moe_cache_policy_tests=9 passed=9\n";
+        std::cout << "moe_cache_policy_tests=12 passed=12\n";
         return 0;
     } catch (const std::exception & error) {
         std::cerr << "moe_cache_policy_test failure=" << error.what() << "\n";

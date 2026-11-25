@@ -17,8 +17,6 @@ class Storage;
 struct LoadPolicy {
     bool pin = false;
     std::optional<std::chrono::seconds> idle_ttl;
-    // The runtime inference policy is applied once, when the instance is created.
-    bool mtp_enabled = true;
 };
 struct InstanceInfo {
     enum class State { loaded, unloading, failed } state;
@@ -26,6 +24,7 @@ struct InstanceInfo {
     engine::EngineInfo capabilities;
     engine::Engine::Snapshot execution;
     LoadPolicy policy;
+    std::int32_t default_max_tokens = 0;
 };
 
 class EngineInstance : public std::enable_shared_from_this<EngineInstance> {
@@ -45,6 +44,7 @@ private:
     InstanceInfo apply_policy(std::optional<bool> pin, std::optional<std::optional<std::chrono::seconds>> idle_ttl);
     std::unique_ptr<engine::Engine> engine_;
     MfqSamplingParams sampling_;
+    std::shared_ptr<const std::atomic_bool> mtp_enabled_;
     std::atomic<bool> stopping_{false}, close_failed_{false};
     std::mutex admission_;
     bool accepting_ = true;
@@ -64,8 +64,10 @@ struct LoadControl {
 class EngineInstances {
 public:
     using Aliases = std::map<std::string, std::string>;
+    using LoadDefaults = std::function<std::pair<LoadOptions, LoadPolicy>(const ModelCatalog::Artifact&)>;
     struct Support { bool supported; std::string reason; };
-    EngineInstances(ModelCatalog& catalog, Storage& storage, EngineFactory factory);
+    EngineInstances(ModelCatalog& catalog, Storage& storage, EngineFactory factory, LoadDefaults defaults = {},
+                    std::shared_ptr<const std::atomic_bool> mtp_enabled = {});
     ~EngineInstances();
     Support support(const ModelCatalog::Artifact& artifact) const;
     InstanceInfo load(const std::string& model, LoadOptions options = {}, const LoadControl& control = {}, LoadPolicy policy = {});
@@ -106,6 +108,8 @@ private:
     ModelCatalog& catalog_;
     Storage& storage_;
     EngineFactory factory_;
+    LoadDefaults load_defaults_;
+    std::shared_ptr<const std::atomic_bool> mtp_enabled_;
     mutable std::mutex mutex_;
     std::mutex operations_;
     std::map<std::string, std::shared_ptr<EngineInstance>> instances_;

@@ -38,8 +38,10 @@ public:
     /** Combine a previous branch and prepare the following residual stream. */
     Result pre_after(const Tensor& input, const Tensor& residual, const Tensor& gate,
                      ResidualRole role = ResidualRole::none) const;
-    /** Add a computed branch to its residual stream. */
-    Tensor post(const Tensor& input, const Tensor& residual, const Tensor& gate) const;
+    /** Add a computed branch, reusing destination when supported.
+     *  Pass residual as destination only after its final use as an input. */
+    Tensor post(const Tensor& input, const Tensor& residual, const Tensor& gate,
+                const Tensor& destination = {}) const;
     /** Report whether the current backend can chain this input. */
     bool can_chain(const Tensor& input) const;
 private:

@@ -6,6 +6,7 @@
 #include "engine/weights/source/mapped.h"
 #include "engine/weights/source/read.h"
 #include "engine/weights/rows/source.h"
+#include "engine/weights/rows/cache.h"
 #include "engine/weights/encoding/quant/nint_rows.h"
 #include "engine/weights/rows/nint_cache.h"
 #include "engine/weights/rows/nint_pipeline.h"
@@ -52,26 +53,21 @@ struct EngramTable::Shared {
     std::uint64_t rows = 0;
     std::uint64_t value_bytes = 0;
     int width = 0;
-    std::size_t capacity = 0;
     std::size_t row_bytes = 0;
+    std::shared_ptr<weights::RowCache> packed_rows;
     std::shared_ptr<const tyloi::TqTable> tq_table;
     std::shared_ptr<const NintRowSource> nint;
+    std::shared_ptr<tyloi::NintRowCache> nint_rows;
 
     Shared(const tyloi::source::Source& data, std::string tensor, std::uint64_t count,
-           int columns, std::uint64_t values, std::size_t cache_rows)
+           int columns, std::uint64_t values)
         : source(data), name(std::move(tensor)), rows(count), value_bytes(values), width(columns),
-          capacity(cache_rows), row_bytes(columns + columns / 32) {}
+          row_bytes(columns + columns / 32) {}
 };
 
 struct EngramTable::Impl {
     std::shared_ptr<const Shared> shared;
     tyloi::source::Source::TensorBatchReader read_batch;
-    struct CacheEntry {
-        std::vector<std::uint8_t> packed;
-        std::list<std::int64_t>::iterator recency;
-    };
-    std::list<std::int64_t> recency;
-    std::unordered_map<std::int64_t, CacheEntry> cache;
     tyloi::HostParallelPool read_pool{{}, false};
     std::vector<std::int64_t> current_ids;
     std::future<RowPacket> pending;
@@ -91,10 +87,7 @@ struct EngramTable::Impl {
         if (shared->tq_table) return;
 #if TYLOINFER_ENABLE_MFQ_COMPAT
         if(shared->nint) {
-            auto cache = std::make_shared<tyloi::NintRowCache>(shared->capacity);
-            tyloi::register_host_cache(cache);
-            nint_pipeline=std::make_shared<NintRowPipeline>(shared->nint,
-                std::move(cache));
+            nint_pipeline=std::make_shared<NintRowPipeline>(shared->nint, shared->nint_rows);
             return;
         }
 #endif
@@ -124,13 +117,9 @@ struct EngramTable::Impl {
         std::size_t index = 0;
         for (auto& [id, location] : locations) {
             location = index++;
-            const auto found = cache.find(id);
-            if (found == cache.end()) misses.emplace_back(id, location);
-            else {
-                std::memcpy(out.packed.data() + location * shared->row_bytes,
-                            found->second.packed.data(), shared->row_bytes);
-                recency.splice(recency.begin(), recency, found->second.recency);
-            }
+            auto* packed = reinterpret_cast<std::byte*>(out.packed.data() + location * shared->row_bytes);
+            if (!shared->packed_rows->copy(id, packed, shared->row_bytes))
+                misses.emplace_back(id, location);
         }
         // Values and scales occupy separate table streams. Submit all selected
         // pages together, exactly as the PLE batch reader does for NINT streams.
@@ -168,14 +157,7 @@ struct EngramTable::Impl {
             for (int col = 0; col < shared->width / 32; ++col)
                 if (packed[shared->width + col] == 255)
                 throw std::runtime_error("DeepSeek-V4.1 Engram row contains an invalid E8M0 scale");
-            if (!shared->capacity) continue;
-            if (cache.size() >= shared->capacity) {
-                cache.erase(recency.back());
-                recency.pop_back();
-            }
-            recency.push_front(id);
-            cache.emplace(id, CacheEntry{std::vector<std::uint8_t>(
-                                         packed, packed + shared->row_bytes), recency.begin()});
+            shared->packed_rows->insert(id, reinterpret_cast<const std::byte*>(packed), shared->row_bytes);
         }
         out.inverse.reserve(ids.size());
         for (auto id : ids) out.inverse.push_back(locations.at(id));
@@ -350,8 +332,7 @@ std::shared_ptr<EngramTable> EngramTable::load(const tyloi::source::Source &mode
                                              std::int64_t expected_rows, int expected_width,
                                              std::size_t cache_capacity_rows) {
         if(tyloi::is_tq_table(model,name)) {
-            auto shared = std::make_shared<Shared>(model, name, expected_rows, expected_width, 0,
-                                                   cache_capacity_rows);
+            auto shared = std::make_shared<Shared>(model, name, expected_rows, expected_width, 0);
             shared->tq_table = tyloi::tq_table(model, name);
             if (shared->tq_table->rows() != shared->rows || shared->tq_table->width() != shared->width)
                 throw std::invalid_argument("TQ Engram table shape differs");
@@ -365,8 +346,9 @@ std::shared_ptr<EngramTable> EngramTable::load(const tyloi::source::Source &mode
                 throw std::runtime_error("DeepSeek-V4.1 Engram NINT table shape disagrees: "+name);
             std::fprintf(stderr,"deepseek_v41_engram_dispatch format=NINT row_pipeline=ple rows=%lld width=%d\n",
                 static_cast<long long>(expected_rows),expected_width);
-            auto shared = std::make_shared<Shared>(model, name, expected_rows, expected_width, 0,
-                                                   cache_capacity_rows);
+            auto shared = std::make_shared<Shared>(model, name, expected_rows, expected_width, 0);
+            shared->nint_rows = std::make_shared<tyloi::NintRowCache>(cache_capacity_rows);
+            tyloi::register_host_cache(shared->nint_rows);
             shared->nint = std::make_shared<const NintRowSource>(
                 std::vector<std::shared_ptr<tyloi::NintRows>>{std::move(table)});
             return std::shared_ptr<EngramTable>(new EngramTable(std::move(shared)));
@@ -406,8 +388,8 @@ std::shared_ptr<EngramTable> EngramTable::load(const tyloi::source::Source &mode
             throw std::runtime_error("DeepSeek-V4.1 Engram MXFP8 payload size disagrees: " + name);
         }
         auto shared = std::make_shared<Shared>(model, name, static_cast<std::int64_t>(rows),
-                                               static_cast<int>(columns), value_bytes,
-                                               cache_capacity_rows);
+                                               static_cast<int>(columns), value_bytes);
+        shared->packed_rows = weights::make_row_cache(cache_capacity_rows);
         return std::shared_ptr<EngramTable>(new EngramTable(std::move(shared)));
     }
 

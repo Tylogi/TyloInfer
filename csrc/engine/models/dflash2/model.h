@@ -77,6 +77,7 @@ public:
     const Config config;
     const Device device;
     std::string cache_key;
+    std::string_view session_cache_key() const noexcept override { return cache_key; }
     bool compact_kv = false;
     Matrix context_projection, selector_projection;
     DenseTensor hidden_norm, final_norm, predecessor, successor, mask_embedding;

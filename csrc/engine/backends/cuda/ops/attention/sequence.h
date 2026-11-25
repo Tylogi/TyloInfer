@@ -1,6 +1,7 @@
 #pragma once
 
 #include "backend.h"
+#include "engine/backends/cuda/native/resident_allocations.h"
 #include <stdexcept>
 #include <algorithm>
 #include <cmath>
@@ -40,6 +41,7 @@ public:
         if (!(capacity>=position_ && capacity<=maximum_))
             throw std::runtime_error("invalid fixed sequence cache capacity");
         if(values_.size(1)==capacity)return;
+        const ResidentAllocationScope resident;
         auto expanded=::tyloi::cuda::zeros({values_.size(0),capacity,width_},values_.dense().options());
         if(position_)expanded.narrow(1,0,position_).copy_(values_.dense().narrow(1,0,position_));
         values_=std::move(expanded);
@@ -95,6 +97,7 @@ public:
             throw std::runtime_error("sequence cache exceeds max_context");
         const auto required = position_ + value.size(1);
         if (!values_.defined() || required > values_.size(1)) {
+            const ResidentAllocationScope resident;
             const auto capacity = capacity_for(required);
             auto expanded = ::tyloi::cuda::zeros({value.size(0), capacity, width_}, value.options().dtype(dtype_));
             if (position_) expanded.narrow(1, 0, position_).copy_(values_.dense().narrow(1, 0, position_));

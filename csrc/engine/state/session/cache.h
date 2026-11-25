@@ -6,6 +6,7 @@
 #include "engine/state/session/snapshot.h"
 
 #include <memory>
+#include <optional>
 
 namespace tyloi::engine {
 
@@ -16,13 +17,16 @@ class SessionCache final : public tyloi::state::Sessions {
 public:
     explicit SessionCache(const SessionCacheConfig& session_config, const PrefixCacheConfig& prefix_config,
         std::shared_ptr<tyloi::cache::PagedPrefixCache> paged_cache = {}, bool supported = true,
-        int disabled_reason = 0, bool native_hot_snapshots = false);
+        int disabled_reason = 0, bool native_hot_snapshots = false,
+        bool host_snapshots = false);
 
     bool persistent_prefix_enabled() const noexcept override;
+    bool host_snapshots() const noexcept override { return host_snapshots_; }
     tyloi::state::SessionRestore restore_best(tyloi::models::State& state, tyloi::Executor& executor,
         tyloi::weights::Cache& weights, Budget& budget, tyloi::models::Mtp* mtp,
         const std::string& session, const std::vector<std::int64_t>& prompt,
-        std::size_t maximum_prefix, const std::string& input_key = {}) override;
+        std::size_t maximum_prefix, const std::string& input_key = {},
+        const std::function<void()>& before_restore = {}) override;
     void store(const std::string& session, TextSessionState state) override;
     SessionResult control(const SessionCommand& command) override;
     std::vector<std::pair<std::string, double>> metrics() const override;
@@ -31,10 +35,15 @@ public:
     void reserve_ram(std::uint64_t bytes) override;
 
 private:
-    tyloi::state::SessionRestore restore_paged(tyloi::models::State& state,
+    struct PagedMatch {
+        TextSessionState snapshot;
+        std::vector<tyloi::cache::BlockHash> blocks;
+    };
+    std::optional<PagedMatch> find_paged(const std::vector<std::int64_t>& prompt,
+        std::size_t limit, std::size_t better_than, const tyloi::models::Mtp* mtp, const std::string& input_key);
+    tyloi::state::SessionRestore restore_paged(PagedMatch match, tyloi::models::State& state,
         tyloi::Executor& executor, tyloi::weights::Cache& weights, Budget& budget,
-        const std::string& requested_session, const std::vector<std::int64_t>& prompt,
-        std::size_t maximum_prefix_tokens, tyloi::models::Mtp* mtp, const std::string& input_key);
+        const std::string& requested_session, std::size_t prompt_tokens, tyloi::models::Mtp* mtp);
     void store_paged(const std::string& session_id, const TextSessionState& state);
     std::size_t fork_session(const std::string& source, const std::string& target);
     std::size_t close_session(const std::string& session);
@@ -54,6 +63,8 @@ private:
     bool supported_ = true;
     int disabled_reason_ = 0;
     bool native_hot_snapshots_ = false;
+    bool host_snapshots_ = false;
+    std::uint64_t host_pressure_bytes_ = 0;
     std::uint64_t anonymous_snapshots_ = 0;
 };
 

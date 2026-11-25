@@ -32,6 +32,8 @@ public:
 };
 
 namespace tyloi::weights {
+class RowPrefetchGroup;
+
 class RowReader {
 public:
     struct Source;
@@ -40,7 +42,8 @@ public:
         const std::shared_ptr<const Source>&, const std::vector<std::int64_t>& shape, const Device& device);
     explicit RowReader(std::shared_ptr<const Source> source);
     ~RowReader();
-    bool prefetch(const std::vector<std::int64_t>& ids, const std::vector<std::int64_t>& shape, bool early_prefix);
+    bool prefetch(const std::vector<std::int64_t>& ids, const std::vector<std::int64_t>& shape, bool early_prefix,
+        RowPrefetchGroup* group = nullptr);
     Tensor collect(const std::vector<std::int64_t>& ids, const std::vector<std::int64_t>& shape, const Device& device);
     std::shared_ptr<RowStage> stage(const std::vector<std::int64_t>& shape, const Device& device);
 private:

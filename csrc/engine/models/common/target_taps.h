@@ -8,11 +8,11 @@
 #include <span>
 #include <vector>
 
-namespace tyloi::models::qwen4_exp {
+namespace tyloi::models {
 
-class Taps {
+class TargetTaps {
 public:
-    Taps(std::span<const std::int64_t> layers, std::int64_t streams, Device device)
+    TargetTaps(std::span<const std::int64_t> layers, std::int64_t streams, Device device)
         : layers_(layers), streams_(streams), device_(device), values_(layers.size()) {}
 
     bool contains(std::int64_t layer) const {
@@ -23,16 +23,17 @@ public:
         if (!contains(layer)) return;
         const auto slot = std::lower_bound(layers_.begin(), layers_.end(), layer) - layers_.begin();
         ops::DeviceScope scope(device_);
-        auto grouped = ops::reshape(ops::copy(hidden, device_),
-            {hidden.size(0), hidden.size(1), streams_, -1});
-        values_[slot] = ops::contiguous(ops::mean(ops::cast(grouped, kFloat32), 2));
+        auto value = ops::cast(ops::copy(hidden, device_), kFloat32);
+        if (streams_ != 1)
+            value = ops::mean(ops::reshape(value, {hidden.size(0), hidden.size(1), streams_, -1}), 2);
+        values_[slot] = ops::contiguous(value);
     }
 
     Tensor finish(Tensor fallback) {
         if (layers_.empty()) return fallback;
         if (!(std::all_of(values_.begin(), values_.end(),
             [](const Tensor& value) { return value.defined(); })))
-            throw std::runtime_error("DFlash2 target hidden states were not fully captured");
+            throw std::runtime_error("draft target hidden states were not fully captured");
         ops::DeviceScope scope(device_);
         return ops::contiguous(ops::cat(values_, -1));
     }
@@ -44,4 +45,4 @@ private:
     std::vector<Tensor> values_;
 };
 
-} // namespace tyloi::models::qwen4_exp
+} // namespace tyloi::models

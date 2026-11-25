@@ -44,6 +44,7 @@ struct EngineInfo {
     bool probability = false;
     std::unordered_set<std::int64_t> stop_token_ids;
     bool decisions = false;
+    bool mtp_available = false;
 };
 struct EngineStatus {
     std::size_t available = 0;

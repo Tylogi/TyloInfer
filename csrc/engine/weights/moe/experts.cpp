@@ -4,9 +4,12 @@
 #include "engine/weights/moe/prepare/prepare.h"
 #include "engine/weights/moe/prepare/projection.h"
 #include "engine/weights/cache/ggml.h"
+#include "engine/weights/cache/routed_storage.h"
 #include "engine/weights/moe/routed_groups.h"
 #include "engine/backends/cuda/native/context.h"
+#include "engine/backends/cuda/kernels/projection/gguf/input.h"
 #include "engine/backends/cuda/kernels/projection/gguf/linear.h"
+#include "engine/backends/cuda/kernels/projection/gguf/routes/route_groups.h"
 #include "engine/backends/cuda/native/tensor/backend.h"
 #include "engine/weights/encoding/format_features.h"
 #include "engine/backends/cuda/ops/ffn/tq/banks.h"
@@ -318,13 +321,40 @@ void prepare_experts(std::span<const ::tyloi::Tensor> gate_up,
         throw std::invalid_argument("TQ MoE Gate, Up and Down geometry differs");
 }
 
+void PreparedExperts::clear() noexcept {
+    mode = Mode::gpu;
+    weight.reset();
+    ggml.clear();
+    cpu.clear();
+    dispatch.groups.clear();
+    dispatch.kinds.clear();
+    device = {};
+    complete = quantized = retired_ = false;
+    upload_bytes = 0;
+    source_.reset();
+    graph_images_.clear();
+    graph_host_images_.clear();
+    graph_copies.clear();
+    ready_.clear();
+    exchanges_.clear();
+}
+
 void PreparedExperts::wait() const {
-    if (ready_.empty()) return;
+    if (!uploads_pending()) return;
     assert(device.is_cuda());
     const cuda::DeviceGuard guard(device.index);
     const auto stream = cuda::current_stream(device.index);
     for (const auto& event : ready_)
         TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamWaitEvent(stream.stream(), event->get(), 0));
+    for (const auto& exchange : exchanges_)
+        if (!exchange->landed())
+            TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamWaitEvent(stream.stream(), exchange->wait_recorded().get(), 0));
+}
+
+void PreparedExperts::wait_for_uploads() const {
+    for (const auto& event : ready_) event->synchronize();
+    for (const auto& exchange : exchanges_)
+        if (!exchange->landed()) exchange->wait();
 }
 
 void PreparedExperts::retire() {
@@ -382,7 +412,8 @@ PreparedExperts prepare_cached_projection(
 #endif
 }
 
-ExpertRows group_expert_rows(const DenseTensor& ids, std::int64_t experts, bool device_resident) {
+ExpertRows group_expert_rows(const DenseTensor& ids, std::int64_t experts, bool device_resident,
+        const ExpertRouteStage* stage, const ExpertAddressSnapshot* snapshot) {
     if (!ids.is_cuda() || ids.dim() != 2 || ids.size(1) <= 0 || experts <= 0 ||
         (ids.scalar_type() != kInt32 && ids.scalar_type() != kInt64))
         throw std::invalid_argument("invalid GGUF route IDs");
@@ -395,14 +426,24 @@ ExpertRows group_expert_rows(const DenseTensor& ids, std::int64_t experts, bool 
     result.experts = experts;
     if (device_resident) {
         result.device_ids = ids.to(kInt64).contiguous();
+        const auto slots = result.device_ids.numel();
+        const auto* selected = result.device_ids.data_ptr<std::int64_t>();
+        cuda::gguf::RouteGroup* groups = nullptr;
         if (result.tokens > 1) {
-            const auto slots = result.device_ids.numel();
             const auto bytes = (slots + 1) * static_cast<std::int64_t>(sizeof(cuda::gguf::RouteGroup));
             result.device_groups = cuda::empty({bytes}, ids.options().dtype(kUInt8));
-            cuda::gguf::prepare_route_groups(result.device_ids.data_ptr<std::int64_t>(), slots,
-                static_cast<int>(result.tokens), result.device_groups.data_ptr<cuda::gguf::RouteGroup>(),
-                stream.stream());
+            groups = result.device_groups.data_ptr<cuda::gguf::RouteGroup>();
         }
+        if (snapshot) {
+            if (cuda::gguf::try_prepare_resident_routes(snapshot->mapped, snapshot->device, selected,
+                    slots, experts, cuda::gguf::route_group_capacity(static_cast<int>(result.tokens)),
+                    groups, nullptr, nullptr, stream.stream()))
+                return result;
+            cuda::gguf::snapshot_routed_addresses(snapshot->mapped, snapshot->device, selected,
+                slots, experts, stream.stream(), nullptr, 3);
+        }
+        if (groups) cuda::gguf::prepare_route_groups(selected, slots, static_cast<int>(result.tokens),
+            groups, stream.stream());
         return result;
     }
     cudaStreamCaptureStatus capture = cudaStreamCaptureStatusNone;
@@ -410,7 +451,13 @@ ExpertRows group_expert_rows(const DenseTensor& ids, std::int64_t experts, bool 
     if (capture != cudaStreamCaptureStatusNone)
         throw std::invalid_argument("GGUF routed projection requires eager execution");
     if (!result.tokens) return result;
-    result.host_ids = ids.contiguous().cpu();
+    if (stage && (!stage->host_ids.is_cpu() || stage->host_ids.sizes() != ids.sizes() ||
+            stage->host_ids.scalar_type() != ids.scalar_type() || !stage->host_ids.is_contiguous() ||
+            !stage->host_indices.is_cpu() || stage->host_indices.scalar_type() != kInt64 ||
+            stage->host_indices.dim() != 2 || stage->host_indices.size(0) != 2 ||
+            stage->host_indices.size(1) < ids.numel() || !stage->host_indices.options().pinned()))
+        throw std::invalid_argument("invalid GGUF route staging buffers");
+    result.host_ids = stage ? stage->host_ids : ids.contiguous().cpu();
     const auto host_ids = result.host_ids.to(kInt64);
     std::vector<std::int64_t> unique;
     std::vector<std::vector<std::int64_t>> groups;
@@ -427,12 +474,20 @@ ExpertRows group_expert_rows(const DenseTensor& ids, std::int64_t experts, bool 
             slots.push_back(slot);
         }
     }
-    const auto upload = [&](std::vector<std::int64_t>& values) {
-        return cuda::from_blob(values.data(), {static_cast<std::int64_t>(values.size())},
+    const auto upload = [&](std::vector<std::int64_t>& values, int index) {
+        const auto count = static_cast<std::int64_t>(values.size());
+        if (stage) {
+            auto host = stage->host_indices.select(0, index).narrow(0, 0, count);
+            auto target = cuda::empty({count}, ids.options().dtype(kInt64));
+            std::copy(values.begin(), values.end(), host.data_ptr<std::int64_t>());
+            cuda::copy_into(target, host, true);
+            return target;
+        }
+        return cuda::from_blob(values.data(), {count},
             TensorOptions{}.device(kCPU).dtype(kInt64)).to(device, false, false);
     };
-    result.inputs = upload(inputs);
-    result.slots = upload(slots);
+    result.inputs = upload(inputs, 0);
+    result.slots = upload(slots, 1);
     return result;
 }
 
@@ -451,15 +506,16 @@ PreparedExperts prepare_cached_projection(const GgmlExpertBank& bank,
 }
 
 PreparedExperts prepare_indexed_projection(const GgmlExpertBank& bank,
-        std::span<const std::int64_t> selected) {
+        std::span<const std::int64_t> selected, const GgmlUpload* upload) {
     if (!bank.cache || selected.empty())
         throw std::invalid_argument("invalid indexed GGML expert preparation");
-    return bank.cache->prepare(bank, selected, true);
+    return bank.cache->prepare(bank, selected, upload);
 }
 
 void observe_ggml_routes(std::span<const GgmlExpertBank* const> banks,
-        const DenseTensor& host_ids, int row_offset, int row_total, bool prefill) {
-    banks.back()->cache->observe_routes(banks, host_ids, row_offset, row_total, prefill);
+        const DenseTensor& host_ids, int row_offset, int row_total, bool prefill,
+        std::int64_t visit, std::int64_t visits) {
+    banks.back()->cache->observe_routes(banks, host_ids, row_offset, row_total, prefill, visit, visits);
 }
 
 bool cached(const ::tyloi::Tensor& bank) {

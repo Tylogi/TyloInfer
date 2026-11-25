@@ -2,7 +2,7 @@
 #include "nlohmann/json.hpp"
 #include "schema.h"
 #include "server_test_process.h"
-#include "mfq_paged_prefix_cache.h"
+#include "prefix_blocks.h"
 
 #include <sqlite3.h>
 #include <cstring>
@@ -307,10 +307,10 @@ void prefix_cache() {
         std::memcpy(raw.data() + 40, bytes_of(child).data(), 32);
         const std::uint32_t count = 2;
         std::memcpy(raw.data() + 72, &count, 4);
-        const auto checksum = mfq::cache::sha256(payload);
+        const auto checksum = tyloi::cache::sha256(payload);
         std::memcpy(raw.data() + 76, checksum.data(), 32);
         std::ofstream(fs::path(child_block) += ".tokens", std::ios::binary) << raw << payload;
-        std::ofstream(root / space / "identity.txt") << "mfq-cache-identity-v1\nnamespace=" << space
+        std::ofstream(root / space / "identity.txt", std::ios::binary) << "mfq-cache-identity-v1\nnamespace=" << space
             << "\narchitecture=test\ncodec=test\ncontext=4096\nmodel_path=/nonexistent/model\nsource=0:test-model:0:0\n";
     }
     const auto accepted = server.send("PUT", "/api/runtime/memory-policy", {{"prefix_directory", root.string()}}, admin);
@@ -463,7 +463,8 @@ void cli_and_lifetime() {
     CHECK(identity.at("version") == version_output.substr(0, version_output.find_first_of("\r\n")));
     CHECK(identity.at("workspace_id").get<std::string>().size() == 64);
     CHECK(identity.dump().find(f.data.u8string()) == std::string::npos);
-    CHECK(server.get("/health").document() == json({{"status", "ok"}, {"service", "tyloinfer-server"}, {"protocol_version", "1.0"}}));
+    CHECK(server.get("/health").document() == json({{"status", "ok"}, {"service", "tyloinfer-server"},
+        {"protocol_version", "1.0"}, {"management_api", "/api"}}));
     CHECK(server.get("/health").header("Content-Type").find("application/json") != std::string::npos);
     CHECK(server.get("/health").header("X-Content-Type-Options") == "nosniff");
     CHECK(server.get("/health", {{"X-TyloInfer-Instance-ID", "old-instance"}}).status == 409);
@@ -616,7 +617,7 @@ void static_files() {
     write_file(web / "api" / "secret", "not an API");
     write_file(web / "health", "not health");
     auto server = f.start({"--web-root", web.u8string() + "/"});
-    CHECK(std::string(mfq::server::schema_sql) == read_file(fs::u8path(TYLOINFER_SERVER_SCHEMA_FILE)));
+    CHECK(std::string(tyloi::server::schema_sql) == read_file(fs::u8path(TYLOINFER_SERVER_SCHEMA_FILE)));
     CHECK(server.get("/openapi.json").status == 404);
     for (const auto* path : {"/", "/chat", "/settings/profile", "/future/page?session=1"}) {
         const auto response = server.get(path, {{"Accept", "text/html"}});
@@ -806,7 +807,8 @@ void runtime_observation() {
     for (const auto* path : {"/api/runtime/resources",
             "/api/runtime/instances/00000000-0000-4000-8000-000000000001"})
         CHECK(server.get(path).status == 401);
-    CHECK(server.get("/api/runtime/instances", admin).document() == json({{"data", json::array()}}));
+    const auto instances = server.get("/api/runtime/instances", admin).document();
+    CHECK(instances.at("data") == json::array() && instances.at("backend").is_string());
     CHECK(server.get("/api/runtime/instances/00000000-0000-4000-8000-000000000001", admin).status == 404);
     CHECK(server.get("/api/runtime/instances/not-a-uuid", admin).status == 400);
     const auto resources = server.get("/api/runtime/resources", admin).document();
@@ -896,19 +898,20 @@ void runtime_policies() {
         }
         throw std::runtime_error("memory policy job did not finish");
     };
+    const auto prefix = f.root / "prefix", other = f.root / "other-prefix";
     const json memory{{"total_limit_bytes", 17179869184LL}, {"model_limit_bytes", 8589934592LL},
         {"prefix_limit_bytes", 0}, {"prefix_disk_limit_bytes", 1024}, {"prefix_ram_limit_bytes", nullptr},
-        {"prefix_directory", "/tmp/tyloinfer-prefix"}};
+        {"prefix_directory", prefix.u8string()}};
     const auto accepted = server.send("PUT", "/api/runtime/memory-policy", memory, admin);
     CHECK(accepted.status == 202 && accepted.document().at("status") == "accepted");
     CHECK(wait_job(accepted.document()).at("status") == "succeeded");
     json memory_saved = memory;
-    memory_saved["prefix_directory"] = fs::canonical("/tmp/tyloinfer-prefix").string();
+    memory_saved["prefix_directory"] = fs::canonical(prefix).u8string();
     CHECK(server.get("/api/runtime/memory-policy", admin).document() == memory_saved);
     CHECK(wait_job(server.send("PUT", "/api/runtime/memory-policy",
-        {{"prefix_directory", "/tmp/tyloinfer-other"}}, admin).document()).at("status") == "succeeded");
+        {{"prefix_directory", other.u8string()}}, admin).document()).at("status") == "succeeded");
     json memory_partial = memory_saved;
-    memory_partial["prefix_directory"] = fs::canonical("/tmp/tyloinfer-other").string();
+    memory_partial["prefix_directory"] = fs::canonical(other).u8string();
     CHECK(server.get("/api/runtime/memory-policy", admin).document() == memory_partial);
     for (const auto& body : std::vector<json>{{{"total_limit_bytes", 0}}, {{"prefix_limit_bytes", -1}},
             {{"prefix_directory", ""}}, {{"prefix_directory", 5}}})
@@ -1019,11 +1022,11 @@ void runtime_profiles() {
         if (job.at("status") != "queued" && job.at("status") != "running") break;
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
-    // The job carries the stored load document; this server build has no engine, so it fails honestly.
-    CHECK(job.at("kind") == "model.load" && job.at("status") == "failed" &&
-        job.at("error").at("code") == "backend_unavailable" &&
-        job.at("payload") == json({{"model", artifact_id}, {"context_size", 2048}, {"pin", true},
-            {"sampling_defaults", nullptr}}));
+    const auto backend = server.get("/api/runtime/instances", admin).document().at("backend").get<std::string>();
+    CHECK(job.at("kind") == "model.load");
+    CHECK(job.at("status") == "failed");
+    CHECK(job.at("payload") == renamed.at("load"));
+    CHECK(job.at("error").at("code") == (backend.empty() ? "backend_unavailable" : "model_not_loadable"));
 
     // The Python scope table puts these writes under `models` and their reads under `inference`.
     const auto issued = server.send("POST", "/api/auth/keys", {{"name", "models-only"}, {"scopes", {"models"}}}, admin);
@@ -1095,8 +1098,11 @@ void model_catalog() {
     CHECK(artifacts.dump().find(f.root.u8string()) == std::string::npos);
     const auto hf_id = artifacts[0].at("id").get<std::string>();
     const auto mfq_id = artifacts[1].at("id").get<std::string>();
-    CHECK(server.get("/api/models/" + hf_id + "/directory", admin).document().at("current_path") == (root / "alpha").u8string());
-    CHECK(server.get("/api/models/" + mfq_id + "/directory", admin).document().at("current_path") == root.u8string());
+    const auto artifact_directory = [&server](const std::string& id) {
+        return fs::u8path(server.get("/api/models/" + id + "/directory", admin).document().at("current_path").get<std::string>());
+    };
+    CHECK(fs::equivalent(artifact_directory(hf_id), root / "alpha"));
+    CHECK(fs::equivalent(artifact_directory(mfq_id), root));
     CHECK(server.get("/api/models/invalid/directory", admin).status == 400);
     const auto files = server.get("/api/models/directories?directory_id=" + root_id, admin).document();
     CHECK(files.at("model_file_count") == 4);
@@ -1114,7 +1120,9 @@ void model_catalog() {
     const auto index = root / ".tq-files.json";
     const auto saved = read_file(index);
     CHECK(json::parse(saved).at("version") == 1);
-    CHECK(json::parse(saved).at("files") == json({(external / "gamma").u8string()}));
+    const auto registered_files = json::parse(saved).at("files");
+    CHECK(registered_files.is_array() && registered_files.size() == 1);
+    CHECK(fs::equivalent(fs::u8path(registered_files.at(0).get<std::string>()), external / "gamma"));
     CHECK(server.send("POST", "/api/models/directories/register", source, admin).document().at("data").size() == 1);
     CHECK(server.get("/api/models?refresh=1", admin).document().at("data").size() == 5);
     for (const auto& input : std::vector<json>{json::object(), json::array(), {{"path", ""}}, {{"path", 42}},
@@ -1532,7 +1540,7 @@ void databases_and_migration() {
         const auto legacy = data / "tyloinfer-server.sqlite3";
         {
             Database db(legacy);
-            db.execute(mfq::server::schema_sql);
+            db.execute(tyloi::server::schema_sql);
             db.execute("INSERT INTO schema_meta VALUES('schema_version','" + std::to_string(version) + "');"
                 "ALTER TABLE api_keys DROP COLUMN role; ALTER TABLE responses DROP COLUMN settings_json;"
                 "ALTER TABLE responses DROP COLUMN performance_json; ALTER TABLE responses DROP COLUMN output_message_id;"

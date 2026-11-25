@@ -4,6 +4,7 @@
 #include <memory>
 #include <utility>
 namespace tyloi {class NintRowCache;}
+namespace tyloi::weights {class RowPrefetchGroup;}
 struct NintRowSource {
     explicit NintRowSource(std::vector<std::shared_ptr<tyloi::NintRows>>);
     const std::vector<std::shared_ptr<tyloi::NintRows>> tables;
@@ -26,7 +27,8 @@ public:
     explicit NintRowPipeline(std::shared_ptr<const NintRowSource>,
         std::shared_ptr<tyloi::NintRowCache> cache={});
     ~NintRowPipeline();
-    void issue(const std::vector<int64_t>& ids,const std::vector<int64_t>& shape,bool early_prefix=false);
+    void issue(const std::vector<int64_t>& ids,const std::vector<int64_t>& shape,bool early_prefix=false,
+        tyloi::weights::RowPrefetchGroup* group=nullptr);
     ::tyloi::Tensor collect(const std::vector<int64_t>& ids,const std::vector<int64_t>& shape,
         const ::tyloi::Device& device);
     std::shared_ptr<NintRowStage> make_stage(const std::vector<int64_t>& shape,

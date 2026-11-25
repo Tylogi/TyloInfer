@@ -64,8 +64,12 @@ public:
     ::tyloi::DenseTensor forward(const ::tyloi::DenseTensor& value,
                                        const ::tyloi::DenseTensor& positions) const;
     // Switch only after execution and captured graphs using this module finish.
-    void set_fused(bool enabled) { fused_ = enabled && !yarn_.enabled(); }
+    void set_fused(bool enabled) { fused_ = enabled; }
     bool fused() const;
+    ::tyloi::DenseTensor pool_normalized(const ::tyloi::DenseTensor& index,
+        const ::tyloi::DenseTensor& weight, const ::tyloi::DenseTensor& positions,
+        int64_t pool, double eps, const ::tyloi::DenseTensor& completion_position = {},
+        const ::tyloi::DenseTensor& first_position = {}, bool complete_only = false) const;
     bool pool_normalized_into(const ::tyloi::DenseTensor& index,
         const ::tyloi::DenseTensor& weight,const ::tyloi::DenseTensor& positions,
         const ::tyloi::DenseTensor& cache_positions,const ::tyloi::DenseTensor& output,

@@ -134,6 +134,37 @@ std::vector<::tyloi::DenseTensor> gdn_transposed_tiled_cuda(
     return gdn_cuda_impl(q, k, v, g, beta, state, false, true, true);
 }
 
+int gdn_decode_tiles(int device, std::int64_t batch, std::int64_t value_heads) {
+    if (const auto* value = tyloi::cuda::env_lookup("TYLOINFER_GDN_DECODE_TILES"); value && *value) {
+        if (std::strcmp(value, "4") == 0) return 4;
+        if (std::strcmp(value, "2") == 0) return 2;
+        if (std::strcmp(value, "1") == 0) return 1;
+        throw std::runtime_error("TYLOINFER_GDN_DECODE_TILES must be 1, 2 or 4");
+    }
+    static thread_local int cached_device = -1;
+    static thread_local int processors = 0;
+    if (cached_device != device) {
+        TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&processors, cudaDevAttrMultiProcessorCount, device));
+        cached_device = device;
+    }
+    // Keep two blocks per SM available for state loads. More column tiles
+    // duplicate convolution and normalization once the heads provide that work.
+    const auto heads = batch * value_heads;
+    if (heads >= 2LL * processors) return 1;
+    return heads >= processors ? 2 : 4;
+}
+
+tyloi::DenseTensor gdn_decode_state_addresses(
+        std::span<const std::array<const tyloi::DenseTensor*, 3>> rows, tyloi::Device device) {
+    const auto options = tyloi::TensorOptions{}.device(tyloi::kCPU).dtype(tyloi::kInt64);
+    auto addresses = tyloi::cuda::empty({static_cast<std::int64_t>(rows.size()), 3}, options);
+    auto* address = addresses.data_ptr<std::int64_t>();
+    for (const auto& row : rows)
+        for (const auto* tensor : row)
+            *address++ = tensor ? reinterpret_cast<std::int64_t>(tensor->data_ptr()) : 0;
+    return addresses.to(device);
+}
+
 static std::vector<::tyloi::DenseTensor> gdn_decode_core_impl(
     ::tyloi::DenseTensor qkv,::tyloi::DenseTensor output_gate,
     ::tyloi::DenseTensor alpha,::tyloi::DenseTensor beta,
@@ -146,14 +177,6 @@ static std::vector<::tyloi::DenseTensor> gdn_decode_core_impl(
     ::tyloi::DenseTensor state_addresses,
     ::tyloi::DenseTensor checkpoint_convolution={},::tyloi::DenseTensor checkpoint_recurrent={},bool tiled_heads=false,bool quantize_output=false,bool position_major=false) {
     constexpr int threads=256;
-    const int tiles=[] {
-        const char* value=tyloi::cuda::env_lookup("TYLOINFER_GDN_DECODE_TILES");
-        if(!value || !*value || std::strcmp(value,"4")==0)return 4;
-        if(std::strcmp(value,"2")==0)return 2;
-        if(std::strcmp(value,"1")==0)return 1;
-        throw std::runtime_error("TYLOINFER_GDN_DECODE_TILES must be 1, 2 or 4");
-        return 4;
-    }();
     if (!(width==32 || width==64 || width==128))
         throw std::runtime_error("GDN decode core width unsupported");
     if (!(threads==256 || threads==512 || threads==1024))
@@ -164,7 +187,7 @@ static std::vector<::tyloi::DenseTensor> gdn_decode_core_impl(
         throw std::runtime_error("GDN decode core heads/batch disagree");
     const int64_t batch=qkv.size(0),channels=(2*key_heads+value_heads)*width,taps=convolution_state.size(1)+1;
     if (!(channels<=std::numeric_limits<int>::max() && taps>1 &&
-        taps<=std::numeric_limits<int>::max() && batch<=std::numeric_limits<int>::max()/value_heads/tiles &&
+        taps<=std::numeric_limits<int>::max() && batch<=std::numeric_limits<int>::max()/value_heads &&
         std::isfinite(convolution_eps) && convolution_eps>0 && std::isfinite(norm_eps) && norm_eps>0))
         throw std::runtime_error("GDN decode core geometry/epsilon exceeds supported bounds");
     if (!(qkv.is_cuda() && qkv.stride(2)==1 && qkv.stride(0)>=channels &&
@@ -172,6 +195,9 @@ static std::vector<::tyloi::DenseTensor> gdn_decode_core_impl(
         qkv.sizes().vec()==std::vector<int64_t>({batch,1,channels})))
         throw std::runtime_error("GDN decode core qkv disagrees");
     const auto device=qkv.device();
+    const int tiles = gdn_decode_tiles(device.index, batch, value_heads);
+    if (batch > std::numeric_limits<int>::max() / value_heads / tiles)
+        throw std::runtime_error("GDN decode core tiled launch exceeds supported bounds");
     const auto real=[&](const ::tyloi::DenseTensor& t){return t.is_cuda() && t.device()==device && t.is_contiguous() && t.scalar_type()==::tyloi::kFloat32;};
     const bool independent=state_addresses.defined();
     if (!(!independent || (inplace_state && state_addresses.is_cuda() &&
