@@ -1,8 +1,12 @@
 #pragma once
 
 #include "engine/backends/cuda/executor/graph/window.h"
+#include "engine/backends/cuda/ops/ffn/graph.h"
+#include "engine/generation/prefill/budget.h"
 #include "engine/generation/sequence.h"
 #include <algorithm>
+#include <limits>
+#include <iterator>
 #include <type_traits>
 
 namespace tyloi::cuda {
@@ -32,6 +36,29 @@ private:
     std::vector<std::int64_t> widths_, offsets_;
     bool packed_ = false;
 };
+
+template<class States>
+std::vector<Tensor> batch_graph_storage(const States& states) {
+    std::vector<Tensor> result;
+    for (const auto* state : states) {
+        auto tensors = state->storage();
+        result.insert(result.end(), std::make_move_iterator(tensors.begin()), std::make_move_iterator(tensors.end()));
+    }
+    return result;
+}
+
+inline auto batch_graph_fixed_growth(Device device, bool timings, std::size_t tokens,
+        const RoutedGraphRequirements& experts) {
+    constexpr auto bytes_per_token = 3 * sizeof(std::int64_t);
+    if (tokens > std::numeric_limits<std::size_t>::max() / bytes_per_token)
+        throw std::overflow_error("batch graph input capacity overflow");
+    auto growth = DecodeWindow::fixed_growth(device, timings, false, 0);
+    const auto bytes = engine::prefill_budget_add(tokens * bytes_per_token, experts.peak_images);
+    growth.emplace_back(device, bytes);
+    growth.emplace_back(Device{kCPU}, bytes);
+    growth.insert(growth.end(), experts.tables.begin(), experts.tables.end());
+    return growth;
+}
 
 template<class Output, class Forward, class Restore>
 StepSequence<bool> record_batch_forward(DecodeWindow& window, DecodeStream& stream,

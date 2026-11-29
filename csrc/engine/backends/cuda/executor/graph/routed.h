@@ -21,6 +21,16 @@ namespace tyloi::cuda {
 template<class Bank, class Stage>
 using RoutedGraphStages = std::map<const Bank*, std::map<std::pair<int, std::int64_t>, std::shared_ptr<Stage>>>;
 
+inline void select_routed_graph_experts(std::span<const std::int64_t> ids, const void* layer,
+        std::int64_t experts, std::vector<std::int64_t>& missing, std::vector<std::int64_t>& hits,
+        const weights::RoutedResidentSnapshot* snapshot, std::vector<std::vector<std::int64_t>>* slots = nullptr) {
+    weights::group_routed_experts(ids, experts, missing, slots);
+    if (auto* profile = routed_replay_profile) profile->record_routes(layer, ids.size(), missing);
+    if (snapshot) weights::partition_resident_experts(missing, hits,
+        [&](std::int64_t expert) { return snapshot->ready(expert); }, slots);
+    else hits.clear();
+}
+
 struct RoutedHostBuffers {
     DenseTensor input, values, masks;
     float* mapped_input = nullptr;

@@ -341,18 +341,12 @@ struct TqMoeGraphStage {
         }
         if(mapped_routes && route_dtype==::tyloi::kInt32)
             std::copy_n(static_cast<const int32_t*>(route_data()),slots,widened_routes.data());
-        std::vector<int64_t> unique;
+        std::vector<int64_t> unique, hits;
         std::vector<std::vector<int64_t>> grouped;
-        tyloi::weights::group_routed_experts(routes_cpu(),banks[0]->experts,unique,
-            tokens==1 && !ready?nullptr:&grouped);
-        if (auto* profile = tyloi::cuda::routed_replay_profile)
-            profile->record_routes(banks[0].get(), slots, unique);
-        if (window && resident_table) {
-            std::vector<int64_t> hits;
-            tyloi::weights::partition_resident_experts(unique, hits,
-                [&](int64_t expert) { return resident_table->snapshot.ready(expert); }, &grouped);
-            if (!hits.empty()) banks[0]->cache->touch_resident(sources(), stream.device(), hits);
-        }
+        tyloi::cuda::select_routed_graph_experts(routes_cpu(), banks[0].get(), banks[0]->experts, unique, hits,
+            window && resident_table ? &resident_table->snapshot : nullptr,
+            tokens == 1 && !ready ? nullptr : &grouped);
+        if (!hits.empty()) banks[0]->cache->touch_resident(sources(), stream.device(), hits);
         // The next route publication follows the previous layer's last read.
         // Each window keeps only the currently routed layer's images alive.
         if (arena.slots) {

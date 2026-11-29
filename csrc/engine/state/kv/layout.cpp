@@ -59,6 +59,32 @@ std::int64_t kv_capacity(std::int64_t current, std::int64_t required, std::int64
     return capacity;
 }
 
+std::int64_t round_kv_capacity(int64_t rows, int64_t maximum, int64_t chunk) {
+    if (rows < 0 || maximum <= 0 || chunk <= 0)
+        throw std::invalid_argument("invalid KV capacity alignment");
+    rows = std::min(maximum, std::max<std::int64_t>(rows, 1));
+    const auto tail = rows % chunk;
+    return rows + (tail ? std::min(maximum - rows, chunk - tail) : 0);
+}
+
+std::int64_t kv_pass_capacity(int64_t cursor, int64_t tokens, int64_t reserve,
+        int64_t maximum, int64_t window) {
+    if (maximum <= 0 || cursor < 0 || cursor > maximum || tokens <= 0 || window < 0)
+        throw std::invalid_argument("invalid KV forward extent");
+    if (window) {
+        const auto base = std::min(window, maximum);
+        return base + std::min(tokens - 1, maximum - base);
+    }
+    const auto end = cursor + std::min(tokens, maximum - cursor);
+    return round_kv_capacity(std::max(end, reserve), maximum, 1024);
+}
+
+std::int64_t kv_window_history(int64_t cursor, int64_t window) {
+    if (cursor < 0 || window <= 0) throw std::invalid_argument("invalid KV window history");
+    // The next write consumes one row of the window.
+    return std::min(cursor, window - 1);
+}
+
 KvLayout kv_layout(int64_t batch, int64_t heads, int64_t capacity, int64_t head_dim,
                    bool ring, ScalarType dtype, KvQuantization quantization) {
     if (batch <= 0 || heads <= 0 || capacity < 0 || head_dim <= 0)

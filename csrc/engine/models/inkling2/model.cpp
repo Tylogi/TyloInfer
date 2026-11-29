@@ -6,6 +6,7 @@
 #include "engine/backends/cuda/executor/graph/batch.h"
 #include "engine/backends/cuda/executor/options.h"
 #include "engine/backends/cuda/executor/kv/memory.h"
+#include "engine/backends/cuda/executor/kv/read_ahead.h"
 #include "engine/backends/cuda/executor/recurrent_copy_batch.h"
 #include "engine/backends/cuda/kernels/attention/relative.h"
 #include "engine/backends/cuda/kernels/inkling2/attention.h"
@@ -201,11 +202,8 @@ std::size_t history_bytes(const Model& model, const Block& block, std::int64_t b
 
 std::int64_t capacity(const Model& model, const Block& block, std::int64_t position,
         std::int64_t tokens, std::int64_t reserve) {
-    const auto context = model.metadata().max_position_embeddings;
-    if (block.sliding) return std::min(context, model.config.window + tokens - 1);
-    const auto end = std::min(context, std::max(position + tokens, reserve));
-    constexpr std::int64_t allocation_chunk = 1024;
-    return std::min(context, ((end - 1) / allocation_chunk + 1) * allocation_chunk);
+    return state::kv_pass_capacity(position, tokens, reserve, model.metadata().max_position_embeddings,
+        block.sliding ? model.config.window : 0);
 }
 
 void ensure_cache(Layer& layer, const Model& model, const Block& block, std::int64_t batch,
@@ -215,7 +213,7 @@ void ensure_cache(Layer& layer, const Model& model, const Block& block, std::int
     const gpu::ResidentAllocationScope resident;
     if (cache.defined()) {
         cache = cache.ring
-            ? state::resize_ring_kv(cache, wanted, position, std::min(position, model.config.window - 1))
+            ? state::resize_ring_kv(cache, wanted, position, state::kv_window_history(position, model.config.window))
             : state::grow_kv(cache, wanted, position);
         return;
     }
@@ -366,7 +364,7 @@ TextSessionState Request::capture_text_session_state(const std::vector<std::int6
         saved.kind = HybridBlockSessionStateKind::AttentionConvolution;
         const auto& cache = layer.cache;
         if (cache.ring && cache.physical_key.size(2) > window) {
-            const auto compact = state::resize_ring_kv(cache, window, cursor, std::min(cursor, window - 1));
+            const auto compact = state::resize_ring_kv(cache, window, cursor, state::kv_window_history(cursor, window));
             saved.full_attention = capture_kv(compact, cursor, result.bytes, true);
         } else saved.full_attention = capture_kv(cache, cursor, result.bytes, true);
         saved.full_attention.destination = model.device;
@@ -730,8 +728,6 @@ Tensor Model::forward(Input input, State& state, const ForwardOptions& options) 
     return std::move(output.decoded.hidden);
 }
 
-std::vector<Tensor> batch_storage(std::span<Request* const> states);
-
 StepSequence<Decoded> capture_target(const Model& model, TargetGraphs& owner, std::vector<Request*> states,
         Tensor host, std::span<const std::int64_t> requested_reserve, bool raw, bool project_logits, RouteRows routes) {
     const auto device = model.device;
@@ -746,7 +742,7 @@ StepSequence<Decoded> capture_target(const Model& model, TargetGraphs& owner, st
     const auto key = std::tuple{rows, raw, project_logits, routes.offset, routes.total};
     const auto found = owner.cells.find(key);
     const bool rebuild = found == owner.cells.end() || found->second->reserves != reserves ||
-        found->second->states != states || !found->second->window.matches(batch_storage(states));
+        found->second->states != states || !found->second->window.matches(gpu::batch_graph_storage(states));
     if (rebuild) {
         gpu::RoutedGraphRequirements experts;
         for (std::size_t i = 0; i < states.front()->layers.size(); ++i) {
@@ -755,13 +751,7 @@ StepSequence<Decoded> capture_target(const Model& model, TargetGraphs& owner, st
                 co_return;
         }
         co_yield GraphPhase::ready;
-        auto growth = gpu::DecodeWindow::fixed_growth(device, gpu::options::layer_timings(), false, 0);
-        const auto input_bytes = 3 * std::size_t(rows) * sizeof(std::int64_t);
-        growth.emplace_back(device, input_bytes);
-        growth.emplace_back(Device{kCPU}, input_bytes);
-        growth.insert(growth.end(), experts.tables.begin(), experts.tables.end());
-        growth.emplace_back(device, experts.peak_images);
-        growth.emplace_back(Device{kCPU}, experts.peak_images);
+        auto growth = gpu::batch_graph_fixed_growth(device, gpu::options::layer_timings(), std::size_t(rows), experts);
         for (std::size_t lane = 0; lane < states.size(); ++lane) {
             Input input{.ids = ops::slice(host, 0, lane, lane + 1), .confirmed = verify ? 1 : 0};
             auto backing = states[lane]->growth(input, ForwardOptions{.kv_capacity = reserves[lane]});
@@ -787,7 +777,7 @@ StepSequence<Decoded> capture_target(const Model& model, TargetGraphs& owner, st
                     capacity(model, block, cursor, width, reserves[lane]), cursor);
             }
         std::erase_if(owner.cells, [](const auto& item) {
-            return !item.second->window.matches(batch_storage(item.second->states));
+            return !item.second->window.matches(gpu::batch_graph_storage(item.second->states));
         });
         auto cell = std::make_unique<TargetGraph>();
         cell->reserves = reserves;
@@ -828,7 +818,7 @@ StepSequence<Decoded> capture_target(const Model& model, TargetGraphs& owner, st
             return result;
         }, restore);
         while (auto step = record.next()) if (step.graph) co_yield *step.graph;
-        cell.window.retain(batch_storage(states));
+        cell.window.retain(gpu::batch_graph_storage(states));
         scope.reset();
         co_yield GraphPhase::installed;
         scope = stream.enter();
@@ -889,36 +879,26 @@ DenseTensor forward_layers(const Model& model, DenseTensor hidden, std::span<Req
     };
     const auto visits = requests.front()->layers.size();
     const auto tokens = hidden.size(1);
-    std::optional<gpu::ops::KvReadAhead> read_ahead;
+    std::vector<gpu::KvReadAhead::Planes> pinned_layers;
     if (model.kv_device.is_cpu() && hidden.size(0) == std::int64_t(requests.size()) && gpu::DecodeWindow::recording()) {
-        std::size_t slot_bytes = 0;
+        pinned_layers.resize(visits);
         for (std::size_t visit = 0; visit < visits; ++visit) {
+            auto& planes = pinned_layers[visit];
             const auto& block = model.visit(visit);
-            std::size_t stage = 0;
+            planes.reserve(2 * requests.size());
             for (std::size_t row = 0; row < requests.size(); ++row) {
                 const auto& cache = requests[row]->layers[visit].cache;
-                const auto rows = std::max(cache.defined() ? cache.physical_key.size(2) : 0,
-                    capacity(model, block, cursors[row], tokens, reserves[row]));
-                const auto plane = state::kv_bytes(1, block.kv_heads, rows, model.kv_width, block.sliding, model.kv_dtype) / 2;
-                stage += 2 * ((plane + 15) & ~std::size_t{15});
+                if (!cache.defined() || cache.physical_key.size(2) <
+                        capacity(model, block, cursors[row], tokens, reserves[row])) {
+                    planes.clear();
+                    break;
+                }
+                planes.push_back(cache.physical_key.dense());
+                planes.push_back(cache.physical_value.dense());
             }
-            slot_bytes = std::max(slot_bytes, stage);
         }
-        read_ahead.emplace(model.device, slot_bytes);
-        if (!*read_ahead) read_ahead.reset();
     }
-    const auto stage = [&](std::size_t visit) {
-        std::array<DenseTensor, 2 * max_decode_rows> incoming;
-        const auto& block = model.visit(visit);
-        for (std::size_t row = 0; row < requests.size(); ++row) {
-            auto& layer = requests[row]->layers[visit];
-            ensure_cache(layer, model, block, 1, capacity(model, block, cursors[row], tokens, reserves[row]), cursors[row]);
-            incoming[2*row] = layer.cache.physical_key.dense();
-            incoming[2*row+1] = layer.cache.physical_value.dense();
-        }
-        read_ahead->submit(std::span<const DenseTensor>{incoming.data(), 2 * requests.size()});
-    };
-    if (read_ahead) stage(0);
+    gpu::KvReadAhead read_ahead(model.device, pinned_layers);
 
     std::vector<DenseTensor> depth, prelude_depth, previous_depth;
     DenseTensor prelude, previous_output;
@@ -967,12 +947,7 @@ DenseTensor forward_layers(const Model& model, DenseTensor hidden, std::span<Req
         }
         for (std::size_t row = 0; row < verification.size(); ++row) journal_store[row] = &verification[row].layers[i];
         const std::span<LayerJournal* const> journals{journal_store.data(), verification.size()};
-        const auto staged = [&] {
-            if (!read_ahead) return std::vector<DenseTensor>{};
-            auto ready = read_ahead->take(int(i));
-            if (i + 1 < visits) stage(i + 1);
-            return ready;
-        };
+        const auto staged = [&] { return read_ahead.take(i); };
         auto current = attention(std::span<Layer* const>{layers.data(), layers.size()},
             std::span<const std::int64_t>{cursors.data(), layers.size()}, model, block, inputs,
             repeated, positions, cache_positions, lengths, reserves, journals, staged);
@@ -1216,7 +1191,7 @@ void ContinuousBatch::activate(BatchState& row) {
     for (auto& layer : state.layers) {
         auto& cache = layer.cache;
         if (cache.ring && cache.physical_key.size(2) > window)
-            cache = state::resize_ring_kv(cache, window, position, std::min(position, window - 1));
+            cache = state::resize_ring_kv(cache, window, position, state::kv_window_history(position, window));
     }
 }
 
@@ -1261,15 +1236,6 @@ Tensor ContinuousBatch::decode(std::span<const BatchRow> rows, Tensor ids, const
     return logits;
 }
 
-std::vector<Tensor> batch_storage(std::span<Request* const> states) {
-    std::vector<Tensor> owners;
-    for (const auto* state : states) {
-        const auto storage = state->storage();
-        owners.insert(owners.end(), storage.begin(), storage.end());
-    }
-    return owners;
-}
-
 StepSequence<std::unique_ptr<Batch::Plan>> ContinuousBatch::plan(std::span<const BatchRow> rows, bool greedy) {
     if (!config_.graph || !mfq_cuda_graph_capture_supported()) co_return;
     auto states = active(rows);
@@ -1280,7 +1246,7 @@ StepSequence<std::unique_ptr<Batch::Plan>> ContinuousBatch::plan(std::span<const
     for (const auto* state : states) reserves.push_back(full == model_.weights.end() ? 0 :
         capacity(model_, *full, state->position(), 1, config_.forward.kv_capacity));
     const auto reuse = graph_ && graph_greedy_ == greedy && graph_states_ == states && graph_reserves_ == reserves &&
-        graph_->matches(batch_storage(states));
+        graph_->matches(gpu::batch_graph_storage(states));
     gpu::RoutedGraphRequirements experts;
     if (!reuse) {
         if (!batch_graph_has_runway(rows, config_.minimum)) co_return;
@@ -1297,13 +1263,8 @@ StepSequence<std::unique_ptr<Batch::Plan>> ContinuousBatch::plan(std::span<const
     result->greedy = greedy;
     result->rebuild = !reuse;
     if (!reuse) {
-        result->growth = gpu::DecodeWindow::fixed_growth(model_.device, gpu::options::layer_timings(), false, 0);
-        const auto metadata_bytes = 3 * result->states.size() * sizeof(std::int64_t);
-        result->growth.emplace_back(model_.device, metadata_bytes);
-        result->growth.emplace_back(Device{kCPU}, metadata_bytes);
-        result->growth.insert(result->growth.end(), experts.tables.begin(), experts.tables.end());
-        result->growth.emplace_back(model_.device, experts.peak_images);
-        result->growth.emplace_back(Device{kCPU}, experts.peak_images);
+        result->growth = gpu::batch_graph_fixed_growth(model_.device, gpu::options::layer_timings(),
+            result->states.size(), experts);
         for (std::size_t i = 0; i < result->states.size(); ++i) {
             const auto* state = result->states[i];
             const auto growth = state->growth_rows(1, 1, result->reserves[i]);
@@ -1365,7 +1326,7 @@ StepSequence<std::optional<Tensor>> ContinuousBatch::capture(std::span<const Bat
                 return gpu::batch_graph_readout(std::move(logits), greedy);
             }, restore);
             while (auto step = recording.next()) if (step.graph) co_yield *step.graph;
-            graph_->retain(batch_storage(states));
+            graph_->retain(gpu::batch_graph_storage(states));
             ++captures_;
         } catch (...) {
             clear();

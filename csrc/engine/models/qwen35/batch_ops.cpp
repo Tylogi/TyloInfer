@@ -27,15 +27,6 @@ void add(BatchGrowth& result, Device device, std::size_t bytes) {
     }
 }
 
-std::vector<Tensor> storage(const std::vector<State*>& states) {
-    std::vector<Tensor> result;
-    for (const auto* state:states) {
-        auto values=state->storage();
-        result.insert(result.end(),values.begin(),values.end());
-    }
-    return result;
-}
-
 class CudaBatch final : public Batch {
     enum class Readout { logits, greedy, verification };
     struct GraphPlan final : Plan {
@@ -324,7 +315,7 @@ StepSequence<CudaBatch::Output> CudaBatch::execute(std::vector<State*> states, s
     if (!rebuild) {
         // Admission and page growth can change backing after the layout check.
         const auto* cell = recorded_cell(states, layout);
-        if (!cell || !cell->window->matches(storage(states))) {
+        if (!cell || !cell->window->matches(cuda::batch_graph_storage(states))) {
             if (remaining < config_.minimum) co_return;
             rebuild = true;
             co_yield GraphPhase::ready;
@@ -390,7 +381,7 @@ StepSequence<CudaBatch::Output> CudaBatch::execute(std::vector<State*> states, s
                 cell.window->retain_result(output.raw);
                 cell.window->retain_result(output.logits);
             }
-            cell.window->retain(storage(states));
+            cell.window->retain(cuda::batch_graph_storage(states));
             ++captures_;
             capture_ms_ += cell.window->capture_ms();
         } catch (...) {

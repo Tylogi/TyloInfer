@@ -202,20 +202,15 @@ struct Model final : CausalModel {
     std::unique_ptr<Batch> make_batch(const BatchConfig&) const override;
 };
 
-std::int64_t round_capacity(std::int64_t rows, std::int64_t limit, std::int64_t chunk) {
-    return std::min(limit, (rows - 1) / chunk * chunk + chunk);
-}
-
 std::int64_t kv_capacity(const Model& model, const Block& block, std::int64_t cursor,
         std::int64_t tokens, std::int64_t reserve) {
-    const auto limit = model.metadata().max_position_embeddings;
-    if (block.attention == Block::sliding) return std::min(limit, model.config.window + tokens - 1);
-    return round_capacity(std::min(limit, std::max(cursor + tokens, reserve)), limit, 1024);
+    return state::kv_pass_capacity(cursor, tokens, reserve, model.metadata().max_position_embeddings,
+        block.attention == Block::sliding ? model.config.window : 0);
 }
 
 std::int64_t index_capacity(const Config& config, std::int64_t planned) {
     const auto group = config.group_size;
-    return round_capacity((planned + group - 1) / group,
+    return state::round_kv_capacity((planned + group - 1) / group,
         (config.metadata.max_position_embeddings + group - 1) / group, 256);
 }
 
@@ -227,12 +222,8 @@ void grow(DenseTensor& storage, std::int64_t batch, std::int64_t wanted, std::in
     const gpu::ResidentAllocationScope resident;
     auto grown = gpu::empty({batch, wanted, width}, options);
     if (storage.defined() && current > 0) {
-        if (window > 0) {
-            grown = state::copy_ring_rows(grown, storage, 1, current, std::min(current, window - 1)).dense();
-        } else {
-            const auto length = std::min(current, storage.size(1));
-            grown.narrow(1, 0, length).copy_(storage.narrow(1, 0, length));
-        }
+        const auto keep = window > 0 ? state::kv_window_history(current, window) : std::min(current, storage.size(1));
+        grown = state::copy_ring_rows(grown, storage, 1, window > 0 ? current : keep, keep).dense();
     }
     storage = std::move(grown);
 }
@@ -1283,11 +1274,7 @@ public:
                         result->states.size() * width, moe->top_k, 1, &experts)) co_return;
             }
             co_yield GraphRequest{GraphPhase::ready};
-            result->growth = gpu::DecodeWindow::fixed_growth(model_.device, false, false, 0);
-            const auto bytes = 3 * result->states.size() * width * sizeof(std::int64_t);
-            result->growth.emplace_back(model_.device, bytes + experts.peak_images);
-            result->growth.emplace_back(Device{kCPU}, bytes + experts.peak_images);
-            result->growth.insert(result->growth.end(), experts.tables.begin(), experts.tables.end());
+            result->growth = gpu::batch_graph_fixed_growth(model_.device, false, result->states.size() * width, experts);
             for (const auto* state : result->states) {
                 const auto growth = state->growth_rows(1, width, reserved);
                 result->growth.insert(result->growth.end(), growth.begin(), growth.end());

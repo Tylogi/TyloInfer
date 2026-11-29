@@ -421,6 +421,7 @@ set(TYLOINFER_CUDA_EXECUTION_SOURCES
     ${PROJECT_SOURCE_DIR}/engine/backends/cuda/executor/executor.cpp
     ${PROJECT_SOURCE_DIR}/engine/backends/cuda/executor/route_stats.cpp
     ${PROJECT_SOURCE_DIR}/engine/backends/cuda/executor/kv/memory.cpp
+    ${PROJECT_SOURCE_DIR}/engine/backends/cuda/executor/kv/read_ahead.cpp
     ${PROJECT_SOURCE_DIR}/engine/backends/cuda/executor/kv/allocation.cpp
     ${PROJECT_SOURCE_DIR}/engine/backends/cuda/executor/qsa/ram_cache.cpp
     ${PROJECT_SOURCE_DIR}/engine/backends/cuda/executor/qsa/tq_cache.cpp

@@ -92,10 +92,8 @@ tyloi::state::KvView tyloi::state::grow_kv(
     auto result = allocate_kv(cache.batch, cache.heads, capacity, cache.head_dim,
         false, key.device(), cache.dtype, cache.quantization, key.is_cpu() && key.dense().options().pinned());
     if (keep) {
-        auto next_key = ops::update_slice(result.physical_key, ops::slice(key, 2, 0, keep), 2, 0);
-        auto next_value = ops::update_slice(result.physical_value, ops::slice(value, 2, 0, keep), 2, 0);
-        result.physical_key = std::move(next_key);
-        result.physical_value = std::move(next_value);
+        result.physical_key = copy_ring_rows(std::move(result.physical_key), key, 2, keep, keep);
+        result.physical_value = copy_ring_rows(std::move(result.physical_value), value, 2, keep, keep);
     }
     return result;
 }

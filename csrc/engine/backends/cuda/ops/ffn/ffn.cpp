@@ -305,14 +305,8 @@ struct IndexedExperts {
         workspace->clear_images();
         const auto* ids = host_ids.data_ptr<std::int32_t>();
         route_ids.assign(ids, ids + host_ids.numel());
-        weights::group_routed_experts(route_ids, banks[0]->experts, selected);
-        if (auto* profile = cuda::routed_replay_profile)
-            profile->record_routes(banks[0], route_ids.size(), selected);
-        resident_routes.clear();
-        if (replay && resident_table) {
-            weights::partition_resident_experts(selected, resident_routes,
-                [&](std::int64_t expert) { return resident_table->snapshot.ready(expert); });
-        }
+        cuda::select_routed_graph_experts(route_ids, banks[0], banks[0]->experts, selected, resident_routes,
+            replay && resident_table ? &resident_table->snapshot : nullptr);
     }
 
     bool load_gate_up(bool replay = false) {

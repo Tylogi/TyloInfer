@@ -1267,10 +1267,8 @@ tyloi::StepSequence<Qwen4BatchDecodeGraph::Output> Qwen4BatchDecodeGraph::run(
     plan.attention->materialize();
     const bool fresh = !plan.capacities.empty();
     if (plan.rebuild) {
-        auto fixed = DecodeWindow::fixed_growth(device, ::tyloi::cuda::options::layer_timings(), false, 0);
-        add_expert_growth(fixed, device, plan.experts);
-        add_growth(fixed, device, host_ids.nbytes(), 3);
-        add_growth(fixed, Device(kCPU), host_ids.nbytes(), 3);
+        auto fixed = batch_graph_fixed_growth(device, ::tyloi::cuda::options::layer_timings(),
+            std::size_t(host_ids.numel()), plan.experts);
         for (std::size_t i = 0; i < model.layers.size(); ++i) {
             const auto& layer = *model.layers[i];
             for (std::size_t row = 0; row < requests.size(); ++row) {

@@ -51,6 +51,11 @@ struct KvLayout {
 
 std::int64_t kv_capacity(std::int64_t current, std::int64_t required, std::int64_t maximum);
 
+std::int64_t round_kv_capacity(std::int64_t rows, std::int64_t maximum, std::int64_t chunk);
+std::int64_t kv_pass_capacity(std::int64_t cursor, std::int64_t tokens, std::int64_t reserve,
+    std::int64_t maximum, std::int64_t window);
+std::int64_t kv_window_history(std::int64_t cursor, std::int64_t window);
+
 // Zero capacity plans an empty initial cache without allocating device storage.
 KvLayout kv_layout(std::int64_t batch, std::int64_t heads, std::int64_t capacity,
     std::int64_t head_dim, bool ring, ScalarType dtype, KvQuantization quantization = {});

@@ -30,3 +30,13 @@ DenseTensor mma_reduce_gated(const DenseTensor& partial_output, const DenseTenso
     int blocks_per_tile, int query_columns, int head_columns);
 
 } // namespace mfq_selected_attention
+
+namespace tyloi::cuda::attention {
+
+// The cache holds both K and the leading V columns. Supply either explicit
+// token indices or device positions and a window. Ring positions are logical.
+DenseTensor latent_cache_attention(const DenseTensor& query, const DenseTensor& cache,
+    const DenseTensor& sinks, std::int64_t value_width, double scale, const DenseTensor& choices,
+    const DenseTensor& positions = {}, std::int64_t window = 0, bool ring = false);
+
+} // namespace tyloi::cuda::attention
