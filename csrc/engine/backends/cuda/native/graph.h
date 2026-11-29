@@ -44,6 +44,7 @@ private:
     std::vector<std::shared_ptr<Context>> shared_contexts_;
     cudaGraph_t graph_ = nullptr;
     cudaGraphExec_t executable_ = nullptr;
+    bool capture_active_ = false;
     bool shared_pool_ = false;
     bool shared_capture_active_ = false;
 };

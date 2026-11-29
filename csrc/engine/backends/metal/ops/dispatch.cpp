@@ -179,7 +179,7 @@ Tensor prepare_linear_decode_rows(std::span<const state::RecurrentView>,
         std::int64_t, std::int64_t, std::int64_t, std::int64_t) { return {}; }
 std::optional<LinearDecode> linear_decode(const Tensor&, const Tensor&, const Tensor&, const Tensor&,
         Tensor&, Tensor&, Tensor&, const Tensor&, const Tensor&, const Tensor&, const Tensor&, const Tensor&,
-        std::int64_t, std::int64_t, std::int64_t, double, bool, bool, bool, const Tensor&) {
+        std::int64_t, std::int64_t, std::int64_t, double, bool, bool, bool, const Tensor&, bool) {
     return std::nullopt;
 }
 std::vector<Tensor> project_group_rms(const Tensor&, const Tensor&, std::span<const Tensor>,

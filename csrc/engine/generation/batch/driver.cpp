@@ -3,6 +3,7 @@
 #include "engine/executor.h"
 #include "engine/generation/decode.h"
 #include "engine/generation/prefill/budget.h"
+#include "engine/ops/ops.h"
 #include "engine/weights/cache/cache.h"
 #include "engine/weights/cache/workspace.h"
 #include "engine/weights/moe/residency/retention.h"
@@ -67,13 +68,20 @@ void submit_batch(Executor& executor, std::span<const models::Decoded> outputs,
 
 std::vector<models::Decoded> prefill_batch(models::Batch& batch, Executor& executor, weights::Cache& weights,
         Budget& budget, Device device, std::vector<models::BatchState*> states, std::vector<Tensor> ids,
-        std::span<const models::VerificationRow> verification, weights::Loan* prefill_loan) {
+        std::span<const models::VerificationRow> verification, weights::Loan* prefill_loan,
+        std::optional<std::size_t>* deferred_workspace) {
     Capture capture(executor,weights,budget,device);
     auto work=executor.work();
     std::unique_ptr<weights::Loan> loan;
     StepSequence<std::vector<models::Decoded>> job;
     std::optional<std::vector<models::Decoded>> result;
     try {
+        auto profile = [&] {
+            if (!verification.empty()) return ops::ProfileCapture(false);
+            std::int64_t tokens = 0;
+            for (const auto& input : ids) tokens += input.numel();
+            return ops::ProfileCapture::prefill_once(tokens);
+        }();
         job = verification.empty() ? batch.prefill(states, std::move(ids))
                                    : batch.verify(states, std::move(ids), verification);
         for(;;) {
@@ -89,7 +97,7 @@ std::vector<models::Decoded> prefill_batch(models::Batch& batch, Executor& execu
             if(!step)break;
             if(step.state!=StepState::advanced || result)throw std::logic_error("invalid batch prefill event");
             if(step.layer)work->step(*step.layer);
-            else if(step.graph)capture.step(*step.graph);
+            else if(step.graph)capture.step(*step.graph, false, deferred_workspace);
             else if(step.workspace) {
                 const auto request=*step.workspace;
                 if(request.bytes) {
@@ -159,8 +167,8 @@ std::unique_ptr<models::Batch::Plan> plan_batch(models::Batch& batch, Executor& 
 std::optional<Tensor> capture_batch(models::Batch& batch, Executor& executor,
         weights::Cache& weights, Budget& budget, Device device, const std::vector<models::BatchRow>& rows,
         const Tensor& host_ids, bool greedy, const models::Batch::Plan& plan, bool needs_routed_restore,
-        std::optional<std::size_t>* deferred_workspace) {
-    Capture capture(executor,weights,budget,device);
+        std::optional<std::size_t>* deferred_workspace, std::optional<std::size_t> dense_replay_growth) {
+    Capture capture(executor,weights,budget,device,dense_replay_growth);
     StepSequence<std::optional<Tensor>> job;
     std::optional<std::optional<Tensor>> result;
     try {

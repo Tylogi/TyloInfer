@@ -20,6 +20,25 @@ namespace tyloi::cpu::gguf {
 namespace simd {
 void q2_project(const Projection&,const void* const*,int,float* const*,int,int,int);
 }
+#if defined(TYLOINFER_GGUF_CPU_IQ3_REGISTER)
+static bool iq3_register_available() noexcept {
+    static const bool supported=[] {
+        if(!available())return false;
+#if defined(_MSC_VER)
+        if((_xgetbv(0)&0xe6)!=0xe6)return false;
+        int r[4];__cpuidex(r,7,0);
+        // BMI2, AVX-512 F/DQ/CD/BW/VL, and VBMI.
+        constexpr unsigned required=(1u<<8)|(1u<<16)|(1u<<17)|(1u<<28)|(1u<<30)|(1u<<31);
+        return (unsigned(r[1])&required)==required && (r[2]&(1<<1));
+#else
+        return __builtin_cpu_supports("avx512vbmi") && __builtin_cpu_supports("avx512bw") &&
+            __builtin_cpu_supports("avx512dq") && __builtin_cpu_supports("avx512vl") &&
+            __builtin_cpu_supports("bmi2");
+#endif
+    }();
+    return supported;
+}
+#endif
 bool available() noexcept {
     static const bool result=[] {
 #if defined(TYLOINFER_GGUF_CPU_AVX2) && defined(_MSC_VER)
@@ -156,10 +175,15 @@ void quantize_hidden(const float* x,void* y,int n,int type) {
 ProjectionDispatch projection_dispatch() {
     const auto* isa=std::getenv("TYLOINFER_GGUF_CPU_ISA");
     const bool wide=isa && std::strcmp(isa,"avx512")==0 && avx512_available();
+    const bool allow_wide=!isa || std::strcmp(isa,"avx2")!=0;
     const auto* trace=std::getenv("TYLOINFER_TRACE_KERNEL_DISPATCH");
     const auto* vnni=std::getenv("TYLOINFER_GGUF_CPU_VNNI");
-    const bool use_vnni=(!isa || std::strcmp(isa,"avx2")!=0) && (!vnni || vnni[0]!='0') && simd::vnni_encoding()!=0;
-    return {wide,trace && trace[0]=='1',use_vnni};
+    const bool use_vnni=allow_wide && (!vnni || vnni[0]!='0') && simd::vnni_encoding()!=0;
+    bool use_iq3_register=false;
+#if defined(TYLOINFER_GGUF_CPU_IQ3_REGISTER)
+    use_iq3_register=allow_wide && iq3_register_available();
+#endif
+    return {wide,trace && trace[0]=='1',use_vnni,use_iq3_register};
 }
 void project(const Projection& p,const void* const* input,int tokens,float* const* output,int begin,int end) {
     project(p,input,tokens,output,begin,end,projection_dispatch());
@@ -171,6 +195,19 @@ void project(const Projection& p,const void* const* input,int tokens,float* cons
     const int variant=dispatch.vnni && simd::vnni_encoding()?simd::kIq256Vnni:0;
     if(input_supported(p.type)) {
         (void)input_bytes(p.columns);
+#if defined(TYLOINFER_GGUF_CPU_IQ3_REGISTER)
+        if(dispatch.iq3_register && (p.type==GGML_TYPE_IQ3_XXS || p.type==GGML_TYPE_IQ3_S) &&
+           iq3_register_available() && simd::iq3_register_rows(p.type,p.data,p.row_bytes,p.columns,
+               input,tokens,output,begin,end)) {
+            if(dispatch.trace) {
+                static std::atomic<unsigned> seen{0};
+                const unsigned bit=p.type==GGML_TYPE_IQ3_XXS?1u:2u;
+                if(!(seen.load(std::memory_order_relaxed)&bit) && !(seen.fetch_or(bit,std::memory_order_relaxed)&bit))
+                    std::fprintf(stderr,"native_gguf_cpu_rows actual_match=1 format=%d isa=avx512_iq3_register\n",p.type);
+            }
+            return;
+        }
+#endif
 #if defined(TYLOINFER_GGUF_CPU_AVX2)
         // Wider vectors did not consistently win in the complete host lane.
         // Keep explicit ISA comparison available without changing its default.

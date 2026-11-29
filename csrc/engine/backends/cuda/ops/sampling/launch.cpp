@@ -27,15 +27,17 @@ struct TopKWorkspace {
 
 TopKWorkspace top_k_workspace(int vocabulary, int rows, std::int64_t top_k) {
     const char* radix_env = tyloi::cuda::env_lookup("TYLOINFER_SAMPLE_RADIX_TOPK");
-    const bool radix = rows == 1 && top_k <= SAMPLE_RADIX_MAX_TOP_K && (!radix_env || radix_env[0] != '0');
-    const char* key_env = radix ? tyloi::cuda::env_lookup("TYLOINFER_SAMPLE_RADIX_KEYS") : nullptr;
-    const bool keys = radix && (!key_env || key_env[0] != '0');
+    const bool radix_candidate = rows > 0 && rows <= 65535 && top_k <= SAMPLE_RADIX_MAX_TOP_K &&
+        (!radix_env || radix_env[0] != '0');
+    const char* key_env = radix_candidate ? tyloi::cuda::env_lookup("TYLOINFER_SAMPLE_RADIX_KEYS") : nullptr;
+    const bool keys = radix_candidate && (!key_env || key_env[0] != '0');
+    const bool radix = radix_candidate && (keys || rows == 1);
     const char* item_env = keys ? tyloi::cuda::env_lookup("TYLOINFER_SAMPLE_RADIX_ITEMS") : nullptr;
     const int requested = item_env ? std::atoi(item_env) : (vocabulary <= 8192 ? 1 : vocabulary <= 65536 ? 4 : 8);
     const int items = requested == 8 ? 8 : requested == 1 ? 1 : 4;
     const int span = keys ? SAMPLE_BD * items : SAMPLE_BD;
     const auto blocks = (vocabulary - 1) / span + 1;
-    return {radix, keys, items, radix ? std::int64_t(blocks) * top_k : 0};
+    return {radix, keys, items, radix ? std::int64_t(blocks) * top_k * rows : 0};
 }
 }
 
@@ -145,17 +147,12 @@ static ::tyloi::DenseTensor sample_top_k_compact_impl(
     return sample_top_k_compact_impl<true>(std::move(logits),top_k,enabled,std::move(output));
 }
 
-::tyloi::DenseTensor sample_top_k_top_p_cuda(
-    ::tyloi::DenseTensor logits,
-    ::tyloi::DenseTensor random,
-    double temperature,
-    int64_t top_k,
-    double top_p)
+namespace {
+void sample_top_k_top_p_into(const ::tyloi::DenseTensor& logits, const float* random,
+    int64_t* output, double temperature, int64_t top_k, double top_p)
 {
     if (!(logits.is_cuda() && logits.is_contiguous()))
         throw std::runtime_error("sample_top_k_top_p: logits must be cuda contiguous");
-    if (!(random.is_cuda() && random.is_contiguous() && random.scalar_type() == ::tyloi::kFloat32))
-        throw std::runtime_error("sample_top_k_top_p: random must be cuda contiguous f32");
     if (!(logits.dim() == 2))
         throw std::runtime_error("sample_top_k_top_p: logits must be [B,V]");
     if (!(logits.scalar_type() == ::tyloi::kFloat32 ||
@@ -164,14 +161,10 @@ static ::tyloi::DenseTensor sample_top_k_compact_impl(
         throw std::runtime_error("sample_top_k_top_p: logits dtype must be f32, f16, or bf16");
     int B = (int)logits.size(0);
     int V = (int)logits.size(1);
-    if (!(random.numel() == B))
-        throw std::runtime_error("sample_top_k_top_p: random length must match B");
     if (!(temperature > 0.0))
         throw std::runtime_error("sample_top_k_top_p: temperature must be > 0");
     if (!(top_k > 0 && top_k <= V && top_k <= SAMPLE_MAX_TOP_K))
         throw std::runtime_error("sample_top_k_top_p: top_k must be in [1, min(V,1024)]");
-    auto out = ::tyloi::cuda::empty({B}, logits.options().dtype(::tyloi::kInt64));
-
     const auto [radix, keys, items, capacity] = top_k_workspace(V, B, top_k);
     const char* bitonic_env = keys ? tyloi::cuda::env_lookup("TYLOINFER_SAMPLE_KEY_BITONIC") : nullptr;
     const bool bitonic = !bitonic_env || bitonic_env[0] != '0';
@@ -184,11 +177,43 @@ static ::tyloi::DenseTensor sample_top_k_compact_impl(
             d = ::tyloi::cuda::empty({capacity}, b.options());
         }
     }
-    tyloi::cuda::sampling_raw::topk(logits.data_ptr(), random.data_ptr<float>(), out.data_ptr<int64_t>(),
+    tyloi::cuda::sampling_raw::topk(logits.data_ptr(), random, output,
         a.defined() ? a.data_ptr() : nullptr, b.defined() ? b.data_ptr() : nullptr,
         c.defined() ? c.data_ptr() : nullptr, d.defined() ? d.data_ptr() : nullptr,
         B, V, int(top_k), float(temperature), float(top_p), radix, keys, items, bitonic, sample_type(logits), mfq_current_cuda_stream());
-    return out;
+}
+} // namespace
+
+::tyloi::DenseTensor sample_top_k_top_p_cuda(::tyloi::DenseTensor logits, ::tyloi::DenseTensor random,
+        double temperature, int64_t top_k, double top_p) {
+    if (!random.is_cuda() || random.device() != logits.device() || !random.is_contiguous() ||
+        random.scalar_type() != ::tyloi::kFloat32 || random.numel() != logits.size(0))
+        throw std::runtime_error("sample_top_k_top_p: random must be contiguous CUDA f32 [B]");
+    auto output = ::tyloi::cuda::empty({logits.size(0)}, logits.options().dtype(::tyloi::kInt64));
+    sample_top_k_top_p_into(logits, random.data_ptr<float>(), output.data_ptr<int64_t>(),
+        temperature, top_k, top_p);
+    return output;
+}
+
+bool sample_top_k_top_p_host_cuda(const ::tyloi::DenseTensor& logits, const ::tyloi::DenseTensor& random,
+        const ::tyloi::DenseTensor& output, double temperature, int64_t top_k, double top_p) {
+    if (!random.is_cpu() || !output.is_cpu() || !random.options().pinned() || !output.options().pinned() ||
+        !random.is_contiguous() || !output.is_contiguous() || random.scalar_type() != ::tyloi::kFloat32 ||
+        output.scalar_type() != ::tyloi::kInt64 || random.numel() != logits.size(0) ||
+        output.numel() != logits.size(0))
+        throw std::runtime_error("sample_top_k_top_p: mapped buffers must be pinned f32 and int64 [B]");
+    const MfqCudaGuard guard(logits.get_device());
+    void* random_alias = nullptr;
+    void* output_alias = nullptr;
+    if (cudaHostGetDevicePointer(&random_alias, random.data_ptr(), 0) != cudaSuccess ||
+        cudaHostGetDevicePointer(&output_alias, output.data_ptr(), 0) != cudaSuccess) {
+        (void)cudaGetLastError();
+        return false;
+    }
+    sample_top_k_top_p_into(logits, static_cast<const float*>(random_alias), static_cast<int64_t*>(output_alias),
+        temperature, top_k, top_p);
+    TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(mfq_current_cuda_stream()));
+    return true;
 }
 
 void sample_token_counts_add_cuda(::tyloi::DenseTensor counts, ::tyloi::DenseTensor tokens)

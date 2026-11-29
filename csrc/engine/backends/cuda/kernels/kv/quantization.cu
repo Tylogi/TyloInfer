@@ -106,7 +106,14 @@ __device__ float code(const uint32_t* row,int d,int bits,const float* centers) {
 template<class Output> __global__ void decode_kernel(const uint32_t* input,Output* out,const float* centers,const float* signs,
         int d,int w,int bits,int input_stride,int output_stride,int capacity=0,const int32_t* lengths=nullptr) {
     const int lane=threadIdx.x,row=blockIdx.x;
-    if(lengths && row%capacity>=lengths[row/capacity])return;
+    if (lengths) {
+        const auto index = row % capacity;
+        if (index >= lengths[row / capacity]) {
+            // Masked attention lanes can still gather their row zero.
+            if (index == 0 && lane < d) out[int64_t(row) * output_stride + lane] = Output(0.0f);
+            return;
+        }
+    }
     __shared__ float work[1024];
     const auto* source=input+int64_t(row)*input_stride;
     work[lane]=code(source,lane,bits,centers);__syncthreads();
@@ -297,7 +304,8 @@ DenseTensor cuda_kv_encode_latent(const DenseTensor& source, int latent, int rot
     return output;
 }
 
-DenseTensor cuda_kv_decode_latent(const DenseTensor& source, int latent, int rotary, int bits, const DenseTensor& lengths) {
+DenseTensor cuda_kv_decode_latent(const DenseTensor& source, int latent, int rotary, int bits,
+        const DenseTensor& lengths) {
     const auto latent_words = cuda_kv_packed_width(latent, bits);
     const auto packed = latent_words + cuda_kv_packed_width(rotary, bits);
     if (!source.is_cuda() || source.dim() < 2 || source.scalar_type() != kInt32 ||
@@ -305,9 +313,11 @@ DenseTensor cuda_kv_decode_latent(const DenseTensor& source, int latent, int rot
         throw std::invalid_argument("invalid packed latent KV input");
     const auto rows = source.numel() / packed;
     if (rows > std::numeric_limits<int>::max()) throw std::overflow_error("latent KV decode grid overflow");
-    if(lengths.defined() && (source.dim()!=3 || lengths.device()!=source.device() || lengths.dim()!=1 ||
-            lengths.scalar_type()!=kInt32 || !lengths.is_contiguous() || lengths.size(0)!=source.size(0)))
-        throw std::invalid_argument("invalid latent KV populated lengths");
+    const bool bounded = lengths.defined();
+    if (bounded && (source.dim() != 3 || source.size(1) > std::numeric_limits<int>::max() ||
+            lengths.device() != source.device() || lengths.scalar_type() != kInt32 ||
+            !lengths.is_contiguous() || lengths.dim() != 1 || lengths.size(0) != source.size(0)))
+        throw std::invalid_argument("invalid latent KV row lengths");
     MfqCudaGuard guard(source.get_device());
     const auto width = latent + rotary;
     auto shape = source.sizes().vec();
@@ -319,7 +329,7 @@ DenseTensor cuda_kv_decode_latent(const DenseTensor& source, int latent, int rot
         decode_kernel<<<unsigned(rows), rotation, 0, mfq_get_current_cuda_stream()>>>(
             source.data_ptr<uint32_t>() + input_offset, output.data_ptr<__half>() + output_offset,
             table.centers.data_ptr<float>(), table.signs.data_ptr<float>(), dim, rotation, bits, packed, width,
-            lengths.defined()?int(source.size(1)):0,lengths.defined()?lengths.data_ptr<int32_t>():nullptr);
+            bounded ? int(source.size(1)) : 0, bounded ? lengths.data_ptr<int32_t>() : nullptr);
         TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
     };
     if (rows) {

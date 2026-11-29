@@ -151,6 +151,32 @@ void check_dense_target_hidden() {
         require(rejected,"Dense DFlash2 accepted missing target layers");
         ++cases;
     }
+    const auto options = tyloi::TensorOptions().device(device).dtype(tyloi::kFloat32);
+    const std::array<std::int64_t, 4> offsets{0, 6, 8, 13};
+    const std::array<std::uint8_t, 3> selected{1, 0, 1};
+    const auto hidden = tyloi::cuda::arange(13 * 16, options).reshape({1, 13, 16});
+    for (std::int64_t tail : {0, 3}) {
+        tyloi::models::PackedTargetTaps packed(layers, 2, device, offsets, tail, selected);
+        for (const auto layer : layers) packed.capture(layer, hidden + float(layer));
+        const auto result = packed.finish();
+        for (std::size_t lane = 0; lane < selected.size(); ++lane) {
+            const auto actual = packed.row(result, lane);
+            if (tail && !selected[lane]) {
+                require(!actual, "target taps retained an ordinary prompt");
+                continue;
+            }
+            const auto end = offsets[lane + 1];
+            const auto count = tail ? std::min(tail, end - offsets[lane]) : end - offsets[lane];
+            auto view = hidden.narrow(1, end - count, count).reshape({1, count, 2, 8});
+            const auto average = (view.select(2, 0) + view.select(2, 1)) * 0.5;
+            std::vector<tyloi::DenseTensor> expected;
+            for (const auto layer : layers) expected.push_back(average + float(layer));
+            const auto reference = tyloi::cuda::cat(expected, -1);
+            require(actual.size(1) == count && (actual.dense() - reference).abs().max().item<float>() == 0.f,
+                "packed target taps changed layer features or crossed request boundaries");
+        }
+        ++cases;
+    }
     std::cout<<"Dense DFlash2 target taps order/dtype/multiple requests/disabled/missing layers cases="<<cases<<" PASS\n";
 }
 void check_weight_quantization() {
@@ -1288,6 +1314,9 @@ public:
     MtpSessionState snapshot(std::int64_t position, const Tensor& hidden) const {
         return draft_->capture_session_state(*state_, position, hidden);
     }
+    MtpSessionState host_snapshot(std::int64_t position, const Tensor& hidden) const {
+        return draft_->capture_host_session_state(*state_, position, hidden).value();
+    }
     bool supports_prefix() const { return draft_->supports_session_state(*state_); }
     void restore(const MtpSessionState& snapshot) {
         auto restore = state_->prepare_restore(snapshot);
@@ -1388,7 +1417,13 @@ void context_overlap_reference(const std::filesystem::path& directory) {
         if(step==4 || step==9) {
             {
                 const MfqCudaStreamGuard other(mfq_get_stream_from_pool(false,0));
-                parallel->reset();parallel->restore(saved);
+                parallel->reset();
+                if (step == 4) {
+                    const auto host = eager->host_snapshot(position, last);
+                    require(host.last_target_hidden.device().is_cpu() && rings(host).front().k.device().is_cpu(),
+                        "DFlash2 host snapshot retained accelerator backing");
+                    parallel->restore(host);
+                } else parallel->restore(saved);
             }
             // Restore writes ran on another stream; the next block must wait
             // for those writes even though its last update used per-layer gates.

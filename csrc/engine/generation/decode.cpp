@@ -2,6 +2,8 @@
 #include "engine/models/causal_model.h"
 #include "engine/memory/budget.h"
 #include "engine/generation/prefill/budget.h"
+#include "engine/requests/request.h"
+#include "components/error.h"
 
 #include <algorithm>
 #include <array>
@@ -22,6 +24,22 @@ Capture::Capture(Executor& executor, weights::Cache& weights, Budget& budget, De
       dense_replay_growth_(dense_replay_growth) {}
 Capture::~Capture() = default;
 void Capture::step(GraphRequest request, bool needs_routed_restore, std::optional<std::size_t>* deferred_workspace) {
+    // Graph planning can inspect stable metadata during submission. Resource
+    // changes must wait for the cache's new placement to be published.
+    weights_.finish_route_admission();
+    if (request.phase == GraphPhase::admit && request.prepared) {
+        // A previously observed allocation shape is optional. The caller
+        // can discover the current shape instead if it cannot reserve it.
+        *request.prepared = false;
+        try {
+            budget_.reserve_graph(request.growth);
+            *request.prepared = true;
+        } catch (const MfqResourceExhausted&) {
+        } catch (const InferenceInputError& error) {
+            if (error.code != InferenceInputErrorCode::ContextLength) throw;
+        }
+        return;
+    }
     if (request.phase != GraphPhase::installed) budget_.reserve_graph(request.growth);
     switch (request.phase) {
     case GraphPhase::admit: break;
@@ -31,7 +49,7 @@ void Capture::step(GraphRequest request, bool needs_routed_restore, std::optiona
         break;
     }
     case GraphPhase::ready:
-        weights_.retire_prefill(); weights_.finish_exchange(); drain(); break;
+        weights_.retire_prefill(); drain(); break;
     case GraphPhase::before_recording:
         if (dense_replay_growth_ && !warmup_ && weights_.has_borrowed_dense()) {
             auto remaining = *dense_replay_growth_;
@@ -39,7 +57,8 @@ void Capture::step(GraphRequest request, bool needs_routed_restore, std::optiona
             for (const auto& [device, bytes] : request.growth)
                 if (device == device_) remaining = prefill_budget_add(remaining, bytes);
             drain();
-            budget_.restore_dense(device_, remaining);
+            const std::array pending{std::pair{device_, remaining}};
+            budget_.restore_dense(device_, pending);
         }
         break;
     case GraphPhase::installed: {
@@ -86,7 +105,8 @@ void Capture::drain() {
 namespace {
 std::optional<models::Decoded> run_decode(StepSequence<models::Decoded> job,
         models::State& state, Executor& executor, weights::Cache& weights, Budget& budget, Device device,
-        bool require_result, std::optional<std::size_t> dense_replay_growth = std::nullopt) {
+        bool require_result, std::optional<std::size_t> dense_replay_growth = std::nullopt,
+        std::optional<std::size_t>* deferred_routed_restore = nullptr) {
     Capture capture(executor, weights, budget, device, dense_replay_growth);
     auto work = executor.work();
     std::optional<models::Decoded> result;
@@ -100,7 +120,7 @@ std::optional<models::Decoded> run_decode(StepSequence<models::Decoded> job,
                 throw std::logic_error("invalid decode job event");
             if (!step) break;
             if (result) throw std::logic_error("decode job continued after its result");
-            if (step.graph) { observed = true; capture.step(*step.graph); }
+            if (step.graph) { observed = true; capture.step(*step.graph, false, deferred_routed_restore); }
             else if (step.value) { observed = true; result = std::move(*step.value); }
         }
         if (observed && require_result && !result)
@@ -124,12 +144,13 @@ std::optional<models::Decoded> run_decode(StepSequence<models::Decoded> job,
 
 std::optional<models::Decoded> decode(const models::CausalModel& model, models::State& state,
         Executor& executor, weights::Cache& weights, Budget& budget, const models::ForwardOptions& options,
-        models::Input input, models::DecodeOptions decode_options, std::optional<std::size_t> dense_replay_growth) {
+        models::Input input, models::DecodeOptions decode_options, std::optional<std::size_t> dense_replay_growth,
+        std::optional<std::size_t>* deferred_routed_restore) {
     const auto device = input.ids.device();
     auto* raw = input.raw_hidden;
     decode_options.replay_growth = dense_replay_growth.value_or(0);
     auto result = run_decode(model.decode(std::move(input), state, options, decode_options),
-        state, executor, weights, budget, device, true, dense_replay_growth);
+        state, executor, weights, budget, device, true, dense_replay_growth, deferred_routed_restore);
     if (raw && result && result->raw) *raw = result->raw;
     return result;
 }

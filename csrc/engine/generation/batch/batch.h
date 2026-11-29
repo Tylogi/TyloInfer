@@ -195,6 +195,8 @@ template <class Ops> class ContinuousBatch : public Batch {
         const auto prefix = std::clamp(operations.prefix_tokens(work->request), int64_t{0}, prompt_tokens);
         const auto system = static_cast<int64_t>(
             std::min(input.cache_plan.system_prefix_tokens, static_cast<std::size_t>(prefix)));
+        constexpr bool has_custom_decode = requires { operations.generate_decode(work->request, output,
+            std::function<void()>{}, std::function<bool()>{}, std::function<void()>{}); };
         double elapsed = 0.0;
         auto offset = reused;
         while (offset < prompt_tokens && !output.stopped()) {
@@ -210,12 +212,12 @@ template <class Ops> class ContinuousBatch : public Batch {
             }
             offset += chunk.count;
             co_yield PrefillProgress{
-                {static_cast<std::size_t>(offset - reused), elapsed, 0.0, elapsed}};
+                {static_cast<std::size_t>(offset - reused), elapsed, 0.0, elapsed},
+                false, !has_custom_decode && offset == prompt_tokens};
         }
         if (!output.stopped()) {
             bool generated = false;
-            if constexpr (requires { operations.generate_decode(work->request, output,
-                    std::function<void()>{}, std::function<bool()>{}, std::function<void()>{}); }) {
+            if constexpr (has_custom_decode) {
                 auto generation = operations.generate_decode(work->request, output,
                     [&work] { work->schedule_decode(); }, [&work] { return work->ready(); },
                     [&work] { (void)work->sample(); });
@@ -280,6 +282,8 @@ template <class Ops> class ContinuousBatch : public Batch {
         bool decoding_operation = false;
         std::vector<std::shared_ptr<Work>> prefill_work;
         try {
+            if constexpr (requires { operations.release_prefill_workspace(); })
+                if (!run_decode && prefill == requests.end()) operations.release_prefill_workspace();
             if constexpr (requires { operations.synchronize(state); }) operations.synchronize(state);
             if (run_decode) {
                 decoding_operation = true;
@@ -318,6 +322,14 @@ template <class Ops> class ContinuousBatch : public Batch {
                     remaining -= chunk.count;
                     prefill_work.push_back(it->second);
                     items.emplace_back(it->second->request,chunk);
+                }
+                if constexpr (requires { operations.retain_prefill_workspace(false); }) {
+                    const bool more_prefill = std::any_of(eligible.begin(), eligible.end(), [&](const auto& id) {
+                        const auto it = requests.find(id);
+                        return it != requests.end() && it->second->prefill &&
+                            std::find(prefill_work.begin(), prefill_work.end(), it->second) == prefill_work.end();
+                    });
+                    operations.retain_prefill_workspace(more_prefill);
                 }
                 if constexpr (requires { operations.suspend_prefill(items.front().first); })
                     operations.suspend_prefill(items.size() == 1 ? items.front().first : nullptr);

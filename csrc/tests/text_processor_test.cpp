@@ -1,8 +1,10 @@
 #include "engine/models/source/model.h"
 #include "engine/requests/processor.h"
 #include "engine/requests/policy.h"
+#include "engine/models/source/decision.h"
 #include "components/ggml/include/gguf.h"
 #include "mfq_text.h"
+#include "nlohmann/json.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -119,10 +121,34 @@ void test_embedded_hf_tokenizer() {
     require(rejected, "out-of-vocabulary embedded EOS was accepted");
 }
 
+void test_decision_temperature() {
+    EmbeddedTokenizerFixture source;
+    nlohmann::json config{{"format_version", 1}, {"format_id", "d3-code-readout-v1"},
+        {"prompt_layout", "header-v1"}, {"temperature", 1.3},
+        {"temperature_by_questions", {{"max_questions", {1, 4}}, {"temperature", {1.05, 1.1, 1.2}}}}};
+    for (int i = 0; i < 255; ++i) {
+        config["codes"].push_back("code" + std::to_string(i));
+        config["token_ids"].push_back(i);
+    }
+    auto& asset = source.blobs[tyloi::models::decision_config_asset];
+    asset = config.dump();
+    const auto model = tyloi::models::decision_spec(source);
+    require(model && model->question_header && model->temperature_for("choice", 1) == 1.05 &&
+        model->temperature_for("noul", 4) == 1.1 && model->temperature_for("score", 5) == 1.2,
+        "decision calibration ignored the request's question count");
+    config["temperature_by_questions"]["max_questions"] = {4, 1};
+    asset = config.dump();
+    bool rejected = false;
+    try { (void)tyloi::models::decision_spec(source); }
+    catch (const std::invalid_argument&) { rejected = true; }
+    require(rejected, "decision calibration accepted unsorted question limits");
+}
+
 } // namespace
 
 int main() try {
     test_embedded_hf_tokenizer();
+    test_decision_temperature();
     using namespace tyloi::engine;
     TokenizerFixture fixture;
     TextProcessor recurrent(fixture.path.string(), fixture.vocabulary, "qwen4_exp");

@@ -103,13 +103,13 @@ template<int DKQ, int DV, bool view, bool hot, int ncols2, bool resolved>
 void run(const Plan& p, const void* q, const void* k, const void* v,
     const int32_t* indices, const void* mask, const float* sinks, const void* positions,
     const int64_t strides[4], bool half_query, bool query_contiguous, bool wide_positions, int causal_columns,
-    Hot cache, float scale, float* out, void* workspace, bool gated, cudaStream_t stream) {
+    Hot cache, float scale, float* out, void* workspace, bool gated, cudaStream_t stream, WindowRows window) {
     constexpr int ncols1 = 1;
     const tyloi::cuda::HotKvView hot_view{cache.keys, cache.values, cache.mapping, cache.cells,
                                           cache.cold_mapping, cache.cold_cells};
     const mfq_sparse_attn_mma::RuntimeInput input{positions, strides[0], strides[1], strides[2], strides[3], causal_columns,
         half_query, positions && wide_positions,
-        positions || half_query || !query_contiguous, hot_view};
+        positions || half_query || !query_contiguous, hot_view, window.position_batch_stride, window.size, window.ring};
     mfq_sparse_attn_mma::sparse_attention_kernel<DKQ, DV, ncols1, ncols2, view, hot, resolved>
         <<<p.blocks, dim3(32, p.threads / 32, 1), p.shared_bytes, stream>>>(
             q, static_cast<const half*>(k), static_cast<const half*>(v), indices,
@@ -117,8 +117,8 @@ void run(const Plan& p, const void* q, const void* k, const void* v,
             p.batch, p.tokens, p.heads, p.kv_heads, p.max_seq, p.selected,
             mfq_sparse_attn_mma::sparse_fastdiv_values(uint32_t(p.tokens)), input);
     check(cudaGetLastError(), "attention launch");
-    if (p.native_selection && tyloi::cuda::dispatch_trace::enabled()) tyloi::cuda::dispatch_trace::record(
-        stream, "selected_attention_mma",
+    if ((p.native_selection || window.size) && tyloi::cuda::dispatch_trace::enabled()) tyloi::cuda::dispatch_trace::record(
+        stream, window.size ? "window_attention_mma" : "selected_attention_mma",
         reinterpret_cast<const void*>(mfq_sparse_attn_mma::sparse_attention_kernel<DKQ, DV, ncols1, ncols2, view, hot, resolved>),
         "M="+std::to_string(p.tokens)+" heads="+std::to_string(p.heads)+
         " kv_heads="+std::to_string(p.kv_heads)+" width="+std::to_string(DKQ)+
@@ -164,13 +164,18 @@ Plan plan(int B, int M, int heads, int kv_heads, int max_seq, int selected,
 void launch(const Plan& p, const void* q, const void* k, const void* v, const int32_t* indices,
     const void* mask, const float* sinks, const void* positions, const int64_t strides[4], bool half_query, bool query_contiguous,
     bool wide_positions, int causal_columns, Hot hot, float scale, float* out, void* workspace,
-    std::size_t bytes, bool gated, cudaStream_t stream) {
+    std::size_t bytes, bool gated, cudaStream_t stream, WindowRows window) {
     int device = 0;
     check(cudaGetDevice(&device), "cudaGetDevice");
     if (device != p.device || !q || !k || !v || !strides || !out || !workspace || bytes < p.workspace_bytes ||
         p.hot != (hot.mapping != nullptr) || (positions ? (causal_columns <= 0 || indices || mask) : !indices))
         throw std::invalid_argument("invalid attention MMA launch inputs");
-    #define RUN(W,V,VIEW,HOT,COLS,RESOLVED) run<W,V,VIEW,HOT,COLS,RESOLVED>(p, q, k, v, indices, mask, sinks, positions, strides, half_query, query_contiguous, wide_positions, causal_columns, hot, scale, out, workspace, gated, stream)
+    if (window.size < 0 || window.position_batch_stride < 0 ||
+        (window.position_batch_stride && (!positions || window.position_batch_stride < p.tokens)) ||
+        (window.ring && !window.size) ||
+        (window.size && (!positions || window.size > p.max_seq || window.size > causal_columns)))
+        throw std::invalid_argument("invalid attention window geometry");
+    #define RUN(W,V,VIEW,HOT,COLS,RESOLVED) run<W,V,VIEW,HOT,COLS,RESOLVED>(p, q, k, v, indices, mask, sinks, positions, strides, half_query, query_contiguous, wide_positions, causal_columns, hot, scale, out, workspace, gated, stream, window)
     if (p.width == 256 && p.value_width == 256 && p.hot) {
         if (p.resolved_hot) {
             if (p.head_columns == 8) RUN(256,256,false,true,8,true); else RUN(256,256,false,true,16,true);

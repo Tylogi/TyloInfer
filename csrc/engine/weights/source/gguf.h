@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/io/file_range_reader.h"
+#include "engine/weights/source/files.h"
 #include "engine/weights/source/tensor.h"
 
 #include <nlohmann/json_fwd.hpp>
@@ -40,7 +41,7 @@ struct ShardTensorInfo {
 class Shard {
 public:
     explicit Shard(const std::filesystem::path& path, int split_count = 1,
-                   std::size_t split_no = 0);
+                   std::size_t split_no = 0, std::optional<source::ModelReadPolicy> policy = {});
     ~Shard();
 
     std::int64_t count() const;
@@ -56,6 +57,8 @@ private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
+
+std::vector<std::filesystem::path> physical_paths(const std::filesystem::path& path);
 
 struct Record {
     struct Piece {

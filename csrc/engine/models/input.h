@@ -29,6 +29,8 @@ struct Input {
     Tensor host_ids, image_mask;
     // Complete leading state window for bidirectional readout attention.
     std::int64_t bidirectional_prefix = 0;
+    // A complete input whose attention state will not be read after this forward.
+    bool discard_history = false;
 
     std::pair<std::int64_t, std::int64_t> shape() const {
         std::int64_t batch = 0, tokens = 0;
@@ -50,12 +52,14 @@ struct PrefillOptions {
     std::int64_t tokens = 0, compute = 0, first = 0, last = 0;
     bool transformed = false, retained = false;
     bool raw_host = false;
+    bool discard_history = false;
 };
 
 struct PrefillPlan {
     bool layered = false;
     // Bound the logical advance, independently of each compute chunk.
     std::int64_t max_span = 0;
+    bool discard_history = false;
 };
 
 struct Prefill {

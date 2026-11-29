@@ -1,4 +1,6 @@
 #include "host_copy.h"
+#include "features.h"
+#include "host_memory_copy.h"
 #include "host_parallel.h"
 #include <algorithm>
 #include <atomic>
@@ -6,6 +8,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <mutex>
 #include <stdexcept>
 #include <thread>
 #if defined(__x86_64__) || defined(_M_X64)
@@ -20,6 +23,11 @@ void copy_upload(void* target,const void* origin,std::size_t bytes) {
     // in the CPU cache only adds write-allocate traffic. Larger copies already
     // use the platform memcpy's bulk path; preserve its wider-vector loop.
     if(bytes>=(256u<<10) && bytes<(2u<<20)) {
+        if (cpu::has_avx2()) {
+            const cpu::HostMemoryCopyBatch copy(true);
+            copy.copy(target, origin, bytes);
+            return;
+        }
         auto* dst=static_cast<unsigned char*>(target);
         auto* src=static_cast<const unsigned char*>(origin);
         const auto head=std::min(bytes,(64-(reinterpret_cast<std::uintptr_t>(dst)&63))&63);
@@ -90,6 +98,14 @@ void copy_host_ranges(const std::vector<HostCopy>& copies) {
         copy(0,std::int64_t(copies.size()));return;
     }
     static HostParallelPool pool({},false);
+    // Decode uploads and background residency updates own separate packets.
+    // A busy shared pool should never delay the copy for another packet.
+    static std::mutex dispatch;
+    const std::unique_lock claim(dispatch,std::try_to_lock);
+    if (!claim.owns_lock()) {
+        copy(0,std::int64_t(copies.size()));
+        return;
+    }
     static std::atomic<bool> reported{false};
     const bool observe=!reported.load(std::memory_order_relaxed) && !reported.exchange(true,std::memory_order_relaxed);
     HostParallelProfile profile;

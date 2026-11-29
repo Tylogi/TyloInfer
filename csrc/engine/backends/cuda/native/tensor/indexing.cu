@@ -12,6 +12,19 @@
 namespace tyloi::cuda {
 using namespace native_ops_detail;
 namespace {
+__global__ void upload_decode_positions_kernel(std::int64_t* device, const std::int64_t* packet,
+        std::int64_t rows) {
+    for (auto row = std::int64_t(blockIdx.x) * blockDim.x + threadIdx.x; row < rows;
+            row += std::int64_t(blockDim.x) * gridDim.x) {
+        const auto position = packet[rows + row];
+        device[row] = packet[row];
+        device[rows + row] = position;
+        device[2 * rows + row] = packet[2 * rows + row];
+        if (auto* destination = reinterpret_cast<std::int64_t*>(packet[3 * rows + row]))
+            *destination = position;
+    }
+}
+
 template <typename Index>
 __device__ std::int64_t load_index(const Index* indices, std::int64_t offset) {
     return static_cast<std::int64_t>(indices[offset]);
@@ -321,6 +334,14 @@ void dispatch_index_type(ScalarType type, Function&& function) {
 }
 
 }  // namespace
+
+void upload_decode_positions_cuda(std::int64_t* device, const std::int64_t* packet,
+        std::int64_t rows, cudaStream_t stream) {
+    constexpr int threads = 128;
+    const auto blocks = std::min<std::int64_t>(65535, (rows - 1) / threads + 1);
+    upload_decode_positions_kernel<<<static_cast<unsigned>(blocks), threads, 0, stream>>>(device, packet, rows);
+    TYLOINFER_NATIVE_CUDA_CHECK(cudaGetLastError());
+}
 
 DenseTensor index_select_cuda(
     const DenseTensor& source,

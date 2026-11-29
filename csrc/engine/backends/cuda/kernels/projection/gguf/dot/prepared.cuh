@@ -470,13 +470,14 @@ template<> struct PreparedDot<GGML_TYPE_IQ2_S> : PreparedIq2<GGML_TYPE_IQ2_S> {}
 
 // Strata's staged IQ3 grid and sign masks replace random global lookups and
 // repeated byte negation. The result keeps the original integer dot exactly.
-template<int Format> struct StagedPreparedDot : PreparedDot<Format> {
+template<int Format> struct DirectPreparedDot : PreparedDot<Format> {
     static constexpr int words=0;
     __device__ static void stage(uint32_t*,int,int) {}
     __device__ static auto load(const void* data,int block,int part,const uint32_t*) {
         return PreparedDot<Format>::load(data,block,part);
     }
 };
+template<int Format> struct StagedPreparedDot : DirectPreparedDot<Format> {};
 template<int Format> struct StagedIq3 : PreparedDot<Format> {
     static constexpr bool Xxs=Format==GGML_TYPE_IQ3_XXS;
     static constexpr int grid_words=Xxs?256:512,mask_words=Xxs?128:256,words=grid_words+2*mask_words;

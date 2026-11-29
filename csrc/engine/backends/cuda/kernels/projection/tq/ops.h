@@ -125,7 +125,8 @@ struct TrellisIndexedProjectionJob {
 extern "C" TYLOINFER_TRELLIS_API int mfq_tq_prepare_resident_indexed(const TrellisProjectionView* gate,
     const TrellisProjectionView* up,const TrellisProjectionView* down,const int64_t* ids,
     TrellisIndexedProjectionJob* gate_up,TrellisIndexedProjectionJob* output_jobs,
-    int slots,int routes,int experts,int input,int hidden,int output,int tile,cudaStream_t stream);
+    int slots,int routes,int experts,int input,int hidden,int output,int tile,cudaStream_t stream,
+    const std::uint8_t* ready=nullptr,const std::uint64_t* admission_ready=nullptr);
 extern "C" TYLOINFER_TRELLIS_API int mfq_tq_snapshot_resident_slots(const TrellisProjectionView* gate,
         const TrellisProjectionView* up,const TrellisProjectionView* down,const uint8_t* ready,const int64_t* ids,
     TrellisProjectionView* slots,int routes,int experts,cudaStream_t stream,const std::uint64_t* admission_ready);

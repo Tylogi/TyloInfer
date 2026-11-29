@@ -79,9 +79,9 @@ void check_prefill(int width,int outputs,int rows,bool strided) {
             throw std::runtime_error("BF16 GR prefill differs from Strata-precision CPU dot");
     }
 }
-void check_dense(int width,int outputs,int rows,::tyloi::ScalarType dtype) {
-    auto x=pattern(int64_t(rows)*width+1,.27f).to(dtype).narrow(0,1,int64_t(rows)*width).reshape({1,rows,width});
-    auto weight=pattern(int64_t(outputs)*width+1,.59f).to(::tyloi::kBFloat16).narrow(0,1,int64_t(outputs)*width).reshape({outputs,width});
+void check_dense(int width,int outputs,int rows,::tyloi::ScalarType dtype,int offset=1) {
+    auto x=pattern(int64_t(rows)*width+offset,.27f).to(dtype).narrow(0,offset,int64_t(rows)*width).reshape({1,rows,width});
+    auto weight=pattern(int64_t(outputs)*width+offset,.59f).to(::tyloi::kBFloat16).narrow(0,offset,int64_t(outputs)*width).reshape({outputs,width});
     const auto actual=try_dense_bf16_projection_cuda(x,weight);
     if(!actual.defined() || actual.scalar_type()!=(dtype==::tyloi::kFloat32?::tyloi::kFloat32: ::tyloi::kFloat16))
         throw std::runtime_error("BF16 dense projection rejected a window or changed its output precision");
@@ -101,6 +101,14 @@ void check_dense(int width,int outputs,int rows,::tyloi::ScalarType dtype) {
     const auto integrated=dense_projection(x,weight);
     if((integrated.to(::tyloi::kFloat32)-actual.to(::tyloi::kFloat32)).abs().max().item<float>()!=0)
         throw std::runtime_error("BF16 dense projection was not integrated into the common adapter");
+    const auto subset = weight.narrow(0, 1, outputs - 1);
+    const std::array<::tyloi::Tensor,3> group{::tyloi::Tensor(weight), {}, ::tyloi::Tensor(subset)};
+    std::array<::tyloi::DenseTensor,3> grouped;
+    if (!try_dense_bf16_projection_group_cuda(x, group, grouped) || grouped[1].defined() ||
+        (grouped[0].to(::tyloi::kFloat32) - actual.to(::tyloi::kFloat32)).abs().max().item<float>() != 0 ||
+        (grouped[2].to(::tyloi::kFloat32) - actual.narrow(-1, 1, outputs - 1).to(::tyloi::kFloat32))
+            .abs().max().item<float>() != 0)
+        throw std::runtime_error("BF16 grouped projection changed a projection or wrote an unused slot");
     for(int m=0;m<rows;++m) {
         const auto single=try_dense_bf16_projection_cuda(x.narrow(1,m,1),weight);
         if((single.to(::tyloi::kFloat32)-actual.narrow(1,m,1).to(::tyloi::kFloat32)).abs().max().item<float>()!=0)
@@ -296,7 +304,15 @@ void check_shared_gate_multiply(int width,int rows,::tyloi::ScalarType input_typ
         for(float value:{.01f,-.07f,100.f}) {x.fill_(value);expert.fill_(value*.001f);window.run();compare(actual);}
     }
     for(float sign:{-1.f,1.f}) {x.fill_(100.f);weight.fill_(sign*100.f);compare(compute());}
-    if(try_shared_gate_multiply_cuda(x,weight.to(::tyloi::kBFloat16),expert) ||
+    if(rows<=6 && input_type==::tyloi::kFloat16 && expert_type==::tyloi::kFloat16) {
+        const auto bf16=weight.to(::tyloi::kBFloat16);
+        const auto gate=try_shared_gate_sigmoid_cuda(x,bf16);
+        const auto scaled=try_shared_gate_multiply_cuda(x,bf16,expert);
+        if(!gate || !scaled || scaled->scalar_type()!=::tyloi::kFloat16 ||
+            (*scaled-(*gate*expert)).abs().max().item<float>()!=0.f)
+            throw std::runtime_error("fused BF16 shared gate changed its FP16 output");
+    }
+    if(try_shared_gate_multiply_cuda(x,weight.to(::tyloi::kFloat16),expert) ||
             try_shared_gate_multiply_cuda(x,weight,expert.narrow(0,0,rows-1)) ||
             (rows>1 && try_shared_gate_multiply_cuda(x,weight,expert.narrow(1,0,257))))
         throw std::runtime_error("FP32 shared gate accepted incompatible weight, row count or strided expert output");
@@ -654,6 +670,7 @@ int main(int argc,char** argv) {
         for(int rows:{1,2,3,4,5,6})for(auto dtype:{::tyloi::kFloat16,::tyloi::kFloat32,::tyloi::kBFloat16})
             check_dense(257,17,rows,dtype);
         check_dense(2560,513,4,::tyloi::kFloat16);check_dense(2560,48,2,::tyloi::kFloat32);
+        check_dense(2560,48,1,::tyloi::kFloat16,0);
         if(try_dense_bf16_projection_cuda(pattern(8*2560,.1f).reshape({8,2560}),
                 pattern(48*2560,.2f).to(::tyloi::kBFloat16).reshape({48,2560})).defined())
             throw std::runtime_error("BF16 dense dot replaced the existing larger-window GEMM");

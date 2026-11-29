@@ -17,7 +17,12 @@ struct Moe {
     int layer = -1;
 };
 
+struct RouteRows {
+    std::int64_t offset = 0;
+    std::int64_t total = 0;
+};
+
 Tensor moe(const Moe& weights, const Tensor& input, bool serial_experts = false,
-           const Tensor& ids = {}, const Tensor& router_bias = {});
+           const Tensor& ids = {}, const Tensor& router_bias = {}, RouteRows rows = {});
 
 } // namespace tyloi::models

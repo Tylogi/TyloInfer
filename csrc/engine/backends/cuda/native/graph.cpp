@@ -44,6 +44,7 @@ Graph::Graph(Graph&& other) noexcept
       shared_contexts_(std::move(other.shared_contexts_)),
       graph_(std::exchange(other.graph_, nullptr)),
       executable_(std::exchange(other.executable_, nullptr)),
+      capture_active_(std::exchange(other.capture_active_, false)),
       shared_pool_(std::exchange(other.shared_pool_, false)),
       shared_capture_active_(std::exchange(other.shared_capture_active_, false)) {}
 
@@ -66,6 +67,7 @@ Graph& Graph::operator=(Graph&& other) noexcept {
         shared_contexts_ = std::move(other.shared_contexts_);
         graph_ = std::exchange(other.graph_, nullptr);
         executable_ = std::exchange(other.executable_, nullptr);
+        capture_active_ = std::exchange(other.capture_active_, false);
         shared_pool_ = std::exchange(other.shared_pool_, false);
         shared_capture_active_ = std::exchange(other.shared_capture_active_, false);
     }
@@ -133,6 +135,7 @@ void Graph::capture_begin() {
         }
         TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamBeginCapture(
             stream_.stream(), cudaStreamCaptureModeGlobal));
+        capture_active_ = true;
     } catch (...) {
         for (std::size_t index = 0; index < pool_streams_.size(); ++index) {
             pool_contexts_[index]->end_graph_capture(
@@ -164,6 +167,7 @@ void Graph::capture_begin_shared(const std::vector<StreamHandle>& participants) 
         }
         TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamBeginCapture(
             stream_.stream(), cudaStreamCaptureModeThreadLocal));
+        capture_active_ = true;
         shared_capture_active_=true;
     } catch (...) {
         for(std::size_t i=0;i<shared_streams_.size();++i)
@@ -183,12 +187,13 @@ std::size_t Graph::nodes() const {
 }
 
 void Graph::capture_end() {
-    if (!stream_) {
+    if (!capture_active_) {
         throw Error("CUDA graph capture_end called without capture_begin");
     }
     DeviceGuard guard(device_);
     const auto capture_status =
         cudaStreamEndCapture(stream_.stream(), &graph_);
+    capture_active_ = false;
     if (shared_capture_active_) {
         context_->end_graph_capture(stream_.stream());
         for(std::size_t i=0;i<shared_streams_.size();++i)
@@ -301,15 +306,16 @@ void Graph::replay() {
 }
 
 void Graph::abort_capture() {
-    if (!stream_) return;
+    if (!capture_active_) return;
     DeviceGuard guard(device_);
     cudaStreamCaptureStatus status = cudaStreamCaptureStatusNone;
     TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamIsCapturing(stream_.stream(), &status));
+    capture_active_ = false;
     if (status != cudaStreamCaptureStatusNone) {
         cudaGraph_t abandoned = nullptr;
         const auto result = cudaStreamEndCapture(stream_.stream(), &abandoned);
         if (abandoned) graph_ = abandoned;
-        TYLOINFER_NATIVE_CUDA_CHECK(result);
+        if (result != cudaErrorStreamCaptureInvalidated) TYLOINFER_NATIVE_CUDA_CHECK(result);
     }
 }
 

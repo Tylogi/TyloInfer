@@ -13,6 +13,7 @@ inline constexpr int64_t max_prefill_compute_chunk = 8192;
 struct PrefillWorkspaceBytes {
     std::size_t ordinary = 0;
     std::size_t loanable = 0;
+    std::size_t contiguous_scratch = 0;
 };
 
 inline std::size_t prefill_budget_add(std::size_t a, std::size_t b) {

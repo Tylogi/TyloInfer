@@ -10,6 +10,7 @@
 #include "engine/backends/cuda/kernels/projection/gguf/input.h"
 #include "engine/backends/cuda/kernels/projection/gguf/linear.h"
 #include "engine/backends/cuda/kernels/projection/gguf/routes/route_groups.h"
+#include "engine/backends/cuda/kernels/moe/pipeline.h"
 #include "engine/backends/cuda/native/tensor/backend.h"
 #include "engine/weights/encoding/format_features.h"
 #include "engine/backends/cuda/ops/ffn/tq/banks.h"
@@ -425,22 +426,36 @@ ExpertRows group_expert_rows(const DenseTensor& ids, std::int64_t experts, bool 
     result.routes = ids.size(1);
     result.experts = experts;
     if (device_resident) {
-        result.device_ids = ids.to(kInt64).contiguous();
-        const auto slots = result.device_ids.numel();
-        const auto* selected = result.device_ids.data_ptr<std::int64_t>();
+        const auto slots = ids.numel();
         cuda::gguf::RouteGroup* groups = nullptr;
         if (result.tokens > 1) {
             const auto bytes = (slots + 1) * static_cast<std::int64_t>(sizeof(cuda::gguf::RouteGroup));
             result.device_groups = cuda::empty({bytes}, ids.options().dtype(kUInt8));
             groups = result.device_groups.data_ptr<cuda::gguf::RouteGroup>();
         }
+        if (snapshot && ids.scalar_type() == kInt32 && ids.is_contiguous() && slots <= 1024) {
+            result.device_ids = cuda::empty(ids.sizes(), ids.options().dtype(kInt64));
+            if (cuda::gguf::try_prepare_resident_routes(snapshot->mapped, snapshot->device,
+                    ids.data_ptr<std::int32_t>(), result.device_ids.data_ptr<std::int64_t>(), slots,
+                    experts, cuda::gguf::route_group_capacity(static_cast<int>(result.tokens)),
+                    groups, stream.stream(), snapshot->upload_ready, snapshot->generation,
+                    snapshot->cached_generations, {snapshot->publish_ids, snapshot->publish_ready}))
+                return result;
+            if (snapshot->publish_ready) {
+                cuda::moe_publish_routes(nullptr, ids.data_ptr<std::int32_t>(), nullptr,
+                    snapshot->publish_ids, snapshot->publish_ready, 0, static_cast<int>(slots), stream.stream());
+                TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
+            }
+        }
+        result.device_ids = ids.to(kInt64).contiguous();
+        const auto* selected = result.device_ids.data_ptr<std::int64_t>();
         if (snapshot) {
             if (cuda::gguf::try_prepare_resident_routes(snapshot->mapped, snapshot->device, selected,
                     slots, experts, cuda::gguf::route_group_capacity(static_cast<int>(result.tokens)),
-                    groups, nullptr, nullptr, stream.stream()))
+                    groups, nullptr, nullptr, stream.stream(), snapshot->upload_ready))
                 return result;
             cuda::gguf::snapshot_routed_addresses(snapshot->mapped, snapshot->device, selected,
-                slots, experts, stream.stream(), nullptr, 3);
+                slots, experts, stream.stream(), nullptr, 3, nullptr, snapshot->upload_ready);
         }
         if (groups) cuda::gguf::prepare_route_groups(selected, slots, static_cast<int>(result.tokens),
             groups, stream.stream());
@@ -495,14 +510,10 @@ PreparedExperts prepare_cached_projection(const GgmlExpertBank& bank,
         std::span<const ExpertRows::Group> selected) {
     if (!bank.cache || selected.empty() || bank.expert_bytes <= 0)
         throw std::invalid_argument("invalid GGUF expert preparation");
-    if (!bank.image.packed.defined()) {
-        const auto available = cuda::default_context(bank.device().index)->available_memory();
-        selected = selected.first(routed_prefill_group_capacity(selected.size(), bank.expert_bytes, available));
-    }
     std::vector<std::int64_t> ids;
     ids.reserve(selected.size());
     for (const auto& group : selected) ids.push_back(group.expert);
-    return bank.cache->prepare(bank, ids);
+    return bank.cache->prepare_prefill_group(bank, ids);
 }
 
 PreparedExperts prepare_indexed_projection(const GgmlExpertBank& bank,

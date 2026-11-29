@@ -228,7 +228,7 @@ void Qsa::truncate(State& state, std::int64_t keep) const {
     state.impl_->keys.truncate(keep); state.impl_->values.truncate(keep); state.impl_->index.truncate(keep);
 }
 void Qsa::prepare_graph(State&, const Tensor&, std::int64_t, std::int64_t) const { throw std::logic_error("Metal QSA does not support graphs"); }
-void Qsa::advance_graph(State&, std::int64_t, std::int64_t) const { throw std::logic_error("Metal QSA does not support graphs"); }
+bool Qsa::advance_graph(State&, std::int64_t, std::int64_t) const { throw std::logic_error("Metal QSA does not support graphs"); }
 std::vector<Tensor> Qsa::project_inputs(const Tensor& input) const {
     const auto& w = impl_->weights;
     auto result = project_group(input, w.input_projection);
@@ -361,7 +361,7 @@ bool Qsa::Graph::reusable() const { return false; }
 bool Qsa::Graph::warmup_supported() const { return false; }
 void Qsa::Graph::admit(std::int64_t, std::int64_t, bool) { throw std::logic_error("Metal QSA does not support graphs"); }
 int Qsa::Graph::pending_kind() const { return 0; }
-std::pair<int, std::vector<Tensor>> Qsa::Graph::pending(std::int64_t, std::int64_t) const { return {}; }
+std::pair<int, std::vector<const DenseTensor*>> Qsa::Graph::pending(std::int64_t, std::int64_t) const { return {}; }
 std::vector<std::pair<Device, std::size_t>> Qsa::Graph::growth() const {
     throw std::logic_error("Metal QSA does not support graphs");
 }
@@ -369,7 +369,7 @@ void Qsa::Graph::materialize() { throw std::logic_error("Metal QSA does not supp
 bool Qsa::Graph::clear_required() const { return false; }
 void Qsa::Graph::layout() { throw std::logic_error("Metal QSA does not support graphs"); }
 const std::vector<Qsa::Graph::Row>& Qsa::Graph::rows() const { throw std::logic_error("Metal QSA does not support graphs"); }
-std::vector<Tensor> Qsa::Graph::storage() const { return {}; }
+std::vector<const DenseTensor*> Qsa::Graph::storage() const { return {}; }
 void Qsa::Graph::prepare(std::size_t, std::size_t, const Tensor&) const { throw std::logic_error("Metal QSA does not support graphs"); }
 void Qsa::Graph::prepare(std::size_t, const Tensor&) const { throw std::logic_error("Metal QSA does not support graphs"); }
 } // namespace tyloi::ops

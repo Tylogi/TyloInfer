@@ -23,6 +23,7 @@ struct Layout {
 };
 Layout snapshot_layout(const ::tyloi::Tensor& tensor);
 bool same_layout(const Layout& expected, const ::tyloi::Tensor& candidate);
+bool same_layout(const Layout& expected, const ::tyloi::DenseTensor& candidate);
 }
 
 std::vector<MfqCudaStream> make_cuda_graph_compute_streams(

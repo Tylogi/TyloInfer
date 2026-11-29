@@ -2,6 +2,7 @@
 #include "gguf_cpu_activation_impl.h"
 #include "gguf_cpu_q2.h"
 #include <immintrin.h>
+#include <array>
 #include <cmath>
 
 namespace tyloi::cpu::gguf::simd {
@@ -81,6 +82,38 @@ void swiglu_fp16_avx2(const float* gate,const float* up,float* output,std::size_
         const auto magnitude=_mm256_andnot_ps(_mm256_set1_ps(-0.f),value);
         return _mm256_movemask_ps(_mm256_cmp_ps(magnitude,_mm256_set1_ps(INFINITY),_CMP_LT_OQ))==255;
     };
+    if (!(limit > 0)) {
+        // The first rounding restricts the gate to the binary16 domain.
+        // Cache the exact intermediate after sigmoid and the gate product.
+        static const auto silu = [] {
+            std::array<float, 1u << 16> values{};
+            for (std::size_t i = 0; i < values.size(); ++i) {
+                if ((i & 0x7c00u) == 0x7c00u) continue;
+                const auto g = ggml_fp16_to_fp32(static_cast<ggml_fp16_t>(i));
+                values[i] = detail::swiglu_scalar(g, 1.f, true, 0);
+            }
+            return values;
+        }();
+        const auto exp_mask = _mm256_set1_epi32(0x7c00);
+        std::size_t at = 0;
+        for (; at + 8 <= count; at += 8) {
+            const auto packed_gate = _mm256_cvtps_ph(_mm256_loadu_ps(gate + at), _MM_FROUND_TO_NEAREST_INT);
+            const auto index = _mm256_cvtepu16_epi32(packed_gate);
+            const auto u = round(_mm256_loadu_ps(up + at));
+            const auto special = _mm256_cmpeq_epi32(_mm256_and_si256(index, exp_mask), exp_mask);
+            if (_mm256_testz_si256(special, special) && finite(u)) {
+                const auto g = _mm256_i32gather_ps(silu.data(), index, sizeof(float));
+                const auto value = round(_mm256_mul_ps(g, u));
+                if (finite(value)) {
+                    _mm256_storeu_ps(output + at, value);
+                    continue;
+                }
+            }
+            for (int i = 0; i < 8; ++i) output[at + i] = detail::swiglu_scalar(gate[at + i], up[at + i], true, limit);
+        }
+        for (; at < count; ++at) output[at] = detail::swiglu_scalar(gate[at], up[at], true, limit);
+        return;
+    }
     const auto one=_mm256_set1_ps(1.f);
     std::size_t at=0;
     for(;at+8<=count;at+=8) {
@@ -92,18 +125,14 @@ void swiglu_fp16_avx2(const float* gate,const float* up,float* output,std::size_
             for(int i=0;i<8;++i)output[at+i]=detail::swiglu_scalar(gate[at+i],up[at+i],true,limit);
             continue;
         }
-        if(limit>0) {
-            // Put the original operand second to preserve signed-zero ties.
-            g=_mm256_min_ps(_mm256_set1_ps(limit),g);
-            u=_mm256_min_ps(_mm256_set1_ps(limit),_mm256_max_ps(_mm256_set1_ps(-limit),u));
-        }
+        // Put the original operand second to preserve signed-zero ties.
+        g=_mm256_min_ps(_mm256_set1_ps(limit),g);
+        u=_mm256_min_ps(_mm256_set1_ps(limit),_mm256_max_ps(_mm256_set1_ps(-limit),u));
         alignas(32) float gates[8],exponents[8];
         _mm256_store_ps(gates,g);
         for(int i=0;i<8;++i)exponents[i]=std::exp(-gates[i]);
         auto sigmoid=_mm256_div_ps(one,_mm256_add_ps(one,_mm256_load_ps(exponents)));
-        if(!(limit>0))sigmoid=round(sigmoid);
         auto value=_mm256_mul_ps(g,sigmoid);
-        if(!(limit>0))value=round(value);
         value=_mm256_mul_ps(value,u);
         value=round(value);
         if(finite(value))_mm256_storeu_ps(output+at,value);

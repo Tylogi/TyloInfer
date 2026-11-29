@@ -12,6 +12,7 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <thread>
 #include <tuple>
@@ -77,6 +78,7 @@ class Context;
 // Records the ordinary preparation pass; materialization happens only after admission.
 class GraphAllocationPlan {
 public:
+    using Sizes = std::vector<std::pair<std::size_t, std::size_t>>;
     ~GraphAllocationPlan();
     struct Miss final : std::exception {
         std::shared_ptr<Context> context;
@@ -95,6 +97,10 @@ public:
     void observe(Context& context,cudaStream_t stream,void* pointer,std::size_t bytes);
     void release(int device,void* pointer) noexcept;
     void add(const Miss& miss);
+    Sizes sizes_for(const StreamHandle& stream) const;
+    void seed(std::span<const Sizes::value_type> sizes, const std::shared_ptr<Context>& context,
+        const StreamHandle& stream);
+    void discard_sizes() noexcept;
     bool release_pool(int device,cudaStream_t stream) noexcept;
     std::vector<std::pair<tyloi::Device,std::size_t>> growth() const;
     void materialize();
@@ -146,6 +152,7 @@ public:
                               cudaStream_t stream,
                               std::shared_ptr<void> backing = {});
     void suspend_workspace_loan();
+    bool resume_workspace_loan(cudaStream_t stream);
     void end_workspace_loan();
     // Keep the backing owner until all already-published suballocations retire.
     void retire_workspace_loan() noexcept;

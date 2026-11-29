@@ -48,6 +48,7 @@ enum class HybridBlockSessionStateKind {
     Recurrent,
     // The block keeps no cache state, so a checkpoint only records position.
     Stateless,
+    AttentionConvolution,
 };
 
 struct HybridBlockSessionState {
@@ -57,6 +58,7 @@ struct HybridBlockSessionState {
     ::tyloi::Tensor convolution;
     ::tyloi::Tensor recurrent;
     bool transposed = true;
+    std::optional<::tyloi::Device> recurrent_destination;
 
     template <class Visit>
     void tensors(const Visit& visit) const {
@@ -105,6 +107,12 @@ TextSessionState decode_paged_session(
     const std::vector<int64_t>& tokens,
     size_t block_size);
 
+SessionBlockPayload encode_hybrid_paged_block(
+    const TextSessionState& state, size_t block_size, size_t block_index);
+TextSessionState decode_hybrid_paged_session(
+    const std::vector<SessionBlockPayload>& payloads, const std::vector<int64_t>& tokens, size_t block_size);
+bool hybrid_paged_exact(const SessionBlockPayload& payload, bool predictor = false);
+
 /** Return the logical bytes held by a defined session tensor. */
 size_t session_tensor_bytes(const ::tyloi::Tensor& tensor);
 
@@ -144,6 +152,13 @@ KvSnapshot capture_kv(
 
 ::tyloi::Tensor capture_session_tensor(const ::tyloi::Tensor& tensor, bool host);
 
+// Draft attention keeps rows before heads, while session blocks store heads before rows.
+::tyloi::Tensor capture_token_major_kv(const ::tyloi::DenseTensor& tensor,
+    std::int64_t rows, ::tyloi::Device placement);
+::tyloi::DenseTensor stage_token_major_kv(const ::tyloi::Tensor& source,
+    std::int64_t capacity, ::tyloi::Device device, ::tyloi::ScalarType dtype,
+    std::vector<::tyloi::Tensor>& staging);
+
 /** Reject a KV snapshot whose layout cannot be restored. */
 void validate_kv(const KvSnapshot& state);
 
@@ -158,4 +173,4 @@ void restore_kv(
 /** Stage KV into independent targets retained before any asynchronous copy. */
 void stage_kv(tyloi::state::KvView& cache, const KvSnapshot& state,
               int64_t head_dim, ::tyloi::ScalarType dtype,
-              tyloi::state::KvQuantization quantization);
+              tyloi::state::KvQuantization quantization, bool pinned = false);

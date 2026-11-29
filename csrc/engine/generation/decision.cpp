@@ -22,13 +22,12 @@ namespace tyloi::engine {
 namespace {
 
 DecisionReadResult probabilities(const std::vector<float>& logits, const DecisionTokenRead& read,
-        const models::DecisionSpec* spec, bool selected, std::size_t vocabulary) {
+        const models::DecisionSpec* spec, bool selected, std::size_t vocabulary, std::size_t questions) {
     const bool trained = spec && !spec->vocabulary_readout;
     const auto width = selected ? read.labels.size() : trained ? spec->token_ids.size() : vocabulary;
     if (logits.size() != width)
         throw std::runtime_error("decision readout returned an unexpected number of logits");
-    const auto primitive = read.type == "score" ? 1 : read.type == "noul" ? 2 : 0;
-    const auto temperature = spec ? spec->temperature * spec->primitive_temperatures[primitive] : 1.0;
+    const auto temperature = spec ? spec->temperature_for(read.type, questions) : 1.0;
     DecisionReadResult result;
     auto& weights = result.probabilities;
     weights.reserve(read.labels.size());
@@ -111,6 +110,7 @@ StepSequence<EventData> Engine::generate_decisions(Request& request) {
             input.ids = ops::reshape(ops::tensor(std::span(read.prompt).subspan(offset, count), config_.device), {1, -1});
             input.advance = true;
             input.bidirectional_prefix = read.bidirectional_prefix;
+            input.discard_history = !reused && !offset && !boundary && count == total;
             auto step = engine::prefill(*model_, state, *executor_, *weights_, *budget_, forward_options_,
                 std::move(input), compute, output);
             if (output.stopped()) co_return;
@@ -127,7 +127,7 @@ StepSequence<EventData> Engine::generate_decisions(Request& request) {
         const bool selected = spec ? spec->vocabulary_readout : !decisions.full_vocabulary;
         const auto labels = selected ? ops::tensor(std::span(read.labels), hidden.device()) : Tensor{};
         auto result = probabilities(ops::read_floats(model_->decision_logits(hidden, labels)),
-            read, spec, selected, model_info_.vocab_size);
+            read, spec, selected, model_info_.vocab_size, decisions.reads.size());
         result.prompt_tokens = total;
         result.cached_tokens = reused;
         result.prefill_ms = prefill_ms;

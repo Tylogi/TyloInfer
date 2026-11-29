@@ -124,6 +124,18 @@ void test_distinct_routed_host_sources() {
         [](int key) { return key > 1; });
     require(backing.available() == 8 && backing.find(1) && backing.find(2) && backing.find(4),
         "slot writeback displaced a unique source or another selected swap's backup");
+
+    Lru<int, bool> physical_host(12), physical_device(8);
+    physical_host.put(1, false, 4); // A pinned mirror cannot release its arena alone.
+    physical_host.put(2, true, 4);
+    physical_host.put(3, true, 4);
+    physical_device.put(1, true, 4);
+    physical_device.put(2, true, 4);
+    const auto released = tyloi::weights::reclaim_routed_host(physical_host, physical_device, 4, true,
+        [](int key) { return key; }, [&] { return physical_host.find(2) ? 12U : 8U; },
+        [](bool can_free) { return can_free; }, [](std::size_t) {}, [](std::size_t) {});
+    require(released == 4 && physical_host.find(1) && !physical_host.find(2) && physical_host.find(3),
+        "RAM reclaim discarded a pinned mirror instead of a separately allocated duplicate");
 }
 
 void test_workspace_loan_restores_the_complete_expert() {

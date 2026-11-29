@@ -133,6 +133,7 @@ private:
     void stop_reload() noexcept;
 
     SessionResult set_budget(const SessionCommand&);
+    void discard_idle_serial_state();
     void clear_bindings() noexcept;
     std::unique_ptr<tyloi::Executor> predictor_execution_;
     mtp::State mtp_state_;

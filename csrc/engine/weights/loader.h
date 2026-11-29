@@ -62,6 +62,8 @@ struct Loader {
         result.placement.target = target;
         return result;
     }
+    Loader for_streamed_layers(std::string_view tensor_prefix) const;
+    const LayerFileRanges& layer_files() const noexcept;
     // The cache must outlive users of the returned reference.
     Cache& cache() const noexcept;
     bool has(const std::string& name) const { return has_tensor(source, name); }
@@ -94,6 +96,7 @@ struct Loader {
 private:
     struct Impl;
     std::shared_ptr<Impl> impl_;
+    std::shared_ptr<LayerFileRanges> layer_files_;
     Loader(const tyloi::source::Source& source, Options options, Placement placement,
            std::shared_ptr<Impl> impl);
     friend class Cache;

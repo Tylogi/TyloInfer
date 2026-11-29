@@ -7,6 +7,7 @@
 #include "engine/generation/prefill/budget.h"
 #include "engine/models/input.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -71,7 +72,16 @@ struct BatchRow {
     BatchState* state;
     std::int64_t token, position, remaining;
     bool eligible, greedy;
+    Tensor* raw_output = nullptr;
+    bool short_continuation = false;
 };
+
+inline bool batch_graph_has_runway(std::span<const BatchRow> rows, std::int64_t minimum) {
+    return std::ranges::all_of(rows, [minimum](const auto& row) {
+        return !row.eligible || row.remaining >=
+            (row.short_continuation ? std::min<std::int64_t>(2, minimum) : minimum);
+    });
+}
 
 struct VerificationRow {
     std::vector<std::int64_t> tokens;
@@ -107,6 +117,12 @@ public:
     virtual bool supports_sessions() const noexcept { return false; }
     /** Report whether request-owned target states can carry an MTP predictor. */
     virtual bool supports_mtp() const noexcept { return false; }
+    /** Supply requested intermediate target features in prefill and decode. */
+    virtual bool supports_target_taps() const noexcept { return false; }
+    /** Prefer one verification width for a cohort of predictors. */
+    virtual bool prefers_uniform_verification() const noexcept { return false; }
+    /** Return predictor inputs alongside ordinary decode when a row requests them. */
+    virtual bool supports_decode_raw() const noexcept { return false; }
     /** Create uninitialized numerical state for one request. */
     virtual std::unique_ptr<BatchState> make_state(std::int64_t prompt_tokens) = 0;
     /** Report whether independent prompt spans can be computed together. */
@@ -155,6 +171,8 @@ public:
         const Tensor& host_ids, bool greedy, const Plan& plan) = 0;
     /** Report transient backing needed to leave the captured cache layout. */
     virtual BatchGrowth graph_exit_growth() const { return {}; }
+    /** Release verification workspace after the last speculative step was committed. */
+    virtual bool release_verification_workspace() { return false; }
     /** Retire graphs before releasing or changing request backing. */
     virtual void clear() = 0;
     /** Report numerical graph capture and replay metrics. */

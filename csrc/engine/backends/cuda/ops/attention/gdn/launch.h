@@ -62,6 +62,8 @@ std::vector<::tyloi::DenseTensor> linear_conv_qkv_gate_decode_cuda(
 // recurrent states and counters. This requires inplace_state; convolution is committed
 // after every core CTA completes, and the returned state aliases row zero.
 int gdn_decode_tiles(int device, std::int64_t batch, std::int64_t value_heads);
+tyloi::DenseTensor gdn_decode_state_host_addresses(
+    std::span<const std::array<const tyloi::DenseTensor*, 3>> rows);
 tyloi::DenseTensor gdn_decode_state_addresses(
     std::span<const std::array<const tyloi::DenseTensor*, 3>> rows, tyloi::Device device);
 std::vector<::tyloi::DenseTensor> gdn_decode_core_cuda(

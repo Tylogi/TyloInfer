@@ -25,10 +25,12 @@ EngineInstance::EngineInstance(const ModelCatalog::Artifact& artifact, std::stri
         std::unique_ptr<engine::Engine> loaded)
     : id(normalize_uuid({})), model(artifact.name), artifact_id(artifact.id),
       backend(std::move(selected_backend)), engine_(std::move(loaded)) {
+    const auto& info = engine_->info();
+    if (info.decisions && !info.capabilities.text) return;
     auto source = tyloi::open_model_source(artifact.path);
     const auto embedded = source->metadata().find("runtime.sampling.v1");
-    const auto profile = resolve_mfq_runtime_profile(path_utf8(artifact.path), engine_->info().capabilities.family,
-        engine_->info().model_type, model,
+    const auto profile = resolve_mfq_runtime_profile(path_utf8(artifact.path), info.capabilities.family,
+        info.model_type, model,
         embedded == source->metadata().end() ? std::string() : embedded->second, tyloi::models::config_json(*source));
     sampling_ = default_sampling_params(profile);
 }
@@ -94,8 +96,6 @@ EngineInstances::Support EngineInstances::support(const ModelCatalog::Artifact& 
     if (!factory_.load) return {false, "this server has no model execution backend"};
     if (artifact.architecture == "lfm3_d1") {
         if (!factory_.d1_decisions) return {false, "D1 is unavailable on this backend"};
-        if (artifact.format == "hf" && !std::filesystem::is_regular_file(artifact.path / "tokenizer.gguf"))
-            return {false, "Native D1 needs tokenizer.gguf beside the HF checkpoint"};
         return {true, {}};
     }
     try {

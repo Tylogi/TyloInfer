@@ -100,11 +100,11 @@ RoutedWeightAllocationScope::~RoutedWeightAllocationScope() noexcept {routed_wei
 
 struct AllocationBudget {
     std::mutex graph_memory_mutex;
-    // Retired pools remain visible until their persistent request tensors die.
-    std::unordered_map<cudaMemPool_t,bool> graph_memory_pools;
+    std::unordered_set<cudaMemPool_t> graph_memory_pools;
     // Concurrent graph streams share backing pages. Their reuse/lifetime
     // bookkeeping remains stream-local; one driver pool per branch exhausts
-    // finite CUDA pool handles even with ample free device memory.
+    // finite CUDA pool handles even with ample free device memory. Keep the
+    // one device-wide handle across windows and return its unused pages.
     cudaMemPool_t shared_graph_memory_pool=nullptr;
     std::size_t shared_graph_pool_users=0;
     cudaMemPool_t resident_memory_pool=nullptr;
@@ -310,7 +310,7 @@ Context::Context(int device)
             }
             // The VRAM limit remains process-wide while each Engine owns its pools.
             std::lock_guard lock(allocation_budget_->graph_memory_mutex);
-            allocation_budget_->graph_memory_pools.emplace(pool_, false);
+            allocation_budget_->graph_memory_pools.insert(pool_);
         } catch (...) {
             (void)cudaMemPoolDestroy(pool_);
             throw;
@@ -426,7 +426,7 @@ std::pair<std::uint64_t,std::uint64_t> Context::pool_memory_stats() const {
         used+=current_used;reserved+=current_reserved;
     };
     std::lock_guard lock(allocation_budget_->graph_memory_mutex);
-    for(const auto& [memory,retired]:allocation_budget_->graph_memory_pools)add(memory);
+    for (const auto memory : allocation_budget_->graph_memory_pools) add(memory);
     return {used,reserved};
 }
 
@@ -441,18 +441,8 @@ std::size_t Context::reusable_workspace_bytes() const {
 
 void Context::trim_pool_pages() const {
     std::lock_guard lock(allocation_budget_->graph_memory_mutex);
-    for(auto entry=allocation_budget_->graph_memory_pools.begin();entry!=allocation_budget_->graph_memory_pools.end();) {
-        const auto [memory,retired]=*entry;
+    for (const auto memory : allocation_budget_->graph_memory_pools)
         TYLOINFER_NATIVE_CUDA_CHECK(cudaMemPoolTrimTo(memory,0));
-        std::uint64_t used=0;
-        if(retired)TYLOINFER_NATIVE_CUDA_CHECK(cudaMemPoolGetAttribute(memory,cudaMemPoolAttrUsedMemCurrent,&used));
-        if(retired && !used) {
-            TYLOINFER_NATIVE_CUDA_CHECK(cudaMemPoolDestroy(memory));
-            if(allocation_budget_->shared_graph_memory_pool==memory)
-                allocation_budget_->shared_graph_memory_pool=nullptr;
-            entry=allocation_budget_->graph_memory_pools.erase(entry);
-        } else ++entry;
-    }
 }
 
 std::size_t Context::available_memory() const {
@@ -712,6 +702,14 @@ void Context::suspend_workspace_loan() {
     std::lock_guard lock(graph_pool_mutex_);
     if(workspace_loan_)workspace_loan_->enabled=false;
 }
+bool Context::resume_workspace_loan(cudaStream_t stream) {
+    std::lock_guard lock(graph_pool_mutex_);
+    if (!workspace_loan_ || workspace_loan_->retiring || workspace_loan_->stream != stream ||
+            workspace_loan_->thread != std::this_thread::get_id() || !workspace_loan_->live.empty())
+        return false;
+    workspace_loan_->enabled = true;
+    return true;
+}
 void Context::end_workspace_loan() {
     std::unique_ptr<WorkspaceLoan> released;
     {
@@ -866,10 +864,16 @@ GraphAllocationPlan* GraphAllocationPlan::current() noexcept {return graph_alloc
 GraphAllocationPlan* GraphAllocationPlan::warming() noexcept {return graph_warmup_plan;}
 GraphAllocationPlan::~GraphAllocationPlan() {
     end();end_warmup();
+    discard_sizes();
+}
+void GraphAllocationPlan::discard_sizes() noexcept {
     for(const auto& [key,context]:owned_pools_) {
         internal::on_device_noexcept(key.first,[&] {(void)cudaStreamSynchronize(key.second);});
         context->end_graph_pool(key.second);
     }
+    owned_pools_.clear();
+    buckets_.clear();
+    streams_.clear();
 }
 void GraphAllocationPlan::ensure_pool(const std::shared_ptr<Context>& context, const StreamHandle& participant) {
     const auto stream = participant.stream();
@@ -956,6 +960,27 @@ void GraphAllocationPlan::add(const Miss& miss) {
     if(!bucket.context)bucket.context=miss.context;
     ensure_pool(bucket.context,miss.stream);
     bucket.peak=std::max(bucket.peak,miss.required);
+}
+GraphAllocationPlan::Sizes GraphAllocationPlan::sizes_for(const StreamHandle& participant) const {
+    Sizes sizes;
+    for (const auto& [key, bucket] : buckets_) {
+        const auto [device, stream, bytes] = key;
+        if (device == participant.device_index() && stream == participant.stream() && bucket.peak)
+            sizes.emplace_back(bytes, bucket.peak);
+    }
+    return sizes;
+}
+void GraphAllocationPlan::seed(std::span<const Sizes::value_type> sizes,
+        const std::shared_ptr<Context>& context, const StreamHandle& stream) {
+    if (sizes.empty()) return;
+    // Admission may retire the previous window before this plan can bind its
+    // branch. Hold a pool reference through that admission boundary.
+    const auto key = std::make_pair(context->device(), stream.stream());
+    if (!owned_pools_.contains(key) && context->retain_graph_pool(stream.stream())) {
+        try { owned_pools_.emplace(key, context); }
+        catch (...) { context->end_graph_pool(stream.stream()); throw; }
+    }
+    for (const auto& [bytes, count] : sizes) add(Miss{context, stream, bytes, count});
 }
 std::vector<std::pair<tyloi::Device,std::size_t>> GraphAllocationPlan::growth() const {
     std::map<int,std::size_t> bytes;
@@ -1114,7 +1139,7 @@ void* Context::allocate(std::size_t bytes, cudaStream_t stream) {
                     TYLOINFER_NATIVE_CUDA_CHECK(cudaMemPoolSetAttribute(
                         memory, cudaMemPoolReuseAllowInternalDependencies, &dependencies));
                 }
-                allocation_budget_->graph_memory_pools.emplace(memory,false);
+                allocation_budget_->graph_memory_pools.insert(memory);
             } catch(...) {(void)cudaMemPoolDestroy(memory);memory=nullptr;throw;}
         }
         allocation_pool=memory;
@@ -1149,9 +1174,13 @@ void* Context::allocate(std::size_t bytes, cudaStream_t stream) {
             result=async ? cudaMallocFromPoolAsync(&pointer,bytes,allocation_pool,allocation_stream)
                 : cudaMalloc(&pointer,bytes);
         }
-        if(result==cudaErrorMemoryAllocation)
+        if(result==cudaErrorMemoryAllocation) {
+            // A caller may continue with a smaller allocation or a different
+            // staging path. Do not report the failed retry on its next launch.
+            (void)cudaGetLastError();
             throw MfqResourceExhausted("CUDA allocation failed: requested="+std::to_string(bytes)+
                 " allocated="+std::to_string(memory_stats().allocated));
+        }
         TYLOINFER_NATIVE_CUDA_CHECK(result);
         if(verify_pool_reuse)check_memory_limit();
         if(pooled_allocation) {
@@ -1299,36 +1328,22 @@ void Context::begin_graph_pool(cudaStream_t stream) {
         bool created=false;
         std::lock_guard shared_lock(allocation_budget_->graph_memory_mutex);
         try {
-            // A workspace may outlive its graph by one operation. Reap its
-            // retired pool once its async free completes; pool handles are a
-            // finite driver resource even when their pages have been trimmed.
-            {
-                if(allocation_budget_->shared_graph_memory_pool) {
-                    memory=allocation_budget_->shared_graph_memory_pool;
-                    auto& registered=allocation_budget_->graph_memory_pools.at(memory);
-                    auto& pool=graph_pools_.at(stream);
-                    registered=false;
-                    ++allocation_budget_->shared_graph_pool_users;
-                    pool.memory=memory;
-                    return;
-                }
-                for(auto entry=allocation_budget_->graph_memory_pools.begin();
-                        entry!=allocation_budget_->graph_memory_pools.end();) {
-                    std::uint64_t used=0;
-                    if(entry->second)TYLOINFER_NATIVE_CUDA_CHECK(cudaMemPoolGetAttribute(
-                        entry->first,cudaMemPoolAttrUsedMemCurrent,&used));
-                    if(entry->second && !used) {
-                        TYLOINFER_NATIVE_CUDA_CHECK(cudaMemPoolDestroy(entry->first));
-                        entry=allocation_budget_->graph_memory_pools.erase(entry);
-                    } else ++entry;
-                }
-            }
             auto& pool=graph_pools_.at(stream);
+            if (const auto shared = allocation_budget_->shared_graph_memory_pool) {
+                if (!allocation_budget_->shared_graph_pool_users) {
+                    std::uint64_t threshold = std::numeric_limits<std::uint64_t>::max();
+                    TYLOINFER_NATIVE_CUDA_CHECK(cudaMemPoolSetAttribute(
+                        shared, cudaMemPoolAttrReleaseThreshold, &threshold));
+                }
+                ++allocation_budget_->shared_graph_pool_users;
+                pool.memory = shared;
+                return;
+            }
             TYLOINFER_NATIVE_CUDA_CHECK(cudaMemPoolCreate(&memory,&properties));
             created=true;
             std::uint64_t threshold=std::numeric_limits<std::uint64_t>::max();
             TYLOINFER_NATIVE_CUDA_CHECK(cudaMemPoolSetAttribute(memory,cudaMemPoolAttrReleaseThreshold,&threshold));
-            allocation_budget_->graph_memory_pools.emplace(memory,false);
+            allocation_budget_->graph_memory_pools.insert(memory);
             allocation_budget_->shared_graph_memory_pool=memory;
             ++allocation_budget_->shared_graph_pool_users;
             pool.memory=memory;
@@ -1401,20 +1416,16 @@ void Context::end_graph_pool(cudaStream_t stream) noexcept {
         if (async_allocations_) TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamSynchronize(stream));
         for (const auto& [bytes, pointers] : pool.available)
             for (std::size_t i = 0; i < pointers.size(); ++i) allocation_budget_->release(bytes);
-        // Request workspaces can outlive their graph. Keep that CUDA pool
-        // registered until their asynchronous releases finish as well.
         if (pool.memory) {
             std::lock_guard lock(allocation_budget_->graph_memory_mutex);
-            if (pool.memory == allocation_budget_->shared_graph_memory_pool &&
-                    --allocation_budget_->shared_graph_pool_users) return;
-            std::uint64_t used = 0;
-            TYLOINFER_NATIVE_CUDA_CHECK(cudaMemPoolGetAttribute(pool.memory, cudaMemPoolAttrUsedMemCurrent, &used));
-            if (!used) {
-                TYLOINFER_NATIVE_CUDA_CHECK(cudaMemPoolDestroy(pool.memory));
-                allocation_budget_->graph_memory_pools.erase(pool.memory);
-                if (pool.memory == allocation_budget_->shared_graph_memory_pool)
-                    allocation_budget_->shared_graph_memory_pool = nullptr;
-            } else allocation_budget_->graph_memory_pools.at(pool.memory) = true;
+            // Request tensors may still use this pool. Release their pages
+            // on later stream synchronization once the last lease is gone.
+            if (!--allocation_budget_->shared_graph_pool_users) {
+                std::uint64_t threshold = 0;
+                TYLOINFER_NATIVE_CUDA_CHECK(cudaMemPoolSetAttribute(
+                    pool.memory, cudaMemPoolAttrReleaseThreshold, &threshold));
+                TYLOINFER_NATIVE_CUDA_CHECK(cudaMemPoolTrimTo(pool.memory, 0));
+            }
         }
     } catch (const std::exception& error) {
         std::cerr << "runtime_graph_pool_retirement error=" << error.what() << std::endl;

@@ -16,7 +16,7 @@ public:
     ExpertPool& operator=(const ExpertPool&) = delete;
     void rows(std::int64_t count,
               const std::function<void(std::int64_t, std::int64_t)>& callback,
-              tyloi::HostParallelProfile* profile=nullptr);
+              tyloi::HostParallelProfile* profile=nullptr, bool pin_caller=true);
     int participants() const { return participants_; }
 private:
     CpuTopology topology_;

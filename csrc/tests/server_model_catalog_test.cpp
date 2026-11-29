@@ -50,12 +50,13 @@ void write_container(const fs::path& path) {
     require(stream.good(), "container fixture write failed");
 }
 
-void write_gguf(const fs::path& path, const char* tensor, int split_no = 0, int split_count = 1) {
+void write_gguf(const fs::path& path, const char* tensor, int split_no = 0, int split_count = 1,
+        bool dspark = false) {
     // gguf_add_tensor keeps pointers into the ggml buffer, so both stay alive until the write.
     auto* tensors = ggml_init({1 << 20, nullptr, false});
     require(tensors != nullptr, "ggml init failed");
     auto* gguf = gguf_init_empty();
-    gguf_set_val_str(gguf, "general.architecture", "qwen35");
+    gguf_set_val_str(gguf, "general.architecture", dspark ? "dflash" : "qwen35");
     gguf_set_val_u32(gguf, "qwen35.embedding_length", 256);
     gguf_set_val_u32(gguf, "qwen35.feed_forward_length", 512);
     gguf_set_val_u32(gguf, "qwen35.attention.head_count", 2);
@@ -69,6 +70,12 @@ void write_gguf(const fs::path& path, const char* tensor, int split_no = 0, int 
     ggml_set_name(norm, tensor);
     std::memset(norm->data, 3, ggml_nbytes(norm));
     gguf_add_tensor(gguf, norm);
+    if (dspark) {
+        auto* markov = ggml_new_tensor_1d(tensors, GGML_TYPE_F32, 256);
+        ggml_set_name(markov, "markov_w1.weight");
+        std::memset(markov->data, 0, ggml_nbytes(markov));
+        gguf_add_tensor(gguf, markov);
+    }
     require(gguf_write_to_file(gguf, path.string().c_str(), false), "GGUF fixture write failed");
     gguf_free(gguf);
     ggml_free(tensors);
@@ -104,6 +111,7 @@ int main() {
         write_container(models / "alpha.tq");
         write_gguf(models / "beta.gguf", "output_norm.weight");
         write_gguf(models / "ple-table.gguf", "per_layer_token_embd.weight");
+        write_gguf(models / "dspark.gguf", "dspark_fuse.weight", 0, 1, true);
         write_gguf(models / "split-00001-of-00002.gguf", "output_norm.weight", 0, 2);
         write_hf_draft(models / "dfly-weights",
             R"({"model_type":"hy_v4_flash","dfly_num_hidden_layers":1})", "model.dfly_layers.0.input_layernorm.weight");
@@ -127,6 +135,9 @@ int main() {
         const auto* dflash = find(artifacts, "dflash-weights");
         require(dflash && dflash->complete && dflash->asset_kind == "dflash2" && dflash->architecture == "dflash2" &&
             dflash->dflash2_target == "target", "DFlash2 target metadata was not discovered");
+        const auto* dspark = find(artifacts, "dspark");
+        require(dspark && dspark->complete && dspark->asset_kind == "dflash2" && dspark->architecture == "dspark" &&
+            dspark->dflash2_target == "Inkling2 Mini", "Inkling DSpark was not discovered as a registered draft");
         const auto* split = find(artifacts, "split");
         require(split && split->format == "gguf" && !split->complete && split->missing_shards == 1,
             "incomplete GGUF shard set is not reported");

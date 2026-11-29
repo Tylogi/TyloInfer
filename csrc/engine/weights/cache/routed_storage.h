@@ -27,7 +27,6 @@
 #include <optional>
 #include <span>
 #include <tuple>
-#include <unordered_set>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -192,6 +191,8 @@ public:
         note_complete(group);
     }
 
+    void consumer_completed_wait(std::size_t group) const noexcept { note_complete(group); }
+
     void record(std::size_t group, cudaStream_t stream) {
         if (signals_) signals_->record(group, stream);
         events_[group].record(stream);
@@ -237,6 +238,7 @@ struct RoutedLayerUpload {
     bool landed() const { return batch->landed(group); }
     void wait() const { batch->wait(group); }
     const cuda::Event& wait_recorded() const { return batch->wait_recorded(group); }
+    void consumer_completed_wait() const noexcept { batch->consumer_completed_wait(group); }
     const std::uint32_t* mapped_flag() const { return batch->mapped_flag(group); }
 };
 
@@ -245,16 +247,32 @@ inline void wait_routed_sources(std::span<const std::shared_ptr<const RoutedLaye
         if (!upload->landed()) upload->wait();
 }
 
-inline void upload_routed_resident_copies(
+// Sources and the idle packet are retained by the caller until the queued
+// transfers retire. Packing itself needs no CUDA calls or device ownership.
+inline std::size_t pack_routed_resident_copies(std::span<const RoutedResidentCopy> copies,
+        const DenseTensor& packet) {
+    std::vector<HostCopy> packing;
+    std::size_t bytes = 0;
+    for (const auto& copy : copies) {
+        if (copy.mapped_source) continue;
+        const auto size = copy.target.nbytes();
+        if (!packet.defined() || size > packet.nbytes() - bytes)
+            throw std::logic_error("resident upload exceeds its host packet");
+        packing.push_back({packet.data_ptr<std::byte>() + bytes, copy.source, size});
+        bytes += size;
+    }
+    if (!packing.empty()) copy_host_ranges(packing);
+    return bytes;
+}
+
+inline void queue_routed_resident_copies(
         std::span<const RoutedResidentCopy> copies, std::span<const std::size_t> group_ends,
-        DenseTensor& packet, const cuda::StreamHandle& transfer, RoutedResidentUpload& progress,
+        const DenseTensor& packet, const cuda::StreamHandle& transfer, RoutedResidentUpload& progress,
         std::span<const RoutedResidentBackupCopy> backups = {}, std::span<const std::size_t> backup_ends = {},
         int mode = routed_dma_mode()) {
     const bool batch = mode && copies.size() > 1;
-    std::vector<HostCopy> packing;
     std::vector<cuda::DmaCopy> transfers;
     std::vector<CUdeviceptr> aliases;
-    packing.reserve(copies.size());
     transfers.reserve(copies.size());
     if (batch) aliases.reserve(copies.size());
     std::size_t offset = 0;
@@ -272,7 +290,6 @@ inline void upload_routed_resident_copies(
                         backup.source.nbytes(), cudaMemcpyDeviceToHost, transfer.stream()));
                 backup_begin = backup_end;
             }
-            packing.clear();
             transfers.clear();
             aliases.clear();
             const TensorStorage* previous_packed_backing = nullptr;
@@ -289,7 +306,6 @@ inline void upload_routed_resident_copies(
                         packet_alias = reinterpret_cast<CUdeviceptr>(attributes.devicePointer);
                     }
                     if (packet_alias.value_or(0)) alias = *packet_alias + offset;
-                    packing.push_back({destination, source, bytes});
                     source = destination;
                     offset += bytes;
                 }
@@ -310,8 +326,6 @@ inline void upload_routed_resident_copies(
                 transfers.push_back({copy.target.data_ptr(), source, bytes});
                 if (batch) aliases.push_back(alias);
             }
-            // The next layer can pack on the CPU while this layer copies.
-            if (!packing.empty()) copy_host_ranges(packing);
             std::size_t index = 0;
             submit_routed_copies(transfers, transfer.stream(), batch ? mode : 0,
                 [&](const void*, std::size_t) { return aliases[index++]; });
@@ -338,7 +352,8 @@ inline void submit_routed_resident_upload(std::shared_ptr<RoutedResidentUpload> 
                 const cuda::DeviceGuard guard(transfer->device());
                 transfer->wait(*readers_done);
                 const cuda::WaitingComputeScope waiting;
-                upload_routed_resident_copies(copies, group_ends, packet,
+                pack_routed_resident_copies(copies, packet);
+                queue_routed_resident_copies(copies, group_ends, packet,
                     cuda::StreamHandle(transfer->device(), transfer->get(), transfer), *progress);
             } catch (...) {
                 const auto error = std::current_exception();
@@ -355,7 +370,6 @@ public:
 
     void bind_ready_map(std::span<std::uint8_t> map) { ready_map_ = map; }
     void bind_upload_map(std::span<std::uint64_t> map) { upload_map_ = map; }
-    std::span<const std::shared_ptr<const RoutedLayerUpload>> uploads() const { return uploads_; }
 
     template<class Images, class Pending, class Upload>
     State prepare(std::size_t expert, const Images& images, Pending pending, Upload upload) {
@@ -381,6 +395,7 @@ public:
             Publish publish) {
         uploads_.clear();
         if (initialized_ && revision == revision_ && !pending_) return;
+        ++generation_;
         const auto count = images.front().size();
         if (!initialized_) state_.assign(count, State::absent);
         for (std::size_t image = 0; image < count; ++image) {
@@ -400,10 +415,12 @@ public:
 
     static bool usable(State state) { return state == State::ready || state == State::scheduled; }
     bool ready(std::size_t expert) const { return usable(state_.at(expert)); }
+    std::uint64_t generation() const noexcept { return generation_; }
 
 private:
     static bool pending(State state) { return state == State::pending || state == State::scheduled; }
     std::uint64_t revision_ = 0;
+    std::uint64_t generation_ = 0;
     std::size_t pending_ = 0;
     bool initialized_ = false;
     std::vector<State> state_;
@@ -415,12 +432,14 @@ private:
 // Cached images from one upload can share a physically releasable backing.
 class RoutedAllocationBatch {
 public:
+    static constexpr std::size_t segment_bytes = std::size_t{64} << 20;
+    static constexpr std::size_t alignment = 256;
+
     std::size_t remaining() const {
         return backing_.defined() ? backing_.nbytes() - used_ : 0;
     }
 
     DenseTensor allocate(Device device, std::size_t bytes, std::size_t capacity) {
-        constexpr std::size_t alignment = 256;
         if (!bytes || bytes > std::numeric_limits<std::size_t>::max() - (alignment - 1))
             throw std::invalid_argument("invalid routed image size");
         const auto stride = (bytes + alignment - 1) & ~(alignment - 1);
@@ -451,11 +470,11 @@ struct RoutedWorkspaceBacking {
 template<class Key, class Value, class Hash, class Storage, class Ready, class Retained, class Backed>
 std::vector<RoutedWorkspaceBacking<Key>> find_routed_workspace(const Lru<Key, Value, Hash>& cache,
         Device device, std::size_t minimum, long references_per_image,
-        Storage storage, Ready ready, Retained retained, Backed backed) {
+        Storage storage, Ready ready, Retained retained, Backed backed, std::size_t* capacity = nullptr) {
     struct Candidate {
         RoutedWorkspaceBacking<Key> backing;
         bool ready = true, recoverable = true, joinable = false;
-        std::size_t last_use = 0;
+        std::size_t count = 0, last_use = 0;
     };
     std::unordered_map<const TensorStorage*, std::size_t> indexes;
     std::vector<Candidate> candidates;
@@ -469,15 +488,23 @@ std::vector<RoutedWorkspaceBacking<Key>> find_routed_workspace(const Lru<Key, Va
         const auto [index, inserted] = indexes.try_emplace(owner.get(), candidates.size());
         if (inserted) candidates.push_back({{&owner, {}, bytes}});
         auto& candidate = candidates[index->second];
-        candidate.backing.images.push_back(*it);
-        candidate.backing.retained |= retained(*it);
-        candidate.ready &= ready(image);
-        candidate.last_use = order++;
+        ++candidate.count;
+        candidate.ready = candidate.ready && ready(image);
+        if (!capacity) {
+            candidate.backing.images.push_back(*it);
+            candidate.backing.retained |= retained(*it);
+            candidate.last_use = order++;
+        }
     }
     std::erase_if(candidates, [&](const auto& candidate) {
         return !candidate.ready || candidate.backing.storage->use_count() !=
-            static_cast<long>(candidate.backing.images.size()) * references_per_image;
+            static_cast<long>(candidate.count) * references_per_image;
     });
+    if (capacity) {
+        *capacity = 0;
+        for (const auto& candidate : candidates) *capacity += candidate.backing.bytes;
+        return {};
+    }
     if (minimum) {
         const auto context = cuda::default_context(device.index);
         std::unordered_map<std::size_t, std::size_t> joined_sizes;
@@ -548,7 +575,7 @@ std::vector<RoutedWorkspaceLayerHeat> routed_workspace_layer_heat(const PrefillR
     for (std::size_t index = 0; index < bundles.size(); ++index) {
         const auto& bundle = bundles[index];
         if (!include(bundle)) continue;
-        auto heat = prompt.refill_heat(index, !warm);
+        auto heat = prompt.refill_heat(index);
         if (heat.scores.size() != bundle.count || heat.margin <= 0.f) continue;
         if (warm) {
             for (std::size_t expert = 0; expert < bundle.count; ++expert)
@@ -675,12 +702,6 @@ std::vector<std::pair<Key, Key>> refine_routed_workspace(const Lru<Key, Value, H
         image.source = std::move(change.source);
     }
     return replacements;
-}
-
-template<class Key> std::size_t routed_workspace_bytes(const std::vector<RoutedWorkspaceBacking<Key>>& backings) {
-    std::size_t bytes = 0;
-    for (const auto& backing : backings) bytes += backing.bytes;
-    return bytes;
 }
 
 template<class Key, class Value, class Hash, class Keys, class View, class Source, class Displace>

@@ -31,7 +31,7 @@
 
 #include "cache_transfer.h"
 #include "raw.h"
-#include "copy_bytes.cuh"
+#include "../copy_bytes.cuh"
 #include "../elementwise/glu.cuh"
 
 
@@ -92,7 +92,7 @@ __global__ void moe_cache_mapped_gather_kernel(
         static_cast<std::uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
     const std::uint64_t workers =
         static_cast<std::uint64_t>(gridDim.x) * blockDim.x;
-    mfq_moe_copy_bytes(destination, source, nbytes, worker, workers);
+    tyloi::cuda::copy_bytes(destination, source, nbytes, worker, workers);
 }
 
 __device__ __forceinline__ float warp_sum(float value) {

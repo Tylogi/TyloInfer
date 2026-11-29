@@ -54,10 +54,11 @@ std::unique_ptr<tyloi::state::Sessions> make_sessions(
         const tyloi::engine::PrefixCacheConfig& prefix_config,
         std::int64_t maximum_context, bool supported, bool paged,
         tyloi::Device device, bool separate_memory, std::string_view kv_fingerprint, bool host_snapshots) {
+    auto cache = make_paged_prefix_cache(
+        source, maximum_context, paged, prefix_config, device, separate_memory, kv_fingerprint);
+    const bool host = separate_memory && !cache && host_snapshots;
     return std::make_unique<tyloi::engine::SessionCache>(
-        session_config, prefix_config,
-        make_paged_prefix_cache(source, maximum_context, paged, prefix_config, device, separate_memory, kv_fingerprint),
-        supported, supported ? 0 : 1, separate_memory, separate_memory && !paged && host_snapshots);
+        session_config, prefix_config, std::move(cache), supported, supported ? 0 : 1, separate_memory, host);
 }
 
 } // namespace tyloi::models

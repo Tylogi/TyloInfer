@@ -374,6 +374,17 @@ int main() {
                 return temporary.mapped_tensor_reader("model.token_embedding.weight");
             }();
             std::vector<std::byte> all(14);mapped(0,all.data(),all.size());require_bytes(all);
+            const auto view = [&] {
+                const tyloi::models::HfSource temporary(hf_path);
+                constexpr std::string_view name = "model.token_embedding.weight";
+                require(!temporary.tensor_file_range_at(name, 11, 3), "file interval crosses the virtual header");
+                const auto range = temporary.tensor_file_range_at(name, 12, 2);
+                require(range && range->nbytes == 2, "tensor has no retained file interval");
+                return tyloi::mapped_tensor_data(range->path, range->offset, range->nbytes);
+            }();
+            tyloi::release_mapped_tensor_pages();
+            require(view && std::equal(all.begin() + 12, all.end(), view.get()),
+                "read-only file view lost its offset or backing owner");
             for(std::size_t offset=0;offset<=all.size();++offset)for(std::size_t count=0;count<=all.size()-offset;++count) {
                 std::vector<std::byte> part(count);mapped(offset,part.data(),count);
                 require(std::equal(part.begin(),part.end(),all.begin()+offset),"mapped reader slice differs");

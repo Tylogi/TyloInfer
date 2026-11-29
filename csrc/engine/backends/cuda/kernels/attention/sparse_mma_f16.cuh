@@ -12,6 +12,7 @@
 
 #include "engine/backends/cuda/native/tensor/backend.h"
 #include "selected.h"
+#include "window.cuh"
 #include "engine/backends/cuda/kernels/kernel_dispatch_trace.h"
 
 #include <stdexcept>
@@ -38,7 +39,24 @@ struct RuntimeInput {
     bool wide_positions = false;
     bool direct_query = false;
     tyloi::cuda::HotKvView hot{};
+    int position_batch_stride = 0;
+    int window = 0;
+    bool ring = false;
 };
+
+struct CausalRows { int live, first; };
+
+static __device__ __forceinline__ CausalRows causal_rows(
+        const RuntimeInput& input, int sequence, int token, int capacity) {
+    const auto at = int64_t(sequence) * input.position_batch_stride + token;
+    auto end = input.wide_positions ? static_cast<const int64_t*>(input.positions)[at]
+        : static_cast<const int32_t*>(input.positions)[at];
+    if (end < 0) return {0, 0};
+    if (!input.window) return {int(min(end, int64_t(min(capacity, input.causal_columns) - 1))) + 1, 0};
+    if (!input.ring) end = min(end, int64_t(capacity - 1));
+    const auto first = tyloi::cuda::attention::window_begin(end, input.window);
+    return {int(end - first + 1), int(input.ring ? first % capacity : first)};
+}
 
 inline int selection_alignment(int query_width,int value_width,int columns,int device) {
     cudaDeviceProp properties{};
@@ -150,15 +168,14 @@ static __device__ __forceinline__ void process_sparse_attention_tile(
     }
     int active_kb_stop=kb0_stop;
     if (input.positions) {
-        int64_t end = input.wide_positions ? static_cast<const int64_t*>(input.positions)[jt]
-            : static_cast<const int32_t*>(input.positions)[jt];
-        end = end < -1 ? -1 : end;
-        end = end >= max_seq ? max_seq - 1 : end;
-        end = end >= input.causal_columns ? input.causal_columns - 1 : end;
-        tile_input.causal_query_offset = static_cast<int>(end) - jt;
-        tile_input.causal_row_count = static_cast<int>(end + 1);
+        const auto rows = causal_rows(input, sequence, jt, max_seq);
+        tile_input.causal_query_offset = rows.live - 1 - jt;
+        tile_input.causal_row_count = rows.live;
+        tile_input.causal_first_row = rows.first;
+        tile_input.causal_ring_capacity = input.ring ? max_seq : 0;
+        if (input.window) tile_input.logical_prefix_length = rows.live;
         constexpr int nbatch_fa=mfq_fattn_mma_get_config(DKQ,DV,ncols1*ncols2,true).nbatch_fa;
-        const int live_tiles=static_cast<int>((end+nbatch_fa)/nbatch_fa);
+        const int live_tiles = int((int64_t(rows.live) + nbatch_fa - 1) / nbatch_fa);
         // Captured caches reserve more columns than their live prefix. Future
         // tiles are fully masked and need no MMA. Keep one masked iteration
         // for an empty stream-K segment so its identity metadata is published
@@ -233,12 +250,10 @@ __global__ void sparse_attention_kernel(
         const int64_t tile=blockIdx.x/parts;
         const int part=blockIdx.x%parts;
         const int query=tile%iter_j;
-        int64_t end=input.wide_positions?static_cast<const int64_t*>(input.positions)[query]
-            :static_cast<const int32_t*>(input.positions)[query];
-        end=max(int64_t(-1),min(end,int64_t(min(max_seq,input.causal_columns)-1)));
-        // A fully masked block must still publish identity statistics for the
-        // fixed-layout reducer. At least one iteration per part preserves it.
-        const int partition_tiles=max(parts,int((end+nbatch_fa)/nbatch_fa));
+        const int sequence = int(tile / (int64_t(kv_heads) * iter_z_gqa * iter_j));
+        const auto rows = causal_rows(input, sequence, query, max_seq);
+        // A fully masked block still publishes identity statistics for the fixed-layout reducer.
+        const int partition_tiles = max(parts, int((int64_t(rows.live) + nbatch_fa - 1) / nbatch_fa));
         const int first=int(int64_t(part)*partition_tiles/parts);
         const int stop=int(int64_t(part+1)*partition_tiles/parts);
         const int64_t work=tile*iter_k;

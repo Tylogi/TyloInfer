@@ -4,6 +4,7 @@
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/executor/graph/window.h"
+#include "engine/backends/cuda/executor/recurrent_copy_batch.h"
 #include "engine/backends/cuda/kernels/projection/gguf/linear.h"
 #include <array>
 #include <vector>
@@ -53,6 +54,37 @@ void replay(tyloi::cuda::DecodeWindow& graph) {
     if (!graph.enqueue_if_device_only()) throw std::logic_error("GDN test graph requires host work");
 }
 
+static void check_recurrent_snapshot_replay() {
+    using tyloi::state::Recurrent;
+    std::array<Recurrent, 2> states;
+    for (int lane = 0; lane < 2; ++lane)
+        states[lane].view() = {data({1, 3, 256}, lane, .5f),
+            data({1, 2, 128, 128}, lane + 3, .7f), lane == 0};
+    const std::array<const Recurrent*, 3> sources{&states[0], nullptr, &states[1]};
+    std::vector<Recurrent::State> snapshots;
+    tb::DecodeWindow graph(false, true);
+    capture(graph, [&] { snapshots = tb::snapshot_recurrent_states(sources); },
+        [&] { snapshots.clear(); });
+    for (float value : {1.f, 2.f}) {
+        for (int lane = 0; lane < 2; ++lane) {
+            states[lane].view().convolution.dense().fill_(value + lane);
+            states[lane].view().recurrent.dense().fill_(value + lane + 1);
+        }
+        replay(graph);
+        if (snapshots[1].defined()) throw std::logic_error("ordinary lane has a recurrent checkpoint");
+        for (int lane = 0; lane < 2; ++lane) {
+            auto& state = states[lane];
+            auto& saved = snapshots[lane * 2];
+            exact(state.view().convolution.dense(), saved.convolution.dense(), "snapshot convolution");
+            exact(state.view().recurrent.dense(), saved.recurrent.dense(), "snapshot recurrence");
+            state.begin(4, 1, 2, saved);
+            state.view().recurrent.dense().fill_(9.f);
+            state.abort();
+            exact(state.view().recurrent.dense(), saved.recurrent.dense(), "snapshot abort");
+        }
+    }
+}
+
 int main(int argc,char** argv)try {
  int devices=0;
  if(cudaGetDeviceCount(&devices)!=cudaSuccess || devices==0)return 77;
@@ -63,6 +95,7 @@ int main(int argc,char** argv)try {
  tyloi::cuda::Executor executor({}, mfq_current_cuda_device());
  auto scope=executor.enter();
  const auto stream=mfq_current_cuda_stream();
+ check_recurrent_snapshot_replay();
  int cases=0,replays=0;
  for(int tokens:{2,3,4,5,6,7,8})for(int combination=0;combination<64;++combination) {
   const bool tiled=combination&32;
@@ -129,6 +162,14 @@ int main(int argc,char** argv)try {
    else exact(separate[3],verification_updates,"output packet changed verification updates");
    ++cases;
   }
+  auto updated_state=saved_state.clone();
+  auto inplace=gdn_verify_window_cuda(qkv,gate,alpha,beta,initial_conv,updated_state,weight,bias,a,norm,
+   nk,nv,1e-6,eps,silu,output_half,transposed,tiled,false,false,{},true);
+  exact(inplace[0],expected,"in-place verification output");
+  exact(inplace[1],conv[0],"in-place verification convolution");
+  exact(updated_state,state[0],"in-place verification recurrence");
+  exact(inplace[3],verification_updates,"in-place verification journal");
+  ++cases;
   auto replay_conv=initial_conv.clone(),replay_state=initial_state.clone();
   if(combination&8) {
    auto storage=::tyloi::cuda::empty({initial_state.numel()+1},initial_state.options());
@@ -283,9 +324,9 @@ int main(int argc,char** argv)try {
    }
   }
  }
- for(const int batch:{2,3}) {
+ for(const int batch:{2,3}) for(const int tokens:{2,4}) {
   constexpr int nk=2,nv=6,channels=(2*nk+nv)*128,width=nv*128;
-  const int tokens=batch==2?4:3,rows=batch*tokens;
+  const int rows=batch*tokens;
   const bool position_major=rows<=8;
   auto qkv=data({batch,tokens,channels+17},211,.3f,tyloi::kFloat16).narrow(2,0,channels);
   auto gate=data({batch,tokens,width+5},212,2.f,tyloi::kFloat16).narrow(2,0,width);
@@ -337,6 +378,35 @@ int main(int argc,char** argv)try {
    else
     tb::gguf::quantize_input_f16(projected.data_ptr(),rows,width,expected.data_ptr(),stream);
    exact(packed[0],expected,"independent window Q8 output");
+   for(bool output_q8:{false,true}) {
+    auto inplace=gdn_verify_window_cuda(qkv,gate,alpha,beta,conv[0],state[0],weight,bias,a,norm,
+     nk,nv,1e-6,1e-6,true,true,true,true,output_q8,output_q8&&position_major,addresses,true);
+    exact(inplace[0],output_q8?expected:result[0],"independent in-place verification output");
+    exact(inplace[3],result[3],"independent in-place verification journal");
+    for(int lane=0;lane<batch;++lane) {
+     const auto isolated=gdn_verify_window_cuda(qkv.narrow(0,lane,1),gate.narrow(0,lane,1),
+      alpha.narrow(0,lane,1),beta.narrow(0,lane,1),original_conv[lane],original_state[lane],weight,bias,a,norm,
+      nk,nv,1e-6,1e-6,true,true,true,true);
+     exact(conv[lane],isolated[1],"independent in-place convolution");
+     exact(state[lane],isolated[2],"independent in-place recurrence");
+     if(output_q8) {
+      const int keep=tokens-1;
+      const auto lane_qkv=qkv.narrow(0,lane,1);
+      auto records=inplace[3].narrow(0,lane,1).reshape({tokens,nv,257});
+      if(!try_gdn_replay_updates_cuda(lane_qkv,records,original_conv[lane],original_state[lane],
+        conv[lane],state[lane],keep,true))
+       throw std::runtime_error("independent in-place Q8 rollback rejected");
+      auto reference_conv=original_conv[lane].clone(),reference_state=original_state[lane].clone();
+      const auto prefix=gdn_replay_window_cuda(lane_qkv.narrow(1,0,keep),gate.narrow(0,lane,1).narrow(1,0,keep),
+       alpha.narrow(0,lane,1).narrow(1,0,keep),beta.narrow(0,lane,1).narrow(1,0,keep),reference_conv,reference_state,
+       weight,bias,a,norm,nk,nv,1e-6,1e-6,true,true,true,true,true);
+      exact(conv[lane],prefix[1],"partial Q8 verification convolution");
+      exact(state[lane],reference_state,"partial Q8 verification recurrence");
+     }
+     conv[lane].copy_(original_conv[lane]);
+     state[lane].copy_(original_state[lane]);
+    }
+   }
    ++replays;
   }
  }

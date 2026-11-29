@@ -15,11 +15,13 @@ struct GdnReplayLayer {
     const float* updates=nullptr;
 };
 // Evaluate a window into separate final-state storage. Confirmed state stays
-// unchanged until the caller commits the full window or replays a prefix.
+// unchanged by default. With a caller-owned checkpoint, the final recurrence
+// can be written directly to the live tensor.
 // Returns output, final convolution, final recurrence, and [T,Hv,257]
 // normalized-key/rank-one-delta/decay records for exact prefix replay.
 // With independent [B,3] state addresses, returns output and [B,T,Hv,257]
-// records. The final-state slots are empty until callers apply their accepted prefixes.
+// records and empty final-state slots. In-place mode writes each lane's live
+// convolution and recurrence after the batched preparation has read the old state.
 std::vector<::tyloi::DenseTensor> gdn_verify_window_cuda(
     const ::tyloi::DenseTensor& qkv,const ::tyloi::DenseTensor& output_gate,
     const ::tyloi::DenseTensor& alpha,const ::tyloi::DenseTensor& beta,
@@ -29,7 +31,7 @@ std::vector<::tyloi::DenseTensor> gdn_verify_window_cuda(
     int key_heads,int value_heads,double convolution_eps,double norm_eps,
     bool silu_gate,bool output_half,bool transposed_state,bool tiled_heads=false,
     bool quantize_output=false,bool position_major=false,
-    const ::tyloi::DenseTensor& state_addresses = {});
+    const ::tyloi::DenseTensor& state_addresses = {}, bool inplace_recurrent = false);
 // Apply verification's recorded rank-one updates and convolution history in
 // one state-only launch. Exact input/output aliases are supported; partial
 // aliases and unsupported geometry return false before modifying outputs.

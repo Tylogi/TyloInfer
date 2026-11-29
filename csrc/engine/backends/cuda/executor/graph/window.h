@@ -30,22 +30,30 @@ public:
     std::unique_ptr<tyloi::Executor::Scope> enter();
     void publish_to(const StreamHandle& consumer);
 private:
+    friend class DecodeWindow;
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
 class DecodeWindow;
 
-// One pinned upload contains token IDs, model positions, and active KV lengths.
+// One pinned upload contains token IDs, model positions, and KV positions or lengths.
 class BatchDecodeInputs {
 public:
-    void allocate(DecodeWindow& window, Device device, std::int64_t rows);
-    void set(std::int64_t row, std::int64_t token, std::int64_t position, std::int64_t length);
+    void allocate(DecodeWindow& window, Device device, std::int64_t rows, bool position_history = false);
+    void set(std::int64_t row, std::int64_t token, std::int64_t position, std::int64_t cache_position_or_length);
+    bool writes_position_history() const noexcept;
+    DenseTensor append_positions(std::int64_t row, const DenseTensor& previous, const DenseTensor& positions,
+        DenseTensor& storage, std::int64_t maximum);
     void upload();
     const Tensor& tensor() const noexcept { return device_; }
 
 private:
     Tensor host_, device_;
+    DecodeWindow* window_ = nullptr;
 };
+
+DenseTensor reserve_position_history(const DenseTensor& previous, const DenseTensor& positions,
+    DenseTensor& storage, std::int64_t maximum);
 
 Tensor batch_graph_readout(Tensor logits, bool greedy);
 
@@ -86,10 +94,11 @@ public:
         bool next();
         bool finish();
         bool retry(std::exception_ptr failure);
+        bool needs_admission() const noexcept;
         void pause();
         bool ready_to_record() const noexcept;
         std::vector<std::pair<Device,std::size_t>> growth() const;
-        void resume();
+        void resume(bool admitted = true);
         void release_warm_outputs();
         void complete();
     private:
@@ -98,16 +107,18 @@ public:
         struct Impl;
         std::unique_ptr<Impl> impl_;
     };
-    std::unique_ptr<Capture> begin_capture();
+    std::unique_ptr<Capture> begin_capture(DecodeStream* owner = nullptr,
+        std::span<const std::int64_t> layout = {});
     static std::vector<std::pair<Device,std::size_t>> fixed_growth(
         Device device,bool layer_profile,bool compact_sampling,std::size_t signals);
     void prepare_pool();
     void share_pool(const DecodeWindow& other);
     Tensor buffer(const std::vector<int64_t>& shape,const TensorOptions& options,bool zero=false);
-    void upload_input(DenseTensor& device, DenseTensor& staging, const DenseTensor& source);
     void retain(std::span<const Tensor> owners);
+    void retain(std::span<const DenseTensor* const> dense, std::span<const Tensor> owners);
     void retain_result(Tensor value);
     bool matches(std::span<const Tensor> owners) const;
+    bool matches(std::span<const DenseTensor* const> dense, std::span<const Tensor> owners) const;
     void set_compact_sampling(bool enabled,const char* role,int rows);
     Tensor sample(const Tensor& logits,const Tensor& greedy_host,const Tensor& compact_host,int rows);
     class Signal {
@@ -117,16 +128,18 @@ public:
         void wait_route();
         void begin_upload_timing();
         void wait_device();
-        void publish_routes(const std::int32_t* ids, std::int32_t* mapped, int count);
+        void publish_routes(const std::int32_t* ids, std::int32_t* mapped, int count,
+            const void* half_input = nullptr, float* mapped_input = nullptr, int input_count = 0);
         void set_mapped_rows(bool mapped) noexcept;
         const std::uint32_t* admission_flag() const noexcept;
+        std::uint32_t* route_flag() const noexcept;
         void snapshot(const void* mapped_source, void* destination, std::size_t bytes) const;
         bool probe_transfer_signal() const;
         void publish(bool mapped, bool transfer_signal = false);
         void cancel() noexcept;
     private:
         friend class DecodeWindow;
-        explicit Signal(DecodeWindow& window);
+        Signal(DecodeWindow& window, int device);
         struct Impl;
         std::unique_ptr<Impl> impl_;
     };
@@ -142,10 +155,14 @@ public:
     // Update the next segment at a completed host barrier, before its launch.
     // Zero disables a kernel while preserving the captured dependency edges.
     void set_kernel_rows(std::size_t segment,cudaGraphNode_t node,unsigned rows);
+    struct EventWait { std::size_t segment; cudaGraphNode_t node; };
+    EventWait capture_wait_event(const Event& event);
+    void set_wait_event(EventWait wait, const Event& event);
     template<class T,class Factory> std::shared_ptr<T> workspace(const void* identity,Factory create) {
         auto& owner=workspaces_[identity];if(!owner)owner=create();return std::static_pointer_cast<T>(owner);
     }
     void run();
+    void replay_to(DecodeStream& producer, const StreamHandle& consumer);
     // Enqueue pure-device graphs without a host wait. Host tasks, I/O
     // boundaries or window timing require run() and return false here.
     bool enqueue_if_device_only();
@@ -164,6 +181,7 @@ public:
     bool valid() const { const auto* graph=graphs_.find(0,1);return graph && graph->valid() && !recording_segments_; }
     static DecodeWindow* recording() noexcept;
 private:
+    friend class BatchDecodeInputs;
     cudaStream_t stream_;
     Capture* capture_=nullptr;
     void prepare_recording_branch(const std::shared_ptr<Context>& context,const StreamHandle& stream);
@@ -176,6 +194,8 @@ private:
     std::unique_ptr<Ownership> ownership_;
     std::vector<Tensor> buffers_;
     std::shared_ptr<Stream> transfer_;
+    struct SignalPage;
+    std::map<int, std::shared_ptr<SignalPage>> signal_pages_;
     struct Sampling;
     std::unique_ptr<Sampling> sampling_;
     struct LayerPoint;
@@ -192,13 +212,17 @@ private:
     int profile_rows_=1;
     std::map<int,std::string> profile_kinds_;
     void observe_layers();
+    void report_layer_profile() const;
     std::vector<Task> tasks_;
     std::map<const void*,std::shared_ptr<void>> workspaces_;
     struct Barrier {std::size_t task_end;std::function<void()> serve;};
     std::vector<Barrier> barriers_;
     bool recording_segments_=false;
     bool failed_=false;
-    bool input_upload_pending_ = false;
+    Tensor batch_input_host_, batch_input_device_;
+    const std::int64_t* mapped_batch_input_ = nullptr;
+    void upload_batch_input();
+    bool batch_input_captured_ = false;
     int64_t capture_ns_=0,replay_ns_=0,reset_ns_=0,launch_ns_=0,serve_ns_=0,wait_ns_=0,finish_ns_=0,profile_ns_=0;
     uint64_t replays_=0,async_replays_=0;
     uint64_t dropped_profiles_=0;

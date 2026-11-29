@@ -55,11 +55,14 @@ void tyloi::register_host_cache(const std::shared_ptr<HostCache>& cache) {
     state.caches.push_back(cache);
 }
 
-std::size_t tyloi::reclaim_host_caches(std::size_t bytes) noexcept {
+namespace {
+using HostReclaimer = std::size_t (tyloi::HostCache::*)(std::size_t);
+
+std::size_t reclaim_caches(std::size_t bytes, HostReclaimer reclaim) noexcept {
     if (!bytes) return 0;
     std::size_t released = 0;
     try {
-        std::vector<std::shared_ptr<HostCache>> caches;
+        std::vector<std::shared_ptr<tyloi::HostCache>> caches;
         {
             auto& state = registry();
             std::lock_guard lock(state.mutex);
@@ -71,7 +74,7 @@ std::size_t tyloi::reclaim_host_caches(std::size_t bytes) noexcept {
         // Cache reclamation can release other owners; keep the registry unlocked.
         for (const auto& cache : caches) {
             try {
-                const auto reclaimed = cache->reclaim(bytes - released);
+                const auto reclaimed = ((*cache).*reclaim)(bytes - released);
                 released += std::min(reclaimed, std::numeric_limits<std::size_t>::max() - released);
             } catch (...) {}
             if (released >= bytes) break;
@@ -80,16 +83,29 @@ std::size_t tyloi::reclaim_host_caches(std::size_t bytes) noexcept {
     return released;
 }
 
-std::size_t tyloi::reclaim_host(std::size_t bytes, std::uint64_t process_limit) noexcept {
+std::size_t reclaim_pressure(std::size_t bytes, std::uint64_t process_limit, HostReclaimer reclaim) noexcept {
     if (!bytes) return 0;
     try {
-        const auto available = sample_host_memory().headroom(process_limit);
+        const auto available = tyloi::sample_host_memory().headroom(process_limit);
         if (available >= bytes) return 0;
-        const auto reclaimed = reclaim_host_caches(bytes - available);
-        trim_host_cache();
+        const auto reclaimed = reclaim_caches(bytes - available, reclaim);
+        tyloi::trim_host_cache();
         return reclaimed;
     } catch (...) {}
     return 0;
+}
+} // namespace
+
+std::size_t tyloi::reclaim_host_caches(std::size_t bytes) noexcept {
+    return reclaim_caches(bytes, &HostCache::reclaim);
+}
+
+std::size_t tyloi::reclaim_host(std::size_t bytes, std::uint64_t process_limit) noexcept {
+    return reclaim_pressure(bytes, process_limit, &HostCache::reclaim);
+}
+
+std::size_t tyloi::reclaim_host_duplicates(std::size_t bytes) noexcept {
+    return reclaim_pressure(bytes, 0, &HostCache::reclaim_duplicates);
 }
 
 tyloi::HostMemorySample tyloi::sample_host_memory() {

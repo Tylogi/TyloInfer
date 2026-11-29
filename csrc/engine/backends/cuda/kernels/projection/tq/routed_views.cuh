@@ -2,15 +2,17 @@
 
 __global__ void tq_prepare_resident_indexed_kernel(const TrellisProjectionView* gate,const TrellisProjectionView* up,
         const TrellisProjectionView* down,const int64_t* ids,TrellisIndexedProjectionJob* gate_up,
-        TrellisIndexedProjectionJob* output_jobs,int slots,int routes,int experts,int input,int hidden,int output,int tile) {
+        TrellisIndexedProjectionJob* output_jobs,int slots,int routes,int experts,int input,int hidden,int output,int tile,
+        const std::uint8_t* ready,const std::uint64_t* admission_ready) {
     const auto slot=int64_t(blockIdx.x)*blockDim.x+threadIdx.x;
     if(slot>=slots)return;
     TrellisIndexedProjectionJob g{},d{};
     const auto expert=ids[slot];
-    if(expert>=0 && expert<experts) {
+    if(expert>=0 && expert<experts && (!ready || ready[expert])) {
         int preceding=0;
         for(int64_t i=0;i<slot;++i)preceding+=ids[i]==expert;
         if(preceding%tile==0) {
+            tyloi::cuda::detail::wait_system_ready_at(admission_ready, expert);
             g.weight=gate[expert];g.second=up[expert];d.weight=down[expert];
             for(int64_t i=slot;i<slots && g.count<tile;++i)if(ids[i]==expert) {
                 const auto at=g.count++;
@@ -26,12 +28,12 @@ __global__ void tq_prepare_resident_indexed_kernel(const TrellisProjectionView* 
 extern "C" int mfq_tq_prepare_resident_indexed(const TrellisProjectionView* gate,const TrellisProjectionView* up,
         const TrellisProjectionView* down,const int64_t* ids,TrellisIndexedProjectionJob* gate_up,
         TrellisIndexedProjectionJob* output_jobs,int slots,int routes,int experts,int input,int hidden,int output,
-        int tile,cudaStream_t stream) {
+        int tile,cudaStream_t stream,const std::uint8_t* ready,const std::uint64_t* admission_ready) {
     if(!gate || !up || !down || !ids || !gate_up || !output_jobs || gate_up==output_jobs ||
         slots<1 || routes<1 || slots%routes || experts<1 || input<1 || hidden<1 || output<1 || tile<1 || tile>4)
         return -1;
     tq_prepare_resident_indexed_kernel<<<(uint64_t(slots)+127)/128,128,0,stream>>>(gate,up,down,ids,
-        gate_up,output_jobs,slots,routes,experts,input,hidden,output,tile);
+        gate_up,output_jobs,slots,routes,experts,input,hidden,output,tile,ready,admission_ready);
     return int(cudaGetLastError());
 }
 

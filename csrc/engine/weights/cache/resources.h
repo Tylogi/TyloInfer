@@ -29,6 +29,7 @@ struct Cache::Resources {
     std::future<void> routed_admission;
     std::atomic_uint64_t route_admission_ns{0};
     std::atomic_uint64_t route_admission_wait_ns{0};
+    bool adaptive_routes = true;
     bool profile_route_admission = false;
     std::size_t host_bytes = 0;
     std::size_t host_limit = 0;

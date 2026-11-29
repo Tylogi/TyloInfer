@@ -14,6 +14,8 @@ public:
     void initialize() override;
     bool supports_sessions() const noexcept override { return true; }
     bool supports_mtp() const noexcept override { return model_.supports_speculation(); }
+    bool supports_target_taps() const noexcept override { return true; }
+    bool supports_decode_raw() const noexcept override { return true; }
     bool supports_packed() const override { return true; }
     std::unique_ptr<models::BatchState> make_state(std::int64_t prompt) override;
     void activate(models::BatchState&) override;

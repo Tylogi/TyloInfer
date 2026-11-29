@@ -17,6 +17,7 @@
 #include <array>
 #include <cstdio>
 #include <limits>
+#include <map>
 
 #include <optional>
 #include <stdexcept>
@@ -176,7 +177,7 @@ class GdnCore {
     const GgmlQuantizedTensor* q8_output_weight(const DenseTensor& source) const;
     DenseTensor project_output_q8(const GgmlQuantizedTensor& weight, const DenseTensor& packed,
         const DenseTensor& source, bool position_major) const;
-    static DenseTensor prepare_independent_batch(const std::vector<std::pair<const GdnCore*, State*>>& rows) {
+    static DenseTensor independent_host_addresses(const std::vector<std::pair<const GdnCore*, State*>>& rows) {
         if(rows.size()<2 || rows.size()>32)return {};
         const auto inplace=::tyloi::cuda::options::gdn_inplace_state();
         if(inplace && !*inplace)return {};
@@ -215,7 +216,7 @@ class GdnCore {
         for (const auto& row : rows)
             sources.push_back({&row.second->conv.dense(), &row.second->recurrent.dense(),
                                &row.second->impl_->core_workspace.dense()});
-        return gdn_decode_state_addresses(sources, first_state.recurrent.dense().device());
+        return gdn_decode_state_host_addresses(sources);
     }
     DenseTensor forward_independent_batch(State& request, const DenseTensor& x,const std::vector<DenseTensor>& projections,
                                      const DenseTensor& addresses) {
@@ -946,15 +947,36 @@ Tensor Gdn::project_output(const Tensor& input) const {
     result.dense()=impl_->core.project_output(input.dense());
     return result;
 }
-Tensor Gdn::prepare_independent_batch(const std::vector<std::pair<const Gdn*, State*>>& rows) {
-    std::optional<MfqCudaGuard> guard;
-    if (!rows.empty() && rows.front().first && rows.front().first->impl_->target.is_cuda())
-        guard.emplace(rows.front().first->impl_->target);
-    Tensor result{DenseTensor{}};
+std::vector<Tensor> Gdn::prepare_independent_layers(std::span<const IndependentRows> layers) {
+    struct Packet {
+        std::vector<std::size_t> layers;
+        std::vector<DenseTensor> addresses;
+    };
+    std::map<int, Packet> packets;
+    std::vector<Tensor> result(layers.size());
     std::vector<std::pair<const detail::GdnCore*, State*>> cores;
-    cores.reserve(rows.size());
-    for (const auto& [gdn, state] : rows) cores.emplace_back(&gdn->impl_->core, state);
-    result.dense()=detail::GdnCore::prepare_independent_batch(cores);
+    for (std::size_t i = 0; i < layers.size(); ++i) {
+        const auto& rows = layers[i];
+        cores.clear();
+        for (const auto& [gdn, state] : rows) cores.emplace_back(&gdn->impl_->core, state);
+        auto host = detail::GdnCore::independent_host_addresses(cores);
+        if (!host.defined()) continue;
+        auto& packet = packets[rows.front().second->recurrent.dense().get_device()];
+        packet.layers.push_back(i);
+        packet.addresses.push_back(std::move(host));
+    }
+    for (const auto& [index, packet] : packets) {
+        const Device device(kCUDA, index);
+        const MfqCudaGuard guard(device);
+        // All layer state pointers are known before the Graph is recorded.
+        auto addresses = cuda::cat(packet.addresses, 0).to(device);
+        std::int64_t offset = 0;
+        for (std::size_t i = 0; i < packet.layers.size(); ++i) {
+            const auto count = packet.addresses[i].size(0);
+            result[packet.layers[i]] = Tensor(addresses.narrow(0, offset, count));
+            offset += count;
+        }
+    }
     return result;
 }
 Tensor Gdn::forward_independent_batch(State& state, const Tensor& input,

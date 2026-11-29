@@ -835,10 +835,11 @@ public:
                     const auto info = engine.info();
                     if (!info.decisions)
                         throw ApiError(501, "decisions_unavailable", "decision reads are unavailable for this model");
-                    auto decision = parse_decision_request(params, true);
+                    auto decision = info.model_type == "lfm3_d1"
+                        ? parse_d1_decision_request(nlohmann::ordered_json::parse(line).at("params"), true)
+                        : parse_decision_request(params, true);
                     if (!decision.model.empty() && decision.model != config_.model_name)
                         throw ApiError(404, "model_not_found", "the requested decision model is not served", "model");
-                    if (info.model_type == "lfm3_d1") decision.input.model_format_request = params.dump();
                     auto done = std::make_shared<std::atomic<bool>>(false);
                     auto submitted = std::make_shared<std::atomic<bool>>(false);
                     tasks.push_back({std::thread([&, id, decision = std::move(decision), done, submitted]() mutable {

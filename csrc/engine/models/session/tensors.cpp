@@ -136,7 +136,36 @@ void add_kv_restore_growth(std::vector<std::pair<::tyloi::Device, std::size_t>>&
 ::tyloi::Tensor capture_session_tensor(const ::tyloi::Tensor& tensor, bool host) {
     if (host && !tensor.device().is_cpu())
         return tyloi::ops::copy(tyloi::ops::contiguous(tensor), ::tyloi::Device(tyloi::kCPU));
+    const auto* dense = tensor.representation<::tyloi::DenseTensor>();
+    if (host && dense && dense->options().pinned()) {
+        auto snapshot = tyloi::ops::empty(dense->sizes(), dense->options().pinned_memory(false));
+        tyloi::ops::copy_into(snapshot, tensor);
+        return snapshot;
+    }
     return tyloi::ops::clone(tensor);
+}
+
+tyloi::Tensor capture_token_major_kv(const tyloi::DenseTensor& tensor, std::int64_t rows,
+        tyloi::Device placement) {
+    namespace ops = tyloi::ops;
+    const auto prefix = ops::copy(tensor.narrow(0, 0, rows), placement);
+    return ops::clone(ops::transpose(ops::reshape(prefix, {1, rows, tensor.size(1), tensor.size(2)}), 1, 2));
+}
+
+tyloi::DenseTensor stage_token_major_kv(const tyloi::Tensor& source, std::int64_t capacity,
+        tyloi::Device device, tyloi::ScalarType dtype, std::vector<tyloi::Tensor>& staging) {
+    namespace ops = tyloi::ops;
+    const auto rows = source.size(2), heads = source.size(1), width = source.size(3);
+    const auto options = tyloi::TensorOptions().device(device);
+    auto backing = ops::empty({capacity, heads, width}, options.dtype(dtype)).dense();
+    auto target = ops::transpose(ops::reshape(backing.narrow(0, 0, rows), {1, rows, heads, width}), 1, 2);
+    if (source.device() == device) ops::copy_into(target, source);
+    else {
+        auto& temporary = staging.emplace_back(ops::empty(source.dense().sizes(), options.dtype(source.scalar_type())));
+        ops::copy_into(temporary, source);
+        ops::copy_into(target, temporary);
+    }
+    return backing;
 }
 
 KvSnapshot capture_kv(const tyloi::state::KvView &cache, int64_t cache_pos, size_t &bytes, bool host) {
@@ -286,16 +315,18 @@ void restore_kv(tyloi::state::KvView &cache, const KvSnapshot &state, int64_t he
 }
 
 void stage_kv(tyloi::state::KvView& cache, const KvSnapshot& state, int64_t head_dim,
-        ::tyloi::ScalarType dtype, tyloi::state::KvQuantization quantization) {
+        ::tyloi::ScalarType dtype, tyloi::state::KvQuantization quantization, bool pinned) {
     validate_kv(state);
     if (!state.target_device().is_metal()) {
         const auto prepare = [&](::tyloi::Tensor& target, const ::tyloi::Tensor& source) {
             if (source.device() == state.target_device() &&
-                !restore_prefix_bytes(target, source, 2, state.capacity)) return;
-            std::vector<std::int64_t> shape;
-            for (std::int64_t i = 0; i < source.dim(); ++i)
-                shape.push_back(i == 2 ? state.capacity : source.size(i));
-            target = tyloi::ops::empty(shape, ::tyloi::TensorOptions().dtype(source.scalar_type()).device(state.target_device()));
+                !restore_prefix_bytes(target, source, 2, state.capacity) &&
+                (!pinned || target.dense().options().pinned())) return;
+            auto shape = source.dense().sizes().vec();
+            shape[2] = state.capacity;
+            const auto options = ::tyloi::TensorOptions().dtype(source.scalar_type())
+                .device(state.target_device()).pinned_memory(pinned);
+            target = tyloi::ops::empty(shape, options);
         };
         prepare(cache.physical_key, state.k);
         prepare(cache.physical_value, state.v);

@@ -1,5 +1,6 @@
 #pragma once
 #include "../../kernels/projection/gguf/linear.h"
+#include "engine/backends/cuda/native/context.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -22,6 +23,14 @@ std::size_t choose_schedule(const std::vector<tyloi::cuda::gguf::DenseProjection
         int device,int64_t columns,int64_t tokens,bool half_output,cudaStream_t stream,
         Launch&& launch,bool aligned_m1=false) {
     static_assert(Candidates>=2);
+    // Serving graphs keep a single schedule from allocation discovery
+    // through capture. Timing candidates here would wait for queued layers
+    // once per new projection group.
+    using tyloi::cuda::GraphAllocationPlan;
+    if (GraphAllocationPlan::current() || GraphAllocationPlan::warming()) return 1;
+    cudaStreamCaptureStatus status=cudaStreamCaptureStatusNone;
+    TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamIsCapturing(stream,&status));
+    if(status!=cudaStreamCaptureStatusNone)return 1;
     std::string key=std::to_string(device)+":"+std::to_string(columns)+":"+
         std::to_string(tokens)+":"+std::to_string(half_output)+":"+std::to_string(aligned_m1);
     for(const auto& p:projections)key+="/"+std::to_string(int(p.type))+":"+
@@ -29,9 +38,6 @@ std::size_t choose_schedule(const std::vector<tyloi::cuda::gguf::DenseProjection
     static std::mutex mutex;static std::map<std::string,std::size_t> choices;
     const std::lock_guard<std::mutex> lock(mutex);
     if(const auto found=choices.find(key);found!=choices.end())return found->second;
-    cudaStreamCaptureStatus status=cudaStreamCaptureStatusNone;
-    TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamIsCapturing(stream,&status));
-    if(status!=cudaStreamCaptureStatusNone)return 0;
     struct Resources {
         std::array<cudaGraph_t,Candidates> graphs{};
         std::array<cudaGraphExec_t,Candidates> executable{};

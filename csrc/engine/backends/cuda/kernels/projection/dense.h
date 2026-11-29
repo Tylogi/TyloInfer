@@ -1,5 +1,6 @@
 #pragma once
 #include "backend.h"
+#include <span>
 #include <vector>
 
 #include "engine/weights/encoding/quant/nint_tensor.h"
@@ -7,6 +8,8 @@
     const ::tyloi::DenseTensor& input, const ::tyloi::DenseTensor& weight);
 ::tyloi::DenseTensor try_dense_bf16_projection_cuda(
     const ::tyloi::DenseTensor& input, const ::tyloi::DenseTensor& weight);
+bool try_dense_bf16_projection_group_cuda(const ::tyloi::DenseTensor& input,
+    std::span<const ::tyloi::Tensor> weights, std::span<::tyloi::DenseTensor> outputs);
 int nint_float_projection_resident_blocks(int device);
 
 ::tyloi::DenseTensor try_gr_bf16_prefill_projection_cuda(

@@ -14,6 +14,8 @@ void paged_kv_cache_write_cuda(
     int64_t page_size,
     int64_t pages_per_chunk);
 
+bool paged_attention_window_available_cuda(const ::tyloi::DenseTensor& q, int64_t parts);
+
 ::tyloi::DenseTensor attention_paged_cache_decode_cuda(
     ::tyloi::DenseTensor q,
     ::tyloi::DenseTensor k_chunk_ptrs,

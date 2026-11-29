@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <memory>
 #include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -101,6 +102,7 @@ public:
     virtual std::vector<tyloi::Tensor*> graph_state() = 0;
     virtual bool supports_text_session_state() const = 0;
     virtual bool supports_paged_text_session_state() const = 0;
+    virtual std::string session_cache_key() const { return {}; }
     // The complete checkpoint can be retained on the host and restored in place.
     virtual bool supports_host_text_session_state() const noexcept { return false; }
     virtual ::TextSessionState capture_host_text_session_state(

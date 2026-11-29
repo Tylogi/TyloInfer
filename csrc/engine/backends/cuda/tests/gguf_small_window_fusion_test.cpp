@@ -1,13 +1,16 @@
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/kernels/projection/gguf/linear.h"
+#include "engine/backends/cuda/kernels/projection/gguf/quad/small_m.h"
 #include "engine/backends/cuda/kernels/projection/gguf/quad/storage.h"
 #include "engine/backends/cuda/native/graph.h"
 #include "engine/backends/cuda/ops/gguf/projection.h"
 #include "engine/backends/cuda/ops/norm/launch.h"
+#include "engine/backends/cuda/ops/projection/prefill.h"
 #include "engine/backends/cuda/ops/projection/projection.h"
 #include "engine/ops/ops.h"
 #include "nlohmann/json.hpp"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <functional>
@@ -25,7 +28,7 @@ static void require(bool condition,const char* message) {if(!condition)throw std
 static void same(const ::tyloi::DenseTensor& a,const ::tyloi::DenseTensor& b,const char* message) {
     auto x=a.cpu(),y=b.cpu();
     require(x.sizes()==y.sizes() && x.scalar_type()==y.scalar_type() && x.nbytes()==y.nbytes(),message);
-    require(std::memcmp(x.data_ptr(),y.data_ptr(),x.nbytes())==0,message);
+    require(!x.nbytes() || std::memcmp(x.data_ptr(),y.data_ptr(),x.nbytes())==0,message);
 }
 static ::tyloi::DenseTensor values(std::vector<int64_t> shape,::tyloi::ScalarType dtype,float phase=0) {
     auto host=::tyloi::cuda::empty(shape,::tyloi::TensorOptions{}.device(::tyloi::kCPU).dtype(::tyloi::kFloat32));
@@ -35,27 +38,274 @@ static ::tyloi::DenseTensor values(std::vector<int64_t> shape,::tyloi::ScalarTyp
 static ::tyloi::DenseTensor gated(const ::tyloi::DenseTensor& up,const ::tyloi::DenseTensor& gate,bool silu) {
     return up*(silu?::tyloi::cuda::silu(gate): ::tyloi::cuda::sigmoid(gate));
 }
-static GgmlQuantizedTensor quantized_weight(ggml_type type,int rows,int columns) {
+static GgmlQuantizedTensor packed_weight(ggml_type type, int rows, int columns,
+        const DenseTensor& bytes, bool quad) {
+    GgmlQuantizedTensor weight;
+    weight.type=type;
+    weight.out=rows;
+    weight.neuron_len=columns;
+    weight.row_bytes=ggml_row_size(type, columns);
+    weight.packed=bytes.to(tyloi::kCUDA);
+    if(quad && gg::supports_quad_storage(type)) {
+        const auto stream=tyloi::cuda::current_stream();
+        const auto native=std::exchange(weight.packed,tyloi::cuda::empty_like(weight.packed));
+        gg::pack_quad_storage(type,native.data_ptr(),weight.row_bytes,rows,columns,weight.packed.data_ptr(),stream.stream());
+        TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream.stream()));
+        weight.quad_storage_rows=rows;
+    }
+    return weight;
+}
+
+static GgmlQuantizedTensor quantized_weight(ggml_type type,int rows,int columns,bool quad=true) {
     auto host=values({rows,columns},tyloi::kFloat32).cpu();
     auto importance=tyloi::cuda::ones({columns},host.options());
     const auto row_bytes=ggml_row_size(type,columns);
     auto bytes=tyloi::cuda::empty({static_cast<int64_t>(rows*row_bytes)},host.options().dtype(tyloi::kUInt8));
     require(ggml_quantize_chunk(type,host.data_ptr<float>(),bytes.data_ptr(),0,rows,columns,
         importance.data_ptr<float>())==bytes.nbytes(),"synthetic GGUF quantization failed");
-    GgmlQuantizedTensor weight;
-    weight.type=type;
-    weight.out=rows;
-    weight.neuron_len=columns;
-    weight.row_bytes=row_bytes;
-    weight.packed=bytes.to(tyloi::kCUDA);
-    if(gg::supports_quad_storage(type)) {
-        const auto stream=tyloi::cuda::current_stream();
-        const auto native=std::exchange(weight.packed,tyloi::cuda::empty_like(weight.packed));
-        gg::pack_quad_storage(type,native.data_ptr(),row_bytes,rows,columns,weight.packed.data_ptr(),stream.stream());
-        TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream.stream()));
-        weight.quad_storage_rows=rows;
+    return packed_weight(type, rows, columns, bytes, quad);
+}
+
+static void check_streamed_projection() {
+    using namespace tyloi;
+    const int device = cuda::current_stream().device();
+    const auto context = cuda::default_context(device);
+    struct MemoryLimit {
+        std::shared_ptr<cuda::Context> context;
+        std::size_t previous;
+        ~MemoryLimit() { context->set_memory_limit(previous); }
+    } limit{context, context->memory_stats().limit};
+    struct Case {
+        GgmlQuantizedTensor weight;
+        DenseTensor input;
+        std::array<DenseTensor, 3> output;
+    };
+    std::vector<Case> cases;
+    constexpr int rows = 32771, columns = 1792, tokens = 79;
+    const bool tensorcore = gg::grouped_f16_available(device);
+    for (const auto& [format, quad] : {std::pair{GGML_TYPE_Q4_0, false}, std::pair{GGML_TYPE_IQ3_S, true}}) {
+        constexpr int seed_rows = 17;
+        const auto seed = quantized_weight(format, seed_rows, columns, false).packed.cpu();
+        const auto stride = ggml_row_size(format, columns);
+        auto encoded = cuda::empty({std::int64_t(rows * stride)}, seed.options());
+        for (int row = 0; row < rows; ++row)
+            std::memcpy(encoded.data_ptr<std::byte>() + row * stride,
+                seed.data_ptr<std::byte>() + (row % seed_rows) * stride, stride);
+        const auto weight = packed_weight(format, rows, columns, encoded, quad);
+        require(bool(weight.quad_storage_rows) == quad, "streamed GGUF case has the wrong storage layout");
+        for (const auto dtype : {kFloat16, kFloat32}) {
+            auto& test = cases.emplace_back(Case{weight, values({tokens, columns}, dtype), {}});
+            context->reclaim_idle_memory();
+            const auto live = std::max(context->resident_memory_usage(), context->memory_stats().allocated);
+            context->set_memory_limit(live + (96u << 20));
+            const auto bytes_per_row = dtype == kFloat16 ? columns * 2 :
+                columns * 4 + (tensorcore ? columns * 2 : tokens * 4);
+            const auto tile = cuda::prefill_weight_rows(rows, bytes_per_row, 32, device, true);
+            require(tile > 1 && tile < rows && rows % tile, "test did not select streamed weights with a final partial tile");
+            for (auto& actual : test.output)
+                actual = gg::project(weight, test.input, false).cpu().to(kFloat32).contiguous();
+            context->set_memory_limit(0);
+        }
     }
-    return weight;
+    // Only now materialize the full references so their idle allocator pages
+    // cannot make the constrained tests select unstreamed GEMMs.
+    for (const auto& test : cases) {
+        const auto reference = gg::project(test.weight, test.input, false).cpu().to(kFloat32).contiguous();
+        for (const auto& actual : test.output) {
+            require(actual.sizes() == reference.sizes(), "streamed projection changed its output shape");
+            double error = 0, norm = 0;
+            for (std::int64_t index = 0; index < actual.numel(); ++index) {
+                const double value = actual.data_ptr<float>()[index];
+                const double expected = reference.data_ptr<float>()[index];
+                require(std::isfinite(value), "streamed projection produced a nonfinite result");
+                error += (value - expected) * (value - expected);
+                norm += expected * expected;
+            }
+            require(error <= 4e-6 * std::max(norm, 1e-30), "streamed prefill changed projection results");
+        }
+    }
+    std::cout << "GGUF streamed dense prefill, partial tiles and repeat workspace reuse PASS\n";
+}
+
+static void check_prepared_projection() {
+    using namespace tyloi;
+    const auto stream = cuda::current_stream().stream();
+    for (auto format : {GGML_TYPE_IQ3_S, GGML_TYPE_IQ4_XS, GGML_TYPE_Q8_0, GGML_TYPE_Q6_K}) {
+        for (int columns : {256, 3072}) {
+            const auto weight = quantized_weight(format, 17, columns, false);
+            const std::vector<GgmlQuantizedTensor> weights{weight};
+            for (auto dtype : {kFloat16, kFloat32}) {
+                for (int tokens : {1, 2, 3, 4, 8, 16, 32}) {
+                    const auto input = values({tokens, columns}, dtype);
+                    const auto packet = gg::prepare_input(weights, input);
+                    const auto prepared = gg::project_input(packet, weights).front();
+                    same(prepared, gg::project(weight, input, false), "prepared Q8 changed the output");
+                    if (!packet.aligned_m1 && !packet.interleaved.defined()) {
+                        auto manual = cuda::empty_like(packet.native);
+                        if (dtype == kFloat16)
+                            gg::quantize_input_f16(input.data_ptr(), tokens, columns, manual.data_ptr(), stream);
+                        else gg::quantize_input(input.data_ptr<float>(), tokens, columns, manual.data_ptr(), stream);
+                        same(packet.native, manual, "prepared native Q8 packet differs");
+                    }
+                    if (format != GGML_TYPE_Q6_K || tokens == 1) continue;
+                    const auto batch = prepared.cpu().to(kFloat32).contiguous();
+                    double error = 0., norm = 0.;
+                    for (int token = 0; token < tokens; ++token) {
+                        const auto scalar = gg::project(weight, input.narrow(0, token, 1), false)
+                            .cpu().to(kFloat32).contiguous();
+                        for (int row = 0; row < weight.out; ++row) {
+                            const double value = scalar.data_ptr<float>()[row];
+                            const double difference = batch.data_ptr<float>()[token * weight.out + row] - value;
+                            error += difference * difference;
+                            norm += value * value;
+                        }
+                    }
+                    const double tolerance = dtype == kFloat16 ? 1e-3 : 1e-5;
+                    require(std::isfinite(error) && error <= tolerance * tolerance * std::max(norm, 1e-30),
+                        "Q6_K multi-row projection differs from singleton dot products");
+                }
+            }
+        }
+    }
+}
+
+static void check_interleaved_projections() {
+    using namespace tyloi;
+    const auto stream = cuda::current_stream().stream();
+    for (int columns : {256, 768, 4096, 6144}) {
+        std::vector<GgmlQuantizedTensor> weights;
+        for (auto format : {GGML_TYPE_IQ4_XS, GGML_TYPE_IQ3_S, GGML_TYPE_IQ3_XXS})
+            for (int rows : {1, 17, 129}) weights.push_back(quantized_weight(format, rows, columns, false));
+        const auto row_bytes = static_cast<std::int64_t>(gg::q8_row_bytes(columns));
+        for (auto dtype : {kFloat16, kFloat32}) {
+            const auto input = values({8, columns}, dtype);
+            const auto options = input.options().dtype(kUInt8);
+            auto native = cuda::empty({8 * row_bytes}, options);
+            if (dtype == kFloat16)
+                gg::quantize_input_f16(input.data_ptr(), 8, columns, native.data_ptr(), stream);
+            else gg::quantize_input(input.data_ptr<float>(), 8, columns, native.data_ptr(), stream);
+            for (int tokens = 2; tokens <= 8; ++tokens) {
+                const auto packet = native.narrow(0, 0, tokens * row_bytes);
+                if (tokens <= 4) {
+                    auto dual = cuda::empty_like(packet);
+                    auto interleaved = cuda::empty({static_cast<std::int64_t>(
+                        gg::interleaved_activation_bytes(tokens, columns))}, options);
+                    gg::quantize_input_interleaved(input.data_ptr(), dtype == kFloat16, tokens, columns,
+                        interleaved.data_ptr(), dual.data_ptr(), stream);
+                    same(dual, packet, "dual-layout packing changed original Q8 bytes");
+                    const auto source = packet.cpu(), actual = interleaved.cpu();
+                    std::vector<std::uint8_t> expected(actual.nbytes(), 0);
+                    const int capacity = tokens == 2 ? 2 : 4, blocks = columns / 32;
+                    const auto block_bytes = row_bytes / blocks;
+                    for (int token = 0; token < tokens; ++token) for (int block = 0; block < blocks; ++block) {
+                        const auto* q = source.data_ptr<std::uint8_t>() + (token * blocks + block) * block_bytes;
+                        for (int word = 0; word < 8; ++word)
+                            std::memcpy(expected.data() + ((word * blocks + block) * capacity + token) * 4,
+                                q + 4 + word * 4, 4);
+                        ggml_fp16_t scale_bits;
+                        std::memcpy(&scale_bits, q, sizeof(scale_bits));
+                        const float scale = ggml_fp16_to_fp32(scale_bits);
+                        std::memcpy(expected.data() + columns * capacity + (block * capacity + token) * sizeof(float),
+                            &scale, sizeof(float));
+                    }
+                    require(std::memcmp(expected.data(), actual.data_ptr(), expected.size()) == 0,
+                        "interleaved Q8 changed codes, scales or padding");
+                    for (const auto& weight : weights) for (auto output : {kFloat16, kFloat32}) {
+                        const auto reference = gg::project_q8(weight, packet, tokens, output, false);
+                        same(gg::project_q8(weight, interleaved, tokens, output, true), reference,
+                            "interleaved projection changed output bits");
+                        if (dtype == output)
+                            same(gg::project(weight, input.narrow(0, 0, tokens)), reference,
+                                "default projection changed its Q8 result");
+                    }
+                }
+                for (const auto& weight : weights) if (weight.type == GGML_TYPE_IQ4_XS)
+                    for (auto output : {kFloat16, kFloat32}) {
+                        std::vector<DenseTensor> serial;
+                        for (int row = 0; row < tokens; ++row)
+                            serial.push_back(gg::project_q8(weight, native.narrow(0, row * row_bytes, row_bytes),
+                                1, output, false));
+                        same(gg::project_q8(weight, packet, tokens, output, false), cuda::cat(serial, 0),
+                            "IQ4_XS changed its reduction across verification widths");
+                    }
+            }
+        }
+    }
+}
+
+static void check_shared_projection_inputs() {
+    using namespace tyloi;
+    const auto stream = cuda::current_stream().stream();
+    for (int tokens : {1, 2, 3, 4}) {
+        const gg::DenseProjection empty{nullptr, 0, 0, nullptr, GGML_TYPE_Q8_0};
+        gg::matvec_group(&empty, 1, 256, nullptr, nullptr, tokens, false, stream);
+        auto invalid = empty;
+        invalid.rows = 1;
+        bool rejected = false;
+        try { gg::matvec_group(&invalid, 1, 256, nullptr, nullptr, tokens, false, stream); }
+        catch (const std::invalid_argument&) { rejected = true; }
+        require(rejected, "nonempty projection accepted absent backing");
+    }
+    std::vector<GgmlQuantizedTensor> weights;
+    for (auto type : {
+#define TYLOINFER_GGUF_TEST_FORMAT(name) GGML_TYPE_##name,
+            TYLOINFER_GGUF_FORMATS(TYLOINFER_GGUF_TEST_FORMAT)
+#undef TYLOINFER_GGUF_TEST_FORMAT
+        }) {
+        constexpr int columns = 256;
+        const int rows = 7 + static_cast<int>(weights.size() % 3);
+        const auto bytes = cuda::empty({static_cast<std::int64_t>(rows * ggml_row_size(type, columns))},
+            TensorOptions{}.device(kCPU).dtype(kUInt8));
+        for (std::size_t i = 0; i < bytes.nbytes(); ++i)
+            bytes.data_ptr<std::uint8_t>()[i] = (i * 29 + i / 11 + 7) & 63;
+        weights.push_back(packed_weight(type, rows, columns, bytes, true));
+    }
+    for (int rows : {0, 1, 2, 3, 4, 8, 32}) for (auto type : {kFloat16, kFloat32, kBFloat16}) {
+        const auto input = values({1, rows, 256}, type);
+        const auto result = gg::project_group(weights, input);
+        require(result.size() == weights.size(), "shared Q8 group lost a projection");
+        for (std::size_t i = 0; i < weights.size(); ++i)
+            same(result[i], gg::project(weights[i], input), "shared Q8 group changed a mixed-format result");
+    }
+}
+
+static void check_iq4_mixed_group() {
+    using namespace tyloi;
+    for (int columns : {256, 768, 4096, 6144})
+        for (auto peer : {GGML_TYPE_IQ4_XS, GGML_TYPE_IQ2_XXS}) {
+            const std::vector<GgmlQuantizedTensor> weights{
+                quantized_weight(GGML_TYPE_IQ4_XS, 17, columns), quantized_weight(peer, 9, columns)};
+            for (int rows : {1, 2, 3, 4, 8}) for (auto type : {kFloat16, kFloat32, kBFloat16}) {
+                const auto input = values({1, rows, columns}, type);
+                const auto result = gg::project_group(weights, input);
+                require(result.size() == weights.size(), "mixed IQ4_XS group lost a projection");
+                same(result[0], gg::project(weights[0], input), "IQ4_XS mixed group changed its reduction");
+            }
+        }
+}
+
+static void tiled_quad_projection_check() {
+    constexpr int columns = 768;
+    const auto stream = tyloi::cuda::current_stream().stream();
+    const auto row_bytes = static_cast<std::int64_t>(gg::q8_row_bytes(columns));
+    for (const auto type : {GGML_TYPE_Q2_K, GGML_TYPE_IQ2_XS}) {
+        const auto weight = quantized_weight(type, 36, columns);
+        for (const std::int64_t rows : {9, 12, 17}) {
+            const auto input = values({rows, columns}, tyloi::kFloat32);
+            auto packet = tyloi::cuda::empty({rows * row_bytes}, input.options().dtype(tyloi::kUInt8));
+            gg::quantize_input(input.data_ptr<float>(), rows, columns, packet.data_ptr(), stream);
+            std::vector<DenseTensor> tiles;
+            for (std::int64_t first = 0; first < rows; first += gg::quad_small_m_limit) {
+                const auto width = std::min(rows - first, gg::quad_small_m_limit);
+                tiles.push_back(gg::project_q8(weight, packet.narrow(0, first * row_bytes, width * row_bytes),
+                    width, tyloi::kFloat32, false));
+            }
+            const auto expected = tyloi::cuda::cat(tiles, 0);
+            same(gg::project_q8(weight, packet, rows, tyloi::kFloat32, false), expected,
+                "tiled quad projection overwrote or changed a token tile");
+            same(gg::project(weight, input), expected, "ordinary quad projection missed the tiled Q8 path");
+        }
+    }
 }
 
 static DenseTensor rms_gated_projection(const GgmlQuantizedTensor& weight,const DenseTensor& input,
@@ -105,6 +355,26 @@ int main(int argc,char** argv)try {
     const auto stream=mfq_get_current_cuda_stream(0);
     if(argc>1 && std::string_view(argv[1])=="--rms-only") {
         small_window_rms_checks();TYLOINFER_CUDA_CHECK(cudaDeviceSynchronize());ggml_quantize_free();return 0;
+    }
+    const auto check = argc == 2 ? std::string_view(argv[1]) : std::string_view{};
+    if (check == "--prefill-stream-check") {
+        check_streamed_projection();
+        ggml_quantize_free();
+        return 0;
+    }
+    if (check == "--prepared-projection-check") {
+        check_prepared_projection();
+        TYLOINFER_CUDA_CHECK(cudaDeviceSynchronize());
+        ggml_quantize_free();
+        return 0;
+    }
+    if (check == "--interleaved-projection-check" || check == "--iq4-decode-consistency-check") {
+        check_interleaved_projections();
+        if (check == "--interleaved-projection-check") check_shared_projection_inputs();
+        else check_iq4_mixed_group();
+        TYLOINFER_CUDA_CHECK(cudaDeviceSynchronize());
+        ggml_quantize_free();
+        return 0;
     }
     const bool benchmark=argc>1 && std::string_view(argv[1])=="--bench";
     int cases=0;
@@ -201,7 +471,9 @@ int main(int argc,char** argv)try {
     bool invalid=false;auto x=values({1,32},::tyloi::kFloat32),packet=::tyloi::cuda::empty({1024},x.options().dtype(::tyloi::kUInt8));
     try{gg::quantize_gated_input_interleaved(x.data_ptr(),x.data_ptr(),false,1,32,true,packet.data_ptr(),stream.stream());}
     catch(const std::invalid_argument&){invalid=true;}require(invalid,"invalid interleaved token count accepted");
-    small_window_rms_checks();TYLOINFER_CUDA_CHECK(cudaDeviceSynchronize());ggml_quantize_free();
+    small_window_rms_checks();
+    tiled_quad_projection_check();
+    TYLOINFER_CUDA_CHECK(cudaDeviceSynchronize());ggml_quantize_free();
     std::cout<<"Small-window gated packing PASS cases="<<cases<<" exact_projections="<<projections
         <<"; immutable inputs, guard bytes, padded strides, batched rows and changing-input Graph replay PASS"<<std::endl;
     return 0;

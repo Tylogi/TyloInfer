@@ -116,6 +116,7 @@ public:
     TextSessionStateKind text_session_state_kind() const;
     bool supports_text_session_state() const override;
     bool supports_paged_text_session_state() const override;
+    bool supports_host_text_session_state() const noexcept override;
     TextSessionState capture_host_text_session_state(const std::vector<std::int64_t>& tokens) const override;
     TextSessionState capture_text_session_state(
         const std::vector<std::int64_t>& tokens) const override;

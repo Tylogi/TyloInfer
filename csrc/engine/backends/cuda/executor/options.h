@@ -47,6 +47,7 @@ int continuous_batch_kv_initial_capacity();
 std::size_t workspace_reserve_bytes();
 std::size_t resident_budget_bytes();
 bool phased_transfer();
+std::optional<double> ram_pcie_fraction();
 bool mapped_copy_overlap();
 bool background_calibration();
 bool early_gate_up();
@@ -129,7 +130,7 @@ std::optional<bool> gr_chain_ffn_post();
 std::optional<bool> mtp_predictor_graph();
 // Unset preserves QSA; zero selects full-context dense draft attention.
 std::optional<std::int64_t> mtp_attention_window();
-std::optional<std::int64_t> continuous_ffn_tile();
+std::int64_t continuous_ffn_tile();
 std::optional<bool> gdn_packed_qkv();
 std::optional<int> moe_prefill_shared_chain_streams();
 std::optional<int> moe_prefill_shared_streams();

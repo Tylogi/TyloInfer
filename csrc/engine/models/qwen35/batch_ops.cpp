@@ -1,9 +1,10 @@
 #include "engine/models/qwen35/batch.h"
 #include "engine/models/qwen35/forward.h"
-#include "engine/backends/cuda/executor/graph/window.h"
+#include "engine/backends/cuda/executor/graph/batch.h"
 #include "engine/backends/cuda/executor/graph/decode.h"
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/executor/options.h"
+#include "engine/backends/cuda/executor/recurrent_copy_batch.h"
 #include "engine/backends/cuda/ops/attention/scratch.h"
 
 #include <stdexcept>
@@ -45,6 +46,7 @@ class CudaBatch final : public Batch {
     struct Row {
         State* state;
         std::span<const std::int64_t> ids;
+        Tensor* raw_output = nullptr;
     };
     struct Checkpoint {
         std::size_t row, layer;
@@ -59,6 +61,7 @@ class CudaBatch final : public Batch {
         std::unique_ptr<cuda::DecodeWindow> window;
         cuda::BatchDecodeInputs inputs;
         std::vector<Tensor> linear_addresses;
+        std::vector<Tensor> raw;
         Output output;
         std::vector<Checkpoint> checkpoints;
     };
@@ -76,6 +79,7 @@ public:
     engine::Metrics metrics() const override {
         auto result = Batch::metrics();
         result.emplace_back("continuous_batching_cuda_graph_captures", captures_);
+        result.emplace_back("continuous_batching_cuda_graph_capture_ms", capture_ms_);
         result.emplace_back("continuous_batching_cuda_graph_replays", replays_);
         result.emplace_back("continuous_batching_mtp_target_graph_replays", verification_replays_);
         result.emplace_back("continuous_batching_mtp_target_graph_tokens", verification_tokens_);
@@ -103,22 +107,23 @@ private:
     std::map<Layout, std::unique_ptr<Cell>> cells_;
     std::vector<State*> states_;
     std::int64_t captures_ = 0, replays_ = 0, verification_replays_ = 0, verification_tokens_ = 0;
+    double capture_ms_ = 0;
 };
 
 BatchGrowth CudaBatch::growth(const std::vector<State*>& states, std::size_t tokens) const {
-    auto result = cuda::DecodeWindow::fixed_growth(model_.device, false, false, 0);
+    auto result = cuda::DecodeWindow::fixed_growth(model_.device, cuda::options::layer_timings(), false, 0);
     const auto bytes = 3 * tokens * sizeof(std::int64_t);
     add(result, model_.device, bytes);
     add(result, Device(kCPU), bytes);
     for (auto* state : states)
         for (const auto* tensor : state->graph_state())
             add(result, tensor->device(), tensor->nbytes());
-    if (states.size() > 1 && tokens == states.size() && cuda::options::batch_attention_projections() &&
+    if (states.size() > 1 && cuda::options::batch_attention_projections() &&
             cuda::options::gdn_independent_batch()) {
         const auto addresses = states.size() * 3 * sizeof(std::int64_t);
         for (const auto& layer : model_.layers)
             if (const auto* linear = std::get_if<Linear>(&layer.weights);
-                    linear && !layer.loop_mix && layer.device.is_cuda() && linear->attention.decode_window())
+                    linear && layer.device.is_cuda() && linear->attention.decode_window())
                 add(result, layer.device, addresses);
     }
     // Speculative journal storage inside capture is admitted by the graph allocator.
@@ -157,7 +162,7 @@ StepSequence<std::optional<Tensor>> CudaBatch::capture(std::span<const BatchRow>
     auto states = active(rows);
     std::vector<Row> inputs;
     for (const auto& row : rows)
-        if (row.eligible) inputs.push_back({states[inputs.size()], {&row.token, 1}});
+        if (row.eligible) inputs.push_back({states[inputs.size()], {&row.token, 1}, row.raw_output});
     auto extent = std::vector<std::int64_t>(states.size(), plan.length);
     auto job = execute(std::move(states), std::move(inputs), std::move(extent),
         greedy ? Readout::greedy : Readout::logits, plan.rebuild, plan.remaining);
@@ -233,6 +238,7 @@ StepSequence<std::vector<Decoded>> CudaBatch::verify(std::vector<models::BatchSt
 
 void CudaBatch::record(Cell& cell, const std::vector<Row>& rows,
         const std::vector<std::int64_t>& extents, Readout readout) {
+    cell.window->mark(-1, "window_begin");
     std::vector<ForwardRow> inputs;
     const auto& metadata = cell.inputs.tensor();
     const bool verify = readout == Readout::verification;
@@ -256,21 +262,44 @@ void CudaBatch::record(Cell& cell, const std::vector<Row>& rows,
     policy.serial = true;
     policy.projection_major = true;
     auto execution = cuda::Executor::current().enter(policy);
+    std::vector<state::Recurrent::State> checkpoints;
+    if (verify && std::ranges::any_of(rows, [](const auto& row) { return row.ids.size() > 1; })) {
+        std::vector<const state::Recurrent*> mixers(model_.layers.size() * rows.size());
+        for (std::size_t layer = 0; layer < model_.layers.size(); ++layer)
+            for (std::size_t row = 0; row < rows.size(); ++row) {
+                if (rows[row].ids.size() <= 1) continue;
+                if (const auto* linear = std::get_if<LinearState>(&rows[row].state->layers[layer]))
+                    mixers[layer * rows.size() + row] = &linear->mixer;
+            }
+        checkpoints = cuda::snapshot_recurrent_states(mixers);
+    }
     Tensor normalized_batch;
     auto job = forward_batch(model_, std::move(inputs), config_.forward, false, verify,
-                             cell.linear_addresses, &normalized_batch);
+                             cell.linear_addresses, &normalized_batch, checkpoints);
     std::vector<Decoded> output;
+    std::size_t layer = 0;
     while (auto step = job.next()) {
         if (step.value) output = std::move(*step.value);
-        else if (!step.layer) throw std::logic_error("unexpected Qwen batch graph event");
+        else if (step.layer && step.layer->phase == LayerEvent::Phase::begin) {
+            if (cuda::options::layer_timings())
+                cell.window->set_profile_layer_kind(static_cast<int>(layer),
+                    std::holds_alternative<Linear>(model_.layers[layer].weights) ? "gdn" : "gqa");
+            cell.window->mark(static_cast<int>(layer), "block_begin");
+        } else if (step.layer && step.layer->phase == LayerEvent::Phase::end) {
+            cell.window->mark(static_cast<int>(layer++), "block_end");
+        } else if (!step.layer) throw std::logic_error("unexpected Qwen batch graph event");
     }
     if (output.size() != rows.size()) throw std::runtime_error("Qwen batch graph returned no hidden rows");
 
+    cell.window->mark(-1, "head_begin");
     if (!verify) {
         const auto packed = ops::reshape(normalized_batch,
             {static_cast<std::int64_t>(rows.size()), 1, normalized_batch.size(-1)});
         cell.output.readout = cuda::batch_graph_readout(model_.logits(packed),
             readout == Readout::greedy);
+        cell.raw.reserve(output.size());
+        for (auto& lane : output) cell.raw.push_back(std::move(lane.raw));
+        cell.window->mark(-1, "window_end");
         return;
     }
     auto logits = model_.logits(normalized_batch);
@@ -286,6 +315,7 @@ void CudaBatch::record(Cell& cell, const std::vector<Row>& rows,
                 cell.checkpoints.push_back({i, layer, linear->mixer.checkpoint().state, linear->projected});
     }
     cell.output.lanes = std::move(output);
+    cell.window->mark(-1, "window_end");
 }
 
 StepSequence<CudaBatch::Output> CudaBatch::execute(std::vector<State*> states, std::vector<Row> rows,
@@ -313,13 +343,17 @@ StepSequence<CudaBatch::Output> CudaBatch::execute(std::vector<State*> states, s
         states_ = states;
         cells_.erase(layout);
         auto value = std::make_unique<Cell>();
-        value->window = std::make_unique<cuda::DecodeWindow>(false, true);
+        value->window = std::make_unique<cuda::DecodeWindow>(cuda::options::layer_timings(), true);
         if (!cells_.empty()) value->window->share_pool(*cells_.begin()->second->window);
         if (!prepared) value->window->prepare_pool();
         std::size_t tokens = 0;
         for (const auto& row : rows) tokens += row.ids.size();
+        value->window->set_profile_geometry(readout == Readout::verification ? "batch_verify" : "batch_decode",
+            static_cast<int>(tokens));
         value->inputs.allocate(*value->window, model_.device, tokens);
-        if (tokens == states.size())
+        if (std::ranges::all_of(rows, [&](const auto& row) {
+                return row.ids.size() == rows.front().ids.size();
+            }))
             value->linear_addresses = prepare_linear_decode_rows(model_, states);
         cells_.emplace(layout, std::move(value));
     }
@@ -343,50 +377,33 @@ StepSequence<CudaBatch::Output> CudaBatch::execute(std::vector<State*> states, s
             for (const auto& item : saved) ops::copy_into(*item.target, item.copy);
         };
         try {
-            auto recording = cell.window->begin_capture();
-            while (recording->next()) {
-                std::exception_ptr failure;
-                bool warm = false;
-                try {
-                    record(cell, rows, extents, readout);
-                    warm = recording->finish();
-                } catch (...) { failure = std::current_exception(); }
-                if (failure) {
-                    if (!recording->retry(failure)) std::rethrow_exception(failure);
-                    warm = true;
-                }
-                restore();
-                if (warm) {
-                    cell.output = {};
+            auto recording = cuda::record_batch_forward(*cell.window, *stream_, scope, cell.output,
+                [&] { record(cell, rows, extents, readout); }, restore, layout, [&] {
+                    cell.raw.clear();
                     cell.checkpoints.clear();
-                    recording->release_warm_outputs();
-                    recording->pause();
-                    scope.reset();
-                    co_yield GraphRequest{GraphPhase::admit, nullptr, recording->growth()};
-                    scope = stream_->enter();
-                    recording->resume();
-                }
-            }
-            recording->complete();
+                });
+            while (auto step = recording.next()) if (step.graph) co_yield *step.graph;
             for (const auto& addresses : cell.linear_addresses) cell.window->retain_result(addresses);
             cell.window->retain_result(cell.output.readout);
+            for (const auto& raw : cell.raw) cell.window->retain_result(raw);
             for (const auto& output : cell.output.lanes) {
                 cell.window->retain_result(output.raw);
                 cell.window->retain_result(output.logits);
             }
             cell.window->retain(storage(states));
             ++captures_;
+            capture_ms_ += cell.window->capture_ms();
         } catch (...) {
-            restore();
             cells_.erase(layout);
             throw;
         }
     }
-    if (!cell.window->enqueue_if_device_only()) cell.window->run();
+    cell.window->replay_to(*stream_, consumer);
     ++replays_;
     if (readout == Readout::verification) {
         ++verification_replays_;
         verification_tokens_ += index;
+        for (auto& lane : cell.output.lanes) lane.initialized = rebuild;
         for (const auto& row : rows) if (row.ids.size() > 1) {
             row.state->speculative_start = row.state->cache_pos;
             row.state->speculative_confirmed = 1;
@@ -400,9 +417,11 @@ StepSequence<CudaBatch::Output> CudaBatch::execute(std::vector<State*> states, s
             ++linear.speculative_ffn_batches;
         }
     }
-    for (const auto& row : rows) row.state->advance(row.ids.size());
-    // Sampling reads each lane before it supplies the next host input packet.
-    if (scope) stream_->publish_to(consumer);
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        const auto& row = rows[i];
+        row.state->advance(row.ids.size());
+        if (row.raw_output) *row.raw_output = cell.raw[i];
+    }
     scope.reset();
     co_yield cell.output;
 }

@@ -401,9 +401,18 @@ std::pair<bool, std::vector<EngineEvent>> Scheduler::advance(const std::vector<R
                 auto step = request.generation.next();
                 if (step.state == StepState::advanced) advanced = true;
                 if (step.value) {
-                    if (auto* progress = std::get_if<PrefillProgress>(&*step.value))
+                    bool first_delta_ready = false;
+                    if (auto* progress = std::get_if<PrefillProgress>(&*step.value)) {
                         request.output->metrics.mark_prefill(progress->timing);
+                        first_delta_ready = progress->first_delta_ready;
+                    }
                     events.push_back({id, std::move(*step.value)});
+                    if (first_delta_ready && !request.output->stopped()) {
+                        auto delta = request.generation.next();
+                        if (!delta.value || !std::holds_alternative<OutputDelta>(*delta.value))
+                            throw std::logic_error("prefill did not publish its ready delta");
+                        events.push_back({id, std::move(*delta.value)});
+                    }
                 }
                 if (!step) request.complete();
             } catch (...) { request.complete(std::current_exception()); }

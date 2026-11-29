@@ -110,7 +110,7 @@ public:
     }
 
     // Read the completed prompt before commit aggregates accepted requests in place.
-    RefillHeat refill_heat(std::size_t bundle, bool include_tail) const {
+    RefillHeat refill_heat(std::size_t bundle, bool include_tail = true) const {
         if (bundle >= samples_.size() || !complete(samples_[bundle])) return {};
         const auto& sample = samples_[bundle];
         const auto rows = std::size_t(offsets_.back());
@@ -150,13 +150,11 @@ public:
                 if (!accepted[request]) continue;
                 const auto* selected = sample.counts.data() + request * sample.experts;
                 for (std::size_t expert = 0; expert < sample.experts; ++expert) total[expert] += selected[expert];
-                if (seed_decode) {
-                    const auto* selected_tail = sample.recent.data() + request * sample.experts;
-                    for (std::size_t expert = 0; expert < sample.experts; ++expert) recent[expert] += selected_tail[expert];
-                }
+                const auto* selected_tail = sample.recent.data() + request * sample.experts;
+                for (std::size_t expert = 0; expert < sample.experts; ++expert) recent[expert] += selected_tail[expert];
             }
             history.prefill_counts(bundle, total, rows, static_cast<int>(sample.width * sample.covered.size()),
-                seed_decode ? std::span<const float>{recent} : std::span<const float>{}, seed_decode);
+                recent, seed_decode);
             if (!displacements_.bundles.empty()) displacements_.bundles[bundle] = true;
             published = true;
         }

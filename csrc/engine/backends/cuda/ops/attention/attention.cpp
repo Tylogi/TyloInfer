@@ -523,23 +523,31 @@ tyloi::ops::AttentionResult ops::attention(const tyloi::ops::AttentionInput& inp
                 if (dynamic_parts)
                     parts = request.decode_attention_parts;
                 parts = std::min<std::int64_t>(parts, scratch.partial_o.size(1));
-                const auto attend = [&](const DenseTensor& query, const DenseTensor& lengths) {
-                    const auto rows = query.size(0) * query.size(1);
+                const auto attend = [&](const DenseTensor& query, const DenseTensor& lengths,
+                                        const AttentionScratch& buffers) {
+                    const auto rows = query.size(0) * query.size(1) * query.size(2);
                     return attention_paged_cache_decode_cuda(
                         query, kv.key_chunk_ptrs, kv.value_chunk_ptrs, kv.page_table,
                         lengths, attn_scale, kv.page_size, kv.pages_per_chunk, kv.heads,
-                        scratch.partial_o.narrow(0, 0, rows), scratch.partial_m.narrow(0, 0, rows),
-                        scratch.partial_l.narrow(0, 0, rows), parts, dynamic_parts);
+                        buffers.partial_o.narrow(0, 0, rows), buffers.partial_m.narrow(0, 0, rows),
+                        buffers.partial_l.narrow(0, 0, rows), parts, dynamic_parts);
                 };
                 const auto& lengths = request.sequence_lengths.value();
-                if (tokens == 1) return attend(qh, lengths);
+                if (tokens == 1) return attend(qh, lengths, scratch);
+                if (mma_decode_enabled && paged_attention_window_available_cuda(qh, parts)) {
+                    // The capture pool owns temporary partials. A wider verification
+                    // window must not replace buffers retained by ordinary decode.
+                    AttentionScratch window_scratch;
+                    window_scratch.split(batch * heads * tokens, parts, head_dim, qh.device());
+                    return attend(qh, lengths, window_scratch);
+                }
                 // The final length is dynamic in a graph. Each query sees only
                 // its own causal prefix, including writes from this window.
                 std::vector<DenseTensor> output;
                 output.reserve(tokens);
                 for (std::int64_t token = 0; token < tokens; ++token)
                     output.push_back(attend(qh.narrow(2, token, 1).contiguous(),
-                        lengths + (token + 1 - tokens)));
+                        lengths + (token + 1 - tokens), scratch));
                 return cuda::cat(output, 2);
             }
             if (aten_decode_enabled) {

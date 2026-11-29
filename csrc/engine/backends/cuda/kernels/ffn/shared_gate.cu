@@ -52,9 +52,12 @@ std::optional<::tyloi::DenseTensor> try_shared_gate_multiply_cuda(
     const auto supported=[](const auto& value) {
         return value.defined() && value.is_cuda() && value.is_contiguous() && value.dim()==2;
     };
-    if(!supported(input) || !supported(weight) || !supported(expert_output) ||
-            input.device()!=weight.device() || input.device()!=expert_output.device() ||
-            weight.scalar_type()!=::tyloi::kFloat32 || weight.size(0)!=1 || input.size(1)<1 ||
+    if(!supported(input) || !supported(weight) || !supported(expert_output))return std::nullopt;
+    const bool half_gate = weight.scalar_type()==::tyloi::kBFloat16 &&
+        input.size(0)<=6 && input.scalar_type()==::tyloi::kFloat16 &&
+        expert_output.scalar_type()==::tyloi::kFloat16;
+    if(input.device()!=weight.device() || input.device()!=expert_output.device() ||
+            (!half_gate && weight.scalar_type()!=::tyloi::kFloat32) || weight.size(0)!=1 || input.size(1)<1 ||
             weight.size(1)!=input.size(1) || input.size(0)<1 ||
             expert_output.size(0)!=input.size(0) || expert_output.size(1)<1 ||
             (input.scalar_type()!=::tyloi::kFloat16 && input.scalar_type()!=::tyloi::kFloat32) ||
@@ -65,9 +68,24 @@ std::optional<::tyloi::DenseTensor> try_shared_gate_multiply_cuda(
     int grid_limit=0;
     TYLOINFER_NATIVE_CUDA_CHECK(cudaDeviceGetAttribute(&grid_limit,cudaDevAttrMaxGridDimX,input.get_device()));
     if(input.size(0)>grid_limit)return std::nullopt;
-    auto output=::tyloi::cuda::empty(expert_output.sizes(),expert_output.options().dtype(::tyloi::kFloat32));
     const auto stream_handle=tyloi::cuda::current_stream(input.get_device());
     const auto stream=stream_handle.stream();
+    if(half_gate) {
+        auto output=::tyloi::cuda::empty_like(expert_output);
+        for(const auto& tensor:{input,weight,expert_output,output})mfq_cuda_record_stream(tensor,stream_handle);
+        const auto function=tyloi::cuda::shared_gate_detail::project_sigmoid<128,true,false,true,true>;
+        function<<<int(input.size(0)),128,0,stream>>>(
+            static_cast<const __half*>(input.data_ptr()),
+            static_cast<const __nv_bfloat16*>(weight.data_ptr()),nullptr,
+            static_cast<__half*>(output.data_ptr()),input.size(1),
+            static_cast<const __half*>(expert_output.data_ptr()),expert_output.size(1));
+        TYLOINFER_NATIVE_CUDA_CHECK(cudaGetLastError());
+        if(tyloi::cuda::dispatch_trace::enabled())tyloi::cuda::dispatch_trace::record(stream,"shared_gate_multiply_f16",
+            reinterpret_cast<const void*>(function),"rows="+std::to_string(input.size(0))+
+            " K="+std::to_string(input.size(1)));
+        return output;
+    }
+    auto output=::tyloi::cuda::empty(expert_output.sizes(),expert_output.options().dtype(::tyloi::kFloat32));
     for(const auto& tensor:{input,weight,expert_output,output})mfq_cuda_record_stream(tensor,stream_handle);
     const auto launch=[&](auto* source,auto* expert) {
         using Input=std::remove_cv_t<std::remove_pointer_t<decltype(source)>>;

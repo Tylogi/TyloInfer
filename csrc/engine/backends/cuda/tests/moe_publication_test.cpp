@@ -2,6 +2,7 @@
 #include "engine/backends/cuda/kernels/projection/gguf/input.h"
 #include "engine/backends/cuda/kernels/projection/gguf/linear.h"
 #include "engine/backends/cuda/kernels/projection/gguf/routes/expert_copy.h"
+#include "engine/weights/cache/routed_upload_slots.h"
 #include <cuda_fp16.h>
 #include <algorithm>
 #include <array>
@@ -14,6 +15,29 @@
 #include <vector>
 
 namespace {
+void run_upload_slot_reuse() {
+    using tyloi::weights::RoutedUploadSlots;
+    RoutedUploadSlots slots;
+    constexpr std::size_t page = 256;
+    slots.plan({{3, page}, {1, 2 * page}, {2, page}}, 0, 4 * page, page);
+    slots.find(2)->available = true;
+    slots.find(3)->available = true;
+    slots.plan({{4, page}, {2, page}}, 0, 4 * page, page);
+    if (!slots.find(2)->available || slots.find(2)->offset != 2 * page ||
+            slots.find(4)->available || slots.find(4)->offset != 0 || slots.find(3))
+        throw std::runtime_error("routed upload did not retain only the requested old slot");
+    slots.plan({{2, page}, {5, 3 * page}}, 0, 4 * page, page);
+    if (slots.find(2)->available || slots.find(2)->offset != 0 || slots.find(5)->offset != page)
+        throw std::runtime_error("fragmented routed upload did not replace the entire plan");
+    slots.find(2)->available = true;
+    slots.plan({{2, page}}, 3 * page, page, page);
+    if (slots.find(2)->available || slots.find(2)->offset != 3 * page)
+        throw std::runtime_error("short routed upload tail retained a slot from another region");
+    slots.advance();
+    slots.advance();
+    if (slots.find(2)) throw std::runtime_error("routed upload retained a slot across an untouched tile");
+}
+
 void check(cudaError_t status) {
     if(status!=cudaSuccess)throw std::runtime_error(cudaGetErrorString(status));
 }
@@ -153,6 +177,46 @@ void run_address_snapshot(std::uint32_t admission, int banks) {
     }
 }
 
+void run_cached_resident_views() {
+    using namespace tyloi::cuda::gguf;
+    Stream stream;
+    constexpr std::int64_t experts = 4;
+    constexpr std::int32_t expert = 1;
+    constexpr std::size_t table_bytes = 3 * experts * sizeof(std::uint64_t);
+    Mapped source(table_bytes + sizeof(std::uint64_t));
+    Mapped published(2 * sizeof(std::uint32_t));
+    Device table(table_bytes), cached(experts * sizeof(std::uint64_t));
+    Device id(sizeof(expert)), wide(sizeof(std::int64_t));
+    check(cudaMemsetAsync(cached.value, 0, experts * sizeof(std::uint64_t), stream.value));
+    check(cudaMemcpyAsync(id.value, &expert, sizeof(expert), cudaMemcpyHostToDevice, stream.value));
+    auto* host = reinterpret_cast<std::uint64_t*>(source.host);
+    auto& generation = host[3 * experts];
+    for (std::uint64_t pass = 1; pass <= 3; ++pass) {
+        std::memset(published.host, 0, 2 * sizeof(std::uint32_t));
+        generation = pass == 3 ? 2 : 1;
+        for (std::size_t index = 0; index < 3 * experts; ++index) host[index] = pass * 100 + index;
+        if (!try_prepare_resident_routes(reinterpret_cast<const std::uint64_t*>(source.device),
+                static_cast<std::uint64_t*>(table.value), static_cast<const std::int32_t*>(id.value),
+                static_cast<std::int64_t*>(wide.value), 1, experts, 1, nullptr, stream.value, nullptr,
+                reinterpret_cast<const std::uint64_t*>(source.device + table_bytes),
+                static_cast<std::uint64_t*>(cached.value),
+                {reinterpret_cast<std::int32_t*>(published.device),
+                 reinterpret_cast<std::uint32_t*>(published.device) + 1}))
+            throw std::runtime_error("resident view caching rejected one route");
+        std::array<std::uint64_t, 3 * experts> actual{};
+        check(cudaMemcpyAsync(actual.data(), table.value, sizeof(actual), cudaMemcpyDeviceToHost, stream.value));
+        check(cudaStreamSynchronize(stream.value));
+        if (*reinterpret_cast<const std::int32_t*>(published.host) != expert ||
+                reinterpret_cast<const std::uint32_t*>(published.host)[1] != 1)
+            throw std::runtime_error("resident preparation did not publish the original route");
+        for (std::size_t role = 0; role < 3; ++role) {
+            const auto index = role * experts + expert;
+            const auto expected = (pass == 2 ? 1 : pass) * 100 + index;
+            if (actual[index] != expected) throw std::runtime_error("resident view cache used the wrong generation");
+        }
+    }
+}
+
 void run_resident_split_m1() {
     using namespace tyloi::cuda::gguf;
     Stream stream, upload;
@@ -237,6 +301,52 @@ void run_resident_split_m1() {
     }
 }
 
+void run_resident_group_upload() {
+    using namespace tyloi::cuda::gguf;
+    constexpr std::int64_t experts = 4;
+    constexpr auto view_bytes = 3 * experts * sizeof(std::uint64_t);
+    constexpr auto signal_offset = view_bytes + experts * sizeof(std::uint64_t);
+    constexpr std::array<std::int64_t, 6> selected{0, 1, 3, 0, -1, 3};
+    constexpr auto unset = 0xDDDDDDDDDDDDDDDDull;
+    Stream compute, upload;
+    Mapped mapped(signal_offset + 2 * sizeof(std::uint32_t));
+    auto* host = reinterpret_cast<std::uint64_t*>(mapped.host);
+    auto* ready = reinterpret_cast<std::uint32_t*>(mapped.host + signal_offset);
+    for (std::size_t i = 0; i < 3 * experts; ++i) host[i] = 100 + i;
+    host[1] = host[experts + 1] = host[2 * experts + 1] = 0;
+    std::fill_n(host + 3 * experts, experts, 0);
+    host[3 * experts] = reinterpret_cast<std::uintptr_t>(mapped.device + signal_offset);
+    host[3 * experts + 2] = reinterpret_cast<std::uintptr_t>(mapped.device + signal_offset + sizeof(*ready));
+    const auto* signals = reinterpret_cast<const std::uint64_t*>(mapped.device + view_bytes);
+    Device ids(sizeof(selected)), table(view_bytes), groups((selected.size() + 1) * sizeof(RouteGroup));
+    Device completion(sizeof(std::uint32_t));
+    check(cudaMemcpyAsync(ids.value, selected.data(), sizeof(selected), cudaMemcpyHostToDevice, compute.value));
+    check(cudaMemsetAsync(completion.value, 1, sizeof(std::uint32_t), upload.value));
+    for (const bool fused : {true, false}) {
+        ready[0] = ready[1] = 0;
+        check(cudaMemsetAsync(table.value, 0xDD, view_bytes, compute.value));
+        check(cudaMemcpyAsync(ready, completion.value, sizeof(*ready), cudaMemcpyDeviceToHost, upload.value));
+        check(cudaStreamSynchronize(upload.value));
+        const auto* mapped_views = reinterpret_cast<const std::uint64_t*>(mapped.device);
+        auto* addresses = static_cast<std::uint64_t*>(table.value);
+        const auto* routes = static_cast<const std::int64_t*>(ids.value);
+        if (fused) {
+            if (!try_prepare_resident_routes(mapped_views, addresses, routes, selected.size(), experts, 2,
+                    static_cast<RouteGroup*>(groups.value), nullptr, nullptr, compute.value, signals))
+                throw std::runtime_error("Resident group did not use the legal fused launch");
+        } else {
+            snapshot_routed_addresses(mapped_views, addresses, routes, selected.size(), experts,
+                compute.value, nullptr, 3, nullptr, signals);
+        }
+        std::array<std::uint64_t, 3 * experts> output;
+        check(cudaMemcpyAsync(output.data(), table.value, view_bytes, cudaMemcpyDeviceToHost, compute.value));
+        check(cudaStreamSynchronize(compute.value));
+        for (std::size_t i = 0; i < output.size(); ++i)
+            if (output[i] != (i % experts == 2 ? unset : host[i]))
+                throw std::runtime_error("Batch resident preparation changed a selected or skipped expert");
+    }
+}
+
 void run_expert_copy_plan(std::size_t descriptors) {
     using namespace tyloi::cuda;
     using namespace tyloi::cuda::gguf;
@@ -293,6 +403,7 @@ void run_expert_copy_plan(std::size_t descriptors) {
 }
 }
 int main()try {
+    run_upload_slot_reuse();
     int devices=0;
     const auto status=cudaGetDeviceCount(&devices);
     if(status==cudaErrorNoDevice || status==cudaErrorInsufficientDriver || (status==cudaSuccess && !devices)) {
@@ -311,6 +422,8 @@ int main()try {
     run_expert_copy_plan(1);
     run_expert_copy_plan(5);
     run_resident_split_m1();
+    run_cached_resident_views();
+    run_resident_group_upload();
     std::cout<<"Mapped route/input publication and notification: "<<cases<<" geometries, 16 retained Graph replays each PASS\n";
     std::cout<<"Delayed CPU-to-GPU acquire and payload visibility: 5 geometries, 16 retained Graph replays each PASS\n";
     return 0;

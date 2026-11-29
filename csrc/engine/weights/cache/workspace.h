@@ -55,6 +55,7 @@ public:
     std::size_t predictor(std::size_t bytes);
     std::size_t transfer_bytes() const;
     void suspend();
+    bool resume();
     void set_route_hint(const std::shared_ptr<RoutedWeightPool>& pool,
         std::shared_ptr<const PrefillRouteJournal> hint);
     /** Move any borrowed outputs to independent storage before stopping the compute timer. */

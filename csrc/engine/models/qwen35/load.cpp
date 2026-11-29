@@ -360,6 +360,11 @@ void load(Model& model, const ::tyloi::weights::Loader& weights,
             model.lm_head = weights.weight(output_name, TensorParallelAxis::Output);
         }
         if (options.load_layers) {
+#if TYLOINFER_HAS_CUDA
+            const auto layer_weights = streamed ? weights.for_streamed_layers("model.block.") : weights;
+#else
+            const auto& layer_weights = weights;
+#endif
             model.layers.reserve(static_cast<std::size_t>(config.num_hidden_layers));
             std::map<std::pair<int, int>, int> loop_sources;
             for (int index = 0; index < config.num_hidden_layers; ++index) {
@@ -369,7 +374,7 @@ void load(Model& model, const ::tyloi::weights::Loader& weights,
                           << config.layer_types.at(static_cast<std::size_t>(index)) << ' '
                           << (streamed ? "CUDA-streamed" : cpu ? "CPU" : "device") << std::endl;
                 const auto target = cpu ? ::tyloi::Device(::tyloi::kCPU) : ::tyloi::Device(model.device.type, device);
-                const auto loader = weights.for_layer(streamed ? Device(kCPU) : target);
+                const auto loader = layer_weights.for_layer(streamed ? Device(kCPU) : target);
                 const auto source_index = config.loop ? int(config.loop->layers.source_layer(index)) : index;
                 if (config.loop) {
                     const auto [first, added] = loop_sources.try_emplace({source_index, device}, index);
@@ -405,7 +410,7 @@ void load(Model& model, const ::tyloi::weights::Loader& weights,
 #if TYLOINFER_HAS_CUDA
             if (streamed)
                 model.layer_stream = tyloi::weights::LayerStream::prepare(
-                    model.device, options.prefetch_layer_weights, model.layers);
+                    model.device, options.prefetch_layer_weights, model.layers, layer_weights.layer_files());
 #endif
         }
     } else {

@@ -145,12 +145,12 @@ std::optional<SessionCache::PagedMatch> SessionCache::find_paged(const std::vect
                 constexpr std::size_t header_bytes = 64;
                 auto header = std::make_shared<const std::vector<std::uint8_t>>(
                     lease->read_range(0, std::min(header_bytes, lease->payload_bytes)));
-                if (!SessionOps::decodable_blocks({header})) return false;
+                if (!SessionOps::decodable_blocks({header}, mtp != nullptr)) return false;
                 checkpoint_lease = std::move(lease);
                 return true;
             }
         }
-        return SessionOps::decodable_blocks(blocks.load_prefix({hash})) != 0;
+        return SessionOps::decodable_blocks(blocks.load_prefix({hash}), mtp != nullptr) != 0;
     };
     auto match = paged_cache_->match_checkpoint(candidate, input_key, better_than, accept);
     if (match.matched_tokens <= better_than) return {};

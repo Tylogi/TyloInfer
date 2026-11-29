@@ -256,13 +256,14 @@ std::optional<std::array<Tensor, 2>> linear_readout(const Tensor& attended, cons
 struct LinearDecode { Tensor output, updates; };
 Tensor prepare_linear_decode_rows(std::span<const state::RecurrentView> rows,
         std::int64_t key_heads, std::int64_t value_heads, std::int64_t width, std::int64_t taps);
+// With projection deferred, output holds the normalized and gated FP32 [B,T,value_heads*width] rows.
 std::optional<LinearDecode> linear_decode(const Tensor& qkv, const Tensor& gate,
     const Tensor& alpha, const Tensor& beta, Tensor& convolution, Tensor& recurrent,
         Tensor& decode_workspace,
     const Tensor& conv_weight, const Tensor& dt_bias, const Tensor& a_log,
     const Tensor& norm, const Tensor& out_weight, std::int64_t key_heads,
     std::int64_t value_heads, std::int64_t width, double eps, bool transposed, bool tiled, bool verify,
-    const Tensor& addresses = {});
+    const Tensor& addresses = {}, bool project_output = true);
 void linear_replay(Tensor& convolution, Tensor& recurrent, const Tensor& qkv,
     const Tensor& updates, std::int64_t retained_tokens, bool transposed);
 Tensor silu_project(const Tensor& input, const Tensor& gate, const Tensor& weight);

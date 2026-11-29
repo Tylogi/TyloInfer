@@ -53,6 +53,7 @@ public:
     std::size_t nodes() const;
     bool valid() const;
     void set_kernel_rows(cudaGraphNode_t node,unsigned rows)const;
+    void set_wait_event(cudaGraphNode_t node, const Event& event) const;
 private:
     friend class GraphRegistry;
     CapturedGraph(void* stream, const std::vector<StreamHandle>& participants);

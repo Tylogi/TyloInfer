@@ -11,6 +11,7 @@
 #include "engine/backends/cuda/ops/rope/rope.h"
 #include "engine/models/causal_model.h"
 #include "engine/models/common/load.h"
+#include "engine/models/session/codec.h"
 #include "engine/models/source/hf_source.h"
 #include "engine/weights/cache/cache.h"
 
@@ -94,9 +95,14 @@ private:
 
 class Draft final : public Dfly2 {
 public:
-    Draft(const CausalModel& target, const Config& geometry, const RopeCache& rope, Dfly2Config config, Device device)
-        : target_(target), geometry_(geometry), rope_(rope), config_(std::move(config)), device_(device) {
-        for (const auto& layer : config_.layers) index_layers_.push_back(layer.target_index_layer);
+    Draft(const CausalModel& target, const Config& geometry, const RopeCache& rope, Dfly2Config config,
+            Device device, std::string cache_key)
+        : target_(target), geometry_(geometry), rope_(rope), config_(std::move(config)),
+          device_(device), cache_key_(std::move(cache_key)) {
+        for (const auto& layer : config_.layers) {
+            index_layers_.push_back(layer.target_index_layer);
+            cache_key_ += '/' + std::to_string(layer.target_index_layer);
+        }
     }
 
     std::unique_ptr<MtpState> make_state() const override { return bind({}); }
@@ -111,6 +117,7 @@ public:
     bool blockwise_drafting() const noexcept override { return true; }
     bool retains_partial_target_prefix() const noexcept override { return true; }
     bool supports_session_state(const MtpState& state) const noexcept override { return state.belongs_to(*this); }
+    std::string_view session_cache_key() const noexcept override { return cache_key_; }
     bool session_boundary(std::int64_t target, std::int64_t predictor) const noexcept override {
         return target > 0 && target == predictor;
     }
@@ -183,6 +190,7 @@ public:
     const RopeCache& rope_;
     const Dfly2Config config_;
     const Device device_;
+    std::string cache_key_;
     std::vector<std::int64_t> index_layers_;
     DenseTensor final_norm, anchor_norm, anchor_hidden_norm, fusion_gate, correction_hidden_norm, correction_embedding_norm;
     Tensor fuse;
@@ -258,6 +266,12 @@ StepSequence<Tensor> Draft::draft_block(MtpState& value, const Tensor& anchor, i
             anchor.scalar_type() != kInt64 || !anchor.device().is_cuda())
         throw std::invalid_argument("invalid DFly2 anchor or target boundary");
     const auto device = anchor.device();
+    const auto width = geometry_.kv_rank + geometry_.metadata.rotary_dim;
+    const auto selection_rows = geometry_.index_budget + std::min(position, config_.recent_window);
+    const auto history_bytes = std::size_t(selection_rows) * (width * sizeof(std::uint16_t) + sizeof(std::int32_t));
+    // The gathered histories coexist until the draft graph consumes them.
+    BatchGrowth history_growth{{device, history_bytes * (layers.size() + 1)}};
+    co_yield GraphRequest{GraphPhase::admit, nullptr, std::move(history_growth)};
     const auto ids = anchor.dense().reshape({1, 1});
     const auto mask = gpu::full({1, depth}, config_.mask_token_id, ids.options());
     const auto embeddings = target_.embedding(gpu::cat({ids, mask}, 1), device.index).dense().to(kBFloat16);
@@ -284,7 +298,6 @@ StepSequence<Tensor> Draft::draft_block(MtpState& value, const Tensor& anchor, i
     if (cell && (cell->stream != stream || cell->capacity < rows || cell->index_capacity < index_rows)) cell.reset();
     if (!cell) {
         co_yield GraphPhase::ready;
-        const auto width = geometry_.kv_rank + geometry_.metadata.rotary_dim;
         const auto bytes = embeddings.nbytes() + positions.nbytes() + state.hidden.nbytes() +
             layers.size() * (std::size_t(capacity) * width * sizeof(std::uint16_t) +
                 std::size_t(index_capacity) * sizeof(std::int32_t));
@@ -353,7 +366,9 @@ std::unique_ptr<Dfly2> load_dfly2(const CausalModel& model, const Config& target
     auto config = Dfly2Config::from_sources(source, draft_source);
     if ((config.fusion != "none" && config.fusion != "slot0") || config.recent_window > std::numeric_limits<int>::max())
         throw std::invalid_argument("unsupported DFly2 fusion or local window");
-    auto draft = std::make_unique<Draft>(model, target, rope, std::move(config), weights.placement.target);
+    const auto device = weights.placement.target;
+    auto key = prefix_cache_compatibility_key(draft_source, target.metadata.max_position_embeddings, device, "dfly2-v1");
+    auto draft = std::make_unique<Draft>(model, target, rope, std::move(config), device, std::move(key));
     const auto loader = weights.cache().loader(draft_source, weights.options, weights.placement);
     const TransformerWeightLoader projections{loader};
     const auto dense = [&](const std::string& name) { return loader.tensor(name).dense().contiguous(); };

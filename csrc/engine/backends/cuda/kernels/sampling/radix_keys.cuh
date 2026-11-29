@@ -8,10 +8,8 @@ __global__ void sample_radix_keys_first(const Scalar* logits,uint64_t* output,in
     if constexpr(Conditional)if(!*enabled)return;
     using Sort=cub::BlockRadixSort<uint64_t,SAMPLE_BD,Items>;
     __shared__ typename Sort::TempStorage temporary;
-    if constexpr(CompactRows) {
-        logits+=int64_t(blockIdx.y)*vocab;
-        output+=int64_t(blockIdx.y)*gridDim.x*top_k;
-    }
+    logits+=int64_t(blockIdx.y)*vocab;
+    output+=int64_t(blockIdx.y)*gridDim.x*top_k;
     uint64_t keys[Items];
     #pragma unroll
     for(int item=0;item<Items;++item) {
@@ -26,7 +24,9 @@ __global__ void sample_radix_keys_first(const Scalar* logits,uint64_t* output,in
             keys[item]=index<vocab?(uint64_t(ordered)<<32)|(0xffffffffu-uint32_t(index)):0;
         } else keys[item]=index<vocab?sample_make_sort_key(float(logits[index])/temperature,index):0;
     }
-    Sort(temporary).SortDescending(keys);
+    // Radix sorting is stable. Blocks start in token order, so sorting
+    // the value bits preserves the lower token ID on equal logits.
+    Sort(temporary).SortDescending(keys, 32, 64);
     #pragma unroll
     for(int item=0;item<Items;++item) {
         const int rank=threadIdx.x*Items+item;
@@ -52,28 +52,53 @@ __device__ __forceinline__ uint64_t sample_bitonic_key(uint64_t key,uint64_t* sh
     return key;
 }
 
-template<bool Bitonic,bool CompactRows=false,bool Conditional=false>
+template<bool Bitonic,bool Conditional=false,int Items=1>
 __global__ void sample_radix_keys_reduce(const uint64_t* input,uint64_t* output,int count,int top_k,
         const volatile int32_t* enabled=nullptr) {
     if constexpr(Conditional)if(!*enabled)return;
-    using Sort=cub::BlockRadixSort<uint64_t,SAMPLE_BD,1>;
+    using Sort=cub::BlockRadixSort<uint64_t,SAMPLE_BD,Items>;
     __shared__ typename Sort::TempStorage temporary;
-    if constexpr(CompactRows) {
-        input+=int64_t(blockIdx.y)*count;
-        output+=int64_t(blockIdx.y)*gridDim.x*top_k;
-    }
-    const int index=blockIdx.x*SAMPLE_BD+threadIdx.x;
-    uint64_t key[1]={index<count?input[index]:0};
+    input+=int64_t(blockIdx.y)*count;
+    output+=int64_t(blockIdx.y)*gridDim.x*top_k;
+    const int first = (blockIdx.x * SAMPLE_BD + threadIdx.x) * Items;
+    uint64_t key[Items];
+    #pragma unroll
+    for (int item = 0; item < Items; ++item)
+        key[item] = first + item < count ? input[first + item] : 0;
     if constexpr(Bitonic) {
         __shared__ uint64_t staging[SAMPLE_BD];
         key[0]=sample_bitonic_key(key[0],staging);
-    }else Sort(temporary).SortDescending(key);
-    if(threadIdx.x<top_k)output[blockIdx.x*top_k+threadIdx.x]=key[0];
+    }else Sort(temporary).SortDescending(key, 32, 64);
+    #pragma unroll
+    for (int item = 0; item < Items; ++item) {
+        const int rank = threadIdx.x * Items + item;
+        if (rank < top_k) output[blockIdx.x * top_k + rank] = key[item];
+    }
+}
+
+template<bool Bitonic, bool Conditional=false>
+int sample_reduce_key_stage(const uint64_t* input, uint64_t* output, int count, int rows, int top_k,
+        cudaStream_t stream, const volatile int32_t* enabled = nullptr) {
+    const int blocks = (count + SAMPLE_BD - 1) / SAMPLE_BD;
+    constexpr int wide_items = 8;
+    const int wide_blocks = (count + SAMPLE_BD * wide_items - 1) / (SAMPLE_BD * wide_items);
+    if (blocks * top_k > SAMPLE_BD && wide_blocks * top_k <= SAMPLE_BD) {
+        sample_radix_keys_reduce<false, Conditional, wide_items><<<dim3(wide_blocks, rows), SAMPLE_BD, 0, stream>>>(
+            input, output, count, top_k, enabled);
+        return wide_blocks * top_k;
+    }
+    sample_radix_keys_reduce<Bitonic, Conditional><<<dim3(blocks, rows), SAMPLE_BD, 0, stream>>>(
+        input, output, count, top_k, enabled);
+    return blocks * top_k;
 }
 
 template<bool Bitonic>
 __global__ void sample_radix_keys_finish(const uint64_t* input,const float* random,int64_t* out,
         int count,int top_k,float top_p) {
+    const int row = blockIdx.y;
+    input += int64_t(row) * count;
+    random += row;
+    out += row;
     using Sort=cub::BlockRadixSort<uint64_t,SAMPLE_BD,1>;
     __shared__ typename Sort::TempStorage temporary;
     __shared__ float top_vals[SAMPLE_RADIX_MAX_TOP_K];

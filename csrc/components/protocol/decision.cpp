@@ -6,13 +6,15 @@
 
 namespace tyloi::protocol {
 namespace {
-std::string text(const json &value, const std::string &field, std::size_t maximum, bool nonempty = false) {
-    if (!value.is_string() || value.get_ref<const std::string &>().size() > maximum ||
-        (nonempty && value.get_ref<const std::string &>().empty()))
+template<class Json>
+std::string text(const Json &value, const std::string &field, std::size_t maximum, bool nonempty = false) {
+    if (!value.is_string() || value.template get_ref<const std::string &>().size() > maximum ||
+        (nonempty && value.template get_ref<const std::string &>().empty()))
         throw ApiError(400, "invalid_request_error", "invalid decision text field", field);
-    return value.get<std::string>();
+    return value.template get<std::string>();
 }
-void fields(const json &value, const std::set<std::string> &allowed, const std::string &parent) {
+template<class Json>
+void fields(const Json &value, const std::set<std::string> &allowed, const std::string &parent) {
     if (!value.is_object())
         throw ApiError(400, "invalid_request_error", "decision parameters must be objects", parent);
     for (const auto &item : value.items())
@@ -20,9 +22,8 @@ void fields(const json &value, const std::set<std::string> &allowed, const std::
             throw ApiError(400, "invalid_request_error", "unsupported decision parameter",
                            parent + item.key());
 }
-} // namespace
-
-DecisionRequest parse_decision_request(const json &body, bool allow_conditional) {
+template<class Json>
+DecisionRequest parse_fields(const Json &body, bool allow_conditional) {
     std::set<std::string> allowed{
         "model", "state", "questions", "instructions", "chat_template_kwargs", "cache_salt", "joint"};
     if (allow_conditional) {
@@ -34,7 +35,7 @@ DecisionRequest parse_decision_request(const json &body, bool allow_conditional)
         body["questions"].empty() || body["questions"].size() > 64)
         throw ApiError(400, "invalid_request_error",
                        "decisions require a state and 1 to 64 named questions");
-    if (body.contains("joint") && (!body["joint"].is_boolean() || body["joint"].get<bool>()))
+    if (body.contains("joint") && (!body["joint"].is_boolean() || body["joint"].template get<bool>()))
         throw ApiError(400, "invalid_request_error", "joint decisions require a joint-read model", "joint");
     DecisionRequest request;
     if (body.contains("model"))
@@ -46,9 +47,9 @@ DecisionRequest parse_decision_request(const json &body, bool allow_conditional)
             if (!body[key].is_boolean())
                 throw ApiError(400, "invalid_request_error", "decision switch must be boolean", key);
             if (std::string_view(key) == "full_vocabulary")
-                request.input.full_vocabulary = body[key].get<bool>();
+                request.input.full_vocabulary = body[key].template get<bool>();
             else
-                request.input.prefix_cache = body[key].get<bool>();
+                request.input.prefix_cache = body[key].template get<bool>();
         }
     if (body.contains("chat_template_kwargs")) {
         const auto &kwargs = body["chat_template_kwargs"];
@@ -58,7 +59,7 @@ DecisionRequest parse_decision_request(const json &body, bool allow_conditional)
         for (const auto &item : kwargs.items())
             request.input.chat_template_kwargs[item.key()] = item.value().dump();
     }
-    auto state = body["state"].is_string() ? body["state"].get<std::string>() : body["state"].dump();
+    auto state = body["state"].is_string() ? body["state"].template get<std::string>() : body["state"].dump();
     if (state.size() > 262144)
         throw ApiError(400, "invalid_request_error", "decision state exceeds the text limit", "state");
     std::string prefix;
@@ -87,7 +88,7 @@ DecisionRequest parse_decision_request(const json &body, bool allow_conditional)
         if (question.contains("instructions"))
             read.prompt += "Question:\n" + read.instructions + "\n";
         read.prompt += "Options:\n";
-        const auto criteria = question.value("criteria", json(nullptr));
+        const auto criteria = question.value("criteria", Json(nullptr));
         if (descriptor.type == "choice") {
             if (!criteria.is_object() || criteria.empty() || criteria.size() > 255)
                 throw ApiError(400, "invalid_request_error", "choice requires 1 to 255 named options",
@@ -152,6 +153,22 @@ DecisionRequest parse_decision_request(const json &body, bool allow_conditional)
         request.input.reads.push_back(std::move(read));
         request.questions.push_back(std::move(descriptor));
     }
+    return request;
+}
+} // namespace
+
+DecisionRequest parse_decision_request(const json &body, bool allow_conditional) {
+    return parse_fields(body, allow_conditional);
+}
+
+DecisionRequest parse_d1_decision_request(const nlohmann::ordered_json &body, bool allow_conditional) {
+    auto request = parse_fields(body, allow_conditional);
+    if (body.at("state").is_null())
+        throw ApiError(400, "invalid_request_error", "D1 requires a text or JSON state", "state");
+    if (!request.input.chat_template_kwargs.empty())
+        throw ApiError(400, "invalid_request_error", "D1 uses its trained prompt template",
+                       "chat_template_kwargs");
+    request.input.model_format_request = body.dump();
     return request;
 }
 

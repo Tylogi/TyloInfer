@@ -144,6 +144,16 @@ tyloinfer_add_core_test(tyloinfer-quant-expert-range-test quant_expert_range_tes
 tyloinfer_add_core_test(tyloinfer-host-parallel-test host_parallel_test.cpp)
 tyloinfer_add_core_test(tyloinfer-cpu-expert-pool-test cpu_expert_pool_test.cpp)
 target_link_libraries(tyloinfer-cpu-expert-pool-test PRIVATE mfq-cpu-execution)
+
+# Exercise the same CPU arithmetic used by the routed expert lane.
+add_executable(tyloinfer-gguf-cpu-arithmetic-test gguf_cpu_arithmetic_test.cpp)
+target_link_libraries(tyloinfer-gguf-cpu-arithmetic-test PRIVATE mfq-gguf-cpu mfq-ggml mfq-ggml-internal-headers)
+target_compile_features(tyloinfer-gguf-cpu-arithmetic-test PRIVATE cxx_std_17)
+add_test(NAME tyloinfer-gguf-cpu-activation-test
+    COMMAND tyloinfer-gguf-cpu-arithmetic-test --cpu-activation-check)
+add_test(NAME tyloinfer-gguf-cpu-hidden-quantize-test
+    COMMAND tyloinfer-gguf-cpu-arithmetic-test --cpu-quantize-check)
+
 if(TYLOINFER_ENABLE_MFQ_COMPAT)
 tyloinfer_add_core_test(tyloinfer-packed-nint-cpu-test packed_nint_cpu_test.cpp)
 target_link_libraries(tyloinfer-packed-nint-cpu-test PRIVATE mfq-cpu-ops)
@@ -202,7 +212,7 @@ target_include_directories(tyloinfer-moe-host-memory-test PRIVATE
     ${PROJECT_SOURCE_DIR}/backends/cuda
 )
 target_compile_features(tyloinfer-moe-host-memory-test PRIVATE cxx_std_20)
-target_link_libraries(tyloinfer-moe-host-memory-test PRIVATE mfq-host-parallel)
+target_link_libraries(tyloinfer-moe-host-memory-test PRIVATE mfq-host-parallel mfq-host-memory)
 add_test(NAME tyloinfer-moe-host-memory-test COMMAND tyloinfer-moe-host-memory-test)
 
 if(TARGET mfq-tokenizer)
@@ -214,8 +224,8 @@ add_executable(tyloinfer-request-executor-test request_executor_test.cpp)
 tyloinfer_link_engine_test(tyloinfer-request-executor-test)
 add_test(NAME tyloinfer-request-executor-test COMMAND tyloinfer-request-executor-test)
 
-add_executable(tyloinfer-shared-execution-test shared_execution_test.cpp)
-target_link_libraries(tyloinfer-shared-execution-test PRIVATE mfq-engine mfq-engine)
+add_executable(tyloinfer-shared-execution-test batch_execution_test.cpp)
+target_link_libraries(tyloinfer-shared-execution-test PRIVATE mfq-engine)
 add_test(NAME tyloinfer-shared-execution-test COMMAND tyloinfer-shared-execution-test)
 endif()
 

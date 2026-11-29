@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/backends/cuda/executor/graph/batch.h"
 #include "engine/backends/cuda/ops/ffn/graph.h"
 #include "engine/models/qwen4_exp/ops.h"
 #include "engine/models/qwen4_exp/state.h"
@@ -18,20 +19,21 @@ class Qwen4BatchDecodeGraph {
         std::vector<std::pair<Device, std::size_t>> growth;
         ::tyloi::cuda::RoutedGraphRequirements experts;
         std::unique_ptr<tyloi::ops::Qsa::Graph> attention;
-        std::int64_t width = 1;
+        ::tyloi::cuda::BatchTokenLayout tokens;
         bool rebuild = false, verification = false;
     };
     struct Output { Tensor logits, raw; };
     explicit Qwen4BatchDecodeGraph(Model&);
     ~Qwen4BatchDecodeGraph();
     tyloi::StepSequence<Plan> plan(std::vector<State*>, bool greedy,
-        std::int64_t width = 1, bool verification = false);
+        std::vector<std::int64_t> widths = {});
     tyloi::StepSequence<Output> run(
         const std::vector<State*>&,
         const ::tyloi::Tensor& host_ids, bool greedy, const Plan&, bool prepared);
     BatchGrowth exit_growth() const;
     bool pause(State&);
     void release(State&);
+    bool release_verification_workspace();
     void clear();
     int64_t captures() const;
     int64_t replays() const;

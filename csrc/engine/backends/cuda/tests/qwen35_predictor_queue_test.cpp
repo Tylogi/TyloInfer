@@ -1,112 +1,257 @@
-#include "storage/model_loader.h"
-#include "engine/models/qwen35/mtp.h"
-#include "engine/backends/cuda/kernels/mfq_cuda_sampling_ops.h"
+#include "execution_fixture.h"
+
+#include "engine/generation/decode.h"
+#include "engine/models/causal_model.h"
+#include "engine/models/common/mtp.h"
+#include "engine/models/load.h"
+#include "engine/models/source/model.h"
+#include "engine/models/source/model_config.h"
+#include "engine/weights/placement.h"
+
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <iostream>
 
+namespace {
 
-using ReferencePredictor=Qwen35Mtp;
-static void require(bool condition,const char* message) {
-    if(!condition)throw std::runtime_error(message);
-}
-static void exact(const ::tyloi::DenseTensor& a,const ::tyloi::DenseTensor& b,const char* message) {
-    auto x=a.cpu().contiguous(),y=b.cpu().contiguous();
-    require(x.sizes()==y.sizes() && x.scalar_type()==y.scalar_type() &&
-        std::memcmp(x.data_ptr(),y.data_ptr(),x.nbytes())==0,message);
+using namespace tyloi;
+using namespace tyloi::models;
+
+constexpr std::int64_t capacity = 64;
+constexpr std::array<std::int64_t, 4> prefix_tokens{17, 29, 53, 71};
+
+void require(bool ok, const char* message) {
+    if (!ok) throw std::runtime_error(message);
 }
 
-int main(int argc,char** argv)try {
-    // Real weights are optional test fixtures, supplied explicitly by the caller.
-    if(argc!=3) {std::cout<<"Supply target GGUF and compatible native MTP GGUF\n";return 77;}
-    int devices=0;if(cudaGetDeviceCount(&devices)!=cudaSuccess || !devices)return 77;
-    std::cout<<std::unitbuf;::tyloi::cuda::NoGradGuard no_grad;
-    auto context=tyloi::cuda::default_context();
-    CudaExecutionContext execution;constexpr int capacity=64;
-    execution.kl_mmq.kv_cache_capacity=capacity;
-    auto source=std::make_shared<tyloi::models::GgufSource>(argv[1],
-        std::vector<std::filesystem::path>{argv[2]});
-    auto model=tyloi::cuda::load_causal_lm<tyloi::cuda::Qwen35CausalLm>(execution,
-        argv[1],"",capacity,false,false,source,true);
-    model.config.legacy_tensor_layout.norm_weight_offset=0.;
-    model.config.legacy_tensor_layout.linear_attention_a_is_log=false;
-    model.config.legacy_tensor_layout.qwen_gdn_gguf_layout=true;
-    model.metadata.norm_weight_offset=0.;
-    model.adapter_load_final_state(*source,model.output_norm);model.adapter_prepare_blocks(*source);
-    auto reference=ReferencePredictor::load_if_present(*source,model.config,execution);
-    auto candidate=Qwen35Mtp::load_if_present(*source,model.config,execution);
-    require(reference.has_value() && candidate.has_value(),"Native predictor weights unavailable");
-    auto& sync=*reference;auto& queued=*candidate;MtpTarget target(model);
-    const auto cpu=::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(::tyloi::kFloat32);
-    auto host=::tyloi::cuda::empty({1,4,model.hidden_size()},cpu);
-    for(int64_t i=0;i<host.numel();++i)host.data_ptr<float>()[i]=.3f*std::sin(float(i)*.017f);
-    auto hidden=host.to(::tyloi::kCUDA);
-    auto ids=::tyloi::cuda::tensor(std::vector<int64_t>{17,29,53,71},cpu.dtype(::tyloi::kInt64)).reshape({1,4}).to(::tyloi::kCUDA);
-    sync.reset(1);queued.reset(1);
-    sync.history_step(target,hidden,ids);queued.history_step(target,hidden,ids);
-    auto base=sync.capture_session_state(5,hidden.narrow(1,3,1));
-    auto queued_base=queued.capture_session_state(5,hidden.narrow(1,3,1));
-    int cases=0;
-    for(auto dtype:{::tyloi::kFloat16,::tyloi::kFloat32})for(int history:{1,2,4})
-    for(int depth:{2,3,4,7})for(bool positioned:{false,true}) {
-        auto h=hidden.narrow(1,0,history).to(dtype),input=ids.narrow(1,0,history);
-        auto pos=positioned?::tyloi::cuda::arange(11,11+history,ids.options()): ::tyloi::DenseTensor{};
-        sync.restore_session_state(base);queued.restore_session_state(queued_base);
-        auto tail=sync.history_tail_step(target,h,input,pos);
-        auto step=tail?std::move(*tail):sync.step_positioned(target,h,input,pos);
-        std::vector<int32_t> expected;
-        for(int i=0;i<depth;++i) {
-            // Each scalar proposal reaches the CPU before the next forward.
-            auto token=sample_greedy_cuda(step.sample_logits.contiguous()).cpu();
-            const int64_t value=*token.data_ptr<int64_t>();expected.push_back(int32_t(value));
-            if(i+1<depth) {
-                auto next=::tyloi::cuda::tensor(std::vector<int64_t>{value},cpu.dtype(::tyloi::kInt64)).reshape({1,1}).to(::tyloi::kCUDA);
-                auto pp=positioned?::tyloi::cuda::arange(11+history+i,12+history+i,ids.options()): ::tyloi::DenseTensor{};
-                step=sync.step_positioned(target,step.chain_hidden.narrow(1,step.chain_hidden.size(1)-1,1),next,pp);
-            }
-        }
-        const auto end=sync.cache_pos;
-        ::tyloi::DenseTensor verification_ids;
-        auto proposals=queued.enqueue_greedy_chain(target,h,input,pos,depth,&verification_ids);
-        require(proposals.has_value() && proposals->is_cuda(),"Queued proposals left the device");
-        // A device consumer precedes the combined readback, as in target
-        // verification; the predictor may not require an intermediate wait.
-        auto packet=::tyloi::cuda::cat({*proposals,verification_ids.reshape({-1})},0);
-        if(cases%3==0)queued.predictor_graphs.reset();
-        auto host=packet.cpu().contiguous();
-        require(host.numel()==2*depth+1,"Queued device consumer returned an incomplete packet");
-        const auto* values=host.data_ptr<int64_t>();
-        require(values[depth]==std::array<int64_t,4>{17,29,53,71}[history-1],"Queued target anchor differs");
-        for(int i=0;i<depth;++i)require(values[i]==expected[i] && values[i+depth+1]==expected[i],
-            "Queued proposals or their device consumer differ from scalar proposals");
-        require(queued.cache_pos==end,"Queued cache position differs");
-        auto a=sync.capture_session_state(end+1,hidden.narrow(1,3,1));
-        auto b=queued.capture_session_state(end+1,hidden.narrow(1,3,1));
-        require(a.blocks.size()==b.blocks.size(),"Predictor state count differs");
-        for(size_t j=0;j<a.blocks.size();++j) {
-            exact(a.blocks[j].k,b.blocks[j].k,"Queued K state differs");
-            exact(a.blocks[j].v,b.blocks[j].v,"Queued V state differs");
-        }
-        auto follow_hidden=hidden.narrow(1,3,1).to(dtype),follow_ids=ids.narrow(1,0,1);
-        auto expected_logits=sync.step_positioned(target,follow_hidden,follow_ids,{}).sample_logits.cpu();
-        auto actual_logits=queued.step_positioned(target,follow_hidden,follow_ids,{}).sample_logits;
-        if(cases%2==0)queued.predictor_graphs.reset(); // Release a graph with queued consumers.
-        exact(expected_logits,actual_logits,"Follow-up logits differ after queued replay or graph release");
-        ++cases;
-        if(cases%8==0)std::cout<<"Real predictor scalar/queued exact cases="<<cases<<'\n';
+void exact(const Tensor& a, const Tensor& b, const char* message) {
+    const auto x = a.dense().cpu().contiguous();
+    const auto y = b.dense().cpu().contiguous();
+    require(x.sizes() == y.sizes() && x.scalar_type() == y.scalar_type()
+        && std::memcmp(x.data_ptr(), y.data_ptr(), x.nbytes()) == 0, message);
+}
+
+template<class T>
+std::optional<T> execute(TestExecution& execution, StepSequence<T> job) {
+    engine::Capture capture(execution.executor, execution.weights, execution.budget, execution.device);
+    std::optional<T> result;
+    while (auto step = job.next()) {
+        if (step.graph) capture.step(std::move(*step.graph));
+        if (step.value) result = std::move(*step.value);
     }
-    queued.restore_session_state(queued_base);const auto before=queued.cache_pos;
-    require(!queued.queued_greedy_chain(target,hidden,ids,{},capacity),"Invalid depth accepted");
-    require(queued.cache_pos==before,"Invalid queued call changed state");
-    // Reset an outstanding single-row replay and immediately reuse its graph.
-    (void)queued.step_positioned(target,hidden.narrow(1,0,1),ids.narrow(1,0,1),{});
-    queued.reset(1);sync.reset(1);
-    queued.history_step(target,hidden,ids);sync.history_step(target,hidden,ids);
-    exact(sync.step_positioned(target,hidden.narrow(1,0,1),ids.narrow(1,0,1),{}).sample_logits.cpu(),
-        queued.step_positioned(target,hidden.narrow(1,0,1),ids.narrow(1,0,1),{}).sample_logits,
-        "Reset with an outstanding predictor replay changed logits");
-    std::cout<<"Real predictor queue PASS exact_cases="<<cases<<" invalid_depth=1 pending_reset=1\n";
+    capture.finish();
+    return result;
+}
+
+Tensor final_row(const Tensor& hidden) {
+    return ops::slice(hidden, 1, hidden.size(1) - 1, hidden.size(1));
+}
+
+std::vector<std::int64_t> scalar_draft(const CausalModel& model, Mtp& predictor, MtpState& state,
+        const Tensor& hidden, const Tensor& ids, int depth, const ForwardOptions& options) {
+    const auto rows = ids.size(1);
+    if (rows > 1) predictor.prefill(state, ops::slice(hidden, 1, 0, rows - 1),
+        ops::slice(ids, 1, 0, rows - 1), {}, options);
+    auto step = predictor.step(state, final_row(hidden), final_row(ids), {}, options);
+    std::vector<std::int64_t> expected{prefix_tokens[static_cast<std::size_t>(rows - 1)]};
+    for (int i = 0; i < depth; ++i) {
+        const auto logits = ops::reshape(model.logits(final_row(step.sample_hidden)), {1, -1});
+        const auto token = ops::read_integers(ops::sample_greedy(ops::contiguous(logits))).at(0);
+        expected.push_back(token);
+        if (i + 1 < depth) {
+            const std::array next{token};
+            step = predictor.step(state, final_row(step.chain_hidden),
+                ops::reshape(ops::tensor(next, ids.device()), {1, 1}), {}, options);
+        }
+    }
+    return expected;
+}
+
+void check_cache(Mtp& predictor, const MtpState& reference, const MtpState& queued,
+        const Tensor& hidden) {
+    require(reference.position() == queued.position(), "Graph draft advanced predictor by a different amount");
+    const auto position = reference.position() + 1;
+    const auto a = predictor.capture_session_state(reference, position, hidden);
+    const auto b = predictor.capture_session_state(queued, position, hidden);
+    const auto& left = std::get<std::vector<KvSnapshot>>(a.payload);
+    const auto& right = std::get<std::vector<KvSnapshot>>(b.payload);
+    require(!left.empty() && left.size() == right.size(), "Predictor cache shape differs");
+    for (std::size_t i = 0; i < left.size(); ++i) {
+        exact(left[i].k, right[i].k, "Graph draft K cache differs");
+        exact(left[i].v, right[i].v, "Graph draft V cache differs");
+    }
+}
+
+void verify_on_target(TestExecution& execution, const CausalModel& model, MtpState& predictor,
+        const Tensor& prefix, const Tensor& draft, const std::vector<std::int64_t>& expected,
+        const ForwardOptions& options) {
+    auto state = model.make_state();
+    state->reset(1);
+    Input input{.ids = prefix, .advance = true};
+    execution.budget.reserve(state->growth(input, options));
+    require(model.forward(input, *state, options).defined(), "Target prefix forward failed");
+    const auto start = state->position();
+    input.ids = draft;
+    input.advance = false;
+    input.confirmed = 1;
+    execution.budget.reserve(state->growth(input, options));
+    auto decode = engine::model_graph_policy(model.info(), true);
+    decode.projection = DecodeOptions::Projection::hidden;
+    decode.readout = DecodeOptions::Readout::verification;
+    decode.reserve_until = capacity;
+    const auto result = engine::decode(model, *state, execution.executor, execution.weights,
+        execution.budget, options, input, decode);
+    require(result && result->initialized && result->ids.device() == execution.device,
+        "Target verification did not produce a device packet from a CUDA Graph");
+    predictor.release_graphs();
+    const auto packet = ops::read_integers(result->ids);
+    const auto depth = static_cast<std::int64_t>(expected.size() - 1);
+    require(packet.size() == static_cast<std::size_t>(2 * depth + 1)
+        && std::equal(expected.begin() + 1, expected.end(), packet.begin()),
+        "Target verification packet changed the queued proposals");
+    const auto target_ids = ops::read_integers(ops::sample_greedy(
+        ops::contiguous(ops::reshape(result->logits, {depth + 1, -1}))));
+    require(std::equal(target_ids.begin(), target_ids.end(), packet.begin() + depth, packet.end()),
+        "Target verification packet changed the target predictions");
+    require(state->position() == start + depth + 1 && state->speculating(),
+        "Target verification did not start a suffix transaction");
+    const auto kept = depth - 1;
+    require(execute(execution, state->rollback_steps(kept)).has_value()
+        && state->position() == start + 1 + kept && !state->speculating(),
+        "Target rollback did not retain the accepted prefix");
+
+    auto control = model.make_state();
+    control->reset(1);
+    Input control_input{.ids = prefix, .advance = true};
+    execution.budget.reserve(control->growth(control_input, options));
+    require(model.forward(control_input, *control, options).defined(), "Target rollback control prefix failed");
+    const std::span accepted(expected.data(), static_cast<std::size_t>(1 + kept));
+    control_input.ids = ops::reshape(ops::tensor(accepted, execution.device), {1, 1 + kept});
+    execution.budget.reserve(control->growth(control_input, options));
+    require(model.forward(control_input, *control, options).defined()
+        && control->position() == state->position(), "Target rollback control retained a different prefix");
+
+    const std::array next{target_ids.at(static_cast<std::size_t>(kept))};
+    Input follow{.ids = ops::reshape(ops::tensor(next, execution.device), {1, 1})};
+    decode.readout = DecodeOptions::Readout::greedy;
+    const auto replay = [&](State& target) {
+        execution.budget.reserve(target.growth(follow, options));
+        return engine::decode(model, target, execution.executor, execution.weights,
+            execution.budget, options, follow, decode);
+    };
+    const auto after = replay(*state);
+    const auto clean = replay(*control);
+    require(after && clean && ops::read_integers(after->ids) == ops::read_integers(clean->ids),
+        "Target rollback changed the next prediction");
+}
+
+} // namespace
+
+int main(int argc, char** argv) try {
+    if (argc < 2 || argc > 3) {
+        std::cout << "Supply a Qwen GGUF with native MTP or a separate MTP GGUF companion\n";
+        return 77;
+    }
+    int devices = 0;
+    if (cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0) return 77;
+    TestExecution execution;
+    if (!mfq_cuda_graph_capture_supported()) return 77;
+    std::vector<std::filesystem::path> companions;
+    if (argc == 3) companions.emplace_back(std::filesystem::u8path(argv[2]));
+    const auto source = open_model_source(std::filesystem::u8path(argv[1]), std::move(companions));
+    const auto weights = execution.weights.loader(*source, {}, {.target = execution.device});
+    LayerPlacementConfig placement{{execution.device.index}};
+    auto model = tyloi::models::load(source, config_json(*source), weights, placement,
+        {.context = capacity, .preallocate = true});
+    auto* predictor = model->predictor();
+    require(predictor && model->capabilities().mtp && model->info().decode_graph,
+        "Fixture lacks the native predictor and target Graph capabilities");
+    const ForwardOptions options{.kv_capacity = capacity, .primary = execution.device.index};
+    const auto ids = ops::reshape(ops::tensor(prefix_tokens, execution.device), {1, 4});
+    const auto width = model->embedding(ids, execution.device.index).size(2);
+    std::vector<float> values(static_cast<std::size_t>(ids.size(1) * width));
+    for (std::size_t i = 0; i < values.size(); ++i) values[i] = .3f * std::sin(float(i) * .017f);
+    const auto hidden = ops::reshape(ops::tensor(values, execution.device), {1, ids.size(1), width});
+    auto reference = predictor->make_state();
+    auto queued = predictor->make_state();
+    const auto prime = [&](MtpState& state) {
+        execution.budget.reserve(predictor->reset_growth(state, 1));
+        predictor->reset(state, 1);
+        predictor->prefill(state, hidden, ids, {}, options);
+    };
+    prime(*reference);
+    prime(*queued);
+    const auto base = reference->position();
+    int cases = 0;
+    for (const auto dtype : {kFloat16, kFloat32}) {
+        for (const auto rows : {1, 2, 4}) {
+            const auto h = ops::cast(ops::slice(hidden, 1, 0, rows), dtype);
+            const auto input = ops::slice(ids, 1, 0, rows);
+            for (const auto depth : {2, 3, 4, 7}) {
+                const auto expected = scalar_draft(*model, *predictor, *reference, h, input, depth, options);
+                const auto run = [&] {
+                    return execute(execution, predictor->greedy_draft(*model,
+                        {queued.get(), h, input, {}}, depth, options));
+                };
+                auto draft = run();
+                require(draft && draft->initialized && draft->ids.device() == execution.device
+                    && draft->ids.size(1) == depth + 1, "CUDA graph did not produce a complete device draft");
+
+                if (cases == 0) {
+                    predictor->trim_cache_to(*queued, base);
+                    draft = run();
+                    require(draft && !draft->initialized, "Same-shape draft captured a second graph");
+                    verify_on_target(execution, *model, *queued, ids, draft->ids, expected, options);
+                }
+                require(ops::read_integers(draft->ids) == expected, "Device draft differs from scalar draft");
+                check_cache(*predictor, *reference, *queued, final_row(hidden));
+                const auto follow = [&](MtpState& state) {
+                    const auto step = predictor->step(state, final_row(h), final_row(input), {}, options);
+                    return model->logits(step.sample_hidden);
+                };
+                const auto expected_logits = follow(*reference);
+                const auto queued_logits = follow(*queued);
+                if (cases % 3 == 0) queued->release_graphs();
+                exact(expected_logits, queued_logits, "Follow-up logits differ after queued replay or graph release");
+                predictor->trim_cache_to(*reference, base);
+                predictor->trim_cache_to(*queued, base);
+                ++cases;
+            }
+
+            const auto positions = ops::arange(11, 11 + rows, execution.device);
+            require(!execute(execution, predictor->greedy_draft(*model,
+                {queued.get(), h, input, positions}, 2, options)) && queued->position() == base,
+                "Queue accepted explicit positions or changed state while declining");
+            require(predictor->step(*queued, h, input, positions, options).sample_hidden.defined()
+                && queued->position() == base + rows, "Positioned predictor forward failed");
+            predictor->trim_cache_to(*queued, base);
+        }
+    }
+
+    require(!execute(execution, predictor->greedy_draft(*model,
+        {queued.get(), hidden, ids, {}}, capacity, options)) && queued->position() == base,
+        "Queue accepted an invalid depth or changed state while declining");
+
+    const auto row = final_row(hidden);
+    const auto token = final_row(ids);
+    auto previous = execute(execution, predictor->graph_step(*model,
+        {queued.get(), row, token, {}}, MtpStepMode::full, options));
+    require(previous && previous->sample_logits.device() == execution.device, "Predictor step did not run on device");
+    prime(*queued);
+    prime(*reference);
+    const auto reset = execute(execution, predictor->graph_step(*model,
+        {queued.get(), row, token, {}}, MtpStepMode::full, options));
+    const auto control = execute(execution, predictor->graph_step(*model,
+        {reference.get(), row, token, {}}, MtpStepMode::full, options));
+    require(reset && control, "Predictor step failed after reset");
+    exact(reset->sample_logits, control->sample_logits, "Reset with pending predictor work changed logits");
+    check_cache(*predictor, *reference, *queued, row);
+    std::cout << "PASS: " << cases << " predictor queue comparisons, target verification and rollback, pending reset\n";
     return 0;
-}catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}
+} catch (const std::exception& error) {
+    std::cerr << error.what() << '\n';
+    return 1;
+}

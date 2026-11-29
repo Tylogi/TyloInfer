@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <vector>
 
 namespace tyloi {
@@ -33,6 +34,8 @@ std::array<std::uint64_t,5> mapped_tensor_read_profile();
 // can fault pages back in. Returns the number of live views advised.
 std::size_t release_mapped_tensor_pages();
 
+// The alias retains a read-only file view for the lifetime of the returned owner.
+std::shared_ptr<const std::byte> mapped_tensor_data(const std::filesystem::path& path, std::uint64_t offset, std::uint64_t bytes);
 std::function<void(std::uint64_t, std::byte*, std::size_t)> mapped_reader(const std::filesystem::path& path, std::uint64_t offset, std::uint64_t bytes);
 std::function<void(const std::vector<ReadSpan>&)> mapped_batch_reader(const std::filesystem::path& path, std::uint64_t offset, std::uint64_t bytes);
 

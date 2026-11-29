@@ -51,6 +51,14 @@ bool same_tensor_layout(const ::tyloi::DenseTensor& expected,
     return true;
 }
 
+template<class Tensor>
+bool same_logical_layout(const decode_graph_detail::Layout& expected, const Tensor& candidate) {
+    if (expected.dtype != candidate.scalar_type() || expected.device != candidate.device() ||
+        expected.shape.size() != static_cast<std::size_t>(candidate.dim())) return false;
+    for (std::size_t dimension = 0; dimension < expected.shape.size(); ++dimension)
+        if (expected.shape[dimension] != candidate.size(dimension)) return false;
+    return true;
+}
 
 } // namespace
 
@@ -71,16 +79,20 @@ decode_graph_detail::Layout decode_graph_detail::snapshot_layout(
 }
 
 bool decode_graph_detail::same_layout(const Layout& expected,
+                                      const ::tyloi::DenseTensor& candidate) {
+    if (expected.defined != candidate.defined()) return false;
+    return !expected.defined || (same_logical_layout(expected, candidate) &&
+        expected.buffers.size() == 1 && expected.buffers.front() &&
+        same_tensor_layout(*expected.buffers.front(), candidate));
+}
+
+bool decode_graph_detail::same_layout(const Layout& expected,
                                       const ::tyloi::Tensor& candidate) {
+    if (const auto* buffer = candidate.representation<::tyloi::DenseTensor>())
+        return same_layout(expected, *buffer);
     if (expected.defined != candidate.defined()) return false;
     if (!expected.defined) return true;
-    if (expected.dtype != candidate.scalar_type() || expected.device != candidate.device() ||
-        expected.shape.size() != static_cast<std::size_t>(candidate.dim())) return false;
-    for (std::size_t dimension = 0; dimension < expected.shape.size(); ++dimension)
-        if (expected.shape[dimension] != candidate.size(dimension)) return false;
-    if (const auto* buffer = candidate.representation<::tyloi::DenseTensor>())
-        return expected.buffers.size() == 1 && expected.buffers.front() &&
-            same_tensor_layout(*expected.buffers.front(), *buffer);
+    if (!same_logical_layout(expected, candidate)) return false;
     const auto right = candidate.buffers();
     if (expected.buffers.size() != right.size()) return false;
     for (std::size_t index = 0; index < expected.buffers.size(); ++index) {

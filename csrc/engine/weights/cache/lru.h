@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <limits>
 #include <list>
 #include <optional>
@@ -166,6 +167,17 @@ public:
         const auto before = used_;
         while (!preferred_.empty() && before - used_ < bytes) evict(preferred_.back());
         return before - used_;
+    }
+
+    template<class Eligible>
+    void trim_preferred(std::size_t bytes, Eligible eligible) {
+        const auto before = used_;
+        for (auto it = preferred_.end(); it != preferred_.begin() && before - used_ < bytes;) {
+            const auto key = *--it;
+            if (!eligible(at(key))) continue;
+            it = std::next(it);
+            evict(key);
+        }
     }
 
     // Free cached handles before the caller allocates a new physical payload.

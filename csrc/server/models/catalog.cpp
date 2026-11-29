@@ -237,6 +237,12 @@ ModelCatalog::Artifact inspect(const fs::path& path, const std::vector<fs::path>
         const auto& decoder = text != config.end() && text->is_object() ? *text : config;
         result.sparse_attention = decoder.contains("indexer_head_dim") && decoder.contains("indexer_compress_ratio");
         result.structured_decisions = tyloi::models::decision_spec(*source).has_value();
+        if (result.format == "gguf" && architecture == "dflash" &&
+                source->find_tensor("dspark_fuse.weight") && source->find_tensor("markov_w1.weight")) {
+            result.asset_kind = "dflash2";
+            result.architecture = "dspark";
+            result.dflash2_target = "Inkling2 Mini";
+        }
         if (hf) {
             const auto dflash = config.find("dflash_config");
             const auto dfly_layers = config.find("dfly_num_hidden_layers");

@@ -4,6 +4,7 @@
 #include "env.h"
 #include "engine/backends/cuda/ops/row_stage.h"
 #include "engine/backends/cuda/ops/projection/tq/tensor.h"
+#include "engine/weights/prefetch.h"
 #include "engine/weights/rows/tq.h"
 #include "engine/weights/tq/image.h"
 #include "engine/backends/cuda/native/memory.h"
@@ -426,7 +427,7 @@ std::pair<std::size_t, std::size_t> row_stage_growth(
         throw std::overflow_error("TQ row stage output exceeds bounds");
     const auto output = std::size_t(layout.count) * std::size_t(layout.columns) * sizeof(std::uint16_t);
     const auto image_bytes = layout.bytes - layout.images_offset;
-    const auto pending = image_bytes <= weights::TqRead::prefetch_limit &&
+    const auto pending = image_bytes <= weights::row_prefetch_limit &&
         std::all_of(tables.begin(), tables.end(), [](const auto& table) { return table->parallel_reads(); })
         ? image_bytes : 0;
     if (output > SIZE_MAX - layout.bytes || pending > SIZE_MAX - layout.bytes)

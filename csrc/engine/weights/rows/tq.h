@@ -26,7 +26,6 @@ struct TqSelection {
 
 class TqRead final {
 public:
-    static constexpr std::size_t prefetch_limit = 64u << 20;
     struct Source;
     static std::shared_ptr<const Source> source(
         std::vector<std::shared_ptr<TqTable>> tables, std::int64_t rows_per_shard);

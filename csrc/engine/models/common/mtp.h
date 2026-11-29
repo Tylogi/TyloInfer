@@ -112,6 +112,10 @@ struct Mtp {
     // Zero means the predictor needs every committed target row. A bounded
     // predictor can seed from just the final window before the first draft.
     virtual std::int64_t target_context_window() const noexcept { return 0; }
+    std::int64_t target_context_rows(std::int64_t tokens) const noexcept {
+        const auto window = target_context_window();
+        return window > 0 ? std::min(tokens, window) : tokens;
+    }
     virtual std::vector<std::pair<Device, std::size_t>> target_context_growth(
         const MtpState&, std::int64_t, std::int64_t) const { return {}; }
     virtual std::unique_ptr<tyloi::engine::mtp::DepthPolicy> depth_policy(

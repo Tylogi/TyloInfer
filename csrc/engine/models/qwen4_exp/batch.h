@@ -13,6 +13,8 @@ public:
     std::unique_ptr<BatchState> make_state(std::int64_t) override;
     bool supports_sessions() const noexcept override { return true; }
     bool supports_mtp() const noexcept override { return true; }
+    bool supports_target_taps() const noexcept override { return true; }
+    bool supports_decode_raw() const noexcept override { return true; }
     bool supports_packed() const override { return true; }
     std::size_t prefill_row_bytes() const override;
     bool supports_prefill_workspace_loan() const override;

@@ -142,10 +142,19 @@ ThreadAffinity pin_current_thread(int core) {
     ThreadAffinity previous;
     if (core < 0) return previous;
 #ifdef _WIN32
-    ULONG target = 0;
-    if (!detail::thread_cpu_sets(previous.cpu_sets) || !detail::cpu_set_for_core(core, target)) return {};
-    if (previous.cpu_sets.size() == 1 && previous.cpu_sets[0] == target) return {};
-    previous.valid = SetThreadSelectedCpuSets(GetCurrentThread(), &target, 1) != 0;
+    // Reuse the native ID for repeated scopes on the same logical CPU.
+    // The saved selection is still read per scope so nested callers restore it.
+    struct Selection { int core = -1; ULONG id = 0; };
+    thread_local Selection selected;
+    if (!detail::thread_cpu_sets(previous.cpu_sets)) return {};
+    if (selected.core != core) {
+        ULONG id = 0;
+        if (!detail::cpu_set_for_core(core, id)) return {};
+        selected = {core, id};
+    }
+    if (previous.cpu_sets.size() == 1 && previous.cpu_sets[0] == selected.id) return {};
+    previous.valid = SetThreadSelectedCpuSets(GetCurrentThread(), &selected.id, 1) != 0;
+    if (!previous.valid) selected.core = -1;
 #elif defined(__linux__)
     const auto count = std::max<long>(sysconf(_SC_NPROCESSORS_CONF), core + 1);
     const auto bytes = CPU_ALLOC_SIZE(count);

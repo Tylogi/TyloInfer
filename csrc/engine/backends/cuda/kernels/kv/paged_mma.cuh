@@ -39,15 +39,24 @@ __device__ __forceinline__ float paged_halfwarp_sum(float value) {
     for(int d=8;d;d>>=1)value+=__shfl_xor_sync(0xffffffffu,value,d,16);
     return value;
 }
-template<int W> __global__ void __launch_bounds__(128) paged_attention_decode_mma8(
+template<bool Window>
+__device__ __forceinline__ size_t paged_mma_query_index(
+    int batch, int heads, int kv_head, int gqa, int slot, int steps) {
+    if constexpr (Window)
+        return (size_t(batch) * heads + kv_head * gqa + slot % gqa) * steps + slot / gqa;
+    return size_t(batch) * heads + kv_head * gqa + slot;
+}
+
+template<int W, bool Window> __global__ void __launch_bounds__(128) paged_attention_decode_mma8(
     const half* query,const int64_t* key_chunks,const int64_t* value_chunks,
     const int32_t* page_table,const int64_t* lengths,float* partial,float* maxima,float* sums,
     int heads,int kv_heads,int width,int logical_pages,int page_size,int pages_per_chunk,int chunks,
-    int parts,int workspace_parts,float scale,int dynamic_parts) {
+    int parts,int workspace_parts,float scale,int dynamic_parts,int steps) {
 #if __CUDA_ARCH__ >= 800
     constexpr int P=W+8;
     const int tid=threadIdx.x,lane=tid&31,warp=tid/32,part=blockIdx.x,token=blockIdx.z;
-    const int gqa=heads/kv_heads,groups=(gqa+7)/8,kh=blockIdx.y/groups,base=(blockIdx.y%groups)*8;
+    const int gqa=heads/kv_heads,slots=Window?gqa*steps:gqa;
+    const int groups=(slots+7)/8,kh=blockIdx.y/groups,base=(blockIdx.y%groups)*8;
     extern __shared__ __align__(32) unsigned char memory[];
     auto* qh=reinterpret_cast<half*>(memory);
     auto* key=qh+8*P;auto* value=key;
@@ -56,8 +65,10 @@ template<int W> __global__ void __launch_bounds__(128) paged_attention_decode_mm
     __shared__ const half *key_rows[16],*value_rows[16];
     __shared__ float factors[8];
     for(int at=tid;at<8*W;at+=128) {
-        const int h=at/W,d=at%W,head=kh*gqa+base+h;
-        qh[h*P+d]=base+h<gqa && d<width?query[(int64_t(token)*heads+head)*width+d]:__float2half_rn(0);
+        const int h=at/W,d=at%W,slot=base+h;
+        qh[h*P+d]=slot<slots && d<width
+            ?query[paged_mma_query_index<Window>(token,heads,kh,gqa,slot,steps)*width+d]
+            :__float2half_rn(0);
     }
     float accum[W/64][4]{};
     float maximum[2]={-CUDART_INF_F,-CUDART_INF_F},mass[2]{};
@@ -65,6 +76,12 @@ template<int W> __global__ void __launch_bounds__(128) paged_attention_decode_mm
     const int active_parts=paged_active_parts(tokens,parts,dynamic_parts);
     if(part>=active_parts)return;
     const int tiles=(tokens+15)/16,begin=16*(part*tiles/active_parts),end=min(tokens,16*((part+1)*tiles/active_parts));
+    int visible_end[2]={end,end};
+    if constexpr (Window) {
+        // Positions share a KV tile, while each column keeps its causal limit.
+        for(int r=0;r<2;++r)
+            visible_end[r]=min(end,tokens+1-steps+(base+warp+4*r)/gqa);
+    }
     const size_t page_elements=size_t(kv_heads)*page_size*width;
     for(int first=begin;first<end;first+=16) {
         if(tid<16) {
@@ -98,10 +115,10 @@ template<int W> __global__ void __launch_bounds__(128) paged_attention_decode_mm
         __syncthreads();
         for(int r=0;r<2;++r) {
             const int local=warp+4*r;
-            const bool active=base+local<gqa;
+            const bool active=base+local<slots;
             float score=-CUDART_INF_F;
             if(lane<16 && active) {
-                if(first+lane<end)score=scores[local*16+lane]*scale;
+                if(first+lane<visible_end[r])score=scores[local*16+lane]*scale;
             }
             const float top=fmaxf(maximum[r],paged_halfwarp_max(score));
             const float factor=isfinite(maximum[r])?expf(maximum[r]-top):0;
@@ -133,15 +150,15 @@ template<int W> __global__ void __launch_bounds__(128) paged_attention_decode_mm
         __syncthreads();
     }
     for(int tile=0;tile<W/64;++tile)for(int h=0;h<2;++h) {
-        const int local=base+(lane%4)*2+h,head=kh*gqa+local,d=(tile*4+warp)*16+lane/4;
-        if(local<gqa) {
-            const size_t at=(size_t(token)*heads+head)*workspace_parts+part;
+        const int local=base+(lane%4)*2+h,d=(tile*4+warp)*16+lane/4;
+        if(local<slots) {
+            const size_t at=paged_mma_query_index<Window>(token,heads,kh,gqa,local,steps)*workspace_parts+part;
             if(d<width)partial[at*width+d]=accum[tile][h];
             if(d+8<width)partial[at*width+d+8]=accum[tile][h+2];
         }
     }
-    for(int r=0;r<2;++r)if(!lane && base+warp+4*r<gqa) {
-        const size_t at=(size_t(token)*heads+kh*gqa+base+warp+4*r)*workspace_parts+part;
+    for(int r=0;r<2;++r)if(!lane && base+warp+4*r<slots) {
+        const size_t at=paged_mma_query_index<Window>(token,heads,kh,gqa,base+warp+4*r,steps)*workspace_parts+part;
         maxima[at]=isfinite(maximum[r])?maximum[r]:-1e30f;sums[at]=mass[r];
     }
 #endif

@@ -21,7 +21,7 @@ struct HostParallelProfile {
 class HostParallelPool {
 public:
     explicit HostParallelPool(std::function<void(std::size_t)> initialize = {},bool wait_idle_workers=true,
-                              std::uint64_t idle_spin_ns=0);
+                              std::uint64_t idle_spin_ns=0, std::uint64_t completion_spin_ns=0);
     ~HostParallelPool();
     HostParallelPool(const HostParallelPool&) = delete;
     HostParallelPool& operator=(const HostParallelPool&) = delete;

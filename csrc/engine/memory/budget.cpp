@@ -16,6 +16,7 @@
 #include <memory>
 #include <stdexcept>
 #include <utility>
+#include <vector>
 
 namespace tyloi::engine {
 static void require_device(Device device) {
@@ -50,6 +51,9 @@ void Budget::bind(bool predictor) {
 void Budget::bind_dense_graph_retirement(std::function<bool()> retire) {
     retire_dense_graphs_ = std::move(retire);
 }
+void Budget::bind_indexer_spill(std::function<std::size_t(Device, std::size_t)> spill) {
+    spill_indexer_ = std::move(spill);
+}
 void Budget::bind_idle_graph_release(std::function<bool(Device)> release) {
     release_idle_graph_ = std::move(release);
 }
@@ -60,7 +64,17 @@ bool Budget::release_idle_graph(Device device, std::size_t bytes) {
 }
 
 bool Budget::retire_borrowed_dense_graphs() {
-    return weights_.has_borrowed_dense() && retire_dense_graphs_ && retire_dense_graphs_();
+    if (!weights_.has_borrowed_dense() || !retire_dense_graphs_ || !retire_dense_graphs_()) return false;
+    const auto borrowed = weights_.borrowed_dense_bytes(primary_);
+    if (spill_indexer_ && borrowed && !shared_memory_ && memory(primary_).allocatable < borrowed) {
+        executor_.reclaim(primary_);
+        if (memory(primary_).allocatable < borrowed && trim_prefix(borrowed, primary_))
+            executor_.reclaim(primary_);
+        const auto available = memory(primary_).allocatable;
+        if (available < borrowed && spill_indexer_(primary_, borrowed - available))
+            executor_.reclaim(primary_);
+    }
+    return true;
 }
 
 void Budget::restore_dense(Device device, std::size_t reserve) {
@@ -139,7 +153,7 @@ void Budget::reserve_kv(Device device, std::size_t bytes, bool prefill) {
         if (available >= bytes) return;
     }
     std::cerr << "runtime_context_growth requested_bytes=" << bytes << " available_bytes=" << available
-              << " prefill=" << prefill << " dense_borrowed_bytes=" << weights_.dense_bytes_borrowed()
+              << " prefill=" << prefill << " dense_borrowed_bytes=" << weights_.borrowed_dense_bytes(device)
               << '\n';
     throw engine::InferenceInputError(engine::InferenceInputErrorCode::ContextLength,
         device.is_cuda()
@@ -214,8 +228,14 @@ void Budget::reserve(std::span<const std::pair<Device, std::size_t>> growth, boo
         reserve_kv(primary_, total);
         return;
     }
+    std::vector<std::pair<Device, std::size_t>> totals;
     for (const auto& [device, bytes] : growth) {
         if (!bytes) continue;
+        const auto entry = std::ranges::find(totals, device, &std::pair<Device, std::size_t>::first);
+        if (entry == totals.end()) totals.emplace_back(device, bytes);
+        else entry->second = prefill_budget_add(entry->second, bytes);
+    }
+    for (const auto& [device, bytes] : totals) {
         if (device.is_cpu()) reserve_ram(bytes);
         else reserve_kv(device, accelerator_growth_with_headroom(bytes), prefill);
     }
@@ -336,8 +356,13 @@ PrefillChunk Budget::batch(Device device, std::size_t row_bytes, PrefillChunk ch
         const auto growth = demand(count);
         // Transfer and state allocations stay outside the loan. Projection
         // workspace can consume borrowed backing just like activations.
-        return PrefillWorkspaceBytes{prefill_budget_add(fixed, growth.ordinary),
-            prefill_budget_add(prefill.reserve_bytes, prefill_budget_add(activations, growth.loanable))};
+        const auto scratch = prefill_budget_add(prefill.reserve_bytes,
+            prefill_budget_add(activations, growth.loanable));
+        // A contiguous allocation needs ordinary space even if a collection
+        // of borrowed blocks has the same aggregate capacity.
+        return PrefillWorkspaceBytes{
+            prefill_budget_add(prefill_budget_add(fixed, growth.ordinary), growth.contiguous_scratch),
+            scratch - std::min(scratch, growth.contiguous_scratch)};
     };
     const auto required = [](const PrefillWorkspaceBytes& bytes, std::size_t loan) {
         return prefill_budget_add(bytes.ordinary, bytes.loanable - std::min(bytes.loanable, loan));

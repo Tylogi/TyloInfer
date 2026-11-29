@@ -19,7 +19,6 @@
 #include "../kernels/gguf.h"
 #include "../kernels/gguf_quad_storage.h"
 #include "../kernels/gguf_quad_decode.h"
-#include "../kernels/gguf_m1_residual.h"
 #include "../kernels/gguf_compact.h"
 #include "../kernels/gguf_mmq.h"
 #include "engine/backends/cuda/executor/execution.h"
@@ -44,6 +43,7 @@
 #include "gguf_input_test.h"
 #include "gguf_rotation_test.h"
 #include "gguf_resident_prepare_test.h"
+#include "gguf_routed_reduce_test.h"
 #include "gguf_speculative_journal_test.h"
 #include <cuda.h>
 #include <algorithm>
@@ -62,48 +62,6 @@ namespace weight_loader=tyloi::cuda::weight_loader;
 namespace {
 void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
-}
-void run_fused_expert_reduce() {
-    int can_map=0;TYLOINFER_NATIVE_CUDA_CHECK(cudaDeviceGetAttribute(&can_map,cudaDevAttrCanMapHostMemory,0));
-    for(int tokens:{1,2,4})for(int routes:{1,3,10,33})for(int columns:{7,257})for(bool half:{false,true}) {
-        const auto options=::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(::tyloi::kFloat32);
-        auto host=::tyloi::cuda::empty({tokens,routes,columns},options),weights=::tyloi::cuda::empty({tokens,routes},options);
-        for(int i=0;i<host.numel();++i)host.data_ptr<float>()[i]=5.f*std::sin(float(i)*.17f);
-        for(int i=0;i<weights.numel();++i)weights.data_ptr<float>()[i]=.1f*std::cos(float(i)*.3f);
-        const auto pairs=host.to(::tyloi::kCUDA),coefficients=weights.to(::tyloi::kCUDA);
-        const auto dtype=half?::tyloi::kFloat16: ::tyloi::kFloat32;
-        auto actual=::tyloi::cuda::empty({tokens,columns},pairs.options().dtype(dtype));
-        for(int cpu=0;cpu<=(can_map?1:0);++cpu) {
-            std::unique_ptr<tyloi::cuda::HostBuffer> buffer;void* mapped=nullptr;
-            ::tyloi::DenseTensor device_mask;
-            const auto values_offset=(64+tokens*routes*sizeof(std::int32_t)+127)&~std::size_t(127);
-            if(cpu) {
-                buffer=std::make_unique<tyloi::cuda::HostBuffer>(values_offset+host.nbytes(),true);
-                TYLOINFER_NATIVE_CUDA_CHECK(cudaHostGetDevicePointer(&mapped,buffer->data(),0));
-                auto* mask=reinterpret_cast<std::int32_t*>(static_cast<std::uint8_t*>(buffer->data())+64);
-                auto host_mask=::tyloi::cuda::empty({tokens*routes},options.dtype(::tyloi::kInt32));
-                auto* values=reinterpret_cast<float*>(static_cast<std::uint8_t*>(buffer->data())+values_offset);
-                for(int slot=0;slot<tokens*routes;++slot) {
-                    mask[slot]=slot%3==0;
-                    host_mask.data_ptr<std::int32_t>()[slot]=mask[slot];
-                    for(int col=0;col<columns;++col) {
-                        const auto at=slot*columns+col;values[at]=-2.f*host.data_ptr<float>()[at]+.1f;
-                        if(mask[slot])host.data_ptr<float>()[at]=values[at];
-                    }
-                }
-                *static_cast<std::uint32_t*>(buffer->data())=1;
-                device_mask=host_mask.to(::tyloi::kCUDA);
-            }
-            const auto* base=static_cast<const std::uint8_t*>(mapped);
-            tyloi::cuda::gguf::reduce_moe_output(pairs.data_ptr<float>(),coefficients.data_ptr<float>(),tokens,routes,columns,
-                half,actual.data_ptr(),cpu?reinterpret_cast<const float*>(base+values_offset):nullptr,
-                cpu?device_mask.data_ptr<std::int32_t>():nullptr,cpu?reinterpret_cast<const std::uint32_t*>(base):nullptr,
-                mfq_current_cuda_stream());
-            const auto expected=moe_weighted_reduce_cuda(host.to(dtype).to(::tyloi::kCUDA),coefficients);
-            require((actual.to(::tyloi::kFloat32)-expected.to(::tyloi::kFloat32)).abs().max().item<float>()==0,
-                "fused GGUF expert reduction changed FP16 rounding, CPU slots or output tails");
-        }
-    }
 }
 void run_resident_pool_separation() {
 #if CUDA_VERSION >= 11030
@@ -1434,68 +1392,6 @@ void run_resident_predictor(bool uniform=false) {
     std::cout<<"Resident predictor mixed formats/changing graph routes/prefill/budget/no transfers PASS\n";
 }
 
-void run_row_graph_upload() {
-    const auto context=tyloi::cuda::default_context(mfq_current_cuda_device());
-    const auto compute=mfq_current_cuda_stream();
-    context->begin_graph_pool(compute);
-    struct PoolScope {
-        std::shared_ptr<tyloi::cuda::Context> context;cudaStream_t stream;
-        ~PoolScope(){context->end_graph_pool(stream);}
-    } pool{context,compute};
-    int can_map=0;TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&can_map,cudaDevAttrCanMapHostMemory,mfq_current_cuda_device()));
-    if(!can_map){std::cout<<"SKIP row graph publication: mapped host memory unavailable\n";return;}
-    Source source;source.add("graph.rows",{23,256},GGML_TYPE_Q6_K);
-    auto table=std::make_shared<GgufRowTable>(source,"graph.rows");auto expected=source.decoded("graph.rows");
-    bool mapped_seen=false,dma_seen=false;
-    struct Case {int count;bool preload;};
-    for(const auto [count,preload]:{Case{4,false},Case{4,true},Case{256,false}}) {
-        auto stage=make_gguf_row_stage({table},23,{count},::tyloi::Device(::tyloi::kCUDA,mfq_current_cuda_device()));
-        mapped_seen|=stage->mapped_rows();dma_seen|=!stage->mapped_rows();
-        std::vector<std::int64_t> ids(count,0);
-        const auto verify=[&] {
-            const auto result=stage->output().to(::tyloi::kFloat32).cpu().contiguous();
-            for(int row=0;row<count;++row)for(int column=0;column<256;++column)
-                require(result.data_ptr<float>()[row*256+column]==float(mfq_half(expected.data_ptr<float>()[ids[row]*256+column])),
-                    "Fenced graph row upload changed row order or bytes");
-        };
-        stage->upload(ids,{count});stage->decode();verify();
-        const auto output=stage->output().data_ptr();
-        tyloi::cuda::HostBuffer flags(128,true);auto* host=static_cast<std::uint32_t*>(flags.data());std::memset(host,0,128);
-        std::uint32_t* mapped=nullptr;TYLOINFER_CUDA_CHECK(cudaHostGetDevicePointer(reinterpret_cast<void**>(&mapped),host,0));
-        tyloi::cuda::publish_mapped_flag(host+16);auto upload=mfq_get_stream_from_pool();
-        {
-            tyloi::cuda::DecodeWindow window(compute);
-            window.capture([&] {
-                window.enroll({stage.get(),[&]{
-                    std::memset(host,0,128);
-                    if(preload)stage->upload_graph(ids,{count});
-                },[&] {
-                    if(preload)return;
-                    tyloi::cuda::wait_route_publication(host,compute);const MfqCudaStreamGuard guard(upload);
-                    stage->upload_graph(ids,{count});
-                    if(stage->mapped_rows())tyloi::cuda::publish_mapped_flag(host+16);
-                    else TYLOINFER_CUDA_CHECK(cudaLaunchHostFunc(upload.stream(),[](void* value){
-                        tyloi::cuda::publish_mapped_flag(static_cast<std::uint32_t*>(value));},host+16));
-                },{},[&]{tyloi::cuda::publish_mapped_flag(host+16);}});
-                if(!preload){tyloi::cuda::signal_mapped_flag(mapped,compute);tyloi::cuda::wait_mapped_flag(mapped+16,compute);}
-                stage->decode();
-            },[]{});
-            for(int revision=0;revision<12;++revision) {
-                for(int i=0;i<count;++i)ids[i]=(revision*7+i*11)%23;
-                window.run();verify();require(stage->output().data_ptr()==output,"Graph row storage changed across replay");
-            }
-            const auto saved=ids[0];ids[0]=-1;bool rejected=false;
-            try{window.run();}catch(const std::out_of_range&){rejected=true;}
-            require(rejected,"Invalid graph row was accepted");ids[0]=saved;
-        }
-        // Eager ownership remains valid after a graph (including its cancelled
-        // last replay) has fenced the same mapped packet or DMA allocation.
-        stage->upload(ids,{count});stage->decode();verify();
-    }
-    TYLOINFER_CUDA_CHECK(cudaGetLastError());
-    require(mapped_seen && dma_seen,"Row graph tests did not cover both mapping and DMA");
-    std::cout<<"Graph row upload mapped/DMA, changed payloads, stable storage, cancellation and eager transitions PASS\n";
-}
 void run_gpu_residency_snapshot(int tokens=2) {
     Source source;
     source.add("gate",{7,256,256},GGML_TYPE_Q4_0);
@@ -2659,118 +2555,6 @@ void run_host_snapshot(bool pageable=false,bool mixed=false) {
     for(const auto& [key,value]:gguf_expert_memory_metrics(limited.gguf_expert_cache))
         if(key=="gguf_host_snapshot_bytes")require(value==0,"GGUF host arena ignored explicit RAM budget");
 }
-void run_prepared_dense_projection() {
-    for(auto format:{GGML_TYPE_IQ3_S,GGML_TYPE_IQ4_XS,GGML_TYPE_Q8_0,GGML_TYPE_Q6_K})for(int columns:{256,3072}) {
-        Source source;source.add("w",{17,columns},format);auto weight=load_gguf_weight(source,"w",mfq_current_cuda_device());
-        for(auto dtype:{::tyloi::kFloat16,::tyloi::kFloat32})for(int tokens:{1,2,3,4,8,16,32}) {
-            auto host=::tyloi::cuda::empty({tokens,columns},::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(::tyloi::kFloat32));
-            for(int i=0;i<host.numel();++i)host.data_ptr<float>()[i]=std::sin(i*.17f)*.3f;
-            auto x=host.to(::tyloi::kCUDA).to(dtype);
-            auto packet=::tyloi::cuda::empty({int64_t(tokens*tyloi::cuda::gguf::q8_row_bytes(columns))},x.options().dtype(::tyloi::kUInt8));
-            if(dtype==::tyloi::kFloat16)tyloi::cuda::gguf::quantize_input_f16(x.data_ptr(),tokens,columns,packet.data_ptr(),mfq_current_cuda_stream());
-            else tyloi::cuda::gguf::quantize_input(x.data_ptr<float>(),tokens,columns,packet.data_ptr(),mfq_current_cuda_stream());
-            const auto actual=weight.forward_q8(packet,tokens,dtype).cpu(),expected=weight.forward(x).cpu();
-            require(actual.scalar_type()==expected.scalar_type() && actual.sizes()==expected.sizes() &&
-                std::memcmp(actual.data_ptr(),expected.data_ptr(),actual.nbytes())==0,"prepared GGUF projection changed shape/type/output bits");
-            if(format==GGML_TYPE_Q6_K && tokens>1) {
-                // A prepared/full comparison can share the same faulty dot.
-                // Independently check every multi-row result against M=1.
-                const auto batch=actual.to(::tyloi::kFloat32).contiguous();
-                double error=0.0,norm=0.0;
-                for(int token=0;token<tokens;++token) {
-                    const auto scalar=weight.forward(x.narrow(0,token,1)).to(::tyloi::kCPU,::tyloi::kFloat32).contiguous();
-                    for(int row=0;row<weight.out;++row) {
-                        const double value=scalar.data_ptr<float>()[row];
-                        const double difference=batch.data_ptr<float>()[token*weight.out+row]-value;
-                        error+=difference*difference;norm+=value*value;
-                    }
-                }
-                const double tolerance=dtype==::tyloi::kFloat16?1e-3:1e-5;
-                require(std::isfinite(error) && error<=tolerance*tolerance*std::max(norm,1e-30),
-                    "Q6_K multi-row projection differs from singleton dot products");
-            }
-        }
-    }
-    std::cout<<"GGUF prepared Q8 activation -> FP16/FP32 projection exact checks PASS\n";
-}
-void run_interleaved_dense_projection() {
-    namespace gg=tyloi::cuda::gguf;
-    const auto context=tyloi::cuda::default_context(mfq_current_cuda_device());
-    const auto stream=mfq_current_cuda_stream();
-    int cases=0;
-    const auto bits=[](const ::tyloi::DenseTensor& a,const ::tyloi::DenseTensor& b,const char* message) {
-        const auto x=a.cpu().contiguous(),y=b.cpu().contiguous();
-        require(x.scalar_type()==y.scalar_type() && x.sizes()==y.sizes() &&
-            std::memcmp(x.data_ptr(),y.data_ptr(),x.nbytes())==0,message);
-    };
-    // The same IQ4_XS row must survive a change of verification width or
-    // activation packet layout without changing the next FP16 KV entry.
-    for(int columns:{256,768,4096,6144})for(int rows:{1,17,129})
-    for(auto dtype:{::tyloi::kFloat16,::tyloi::kFloat32}) {
-        Source source;source.add("w",{rows,columns},GGML_TYPE_IQ4_XS);
-        auto weight=load_gguf_weight(source,"w",mfq_current_cuda_device());
-        auto input=::tyloi::cuda::empty({8,columns},::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(::tyloi::kFloat32));
-        for(int64_t i=0;i<input.numel();++i)input.data_ptr<float>()[i]=std::sin(i*.173f)*.37f;
-        input=input.to(::tyloi::kCUDA).to(dtype);
-        const auto bytes=int64_t(gg::q8_row_bytes(columns));
-        auto native=::tyloi::cuda::empty({8*bytes},input.options().dtype(::tyloi::kUInt8));
-        if(dtype==::tyloi::kFloat16)gg::quantize_input_f16(input.data_ptr(),8,columns,native.data_ptr(),stream);
-        else gg::quantize_input(input.data_ptr<float>(),8,columns,native.data_ptr(),stream);
-        for(auto output_type:{::tyloi::kFloat16,::tyloi::kFloat32}) {
-            std::vector<::tyloi::DenseTensor> serial;
-            for(int t=0;t<8;++t)serial.push_back(weight.forward_q8(native.narrow(0,t*bytes,bytes),1,output_type));
-            const auto reference=::tyloi::cuda::cat(serial,0);
-            for(int tokens=2;tokens<=8;++tokens) {
-                bits(weight.forward_q8(native.narrow(0,0,tokens*bytes),tokens,output_type),
-                    reference.narrow(0,0,tokens),"IQ4_XS native M1/window reduction differs");
-                if(tokens<=4) {
-                    auto packed=::tyloi::cuda::empty({int64_t(gg::interleaved_activation_bytes(tokens,columns))},native.options());
-                    gg::quantize_input_interleaved(input.data_ptr(),dtype==::tyloi::kFloat16,tokens,columns,
-                        packed.data_ptr(),nullptr,stream);
-                    bits(weight.forward_q8(packed,tokens,output_type,true),reference.narrow(0,0,tokens),
-                        "IQ4_XS interleaved M1/window reduction differs");
-                }
-                ++cases;
-            }
-        }
-    }
-    for(int columns:{256,768,4096,6144})for(int tokens:{2,3,4})for(auto dtype:{::tyloi::kFloat16,::tyloi::kFloat32}) {
-        const int capacity=tokens==2?2:4,blocks=columns/32;
-        auto host=::tyloi::cuda::empty({tokens,columns},::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(::tyloi::kFloat32));
-        for(int64_t i=0;i<host.numel();++i)host.data_ptr<float>()[i]=std::sin(i*.17f)*.3f;
-        auto input=host.to(::tyloi::kCUDA).to(dtype);
-        auto native=::tyloi::cuda::empty({int64_t(tokens*gg::q8_row_bytes(columns))},input.options().dtype(::tyloi::kUInt8));
-        auto duplicate=::tyloi::cuda::empty_like(native);
-        auto packed=::tyloi::cuda::empty({int64_t(gg::interleaved_activation_bytes(tokens,columns))},native.options());
-        if(dtype==::tyloi::kFloat16)gg::quantize_input_f16(input.data_ptr(),tokens,columns,native.data_ptr(),stream);
-        else gg::quantize_input(input.data_ptr<float>(),tokens,columns,native.data_ptr(),stream);
-        gg::quantize_input_interleaved(input.data_ptr(),dtype==::tyloi::kFloat16,tokens,columns,packed.data_ptr(),duplicate.data_ptr(),stream);
-        bits(duplicate,native,"dual-layout quantization changed original Q8 bytes");
-        const auto source=native.cpu(),actual_packet=packed.cpu();
-        std::vector<uint8_t> expected(packed.nbytes(),0);
-        for(int t=0;t<tokens;++t)for(int b=0;b<blocks;++b) {
-            const auto* q=source.data_ptr<uint8_t>()+(t*blocks+b)*36;
-            for(int word=0;word<8;++word)for(int byte=0;byte<4;++byte)
-                expected[((word*blocks+b)*capacity+t)*4+byte]=q[4+word*4+byte];
-            ggml_fp16_t half_scale;std::memcpy(&half_scale,q,sizeof(half_scale));
-            const float scale=ggml_fp16_to_fp32(half_scale);
-            std::memcpy(expected.data()+columns*capacity+(b*capacity+t)*sizeof(float),&scale,sizeof(float));
-        }
-        require(std::memcmp(expected.data(),actual_packet.data_ptr(),expected.size())==0,
-            "position-major activation changed codes/scales/padding");
-        for(auto format:{GGML_TYPE_IQ3_S,GGML_TYPE_IQ3_XXS,GGML_TYPE_IQ4_XS})for(int rows:{1,17,129}) {
-            Source weights;weights.add("w",{rows,columns},format);
-            auto weight=load_gguf_weight(weights,"w",mfq_current_cuda_device());
-            for(auto out_type:{::tyloi::kFloat16,::tyloi::kFloat32}) {
-                const auto reference=weight.forward_q8(native,tokens,out_type);
-                bits(weight.forward_q8(packed,tokens,out_type,true),reference,"position-major dense projection changed output bits");
-                if(dtype==out_type)bits(weight.forward(input),reference,"dense caller failed to preserve original Q8 result");
-                ++cases;
-            }
-        }
-    }
-    std::cout<<"GGUF interleaved/dual-layout Q8 bytes and dense output bitwise cases="<<cases<<" PASS\n";
-}
 void run_projection_group(bool mixed=true) {
     Source source;
     source.add("q",{7,256},mixed?GGML_TYPE_Q4_0:GGML_TYPE_Q8_0);
@@ -3760,65 +3544,6 @@ void run_m1_affine_k() {
 
 
 
-void run_m1_residual() {
-    namespace gg=tyloi::cuda::gguf;
-    const auto context=tyloi::cuda::default_context(mfq_current_cuda_device());
-    const auto stream=mfq_current_cuda_stream();int cases=0;
-    const ggml_type formats[]={GGML_TYPE_IQ1_S,GGML_TYPE_IQ1_M,GGML_TYPE_IQ2_XXS,
-        GGML_TYPE_IQ2_XS,GGML_TYPE_IQ2_S,GGML_TYPE_IQ3_XXS,GGML_TYPE_IQ3_S,
-        GGML_TYPE_Q2_K,GGML_TYPE_Q4_K,GGML_TYPE_Q5_K,GGML_TYPE_Q6_K,GGML_TYPE_IQ4_XS};
-    for(auto type:formats)for(int columns:{256,768,2560,6144,16640})for(int rows:{1,7,9}) {
-        Source source;source.add("w",{rows,columns},type);
-        auto weight=load_gguf_weight(source,"w",mfq_current_cuda_device());
-        const auto cpu=::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(::tyloi::kFloat32);
-        auto host=::tyloi::cuda::empty({1,columns},cpu),rh=::tyloi::cuda::empty({rows},cpu);
-        auto input=::tyloi::cuda::empty({1,columns},cpu.device(::tyloi::kCUDA).dtype(::tyloi::kFloat16));
-        auto residual=::tyloi::cuda::empty({rows},input.options());
-        auto activation=::tyloi::cuda::empty({int64_t(gg::q8_row_bytes(columns))},input.options().dtype(::tyloi::kUInt8));
-        auto projected=::tyloi::cuda::empty({rows},input.options());
-        auto guarded=::tyloi::cuda::full({rows+2},-123.f,input.options()),output=guarded.narrow(0,1,rows);
-        for(bool aligned:{false,true}) {
-            cudaGraph_t graph=nullptr;cudaGraphExec_t executable=nullptr;
-            TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamBeginCapture(stream,cudaStreamCaptureModeThreadLocal));
-            gg::matvec_m1_residual(type,weight.packed.data_ptr(),weight.row_bytes,rows,columns,
-                activation.data_ptr(),aligned,residual.data_ptr(),output.data_ptr(),stream);
-            TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamEndCapture(stream,&graph));
-            TYLOINFER_NATIVE_CUDA_CHECK(cudaGraphInstantiate(&executable,graph,0));
-            for(int step=0;step<3;++step) {
-                for(int i=0;i<columns;++i)host.data_ptr<float>()[i]=.13f*std::sin(float(i)*.173f+step);
-                for(int r=0;r<rows;++r)rh.data_ptr<float>()[r]=.17f*std::cos(float(r)*.29f-step);
-                input.copy_(host.to(::tyloi::kCUDA,::tyloi::kFloat16));residual.copy_(rh.to(::tyloi::kCUDA,::tyloi::kFloat16));
-                if(aligned) {
-                    gg::quantize_input_m1_aligned(input.data_ptr(),true,columns,activation.data_ptr(),stream);
-                    gg::matvec_m1_aligned(type,weight.packed.data_ptr(),weight.row_bytes,rows,columns,
-                        activation.data_ptr(),projected.data_ptr(),true,stream);
-                }else {
-                    gg::quantize_input_f16(input.data_ptr(),1,columns,activation.data_ptr(),stream);
-                    gg::matvec_q8_f16(type,weight.packed.data_ptr(),weight.row_bytes,rows,columns,
-                        activation.data_ptr(),1,projected.data_ptr(),stream);
-                }
-                auto expected=acc_cuda(residual,projected).cpu();
-                TYLOINFER_NATIVE_CUDA_CHECK(cudaGraphLaunch(executable,stream));
-                auto actual=output.cpu(),guard=guarded.to(::tyloi::kCPU,::tyloi::kFloat32);
-                require(std::memcmp(actual.data_ptr(),expected.data_ptr(),actual.nbytes())==0,
-                    "M=1 residual epilogue changed projection/addition rounding or Graph inputs");
-                require(guard.data_ptr<float>()[0]==-123.f && guard.data_ptr<float>()[rows+1]==-123.f,
-                    "M=1 residual epilogue overwrote its output boundaries");
-                if(step==2) {
-                    gg::matvec_m1_residual(type,weight.packed.data_ptr(),weight.row_bytes,rows,columns,
-                        activation.data_ptr(),aligned,residual.data_ptr(),residual.data_ptr(),stream);
-                    actual=residual.cpu();
-                    require(std::memcmp(actual.data_ptr(),expected.data_ptr(),actual.nbytes())==0,
-                        "M=1 residual epilogue changed an aliased residual/output row");
-                }
-            }
-            TYLOINFER_NATIVE_CUDA_CHECK(cudaGraphExecDestroy(executable));
-            TYLOINFER_NATIVE_CUDA_CHECK(cudaGraphDestroy(graph));++cases;
-        }
-    }
-    std::cout<<"M=1 residual epilogue, changing Graph inputs, FP16 rounding, tails and alias: "<<cases<<" cases PASS\n";
-}
-
 void run_aligned_m1() {
     namespace gg=tyloi::cuda::gguf;const auto context=tyloi::cuda::default_context(mfq_current_cuda_device());const auto stream=mfq_current_cuda_stream();int packets=0,pairs=0;
     const auto equal_packet=[&](const ::tyloi::DenseTensor& native,const ::tyloi::DenseTensor& aligned,int width){
@@ -4014,27 +3739,6 @@ void run_long_dense_pairs() {
     std::cout<<"Long dense pairs, native/aligned Q8, changing Graph inputs, FP32/FP16 and odd-row guards: "<<cases<<" cases max_FP32_relative_L2="<<peak_relative<<" PASS\n";
 }
 
-void run_iq4_group_consistency() {
-    int cases=0;
-    for(int columns:{256,768,4096,6144})for(auto peer:{GGML_TYPE_IQ4_XS,GGML_TYPE_IQ2_XXS}) {
-        Source source;source.add("a",{17,columns},GGML_TYPE_IQ4_XS);source.add("b",{9,columns},peer);
-        std::vector<GgufWeight> weights{load_gguf_weight(source,"a",mfq_current_cuda_device()),
-            load_gguf_weight(source,"b",mfq_current_cuda_device())};
-        for(int tokens:{1,2,3,4,8})for(auto dtype:{::tyloi::kFloat16,::tyloi::kFloat32,::tyloi::kBFloat16}) {
-            auto x=::tyloi::cuda::empty({1,tokens,columns},::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(::tyloi::kFloat32));
-            for(int64_t i=0;i<x.numel();++i)x.data_ptr<float>()[i]=.37f*std::sin(float(i)*.173f);
-            x=x.to(::tyloi::kCUDA).to(dtype);
-            const auto actual=project_gguf_group(weights,x);
-            const auto expected=weights[0].forward(x);
-            require(actual.size()==2 && actual[0].sizes()==expected.sizes() && actual[0].scalar_type()==expected.scalar_type(),
-                "IQ4_XS group lost shape/dtype");
-            require((actual[0].to(::tyloi::kFloat32)-expected.to(::tyloi::kFloat32)).abs().max().item<float>()==0,
-                ("IQ4_XS native/mixed-quad group changed reduction K="+std::to_string(columns)+
-                " peer="+std::to_string(int(peer))+" M="+std::to_string(tokens)+" dtype="+std::to_string(int(dtype))).c_str());++cases;
-        }
-    }
-    std::cout<<"GGUF IQ4_XS native/mixed-quad group consistency cases="<<cases<<" PASS\n";
-}
 void run_shared_quantization(int columns=256) {
     // Empty descriptors occur between real members of a batched group;
     // accepting them must not require backing storage or activation packets.
@@ -5609,10 +5313,6 @@ int main(int argc,char** argv) {
         catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}
     }
 
-    if(argc==2 && std::strcmp(argv[1],"--m1-residual-check")==0) {
-        try{run_m1_residual();return 0;}
-        catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}
-    }
 
 
     if(argc==1) {
@@ -5710,25 +5410,12 @@ int main(int argc,char** argv) {
         try{run_resident_predictor();run_resident_predictor(true);return 0;}
         catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}
     }
-    if(argc==2 && std::strcmp(argv[1],"--prepared-projection-check")==0) {
-        try{run_prepared_dense_projection();return 0;}
-        catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}
-    }
-    if(argc==2 && std::strcmp(argv[1],"--interleaved-projection-check")==0) {
-        try{run_interleaved_dense_projection();run_shared_quantization();return 0;}
-        catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}
-    }
     if(argc==2 && std::strcmp(argv[1],"--projection-batch-check")==0) {
         try{for(int width:{768,2560,2816,8192,16640})run_shared_quantization(width);return 0;}
         catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}
     }
     if(argc==2 && std::strcmp(argv[1],"--shared-quantization-check")==0) {
         try{run_shared_quantization();return 0;}
-        catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}
-    }
-    if(argc==2 && std::strcmp(argv[1],"--iq4-decode-consistency-check")==0) {
-        int devices=0;if(cudaGetDeviceCount(&devices)!=cudaSuccess || !devices)return 77;
-        try{run_interleaved_dense_projection();run_iq4_group_consistency();return 0;}
         catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}
     }
     if(argc==2 && std::strcmp(argv[1],"--gated-input-check")==0) {
@@ -5825,10 +5512,6 @@ int main(int argc,char** argv) {
         try{run_layer_admission_snapshot();return 0;}
         catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}
     }
-    if(argc==2 && std::strcmp(argv[1],"--row-graph-check")==0) {
-        try{run_row_graph_upload();return 0;}
-        catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}
-    }
     if(argc==2 && std::strcmp(argv[1],"--layer-admission-check")==0) {
         try{run_layer_admission_snapshot();run_layer_admission_windows();return 0;}
         catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}
@@ -5862,7 +5545,7 @@ int main(int argc,char** argv) {
     if(argc>=2 && (std::strcmp(argv[1],"--resident-overlap-bench")==0 || std::strcmp(argv[1],"--resident-overlap-rotating-bench")==0)) {
         try{bench_resident_overlap(argc>2?std::stoi(argv[2]):0,argc>3 && std::string(argv[3])=="half",std::strcmp(argv[1],"--resident-overlap-rotating-bench")==0);return 0;}catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}
     }
-    try{run_mapped_flag_wait();run_timed_mapped_flag_wait();run_cpu_auto_balance();run_mmq_scatter();run_split_expert_copy();run_host_snapshot();run_host_snapshot(true);run_mmq_products();run_mmq_moe();run_compact_mmq_gather();run_inplace_mmq_moe();run_strata_adaptive_slots();run_pinned_copy_plan();run_decode_dma();run_resident_pool_separation();run_fused_expert_reduce();run_cpu_experts();run_borrowed_gguf_prefill();run_borrowed_gguf_prefill(true);}catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}
-    try { run_residual_rms_order();run();run_weight_packet_preferences();run_corrected_normalized_input();run_gguf_iq_codebooks();run_m1_residual();run_small_f32_projection();run_m1_affine_k();run_aligned_m1();run_dense_format_pairs();run_long_dense_pairs();run_dense_projection_overlap();run_fused_normalized_input();run_fused_residual_normalized_input();gguf_gated_input_test::check();run_scaled_dense_prefill();run_fused_hidden_quantization(); run_combined_moe(); run_combined_moe(true);run_combined_moe(false,true);run_prefill_arena_reuse();run_failed_expert_batch(); run_global_prefill_admission(); run_projection_group();run_projection_group(false);run_combined_row_storage();run_shared_quantization(); run_direct_chain(); run_exclusive_cache();run_exclusive_cache(true); run_multi_packet(); run_prompt_admission();run_speculative_admission();run_fixed_speculative_admission();run_host_event_retirement();run_admission_failure_and_lifetime(); std::cout << "GGUF cache/prefill/graph/row-stage/slicing/combined-MoE/exclusive-cache/multi-packet/prompt+speculative-admission passed\n"; }
+    try{run_mapped_flag_wait();run_timed_mapped_flag_wait();run_cpu_auto_balance();run_mmq_scatter();run_split_expert_copy();run_host_snapshot();run_host_snapshot(true);run_mmq_products();run_mmq_moe();run_compact_mmq_gather();run_inplace_mmq_moe();run_strata_adaptive_slots();run_pinned_copy_plan();run_decode_dma();run_resident_pool_separation();gguf_routed_reduce_test::run_fused_expert_reduce();run_cpu_experts();run_borrowed_gguf_prefill();run_borrowed_gguf_prefill(true);}catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}
+    try { run_residual_rms_order();run();run_weight_packet_preferences();run_corrected_normalized_input();run_gguf_iq_codebooks();run_small_f32_projection();run_m1_affine_k();run_aligned_m1();run_dense_format_pairs();run_long_dense_pairs();run_dense_projection_overlap();run_fused_normalized_input();run_fused_residual_normalized_input();gguf_gated_input_test::check();run_scaled_dense_prefill();run_fused_hidden_quantization(); run_combined_moe(); run_combined_moe(true);run_combined_moe(false,true);run_prefill_arena_reuse();run_failed_expert_batch(); run_global_prefill_admission(); run_projection_group();run_projection_group(false);run_combined_row_storage();run_shared_quantization(); run_direct_chain(); run_exclusive_cache();run_exclusive_cache(true); run_multi_packet(); run_prompt_admission();run_speculative_admission();run_fixed_speculative_admission();run_host_event_retirement();run_admission_failure_and_lifetime(); std::cout << "GGUF cache/prefill/graph/row-stage/slicing/combined-MoE/exclusive-cache/multi-packet/prompt+speculative-admission passed\n"; }
     catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

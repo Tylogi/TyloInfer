@@ -35,6 +35,7 @@ public:
     void bind(bool predictor);
     void unbind() noexcept;
     void bind_dense_graph_retirement(std::function<bool()> retire);
+    void bind_indexer_spill(std::function<std::size_t(Device, std::size_t)> spill);
     void bind_idle_graph_release(std::function<bool(Device)> release);
     bool retire_borrowed_dense_graphs();
     void restore_dense(Device device, std::size_t reserve);
@@ -110,6 +111,7 @@ private:
     std::size_t allocation_ceiling_ = 0;
     std::unordered_map<const void*, std::size_t> ram_shares_;
     std::function<bool()> retire_dense_graphs_;
+    std::function<std::size_t(Device, std::size_t)> spill_indexer_;
     std::function<bool(Device)> release_idle_graph_;
     bool release_idle_graph(Device device, std::size_t bytes);
 };

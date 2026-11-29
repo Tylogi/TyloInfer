@@ -668,9 +668,8 @@ template<class T,bool Conditional> void compact_t(const void* x,int64_t* out,int
     else sample_radix_keys_first<T,1,true,Conditional><<<dim3(blocks,B),SAMPLE_BD,0,s>>>(static_cast<const T*>(x),first,V,k,enabled);
     int count=blocks*k;
     while(count>SAMPLE_BD) {
-        const int next=(count+SAMPLE_BD-1)/SAMPLE_BD;
-        sample_radix_keys_reduce<true,true,Conditional><<<dim3(next,B),SAMPLE_BD,0,s>>>(first,second,count,k,enabled);
-        std::swap(first,second);count=next*k;
+        count = sample_reduce_key_stage<true, Conditional>(first, second, count, B, k, s, enabled);
+        std::swap(first, second);
     }
     sample_radix_compact_finish<T,true,Conditional><<<dim3(1,B),SAMPLE_BD,0,s>>>(first,static_cast<const T*>(x),reinterpret_cast<uint64_t*>(out),count,V,k,enabled);
 }
@@ -680,18 +679,17 @@ template<class T> void topk_t(const void* x,const float* random,int64_t* out,voi
     if (keys) {
         const int blocks=(V+SAMPLE_BD*items-1)/(SAMPLE_BD*items);
         auto* first=static_cast<uint64_t*>(a);auto* second=static_cast<uint64_t*>(b);
-        if(items==8)sample_radix_keys_first<T,8><<<blocks,SAMPLE_BD,0,s>>>(static_cast<const T*>(x),first,V,k,nullptr,t);
-        else if(items==4)sample_radix_keys_first<T,4><<<blocks,SAMPLE_BD,0,s>>>(static_cast<const T*>(x),first,V,k,nullptr,t);
-        else sample_radix_keys_first<T,1><<<blocks,SAMPLE_BD,0,s>>>(static_cast<const T*>(x),first,V,k,nullptr,t);
+        if(items==8)sample_radix_keys_first<T,8><<<dim3(blocks,B),SAMPLE_BD,0,s>>>(static_cast<const T*>(x),first,V,k,nullptr,t);
+        else if(items==4)sample_radix_keys_first<T,4><<<dim3(blocks,B),SAMPLE_BD,0,s>>>(static_cast<const T*>(x),first,V,k,nullptr,t);
+        else sample_radix_keys_first<T,1><<<dim3(blocks,B),SAMPLE_BD,0,s>>>(static_cast<const T*>(x),first,V,k,nullptr,t);
         int count=blocks*k;
         while(count>SAMPLE_BD) {
-            int next=(count+SAMPLE_BD-1)/SAMPLE_BD;
-            if(bitonic)sample_radix_keys_reduce<true><<<next,SAMPLE_BD,0,s>>>(first,second,count,k);
-            else sample_radix_keys_reduce<false><<<next,SAMPLE_BD,0,s>>>(first,second,count,k);
-            std::swap(first,second);count=next*k;
+            count = bitonic ? sample_reduce_key_stage<true>(first, second, count, B, k, s)
+                            : sample_reduce_key_stage<false>(first, second, count, B, k, s);
+            std::swap(first, second);
         }
-        if(bitonic)sample_radix_keys_finish<true><<<1,SAMPLE_BD,0,s>>>(first,random,out,count,k,p);
-        else sample_radix_keys_finish<false><<<1,SAMPLE_BD,0,s>>>(first,random,out,count,k,p);
+        if(bitonic)sample_radix_keys_finish<true><<<dim3(1,B),SAMPLE_BD,0,s>>>(first,random,out,count,k,p);
+        else sample_radix_keys_finish<false><<<dim3(1,B),SAMPLE_BD,0,s>>>(first,random,out,count,k,p);
         return;
     }
     const int blocks=(V+SAMPLE_BD-1)/SAMPLE_BD;

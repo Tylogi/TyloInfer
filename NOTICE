@@ -21,6 +21,12 @@ that snapshot. Copyright 2026 The HuggingFace Team. All rights reserved.
 License: Apache License 2.0 (LICENSE).
 The following integrated components retain their original license terms.
 
+Xolotl
+------
+Xolotl's grouped KV reads and Basalt's tiled Inkling attention informed
+TyloInfer's CUDA relative-attention design.
+License: MIT (`LICENSES/Xolotl-MIT.txt`).
+
 LiquidAI d1
 -----------
 The d1 text prompt and readout in the native CUDA and managed System One

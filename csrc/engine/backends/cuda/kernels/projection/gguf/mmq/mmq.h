@@ -65,5 +65,6 @@ struct Copy {
 };
 void gather(const Copy (&copies)[3],int experts,cudaStream_t stream);
 void swiglu(const float* gate_up,float* hidden,std::int64_t tokens,std::int64_t width,float limit,cudaStream_t stream);
-void scatter(const float* source,void* pairs,const std::int32_t* ids,std::int64_t tokens,std::int64_t width,cudaStream_t stream);
+void scatter(const float* source, void* pairs, const std::int32_t* ids, std::int64_t tokens,
+    std::int64_t width, cudaStream_t stream, bool output_f16 = true);
 }

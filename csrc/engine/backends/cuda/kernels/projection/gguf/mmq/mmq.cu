@@ -100,9 +100,11 @@ __global__ void activate(const float* gu,float* hidden,std::int64_t count,std::i
     if(limit>0.f){gate=fminf(gate,limit);up=fmaxf(-limit,fminf(up,limit));}
     hidden[i]=gate/(1.f+__expf(-gate))*up;
 }
-__global__ void scatter_rows(const float* source,half* pairs,const std::int32_t* ids,std::int64_t count,std::int64_t width) {
-    const auto i=std::int64_t(blockIdx.x)*blockDim.x+threadIdx.x;
-    if(i<count)pairs[std::int64_t(ids[i/width])*width+i%width]=__float2half_rn(source[i]);
+template<class T>
+__global__ void scatter_rows(const float* source, T* pairs, const std::int32_t* ids,
+        std::int64_t count, std::int64_t width) {
+    const auto i = std::int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (i < count) pairs[std::int64_t(ids[i / width]) * width + i % width] = T(source[i]);
 }
 }
 bool fits(int type,std::int64_t rows,int device) {
@@ -294,8 +296,12 @@ void swiglu(const float* gate_up,float* hidden,std::int64_t tokens,std::int64_t 
     const auto count=tokens*width;
     activate<<<unsigned((count+255)/256),256,0,stream>>>(gate_up,hidden,count,width,limit);check();
 }
-void scatter(const float* source,void* pairs,const std::int32_t* ids,std::int64_t tokens,std::int64_t width,cudaStream_t stream) {
-    const auto count=tokens*width;
-    scatter_rows<<<unsigned((count+255)/256),256,0,stream>>>(source,static_cast<half*>(pairs),ids,count,width);check();
+void scatter(const float* source, void* pairs, const std::int32_t* ids, std::int64_t tokens,
+        std::int64_t width, cudaStream_t stream, bool output_f16) {
+    const auto count = tokens * width;
+    const auto blocks = unsigned((count + 255) / 256);
+    if (output_f16) scatter_rows<<<blocks, 256, 0, stream>>>(source, static_cast<half*>(pairs), ids, count, width);
+    else scatter_rows<<<blocks, 256, 0, stream>>>(source, static_cast<float*>(pairs), ids, count, width);
+    check();
 }
 }

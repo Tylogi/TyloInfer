@@ -81,11 +81,12 @@ models::Prefill prefill(const models::CausalModel& model, models::State& state, 
             bool(input.cache_positions) || bool(input.image_mask) || bool(input.trace) ||
             input.suffix || input.confirmed != 0 || input.bidirectional_prefix != 0;
         models::PrefillOptions policy{tokens, compute, 0, 0, transformed,
-            budget.retained_prefill(tokens, state.position() > 0), raw_host};
+            budget.retained_prefill(tokens, state.position() > 0), raw_host, input.discard_history};
         const auto plan = model.prefill_plan(state, policy);
+        input.discard_history = input.discard_history && plan.discard_history;
         budget.reserve(state.reset_growth(input.ids.size(0)), true);
         if (!plan.layered) budget.reserve(state.growth(input, options), true);
-        if (!transformed && device.is_cuda() && (tokens <= 8 ||
+        if (!transformed && !input.discard_history && device.is_cuda() && (tokens <= 8 ||
             (tokens <= 128 && (policy.retained || input.raw_hidden)))) {
             std::vector<Tensor> hidden_rows, raw_rows;
             for (std::int64_t offset = 0; offset < tokens && !output.stopped();) {
@@ -172,7 +173,8 @@ models::Prefill prefill(const models::CausalModel& model, models::State& state, 
             if (!step) {
                 if (step.value) throw std::logic_error("invalid prefill completion event");
                 if (loan) throw std::logic_error("prefill job ended while workspace is borrowed");
-                if (observed || plan.layered) throw std::runtime_error("prefill job ended without a result");
+                if (observed || plan.layered || plan.discard_history)
+                    throw std::runtime_error("prefill job ended without a result");
                 capture.finish();
                 work->finish();
                 auto* raw = input.raw_hidden;

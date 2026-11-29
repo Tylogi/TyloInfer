@@ -41,15 +41,18 @@ public:
         source::Source::TensorReader read, source::Source::TensorBatchReader read_batch);
     PreparedExperts prepare(const GgmlExpertBank& bank, std::span<const std::int64_t> ids,
         const GgmlUpload* graph_upload = nullptr);
+    PreparedExperts prepare_prefill_group(const GgmlExpertBank& bank, std::span<const std::int64_t> ids);
     // The replay holds a shared residency lease until the last consumer.
     // The final bank is prepared after publishing the earlier banks.
     void prepare_graph_layer(std::span<const GgmlExpertBank* const> banks,
         std::span<const std::int64_t> ids, std::span<const std::int64_t> resident_ids,
         std::span<const GgmlUpload* const> uploads,
         std::span<PreparedExperts> prepared, const std::function<void(RoutedPhase)>& publish);
+    std::array<std::shared_ptr<const std::byte>, 3> retain_ram_expert(
+        const std::array<const GgmlExpertBank*, 3>& banks, std::int64_t expert, std::size_t& pageable_bytes);
     // A defined destination lends transient storage for misses. An empty view
     // keeps normal admission. The caller orders arena reuse after compute.
-    PreparedExperts prepare_prefill(const GgmlExpertBank& bank, std::span<const std::int64_t> ids,
+    PreparedExperts prepare_on_stream(const GgmlExpertBank& bank, std::span<const std::int64_t> ids,
         const DenseTensor& destination, const cuda::StreamHandle& upload,
         PrefillHostPacket* host_packet = nullptr, std::span<const std::size_t> packed = {});
     struct StagedPrefill {
@@ -58,13 +61,21 @@ public:
     };
     StagedPrefill stage_prefill(const GgmlExpertBank& bank, std::span<const std::int64_t> ids);
     std::size_t refine_startup_prefill(std::span<const GgmlExpertBank* const> banks,
-        std::span<const std::int64_t> ordered_ids);
+        std::span<const std::int64_t> ordered_ids, std::span<const std::size_t> route_counts = {},
+        std::size_t prompt_rows = 0);
     std::size_t resident_bytes() const override;
     void record_graph_packing(std::uint64_t nanoseconds);
+    struct ResidentViews {
+        std::array<DenseTensor, 3> addresses;
+        std::vector<DenseTensor> images;
+        std::shared_ptr<const bool> residency;
+    };
+    ResidentViews pin_resident_views(std::span<const GgmlExpertBank* const> banks);
     bool prepare_resident_batch(std::span<const GgmlExpertBank* const> banks,
         std::span<const std::int64_t> ids, std::span<const std::span<std::uint64_t>> addresses,
         std::span<PreparedExperts> prepared);
     std::shared_lock<std::shared_mutex> lock_residency() const;
+    std::shared_ptr<const RoutedLayerUpload> graph_upload(int device, std::span<const std::uint64_t> sources) const;
     void refresh_resident(std::span<const GgmlExpertBank* const> banks,
         std::span<std::uint64_t> addresses, RoutedResidentSnapshot& snapshot);
     void observe_routes(std::span<const GgmlExpertBank* const> banks, const DenseTensor& ids,
@@ -101,20 +112,23 @@ private:
     struct HostImage;
     struct ImageSources;
     struct AdmissionChanges;
+    enum class ImageUse { demand, prefill_group, prime_host, prime_device };
+    enum class HostPin { none, reuse, grow };
     void use_device_image(const GgmlExpertBank&, std::int64_t id, std::size_t index,
         const DeviceImage&, const GgmlUpload*, PreparedExperts&, std::optional<bool>& query_events);
     ImageSources snapshot_sources(const GgmlExpertBank&, std::span<const std::int64_t>,
         const GgmlUpload*, PreparedExperts&, bool preserve_residents, std::optional<bool>& query_events);
     void read_missing_images(const GgmlExpertBank&, std::span<const std::int64_t>,
-        ImageSources&, bool serving_graph);
+        ImageSources&, bool serving_graph, bool scratch_upload = false,
+        ImageUse use = ImageUse::demand);
     void prepare_graph_upload(const GgmlExpertBank&, std::span<const std::int64_t>,
         const GgmlUpload&, ImageSources&, std::span<std::size_t> uploads, PreparedExperts&);
     bool refresh_retention();
     void exchange_prefill_slots(std::span<const GgmlExpertBank* const>,
-        std::span<const std::int64_t> ordered_ids);
+        std::span<const std::int64_t> ordered_ids, std::span<const std::size_t> route_counts,
+        std::size_t prompt_rows);
     void exchange_resident_slots(Device, std::size_t workspace_reserve,
         bool boundary = false, bool restore_displaced = false);
-    enum class ImageUse { demand, prime_host, prime_device };
     PreparedExperts prepare_images(const GgmlExpertBank&, std::span<const std::int64_t>,
         const GgmlUpload*, ImageUse use = ImageUse::demand, const DenseTensor* prefill = nullptr,
         const cuda::StreamHandle* upload = nullptr, PrefillHostPacket* host_packet = nullptr,
@@ -125,7 +139,8 @@ private:
     void trim_device(std::size_t bytes, bool remember_displaced = false);
     std::size_t uncovered_bytes_locked() const;
     void set_device_limit(std::size_t bytes, bool remember_displaced = false);
-    std::vector<RoutedWorkspaceBacking<std::uint64_t>> workspace_backing(Device, std::size_t minimum) const;
+    std::vector<RoutedWorkspaceBacking<std::uint64_t>> workspace_backing(Device, std::size_t minimum,
+        std::size_t* capacity = nullptr) const;
     std::shared_ptr<const HostImage> workspace_source(std::uint64_t key) const;
     struct Routes;
     struct Reader {
@@ -142,8 +157,7 @@ private:
         HostImage(DenseTensor tensor, std::atomic_size_t& physical, const std::byte* mapped = nullptr);
         ~HostImage();
     };
-    std::shared_ptr<HostImage> allocate_host_image(Device, std::size_t bytes, bool serving_graph,
-        bool locked = false);
+    std::shared_ptr<HostImage> allocate_host_image(Device, std::size_t bytes, HostPin pin, bool locked = false);
     std::shared_ptr<const HostImage> lookup_host_image(std::uint64_t key, bool direct = false,
         std::vector<std::shared_ptr<const RoutedLayerUpload>>* dependencies = nullptr);
     std::size_t reclaim_host_locked(std::size_t bytes, bool duplicates_only);
@@ -183,6 +197,7 @@ private:
     std::size_t host_limit_, ordinary_host_budget_, source_bytes_ = 0, permanent_bytes_ = 0;
     std::vector<Reader> sources_;
     std::unique_ptr<Routes> routes_;
+    std::shared_ptr<const bool> fixed_graph_views_ = std::make_shared<const bool>(true);
     PrefillRouteJournal* prefill_ = nullptr;
     bool learning_ = true;
     bool host_routes_required_ = false;

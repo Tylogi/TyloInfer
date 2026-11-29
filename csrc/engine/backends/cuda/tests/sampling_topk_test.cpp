@@ -3,6 +3,7 @@
 #include "engine/generation/mtp/sampling.h"
 #include "engine/ops/ops.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
@@ -60,12 +61,13 @@ int main() try {
     const auto cpu = tyloi::TensorOptions().device(tyloi::kCPU).dtype(tyloi::kFloat32);
     setting("TYLOINFER_SAMPLE_RADIX_ITEMS", "8");
     setting("TYLOINFER_SAMPLE_KEY_BITONIC", "1");
-    for (const int vocabulary : {257, 2049, 65539}) {
+    for (const int vocabulary : {257, 2049, 65539, 151939}) {
         std::vector<float> values(vocabulary);
         for (int i = 0; i < vocabulary; ++i)
-            values[i] = std::sin(i * 0.101f) + std::cos(i * 0.202f) * 0.27f;
+            values[i] = vocabulary > 100000 ? static_cast<float>((i * 37) % 257) / 257.0f
+                                           : std::sin(i * 0.101f) + std::cos(i * 0.202f) * 0.27f;
         auto logits = tyloi::cuda::tensor(values, cpu).reshape({1, vocabulary}).to(tyloi::kCUDA);
-        for (const int top_k : {64, 65, 100, 127, 128, 129}) {
+        for (const int top_k : {40, 64, 65, 100, 127, 128, 129}) {
             for (const float draw : {0.07f, 0.51f, 0.92f}) {
                 auto random = tyloi::cuda::tensor(std::vector<float>{draw}, cpu).to(tyloi::kCUDA);
                 setting("TYLOINFER_SAMPLE_RADIX_TOPK", "0");
@@ -80,6 +82,35 @@ int main() try {
                         throw std::runtime_error("radix sampler differs from reference at top_k=" +
                             std::to_string(top_k) + " and vocab=" + std::to_string(vocabulary));
                 }
+            }
+        }
+    }
+    setting("TYLOINFER_SAMPLE_RADIX_KEYS", "1");
+    for (const int rows : {1, 2, 3}) {
+        constexpr int vocabulary = 65539;
+        std::vector<float> logits(rows * vocabulary), draws(rows);
+        for (int row = 0; row < rows; ++row) {
+            draws[row] = 0.12f + row * 0.31f;
+            for (int i = 0; i < vocabulary; ++i)
+                logits[row * vocabulary + i] = std::sin((i + row * 37) * 0.107f) + std::cos(i * 0.197f) * 0.33f;
+        }
+        const auto input = tyloi::cuda::tensor(logits, cpu).reshape({rows, vocabulary}).to(tyloi::kCUDA);
+        const auto random = tyloi::cuda::tensor(draws, cpu).to(tyloi::kCUDA);
+        auto host_draws = tyloi::cuda::empty({rows}, cpu.pinned_memory(true));
+        std::copy(draws.begin(), draws.end(), host_draws.data_ptr<float>());
+        auto host_ids = tyloi::cuda::empty({rows}, cpu.dtype(tyloi::kInt64).pinned_memory(true));
+        for (const char* bitonic : {"0", "1"}) {
+            setting("TYLOINFER_SAMPLE_KEY_BITONIC", bitonic);
+            const auto sampled = sample_top_k_top_p_cuda(input, random, 0.6, 60, 0.95).to(tyloi::kCPU);
+            if (sample_top_k_top_p_host_cuda(input, host_draws, host_ids, 0.6, 60, 0.95) &&
+                !std::equal(host_ids.data_ptr<std::int64_t>(), host_ids.data_ptr<std::int64_t>() + rows,
+                    sampled.data_ptr<std::int64_t>()))
+                throw std::runtime_error("mapped sampling changed a token for the same draw");
+            for (int row = 0; row < rows; ++row) {
+                const auto single = sample_top_k_top_p_cuda(input.narrow(0, row, 1), random.narrow(0, row, 1),
+                    0.6, 60, 0.95).item<std::int64_t>();
+                if (sampled.data_ptr<std::int64_t>()[row] != single)
+                    throw std::runtime_error("batched radix sampling changed a token for the same draw");
             }
         }
     }

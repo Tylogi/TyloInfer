@@ -168,12 +168,14 @@ tyloi::models::LoadOptions model_options(const CudaLoadConfig& config, std::int6
         .kv_quantization = cuda_kv_quantization()};
 }
 
-bool graph_allowed(const CudaLoadConfig& config, Executor& executor,
-        const tyloi::weights::Cache& weights, const tyloi::models::Info& info) {
+static bool graph_allowed(const CudaLoadConfig& config, Executor& executor,
+        const tyloi::weights::Cache& weights, const tyloi::models::Info& info, bool batch) {
     const auto routing = weights.routing();
-    const bool requires_resident = info.graph_weights == models::GraphWeights::resident;
-    const bool streamed_graph = info.graph == models::GraphOwner::model && !requires_resident;
-    return info.decode_graph && config.dense_cpu_layer_count == 0 && config.dsv4_cpu_offload_layers.empty() &&
+    const bool streamed_graph = (info.graph == models::GraphOwner::model &&
+        info.graph_weights == models::GraphWeights::native) ||
+        (batch && info.batch_graph_weights == models::GraphWeights::native);
+    const bool supported = info.decode_graph || (batch && info.batch_decode_graph);
+    return supported && config.dense_cpu_layer_count == 0 && config.dsv4_cpu_offload_layers.empty() &&
         !executor.attention_options().kernels.decode_aten &&
         !routing.shared_slots && (!routing.needs_expert_staging ||
             (streamed_graph && !moe_parallel_config(config).enabled())) &&
@@ -193,10 +195,9 @@ void configure_generation(tyloi::engine::Config& runtime, const CudaLoadConfig& 
     runtime.continuous_batch.cpu_offload = config.dense_cpu_layer_count != 0 ||
         !config.dsv4_cpu_offload_layers.empty();
     runtime.continuous_batch.cached_slots = config.weights.min_slots;
-    const bool allowed = graph_allowed(config, executor, weights, info);
     const bool predictor_graph = info.predictor_graph && model_parallel_cuda_graph_enabled(config, executor);
-    runtime.decode_graph.enabled &= allowed || predictor_graph;
-    runtime.continuous_batch.cuda_graph &= allowed;
+    runtime.decode_graph.enabled &= graph_allowed(config, executor, weights, info, false) || predictor_graph;
+    runtime.continuous_batch.cuda_graph &= graph_allowed(config, executor, weights, info, true);
 }
 
 void configure_placement(CudaLoadConfig& config, Collectives& collectives, int primary) {

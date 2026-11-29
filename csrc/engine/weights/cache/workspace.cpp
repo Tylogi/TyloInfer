@@ -574,6 +574,7 @@ std::size_t Loan::begin(std::size_t bytes) {
             const auto available = context->available_memory();
             if (!force && available >= bytes) return 0;
             const auto required = bytes > available ? bytes - available : 1;
+            const auto contiguous_demand = std::min(required, impl_->weights.prefill_budget(false).reserve_bytes);
             const auto lease = [&](const std::shared_ptr<RoutedWeightPool>& pool) {
                 const auto trace = cuda::env_flag("TYLOINFER_TRACE_RESIDENCY_POOLS", false);
                 const auto started = trace ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
@@ -582,8 +583,10 @@ std::size_t Loan::begin(std::size_t bytes) {
                 backing->compute = compute;
                 backing->storage = pool->take_workspace(target, required);
                 if (backing->storage.empty()) return std::size_t{0};
+                const auto selected = trace ? std::chrono::steady_clock::now() : started;
                 // Drain readers of the former cache image before making it writable.
                 TYLOINFER_CUDA_CHECK(cudaDeviceSynchronize());
+                const auto drained = trace ? std::chrono::steady_clock::now() : started;
                 std::vector<std::pair<void*, std::size_t>> regions;
                 regions.reserve(backing->storage.size());
                 for (const auto& storage : backing->storage) {
@@ -591,6 +594,17 @@ std::size_t Loan::begin(std::size_t bytes) {
                     regions.emplace_back(storage->base, storage->bytes);
                 }
                 context->begin_workspace_loan(regions, compute.stream(), backing);
+                const auto contiguous = context->workspace_largest_available(compute.stream());
+                if (contiguous < contiguous_demand) {
+                    // A sum of small blocks cannot supply the projected
+                    // staging arena. Return the untouched loan and reclaim
+                    // ordinary workspace through the caller's admission.
+                    context->end_workspace_loan();
+                    if (trace)
+                        std::cerr << "runtime_prefill_loan fragmented_bytes=" << contiguous
+                                  << " required_bytes=" << contiguous_demand << '\n';
+                    return std::size_t{0};
+                }
                 backing->writes.reset();
                 impl_->context = context;
                 impl_->compute = compute;
@@ -598,7 +612,9 @@ std::size_t Loan::begin(std::size_t bytes) {
                 if (trace)
                     std::cerr << "runtime_prefill_loan regions=" << regions.size()
                               << " bytes=" << context->workspace_available()
-                              << " contiguous_bytes=" << context->workspace_largest_available(compute.stream())
+                              << " contiguous_bytes=" << contiguous
+                              << " select_ms=" << std::chrono::duration<double, std::milli>(selected - started).count()
+                              << " drain_ms=" << std::chrono::duration<double, std::milli>(drained - selected).count()
                               << " elapsed_ms=" << std::chrono::duration<double, std::milli>(
                                     std::chrono::steady_clock::now() - started).count() << '\n';
                 return context->workspace_available();
@@ -656,6 +672,10 @@ void Loan::suspend() {
 #if TYLOINFER_ENABLE_MFQ_COMPAT
     else impl_->moe->suspend_prefill_loan();
 #endif
+}
+bool Loan::resume() {
+    return active_ && impl_->context && impl_->context->resume_workspace_loan(
+        cuda::current_stream(impl_->compute.device_index()).stream());
 }
 
 void Loan::set_route_hint(const std::shared_ptr<RoutedWeightPool>& pool,

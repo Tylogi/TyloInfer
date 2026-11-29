@@ -1,5 +1,7 @@
 #include "projection.h"
 #include "engine/backends/cuda/executor/options.h"
+#include "engine/backends/cuda/executor/graph/window.h"
+#include "engine/backends/cuda/kernels/projection/dense.h"
 #include "engine/backends/cuda/native/branches.h"
 #include "engine/backends/cuda/native/collectives.h"
 #include "engine/backends/cuda/executor/tq/resources.h"
@@ -36,6 +38,15 @@ struct GgufProjectionBucket {
     const tyloi::GgmlQuantizedTensor* first;
     std::vector<std::size_t> positions;
 };
+
+bool has_dense_bf16_group(std::span<const tyloi::Tensor> weights) {
+    std::size_t count = 0;
+    for (const auto& weight : weights)
+        if (const auto* dense = weight.representation<tyloi::DenseTensor>();
+                dense && dense->is_cuda() && dense->scalar_type() == tyloi::kBFloat16 && ++count == 2)
+            return true;
+    return false;
+}
 
 std::vector<GgufProjectionBucket> group_gguf_inputs(std::span<const tyloi::Tensor> weights) {
     std::vector<GgufProjectionBucket> buckets;
@@ -833,7 +844,8 @@ bool Projector::grouped(std::span<const ::tyloi::Tensor> weights) const {
         all_nint = false;
 #endif
     }
-    return tq_count >= 2 || all_nint || all_fp8 || all_gguf || !group_gguf_inputs(weights).empty();
+    return tq_count >= 2 || all_nint || all_fp8 || all_gguf ||
+        !group_gguf_inputs(weights).empty() || has_dense_bf16_group(weights);
 }
 
 std::vector<::tyloi::DenseTensor> Projector::run(
@@ -908,6 +920,7 @@ std::vector<::tyloi::DenseTensor> Projector::run(
             if (projections.joined && i == 0) i += projections.prefix - 1;
         }
         project_gguf_inputs(projections.weights, group_gguf_inputs(projections.weights), x, outputs);
+        try_dense_bf16_projection_group_cuda(x, projections.weights, outputs);
         for (size_t i = 0; i < projections.weights.size(); ++i) {
             if (projections.joined && i > 0 && i < projections.prefix) {
                 continue;
@@ -926,7 +939,20 @@ std::vector<::tyloi::DenseTensor> Projector::run(
     if (!projections.group.nint_grouped && !projections.group.layers.empty() &&
             x.is_cuda() && (x.numel() / x.size(-1) > 8 ||
                 projections.group.layers.front().representation<tyloi::GgmlQuantizedTensor>() ||
-                !group_gguf_inputs(weights).empty())) {
+                !group_gguf_inputs(weights).empty() || has_dense_bf16_group(weights))) {
+        if (projections.prefix == weights.size() && projections.prefix > 1 && x.numel() == x.size(-1)) {
+            const auto buckets = group_gguf_inputs(weights);
+            if (buckets.size() == 1 && buckets.front().positions.size() == weights.size()) {
+                std::vector<tyloi::GgmlQuantizedTensor> encoded;
+                encoded.reserve(weights.size());
+                for (const auto& weight : weights)
+                    encoded.push_back(*weight.representation<tyloi::GgmlQuantizedTensor>());
+                DenseTensor joined;
+                auto parts = gguf::project_group(encoded, x, &joined);
+                if (joined.defined()) return {std::move(joined)};
+                return join(std::move(parts));
+            }
+        }
         return join(run(projections.group, x));
     }
     if (projections.group.nint_grouped && x.is_cuda() &&
@@ -1082,12 +1108,37 @@ std::vector<::tyloi::DenseTensor> Projector::run(
         return gguf::project_group(weights, std::move(x));
     }
     const auto gguf_buckets = group_gguf_inputs(group.layers);
-    if (!gguf_buckets.empty()) {
+    const bool dense_group = has_dense_bf16_group(group.layers);
+    if (!gguf_buckets.empty() || dense_group) {
         std::vector<::tyloi::DenseTensor> outputs(group.layers.size());
+        auto* window = DecodeWindow::recording();
+        const auto parent = current_stream(x.get_device());
+        bool dense = false;
+        std::optional<SideBranch::Scope> fork;
+        if (window && dense_group && !gguf_buckets.empty() &&
+                decode_branches(options_.parallel, serial_, x.numel() / x.size(-1))) {
+            auto& branch = branches_.side(x.get_device());
+            if (parent.stream() != branch.stream().stream()) {
+                auto pool = branch.pool();
+                window->prepare_branch_stream(branch.stream(), pool);
+                branch.retain_pool(pool);
+                fork.emplace(branch, parent);
+                fork->submit([&](const StreamHandle&) -> DenseTensor {
+                    dense = try_dense_bf16_projection_group_cuda(x, group.layers, outputs);
+                    return {};
+                });
+            }
+        }
         project_gguf_inputs(group.layers, gguf_buckets, x, outputs);
-        for (std::size_t i = 0; i < outputs.size(); ++i)
-            if (!outputs[i].defined()) outputs[i] = run(group.layers[i], x);
-        return outputs;
+        if (!fork) dense = try_dense_bf16_projection_group_cuda(x, group.layers, outputs);
+        else for (std::size_t i = 0; i < outputs.size(); ++i)
+            if (outputs[i].defined() && group.layers[i].representation<DenseTensor>())
+                fork->join(outputs[i]);
+        if (dense || !gguf_buckets.empty()) {
+            for (std::size_t i = 0; i < outputs.size(); ++i)
+                if (!outputs[i].defined()) outputs[i] = run(group.layers[i], x);
+            return outputs;
+        }
     }
     if (x.numel() / x.size(-1) > 8 && !group.layers.empty() &&
         std::all_of(group.layers.begin(), group.layers.end(), [&](const auto& layer) {

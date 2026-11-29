@@ -5,6 +5,7 @@
 #include "engine/weights/cache/routed_admission.h"
 #include "engine/weights/cache/routed_prefill_admission.h"
 #include "engine/weights/cache/routed_startup.h"
+#include "engine/weights/cache/routed_upload_slots.h"
 #include "engine/generation/prefill/budget.h"
 
 #include "engine/weights/tq/image.h"
@@ -22,6 +23,7 @@
 #include "engine/backends/cuda/executor/tq/resources.h"
 #include "engine/backends/cuda/native/tensor/backend.h"
 #include "engine/backends/cuda/executor/graph/registry.h"
+#include "engine/backends/cuda/executor/graph/routed_profile.h"
 #include "env.h"
 #include "engine/memory/host.h"
 #include "components/error.h"
@@ -249,18 +251,19 @@ std::size_t TqCache::physical_host_bytes() const noexcept {
 }
 
 struct TqCache::Stage {
-    tyloi::cuda::HostBuffer host;
+    tyloi::DenseTensor host;
     tyloi::cuda::Event uploaded;
     std::size_t cursor=0;
     bool pending=false;
     cudaStream_t stream=nullptr;
-    explicit Stage(std::size_t bytes):host(bytes),uploaded(cudaEventDisableTiming) {
-        tyloi::cuda::charge_tensor_host_bytes(bytes);
-    }
+    explicit Stage(std::size_t bytes)
+        : host(tyloi::cuda::empty({static_cast<std::int64_t>(bytes)},
+              tyloi::TensorOptions{}.device(tyloi::kCPU).dtype(tyloi::kUInt8).pinned_memory(true))),
+          uploaded(cudaEventDisableTiming) {}
     ~Stage(){
         if(pending)try{uploaded.synchronize();}catch(...) {}
-        tyloi::cuda::tensor_host_bytes.fetch_sub(host.size());
     }
+    std::size_t capacity() const { return host.defined() ? host.nbytes() : 0; }
     void reuse(){if(pending){uploaded.synchronize();pending=false;}cursor=0;}
 };
 
@@ -270,6 +273,7 @@ std::size_t TqCache::reclaim_host_locked(std::size_t bytes, bool duplicates_only
     return tyloi::weights::reclaim_routed_host(host_, device_, bytes, duplicates_only,
         [](const auto& key) { return key.image; },
         [&] { return physical_host_bytes(); },
+        [](const auto& image) { return !image->pinned && image.use_count() == 1; },
         [&](auto remaining) { if (pinned_host_) pinned_host_->trim(remaining); },
         [&](auto remaining) {
             if (!pinned_host_) return;
@@ -397,17 +401,17 @@ void TqCache::upload(const ::tyloi::DenseTensor& destination, std::span<const st
     const auto started=std::chrono::steady_clock::now();
     auto& staging=stages_[destination.get_device()];
     auto* stage=staging.stages[staging.index].get();
-    if(!stage || bytes.size()>stage->host.size()-stage->cursor) {
+    if(!stage || bytes.size()>stage->capacity()-stage->cursor) {
         staging.index^=1;
         auto& selected=staging.stages[staging.index];
         if(selected)selected->reuse();
         // Bound normal staging, while allowing any valid projection larger
         // than the normal chunk. This is a host DMA arena, not a GPU limit.
         const auto capacity=std::max<std::size_t>(std::size_t(32)<<20,bytes.size());
-        if(!selected || selected->host.size()<capacity)selected=std::make_unique<Stage>(capacity);
+        if(!selected || selected->capacity()<capacity)selected=std::make_unique<Stage>(capacity);
         stage=selected.get();
     }
-    auto* source=static_cast<std::uint8_t*>(stage->host.data())+stage->cursor;
+    auto* source=stage->host.data_ptr<std::uint8_t>()+stage->cursor;
     std::memcpy(source,bytes.data(),bytes.size());
     const auto stream=mfq_current_cuda_stream();
     // A staging arena can serve different request streams. Chain its
@@ -524,6 +528,12 @@ std::shared_lock<std::shared_mutex> TqCache::lock_residency() const {
     return std::shared_lock(residency_);
 }
 
+std::shared_ptr<const tyloi::weights::RoutedLayerUpload> TqCache::graph_upload(int device,
+        std::span<const std::uint64_t> sources) const {
+    std::lock_guard guard(mutex_);
+    return routes_ ? routes_->admission.graph_upload(device, sources) : nullptr;
+}
+
 void TqCache::refresh_resident(const std::array<std::uint64_t, 3>& banks, int device,
         std::span<TrellisProjectionView> views, tyloi::weights::RoutedResidentSnapshot& snapshot) {
     std::lock_guard guard(mutex_);
@@ -554,10 +564,12 @@ void TqCache::refresh_resident(const std::array<std::uint64_t, 3>& banks, int de
 void TqCache::touch_resident(const std::array<std::uint64_t, 3>& banks, int device,
         std::span<const std::int64_t> experts) {
     std::lock_guard guard(mutex_);
+    const bool speculative = routes_ && routes_->history.pending();
     for (const auto expert : experts)
         for (const auto source : banks) {
             ++calls_;
-            if (device_.get({(source << 32) | std::uint32_t(expert), device})) ++gpu_hits_;
+            const DeviceKey key{(source << 32) | std::uint32_t(expert), device};
+            if (speculative ? device_.find(key) : device_.get(key)) ++gpu_hits_;
             if ((calls_ & 4095) == 0) report();
         }
 }
@@ -598,7 +610,8 @@ std::size_t TqCache::peak_expert_bytes(const std::array<std::uint64_t,3>& banks,
 }
 
 std::size_t TqCache::refine_startup_prefill(const std::array<std::uint64_t, 3>& banks,
-        std::span<const std::int64_t> ordered_ids, int device) {
+        std::span<const std::int64_t> ordered_ids, int device,
+        std::span<const std::size_t> route_counts, std::size_t prompt_rows) {
     std::unique_lock resident(residency_);
     std::lock_guard lock(mutex_);
     const bool prompt = prefill_ && !prefill_->empty();
@@ -676,7 +689,7 @@ std::size_t TqCache::refine_startup_prefill(const std::array<std::uint64_t, 3>& 
         const auto rollback = [&](const auto&) { publication.rollback(); };
         try {
             const auto bytes = route.admission.exchange_prefill(candidates, tyloi::Device(tyloi::kCUDA, device),
-                ordered_ids, retain, slot, publish, rollback);
+                ordered_ids, route_counts, prompt_rows, retain, slot, publish, rollback);
             transfer_bytes_ += bytes;
             route_admit_groups_ += publication.admitted_groups;
             route_admit_images_ += publication.admitted_images;
@@ -739,7 +752,7 @@ std::shared_ptr<const TqCache::HostImage> TqCache::workspace_source(std::uint64_
 }
 
 std::vector<tyloi::weights::RoutedWorkspaceBacking<TqCache::DeviceKey>> TqCache::workspace_backing(
-        int device, std::size_t minimum) const {
+        int device, std::size_t minimum, std::size_t* capacity) const {
     // The encoded tensor and its byte view each own the backing.
     return tyloi::weights::find_routed_workspace(device_, tyloi::Device(tyloi::kCUDA, device), minimum, 2,
         [](const DeviceEntry& entry) -> const auto& { return entry.weight.storage(); },
@@ -747,7 +760,7 @@ std::vector<tyloi::weights::RoutedWorkspaceBacking<TqCache::DeviceKey>> TqCache:
             return !entry.uploaded->pending(true);
         },
         [this](const auto& key) { return is_retained(key); },
-        [this](const auto& key) { return bool(workspace_source(key.image)); });
+        [this](const auto& key) { return bool(workspace_source(key.image)); }, capacity);
 }
 
 std::size_t TqCache::lendable_bytes(int device) const {
@@ -755,7 +768,9 @@ std::size_t TqCache::lendable_bytes(int device) const {
     if (option && option[0] == '0') return 0;
     std::lock_guard guard(mutex_);
     if (workspace_budget_) return 0;
-    return tyloi::weights::routed_workspace_bytes(workspace_backing(device, 0));
+    std::size_t capacity = 0;
+    workspace_backing(device, 0, &capacity);
+    return capacity;
 }
 
 std::vector<std::shared_ptr<tyloi::TensorStorage>> TqCache::take_workspace(int device, std::size_t bytes) {
@@ -862,13 +877,7 @@ bool TqCache::adapt_routes(bool prefill) {
     if (!routes_ || !learning_ || !device_.limit()) return false;
     auto& r = *routes_;
     if (!prefill) { r.admission.sample(); return false; }
-    return r.admission.update(r.history, r.experts, *device_.limit(), [&](auto items) {
-        for (std::size_t bank = 0; bank < r.banks.size(); ++bank) {
-            const auto& group = r.banks[bank];
-            for (std::size_t expert = 0; expert < group.count; ++expert)
-                items[group.first + expert].heat = r.history.heat(bank, static_cast<int>(expert));
-        }
-    });
+    return r.admission.update(r.history, r.experts, *device_.limit(), r.banks);
 }
 
 bool TqCache::is_retained(const DeviceKey& key) const {
@@ -1003,6 +1012,11 @@ void TqCache::commit_routes(std::span<const std::uint8_t> keep, bool single_sequ
     std::lock_guard lock(mutex_);
     if (!routes_) throw std::logic_error("TQ routes have no active window");
     auto& r = *routes_;
+    if (learning_) r.history.publish_recency(keep, single_sequence, [&](auto bundle, auto expert) {
+        const auto& bank = r.banks[bundle];
+        for (const auto source : bank.sources)
+            if (source) device_.get({(source << 32) | std::uint32_t(expert), bank.device});
+    });
     if (r.history.commit(keep, single_sequence, learning_).heat_routes) adapt_routes(false);
 }
 
@@ -1057,6 +1071,16 @@ void TqCache::admit_live_routes(int device, std::size_t workspace_reserve,
     if (workspace_budget_ || prefill_ || !routes_ || !learning_ || routes_->history.pending()) return;
     if (!adapt_routes(true) && !boundary) return;
     auto& route = *routes_;
+    if (boundary) {
+        if (const auto found = stages_.find(device); found != stages_.end()) {
+            for (auto& stage : found->second.stages)
+                if (stage && (!stage->pending || stage->uploaded.ready()) &&
+                        route.admission.reuse_upload_packet(stage->host)) {
+                    stage->pending = false;
+                    stage->cursor = 0;
+                }
+        }
+    }
     const tyloi::Device target(tyloi::kCUDA, device);
     const auto* displaced = boundary && restore_displaced ? displaced_->pending(device, [&](auto key) {
         const auto* image = device_.find({key, device});
@@ -1129,7 +1153,7 @@ void TqCache::admit_live_routes(int device, std::size_t workspace_reserve,
             RoutedAdmission::Candidate candidate{bundle, expert, heat, retention.retained, {}};
             candidate.displaced = tyloi::weights::RoutedDisplacements::contains(displaced, group.sources, expert);
             candidate.refill_margin = margin;
-            if (boundary && !candidate.retained && !candidate.displaced && (!margin || heat <= margin)) continue;
+            if (boundary && !candidate.select_for_refill(restore_displaced)) continue;
             for (const auto source : group.sources) {
                 const auto key = (source << 32) | expert;
                 if (std::ranges::any_of(candidate.images, [&](const auto& image) { return image.key == key; })) continue;
@@ -1175,7 +1199,7 @@ void TqCache::admit_live_routes(int device, std::size_t workspace_reserve,
                 if (!owner) return RoutedAdmission::Backup{};
                 auto target = tyloi::cuda::from_blob(owner->payload().data(),
                     {static_cast<std::int64_t>(image.bytes)}, tyloi::TensorOptions{}.dtype(tyloi::kUInt8));
-                return RoutedAdmission::Backup{image.key, std::move(target), owner, {}};
+                return RoutedAdmission::Backup{image.key, std::move(target), owner, {}, bool(owner->pinned)};
             };
         const auto publish = [&](const auto& changes) { publication.publish(changes); };
         const auto rollback = [&](const auto&) { publication.rollback(); };
@@ -1185,7 +1209,11 @@ void TqCache::admit_live_routes(int device, std::size_t workspace_reserve,
             const auto occupied = physical_host_bytes();
             const auto physical_cap = *host_.limit() - std::min(*host_.limit(), occupied);
             const auto reusable = pinned_host_ ? pinned_host_->free_bytes() : 0;
-            return std::array{device_.available(), context->available_routed_weight_memory(workspace_reserve),
+            const auto logical = device_.available();
+            const auto new_image_room = RoutedAdmission::device_headroom(candidates, logical, [&] {
+                return context->available_routed_weight_memory(workspace_reserve);
+            });
+            return std::array{logical, new_image_room,
                 std::min(logical_host, physical_cap + reusable), routed_host_headroom(process_host_limit_), reusable};
         };
         const auto available = space();
@@ -1248,7 +1276,9 @@ void TqCache::reclaim(int device, std::size_t available_bytes, bool remember_dis
 
 std::size_t TqCache::reclaim(std::size_t bytes) {
     std::lock_guard<std::mutex> guard(mutex_);
-    return reclaim_host_locked(bytes);
+    const auto packets = routes_ ? routes_->admission.reclaim_idle_packets(bytes) : 0;
+    if (packets >= bytes) return packets;
+    return packets + reclaim_host_locked(bytes - packets);
 }
 
 std::size_t TqCache::reclaim_duplicates(std::size_t bytes) {
@@ -1366,10 +1396,18 @@ void TqCache::prime_sources(tyloi::Device target, std::size_t workspace_reserve,
             reserve_distinct_routed_sources(host_, uncovered, device_, [](const auto& key) { return key.image; });
             refresh();
         }
-        return std::min(host_.available(), routed_startup_host_room(process_host_limit_));
+        return routed_startup_host_space(host_.available(), process_host_limit_);
+    };
+    const auto pinned_room = [&] {
+        if (!pinned_host_) return std::size_t{0};
+        const auto occupied = host_accounting_->physical.load(std::memory_order_relaxed);
+        const auto budget = *host_.limit() - std::min(*host_.limit(), occupied);
+        return pinned_host_->startup_room(device, budget, process_host_limit_, host_headroom);
     };
     plan.warm(target, device_.available(),
-        [&] { return context->available_routed_weight_memory(workspace_reserve); }, host_room, materialize);
+        [&] { return context->available_routed_weight_memory(workspace_reserve); },
+        host_room, pinned_room, materialize, workspace_reserve,
+        [&](auto bytes) { reclaim_host_locked(bytes, true); });
     plan.register_routes([&](std::span<const std::uint64_t> sources, std::span<const float> heat) {
         const std::array group{sources[0], sources.size() == 3 ? sources[1] : sources[0], sources.back()};
         if (const auto bundle = register_route_group(group, device)) {
@@ -1390,7 +1428,7 @@ std::vector<std::pair<std::string,double>> TqCache::metrics() const {
     for(const auto& [key,entry]:host_.entries())
         if(covered_images.insert(key).second)covered+=entry.value->source_bytes;
     for(const auto& [_,arenas]:stages_)for(const auto& stage:arenas.stages)
-        if(stage)staging+=stage->host.size();
+        if(stage)staging+=stage->capacity();
     const auto cold=payload_bytes_>covered?payload_bytes_-covered:0;
     const auto misses=calls_-gpu_hits_;
     const auto physical = physical_host_bytes();
@@ -1473,6 +1511,7 @@ std::vector<std::pair<std::string,double>> TqCache::metrics() const {
 
 struct TqCache::ImageSources {
     tyloi::weights::RoutedSourceSnapshot<HostImage> snapshot;
+    std::vector<tyloi::encoding::TqTensor> retained;
     std::shared_ptr<const tyloi::TqTable> table;
     std::int64_t rows = 0;
     std::vector<std::size_t> missing_sizes;
@@ -1482,8 +1521,10 @@ struct TqCache::ImageSources {
 };
 
 TqCache::ImageSources TqCache::snapshot_sources(std::uint64_t source,
-        std::span<const std::int64_t> experts, int device, bool direct) {
+        std::span<const std::int64_t> experts, int device, bool direct,
+        std::vector<tyloi::encoding::TqTensor> retained) {
     ImageSources result;
+    result.retained = std::move(retained);
     const auto& bank = sources_.at(source - 1);
     result.table = bank.table;
     result.rows = bank.rows;
@@ -1491,7 +1532,8 @@ TqCache::ImageSources TqCache::snapshot_sources(std::uint64_t source,
     result.snapshot = tyloi::weights::snapshot_routed_sources<HostImage>(experts.size(), [&](std::size_t i) {
         if (experts[i] < 0 || std::uint64_t(experts[i]) >= bank.table->rows() / bank.rows)
             throw std::out_of_range("TQ routed expert ID is out of bounds");
-        return !bank.resident.empty() || device_.find({key(i), device}) != nullptr ||
+        return (!result.retained.empty() && result.retained[i].defined()) ||
+            !bank.resident.empty() || device_.find({key(i), device}) != nullptr ||
             (routes_ && routes_->admission.has_backup(key(i)));
     }, [&](std::size_t i) -> std::shared_ptr<HostImage> {
         auto* found = host_.find(key(i));
@@ -1550,14 +1592,51 @@ void TqCache::prepare_graph_layer(const std::array<std::uint64_t, 3>& sources,
     std::array<ImageSources, 3> prepared;
     {
         std::lock_guard lock(mutex_);
-        for (std::size_t role = 0; role < sources.size(); ++role)
-            prepared[role] = snapshot_sources(sources[role], experts, device, arena != nullptr);
+        if (arena && arena->slots) {
+            std::vector<tyloi::weights::RoutedUploadSlots::Request> requests;
+            requests.reserve(experts.size() * sources.size());
+            for (std::size_t role = 0; role < sources.size(); ++role) {
+                const auto& bank = sources_.at(sources[role] - 1);
+                for (const auto expert : experts) {
+                    const auto key = (std::uint64_t(role) << 32) | std::uint32_t(expert);
+                    requests.push_back({key, device_bytes(bank.image_bytes.at(expert))});
+                }
+            }
+            arena->slots->plan(std::move(requests), 0, arena->image.nbytes(), device_alignment);
+        }
+        std::unordered_map<std::int64_t, std::size_t> previous;
+        if (arena && arena->slots)
+            for (std::size_t i = 0; i < arena->previous_experts.size(); ++i)
+                previous.emplace(arena->previous_experts[i], i);
+        for (std::size_t role = 0; role < sources.size(); ++role) {
+            std::vector<tyloi::encoding::TqTensor> retained;
+            if (arena && arena->slots && !previous.empty()) {
+                retained.resize(experts.size());
+                for (std::size_t i = 0; i < experts.size(); ++i) {
+                    const auto key = (std::uint64_t(role) << 32) | std::uint32_t(experts[i]);
+                    auto* slot = arena->slots->find(key);
+                    if (!slot || !slot->available) continue;
+                    const auto found = previous.find(experts[i]);
+                    if (found != previous.end() && found->second < weights[role].size()) {
+                        const auto& weight = weights[role][found->second];
+                        if (weight.storage() == arena->image.storage() &&
+                                weight.byte_offset() == arena->image.byte_offset() + slot->offset) {
+                            retained[i] = weight;
+                            continue;
+                        }
+                    }
+                    slot->available = false;
+                }
+            }
+            prepared[role] = snapshot_sources(sources[role], experts, device, arena != nullptr, std::move(retained));
+        }
     }
     tyloi::weights::prepare_routed_projections(sources.size(), [&](std::size_t role) {
         auto& source = prepared[role];
         if (std::find(sources.begin(), sources.begin() + role, sources[role]) == sources.begin() + role)
             read_sources(source, experts);
         std::lock_guard lock(mutex_);
+        if (arena) arena->role = role;
         weights[role] = get_locked(sources[role], experts.data(), experts.size(), device, true, arena, admit, &source);
     }, publish);
 }
@@ -1610,7 +1689,8 @@ std::vector<::tyloi::encoding::TqTensor> TqCache::get_locked(std::uint64_t sourc
     fetch_ms_ += prepared->read_ms;
     if (prefetched.size() > 1) ++source_batches_;
     const bool prefill = tyloi::weights::PrefillExpertResidency::active();
-    const bool preserve_residents = arena || prefill;
+    const bool speculative = routes_ && routes_->history.pending();
+    const bool preserve_residents = arena || prefill || speculative;
     std::vector<std::shared_ptr<HostImage>> prepared_images(prefetched.size());
     const auto resources=tq_->get(device);
     std::vector<::tyloi::encoding::TqTensor> result;result.reserve(count);
@@ -1634,7 +1714,7 @@ std::vector<::tyloi::encoding::TqTensor> TqCache::get_locked(std::uint64_t sourc
     const auto key=(source<<32)|expert;
     const DeviceKey device_key{key,device};
     if(demand)++calls_;
-    const auto* resident = prefill ? device_.find(device_key) : device_.get(device_key);
+    const auto* resident = prefill || speculative ? device_.find(device_key) : device_.get(device_key);
     if(resident) {
         const bool pending = resident->uploaded->pending(query_events);
         if (arena) arena->pending |= pending;
@@ -1649,6 +1729,14 @@ std::vector<::tyloi::encoding::TqTensor> TqCache::get_locked(std::uint64_t sourc
         if(demand)++gpu_hits_;
         result.push_back(resident->weight);
         if(demand && (calls_&4095)==0)report();
+        continue;
+    }
+    if (!prepared->retained.empty() && prepared->retained[index].defined()) {
+        auto& weight = prepared->retained[index];
+        if (auto* profile = tyloi::cuda::routed_replay_profile)
+            profile->reused_payload_bytes += weight.image().nbytes();
+        result.push_back(std::move(weight));
+        if (demand && (calls_&4095)==0) report();
         continue;
     }
     const auto fetch_started=std::chrono::steady_clock::now();
@@ -1670,78 +1758,112 @@ std::vector<::tyloi::encoding::TqTensor> TqCache::get_locked(std::uint64_t sourc
             auto wire = batch_index < prefetched.size() ? std::move(prefetched[batch_index]) :
                 table.slice_rows(std::uint64_t(expert)*out,std::uint64_t(expert+1)*out);
             const auto image_bytes = tq_image_bytes(tyloi::TqLayout(wire.data(), wire.size()));
-            tyloi::weights::reserve_distinct_routed_sources(host_, std::min(image_bytes, *host_.limit()),
-                device_, [](const auto& key) { return key.image; });
-            reserve_host_locked(wire.size());
+            const bool transient = tyloi::weights::use_temporary_prefill_source(arena && prefill,
+                image_bytes, process_host_limit_);
+            if (!transient) {
+                tyloi::weights::reserve_distinct_routed_sources(host_, std::min(image_bytes, *host_.limit()),
+                    device_, [](const auto& key) { return key.image; });
+                reserve_host_locked(wire.size());
+            }
             source_bytes_ += wire.size();
             ++source_reads_;
             image = load_host_image(device, wire, true, !preserve_residents, host_headroom);
-            tyloi::weights::reserve_distinct_routed_sources(host_, std::min(image->size, *host_.limit()),
-                device_, [](const auto& key) { return key.image; });
-            host_.reserve(image->size);
-            reserve_host_headroom_locked(host_headroom);
-            if (admit_host_locked(host_headroom)) host_.put(key, image, image->size);
+            if (auto* profile = tyloi::cuda::routed_replay_profile) profile->source_bytes += wire.size();
+            if (!transient) {
+                tyloi::weights::reserve_distinct_routed_sources(host_, std::min(image->size, *host_.limit()),
+                    device_, [](const auto& key) { return key.image; });
+                host_.reserve(image->size);
+                reserve_host_headroom_locked(host_headroom);
+                if (admit_host_locked(host_headroom)) host_.put(key, image, image->size);
+            }
             if (batch_index < prefetched.size()) prepared_images[batch_index] = image;
         }
     }
     fetch_ms_+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-fetch_started).count();
     const auto needed=image->size;
     const auto capacity=device_bytes(needed);
-    const bool cacheable = allow_admission && !arena && (preserve_residents
+    const bool cacheable = allow_admission && !arena && !speculative && (preserve_residents
         ? capacity <= device_.available() : reserve_device(capacity, device));
     // The local image owns the upload source; its RAM slot can hold a GPU victim.
     if(cacheable)host_.erase(key);
     ::tyloi::DenseTensor storage;
+    tyloi::weights::RoutedUploadSlots::Slot* placement = nullptr;
+    std::size_t offset = 0;
     if (arena) {
-        if (arena->used > arena->image.nbytes() || capacity > arena->image.nbytes() - arena->used)
-            throw std::logic_error("TQ expert images exceed the upload arena");
-        storage = arena->image.narrow(0, arena->used, capacity);
-        arena->used += capacity;
+        if (arena->slots) {
+            placement = arena->slots->find((std::uint64_t(arena->role) << 32) | expert);
+            if (!placement || placement->bytes != capacity)
+                throw std::logic_error("TQ expert upload size differs from the planned image");
+            offset = placement->offset;
+        } else {
+            offset = arena->used;
+            if (offset > arena->image.nbytes() || capacity > arena->image.nbytes() - offset)
+                throw std::logic_error("TQ expert images exceed the upload arena");
+            arena->used += capacity;
+        }
+        storage = arena->image.narrow(0, offset, capacity);
     } else {
         const tyloi::cuda::RoutedWeightAllocationScope allocation(cacheable || !preserve_residents);
         storage = ::tyloi::cuda::empty({static_cast<std::int64_t>(capacity)},
             ::tyloi::TensorOptions().device(::tyloi::Device(::tyloi::kCUDA,device)).dtype(::tyloi::kUInt8));
     }
     auto weight=tq_view(storage.narrow(0,0,needed),image->layout,table.width());
-    if (arena) arena->pending = true;
+    if (auto* profile = tyloi::cuda::routed_replay_profile) profile->record_upload(&bank, expert, needed);
     if (image->pinned && query_events) {
-        if(!uploaded) uploaded = tyloi::cuda::make_graph_resource<Upload>(stream.stream());
-        if(transfer==host_transfers_.end()) {
-            host_transfers_.emplace_back();transfer=std::prev(host_transfers_.end());transfer->ready=uploaded;
-        }
-        // A host-cache eviction must not release a block still consumed
-        // by asynchronous DMA. One event retains the whole call's images.
-        transfer->images.push_back(image);
         const auto started=std::chrono::steady_clock::now();
-        if (dma_mode) {
-            direct_copies.push_back({storage.data_ptr(), image->payload().data(), image->size});
-            direct_aliases.push_back(reinterpret_cast<CUdeviceptr>(image->pinned->mapped_data()));
-            ++direct_ranges;
+        if (arena && arena->record_copy && image->pinned->mapped_data()) {
+            arena->record_copy(image->pinned->mapped_data(), storage.data_ptr(), needed, image);
         } else {
-            TYLOINFER_CUDA_CHECK(cudaMemcpyAsync(storage.data_ptr(), image->payload().data(), image->size,
-                cudaMemcpyHostToDevice, stream.stream()));
+            if (arena) arena->pending = true;
+            if (auto* profile = tyloi::cuda::routed_replay_profile) profile->upload_bytes += image->size;
+            if (!uploaded) uploaded = tyloi::cuda::make_graph_resource<Upload>(stream.stream());
+            if (transfer == host_transfers_.end()) {
+                host_transfers_.emplace_back();
+                transfer = std::prev(host_transfers_.end());
+                transfer->ready = uploaded;
+            }
+            // The DMA event keeps host images alive if the cache evicts them meanwhile.
+            transfer->images.push_back(image);
+            if (dma_mode) {
+                direct_copies.push_back({storage.data_ptr(), image->payload().data(), image->size});
+                direct_aliases.push_back(reinterpret_cast<CUdeviceptr>(image->pinned->mapped_data()));
+                ++direct_ranges;
+            } else {
+                TYLOINFER_CUDA_CHECK(cudaMemcpyAsync(storage.data_ptr(), image->payload().data(), image->size,
+                    cudaMemcpyHostToDevice, stream.stream()));
+            }
         }
         transfer_bytes_+=image->size;direct_transfer_bytes_+=image->size;
         upload_submit_ms_+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();
     } else if (arena && arena->host.defined()) {
         const auto started = std::chrono::steady_clock::now();
-        const auto offset = arena->used - capacity;
         if (offset > arena->host.nbytes() || needed > arena->host.nbytes() - offset)
             throw std::logic_error("TQ expert images exceed the pinned upload packet");
         auto* source = arena->host.data_ptr<std::uint8_t>() + offset;
         std::memcpy(source, image->payload().data(), needed);
-        if (dma_mode && arena->packet) {
+        if (arena->record_copy && arena->packet) {
+            arena->record_copy(arena->packet->mapped_host() + offset, storage.data_ptr(), needed, {});
+        } else if (dma_mode && arena->packet) {
+            arena->pending = true;
+            if (auto* profile = tyloi::cuda::routed_replay_profile) profile->upload_bytes += needed;
             const auto* alias = arena->packet->mapped_host() + offset;
             direct_copies.push_back({storage.data_ptr(), source, needed});
             direct_aliases.push_back(reinterpret_cast<CUdeviceptr>(alias));
         } else {
+            arena->pending = true;
+            if (auto* profile = tyloi::cuda::routed_replay_profile) profile->upload_bytes += needed;
             TYLOINFER_CUDA_CHECK(cudaMemcpyAsync(storage.data_ptr(), source, needed,
                 cudaMemcpyHostToDevice, stream.stream()));
         }
         transfer_bytes_ += needed;
         upload_submit_ms_ += std::chrono::duration<double,std::milli>(
             std::chrono::steady_clock::now() - started).count();
-    } else upload(storage, image->payload());
+    } else {
+        if (arena) arena->pending = true;
+        upload(storage, image->payload());
+        if (auto* profile = tyloi::cuda::routed_replay_profile) profile->upload_bytes += needed;
+    }
+    if (placement) placement->available = true;
     if(cacheable) {
         if(!uploaded) uploaded = tyloi::cuda::make_graph_resource<Upload>(stream.stream());
         device_.put(device_key,DeviceEntry{weight,uploaded,image->source_bytes,capacity},capacity,preserve_residents);

@@ -8,19 +8,24 @@ namespace tyloi::cuda {
 // replay reader lease. The CPU partition and device snapshot use one decision.
 class RoutedGraphResident {
 public:
-    RoutedGraphResident(std::int64_t experts, std::size_t view_bytes, bool wait_for_uploads)
+    RoutedGraphResident(std::int64_t experts, std::size_t view_bytes, bool wait_for_uploads, bool cache_views = false)
         : experts_(experts), view_bytes_(view_bytes) {
         const auto signal_stride = wait_for_uploads ? sizeof(std::uint64_t) : 0;
         if (experts <= 0 || !view_bytes || view_bytes > std::size_t(INT64_MAX - 1) - signal_stride ||
-                std::size_t(experts) > std::size_t(INT64_MAX - 7) / (view_bytes + 1 + signal_stride))
+                std::size_t(experts) > std::size_t(INT64_MAX - 15) / (view_bytes + 1 + signal_stride))
             throw std::invalid_argument("invalid routed resident view table");
         const auto bytes = experts * static_cast<std::int64_t>(view_bytes);
         ready_offset_ = (bytes + experts + 7) & ~std::int64_t{7};
-        host_ = cuda::empty({ready_offset_ + experts * static_cast<std::int64_t>(signal_stride)},
+        const auto views_end = ready_offset_ + experts * static_cast<std::int64_t>(signal_stride);
+        host_ = cuda::empty({views_end + (cache_views ? 8 : 0)},
             TensorOptions{}.device(kCPU).dtype(kUInt8).pinned_memory(true));
         void* mapped = nullptr;
         TYLOINFER_NATIVE_CUDA_CHECK(cudaHostGetDevicePointer(&mapped, host_.data_ptr(), 0));
         mapped_ = static_cast<const std::uint8_t*>(mapped);
+        if (cache_views) {
+            generation_offset_ = views_end;
+            *reinterpret_cast<std::uint64_t*>(host_.data_ptr<std::uint8_t>() + generation_offset_) = 0;
+        }
         snapshot.bind_ready_map({host_.data_ptr<std::uint8_t>() + bytes, static_cast<std::size_t>(experts_)});
         if (wait_for_uploads) {
             signals_ = reinterpret_cast<std::uint64_t*>(host_.data_ptr<std::uint8_t>() + ready_offset_);
@@ -45,10 +50,13 @@ public:
         return signals_ ? reinterpret_cast<const std::uint64_t*>(mapped_ + ready_offset_) : nullptr;
     }
 
-    void publish_uploads() {
-        // CUDA event publication only proves host submission. The captured
-        // consumers wait on the original DMA words of the experts they use.
-        for (const auto& upload : snapshot.uploads()) (void)upload->wait_recorded();
+    const std::uint64_t* mapped_generation() const {
+        return generation_offset_ ? reinterpret_cast<const std::uint64_t*>(mapped_ + generation_offset_) : nullptr;
+    }
+
+    void publish_generation() {
+        if (generation_offset_)
+            *reinterpret_cast<std::uint64_t*>(host_.data_ptr<std::uint8_t>() + generation_offset_) = snapshot.generation();
     }
 
     weights::RoutedResidentSnapshot snapshot;
@@ -59,6 +67,7 @@ private:
     std::int64_t experts_;
     std::size_t view_bytes_;
     std::int64_t ready_offset_ = 0;
+    std::int64_t generation_offset_ = 0;
     std::uint64_t* signals_ = nullptr;
 };
 

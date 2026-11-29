@@ -80,6 +80,8 @@ struct PrefillProgress {
     MfqPrefillTiming timing;
     // Prompt state is ready for caching before decode timing starts.
     bool session_boundary = false;
+    // The generator can publish the first delta without another execution step.
+    bool first_delta_ready = false;
 };
 using OutputDelta = TokenOutput;
 struct UsageUpdate { std::size_t prompt_tokens = 0, completion_tokens = 0; };

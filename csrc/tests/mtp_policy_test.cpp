@@ -118,6 +118,76 @@ int main() {
         require(current.maximum()==7);
     }
     {
+        using Clock = v1::BatchDepthPolicy::Clock;
+        for (const auto length : {160, 1600}) {
+            v1::BatchDepthPolicy policy({"one", "two", "three", "four"}, 3);
+            Clock::time_point now{};
+            std::array<bool, 4> tried{};
+            int remaining = length;
+            while (remaining > 0) {
+                policy.set_probe_horizon(remaining);
+                const auto depth = policy.depth();
+                const bool capture = depth && !tried[depth];
+                const auto start = now;
+                now += std::chrono::milliseconds(capture ? 350 : depth ? 17 + 10 * depth : 17);
+                tried[depth] = true;
+                const std::array<int, 4> accepted{depth, depth, depth, depth};
+                policy.observe(depth, accepted, start, now, !capture, false);
+                remaining -= depth + 1;
+            }
+            require(tried[0] && tried[1]);
+            require(tried[2] == (length > 160));
+            require(tried[3] == (length > 160));
+        }
+    }
+    {
+        using Clock = v1::BatchDepthPolicy::Clock;
+        const auto test = [](int length, int plain_ms, int wide_ms, int setup_ms,
+                             std::array<int, 4> wide_accepts, int released_plain_ms = 0) {
+            v1::BatchDepthPolicy policy({"one", "two", "three", "four"}, 7);
+            Clock::time_point now{};
+            std::array<int, 8> tried{};
+            bool released_before_parking = false;
+            int remaining = length;
+            while (remaining > 0) {
+                policy.set_probe_horizon(remaining, 7);
+                const auto depth = policy.depth(remaining - 1);
+                if (!policy.remaining() && policy.can_release_verification_workspace()) {
+                    require(depth == 0);
+                    if (!released_before_parking && released_plain_ms) policy.verification_workspace_released();
+                    released_before_parking = true;
+                }
+                const bool cold = depth && !tried[depth];
+                ++tried[depth];
+                const auto start = now;
+                const auto ordinary = released_before_parking && released_plain_ms ? released_plain_ms : plain_ms;
+                const auto ms = depth == 0 ? ordinary : depth == 7 ? wide_ms : 17 + 4 * depth;
+                now += std::chrono::milliseconds(ms + (cold ? setup_ms : 0));
+                auto accepted = wide_accepts;
+                for (auto& count : accepted) count = std::min(count, depth);
+                policy.observe(depth, accepted, start, now, !cold, false);
+                remaining -= 1 + *std::min_element(accepted.begin(), accepted.end());
+            }
+            return std::pair{tried, released_before_parking};
+        };
+        const auto [flash, flash_recheck] = test(80, 47, 350, 1100, {1, 2, 3, 4});
+        require(flash_recheck && flash[0] && flash[7] == 3 &&
+            std::count(flash.begin() + 1, flash.end() - 1, 0) == 6);
+        const auto [too_wide, too_wide_recheck] = test(80, 39, 414, 1100, {7, 7, 7, 7});
+        require(too_wide_recheck && too_wide[0] && too_wide[7] == 2 &&
+            std::count(too_wide.begin() + 1, too_wide.end() - 1, 0) == 6);
+        const auto [retired, retired_recheck] = test(80, 45, 485, 1380, {1, 2, 3, 4}, 145);
+        require(retired_recheck && retired[0] && retired[7] == 2 &&
+            std::count(retired.begin() + 1, retired.end() - 1, 0) == 6);
+        const auto [dense, dense_recheck] = test(160, 16, 56, 180, {2, 3, 3, 4});
+        require(!dense_recheck);
+        require(dense[0] && dense[7] && dense[3]);
+        require(!dense[5] && !dense[6]);
+        const auto [high_acceptance, high_recheck] = test(80, 16, 45, 180, {7, 7, 7, 7});
+        require(!high_recheck && high_acceptance[0] && high_acceptance[7] > 4 &&
+            std::count(high_acceptance.begin() + 1, high_acceptance.end() - 1, 0) == 6);
+    }
+    {
         // Only the first draft has any acceptance. A few deep failures must
         // replace the initial prior rather than making unused rows look free.
         v1::BatchDepthPolicy policy({"one"},3);
@@ -594,6 +664,18 @@ int main() {
             else policy.observe(policy.depth(), policy.depth(), policy.depth() ? 21.0 : 20.0);
         }
         require(!policy.parked() && policy.depth() > 0);
+    }
+    {
+        AdaptivePolicy policy(3);
+        for (int cycle = 0; cycle < 64 && !policy.parked(); ++cycle) {
+            const auto depth = policy.depth();
+            if (depth) policy.observe(depth, 0, 100.0);
+            else policy.observe_plain(20.0);
+        }
+        require(policy.measured_cycle_ms(0).value_or(0) == 20.0);
+        require(policy.parked());
+        for (int token = 0; token < 128; ++token) policy.observe_plain(20.0);
+        require(policy.reentries() == 1 && policy.depth() > 0);
     }
     {
         DepthController latency(3,nullptr,7.0,1.15,true,60.0);

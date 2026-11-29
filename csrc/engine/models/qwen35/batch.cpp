@@ -215,9 +215,11 @@ Tensor Batch::decode(std::span<const BatchRow> rows,Tensor ids,const Tensor&) {
     if (!(!states.empty() && ids.dim()==2 && ids.size(0)==std::int64_t(states.size()) && ids.size(1)==1))
         throw std::runtime_error("invalid Qwen batch decode rows");
     std::vector<ForwardRow> inputs;
-    for (std::size_t i=0;i<states.size();++i) {
+    for (const auto& row : rows) if (row.eligible) {
+        const auto i = inputs.size();
         models::Input input;
         input.ids=ops::slice(ids,0,i,i+1);
+        input.raw_hidden = row.raw_output;
         inputs.push_back({states[i],std::move(input)});
     }
     auto options=config_.forward;

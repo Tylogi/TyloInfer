@@ -9,6 +9,7 @@
 #include <limits>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace tyloi::models {
@@ -32,8 +33,12 @@ struct DecisionSpec {
     DecisionAttention attention = DecisionAttention::causal;
     double temperature = 1.0;
     std::array<double, 3> primitive_temperatures{1.0, 1.0, 1.0};
+    std::vector<std::pair<std::size_t, double>> question_temperatures;
     std::optional<std::size_t> max_tokens;
     bool vocabulary_readout = false;
+    bool question_header = false;
+
+    double temperature_for(std::string_view primitive, std::size_t questions) const;
 };
 
 std::optional<DecisionSpec> decision_spec(const ModelSource& source);

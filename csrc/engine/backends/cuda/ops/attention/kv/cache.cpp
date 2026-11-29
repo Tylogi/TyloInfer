@@ -3,6 +3,13 @@
 #include "engine/backends/cuda/ops/attention/kv/launch.h"
 #include "engine/backends/cuda/ops/attention/kv/paged.h"
 #include "engine/backends/cuda/executor/executor.h"
+#include "engine/backends/cuda/executor/graph/window.h"
+#include "engine/backends/cuda/native/branches.h"
+#include "engine/backends/cuda/native/tensor/pinned_copy.h"
+#include "components/error.h"
+
+#include <array>
+#include <limits>
 
 #include <stdexcept>
 #include <optional>
@@ -11,6 +18,76 @@
 using ::tyloi::indexing::Slice;
 
 namespace tyloi::cuda {
+
+struct ops::KvReadAhead::Impl {
+    std::shared_ptr<SideBranch> branch;
+    StreamHandle compute;
+    std::array<DenseTensor, 2> slots;
+    std::size_t next = 0;
+    std::optional<SideBranch::Scope> copy;
+    std::vector<DenseTensor> pending;
+};
+
+ops::KvReadAhead::KvReadAhead(Device device, std::size_t slot_bytes) {
+    auto* window = DecodeWindow::recording();
+    if (!window || !slot_bytes) return;
+    if (slot_bytes > std::size_t(std::numeric_limits<std::int64_t>::max()))
+        throw std::overflow_error("KV staging capacity exceeds tensor limits");
+    auto state = std::make_unique<Impl>();
+    state->compute = current_stream(device.index);
+    const auto options = TensorOptions{}.device(device).dtype(kUInt8);
+    try {
+        for (auto& slot : state->slots) slot = tyloi::cuda::empty({std::int64_t(slot_bytes)}, options);
+    } catch (const MfqResourceExhausted&) {
+        return;
+    }
+    static const char identity = 0;
+    state->branch = window->workspace<SideBranch>(&identity, [&] {
+        const DeviceGuard guard(device.index);
+        return std::make_shared<SideBranch>(device.index);
+    });
+    auto pool = state->branch->pool();
+    window->prepare_branch_stream(state->branch->stream(), pool);
+    state->branch->retain_pool(pool);
+    impl_ = std::move(state);
+}
+
+ops::KvReadAhead::~KvReadAhead() = default;
+
+void ops::KvReadAhead::submit(std::span<const DenseTensor> sources) {
+    auto& state = *impl_;
+    if (state.copy) throw std::logic_error("KV staging already in progress");
+    const auto& slot = state.slots[state.next];
+    std::size_t offset = 0;
+    state.pending.reserve(sources.size());
+    for (const auto& input : sources) {
+        if (!input.is_cpu() || !input.is_pinned() || !input.is_contiguous())
+            throw std::invalid_argument("KV read-ahead requires contiguous pinned backing");
+        offset = (offset + 15) & ~std::size_t{15};
+        if (offset > slot.nbytes() || input.nbytes() > slot.nbytes() - offset)
+            throw std::invalid_argument("KV read-ahead exceeds the slot capacity");
+        state.pending.emplace_back(slot.storage(),
+            make_contiguous_view(nullptr, input.sizes(), input.scalar_type(), slot.device()), offset);
+        offset += input.nbytes();
+    }
+    state.copy.emplace(*state.branch, state.compute);
+    state.copy->submit([&](const StreamHandle&) -> DenseTensor {
+        tyloi::cuda::copy_pinned_batch(state.pending, sources);
+        return {};
+    });
+}
+
+std::vector<DenseTensor> ops::KvReadAhead::take(int layer) {
+    auto& state = *impl_;
+    auto* window = DecodeWindow::recording();
+    window->mark(layer, "kv_copy_wait_begin");
+    state.copy->join(state.slots[state.next]);
+    window->mark(layer, "kv_copy_wait_end");
+    state.copy.reset();
+    state.next ^= 1;
+    return std::exchange(state.pending, {});
+}
+
 
 std::pair<tyloi::DenseTensor, tyloi::DenseTensor> ops::append_kv(
         tyloi::state::KvView cache, tyloi::DenseTensor key, tyloi::DenseTensor value,

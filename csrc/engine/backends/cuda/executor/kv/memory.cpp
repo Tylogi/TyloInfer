@@ -3,6 +3,7 @@
 #include "engine/memory/budget.h"
 #include "engine/generation/prefill/budget.h"
 #include "engine/weights/cache/cache.h"
+#include "components/error.h"
 #include "engine/backends/cuda/executor/options.h"
 #include "engine/backends/cuda/executor/qsa/tq_cache.h"
 #include "engine/backends/cuda/executor/qsa/ram_cache.h"
@@ -35,6 +36,11 @@ std::size_t setting(const char* name, std::size_t fallback) {
 
 engine::KvOptions kv_memory_options() {
     engine::KvOptions o;
+    if (const auto* p = tyloi::cuda::env_lookup("TYLOINFER_KV_DTYPE"); p && *p) {
+        const std::string dtype = p;
+        if (dtype == "int8" || dtype == "q8") o.relative_kv_int8 = true;
+        else if (dtype != "fp16") throw std::invalid_argument("invalid raw KV dtype");
+    }
     if (const auto* p=tyloi::cuda::env_lookup("TYLOINFER_KV_PLACEMENT")) o.placement=p;
     if (o.placement!="auto" && o.placement!="auto_ssd" && o.placement!="vram" && o.placement!="ram")
         throw std::invalid_argument("invalid KV placement");
@@ -69,7 +75,7 @@ KvMemoryManager::KvMemoryManager(engine::KvOptions options):options_(std::move(o
     if (!options_.ram_preallocated && options_.placement!="auto_ssd")
         throw std::invalid_argument("kv_ssd_required: disabling RAM preallocation requires SSD KV");
 }
-std::shared_ptr<CompactQsaAllocation> KvMemoryManager::register_compact_index(std::size_t bytes) {
+std::shared_ptr<CompactQsaAllocation> KvMemoryManager::register_compact_index(Device device, std::size_t bytes) {
     std::size_t required=bytes;
     for(auto it=compact_indexes_.begin();it!=compact_indexes_.end();) {
         if(const auto index=it->lock()) {
@@ -79,9 +85,46 @@ std::shared_ptr<CompactQsaAllocation> KvMemoryManager::register_compact_index(st
     }
     if(options_.gpu_budget && required>options_.gpu_budget)
         throw std::runtime_error("kv_budget_below_indexer: VRAM KV budget must cover the complete target indexer cache");
-    auto index=std::make_shared<CompactQsaAllocation>(CompactQsaAllocation{bytes,{}});
+    auto index=std::make_shared<CompactQsaAllocation>(CompactQsaAllocation{device,bytes,{}});
     compact_indexes_.push_back(index);
     return index;
+}
+std::size_t KvMemoryManager::spill_compact_indexes(Device device, std::size_t bytes) {
+    const auto* forced = env_lookup("TYLOINFER_QSA_CPU_INDEXER");
+    if (!bytes || compact_indexes_.empty() || options_.placement == "vram" || options_.gpu_budget ||
+            (forced && *forced)) return 0;
+    const DeviceGuard guard(device.index);
+    int mapped = 0, unified = 0;
+    TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&mapped, cudaDevAttrCanMapHostMemory, device.index));
+    TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&unified, cudaDevAttrUnifiedAddressing, device.index));
+    if (!mapped || !unified) return 0;
+    auto remaining_ram = engine::available_kv_ram(options_);
+    if (options_.ram_limit_set) {
+        for (const auto& [name, used] : metrics()) if (name == "kv_memory_ram_bytes") {
+            remaining_ram = std::min(remaining_ram,
+                options_.ram_limit - std::min(options_.ram_limit, std::size_t(used)));
+            break;
+        }
+    }
+    std::size_t moved = 0;
+    for (const auto& weak : compact_indexes_) {
+        const auto index = weak.lock();
+        if (!index || index->device != device || !index->index_bytes || index->index_bytes > remaining_ram) continue;
+        const auto cache = index->cache.lock();
+        if (!cache || !cache->ram() || cache->host_indexer_bytes()) continue;
+        try {
+            cache->relocate_indexer(true);
+        } catch (const MfqResourceExhausted&) {
+            break;
+        }
+        moved += index->index_bytes;
+        remaining_ram -= index->index_bytes;
+        if (moved >= bytes) break;
+    }
+    if (moved && env_flag("TYLOINFER_TRACE_QSA_TQ", false))
+        std::cerr << "native_qsa_indexer_spill device=" << device.index
+            << " requested_bytes=" << bytes << " moved_bytes=" << moved << '\n';
+    return moved;
 }
 std::shared_ptr<PackedKvAllocation> KvMemoryManager::add_packed(PackedKvLayout layout) {
     if (ready_ || !packed_.expired()) throw std::logic_error("packed KV layout must be registered once before finalization");
@@ -91,6 +134,11 @@ std::shared_ptr<PackedKvAllocation> KvMemoryManager::add_packed(PackedKvLayout l
     auto allocation = std::make_shared<PackedKvAllocation>(PackedKvAllocation{layout, {}});
     packed_ = allocation;
     return allocation;
+}
+
+void KvMemoryManager::bind_budget(engine::Budget* budget) {
+    budget_ = budget;
+    if (offload_) offload_->bind_budget(budget);
 }
 
 void KvMemoryManager::finalize_packed(PackedKvAllocation& allocation, weights::Cache& cache,
@@ -318,7 +366,7 @@ void KvMemoryManager::finalize(tyloi::weights::Cache& cache, std::size_t minimum
     // Reserve shared decode I/O buffers before sizing the expert arenas.
     // Graph capture must not discover a large workspace after admission.
     if(offload_ && (!stream_graphs || stream_graphs[0]!='0'))for(auto& weak:allocations_)if(auto a=weak.lock()) {
-        if(a->selected_columns)offload_->gather_workspace(8*a->selected_columns,
+        if(a->selected_columns)a->graph_gather_=offload_->gather_workspace(8*a->selected_columns,
             a->layout.heads*(a->layout.key_width+a->layout.value_width),a->options.scalar_type(),a->layout.heads,a->layout.key_width);
     }
     ready_=true;
@@ -389,10 +437,9 @@ std::vector<std::pair<std::string,double>> KvMemoryManager::metrics() const {
         const auto cache=index->cache.lock();
         if(!cache)continue;
         compact=true;
-        gpu+=index->index_bytes;
-        capacity+=index->index_bytes;
         const auto host_index=cache->host_indexer_bytes();
-        capacity+=host_index;
+        if(!host_index)gpu+=index->index_bytes;
+        capacity+=std::max(index->index_bytes,host_index);
         indexer_ram+=host_index;
         if(const auto memory=cache->ram_memory()) {
             compact_ram=true;

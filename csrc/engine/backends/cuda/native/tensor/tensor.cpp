@@ -162,6 +162,25 @@ void copy_contiguous_cpu(DenseTensor& destination, const DenseTensor& source) {
     }
     const auto source_width = scalar_size(source.scalar_type());
     const auto destination_width = scalar_size(destination.scalar_type());
+    if (destination.scalar_type() == source.scalar_type() && destination.sizes() == source.sizes() &&
+            destination.storage() != source.storage()) {
+        // Slice copies often have contiguous inner dimensions and different outer strides.
+        std::int64_t run = 1;
+        for (auto axis = source.dim(); axis-- > 0;) {
+            if (source.size(axis) == 1) continue;
+            if (source.stride(axis) != run || destination.stride(axis) != run) break;
+            run *= source.size(axis);
+        }
+        if (run > 1) {
+            for (std::int64_t linear = 0; linear < source.numel(); linear += run) {
+                const auto from = host::offset(source.view_descriptor(), linear);
+                const auto to = host::offset(destination.view_descriptor(), linear);
+                std::memcpy(static_cast<std::byte*>(destination.data_ptr()) + to * destination_width,
+                    static_cast<const std::byte*>(source.data_ptr()) + from * source_width, run * source_width);
+            }
+            return;
+        }
+    }
     for (std::int64_t linear = 0; linear < source.numel(); ++linear) {
         const auto source_offset = host::offset(source.view_descriptor(), linear);
         const auto destination_offset = host::offset(destination.view_descriptor(), linear);

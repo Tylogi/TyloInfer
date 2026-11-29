@@ -110,6 +110,7 @@ struct Model : tyloi::models::CausalModel {
         const std::vector<std::int64_t>& tokens, const MfqMultimodalInput& media,
         tyloi::models::State& state) const override;
     ::tyloi::Tensor forward(tyloi::models::Input input, tyloi::models::State& state, const tyloi::models::ForwardOptions& options = {}) const override;
+    models::PrefillPlan prefill_plan(const models::State&, const models::PrefillOptions&) const override;
     StepSequence<models::Prefill> prefill(models::Input, models::State&,
         const models::ForwardOptions&, const models::PrefillOptions&) const override;
     StepSequence<models::Decoded> decode(models::Input, models::State&,

@@ -21,6 +21,8 @@ struct mfq_fattn_runtime_input {
     const half2* hot_values = nullptr;
     const int32_t* hot_mapping = nullptr;
     const int32_t* cold_mapping = nullptr;
+    int causal_first_row = 0;
+    int causal_ring_capacity = 0;
 };
 
 // Config options for the MMA kernel.
@@ -434,6 +436,12 @@ static __device__ __forceinline__ const half2* mfq_fattn_row_source(
     }
 }
 
+static __device__ __forceinline__ int mfq_fattn_implicit_row(int row, int live, int first, int ring) {
+    if (row >= live) return 0;
+    const int before_wrap = ring - first;
+    return ring && row >= before_wrap ? row - before_wrap : row + first;
+}
+
 template<int stride_tile, bool swizzled, int nwarps, int nbatch_fa,
          bool use_cp_async, bool oob_check,
          bool use_indirect = false, bool use_hot = false, bool resolved_hot = false>
@@ -442,7 +450,8 @@ static __device__ __forceinline__ void flash_attn_ext_f16_load_tile(
         const int D2, const int stride_KV, const int i_sup,
         const int * const __restrict__ row_indices = nullptr,
         const int implicit_row_start = 0,
-        const int implicit_row_count = 0, const half2* hot = nullptr, const int32_t* mapping = nullptr, const int32_t* cold_mapping = nullptr) {
+        const int implicit_row_count = 0, const half2* hot = nullptr, const int32_t* mapping = nullptr,
+        const int32_t* cold_mapping = nullptr, int first_row = 0, int ring_capacity = 0) {
     static_assert(!resolved_hot || (use_hot && use_indirect),"physical row descriptors require indirect hot KV");
     constexpr int warp_size = ggml_cuda_get_physical_warp_size();
     // K/V data is loaded with decreasing granularity for D for better memory bandwidth.
@@ -476,7 +485,7 @@ static __device__ __forceinline__ void flash_attn_ext_f16_load_tile(
 
                 const int implicit_row = implicit_row_start + i;
                 const int row = use_indirect ? (row_indices ? row_indices[i]
-                    : (implicit_row < implicit_row_count ? implicit_row : 0)) :
+                    : mfq_fattn_implicit_row(implicit_row, implicit_row_count, first_row, ring_capacity)) :
                     (implicit_row_count>0 && implicit_row>=implicit_row_count ? -implicit_row_start : i);
                 const half2* source_row=mfq_fattn_row_source<use_hot,resolved_hot>(KV,hot,mapping,cold_mapping,row,stride_KV);
 
@@ -522,7 +531,7 @@ static __device__ __forceinline__ void flash_attn_ext_f16_load_tile(
                 const bool valid = !oob_check || i < i_sup;
                 const int implicit_row = implicit_row_start + i;
                 const int row = use_indirect && valid ? (row_indices ? row_indices[i]
-                    : (implicit_row < implicit_row_count ? implicit_row : 0)) :
+                    : mfq_fattn_implicit_row(implicit_row, implicit_row_count, first_row, ring_capacity)) :
                     (implicit_row_count>0 && implicit_row>=implicit_row_count ? -implicit_row_start : i);
                 const half2* source_row=valid?mfq_fattn_row_source<use_hot,resolved_hot>(KV,hot,mapping,cold_mapping,row,stride_KV):KV;
 
@@ -746,7 +755,8 @@ static __device__ __forceinline__ void flash_attn_ext_f16_iter(
                                      use_cp_async, oob_check, use_indirect, use_hot, resolved_hot>
             (V_tile, tile_V, nbatch_V2, stride_V, k_VKQ_sup,
              use_indirect && row_indices ? row_indices + k_VKQ_0 : nullptr,
-             k_VKQ_0, input.causal_row_count, input.hot_values, input.hot_mapping, input.cold_mapping);
+             k_VKQ_0, input.causal_row_count, input.hot_values, input.hot_mapping, input.cold_mapping,
+                 input.causal_first_row, input.causal_ring_capacity);
     } else {
         constexpr bool use_cp_async = nstages == 1;
         if (mask_h) {
@@ -775,7 +785,8 @@ static __device__ __forceinline__ void flash_attn_ext_f16_iter(
                                          use_cp_async, oob_check, use_indirect, use_hot, resolved_hot>
                 (K_tile, tile_K, k0_diff, stride_K, k_VKQ_sup,
                  use_indirect && row_indices ? row_indices + k_VKQ_0 : nullptr,
-                 k_VKQ_0, input.causal_row_count, input.hot_keys, input.hot_mapping, input.cold_mapping);
+                 k_VKQ_0, input.causal_row_count, input.hot_keys, input.hot_mapping, input.cold_mapping,
+                 input.causal_first_row, input.causal_ring_capacity);
             if (use_cp_async) {
                 cp_async_wait_all();
             }
@@ -1126,7 +1137,8 @@ static __device__ __forceinline__ void flash_attn_ext_f16_iter(
                                          use_cp_async, oob_check, use_indirect, use_hot, resolved_hot>
                 (K_tile, tile_K, nbatch_K2, stride_K, k_VKQ_sup,
                  use_indirect && row_indices ? row_indices + k_VKQ_0 + nbatch_fa : nullptr,
-                 k_VKQ_0 + nbatch_fa, input.causal_row_count, input.hot_keys, input.hot_mapping, input.cold_mapping);
+                 k_VKQ_0 + nbatch_fa, input.causal_row_count, input.hot_keys, input.hot_mapping, input.cold_mapping,
+                 input.causal_first_row, input.causal_ring_capacity);
         }
     }
 
@@ -1149,7 +1161,8 @@ static __device__ __forceinline__ void flash_attn_ext_f16_iter(
                                              use_cp_async, oob_check, use_indirect, use_hot, resolved_hot>
                     (V_tile, tile_V, i0_diff/2, stride_V, k_VKQ_sup,
                      use_indirect && row_indices ? row_indices + k_VKQ_0 : nullptr,
-                     k_VKQ_0, input.causal_row_count, input.hot_values, input.hot_mapping, input.cold_mapping);
+                     k_VKQ_0, input.causal_row_count, input.hot_values, input.hot_mapping, input.cold_mapping,
+                 input.causal_first_row, input.causal_ring_capacity);
                 if (use_cp_async) {
                     cp_async_wait_all();
                 }
@@ -1505,7 +1518,8 @@ static __device__ __forceinline__ void flash_attn_ext_f16_process_tile(
                                      use_cp_async, oob_check, use_indirect, use_hot, resolved_hot>
             (K_tile, tile_K, nbatch_K2, stride_K, k_VKQ_sup,
               use_indirect && row_indices ? row_indices + kb0*nbatch_fa : nullptr,
-              kb0*nbatch_fa, input.causal_row_count, input.hot_keys, input.hot_mapping, input.cold_mapping);
+              kb0*nbatch_fa, input.causal_row_count, input.hot_keys, input.hot_mapping, input.cold_mapping,
+                 input.causal_first_row, input.causal_ring_capacity);
     }
 
     // kb0_start is always < kb0_stop so the last iter can be executed unconditionally.

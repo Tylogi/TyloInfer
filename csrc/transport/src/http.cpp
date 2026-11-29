@@ -866,10 +866,12 @@ int run_mfq_http_transport(
             if (!info.decisions)
                 throw ApiError(501, "decisions_unavailable", "decision reads are unavailable for this model");
             const auto body = parse_body(req);
-            auto decision = parse_decision_request(body, req.path == "/runtime/decide");
+            const bool internal = req.path == "/runtime/decide";
+            auto decision = info.model_type == "lfm3_d1"
+                ? parse_d1_decision_request(nlohmann::ordered_json::parse(req.body), internal)
+                : parse_decision_request(body, internal);
             if (!decision.model.empty() && decision.model != config.model_name)
                 throw ApiError(404, "model_not_found", "the requested decision model is not served", "model");
-            if (info.model_type == "lfm3_d1") decision.input.model_format_request = body.dump();
             tyloi::engine::EngineRequest work;
             const auto id = work.id = request_id("decide-");
             work.decision = std::move(decision.input);

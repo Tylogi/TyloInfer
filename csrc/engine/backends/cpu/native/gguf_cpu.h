@@ -17,7 +17,10 @@ std::size_t input_bytes(int columns);
 std::size_t hidden_bytes(int columns,int type);
 void quantize_input(const float* input,void* packed,int columns);
 void quantize_hidden(const float* input,void* packed,int columns,int type);
-struct ProjectionDispatch {bool avx512=false,trace=false,vnni=false;};
+struct ProjectionDispatch {
+    bool avx512=false,trace=false,vnni=false;
+    bool iq3_register=false;
+};
 // Resolve configuration once before a parallel row job. Its tiles must not
 // repeatedly consult process-wide environment state or update trace flags.
 ProjectionDispatch projection_dispatch();

@@ -41,7 +41,7 @@ class AttentionRowBatch {
         std::vector<std::array<Tensor, 4>> sources;
         std::array<Tensor, 4> joined;
     };
-    std::optional<AttentionRow> join_paged_decode_rows(std::span<const AttentionRow> rows);
+    std::optional<AttentionRow> join_paged_decode_rows(std::span<const AttentionRow> rows, std::int64_t tokens);
     std::vector<Metadata> metadata_;
 };
 
@@ -75,6 +75,10 @@ struct FullAttention {
     std::array<Tensor, 2> forward_rows(const Tensor& input, std::span<const AttentionRow> rows,
                                       const ops::RopeTable& rope, AttentionRowBatch& batch,
                                       ops::Trace* trace = nullptr) const;
+    /** Apply attention to packed [1, total, hidden] input with one cache per offset range. */
+    std::array<Tensor, 2> forward_packed(const Tensor& input, std::span<const AttentionRow> rows,
+                                        std::span<const std::int64_t> offsets, const ops::RopeTable& rope,
+                                        AttentionRowBatch& batch, ops::Trace* trace = nullptr) const;
 private:
     struct Heads { Tensor residual, query, key, value, gate; };
     Heads project_heads(const Tensor& input, ops::Trace* trace) const;

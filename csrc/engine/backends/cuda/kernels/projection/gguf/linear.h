@@ -147,11 +147,12 @@ struct ResidentStreamPlan {
 };
 void snapshot_stream_plan(const StreamPlanSnapshot&,const ResidentStreamPlan&,cudaStream_t stream);
 // Preserve the native per-expert FP16 rounding before summation. Optional
-// mapped CPU values replace their GPU slots in the same reduction kernel.
+// mapped CPU values replace their GPU slots. The masks pack 32 route slots
+// per word, with each token starting at a new word.
 void reduce_moe_output(const float* pairs,const float* weights,std::int64_t tokens,
     std::int64_t routes,std::int64_t columns,bool half_output,void* output,
-    const float* cpu_values,const std::int32_t* cpu_slots,const std::uint32_t* cpu_ready,cudaStream_t stream,
-    std::uint64_t* cpu_waited_until=nullptr);
+    const float* cpu_values,const std::uint32_t* cpu_masks,const std::uint32_t* cpu_ready,cudaStream_t stream,
+    std::uint64_t* cpu_waited_until=nullptr,const void* shared_f16=nullptr);
 struct StagedRow {
     std::uint64_t offset;
     std::int32_t type;
@@ -173,7 +174,8 @@ void prepare_route_groups(const std::int64_t* ids,std::int64_t slots,int tokens,
 // Snapshot only selected pointers; the host table is stable after its doorbell.
 void snapshot_routed_addresses(const std::uint64_t* mapped,std::uint64_t* device,
     const std::int64_t* ids,std::int64_t slots,std::int64_t experts,cudaStream_t stream,
-    const std::uint32_t* admission_ready=nullptr, int banks=3, const std::uint32_t* active_slots=nullptr);
+    const std::uint32_t* admission_ready=nullptr, int banks=3, const std::uint32_t* active_slots=nullptr,
+    const std::uint64_t* upload_ready=nullptr);
 void grouped_routed_matvec_q8(ggml_type type,const std::uint64_t* expert_addresses,
     std::uint64_t row_bytes,std::int64_t experts,std::int64_t rows,std::int64_t columns,
     const std::int64_t* ids,const RouteGroup* groups,std::int64_t tokens,std::int64_t routes,
@@ -213,6 +215,8 @@ void gate_up_swiglu_f16(const void* gate_up,std::int64_t tokens,std::int64_t wid
 // hidden tensor between them. Width must contain complete Q8 blocks.
 void gate_up_swiglu_q8_f16(const void* gate_up,std::int64_t tokens,std::int64_t width,
     void* quantized,bool position_major,cudaStream_t stream);
+void gate_up_situ_q8(const float* gate_up, std::int64_t rows, std::int64_t width,
+    float beta, float linear_beta, void* quantized, cudaStream_t stream);
 void grouped_gather_f16(const GemmJob* jobs,int experts,std::int64_t tokens,std::int64_t columns,
     const void* input,std::int64_t routes,void* output,cudaStream_t stream);
 void grouped_scatter_f16(const GemmJob* jobs,int experts,std::int64_t tokens,std::int64_t columns,

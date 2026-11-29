@@ -41,7 +41,7 @@ public:
     virtual void restore_decode(Device device, std::size_t workspace, bool restore_displaced) = 0;
     virtual bool admission_due() = 0;
     virtual void admit_routes(Device device, std::size_t workspace) = 0;
-    virtual std::size_t reclaim_duplicates(std::size_t bytes) = 0;
+    std::size_t reclaim_duplicates(std::size_t bytes) override = 0;
     virtual void share_host_budget(std::size_t bytes) = 0;
     virtual bool set_learning(bool enabled) = 0;
     virtual void attach_prefill(PrefillRouteJournal&) = 0;

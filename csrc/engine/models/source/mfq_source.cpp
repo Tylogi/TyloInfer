@@ -47,7 +47,7 @@ struct MfqSource::Impl {
     std::unordered_map<std::string, std::size_t> tensors_by_name;
 };
 
-MfqSource::MfqSource(std::filesystem::path requested, FileReadMode mode)
+MfqSource::MfqSource(std::filesystem::path requested, std::optional<FileReadMode> mode)
     : impl_(std::make_unique<Impl>()) {
     const auto initial_path = archive::resolve(requested);
     std::vector<std::filesystem::path> source_paths;
@@ -81,7 +81,13 @@ MfqSource::MfqSource(std::filesystem::path requested, FileReadMode mode)
     }
 
     impl_->index = merge.finish();
-    impl_->files = std::make_unique<source::Files>(std::move(source_paths), mode);
+    const auto io = source::model_read_policy(source_paths, mode);
+    try {
+        impl_->files = std::make_unique<source::Files>(source_paths, io.mode);
+    } catch (const std::runtime_error&) {
+        if (!io.buffered_fallback) throw;
+        impl_->files = std::make_unique<source::Files>(std::move(source_paths), FileReadMode::Buffered);
+    }
     std::vector<std::string> stored_names;
     for (const auto& record : impl_->index.records) {
         if (record.asset) {

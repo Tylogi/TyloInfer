@@ -1,5 +1,7 @@
 #include "engine/backends/cuda/native/env.h"
 #include "tensor.h"
+#include "pinned_copy.h"
+#include "engine/backends/cuda/kernels/copy_bytes.cuh"
 #include "engine/backends/cuda/native/allocation.h"
 
 #include "engine/backends/cuda/native/context.h"
@@ -522,6 +524,53 @@ DenseTensor empty_pinned(std::span<const std::int64_t> shape, const TensorOption
     auto storage = allocate_pinned_storage(descriptor.nbytes());
     descriptor.data = storage->base;
     return DenseTensor(std::move(storage), descriptor);
+}
+
+namespace {
+struct PinnedCopyRange {
+    unsigned char* target;
+    const unsigned char* source;
+    std::size_t bytes;
+};
+
+constexpr std::size_t pinned_copy_capacity = 64;
+struct PinnedCopyBatch { PinnedCopyRange ranges[pinned_copy_capacity]; };
+
+__global__ void copy_pinned_ranges(PinnedCopyBatch batch) {
+    const auto& range = batch.ranges[blockIdx.y];
+    const auto worker = std::size_t(blockIdx.x) * blockDim.x + threadIdx.x;
+    const auto workers = std::size_t(gridDim.x) * blockDim.x;
+    copy_bytes(range.target, range.source, range.bytes, worker, workers);
+}
+} // namespace
+
+void copy_pinned_batch(std::span<DenseTensor> destinations, std::span<const DenseTensor> sources) {
+    if (sources.empty() || sources.size() > pinned_copy_capacity || destinations.size() != sources.size())
+        throw std::invalid_argument("invalid pinned transfer batch");
+    const auto device = destinations.front().device();
+    const auto stream = current_stream(device.index);
+    PinnedCopyBatch batch{};
+    std::size_t maximum = 0;
+    for (std::size_t i = 0; i < sources.size(); ++i) {
+        auto& target = destinations[i];
+        const auto& source = sources[i];
+        if (!device.is_cuda() || target.device() != device || !source.is_cpu() || !source.is_pinned() ||
+                !target.is_contiguous() || !source.is_contiguous() ||
+                target.nbytes() != source.nbytes() || target.scalar_type() != source.scalar_type())
+            throw std::invalid_argument("invalid pinned transfer tensors");
+        void* address = nullptr;
+        TYLOINFER_NATIVE_CUDA_CHECK(cudaHostGetDevicePointer(&address, source.data_ptr(), 0));
+        target.record_stream(reinterpret_cast<std::uintptr_t>(stream.stream()), stream.lifetime());
+        batch.ranges[i] = {target.data_ptr<unsigned char>(), static_cast<const unsigned char*>(address), source.nbytes()};
+        maximum = std::max(maximum, source.nbytes());
+    }
+    // Keep enough pinned reads in flight while leaving SM capacity for the consumer.
+    constexpr std::size_t bytes_per_block = 256u << 10;
+    constexpr std::size_t max_blocks_per_range = 8;
+    const auto blocks = unsigned(std::clamp((maximum + bytes_per_block - 1) / bytes_per_block,
+        std::size_t{1}, max_blocks_per_range));
+    copy_pinned_ranges<<<dim3(blocks, unsigned(sources.size())), 256, 0, stream.stream()>>>(batch);
+    TYLOINFER_NATIVE_CUDA_CHECK(cudaGetLastError());
 }
 
 void copy_cuda(DenseTensor& destination, const DenseTensor& source, bool non_blocking) {

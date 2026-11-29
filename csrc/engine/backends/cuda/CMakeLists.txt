@@ -83,6 +83,8 @@ set_target_properties(mfq-cuda-core PROPERTIES
 set(TYLOINFER_CUDA_KERNEL_SOURCES
     ${TYLOINFER_CUDA_ROOT}/kernels/hy4_flash/attention.cu
     ${TYLOINFER_CUDA_ROOT}/kernels/hy4_flash/index_pool.cu
+    ${TYLOINFER_CUDA_ROOT}/kernels/attention/relative.cu
+    ${TYLOINFER_CUDA_ROOT}/kernels/projection/low_rank_blend.cu
     ${TYLOINFER_CUDA_ROOT}/kernels/inkling2/attention.cu
     ${TYLOINFER_CUDA_ROOT}/kernels/inkling2/loop_mixing.cu
     ${TYLOINFER_CUDA_ROOT}/kernels/projection/channel_fp8.cu
@@ -767,6 +769,9 @@ if(BUILD_TESTING)
     mfq_add_cuda_test(tyloinfer-cuda-decode-window-segment-test
         ${TYLOINFER_CUDA_ROOT}/tests/decode_window_segment_test.cpp mfq-cuda-engine)
     set_tests_properties(tyloinfer-cuda-decode-window-segment-test PROPERTIES SKIP_RETURN_CODE 77)
+    mfq_add_cuda_test(tyloinfer-cuda-inkling-verification-test
+        ${TYLOINFER_CUDA_ROOT}/tests/inkling_verification_test.cpp mfq-cuda-engine)
+    set_tests_properties(tyloinfer-cuda-inkling-verification-test PROPERTIES SKIP_RETURN_CODE 77)
     mfq_add_cuda_test(tyloinfer-cuda-sampling-topk-test
         ${TYLOINFER_CUDA_ROOT}/tests/sampling_topk_test.cpp mfq-cuda-engine)
     set_tests_properties(tyloinfer-cuda-sampling-topk-test PROPERTIES SKIP_RETURN_CODE 77)
@@ -850,8 +855,6 @@ if(BUILD_TESTING)
     add_executable(tyloinfer-cuda-gguf-runtime-test
         ${TYLOINFER_CUDA_ROOT}/tests/gguf_runtime_test.cpp
         ${TYLOINFER_CUDA_ROOT}/tests/gguf_iq_codebook_test.cu)
-    add_test(NAME tyloinfer-cuda-gguf-row-correction-test COMMAND tyloinfer-cuda-gguf-runtime-test --row-correction-check)
-    set_tests_properties(tyloinfer-cuda-gguf-row-correction-test PROPERTIES SKIP_RETURN_CODE 77)
     add_executable(tyloinfer-cuda-dflash2-test ${TYLOINFER_CUDA_ROOT}/tests/dflash2_test.cpp)
     add_executable(tyloinfer-cuda-gguf-window-test ${TYLOINFER_CUDA_ROOT}/tests/gguf_window_test.cpp)
     mfq_configure_cuda_engine_target(tyloinfer-cuda-gguf-window-test)
@@ -924,41 +927,40 @@ if(BUILD_TESTING)
     set_tests_properties(tyloinfer-cuda-gguf-quad-storage PROPERTIES SKIP_RETURN_CODE 77)
     add_test(NAME tyloinfer-cuda-gguf-quad-decode COMMAND tyloinfer-cuda-gguf-quant-test --quad-decode-check)
     set_tests_properties(tyloinfer-cuda-gguf-quad-decode PROPERTIES SKIP_RETURN_CODE 77)
-    add_test(NAME tyloinfer-cuda-gguf-m1-residual COMMAND tyloinfer-cuda-gguf-runtime-test --m1-residual-check)
+    add_test(NAME tyloinfer-cuda-gguf-m1-residual COMMAND tyloinfer-cuda-gguf-quant-test --m1-residual-check)
     set_tests_properties(tyloinfer-cuda-gguf-iq-codebooks tyloinfer-cuda-gguf-m1-residual PROPERTIES SKIP_RETURN_CODE 77)
     add_test(NAME tyloinfer-cuda-gguf-runtime-test COMMAND tyloinfer-cuda-gguf-runtime-test)
     add_test(NAME tyloinfer-cuda-gguf-gr-prepare-test COMMAND tyloinfer-cuda-gguf-runtime-test --residual-pre-check)
     set_tests_properties(tyloinfer-cuda-gguf-gr-prepare-test PROPERTIES SKIP_RETURN_CODE 77)
     add_test(NAME tyloinfer-cuda-gguf-mmq-swiglu-test COMMAND tyloinfer-cuda-gguf-prefill-fusion-test --mmq-swiglu-check)
     set_tests_properties(tyloinfer-cuda-gguf-mmq-swiglu-test PROPERTIES SKIP_RETURN_CODE 77)
-    add_test(NAME tyloinfer-cuda-gguf-prefill-stream-test COMMAND tyloinfer-cuda-gguf-runtime-test --prefill-stream-check)
-    set_tests_properties(tyloinfer-cuda-gguf-prefill-stream-test PROPERTIES SKIP_RETURN_CODE 77)
+    add_test(NAME tyloinfer-cuda-gguf-prefill-stream-test COMMAND tyloinfer-cuda-gguf-small-window-fusion-test --prefill-stream-check)
+    set_tests_properties(tyloinfer-cuda-gguf-prefill-stream-test PROPERTIES
+        SKIP_RETURN_CODE 77 ENVIRONMENT "TYLOINFER_PREFILL_TENSORCORE=auto")
     add_test(NAME tyloinfer-cuda-gguf-prefill-precision-test COMMAND tyloinfer-cuda-gguf-runtime-test --prefill-precision-check)
     set_tests_properties(tyloinfer-cuda-gguf-prefill-precision-test PROPERTIES
         SKIP_RETURN_CODE 77 ENVIRONMENT "TYLOINFER_GGUF_PREFILL_TENSORCORE=1")
-    # Runs before device discovery and verifies the portable CPU expression.
-    add_test(NAME tyloinfer-gguf-cpu-activation-test COMMAND tyloinfer-cuda-gguf-runtime-test --cpu-activation-check)
-    add_test(NAME tyloinfer-gguf-speculative-journal-test COMMAND tyloinfer-cuda-gguf-runtime-test --speculative-journal-check)
+    add_test(NAME tyloinfer-gguf-speculative-journal-test COMMAND tyloinfer-cuda-gguf-prefill-fusion-test --speculative-journal-check)
+    set_tests_properties(tyloinfer-gguf-speculative-journal-test PROPERTIES SKIP_RETURN_CODE 77)
     add_test(NAME tyloinfer-gguf-cpu-queue-test COMMAND tyloinfer-cuda-gguf-runtime-test --cpu-queue-check)
     add_test(NAME tyloinfer-gguf-expert-image-test COMMAND tyloinfer-cuda-gguf-runtime-test --expert-image-check)
     set_tests_properties(tyloinfer-gguf-expert-image-test PROPERTIES SKIP_RETURN_CODE 77)
-    add_test(NAME tyloinfer-gguf-mmq-schedule-test COMMAND tyloinfer-cuda-gguf-runtime-test --mmq-schedule-check)
+    add_test(NAME tyloinfer-gguf-mmq-schedule-test COMMAND tyloinfer-cuda-gguf-prefill-fusion-test --mmq-schedule-check)
     set_tests_properties(tyloinfer-gguf-mmq-schedule-test PROPERTIES SKIP_RETURN_CODE 77)
     add_test(NAME tyloinfer-gguf-event-retirement-test COMMAND tyloinfer-cuda-gguf-runtime-test --event-retirement-check)
     set_tests_properties(tyloinfer-gguf-event-retirement-test PROPERTIES SKIP_RETURN_CODE 77)
-    add_test(NAME tyloinfer-gguf-row-graph-test COMMAND tyloinfer-cuda-gguf-runtime-test --row-graph-check)
+    add_test(NAME tyloinfer-gguf-row-graph-test COMMAND tyloinfer-cuda-gguf-prefill-fusion-test --row-graph-check)
     set_tests_properties(tyloinfer-gguf-row-graph-test PROPERTIES SKIP_RETURN_CODE 77)
     add_test(NAME tyloinfer-gguf-decode-budget-test COMMAND tyloinfer-cuda-gguf-runtime-test --decode-budget-check)
     set_tests_properties(tyloinfer-gguf-decode-budget-test PROPERTIES SKIP_RETURN_CODE 77)
     add_test(NAME tyloinfer-gguf-prefill-phase-test COMMAND tyloinfer-cuda-gguf-runtime-test --prefill-phase-check)
     set_tests_properties(tyloinfer-gguf-prefill-phase-test PROPERTIES SKIP_RETURN_CODE 77)
-    add_test(NAME tyloinfer-gguf-cpu-hidden-quantize-test COMMAND tyloinfer-cuda-gguf-runtime-test --cpu-quantize-check)
-    add_test(NAME tyloinfer-cuda-gguf-prepared-projection-test COMMAND tyloinfer-cuda-gguf-runtime-test --prepared-projection-check)
+    add_test(NAME tyloinfer-cuda-gguf-prepared-projection-test COMMAND tyloinfer-cuda-gguf-small-window-fusion-test --prepared-projection-check)
     set_tests_properties(tyloinfer-cuda-gguf-prepared-projection-test PROPERTIES SKIP_RETURN_CODE 77)
     add_test(NAME tyloinfer-cuda-gguf-gated-input-test COMMAND tyloinfer-cuda-gguf-prefill-fusion-test --gated-input-check)
     set_tests_properties(tyloinfer-cuda-gguf-gated-input-test PROPERTIES SKIP_RETURN_CODE 77)
-    add_test(NAME tyloinfer-cuda-gguf-interleaved-projection-test COMMAND tyloinfer-cuda-gguf-runtime-test --interleaved-projection-check)
-    add_test(NAME tyloinfer-cuda-gguf-iq4-decode-consistency-test COMMAND tyloinfer-cuda-gguf-runtime-test --iq4-decode-consistency-check)
+    add_test(NAME tyloinfer-cuda-gguf-interleaved-projection-test COMMAND tyloinfer-cuda-gguf-small-window-fusion-test --interleaved-projection-check)
+    add_test(NAME tyloinfer-cuda-gguf-iq4-decode-consistency-test COMMAND tyloinfer-cuda-gguf-small-window-fusion-test --iq4-decode-consistency-check)
     set_tests_properties(tyloinfer-cuda-gguf-iq4-decode-consistency-test PROPERTIES SKIP_RETURN_CODE 77)
     set_tests_properties(tyloinfer-cuda-gguf-interleaved-projection-test PROPERTIES SKIP_RETURN_CODE 77)
     add_test(NAME tyloinfer-cuda-gguf-parallel-projection-test COMMAND tyloinfer-cuda-gguf-runtime-test --parallel-projection-check)
@@ -1002,7 +1004,8 @@ endif()
 
 if(BUILD_TESTING)
     add_executable(mfq-cuda-weight-loader-test
-        ${TYLOINFER_CUDA_ROOT}/tests/weight_loader_test.cpp)
+        ${TYLOINFER_CUDA_ROOT}/tests/weight_loader_test.cpp
+        ${TYLOINFER_CUDA_ROOT}/tests/gguf_row_correction_test.cpp)
     mfq_configure_cuda_engine_target(mfq-cuda-weight-loader-test)
     target_compile_definitions(mfq-cuda-weight-loader-test PRIVATE
         TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
@@ -1011,7 +1014,10 @@ if(BUILD_TESTING)
         target_compile_options(mfq-cuda-weight-loader-test PRIVATE /EHsc)
     endif()
     add_test(NAME mfq-cuda-weight-loader-test COMMAND mfq-cuda-weight-loader-test)
-    set_tests_properties(mfq-cuda-weight-loader-test PROPERTIES SKIP_RETURN_CODE 77)
+    add_test(NAME tyloinfer-cuda-gguf-row-correction-test
+        COMMAND mfq-cuda-weight-loader-test --row-correction-check)
+    set_tests_properties(mfq-cuda-weight-loader-test tyloinfer-cuda-gguf-row-correction-test
+        PROPERTIES SKIP_RETURN_CODE 77)
     target_link_libraries(mfq-flash-next-test PRIVATE
         mfq-cuda-engine)
     add_executable(mfq-cuda-execution-scope-test

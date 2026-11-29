@@ -1,5 +1,4 @@
 #include "loop_mixing.h"
-#include "attention.h"
 
 #include <algorithm>
 #include <climits>
@@ -88,6 +87,61 @@ __global__ void mix_depth(States states, const float* query, float* output,
     }
 }
 
+template<class States>
+__global__ void mix_short_depth(States states, const float* queries, float* output,
+    int width, int count, int heads, float epsilon) {
+    const int row = blockIdx.x, head = blockIdx.y, thread = threadIdx.x;
+    const int warps_per_layer = count == 1 ? 8 : count == 2 ? 4 : count <= 4 ? 2 : 1;
+    const int lane = thread % 32, warp = thread / 32;
+    const int layer = warp / warps_per_layer, lane_in_layer = thread % (warps_per_layer * 32);
+    const auto* query = queries + int64_t(head) * width;
+    __shared__ float norms[8], dots[8], weights[8];
+    if (layer < count) {
+        const auto* state = states.state(row, layer, count, width);
+        float squares = 0.f, dot = 0.f;
+        for (int i = lane_in_layer; i < width; i += warps_per_layer * 32) {
+            const float x = state[i];
+            squares = fmaf(x, x, squares);
+            if (count > 1) dot = fmaf(x, query[i], dot);
+        }
+        for (int shift = 16; shift; shift /= 2) {
+            squares += __shfl_down_sync(0xffffffffu, squares, shift);
+            dot += __shfl_down_sync(0xffffffffu, dot, shift);
+        }
+        if (!lane) {
+            norms[warp] = squares;
+            dots[warp] = dot;
+        }
+    }
+    __syncthreads();
+    if (thread < 32) {
+        float score = -CUDART_INF_F, inverse_rms = 0.f;
+        if (lane < count) {
+            float square = 0.f, dot = 0.f;
+            for (int i = 0; i < warps_per_layer; ++i) {
+                square += norms[lane * warps_per_layer + i];
+                dot += dots[lane * warps_per_layer + i];
+            }
+            inverse_rms = rsqrtf(square / float(width) + epsilon);
+            score = dot * inverse_rms * rsqrtf(float(width));
+        }
+        float maximum = score;
+        for (int shift = 16; shift; shift /= 2)
+            maximum = fmaxf(maximum, __shfl_xor_sync(0xffffffffu, maximum, shift));
+        const float weight = expf(score - maximum);
+        float sum = weight;
+        for (int shift = 16; shift; shift /= 2) sum += __shfl_xor_sync(0xffffffffu, sum, shift);
+        if (lane < count) weights[lane] = inverse_rms * (weight / sum);
+    }
+    __syncthreads();
+    auto* dst = output + (int64_t(row) * heads + head) * width;
+    for (int i = thread; i < width; i += blockDim.x) {
+        float value = 0.f;
+        for (int j = 0; j < count; ++j) value = fmaf(weights[j], states.state(row, j, count, width)[i], value);
+        dst[i] = value;
+    }
+}
+
 __global__ void normalize_projection(const float* input,const float* multiplier,float* output,
     int64_t rows,int heads,int width,int multiplier_stride,float value,bool clipping) {
     const int64_t row=blockIdx.x;
@@ -142,9 +196,31 @@ struct SharedHistory {
 };
 
 struct IndependentHistories {
-    float* rows[max_decode_rows];
+    float* rows[max_convolution_rows];
     __device__ auto row(int batch, std::int64_t) const { return rows[batch]; }
 };
+
+template<class History>
+__global__ void convolve_routed_step(History histories, const float* pairs, const float* route,
+    const float* taps, const float* residual, float* out, int width, int routes, int count, float scale) {
+    const int col = blockIdx.x * blockDim.x + threadIdx.x, row = blockIdx.y;
+    if (col >= width) return;
+    auto* history = histories.row(row, int64_t(count - 1) * width);
+    const auto* values = pairs + int64_t(row) * routes * width + col;
+    float reduced = 0.f;
+    for (int route_id = 0; route_id < routes; ++route_id)
+        reduced = fmaf(values[int64_t(route_id) * width], route[row * routes + route_id], reduced);
+    taps += int64_t(col) * count;
+    float value = reduced;
+    for (int i = 0; i < count - 1; ++i) {
+        const auto at = int64_t(i) * width + col;
+        value = fmaf(history[at], taps[i], value);
+        history[at] = i + 1 < count - 1 ? history[at + width] : reduced;
+    }
+    value = fmaf(reduced, taps[count - 1], value);
+    const auto index = int64_t(row) * width + col;
+    out[index] = value * scale + residual[index];
+}
 
 template<bool Decode, class History> __global__ void convolve_residual(History histories, const float* input,
     const float* weights, const float* dynamic, float* output, int channels, int tokens,
@@ -174,11 +250,11 @@ template<bool Decode, class History> __global__ void convolve_residual(History h
     }
 }
 
-template<bool Partial> __global__ void advance_history(float* history, const float* input, int channels,
+template<bool Partial, class History> __global__ void advance_history(History histories, const float* input, int channels,
     int tokens, int past,const float* previous,const int64_t* accepted) {
     const int channel=blockIdx.x*blockDim.x+threadIdx.x;
     if (channel>=channels) return;
-    history+=int64_t(blockIdx.y)*past*channels;
+    auto* history = histories.row(blockIdx.y, int64_t(past) * channels);
     input+=int64_t(blockIdx.y)*tokens*channels;
     const auto requested=Partial?accepted[blockIdx.y]:tokens;
     const int kept=requested<0?0:requested>tokens?tokens:int(requested);
@@ -242,8 +318,13 @@ DenseTensor residual_depth_mix(const std::vector<DenseTensor>& bank,const DenseT
     sources.values[bank.size()]=hidden.data_ptr<float>();
     const auto count=int(bank.size()+1);
     auto output=tb::empty({rows,heads,width},hidden.options());
-    mix_depth<<<dim3(unsigned(rows),unsigned(heads)),kMixThreads,2*count*sizeof(float),mfq_current_cuda_stream()>>>(
-        sources,queries.data_ptr<float>(),output.data_ptr<float>(),int(width),count,int(heads),epsilon);
+    const dim3 grid{unsigned(rows), unsigned(heads)};
+    if (count <= 8)
+        mix_short_depth<<<grid, 256, 0, mfq_current_cuda_stream()>>>(
+            sources, queries.data_ptr<float>(), output.data_ptr<float>(), int(width), count, int(heads), epsilon);
+    else
+        mix_depth<<<grid,kMixThreads,2*count*sizeof(float),mfq_current_cuda_stream()>>>(
+            sources,queries.data_ptr<float>(),output.data_ptr<float>(),int(width),count,int(heads),epsilon);
     TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
     return output;
 }
@@ -306,7 +387,7 @@ DenseTensor residual_short_convolution(DenseTensor& history, const DenseTensor& 
     else {
         convolve_residual<false><<<grid,kMixThreads,0,stream>>>(storage,input.data_ptr<float>(),
             weights.data_ptr<float>(),coeffs,output.data_ptr<float>(),int(channels),int(tokens),int(taps),heads,scale);
-        advance_history<false><<<dim3(blocks,unsigned(batch)),kMixThreads,0,stream>>>(history.data_ptr<float>(),
+        advance_history<false><<<dim3(blocks,unsigned(batch)),kMixThreads,0,stream>>>(storage,
             input.data_ptr<float>(),int(channels),int(tokens),int(taps-1),nullptr,nullptr);
     }
     TYLOINFER_CUDA_CHECK(cudaGetLastError());
@@ -315,8 +396,8 @@ DenseTensor residual_short_convolution(DenseTensor& history, const DenseTensor& 
 
 DenseTensor residual_short_convolution(std::span<DenseTensor* const> histories, const DenseTensor& input,
         const DenseTensor& weights, const DenseTensor& dynamic) {
-    require(valid_taps(input, weights, dynamic) && input.size(1) == 1 &&
-        histories.size() <= max_decode_rows && histories.size() == std::size_t(input.size(0)),
+    require(valid_taps(input, weights, dynamic) &&
+        histories.size() <= max_convolution_rows && histories.size() == std::size_t(input.size(0)),
         "invalid independent residual convolution geometry");
     const auto channels = int(input.size(2)), taps = int(weights.size(1));
     IndependentHistories storage{};
@@ -331,9 +412,20 @@ DenseTensor residual_short_convolution(std::span<DenseTensor* const> histories, 
     const auto* coefficients = dynamic.defined() ? dynamic.data_ptr<float>() : nullptr;
     const auto scale = 1 / std::sqrt(float((heads ? 2 : 1) * taps + 1));
     auto output = tb::empty_like(input);
-    const auto grid = dim3(unsigned((channels - 1) / kMixThreads + 1), 1, unsigned(histories.size()));
-    convolve_residual<true><<<grid, kMixThreads, 0, mfq_current_cuda_stream()>>>(storage, input.data_ptr<float>(),
-        weights.data_ptr<float>(), coefficients, output.data_ptr<float>(), channels, 1, taps, heads, scale);
+    const auto tokens = int(input.size(1));
+    const auto blocks = unsigned((channels - 1) / kMixThreads + 1);
+    const auto lanes = unsigned(histories.size());
+    const auto stream = mfq_current_cuda_stream();
+    const auto grid = dim3(blocks, unsigned(tokens), lanes);
+    if (tokens == 1)
+        convolve_residual<true><<<grid, kMixThreads, 0, stream>>>(storage, input.data_ptr<float>(),
+            weights.data_ptr<float>(), coefficients, output.data_ptr<float>(), channels, 1, taps, heads, scale);
+    else {
+        convolve_residual<false><<<grid, kMixThreads, 0, stream>>>(storage, input.data_ptr<float>(),
+            weights.data_ptr<float>(), coefficients, output.data_ptr<float>(), channels, tokens, taps, heads, scale);
+        advance_history<false><<<dim3(blocks, lanes), kMixThreads, 0, stream>>>(storage,
+            input.data_ptr<float>(), channels, tokens, taps - 1, nullptr, nullptr);
+    }
     TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
     return output;
 }
@@ -347,10 +439,48 @@ void retain_convolution_prefix(DenseTensor& history,const DenseTensor& previous,
         accepted.numel()==history.size(0),"invalid retained convolution prefix");
     const auto channels=history.size(2);
     const auto grid=dim3(unsigned((channels+kMixThreads-1)/kMixThreads),unsigned(history.size(0)));
-    advance_history<true><<<grid,kMixThreads,0,mfq_current_cuda_stream()>>>(history.data_ptr<float>(),
+    advance_history<true><<<grid,kMixThreads,0,mfq_current_cuda_stream()>>>(SharedHistory{history.data_ptr<float>()},
         inputs.data_ptr<float>(),int(channels),int(inputs.size(1)),int(history.size(1)),
         previous.data_ptr<float>(),accepted.data_ptr<int64_t>());
     TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
+}
+
+DenseTensor routed_short_convolution_step(std::span<DenseTensor* const> histories,
+        const DenseTensor& pairs, const DenseTensor& coefficients, const DenseTensor& weights,
+        const DenseTensor& residual) {
+    if (!float_on(residual, residual) || !float_on(pairs, residual) || !float_on(coefficients, residual) ||
+            !float_on(weights, residual) || residual.dim() != 3 || residual.size(1) != 1 ||
+            pairs.dim() != 3 || coefficients.dim() != 2 || weights.dim() != 2 || histories.empty())
+        return {};
+    const auto batch = residual.size(0), width = residual.size(2), routes = pairs.size(1), taps = weights.size(1);
+    if (batch <= 0 || batch > 65535 || width <= 0 || width > INT_MAX - 128 || routes <= 0 ||
+            routes > INT_MAX / batch || taps < 2 || taps > INT_MAX ||
+            pairs.size(0) != batch || pairs.size(2) != width || coefficients.size(0) != batch ||
+            coefficients.size(1) != routes || weights.size(0) != width ||
+            (histories.size() != 1 && histories.size() != std::size_t(batch)) ||
+            histories.size() > max_convolution_rows)
+        return {};
+    IndependentHistories history{};
+    const auto rows = histories.size() == 1 ? batch : 1;
+    for (std::size_t i = 0; i < histories.size(); ++i) {
+        const auto& h = *histories[i];
+        if (!float_on(h, residual) || h.dim() != 3 || h.size(0) != rows ||
+                h.size(1) != taps - 1 || h.size(2) != width)
+            return {};
+        history.rows[i] = h.data_ptr<float>();
+    }
+    auto output = tb::empty_like(residual);
+    constexpr int threads = 128;
+    const dim3 grid{unsigned((width + threads - 1) / threads), unsigned(batch)};
+    const auto launch = [&](auto storage) {
+        convolve_routed_step<<<grid, threads, 0, mfq_current_cuda_stream()>>>(storage, pairs.data_ptr<float>(),
+            coefficients.data_ptr<float>(), weights.data_ptr<float>(), residual.data_ptr<float>(),
+            output.data_ptr<float>(), int(width), int(routes), int(taps), 1 / std::sqrt(float(taps + 1)));
+    };
+    if (histories.size() == 1) launch(SharedHistory{history.rows[0]});
+    else launch(history);
+    TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
+    return output;
 }
 
 }  // namespace tyloi::cuda::inkling2

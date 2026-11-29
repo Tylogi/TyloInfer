@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <span>
 #include <string>
 #include <vector>
 #include <utility>
@@ -21,6 +22,7 @@ struct KvOffloadConfig {
     bool preallocate = false;
     bool ram_preallocated = true;
     bool ssd_enabled = true;
+    bool grow_ram = false;
     ::tyloi::Device device{::tyloi::DeviceType::cuda, 0};
     std::size_t gpu_hot_bytes() const { return gpu_budget_bytes-buffer_bytes; }
 };
@@ -35,11 +37,15 @@ public:
         int64_t rows, width, descriptors;
         ::tyloi::ScalarType dtype;
         std::size_t gpu_bytes() const;
+        std::size_t host_bytes() const;
     };
     static GatherLayout gather_layout(int64_t rows,int64_t width,::tyloi::ScalarType dtype,int64_t heads=1,int64_t key_width=0);
     std::shared_ptr<ops::KvGatherWorkspace> gather_workspace(int64_t rows,int64_t width,::tyloi::ScalarType dtype,int64_t heads=1,int64_t key_width=0,
         std::uintptr_t stream = 0);
+    std::shared_ptr<ops::KvGatherWorkspace> find_graph_gather(const GatherLayout& layout,
+        std::int64_t heads = 1, std::int64_t key_width = 0) const;
     std::size_t graph_workspace_bytes() const;
+    void reclaim_idle_gathers();
     // Metal borrows this executor; it outlives the store and is active during device operations.
     explicit KvOffloadStore(state::KvOffloadConfig config, ::tyloi::Executor* executor = nullptr);
     ~KvOffloadStore();
@@ -72,7 +78,8 @@ public:
     void reset();
     void truncate(int64_t position);
     void append(const ::tyloi::Tensor& rows);
-    void append_host(const ::tyloi::Tensor& rows);
+    bool supports_staged_host_append(ScalarType dtype) const;
+    void append_host(const ::tyloi::Tensor& rows, bool transferred_from_device = false);
     Bookmark bookmark() const;
     void restore_host(const ::tyloi::Tensor& rows, const Bookmark&);
     ::tyloi::Tensor gather(const std::vector<int64_t>& rows) const;
@@ -86,6 +93,12 @@ public:
     // Shared staging is reused between completed decode graph segments. The
     // prior consumer must finish before the next call overwrites these buffers.
     void gather_into(const std::vector<int64_t>& rows,const ops::KvGatherWorkspace& workspace) const;
+    struct GatherSlice {
+        const KvOffloadSequence* sequence;
+        std::span<const std::int64_t> rows;
+        std::int64_t destination;
+    };
+    void gather_into(std::span<const GatherSlice> slices, const ops::KvGatherWorkspace& workspace) const;
     std::shared_ptr<ops::KvGatherWorkspace> gather_workspace(int64_t rows,int64_t heads=1,int64_t key_width=0) const {
         return store_->gather_workspace(rows,width_,dtype_,heads,key_width);
     }

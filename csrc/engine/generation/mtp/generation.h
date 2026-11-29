@@ -19,6 +19,8 @@ struct PrimedHistory {
 PrimedHistory prime_history(const models::Mtp&, models::MtpState&, Executor& target_execution, Executor& predictor_execution,
     weights::Cache&, Budget&, Device, Tensor hidden, Tensor ids, Tensor positions,
     models::ForwardOptions options, bool measure = false);
+Tensor run_block_draft(const models::Mtp&, models::MtpState&, Executor&, weights::Cache&, Budget&, Device,
+    const Tensor& ids, int depth, bool graph, const Tensor& context, bool& initialized);
 }
 Generation generate_mtp(const models::CausalModel& model, models::State& state,
     ::tyloi::Executor& executor, ::tyloi::Executor& predictor_execution,

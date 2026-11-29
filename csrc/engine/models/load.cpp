@@ -129,10 +129,10 @@ void load(
     if (!options.dflash2_draft_path.empty()) {
         bool supported = family == ModelFamily::qwen35 || family == ModelFamily::qwen4_exp;
 #if TYLOINFER_HAS_CUDA
-        supported = supported || family == ModelFamily::hy4_flash;
+        supported = supported || family == ModelFamily::hy4_flash || family == ModelFamily::inkling2;
 #endif
         if (!supported || !weights.placement.target.is_cuda() || !options.optional_components)
-            throw std::invalid_argument("block drafts require a CUDA Qwen3.5, Qwen4 or Hy4 target");
+            throw std::invalid_argument("block drafts require a CUDA Qwen3.5, Qwen4, Hy4 or Inkling target");
     }
     switch (family) {
 #if TYLOINFER_HAS_CUDA

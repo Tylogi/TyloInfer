@@ -1,5 +1,6 @@
 #include "engine/config.h"
 #include "engine/memory/host.h"
+#include "engine/models/session/cache.h"
 #include "engine/ops/ops.h"
 #include "engine/requests/request.h"
 #include "engine/state/session/cache.h"
@@ -29,6 +30,177 @@ void require(bool condition, const char* message) {
 const auto same_snapshot = [](const State& left, const State& right) {
     return left.tokens == right.tokens && left.input_key == right.input_key;
 };
+
+void test_hybrid_checkpoint_pages(bool recurrent, bool predictor = false) {
+    using namespace tyloi;
+    using models::SessionOps;
+    const auto opts = TensorOptions{}.device(kCPU).dtype(kFloat32);
+    const auto device = Device{kCUDA, 0};
+    TextSessionState state;
+    state.tokens = {5, 7, 11, 13, 17};
+    state.cache_pos = 5;
+    auto& layers = state.payload.emplace<std::vector<HybridBlockSessionState>>(2);
+    for (std::size_t i = 0; i < layers.size(); ++i) {
+        auto& layer = layers[i];
+        layer.kind = HybridBlockSessionStateKind::AttentionConvolution;
+        const auto length = i ? 3 : 5;
+        auto key = ops::zeros({1, 1, length, 1}, opts);
+        auto value = ops::zeros({1, 1, length, 1}, opts);
+        for (int row = 0; row < length; ++row) {
+            key.dense().data_ptr<float>()[row] = float(1 + i * 10 + row);
+            value.dense().data_ptr<float>()[row] = -key.dense().data_ptr<float>()[row];
+        }
+        layer.full_attention = {std::move(key), std::move(value), i ? 3 : 8, i != 0, device};
+        layer.convolution = ops::zeros({1, 2, 3}, opts);
+        layer.convolution.dense().data_ptr<float>()[2] = 11.f;
+    }
+    if (recurrent) {
+        auto& layer = layers.emplace_back();
+        layer.kind = HybridBlockSessionStateKind::Recurrent;
+        layer.convolution = ops::zeros({1, 3, 12}, opts);
+        layer.recurrent = ops::zeros({1, 3, 4, 4}, opts);
+        layer.convolution.dense().data_ptr<float>()[3] = 17.f;
+        layer.recurrent.dense().data_ptr<float>()[13] = 29.f;
+        layer.transposed = false;
+        layer.recurrent_destination = device;
+    }
+    if (predictor) {
+        auto& draft = state.mtp.emplace();
+        draft.cache_pos = state.cache_pos;
+        draft.last_target_hidden = ops::zeros({1, 1, 4}, opts);
+        ops::fill(draft.last_target_hidden, 21.);
+        draft.last_target_hidden_destination = device;
+        auto key = ops::zeros({1, 2, 3, 4}, opts);
+        auto value = ops::zeros({1, 2, 3, 4}, opts);
+        ops::fill(key, 19.);
+        ops::fill(value, 23.);
+        auto& rings = std::get<std::vector<KvSnapshot>>(draft.payload);
+        rings.push_back({std::move(key), std::move(value), 3, true, device});
+        auto without = state;
+        without.mtp.reset();
+        const auto ordinary = SessionOps::encode(without, 3, 1);
+        require(!SessionOps::decodable_blocks({ordinary}, true) &&
+            SessionOps::checkpoint_needs_update(ordinary, state),
+            "ordinary hybrid page satisfied a predictor lookup");
+    }
+    const auto preceding = SessionOps::encode(state, 3, 0);
+    const auto tail = SessionOps::encode(state, 3, 1);
+    require(SessionOps::partial_blocks(state) && SessionOps::token_count(tail) == 2 &&
+        SessionOps::checkpoint_needs_update(preceding, state) && !SessionOps::checkpoint_needs_update(tail, state),
+        "only the final hybrid page should be an exact checkpoint");
+    require(SessionOps::decodable_blocks({preceding}) == 0 && SessionOps::decodable_blocks({preceding, tail}) == 2,
+        "hybrid prefix selected a block without convolution and ring state");
+    const auto hydrated = SessionOps::decode({preceding, tail}, state.tokens, 3);
+    const auto& restored = std::get<std::vector<HybridBlockSessionState>>(hydrated.payload);
+    require(bool(hydrated.mtp) == predictor, "hybrid prefix predictor presence changed");
+    if (predictor) {
+        const auto& draft = *hydrated.mtp;
+        const auto& ring = std::get<std::vector<KvSnapshot>>(draft.payload).front();
+        require(SessionOps::paged_mtp(state) && SessionOps::decodable_blocks({preceding, tail}, true) == 2 &&
+            draft.last_target_hidden_destination == device &&
+            draft.last_target_hidden.dense().data_ptr<float>()[0] == 21.f &&
+            draft.cache_pos == state.cache_pos && ring.ring && ring.capacity == 3 &&
+            ring.target_device() == device && ring.k.dense().data_ptr<float>()[0] == 19.f &&
+            ring.v.dense().data_ptr<float>()[0] == 23.f, "hybrid predictor checkpoint changed");
+    }
+    require(restored.size() == layers.size() && hydrated.tokens == state.tokens, "hybrid prefix shape changed");
+    for (std::size_t i = 0; i < layers.size(); ++i) {
+        const auto& result = restored[i];
+        const auto& source = layers[i];
+        if (source.kind == HybridBlockSessionStateKind::Recurrent) {
+            require(result.kind == source.kind && !result.transposed && result.recurrent_destination == device &&
+                result.convolution.dense().data_ptr<float>()[3] == 17.f &&
+                result.recurrent.dense().data_ptr<float>()[13] == 29.f, "hybrid recurrence changed");
+            auto earlier = state;
+            earlier.tokens.resize(3);
+            earlier.cache_pos = 3;
+            if (earlier.mtp) {
+                earlier.mtp->cache_pos = 3;
+                earlier.mtp->last_target_hidden = ops::zeros({1, 1, 4}, opts);
+            }
+            auto& old = std::get<std::vector<HybridBlockSessionState>>(earlier.payload).back();
+            old.recurrent = ops::zeros({1, 3, 4, 4}, opts);
+            const auto exact = SessionOps::encode(earlier, 3, 0);
+            require(SessionOps::decodable_blocks({exact}) == 1, "earlier hybrid exact page is not reusable");
+            const auto joined = SessionOps::decode({exact, tail}, state.tokens, 3);
+            const auto& final = std::get<std::vector<HybridBlockSessionState>>(joined.payload).back();
+            require(final.recurrent.dense().data_ptr<float>()[13] == 29.f,
+                "older exact page overwrote final recurrent state");
+            if (predictor)
+                require(joined.mtp && joined.mtp->cache_pos == 5 &&
+                    joined.mtp->last_target_hidden.dense().data_ptr<float>()[0] == 21.f,
+                    "older exact page overwrote the final predictor state");
+            continue;
+        }
+        require(result.kind == source.kind && result.full_attention.ring == source.full_attention.ring &&
+            result.full_attention.capacity == source.full_attention.capacity &&
+            result.full_attention.target_device() == device, "hybrid KV metadata changed");
+        for (const auto& [a, b] : {std::pair{result.full_attention.k, source.full_attention.k},
+                std::pair{result.full_attention.v, source.full_attention.v},
+                std::pair{result.convolution, source.convolution}}) {
+            const auto* data = a.dense().data_ptr<float>();
+            require(a.device().is_cpu() && a.numel() == b.numel() &&
+                std::equal(data, data + a.numel(), b.dense().data_ptr<float>()), "hybrid prefix tensor changed");
+        }
+    }
+}
+
+void test_latent_checkpoint_pages() {
+    using namespace tyloi;
+    using models::SessionOps;
+    const auto cpu = TensorOptions{}.device(kCPU);
+    TextSessionState state;
+    state.tokens = {2, 3, 5, 7, 11, 13, 17, 19, 23, 29};
+    state.cache_pos = static_cast<std::int64_t>(state.tokens.size());
+    state.decode_position_delta = 2;
+    auto& snapshot = state.payload.emplace<models::hy4_flash::Snapshot>();
+    snapshot.device = Device{kCUDA, 0};
+    snapshot.engram_context = {19, 23};
+    snapshot.layers.resize(2);
+    auto& indexed = snapshot.layers[0];
+    indexed.kv_capacity = 10;
+    indexed.kv_bits = 4;
+    indexed.kv = ops::zeros({1, 10, 1}, cpu.dtype(kInt32));
+    indexed.index_capacity = 8;
+    indexed.index_group_size = 4;
+    indexed.records = ops::zeros({1, 2, 1}, cpu.dtype(kInt16));
+    indexed.kv.dense().data_ptr<std::int32_t>()[7] = 321;
+    indexed.records.dense().data_ptr<std::int16_t>()[0] = 37;
+    indexed.records.dense().data_ptr<std::int16_t>()[1] = 41;
+    indexed.pending_values = ops::zeros({1, 4, 1}, cpu.dtype(kFloat32));
+    indexed.pending_logits = ops::clone(indexed.pending_values);
+    indexed.pending_values.dense().data_ptr<float>()[0] = 5;
+    indexed.selection = ops::zeros({1, 1, 1}, cpu.dtype(kInt32));
+    indexed.selection.dense().data_ptr<std::int32_t>()[0] = 3;
+    auto& ring = snapshot.layers[1];
+    ring.ring = true;
+    ring.kv_capacity = 4;
+    ring.kv = ops::zeros({1, 4, 1}, cpu.dtype(kFloat16));
+    const auto tail_without_draft = SessionOps::encode(state, 3, 3);
+    auto& draft = state.mtp.emplace();
+    draft.cache_pos = state.cache_pos;
+    draft.last_target_hidden = ops::zeros({1, 1, 3}, cpu.dtype(kFloat32));
+    draft.last_target_hidden.dense().data_ptr<float>()[0] = 17;
+    const auto first = SessionOps::encode(state, 3, 0);
+    const auto second = SessionOps::encode(state, 3, 1);
+    const auto third = SessionOps::encode(state, 3, 2);
+    const auto tail = SessionOps::encode(state, 3, 3);
+    require(SessionOps::token_count(tail) == 1 && SessionOps::decodable_blocks({first, second, third}) == 0 &&
+        SessionOps::checkpoint_needs_update(tail_without_draft, state) &&
+        !SessionOps::checkpoint_needs_update(tail, state), "latent prefix exact boundary was lost");
+    auto decoded = SessionOps::decode({first, second, third, tail}, state.tokens, 3);
+    const auto& loaded = std::get<models::hy4_flash::Snapshot>(decoded.payload);
+    const auto& layer = loaded.layers[0];
+    require(loaded.engram_context == snapshot.engram_context && decoded.decode_position_delta == 2 &&
+        layer.kv_bits == 4 && layer.kv.size(1) == 10 && layer.kv.dense().data_ptr<std::int32_t>()[7] == 321 &&
+        layer.index_group_size == 4 && layer.index_capacity == 8 && layer.records.size(1) == 2 &&
+        layer.records.dense().data_ptr<std::int16_t>()[0] == 37 && layer.records.dense().data_ptr<std::int16_t>()[1] == 41 &&
+        layer.pending_values.dense().data_ptr<float>()[0] == 5 &&
+        layer.selection.dense().data_ptr<std::int32_t>()[0] == 3, "latent prefix state changed");
+    require(loaded.layers[1].ring && loaded.layers[1].kv.size(1) == 4 && decoded.mtp &&
+        decoded.mtp->cache_pos == state.cache_pos &&
+        decoded.mtp->last_target_hidden.dense().data_ptr<float>()[0] == 17, "latent ring or predictor state changed");
+}
 
 void test_host_snapshots() {
     using namespace tyloi;
@@ -138,6 +310,10 @@ void test_paged_checkpoint_tail() {
 int main() {
     test_paged_checkpoint_tail();
     test_host_snapshots();
+    test_hybrid_checkpoint_pages(false);
+    test_hybrid_checkpoint_pages(true);
+    test_hybrid_checkpoint_pages(true, true);
+    test_latent_checkpoint_pages();
     tyloi::engine::SessionSnapshotCache<State> cache({2, 2, 100});
     cache.store("a", {{1}, "", 10}, same_snapshot);
     cache.store("a", {{1, 2}, "", 20}, same_snapshot);

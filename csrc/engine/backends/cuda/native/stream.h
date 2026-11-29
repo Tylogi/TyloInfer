@@ -61,6 +61,7 @@ public:
     int device_index() const noexcept { return device_; }
     int device() const noexcept { return device_; }
     cudaStream_t stream() const noexcept { return stream_; }
+    std::weak_ptr<Stream> weak_owner() const noexcept { return owner_; }
     std::shared_ptr<void> lifetime() const noexcept {
         return owner_.use_count() ? std::shared_ptr<void>(owner_, reinterpret_cast<void*>(stream_)) : std::shared_ptr<void>{};
     }

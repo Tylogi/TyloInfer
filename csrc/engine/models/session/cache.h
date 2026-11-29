@@ -45,7 +45,7 @@ struct SessionOps {
     static bool checkpoint_needs_update(
         const SessionBlockPayload& payload, const Snapshot& state);
     static std::size_t decodable_blocks(
-        const std::vector<SessionBlockPayload>& payloads);
+        const std::vector<SessionBlockPayload>& payloads, bool predictor = false);
     static std::size_t token_count(const SessionBlockPayload& payload);
 };
 

@@ -1,4 +1,5 @@
 #include "read.h"
+#include "engine/weights/encoding/fp8/channel.h"
 #include "engine/weights/encoding/sq/fp8_blob.h"
 
 #include <cstring>
@@ -6,7 +7,8 @@
 bool is_quant_dtype(const std::string& dtype) {
     return dtype == "TQ" || dtype == "NINT" || dtype == "NINT8-0" ||
         dtype == "NVQ" || dtype == "NPQ" || dtype == "NEPQ" || dtype == "MXFP4-SQ" ||
-        tyloi::fp8sq::is_dtype(dtype) || dtype == "MXFP4" || dtype == "MXFP8" ||
+        tyloi::fp8sq::is_dtype(dtype) || dtype == tyloi::channel_fp8::dtype ||
+        dtype == "MXFP4" || dtype == "MXFP8" ||
         dtype == "MLX-AFFINE" || dtype.compare(0, 5, "GGUF_") == 0;
 }
 

@@ -94,7 +94,8 @@ void decisions(const Services& services, const httplib::Request& request, httpli
     const auto capabilities = instance->snapshot().capabilities;
     if (!capabilities.decisions)
         throw ApiError(501, "decisions_unavailable", "decision reads are unavailable for this model");
-    if (capabilities.model_type == "lfm3_d1") decision.input.model_format_request = body.dump();
+    if (capabilities.model_type == "lfm3_d1")
+        decision = tyloi::protocol::parse_d1_decision_request(nlohmann::ordered_json::parse(request.body));
     engine::EngineRequest work;
     const auto id = work.id = normalize_uuid({});
     work.decision = std::move(decision.input);

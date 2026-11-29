@@ -7,6 +7,111 @@
 #include <stdexcept>
 #include <utility>
 
+namespace {
+
+constexpr std::array<uint8_t, 8> hybrid_magic{'M', 'F', 'Q', 'C', 'U', 'D', '4', 0};
+using HybridKind = HybridBlockSessionStateKind;
+
+struct HybridPage {
+    uint32_t version, start, count, layers;
+    bool exact, predictor;
+};
+
+HybridPage hybrid_page(SessionBlockReader& reader) {
+    std::array<uint8_t, 8> magic{};
+    reader.raw(magic.data(), magic.size(), "magic");
+    const auto version = reader.scalar<uint32_t>("version");
+    if (magic != hybrid_magic || version < 1 || version > 3)
+        throw CudaSessionStateError("unsupported hybrid prefix block");
+    const auto start = reader.scalar<uint32_t>("start"), count = reader.scalar<uint32_t>("count");
+    const auto layers = reader.scalar<uint32_t>("layers"), flags = reader.scalar<uint32_t>("flags");
+    if (!count || !layers || layers > 4096 || (flags != 0 && flags != 1 && (version != 3 || flags != 3)))
+        throw CudaSessionStateError("invalid hybrid prefix block");
+    return {version, start, count, layers, bool(flags & 1), bool(flags & 2)};
+}
+
+bool hybrid_attention(HybridKind kind) {
+    return kind == HybridKind::FullAttention || kind == HybridKind::AttentionConvolution;
+}
+
+bool hybrid_recurrent_geometry(const tyloi::Tensor& convolution, const tyloi::Tensor& recurrent) {
+    return convolution && recurrent && convolution.device() == recurrent.device() &&
+        convolution.scalar_type() == tyloi::kFloat32 && recurrent.scalar_type() == tyloi::kFloat32 &&
+        convolution.dim() == 3 && recurrent.dim() == 4 && convolution.size(0) == 1 && recurrent.size(0) == 1 &&
+        convolution.numel() > 0 && recurrent.numel() > 0;
+}
+
+std::pair<tyloi::Tensor, tyloi::Tensor> read_hybrid_kv(SessionBlockReader& reader, int64_t count) {
+    auto key = reader.tensor().first;
+    const auto device = reader.tensor_device();
+    auto value = reader.tensor().first;
+    if (reader.tensor_device() != device || !session_kv_geometry_matches(key, value) ||
+            key.size(0) != 1 || key.size(2) != count)
+        throw CudaSessionStateError("invalid hybrid KV block");
+    return {std::move(key), std::move(value)};
+}
+
+bool draft_boundary(std::int64_t predictor, std::int64_t target) {
+    return predictor > 0 && (predictor == target || predictor == target - 1);
+}
+
+void write_kv_predictor(SessionBlockWriter& writer, const MtpSessionState& state, std::int64_t target) {
+    const auto* layers = std::get_if<std::vector<KvSnapshot>>(&state.payload);
+    const auto& hidden = state.last_target_hidden;
+    if (!layers || layers->empty() || layers->size() > 4096 || !draft_boundary(state.cache_pos, target) ||
+            !hidden || hidden.dim() != 3 || hidden.size(0) != 1 || hidden.size(1) != 1)
+        throw CudaSessionStateError("invalid predictor prefix checkpoint");
+    writer.scalar<std::int64_t>(state.cache_pos);
+    writer.tensor(hidden, state.last_target_hidden_destination.value_or(hidden.device()));
+    writer.scalar<std::uint32_t>(static_cast<std::uint32_t>(layers->size()));
+    for (const auto& layer : *layers) {
+        validate_kv(layer);
+        if (layer.k.size(2) != (layer.ring ? layer.capacity : state.cache_pos))
+            throw CudaSessionStateError("invalid predictor prefix KV span");
+        writer.scalar<std::int64_t>(layer.capacity);
+        writer.scalar<std::uint32_t>(layer.ring);
+        writer.tensor(layer.k, layer.target_device());
+        writer.tensor(layer.v, layer.target_device());
+    }
+}
+
+std::optional<MtpSessionState> read_kv_predictor(SessionBlockReader& reader, std::int64_t target, bool final) {
+    const auto position = reader.scalar<std::int64_t>("predictor position");
+    if (!draft_boundary(position, target))
+        throw CudaSessionStateError("invalid predictor prefix position");
+    MtpSessionState snapshot;
+    snapshot.cache_pos = position;
+    if (final) {
+        snapshot.last_target_hidden = reader.tensor().first;
+        snapshot.last_target_hidden_destination = reader.tensor_device();
+        const auto& hidden = snapshot.last_target_hidden;
+        if (!hidden || hidden.dim() != 3 || hidden.size(0) != 1 || hidden.size(1) != 1)
+            throw CudaSessionStateError("invalid predictor prefix hidden state");
+        snapshot.bytes = hidden.nbytes();
+    } else reader.skip_tensor();
+    const auto count = reader.scalar<std::uint32_t>("predictor layer count");
+    if (!count || count > 4096) throw CudaSessionStateError("invalid predictor prefix layer count");
+    auto& layers = std::get<std::vector<KvSnapshot>>(snapshot.payload);
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const auto capacity = reader.scalar<std::int64_t>("predictor KV capacity");
+        const auto ring = reader.scalar<std::uint32_t>("predictor KV ring");
+        if (capacity <= 0 || ring > 1 || (!ring && position > capacity))
+            throw CudaSessionStateError("invalid predictor prefix KV layout");
+        if (!final) {
+            reader.skip_tensor();
+            reader.skip_tensor();
+            continue;
+        }
+        auto [key, value] = read_hybrid_kv(reader, ring ? capacity : position);
+        snapshot.bytes += key.nbytes() + value.nbytes();
+        layers.push_back({std::move(key), std::move(value), capacity, bool(ring), reader.tensor_device()});
+    }
+    if (!final) return {};
+    return snapshot;
+}
+
+} // namespace
+
 ::tyloi::Tensor concatenate_session_tensors(std::span<const ::tyloi::Tensor> tensors, std::int64_t dimension) {
     if (tensors.empty() || !tensors.front() || !tensors.front().device().is_cpu() || tensors.front().is_encoded() ||
         dimension < 0 || dimension >= tensors.front().dim())
@@ -182,6 +287,168 @@ TextSessionState decode_paged_session(const std::vector<SessionBlockPayload> &pa
             false,
             final.device,
         });
+    }
+    return state;
+}
+
+bool hybrid_paged_exact(const SessionBlockPayload& payload, bool predictor) {
+    if (!payload) return false;
+    SessionBlockReader reader(*payload);
+    const auto header = hybrid_page(reader);
+    return header.exact && (!predictor || header.predictor);
+}
+
+SessionBlockPayload encode_hybrid_paged_block(
+        const TextSessionState& state, size_t block_size, size_t block_index) {
+    const auto* layers = std::get_if<std::vector<HybridBlockSessionState>>(&state.payload);
+    if (!layers || layers->empty() || layers->size() > 4096 || !block_size || state.cache_pos <= 0 ||
+            state.cache_pos > UINT32_MAX || state.tokens.size() != size_t(state.cache_pos) ||
+            block_index > (state.tokens.size() - 1) / block_size ||
+            state.decode_position_delta || !state.input_key.empty())
+        throw CudaSessionStateError("invalid hybrid prefix checkpoint");
+    const auto start = block_index * block_size, count = std::min(block_size, state.tokens.size() - start);
+    const bool exact = start + count == state.tokens.size();
+    const std::size_t version = state.mtp ? 3 : 1 + std::ranges::any_of(*layers,
+        [](const auto& layer) { return layer.kind == HybridKind::Recurrent; });
+    const std::size_t flags = exact ? (state.mtp ? 3 : 1) : 0;
+    SessionBlockWriter writer;
+    writer.raw(hybrid_magic.data(), hybrid_magic.size());
+    for (const auto field : {version, start, count, layers->size(), flags})
+        writer.scalar<uint32_t>(static_cast<uint32_t>(field));
+    for (const auto& layer : *layers) {
+        writer.scalar<uint32_t>(static_cast<uint32_t>(layer.kind));
+        if (layer.kind == HybridKind::Stateless) continue;
+        if (layer.kind == HybridKind::Recurrent) {
+            if (!exact) continue;
+            if (!hybrid_recurrent_geometry(layer.convolution, layer.recurrent))
+                throw CudaSessionStateError("invalid hybrid recurrent checkpoint");
+            const auto target = layer.recurrent_destination.value_or(layer.recurrent.device());
+            writer.scalar<uint32_t>(layer.transposed);
+            writer.tensor(layer.convolution, target);
+            writer.tensor(layer.recurrent, target);
+            continue;
+        }
+        if (!hybrid_attention(layer.kind) || layer.recurrent)
+            throw CudaSessionStateError("unsupported hybrid checkpoint layer");
+        const auto& kv = layer.full_attention;
+        if (!session_kv_geometry_matches(kv.k, kv.v) || kv.k.size(0) != 1 ||
+                kv.capacity < kv.k.size(2) || (kv.ring ? kv.k.size(2) != kv.capacity
+                    : kv.k.size(2) < int64_t(start + count)))
+            throw CudaSessionStateError("invalid hybrid checkpoint KV");
+        writer.scalar<int64_t>(kv.capacity);
+        writer.scalar<uint32_t>(kv.ring);
+        if (!kv.ring || exact) {
+            const auto begin = kv.ring ? int64_t(0) : int64_t(start);
+            const auto end = kv.ring ? kv.capacity : int64_t(start + count);
+            writer.tensor(tyloi::ops::slice(kv.k, 2, begin, end), kv.target_device());
+            writer.tensor(tyloi::ops::slice(kv.v, 2, begin, end), kv.target_device());
+        }
+        if (exact && layer.kind == HybridKind::AttentionConvolution)
+            writer.tensor(layer.convolution, kv.target_device());
+    }
+    if (exact && state.mtp) write_kv_predictor(writer, *state.mtp, state.cache_pos);
+    return std::move(writer).finish();
+}
+
+TextSessionState decode_hybrid_paged_session(
+        const std::vector<SessionBlockPayload>& payloads, const std::vector<int64_t>& tokens, size_t block_size) {
+    if (tokens.empty() || tokens.size() > UINT32_MAX || !block_size ||
+            payloads.size() != (tokens.size() - 1) / block_size + 1)
+        throw CudaSessionStateError("invalid hybrid prefix chain length");
+    struct Parts { std::vector<tyloi::Tensor> keys, values; };
+    std::vector<Parts> fragments;
+    TextSessionState state;
+    state.tokens = tokens;
+    state.cache_pos = int64_t(tokens.size());
+    auto& layers = state.payload.emplace<std::vector<HybridBlockSessionState>>();
+    for (size_t page = 0; page < payloads.size(); ++page) {
+        if (!payloads[page]) throw CudaSessionStateError("invalid hybrid prefix block");
+        SessionBlockReader reader(*payloads[page]);
+        const auto header = hybrid_page(reader);
+        const bool final = page + 1 == payloads.size();
+        const auto start = page * block_size;
+        if (header.start != start || header.count != std::min(block_size, tokens.size() - start) ||
+                (page && header.layers != layers.size()) || (final && !header.exact))
+            throw CudaSessionStateError("invalid hybrid prefix block boundary");
+        if (!page) {
+            layers.resize(header.layers);
+            fragments.resize(header.layers);
+        }
+        for (size_t i = 0; i < layers.size(); ++i) {
+            auto& layer = layers[i];
+            auto& kv = layer.full_attention;
+            auto& parts = fragments[i];
+            const auto kind = static_cast<HybridKind>(reader.scalar<uint32_t>("layer kind"));
+            const bool recurrent = kind == HybridKind::Recurrent && header.version >= 2;
+            if ((!hybrid_attention(kind) && !recurrent && kind != HybridKind::Stateless) ||
+                    (page && kind != layer.kind))
+                throw CudaSessionStateError("invalid hybrid prefix layer kind");
+            layer.kind = kind;
+            if (kind == HybridKind::Stateless) continue;
+            if (recurrent) {
+                if (!header.exact) continue;
+                const auto transposed = reader.scalar<uint32_t>("recurrent transpose");
+                if (transposed > 1) throw CudaSessionStateError("invalid hybrid recurrent layout");
+                if (!final) {
+                    reader.skip_tensor();
+                    reader.skip_tensor();
+                    continue;
+                }
+                layer.convolution = reader.tensor().first;
+                layer.recurrent_destination = reader.tensor_device();
+                layer.recurrent = reader.tensor().first;
+                if (layer.recurrent_destination != reader.tensor_device() ||
+                        !hybrid_recurrent_geometry(layer.convolution, layer.recurrent))
+                    throw CudaSessionStateError("invalid hybrid recurrent prefix");
+                layer.transposed = bool(transposed);
+                state.bytes += layer.convolution.nbytes() + layer.recurrent.nbytes();
+                continue;
+            }
+            const auto capacity = reader.scalar<int64_t>("KV capacity");
+            const auto ring = reader.scalar<uint32_t>("KV ring");
+            if (ring > 1 || capacity <= 0 || (page && bool(ring) != kv.ring) ||
+                    (!ring && capacity < int64_t(start + header.count)))
+                throw CudaSessionStateError("inconsistent hybrid prefix KV geometry");
+            kv.ring = bool(ring);
+            if (ring && !header.exact) continue;
+            if (ring && !final) {
+                reader.skip_tensor();
+                reader.skip_tensor();
+                if (kind == HybridKind::AttentionConvolution) reader.skip_tensor();
+                continue;
+            }
+            auto [key, value] = read_hybrid_kv(reader, ring ? capacity : int64_t(header.count));
+            const auto target = reader.tensor_device();
+            if (kv.destination && *kv.destination != target)
+                throw CudaSessionStateError("inconsistent hybrid prefix KV device");
+            kv.destination = target;
+            if (header.exact && kind == HybridKind::AttentionConvolution) {
+                if (final) {
+                    layer.convolution = reader.tensor().first;
+                    if (reader.tensor_device() != target)
+                        throw CudaSessionStateError("inconsistent hybrid convolution device");
+                } else reader.skip_tensor();
+            }
+            if (!ring) {
+                parts.keys.push_back(std::move(key));
+                parts.values.push_back(std::move(value));
+            }
+            if (final) {
+                kv.capacity = capacity;
+                kv.k = ring ? std::move(key) : concatenate_session_tensors(parts.keys, 2);
+                kv.v = ring ? std::move(value) : concatenate_session_tensors(parts.values, 2);
+                state.bytes += kv.k.nbytes() + kv.v.nbytes() + layer.convolution.nbytes();
+                parts = {};
+            }
+        }
+        if (header.predictor) {
+            auto predictor = read_kv_predictor(reader, std::int64_t(start + header.count), final);
+            if (predictor) {
+                state.bytes += predictor->bytes;
+                state.mtp = std::move(predictor);
+            }
+        }
+        reader.expect_end();
     }
     return state;
 }

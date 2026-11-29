@@ -3,6 +3,7 @@
 #include "engine/models/qwen35/state.h"
 #include "engine/models/common/ffn.h"
 #include "engine/models/common/target_taps.h"
+#include "engine/config.h"
 #include "engine/ops/mhc.h"
 
 #include <algorithm>
@@ -103,10 +104,12 @@ PreparedRow prepare_row(const Model& model, ForwardRow row,
                                   : input.bidirectional_prefix != state.cache_pos))
             throw std::invalid_argument("bidirectional attention requires a complete state window");
     }
+    if (input.discard_history && (capture || model.config.loop || state.cache_pos != 0))
+        throw std::invalid_argument("discarding history requires a fresh complete attention window");
     if (state.cache_pos == 0) state.reset(B);
     else if (state.batch != B)
         throw std::runtime_error("Qwen3.5 cache batch does not match input batch");
-    if (prepare_pages) state.prepare_pages(state.cache_pos + T);
+    if (prepare_pages && !input.discard_history) state.prepare_pages(state.cache_pos + T);
     if (input.lengths)
         if (!(input.lengths.dim() == 1 && input.lengths.size(0) == B))
             throw std::runtime_error("sequence lengths must have shape [batch]");
@@ -187,7 +190,8 @@ static AttentionResult forward_attention(const Layer& layer, LayerState& state, 
                      const ::tyloi::models::AttentionStep& step, std::int64_t confirmed_prefix,
                      const tyloi::ops::RopeTable& rope,
                      const models::ForwardOptions& options, bool transposed,
-                     bool scaled_readout = true) {
+                     bool scaled_readout = true, std::optional<LinearProjection> projected = {},
+                     const state::Recurrent::State* checkpoint = nullptr) {
     ops::DeviceScope scope(layer.device);
     auto local_step = layer_step(layer, step);
     input = ops::contiguous(ops::copy(input, layer.device));
@@ -217,12 +221,17 @@ static AttentionResult forward_attention(const Layer& layer, LayerState& state, 
             linear_state->mixer.defined() && confirmed_prefix > 0 &&
             confirmed_prefix < input.size(1)))
             throw std::runtime_error("invalid Qwen3.5 speculative linear-attention transaction");
-        linear_state->mixer.begin(local_step.cache_position, confirmed_prefix, input.size(1));
+        if (checkpoint)
+            linear_state->mixer.begin(local_step.cache_position, confirmed_prefix, input.size(1), *checkpoint);
+        else
+            linear_state->mixer.begin(local_step.cache_position, confirmed_prefix, input.size(1));
     }
     const auto captured = confirmed_prefix > 0 ? &linear_state->projected : nullptr;
     try {
-        return linear->attention.forward(input, linear_state->mixer.decode_view(), captured,
-            scaled_readout ? linear->ffn_norm : Tensor{});
+        const auto view = linear_state->mixer.decode_view();
+        const auto ffn_norm = scaled_readout ? linear->ffn_norm : Tensor{};
+        return projected ? attention.forward_gated(input, view, std::move(*projected), captured)
+                         : attention.forward(input, view, captured, ffn_norm);
     } catch (...) {
         if (confirmed_prefix > 0) {
             linear_state->mixer.abort();
@@ -259,7 +268,8 @@ static Tensor finish_layer(const Layer& layer, AttentionResult attention,
 
 static ops::TwoStreamMix begin_loop_ffn(const Layer& layer, const LoopConfig& config,
         Tensor& streams, const Tensor& hidden, LayerState& state, const PreparedRow& row,
-        const ops::RopeTable& rope, const models::ForwardOptions& options) {
+        const ops::RopeTable& rope, const models::ForwardOptions& options,
+        const state::Recurrent::State* checkpoint = nullptr) {
     streams = ops::contiguous(streams ? ops::copy(streams, layer.device) :
         ops::repeat(ops::unsqueeze(ops::copy(hidden, layer.device), 2), {1, 1, 2, 1}));
     const auto& weights = *layer.loop_mix;
@@ -268,7 +278,7 @@ static ops::TwoStreamMix begin_loop_ffn(const Layer& layer, const LoopConfig& co
     };
     const auto attention = route(weights.attention, weights.attention_bias);
     auto output = forward_attention(layer, state, attention.branch, row.step,
-        row.input.confirmed, rope, options, row.state->transposed(), false).output;
+        row.input.confirmed, rope, options, row.state->transposed(), false, {}, checkpoint).output;
     streams = ops::merge_two_streams(streams,
         ops::contiguous(ops::cast(output, streams.scalar_type())), attention);
     return route(weights.ffn, weights.ffn_bias);
@@ -283,12 +293,19 @@ static Tensor loop_ffn(const Layer& layer, const Config& config, const Tensor& i
 }
 
 static Tensor end_loop_layer(const LoopConfig& config, std::size_t index,
-        Tensor& streams, const ops::TwoStreamMix& route, const Tensor& output) {
+        Tensor& streams, const ops::TwoStreamMix& route, const Tensor& output, bool materialize) {
     streams = ops::merge_two_streams(streams,
         ops::contiguous(ops::cast(output, streams.scalar_type())), route);
-    auto hidden = ops::cast(ops::mean(ops::cast(streams, kFloat32), 2), streams.scalar_type());
-    if (config.layers.physical_layer(index) + 1 == config.mhc_end) streams = {};
+    const bool final_stream = config.layers.physical_layer(index) + 1 == config.mhc_end;
+    Tensor hidden;
+    if (materialize || final_stream)
+        hidden = ops::cast(ops::mean(ops::cast(streams, kFloat32), 2), streams.scalar_type());
+    if (final_stream) streams = {};
     return hidden;
+}
+
+static bool enters_layer_without_streams(const Model& model, std::size_t index) {
+    return index + 1 == model.layers.size() || !model.layers[index + 1].loop_mix;
 }
 
 static StepSequence<models::Decoded> forward_one(const Model& model, State& selected, models::Input input,
@@ -297,6 +314,8 @@ static StepSequence<models::Decoded> forward_one(const Model& model, State& sele
     std::optional<ops::DeviceScope> scope(std::in_place, primary);
     auto prepared = prepare_row(model, ForwardRow{&selected, std::move(input)}, options, !capture, capture);
     auto& state = *prepared.state;
+    auto layer_options = options;
+    if (prepared.input.discard_history) layer_options.kv_capacity = prepared.tokens;
     const auto targets = model.mtp && (capture || prepared.input.raw_hidden)
         ? model.mtp->target_layers() : std::span<const std::int64_t>{};
     TargetTaps taps(targets, 1, primary);
@@ -319,11 +338,20 @@ static StepSequence<models::Decoded> forward_one(const Model& model, State& sele
                 auto route = begin_loop_ffn(layer, *model.config.loop, loop_streams, hidden,
                     state.layers[index], prepared, rope_for(model, layer), options);
                 auto output = loop_ffn(layer, model.config, route.branch);
-                hidden = end_loop_layer(*model.config.loop, index, loop_streams, route, output);
+                const bool materialize = prepared.input.trace || taps.contains(index) ||
+                    enters_layer_without_streams(model, index);
+                hidden = end_loop_layer(*model.config.loop, index, loop_streams, route, output, materialize);
             } else {
-                auto attention = forward_attention(layer, state.layers[index], hidden,
-                    prepared.step, prepared.input.confirmed, rope_for(model, layer), options, state.transposed());
-                hidden = finish_layer(layer, std::move(attention), options);
+                auto* layer_state = &state.layers[index];
+                std::optional<LayerState> temporary;
+                if (prepared.input.discard_history) {
+                    temporary.emplace();
+                    if (std::holds_alternative<LinearState>(*layer_state)) temporary->emplace<LinearState>();
+                    layer_state = &*temporary;
+                }
+                auto attention = forward_attention(layer, *layer_state, hidden,
+                    prepared.step, prepared.input.confirmed, rope_for(model, layer), layer_options, state.transposed());
+                hidden = finish_layer(layer, std::move(attention), layer_options);
             }
             taps.capture(static_cast<std::int64_t>(index), hidden);
             if (!capture && std::get_if<Linear>(&layer.weights) != nullptr && prepared.input.confirmed > 0) {
@@ -342,7 +370,8 @@ static StepSequence<models::Decoded> forward_one(const Model& model, State& sele
         state.abort_speculative();
         throw;
     }
-    if (!capture && (!prepared.input.positions || prepared.input.advance)) state.cache_pos += prepared.tokens;
+    if (!capture && !prepared.input.discard_history && (!prepared.input.positions || prepared.input.advance))
+        state.cache_pos += prepared.tokens;
     hidden = ops::contiguous(ops::copy(hidden, primary));
     models::Decoded result;
     result.hidden = model.normalize(hidden, prepared.batch, prepared.tokens);
@@ -359,9 +388,13 @@ Tensor Model::forward(models::Input input, models::State& value, const models::F
     return finish_steps(forward_one(*this, *selected, std::move(input), options, false)).hidden;
 }
 
+models::PrefillPlan Model::prefill_plan(const models::State& state, const models::PrefillOptions& policy) const {
+    return {.discard_history = policy.discard_history && state.position() == 0 && !config.loop};
+}
+
 StepSequence<models::Prefill> Model::prefill(models::Input input, models::State& state,
         const models::ForwardOptions& options, const models::PrefillOptions&) const {
-    if (!layer_stream) co_return;
+    if (!layer_stream && !input.discard_history) co_return;
     auto* selected = dynamic_cast<State*>(&state);
     if (!(selected && selected->belongs_to(*this)))
         throw std::runtime_error("Qwen3.5 state belongs to another model");
@@ -421,7 +454,7 @@ std::vector<Tensor> prepare_linear_decode_rows(const Model& model, std::span<Sta
     for (std::size_t index = 0; index < model.layers.size(); ++index) {
         const auto& layer = model.layers[index];
         const auto* linear = std::get_if<Linear>(&layer.weights);
-        if (!linear || layer.loop_mix || !layer.device.is_cuda()) continue;
+        if (!linear || !layer.device.is_cuda()) continue;
         ops::DeviceScope scope(layer.device);
         addresses[index] = linear->attention.prepare_decode_rows(linear_views(states, index));
     }
@@ -431,9 +464,11 @@ std::vector<Tensor> prepare_linear_decode_rows(const Model& model, std::span<Sta
 StepSequence<std::vector<models::Decoded>> forward_batch(
     const Model& model, std::vector<ForwardRow> rows,
     const models::ForwardOptions& options, bool advance, bool capture, std::span<const Tensor> linear_addresses,
-    Tensor* normalized_batch) {
+    Tensor* normalized_batch, std::span<const state::Recurrent::State> checkpoints) {
     if (rows.empty())
         throw std::runtime_error("Qwen3.5 packed forward requires at least one row");
+    if (!checkpoints.empty() && checkpoints.size() != rows.size() * model.layers.size())
+        throw std::invalid_argument("recurrent checkpoint geometry mismatch");
     const Device primary{model.device.type, options.primary};
     ops::DeviceScope scope(primary);
     std::vector<PreparedRow> prepared;
@@ -458,9 +493,18 @@ StepSequence<std::vector<models::Decoded>> forward_batch(
                 prepared[row_index].input.trace->push_back(snapshot(hidden[row_index]));
 
         std::vector<Tensor> loop_streams(prepared.size());
+        Tensor packed_loop_streams;
         std::vector<std::int64_t> offsets(prepared.size() + 1, 0);
         for (std::size_t index = 0; index < prepared.size(); ++index)
             offsets[index + 1] = offsets[index] + prepared[index].tokens;
+        const auto* draft = model.predictor();
+        const bool want_taps = draft && !draft->target_layers().empty() &&
+            std::ranges::any_of(prepared, [](const auto& row) { return bool(row.state->predictor); });
+        const auto targets = want_taps ? draft->target_layers() : std::span<const std::int64_t>{};
+        const auto tap_tail = want_taps && !normalized_batch ? draft->target_context_window() : 0;
+        std::vector<std::uint8_t> tap_rows;
+        if (tap_tail) for (const auto& row : prepared) tap_rows.push_back(bool(row.state->predictor));
+        PackedTargetTaps taps(targets, 1, primary, offsets, tap_tail, tap_rows);
         std::vector<State*> ordinary_rows;
         if (prepared.size() > 1 && std::all_of(prepared.begin(), prepared.end(), [](const auto& row) {
                 return row.tokens == 1 && row.input.confirmed == 0 && row.step.cache_position > 0;
@@ -474,44 +518,38 @@ StepSequence<std::vector<models::Decoded>> forward_batch(
         }
         Tensor packed_hidden;
         models::AttentionRowBatch attention_batch;
+        const bool tracing = std::ranges::any_of(prepared, [](const auto& row) { return row.input.trace; });
+        const auto* batch_projection = engine::environment_value("TYLOINFER_BATCH_ATTENTION_PROJECTIONS");
+        const bool packed_verification = prepared.size() > 1 && (!batch_projection || batch_projection[0] != '0') &&
+            std::ranges::any_of(prepared, [](const auto& row) { return row.input.confirmed > 0; });
+        const auto window = prepared.front().tokens;
+        const auto lanes = static_cast<std::int64_t>(prepared.size());
+        const bool equal_verification = packed_verification && std::ranges::all_of(prepared, [&](const auto& row) {
+            return row.tokens == window && row.input.confirmed == 1;
+        });
+        const auto publish_hidden = [&](const Tensor& packed, std::int64_t layer) {
+            taps.capture(layer, packed);
+            for (std::size_t index = 0; index < prepared.size(); ++index) {
+                hidden[index] = ops::slice(packed, 1, offsets[index], offsets[index + 1]);
+                if (prepared[index].input.trace)
+                    prepared[index].input.trace->push_back(snapshot(hidden[index]));
+            }
+        };
 
         for (std::size_t layer_index = 0; layer_index < model.layers.size(); ++layer_index) {
             co_yield LayerEvent{LayerEvent::Phase::begin, LayerEvent::Mode::packed};
             const auto& layer = model.layers[layer_index];
             ops::DeviceScope layer_scope(layer.device);
             const auto& rope=rope_for(model,layer);
-            if (layer.loop_mix) {
-                packed_hidden = {};
-                std::vector<ops::TwoStreamMix> routes;
-                std::vector<Tensor> branches;
-                routes.reserve(prepared.size());
-                branches.reserve(prepared.size());
-                for (std::size_t index = 0; index < prepared.size(); ++index) {
-                    auto& row = prepared[index];
-                    routes.push_back(begin_loop_ffn(layer, *model.config.loop, loop_streams[index],
-                        hidden[index], row.state->layers[layer_index], row, rope, options));
-                    branches.push_back(routes.back().branch);
-                }
-                const auto packed = loop_ffn(layer, model.config,
-                    branches.size() == 1 ? branches.front() : ops::cat(branches, 1));
-                for (std::size_t index = 0; index < routes.size(); ++index) {
-                    hidden[index] = end_loop_layer(*model.config.loop, layer_index, loop_streams[index],
-                        routes[index], ops::slice(packed, 1, offsets[index], offsets[index + 1]));
-                    if (prepared[index].input.trace)
-                        prepared[index].input.trace->push_back(snapshot(hidden[index]));
-                }
-                co_yield LayerEvent{LayerEvent::Phase::end, LayerEvent::Mode::packed};
-                continue;
-            }
-            const bool scaled_readout = layer.device.is_cuda() && std::holds_alternative<Linear>(layer.weights) &&
-                std::all_of(hidden.begin(), hidden.end(),
-                    [](const auto& value) { return value.scalar_type() == kFloat16; });
-            AttentionResult packed_attention;
-            if (!ordinary_rows.empty()) {
+            const auto checkpoint = [&](std::size_t row) -> const state::Recurrent::State* {
+                if (checkpoints.empty()) return nullptr;
+                const auto& saved = checkpoints[layer_index * prepared.size() + row];
+                return saved.defined() ? &saved : nullptr;
+            };
+            const auto attend_rows = [&](Tensor input) -> AttentionResult {
                 const auto count = static_cast<std::int64_t>(ordinary_rows.size());
                 const auto as_batch = [&] {
-                    auto source = ops::copy(packed_hidden ? packed_hidden : ops::cat(hidden, 1), layer.device);
-                    return ops::reshape(source, {count, 1, source.size(-1)});
+                    return ops::reshape(ops::copy(input, layer.device), {count, 1, input.size(-1)});
                 };
                 const auto as_packed = [count](const Tensor& value) {
                     return ops::reshape(value, {1, count, value.size(-1)});
@@ -525,44 +563,165 @@ StepSequence<std::vector<models::Decoded>> forward_batch(
                     auto* trace = options.trace_layer >= 0 && options.trace_layer == full->attention.layer
                         ? options.trace : nullptr;
                     auto output = full->attention.forward_rows(as_batch(), lanes, rope, attention_batch, trace);
-                    packed_attention = {as_packed(output[0]), as_packed(output[1]), {}};
-                } else if (linear_addresses[layer_index]) {
+                    return {as_packed(output[0]), as_packed(output[1]), {}};
+                }
+                if (layer_index < linear_addresses.size() && linear_addresses[layer_index]) {
                     const auto& linear = std::get<Linear>(layer.weights);
                     auto& mixer = std::get<LinearState>(ordinary_rows.front()->layers[layer_index]).mixer;
                     auto joined = linear.attention.forward_rows(as_batch(), mixer.decode_view(),
                                                                linear_addresses[layer_index]);
-                    if (joined.output)
-                        packed_attention = {as_packed(joined.residual), as_packed(joined.output), {}};
+                    if (joined.output) return {as_packed(joined.residual), as_packed(joined.output), {}};
                 }
-            }
-            if (!packed_attention.output) {
-                std::vector<AttentionResult> attended;
-                attended.reserve(prepared.size());
-                for (std::size_t row_index = 0; row_index < prepared.size(); ++row_index) {
-                    attended.push_back(forward_attention(
-                        layer, prepared[row_index].state->layers[layer_index],
-                        std::move(hidden[row_index]), prepared[row_index].step,
-                        prepared[row_index].input.confirmed, rope, options,
-                        prepared[row_index].state->transposed(), scaled_readout));
+                return {};
+            };
+            const auto attend_packed = [&](const Tensor& branch, bool scaled_readout) -> AttentionResult {
+                const auto packed_input = [&] { return branch ? branch :
+                    packed_hidden ? packed_hidden : ops::cat(hidden, 1); };
+                AttentionResult packed_attention;
+                if (!ordinary_rows.empty()) {
+                    packed_attention = attend_rows(packed_input());
+                    if (packed_attention.output) return packed_attention;
                 }
-                const bool normalized = std::any_of(attended.begin(), attended.end(),
-                    [](const auto& attention) { return attention.normalized.defined(); });
-                std::vector<Tensor> residuals, values;
-                residuals.reserve(attended.size());
-                values.reserve(attended.size());
-                for (auto& attention : attended) {
-                    if (normalized && !attention.normalized) {
-                        auto pair = prepare_ffn(std::get<Linear>(layer.weights), attention);
-                        attention = {std::move(pair[0]), {}, std::move(pair[1])};
+                std::optional<LinearProjection> projected;
+                if (packed_verification) {
+                    auto input = ops::contiguous(ops::copy(packed_input(), layer.device));
+                    if (const auto* full = std::get_if<Full>(&layer.weights)) {
+                        std::vector<models::AttentionRow> lanes;
+                        lanes.reserve(prepared.size());
+                        for (auto& row : prepared)
+                            lanes.push_back(full_attention_row(full->attention, row.state->layers[layer_index],
+                                layer_step(layer, row.step), options, layer.device, 1, row.tokens));
+                        auto* trace = options.trace_layer >= 0 && options.trace_layer == full->attention.layer
+                            ? options.trace : nullptr;
+                        auto output = full->attention.forward_packed(input, lanes, offsets, rope, attention_batch, trace);
+                        packed_attention = {std::move(output[0]), std::move(output[1]), {}};
+                    } else {
+                        const auto& linear = std::get<Linear>(layer.weights).attention;
+                        projected = linear.project_inputs(input, true);
+                        if (equal_verification && linear.verify_window(lanes, window) &&
+                                layer_index < linear_addresses.size() && linear_addresses[layer_index]) {
+                            for (std::size_t i = 0; i < prepared.size(); ++i) {
+                                const auto& row = prepared[i];
+                                auto& mixer = std::get<LinearState>(row.state->layers[layer_index]).mixer;
+                                if (const auto* saved = checkpoint(i))
+                                    mixer.begin(row.step.cache_position, 1, window, *saved);
+                                else
+                                    mixer.begin(row.step.cache_position, 1, window);
+                            }
+                            auto& first = std::get<LinearState>(prepared.front().state->layers[layer_index]).mixer;
+                            models::LinearInputs journal;
+                            auto joined = linear.forward_verify_rows(
+                                ops::reshape(input, {lanes, window, input.size(-1)}),
+                                first.decode_view(), projected->windows(lanes, window), journal,
+                                linear_addresses[layer_index]);
+                            if (joined.output) {
+                                for (std::int64_t lane = 0; lane < lanes; ++lane) {
+                                    auto& state = std::get<LinearState>(prepared[lane].state->layers[layer_index]);
+                                    state.projected = {{}, {}, ops::slice(journal.qkv, 0, lane, lane + 1),
+                                        {}, {}, 1, window, false,
+                                        ops::reshape(ops::slice(journal.updates, 0, lane, lane + 1),
+                                            {window, linear.value_heads, journal.updates.size(-1)})};
+                                }
+                                packed_attention = {std::move(input),
+                                    ops::reshape(joined.output, {1, offsets.back(), joined.output.size(-1)}), {}};
+                            } else {
+                                for (const auto& row : prepared)
+                                    std::get<LinearState>(row.state->layers[layer_index]).mixer.commit();
+                            }
+                        }
                     }
-                    residuals.push_back(std::move(attention.residual));
-                    values.push_back(normalized ? std::move(attention.normalized) : std::move(attention.output));
                 }
-                packed_attention = {
-                    residuals.size() == 1 ? std::move(residuals.front()) : ops::cat(residuals, 1), {}, {}};
-                (normalized ? packed_attention.normalized : packed_attention.output) =
-                    values.size() == 1 ? std::move(values.front()) : ops::cat(values, 1);
+                if (!packed_attention.output) {
+                    std::vector<AttentionResult> attended;
+                    attended.reserve(prepared.size());
+                    for (std::size_t row_index = 0; row_index < prepared.size(); ++row_index) {
+                        attended.push_back(forward_attention(
+                            layer, prepared[row_index].state->layers[layer_index],
+                            branch ? ops::slice(branch, 1, offsets[row_index], offsets[row_index + 1])
+                                   : std::move(hidden[row_index]),
+                            prepared[row_index].step,
+                            prepared[row_index].input.confirmed, rope, options,
+                            prepared[row_index].state->transposed(), scaled_readout,
+                            projected ? std::optional(projected->slice(offsets[row_index], offsets[row_index + 1]))
+                                      : std::nullopt, checkpoint(row_index)));
+                    }
+                    const bool normalized = std::any_of(attended.begin(), attended.end(),
+                        [](const auto& attention) { return attention.normalized.defined(); });
+                    std::vector<Tensor> residuals, values;
+                    residuals.reserve(attended.size());
+                    values.reserve(attended.size());
+                    for (auto& attention : attended) {
+                        if (normalized && !attention.normalized) {
+                            auto pair = prepare_ffn(std::get<Linear>(layer.weights), attention);
+                            attention = {std::move(pair[0]), {}, std::move(pair[1])};
+                        }
+                        residuals.push_back(std::move(attention.residual));
+                        values.push_back(normalized ? std::move(attention.normalized) : std::move(attention.output));
+                    }
+                    packed_attention = {
+                        residuals.size() == 1 ? std::move(residuals.front()) : ops::cat(residuals, 1), {}, {}};
+                    (normalized ? packed_attention.normalized : packed_attention.output) =
+                        values.size() == 1 ? std::move(values.front()) : ops::cat(values, 1);
+                    if (projected)
+                        packed_attention.output = std::get<Linear>(layer.weights).attention.project_output(packed_attention.output);
+                }
+                return packed_attention;
+            };
+            if (layer.loop_mix && (!ordinary_rows.empty() || packed_verification)) {
+                const auto& config = *model.config.loop;
+                const auto& weights = *layer.loop_mix;
+                if (packed_loop_streams) packed_loop_streams = ops::copy(packed_loop_streams, layer.device);
+                else {
+                    const auto input = ops::copy(packed_hidden ? packed_hidden : ops::cat(hidden, 1), layer.device);
+                    packed_loop_streams = ops::repeat(ops::unsqueeze(input, 2), {1, 1, 2, 1});
+                }
+                const auto route = [&](const Tensor& fn, const Tensor& bias) {
+                    return ops::mix_two_streams(packed_loop_streams, fn, bias, config.pre_scale,
+                                                config.iterations, config.fixed_identity);
+                };
+                const auto attention = route(weights.attention, weights.attention_bias);
+                auto output = attend_packed(attention.branch, false).output;
+                packed_loop_streams = ops::merge_two_streams(packed_loop_streams,
+                    ops::contiguous(ops::cast(output, packed_loop_streams.scalar_type())), attention);
+                const auto ffn = route(weights.ffn, weights.ffn_bias);
+                packed_hidden = end_loop_layer(config, layer_index, packed_loop_streams,
+                    ffn, loop_ffn(layer, model.config, ffn.branch),
+                    tracing || taps.contains(layer_index) || enters_layer_without_streams(model, layer_index));
+                if (packed_hidden) publish_hidden(packed_hidden, layer_index);
+                co_yield LayerEvent{LayerEvent::Phase::end, LayerEvent::Mode::packed};
+                continue;
             }
+            if (layer.loop_mix) {
+                packed_hidden = {};
+                std::vector<ops::TwoStreamMix> routes;
+                std::vector<Tensor> branches;
+                routes.reserve(prepared.size());
+                branches.reserve(prepared.size());
+                for (std::size_t index = 0; index < prepared.size(); ++index) {
+                    auto& row = prepared[index];
+                    routes.push_back(begin_loop_ffn(layer, *model.config.loop, loop_streams[index],
+                        hidden[index], row.state->layers[layer_index], row, rope, options, checkpoint(index)));
+                    branches.push_back(routes.back().branch);
+                }
+                const auto packed = loop_ffn(layer, model.config,
+                    branches.size() == 1 ? branches.front() : ops::cat(branches, 1));
+                for (std::size_t index = 0; index < routes.size(); ++index) {
+                    hidden[index] = end_loop_layer(*model.config.loop, layer_index, loop_streams[index],
+                        routes[index], ops::slice(packed, 1, offsets[index], offsets[index + 1]),
+                        prepared[index].input.trace || taps.contains(layer_index) ||
+                            enters_layer_without_streams(model, layer_index));
+                    if (prepared[index].input.trace)
+                        prepared[index].input.trace->push_back(snapshot(hidden[index]));
+                }
+                if (taps.contains(layer_index))
+                    taps.capture(layer_index, hidden.size() == 1 ? hidden.front() : ops::cat(hidden, 1));
+                co_yield LayerEvent{LayerEvent::Phase::end, LayerEvent::Mode::packed};
+                continue;
+            }
+            const bool scaled_readout = layer.device.is_cuda() && std::holds_alternative<Linear>(layer.weights) &&
+                std::all_of(hidden.begin(), hidden.end(),
+                    [](const auto& value) { return value.scalar_type() == kFloat16; });
+            auto packed_attention = attend_packed({}, scaled_readout);
             auto packed = finish_layer(layer, std::move(packed_attention), options);
             packed_hidden = packed;
             if (std::get_if<Linear>(&layer.weights) != nullptr) {
@@ -573,12 +732,7 @@ StepSequence<std::vector<models::Decoded>> forward_batch(
                     ++linear.speculative_ffn_batches;
                 }
             }
-            for (std::size_t row_index = 0; row_index < prepared.size(); ++row_index) {
-                hidden[row_index] = ops::slice(
-                    packed, 1, offsets[row_index], offsets[row_index + 1]);
-                if (prepared[row_index].input.trace)
-                    prepared[row_index].input.trace->push_back(snapshot(hidden[row_index]));
-            }
+            publish_hidden(packed, layer_index);
             co_yield LayerEvent{LayerEvent::Phase::end, LayerEvent::Mode::packed};
         }
 
@@ -590,13 +744,15 @@ StepSequence<std::vector<models::Decoded>> forward_batch(
         if (!raw_packed) raw_packed = hidden.size() == 1 ? std::move(hidden.front()) : ops::cat(hidden, 1);
         raw_packed = ops::contiguous(ops::copy(raw_packed, primary));
         auto finalized = model.normalize(raw_packed, 1, offsets.back());
+        const auto features = taps.finish();
         if (normalized_batch) *normalized_batch = finalized;
         std::vector<models::Decoded> result;
         result.reserve(prepared.size());
         for (std::size_t row_index = 0; row_index < prepared.size(); ++row_index) {
             models::Decoded decoded;
             decoded.hidden = ops::slice(finalized, 1, offsets[row_index], offsets[row_index + 1]);
-            decoded.raw = model.config.loop ? decoded.hidden :
+            if (taps) decoded.raw = taps.row(features, row_index);
+            else decoded.raw = model.config.loop ? decoded.hidden :
                 ops::slice(raw_packed, 1, offsets[row_index], offsets[row_index + 1]);
             if (prepared[row_index].input.raw_hidden) {
                 *prepared[row_index].input.raw_hidden = decoded.raw;

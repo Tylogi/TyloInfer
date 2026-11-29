@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/backends/cuda/executor/graph/registry.h"
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/native/device.h"
 #include "engine/backends/cuda/native/env.h"
@@ -116,6 +117,8 @@ public:
 
     std::size_t reclaim(std::size_t bytes) {
         std::lock_guard lock(mutex_);
+        auto registration = cuda::try_host_registration();
+        if (!registration.owns_lock()) return 0;
         std::size_t released = 0;
         for (auto& packet : packets_) {
             if (released >= bytes) break;
@@ -161,7 +164,19 @@ public:
         // When the layer needs several waves, try smaller double-buffered
         // waves before serializing uploads through a single slot.
         for (auto count = max_buffers; count; --count) {
-            for (auto wave = std::min(preferred, remaining - 1); wave; wave /= 2) {
+            auto wave = std::min(preferred, remaining - 1);
+            if (wave && !fits(count, wave * expert_bytes, available)) {
+                // The same-size allocations have monotonic fit. Keep the
+                // largest fitting wave when just a few images exceed room.
+                std::size_t smaller = 0, larger = wave;
+                while (larger - smaller > 1) {
+                    const auto middle = smaller + (larger - smaller) / 2;
+                    if (fits(count, middle * expert_bytes, available)) smaller = middle;
+                    else larger = middle;
+                }
+                wave = smaller;
+            }
+            for (; wave; wave /= 2) {
                 if (reserve(count, wave * expert_bytes, available, options)) return {count, wave};
             }
         }
@@ -180,12 +195,16 @@ public:
     }
 
 private:
+    bool fits(std::size_t count, std::size_t bytes, std::size_t ordinary) const {
+        const auto context = cuda::default_context(compute_.device_index());
+        return context->workspace_allocations_fit(std::vector<std::size_t>(count, bytes),
+            ordinary, compute_.stream());
+    }
+
     bool reserve(std::size_t count, std::size_t bytes, std::size_t ordinary, TensorOptions options) {
         if (!count || count > slots_.size() || !bytes || bytes > std::numeric_limits<std::int64_t>::max())
             return false;
-        const auto context = cuda::default_context(compute_.device_index());
-        if (!context->workspace_allocations_fit(std::vector<std::size_t>(count, bytes),
-                ordinary, compute_.stream())) return false;
+        if (!fits(count, bytes, ordinary)) return false;
 
         // Publish both buffers together. A partial allocation releases its
         // backing before the caller retries at the smaller size.

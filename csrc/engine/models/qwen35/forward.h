@@ -2,6 +2,7 @@
 
 #include "engine/generation/sequence.h"
 #include "engine/models/input.h"
+#include "engine/state/recurrent/state.h"
 
 #include <vector>
 #include <span>
@@ -31,6 +32,7 @@ StepSequence<bool> replay_graph(const Model& model, State& state, std::int64_t r
 ::tyloi::StepSequence<std::vector<::tyloi::models::Decoded>> forward_batch(
     const Model& model, std::vector<ForwardRow> rows,
     const ::tyloi::models::ForwardOptions& options, bool advance = true, bool capture = false,
-    std::span<const Tensor> linear_addresses = {}, Tensor* normalized_batch = nullptr);
+    std::span<const Tensor> linear_addresses = {}, Tensor* normalized_batch = nullptr,
+    std::span<const state::Recurrent::State> checkpoints = {});
 
 } // namespace tyloi::models::qwen35

@@ -154,15 +154,20 @@ int gdn_decode_tiles(int device, std::int64_t batch, std::int64_t value_heads) {
     return heads >= processors ? 2 : 4;
 }
 
-tyloi::DenseTensor gdn_decode_state_addresses(
-        std::span<const std::array<const tyloi::DenseTensor*, 3>> rows, tyloi::Device device) {
+tyloi::DenseTensor gdn_decode_state_host_addresses(
+        std::span<const std::array<const tyloi::DenseTensor*, 3>> rows) {
     const auto options = tyloi::TensorOptions{}.device(tyloi::kCPU).dtype(tyloi::kInt64);
     auto addresses = tyloi::cuda::empty({static_cast<std::int64_t>(rows.size()), 3}, options);
     auto* address = addresses.data_ptr<std::int64_t>();
     for (const auto& row : rows)
         for (const auto* tensor : row)
             *address++ = tensor ? reinterpret_cast<std::int64_t>(tensor->data_ptr()) : 0;
-    return addresses.to(device);
+    return addresses;
+}
+
+tyloi::DenseTensor gdn_decode_state_addresses(
+        std::span<const std::array<const tyloi::DenseTensor*, 3>> rows, tyloi::Device device) {
+    return gdn_decode_state_host_addresses(rows).to(device);
 }
 
 static std::vector<::tyloi::DenseTensor> gdn_decode_core_impl(
@@ -241,7 +246,8 @@ static std::vector<::tyloi::DenseTensor> gdn_decode_core_impl(
     const bool conv_default=transposed_state;
     const bool inplace_conv=(conv_option?conv_option[0]!='0':conv_default) && inplace_state &&
         tiles>1 && value_heads/key_heads<=24;
-    auto conv=inplace_conv && !independent?convolution_state: ::tyloi::cuda::empty({batch,taps-1,channels},convolution_state.options());
+    auto conv = inplace_conv ? (independent ? ::tyloi::DenseTensor{} : convolution_state)
+        : ::tyloi::cuda::empty({batch,taps-1,channels},convolution_state.options());
     auto state=inplace_state?recurrent_state: ::tyloi::cuda::empty_like(recurrent_state);
     if(tiles>1 && !workspace.defined() && !independent)workspace=::tyloi::cuda::zeros({batch,value_heads,width+1},convolution_state.options());
     if (!(!workspace.defined() || (real(workspace) &&
@@ -253,7 +259,7 @@ static std::vector<::tyloi::DenseTensor> gdn_decode_core_impl(
     args.conv_state=convolution_state.data_ptr<float>();args.state=recurrent_state.data_ptr<float>();
     args.weight=convolution_weight.data_ptr<float>();args.dt_bias=dt_bias.data_ptr<float>();
     args.a_log=a_log.data_ptr<float>();args.norm=norm_weight.data_ptr<float>();args.output=output.data_ptr();
-    args.conv_out=conv.data_ptr<float>();args.state_out=state.data_ptr<float>();
+    args.conv_out=conv.defined()?conv.data_ptr<float>():nullptr;args.state_out=state.data_ptr<float>();
     args.workspace=workspace.defined()?workspace.data_ptr<float>():nullptr;
     args.checkpoint_conv=checkpoint_convolution.defined()?checkpoint_convolution.data_ptr<float>():nullptr;
     args.checkpoint_state=checkpoint_recurrent.defined()?checkpoint_recurrent.data_ptr<float>():nullptr;

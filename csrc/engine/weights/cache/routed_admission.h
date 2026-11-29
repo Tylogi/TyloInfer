@@ -1,13 +1,16 @@
 #pragma once
 
 #include "components/error.h"
+#include "engine/backends/cuda/executor/options.h"
 #include "engine/weights/cache/routed_storage.h"
 #include "engine/weights/moe/residency/ranker.h"
 #include "engine/weights/moe/residency/retention.h"
 
 #include <array>
+#include <bit>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <limits>
 #include <map>
 #include <optional>
@@ -33,6 +36,10 @@ class RoutedAdmission {
         std::shared_ptr<const RoutedLayerUpload> ready;
         std::shared_ptr<RoutedResidentSignals> signals;
         std::vector<std::shared_ptr<const void>> owners;
+        std::vector<std::pair<std::uint64_t, std::size_t>> sources;
+        std::vector<std::shared_ptr<const RoutedLayerUpload>> groups;
+        std::uint64_t submission = 0;
+        int device = -1;
     };
     struct RefillOrder {
         std::vector<std::size_t> slots;
@@ -86,7 +93,36 @@ public:
         bool needs_sources() const noexcept {
             return retained || displaced || refill_margin > 0 || heat >= engine::expert_min_admission_heat;
         }
+
+        bool select_for_refill(bool prompt_boundary) noexcept {
+            // Use spare capacity for prompt-hot RAM images after displaced slots.
+            if (prompt_boundary && heat >= engine::expert_min_admission_heat) retained = true;
+            return retained || displaced || (refill_margin > 0 && heat > refill_margin);
+        }
     };
+
+    static bool fits_new_slots(const Candidate& candidate, std::size_t available) {
+        if (!candidate.retained && !candidate.displaced) return false;
+        const auto original = available;
+        for (const auto& image : candidate.images) {
+            if (!image.ready) return false;
+            if (image.resident) continue;
+            if (!image.source || image.capacity > available) return false;
+            available -= image.capacity;
+        }
+        return available < original;
+    }
+
+    template<class Measure>
+    static std::size_t device_headroom(std::span<const Candidate> candidates, std::size_t logical,
+            Measure measure) {
+        // The allocator reserves the missing projections together. Leave the
+        // driver query out of exchanges when only an individual role fits.
+        if (!logical || std::ranges::none_of(candidates, [&](const auto& candidate) {
+                return fits_new_slots(candidate, logical);
+            })) return 0;
+        return std::min(logical, measure());
+    }
     struct Source {
         const std::byte* data;
         const std::byte* mapped;
@@ -106,6 +142,15 @@ public:
         DenseTensor target;
         std::shared_ptr<const void> owner;
         std::shared_ptr<const RoutedLayerUpload> ready;
+        bool pinned = false;
+        mutable DenseTensor staging;
+
+        void publish_staged() const {
+            if (!staging.defined()) return;
+            if (!ready->landed()) ready->wait();
+            std::memcpy(target.data_ptr(), staging.data_ptr(), target.nbytes());
+            staging = {};
+        }
     };
     struct Job {
         std::size_t incoming;
@@ -211,18 +256,24 @@ public:
             ++windows_;
             if (warmup_remaining_) --warmup_remaining_;
         }
-        return budget_ != budget || forced_ || windows_ >= engine::expert_usage_interval;
+        return budget_ != budget || forced_ || windows_ >= interval_;
     }
 
-    template<class History, class Heat>
+    template<class History, class Groups>
     bool update(History& history, std::span<ExpertRetention> items,
-            std::size_t budget, Heat heat) {
+            std::size_t budget, const Groups& groups) {
         if (!due(history, budget)) return false;
         const bool rebuild = budget_ != budget;
         history.flush();
-        heat(items);
+        for (std::size_t bundle = 0; bundle < groups.size(); ++bundle) {
+            const auto scores = history.heat(bundle);
+            auto experts = items.subspan(groups[bundle].first, groups[bundle].count);
+            if (experts.size() != scores.size()) throw std::logic_error("inconsistent routed heat geometry");
+            for (std::size_t expert = 0; expert < experts.size(); ++expert)
+                experts[expert].heat = scores[expert];
+        }
         select_expert_retention(items, budget, rebuild);
-        if (windows_) history.decay(engine::expert_usage_decay(windows_));
+        if (windows_) history.decay(retention_.value_or(engine::expert_usage_decay(windows_)));
         windows_ = 0;
         forced_ = false;
         budget_ = budget;
@@ -238,7 +289,9 @@ public:
             std::vector<std::shared_ptr<const RoutedLayerUpload>>* dependencies) const {
         if (auto image = completed_backup(key)) return image;
         for (const auto& image : backups_) if (image.key == key) {
-            if (dependencies) {
+            if (image.staging.defined()) {
+                image.publish_staged();
+            } else if (dependencies) {
                 if (std::ranges::find(*dependencies, image.ready) == dependencies->end())
                     dependencies->push_back(image.ready);
             } else if (!image.ready->landed()) {
@@ -262,10 +315,13 @@ public:
             if (slot.ready && slot.ready->ready()) {
                 slot.ready.reset();
                 slot.owners.clear();
+                slot.sources.clear();
+                slot.groups.clear();
             }
         completed_backups_.clear();
         std::erase_if(backups_, [&](const Backup& image) {
             if (!image.ready->ready()) return false;
+            image.publish_staged();
             if (publish(image)) return true;
             // A completed image stays available under its existing backup
             // charge while the host cache lacks room to take ownership.
@@ -280,9 +336,61 @@ public:
         return bytes;
     }
 
+    std::shared_ptr<const RoutedLayerUpload> graph_upload(int device,
+            std::span<const std::uint64_t> sources) const {
+        // All groups on a device share the transfer stream. Waiting for the
+        // newest matching group also orders the earlier matching groups.
+        const Slot* latest = nullptr;
+        std::size_t group = 0;
+        for (const auto& slot : slots_) {
+            if (slot.device != device || !slot.ready || (latest && slot.submission < latest->submission))
+                continue;
+            for (const auto source : sources) {
+                auto next = std::upper_bound(slot.sources.begin(), slot.sources.end(), source,
+                    [](auto key, const auto& entry) { return key < entry.first; });
+                if (next == slot.sources.begin() || (--next)->first != source) continue;
+                if (&slot != latest || next->second > group) {
+                    latest = &slot;
+                    group = next->second;
+                }
+            }
+        }
+        if (!latest || latest->groups[group]->landed()) return {};
+        return latest->groups[group];
+    }
+
     ~RoutedAdmission() {
         for (const auto& slot : slots_)
             if (slot.ready) try { slot.ready->wait_recorded().synchronize(); } catch (...) {}
+    }
+
+    bool reuse_upload_packet(DenseTensor& packet) {
+        if (!packet.defined()) return false;
+        for (auto& slot : slots_) {
+            if (slot.ready && !slot.ready->ready()) continue;
+            if (slot.packet.defined() && slot.packet.storage().use_count() != 1) continue;
+            if (slot.packet.defined() && slot.packet.nbytes() >= packet.nbytes()) return false;
+            std::swap(slot.packet, packet);
+            if (cuda::env_flag("TYLOINFER_TRACE_RESIDENCY_POOLS", false))
+                std::fprintf(stderr, "runtime_routed_admission_reused_packet bytes=%zu\n", slot.packet.nbytes());
+            return true;
+        }
+        return false;
+    }
+
+    std::size_t reclaim_idle_packets(std::size_t bytes) {
+        if (!bytes) return 0;
+        auto registration = cuda::try_host_registration();
+        if (!registration.owns_lock()) return 0;
+        std::size_t released = 0;
+        for (auto& slot : slots_) {
+            if (slot.ready && !slot.ready->ready()) continue;
+            if (!slot.packet.defined() || slot.packet.storage().use_count() != 1) continue;
+            released += slot.packet.nbytes();
+            slot.packet = {};
+            if (released >= bytes) break;
+        }
+        return released;
     }
 
     // Allocation and backup callbacks prepare representation-specific owners.
@@ -380,7 +488,24 @@ public:
                 std::chrono::duration<double, std::milli>(before_plan - candidate_started_).count(), plan_ms);
         }
         if (jobs.empty()) return 0;
+        const auto before_prepare = profile ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         if (reuse_in_flight) slot->ready->wait();
+        if (slot->packet.defined() && slot->packet.storage().use_count() != 1)
+            for (const auto& pending : backups_)
+                if (pending.staging.defined() && pending.staging.storage() == slot->packet.storage())
+                    pending.publish_staged();
+        const auto fresh_bytes = [](const Candidate& candidate) {
+            std::size_t bytes = 0;
+            for (const auto& image : candidate.images)
+                if (!image.resident) bytes += image.capacity;
+            return bytes;
+        };
+        constexpr auto segment_bytes = RoutedAllocationBatch::segment_bytes;
+        std::size_t refill_bytes = 0;
+        for (const auto& job : jobs)
+            if (!job.outgoing) refill_bytes += fresh_bytes(candidates[job.incoming]);
+        RoutedAllocationBatch refill_backing;
+        std::size_t refill_room = device_free;
         std::vector<Change> changes;
         std::vector<RoutedResidentCopy> copies;
         std::vector<std::size_t> ends;
@@ -409,11 +534,24 @@ public:
                 DenseTensor slot_image;
                 std::size_t offset = 0;
                 if (!outgoing) {
-                    std::size_t bytes = 0;
-                    for (const auto& source : incoming.images)
-                        if (!source.resident) bytes += source.capacity;
-                    slot_image = cuda::empty({static_cast<std::int64_t>(bytes)},
-                        TensorOptions{}.device(device).dtype(kUInt8));
+                    const auto bytes = fresh_bytes(incoming);
+                    // Refilled experts can lend contiguous prefill workspace again
+                    // when their backing uses the same segments as startup.
+                    if (bytes <= refill_backing.remaining()) {
+                        slot_image = refill_backing.allocate(device, bytes, 0);
+                    } else if (bytes <= segment_bytes && refill_bytes >= segment_bytes &&
+                            refill_room >= segment_bytes) {
+                        try {
+                            slot_image = refill_backing.allocate(device, bytes, segment_bytes);
+                            refill_room -= segment_bytes;
+                        } catch (const MfqResourceExhausted&) {}
+                    }
+                    refill_bytes -= bytes;
+                    if (!slot_image.defined()) {
+                        slot_image = cuda::empty({static_cast<std::int64_t>(bytes)},
+                            TensorOptions{}.device(device).dtype(kUInt8));
+                        refill_room -= std::min(refill_room, bytes);
+                    }
                 }
                 for (std::size_t i = 0; i < incoming.images.size(); ++i) {
                     const auto& source = incoming.images[i];
@@ -494,9 +632,40 @@ public:
                 "backup_misses=%zu allocation_misses=%zu source_misses=%zu\n",
                 submitted, exchanges, bytes, backup_misses, allocation_misses, source_misses);
         if (copies.empty()) return 0;
-        if (pageable && (!slot->packet.defined() || slot->packet.nbytes() < pageable))
-            slot->packet = cuda::empty({static_cast<std::int64_t>(pageable)},
-                TensorOptions{}.device(kCPU).dtype(kUInt8).pinned_memory(true));
+        const auto before_packet = profile ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+        if (pageable > packet_capacity) {
+            constexpr auto limit = static_cast<std::size_t>(INT64_MAX);
+            if (pageable > limit) throw std::overflow_error("resident upload packet is too large");
+            const auto spare = host_free - std::min(host_free, requested_backup);
+            const auto rounded = std::bit_ceil(pageable);
+            const auto capacity = std::max(pageable, std::min({rounded, spare, limit}));
+            const auto options = TensorOptions{}.device(kCPU).dtype(kUInt8).pinned_memory(true);
+            // The slot's former upload has finished. Release its packet before
+            // growing it so idle staging does not compete with the new allocation.
+            slot->packet = {};
+            try {
+                slot->packet = cuda::empty({static_cast<std::int64_t>(capacity)}, options);
+            } catch (const MfqResourceExhausted&) {
+                if (capacity == pageable) return 0;
+                try { slot->packet = cuda::empty({static_cast<std::int64_t>(pageable)}, options); }
+                catch (const MfqResourceExhausted&) { return 0; }
+            }
+        }
+        const auto before_pack = profile ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+        const auto packed_bytes = pack_routed_resident_copies(copies, slot->packet);
+        auto backup_offset = packed_bytes;
+        if (slot->packet.defined()) {
+            for (std::size_t i = 0; i < backups.size(); ++i) {
+                auto& backup = backups[i];
+                const auto bytes = backup.target.nbytes();
+                if (backup.pinned || bytes > slot->packet.nbytes() - backup_offset) continue;
+                backup.staging = slot->packet.narrow(0, static_cast<std::int64_t>(backup_offset),
+                    static_cast<std::int64_t>(bytes));
+                backup_copies[i].target = backup.staging;
+                backup_offset += bytes;
+            }
+        }
+        const auto packed_at = profile ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         if (explicit_jobs.empty() && (!slot->signals || !slot->signals->fits(device, ends.size()))) {
             int mapped = 0;
             TYLOINFER_NATIVE_CUDA_CHECK(cudaDeviceGetAttribute(&mapped, cudaDevAttrCanMapHostMemory, device.index));
@@ -513,14 +682,27 @@ public:
         std::vector<std::size_t> backup_ends;
         backup_ends.reserve(ends.size());
         std::size_t backup = 0;
+        slot->sources.clear();
+        slot->groups.clear();
         for (std::size_t group = 0, begin = 0; group < ends.size(); ++group) {
             auto ready = std::make_shared<RoutedLayerUpload>(RoutedLayerUpload{progress, group});
             last = ready;
-            for (; begin < ends[group]; ++begin) changes[begin].ready = ready;
+            slot->groups.push_back(ready);
+            for (; begin < ends[group]; ++begin) {
+                auto& change = changes[begin];
+                change.ready = ready;
+                slot->sources.emplace_back(change.incoming >> 32, group);
+                if (change.outgoing) slot->sources.emplace_back(change.outgoing >> 32, group);
+            }
             while (backup < backups.size() && groups[backup] == group)
                 backups[backup++].ready = ready;
             backup_ends.push_back(backup);
         }
+        std::ranges::sort(slot->sources);
+        const auto duplicates = std::ranges::unique(slot->sources);
+        slot->sources.erase(duplicates.begin(), duplicates.end());
+        slot->device = device.index;
+        slot->submission = ++submissions_;
         auto& transfer = streams_[device.index];
         if (!transfer) transfer = std::make_shared<cuda::Stream>(device.index);
         auto readers = cuda::make_graph_resource<cuda::Event>();
@@ -545,11 +727,19 @@ public:
         // asynchronously and publish readiness per layer.
         try {
             transfer->wait(*readers);
-            // Live exchanges publish small layer-local groups to the next
-            // graph. Keep these copies on the ordinary copy-engine path.
-            upload_routed_resident_copies(copies, ends, slot->packet,
+            // Complete the layer's backups before replacing any of its weights.
+            // An idle tail in the upload packet can receive pageable backups.
+            const auto before_submit = profile ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+            queue_routed_resident_copies(copies, ends, slot->packet,
                 cuda::StreamHandle(transfer->device(), transfer->get(), transfer), *progress,
                 backup_copies, backup_ends, allow_exchange ? 0 : routed_dma_mode());
+            if (profile)
+                std::fprintf(stderr, "runtime_routed_admission_transfer groups=%zu packed_bytes=%zu staged_backup_bytes=%zu prepare_ms=%.3f pack_ms=%.3f submit_ms=%.3f packet_ms=%.3f\n",
+                    ends.size(), packed_bytes, backup_offset - packed_bytes,
+                    std::chrono::duration<double, std::milli>(before_pack - before_prepare).count(),
+                    std::chrono::duration<double, std::milli>(packed_at - before_pack).count(),
+                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - before_submit).count(),
+                    std::chrono::duration<double, std::milli>(before_pack - before_packet).count());
             // Fixed slots can be read by prefill as soon as they are published.
             if (!explicit_jobs.empty())
                 TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamWaitEvent(producer.stream(),
@@ -569,7 +759,8 @@ public:
     // Fixed slots need no new device storage, backup, budget change or host wait.
     template<class Retain, class VictimSlot, class Publish, class Rollback>
     std::size_t exchange_prefill(std::span<Candidate> candidates, Device device,
-            std::span<const std::int64_t> ordered_ids, Retain retain,
+            std::span<const std::int64_t> ordered_ids, std::span<const std::size_t> route_counts,
+            std::size_t prompt_rows, Retain retain,
             VictimSlot victim_slot, Publish publish, Rollback rollback) {
         if (ordered_ids.empty()) return 0;
         if (std::ranges::any_of(ordered_ids, [&](auto id) { return id < 0 || std::size_t(id) >= candidates.size(); }))
@@ -582,14 +773,30 @@ public:
         const auto present = [](const Candidate& candidate) {
             return !candidate.images.empty() && std::ranges::all_of(candidate.images, &Image::resident);
         };
-        const auto quota = std::min(ordered_ids.size(),
-            static_cast<std::size_t>(std::ranges::count_if(candidates, present)));
+        const auto resident_count = static_cast<std::size_t>(std::ranges::count_if(candidates, present));
+        const auto quota = std::min(ordered_ids.size(), resident_count);
         if (!quota) return 0;
+        const bool warm = has_decode_history() && prompt_rows && route_counts.size() == candidates.size();
+        const auto prompt_unit = warm ? engine::expert_prefill_usage(1, prompt_rows) : 1.f;
+        const auto score = [&](std::size_t index) {
+            return warm ? static_cast<float>(route_counts[index]) + candidates[index].heat / prompt_unit
+                        : candidates[index].heat;
+        };
         std::vector<bool> protected_experts(candidates.size(), false);
-        for (const auto index : ordered_ids) {
+        for (const auto index : ordered_ids)
             if (candidates[index].bundle != bundle)
                 throw std::invalid_argument("prefill exchanges require one layer");
-            protected_experts[index] = true;
+        std::vector<std::size_t> prompted;
+        if (warm) {
+            for (std::size_t i = 0; i < route_counts.size(); ++i)
+                if (route_counts[i]) prompted.push_back(i);
+            const auto keep = std::min(resident_count, prompted.size());
+            std::partial_sort(prompted.begin(), prompted.begin() + keep, prompted.end(), [&](auto a, auto b) {
+                return route_counts[a] != route_counts[b] ? route_counts[a] > route_counts[b] : a < b;
+            });
+            for (const auto index : std::span(prompted).first(keep)) protected_experts[index] = true;
+        } else {
+            for (const auto index : ordered_ids) protected_experts[index] = true;
         }
         std::vector<bool> selected(candidates.size(), false);
         std::vector<Job> jobs;
@@ -605,7 +812,7 @@ public:
             if (!protected_experts[i] && candidates[i].bundle == bundle && complete(candidates[i]))
                 donors.push_back(i);
         if (donors.empty()) return 0;
-        const auto order = [&](auto index) { return std::pair{candidates[index].heat, candidates[index].expert}; };
+        const auto order = [&](auto index) { return std::pair{score(index), candidates[index].expert}; };
         std::ranges::sort(donors, [&](auto a, auto b) { return order(a) < order(b); });
         const auto compatible = [&](const Candidate& incoming, const Candidate& donor) {
             if (incoming.images.size() != donor.images.size()) return false;
@@ -630,7 +837,15 @@ public:
             }
             return true;
         };
-        for (const auto id : ordered_ids.first(quota)) {
+        std::vector<std::int64_t> ranked;
+        auto incoming_ids = ordered_ids.first(quota);
+        if (warm) {
+            ranked.assign(ordered_ids.begin(), ordered_ids.end());
+            std::ranges::stable_sort(ranked, [&](auto a, auto b) { return score(a) > score(b); });
+            incoming_ids = ranked;
+        }
+        for (const auto id : incoming_ids) {
+            if (jobs.size() == quota) break;
             const auto index = static_cast<std::size_t>(id);
             if (selected[index]) continue;
             selected[index] = true;
@@ -643,6 +858,7 @@ public:
             for (const auto donor : donors) {
                 const auto& candidate = candidates[donor];
                 if (selected[donor]) continue;
+                if (warm && score(index) < score(donor) + engine::expert_replacement_margin) break;
                 if (compatible(incoming, candidate)) { victim = donor; break; }
             }
             if (!victim) continue;
@@ -710,12 +926,16 @@ public:
 
 private:
     std::array<Slot, routed_upload_slots> slots_;
+    std::uint64_t submissions_ = 0;
     std::unordered_map<int, std::shared_ptr<cuda::Stream>> streams_;
     std::vector<Backup> backups_;
     std::unordered_map<std::uint64_t, std::shared_ptr<const void>> completed_backups_;
     std::optional<std::size_t> budget_;
     std::uint64_t windows_ = 0;
-    std::uint64_t warmup_remaining_ = engine::expert_usage_interval;
+    const std::uint64_t interval_ = cuda::options::residency_interval();
+    const std::optional<float> retention_ = cuda::env_lookup("TYLOINFER_MOE_RESIDENCY_HEAT_RETENTION")
+        ? std::optional{cuda::options::residency_heat_retention()} : std::nullopt;
+    std::uint64_t warmup_remaining_ = interval_;
     bool sampled_ = false, forced_ = false;
     std::vector<Candidate> candidates_;
     std::vector<ResidentRoles> resident_roles_;
@@ -744,13 +964,8 @@ private:
     static void order_refill_slots(std::span<const Candidate> candidates, std::vector<std::size_t>& order,
             std::size_t available = SIZE_MAX) {
         order.clear();
-        for (std::size_t i = 0; i < candidates.size(); ++i) {
-            const auto& candidate = candidates[i];
-            if ((candidate.retained || candidate.displaced) &&
-                    std::ranges::any_of(candidate.images, [&](const auto& image) {
-                        return !image.resident && image.source && image.capacity <= available;
-                    })) order.push_back(i);
-        }
+        for (std::size_t i = 0; i < candidates.size(); ++i)
+            if (fits_new_slots(candidates[i], available)) order.push_back(i);
         std::stable_sort(order.begin(), order.end(), [&](auto a, auto b) {
             if (candidates[a].displaced != candidates[b].displaced) return candidates[a].displaced;
             return candidates[a].heat > candidates[b].heat;
@@ -837,6 +1052,10 @@ public:
             std::size_t group_limit, bool allow_exchange,
             std::size_t reusable_backup, InspectVictim inspect_victim, const RefillOrder* refill = nullptr) {
         constexpr std::size_t packet_limit = std::size_t(64) << 20;
+        // Live exchanges can defer a candidate to the next decode window.
+        // Grow an existing packet only when a single expert cannot fit.
+        const auto batch_limit = allow_exchange && packet_capacity
+            ? std::min(packet_limit, packet_capacity) : packet_limit;
         auto& jobs = jobs_;
         jobs.clear();
         auto& selected = selected_;
@@ -851,7 +1070,7 @@ public:
             if (recovery > host_free - recovery_bytes) return false;
             const auto spare = host_free - (recovery + recovery_bytes);
             if (backup_growth > spare || growth > spare - backup_growth) return false;
-            return jobs.empty() || bytes <= packet_limit - std::min(packet_limit, pageable);
+            return bytes == 0 || pageable == 0 || bytes <= batch_limit - std::min(batch_limit, pageable);
         };
         if (!refill && available) order_refill_slots(candidates, order_, available);
         const auto order = available ? std::span(refill ? refill->slots : order_)
@@ -893,12 +1112,20 @@ public:
         for (const auto& pair : pairs) {
             if (jobs.size() == group_limit) break;
             const auto incoming = std::size_t(pair.incoming.bundle), outgoing = std::size_t(pair.outgoing.bundle);
-            std::size_t packet = 0, backup = 0;
-            for (const auto& image : candidates[incoming].images) if (!image.mapped) packet += image.bytes;
+            std::size_t packet = 0, backup = 0, upload = 0;
+            for (const auto& image : candidates[incoming].images) {
+                upload += image.bytes;
+                if (!image.mapped) packet += image.bytes;
+            }
             for (auto& image : candidates[outgoing].images) {
                 inspect_victim(image);
                 if (!image.source) backup += image.bytes;
             }
+            // Charge packing and reverse copies in units of a normal upload.
+            // A pinned source with a backed victim pays only the base margin.
+            if (upload && pair.gain < engine::expert_replacement_margin +
+                    (double(backup) + double(packet)) / double(upload))
+                continue;
             if (!accept(packet, backup)) continue;
             jobs.push_back({incoming, outgoing});
             pageable += packet;

@@ -1,4 +1,6 @@
 #include "engine/models/qwen4_exp/batch.h"
+#include "engine/models/common/mtp.h"
+#include "engine/models/common/target_taps.h"
 #include "engine/models/qwen4_exp/ops.h"
 #include "engine/weights/cache/workspace.h"
 
@@ -243,17 +245,23 @@ StepSequence<std::vector<Decoded>> Batch::forward(std::vector<BatchState*> batch
         }
     }
     auto hidden = model_.repeat_hidden(model_.embed_tokens(all_ids), model_.metadata.hc_mult);
+    const auto* draft = model_.predictor();
+    const bool want_raw = std::ranges::any_of(requests, [](const State* state) { return bool(state->predictor); });
+    const auto targets = want_raw && draft ? draft->target_layers() : std::span<const std::int64_t>{};
+    const auto tap_tail = targets.empty() || verify ? 0 : draft->target_context_window();
+    std::vector<std::uint8_t> tap_rows;
+    if (tap_tail) for (const auto* state : requests) tap_rows.push_back(bool(state->predictor));
+    PackedTargetTaps taps(targets, model_.metadata.hc_mult, model_.device, rows.offsets, tap_tail, tap_rows);
     const auto* confirmed_rows = verify ? &confirmed : nullptr;
     for (std::size_t i = 0; i < model_.layers.size(); ++i) {
         co_yield LayerEvent{LayerEvent::Phase::begin, requests.size() > 1 ? LayerEvent::Mode::packed : LayerEvent::Mode::single};
         if (single_ple_prefetch && !verify) prefetch_ple(i + 1);
         hidden = layer(*model_.layers[i], requests, i, ids, host, rows,
             std::move(hidden), false, true, confirmed_rows);
+        taps.capture(i, hidden);
         co_yield LayerEvent{LayerEvent::Phase::end};
     }
-    const bool want_raw = std::any_of(requests.begin(), requests.end(),
-        [](const State* state) { return bool(state->predictor); });
-    auto raw = (verify || want_raw) ? hidden : Tensor{};
+    auto raw = taps.finish((verify || want_raw) ? hidden : Tensor{});
     hidden = model_.final_mixer->pre(hidden, ops::ResidualRole::final).mixed;
     auto logits = verify ? ops::softcap(model_.logits(hidden, false),
         model_.metadata.final_logit_softcapping) : Tensor{};
@@ -264,7 +272,7 @@ StepSequence<std::vector<Decoded>> Batch::forward(std::vector<BatchState*> batch
             ? ops::slice(hidden, 1, rows.offsets[row], rows.offsets[row + 1])
             : ops::slice(hidden, 1, rows.offsets[row + 1] - 1, rows.offsets[row + 1]);
         if (raw && (verify || requests[row]->predictor))
-            decoded.raw = ops::slice(raw, 1, rows.offsets[row], rows.offsets[row + 1]);
+            decoded.raw = taps.row(raw, row);
         if (verify)
             decoded.logits = ops::slice(logits, 1, rows.offsets[row], rows.offsets[row + 1]);
         result.push_back(std::move(decoded));
@@ -287,10 +295,21 @@ Tensor Batch::decode(std::span<const BatchRow> rows, Tensor ids, const Tensor& h
     }
     auto positions = prepare(model_, requests, chunks);
     auto hidden = model_.repeat_hidden(model_.embed_tokens(ids), model_.metadata.hc_mult);
+    const auto* draft = model_.predictor();
+    const bool want_raw = std::ranges::any_of(rows, [](const auto& row) { return row.eligible && row.raw_output; });
+    TargetTaps taps(want_raw && draft ? draft->target_layers() : std::span<const std::int64_t>{},
+        model_.metadata.hc_mult, model_.device);
     for (std::size_t i = 0; i < model_.layers.size(); ++i) {
         const auto& weights = *model_.layers[i];
         const bool project = batch_attention_projections_ && (weights.gdn || !model_.device.is_cuda());
         hidden = layer(weights, requests, i, chunks, host, positions, std::move(hidden), true, project);
+        taps.capture(i, hidden);
+    }
+    const auto raw = taps.finish(hidden);
+    std::int64_t index = 0;
+    for (const auto& row : rows) if (row.eligible) {
+        if (row.raw_output) *row.raw_output = ops::slice(raw, 0, index, index + 1);
+        ++index;
     }
     auto final = model_.final_mixer->pre(hidden, ops::ResidualRole::final).mixed;
     auto logits = ops::reshape(ops::softcap(model_.logits(final, false), model_.metadata.final_logit_softcapping),

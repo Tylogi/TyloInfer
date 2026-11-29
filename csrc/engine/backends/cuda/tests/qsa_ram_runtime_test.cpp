@@ -11,6 +11,7 @@
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/backends/cuda/executor/graph_pool_lease.h"
 #include "engine/backends/cuda/executor/executor.h"
+#include "engine/backends/cuda/executor/kv/memory.h"
 #include "engine/state/kv/qsa/ram_policy.h"
 #include "engine/tensor/encoding/qsa/tq_cpu.h"
 #include "engine/memory/host.h"
@@ -287,6 +288,12 @@ void reclaimer_lifetime() {
         throw std::runtime_error("QSA fork lost the execution budget binding");
     {
         BoundBudget bound;
+        const std::array<std::pair<tyloi::Device, std::size_t>, 2> growth{{
+            {tyloi::Device(tyloi::kCPU), 32}, {tyloi::Device(tyloi::kCPU), 64}
+        }};
+        bound.budget.reserve_graph(growth);
+        if (bound.sessions.reservations != std::vector<std::size_t>{96})
+            throw std::runtime_error("same-device graph growth was admitted separately");
         tyloi::cuda::Executor independent({}, mfq_current_cuda_device());
         if (worker->budget_link().lock()->value != &bound.budget ||
                 independent.budget_link().lock()->value)
@@ -1050,10 +1057,12 @@ void mixed_prefix_graph(const std::string& directory, std::optional<int> fixed={
                 usage->allocated<usage->metadata_ram)
             throw std::runtime_error("QSA descriptor budget used the wrong physical tier");
         std::size_t tables=0;
-        for(const auto& tensor:cache.graph_tensors(1,1))if(tensor.is_cuda() && tensor.is_pinned()) {
+        std::vector<const tyloi::DenseTensor*> tensors;
+        cache.append_graph_tensors(1, tensors);
+        for(const auto* tensor:tensors)if(tensor->is_cuda() && tensor->is_pinned()) {
             cudaPointerAttributes attributes{};
-            TYLOINFER_CUDA_CHECK(cudaPointerGetAttributes(&attributes,tensor.data_ptr()));
-            if(attributes.type!=cudaMemoryTypeHost || !tensor.storage()->device.is_cpu())
+            TYLOINFER_CUDA_CHECK(cudaPointerGetAttributes(&attributes,tensor->data_ptr()));
+            if(attributes.type!=cudaMemoryTypeHost || !tensor->storage()->device.is_cpu())
                 throw std::runtime_error("Mapped QSA Graph descriptor lost its host backing");
             ++tables;
         }
@@ -1298,7 +1307,7 @@ void cpu_indexer_prefill() {
     setting("TYLOINFER_QSA_RAM_VRAM_CACHE_BYTES", "0");
     setting("TYLOINFER_QSA_PREFILL_SCORE_BYTES", "16384");
     setting("TYLOINFER_QSA_CPU_INDEXER", "");
-    constexpr int history = 2048, rows = 48, heads = 4, kv_heads = 1;
+    constexpr int history = 2049, rows = 48, heads = 4, kv_heads = 1;
     constexpr int width = 64, index_width = 16, budget = 32, index_heads = 1;
     constexpr int capacity = history + rows;
     const auto f = tyloi::TensorOptions().device(tyloi::kCUDA).dtype(tyloi::kFloat32);
@@ -1325,13 +1334,31 @@ void cpu_indexer_prefill() {
         reference.wait();
     }
     const auto prefix = reference.capture_session(history);
-    setting("TYLOINFER_QSA_CPU_INDEXER", "1");
-    tyloi::cuda::QsaTqCache actual(capacity, heads, kv_heads, width, index_heads, index_width, budget, f, false, 8, {}, true);
+    const auto cache = std::make_shared<tyloi::cuda::QsaTqCache>(
+        capacity, heads, kv_heads, width, index_heads, index_width, budget, f, false, 8, std::string{}, true);
+    auto& actual = *cache;
+    const auto index_bytes = std::size_t((capacity + 3) / 4) * (index_width + 2) * sizeof(std::int16_t);
+    actual.restore_session(*prefix, false);
+    const auto restore_growth = actual.fresh_session_growth();
+    const tyloi::Device device(tyloi::kCUDA, mfq_current_cuda_device());
+    tyloi::cuda::KvMemoryManager placement;
+    const auto slot = placement.register_compact_index(device, index_bytes);
+    slot->cache = cache;
+    setting("TYLOINFER_QSA_CPU_INDEXER", "0");
+    if (placement.spill_compact_indexes(device, index_bytes))
+        throw std::runtime_error("Automatic Indexer spill ignored an explicit GPU placement");
     setting("TYLOINFER_QSA_CPU_INDEXER", "");
-    const auto index_bytes = std::size_t(capacity / 4) * (index_width + 2) * sizeof(std::int16_t);
+    if (placement.spill_compact_indexes(device, index_bytes) != index_bytes)
+        throw std::runtime_error("KV manager did not release the registered Indexer capacity");
+    for (const auto& [name, bytes] : placement.metrics()) {
+        if ((name == "kv_memory_gpu_bytes" && bytes != 0) ||
+                (name == "qsa_indexer_ram_bytes" && bytes != index_bytes))
+            throw std::runtime_error("Indexer relocation was counted in the wrong tier");
+    }
     if (reference.host_indexer_bytes() || actual.host_indexer_bytes() != index_bytes)
         throw std::runtime_error("QSA prefill test did not separate CPU and CUDA Indexer storage");
-    actual.restore_session(*prefix, false);
+    if (actual.fresh_session_growth() != restore_growth)
+        throw std::runtime_error("QSA restore lost the original device allocation requirement");
 
     std::vector<float> probes(rows * index_width);
     for (int row = 0; row < rows; ++row) probes[row * index_width + row % 2] = 1.f;
@@ -1358,7 +1385,13 @@ void cpu_indexer_prefill() {
     }
     if (actual.host_indexer_bytes() != index_bytes || actual.position() != capacity)
         throw std::runtime_error("QSA prefill failed to retain the host Indexer or commit the token range");
-    std::cout << "RAM Affine16 Indexer multi-tile prefill matches the VRAM Indexer PASS\n";
+    actual.truncate(history);
+    actual.relocate_indexer(false);
+    const auto round_trip = run(actual);
+    if (actual.host_indexer_bytes() || actual.position() != capacity ||
+            std::memcmp(expected.data_ptr(), round_trip.data_ptr(), expected.nbytes()))
+        throw std::runtime_error("Round-trip QSA Indexer relocation changed the CUDA result");
+    std::cout << "RAM Affine16 Indexer relocation and multi-tile prefill match the VRAM Indexer PASS\n";
 }
 
 void offload_ram_lru(const std::string& directory) {
@@ -1434,6 +1467,15 @@ void packed_latent_offload() {
         equal(gpu::cuda_kv_decode_latent(encoded, latent, rotary, bits),
             gpu::cat({gpu::cuda_kv_decode(lhs, latent, bits, false),
                 gpu::cuda_kv_decode(rhs, rotary, bits, false)}, 1));
+        const auto bounded = encoded.narrow(0, 0, 6).reshape({2, 3, encoded.size(1)});
+        const auto lengths = gpu::tensor(std::vector<std::int64_t>{2, 1}).to(device, kInt32);
+        const auto decoded = gpu::cuda_kv_decode_latent(bounded, latent, rotary, bits, lengths);
+        for (int lane = 0; lane < 2; ++lane)
+            equal(decoded.select(0, lane).narrow(0, 0, 2 - lane),
+                gpu::cuda_kv_decode_latent(bounded.select(0, lane).narrow(0, 0, 2 - lane), latent, rotary, bits));
+        const auto empty_lane = gpu::tensor(std::vector<std::int64_t>{2, 0}).to(device, kInt32);
+        const auto padded = gpu::cuda_kv_decode_latent(bounded, latent, rotary, bits, empty_lane);
+        equal(padded.select(0, 1).select(0, 0), gpu::zeros({latent + rotary}, padded.options()));
 
         state::KvOffloadConfig config;
         config.device = device;

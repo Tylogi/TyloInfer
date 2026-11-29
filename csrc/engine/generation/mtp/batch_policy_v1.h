@@ -27,17 +27,26 @@ class BatchDepthPolicy {
 public:
     using Clock = std::chrono::steady_clock;
     BatchDepthPolicy(std::vector<std::string> requests, int maximum, std::size_t ordinary_requests = 0,
-            bool refresh_yields = true,bool costly_probes = false)
+            bool refresh_yields = true)
         : requests_(std::move(requests)), ordinary_requests_(ordinary_requests),
-          maximum_(std::clamp(maximum, 1, kMaximumReportedDraftDepth)), current_(costly_probes?1:maximum_),
-          first_probe_(current_),refresh_yields_(refresh_yields),costly_probes_(costly_probes) { committed_mean_.fill(1.); }
+          maximum_(std::clamp(maximum, 1, kMaximumReportedDraftDepth)), current_(maximum_),
+          refresh_yields_(refresh_yields) { committed_mean_.fill(1.); }
     const auto& requests() const noexcept { return requests_; }
     std::size_t ordinary_requests() const noexcept { return ordinary_requests_; }
     int maximum() const noexcept { return maximum_; }
     bool refresh_yields() const noexcept { return refresh_yields_; }
+    void set_probe_horizon(std::int64_t tokens, int first_depth = 1) noexcept {
+        if (!horizon_) current_ = first_depth_ = std::clamp(first_depth, 1, maximum_);
+        horizon_ = std::max<std::int64_t>(0, tokens);
+    }
     void interrupt() noexcept { finished_.reset(); last_depth_ = -1; }
-    int depth() const noexcept {
-        return standard_warmup_ || standard_.size() < 3 || remaining_ ? 0 : current_;
+    int depth(int limit = kMaximumReportedDraftDepth) const noexcept {
+        if (standard_warmup_ || standard_.size() < 3 || remaining_) return 0;
+        if (current_ <= limit) return current_;
+        int best = 0;
+        for (int candidate = 1; candidate <= limit; ++candidate)
+            if (score(candidate) > score(best)) best = candidate;
+        return best;
     }
     std::optional<double> cost(int depth) const {
         const auto& values = depth ? costs_.at(depth) : standard_;
@@ -72,8 +81,21 @@ public:
             last_yield_epoch_[depth]=yield_epoch_;
             weight += .08 * (1. - weight);
             committed_mean_[depth] += .08 / weight * (committed - committed_mean_[depth]);
+            if (first_depth_ > 1 && depth == first_depth_) {
+                for (int shorter = 1; shorter < depth; ++shorter) {
+                    const auto prefix = std::accumulate(accepted.begin(), accepted.end(), 0.,
+                        [shorter](double total, int count) { return total + std::min(count, shorter); });
+                    auto& mean = prefix_accepted_[shorter];
+                    mean += .08 / weight * (prefix / accepted.size() - mean);
+                }
+            }
         }
-        if (!stable) { interrupt(); return; }
+        if (!stable) {
+            if (horizon_ && depth && costs_[depth].empty())
+                cold_cycles_[depth] = std::chrono::duration<double, std::milli>(finished - started).count();
+            interrupt();
+            return;
+        }
         const auto begin = last_depth_ == depth && finished_ ? *finished_ : started;
         finished_ = finished;
         last_depth_ = depth;
@@ -81,12 +103,27 @@ public:
         if (!depth) {
             if (standard_warmup_) --standard_warmup_;
             else append(standard_, ms);
+            if (recheck_without_workspace_ && standard_.size() >= 3) {
+                recheck_without_workspace_ = false;
+                const bool single_probe = current_ == first_depth_ && costs_[current_].size() == 1;
+                const bool losing = single_probe ? score(current_, true) < score(0)
+                    : score(current_) < .9 * score(0);
+                const bool reinstall = std::exchange(verification_retired_, false);
+                if (losing || (reinstall && !can_reinstall(single_probe))) {
+                    park_after_loss();
+                    return;
+                }
+                if (single_probe) confirm_loss_ = false;
+            }
             if (remaining_ && !--remaining_) {
                 costs_ = {};
                 last_seen_ = {};
                 committed_mean_.fill(1.);
                 committed_weight_.fill(0.);
-                current_ = first_probe_;
+                prefix_accepted_.fill(0.);
+                cold_cycles_.fill(0.);
+                current_ = horizon_ ? first_depth_ : maximum_;
+                saved_ms_ = 0;
                 losing_ = clear_losing_ = 0;
             }
             return;
@@ -96,37 +133,62 @@ public:
         // after switching widths. No additional warmup cycle is needed after
         // the caller has already excluded initialization. Consecutive cycles
         // retain their existing inter-window host work in the measured cost.
-        append(costs_[depth], ms);
+        auto& samples = costs_[depth];
+        if (horizon_ && samples.empty() && cold_cycles_[depth] > ms) {
+            const auto install = cold_cycles_[depth] - ms;
+            setup_ms_ = std::max(setup_ms_, install);
+            if (depth != first_depth_) saved_ms_ = std::max(0., saved_ms_ - install);
+        }
+        append(samples, ms);
         last_seen_[depth] = elapsed_ms_;
-        // A new width can rebuild streamed expert buffers. Try one small
-        // verifier first when that setup is costly, and rotate the first
-        // probe after a cooldown if it loses against the ordinary path.
-        if (costly_probes_ && depth==first_probe_) {
-            if (costs_[depth].size()<3) return;
-            if (costs_[depth].size()==3 && score(depth)<score(0)*.9) {
-                first_probe_=first_probe_%maximum_+1;
-                start_parked(cooldown_);
-                standard_warmup_=2;
-                ++parks_;
+        if (horizon_) {
+            if (const auto plain = cost(0))
+                saved_ms_ = std::max(0., saved_ms_ + *plain * yield(depth) - ms);
+            if (first_depth_ > 1) {
+                // At full acceptance this is the fastest the observed width
+                // can go. A losing bound does not need a second wide trial.
+                const bool impossible = samples.size() == 1 && score(depth, true) < score(0);
+                if (samples.size() < 2 && !impossible) return;
+                if (const auto candidate = shorter_probe()) {
+                    current_ = candidate;
+                    last_probe_ms_ = elapsed_ms_;
+                    return;
+                }
+                if (impossible) {
+                    refresh_standard();
+                    confirm_loss_ = true;
+                    recheck_without_workspace_ = true;
+                    return;
+                }
+            } else {
+                for (int candidate = 1; candidate <= maximum_; ++candidate) {
+                    if (costs_[candidate].size() >= 3) continue;
+                    if (!can_probe(candidate, depth)) break;
+                    if (costs_[candidate].empty()) last_probe_ms_ = elapsed_ms_;
+                    current_ = candidate;
+                    return;
+                }
+            }
+        } else {
+            for (int candidate = maximum_; candidate > 0; --candidate) if (costs_[candidate].size() < 3) {
+                current_ = candidate;
                 return;
             }
         }
-        for (int candidate = maximum_; candidate > 0; --candidate) if (costs_[candidate].size() < 3) {
-            current_ = candidate;
-            return;
-        }
+        int best = 1;
+        for (int candidate = 2; candidate <= maximum_; ++candidate)
+            if (score(candidate) > score(best)) best = candidate;
+        // Confirm a large measured loss against the warm ordinary baseline immediately.
+        const auto clearly_losing = first_depth_ > 1 && score(best) * 1.5 < score(0);
         // The initial ordinary samples precede speculative cache warming.
         // Refresh once after a second of useful measurements, then sparsely
         // (the same five-second age used for stale draft alternatives). Keep
         // the measured draft costs and acceptance through this short probe.
-        if(elapsed_ms_ >= next_baseline_refresh_ms_) {
+        if (!clearly_losing && elapsed_ms_ >= next_baseline_refresh_ms_) {
             refresh_standard();
             return;
         }
         ++decisions_;
-        int best = 1;
-        for (int candidate = 2; candidate <= maximum_; ++candidate)
-            if (score(candidate) > score(best)) best = candidate;
         if (score(best) > score(current_) * 1.03) current_ = best;
         if (score(best) > score(0) * 1.03) confirm_loss_ = false;
         losing_ = score(best) <= score(0) * 1.03 ? losing_ + 1 : 0;
@@ -137,7 +199,9 @@ public:
             // full acceptance, retaining the existing stale-cost refresh.
             int rival = 0;
             for (int candidate = 1; candidate <= maximum_; ++candidate) {
-                if (candidate == current_ || (score(candidate,refresh_yields_) * 1.15 < score(best) &&
+                if (candidate == current_ || (first_depth_ > 1 && costs_[candidate].empty()) ||
+                    !can_probe(candidate, best) ||
+                    (score(candidate,refresh_yields_) * 1.15 < score(best) &&
                     elapsed_ms_ - last_seen_[candidate] < 5000)) continue;
                 if (!rival || last_seen_[candidate] < last_seen_[rival]) rival = candidate;
             }
@@ -146,34 +210,96 @@ public:
                 last_probe_ms_ = elapsed_ms_;
             }
         }
-        if (losing_ >= 16 || clear_losing_ >= 4) {
+        if (clearly_losing || losing_ >= 16 || clear_losing_ >= 4) {
             // Cache and I/O pressure can change after the ordinary probe.
             // Recheck the current baseline before suspending speculation.
             if (!confirm_loss_) {
                 refresh_standard();
                 confirm_loss_ = true;
+                recheck_without_workspace_ = clearly_losing;
                 current_ = best;
                 return;
             }
-            start_parked(cooldown_);
-            standard_warmup_ = 2;
-            losing_ = clear_losing_ = 0;
-            ++parks_;
+            park_after_loss();
         }
     }
     void start_parked(std::uint64_t remaining, std::uint64_t next = 0) {
         remaining_ = remaining;
         confirm_loss_ = false;
+        recheck_without_workspace_ = false;
+        verification_retired_ = false;
         cooldown_ = next ? next : std::min<std::uint64_t>(4096, remaining * 2);
         decisions_ = 0;
     }
     std::uint64_t remaining() const noexcept { return remaining_; }
     std::uint64_t cooldown() const noexcept { return cooldown_; }
     std::uint64_t parks() const noexcept { return parks_; }
+    bool can_release_verification_workspace() const noexcept {
+        return remaining_ || recheck_without_workspace_;
+    }
+    void verification_workspace_released() noexcept {
+        verification_retired_ |= recheck_without_workspace_;
+    }
     bool held_up() const noexcept { return decisions_ >= 32; }
 
 private:
+    void park_after_loss() {
+        start_parked(cooldown_);
+        standard_warmup_ = 2;
+        losing_ = clear_losing_ = 0;
+        ++parks_;
+    }
+    double tokens_per_lane(double accepted) const {
+        const double lanes = requests_.size() + ordinary_requests_;
+        return lanes ? 1. + requests_.size() * accepted / lanes : 1.;
+    }
+    double yield(int depth) const { return tokens_per_lane(committed_mean_[depth] - 1.); }
+    int shorter_probe() const {
+        const auto plain = cost(0), wide = cost(first_depth_);
+        if (!plain || !wide || !horizon_) return 0;
+        double best_known = *plain;
+        for (int depth = 1; depth <= first_depth_; ++depth)
+            if (costs_[depth].size() >= 2)
+                best_known = std::min(best_known, *cost(depth) / yield(depth));
+        // Use the observed prefix yield and interpolate the per-draft cost
+        // only for widths we have not learned on this cohort.
+        double best_gain = 0;
+        int best = 0;
+        for (int depth = 1; depth < first_depth_ && depth < *horizon_; ++depth) {
+            if (!costs_[depth].empty()) continue;
+            const auto cycle = *plain + std::max(0., *wide - *plain) * depth / first_depth_;
+            const auto estimate = cycle / tokens_per_lane(prefix_accepted_[depth]);
+            const auto gain = *horizon_ * (best_known - estimate) - setup_ms_;
+            if (gain > best_gain) {
+                best = depth;
+                best_gain = gain;
+            }
+        }
+        return best;
+    }
+    bool can_probe(int candidate, int reference) const {
+        if (!horizon_ || candidate == 1 || !costs_[candidate].empty() || !setup_ms_) return true;
+        const auto plain = cost(0);
+        const auto draft = cost(reference);
+        if (!plain || !draft) return false;
+        const auto time_per_token = *draft / yield(reference);
+        // Avoid spending another graph installation on a short response
+        // before the current width has earned back the measured setup cost.
+        return (saved_ms_ >= setup_ms_ && *horizon_ * (*plain - time_per_token) >= setup_ms_) ||
+            (*horizon_ * time_per_token >= 5000. && elapsed_ms_ - last_probe_ms_ >= 1000.);
+    }
+    bool can_reinstall(bool single_probe) const {
+        const auto plain = cost(0), verify = cost(current_);
+        if (!horizon_ || !plain || !verify) return true;
+        // Rebuilding ordinary execution can leave several slow windows during
+        // residency recovery. A single wide sample also has a prior baseline
+        // from the same cohort, before either workspace was retired.
+        const auto reference = single_probe ? std::min(*plain, previous_standard_ms_.value_or(*plain)) : *plain;
+        const auto install = std::max(0., cold_cycles_[current_] - *verify);
+        return *horizon_ * (reference - *verify / yield(current_)) > install;
+    }
     void refresh_standard() {
+        previous_standard_ms_ = cost(0);
         next_baseline_refresh_ms_ = elapsed_ms_ + 5000.;
         standard_.clear();
         standard_warmup_ = 2;
@@ -191,10 +317,12 @@ private:
     }
     std::vector<std::string> requests_;
     std::size_t ordinary_requests_;
-    int maximum_, current_, first_probe_, standard_warmup_ = 2, losing_ = 0, clear_losing_ = 0, last_depth_ = -1;
-    bool refresh_yields_,costly_probes_,confirm_loss_ = false;
+    int maximum_, current_, first_depth_ = 1, standard_warmup_ = 2, losing_ = 0, clear_losing_ = 0, last_depth_ = -1;
+    bool refresh_yields_, confirm_loss_ = false, recheck_without_workspace_ = false, verification_retired_ = false;
+    std::optional<double> previous_standard_ms_;
     std::array<double, kMaximumReportedDraftDepth + 1> committed_mean_{};
     std::array<double, kMaximumReportedDraftDepth + 1> committed_weight_{};
+    std::array<double, kMaximumReportedDraftDepth + 1> prefix_accepted_{};
     std::array<std::deque<double>, kMaximumReportedDraftDepth + 1> costs_;
     std::deque<double> standard_;
     std::array<double, kMaximumReportedDraftDepth + 1> last_seen_{};
@@ -202,6 +330,9 @@ private:
     std::uint64_t yield_epoch_=0;
     double elapsed_ms_ = 0, last_probe_ms_ = 0, next_baseline_refresh_ms_ = 1000;
     std::optional<Clock::time_point> finished_;
+    std::optional<std::int64_t> horizon_;
+    std::array<double, kMaximumReportedDraftDepth + 1> cold_cycles_{};
+    double setup_ms_ = 0, saved_ms_ = 0;
     std::uint64_t remaining_ = 0, cooldown_ = 128, decisions_ = 0, parks_ = 0;
 };
 

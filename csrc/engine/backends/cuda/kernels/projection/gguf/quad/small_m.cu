@@ -311,7 +311,7 @@ pair_m2_kernel(QuadProjection a,QuadProjection b,int columns,const void* input,b
 }
 }
 bool supports_quad_small_m(ggml_type type,int64_t tokens) noexcept {
-    if(tokens<2 || tokens>8)return false;
+    if(tokens<2 || tokens>quad_small_m_limit)return false;
     switch(type) {
         case GGML_TYPE_IQ1_S:case GGML_TYPE_IQ1_M:case GGML_TYPE_Q2_K:
         case GGML_TYPE_IQ2_XXS:case GGML_TYPE_IQ2_XS:case GGML_TYPE_IQ2_S:

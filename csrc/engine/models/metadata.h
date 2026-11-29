@@ -36,6 +36,8 @@ struct Info {
     std::size_t raw_row_bytes = 0;
     bool decision_readout = false, streamed_weights = false;
     bool predictor_graph = false;
+    GraphWeights batch_graph_weights = GraphWeights::resident;
+    bool batch_decode_graph = false;
 };
 
 struct CausalLmMetadata {

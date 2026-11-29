@@ -23,7 +23,17 @@
 // Each warp retains four state rows per owned value column.
 // Time steps reuse those registers; only rollback prefixes and the final
 // state are written. Convolution history remains read-only until completion.
-struct GdnWindowSnapshots {float* conv[8]{};float* state[8]{};int confirmed=1;float* updates=nullptr;block_q8_1* quantized=nullptr;bool position_major=false;float* final_state=nullptr;};
+struct GdnWindowSnapshots {
+ float* conv[8]{};
+ float* state[8]{};
+ int confirmed=1;
+ float* updates=nullptr;
+ block_q8_1* quantized=nullptr;
+ bool position_major=false;
+ bool inplace_recurrent=false;
+ bool inplace_convolution=false;
+ float* final_state=nullptr;
+};
 struct GdnWindowBatch {
     int64_t qkv_stride, alpha_stride, beta_stride;
     const int64_t* states;
@@ -248,6 +258,8 @@ __device__ __forceinline__ void gdn_decode_window_body(
   }
   if constexpr(WriteState || Mode==GdnWindowMode::ReadOnly || Mode==GdnWindowMode::RecordUpdates)if(tid<D && (Columns==16 || blockIdx.z==0)) {
    float* destination=t+1==tokens?next_conv:nullptr;
+   if constexpr(Prepared)
+    if(t+1==tokens && snapshots.inplace_convolution)destination=const_cast<float*>(conv);
    if constexpr(Mode==GdnWindowMode::Snapshots)
     if(t+1<tokens && checkpoint>=0)destination=snapshots.conv[checkpoint];
    if(destination) {
@@ -265,7 +277,7 @@ __device__ __forceinline__ void gdn_decode_window_body(
   if constexpr(!Prepared)__syncthreads();
  }
  if constexpr(WriteState || Mode==GdnWindowMode::ReadOnly || Mode==GdnWindowMode::RecordUpdates) {
- float* final_state=WriteState?state:snapshots.final_state;
+ float* final_state=WriteState || snapshots.inplace_recurrent?state:snapshots.final_state;
  if(final_state) {
  #pragma unroll
  for(int c=0;c<Columns;++c) {
@@ -298,6 +310,7 @@ __global__ __launch_bounds__(Mode==GdnWindowMode::RecordUpdates?128:256,(Mode==G
  if constexpr(Mode==GdnWindowMode::RecordUpdates) {
   if(batch.states) {
    const auto row=size_t(blockIdx.y);
+   qkv=static_cast<const char*>(qkv)+row*batch.qkv_stride*(qkv_float?sizeof(float):sizeof(__half));
    conv=reinterpret_cast<const float*>(batch.states[row*3]);
    state=reinterpret_cast<float*>(batch.states[row*3+1]);
    output+=row*tokens*nv*128;
@@ -433,12 +446,15 @@ static std::vector<::tyloi::DenseTensor> gdn_window_impl(const ::tyloi::DenseTen
  const ::tyloi::DenseTensor& weights,const ::tyloi::DenseTensor& bias,const ::tyloi::DenseTensor& a_log,const ::tyloi::DenseTensor& norm,
  int nk,int nv,int confirmed,double conv_eps,double norm_eps,bool silu,bool half,bool transposed,
  const std::vector<::tyloi::DenseTensor>& checkpoint_conv,const std::vector<::tyloi::DenseTensor>& checkpoint_state,bool tiled_heads,GdnWindowMode mode,
- bool quantize_output=false,bool position_major=false,bool out_of_place=false,const ::tyloi::DenseTensor& state_addresses={}) {
+ bool quantize_output=false,bool position_major=false,bool out_of_place=false,const ::tyloi::DenseTensor& state_addresses={},
+ bool inplace_recurrent=false) {
  if (!(!out_of_place || mode==GdnWindowMode::ReadOnly || mode==GdnWindowMode::RecordUpdates))
      throw std::runtime_error("GDN separate final state requires read-only verification");
  if (!(!quantize_output || mode!=GdnWindowMode::Commit))
      throw std::runtime_error("GDN output preparation requires a readout");
  const bool independent=state_addresses.defined();
+ if (inplace_recurrent && !out_of_place)
+     throw std::runtime_error("GDN in-place verification requires checkpointed state");
  if (!(qkv.dim()==3 && qkv.size(0)>=1 && qkv.size(0)<=65535 && qkv.size(1)>=1 && qkv.size(1)<=8 &&
   (qkv.size(0)==1 || independent) && (!independent || (out_of_place && mode==GdnWindowMode::RecordUpdates)) &&
   nk>0 && nv>0 && nv<=65535 && nv%nk==0 && int64_t(2)*nk+nv<=std::numeric_limits<int>::max()/128))
@@ -491,8 +507,11 @@ static std::vector<::tyloi::DenseTensor> gdn_window_impl(const ::tyloi::DenseTen
  const bool read_only=mode==GdnWindowMode::ReadOnly || mode==GdnWindowMode::RecordUpdates;
  auto next_conv=independent || (read_only && !out_of_place)?::tyloi::DenseTensor{}: ::tyloi::cuda::empty_like(conv);
  GdnWindowSnapshots snapshots;snapshots.confirmed=confirmed;
- auto next_state=independent?::tyloi::DenseTensor{}:out_of_place?::tyloi::cuda::empty_like(state):state;
- if(out_of_place && !independent)snapshots.final_state=next_state.data_ptr<float>();
+ auto next_state=independent?::tyloi::DenseTensor{}:
+     out_of_place && !inplace_recurrent?::tyloi::cuda::empty_like(state):state;
+ snapshots.inplace_recurrent=inplace_recurrent;
+ snapshots.inplace_convolution=independent && inplace_recurrent;
+ if(out_of_place && !independent && !inplace_recurrent)snapshots.final_state=next_state.data_ptr<float>();
  ::tyloi::DenseTensor updates;
  if(mode==GdnWindowMode::RecordUpdates || out_of_place) {
   using tyloi::cuda::GraphAllocationPlan;
@@ -565,9 +584,11 @@ std::vector<::tyloi::DenseTensor> gdn_verify_window_cuda(const ::tyloi::DenseTen
  const ::tyloi::DenseTensor& alpha,const ::tyloi::DenseTensor& beta,const ::tyloi::DenseTensor& conv,const ::tyloi::DenseTensor& state,
  const ::tyloi::DenseTensor& weights,const ::tyloi::DenseTensor& bias,const ::tyloi::DenseTensor& a_log,const ::tyloi::DenseTensor& norm,
  int nk,int nv,double conv_eps,double norm_eps,bool silu,bool half,bool transposed,
- bool tiled_heads,bool quantize_output,bool position_major,const ::tyloi::DenseTensor& state_addresses) {
+ bool tiled_heads,bool quantize_output,bool position_major,const ::tyloi::DenseTensor& state_addresses,
+ bool inplace_recurrent) {
  return gdn_window_impl(qkv,gate,alpha,beta,conv,state,weights,bias,a_log,norm,nk,nv,int(qkv.size(1)),
-  conv_eps,norm_eps,silu,half,transposed,{}, {},tiled_heads,GdnWindowMode::RecordUpdates,quantize_output,position_major,true,state_addresses);
+  conv_eps,norm_eps,silu,half,transposed,{}, {},tiled_heads,GdnWindowMode::RecordUpdates,
+  quantize_output,position_major,true,state_addresses,inplace_recurrent);
 }
 
 std::vector<::tyloi::DenseTensor> gdn_decode_window_cuda(const ::tyloi::DenseTensor& qkv,const ::tyloi::DenseTensor& gate,

@@ -32,11 +32,17 @@ Plan plan(int batch, int tokens, int heads, int kv_heads, int max_seq,
 // The selected kernel reads complete device-dependent MMA key tiles.
 int selection_alignment(int width, int value_width, int device);
 
+struct WindowRows {
+    int size = 0;
+    int position_batch_stride = 0;
+    bool ring = false;
+};
+
 /** Launch into caller-owned float output and workspace on the supplied stream. */
 void launch(const Plan& plan, const void* query, const void* key, const void* value,
             const int32_t* indices, const void* mask, const float* sinks,
             const void* positions, const int64_t query_strides[4], bool query_half, bool query_contiguous,
             bool positions_i64, int causal_columns, Hot hot, float scale,
             float* output, void* workspace, std::size_t workspace_bytes,
-            bool gated, cudaStream_t stream);
+            bool gated, cudaStream_t stream, WindowRows window = {});
 }

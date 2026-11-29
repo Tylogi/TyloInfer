@@ -115,6 +115,7 @@ target_link_libraries(mfq-cuda-engine PRIVATE
     mfq-cuda-core
     mfq-cuda-native-kernels
     mfq-cuda-storage
+    mfq-gguf-cpu
     tyloinfer-d1-serving
 )
 target_compile_definitions(mfq-cuda-engine PRIVATE NOMINMAX TYLOINFER_HAS_CUDA=1 TYLOINFER_HAS_METAL=0)

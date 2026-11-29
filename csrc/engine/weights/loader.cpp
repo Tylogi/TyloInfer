@@ -1,7 +1,10 @@
 #include "engine/weights/rows/mapped_embedding.h"
 #include "engine/backends/cuda/native/device.h"
 #include "engine/backends/cuda/native/allocation.h"
+#include "components/error.h"
+#include "engine/memory/host.h"
 #include <stdexcept>
+#include <system_error>
 #include <string>
 #include <iostream>
 #include "engine/weights/moe/prepare/load.h"
@@ -63,6 +66,33 @@ tyloi::weights::Loader tyloi::weights::Cache::loader(const source::Source& sourc
 }
 
 tyloi::weights::Cache& tyloi::weights::Loader::cache() const noexcept { return impl_->cache; }
+
+const tyloi::weights::LayerFileRanges& tyloi::weights::Loader::layer_files() const noexcept {
+    static const LayerFileRanges empty;
+    return layer_files_ ? *layer_files_ : empty;
+}
+
+tyloi::weights::Loader tyloi::weights::Loader::for_streamed_layers(std::string_view prefix) const {
+    constexpr auto limit = std::numeric_limits<std::size_t>::max();
+    std::size_t retained = 0, temporary = 0;
+    for (const auto& tensor : source.tensors()) {
+        if (!tensor.name.starts_with(prefix)) continue;
+        if (tensor.nbytes > limit - retained) throw std::overflow_error("streamed layer weight size overflow");
+        const auto bytes = static_cast<std::size_t>(tensor.nbytes);
+        retained += bytes;
+        temporary = std::max(temporary, bytes);
+    }
+    const auto working_set = retained + std::min(temporary, limit - retained);
+    auto result = for_layer(Device(kCPU));
+    if (working_set > sample_host_memory().headroom()) {
+        result.layer_files_ = std::make_shared<LayerFileRanges>();
+        // Every layer is read on each pass, so cached file pages also benefit from physical headroom.
+        const auto released = reclaim_host_duplicates(working_set);
+        if (released && cuda::env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH"))
+            std::fprintf(stderr, "native_layer_stream reclaim_host_bytes=%zu planned_host_bytes=%zu\n", released, working_set);
+    }
+    return result;
+}
 
 static int cuda_device(const tyloi::weights::Loader::Placement& placement) {
     return placement.target.is_cuda() ? placement.target.index : mfq_current_cuda_device();
@@ -560,14 +590,25 @@ static TensorParallelAxis infer_tensor_parallel_axis(
         const auto load_target = may_shard
             ? tyloi::Device(tyloi::kCPU)
             : placement.target;
-        auto value = tyloi::weights::load_channel_fp8(
-            read_weight(placement.drop_cache, mfq, name),
-            load_target);
+        const auto& record = tyloi::require_tensor(mfq, name);
+        auto value = [&] {
+            if (layer_files_ && placement.target.is_cpu()) {
+                if (const auto range = channel_fp8_file_values(mfq, record)) {
+                    try {
+                        auto mapped = load_mapped_channel_fp8(mfq, record, *range);
+                        layer_files_->emplace(mapped.values.data_ptr(), *range);
+                        return mapped;
+                    } catch (const std::system_error&) {
+                        const auto cap = std::numeric_limits<std::size_t>::max() / 2;
+                        reclaim_host_duplicates(static_cast<std::size_t>(std::min<std::uint64_t>(record.nbytes, cap)) * 2);
+                    }
+                }
+            }
+            return load_channel_fp8(read_weight(placement.drop_cache, mfq, name), load_target);
+        }();
         logical_out = value.out;
         logical_neuron_len = value.neuron_len;
-        if (const auto* record = mfq.find_tensor(name);
-            record != nullptr && record->shape.has_value() &&
-            *record->shape != std::vector<int64_t>{value.out, value.neuron_len}) {
+        if (record.shape && *record.shape != std::vector<int64_t>{value.out, value.neuron_len}) {
             throw std::runtime_error(
                 "channel FP8 tensor metadata shape mismatch: " + name);
         }
@@ -1054,6 +1095,10 @@ std::vector<::tyloi::Tensor> Loader::routed_gate_up(const std::string& mlp_prefi
     const bool gguf = tyloi::gguf::is_quantized(dtype);
     if (dtype == "BF16" || dtype == "F16" || dtype == "F32" || nint || tq || gguf) {
         MfqCudaGuard guard(device);
+        const auto report_fallback = [](const std::exception& error) {
+            (void)cudaGetLastError();
+            std::cerr << "mapped_token_embedding unavailable; using device table: " << error.what() << '\n';
+        };
         try {
             const tyloi::cuda::AllocationScope weight_memory;
             if(nint || tq || gguf) {
@@ -1094,12 +1139,14 @@ std::vector<::tyloi::Tensor> Loader::routed_gate_up(const std::string& mlp_prefi
                      <<" rows="<<cpu.size(0)<<" width="<<cpu.size(1)<<" dtype="<<dtype
                      <<" read="<<(mapped_control?"device_control":"mapped_host")<<std::endl;
             return result;
-        } catch(const tyloi::cuda::Error& error) {
+        } catch (const MfqResourceExhausted& error) {
+            if (mapped) throw;
+            report_fallback(error);
+        } catch (const tyloi::cuda::Error& error) {
             // Strata keeps the original GPU table when mapped pinning is
             // unavailable. Explicit diagnostic controls must report failure.
             if(mapped)throw;
-            (void)cudaGetLastError();
-            std::cerr<<"mapped_token_embedding unavailable; using device table: "<<error.what()<<std::endl;
+            report_fallback(error);
         }
     }
     return weight(name);

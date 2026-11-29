@@ -103,6 +103,11 @@ CapturedGraph::~CapturedGraph() = default;
 CapturedGraph::CapturedGraph(CapturedGraph&&) noexcept = default;
 CapturedGraph& CapturedGraph::operator=(CapturedGraph&&) noexcept = default;
 bool CapturedGraph::valid() const { return impl_ && impl_->graph.valid(); }
+void CapturedGraph::set_wait_event(cudaGraphNode_t node, const Event& event) const {
+    StreamGuard selected(impl_->stream);
+    TYLOINFER_NATIVE_CUDA_CHECK(cudaGraphExecEventWaitNodeSetEvent(
+        impl_->graph.native_executable(), node, event.get()));
+}
 void CapturedGraph::set_kernel_rows(cudaGraphNode_t node,unsigned rows)const {
 #if CUDART_VERSION >= 11060
     if(!valid() || !node || rows>65535)throw std::invalid_argument("invalid graph kernel grid.y update");

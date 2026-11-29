@@ -59,6 +59,7 @@ void module_checks() {
     std::function<void()> during_load;
     EngineFactory factory;
     factory.backend = "fixture";
+    factory.d1_decisions = true;
     factory.unavailable_reason = [&](const tyloi::ModelSource&) -> std::string {
         if (reject_support) throw std::runtime_error("fixture support unavailable");
         return {};
@@ -71,6 +72,14 @@ void module_checks() {
         return engine;
     };
     EngineInstances models(catalog, storage, factory);
+    auto d1 = artifact;
+    d1.architecture = "lfm3_d1";
+    CHECK(d1.format == "hf" && fs::is_regular_file(d1.path / "tokenizer.json"));
+    CHECK(!fs::exists(d1.path / "tokenizer.gguf") && models.support(d1).supported);
+    auto unsupported_factory = factory;
+    unsupported_factory.d1_decisions = false;
+    EngineInstances unsupported_decisions(catalog, storage, std::move(unsupported_factory));
+    CHECK(!unsupported_decisions.support(d1).supported);
     reject_support = true;
     CHECK(!models.support(artifact).supported);
     CHECK(catalog.list(false).at(0).error.empty());

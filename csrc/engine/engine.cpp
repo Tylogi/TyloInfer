@@ -4,6 +4,7 @@
 #include "engine/generation/batch/ops.h"
 #include "engine/generation/mtp/metrics.h"
 #include "engine/models/common/mtp.h"
+#include "components/error.h"
 
 #include <algorithm>
 #include <exception>
@@ -334,11 +335,41 @@ bool Engine::ready() const { return ready_; }
 
 std::unique_ptr<tyloi::Executor::Scope> Engine::enter() { return executor_->enter(); }
 
+void Engine::discard_idle_serial_state() {
+    if (graph_) graph_->invalidate();
+    serial_state_ = nullptr;
+    idle_state_.reset();
+}
+
 void Engine::prepare_request(Request& request, bool batched) {
     engine::prepare_request(request, text_.get(), info_, batched, model_->predictor() != nullptr);
     if (batched) {
         if (!batch_) throw std::logic_error("continuous batching is unavailable for this model");
+        if (idle_state_) {
+            drain();
+            discard_idle_serial_state();
+            executor_->reclaim(config_.device);
+        }
         return;
+    }
+    if (!serial_state_) {
+        try {
+            if (batch_) batch_->release_idle_buffers();
+            executor_->reclaim(config_.device);
+            auto fresh = model_->make_state();
+            if (auto* predictor = model_->predictor(); predictor && !fresh->predictor)
+                fresh->predictor = predictor->make_state();
+            idle_state_ = std::move(fresh);
+            serial_state_ = idle_state_.get();
+        } catch (const MfqResourceExhausted& error) {
+            request.output.reset();
+            request.input = {};
+            throw InferenceInputError(InferenceInputErrorCode::ContextLength, error.what());
+        } catch (...) {
+            request.output.reset();
+            request.input = {};
+            throw;
+        }
     }
     if (!idle_state_) {
         request.output.reset();
@@ -357,15 +388,7 @@ void Engine::retire_request(Request& request) noexcept {
         weights_->discard_prefill();
         if (batch_ && config_.preallocate_kv) {
             auto scope = executor_->enter();
-            graph_->invalidate();
-            budget_->reserve(idle_state_->graph_exit_growth());
-            idle_state_->release_graphs();
-            serial_state_ = nullptr;
-            idle_state_.reset();
-            idle_state_ = model_->make_state();
-            serial_state_ = idle_state_.get();
-            if (auto* predictor = model_->predictor(); predictor && !idle_state_->predictor)
-                idle_state_->predictor = predictor->make_state();
+            discard_idle_serial_state();
         }
     }
     catch (...) {

@@ -7,6 +7,7 @@
 #include <condition_variable>
 #include <exception>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <thread>
 #include <vector>
@@ -33,8 +34,10 @@ private:
 
 struct HostParallelPool::Impl {
 public:
-    explicit Impl(std::function<void(std::size_t)> initialize,bool wait_idle,std::uint64_t idle_spin_ns)
-        : initialize_(std::move(initialize)),wait_idle_workers_(wait_idle),idle_spin_ns_(idle_spin_ns) {}
+    explicit Impl(std::function<void(std::size_t)> initialize,bool wait_idle,std::uint64_t idle_spin_ns,
+                  std::uint64_t completion_spin_ns)
+        : initialize_(std::move(initialize)),wait_idle_workers_(wait_idle),idle_spin_ns_(idle_spin_ns),
+          completion_spin_ns_(completion_spin_ns ? completion_spin_ns : idle_spin_ns) {}
     ~Impl() {
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -121,11 +124,11 @@ public:
             active_workers_=0;
             remaining_=running_workers_;
         }
-        if(idle_spin_ns_ && remaining_) {
+        if(completion_spin_ns_ && remaining_) {
             pending_workers_.store(remaining_,std::memory_order_release);
             lock.unlock();const auto spin_begin=ProfileClock::now();
             while(pending_workers_.load(std::memory_order_acquire) &&
-                    std::uint64_t(elapsed_ns(spin_begin))<idle_spin_ns_)cpu::spin_pause();
+                    std::uint64_t(elapsed_ns(spin_begin))<completion_spin_ns_)cpu::spin_pause();
             lock.lock();
         }
         done_.wait(lock, [&] { return remaining_ == 0; });
@@ -148,19 +151,19 @@ public:
     }
 
 private:
-    std::uint64_t drain(bool prefix_only = false) {
+    std::uint64_t drain(bool prefix_only = false, std::optional<std::int64_t> first = {}) {
         WorkerScope scope;
         std::uint64_t work=0, callbacks=0, rows=0;
+        const auto claim = [&] {
+            if (!prefix_only) return next_.fetch_add(chunk_, std::memory_order_relaxed);
+            std::int64_t begin = next_.load(std::memory_order_relaxed);
+            while (begin < stage_end_ && !next_.compare_exchange_weak(
+                    begin, begin + 1, std::memory_order_relaxed)) {}
+            return begin < stage_end_ ? begin : end_;
+        };
         try {
-            while (!cancelled_.load(std::memory_order_relaxed)) {
-                std::int64_t begin;
-                if (prefix_only) {
-                    begin = next_.load(std::memory_order_relaxed);
-                    while (begin < stage_end_ && !next_.compare_exchange_weak(
-                            begin, begin + 1, std::memory_order_relaxed)) {}
-                    if (begin >= stage_end_) break;
-                } else begin = next_.fetch_add(chunk_, std::memory_order_relaxed);
-                if (begin >= end_) break;
+            auto begin = first ? *first : claim();
+            while (begin < end_ && !cancelled_.load(std::memory_order_relaxed)) {
                 const auto end=begin+std::min(chunk_,end_-begin);
                 if(profiling_) {
                     const auto started=ProfileClock::now();
@@ -174,6 +177,7 @@ private:
                     std::lock_guard<std::mutex> lock(mutex_);
                     done_.notify_all();
                 }
+                begin = claim();
             }
         } catch (...) {
             cancelled_.store(true, std::memory_order_relaxed);
@@ -211,22 +215,29 @@ private:
                 if (!failure_) failure_ = initialization_error;
                 cancelled_.store(true, std::memory_order_relaxed);
             } else {
-                ++running_workers_;
-                lock.unlock();
-                if(profiling_) {
-                    const auto wake=elapsed_ns(published_);
-                    wake_sum_ns_.fetch_add(wake,std::memory_order_relaxed);
-                    worker_arrivals_.fetch_add(1,std::memory_order_relaxed);
-                    auto maximum=wake_max_ns_.load(std::memory_order_relaxed);
-                    while(maximum<wake && !wake_max_ns_.compare_exchange_weak(
-                            maximum,wake,std::memory_order_relaxed)) {}
+                // In an opportunistic pool, a worker owns the callback only
+                // after it has claimed rows. A late wake with no rows must
+                // not hold up the caller's completion.
+                std::optional<std::int64_t> first;
+                if (!wait_idle_workers_) first = next_.fetch_add(chunk_, std::memory_order_relaxed);
+                if (!first || *first < end_) {
+                    ++running_workers_;
+                    lock.unlock();
+                    if(profiling_) {
+                        const auto wake=elapsed_ns(published_);
+                        wake_sum_ns_.fetch_add(wake,std::memory_order_relaxed);
+                        worker_arrivals_.fetch_add(1,std::memory_order_relaxed);
+                        auto maximum=wake_max_ns_.load(std::memory_order_relaxed);
+                        while(maximum<wake && !wake_max_ns_.compare_exchange_weak(
+                                maximum,wake,std::memory_order_relaxed)) {}
+                    }
+                    drain(false, first);
+                    lock.lock();
+                    --running_workers_;
                 }
-                drain();
-                lock.lock();
-                --running_workers_;
             }
             --remaining_;
-            if(idle_spin_ns_)pending_workers_.store(remaining_,std::memory_order_release);
+            if(completion_spin_ns_)pending_workers_.store(remaining_,std::memory_order_release);
             if (remaining_ == 0) done_.notify_one();
         }
     }
@@ -257,10 +268,12 @@ private:
     std::function<void(std::size_t)> initialize_;
     bool wait_idle_workers_=true;
     std::uint64_t idle_spin_ns_=0;
+    std::uint64_t completion_spin_ns_=0;
 };
 
-HostParallelPool::HostParallelPool(std::function<void(std::size_t)> initialize,bool wait_idle,std::uint64_t idle_spin_ns)
-    : impl_(std::make_unique<Impl>(std::move(initialize),wait_idle,idle_spin_ns)) {}
+HostParallelPool::HostParallelPool(std::function<void(std::size_t)> initialize,bool wait_idle,
+                                   std::uint64_t idle_spin_ns,std::uint64_t completion_spin_ns)
+    : impl_(std::make_unique<Impl>(std::move(initialize),wait_idle,idle_spin_ns,completion_spin_ns)) {}
 HostParallelPool::~HostParallelPool() = default;
 
 void HostParallelPool::run_staged(std::int64_t end, std::int64_t ready_end, int threads,

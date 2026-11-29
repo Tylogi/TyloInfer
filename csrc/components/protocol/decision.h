@@ -14,6 +14,7 @@ struct DecisionRequest {
     std::string model;
 };
 DecisionRequest parse_decision_request(const json &body, bool allow_conditional = false);
+DecisionRequest parse_d1_decision_request(const nlohmann::ordered_json &body, bool allow_conditional = false);
 json decision_result_json(const DecisionRequest &request,
                           const std::vector<engine::DecisionReadResult> &reads,
                           const std::string &default_model);

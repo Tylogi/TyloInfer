@@ -72,14 +72,20 @@ void reserve_routed_backup_room(Lru<Key, Image, Hash>& host, std::size_t bytes,
 }
 
 template<class Key, class Image, class Hash, class Resident, class ImageKey,
-        class Physical, class ReleaseEmpty, class Compact>
+        class Physical, class CanFreeIndividually, class ReleaseEmpty, class Compact>
 std::size_t reclaim_routed_host(Lru<Key, Image, Hash>& host, const Resident& resident,
         std::size_t bytes, bool duplicates_only, ImageKey image_key,
-        Physical physical, ReleaseEmpty release_empty, Compact compact) {
+        Physical physical, CanFreeIndividually can_free, ReleaseEmpty release_empty, Compact compact) {
     if (!bytes) return 0;
     const auto before = physical();
     const auto released = [&] { return before - std::min(before, physical()); };
     release_empty(bytes);
+    // Reclaim independent mirrors before removing images from pinned arenas.
+    // The latter can leave a hole without freeing memory for the caller.
+    if (released() < bytes) {
+        index_distinct_routed_sources(host, resident, image_key);
+        host.trim_preferred(bytes - released(), can_free);
+    }
     while (released() < bytes) {
         const auto previous = released();
         trim_distinct_routed_sources(host, bytes - previous, resident, image_key);

@@ -1,13 +1,29 @@
 #include "execution_fixture.h"
 #include "engine/ops/ops.h"
+#include "engine/weights/encoding/fp8/channel.h"
+#include "engine/weights/layer_stream.h"
 #include "engine/weights/loader.h"
+#include "engine/weights/prepare/channel_fp8.h"
 #include "memory_tensor_source.h"
 
+#include <array>
+#include <chrono>
+#include <fstream>
 #include <iostream>
+#include <string_view>
+
+void check_gguf_row_correction(int argc, char** argv);
 
 static void check(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
 }
+
+struct StreamedWeight {
+    tyloi::Tensor weight;
+
+    template<class Visit>
+    void visit_tensors(const Visit& visit) { visit(weight); }
+};
 
 static void check_dense_loading() {
     using namespace tyloi::cuda;
@@ -83,11 +99,83 @@ static void check_dense_loading() {
     }
 }
 
-int main() {
+static void check_mapped_fp8_loading() {
+    using namespace tyloi;
+    namespace fp = channel_fp8;
+    TestExecution execution;
+    const auto path = std::filesystem::temp_directory_path() /
+        ("tyloi-weight-fp8-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    struct Cleanup {
+        const std::filesystem::path& path;
+        ~Cleanup() { std::error_code error; std::filesystem::remove(path, error); }
+    } cleanup{path};
+    ChannelFp8Tensor mapped, copied;
+    {
+        MemoryTensorSource source;
+        const auto layout = fp::layout(2, 3, fp::ScaleKind::Bf16, true);
+        source.records[0] = {"weight", std::string(fp::dtype), "F8_E4M3", std::vector<std::int64_t>{2, 3}, layout.bytes};
+        const auto header = fp::prefix(layout);
+        source.bytes.resize(layout.bytes);
+        std::memcpy(source.bytes.data(), header.data(), header.size());
+        const std::uint8_t values[]{0xb8, 0x31, 0x42, 0x03, 0x46, 0x52};
+        const std::uint8_t scales[]{0x80, 0x3f, 0x00, 0x40};
+        std::memcpy(source.bytes.data() + fp::header_bytes, values, sizeof(values));
+        std::memcpy(source.bytes.data() + layout.scales, scales, sizeof(scales));
+        {
+            std::ofstream stream(path, std::ios::binary);
+            stream.put('\0');
+            stream.write(reinterpret_cast<const char*>(values), sizeof(values));
+            check(bool(stream), "cannot write FP8 file backing fixture");
+        }
+        mapped = weights::load_mapped_channel_fp8(source, source.records[0], {path, 1, sizeof(values)});
+        copied = weights::load_channel_fp8(source.bytes, Device(kCPU));
+    }
+    check(mapped.dynamic_activations && mapped.values.sizes() == copied.values.sizes() &&
+            std::memcmp(mapped.values.data_ptr(), copied.values.data_ptr(), copied.values.nbytes()) == 0 &&
+            std::memcmp(mapped.scales.data_ptr(), copied.scales.data_ptr(), copied.scales.nbytes()) == 0,
+        "mapped FP8 changed shape, values or scales after provider destruction");
+
+    auto second = copied;
+    second.values = copied.values.clone();
+    second.values.data_ptr<std::uint8_t>()[0] = 0x32;
+    auto third = copied;
+    third.values = copied.values.clone();
+    third.values.data_ptr<std::uint8_t>()[0] = 0x54;
+    std::array<StreamedWeight, 3> layers{{
+        {Tensor{std::make_shared<ChannelFp8Tensor>(mapped)}},
+        {Tensor{std::make_shared<ChannelFp8Tensor>(second)}},
+        {Tensor{std::make_shared<ChannelFp8Tensor>(third)}}}};
+    const weights::LayerFileRanges files{{mapped.values.data_ptr(), {path, 1, mapped.values.nbytes()}}};
+    const auto stream = weights::LayerStream::prepare(execution.device, true, layers, files);
+    check(stream->file_bytes() == copied.values.nbytes(), "streaming did not retain the FP8 file interval");
+    mapped = {};
+
+    const auto check_layer = [&](std::size_t index, const ChannelFp8Tensor& expected) {
+        execution.executor.stage_layer(index);
+        const auto* fp8 = layers[index].weight.representation<ChannelFp8Tensor>();
+        const auto values = fp8->values.cpu();
+        const auto scales = fp8->scales.cpu();
+        check(std::memcmp(values.data_ptr(), expected.values.data_ptr(), expected.values.nbytes()) == 0 &&
+                std::memcmp(scales.data_ptr(), expected.scales.data_ptr(), expected.scales.nbytes()) == 0,
+            "streamed FP8 changed values or scales");
+    };
+    check_layer(0, copied);
+    check_layer(1, second);
+    check_layer(2, third);
+    check_layer(0, copied);
+}
+
+int main(int argc, char** argv) {
     int count = 0;
     if (cudaGetDeviceCount(&count) != cudaSuccess || count == 0) return 77;
     try {
+        if (argc > 1) {
+            check(std::string_view(argv[1]) == "--row-correction-check", "invalid weight loader test option");
+            check_gguf_row_correction(argc, argv);
+            return 0;
+        }
         check_dense_loading();
+        check_mapped_fp8_loading();
         TYLOINFER_CUDA_CHECK(cudaDeviceSynchronize());
         std::cout << "PASS: dense and linear loading preserve dtype, placement, outputs and validation\n";
     } catch (const std::exception& error) {

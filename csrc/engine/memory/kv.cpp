@@ -35,13 +35,26 @@ std::size_t host_available() {
     return static_cast<std::size_t>(std::min<std::uint64_t>(
         sample_host_memory().available_host_bytes(), std::numeric_limits<std::size_t>::max()));
 }
+constexpr auto kv_ram_headroom = std::size_t(1) << 30;
 } // namespace
 
 std::size_t available_kv_ram(const KvOptions& options) {
     const auto available = host_available();
-    constexpr auto reserve = std::size_t(1) << 30;
-    const auto free = available > reserve ? available - reserve : 0;
+    const auto free = available - std::min(available, kv_ram_headroom);
     return options.ram_limit_set ? std::min(free, options.ram_limit) : free;
+}
+
+std::size_t admit_kv_ram_growth(std::size_t bytes, Budget* budget) {
+    const auto available = available_kv_ram({});
+    if (available >= bytes) return available;
+    const auto target = prefill_budget_add(bytes, kv_ram_headroom);
+    if (budget) budget->reserve_ram(target);
+    else reclaim_host(target);
+    const auto free = host_available();
+    const auto after_reserve = free - std::min(free, kv_ram_headroom);
+    // The load-time reserve leaves room for other work. Existing RAM-only
+    // sequences can grow into that margin if reclaim could not restore it.
+    return after_reserve >= bytes ? after_reserve : free;
 }
 
 KvPlacement Budget::place_kv(const KvOptions& options, const KvDemand& demand,
@@ -83,7 +96,7 @@ KvPlacement Budget::place_kv(const KvOptions& options, const KvDemand& demand,
             if (cache.reclaim_host_duplicates(required - ram)) trim_host_cache();
         } else {
             cache.reserve(prefill_budget_add(prefill_budget_add(required, demand.host_index_bytes),
-                std::size_t(1) << 30));
+                kv_ram_headroom));
         }
         ram = ram_available();
     };
@@ -129,6 +142,8 @@ KvPlacement Budget::place_kv(const KvOptions& options, const KvDemand& demand,
         config.preallocate = true;
         config.ram_preallocated = options.ram_preallocated;
         config.ssd_enabled = options.placement == "auto_ssd";
+        config.grow_ram = config.ram_preallocated && !config.ssd_enabled && !options.ram_limit_set &&
+            options.placement != "vram";
         config.directory = options.directory;
         result.offload = std::move(config);
         return result;

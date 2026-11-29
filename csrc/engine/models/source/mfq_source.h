@@ -12,7 +12,7 @@ namespace tyloi::models {
 class MfqSource final : public ModelSource {
 public:
     explicit MfqSource(std::filesystem::path path,
-                       FileReadMode mode = model_file_read_mode());
+                       std::optional<FileReadMode> mode = {});
     ~MfqSource() override;
 
     MfqSource(MfqSource&&) noexcept;

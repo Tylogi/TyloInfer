@@ -22,7 +22,8 @@ void submit_batch(Executor& executor, std::span<const models::Decoded> outputs,
 /** Drive model batch prefill events using the executor's working-set owner. */
 std::vector<models::Decoded> prefill_batch(models::Batch& batch, Executor& executor, weights::Cache& weights,
     Budget& budget, Device device, std::vector<models::BatchState*> states, std::vector<Tensor> ids,
-    std::span<const models::VerificationRow> verification = {}, weights::Loan* prefill_loan = nullptr);
+    std::span<const models::VerificationRow> verification = {}, weights::Loan* prefill_loan = nullptr,
+    std::optional<std::size_t>* deferred_workspace = nullptr);
 
 /** Drive a batch graph plan through the shared capture coordinator. */
 std::unique_ptr<models::Batch::Plan> plan_batch(models::Batch& batch, Executor& executor,
@@ -32,6 +33,7 @@ std::unique_ptr<models::Batch::Plan> plan_batch(models::Batch& batch, Executor& 
 std::optional<Tensor> capture_batch(models::Batch& batch, Executor& executor,
     weights::Cache& weights, Budget& budget, Device device, const std::vector<models::BatchRow>& rows,
     const Tensor& host_ids, bool greedy, const models::Batch::Plan& plan,
-    bool needs_routed_restore = false, std::optional<std::size_t>* deferred_workspace = nullptr);
+    bool needs_routed_restore = false, std::optional<std::size_t>* deferred_workspace = nullptr,
+    std::optional<std::size_t> dense_replay_growth = std::nullopt);
 
 }

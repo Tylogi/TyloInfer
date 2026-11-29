@@ -4,6 +4,7 @@
 #include "engine/backends/cuda/kernels/projection/gguf/compact/compact.h"
 #include "engine/backends/cuda/kernels/projection/gguf/quad/decode.h"
 #include "engine/backends/cuda/kernels/projection/gguf/quad/storage.h"
+#include "engine/backends/cuda/kernels/projection/gguf/residual/m1_residual.h"
 #include "engine/weights/encoding/gguf_quant.h"
 #include "components/ggml/src/ggml-quants.h"
 #include <cuda_fp16.h>
@@ -104,8 +105,7 @@ void check_quad_decode_views() {
     std::printf("GGUF quad decode row views, gather, guards and exponents PASS cases=%d\n", cases);
 }
 
-void check_type(ggml_type type, int columns, int rows=5) {
-    const auto stride = tyloi::gguf::row_bytes(type, columns);
+std::vector<std::uint8_t> fixture_weights(ggml_type type, int rows, std::size_t stride) {
     std::vector<std::uint8_t> bytes(rows * stride);
     for (std::size_t i = 0; i < bytes.size(); ++i) bytes[i] = (i * 29 + i / 7 + 17) & 63;
     if(type==GGML_TYPE_IQ3_XXS || type==GGML_TYPE_IQ3_S || type==GGML_TYPE_IQ2_XXS ||
@@ -116,6 +116,12 @@ void check_type(ggml_type type, int columns, int rows=5) {
         const uint16_t scale=0x3000;
         for(std::size_t i=0;i<bytes.size();i+=ggml_type_size(type))std::memcpy(bytes.data()+i,&scale,sizeof(scale));
     }
+    return bytes;
+}
+
+void check_type(ggml_type type, int columns, int rows=5) {
+    const auto stride = tyloi::gguf::row_bytes(type, columns);
+    const auto bytes = fixture_weights(type, rows, stride);
     std::vector<float> reference(rows * columns), decoded(reference.size());
     const auto* traits = ggml_get_type_traits(type);
     for (int r = 0; r < rows; ++r) {
@@ -945,10 +951,83 @@ void check_rotated_moe_packets() {
     }
 }
 
+void check_m1_residual() {
+    namespace gg = tyloi::cuda::gguf;
+    const ggml_type formats[]{GGML_TYPE_IQ1_S, GGML_TYPE_IQ1_M, GGML_TYPE_IQ2_XXS,
+        GGML_TYPE_IQ2_XS, GGML_TYPE_IQ2_S, GGML_TYPE_IQ3_XXS, GGML_TYPE_IQ3_S,
+        GGML_TYPE_Q2_K, GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K, GGML_TYPE_IQ4_XS};
+    cudaStream_t stream = nullptr;
+    check(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking));
+    for (const auto type : formats) for (int columns : {256, 768, 2560, 6144, 16640}) for (int rows : {1, 7, 9}) {
+        const auto stride = tyloi::gguf::row_bytes(type, columns);
+        const auto encoded = fixture_weights(type, rows, stride);
+        DeviceArray<std::uint8_t> weight(encoded.size()), activation(gg::q8_row_bytes(columns));
+        DeviceArray<__half> input(columns), residual(rows), projected(rows), guarded(rows + 2);
+        auto* output = guarded.data + 1;
+        std::vector<__half> x(columns), r(rows), y(rows), result(rows + 2);
+        check(cudaMemcpy(weight.data, encoded.data(), encoded.size(), cudaMemcpyHostToDevice));
+        for (const bool aligned : {false, true}) {
+            cudaGraph_t graph = nullptr;
+            cudaGraphExec_t executable = nullptr;
+            check(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal));
+            gg::matvec_m1_residual(type, weight.data, stride, rows, columns,
+                activation.data, aligned, residual.data, output, stream);
+            check(cudaStreamEndCapture(stream, &graph));
+            check(cudaGraphInstantiate(&executable, graph, 0));
+            for (int step = 0; step < 3; ++step) {
+                for (int col = 0; col < columns; ++col)
+                    x[col] = __float2half(.0013f * std::sin(col * .173f + step));
+                for (int row = 0; row < rows; ++row)
+                    r[row] = __float2half(.17f * std::cos(row * .29f - step));
+                std::fill(result.begin(), result.end(), __float2half(-123.f));
+                check(cudaMemcpyAsync(guarded.data, result.data(), result.size() * sizeof(__half), cudaMemcpyHostToDevice, stream));
+                check(cudaMemcpyAsync(input.data, x.data(), x.size() * sizeof(__half), cudaMemcpyHostToDevice, stream));
+                check(cudaMemcpyAsync(residual.data, r.data(), r.size() * sizeof(__half), cudaMemcpyHostToDevice, stream));
+                if (aligned) {
+                    gg::quantize_input_m1_aligned(input.data, true, columns, activation.data, stream);
+                    gg::matvec_m1_aligned(type, weight.data, stride, rows, columns,
+                        activation.data, projected.data, true, stream);
+                } else {
+                    gg::quantize_input_f16(input.data, 1, columns, activation.data, stream);
+                    gg::matvec_q8_f16(type, weight.data, stride, rows, columns,
+                        activation.data, 1, projected.data, stream);
+                }
+                check(cudaGraphLaunch(executable, stream));
+                check(cudaMemcpyAsync(y.data(), projected.data, y.size() * sizeof(__half), cudaMemcpyDeviceToHost, stream));
+                check(cudaMemcpyAsync(result.data(), guarded.data, result.size() * sizeof(__half), cudaMemcpyDeviceToHost, stream));
+                check(cudaStreamSynchronize(stream));
+                for (int row = 0; row < rows; ++row) {
+                    const auto value = __half2float(y[row]) + __half2float(r[row]);
+                    if (!std::isfinite(value)) throw std::runtime_error("M=1 residual fixture is not finite");
+                    y[row] = __float2half(value);
+                }
+                if (std::memcmp(result.data() + 1, y.data(), y.size() * sizeof(__half)) ||
+                        __half2float(result.front()) != -123.f || __half2float(result.back()) != -123.f)
+                    throw std::runtime_error("M=1 residual Graph changed rounding, current input, or output bounds");
+                if (step == 2) {
+                    gg::matvec_m1_residual(type, weight.data, stride, rows, columns,
+                        activation.data, aligned, residual.data, residual.data, stream);
+                    check(cudaMemcpyAsync(r.data(), residual.data, r.size() * sizeof(__half), cudaMemcpyDeviceToHost, stream));
+                    check(cudaStreamSynchronize(stream));
+                    if (std::memcmp(r.data(), y.data(), y.size() * sizeof(__half)))
+                        throw std::runtime_error("M=1 residual changed an aliased input");
+                }
+            }
+            check(cudaGraphExecDestroy(executable));
+            check(cudaGraphDestroy(graph));
+        }
+    }
+    check(cudaStreamDestroy(stream));
+}
+
 int main(int argc,char** argv) {
     int devices = 0;
     if (cudaGetDeviceCount(&devices) != cudaSuccess || !devices) return 77;
     try {
+        if (argc == 2 && std::strcmp(argv[1], "--m1-residual-check") == 0) {
+            check_m1_residual();
+            return 0;
+        }
         if (argc == 2 && std::strcmp(argv[1], "--iq-codebook-check") == 0) {
             run_gguf_iq_codebooks();
             return 0;

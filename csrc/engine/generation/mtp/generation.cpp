@@ -87,6 +87,83 @@ mtp::PrimedHistory mtp::prime_history(const models::Mtp& model, models::MtpState
 }
 
 namespace {
+template<class T>
+std::optional<T> drive_draft(StepSequence<T> job, int64_t depth, bool& initialized,
+        models::MtpState& predictor, Executor& predictor_execution, weights::Cache& weights, Budget& budget,
+        Device device, models::MtpStepMode mode = models::MtpStepMode::full) {
+    auto scope = ops::dense_scope(&predictor_execution, device);
+    Capture capture(predictor_execution, weights, budget, device);
+    std::optional<T> result;
+    std::array<Tensor, 4> outputs;
+    bool admitted = false;
+    try {
+        while (auto step = job.next()) {
+            if (result || step.layer || step.workspace || bool(step.graph) == bool(step.value))
+                throw std::logic_error("invalid MTP draft graph event");
+            if (step.graph) {
+                admitted = true;
+                initialized = initialized || step.graph->phase == GraphPhase::ready;
+                capture.step(std::move(*step.graph));
+            } else {
+                if constexpr (std::is_same_v<T, models::MtpDraft>) {
+                    auto& output = outputs[0] = step.value->ids;
+                    if (!output || output.device() != device || output.scalar_type() != kInt64 ||
+                        output.dim() != 2 || output.size(0) != 1 || output.size(1) != depth + 1)
+                        throw std::logic_error("incomplete MTP verification window");
+                } else if constexpr (std::is_same_v<T, models::MtpStep>) {
+                    outputs = {step.value->sample_hidden, step.value->chain_hidden, step.value->sample_logits,
+                        step.value->sample_compact};
+                    if (mode == models::MtpStepMode::history) {
+                        if (outputs[0] || outputs[1] || outputs[2] || outputs[3])
+                            throw std::logic_error("MTP history graph returned output tensors");
+                    } else {
+                        const auto rows = mode == models::MtpStepMode::tail ? 1 : depth;
+                        for (int i = 0; i < 2; ++i)
+                            if (!outputs[i] || outputs[i].device() != device || outputs[i].dim() != 3 ||
+                                outputs[i].size(0) != 1 || outputs[i].size(1) != rows)
+                                throw std::logic_error("incomplete MTP predictor step");
+                        if (outputs[2] && outputs[2].device() != device)
+                            throw std::logic_error("MTP predictor logits are on the wrong device");
+                        if (outputs[3] && (!outputs[2] || !outputs[3].device().is_cpu() || outputs[3].is_encoded() ||
+                                outputs[3].scalar_type() != kInt64 || outputs[3].dim() != 2 ||
+                                outputs[3].size(0) != 1 || outputs[3].size(1) != 64))
+                            throw std::logic_error("invalid MTP predictor compact output");
+                    }
+                } else {
+                    auto& output = outputs[0] = *step.value;
+                    if (!output || output.dim() != 3 || output.size(0) != 1 || output.size(1) != depth)
+                        throw std::runtime_error("block predictor returned an incomplete draft");
+                }
+                result = std::move(*step.value);
+            }
+        }
+        if (admitted && !result) throw std::logic_error("MTP draft graph ended without a result");
+        if (result) {
+            predictor_execution.submit(predictor.storage());
+            predictor_execution.submit(outputs);
+        }
+        capture.finish();
+    } catch (...) {
+        try { capture.drain(); } catch (...) {}
+        job = {};
+        predictor.release_graphs();
+        throw;
+    }
+    return result;
+}
+}
+
+Tensor mtp::run_block_draft(const models::Mtp& model, models::MtpState& predictor,
+        Executor& execution, weights::Cache& weights, Budget& budget, Device device,
+        const Tensor& ids, int depth, bool graph, const Tensor& context, bool& initialized) {
+    if (context) budget.reserve(model.target_context_growth(predictor, predictor.position(), context.size(1)));
+    auto result = drive_draft(model.draft_block(predictor, ids, depth, graph, context),
+        depth, initialized, predictor, execution, weights, budget, device);
+    if (!result) throw std::logic_error("MTP block draft ended without a result");
+    return std::move(*result);
+}
+
+namespace {
 struct MtpOps {
     using Tensor = ::tyloi::Tensor;
     const models::CausalModel& model;
@@ -119,6 +196,7 @@ struct MtpOps {
     bool predictor_maintenance = false;
     std::uint64_t target_graph_captures = 0, target_transfer_bytes = 0;
     std::int64_t target_extent = 0;
+    std::optional<std::size_t> deferred_routed_restore;
     std::array<double, 6> target_profile{};
     weights::Cache::Routes target_routes;
 
@@ -138,7 +216,11 @@ struct MtpOps {
         return result;
     }
     void begin_target_routes(int rows) { target_routes.begin(weights, rows); }
-    void resolve_target_routes(int rows, bool cancelled) { target_routes.resolve(rows, cancelled); }
+    void resolve_target_routes(int rows, bool cancelled) {
+        target_routes.resolve(rows, cancelled);
+        if (const auto remaining = std::exchange(deferred_routed_restore, std::nullopt); remaining && !cancelled)
+            weights.restore_graph_residency(device, *remaining);
+    }
     bool take_target_maintenance() {
         const auto captures = weights.activity().graph_captures;
         const bool changed = target_maintenance || captures != target_graph_captures;
@@ -246,7 +328,8 @@ struct MtpOps {
             }
             policy.compact_sampling = sampler_ && !penalties && !sampler().greedy() &&
                 sampler().params().top_k > 0 && sampler().params().top_k <= 64;
-            if (auto result = engine::decode(model, state, executor, weights, budget, options, input, policy)) {
+            if (auto result = engine::decode(model, state, executor, weights, budget, options, input, policy,
+                    std::nullopt, confirmed ? &deferred_routed_restore : nullptr)) {
                 hidden = result->hidden;
                 projected_target_hidden = hidden; projected_target_logits = result->logits;
                 projected_target_compact = result->compact; projected_target_tokens = std::move(result->tokens);
@@ -324,7 +407,7 @@ struct MtpOps {
         if (graph_enabled && hidden && hidden.device() == device &&
             (positions || !prepared || !prepared->transformed()))
             graph = drive_draft(mtp.graph_step(model, {&predictor, hidden, ids, positions, {}, compact_sampling}, mode, predictor_options),
-                               ids.size(1), predictor_maintenance, mode);
+                               ids.size(1), predictor_maintenance, predictor, predictor_execution, weights, budget, device, mode);
         models::MtpStep result;
         if (graph) result = std::move(*graph);
         else {
@@ -345,69 +428,6 @@ struct MtpOps {
         else projected_predictor_hidden = {};
         return result;
     }
-    template<class T>
-    std::optional<T> drive_draft(StepSequence<T> job, int64_t depth, bool& initialized,
-                                 models::MtpStepMode mode = models::MtpStepMode::full) {
-        auto scope = ops::dense_scope(&predictor_execution, device);
-        Capture capture(predictor_execution, weights, budget, device);
-        std::optional<T> result;
-        std::array<Tensor, 4> outputs;
-        bool admitted = false;
-        try {
-            while (auto step = job.next()) {
-                if (result || step.layer || step.workspace || bool(step.graph) == bool(step.value))
-                    throw std::logic_error("invalid MTP draft graph event");
-                if (step.graph) {
-                    admitted = true;
-                    initialized = initialized || step.graph->phase == GraphPhase::ready;
-                    capture.step(std::move(*step.graph));
-                } else {
-                    if constexpr (std::is_same_v<T, models::MtpDraft>) {
-                        auto& output = outputs[0] = step.value->ids;
-                        if (!output || output.device() != device || output.scalar_type() != kInt64 ||
-                            output.dim() != 2 || output.size(0) != 1 || output.size(1) != depth + 1)
-                            throw std::logic_error("incomplete MTP verification window");
-                    } else if constexpr (std::is_same_v<T, models::MtpStep>) {
-                        outputs = {step.value->sample_hidden, step.value->chain_hidden, step.value->sample_logits,
-                            step.value->sample_compact};
-                        if (mode == models::MtpStepMode::history) {
-                            if (outputs[0] || outputs[1] || outputs[2] || outputs[3])
-                                throw std::logic_error("MTP history graph returned output tensors");
-                        } else {
-                            const auto rows = mode == models::MtpStepMode::tail ? 1 : depth;
-                            for (int i = 0; i < 2; ++i)
-                                if (!outputs[i] || outputs[i].device() != device || outputs[i].dim() != 3 ||
-                                    outputs[i].size(0) != 1 || outputs[i].size(1) != rows)
-                                    throw std::logic_error("incomplete MTP predictor step");
-                            if (outputs[2] && outputs[2].device() != device)
-                                throw std::logic_error("MTP predictor logits are on the wrong device");
-                            if (outputs[3] && (!outputs[2] || !outputs[3].device().is_cpu() || outputs[3].is_encoded() ||
-                                    outputs[3].scalar_type() != kInt64 || outputs[3].dim() != 2 ||
-                                    outputs[3].size(0) != 1 || outputs[3].size(1) != 64))
-                                throw std::logic_error("invalid MTP predictor compact output");
-                        }
-                    } else {
-                        auto& output = outputs[0] = *step.value;
-                        if (!output || output.dim() != 3 || output.size(0) != 1 || output.size(1) != depth)
-                            throw std::runtime_error("block predictor returned an incomplete draft");
-                    }
-                    result = std::move(*step.value);
-                }
-            }
-            if (admitted && !result) throw std::logic_error("MTP draft graph ended without a result");
-            if (result) {
-                predictor_execution.submit(predictor.storage());
-                predictor_execution.submit(outputs);
-            }
-            capture.finish();
-        } catch (...) {
-            try { capture.drain(); } catch (...) {}
-            job = {};
-            predictor.release_graphs();
-            throw;
-        }
-        return result;
-    }
     models::MtpDraft greedy_draft(const Tensor& hidden, const Tensor& ids, int depth, Tensor context = {}) {
         if (!graph_enabled || (prepared && prepared->transformed())) return {};
         if (context && mtp.blockwise_drafting())
@@ -416,7 +436,7 @@ struct MtpOps {
         predictor_options.serial_experts = false;
         bool initialized = false;
         auto result = drive_draft(mtp.greedy_draft(model, {&predictor, hidden, ids, {}, std::move(context)}, depth, predictor_options),
-            depth, initialized);
+            depth, initialized, predictor, predictor_execution, weights, budget, device);
         if (!result) return {};
         projected_predictor_hidden = {};
         projected_predictor_logits = {};
@@ -426,14 +446,11 @@ struct MtpOps {
         return std::move(*result);
     }
     Tensor draft_block(const Tensor& ids, int depth, bool& initialized, const Tensor& context) {
-        if (context) reserve_target_context(predictor.position(), context.size(1), false);
-        auto result = drive_draft(mtp.draft_block(predictor, ids, depth,
-                graph_enabled && (!prepared || !prepared->transformed()), context),
-            depth, initialized);
-        if (!result) throw std::logic_error("MTP block draft ended without a result");
+        auto result = mtp::run_block_draft(mtp, predictor, predictor_execution, weights, budget, device,
+            ids, depth, graph_enabled && (!prepared || !prepared->transformed()), context, initialized);
         projected_predictor_hidden = {}; projected_predictor_logits = {}; projected_predictor_compact = {};
         projected_predictor_greedy = -1;
-        return std::move(*result);
+        return result;
     }
     void reserve_target_context(std::int64_t start, std::int64_t rows, bool prefill) {
         budget.reserve(mtp.target_context_growth(predictor, start, rows), prefill);

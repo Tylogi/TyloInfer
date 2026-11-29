@@ -139,6 +139,15 @@ std::size_t resident_budget_bytes() {
     return bytes;
 }
 bool phased_transfer() { return exact_one("TYLOINFER_MOE_FFN_TRANSFER_PHASES", true); }
+std::optional<double> ram_pcie_fraction() {
+    const auto setting = env_value("TYLOINFER_MOE_RAM_PCIE_FRACTION");
+    if (!setting) return std::nullopt;
+    std::size_t end = 0;
+    const auto fraction = std::stod(*setting, &end);
+    if (end != setting->size() || !std::isfinite(fraction) || fraction < 0 || fraction > 1)
+        throw std::invalid_argument("TYLOINFER_MOE_RAM_PCIE_FRACTION must be in [0,1]");
+    return fraction;
+}
 bool ram_field_packing() { return exact_one("TYLOINFER_MOE_RAM_FIELD_PACKING", true); }
 bool mapped_copy_overlap() { return exact_one("TYLOINFER_MOE_MAPPED_COPY_OVERLAP"); }
 bool background_calibration() { return exact_one("TYLOINFER_MOE_CPU_BACKGROUND_CALIBRATION", true); }
@@ -420,9 +429,11 @@ std::optional<bool> mtp_predictor_graph() {
     if (const auto* value = tyloi::cuda::env_lookup("TYLOINFER_MTP_PREDICTOR_GRAPH")) return value[0] != '0';
     return std::nullopt;
 }
-std::optional<std::int64_t> continuous_ffn_tile() {
-    if (const auto* value = tyloi::cuda::env_lookup("TYLOINFER_CONTINUOUS_FFN_TILE")) return std::atoll(value);
-    return std::nullopt;
+std::int64_t continuous_ffn_tile() {
+    const auto* value = tyloi::cuda::env_lookup("TYLOINFER_CONTINUOUS_FFN_TILE");
+    if (!value || std::string_view(value) == "16") return 16;
+    if (std::string_view(value) == "8") return 8;
+    throw std::runtime_error("continuous FFN tile must be 8 or 16 rows");
 }
 std::optional<bool> gdn_packed_qkv() {
     if (const auto* value = tyloi::cuda::env_lookup("TYLOINFER_GDN_PACKED_QKV")) return value[0] != '0';
@@ -699,12 +710,8 @@ std::pair<tyloi::cuda::CudaLoadConfig, tyloi::cuda::Executor::Options> tyloi::cu
     numeric.residual.two_stage = tyloi::cuda::env_flag("TYLOINFER_GR_TWO_STAGE",true);
     numeric.residual.dense_injection = tyloi::cuda::env_flag("TYLOINFER_GR_TWO_STAGE_DENSE_INJECTION",true);
     numeric.projection.moe.nint_decode = tyloi::cuda::env_flag("TYLOINFER_MOE_NINT_HETEROGENEOUS_DECODE",true);
-    if (const auto value = tyloi::cuda::env_value("TYLOINFER_MOE_RAM_PCIE_FRACTION")) {
-        std::size_t end = 0;
-        const auto fraction = std::stod(*value,&end);
-        if (end != value->size() || !std::isfinite(fraction) || fraction < 0 || fraction > 1)
-            throw std::invalid_argument("TYLOINFER_MOE_RAM_PCIE_FRACTION must be in [0,1]");
-        result.cache.ram_fraction = fraction;
+    if (const auto fraction = tyloi::cuda::options::ram_pcie_fraction()) {
+        result.cache.ram_fraction = *fraction;
     }
     result.weights.quant.heterogeneous = numeric.projection.moe.heterogeneous;
     return {std::move(result), std::move(numeric)};

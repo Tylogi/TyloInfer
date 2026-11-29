@@ -32,6 +32,29 @@ tyloi::cuda::NumericType raw_type(tyloi::ScalarType type) {
     return out;
 }
 
+::tyloi::DenseTensor rms_norm_concat_pair_cuda(const ::tyloi::DenseTensor& left,
+        const ::tyloi::DenseTensor& right, const ::tyloi::DenseTensor& weight, double eps) {
+    using namespace tyloi;
+    if (!left.is_cuda() || left.dim() != 3 || left.sizes() != right.sizes() ||
+            right.device() != left.device() || weight.device() != left.device() ||
+            left.scalar_type() != kFloat32 || right.scalar_type() != kFloat32 ||
+            weight.scalar_type() != kFloat32 || !weight.is_contiguous() ||
+            left.stride(2) != 1 || right.stride(2) != 1 || left.size(2) <= 0 ||
+            weight.numel() != left.size(2))
+        throw std::invalid_argument("invalid CUDA RMSNorm pair geometry");
+    const auto batch = left.size(0), tokens = left.size(1), width = left.size(2), rows = left.numel() / width;
+    if (rows > std::numeric_limits<int>::max() || width > std::numeric_limits<int>::max())
+        throw std::invalid_argument("RMSNorm pair geometry exceeds CUDA launch bounds");
+    const MfqCudaGuard guard(left.device());
+    auto output = cuda::empty({batch, tokens, 2 * width}, left.options());
+    if (!rows) return output;
+    cuda::norm_raw::rms_concat(left.data_ptr<float>(), right.data_ptr<float>(), weight.data_ptr<float>(),
+        output.data_ptr<float>(), int(rows), int(tokens), int(width), left.stride(0), left.stride(1),
+        right.stride(0), right.stride(1), float(eps), mfq_current_cuda_stream());
+    TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
+    return output;
+}
+
 ::tyloi::DenseTensor rms_norm_offset_cuda(::tyloi::DenseTensor x, ::tyloi::DenseTensor weight, double eps, double weight_offset)
 {
     if (!(x.is_cuda() && x.is_contiguous() && (x.scalar_type() == ::tyloi::kFloat32 ||

@@ -169,7 +169,7 @@ struct QsaTqCache::Impl {
         std::uint16_t* scales=nullptr;
         std::int16_t* zero=nullptr;
     } device_index;
-    bool host_indexer=false;
+    bool host_indexer=false, initial_host_indexer=false;
     ::tyloi::DenseTensor tail_k,tail_v,tail_index,pending_k,pending_v;
     ::tyloi::DenseTensor tail_storage_k,tail_storage_v,tail_storage_index,pending_modes_k,pending_modes_v;
     ::tyloi::DenseTensor rotated_tail_k,rotated_tail_v;
@@ -286,25 +286,8 @@ struct QsaTqCache::Impl {
         relative=upload(rel.data(),sizeof(rel),options);
         const bool mapped_metadata=ram_bits && qsa_host_metadata_enabled(device,!ssd_cache);
         views=qsa_descriptor_table(capacity,sizeof(tq::TqBlockView),options,mapped_metadata);
-        if(ram_bits && qsa_cpu_indexer_requested()) {
-            int mapped=0,unified=0;
-            check(cudaDeviceGetAttribute(&mapped,cudaDevAttrCanMapHostMemory,device));
-            check(cudaDeviceGetAttribute(&unified,cudaDevAttrUnifiedAddressing,device));
-            if(!mapped || !unified)
-                throw std::runtime_error("CPU QSA indexer requires mapped host memory");
-            host_indexer=true;
-        }
-        const auto index_options=host_indexer?options.device(kCPU).pinned_memory(true):options;
-        index_codes=cuda::empty({capacity,index_width},index_options.dtype(kInt16));
-        index_scales=cuda::empty({capacity},index_options.dtype(kFloat16));
-        index_zero=cuda::empty({capacity},index_options.dtype(kInt16));
-        const auto alias=[&](const DenseTensor& tensor) {
-            void* pointer=tensor.data_ptr();
-            if(host_indexer)check(cudaHostGetDevicePointer(&pointer,tensor.data_ptr(),0));
-            return pointer;
-        };
-        device_index={static_cast<std::int16_t*>(alias(index_codes)),
-            static_cast<std::uint16_t*>(alias(index_scales)),static_cast<std::int16_t*>(alias(index_zero))};
+        initial_host_indexer=ram_bits && qsa_cpu_indexer_requested();
+        place_indexer(initial_host_indexer);
         hits=::tyloi::cuda::zeros({capacity},options.dtype(::tyloi::kFloat32));mass=::tyloi::cuda::zeros({capacity},options.dtype(::tyloi::kFloat32));
         canonical_bytes=ram_bits==16?std::size_t(rows)*512:((3*rows+3)&~3)+256*rows;
         tail_storage_k=::tyloi::cuda::empty({1,4,kv_heads,width},options.dtype(::tyloi::kFloat32));tail_storage_v=::tyloi::cuda::empty_like(tail_storage_k);
@@ -313,6 +296,48 @@ struct QsaTqCache::Impl {
         pending_modes_k=::tyloi::cuda::empty({rows,256},options.dtype(::tyloi::kFloat32));pending_modes_v=::tyloi::cuda::empty_like(pending_modes_k);
         pending_k=::tyloi::cuda::empty({rows,256},options.dtype(::tyloi::kFloat16));pending_v=::tyloi::cuda::empty_like(pending_k);
         initialize_cache();
+    }
+    void place_indexer(bool host) {
+        if (host) {
+            int mapped = 0, unified = 0;
+            check(cudaDeviceGetAttribute(&mapped, cudaDevAttrCanMapHostMemory, device));
+            check(cudaDeviceGetAttribute(&unified, cudaDevAttrUnifiedAddressing, device));
+            if (!ram_bits || !mapped || !unified)
+                throw std::runtime_error("CPU QSA indexer requires RAM KV and mapped host memory");
+        }
+        const auto storage = host ? options.device(kCPU).pinned_memory(true) : options;
+        ResidentAllocationScope resident;
+        std::array next{cuda::empty({capacity, index_width}, storage.dtype(kInt16)),
+            cuda::empty({capacity}, storage.dtype(kFloat16)),
+            cuda::empty({capacity}, storage.dtype(kInt16))};
+        const auto alias = [&](const DenseTensor& tensor) {
+            void* pointer = tensor.data_ptr();
+            if (host) check(cudaHostGetDevicePointer(&pointer, tensor.data_ptr(), 0));
+            return pointer;
+        };
+        const IndexPointers pointers{static_cast<std::int16_t*>(alias(next[0])),
+            static_cast<std::uint16_t*>(alias(next[1])), static_cast<std::int16_t*>(alias(next[2]))};
+        if (host && ram) ram->charge_host_storage(next);
+        const auto complete = std::size_t(tokens / 4);
+        // The unfinished pool lives in tail_storage_index and stays on the device.
+        if (complete) {
+            const std::array previous{&index_codes, &index_scales, &index_zero};
+            const auto direction = host ? cudaMemcpyDeviceToHost : cudaMemcpyHostToDevice;
+            try {
+                for (std::size_t i = 0; i < next.size(); ++i)
+                    check(cudaMemcpyAsync(next[i].data_ptr(), previous[i]->data_ptr(),
+                        complete * previous[i]->stride(0) * previous[i]->element_size(), direction, stream.stream()));
+                check(cudaStreamSynchronize(stream.stream()));
+            } catch (...) {
+                (void)cudaStreamSynchronize(stream.stream());
+                throw;
+            }
+        }
+        index_codes = std::move(next[0]);
+        index_scales = std::move(next[1]);
+        index_zero = std::move(next[2]);
+        device_index = pointers;
+        host_indexer = host;
     }
     ~Impl() {
         internal::on_device_noexcept(device,[&] {
@@ -1036,7 +1061,7 @@ struct QsaTqCache::Impl {
         else cache->update(h.tokens,h.budget,std::move(hits),std::move(attention));
         h.pending=false;
     }
-    void update_history(int64_t start) {
+    bool update_history(int64_t start) {
         if((byte_budget || ram) && tokens/interval!=start/interval) {
             finish_history();
             auto& h=history_transfer;const int pools=int(tokens/4);
@@ -1054,7 +1079,9 @@ struct QsaTqCache::Impl {
                 static std::atomic<bool> printed{false};
                 if(!printed.exchange(true))std::fprintf(stderr,"native_qsa_history_transfer actual_match=1 pinned_async=1 deferred_update=1\n");
             }
+            return true;
         }
+        return false;
     }
     ::tyloi::DenseTensor forward(const ::tyloi::DenseTensor& query,const ::tyloi::DenseTensor& keys,const ::tyloi::DenseTensor& values,const ::tyloi::DenseTensor& iq,
         const ::tyloi::DenseTensor& raw,const ::tyloi::DenseTensor& positions,const QsaTqCache::Pool& pool,bool history_only,
@@ -1566,6 +1593,14 @@ int64_t QsaTqCache::position()const{return impl_->tokens;}
 void QsaTqCache::reset(){impl_->truncate(0);}
 void QsaTqCache::truncate(int64_t keep){impl_->truncate(keep);}
 void QsaTqCache::wait(){impl_->finish_history();if(impl_->ram)impl_->ram->wait();else impl_->cache->wait();impl_->drain();}
+void QsaTqCache::relocate_indexer(bool host) {
+    auto& cache = *impl_;
+    if (cache.host_indexer == host) return;
+    StreamGuard guard(cache.stream);
+    wait();
+    check(cudaStreamSynchronize(cache.stream.stream()));
+    cache.place_indexer(host);
+}
 void QsaTqCache::collect(){impl_->drain();}
 void QsaTqCache::release_idle(){
     if(impl_->tokens)return;
@@ -1760,12 +1795,11 @@ std::vector<std::pair<tyloi::Device,std::size_t>> QsaTqCache::graph_growth(int64
     if(host)result.emplace_back(tyloi::Device{tyloi::DeviceType::cpu,0},host);
     return result;
 }
-std::vector<QsaTqCache::Tensor> QsaTqCache::graph_tensors(int64_t queries,int)const {
-    if(queries<1 || queries>8)return {};
+void QsaTqCache::append_graph_tensors(int64_t queries,std::vector<const Tensor*>& tensors) const {
+    if(queries<1 || queries>8)return;
     const auto& s=*impl_;
     const auto& a=queries==1?s.pending_attention:s.batch_attention.at(std::size_t(queries-2));
-    std::vector<Tensor> tensors;
-    const auto add=[&](const Tensor& t){if(t.defined())tensors.push_back(t);};
+    const auto add=[&](const Tensor& t){if(t.defined())tensors.push_back(&t);};
     for(const auto* t:{&s.ks,&s.vs,&s.relative,&s.views,&s.index_codes,&s.index_scales,&s.index_zero,&s.hits,&s.mass,
             &s.tail_storage_k,&s.tail_storage_v,&s.tail_storage_index,&s.rotated_tail_k,&s.rotated_tail_v,
             &a.indexer,&a.ranked,&a.blocks,&a.rotated,&a.partial,&a.stats,&a.logmass,&a.norm})add(*t);
@@ -1780,8 +1814,7 @@ std::vector<QsaTqCache::Tensor> QsaTqCache::graph_tensors(int64_t queries,int)co
     }
     add(s.graph_first_position);add(s.graph_destination);add(s.graph_archive_host);
     if(!s.graph_archive_mapped)add(s.graph_archive);
-    if(s.ram){auto stage=s.ram->graph_tensors();tensors.insert(tensors.end(),stage.begin(),stage.end());}
-    return tensors;
+    if (s.ram) s.ram->append_graph_tensors(tensors);
 }
 bool QsaTqCache::pending_graph_enabled()const{return impl_->pending_graph;}
 bool QsaTqCache::graph_task_supported()const {
@@ -1897,8 +1930,8 @@ void QsaTqCache::prepare_decode_tokens(int64_t queries,bool allow_pending,int ho
         }
     }
 }
-void QsaTqCache::advance_graph(int64_t tokens,int64_t attention_rows){
-    if(!impl_->pending_graph)return;
+bool QsaTqCache::advance_graph(int64_t tokens,int64_t attention_rows){
+    if(!impl_->pending_graph)return false;
     if(attention_rows!=-1 && attention_rows!=0 && attention_rows!=1)
         throw std::invalid_argument("invalid QSA graph attention row count");
     if(tokens!=impl_->graph_queries || (tokens==1?impl_->graph_complete!=(impl_->tokens%4==3):impl_->graph_phase!=impl_->tokens%4))
@@ -1910,7 +1943,9 @@ void QsaTqCache::advance_graph(int64_t tokens,int64_t attention_rows){
     impl_->tail_k=remainder?impl_->tail_storage_k.narrow(1,0,remainder):Tensor{};
     impl_->tail_v=remainder?impl_->tail_storage_v.narrow(1,0,remainder):Tensor{};
     impl_->tail_index=remainder?impl_->tail_storage_index.narrow(1,0,remainder):Tensor{};
-    if(attention_rows!=0)impl_->update_history(attention_rows==1?start+tokens-1:start);
+    const bool history_copy = attention_rows != 0 &&
+        impl_->update_history(attention_rows == 1 ? start + tokens - 1 : start);
+    return history_copy || (impl_->ram && impl_->graph_complete);
 }
 QsaTqCache::Tensor QsaTqCache::forward_pending_graph(const Tensor& q,const Tensor& k,const Tensor& v,const Tensor& iq,const Tensor& raw,
     const Tensor& positions,const Tensor& gate,Tensor output,const Pool& pool,const Tensor& absolute,
@@ -1990,14 +2025,15 @@ std::shared_ptr<state::qsa::Session> QsaTqCache::capture_session(std::int64_t co
 std::size_t QsaTqCache::fresh_session_growth() const {
     const auto& s=*impl_;
     std::size_t bytes=0;
-    const auto add=[&](const Tensor& tensor) {
-        if(!tensor.defined() || tensor.is_pinned())return;
+    const auto add=[&](const Tensor& tensor, bool indexer = false) {
+        if(!tensor.defined() || (indexer ? s.initial_host_indexer : tensor.is_pinned()))return;
         const auto size=std::size_t(tensor.numel())*tensor.element_size();
         if(bytes>std::numeric_limits<std::size_t>::max()-size)
             throw std::overflow_error("QSA session allocation size overflow");
         bytes+=size;
     };
-    for(const auto* tensor:{&s.ks,&s.vs,&s.relative,&s.views,&s.index_codes,&s.index_scales,&s.index_zero,
+    for(const auto* tensor:{&s.index_codes,&s.index_scales,&s.index_zero})add(*tensor, true);
+    for(const auto* tensor:{&s.ks,&s.vs,&s.relative,&s.views,
             &s.hits,&s.mass,&s.tail_storage_k,&s.tail_storage_v,&s.tail_storage_index,
             &s.rotated_tail_k,&s.rotated_tail_v,&s.pending_modes_k,&s.pending_modes_v,&s.pending_k,&s.pending_v})add(*tensor);
     if(s.ram)for(const auto& tensor:s.ram->resident_tensors())add(tensor);

@@ -18,6 +18,10 @@ std::size_t sample_workspace_bytes_cuda(std::int64_t vocabulary, std::int64_t to
 ::tyloi::DenseTensor sample_softmax_cuda(::tyloi::DenseTensor logits, ::tyloi::DenseTensor random, double temperature);
 ::tyloi::DenseTensor sample_top_k_top_p_cuda(
     ::tyloi::DenseTensor logits, ::tyloi::DenseTensor random, double temperature, int64_t top_k, double top_p);
+// Returns false when the pinned buffers cannot be mapped on the logit device.
+// A successful call waits until the CPU can read the selected IDs.
+bool sample_top_k_top_p_host_cuda(const ::tyloi::DenseTensor& logits, const ::tyloi::DenseTensor& random,
+    const ::tyloi::DenseTensor& output, double temperature, int64_t top_k, double top_p);
 // [B,top_k] int64 packets: high 32 bits original f32 logit, low 32 bits token ID.
 ::tyloi::DenseTensor sample_top_k_compact_cuda(::tyloi::DenseTensor logits,int64_t top_k);
 // A stable device flag selects work at replay time without another graph

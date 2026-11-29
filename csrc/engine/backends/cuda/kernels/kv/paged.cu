@@ -787,20 +787,20 @@ __global__ void paged_attention_decode_split_gqa4_d256_kernel(
     }
 }
 
-template <int Block, typename scalar_t>
+template <typename scalar_t>
 __global__ void paged_attention_decode_reduce_kernel(
     const float * __restrict__ partial_o,
     const float * __restrict__ partial_m,
     const float * __restrict__ partial_l,
     const int64_t * __restrict__ seq_len,
     scalar_t * __restrict__ output,
-    int total, int Hq, int D, int parts, int workspace_parts,
+    int total, int rows_per_batch, int D, int parts, int workspace_parts,
     int dynamic_parts) {
     const int query = blockIdx.x;
     const int tid = threadIdx.x;
     if (query >= total) return;
     const int active_parts = paged_active_parts(
-        static_cast<int>(seq_len[query / Hq]), parts, dynamic_parts);
+        static_cast<int>(seq_len[query / rows_per_batch]), parts, dynamic_parts);
     __shared__ float part_weight[64];
     __shared__ float denominator;
     if (tid < 32) {
@@ -968,7 +968,7 @@ void paged_kv_cache_gather_cuda(
     TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
-template<int W> bool paged_mma_available() {
+template<int W, bool Window> bool paged_mma_available() {
     static thread_local int previous=-1;
     static thread_local bool available=false;
     int device=0;cudaGetDevice(&device);
@@ -977,7 +977,7 @@ template<int W> bool paged_mma_available() {
         cudaFuncAttributes attributes{};int major=0,limit=0,blocks=0;
         cudaDeviceGetAttribute(&major,cudaDevAttrComputeCapabilityMajor,device);
         cudaDeviceGetAttribute(&limit,cudaDevAttrMaxSharedMemoryPerBlockOptin,device);
-        const auto function=paged_attention_decode_mma8<W>;
+        const auto function=paged_attention_decode_mma8<W, Window>;
         available=major>=8 && cudaFuncGetAttributes(&attributes,function)==cudaSuccess &&
             attributes.ptxVersion>=80 && shared+attributes.sharedSizeBytes<=size_t(limit);
         if(available)available=cudaFuncSetAttribute(function,cudaFuncAttributeMaxDynamicSharedMemorySize,shared)==cudaSuccess &&
@@ -985,6 +985,22 @@ template<int W> bool paged_mma_available() {
         previous=device;
     }
     return available;
+}
+
+template<class Fn> bool dispatch_paged_mma_width(int64_t width, Fn&& fn) {
+    if (width <= 64) return fn(std::integral_constant<int, 64>{});
+    if (width <= 128) return fn(std::integral_constant<int, 128>{});
+    if (width <= 256) return fn(std::integral_constant<int, 256>{});
+    if (width <= 512) return fn(std::integral_constant<int, 512>{});
+    return false;
+}
+
+bool paged_attention_window_available_cuda(const ::tyloi::DenseTensor& q, int64_t parts) {
+    return q.dim() == 4 && q.is_cuda() && q.scalar_type() == ::tyloi::kFloat16 &&
+        parts > 1 && q.size(2) > 1 && q.size(2) <= 8 &&
+        dispatch_paged_mma_width(q.size(3), [](auto width) {
+            return paged_mma_available<decltype(width)::value, true>();
+        });
 }
 
 ::tyloi::DenseTensor attention_paged_cache_decode_cuda(
@@ -1015,23 +1031,25 @@ template<int W> bool paged_mma_available() {
         seq_len.dim() == 1))
         throw std::runtime_error("paged attention lengths must be contiguous CUDA int64[batch]");
     if (!(q.is_cuda() && q.is_contiguous() && q.dim() == 4 &&
-        q.size(2) == 1 &&
+        (q.size(2) == 1 || paged_attention_window_available_cuda(q, parts)) &&
         (q.scalar_type() == ::tyloi::kFloat16 ||
          q.scalar_type() == ::tyloi::kBFloat16 ||
          q.scalar_type() == ::tyloi::kFloat32)))
-        throw std::runtime_error("paged attention query must be CUDA [batch,heads,1,dim]");
+        throw std::runtime_error("unsupported paged CUDA attention query");
     if (!(page_size > 0 && page_size <= INT_MAX &&
         pages_per_chunk > 0 && pages_per_chunk <= INT_MAX &&
         parts >= 1 && parts <= 64))
         throw std::runtime_error("paged attention geometry is invalid");
     const int B = static_cast<int>(q.size(0));
     const int Hq = static_cast<int>(q.size(1));
+    const int T = static_cast<int>(q.size(2));
     const int D = static_cast<int>(q.size(3));
+    const int total = B * Hq * T;
     if (!(page_table.size(0) >= B && page_table.size(1) > 0 &&
         seq_len.numel() == B))
         throw std::runtime_error("paged attention metadata does not cover the query batch");
     if (!(partial_o.defined() && partial_o.dim() == 3 &&
-        partial_o.size(0) == B * Hq && partial_o.size(2) == D))
+        partial_o.size(0) == total && partial_o.size(2) == D))
         throw std::runtime_error("paged attention partial output shape mismatch");
     const int workspace_parts = static_cast<int>(partial_o.size(1));
     if (!(parts <= workspace_parts && partial_m.defined() &&
@@ -1040,7 +1058,7 @@ template<int W> bool paged_mma_available() {
         partial_m.scalar_type() == ::tyloi::kFloat32 &&
         partial_l.scalar_type() == ::tyloi::kFloat32 &&
         partial_m.sizes() == ::tyloi::IntArrayRef(
-            {B * Hq, workspace_parts}) &&
+            {total, workspace_parts}) &&
         partial_l.sizes() == partial_m.sizes()))
         throw std::runtime_error("paged attention partial statistics shape mismatch");
     if (!(kv_heads > 0 && kv_heads <= Hq &&
@@ -1049,7 +1067,6 @@ template<int W> bool paged_mma_available() {
     const int Hk = static_cast<int>(kv_heads);
     const int gqa_ratio = Hq / Hk;
     auto output = ::tyloi::cuda::empty_like(q);
-    const int total = B * Hq;
     const int chunks = static_cast<int>(k_chunk_ptrs.numel());
     const int logical_pages = static_cast<int>(page_table.size(1));
     const int page = static_cast<int>(page_size);
@@ -1102,21 +1119,25 @@ template<int W> bool paged_mma_available() {
                 throw std::runtime_error("paged attention head_dim exceeds 512");
             }
         } else {
-            const auto mma=[&]<int W>() {
+            const auto mma=[&](auto width, auto is_window) {
                 if constexpr(std::is_same_v<scalar_t,mfq_half>) {
-                    if(!paged_mma_available<W>())return false;
+                    constexpr int W=decltype(width)::value;
+                    constexpr bool Window=decltype(is_window)::value;
+                    if(!paged_mma_available<W, Window>())return false;
                     constexpr int shared=(W+8)*48+768;
-                    paged_attention_decode_mma8<W><<<dim3(split_parts,Hk*((gqa_ratio+7)/8),B),128,shared,stream>>>(
+                    const int groups=((Window?gqa_ratio*T:gqa_ratio)+7)/8;
+                    paged_attention_decode_mma8<W, Window><<<dim3(split_parts,Hk*groups,B),128,shared,stream>>>(
                         q.data_ptr<scalar_t>(),k_chunk_ptrs.data_ptr<int64_t>(),v_chunk_ptrs.data_ptr<int64_t>(),
                         page_table.data_ptr<int32_t>(),seq_len.data_ptr<int64_t>(),partial_o.data_ptr<float>(),
                         partial_m.data_ptr<float>(),partial_l.data_ptr<float>(),Hq,Hk,D,logical_pages,page,
-                        chunk_pages,chunks,split_parts,workspace_parts,float(scale),dynamic_parts?1:0);
+                        chunk_pages,chunks,split_parts,workspace_parts,float(scale),dynamic_parts?1:0,T);
                     return true;
                 }
                 return false;
             };
-            const bool tensor_core=D<=64?mma.template operator()<64>():D<=128?mma.template operator()<128>():
-                D<=256?mma.template operator()<256>():D<=512?mma.template operator()<512>():false;
+            const bool tensor_core = dispatch_paged_mma_width(D, [&](auto width) {
+                return T == 1 ? mma(width, std::false_type{}) : mma(width, std::true_type{});
+            });
             if(tensor_core) {
                 // Partial buffers use the same layout as the vector kernel.
             } else if (D == 256 && gqa_ratio == 4) {
@@ -1182,31 +1203,12 @@ template<int W> bool paged_mma_available() {
             } else {
                 throw std::runtime_error("paged attention head_dim exceeds 512");
             }
-            if (D <= 64) {
-                paged_attention_decode_reduce_kernel<64, scalar_t><<<
-                    total, 64, 0, stream>>>(partial_o.data_ptr<float>(),
-                    partial_m.data_ptr<float>(), partial_l.data_ptr<float>(),
-                    seq_len.data_ptr<int64_t>(), output.data_ptr<scalar_t>(), total,
-                    Hq, D, split_parts, workspace_parts, dynamic_parts ? 1 : 0);
-            } else if (D <= 128) {
-                paged_attention_decode_reduce_kernel<128, scalar_t><<<
-                    total, 128, 0, stream>>>(partial_o.data_ptr<float>(),
-                    partial_m.data_ptr<float>(), partial_l.data_ptr<float>(),
-                    seq_len.data_ptr<int64_t>(), output.data_ptr<scalar_t>(), total,
-                    Hq, D, split_parts, workspace_parts, dynamic_parts ? 1 : 0);
-            } else if (D <= 256) {
-                paged_attention_decode_reduce_kernel<256, scalar_t><<<
-                    total, 256, 0, stream>>>(partial_o.data_ptr<float>(),
-                    partial_m.data_ptr<float>(), partial_l.data_ptr<float>(),
-                    seq_len.data_ptr<int64_t>(), output.data_ptr<scalar_t>(), total,
-                    Hq, D, split_parts, workspace_parts, dynamic_parts ? 1 : 0);
-            } else {
-                paged_attention_decode_reduce_kernel<512, scalar_t><<<
-                    total, 512, 0, stream>>>(partial_o.data_ptr<float>(),
-                    partial_m.data_ptr<float>(), partial_l.data_ptr<float>(),
-                    seq_len.data_ptr<int64_t>(), output.data_ptr<scalar_t>(), total,
-                    Hq, D, split_parts, workspace_parts, dynamic_parts ? 1 : 0);
-            }
+            const int threads = D <= 64 ? 64 : D <= 128 ? 128 : D <= 256 ? 256 : 512;
+            paged_attention_decode_reduce_kernel<scalar_t><<<
+                total, threads, 0, stream>>>(partial_o.data_ptr<float>(),
+                partial_m.data_ptr<float>(), partial_l.data_ptr<float>(),
+                seq_len.data_ptr<int64_t>(), output.data_ptr<scalar_t>(), total,
+                Hq * T, D, split_parts, workspace_parts, dynamic_parts ? 1 : 0);
         }
     });
     TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();

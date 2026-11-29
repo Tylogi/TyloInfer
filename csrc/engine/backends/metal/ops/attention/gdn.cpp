@@ -203,7 +203,7 @@ std::vector<Tensor> Gdn::project_inputs(const Tensor& input) const {
     return result;
 }
 Tensor Gdn::project_output(const Tensor& value) const { return ops::project(value, impl_->weights.output); }
-Tensor Gdn::prepare_independent_batch(const std::vector<std::pair<const Gdn*, State*>>&) {
+std::vector<Tensor> Gdn::prepare_independent_layers(std::span<const IndependentRows>) {
     throw std::logic_error("Metal GDN independent batches are unsupported");
 }
 Tensor Gdn::forward_independent_batch(State&, const Tensor&, const std::vector<Tensor>&, const Tensor&) const {

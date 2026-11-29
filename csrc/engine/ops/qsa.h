@@ -144,8 +144,8 @@ public:
         void admit(std::int64_t tokens = 1, std::int64_t previous_capacity = 0, bool hidden = false);
         /** Pending append identity for the admitted window, or zero for dense caches. */
         int pending_kind() const;
-        /** Inspect a pending append and its captured storage before advancing the cache. */
-        std::pair<int, std::vector<Tensor>> pending(std::int64_t tokens, std::int64_t offset = 0) const;
+        /** Inspect a pending append and borrow its storage until the cache is changed. */
+        std::pair<int, std::vector<const DenseTensor*>> pending(std::int64_t tokens, std::int64_t offset = 0) const;
         /** Report per-device backing required by this plan without allocating it. */
         std::vector<std::pair<Device, std::size_t>> growth() const;
         /** Materialize the managed backing after its growth has been admitted. */
@@ -156,10 +156,10 @@ public:
         void layout();
         /** Return the planned capacity and QSA growth for each request. */
         const std::vector<Row>& rows() const;
-        /** Owning handles for fixed pending cache storage referenced by capture. */
-        std::vector<Tensor> storage() const;
+        /** Borrow fixed pending cache storage until the cache is changed. */
+        std::vector<const DenseTensor*> storage() const;
         /** Attach optional packed RAM KV replicas after the graph owns its required storage. */
-        void activate_ram_cache(std::size_t replay_growth = 0) const;
+        void activate_ram_cache(std::size_t replay_growth) const;
         /** Prepare one attention layer at its original execution boundary. */
         void prepare(std::size_t request_index, std::size_t qsa_index, const Tensor& positions) const;
         /** Prepare all attention layers of a request in order. */
@@ -232,7 +232,8 @@ public:
     void prepare_graph(State&, const Tensor& positions, std::int64_t capacity,
         std::int64_t pending_tokens = 0, int host_mode = 0) const;
     /** Advance the request after a graph replay. */
-    void advance_graph(State&, std::int64_t tokens, std::int64_t attention_rows = -1) const;
+    // Reports whether advancing the cache may have submitted post-replay device work.
+    bool advance_graph(State&, std::int64_t tokens, std::int64_t attention_rows = -1) const;
     /** Truncate request cache to the accepted prefix. */
     void truncate(State&, std::int64_t keep) const;
     /** Project input rows under the configured grouped policy. */

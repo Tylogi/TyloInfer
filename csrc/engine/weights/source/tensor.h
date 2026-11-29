@@ -5,6 +5,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace tyloi {
@@ -22,6 +23,11 @@ struct TensorFileRange {
     std::uint64_t offset = 0;
     std::uint64_t nbytes = 0;
 };
+
+namespace weights {
+// Exact checkpoint intervals keyed by the temporary host buffer's base address.
+using LayerFileRanges = std::unordered_map<const void*, TensorFileRange>;
+}
 
 // A capability refusal, distinct from invalid metadata or a failed read.
 class TensorReaderUnsupported : public std::runtime_error {

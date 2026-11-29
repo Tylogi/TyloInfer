@@ -14,5 +14,5 @@ std::string prefix_cache_compatibility_key(const tyloi::ModelSource&, int64_t,
     tyloi::Device, std::string_view kv_fingerprint);
 }
 
-size_t paged_decodable_blocks(const std::vector<SessionBlockPayload>&);
+size_t paged_decodable_blocks(const std::vector<SessionBlockPayload>&, bool predictor = false);
 size_t paged_payload_tokens(const SessionBlockPayload&);

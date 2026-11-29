@@ -22,6 +22,9 @@ bool iq256_supported(int ggml_type) noexcept;
 // Five 256-value IQ encodings; caller verifies AVX-512 F/BW/DQ/VL and OS state.
 void iq512_rows(int ggml_type,const uint8_t* w,size_t row_bytes,int n,const void* const* act,
                 int nt,float* const* out,int r0,int r1);
+// IQ3_XXS and IQ3_S against Q8_K. Caller checks the CPU and OS ISA support first.
+bool iq3_register_rows(int type,const uint8_t* w,size_t row_bytes,int n,const void* const* act,
+                       int nt,float* const* out,int r0,int r1);
 /// Bit-identical to ggml's singleton gate/up for IQ2_XXS, IQ2_XS, IQ3_XXS and IQ3_S.
 /// The caller checks AVX2 support and passes one Q8_K activation.
 void iq256_gu_rows_exact_one(int ggml_type, const uint8_t* blob, size_t gu_row, size_t up_off, int n,

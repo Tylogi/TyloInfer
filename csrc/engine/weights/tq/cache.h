@@ -29,6 +29,8 @@ class RoutedDisplacements;
 template<class Key> struct RoutedWorkspaceBacking;
 class RoutedResidentSnapshot;
 struct RoutedUploadPacket;
+class RoutedUploadSlots;
+struct RoutedLayerUpload;
 enum class RoutedPhase;
 }
 
@@ -44,13 +46,16 @@ public:
         std::string name = {});
     ::tyloi::DenseTensor resident_views(std::uint64_t source, int device);
     std::shared_lock<std::shared_mutex> lock_residency() const;
+    std::shared_ptr<const tyloi::weights::RoutedLayerUpload> graph_upload(int device,
+        std::span<const std::uint64_t> sources) const;
     void refresh_resident(const std::array<std::uint64_t, 3>& banks, int device,
         std::span<TrellisProjectionView> views, tyloi::weights::RoutedResidentSnapshot& snapshot);
     void touch_resident(const std::array<std::uint64_t, 3>& banks, int device, std::span<const std::int64_t> experts);
     std::size_t peak_expert_bytes(const std::array<std::uint64_t,3>& banks,
                                  std::span<const std::int64_t> experts);
     std::size_t refine_startup_prefill(const std::array<std::uint64_t, 3>& banks,
-        std::span<const std::int64_t> ordered_ids, int device);
+        std::span<const std::int64_t> ordered_ids, int device,
+        std::span<const std::size_t> route_counts = {}, std::size_t prompt_rows = 0);
     struct UploadArena {
         ::tyloi::DenseTensor image;
         std::size_t used = 0;
@@ -58,6 +63,10 @@ public:
         // Copies or unresolved producer dependencies in the current phase.
         bool pending = false;
         ::tyloi::weights::RoutedUploadPacket* packet = nullptr;
+        std::function<void(const void*, void*, std::size_t, std::shared_ptr<void>)> record_copy;
+        ::tyloi::weights::RoutedUploadSlots* slots = nullptr;
+        std::size_t role = 0;
+        std::span<const std::int64_t> previous_experts;
     };
     std::vector<::tyloi::encoding::TqTensor> get(std::uint64_t source, const std::int64_t* ids,
         std::size_t count, int device, UploadArena* arena = nullptr, bool replay = false);
@@ -135,7 +144,8 @@ private:
         std::size_t slot_bytes = 0;
 
     };
-    std::vector<tyloi::weights::RoutedWorkspaceBacking<DeviceKey>> workspace_backing(int device, std::size_t minimum) const;
+    std::vector<tyloi::weights::RoutedWorkspaceBacking<DeviceKey>> workspace_backing(int device, std::size_t minimum,
+        std::size_t* capacity = nullptr) const;
     std::shared_ptr<const HostImage> workspace_source(std::uint64_t key) const;
     struct ViewTable;
     struct Routes;
@@ -211,7 +221,7 @@ private:
     void admit_live_routes(int device, std::size_t workspace_reserve,
         bool boundary = false, bool restore_displaced = false);
     ImageSources snapshot_sources(std::uint64_t source, std::span<const std::int64_t> experts, int device,
-        bool direct);
+        bool direct, std::vector<::tyloi::encoding::TqTensor> retained = {});
     void read_sources(ImageSources& sources, std::span<const std::int64_t> experts);
     std::vector<::tyloi::encoding::TqTensor> get_locked(std::uint64_t source,const std::int64_t* ids,
         std::size_t count,int device,bool demand=true,UploadArena* arena=nullptr,bool allow_admission=true,

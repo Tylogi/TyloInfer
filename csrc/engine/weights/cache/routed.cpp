@@ -230,8 +230,9 @@ void Cache::Warmup::release(Device device, bool decode) {
     cuda::default_context(device.index)->reclaim_idle_memory();
 }
 
-void Cache::begin_load() {
+void Cache::begin_load(bool adaptive_routes) {
     reset();
+    data_->adaptive_routes = adaptive_routes;
     auto& executor = cuda::Executor::current();
     data_->exec = executor.tq();
     data_->host_bytes = cuda::env_size("TYLOINFER_MOE_HOST_CACHE_BYTES", 0);
@@ -242,6 +243,7 @@ void Cache::begin_load() {
 void Cache::configure(std::size_t bytes, const CachePolicy& policy, bool preload,
         const std::string& profile_path) {
     data_->device_bytes = bytes;
+    data_->adaptive_routes = policy.adapt;
     const auto& options = cuda::Executor::current().options();
     data_->moe = make_moe_expert_cache(static_cast<std::int64_t>(bytes), MoeCacheOptions{
         .policy = policy,
@@ -347,9 +349,11 @@ Cache::PrefillBudget Cache::prefill_budget(bool allow_borrow) const {
         for (const auto& pool : data_->routed_pools)
             lendable = std::max(lendable, pool->lendable_bytes(device));
     }
-    const auto reserve = moe_expert_cache_ssd_experts(data_->moe)
-        ? std::max(std::size_t(1) << 30, cuda::options::workspace_reserve_bytes())
-        : std::size_t(1) << 30;
+    constexpr std::size_t expert_reserve = std::size_t(1) << 30;
+    const auto route = routing();
+    std::size_t reserve = route.shared_slots || route.needs_expert_staging ? expert_reserve : 0;
+    if (route.storage_misses)
+        reserve = std::max(expert_reserve, cuda::options::workspace_reserve_bytes());
     return {reserve, lendable, budget.transfer_bytes, routed_loan_enabled};
 }
 
@@ -489,9 +493,15 @@ bool Cache::restore_graph_residency(Device device, std::size_t transient) {
     const bool trace = cuda::env_flag("TYLOINFER_TRACE_RESIDENCY_POOLS", false);
     const auto started = trace ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     const auto reserve = installed_graph_reserve(transient);
-    context->reclaim_idle_memory();
     const auto before = budget();
-    if (context->available_memory() < reserve) {
+    // The graph already owns its scratch. Only drain and trim when the
+    // measured free space cannot cover subsequent requests on this device.
+    auto available = context->available_memory();
+    if (available < reserve) {
+        context->reclaim_idle_memory();
+        available = context->available_memory();
+    }
+    if (available < reserve) {
         join_route_admission();
         // A removed view may leave the segment mapped while other experts
         // still own it. Reclaim whole eligible backings before pricing refill.
@@ -597,8 +607,12 @@ void Cache::finish_exchange() const {
     finish_moe_expert_exchanges(data_->moe);
 }
 
-void Cache::admit_routes(Device device) {
-    if (!device.is_cuda() || join_route_admission()) return;
+void Cache::admit_routes(Device device, bool defer_scheduled) {
+    if (!data_->adaptive_routes || !device.is_cuda()) return;
+    if (data_->routed_admission.valid()) {
+        if (!defer_scheduled) finish_route_admission();
+        return;
+    }
     const auto& workspace = data_->decode_workspace;
     // Route updates must leave the same headroom as decode admission.
     const auto reserve = workspace && workspace->first == device
@@ -606,8 +620,12 @@ void Cache::admit_routes(Device device) {
     run_route_admission(device, reserve);
 }
 
+void Cache::finish_route_admission() const {
+    join_route_admission();
+}
+
 void Cache::schedule_route_admission(Device device) {
-    if (!device.is_cuda() || data_->routed_pools.empty()) return;
+    if (!data_->adaptive_routes || !device.is_cuda() || data_->routed_pools.empty()) return;
     join_route_admission();
     if (!std::ranges::any_of(data_->routed_pools, [](const auto& pool) { return pool->admission_due(); }))
         return;
@@ -698,6 +716,7 @@ void Cache::reset() noexcept {
     data_->ggml.reset();
     data_->device_bytes.reset();
     data_->decode_workspace.reset();
+    data_->adaptive_routes = true;
     data_->route_admission_ns.store(0, std::memory_order_relaxed);
     data_->route_admission_wait_ns.store(0, std::memory_order_relaxed);
     data_->exec.reset();

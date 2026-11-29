@@ -149,7 +149,7 @@ bool TqRead::issue(const std::vector<std::int64_t>& ids, const std::vector<std::
     clear();
     if (ids.empty() || !impl_->source->parallel) return false;
     // shortcut: cap speculative stage images, revisit if large prompt prefetch is needed.
-    if (ids.size() > prefetch_limit / impl_->source->stride) return false;
+    if (ids.size() > row_prefetch_limit / impl_->source->stride) return false;
     auto selected = select(*impl_->source, ids, shape);
     const auto bytes = packet_bytes(*impl_->source, selected.selected.size());
     try {

@@ -15,6 +15,7 @@
 #include "engine/backends/cuda/kernels/ffn/residual/prefill_blas.h"
 #include "engine/backends/cuda/ops/projection/mmq.h"
 #include "engine/backends/cuda/executor/kv/memory.h"
+#include "engine/memory/budget.h"
 #include "engine/state/kv/offload.h"
 #include "engine/weights/cache/cache.h"
 #include "engine/weights/layer_stream.h"
@@ -49,6 +50,8 @@ std::vector<tyloi::Executor::Memory> Executor::memory(std::span<const tyloi::Dev
 void Executor::reclaim(tyloi::Device device) {
     if (!device.is_cuda() || device.index < 0) throw std::invalid_argument("CUDA executor requires CUDA devices with nonnegative indices");
     MfqCudaGuard guard(device.index);
+    if (auto offload = kv_offload(); offload && offload->config().device == device)
+        offload->reclaim_idle_gathers();
     default_context(device.index)->reclaim_idle_memory();
 }
 
@@ -332,7 +335,14 @@ void Executor::finalize_kv(tyloi::weights::Cache& weights) {
 
 void Executor::bind_budget(tyloi::engine::Budget* budget) {
     budget_->value = budget;
-    if (auto memory = kv_memory()) memory->bind_budget(budget);
+    if (auto memory = kv_memory()) {
+        memory->bind_budget(budget);
+        if (budget) budget->bind_indexer_spill([owner = std::weak_ptr<KvMemoryManager>(memory)]
+                (Device device, std::size_t bytes) {
+            const auto memory = owner.lock();
+            return memory ? memory->spill_compact_indexes(device, bytes) : 0;
+        });
+    }
     if (auto offload = kv_offload()) offload->bind_budget(budget);
 }
 

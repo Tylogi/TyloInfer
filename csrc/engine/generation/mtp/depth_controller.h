@@ -655,7 +655,11 @@ public:
                 std::chrono::duration<double,std::milli>(elapsed_ms)),finished,time_sample);
             return;
         }
-        if(controller_ && park_.parked)controller_->observe_plain_time(elapsed_ms,time_sample);
+        if (!park_.parked) {
+            observe(0, 0, elapsed_ms, time_sample);
+            return;
+        }
+        controller_->observe_plain_time(elapsed_ms,time_sample);
         park_.observe_plain(elapsed_ms, state_, time_sample,gradual_warmup_);
         if (park_.probe_ready()) {
             // begin() inherits the controller saved in state_. Ordinary

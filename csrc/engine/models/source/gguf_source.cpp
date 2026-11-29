@@ -194,6 +194,12 @@ GgufSource::GgufSource(const std::filesystem::path& path,
     auto inputs = gguf::paths(path, split_count);
     const auto model_shards = inputs.size();
     inputs.insert(inputs.end(), companions.begin(), companions.end());
+    std::vector<std::filesystem::path> weight_files;
+    for (const auto& input : inputs) {
+        const auto parts = gguf::physical_paths(input);
+        weight_files.insert(weight_files.end(), parts.begin(), parts.end());
+    }
+    const auto io = source::model_read_policy(weight_files);
 
     json meta = json::object(), shapes = json::object();
     Nextn primary_nextn;
@@ -204,7 +210,7 @@ GgufSource::GgufSource(const std::filesystem::path& path,
         impl_->records.emplace(std::move(name), std::move(record));
     };
     for (std::size_t shard = 0; shard < inputs.size(); ++shard) {
-        gguf::Shard source(inputs[shard], shard < model_shards ? split_count : 1, shard);
+        gguf::Shard source(inputs[shard], shard < model_shards ? split_count : 1, shard, io);
         for (const auto& part : source.source_paths()) {
             if (std::find(impl_->paths.begin(), impl_->paths.end(), part) != impl_->paths.end())
                 throw std::runtime_error("GGUF companion duplicates a model shard");
@@ -212,6 +218,7 @@ GgufSource::GgufSource(const std::filesystem::path& path,
         }
         impl_->files.push_back(source.retain_file());
         if (shard == 0) {
+            impl_->default_read_mode = gguf::file_read_stats(*impl_->files.back()).mode;
             meta = source.metadata();
             if (!meta.contains("general.architecture")) throw std::runtime_error("GGUF has no architecture");
             impl_->arch = meta["general.architecture"].get<std::string>();

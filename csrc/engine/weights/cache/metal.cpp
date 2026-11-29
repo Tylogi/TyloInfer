@@ -187,7 +187,7 @@ void Cache::restore_dense(Device, std::size_t) {}
 Cache::~Cache() {
     try { retire(); } catch (...) { std::terminate(); }
 }
-void Cache::begin_load() { retire(); }
+void Cache::begin_load(bool) { retire(); }
 void Cache::configure(std::size_t bytes, const CachePolicy& policy, bool preload,
                       const std::string& profile_path) {
     if (!bytes) throw std::invalid_argument("Metal expert cache budget must be nonzero");
@@ -390,7 +390,8 @@ void Cache::drain() const {
     mlx::core::synchronize();
 }
 void Cache::finish_exchange() const { drain(); }
-void Cache::admit_routes(Device) {}
+void Cache::admit_routes(Device, bool) {}
+void Cache::finish_route_admission() const {}
 void Cache::schedule_route_admission(Device) {}
 void Cache::retire_prefill() { drain(); }
 void Cache::discard_prefill() {}
@@ -446,6 +447,7 @@ std::size_t Loan::begin(std::size_t bytes) { impl_->cache.workspace(bytes); retu
 std::size_t Loan::predictor(std::size_t bytes) { impl_->cache.workspace(bytes); return 0; }
 std::size_t Loan::transfer_bytes() const { return 0; }
 void Loan::suspend() {}
+bool Loan::resume() { return false; }
 void Loan::set_route_hint(const std::shared_ptr<RoutedWeightPool>&,
         std::shared_ptr<const PrefillRouteJournal>) {}
 void Loan::finish() {}

@@ -66,7 +66,24 @@ DenseTensor MoeSharedExpert::scale_output(const Projector& project, const DenseT
     return scale * output;
 }
 
-DenseTensor MoeSharedExpert::raw(const Projector& project,const DenseTensor& source) const {
+bool MoeSharedExpert::accepts_indexed_input(const GgmlQuantizedTensor& routed,
+        const DenseTensor& source, std::int64_t rows) const {
+    const auto tokens = source.size(0);
+    if (tokens < 1 || tokens > 32 || (rows > 0 && tokens > rows) ||
+            source.scalar_type() != kFloat16 || projections[0].size(0) != projections[1].size(0))
+        return false;
+    return std::all_of(projections.begin(), projections.begin() + 2, [&](const Tensor& weight) {
+        const auto* image = weight.representation<GgmlQuantizedTensor>();
+        return image && image->packed.defined() && image->packed.device() == source.device() &&
+            image->neuron_len == routed.neuron_len && !image->rotation && !image->correction &&
+            !gguf::original_input(*image) && gguf::same_input_basis(*image, routed) &&
+            !gguf::position_major_q8(*image, tokens) &&
+            (tokens != 1 || !gguf::prefers_m1_aligned(image->type));
+    });
+}
+
+DenseTensor MoeSharedExpert::raw(const Projector& project, const DenseTensor& source,
+        const DenseTensor& indexed_input) const {
     const auto& shared_g=projections[0];
     const auto& shared_u=projections[1];
     const auto& shared_d=projections[2];
@@ -80,7 +97,17 @@ DenseTensor MoeSharedExpert::raw(const Projector& project,const DenseTensor& sou
     if (source.is_cuda() && source.size(0) >= 1 && source.size(0) <= 32 && source.scalar_type() == kFloat16 &&
             shared_g.size(0) == shared_u.size(0) && shared_g.representation<GgmlQuantizedTensor>() &&
             shared_u.representation<GgmlQuantizedTensor>()) {
-        const auto gate_up = project.run(weights, source, weights.size()).front().contiguous();
+        DenseTensor gate_up;
+        if (indexed_input.defined()) {
+            const std::vector encoded{*shared_g.representation<GgmlQuantizedTensor>(),
+                *shared_u.representation<GgmlQuantizedTensor>()};
+            const gguf::ProjectionInput prepared{indexed_input, {}, {}, source.sizes().vec(),
+                source.size(0), source.scalar_type(), false};
+            auto parts = gguf::project_input(prepared, encoded, &gate_up);
+            if (!gate_up.defined()) gate_up = cuda::cat(parts, -1);
+        } else {
+            gate_up = project.run(weights, source, weights.size()).front().contiguous();
+        }
         auto output = down ? gguf::project_swiglu(*down, gate_up) : DenseTensor{};
         if (!output.defined()) {
             const auto width = shared_g.size(0);
@@ -104,7 +131,9 @@ DenseTensor MoeSharedExpert::raw(const Projector& project,const DenseTensor& sou
     return scale_output(project, source, output);
 }
 
-DenseTensor MoeSharedExpert::forward(const Projector& project,const DenseTensor& source,int64_t rows) const {
+DenseTensor MoeSharedExpert::forward(const Projector& project, const DenseTensor& source,
+        int64_t rows, const DenseTensor& indexed_input) const {
+    if (indexed_input.defined()) return raw(project, source, indexed_input);
     const auto parallel_option=::tyloi::cuda::options::moe_prefill_shared_streams();
     const int streams=parallel_option?*parallel_option:0;
     const auto chain_option=::tyloi::cuda::options::moe_prefill_shared_chain_streams();
@@ -156,8 +185,9 @@ DenseTensor MoeSharedExpert::gate(const Projector& project,const DenseTensor& in
     return ::tyloi::cuda::sigmoid(project.run(scalar_gate,input));
 }
 
-DenseTensor MoeSharedExpert::forward(const DenseTensor& source,int64_t rows) const {
+DenseTensor MoeSharedExpert::forward(const DenseTensor& source,int64_t rows,
+        const DenseTensor& indexed_input) const {
     auto& executor=Executor::current();
-    return forward(executor.projector(Executor::current_ffn()),source,rows);
+    return forward(executor.projector(Executor::current_ffn()), source, rows, indexed_input);
 }
 } // namespace tyloi::cuda

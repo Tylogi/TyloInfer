@@ -1,5 +1,7 @@
 #include "components/ggml/src/ggml-quants.h"
 #include "engine/backends/cuda/executor/executor.h"
+#include "engine/backends/cuda/executor/graph/window.h"
+#include "engine/backends/cuda/executor/tq/resources.h"
 #include "engine/backends/cuda/executor/working_set.h"
 #include "engine/backends/cuda/native/tensor/tensor.h"
 #include "engine/backends/cuda/kernels/projection/gguf/linear.h"
@@ -11,15 +13,18 @@
 #include "engine/backends/cuda/ops/gguf/prefill_fusion.h"
 #include "engine/backends/cuda/ops/gguf/projection.h"
 #include "engine/backends/cuda/ops/ffn/mlp.h"
+#include "engine/backends/cuda/ops/ffn/experts/moe.h"
 #include "engine/backends/cuda/ops/norm/launch.h"
 #include "engine/backends/cuda/ops/projection/projection.h"
 #include "engine/models/qwen35/batch.h"
 #include "engine/ops/ffn.h"
 #include "engine/generation/sequence.h"
 #include "engine/weights/encoding/rows.h"
+#include "engine/weights/encoding/gguf/decode.h"
 #include "engine/weights/cache/cache.h"
 #include "engine/weights/cache/ggml.h"
 #include "engine/weights/cache/routed_storage.h"
+#include "engine/weights/cache/routed_startup.h"
 #include "engine/backends/cuda/native/vmm.h"
 #include "engine/weights/fields.h"
 #include "engine/weights/moe/prepare/prefill_uploads.h"
@@ -29,6 +34,7 @@
 #include "engine/weights/rows/stage.h"
 #include "engine/weights/source/source.h"
 #include "gguf_gated_input_test.h"
+#include "gguf_routed_reduce_test.h"
 #include "gguf_mmq_swiglu_test.h"
 #include <algorithm>
 #include <array>
@@ -61,6 +67,11 @@ void test_prefill_uploads() {
         TensorOptions{}.device(device).dtype(kUInt8));
     require(waves.buffers == 2 && waves.experts == 2,
         "prefill upload blocked overlap despite room for two smaller waves");
+    weights::PrefillExpertUploads near_limit(cuda::current_stream(device.index));
+    const auto fitted = near_limit.reserve_waves(9, 8, image_bytes, 14 * image_bytes,
+        TensorOptions{}.device(device).dtype(kUInt8));
+    require(fitted.buffers == 2 && fitted.experts == 7,
+        "prefill upload halved a wave when both buffers could fit seven experts");
     weights::PrefillHostPackets packets;
     auto first = packets.acquire(), second = packets.acquire();
     require(first && second && !packets.acquire(), "prefill host packet ownership is not bounded");
@@ -78,7 +89,116 @@ void test_prefill_uploads() {
     require(std::equal(expected.begin(), expected.end(), actual.data_ptr<std::byte>()),
         "an asynchronous prefill upload changed packet bytes");
     first.reset();
+    {
+        const cuda::HostRegistrationBlock replay;
+        require(packets.reclaim(6) == 0, "a CUDA graph allowed an idle pinned packet to be freed");
+    }
     require(packets.reclaim(6) == 6, "an unused prefill host packet was not released");
+}
+
+void test_pinned_startup_priority() {
+    using namespace tyloi;
+    using namespace tyloi::weights;
+    std::array<RoutedStartupSource, 6> sources{{
+        {1, "model.block.0.mlp.experts.gate.weight", {}},
+        {2, "model.block.0.mlp.experts.up.weight", {}},
+        {3, "model.block.0.mlp.experts.down.weight", {}},
+        {4, "model.block.1.mlp.experts.gate.weight", {}},
+        {5, "model.block.1.mlp.experts.up.weight", {}},
+        {6, "model.block.1.mlp.experts.down.weight", {}},
+    }};
+    for (auto& source : sources) source.images.resize(2, {128, 256, false, false});
+    const std::array<std::uint16_t, 4> rank{3, 0, 1, 2};
+    const ExpertStartupProfile profile{2, rank};
+    RoutedStartup plan(sources, profile);
+    std::size_t room = 12 * 128;
+    int passes = 0, pinned_roles = 0;
+    plan.warm(Device(kCUDA, 0), 0, [] { return std::size_t{0}; },
+        [&] { ++passes; return RoutedStartupHostSpace{room, 0}; }, [] { return std::size_t{3 * 128}; },
+        [&](RoutedStartupTier tier, std::uint64_t bank, std::span<const std::int64_t> experts,
+            std::span<const DenseTensor>) {
+            require(tier == RoutedStartupTier::host, "zero device budget loaded a device expert");
+            for (auto expert : experts) {
+                auto& image = sources[bank - 1].images[expert];
+                require(!image.in_host, "startup loaded the same expert role twice");
+                if (passes == 1) {
+                    require(bank >= 4 && expert == 1, "pinned startup ignored the hottest complete expert");
+                    ++pinned_roles;
+                }
+                image.in_host = true;
+                room -= image.host_bytes;
+            }
+        }, 0, [](auto) { throw std::logic_error("fully covered startup reclaimed a host mirror"); });
+    require(pinned_roles == 3 && room == 0, "startup lost a pinned role or a pageable expert");
+
+    for (const auto [protected_mirrors, partial] : {std::pair{256, false}, std::pair{384, false}, std::pair{256, true}}) {
+        for (std::size_t bank = 0; bank < sources.size(); ++bank) {
+            auto& images = sources[bank].images;
+            images[0] = {128, 256, !partial || bank < 3, bank < 3};
+            images[1] = {128, 256, bank < 3, bank < 3};
+        }
+        std::size_t reclaimed = 0;
+        room = 0;
+        plan.warm(Device(kCUDA, 0), 0, [] { return std::size_t{0}; },
+            [&] { return RoutedStartupHostSpace{room, reclaimed ? 0u : 128u}; }, [] { return std::size_t{0}; },
+            [&](RoutedStartupTier tier, std::uint64_t bank, std::span<const std::int64_t> experts,
+                std::span<const DenseTensor>) {
+                require(tier == RoutedStartupTier::host && bank >= 4, "startup moved a resident expert");
+                for (auto expert : experts) {
+                    auto& image = sources[bank - 1].images[expert];
+                    require(!image.in_host && (partial || expert == 1) && room >= image.host_bytes, "startup overfilled RAM");
+                    image.in_host = true;
+                    room -= image.host_bytes;
+                }
+            }, protected_mirrors, [&](auto bytes) {
+                require(bytes == 512, "startup did not account for the host reserve shortfall");
+                reclaimed = bytes;
+                room = bytes - 128;
+            });
+        require((reclaimed != 0) == (protected_mirrors == 256) && room == 0,
+            "startup consumed mirrors reserved for the prefill workspace");
+        if (partial)
+            for (const auto& source : std::span(sources).subspan(3))
+                require(source.images[0].in_host != source.images[1].in_host,
+                    "startup failed to place one complete expert under partial RAM coverage");
+    }
+}
+
+void test_expert_staging_reclaim(int device_index) {
+    using namespace tyloi;
+    constexpr auto direct = "TYLOINFER_MOE_DIRECT_RAM";
+    const auto saved = cuda::env_value(direct);
+    cuda::env_set(direct, "0");
+    auto cache = std::make_shared<weights::GgmlExpertCache>(0, 1u << 20, 0);
+    if (saved) cuda::env_set(direct, saved->c_str());
+    else cuda::env_clear(direct);
+
+    auto bank = std::make_shared<GgmlExpertBank>();
+    bank->cache = cache;
+    bank->target = Device(kCUDA, device_index);
+    bank->experts = 1;
+    bank->image.type = GGML_TYPE_Q8_0;
+    bank->image.out = 32;
+    bank->image.neuron_len = 256;
+    bank->image.row_bytes = ggml_row_size(bank->image.type, bank->image.neuron_len);
+    bank->expert_bytes = bank->image.out * bank->image.row_bytes;
+    bank->source_id = cache->register_source(bank,
+        [](std::uint64_t, std::byte* target, std::size_t count) { std::memset(target, 0, count); }, {});
+    const auto before = cuda::tensor_host_bytes.load();
+    const std::array<std::int64_t, 1> expert{0};
+    auto prepared = cache->prepare(*bank, expert);
+    prepared.wait();
+    TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamSynchronize(cuda::current_stream(device_index).stream()));
+    const auto staged = cuda::tensor_host_bytes.load();
+    require(staged > before, "expert fixture did not allocate a pinned upload packet");
+    const auto bytes = std::size_t(bank->expert_bytes);
+    {
+        const cuda::HostRegistrationBlock replay;
+        require(cache->reclaim(2 * bytes) <= bytes, "live replay reclaimed pinned expert staging");
+    }
+    const auto retained = cuda::tensor_host_bytes.load();
+    require(cache->reclaim(1) == bytes && cuda::tensor_host_bytes.load() + bytes == retained,
+        "idle expert staging did not release its pinned bytes");
 }
 
 void test_mixed_projection_inputs(tyloi::cuda::Executor& executor) {
@@ -122,6 +242,37 @@ void test_mixed_projection_inputs(tyloi::cuda::Executor& executor) {
             require(std::abs(actual.data_ptr<float>()[item] - expected.data_ptr<float>()[item]) < 1e-3f,
                 "mixed projection differs from the independent projections");
     }
+    const std::vector encoded_pair{*first.representation<GgmlQuantizedTensor>(),
+        *second.representation<GgmlQuantizedTensor>()};
+    for (const auto dtype : {kFloat16, kFloat32}) {
+        const auto typed_input = input.to(dtype);
+        DenseTensor joined;
+        const auto packed_parts = cuda::gguf::project_group(encoded_pair, typed_input, &joined);
+        const auto reference_parts = cuda::gguf::project_group(encoded_pair, typed_input);
+        require(joined.defined() && joined.size(-1) == 2 * rows && joined.scalar_type() == dtype,
+            "compatible projections did not produce a contiguous joined output");
+        require(packed_parts[0].data_ptr() == joined.data_ptr() &&
+            packed_parts[1].data_ptr() == joined.narrow(-1, rows, rows).data_ptr(),
+            "projection outputs do not alias their slices of the joined output");
+        const auto actual = joined.to(kCPU, kFloat32);
+        const auto expected = cuda::cat(reference_parts, -1).to(kCPU, kFloat32);
+        require(std::equal(actual.data_ptr<float>(), actual.data_ptr<float>() + actual.numel(),
+            expected.data_ptr<float>()), "joined projection changed numerical results");
+    }
+    const cuda::MoeSharedExpert shared(first, second, cuda::full({columns, rows}, .03125, gpu),
+        cuda::full({1, columns}, .0625, gpu));
+    const auto matrix = input.reshape({1, columns});
+    require(shared.accepts_indexed_input(encoded_pair[0], matrix, 1),
+        "compatible shared expert rejected native routed input");
+    auto rotated = encoded_pair[0];
+    rotated.rotation.emplace();
+    require(!shared.accepts_indexed_input(rotated, matrix, 1),
+        "shared expert accepted a different input basis");
+    const auto packet = cuda::gguf::prepare_indexed_input(encoded_pair[0], matrix);
+    const auto reused = shared.forward(project, matrix, 1, packet).to(kCPU, kFloat32);
+    const auto reference = shared.forward(project, matrix, 1).to(kCPU, kFloat32);
+    require(std::equal(reused.data_ptr<float>(), reused.data_ptr<float>() + reused.numel(),
+        reference.data_ptr<float>()), "shared expert output changed when reusing the routed packet");
     for (const int tokens : {1, 2, 5}) {
         auto host = cuda::empty({tokens, 2 * columns}, cpu.dtype(kFloat32));
         for (std::int64_t i = 0; i < host.numel(); ++i)
@@ -146,11 +297,14 @@ void check_joint_batch_growth() {
     qwen35::Model model;
     model.device = gpu;
     model.metadata.max_position_embeddings = 2048;
-    qwen35::Full full;
-    full.attention.kv_heads = 1;
-    full.attention.attention_head_dim = 64;
-    full.attention.max_position_embeddings = 2048;
-    model.layers.push_back({std::move(full), gpu, {}});
+    const auto add_full = [&] {
+        qwen35::Full full;
+        full.attention.kv_heads = 1;
+        full.attention.attention_head_dim = 64;
+        full.attention.max_position_embeddings = 2048;
+        model.layers.push_back({std::move(full), gpu, {}});
+    };
+    add_full();
     BatchConfig config;
     config.slots = 2;
     config.paged = true;
@@ -187,6 +341,27 @@ void check_joint_batch_growth() {
         batch.prepare_decode(rows);
         require(batch.decode_growth(rows).empty(), "prepared batch still predicts KV growth");
     }
+
+    add_full();
+    auto request = model.make_state();
+    request->reset(1);
+    constexpr std::int64_t tokens = 96;
+    Input input;
+    input.ids = ops::zeros({1, tokens}, TensorOptions{}.dtype(kInt64).device(kCPU));
+    input.bidirectional_prefix = tokens;
+    const auto retained = request->growth(input, {});
+    input.discard_history = true;
+    const auto temporary = request->growth(input, {});
+    input.bidirectional_prefix = tokens - 1;
+    const auto prefix_and_suffix = request->growth(input, {});
+    const auto full_kv = state::kv_bytes(1, 1, 2048, 64, false, kFloat16, {});
+    const auto layer_kv = state::kv_bytes(1, 1, tokens, 64, false, kFloat16, {});
+    require(retained == decltype(retained){{gpu, 2 * full_kv}} &&
+            temporary == decltype(temporary){{gpu, layer_kv}} && temporary == prefix_and_suffix,
+            "disposable history did not reserve only one layer at the actual length");
+    require(model.prefill_plan(*request, {.tokens = tokens, .compute = tokens,
+                .transformed = true, .discard_history = true}).discard_history,
+            "Qwen3.5 did not admit complete disposable history");
 }
 
 void test_dense_projection_borrow() {
@@ -436,6 +611,79 @@ void test_resident_slot_exchange() {
         require(refreshed[2 * role] == 0 && refreshed[2 * role + 1] ==
             reinterpret_cast<std::uintptr_t>(previous_addresses[role]),
             "address table contains a stale expert after slot reuse");
+
+}
+
+void test_verification_resident_recency() {
+    using namespace tyloi;
+    constexpr int experts = 3, projections = 3, bytes = 4096;
+    const Device device(kCUDA, 0);
+    const auto cpu = TensorOptions{}.device(kCPU).dtype(kInt32);
+    enum class Resolution { cancelled, rejected, single, batched, ordinary };
+    for (const auto resolution : {Resolution::cancelled, Resolution::rejected, Resolution::single,
+            Resolution::batched, Resolution::ordinary}) {
+        auto cache = std::make_shared<weights::GgmlExpertCache>(
+            experts * projections * bytes, experts * projections * bytes, 0);
+        std::array<std::shared_ptr<GgmlExpertBank>, projections> banks;
+        std::array<const GgmlExpertBank*, projections> topology;
+        for (std::size_t role = 0; role < banks.size(); ++role) {
+            auto bank = std::make_shared<GgmlExpertBank>();
+            bank->cache = cache;
+            bank->target = device;
+            bank->experts = experts;
+            bank->expert_bytes = bytes;
+            bank->source_id = cache->register_source(bank,
+                [](std::uint64_t offset, std::byte* out, std::size_t size) {
+                    std::memset(out, int(1 + offset / bytes), size);
+                }, {});
+            topology[role] = bank.get();
+            banks[role] = std::move(bank);
+        }
+        for (std::int64_t expert = 0; expert < experts; ++expert)
+            for (const auto& bank : banks) {
+                auto initial = cache->prepare(*bank, {&expert, 1});
+                initial.wait();
+                initial.retire();
+            }
+        TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(cuda::current_stream(device.index).stream()));
+        require(cache->resident_bytes() == experts * projections * bytes, "failed to seed resident experts");
+
+        if (resolution != Resolution::ordinary) cache->begin_routes(2);
+        const std::array<std::int64_t, 1> first{2}, last{0};
+        const auto first_ids = cuda::full({1, 1}, first.front(), cpu);
+        const auto last_ids = cuda::full({1, 1}, last.front(), cpu);
+        cache->observe_routes(topology, first_ids, 0, 2, false, 0, 1);
+        cache->observe_routes(topology, last_ids, 1, 2, false, 0, 1);
+        {
+            std::array<weights::PreparedExperts, projections> prepared;
+            std::array<std::array<std::uint64_t, experts>, projections> table{};
+            std::array<std::span<std::uint64_t>, projections> rows{table[0], table[1], table[2]};
+            require(cache->prepare_resident_batch(topology, first, rows, prepared),
+                "first verification row did not use resident experts");
+            const std::array<const weights::GgmlUpload*, projections> uploads{};
+            cache->prepare_graph_layer(topology, {}, last, uploads, prepared, [](auto) {});
+        }
+        if (resolution == Resolution::cancelled) cache->discard_routes();
+        else if (resolution != Resolution::ordinary) {
+            const std::array<std::uint8_t, 2> keep{
+                std::uint8_t(resolution != Resolution::rejected), 0};
+            cache->commit_routes(keep, resolution == Resolution::single);
+        }
+
+        cache->resize((experts - 1) * projections * bytes);
+        std::array<std::uint64_t, projections * experts> table{};
+        weights::RoutedResidentSnapshot snapshot;
+        cache->refresh_resident(topology, table, snapshot);
+        const auto victim = resolution == Resolution::single || resolution == Resolution::ordinary ? 1 : 0;
+        for (std::size_t role = 0; role < banks.size(); ++role)
+            for (int expert = 0; expert < experts; ++expert)
+                if (bool(table[role * experts + expert]) != (expert != victim)) {
+                    std::cerr << "resolution=" << int(resolution) << " role=" << role << " expert=" << expert
+                        << " resident=" << bool(table[role * experts + expert]) << " victim=" << victim << "\n";
+                    throw std::runtime_error("speculative recency changed the wrong eviction victim");
+                }
+    }
+    std::cout << "Resident expert recency across ordinary, committed and cancelled verification PASS\n";
 }
 
 void test_shared_mmq_input() {
@@ -494,20 +742,20 @@ bool test_routed_mmq_prefill() {
     const Device device(kCUDA, 0);
     const auto host = TensorOptions{}.device(kCPU);
     auto cache = std::make_shared<weights::GgmlExpertCache>(32 * 1024 * 1024, 32 * 1024 * 1024, 0);
-    const auto bank = [&](ggml_type type, double phase) {
+    const auto bank = [&](ggml_type type, double phase, int out) {
         auto result = std::make_shared<GgmlExpertBank>();
         result->cache = cache;
         result->target = device;
         result->experts = experts;
         auto& image = result->image;
         image.type = type;
-        image.out = width;
+        image.out = out;
         image.neuron_len = width;
         image.row_bytes = ggml_row_size(type, width);
         result->expert_bytes = image.out * image.row_bytes;
         auto packed = cuda::empty({experts * result->expert_bytes}, host.dtype(kUInt8));
         std::array<float, width> row{};
-        for (int i = 0; i < experts * width; ++i) {
+        for (int i = 0; i < experts * out; ++i) {
             for (int j = 0; j < width; ++j)
                 row[j] = float(std::cos(i * .007 + j * .11 + phase) * .2 +
                     std::sin((i + 13) * (j + 1) * .0019) * .07);
@@ -519,10 +767,10 @@ bool test_routed_mmq_prefill() {
         result->source_id = cache->register_source(result, {}, {});
         return result;
     };
-    auto gate = bank(GGML_TYPE_Q4_K, .13);
-    auto same_layout_up = bank(GGML_TYPE_Q4_K, 1.57);
-    auto different_layout_up = bank(GGML_TYPE_Q2_K, -.72);
-    auto down = bank(GGML_TYPE_Q4_K, 2.19);
+    auto gate = bank(GGML_TYPE_Q4_K, .13, width);
+    auto same_layout_up = bank(GGML_TYPE_Q4_K, 1.57, width);
+    auto different_layout_up = bank(GGML_TYPE_Q2_K, -.72, width);
+    auto down = bank(GGML_TYPE_Q4_K, 2.19, width);
     require(!gguf::mmq::same_activation_layout(gate->image.type, different_layout_up->image.type),
         "MMQ mixed-layout fixture uses a single activation layout");
 
@@ -543,14 +791,27 @@ bool test_routed_mmq_prefill() {
     const auto project = [&](const GgmlExpertBank& weight, const DenseTensor& values) {
         auto prepared = cache->prepare(weight, ordered_ids);
         prepared.wait();
-        auto output = cuda::empty({tokens * routes, width}, input.options());
+        auto output = cuda::empty({tokens * routes, weight.image.out}, values.options());
         gguf::project_routed(prepared.ggml, rows, 0, values, output);
         prepared.retire();
         return output;
     };
     constexpr auto* direct = "TYLOINFER_GGUF_PREFILL_DIRECT";
     const auto previous = cuda::env_value(direct);
+    const auto input_f32 = x.to(device);
+    cuda::env_set(direct, "0");
+    const auto reference_f32 = project(*gate, input_f32).to(kCPU);
     cuda::env_set(direct, "1");
+    const auto actual_f32 = project(*gate, input_f32).to(kCPU);
+    double error_f32 = 0, energy_f32 = 0;
+    for (std::int64_t i = 0; i < reference_f32.numel(); ++i) {
+        const double reference = reference_f32.data_ptr<float>()[i];
+        const double difference = actual_f32.data_ptr<float>()[i] - reference;
+        error_f32 += difference * difference;
+        energy_f32 += reference * reference;
+    }
+    require(energy_f32 > 1e-6 && error_f32 < energy_f32 * 2e-4,
+        "routed FP32 MMQ output diverged from separate FP32 projections");
     const auto g = project(*gate, input);
     for (const auto& up : {same_layout_up, different_layout_up}) {
         const auto u = project(*up, input);
@@ -576,7 +837,148 @@ bool test_routed_mmq_prefill() {
             cuda::env_set(direct, "1");
         }
     }
+    auto joined = bank(GGML_TYPE_Q4_K, .73, 2 * width);
+    const auto activate = [&](const DenseTensor& values) {
+        const auto g = values.narrow(1, 0, width);
+        const auto u = values.narrow(1, width, width);
+        return (g * cuda::sigmoid(g)) * u;
+    };
+    const auto hidden = activate(project(*joined, input_f32));
+    const auto reference_joined = project(*down, hidden.reshape({tokens, routes, width})).to(kCPU);
+    for (const auto* mode : {"1", "0"}) {
+        cuda::env_set(direct, mode);
+        const auto output = gguf::project_prefill_moe(*joined, *down, rows, input_f32, activate);
+        require(output.defined() && output.scalar_type() == kFloat32,
+            "joined routed MMQ prefill did not produce FP32 output");
+        const auto actual = output.to(kCPU);
+        double error = 0, energy = 0;
+        for (std::int64_t i = 0; i < reference_joined.numel(); ++i) {
+            const double ref = reference_joined.data_ptr<float>()[i];
+            const double diff = ref - actual.data_ptr<float>()[i];
+            error += diff * diff;
+            energy += ref * ref;
+        }
+        require(energy > 1e-6 && error < energy * 2e-4,
+            "joined routed MMQ prefill differs from separate FP32 projections");
+    }
     if (previous) cuda::env_set(direct, previous->c_str());
+    else cuda::env_clear(direct);
+    return true;
+}
+
+// Independent Q8 activation reference for the MMQ readout.
+DenseTensor reference_mmq_activation(DenseTensor input) {
+    using namespace tyloi;
+    auto host = input.to(kCPU, kFloat32).contiguous();
+    const auto width = host.size(-1);
+    auto* values = host.data_ptr<float>();
+    for (std::int64_t row = 0; row < host.numel() / width; ++row) {
+        for (std::int64_t first = 0; first < width; first += 32) {
+            auto* block = values + row * width + first;
+            float absolute = 0;
+            for (int i = 0; i < 32; ++i) absolute = std::max(absolute, std::abs(block[i]));
+            const float inverse = absolute > 0 ? 127.f / absolute : 0.f;
+            const float scale = inverse > 0 ? 1.f / inverse : 0.f;
+            for (int i = 0; i < 32; ++i) block[i] = std::round(block[i] * inverse) * scale;
+        }
+    }
+    return host.to(input.device());
+}
+
+bool test_routed_mmq_schedule(int device_index) {
+    using namespace tyloi;
+    namespace gguf = tyloi::cuda::gguf;
+    constexpr int width = 256, routes = 3;
+    constexpr std::array joined{GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0};
+    constexpr std::array mixed{GGML_TYPE_IQ4_XS, GGML_TYPE_IQ3_S, GGML_TYPE_Q2_0};
+    for (const auto type : {GGML_TYPE_Q8_0, GGML_TYPE_IQ4_XS, GGML_TYPE_IQ3_S, GGML_TYPE_Q2_0})
+        if (!gguf::mmq::fits(type, width, device_index)) return false;
+
+    const Device device(kCUDA, device_index);
+    const auto host = TensorOptions{}.device(kCPU);
+    constexpr auto* mmq = "TYLOINFER_GGUF_PREFILL_MMQ";
+    constexpr auto* direct = "TYLOINFER_GGUF_PREFILL_DIRECT";
+    const auto old_mmq = cuda::env_value(mmq), old_direct = cuda::env_value(direct);
+    cuda::env_set(mmq, "1");
+    for (const auto [tokens, experts] : {std::pair{67, 3}, std::pair{257, 33}}) {
+        auto host_ids = cuda::empty({tokens, routes}, host.dtype(kInt32));
+        auto input_host = cuda::empty({tokens, width}, host.dtype(kFloat32));
+        for (int item = 0; item < tokens * routes; ++item)
+            host_ids.data_ptr<std::int32_t>()[item] =
+                item / routes < (experts > 3 ? tokens / 2 : 11) ? experts - 1 : item % experts;
+        for (int item = 0; item < tokens * width; ++item)
+            input_host.data_ptr<float>()[item] = .1f * std::sin(float(item) * .17f);
+        const auto input = input_host.to(device, kFloat16);
+        const auto ids = host_ids.to(device);
+        const auto rows = weights::group_expert_rows(ids, experts);
+        require(rows.groups.size() == static_cast<std::size_t>(experts),
+            "MMQ schedule fixture did not visit every expert");
+        const auto scores = cuda::full({tokens, routes}, .13, input.options().dtype(kFloat32));
+        const auto quantized = reference_mmq_activation(input);
+
+        for (const auto& types : {joined, mixed}) {
+            auto cache = std::make_shared<weights::GgmlExpertCache>(0, 4ULL << 20, 0);
+            std::array<std::shared_ptr<GgmlExpertBank>, 3> banks;
+            std::array<DenseTensor, 3> decoded;
+            for (std::size_t role = 0; role < banks.size(); ++role) {
+                const auto type = types[role];
+                auto bank = std::make_shared<GgmlExpertBank>();
+                bank->cache = cache;
+                bank->target = device;
+                bank->experts = experts;
+                bank->image.type = type;
+                bank->image.out = width;
+                bank->image.neuron_len = width;
+                bank->image.row_bytes = ggml_row_size(type, width);
+                bank->expert_bytes = width * bank->image.row_bytes;
+
+                auto packed = std::make_shared<std::vector<std::uint8_t>>(experts * bank->expert_bytes);
+                for (std::size_t item = 0; item < packed->size(); ++item)
+                    (*packed)[item] = static_cast<std::uint8_t>((item * 29 + item / 11 + 7 + 13 * role) & 63);
+                auto dense = cuda::empty({experts, width, width}, host.dtype(kFloat32));
+                for (int row = 0; row < experts * width; ++row)
+                    tyloi::gguf::decode_row(type, packed->data() + row * bank->image.row_bytes,
+                        dense.data_ptr<float>() + row * width, width);
+                decoded[role] = dense.to(device);
+                bank->source_id = cache->register_source(bank,
+                    [packed](std::uint64_t offset, std::byte* output, std::size_t count) {
+                        if (offset > packed->size() || count > packed->size() - offset)
+                            throw std::out_of_range("MMQ schedule fixture read");
+                        std::memcpy(output, packed->data() + offset, count);
+                    }, {});
+                banks[role] = std::move(bank);
+            }
+
+            auto expected = cuda::zeros({tokens, width}, scores.options());
+            for (int expert = 0; expert < experts; ++expert) {
+                const auto gate = cuda::clamp_max(cuda::matmul(quantized, decoded[0].select(0, expert).transpose(0, 1)), .2);
+                const auto up = cuda::clamp(cuda::matmul(quantized, decoded[1].select(0, expert).transpose(0, 1)), -.2, .2);
+                const auto hidden = gate * cuda::sigmoid(gate) * up;
+                const auto down = cuda::matmul(reference_mmq_activation(hidden),
+                    decoded[2].select(0, expert).transpose(0, 1)).to(kFloat16).to(kFloat32);
+                auto routing = (ids == expert).to(kFloat32) * scores;
+                expected = expected + down * routing.sum(1, true);
+            }
+            for (const auto* addressing : {"0", "1"}) {
+                cuda::env_set(direct, addressing);
+                const auto pairs = gguf::project_prefill_moe(*banks[0], *banks[1], *banks[2], rows, input, .2);
+                require(pairs.defined(), "MMQ scheduler did not accept a supported streamed expert group");
+                const auto result = (pairs.to(kFloat32) * scores.unsqueeze(-1)).sum(1);
+                const auto error = (result - expected).abs().max().item<float>();
+                const auto maximum = expected.abs().max().item<float>();
+                if (!std::isfinite(error) || error > maximum * .001f + 2e-5f)
+                    std::cerr << "MMQ schedule tokens=" << tokens << " experts=" << experts
+                        << " joined=" << (types == joined) << " direct=" << addressing
+                        << " error=" << error << " reference=" << maximum << '\n';
+                require(std::isfinite(error) && error <= maximum * .001f + 2e-5f,
+                    "MMQ schedule changed clamping, quantized activation or route reduction");
+            }
+            require(cache->resident_bytes() == 0, "MMQ upload promoted temporary images");
+        }
+    }
+    if (old_mmq) cuda::env_set(mmq, old_mmq->c_str());
+    else cuda::env_clear(mmq);
+    if (old_direct) cuda::env_set(direct, old_direct->c_str());
     else cuda::env_clear(direct);
     return true;
 }
@@ -585,11 +987,20 @@ class RowTableSource final : public tyloi::source::Source {
 public:
     static constexpr int rows = 8, width = 512;
     static constexpr int experts = 2, expert_rows = 128, expert_width = 256;
-    explicit RowTableSource(float base)
-        : tensors_{{"rows", "F16", "F16", std::vector<std::int64_t>{rows, width}, rows * width * sizeof(ggml_fp16_t)}},
-          data_(std::make_shared<std::vector<ggml_fp16_t>>(rows * width)) {
-        for (int row = 0; row < rows; ++row)
-            std::fill_n(data_->begin() + row * width, width, ggml_fp32_to_fp16(base + row));
+    explicit RowTableSource(float base, bool quantized = false)
+        : tensors_{{"rows", quantized ? "GGUF_Q6_K" : "F16", quantized ? "GGUF_Q6_K" : "F16",
+              std::vector<std::int64_t>{rows, width},
+              rows * ggml_row_size(quantized ? GGML_TYPE_Q6_K : GGML_TYPE_F16, width)}},
+          data_(std::make_shared<std::vector<ggml_fp16_t>>(tensors_.front().nbytes / sizeof(ggml_fp16_t))) {
+        const auto stride = data_->size() / rows;
+        for (int row = 0; row < rows; ++row) {
+            auto* target = data_->data() + row * stride;
+            if (quantized) {
+                std::array<float, width> values;
+                for (int col = 0; col < width; ++col) values[col] = base + row + (col % 19 - 9) * .25f;
+                quantize_row_q6_K_ref(values.data(), reinterpret_cast<block_q6_K*>(target), width);
+            } else std::fill_n(target, width, ggml_fp32_to_fp16(base + row));
+        }
     }
     RowTableSource(std::string name = "rows", std::string dtype = "GGUF_Q4_K", ggml_type type = GGML_TYPE_Q4_K)
         : tensors_{{std::move(name), dtype, dtype, std::vector<std::int64_t>{experts, expert_rows, expert_width},
@@ -713,8 +1124,13 @@ void test_workspace_loan_lifetime() {
     {
         weights::Loan loan(cache);
         require(loan.begin(1) >= 256, "common workspace loan did not borrow a resident image");
+        loan.suspend();
+        require(!context->workspace_available() && loan.resume() && context->workspace_available() >= 256,
+            "common workspace loan did not reuse its backing after suspension");
         live = cuda::empty({256}, TensorOptions{}.device(device).dtype(kUInt8));
         require(!context->workspace_touched_regions().empty(), "test allocation did not use the borrowed backing");
+        loan.suspend();
+        require(!loan.resume(), "common workspace loan resumed while a workspace tensor was live");
     }
     if (previous) cuda::env_set("TYLOINFER_PREFILL_BORROW", previous->c_str());
     else cuda::env_clear("TYLOINFER_PREFILL_BORROW");
@@ -729,6 +1145,15 @@ void test_workspace_loan_lifetime() {
     weights::Lru<int, DenseTensor> loan_choices(512);
     loan_choices.put(1, cuda::empty({256}, options), 256);
     loan_choices.put(2, cuda::empty({256}, options), 256);
+    {
+        const auto pinned_owner = *loan_choices.find(1);
+        std::size_t capacity = 0;
+        weights::find_routed_workspace(loan_choices, device, 0, 1,
+            [](const auto& image) -> const auto& { return image.storage(); },
+            [](const auto&) { return true; }, [](int) { return false; }, [](int) { return true; }, &capacity);
+        require(capacity == (loan_choices.find(2)->storage()->bytes & ~std::size_t(255)),
+            "workspace sizing counted an externally retained backing");
+    }
     const auto choice = weights::find_routed_workspace(loan_choices, device, 256, 1,
         [](const auto& image) -> const auto& { return image.storage(); },
         [](const auto&) { return true; }, [](int) { return false; }, [](int key) { return key == 2; });
@@ -889,6 +1314,27 @@ void test_workspace_loan_lifetime() {
     }
 }
 
+void test_tq_prefill_plan_lifetime() {
+    using namespace tyloi;
+    const Device device(kCUDA, 0);
+    const auto context = cuda::default_context(device.index);
+    const auto stream = cuda::current_stream(device.index).stream();
+    auto backing = cuda::empty({16384}, TensorOptions{}.device(device).dtype(kUInt8));
+    TqGemmResources resources(device.index);
+    context->begin_workspace_loan({{backing.data_ptr(), backing.nbytes()}}, stream);
+    void* address = nullptr;
+    {
+        TqPrefillPlanLease lease{resources.prefill_plan(4096), stream};
+        address = lease.plan->device.data_ptr();
+        require(!context->owns_workspace_allocation(lease.plan->device.storage()->base),
+            "the reusable TQ prefill plan allocated from the workspace loan");
+    }
+    TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamSynchronize(stream));
+    context->end_workspace_loan();
+    TqPrefillPlanLease reused{resources.prefill_plan(4096), stream};
+    require(reused.plan->device.data_ptr() == address, "returning the loan discarded the TQ prefill plan");
+}
+
 void test_row_workspace(tyloi::cuda::Executor& executor) {
     using tyloi::LayerEvent;
     using tyloi::weights::RowReader;
@@ -962,21 +1408,144 @@ void test_row_workspace(tyloi::cuda::Executor& executor) {
     check(second_reader.collect(second_ids, shape, device), 33.f, 6);
     check(first_reader.collect(first_ids, shape, device), 1.f, 3);
 }
+
+void test_batch_graph_inputs() {
+    using namespace tyloi;
+    const auto consumer = cuda::current_stream();
+    for (const bool host_served : {false, true}) {
+        cuda::DecodeStream producer;
+        const auto scope = producer.enter();
+        cuda::DecodeWindow window(false);
+        cuda::BatchDecodeInputs inputs;
+        inputs.allocate(window, Device(kCUDA, 0), 2);
+        auto output = cuda::empty({3, 2}, inputs.tensor().dense().options());
+        inputs.set(0, 1, 2, 3);
+        inputs.set(1, 4, 5, 6);
+        inputs.upload();
+        auto recording = window.begin_capture();
+        while (recording->next()) {
+            if (host_served) window.enroll({&inputs, [] {}, [] {}, {}, {}});
+            cuda::copy_into(output, inputs.tensor().dense(), true);
+            if (recording->finish()) {
+                recording->pause();
+                recording->resume();
+            }
+        }
+        recording->complete();
+        for (const std::int64_t revision : {10, 20, 50}) {
+            inputs.set(0, revision, revision + 1, revision + 2);
+            inputs.set(1, revision + 3, revision + 4, revision + 5);
+            inputs.upload();
+            window.replay_to(producer, consumer);
+            const auto host = output.to(kCPU);
+            const std::array expected{revision, revision + 3, revision + 1, revision + 4, revision + 2, revision + 5};
+            require(std::equal(expected.begin(), expected.end(), host.data_ptr<std::int64_t>()),
+                "graph replay read a stale batch input packet");
+        }
+    }
+}
+
+void test_row_graph_upload() {
+    using namespace tyloi;
+    const auto stream = cuda::stream_from_pool(false, 0);
+    const cuda::StreamGuard guard(stream);
+    RowTableSource source(1.f, true);
+    auto table = std::make_shared<weights::GgufRows>(source, "rows");
+    weights::RowReader reader(weights::RowReader::source(
+        {Tensor(std::make_shared<weights::Rows>(table))}, RowTableSource::rows));
+    for (const auto [count, preload] : {std::pair{4, false}, {4, true}, {64, false}}) {
+        const std::vector<std::int64_t> shape{count};
+        auto stage = reader.stage(shape, Device(kCUDA, 0));
+        require(stage->mapped_rows() == (count == 4), "row fixture did not cover both upload types");
+        std::vector<std::int64_t> ids(count);
+        auto* address = stage->output().dense().data_ptr();
+        const auto verify = [&] {
+            const auto host = stage->output().dense().to(kCPU);
+            const auto expected = reader.collect(ids, shape, Device(kCPU)).dense().to(kFloat16);
+            require(host.nbytes() == expected.nbytes() &&
+                std::memcmp(host.data_ptr(), expected.data_ptr(), host.nbytes()) == 0,
+                "graph row upload changed the input order or values");
+            require(stage->output().dense().data_ptr() == address, "graph row output moved");
+        };
+        stage->upload(ids, shape);
+        stage->decode();
+        verify();
+        {
+            cuda::DecodeWindow window(stream.stream());
+            std::shared_ptr<cuda::DecodeWindow::Signal> ready = window.signal();
+            window.prepare_pool();
+            auto recording = window.begin_capture();
+            while (recording->next()) {
+                window.enroll({stage.get(), [&, ready] {
+                    ready->reset();
+                    if (preload) stage->upload_graph(ids, shape);
+                }, [&, ready] {
+                    if (preload) return;
+                    ready->wait_route();
+                    auto transfer = window.transfer_scope();
+                    stage->upload_graph(ids, shape);
+                    ready->publish(stage->mapped_rows());
+                }, {}, [ready] { ready->cancel(); }});
+                if (!preload) ready->wait_device();
+                stage->decode();
+                if (recording->finish()) {
+                    recording->pause();
+                    recording->resume();
+                }
+            }
+            recording->complete();
+            for (int revision = 1; revision <= 6; ++revision) {
+                for (int row = 0; row < count; ++row) ids[row] = (5 * row + revision) % source.rows;
+                window.run();
+                verify();
+            }
+            ids[0] = -1;
+            bool rejected = false;
+            try { window.run(); } catch (const std::out_of_range&) { rejected = true; }
+            require(rejected, "invalid graph row was accepted");
+        }
+        ids[0] = source.rows - 1;
+        stage->upload(ids, shape);
+        stage->decode();
+        verify();
+    }
+}
 }  // namespace
 
 int main(int argc,char** argv)try {
   const auto option = argc == 2 ? std::string_view(argv[1]) : std::string_view{};
   int device_count=0;if(cudaGetDeviceCount(&device_count)!=cudaSuccess || !device_count)return 77;
   const bool row_workspace = option == "--row-workspace-check";
+  const bool verification_recency = option == "--speculative-journal-check";
+  const bool row_graph = option == "--row-graph-check";
   const bool routed_mmq = option == "--routed-mmq-check";
+  const bool routed_reduce = option == "--routed-reduce-check";
+  const bool mmq_schedule = option == "--mmq-schedule-check";
   const bool mmq_swiglu = option == "--mmq-swiglu-check";
   const bool decode_residency = option == "--admitted-decode-check";
   const bool gated_input = option == "--gated-input-check";
-  if(!row_workspace && !routed_mmq && !mmq_swiglu && !decode_residency && !gated_input &&
+  if(!verification_recency && !row_workspace && !row_graph && !routed_mmq && !routed_reduce && !mmq_schedule && !mmq_swiglu && !decode_residency && !gated_input &&
       !tyloi::cuda::gguf::grouped_f16_available(0))return 77;
   const MfqCudaGuard guard(0);
   tyloi::cuda::Executor executor({},0);
   auto execution=executor.enter();
+  if (routed_reduce) {
+    gguf_routed_reduce_test::run_fused_expert_reduce();
+    std::cout << "GGUF routed CPU merge PASS\n";
+    return 0;
+  }
+  if (verification_recency) {
+    test_verification_resident_recency();
+    return 0;
+  }
+  if (row_graph) {
+    int can_map = 0;
+    TYLOINFER_NATIVE_CUDA_CHECK(cudaDeviceGetAttribute(&can_map, cudaDevAttrCanMapHostMemory, 0));
+    if (!can_map) return 77;
+    test_batch_graph_inputs();
+    test_row_graph_upload();
+    return 0;
+  }
   if (gated_input) {
     gguf_gated_input_test::check();
     return 0;
@@ -988,6 +1557,7 @@ int main(int argc,char** argv)try {
     test_single_row_partition();
     test_resident_compact_expert_bank();
     test_workspace_loan_lifetime();
+    test_tq_prefill_plan_lifetime();
     std::cout << "GGUF admitted decode residency PASS\n";
     return 0;
   }
@@ -995,10 +1565,17 @@ int main(int argc,char** argv)try {
     run_mmq_swiglu_quantize();
     return 0;
   }
+  if (mmq_schedule) {
+    if (!test_routed_mmq_schedule(mfq_current_cuda_device())) return 77;
+    std::cout << "GGUF streamed MMQ scheduling and separate projection reference PASS\n";
+    return 0;
+  }
   if (routed_mmq) {
     test_prefill_uploads();
+    test_expert_staging_reclaim(mfq_current_cuda_device());
     test_resident_snapshot_updates();
     test_resident_slot_exchange();
+    test_pinned_startup_priority();
     test_mixed_projection_inputs(executor);
     test_shared_mmq_input();
     if (!test_routed_mmq_prefill()) return 77;

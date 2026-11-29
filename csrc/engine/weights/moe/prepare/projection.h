@@ -18,6 +18,7 @@ namespace tyloi::cuda { class Event; }
 namespace tyloi::weights {
 
 class GgmlExpertCache;
+class RoutedUploadSlots;
 struct RoutedLayerUpload;
 enum class ExpertProjection { project, prequantized, glu, clamp };
 
@@ -39,6 +40,8 @@ struct GgmlUpload {
     std::span<std::uint64_t> addresses;
     const std::byte* mapped_host;
     std::vector<HostCopy>& packing;
+    RoutedUploadSlots* slots = nullptr;
+    std::size_t arena_offset = 0;
 };
 
 struct GgmlGraphCopy {
@@ -98,6 +101,11 @@ PreparedExperts prepare_cached_projection(const MfeTensor& weight, const MoeRout
 struct ExpertAddressSnapshot {
     const std::uint64_t* mapped;
     std::uint64_t* device;
+    const std::uint64_t* upload_ready = nullptr;
+    const std::uint64_t* generation = nullptr;
+    std::uint64_t* cached_generations = nullptr;
+    std::int32_t* publish_ids = nullptr;
+    std::uint32_t* publish_ready = nullptr;
 };
 
 ExpertRows group_expert_rows(const DenseTensor& ids, std::int64_t experts, bool device_resident = false,

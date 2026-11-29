@@ -13,6 +13,7 @@
 #include <vector>
 
 namespace tyloi::engine { class Budget; }
+namespace tyloi::ops { struct KvGatherWorkspace; }
 namespace tyloi::cuda {
 
 engine::KvOptions kv_memory_options();
@@ -21,6 +22,7 @@ class QsaRamCache;
 struct QsaSharedRamStageCache;
 
 struct CompactQsaAllocation {
+    Device device;
     std::size_t index_bytes;
     std::weak_ptr<QsaTqCache> cache;
 };
@@ -61,6 +63,7 @@ struct KvMemoryAllocation {
 private:
     struct Virtual;
     std::shared_ptr<Virtual> virtual_keys_, virtual_values_;
+    std::shared_ptr<tyloi::ops::KvGatherWorkspace> graph_gather_;
     std::vector<weights::KvRegion> expert_regions_;
     std::size_t initial_bytes() const;
     void materialize(const engine::KvOptions&, const engine::KvPlacement&,
@@ -75,13 +78,15 @@ public:
     std::shared_ptr<KvMemoryAllocation> add(std::int64_t maximum, std::int64_t heads,
         std::int64_t key_width, std::int64_t value_width, std::int64_t index_width,
         std::int64_t pool, const TensorOptions& options, std::int64_t selected_columns = 0);
-    std::shared_ptr<CompactQsaAllocation> register_compact_index(std::size_t bytes);
+    std::shared_ptr<CompactQsaAllocation> register_compact_index(Device device, std::size_t bytes);
+    // Called after decode graphs have retired, before the next graph is planned.
+    std::size_t spill_compact_indexes(Device device, std::size_t bytes);
     std::shared_ptr<PackedKvAllocation> add_packed(PackedKvLayout layout);
     // Cache outlives the manager and its allocations; call before expert arenas.
     void finalize(weights::Cache& cache, std::size_t minimum_experts = 0);
     std::vector<std::pair<Device, std::size_t>> growth(std::int64_t tokens) const;
     void ensure(std::int64_t tokens);
-    void bind_budget(engine::Budget* budget) { budget_ = budget; }
+    void bind_budget(engine::Budget* budget);
     std::shared_ptr<state::KvOffloadStore> offload() const { return offload_; }
     bool dynamic() const { return options_.dynamic; }
     bool ssd_enabled() const { return options_.placement == "auto_ssd"; }

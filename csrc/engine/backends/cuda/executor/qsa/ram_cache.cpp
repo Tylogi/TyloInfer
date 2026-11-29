@@ -1272,7 +1272,8 @@ void QsaRamCache::activate_graph_cache(const std::shared_ptr<KvMemoryManager>& m
     auto& entry=manager->qsa_stage_caches_[s.device];
     auto cache=entry.lock();
     if(!cache) {
-        auto available=default_context(s.device)->available_memory();
+        const auto context=default_context(s.device);
+        auto available=context->available_memory();
         available-=std::min(available,replay_growth);
         const auto sets=QsaSharedRamStageCache::set_count(std::min(available,s.shared_cache_bytes),stride);
         if(!sets)return;
@@ -1280,9 +1281,16 @@ void QsaRamCache::activate_graph_cache(const std::shared_ptr<KvMemoryManager>& m
             std::fprintf(stderr, "native_qsa_shared_vram_cache allocation=begin sets=%zu available_bytes=%zu\n",
                 sets, available);
         try {
-            cache=std::make_shared<QsaSharedRamStageCache>(int(sets),stride,*s.shared_cache_stream,s.options);
+            auto candidate=std::make_shared<QsaSharedRamStageCache>(int(sets),stride,*s.shared_cache_stream,s.options);
+            // Publish the optional cache only after its pool pages have been charged.
+            check(cudaStreamSynchronize(*s.shared_cache_stream));
+            context->check_memory_limit(replay_growth);
+            if(context->available_memory()<replay_growth)
+                throw MfqResourceExhausted("QSA shared cache would consume replay workspace");
+            cache=std::move(candidate);
         } catch(const MfqResourceExhausted&) {
             (void)cudaGetLastError();
+            context->reclaim_idle_memory();
             return;
         }
         entry=cache;
@@ -1324,17 +1332,15 @@ std::pair<std::size_t,std::size_t> QsaRamCache::graph_growth(std::span<QsaRamCac
     }
     return {gpu,host};
 }
-std::vector<QsaRamCache::Tensor> QsaRamCache::graph_tensors() const {
+void QsaRamCache::append_graph_tensors(std::vector<const Tensor*>& tensors) const {
     const auto& s=*impl_;
-    std::vector<Tensor> tensors;
-    const auto add=[&](const Tensor& t){if(t.defined())tensors.push_back(t);};
+    const auto add=[&](const Tensor& t){if(t.defined())tensors.push_back(&t);};
     for(const auto* t:{&s.sources,&s.cache_slots,&s.cache_locks,&s.cache_frame,&s.cache_payload,&s.cache_parameters})add(*t);
     if(s.arena)for(const auto* t:{&s.arena->payload,&s.arena->first,&s.arena->views})add(*t);
     if(s.arena && s.arena->ssd) {
         const auto& disk=*s.arena->ssd;
         for(const auto* t:{&disk.payload,&disk.ids,&disk.images,&disk.backup,&disk.saved})add(*t);
     }
-    return tensors;
 }
 QsaRamCache::Tensor QsaRamCache::prepared_views()const {
     if(!impl_->arena)throw std::logic_error("QSA RAM staging arena was not prepared");

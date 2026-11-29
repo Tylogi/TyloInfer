@@ -18,6 +18,7 @@
 #include "engine/backends/cuda/native/collectives.h"
 #include "engine/backends/cuda/ops/ffn/experts/moe.h"
 #include "engine/backends/cuda/ops/ffn/mlp.h"
+#include "engine/backends/cuda/ops/ffn/graph.h"
 #include "engine/backends/cuda/ops/projection/parallel.h"
 #include "engine/backends/cuda/ops/ffn/experts/launch.h"
 #include "engine/backends/cuda/ops/activation.h"
@@ -405,6 +406,20 @@ RoutedExperts Ffn::routed(const Tensor& input_tensor, const Tensor& weights_tens
     auto& stats = executor.routes();
     const auto& options = executor.options().ffn;
     const auto& projection = executor.options().projection;
+    if (b.ggml && !b.route.prefill && !b.ungated) {
+        auto pairs = routed_graph_pairs(gate_bank, down, ids, x,
+            [&](const DenseTensor& left, const DenseTensor& right) {
+                const auto width = down.size(2);
+                if (right.defined()) return cuda::expert_activation(spec.activation, left, right, spec.swiglu_limit);
+                return cuda::expert_activation(spec.activation, left.narrow(-1, 0, width),
+                    left.narrow(-1, width, width), spec.swiglu_limit);
+            }, static_cast<int>(b.route.row_offset), static_cast<int>(b.route.row_total));
+        if (pairs.defined()) {
+            stats.record(spec.layer, ids, weights, pairs, static_cast<int>(gate.size(0)));
+            b.retire();
+            return {owner(moe_weighted_reduce_cuda(std::move(pairs), weights)), true};
+        }
+    }
     b.ready();
     auto routed_input = x;
     DenseTensor result;
@@ -911,7 +926,7 @@ std::optional<LinearDecode> linear_decode(const Tensor& qkv, const Tensor& gate,
         const Tensor& conv_weight, const Tensor& dt_bias, const Tensor& a_log,
         const Tensor& norm, const Tensor& out_weight, std::int64_t nk,
         std::int64_t nv, std::int64_t width, double eps, bool transposed, bool tiled, bool verify,
-        const Tensor& addresses) {
+        const Tensor& addresses, bool project_output) {
     const std::array<const Tensor*, 10> tensors{
         &qkv, &gate, &alpha, &beta, &convolution, &recurrent, &conv_weight, &dt_bias, &a_log, &norm};
     for (const auto* tensor : tensors)
@@ -924,7 +939,7 @@ std::optional<LinearDecode> linear_decode(const Tensor& qkv, const Tensor& gate,
         (width != 32 && width != 64 && width != 128) || nk <= 0 || nv <= 0 || nv % nk ||
         nk > (std::numeric_limits<int>::max() / width - nv) / 2 ||
         !std::isfinite(eps) || eps <= 0 || x.dim() != 3 || x.size(0) <= 0 ||
-        (verify ? x.size(0) != 1 || x.size(1) < 2 || x.size(1) > 8 || width != 128
+        (verify ? (x.size(0) != 1 && !addresses) || x.size(1) < 2 || x.size(1) > 8 || width != 128
                 : x.size(1) != 1) ||
         out_weight.dim() != 2 || out_weight.size(1) != nv * width ||
         out_weight.device() != x.device()) return std::nullopt;
@@ -935,7 +950,7 @@ std::optional<LinearDecode> linear_decode(const Tensor& qkv, const Tensor& gate,
     const auto batch = x.size(0), tokens = x.size(1), channels = (2 * nk + nv) * width;
     const bool independent = addresses.defined();
     const auto state_batch = independent ? 1 : batch;
-    if (independent && (verify || !addresses.representation<DenseTensor>() ||
+    if (independent && (!addresses.representation<DenseTensor>() ||
             addresses.device() != x.device() || addresses.scalar_type() != kInt64 ||
             addresses.dim() != 2 || addresses.size(0) != batch || addresses.size(1) != 3))
         return std::nullopt;
@@ -966,8 +981,8 @@ std::optional<LinearDecode> linear_decode(const Tensor& qkv, const Tensor& gate,
         z.scalar_type() != a.scalar_type() ||
         a.scalar_type() != b.scalar_type() || (a.scalar_type() != kFloat16 && a.scalar_type() != kFloat32))
         return std::nullopt;
-    const bool quantized = out && !cuda::gguf::original_input(*out);
-    const bool position_major = verify && quantized && cuda::gguf::position_major_q8(*out, tokens);
+    const bool quantized = project_output && out && !cuda::gguf::original_input(*out);
+    const bool position_major = verify && quantized && cuda::gguf::position_major_q8(*out, batch * tokens);
     const int tiles = verify ? 0 : gdn_decode_tiles(x.get_device(), batch, nv);
     DenseTensor workspace;
     if (!independent && tiles > 1) {
@@ -993,21 +1008,23 @@ std::optional<LinearDecode> linear_decode(const Tensor& qkv, const Tensor& gate,
     }
     auto result = verify
         ? gdn_verify_window_cuda(x, z, a, b, conv, state, weight, dt, log, scale,
-              nk, nv, eps, eps, true, false, transposed, tiled, quantized, position_major)
+              nk, nv, eps, eps, true, false, transposed, tiled, quantized, position_major,
+              independent ? dense(addresses) : DenseTensor{}, true)
         : gdn_decode_core_cuda(x, z, a, b, conv, state, weight, dt, log, scale,
               nk, nv, width, eps, eps, true, false, transposed, workspace, true,
               independent ? dense(addresses) : DenseTensor{}, tiled, quantized);
     Tensor output = quantized
         ? owner(cuda::gguf::project_q8(*out, result[0], batch * tokens, kFloat32, position_major))
-        : project(owner(result[0]), out_weight);
+        : owner(std::move(result[0]));
+    if (project_output && !quantized) output = project(output, out_weight);
     if (!independent && result[1].data_ptr() != conv.data_ptr()) conv.copy_(result[1]);
     if (independent && cuda::env_flag("TYLOINFER_TRACE_KERNEL_DISPATCH", false)) {
-        static thread_local std::int64_t last_reported_batch = 0;
-        if (std::exchange(last_reported_batch, batch) != batch)
-            std::fprintf(stderr, "native_gdn_independent_decode actual_match=1 rows=%lld tiles=%d\n",
-                static_cast<long long>(batch), tiles);
+        static thread_local std::pair<std::int64_t, std::int64_t> last_reported{};
+        const auto shape = std::pair{batch, tokens};
+        if (std::exchange(last_reported, shape) != shape)
+            std::fprintf(stderr, "native_gdn_independent_decode actual_match=1 rows=%lld tokens=%lld tiles=%d\n",
+                static_cast<long long>(batch), static_cast<long long>(tokens), tiles);
     }
-    if (verify) state.copy_(result[2]);
     return LinearDecode{std::move(output), verify ? owner(std::move(result[3])) : Tensor{}};
 }
 

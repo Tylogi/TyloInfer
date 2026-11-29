@@ -97,11 +97,14 @@ inline void select_expert_retention(std::span<ExpertRetention> items, std::size_
 
     if (rebuild) {
         candidates.clear();
-        for (auto& item : items) candidates.push_back(&item);
+        for (auto& item : items) {
+            if (item.heat >= engine::expert_replacement_margin) candidates.push_back(&item);
+            else item.retained = false;
+        }
         std::stable_sort(candidates.begin(), candidates.end(), hotter);
         used = 0;
         for (auto* item : candidates) {
-            item->retained = item->heat >= engine::expert_replacement_margin && item->bytes <= budget - used;
+            item->retained = item->bytes <= budget - used;
             if (item->retained) used += item->bytes;
         }
         return;

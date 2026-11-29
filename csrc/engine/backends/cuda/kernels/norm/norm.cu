@@ -322,29 +322,41 @@ __global__ void minicpm_qk_norm_rope_cache_write_bf16_kernel(
     }
 }
 
-template <int BD,class Input=float>
-__global__ void rms_norm_kernel(const Input* __restrict__ x, const float* __restrict__ w,
-                                float* __restrict__ out, int N, int D, float eps, float weight_offset)
-{
-    int row = blockIdx.x;
-    if (row >= N) {
-        return;
-    }
-    const Input* xr = x + (size_t)row * D;
-    float* or_ = out + (size_t)row * D;
+template<int Threads, class Input>
+__device__ void rms_norm_row(const Input* input, const float* weight, float* output,
+        int D, float eps, float weight_offset) {
     int tid = threadIdx.x;
 
     float ssq = 0.0f;
-    for (int i = tid; i < D; i += BD) {
-        float xi = xr[i];
+    for (int i = tid; i < D; i += Threads) {
+        float xi = input[i];
         ssq += xi * xi;
     }
-    ssq = block_sum<BD / 32>(ssq);
+    ssq = block_sum<Threads / 32>(ssq);
 
     float rinv = rsqrtf(ssq / (float)D + eps);
-    for (int i = tid; i < D; i += BD) {
-        or_[i] = float(xr[i]) * rinv * (w[i] + weight_offset);
+    for (int i = tid; i < D; i += Threads) {
+        output[i] = float(input[i]) * rinv * (weight[i] + weight_offset);
     }
+}
+
+template<int Threads, class Input = float>
+__global__ void rms_norm_kernel(const Input* input, const float* weight,
+        float* output, int rows, int width, float eps, float offset) {
+    const auto row = std::size_t(blockIdx.x);
+    if (row >= std::size_t(rows)) return;
+    rms_norm_row<Threads>(input + row * width, weight, output + row * width, width, eps, offset);
+}
+
+template<int Threads>
+__global__ void rms_concat_kernel(const float* left, const float* right, const float* weight,
+        float* output, int tokens, int width, std::int64_t left_batch, std::int64_t left_token,
+        std::int64_t right_batch, std::int64_t right_token, float eps) {
+    const auto row = std::int64_t(blockIdx.x), batch = row / tokens, token = row % tokens;
+    const bool second = blockIdx.y != 0;
+    const auto* input = second ? right + batch * right_batch + token * right_token
+                               : left + batch * left_batch + token * left_token;
+    rms_norm_row<Threads>(input, weight, output + (2 * row + second) * width, width, eps, 0.0f);
 }
 
 template <int BD>
@@ -567,6 +579,17 @@ __global__ void grouped_gated_rms_norm_kernel(
 }
 
 namespace tyloi::cuda::norm_raw {
+void rms_concat(const float* left, const float* right, const float* weight, float* output,
+        int rows, int tokens, int width, std::int64_t left_batch, std::int64_t left_token,
+        std::int64_t right_batch, std::int64_t right_token, float eps, cudaStream_t stream) {
+    const auto launch = [&]<int Threads>() {
+        rms_concat_kernel<Threads><<<dim3(unsigned(rows), 2), Threads, 0, stream>>>(left, right,
+            weight, output, tokens, width, left_batch, left_token, right_batch, right_token, eps);
+    };
+    if (rms_row_threads(rows, width) == 1024) launch.template operator()<1024>();
+    else launch.template operator()<NORM_BD>();
+}
+
 void rms(const void* x, const float* w, void* out, int N, int D, float eps, float offset, NumericType type, NumericType output, cudaStream_t stream) {
     if (output == NumericType::f32) {
         const auto launch=[&]<class Input>() {

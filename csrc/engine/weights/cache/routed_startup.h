@@ -1,6 +1,7 @@
 #pragma once
 
 #include "components/error.h"
+#include "engine/weights/cache/routed_host.h"
 #include "engine/weights/cache/routed_storage.h"
 #include "engine/weights/moe/residency/startup_profile.h"
 #include "engine/weights/moe/residency/heat.h"
@@ -89,11 +90,42 @@ public:
         });
     }
 
-    template<class DeviceRoom, class HostRoom, class Warm>
+    template<class DeviceRoom, class HostRoom, class PinnedRoom, class Warm, class Reclaim>
     void warm(Device device, std::size_t device_room, DeviceRoom physical_room,
-            HostRoom host_room, const Warm& materialize) {
+            HostRoom host_room, PinnedRoom pinned_room, const Warm& materialize,
+            std::size_t workspace, Reclaim reclaim_mirrors) {
         run(device, RoutedStartupTier::device, std::min(device_room, physical_room()), physical_room, materialize);
-        run(device, RoutedStartupTier::host, host_room(), physical_room, materialize);
+        auto available_host = host_room().available;
+        const auto pinned = available_host ? pinned_room() : 0;
+        // Batch file reads by bank within each pass. Reserve the scarce pinned
+        // space in priority order before loading the rest into pageable RAM.
+        if (pinned && pinned < available_host) {
+            run(device, RoutedStartupTier::host, pinned, physical_room, materialize);
+            available_host = host_room().available;
+        }
+        run(device, RoutedStartupTier::host, available_host, physical_room, materialize);
+        // Recheck placement after the pageable pass. Reclaim only the mirrors
+        // needed to finish whole experts while preserving prefill's backing.
+        const auto current_host = host_room();
+        available_host = current_host.available;
+        std::size_t missing = 0, mirrors = 0;
+        for (const auto& source : sources_) for (const auto& image : source.images) {
+            if (image.in_device && image.in_host) mirrors += image.host_bytes;
+            if (!image.in_device && !image.in_host) missing += image.host_bytes;
+        }
+        if (!missing) return;
+        const auto surplus = mirrors - std::min(mirrors, workspace);
+        const auto usable_surplus = surplus - std::min(surplus, current_host.reserve_shortfall);
+        const auto distributable = available_host + std::min(missing - std::min(missing, available_host), usable_surplus);
+        auto remaining = distributable;
+        for (const auto& item : order_)
+            if (const auto after = fit(item, RoutedStartupTier::host, remaining)) remaining = *after;
+        const auto planned = distributable - remaining;
+        if (planned > available_host) {
+            reclaim_mirrors(planned - available_host + current_host.reserve_shortfall);
+            available_host = host_room().available;
+        }
+        run(device, RoutedStartupTier::host, available_host, physical_room, materialize);
     }
 
     template<class Register>
@@ -111,6 +143,22 @@ public:
     }
 
 private:
+    struct Group {
+        std::vector<std::size_t> sources;
+        std::size_t experts;
+        std::optional<std::size_t> profile_layer;
+    };
+    struct Expert { std::size_t group, expert, priority; };
+
+    std::optional<std::size_t> fit(const Expert& item, RoutedStartupTier tier, std::size_t room) const {
+        for (const auto i : groups_[item.group].sources) {
+            const auto bytes = needed(sources_[i].images[item.expert], tier);
+            if (bytes > room) return std::nullopt;
+            room -= bytes;
+        }
+        return room;
+    }
+
     template<class DeviceRoom, class Warm>
     void run(Device device, RoutedStartupTier tier, std::size_t room,
             const DeviceRoom& physical_room, const Warm& materialize) {
@@ -122,19 +170,12 @@ private:
         std::vector<Batch> batches(sources_.size());
         const cuda::RoutedWeightAllocationScope resident;
         RoutedAllocationBatch backing;
-        constexpr std::size_t segment_bytes = std::size_t(64) << 20;
         for (const auto& item : order_) {
             const auto& group = groups_[item.group];
-            std::size_t remaining = room;
-            bool fits = true;
-            for (const auto i : group.sources) {
-                const auto bytes = needed(sources_[i].images[item.expert], tier);
-                if (bytes > remaining) { fits = false; break; }
-                remaining -= bytes;
-            }
-            if (!fits) continue;
+            const auto remaining = fit(item, tier, room);
+            if (!remaining) continue;
             DenseTensor slot;
-            const auto bytes = room - remaining;
+            const auto bytes = room - *remaining;
             if (!bytes) continue;
             if (tier == RoutedStartupTier::device) {
                 // Reserve every missing role at once. Source reads remain
@@ -144,12 +185,13 @@ private:
                 if (bytes > limit) continue;
                 try {
                     slot = backing.allocate(device, bytes,
-                        std::min(limit, segment_bytes) & ~std::size_t{255});
+                        std::min(limit, RoutedAllocationBatch::segment_bytes) &
+                            ~(RoutedAllocationBatch::alignment - 1));
                 } catch (const MfqResourceExhausted&) {
                     break;
                 }
             }
-            room = remaining;
+            room = *remaining;
             std::size_t offset = 0;
             for (const auto i : group.sources) {
                 const auto length = needed(sources_[i].images[item.expert], tier);
@@ -167,13 +209,6 @@ private:
                 materialize(tier, sources_[i].id, std::span<const std::int64_t>{batches[i].experts},
                     std::span<const DenseTensor>{batches[i].targets});
     }
-
-    struct Group {
-        std::vector<std::size_t> sources;
-        std::size_t experts;
-        std::optional<std::size_t> profile_layer;
-    };
-    struct Expert { std::size_t group, expert, priority; };
 
     static std::optional<std::size_t> profile_layer(std::string_view name,
             std::size_t count, const ExpertStartupProfile& profile) {

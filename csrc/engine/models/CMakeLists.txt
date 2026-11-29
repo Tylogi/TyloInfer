@@ -18,6 +18,7 @@ set(TYLOINFER_CUDA_MODEL_SOURCES
     ${PROJECT_SOURCE_DIR}/engine/models/hy4_flash/model.cpp
     ${PROJECT_SOURCE_DIR}/engine/models/inkling2/config.cpp
     ${PROJECT_SOURCE_DIR}/engine/models/inkling2/model.cpp
+    ${PROJECT_SOURCE_DIR}/engine/models/inkling2/dspark.cpp
     ${PROJECT_SOURCE_DIR}/engine/models/dflash2/load.cpp
     ${PROJECT_SOURCE_DIR}/engine/models/dflash2/forward.cpp
     ${PROJECT_SOURCE_DIR}/engine/models/dflash2/state.cpp

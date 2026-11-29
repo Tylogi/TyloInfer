@@ -68,7 +68,7 @@ Tensor routed(const Moe& weights, const Tensor& input, const Tensor& bias,
 } // namespace
 
 Tensor moe(const Moe& weights, const Tensor& input, bool serial_experts,
-           const Tensor& ids, const Tensor& router_bias) {
+           const Tensor& ids, const Tensor& router_bias, RouteRows rows) {
     if (!input || input.dim() != 2 || input.size(0) <= 0 || input.size(1) <= 0)
         throw std::invalid_argument("MoE input must be nonempty [rows,width]");
     if (!weights.router || weights.router.dim() != 2 ||
@@ -100,8 +100,9 @@ Tensor moe(const Moe& weights, const Tensor& input, bool serial_experts,
         for (const auto& bank : weights.gate_up)
             cached = cached || tyloi::weights::cached(bank);
     }
+    if (!rows.total) rows.total = input.size(0);
     if (!cached)
-        return routed(weights, half, bias, flat_ids, 0, input.size(0));
+        return routed(weights, half, bias, flat_ids, rows.offset, rows.total);
 
     // Bound cache admission to one token's selected experts while retaining
     // the model-level serial_experts contract used by existing callers.
@@ -111,7 +112,7 @@ Tensor moe(const Moe& weights, const Tensor& input, bool serial_experts,
         auto values = ops::contiguous(ops::slice(half, 0, row, row + 1));
         auto row_bias = bias && bias.dim() == 2 ? ops::slice(bias, 0, row, row + 1) : bias;
         auto row_ids = token_ids_for_row(flat_ids, row);
-        outputs.push_back(routed(weights, values, row_bias, row_ids, row, input.size(0)));
+        outputs.push_back(routed(weights, values, row_bias, row_ids, rows.offset + row, rows.total));
     }
     return ops::cat(outputs, 0);
 }

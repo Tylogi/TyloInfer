@@ -8,6 +8,7 @@
 #include "engine/backends/cuda/executor/options.h"
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/executor/graph/window.h"
+#include "engine/backends/cuda/executor/graph/batch.h"
 #include "engine/backends/cuda/executor/qsa/tq_cache.h"
 #include "engine/state/kv/qsa/session.h"
 #include "engine/backends/cuda/native/env.h"
@@ -18,6 +19,7 @@
 #include "engine/backends/cuda/ops/attention/kv/quantization.h"
 #include "engine/backends/cuda/executor/kv/memory.h"
 #include "engine/backends/cuda/ops/attention/kv/hot_cache.h"
+#include "engine/backends/cuda/ops/attention/kv/storage.h"
 #include "engine/generation/prefill/budget.h"
 #include "engine/state/kv/offload.h"
 #include <algorithm>
@@ -59,7 +61,7 @@ class QsaCore {
                     const auto bytes=make_contiguous_view(nullptr,
                         std::array<std::int64_t,2>{capacity,c.index_width+2},kInt16,c.device).nbytes();
                     const bool host_indexer=*bits && qsa_cpu_indexer_requested();
-                    index_reservation=manager->register_compact_index(host_indexer?0:bytes);
+                    index_reservation=manager->register_compact_index(c.device,host_indexer?0:bytes);
                 }
                 ResidentAllocationScope resident;
                 adaptive = std::make_shared<QsaTqCache>(c.maximum,c.heads,c.kv_heads,c.width,
@@ -677,17 +679,18 @@ class QsaCore {
     }
     struct GraphRow { State* state; DenseTensor positions, cache_positions; };
     DenseTensor forward_independent_graph(const DenseTensor& hidden, std::span<const GraphRow> rows) {
-        if (!(hidden.dim()==3 && hidden.size(0)>0 && hidden.size(1)>0 &&
-            rows.size()==std::size_t(hidden.size(0))))
+        if (hidden.dim() != 3 || rows.empty())
             throw std::runtime_error("QSA independent graph batch mismatch");
         std::vector<DenseTensor> positions;
+        std::vector<std::int64_t> widths;
         positions.reserve(rows.size());
+        widths.reserve(rows.size());
         for (const auto& row : rows) {
             if (!(row.state && row.positions.defined() && row.positions.dim()==1 &&
-                row.positions.size(0)==hidden.size(1) && row.positions.device()==hidden.device() &&
+                row.positions.size(0)>0 && row.positions.device()==hidden.device() &&
                 (row.positions.scalar_type()==::tyloi::kInt32 || row.positions.scalar_type()==::tyloi::kInt64) &&
                 row.cache_positions.defined() && row.cache_positions.dim()==1 &&
-                row.cache_positions.size(0)==hidden.size(1) && row.cache_positions.device()==hidden.device() &&
+                row.cache_positions.size(0)==row.positions.size(0) && row.cache_positions.device()==hidden.device() &&
                 row.cache_positions.scalar_type()==::tyloi::kInt64))
                 throw std::runtime_error("QSA independent graph row geometry mismatch");
             if (!positions.empty()) {
@@ -695,32 +698,35 @@ class QsaCore {
                     throw std::runtime_error("QSA independent graph position types differ");
             }
             positions.push_back(row.positions);
+            widths.push_back(row.positions.size(0));
         }
-        auto axes=::tyloi::cuda::cat(positions,0).reshape({1,hidden.size(0),hidden.size(1)});
+        const ::tyloi::cuda::BatchTokenLayout layout(std::move(widths));
+        if (hidden.size(0) != layout.batch() || hidden.size(1) != layout.width())
+            throw std::runtime_error("QSA independent graph input geometry mismatch");
+        auto axes=::tyloi::cuda::cat(positions,0).reshape({1,layout.batch(),layout.width()});
         auto all=project(hidden,axes);
         if(auto* window=DecodeWindow::recording())window->mark_current("qsa_projection_end");
-        const auto slice=[](const DenseTensor& value,int64_t index) {
-            return value.defined()?value.narrow(0,index,1):DenseTensor{};
+        const auto slice=[&](const DenseTensor& value,std::size_t index,std::int64_t axis=1) {
+            return value.defined() ? layout.row(value,index,axis) : DenseTensor{};
         };
         std::vector<DenseTensor> outputs;
         outputs.reserve(rows.size());
         for (std::size_t i=0;i<rows.size();++i) {
-            const auto index=static_cast<int64_t>(i);
-            Projection projected{slice(all.gate,index),slice(all.query,index),slice(all.key,index),
-                slice(all.value,index),slice(all.iq,index),slice(all.raw,index),false};
-            outputs.push_back(forward_graph(*rows[i].state,hidden.narrow(0,index,1),rows[i].positions,
+            Projection projected{slice(all.gate,i),slice(all.query,i,2),slice(all.key,i),
+                slice(all.value,i),slice(all.iq,i),slice(all.raw,i),false};
+            outputs.push_back(forward_graph(*rows[i].state,layout.row(hidden,i),rows[i].positions,
                 rows[i].cache_positions,{},false,false,false,&projected));
         }
-        return outputs.size()==1 ? outputs.front() : ::tyloi::cuda::cat(outputs,0);
+        return outputs.size()==1 ? outputs.front() : ::tyloi::cuda::cat(outputs,layout.axis());
     }
-    void advance_graph(State& request,int64_t tokens,int64_t attention_rows) {
+    bool advance_graph(State& request,int64_t tokens,int64_t attention_rows) {
         if(request.adaptive) {
             MfqCudaGuard guard(c_.device);
-            request.adaptive->advance_graph(tokens,attention_rows);
-            return;
+            return request.adaptive->advance_graph(tokens,attention_rows);
         }
         if(!request.offload){request.keys.advance_fixed(tokens);request.values.advance_fixed(tokens);}
         request.index.advance_fixed(tokens);
+        return false;
     }
     void truncate(State& request,int64_t keep) {
         if (request.adaptive) {
@@ -1004,51 +1010,21 @@ class QsaCore {
         auto* window=DecodeWindow::recording();
         if (!(window && selected.size(1)<=8))
             throw std::runtime_error("streamed QSA requires a decode window of at most eight rows");
-        struct Stage {
-            DenseTensor raw,host_ids,ids;
-            std::shared_ptr<::tyloi::ops::KvGatherWorkspace> gather;
-        };
         const auto tokens=selected.size(1),columns=selected.size(2);
         const auto key_row=c_.kv_heads*key_width(),value_row=c_.kv_heads*value_width();
-        const auto stage=window->workspace<Stage>(&request,[&] {
-            ResidentAllocationScope resident;
-            auto result=std::make_shared<Stage>();
-            result->raw=::tyloi::cuda::empty({tokens,key_row+value_row},p.key.options().dtype(cache_dtype()));
-            result->host_ids=::tyloi::cuda::empty(selected.sizes(),selected.options().device(::tyloi::kCPU).pinned_memory(true));
-            result->ids=::tyloi::cuda::zeros(selected.sizes(),selected.options());
-            // Every layer and MTP width shares the same bounded I/O workspace.
-            // A later segment may reuse it only after the prior consumer ends.
-            result->gather=request.offloaded_kv->gather_workspace(8*columns,c_.kv_heads,key_width());
-            return result;
-        });
-        stage->raw.copy_(::tyloi::cuda::cat({encode_key(p.key).reshape({tokens,key_row}),encode_value(p.value).reshape({tokens,value_row})},1));
-        TYLOINFER_CUDA_CHECK(cudaMemcpyAsync(stage->host_ids.data_ptr(),selected.data_ptr(),selected.nbytes(),
-            cudaMemcpyDeviceToHost,mfq_current_cuda_stream()));
-        window->host_barrier([this,&request,stage] {
-            const auto start=position(request);
-            try {
-                request.offloaded_kv->append(stage->raw);
-                auto* ids=stage->host_ids.data_ptr<int32_t>();
-                std::unordered_map<int32_t,int32_t> compact;
-                std::vector<int64_t> requested;
-                requested.reserve(stage->host_ids.numel());compact.reserve(stage->host_ids.numel());
-                for(int64_t i=0;i<stage->host_ids.numel();++i)if(ids[i]>=0) {
-                    auto [item,added]=compact.emplace(ids[i],int32_t(requested.size()));
-                    if(added)requested.push_back(ids[i]);ids[i]=item->second;
-                }
-                request.offloaded_kv->gather_into(requested,*stage->gather);
-                TYLOINFER_CUDA_CHECK(cudaMemcpyAsync(stage->ids.data_ptr(),ids,stage->ids.nbytes(),
-                    cudaMemcpyHostToDevice,mfq_current_cuda_stream()));
-            } catch(...) {request.offloaded_kv->truncate(start);throw;}
-        });
-        const auto rows=stage->gather->rows.size(0);
-        const auto& gathered=stage->gather->rows.dense();
+        const auto raw=::tyloi::cuda::cat({encode_key(p.key).reshape({tokens,key_row}),
+            encode_value(p.value).reshape({tokens,value_row})},1);
+        // Reuse the same bounded gather workspace across successive layers and draft widths.
+        const auto stage=::tyloi::cuda::ops::stage_selected_kv(*request.offloaded_kv,raw,selected,
+            8*columns,c_.kv_heads,key_width());
+        const auto rows=stage.rows.size(0);
+        const auto& gathered=stage.rows;
         auto flat=gathered.reshape({-1});
         auto keys=flat.narrow(0,0,rows*key_row).reshape({1,c_.kv_heads,rows,key_width()});
         auto values=flat.narrow(0,rows*key_row,rows*value_row).reshape({1,c_.kv_heads,rows,value_width()});
         if(!quantization_.enabled() && fused_projection_ && rotary_->fused() && (output_type==::tyloi::kFloat16 || output_type==::tyloi::kFloat32))
-            return mfq_qwen4_exp::sparse_gqa_attention_gate(p.query,keys,values,stage->ids,p.gate,output_type==::tyloi::kFloat16);
-        auto attended=attend(request,p.query,keys,values,stage->ids,rows);
+            return mfq_qwen4_exp::sparse_gqa_attention_gate(p.query,keys,values,stage.indices,p.gate,output_type==::tyloi::kFloat16);
+        auto attended=attend(request,p.query,keys,values,stage.indices,rows);
         return (attended.to(::tyloi::kFloat32)*::tyloi::cuda::sigmoid(p.gate.to(::tyloi::kFloat32))).to(output_type);
     }
     DenseTensor forward_offloaded(State& request, const DenseTensor& hidden,
@@ -1452,8 +1428,8 @@ void Qsa::prepare_graph(State& state, const Tensor& positions, std::int64_t capa
     impl_->core.prepare_graph(state.impl_->cache,
         positions.representation<DenseTensor>() ? positions.dense() : DenseTensor{}, capacity, pending_tokens, host_mode);
 }
-void Qsa::advance_graph(State& state, std::int64_t tokens, std::int64_t attention_rows) const {
-    impl_->core.advance_graph(state.impl_->cache, tokens, attention_rows);
+bool Qsa::advance_graph(State& state, std::int64_t tokens, std::int64_t attention_rows) const {
+    return impl_->core.advance_graph(state.impl_->cache, tokens, attention_rows);
 }
 void Qsa::truncate(State& state, std::int64_t keep) const { impl_->core.truncate(state.impl_->cache, keep); }
 std::vector<Tensor> Qsa::project_inputs(const Tensor& input) const {
@@ -1760,14 +1736,12 @@ const std::vector<Qsa::Graph::Row>& Qsa::Graph::rows() const {
     if (!impl_->admitted) throw std::logic_error("QSA graph plan is not admitted");
     return impl_->rows;
 }
-std::vector<Tensor> Qsa::Graph::storage() const {
-    std::vector<Tensor> result;
+std::vector<const DenseTensor*> Qsa::Graph::storage() const {
+    std::vector<const DenseTensor*> result;
     for (std::size_t i = 0; i < impl_->requests.size(); ++i) {
-        const auto kind = impl_->rows[i].pending_kind;
-        if (!kind) continue;
+        if (!impl_->rows[i].pending_kind) continue;
         for (const auto& layer : impl_->requests[i].layers)
-            for (auto& tensor : layer.second->impl_->cache.adaptive->graph_tensors(impl_->width(i), kind))
-                result.emplace_back(std::move(tensor));
+            layer.second->impl_->cache.adaptive->append_graph_tensors(impl_->width(i), result);
     }
     return result;
 }
@@ -1783,17 +1757,17 @@ void Qsa::Graph::activate_ram_cache(std::size_t replay_growth) const {
         }
     }
 }
-std::pair<int, std::vector<Tensor>> Qsa::Graph::pending(std::int64_t tokens, std::int64_t offset) const {
+std::pair<int, std::vector<const DenseTensor*>> Qsa::Graph::pending(std::int64_t tokens, std::int64_t offset) const {
     if (impl_->independent || impl_->requests.size() != 1) return {};
     int kind = 0;
-    std::vector<Tensor> result;
+    std::vector<const DenseTensor*> result;
     for (const auto& layer : impl_->requests.front().layers) {
         const auto& cache = layer.second->impl_->cache.adaptive;
         if (!cache) return {};
         const auto value = cache->device_graph_kind(tokens, offset);
         if (value < 1 || value > 3 || (kind && kind != value)) return {};
         kind = value;
-        for (auto& tensor : cache->graph_tensors(tokens, kind)) result.emplace_back(std::move(tensor));
+        cache->append_graph_tensors(tokens, result);
     }
     return {kind, std::move(result)};
 }

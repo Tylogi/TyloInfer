@@ -60,6 +60,7 @@ tyloi::engine::Metrics Model::metrics() const {
     result.emplace_back("ram_embedding_bytes", double(ram_embedding_bytes));
     if (decision || layer_stream) {
         result.emplace_back("ram_weight_bytes", double(ram_head_bytes) + (layer_stream ? double(layer_stream->host_bytes()) : 0.0));
+        result.emplace_back("file_layer_weight_bytes", layer_stream ? double(layer_stream->file_bytes()) : 0.0);
         result.emplace_back("layer_weight_buffer_bytes", layer_stream ? double(layer_stream->device_bytes()) : 0.0);
         result.emplace_back("jev_weights_streamed", double(bool(layer_stream)));
     }

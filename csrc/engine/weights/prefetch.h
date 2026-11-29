@@ -6,6 +6,8 @@
 
 namespace tyloi::weights {
 
+inline constexpr std::size_t row_prefetch_limit = 64u << 20;
+
 void submit_weight_prefetch(std::packaged_task<void()> job);
 
 // One request's immutable row reads share a worker submission. Each reader

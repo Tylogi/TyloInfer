@@ -17,6 +17,7 @@ bool tq_graph_supports_tokens(std::int64_t tokens) noexcept;
 // Three ordinary [experts, rows, columns] TQ tensors. Expert ID selects a row
 // range; each row retains its own bit width, scale and encoded data.
 struct TqMoeBanks {
+    static constexpr std::int64_t resident_view_rows = 8;
     std::shared_ptr<const tyloi::TqBank> gate, up, down;
     std::vector<tyloi::TensorParallelSlice> slices;
 

@@ -274,6 +274,10 @@ std::vector<std::pair<tyloi::Device, std::size_t>> State::growth_for(
         (input.confirmed > 0 && (input.confirmed >= tokens || batch != 1 || cache_pos == 0 ||
          input.positions || input.cache_positions)) || layers.size() != layout_.size())
         throw std::invalid_argument("invalid Qwen3.5 state growth");
+    const bool discard = input.discard_history;
+    if (discard && (cache_pos != 0 || input.confirmed || input.bidirectional_prefix < 0 ||
+            input.bidirectional_prefix > tokens))
+        throw std::invalid_argument("discarding history requires a fresh complete attention window");
     const auto multiply = [](std::size_t a, std::size_t b) {
         if (b && a > std::numeric_limits<std::size_t>::max() / b)
             throw std::overflow_error("Qwen3.5 state growth overflow");
@@ -297,7 +301,7 @@ std::vector<std::pair<tyloi::Device, std::size_t>> State::growth_for(
         if (found == scratch.end()) scratch.emplace_back(device, bytes);
         else found->second = std::max(found->second, bytes);
     };
-    if (paged_kv_) {
+    if (paged_kv_ && !discard) {
         if (shared_pages) shared_pages->emplace_back(&pages_, cache_pos + tokens);
         else
             for (const auto& [device, bytes] : paged_kv_->ensure_growth({{&pages_, cache_pos + tokens}}))
@@ -307,6 +311,12 @@ std::vector<std::pair<tyloi::Device, std::size_t>> State::growth_for(
         const auto& layout = layout_[i];
         const tyloi::Device device = layout.device;
         if (const auto* full = std::get_if<FullLayout>(&layout.attention)) {
+            if (discard) {
+                const auto capacity = kv_capacity_for(full->sliding, full->capacity, tokens, tokens);
+                need_scratch(device, tyloi::state::kv_bytes(batch, full->kv_heads, capacity,
+                    full->head_dim, full->sliding, full->dtype, full->quantization));
+                continue;
+            }
             if (paged_kv_) {
                 // Multi-token paged attention gathers the visible prefix before computing attention.
                 if (cache_pos>0 && tokens>1 && !full->quantization.enabled()) {
@@ -345,12 +355,15 @@ std::vector<std::pair<tyloi::Device, std::size_t>> State::growth_for(
             const auto state_bytes = tyloi::state::recurrent_layout(batch,
                 static_cast<std::int64_t>(width), linear.conv_kernel,
                 linear.value_heads, linear.value_dim, linear.value_dim, transposed_).bytes;
-            if (!state.mixer.defined()) add(device, state_bytes);
+            auto required = discard || !state.mixer.defined() ? state_bytes : 0;
             const auto& attention = std::get<Linear>(owner_->layers.at(i).weights).attention;
-            if (device.is_cuda() && tokens == 1 && attention.decode_window() && !state.mixer.decode_workspace()) {
+            if (device.is_cuda() && tokens == 1 && attention.decode_window() &&
+                    (discard || !state.mixer.decode_workspace())) {
                 const auto columns = multiply(linear.value_heads, sum(linear.value_dim, 1));
-                add(device, multiply(multiply(batch, columns), sizeof(float)));
+                required = sum(required, multiply(multiply(batch, columns), sizeof(float)));
             }
+            if (discard) need_scratch(device, required);
+            else if (required) add(device, required);
             if (input.confirmed > 0) {
                 add(device, state_bytes);
                 const auto rows = multiply(batch, tokens);
@@ -498,10 +511,16 @@ bool State::supports_text_session_state() const {
 }
 
 bool State::supports_paged_text_session_state() const {
+    if (hybrid_layout(*this))
+        return std::ranges::none_of(layout_, [](const Layout& layer) { return layer.device.is_cpu(); });
     if (!full_layout(*this)) return false;
     return std::all_of(layout_.begin(), layout_.end(), [](const Layout& layer) {
         return !std::get<FullLayout>(layer.attention).sliding;
     });
+}
+
+bool State::supports_host_text_session_state() const noexcept {
+    return supports_text_session_state();
 }
 
 TextSessionState State::capture_text_session_state(
@@ -525,13 +544,12 @@ TextSessionState State::capture_session(const std::vector<std::int64_t>& tokens,
     state.cache_pos = cache_pos;
     state.decode_position_delta = decode_position_delta;
     std::size_t paged_layer = 0;
-    const auto capture_full = [&](const FullLayout& full,
-                                  const tyloi::state::KvView& cache) {
+    const auto capture_full = [&](const tyloi::state::KvView& cache) {
         if (!cache.paged()) return capture_kv(cache, cache_pos, state.bytes, host);
         require_state(paged_kv_ != nullptr,
                       "Qwen paged KV cache has no owning pool");
         const auto [key, value] = paged_kv_->read(pages_, paged_layer++, cache_pos);
-        KvSnapshot saved{key, value, full.capacity, false};
+        KvSnapshot saved{key, value, cache_pos, false};
         if (host && key.device().is_cuda()) {
             saved.destination = key.device();
             saved.k = tyloi::ops::copy(key, Device(kCPU));
@@ -551,7 +569,7 @@ TextSessionState State::capture_session(const std::vector<std::int64_t>& tokens,
             const auto& cache = std::get<tyloi::state::KvView>(layers[index]);
             validate_cache_configuration(full, cache);
             tyloi::ops::DeviceScope guard(layout.device);
-            auto saved = capture_full(full, cache);
+            auto saved = capture_full(cache);
             validate_full_snapshot(layout, full, saved);
             validate_full_snapshot_length(saved, cache_pos);
             saved_layers.push_back(std::move(saved));
@@ -570,7 +588,7 @@ TextSessionState State::capture_session(const std::vector<std::int64_t>& tokens,
             const auto& cache = std::get<tyloi::state::KvView>(layers[index]);
             validate_cache_configuration(*full, cache);
             saved.kind = HybridBlockSessionStateKind::FullAttention;
-            saved.full_attention = capture_full(*full, cache);
+            saved.full_attention = capture_full(cache);
             validate_full_snapshot(layout, *full, saved.full_attention);
             validate_full_snapshot_length(saved.full_attention, cache_pos);
         } else {
@@ -584,6 +602,7 @@ TextSessionState State::capture_session(const std::vector<std::int64_t>& tokens,
             saved.convolution = capture_session_tensor(snapshot.convolution, host);
             saved.recurrent = capture_session_tensor(snapshot.recurrent, host);
             saved.transposed = snapshot.transposed;
+            saved.recurrent_destination = layout.device;
             state.bytes += session_tensor_bytes(saved.convolution);
             state.bytes += session_tensor_bytes(saved.recurrent);
         }
@@ -627,7 +646,8 @@ State::Restore State::prepare(const TextSessionState& state) const {
                 validate_full_snapshot(layout, *full, saved.full_attention);
                 validate_full_snapshot_length(saved.full_attention, state.cache_pos);
             } else {
-                if (saved.kind != HybridBlockSessionStateKind::Recurrent)
+                if (saved.kind != HybridBlockSessionStateKind::Recurrent ||
+                        (saved.recurrent_destination && *saved.recurrent_destination != layout.device))
                     throw CudaSessionStateError("Qwen hybrid recurrent layer changed");
                 validate_linear_snapshot(layout, std::get<LinearLayout>(layout.attention),
                                          tyloi::state::Recurrent::State{

@@ -70,14 +70,20 @@ void KvOffloadSequence::append(const Tensor& source) {
     }
 }
 
-void KvOffloadSequence::append_host(const Tensor& source) {
+bool KvOffloadSequence::supports_staged_host_append(ScalarType dtype) const {
+    return dtype == dtype_ && host_only();
+}
+
+void KvOffloadSequence::append_host(const Tensor& source, bool transferred_from_device) {
     if (source.device() != Device{kCPU, 0} || source.is_encoded() || source.scalar_type() != dtype_ ||
         source.dim() != 2 || source.size(1) != width_ || source.size(0) <= 0)
         throw std::invalid_argument("invalid host KV rows");
     if (host_only()) {
-        append_host_only(ops::contiguous(source), false);
+        append_host_only(ops::contiguous(source), transferred_from_device);
         return;
     }
+    if (transferred_from_device)
+        throw std::invalid_argument("staged KV rows require a host-only sequence");
     const auto device = store_->config().device;
     const auto bytes = std::size_t(width_) * scalar_size(dtype_);
     const auto chunk = std::max(block_rows_, int64_t(store_->config().buffer_bytes / bytes));

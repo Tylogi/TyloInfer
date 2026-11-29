@@ -55,6 +55,29 @@ DecisionSpec trained_spec(const std::vector<std::byte>& bytes) {
         spec.token_ids.push_back(token);
     }
     spec.temperature = temperature(config.value("temperature", 1.0));
+    if (const auto layout = config.find("prompt_layout"); layout != config.end() && !layout->is_null()) {
+        if (*layout != "header-v1") throw std::invalid_argument("unsupported decision prompt layout");
+        spec.question_header = true;
+    }
+    if (const auto table = config.find("temperature_by_questions"); table != config.end() && !table->is_null()) {
+        if (!table->is_object() || table->size() != 2 || !table->contains("max_questions") ||
+                !table->contains("temperature"))
+            throw std::invalid_argument("invalid decision question temperature table");
+        const auto& limits = table->at("max_questions");
+        const auto& values = table->at("temperature");
+        if (!limits.is_array() || !values.is_array() || values.size() != limits.size() + 1)
+            throw std::invalid_argument("invalid decision question temperature table");
+        std::size_t previous = 0;
+        for (std::size_t i = 0; i < limits.size(); ++i) {
+            if (!limits[i].is_number_integer() || limits[i].get<std::int64_t>() <= 0 ||
+                    limits[i].get<std::size_t>() <= previous)
+                throw std::invalid_argument("decision question temperature limits must increase");
+            previous = limits[i].get<std::size_t>();
+            spec.question_temperatures.emplace_back(previous, temperature(values[i].get<double>()));
+        }
+        spec.question_temperatures.emplace_back(std::numeric_limits<std::size_t>::max(),
+            temperature(values.back().get<double>()));
+    }
     spec.attention = attention(config.value("attention_mode", std::string("causal")));
     for (const auto* field : {"max_length", "validated_length"}) {
         const auto found = config.find(field);
@@ -68,6 +91,14 @@ DecisionSpec trained_spec(const std::vector<std::byte>& bytes) {
 }
 
 } // namespace
+
+double DecisionSpec::temperature_for(std::string_view primitive, std::size_t questions) const {
+    const auto bucket = std::ranges::lower_bound(question_temperatures, questions, {},
+        &std::pair<std::size_t, double>::first);
+    const auto base = bucket == question_temperatures.end() ? temperature : bucket->second;
+    const auto index = primitive == "score" ? 1 : primitive == "noul" ? 2 : 0;
+    return base * primitive_temperatures[index];
+}
 
 std::optional<DecisionSpec> decision_spec(const ModelSource& source) {
     if (source.has_asset(decision_config_asset))

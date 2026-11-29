@@ -1,8 +1,10 @@
 #include "engine/weights/source/files.h"
 
 #include "engine/io/async_range_reader.h"
+#include "engine/memory/host.h"
 #include "engine/weights/source/buffered.h"
 
+#include <cstdlib>
 #include <stdexcept>
 #include <utility>
 
@@ -12,6 +14,32 @@
 #endif
 
 namespace tyloi::source {
+
+ModelReadPolicy model_read_policy(const std::vector<std::filesystem::path>& files,
+        std::optional<FileReadMode> requested) {
+    if (requested) return {*requested};
+    const auto mode = model_file_read_mode();
+#ifdef _WIN32
+    const auto* explicit_mode = std::getenv("TYLOINFER_MODEL_FILE_IO");
+    if (!explicit_mode || !*explicit_mode) {
+        try {
+            auto room = sample_host_memory().available_host_bytes();
+            for (const auto& path : files) {
+                std::error_code error;
+                const auto bytes = std::filesystem::file_size(path, error);
+                if (error) break;
+                // Avoid populating a second copy in the file cache while
+                // the model's own weight backing is being materialized.
+                if (bytes > room) return {FileReadMode::Direct, true};
+                room -= bytes;
+            }
+        } catch (const std::runtime_error&) {}
+    }
+#else
+    (void)files;
+#endif
+    return {mode};
+}
 
 Files::Files(std::vector<std::filesystem::path> paths, FileReadMode mode)
     : paths_(std::move(paths)), mode_(mode) {

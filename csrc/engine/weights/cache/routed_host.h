@@ -33,14 +33,38 @@ inline std::size_t routed_startup_host_room(std::size_t process_limit) {
     return available - std::min(available, routed_host_reserve);
 }
 
+struct RoutedStartupHostSpace {
+    std::size_t available;
+    std::size_t reserve_shortfall;
+};
+
+inline RoutedStartupHostSpace routed_startup_host_space(std::size_t logical, std::size_t process_limit) {
+    const auto physical = routed_host_headroom(process_limit);
+    const auto reserve = std::min(physical, routed_host_reserve);
+    return {std::min(logical, physical - reserve), routed_host_reserve - reserve};
+}
+
 inline std::size_t routed_host_cache_budget(std::size_t configured, std::size_t process_limit) {
-    return configured ? configured : routed_host_headroom(process_limit) / 5 * 4;
+    return configured ? configured : routed_startup_host_room(process_limit);
+}
+
+// Scratch uploads hold their sources until DMA completes. A short-lived
+// prefill source can use free RAM without displacing decode sources.
+inline bool use_temporary_prefill_source(bool scratch_upload, std::size_t bytes, std::size_t process_limit) {
+    return scratch_upload && bytes <= routed_host_headroom(process_limit);
 }
 
 // Caller serializes allocation and trimming. Each block retains its backing
 // independently until the last transfer using it has completed.
 class RoutedPinnedHost {
 public:
+    std::size_t startup_room(int device, std::size_t budget, std::size_t process_limit,
+            std::size_t host_reserve = routed_host_reserve) const {
+        const auto free = free_bytes();
+        const auto growth = growth_failed_ ? 0 : growth_room(device, budget, process_limit, host_reserve);
+        return free + std::min(SIZE_MAX - free, growth);
+    }
+
     std::shared_ptr<MoePinnedExpertArena::Block> allocate(int device, std::size_t bytes,
             std::size_t budget, std::size_t process_limit, bool allow_growth,
             std::size_t host_reserve = routed_host_reserve) {
@@ -49,14 +73,9 @@ public:
         auto registration = cuda::try_host_registration();
         if (!registration.owns_lock()) return {};
 
-        const auto reserve = static_cast<std::size_t>(
-            cuda::options::moe_ram_pin_reserve_bytes().value_or(host_reserve));
-        const auto spare = cuda::routed_host_pinning_room(device, routed_host_headroom(process_limit), reserve);
-        const auto configured = cuda::options::moe_ram_pin_bytes().value_or(0);
-        if (configured > 0) budget = std::min(budget, static_cast<std::size_t>(configured));
         constexpr auto arena_bytes = std::size_t(64) << 20;
-        const auto capacity = std::min({std::max(arena_bytes, bytes),
-            budget - std::min(budget, reserved_), spare}) & ~std::size_t(15);
+        const auto capacity = std::min(std::max(arena_bytes, bytes),
+            growth_room(device, budget, process_limit, host_reserve)) & ~std::size_t(15);
         if (capacity < bytes) return {};
 
         const cuda::DeviceGuard target(device);
@@ -171,6 +190,17 @@ public:
     }
 
 private:
+    std::size_t growth_room(int device, std::size_t budget, std::size_t process_limit,
+            std::size_t host_reserve) const {
+        const auto configured = cuda::options::moe_ram_pin_bytes().value_or(0);
+        if (configured > 0) budget = std::min(budget, static_cast<std::size_t>(configured));
+        if (budget <= reserved_) return 0;
+        const auto reserve = static_cast<std::size_t>(
+            cuda::options::moe_ram_pin_reserve_bytes().value_or(host_reserve));
+        const auto spare = cuda::routed_host_pinning_room(device, routed_host_headroom(process_limit), reserve);
+        return std::min(budget - reserved_, spare);
+    }
+
     std::shared_ptr<MoePinnedExpertArena::Block> reuse(std::size_t bytes) {
         if (!bytes) return {};
         const auto revision = releases_->load(std::memory_order_acquire);

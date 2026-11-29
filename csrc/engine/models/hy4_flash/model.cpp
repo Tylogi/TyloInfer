@@ -8,12 +8,16 @@
 #include "engine/backends/cuda/kernels/ffn/independent_hc.h"
 #include "engine/backends/cuda/kernels/hy4_flash/attention.h"
 #include "engine/backends/cuda/executor/executor.h"
+#include "engine/backends/cuda/executor/graph/batch.h"
+#include "engine/backends/cuda/executor/graph/decode.h"
 #include "engine/backends/cuda/executor/kv/memory.h"
 #include "engine/backends/cuda/executor/options.h"
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/native/resident_allocations.h"
 #include "engine/backends/cuda/ops/attention/launch.h"
+#include "engine/backends/cuda/ops/ffn/graph.h"
 #include "engine/backends/cuda/ops/attention/kv/quantization.h"
+#include "engine/backends/cuda/ops/attention/kv/storage.h"
 #include "engine/backends/cuda/ops/norm/launch.h"
 #include "engine/backends/cuda/ops/projection/projection.h"
 #include "engine/backends/cuda/ops/qwen4_exp.h"
@@ -24,14 +28,17 @@
 #include "engine/models/source/model.h"
 #include "engine/generation/prefill/budget.h"
 #include "engine/state/kv/offload.h"
+#include "engine/state/kv/ring.h"
 #include "engine/weights/loader.h"
+#include "engine/weights/rows/source.h"
 
 #include <algorithm>
 #include <array>
 #include <bit>
 #include <cmath>
 #include <limits>
-#include <unordered_map>
+#include <map>
+#include <tuple>
 
 namespace tyloi::models::hy4_flash {
 namespace {
@@ -84,6 +91,7 @@ struct Verification {
 };
 
 struct Model;
+class ContinuousBatch;
 
 struct Request final : State {
     explicit Request(const Model&);
@@ -92,6 +100,7 @@ struct Request final : State {
     BatchGrowth growth(const Input&, const ForwardOptions&) const override;
     BatchGrowth growth_rows(std::int64_t count, std::int64_t tokens, std::int64_t reserve) const;
     void reset(std::int64_t count) override;
+    void release_graphs() override;
     bool speculating() const noexcept override { return verification.has_value(); }
     bool retains_partial_prefix(std::int64_t) const noexcept override { return speculating(); }
     void commit_speculative() override;
@@ -104,7 +113,8 @@ struct Request final : State {
     std::vector<Tensor*> graph_state() override { return {}; }
     bool supports_text_session_state() const override { return true; }
     bool supports_host_text_session_state() const noexcept override { return true; }
-    bool supports_paged_text_session_state() const override { return false; }
+    bool supports_paged_text_session_state() const override { return true; }
+    std::string session_cache_key() const override;
     TextSessionState capture_text_session_state(const std::vector<std::int64_t>&) const override;
     std::unique_ptr<Restore> prepare_restore(const TextSessionState&, const Mtp*) override;
     tyloi::engine::Metrics metrics() const override;
@@ -113,6 +123,7 @@ struct Request final : State {
     std::vector<Layer> layers;
     std::optional<Hash> hash;
     std::optional<Verification> verification;
+    std::shared_ptr<ContinuousBatch> decode_graphs;
     std::int64_t cursor = 0, batch = 0, position_delta = 0;
 };
 
@@ -127,6 +138,7 @@ struct Model final : CausalModel {
     std::vector<Block> blocks;
     std::shared_ptr<const Hash::Parameters> engram_parameters;
     ModelSource::TensorBatchReader read_engram;
+    bool parallel_engram_reads = false;
     std::unique_ptr<Dfly2> draft;
     std::shared_ptr<gpu::PackedKvAllocation> packed_kv;
     std::shared_ptr<state::KvOffloadStore> legacy_offload;
@@ -135,7 +147,10 @@ struct Model final : CausalModel {
     const auto& metadata() const { return config.metadata; }
     Info info() const override {
         auto result = model_info(metadata());
-        result.decode_graph = false;
+        result.decode_graph = !host_indexer();
+        result.graph = GraphOwner::model;
+        result.batch_graph_weights = GraphWeights::native;
+        result.batch_decode_graph = true;
         result.predictor_graph = draft != nullptr;
         result.streamed_kv = true;
         return result;
@@ -163,8 +178,8 @@ struct Model final : CausalModel {
     DenseTensor encode_kv(const DenseTensor& rows) const {
         return gpu::cuda_kv_encode_latent(rows, int(config.kv_rank), int(metadata().rotary_dim), latent_bits);
     }
-    DenseTensor decode_kv(const DenseTensor& rows) const {
-        return gpu::cuda_kv_decode_latent(rows, int(config.kv_rank), int(metadata().rotary_dim), latent_bits);
+    DenseTensor decode_kv(const DenseTensor& rows, const DenseTensor& lengths = {}) const {
+        return gpu::cuda_kv_decode_latent(rows, int(config.kv_rank), int(metadata().rotary_dim), latent_bits, lengths);
     }
     state::KvOffloadSequence sequence() const {
         return {offload(), stored_width(), config.group_size, kInt32};
@@ -182,6 +197,8 @@ struct Model final : CausalModel {
         return ops::slice(ops::project(hidden, head), -1, 0, metadata().vocab_size);
     }
     Tensor forward(Input, State&, const ForwardOptions&) const override;
+    StepSequence<Decoded> decode(Input, State&, const ForwardOptions&, const DecodeOptions&) const override;
+    StepSequence<Tensor> forward_pass(Input, State&, const ForwardOptions&, bool layer_boundaries, RouteRows = {}) const;
     std::unique_ptr<Batch> make_batch(const BatchConfig&) const override;
 };
 
@@ -211,9 +228,7 @@ void grow(DenseTensor& storage, std::int64_t batch, std::int64_t wanted, std::in
     auto grown = gpu::empty({batch, wanted, width}, options);
     if (storage.defined() && current > 0) {
         if (window > 0) {
-            const auto ids = gpu::arange(std::max(std::int64_t{0}, current - window + 1), current, options.dtype(kInt64));
-            grown.index_copy_(1, gpu::remainder(ids, wanted),
-                storage.index_select(1, gpu::remainder(ids, storage.size(1))));
+            grown = state::copy_ring_rows(grown, storage, 1, current, std::min(current, window - 1)).dense();
         } else {
             const auto length = std::min(current, storage.size(1));
             grown.narrow(1, 0, length).copy_(storage.narrow(1, 0, length));
@@ -236,8 +251,13 @@ Request::Request(const Model& owner) : model(owner), layers(owner.blocks.size())
     });
 }
 
+std::string Request::session_cache_key() const {
+    return std::string(";hy4-latent-v1=") + (model.offload() ? std::to_string(model.latent_bits) : "fp16");
+}
+
 void Request::reset(std::int64_t count) {
     if (count <= 0 || count > 65535) throw std::invalid_argument("invalid Hy4 batch");
+    release_graphs();
     if (count != batch) for (auto& layer : layers) layer = {};
     else for (auto& layer : layers) for (auto& sequence : layer.sequences) sequence.reset();
     if (hash) hash->reset(int(count));
@@ -416,6 +436,7 @@ TextSessionState Request::capture_text_session_state(const std::vector<std::int6
     result.cache_pos = cursor;
     result.decode_position_delta = position_delta;
     Snapshot saved;
+    saved.device = model.device;
     saved.layers.reserve(layers.size());
     const auto host = [&](const DenseTensor& value) -> Tensor {
         DenseTensor copied;
@@ -441,9 +462,17 @@ TextSessionState Request::capture_text_session_state(const std::vector<std::int6
             result.bytes += state.kv.nbytes();
         } else {
             state.kv_capacity = layer.kv.size(1);
-            state.kv = host(layer.kv.narrow(1, 0, block.attention == Block::sliding ? state.kv_capacity : cursor));
+            state.ring = block.attention == Block::sliding;
+            if (state.ring) {
+                state.kv_capacity = std::min(state.kv_capacity, model.config.window);
+                auto compact = gpu::zeros({1, state.kv_capacity, layer.kv.size(2)}, layer.kv.options());
+                compact = state::copy_ring_rows(compact, layer.kv, 1, cursor,
+                    std::min(cursor, state.kv_capacity)).dense();
+                state.kv = host(compact);
+            } else state.kv = host(layer.kv.narrow(1, 0, cursor));
         }
         if (block.attention == Block::indexed) {
+            state.index_group_size = model.config.group_size;
             state.index_capacity = layer.records.size(1);
             if (const auto records = cursor / model.config.group_size; records > 0)
                 state.records = host(layer.records.narrow(1, 0, records));
@@ -479,18 +508,21 @@ public:
             const auto streamed = model.offloaded(weights);
             const auto width = streamed ? model.stored_width() : latent_width(config);
             const auto dtype = streamed ? kInt32 : kFloat16;
-            if (layer.kv_capacity < length || layer.kv_capacity > meta.max_position_embeddings ||
+            if (layer.ring != (weights.attention == Block::sliding) ||
+                    layer.kv_capacity < length || layer.kv_capacity > meta.max_position_embeddings ||
                     layer.kv_capacity < std::min(position, weights.attention == Block::sliding ? config.window : position) ||
                     layer.kv_bits != (streamed ? model.latent_bits : 0) || !compatible(layer.kv, dtype, length, width))
                 throw std::invalid_argument("invalid Hy4 session KV layout");
             if (weights.attention == Block::indexed) {
                 const auto count = position / config.group_size;
-                if (layer.index_capacity < count || layer.index_capacity > index_capacity(config, meta.max_position_embeddings) ||
+                if (layer.index_group_size != config.group_size ||
+                        layer.index_capacity < count || layer.index_capacity > index_capacity(config, meta.max_position_embeddings) ||
                         (count ? !compatible(layer.records, kInt16, count, config.index_width + 2) : bool(layer.records)) ||
                         !compatible(layer.pending_values, kFloat32, config.group_size, config.index_width) ||
                         !compatible(layer.pending_logits, kFloat32, config.group_size, config.index_width))
                     throw std::invalid_argument("invalid Hy4 session IndexPool layout");
-            } else if (layer.records || layer.pending_values || layer.pending_logits || layer.index_capacity) {
+            } else if (layer.records || layer.pending_values || layer.pending_logits || layer.index_capacity ||
+                    layer.index_group_size) {
                 throw std::invalid_argument("unexpected Hy4 session IndexPool state");
             }
             if (bool(layer.selection) != weights.retain_selection || (layer.selection &&
@@ -549,6 +581,7 @@ public:
 
     std::vector<Tensor> storage() const override { return layer_storage(next_); }
     void publish() noexcept override {
+        request_.release_graphs();
         request_.layers = std::move(next_);
         request_.cursor = saved_.cache_pos;
         request_.position_delta = saved_.decode_position_delta;
@@ -646,7 +679,7 @@ DenseTensor select_groups(Layer& state, const Block& weights, const Model& model
     TYLOINFER_CUDA_CHECK(static_cast<cudaError_t>(tyloinfer::qsa::indexer_affine16_pack_at(
         complete.keys.data_ptr(), false, width, static_cast<std::int16_t*>(records_device), complete.record_positions.data_ptr(),
         true, int(complete.record_positions.numel()), int(width), int(batch * capacity), stream)));
-    if (start + tokens <= config.index_budget) return {};
+    if ((gpu::DecodeWindow::recording() ? planned : start + tokens) <= config.index_budget) return {};
     const auto heads = config.index_heads;
     const auto query = rotary(gpu::ops::project(low_query, weights.index_q).to(kFloat32).reshape({batch, tokens, heads, width}),
         positions, model.rope).transpose(1, 2);
@@ -719,19 +752,26 @@ AttentionProjection project_attention(const DenseTensor& input, const Block& wei
     const std::array shared{weights.q_a, weights.kv_a, weights.gate};
     auto projected = gpu::ops::project_group(input, shared);
     auto latent = rms_norm_cuda(projected[0].contiguous(), weights.q_norm, epsilon);
-    auto query = gpu::ops::project(latent, weights.q_b).to(kFloat32);
+    auto query = gpu::ops::project(latent, weights.q_b);
     return {std::move(latent), std::move(query), projected[1].to(kFloat32), gpu::sigmoid(projected[2])};
 }
 
 DenseTensor streamed_attention(Layer& layer, const Model& model, const Block& block,
         const DenseTensor& queries, const DenseTensor& rows, const DenseTensor& selection,
-        std::int64_t start, double scale) {
+        std::int64_t start, double scale, const DenseTensor& positions, std::int64_t planned) {
     auto& sequences = layer.sequences;
     const auto batch = rows.size(0);
     if (sequences.empty())
         for (int64_t i = 0; i < batch; ++i) sequences.push_back(model.sequence());
     if (sequences.size() != std::size_t(batch)) throw std::logic_error("invalid streamed KV batch");
     const auto encoded = model.encode_kv(rows);
+    if (gpu::DecodeWindow::recording() && batch == 1) {
+        const auto capacity = std::min(planned, selection.numel());
+        const auto stage = gpu::ops::stage_selected_kv(sequences.front(), encoded.select(0, 0), selection,
+            capacity, 1, 0, positions);
+        return kernels::selected_attention(queries, model.decode_kv(stage.rows).unsqueeze(0),
+            stage.indices, block.sinks, model.config.kv_rank, scale);
+    }
     for (int64_t i = 0; i < batch; ++i) {
         auto& part = sequences.at(i);
         if (part.position() > start) part.truncate(start);
@@ -759,7 +799,12 @@ DenseTensor streamed_attention(Layer& layer, const Model& model, const Block& bl
     return outputs.size() == 1 ? std::move(outputs.front()) : gpu::cat(outputs, 0);
 }
 
-DenseTensor attend(Layer& state, const Block& weights, const Model& model, const DenseTensor& input,
+struct LatentInputs {
+    DenseTensor query, rows, groups;
+    std::int64_t planned, window;
+};
+
+LatentInputs prepare_latent(Layer& state, const Block& weights, const Model& model, const DenseTensor& input,
         const AttentionProjection& projection,
         const DenseTensor& cache_positions, const DenseTensor& positions, std::int64_t start, std::int64_t reserve,
         Verification::Layer* journal) {
@@ -771,12 +816,12 @@ DenseTensor attend(Layer& state, const Block& weights, const Model& model, const
     const auto epsilon = meta.rms_norm_eps;
     const auto query = projection.query_b.reshape({batch, tokens, heads, meta.head_dim});
     const auto plain = meta.head_dim - meta.rotary_dim;
-    const auto q_rope = rotary(query.narrow(3, plain, meta.rotary_dim).contiguous(), positions, rope);
+    const auto q_rope = rotary(query.narrow(3, plain, meta.rotary_dim).to(kFloat32).contiguous(), positions, rope);
     const auto q_plain = query.narrow(3, 0, plain).transpose(1, 2).to(weights.key_b.scalar_type());
     const auto& packed = projection.kv;
     const auto k = rms_norm_cuda(packed.narrow(2, 0, config.kv_rank).contiguous(), weights.kv_norm, epsilon);
     const auto k_rope = rotary(packed.narrow(2, config.kv_rank, meta.rotary_dim).contiguous().unsqueeze(2), positions, rope).squeeze(1);
-    const auto rows = gpu::cat({k, k_rope}, -1).to(kFloat16).contiguous();
+    auto rows = gpu::cat({k, k_rope}, -1).to(kFloat16).contiguous();
     const bool stream = model.offloaded(weights);
     if (!stream) {
         const auto wanted = kv_capacity(model, weights, start, tokens, reserve);
@@ -784,26 +829,57 @@ DenseTensor attend(Layer& state, const Block& weights, const Model& model, const
         const auto slots = sliding ? gpu::remainder(cache_positions, state.kv.size(1)) : cache_positions;
         state.kv.index_copy_(1, slots, rows);
     }
-    const auto groups = weights.attention == Block::indexed ? select_groups(state, weights, model, input, projection.query_a,
-        cache_positions, positions, start, std::min(meta.max_position_embeddings, std::max(start + tokens, reserve)), journal) : DenseTensor{};
-    const auto q = gpu::cat({gpu::matmul(q_plain, weights.key_b.transpose(1, 2)).to(kFloat32), q_rope}, -1).contiguous();
+    const auto planned = std::min(meta.max_position_embeddings, std::max(start + tokens, reserve));
+    auto groups = weights.attention == Block::indexed ? ops::measure("prefill.index_pool", [&] {
+        return select_groups(state, weights, model, input, projection.query_a,
+            cache_positions, positions, start, planned, journal);
+    }) : DenseTensor{};
+    auto q = ops::measure("prefill.query_absorption", [&] {
+        return gpu::cat({gpu::matmul(q_plain, weights.key_b.transpose(1, 2)).to(kFloat16),
+            q_rope.to(kFloat16)}, -1).contiguous();
+    });
+    const auto span = gpu::DecodeWindow::recording() ? planned : start + tokens;
+    return {std::move(q), std::move(rows), std::move(groups), planned, sliding ? std::min(config.window, span) : span};
+}
+
+DenseTensor latent_readout(const Model& model, const Block& weights, const AttentionProjection& projection,
+        const DenseTensor& attended) {
+    const auto batch = attended.size(0), tokens = attended.size(1);
+    return ops::measure("prefill.value_projection", [&] {
+        return gpu::matmul(attended.transpose(1, 2).to(weights.value_b.scalar_type()), weights.value_b.transpose(1, 2))
+            .transpose(1, 2).reshape({batch, tokens, weights.heads * model.config.value_head_dim});
+    }) * projection.gate;
+}
+
+DenseTensor attend(Layer& state, const Block& weights, const Model& model, const DenseTensor& input,
+        const AttentionProjection& projection,
+        const DenseTensor& cache_positions, const DenseTensor& positions, std::int64_t start, std::int64_t reserve,
+        Verification::Layer* journal) {
+    const auto& config = model.config;
+    const auto latent = prepare_latent(state, weights, model, input, projection, cache_positions,
+        positions, start, reserve, journal);
     DenseTensor selection;
-    const auto window = sliding ? std::min(config.window, start + tokens) : start + tokens;
-    const auto scale = 1.0 / std::sqrt(double(meta.head_dim));
-    auto result = [&] {
-        if (!stream)
-            return kernels::latent_attention(q, state.kv, groups, cache_positions, weights.sinks, config.group_size,
-                window, sliding, config.keep_tail, config.kv_rank, scale, weights.retain_selection ? &selection : nullptr);
-        selection = kernels::latent_indices(q, groups, cache_positions, config.group_size, window, 0, config.keep_tail);
-        return streamed_attention(state, model, weights, q, rows, selection, start, scale);
-    }();
+    const auto scale = 1.0 / std::sqrt(double(model.metadata().head_dim));
+    auto result = ops::measure("prefill.latent_attention", [&] {
+        if (!model.offloaded(weights))
+            return kernels::latent_attention(latent.query, state.kv, latent.groups, cache_positions, weights.sinks,
+                config.group_size, latent.window, weights.attention == Block::sliding, config.keep_tail,
+                config.kv_rank, scale, weights.retain_selection ? &selection : nullptr);
+        selection = kernels::latent_indices(latent.query, latent.groups, cache_positions, config.group_size,
+            latent.window, 0, config.keep_tail);
+        return streamed_attention(state, model, weights, latent.query, latent.rows, selection,
+            start, scale, cache_positions, latent.planned);
+    });
     if (weights.retain_selection && selection.defined()) {
         if (journal) journal->selections = std::move(selection);
-        else state.selection = selection.narrow(1, tokens - 1, 1).contiguous().clone();
+        else {
+            // The selection is a replay output. Warmup must reserve its
+            // storage in the graph pool along with the other outputs.
+            const gpu::ResidentAllocationScope resident(!gpu::DecodeWindow::recording());
+            state.selection = selection.narrow(1, input.size(1) - 1, 1).contiguous().clone();
+        }
     }
-    result = gpu::matmul(result.transpose(1, 2).to(weights.value_b.scalar_type()), weights.value_b.transpose(1, 2))
-        .transpose(1, 2).reshape({batch, tokens, heads * config.value_head_dim});
-    return result * projection.gate;
+    return latent_readout(model, weights, projection, result);
 }
 
 auto mix(const Model& model, const DenseTensor& input, const Route& route) {
@@ -816,31 +892,19 @@ Tensor Model::normalize(const Tensor& hidden, std::int64_t, std::int64_t) const 
     return rms_norm_cuda(mix(*this, hidden.dense(), output_route).branch, output_norm, metadata().rms_norm_eps);
 }
 
-DenseTensor engram(const Model& model, const Engram& weights, const HashBatch& hashes, DenseTensor streams) {
-    const auto& config = *model.config.engram;
-    const auto batch = streams.size(0), tokens = streams.size(1), channels = streams.size(2), hidden = streams.size(3);
+struct EngramRows {
+    DenseTensor values, valid;
+};
+
+EngramRows read_engram(const Model& model, const Engram& weights, const HashBatch& hashes,
+        std::int64_t batch, std::int64_t tokens, const tyloi::weights::PackedRowRead* prefetched = nullptr) {
+    const auto width = std::size_t(model.config.engram->row_width);
     const auto* ids = hashes.layer_data(weights.slot);
     const auto count = std::size_t(batch * tokens) * hashes.columns;
-    const auto width = std::size_t(config.row_width);
-    if (count > std::numeric_limits<std::size_t>::max() / width)
-        throw std::overflow_error("Hy4 Engram packet is too large");
-    std::vector<std::byte> packed(count * width);
-    std::vector<ReadSpan> spans;
-    spans.reserve(count);
-    std::vector<std::size_t> source_rows(batch > 1 ? count : 0);
-    std::unordered_map<std::int64_t, std::size_t> first_rows;
-    if (!source_rows.empty()) first_rows.reserve(count);
-    for (std::size_t i = 0; i < count; ++i) {
-        if (ids[i] < 0) continue;
-        if (!source_rows.empty()) {
-            // A duplicate can reuse the decoded row of its first occurrence.
-            const auto [entry, first] = first_rows.try_emplace(ids[i], i);
-            source_rows[i] = entry->second;
-            if (!first) continue;
-        }
-        spans.push_back({std::uint64_t(ids[i]) * width, packed.data() + i * width, width});
-    }
-    if (!spans.empty()) model.read_engram(spans);
+    const auto offset = prefetched ? std::size_t(weights.slot) * count : 0;
+    const auto local = prefetched ? tyloi::weights::PackedRowRead{}
+        : tyloi::weights::read_packed_rows(model.read_engram, {ids, count}, width);
+    const auto& packet = prefetched ? *prefetched : local;
     static const auto e4m3 = [] {
         std::array<float, 256> values{};
         for (int i = 0; i < 256; ++i) {
@@ -852,27 +916,30 @@ DenseTensor engram(const Model& model, const Engram& weights, const HashBatch& h
         return values;
     }();
     const auto host = TensorOptions{}.device(kCPU).dtype(kFloat32).pinned_memory(true);
-    auto rows = gpu::empty({batch, tokens, hashes.columns, config.row_width}, host);
+    auto rows = gpu::empty({batch, tokens, hashes.columns, std::int64_t(width)}, host);
     auto* values = rows.data_ptr<float>();
     const auto decode = [](std::byte value) { return e4m3[std::to_integer<unsigned>(value)]; };
-    if (source_rows.empty()) {
-        std::transform(packed.begin(), packed.end(), values, decode);
-    } else {
-        for (std::size_t i = 0; i < count; ++i) {
-            auto* destination = values + i * width;
-            if (ids[i] >= 0 && source_rows[i] != i) {
-                std::copy_n(values + source_rows[i] * width, width, destination);
-            } else {
-                std::transform(packed.data() + i * width, packed.data() + (i + 1) * width, destination, decode);
-            }
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto row = packet.source_rows[offset + i];
+        auto* destination = values + i * width;
+        if (row >= offset && row < offset + i) {
+            std::copy_n(values + (row - offset) * width, width, destination);
+        } else {
+            const auto* encoded = packet.packed.data() + row * width;
+            std::transform(encoded, encoded + width, destination, decode);
         }
     }
     auto valid = gpu::empty({batch, tokens, 1, 1}, host);
     for (std::size_t i = 0; i < std::size_t(batch * tokens); ++i)
         valid.data_ptr<float>()[i] = ids[i * hashes.columns] >= 0 ? 1.f : 0.f;
+    return {rows.to(model.device), valid.to(model.device)};
+}
+
+DenseTensor engram(const Engram& weights, const EngramRows& rows, const DenseTensor& streams) {
+    const auto batch = streams.size(0), tokens = streams.size(1), channels = streams.size(2), hidden = streams.size(3);
     constexpr double epsilon = 1e-6;
-    rows = rows.to(model.device);
-    const auto normalized = rows * gpu::rsqrt(gpu::sum(rows * rows, -1, true) / rows.size(-1) + epsilon) * weights.lookup_norm;
+    const auto& values = rows.values;
+    const auto normalized = values * gpu::rsqrt(gpu::sum(values * values, -1, true) / values.size(-1) + epsilon) * weights.lookup_norm;
     const auto projected = gpu::ops::project(normalized.reshape({batch, tokens, -1}), weights.projection).to(kFloat32)
         .reshape({batch, tokens, channels + 1, hidden}) + weights.bias;
     const auto keys = projected.narrow(2, 0, channels).contiguous();
@@ -882,7 +949,7 @@ DenseTensor engram(const Model& model, const Engram& weights, const HashBatch& h
     const auto magnitude = gpu::sqrt(gpu::clamp_min(dot.abs(), epsilon));
     const auto sign = (dot >= 0.0).to(kFloat32) * 2.0 - 1.0;
     const auto scale = gpu::sigmoid(magnitude * sign) + weights.scale;
-    return streams + (signal * scale * valid.to(model.device)).to(streams.scalar_type());
+    return streams + (signal * scale * rows.valid).to(streams.scalar_type());
 }
 
 struct Lane {
@@ -890,49 +957,129 @@ struct Lane {
     DenseTensor cache_positions, rope_positions;
 };
 
-Tensor run_layers(const Model& model, DenseTensor streams, const Tensor& ids,
-        std::span<const Lane> lanes, const std::optional<HashBatch>& hashes, const ForwardOptions& options) {
+DenseTensor attend_streamed_rows(const Model& model, const Block& block, std::size_t index,
+        std::span<const Lane> lanes, const DenseTensor& input, const AttentionProjection& projection,
+        std::int64_t reserve) {
+    const auto& config = model.config;
+    std::vector<state::KvOffloadSequence*> sequences;
+    std::vector<DenseTensor> queries, rows, selections, positions;
+    sequences.reserve(lanes.size());
+    queries.reserve(lanes.size());
+    rows.reserve(lanes.size());
+    selections.reserve(lanes.size());
+    positions.reserve(lanes.size());
+    std::int64_t capacity = 0, columns = 0;
+    const auto tokens = input.size(1);
+    for (std::size_t i = 0; i < lanes.size(); ++i) {
+        const auto& lane = lanes[i];
+        auto& layer = lane.state->layers[index];
+        if (layer.sequences.empty()) layer.sequences.push_back(model.sequence());
+        auto* journal = lane.state->verification ? &lane.state->verification->layers.at(index) : nullptr;
+        auto latent = prepare_latent(layer, block, model, input.narrow(0, i, 1), projection.row(i),
+            lane.cache_positions, lane.rope_positions, lane.state->cursor, reserve, journal);
+        auto selected = kernels::latent_indices(latent.query, latent.groups, lane.cache_positions,
+            config.group_size, latent.window, 0, config.keep_tail);
+        columns = std::max(columns, selected.size(2));
+        capacity = std::max(capacity, std::min(latent.planned, selected.numel()));
+        if (block.retain_selection) {
+            if (journal) journal->selections = selected;
+            else layer.selection = selected.narrow(1, tokens - 1, 1).contiguous().clone();
+        }
+        sequences.push_back(&layer.sequences.front());
+        queries.push_back(std::move(latent.query));
+        rows.push_back(std::move(latent.rows));
+        selections.push_back(std::move(selected));
+        positions.push_back(lane.cache_positions.unsqueeze(0));
+    }
+    for (auto& selected : selections)
+        if (selected.size(2) < columns)
+            selected = gpu::cat({selected, gpu::full({1, tokens, columns - selected.size(2)}, -1,
+                selected.options())}, 2);
+    const auto encoded = model.encode_kv(gpu::cat(rows, 0));
+    const auto staged = gpu::ops::stage_selected_kv(sequences, encoded, gpu::cat(selections, 0), capacity,
+        1, 0, gpu::cat(positions, 0));
+    const auto attended = kernels::selected_attention(gpu::cat(queries, 0), model.decode_kv(staged.rows, staged.lengths),
+        staged.indices, block.sinks, config.kv_rank, 1.0 / std::sqrt(double(model.metadata().head_dim)));
+    return latent_readout(model, block, projection, attended);
+}
+
+DenseTensor run_layer(const Model& model, DenseTensor streams, const Tensor& ids,
+        std::span<const Lane> lanes, const std::optional<HashBatch>& hashes, const ForwardOptions& options,
+        std::size_t i, const EngramRows* staged = nullptr, const weights::PackedRowRead* prefetched = nullptr,
+        RouteRows routes = {}) {
     const auto batch = streams.size(0), tokens = streams.size(1), hidden = streams.size(3);
     const auto epsilon = model.metadata().rms_norm_eps;
-    for (std::size_t i = 0; i < model.blocks.size(); ++i) {
-        const auto& block = model.blocks[i];
-        if (block.engram.slot >= 0) streams = engram(model, block.engram, *hashes, std::move(streams));
+    const auto& block = model.blocks[i];
+    if (block.engram.slot >= 0) {
+        ops::ProfileRange profile("prefill.engram");
+        const auto rows = staged ? *staged : read_engram(model, block.engram, *hashes, batch, tokens, prefetched);
+        streams = engram(block.engram, rows, streams);
+        profile.finish();
+    }
+    {
+        ops::ProfileRange attention_profile("prefill.attention");
         const auto attention_mix = mix(model, streams, block.attention_route);
         const auto attention_in = rms_norm_cuda(attention_mix.branch, block.attention_norm, epsilon);
-        const auto projection = project_attention(attention_in, block, epsilon);
+        const auto projection = ops::measure("prefill.attention_projections", [&] {
+            return project_attention(attention_in, block, epsilon);
+        });
         DenseTensor attention;
         if (lanes.size() == 1) {
             const auto& lane = lanes.front();
             auto* journal = lane.state->verification ? &lane.state->verification->layers.at(i) : nullptr;
             attention = attend(lane.state->layers[i], block, model, attention_in, projection,
                 lane.cache_positions, lane.rope_positions, lane.state->cursor, options.kv_capacity, journal);
+        } else if (model.offloaded(block) && gpu::DecodeWindow::recording()) {
+            attention = attend_streamed_rows(model, block, i, lanes, attention_in, projection, options.kv_capacity);
         } else {
             std::vector<DenseTensor> rows;
             rows.reserve(lanes.size());
             for (std::size_t j = 0; j < lanes.size(); ++j) {
                 const auto& lane = lanes[j];
+                auto* journal = lane.state->verification ? &lane.state->verification->layers.at(i) : nullptr;
                 rows.push_back(attend(lane.state->layers[i], block, model, attention_in.narrow(0, j, 1),
-                    projection.row(j), lane.cache_positions, lane.rope_positions, lane.state->cursor, options.kv_capacity, nullptr));
+                    projection.row(j), lane.cache_positions, lane.rope_positions, lane.state->cursor, options.kv_capacity, journal));
             }
             attention = gpu::cat(rows, 0);
         }
         attention = rms_norm_cuda(gpu::ops::project(attention, block.output).contiguous(), block.attention_output_norm, epsilon);
         streams = gpu::independent_hc_merge(streams, attention.to(streams.scalar_type()).contiguous(), attention_mix.post);
-        const auto ffn_mix = mix(model, streams, block.ffn_route);
-        const auto row = rms_norm_cuda(ffn_mix.branch, block.ffn_norm, epsilon);
-        const auto flat = row.reshape({batch * tokens, hidden});
-        const auto projected = std::visit([&](const auto& ffn) {
-            using Kind = std::decay_t<decltype(ffn)>;
-            if constexpr (std::is_same_v<Kind, Moe>) return moe(ffn, flat, options.serial_experts, ids);
-            else return mlp(ffn, flat);
-        }, block.ffn).dense().reshape(row.sizes());
-        const auto ffn = rms_norm_cuda(projected.contiguous(), block.ffn_output_norm, epsilon);
-        streams = gpu::independent_hc_merge(streams, ffn.to(streams.scalar_type()).contiguous(), ffn_mix.post);
+        attention_profile.finish();
     }
+    ops::ProfileRange ffn_profile("prefill.ffn");
+    const auto ffn_mix = mix(model, streams, block.ffn_route);
+    const auto row = rms_norm_cuda(ffn_mix.branch, block.ffn_norm, epsilon);
+    const auto flat = row.reshape({batch * tokens, hidden});
+    const auto projected = std::visit([&](const auto& ffn) {
+        using Kind = std::decay_t<decltype(ffn)>;
+        if constexpr (std::is_same_v<Kind, Moe>) return moe(ffn, flat, options.serial_experts, ids, {}, routes);
+        else return mlp(ffn, flat);
+    }, block.ffn).dense().reshape(row.sizes());
+    const auto ffn = rms_norm_cuda(projected.contiguous(), block.ffn_output_norm, epsilon);
+    streams = gpu::independent_hc_merge(streams, ffn.to(streams.scalar_type()).contiguous(), ffn_mix.post);
+    ffn_profile.finish();
+    return streams;
+}
+
+Tensor run_layers(const Model& model, DenseTensor streams, const Tensor& ids,
+        std::span<const Lane> lanes, const std::optional<HashBatch>& hashes, const ForwardOptions& options,
+        std::span<const EngramRows> staged_engram = {}, RouteRows routes = {}) {
+    const auto batch = streams.size(0), tokens = streams.size(1);
+    for (std::size_t i = 0; i < model.blocks.size(); ++i)
+        streams = run_layer(model, std::move(streams), ids, lanes, hashes, options, i,
+            staged_engram.empty() ? nullptr : &staged_engram[i], nullptr, routes);
     return model.normalize(streams, batch, tokens);
 }
 
 Tensor Model::forward(Input input, State& state, const ForwardOptions& options) const {
+    auto pass = forward_pass(std::move(input), state, options, false);
+    auto step = pass.next();
+    if (!step.value) throw std::logic_error("Hy4 forward produced no output");
+    return std::move(*step.value);
+}
+
+StepSequence<Tensor> Model::forward_pass(Input input, State& state, const ForwardOptions& options,
+        bool layer_boundaries, RouteRows routes) const {
     auto* request = dynamic_cast<Request*>(&state);
     if (!request || &request->model != this) throw std::invalid_argument("Hy4 state belongs to another model");
     const auto [batch, tokens] = input.shape();
@@ -954,19 +1101,48 @@ Tensor Model::forward(Input input, State& state, const ForwardOptions& options) 
     auto streams = (input.embeddings ? input.embeddings : embedding(ops::copy(ids, device), options.primary)).dense().to(kFloat16)
         .unsqueeze(2).expand({batch, tokens, metadata().hc_mult, hidden}).contiguous();
     std::optional<HashBatch> hashes;
+    std::future<weights::PackedRowRead> pending;
     if (request->hash) {
         if (!ids) throw std::invalid_argument("Hy4 Engram requires token IDs");
         const auto host = (input.host_ids ? input.host_ids : ids).dense().to(Device{kCPU}, kInt64).contiguous();
         hashes = request->hash->forward(host.data_ptr<int64_t>(), int(batch), int(tokens), cursor);
+        if (parallel_engram_reads && tokens > 1)
+            pending = weights::prefetch_packed_rows(read_engram, hashes->values, config.engram->row_width);
     }
+    std::optional<weights::PackedRowRead> prefetched;
     const Lane lane{request, positions, rope_positions};
-    auto result = run_layers(*this, std::move(streams), ids, std::span{&lane, 1}, hashes, options);
+    for (std::size_t i = 0; i < blocks.size(); ++i) {
+        if (layer_boundaries) co_yield LayerEvent{LayerEvent::Phase::begin, LayerEvent::Mode::single};
+        if (blocks[i].engram.slot >= 0 && pending.valid()) prefetched = pending.get();
+        streams = run_layer(*this, std::move(streams), ids, std::span{&lane, 1}, hashes, options, i,
+            nullptr, prefetched ? &*prefetched : nullptr, routes);
+        if (layer_boundaries) co_yield LayerEvent{LayerEvent::Phase::end, LayerEvent::Mode::single};
+    }
+    auto result = normalize(streams, batch, tokens);
     if (input.raw_hidden) *input.raw_hidden = result;
     if (!input.positions || input.advance) request->advance(tokens);
-    return result;
+    co_yield std::move(result);
 }
 
 class ContinuousBatch final : public Batch {
+    struct GraphPlan : Plan {
+        std::vector<Request*> states;
+        std::int64_t reserve = 0, width = 1;
+        RouteRows routes;
+        std::vector<std::shared_ptr<tyloi::ops::KvGatherWorkspace>> gathers;
+    };
+    struct GraphOutput {
+        Decoded decoded;
+        std::vector<Verification> journals;
+        std::vector<std::pair<Layer*, DenseTensor>> selections;
+    };
+    struct GraphCell {
+        std::int64_t reserve = 0;
+        gpu::BatchDecodeInputs inputs;
+        std::vector<EngramRows> engram;
+        GraphOutput output;
+        std::unique_ptr<gpu::DecodeWindow> window;
+    };
     struct Row final : BatchState {
         explicit Row(const ContinuousBatch& owner) : request(owner.model_), owner(owner) {}
         State* target() noexcept override { return &request; }
@@ -989,6 +1165,14 @@ class ContinuousBatch final : public Batch {
         }
         BatchGrowth prefill_growth_bytes(std::int64_t tokens) const override {
             return request.growth_rows(1, tokens, owner.config_.forward.kv_capacity);
+        }
+        engine::PrefillWorkspaceBytes prefill_workspace_bytes(std::int64_t tokens) const override {
+            const auto& config = owner.model_.config;
+            const auto heads = *std::max_element(config.heads.begin(), config.heads.end());
+            const auto query_bytes = latent_width(config) * sizeof(std::uint16_t);
+            const auto output_bytes = config.kv_rank * sizeof(float);
+            const auto row_bytes = heads * std::max(query_bytes, output_bytes);
+            return {.contiguous_scratch = std::size_t(tokens) * row_bytes};
         }
 
         Request request;
@@ -1013,6 +1197,10 @@ public:
         return std::make_unique<Row>(*this);
     }
     bool supports_sessions() const noexcept override { return true; }
+    bool supports_mtp() const noexcept override { return bool(model_.draft); }
+    bool prefers_uniform_verification() const noexcept override { return config_.graph && !model_.host_indexer(); }
+    bool supports_decode_raw() const noexcept override { return true; }
+    bool supports_prefill_workspace_loan() const override { return true; }
     std::size_t prefill_row_bytes() const override { return model_.info().prefill_row_bytes; }
     StepSequence<std::vector<Decoded>> prefill(std::vector<BatchState*> states, std::vector<Tensor> ids) override {
         if (states.empty() || states.size() != ids.size()) throw std::invalid_argument("invalid Hy4 batch prompt");
@@ -1021,59 +1209,517 @@ public:
         for (std::size_t i = 0; i < states.size(); ++i) {
             Input input;
             input.ids = std::move(ids[i]);
-            const auto hidden = model_.forward(std::move(input), row(states[i]).request, config_.forward);
-            result.push_back({.hidden = ops::slice(hidden, 1, hidden.size(1)-1, hidden.size(1))});
+            auto pass = model_.forward_pass(std::move(input), row(states[i]).request, config_.forward, true);
+            while (auto step = pass.next()) {
+                if (step.layer) co_yield *step.layer;
+                else if (step.value) {
+                    const auto& hidden = *step.value;
+                    auto tail = ops::slice(hidden, 1, hidden.size(1) - 1, hidden.size(1));
+                    result.push_back({.hidden = tail, .raw = model_.draft ? tail : Tensor{}});
+                }
+            }
         }
         co_yield std::move(result);
     }
 
     Tensor decode(std::span<const BatchRow> rows, Tensor ids, const Tensor& host_ids) override {
-        const auto [batch, tokens] = Input{.ids = ids}.shape();
-        if (tokens != 1) throw std::invalid_argument("Hy4 batch decode requires one token per active row");
-        const auto device = model_.device;
-        const auto positions = TensorOptions{}.device(device).dtype(kInt64);
+        const auto states = active(rows);
+        const auto count = std::int64_t(states.size());
+        if (ids.dim() != 2 || ids.size(0) != count || ids.size(1) != 1)
+            throw std::invalid_argument("Hy4 batch decode requires one token per active row");
+        const auto options = TensorOptions{}.device(model_.device).dtype(kInt64);
         std::vector<Lane> lanes;
-        lanes.reserve(batch);
+        lanes.reserve(states.size());
+        for (auto* request : states) {
+            const auto slot = gpu::full({1}, request->cursor, options);
+            lanes.push_back({request, slot, request->position_delta ? slot + request->position_delta : slot});
+        }
+        const auto hashes = pack_hashes(states, host_ids ? host_ids : ops::copy(ids, Device{kCPU}));
+        auto hidden = evaluate(std::move(ids), lanes, hashes, config_.forward);
+        publish_raw(rows, hidden);
+        auto result = model_.logits(hidden, true, LogitPrecision::model);
+        for (auto* state : states) state->advance(1);
+        return ops::reshape(result, {count, -1});
+    }
+
+    StepSequence<std::unique_ptr<Plan>> plan(std::span<const BatchRow> rows, bool greedy) override {
+        auto job = plan_graph(rows, active(rows), greedy, 1);
+        while (auto step = job.next()) {
+            if (step.graph) co_yield *step.graph;
+            else if (step.value) co_yield std::move(*step.value);
+        }
+    }
+
+    StepSequence<std::unique_ptr<Plan>> plan_graph(std::span<const BatchRow> rows,
+            std::vector<Request*> states, bool greedy, std::int64_t width, RouteRows routes = {}) {
+        if (!config_.graph || model_.host_indexer() || !mfq_cuda_graph_capture_supported()) co_return;
+        if (states.empty()) co_return;
+        std::int64_t past = model_.metadata().max_position_embeddings, required = 0;
+        for (const auto& item : rows) if (item.eligible) {
+            const auto maximum = model_.metadata().max_position_embeddings;
+            required = std::max(required, item.position + std::min(item.remaining, maximum - item.position));
+            past = std::min(past, item.position);
+        }
+        const bool indexed = std::ranges::any_of(model_.blocks,
+            [](const auto& block) { return block.attention == Block::indexed; });
+        if (indexed && past + width <= model_.config.index_budget && required > model_.config.index_budget)
+            co_return;
+        auto reserved = ::decode_graph_bucket(required, model_.metadata().max_position_embeddings);
+        if (indexed && required <= model_.config.index_budget) reserved = std::min(reserved, model_.config.index_budget);
+        const auto cell = graphs_.find({width, greedy, routes.offset, routes.total});
+        const bool reuse = states_ == states && cell != graphs_.end() && cell->second.reserve == reserved &&
+            cell->second.window->matches(storage(states));
+        auto result = std::make_unique<GraphPlan>();
+        result->states = std::move(states);
+        result->reserve = reserved;
+        result->width = width;
+        result->routes = routes;
+        result->rebuild = !reuse;
+        if (!reuse) {
+            if (!batch_graph_has_runway(rows, config_.minimum)) co_return;
+            gpu::RoutedGraphRequirements experts;
+            for (const auto& block : model_.blocks) if (const auto* moe = std::get_if<Moe>(&block.ffn)) {
+                if (!gpu::routed_graph_requirements(moe->gate_up, moe->down, model_.device,
+                        result->states.size() * width, moe->top_k, 1, &experts)) co_return;
+            }
+            co_yield GraphRequest{GraphPhase::ready};
+            result->growth = gpu::DecodeWindow::fixed_growth(model_.device, false, false, 0);
+            const auto bytes = 3 * result->states.size() * width * sizeof(std::int64_t);
+            result->growth.emplace_back(model_.device, bytes + experts.peak_images);
+            result->growth.emplace_back(Device{kCPU}, bytes + experts.peak_images);
+            result->growth.insert(result->growth.end(), experts.tables.begin(), experts.tables.end());
+            for (const auto* state : result->states) {
+                const auto growth = state->growth_rows(1, width, reserved);
+                result->growth.insert(result->growth.end(), growth.begin(), growth.end());
+                for (const auto& layer : state->layers)
+                    for (const auto* tensor : {&layer.pending_values, &layer.pending_logits})
+                        if (tensor->defined()) result->growth.emplace_back(tensor->device(), tensor->nbytes());
+            }
+            if (const auto& store = model_.offload()) {
+                const auto encoded_width = model_.stored_width();
+                auto stage_bytes = std::size_t{0};
+                auto metadata_bytes = std::size_t{0};
+                std::vector<std::int64_t> staged_lengths;
+                for (const auto& block : model_.blocks) if (model_.offloaded(block)) {
+                    const auto columns = block.attention == Block::indexed ?
+                        std::min(reserved, model_.config.index_budget) : reserved;
+                    const auto slots = std::min(reserved, width * columns);
+                    stage_bytes = engine::prefill_budget_add(stage_bytes,
+                        (std::size_t(width * (encoded_width + columns)) + 1) * sizeof(std::int32_t));
+                    metadata_bytes = engine::prefill_budget_add(metadata_bytes,
+                        (std::size_t(width * columns) + 1) * sizeof(std::int32_t) + width * sizeof(std::int64_t));
+                    if (std::ranges::find(staged_lengths, slots) != staged_lengths.end()) continue;
+                    staged_lengths.push_back(slots);
+                    const auto rows = slots * std::ssize(result->states);
+                    const auto layout = state::KvOffloadStore::gather_layout(rows, encoded_width, kInt32);
+                    if (auto gather = store->find_graph_gather(layout)) {
+                        result->gathers.push_back(std::move(gather));
+                    } else {
+                        result->growth.emplace_back(model_.device, layout.gpu_bytes());
+                        result->growth.emplace_back(Device{kCPU}, layout.host_bytes());
+                    }
+                }
+                result->growth.emplace_back(model_.device, stage_bytes * result->states.size());
+                result->growth.emplace_back(Device{kCPU}, metadata_bytes * result->states.size());
+            }
+            result->restores_routed_on_install = true;
+        }
+        co_yield std::unique_ptr<Plan>(std::move(result));
+    }
+
+    StepSequence<std::optional<Tensor>> capture(std::span<const BatchRow> rows, const Tensor& host_ids,
+            bool greedy, const Plan& candidate) override {
+        if (active(rows) != static_cast<const GraphPlan&>(candidate).states)
+            throw std::logic_error("Hy4 graph membership changed before capture");
+        auto job = capture_graph(host_ids, greedy, candidate);
+        while (auto step = job.next()) {
+            if (step.graph) co_yield *step.graph;
+            else if (step.value) {
+                auto& result = *step.value;
+                publish_raw(rows, result.hidden);
+                co_yield std::optional<Tensor>(greedy ? std::move(result.ids) : std::move(result.logits));
+            }
+        }
+    }
+
+    StepSequence<Decoded> capture_graph(const Tensor& host_ids, bool greedy, const Plan& candidate) {
+        const auto& plan = static_cast<const GraphPlan&>(candidate);
+        const auto& states = plan.states;
+        const auto count = std::int64_t(states.size());
+        const auto width = plan.width, rows = count * width;
+        const bool verify = width > 1;
+        if (!host_ids.device().is_cpu() || host_ids.scalar_type() != kInt64 ||
+                host_ids.numel() != rows || !host_ids.dense().is_contiguous())
+            throw std::invalid_argument("invalid Hy4 graph token packet");
+        if (!stream_) stream_ = std::make_unique<gpu::DecodeStream>();
+        const auto consumer = gpu::current_stream(model_.device.index);
+        auto scope = stream_->enter();
+        const auto key = std::tuple{width, greedy, plan.routes.offset, plan.routes.total};
+        if (plan.rebuild) {
+            if (states_ != states) clear();
+            for (auto* state : states) prepare_state(*state, plan.reserve, width);
+            graphs_.erase(key);
+            if (plan.routes.total)
+                std::erase_if(graphs_, [&](const auto& entry) {
+                    return std::get<0>(entry.first) == width && std::get<3>(entry.first);
+                });
+            const auto live = storage(states);
+            std::erase_if(graphs_, [&](const auto& entry) { return !entry.second.window->matches(live); });
+            auto& cell = graphs_[key];
+            cell.reserve = plan.reserve;
+            cell.window = std::make_unique<gpu::DecodeWindow>(false, count > 1);
+            cell.window->set_profile_geometry(verify ? "hy4_verify" : "batch_decode", int(rows));
+            for (const auto& [other, entry] : graphs_) if (other != key) {
+                cell.window->share_pool(*entry.window);
+                break;
+            }
+            cell.window->prepare_pool();
+            cell.inputs.allocate(*cell.window, model_.device, rows);
+            states_ = states;
+        }
+        auto& cell = graphs_.at(key);
+        const auto* ids = host_ids.dense().data_ptr<std::int64_t>();
+        for (std::int64_t lane = 0; lane < count; ++lane) {
+            for (std::int64_t token = 0; token < width; ++token) {
+                const auto at = lane * width + token;
+                const auto position = states[lane]->position() + token;
+                cell.inputs.set(at, ids[at], position + states[lane]->position_delta, position + 1);
+            }
+        }
+        cell.inputs.upload();
+        std::vector<std::pair<Hash*, decltype(std::declval<Hash&>().snapshot())>> hashes;
+        for (auto* state : states) if (state->hash) hashes.emplace_back(&*state->hash, state->hash->snapshot());
+        try {
+            if (verify) for (auto* state : states) if (state->hash) state->hash->begin_speculative();
+            if (const auto packet = pack_hashes(states, host_ids, width)) {
+                if (cell.engram.empty()) cell.engram.resize(model_.blocks.size());
+                for (std::size_t i = 0; i < model_.blocks.size(); ++i) {
+                    const auto& block = model_.blocks[i];
+                    if (block.engram.slot < 0) continue;
+                    auto data = read_engram(model_, block.engram, *packet, count, width);
+                    auto& fixed = cell.engram[i];
+                    if (!fixed.values.defined()) fixed = std::move(data);
+                    else {
+                        fixed.values.copy_(data.values);
+                        fixed.valid.copy_(data.valid);
+                    }
+                }
+            }
+            if (!cell.window->valid()) {
+                struct SavedLayer {
+                    Layer* layer;
+                    DenseTensor values, logits, selection;
+                    std::vector<std::int64_t> positions;
+                };
+                std::vector<SavedLayer> saved;
+                for (auto* state : states) for (auto& layer : state->layers) {
+                    SavedLayer item{&layer, layer.pending_values.defined() ? layer.pending_values.clone() : DenseTensor{},
+                        layer.pending_logits.defined() ? layer.pending_logits.clone() : DenseTensor{}, layer.selection, {}};
+                    for (const auto& sequence : layer.sequences) item.positions.push_back(sequence.position());
+                    saved.push_back(std::move(item));
+                }
+                const auto restore = [&] {
+                    if (verify) for (auto* state : states) state->verification.reset();
+                    for (const auto& item : saved) {
+                        auto& layer = *item.layer;
+                        if (item.values.defined()) layer.pending_values.copy_(item.values);
+                        if (item.logits.defined()) layer.pending_logits.copy_(item.logits);
+                        layer.selection = item.selection;
+                        for (std::size_t i = 0; i < item.positions.size(); ++i)
+                            if (layer.sequences[i].position() > item.positions[i]) layer.sequences[i].truncate(item.positions[i]);
+                    }
+                };
+                auto recording = gpu::record_batch_forward(*cell.window, *stream_, scope, cell.output, [&] {
+                    const auto& data = cell.inputs.tensor().dense();
+                    const auto position = data.select(0, 1), slots = data.select(0, 2) - 1.0;
+                    std::vector<Lane> lanes;
+                    lanes.reserve(states.size());
+                    for (std::size_t i = 0; i < states.size(); ++i)
+                        lanes.push_back({states[i], slots.narrow(0, i * width, width),
+                            position.narrow(0, i * width, width)});
+                    auto options = config_.forward;
+                    options.kv_capacity = plan.reserve;
+                    if (verify) for (const auto& lane : lanes) {
+                        lane.state->verification = Verification{lane.state->cursor, lane.cache_positions,
+                            std::vector<Verification::Layer>(model_.blocks.size())};
+                    }
+                    GraphOutput result;
+                    result.decoded.hidden = evaluate(data.select(0, 0).reshape({count, width}),
+                        lanes, {}, options, cell.engram, plan.routes);
+                    auto logits = model_.logits(result.decoded.hidden, true, LogitPrecision::model);
+                    if (greedy) {
+                        result.decoded.ids = gpu::batch_graph_readout(ops::reshape(logits, {rows, -1}), true);
+                    } else {
+                        result.decoded.logits = verify ? std::move(logits) : ops::reshape(logits, {count, -1});
+                    }
+                    if (verify) for (auto* state : states)
+                        result.journals.push_back(std::move(*state->verification));
+                    for (auto* state : states) for (auto& layer : state->layers)
+                        if (layer.selection.defined()) result.selections.emplace_back(&layer, layer.selection);
+                    return result;
+                }, restore);
+                while (auto step = recording.next()) if (step.graph) co_yield *step.graph;
+                cell.window->retain(storage(states));
+                ++captures_;
+                scope.reset();
+                co_yield GraphRequest{GraphPhase::installed};
+                scope = stream_->enter();
+            }
+            cell.window->replay_to(*stream_, consumer);
+        } catch (...) {
+            for (auto& [hash, saved] : hashes) hash->restore(saved);
+            for (auto* state : states) for (auto& layer : state->layers)
+                for (auto& sequence : layer.sequences)
+                    if (sequence.position() > state->cursor) sequence.truncate(state->cursor);
+            clear();
+            throw;
+        }
+        for (const auto& [layer, selection] : cell.output.selections) layer->selection = selection;
+        if (verify) for (std::size_t i = 0; i < states.size(); ++i) {
+            auto& state = *states[i];
+            state.verification = cell.output.journals[i];
+            state.verification->start = state.cursor;
+        }
+        for (auto* state : states) state->advance(width);
+        ++replays_;
+        scope.reset();
+        auto result = cell.output.decoded;
+        result.initialized = plan.rebuild;
+        co_yield std::move(result);
+    }
+
+    StepSequence<std::vector<Decoded>> verify(std::vector<BatchState*> batch,
+            std::vector<Tensor> ids, std::span<const VerificationRow> window) override {
+        if (batch.empty() || batch.size() != ids.size() || batch.size() != window.size())
+            throw std::invalid_argument("invalid Hy4 verification batch");
+        std::vector<BatchRow> rows;
+        std::vector<std::int64_t> host;
+        const auto maximum = model_.metadata().max_position_embeddings;
+        for (std::size_t i = 0; i < batch.size(); ++i) {
+            auto& request = row(batch[i]).request;
+            if (request.cursor <= 0 || request.verification || ids[i].numel() <= 0 ||
+                    ids[i].numel() > maximum - request.cursor || ids[i].numel() != std::ssize(window[i].tokens))
+                throw std::invalid_argument("invalid Hy4 verification window");
+            rows.push_back({batch[i], 0, request.cursor, window[i].remaining, true, false});
+            host.insert(host.end(), window[i].tokens.begin(), window[i].tokens.end());
+        }
+
+        std::vector<Decoded> result;
+        const auto same_width = std::ranges::all_of(ids,
+            [&](const auto& item) { return item.numel() == ids.front().numel(); });
+        std::int64_t offset = 0;
+        for (std::size_t first = 0; first < rows.size();) {
+            const auto end = same_width ? rows.size() : first + 1;
+            const std::span group{rows.data() + first, end - first};
+            const auto width = ids[first].numel();
+            const auto count = std::int64_t(group.size());
+            const RouteRows routes = same_width ? RouteRows{} : RouteRows{offset, std::ssize(host)};
+            auto states = active(group);
+            ContinuousBatch* owner = this;
+            if (!same_width) {
+                auto& request = *states.front();
+                if (!request.decode_graphs) request.decode_graphs = std::make_shared<ContinuousBatch>(model_, config_);
+                owner = request.decode_graphs.get();
+            }
+            std::unique_ptr<Plan> plan;
+            auto planning = owner->plan_graph(group, std::move(states), false, width, routes);
+            while (auto step = planning.next()) {
+                if (step.graph) co_yield *step.graph;
+                else if (step.value) plan = std::move(*step.value);
+            }
+            if (plan) {
+                if (plan->rebuild) co_yield GraphRequest{GraphPhase::admit, nullptr, plan->growth};
+                auto tokens = same_width ? ops::tensor(host, Device{kCPU}) : ids[first];
+                auto graph = owner->capture_graph(tokens, false, *plan);
+                while (auto step = graph.next()) {
+                    if (step.graph) co_yield *step.graph;
+                    else if (step.value) {
+                        auto& output = *step.value;
+                        for (std::int64_t i = 0; i < count; ++i)
+                            result.push_back({.raw = ops::slice(output.hidden, 0, i, i + 1),
+                                .logits = ops::slice(output.logits, 0, i, i + 1), .initialized = output.initialized});
+                        if (width > 1) {
+                            ++verification_replays_;
+                            verification_tokens_ += count * width;
+                            if (count > 1) ++joint_verification_replays_;
+                        }
+                    }
+                }
+            } else {
+                clear();
+                if (owner != this) owner->clear();
+                std::size_t workspace = 0;
+                for (auto i = first; i < end; ++i)
+                    workspace = std::max(workspace, batch[i]->prefill_workspace_bytes(width).contiguous_scratch);
+                BatchGrowth growth{{model_.device, workspace}};
+                co_yield GraphRequest{GraphPhase::admit, nullptr, std::move(growth)};
+                auto fallback_offset = offset;
+                for (auto i = first; i < end; ++i) {
+                    auto& request = row(batch[i]).request;
+                    Input input{.ids = ops::copy(ids[i], model_.device), .confirmed = width > 1 ? 1 : 0, .host_ids = ids[i]};
+                    auto pass = model_.forward_pass(std::move(input), request, config_.forward, true,
+                        {fallback_offset, std::ssize(host)});
+                    while (auto step = pass.next()) {
+                        if (step.layer) co_yield *step.layer;
+                        else if (step.value) {
+                            auto logits = model_.logits(*step.value, true, LogitPrecision::model);
+                            result.push_back({.raw = std::move(*step.value), .logits = std::move(logits)});
+                        }
+                    }
+                    fallback_offset += width;
+                }
+            }
+            if (result.size() != end) throw std::logic_error("Hy4 verification returned an invalid row count");
+            offset += count * width;
+            first = end;
+        }
+        co_yield std::move(result);
+    }
+
+    void release(BatchState& state) override {
+        if (std::ranges::find(states_, &row(&state).request) != states_.end()) clear();
+    }
+    void clear() override {
+        graphs_.clear();
+        states_.clear();
+    }
+    tyloi::engine::Metrics metrics() const override {
+        return {{"continuous_batching_cuda_graph_captures", double(captures_)},
+            {"continuous_batching_cuda_graph_replays", double(replays_)},
+            {"continuous_batching_mtp_target_graph_replays", double(verification_replays_)},
+            {"continuous_batching_mtp_target_graph_tokens", double(verification_tokens_)},
+            {"continuous_batching_mtp_joint_target_graph_replays", double(joint_verification_replays_)}};
+    }
+
+private:
+    static void publish_raw(std::span<const BatchRow> rows, const Tensor& hidden) {
+        std::int64_t index = 0;
+        for (const auto& row : rows) if (row.eligible) {
+            if (row.raw_output) *row.raw_output = ops::slice(hidden, 0, index, index + 1);
+            ++index;
+        }
+    }
+    std::vector<Request*> active(std::span<const BatchRow> rows) const {
+        std::vector<Request*> result;
         for (const auto& item : rows) if (item.eligible) {
             auto& request = row(item.state).request;
             if (request.position() != item.position || request.batch != 1)
                 throw std::invalid_argument("Hy4 batch decode row has a different position");
-            const auto slot = gpu::full({1}, request.cursor, positions);
-            lanes.push_back({&request, slot, request.position_delta ? slot + request.position_delta : slot});
+            result.push_back(&request);
         }
-        if (lanes.size() != std::size_t(batch)) throw std::invalid_argument("Hy4 active row count check failed");
-        std::optional<HashBatch> hashes;
-        if (model_.engram_parameters) {
-            const auto host = (host_ids ? host_ids : ids).dense().to(Device{kCPU}, kInt64).contiguous();
-            for (std::int64_t i = 0; i < batch; ++i) {
-                const auto item = lanes[i].state->hash->forward(host.data_ptr<int64_t>() + i, 1, 1,
-                    lanes[i].state->position());
-                if (!hashes) {
-                    hashes.emplace(HashBatch{int(batch), 1, item.layers, item.columns});
-                    hashes->values.resize(std::size_t(batch) * item.layers * item.columns);
-                }
-                for (int layer = 0; layer < item.layers; ++layer)
-                    std::copy_n(item.layer_data(layer), item.columns,
-                        hashes->values.data() + (std::size_t(layer) * batch + i) * item.columns);
+        return result;
+    }
+    static std::vector<Tensor> storage(const std::vector<Request*>& states) {
+        std::vector<Tensor> result;
+        for (const auto* state : states) for (const auto& layer : state->layers)
+            for (const auto* tensor : {&layer.kv, &layer.records, &layer.pending_values, &layer.pending_logits})
+                if (tensor->defined()) result.emplace_back(*tensor);
+        return result;
+    }
+    void prepare_state(Request& state, std::int64_t planned, std::int64_t tokens) const {
+        const auto& config = model_.config;
+        const auto options = TensorOptions{}.device(model_.device).dtype(kFloat16);
+        for (std::size_t i = 0; i < model_.blocks.size(); ++i) {
+            const auto& block = model_.blocks[i];
+            auto& layer = state.layers[i];
+            if (!model_.offloaded(block))
+                grow(layer.kv, 1, kv_capacity(model_, block, state.cursor, tokens, planned), latent_width(config),
+                    options, state.cursor, block.attention == Block::sliding ? config.window : 0);
+            else if (layer.sequences.empty()) layer.sequences.push_back(model_.sequence());
+            if (block.attention != Block::indexed) continue;
+            grow_index(layer, model_, 1, index_capacity(config, planned), state.cursor / config.group_size);
+            if (!layer.pending_values.defined()) {
+                const gpu::ResidentAllocationScope resident;
+                layer.pending_values = gpu::zeros({1, config.group_size, config.index_width}, options.dtype(kFloat32));
+                layer.pending_logits = gpu::zeros({1, config.group_size, config.index_width}, options.dtype(kFloat32));
             }
         }
-        const auto hidden = model_.metadata().hidden_size;
-        auto streams = model_.embedding(ids, config_.forward.primary).dense().to(kFloat16).unsqueeze(2)
-            .expand({batch, 1, model_.metadata().hc_mult, hidden}).contiguous();
-        auto result = run_layers(model_, std::move(streams), ids, lanes, hashes, config_.forward);
-        for (const auto& lane : lanes) lane.state->advance(1);
-        return ops::reshape(model_.logits(result, true, LogitPrecision::model), {batch, -1});
     }
-
-    StepSequence<std::unique_ptr<Plan>> plan(std::span<const BatchRow>, bool) override { co_return; }
-    StepSequence<std::optional<Tensor>> capture(std::span<const BatchRow>, const Tensor&, bool, const Plan&) override { co_return; }
-    void clear() override {}
-    tyloi::engine::Metrics metrics() const override { return {}; }
-
-private:
+    std::optional<HashBatch> pack_hashes(const std::vector<Request*>& states, const Tensor& host_ids,
+                                        std::int64_t tokens = 1) const {
+        const auto batch = std::int64_t(states.size());
+        std::optional<HashBatch> hashes;
+        if (model_.engram_parameters) {
+            const auto host = host_ids.dense();
+            for (std::int64_t i = 0; i < batch; ++i) {
+                const auto item = states[i]->hash->forward(host.data_ptr<int64_t>() + i * tokens, 1, int(tokens),
+                    states[i]->position());
+                const auto columns = tokens * item.columns;
+                if (!hashes) {
+                    hashes.emplace(HashBatch{int(batch), int(tokens), item.layers, item.columns});
+                    hashes->values.resize(std::size_t(batch) * item.layers * columns);
+                }
+                for (int layer = 0; layer < item.layers; ++layer)
+                    std::copy_n(item.layer_data(layer), columns,
+                        hashes->values.data() + (std::size_t(layer) * batch + i) * columns);
+            }
+        }
+        return hashes;
+    }
+    Tensor evaluate(Tensor ids, std::span<const Lane> lanes, const std::optional<HashBatch>& hashes,
+            const ForwardOptions& options, std::span<const EngramRows> staged = {}, RouteRows routes = {}) const {
+        const auto batch = std::int64_t(lanes.size());
+        const auto hidden = model_.metadata().hidden_size, tokens = ids.size(1);
+        auto streams = model_.embedding(ids, options.primary).dense().to(kFloat16).unsqueeze(2)
+            .expand({batch, tokens, model_.metadata().hc_mult, hidden}).contiguous();
+        return run_layers(model_, std::move(streams), ids, lanes, hashes, options, staged, routes);
+    }
     const Model& model_;
     BatchConfig config_;
+    std::unique_ptr<gpu::DecodeStream> stream_;
+    std::vector<Request*> states_;
+    std::map<std::tuple<std::int64_t, bool, std::int64_t, std::int64_t>, GraphCell> graphs_;
+    std::uint64_t captures_ = 0, replays_ = 0;
+    std::uint64_t verification_replays_ = 0, verification_tokens_ = 0, joint_verification_replays_ = 0;
+
 };
+
+void Request::release_graphs() { decode_graphs.reset(); }
+
+StepSequence<Decoded> Model::decode(Input input, State& value, const ForwardOptions& forward,
+                                    const DecodeOptions& options) const {
+    auto* state = dynamic_cast<Request*>(&value);
+    if (!state || &state->model != this || !options.enabled || !input.ids ||
+            !input.ids.is_cuda() || input.positions || input.cache_positions || input.lengths ||
+            input.suffix || state->cursor <= 0 || state->batch != 1 || state->verification)
+        co_return;
+    const auto [batch, width] = input.shape();
+    const auto limit = metadata().max_position_embeddings;
+    if (batch != 1 || width < 1 || width > limit - state->cursor ||
+            (width == 1 ? input.confirmed != 0 :
+                !draft || input.confirmed != 1 || width > draft->maximum_draft_depth() + 1))
+        co_return;
+    if (!state->decode_graphs) {
+        BatchConfig config;
+        config.slots = 1;
+        config.graph = true;
+        config.forward = forward;
+        state->decode_graphs = std::make_shared<ContinuousBatch>(*this, config);
+    }
+    const auto end = std::clamp(options.reserve_until, state->cursor + width, limit);
+    const bool greedy = width == 1 && (options.projection == DecodeOptions::Projection::greedy ||
+        options.readout == DecodeOptions::Readout::greedy);
+    const std::array<BatchRow, 1> rows{{{nullptr, 0, state->cursor, end - state->cursor, true, greedy}}};
+    auto owner = state->decode_graphs;
+    std::unique_ptr<Batch::Plan> plan;
+    auto planning = owner->plan_graph(rows, {state}, greedy, width);
+    while (auto step = planning.next()) {
+        if (step.graph) co_yield *step.graph;
+        else if (step.value) plan = std::move(*step.value);
+    }
+    if (!plan) co_return;
+    auto host = ops::contiguous(ops::cast(input.host_ids ? input.host_ids :
+        ops::copy(input.ids, Device{kCPU}), kInt64));
+    auto graph = owner->capture_graph(host, greedy, *plan);
+    while (auto step = graph.next()) {
+        if (step.graph) co_yield *step.graph;
+        else if (step.value) {
+            auto& result = *step.value;
+            if (input.raw_hidden) result.raw = ops::clone(result.hidden);
+            co_yield std::move(result);
+        }
+    }
+}
 
 std::unique_ptr<Batch> Model::make_batch(const BatchConfig& config) const {
     return std::make_unique<ContinuousBatch>(*this, config);
@@ -1161,6 +1807,7 @@ void load_engram(Model& model, const ModelSource& source, const EngramConfig& co
             table->nbytes / std::uint64_t(config.row_width) != std::uint64_t(table->shape->at(0)))
         throw std::invalid_argument("Hy4 FP8 Engram table has an incompatible shape");
     model.read_engram = source.mapped_tensor_batch_reader(name);
+    model.parallel_engram_reads = bool(model.read_engram) || source.supports_parallel_tensor_reads();
     if (!model.read_engram) model.read_engram = source.tensor_batch_reader(name);
     if (!model.read_engram) throw std::invalid_argument("Hy4 Engram requires row-addressable weights");
     auto parameters = std::make_shared<Hash::Parameters>();

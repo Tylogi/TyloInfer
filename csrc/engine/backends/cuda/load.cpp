@@ -102,7 +102,7 @@ std::unique_ptr<engine::Engine> load_native_engine(tyloi::engine::EngineOptions 
         root->profiler().enabled = false;
         {
             auto outer_scope = root->enter(load.layer_placement.primary_device());
-            weights->begin_load();
+            weights->begin_load(load.cache.adapt);
             if (load.cache_bytes) {
                 weights->configure(load.cache_bytes, load.cache, load.weights.preload, load.cache_profile);
                 if (!load.cache_profile.empty() && !weights->empty())
@@ -251,6 +251,7 @@ std::unique_ptr<engine::Engine> load_native_engine(tyloi::engine::EngineOptions 
                 kv_key += ";qsa-ram-session-v3=" + std::to_string(*kv_policy.qsa_ram_bits) +
                     (kv_policy.qsa_fixed_precision ? "-fixed" : "");
             if (const auto* draft = model->predictor()) kv_key += draft->session_cache_key();
+            kv_key += state->session_cache_key();
             const bool separate = separate_memory(load.layer_placement.primary_device());
             if (separate)
                 config.prefix_cache.hot_bytes = engine::environment_uint64(

@@ -68,7 +68,7 @@ protected:
     bool ready() const override { return ready_; }
     bool can_batch(const EngineRequest&) const override { return true; }
     std::unique_ptr<tyloi::Executor::Scope> enter() override { return {}; }
-    void execute(const std::vector<RequestId>&) override {}
+    void execute(const std::vector<RequestId>&) override { ++executions_; }
     void unload_model() override {
         assert(live_ == 0);
         ready_ = false;
@@ -88,7 +88,12 @@ protected:
         }};
         if (id == "invalid") throw InferenceInputError(InferenceInputErrorCode::Invalid, "test invalid input");
         if (id == "backend-error") throw std::runtime_error("test backend failed");
-        co_yield PrefillProgress{{item.input.prompt.size(), 2.0, 0.0, 2.0}};
+        const bool first_delta_ready = id == "ready-first-delta";
+        const auto prefill_execution = executions_;
+        co_yield PrefillProgress{{item.input.prompt.size(), 2.0, 0.0, 2.0}, false, first_delta_ready};
+        if (first_delta_ready) {
+            assert(executions_ == prefill_execution && output.metrics.saw_prefill);
+        }
         if (id.starts_with("wait")) {
             while (!output.stopped()) co_yield StepState::waiting;
         } else {
@@ -117,6 +122,7 @@ private:
     std::atomic<int> context_;
     std::atomic<bool> ready_{true};
     std::atomic<int> live_{0}, released_{0};
+    std::uint64_t executions_ = 0;
     std::uint64_t sessions_ = 3;
     std::jthread reloader_;
 };
@@ -150,8 +156,9 @@ void check_engine_lifecycle() {
     assert(std::get<Failed>(invalid.back().data).code == "invalid_request");
     assert(first.status().healthy && first.released() == 1);
 
-    const auto normal = finish(first.submit(request("ordinary")));
-    assert(std::holds_alternative<PrefillProgress>(normal.front().data));
+    const auto normal = finish(first.submit(request("ready-first-delta")));
+    assert(normal.size() >= 3 && std::holds_alternative<PrefillProgress>(normal.front().data));
+    assert(std::get<OutputDelta>(normal[1].data).token_ids == std::vector<std::int64_t>{10});
     const auto& result = std::get<Completed>(normal.back().data);
     assert((result.finish_reason == "length" && result.usage.completion_tokens == 2 && result.metrics.prefill_tokens == 5));
     assert(first.released() == 2 && first.live() == 0);

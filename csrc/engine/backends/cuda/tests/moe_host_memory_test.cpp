@@ -10,6 +10,20 @@ void require(bool value, const char* message) {
     if (!value) throw std::runtime_error(message);
 }
 
+struct CacheProbe : tyloi::HostCache {
+    std::size_t reclaim(std::size_t) override { ++general_calls; return 0; }
+    int general_calls = 0;
+};
+
+struct DuplicateProbe : CacheProbe {
+    std::size_t reclaim_duplicates(std::size_t requested) override {
+        ++duplicate_calls;
+        return std::min(requested, released_bytes);
+    }
+    static constexpr std::size_t released_bytes = 4096;
+    int duplicate_calls = 0;
+};
+
 } // namespace
 
 int main() {
@@ -31,6 +45,19 @@ int main() {
             "preload must fit the complete routed expert set in host RAM");
         require(!moe_preload_fits_host(10ull << 30, 9ull << 30),
             "preload must not assume only cold experts occupy host RAM");
+
+        const auto ordinary = std::make_shared<CacheProbe>();
+        const auto duplicate = std::make_shared<DuplicateProbe>();
+        tyloi::register_host_cache(ordinary);
+        tyloi::register_host_cache(duplicate);
+        tyloi::register_host_cache(duplicate);
+        require(tyloi::reclaim_host_duplicates(0) == 0 && duplicate->duplicate_calls == 0,
+            "no host pressure must leave registered caches alone");
+        const auto released = tyloi::reclaim_host_duplicates(std::numeric_limits<std::size_t>::max());
+        require(released == DuplicateProbe::released_bytes && duplicate->duplicate_calls == 1,
+            "duplicate reclamation must count only released backing once");
+        require(!ordinary->general_calls && !duplicate->general_calls,
+            "duplicate-only reclamation must preserve unique cache data");
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

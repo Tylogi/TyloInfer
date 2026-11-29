@@ -6,6 +6,8 @@
 #include <vector>
 
 ::tyloi::DenseTensor rms_norm_cuda(::tyloi::DenseTensor x, ::tyloi::DenseTensor weight, double eps);
+::tyloi::DenseTensor rms_norm_concat_pair_cuda(const ::tyloi::DenseTensor& left,
+    const ::tyloi::DenseTensor& right, const ::tyloi::DenseTensor& weight, double eps);
 ::tyloi::DenseTensor rms_norm_offset_cuda(::tyloi::DenseTensor x, ::tyloi::DenseTensor weight, double eps, double weight_offset);
 ::tyloi::DenseTensor rms_norm_f16_cuda(::tyloi::DenseTensor x, ::tyloi::DenseTensor weight, double eps,
                                 double weight_offset);

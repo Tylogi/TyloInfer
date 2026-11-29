@@ -99,21 +99,8 @@ public:
         keys_.reserve(payload.size());
         values_.reserve(payload.size());
         for (const auto& block : payload) {
-            for (const auto& [source, destination] : {
-                    std::pair{&block.k, &keys_}, std::pair{&block.v, &values_}}) {
-                auto ring = ops::empty({model.config.window, model.config.kv_heads, model.config.dimension},
-                    TensorOptions().device(device).dtype(ring_dtype(model)));
-                auto target = ops::transpose(ops::reshape(ring,
-                    {1, model.config.window, model.config.kv_heads, model.config.dimension}), 1, 2);
-                Tensor staged = *source;
-                if (source->device().is_cpu()) {
-                    staged = ops::empty(source->dense().sizes(), TensorOptions().device(device).dtype(source->scalar_type()));
-                    ops::copy_into(staged, *source);
-                    staging_.push_back(staged);
-                }
-                ops::copy_into(target, staged);
-                destination->push_back(ring.dense());
-            }
+            keys_.push_back(stage_token_major_kv(block.k, block.capacity, device, ring_dtype(model), staging_));
+            values_.push_back(stage_token_major_kv(block.v, block.capacity, device, ring_dtype(model), staging_));
         }
         if (saved_.last_target_hidden.device().is_cpu()) {
             hidden_ = ops::empty(saved_.last_target_hidden.dense().sizes(),
@@ -224,6 +211,16 @@ int Draft::maximum_draft_depth() const noexcept {
 
 MtpSessionState Draft::capture_session_state(const MtpState& value, std::int64_t target_position,
         const Tensor& hidden) const {
+    return capture_snapshot(value, target_position, hidden, device);
+}
+
+std::optional<MtpSessionState> Draft::capture_host_session_state(const MtpState& value,
+        std::int64_t target_position, const Tensor& hidden) const {
+    return capture_snapshot(value, target_position, hidden, Device{kCPU});
+}
+
+MtpSessionState Draft::capture_snapshot(const MtpState& value, std::int64_t target_position,
+        const Tensor& hidden, Device placement) const {
     const auto& current = state<State>(value);
     if (!session_boundary(target_position, current.pos) || !hidden.defined() || hidden.is_encoded() ||
         !hidden.representation<DenseTensor>() || hidden.dim() != 3 || hidden.size(0) != 1 ||
@@ -234,18 +231,17 @@ MtpSessionState Draft::capture_session_state(const MtpState& value, std::int64_t
         throw std::invalid_argument("DFlash2 session is outside the committed context boundary");
     MtpSessionState saved;
     saved.cache_pos = current.pos;
-    saved.last_target_hidden = ops::clone(hidden);
+    saved.last_target_hidden = placement.is_cpu() ? ops::copy(ops::contiguous(hidden), placement)
+                                                 : ops::clone(hidden);
+    if (placement.is_cpu()) saved.last_target_hidden_destination = device;
     saved.bytes = saved.last_target_hidden.nbytes();
     auto& payload = std::get<std::vector<KvSnapshot>>(saved.payload);
     ops::DeviceScope guard(device);
     for (int i = 0; i < config.layers; ++i) {
         if (!compatible_ring(current.keys[i], *this) || !compatible_ring(current.values[i], *this))
             throw std::runtime_error("DFlash2 session ring is unavailable");
-        const auto capture = [&](const DenseTensor& ring) {
-            return ops::clone(ops::transpose(ops::reshape(ring,
-                {1, config.window, config.kv_heads, config.dimension}), 1, 2));
-        };
-        KvSnapshot block{capture(current.keys[i]), capture(current.values[i]), config.window, true};
+        KvSnapshot block{capture_token_major_kv(current.keys[i], config.window, placement),
+            capture_token_major_kv(current.values[i], config.window, placement), config.window, true, device};
         for (const auto* ring : {&block.k, &block.v}) {
             if (saved.bytes > std::numeric_limits<std::size_t>::max() - ring->nbytes())
                 throw std::overflow_error("DFlash2 session size overflow");

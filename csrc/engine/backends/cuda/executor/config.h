@@ -58,8 +58,6 @@ void configure_placement(CudaLoadConfig& config, Collectives& collectives, int p
 void configure_load(CudaLoadConfig& config, const tyloi::engine::LoadOptions& options);
 tyloi::models::LoadOptions model_options(const CudaLoadConfig& config, std::int64_t context,
                                         bool components, bool transposed);
-bool graph_allowed(const CudaLoadConfig& config, Executor& executor,
-                   const tyloi::weights::Cache& weights, const tyloi::models::Info& info);
 void configure_generation(tyloi::engine::Config& runtime, const CudaLoadConfig& config,
                           Executor& executor, const tyloi::weights::Cache& weights,
                           const tyloi::models::Info& info);

@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -90,7 +91,8 @@ public:
     /** Project a recurrent output into the model width. */
     Tensor project_output(const Tensor&) const;
     /** Prepare stable addresses for independent request rows when supported. */
-    static Tensor prepare_independent_batch(const std::vector<std::pair<const Gdn*, State*>>& rows);
+    using IndependentRows = std::vector<std::pair<const Gdn*, State*>>;
+    static std::vector<Tensor> prepare_independent_layers(std::span<const IndependentRows> layers);
     /** Run one independent batch using prepared state addresses and project its output. */
     Tensor forward_independent_batch(State&, const Tensor&, const std::vector<Tensor>&, const Tensor&) const;
     /** Execute a graph window and update its supplied checkpoints. */

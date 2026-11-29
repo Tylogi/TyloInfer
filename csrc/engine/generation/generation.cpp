@@ -142,7 +142,6 @@ struct Plain {
             model_input.host_ids = ops::reshape(ops::tensor(host, Device(kCPU)), {1, 1});
             model_input.advance = true;
             budget.reserve(state.graph_exit_growth());
-            reserve(model_input);
             auto policy = model_graph_policy(info, config.decode_graph.enabled);
             policy.projection = sampler.greedy() && !penalties && !input.token_constraint
                 ? models::DecodeOptions::Projection::greedy : models::DecodeOptions::Projection::logits;
@@ -273,7 +272,7 @@ struct Native {
     }
     void reset() {
         exit_unmanaged_graph(state, weights, budget);
-        budget.reserve(state.reset_growth(1));
+        budget.reserve(state.reset_growth(1), true);
         state.reset(1);
         if (auto* predictor = model.predictor()) {
             if (!state.predictor || !state.predictor->belongs_to(*predictor))

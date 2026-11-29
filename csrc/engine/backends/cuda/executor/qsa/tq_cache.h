@@ -58,12 +58,12 @@ public:
     // Prices a pending graph layout already admitted by pending_graph_kind.
     std::vector<std::pair<tyloi::Device,std::size_t>> graph_growth(int64_t tokens,
         GraphScratchPlan* scratch = nullptr) const;
-    std::vector<Tensor> graph_tensors(int64_t tokens,int kind) const;
+    void append_graph_tensors(int64_t tokens,std::vector<const Tensor*>& tensors) const;
     bool pending_graph_enabled() const;
     void prepare_decode(bool allow_pending_graph=false);
     void prepare_decode_tokens(int64_t tokens,bool allow_pending_graph=false,int host_mode=0,const Tensor& history={});
     bool graph_task_supported()const;
-    void advance_graph(int64_t tokens,int64_t attention_rows=-1);
+    bool advance_graph(int64_t tokens,int64_t attention_rows=-1);
     Tensor forward_pending_graph(const Tensor& query,const Tensor& key,const Tensor& value,const Tensor& iq,
         const Tensor& raw_index,const Tensor& cache_positions,const Tensor& gate,Tensor output,
         const Pool& pool={},const Tensor& absolute_positions={},const CompletePool& complete_pool={});
@@ -75,6 +75,8 @@ public:
     std::uint64_t ssd_read_bytes() const;
     std::optional<QsaRamMemory> ram_memory()const;
     std::size_t host_indexer_bytes()const;
+    // The caller must retire graphs that reference this cache and stop submissions.
+    void relocate_indexer(bool host);
     QsaRamCache* ram() noexcept;
     std::size_t prefill_host_bytes(std::int64_t end, std::int64_t rows) const;
     std::vector<Tensor> resident_tensors()const;

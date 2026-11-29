@@ -39,7 +39,7 @@ void SessionBlockWriter::tensor(const ::tyloi::Tensor &tensor, ::tyloi::Device o
     }
     for (int64_t axis = 0; axis < source.dim(); ++axis)
         if (source.size(axis) <= 0) throw std::runtime_error("invalid paged cache tensor shape");
-    const auto host = ::tyloi::ops::contiguous(::tyloi::ops::copy(source, ::tyloi::Device(::tyloi::kCPU)));
+    const auto host = ::tyloi::ops::copy(::tyloi::ops::contiguous(source), ::tyloi::Device(::tyloi::kCPU));
     const auto* dense = host.representation<::tyloi::DenseTensor>();
     if (!dense) throw std::runtime_error("paged cache tensor is not host-readable");
     const auto bytes = host.nbytes();

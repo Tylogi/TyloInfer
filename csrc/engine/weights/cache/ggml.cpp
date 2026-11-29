@@ -8,6 +8,7 @@
 
 #include "components/error.h"
 #include "engine/backends/cpu/native/host_copy.h"
+#include "engine/backends/cuda/executor/graph/routed_profile.h"
 #include "engine/backends/cuda/executor/options.h"
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/native/device.h"
@@ -21,6 +22,7 @@
 #include "engine/weights/moe/residency/retention.h"
 #include "engine/weights/moe/residency/routes.h"
 #include "engine/weights/cache/routed_startup.h"
+#include "engine/weights/cache/routed_upload_slots.h"
 
 #include <algorithm>
 #include <cassert>
@@ -161,12 +163,12 @@ GgmlExpertCache::HostImage::~HostImage() {
 }
 
 std::shared_ptr<GgmlExpertCache::HostImage> GgmlExpertCache::allocate_host_image(
-        Device device, std::size_t bytes, bool serving_graph, bool locked) {
+        Device device, std::size_t bytes, HostPin pin, bool locked) {
     std::shared_ptr<MoePinnedExpertArena::Block> block;
-    if (pinned_) {
+    if (pinned_ && pin != HostPin::none) {
         std::unique_lock lock(mutex_, std::defer_lock);
         if (!locked) lock.lock();
-        block = pinned_->allocate(device.index, bytes, *host_.limit(), host_limit_, !serving_graph);
+        block = pinned_->allocate(device.index, bytes, *host_.limit(), host_limit_, pin == HostPin::grow);
     }
     if (!block) {
         auto tensor = cuda::empty({static_cast<std::int64_t>(bytes)}, TensorOptions{}.device(kCPU).dtype(kUInt8));
@@ -283,8 +285,13 @@ void GgmlExpertCache::begin_routes(int rows) {
 
 void GgmlExpertCache::commit_routes(std::span<const std::uint8_t> keep, bool single_sequence) {
     std::lock_guard lock(mutex_);
-    if (routes_ && routes_->history.commit(keep, single_sequence, learning_).heat_routes)
-        routes_->admission.sample();
+    if (!routes_) return;
+    auto& route = *routes_;
+    if (learning_) route.history.publish_recency(keep, single_sequence, [&](auto bundle, auto expert) {
+        for (const auto source : route.bundles[bundle].sources)
+            if (source) device_.get((std::uint64_t(source) << 32) | std::uint32_t(expert));
+    });
+    if (route.history.commit(keep, single_sequence, learning_).heat_routes) route.admission.sample();
 }
 
 void GgmlExpertCache::discard_routes() noexcept {
@@ -301,13 +308,7 @@ bool GgmlExpertCache::refresh_retention() {
     std::lock_guard lock(mutex_);
     if (!routes_ || !learning_ || prefill_ || workspace_budget_ || routes_->history.pending()) return false;
     auto& route = *routes_;
-    return route.admission.update(route.history, route.experts, *device_.limit(), [&](auto items) {
-        for (std::size_t bundle = 0; bundle < route.bundles.size(); ++bundle) {
-            const auto& group = route.bundles[bundle];
-            for (std::size_t expert = 0; expert < group.count; ++expert)
-                items[group.first + expert].heat = route.history.heat(bundle, static_cast<int>(expert));
-        }
-    });
+    return route.admission.update(route.history, route.experts, *device_.limit(), route.bundles);
 }
 
 void GgmlExpertCache::admit_routes(Device device, std::size_t workspace_reserve) {
@@ -380,10 +381,18 @@ void GgmlExpertCache::prime_sources(Device device, std::size_t workspace_reserve
             return device_.find(key) != nullptr;
         });
         refresh();
-        return std::min(host_.available(), routed_startup_host_room(host_limit_));
+        return routed_startup_host_space(host_.available(), host_limit_);
+    };
+    const auto pinned_room = [&] {
+        std::lock_guard lock(mutex_);
+        return pinned_ ? pinned_->startup_room(device.index, *host_.limit(), host_limit_) : 0;
     };
     plan.warm(device, device_room,
-        [&] { return context->available_routed_weight_memory(workspace_reserve); }, host_room, materialize);
+        [&] { return context->available_routed_weight_memory(workspace_reserve); },
+        host_room, pinned_room, materialize, workspace_reserve, [&](auto bytes) {
+            std::lock_guard lock(mutex_);
+            reclaim_host_locked(bytes, true);
+        });
     std::lock_guard lock(mutex_);
     plan.register_routes([&](std::span<const std::uint64_t> sources, std::span<const float> heat) {
         displaced_->register_banks(device.index, sources);
@@ -412,19 +421,36 @@ void GgmlExpertCache::exchange_resident_slots(Device device, std::size_t workspa
     std::unique_lock residency(residency_, std::try_to_lock);
     if (!residency) return;
     std::lock_guard lock(mutex_);
-    if (!routes_ || prefill_ || workspace_budget_ || routes_->history.pending()) return;
+    if (!routes_ || prefill_ || workspace_budget_ || routes_->history.pending() || fixed_graph_views_.use_count() > 1) return;
     auto& route = *routes_;
+    if (boundary) {
+        std::lock_guard staging_lock(staging_mutex_);
+        for (auto& upload : staging_)
+            if (upload.packet.defined() && upload.idle()) route.admission.reuse_upload_packet(upload.packet);
+    }
     const auto* displaced = boundary && restore_displaced ? displaced_->pending(device.index, [&](auto key) {
         const auto* image = device_.find(key);
         return image && (!image->completion || !image->completion->pending(true));
     }) : nullptr;
     const auto* prompt = displaced ? displaced_->prompt_images(device.index) : nullptr;
+    const auto context = cuda::default_context(device.index);
+    const bool no_refill_room = boundary && !displaced && (!device_.available() ||
+        !context->available_routed_weight_memory(workspace_reserve));
     route.admission.collect([&](const RoutedAdmission::Backup& backup) {
         if (host_.find(backup.key)) return true;
         if (backup.target.nbytes() > host_.available()) return false;
         host_.put(backup.key, std::static_pointer_cast<const HostImage>(backup.owner), backup.target.nbytes(), true);
         return true;
     });
+    if (no_refill_room) {
+        for (std::size_t bundle = 0; bundle < route.bundles.size(); ++bundle) {
+            const auto& group = route.bundles[bundle];
+            if (group.count && route.experts[group.first].device == device.index)
+                route.history.clear_refill_heat(bundle);
+        }
+        displaced_->retire_prompt(device.index);
+        return;
+    }
     auto candidate_scope = route.admission.candidates();
     auto& candidates = candidate_scope.values;
     const auto resident = boundary ? std::span<const RoutedAdmission::ResidentRoles>{} :
@@ -478,7 +504,7 @@ void GgmlExpertCache::exchange_resident_slots(Device device, std::size_t workspa
             RoutedAdmission::Candidate candidate{bundle, expert, heat, retention.retained, {}};
             candidate.displaced = RoutedDisplacements::contains(displaced, group.sources, expert);
             candidate.refill_margin = margin;
-            if (boundary && !candidate.retained && !candidate.displaced && (!margin || heat <= margin)) continue;
+            if (boundary && !candidate.select_for_refill(restore_displaced)) continue;
             for (std::size_t role = 0; role < group.sources.size(); ++role) {
                 const auto source = group.sources[role];
                 if (!source) continue;
@@ -501,7 +527,6 @@ void GgmlExpertCache::exchange_resident_slots(Device device, std::size_t workspa
             route.history.clear_refill_heat(bundle);
     }
     if (boundary) displaced_->retire_prompt(device.index);
-    const auto context = cuda::default_context(device.index);
     const auto before_recovery = fetched_;
     AdmissionChanges placement{*this};
     try {
@@ -510,7 +535,7 @@ void GgmlExpertCache::exchange_resident_slots(Device device, std::size_t workspa
             if (!image) {
                 if (!source.recovery_bytes || routed_host_headroom(host_limit_) < source.recovery_bytes)
                     throw MfqResourceExhausted("insufficient RAM to recover a displaced expert");
-                auto recovered = allocate_host_image(device, source.bytes, true, true);
+                auto recovered = allocate_host_image(device, source.bytes, HostPin::reuse, true);
                 const auto& reader = sources_.at((source.key >> 32) - 1);
                 reader.read(std::uint64_t(std::uint32_t(source.key)) * source.bytes,
                     recovered->tensor.data_ptr<std::byte>(), source.bytes);
@@ -526,9 +551,9 @@ void GgmlExpertCache::exchange_resident_slots(Device device, std::size_t workspa
         };
         const auto allocate_backup = [&](const RoutedAdmission::Image& image) {
                 auto owner = routed_host_backup(*host_.limit(), host_occupied,
-                    [&] { return allocate_host_image(device, image.bytes, true, true); });
+                    [&] { return allocate_host_image(device, image.bytes, HostPin::reuse, true); });
                 if (!owner) return RoutedAdmission::Backup{};
-                return RoutedAdmission::Backup{image.key, owner->tensor, owner, {}};
+                return RoutedAdmission::Backup{image.key, owner->tensor, owner, {}, owner->mapped != nullptr};
             };
         const auto publish = [&](const auto& changes) { placement.publish(changes); };
         const auto rollback = [&](const auto&) { placement.rollback(); };
@@ -538,7 +563,11 @@ void GgmlExpertCache::exchange_resident_slots(Device device, std::size_t workspa
             const auto physical = host_occupied();
             const auto physical_cap = *host_.limit() - std::min(*host_.limit(), physical);
             const auto reusable = pinned_ ? pinned_->free_bytes() : 0;
-            return std::array{device_.available(), context->available_routed_weight_memory(workspace_reserve),
+            const auto logical = device_.available();
+            const auto new_image_room = RoutedAdmission::device_headroom(candidates, logical, [&] {
+                return context->available_routed_weight_memory(workspace_reserve);
+            });
+            return std::array{logical, new_image_room,
                 std::min(logical_host, physical_cap + reusable), routed_host_headroom(host_limit_), reusable};
         };
         const auto available = space();
@@ -583,12 +612,14 @@ bool GgmlExpertCache::prepare_resident_batch(std::span<const GgmlExpertBank* con
             if (!image || (image->completion && image->completion->pending(true))) return false;
         }
     }
+    const bool speculative = routes_ && routes_->history.pending();
     for (std::size_t role = 0; role < banks.size(); ++role) {
         const auto& bank = *banks[role];
         auto& images = prepared[role].graph_images_;
         images.reserve(ids.size());
         for (const auto expert : ids) {
-            const auto& image = *device_.get(key(bank, expert));
+            const auto id = key(bank, expert);
+            const auto& image = *(speculative ? device_.find(id) : device_.get(id));
             images.push_back(image.tensor);
             addresses[role][expert] = reinterpret_cast<std::uintptr_t>(image.tensor.data_ptr());
         }
@@ -600,6 +631,12 @@ bool GgmlExpertCache::prepare_resident_batch(std::span<const GgmlExpertBank* con
 
 std::shared_lock<std::shared_mutex> GgmlExpertCache::lock_residency() const {
     return std::shared_lock(residency_);
+}
+
+std::shared_ptr<const RoutedLayerUpload> GgmlExpertCache::graph_upload(int device,
+        std::span<const std::uint64_t> sources) const {
+    std::lock_guard guard(mutex_);
+    return routes_ ? routes_->admission.graph_upload(device, sources) : nullptr;
 }
 
 void GgmlExpertCache::refresh_resident(std::span<const GgmlExpertBank* const> banks,
@@ -638,17 +675,22 @@ PreparedExperts GgmlExpertCache::prepare(const GgmlExpertBank& bank, std::span<c
     return prepare_images(bank, ids, graph_upload);
 }
 
-PreparedExperts GgmlExpertCache::prepare_prefill(const GgmlExpertBank& bank, std::span<const std::int64_t> ids,
+PreparedExperts GgmlExpertCache::prepare_prefill_group(const GgmlExpertBank& bank,
+        std::span<const std::int64_t> ids) {
+    return prepare_images(bank, ids, nullptr, ImageUse::prefill_group);
+}
+
+PreparedExperts GgmlExpertCache::prepare_on_stream(const GgmlExpertBank& bank, std::span<const std::int64_t> ids,
         const DenseTensor& destination, const cuda::StreamHandle& upload,
         PrefillHostPacket* host_packet, std::span<const std::size_t> packed) {
     if (!upload || upload.device_index() != bank.target.index)
-        throw std::invalid_argument("invalid GGUF prefill expert upload stream");
+        throw std::invalid_argument("invalid GGUF expert upload stream");
     if (destination.defined() && (!destination.is_cuda() || destination.device() != bank.target ||
             destination.dim() != 1 || !destination.is_contiguous() || destination.scalar_type() != kUInt8 ||
             bank.expert_bytes <= 0 || bank.expert_bytes > INT64_MAX - 255 ||
             ids.size() > destination.nbytes() / ggml_upload_stride(bank.expert_bytes) ||
             reinterpret_cast<std::uintptr_t>(destination.data_ptr()) % 16))
-        throw std::invalid_argument("invalid GGUF prefill expert upload destination");
+        throw std::invalid_argument("invalid GGUF expert upload destination");
     const cuda::DeviceGuard guard(bank.target.index);
     const cuda::StreamGuard transfer(upload);
     return prepare_images(bank, ids, nullptr, ImageUse::demand, destination.defined() ? &destination : nullptr,
@@ -689,8 +731,9 @@ GgmlExpertCache::StagedPrefill GgmlExpertCache::stage_prefill(const GgmlExpertBa
 }
 
 void GgmlExpertCache::exchange_prefill_slots(std::span<const GgmlExpertBank* const> banks,
-        std::span<const std::int64_t> ordered_ids) {
-    if (!routes_ || !workspace_images_) return;
+        std::span<const std::int64_t> ordered_ids, std::span<const std::size_t> route_counts,
+        std::size_t prompt_rows) {
+    if (!routes_ || !workspace_images_ || fixed_graph_views_.use_count() > 1) return;
     auto& route = *routes_;
     const auto& first = *banks.front();
     const std::array sources{banks[0]->source_id, banks[1]->source_id, banks[2]->source_id};
@@ -743,13 +786,52 @@ void GgmlExpertCache::exchange_prefill_slots(std::span<const GgmlExpertBank* con
     const auto publish = [&](const auto& changes) { placement.publish(changes); };
     const auto rollback = [&](const auto&) { placement.rollback(); };
     const auto bytes = route.admission.exchange_prefill(candidates, first.target, ordered_ids,
-        retain, slot, publish, rollback);
+        route_counts, prompt_rows, retain, slot, publish, rollback);
     transferred_ += bytes;
     exchanged_bytes_ += bytes;
 }
 
+GgmlExpertCache::ResidentViews GgmlExpertCache::pin_resident_views(
+        std::span<const GgmlExpertBank* const> banks) {
+    std::lock_guard lock(mutex_);
+    if (workspace_budget_ || device_.used() != source_bytes_ || banks.size() < 2 || banks.size() > 3) return {};
+    ResidentViews views;
+    std::array<std::vector<std::uint64_t>, 3> pointers;
+    for (std::size_t i = 0; i < banks.size(); ++i) {
+        const auto& bank = *banks[i];
+        if (bank.resident_addresses.defined()) continue;
+        pointers[i].reserve(bank.experts);
+        for (std::int64_t expert = 0; expert < bank.experts; ++expert) {
+            const auto key = (std::uint64_t(bank.source_id) << 32) | expert;
+            const auto* image = device_.find(key);
+            if (!image || (image->completion && image->completion->pending(true))) return {};
+            pointers[i].push_back(reinterpret_cast<std::uintptr_t>(image->tensor.data_ptr()));
+            views.images.push_back(image->tensor);
+        }
+    }
+    try {
+        const cuda::ResidentAllocationScope fixed;
+        for (std::size_t i = 0; i < banks.size(); ++i) {
+            const auto& bank = *banks[i];
+            if (bank.resident_addresses.defined()) {
+                views.addresses[i] = bank.resident_addresses;
+                continue;
+            }
+            auto host = cuda::empty({bank.experts}, TensorOptions{}.device(kCPU).dtype(kInt64));
+            std::ranges::copy(pointers[i], host.data_ptr<std::uint64_t>());
+            views.addresses[i] = host.to(bank.target);
+        }
+    } catch (const MfqResourceExhausted&) {
+        (void)cudaGetLastError();
+        return {};
+    }
+    views.residency = fixed_graph_views_;
+    return views;
+}
+
 std::size_t GgmlExpertCache::refine_startup_prefill(std::span<const GgmlExpertBank* const> banks,
-        std::span<const std::int64_t> ordered_ids) {
+        std::span<const std::int64_t> ordered_ids, std::span<const std::size_t> route_counts,
+        std::size_t prompt_rows) {
     if (banks.size() != 3 || ordered_ids.empty() || !banks.front()) return 0;
     const auto& first = *banks.front();
     if (first.experts <= 0 || std::any_of(banks.begin(), banks.end(), [&](const auto* bank) {
@@ -762,7 +844,7 @@ std::size_t GgmlExpertCache::refine_startup_prefill(std::span<const GgmlExpertBa
     const bool prompt = prefill_ && !prefill_->empty();
     if (workspace_budget_) {
         if (prompt && learning_) try {
-            exchange_prefill_slots(banks, ordered_ids);
+            exchange_prefill_slots(banks, ordered_ids, route_counts, prompt_rows);
         } catch (const MfqResourceExhausted&) {
             // The prefill arena can still stage all demanded experts.
         }
@@ -849,6 +931,22 @@ std::shared_ptr<const GgmlExpertCache::HostImage> GgmlExpertCache::lookup_host_i
         routes_->admission.backup_source(key, dependencies)) : nullptr;
 }
 
+std::array<std::shared_ptr<const std::byte>, 3> GgmlExpertCache::retain_ram_expert(
+        const std::array<const GgmlExpertBank*, 3>& banks, std::int64_t expert, std::size_t& pageable_bytes) {
+    std::lock_guard lock(mutex_);
+    std::array<std::shared_ptr<const std::byte>, 3> result;
+    for (std::size_t role = 0; role < banks.size(); ++role) {
+        const auto key = (std::uint64_t(banks[role]->source_id) << 32) | std::uint32_t(expert);
+        // A partially resident expert would repeat reads already served by VRAM.
+        if (device_.find(key)) return {};
+        const auto* image = host_.find(key);
+        if (!image) return {};
+        if (!(*image)->mapped) pageable_bytes += banks[role]->expert_bytes;
+        result[role] = std::shared_ptr<const std::byte>(*image, (*image)->tensor.data_ptr<std::byte>());
+    }
+    return result;
+}
+
 GgmlExpertCache::ImageSources GgmlExpertCache::snapshot_sources(const GgmlExpertBank& bank,
         std::span<const std::int64_t> ids, const GgmlUpload* graph_upload, PreparedExperts& result,
         bool preserve_residents, std::optional<bool>& query_events) {
@@ -859,6 +957,16 @@ GgmlExpertCache::ImageSources GgmlExpertCache::snapshot_sources(const GgmlExpert
             ++device_hits_;
             use_device_image(bank, ids[i], i, *image, graph_upload, result, query_events);
             return true;
+        }
+        if (graph_upload && graph_upload->slots) {
+            const auto* slot = graph_upload->slots->find(ids[i]);
+            if (slot && slot->available) {
+                graph_upload->addresses[ids[i]] = reinterpret_cast<std::uintptr_t>(
+                    graph_upload->device.data() + (slot->offset - graph_upload->arena_offset));
+                if (auto* profile = cuda::routed_replay_profile)
+                    profile->reused_payload_bytes += bank.expert_bytes;
+                return true;
+            }
         }
         return false;
     }, [&](auto i) {
@@ -875,7 +983,7 @@ GgmlExpertCache::ImageSources GgmlExpertCache::snapshot_sources(const GgmlExpert
 }
 
 void GgmlExpertCache::read_missing_images(const GgmlExpertBank& bank, std::span<const std::int64_t> ids,
-        ImageSources& sources, bool serving_graph) {
+        ImageSources& sources, bool serving_graph, bool scratch_upload, ImageUse use) {
     auto& [host, missing] = sources.snapshot;
     if (serving_graph && !missing.empty()) {
         // A previously prepared bank may share this source.
@@ -898,30 +1006,45 @@ void GgmlExpertCache::read_missing_images(const GgmlExpertBank& bank, std::span<
     if (bytes && missing.size() > SIZE_MAX / bytes)
         throw std::overflow_error("GGUF missing source bytes overflow");
     const auto requested = missing.size() * bytes;
-    {
-        std::lock_guard lock(mutex_);
-        const auto image_key = [](auto key) { return key; };
-        reserve_distinct_routed_sources(host_, std::min(requested, *host_.limit()), device_, image_key);
-        const auto available = routed_host_headroom(host_limit_);
-        if (available < requested) reclaim_host_locked(requested - available, true);
+    const bool transient = use_temporary_prefill_source(scratch_upload, requested, host_limit_);
+    if (!transient) {
+        {
+            std::lock_guard lock(mutex_);
+            const auto image_key = [](auto key) { return key; };
+            reserve_distinct_routed_sources(host_, std::min(requested, *host_.limit()), device_, image_key);
+            const auto available = routed_host_headroom(host_limit_);
+            if (available < requested) reclaim_host_locked(requested - available, true);
+        }
+        reclaim_host(requested, host_limit_);
     }
-    reclaim_host(requested, host_limit_);
     std::vector<ReadSpan> reads;
     reads.reserve(missing.size());
+    // Preserve page-locked capacity for the host tier. The startup mirrors
+    // of device-resident weights are recoverable through the upload arena.
+    const auto pin = use == ImageUse::prime_device ? HostPin::none :
+        serving_graph || transient ? HostPin::reuse : HostPin::grow;
     for (const auto i : missing) {
-        auto image = allocate_host_image(bank.target, bytes, serving_graph);
+        auto image = allocate_host_image(bank.target, bytes, pin);
         reads.push_back({static_cast<std::uint64_t>(ids[i] * bank.expert_bytes),
             image->tensor.data_ptr<std::byte>(), bytes});
         host[i] = std::move(image);
     }
     if (sources.read_batch && reads.size() > 1) sources.read_batch(reads);
     else for (const auto& read : reads) sources.read(read.offset, read.destination, read.size);
+    if (auto* profile = cuda::routed_replay_profile) profile->source_bytes += requested;
 
-    const bool room = routed_host_headroom(host_limit_) >= host_reserve;
     std::lock_guard lock(mutex_);
     reads_ += reads.size();
     fetched_ += reads.size() * bytes;
-    if (room && bytes <= *host_.limit()) {
+    if (transient) {
+        if (cuda::env_flag("TYLOINFER_TRACE_KERNEL_DISPATCH", false)) {
+            static std::atomic<bool> reported{};
+            if (!reported.exchange(true, std::memory_order_relaxed))
+                std::fprintf(stderr, "native_prefill_temporary_source bytes=%zu\n", requested);
+        }
+        return;
+    }
+    if (bytes <= *host_.limit()) {
         const auto absent = std::count_if(missing.begin(), missing.end(), [&](auto i) {
             return !host_.find((std::uint64_t(bank.source_id) << 32) | std::uint32_t(ids[i]));
         });
@@ -934,19 +1057,35 @@ void GgmlExpertCache::read_missing_images(const GgmlExpertBank& bank, std::span<
     }
 }
 
+namespace {
+void plan_graph_upload(const GgmlExpertBank& bank, std::span<const std::int64_t> ids,
+        const GgmlUpload* upload) {
+    if (!upload || !upload->slots) return;
+    const auto stride = static_cast<std::size_t>(ggml_upload_stride(bank.expert_bytes));
+    std::vector<RoutedUploadSlots::Request> requests;
+    requests.reserve(ids.size());
+    for (const auto expert : ids) requests.push_back({static_cast<std::uint64_t>(expert), stride});
+    upload->slots->plan(std::move(requests), upload->arena_offset,
+        std::min(upload->host.size(), upload->device.size()), stride);
+}
+}
+
 void GgmlExpertCache::prepare_graph_upload(const GgmlExpertBank& bank, std::span<const std::int64_t> ids,
         const GgmlUpload& upload, ImageSources& sources, std::span<std::size_t> uploads,
         PreparedExperts& result) {
     if (uploads.empty()) return;
     auto& host = sources.snapshot.host;
-    const auto& [packet, arena, addresses, mapped, packing] = upload;
+    const auto& [packet, arena, addresses, mapped, packing, slots, arena_offset] = upload;
     const auto bytes = static_cast<std::size_t>(bank.expert_bytes);
     const auto stride = ggml_upload_stride(bank.expert_bytes);
     if (stride <= 0 || uploads.size() > std::min(packet.size(), arena.size()) / stride)
         throw std::logic_error("GGUF graph transfer exceeded its workspace");
     std::size_t slot = 0, direct = 0, packed = 0;
+    std::optional<std::size_t> last_packed_offset;
     const auto stage = [&](const auto index, bool registered) {
-        const auto offset = std::int64_t(slot++) * stride;
+        if (auto* profile = cuda::routed_replay_profile) profile->record_upload(&bank, ids[index], bytes);
+        auto* placement = slots ? slots->find(ids[index]) : nullptr;
+        const auto offset = placement ? placement->offset - arena_offset : slot++ * stride;
         const auto& image = host[index];
         const auto* source = image->tensor.data_ptr<std::byte>();
         result.graph_host_images_.push_back(image);
@@ -957,12 +1096,15 @@ void GgmlExpertCache::prepare_graph_upload(const GgmlExpertBank& bank, std::span
             packing.push_back({packet.data() + offset, source, bytes});
             if (mapped) {
                 auto& copies = result.graph_copies;
-                if (packed) copies.back().bytes += stride;
+                if (last_packed_offset && *last_packed_offset + stride == offset)
+                    copies.back().bytes += stride;
                 else copies.push_back({packet.data() + offset, mapped + offset, arena.data() + offset, bytes});
+                last_packed_offset = offset;
             }
             packed += bytes;
         }
         addresses[ids[index]] = reinterpret_cast<std::uintptr_t>(arena.data() + offset);
+        if (placement) placement->available = true;
     };
     // Contiguous staged images share one copy descriptor. The address table
     // keeps each expert's original route identity.
@@ -986,15 +1128,29 @@ void GgmlExpertCache::prepare_graph_layer(std::span<const GgmlExpertBank* const>
     if (banks.size() < 2 || banks.size() > sources.size() || banks.size() != uploads.size() ||
         banks.size() != prepared.size())
         throw std::invalid_argument("invalid GGUF graph layer banks");
-    bool resident = !ids.empty();
-    {
-        std::lock_guard lock(mutex_);
+    const auto record_hits = [&](bool speculative) {
         for (const auto expert : resident_ids) {
             for (const auto* bank : banks) {
                 const auto key = (std::uint64_t(bank->source_id) << 32) | std::uint32_t(expert);
-                if (device_.get(key)) ++device_hits_;
+                if (speculative ? device_.find(key) : device_.get(key)) ++device_hits_;
             }
         }
+    };
+    if (ids.empty() && std::ranges::none_of(uploads, [](const auto* upload) { return upload != nullptr; })) {
+        // The empty copy packets can release the decoder before the host
+        // updates its counters. The replay still holds the residency lease.
+        publish(RoutedPhase::gate_up);
+        publish(RoutedPhase::down);
+        std::lock_guard lock(mutex_);
+        record_hits(routes_ && routes_->history.pending());
+        if (!resident_ids.empty()) ++resident_graph_batches_;
+        return;
+    }
+    bool resident = !ids.empty();
+    {
+        std::lock_guard lock(mutex_);
+        const bool speculative = routes_ && routes_->history.pending();
+        record_hits(speculative);
         std::optional<bool> query_events;
         for (std::size_t role = 0; role < banks.size(); ++role) {
             if (!uploads[role]) {
@@ -1009,7 +1165,8 @@ void GgmlExpertCache::prepare_graph_layer(std::span<const GgmlExpertBank* const>
                 throw std::invalid_argument("invalid GGUF graph transfer address table or expert IDs");
             auto& result = prepared[role];
             result.device = bank.device();
-            sources[role] = snapshot_sources(bank, ids, uploads[role], result, false, query_events);
+            plan_graph_upload(bank, ids, uploads[role]);
+            sources[role] = snapshot_sources(bank, ids, uploads[role], result, speculative, query_events);
             resident &= result.graph_images_.size() == ids.size() && !result.uploads_pending();
         }
         if (resident || (ids.empty() && !resident_ids.empty())) ++resident_graph_batches_;
@@ -1040,10 +1197,7 @@ PreparedExperts GgmlExpertCache::prepare_images(const GgmlExpertBank& bank, std:
     PreparedExperts result;
     result.device = bank.device();
     auto& images = result.ggml;
-    if (graph_upload) {
-        if (bank.image.packed.defined() || graph_upload->addresses.size() != std::size_t(bank.experts))
-            throw std::invalid_argument("GGUF graph transfer address table differs from its bank");
-    } else {
+    const auto initialize_images = [&] {
         images.assign(ids.size(), bank.image);
         for (std::size_t i = 0; i < ids.size(); ++i) {
             auto& image = images[i];
@@ -1054,6 +1208,12 @@ PreparedExperts GgmlExpertCache::prepare_images(const GgmlExpertBank& bank, std:
             if (image.packed.defined())
                 image.packed = image.packed.narrow(0, ids[i] * bank.expert_bytes, bank.expert_bytes);
         }
+    };
+    if (graph_upload) {
+        if (bank.image.packed.defined() || graph_upload->addresses.size() != std::size_t(bank.experts))
+            throw std::invalid_argument("GGUF graph transfer address table differs from its bank");
+    } else if (use != ImageUse::prefill_group || bank.image.packed.defined()) {
+        initialize_images();
         if (bank.image.packed.defined()) return result;
     }
 
@@ -1061,14 +1221,34 @@ PreparedExperts GgmlExpertCache::prepare_images(const GgmlExpertBank& bank, std:
         return (std::uint64_t(bank.source_id) << 32) | static_cast<std::uint32_t>(ids[i]);
     };
     const auto bytes = static_cast<std::size_t>(bank.expert_bytes);
-    const bool preserve_residents = prefill || PrefillExpertResidency::active();
+    bool preserve_residents = prefill || PrefillExpertResidency::active();
+    bool speculative = false;
     std::optional<bool> query_events;
     ImageSources sources;
     {
         std::lock_guard lock(mutex_);
+        speculative = routes_ && routes_->history.pending();
+        preserve_residents |= speculative;
+        if (use == ImageUse::prefill_group) {
+            std::size_t missing = 0, capacity = 0;
+            for (std::size_t i = 0; i < ids.size(); ++i) {
+                if (device_.find(key(i))) continue;
+                if (!missing) {
+                    const auto available = cuda::default_context(bank.target.index)->available_memory();
+                    capacity = routed_prefill_group_capacity(ids.size(), bytes, available);
+                }
+                if (missing == capacity) {
+                    ids = ids.first(i);
+                    break;
+                }
+                ++missing;
+            }
+            initialize_images();
+        }
+        plan_graph_upload(bank, ids, graph_upload);
         sources = snapshot_sources(bank, ids, graph_upload, result, preserve_residents, query_events);
     }
-    read_missing_images(bank, ids, sources, graph_upload != nullptr);
+    read_missing_images(bank, ids, sources, graph_upload != nullptr, prefill != nullptr, use);
     if (use == ImageUse::prime_host) return result;
     auto& host = sources.snapshot.host;
     std::vector<std::size_t> uploads;
@@ -1094,8 +1274,14 @@ PreparedExperts GgmlExpertCache::prepare_images(const GgmlExpertBank& bank, std:
     // Warmup uploads transient expert images on a separate stream. The captured
     // path uses fixed transfer arenas, so these images are not graph scratch.
     const bool graph_warmup = cuda::GraphAllocationPlan::current() || cuda::GraphAllocationPlan::warming();
+    if (!prefill && slots.empty() && !graph_warmup && !preserve_residents) {
+        const auto context = cuda::default_context(bank.target.index);
+        const auto upload_bytes = uploads.size() * bytes;
+        if (context->available_routed_weight_memory(0) < upload_bytes)
+            reclaim_device(bank.target, upload_bytes, false);
+    }
     std::size_t retained = 0;
-    if (!prefill) {
+    if (!prefill && !speculative) {
         std::unique_lock residency(residency_);
         std::lock_guard lock(mutex_);
         const auto limit = *device_.limit();
@@ -1129,7 +1315,18 @@ PreparedExperts GgmlExpertCache::prepare_images(const GgmlExpertBank& bank, std:
                 target.record_stream(reinterpret_cast<std::uintptr_t>(stream.stream()), stream.lifetime());
             } else {
                 const cuda::RoutedWeightAllocationScope allocation(graph_warmup || index < retained);
-                target = cuda::empty({bank.expert_bytes}, TensorOptions{}.device(bank.target).dtype(kUInt8));
+                const auto allocate = [&] {
+                    return cuda::empty({bank.expert_bytes}, TensorOptions{}.device(bank.target).dtype(kUInt8));
+                };
+                try {
+                    target = allocate();
+                } catch (const MfqResourceExhausted&) {
+                    if (graph_warmup) throw;
+                    // The logical LRU can drop views while a shared expert
+                    // allocation still occupies device memory.
+                    reclaim_device(bank.target, (uploads.size() - index) * bytes, false);
+                    target = allocate();
+                }
             }
         }
         return target;
@@ -1171,11 +1368,13 @@ PreparedExperts GgmlExpertCache::prepare_images(const GgmlExpertBank& bank, std:
                     const auto* option = cuda::env_lookup("TYLOINFER_MOE_NATIVE_DMA_BATCH");
                     const auto mode = option ? std::clamp(std::atoi(option), 0, 2) : 2;
                     const bool native = mode && uploads.size() > 1 && cuda::NativeDmaBatch::available();
+                    const bool mixed = native && prefill && !direct &&
+                        std::ranges::any_of(uploads, [&](auto i) { return host[i]->mapped != nullptr; });
                     std::vector<cuda::DmaCopy> copies;
                     copies.reserve(uploads.size());
                     std::unordered_map<const void*, CUdeviceptr> aliases;
                     std::vector<std::shared_ptr<const HostImage>> owners;
-                    if (direct) {
+                    if (direct || mixed) {
                         if (native) aliases.reserve(uploads.size());
                         owners.reserve(uploads.size());
                     }
@@ -1185,20 +1384,21 @@ PreparedExperts GgmlExpertCache::prepare_images(const GgmlExpertBank& bank, std:
                         auto& target = allocate_target(index);
                         const auto& image = host[uploads[index]];
                         const auto* source = image->tensor.data_ptr<std::byte>();
-                        if (direct) {
+                        if (direct || (mixed && image->mapped)) {
                             copies.push_back({target.data_ptr(), source, bytes});
                             if (native) aliases.emplace(source, reinterpret_cast<CUdeviceptr>(image->mapped));
                             owners.push_back(image);
+                            direct_bytes += bytes;
                         } else {
                             auto* packed = packet + index * stride;
                             packing.push_back({packed, source, bytes});
-                            if (!prefill) copies.push_back({target.data_ptr(), packed, bytes});
+                            if (!prefill || mixed) copies.push_back({target.data_ptr(), packed, bytes});
                             else if (stride != bytes && index + 1 < uploads.size())
                                 std::memset(packed + bytes, 0, stride - bytes);
                         }
                     }
                     if (!packing.empty()) copy_host_ranges(packing);
-                    if (!direct && prefill)
+                    if (!direct && prefill && !mixed)
                         copies.push_back({prefill->data_ptr(), packet, packet_bytes});
 
                     cudaPointerAttributes attributes{};
@@ -1207,7 +1407,8 @@ PreparedExperts GgmlExpertCache::prepare_images(const GgmlExpertBank& bank, std:
                     const auto base = reinterpret_cast<CUdeviceptr>(attributes.devicePointer);
                     if (!native || copies.size() == 1 || !cuda::NativeDmaBatch::submit(copies, stream.stream(), mode,
                             [&](const void* source, std::size_t) -> CUdeviceptr {
-                                if (direct) return aliases.at(source);
+                                if (const auto alias = aliases.find(source); alias != aliases.end())
+                                    return alias->second;
                                 return base ? base + (static_cast<const std::byte*>(source) - packet) : 0;
                             })) {
                         for (const auto& copy : copies)
@@ -1215,7 +1416,12 @@ PreparedExperts GgmlExpertCache::prepare_images(const GgmlExpertBank& bank, std:
                                 copy.bytes, cudaMemcpyHostToDevice, stream.stream()));
                     }
                     ready->record(stream.stream());
-                    if (direct) direct_bytes = uploads.size() * bytes;
+                    if (mixed && cuda::env_flag("TYLOINFER_TRACE_KERNEL_DISPATCH", false)) {
+                        static std::atomic<bool> reported{};
+                        if (!reported.exchange(true, std::memory_order_relaxed))
+                            std::fprintf(stderr, "native_prefill_mixed_source direct=%zu staged=%zu\n",
+                                owners.size(), packing.size());
+                    }
                     slot->sources = std::move(owners);
                     slot->ready = ready;
                     slot->exchange.reset();
@@ -1229,14 +1435,8 @@ PreparedExperts GgmlExpertCache::prepare_images(const GgmlExpertBank& bank, std:
     if (ready) result.ready_.insert(ready);
     else {
         for (std::size_t slot = 0; slot < uploads.size(); ++slot) {
-            const auto i = uploads[slot];
-            if (prefill || !slots.empty()) {
-                auto& target = allocate_target(slot);
-                cuda::copy_into(target, host[i]->tensor, false);
-            } else {
-                const cuda::RoutedWeightAllocationScope allocation(graph_warmup || slot < retained);
-                images[i].packed = host[i]->tensor.to(bank.target);
-            }
+            auto& target = allocate_target(slot);
+            cuda::copy_into(target, host[uploads[slot]]->tensor, false);
         }
     }
     auto completion = ready ? std::make_shared<UploadCompletion>(UploadCompletion{ready, {}}) : nullptr;
@@ -1303,20 +1503,22 @@ std::shared_ptr<const GgmlExpertCache::HostImage> GgmlExpertCache::workspace_sou
 }
 
 std::vector<RoutedWorkspaceBacking<std::uint64_t>> GgmlExpertCache::workspace_backing(Device device,
-        std::size_t minimum) const {
+        std::size_t minimum, std::size_t* capacity) const {
     return find_routed_workspace(device_, device, minimum, 1,
         [](const DeviceImage& image) -> const auto& { return image.tensor.storage(); },
         [](const DeviceImage& image) {
             return !image.completion || !image.completion->pending(true);
         },
         [this](auto key) { return routes_ && routes_->retained.contains(key, routes_->experts); },
-        [this](auto key) { return bool(workspace_source(key)); });
+        [this](auto key) { return bool(workspace_source(key)); }, capacity);
 }
 
 std::size_t GgmlExpertCache::lendable_bytes(Device device) const {
     std::lock_guard lock(mutex_);
     if (workspace_budget_) return 0;
-    return routed_workspace_bytes(workspace_backing(device, 0));
+    std::size_t capacity = 0;
+    workspace_backing(device, 0, &capacity);
+    return capacity;
 }
 
 std::vector<std::shared_ptr<TensorStorage>> GgmlExpertCache::take_workspace(Device device, std::size_t bytes) {
@@ -1423,18 +1625,27 @@ void GgmlExpertCache::share_host(std::size_t available) {
 
 std::size_t GgmlExpertCache::reclaim(std::size_t bytes) {
     auto staged = prefill_packets_->reclaim(bytes);
-    {
+    decltype(staging_) retired;
+    if (staged < bytes) {
         std::lock_guard lock(staging_mutex_);
-        for (auto& upload : staging_) {
-            if (staged >= bytes) break;
-            if (upload.idle()) {
-                if (upload.packet.defined()) staged += upload.packet.nbytes();
-                upload = {};
+        auto registration = cuda::try_host_registration();
+        if (registration.owns_lock()) {
+            for (std::size_t i = 0; i < staging_.size() && staged < bytes; ++i) {
+                auto& upload = staging_[i];
+                if (!upload.idle()) continue;
+                auto& saved = retired[i];
+                saved = std::exchange(upload, {});
+                if (saved.packet.defined()) staged += saved.packet.nbytes();
+                // Release pinned storage before another graph can enter. The
+                // remaining owners may use the graph retirement queue.
+                saved.packet = {};
             }
         }
     }
     if (staged >= bytes) return staged;
     std::lock_guard lock(mutex_);
+    if (routes_) staged += routes_->admission.reclaim_idle_packets(bytes - staged);
+    if (staged >= bytes) return staged;
     return staged + reclaim_host_locked(bytes - staged, false);
 }
 
@@ -1446,6 +1657,7 @@ std::size_t GgmlExpertCache::reclaim_duplicates(std::size_t bytes) {
 std::size_t GgmlExpertCache::reclaim_host_locked(std::size_t bytes, bool duplicates_only) {
     return reclaim_routed_host(host_, device_, bytes, duplicates_only, [](auto key) { return key; },
         [&] { return host_physical_.load(std::memory_order_relaxed) + (pinned_ ? pinned_->reserved_bytes() : 0); },
+        [](const auto& image) { return !image->mapped && image.use_count() == 1 && image->tensor.storage().use_count() == 1; },
         [&](auto remaining) { if (pinned_) pinned_->trim(remaining); },
         [&](auto remaining) {
             if (!pinned_) return;

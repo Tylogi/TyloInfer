@@ -112,6 +112,19 @@ static void check_contexts() {
     auto value = full({4}, 3.0, TensorOptions().device(kCUDA));
     if (value.sum().item<float>() != 12.0f)
         throw std::runtime_error("peer Engine teardown changed survivor");
+    Graph previous;
+    previous.capture_begin();
+    value.fill_(2);
+    previous.capture_end();
+    Graph next;
+    next.capture_begin_shared();
+    previous.abort_capture();
+    value.fill_(4);
+    Graph moved(std::move(next));
+    moved.capture_end();
+    moved.replay();
+    if (value.sum().item<float>() != 16.0f)
+        throw std::runtime_error("graph capture ownership changed on the shared stream");
 }
 #endif
 

@@ -4,6 +4,8 @@
 
 namespace tyloi::cuda::inkling2 {
 
+inline constexpr int max_convolution_rows = 32;
+
 // [rows, states, hidden] and [queries, hidden] -> [rows, queries, hidden].
 DenseTensor residual_depth_mix(const DenseTensor& states,
     const DenseTensor& queries, float rms_epsilon);
@@ -24,6 +26,9 @@ DenseTensor residual_short_convolution(DenseTensor& history,
     const DenseTensor& dynamic_taps = {});
 DenseTensor residual_short_convolution(std::span<DenseTensor* const> histories,
     const DenseTensor& input, const DenseTensor& weights, const DenseTensor& dynamic_taps = {});
+DenseTensor routed_short_convolution_step(std::span<DenseTensor* const> histories,
+    const DenseTensor& expert_outputs, const DenseTensor& coefficients,
+    const DenseTensor& weights, const DenseTensor& residual);
 void retain_convolution_prefix(DenseTensor& history,
     const DenseTensor& previous,const DenseTensor& inputs,
     const DenseTensor& accepted);

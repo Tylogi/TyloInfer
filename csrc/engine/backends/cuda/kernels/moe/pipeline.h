@@ -7,6 +7,9 @@ struct MoeMappedCopyDescriptor {
     uint64_t destination=0,source=0,offset=0,bytes=0;
 };
 static_assert(sizeof(MoeMappedCopyDescriptor)==32);
+constexpr std::size_t moe_copy_packet_bytes(std::size_t capacity) {
+    return 4 * sizeof(std::uint64_t) + capacity * sizeof(MoeMappedCopyDescriptor);
+}
 cudaError_t moe_mapped_copy_launch_geometry(int* blocks,int* threads);
 void moe_snapshot_mapped(const void* host_table,const uint32_t* cancelled,void* device_table,
     uint64_t capacity,cudaStream_t);

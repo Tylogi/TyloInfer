@@ -66,11 +66,11 @@ void check_kernels() {
     constexpr int B = 2;
     constexpr int Hq = 8;
     constexpr int Hk = 2;
-    constexpr int T = 7;
+    constexpr int T = 35;
     constexpr int D = 256;
-    constexpr int Page = 4;
-    constexpr int PagesPerChunk = 4;
-    constexpr int LogicalPages = 4;
+    constexpr int Page = 8;
+    constexpr int PagesPerChunk = 8;
+    constexpr int LogicalPages = 5;
     const Device gpu{DeviceType::cuda, 0};
 
     std::vector<float> k_host(B * Hk * T * D);
@@ -111,15 +111,15 @@ void check_kernels() {
     auto v_chunks = tyloi::cuda::tensor<std::int64_t>({
         v_pointer_0, v_pointer_1}).to(gpu);
     // Logical pages deliberately map to non-contiguous physical pages and
-    // cross the chunk boundary at physical page 4.
+    // cross the chunk boundary at physical page 8.
     auto page_table = tyloi::cuda::tensor<std::int32_t>({
-        2, 4, -1, -1,
-        5, 3, -1, -1,
+        2, 4, 9, 3, 5,
+        14, 13, 7, 10, 12,
     }).reshape({B, LogicalPages}).to(gpu).contiguous();
-    auto positions = tyloi::cuda::tensor<std::int64_t>({
-        0, 1, 2, 3, 4, 5, 6,
-        0, 1, 2, 3, 4, 5, 6,
-    }).reshape({B, T}).to(gpu).contiguous();
+    std::vector<std::int64_t> host_positions(B * T);
+    for (int n = 0; n < B * T; ++n) host_positions[n] = n % T;
+    auto positions = tyloi::cuda::tensor<std::int64_t>(host_positions)
+        .reshape({B, T}).to(gpu).contiguous();
     paged_kv_cache_write_cuda(
         k_chunks, v_chunks, page_table,
         k.narrow(2, 0, 3).contiguous(), v.narrow(2, 0, 3).contiguous(),
@@ -135,8 +135,8 @@ void check_kernels() {
     require(float_values(first_v) == float_values(v.narrow(2, 0, 3)),
         "Paged first-chunk value gather differs from source");
     paged_kv_cache_write_cuda(k_chunks, v_chunks, page_table,
-        k.narrow(2, 3, 4).contiguous(), v.narrow(2, 3, 4).contiguous(),
-        positions.narrow(1, 3, 4).contiguous(), Page, PagesPerChunk);
+        k.narrow(2, 3, T - 3).contiguous(), v.narrow(2, 3, T - 3).contiguous(),
+        positions.narrow(1, 3, T - 3).contiguous(), Page, PagesPerChunk);
     auto gathered_k = tyloi::cuda::empty_like(k);
     auto gathered_v = tyloi::cuda::empty_like(v);
     paged_kv_cache_gather_cuda(k_chunks, v_chunks, page_table,
@@ -146,7 +146,7 @@ void check_kernels() {
     require(float_values(gathered_v) == float_values(v),
         "Paged complete-prefix value gather differs from source");
 
-    auto lengths = tyloi::cuda::tensor<std::int64_t>({7, 5}).to(gpu);
+    auto lengths = tyloi::cuda::tensor<std::int64_t>({33, 17}).to(gpu);
     auto partial_o = tyloi::cuda::empty(
         {B * Hq, 4, D},
         TensorOptions().device(gpu).dtype(tyloi::kFloat32));
@@ -176,7 +176,7 @@ void check_kernels() {
     const auto split_values = float_values(split);
     const auto dynamic_values = float_values(dynamic);
     for (int batch = 0; batch < B; ++batch) {
-        const int token_count = batch == 0 ? 7 : 5;
+        const int token_count = batch == 0 ? 33 : 17;
         for (int query_head = 0; query_head < Hq; ++query_head) {
             const int kv_head = query_head / (Hq / Hk);
             std::vector<double> scores(token_count);
@@ -226,6 +226,39 @@ void check_kernels() {
             }
         }
     }
+    constexpr int WindowHeads = 12;
+    for (const int steps : {2, 4}) {
+        std::vector<float> host_query(B * WindowHeads * steps * D);
+        for (size_t index = 0; index < host_query.size(); ++index)
+            host_query[index] = static_cast<float>(static_cast<int>((index * 23) % 103) - 51) / 89;
+        auto queries = tyloi::cuda::tensor<float>(host_query)
+            .reshape({B, WindowHeads, steps, D}).to(gpu).to(tyloi::kFloat16);
+        if (!paged_attention_window_available_cuda(queries, 4)) break;
+
+        const auto options = TensorOptions().device(gpu).dtype(tyloi::kFloat32);
+        auto window_o = tyloi::cuda::empty({B * WindowHeads * steps, 4, D}, options);
+        auto window_m = tyloi::cuda::empty({B * WindowHeads * steps, 4}, options);
+        auto window_l = tyloi::cuda::empty_like(window_m);
+        const auto fused = float_values(attention_paged_cache_decode_cuda(
+            queries, k_chunks, v_chunks, page_table, lengths, Scale,
+            Page, PagesPerChunk, Hk, window_o, window_m, window_l, 4, false));
+        for (int step = 0; step < steps; ++step) {
+            const int rows = B * WindowHeads;
+            auto sequential = float_values(attention_paged_cache_decode_cuda(
+                queries.narrow(2, step, 1).contiguous(), k_chunks, v_chunks,
+                page_table, lengths + (step + 1 - steps), Scale, Page, PagesPerChunk, Hk,
+                window_o.narrow(0, 0, rows), window_m.narrow(0, 0, rows),
+                window_l.narrow(0, 0, rows), 1, false));
+            for (int row = 0; row < rows; ++row) {
+                for (int d = 0; d < D; ++d) {
+                    const float actual = fused[(row * steps + step) * D + d];
+                    require(std::isfinite(actual) &&
+                            std::abs(actual - sequential[row * D + d]) <= 2.5e-3f,
+                            "paged attention window differs from sequential causal attention");
+                }
+            }
+        }
+    }
 }
 
 } // namespace
@@ -241,6 +274,6 @@ int main() {
     const auto execution = executor.enter();
     check_view_publication();
     check_kernels();
-    std::cout << "paged_kv_test PASS page_size=4 chunks=2 gqa=4 split=1\n";
+    std::cout << "paged_kv_test PASS\n";
     return 0;
 }

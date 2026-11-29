@@ -3,6 +3,7 @@
 #include "engine/backends/cuda/native/tensor/backend.h"
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/native/memory.h"
+#include "engine/backends/cuda/native/resident_allocations.h"
 #include "engine/backends/cuda/kernels/moe/pipeline.h"
 #include "engine/backends/cuda/executor/graph/window.h"
 
@@ -163,6 +164,8 @@ std::shared_ptr<TqPrefillPlan> TqGemmResources::prefill_plan(std::int64_t bytes)
     plan->host = ::tyloi::cuda::empty(
         {capacity}, ::tyloi::TensorOptions()
             .dtype(::tyloi::kUInt8).pinned_memory(true));
+    // The executor keeps the plan after the request returns its workspace.
+    const tyloi::cuda::ResidentAllocationScope resident;
     plan->device = ::tyloi::cuda::empty(
         {capacity}, ::tyloi::TensorOptions()
             .dtype(::tyloi::kUInt8)

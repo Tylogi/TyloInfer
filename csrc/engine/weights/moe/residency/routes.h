@@ -1,6 +1,8 @@
 #pragma once
 
 #include "heat.h"
+#include "engine/config.h"
+#include "engine/generation/mtp/limits.h"
 
 #include <algorithm>
 #include <atomic>
@@ -16,13 +18,11 @@ namespace tyloi::engine {
 
 class RouteHistory {
 public:
-    // CUDA packed MTP admits at most 32 requests times five draft rows plus
-    // the target row.  The mask API keeps each of those physical rows
-    // independently, including holes between accepted requests.
-    static constexpr int max_speculative_rows = 32 * (5 + 1);
+    // A verification mask tracks the anchor and each draft independently.
+    static constexpr int max_speculative_rows =
+        static_cast<int>(max_continuous_batch_sequences) * (mtp::kMaximumReportedDraftDepth + 1);
     enum class HeatMode { count, unique, normalized, executed };
     struct Bundle { int experts; bool verified; };
-    struct Route { std::size_t bundle; int32_t expert; };
     struct Stats {
         std::uint64_t observed = 0, windows = 0, committed = 0, discarded = 0,
                       cancels = 0, heat_routes = 0;
@@ -106,24 +106,21 @@ public:
         }
     }
 
-    // The returned view remains valid until the next selection query.
-    std::span<const Route> selected(std::span<const std::uint8_t> keep) {
+    // A successful single-sequence verification retains recency for the
+    // executed experts. A batched commit publishes only its kept rows.
+    template<class Touch>
+    void publish_recency(std::span<const std::uint8_t> keep, bool single_sequence, Touch touch) const {
         validate_keep(keep);
-        accepted_.clear();
-        if (!pending())
-            return accepted_;
-        for (int row = 0; row < pending_rows_; ++row) {
-            if (!keep[std::size_t(row)]) continue;
-            for (std::size_t bundle = 0; bundle < histories_.size(); ++bundle) {
-                const auto& history = histories_[bundle];
-                if (!history.rows || row >= history.rows ||
-                    !history.published[std::size_t(row)] || !history.learning[std::size_t(row)])
+        if (!pending() || std::ranges::none_of(keep, [](auto row) { return row != 0; })) return;
+        for (std::size_t bundle = 0; bundle < histories_.size(); ++bundle) {
+            const auto& history = histories_[bundle];
+            for (int row = 0; row < history.rows; ++row) {
+                if ((!single_sequence && !keep[row]) || !history.published[row] || !history.learning[row])
                     continue;
                 for (int route = 0; route < history.routes; ++route)
-                    accepted_.push_back({bundle, history.ids[std::size_t(row) * history.routes + route]});
+                    touch(bundle, history.ids[std::size_t(row) * history.routes + route]);
             }
         }
-        return accepted_;
     }
 
     Accepted commit(std::span<const std::uint8_t> keep, bool executed = false, bool learning = true) {
@@ -284,6 +281,9 @@ public:
     float heat(std::size_t bundle, int expert) const {
         return histories_.at(bundle).heat.at(std::size_t(expert));
     }
+    std::span<const float> heat(std::size_t bundle) const {
+        return histories_.at(bundle).heat;
+    }
     float total_heat(std::size_t bundle, int expert) const {
         const auto& history = histories_.at(bundle);
         return history.heat.at(std::size_t(expert)) + history.observations.at(std::size_t(expert));
@@ -353,7 +353,6 @@ private:
     }
 
     std::vector<History> histories_;
-    std::vector<Route> accepted_;
     HeatMode mode_;
     float retention_;
     int pending_rows_ = 0;

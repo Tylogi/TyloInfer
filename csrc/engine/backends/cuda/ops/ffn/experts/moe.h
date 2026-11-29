@@ -64,19 +64,23 @@ struct MoeScratch {
             MixedMoeTransformKey transform);
 };
 
+namespace tyloi { class GgmlQuantizedTensor; }
 namespace tyloi::cuda {
 class Projector;
 class MoeSharedExpert {
 public:
     MoeSharedExpert(::tyloi::Tensor gate, ::tyloi::Tensor up, ::tyloi::Tensor down,
                     ::tyloi::Tensor scalar_gate);
-    ::tyloi::DenseTensor forward(const Projector&, const ::tyloi::DenseTensor&, std::int64_t rows) const;
-    ::tyloi::DenseTensor forward(const ::tyloi::DenseTensor&, std::int64_t rows) const;
+    bool accepts_indexed_input(const GgmlQuantizedTensor&, const DenseTensor&, std::int64_t rows) const;
+    DenseTensor forward(const Projector&, const DenseTensor&, std::int64_t rows,
+        const DenseTensor& indexed_input = {}) const;
+    DenseTensor forward(const DenseTensor&, std::int64_t rows,
+        const DenseTensor& indexed_input = {}) const;
     ::tyloi::DenseTensor gate(const Projector&, const ::tyloi::DenseTensor&) const;
     std::array<::tyloi::Tensor,3> projections;
     ::tyloi::Tensor scalar_gate;
 private:
-    ::tyloi::DenseTensor raw(const Projector&, const ::tyloi::DenseTensor&) const;
+    DenseTensor raw(const Projector&, const DenseTensor&, const DenseTensor& indexed_input = {}) const;
     ::tyloi::DenseTensor scale_output(const Projector&, const ::tyloi::DenseTensor& source,
         const ::tyloi::DenseTensor& output, std::int64_t rows = 0) const;
     bool tq = false, row_parallel = false;

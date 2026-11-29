@@ -389,14 +389,11 @@ __global__ void gdn_decode_core_kernel(const void* qkv,const Gate* output_gate,
     __shared__ float query[128],key[128],value[128],attended[128];
     __shared__ float qsum[256],ksum[256],norm_sum[128],decay_value,beta_value;
     __shared__ bool final_tile,final_key_group;
+    const auto conv_offset = InplaceConv && state_addresses ? size_t(batch) * (taps - 1) * channels : 0;
+    if constexpr (InplaceConv)
+        if (state_addresses) convolution_out = const_cast<float*>(convolution_state);
     const auto store_conv=[&](size_t index,float value) {
-        convolution_out[index]=value;
-        if constexpr(InplaceConv)if(state_addresses) {
-            // Independent requests keep their original history allocations.
-            // Preserve the contiguous returned history as well as updating
-            // its owner after every tile in the key group has finished reading.
-            const_cast<float*>(convolution_state)[index-size_t(batch)*(taps-1)*channels]=value;
-        }
+        convolution_out[index-conv_offset]=value;
         if constexpr(Snapshot)checkpoint_convolution[index]=value;
     };
     float q=0,k=0,v=0;

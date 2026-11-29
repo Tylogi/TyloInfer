@@ -116,7 +116,7 @@ public:
     Cache& operator=(const Cache&) = delete;
 
     Loader loader(const source::Source& source, Loader::Options options, Loader::Placement placement);
-    void begin_load();
+    void begin_load(bool adaptive_routes = true);
     void configure(std::size_t bytes, const CachePolicy& policy, bool preload,
         const std::string& profile_path);
     std::vector<std::pair<std::string, double>> metrics() const;
@@ -138,7 +138,10 @@ public:
     void share_host(std::size_t free_bytes);
     void drain() const;
     void finish_exchange() const;
-    void admit_routes(Device device);
+    /** Start admission now, or leave an already scheduled submission in flight. */
+    void admit_routes(Device device, bool defer_scheduled = false);
+    /** Wait for scheduled host submission; device copies publish readiness per layer. */
+    void finish_route_admission() const;
     void schedule_route_admission(Device device);
     void retire_prefill();
     void discard_prefill();

@@ -16,8 +16,22 @@ int main(int argc, char** argv) {
                     {"criteria", {"routine", "important", "urgent"}}}},
                 {"handling", {{"type", "choice"}, {"instructions", "Which team should handle this?"},
                     {"criteria", {{"shipping", "Delivery issues"}, {"billing", "Payments and refunds"}}}}}}}};
-        auto decision = tyloi::protocol::parse_decision_request(body);
-        decision.input.model_format_request = body.dump();
+        auto decision = tyloi::protocol::parse_d1_decision_request(body);
+        if (decision.questions.front().id != "duplicate" ||
+                decision.questions.back().options != std::vector<std::string>{"shipping", "billing"})
+            throw std::runtime_error("D1 request order changed");
+        const auto invalid = [&](const char* field, nlohmann::ordered_json value) {
+            auto request = body;
+            request[field] = std::move(value);
+            try { (void)tyloi::protocol::parse_d1_decision_request(request); }
+            catch (const tyloi::protocol::ApiError& error) {
+                if (error.status == 400 && error.param == field) return;
+                throw;
+            }
+            throw std::runtime_error("D1 accepted an invalid field");
+        };
+        invalid("state", nullptr);
+        invalid("chat_template_kwargs", {{"enable_thinking", true}});
         tyloi::engine::EngineRequest work;
         work.id = "d1-native-serving-test";
         work.decision = std::move(decision.input);

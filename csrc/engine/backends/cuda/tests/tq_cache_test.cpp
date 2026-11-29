@@ -1,4 +1,5 @@
 #include "engine/backends/cuda/executor/executor.h"
+#include "engine/backends/cuda/executor/graph/routed.h"
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/native/context.h"
@@ -17,12 +18,14 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <iostream>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <thread>
 
 namespace {
 using Bytes = std::vector<std::uint8_t>;
@@ -66,8 +69,9 @@ void verify_prompt_routes() {
     check(prompt.commit(history, accepted, false), "complete prompt routes were not published");
     check(history.heat(0, 1) == 2.f && history.total_heat(0, 1) == 3.f &&
         history.heat(0, 2) == 0.f, "warm prompt replaced decode observations");
+    const auto warm_heat = engine::expert_prefill_usage(6, 3) + 2.f * newest_three;
     check(history.refill_heat(0, 0) == 1.f && history.refill_heat(0, 1) == 3.f &&
-        history.refill_heat(0, 2) == engine::expert_prefill_usage(6, 3),
+        std::abs(history.refill_heat(0, 2) - warm_heat) < 1e-5f,
         "cancelled packed lane affected expert heat");
     check(history.refill_heat(1, 2) == 0, "partial repeated visit affected expert heat");
 
@@ -75,7 +79,7 @@ void verify_prompt_routes() {
     cancelled.observe(0, 3, repeated, 5, 0, 5);
     const std::array<std::uint8_t, 2> rejected{0, 0};
     check(!cancelled.commit(history, rejected, true) &&
-        history.refill_heat(0, 2) == engine::expert_prefill_usage(6, 3), "cancelled prompt replaced refill heat");
+        std::abs(history.refill_heat(0, 2) - warm_heat) < 1e-5f, "cancelled prompt replaced refill heat");
     history.clear_refill_heat(0);
     check(history.refill_heat(0, 2) == 0.f && history.total_heat(0, 1) == 3.f,
         "finished refill changed decode observations");
@@ -115,6 +119,21 @@ void warm_refill_replacements() {
     };
     add(0, 1.f, 128, true);
     candidates[0].displaced = candidates[0].refill_slot = true;
+    {
+        auto refill = candidates[0];
+        const auto headroom = [&](std::size_t available) {
+            return Admission::device_headroom(std::span{&refill, 1}, available, [] {
+                return std::size_t{2048};
+            });
+        };
+        check(headroom(767) == 0 && headroom(768) == 768,
+            "GPU headroom query must require space for the full missing expert");
+        refill.images[0].resident = true;
+        check(headroom(511) == 0 && headroom(512) == 512,
+            "already-resident projections must not count against refill headroom");
+        refill.images[1].source = false;
+        check(headroom(512) == 0, "GPU headroom queried for an incomplete refill source");
+    }
     add(1, 20.f, 128, true);
     add(0, 19.f, 160, true);
     add(0, 18.f, 128, false);
@@ -209,8 +228,23 @@ void live_route_selection() {
     const auto& without_room = plan(0);
     check(without_room.size() == 1 && without_room[0].incoming == 0 && without_room[0].outgoing == 2,
           "live ranking stopped at an exchange with insufficient packet space");
+    candidates[0].heat = candidates[1].heat = 2.f;
+    candidates[2].images[0].source = candidates[3].images[0].source = true;
+    const auto& with_packing_cost = plan(128);
+    check(with_packing_cost.size() == 1 && with_packing_cost[0].incoming == 0,
+          "an exchange requiring host packing used the same margin as a mapped source");
+    candidates[0].heat = candidates[1].heat = 8.f;
     candidates[2].images[0].capacity = 256;
     check(plan(0).empty(), "live ranking reused a stale slot capacity after relocation");
+
+    RoutedAdmission::Candidate spare{0, 0, tyloi::engine::expert_min_admission_heat, false, {}};
+    spare.images.push_back({1, 128, 256, true, true, false});
+    check(!spare.select_for_refill(false) && !RoutedAdmission::fits_new_slots(spare, 256),
+          "a non-prompt boundary admitted an unretained candidate");
+    check(spare.select_for_refill(true) && RoutedAdmission::fits_new_slots(spare, 256),
+          "prompt-hot RAM source did not use spare expert capacity");
+    spare.images[0].source = false;
+    check(!RoutedAdmission::fits_new_slots(spare, 256), "spare refill attempted a file read");
 }
 
 void resident_upload_signal_reuse() {
@@ -236,6 +270,70 @@ void resident_upload_signal_reuse() {
     next.record(1, stream);
     next.wait(1);
     check(next.landed(0) && next.ready(1), "new upload did not publish completion");
+
+    const auto bytes = TensorOptions{}.device(kCPU).dtype(kUInt8);
+    const auto packet = cuda::full({128}, 19, bytes.pinned_memory(true));
+    const auto payload = cuda::full({64}, 73, bytes.device(device));
+    const auto target = cuda::full({64}, 0, bytes);
+    const auto staging = packet.narrow(0, 64, 64);
+    const auto progress = std::make_shared<RoutedResidentUpload>(1);
+    TYLOINFER_NATIVE_CUDA_CHECK(cudaMemcpyAsync(staging.data_ptr(), payload.data_ptr(), payload.nbytes(),
+        cudaMemcpyDeviceToHost, stream));
+    progress->record(0, stream);
+    const RoutedAdmission::Backup backup{1, target, {},
+        std::make_shared<RoutedLayerUpload>(RoutedLayerUpload{progress, 0}), false, staging};
+    backup.publish_staged();
+    check(!backup.staging.defined() && target.data_ptr<std::uint8_t>()[63] == 73 &&
+        packet.data_ptr<std::uint8_t>()[63] == 19, "resident packet backup exposed an incomplete image or changed the upload range");
+}
+
+void resident_upload_orders_graph() {
+    using namespace tyloi;
+    using namespace tyloi::weights;
+    const Device device(kCUDA, mfq_current_cuda_device());
+    int mapped = 0;
+    TYLOINFER_NATIVE_CUDA_CHECK(cudaDeviceGetAttribute(&mapped, cudaDevAttrCanMapHostMemory, device.index));
+    if (!mapped) return;
+    const auto stream = cuda::current_stream(device.index).stream();
+    cuda::Stream transfer(device.index);
+    const auto options = TensorOptions{}.device(device).dtype(kInt32);
+    auto source = cuda::zeros({1}, options);
+    auto result = cuda::zeros({1}, options);
+    cuda::DecodeWindow window(stream);
+    auto& workspace = cuda::RoutedGraphWorkspace::of(window);
+    cuda::RoutedGraphWait wait;
+    auto capture = window.begin_capture();
+    while (capture->next()) {
+        cudaStreamCaptureStatus status;
+        TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamIsCapturing(stream, &status));
+        wait.record(window, workspace, status == cudaStreamCaptureStatusActive);
+        result.copy_(source);
+        if (capture->finish()) {
+            capture->pause();
+            capture->resume();
+        }
+    }
+    capture->complete();
+    capture.reset();
+    const auto progress = std::make_shared<RoutedResidentUpload>(1);
+    const auto upload = std::make_shared<RoutedLayerUpload>(RoutedLayerUpload{progress, 0});
+    TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamSynchronize(stream));
+    TYLOINFER_NATIVE_CUDA_CHECK(cudaLaunchHostFunc(transfer.get(), [](void*) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(40));
+    }, nullptr));
+    TYLOINFER_NATIVE_CUDA_CHECK(cudaMemsetAsync(source.data_ptr(), 1, source.nbytes(), transfer.get()));
+    progress->record(0, transfer.get());
+    wait.bind(window, workspace, upload);
+    check(!upload->landed(), "binding incorrectly completed an upload");
+    window.run();
+    check(result.item<std::int32_t>() == 0x01010101, "captured resident read preceded its upload");
+    wait.routes_published();
+    check(upload->landed(), "completed graph wait did not publish upload readiness");
+    transfer.synchronize();
+    wait.bind(window, workspace, {});
+    source.fill_(2);
+    window.run();
+    check(result.item<std::int32_t>() == 2, "graph retained a prior upload dependency");
 }
 
 void resident_upload_contiguous_ranges() {
@@ -264,7 +362,10 @@ void resident_upload_contiguous_ranges() {
     }
     RoutedResidentUpload progress(2);
     const std::array<std::size_t, 2> ends{4, 8};
-    upload_routed_resident_copies(copies, ends, packet, cuda::current_stream(device.index), progress);
+    check(pack_routed_resident_copies(copies, packet) == 4 * part,
+        "resident upload packed a directly mapped range");
+    ordinary.fill_(0);
+    queue_routed_resident_copies(copies, ends, packet, cuda::current_stream(device.index), progress);
     progress.wait(1);
     check(progress.ready(0), "resident upload lost the first layer's completion");
     const auto actual = output.cpu();
@@ -614,8 +715,9 @@ void routed_graph(const std::shared_ptr<tyloi::TqTable>& table, tyloi::cuda::Exe
         cuda::env_flag("TYLOINFER_TQ_GRAPH_MAPPED_ROUTES", true) &&
         metric(*cache, "ram_expert_pinned_reserved_bytes") > 0;
     const auto options = TensorOptions{}.device(kCUDA).dtype(kFloat32);
-    for (const auto rows : {1, 2}) {
-        if (!tq_graph_supports_tokens(rows) || (mixed && rows != 1)) continue;
+    std::int64_t resident_expert = 0;
+    for (const auto rows : {1, 2, 4, 9}) {
+        if (!tq_graph_supports_tokens(rows) || (rows == 9 && !mixed)) continue;
         const auto input = cuda::full({rows, width}, 0.0125, options.dtype(kFloat16));
         const auto weights = cuda::full({rows, routes}, 0.5, options);
         const auto ids_for = [&](int shift) {
@@ -626,9 +728,26 @@ void routed_graph(const std::shared_ptr<tyloi::TqTable>& table, tyloi::cuda::Exe
         auto ids = ids_for(0);
         auto output = cuda::empty({rows, width}, input.options());
         cuda::DecodeWindow window(mfq_current_cuda_stream());
+        const auto record = [&] {
+            if (rows != 9) {
+                output.copy_(banks.forward(*executor.tq(), input, ids, weights));
+                return;
+            }
+            constexpr std::int64_t tile_rows = 8;
+            for (std::int64_t start = 0; start < rows; start += tile_rows) {
+                const auto count = std::min<std::int64_t>(tile_rows, rows - start);
+                auto mode = cuda::Executor::current_ffn();
+                mode.tile = static_cast<int>(start / tile_rows);
+                mode.tiles = 2;
+                const auto scope = executor.enter(mode);
+                auto tile = banks.forward(*executor.tq(), input.narrow(0, start, count), ids.narrow(0, start, count),
+                    weights.narrow(0, start, count), 0.f, nullptr, 0, -1, start, rows);
+                output.narrow(0, start, count).copy_(tile);
+            }
+        };
         auto capture = window.begin_capture();
         while (capture->next()) {
-            output.copy_(banks.forward(*executor.tq(), input, ids, weights));
+            record();
             if (capture->finish()) {
                 capture->pause();
                 capture->resume();
@@ -637,7 +756,6 @@ void routed_graph(const std::shared_ptr<tyloi::TqTable>& table, tyloi::cuda::Exe
         capture->complete();
         capture.reset();
 
-        std::int64_t resident_expert = 0;
         for (const auto shift : {0, 2, -1, 4, 0}) {
             if (mixed && shift == 4) {
                 cache->resize(0);
@@ -660,16 +778,21 @@ void routed_graph(const std::shared_ptr<tyloi::TqTable>& table, tyloi::cuda::Exe
             window.run();
             if (fixed_upload && mixed) {
                 std::size_t cold_bytes = 0;
-                for (const auto expert : {shift, shift + 1})
-                    if (shift >= 0 && expert != resident_expert)
+                bool routed_to_resident = false;
+                std::array<bool, experts> seen{};
+                for (int route = 0; route < (shift < 0 ? 1 : rows * routes); ++route) {
+                    const auto expert = shift < 0 ? 0 : (shift + route) % experts;
+                    if (std::exchange(seen[expert], true)) continue;
+                    if (expert == resident_expert) routed_to_resident = true;
+                    else
                         cold_bytes += 3 * table->expert_image_bytes(expert, width);
+                }
                 check(metric(*cache, "ram_expert_pcie_read_bytes") - transferred == double(cold_bytes),
                     "TQ mixed graph transferred a resident expert or lost a cold expert");
-                const bool routed_to_resident = shift < 0 ? resident_expert == 0 :
-                    resident_expert == shift || resident_expert == shift + 1;
-                check(metric(*cache, "expert_cache_hits") - hits == (routed_to_resident ? 3. : 0.),
-                    "TQ mixed graph did not account for its resident expert group");
-            } else if (fixed_upload) {
+                if (rows != 9)
+                    check(metric(*cache, "expert_cache_hits") - hits == (routed_to_resident ? 3. : 0.),
+                        "TQ mixed graph did not account for its resident expert group");
+            } else if (fixed_upload && !mixed) {
                 check(metric(*cache, "ram_expert_direct_pcie_read_bytes") > direct,
                     "TQ fixed graph copied a pinned RAM expert through staging");
             }
@@ -735,6 +858,7 @@ int main() {
         warm_refill_replacements();
         live_route_selection();
         resident_upload_signal_reuse();
+        resident_upload_orders_graph();
         live_admission(table, expected, executor);
         restore_displaced_routes(table, executor);
         restore_displaced_from_checkpoint(table, executor);

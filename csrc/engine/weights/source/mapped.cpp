@@ -107,6 +107,7 @@ public:
     ~MappedTensorRange(){close();}
     MappedTensorRange(const MappedTensorRange&)=delete;
     MappedTensorRange& operator=(const MappedTensorRange&)=delete;
+    const std::byte* data() const noexcept { return view_ ? static_cast<const std::byte*>(view_) + prefix_ : nullptr; }
     bool release_pages() const noexcept {
         if(!view_ || !mapped_bytes_)return false;
 #ifdef _WIN32
@@ -249,6 +250,12 @@ MappedPrefetchScope::MappedPrefetchScope(bool enabled,bool release_after_read)
 }
 MappedPrefetchScope::~MappedPrefetchScope(){
     mapped_prefetch_context=previous_;mapped_release_context=previous_release_;
+}
+
+std::shared_ptr<const std::byte> mapped_tensor_data(const std::filesystem::path& path, std::uint64_t offset, std::uint64_t bytes) {
+    auto range = map_tensor_range(path, offset, bytes);
+    const auto* data = range->data();
+    return {std::move(range), data};
 }
 
 std::function<void(std::uint64_t, std::byte*, std::size_t)> mapped_reader(const std::filesystem::path& path, std::uint64_t offset, std::uint64_t bytes) {

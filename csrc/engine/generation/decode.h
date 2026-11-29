@@ -45,7 +45,8 @@ private:
 std::optional<models::Decoded> decode(const models::CausalModel& model, models::State& state,
     Executor& executor, weights::Cache& weights, Budget& budget, const models::ForwardOptions& options,
     models::Input input, models::DecodeOptions decode_options,
-    std::optional<std::size_t> dense_replay_growth = std::nullopt);
+    std::optional<std::size_t> dense_replay_growth = std::nullopt,
+    std::optional<std::size_t>* deferred_routed_restore = nullptr);
 /** Drive optional model warmup phases within the execution owner. */
 void warmup(const models::CausalModel& model, models::State& state, Executor& executor,
     weights::Cache& weights, Budget& budget, Device device, models::DecodeOptions options);

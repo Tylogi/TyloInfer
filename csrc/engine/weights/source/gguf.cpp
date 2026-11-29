@@ -387,12 +387,28 @@ struct Shard::Impl {
         : context(std::move(context)), tensors(std::move(tensors)), file(std::move(file)) {}
 };
 
-Shard::Shard(const std::filesystem::path& path, int split_count,
-             std::size_t split_no) {
+std::vector<std::filesystem::path> physical_paths(const std::filesystem::path& path) {
     auto parts = raw_part_paths(path);
-    auto mode = model_file_read_mode();
+    if (parts.empty()) parts.push_back(std::filesystem::absolute(path));
+    return parts;
+}
+
+Shard::Shard(const std::filesystem::path& path, int split_count,
+             std::size_t split_no, std::optional<source::ModelReadPolicy> requested) {
+    auto parts = raw_part_paths(path);
+    const auto policy = requested ? *requested : source::ModelReadPolicy{model_file_read_mode()};
+    auto mode = policy.mode;
+    const auto open = [&] {
+        try {
+            return std::make_shared<File>(parts, mode);
+        } catch (const std::runtime_error&) {
+            if (!policy.buffered_fallback || mode != FileReadMode::Direct) throw;
+            mode = FileReadMode::Buffered;
+            return std::make_shared<File>(parts, mode);
+        }
+    };
     std::shared_ptr<const File> file;
-    if (!parts.empty()) file = std::make_shared<File>(parts, mode);
+    if (!parts.empty()) file = open();
     else parts.push_back(std::filesystem::absolute(path));
     ggml_context* raw = nullptr;
     auto context = file ? file->parse(&raw)
@@ -422,7 +438,7 @@ Shard::Shard(const std::filesystem::path& path, int split_count,
             // Keep buffered I/O on filesystems without direct read support.
         }
     }
-    if (!file) file = std::make_shared<File>(std::move(parts), mode);
+    if (!file) file = open();
     impl_ = std::make_unique<Impl>(std::move(context), std::move(tensors), std::move(file));
 }
 

@@ -1,5 +1,6 @@
 #pragma once
 #include "../../warp_sums.cuh"
+#include <type_traits>
 // Strata's expert decoder stages Q8 words in two aligned planes and reuses
 // them across several decoded weight rows (MIT, third_party/strata.LICENSE).
 // Here the two rows are Gate and Up, with independent expert pointer tables.
@@ -99,7 +100,9 @@ __global__ void __launch_bounds__(Quantized?32*Lanes:256,Quantized?1024/(32*Lane
         const int64_t* ids,const RouteGroup* groups,int routes,const block_q8_1* input,
         float* gate,float* up,bool preserve_missing,bool routed_input,
         block_q8_1* hidden,bool half_output,float limit) {
-    using F=StagedPreparedDot<Format>;
+    // A singleton with a fused epilogue can use the compact selector
+    // tables directly, avoiding a per-block table copy and barrier.
+    using F = std::conditional_t<Quantized && Capacity == 1, DirectPreparedDot<Format>, StagedPreparedDot<Format>>;
     const bool source_is_routed=!Paired && routed_input;
     constexpr int Threads=Quantized?32*Lanes:256,Parts=32/Lanes,Rows=Threads/Lanes;
     static_assert(!Quantized || Paired,"hidden quantization needs both projections");
@@ -130,11 +133,12 @@ __global__ void __launch_bounds__(Quantized?32*Lanes:256,Quantized?1024/(32*Lane
         // must not stage lookup tables or activations for absent experts.
         if(!grid_ready){F::stage(grid,tid,Threads);grid_ready=true;}
         const auto compute=[&]<int Count>() {
+            constexpr bool stage_activation = Count > 1 || (Quantized && Format == GGML_TYPE_IQ2_XS);
             auto* hidden_gate=reinterpret_cast<float*>(activation_words+Capacity*blocks*9);
             [[maybe_unused]] auto* hidden_up=hidden_gate+Capacity*32;
             auto* words=reinterpret_cast<int4*>(activation_words);
             auto* scales=reinterpret_cast<float*>(activation_words+Count*blocks*8);
-            if constexpr(Count>1)for(int t=0;t<Count;++t) {
+            if constexpr(stage_activation)for(int t=0;t<Count;++t) {
                 const int slot=group?group->slots[t]:index;
                 const auto* source=reinterpret_cast<const int*>(input+(source_is_routed?slot:slot/routes)*blocks);
                 auto* planes=reinterpret_cast<int*>(words);
@@ -144,7 +148,7 @@ __global__ void __launch_bounds__(Quantized?32*Lanes:256,Quantized?1024/(32*Lane
                     else {const int q=j-1;planes[((2*t+q/4)*blocks+k)*4+q%4]=v;}
                 }
             }
-            if constexpr(Count>1)__syncthreads();
+            if constexpr(stage_activation)__syncthreads();
             // A singleton keeps the original IQ3_S projection order. Larger
             // token groups share the word-major integer tile below.
             if constexpr(Paired && Format==GGML_TYPE_IQ3_S && Count==1) {
@@ -163,7 +167,7 @@ __global__ void __launch_bounds__(Quantized?32*Lanes:256,Quantized?1024/(32*Lane
                         #pragma unroll
                         for(int t=0;t<Count;++t) {
                             int x[8];float scale;
-                            if constexpr(Count==1) {
+                            if constexpr(!stage_activation) {
                                 const int slot=group?group->slots[0]:index;
                                 const auto& a=input[(source_is_routed?slot:slot/routes)*blocks+k];
                                 #pragma unroll
@@ -239,7 +243,7 @@ __global__ void __launch_bounds__(Quantized?32*Lanes:256,Quantized?1024/(32*Lane
                         #pragma unroll
                         for(int t=0;t<Count;++t) {
                             int x[8];float scale;
-                            if constexpr(Count==1) {
+                            if constexpr(!stage_activation) {
                                 const int slot=group?group->slots[0]:index;
                                 const auto& a=input[(source_is_routed?slot:slot/routes)*blocks+k];
                                 #pragma unroll

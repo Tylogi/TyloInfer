@@ -46,7 +46,7 @@ public:
     void prepare();
     static std::pair<std::size_t,std::size_t> graph_growth(std::span<QsaRamCache* const> caches,
         bool host_tasks = false);
-    std::vector<Tensor> graph_tensors() const;
+    void append_graph_tensors(std::vector<const Tensor*>& tensors) const;
     Tensor prepared_views()const;
     bool collect_graph_selection(const Tensor& selected,int queries,int count);
     bool graph_task_supported()const;

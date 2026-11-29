@@ -9,6 +9,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <unordered_map>
 #include <vector>
 
@@ -17,6 +18,13 @@ namespace tyloi {
 class AsyncRangeReader;
 
 namespace source {
+
+struct ModelReadPolicy {
+    FileReadMode mode;
+    bool buffered_fallback = false;
+};
+ModelReadPolicy model_read_policy(const std::vector<std::filesystem::path>& files,
+    std::optional<FileReadMode> requested = {});
 
 class Files {
 public:

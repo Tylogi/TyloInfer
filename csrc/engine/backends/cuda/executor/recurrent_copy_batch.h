@@ -1,12 +1,15 @@
 #pragma once
 #include "engine/backends/cuda/native/tensor/backend.h"
+#include "engine/state/recurrent/state.h"
 #include "recurrent_copy_kernel.h"
+
+#include <span>
 
 namespace tyloi::cuda {
 // A rollback restores independent recurrent states. Retain their owners while
 // collecting copies, then submit them together; dependent copies retain order.
 class RecurrentCopyBatch {
-    struct Copy { Tensor destination,source; };
+    struct Copy { DenseTensor destination,source; };
     inline static thread_local RecurrentCopyBatch* current_=nullptr;
     RecurrentCopyBatch* previous_=nullptr;
     std::vector<Copy> owners_;
@@ -19,7 +22,7 @@ class RecurrentCopyBatch {
         const auto x=reinterpret_cast<std::uintptr_t>(a),y=reinterpret_cast<std::uintptr_t>(b);
         return x<=y?y-x<an:x-y<bn;
     }
-    void append(Tensor& destination,const Tensor& source) {
+    void append(DenseTensor& destination,const DenseTensor& source) {
         if(!enabled_ || !destination.is_cuda() || !source.is_cuda() ||
                 destination.device()!=source.device() || !destination.is_contiguous() ||
                 !source.is_contiguous() || destination.scalar_type()!=source.scalar_type() ||
@@ -69,11 +72,41 @@ public:
         copies_.clear();owners_.clear();
     }
     std::size_t batched_copies()const{return batched_;}
-    static void copy(Tensor& destination,const Tensor& source) {
+    static void copy(DenseTensor& destination,const DenseTensor& source) {
         if(current_)current_->append(destination,source);else destination.copy_(source);
     }
 };
-inline void copy_recurrent_state(Tensor& destination,const Tensor& source) {
+inline void copy_recurrent_state(DenseTensor& destination,const DenseTensor& source) {
     RecurrentCopyBatch::copy(destination,source);
+}
+
+// Each source is an independent confirmed state. Capturing this operation
+// refreshes the snapshot owners on every replay, before the first update.
+inline std::vector<state::Recurrent::State> snapshot_recurrent_states(
+        std::span<const state::Recurrent* const> sources) {
+    std::vector<state::Recurrent::State> snapshots;
+    snapshots.reserve(sources.size());
+    RecurrentCopyBatch copies;
+    for (const auto* source : sources) {
+        if (!source) {
+            snapshots.emplace_back();
+            continue;
+        }
+        if (!source->defined() || source->pending())
+            throw std::logic_error("recurrent snapshot requires confirmed state");
+        const auto& live = source->view();
+        if (!live.convolution.device().is_cuda() || !live.recurrent.device().is_cuda()) {
+            copies.flush();
+            snapshots.push_back(source->snapshot());
+            continue;
+        }
+        state::Recurrent::State snapshot{empty_like(live.convolution.dense()),
+            empty_like(live.recurrent.dense()), live.transposed};
+        copy_recurrent_state(snapshot.convolution.dense(), live.convolution.dense());
+        copy_recurrent_state(snapshot.recurrent.dense(), live.recurrent.dense());
+        snapshots.push_back(std::move(snapshot));
+    }
+    copies.flush();
+    return snapshots;
 }
 }
