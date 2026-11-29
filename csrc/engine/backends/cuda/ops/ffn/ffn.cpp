@@ -1,5 +1,6 @@
 #include "engine/ops/ffn.h"
 
+#include "components/error.h"
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/executor/graph/routed.h"
 #include "engine/backends/cuda/executor/graph/routed_copy.h"
@@ -26,6 +27,7 @@
 #include "engine/weights/cache/routed_storage.h"
 #include "engine/weights/moe/batch_internal.h"
 #include "engine/weights/moe/ggml_bank.h"
+#include "engine/weights/moe/host/dispatch_plan.h"
 #include "engine/weights/moe/routed_groups.h"
 
 #include <algorithm>
@@ -33,6 +35,7 @@
 #include <atomic>
 #include <cassert>
 #include <climits>
+#include <cmath>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -252,7 +255,8 @@ struct IndexedExperts {
     std::unique_ptr<cuda::DecodeWindow::Signal> gate_up_ready, down_ready;
     std::unique_ptr<cuda::DecodeWindow::Signal> cpu_ready;
     std::optional<cuda::gguf::HostExpertMath> cpu_experts;
-    double pcie_fraction = 1;
+    std::optional<double> pcie_fraction;
+    MoeCpuSplit automatic_cpu_split;
     std::optional<ExpertCopyPhase> gate_up_copy, down_copy;
     std::optional<cuda::Event> copy_start;
     std::array<DenseTensor, 3> resident_addresses;
@@ -352,12 +356,22 @@ struct IndexedExperts {
         };
         if (shared_graph_cache) {
             select_routes(true);
-            const auto cpu_count = cpu_experts ? cpu_experts->select(route_ids, selected, pcie_fraction) : 0;
+            const auto misses = selected.size();
+            std::size_t cpu_quota = 0, cpu_count = 0;
+            if (cpu_experts) {
+                // Down's upload publication orders the GPU timing write after this reset.
+                if (!pcie_fraction) cpu_experts->buffers.reset_gpu_wait();
+                cpu_quota = pcie_fraction
+                    ? static_cast<std::size_t>(std::lround(misses * (1.0 - *pcie_fraction)))
+                    : automatic_cpu_split.quota(misses);
+                cpu_count = cpu_experts->select(route_ids, selected, cpu_quota);
+            }
             if (cpu_experts && !cpu_count) cpu_ready->publish(true);
             if (cpu_count && cuda::env_flag("TYLOINFER_TRACE_KERNEL_DISPATCH", false)) {
                 static std::atomic_flag reported{};
                 if (!reported.test_and_set(std::memory_order_relaxed))
-                    std::fprintf(stderr, "native_routed_host_math actual_match=1 cpu_experts=%zu\n", cpu_count);
+                    std::fprintf(stderr, "native_routed_host_math actual_match=1 cpu_experts=%zu automatic=%d\n",
+                        cpu_count, int(!pcie_fraction));
             }
             std::array<std::optional<weights::GgmlUpload>, 3> slices;
             std::array<const weights::GgmlUpload*, 3> uploads{};
@@ -386,6 +400,8 @@ struct IndexedExperts {
                 const auto start = profile ? std::chrono::steady_clock::now() :
                     std::chrono::steady_clock::time_point{};
                 cpu_experts->run();
+                if (!pcie_fraction) automatic_cpu_split.observe(misses, cpu_quota, cpu_count,
+                    cpu_experts->buffers.gpu_waiting());
                 if (profile) {
                     profile->host_expert_math += std::chrono::steady_clock::now() - start;
                     profile->cpu_experts += cpu_count;
@@ -618,13 +634,18 @@ std::shared_ptr<IndexedExperts> stage_experts(cuda::DecodeWindow& window,
         if (cpu_input && cpu_input->scalar_type() == kFloat16 && cpu_input->is_contiguous() &&
                 cpu_input->numel() <= INT_MAX && stage->shared_graph_cache && stage->resident_table &&
                 stage->count == 3) {
-            const auto fraction = cuda::options::ram_pcie_fraction().value_or(1.0);
-            if (fraction < 1 && cuda::gguf::HostExpertMath::supports(banks, static_cast<int>(ids.size(0)))) {
-                stage->pcie_fraction = fraction;
-                stage->cpu_ready = window.signal();
-                stage->cpu_experts.emplace(stage->replay->host_buffers(static_cast<int>(ids.size(0)),
-                    static_cast<int>(ids.size(1)), static_cast<int>(cpu_input->size(-1)),
-                    static_cast<int>(banks[2]->image.out)), banks);
+            const auto fraction = cuda::options::ram_pcie_fraction();
+            if (fraction.value_or(0.0) < 1 && cuda::gguf::HostExpertMath::supports(banks, static_cast<int>(ids.size(0)))) {
+                try {
+                    auto& buffers = stage->replay->host_buffers(static_cast<int>(ids.size(0)),
+                        static_cast<int>(ids.size(1)), static_cast<int>(cpu_input->size(-1)),
+                        static_cast<int>(banks[2]->image.out));
+                    stage->cpu_ready = window.signal();
+                    stage->cpu_experts.emplace(buffers, banks);
+                    stage->pcie_fraction = fraction;
+                } catch (const MfqResourceExhausted&) {
+                    if (fraction) throw;
+                }
             }
         }
     }
@@ -1038,7 +1059,8 @@ Tensor Ffn::routed_shared(const Tensor& input_tensor, const Tensor& route_weight
                     cuda::gguf::reduce_moe_output(values.data_ptr<float>(), route_weights.data_ptr<float>(),
                         indexed_rows->tokens, indexed_rows->routes, down_bank.out, true, result.data_ptr(),
                         host ? host->mapped_values : nullptr, host ? host->mapped_masks : nullptr,
-                        host ? streamed->cpu_ready->admission_flag() : nullptr, stream.stream(), nullptr,
+                        host ? streamed->cpu_ready->admission_flag() : nullptr, stream.stream(),
+                        host && !streamed->pcie_fraction ? host->mapped_gpu_wait_clock : nullptr,
                         shared_added ? shared.data_ptr() : nullptr);
                     window->mark_current("routed_reduce_end");
                     return result;

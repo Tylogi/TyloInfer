@@ -37,8 +37,8 @@ public:
     HostExpertMath(RoutedHostBuffers& buffers, std::array<const GgmlExpertBank*, 3> banks)
         : buffers(buffers), banks_(banks) {}
 
-    std::size_t select(std::span<const std::int64_t> ids, std::vector<std::int64_t>& missing, double fraction) {
-        buffers.partition(missing, fraction, jobs_, [&](auto expert) -> std::optional<Job> {
+    std::size_t select(std::span<const std::int64_t> ids, std::vector<std::int64_t>& missing, std::size_t quota) {
+        buffers.partition(missing, quota, jobs_, [&](auto expert) -> std::optional<Job> {
             Job job{};
             job.expert = expert;
             job.images = banks_[0]->cache->retain_ram_expert(banks_, expert, job.pageable_bytes);

@@ -75,6 +75,30 @@ inline double measured_pcie_share(double gbps) {
     return full_rate_share * std::min(gbps / reference_gbps, 1.0);
 }
 
+// Balance CPU work against the GPU branch on real routed decode steps.
+// Adjust at most one expert per eight observations at the current miss count.
+class MoeCpuSplit {
+public:
+    std::size_t quota(std::size_t missing) {
+        if (!missing) return 0;
+        const auto count = static_cast<std::size_t>(std::lround(share_ * missing));
+        if (count) return count;
+        // Occasionally recheck a slow CPU lane after workload or load changes.
+        return ++idle_steps_ % 64 == 0 ? 1 : 0;
+    }
+
+    void observe(std::size_t missing, std::size_t target, std::size_t assigned, bool gpu_waiting) {
+        if (!assigned) return;
+        const auto step = 1.0 / (8.0 * missing);
+        if (gpu_waiting) share_ = std::max(0.0, share_ - step);
+        else if (assigned == target) share_ = std::min(1.0, share_ + step);
+    }
+
+private:
+    double share_ = 0.5;
+    unsigned idle_steps_ = 0;
+};
+
 // Placement can change each token without rebuilding the ordered groups.
 // The caller has already classified residents and computed its cold quota.
 template<class TransferEligible>

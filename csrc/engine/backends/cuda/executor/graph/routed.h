@@ -9,7 +9,6 @@
 #include "engine/weights/moe/routed_groups.h"
 
 #include <array>
-#include <cmath>
 #include <cstdio>
 #include <map>
 #include <shared_mutex>
@@ -32,10 +31,11 @@ inline void select_routed_graph_experts(std::span<const std::int64_t> ids, const
 }
 
 struct RoutedHostBuffers {
-    DenseTensor input, values, masks;
+    DenseTensor input, values, masks, gpu_wait_clock;
     float* mapped_input = nullptr;
     float* mapped_values = nullptr;
     std::uint32_t* mapped_masks = nullptr;
+    std::uint64_t* mapped_gpu_wait_clock = nullptr;
     int routes;
 
     RoutedHostBuffers(int rows, int routes, int columns, int output) : routes(routes) {
@@ -46,6 +46,7 @@ struct RoutedHostBuffers {
         input = cuda::empty({rows, columns}, host.dtype(kFloat32));
         values = cuda::empty({std::int64_t(rows) * routes, output}, host.dtype(kFloat32));
         masks = cuda::empty({rows, (std::int64_t(routes) + 31) / 32}, host.dtype(kInt32));
+        gpu_wait_clock = cuda::empty({1}, host.dtype(kInt64));
         const auto alias = [](const DenseTensor& tensor) {
             void* pointer = nullptr;
             TYLOINFER_NATIVE_CUDA_CHECK(cudaHostGetDevicePointer(&pointer, tensor.data_ptr(), 0));
@@ -54,16 +55,21 @@ struct RoutedHostBuffers {
         mapped_input = static_cast<float*>(alias(input));
         mapped_values = static_cast<float*>(alias(values));
         mapped_masks = static_cast<std::uint32_t*>(alias(masks));
+        mapped_gpu_wait_clock = static_cast<std::uint64_t*>(alias(gpu_wait_clock));
+    }
+
+    void reset_gpu_wait() { *gpu_wait_clock.data_ptr<std::uint64_t>() = 0; }
+    bool gpu_waiting() const {
+        return *static_cast<const volatile std::uint64_t*>(gpu_wait_clock.data_ptr()) != 0;
     }
 
     // A later layer publishes its routes only after this layer reduces its results.
     template<class Job, class Retain>
-    void partition(std::vector<std::int64_t>& missing, double pcie_fraction, std::vector<Job>& jobs, Retain retain) {
+    void partition(std::vector<std::int64_t>& missing, std::size_t quota, std::vector<Job>& jobs, Retain retain) {
         auto* placement = reinterpret_cast<std::uint32_t*>(masks.data_ptr<std::int32_t>());
         const auto words = masks.size(1);
         std::fill_n(placement, masks.numel(), 0u);
         jobs.clear();
-        const auto quota = static_cast<std::size_t>(std::lround(missing.size() * (1.0 - pcie_fraction)));
         if (!quota) return;
         for (const auto expert : missing)
             if (auto job = retain(expert)) jobs.push_back(std::move(*job));

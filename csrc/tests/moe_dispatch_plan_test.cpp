@@ -66,6 +66,19 @@ int main() try {
        tyloi::select_moe_cpu_work({{100,100,true}},{1,0,10000,true})!=std::vector<bool>{false})
         throw std::runtime_error("CPU transfer budget admitted slow or cached work");
     std::cout<<"MFQ CPU transfer budget boundary cases=4 PASS\n";
+    tyloi::MoeCpuSplit fast_cpu, slow_cpu;
+    for (int step = 0; step < 16; ++step) {
+        const auto fast = fast_cpu.quota(8), slow = slow_cpu.quota(8);
+        fast_cpu.observe(8, fast, fast, false);
+        slow_cpu.observe(8, slow, slow, true);
+    }
+    if (fast_cpu.quota(8) != 6 || slow_cpu.quota(8) != 2 || fast_cpu.quota(0))
+        throw std::runtime_error("automatic CPU quota did not balance measured overlap");
+    tyloi::MoeCpuSplit stalled_cpu;
+    stalled_cpu.observe(1, 1, 1, true);
+    for (int step = 0; step < 63; ++step)
+        if (stalled_cpu.quota(1)) throw std::runtime_error("slow CPU probe ran too early");
+    if (stalled_cpu.quota(1) != 1) throw std::runtime_error("slow CPU was not probed again");
     std::cout<<"MFQ reused dispatch changing routes/tiers/eligibility, duplicate positions, quotas, invalid guards and allocation reuse cases="<<dispatch_reuse_checks()<<" PASS\n";
     for(auto rates:{tyloi::MoeDispatchRates{0,0,0},tyloi::MoeDispatchRates{1,-1,0},
                    tyloi::MoeDispatchRates{1,0,-1}}) {
