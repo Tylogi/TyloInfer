@@ -98,7 +98,8 @@ public:
         std::span<const std::int64_t> rows;
         std::int64_t destination;
     };
-    void gather_into(std::span<const GatherSlice> slices, const ops::KvGatherWorkspace& workspace) const;
+    void gather_into(std::span<const GatherSlice> slices, const ops::KvGatherWorkspace& workspace,
+        const void* mapped_host = nullptr) const;
     std::shared_ptr<ops::KvGatherWorkspace> gather_workspace(int64_t rows,int64_t heads=1,int64_t key_width=0) const {
         return store_->gather_workspace(rows,width_,dtype_,heads,key_width);
     }

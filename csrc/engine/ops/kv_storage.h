@@ -36,7 +36,9 @@ struct KvGatherRow {
 };
 
 // Copies CPU rows into pinned staging before submission; returns uploaded bytes.
-// The caller orders GPU consumers before reuse, and the backend protects pinned uploads.
-std::size_t gather_kv(std::span<const KvGatherRow> rows, const KvGatherWorkspace& workspace);
+// A mapped host alias leaves the prepared descriptors for a graph consumer.
+// The caller orders GPU consumers before reuse, and the backend protects eager uploads.
+std::size_t gather_kv(std::span<const KvGatherRow> rows, const KvGatherWorkspace& workspace,
+    const void* mapped_host = nullptr);
 
 } // namespace tyloi::ops

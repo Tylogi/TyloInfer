@@ -11,8 +11,10 @@ constexpr std::size_t moe_copy_packet_bytes(std::size_t capacity) {
     return 4 * sizeof(std::uint64_t) + capacity * sizeof(MoeMappedCopyDescriptor);
 }
 cudaError_t moe_mapped_copy_launch_geometry(int* blocks,int* threads);
-void moe_snapshot_mapped(const void* host_table,const uint32_t* cancelled,void* device_table,
-    uint64_t capacity,cudaStream_t);
+// An awaited signal is 1 for valid data and 2 for cancellation. A non-awaited
+// signal is a cancellation word for a packet whose producer already finished.
+void moe_snapshot_mapped(const void* host_table,const uint32_t* signal,void* device_table,
+    uint64_t capacity,cudaStream_t,bool await_publication=false);
 void moe_copy_mapped(const void* table,const uint32_t* cancelled,int blocks,int threads,cudaStream_t);
 // GGUF packets retain the byte boundary after Gate/Up in header word 3.
 // Both phases use the original descriptor offsets; cancellation stays in word 2.

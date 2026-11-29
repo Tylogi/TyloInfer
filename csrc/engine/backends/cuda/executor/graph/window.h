@@ -21,6 +21,29 @@ void wait_route_publication(const uint32_t* flag,cudaStream_t stream,int timeout
 void publish_mapped_flag(uint32_t* flag) noexcept;
 void check_stream_progress(cudaStream_t stream);
 void check_route_submission(cudaStream_t stream);
+
+// Ordered GPU request and host response within one graph submission.
+// The remaining words may carry task-specific sizes and error status.
+class MappedHostExchange {
+public:
+    static constexpr std::size_t request_word = 0, ready_word = 1;
+    explicit MappedHostExchange(const TensorOptions& options);
+    static bool supported(int device);
+    void reset() noexcept;
+    void request(cudaStream_t stream) const;
+    void wait_request(cudaStream_t stream) const;
+    void publish() const noexcept;
+    void cancel() const noexcept;
+    std::uint32_t* host() const { return flags_.data_ptr<std::uint32_t>(); }
+    std::uint32_t* mapped() const noexcept { return mapped_; }
+    const std::uint32_t* ready() const noexcept { return mapped_ + ready_word; }
+    std::size_t bytes() const { return flags_.nbytes(); }
+
+private:
+    DenseTensor flags_;
+    std::uint32_t* mapped_;
+};
+
 // A graph stream follows the current work stream on entry and keeps its event private.
 class DecodeStream {
 public:

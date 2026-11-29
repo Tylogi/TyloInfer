@@ -153,15 +153,20 @@ __device__ __forceinline__ void scatter_wire_body(const std::uint8_t* wire,const
         } else for(std::uint64_t byte=0;byte<16 && within+byte<bytes;++byte)output[byte]=wire[offset+byte];
     }
 }
-__global__ void snapshot_mapped(const uint64_t* source,const uint32_t* cancelled,
+template<bool AwaitPublication>
+__global__ void snapshot_mapped(const uint64_t* source,const uint32_t* signal,
         uint64_t* destination,uint64_t capacity) {
     __shared__ uint64_t count;
     __shared__ uint32_t abort;
     if(!threadIdx.x) {
+        if constexpr(AwaitPublication) {
+            detail::wait_system_ready(signal);
+            abort=detail::load_system_acquire(signal)!=1;
+        } else abort=*reinterpret_cast<const volatile uint32_t*>(signal)!=0;
         count=source[0];
         const bool empty_packet=count==~uint64_t(0);
         if(empty_packet)count=0;
-        abort=*reinterpret_cast<const volatile uint32_t*>(cancelled) || count>capacity;
+        abort=abort || count>capacity;
         destination[0]=abort?0:count;
         destination[1]=source[1];destination[2]=abort?1u:empty_packet?2u:0u;destination[3]=!abort && empty_packet;
     }
@@ -442,10 +447,12 @@ cudaError_t moe_wire_launch_geometry(int* blocks,int* threads) {
 cudaError_t moe_mapped_copy_launch_geometry(int* blocks,int* threads) {
     return cudaOccupancyMaxPotentialBlockSize(blocks,threads,copy_mapped<-1>,0,0);
 }
-void moe_snapshot_mapped(const void* table,const uint32_t* cancelled,void* snapshot,
-        uint64_t capacity,cudaStream_t stream) {
-    snapshot_mapped<<<1,256,0,stream>>>(static_cast<const uint64_t*>(table),cancelled,
-        static_cast<uint64_t*>(snapshot),capacity);
+void moe_snapshot_mapped(const void* table,const uint32_t* signal,void* snapshot,
+        uint64_t capacity,cudaStream_t stream,bool await_publication) {
+    const auto* source=static_cast<const uint64_t*>(table);
+    auto* target=static_cast<uint64_t*>(snapshot);
+    if(await_publication) snapshot_mapped<true><<<1,256,0,stream>>>(source,signal,target,capacity);
+    else snapshot_mapped<false><<<1,256,0,stream>>>(source,signal,target,capacity);
 }
 void moe_copy_mapped(const void* table,const uint32_t* cancelled,int blocks,int threads,cudaStream_t stream) {
     const auto* option=tyloi::cuda::env_lookup("TYLOINFER_MOE_COPY_RANGES");

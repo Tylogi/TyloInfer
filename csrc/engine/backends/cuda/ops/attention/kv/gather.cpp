@@ -2,6 +2,7 @@
 
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/backends/cuda/kernels/moe/pipeline.h"
+#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/native/resident_allocations.h"
 #include "engine/state/kv/offload.h"
 #include "engine/backends/cuda/native/stream.h"
@@ -11,7 +12,9 @@
 #include <bit>
 #include <cstdint>
 #include <cstring>
+#include <cstdio>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 
 namespace tyloi::ops {
@@ -52,7 +55,7 @@ const DenseTensor& dense(const Tensor& value) {
 } // namespace
 
 std::size_t gather_kv(std::span<const tyloi::ops::KvGatherRow> selected,
-                      const tyloi::ops::KvGatherWorkspace& work) {
+                      const tyloi::ops::KvGatherWorkspace& work, const void* mapped_host) {
     const auto& output = dense(work.rows);
     const auto& host = dense(work.host);
     const auto& upload = dense(work.upload);
@@ -102,22 +105,36 @@ std::size_t gather_kv(std::span<const tyloi::ops::KvGatherRow> selected,
     if (cold_bytes > host.nbytes() || cold_bytes > upload.nbytes())
         throw std::invalid_argument("CUDA KV gather staging workspace is too small");
 
-    MfqCudaGuard guard(output.device().index);
-    const auto stream = current_stream().stream();
-    if (!work.upload_fence) work.upload_fence = std::make_shared<tyloi::ops::KvGatherUploadFence>();
-    auto& fence = *work.upload_fence;
-    if (fence.pending) {
-        fence.ready.synchronize();
-        fence.pending = false;
+    // A graph request follows the previous use of the shared mapped buffer.
+    // Eager copies still fence both the descriptors and pinned upload data.
+    std::optional<MfqCudaGuard> guard;
+    if (!mapped_host) {
+        guard.emplace(output.device().index);
+        if (!work.upload_fence) work.upload_fence = std::make_shared<tyloi::ops::KvGatherUploadFence>();
+        auto& fence = *work.upload_fence;
+        if (fence.pending) {
+            fence.ready.synchronize();
+            fence.pending = false;
+        }
     }
 
     auto* host_data = static_cast<std::uint8_t*>(host.data_ptr());
     auto* upload_data = static_cast<std::uint8_t*>(upload.data_ptr());
+    const auto* gpu_source = mapped_host ? static_cast<const std::uint8_t*>(mapped_host) : upload_data;
     auto* destination = static_cast<std::uint8_t*>(output.data_ptr());
     auto* header = descriptors.data_ptr<std::int64_t>();
     auto* copies = reinterpret_cast<MoeMappedCopyDescriptor*>(header + 4);
     std::size_t cold_offset = 0, count = 0, total = 0;
     const auto append = [&](std::uint8_t* target, const std::uint8_t* source, std::size_t bytes) {
+        if (count && mapped_host) {
+            auto& previous = copies[count - 1];
+            if (previous.destination + previous.bytes == reinterpret_cast<std::uintptr_t>(target) &&
+                    previous.source + previous.bytes == reinterpret_cast<std::uintptr_t>(source)) {
+                previous.bytes = add(previous.bytes, bytes);
+                total = add(previous.offset, add(previous.bytes, 15) & ~std::size_t(15));
+                return;
+            }
+        }
         const auto padded = add(bytes, 15) & ~std::size_t(15);
         copies[count++] = {reinterpret_cast<std::uint64_t>(target), reinterpret_cast<std::uint64_t>(source), total, bytes};
         total = add(total, padded);
@@ -128,7 +145,7 @@ std::size_t gather_kv(std::span<const tyloi::ops::KvGatherRow> selected,
             multiply(static_cast<std::size_t>(selected_row.row), row_bytes);
         if (source.is_cpu()) {
             std::memcpy(host_data + cold_offset, input, row_bytes);
-            input = upload_data + cold_offset;
+            input = gpu_source + cold_offset;
             cold_offset += row_bytes;
         }
         const auto row = static_cast<std::size_t>(selected_row.output);
@@ -150,6 +167,9 @@ std::size_t gather_kv(std::span<const tyloi::ops::KvGatherRow> selected,
     header[1] = static_cast<std::int64_t>(total);
     header[2] = header[3] = 0;
 
+    if (mapped_host) return cold_bytes;
+    const auto stream = current_stream().stream();
+    auto& fence = *work.upload_fence;
     try {
         if (cold_bytes)
             TYLOINFER_NATIVE_CUDA_CHECK(cudaMemcpyAsync(upload_data, host_data, cold_bytes, cudaMemcpyHostToDevice, stream));
@@ -188,7 +208,7 @@ SelectedKvRows stage_selected_kv(std::span<state::KvOffloadSequence* const> sequ
             selection.size(0) != encoded.size(0) || selection.size(1) != encoded.size(1) ||
             selection.scalar_type() != kInt32 || selection.device() != encoded.device() ||
             !selection.is_contiguous() || capacity <= 0 ||
-            selection.numel() > std::numeric_limits<std::int64_t>::max() - encoded.size(0) ||
+            selection.numel() > std::numeric_limits<std::int64_t>::max() - encoded.size(0) - 1 ||
             capacity > std::numeric_limits<std::int32_t>::max() ||
             capacity > std::numeric_limits<std::int64_t>::max() / encoded.size(0) ||
             (positions.defined() && (positions.dim() != 2 || positions.size(0) != encoded.size(0) ||
@@ -204,6 +224,10 @@ SelectedKvRows stage_selected_kv(std::span<state::KvOffloadSequence* const> sequ
         std::vector<Selection> remap;
         std::vector<state::KvOffloadSequence::GatherSlice> slices;
         std::vector<std::int64_t> starts;
+        std::optional<MappedHostExchange> exchange;
+        const void* mapped_payload = nullptr;
+        const void* mapped_descriptors = nullptr;
+        const void* mapped_metadata = nullptr;
     };
     const auto batch = encoded.size(0), tokens = encoded.size(1);
     const bool stage_on_host = std::ranges::all_of(sequences, [&](const auto* sequence) {
@@ -216,12 +240,32 @@ SelectedKvRows stage_selected_kv(std::span<state::KvOffloadSequence* const> sequ
         result->raw = cuda::empty(encoded.sizes(), encoded.options());
         if (stage_on_host) result->host_raw = cuda::empty(encoded.sizes(), host.dtype(encoded.scalar_type()));
         const auto entries = selection.numel() + batch;
-        result->host_metadata = cuda::empty({entries}, host.dtype(kInt32));
-        result->metadata = cuda::full({entries}, -1, selection.options());
+        const auto metadata_words = entries + entries % 2;
+        result->host_metadata = cuda::zeros({metadata_words}, host.dtype(kInt32));
+        result->metadata = cuda::full({metadata_words}, -1, selection.options());
         result->ids = result->metadata.narrow(0, 0, selection.numel()).reshape(selection.sizes());
         result->lengths = result->metadata.narrow(0, selection.numel(), batch);
         if (positions.defined()) result->host_positions = cuda::empty(positions.sizes(), host.dtype(kInt64));
         result->gather = sequences.front()->gather_workspace(batch * capacity, heads, key_width);
+        if (window && stage_on_host && MappedHostExchange::supported(encoded.get_device())) {
+            const auto mapped = [](const DenseTensor& tensor) -> const void* {
+                void* pointer = nullptr;
+                const auto status = cudaHostGetDevicePointer(&pointer, tensor.data_ptr(), 0);
+                if (status == cudaErrorInvalidValue || status == cudaErrorNotSupported ||
+                        status == cudaErrorMemoryAllocation) {
+                    (void)cudaGetLastError();
+                    return nullptr;
+                }
+                TYLOINFER_NATIVE_CUDA_CHECK(status);
+                return pointer;
+            };
+            result->mapped_payload = mapped(result->gather->host.dense());
+            result->mapped_descriptors = mapped(result->gather->descriptors.dense());
+            result->mapped_metadata = mapped(result->host_metadata);
+            if (result->mapped_payload && result->mapped_descriptors && result->mapped_metadata)
+                result->exchange.emplace(encoded.options());
+            else result->mapped_payload = nullptr;
+        }
         result->sequences.assign(sequences.begin(), sequences.end());
         result->selected.resize(batch);
         const auto unique_rows = std::min(capacity, selection.numel() / batch);
@@ -307,9 +351,14 @@ SelectedKvRows stage_selected_kv(std::span<state::KvOffloadSequence* const> sequ
                 lengths[lane] = static_cast<std::int32_t>(selected.size());
                 stage->slices.push_back({&sequence, selected, lane * capacity});
             }
-            stage->sequences.front()->gather_into(stage->slices, *stage->gather);
-            TYLOINFER_NATIVE_CUDA_CHECK(cudaMemcpyAsync(stage->metadata.data_ptr(), first, stage->metadata.nbytes(),
-                cudaMemcpyHostToDevice, stream));
+            if (stage->exchange) {
+                auto* header = stage->gather->descriptors.dense().data_ptr<std::int64_t>();
+                std::fill_n(header, 4, 0);
+            }
+            stage->sequences.front()->gather_into(stage->slices, *stage->gather, stage->mapped_payload);
+            if (!stage->exchange)
+                TYLOINFER_NATIVE_CUDA_CHECK(cudaMemcpyAsync(stage->metadata.data_ptr(), first, stage->metadata.nbytes(),
+                    cudaMemcpyHostToDevice, stream));
         } catch (...) {
             while (appended) {
                 --appended;
@@ -319,7 +368,35 @@ SelectedKvRows stage_selected_kv(std::span<state::KvOffloadSequence* const> sequ
             throw;
         }
     };
-    if (window) {
+    if (stage->exchange) {
+        const auto& exchange = *stage->exchange;
+        window->enroll({stage.get(), [stage] { stage->exchange->reset(); },
+            [stage, gather, stream] {
+                stage->exchange->wait_request(stream);
+                gather();
+                stage->exchange->publish();
+            }, {}, [stage] { stage->exchange->cancel(); }});
+        cudaStreamCaptureStatus capture;
+        TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamIsCapturing(stream, &capture));
+        if (capture == cudaStreamCaptureStatusActive) {
+            if (env_flag("TYLOINFER_TRACE_KERNEL_DISPATCH", false)) {
+                std::fprintf(stderr, "native_mapped_kv_gather actual_match=1 rows=%lld tokens=%lld\n",
+                    static_cast<long long>(batch), static_cast<long long>(tokens));
+            }
+            copy_to_host();
+            exchange.request(stream);
+            // The next layer cannot publish its request until this consumer
+            // has finished with the shared payload and descriptor buffers.
+            auto& packet = stage->gather->device_descriptors.dense();
+            const auto packet_capacity = (packet.nbytes() - 4 * sizeof(std::uint64_t)) / sizeof(MoeMappedCopyDescriptor);
+            moe_snapshot_mapped(stage->mapped_descriptors, exchange.ready(), packet.data_ptr(), packet_capacity,
+                stream, true);
+            snapshot_mapped_payload(exchange.ready(), stage->mapped_metadata, stage->metadata.data_ptr(), stage->metadata.nbytes(), stream);
+            const auto blocks = std::min<std::size_t>(256, (stage->gather->rows.nbytes() - 1) / 4096 + 1);
+            moe_copy_mapped(packet.data_ptr(), packet.data_ptr<std::uint32_t>() + 4, int(blocks), 256, stream);
+            TYLOINFER_NATIVE_CUDA_CHECK(cudaGetLastError());
+        }
+    } else if (window) {
         copy_to_host();
         window->host_barrier(gather);
     } else {

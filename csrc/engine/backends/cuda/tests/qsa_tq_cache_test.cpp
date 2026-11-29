@@ -725,6 +725,8 @@ void check_staged_ram_kv_graph() {
             staged = gpu::ops::stage_selected_kv(lanes, encoded, selected, capacity, 1, 0, positions);
             output.copy_(staged.rows);
         });
+        if (gpu::MappedHostExchange::supported(policy.device.index) && window.segments() != 1)
+            throw std::runtime_error("mapped RAM KV added a graph segment");
         for (int start = 0; start < 6; start += tokens) {
             set_inputs(start);
             window.run();

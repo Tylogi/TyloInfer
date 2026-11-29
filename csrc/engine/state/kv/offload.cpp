@@ -665,7 +665,8 @@ void KvOffloadSequence::gather_into(const std::vector<int64_t>& rows,const ops::
     gather_into({&slice, 1}, work);
 }
 
-void KvOffloadSequence::gather_into(std::span<const GatherSlice> slices, const ops::KvGatherWorkspace& work) const {
+void KvOffloadSequence::gather_into(std::span<const GatherSlice> slices, const ops::KvGatherWorkspace& work,
+        const void* mapped_host) const {
     if (store_->config().device.is_metal()) throw std::runtime_error("Metal KV fixed gather is unsupported");
     if (work.rows.size(1) != width_ || work.rows.scalar_type() != dtype_)
         throw std::invalid_argument("invalid fixed CUDA KV gather workspace");
@@ -685,8 +686,50 @@ void KvOffloadSequence::gather_into(std::span<const GatherSlice> slices, const o
     std::vector<ops::KvGatherRow> gather_rows;
     gather_rows.reserve(count);
     std::vector<std::shared_ptr<const std::vector<uint8_t>>> payloads;
+    const auto source_for = [&](const auto& block) -> Tensor {
+        if (block->gpu.defined()) {
+            impl.touch(block);
+            ++impl.hits;
+            return block->gpu;
+        }
+        if (block->unfinished) return block->unfinished;
+        if (block->ram_offset != no_offset) {
+            auto source = impl.ram_view(*block);
+            impl.touch_ram(*block);
+            return source;
+        }
+        if (!impl.ram || !block->cold) throw std::runtime_error("missing spilled KV block");
+        auto payload = impl.ram->read(block->cold);
+        auto cpu_options = block->options;
+        cpu_options.device(kCPU).pinned_memory(false);
+        auto source = ops::from_blob(const_cast<uint8_t*>(payload->data()), {block->rows, block->width}, cpu_options);
+        payloads.push_back(std::move(payload));
+        return source;
+    };
     for (const auto& slice : slices) {
         const auto* sequence = slice.sequence;
+        if (mapped_host && !impl.config.ssd_enabled) {
+            // Mapped RAM can preserve selection order, so adjacent output
+            // rows can share one upload descriptor even across input blocks.
+            std::unordered_map<std::int64_t, Tensor> sources;
+            const Tensor* source = nullptr;
+            std::int64_t previous = -1;
+            for (std::size_t i = 0; i < slice.rows.size(); ++i) {
+                const auto row = slice.rows[i];
+                if (row < 0 || row >= sequence->position_)
+                    throw std::out_of_range("CUDA KV selected row exceeds its sequence");
+                const auto block = row / sequence->block_rows_;
+                if (block != previous) {
+                    auto [entry, inserted] = sources.try_emplace(block);
+                    if (inserted) entry->second = source_for(sequence->blocks_.at(block));
+                    source = &entry->second;
+                    previous = block;
+                }
+                gather_rows.push_back({*source, row % sequence->block_rows_,
+                    slice.destination + static_cast<std::int64_t>(i)});
+            }
+            continue;
+        }
         std::map<std::int64_t, std::vector<std::pair<std::int64_t, std::int64_t>>> groups;
         for (std::size_t i = 0; i < slice.rows.size(); ++i) {
             const auto row = slice.rows[i];
@@ -696,29 +739,11 @@ void KvOffloadSequence::gather_into(std::span<const GatherSlice> slices, const o
                 row % sequence->block_rows_, slice.destination + static_cast<std::int64_t>(i));
         }
         for (const auto& [index, selected] : groups) {
-            const auto& block = sequence->blocks_.at(index);
-            Tensor source;
-            if (block->gpu.defined()) {
-                source = block->gpu;
-                impl.touch(block);
-                ++impl.hits;
-            } else if (block->unfinished) {
-                source = block->unfinished;
-            } else if (block->ram_offset != no_offset) {
-                source = impl.ram_view(*block);
-                impl.touch_ram(*block);
-            } else {
-                if (!impl.ram || !block->cold) throw std::runtime_error("missing spilled KV block");
-                auto payload = impl.ram->read(block->cold);
-                auto cpu_options = block->options;
-                cpu_options.device(kCPU).pinned_memory(false);
-                source = ops::from_blob(const_cast<uint8_t*>(payload->data()), {block->rows, block->width}, cpu_options);
-                payloads.push_back(std::move(payload));
-            }
+            const auto source = source_for(sequence->blocks_.at(index));
             for (const auto& [row, output] : selected) gather_rows.push_back({source, row, output});
         }
     }
-    if (!gather_rows.empty()) impl.h2d_bytes += ops::gather_kv(gather_rows, work);
+    if (!gather_rows.empty()) impl.h2d_bytes += ops::gather_kv(gather_rows, work, mapped_host);
 }
 
 } // namespace tyloi::state

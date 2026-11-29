@@ -738,7 +738,7 @@ struct QsaRamCache::Impl {
         if(c<=0 || r<=0 || n<=0 || (b!=16 && b!=8 && b!=4))throw std::invalid_argument("Invalid QSA RAM cache geometry");
         ssd_enabled=ssd;account->can_spill=ssd;adaptive_precision=adaptive;
         check(cudaGetDevice(&device));
-        int mapped=0;check(cudaDeviceGetAttribute(&mapped,cudaDevAttrCanMapHostMemory,device));mapped_capability=mapped!=0;
+        mapped_capability=MappedHostExchange::supported(device);
         worker=worker_for(device,mfq_current_cuda_stream());
         if(!worker->pinned_pool) {
             worker->pinned_pool=std::make_shared<RamPinnedPool>();worker->pinned_pool->options=options;
@@ -877,8 +877,7 @@ struct QsaRamCache::Impl {
         Impl* owner;
         std::shared_ptr<StageArena> arena;
         std::shared_ptr<RamAccount> account;
-        ::tyloi::DenseTensor flags;
-        std::uint32_t* mapped=nullptr;
+        MappedHostExchange exchange;
         int queries,count;
         std::vector<GraphRead> reads;
         std::vector<qsa::RamKvChange> leases;
@@ -889,26 +888,21 @@ struct QsaRamCache::Impl {
         std::uint64_t lease_sequence=0;
         std::shared_ptr<std::vector<std::uint8_t>> fallback=std::make_shared<std::vector<std::uint8_t>>();
         std::size_t fallback_charge=0;
-        GraphTask(Impl& value,int q,int n):owner(&value),arena(value.arena),account(value.worker->pool_account),queries(q),count(n) {
-            flags=::tyloi::cuda::zeros({16},value.options.device(::tyloi::kCPU).dtype(::tyloi::kInt32).pinned_memory(true));
-            void* pointer=nullptr;check(cudaHostGetDevicePointer(&pointer,flags.data_ptr(),0));mapped=static_cast<std::uint32_t*>(pointer);
-            account->physical.fetch_add(flags.nbytes());
+        GraphTask(Impl& value,int q,int n):owner(&value),arena(value.arena),account(value.worker->pool_account),
+                exchange(value.options),queries(q),count(n) {
+            static_assert(qsa::RamGraphRequest==MappedHostExchange::request_word &&
+                qsa::RamGraphReady==MappedHostExchange::ready_word);
+            account->physical.fetch_add(exchange.bytes());
         }
-        ~GraphTask(){clear();account->physical.fetch_sub(flags.nbytes()+fallback_charge);}
-        std::uint32_t* host(){return flags.data_ptr<std::uint32_t>();}
+        ~GraphTask(){clear();account->physical.fetch_sub(exchange.bytes()+fallback_charge);}
         void settle_leases(){if(lease_job.valid())lease_job.get();}
         void clear()noexcept {
             try{settle_leases();}catch(...){}
             reads.clear();leases.clear();load_requests.clear();incoming.clear();locked.clear();
         }
-        void reset(){clear();std::memset(flags.data_ptr(),0,flags.nbytes());std::atomic_thread_fence(std::memory_order_seq_cst);}
-        void cancel()noexcept {
-            std::atomic_thread_fence(std::memory_order_seq_cst);
-            *reinterpret_cast<volatile std::uint32_t*>(host()+qsa::RamGraphReady)=2;
-            std::atomic_thread_fence(std::memory_order_seq_cst);
-        }
+        void reset(){clear();exchange.reset();}
         void serve() {
-            wait_route_publication(host()+qsa::RamGraphRequest,mfq_current_cuda_stream());
+            exchange.wait_request(mfq_current_cuda_stream());
             auto& s=*owner;auto& a=*arena;auto& disk=*a.ssd;
             const auto* missing=a.host_missing.data_ptr<std::int32_t>();
             if(missing[0]<0 || missing[0]>queries*count)throw std::runtime_error("Invalid graph QSA SSD miss count");
@@ -978,8 +972,8 @@ struct QsaRamCache::Impl {
                 const auto extent=std::size_t(image.value-image.key);
                 std::memcpy(payload,image.key,image.key_bytes);std::memcpy(payload+extent,image.value,image.value_bytes);
             }
-            host()[qsa::RamGraphImages]=std::uint32_t(reads.size());
-            publish_mapped_flag(host()+qsa::RamGraphReady);
+            exchange.host()[qsa::RamGraphImages]=std::uint32_t(reads.size());
+            exchange.publish();
             if(!reads.empty() && tyloi::cuda::env_lookup("TYLOINFER_TRACE_QSA_TQ")) {
                 const auto direct=std::count_if(reads.begin(),reads.end(),[](const auto& read){return bool(read.resident);});
                 const unsigned kinds=(direct?1u:0u)|(std::size_t(direct)<reads.size()?2u:0u);
@@ -1008,7 +1002,7 @@ struct QsaRamCache::Impl {
         }
         void finish() {
             settle_leases();
-            if(host()[qsa::RamGraphError])throw std::runtime_error("Graph QSA SSD source changed during its read");
+            if(exchange.host()[qsa::RamGraphError])throw std::runtime_error("Graph QSA SSD source changed during its read");
             // DecodeWindow joins every GPU reader before calling finish.
             // External prefix/snapshot readers keep their independent leases.
             leases.clear();
@@ -1595,21 +1589,21 @@ QsaRamCache::Tensor QsaRamCache::stage_graph_task(const Tensor& selected,int que
     const bool warm=capture==cudaStreamCaptureStatusNone;
     if(warm)state->reset();
     window->enroll({state.get(),[state]{state->reset();},[state]{state->serve();},[state]{state->finish();},
-        [state]{state->cancel();},[state]{state->clear();},[state]{state->clear();}});
+        [state]{state->exchange.cancel();},[state]{state->clear();},[state]{state->clear();}});
     auto& a=*s.arena;auto& disk=*a.ssd;
     if(appended>0)check(qsa::tq_publish_ram_append(s.sources.data_ptr<qsa::RamBlockView>(),s.capacity,live.data_ptr<qsa::TqBlockView>(),
         position.defined()?position.data_ptr<int64_t>():nullptr,int64_t(s.graph_epoch),appended,unsigned(s.fp16_bytes),unsigned(s.affine_bytes),stream));
     if(!collect_graph_selection(selected,queries,count))throw std::logic_error("QSA graph task lost mapped selection memory");
-    signal_mapped_flag(state->mapped+qsa::RamGraphRequest,stream);
+    state->exchange.request(stream);
     const auto stage=[&](qsa::RamStageStep step) {
         check(qsa::tq_stage_ram_selected_step(s.sources.data_ptr<qsa::RamBlockView>(),s.capacity,selected.data_ptr<qsa::SelectedBlock>(),queries,count,
             a.first.data_ptr<std::uint32_t>(),a.views.data_ptr<qsa::TqBlockView>(),a.payload.data_ptr(),a.payload.numel(),a.stride,s.gpu_cache,step,nullptr,nullptr,stream));
     };
     stage(qsa::RamStageStep::Available);
     if(warm)state->serve();
-    wait_mapped_flag(state->mapped+qsa::RamGraphReady,stream);
+    wait_mapped_flag(state->exchange.ready(),stream);
     check(qsa::tq_publish_ram_graph(s.sources.data_ptr<qsa::RamBlockView>(),s.capacity,disk.mapped_ids,disk.mapped_images,
-        state->mapped,disk.backup.data_ptr<qsa::RamBlockView>(),disk.saved.data_ptr<std::uint32_t>(),queries*count,stream));
+        state->exchange.mapped(),disk.backup.data_ptr<qsa::RamBlockView>(),disk.saved.data_ptr<std::uint32_t>(),queries*count,stream));
     check(qsa::tq_cancel_ram_graph_selection(selected.data_ptr<qsa::SelectedBlock>(),queries*count,disk.saved.data_ptr<std::uint32_t>(),stream));
     stage(qsa::RamStageStep::Hydrated);
     check(qsa::tq_restore_ram_graph(s.sources.data_ptr<qsa::RamBlockView>(),disk.mapped_ids,disk.backup.data_ptr<qsa::RamBlockView>(),

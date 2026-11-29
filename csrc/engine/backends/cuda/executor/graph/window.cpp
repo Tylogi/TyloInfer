@@ -124,6 +124,35 @@ void wait_route_publication_impl(const uint32_t* flag, cudaStream_t stream, int 
 void wait_route_publication(const uint32_t* flag,cudaStream_t stream,int timeout_ms) {
     wait_route_publication_impl(flag, stream, timeout_ms, nullptr);
 }
+
+MappedHostExchange::MappedHostExchange(const TensorOptions& options)
+    : flags_(cuda::zeros({16}, options.device(kCPU).dtype(kInt32).pinned_memory(true))) {
+    void* pointer = nullptr;
+    TYLOINFER_NATIVE_CUDA_CHECK(cudaHostGetDevicePointer(&pointer, flags_.data_ptr(), 0));
+    mapped_ = static_cast<std::uint32_t*>(pointer);
+}
+bool MappedHostExchange::supported(int device) {
+    int mapped = 0;
+    TYLOINFER_NATIVE_CUDA_CHECK(cudaDeviceGetAttribute(&mapped, cudaDevAttrCanMapHostMemory, device));
+    return mapped != 0;
+}
+void MappedHostExchange::reset() noexcept {
+    std::memset(host(), 0, bytes());
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+}
+void MappedHostExchange::request(cudaStream_t stream) const {
+    signal_mapped_flag(mapped_ + request_word, stream);
+    TYLOINFER_NATIVE_CUDA_CHECK(cudaGetLastError());
+}
+void MappedHostExchange::wait_request(cudaStream_t stream) const {
+    wait_route_publication(host() + request_word, stream);
+}
+void MappedHostExchange::publish() const noexcept { publish_mapped_flag(host() + ready_word); }
+void MappedHostExchange::cancel() const noexcept {
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    *reinterpret_cast<volatile std::uint32_t*>(host() + ready_word) = 2;
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+}
 namespace { thread_local DecodeWindow* active=nullptr; }
 struct DecodeWindow::LayerPoint {
     int layer;

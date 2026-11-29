@@ -34,9 +34,10 @@ void bind_kv_chunk(Tensor keys, Tensor values, std::size_t index,
 #endif
 }
 
-std::size_t gather_kv(std::span<const KvGatherRow> rows, const KvGatherWorkspace& workspace) {
+std::size_t gather_kv(std::span<const KvGatherRow> rows, const KvGatherWorkspace& workspace,
+        const void* mapped_host) {
 #if TYLOINFER_HAS_CUDA
-    return cuda::ops::gather_kv(rows, workspace);
+    return cuda::ops::gather_kv(rows, workspace, mapped_host);
 #else
     throw std::invalid_argument("fixed KV gather requires CUDA");
 #endif
