@@ -33,7 +33,8 @@ import zipfile
 SCRIPT_DIR = Path(__file__).resolve().parent
 PROJECT = SCRIPT_DIR.parent
 APP = PROJECT / "app"
-TAURI = APP / "src-tauri"
+ELECTRON = APP / "electron"
+ICONS = SCRIPT_DIR / "icons"
 PYTHON_PROJECT = APP / "server"
 SERVER_ENTRY = PYTHON_PROJECT / "serve.py"
 SERVER_NAME = "tyloinfer-server"
@@ -75,7 +76,6 @@ PYINSTALLER_ARGS = [
 @dataclass
 class Context:
     windows: bool
-    triple: str
     architecture: str
     clean: bool
     venv: Path
@@ -96,7 +96,6 @@ class Context:
     signing_identity: str = "-"
     cuda_architectures: str = ""
     cuda_root: Path | None = None
-    native_output: Path | None = None
     environment: dict[str, str] = field(default_factory=os.environ.copy)
 
     @property
@@ -116,14 +115,12 @@ class Context:
 
     @property
     def sidecar(self) -> Path:
-        return self.sidecars / f"{self.native_target}-{self.triple}{self.executable}"
+        directory = self.windows_runtime if self.windows else self.sidecars
+        return directory / f"{self.native_target}{self.executable}"
 
     @property
-    def cargo_target(self) -> Path:
-        configured = self.environment.get("CARGO_TARGET_DIR")
-        if not configured:
-            return TAURI / "target"
-        return TAURI / configured
+    def desktop_build(self) -> Path:
+        return SCRIPT_DIR / "build-agent" if self.product == "agent" else self.build / "desktop"
 
     @property
     def frameworks(self) -> Path:
@@ -230,36 +227,36 @@ def preflight(context: Context) -> None:
         if sys.platform != "darwin" or platform.machine() != "arm64":
             fail("this release target requires native Apple Silicon macOS")
         if context.product == "agent":
-            require_commands(environment, ("node", "pnpm", "cargo", "codesign", "hdiutil", "xcrun"))
+            require_commands(environment, ("node", "pnpm", "codesign", "hdiutil", "xcrun"))
             return
-        require_commands(environment, ("uv", "cmake", "ninja", "cargo", "pnpm", "codesign",
+        require_commands(environment, ("uv", "cmake", "ninja", "node", "pnpm", "codesign",
                                       "hdiutil", "install_name_tool", "lipo", "xcrun"))
         for shader in ("metal", "metallib"):
             if subprocess.run(["xcrun", "--find", shader], capture_output=True).returncode != 0:
                 fail("Xcode Metal Toolchain is required to build release shaders")
         return
 
-    if sys.platform != "win32" or sys.maxsize <= 2 ** 31:
-        fail("this release target must be built on 64-bit Windows")
+    if sys.platform != "win32" or platform.machine().lower() not in ("amd64", "x86_64"):
+        fail("this release target must be built on Windows x64")
+    if context.product == "agent":
+        require_commands(environment, ("node", "pnpm.cmd"))
+        return
     program_files = environment.get("ProgramFiles", "")
     program_files_x86 = environment.get("ProgramFiles(x86)") or program_files
     add_to_path(environment, str(Path(program_files) / "CMake" / "bin"))
-    add_to_path(environment, str(Path(environment.get("USERPROFILE", "")) / ".cargo" / "bin"))
     add_to_path(environment, str(Path(program_files_x86) / "NSIS"))
     import_visual_studio(environment)
-    if context.product == "agent":
-        require_commands(environment, ("node", "pnpm.cmd", "cargo", "cl"))
-        return
     context.cuda_root = find_cuda_root(environment)
     environment["CUDA_PATH"] = str(context.cuda_root)
     add_to_path(environment, str(context.cuda_root / "bin"))
     add_to_path(environment, str(context.cuda_root / "lib" / "x64"))
-    require_commands(environment, ("uv", "cmake", "ninja", "cargo", "pnpm.cmd", "cl", "nvcc"))
+    require_commands(environment, ("uv", "cmake", "ninja", "node", "pnpm.cmd", "cl", "nvcc", "makensis"))
 
 
-def clean(context: Context) -> None:
-    for name in context.stage_directories:
-        shutil.rmtree(SCRIPT_DIR / name, ignore_errors=True)
+def prepare_studio(context: Context) -> None:
+    if context.clean:
+        for name in context.stage_directories:
+            shutil.rmtree(SCRIPT_DIR / name, ignore_errors=True)
     for directory in (context.native_build, context.pyinstaller_build, context.spec,
                       context.sidecars, context.resources, context.output):
         directory.mkdir(parents=True, exist_ok=True)
@@ -283,21 +280,14 @@ def short_path(path: str) -> str:
 
 def release_path_sources(context: Context) -> list[tuple[str, str]]:
     if context.windows:
-        sources = [(str(PROJECT), "/mfq-src"),
-                   (context.environment.get("USERPROFILE", ""), "/mfq-build/home")]
-        configured = context.environment.get("CARGO_TARGET_DIR")
-        if configured:
-            sources.append((str(context.cargo_target), "/mfq-build/target"))
-        return sources
+        return [(str(PROJECT), "/mfq-src"),
+                (context.environment.get("USERPROFILE", ""), "/mfq-build/home")]
     home = context.environment.get("HOME", "")
     return [
         (home, "/mfq-build/home"),
         (run([str(context.in_venv("python")), "-c", "import sys; print(sys.base_prefix)"],
              env=context.environment, quiet=True).strip(), "/mfq-build/python"),
         (str(context.venv), "/mfq-build/venv"),
-        (context.environment.get("CARGO_HOME") or os.path.join(home, ".cargo"), "/mfq-build/cargo"),
-        (context.environment.get("RUSTUP_HOME") or os.path.join(home, ".rustup"), "/mfq-build/rustup"),
-        (str(context.cargo_target), "/mfq-build/target"),
         (str(PROJECT), "/mfq-src"),
     ]
 
@@ -305,20 +295,19 @@ def release_path_sources(context: Context) -> list[tuple[str, str]]:
 def configure_release_paths(context: Context) -> None:
     environment = context.environment
     native: list[str] = []
-    rust: list[str] = []
     if context.windows:
         native.append("/experimental:deterministic")
         for source, destination in release_path_sources(context):
+            if not source:
+                continue
             spellings = [source]
             if short := short_path(source):
                 spellings.append(short)
             for path in spellings:
                 for spelling in (path, path.replace("\\", "/")):
                     # The MSVC flag stays inside one CMAKE_*_FLAGS string, so it
-                    # carries its own quoting; cc-rs is told via the env var.
+                    # carries its own quoting.
                     native.append(f'"/pathmap:{spelling}={destination}"')
-                    rust.append(f"--remap-path-prefix={spelling}={destination}")
-        rust += ["-C", "link-arg=/PDBALTPATH:tyloinfer.pdb"]
     else:
         for source, destination in release_path_sources(context):
             if not source:
@@ -328,21 +317,15 @@ def configure_release_paths(context: Context) -> None:
                 fail("refusing to remap the filesystem root")
             for spelling in (source.rstrip("/\\"), resolved):
                 native.append(f"-ffile-prefix-map={shlex.quote(spelling)}={destination}")
-                rust.append(f"--remap-path-prefix={spelling}={destination}")
                 if spelling == resolved:
                     break
 
-    inherited = environment.get("CARGO_ENCODED_RUSTFLAGS")
-    rust = (inherited.split("\x1f") if inherited else
-            environment.get("RUSTFLAGS", "").split()) + rust
-    environment["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(rust)
     # OBJCXXFLAGS falls back to CXXFLAGS before either one gains release flags.
     objective = environment.get("OBJCXXFLAGS") or environment.get("CXXFLAGS", "")
     for name, base in (("CFLAGS", environment.get("CFLAGS", "")),
                        ("CXXFLAGS", environment.get("CXXFLAGS", "")),
                        ("OBJCXXFLAGS", objective)):
         environment[name] = " ".join([base, *native]).strip()
-    environment["CC_SHELL_ESCAPED_FLAGS"] = "1"
 
 
 def reject_in_use_environment(context: Context) -> None:
@@ -441,15 +424,6 @@ def build_native(context: Context, root: Path | None = None) -> None:
          *extra_build, "--parallel", context.jobs], env=environment)
 
 
-def copy_newest_native(context: Context) -> None:
-    """The CUDA target lands in a generator-dependent subdirectory."""
-    built = [path for path in context.native_build.rglob(f"{context.native_target}.exe")]
-    if not built:
-        fail("native build did not create mfq-runtime.exe")
-    context.native_output = max(built, key=lambda path: path.stat().st_mtime)
-    shutil.copyfile(context.native_output, context.sidecar)
-
-
 def copy_files(directory: Path, destination: Path, *patterns: str) -> None:
     if not directory.is_dir():
         return
@@ -459,10 +433,15 @@ def copy_files(directory: Path, destination: Path, *patterns: str) -> None:
 
 
 def stage_windows_runtime(context: Context) -> None:
+    built = list(context.native_build.rglob(f"{context.native_target}.exe"))
+    if not built:
+        fail("native build did not create mfq-runtime.exe")
+    executable = max(built, key=lambda path: path.stat().st_mtime)
     destination = context.windows_runtime
     shutil.rmtree(destination, ignore_errors=True)
     destination.mkdir(parents=True)
-    copy_files(context.native_output, destination, "*.dll")
+    shutil.copyfile(executable, context.sidecar)
+    copy_files(executable.parent, destination, "*.dll")
 
     root = context.cuda_root
     runtime = next((directory for directory in (root / "bin" / "x64", root / "bin")
@@ -559,70 +538,151 @@ def build_server(context: Context) -> None:
     print(f"built {context.server}", flush=True)
 
 
-# --- Studio ---------------------------------------------------------------
+# --- Electron desktop apps ------------------------------------------------
 
 
-def build_studio(context: Context) -> None:
-    environment = {**context.environment, "CI": "true"}
-    if not context.windows:
-        environment["APPLE_SIGNING_IDENTITY"] = os.environ.get("APPLE_SIGNING_IDENTITY") or \
-            context.signing_identity
-    command = ["run", "tauri:studio", "build",
-               "--config", f"src-tauri/tauri.release-{'windows' if context.windows else 'macos'}.conf.json"]
-    if not context.windows and context.signing_identity != "-":
-        command += ["--config", '{"bundle":{"macOS":{"hardenedRuntime":true}}}']
-    # The app/ workspace is pnpm-managed (app/pnpm-lock.yaml); npm ci cannot install from it.
-    pnpm = ["pnpm.cmd" if context.windows else "pnpm", "--dir", str(APP)]
-    run(pnpm + ["install", "--frozen-lockfile"], env=environment)
-    run(pnpm + ["run", "check:studio"], env=environment)
-    run(pnpm + command + ["--target", context.triple], env=environment)
+def studio_version(version: str, repo: Path = PROJECT) -> str:
+    def git(*args: str) -> str:
+        try:
+            result = subprocess.run(["git", *args], cwd=repo, capture_output=True,
+                                    text=True, check=True)
+        except (OSError, subprocess.CalledProcessError):
+            return ""
+        return result.stdout.strip()
+
+    modified = bool(git("status", "--porcelain", "--untracked-files=normal"))
+    if not modified and f"v{version}" in git("tag", "--points-at", "HEAD").splitlines():
+        return version
+    revision = git("rev-parse", "--short=8", "HEAD") or "local"
+    return f"{version}+dev.{revision}{'.modified' if modified else ''}"
+
+
+def desktop_config(context: Context, electron_version: str) -> dict:
+    agent = context.product == "agent"
+    icon = ICONS / ("icon.ico" if context.windows else "icon.icns")
+
+    def resource(source: Path, destination: str) -> dict[str, str]:
+        return {"from": str(source), "to": destination}
+
+    config = {
+        "appId": "com.tylogi.tyloinfer.agent" if agent else "com.tylogi.tyloinfer",
+        "productName": "TyloInfer Agent" if agent else "TyloInfer",
+        "electronVersion": electron_version,
+        "npmRebuild": False,
+        "directories": {"output": str(context.desktop_build / "out"), "buildResources": str(ICONS)},
+        "extraResources": [resource(ELECTRON / "agent/runtime", "agent-runtime")] if agent else [
+            resource(APP / "web/dist", "web-ui"),
+            resource(context.resources / SERVER_NAME, SERVER_NAME),
+            resource(context.resources / "licenses", "licenses"),
+        ],
+    }
+    artifact = "TyloInfer Agent" if agent else "TyloInfer"
     if context.windows:
-        # The PyInstaller workpath is rebuilt by --clean. Reclaim it before Tauri
-        # copies the multi-GiB sidecars and runtime resources into NSIS staging.
-        shutil.rmtree(context.pyinstaller_build, ignore_errors=True)
+        config["win"] = {"icon": str(icon), "executableName": "tyloinfer-agent" if agent else "tyloinfer"}
+        config["nsis"] = {
+            "artifactName": artifact + "_${version}_x64-setup.exe",
+            "differentialPackage": False,
+            "installerIcon": str(icon),
+            "uninstallerIcon": str(icon),
+            "installerLanguages": ["en_US", "zh_CN"],
+        }
+        if not agent:
+            config["extraResources"].append(resource(context.windows_runtime, "runtime"))
+    else:
+        identity = context.signing_identity
+        config["mac"] = {
+            "icon": str(icon),
+            "identity": identity.removeprefix("Developer ID Application: "),
+            "hardenedRuntime": identity != "-",
+            "notarize": identity != "-",
+        }
+        config["dmg"] = {"artifactName": artifact + "_${version}_arm64.dmg"}
+        if agent:
+            # Staging signs Node with its own entitlements and preserves upstream helpers.
+            config["mac"]["signIgnore"] = ["/Resources/agent-runtime/"]
+        else:
+            config["mac"]["minimumSystemVersion"] = context.deployment_target
+            config["extraResources"].extend(resource(context.resources / name, name)
+                                             for name in ("mlx.metallib", "mfq-metal"))
+            config["extraFiles"] = [resource(context.sidecar, f"MacOS/{context.sidecar.name}")]
+            config["extraFiles"].extend(resource(context.frameworks / name, f"Frameworks/{name}")
+                                        for name in ("libmlx.dylib", "libjaccl.dylib",
+                                                     "libmfq_avfoundation_video.dylib"))
+    return config
 
 
-def build_agent(context: Context) -> None:
-    # The existing Tauri hook stages Node, DSH, the plugin, licenses and signatures.
-    if context.clean:
-        shutil.rmtree(context.cargo_target, ignore_errors=True)
-        shutil.rmtree(TAURI / "agent/runtime", ignore_errors=True)
+def build_desktop(context: Context) -> tuple[Path, str]:
+    agent = context.product == "agent"
+    manifest = json.loads((APP / "package.json").read_text(encoding="utf-8"))
+    version = manifest["version"]
+    version_id = None if agent else studio_version(version)
+    config = desktop_config(context, manifest["devDependencies"]["electron"])
     environment = {**context.environment, "CI": "true"}
     if not context.windows:
         environment["APPLE_SIGNING_IDENTITY"] = context.signing_identity
+    if agent and context.clean:
+        shutil.rmtree(context.desktop_build, ignore_errors=True)
+        shutil.rmtree(ELECTRON / "agent/runtime", ignore_errors=True)
     pnpm = ["pnpm.cmd" if context.windows else "pnpm", "--dir", str(APP)]
-    run(pnpm + ["install", "--frozen-lockfile"], env=environment)
-    run(pnpm + ["exec", "tauri", "build", "--config", "src-tauri/tauri.agent.conf.json",
-                "--target", context.triple, "--bundles", "nsis" if context.windows else "dmg"],
-        env=environment)
+    run(pnpm + ["install", "--frozen-lockfile", "--prod=false"], env=environment)
+    if agent:
+        run(["node", ELECTRON / "agent/stage.mjs"], cwd=APP, env=environment)
+    else:
+        run(pnpm + ["run", "build:studio"], env=environment)
+        if context.windows:
+            shutil.rmtree(context.pyinstaller_build, ignore_errors=True)
+
+    stage = context.desktop_build / "app"
+    shutil.rmtree(stage, ignore_errors=True)
+    stage.mkdir(parents=True)
+    packaged = {
+        "name": "tyloinfer-agent" if agent else "tyloinfer",
+        "version": version,
+        "description": "TyloInfer Agent" if agent else "TyloInfer Studio",
+        "author": "Tylogi AI Lab contributors",
+        "type": "module",
+        "main": "main.mjs" if agent else "studio.mjs",
+    }
+    if agent:
+        for name in ("main.mjs", "host.mjs"):
+            shutil.copy2(ELECTRON / "agent" / name, stage)
+        shutil.copytree(ELECTRON / "agent/ui", stage / "ui")
+    else:
+        packaged["studioVersion"] = version_id
+        version_source = PYTHON_PROJECT / "_version.py"
+        server_version = re.search(r'^__version__ = "([^\s"]+)"$',
+                                   version_source.read_text(encoding="utf-8"), re.MULTILINE)
+        if server_version is None:
+            fail(f"missing __version__ declaration in {version_source}")
+        packaged["serverVersion"] = server_version[1]
+        for path in (*ELECTRON.glob("studio*.mjs"), *ELECTRON.glob("studio*.cjs"), ELECTRON / "updates.mjs"):
+            if not path.name.endswith((".test.mjs", ".test.cjs")):
+                shutil.copy2(path, stage)
+    (stage / "package.json").write_text(json.dumps(packaged), encoding="utf-8")
+    config_file = context.desktop_build / "electron-builder.json"
+    config_file.write_text(json.dumps(config), encoding="utf-8")
+    target = ["--win", "nsis", "--x64"] if context.windows else ["--mac", "dmg", "--arm64"]
+    pattern = config["nsis" if context.windows else "dmg"]["artifactName"]
+    artifact = context.desktop_build / "out" / pattern.replace("${version}", version)
+    artifact.unlink(missing_ok=True)
+    run(pnpm + ["exec", "electron-builder", "--projectDir", stage, "--config", config_file,
+                *target, "--publish", "never"], env=environment)
+    if not artifact.is_file():
+        fail(f"Electron did not create {artifact}")
+    return artifact, version
 
 
-def collect_installer(context: Context) -> Path:
+def collect_installer(context: Context, artifact: Path) -> Path:
     context.output.mkdir(parents=True, exist_ok=True)
-    bundle = context.cargo_target / context.triple / "release/bundle"
+    release = context.output / artifact.name
     if context.windows:
-        directory = bundle / "nsis"
-        created = sorted(directory.glob("*.exe"), key=lambda path: path.stat().st_mtime)
-        if not created:
-            fail("Tauri did not create an NSIS installer")
-        release = context.output / created[-1].name
-        shutil.copyfile(created[-1], release)
-        print(f"copied {release}", flush=True)
+        shutil.copyfile(artifact, release)
         return release
 
-    directory = bundle / "dmg"
-    if not directory.is_dir():
-        fail("Tauri did not create a DMG directory")
-    created = sorted(directory.glob("*.dmg"), key=lambda path: path.stat().st_mtime,
-                     reverse=True)
-    if not created:
-        fail("Tauri did not create a DMG")
-    release = context.output / created[0].name
-    shutil.copyfile(created[0], release)
-    run(["hdiutil", "verify", release])
+    run(["hdiutil", "verify", artifact])
     mount = Path(tempfile.mkdtemp(prefix="mfq-release-verify."))
     try:
-        run(["hdiutil", "attach", "-readonly", "-nobrowse", "-mountpoint", mount, release],
+        run(["hdiutil", "attach", "-readonly", "-nobrowse", "-mountpoint", mount, artifact],
             quiet=True)
         try:
             app = mount / ("TyloInfer Agent.app" if context.product == "agent" else "TyloInfer.app")
@@ -635,41 +695,17 @@ def collect_installer(context: Context) -> Path:
             run(["hdiutil", "detach", mount], quiet=True)
     finally:
         shutil.rmtree(mount, ignore_errors=True)
+    shutil.copyfile(artifact, release)
     return release
 
 
 # --- Windows single-file app ---------------------------------------------
 
-def portable_payload(project: Path, executable: Path) -> dict[str, Path]:
-    tauri = project / "app" / "src-tauri"
-    bundle = json.loads((tauri / "tauri.release-windows.conf.json").read_text())["bundle"]
-    files: dict[str, Path] = {}
-    names: set[str] = set()
-
-    def add(source: Path, destination: str) -> None:
-        path = PurePosixPath(destination.replace("\\", "/"))
-        if path.is_absolute() or ".." in path.parts or ":" in str(path):
-            raise ValueError(f"Unsafe archive path: {destination}")
-        if path.name.casefold() in names:
-            raise ValueError(f"Duplicate archive path: {path}")
-        if not source.is_file():
-            raise FileNotFoundError(source)
-        files[str(path)] = source
-        names.add(str(path).casefold())
-
-    add(executable, "tyloinfer.exe")
-    for source, destination in bundle["resources"].items():
-        root = (tauri / source).resolve()
-        if root.is_dir():
-            for path in sorted(root.rglob("*")):
-                if path.is_file():
-                    add(path, str(PurePosixPath(destination) / path.relative_to(root).as_posix()))
-        else:
-            add(root, destination)
-    for source in bundle["externalBin"]:
-        add((tauri / f"{source}-x86_64-pc-windows-msvc.exe").resolve(),
-            Path(source).name + ".exe")
-    for required in ("mfq-runtime.exe", "tyloinfer-server/tyloinfer-server.exe", "web-ui/index.html"):
+def portable_payload(unpacked: Path) -> dict[str, Path]:
+    files = {path.relative_to(unpacked).as_posix(): path
+             for path in unpacked.rglob("*") if path.is_file()}
+    for required in ("tyloinfer.exe", "resources/app.asar", "resources/runtime/mfq-runtime.exe",
+                     "resources/tyloinfer-server/tyloinfer-server.exe", "resources/web-ui/index.html"):
         if required not in files:
             raise FileNotFoundError(f"Missing portable resource: {required}")
     return files
@@ -679,12 +715,12 @@ def nsis_string(value: str) -> str:
     return value.replace("$", "$$").replace('"', '$\\"').replace("\r", "$\\r").replace("\n", "$\\n")
 
 
-def build_single_file_app(project: Path, executable: Path, output: Path,
-                          makensis: Path) -> Path:
-    files = portable_payload(project, executable)
-    tauri = project / "app" / "src-tauri"
-    packaging = project / "packaging"
-    version = json.loads((tauri / "tauri.conf.json").read_text())["version"]
+def build_portable(context: Context, version: str) -> None:
+    files = portable_payload(context.desktop_build / "out/win-unpacked")
+    output = context.output
+    makensis = shutil.which("makensis", path=context.environment.get("PATH"))
+    if not makensis:
+        fail("makensis is required to build the single-file app")
     digest = hashlib.sha256()
     instructions = []
     directory = None
@@ -702,14 +738,14 @@ def build_single_file_app(project: Path, executable: Path, output: Path,
     output.mkdir(parents=True, exist_ok=True)
     destination = output / f"TyloInfer_{version}_x64.exe"
     partial = destination.with_suffix(".exe.partial")
-    script = packaging / "build/standalone/launcher.nsi"
+    script = context.build / "standalone/launcher.nsi"
     script.parent.mkdir(parents=True, exist_ok=True)
     # The Studio updater re-launches this launcher with /WAITPID= and reads
     # TYLOINFER_STUDIO_LAUNCHER, so packaging/windows_standalone.nsi is required.
-    template = (packaging / "windows_standalone.nsi").read_text(encoding="utf-8")
+    template = (SCRIPT_DIR / "windows_standalone.nsi").read_text(encoding="utf-8")
     for key, value in {
         "OUTPUT": nsis_string(str(partial.resolve())), "VERSION": version,
-        "ICON": nsis_string(str(tauri / "icons/icon.ico")),
+        "ICON": nsis_string(str(ICONS / "icon.ico")),
         "PAYLOAD_ID": f"{version}-{digest.hexdigest()[:16]}",
         "PAYLOAD_FILES": "\n".join(instructions),
     }.items():
@@ -717,7 +753,7 @@ def build_single_file_app(project: Path, executable: Path, output: Path,
     script.write_text(template, encoding="utf-8")
     print(f"Packing {len(files)} files into a standalone executable", flush=True)
     try:
-        subprocess.run([str(makensis), "-INPUTCHARSET", "UTF8", "-V2", str(script)], check=True)
+        run([makensis, "-INPUTCHARSET", "UTF8", "-V2", script], env=context.environment)
         partial.replace(destination)
     finally:
         partial.unlink(missing_ok=True)
@@ -734,18 +770,6 @@ def build_single_file_app(project: Path, executable: Path, output: Path,
     archive.with_suffix(".zip.sha256").write_text(f"{zip_checksum}  {archive.name}\n",
                                                   encoding="utf-8")
     print(f"Built {archive} (one executable)", flush=True)
-    return destination
-
-
-def build_portable(context: Context) -> None:
-    executable = context.cargo_target / context.triple / "release/tyloinfer.exe"
-    makensis = context.cargo_target / ".tauri/NSIS/makensis.exe"
-    if not makensis.is_file():
-        found = shutil.which("makensis", path=context.environment.get("PATH"))
-        if not found:
-            fail("makensis is required to build the single-file app")
-        makensis = Path(found)
-    build_single_file_app(PROJECT, executable, context.output, makensis)
 
 
 # --- orchestration --------------------------------------------------------
@@ -753,42 +777,35 @@ def build_portable(context: Context) -> None:
 def build_release(context: Context) -> None:
     preflight(context)
     if context.product == "agent":
-        build_agent(context)
-        print(f"built {collect_installer(context)}", flush=True)
+        artifact, _ = build_desktop(context)
+        print(f"built {collect_installer(context, artifact)}", flush=True)
         return
-    if context.clean:
-        clean(context)
+    prepare_studio(context)
     create_release_environment(context)
     configure_release_paths(context)
     stage_licenses(context)
     if context.windows:
         build_native(context)
-        copy_newest_native(context)
         stage_windows_runtime(context)
     else:
         root = mlx_root(context)
         build_native(context, root)
         stage_macos_runtime(context, root)
     build_server(context)
-    build_studio(context)
-    print(f"built {collect_installer(context)}", flush=True)
+    artifact, version = build_desktop(context)
+    print(f"built {collect_installer(context, artifact)}", flush=True)
     if context.windows:
-        build_portable(context)
+        build_portable(context, version)
 
 
 def new_context(target: str, clean_requested: bool, product: str = "studio") -> Context:
     windows = target == "windows"
     environment = os.environ.copy()
     output = Path(environment.get("TYLOINFER_RELEASE_OUTPUT_DIR") or SCRIPT_DIR / "dist")
-    if product == "agent":
-        # Separate Cargo output prevents Studio and Agent bundles from mixing.
-        cargo_target = TAURI / environment.get("CARGO_TARGET_DIR", "target")
-        environment["CARGO_TARGET_DIR"] = str((cargo_target / "agent").resolve())
-        if not environment.get("TYLOINFER_RELEASE_OUTPUT_DIR"):
-            output /= "agent"
+    if product == "agent" and not environment.get("TYLOINFER_RELEASE_OUTPUT_DIR"):
+        output /= "agent"
     return Context(
         windows=windows,
-        triple="x86_64-pc-windows-msvc" if windows else "aarch64-apple-darwin",
         architecture="amd64" if windows else "arm64",
         product=product,
         clean=clean_requested or (product == "studio" and not windows),
@@ -835,7 +852,7 @@ def main() -> int:
                         required=sys.platform not in ("darwin", "win32"),
                         help="target platform (defaults to the current macOS/Windows host)")
     parser.add_argument("--clean", action="store_true",
-                        help="rebuild Studio staging or Agent Cargo/runtime staging from scratch "
+                        help="rebuild Studio staging or Agent Electron/runtime staging from scratch "
                              "(default for Studio on macOS; keeps published artifacts)")
     arguments = parser.parse_args()
     build_release(new_context(arguments.target, arguments.clean, arguments.app))

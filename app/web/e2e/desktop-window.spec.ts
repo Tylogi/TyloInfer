@@ -4,38 +4,26 @@ import { mockStudioServer } from './mockServer';
 async function windowsBridge(page: Page) {
   await page.addInitScript(() => {
     const state = { maximized: false, minimized: false, closed: false, theme: null as string | null };
-    let nextId = 0;
-    const callbacks = new Map<number, (event: unknown) => void>();
     Object.assign(window, {
       __TYLOINFER_WINDOW_TEST__: state,
-      __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => {} },
-      __TAURI_INTERNALS__: {
-        metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
-        transformCallback(callback: (event: unknown) => void) { callbacks.set(++nextId, callback); return nextId; },
-        async invoke(command: string, args: Record<string, unknown> = {}) {
-          switch (command) {
-            case 'studio_custom_titlebar': return true;
-            case 'studio_status': return {
-              config: { mode: 'local', remote_url: location.origin, local_service_port: 5187 },
-              service_url: location.origin, reachable: true, managed_pid: null,
-            };
-            case 'studio_credential_get': return '';
-            case 'studio_update_status': return {
-              current_version: '0.4.0', current_release: false, platform_supported: false,
-              automatic_check: false, automatic_download: false, update_available: false,
-              releases_page: 'https://github.com/Tylogi/TyloInfer/releases', releases: [], installed_versions: [],
-            };
-            case 'plugin:window|is_maximized': return state.maximized;
-            case 'plugin:window|is_focused': return true;
-            case 'plugin:window|minimize': state.minimized = true; return;
-            case 'plugin:window|toggle_maximize': state.maximized = !state.maximized; return;
-            case 'plugin:window|close': state.closed = true; return;
-            case 'plugin:window|set_theme': state.theme = args.value as string | null; return;
-            case 'plugin:event|listen': return ++nextId;
-            case 'plugin:event|unlisten': return;
-            default: throw new Error(`Unexpected desktop command: ${command}`);
-          }
+      tyloinferStudio: {
+        async studioCustomTitlebar() { return true; },
+        async studioStatus() {
+          return { config: { mode: 'local', remote_url: location.origin, local_service_port: 5187 },
+            service_url: location.origin, reachable: true, managed_pid: null };
         },
+        async studioCredentialGet() { return ''; },
+        async studioUpdateStatus() {
+          return { current_version: '0.4.0', current_release: false, platform_supported: false,
+            automatic_check: false, automatic_download: false, update_available: false,
+            releases_page: 'https://github.com/Tylogi/TyloInfer/releases', releases: [], installed_versions: [] };
+        },
+        async windowIsMaximized() { return state.maximized; },
+        async windowMinimize() { state.minimized = true; },
+        async windowToggleMaximize() { state.maximized = !state.maximized; },
+        async windowClose() { state.closed = true; },
+        async windowSetTheme(theme: string) { state.theme = theme; },
+        onWindowMaximizedChanged() { return () => {}; },
       },
     });
   });

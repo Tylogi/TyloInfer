@@ -79,7 +79,7 @@ def test_desktop_can_read_authentication_failures_without_relaxing_cors() -> Non
     async def run() -> None:
         app = create_app(api_key="example-desktop-key")
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-            for origin in ("tauri://localhost", "http://tauri.localhost", "https://tauri.localhost", "http://127.0.0.1:5174"):
+            for origin in ("tyloinfer://studio", "http://127.0.0.1:5174"):
                 headers = {"Origin": origin}
                 denied = await client.get("/api/v1/auth/policy", headers=headers)
                 assert denied.status_code == 401

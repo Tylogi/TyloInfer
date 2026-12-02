@@ -1,17 +1,15 @@
 import { spawnSync } from 'node:child_process';
 import { chmodSync, closeSync, copyFileSync, existsSync, mkdtempSync, openSync, readdirSync, readSync, renameSync, rmSync, statSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 
 const here = import.meta.dirname;
 const app = resolve(here, '../..');
 const root = resolve(app, '..');
 const windows = process.platform === 'win32';
 const platform = windows ? 'windows' : process.platform;
-const arch = { arm64: 'aarch64', x64: 'x86_64' }[process.arch];
 const [major, minor] = process.versions.node.split('.').map(Number);
 if (major !== 24 || minor < 9) throw new Error('Build with the official Node.js 24 distribution (24.9 or newer).');
-if ((process.env.TAURI_ENV_PLATFORM ?? platform) !== platform || (process.env.TAURI_ENV_ARCH ?? arch) !== arch ||
-    (platform === 'darwin' && process.arch !== 'arm64') || (windows && process.arch !== 'x64')) {
+if (!((platform === 'darwin' && process.arch === 'arm64') || (windows && process.arch === 'x64'))) {
   throw new Error('Stage the Agent with native Node on the target architecture (Apple Silicon or Windows x64).');
 }
 const nodeDir = dirname(process.execPath);
@@ -53,10 +51,10 @@ function signMacRuntime(stage, node) {
 const stage = mkdtempSync(join(here, '.stage-'));
 try {
   run('pnpm', ['run', 'build:plugins'], app);
-  // Deploy the app's locked production graph as real directories for Tauri's resource copier.
+  // Deploy the locked graph as real directories for the packaged Node runtime.
   run('pnpm', ['--filter', '@tyloinfer/app', '--config.node-linker=hoisted',
     '--config.package-import-method=copy', 'deploy', '--prod', '--ignore-scripts',
-    `src-tauri/agent/${basename(stage)}`], app);
+    relative(app, stage)], app);
   // The app boots DSH through its Node entry point, not the package manager's bin links.
   rmSync(join(stage, 'node_modules', '.bin'), { recursive: true, force: true });
 

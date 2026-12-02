@@ -2,7 +2,7 @@ Unicode true
 RequestExecutionLevel user
 SilentInstall silent
 AutoCloseWindow true
-InstallDir "$TEMP\studio/web"
+InstallDir "$TEMP\TyloInfer-Studio"
 SetCompressor /SOLID zlib
 Name "TyloInfer"
 Caption "TyloInfer"
@@ -37,7 +37,7 @@ Section
   StrCpy $CachePath "$CacheRoot\@PAYLOAD_ID@"
   StrCpy $Stage "$CachePath.partial"
 
-  System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Local\studio/web-@PAYLOAD_ID@") p .r0'
+  System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Local\TyloInfer-Studio-@PAYLOAD_ID@") p .r0'
   StrCpy $Mutex $0
   ${If} $Mutex == 0
     Goto failed
@@ -50,9 +50,10 @@ Section
 
   IfFileExists "$CachePath\.ready" 0 extract
   IfFileExists "$CachePath\tyloinfer.exe" 0 extract
-  IfFileExists "$CachePath\mfq-runtime.exe" 0 extract
-  IfFileExists "$CachePath\tyloinfer-server\tyloinfer-server.exe" 0 extract
-  IfFileExists "$CachePath\web-ui\index.html" cached extract
+  IfFileExists "$CachePath\resources\app.asar" 0 extract
+  IfFileExists "$CachePath\resources\runtime\mfq-runtime.exe" 0 extract
+  IfFileExists "$CachePath\resources\tyloinfer-server\tyloinfer-server.exe" 0 extract
+  IfFileExists "$CachePath\resources\web-ui\index.html" cached extract
 
 extract:
   SetOutPath "$CacheRoot"

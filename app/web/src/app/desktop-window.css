@@ -23,6 +23,7 @@
 
 .desktop-titlebar-drag {
   display: flex;
+  -webkit-app-region: drag;
   min-width: 0;
   flex: 1;
   align-items: center;
@@ -34,7 +35,7 @@
 .desktop-titlebar-drag > * { pointer-events: none; }
 .desktop-titlebar-drag img { width: 18px; height: 18px; }
 .desktop-window[data-window-focused="false"] .desktop-titlebar-drag { opacity: 0.65; }
-.desktop-window-controls { display: flex; flex: 0 0 auto; }
+.desktop-window-controls { display: flex; flex: 0 0 auto; -webkit-app-region: no-drag; }
 .desktop-window-controls button {
   display: grid;
   width: 46px;

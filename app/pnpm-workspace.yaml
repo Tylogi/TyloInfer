@@ -1,6 +1,10 @@
 packages:
   - plugins
 
+allowBuilds:
+  '@google/genai': false
+  electron-winstaller: false
+
 injectWorkspacePackages: true
 syncInjectedDepsAfterScripts:
   - build:plugins

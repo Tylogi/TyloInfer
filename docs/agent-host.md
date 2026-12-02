@@ -4,7 +4,7 @@ TyloInfer 推理服务与完整 DSH Host 分别启动。启动只用官方 `dsh`
 
 ## 两种独立产品形态
 
-TyloInfer Studio持续作为纯推理引擎桌面软件和WebUI保留，不因Agent产品接入而删除或退役。两个前端的工具链与构建入口都在 `app/package.json`：`pnpm --dir app build:studio` 只执行Studio的TypeScript与Vite构建，桌面Tauri入口也只调用这一路径；不要求构建、安装或启动DSH与新版Agent页面。推理核心继续独立提供HTTP API。
+TyloInfer Studio持续作为纯推理引擎桌面软件和WebUI保留，不因Agent产品接入而删除或退役。两个前端的工具链与构建入口都在 `app/package.json`：`pnpm --dir app build:studio` 只执行Studio的TypeScript与Vite构建，Studio 的 Electron 打包也用这条命令；不要求构建、安装或启动DSH与新版Agent页面。推理核心继续独立提供HTTP API。
 
 `app/plugins/src/client/` 是 Agent 中的推理界面，不是独立 Studio 的替代安装。插件构建通过 `@shared` 别名单向复用 `app/shared/` 的展示组件与样式源码，不引用 `app/studio/web/src/`；依赖和工具由 `app/` 工作区的 `package.json` 与 `pnpm-lock.yaml` 管理。不需要安装 `app/studio/web/` 的依赖，也不需要构建独立 Studio。
 

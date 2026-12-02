@@ -170,6 +170,11 @@ appropriate permissions; a valid inference key need not grant administrative
 access. For remote access, use a trusted network or HTTPS through a correctly
 configured reverse proxy: API-key authentication alone does not encrypt HTTP.
 
+After upgrading from Tauri Studio to Electron Studio, enter your existing API
+key at the next sign-in. Electron Studio uses a different credential store.
+If the system credential store is unavailable, sign in again after restarting
+Studio.
+
 ## Web UI
 
 Web UI is enabled unless you explicitly pass `--no-web-ui`. Open the listener

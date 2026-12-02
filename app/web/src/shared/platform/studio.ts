@@ -81,84 +81,98 @@ export interface StudioUpdateProgress {
   total_bytes: number;
 }
 
-interface TauriInternals {
-
-  invoke<T>(command: string, args?: Record<string, unknown>): Promise<T>;
+export interface StudioBridge {
+  studioCustomTitlebar(): Promise<boolean>;
+  studioStatus(): Promise<StudioStatus>;
+  studioConfigure(args: { config: StudioConfig }): Promise<StudioStatus>;
+  studioStartLocal(): Promise<StudioStatus>;
+  studioConnectExisting(args: { instanceId: string; workspaceId: string }): Promise<StudioStatus>;
+  studioSelectModelDirectory(args: { initialDirectory: string }): Promise<{ path: string; names: string[] } | null>;
+  studioConfirm(args: { message: string }): Promise<boolean>;
+  studioCredentialGet(): Promise<string>;
+  studioCredentialSet(args: { token: string }): Promise<void>;
+  studioOpenExternal(args: { url: string }): Promise<void>;
+  studioUpdateStatus(args: { force: boolean }): Promise<StudioUpdateStatus>;
+  studioUpdateProgress(): Promise<StudioUpdateProgress | null>;
+  studioUpdateSetAutomatic(args: { enabled: boolean }): Promise<StudioUpdateStatus>;
+  studioUpdateSetDownload(args: { enabled: boolean }): Promise<StudioUpdateStatus>;
+  studioUpdateDownload(args: { tag: string }): Promise<InstalledStudioVersion>;
+  studioUpdateInstall(args: { version: string }): Promise<void>;
+  studioUpdateDelete(args: { version: string }): Promise<StudioUpdateStatus>;
+  windowMinimize(): Promise<void>;
+  windowToggleMaximize(): Promise<void>;
+  windowIsMaximized(): Promise<boolean>;
+  windowClose(): Promise<void>;
+  windowSetTheme(theme: 'system' | 'light' | 'dark'): Promise<void>;
+  onWindowMaximizedChanged(listener: (maximized: boolean) => void): () => void;
 }
 
 declare global {
   interface Window {
-    __TAURI_INTERNALS__?: TauriInternals;
+    tyloinferStudio?: StudioBridge;
   }
 }
 
-function internals(): TauriInternals | null {
-  return window.__TAURI_INTERNALS__ ?? null;
+function requireStudio(): StudioBridge {
+  if (!window.tyloinferStudio) throw new Error('TyloInfer runtime is unavailable');
+  return window.tyloinferStudio;
 }
 
 
 export function isStudio(): boolean {
-  return internals() !== null;
+  return window.tyloinferStudio !== undefined;
 }
 
 
 export async function studioCustomTitlebar(): Promise<boolean> {
-  const tauri = internals();
-  return tauri ? tauri.invoke<boolean>('studio_custom_titlebar') : false;
+  const bridge = window.tyloinferStudio;
+  return bridge ? bridge.studioCustomTitlebar() : false;
 }
 
 
 export async function studioStatus(): Promise<StudioStatus | null> {
-  const tauri = internals();
-  return tauri ? tauri.invoke<StudioStatus>('studio_status') : null;
+  const bridge = window.tyloinferStudio;
+  return bridge ? bridge.studioStatus() : null;
 }
 
 
 export async function configureStudio(config: StudioConfig): Promise<StudioStatus> {
-  const tauri = internals();
-  if (!tauri) throw new Error('TyloInfer runtime is unavailable');
-  return tauri.invoke<StudioStatus>('studio_configure', { config });
+  return requireStudio().studioConfigure({ config });
 }
 
 
 export async function startLocalStudio(): Promise<StudioStatus> {
-  const tauri = internals();
-  if (!tauri) throw new Error('TyloInfer runtime is unavailable');
-  return tauri.invoke<StudioStatus>('studio_start_local');
+  return requireStudio().studioStartLocal();
 }
 
 export async function connectExistingStudio(instanceId: string, workspaceId: string): Promise<StudioStatus> {
-  const tauri = internals();
-  if (!tauri) throw new Error('TyloInfer runtime is unavailable');
-  return tauri.invoke<StudioStatus>('studio_connect_existing', { instanceId, workspaceId });
+  return requireStudio().studioConnectExisting({ instanceId, workspaceId });
 }
 
 
 export async function selectLocalModelDirectory(initialDirectory: string): Promise<{ path: string; names: string[] } | null> {
-  const tauri = internals();
-  if (!tauri) throw new Error('TyloInfer runtime is unavailable');
-  return tauri.invoke('studio_select_model_directory', { initialDirectory });
+  return requireStudio().studioSelectModelDirectory({ initialDirectory });
 }
 
 
 export async function studioConfirm(message: string): Promise<boolean> {
-  const tauri = internals();
-  return tauri
-    ? tauri.invoke<boolean>('studio_confirm', { message })
+  const bridge = window.tyloinferStudio;
+  return bridge
+    ? bridge.studioConfirm({ message })
     : window.confirm(message);
 }
 
 
 export async function studioCredential(): Promise<string> {
-  const tauri = internals();
-  return tauri ? tauri.invoke<string>('studio_credential_get') : '';
+  const bridge = window.tyloinferStudio;
+  return bridge ? bridge.studioCredentialGet() : '';
 }
 
 
 export async function saveStudioCredential(token: string): Promise<void> {
-  const tauri = internals();
-  if (!tauri) return;
-  await tauri.invoke<void>('studio_credential_set', { token });
+  const bridge = window.tyloinferStudio;
+  if (!bridge) return;
+  await bridge.studioCredentialSet({ token });
 }
 
 function trustedExternalUrl(value: string): string {
@@ -190,9 +204,9 @@ function trustedExternalUrl(value: string): string {
 
 export async function openStudioExternal(url: string): Promise<void> {
   const trusted = trustedExternalUrl(url);
-  const tauri = internals();
-  if (tauri) {
-    await tauri.invoke<void>('studio_open_external', { url: trusted });
+  const bridge = window.tyloinferStudio;
+  if (bridge) {
+    await bridge.studioOpenExternal({ url: trusted });
     return;
   }
   window.open(trusted, '_blank', 'noopener,noreferrer');
@@ -200,15 +214,15 @@ export async function openStudioExternal(url: string): Promise<void> {
 
 
 export async function studioUpdateStatus(force = false): Promise<StudioUpdateStatus | null> {
-  const tauri = internals();
-  return tauri ? tauri.invoke<StudioUpdateStatus>('studio_update_status', { force }) : null;
+  const bridge = window.tyloinferStudio;
+  return bridge ? bridge.studioUpdateStatus({ force }) : null;
 }
 
 
 export async function studioUpdateProgress(): Promise<StudioUpdateProgress | null> {
-  const tauri = internals();
-  return tauri
-    ? tauri.invoke<StudioUpdateProgress | null>('studio_update_progress')
+  const bridge = window.tyloinferStudio;
+  return bridge
+    ? bridge.studioUpdateProgress()
     : null;
 }
 
@@ -216,34 +230,24 @@ export async function studioUpdateProgress(): Promise<StudioUpdateProgress | nul
 export async function setAutomaticStudioUpdates(
   enabled: boolean,
 ): Promise<StudioUpdateStatus> {
-  const tauri = internals();
-  if (!tauri) throw new Error('TyloInfer runtime is unavailable');
-  return tauri.invoke<StudioUpdateStatus>('studio_update_set_automatic', { enabled });
+  return requireStudio().studioUpdateSetAutomatic({ enabled });
 }
 
 export async function setAutomaticStudioDownloads(enabled: boolean): Promise<StudioUpdateStatus> {
-  const tauri = internals();
-  if (!tauri) throw new Error('TyloInfer runtime is unavailable');
-  return tauri.invoke<StudioUpdateStatus>('studio_update_set_download', { enabled });
+  return requireStudio().studioUpdateSetDownload({ enabled });
 }
 
 
 export async function downloadStudioVersion(tag: string): Promise<InstalledStudioVersion> {
-  const tauri = internals();
-  if (!tauri) throw new Error('TyloInfer runtime is unavailable');
-  return tauri.invoke<InstalledStudioVersion>('studio_update_download', { tag });
+  return requireStudio().studioUpdateDownload({ tag });
 }
 
 
 export async function installStudioVersion(version: string): Promise<void> {
-  const tauri = internals();
-  if (!tauri) throw new Error('TyloInfer runtime is unavailable');
-  await tauri.invoke<void>('studio_update_install', { version });
+  await requireStudio().studioUpdateInstall({ version });
 }
 
 
 export async function deleteStudioVersion(version: string): Promise<StudioUpdateStatus> {
-  const tauri = internals();
-  if (!tauri) throw new Error('TyloInfer runtime is unavailable');
-  return tauri.invoke<StudioUpdateStatus>('studio_update_delete', { version });
+  return requireStudio().studioUpdateDelete({ version });
 }

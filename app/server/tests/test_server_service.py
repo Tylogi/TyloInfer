@@ -817,13 +817,13 @@ def test_executable_api_persists_nonstream_text_responses(tmp_path: Path) -> Non
             preflight = await client.options(
                 "/api/v1/sessions",
                 headers={
-                    "Origin": "tauri://localhost",
+                    "Origin": "tyloinfer://studio",
                     "Access-Control-Request-Method": "POST",
                     "Access-Control-Request-Headers": "content-type",
                 },
             )
             assert preflight.status_code == 200
-            assert preflight.headers["access-control-allow-origin"] == "tauri://localhost"
+            assert preflight.headers["access-control-allow-origin"] == "tyloinfer://studio"
             created = await client.post(
                 "/api/v1/sessions",
                 json={"model": "model-a", "mode": "text"},

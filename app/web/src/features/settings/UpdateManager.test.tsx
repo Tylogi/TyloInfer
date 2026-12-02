@@ -12,11 +12,17 @@ const status: StudioUpdateStatus = { current_version: '0.3.2', current_release: 
   installed_versions: [{ version: '0.3.2', tag: 'v0.3.2', current: true, ready: true, byte_size: 0, installed_at_epoch_seconds: 0 }] };
 
 beforeEach(() => { localStorage.clear(); });
-afterEach(() => { delete window.__TAURI_INTERNALS__; });
+afterEach(() => { delete window.tyloinferStudio; });
 function bridge(snapshot = status) {
-  const invoke = vi.fn(async (command: string) => command === 'studio_update_status' ? snapshot : command === 'studio_confirm' ? false : null);
-  window.__TAURI_INTERNALS__ = { invoke: invoke as NonNullable<Window['__TAURI_INTERNALS__']>['invoke'] };
-  return invoke;
+  const native = {
+    studioUpdateStatus: vi.fn(async (_options: { force: boolean }) => snapshot),
+    studioUpdateProgress: vi.fn(async () => null),
+    studioUpdateDownload: vi.fn(async () => undefined),
+    studioUpdateInstall: vi.fn(async () => undefined),
+    studioConfirm: vi.fn(async () => false),
+  };
+  Object.assign(window, { tyloinferStudio: native });
+  return native;
 }
 const actions = () => ({ busy: null, progress: null, download: vi.fn(), install: vi.fn(), refresh: vi.fn(), remove: vi.fn(), setAutomatic: vi.fn(), setAutomaticDownload: vi.fn() });
 
@@ -59,54 +65,54 @@ it('browsers can read notes without offering installation or downloads', () => {
 });
 
 it('auto-downloads a newer Release once but never silently installs or restarts', async () => {
-  const invoke = bridge({ ...status, automatic_download: true });
+  const native = bridge({ ...status, automatic_download: true });
   const onError = vi.fn();
   renderHook(() => useStudioUpdates(onError));
-  await waitFor(() => expect(invoke.mock.calls.filter(([command]) => command === 'studio_update_download')).toHaveLength(1));
-  await waitFor(() => expect(invoke.mock.calls.filter(([command]) => command === 'studio_update_status')).toHaveLength(2));
-  expect(invoke.mock.calls.some(([command]) => command === 'studio_update_install')).toBe(false);
+  await waitFor(() => expect(native.studioUpdateDownload).toHaveBeenCalledOnce());
+  await waitFor(() => expect(native.studioUpdateStatus).toHaveBeenCalledTimes(2));
+  expect(native.studioUpdateInstall).not.toHaveBeenCalled();
 });
 
 it('development builds never auto-download even when the preference was saved', async () => {
-  const invoke = bridge({ ...status, current_version: '0.3.2+dev.12345678.modified', current_release: false, automatic_download: true });
+  const native = bridge({ ...status, current_version: '0.3.2+dev.12345678.modified', current_release: false, automatic_download: true });
   const onError = vi.fn();
   const { result } = renderHook(() => useStudioUpdates(onError));
   await waitFor(() => expect(result.current.status).not.toBeNull());
-  expect(invoke.mock.calls.some(([command]) => command === 'studio_update_download')).toBe(false);
+  expect(native.studioUpdateDownload).not.toHaveBeenCalled();
 });
 
 it('does not download an already-cached update', async () => {
-  const invoke = bridge({ ...status, automatic_download: true, installed_versions: [...status.installed_versions,
+  const native = bridge({ ...status, automatic_download: true, installed_versions: [...status.installed_versions,
     { version: '0.3.3', tag: 'v0.3.3', current: false, ready: true, byte_size: 128, installed_at_epoch_seconds: 0 }] });
   const onError = vi.fn();
   const { result } = renderHook(() => useStudioUpdates(onError));
   await waitFor(() => expect(result.current.status).not.toBeNull());
-  expect(invoke.mock.calls.some(([command]) => command === 'studio_update_download')).toBe(false);
+  expect(native.studioUpdateDownload).not.toHaveBeenCalled();
 });
 
 it('rechecks immediately when the connection comes back online', async () => {
-  const invoke = bridge();
+  const native = bridge();
   const onError = vi.fn();
   const { result } = renderHook(() => useStudioUpdates(onError));
   await waitFor(() => expect(result.current.status).not.toBeNull());
   act(() => window.dispatchEvent(new Event('online')));
-  await waitFor(() => expect(invoke).toHaveBeenLastCalledWith('studio_update_status', { force: true }));
+  await waitFor(() => expect(native.studioUpdateStatus).toHaveBeenLastCalledWith({ force: true }));
 });
 
 it('declining installation never switches a version', async () => {
-  const invoke = bridge();
+  const native = bridge();
   const onError = vi.fn();
   const { result } = renderHook(() => useStudioUpdates(onError));
   await waitFor(() => expect(result.current.status).not.toBeNull());
   await act(() => result.current.install('0.3.3', tr));
-  expect(invoke.mock.calls.some(([command]) => command === 'studio_update_install')).toBe(false);
+  expect(native.studioUpdateInstall).not.toHaveBeenCalled();
 });
 
 it('disabled automatic checks do not retry on online events', async () => {
-  const invoke = bridge({ ...status, automatic_check: false });
+  const native = bridge({ ...status, automatic_check: false });
   const onError = vi.fn();
   const { result } = renderHook(() => useStudioUpdates(onError));
   await waitFor(() => expect(result.current.status).not.toBeNull());
   act(() => window.dispatchEvent(new Event('online')));
-  expect(invoke).toHaveBeenCalledOnce();
+  expect(native.studioUpdateStatus).toHaveBeenCalledOnce();
 });
