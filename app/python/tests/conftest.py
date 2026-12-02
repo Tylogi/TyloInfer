@@ -7,8 +7,7 @@ import sys
 
 import pytest
 
-# The Agent host launcher lives in the repository's own scripts/ directory; make it
-# importable no matter which directory pytest is started from.
+# Make the repository root importable from any working directory.
 sys.path.append(str(Path(__file__).resolve().parents[3]))
 
 
