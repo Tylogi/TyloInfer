@@ -3,14 +3,21 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-const root = resolve(import.meta.dirname, '../src');
+const root = resolve(import.meta.dirname, '..');
 function source(path: string) { return readFileSync(join(root, path), 'utf8'); }
 function files(path: string): string[] {
-  return readdirSync(path, { withFileTypes: true }).flatMap((entry) => entry.isDirectory() ? files(join(path, entry.name)) : /\.tsx?$/.test(entry.name) && !entry.name.includes('.test.') ? [join(path, entry.name)] : []);
+  return readdirSync(path, { withFileTypes: true }).flatMap((entry) => {
+    const file = join(path, entry.name);
+    if (entry.isDirectory()) {
+      if (['node_modules', 'lib', 'dist', 'tests', 'e2e', 'artifacts'].includes(entry.name)) return [];
+      return files(file);
+    }
+    return /\.tsx?$/.test(entry.name) && !entry.name.includes('.test.') ? [file] : [];
+  });
 }
 
 const sharedRoot = resolve(import.meta.dirname, '../../shared');
-const pluginRoot = resolve(import.meta.dirname, '../../plugins/src');
+const pluginRoot = resolve(import.meta.dirname, '../../plugins');
 
 function insideRoot(path: string, directory: string): boolean {
   const delta = relative(resolve(directory), path);
@@ -20,7 +27,7 @@ function insideRoot(path: string, directory: string): boolean {
 // 方向规则看解析后的目标，所以拼接多级 ../ 的相对路径不能绕过检查。
 function importTargets(file: string): string[] {
   return [...readFileSync(file, 'utf8').matchAll(/(?:from|import)\s*['"](\.[^'"]+)['"]/g)]
-    .map((match) => resolve(dirname(file), match[1]));
+    .map((match) => resolve(dirname(file), match[1]!));
 }
 
 function directionViolations(directory: string, forbidden: string[]): string[] {
@@ -41,7 +48,7 @@ describe('业务职责边界', () => {
   });
   it('依赖方向按解析目标判断，不按导入路径原文', () => {
     const sharedFile = join(sharedRoot, 'ui/Dialog.tsx');
-    const detour = resolve(dirname(sharedFile), '../types/../../web/src/shared/ui/Dialog');
+    const detour = resolve(dirname(sharedFile), '../types/../../web/shared/ui/Dialog');
     expect(insideRoot(detour, root)).toBe(true);
     expect(insideRoot(detour, sharedRoot)).toBe(false);
     expect(insideRoot(resolve(dirname(sharedFile), './local/Dialog'), root)).toBe(false);

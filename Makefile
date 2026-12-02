@@ -1,17 +1,17 @@
 # Shortcuts for native builds, the app workspace and desktop packaging.
-# Options and targets are documented in docs/build.md and docs/packaging.md.
+# Options and targets are documented in docs/guide/build.md.
 
 BUILD_DIR  ?= build
 BUILD_TYPE ?= Release
 JOBS       ?= $(shell nproc 2>/dev/null || sysctl -n hw.ncpu)
-SERVER_VENV := app/server/.venv
+PYTHON_VENV := app/python/.venv
 
 ifeq ($(shell uname -s),Darwin)
   # CMake looks for MLX under <repo>/.venv; uv keeps it in the server project.
   TARGET    := mfq-decode-metal
   RUNTIME   := $(BUILD_DIR)/metal/$(TARGET)
   UV_EXTRA  := --extra metal
-  CONFIGURE = -DTYLOINFER_MLX_ROOT="$(shell uv run --project app/server python -c 'import mlx,os;print(os.path.dirname(mlx.__file__))')"
+  CONFIGURE = -DTYLOINFER_MLX_ROOT="$(shell $(PYTHON_VENV)/bin/python -c 'import mlx.core,os;print(os.path.dirname(mlx.core.__file__))')"
 else
   TARGET    := mfq-runtime
   RUNTIME   := $(BUILD_DIR)/$(TARGET)
@@ -27,8 +27,8 @@ all: help
 
 help:
 	@echo "make build                       all three parts below"
-	@echo "make build engine|server|ui      one part: C++ runtime / Python env / Web UI"
-	@echo "make serve                       start Studio on http://127.0.0.1:8090 (needs make build)"
+	@echo "make build engine|server|ui      one part: C++ runtime / TS server / Web UI"
+	@echo "make serve                       start Studio on http://127.0.0.1:11435 (needs make build)"
 	@echo "make engine R=<target>           build one native target, e.g. a test binary"
 	@echo "make test engine                 build and run the native C++ tests (R=<target> for one)"
 	@echo "make dev                         all three parts, Python with the dev extra"
@@ -36,12 +36,10 @@ help:
 	@echo "make package agent -- --clean    clean rebuild of Agent"
 	@echo "make clean                       remove $(BUILD_DIR)/"
 
-$(BUILD_DIR)/CMakeCache.txt:
+$(BUILD_DIR)/CMakeCache.txt: $(PYTHON_VENV)/pyvenv.cfg
 	cmake -S csrc -B $(BUILD_DIR) -G Ninja -DCMAKE_BUILD_TYPE=$(BUILD_TYPE) $(CONFIGURE)
 
 configure: $(BUILD_DIR)/CMakeCache.txt
-# The Apple configure line probes this environment for MLX, so it must exist first.
-configure: $(SERVER_VENV)/pyvenv.cfg
 
 # The native inference runtime; R=<target> builds that one target instead.
 engine: configure
@@ -54,28 +52,30 @@ build: $(or $(filter $(PARTS),$(MAKECMDGOALS)),$(PARTS))
 # uv run would sync anyway; the target keeps the dependency explicit and re-runs
 # only when the lockfile or pyproject.toml changed. UV_EXTRA carries what the
 # host needs (Apple: MLX for the Metal runtime).
-$(SERVER_VENV)/pyvenv.cfg: app/server/pyproject.toml app/server/uv.lock
-	uv sync --project app/server $(UV_EXTRA)
+$(PYTHON_VENV)/pyvenv.cfg: app/python/pyproject.toml app/python/uv.lock
+	uv sync --project app/python $(UV_EXTRA)
 
-server: $(SERVER_VENV)/pyvenv.cfg
+server: $(PYTHON_VENV)/pyvenv.cfg app/node_modules/.modules.yaml
+	cd app && pnpm build:server
 
 # The development environment: the other two parts, and one Python sync with both
 # the host extra and the dev extra. uv creates the venv when it is missing, so the
 # plain sync above is not a prerequisite; running it first would only prune dev.
-dev: engine ui
-	uv sync --project app/server --extra dev $(UV_EXTRA)
+dev: engine server ui server
+	uv sync --project app/python --extra dev $(UV_EXTRA)
 
-# The same two commands python -m serve runs when app/web/dist is out of date.
-ui:
-	pnpm --dir app install --frozen-lockfile
-	pnpm --dir app run build:studio
+app/node_modules/.modules.yaml: app/pnpm-lock.yaml app/pnpm-workspace.yaml app/package.json
+	cd app && pnpm install --frozen-lockfile
+
+ui: app/node_modules/.modules.yaml
+	cd app && pnpm build:studio
 
 package:
 	cd app && pnpm run package --app "$(or $(filter studio agent,$(MAKECMDGOALS)),studio)" $(if $(filter --clean,$(MAKECMDGOALS)),--clean)
 
 # Start only; run make build first so the runtime, Python env and Web UI exist.
 serve:
-	uv run --project app/server python -m serve --running-executable $(RUNTIME)
+	node app/dist/server/main.js --runtime "$(abspath $(RUNTIME))" --web app/web/dist
 
 # make test engine runs the native tests: the full build covers every test
 # executable CMake configured. R=<target> builds and runs that one only; engine

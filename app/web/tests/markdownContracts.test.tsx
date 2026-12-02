@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { render, screen } from '@testing-library/react';
 import { expect, it } from 'vitest';
-import { Markdown } from '../src/features/chat/markdown/Markdown';
+import { Markdown } from '../features/chat/markdown/Markdown';
 
 it('GFM 表格和删除线正常显示，代码中的公式保持原文', () => {
   const view = render(<Markdown text={'| name | value |\n| --- | --- |\n| item | 42 |\n\n~~old~~\n\n`$x$`\n\n```text\n$$y$$\n```'} />);
@@ -20,13 +20,13 @@ it('保留富文本依赖及公式样式入口', () => {
   for (const dependency of ['dompurify', 'katex', 'marked']) {
     expect(pkg.dependencies[dependency]).toBeTruthy();
   }
-  expect(readFileSync(resolve(import.meta.dirname, '../src/features/chat/markdown/Markdown.tsx'), 'utf8'))
+  expect(readFileSync(resolve(import.meta.dirname, '../features/chat/markdown/Markdown.tsx'), 'utf8'))
     .toContain("import 'katex/dist/katex.min.css'");
 });
 
 it('表格与监控指标保留独立的中性样式约束', () => {
   const styles = [
-    'src/features/chat/chat.css', 'src/features/chat/markdown/markdown.css', 'src/shared/styles/overrides.css',
+    'features/chat/chat.css', 'features/chat/markdown/markdown.css', 'shared/styles/overrides.css',
     '../shared/styles/components.css', '../shared/features/runtime/runtime.css',
   ].map((file) => readFileSync(resolve(import.meta.dirname, '../', file), 'utf8')).join('\n');
   expect(styles).toContain('.rich-text table');

@@ -1,7 +1,7 @@
 #pragma once
 
 #include "cuda_execution.h"
-#include "app/server/kernels/cuda/mxfp4_sq.h"
+#include "app/python/kernels/cuda/mxfp4_sq.h"
 
 #include <cstdint>
 #include <vector>

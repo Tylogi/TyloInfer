@@ -1,7 +1,7 @@
 #pragma once
 #include "cuda_execution.h"
 #include "tyloinfer/model_source.h"
-#include "app/server/kernels/cuda/tq_ops.h"
+#include "app/python/kernels/cuda/tq_ops.h"
 #include "runtime/row_stage.h"
 #include <array>
 #include <functional>

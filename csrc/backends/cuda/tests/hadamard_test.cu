@@ -1,4 +1,4 @@
-#include "../../../../app/server/kernels/cuda/nepq.h"
+#include "../../../../app/python/kernels/cuda/nepq.h"
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 #include <algorithm>

@@ -1,5 +1,5 @@
 
-import { ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { formatNumber } from '@shared/formatters';
 import tyloInferMark from '@shared/assets/tylogi-ai-lab-mark.svg';
 

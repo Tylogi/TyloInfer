@@ -1,6 +1,6 @@
 
 import { describe, expect, it, vi } from 'vitest';
-import { readEventStream } from '../src/shared/api/eventStream';
+import { readEventStream } from '../shared/api/eventStream';
 
 function eventResponse(text: string, splitBytes = false) {
   const bytes = new TextEncoder().encode(text);
@@ -35,7 +35,7 @@ describe('SSE 传输', () => {
       eventResponse('event: message\ndata: {"text":\ndata: "hello"}\n\n'),
       onEvent,
     );
-    expect(onEvent).toHaveBeenCalledExactlyOnceWith({ text: 'hello' });
+    expect(onEvent).toHaveBeenCalledExactlyOnceWith({ text: 'hello' }, 'message');
   });
 
   it.each(['data: {"text":"unfinished"}', 'data: {"text":"unfinished"}\n'])(

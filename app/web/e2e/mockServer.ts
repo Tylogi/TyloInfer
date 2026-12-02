@@ -1,314 +1,123 @@
-
 import type { Page } from '@playwright/test';
-import type { Message, OfficialModelList, ResponseResource, Session, StreamRequest } from '@shared/types/api';
+import type { Message, GenerationRecord, Session, GenerationRequest } from '@shared/types/api';
+import type { ModelDescription } from '../shared/api/resources/modelObjects';
+import type { Download } from '@shared/types/contracts/downloads';
+import type { HubModel, OfficialModels } from '@shared/types/contracts/hub';
 
 const createdAt = '2026-09-23T00:00:00Z';
-const model = 'Studio Test Model';
-const session: Session = {
-  id: 'session-1',
-  model,
-  mode: 'text',
-  state: 'idle',
-  revision: 0,
-  title: 'Regression conversation',
-  runtime_instance_id: 'instance-1',
-  created_at: createdAt,
-  updated_at: createdAt,
-  metadata: {},
-};
-
-const modelCapabilities = {
-  architecture_family: 'test',
-  source: 'test',
-  features: {
-    text: true,
-    image_input: false,
-    video_input: false,
-    audio_input: false,
-    audio_output: false,
-    full_duplex: false,
-    mtp: false,
-  },
-};
-
-const catalogSource = {
-  provider: 'modelscope' as const, repo_id: 'example/studio-layout-test',
-  url: 'https://www.modelscope.cn/models/example/studio-layout-test', available: true,
-};
-const catalogConfiguration = {
-  status: 'recommended' as const, recommendation: 'two_stars' as const,
-  required_memory_bytes: 64 * 2 ** 30, available_memory_bytes: 96 * 2 ** 30,
-  reasons: ['More than half of the published precision tiers fit fully within the detected runtime memory budget.'],
-};
-export const officialCatalog: OfficialModelList = {
-  system: { platform: 'macOS', machine: 'arm64', backend: 'metal',
-    cpu_name: 'Apple M5 Max', cpu_cores: 18, gpu_names: ['Apple M5 Max'], gpu_cores: 40,
-    physical_memory_bytes: 128 * 2 ** 30, runtime_memory_budget_bytes: 96 * 2 ** 30,
-    memory_pools: [{ kind: 'uma', capacity_bytes: 128 * 2 ** 30, bandwidth_bytes_per_second: 614e9 }] },
-  data: ['Studio Long-Context Mixture Model', 'Studio Compact Model'].map((name, index) => ({
-    id: `catalog-${index}`, name, family: 'Layout fixture', architecture: 'studio_test',
-    description: 'Deterministic catalog fixture for browser layout and memory-pressure checks.',
-    description_zh: '用于浏览器布局与内存压力展示检查的固定目录数据。',
-    parameter_label: '30B', active_parameter_label: '3B', modalities: ['text'],
-    capabilities: ['reasoning'], precision_options: ['S2-L', 'S3-L', 'S4-L'],
-    license: 'Apache-2.0', supports_ssd_streaming: true,
-    sources: [catalogSource], selected_source: catalogSource, revision: 'test',
-    downloads: 1000, likes: 25, updated_at: createdAt, configuration: catalogConfiguration,
-    variants: ['S2-L', 'S3-L', 'S4-L'].map((label, tier) => ({
-      id: label, label, format: 'tq' as const, files: [`studio-${label}.mfq`],
-      byte_size: (64 + tier * 24) * 2 ** 30,
-      configuration: { ...catalogConfiguration, required_memory_bytes: (64 + tier * 24) * 2 ** 30 },
-    })),
-  })),
-};
-
-interface MockOptions {
-  language?: 'zh-CN' | 'en';
-  theme?: 'light' | 'dark';
-  preserveSettings?: boolean;
-
-  failFirstSync?: boolean;
-
-  waitForCancel?: boolean;
-
-  holdResponse?: boolean;
-
-  rejectFirstSubmission?: boolean;
-}
-
+export const fixtureModel: ModelDescription = { id: 'model-1', name: 'Studio Test Model', source: 'local', format: 'tq', bytes: 1024 ** 3, state: 'loaded', activeRequests: 0, settings: { contextSize: 8192 } };
+export const repository: HubModel = { provider: 'huggingface', repository: 'example/Studio-Test', revision: 'test-revision', description: 'A deterministic model repository', downloads: 1000, likes: 20, tags: ['text-generation'], files: [{ path: 'model-Q4.tq', url: 'https://example.invalid/model-Q4.tq', size: 1024 }, { path: 'config.json', url: 'https://example.invalid/config.json', size: 100 }] };
+export const officialCatalog: OfficialModels = { models: [repository], fetchedAt: createdAt, errors: [] };
+interface MockOptions { language?: 'zh-CN' | 'en'; theme?: 'light' | 'dark'; preserveSettings?: boolean; failFirstSync?: boolean; rejectFirstSubmission?: boolean }
 
 export async function mockStudioServer(page: Page, options: MockOptions = {}) {
-  const state = { submissions: 0, cancellations: 0, unexpected: [] as string[], requests: [] as string[], releaseResponse: () => {} };
-  let messages: Message[] = [];
-  let responses: ResponseResource[] = [];
+  const state = { submissions: 0, cancellations: 0, unexpected: [] as string[], requests: [] as string[], writes: [] as { method: string; path: string; body: unknown }[], models: [structuredClone(fixtureModel)], downloads: [] as Download[] };
+  const sessions: Session[] = [{ id: 'session-1', title: 'Regression conversation', revision: 0, archived: false, createdAt, updatedAt: createdAt, metadata: { mode: 'text' } }];
+  const histories = new Map<string, Message[]>([['session-1', []]]);
+  const generations = new Map<string, GenerationRecord[]>([['session-1', []]]);
   let failedSync = false;
-  let releasePending: (() => void) | undefined;
+  let directory = '/tmp/studio/models';
+  let configuration = { defaults: {}, maxModels: 2, maxRequests: 8, memoryBudgetBytes: null, preferRemote: false, localFallback: false };
   await page.addInitScript(({ language, theme, preserveSettings }) => {
     if (preserveSettings && localStorage.getItem('tyloinfer.studio.generation.v1')) return;
-    localStorage.setItem(
-      'tyloinfer.studio.generation.v1',
-      JSON.stringify({ language, theme }),
-    );
+    localStorage.setItem('tyloinfer.studio.generation.v1', JSON.stringify({ language, theme }));
   }, { language: options.language ?? 'en', theme: options.theme ?? 'light', preserveSettings: options.preserveSettings ?? false });
-  await page.route('**/api/v1/**', async (route) => {
-    const path = new URL(route.request().url()).pathname;
+  await page.route('**/health', route => route.fulfill({ json: { status: 'ok', server: 'server-id', version: '0.1.0', pid: 1 } }));
+  await page.route('**/api/**', async route => {
+    const url = new URL(route.request().url());
+    const path = url.pathname;
     const method = route.request().method();
+    const raw = route.request().postData();
+    let body: Record<string, any> = {};
+    if (raw && route.request().headers()['content-type']?.includes('application/json')) body = JSON.parse(raw);
     state.requests.push(`${method} ${path}`);
-    const json = async (value: unknown) => route.fulfill({ json: value });
-    if (path === '/api/v1/auth/policy' && method === 'GET') return json({ enabled: false, has_key: false });
-    if (path === '/api/v1/hub/official') return json(officialCatalog);
-    if (path === '/api/v1/hub/download-directory') return json({ directory: null, actual_directory: '/tmp/studio/models', default_directory: '/tmp/studio/models' });
-    if (path === '/api/v1/quantization/workspace' && method === 'GET')
-      return json({ import_directory: '/models', export_directory: '/outputs',
-        candidates: ['NVQ3J-L', 'NINT4', 'NINT8'],
-        candidate_groups: { NVQ: ['NVQ3J-L'], NINT: ['NINT4', 'NINT8'] }, official_imatrix_url: null });
-    if (path === '/api/v1/runtime/memory-policy') return json({ model_limit_bytes: null, prefix_limit_bytes: null, prefix_directory: null, actual_prefix_directory: '/data/tyloinfer/prefix-cache' });
-    if (path === '/api/v1/runtime/model-aliases') return json({ aliases: {} });
-    if (path === '/api/v1/runtime/serving') return json({
-      scope: new URL(route.request().url()).searchParams.get('scope') || 'session',
-      started_at: Date.now() / 1000, activity: [],
-      totals: { completed_requests: 0, prompt_tokens: 0, prefill_tokens: 0,
-        completion_tokens: 0, cached_tokens: 0, prefill_tps: null, decode_tps: null,
-        ttft_ms: null, cache_hit_rate: null },
-    });
-    if (path === '/api/v1/runtime/resources') return json({ sampled_at: 1, interval_seconds: 2,
-      cpu_utilization_percent: null, gpus: [], disks: [], weights: [], memory_bandwidth_bytes_per_second: null,
-      memory_bandwidth_limit_bytes_per_second: null, memory_bandwidth_utilization_percent: null });
-    if (path === '/api/v1/runtime/cache/entries') return json({ directory: '/data/tyloinfer/prefix-cache',
-      total_bytes: 0, total_blocks: 0, can_clear: true, offset: 0, limit: 100, data: [], blocks: [] });
-    if (path === '/api/v1/runtime/context-policy') return json({ max_context_size: null,
-      model_overrides: {}, model_yarn_enabled: {}, model_qsa_kv_offload: {}, model_kv_quantization: {}, fallback_context_size: 32768 });
-    if (path.startsWith('/api/v1/runtime/yarn/')) return json({ supported: false,
-      native_context: 262144, maximum_context: 262144, maximum_factor: 1, enabled: false, effective_factor: 1 });
-    if (/^\/api\/v1\/models\/[^/]+\/cache-profile$/.test(path)) return json(null);
-    if (path === '/api/v1/runtime/status')
-      return json({
-        runtime_state: 'ready',
-        model,
-        model_type: 'Test',
-        model_capabilities: modelCapabilities,
-        max_context: 8192,
-        total_requests: state.submissions,
-        uptime_seconds: 60,
-        active_requests: 0,
-        sampling_defaults: {},
-      });
-    if (path === '/api/v1/runtime/capabilities')
-      return json({
-        model,
-        model_type: 'Test',
-        model_capabilities: modelCapabilities,
-        vision_available: false,
-        mtp_available: false,
-        duplex_available: false,
-      });
-    if (path === '/api/v1/runtime/models') return json({ data: [{ id: model }] });
-    if (path === '/api/v1/runtime/listener') return json({ host: '127.0.0.1', port: 8090, anthropic_port: 8091, configurable: true });
-    if (path === '/api/v1/runtime/instances')
-      return json({
-        data: [
-          {
-            id: 'instance-1',
-            model,
-            state: 'ready',
-            devices: ['cpu'],
-            active_sessions: 1,
-            queued_requests: 0,
-          },
-        ],
-      });
-    if (path === '/api/v1/runtime/realtime/capabilities')
-      return json({ available: false, defaults: {} });
-    if (path === '/api/v1/components/voice-output') return json({ available: false, ready: false });
-    if (path === '/api/v1/sessions') return json({ data: [session] });
-    if (path === '/api/v1/sessions/session-1')
-      return json({ ...session, revision: state.submissions });
-    if (path === '/api/v1/sessions/session-1/messages') {
-      if (options.failFirstSync && state.submissions > 0 && !failedSync) {
-        failedSync = true;
-        return route.fulfill({
-          status: 503,
-          json: {
-            error: {
-              code: 'SYNC_UNAVAILABLE',
-              message: 'History temporarily unavailable',
-              retryable: true,
-              details: {},
-            },
-          },
-        });
+    if (method !== 'GET') state.writes.push({ method, path, body });
+    const json = (value: unknown) => route.fulfill({ json: value });
+    if (path === '/api/server') return json({ id: 'server-id', version: '0.1.0', listener: { host: '127.0.0.1', port: 5187 }, authentication: false });
+    if (path === '/api/voice') return json({ state: 'missing', totalBytes: 1000 });
+    if (path === '/api/models/configuration') { if (method === 'PUT') configuration = { ...configuration, ...body }; return json(configuration); }
+    if (path === '/api/models' && method === 'GET') return json({ models: state.models });
+    if (path === '/api/models' && method === 'POST') { const model = { ...fixtureModel, id: `model-${state.models.length + 1}`, name: body.path.split('/').pop(), state: 'unloaded' as const, settings: {} }; state.models.push(model); return json(model); }
+    const modelMatch = /^\/api\/models\/([^/]+)(?:\/(.+))?$/.exec(path);
+    if (modelMatch) {
+      const model = state.models.find(item => item.id === modelMatch[1]);
+      if (!model) return route.fulfill({status:404,json:{error:{code:'model_not_found',message:'Missing model'}}});
+      const action = modelMatch[2];
+      const runtime = { model: model.id, status: 'ok', max_context: model.settings.contextSize ?? 8192, total_requests: state.submissions, total_prompt_tokens: 40, total_completion_tokens: 10, sampling_defaults: {} };
+      if (action === 'status') return json({ ...model, runtime });
+      if (action === 'capabilities') return json({ model: model.id, status: 'ok', model_capabilities: { features: { text: true, image_input: false, video_input: false, audio_input: false, audio_output: false, full_duplex: false, mtp: false } }, vision_available: false, mtp_available: false, duplex_available: false });
+      if (action === 'configuration') { model.settings = body; return json(model); }
+      if (action === 'load' || action === 'unload') { model.state = action === 'load' ? 'loaded' : 'unloaded'; return json(model); }
+      if (action === 'deletion') return json({ token: 'deletion-token', bytes: model.bytes, files: [{ path: '/models/model.tq', bytes: model.bytes, modified: 1, inode: 1 }] });
+      if (!action && method === 'DELETE') { state.models = state.models.filter(item => item.id !== model.id); return json({ deleted: model.id }); }
+      if (action === 'analysis') return json({ config: { model_type: 'fixture' }, tensors: { 'embedding.weight': { shape: [64, 128], dtype: 'F16' } } });
+      if (action === 'logs') return json({ logs: [{ time: createdAt, message: 'Model ready' }] });
+      if (action === 'cache') return json({ entries: [], bytes: 0 });
+      if (action === 'cache/entries') return json({ entries: [], bytes: 0, count: 0, namespaces: [], matched: 0, offset: 0, limit: 50, textSearchUnavailable: false });
+      if (!action) return json(model);
+    }
+    if (path === '/api/resources') return json({ loadedModels: state.models.filter(item => item.state === 'loaded').length, maxModels: 2, reservedMemoryBytes: fixtureModel.bytes, unbudgetedModels: 0, memoryBudgetBytes: null });
+    if (path === '/api/metrics') return json({ metrics: [] });
+    for (const name of ['nodes', 'aliases', 'profiles', 'keys', 'presets']) if (path === `/api/${name}`) return json({ [name]: [] });
+    if (path === '/api/hub/official') return json(officialCatalog);
+    if (/^\/api\/hub\/(huggingface|modelscope)$/.test(path)) return json({ models: [repository], next: null });
+    if (/^\/api\/hub\/(huggingface|modelscope)\/[^/]+$/.test(path)) return json(repository);
+    if (path.startsWith('/api/hub/') && path.endsWith('/readme')) return json({ text: '# Studio Test\n\nA model card.' });
+    if (path === '/api/hub/resolve') return json({ provider: repository.provider, repository: repository.repository });
+    if (path === '/api/hub/probe') return json({ files: repository.files.map(file => ({path:file.path,reachable:true,status:200,size:file.size,ranges:true})) });
+    if (path === '/api/downloads/directory') { if (method === 'PUT') directory = body.path; return json({ directory: { path: directory, availableBytes: 100 * 1024 ** 3 } }); }
+    if (path === '/api/downloads/reuse') return json({ files: [] });
+    if (path === '/api/downloads') {
+      if (method === 'GET') return json({ downloads: state.downloads });
+      const download: Download = { id: `download-${state.downloads.length + 1}`, directory: `${directory}/${body.directory}`, source: { provider: body.provider, repository: body.repository, revision: body.revision }, status: 'downloading', bytesDownloaded: 512, totalBytes: 1124, bytesPerSecond: 128, files: repository.files.map(file => ({path:file.path,size:file.size,downloaded:0,complete:false})), error: null, createdAt, updatedAt: createdAt };
+      state.downloads.push(download); return json(download);
+    }
+    const downloadMatch = /^\/api\/downloads\/([^/]+)(?:\/(.+))?$/.exec(path);
+    if (downloadMatch) {
+      const download = state.downloads.find(item => item.id === downloadMatch[1])!;
+      if (downloadMatch[2] === 'events') return route.fulfill({contentType:'text/event-stream',body:`data: ${JSON.stringify({sequence:1,type:'progress',time:createdAt,download})}\n\n`});
+      if (downloadMatch[2] === 'cancel') download.status = 'canceled';
+      if (downloadMatch[2] === 'retry') download.status = 'queued';
+      if (method === 'DELETE') state.downloads = state.downloads.filter(item => item.id !== download.id);
+      return json(download);
+    }
+    if (path === '/api/sessions') {
+      if (method === 'GET') return json({sessions});
+      const session: Session = { id: `session-${sessions.length + 1}`, title: body.title ?? 'New session', metadata: body.metadata ?? {}, revision: 0, archived: false, createdAt, updatedAt: createdAt };
+      sessions.unshift(session); histories.set(session.id,[]); generations.set(session.id,[]); return json(session);
+    }
+    const sessionMatch = /^\/api\/sessions\/([^/]+)(?:\/(.+))?$/.exec(path);
+    if (sessionMatch) {
+      const session = sessions.find(item => item.id === sessionMatch[1])!;
+      const action = sessionMatch[2];
+      if (!action) { if (method === 'PATCH') Object.assign(session,body); if (method === 'DELETE') sessions.splice(sessions.indexOf(session),1); return json(session); }
+      if (action === 'messages') {
+        if (options.failFirstSync && state.submissions > 0 && !failedSync) { failedSync = true; return route.fulfill({status:503,json:{error:{code:'sync_unavailable',message:'History temporarily unavailable'}}}); }
+        return json({messages:histories.get(session.id)});
       }
-      return json({ data: messages });
+      if (action === 'requests') return json({requests:generations.get(session.id)});
+      if (action === 'rewind') { const messages = histories.get(session.id)!; const position = body.messageId === null ? -1 : messages.findIndex(item => item.id === body.messageId); histories.set(session.id,messages.slice(0,position+1));session.revision++;return json(session); }
+      if (action === 'generate') {
+        state.submissions++;
+        if (options.rejectFirstSubmission && state.submissions === 1) return route.fulfill({status:503,json:{error:{code:'rejected',message:'Request rejected'}}});
+        const input = body as GenerationRequest;
+        const messages = histories.get(session.id)!;
+        const added = input.messages.map((message,index) => ({...message,id:`input-${state.submissions}-${index}`,createdAt}));
+        messages.push(...added);session.revision++;
+        const accepted = {requestId:input.requestId,session:{...session}};
+        const answer: Message = {id:`answer-${state.submissions}`,role:'assistant',content:'A streamed answer with **formatted content**.',createdAt};
+        messages.push(answer);session.revision++;
+        const request: GenerationRecord = {requestId:input.requestId,model:input.model,state:'completed',inputMessageIds:added.map(item=>item.id),outputMessageIds:[answer.id],createdAt,finishedAt:createdAt};
+        generations.get(session.id)!.push(request);
+        const events = [['accepted',accepted],['delta',{event:'delta',delta:{content:'A streamed answer with **formatted content**.'}}],['complete',{request,session,messages,result:{output:answer,finishReason:'stop'}}]];
+        return route.fulfill({contentType:'text/event-stream',body:events.map(([name,data])=>`event: ${name}\ndata: ${JSON.stringify(data)}\n\n`).join('')});
+      }
     }
-    if (path === '/api/v1/sessions/session-1/responses/cancel') {
-      state.cancellations += 1;
-      releasePending?.();
-      return json({ accepted: true });
-    }
-    if (path === '/api/v1/sessions/session-1/responses' && method === 'GET')
-      return json({ data: responses });
-    if (path === '/api/v1/sessions/session-1/responses' && method === 'POST') {
-      state.submissions += 1;
-      if (options.rejectFirstSubmission && state.submissions === 1)
-        return route.fulfill({
-          status: 503,
-          json: { error: { code: 'REJECTED', message: 'Request rejected', retryable: true, details: {} } },
-        });
-      const body = route.request().postDataJSON() as StreamRequest;
-      if (options.waitForCancel || options.holdResponse)
-        await new Promise<void>((resolve) => {
-          releasePending = resolve;
-          state.releaseResponse = resolve;
-        });
-      const answer = 'A streamed answer with **formatted content**.';
-      const responseId = `response-${state.submissions}`;
-      const messageId = `answer-${state.submissions}`;
-      const cancelled = state.cancellations > 0;
-      messages = cancelled
-        ? []
-        : [
-            {
-              id: `question-${state.submissions}`,
-              role: 'user',
-              parts: body.input,
-              parent_id: null,
-              created_at: createdAt,
-            },
-            {
-              id: messageId,
-              role: 'assistant',
-              parts: [{ type: 'text', text: answer }],
-              parent_id: null,
-              created_at: createdAt,
-            },
-          ];
-      responses = [
-        {
-          id: responseId,
-          request_id: body.request_id,
-          session_id: session.id,
-          status: cancelled ? 'cancelled' : 'completed',
-          output_message_id: cancelled ? null : messageId,
-          output: cancelled ? [] : [{ type: 'text', text: answer }],
-          created_at: createdAt,
-        },
-      ];
-      const payloads = cancelled
-        ? [{ type: 'response.interrupted', response_id: responseId, reason: 'cancelled' }]
-        : [
-            {
-              type: 'response.text.delta',
-              response_id: responseId,
-              delta: 'A streamed answer with ',
-            },
-            {
-              type: 'response.text.delta',
-              response_id: responseId,
-              delta: '**formatted content**.',
-            },
-            { type: 'response.completed', response_id: responseId, finish_reason: 'stop' },
-          ];
-      await route
-        .fulfill({
-          contentType: 'text/event-stream',
-          body: payloads
-            .map(
-              (payload, sequence) =>
-                `data: ${JSON.stringify({
-                  protocol_version: '1.0',
-                  session_id: session.id,
-                  sequence,
-                  timestamp: createdAt,
-                  payload,
-                })}\n\n`,
-            )
-            .join(''),
-        })
-        .catch(() => undefined);
-      return;
-    }
-    if (path === '/api/v1/media' && method === 'POST')
-      return json({
-        media: { id: 'media-1', sha256: 'test', mime_type: 'text/plain', byte_size: 4 },
-        created_at: createdAt,
-      });
-    if (path === '/api/v1/documents' && method === 'POST')
-      return json({
-        media: { id: 'media-1', sha256: 'test', mime_type: 'text/plain', byte_size: 4 },
-        name: 'notes.txt', text: 'note', extractor: 'text', created_at: createdAt,
-      });
-    if (path === '/api/v1/models/directories') {
-      const query = new URL(route.request().url()).searchParams;
-      const directory = query.get('path') || ({ 'root-dir': '/', 'models-dir': '/models', 'empty-dir': '/models/empty' }[query.get('directory_id') || ''] ?? '/');
-      const root = directory === '/';
-      return json({
-        current_id: root ? 'root-dir' : directory === '/models' ? 'models-dir' : 'empty-dir',
-        current_name: root ? '/' : 'Models',
-        current_path: directory,
-        parent_id: root ? null : directory === '/models' ? 'root-dir' : 'models-dir',
-        model_file_count: 0,
-        data: root ? [{ id: 'models-dir', name: 'Models', model_file_count: 0 }] : [{ id: 'empty-dir', name: 'Empty directory', model_file_count: 0 }],
-      });
-    }
-    if (
-      [
-        '/api/v1/models',
-        '/api/v1/jobs',
-        '/api/v1/runtime/metrics',
-        '/api/v1/runtime/logs',
-        '/api/v1/jobs/kinds',
-        '/api/v1/presets',
-        '/api/v1/runtime/profiles',
-        '/api/v1/artifacts/lineage',
-        '/api/v1/cluster/nodes',
-      ].includes(path)
-    )
-      return json({ data: [] });
+    if (path === '/api/media' && method === 'POST') return json({id:'media-1',name:decodeURIComponent(route.request().headers()['x-file-name']??'notes.txt'),mimeType:'text/plain',size:4,createdAt});
+    if (path === '/api/media/media-1/metadata') return json({id:'media-1',name:'notes.txt',mimeType:'text/plain',size:4,createdAt});
+    if (path === '/api/documents') return json({mediaId:'media-1',text:'note',extractor:'text',pages:null});
     state.unexpected.push(`${method} ${path}`);
-    return route.fulfill({
-      status: 404,
-      json: { error: { code: 'NOT_MOCKED', message: path, retryable: false, details: {} } },
-    });
+    return route.fulfill({status:404,json:{error:{code:'not_mocked',message:path}}});
   });
   return state;
 }

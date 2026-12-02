@@ -1,0 +1,218 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { KvBudget } from '../models/kv-budget.ts';
+import { LoadPlanner } from '../models/load-plan.ts';
+import type { CacheProfile } from '../models/types.ts';
+import type { Hardware } from '../hardware.ts';
+
+const profile: CacheProfile = {
+  max_context: 65536,
+  fixed_bytes: 0,
+  fixed_components: [],
+  components: [
+    {
+      name: 'raw_kv',
+      bytes_per_row: 1,
+      tokens_per_row: 1,
+      allocation: 'exact',
+      minimum_rows: 0,
+      row_rounding: 'ceil',
+      active_after: 0,
+    },
+  ],
+};
+const inspection = {
+  config: { max_position_embeddings: 65536 },
+  tensors: { weight: { nbytes: 100 } },
+};
+const hardware: Hardware = {
+  cpuName: null,
+  cpuCores: 1,
+  memoryArchitecture: 'discrete',
+  host: { totalBytes: 8 * 2 ** 30, availableBytes: 8 * 2 ** 30 },
+  devices: [
+    {
+      id: '0',
+      name: 'fixture',
+      totalBytes: 8 * 2 ** 30,
+      availableBytes: 8 * 2 ** 30,
+      unified: false,
+    },
+  ],
+};
+const qsaInspection = {
+  config: {
+    model_type: 'qwen4',
+    num_hidden_layers: 4,
+    full_attention_interval: 4,
+    num_key_value_heads: 2,
+    head_dim: 256,
+    indexer_head_dim: 128,
+    indexer_compress_ratio: 4,
+  },
+  tensors: { weight: { nbytes: 100 } },
+  qsa_cache_layout: {
+    version: 1,
+    tokens_per_block: 4,
+    quantize_tokens: 2048,
+    gpu_view_bytes: 72,
+    host_block_metadata_bytes: 512,
+    graph_query_capacity: 8,
+    dense_shared_vram_cache_bytes: 0,
+  },
+};
+
+test('automatic CUDA context fits the RAM tier and the global GPU share independently', () => {
+  const device = { ...hardware, host: { totalBytes: 1000, availableBytes: 1000 } };
+  const planner = new LoadPlanner(inspection, profile, device, true);
+  const plan = planner.plan({
+    automaticContext: true,
+    kvPlacement: 'ram',
+    kvGpuBudgetBytes: 0,
+    reservePercent: 0,
+    residentMemoryBytes: 2 ** 30 + 100,
+  });
+  assert.equal(plan.usable, true);
+  assert.equal(plan.contextSize, 1000);
+  assert.equal(plan.gpuBudgetBytes, 0);
+  assert.equal(plan.ramRequiredBytes, 1000);
+  assert.equal(plan.settings.kvRamBudgetBytes, 1000);
+  assert.equal(plan.residentBytes, 2 ** 30 + 100);
+  assert.equal(
+    planner.plan({ ...plan.settings, contextSize: 1001 }).reason,
+    'kv_memory_insufficient',
+  );
+});
+
+test('QSA automatic context uses exact SSD images, block tails and volume headroom', () => {
+  const settings = {
+    automaticContext: true,
+    qsaMode: 'affine8' as const,
+    kvPlacement: 'auto_ssd' as const,
+    reservePercent: 0,
+  };
+  const tier = new KvBudget(qsaInspection, profile).qsa(8192, settings, 'affine8');
+  const disk = tier.ssdCapacityBytes + 64 * 2 ** 20;
+  const planner = new LoadPlanner(qsaInspection, profile, hardware, true, disk);
+  const plan = planner.plan(settings);
+  assert.equal(plan.usable, true);
+  assert.equal(plan.contextSize, 8192);
+  assert.equal(plan.gpuBudgetBytes, tier.gpuBudgetBytes);
+  assert.equal(plan.ramRequiredBytes, tier.ramRequiredBytes);
+  assert.equal(plan.ramWorkingSetBytes, tier.ramWorkingSetBytes);
+  assert.equal(plan.ssdCapacityBytes, tier.ssdCapacityBytes);
+  assert.equal(plan.ssdRequiredBytes, disk);
+  assert.equal(planner.plan({ ...settings, contextSize: 8193 }).reason, 'kv_ssd_insufficient');
+  assert.equal(
+    new LoadPlanner(qsaInspection, profile, hardware, true).plan({ ...settings, contextSize: 8192 })
+      .reason,
+    'kv_ssd_unavailable',
+  );
+});
+
+test('QSA automatic context checks host working memory and unified GPU plus RAM residency', () => {
+  const settings = { automaticContext: true, qsaMode: 'tq4' as const, reservePercent: 0 };
+  const tier = new KvBudget(qsaInspection, profile).qsa(8192, settings, 'tq4');
+  const device = {
+    ...hardware,
+    host: { totalBytes: tier.ramRequiredBytes, availableBytes: tier.ramRequiredBytes },
+  };
+  const plan = new LoadPlanner(qsaInspection, profile, device, true).plan(settings);
+  assert.equal(plan.contextSize, 8192);
+  assert.equal(plan.usable, true);
+  const capacity = 2 ** 30 + 100 + tier.gpuBudgetBytes + tier.ramRequiredBytes;
+  const unified = {
+    ...hardware,
+    memoryArchitecture: 'unified' as const,
+    host: { totalBytes: capacity, availableBytes: capacity },
+  };
+  const shared = new LoadPlanner(qsaInspection, profile, unified, true).plan(settings);
+  assert.equal(shared.contextSize, 8192);
+  assert.equal(shared.residentBytes, capacity);
+  assert.throws(
+    () =>
+      new LoadPlanner(
+        { ...qsaInspection, qsa_cache_layout: undefined },
+        profile,
+        hardware,
+        true,
+      ).plan(settings),
+    { code: 'qsa_cache_unsupported' },
+  );
+});
+
+test('legacy SSD distinguishes preallocated RAM from RAM that may release all cold blocks', () => {
+  const settings = {
+    contextSize: 10000,
+    kvPlacement: 'auto_ssd' as const,
+    kvGpuBudgetBytes: 1000,
+    kvRamBudgetBytes: 2000,
+    reservePercent: 0,
+  };
+  const plan = new LoadPlanner(inspection, profile, hardware, true, 17000).plan(settings);
+  assert.equal(plan.usable, true);
+  assert.equal(plan.ramRequiredBytes, 9000);
+  assert.equal(plan.ramWorkingSetBytes, 2000);
+  assert.equal(plan.ssdCapacityBytes, 7000);
+  assert.equal(plan.ssdRequiredBytes, 17000);
+  const dynamicRam = new LoadPlanner(inspection, profile, hardware, true, 17000).plan({
+    ...settings,
+    kvRamPreallocated: false,
+  });
+  assert.equal(dynamicRam.ssdCapacityBytes, 9000);
+  assert.equal(dynamicRam.ssdRequiredBytes, 19000);
+  assert.equal(dynamicRam.reason, 'kv_ssd_insufficient');
+});
+
+test('the native RAM limit uses available host memory when a requested SSD cap exceeds it', () => {
+  const limited = { ...hardware, host: { totalBytes: 2000, availableBytes: 2000 } };
+  const plan = new LoadPlanner(inspection, profile, limited, true, 17000).plan({
+    contextSize: 10000,
+    kvPlacement: 'auto_ssd',
+    kvGpuBudgetBytes: 1000,
+    kvRamBudgetBytes: 100000,
+    reservePercent: 0,
+  });
+  assert.equal(plan.usable, true);
+  assert.equal(plan.ramBudgetBytes, 2000);
+  assert.equal(plan.settings.kvRamBudgetBytes, 2000);
+  assert.equal(plan.ssdCapacityBytes, 7000);
+});
+
+test('legacy automatic context finds the later feasible region of the nonmonotone GPU curve', () => {
+  const large = { ...profile, max_context: 300000 };
+  const memory = {
+    ...hardware,
+    devices: [{ ...hardware.devices[0]!, availableBytes: 2 ** 30 + 100 + 80000 }],
+  };
+  const planner = new LoadPlanner(inspection, large, memory, true);
+  const plan = planner.plan({ automaticContext: true, reservePercent: 0 });
+  let expected = 300000;
+  const budget = new KvBudget(inspection, large);
+  while (budget.checkpoint(expected, {}).gpuBudgetBytes > 80000) expected--;
+  assert.equal(plan.contextSize, expected);
+  assert.ok(expected > 260000);
+  assert.equal(plan.usable, true);
+  const manual = planner.plan({ contextSize: 260000, reservePercent: 0 });
+  assert.equal(manual.usable, true);
+  assert.equal(manual.maxContext, expected);
+  assert.equal(
+    planner.plan({ contextSize: expected + 1, reservePercent: 0 }).reason,
+    'memory_limit',
+  );
+});
+
+test('curved-budget interval pruning allows cold RAM to spill to SSD', () => {
+  const large = { ...profile, max_context: 300000 };
+  const memory = {
+    ...hardware,
+    host: { totalBytes: 0, availableBytes: 0 },
+    devices: [{ ...hardware.devices[0]!, availableBytes: 2 ** 30 + 100 + 80000 }],
+  };
+  const planner = new LoadPlanner(inspection, large, memory, true, 1000000);
+  const plan = planner.plan({ automaticContext: true, kvPlacement: 'auto_ssd', reservePercent: 0 });
+  assert.equal(plan.usable, true);
+  assert.ok(plan.contextSize! > 260000);
+  assert.equal(plan.ramBudgetBytes, 0);
+  assert.equal(plan.ssdCapacityBytes, plan.ramRequiredBytes);
+});

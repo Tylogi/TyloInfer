@@ -188,3 +188,11 @@
 .analysis-summary > .kv-cache-planner { margin: 0; border: 0; border-bottom: 1px solid var(--panel-line); border-radius: 0; background: transparent; }
 .analysis-summary > .kv-cache-planner summary { min-height: 46px; padding: 0; color: var(--muted); font-size: 11.5px; font-weight: 500; }
 .analysis-summary > .kv-cache-planner .kv-cache-planner-body { padding: 16px 0; gap: 16px; }
+
+.analysis-summary { display:flex; flex-wrap:wrap; gap:10px 22px; color:var(--muted); font-size:12px; }
+.analysis-component { display:grid; gap:6px; padding:13px 0; border-top:1px solid var(--line-soft); }
+.analysis-component strong { color:var(--ink-soft); font-size:13px; }
+.analysis-component span,.analysis-component small { color:var(--muted); overflow-wrap:anywhere; }
+.analysis-table-scroll { overflow:auto; }
+.analysis-pagination { display:flex; align-items:center; justify-content:flex-end; gap:14px; padding-top:14px; font-size:11px; }
+.analysis-panel pre { overflow:auto; max-height:400px; }

@@ -52,7 +52,9 @@ Section
   IfFileExists "$CachePath\tyloinfer.exe" 0 extract
   IfFileExists "$CachePath\resources\app.asar" 0 extract
   IfFileExists "$CachePath\resources\runtime\mfq-runtime.exe" 0 extract
-  IfFileExists "$CachePath\resources\tyloinfer-server\tyloinfer-server.exe" 0 extract
+  IfFileExists "$CachePath\resources\tyloinfer-server\node.exe" 0 extract
+  IfFileExists "$CachePath\resources\tyloinfer-server\dist\main.js" 0 extract
+  IfFileExists "$CachePath\resources\tyloinfer-server\model-adapter\model-adapter.exe" 0 extract
   IfFileExists "$CachePath\resources\web-ui\index.html" cached extract
 
 extract:

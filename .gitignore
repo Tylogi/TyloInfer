@@ -25,6 +25,7 @@ htmlcov/
 
 # ---- Node (pnpm) ----
 node_modules/
+*.tsbuildinfo
 .pnpm-store/
 
 # ---- Editors and OS ----
@@ -53,4 +54,3 @@ compile_commands.json
 
 # ---- local scratch ----
 .tyloinfer/
-/app/src-tauri/target/

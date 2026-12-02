@@ -2,7 +2,7 @@
 #pragma once
 
 #include "../../common/include/hip_execution.h"
-#include "app/server/kernels/hip/mxfp4_sq.h"
+#include "app/python/kernels/hip/mxfp4_sq.h"
 
 #include <cstdint>
 #include <vector>

@@ -1,10 +1,8 @@
 import { createContext, useContext, type ComponentType, type ReactNode } from 'react';
 import type { ReactElement, RefObject } from 'react';
-import type { JobResource } from './types/api';
-import type { LoadContextDefaults } from './types/load-context';
 
 // What an application must hand to the shared display code: translation, the
-// job snapshot it owns, load-context defaults and the basic controls it uses.
+// load-context defaults and the basic controls it uses.
 // The shared layer never reaches into Studio or the plugin Client itself.
 
 export type Translate = (chinese: string, english: string) => string;
@@ -40,14 +38,8 @@ export interface SharedPrimitives {
   Tooltip: ComponentType<SharedTooltipProps>;
 }
 
-export interface SharedJobState {
-  jobs: JobResource[];
-}
-
 export interface SharedPresentation {
   tr: Translate;
-  useJobStore: <T>(selector: (state: SharedJobState) => T) => T;
-  readLoadContext: (model?: string) => LoadContextDefaults;
   primitives: SharedPrimitives;
 }
 
@@ -62,7 +54,13 @@ export function setSharedPresentationTestDefault(value: SharedPresentation | nul
   testDefault = value;
 }
 
-export function PresentationProvider({ value, children }: { value: SharedPresentation; children: ReactNode }) {
+export function PresentationProvider({
+  value,
+  children,
+}: {
+  value: SharedPresentation;
+  children: ReactNode;
+}) {
   return <PresentationContext.Provider value={value}>{children}</PresentationContext.Provider>;
 }
 

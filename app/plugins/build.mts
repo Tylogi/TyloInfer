@@ -2,16 +2,40 @@ import { build } from 'vite';
 import postcss from 'postcss';
 import { copyFile, cp, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import manifest from './package.json' with { type: 'json' };
+import app from '../package.json' with { type: 'json' };
 
 const root = fileURLToPath(new URL('.', import.meta.url));
 const dsbot = process.argv.includes('--dsbot');
-const output = new URL(dsbot ? './dist/dsbot/' : './', import.meta.url);
-const clientEntry = fileURLToPath(new URL('./src/client/client.tsx', import.meta.url));
+const output = new URL(dsbot ? './dist/dsbot/' : './dist/dsh/', import.meta.url);
+const clientEntry = fileURLToPath(new URL('./client/client.tsx', import.meta.url));
 const sharedSource = new URL('../shared/', import.meta.url);
-const versionSource = await readFile(new URL('../server/_version.py', import.meta.url), 'utf8');
-const productVersion = versionSource.match(/^__version__\s*=\s*["']([^"']+)["']/m)?.[1];
-if (!productVersion) throw new Error('TyloInfer product version is missing');
+const productVersion = app.version;
+const manifest = {
+  name: '@tyloinfer/dsh-plugin', version: productVersion, type: 'module', private: true,
+  license: 'Apache-2.0', engines: { dsh: app.dependencies['@deepseek-ai/dsh'], node: app.engines.node },
+  dependencies: { '@deepseek-ai/schemastery': app.dependencies['@deepseek-ai/schemastery'] },
+  exports: { '.': { types: './lib/host/index.d.ts', default: './lib/host/index.js' },
+    './client': './lib/client.js', './locale/*.json': './host/locale/*.json', './package.json': './package.json',
+    ...(dsbot ? { './bridge': './lib/host/index.js' } : {}) },
+  dsh: {
+  "bundle": {
+    "patch": "./cordis.patch.yml"
+  },
+  "client": {
+    "platform": "web",
+    "immediately": true,
+    "inject": [
+      "@deepseek-ai/dsh-client-modules",
+      "@deepseek-ai/dsh-client-connection",
+      "@deepseek-ai/dsh-client-ui-sidebar",
+      "@deepseek-ai/dsh-client-ui-settings",
+      "@deepseek-ai/dsh-client-ui-settings-general",
+      "@deepseek-ai/dsh-client-ui-conversation"
+    ]
+  }
+},
+  peerDependencies: { react: app.dependencies.react, 'react-dom': app.dependencies['react-dom'] },
+};
 // The Client shows the Studio presentation inside the host shell, so the shared
 // styles are scoped to one class instead of leaking onto the host document.
 const stylePaths = ['styles/tokens.css', 'styles/base.css', 'styles/components.css', 'styles/lists.css', 'styles/dialogs.css', 'ui/primitives.css', 'features/models/model-workbench.css', 'styles/configuration-layout.css', 'features/models/model-load-context.css', 'features/models/model-delete.css', 'features/runtime/runtime.css', 'features/runtime/serving.css', 'features/runtime/cache.css', 'features/runtime/logs.css', 'features/connections/connections.css', 'features/connections/service-layout.css', 'features/models/model-browser.css', 'features/models/community-model-browser.css', 'features/analysis/analysis.css', 'styles/model-vendor.css', 'styles/responsive.css', 'styles/selects.css', 'styles/numeric-values.css', 'styles/typography.css'];
@@ -48,7 +72,7 @@ const result = await build({ configFile: false, root, logLevel: 'error', plugins
     const path = id.replaceAll('\\', '/');
     if (path.startsWith(sharedRoot) && /\.tsx$/.test(path) && !/import\s+React\b/.test(code)) return `import React from 'react';\n${code}`;
   },
-}], define: { __TYLOINFER_PRODUCT_VERSION__: JSON.stringify(productVersion), __TYLOINFER_PLUGIN_NAME__: JSON.stringify(manifest.name), __TYLOINFER_DSBOT__: JSON.stringify(dsbot) }, oxc: { jsx: { runtime: 'classic' } },
+}], define: { __TYLOINFER_PRODUCT_VERSION__: JSON.stringify(productVersion), __TYLOINFER_PLUGIN_NAME__: JSON.stringify(manifest.name), __TYLOINFER_DSBOT__: JSON.stringify(dsbot) }, esbuild: { jsx: 'transform' },
   resolve: { alias: { '@shared': fileURLToPath(new URL('../shared', import.meta.url)) } },
   build: { write: false, minify: false, lib: { entry: clientEntry, name: 'TyloInferClient', formats: ['iife'] },
     rollupOptions: { external: ['react'], output: { globals: { react: 'React' } } } } });
@@ -59,19 +83,8 @@ await mkdir(new URL('lib/', output), { recursive: true });
 const portal = dsbot ? "const createDSBotPortal = require('react-dom').createPortal;\n" : '';
 await writeFile(new URL(manifest.exports['./client'], output), `window.__ModuleLoader__.load({ id: ${JSON.stringify(manifest.name)}, factory(require) {\nconst React = require('react');\n${portal}${chunks[0].code}\nreturn TyloInferClient;\n} });\n`);
 
-if (dsbot) {
-  // The Host half is already compiled to lib/host/ by `pnpm build:plugins`; the DSBot bundle carries it.
-  await cp(new URL('./lib/host/', import.meta.url), new URL('lib/host/', output), { recursive: true });
-  const { name, version, type, engines, exports, dsh } = manifest;
-  const packageManifest = {
-    name, version, type, engines, dsh,
-    description: 'TyloInfer inference controls for DSBot',
-    license: manifest.license,
-    exports: { ...exports, './bridge': './lib/host/index.js' },
-    peerDependencies: { react: manifest.devDependencies.react, 'react-dom': manifest.devDependencies.react },
-    files: ['lib', 'cordis.patch.yml'],
-  };
-  await copyFile(new URL('dsbot.patch.yml', import.meta.url), new URL('cordis.patch.yml', output));
-  await writeFile(new URL('package.json', output), JSON.stringify(packageManifest, null, 2) + '\n');
-}
+await cp(new URL('../dist/plugins/host/', import.meta.url), new URL('lib/host/', output), { recursive: true });
+await cp(new URL('./host/locale/', import.meta.url), new URL('host/locale/', output), { recursive: true });
+await copyFile(new URL(dsbot ? 'dsbot.patch.yml' : 'cordis.patch.yml', import.meta.url), new URL('cordis.patch.yml', output));
+await writeFile(new URL('package.json', output), JSON.stringify(manifest, null, 2) + '\n');
 console.log('CLIENT_BUILD_OK external_react=true factory_count=1');

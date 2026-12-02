@@ -30,7 +30,7 @@ async function windowsBridge(page: Page) {
 }
 
 for (const theme of ['light', 'dark'] as const) {
-  test(`Windows frame follows the ${theme} panel and leaves the workspace within the viewport`, async ({ page }) => {
+  test(`Windows frame follows the ${theme} panel and leaves the workspace within the viewport`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await mockStudioServer(page, { theme });
     await windowsBridge(page);
@@ -41,7 +41,7 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(titlebar).toHaveCSS('background-color', theme === 'dark' ? 'rgb(28, 29, 33)' : 'rgb(238, 240, 243)');
     await expect(page.locator('.app-shell')).toHaveCSS('height', '864px');
     await expect.poll(() => page.evaluate(() => Reflect.get(window, '__TYLOINFER_WINDOW_TEST__').theme)).toBe(theme);
-    await page.screenshot({ path: `artifacts/windows-frame-${theme}.png` });
+    await page.screenshot({ path: testInfo.outputPath(`windows-frame-${theme}.png`) });
     await page.getByRole('button', { name: 'Maximize', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Restore window' })).toBeVisible();
     await page.getByRole('button', { name: 'Restore window' }).click();

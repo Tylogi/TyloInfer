@@ -1,2 +1,2 @@
 #pragma once
-#include "app/server/kernels/cuda/prefill_scale.cuh"
+#include "app/python/kernels/cuda/prefill_scale.cuh"

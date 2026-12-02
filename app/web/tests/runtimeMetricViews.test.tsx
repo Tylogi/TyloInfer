@@ -1,13 +1,11 @@
 
 import { render, screen } from '@testing-library/react';
-import { MemoryRouter } from 'react-router';
 import { expect, it, vi } from 'vitest';
-import { OverviewPage } from '../src/features/runtime/OverviewPage';
-import { SavedMessageList } from '../src/features/chat/SavedMessageList';
-import { TooltipProvider } from '../src/shared/ui/Tooltip';
-import type { Message, ResponseResource, ResponsePerformance } from '@shared/types/api';
+import { SavedMessageList } from '../features/chat/SavedMessageList';
+import { TooltipProvider } from '../shared/ui/Tooltip';
+import type { Message, GenerationRecord, GenerationPerformance } from '@shared/types/api';
 
-const performance: ResponsePerformance = {
+const performance: GenerationPerformance = {
   ttft_ms: 200, prefill_tokens: 40,
   prefill_ms: 50, model_prefill_ms: 100, complete_prefill_ms: 2000,
   prefill_tps: 999, decode_tps: 10, processor_ms: 1800, multimodal_ms: 50,
@@ -20,40 +18,15 @@ const performance: ResponsePerformance = {
   },
 };
 
-vi.mock('../src/app/RuntimeProvider', () => ({
-  useRuntime: () => ({
-    runtime: { last_request: performance }, models: [], instances: [], studio: null,
-    selectedModel: '', setSelectedModel: vi.fn(), refreshRuntime: vi.fn(), loading: false,
-  }),
-}));
-vi.mock('../src/features/settings/SettingsProvider', () => ({
-  useSettings: () => ({ tr: (_chinese: string, english: string) => english,
-    settings: { theme: 'system', language: 'system' }, updateSettings: vi.fn() }),
-}));
-vi.mock('../src/features/runtime/useServingStatistics', () => ({
-  useServingStatistics: () => ({ error: null, data: { scope: 'session', started_at: 1, activity: [],
-    totals: { completed_requests: 2, prompt_tokens: 40, prefill_tokens: 40,
-      completion_tokens: 10, cached_tokens: 0, prefill_tps: 999, decode_tps: 10,
-      ttft_ms: 200, cache_hit_rate: 0 } } }),
-}));
-
-it('概览预填充卡片展示累计统计，而非最后请求的 TTFT 或媒体准备总时间', () => {
-  render(<TooltipProvider><MemoryRouter><OverviewPage /></MemoryRouter></TooltipProvider>);
-  const prefill = screen.getByText('Prefill').closest('.metric-tile');
-  expect(prefill?.querySelector('strong')).toHaveTextContent(/^999 tok\/s$/);
-  expect(screen.getByText('Prompt processing')).toBeInTheDocument();
-  expect(prefill).not.toHaveTextContent('200 tok/s');
-});
-
 it('历史响应使用同一预填充速度，并单独显示媒体准备耗时', () => {
-  const message: Message = { id: 'answer', role: 'assistant', parts: [], parent_id: null, created_at: '2026-09-24T00:00:00Z' };
-  const response: ResponseResource = {
-    id: 'response-a', request_id: 'request-a', session_id: 'session-a', status: 'completed',
-    output: [], created_at: message.created_at, performance,
-    usage: { prompt_tokens: 40, completion_tokens: 10, total_tokens: 50 },
+  const message: Message = { id: 'answer', role: 'assistant', content: [],  createdAt: '2026-09-24T00:00:00Z' };
+  const response: GenerationRecord = {
+    requestId: 'request-a', model: 'model', state: 'completed', inputMessageIds: [], outputMessageIds: ['answer'],
+    createdAt: message.createdAt, metrics: { ...performance, usage: { prompt_tokens: 40, completion_tokens: 10, total_tokens: 50 } },
   };
+
   render(<TooltipProvider><SavedMessageList
-    messages={[message]} responses={{ answer: response }} busy={false}
+    messages={[message]} generations={{ answer: response }} busy={false}
     tr={(_chinese, english) => english} editDraft={null} setEditDraft={vi.fn()}
     actions={{ saveEdit: vi.fn(), copyMessage: vi.fn(), regenerate: vi.fn() }}
   /></TooltipProvider>);

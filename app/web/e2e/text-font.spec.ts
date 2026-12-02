@@ -15,14 +15,9 @@ for (const language of ['zh-CN', 'en'] as const) {
     expect(family).not.toContain('MFQ Small Numerals');
     await expect(heading).toHaveCSS('font-family', family);
     await expect(page.locator('.studio-engine-trigger')).toHaveCSS('font-family', family);
-    await page.goto('/model-hub');
-    await expect(page.locator('.model-detail-heading h3')).toBeVisible();
-    await expect(page.locator('.model-detail-heading h3')).toHaveCSS('font-family', family);
-    const numeric = page.locator('.download-concurrency select');
-    expect(await numeric.evaluate(element => getComputedStyle(element).fontFamily)).not.toContain('MFQ Small Numerals');
-    expect(await numeric.evaluate(element => getComputedStyle(element).fontVariantNumeric)).toContain('tabular-nums');
-    const pressure = page.locator('.variant-memory-pressure > strong').first();
-    await expect(pressure).toBeVisible();
-    expect(await pressure.evaluate(element => getComputedStyle(element).fontFamily)).not.toContain('MFQ Small Numerals');
+    await page.goto('/models');
+    await expect(page.getByRole('heading', {name: language === 'en' ? 'Models' : '模型', exact: true})).toHaveCSS('font-family', family);
+    await expect(page.locator('table')).toContainText('Studio Test Model');
+
   });
 }

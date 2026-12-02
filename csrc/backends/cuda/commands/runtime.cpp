@@ -237,7 +237,8 @@ int execute_runtime(RuntimeCommandOptions options) {
             result["structured_decisions"] = bool(mfq::decision_model_spec(*source));
             const auto& config=result["config"];
             const auto& text=config.contains("text_config")?config["text_config"]:config;
-            if(text.value("model_type",std::string{}).starts_with("qwen4_exp"))
+            const auto model_type=text.value("model_type",std::string{});
+            if(model_type.starts_with("qwen4_exp") || model_type=="qwen4" || model_type=="qwen4_text")
                 result["qsa_cache_layout"] = nlohmann::json::parse(mfq::cuda::qsa_cache_layout_json());
             for (const auto& path : source->source_paths()) {
                 const auto value = path.generic_u8string();

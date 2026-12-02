@@ -7,7 +7,7 @@ for (const language of ['en', 'zh-CN'] as const) {
     const errors: string[] = [];
     page.on('pageerror', error => errors.push(error.message));
     await page.goto('/inference');
-    const controls = page.locator('#dashboard-overview > .screen-header .appearance-controls');
+    const controls = page.locator('.dashboard-view > .screen-header .appearance-controls');
     await expect(controls).toHaveCount(1);
     await expect(controls.getByRole('button')).toHaveCount(6);
     await expect(controls.locator(':scope > [role="group"]')).toHaveCount(2);
@@ -21,10 +21,13 @@ for (const language of ['en', 'zh-CN'] as const) {
       await expect(button).toHaveCSS('border-top-width', '0px');
       await expect(button).toHaveCSS('height', '26px');
     }
-    const header = (await page.locator('#dashboard-overview > .screen-header').boundingBox())!;
+    const header = (await page.locator('.dashboard-view > .screen-header').boundingBox())!;
     const bounds = (await controls.boundingBox())!;
     expect(Math.abs(bounds.x + bounds.width - header.x - header.width)).toBeLessThan(2);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    for (const endpoint of await page.locator('.server-endpoint').all()) {
+      expect(await endpoint.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
+    }
     await expect(page.locator('#studio-sidebar .appearance-controls')).toHaveCount(0);
     await controls.getByRole('button', { name: language === 'en' ? 'Dark' : '深色', exact: true }).click();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');

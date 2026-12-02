@@ -1,7 +1,7 @@
 #pragma once
 
 #include "cuda_execution.h"
-#include "app/server/kernels/cuda/fp8_sq.h"
+#include "app/python/kernels/cuda/fp8_sq.h"
 
 #include <cstdint>
 #include <string>

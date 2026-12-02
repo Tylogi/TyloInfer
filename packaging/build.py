@@ -35,10 +35,12 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 PROJECT = SCRIPT_DIR.parent
 APP = PROJECT / "app"
 ELECTRON = APP / "electron"
+ELECTRON_DIST = APP / "dist" / "electron"
 ICONS = SCRIPT_DIR / "icons"
-PYTHON_PROJECT = APP / "server"
-SERVER_ENTRY = PYTHON_PROJECT / "serve.py"
+PYTHON_PROJECT = APP / "python"
+SERVER_ENTRY = PYTHON_PROJECT / "adapters/model_worker.py"
 SERVER_NAME = "tyloinfer-server"
+ADAPTER_NAME = "model-adapter"
 
 
 def fail(message: str) -> None:
@@ -75,19 +77,18 @@ def _flags(flag: str, values: tuple[str, ...]) -> list[str]:
     return [item for value in values for item in (flag, value)]
 
 
-# Shared by both targets. Platform-only entries live in new_context(): the macOS
-# server bundles the MLX runtime (mlx_lm pulls in transformers), the Windows
-# server has no MLX and leaves transformers and safetensors out.
+# The private model adapter includes numerical media and Token2Wav dependencies.
+# Only the macOS adapter needs MLX.
 PYINSTALLER_ARGS = [
     *_flags("--collect-data", ("_gyro", "kernels", "server")),
     *_flags("--collect-all", (
-        "av", "fastapi", "httpx", "PIL", "pydantic", "pypdf", "pyarrow", "pandas",
+        "av", "PIL", "pydantic", "pyarrow", "pandas",
         "sympy", "regex", "loguru", "antlr4", "yaml", "huggingface_hub",
-        "modelscope_hub", "uvicorn", "websockets")),
+        "modelscope_hub", "transformers", "soundfile", "s3tokenizer",
+        "stepaudio2", "hyperpyyaml", "onnxruntime")),
     *_flags("--copy-metadata", ("huggingface-hub", "modelscope-hub")),
     *_flags("--exclude-module", (
-        "torch", "scipy", "tiktoken", "minicpmo_utils", "stepaudio2_minicpmo",
-        "torchaudio", "onnxruntime", "s3tokenizer", "hyperpyyaml", "librosa")),
+        "tiktoken", "minicpmo_utils")),
 ]
 
 
@@ -128,7 +129,11 @@ class Context:
 
     @property
     def server(self) -> Path:
-        return self.resources / SERVER_NAME / f"{SERVER_NAME}{self.executable}"
+        return self.resources / SERVER_NAME / f"node{self.executable}"
+
+    @property
+    def model_adapter(self) -> Path:
+        return self.resources / SERVER_NAME / ADAPTER_NAME / f"{ADAPTER_NAME}{self.executable}"
 
     @property
     def sidecar(self) -> Path:
@@ -355,6 +360,7 @@ def reject_in_use_environment(context: Context) -> None:
 def create_release_environment(context: Context) -> None:
     environment = context.environment
     environment["VIRTUAL_ENV"] = str(context.venv)
+    environment["TYLOINFER_ADAPTER_PYTHON"] = str(context.in_venv("python"))
     add_to_path(environment, str(context.venv / context.bin_directory))
     if environment.get("TYLOINFER_RELEASE_REUSE_VENV") == "1":
         for name in ("python", "pyinstaller"):
@@ -522,29 +528,34 @@ def stage_macos_runtime(context: Context, root: Path) -> None:
 
 def build_server(context: Context) -> None:
     environment = context.environment
+    pnpm = ["pnpm.cmd" if context.windows else "pnpm", "--dir", str(APP)]
+    run(pnpm + ["run", "check:server"], env=environment)
+    run(pnpm + ["run", "test:server"], env=environment)
+    stage_environment = {**environment, "APPLE_SIGNING_IDENTITY": context.signing_identity}
+    run(["node", APP / "server/stage.mjs", context.resources / SERVER_NAME], env=stage_environment)
     pyinstaller = [context.in_venv("pyinstaller"),
-                   "--noconfirm", "--clean", "--onedir", "--name", SERVER_NAME,
-                   "--paths", PROJECT, *PYINSTALLER_ARGS, *context.pyinstaller_extras,
-                   "--distpath", context.resources,
+                   "--noconfirm", "--clean", "--onedir", "--name", ADAPTER_NAME,
+                   "--paths", PYTHON_PROJECT, *PYINSTALLER_ARGS, *context.pyinstaller_extras,
+                   "--distpath", context.resources / SERVER_NAME,
                    "--workpath", context.pyinstaller_build,
                    "--specpath", context.spec]
     if not context.windows and context.signing_identity != "-":
         pyinstaller += ["--codesign-identity", context.signing_identity]
     run(pyinstaller + [SERVER_ENTRY], env=environment)
 
-    if not context.server.is_file():
-        fail(f"PyInstaller did not create {context.server}")
+    if not context.model_adapter.is_file():
+        fail(f"PyInstaller did not create {context.model_adapter}")
     if not context.windows:
         # PyInstaller hoists libmlx.dylib into _internal, but leaves mlx.metallib
         # under mlx/lib/. libmlx loads its default metallib from its own directory;
         # without this move the server traps right after "Application startup complete".
-        internal = context.resources / SERVER_NAME / "_internal"
+        internal = context.model_adapter.parent / "_internal"
         nested = internal / "mlx" / "lib" / "mlx.metallib"
         if not nested.is_file():
             fail("PyInstaller did not collect the MLX default metallib")
         nested.replace(internal / "mlx.metallib")
-        run(["codesign", "--verify", "--strict", "--verbose=2", context.server], env=environment)
-    run([context.server, "--version"], env=environment)
+        run(["codesign", "--verify", "--strict", "--verbose=2", context.model_adapter], env=environment)
+    run([context.server, context.resources / SERVER_NAME / "dist/main.js", "--help"], env=environment)
     print(f"built {context.server}", flush=True)
 
 
@@ -607,9 +618,10 @@ def desktop_config(context: Context, electron_version: str) -> dict:
             "notarize": identity != "-",
         }
         config["dmg"] = {"artifactName": artifact + "_${version}_arm64.dmg"}
+        # Staging signs Node with JIT entitlements and preserves upstream helpers.
+        config["mac"]["signIgnore"] = [f"/Resources/{SERVER_NAME}/"]
         if agent:
-            # Staging signs Node with its own entitlements and preserves upstream helpers.
-            config["mac"]["signIgnore"] = ["/Resources/agent-runtime/"]
+            config["mac"]["signIgnore"].append("/Resources/agent-runtime/")
         config["mac"]["minimumSystemVersion"] = context.deployment_target
         config["extraResources"].extend(resource(context.resources / name, name)
                                          for name in ("mlx.metallib", "mfq-metal"))
@@ -633,9 +645,8 @@ def build_desktop(context: Context) -> tuple[Path, str]:
         remove_directory(context.desktop_build)
         remove_directory(ELECTRON / "agent/runtime")
     pnpm = ["pnpm.cmd" if context.windows else "pnpm"]
-    run(pnpm + ["install", "--frozen-lockfile", "--prod=false"], cwd=APP, env=environment)
     if agent:
-        run(["node", ELECTRON / "agent/stage.mjs"], cwd=APP, env=environment)
+        run(["node", ELECTRON / "agent/stage.mts"], cwd=APP, env=environment)
     else:
         run(pnpm + ["run", "build:studio"], cwd=APP, env=environment)
     if context.windows:
@@ -652,23 +663,17 @@ def build_desktop(context: Context) -> tuple[Path, str]:
         "type": "module",
         "main": "agent/main.mjs" if agent else "studio.mjs",
     }
-    version_source = PYTHON_PROJECT / "_version.py"
-    server_version = re.search(r'^__version__ = "([^\s"]+)"$',
-                               version_source.read_text(encoding="utf-8"), re.MULTILINE)
-    if server_version is None:
-        fail(f"missing __version__ declaration in {version_source}")
-    packaged["serverVersion"] = server_version[1]
+    packaged["serverVersion"] = version
     if agent:
         (stage / "agent").mkdir()
         for name in ("main.mjs", "host.mjs"):
-            shutil.copy2(ELECTRON / "agent" / name, stage / "agent")
-        shutil.copy2(ELECTRON / "studio-core.mjs", stage)
+            shutil.copy2(ELECTRON_DIST / "agent" / name, stage / "agent")
+        shutil.copy2(ELECTRON_DIST / "studio-core.mjs", stage)
         shutil.copytree(ELECTRON / "agent/ui", stage / "agent/ui")
     else:
         packaged["studioVersion"] = version_id
-        for path in (*ELECTRON.glob("studio*.mjs"), *ELECTRON.glob("studio*.cjs"), ELECTRON / "updates.mjs"):
-            if not path.name.endswith((".test.mjs", ".test.cjs")):
-                shutil.copy2(path, stage)
+        for name in ("studio.mjs", "studio-core.mjs", "studio-preload.cjs", "updates.mjs"):
+            shutil.copy2(ELECTRON_DIST / name, stage)
     (stage / "package.json").write_text(json.dumps(packaged), encoding="utf-8")
     config_file = context.desktop_build / "electron-builder.json"
     config_file.write_text(json.dumps(config), encoding="utf-8")
@@ -701,7 +706,8 @@ def collect_installer(context: Context, artifact: Path) -> Path:
                 env=context.environment)
             self_test(app / "Contents/MacOS/mfq-decode-metal",
                       app / "Contents/Resources/mlx.metallib", context.environment)
-            run([app / "Contents/Resources" / SERVER_NAME / SERVER_NAME, "--version"],
+            server = app / "Contents/Resources" / SERVER_NAME
+            run([server / "node", server / "dist/main.js", "--help"],
                 env=context.environment, capture=True)
         finally:
             run(["hdiutil", "detach", mount], env=context.environment, capture=True)
@@ -717,7 +723,8 @@ def portable_payload(unpacked: Path) -> dict[str, Path]:
     files = {path.relative_to(unpacked).as_posix(): path
              for path in unpacked.rglob("*") if path.is_file()}
     for required in ("tyloinfer.exe", "resources/app.asar", "resources/runtime/mfq-runtime.exe",
-                     "resources/tyloinfer-server/tyloinfer-server.exe", "resources/web-ui/index.html"):
+                     "resources/tyloinfer-server/node.exe", "resources/tyloinfer-server/dist/main.js",
+                     "resources/tyloinfer-server/model-adapter/model-adapter.exe", "resources/web-ui/index.html"):
         if required not in files:
             raise FileNotFoundError(f"Missing portable resource: {required}")
     return files
@@ -801,6 +808,9 @@ def build_release(context: Context) -> None:
         root = mlx_root(context)
         build_native(context, root)
         stage_macos_runtime(context, root)
+    pnpm = "pnpm.cmd" if context.windows else "pnpm"
+    run([pnpm, "install", "--frozen-lockfile", "--prod=false"], cwd=APP,
+        env={**context.environment, "CI": "true"})
     build_server(context)
     artifact, version = build_desktop(context)
     print(f"built {collect_installer(context, artifact)}", flush=True)
@@ -837,15 +847,12 @@ def new_context(target: str, clean_requested: bool, product: str = "studio", *,
         native_target="mfq-runtime" if windows else "mfq-decode-metal",
         jobs=windows_jobs(environment) if windows else (
             environment.get("TYLOINFER_RELEASE_JOBS") or str(os.cpu_count() or 1)),
-        uv_extras=() if windows else ("--extra", "metal"),
+        uv_extras=("--extra", "minicpmo45-realtime") if windows else ("--extra", "metal", "--extra", "minicpmo45-realtime"),
         pyinstaller_extras=([
             *_flags("--collect-all", ("tokenizers",)),
-            # No MLX runtime on Windows, so transformers and safetensors stay out.
-            *_flags("--exclude-module", ("transformers", "safetensors")),
         ] if windows else [
             "--target-architecture", "arm64",
-            # mlx_lm pulls in transformers, which the MLX-free target omits.
-            *_flags("--collect-all", ("mlx", "mlx_lm", "transformers", "socksio")),
+            *_flags("--collect-all", ("mlx", "mlx_lm", "socksio")),
             "--copy-metadata", "requests",
         ]),
         deployment_target=environment.get("TYLOINFER_RELEASE_MACOS_DEPLOYMENT_TARGET", "26.2"),

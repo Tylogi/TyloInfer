@@ -1,40 +1,157 @@
-# TyloInfer documentation
+<p align="center">
+  <img src="../app/shared/assets/tylogi-ai-lab-mark.svg" width="72" alt="Tylogi AI Lab">
+</p>
 
-TyloInfer provides TQ inference, CUDA/Metal runtimes, and local serving.
+<h1 align="center">TyloInfer</h1>
+<p align="center"><b>Fast local inference. Large models, smaller memory budgets.</b><br>Native CUDA and Metal inference, with a desktop workspace and APIs for your agents.</p>
 
-## Get started
+<p align="center">English · <a href="README.zh-CN.md">简体中文</a></p>
+<p align="center"><a href="#features">Features</a> · <a href="#performance">Performance</a> · <a href="#quick-start">Quick start</a> · <a href="#recommended-models">Models</a> · <a href="#documentation">Documentation</a></p>
 
-- [Deploy a service and check performance (中文)](deployment.zh-CN.md)
-- [Build the C++ runtime](build.md)
-- [Run TyloInfer Server and Studio](serve.md)
-- [Run the Agent Host or install the DS Bot plugin (中文)](agent-host.md)
-- [Complete the first API request](serve.md#first-api-request)
-- [Measure inference performance](benchmarking.md)
-- [Create a self-contained release](packaging.md)
-- [Check model and backend support](runtime/support.md)
+TyloInfer runs dense and mixture-of-experts models on your own hardware. Keep weights in memory for maximum speed, or stream experts from SSD to run models larger than your memory. Use it as a local API server, in your browser, or through TyloInfer Studio.
 
-## Models and runtimes
+## Features
 
-- [TQ format and execution](formats/tq.md)
-- [Runtime sampling profiles](runtime/sampling-profiles.md)
-- [Runtime support matrix](runtime/support.md)
-- [Python/C++ runtime transport](runtime/transport.md)
-- [CUDA KV memory policies](runtime/cuda-kv-memory.md)
-- [CUDA Flash-Next continuous batching](runtime/cuda-continuous-batching.md)
-- [Metal Flash-Next speculative decoding](serve.md#metal-native-serving)
-- [MiniCPM-o 4.5 multimodal runtime](runtime/minicpmo45.md)
+- **GGUF and TQ, natively.** Optimized kernels for Q_K, IQ, Gyro TQK/TQP, and TQ's per-row 1–8-bit precision. MoE Gate, Up, and Down projections can use different formats without falling back to separate expert execution.
+- **More model, less memory.** GPU, RAM, and SSD expert storage with asynchronous reads, prefetch, and shared expert reuse. PLE and Engram tables stream from SSD instead of occupying the weight budget.
+- **Faster generation.** Native MTP and DFlash2 speculative decoding, fused projections, and optimized dense and routed FFNs.
+- **Long conversations.** Persistent RAM/SSD prefix caching, per-model context settings, KV quantization, and streaming sparse attention with a bounded resident KV budget.
+- **Ready for agents.** OpenAI- and Anthropic-compatible APIs, streaming tool calls, model aliases, API-key authentication, and continuous batching.
+- **A complete workspace.** Studio brings together model browsing and downloads, model management, live resource monitoring, precision visualization.
 
-## APIs
+Apple Silicon uses Metal; NVIDIA GPUs use CUDA on Linux and Windows. ROCm support is in development. [Model and backend coverage →](guide/server.md#model-and-backend-support)
 
-TyloInfer provides OpenAI-compatible `/v1/models` and `/v1/chat/completions`,
-Anthropic-compatible `/v1/messages`, and an HTTP control API under `/api/v1`.
-Token and job updates stream over SSE; audio and realtime sessions use
-WebSocket. Function tools are executed by the client and their results returned
-through the inference API.
+## Performance
 
-- [HTTP API](api/http.md)
-- [WebSocket and realtime API](api/websocket.md)
+Apple M5 Max · 40-core GPU · 128 GiB · GGUF IQ3_XXS · 4,096-token input. Speeds in tokens/s.
 
-## Migration plans
+### Qwen3.8-Flash-Next
 
-- [Application layout and unified frontend build (中文, not yet implemented)](plans/app-layout-migration.md)
+| Engine | Prompt processing | Generation | With DFlash2 |
+| --- | ---: | ---: | ---: |
+| TyloInfer | 2,572 | 73.7 | **162.4** |
+| [Strata 0.1.57](https://github.com/Niko1221/Strata/commit/9f7d977d220e9fdf2ec53cf2620cdadac1cfb24e) | 1,315 | **77.8** | 113.4 |
+| [Splash 1.4.1](https://github.com/incoai/splash/releases/tag/1.4.1) | **2,599** | — | 148.9 |
+
+### Qwen3.8-27B
+
+| Engine | Prompt processing | Generation | With DFlash2 |
+| --- | ---: | ---: | ---: |
+| TyloInfer | 1,010 | 40.1 | 131.1 |
+| [Splash 1.5.0](https://github.com/incoai/splash/releases/tag/1.5.0) | **1,085** | — | **131.2** |
+
+### CUDA · Qwen3.8-27B
+
+NVIDIA RTX 3090 Ti · 4K input · 256 output
+
+**GSQ-RCO IQ2_XS**
+
+| Engine | Prompt processing | Generation | Native MTP | DFlash2 (fastest drafts) |
+| --- | ---: | ---: | ---: | ---: |
+| TyloInfer | **2,237** | **83.5** | **171.4** | **206.8** (≤6) |
+| NInfer-all | 1,729 | 73.0 | 150.2 | 151.1 (6) |
+| llama.cpp b12125 | 1,601 | 57.2 | 93.9 | 104.9 (5) |
+| ik_llama.cpp | 1,371 | 52.4 | 83.6 | 56.3 (7) |
+
+**UD-Q4_K_XL**
+
+| Engine | Prompt processing | Generation | Native MTP | DFlash2 (fastest drafts) |
+| --- | ---: | ---: | ---: | ---: |
+| TyloInfer | **2,174** | 45.3 | **114.5** | **180.1** (7) |
+| NInfer-all | 2,008 | **46.9** | 110.5 | 136.3 (7) |
+| llama.cpp b12125 | 1,799 | 43.9 | 89.3 | 109.9 (5) |
+| ik_llama.cpp | 1,513 | 43.6 | 78.0 | 58.2 (7) |
+| OpenJet | 1,750 | 39.1 | 103.4 | — |
+| tqLLM | 1,821 | 42.5 | 108.2 | 173.1 (7) |
+
+- NInfer-all uses **8-bit (INT8) activations for prefill**. tqLLM also enables INT8 prefill GEMMs. Native MTP uses 3 drafts; TyloInfer adapts up to 3.
+- ik_llama.cpp and tqLLM ran in WSL2; the others ran on Windows.
+- tqLLM uses an approximate 4-bit shortlist / INT8-rescored output head and a Q8_0 DFlash2 companion; the other DFlash2 companions use Q4_0.
+
+## Quick start
+
+### Build and serve
+
+Install [uv](https://docs.astral.sh/uv/), CMake 3.26 or newer, and a C++ toolchain. CUDA builds also need the NVIDIA CUDA Toolkit; the Server and browser UI use Node.js 24.22.3+ (Node 24) and pnpm.
+
+```sh
+git clone https://github.com/Tylogi/TyloInfer.git
+cd TyloInfer
+
+# Apple Silicon
+uv sync --project app/python --extra metal
+cmake -S csrc -B build -DCMAKE_BUILD_TYPE=Release \
+  -DTYLOINFER_MLX_ROOT="$(uv run --project app/python --no-sync python -c 'import mlx.core, os; print(os.path.dirname(mlx.core.__file__))')"
+cmake --build build --target mfq-decode-metal --parallel
+
+# Start the server and discover models in this directory
+(cd app && pnpm install --frozen-lockfile && pnpm build:studio)
+node app/server/main.ts --web app/web/dist --models ./models \
+  --runtime build/metal/mfq-decode-metal
+```
+
+For NVIDIA, replace the build steps with:
+
+```sh
+uv sync --project app/python
+cmake -S csrc -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --target mfq-runtime --parallel
+```
+
+and start it with `--runtime build/mfq-runtime`. CMake selects Metal, CUDA or HIP from the host toolchain; the [build guide](guide/build.md#backend-requirements) lists the requirements per backend.
+
+Open **http://127.0.0.1:11435/** and load a model from **Models**. See the [TS Server guide](guide/server.md) for startup options and authentication.
+
+### Run the tests
+
+```sh
+# Numerical parity against the pinned reference needs PyTorch:
+uv run --project app/python --extra dev --extra d1-reference \
+  pytest app/python/tests/test_d1_reference.py
+
+# Native runtime: configure and build as above, then
+ctest --test-dir build
+
+# TypeScript Server, Studio web, and the DSH plugin
+pnpm --dir app install --frozen-lockfile
+pnpm --dir app typecheck
+pnpm --dir app build
+pnpm --dir app test
+```
+
+The C++ cases under `csrc/tests/` run anywhere; the CUDA and Metal cases need that hardware. Full notes are in the [build guide](guide/build.md#testing).
+
+### Connect your tools
+
+| Protocol | Address |
+| --- | --- |
+| OpenAI-compatible base URL | `http://127.0.0.1:11435/v1` |
+| Anthropic Messages endpoint | `http://127.0.0.1:11435/v1/messages` |
+
+Point your coding agent or chat client at the matching address and choose a loaded model. For access from another machine, set `TYLOINFER_TOKEN` and start with `--host 0.0.0.0`.
+
+### Desktop
+
+TyloInfer Studio uses the same server and model collection as the browser. [Build a desktop package →](guide/build.md#desktop-packaging)
+
+## Recommended models
+
+| Model | Download | A good fit for |
+| --- | --- | --- |
+| Qwen3.5-9B | [TQ](https://huggingface.co/Tylogi/Qwen3.5-9B-TQ) | A compact starting point; try TQ4. |
+| Qwen3.8-27B | [GGUF](https://huggingface.co/ISTA-DASLab/Qwen3.8-27B-GSQ-RCO-GGUF) | Dense-model quality in a manageable footprint; IQ3_XXS is a compact choice. |
+| Qwen3.8-Flash-Next | [GGUF](https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF) · [TQ](https://huggingface.co/Tylogi/Qwen3.8-Flash-Next-TQ) | Fast MoE inference for coding and everyday agent work. |
+| DeepSeek-V4.1-Flash-1017 | [TQ](https://huggingface.co/Tylogi/DeepSeek-V4.1-Flash-1017-TQ) | Large-model reasoning with SSD-streamed experts and Engram. |
+
+Studio can browse Hugging Face and ModelScope, download model folders and shards, and discover completed downloads in **Models**. Include any PLE, Engram, or MTP companion files required by your chosen model.
+
+TQ models are produced with [TyloQuant](https://github.com/Tylogi/TyloQuant), which allocates precision independently to each output row.
+
+## Documentation
+
+- [Build and release](guide/build.md) covers native builds, tests, desktop packaging, and contributing.
+- [TypeScript Server](guide/server.md) covers startup, supported models and backends, and benchmarking.
+- [Agent setup and maintenance](guide/agent.md) covers DSH and DS Bot installation and upgrades (中文).
+- [Architecture](architecture/README.md) describes the application, [Server API](architecture/server.md#7-接口), Agent, and native runtime.
+
+Licensed under [Apache 2.0](../LICENSE). Third-party acknowledgements are in [NOTICE](../NOTICE) and [LICENSES](../LICENSES).

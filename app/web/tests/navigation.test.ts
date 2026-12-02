@@ -6,7 +6,7 @@ import {
   labPath,
   normalizeStudioPath,
   resolveStudioLocation,
-} from '../src/navigation';
+} from '../navigation';
 
 describe('Studio 页面路由', () => {
   it.each([

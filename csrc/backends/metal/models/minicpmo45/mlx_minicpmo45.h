@@ -123,8 +123,8 @@ void test_minicpmo45_chunked_prefill_generation();
 
 // Native C++/MLX implementation of the official MiniCPM-o 4.5 composite
 // graph. Processor-owned image/audio tensors use the same layouts as the
-// CUDA runtime documented in docs/minicpmo45.md. Token2wav waveform rendering
-// remains outside this weight graph; this runtime emits the official S3 codes.
+// CUDA runtime documented in docs/architecture/runtime.md#minicpm-o-45-runtime.
+// This runtime emits S3 codes. Token2wav renders them outside the weight graph.
 class MlxMiniCPMO45Runtime {
 public:
     static MlxMiniCPMO45Runtime load(
