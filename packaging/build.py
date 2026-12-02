@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 import ctypes
 import hashlib
@@ -44,13 +45,30 @@ def fail(message: str) -> None:
     raise SystemExit(f"error: {message}")
 
 
-def run(command: list[str], *, cwd: Path | None = None, env: dict[str, str] | None = None,
-        quiet: bool = False) -> str:
-    result = subprocess.run([str(item) for item in command], cwd=cwd, env=env,
-                            capture_output=quiet, text=True)
+def run(command: Sequence[str | Path], *, cwd: Path | None = None,
+        env: dict[str, str] | None = None, capture: bool = False) -> str:
+    """Stream build commands; capture only queries, retaining diagnostics on failure."""
+    arguments = [str(item) for item in command]
+    display = subprocess.list2cmdline(arguments) if os.name == "nt" else shlex.join(arguments)
+    try:
+        result = subprocess.run(arguments, cwd=cwd, env=env,
+                                capture_output=capture, text=True)
+    except OSError as error:
+        fail(f"could not run {display}: {error}")
     if result.returncode != 0:
-        fail(f"command failed ({result.returncode}): {' '.join(str(item) for item in command)}")
-    return result.stdout if quiet else ""
+        details = "\n".join(part.strip() for part in (result.stdout, result.stderr) if part) if capture else ""
+        fail(f"command failed ({result.returncode}): {display}"
+             + (f"\n{details}" if details else ""))
+    return result.stdout if capture else ""
+
+
+def remove_directory(directory: Path) -> None:
+    """A missing staging directory is harmless; a failed cleanup is not."""
+    try:
+        shutil.rmtree(directory)
+    except FileNotFoundError:
+        if directory.exists():
+            raise
 
 
 def _flags(flag: str, values: tuple[str, ...]) -> list[str]:
@@ -95,7 +113,6 @@ class Context:
     deployment_target: str = "26.2"
     signing_identity: str = "-"
     cuda_architectures: str = ""
-    cuda_root: Path | None = None
     environment: dict[str, str] = field(default_factory=os.environ.copy)
 
     @property
@@ -130,6 +147,10 @@ class Context:
     def windows_runtime(self) -> Path:
         return SCRIPT_DIR / "windows-runtime"
 
+    @property
+    def cuda_root(self) -> Path:
+        return configured_cuda_root(self.environment)
+
 
 # --- preflight ------------------------------------------------------------
 
@@ -142,54 +163,16 @@ def add_to_path(environment: dict[str, str], directory: str) -> None:
 
 def require_commands(environment: dict[str, str], names: tuple[str, ...]) -> None:
     for name in names:
-        if shutil.which(name, path=environment.get("PATH")) is None:
-            fail(f"{name} is required; install it and make it available to this script")
+        if shutil.which(name, path=environment.get("PATH", "")) is None:
+            fail(f"{name} is required on PATH; prepare the build toolchain before running this script"
+                 + (" (use an x64 Visual Studio Developer PowerShell on Windows)" if os.name == "nt" else ""))
 
 
-def import_visual_studio(environment: dict[str, str]) -> None:
-    program_files_x86 = environment.get("ProgramFiles(x86)") or environment.get("ProgramFiles", "")
-    vswhere = Path(program_files_x86) / "Microsoft Visual Studio" / "Installer" / "vswhere.exe"
-    if not vswhere.is_file():
-        fail("Visual Studio Build Tools with the C++ workload are required")
-
-    def versus(*arguments: str) -> str:
-        return run([str(vswhere), *arguments], quiet=True).strip()
-
-    installation = versus("-latest", "-products", "*",
-                          "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
-                          "-property", "installationPath").splitlines()[:1]
-    if not installation:
-        installation = [directory for directory in
-                        versus("-all", "-products", "*", "-property", "installationPath").splitlines()
-                        if (Path(directory) / "Common7" / "Tools" / "VsDevCmd.bat").is_file()]
-    if not installation:
-        fail("Visual Studio C++ x64 tools are required")
-
-    development = Path(installation[0].strip()) / "Common7" / "Tools" / "VsDevCmd.bat"
-    if not development.is_file():
-        fail(f"VsDevCmd.bat is missing from {installation[0]}")
-    # shortcut: the console codepage is assumed, which is fine for build-host
-    # paths that are plain ASCII; switch to an explicit encoding if not.
-    lines = run(["cmd.exe", "/d", "/s", "/c",
-                 f'call "{development}" -no_logo -arch=x64 -host_arch=x64 >nul && set'],
-                env=environment, quiet=True)
-    for line in lines.splitlines():
-        name, separator, value = line.partition("=")
-        if separator and name:
-            environment[name] = value
-
-
-def find_cuda_root(environment: dict[str, str]) -> Path:
+def configured_cuda_root(environment: dict[str, str]) -> Path:
     configured = environment.get("CUDA_PATH")
-    if configured and (Path(configured) / "bin" / "nvcc.exe").is_file():
-        return Path(configured)
-    parent = Path(environment.get("ProgramFiles", "")) / "NVIDIA GPU Computing Toolkit" / "CUDA"
-    if parent.is_dir():
-        for candidate in sorted((path for path in parent.iterdir() if path.is_dir()),
-                                key=lambda path: path.name, reverse=True):
-            if (candidate / "bin" / "nvcc.exe").is_file():
-                return candidate
-    fail("CUDA Toolkit with nvcc is required")
+    if not configured or not (Path(configured) / "bin" / "nvcc.exe").is_file():
+        fail("set CUDA_PATH to the CUDA Toolkit to package (must contain bin/nvcc.exe)")
+    return Path(configured)
 
 
 def total_physical_bytes() -> int:
@@ -226,37 +209,33 @@ def preflight(context: Context) -> None:
     if not context.windows:
         if sys.platform != "darwin" or platform.machine() != "arm64":
             fail("this release target requires native Apple Silicon macOS")
-        if context.product == "agent":
-            require_commands(environment, ("node", "pnpm", "codesign", "hdiutil", "xcrun"))
-            return
         require_commands(environment, ("uv", "cmake", "ninja", "node", "pnpm", "codesign",
                                       "hdiutil", "install_name_tool", "lipo", "xcrun"))
         for shader in ("metal", "metallib"):
-            if subprocess.run(["xcrun", "--find", shader], capture_output=True).returncode != 0:
-                fail("Xcode Metal Toolchain is required to build release shaders")
+            run(["xcrun", "--find", shader], env=environment, capture=True)
         return
 
     if sys.platform != "win32" or platform.machine().lower() not in ("amd64", "x86_64"):
-        fail("this release target must be built on Windows x64")
-    if context.product == "agent":
-        require_commands(environment, ("node", "pnpm.cmd"))
-        return
-    program_files = environment.get("ProgramFiles", "")
-    program_files_x86 = environment.get("ProgramFiles(x86)") or program_files
-    add_to_path(environment, str(Path(program_files) / "CMake" / "bin"))
-    add_to_path(environment, str(Path(program_files_x86) / "NSIS"))
-    import_visual_studio(environment)
-    context.cuda_root = find_cuda_root(environment)
-    environment["CUDA_PATH"] = str(context.cuda_root)
-    add_to_path(environment, str(context.cuda_root / "bin"))
-    add_to_path(environment, str(context.cuda_root / "lib" / "x64"))
-    require_commands(environment, ("uv", "cmake", "ninja", "node", "pnpm.cmd", "cl", "nvcc", "makensis"))
+        fail("this release target must be built on 64-bit Windows")
+    require_commands(environment, ("uv", "cmake", "ninja", "node", "pnpm.cmd", "cl", "nvcc"))
+    if context.product == "studio":
+        require_commands(environment, ("makensis",))
+    nvcc = context.cuda_root / "bin" / "nvcc.exe"
+    configured_nvcc = shutil.which("nvcc", path=environment.get("PATH", ""))
+    if not configured_nvcc or Path(configured_nvcc).resolve() != nvcc.resolve():
+        fail("nvcc on PATH must match CUDA_PATH; select one CUDA Toolkit in the build terminal")
+    redist = environment.get("VCTOOLSREDISTDIR")
+    if not redist or not (Path(redist) / "x64").is_dir():
+        fail("VCToolsRedistDir must point to the MSVC redistributables; use an x64 VS developer terminal")
 
 
-def prepare_studio(context: Context) -> None:
-    if context.clean:
-        for name in context.stage_directories:
-            shutil.rmtree(SCRIPT_DIR / name, ignore_errors=True)
+def clean(context: Context) -> None:
+    for name in context.stage_directories:
+        remove_directory(SCRIPT_DIR / name)
+
+
+def initialize_staging(context: Context) -> None:
+    """Prepare staging and temporary paths for both clean and incremental builds."""
     for directory in (context.native_build, context.pyinstaller_build, context.spec,
                       context.sidecars, context.resources, context.output):
         directory.mkdir(parents=True, exist_ok=True)
@@ -267,6 +246,9 @@ def prepare_studio(context: Context) -> None:
         context.environment["TEMP"] = str(temporary)
         context.environment["TMP"] = str(temporary)
         context.environment["PYINSTALLER_CONFIG_DIR"] = str(context.build / "pyinstaller-cache")
+    else:
+        # Frameworks is in stage_directories; stage_macos_runtime only writes into it.
+        context.frameworks.mkdir(parents=True, exist_ok=True)
 
 
 # --- keep build-host paths out of the binaries ----------------------------
@@ -286,10 +268,18 @@ def release_path_sources(context: Context) -> list[tuple[str, str]]:
     return [
         (home, "/mfq-build/home"),
         (run([str(context.in_venv("python")), "-c", "import sys; print(sys.base_prefix)"],
-             env=context.environment, quiet=True).strip(), "/mfq-build/python"),
+             env=context.environment, capture=True).strip(), "/mfq-build/python"),
         (str(context.venv), "/mfq-build/venv"),
         (str(PROJECT), "/mfq-src"),
     ]
+
+
+def cuda_host_option(flag: str) -> str:
+    # NVCC parses a comma-separated list, then forwards to the host compiler.
+    # Preserve an inner pair of quotes for that second command-line parse.
+    if "," in flag:
+        fail("CUDA release path mappings cannot contain commas")
+    return "--compiler-options=" + subprocess.list2cmdline([f'"{flag}"'])
 
 
 def configure_release_paths(context: Context) -> None:
@@ -305,9 +295,7 @@ def configure_release_paths(context: Context) -> None:
                 spellings.append(short)
             for path in spellings:
                 for spelling in (path, path.replace("\\", "/")):
-                    # The MSVC flag stays inside one CMAKE_*_FLAGS string, so it
-                    # carries its own quoting.
-                    native.append(f'"/pathmap:{spelling}={destination}"')
+                    native.append(f"/pathmap:{spelling}={destination}")
     else:
         for source, destination in release_path_sources(context):
             if not source:
@@ -320,6 +308,13 @@ def configure_release_paths(context: Context) -> None:
                 if spelling == resolved:
                     break
 
+    if context.windows:
+        # Serialize the same structured options for NVCC independently. Arbitrary
+        # user CXXFLAGS belong to C++; CUDA host overrides belong in CUDAFLAGS.
+        environment["CUDAFLAGS"] = " ".join([
+            environment.get("CUDAFLAGS", ""), *(cuda_host_option(flag) for flag in native),
+        ]).strip()
+        native = [f'"{flag}"' for flag in native]
     # OBJCXXFLAGS falls back to CXXFLAGS before either one gains release flags.
     objective = environment.get("OBJCXXFLAGS") or environment.get("CXXFLAGS", "")
     for name, base in (("CFLAGS", environment.get("CFLAGS", "")),
@@ -333,17 +328,26 @@ def reject_in_use_environment(context: Context) -> None:
     python = context.in_venv("python")
     if not python.is_file():
         return
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    create_file = kernel32.CreateFileW
+    create_file.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                           wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    create_file.restype = wintypes.HANDLE
+    close_handle = kernel32.CloseHandle
+    close_handle.argtypes = [wintypes.HANDLE]
+    close_handle.restype = wintypes.BOOL
     try:
-        handle = ctypes.windll.kernel32.CreateFileW(
+        handle = create_file(
             str(python), 0x40000000, 0, None, 3, 0x80, None)  # open existing, no sharing
     except OSError:
         fail(f"release Python environment is in use or not writable: {context.venv}")
-    if handle in (-1, None):
+    if handle in (ctypes.c_void_p(-1).value, None):
         error = ctypes.get_last_error()
-        if error in (32, 5):  # sharing violation, access denied
-            fail(f"release Python environment is in use or not writable: {context.venv}")
-        return
-    ctypes.windll.kernel32.CloseHandle(handle)
+        fail(f"release Python environment is in use or not writable: {context.venv} "
+             f"(Win32 error {error})")
+    close_handle(handle)
 
 
 # --- release environment --------------------------------------------------
@@ -352,7 +356,7 @@ def create_release_environment(context: Context) -> None:
     environment = context.environment
     environment["VIRTUAL_ENV"] = str(context.venv)
     add_to_path(environment, str(context.venv / context.bin_directory))
-    if os.environ.get("TYLOINFER_RELEASE_REUSE_VENV") == "1":
+    if environment.get("TYLOINFER_RELEASE_REUSE_VENV") == "1":
         for name in ("python", "pyinstaller"):
             if not os.access(context.in_venv(name), os.X_OK if not context.windows else os.R_OK):
                 fail(f"reused release environment has no {name}")
@@ -360,7 +364,7 @@ def create_release_environment(context: Context) -> None:
     if context.windows:
         reject_in_use_environment(context)
     run(["uv", "venv", "--clear", "--python",
-         os.environ.get("TYLOINFER_RELEASE_PYTHON", "3.12"), context.venv],
+         environment.get("TYLOINFER_RELEASE_PYTHON", "3.12"), context.venv],
         cwd=PROJECT, env=environment)
     run(["uv", "sync", "--project", PYTHON_PROJECT, "--locked", "--active",
          "--no-default-groups", "--no-editable", "--group", "release",
@@ -384,7 +388,7 @@ def stage_licenses(context: Context) -> None:
 def mlx_root(context: Context) -> Path:
     root = Path(run([str(context.in_venv("python")), "-c",
                      "import mlx; print(next(iter(mlx.__path__)))"],
-                    env=context.environment, quiet=True).strip())
+                    env=context.environment, capture=True).strip())
     for name in ("lib/libmlx.dylib", "lib/libjaccl.dylib", "lib/mlx.metallib"):
         if not (root / name).is_file():
             fail(f"missing MLX runtime file: {root / name}")
@@ -394,13 +398,11 @@ def mlx_root(context: Context) -> Path:
 def build_native(context: Context, root: Path | None = None) -> None:
     environment = context.environment
     defines = ["-DTYLOINFER_BUILD_RUNTIME_COMMUNICATION=ON",
-               f"-DTYLOINFER_ENABLE_MFQ_COMPAT={os.environ.get('TYLOINFER_ENABLE_MFQ_COMPAT', 'OFF')}"]
+               f"-DTYLOINFER_ENABLE_MFQ_COMPAT={environment.get('TYLOINFER_ENABLE_MFQ_COMPAT', 'OFF')}"]
     if context.windows:
-        cuda_flags = " ".join(f"--compiler-options={flag}" for flag in
-                              environment["CXXFLAGS"].split())
         configure = ["-DCMAKE_C_FLAGS=" + environment["CFLAGS"],
                      "-DCMAKE_CXX_FLAGS=" + environment["CXXFLAGS"],
-                     f"-DCMAKE_CUDA_FLAGS={environment.get('CUDAFLAGS', '')} {cuda_flags}",
+                     f"-DCMAKE_CUDA_FLAGS={environment.get('CUDAFLAGS', '')}",
                      f"-DCMAKE_CUDA_COMPILER={context.cuda_root / 'bin' / 'nvcc.exe'}",
                      f"-DCMAKE_CUDA_ARCHITECTURES={context.cuda_architectures}",
                      f"-DTYLOINFER_CUDA_ARCHITECTURES={context.cuda_architectures}",
@@ -433,12 +435,11 @@ def copy_files(directory: Path, destination: Path, *patterns: str) -> None:
 
 
 def stage_windows_runtime(context: Context) -> None:
-    built = list(context.native_build.rglob(f"{context.native_target}.exe"))
-    if not built:
-        fail("native build did not create mfq-runtime.exe")
-    executable = max(built, key=lambda path: path.stat().st_mtime)
+    executable = context.native_build / f"{context.native_target}.exe"
+    if not executable.is_file():
+        fail(f"native build did not create {executable}")
     destination = context.windows_runtime
-    shutil.rmtree(destination, ignore_errors=True)
+    remove_directory(destination)
     destination.mkdir(parents=True)
     shutil.copyfile(executable, context.sidecar)
     copy_files(executable.parent, destination, "*.dll")
@@ -453,7 +454,7 @@ def stage_windows_runtime(context: Context) -> None:
         if not any(destination.glob(pattern)):
             fail(f"the CUDA Toolkit did not provide the native runtime DLL matching {pattern}")
 
-    redist = context.environment.get("VCToolsRedistDir")
+    redist = context.environment.get("VCTOOLSREDISTDIR")
     if not redist:
         fail("the Visual Studio environment did not provide VCToolsRedistDir")
     x64 = Path(redist) / "x64"
@@ -501,8 +502,9 @@ def stage_macos_runtime(context: Context, root: Path) -> None:
     manifest = context.native_build / "metal/lib/mfq-metal/manifest.json"
     if not manifest.is_file() or manifest.stat().st_size == 0:
         fail("native build did not create the precompiled MFQ Metal libraries")
-    shutil.copytree(context.native_build / "metal/lib/mfq-metal",
-                    context.resources / "mfq-metal")
+    metal = context.resources / "mfq-metal"
+    remove_directory(metal)
+    shutil.copytree(context.native_build / "metal/lib/mfq-metal", metal)
 
     run(["install_name_tool", "-add_rpath", "@executable_path/../Frameworks", sidecar],
         env=environment)
@@ -510,7 +512,7 @@ def stage_macos_runtime(context: Context, root: Path) -> None:
                    context.frameworks / video.name, sidecar):
         run(["codesign", "--force", "--sign", context.signing_identity, signed], env=environment)
         run(["codesign", "--verify", "--strict", "--verbose=2", signed], env=environment)
-    architectures = run(["lipo", "-archs", sidecar], env=environment, quiet=True).split()
+    architectures = run(["lipo", "-archs", sidecar], env=environment, capture=True).split()
     if context.architecture not in architectures:
         fail(f"{sidecar} is not {context.architecture}")
     self_test(sidecar, context.resources / "mlx.metallib", environment, context.frameworks)
@@ -533,6 +535,14 @@ def build_server(context: Context) -> None:
     if not context.server.is_file():
         fail(f"PyInstaller did not create {context.server}")
     if not context.windows:
+        # PyInstaller hoists libmlx.dylib into _internal, but leaves mlx.metallib
+        # under mlx/lib/. libmlx loads its default metallib from its own directory;
+        # without this move the server traps right after "Application startup complete".
+        internal = context.resources / SERVER_NAME / "_internal"
+        nested = internal / "mlx" / "lib" / "mlx.metallib"
+        if not nested.is_file():
+            fail("PyInstaller did not collect the MLX default metallib")
+        nested.replace(internal / "mlx.metallib")
         run(["codesign", "--verify", "--strict", "--verbose=2", context.server], env=environment)
     run([context.server, "--version"], env=environment)
     print(f"built {context.server}", flush=True)
@@ -570,12 +580,13 @@ def desktop_config(context: Context, electron_version: str) -> dict:
         "electronVersion": electron_version,
         "npmRebuild": False,
         "directories": {"output": str(context.desktop_build / "out"), "buildResources": str(ICONS)},
-        "extraResources": [resource(ELECTRON / "agent/runtime", "agent-runtime")] if agent else [
-            resource(APP / "web/dist", "web-ui"),
+        "extraResources": [
             resource(context.resources / SERVER_NAME, SERVER_NAME),
             resource(context.resources / "licenses", "licenses"),
         ],
     }
+    config["extraResources"].append(resource(ELECTRON / "agent/runtime", "agent-runtime")
+                                    if agent else resource(APP / "web/dist", "web-ui"))
     artifact = "TyloInfer Agent" if agent else "TyloInfer"
     if context.windows:
         config["win"] = {"icon": str(icon), "executableName": "tyloinfer-agent" if agent else "tyloinfer"}
@@ -586,8 +597,7 @@ def desktop_config(context: Context, electron_version: str) -> dict:
             "uninstallerIcon": str(icon),
             "installerLanguages": ["en_US", "zh_CN"],
         }
-        if not agent:
-            config["extraResources"].append(resource(context.windows_runtime, "runtime"))
+        config["extraResources"].append(resource(context.windows_runtime, "runtime"))
     else:
         identity = context.signing_identity
         config["mac"] = {
@@ -600,14 +610,13 @@ def desktop_config(context: Context, electron_version: str) -> dict:
         if agent:
             # Staging signs Node with its own entitlements and preserves upstream helpers.
             config["mac"]["signIgnore"] = ["/Resources/agent-runtime/"]
-        else:
-            config["mac"]["minimumSystemVersion"] = context.deployment_target
-            config["extraResources"].extend(resource(context.resources / name, name)
-                                             for name in ("mlx.metallib", "mfq-metal"))
-            config["extraFiles"] = [resource(context.sidecar, f"MacOS/{context.sidecar.name}")]
-            config["extraFiles"].extend(resource(context.frameworks / name, f"Frameworks/{name}")
-                                        for name in ("libmlx.dylib", "libjaccl.dylib",
-                                                     "libmfq_avfoundation_video.dylib"))
+        config["mac"]["minimumSystemVersion"] = context.deployment_target
+        config["extraResources"].extend(resource(context.resources / name, name)
+                                         for name in ("mlx.metallib", "mfq-metal"))
+        config["extraFiles"] = [resource(context.sidecar, f"MacOS/{context.sidecar.name}")]
+        config["extraFiles"].extend(resource(context.frameworks / name, f"Frameworks/{name}")
+                                    for name in ("libmlx.dylib", "libjaccl.dylib",
+                                                 "libmfq_avfoundation_video.dylib"))
     return config
 
 
@@ -621,19 +630,19 @@ def build_desktop(context: Context) -> tuple[Path, str]:
     if not context.windows:
         environment["APPLE_SIGNING_IDENTITY"] = context.signing_identity
     if agent and context.clean:
-        shutil.rmtree(context.desktop_build, ignore_errors=True)
-        shutil.rmtree(ELECTRON / "agent/runtime", ignore_errors=True)
-    pnpm = ["pnpm.cmd" if context.windows else "pnpm", "--dir", str(APP)]
-    run(pnpm + ["install", "--frozen-lockfile", "--prod=false"], env=environment)
+        remove_directory(context.desktop_build)
+        remove_directory(ELECTRON / "agent/runtime")
+    pnpm = ["pnpm.cmd" if context.windows else "pnpm"]
+    run(pnpm + ["install", "--frozen-lockfile", "--prod=false"], cwd=APP, env=environment)
     if agent:
         run(["node", ELECTRON / "agent/stage.mjs"], cwd=APP, env=environment)
     else:
-        run(pnpm + ["run", "build:studio"], env=environment)
-        if context.windows:
-            shutil.rmtree(context.pyinstaller_build, ignore_errors=True)
+        run(pnpm + ["run", "build:studio"], cwd=APP, env=environment)
+    if context.windows:
+        remove_directory(context.pyinstaller_build)
 
     stage = context.desktop_build / "app"
-    shutil.rmtree(stage, ignore_errors=True)
+    remove_directory(stage)
     stage.mkdir(parents=True)
     packaged = {
         "name": "tyloinfer-agent" if agent else "tyloinfer",
@@ -641,20 +650,22 @@ def build_desktop(context: Context) -> tuple[Path, str]:
         "description": "TyloInfer Agent" if agent else "TyloInfer Studio",
         "author": "Tylogi AI Lab contributors",
         "type": "module",
-        "main": "main.mjs" if agent else "studio.mjs",
+        "main": "agent/main.mjs" if agent else "studio.mjs",
     }
+    version_source = PYTHON_PROJECT / "_version.py"
+    server_version = re.search(r'^__version__ = "([^\s"]+)"$',
+                               version_source.read_text(encoding="utf-8"), re.MULTILINE)
+    if server_version is None:
+        fail(f"missing __version__ declaration in {version_source}")
+    packaged["serverVersion"] = server_version[1]
     if agent:
+        (stage / "agent").mkdir()
         for name in ("main.mjs", "host.mjs"):
-            shutil.copy2(ELECTRON / "agent" / name, stage)
-        shutil.copytree(ELECTRON / "agent/ui", stage / "ui")
+            shutil.copy2(ELECTRON / "agent" / name, stage / "agent")
+        shutil.copy2(ELECTRON / "studio-core.mjs", stage)
+        shutil.copytree(ELECTRON / "agent/ui", stage / "agent/ui")
     else:
         packaged["studioVersion"] = version_id
-        version_source = PYTHON_PROJECT / "_version.py"
-        server_version = re.search(r'^__version__ = "([^\s"]+)"$',
-                                   version_source.read_text(encoding="utf-8"), re.MULTILINE)
-        if server_version is None:
-            fail(f"missing __version__ declaration in {version_source}")
-        packaged["serverVersion"] = server_version[1]
         for path in (*ELECTRON.glob("studio*.mjs"), *ELECTRON.glob("studio*.cjs"), ELECTRON / "updates.mjs"):
             if not path.name.endswith((".test.mjs", ".test.cjs")):
                 shutil.copy2(path, stage)
@@ -666,7 +677,7 @@ def build_desktop(context: Context) -> tuple[Path, str]:
     artifact = context.desktop_build / "out" / pattern.replace("${version}", version)
     artifact.unlink(missing_ok=True)
     run(pnpm + ["exec", "electron-builder", "--projectDir", stage, "--config", config_file,
-                *target, "--publish", "never"], env=environment)
+                *target, "--publish", "never"], cwd=APP, env=environment)
     if not artifact.is_file():
         fail(f"Electron did not create {artifact}")
     return artifact, version
@@ -683,16 +694,17 @@ def collect_installer(context: Context, artifact: Path) -> Path:
     mount = Path(tempfile.mkdtemp(prefix="mfq-release-verify."))
     try:
         run(["hdiutil", "attach", "-readonly", "-nobrowse", "-mountpoint", mount, artifact],
-            quiet=True)
+            capture=True)
         try:
             app = mount / ("TyloInfer Agent.app" if context.product == "agent" else "TyloInfer.app")
-            run(["codesign", "--verify", "--deep", "--strict", "--verbose=2", app])
-            if context.product == "studio":
-                self_test(app / "Contents/MacOS/mfq-decode-metal",
-                          app / "Contents/Resources/mlx.metallib", context.environment)
-                run([app / "Contents/Resources" / SERVER_NAME / SERVER_NAME, "--version"], quiet=True)
+            run(["codesign", "--verify", "--deep", "--strict", "--verbose=2", app],
+                env=context.environment)
+            self_test(app / "Contents/MacOS/mfq-decode-metal",
+                      app / "Contents/Resources/mlx.metallib", context.environment)
+            run([app / "Contents/Resources" / SERVER_NAME / SERVER_NAME, "--version"],
+                env=context.environment, capture=True)
         finally:
-            run(["hdiutil", "detach", mount], quiet=True)
+            run(["hdiutil", "detach", mount], env=context.environment, capture=True)
     finally:
         shutil.rmtree(mount, ignore_errors=True)
     shutil.copyfile(artifact, release)
@@ -776,11 +788,9 @@ def build_portable(context: Context, version: str) -> None:
 
 def build_release(context: Context) -> None:
     preflight(context)
-    if context.product == "agent":
-        artifact, _ = build_desktop(context)
-        print(f"built {collect_installer(context, artifact)}", flush=True)
-        return
-    prepare_studio(context)
+    if context.clean:
+        clean(context)
+    initialize_staging(context)
     create_release_environment(context)
     configure_release_paths(context)
     stage_licenses(context)
@@ -794,13 +804,17 @@ def build_release(context: Context) -> None:
     build_server(context)
     artifact, version = build_desktop(context)
     print(f"built {collect_installer(context, artifact)}", flush=True)
-    if context.windows:
+    if context.windows and context.product == "studio":
         build_portable(context, version)
 
 
-def new_context(target: str, clean_requested: bool, product: str = "studio") -> Context:
+def new_context(target: str, clean_requested: bool, product: str = "studio", *,
+                environment: dict[str, str] | None = None) -> Context:
     windows = target == "windows"
-    environment = os.environ.copy()
+    # The caller prepares the toolchain; keep all build-local changes private.
+    environment = dict(os.environ if environment is None else environment)
+    if os.name == "nt":
+        environment = {name.upper(): value for name, value in environment.items()}
     output = Path(environment.get("TYLOINFER_RELEASE_OUTPUT_DIR") or SCRIPT_DIR / "dist")
     if product == "agent" and not environment.get("TYLOINFER_RELEASE_OUTPUT_DIR"):
         output /= "agent"
@@ -809,7 +823,7 @@ def new_context(target: str, clean_requested: bool, product: str = "studio") -> 
         architecture="amd64" if windows else "arm64",
         product=product,
         clean=clean_requested or (product == "studio" and not windows),
-        venv=Path(os.environ.get("TYLOINFER_RELEASE_VENV") or SCRIPT_DIR / ".venv"),
+        venv=Path(environment.get("TYLOINFER_RELEASE_VENV") or SCRIPT_DIR / ".venv"),
         output=output,
         build=SCRIPT_DIR / "build",
         native_build=SCRIPT_DIR / "build/runtime",
@@ -834,10 +848,10 @@ def new_context(target: str, clean_requested: bool, product: str = "studio") -> 
             *_flags("--collect-all", ("mlx", "mlx_lm", "transformers", "socksio")),
             "--copy-metadata", "requests",
         ]),
-        deployment_target=os.environ.get("TYLOINFER_RELEASE_MACOS_DEPLOYMENT_TARGET", "26.2"),
-        signing_identity=os.environ.get("TYLOINFER_RELEASE_SIGNING_IDENTITY")
-        or os.environ.get("APPLE_SIGNING_IDENTITY") or "-",
-        cuda_architectures=os.environ.get("TYLOINFER_RELEASE_CUDA_ARCHITECTURES")
+        deployment_target=environment.get("TYLOINFER_RELEASE_MACOS_DEPLOYMENT_TARGET", "26.2"),
+        signing_identity=environment.get("TYLOINFER_RELEASE_SIGNING_IDENTITY")
+        or environment.get("APPLE_SIGNING_IDENTITY") or "-",
+        cuda_architectures=environment.get("TYLOINFER_RELEASE_CUDA_ARCHITECTURES")
         or "80-real;86-real;89",
         environment=environment,
     )
@@ -852,7 +866,7 @@ def main() -> int:
                         required=sys.platform not in ("darwin", "win32"),
                         help="target platform (defaults to the current macOS/Windows host)")
     parser.add_argument("--clean", action="store_true",
-                        help="rebuild Studio staging or Agent Electron/runtime staging from scratch "
+                        help="rebuild Core and desktop staging from scratch "
                              "(default for Studio on macOS; keeps published artifacts)")
     arguments = parser.parse_args()
     build_release(new_context(arguments.target, arguments.clean, arguments.app))

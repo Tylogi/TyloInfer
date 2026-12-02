@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
 
 import {
-  configure, connectExisting, createStudioState, loadConfig, releaseServer, saveConfig, serviceUrl,
+  configure, connectExisting, coreDataDir, createStudioState, loadConfig, releaseServer, saveConfig, serviceUrl,
   startLocal, statusFor, stopOwnedServer, studioFetchJson, trustedExternalUrl,
 } from './studio-core.mjs';
 import { studioUpdateHandlers } from './updates.mjs';
@@ -26,16 +26,6 @@ const appDir = import.meta.dirname;
 const isWindows = process.platform === 'win32';
 const page = !app.isPackaged && process.argv.includes('--dev') ? DEV_PAGE : STUDIO_PAGE;
 const pageUrl = new URL(page);
-
-function localDataDir() {
-  if (isWindows) {
-    return path.join(process.env.LOCALAPPDATA || path.join(path.dirname(app.getPath('appData')), 'Local'), APP_IDENTIFIER);
-  }
-  if (process.platform === 'darwin') {
-    return path.join(app.getPath('appData'), APP_IDENTIFIER);
-  }
-  return path.join(process.env.XDG_DATA_HOME || path.join(app.getPath('home'), '.local', 'share'), APP_IDENTIFIER);
-}
 
 const resourceDir = app.isPackaged ? process.resourcesPath : path.join(appDir, '..');
 const webUiDir = app.isPackaged ? path.join(resourceDir, 'web-ui') : path.join(resourceDir, 'web', 'dist');
@@ -218,7 +208,7 @@ function registerIpcHandlers() {
 }
 
 async function main() {
-  deps.paths.dataDir = localDataDir();
+  deps.paths.dataDir = coreDataDir(app);
   fs.mkdirSync(deps.paths.dataDir, { recursive: true });
   deps.paths.execPath = process.execPath;
   deps.expectedVersion = getServerVersion();

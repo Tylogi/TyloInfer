@@ -1,16 +1,21 @@
 import { spawn } from 'node:child_process';
-import { mkdirSync } from 'node:fs';
+import { closeSync, mkdirSync, openSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { createInterface } from 'node:readline';
 
 const prefix = 'tyloinfer-agent ready: ';
 
-export function readyUrl(line) {
+export function readyMessage(line) {
   if (!line.startsWith(prefix)) return;
-  const announcement = line.slice(prefix.length);
+  let message;
+  try { message = JSON.parse(line.slice(prefix.length)); } catch { return; }
+  const announcement = message?.url;
+  const corePort = message?.core_port ?? null;
+  if (typeof announcement !== 'string' ||
+      (corePort !== null && (!Number.isInteger(corePort) || corePort < 1 || corePort > 65535))) return;
   if (announcement !== announcement.trim() || !/^http:\/\/127\.0\.0\.1:\d{1,5}\/\?[^\s#]+$/.test(announcement)) return;
   const url = URL.parse(announcement);
-  if (url?.port && url.port !== '0' && url.searchParams.size === 1 && url.searchParams.get('token')) return url;
+  if (url?.port && url.port !== '0' && url.searchParams.size === 1 && url.searchParams.get('token')) return { url, corePort };
 }
 
 export function startHost(runtime, home, workspace) {
@@ -21,23 +26,29 @@ export function startHost(runtime, home, workspace) {
   const inheritedPath = process.env.PATH;
   env.PATH = inheritedPath ? runtime + delimiter + inheritedPath : runtime;
   env.DSH_HOME = home;
-  const child = spawn(join(runtime, windows ? 'node.exe' : 'node'), [join(runtime, 'boot.mjs'), 'launch'], {
-    cwd: workspace, env, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
-  });
+  const diagnostics = openSync(join(home, 'agent-startup.log'), 'w', 0o600);
+  let child;
+  try {
+    child = spawn(join(runtime, windows ? 'node.exe' : 'node'), [join(runtime, 'boot.mjs'), 'launch'], {
+      cwd: workspace, env, windowsHide: true, stdio: ['pipe', 'pipe', diagnostics],
+    });
+  } finally {
+    closeSync(diagnostics);
+  }
   child.stdin.on('error', () => {});
   const lines = createInterface({ input: child.stdout });
   const closed = new Promise(resolve => child.once('close', resolve));
   const ready = new Promise((resolve, reject) => {
     const timeout = setTimeout(() => finish(new Error('The bundled DSH did not become ready. Check the Agent profile or reinstall the app.')), 30_000);
-    function finish(error, url) {
+    function finish(error, launch) {
       clearTimeout(timeout);
       lines.off('line', onLine);
       if (error) reject(error);
-      else resolve(url);
+      else resolve(launch);
     }
     function onLine(line) {
-      const url = readyUrl(line);
-      if (url) finish(null, url);
+      const launch = readyMessage(line);
+      if (launch) finish(null, launch);
     }
     lines.on('line', onLine);
     child.once('error', () => finish(new Error('Could not start the bundled DSH.')));

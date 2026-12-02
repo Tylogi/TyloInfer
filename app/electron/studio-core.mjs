@@ -1,9 +1,18 @@
+import { dirname, join } from 'node:path';
+
 // Studio backend manager: pure logic, no Electron imports. studio.mjs injects
 // { fs, net, spawn, fetchImpl, paths, ... } so this stays testable via node --test.
 
 export const CONFIG_FILE = 'studio.json';
 export const LOG_FILE = 'tyloinfer-server.log';
 export const LOG_ROTATE_BYTES = 16 * 1024 * 1024;
+
+export function coreDataDir(app, platform = process.platform, env = process.env) {
+  const appId = 'com.tylogi.tyloinfer';
+  if (platform === 'win32') return join(env.LOCALAPPDATA || join(dirname(app.getPath('appData')), 'Local'), appId);
+  if (platform === 'darwin') return join(app.getPath('appData'), appId);
+  return join(env.XDG_DATA_HOME || join(app.getPath('home'), '.local', 'share'), appId);
+}
 const STARTUP_POLL_ATTEMPTS = 3600;
 const STARTUP_POLL_MS = 500;
 
@@ -136,10 +145,7 @@ export function openLog({ fs }, path) {
 }
 
 export async function fetchJson(fetchImpl, url, timeoutMs, init = {}) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try { return await fetchImpl(url, { ...init, signal: controller.signal }); }
-  finally { clearTimeout(timer); }
+  return fetchImpl(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
 }
 
 export async function probeServer(fetchImpl, baseUrl, { timeoutMs, expectedVersion }) {
@@ -189,10 +195,11 @@ function executableOnPath({ fs }, pathValue, name, execPath) {
 }
 
 // Returns { program, pythonModule } like studio.rs::mfq_program.
-export function resolveServerProgram({ fs, platform, execPath, resourceDir, pathValue }) {
+export function resolveServerProgram({ fs, platform, execPath, resourceDir, pathValue, bundledOnly = false }) {
   const suffix = platform === 'win32' ? '.exe' : '';
   const bundledServer = `${resourceDir}/tyloinfer-server/tyloinfer-server${suffix}`;
   if (usableProgram({ fs }, bundledServer, execPath)) return { program: bundledServer, pythonModule: false };
+  if (bundledOnly) throw new Error('The Agent package is missing TyloInfer Server.');
   const names = platform === 'win32' ? ['tyloinfer.exe', 'tyloinfer.cmd', 'tyloinfer'] : ['tyloinfer'];
   const directories = [resourceDir];
   if (execPath) directories.unshift(dirnameOf(execPath));
@@ -343,10 +350,16 @@ export async function studioFetchJson(deps, { method, url, token, instanceId, bo
   return response;
 }
 
-export async function startLocal(deps, config) {
+export async function startLocal(deps, config, { agent = false, signal } = {}) {
   const { fs, state, spawn, fetchImpl, expectedVersion, paths, platform } = deps;
   reapExitedServer(state);
   const url = localServiceUrl(config);
+  signal?.throwIfAborted();
+  if (agent) {
+    const health = await fetchJson(fetchImpl, `${url}/health`, 500, { redirect: 'error' })
+      .then(response => response.ok ? response.json() : null).catch(() => null);
+    if (health?.service === 'tyloinfer-server' && health.protocol_version === '1.0') return;
+  }
   const existing = await probeServer(fetchImpl, url, { timeoutMs: 500, expectedVersion });
   if (existing) {
     if (!ownsServer(state, existing)) {
@@ -360,14 +373,15 @@ export async function startLocal(deps, config) {
 
   const dataDir = paths.dataDir;
   await checkLocalPorts({ fs, net: deps.net, dataDir, openaiPort: config.local_service_port });
+  signal?.throwIfAborted();
   const { program, pythonModule } = resolveServerProgram({
-    fs, platform, execPath: paths.execPath, resourceDir: paths.resourceDir, pathValue: deps.env.PATH,
+    fs, platform, execPath: paths.execPath, resourceDir: paths.resourceDir, pathValue: deps.env.PATH, bundledOnly: agent,
   });
   const logPath = `${dataDir}/${LOG_FILE}`;
   const logFd = openLog({ fs }, logPath);
   const logOffset = fs.fstatSync(logFd).size;
   const instanceId = deps.randomUUID();
-  const args = [];
+  const args = agent ? ['--no-web-ui'] : [];
   if (pythonModule) args.push('-m', 'serve');
   args.push(
     '--exit-on-stdin-close', '--studio-instance-id', instanceId, '--no-access-log',
@@ -402,9 +416,11 @@ export async function startLocal(deps, config) {
   });
 
   const pollMs = deps.startupPollMs ?? STARTUP_POLL_MS;
+  const deadline = agent ? Date.now() + 30_000 : Infinity;
   try {
-    for (let attempt = 0; attempt < STARTUP_POLL_ATTEMPTS; attempt += 1) {
+    for (let attempt = 0; attempt < STARTUP_POLL_ATTEMPTS && Date.now() < deadline; attempt += 1) {
       await sleep(pollMs);
+      signal?.throwIfAborted();
       if (state.startupError) throw new Error(state.startupError);
       if (state.serverExited !== null) {
         throw new Error(startupFailure({ fs }, logPath, logOffset, `TyloInfer Server could not start (exit ${state.serverExited}).`));
@@ -414,10 +430,11 @@ export async function startLocal(deps, config) {
         if (!ownsServer(state, server)) {
           throw new Error('Another server appeared on the port during startup. Studio did not connect to it.');
         }
-        return statusFor(deps, config);
+        return agent ? undefined : statusFor(deps, config);
       }
     }
-    throw new Error(startupFailure({ fs }, logPath, logOffset, 'TyloInfer Server did not become ready within 30 minutes.'));
+    const wait = agent ? '30 seconds' : '30 minutes';
+    throw new Error(startupFailure({ fs }, logPath, logOffset, `TyloInfer Server did not become ready within ${wait}.`));
   } catch (error) {
     releaseServer(state, child.pid);
     if (state.serverChild === child) { state.serverChild = null; state.serverExited = null; }

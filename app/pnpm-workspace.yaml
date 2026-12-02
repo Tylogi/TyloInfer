@@ -2,8 +2,12 @@ packages:
   - plugins
 
 allowBuilds:
-  '@google/genai': false
+  '@deepseek-ai/dsh-subprocess-local': true
+  '@google/genai': true
   electron-winstaller: false
+  koffi: true
+  node-pty: true
+  protobufjs: true
 
 injectWorkspacePackages: true
 syncInjectedDepsAfterScripts:

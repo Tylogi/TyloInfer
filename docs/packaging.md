@@ -69,8 +69,10 @@ cd app
 pnpm run package:studio --target windows
 ```
 
-The build host needs Visual Studio Build Tools with the C++ x64 workload, a CUDA
-Toolkit, `uv`, CMake, Ninja, Node.js with pnpm, and NSIS. The release script
+Build both apps in an x64 Visual Studio developer terminal with the C++ x64
+workload, a CUDA Toolkit, `uv`, CMake, Ninja, and Node.js with pnpm. Put `nvcc`
+from `CUDA_PATH` on `PATH` and set `VCToolsRedistDir` to the toolchain's x64
+redistributables directory parent. Studio also needs NSIS on `PATH`. The release script
 declares its supported CUDA architectures. Override release inputs when
 needed, and pass `--clean` to rebuild the native sidecar from scratch.
 
@@ -96,12 +98,15 @@ installer includes the native Node binary, the official DSH runtime declared in
 `app/package.json`, and the normal `@tyloinfer/dsh-plugin` workspace bundle.
 All dependencies share `app/pnpm-lock.yaml`. Staging uses `pnpm deploy --prod`
 with a hoisted layout to copy the DSH and plugin dependencies. The package
-excludes Studio, the inference server, and model weights. It connects to a
-running Core at `http://127.0.0.1:8090/v1` by default.
+includes the same inference server and native runtime as Studio. Agent starts
+its bundled Core when its profile points to a loopback Core URL and no Core is
+running there. The default URL is `http://127.0.0.1:8090/v1`. It reuses a running
+Core at that URL and connects directly to a remote URL when configured.
 
 Use the official Node.js 24 archive (24.9 or newer, with `LICENSE`) on the build
-machine for the target OS and architecture. The build host also needs
-`uv` and pnpm, plus Xcode command-line tools on macOS. Run from the repository root.
+machine for the target OS and architecture. Agent uses the same Core build
+toolchain as Studio. On macOS, this includes the Xcode Metal Toolchain. Run from
+the repository root.
 
 ```shell
 # On Apple Silicon macOS
@@ -128,7 +133,8 @@ The first launch needs no npm or pnpm. The app uses DSH's official `profile-boot
 entry on a dynamic loopback port, opens its authenticated Web UI, and stores the profile under `dsh/` in the
 Agent's own app-data directory. It does not read or migrate a Studio, DS Bot, or
 standalone DSH profile. On exit it shuts down the Host it started. Updating the
-app does not replace the profile. Installing additional third-party plugins
+app does not replace the profile. It also stops any Core it started. Host startup
+diagnostics are saved in `dsh/agent-startup.log`. Installing additional third-party plugins
 through DSH still requires the package-manager setup expected by DSH.
 
 ## Runtime behavior
