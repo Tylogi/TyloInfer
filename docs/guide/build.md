@@ -161,9 +161,9 @@ Staging copies Node from the running official distribution and requires its LICE
 
 ## Desktop packaging
 
-TyloInfer Studio and Agent desktop releases support macOS and Windows. One script,
-`packaging/build.py`, selects the product with `--app studio` (default) or
-`--app agent`. Electron packages Studio and Agent. Studio installers and portable
+TyloInfer Studio and Agent desktop releases support macOS and Windows. Run
+`node packaging/build.mjs` with `--app studio` (default) or `--app agent`.
+Electron packages Studio and Agent. Studio installers and portable
 artifacts go to `packaging/dist/` by default. Agent installers go to
 `packaging/dist/agent/`.
 
@@ -190,7 +190,7 @@ It includes:
 Build from a clean checkout on Apple Silicon:
 
 ```shell
-uv run --no-project packaging/build.py --target macos
+node packaging/build.mjs --target macos
 ```
 
 The script builds from the canonical `csrc` source tree, validates the
@@ -210,11 +210,12 @@ native build environment.
 Build on 64-bit Windows:
 
 ```shell
-uv run --no-project packaging/build.py --target windows
+node packaging/build.mjs --target windows
 ```
 
 Prepare Visual Studio Build Tools with the C++ x64 workload, a CUDA Toolkit,
-`uv`, CMake, Ninja, and Node.js/pnpm. Studio portable builds also require NSIS
+`uv`, CMake, Ninja, and Node.js/pnpm. Packaging uses the built-in Windows
+PowerShell (`powershell.exe`). Studio portable builds also require NSIS
 (`makensis` on PATH).
 Run from an **x64 Native Tools Command Prompt** or an x64-configured Developer
 PowerShell. The caller owns toolchain setup: the build script does not run
@@ -243,7 +244,7 @@ sidecar from scratch:
 ```powershell
 $env:TYLOINFER_RELEASE_CUDA_ARCHITECTURES = '89'
 $env:TYLOINFER_RELEASE_JOBS = '2'
-uv run --no-project packaging/build.py --target windows --clean
+node packaging/build.mjs --target windows --clean
 ```
 
 Installer collection uses the expected artifact name for the selected product
@@ -258,7 +259,7 @@ CUDA Toolkit.
 Build on the target OS (Windows x64 or Apple Silicon):
 
 ```shell
-uv run --no-project packaging/build.py --app agent --target windows
+node packaging/build.mjs --app agent --target windows
 # On macOS, use --target macos.
 ```
 

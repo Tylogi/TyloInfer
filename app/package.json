@@ -16,7 +16,7 @@
     "check:studio": "pnpm typecheck",
     "test:studio": "vitest run",
     "test:e2e:studio": "playwright test",
-    "package": "uv run --no-project ../packaging/build.py",
+    "package": "node ../packaging/build.mjs",
     "package:studio": "pnpm run package --app studio",
     "package:agent": "pnpm run package --app agent",
     "build:plugins": "pnpm build:node && node plugins/build.mts",

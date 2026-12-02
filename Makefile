@@ -71,7 +71,7 @@ ui: app/node_modules/.modules.yaml
 	cd app && pnpm build:studio
 
 package:
-	cd app && pnpm run package --app "$(or $(filter studio agent,$(MAKECMDGOALS)),studio)" $(if $(filter --clean,$(MAKECMDGOALS)),--clean)
+	node packaging/build.mjs --app "$(or $(filter studio agent,$(MAKECMDGOALS)),studio)" $(if $(filter --clean,$(MAKECMDGOALS)),--clean)
 
 # Start only; run make build first so the runtime, Python env and Web UI exist.
 serve:
