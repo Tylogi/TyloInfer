@@ -11,7 +11,8 @@ Studio and the Agent plugin use the TypeScript Server to manage models and run i
 | [`app/web/`](../../app/web/) | Studio browser UI and its HTTP client. |
 | [`app/plugins/`](../../app/plugins/) | DSH Host and browser Client, shipped together in the DSH and DS Bot plugin bundles. |
 | [`app/shared/`](../../app/shared/) | Presentation, styles, and contracts reused by Studio and the plugin. |
-| [`app/electron/`](../../app/electron/) | Electron desktop launchers for Studio and Agent. |
+| [`app/desktop/studio/`](../../app/desktop/studio/) | Studio desktop launcher, preload bridge, and updates. |
+| [`app/desktop/agent/`](../../app/desktop/agent/) | Agent desktop launcher and DSH host startup. |
 | [`csrc/`](../../csrc/) | Native inference engine, scheduler, transport, and CUDA, Metal, and HIP backends. |
 
 Studio and the plugin use separate entry points and transports. Both may import shared code via `@shared`. Shared code has no dependency on either product's private code. Studio uses HTTP directly. The plugin Client calls its Host over DSH RPC, and the Host makes the HTTP requests.

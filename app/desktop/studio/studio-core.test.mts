@@ -1,4 +1,4 @@
-import { packagedRuntime, engineEnvironment } from '../shared/desktop.ts';
+import { packagedRuntime, engineEnvironment } from '../../shared/desktop.ts';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';

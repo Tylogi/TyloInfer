@@ -3,7 +3,7 @@ import test from 'node:test';
 import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { startHost } from '../../../electron/agent/host.mts';
+import { startHost } from '../../../desktop/agent/host.mts';
 import { DirectoryLock } from '../../../shared/inference/db/lock.ts';
 
 test('official DSH boots with the engine plugin and releases the catalog on exit', { timeout: 45000 }, async () => {
@@ -23,7 +23,7 @@ test('official DSH boots with the engine plugin and releases the catalog on exit
       await symlink(name === '@tyloinfer/dsh-plugin' ? join(app, 'plugins/dist/dsh') : join(app, 'node_modules', name), link, 'junction');
     }
     await copyFile(process.execPath, join(directory, process.platform === 'win32' ? 'node.exe' : 'node'));
-    await copyFile(join(app, 'dist/electron/agent/boot.mjs'), join(directory, 'boot.mjs'));
+    await copyFile(join(app, 'dist/desktop/agent/boot.mjs'), join(directory, 'boot.mjs'));
     host = startHost(directory, home, directory, { ...process.env, TYLOINFER_DATA_DIR: data });
     const ready = await host.ready;
     assert.equal((await fetch(new URL('/tyloinfer/status', ready.url))).status, 401);

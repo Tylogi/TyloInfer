@@ -1,6 +1,6 @@
 // Sandboxed renderer bridge: one named function per studio_* IPC command.
 // The main process verifies the sender frame before handling each command.
-type StudioBridge = import('../web/shared/platform/studio.ts').StudioBridge;
+type StudioBridge = import('../../web/shared/platform/studio.ts').StudioBridge;
 const { contextBridge, ipcRenderer } = require('electron') as typeof import('electron');
 
 function call<Args, Result>(channel: string): (args?: Args) => Promise<Result> {

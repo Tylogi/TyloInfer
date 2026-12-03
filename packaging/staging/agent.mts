@@ -1,10 +1,10 @@
-import { stageDependencies } from '../../stage-dependencies.ts';
+import { stageDependencies } from './dependencies.mts';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, closeSync, cpSync, copyFileSync, existsSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, cpSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 
-const here = import.meta.dirname;
-const app = resolve(here, '../..');
+const packaging = dirname(import.meta.dirname);
+const app = resolve(packaging, '../app');
 const root = resolve(app, '..');
 const windows = process.platform === 'win32';
 const platform = windows ? 'windows' : process.platform;
@@ -46,10 +46,12 @@ function signMacRuntime(stage: string, node: string) {
     }
   }
   signNative(join(stage, 'node_modules'));
-  sign(node, ['--entitlements', join(here, 'node-entitlements.plist')]);
+  sign(node, ['--entitlements', join(packaging, 'macos', 'node-entitlements.plist')]);
 }
 
-const stage = mkdtempSync(join(here, '.stage-'));
+const build = join(packaging, 'build', 'agent');
+mkdirSync(build, { recursive: true });
+const stage = mkdtempSync(join(build, '.stage-'));
 try {
   run('pnpm', ['run', 'build:plugins'], app);
   stageDependencies(stage, ['@deepseek-ai/dsh', '@deepseek-ai/dsh-app-boot', '@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', '@deepseek-ai/schemastery', '@deepseek-ai/dsh-llm', 'fflate', 'pdfjs-dist', 'saxes'], run);
@@ -67,11 +69,11 @@ try {
   if (!windows) chmodSync(node, 0o755);
   copyFileSync(nodeLicense, join(stage, 'LICENSE.node'));
   for (const file of ['LICENSE', 'NOTICE']) copyFileSync(join(root, file), join(stage, file));
-  copyFileSync(join(app, 'dist/electron/agent/boot.mjs'), join(stage, 'boot.mjs'));
+  copyFileSync(join(app, 'dist/desktop/agent/boot.mjs'), join(stage, 'boot.mjs'));
   run(node, ['node_modules/@deepseek-ai/dsh-subprocess-local/scripts/ensure-spawn-helper.mjs'], stage);
   run(node, ['boot.mjs'], stage);
   signMacRuntime(stage, node);
-  const runtime = join(here, 'runtime');
+  const runtime = join(build, 'runtime');
   rmSync(runtime, { recursive: true, force: true });
   renameSync(stage, runtime);
 } finally {

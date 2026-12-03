@@ -1,4 +1,4 @@
-import { stageDependencies } from "../stage-dependencies.ts";
+import { stageDependencies } from "./dependencies.mts";
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
@@ -13,9 +13,10 @@ import {
 } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 
-const app = resolve(import.meta.dirname, "..");
+const packaging = dirname(import.meta.dirname);
+const app = resolve(packaging, "../app");
 const destination = resolve(
-  process.argv[2] ?? join(app, "../packaging/Resources/tyloinfer-server"),
+  process.argv[2] ?? join(packaging, "build/shared/Resources/tyloinfer-server"),
 );
 if (basename(destination) !== "tyloinfer-server")
   throw new Error("The staging directory must be named tyloinfer-server.");
@@ -92,7 +93,7 @@ if (process.platform === "darwin" && identity && identity !== "-") {
   visit(join(destination, "node_modules"));
   sign(node, [
     "--entitlements",
-    join(app, "electron/agent/node-entitlements.plist"),
+    join(packaging, "macos/node-entitlements.plist"),
   ]);
 }
 run(node, [join(destination, "dist/main.js"), "--help"], destination);

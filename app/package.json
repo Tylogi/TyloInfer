@@ -27,8 +27,8 @@
     "typecheck": "tsc --noEmit",
     "test": "pnpm test:server && pnpm test:studio && pnpm test:plugins && pnpm test:electron",
     "build:node": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc --noEmit false",
-    "test:electron": "node --test electron/studio-core.test.mts electron/updates.test.mts electron/agent/host.test.mts",
-    "electron:studio": "pnpm build:node && electron dist/electron/studio.mjs --dev"
+    "test:electron": "node --test desktop/studio/studio-core.test.mts desktop/studio/updates.test.mts desktop/agent/host.test.mts",
+    "electron:studio": "pnpm build:node && electron dist/desktop/studio/main.mjs --dev"
   },
   "dependencies": {
     "@deepseek-ai/dsh": "0.2.3-alpha.3",

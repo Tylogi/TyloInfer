@@ -1,4 +1,4 @@
-import { coreDataDir } from '../shared/desktop.ts';
+import { coreDataDir } from '../../shared/desktop.ts';
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, net, protocol, safeStorage, shell } from 'electron';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -12,7 +12,7 @@ import {
   startLocal, statusFor, stopOwnedServer, studioFetchJson, trustedExternalUrl, type CoreDependencies,
 } from './studio-core.mts';
 import { studioUpdateHandlers } from './updates.mts';
-import type { StudioConfig } from '../web/shared/platform/studio.ts';
+import type { StudioConfig } from '../../web/shared/platform/studio.ts';
 
 const APP_IDENTIFIER = 'com.tylogi.tyloinfer';
 const STUDIO_PAGE = 'tyloinfer://studio/';
@@ -29,7 +29,7 @@ const isWindows = process.platform === 'win32';
 const page = !app.isPackaged && process.argv.includes('--dev') ? DEV_PAGE : STUDIO_PAGE;
 const pageUrl = new URL(page);
 
-const resourceDir = app.isPackaged ? process.resourcesPath : path.join(appDir, '..', '..');
+const resourceDir = app.isPackaged ? process.resourcesPath : path.join(appDir, '..', '..', '..');
 const webUiDir = app.isPackaged ? path.join(resourceDir, 'web-ui') : path.join(resourceDir, 'web', 'dist');
 
 function getServerVersion() {

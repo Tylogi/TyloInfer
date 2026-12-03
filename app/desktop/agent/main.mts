@@ -6,7 +6,7 @@ import { startHost } from './host.mts';
 import { coreDataDir, packagedRuntime, engineEnvironment } from '../../shared/desktop.ts';
 
 const appId = 'com.tylogi.tyloinfer.agent';
-const agentDirectory = app.isPackaged ? import.meta.dirname : join(import.meta.dirname, '../../../electron/agent');
+const agentDirectory = app.isPackaged ? import.meta.dirname : join(import.meta.dirname, '../../../desktop/agent');
 const startingPage = pathToFileURL(join(agentDirectory, 'ui', 'index.html')).href;
 const resourceDir = app.isPackaged ? process.resourcesPath : join(agentDirectory, '../..');
 let host: ReturnType<typeof startHost> | undefined;
@@ -48,7 +48,7 @@ contents.setWindowOpenHandler(() => ({ action: 'deny' }));
 
 try {
   if (!window.isDestroyed() && !quitting) {
-    const runtime = app.isPackaged ? join(resourceDir, 'agent-runtime') : join(agentDirectory, 'runtime');
+    const runtime = app.isPackaged ? join(resourceDir, 'agent-runtime') : join(resourceDir, '../packaging/build/agent/runtime');
     const engine = packagedRuntime({ fs, platform: process.platform, execPath: process.execPath, resourceDir, development: !app.isPackaged });
     if (app.isPackaged && !engine) throw new Error('The package is missing the TyloInfer engine.');
     const env = engineEnvironment({ fs, platform: process.platform, execPath: process.execPath, resourceDir,

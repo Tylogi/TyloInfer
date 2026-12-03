@@ -1,8 +1,8 @@
 import type { ChildProcess } from 'node:child_process';
 import { join } from 'node:path';
-import { engineEnvironment, packagedRuntime, usableProgram, type RuntimeLookup } from '../shared/desktop.ts';
+import { engineEnvironment, packagedRuntime, usableProgram, type RuntimeLookup } from '../../shared/desktop.ts';
 import type { Writable } from 'node:stream';
-import type { StudioConfig, StudioStatus } from '../web/shared/platform/studio.ts';
+import type { StudioConfig, StudioStatus } from '../../web/shared/platform/studio.ts';
 
 type FileSystem = typeof import('node:fs');
 type ServerIdentity = NonNullable<StudioStatus['server']>;

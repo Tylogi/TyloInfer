@@ -150,11 +150,10 @@ output lists the backend that was selected.
 
 ## Stage the TypeScript Server
 
-Run these commands from `app/`.
+Run from the repository root.
 
 ```sh
-pnpm build:server
-node server/stage.mjs /absolute/staging/tyloinfer-server
+node packaging/staging/server.mjs /absolute/staging/tyloinfer-server
 ```
 
 Staging copies Node from the running official distribution and requires its LICENSE. The destination must be named `tyloinfer-server`. Staging replaces that directory. Desktop packaging also freezes the private numerical adapter.
@@ -167,8 +166,13 @@ Electron packages Studio and Agent. Studio installers and portable
 artifacts go to `packaging/dist/` by default. Agent installers go to
 `packaging/dist/agent/`.
 
-Electron sources live in `app/electron/`. Packaging uses the JavaScript emitted
-to `app/dist/electron/` by the app workspace's TypeScript build. For Studio
+Runtime staging scripts live in `packaging/staging/`. Platform icons, the macOS
+signing entitlements and the Windows installer template live in `packaging/macos/`
+and `packaging/windows/`. Build intermediates go under `packaging/build/` in
+`shared/`, `studio/` and `agent/`.
+
+Electron sources live in `app/desktop/`. Packaging uses the JavaScript emitted
+to `app/dist/desktop/` by the app workspace's TypeScript build. For Studio
 development, start `pnpm --dir app dev:studio` and run `pnpm --dir app electron:studio`.
 
 Both desktop packages include the TypeScript Server, Node.js 24.22.3 or newer
@@ -268,7 +272,7 @@ Python environment and CUDA Toolkit on Windows or the Metal toolchain on macOS.
 Both products require the official Node.js 24 archive (24.22.3 or newer, with its
 LICENSE).
 
-The Agent staging script deploys the locked DSH production dependencies and checks
+The Agent staging script (`packaging/staging/agent.mts`) deploys the locked DSH production dependencies and checks
 the bundled manifests before Electron assembles the installer.
 
 Agent packages Electron, one Node runtime for DSH, the TyloInfer plugin with

@@ -12,9 +12,8 @@ import { parseArgs } from 'node:util';
 const PACKAGING = import.meta.dirname;
 const PROJECT = dirname(PACKAGING);
 const APP = join(PROJECT, 'app');
-const ELECTRON = join(APP, 'electron');
-const ELECTRON_DIST = join(APP, 'dist', 'electron');
-const ICONS = join(PACKAGING, 'icons');
+const DESKTOP = join(APP, 'desktop');
+const DESKTOP_DIST = join(APP, 'dist', 'desktop');
 const PYTHON_PROJECT = join(APP, 'python');
 const SERVER_NAME = 'tyloinfer-server';
 const ADAPTER_NAME = 'model-adapter';
@@ -54,12 +53,13 @@ export function newContext({ app, target, clean }, environment = process.env) {
   const env = Object.fromEntries(Object.entries(environment).map(([key, value]) => [
     windows ? key.toUpperCase() : key, value,
   ]));
-  const build = join(PACKAGING, 'build');
-  const resources = join(PACKAGING, 'Resources');
+  const buildRoot = join(PACKAGING, 'build');
+  const build = join(buildRoot, 'shared');
+  const resources = join(build, 'Resources');
   const serverDir = join(resources, SERVER_NAME);
-  const sidecars = join(PACKAGING, 'sidecars');
-  const frameworks = join(PACKAGING, 'Frameworks');
-  const windowsRuntime = join(PACKAGING, 'windows-runtime');
+  const sidecars = join(build, 'sidecars');
+  const frameworks = join(build, 'Frameworks');
+  const windowsRuntime = join(build, 'windows-runtime');
   const venv = resolve(env.TYLOINFER_RELEASE_VENV || join(PACKAGING, '.venv'));
   const venvBin = join(venv, windows ? 'Scripts' : 'bin');
   const suffix = windows ? '.exe' : '';
@@ -73,7 +73,7 @@ export function newContext({ app, target, clean }, environment = process.env) {
     clean: clean || (!windows && app === 'studio'),
     output: resolve(env.TYLOINFER_RELEASE_OUTPUT_DIR ||
       join(PACKAGING, 'dist', app === 'agent' ? 'agent' : '')),
-    desktopBuild: app === 'agent' ? join(PACKAGING, 'build-agent') : join(build, 'desktop'),
+    desktopBuild: join(buildRoot, app),
     venv, venvBin, python: join(venvBin, `python${suffix}`), pyinstaller: join(venvBin, `pyinstaller${suffix}`),
     server: join(serverDir, `node${suffix}`), serverEntry: join(serverDir, 'dist', 'main.js'),
     modelAdapter: join(app === 'agent' ? resources : serverDir, ADAPTER_NAME, `${ADAPTER_NAME}${suffix}`),
@@ -178,7 +178,8 @@ function initializeStaging(context) {
   const { windows, clean, build, resources, frameworks, sidecars, windowsRuntime, env } = context;
   if (clean) {
     // Published artifacts live outside staging.
-    for (const path of [build, sidecars, resources, windows ? windowsRuntime : frameworks]) removeDirectory(path);
+    removeDirectory(build);
+    removeDirectory(context.desktopBuild);
   }
   for (const path of [context.nativeBuild, context.pyinstallerBuild, context.spec,
     sidecars, resources, context.output, windows ? windowsRuntime : frameworks]) mkdir(path);
@@ -407,7 +408,7 @@ function stageMacRuntime(context, mlx) {
 
 function buildServer(context) {
   const { env, signingIdentity, serverDir, server, serverEntry } = context;
-  run([process.execPath, join(APP, 'server', 'stage.mjs'), serverDir], {
+  run([process.execPath, join(PACKAGING, 'staging', 'server.mjs'), serverDir], {
     env: { ...env, APPLE_SIGNING_IDENTITY: signingIdentity },
   });
   run([server, serverEntry, '--help'], { env });
@@ -450,7 +451,8 @@ function studioVersion(version) {
 
 export function desktopConfig(context, electronVersion) {
   const agent = context.app === 'agent';
-  const icon = join(ICONS, context.windows ? 'icon.ico' : 'icon.icns');
+  const assets = join(PACKAGING, context.windows ? 'windows' : 'macos');
+  const icon = join(assets, context.windows ? 'icon.ico' : 'icon.icns');
   const resource = (from, to) => ({ from, to });
   const product = agent ? 'TyloInfer Agent' : 'TyloInfer';
   const config = {
@@ -458,11 +460,11 @@ export function desktopConfig(context, electronVersion) {
     productName: product,
     electronVersion,
     npmRebuild: false,
-    directories: { output: join(context.desktopBuild, 'out'), buildResources: ICONS },
+    directories: { output: join(context.desktopBuild, 'out'), buildResources: assets },
     extraResources: [
       agent ? resource(dirname(context.modelAdapter), ADAPTER_NAME) : resource(context.serverDir, SERVER_NAME),
       resource(join(context.resources, 'licenses'), 'licenses'),
-      agent ? resource(join(ELECTRON, 'agent', 'runtime'), 'agent-runtime') : resource(join(APP, 'web', 'dist'), 'web-ui'),
+      agent ? resource(join(context.desktopBuild, 'runtime'), 'agent-runtime') : resource(join(APP, 'web', 'dist'), 'web-ui'),
     ],
   };
   if (context.windows) {
@@ -505,11 +507,7 @@ function buildDesktop(context) {
   const config = desktopConfig(context, manifest.devDependencies.electron);
   const env = { ...context.env, CI: 'true' };
   if (!windows) env.APPLE_SIGNING_IDENTITY = context.signingIdentity;
-  if (agent && context.clean) {
-    removeDirectory(desktopBuild);
-    removeDirectory(join(ELECTRON, 'agent', 'runtime'));
-  }
-  if (agent) run([process.execPath, join(ELECTRON, 'agent', 'stage.mts')], { cwd: APP, env });
+  if (agent) run([process.execPath, join(PACKAGING, 'staging', 'agent.mts')], { cwd: APP, env });
   else runPnpm(context, ['run', 'build:studio'], env);
   if (windows) removeDirectory(context.pyinstallerBuild);
 
@@ -520,24 +518,21 @@ function buildDesktop(context) {
     name: agent ? 'tyloinfer-agent' : 'tyloinfer',
     description: agent ? 'TyloInfer Agent' : 'TyloInfer Studio',
     version, author: 'Tylogi AI Lab contributors', type: 'module',
-    main: agent ? 'electron/agent/main.mjs' : 'electron/studio.mjs',
+    main: `desktop/${app}/main.mjs`,
   };
   mkdir(join(stage, 'shared'));
   copyFileSync(join(APP, 'dist/shared/desktop.js'), join(stage, 'shared/desktop.js'));
-  const electron = join(stage, 'electron');
-  mkdir(electron);
+  const desktop = join(stage, 'desktop', app);
+  mkdir(desktop);
+  const files = agent ? ['main.mjs', 'host.mjs'] : ['main.mjs', 'studio-core.mjs', 'studio-preload.cjs', 'updates.mjs'];
+  for (const name of files) {
+    copyFileSync(join(DESKTOP_DIST, app, name), join(desktop, name));
+  }
   if (agent) {
-    mkdir(join(electron, 'agent'));
-    for (const name of ['main.mjs', 'host.mjs']) {
-      copyFileSync(join(ELECTRON_DIST, 'agent', name), join(electron, 'agent', name));
-    }
-    cpSync(join(ELECTRON, 'agent', 'ui'), join(electron, 'agent', 'ui'), { recursive: true, dereference: true });
+    cpSync(join(DESKTOP, 'agent', 'ui'), join(desktop, 'ui'), { recursive: true, dereference: true });
   } else {
     packaged.serverVersion = version;
     packaged.studioVersion = versionId;
-    for (const name of ['studio.mjs', 'studio-core.mjs', 'studio-preload.cjs', 'updates.mjs']) {
-      copyFileSync(join(ELECTRON_DIST, name), join(electron, name));
-    }
   }
   writeFileSync(join(stage, 'package.json'), JSON.stringify(packaged));
   const configFile = join(desktopBuild, 'electron-builder.json');
@@ -645,10 +640,10 @@ async function buildPortable(context, version) {
   const script = join(build, 'standalone', 'launcher.nsi');
   mkdir(dirname(script));
   const replacements = {
-    OUTPUT: nsisString(partial), VERSION: version, ICON: nsisString(join(ICONS, 'icon.ico')),
+    OUTPUT: nsisString(partial), VERSION: version, ICON: nsisString(join(PACKAGING, 'windows', 'icon.ico')),
     PAYLOAD_ID: `${version}-${digest.digest('hex').slice(0, 16)}`, PAYLOAD_FILES: instructions.join('\n'),
   };
-  const template = readFileSync(join(PACKAGING, 'windows_standalone.nsi'), 'utf8');
+  const template = readFileSync(join(PACKAGING, 'windows', 'standalone.nsi'), 'utf8');
   writeFileSync(script, template.replace(/@([A-Z_]+)@/g, (marker, name) => replacements[name] ?? marker));
   console.log(`Packing ${files.size} files into a standalone executable`);
   try {

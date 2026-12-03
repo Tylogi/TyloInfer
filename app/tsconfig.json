@@ -41,15 +41,15 @@
     "plugins/client/*.ts",
     "plugins/client/tests",
     "*.config.ts",
-    "electron/**/*.mts",
-    "electron/**/*.cts",
+    "desktop/**/*.mts",
+    "desktop/**/*.cts",
     "server/**/*.ts",
     "plugins/host/*.ts"
   ],
   "exclude": [
     "web/dist",
     "**/node_modules",
-    "electron/**/*.test.mts",
+    "desktop/**/*.test.mts",
     "server/tests",
     "server/dist"
   ]
