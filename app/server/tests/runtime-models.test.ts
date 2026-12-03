@@ -5,11 +5,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { Database } from '../db/database.ts';
-import { Models, type ModelsOptions } from '../models/models.ts';
-import { Engine } from '../engine.ts';
-import { KvBudget } from '../models/kv-budget.ts';
-import type { GenerationEvent } from '../types.ts';
+import { Database } from '../../shared/inference/db/database.ts';
+import { Models, type ModelsOptions } from '../../shared/inference/models/models.ts';
+import { Engine } from '../../shared/inference/engine.ts';
+import { KvBudget } from '../../shared/inference/models/kv-budget.ts';
+import type { GenerationEvent } from '../../shared/inference/types.ts';
 
 const fakeEngine = String.raw`
 import readline from 'node:readline';

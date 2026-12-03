@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { Database } from '../db/database.ts';
-import { ServerError } from '../errors.ts';
+import { Database } from '../../shared/inference/db/database.ts';
+import { ServerError } from '../../shared/inference/errors.ts';
 import type { Preset } from './types.ts';
 import { json, object, text } from './validation.ts';
 

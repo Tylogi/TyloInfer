@@ -4,10 +4,9 @@ export const text = (value: any, maximum = 4096): value is string => typeof valu
 export const id = (value: any): value is string => text(value, 255) && !/[\\/]/.test(value) && value !== '.' && value !== '..';
 export const integer = (value: any, min = 0, max = Number.MAX_SAFE_INTEGER) => Number.isSafeInteger(value) && value >= min && value <= max;
 export const model = (value: any) => object(value) && id(value.id) && text(value.name) && ['local', 'remote'].includes(value.source) && ['unloaded', 'loading', 'loaded', 'unloading', 'failed', 'deleted'].includes(value.state) && integer(value.bytes) && integer(value.activeRequests) && object(value.settings);
-export const body = (value: any): string | null => {
-  try { const encoded = JSON.stringify(value, (_key, item) => { if (typeof item === 'number' && !Number.isFinite(item) || ['function', 'symbol', 'bigint'].includes(typeof item)) throw new Error(); return item; }); return Buffer.byteLength(encoded) <= 65536 ? encoded : null; } catch { return null; }
+export const validPayload = (value: any): boolean => {
+  try { const encoded = JSON.stringify(value, (_key, item) => { if (typeof item === 'number' && !Number.isFinite(item) || ['function', 'symbol', 'bigint'].includes(typeof item)) throw new Error(); return item; }); return Buffer.byteLength(encoded) <= 65536; } catch { return false; }
 };
-export const query = (value: Record<string, any>) => new URLSearchParams(Object.entries(value).filter(([, entry]) => entry !== undefined).map(([key, entry]) => [key, String(entry)] as [string, string])).toString();
 const numericOptions = ['contextSize', 'prefillChunkSize', 'kvQuantizationBits', 'kvGpuBudgetBytes', 'kvRamBudgetBytes', 'prefixCacheRamBytes', 'prefixCacheDiskBytes', 'qsaKvBudgetBytes', 'qsaKvRamBudgetBytes', 'idleTimeoutSeconds', 'residentMemoryBytes', 'maxContextSize', 'reservePercent'];
 export function loadOptions(value: any): boolean {
   return fields(value, [...numericOptions, 'moeGpuCacheGb', 'yarn', 'prefixCache', 'pinned', 'deviceIds', 'kvPlacement', 'draftModelId', 'kvAllocation', 'kvRamPreallocated', 'qsaMode', 'automaticContext', 'kvVramPreallocated', 'companionPaths']) && Object.entries(value).every(([key, entry]) => {

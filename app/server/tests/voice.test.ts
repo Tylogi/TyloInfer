@@ -3,9 +3,9 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Database } from "../db/database.ts";
-import { Downloads } from "../models/downloads/index.ts";
-import { Voice } from "../voice.ts";
+import { Database } from "../../shared/inference/db/database.ts";
+import { Downloads } from "../../shared/inference/models/downloads/index.ts";
+import { Voice } from "../../shared/inference/voice.ts";
 
 test("voice installation uses the completed Download's directory", async () => {
   const directory = await mkdtemp(join(tmpdir(), "tylo-voice-"));

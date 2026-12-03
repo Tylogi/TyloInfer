@@ -4,12 +4,12 @@ import { mkdtemp, writeFile, rm, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { Database } from "../db/database.ts";
-import { Models } from "../models/models.ts";
+import { Database } from "../../shared/inference/db/database.ts";
+import { Models } from "../../shared/inference/models/models.ts";
 import { Sessions } from "../sessions/sessions.ts";
-import { Media } from "../media/media.ts";
-import { Downloads } from "../models/downloads/index.ts";
-import { Hub } from "../models/hub.ts";
+import { Media } from "../../shared/inference/media/media.ts";
+import { Downloads } from "../../shared/inference/models/downloads/index.ts";
+import { Hub } from "../../shared/inference/models/hub.ts";
 import { Api } from "../api/server.ts";
 import { request as httpRequest } from "node:http";
 

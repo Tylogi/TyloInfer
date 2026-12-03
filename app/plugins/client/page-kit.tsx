@@ -84,7 +84,7 @@ export function useWrite(refresh, refreshKey) {
   return { ...state, run, acknowledge: () => { if (refreshKey > state.reviewAfter) { blocked.current = false; review(false); setState(current => ({ ...current, unknown: false, error: null })); } } };
 }
 export function WriteStatus({ write, tr, refreshKey, ready }) {
-  return <>{write.busy && <p role="status">{tr('正在等待服务器结果…', 'Waiting for the server…')}</p>}{write.error && <CoreError error={write.error} />}{write.unknown && <div role="alert"><p>{tr('结果未知。请刷新并核实状态。请求不会自动重发。', 'Outcome unknown. Refresh and verify the state. The request will not be retried automatically.')}</p><button type="button" disabled={!ready || write.busy || refreshKey <= write.reviewAfter} onClick={write.acknowledge}>{tr('已核实状态', 'I verified the state')}</button></div>}</>;
+  return <>{write.busy && <p role="status">{tr('正在等待结果…', 'Waiting for the result…')}</p>}{write.error && <CoreError error={write.error} />}{write.unknown && <div role="alert"><p>{tr('结果未知。请刷新并核实状态。请求不会自动重发。', 'Outcome unknown. Refresh and verify the state. The request will not be retried automatically.')}</p><button type="button" disabled={!ready || write.busy || refreshKey <= write.reviewAfter} onClick={write.acknowledge}>{tr('已核实状态', 'I verified the state')}</button></div>}</>;
 }
 export function ResourceDetails({ value }) {
   if (value === null || value === undefined) return <span>—</span>;

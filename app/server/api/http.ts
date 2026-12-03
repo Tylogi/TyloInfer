@@ -1,6 +1,6 @@
 import { once } from "node:events";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { ServerError } from "../errors.ts";
+import { ServerError } from "../../shared/inference/errors.ts";
 
 export class HttpRequest {
   readonly request: IncomingMessage;

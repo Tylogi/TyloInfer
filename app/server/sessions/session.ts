@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { ServerError, errorMessage } from '../errors.ts';
-import type { Message } from '../types.ts';
+import { ServerError, errorMessage } from '../../shared/inference/errors.ts';
+import type { Message } from '../../shared/inference/types.ts';
 import type { Sessions, SessionRow } from './sessions.ts';
 import type { BeginGeneration, GenerationRecord, PreparedGeneration, SessionArchive, SessionSummary, StoredMessage } from './types.ts';
 import { canonical, immutable, json, messages as validateMessages, object, revision, text } from './validation.ts';

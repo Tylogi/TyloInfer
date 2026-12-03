@@ -6,7 +6,7 @@
 
 The TypeScript Server owns the public API and uses stdio to control its C++
 engine. The native executable also offers a private HTTP transport for direct
-diagnostics. [TypeScript Server Engine](../../app/server/engine.ts)
+diagnostics. [Shared engine transport](../../app/shared/inference/engine.ts)
 
 ```text
 TypeScript Server -> stdio -> C++ Transport -> Scheduler -> Engine
@@ -245,7 +245,7 @@ Native MTP uses predictor weights compatible with the target graph. DFlash2
 uses a separate draft checkpoint. In Studio, select a registered DFlash2 draft
 in the target model's configuration. The TypeScript Server passes the selected
 checkpoint to the native engine. Changing the draft for a loaded model
-requires a reload, which clears active KV state. [Model loading](../../app/server/models/model.ts)
+requires a reload, which clears active KV state. [Model loading](../../app/shared/inference/models/model.ts)
 
 The Metal Flash-Next worker can batch ordinary decode, native MTP with a
 compatible single-layer predictor, and DFlash2. For direct diagnostics, set

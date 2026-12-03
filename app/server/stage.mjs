@@ -52,6 +52,7 @@ rmSync(destination, { recursive: true, force: true });
 mkdirSync(destination, { recursive: true });
 stageDependencies(destination, ["fflate", "pdfjs-dist", "saxes", "ws"], run);
 cpSync(join(app, "dist/server"), join(destination, "dist"), { recursive: true });
+cpSync(join(app, "dist/shared/inference"), join(destination, "shared/inference"), { recursive: true });
 const node = join(destination, windows ? "node.exe" : "node");
 copyFileSync(process.execPath, node);
 if (!windows) chmodSync(node, 0o755);

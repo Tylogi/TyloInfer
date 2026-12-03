@@ -10,7 +10,7 @@ import type {
   CacheInventory,
   LoadPlan,
   ModelAnalysis,
-} from '../../../../server/models/types';
+} from '../../../../shared/inference/models/types';
 export type {
   LoadOptions,
   ModelDescription,
@@ -22,7 +22,7 @@ export type {
   CacheInventory,
   LoadPlan,
   ModelAnalysis,
-} from '../../../../server/models/types';
+} from '../../../../shared/inference/models/types';
 
 export interface ModelFile {
   path: string;

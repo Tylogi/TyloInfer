@@ -1,5 +1,5 @@
-import { ServerError } from "../errors.ts";
-import type { GenerationOptions, Message } from "../types.ts";
+import { ServerError } from "../../shared/inference/errors.ts";
+import type { GenerationOptions, Message } from "../../shared/inference/types.ts";
 import { messages as validateMessages } from "../sessions/validation.ts";
 
 export function object(

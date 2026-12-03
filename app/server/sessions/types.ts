@@ -1,4 +1,4 @@
-import type { GenerationOptions, Message } from '../types.ts';
+import type { GenerationOptions, Message } from '../../shared/inference/types.ts';
 
 export interface SessionSummary {
   id: string;

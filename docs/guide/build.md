@@ -271,15 +271,18 @@ LICENSE).
 The Agent staging script deploys the locked DSH production dependencies and checks
 the bundled manifests before Electron assembles the installer.
 
-When the TyloInfer provider uses a direct local HTTP address, Agent connects to
-a compatible Core at that address or starts its bundled Core on that port. The
-Core uses the same model catalog and data directory as Studio. Agent stops the
-Core it started when the app exits. Remote providers use the configured service.
+Agent packages Electron, one Node runtime for DSH, the TyloInfer plugin with
+`shared/inference`, the native engine, the frozen model adapter and platform
+libraries. It does not stage or include `tyloinfer-server` or Studio's Web UI.
+The plugin calls the engine over stdio and closes its workers when DSH stops.
+
+Agent uses the existing Studio model catalog and data directory. A directory
+lock prevents concurrent access; close Studio before opening Agent with the
+same catalog. CLI users can select a separate `TYLOINFER_DATA_DIR`.
 
 Startup failures report `dsh/agent-startup.log` under Agent's application data
-folder or `ts/tyloinfer-server.log` under the shared Core data folder. The desktop
-host requires readiness within 30 seconds. Run the desktop lifecycle and update
-tests with `pnpm --dir app test:electron`.
+folder. The desktop host requires readiness within 30 seconds. Run the desktop
+lifecycle and update tests with `pnpm --dir app test:electron`.
 
 ### Runtime behavior
 

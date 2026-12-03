@@ -1,5 +1,5 @@
-import { ServerError } from '../errors.ts';
-import type { Message } from '../types.ts';
+import { ServerError } from '../../shared/inference/errors.ts';
+import type { Message } from '../../shared/inference/types.ts';
 
 export function json(value: unknown, maximumBytes = 10 * 1024 * 1024): string {
   let encoded: string | undefined;

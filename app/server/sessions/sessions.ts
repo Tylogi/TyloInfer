@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { Database } from '../db/database.ts';
-import { ServerError } from '../errors.ts';
-import { Media, MAX_MEDIA_BYTES } from '../media/media.ts';
-import type { Message } from '../types.ts';
+import { Database } from '../../shared/inference/db/database.ts';
+import { ServerError } from '../../shared/inference/errors.ts';
+import { Media, MAX_MEDIA_BYTES } from '../../shared/inference/media/media.ts';
+import type { Message } from '../../shared/inference/types.ts';
 import { Session } from './session.ts';
 import { Presets } from './presets.ts';
 import type { SessionArchive, SessionSummary } from './types.ts';

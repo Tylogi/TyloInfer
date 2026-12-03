@@ -4,8 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { zipSync, strToU8 } from 'fflate';
-import { Database } from '../db/database.ts';
-import { Media } from '../media/media.ts';
+import { Database } from '../../shared/inference/db/database.ts';
+import { Media } from '../../shared/inference/media/media.ts';
 
 async function fixture(t: TestContext) {
   const directory = await mkdtemp(join(tmpdir(), 'tyloinfer-media-'));

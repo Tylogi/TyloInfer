@@ -1,16 +1,9 @@
 import { parseArgs } from "node:util";
 import { resolve, join } from "node:path";
 import { homedir } from "node:os";
-import { Database } from "./db/database.ts";
-import { DirectoryLock } from "./db/lock.ts";
-import { Models } from "./models/models.ts";
-import { Media } from "./media/media.ts";
+import { Runtime } from "../shared/inference/runtime.ts";
 import { Sessions } from "./sessions/sessions.ts";
-import { Downloads } from "./models/downloads/index.ts";
-import { Hub } from "./models/hub.ts";
 import { Api } from "./api/server.ts";
-import { ModelAdapter } from "./model-adapter.ts";
-import { Voice } from "./voice.ts";
 
 export async function main(args = process.argv.slice(2)): Promise<void> {
   const { values } = parseArgs({
@@ -42,10 +35,7 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
     return;
   }
   const directory = resolve(values["data-dir"]);
-  const lock = new DirectoryLock(directory);
-  let database: Database | undefined;
-  let models: Models | undefined;
-  let downloads: Downloads | undefined;
+  let runtime: Runtime | undefined;
   let api: Api | undefined;
   let closing: Promise<void> | undefined;
   const close = (): Promise<void> =>
@@ -54,49 +44,24 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
         process.stdin.pause();
         process.stdin.destroy();
       }
-      const failures = await Promise.allSettled([
-        api?.close(),
-        models?.close(),
-        downloads?.close(),
-      ]);
-      try {
-        database?.close();
-      } finally {
-        lock.release();
+      for (const resource of [api, runtime]) {
+        try { await resource?.close(); }
+        catch (error) { process.stderr.write(`Shutdown: ${String(error)}\n`); }
       }
-      for (const failure of failures)
-        if (failure.status === "rejected")
-          process.stderr.write(`Shutdown: ${String(failure.reason)}\n`);
     })());
   try {
-    database = new Database(join(directory, "server.sqlite"));
-    const media = new Media(database, join(directory, "media"));
-    downloads = new Downloads(database, join(directory, "models"), {
-      onComplete: async (path) => {
-        if (models) await models.discover(path);
-      },
-    });
-    const voice = new Voice(database, downloads);
-    const adapter = new ModelAdapter(values["adapter-python"], () =>
-      voice.assets(),
-    );
-    models = new Models(database, {
-      roots: values.models.length ? values.models : [join(directory, "models")],
+    runtime = await Runtime.open({
+      directory,
+      roots: values.models,
       executable: values.runtime,
       runtimeArguments: values["runtime-argument"],
+      adapterPython: values["adapter-python"],
       maxInstances: Number(values["max-models"]),
       maxRequests: Number(values["max-requests"]),
-      memoryBudgetBytes:
-        values["memory-budget"] === undefined
-          ? undefined
-          : Number(values["memory-budget"]),
-      cacheDirectory: join(directory, "cache"),
-      inputAdapter: adapter,
-      hardware: () => adapter.hardware(),
-      media,
+      memoryBudgetBytes: values["memory-budget"] === undefined ? undefined : Number(values["memory-budget"]),
     });
+    const { database, models, media, downloads, voice, hardware, hub } = runtime;
     const sessions = new Sessions(database, media);
-    await downloads.start();
     api = new Api({
       id: values.id,
       database,
@@ -105,8 +70,8 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
       sessions,
       downloads,
       voice,
-      hardware: () => adapter.hardware(),
-      hub: new Hub({ database }),
+      hardware,
+      hub,
       token: process.env[values["token-env"]],
       origins: values.origin,
       webDirectory: values.web,

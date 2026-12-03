@@ -38,6 +38,19 @@ export class Hub {
     this.officialCache = this.database?.getSetting<OfficialModels>('hub.official', { models: [], fetchedAt: null, errors: [] }) ?? { models: [], fetchedAt: null, errors: [] };
   }
 
+  async downloadInput(input: HubReference & { directory: string; files?: string[] }) {
+    let files = await this.files(input.provider, input.repository, input.revision);
+    if (input.files !== undefined) {
+      if (!Array.isArray(input.files) || input.files.some(value => typeof value !== 'string'))
+        throw new ServerError(400, 'invalid_files', 'files must be an array of repository paths');
+      const selected = new Set(input.files);
+      files = files.filter(file => selected.has(file.path));
+      if (files.length !== selected.size)
+        throw new ServerError(404, 'file_not_found', 'A selected repository file does not exist');
+    }
+    return { directory: input.directory, files, source: { provider: input.provider, repository: input.repository, revision: input.revision } };
+  }
+
   resolve(reference: string, fallbackProvider: HubProvider = 'huggingface'): HubReference {
     this.provider(fallbackProvider);
     if (typeof reference !== 'string' || !reference.trim()) throw new ServerError(400, 'invalid_repository', 'A repository reference is required.');

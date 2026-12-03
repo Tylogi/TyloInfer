@@ -8,10 +8,15 @@ createInterface({ input: process.stdin }).on('line', line => {
   if (op === 'health') send({ id, type: 'result', data: { status: 'ok', model, model_type: 'fixture' } });
   else if (op === 'generate') {
     const text = params.input.messages.at(-1).content;
-    send({ id, type: 'event', data: { event: 'delta', delta: { content: typeof text === 'string' ? text : 'answer' } } });
+    if (text === 'fixture:tools' || text === 'fixture:truncated-tool') {
+      send({ id, type: 'event', data: { event: 'delta', delta: { reasoning_content: 'Thinking' } } });
+      send({ id, type: 'event', data: { event: 'delta', delta: { tool_calls: [{ index: 0, id: 'call-1', type: 'function', function: { name: 'weather', arguments: '{"city":' } }] } } });
+      if (text === 'fixture:tools') send({ id, type: 'event', data: { event: 'delta', delta: { tool_calls: [{ index: 0, function: { arguments: '"上海"}' } }] } } });
+    } else send({ id, type: 'event', data: { event: 'delta', delta: { content: typeof text === 'string' ? text : 'answer' } } });
     if (text === 'wait') { pending.add(id); return; }
-    send({ id, type: 'event', data: { event: 'complete', finish_reason: 'stop' } });
-    send({ id, type: 'event', data: { event: 'usage', usage: { prompt_tokens: 2, completion_tokens: 3, total_tokens: 5 } } });
+    const finish = text === 'fixture:tools' ? 'tool_calls' : text === 'fixture:canceled' ? 'cancelled' : ['fixture:length', 'fixture:truncated-tool'].includes(text) ? 'length' : 'stop';
+    send({ id, type: 'event', data: { event: 'complete', finish_reason: finish } });
+    send({ id, type: 'event', data: { event: 'usage', usage: { prompt_tokens: 2, completion_tokens: 3, total_tokens: 5, ...(text === 'fixture:tools' ? { prompt_tokens_details: { cached_tokens: 1 } } : {}) } } });
     send({ id, type: 'done' });
   } else if (op === 'request.cancel') {
     if (pending.delete(params.target_id)) send({ id: params.target_id, type: 'done' });

@@ -4,8 +4,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
-import { Database } from "../db/database.ts";
-import { DirectoryLock } from "../db/lock.ts";
+import { Database } from "../../shared/inference/db/database.ts";
+import { DirectoryLock } from "../../shared/inference/db/lock.ts";
 
 test("nested object transactions roll back with their outer operation", () => {
   const db = new Database(":memory:");
@@ -63,7 +63,7 @@ test("one data directory has one owner and release permits the next owner", asyn
   const directory = await mkdtemp(join(tmpdir(), "tylo-lock-"));
   try {
     const first = new DirectoryLock(directory);
-    assert.throws(() => new DirectoryLock(directory), /Another Server/);
+    assert.throws(() => new DirectoryLock(directory), /Another TyloInfer process/);
     first.release();
     const second = new DirectoryLock(directory);
     first.release();

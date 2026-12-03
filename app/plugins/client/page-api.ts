@@ -1,9 +1,8 @@
 import { rpcCall } from './model-api.ts';
-import { validateConnectionInfo, type ConnectionInfo } from './connection-info.ts';
 import type { RpcConnection, RpcPayload } from './types.ts';
 export const pageResources = {
-  overview: ['server', 'resources', 'metrics'], models: ['profiles'],
-  service: ['server', 'configuration', 'aliases', 'nodes', 'profiles', 'keys'],
+  overview: ['engine', 'resources', 'metrics'], models: ['profiles'],
+  service: ['configuration', 'aliases', 'nodes', 'profiles'],
   resources: ['resources'], downloads: ['download_directory', 'downloads'], logs: ['metrics'], analysis: [],
 };
 export type PageView = keyof typeof pageResources;
@@ -12,7 +11,6 @@ export function createPageApi(connection: RpcConnection) {
   const read = (resource: string, params?: RpcPayload, signal?: AbortSignal) => call('core/read', { resource, ...(params && Object.keys(params).length ? { params } : {}) }, signal);
   return {
     read,
-    connectionInfo: async (signal?: AbortSignal): Promise<ConnectionInfo> => validateConnectionInfo(await call('connection/info', {}, signal)),
     page: async (view: PageView, params: RpcPayload = {}, signal?: AbortSignal) => Object.fromEntries(await Promise.all((pageResources[view] || []).map(async resource => { try { return [resource, { value: await read(resource, params[resource], signal) }]; } catch (error) { return [resource, { error }]; } }))),
     configureModels: (request: RpcPayload, signal?: AbortSignal) => call('models/configuration-set', request, signal, true),
     loadPlan: (id: string, options: RpcPayload, signal?: AbortSignal) => call('models/load-plan', { id, options }, signal),
@@ -29,14 +27,12 @@ export function createPageApi(connection: RpcConnection) {
     deletion: (id: string, signal?: AbortSignal) => call('models/deletion', { id }, signal),
     deleteModel: (id: string, token: string, signal?: AbortSignal) => call('models/delete', { id, token, confirmed: true }, signal, true),
     cache: (id: string, action: string, parameters: RpcPayload, signal?: AbortSignal) => call('models/cache', { id, action, parameters, confirmed: true }, signal, true),
-    configureListener: (host: string, port: number, signal?: AbortSignal) => call('server/listener', { host, port, confirmed: true }, signal, true),
     setAlias: (alias: string, model: string, signal?: AbortSignal) => call('aliases/set', { alias, model }, signal, true),
     deleteAlias: (alias: string, signal?: AbortSignal) => call('aliases/delete', { alias, confirmed: true }, signal, true),
     saveNode: (request: RpcPayload, signal?: AbortSignal) => call('nodes/save', request, signal, true),
     deleteNode: (id: string, signal?: AbortSignal) => call('nodes/delete', { id, confirmed: true }, signal, true),
     saveProfile: (request: RpcPayload, signal?: AbortSignal) => call('profiles/save', request, signal, true),
     deleteProfile: (id: string, signal?: AbortSignal) => call('profiles/delete', { id, confirmed: true }, signal, true),
-    revokeKey: (id: string, signal?: AbortSignal) => call('keys/revoke', { id, confirmed: true }, signal, true),
     search: (request: RpcPayload, signal?: AbortSignal) => call('hub/search', request, signal),
     info: (request: RpcPayload, signal?: AbortSignal) => call('hub/info', request, signal),
     official: (request: RpcPayload, signal?: AbortSignal) => call('hub/official', request, signal),

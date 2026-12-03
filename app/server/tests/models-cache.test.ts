@@ -4,8 +4,8 @@ import { mkdtemp, mkdir, writeFile, rm, symlink, readFile } from 'node:fs/promis
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
-import { ModelCache } from '../models/cache.ts';
-import { LoadPlanner } from '../models/load-plan.ts';
+import { ModelCache } from '../../shared/inference/models/cache.ts';
+import { LoadPlanner } from '../../shared/inference/models/load-plan.ts';
 
 const namespace = 'a'.repeat(64),
   first = 'b'.repeat(64),

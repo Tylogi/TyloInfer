@@ -1,3 +1,4 @@
+import { packagedRuntime, engineEnvironment } from '../shared/desktop.ts';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
@@ -9,8 +10,8 @@ import test from 'node:test';
 import {
   LOG_FILE, LOG_ROTATE_BYTES, checkLocalPort, configure, connectExisting, createStudioState,
   defaultConfig, isLoopbackService, loadConfig, normalizedHttpUrl, openLog, ownsServer,
-  acceptsServer, packagedRuntime, probeServer, releaseServer, resolveServerProgram,
-  saveConfig, serverEnvironment, startLocal, startupFailure, statusFor, stopOwnedServer,
+  acceptsServer, probeServer, releaseServer, resolveServerProgram,
+  saveConfig, startLocal, startupFailure, statusFor, stopOwnedServer,
   trustedExternalUrl, validateConfig, validateServerIdentity,
 } from './studio-core.mts';
 
@@ -166,7 +167,7 @@ test('runtime and environment follow the packaged layout', () => {
   fs.writeFileSync(path.join(resourceDir, 'mlx.metallib'), 'metal');
   fs.writeFileSync(path.join(frameworks, 'libmfq_avfoundation_video.dylib'), 'dylib');
   assert.equal(packagedRuntime({ fs, platform: 'darwin', execPath, resourceDir }), runtime);
-  const env = serverEnvironment({
+  const env = engineEnvironment({
     fs, platform: 'darwin', pathSeparator: ':', baseEnv: { PATH: '/usr/bin' },
     resourceDir, execPath, runtimePath: runtime,
   });
@@ -174,7 +175,7 @@ test('runtime and environment follow the packaged layout', () => {
   assert.ok(env.TYLOINFER_AVFOUNDATION_VIDEO_LIBRARY.endsWith('Frameworks/libmfq_avfoundation_video.dylib'));
   assert.equal(env.PATH, '/usr/bin');
 
-  const winEnv = serverEnvironment({
+  const winEnv = engineEnvironment({
     fs, platform: 'win32', pathSeparator: ';', baseEnv: { Path: 'C:\\Windows' },
     resourceDir, execPath: 'C:\\apps\\TyloInfer.exe', runtimePath: 'C:\\resources\\mfq-runtime.exe',
   });
@@ -223,60 +224,54 @@ test('external confirmation is bound to URL, UUID and PID', () => {
   assert.ok(!acceptsServer(state, 'http://127.0.0.1:8090', { ...server, pid: 4243 }));
 });
 
-for (const agent of [false, true]) {
-  test((agent ? 'Agent' : 'Studio') + ' starts and stops its bundled Core', async () => {
-    const directory = tempDir();
-    const dataDir = path.join(directory, 'data');
-    const resourceDir = path.join(directory, 'resources');
-    fs.mkdirSync(dataDir, { recursive: true });
-    fs.mkdirSync(resourceDir, { recursive: true });
-    const bundled = bundleServer(resourceDir);
-    const fakeChild = Object.assign(new EventEmitter(), { pid: 4242, stdin: { end() {}, on() {} } });
-    const deps = {
-      fs, net, state: createStudioState(), startupPollMs: 5,
-      env: { PATH: '/usr/bin' }, randomUUID: () => '22f0c4a2-9a5e-4c73-b3a8-8f0a1f6e1c11',
-      paths: { dataDir, execPath: path.join(directory, 'TyloInfer'), resourceDir },
-      platform: 'linux', expectedVersion: VERSION, origin: agent ? undefined : 'tyloinfer://studio',
-      spawn: (program, args, options) => {
-        deps.spawnSeen = { program, args, options };
-        setTimeout(() => fakeChild.emit('exit', 0), 1000); // keep it alive during the probe
-        return fakeChild;
-      },
-      // The port is free until Studio spawns its own server.
-      fetchImpl: async url => {
-        if (!deps.spawnSeen) throw new TypeError('connection refused');
-        if (url.endsWith('/health')) return jsonResponse(identity());
-        return jsonResponse({}, false, 404);
-      },
-    };
-    const config = { mode: 'local', remote_url: 'http://127.0.0.1:8090', local_service_port: 18811 };
-    const status = await startLocal(deps, config, { agent });
-    if (!agent) {
-      assert.equal(status.connection, 'managed');
-      assert.equal(status.managed_pid, 4242);
-    }
-    assert.equal(deps.spawnSeen.args.includes('--origin'), !agent);
-    assert.equal(deps.spawnSeen.program, bundled.program);
-    assert.equal(deps.spawnSeen.args[0], bundled.entry);
-    assert.equal(deps.spawnSeen.options.env.TYLOINFER_MODEL_ADAPTER, bundled.adapter);
-    assert.equal(deps.spawnSeen.options.cwd, path.join(dataDir, 'ts'));
-    assert.ok(deps.spawnSeen.args.includes('--exit-on-stdin-close'));
-    assert.ok(deps.spawnSeen.args.includes('22f0c4a2-9a5e-4c73-b3a8-8f0a1f6e1c11'));
-    assert.equal(deps.spawnSeen.options.detached, true);
+test('Studio starts and stops its bundled Server', async () => {
+  const directory = tempDir();
+  const dataDir = path.join(directory, 'data');
+  const resourceDir = path.join(directory, 'resources');
+  fs.mkdirSync(dataDir, { recursive: true });
+  fs.mkdirSync(resourceDir, { recursive: true });
+  const bundled = bundleServer(resourceDir);
+  const fakeChild = Object.assign(new EventEmitter(), { pid: 4242, stdin: { end() {}, on() {} } });
+  const deps = {
+    fs, net, state: createStudioState(), startupPollMs: 5,
+    env: { PATH: '/usr/bin' }, randomUUID: () => '22f0c4a2-9a5e-4c73-b3a8-8f0a1f6e1c11',
+    paths: { dataDir, execPath: path.join(directory, 'TyloInfer'), resourceDir },
+    platform: 'linux', expectedVersion: VERSION, origin: 'tyloinfer://studio',
+    spawn: (program, args, options) => {
+      deps.spawnSeen = { program, args, options };
+      setTimeout(() => fakeChild.emit('exit', 0), 1000); // keep it alive during the probe
+      return fakeChild;
+    },
+    // The port is free until Studio spawns its own server.
+    fetchImpl: async url => {
+      if (!deps.spawnSeen) throw new TypeError('connection refused');
+      if (url.endsWith('/health')) return jsonResponse(identity());
+      return jsonResponse({}, false, 404);
+    },
+  };
+  const config = { mode: 'local', remote_url: 'http://127.0.0.1:8090', local_service_port: 18811 };
+  const status = await startLocal(deps, config);
+  assert.equal(status.connection, 'managed');
+  assert.equal(status.managed_pid, 4242);
+  assert.equal(deps.spawnSeen.args.includes('--origin'), true);
+  assert.equal(deps.spawnSeen.program, bundled.program);
+  assert.equal(deps.spawnSeen.args[0], bundled.entry);
+  assert.equal(deps.spawnSeen.options.env.TYLOINFER_MODEL_ADAPTER, bundled.adapter);
+  assert.equal(deps.spawnSeen.options.cwd, path.join(dataDir, 'ts'));
+  assert.ok(deps.spawnSeen.args.includes('--exit-on-stdin-close'));
+  assert.ok(deps.spawnSeen.args.includes('22f0c4a2-9a5e-4c73-b3a8-8f0a1f6e1c11'));
+  assert.equal(deps.spawnSeen.options.detached, true);
 
-    if (!agent) {
-      const again = await startLocal(deps, config);
-      assert.equal(again.connection, 'managed');
-    }
+  const again = await startLocal(deps, config);
+  assert.equal(again.connection, 'managed');
 
-    // stop closes stdin and waits for the exit that stdin EOF triggers
-    await stopOwnedServer(deps.state, { timeoutMs: 5000 });
-    assert.equal(deps.state.serverChild, null);
-    assert.equal(deps.state.serverInput, null);
-    await stopOwnedServer(deps.state); // idempotent
-    fs.rmSync(directory, { recursive: true, force: true });
-  });
-}
+  // stop closes stdin and waits for the exit that stdin EOF triggers
+  await stopOwnedServer(deps.state, { timeoutMs: 5000 });
+  assert.equal(deps.state.serverChild, null);
+  assert.equal(deps.state.serverInput, null);
+  await stopOwnedServer(deps.state); // idempotent
+  fs.rmSync(directory, { recursive: true, force: true });
+});
 
 test('stopOwnedServer times out with an error and leaves no pending waiters', async () => {
   const fakeChild = Object.assign(new EventEmitter(), { pid: 9, stdin: { end() {}, on() {} } });
@@ -331,7 +326,6 @@ test('startLocal refuses to double-start or hijack a foreign server', async () =
     spawn: () => { throw new Error('must not spawn'); },
     fetchImpl: async () => jsonResponse(identity()),
   };
-  await startLocal(deps, { ...defaultConfig(), local_service_port: 18813 }, { agent: true });
   assert.equal(deps.state.serverChild, null);
   await assert.rejects(
     startLocal(deps, { ...defaultConfig(), local_service_port: 18813 }),

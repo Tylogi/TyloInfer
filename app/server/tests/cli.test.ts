@@ -74,7 +74,7 @@ test("CLI starts TS Server, refuses another owner, and recovers after process ex
       { encoding: "utf8", timeout: 10000 },
     );
     assert.notEqual(duplicate.status, 0);
-    assert.match(duplicate.stderr, /Another Server/);
+    assert.match(duplicate.stderr, /Another TyloInfer process/);
     running.child.kill("SIGKILL");
     await running.closed;
     running = await start(directory);

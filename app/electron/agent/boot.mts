@@ -7,30 +7,11 @@ const base = '@deepseek-ai/dsh-base';
 const web = '@deepseek-ai/dsh-web-app';
 const plugin = '@tyloinfer/dsh-plugin';
 
-interface PluginManifest {
-  engines: { dsh: string };
-  exports: { '.': { default: string }; './client': string };
-  dsh: { bundle: { patch: string } };
-}
-
-type Entry = { open: boolean; url: string };
-type WebServer = { getOrigin(): string };
-interface WebProfile {
-  get(name: 'webServer'): WebServer | undefined;
-  get(name: 'settings'): {
-    describe(options: { redactSecrets: boolean }): {
-      ns: string;
-      value?: { providers?: { tyloinfer?: { baseURL?: string } } };
-    }[];
-  } | undefined;
-  emit(server: WebServer, event: 'webserver/entry-url', origin: string, entries: Entry[]): void;
-}
-
-function manifest<T = { version: string }>(name: string): T {
-  return JSON.parse(readFileSync(new URL(`./node_modules/${name}/package.json`, import.meta.url), 'utf8')) as T;
+function manifest(name: string) {
+  return JSON.parse(readFileSync(new URL(`./node_modules/${name}/package.json`, import.meta.url), 'utf8'));
 }
 const dsh = manifest('@deepseek-ai/dsh');
-const bundle = manifest<PluginManifest>(plugin);
+const bundle = manifest(plugin);
 if ([manifest(base).version, manifest(web).version, manifest('@deepseek-ai/dsh-app-boot').version, bundle.engines.dsh].some(version => version !== dsh.version)) {
   throw new Error('The bundled DSH, Web and TyloInfer plugin versions are incompatible.');
 }
@@ -64,24 +45,24 @@ if (process.argv[2] === 'launch') {
     args: ['--host', '127.0.0.1', '--port', '0', '--no-open'],
     patchFiles: [],
   });
-  // The Web profile supplies these services dynamically through its bundles.
-  const webProfile = ctx as unknown as WebProfile;
-  const webServer = webProfile.get('webServer');
+  // Cordis exposes ACTIVE as a compile-time enum, with value 2.
+  const active = [...ctx.get('loader')!.entries()].some(entry => entry.options.id === 'tyloinfer-host' && entry.fiber?.state === 2);
+  if (!active) {
+    process.stderr.write('The TyloInfer engine plugin did not start. Check the data directory and the plugin errors above.\n');
+    await shutdown.shutdown(1);
+    throw new Error('The TyloInfer engine plugin did not start.');
+  }
+  const webServer = ctx.get('webServer');
   if (!webServer) {
     await shutdown.shutdown(1);
     throw new Error('The Agent profile did not start the Web Host.');
   }
-  const entries: Entry[] = [];
-  webProfile.emit(webServer, 'webserver/entry-url', webServer.getOrigin(), entries);
+  const entries: { open: boolean; url: string }[] = [];
+  ctx.emit(webServer, 'webserver/entry-url', webServer.getOrigin(), entries);
   const entry = entries.find(entry => entry.open);
   if (!entry) {
     await shutdown.shutdown(1);
     throw new Error('The Web Host did not supply a browser entry URL.');
   }
-  const provider = webProfile.get('settings')?.describe({ redactSecrets: true }).find(row => row.ns === 'llm-pi-ai')?.value?.providers?.tyloinfer;
-  const port = Number(/^http:\/\/(?:127\.0\.0\.1|localhost):([1-9]\d{0,4})(?:\/v1)?\/?$/.exec(provider?.baseURL ?? '')?.[1]);
-  process.stdout.write(`tyloinfer-agent ready: ${JSON.stringify({
-    url: entry.url,
-    core_port: port <= 65535 ? port : null,
-  })}\n`);
+  process.stdout.write(`tyloinfer-agent ready: ${JSON.stringify({ url: entry.url })}\n`);
 }

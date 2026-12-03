@@ -2,36 +2,44 @@
 
 ## Host
 
-The Agent runs the official DSH Host with one TyloInfer bundle that contains the Host plugin and the browser Client. DSH owns conversations, settings, permissions, providers, and credentials. The TyloInfer Host connects to the TypeScript Server for inference management. The desktop launcher can start its own local Server. [Host source](../../app/plugins/host/index.ts) · [Desktop launcher](../../app/electron/agent/main.mts) · [Launch guide](../guide/agent.md)
+The Agent runs the official DSH Host with one TyloInfer plugin containing the Host code and browser Client. DSH owns conversations, settings, permissions and credentials. The plugin uses the native engine through the same model code as the standalone Server. The desktop launcher starts DSH; the plugin owns engine startup and shutdown. [Plugin](../../app/plugins/host/index.ts) · [Desktop launcher](../../app/electron/agent/main.mts)
 
-### Provider routing
+```text
+Plugin → shared/inference → native engine (stdio)
+Server → shared/inference → native engine (stdio)
+Web    → Server
+```
 
-The TyloInfer provider starts with an empty model list. The Host periodically reads `/api/models` and registers loaded model IDs or their serving aliases. Settings for matching IDs are preserved. Users load models explicitly. [Model registration and output budgets](../guide/agent.md#模型登记和输出预算)
+`shared/inference` contains the engine process protocol, model catalog, loading, cache, downloads, media and numerical adapter. Its `Runtime` opens one catalog and holds its directory lock until workers and downloads close. Server-only HTTP, authentication and sessions stay in `app/server`; common browser controls and contracts stay in `app/shared`. [Shared runtime](../../app/shared/inference/runtime.ts)
+
+### DSH engine adapter
+
+[`host/engine.ts`](../../app/plugins/host/engine.ts) registers `tyloinfer-engine` with DSH's LLM interface. It translates DSH messages, attachments, tools and streamed results into the existing shared model interface. Generation, cancellation and output limits reach the native engine without an HTTP request to TyloInfer Server. Loaded models and configured model nodes appear in the DSH model selector.
 
 ### Client RPC
 
-The [browser Client](#browser-client) uses the `/tyloinfer` DSH Connection RPC channel. The Host registers `core/read` and a fixed set of model, cache, download, Hub, and service actions. Only the owner principal can call these actions. The DSH Gateway owns native `/api` routing. [Bridge dispatch and validation](../../app/plugins/host/core-bridge.ts)
+The browser Client uses DSH's `/tyloinfer` RPC channel. [`host/rpc.ts`](../../app/plugins/host/rpc.ts) validates a fixed set of model, cache, download and Hub requests, checks the owner principal, and calls the shared model code directly. It enforces request and result size limits and operation deadlines. Model writes return the updated model; downloads retain their own IDs and progress.
 
-The Host takes the endpoint from provider settings and resolves its credential through DSH. It constructs each request from its allowlist, rejects redirects, enforces response limits, and checks replies for credential material. Model load, unload, and configuration return the updated Model. Downloads have their own IDs, state, and progress. [Model actions](../../app/plugins/host/model-actions.ts) · [Download actions](../../app/plugins/host/download-routes.ts)
+If a submitted write times out, the RPC returns `tyloinfer/outcome-unknown`. The Client requires the user to review refreshed state before repeating it. It never retries that write automatically. [Model review state](../../app/plugins/client/model-manager.ts)
 
-If a write has been submitted and its result cannot be confirmed, the bridge returns `tyloinfer/outcome-unknown`. The Client asks the user to review the current state before trying the write again. [Model review state](../../app/plugins/client/model-manager.ts)
+### Status and storage
 
-### Status
+`GET /tyloinfer/status` reports plugin readiness, model count, DSH settings namespaces and active Loader entries. The optional `connectionFile` stores the authenticated DSH browser entry URL for private local use.
 
-`GET /tyloinfer/status` reports whether the Server responds with an identity, the configured model count, DSH settings namespaces, and active Loader entries. The optional `connectionFile` stores the authenticated browser entry URL for private local use. [Host setup](../guide/agent.md#使用)
+Desktop Agent and Studio use the same existing model data directory. Only one process may open it at a time; close the other application before switching. CLI installations can choose a separate `TYLOINFER_DATA_DIR`. Agent does not start or package TyloInfer Server. Its package contains DSH's Node runtime, the plugin with shared model code, the native engine, the frozen numerical adapter and platform libraries.
 
 ## Browser Client
 
 The plugin adds seven inference pages to the DSH main slot. It preserves the native conversation, settings, navigation and React root. Product styles are scoped to the inference panel. React is provided by the Host.
 
-The Client uses the TypeScript Server resource API through a fixed Host RPC whitelist. It has no direct server credential or arbitrary HTTP transport.
+The Client sends validated management requests to the plugin through DSH RPC. It does not start an HTTP inference service.
 
 | Page | Resources and actions |
 | --- | --- |
-| Overview | Server identity, model state, request metrics and validated OpenAI/Anthropic endpoint addresses. |
-| Models | One model object owns files, status and configuration. Registration and directory discovery add models. Load, unload and configuration wait for the server result. Load planning estimates memory from the model. Deletion displays the server plan before using its token. |
-| Service | Listener, scoped-key metadata, model aliases, profiles, global model configuration and remote nodes. Credentials stay in the Host or server environment. |
-| Resources | Server capacity, native model status, runtime cache maintenance, filtered disk cache inventory and confirmed cache text reads. Disk cache removal is scoped to the selected model and namespace. |
+| Overview | Engine version, model state and request metrics. |
+| Models | One model object owns files, status and configuration. Registration and directory discovery add models. Load, unload and configuration wait for completion. Load planning estimates memory from the model. Deletion displays the deletion plan before using its token. |
+| Service | Model aliases, profiles, global model configuration and model nodes. Node credentials stay in the Host environment. |
+| Resources | Available resources, native model status, runtime cache maintenance, filtered disk cache inventory and confirmed cache text reads. Disk cache removal is scoped to the selected model and namespace. |
 | Downloads | Shared official/community repository browser, file/precision selection, documentation, source probing, verified reuse, directory settings and a dedicated Download queue. Cancel, retry and history removal target a Download. |
 | Analysis | Shared model component, expert precision and layer projection views; searchable tensor details. Precision averages are weighted by parameter counts. Missing metadata is not estimated or invented. |
 | Logs | Selected-model logs, request metrics, filtering, details, export and pausing updates. |
@@ -46,4 +54,4 @@ The build reads the product version from `app/package.json` and emits one lazy `
 
 The app TypeScript configuration checks the Client logic and tests, and compiles the Host and Server. Vite builds the Client TSX views. [TypeScript configuration](../../app/tsconfig.json) · [Plugin build](../../app/plugins/build.mts)
 
-Host/client tests cover route validation, owner checks, credential isolation, direct model results, uncertain writes, dedicated downloads and native shell mounting. These tests do not establish real-model inference, external Hub availability or visual acceptance in a running DSH/DS Bot installation.
+Host/client tests cover request validation, owner checks, direct stdio generation, cancellation, attachments, tool calls, uncertain writes, catalog locks, dedicated downloads and native shell mounting. These tests do not establish real-model inference, external Hub availability or visual acceptance in a running DSH/DS Bot installation.

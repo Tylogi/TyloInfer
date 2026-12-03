@@ -1,5 +1,6 @@
 import type { ChildProcess } from 'node:child_process';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
+import { engineEnvironment, packagedRuntime, usableProgram, type RuntimeLookup } from '../shared/desktop.ts';
 import type { Writable } from 'node:stream';
 import type { StudioConfig, StudioStatus } from '../web/shared/platform/studio.ts';
 
@@ -8,7 +9,6 @@ type ServerIdentity = NonNullable<StudioStatus['server']>;
 type ServerFetch = (url: string, init: RequestInit & { signal: AbortSignal }) => Promise<Response>;
 type ConfigStore = { fs: FileSystem; dataDir: string };
 type ResourcePaths = { execPath: string; resourceDir: string };
-type RuntimeLookup = ResourcePaths & { fs: FileSystem; platform: NodeJS.Platform; development?: boolean };
 
 interface StudioState {
   lock: ReturnType<typeof createLock>;
@@ -36,12 +36,6 @@ export const CONFIG_FILE = 'studio.json';
 export const LOG_FILE = 'tyloinfer-server.log';
 export const LOG_ROTATE_BYTES = 16 * 1024 * 1024;
 
-export function coreDataDir(app: { getPath(name: 'appData' | 'home'): string }, platform = process.platform, env = process.env) {
-  const appId = 'com.tylogi.tyloinfer';
-  if (platform === 'win32') return join(env.LOCALAPPDATA || join(dirname(app.getPath('appData')), 'Local'), appId);
-  if (platform === 'darwin') return join(app.getPath('appData'), appId);
-  return join(env.XDG_DATA_HOME || join(app.getPath('home'), '.local', 'share'), appId);
-}
 const STARTUP_POLL_ATTEMPTS = 3600;
 const STARTUP_POLL_MS = 500;
 
@@ -174,21 +168,6 @@ export async function probeServer(fetchImpl: ServerFetch, baseUrl: string, { tim
   return server;
 }
 
-function dirnameOf(value: string) {
-  const index = Math.max(value.lastIndexOf('/'), value.lastIndexOf('\\'));
-  return index <= 0 ? value : value.slice(0, index);
-}
-
-function usableProgram({ fs }: { fs: FileSystem }, candidate: string, execPath: string) {
-  let real;
-  try {
-    real = fs.realpathSync(candidate);
-    if (!fs.statSync(real).isFile()) return false;
-  } catch { return false; }
-  try { return real !== fs.realpathSync(execPath); }
-  catch { return true; } // execPath unresolvable: nothing to compare against
-}
-
 export function resolveServerProgram({ fs, platform, execPath, resourceDir, development = false }: RuntimeLookup) {
   const suffix = platform === 'win32' ? '.exe' : '';
   const directory = `${resourceDir}/tyloinfer-server`;
@@ -201,43 +180,6 @@ export function resolveServerProgram({ fs, platform, execPath, resourceDir, deve
   const source = `${resourceDir}/server/main.ts`;
   if (development && fs.existsSync(source)) return { program: `node${suffix}`, entry: source };
   throw new Error('The package is missing TyloInfer Server, its Node runtime, or its model adapter.');
-}
-
-export function packagedRuntime({ fs, platform, execPath, resourceDir, development = false }: RuntimeLookup) {
-  const names = platform === 'darwin' ? ['mfq-decode-metal']
-    : platform === 'win32' ? ['mfq-runtime.exe'] : ['mfq-runtime'];
-  // Windows keeps mfq-runtime.exe next to its CUDA/PyTorch/MSVC DLLs in
-  // <resources>/runtime; macOS ships mfq-decode-metal beside the executable.
-  const directories = [`${resourceDir}/runtime`, resourceDir];
-  if (execPath) directories.unshift(dirnameOf(execPath));
-  if (development) {
-    const build = join(resourceDir, '..', 'build');
-    directories.push(platform === 'darwin' ? join(build, 'metal') : build);
-  }
-  for (const directory of directories) {
-    for (const name of names) {
-      const path = join(directory, name);
-      if (usableProgram({ fs }, path, execPath)) return path;
-    }
-  }
-  return null;
-}
-
-export function serverEnvironment({ fs, platform, pathSeparator, baseEnv, resourceDir, execPath, runtimePath }:
-  Omit<RuntimeLookup, 'development'> & { pathSeparator: string; baseEnv: NodeJS.ProcessEnv; runtimePath: string | null }) {
-  const env = { ...baseEnv };
-  if (platform === 'win32' && runtimePath) {
-    const dllDir = dirnameOf(runtimePath);
-    const pathKey = Object.keys(env).find(key => key.toUpperCase() === 'PATH') ?? 'PATH';
-    env[pathKey] = [dllDir, env[pathKey]].filter(Boolean).join(pathSeparator);
-  }
-  const metallib = `${resourceDir}/mlx.metallib`;
-  if (fs.existsSync(metallib)) env.TYLOINFER_MLX_METALLIB = metallib;
-  if (platform === 'darwin' && execPath) {
-    const library = `${dirnameOf(dirnameOf(execPath))}/Frameworks/libmfq_avfoundation_video.dylib`;
-    if (fs.existsSync(library)) env.TYLOINFER_AVFOUNDATION_VIDEO_LIBRARY = library;
-  }
-  return env;
 }
 
 export function createLock() {
@@ -339,18 +281,15 @@ export async function studioFetchJson(
   return response;
 }
 
-export function startLocal(deps: CoreDependencies, config: StudioConfig, options?: { agent?: false; signal?: AbortSignal }): Promise<StudioStatus>;
-export function startLocal(deps: CoreDependencies, config: StudioConfig, options: { agent: true; signal?: AbortSignal }): Promise<void>;
 export async function startLocal(
-  deps: CoreDependencies, config: StudioConfig, { agent = false, signal }: { agent?: boolean; signal?: AbortSignal } = {},
-): Promise<StudioStatus | void> {
+  deps: CoreDependencies, config: StudioConfig, { signal }: { signal?: AbortSignal } = {},
+): Promise<StudioStatus> {
   const { fs, state, spawn, fetchImpl, expectedVersion, paths, platform } = deps;
   reapExitedServer(state);
   const url = localServiceUrl(config);
   signal?.throwIfAborted();
   const existing = await probeServer(fetchImpl, url, { timeoutMs: 500, expectedVersion });
   if (existing) {
-    if (agent) return;
     if (!ownsServer(state, existing)) {
       throw new Error('An independently managed TyloInfer Server is already running. Connect to it explicitly, or stop it before starting Studio\u2019s backend.');
     }
@@ -379,7 +318,7 @@ export async function startLocal(
   if (deps.origin) args.push('--origin', deps.origin);
   const runtime = packagedRuntime({ fs, platform, ...paths, development: deps.development });
   if (runtime) args.push('--runtime', runtime);
-  const env = serverEnvironment({
+  const env = engineEnvironment({
     fs, platform, pathSeparator: deps.pathSeparator || ':', baseEnv: deps.env,
     resourceDir: paths.resourceDir, execPath: paths.execPath, runtimePath: runtime,
   });
@@ -407,9 +346,8 @@ export async function startLocal(
   });
 
   const pollMs = deps.startupPollMs ?? STARTUP_POLL_MS;
-  const deadline = agent ? Date.now() + 30_000 : Infinity;
   try {
-    for (let attempt = 0; attempt < STARTUP_POLL_ATTEMPTS && Date.now() < deadline; attempt += 1) {
+    for (let attempt = 0; attempt < STARTUP_POLL_ATTEMPTS; attempt += 1) {
       await sleep(pollMs);
       signal?.throwIfAborted();
       if (state.startupError) throw new Error(state.startupError);
@@ -421,11 +359,10 @@ export async function startLocal(
         if (!ownsServer(state, server)) {
           throw new Error('Another server appeared on the port during startup. Studio did not connect to it.');
         }
-        return agent ? undefined : statusFor(deps, config);
+        return statusFor(deps, config);
       }
     }
-    const wait = agent ? '30 seconds' : '30 minutes';
-    throw new Error(startupFailure({ fs }, logPath, logOffset, `TyloInfer Server did not become ready within ${wait}.`));
+    throw new Error(startupFailure({ fs }, logPath, logOffset, `TyloInfer Server did not become ready within 30 minutes.`));
   } catch (error) {
     releaseServer(state, child.pid);
     if (state.serverChild === child) { state.serverChild = null; state.serverExited = null; }

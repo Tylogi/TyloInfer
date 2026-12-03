@@ -1,6 +1,6 @@
 # TypeScript Server 架构
 
-TypeScript Server 使用独立数据库，并直接启动 C++ 引擎。它通过私有 Python 进程完成模型相关的数值适配。[服务入口](../../app/server/main.ts) · [原生传输](runtime.md#transport-and-request-lifecycle) · [启动说明](../guide/server.md)
+TypeScript Server 使用 `shared/inference` 中的数据库和模型代码，并直接启动 C++ 引擎。它通过私有 Python 进程完成模型相关的数值适配。[服务入口](../../app/server/main.ts) · [原生传输](runtime.md#transport-and-request-lifecycle) · [启动说明](../guide/server.md)
 
 ## 1. 设计决定
 
@@ -155,6 +155,6 @@ Node.js 24.22.3 或更新的 Node 24 运行 TS Server。SQLite 使用 `node:sqli
 
 独立启动默认使用 `~/.tyloinfer-ts`。桌面使用原应用数据根目录下的新 `ts` 子目录。`owner.sqlite` 持有操作系统文件锁，进程退出时由 SQLite 释放。`server.sqlite` 保存新业务数据。
 
-Studio 通过资源接口管理会话和语音组件。Agent 插件通过 Host 访问模型、下载和服务配置接口。
+Studio 通过 Server 的资源接口管理会话和语音组件。Agent 插件直接调用 `shared/inference` 中的模型和下载代码，不经过 Server。
 
 验证分开记录：新 Server 的自动测试覆盖协议、事务、取消、路径、恢复和权限；浏览器测试覆盖现有管理页面；Electron 的 Node.js 测试覆盖桌面进程接线。真实 GPU 推理、真实语音权重、跨平台发行包仍需在对应环境验收。模拟引擎通过不能替代硬件验收。

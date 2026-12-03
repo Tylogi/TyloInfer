@@ -17,6 +17,9 @@ importers:
       '@deepseek-ai/dsh-base':
         specifier: 0.2.3-alpha.3
         version: 0.2.3-alpha.3(aff15703c8ea8312764f1993491c041d)
+      '@deepseek-ai/dsh-llm':
+        specifier: 0.2.3-alpha.3
+        version: 0.2.3-alpha.3(@deepseek-ai/cordis@4.2.0-alpha.2)(@deepseek-ai/dsh-error@0.2.3-alpha.3(@deepseek-ai/cordis@4.2.0-alpha.2))
       '@deepseek-ai/dsh-web-app':
         specifier: 0.2.3-alpha.3
         version: 0.2.3-alpha.3(8def4274ae7036fdc6346b6369081c5b)

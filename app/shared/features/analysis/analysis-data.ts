@@ -1,4 +1,4 @@
-import type { ModelAnalysisExpert, ModelAnalysisTensor } from '../../../server/models/types';
+import type { ModelAnalysisExpert, ModelAnalysisTensor } from '../../inference/models/types';
 export interface Precision { parameters:number; weightedBits:number; bytes:number; bitsPerWeight:number }
 function add(current:Precision|undefined, parameters:number, bits:number|null|undefined, bytes:number|undefined):Precision|undefined {
   if (!(parameters>0) || !Number.isFinite(parameters) || bits == null || !Number.isFinite(bits) || bits<0) return current;

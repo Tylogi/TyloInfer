@@ -5,8 +5,8 @@ import type {
   Message,
   ToolCall,
   Usage,
-} from "../types.ts";
-import type { Models } from "../models/models.ts";
+} from "../../shared/inference/types.ts";
+import type { Models } from "../../shared/inference/models/models.ts";
 import type { Sessions } from "../sessions/sessions.ts";
 import { HttpRequest } from "./http.ts";
 import {
@@ -16,7 +16,7 @@ import {
   object,
   string,
 } from "./validation.ts";
-import { errorMessage, ServerError } from "../errors.ts";
+import { errorMessage, ServerError } from "../../shared/inference/errors.ts";
 
 export class GenerationResult {
   readonly message: Message = { role: "assistant", content: "" };

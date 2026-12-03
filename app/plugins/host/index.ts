@@ -1,121 +1,48 @@
 import { readFileSync, writeFileSync } from 'node:fs';
-import { createHash } from 'node:crypto';
-import { AsyncLocalStorage } from 'node:async_hooks';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import z from '@deepseek-ai/schemastery';
-import { createCoreBridge, readJson } from './core-bridge.js';
+import { Runtime } from '../../shared/inference/runtime.ts';
+import { EngineAdapter, PROVIDER } from './engine.ts';
+import { createRpcHandler } from './rpc.ts';
 
-// Cordis 4.1 declares FiberState.ACTIVE as a compile-time enum, not a JS export.
+// Cordis declares FiberState.ACTIVE as a compile-time enum, not a JS export.
 const ACTIVE_STATE = 2;
 const manifest = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
 const runtimeVersion = process.env.TYLOINFER_DSH_VERSION;
 const dshVersion = typeof runtimeVersion === 'string' && /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(runtimeVersion) ? runtimeVersion : null;
 
-// shortcut: ctx is the official Cordis context; type it when the bundle declares the Cordis package as a dependency.
-interface HostConfig { provider: string; connectionFile: string; requestTimeoutMs: number; maintenanceTimeoutMs: number }
-
+interface HostConfig { connectionFile: string; requestTimeoutMs: number; maintenanceTimeoutMs: number }
 export const name = 'tyloinfer-host';
-export const inject = ['settings', 'webServer', 'connection', 'loader'];
+export const inject = ['settings', 'webServer', 'connection', 'loader', 'llm'];
 export const Config = z.object({
-  provider: z.string().default('tyloinfer'),
   connectionFile: z.string().default(''),
   requestTimeoutMs: z.natural().min(1).max(300000).default(5000),
   maintenanceTimeoutMs: z.natural().min(1).max(300000).default(300000),
 });
 
-export function apply(ctx: any, config: HostConfig) {
-  const providerSettings = () => ctx.settings.describe({ redactSecrets: true }).find((row: any) => row.ns === 'llm-pi-ai');
-  const provider = () => providerSettings()?.value?.providers?.[config.provider];
-  const outputBudget = new AsyncLocalStorage<{ model?: string; maxTokens?: number }>();
-  async function* withOutputBudget(request: { model?: string; maxTokens?: number }, next: () => AsyncIterable<any>): AsyncGenerator<any> {
-    const iterator = outputBudget.run(request, () => next()[Symbol.asyncIterator]());
-    let settled = false;
-    try {
-      while (true) {
-        const item = await outputBudget.run(request, () => iterator.next());
-        if (item.done) {
-          settled = true;
-          return;
-        }
-        yield item.value;
-      }
-    } finally {
-      if (!settled) await outputBudget.run(request, () => iterator.return?.());
-    }
-  }
-  ctx.effect(() => ctx.on('llm/stream', (options: any, next: any) => {
-    if (options.provider !== config.provider) return next();
-    return withOutputBudget({ model: options.model, maxTokens: options.maxTokens }, next);
+// shortcut: ctx is the official Cordis context; type it when Cordis becomes a direct dependency.
+export async function apply(ctx: any, config: HostConfig) {
+  const runtime = await Runtime.open({
+    directory: process.env.TYLOINFER_DATA_DIR || join(homedir(), '.tyloinfer-ts'),
+    executable: process.env.TYLOINFER_RUNTIME,
+  });
+  ctx.effect(() => () => runtime.close());
+  ctx.llm.registerAdapter([PROVIDER], new EngineAdapter(runtime.models, async (ref, signal) => {
+    const attachments = ctx.get('attachments');
+    if (!attachments) throw new Error('Image input requires the attachment service');
+    return attachments.readImage(ref, signal);
   }));
-  ctx.effect(() => ctx.on('llm-pi-ai/request-headers', (request: any, _headers: any, next: any) => {
-    const headers = next();
-    if (request.provider !== config.provider) return headers;
-    const selected = provider();
-    if (!selected?.baseURL || selected.api !== 'openai-completions') return headers;
-    let target;
-    try {
-      target = new URL(selected.baseURL);
-      const endpoint = new URL(request.baseURL);
-      if (!['http:', 'https:'].includes(target.protocol) ||
-          target.username || target.password || target.search || target.hash ||
-          target.href.replace(/\/$/, '') !== endpoint.href.replace(/\/$/, '')) return headers;
-    } catch { return headers; }
-
-    const call = outputBudget.getStore();
-    if (call && call.model === request.model) {
-      const savedLimit = selected.models?.find((model: any) => model.id === request.model)?.maxTokens;
-      const limit = call.maxTokens ?? savedLimit;
-      if (limit === undefined || Number.isSafeInteger(limit) && limit >= 1 && limit <= 2147483647) {
-        // Keep the request's limit across pi-ai's approximate context clamp.
-        headers.set('x-tyloinfer-output-budget', limit === undefined ? 'default' : String(limit));
-      }
-    }
-
-    // pi-ai requires an authentication header even for an unauthenticated OpenAI-compatible server.
-    if (['127.0.0.1', '[::1]', 'localhost'].includes(target.hostname) && !selected.apiKeyEnv &&
-        !headers.get('authorization')?.trim() && !headers.get('cf-aig-authorization')?.trim()) {
-      headers.set('authorization', 'TyloInfer-Local');
-    }
-    return headers;
-  }));
-  const matchesProvider = (left: any, right: any) => left?.baseURL === right.baseURL && left?.apiKeyEnv === right.apiKeyEnv;
   const lifetime = new AbortController();
   let discoveryTimer: ReturnType<typeof setTimeout> | undefined;
   let discoveryRunning = false;
   let discoveryRequested = false;
   async function syncProviderModels() {
-    const selected = provider();
-    if (!selected?.baseURL || !ctx.settings.writable) return;
-    const root = new URL(selected.baseURL);
-    if (!['http:', 'https:'].includes(root.protocol) || root.username || root.password || root.search || root.hash) return;
-    const prefix = root.pathname.replace(/\/v1\/?$/, '').replace(/\/$/, '');
-    const credential = selected.apiKeyEnv ? (await ctx.get('credentials')?.resolve(selected.apiKeyEnv))?.value : '';
-    if (selected.apiKeyEnv && !credential) return;
-    const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(config.maintenanceTimeoutMs)]);
-    async function read(route: string) {
-      const url = new URL(root);
-      url.pathname = prefix + route;
-      const headers = credential ? { Authorization: 'Bearer ' + credential } : undefined;
-      const response = await fetch(url, { headers, signal, redirect: 'error' });
-      if (!response.ok) throw new Error('TyloInfer discovery is unavailable');
-      return readJson(response, credential, 4 * 1024 * 1024);
-    }
-    const listing = await read('/api/models');
-    const validId = (id: any) => typeof id === 'string' && id.trim() && !/[\x00-\x1f\x7f]/.test(id);
-    if (!Array.isArray(listing?.models) || listing.models.some((model: any) => !validId(model?.id))) return;
-    const ids = [...new Set<string>(listing.models.filter((model: any) => model.state === 'loaded' || model.source === 'remote').map((model: any) => model.id))];
-    const current = providerSettings();
-    const currentProvider = current?.value?.providers?.[config.provider];
-    if (lifetime.signal.aborted || !matchesProvider(currentProvider, selected)) return;
-    const previous = Array.isArray(currentProvider.models) ? currentProvider.models : [];
-    if (ids.length !== previous.length || ids.some((id, index) => id !== previous[index]?.id)) {
-      const existing = new Map(previous.map((model: any) => [model.id, model]));
-      await ctx.settings.mutate(current.ns, [{ op: 'set', path: ['providers', config.provider, 'models'],
-        value: ids.map(id => existing.get(id) ?? { id }) }], current.revision);
-    }
-    const defaultModel = ctx.get('agentDefaultModel');
-    const selection = defaultModel?.currentSelection();
-    if (!lifetime.signal.aborted && ids.length && selection?.provider === config.provider && !selection.model) {
-      await defaultModel.saveSelection({ provider: config.provider, model: ids[0] });
+    const available = (await runtime.models.list()).filter(model => model.state === 'loaded' || model.source === 'remote');
+    const defaults = ctx.get('agentDefaultModel');
+    const selection = defaults?.currentSelection();
+    if (available.length && selection?.provider === PROVIDER && !selection.model) {
+      await defaults.saveSelection({ provider: PROVIDER, model: available[0]!.id });
     }
   }
   function scheduleDiscovery(delay = 0) {
@@ -136,67 +63,18 @@ export function apply(ctx: any, config: HostConfig) {
     }, delay);
   }
   ctx.effect(() => () => { lifetime.abort(); clearTimeout(discoveryTimer); });
-  void ctx.loader.await().then(() => scheduleDiscovery());
-  async function prepareProviderUpdate(previous: any, { baseURL, apiKey }: { baseURL?: string; apiKey?: string }) {
-    if (!ctx.settings.writable || !matchesProvider(provider(), previous)) throw new Error('Core provider configuration cannot be updated');
-    const patch: Record<string, any> = {};
-    if (baseURL) patch.baseURL = baseURL;
-    const credentials = ctx.get('credentials');
-    if (apiKey) {
-      const digest = createHash('sha256').update(config.provider).digest('hex').slice(0, 16).toUpperCase();
-      const prefix = 'TYLOINFER_CORE_KEY_' + digest;
-      patch.apiKeyEnv = previous.apiKeyEnv === prefix + '_A' ? prefix + '_B' : prefix + '_A';
-      await credentials.set(patch.apiKeyEnv, apiKey);
-    }
-    return {
-      async commit() {
-        const current = providerSettings();
-        if (!matchesProvider(current?.value?.providers?.[config.provider], previous)) throw new Error('Core provider configuration changed');
-        await ctx.settings.mutate(current.ns, Object.entries(patch).map(([field, value]) => ({
-          op: 'set', path: ['providers', config.provider, field], value,
-        })), current.revision);
-      },
-      async discard() {
-        if (patch.apiKeyEnv && provider()?.apiKeyEnv !== patch.apiKeyEnv) await credentials.unset(patch.apiKeyEnv);
-      },
-    };
-  }
-  const status = async () => {
-    const selected = provider();
-    let core: { connected: boolean; reason: string | null } = { connected: false, reason: 'provider_not_configured' };
-    if (selected?.baseURL) {
-      try {
-        const base = new URL(selected.baseURL);
-        if (!['http:', 'https:'].includes(base.protocol) || base.username || base.password) throw new Error('endpoint');
-        base.pathname = base.pathname.replace(/\/v1\/?$/, '').replace(/\/$/, '') + '/api/server';
-        base.search = base.hash = '';
-        const headers: Record<string, string> = {};
-        if (selected.apiKeyEnv) {
-          const credential = await ctx.get('credentials')?.resolve(selected.apiKeyEnv);
-          if (credential?.value) headers.Authorization = 'Bearer ' + credential.value;
-        }
-        const response = await fetch(base, { headers, signal: AbortSignal.timeout(3000), redirect: 'error' });
-        const health: any = response.ok ? await response.json() : null;
-        core = { connected: response.ok && typeof health?.id === 'string' && typeof health?.version === 'string', reason: response.ok ? null : 'core_unavailable' };
-      } catch { core = { connected: false, reason: 'core_unavailable' }; }
-    }
-    const entries = [...ctx.loader.entries()].map((entry: any) => ({ id: entry.options.id, active: entry.fiber?.state === ACTIVE_STATE }));
-    return { plugin: manifest.name, version: manifest.version, dsh_compatibility: manifest.engines.dsh, dsh_version: dshVersion,
-      core, provider: config.provider, configured_models: selected?.models?.length ?? 0,
-      settings_namespaces: ctx.settings.describe({ redactSecrets: true }).map((row: any) => row.ns),
-      entries };
-  };
-  const bridge = createCoreBridge({
-    getProvider: provider,
-    resolveCredential: (reference: string) => ctx.get('credentials')?.resolve(reference),
-    prepareProviderUpdate,
-    timeoutMs: config.requestTimeoutMs,
-    maintenanceTimeoutMs: config.maintenanceTimeoutMs,
+  void ctx.loader.await().then(() => scheduleDiscovery()).catch((error: Error) => ctx.logger.error(error));
+  const status = async () => ({
+    plugin: manifest.name, version: manifest.version, dsh_compatibility: manifest.engines.dsh, dsh_version: dshVersion,
+    core: { connected: true, reason: null }, provider: PROVIDER, configured_models: (await runtime.models.list()).length,
+    settings_namespaces: ctx.settings.describe({ redactSecrets: true }).map((row: any) => row.ns),
+    entries: [...ctx.loader.entries()].map((entry: any) => ({ id: entry.options.id, active: entry.fiber?.state === ACTIVE_STATE })),
   });
+  const invoke = createRpcHandler(runtime, manifest.version, config.requestTimeoutMs, config.maintenanceTimeoutMs);
   ctx.effect(() => ctx.connection.rpc.handle('/tyloinfer', async (endpoint: string, payload: any, signal: AbortSignal, peer: any) => {
-    const result = await bridge(endpoint, payload, signal, peer);
+    const result = await invoke(endpoint, payload, signal, peer);
     if (!result.ok) return result;
-    if (endpoint.startsWith('models/') || endpoint.startsWith('aliases/') || endpoint.startsWith('nodes/') || endpoint === 'server/listener') {
+    if (endpoint.startsWith('models/') || endpoint.startsWith('aliases/') || endpoint.startsWith('nodes/')) {
       scheduleDiscovery();
     }
     return result;

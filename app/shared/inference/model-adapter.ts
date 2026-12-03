@@ -15,7 +15,7 @@ import type {
 import type { CacheProfile, NativeRuntimeStatus } from "./models/types.ts";
 import type { Hardware } from "./hardware.ts";
 
-const pythonRoot = new URL(import.meta.url.endsWith(".ts") ? "../python/" : "../../python/", import.meta.url);
+const pythonRoot = new URL(import.meta.url.endsWith(".ts") ? "../../python/" : "../../../python/", import.meta.url);
 const workerPath = fileURLToPath(new URL("adapters/model_worker.py", pythonRoot));
 const localPython = fileURLToPath(
   new URL(process.platform === "win32" ? ".venv/Scripts/python.exe" : ".venv/bin/python", pythonRoot),

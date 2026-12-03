@@ -5,8 +5,8 @@ import {
   timingSafeEqual,
 } from "node:crypto";
 import type { IncomingMessage } from "node:http";
-import type { Database } from "../db/database.ts";
-import { ServerError } from "../errors.ts";
+import type { Database } from "../../shared/inference/db/database.ts";
+import { ServerError } from "../../shared/inference/errors.ts";
 
 export const SCOPES = [
   "models:read",

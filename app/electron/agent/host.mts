@@ -7,28 +7,25 @@ const prefix = 'tyloinfer-agent ready: ';
 
 interface HostReady {
   url: URL;
-  corePort: number | null;
 }
 
 export function readyMessage(line: string): HostReady | undefined {
   if (!line.startsWith(prefix)) return;
-  let message: { url?: unknown; core_port?: unknown } | null;
+  let message: { url?: unknown } | null;
   try { message = JSON.parse(line.slice(prefix.length)); } catch { return; }
   const announcement = message?.url;
-  const corePort = message?.core_port ?? null;
-  if (typeof announcement !== 'string' ||
-      (corePort !== null && (typeof corePort !== 'number' || !Number.isInteger(corePort) || corePort < 1 || corePort > 65535))) return;
+  if (typeof announcement !== 'string') return;
   if (announcement !== announcement.trim() || !/^http:\/\/127\.0\.0\.1:\d{1,5}\/\?[^\s#]+$/.test(announcement)) return;
   const url = URL.parse(announcement);
-  if (url?.port && url.port !== '0' && url.searchParams.size === 1 && url.searchParams.get('token')) return { url, corePort };
+  if (url?.port && url.port !== '0' && url.searchParams.size === 1 && url.searchParams.get('token')) return { url };
 }
 
-export function startHost(runtime: string, home: string, workspace: string) {
+export function startHost(runtime: string, home: string, workspace: string, baseEnv: NodeJS.ProcessEnv = process.env) {
   mkdirSync(home, { recursive: true });
   const windows = process.platform === 'win32';
-  const env = Object.fromEntries(Object.entries(process.env)
+  const env = Object.fromEntries(Object.entries(baseEnv)
     .filter(([key]) => !['PATH', 'NODE_PATH', 'NODE_OPTIONS', 'DSH_HOME'].includes(key.toUpperCase())));
-  const inheritedPath = process.env.PATH;
+  const inheritedPath = Object.entries(baseEnv).find(([key]) => key.toUpperCase() === 'PATH')?.[1];
   env.PATH = inheritedPath ? runtime + delimiter + inheritedPath : runtime;
   env.DSH_HOME = home;
   const diagnostics = openSync(join(home, 'agent-startup.log'), 'w', 0o600);

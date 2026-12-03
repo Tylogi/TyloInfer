@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { KvBudget } from '../models/kv-budget.ts';
-import { LoadPlanner } from '../models/load-plan.ts';
-import type { CacheProfile } from '../models/types.ts';
-import type { Hardware } from '../hardware.ts';
+import { KvBudget } from '../../shared/inference/models/kv-budget.ts';
+import { LoadPlanner } from '../../shared/inference/models/load-plan.ts';
+import type { CacheProfile } from '../../shared/inference/models/types.ts';
+import type { Hardware } from '../../shared/inference/hardware.ts';
 
 const profile: CacheProfile = {
   max_context: 65536,

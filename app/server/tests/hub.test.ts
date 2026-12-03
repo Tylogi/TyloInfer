@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { Database } from '../db/database.ts';
-import { Hub } from '../models/hub.ts';
+import { Database } from '../../shared/inference/db/database.ts';
+import { Hub } from '../../shared/inference/models/hub.ts';
 
 const sha = 'a'.repeat(64);
 const commit = 'b'.repeat(40);

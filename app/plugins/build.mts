@@ -1,6 +1,6 @@
 import { build } from 'vite';
 import postcss from 'postcss';
-import { copyFile, cp, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { copyFile, cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import app from '../package.json' with { type: 'json' };
 
@@ -13,10 +13,9 @@ const productVersion = app.version;
 const manifest = {
   name: '@tyloinfer/dsh-plugin', version: productVersion, type: 'module', private: true,
   license: 'Apache-2.0', engines: { dsh: app.dependencies['@deepseek-ai/dsh'], node: app.engines.node },
-  dependencies: { '@deepseek-ai/schemastery': app.dependencies['@deepseek-ai/schemastery'] },
+  dependencies: Object.fromEntries((['@deepseek-ai/schemastery', '@deepseek-ai/dsh-llm', 'fflate', 'pdfjs-dist', 'saxes'] as const).map(name => [name, app.dependencies[name]])),
   exports: { '.': { types: './lib/host/index.d.ts', default: './lib/host/index.js' },
-    './client': './lib/client.js', './locale/*.json': './host/locale/*.json', './package.json': './package.json',
-    ...(dsbot ? { './bridge': './lib/host/index.js' } : {}) },
+    './client': './lib/client.js', './locale/*.json': './host/locale/*.json', './package.json': './package.json' },
   dsh: {
   "bundle": {
     "patch": "./cordis.patch.yml"
@@ -79,11 +78,13 @@ const result = await build({ configFile: false, root, logLevel: 'error', plugins
 const outputs = Array.isArray(result) ? result : [result];
 const chunks = outputs.flatMap((item) => item.output).filter((item) => item.type === 'chunk');
 if (chunks.length !== 1) throw new Error('Expected one self-contained Client factory');
+await rm(output, { recursive: true, force: true });
 await mkdir(new URL('lib/', output), { recursive: true });
 const portal = dsbot ? "const createDSBotPortal = require('react-dom').createPortal;\n" : '';
 await writeFile(new URL(manifest.exports['./client'], output), `window.__ModuleLoader__.load({ id: ${JSON.stringify(manifest.name)}, factory(require) {\nconst React = require('react');\n${portal}${chunks[0].code}\nreturn TyloInferClient;\n} });\n`);
 
 await cp(new URL('../dist/plugins/host/', import.meta.url), new URL('lib/host/', output), { recursive: true });
+await cp(new URL('../dist/shared/inference/', import.meta.url), new URL('shared/inference/', output), { recursive: true });
 await cp(new URL('./host/locale/', import.meta.url), new URL('host/locale/', output), { recursive: true });
 await copyFile(new URL(dsbot ? 'dsbot.patch.yml' : 'cordis.patch.yml', import.meta.url), new URL('cordis.patch.yml', output));
 await writeFile(new URL('package.json', output), JSON.stringify(manifest, null, 2) + '\n');

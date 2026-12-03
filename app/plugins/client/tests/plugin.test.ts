@@ -50,7 +50,7 @@ test('DSBot build adds a native panel without replacing the existing shell', { s
   const patch = await readFile(new URL(manifest.dsh.bundle.patch, output), 'utf8');
   assert.match(patch, /name: '@tyloinfer\/dsh-plugin'/);
   assert.doesNotMatch(patch, /agent-default-model|connectionFile/);
-  await readFile(new URL(manifest.exports['./bridge'], output), 'utf8');
+  await readFile(new URL(manifest.exports['.'].default, output), 'utf8');
   const source = await readFile(new URL(manifest.exports['./client'], output), 'utf8');
   const scope = harness(undefined, source);
   try {
@@ -160,7 +160,7 @@ test('keeps all seven restored page structures inside the native main slot', () 
   const scope = harness();
   try {
     const row = scope.registrations.find((row: any) => row.options.name === 'main');
-    const expected = { overview: 'Inference service', models: 'Filter models', service: 'Server connection', resources: 'Server capacity', downloads: 'model-browser-tabs', analysis: 'Analyze model', logs: 'Model logs' };
+    const expected = { overview: 'Inference engine', models: 'Filter models', service: 'Model aliases', resources: 'Available resources', downloads: 'model-browser-tabs', analysis: 'Analyze model', logs: 'Model logs' };
     for (const [view, marker] of Object.entries(expected)) {
       const state = { models: [], loading: false, pending: null, uncertainty: null, error: null };
       const markup = renderToStaticMarkup(React.createElement(row.Component, { t: (key: any) => key, useSelection: (selector: any) => selector(view), useModelState: (selector: any) => selector(state), ...row.options.inject() }));

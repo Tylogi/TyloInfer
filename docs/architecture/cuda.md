@@ -102,7 +102,7 @@ FP16 remains their default precision.
 The load planner reserves VRAM for the indexer and a fraction of raw KV.
 Unused KV capacity can hold extra experts, which are evicted as KV grows.
 VRAM and RAM tiers exchange cold rows without retaining a full duplicate in RAM.
-The planner checks SSD capacity on the cache volume before admission. [Load planning](server.md#6-下载与模型操作) · [KV budget formulas](../../app/server/models/kv-budget.ts)
+The planner checks SSD capacity on the cache volume before admission. [Load planning](server.md#6-下载与模型操作) · [KV budget formulas](../../app/shared/inference/models/kv-budget.ts)
 
 Indexer rows, pooled index keys, recurrent state and compute scratch remain on
 the GPU. Capacity admission accounts for dense weights, the minimum expert

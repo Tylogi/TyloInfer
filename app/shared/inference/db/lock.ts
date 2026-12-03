@@ -19,7 +19,7 @@ export class DirectoryLock {
         throw new ServerError(
           409,
           "data_directory_locked",
-          "Another Server owns this data directory",
+          "Another TyloInfer process owns this data directory; close it before opening the local runtime",
         );
       throw error;
     }

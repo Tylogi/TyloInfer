@@ -12,19 +12,18 @@ import { resolve, sep, extname } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { WebSocketServer, WebSocket } from "ws";
 import type { Duplex } from "node:stream";
-import type { Database } from "../db/database.ts";
-import { ServerError } from "../errors.ts";
-import type { Models } from "../models/models.ts";
-import type { LoadOptions } from "../models/model.ts";
-import type { Downloads } from "../models/downloads/index.ts";
-import type { DownloadInput } from "../models/downloads/types.ts";
-import type { Hub, HubProvider } from "../models/hub.ts";
+import type { Database } from "../../shared/inference/db/database.ts";
+import { ServerError } from "../../shared/inference/errors.ts";
+import type { Models } from "../../shared/inference/models/models.ts";
+import type { LoadOptions } from "../../shared/inference/models/model.ts";
+import type { Downloads } from "../../shared/inference/models/downloads/index.ts";
+import type { Hub, HubProvider } from "../../shared/inference/models/hub.ts";
 import type { Sessions } from "../sessions/sessions.ts";
 import type { SessionArchive } from "../sessions/types.ts";
-import type { Media } from "../media/media.ts";
-import type { Voice } from "../voice.ts";
-import type { Hardware } from "../hardware.ts";
-import type { CacheQuery } from "../models/types.ts";
+import type { Media } from "../../shared/inference/media/media.ts";
+import type { Voice } from "../../shared/inference/voice.ts";
+import type { Hardware } from "../../shared/inference/hardware.ts";
+import type { CacheQuery } from "../../shared/inference/models/types.ts";
 import { Auth, type Scope } from "./auth.ts";
 import { HttpRequest } from "./http.ts";
 import { GenerationController } from "./generation.ts";
@@ -1347,7 +1346,7 @@ export class Api {
     return value;
   }
 
-  private async downloadInput(http: HttpRequest): Promise<DownloadInput> {
+  private async downloadInput(http: HttpRequest) {
     const body = object(await http.json(), [
       "provider",
       "repository",
@@ -1361,31 +1360,11 @@ export class Api {
       body.revision === undefined
         ? undefined
         : string(body.revision, "revision");
-    let files = await this.#options.hub.files(provider, repository, revision);
-    if (body.files !== undefined) {
-      if (
-        !Array.isArray(body.files) ||
-        body.files.some((value) => typeof value !== "string")
-      )
-        throw new ServerError(
-          400,
-          "invalid_files",
-          "files must be an array of repository paths",
-        );
-      const selected = new Set(body.files as string[]);
-      files = files.filter((file) => selected.has(file.path));
-      if (files.length !== selected.size)
-        throw new ServerError(
-          404,
-          "file_not_found",
-          "A selected repository file does not exist",
-        );
-    }
-    return {
+    return this.#options.hub.downloadInput({
+      provider, repository, revision,
       directory: string(body.directory, "directory"),
-      files,
-      source: { provider, repository, revision },
-    };
+      files: body.files as string[] | undefined,
+    });
   }
 
   private async closeContexts(

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { ModelAnalysis, ModelAnalysisExpert, ModelAnalysisGraph, ModelAnalysisTensor } from '../../../server/models/types';
+import type { ModelAnalysis, ModelAnalysisExpert, ModelAnalysisGraph, ModelAnalysisTensor } from '../../inference/models/types';
 import { formatBytes, formatNumber } from '../../formatters';
 import { averagePrecision, expertPrecision, layerPrecision, precisionColor } from './analysis-data';
 type Translate=(chinese:string,english:string)=>string;

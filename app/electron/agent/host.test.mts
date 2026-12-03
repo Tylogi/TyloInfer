@@ -8,12 +8,8 @@ import { readyMessage, startHost } from './host.mts';
 test('only the authenticated loopback announcement is accepted', () => {
   const prefix = 'tyloinfer-agent ready: ';
   const valid = 'http://127.0.0.1:4321/?token=fixture';
-  const announcement = (url: string, core_port: number | string | null = 8090) => prefix + JSON.stringify({ url, core_port });
+  const announcement = (url: string) => prefix + JSON.stringify({ url });
   assert.equal(readyMessage(announcement(valid))?.url.href, valid);
-  assert.equal(readyMessage(announcement(valid))?.corePort, 8090);
-  assert.equal(readyMessage(announcement(valid, null))?.corePort, null);
-  assert.equal(readyMessage(announcement(valid, 65536)), undefined);
-  assert.equal(readyMessage(announcement(valid, '8090')), undefined);
   assert.equal(readyMessage(valid), undefined);
   for (const invalid of [
     valid.replace('127.0.0.1', '127.1'),
@@ -36,13 +32,14 @@ test('closing the host sends EOF and waits for a graceful exit', { skip: process
     await symlink(process.execPath, join(runtime, 'node'));
     await writeFile(join(runtime, 'boot.mjs'), `
       import { writeFileSync } from 'node:fs';
+      if (process.env.TYLOINFER_RUNTIME !== '/fixture/engine') throw new Error('Missing engine environment');
       process.stdin.once('end', () => writeFileSync(process.env.DSH_HOME + '/stopped', 'closed'));
       process.stdin.resume();
       console.error('host diagnostics');
-      console.log('tyloinfer-agent ready: {"url":"http://127.0.0.1:4321/?token=fixture","core_port":8090}');
+      console.log('tyloinfer-agent ready: {"url":"http://127.0.0.1:4321/?token=fixture"}');
     `);
     const home = join(runtime, 'profile');
-    host = startHost(runtime, home, runtime);
+    host = startHost(runtime, home, runtime, { ...process.env, TYLOINFER_RUNTIME: '/fixture/engine' });
     assert.equal((await host.ready).url.port, '4321');
     await host.stop();
     assert.equal(await readFile(join(home, 'stopped'), 'utf8'), 'closed');

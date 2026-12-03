@@ -16,7 +16,9 @@ function sources(directory: string): string[] {
 }
 
 it('Studio and its shared views have no Python Server private protocol or generic Job contracts', () => {
-  const source = [...sources(root), ...sources(resolve(root, '../shared'))].join('\n');
+  const shared = resolve(root, '../shared');
+  const source = [...sources(root), ...['features', 'ui', 'types'].flatMap(name => sources(join(shared, name))),
+    ...['presentation.tsx', 'formatters.ts'].map(name => readFileSync(join(shared, name), 'utf8'))].join('\n');
   expect(source).not.toMatch(/\/api\/v1\//);
   expect(source).not.toMatch(
     /\b(?:JobResource|JobEventResource|useJobStore|ModelArtifact|RuntimeInstance)\b/,
@@ -30,9 +32,9 @@ it('Studio and its shared views have no Python Server private protocol or generi
     expect(existsSync(join(root, file))).toBe(false);
 });
 
-it('Studio private model APIs use the server Model contract directly', () => {
+it('Studio private model APIs use the shared Model contract directly', () => {
   const source = readFileSync(join(root, 'shared/api/resources/modelObjects.ts'), 'utf8');
-  expect(source).toContain('server/models/types');
+  expect(source).toContain('shared/inference/models/types');
   expect(source).toContain('/api/models');
   expect(source).not.toMatch(/operation_id|instance_id|workspace_id/);
 });

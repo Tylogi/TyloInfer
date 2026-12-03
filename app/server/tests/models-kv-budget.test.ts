@@ -5,8 +5,8 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { KvBudget } from '../models/kv-budget.ts';
-import type { CacheProfile, LoadOptions } from '../models/types.ts';
+import { KvBudget } from '../../shared/inference/models/kv-budget.ts';
+import type { CacheProfile, LoadOptions } from '../../shared/inference/models/types.ts';
 
 const pythonRoot = fileURLToPath(new URL('../../python/', import.meta.url));
 const localPython = join(

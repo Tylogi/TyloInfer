@@ -52,7 +52,7 @@ function signMacRuntime(stage: string, node: string) {
 const stage = mkdtempSync(join(here, '.stage-'));
 try {
   run('pnpm', ['run', 'build:plugins'], app);
-  stageDependencies(stage, ['@deepseek-ai/dsh', '@deepseek-ai/dsh-app-boot', '@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', '@deepseek-ai/schemastery'], run);
+  stageDependencies(stage, ['@deepseek-ai/dsh', '@deepseek-ai/dsh-app-boot', '@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', '@deepseek-ai/schemastery', '@deepseek-ai/dsh-llm', 'fflate', 'pdfjs-dist', 'saxes'], run);
   const pluginDirectory = join(app, 'plugins/dist/dsh');
   const plugin = JSON.parse(readFileSync(join(pluginDirectory, 'package.json'), 'utf8')) as { name: string; version: string };
   cpSync(pluginDirectory, join(stage, 'node_modules', plugin.name), { recursive: true });

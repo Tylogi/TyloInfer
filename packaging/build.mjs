@@ -76,7 +76,7 @@ export function newContext({ app, target, clean }, environment = process.env) {
     desktopBuild: app === 'agent' ? join(PACKAGING, 'build-agent') : join(build, 'desktop'),
     venv, venvBin, python: join(venvBin, `python${suffix}`), pyinstaller: join(venvBin, `pyinstaller${suffix}`),
     server: join(serverDir, `node${suffix}`), serverEntry: join(serverDir, 'dist', 'main.js'),
-    modelAdapter: join(serverDir, ADAPTER_NAME, `${ADAPTER_NAME}${suffix}`),
+    modelAdapter: join(app === 'agent' ? resources : serverDir, ADAPTER_NAME, `${ADAPTER_NAME}${suffix}`),
     nativeBuild: join(build, 'runtime'), nativeTarget,
     sidecar: join(windows ? windowsRuntime : sidecars, `${nativeTarget}${suffix}`),
     pyinstallerBuild: join(build, 'pyinstaller'), spec: join(build, 'spec'),
@@ -406,19 +406,23 @@ function stageMacRuntime(context, mlx) {
 }
 
 function buildServer(context) {
-  const { env, windows, signingIdentity, pyinstaller, serverDir, server, serverEntry, modelAdapter } = context;
-  runPnpm(context, ['run', 'check:server']);
-  runPnpm(context, ['run', 'test:server']);
+  const { env, signingIdentity, serverDir, server, serverEntry } = context;
   run([process.execPath, join(APP, 'server', 'stage.mjs'), serverDir], {
     env: { ...env, APPLE_SIGNING_IDENTITY: signingIdentity },
   });
+  run([server, serverEntry, '--help'], { env });
+  console.log(`built ${server}`);
+}
+
+function buildModelAdapter(context) {
+  const { env, windows, signingIdentity, pyinstaller, modelAdapter } = context;
   const extras = windows ? ['--collect-all', 'tokenizers'] : [
     '--target-architecture', 'arm64', ...flags('--collect-all', ['mlx', 'mlx_lm', 'socksio']),
     '--copy-metadata', 'requests',
   ];
   if (!windows && signingIdentity !== '-') extras.push('--codesign-identity', signingIdentity);
   run([pyinstaller, '--noconfirm', '--clean', '--onedir', '--name', ADAPTER_NAME,
-    '--paths', PYTHON_PROJECT, ...PYINSTALLER_ARGS, ...extras, '--distpath', serverDir,
+    '--paths', PYTHON_PROJECT, ...PYINSTALLER_ARGS, ...extras, '--distpath', dirname(dirname(modelAdapter)),
     '--workpath', context.pyinstallerBuild, '--specpath', context.spec,
     join(PYTHON_PROJECT, 'adapters', 'model_worker.py')], { env });
 
@@ -431,8 +435,7 @@ function buildServer(context) {
     renameSync(metallib, join(internal, 'mlx.metallib'));
     run(['codesign', '--verify', '--strict', '--verbose=2', modelAdapter], { env });
   }
-  run([server, serverEntry, '--help'], { env });
-  console.log(`built ${server}`);
+  console.log(`built ${modelAdapter}`);
 }
 
 function studioVersion(version) {
@@ -457,7 +460,7 @@ export function desktopConfig(context, electronVersion) {
     npmRebuild: false,
     directories: { output: join(context.desktopBuild, 'out'), buildResources: ICONS },
     extraResources: [
-      resource(context.serverDir, SERVER_NAME),
+      agent ? resource(dirname(context.modelAdapter), ADAPTER_NAME) : resource(context.serverDir, SERVER_NAME),
       resource(join(context.resources, 'licenses'), 'licenses'),
       agent ? resource(join(ELECTRON, 'agent', 'runtime'), 'agent-runtime') : resource(join(APP, 'web', 'dist'), 'web-ui'),
     ],
@@ -481,7 +484,7 @@ export function desktopConfig(context, electronVersion) {
       notarize: signed,
       minimumSystemVersion: context.deploymentTarget,
       // Staging has already signed the standalone Node runtimes with their JIT entitlements.
-      signIgnore: [`/Resources/${SERVER_NAME}/`, ...(agent ? ['/Resources/agent-runtime/'] : [])],
+      signIgnore: agent ? ['/Resources/agent-runtime/', `/Resources/${ADAPTER_NAME}/`] : [`/Resources/${SERVER_NAME}/`],
     };
     config.dmg = { artifactName: product + '_${version}_arm64.dmg' };
     config.extraResources.push(...['mlx.metallib', 'mfq-metal'].map(name => resource(join(context.resources, name), name)));
@@ -516,20 +519,24 @@ function buildDesktop(context) {
   const packaged = {
     name: agent ? 'tyloinfer-agent' : 'tyloinfer',
     description: agent ? 'TyloInfer Agent' : 'TyloInfer Studio',
-    version, author: 'Tylogi AI Lab contributors', type: 'module', serverVersion: version,
-    main: agent ? 'agent/main.mjs' : 'studio.mjs',
+    version, author: 'Tylogi AI Lab contributors', type: 'module',
+    main: agent ? 'electron/agent/main.mjs' : 'electron/studio.mjs',
   };
+  mkdir(join(stage, 'shared'));
+  copyFileSync(join(APP, 'dist/shared/desktop.js'), join(stage, 'shared/desktop.js'));
+  const electron = join(stage, 'electron');
+  mkdir(electron);
   if (agent) {
-    mkdir(join(stage, 'agent'));
+    mkdir(join(electron, 'agent'));
     for (const name of ['main.mjs', 'host.mjs']) {
-      copyFileSync(join(ELECTRON_DIST, 'agent', name), join(stage, 'agent', name));
+      copyFileSync(join(ELECTRON_DIST, 'agent', name), join(electron, 'agent', name));
     }
-    copyFileSync(join(ELECTRON_DIST, 'studio-core.mjs'), join(stage, 'studio-core.mjs'));
-    cpSync(join(ELECTRON, 'agent', 'ui'), join(stage, 'agent', 'ui'), { recursive: true, dereference: true });
+    cpSync(join(ELECTRON, 'agent', 'ui'), join(electron, 'agent', 'ui'), { recursive: true, dereference: true });
   } else {
+    packaged.serverVersion = version;
     packaged.studioVersion = versionId;
     for (const name of ['studio.mjs', 'studio-core.mjs', 'studio-preload.cjs', 'updates.mjs']) {
-      copyFileSync(join(ELECTRON_DIST, name), join(stage, name));
+      copyFileSync(join(ELECTRON_DIST, name), join(electron, name));
     }
   }
   writeFileSync(join(stage, 'package.json'), JSON.stringify(packaged));
@@ -558,8 +565,15 @@ function collectInstaller(context, artifact) {
         const contents = join(mount, context.app === 'agent' ? 'TyloInfer Agent.app' : 'TyloInfer.app', 'Contents');
         run(['codesign', '--verify', '--deep', '--strict', '--verbose=2', dirname(contents)], { env });
         selfTestMetal(join(contents, 'MacOS', 'mfq-decode-metal'), join(contents, 'Resources', 'mlx.metallib'), env);
-        const server = join(contents, 'Resources', SERVER_NAME);
-        run([join(server, 'node'), join(server, 'dist', 'main.js'), '--help'], { env, capture: true });
+        const resources = join(contents, 'Resources');
+        if (context.app === 'agent') {
+          const runtime = join(resources, 'agent-runtime');
+          run([join(runtime, 'node'), join(runtime, 'boot.mjs')], { env, capture: true });
+          if (!isFile(join(resources, ADAPTER_NAME, ADAPTER_NAME))) throw new Error('The Agent model adapter is missing');
+        } else {
+          const server = join(resources, SERVER_NAME);
+          run([join(server, 'node'), join(server, 'dist', 'main.js'), '--help'], { env, capture: true });
+        }
       } finally {
         run(['hdiutil', 'detach', mount], { env, capture: true });
       }
@@ -679,7 +693,10 @@ async function buildRelease(context) {
   if (context.windows) stageWindowsRuntime(context);
   else stageMacRuntime(context, mlx);
   runPnpm(context, ['install', '--frozen-lockfile', '--prod=false'], { ...context.env, CI: 'true' });
-  buildServer(context);
+  runPnpm(context, ['run', 'check:server']);
+  runPnpm(context, ['run', 'test:server']);
+  if (context.app === 'studio') buildServer(context);
+  buildModelAdapter(context);
   const { artifact, version } = buildDesktop(context);
   console.log(`built ${collectInstaller(context, artifact)}`);
   if (context.windows && context.app === 'studio') await buildPortable(context, version);

@@ -1,3 +1,4 @@
+import { coreDataDir } from '../shared/desktop.ts';
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, net, protocol, safeStorage, shell } from 'electron';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -7,7 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
 
 import {
-  configure, connectExisting, coreDataDir, createStudioState, loadConfig, releaseServer, saveConfig, serviceUrl,
+  configure, connectExisting, createStudioState, loadConfig, releaseServer, saveConfig, serviceUrl,
   startLocal, statusFor, stopOwnedServer, studioFetchJson, trustedExternalUrl, type CoreDependencies,
 } from './studio-core.mts';
 import { studioUpdateHandlers } from './updates.mts';
