@@ -357,6 +357,27 @@ void live_route_selection() {
     using namespace tyloi::weights;
     RoutedAdmission admission;
     {
+        std::vector<RoutedAdmission::Candidate> candidates;
+        for (std::size_t bundle = 0; bundle < 3; ++bundle) {
+            for (std::size_t expert = 0; expert < 2; ++expert) {
+                RoutedAdmission::Candidate candidate{bundle, expert, expert ? 0.f : 10.f, !expert, {}};
+                for (std::size_t role = 0; role < 3; ++role)
+                    candidate.images.push_back({100 * bundle + 10 * expert + role,
+                        128, 128, !expert, !expert, bool(expert), true});
+                candidates.push_back(std::move(candidate));
+            }
+        }
+        const auto plan = [&]() -> const auto& {
+            return admission.plan(candidates, 0, 4096, 4096, 512, 16, true, 0, [](auto&) {});
+        };
+        check(plan().size() == 1,
+            "live exchanges exceeded the paid packet with reverse-copy staging");
+        for (auto& candidate : candidates)
+            for (auto& image : candidate.images) image.source = true;
+        check(plan().size() == 3,
+            "backed resident victims were charged for unnecessary reverse copies");
+    }
+    {
         std::array<RoutedAdmission::Candidate, 2> pair;
         pair[0] = {0, 0, 10.f, true, {}};
         pair[1] = {0, 1, 0.f, false, {}};

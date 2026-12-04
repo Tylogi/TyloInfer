@@ -1541,9 +1541,13 @@ public:
                 if (diagnostic) ++diagnostic->backup_limit_rejections;
                 return false;
             }
+            const auto backup_total = backup_bytes + backup;
+            // A victim without a RAM source may need a pageable backup.
+            // Its reverse copy shares the pinned packet with incoming data.
+            // Price both directions before choosing a live exchange batch.
+            if (backup_total > SIZE_MAX - (pageable + bytes)) return false;
             const auto total = pageable + bytes;
             const auto growth = total - std::min(total, packet_capacity);
-            const auto backup_total = backup_bytes + backup;
             const auto backup_growth = backup_total - std::min(backup_total, reusable_backup);
             if (recovery > host_free - recovery_bytes) {
                 if (diagnostic) ++diagnostic->host_limit_rejections;
@@ -1554,7 +1558,9 @@ public:
                 if (diagnostic) ++diagnostic->host_limit_rejections;
                 return false;
             }
-            const bool fits = bytes == 0 || pageable == 0 || bytes <= batch_limit - std::min(batch_limit, pageable);
+            const auto previous = pageable + backup_bytes;
+            const auto staged = total + backup_total;
+            const bool fits = staged == previous || previous == 0 || staged <= batch_limit;
             if (diagnostic && !fits) ++diagnostic->packet_limit_rejections;
             return fits;
         };
