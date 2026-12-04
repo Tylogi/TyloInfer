@@ -116,6 +116,8 @@ struct Mtp {
         const CausalModel&, MtpRow, int, const ForwardOptions&) const { return {}; }
     virtual StepSequence<MtpStep> graph_step(
         const CausalModel&, MtpRow, MtpStepMode, const ForwardOptions&) const { return {}; }
+    virtual StepSequence<std::vector<MtpStep>> graph_batch_step(
+        const CausalModel&, std::span<const MtpRow>, const ForwardOptions&) const { return {}; }
     virtual void trim_cache_to(MtpState& state, int64_t position) const = 0;
     virtual bool teacher_forced_prompt_prime() const noexcept = 0;
     virtual bool target_bootstrap_decode() const noexcept = 0;

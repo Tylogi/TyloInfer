@@ -120,7 +120,7 @@ static ::tyloi::DenseTensor sample_top_k_compact_impl(
         logits.scalar_type()==::tyloi::kFloat16 || logits.scalar_type()==::tyloi::kBFloat16))
         throw std::runtime_error("sample_top_k_compact: unsupported logit dtype");
     const int B=int(logits.size(0)),V=int(logits.size(1));
-    if (!(B>0 && B<=32 && logits.size(1)<=INT_MAX && top_k>0 && top_k<=V && top_k<=64))
+    if (!(B>0 && B<=32 && logits.size(1)<=INT_MAX && top_k>0 && top_k<=V && top_k<=SAMPLE_RADIX_MAX_TOP_K))
         throw std::runtime_error("sample_top_k_compact: unsupported rows, vocab or top-k");
     const int items=V<=8192?1:V<=65536?4:8;
     const int blocks=(V+SAMPLE_BD*items-1)/(SAMPLE_BD*items);

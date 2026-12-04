@@ -9,6 +9,7 @@
 
 namespace tyloi::engine::mtp {
 
+bool compact_sampling(const MfqSamplingParams& parameters, Device device) noexcept;
 std::vector<float> probabilities(const Tensor& logits, const MfqSamplingParams& parameters);
 std::vector<CompactDistribution> compact_rows(
     const Tensor& logits, const MfqSamplingParams& parameters, bool force_compact = false);

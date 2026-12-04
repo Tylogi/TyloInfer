@@ -918,6 +918,13 @@ private:
     }
     void prime(const std::shared_ptr<Request>& request, Tensor hidden, Tensor ids) {
         auto& state = predictor(request);
+        if (config_.cuda_graph) {
+            auto options = forward_;
+            options.serial_experts = false;
+            if (mtp::run_predictor_graph(model_, *mtp_, {&state, hidden, ids}, models::MtpStepMode::history,
+                    options, *predictor_execution_, weights_, *budget_, device_, request->draft_initialized))
+                return;
+        }
         const auto count = ids.size(1);
         for (std::int64_t first = 0; first < count;) {
             const auto last = first + std::min(count - first, max_prefill_compute_chunk);
@@ -985,8 +992,8 @@ private:
         }
         return logits;
     }
-    static bool compact(const Request& request) {
-        return !request.sampler->greedy() && request.sampling.top_k>0 && request.sampling.top_k<=64;
+    bool compact(const Request& request) const {
+        return !request.sampler->greedy() && mtp::compact_sampling(request.sampling, device_);
     }
     std::int64_t maximum_verification_width(const Request& request) const {
         if (!request.speculative || !request.depth || mtp_->split_target_verification()) return 1;
@@ -1067,7 +1074,14 @@ private:
                 }
                 reserve(growth, std::size_t(64) << 20);
                 auto scope = ops::dense_scope(predictor_execution_, device_);
-                outputs = mtp_->batch_step(rows, options);
+                if (config_.cuda_graph) {
+                    bool initialized = false;
+                    auto result = mtp::run_predictor_batch_graph(model_, *mtp_, rows,
+                        options, *predictor_execution_, weights_, *budget_, device_, initialized);
+                    if (result) outputs = std::move(*result);
+                    for (auto& row : active) row.request->draft_initialized |= initialized;
+                }
+                if (outputs.empty()) outputs = mtp_->batch_step(rows, options);
                 if (outputs.size() != rows.size()) throw std::logic_error("invalid batched predictor output count");
                 for (std::size_t i = 0; i < rows.size(); ++i) {
                     predictor_execution_->submit(rows[i].state->storage());
@@ -1486,7 +1500,7 @@ private:
                 throw std::logic_error("batch MTP committed predictor boundary mismatch");
             const auto finished=mtp::DepthPolicy::Clock::now();
             const int depth=request->drafts.size();
-            const bool time_sample = !request->verified.initialized;
+            const bool time_sample = !request->verified.initialized && !request->draft_initialized;
             auto& stats=request->mtp_stats;
             if (!mtp_cohort_) {
                 const auto parks = request->depth->parks();
@@ -1609,8 +1623,7 @@ private:
                     target->predictor=mtp_->make_state();
                 budget_->reserve(mtp_->reset_growth(*target->predictor,1));
                 mtp_->reset(*target->predictor,1);
-                const bool compact=request->sampling.temperature>0 &&
-                    request->sampling.top_k>1 && request->sampling.top_k<=64;
+                const bool compact=mtp::compact_sampling(request->sampling, device_);
                 const bool greedy=request->sampling.temperature<=0 || request->sampling.top_k==1;
                 const auto max_depth = mtp_->blockwise_drafting() ? mtp::kMaximumBlockwiseDraftDepth : mtp::kMaximumDraftDepth;
                 const int maximum=std::min(mtp_->maximum_draft_depth(),!greedy && !compact ? 1 :

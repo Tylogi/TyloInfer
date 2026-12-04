@@ -89,12 +89,12 @@ mtp::PrimedHistory mtp::prime_history(const models::Mtp& model, models::MtpState
 namespace {
 template<class T>
 std::optional<T> drive_draft(StepSequence<T> job, int64_t depth, bool& initialized,
-        models::MtpState& predictor, Executor& predictor_execution, weights::Cache& weights, Budget& budget,
+        std::span<models::MtpState* const> predictors, Executor& predictor_execution, weights::Cache& weights, Budget& budget,
         Device device, models::MtpStepMode mode = models::MtpStepMode::full) {
     auto scope = ops::dense_scope(&predictor_execution, device);
     Capture capture(predictor_execution, weights, budget, device);
     std::optional<T> result;
-    std::array<Tensor, 4> outputs;
+    std::vector<Tensor> outputs(4);
     bool admitted = false;
     try {
         while (auto step = job.next()) {
@@ -129,6 +129,20 @@ std::optional<T> drive_draft(StepSequence<T> job, int64_t depth, bool& initializ
                                 outputs[3].size(0) != 1 || outputs[3].size(1) != 64))
                             throw std::logic_error("invalid MTP predictor compact output");
                     }
+                } else if constexpr (std::is_same_v<T, std::vector<models::MtpStep>>) {
+                    if (step.value->size() != predictors.size())
+                        throw std::logic_error("MTP graph batch returned the wrong row count");
+                    outputs.clear();
+                    for (const auto& row : *step.value) {
+                        for (const auto& hidden : {row.sample_hidden, row.chain_hidden})
+                            if (!hidden || hidden.device() != device || hidden.dim() != 3 ||
+                                    hidden.size(0) != 1 || hidden.size(1) != depth)
+                                throw std::logic_error("incomplete MTP predictor batch row");
+                        if (row.sample_logits && row.sample_logits.device() != device)
+                            throw std::logic_error("MTP batch logits are on the wrong device");
+                        outputs.insert(outputs.end(), {row.sample_hidden, row.chain_hidden,
+                            row.sample_logits, row.sample_compact});
+                    }
                 } else {
                     auto& output = outputs[0] = *step.value;
                     if (!output || output.dim() != 3 || output.size(0) != 1 || output.size(1) != depth)
@@ -139,14 +153,14 @@ std::optional<T> drive_draft(StepSequence<T> job, int64_t depth, bool& initializ
         }
         if (admitted && !result) throw std::logic_error("MTP draft graph ended without a result");
         if (result) {
-            predictor_execution.submit(predictor.storage());
+            for (auto* predictor : predictors) predictor_execution.submit(predictor->storage());
             predictor_execution.submit(outputs);
         }
         capture.finish();
     } catch (...) {
         try { capture.drain(); } catch (...) {}
         job = {};
-        predictor.release_graphs();
+        for (auto* predictor : predictors) predictor->release_graphs();
         throw;
     }
     return result;
@@ -157,8 +171,9 @@ Tensor mtp::run_block_draft(const models::Mtp& model, models::MtpState& predicto
         Executor& execution, weights::Cache& weights, Budget& budget, Device device,
         const Tensor& ids, int depth, bool graph, const Tensor& context, bool& initialized) {
     if (context) budget.reserve(model.target_context_growth(predictor, predictor.position(), context.size(1)));
+    const std::array predictors{&predictor};
     auto result = drive_draft(model.draft_block(predictor, ids, depth, graph, context),
-        depth, initialized, predictor, execution, weights, budget, device);
+        depth, initialized, predictors, execution, weights, budget, device);
     if (!result) throw std::logic_error("MTP block draft ended without a result");
     return std::move(*result);
 }
@@ -175,11 +190,44 @@ models::MtpDraft mtp::run_greedy_draft(const models::CausalModel& target, const 
         Executor& execution, weights::Cache& weights, Budget& budget, Device device) {
     auto& predictor = *row.state;
     bool initialized = false;
+    const std::array predictors{&predictor};
     auto result = drive_draft(model.greedy_draft(target, std::move(row), depth, options),
-        depth, initialized, predictor, execution, weights, budget, device);
+        depth, initialized, predictors, execution, weights, budget, device);
     if (!result) return {};
     result->initialized |= initialized;
     return std::move(*result);
+}
+
+std::optional<models::MtpStep> mtp::run_predictor_graph(const models::CausalModel& target,
+        const models::Mtp& model, models::MtpRow row, models::MtpStepMode mode,
+        const models::ForwardOptions& options, Executor& execution, weights::Cache& weights,
+        Budget& budget, Device device, bool& initialized) {
+    if (!row.state || !row.hidden || row.hidden.device() != device) return std::nullopt;
+    auto& predictor = *row.state;
+    const auto tokens = row.ids.size(1);
+    const std::array predictors{&predictor};
+    return drive_draft(model.graph_step(target, std::move(row), mode, options),
+        tokens, initialized, predictors, execution, weights, budget, device, mode);
+}
+
+std::optional<std::vector<models::MtpStep>> mtp::run_predictor_batch_graph(
+        const models::CausalModel& target, const models::Mtp& model, std::span<const models::MtpRow> rows,
+        const models::ForwardOptions& options, Executor& execution, weights::Cache& weights,
+        Budget& budget, Device device, bool& initialized) {
+    if (rows.empty()) return std::nullopt;
+    if (rows.size() == 1) {
+        auto result = run_predictor_graph(target, model, rows.front(), models::MtpStepMode::full,
+            options, execution, weights, budget, device, initialized);
+        if (!result) return std::nullopt;
+        return std::vector<models::MtpStep>{std::move(*result)};
+    }
+    std::vector<models::MtpState*> predictors;
+    for (const auto& row : rows) {
+        if (!row.state || !row.hidden || row.hidden.device() != device) return std::nullopt;
+        predictors.push_back(row.state);
+    }
+    return drive_draft(model.graph_batch_step(target, rows, options), 1, initialized,
+        predictors, execution, weights, budget, device);
 }
 
 namespace {
@@ -468,8 +516,8 @@ struct MtpOps {
         std::optional<models::MtpStep> graph;
         if (graph_enabled && hidden && hidden.device() == device &&
             (positions || !prepared || !prepared->transformed()))
-            graph = drive_draft(mtp.graph_step(model, {&predictor, hidden, ids, positions, {}, compact_sampling}, mode, predictor_options),
-                               ids.size(1), predictor_maintenance, predictor, predictor_execution, weights, budget, device, mode);
+            graph = mtp::run_predictor_graph(model, mtp, {&predictor, hidden, ids, positions, {}, compact_sampling},
+                mode, predictor_options, predictor_execution, weights, budget, device, predictor_maintenance);
         models::MtpStep result;
         if (graph) result = std::move(*graph);
         else {
@@ -619,16 +667,18 @@ struct MtpOps {
         return mtp::probabilities(probability_logits(std::move(logits), std::move(token_counts), parameters), parameters);
     }
     mtp::CompactDistribution compact_probabilities(Tensor logits, Tensor token_counts, const MfqSamplingParams& parameters) {
-        if (parameters.top_k <= 0 || parameters.top_k > 64 || !(parameters.temperature > 0.0)) throw std::runtime_error("compact MTP sampling requires top-k 1-64");
+        if (!mtp::compact_sampling(parameters, device)) throw std::runtime_error("unsupported compact MTP sampling parameters");
         if (!penalties && same_data(logits, projected_predictor_logits) && projected_predictor_compact &&
-            logits.dim() == 2 && logits.size(0) == projected_predictor_compact.size(0))
+            logits.dim() == 2 && logits.size(0) == projected_predictor_compact.size(0) &&
+            parameters.top_k <= projected_predictor_compact.size(1))
             return std::move(mtp::compact_rows_from_packed(projected_predictor_compact, parameters).front());
         return std::move(mtp::compact_rows(probability_logits(std::move(logits), std::move(token_counts), parameters), parameters).front());
     }
     std::vector<mtp::CompactDistribution> compact_probability_rows(Tensor logits, const MfqSamplingParams& parameters) {
-        if (penalties || logits.dim() != 2 || parameters.top_k <= 0 || parameters.top_k > 64 || !(parameters.temperature > 0.0))
+        if (penalties || logits.dim() != 2 || !mtp::compact_sampling(parameters, device))
             throw std::runtime_error("batched compact MTP sampling geometry is invalid");
-        if (same_data(logits, projected_target_logits) && projected_target_compact)
+        if (same_data(logits, projected_target_logits) && projected_target_compact &&
+                parameters.top_k <= projected_target_compact.size(1))
             return mtp::compact_rows_from_packed(projected_target_compact, parameters);
         return mtp::compact_rows(ops::contiguous(logits), parameters);
     }
@@ -742,7 +792,7 @@ Generation speculative_sequence(MtpOps ops, InferenceRequest &request, Inference
         std::vector<CompactDistribution> compact_probabilities;
         Tensor queued;
     };
-    const bool compact_stochastic = !greedy && sampling.top_k > 0 && sampling.top_k <= 64;
+    const bool compact_stochastic = !greedy && mtp::compact_sampling(sampling, ops.device);
     auto draft_sampling = mtp.draft_sampling(sampling, compact_stochastic);
     const int maximum_depth = std::min(mtp.maximum_draft_depth(),
         (!greedy && !compact_stochastic)
@@ -1174,7 +1224,7 @@ Generation speculative_sequence(MtpOps ops, InferenceRequest &request, Inference
             }
 
             auto head=ops.predictor_step(std::move(hidden_rows),std::move(history_ids),std::move(history_positions),
-                                         models::MtpStepMode::tail, compact_stochastic && !penalties);
+                                         models::MtpStepMode::tail, compact_stochastic && draft_sampling.top_k <= 64 && !penalties);
             predictor_history_position += history_rows;
             require_execution(predictor.position() == predictor_history_position,
                 "MTP predictor cache did not advance");

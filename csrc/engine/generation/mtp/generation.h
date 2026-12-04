@@ -2,12 +2,13 @@
 
 #include "engine/generation/step.h"
 #include "engine/models/input.h"
+#include <optional>
 
 namespace tyloi {
 class Executor;
 class ModelSource;
 namespace weights { class Cache; }
-namespace models { class CausalModel; struct Info; struct Mtp; struct MtpDraft; struct MtpRow; class MtpState; class State; }
+namespace models { class CausalModel; struct Info; struct Mtp; struct MtpDraft; struct MtpRow; struct MtpStep; enum class MtpStepMode; class MtpState; class State; }
 namespace engine {
 class Budget;
 namespace mtp {
@@ -25,6 +26,12 @@ Tensor run_block_draft(const models::Mtp&, models::MtpState&, Executor&, weights
     const Tensor& ids, int depth, bool graph, const Tensor& context, bool& initialized);
 models::MtpDraft run_greedy_draft(const models::CausalModel&, const models::Mtp&, models::MtpRow, int depth,
     const models::ForwardOptions&, Executor&, weights::Cache&, Budget&, Device);
+std::optional<models::MtpStep> run_predictor_graph(const models::CausalModel&, const models::Mtp&,
+    models::MtpRow, models::MtpStepMode, const models::ForwardOptions&, Executor&,
+    weights::Cache&, Budget&, Device, bool& initialized);
+std::optional<std::vector<models::MtpStep>> run_predictor_batch_graph(
+    const models::CausalModel&, const models::Mtp&, std::span<const models::MtpRow>,
+    const models::ForwardOptions&, Executor&, weights::Cache&, Budget&, Device, bool& initialized);
 }
 Generation generate_mtp(const models::CausalModel& model, models::State& state,
     ::tyloi::Executor& executor, ::tyloi::Executor& predictor_execution,

@@ -77,6 +77,8 @@ struct Predictor final : tyloi::models::Mtp {
         const tyloi::models::ForwardOptions& = {}) const override;
 #if TYLOINFER_HAS_CUDA
     StepSequence<MtpStep> graph_step(const CausalModel&, MtpRow, MtpStepMode, const ForwardOptions&) const override;
+    StepSequence<std::vector<MtpStep>> graph_batch_step(
+        const CausalModel&, std::span<const MtpRow>, const ForwardOptions&) const override;
     StepSequence<MtpDraft> greedy_draft(const CausalModel&, MtpRow, int, const ForwardOptions&) const override;
 #endif
     void trim_cache_to(tyloi::models::MtpState&, int64_t position) const override;

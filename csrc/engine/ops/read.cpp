@@ -77,8 +77,8 @@ std::pair<std::vector<float>, std::vector<std::int64_t>> unpack_topk(
     const auto& packets = tensor;
     if (!packets.defined() || packets.is_encoded()) throw std::invalid_argument("top-k packets must be defined and unencoded");
     if (packets.dim() != 2 || packets.size(0) < 1 || packets.scalar_type() != kInt64 ||
-        count < 1 || count > 64 || packets.size(1) < count)
-        throw std::invalid_argument("top-k packets must be int64 [rows,stride] with stride >= count and count in [1,64]");
+        count < 1 || packets.size(1) < count)
+        throw std::invalid_argument("top-k packets must be int64 [rows,stride] with stride >= count and count >= 1");
     auto storage = contiguous(copy(packets, Device{kCPU, 0}));
     const auto& host = storage.dense();
     const auto size = static_cast<std::size_t>(host.size(0)) * static_cast<std::size_t>(count);

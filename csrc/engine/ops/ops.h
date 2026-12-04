@@ -353,7 +353,8 @@ std::size_t sample_workspace_bytes(Device device, std::int64_t vocabulary, std::
 // Synchronous owned host reads.
 std::vector<float> read_floats(const Tensor& input);
 std::vector<std::int64_t> read_integers(const Tensor& input);
-// [rows,vocab], count 1..64; returns flattened [rows,count] values and IDs.
+std::int64_t compact_topk_limit(Device device) noexcept;
+// [rows,vocab]; returns flattened [rows,count] values and IDs.
 // force_compact selects the CUDA compact kernel for verification regardless of the environment.
 std::pair<std::vector<float>, std::vector<std::int64_t>> read_topk(
     const Tensor& logits, std::int64_t count, bool force_compact = false);

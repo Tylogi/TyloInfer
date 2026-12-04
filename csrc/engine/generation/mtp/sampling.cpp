@@ -25,6 +25,11 @@ std::vector<CompactDistribution> distributions(
 
 } // namespace
 
+bool compact_sampling(const MfqSamplingParams& parameters, Device device) noexcept {
+    return parameters.temperature > 0 && parameters.top_k > 1 &&
+        parameters.top_k <= ops::compact_topk_limit(device);
+}
+
 std::vector<float> probabilities(const Tensor& logits, const MfqSamplingParams& parameters) {
     return distribution(ops::read_floats(logits), parameters.temperature,
                         parameters.top_k, parameters.top_p);

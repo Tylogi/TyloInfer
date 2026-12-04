@@ -6,6 +6,7 @@
 #include "engine/backends/cuda/native/tensor/tensor.h"
 #include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/ops/sampling/launch.h"
+#include "engine/backends/cuda/kernels/sampling/raw.h"
 #endif
 #if TYLOINFER_HAS_METAL
 #include "engine/backends/metal/ops/sampling.h"
@@ -138,6 +139,16 @@ void apply_penalties(Tensor& logits_tensor, const Tensor& counts_tensor,
 #endif
 }
 
+std::int64_t compact_topk_limit(Device device) noexcept {
+#if TYLOINFER_HAS_CUDA
+    if (device.is_cuda()) return cuda::sampling_raw::radix_max_top_k;
+#endif
+#if TYLOINFER_HAS_METAL
+    if (device.is_metal()) return 64;
+#endif
+    return 0;
+}
+
 std::pair<std::vector<float>, std::vector<std::int64_t>> read_topk(
         const Tensor& tensor, std::int64_t count, bool force_compact) {
 #if TYLOINFER_HAS_METAL
@@ -148,10 +159,11 @@ std::pair<std::vector<float>, std::vector<std::int64_t>> read_topk(
     const auto& logits = dense(tensor);
     input(logits);
     require_cuda(logits);
-    if (logits.dim() != 2 || logits.size(0) < 1 || count < 1 || count > 64 || count > logits.size(1))
-        throw std::invalid_argument("top-k logits must be [rows,vocab] with count in [1,min(vocab,64)]");
+    if (logits.dim() != 2 || logits.size(0) < 1 || count < 1 ||
+            count > compact_topk_limit(tensor.device()) || count > logits.size(1))
+        throw std::invalid_argument("top-k count exceeds the supported logit width or selection capacity");
     const auto* option = cuda::env_lookup("TYLOINFER_MTP_RADIX_TOPK");
-    if (logits.size(0) <= 32 && (force_compact || (option && option[0] == '1')))
+    if (logits.size(0) <= 32 && (force_compact || !option || option[0] != '0'))
         return unpack_topk(owner(::sample_top_k_compact_cuda(logits, count)), count);
     auto selected = ::tyloi::cuda::topk(logits, count, -1, true, true);
     auto values = std::get<0>(selected).to(kCPU, kFloat32).contiguous();

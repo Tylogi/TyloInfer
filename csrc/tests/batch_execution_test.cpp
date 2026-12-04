@@ -1,5 +1,6 @@
 #include "engine/generation/batch/batch.h"
 #include "engine/models/batch.h"
+#include "engine/backends/cuda/executor/graph/shared.h"
 
 #include <algorithm>
 #include <cassert>
@@ -7,6 +8,35 @@
 #include <utility>
 
 namespace {
+void check_shared_graph_lifetime() {
+    struct Resource {
+        explicit Resource(int& retired) : retired(retired) {}
+        ~Resource() { ++retired; }
+        int& retired;
+    };
+    using Owner = tyloi::cuda::SharedGraphOwner<Resource>;
+    int retired = 0;
+    Owner surviving;
+    auto binding = std::make_shared<Owner::Binding>();
+    binding->resource = std::make_unique<Resource>(retired);
+    {
+        Owner departing;
+        surviving.bind(binding);
+        departing.bind(binding);
+        assert(binding->resource && retired == 0);
+    }
+    assert(!binding->resource && retired == 1);
+    surviving.clear();
+    assert(retired == 1);
+    auto replacement = std::make_shared<Owner::Binding>();
+    replacement->resource = std::make_unique<Resource>(retired);
+    surviving.bind(replacement);
+    surviving.clear();
+    assert(!replacement->resource && retired == 2);
+    surviving.clear();
+    assert(retired == 2);
+}
+
 using namespace tyloi::engine;
 using Row = std::shared_ptr<BatchRequest>;
 
@@ -273,6 +303,7 @@ void check_compatible_verification_groups() {
 }
 
 int main() {
+    check_shared_graph_lifetime();
     check_staggered_decode();
     check_packed_failure(BatchLog::Failure::prefill_row);
     check_packed_failure(BatchLog::Failure::prefill_group);

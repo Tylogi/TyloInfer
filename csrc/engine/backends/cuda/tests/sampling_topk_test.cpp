@@ -19,7 +19,7 @@ void check_verification_rows(tyloi::Device device) {
         std::vector<float> logits(rows * vocabulary);
         std::vector<MfqSamplingParams> parameters(rows);
         for (int row = 0; row < rows; ++row) {
-            parameters[row].top_k = row % 2 ? 41 : 7;
+            parameters[row].top_k = row % 3 == 0 ? 100 : row % 3 == 1 ? 128 : 41;
             parameters[row].temperature = row % 2 ? 0.6 : 0.8;
             parameters[row].top_p = 0.95;
             for (int token = 0; token < vocabulary; ++token)
@@ -50,6 +50,32 @@ void setting(const char* key, const char* value) {
     if (setenv(key, value, 1) != 0) throw std::runtime_error("cannot set sampling test option");
 #endif
 }
+
+void check_compact_rankings(tyloi::Device device) {
+    namespace ops = tyloi::ops;
+    constexpr int vocabulary = 4099;
+    for (const auto dtype : {tyloi::kFloat32, tyloi::kFloat16, tyloi::kBFloat16}) {
+        for (const int rows : {1, 4}) {
+            std::vector<float> values(rows * vocabulary);
+            for (int i = 0; i < int(values.size()); ++i)
+                values[i] = float((i * 37) % 257 - 128) / 32.f;
+            const auto logits = ops::cast(ops::reshape(ops::tensor(values, device), {rows, vocabulary}), dtype);
+            for (const int count : {40, 64, 65, 100, 128}) {
+                setting("TYLOINFER_MTP_RADIX_TOPK", "0");
+                const auto expected = ops::read_topk(logits, count);
+                const auto actual = ops::read_topk(logits, count, true);
+                if (actual != expected)
+                    throw std::runtime_error("compact top-k differs from the full ranking, including tied logits");
+                MfqSamplingParams parameters;
+                parameters.temperature = 0.6;
+                parameters.top_k = count;
+                if (!tyloi::engine::mtp::compact_sampling(parameters, device))
+                    throw std::runtime_error("available compact sampler was not selected");
+            }
+        }
+    }
+    setting("TYLOINFER_MTP_RADIX_TOPK", "1");
+}
 }
 
 int main() try {
@@ -57,6 +83,7 @@ int main() try {
     if (cudaGetDeviceCount(&devices) != cudaSuccess || !devices) return 77;
     tyloi::cuda::Executor executor({}, mfq_current_cuda_device());
     auto scope = executor.enter();
+    check_compact_rankings(tyloi::Device(tyloi::kCUDA, mfq_current_cuda_device()));
     check_verification_rows(tyloi::Device(tyloi::kCUDA, mfq_current_cuda_device()));
     const auto cpu = tyloi::TensorOptions().device(tyloi::kCPU).dtype(tyloi::kFloat32);
     setting("TYLOINFER_SAMPLE_RADIX_ITEMS", "8");
