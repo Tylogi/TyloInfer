@@ -198,7 +198,16 @@ struct Fixture {
         for (const auto& bank : banks) budget += weights::routed_upload_stride(bank->expert_bytes);
         cache->resize(budget);
         constexpr std::array<std::int64_t, 1> selected{0};
-        for (const auto& bank : banks) cache->prepare(*bank, selected).wait();
+        std::size_t missing_bytes = 0;
+        for (const auto& bank : banks) missing_bytes += bank->bytes(0);
+        require(cache->graph_transfer_bytes(views(), selected) == missing_bytes,
+            "CPU workload omitted an uncached projection");
+        for (const auto& bank : banks) {
+            cache->prepare(*bank, selected).wait();
+            missing_bytes -= bank->bytes(0);
+            require(cache->graph_transfer_bytes(views(), selected) == missing_bytes,
+                "CPU workload counted a partially resident projection as a transfer");
+        }
         // Register the new budget with the regular admission boundary before
         // measuring whether later warmup contributed any route observations.
         cache->admit_routes(device, 0);

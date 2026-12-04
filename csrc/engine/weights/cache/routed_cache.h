@@ -32,6 +32,7 @@ class RoutedResidentSnapshot;
 struct RoutedLayerUpload;
 class RoutedPinnedHost;
 class RoutedDisplacements;
+class RoutedUploadSlots;
 template<class Key> struct RoutedWorkspaceBacking;
 template<class Key> class RoutedBackupPlan;
 enum class RoutedPhase;
@@ -54,6 +55,8 @@ public:
         std::span<RoutedImages> prepared, const std::function<void(RoutedPhase)>& publish);
     std::array<std::shared_ptr<const std::byte>, 3> retain_ram_expert(
         RoutedBanks banks, std::int64_t expert, std::size_t& pageable_bytes);
+    std::size_t graph_transfer_bytes(RoutedBanks banks, std::span<const std::int64_t> ids,
+        std::span<RoutedUploadSlots> slots = {});
     // A defined destination lends transient storage for misses. An empty view
     // keeps normal admission. The caller orders arena reuse after compute.
     RoutedImages prepare_on_stream(const RoutedExpertBank& bank, std::span<const std::int64_t> ids,

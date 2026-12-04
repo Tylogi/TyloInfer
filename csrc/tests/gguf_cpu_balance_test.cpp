@@ -350,6 +350,62 @@ void check_probe_cost_budget() {
         overrun.observe(1, 0, 0, false, 0., 1000., 0.);
     }
 }
+
+void check_total_routed_cost() {
+    const tyloi::MoeCpuWorkload large{8'000'000, 4}, small{2'000'000, 1};
+    tyloi::MoeCpuSplit split;
+    split.observe(4, 0, 0, false, 0., 300'000., 0., large);
+    // The CPU misses the join deadline but avoids a more expensive upload.
+    // Its complete 250 us stage beats the measured 300 us GPU-only stage.
+    for (int i = 0; i < 8; ++i) {
+        const auto assigned = split.quota(4, true, large);
+        require(assigned > 0, "a measured net CPU saving was rejected for waiting at the join");
+        split.observe(4, assigned, assigned, true, 100'000., 180'000., 70'000., large);
+    }
+    require(split.quota(4, false, large) == 2,
+        "productive CPU work did not retain bounded growth with a positive join wait");
+    split.observe(4, 2, 2, true, 140'000., 130'000., 100'000., large);
+    split.observe(1, 1, 1, true, 100'000., 25'000., 90'000., small);
+    require(split.quota(4, false, {8'000'000, 8}) == 0 &&
+            split.quota(4, false, {4'000'000, 4}) == 0,
+        "CPU cost was reused across different routed row or payload sizes");
+    require(split.quota(4, false, large) == 2,
+        "a low-miss rejection discarded a measured higher-miss CPU saving");
+    split.observe(4, 2, 2, true, 8'000'000., 130'000., 7'950'000., large);
+    require(split.quota(4, false, large) == 1,
+        "an expensive measured quota hid a still-productive smaller quota");
+    split.observe(4, 1, 1, true, 8'000'000., 130'000., 7'950'000., large);
+    require(split.quota(4, false, large) == 0,
+        "stale fast observations prevented rejection after CPU load increased");
+
+    tyloi::MoeCpuSplit stale;
+    stale.observe(4, 0, 0, false, 0., 300'000., 0., large);
+    stale.observe(4, 1, 1, true, 100'000., 180'000., 70'000., large);
+    stale.observe(1, 1, 1, true, 100'000., 25'000., 90'000., small);
+    for (int i = 0; i < 64; ++i)
+        stale.observe(1, 0, 0, false, 0., 30'000., 0., small);
+    require(stale.quota(4, false, large) == 0,
+        "expired workload costs bypassed the bounded CPU recovery policy");
+
+    tyloi::MoeCpuSplit overhead;
+    overhead.observe(4, 0, 0, false, 0., 100'000., 0., large);
+    overhead.observe(4, 1, 1, false, 20'000., 200'000., 0., large);
+    require(overhead.quota(4, false, large) == 0,
+        "CPU selection overhead was ignored when math itself needed no join wait");
+
+    tyloi::MoeCpuSplit sustained;
+    sustained.observe(4, 0, 0, false, 0., 300'000., 0., large);
+    int refreshed = 0, cpu_steps = 0;
+    for (int i = 0; i < 256; ++i) {
+        const auto target = sustained.quota(4, true, large);
+        refreshed += target == 0;
+        cpu_steps += target != 0;
+        sustained.observe(4, target, target, bool(target), target ? 140'000. : 0.,
+            target ? 130'000. : 300'000., target ? 100'000. : 0., large);
+    }
+    require(refreshed >= 3 && refreshed <= 5 && cpu_steps >= 250,
+        "sustained CPU wins lost their baseline instead of refreshing the GPU measurement");
+}
 } // namespace
 
 int main() try {
@@ -361,6 +417,7 @@ int main() try {
     check_cpu_completion_feedback();
     check_probe_cost_isolation();
     check_probe_cost_budget();
+    check_total_routed_cost();
     std::cout << "Public CPU selection, overlap feedback, recovery probes and shared worker contracts PASS\n"
         << "NOT COVERED: removed relative-tail variance and joint CPU/PCIe regression fits; "
            "measured extra-wait budgeting does not restore those fits.\n";

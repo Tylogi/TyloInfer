@@ -1640,6 +1640,30 @@ void RoutedExpertCache::pin_graph_sources(std::span<const RoutedExpertBank* cons
     }
 }
 
+std::size_t RoutedExpertCache::graph_transfer_bytes(RoutedBanks banks,
+        std::span<const std::int64_t> ids, std::span<RoutedUploadSlots> slots) {
+    std::lock_guard lock(mutex_);
+    std::size_t bytes = 0;
+    for (std::size_t role = 0; role < banks.size(); ++role) {
+        const auto* bank = banks[role];
+        if (bank->resident.defined()) continue;
+        for (const auto expert : ids) {
+            const auto key = (std::uint64_t(bank->source_id) << 32) | std::uint32_t(expert);
+            if (device_.find(key)) continue;
+            if (workspace_images_) {
+                const auto* image = workspace_images_->find(key);
+                if (image && !image->writable) continue;
+            }
+            if (role < slots.size()) {
+                const auto* slot = slots[role].find(expert);
+                if (slot && slot->available) continue;
+            }
+            bytes += bank->bytes(expert);
+        }
+    }
+    return bytes;
+}
+
 std::array<std::shared_ptr<const std::byte>, 3> RoutedExpertCache::retain_ram_expert(
         RoutedBanks banks, std::int64_t expert, std::size_t& pageable_bytes) {
     std::lock_guard lock(mutex_);

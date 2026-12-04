@@ -1,9 +1,11 @@
 #pragma once
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <numeric>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -78,11 +80,32 @@ inline double measured_pcie_share(double gbps) {
 
 // Balance CPU work against the GPU branch on real routed decode steps.
 // Grow by at most one expert per eight successful observations.
+struct MoeCpuWorkload {
+    std::uint64_t bytes = 0;
+    std::size_t rows = 0;
+    bool operator==(const MoeCpuWorkload&) const = default;
+    explicit operator bool() const noexcept { return bytes && rows; }
+};
+
 class MoeCpuSplit {
 public:
-    std::size_t quota(std::size_t missing, bool learn = true) {
+    std::size_t quota(std::size_t missing, bool learn = true, MoeCpuWorkload workload = {}) {
         probing_ = false;
         if (!missing) return 0;
+        if (const auto* reference = gpu_reference(missing, workload);
+                learn && reference && history_next_ - reference->reference_step >= history_.size())
+            return 0;
+        if (const auto best = measured_quota(missing, workload)) {
+            const auto current = static_cast<std::size_t>(std::lround(quota_));
+            const auto baseline = gpu_duration(missing, workload);
+            const auto candidate = duration(missing, current, workload);
+            const auto best_ns = *best ? duration(missing, *best, workload) : baseline;
+            // A smaller miss set can reject CPU work without invalidating a
+            // measured win for a larger transfer. Preserve bounded growth
+            // when the next quota has not yet been measured.
+            if (current < *best || (candidate && candidate > best_ns))
+                quota_ = double(*best);
+        }
         // Recording freezes observations. Each new window must therefore
         // test only one expert until an actual completed CPU lane establishes
         // its quota, regardless of how many misses the window contains.
@@ -98,11 +121,23 @@ public:
     }
 
     void observe(std::size_t missing, std::size_t target, std::size_t assigned, bool gpu_waiting,
-            double cpu_ns, double gpu_ns, double extra_wait_ns) {
+            double cpu_ns, double gpu_ns, double extra_wait_ns, MoeCpuWorkload workload = {}) {
         if (!missing || target > missing || assigned > target ||
                 !std::isfinite(cpu_ns) || cpu_ns < 0 || !std::isfinite(gpu_ns) || gpu_ns <= 0 ||
                 !std::isfinite(extra_wait_ns) || extra_wait_ns < 0 || (assigned && cpu_ns <= 0))
             throw std::invalid_argument("CPU split observation requires completed measured lane times");
+        const auto* reference = gpu_reference(missing, workload);
+        const auto baseline = reference ? reference->reference_ns : 0;
+        const auto reference_step = reference ? reference->reference_step : 0;
+        const double total_ns = gpu_ns + extra_wait_ns;
+        if (workload) {
+            const auto step = history_next_++;
+            history_[step % history_.size()] = {workload, missing, assigned, total_ns,
+                assigned ? baseline : total_ns, assigned ? reference_step : step};
+        }
+        // Compare the complete routed stage, including the transfers avoided
+        // by the CPU lane. A positive join wait can still be a net saving.
+        const bool productive = assigned && baseline && total_ns < baseline;
         // 1/64 (1.5625%) leaves the old 1.6% exploration ceiling intact.
         // Charge actual wait, including an unexpected slowdown; negative
         // credit delays the next probe instead of forgetting that overrun.
@@ -125,7 +160,7 @@ public:
         // start its math. When CPU math exceeds the concurrent window, the
         // GPU's additional wait estimates how much of that math did not fit.
         // A wait that starts only during ready publication is not an overrun.
-        if (gpu_waiting) {
+        if (gpu_waiting && !productive) {
             const auto overlap = std::min(gpu_ns, std::max(0.0, cpu_ns - extra_wait_ns));
             const auto fit = static_cast<std::size_t>(std::lround(assigned * (overlap / cpu_ns)));
             // A demand-limited batch cannot invalidate a larger measured
@@ -143,6 +178,52 @@ public:
     }
 
 private:
+    struct Observation {
+        MoeCpuWorkload workload;
+        std::size_t missing = 0, assigned = 0;
+        double ns = 0, reference_ns = 0;
+        std::size_t reference_step = 0;
+    };
+    // Keep only a bounded recent window. Transfer size and routed row count
+    // distinguish heterogeneous experts and repeated-token work without
+    // depending on a weight format or model identity.
+    std::array<Observation, 64> history_{};
+    std::size_t history_next_ = 0;
+    double duration(std::size_t missing, std::size_t assigned, MoeCpuWorkload workload) const {
+        if (!workload) return 0;
+        for (std::size_t i = 0; i < std::min(history_next_, history_.size()); ++i) {
+            const auto& value = history_[(history_next_ - i - 1) % history_.size()];
+            if (value.missing == missing && value.assigned == assigned && value.workload == workload)
+                return value.ns;
+        }
+        return 0;
+    }
+    double gpu_duration(std::size_t missing, MoeCpuWorkload workload) const {
+        const auto* reference = gpu_reference(missing, workload);
+        return reference ? reference->reference_ns : 0;
+    }
+    const Observation* gpu_reference(std::size_t missing, MoeCpuWorkload workload) const {
+        if (!workload) return nullptr;
+        for (std::size_t i = 0; i < std::min(history_next_, history_.size()); ++i) {
+            const auto& value = history_[(history_next_ - i - 1) % history_.size()];
+            if (value.missing == missing && value.workload == workload && value.reference_ns)
+                return &value;
+        }
+        return nullptr;
+    }
+    std::optional<std::size_t> measured_quota(std::size_t missing, MoeCpuWorkload workload) const {
+        auto best_ns = gpu_duration(missing, workload);
+        if (!best_ns) return std::nullopt;
+        std::size_t best = 0;
+        bool measured = false;
+        for (const auto& value : history_)
+            if (value.assigned && value.missing == missing && value.workload == workload) {
+                measured = true;
+                const auto ns = duration(missing, value.assigned, workload);
+                if (ns && ns < best_ns) { best_ns = ns; best = value.assigned; }
+            }
+        return measured ? std::optional{best} : std::nullopt;
+    }
     double quota_ = 0;
     double probe_credit_ns_ = 0, probe_cost_ns_ = 0;
     bool probing_ = false, measured_ = false;

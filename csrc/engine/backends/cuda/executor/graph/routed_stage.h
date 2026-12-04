@@ -169,6 +169,7 @@ struct RoutedGraphStage {
         std::size_t missing = 0, target = 0, assigned = 0;
         double cpu_ns = 0;
         bool learn = false, gpu_waiting = false;
+        MoeCpuWorkload workload;
     } cpu_observation;
     bool cpu_timing_reported = false;
     std::optional<RoutedTransferPhase> gate_up_copy, down_copy;
@@ -224,7 +225,18 @@ struct RoutedGraphStage {
         }
         automatic_cpu_split.observe(observation.missing, observation.target, observation.assigned,
             observation.gpu_waiting, observation.cpu_ns, double(times[1] - times[0]),
-            times[2] ? double(times[2] - times[1]) : 0.);
+            times[2] ? double(times[2] - times[1]) : 0., observation.workload);
+        static const bool trace_split = [] {
+            const auto* value = cuda::env_lookup("TYLOINFER_TRACE_MOE_SERVE");
+            return value && value[0] == '3';
+        }();
+        if (trace_split)
+            std::fprintf(stderr, "runtime_routed_cpu_split source=%llu missing=%zu target=%zu assigned=%zu "
+                "waiting=%d cpu_ns=%.0f gpu_ns=%llu extra_ns=%llu\n",
+                static_cast<unsigned long long>(banks[0]->source_id), observation.missing,
+                observation.target, observation.assigned, int(observation.gpu_waiting), observation.cpu_ns,
+                static_cast<unsigned long long>(times[1] - times[0]),
+                static_cast<unsigned long long>(times[2] ? times[2] - times[1] : 0));
         banks[0]->cache->record_cpu_observation(true, times[2] ? times[2] - times[1] : 0,
             observation.gpu_waiting);
         if (observation.assigned) if (auto* profile = routed_replay_profile) ++profile->cpu_split_samples;
@@ -494,11 +506,20 @@ struct RoutedGraphStage {
             auto* host = cpu_experts ? &cpu_experts->buffers : nullptr;
             const auto misses = selected.size();
             const bool learn_cpu_split = host && misses && !pcie_fraction && banks[0]->cache->cpu_cost_learning_enabled();
+            MoeCpuWorkload cpu_workload;
+            if (host && !pcie_fraction) {
+                cpu_workload.bytes = banks[0]->cache->graph_transfer_bytes(
+                    std::span{banks}.first(count), selected,
+                    upload_slots ? std::span{*upload_slots}.first(count) : std::span<weights::RoutedUploadSlots>{});
+                for (std::size_t i = 0; i < selected.size(); ++i) {
+                    cpu_workload.rows += route_slots[i].size();
+                }
+            }
             std::size_t cpu_quota = 0, cpu_count = 0;
             if (host) {
                 cpu_quota = pcie_fraction
                     ? static_cast<std::size_t>(std::lround(misses * (1.0 - *pcie_fraction)))
-                    : automatic_cpu_split.quota(misses, learn_cpu_split);
+                    : automatic_cpu_split.quota(misses, learn_cpu_split, cpu_workload);
                 cpu_count = cpu_experts->select(route_ids, selected, cpu_quota, &route_slots);
                 // Reserve only an assigned lane, before either transfer phase
                 // is published. The GPU cannot enter the CPU join during this
@@ -507,6 +528,7 @@ struct RoutedGraphStage {
                 host->mark_host_routes(cpu_count != 0);
             }
             cpu_observation = {misses, cpu_quota, cpu_count, 0., learn_cpu_split};
+            cpu_observation.workload = cpu_workload;
             if (cpu_count && cuda::env_flag("TYLOINFER_TRACE_KERNEL_DISPATCH", false)) {
                 static std::atomic_flag reported{};
                 if (!reported.test_and_set(std::memory_order_relaxed))
