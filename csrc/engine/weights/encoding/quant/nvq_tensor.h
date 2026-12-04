@@ -26,8 +26,8 @@ public:
     // Optional decode-only int8 digits: NVQ1-L 8*v+delta, S 32*v+5*delta.
     // Canonical books retain the dense/CPU and reference decode contract.
     DenseTensor integer_codebook;
-    // Complete NVQ1 GS24 records (S 4B, L 5B), aliasing indices_packed.
-    DenseTensor decode_records;
+    // Complete NVQ1 GS24 records (S 4B, L 5B) replace indices_packed.
+    bool decode_records_packed = false;
     // One byte-preserving group stream replaces indices/aux/states.
     bool dense_groups = false;
     uint32_t bank_map = 0;
@@ -42,8 +42,13 @@ public:
     std::vector<int64_t> shape;
 
 
+    const DenseTensor& decode_records() const noexcept {
+        static const DenseTensor undefined;
+        return decode_records_packed ? indices_packed : undefined;
+    }
+
     std::vector<const DenseTensor*> buffers() const override {
-        return {&indices_packed, &aux_packed, &sub_scale_packed, &neuron_scale, &codebook};
+        return {&indices_packed, &aux_packed, &sub_scale_packed, &neuron_scale, &codebook, &integer_codebook};
     }
 
 protected:

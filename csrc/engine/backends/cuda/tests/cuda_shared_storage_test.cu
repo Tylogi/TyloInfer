@@ -1,6 +1,8 @@
-#include "context.h"
-#include "csrc/backends/cuda/kernels/mfe_ffn.h"
-#include "kernels/moe/pipeline.h"
+#include "engine/backends/cuda/native/context.h"
+#include "engine/backends/cuda/native/device.h"
+#include "engine/backends/cuda/native/memory.h"
+#include "engine/backends/cuda/kernels/ffn/mfe/ffn.h"
+#include "engine/backends/cuda/kernels/moe/pipeline.h"
 
 #include <array>
 #include <iostream>

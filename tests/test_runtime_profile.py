@@ -75,6 +75,7 @@ def test_merge_is_fieldwise_and_later_profile_wins() -> None:
 def test_sharded_sidecar_family_then_exact_priority(tmp_path) -> None:
     shard = tmp_path / "model-00002-of-00003.tq"
     family, exact = sidecar_paths(shard)
+    assert family == tmp_path / "model.runtime.json"
     family.write_text(
         json.dumps({"chat": {"temperature": 0.4, "top_p": 0.7}}),
         encoding="utf-8",

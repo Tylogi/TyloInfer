@@ -79,19 +79,6 @@ bool mapped_packet(const Layout& prepared, Device device) {
     return can_map && prepared.bytes <= 16 * 1024;
 }
 
-class ChargedHost {
-public:
-    ChargedHost(std::size_t bytes, bool mapped)
-        : buffer_(std::make_unique<HostBuffer>(bytes, mapped)), bytes_(bytes) {
-        charge_tensor_host_bytes(bytes_);
-    }
-    ~ChargedHost() { buffer_.reset(); tensor_host_bytes.fetch_sub(bytes_); }
-    void* data() const { return buffer_->data(); }
-private:
-    std::unique_ptr<HostBuffer> buffer_;
-    std::size_t bytes_;
-};
-
 void fill_packet(void* destination, const Tables& tables, std::int64_t rows,
                  const Layout& layout, weights::GgufRead& read,
                  const std::vector<std::int64_t>& ids, const std::vector<std::int64_t>& shape) {
@@ -115,9 +102,10 @@ class GgufRowStage final : public RowStage {
     std::int64_t rows_;
     Layout layout_;
     Device device_;
+    std::shared_ptr<Context> context_;
     std::vector<StreamHandle> streams_;
     RowStageFence fence_;
-    std::unique_ptr<ChargedHost> host_;
+    std::unique_ptr<RowStageStorage> host_;
     DenseTensor packet_;
     Tensor output_;
     void* packet_address_ = nullptr;
@@ -145,9 +133,10 @@ public:
         const ResidentAllocationScope resident;
         const AllocationScope allocation;
         const MfqCudaGuard guard(device_);
+        context_ = default_context(device_.index);
         const auto stream = retain_stream();
         mapped_ = mapped_packet(layout_, device_);
-        host_ = std::make_unique<ChargedHost>(layout_.bytes, mapped_);
+        host_ = std::make_unique<RowStageStorage>(layout_.bytes, mapped_);
         if (mapped_) TYLOINFER_CUDA_CHECK(cudaHostGetDevicePointer(&packet_address_, host_->data(), 0));
         else {
             packet_ = cuda::empty({std::int64_t(layout_.bytes)},
@@ -156,30 +145,23 @@ public:
         }
         auto output_shape = shape_;
         output_shape.push_back(layout_.width);
-        output_ = cuda::zeros(output_shape, TensorOptions().device(device_).dtype(kFloat16));
+        output_ = cuda::empty(output_shape, TensorOptions().device(device_).dtype(kFloat16));
         std::memset(host_->data(), 0, layout_.bytes);
         auto* descriptors = static_cast<StagedRow*>(host_->data());
         for (std::int64_t i = 0; i < layout_.count; ++i)
             descriptors[i] = {layout_.offset + std::size_t(i) * layout_.stride,
                               std::int32_t(tables_.front()->staged_type()), 0};
         try {
+            output_.dense().zero_();
             if (!mapped_) TYLOINFER_CUDA_CHECK(cudaMemcpyAsync(packet_address_, host_->data(), layout_.bytes,
                 cudaMemcpyHostToDevice, stream.stream()));
             TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream.stream()));
         } catch (...) {
-            if (cudaStreamSynchronize(stream.stream()) != cudaSuccess) std::terminate();
+            RowStageStorage::retire_streams(*context_, host_, output_, packet_, fence_, streams_, std::current_exception());
             throw;
         }
     }
-    ~GgufRowStage() override {
-        try {
-            const MfqCudaGuard guard(device_);
-            for (const auto& stream : streams_) TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream.stream()));
-            output_ = {};
-            packet_ = {};
-            host_.reset();
-        } catch (...) { std::terminate(); }
-    }
+    ~GgufRowStage() override { RowStageStorage::retire_streams(*context_, host_, output_, packet_, fence_, streams_); }
     const Tensor& output() const override { return output_; }
     bool mapped_rows() const override { return mapped_; }
     void upload(const std::vector<std::int64_t>& ids, const std::vector<std::int64_t>& shape) override {
@@ -189,6 +171,7 @@ public:
         prepare(ids, shape);
         if (!mapped_) {
             packet_.record_stream(reinterpret_cast<std::uintptr_t>(stream.stream()), stream.lifetime());
+            fence_.begin_transfer(stream.stream());
             TYLOINFER_CUDA_CHECK(cudaMemcpyAsync(packet_address_, host_->data(), layout_.bytes,
                 cudaMemcpyHostToDevice, stream.stream()));
             fence_.record_transfer(stream.stream());
@@ -215,18 +198,26 @@ public:
 struct EagerRowPacket::Impl {
     struct Slot {
         Slot(std::size_t bytes, Device device, StreamHandle stream)
-            : bytes(bytes), device(device), stream(std::move(stream)), host(bytes, false),
+            : bytes(bytes), device(device), stream(std::move(stream)), context(default_context(device.index)),
+              host(std::make_unique<RowStageStorage>(bytes)),
               packet(cuda::empty({std::int64_t(bytes)}, TensorOptions().device(device).dtype(kUInt8))) {}
         ~Slot() {
             if (pending) {
-                try { uploaded.synchronize(); } catch (...) { std::terminate(); }
+                try { uploaded.synchronize(); } catch (...) { retain_failure(std::current_exception()); }
             }
+        }
+
+        void retain_failure(std::exception_ptr failure) noexcept {
+            RowStageStorage::retain_failure(*context, std::move(host), std::move(failure),
+                std::move(packet), std::move(stream), std::move(uploaded));
+            pending = false;
         }
 
         std::size_t bytes;
         Device device;
         StreamHandle stream;
-        ChargedHost host;
+        std::shared_ptr<Context> context;
+        std::unique_ptr<RowStageStorage> host;
         DenseTensor packet;
         Event uploaded;
         bool pending = false;
@@ -245,21 +236,29 @@ struct EagerRowPacket::Impl {
         }
         // Only the DMA reads the pinned source. Stream order protects the device packet.
         if (slot->pending) {
-            slot->uploaded.synchronize();
+            try { slot->uploaded.synchronize(); }
+            catch (...) {
+                slot->retain_failure(std::current_exception());
+                slot.reset();
+                throw;
+            }
             slot->pending = false;
         }
-        fill_packet(slot->host.data(), tables, rows, layout, *read, ids, shape);
+        fill_packet(slot->host->data(), tables, rows, layout, *read, ids, shape);
         auto output_shape = shape;
         output_shape.push_back(layout.width);
         auto output = cuda::empty(output_shape, TensorOptions().device(device).dtype(kFloat16));
         slot->packet.record_stream(reinterpret_cast<std::uintptr_t>(stream.stream()), stream.lifetime());
         try {
-            TYLOINFER_CUDA_CHECK(cudaMemcpyAsync(slot->packet.data_ptr(), slot->host.data(), layout.bytes,
+            TYLOINFER_CUDA_CHECK(cudaMemcpyAsync(slot->packet.data_ptr(), slot->host->data(), layout.bytes,
                 cudaMemcpyHostToDevice, stream.stream()));
             slot->uploaded.record(stream.stream());
             slot->pending = true;
         } catch (...) {
-            if (cudaStreamSynchronize(stream.stream()) != cudaSuccess) std::terminate();
+            if (cudaStreamSynchronize(stream.stream()) != cudaSuccess) {
+                slot->retain_failure(std::current_exception());
+                slot.reset();
+            }
             throw;
         }
         staged_rows(slot->packet.data_ptr(), layout.count, layout.width, output.data_ptr(), true, stream.stream());
@@ -278,12 +277,16 @@ std::shared_ptr<RowStage> make_row_stage(const Tables& tables, std::int64_t rows
 }
 
 std::pair<std::size_t, std::size_t> row_stage_growth(const Tables& tables, std::int64_t rows,
-        const std::vector<std::int64_t>& shape, Device device) {
+        const std::vector<std::int64_t>& shape, Device device, std::size_t* pinned_bytes) {
     const auto prepared = layout(tables, rows, shape, device);
-    if (device.is_cpu()) return {prepared.output, 0};
+    if (device.is_cpu()) {
+        if (pinned_bytes) *pinned_bytes = 0;
+        return {prepared.output, 0};
+    }
     const auto packet = mapped_packet(prepared, device) ? 0 : prepared.bytes;
     if (prepared.payload > SIZE_MAX - prepared.bytes || prepared.output > SIZE_MAX - packet)
         throw std::overflow_error("GGUF row stage growth exceeds bounds");
+    if (pinned_bytes) *pinned_bytes = prepared.bytes;
     return {prepared.bytes + prepared.payload, packet + prepared.output};
 }
 

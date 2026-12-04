@@ -5,6 +5,8 @@
 #include "engine/models/source/model_config.h"
 #include "engine/weights/source/mapped.h"
 #include "engine/weights/encoding/tq/rows.h"
+#include "engine/weights/encoding/error.h"
+#include "engine/weights/moe/residency/startup_profile.h"
 
 #include <algorithm>
 #include <array>
@@ -26,6 +28,35 @@ namespace {
 
 void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
+}
+
+void test_checkpoint_profile_identity() {
+    using Metadata = std::unordered_map<std::string, std::string>;
+    using tyloi::weights::expert_startup_profile;
+    const auto profile = expert_startup_profile(Metadata{{"general.name", "Qwen3.8-Flash-Next"}});
+    require(!profile.ranks.empty(), "known checkpoint name did not select its startup ranks");
+    for (const auto& metadata : {
+            Metadata{{"gguf_metadata", R"({"general.name":"Qwen3.8-Flash-Next-GSQ-RCO"})"}},
+            Metadata{{"checkpoint_id", R"("example/Qwen3.8-Flash-Next")"}},
+            Metadata{{"hf_config", R"({"checkpoint_id":"example/Qwen3.8-Flash-Next"})"}},
+            Metadata{{"hf_config", R"({"_name_or_path":"hf://example/Qwen3.8-Flash-Next"})"}}}) {
+        const auto selected = expert_startup_profile(metadata);
+        require(selected.ranks.data() == profile.ranks.data() &&
+                selected.experts_per_layer == profile.experts_per_layer,
+            "equivalent declared checkpoint identity selected different expert ranks");
+    }
+    for (const auto& metadata : {
+            Metadata{{"hf_config", R"({"model_type":"qwen4_exp","text_config":{"num_experts":512,"num_hidden_layers":48}})"},
+                {"source_revision", R"("0000000000000000000000000000000000000000")"}},
+            Metadata{{"checkpoint_id", "example/other-checkpoint"}, {"general.name", "Qwen3.8-Flash-Next"}},
+            Metadata{{"general.name", "Qwen3.8-Flash-Next/local"}},
+            Metadata{{"hf_config", R"({"_name_or_path":"models/Qwen3.8-Flash-Next"})"}},
+            Metadata{{"hf_config", R"({"_name_or_path":"/models/Qwen3.8-Flash-Next"})"}},
+            Metadata{{"hf_config", R"({"_name_or_path":"C:\\models\\Qwen3.8-Flash-Next"})"}},
+            Metadata{{"hf_config", "{"}, {"gguf_metadata", R"({"general.name":512})"}}}) {
+        require(expert_startup_profile(metadata).ranks.empty(),
+            "missing or unrelated checkpoint identity selected startup expert ranks");
+    }
 }
 
 template <typename T>
@@ -90,6 +121,57 @@ void write_mfq(
     tensor[0]=0x12;tensor[1]=0x34;
     stream.write(tensor.data(),static_cast<std::streamsize>(tensor.size()));
     stream.write(config.data(), static_cast<std::streamsize>(config.size()));
+}
+
+void test_tq_archive_and_retired_formats(const std::filesystem::path& root) {
+    constexpr std::string_view name = "model.token_embedding.weight";
+    std::vector<std::byte> payload(64 + 8 + 8 + 32);
+    std::memcpy(payload.data(), "RTRELL05", 8);
+    const auto integer = [&](std::size_t offset, std::uint64_t value, int bytes) {
+        for (int i = 0; i < bytes; ++i) payload[offset + i] = std::byte(value >> (8 * i));
+    };
+    integer(8, 5, 4);
+    integer(12, 1, 4);
+    integer(16, 256, 8);
+    integer(24, 16, 4);
+    integer(28, 32, 4);
+    const auto write = [&](const std::filesystem::path& path, std::string_view dtype) {
+        std::ofstream stream(path, std::ios::binary);
+        stream.write("MFQ1", 4);
+        write_scalar<std::uint32_t>(stream, 2);
+        write_string(stream, "qwen3_5");
+        write_scalar<std::uint32_t>(stream, 1);
+        write_string(stream, "tq_shapes");
+        write_string(stream, R"({"model.token_embedding.weight":[1,256]})");
+        write_scalar<std::uint32_t>(stream, 1);
+        write_string(stream, name);
+        write_string(stream, dtype);
+        write_scalar<std::uint64_t>(stream, payload.size());
+        stream.write(reinterpret_cast<const char*>(payload.data()), payload.size());
+    };
+    const auto path = root / "archive.tq";
+    write(path, "TQ");
+    {
+        auto source = tyloi::open_model_source(path);
+        const auto* tensor = source->find_tensor(name);
+        require(tensor && tensor->dtype == "TQ" && tensor->shape &&
+                *tensor->shape == std::vector<std::int64_t>{1, 256},
+            "TQ container tensor metadata was not loaded");
+        require(source->read(name) == payload, "TQ container changed packed row bytes");
+        tyloi::TqRows rows(payload.size(), source->tensor_reader(name));
+        const auto packed = rows.slice_rows(0, 1);
+        require(packed.size() == payload.size() &&
+                std::memcmp(packed.data(), payload.data(), payload.size()) == 0,
+            "TQ archive did not preserve its row reader");
+    }
+    for (const auto* dtype : {"NINT", "NINT5", "NVQ", "NVQ3J-L", "MFE", "MFED",
+            "NPQ", "NEPQ", "MXFP4-SQ", "MXFP8-SQ", "FP8-128SQ"}) {
+        write(path, dtype);
+        bool rejected = false;
+        try { static_cast<void>(tyloi::open_model_source(path)); }
+        catch (const tyloi::UnsupportedTensorFormat& error) { rejected = error.dtype() == dtype; }
+        require(rejected, "retired MFQ encoding was accepted as a TQ archive");
+    }
 }
 
 void write_hf(const std::filesystem::path& root) {
@@ -306,11 +388,13 @@ int main() {
         ("mfq-model-source-test-" + std::to_string(nonce));
     try {
         std::filesystem::create_directories(root);
+        test_checkpoint_profile_identity();
         test_shared_engram_shards(root / "shared-mfq", ".mfq");
         test_shared_engram_shards(root / "shared-tq", ".tq");
         test_shared_engram_shards(root / "shared-tq-upper", ".TQ");
         test_tinfer_assets(root);
         test_tq_reserved_descriptor_bits();
+        test_tq_archive_and_retired_formats(root);
         const auto mfq_path = root / "model.mfq";
         const auto legacy_mfq_path = root / "legacy-model.mfq";
         const auto legacy_gguf_path = root / "legacy-gguf-model.mfq";
@@ -574,8 +658,8 @@ int main() {
                 "native MX segmented range read is invalid");
         const auto* mfe = hf_source.find_tensor(
             "model.blocks.0.mlp.experts.gate.weight");
-        require(mfe != nullptr && mfe->dtype == "MFE" && mfe->nbytes == 232,
-                "virtual MFE view was not synthesized");
+        require(mfe != nullptr && mfe->dtype == "NATIVE-EXPERTS" && mfe->nbytes == 232,
+                "native expert matrix view was not synthesized");
         const auto mfe_bytes = hf_source.read(mfe->name);
         require(mfe_bytes.size() == 232 &&
                     std::to_integer<char>(mfe_bytes[0]) == 'M' &&
@@ -584,10 +668,10 @@ int main() {
 
         tyloi::models::HfSource fp8_128_source(root / "hf-fp8-128");
         const auto* fp8_128 = fp8_128_source.find_tensor("block.weight");
-        require(fp8_128 != nullptr && fp8_128->dtype == "FP8-128SQ" &&
-                    fp8_128->stored_dtype == "FP8-128SQ" &&
+        require(fp8_128 != nullptr && fp8_128->dtype == "FP8-E4M3-BLOCK128" &&
+                    fp8_128->stored_dtype == "FP8-E4M3-BLOCK128" &&
                     fp8_128->nbytes == 16734,
-                "native block FP8 was not exposed as lossless FP8-128SQ");
+                "native block FP8 was not exposed as lossless FP8-E4M3-BLOCK128");
         require(fp8_128_source.find_tensor("block.weight_scale_inv") == nullptr,
                 "consumed block FP8 scale leaked into tensor enumeration");
         const auto fp8_128_bytes = fp8_128_source.read(fp8_128->name);
@@ -614,15 +698,15 @@ int main() {
                         fp8_128_bytes[fp8_128_layout.scales]) == 0x80 &&
                     std::to_integer<unsigned char>(
                         fp8_128_bytes[fp8_128_layout.scales + 1]) == 0x3f,
-                "lossless FP8-128SQ payload differs from HF source bytes");
+                "lossless FP8-E4M3-BLOCK128 payload differs from HF source bytes");
 
         tyloi::models::HfSource fp8_128_explicit_source(
             root / "hf-fp8-128-explicit");
         const auto* fp8_128_explicit = fp8_128_explicit_source.find_tensor(
             "model.block.0.linear_attention.gate.weight");
         require(fp8_128_explicit != nullptr &&
-                    fp8_128_explicit->dtype == "FP8-128SQ" &&
-                    fp8_128_explicit->stored_dtype == "FP8-128SQ" &&
+                    fp8_128_explicit->dtype == "FP8-E4M3-BLOCK128" &&
+                    fp8_128_explicit->stored_dtype == "FP8-E4M3-BLOCK128" &&
                     fp8_128_explicit->nbytes == 16734,
                 "explicit HF source map did not bind block FP8 scale");
         require(fp8_128_explicit_source.find_tensor(

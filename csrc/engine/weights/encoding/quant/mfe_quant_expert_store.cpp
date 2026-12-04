@@ -1,6 +1,7 @@
 #include "mfe_quant_expert_store.h"
 #include "mfe_index.h"
 #include "packed_nint_expert_store.h"
+#include "packed_row_range.h"
 #include "engine/backends/cpu/native/host_parallel.h"
 
 #include <algorithm>
@@ -336,9 +337,19 @@ MfeQuantExpert MfeQuantExpertStore::read_expert(int expert) const {
 
 bool MfeQuantExpertStore::copy_mxfp4_fields(int expert,const std::array<QuantFieldTarget,2>& targets,
         std::size_t* source_bytes) const {
+    auto plan = plan_mxfp4_fields(expert, targets);
+    if (!plan) return false;
+    read_spans(plan->spans);
+    plan->finish();
+    if (source_bytes) *source_bytes = plan->bytes;
+    return true;
+}
+
+std::optional<MfeQuantExpertStore::PlannedRead> MfeQuantExpertStore::plan_mxfp4_fields(int expert,
+        const std::array<QuantFieldTarget, 2>& targets) const {
     if(expert<0 || expert>=experts_)throw std::out_of_range("mixed MXFP4 expert ID");
     const auto& owner=owners_[expert];const auto& pool=pools_[owner.pool];
-    if(pool.dtype!="MXFP4")return false;
+    if(pool.dtype!="MXFP4")return {};
     const std::array<std::size_t,2> sizes{std::size_t(output_)*(width_/2),std::size_t(output_)*(width_/32)};
     for(std::size_t field=0;field<2;++field)
         if(targets[field].bytes!=sizes[field] || !targets[field].data)
@@ -348,12 +359,11 @@ bool MfeQuantExpertStore::copy_mxfp4_fields(int expert,const std::array<QuantFie
     for(std::size_t field=0;field<2;++field)
         spans.push_back({starts[field]+std::size_t(owner.local)*sizes[field],
             reinterpret_cast<std::byte*>(targets[field].data),sizes[field]});
-    if(read_batch_)read_batch_(spans);
-    else for(const auto& span:spans)read_(span.offset,reinterpret_cast<std::uint8_t*>(span.destination),span.size);
-    if(std::find(targets[1].data,targets[1].data+sizes[1],255)!=targets[1].data+sizes[1])
-        throw std::runtime_error("MXFP4 expert contains a NaN scale");
-    if(source_bytes)*source_bytes=sizes[0]+sizes[1];
-    return true;
+    return PlannedRead{std::move(spans), [scales = targets[1]] {
+        const auto* end = scales.data + scales.bytes;
+        if (std::find(scales.data, scales.data + scales.bytes, 255) != end)
+            throw std::runtime_error("MXFP4 expert contains a NaN scale");
+    }, sizes[0] + sizes[1]};
 }
 
 std::optional<NvqRows::Fields> MfeQuantExpertStore::read_nvq_fields(int expert) const {
@@ -366,11 +376,26 @@ std::optional<NvqRows::Fields> MfeQuantExpertStore::read_nvq_fields(int expert) 
 
 bool MfeQuantExpertStore::copy_nvq_fields(int expert,const std::array<NvqRows::FieldTarget,4>& targets,
         std::size_t* source_bytes) const {
+    auto plan = plan_nvq_fields(expert, targets, false);
+    if (!plan) return false;
+    read_spans(plan->spans);
+    plan->finish();
+    if (source_bytes) *source_bytes = plan->bytes;
+    return true;
+}
+
+std::optional<MfeQuantExpertStore::PlannedRead> MfeQuantExpertStore::plan_nvq_fields(int expert,
+        const std::array<NvqRows::FieldTarget, 4>& targets, bool allow_unaligned) const {
     if(expert<0 || expert>=experts_)throw std::out_of_range("mixed expert direct field ID");
     const auto& owner=owners_[expert];const auto& pool=pools_[owner.pool];
-    if(!pool.nvq)return false;
+    if(!pool.nvq)return {};
     const auto begin=std::int64_t(owner.local)*output_;
-    return pool.nvq->copy_rows_fields(begin,begin+output_,targets,source_bytes);
+    auto read = pool.nvq->prepare_rows_fields(begin, begin + output_, targets, allow_unaligned);
+    if (!read) return {};
+    auto plan = std::make_shared<NvqRows::FieldRead>(std::move(*read));
+    auto spans = std::move(plan->spans);
+    for (auto& span : spans) span.offset += pool.offset;
+    return PlannedRead{std::move(spans), [plan] { plan->finish(); }, plan->source_bytes};
 }
 
 bool MfeQuantExpertStore::copy_nvq_fields(const std::vector<int>& experts,
@@ -389,14 +414,53 @@ bool MfeQuantExpertStore::copy_nvq_fields(const std::vector<int>& experts,
 
 bool MfeQuantExpertStore::copy_nint_fields(int expert,const std::array<QuantFieldTarget,7>& targets,
         std::size_t* source_bytes) const {
+    auto plan = plan_nint_fields(expert, targets);
+    if (!plan) return false;
+    read_spans(plan->spans);
+    plan->finish();
+    if (source_bytes) *source_bytes = plan->bytes;
+    return true;
+}
+
+std::optional<MfeQuantExpertStore::PlannedRead> MfeQuantExpertStore::plan_nint_fields(int expert,
+        const std::array<QuantFieldTarget, 7>& targets) const {
     if(expert<0 || expert>=experts_)throw std::out_of_range("mixed expert direct field ID");
     const auto& owner=owners_[expert];const auto& pool=pools_[owner.pool];
-    if(!pool.nint)return false;
+    if(!pool.nint)return {};
     const auto begin=std::int64_t(owner.local)*output_;
-    const auto blob=pool.nint->slice_rows_blob(begin,begin+output_);
-    copy_nint_runtime_fields(blob,targets);
-    if(source_bytes)*source_bytes=blob.size();
-    return true;
+    auto plan = std::make_shared<detail::PackedRowRead>(pool.nint->prepare_rows_blob(begin, begin + output_));
+    std::vector<ReadSpan> spans;
+    plan->append_reads(spans);
+    for (auto& span : spans) span.offset += pool.offset;
+    return PlannedRead{std::move(spans), [plan, targets] {
+        plan->finish();
+        copy_nint_runtime_fields(plan->bytes, targets);
+    }, plan->bytes.size()};
+}
+
+MfeQuantExpertStore::PlannedRead MfeQuantExpertStore::plan_expert(int expert,
+        std::function<void(MfeQuantExpert)> materialize) const {
+    if (expert < 0 || expert >= experts_) throw std::out_of_range("mixed expert ID");
+    const auto& owner = owners_[expert];
+    const auto& pool = pools_[owner.pool];
+    if (!pool.nint && !pool.nvq) throw std::invalid_argument("mixed expert codec has no packed row plan");
+    const auto begin = std::int64_t(owner.local) * output_;
+    const auto end = begin + output_;
+    auto plan = std::make_shared<detail::PackedRowRead>(pool.nint
+        ? pool.nint->prepare_rows_blob(begin, end) : pool.nvq->prepare_rows_blob(begin, end));
+    std::vector<ReadSpan> spans;
+    plan->append_reads(spans);
+    for (auto& span : spans) span.offset += pool.offset;
+    return {std::move(spans), [plan, dtype = pool.dtype, materialize = std::move(materialize)] {
+        plan->finish();
+        materialize({dtype, std::move(plan->bytes)});
+    }, plan->bytes.size()};
+}
+
+void MfeQuantExpertStore::read_spans(const std::vector<ReadSpan>& spans) const {
+    if (spans.empty()) return;
+    if (read_batch_) read_batch_(spans);
+    else for (const auto& span : spans) read_(span.offset, reinterpret_cast<std::uint8_t*>(span.destination), span.size);
 }
 
 void MfeQuantExpertStore::visit_pool_experts(std::size_t index,

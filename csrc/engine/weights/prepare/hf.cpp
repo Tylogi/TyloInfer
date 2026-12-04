@@ -388,7 +388,7 @@ Record prepare(
         std::string scale_name;
         if (values.dtype != "I8") scale_name = find_scale(files, scale_names, true);
         if (!scale_name.empty()) {
-            record.metadata.dtype = "FP8-128SQ";
+            record.metadata.dtype = "FP8-E4M3-BLOCK128";
         } else {
             scale_name = find_scale(files, scale_names, false);
             if (scale_name.empty()) {
@@ -416,7 +416,7 @@ Record prepare(
                                      scale_name);
         }
         const auto scale_item_size = dense_item_size(scales->dtype);
-        const bool block_fp8 = record.metadata.dtype == "FP8-128SQ";
+        const bool block_fp8 = record.metadata.dtype == "FP8-E4M3-BLOCK128";
         const auto expected_scale_bytes = block_fp8
             ? checked_product(*scales->shape, scale_item_size, scale_name)
             : checked_product(*scales->shape, 1, scale_name);
@@ -425,7 +425,7 @@ Record prepare(
             throw std::runtime_error(
                 "native FP8/MX scale byte size mismatch: " + scale_name);
         }
-        auto prefix = record.metadata.dtype == "FP8-128SQ"
+        auto prefix = record.metadata.dtype == "FP8-E4M3-BLOCK128"
             ? fp8sq::block128_prefix(
                 logical_shape, scales->dtype, *scales->shape, values.name)
             : mx::prefix(record.metadata.dtype, logical_shape,
@@ -456,9 +456,8 @@ Record experts(std::string name, const std::map<std::size_t, const Record*>& rec
 
     Record aggregate;
     aggregate.metadata.name = std::move(name);
-    aggregate.metadata.dtype = "MFE";
-    aggregate.metadata.stored_dtype = "MFE";
-    std::string dtype;
+    aggregate.metadata.dtype = "NATIVE-EXPERTS";
+    aggregate.metadata.stored_dtype = "NATIVE-EXPERTS";
     std::vector<std::int64_t> shape;
     std::uint64_t logical_offset = 0;
     for (const auto& [expert, record] : records) {
@@ -468,33 +467,33 @@ Record experts(std::string name, const std::map<std::size_t, const Record*>& rec
             throw std::runtime_error(
                 "native HF expert must be rank two: " + tensor_name);
         }
-        if (dtype.empty()) {
-            dtype = record->metadata.dtype;
+        if (shape.empty()) {
             shape = *record->metadata.shape;
             if (shape[0] <= 0 || shape[1] <= 0 ||
                 shape[0] > std::numeric_limits<std::uint32_t>::max() ||
                 shape[1] > std::numeric_limits<std::uint32_t>::max()) {
                 throw std::runtime_error(
-                    "native HF expert geometry exceeds MFE: " + tensor_name);
+                    "native HF expert geometry exceeds source index: " + tensor_name);
             }
             const auto output = static_cast<std::uint32_t>(shape[0]);
             const auto input = static_cast<std::uint32_t>(shape[1]);
             append(aggregate, logical_offset, mfe::header(
                 static_cast<std::uint32_t>(expert_count), output, input,
                 static_cast<std::uint32_t>(expert_count)));
-        } else if (dtype != record->metadata.dtype ||
-                   shape != *record->metadata.shape) {
+        } else if (shape != *record->metadata.shape) {
             throw std::runtime_error(
                 "native HF expert projection has mixed geometry: " +
                 aggregate.metadata.name);
         }
 
         append(aggregate, logical_offset, mfe::expert_prefix(
-            static_cast<std::int32_t>(expert), dtype, record->metadata.nbytes));
+            static_cast<std::int32_t>(expert), record->metadata.dtype, record->metadata.nbytes));
         for (const auto& segment : record->segments)
             append(aggregate, logical_offset, segment);
     }
     aggregate.metadata.nbytes = logical_offset;
+    aggregate.metadata.shape = std::vector<std::int64_t>{
+        static_cast<std::int64_t>(expert_count), shape[0], shape[1]};
     return aggregate;
 }
 

@@ -5,6 +5,11 @@
 #include "engine/models/common/target_taps.h"
 #include "engine/config.h"
 #include "engine/ops/mhc.h"
+#include "engine/weights/cache/workspace.h"
+
+#if TYLOINFER_HAS_CUDA
+#include "engine/backends/cuda/executor/recurrent_copy_batch.h"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -43,6 +48,7 @@ models::AttentionStep layer_step(const Layer& layer, const models::AttentionStep
 void prepare_linear_state(const models::LinearAttention& attention, LinearState& state,
                           const Tensor& input, bool transposed) {
     if (state.mixer.defined()) return;
+    const weights::Resident resident;
     const auto batch = input.size(0);
     const auto width = 2 * attention.key_heads * attention.key_dim +
                        attention.value_heads * attention.value_dim;
@@ -309,7 +315,8 @@ static bool enters_layer_without_streams(const Model& model, std::size_t index) 
 }
 
 static StepSequence<models::Decoded> forward_one(const Model& model, State& selected, models::Input input,
-                                   const models::ForwardOptions& options, bool capture) {
+                                   const models::ForwardOptions& options, bool capture,
+                                   std::span<const state::Recurrent::State> checkpoints = {}) {
     const Device primary{model.device.type, options.primary};
     std::optional<ops::DeviceScope> scope(std::in_place, primary);
     auto prepared = prepare_row(model, ForwardRow{&selected, std::move(input)}, options, !capture, capture);
@@ -349,8 +356,11 @@ static StepSequence<models::Decoded> forward_one(const Model& model, State& sele
                     if (std::holds_alternative<LinearState>(*layer_state)) temporary->emplace<LinearState>();
                     layer_state = &*temporary;
                 }
+                const auto* checkpoint = checkpoints.empty() || !checkpoints[index].defined()
+                    ? nullptr : &checkpoints[index];
                 auto attention = forward_attention(layer, *layer_state, hidden,
-                    prepared.step, prepared.input.confirmed, rope_for(model, layer), layer_options, state.transposed());
+                    prepared.step, prepared.input.confirmed, rope_for(model, layer), layer_options, state.transposed(),
+                    true, {}, checkpoint);
                 hidden = finish_layer(layer, std::move(attention), layer_options);
             }
             taps.capture(static_cast<std::int64_t>(index), hidden);
@@ -445,6 +455,16 @@ models::Decoded capture_forward(const Model& model, State& state, models::Input 
                 throw std::runtime_error("Qwen3.5 capture requires prefilled recurrent state");
         }
     }
+#if TYLOINFER_HAS_CUDA
+    if (input.confirmed > 0) {
+        std::vector<const state::Recurrent*> mixers(state.layers.size(), nullptr);
+        for (std::size_t index = 0; index < state.layers.size(); ++index)
+            if (const auto* linear = std::get_if<LinearState>(&state.layers[index]))
+                mixers[index] = &linear->mixer;
+        const auto checkpoints = cuda::snapshot_recurrent_states(mixers);
+        return finish_steps(forward_one(model, state, std::move(input), options, true, checkpoints));
+    }
+#endif
     return finish_steps(forward_one(model, state, std::move(input), options, true));
 }
 
@@ -803,7 +823,7 @@ StepSequence<bool> Model::replay(State& state, std::int64_t accepted, [[maybe_un
         State& state;
         ~Rollback() { if (state.speculating()) state.abort_speculative(); }
     } rollback{state};
-    const auto keep = state.rewind(accepted);
+    const auto keep = state.rewind(accepted, true);
     const auto retained = keep - state.speculative_start;
     std::optional<bool> graph_result;
 #if TYLOINFER_HAS_CUDA
@@ -814,7 +834,7 @@ StepSequence<bool> Model::replay(State& state, std::int64_t accepted, [[maybe_un
     }
 #endif
     if (!graph_result.has_value()) replay_layers(*this, state, retained);
-    state.commit_speculative();
+    state.finish_speculative(false);
     state.cache_pos = keep;
     co_yield graph_result.value_or(false);
 }

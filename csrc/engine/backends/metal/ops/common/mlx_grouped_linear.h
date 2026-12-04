@@ -1,13 +1,6 @@
 #pragma once
 
 #include "mlx_mx.h"
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-#include "mlx_fp8_sq.h"
-#include "mlx_mxfp4_sq.h"
-#include "mlx_nint.h"
-#include "mlx_nint8_zero.h"
-#include "mlx_vq.h"
-#endif
 
 #include <memory>
 #include <stdexcept>
@@ -22,13 +15,6 @@ namespace tyloi::metal {
 // gate/up Metal kernel. MlxGroupedLinear retains MLX array handles, so both
 // packed and dense storage remain shared with the source weight.
 using MlxGroupedLinearWeightRef = std::variant<
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    const MlxNintWeight*,
-    const MlxNint8ZeroWeight*,
-    const MlxVqWeight*,
-    const MlxFp8SqWeight*,
-    const MlxMxfp4SqWeight*,
-#endif
     const MlxMxWeight*,
     const mlx::core::array*>;
 

@@ -1,4 +1,5 @@
 #pragma once
+#include "capture_fixture.h"
 #include "engine/backends/cuda/native/env.h"
 
 class GdnPipelineScope {
@@ -31,7 +32,7 @@ void gdn_prefill_pipeline_case(bool defaults=false,bool prepared_decay=false) {
         auto v=data({1,nv,tokens,width},393,.19f).to(tyloi::kFloat32);
         auto g=tb::ones({1,nv,tokens},q.options())*(-.07f),beta=tb::ones({1,nv,tokens},q.options())*.21f;
         auto state=data({1,nv,width,width},394,.03f).to(tyloi::kFloat32);
-        std::vector<float> times[2];std::vector<Tensor> reference;
+        std::vector<float> times[2];std::vector<tyloi::DenseTensor> reference;
         for(int repeat=0;repeat<8;++repeat)for(int order=0;order<2;++order) {
             const int mode=order^(repeat&1);GdnPipelineScope::set(mode?(defaults?-1:1):0,option_key);
             const auto call=[&] {return (transposed?gdn_transposed_cuda:gdn_cuda)(q,k,v,g,beta,state);};
@@ -62,7 +63,7 @@ void gdn_prefill_staged_case(bool benchmark) {
     GdnPipelineScope staged(0,"TYLOINFER_GDN_PREFILL_STAGED");
     GdnPipelineScope pipeline(1);
     GdnColumnsScope columns(4);
-    const auto bits=[](const Tensor& actual,const Tensor& expected) {
+    const auto bits=[](const tyloi::DenseTensor& actual,const tyloi::DenseTensor& expected) {
         auto a=actual.cpu().contiguous(),b=expected.cpu().contiguous();
         if(a.sizes()!=b.sizes() || std::memcmp(a.data_ptr(),b.data_ptr(),a.nbytes()))
             throw std::runtime_error("staged GDN changed output/state bits");
@@ -81,7 +82,7 @@ void gdn_prefill_staged_case(bool benchmark) {
                 auto s=initial?state.clone():tb::zeros(state.sizes(),state.options());
                 return (transposed?gdn_inplace_transposed_tiled_cuda:gdn_inplace_tiled_cuda)(q,k,v,g,beta,s);
             }
-            MfqOptional<Tensor> input;if(initial)input=state;
+            MfqOptional<tyloi::DenseTensor> input;if(initial)input=state;
             return (transposed?gdn_transposed_cuda:gdn_cuda)(q,k,v,g,beta,input);
         };
         GdnPipelineScope::set(0,"TYLOINFER_GDN_PREFILL_STAGED");auto expected=call();
@@ -95,7 +96,7 @@ void gdn_prefill_staged_case(bool benchmark) {
         auto g=data({1,nv,tokens},414,.3f).to(tyloi::kFloat32)-.5f;
         auto beta=data({1,nv,tokens},415,.3f).to(tyloi::kFloat32)+.5f;
         auto state=data({1,nv,D,D},416,.03f).to(tyloi::kFloat32);
-        std::vector<float> times[2];std::vector<Tensor> reference;
+        std::vector<float> times[2];std::vector<tyloi::DenseTensor> reference;
         for(int sample=0;sample<7;++sample)for(int order=0;order<2;++order) {
             const int mode=(sample+order)%2;GdnPipelineScope::set(mode,"TYLOINFER_GDN_PREFILL_STAGED");
             auto result=gdn_transposed_cuda(q,k,v,g,beta,state);cudaStreamSynchronize(::tyloi::cuda::current_stream());
@@ -119,7 +120,7 @@ void gdn_prefill_staged_graph_case() {
     GdnPipelineScope keyhead(0,"TYLOINFER_GDN_PREFILL_KEYHEAD");
     GdnPipelineScope staged(0,"TYLOINFER_GDN_PREFILL_STAGED");
     GdnColumnsScope columns(4);
-    const auto bits=[](const Tensor& actual,const Tensor& expected) {
+    const auto bits=[](const tyloi::DenseTensor& actual,const tyloi::DenseTensor& expected) {
         auto a=actual.cpu().contiguous(),b=expected.cpu().contiguous();
         if(a.sizes()!=b.sizes() || std::memcmp(a.data_ptr(),b.data_ptr(),a.nbytes()))
             throw std::runtime_error("staged GDN changing graph changed output/state bits");
@@ -134,14 +135,14 @@ void gdn_prefill_staged_graph_case() {
         auto g=data({1,nv,tokens},424,.3f).to(tyloi::kFloat32)-.5f;
         auto beta=data({1,nv,tokens},425,.3f).to(tyloi::kFloat32)+.5f;
         auto initial=data({1,nv,D,D},426,.03f).to(tyloi::kFloat32),state=initial.clone();
-        const auto call=[&](Tensor& s) {
+        const auto call=[&](tyloi::DenseTensor& s) {
             if(tiled)return (transposed?gdn_inplace_transposed_tiled_cuda:gdn_inplace_tiled_cuda)(q,k,v,g,beta,s);
             if(inplace)return (transposed?gdn_inplace_transposed_cuda:gdn_inplace_cuda)(q,k,v,g,beta,s);
             return (transposed?gdn_transposed_cuda:gdn_cuda)(q,k,v,g,beta,s);
         };
         GdnPipelineScope::set(tokens==17?1:-1,"TYLOINFER_GDN_PREFILL_STAGED");
-        std::vector<Tensor> actual;DecodeWindow window(mfq_current_cuda_stream());
-        window.capture([&]{actual=call(state);},[&]{state.copy_(initial);},[&]{actual.clear();});
+        std::vector<tyloi::DenseTensor> actual;DecodeWindow window(mfq_current_cuda_stream());
+        tyloi::cuda::test::capture_test_window(window,[&]{actual=call(state);},[&]{state.copy_(initial);},[&]{actual.clear();});
         for(float amplitude:{.5f,1.f,1.5f}) {
             q.copy_(q0*amplitude);k.copy_(k0*amplitude);state.copy_(initial);
             GdnPipelineScope::set(0,"TYLOINFER_GDN_PREFILL_STAGED");auto reference_state=initial.clone();auto expected=call(reference_state);
@@ -156,7 +157,7 @@ void gdn_prefill_staged_graph_case() {
 void gdn_prefill_keyhead_case(bool benchmark,bool focused=false) {
     GdnPipelineScope option(0,"TYLOINFER_GDN_PREFILL_KEYHEAD");
     GdnColumnsScope columns(4);
-    const auto check=[](const Tensor& actual,const Tensor& expected) {
+    const auto check=[](const tyloi::DenseTensor& actual,const tyloi::DenseTensor& expected) {
         const auto error=(actual-expected).abs().max().item<float>();
         const auto maximum=expected.abs().max().item<float>();
         if(!std::isfinite(error) || error>2e-6f+maximum*2e-5f)
@@ -168,11 +169,11 @@ void gdn_prefill_keyhead_case(bool benchmark,bool focused=false) {
     for(int tokens:focused?std::vector<int>{129}:std::vector<int>{128,129,257})
     for(bool transposed:{false,true})for(bool tiled:{false,true}) {
         constexpr int nk=2,D=128;const int nv=nk*ratio;
-        auto q=data({batch,nk,tokens,D},431,.04f).to(tb::kFloat32),k=data({batch,nk,tokens,D},432,.04f).to(tb::kFloat32);
-        auto v=data({batch,nv,tokens,D},433,.19f).to(tb::kFloat32);
-        auto g=data({batch,nv,tokens},434,.3f).to(tb::kFloat32)-.5f;
-        auto beta=data({batch,nv,tokens},435,.3f).to(tb::kFloat32)+.5f;
-        auto initial=data({batch,nv,D,D},436,.03f).to(tb::kFloat32);
+        auto q=data({batch,nk,tokens,D},431,.04f).to(tyloi::kFloat32),k=data({batch,nk,tokens,D},432,.04f).to(tyloi::kFloat32);
+        auto v=data({batch,nv,tokens,D},433,.19f).to(tyloi::kFloat32);
+        auto g=data({batch,nv,tokens},434,.3f).to(tyloi::kFloat32)-.5f;
+        auto beta=data({batch,nv,tokens},435,.3f).to(tyloi::kFloat32)+.5f;
+        auto initial=data({batch,nv,D,D},436,.03f).to(tyloi::kFloat32);
         const auto call=[&] {
             if(tiled) {
                 auto state=initial.clone();
@@ -194,12 +195,12 @@ void gdn_prefill_keyhead_case(bool benchmark,bool focused=false) {
     }
     if(benchmark)for(int tokens:{4096,8192}) {
         constexpr int nk=16,nv=48,D=128;
-        auto q=data({1,nk,tokens,D},441,.04f).to(tb::kFloat32),k=data({1,nk,tokens,D},442,.04f).to(tb::kFloat32);
-        auto v=data({1,nv,tokens,D},443,.19f).to(tb::kFloat32);
-        auto g=data({1,nv,tokens},444,.3f).to(tb::kFloat32)-.5f;
-        auto beta=data({1,nv,tokens},445,.3f).to(tb::kFloat32)+.5f;
-        auto state=data({1,nv,D,D},446,.03f).to(tb::kFloat32);
-        std::vector<Tensor> reference;float elapsed[2]={};
+        auto q=data({1,nk,tokens,D},441,.04f).to(tyloi::kFloat32),k=data({1,nk,tokens,D},442,.04f).to(tyloi::kFloat32);
+        auto v=data({1,nv,tokens,D},443,.19f).to(tyloi::kFloat32);
+        auto g=data({1,nv,tokens},444,.3f).to(tyloi::kFloat32)-.5f;
+        auto beta=data({1,nv,tokens},445,.3f).to(tyloi::kFloat32)+.5f;
+        auto state=data({1,nv,D,D},446,.03f).to(tyloi::kFloat32);
+        std::vector<tyloi::DenseTensor> reference;float elapsed[2]={};
         for(int mode:{0,1}) {
             GdnPipelineScope::set(mode,"TYLOINFER_GDN_PREFILL_KEYHEAD");
             auto result=gdn_transposed_cuda(q,k,v,g,beta,state);mfq_cuda_synchronize();

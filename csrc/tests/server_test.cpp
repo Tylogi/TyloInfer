@@ -1071,8 +1071,8 @@ void model_catalog() {
     CHECK(server.get("/api/models/directories?directory_id=00000000000000000000000000000000", admin).status == 404);
     write_hf(root / "alpha");
     write_mfq(root / "beta.MFQ");
-    write_file(root / "broken.mfq", "broken");
-    write_file(root / "split-00002-of-00003.mfq", "missing shards");
+    write_file(root / "broken.tq", "broken");
+    write_file(root / "split-00002-of-00003.tq", "missing shards");
     CHECK(server.get("/api/models", admin).document().at("data").empty());
     const auto artifacts = server.get("/api/models?refresh=true", admin).document().at("data");
     CHECK(artifacts.size() == 4);
@@ -1139,7 +1139,7 @@ void model_catalog() {
     auto deep = f.root / "deep";
     for (int i = 0; i < 34; ++i) deep /= "d";
     fs::create_directories(deep);
-    write_mfq(deep / "deep.mfq");
+    write_mfq(deep / "deep.tq");
     CHECK(server.send("POST", "/api/models/directories/register", {{"path", (f.root / "deep").u8string()}}, admin).status == 413);
     CHECK(read_file(index) == saved);
     json large{{"version", 1}, {"files", json::array()}};
@@ -1191,7 +1191,7 @@ void model_inspection() {
         json{{"name", "model.block.1.attention.q_proj.weight"}, {"dtype", "BF16"}, {"shape", {8, 8}}, {"bytes", 128}},
         json{{"name", "model.block.1.mlp.down_proj.weight"}, {"dtype", "BF16"}, {"shape", {8, 16}}, {"bytes", 256}}}));
     auto server = f.start({}, root_environment);
-    write_mfq(root / "beta.mfq");
+    write_mfq(root / "beta.tq");
     const auto artifacts = server.get("/api/models?refresh=true", admin).document().at("data");
     CHECK(artifacts.size() == 2);
     std::string id, tq_id;
@@ -1252,7 +1252,7 @@ void model_inspection() {
     CHECK(server.get("/api/models/00000000000000000000000000000000/analysis", admin).status == 404);
     CHECK(server.get("/api/models/00000000000000000000000000000000/cache-profile", admin).status == 404);
     // An unreadable checkpoint stays listed but answers both inspection routes with 422.
-    write_file(root / "broken.mfq", "broken");
+    write_file(root / "broken.tq", "broken");
     const auto listed = server.get("/api/models?refresh=true", admin).document().at("data");
     CHECK(listed.size() == 3);
     const auto broken_id = listed[2].at("id").get<std::string>();
@@ -1299,7 +1299,7 @@ void model_deletion() {
     write_file(gamma / "model.safetensors.index.json", R"({"weight_map":{"model.embed_tokens.weight":"../escape.safetensors"}})");
     write_file(root / "beta-00001-of-00002.tq", "first shard");
     write_file(root / "beta-00002-of-00002.tq", "second shard");
-    write_file(root / "beta.mfq.notes.json", "{}");
+    write_file(root / "beta.tq.notes.json", "{}");
     auto server = f.start({}, root_environment);
     const auto listed = [&] { return server.get("/api/models?refresh=true", admin).document().at("data"); };
     CHECK(listed().size() == 3);
@@ -1359,7 +1359,7 @@ void model_deletion() {
     CHECK(removed.status == 200);
     CHECK(removed.document().at("files") == 2);
     CHECK(!fs::exists(root / "beta-00001-of-00002.tq") && !fs::exists(root / "beta-00002-of-00002.tq"));
-    CHECK(fs::exists(root / "beta.mfq.notes.json") && fs::exists(gamma / "part-0.safetensors"));
+    CHECK(fs::exists(root / "beta.tq.notes.json") && fs::exists(gamma / "part-0.safetensors"));
     CHECK(listed().size() == 1);
     CHECK(listed()[0].at("name") == "gamma");
 }
@@ -1371,7 +1371,7 @@ void directory_browsing() {
     fs::create_directories(busy);
     fs::create_directory(visible);
     write_hf(root / "hf");
-    write_mfq(root / "visible.mfq");
+    write_mfq(root / "visible.tq");
     auto server = f.start();
     const auto browse = [&](const fs::path& path) {
         return server.get("/api/models/directories?path=" + httplib::encode_uri_component(path.u8string()));
@@ -1446,7 +1446,7 @@ void directory_browsing() {
     CHECK(browse(root).status == 200);
 #endif
     CHECK(fs::remove(visible));
-    for (const auto& path : {visible, root / "missing", root / "visible.mfq"}) {
+    for (const auto& path : {visible, root / "missing", root / "visible.tq"}) {
         const auto missing = browse(path);
         CHECK(missing.status == 404);
         CHECK(missing.document().at("error").at("code") == "model_directory_not_found");
@@ -1474,7 +1474,7 @@ void model_roots() {
     CHECK(alias.get("/api/models/directories").document().at("data").size() == 1);
     alias.stop();
 #endif
-    write_mfq(environment / "ignored.mfq");
+    write_mfq(environment / "ignored.tq");
     auto dual_format = f.start({"--model-dir", environment.u8string()});
     const auto artifacts = dual_format.get("/api/models").document().at("data");
     CHECK(artifacts.size() == 1);

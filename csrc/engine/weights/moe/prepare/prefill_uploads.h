@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -48,8 +49,10 @@ public:
         if (bytes > capacity()) {
             if (bytes > available || bytes > std::size_t(std::numeric_limits<std::int64_t>::max()))
                 return false;
+            const auto limit = std::min(available, std::size_t(std::numeric_limits<std::int64_t>::max()));
+            const auto growth = std::min(std::bit_ceil(bytes), limit);
             try {
-                packet_ = cuda::empty({static_cast<std::int64_t>(bytes)},
+                packet_ = cuda::empty({static_cast<std::int64_t>(growth)},
                     TensorOptions{}.device(kCPU).dtype(kUInt8).pinned_memory(true));
             } catch (const MfqResourceExhausted&) { return false; }
         }

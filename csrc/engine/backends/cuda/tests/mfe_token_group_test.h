@@ -71,7 +71,6 @@ void verify_mfe_token_groups(const std::filesystem::path& root) {
                         auto& w=pool.nvq;
                         w.indices_packed=repeat(w.indices_packed);w.aux_packed=repeat(w.aux_packed);
                         w.sub_scale_packed=repeat(w.sub_scale_packed);w.neuron_scale=repeat(w.neuron_scale);
-                        if(w.decode_records.defined())w.decode_records=repeat(w.decode_records);
                         w.out*=32;
                     }
                     pool.local_experts=96;

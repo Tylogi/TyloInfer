@@ -39,8 +39,6 @@ target_include_directories(mfq-quant-readers PRIVATE
 target_link_libraries(mfq-quant-readers PUBLIC mfq-formats mfq-io
     PRIVATE mfq-host-parallel mfq-json mfq-ggml-internal-headers mfq-ggml)
 target_compile_features(mfq-quant-readers PUBLIC cxx_std_17 PRIVATE cxx_std_20)
-target_compile_definitions(mfq-quant-readers PRIVATE
-    TYLOINFER_ENABLE_MFQ_COMPAT=$<BOOL:${TYLOINFER_ENABLE_MFQ_COMPAT}>)
 set_target_properties(mfq-quant-readers PROPERTIES POSITION_INDEPENDENT_CODE ON)
 if(MSVC)
     target_compile_options(mfq-quant-readers PRIVATE /EHsc)

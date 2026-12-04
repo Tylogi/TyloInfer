@@ -7,6 +7,7 @@
 #include <thread>
 #include <unordered_map>
 #include <condition_variable>
+#include <iostream>
 
 namespace tyloi::cuda {
 namespace {
@@ -157,6 +158,20 @@ bool CapturedGraph::wait_ms(int timeout_ms) const {
 void GraphRegistry::begin(std::uint64_t identity,int tokens) {
     if(find(identity,tokens))throw Error("CUDA graph segment already exists");
     graphs_.emplace(std::make_pair(identity,tokens),CapturedGraph(stream_, participants_));
+}
+void GraphRegistry::abort_captures() {
+    // Finish aborting the active segment before any completed segment's
+    // retirement synchronizes their shared origin/participant streams.
+    try {
+        for (auto& [key, graph] : graphs_) graph.impl_->graph.abort_capture();
+    } catch (const std::exception& error) {
+        std::cerr << "runtime_graph_capture_abort cleanup_complete=0 error=" << error.what() << std::endl;
+        throw;
+    }
+}
+void GraphRegistry::clear() {
+    abort_captures();
+    discard();
 }
 void GraphRegistry::end(std::uint64_t identity,int tokens) {
     graphs_.at({identity,tokens}).finish();++captures_;

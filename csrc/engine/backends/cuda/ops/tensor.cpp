@@ -2,6 +2,7 @@
 
 #include "engine/backends/cuda/native/tensor/backend.h"
 #include "engine/backends/cuda/executor/executor.h"
+#include "engine/backends/cuda/executor/recurrent_copy_batch.h"
 #include "engine/backends/cuda/native/collectives.h"
 #include "engine/backends/cuda/native/env.h"
 #include "engine/ops/ops.h"
@@ -115,7 +116,8 @@ void copy_into(tyloi::DenseTensor destination, tyloi::DenseTensor source, bool n
     std::optional<MfqCudaGuard> guard;
     if (destination.device().is_cuda()) guard.emplace(destination.device().index);
     else if (source.device().is_cuda()) guard.emplace(source.device().index);
-    ::tyloi::cuda::copy_into(destination, source, non_blocking);
+    if (!RecurrentCopyBatch::try_copy(destination, source))
+        ::tyloi::cuda::copy_into(destination, source, non_blocking);
 }
 tyloi::DenseTensor cast(tyloi::DenseTensor input, ScalarType type) { return ::tyloi::cuda::cast(input, type); }
 tyloi::DenseTensor cast(tyloi::DenseTensor input, ScalarType type, Device target) { return ::tyloi::cuda::cast(input, type, target); }

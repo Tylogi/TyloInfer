@@ -1,5 +1,7 @@
 #include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/kernels/moe/pipeline.h"
+#include "routed_snapshot.cuh"
+#include "../parameter.h"
 #include "engine/backends/cuda/kernels/kernel_dispatch_trace.h"
 #include "engine/backends/cuda/kernels/system_ready.cuh"
 #include "engine/backends/cuda/kernels/shared_storage.cuh"
@@ -17,7 +19,7 @@ __device__ void publish_host_flag(std::uint32_t* flag) {
 }
 __global__ void export_routes(const __half* input, const std::int32_t* routes,
         float* host_input, std::int32_t* host_routes, std::uint32_t* ready,
-        int input_count, int route_count) {
+        int input_count, int route_count, std::uint64_t* start_clock) {
     const auto total = static_cast<long long>(input_count) + route_count;
     for (auto item = static_cast<long long>(threadIdx.x); item < total; item += blockDim.x) {
         if (item < input_count) host_input[item] = __half2float(input[item]);
@@ -26,29 +28,53 @@ __global__ void export_routes(const __half* input, const std::int32_t* routes,
     // The block barrier orders every producer before lane zero's system
     // release store, which publishes the payload to the host.
     __syncthreads();
-    if (!threadIdx.x) publish_host_flag(ready);
+    if (!threadIdx.x) {
+        if (start_clock) {
+            unsigned long long now;
+            asm volatile("mov.u64 %0, %%globaltimer;":"=l"(now));
+            *reinterpret_cast<volatile std::uint64_t*>(start_clock) = now;
+        }
+        publish_host_flag(ready);
+    }
 }
-template<bool Timed=false>
-__global__ void await_host(const std::uint32_t* ready,std::uint64_t* waited_until=nullptr) {
+template<bool Timed=false, bool Conditional=false>
+__global__ void await_host(const std::uint32_t* ready,std::uint64_t* waited_until=nullptr,
+        std::uint64_t* entered_at=nullptr, std::uint32_t* selection=nullptr, std::int64_t words=0) {
+    if constexpr (Conditional) if (!selection[0]) {
+        // A completed GPU-only window still pays toward future CPU probes.
+        if constexpr (Timed) if (entered_at) {
+            unsigned long long now;
+            asm volatile("mov.u64 %0, %%globaltimer;":"=l"(now));
+            *reinterpret_cast<volatile std::uint64_t*>(entered_at) = now;
+        }
+        return;
+    }
     auto* observed = reinterpret_cast<const volatile std::uint32_t*>(ready);
+    bool pending = true;
     if constexpr(Timed) {
-        const bool pending=!*observed;
+        pending=!*observed;
         unsigned long long now=0;
-        if(pending)asm volatile("mov.u64 %0, %%globaltimer;":"=l"(now));
-        *reinterpret_cast<volatile std::uint64_t*>(waited_until)=now;
+        if(pending || entered_at)asm volatile("mov.u64 %0, %%globaltimer;":"=l"(now));
+        if (entered_at) *reinterpret_cast<volatile std::uint64_t*>(entered_at) = now;
+        if (waited_until) *reinterpret_cast<volatile std::uint64_t*>(waited_until)=pending ? now : 0;
         __threadfence_system();
-        if(!pending)return;
+        if constexpr (!Conditional) if(!pending)return;
     }
     detail::wait_system_ready(ready);
-    if constexpr(Timed) {
+    if constexpr (Conditional) if (detail::load_system_acquire(ready) != 1) {
+        // A cancelled CPU job may have written only part of its output.
+        for (std::int64_t i = 0; i < words; ++i) selection[i] = 0;
+    }
+    if constexpr(Timed) if (pending) {
         unsigned long long now;
         asm volatile("mov.u64 %0, %%globaltimer;":"=l"(now));
-        *reinterpret_cast<volatile std::uint64_t*>(waited_until)=now;
+        if (waited_until) *reinterpret_cast<volatile std::uint64_t*>(waited_until)=now;
         __threadfence_system();
     }
 }
+template<bool ControlWords>
 __global__ void snapshot_payload(const std::uint32_t* ready, const std::uint64_t* source,
-        std::uint64_t* destination, std::size_t words) {
+        std::uint64_t* destination, std::size_t words, PublishedWords control) {
     __shared__ bool published;
     if (!threadIdx.x) {
         detail::wait_system_ready(ready);
@@ -57,6 +83,7 @@ __global__ void snapshot_payload(const std::uint32_t* ready, const std::uint64_t
     __syncthreads();
     for (std::size_t word = threadIdx.x; word < words; word += blockDim.x)
         destination[word] = published ? source[word] : 0;
+    if constexpr (ControlWords) detail::snapshot_published_words(control, published);
 }
 __global__ void notify_host(std::uint32_t* ready) {
     publish_host_flag(ready);
@@ -175,22 +202,9 @@ __global__ void snapshot_mapped(const uint64_t* source,const uint32_t* signal,
     for(uint64_t word=threadIdx.x;word<count*4;word+=blockDim.x)
         destination[4+word]=source[4+word];
 }
-template<int Phase=-1>
-__global__ void copy_mapped(const uint64_t* header,const uint32_t* cancelled) {
-    // Host control reads cost a PCIe transaction. Share one snapshot per block
-    // instead of issuing a volatile mapped read from every copy thread.
-    __shared__ uint32_t abort;
-    __shared__ uint64_t count,total,split;
-    if(!threadIdx.x) {
-        abort=*reinterpret_cast<const volatile uint32_t*>(cancelled);
-        count=header[0];total=header[1];
-        if constexpr(Phase>=0){split=min(header[3],total);if constexpr(Phase==0)total=split;}
-    }
-    __syncthreads();
-    if(abort || !count)return;
-    const auto* fields=reinterpret_cast<const MoeMappedCopyDescriptor*>(header+4);
+__device__ __forceinline__ void copy_mapped_grid_body(const MoeMappedCopyDescriptor* fields,
+        uint64_t count,uint64_t total,uint64_t phase_begin) {
     const auto stride=uint64_t(blockDim.x)*gridDim.x*16;
-    const auto phase_begin=Phase==1?split:0;
     // Keep the descriptor-aligned copy grid when a split falls inside a
     // vector. The first vector masks its already-copied Gate/Up bytes.
     const auto grid_begin=phase_begin&~uint64_t(15);
@@ -221,6 +235,22 @@ __global__ void copy_mapped(const uint64_t* header,const uint32_t* cancelled) {
         } else for(uint64_t byte=0;byte<16 && within+byte<field.bytes && offset+byte<total;++byte)
             if(active(offset+byte))output[byte]=input[byte];
     }
+}
+template<int Phase=-1>
+__global__ void copy_mapped(const uint64_t* header,const uint32_t* cancelled) {
+    // Host control reads cost a PCIe transaction. Share one snapshot per block
+    // instead of issuing a volatile mapped read from every copy thread.
+    __shared__ uint32_t abort;
+    __shared__ uint64_t count,total,split;
+    if(!threadIdx.x) {
+        abort=*reinterpret_cast<const volatile uint32_t*>(cancelled);
+        count=header[0];total=header[1];
+        if constexpr(Phase>=0){split=min(header[3],total);if constexpr(Phase==0)total=split;}
+    }
+    __syncthreads();
+    if(abort || !count)return;
+    copy_mapped_grid_body(reinterpret_cast<const MoeMappedCopyDescriptor*>(header+4),
+        count,total,Phase==1?split:0);
 }
 __global__ void await_plan_snapshot(const uint32_t* ready,const uint32_t* host_abort,uint32_t* device_abort,
         const uint64_t* table,uint64_t* snapshot,uint64_t capacity,
@@ -298,22 +328,12 @@ __global__ void scatter_wire_and_loan(const uint8_t* wire,const uint64_t* loan,u
         __syncthreads();
     }
 }
-template<int Phase=-1>
-__global__ void copy_mapped_ranges(const uint64_t* header,const uint32_t* cancelled) {
-    __shared__ uint32_t abort;
-    __shared__ uint64_t count,total,split;
-    if(!threadIdx.x) {
-        abort=*reinterpret_cast<const volatile uint32_t*>(cancelled);
-        count=header[0];total=header[1];
-        if constexpr(Phase>=0){split=min(header[3],total);if constexpr(Phase==0)total=split;}
-    }
-    __syncthreads();if(abort || !count)return;
-    const auto* fields=reinterpret_cast<const MoeMappedCopyDescriptor*>(header+4);
+__device__ __forceinline__ void copy_mapped_ranges_body(const MoeMappedCopyDescriptor* fields,
+        uint64_t count,uint64_t total,uint64_t phase_begin) {
     // Assign contiguous byte ranges to CTAs. Each field is looked up once,
     // and its pointers stay in registers throughout the copy loop. Descriptor
     // offsets are 16-byte aligned by both the expert and KV producers.
     const auto tile_bytes=uint64_t(blockDim.x)*16;
-    const auto phase_begin=Phase==1?split:0;
     const auto range_bytes=(total-phase_begin+tile_bytes*gridDim.x-1)/(tile_bytes*gridDim.x)*tile_bytes;
     const auto begin=phase_begin+uint64_t(blockIdx.x)*range_bytes;
     const auto end=begin+range_bytes<total?begin+range_bytes:total;
@@ -343,6 +363,108 @@ __global__ void copy_mapped_ranges(const uint64_t* header,const uint32_t* cancel
                 }else for(uint64_t byte=0;byte<16 && within+byte<field.bytes && offset+byte<limit;++byte)output[byte]=input[byte];
         }
     }
+}
+template<int Phase=-1>
+__global__ void copy_mapped_ranges(const uint64_t* header,const uint32_t* cancelled) {
+    __shared__ uint32_t abort;
+    __shared__ uint64_t count,total,split;
+    if(!threadIdx.x) {
+        abort=*reinterpret_cast<const volatile uint32_t*>(cancelled);
+        count=header[0];total=header[1];
+        if constexpr(Phase>=0){split=min(header[3],total);if constexpr(Phase==0)total=split;}
+    }
+    __syncthreads();if(abort || !count)return;
+    copy_mapped_ranges_body(reinterpret_cast<const MoeMappedCopyDescriptor*>(header+4),
+        count,total,Phase==1?split:0);
+}
+// Keep descriptor traversal and consumer publication in separate register
+// lifetimes. The descriptor/header storage stays immutable until the grid ends.
+template<bool Ranges>
+__device__ __noinline__ void copy_staged_range(const uint64_t* header,
+        uint64_t count,uint64_t begin,uint64_t end) {
+    if(!count || begin>=end)return;
+    const auto* fields=reinterpret_cast<const MoeMappedCopyDescriptor*>(header+4);
+    if constexpr(Ranges)copy_mapped_ranges_body(fields,count,end,begin);
+    else copy_mapped_grid_body(fields,count,end,begin);
+}
+
+__device__ __forceinline__ std::uint32_t load_copy_status(const std::uint32_t* pointer) {
+#if __CUDA_ARCH__ >= 700
+    std::uint32_t value;
+    asm volatile("ld.acquire.gpu.global.u32 %0, [%1];":"=r"(value):"l"(pointer):"memory");
+    return value;
+#else
+    const auto value=*reinterpret_cast<const volatile std::uint32_t*>(pointer);
+    __threadfence();
+    return value;
+#endif
+}
+__device__ __forceinline__ void store_copy_status(std::uint32_t* pointer,std::uint32_t value) {
+#if __CUDA_ARCH__ >= 700
+    asm volatile("st.release.gpu.global.u32 [%0], %1;"::"l"(pointer),"r"(value):"memory");
+#else
+    __threadfence();
+    *reinterpret_cast<volatile std::uint32_t*>(pointer)=value;
+#endif
+}
+
+template<bool OperatorPayload>
+__device__ __noinline__ std::uint32_t publish_staged_consumers(const StreamPlanSnapshot& p) {
+    __shared__ stream_plan_detail::Header final;
+    if(!threadIdx.x) {
+        std::uint32_t ready;
+        while(!(ready=detail::load_system_acquire(p.ready)))detail::system_wait_pause();
+        const auto* header=static_cast<const uint64_t*>(p.snapshot);
+        final.count=0;
+        final.abort=ready!=1 || header[2]==1 ||
+            *reinterpret_cast<const volatile std::uint32_t*>(p.cancelled)!=0;
+        final.group_count=!final.abort && p.host_groups?p.host_groups[0].count:0;
+        if(final.group_count<0 || final.group_count>p.group_capacity)final.group_count=0;
+        if(p.device_groups)p.device_groups[0].count=final.group_count;
+    }
+    __syncthreads();
+    stream_plan_detail::copy_consumers<OperatorPayload>(p,final);
+    // Every writer fences its stores before the leader publishes completion.
+    // The leader never waits for another CTA or assumes block-zero residency.
+    __threadfence();
+    __syncthreads();
+    return final.abort?2:1;
+}
+
+template<bool Ranges,bool OperatorPayload>
+__global__ void copy_mapped_staged(TYLOINFER_CUDA_GRID_CONSTANT const StreamPlanSnapshot p) {
+    __shared__ std::uint32_t winner,status,complete;
+    __shared__ uint64_t count,total,direct;
+    const auto* header=static_cast<const uint64_t*>(p.snapshot);
+    auto* state=reinterpret_cast<MoeStagedCopyState*>(
+        static_cast<unsigned char*>(p.snapshot)+moe_copy_packet_bytes(p.capacity));
+    if(!threadIdx.x) {
+        complete=state->mode;
+        count=header[0];total=header[1];direct=min(header[3],total);
+    }
+    __syncthreads();
+    if(complete) {
+        // Pure and empty phases already published final consumers in the
+        // snapshot. They need no election or mapped readiness load here.
+        if(complete==1)copy_staged_range<Ranges>(header,count,0,total);
+        return;
+    }
+    copy_staged_range<Ranges>(header,count,0,direct);
+    __syncthreads();
+    if(!threadIdx.x)winner=atomicCAS(&state->claim,0u,1u)==0;
+    __syncthreads();
+    if(winner) {
+        const auto ready=publish_staged_consumers<OperatorPayload>(p);
+        if(!threadIdx.x) {
+            state->leader=blockIdx.x+1;
+            status=ready;
+            store_copy_status(&state->status,ready);
+        }
+    } else if(!threadIdx.x) {
+        while(!(status=load_copy_status(&state->status)))detail::system_wait_pause();
+    }
+    __syncthreads();
+    if(status==1)copy_staged_range<Ranges>(header,count,direct,total);
 }
 // %globaltimer is a device-wide nanosecond clock (PTX SM 3.0+). The CUDA
 // backend's supported targets meet that instruction requirement.
@@ -394,13 +516,20 @@ __global__ void scatter_expert_results(const __half* resident, const __half* sta
 }
 }
 void moe_publish_routes(const void* input, const std::int32_t* ids, float* host_input,
-        std::int32_t* host_ids, std::uint32_t* ready, int n, int k, cudaStream_t stream) {
+        std::int32_t* host_ids, std::uint32_t* ready, int n, int k, cudaStream_t stream,
+        std::uint64_t* start_clock) {
     const int threads=n?256:k<=32?32:k<=64?64:k<=128?128:256;
     export_routes<<<1, threads, 0, stream>>>(static_cast<const __half*>(input), ids,
-        host_input, host_ids, ready, n, k);
+        host_input, host_ids, ready, n, k, start_clock);
 }
-void wait_mapped_flag(const std::uint32_t* flag,cudaStream_t stream,std::uint64_t* waited_until) {
-    if(waited_until)await_host<true><<<1,1,0,stream>>>(flag,waited_until);
+void wait_mapped_flag(const std::uint32_t* flag,cudaStream_t stream,std::uint64_t* waited_until,
+        std::uint64_t* entered_at, PublishedWords selection) {
+    if (selection.count) {
+        if (!flag || !selection.device || selection.count < 1) throw std::invalid_argument("invalid routed host selection");
+        if (waited_until || entered_at) await_host<true, true><<<1,1,0,stream>>>(flag,waited_until,entered_at,
+            selection.device, selection.count);
+        else await_host<false, true><<<1,1,0,stream>>>(flag,nullptr,nullptr,selection.device,selection.count);
+    } else if(waited_until || entered_at)await_host<true><<<1,1,0,stream>>>(flag,waited_until,entered_at);
     else await_host<false><<<1,1,0,stream>>>(flag);
 }
 void wait_mapped_plan(const std::uint32_t* flag,const std::int32_t* host_kind,std::int32_t* device_kind,
@@ -408,11 +537,16 @@ void wait_mapped_plan(const std::uint32_t* flag,const std::int32_t* host_kind,st
     await_plan<<<1,experts ? 256 : 1,0,stream>>>(flag,host_kind,device_kind,experts,host_abort,device_abort);
 }
 void snapshot_mapped_payload(const std::uint32_t* ready, const void* source, void* destination,
-        std::size_t bytes, cudaStream_t stream) {
-    if (!source || !destination || !bytes || bytes % sizeof(std::uint64_t))
+        std::size_t bytes, cudaStream_t stream, PublishedWords words) {
+    if (!source || !destination || !bytes || bytes % sizeof(std::uint64_t) || words.count < 0 ||
+            (words.count && (!words.mapped || !words.device)))
         throw std::invalid_argument("invalid mapped payload geometry");
-    snapshot_payload<<<1,128,0,stream>>>(ready, static_cast<const std::uint64_t*>(source),
-        static_cast<std::uint64_t*>(destination), bytes / sizeof(std::uint64_t));
+    const auto copy = [&]<bool ControlWords>() {
+        snapshot_payload<ControlWords><<<1,128,0,stream>>>(ready, static_cast<const std::uint64_t*>(source),
+            static_cast<std::uint64_t*>(destination), bytes / sizeof(std::uint64_t), words);
+    };
+    if (words.count) copy.template operator()<true>();
+    else copy.template operator()<false>();
     const auto status = cudaGetLastError();
     if (status != cudaSuccess) throw std::runtime_error(cudaGetErrorString(status));
 }
@@ -462,11 +596,34 @@ void moe_copy_mapped(const void* table,const uint32_t* cancelled,int blocks,int 
     if(dispatch_trace::enabled())dispatch_trace::record(stream,"moe_mapped_copy",
         reinterpret_cast<const void*>(function),"contiguous_ranges="+std::to_string(ranges));
 }
+void moe_copy_mapped_staged(const StreamPlanSnapshot& plan,int blocks,int threads,cudaStream_t stream) {
+    if(!plan.ready || !plan.snapshot || !plan.cancelled || blocks<=0 || threads<32 || threads>1024 || threads%32)
+        throw std::invalid_argument("staged mapped copy requires final readiness and a cooperative block");
+    if(plan.operator_payload.bytes && (!plan.operator_payload.mapped || !plan.operator_payload.device))
+        throw std::invalid_argument("operator payload snapshot requires published source and destination");
+    const auto* option=tyloi::cuda::env_lookup("TYLOINFER_MOE_COPY_RANGES");
+    const bool ranges=!option || option[0]=='1';
+    const auto launch=[&]<bool Ranges,bool Payload>() {
+        const auto function=copy_mapped_staged<Ranges,Payload>;
+        function<<<blocks,Ranges?std::min(threads,256):threads,0,stream>>>(plan);
+        if(dispatch_trace::enabled())dispatch_trace::record(stream,"moe_mapped_copy_staged",
+            reinterpret_cast<const void*>(function),"contiguous_ranges="+std::to_string(Ranges)+
+            " operator_payload="+std::to_string(Payload)+" elected_publication=1 packet_then_final=1");
+    };
+    if(ranges) {
+        if(plan.operator_payload.bytes)launch.template operator()<true,true>();
+        else launch.template operator()<true,false>();
+    }else {
+        if(plan.operator_payload.bytes)launch.template operator()<false,true>();
+        else launch.template operator()<false,false>();
+    }
+}
 void moe_copy_mapped_phase(const void* table,const uint32_t* cancelled,int blocks,int threads,int phase,cudaStream_t stream) {
     const auto* option=tyloi::cuda::env_lookup("TYLOINFER_MOE_COPY_RANGES");
+    const bool ranges=!option || option[0]=='1';
     const auto launch=[&]<int Phase>() {
         const void* function=nullptr;
-        if(option && option[0]=='1') {
+        if(ranges) {
             copy_mapped_ranges<Phase><<<blocks,std::min(threads,256),0,stream>>>(static_cast<const uint64_t*>(table),cancelled);
             function=reinterpret_cast<const void*>(copy_mapped_ranges<Phase>);
         }else {
@@ -474,11 +631,12 @@ void moe_copy_mapped_phase(const void* table,const uint32_t* cancelled,int block
             function=reinterpret_cast<const void*>(copy_mapped<Phase>);
         }
         if(tyloi::cuda::dispatch_trace::enabled())tyloi::cuda::dispatch_trace::record(stream,
-            "gguf_expert_copy_phase",function,"phase="+std::to_string(Phase)+" blocks="+std::to_string(blocks));
+            "moe_mapped_copy_phase",function,"phase="+std::to_string(Phase)+" blocks="+std::to_string(blocks)+
+            " contiguous_ranges="+std::to_string(ranges));
     };
     if(phase==0)launch.template operator()<0>();
     else if(phase==1)launch.template operator()<1>();
-    else throw std::invalid_argument("mapped expert copy phase must be Gate/Up or Down");
+    else throw std::invalid_argument("mapped expert copy phase must be prefix or suffix");
 }
 void moe_scatter_wire_phase(const void* wire,const std::uint32_t* cancelled,int blocks,int threads,int phase,cudaStream_t stream) {
     scatter_wire<<<blocks,threads,0,stream>>>(static_cast<const std::uint8_t*>(wire),cancelled,phase);

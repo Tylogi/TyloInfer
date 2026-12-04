@@ -242,11 +242,12 @@ class TqRowStage final : public RowStage {
     std::int64_t count_ = 1, columns_ = 0;
     std::size_t image_stride_ = 0, images_offset_ = 0, bytes_ = 0;
     ::tyloi::Device device_;
-    std::unique_ptr<tyloi::cuda::HostBuffer> host_;
+    std::shared_ptr<tyloi::cuda::Context> context_;
+    std::unique_ptr<tyloi::cuda::RowStageStorage> host_;
     ::tyloi::DenseTensor packet_;
     ::tyloi::Tensor output_;
     std::uint8_t* packet_address_ = nullptr;
-    bool mapped_ = false, charged_ = false;
+    bool mapped_ = false;
     std::vector<MfqCudaStream> streams_;
 
     void retain_stream() {
@@ -303,13 +304,14 @@ public:
         images_offset_ = layout.images_offset;
         bytes_ = layout.bytes;
         const MfqCudaGuard guard(device);
+        context_ = tyloi::cuda::default_context(device_.index);
         retain_stream();
         int can_map = 0;
         TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(
             &can_map, cudaDevAttrCanMapHostMemory, device.index));
         const auto* setting = tyloi::cuda::env_lookup("TYLOINFER_PLE_MAPPED_ROWS");
         mapped_ = can_map && (setting ? setting[0] == '1' : bytes_ <= 16u * 1024);
-        host_ = std::make_unique<tyloi::cuda::HostBuffer>(bytes_, mapped_);
+        host_ = std::make_unique<tyloi::cuda::RowStageStorage>(bytes_, mapped_);
         if (mapped_) {
             void* address = nullptr;
             const auto error = cudaHostGetDevicePointer(&address, host_->data(), 0);
@@ -329,7 +331,7 @@ public:
         }
         auto output_shape = shape_;
         output_shape.push_back(columns_);
-        output_ = ::tyloi::cuda::zeros(output_shape, options);
+        output_ = ::tyloi::cuda::empty(output_shape, options);
         std::memset(host_->data(), 0, bytes_);
         const auto zero_width = (std::uint64_t(columns_) + 255) & ~std::uint64_t(255);
         if (zero_width > INT_MAX) {
@@ -345,28 +347,19 @@ public:
         const auto view = pack_row(zero, 0);
         auto* views = static_cast<TrellisProjectionView*>(host_->data());
         std::fill_n(views, count_, view);
-        if (!mapped_) {
-            TYLOINFER_CUDA_CHECK(cudaMemcpyAsync(
-                packet_address_, host_->data(), bytes_, cudaMemcpyHostToDevice,
-                mfq_current_cuda_stream()));
+        try {
+            output_.dense().zero_();
+            if (!mapped_) TYLOINFER_CUDA_CHECK(cudaMemcpyAsync(
+                packet_address_, host_->data(), bytes_, cudaMemcpyHostToDevice, mfq_current_cuda_stream()));
+            TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(mfq_current_cuda_stream()));
+        } catch (...) {
+            tyloi::cuda::RowStageStorage::retire_streams(*context_, host_, output_, packet_, fence_, streams_, std::current_exception());
+            throw;
         }
-        TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(mfq_current_cuda_stream()));
-        tyloi::cuda::charge_tensor_host_bytes(bytes_);
-        charged_ = true;
     }
 
     ~TqRowStage() override {
-        int previous = 0;
-        const bool restore = cudaGetDevice(&previous) == cudaSuccess;
-        (void)cudaSetDevice(device_.index);
-        for (const auto& stream : streams_) {
-            (void)cudaStreamSynchronize(stream.stream());
-        }
-        output_ = {};
-        packet_ = {};
-        host_.reset();
-        if (charged_) tyloi::cuda::tensor_host_bytes.fetch_sub(bytes_);
-        if (restore) (void)cudaSetDevice(previous);
+        tyloi::cuda::RowStageStorage::retire_streams(*context_, host_, output_, packet_, fence_, streams_);
     }
     const ::tyloi::Tensor& output() const override { return output_; }
     bool mapped_rows() const override { return mapped_; }
@@ -387,6 +380,7 @@ public:
         for (std::size_t i = 0; i < ids.size(); ++i) views[i] = unique[selection.inverse[i]];
         if (!mapped_) {
             mfq_cuda_record_stream(packet_, mfq_get_current_cuda_stream(device_.index));
+            fence_.begin_transfer(mfq_current_cuda_stream());
             TYLOINFER_CUDA_CHECK(cudaMemcpyAsync(
                 packet_address_, host_->data(), images_offset_ + unique.size() * image_stride_, cudaMemcpyHostToDevice,
                 mfq_current_cuda_stream()));
@@ -421,7 +415,7 @@ public:
 std::pair<std::size_t, std::size_t> row_stage_growth(
         const std::vector<std::shared_ptr<tyloi::TqTable>>& tables,
         std::int64_t rows_per_shard, const std::vector<std::int64_t>& shape,
-        const ::tyloi::Device& device) {
+        const ::tyloi::Device& device, std::size_t* pinned_bytes) {
     const auto layout = tq_stage_layout(tables, rows_per_shard, shape, device);
     if (std::uint64_t(layout.count) > SIZE_MAX / std::uint64_t(layout.columns) / sizeof(std::uint16_t))
         throw std::overflow_error("TQ row stage output exceeds bounds");
@@ -432,6 +426,7 @@ std::pair<std::size_t, std::size_t> row_stage_growth(
         ? image_bytes : 0;
     if (output > SIZE_MAX - layout.bytes || pending > SIZE_MAX - layout.bytes)
         throw std::overflow_error("TQ row stage bytes exceed bounds");
+    if (pinned_bytes) *pinned_bytes = layout.bytes;
     // Mapping can fail after the host allocation and requires a device packet.
     return {layout.bytes + pending, output + layout.bytes};
 }

@@ -946,56 +946,6 @@ void test_projection_batch_mxfp8_swiglu() {
         "projection-batch MXFP8 SwiGLU differs from the native kernel");
 }
 
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-void test_grouped_mxfp8_q8() {
-    using namespace mlx::core;
-    constexpr int inputs = 128;
-    const auto first = mfq::metal::MlxMxWeight::from_blob(
-        "MXFP8", make_blob(8, 19, inputs));
-    const auto second = mfq::metal::MlxNint8ZeroWeight::from_blob(
-        make_q8_blob(11, inputs));
-    const auto third = mfq::metal::MlxMxWeight::from_blob(
-        "MXFP8", make_blob(8, 7, inputs));
-    const mfq::metal::MlxGroupedLinear grouped(
-        {&first, &second, &third});
-    require(
-        grouped.has_single_row_mxfp8_fast_path(),
-        "mixed grouped MXFP8 fast path was not selected");
-    std::vector<float> values(inputs);
-    for (int index = 0; index < inputs; ++index) {
-        values[static_cast<std::size_t>(index)] =
-            static_cast<float>((index % 9) - 4) / 16.0f;
-    }
-    auto input = astype(
-        array(values.begin(), Shape{1, inputs}),
-        float16);
-    std::vector<array> expected{
-        astype(first.matmul(input), float32),
-        astype(second.matmul(input), float32),
-        astype(third.matmul(input), float32),
-    };
-    auto actual = grouped(input);
-    for (auto& value : actual) {
-        value = astype(value, float32);
-    }
-    eval(expected);
-    eval(actual);
-    require(actual.size() == expected.size(), "mixed grouped output count");
-    for (std::size_t projection = 0; projection < actual.size(); ++projection) {
-        require(
-            actual[projection].shape() == expected[projection].shape(),
-            "mixed grouped output shape mismatch");
-        for (std::size_t index = 0; index < actual[projection].size(); ++index) {
-            require(
-                std::fabs(
-                    actual[projection].data<float>()[index] -
-                    expected[projection].data<float>()[index]) < 2e-4f,
-                "mixed grouped MXFP8/NINT8-0 projection mismatch");
-        }
-    }
-}
-
-#endif
 
 void test_grouped_mxfp8_inverse_rope() {
     using namespace mlx::core;
@@ -1862,9 +1812,6 @@ int main() {
         test_grouped_mxfp8_swiglu();
         test_grouped_mxfp8_swiglu_small_m_matches_decode();
         test_projection_batch_mxfp8_swiglu();
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-        test_grouped_mxfp8_q8();
-#endif
         test_grouped_mxfp8_inverse_rope();
         test_grouped_mxfp8_inverse_rope_small_m_matches_decode();
         test_grouped_block32_mxfp8_inverse_rope_matches_native_qmv();

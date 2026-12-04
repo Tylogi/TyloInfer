@@ -1,14 +1,13 @@
 // Native checks for two shared capabilities:
-// NoPE GQA through FullBlock and a latent MoE with non-gated relu-squared
+// NoPE GQA through FullAttention and a latent MoE with non-gated relu-squared
 // experts. All references are double-precision CPU implementations.
 
 #include "execution_fixture.h"
-#include "engine/backends/cuda/executor/execution.h"
-#include "engine/backends/cuda/ops/ffn/ffn.h"
-#include "engine/backends/cuda/ops/projection/quant_linear.h"
-#include "models/common/full_block.h"
-#include "mfq_cuda_moe_ops.h"
-#include "backend.h"
+#include "engine/backends/cuda/ops/ffn/mlp.h"
+#include "engine/backends/cuda/ops/rope/rope.h"
+#include "engine/models/common/attention.h"
+#include "engine/models/common/ffn.h"
+#include "engine/state/kv/view.h"
 
 #include <algorithm>
 #include <cmath>
@@ -20,6 +19,7 @@
 #include <numeric>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -52,16 +52,6 @@ DenseTensor make_tensor(const std::vector<float>& values, std::initializer_list<
         stored->assign(exact.begin(), exact.end());
     }
     return cpu.to(tyloi::kCUDA).contiguous();
-}
-
-QuantLinear dense_linear(DenseTensor weight) {
-    QuantLinear linear;
-    linear.weight = std::make_shared<DenseTensor>(std::move(weight));
-    return linear;
-}
-
-std::shared_ptr<const QuantLinear> dense_linear_ref(DenseTensor weight) {
-    return std::make_shared<const QuantLinear>(dense_linear(std::move(weight)));
 }
 
 std::vector<float> pattern(std::size_t count, float amplitude, float salt) {
@@ -178,7 +168,9 @@ std::vector<double> reference_attention(const std::vector<double>& input,
 }
 
 struct AttentionFixture {
-    FullBlock block;
+    tyloi::models::FullAttention block;
+    tyloi::models::Mlp ffn;
+    tyloi::state::KvView cache;
     std::vector<double> q, k, v, o;
     std::vector<double> norm;
 };
@@ -193,19 +185,14 @@ std::unique_ptr<AttentionFixture> make_attention_fixture(const AttentionGeometry
     auto k_values = pattern(static_cast<std::size_t>(kv_width) * g.hidden, 0.071f, 2.0f);
     auto v_values = pattern(static_cast<std::size_t>(kv_width) * g.hidden, 0.053f, 3.0f);
     auto o_values = pattern(static_cast<std::size_t>(g.hidden) * width, 0.067f, 4.0f);
-    QuantLinearGroup qkv;
-    qkv.layers = {
-        dense_linear_ref(make_tensor(q_values, {width, g.hidden}, dtype, &f.q)),
-        dense_linear_ref(make_tensor(k_values, {kv_width, g.hidden}, dtype, &f.k)),
-        dense_linear_ref(make_tensor(v_values, {kv_width, g.hidden}, dtype, &f.v)),
+    f.block.qkv = {
+        make_tensor(q_values, {width, g.hidden}, dtype, &f.q),
+        make_tensor(k_values, {kv_width, g.hidden}, dtype, &f.k),
+        make_tensor(v_values, {kv_width, g.hidden}, dtype, &f.v),
     };
-    qkv.outs = {width, kv_width, kv_width};
-    qkv.cols = {g.hidden, g.hidden, g.hidden};
-    f.block.qkv = std::make_shared<const QuantLinearGroup>(std::move(qkv));
-    f.block.o = dense_linear_ref(make_tensor(o_values, {g.hidden, width}, dtype, &f.o));
+    f.block.o = make_tensor(o_values, {g.hidden, width}, dtype, &f.o);
     auto norm_values = std::vector<float>(g.hidden, 1.0f);
     f.block.attn_norm = make_tensor(norm_values, {g.hidden}, tyloi::kFloat32, &f.norm);
-    f.block.ffn_norm = f.block.attn_norm;
     f.block.layer = 0;
     f.block.attention_heads = g.heads;
     f.block.kv_heads = g.kv_heads;
@@ -215,19 +202,19 @@ std::unique_ptr<AttentionFixture> make_attention_fixture(const AttentionGeometry
     f.block.norm_weight_offset = 0.0;
     f.block.attention_scale = 0.0;
     f.block.no_rope = no_rope;
+    f.cache = tyloi::state::allocate_kv(1, g.kv_heads, f.block.max_position_embeddings,
+        g.head_dim, false, tyloi::Device(tyloi::kCUDA, mfq_current_cuda_device()), tyloi::kFloat16);
 
     const int intermediate = g.hidden;
-    f.block.ffn.gate_up.layers = {
-        dense_linear_ref(make_tensor(std::vector<float>(g.hidden * intermediate, 0.0f),
-                                 {intermediate, g.hidden}, dtype)),
-        dense_linear_ref(make_tensor(std::vector<float>(g.hidden * intermediate, 0.0f),
-                                 {intermediate, g.hidden}, dtype)),
+    f.ffn.gate_up() = {
+        make_tensor(std::vector<float>(g.hidden * intermediate, 0.0f),
+                                 {intermediate, g.hidden}, dtype),
+        make_tensor(std::vector<float>(g.hidden * intermediate, 0.0f),
+                                 {intermediate, g.hidden}, dtype),
     };
-    f.block.ffn.gate_up.outs = {intermediate, intermediate};
-    f.block.ffn.gate_up.cols = {g.hidden, g.hidden};
-    f.block.ffn.down = dense_linear(make_tensor(
+    f.ffn.down() = make_tensor(
         std::vector<float>(std::size_t(g.hidden) * intermediate, 0.0f),
-        {g.hidden, intermediate}, dtype));
+        {g.hidden, intermediate}, dtype);
     return holder;
 }
 
@@ -242,7 +229,16 @@ void check_attention_case(bool no_rope, tyloi::ScalarType dtype, float tolerance
         make_tensor(input_values, {1, tokens, g.hidden}, tyloi::kFloat16, &input);
     auto positions = tb::arange(tokens, tyloi::TensorOptions().device(tyloi::kCUDA).dtype(tyloi::kInt64));
     RopeCache rope(fixture->block.max_position_embeddings, g.head_dim, 10000.0);
-    auto actual = fixture->block.forward(execution, input_tensor, positions, 0, mfq_nullopt, rope);
+    const auto forward = [&](const DenseTensor& input, const DenseTensor& positions, std::int64_t offset) {
+        tyloi::models::AttentionStep step;
+        step.positions = positions;
+        step.cache_position = offset;
+        step.planned_kv_length = offset + input.size(1);
+        const auto attention = fixture->block.forward(input, step, fixture->cache, rope.view());
+        return tyloi::models::full_ffn(fixture->ffn, fixture->block.attn_norm,
+            attention[0], attention[1], g.eps, 0.0, false, false).dense();
+    };
+    auto actual = forward(input_tensor, positions, 0);
     auto actual_values = host_values(actual);
 
     AttentionWeights weights{fixture->q, fixture->k, fixture->v, fixture->o};
@@ -264,8 +260,7 @@ void check_attention_case(bool no_rope, tyloi::ScalarType dtype, float tolerance
     input.insert(input.end(), next.begin(), next.end());
     auto next_positions = tb::tensor(std::vector<int64_t>{tokens})
                               .to(tyloi::kCUDA).to(tyloi::kInt64);
-    auto decode = fixture->block.forward(execution, next_tensor, next_positions, tokens,
-                                        mfq_nullopt, rope);
+    auto decode = forward(next_tensor, next_positions, tokens);
     auto decode_values = host_values(decode);
     position_values.push_back(tokens);
     auto expected_decode =
@@ -326,43 +321,42 @@ MoeTensors make_moe_tensors(const MoeGeometry& g, tyloi::ScalarType dtype, MoeWe
 }
 
 // Build the canonical router plus shared branch from already rounded values.
-std::unique_ptr<tyloi::cuda::Ffn> make_moe_ffn(const MoeGeometry& g, tyloi::ScalarType dtype,
+std::unique_ptr<tyloi::models::Moe> make_moe_ffn(const MoeGeometry& g, tyloi::ScalarType dtype,
                                   const MoeWeights& w, bool with_latent) {
-    auto ffn = std::make_unique<tyloi::cuda::Ffn>();
-    ffn->is_moe = true;
-    ffn->moe_ungated_experts = true;
+    auto ffn = std::make_unique<tyloi::models::Moe>();
     ffn->activation = tyloi::ops::MlpActivation::relu_squared;
-    ffn->moe_top_k = g.top_k;
-    ffn->moe_use_sigmoid = true;
-    ffn->moe_normalize = true;
-    ffn->moe_delayed_softmax = false;
-    ffn->moe_router_scale = 5.0;
-    ffn->moe_shared_ungated = true;
+    ffn->top_k = g.top_k;
+    ffn->routing.activation = tyloi::ops::RouterActivation::sigmoid;
+    ffn->routing.normalize = true;
+    ffn->routing.delayed_softmax = false;
+    ffn->routing.scale = 5.0;
     auto tensor = [&](const std::vector<double>& values,
                       std::initializer_list<std::int64_t> shape) {
         std::vector<float> narrow(values.begin(), values.end());
         return upload(narrow, shape, dtype);
     };
-    ffn->moe_router = tensor(w.router, {g.experts, g.hidden}).to(tyloi::kFloat32).contiguous();
-    ffn->moe_router_bias = tensor(w.router_bias, {g.experts}).to(tyloi::kFloat32).contiguous();
-    ffn->moe_dense_up = tensor(w.up, {g.experts, g.expert_width, g.latent});
-    ffn->moe_dense_down = tensor(w.down, {g.experts, g.latent, g.expert_width});
+    ffn->router = tensor(w.router, {g.experts, g.hidden}).to(tyloi::kFloat32).contiguous();
+    ffn->router_bias = tensor(w.router_bias, {g.experts}).to(tyloi::kFloat32).contiguous();
+    ffn->gate_up = {tensor(w.up, {g.experts, g.expert_width, g.latent})};
+    ffn->down = tensor(w.down, {g.experts, g.latent, g.expert_width});
     if (with_latent) {
-        ffn->moe_latent_in = dense_linear(tensor(w.latent_down, {g.latent, g.hidden}));
-        ffn->moe_latent_out = dense_linear(tensor(w.latent_up, {g.hidden, g.latent}));
+        ffn->latent_in = tensor(w.latent_down, {g.latent, g.hidden});
+        ffn->latent_out = tensor(w.latent_up, {g.hidden, g.latent});
     }
-    ffn->shared = std::make_unique<tyloi::cuda::Ffn>();
-    ffn->shared->activation = tyloi::ops::MlpActivation::relu_squared;
-    ffn->shared->gate_up.layers = {
-        dense_linear_ref(tensor(w.shared_up, {g.shared_width, g.hidden}))};
-    ffn->shared->gate_up.outs = {g.shared_width};
-    ffn->shared->down = dense_linear(tensor(w.shared_down, {g.hidden, g.shared_width}));
+    ffn->shared.activation = tyloi::ops::MlpActivation::relu_squared;
+    ffn->shared.gate_up() = {tensor(w.shared_up, {g.shared_width, g.hidden})};
+    ffn->shared.down() = tensor(w.shared_down, {g.hidden, g.shared_width});
     return ffn;
+}
+
+DenseTensor forward_moe(const tyloi::models::Moe& weights, const DenseTensor& input) {
+    return tyloi::models::moe(weights, input.reshape({-1, input.size(-1)})).dense();
 }
 
 std::vector<double> reference_moe(const std::vector<double>& input, const MoeGeometry& g,
                                   const MoeWeights& w, bool with_latent, bool relu_squared) {
     const int tokens = static_cast<int>(input.size()) / g.hidden;
+    const int routed_width = with_latent ? g.latent : g.hidden;
     auto project = [&](const std::vector<double>& weight, const std::vector<double>& source,
                        int rows, int in, int out) {
         std::vector<double> result(static_cast<std::size_t>(rows) * out);
@@ -384,7 +378,7 @@ std::vector<double> reference_moe(const std::vector<double>& input, const MoeGeo
         }
     std::vector<double> latent = input;
     if (with_latent) latent = project(w.latent_down, input, tokens, g.hidden, g.latent);
-    std::vector<double> routed(static_cast<std::size_t>(tokens) * g.hidden, 0.0);
+    std::vector<double> routed(static_cast<std::size_t>(tokens) * routed_width, 0.0);
     for (int t = 0; t < tokens; ++t) {
         std::vector<int> order(g.experts);
         std::iota(order.begin(), order.end(), 0);
@@ -402,10 +396,10 @@ std::vector<double> reference_moe(const std::vector<double>& input, const MoeGeo
             std::vector<double> up(g.expert_width);
             for (int o = 0; o < g.expert_width; ++o) {
                 double value = 0.0;
-                for (int i = 0; i < g.latent; ++i)
+                for (int i = 0; i < routed_width; ++i)
                     value += w.up[(static_cast<std::size_t>(expert) * g.expert_width + o) *
-                                      g.latent + i] *
-                             latent[t * g.latent + i];
+                                      routed_width + i] *
+                             latent[t * routed_width + i];
                 double activated = 0.0;
                 if (relu_squared) {
                     activated = std::max(0.0, value);
@@ -415,17 +409,17 @@ std::vector<double> reference_moe(const std::vector<double>& input, const MoeGeo
                 }
                 up[o] = activated;
             }
-            for (int o = 0; o < g.hidden; ++o) {
+            for (int o = 0; o < routed_width; ++o) {
                 double value = 0.0;
                 for (int i = 0; i < g.expert_width; ++i)
-                    value += w.down[(static_cast<std::size_t>(expert) * g.latent + o) *
+                    value += w.down[(static_cast<std::size_t>(expert) * routed_width + o) *
                                         g.expert_width + i] *
                              up[i];
-                routed[t * g.hidden + o] += weight * value;
+                routed[t * routed_width + o] += weight * value;
             }
         }
     }
-    if (with_latent) routed = project(w.latent_up, routed, tokens, g.latent, g.hidden);
+    if (with_latent) routed = project(w.latent_up, routed, tokens, routed_width, g.hidden);
     auto shared_up = project(w.shared_up, input, tokens, g.hidden, g.shared_width);
     for (double& value : shared_up) {
         const double positive = std::max(0.0, value);
@@ -469,8 +463,8 @@ void check_latent_removal_detected() {
     auto without_latent = make_moe_ffn(g, tyloi::kFloat16, weights, false);
     auto expected = reference_moe(input, g, weights, true, true);
     auto expected_without = reference_moe(input, g, weights, false, true);
-    auto actual = host_values(with_latent->forward(input_tensor, tyloi::cuda::Ffn::Mode{}));
-    auto removed = host_values(without_latent->forward(input_tensor, tyloi::cuda::Ffn::Mode{}));
+    auto actual = host_values(forward_moe(*with_latent, input_tensor));
+    auto removed = host_values(forward_moe(*without_latent, input_tensor));
     const auto difference = max_difference(actual, expected);
     const auto removed_difference = max_difference(removed, expected_without);
     require(difference <= 3e-2f,
@@ -488,32 +482,50 @@ void check_latent_moe(tyloi::ScalarType dtype, float tolerance) {
     const int tokens = 4;
     MoeWeights weights;
     make_moe_tensors(g, dtype, weights);
+    // Isolate output zero through one latent channel and one neuron per expert.
+    // The normalized route weights sum to five, regardless of the selected IDs.
+    std::fill_n(weights.latent_down.begin(), g.hidden, 0.0);
+    weights.latent_down[0] = 1.0;
+    std::fill_n(weights.latent_up.begin(), g.latent, 0.0);
+    weights.latent_up[0] = 1.0;
+    std::fill_n(weights.shared_down.begin(), g.shared_width, 0.0);
+    for (int expert = 0; expert < g.experts; ++expert) {
+        auto up = weights.up.begin() + expert * g.expert_width * g.latent;
+        std::fill_n(up, g.latent, 0.0);
+        *up = 1.0;
+        auto down = weights.down.begin() + expert * g.latent * g.expert_width;
+        std::fill_n(down, g.expert_width, 0.0);
+        *down = 0.25;
+    }
+    auto values = pattern(static_cast<std::size_t>(tokens) * g.hidden, 0.35f, 31.0f);
+    for (int token = 0; token < tokens; ++token)
+        values[token * g.hidden] = token % 2 ? 1.0f : -1.0f;
     auto ffn = make_moe_ffn(g, dtype, weights, true);
     std::vector<double> input;
-    auto input_tensor = make_tensor(pattern(static_cast<std::size_t>(tokens) * g.hidden, 0.35f, 31.0f),
-                                    {1, tokens, g.hidden}, tyloi::kFloat16, &input);
-    auto actual = host_values(ffn->forward(input_tensor, tyloi::cuda::Ffn::Mode{}));
+    auto input_tensor = make_tensor(values, {1, tokens, g.hidden}, tyloi::kFloat16, &input);
+    auto actual = host_values(forward_moe(*ffn, input_tensor));
     auto expected = reference_moe(input, g, weights, true, true);
     const auto difference = max_difference(actual, expected);
     require(difference <= tolerance,
             "latent relu-squared MoE differs from the double reference: " +
                 std::to_string(difference));
 
-    // Replacing relu^2 with a SwiGLU-style activation must change the result.
+    // At input -1, relu-squared gives zero and SiLU(x) * x gives 1 / (1 + e).
     auto swiglu = reference_moe(input, g, weights, true, false);
-    const auto activation_difference = max_difference(actual, swiglu);
-    require(activation_difference > 1e-3,
+    const auto activation_difference = std::abs(actual[0] - swiglu[0]);
+    require(activation_difference > 0.25,
             "relu-squared activation swap was not detected: " +
                 std::to_string(activation_difference));
 
     // An ungated bank never carries a gate projection.
     auto mixed = make_moe_ffn(g, dtype, weights, true);
-    mixed->moe_gate.n_experts = g.experts;
+    mixed->gate_up.insert(mixed->gate_up.begin(), mixed->gate_up.front());
     bool rejected = false;
     try {
-        (void)mixed->forward(input_tensor, tyloi::cuda::Ffn::Mode{});
-    } catch (const std::runtime_error& error) {
-        rejected = std::string(error.what()).find("cannot mix a gate") != std::string::npos;
+        (void)forward_moe(*mixed, input_tensor);
+    } catch (const std::invalid_argument& error) {
+        if (std::string_view(error.what()) != "routed expert input geometry mismatch") throw;
+        rejected = true;
     }
     require(rejected, "ungated routed MoE silently accepted a gate projection");
 }
@@ -583,10 +595,13 @@ void check_topk_512() {
         std::vector<float> bias(static_cast<std::size_t>(experts));
         for (int i = 0; i < experts; ++i)
             bias[static_cast<std::size_t>(i)] = 0.02f * std::cos(float(i) * 0.093f);
-        auto selected = moe_topk_cuda(
-            upload(logits, {1, experts}, tyloi::kFloat32), top_k, true, false, true, false,
-            upload(bias, {experts}, tyloi::kFloat32), 1e-20, 5.0);
-        auto ids = host_values(selected.at(0));
+        tyloi::ops::MoeRouting routing;
+        routing.activation = tyloi::ops::RouterActivation::sigmoid;
+        routing.normalize = true;
+        routing.scale = 5.0;
+        auto selected = tyloi::ops::topk(upload(logits, {1, experts}, tyloi::kFloat32), top_k,
+            routing, upload(bias, {experts}, tyloi::kFloat32));
+        auto ids = host_values(selected.ids.dense());
         auto expected = reference_topk(logits, bias, top_k);
         for (int rank = 0; rank < top_k; ++rank)
             require(int64_t(ids[static_cast<std::size_t>(rank)]) ==
@@ -601,6 +616,9 @@ void check_topk_512() {
 
 int main() {
     try {
+        int devices = 0;
+        if (cudaGetDeviceCount(&devices) != cudaSuccess || !devices) return 77;
+        TestExecution execution;
         check_attention_case(true, tyloi::kFloat16, 4e-3f);
         check_attention_case(false, tyloi::kFloat16, 4e-3f);
         check_latent_moe(tyloi::kFloat16, 3e-3f);

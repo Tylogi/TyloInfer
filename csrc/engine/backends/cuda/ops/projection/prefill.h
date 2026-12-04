@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <limits>
 #include <map>
 #include <tuple>
@@ -40,8 +41,28 @@ inline std::int64_t prefill_weight_rows(std::int64_t rows, std::uint64_t bytes_p
         if (const auto found = prepared.find(key); found != prepared.end()) return found->second;
         return std::min(rows, alignment);
     }
-    const auto physical = context->available_memory();
     const auto reusable = context->reusable_workspace_bytes();
+    // Idle pool pages and loan intervals can already cover the full tile.
+    // Preserve the general planner's two-image headroom and loan fit checks;
+    // actual allocations still enforce the device and process limits.
+    if (rows > 0 && bytes_per_row > 0 && std::uint64_t(rows) <=
+            std::numeric_limits<std::size_t>::max() / bytes_per_row) {
+        const auto bytes = std::size_t(rows) * std::size_t(bytes_per_row);
+        if (context->workspace_allocations_fit({bytes, bytes}, reusable, stream)) {
+            static thread_local bool reported = false;
+            if (!reported) {
+                const auto* trace = env_lookup("TYLOINFER_TRACE_RESIDENCY_POOLS");
+                if (trace && trace[0] == '1') {
+                    std::fprintf(stderr, "runtime_prefill_workspace existing_capacity=1 rows=%lld bytes_per_row=%llu reusable_bytes=%zu\n",
+                        static_cast<long long>(rows), static_cast<unsigned long long>(bytes_per_row), reusable);
+                    reported = true;
+                }
+            }
+            prepared[key] = rows;
+            return rows;
+        }
+    }
+    const auto physical = context->available_memory();
     const auto add = [](std::size_t left, std::size_t right) {
         return left > std::numeric_limits<std::size_t>::max() - right
             ? std::numeric_limits<std::size_t>::max() : left + right;

@@ -26,7 +26,8 @@ std::shared_ptr<RowStage> make_row_stage(
 
 std::pair<std::size_t, std::size_t> row_stage_growth(
     const std::vector<std::shared_ptr<weights::GgufRows>>& tables,
-    std::int64_t rows_per_shard, const std::vector<std::int64_t>& shape, Device device);
+    std::int64_t rows_per_shard, const std::vector<std::int64_t>& shape, Device device,
+    std::size_t* pinned_bytes = nullptr);
 
 Tensor lookup_rows(const std::vector<std::shared_ptr<weights::GgufRows>>& tables,
     std::int64_t rows_per_shard, const std::vector<std::int64_t>& ids,

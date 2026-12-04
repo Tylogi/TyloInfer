@@ -1,6 +1,7 @@
 #pragma once
 
 #include "components/ggml/include/ggml.h"
+#include "engine/backends/cuda/kernels/moe/routed_snapshot.h"
 #include <cuda_runtime_api.h>
 #include <cstddef>
 #include <cstdint>
@@ -93,7 +94,7 @@ void matvec_m1_aligned(ggml_type,const void*,std::uint64_t stride,std::int64_t r
     std::int64_t columns,const void* input,void* output,bool half_output,cudaStream_t);
 void matvec_group_m1_aligned(const DenseProjection*,std::size_t count,std::int64_t columns,
     const void* input,bool half_output,cudaStream_t);
-struct RouteGroup;
+using ::tyloi::cuda::RouteGroup;
 bool supports_shared_routed_decode(ggml_type type) noexcept;
 // Returns false when the format or actual shared-memory requirement needs
 // separate projections. Pointer tables and row strides remain independent.
@@ -110,42 +111,9 @@ void snapshot_direct_plan(const void* mapped,const std::uint32_t* cancelled,void
     std::uint64_t capacity,const std::int32_t* cpu_slots,std::int32_t* device_slots,
     std::int64_t slots,const RouteGroup* host_groups,RouteGroup* device_groups,
     std::int64_t group_capacity,cudaStream_t stream);
-// All mapped inputs are published by ready before the snapshot. Address
-// tables are optional; CPU slots and route groups retain independent limits.
-struct StreamPlanSnapshot {
-    const std::uint32_t* ready=nullptr;
-    const void* mapped=nullptr;
-    const std::uint32_t* cancelled=nullptr;
-    void* snapshot=nullptr;
-    std::uint64_t capacity=0;
-    const std::int32_t* cpu_slots=nullptr;
-    std::int32_t* device_slots=nullptr;
-    std::int64_t slots=0;
-    const RouteGroup* host_groups=nullptr;
-    RouteGroup* device_groups=nullptr;
-    std::int64_t group_capacity=0;
-    const std::uint64_t* mapped_addresses=nullptr;
-    std::uint64_t* addresses=nullptr;
-    const std::int64_t* ids=nullptr;
-    std::int64_t selected_slots=0,experts=0;
-    const std::int32_t* ids32=nullptr;
-    int address_tables=3;
-};
-void snapshot_stream_plan(const StreamPlanSnapshot&,cudaStream_t stream);
-// A stable, GPU-readable residency table can prove that no selected expert
-// needs streaming. No CPU slots may be active. The caller still serves the
-// CPU task before reusing its mapped packet, preserving route learning.
-struct ResidentStreamPlan {
-    const std::uint64_t* addresses=nullptr;
-    const std::uint32_t* ready=nullptr;
-    std::uint32_t* gate_up_done=nullptr;
-    std::uint32_t* down_done=nullptr;
-    // When the resident and streamed passes share a partition, use its
-    // replay-stable readiness map. The resident pass owns pending DMA waits.
-    const std::uint8_t* expert_ready=nullptr;
-    const std::int32_t* route_ids=nullptr;
-};
-void snapshot_stream_plan(const StreamPlanSnapshot&,const ResidentStreamPlan&,cudaStream_t stream);
+using ::tyloi::cuda::StreamPlanSnapshot;
+using ::tyloi::cuda::ResidentStreamPlan;
+using ::tyloi::cuda::snapshot_stream_plan;
 // Preserve the native per-expert FP16 rounding before summation. Optional
 // mapped CPU values replace their GPU slots. The masks pack 32 route slots
 // per word, with each token starting at a new word.
@@ -164,18 +132,7 @@ struct GemmJob {
     std::int64_t count;
 };
 void stage_grouped_jobs(const GemmJob* host, GemmJob* device, std::size_t count, cudaStream_t stream);
-struct RouteGroup {
-    std::int64_t expert;
-    std::int32_t slots[8];
-    int count;
-};
-// Allocate slots+1 entries. Entry zero holds the number of compact groups.
-void prepare_route_groups(const std::int64_t* ids,std::int64_t slots,int tokens,RouteGroup* groups,cudaStream_t stream);
-// Snapshot only selected pointers; the host table is stable after its doorbell.
-void snapshot_routed_addresses(const std::uint64_t* mapped,std::uint64_t* device,
-    const std::int64_t* ids,std::int64_t slots,std::int64_t experts,cudaStream_t stream,
-    const std::uint32_t* admission_ready=nullptr, int banks=3, const std::uint32_t* active_slots=nullptr,
-    const std::uint64_t* upload_ready=nullptr);
+using ::tyloi::cuda::snapshot_routed_addresses;
 void grouped_routed_matvec_q8(ggml_type type,const std::uint64_t* expert_addresses,
     std::uint64_t row_bytes,std::int64_t experts,std::int64_t rows,std::int64_t columns,
     const std::int64_t* ids,const RouteGroup* groups,std::int64_t tokens,std::int64_t routes,

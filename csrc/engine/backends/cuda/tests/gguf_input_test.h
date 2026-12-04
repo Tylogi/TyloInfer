@@ -1,6 +1,7 @@
 #pragma once
-#include "../kernels/gguf_input.h"
-#include "../kernels/gguf.h"
+#include "gguf_storage_fixture.h"
+#include "engine/backends/cuda/native/memory.h"
+#include "engine/backends/cuda/kernels/projection/gguf/input.h"
 #include <cstring>
 #include <iostream>
 

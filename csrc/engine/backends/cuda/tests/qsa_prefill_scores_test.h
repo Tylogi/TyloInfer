@@ -13,7 +13,7 @@ void qsa_live_pool_write_case() {
         auto positions=tb::zeros({axes,1,rows},index.options().dtype(axes==1?tyloi::kInt64:tyloi::kInt32));
         const int dim=std::min(width,64),pairs=dim/2;
         RotaryEmbedding rotary(dim,capacity+256,10000.,axes==3?std::vector<int64_t>{pairs/2,pairs/4,pairs/4}:std::vector<int64_t>{},axes==3,true);
-        Tensor outputs[2]={tb::zeros({1,(capacity+pool-1)/pool,width},index.options()),
+        DenseTensor outputs[2]={tb::zeros({1,(capacity+pool-1)/pool,width},index.options()),
             tb::zeros({1,(capacity+pool-1)/pool,width},index.options())};Graph graphs[2];
         const auto compute=[&](int mode) {
             if(mode) {
@@ -67,7 +67,7 @@ void qsa_live_pool_case() {
         auto positions=tb::zeros({axes,1,rows},index.options().dtype(axes==1?tyloi::kInt64:tyloi::kInt32));
         const int dim=std::min(width,64),pairs=dim/2;
         RotaryEmbedding rotary(dim,capacity+256,10000.,axes==3?std::vector<int64_t>{pairs/2,pairs/4,pairs/4}:std::vector<int64_t>{},axes==3,true);
-        Tensor averages[2],blocks[2],block_pos[2],outputs[2];Graph graphs[2];
+        DenseTensor averages[2],blocks[2],block_pos[2],outputs[2];Graph graphs[2];
         const auto compute=[&](int mode) {
             if(mode) {
                 auto p=mfq_qwen4_exp::live_index_pool(index,positions,cp,pool,capacity);
@@ -131,7 +131,7 @@ void qsa_live_topk_tile_case() {
     for(int pools:{2048,32768})for(int rows:{1,6})for(int count:{128,512,1024}) {
         auto scores=tb::zeros({1,rows,pools},tyloi::TensorOptions().device(tyloi::kCUDA).dtype(tyloi::kFloat32));
         auto positions=tb::zeros({rows},scores.options().dtype(tyloi::kInt64));
-        Tensor outputs[2];Graph graphs[2];
+        DenseTensor outputs[2];Graph graphs[2];
         for(int mode=0;mode<2;++mode) {
             Setting::set(mode?"1":"0");
             const auto compute=[&]{outputs[mode]=mfq_qwen4_exp::live_topk_blocks(scores,positions,4,count);};

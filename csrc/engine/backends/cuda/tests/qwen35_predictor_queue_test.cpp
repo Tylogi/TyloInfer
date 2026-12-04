@@ -14,6 +14,7 @@
 #include <cstring>
 #include <filesystem>
 #include <iostream>
+#include <string_view>
 
 namespace {
 
@@ -88,15 +89,16 @@ void check_cache(Mtp& predictor, const MtpState& reference, const MtpState& queu
 void verify_on_target(TestExecution& execution, const CausalModel& model, MtpState& predictor,
         const Tensor& prefix, const Tensor& draft, const std::vector<std::int64_t>& expected,
         const ForwardOptions& options) {
+    const auto prime = [&](State& target) {
+        target.reset(1);
+        Input input{.ids = prefix, .advance = true};
+        execution.budget.reserve(target.growth(input, options));
+        require(model.forward(input, target, options).defined(), "Target prefix forward failed");
+    };
     auto state = model.make_state();
-    state->reset(1);
-    Input input{.ids = prefix, .advance = true};
-    execution.budget.reserve(state->growth(input, options));
-    require(model.forward(input, *state, options).defined(), "Target prefix forward failed");
+    prime(*state);
     const auto start = state->position();
-    input.ids = draft;
-    input.advance = false;
-    input.confirmed = 1;
+    Input input{.ids = draft, .advance = false, .confirmed = 1};
     execution.budget.reserve(state->growth(input, options));
     auto decode = engine::model_graph_policy(model.info(), true);
     decode.projection = DecodeOptions::Projection::hidden;
@@ -123,13 +125,18 @@ void verify_on_target(TestExecution& execution, const CausalModel& model, MtpSta
         && state->position() == start + 1 + kept && !state->speculating(),
         "Target rollback did not retain the accepted prefix");
 
+    prime(*state);
+    execution.budget.reserve(state->growth(input, options));
+    const auto reset = engine::decode(model, *state, execution.executor, execution.weights,
+        execution.budget, options, input, decode);
+    require(reset && !reset->initialized, "Same-size target reset discarded a compatible graph");
+    require(ops::read_integers(reset->ids) == packet, "Target graph read stale data after reset");
+    require(execute(execution, state->rollback_steps(kept)).has_value(), "Target replay could not roll back after reset");
+
     auto control = model.make_state();
-    control->reset(1);
-    Input control_input{.ids = prefix, .advance = true};
-    execution.budget.reserve(control->growth(control_input, options));
-    require(model.forward(control_input, *control, options).defined(), "Target rollback control prefix failed");
+    prime(*control);
     const std::span accepted(expected.data(), static_cast<std::size_t>(1 + kept));
-    control_input.ids = ops::reshape(ops::tensor(accepted, execution.device), {1, 1 + kept});
+    Input control_input{.ids = ops::reshape(ops::tensor(accepted, execution.device), {1, 1 + kept}), .advance = true};
     execution.budget.reserve(control->growth(control_input, options));
     require(model.forward(control_input, *control, options).defined()
         && control->position() == state->position(), "Target rollback control retained a different prefix");
@@ -146,13 +153,27 @@ void verify_on_target(TestExecution& execution, const CausalModel& model, MtpSta
     const auto clean = replay(*control);
     require(after && clean && ops::read_integers(after->ids) == ops::read_integers(clean->ids),
         "Target rollback changed the next prediction");
+
 }
 
 } // namespace
 
 int main(int argc, char** argv) try {
-    if (argc < 2 || argc > 3) {
-        std::cout << "Supply a Qwen GGUF with native MTP or a separate MTP GGUF companion\n";
+    state::KvQuantization quantization;
+    std::vector<std::filesystem::path> paths;
+    for (int i = 1; i < argc; ++i) {
+        const std::string_view argument{argv[i]};
+        constexpr std::string_view prefix = "--kv-bits=";
+        if (argument.starts_with(prefix)) {
+            std::size_t consumed = 0;
+            const auto text = std::string(argument.substr(prefix.size()));
+            quantization.bits = std::stod(text, &consumed);
+            require(consumed == text.size() && state::kv_bits_valid(quantization.bits),
+                "Invalid predictor test KV precision");
+        } else paths.emplace_back(std::filesystem::u8path(argv[i]));
+    }
+    if (paths.empty() || paths.size() > 2) {
+        std::cout << "Supply a Qwen GGUF with native MTP or a separate MTP GGUF companion [--kv-bits=8]\n";
         return 77;
     }
     int devices = 0;
@@ -160,12 +181,12 @@ int main(int argc, char** argv) try {
     TestExecution execution;
     if (!mfq_cuda_graph_capture_supported()) return 77;
     std::vector<std::filesystem::path> companions;
-    if (argc == 3) companions.emplace_back(std::filesystem::u8path(argv[2]));
-    const auto source = open_model_source(std::filesystem::u8path(argv[1]), std::move(companions));
+    if (paths.size() == 2) companions.push_back(paths[1]);
+    const auto source = open_model_source(paths[0], std::move(companions));
     const auto weights = execution.weights.loader(*source, {}, {.target = execution.device});
     LayerPlacementConfig placement{{execution.device.index}};
     auto model = tyloi::models::load(source, config_json(*source), weights, placement,
-        {.context = capacity, .preallocate = true});
+        {.context = capacity, .preallocate = true, .kv_quantization = quantization});
     auto* predictor = model->predictor();
     require(predictor && model->capabilities().mtp && model->info().decode_graph,
         "Fixture lacks the native predictor and target Graph capabilities");
@@ -184,6 +205,13 @@ int main(int argc, char** argv) try {
     };
     prime(*reference);
     prime(*queued);
+    if (quantization.enabled()) {
+        const auto snapshot = predictor->capture_session_state(*queued, queued->position() + 1, final_row(hidden));
+        const auto& blocks = std::get<std::vector<KvSnapshot>>(snapshot.payload);
+        require(!blocks.empty() && std::all_of(blocks.begin(), blocks.end(), [](const auto& block) {
+            return block.k.scalar_type() == kInt32 && block.v.scalar_type() == kInt32;
+        }), "Predictor ignored packed KV precision");
+    }
     const auto base = reference->position();
     int cases = 0;
     for (const auto dtype : {kFloat16, kFloat32}) {
@@ -204,6 +232,9 @@ int main(int argc, char** argv) try {
                     predictor->trim_cache_to(*queued, base);
                     draft = run();
                     require(draft && !draft->initialized, "Same-shape draft captured a second graph");
+                    prime(*queued);
+                    draft = run();
+                    require(draft && !draft->initialized, "Same-size predictor reset discarded a compatible graph");
                     verify_on_target(execution, *model, *queued, ids, draft->ids, expected, options);
                 }
                 require(ops::read_integers(draft->ids) == expected, "Device draft differs from scalar draft");

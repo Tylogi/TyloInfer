@@ -4,6 +4,7 @@
 #include "state/session/snapshot.h"
 #include "tensor/tensor.h"
 #include "state/kv/layout.h"
+#include "state/kv/precision.h"
 
 #include <cstdint>
 #include <filesystem>
@@ -14,6 +15,8 @@
 namespace tyloi::engine {
 
 state::KvQuantization kv_quantization();
+state::KvPrecisionPolicy kv_precision_policy(std::optional<double> key_bits = {},
+    std::optional<double> value_bits = {});
 std::string kv_quantization_tag();
 
 struct SessionCacheConfig {

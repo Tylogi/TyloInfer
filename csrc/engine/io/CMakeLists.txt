@@ -3,6 +3,8 @@ add_library(mfq-io STATIC
     async_range_reader.cpp
     file_range_reader.h
     async_range_reader.h
+    temporary_file.cpp
+    temporary_file.h
     read_span.h
     path.h
 )

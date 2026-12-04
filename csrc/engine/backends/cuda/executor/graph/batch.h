@@ -5,8 +5,11 @@
 #include "engine/generation/prefill/budget.h"
 #include "engine/generation/sequence.h"
 #include <algorithm>
+#include <cstdio>
+#include <exception>
 #include <limits>
 #include <iterator>
+#include <optional>
 #include <type_traits>
 
 namespace tyloi::cuda {
@@ -47,25 +50,100 @@ std::vector<Tensor> batch_graph_storage(const States& states) {
     return result;
 }
 
+inline void add_routed_graph_growth(std::vector<std::pair<Device, std::size_t>>& growth,
+        Device device, const RoutedGraphRequirements& experts, std::size_t upload_bytes,
+        std::vector<std::pair<Device, std::size_t>>* pinned_growth = nullptr) {
+    for (const auto& [target, bytes] : experts.tables) add_graph_growth(growth, target, bytes);
+    for (const auto& [target, bytes] : experts.pinned_growth) add_graph_pinned_growth(pinned_growth, target, bytes);
+    add_graph_growth(growth, device, upload_bytes);
+    add_graph_growth(growth, Device{kCPU}, upload_bytes);
+    add_graph_pinned_growth(pinned_growth, device, upload_bytes);
+}
+
 inline auto batch_graph_fixed_growth(Device device, bool timings, std::size_t tokens,
-        const RoutedGraphRequirements& experts) {
-    constexpr auto bytes_per_token = 3 * sizeof(std::int64_t);
-    if (tokens > std::numeric_limits<std::size_t>::max() / bytes_per_token)
-        throw std::overflow_error("batch graph input capacity overflow");
-    auto growth = DecodeWindow::fixed_growth(device, timings, false, 0);
-    const auto bytes = engine::prefill_budget_add(tokens * bytes_per_token, experts.peak_images);
-    growth.emplace_back(device, bytes);
-    growth.emplace_back(Device{kCPU}, bytes);
-    growth.insert(growth.end(), experts.tables.begin(), experts.tables.end());
+        const RoutedGraphRequirements& experts,
+        std::vector<std::pair<Device, std::size_t>>* pinned_growth = nullptr,
+        bool position_history = false) {
+    auto growth = DecodeWindow::fixed_growth(device, timings, false, 0, pinned_growth);
+    add_graph_growth(growth, device, tokens, 3 * sizeof(std::int64_t));
+    const auto host_stride = (position_history ? 4 : 3) * sizeof(std::int64_t);
+    add_graph_growth(growth, Device{kCPU}, tokens, host_stride);
+    add_graph_pinned_growth(pinned_growth, device, tokens, host_stride);
+    add_routed_graph_growth(growth, device, experts, 0, pinned_growth);
+    add_graph_growth(growth, device, experts.peak_images);
+    add_graph_growth(growth, Device{kCPU}, experts.peak_images);
+    // record_forward admits the actual new pinned packet after variants have
+    // shared their upload storage. A retained packet needs no new pin quota.
     return growth;
 }
 
+class GraphStateSnapshots {
+public:
+    void add(Tensor& state) {
+        if (!state.defined()) return;
+        entries_.push_back({&state, {}, state.dense().data_ptr()});
+        const auto at = std::ranges::find(growth_, state.device(), &std::pair<Device, std::size_t>::first);
+        if (at == growth_.end()) growth_.emplace_back(state.device(), state.nbytes());
+        else at->second = engine::prefill_budget_add(at->second, state.nbytes());
+    }
+
+    bool empty() const noexcept { return entries_.empty(); }
+    GraphRequest request() { return GraphRequest{GraphPhase::snapshot, &device_, std::move(growth_)}; }
+
+    void save() {
+        for (auto& entry : entries_) {
+            const auto& value = entry.state->dense();
+            entry.snapshot = device_ || !value.is_cuda() ? value.clone() : value.to(kCPU);
+        }
+    }
+
+    void restore() const {
+        for (const auto& entry : entries_) {
+            if (entry.state->dense().data_ptr() != entry.address)
+                throw std::runtime_error("graph capture changed recurrent storage");
+            entry.state->dense().copy_(entry.snapshot);
+        }
+    }
+
+    void clear() noexcept { entries_.clear(); }
+
+private:
+    struct Entry {
+        Tensor* state;
+        DenseTensor snapshot;
+        const void* address;
+    };
+    std::vector<Entry> entries_;
+    std::vector<std::pair<Device, std::size_t>> growth_;
+    bool device_ = true;
+};
+
+struct BatchGraphScope {
+    DecodeStream& stream;
+    std::unique_ptr<tyloi::Executor::Scope>& scope;
+    std::span<const std::int64_t> layout;
+};
+
 template<class Output, class Forward, class Restore>
-StepSequence<bool> record_batch_forward(DecodeWindow& window, DecodeStream& stream,
-        std::unique_ptr<tyloi::Executor::Scope>& scope, Output& output, Forward forward, Restore restore,
-        std::span<const std::int64_t> layout = {}, std::function<void()> release_warm = {}) {
-    auto record = window.begin_capture(&stream, layout);
+StepSequence<bool> record_forward(DecodeWindow& window, Output& output, Forward forward, Restore restore,
+        std::function<void()> release_warm = {}, std::function<void()> release_restored_state = {},
+        std::size_t routed_upload_bytes = 0, std::optional<BatchGraphScope> batch = std::nullopt) {
+    const Device device{kCUDA, current_stream().device_index()};
+    std::vector<std::pair<Device, std::size_t>> pending;
+    std::vector<std::pair<Device, std::size_t>> pinned;
+    if (const auto bytes = window.routed_upload_growth(routed_upload_bytes)) {
+        // Growing the packet keeps its old allocation live until replacement.
+        pending.emplace_back(device, bytes);
+        pending.emplace_back(Device{kCPU}, bytes);
+        add_graph_pinned_growth(&pinned, device, bytes);
+    }
+    if (batch) batch->scope.reset();
+    co_yield GraphRequest{GraphPhase::before_discovery, nullptr, std::move(pending), false, std::move(pinned)};
+    if (batch) batch->scope = batch->stream.enter();
+    std::unique_ptr<DecodeWindow::Capture> record;
     try {
+        if (routed_upload_bytes) window.reserve_routed_upload(routed_upload_bytes, device);
+        record = batch ? window.begin_capture(&batch->stream, batch->layout) : window.begin_capture();
         bool warm = record->needs_admission();
         for (;;) {
             if (warm) {
@@ -75,10 +153,13 @@ StepSequence<bool> record_batch_forward(DecodeWindow& window, DecodeStream& stre
                 const bool optional = record->needs_admission();
                 bool admitted = true;
                 record->pause();
-                scope.reset();
-                const auto phase = record->ready_to_record() ? GraphPhase::before_recording : GraphPhase::admit;
-                co_yield GraphRequest{phase, optional ? &admitted : nullptr, record->growth()};
-                scope = stream.enter();
+                if (batch) batch->scope.reset();
+                const auto phase = record->admission_phase();
+                // All executed passes have restored state. Final recording
+                // only enqueues device work and no longer needs those copies.
+                if (release_restored_state && record->prepare_recording()) release_restored_state();
+                co_yield GraphRequest{phase, optional ? &admitted : nullptr, record->growth(), true};
+                if (batch) batch->scope = batch->stream.enter();
                 record->resume(admitted);
             }
             if (!record->next()) break;
@@ -97,11 +178,28 @@ StepSequence<bool> record_batch_forward(DecodeWindow& window, DecodeStream& stre
         record->complete();
         if constexpr (std::is_same_v<Output, Tensor>) window.retain_result(output);
     } catch (...) {
+        const auto failure = std::current_exception();
+        try { std::rethrow_exception(failure); }
+        catch (const std::exception& error) {
+            std::fprintf(stderr, "runtime_decode_record_failure error=%s\n", error.what());
+        } catch (...) {
+            std::fprintf(stderr, "runtime_decode_record_failure error=unknown\n");
+        }
         record.reset();
-        restore();
-        throw;
+        try { restore(); } catch (...) {}
+        std::rethrow_exception(failure);
     }
     co_yield true;
+}
+
+template<class Output, class Forward, class Restore>
+StepSequence<bool> record_batch_forward(DecodeWindow& window, DecodeStream& stream,
+        std::unique_ptr<tyloi::Executor::Scope>& scope, Output& output, Forward forward, Restore restore,
+        std::span<const std::int64_t> layout = {}, std::function<void()> release_warm = {},
+        std::function<void()> release_restored_state = {}, std::size_t routed_upload_bytes = 0) {
+    return record_forward(window, output, std::move(forward), std::move(restore),
+        std::move(release_warm), std::move(release_restored_state), routed_upload_bytes,
+        BatchGraphScope{stream, scope, layout});
 }
 
 } // namespace tyloi::cuda

@@ -1,0 +1,174 @@
+#pragma once
+
+#include "components/ggml/src/ggml-quants.h"
+#include "engine/backends/cuda/executor/executor.h"
+#include "engine/backends/cuda/executor/graph/window.h"
+#include "engine/backends/cuda/kernels/projection/gguf/linear.h"
+#include "engine/backends/cuda/kernels/projection/gguf/quad/decode.h"
+#include "engine/backends/cuda/kernels/projection/gguf/quad/storage.h"
+#include "engine/backends/cuda/native/allocation.h"
+#include "engine/backends/cuda/native/tensor/tensor.h"
+#include "engine/backends/cuda/ops/gguf/projection.h"
+#include "engine/backends/cuda/ops/gguf/row_correction.h"
+#include "engine/backends/cuda/ops/gguf/rotation.h"
+#include "engine/backends/cuda/ops/projection/projection.h"
+#include "engine/weights/encoding/gguf_quant.h"
+#include "engine/weights/prepare/gguf_weight.h"
+#include "engine/weights/source/source.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <exception>
+#include <iostream>
+#include <limits>
+#include <map>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace gguf_storage_test {
+inline void require(bool value,const char* message) {
+    if(!value)throw std::runtime_error(message);
+}
+inline void progress(const char* phase) {
+    std::cerr<<"quad_storage_test phase="<<phase<<std::endl;
+}
+
+struct Execution {
+    std::unique_ptr<tyloi::cuda::Executor> owner;
+    std::unique_ptr<tyloi::Executor::Scope> scope;
+    Execution() {
+        if(!tyloi::cuda::Executor::active()) {
+            owner=std::make_unique<tyloi::cuda::Executor>(
+                tyloi::cuda::Executor::Options{},mfq_current_cuda_device());
+            scope=owner->enter();
+        }
+    }
+};
+
+class Source final : public tyloi::source::Source {
+    std::vector<tyloi::TensorMetadata> records_;
+    std::map<std::string,std::shared_ptr<std::vector<std::byte>>> images_;
+public:
+    struct Read {std::string name;std::uint64_t offset;std::size_t bytes;};
+    std::shared_ptr<std::vector<Read>> reads=std::make_shared<std::vector<Read>>();
+    void add(const std::string& name,const std::vector<std::int64_t>& shape,ggml_type type) {
+        const auto stride=tyloi::gguf::row_bytes(type,shape.back());
+        std::size_t bytes=stride;
+        for(std::size_t i=0;i+1<shape.size();++i)bytes*=shape[i];
+        auto image=std::make_shared<std::vector<std::byte>>(bytes);
+        for(std::size_t i=0;i<bytes;++i)(*image)[i]=std::byte((i*29+i/11+7)&63);
+        images_.emplace(name,image);
+        auto dtype="GGUF_"+std::string(ggml_type_name(type));
+        std::transform(dtype.begin(),dtype.end(),dtype.begin(),
+            [](char c){return c>='a' && c<='z'?char(c-'a'+'A'):c;});
+        records_.push_back({name,dtype,dtype,shape,bytes});
+    }
+    void full_q2_codes(const std::string& name) {
+        auto& image=*images_.at(name);
+        for(std::size_t i=0;i<image.size();++i)image[i]=std::byte(std::uint8_t(i*29+i/7+17));
+        const float scales[]={0.f,1.f/1024,-1.f/512,1.f/2048};
+        for(std::size_t i=0;i<image.size();i+=sizeof(block_q2_K)) {
+            const auto block=i/sizeof(block_q2_K);
+            for(int j=0;j<16;++j)image[i+offsetof(block_q2_K,scales)+j]=
+                std::byte(std::uint8_t(((block+j*5)%16)|(((block*3+j*7)%16)<<4)));
+            const auto d=ggml_fp32_to_fp16(scales[block%4]);
+            const auto minimum=ggml_fp32_to_fp16(scales[(block+1)%4]);
+            std::memcpy(image.data()+i+offsetof(block_q2_K,d),&d,sizeof(d));
+            std::memcpy(image.data()+i+offsetof(block_q2_K,dmin),&minimum,sizeof(minimum));
+        }
+    }
+    void join(const std::string& name,const std::string& first,const std::string& second,ggml_type type) {
+        const auto a=find_tensor(first)->shape.value(),b=find_tensor(second)->shape.value();
+        require(a.size()==2 && b.size()==2 && a[1]==b[1],"joined fixture geometry differs");
+        add(name,{a[0]+b[0],a[1]},type);
+        auto& image=*images_.at(name);
+        const auto& left=*images_.at(first);const auto& right=*images_.at(second);
+        std::memcpy(image.data(),left.data(),left.size());
+        std::memcpy(image.data()+left.size(),right.data(),right.size());
+    }
+    const std::vector<std::filesystem::path>& source_paths() const noexcept override {
+        static const std::vector<std::filesystem::path> paths;return paths;
+    }
+    const std::unordered_map<std::string,std::string>& metadata() const noexcept override {
+        static const std::unordered_map<std::string,std::string> values;return values;
+    }
+    const std::vector<tyloi::TensorMetadata>& tensors() const noexcept override{return records_;}
+    const tyloi::TensorMetadata* find_tensor(std::string_view name) const noexcept override {
+        for(const auto& record:records_)if(record.name==name)return &record;
+        return nullptr;
+    }
+    TensorReader tensor_reader(std::string_view name) const override {
+        const auto image=images_.at(std::string(name));
+        return [image,reads=reads,name=std::string(name)](std::uint64_t offset,std::byte* output,std::size_t bytes) {
+            if(offset>image->size() || bytes>image->size()-offset)throw std::out_of_range("GGUF fixture bounded reader");
+            reads->push_back({name,offset,bytes});
+            std::memcpy(output,image->data()+offset,bytes);
+        };
+    }
+    void read_range_into(std::string_view name,std::uint64_t offset,std::byte* output,std::size_t bytes) const override {
+        tensor_reader(name)(offset,output,bytes);
+    }
+    const std::vector<std::string>& assets() const noexcept override {
+        static const std::vector<std::string> values;return values;
+    }
+    bool has_asset(std::string_view) const noexcept override{return false;}
+    std::vector<std::byte> read_asset(std::string_view) const override{return {};}
+};
+
+inline tyloi::GgmlQuantizedTensor load_canonical(const Source& source,const std::string& name,int device) {
+    auto image=tyloi::weights::load_gguf(source,name,tyloi::Device(tyloi::kCPU));
+    image.packed=image.packed.to(tyloi::Device(tyloi::kCUDA,device));
+    return image;
+}
+inline tyloi::GgmlQuantizedTensor load_quad(const Source& source,const std::string& name,int device) {
+    return tyloi::weights::load_gguf(source,name,tyloi::Device(tyloi::kCUDA,device));
+}
+inline bool complete_quad_rows(const tyloi::GgmlQuantizedTensor& weight) {
+    return weight.quad_storage_rows && weight.quad_row_begin%4==0 && weight.out%4==0 &&
+        weight.quad_row_begin+weight.out<=weight.quad_storage_rows/4*4;
+}
+
+template<class Forward,class Release=void(*)()>
+inline void capture_window(tyloi::cuda::DecodeWindow& window,Forward&& forward,Release release=+[]{}) {
+    auto record=window.begin_capture();
+    while(record->next()) {
+        bool warm;
+        try{forward();warm=record->finish();}
+        catch(...) {
+            try { throw; } catch (const std::exception& error) {
+                std::fprintf(stderr, "public capture failure: %s\n", error.what());
+            } catch (...) {}
+            if(!record->retry(std::current_exception()))throw;
+            warm=true;
+        }
+        if(!warm)break;
+        release();record->release_warm_outputs();record->pause();record->resume();
+    }
+    record->complete();
+}
+
+inline tyloi::GgmlRowCorrection correction(int rows,int columns,tyloi::Device device) {
+    using namespace tyloi;
+    const auto options=TensorOptions{}.device(kCPU);
+    const auto stride=gguf::row_bytes(GGML_TYPE_TQK4,columns);
+    auto packed=cuda::empty({std::int64_t(rows*stride)},options.dtype(kUInt8));
+    auto offsets=cuda::empty({rows},options.dtype(kInt64));
+    auto types=cuda::zeros({rows},options.dtype(kInt32));
+    for(std::size_t at=0;at<packed.nbytes();++at)
+        packed.data_ptr<std::uint8_t>()[at]=std::uint8_t(at*29+at/7+3);
+    for(std::size_t at=0;at<packed.nbytes();at+=ggml_type_size(GGML_TYPE_TQK4)) {
+        const std::uint16_t scale=0x2000;
+        std::memcpy(packed.data_ptr<std::uint8_t>()+at,&scale,sizeof(scale));
+    }
+    for(int row=0;row<rows;++row)offsets.data_ptr<std::int64_t>()[row]=row*stride;
+    for(int row:{1,5,11,15})if(row<rows)types.data_ptr<std::int32_t>()[row]=GGML_TYPE_TQK4;
+    return {packed.to(device),offsets.to(device),types.to(device),columns,0,rows,0,columns};
+}
+} // namespace gguf_storage_test

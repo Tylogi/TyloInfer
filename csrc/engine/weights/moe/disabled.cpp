@@ -82,12 +82,3 @@ std::size_t finish_moe_pipeline_comparison(const std::shared_ptr<MoeExpertCache>
 void print_moe_expert_cache_stats(const std::shared_ptr<MoeExpertCache>& cache, std::ostream& output) {}
 
 void set_moe_expert_cache_profile(MoeExpertCache& cache, tyloi::MoeCacheProfile profile) {}
-
-struct tyloi::weights::Cache::Priority::Impl {
-    std::shared_ptr<MoeExpertCache> cache;
-    std::vector<int> previous;
-};
-tyloi::weights::Cache::Priority::Priority(Cache& owner, int, int)
-    : impl_(std::make_unique<Impl>()) { impl_->cache = owner.data_->moe; }
-tyloi::weights::Cache::Priority::~Priority() = default;
-void tyloi::weights::Cache::Priority::finish() {}

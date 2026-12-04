@@ -21,6 +21,7 @@
 #include <span>
 #include <stdexcept>
 #include <utility>
+#include <vector>
 
 namespace tyloi::engine {
 
@@ -47,21 +48,38 @@ void exit_unmanaged_graph(models::State& state, weights::Cache& weights, Budget&
     state.release_graphs();
 }
 
+void prepare_decode_residency(Budget& budget, Device device, models::State& state,
+        const models::ForwardOptions& options, const models::Input* next) {
+    if (!budget.retire_borrowed_dense_graphs()) return;
+    if (next) budget.restore_dense(device, state.growth(*next, options));
+    else budget.restore_dense(device, 0);
+}
+
 std::int64_t prefill_span(const models::CausalModel& model, const models::State& state,
-        const Budget& budget, std::int64_t tokens, std::int64_t compute,
-        std::size_t reused, std::size_t stable, bool transformed) {
+        const Budget& budget, std::int64_t tokens, std::int64_t compute, bool transformed) {
     models::PrefillOptions policy{tokens, compute, 0, 0, transformed,
         budget.retained_prefill(tokens, state.position() > 0)};
     const auto plan = model.prefill_plan(state, policy);
-    if (!reused && (!stable || stable == std::size_t(tokens)) && plan.layered)
+    if (plan.layered)
         return plan.max_span > 0 ? std::min(tokens, plan.max_span) : tokens;
     return plan.max_span > 0 ? std::min(compute, plan.max_span) : compute;
 }
 
 models::Prefill prefill(const models::CausalModel& model, models::State& state, Executor& executor,
     weights::Cache& weights, Budget& budget, const models::ForwardOptions& options,
-    models::Input input, std::int64_t compute, InferenceOutput& output, bool raw_host) {
+    models::Input input, std::int64_t compute, InferenceOutput& output, PrefillExecution execution) {
     const auto device = input.ids.device();
+    const auto tokens = input.ids.size(1);
+    const bool transformed = bool(input.embeddings) || bool(input.positions) || bool(input.lengths) ||
+        bool(input.cache_positions) || bool(input.image_mask) || bool(input.trace) ||
+        input.suffix || input.confirmed != 0 || input.bidirectional_prefix != 0;
+    const auto raw_host = execution.raw_host;
+    // A single decode window can complete the prompt on the same placement
+    // used to generate. The restoration belongs to TTFT, outside the PP timer.
+    const bool decode_handoff = execution.decode_reserve_until > 0 && tokens == 1 && device.is_cuda() &&
+        !transformed && !input.discard_history && model.info().decode_graph;
+    if (decode_handoff)
+        prepare_decode_residency(budget, device, state, options, &input);
     weights::Cache::Routes routes;
     Capture capture(executor, weights, budget, device);
     std::unique_ptr<weights::Loan> loan;
@@ -73,13 +91,9 @@ models::Prefill prefill(const models::CausalModel& model, models::State& state, 
     bool computed = false;
     auto timer = executor.timer();
     try {
-        const auto tokens = input.ids.size(1);
         const int learning_rows = input.ids.size(0) == 1 && tokens > 8 && tokens <= INT_MAX
             ? static_cast<int>(tokens) : 0;
         routes.begin_prefill(weights, learning_rows);
-        const bool transformed = bool(input.embeddings) || bool(input.positions) || bool(input.lengths) ||
-            bool(input.cache_positions) || bool(input.image_mask) || bool(input.trace) ||
-            input.suffix || input.confirmed != 0 || input.bidirectional_prefix != 0;
         models::PrefillOptions policy{tokens, compute, 0, 0, transformed,
             budget.retained_prefill(tokens, state.position() > 0), raw_host, input.discard_history};
         const auto plan = model.prefill_plan(state, policy);
@@ -96,7 +110,9 @@ models::Prefill prefill(const models::CausalModel& model, models::State& state, 
                 part.advance = true; part.confirmed = rows > 1 ? 1 : 0;
                 Tensor raw;
                 if (input.raw_hidden) part.raw_hidden = &raw;
-                const auto decode_options = model_graph_policy(model.info(), true);
+                auto decode_options = model_graph_policy(model.info(), true);
+                if (decode_handoff) decode_options.reserve_until = execution.decode_reserve_until;
+                decode_options.maximum_verification_width = execution.maximum_verification_width;
                 budget.reserve(state.graph_exit_growth());
                 auto decoded = engine::decode(model, state, executor, weights, budget, options, part, decode_options);
                 if (!decoded && offset == 0) break;
@@ -177,18 +193,68 @@ models::Prefill prefill(const models::CausalModel& model, models::State& state, 
                     throw std::runtime_error("prefill job ended without a result");
                 capture.finish();
                 work->finish();
+                std::optional<weights::Cache::PrefillReservation> reservation;
+                if (tokens > 8 && model.info().prefill_row_bytes) {
+                    auto demand = state.prefill_workspace_bytes(tokens);
+                    for (const auto& [placement, bytes] : state.growth(input, options))
+                        if (placement == device)
+                            demand.ordinary = prefill_budget_add(demand.ordinary, bytes);
+                    Budget::BatchWorkspace admission;
+                    budget.batch(device, model.info().prefill_row_bytes, {0, tokens, true},
+                        [demand](std::int64_t) { return demand; }, true, &admission);
+                    if (admission.borrow) {
+                        loan = std::make_unique<weights::Loan>(weights);
+                        budget.open_batch_workspace(device, admission, *loan);
+                    }
+                    reservation.emplace(weights, device, admission.bytes);
+                }
                 auto* raw = input.raw_hidden;
+                auto* trace = input.trace;
+                struct ExternalOutputs {
+                    Tensor* raw;
+                    Tensor previous_raw;
+                    models::Input::Trace* trace;
+                    std::size_t first_trace;
+                    bool published = false;
+
+                    ~ExternalOutputs() {
+                        if (published) return;
+                        if (raw) *raw = std::move(previous_raw);
+                        if (trace && trace->size() > first_trace) trace->resize(first_trace);
+                    }
+                } external{loan ? raw : nullptr, loan && raw ? *raw : Tensor{}, loan ? trace : nullptr,
+                           trace ? trace->size() : 0};
                 if (state.position() == 0) weights.finish_exchange();
                 {
                     const weights::PrefillExpertResidency residency;
                     auto scope = executor.enter();
+                    auto profile = ops::ProfileCapture::prefill_once(tokens);
                     result.hidden = model.forward(std::move(input), state, options);
+                    if (raw) result.raw = *raw;
+                    executor.submit(state.storage());
+                    if (loan) {
+                        if (trace && trace->size() > external.first_trace) {
+                            std::vector<Tensor*> outputs{&result.hidden};
+                            if (result.raw) outputs.push_back(&result.raw);
+                            outputs.reserve(outputs.size() + trace->size() - external.first_trace);
+                            for (auto i = external.first_trace; i < trace->size(); ++i)
+                                outputs.push_back(&trace->at(i));
+                            loan->detach(outputs);
+                        } else {
+                            const std::array<Tensor*, 2> outputs{&result.hidden, &result.raw};
+                            loan->detach(std::span<Tensor* const>{outputs.data(), result.raw ? 2U : 1U});
+                        }
+                        if (raw) *raw = result.raw;
+                    }
+                    timer->stop({result.hidden, result.raw});
                 }
-                if (raw) result.raw = *raw;
-                executor.submit(state.storage());
-                timer->stop({result.hidden, result.raw});
                 result.elapsed_ms = timer->elapsed_ms();
+                if (loan) {
+                    routes.finish_loan(*loan);
+                    loan.reset();
+                }
                 routes.finish_prefill(!output.stopped());
+                external.published = true;
                 return result;
             }
             observed = true;
@@ -245,6 +311,7 @@ models::Prefill prefill(const models::CausalModel& model, models::State& state, 
         job = {};
         if (observed) try { budget.reserve(state.graph_exit_growth()); state.release_graphs(); } catch (...) {}
         work.reset();
+        if (loan) result = {};
         loan.reset();
         std::rethrow_exception(failure);
     }

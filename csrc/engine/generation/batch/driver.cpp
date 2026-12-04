@@ -17,7 +17,8 @@
 
 namespace tyloi::engine {
 void reserve_batch(Budget& budget, Device primary_device, const models::BatchGrowth& values,
-        std::size_t margin, bool primary, bool graph_workspace) {
+        std::size_t margin, bool primary, bool graph_workspace,
+        std::span<const std::pair<Device, std::size_t>> pinned_growth) {
     models::BatchGrowth growth;
     for(const auto& [device,bytes]:values) {
         auto found=std::find_if(growth.begin(),growth.end(),[&](const auto& value){return value.first==device;});
@@ -38,7 +39,7 @@ void reserve_batch(Budget& budget, Device primary_device, const models::BatchGro
             admission.emplace_back(device, requested);
         }
     }
-    if (graph_workspace) budget.reserve_graph(admission);
+    if (graph_workspace) budget.reserve_graph(admission, false, pinned_growth);
     else budget.reserve(admission);
 }
 

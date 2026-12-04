@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <numeric>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -133,10 +134,43 @@ void add_kv_restore_growth(std::vector<std::pair<::tyloi::Device, std::size_t>>&
     return target;
 }
 
-::tyloi::Tensor capture_session_tensor(const ::tyloi::Tensor& tensor, bool host) {
-    if (host && !tensor.device().is_cpu())
-        return tyloi::ops::copy(tyloi::ops::contiguous(tensor), ::tyloi::Device(tyloi::kCPU));
+namespace {
+// Put contiguous physical axes together before copying their slabs. This
+// handles transposed recurrent matrices and sliced KV without allocating a
+// contiguous device image merely to archive it on the host.
+::tyloi::Tensor capture_strided_host(const ::tyloi::DenseTensor& source) {
+    namespace ops = tyloi::ops;
+    std::vector<std::int64_t> order(source.dim()), inverse(source.dim());
+    std::iota(order.begin(), order.end(), 0);
+    std::stable_sort(order.begin(), order.end(), [&](auto a, auto b) {
+        return source.stride(a) > source.stride(b);
+    });
+    for (std::size_t i = 0; i < order.size(); ++i) inverse[order[i]] = i;
+    const auto physical = source.permute(order);
+    auto host = ops::empty(physical.sizes(), physical.options().device(tyloi::kCPU).pinned_memory(false));
+    const auto copy = [&](const auto& self, const tyloi::Tensor& target, const tyloi::Tensor& input) -> void {
+        if (input.dense().is_contiguous()) {
+            ops::copy_into(target, input);
+            return;
+        }
+        for (std::int64_t i = 0; i < input.size(0); ++i)
+            self(self, ops::select(target, 0, i), ops::select(input, 0, i));
+    };
+    copy(copy, host, physical);
+    return ops::contiguous(host.dense().permute(inverse));
+}
+}
+
+::tyloi::Tensor capture_session_tensor(const ::tyloi::Tensor& tensor, bool host,
+        std::optional<::tyloi::Device>* destination) {
+    if (destination) *destination = host && !tensor.device().is_cpu()
+        ? std::optional(tensor.device()) : std::nullopt;
     const auto* dense = tensor.representation<::tyloi::DenseTensor>();
+    if (host && !tensor.device().is_cpu()) {
+        if (dense && tensor.device().is_cuda() && !dense->is_contiguous())
+            return capture_strided_host(*dense);
+        return tyloi::ops::copy(tyloi::ops::contiguous(tensor), ::tyloi::Device(tyloi::kCPU));
+    }
     if (host && dense && dense->options().pinned()) {
         auto snapshot = tyloi::ops::empty(dense->sizes(), dense->options().pinned_memory(false));
         tyloi::ops::copy_into(snapshot, tensor);

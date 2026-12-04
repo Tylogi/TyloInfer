@@ -102,7 +102,7 @@ def test_build_plan_selects_only_the_metal_server_target_and_forwards_cmake_args
     )
 
     assert plan.backend == "metal"
-    assert plan.target == "mfq-decode-metal"
+    assert plan.target == "tyloi-engine"
     assert "-DTYLOINFER_BUILD_TRANSPORT=ON" in plan.configure_command
     assert "-DTYLOINFER_BUILD_METAL_RUNTIME=ON" in plan.configure_command
     assert "-DTYLOINFER_EXPERIMENTAL_KERNEL=ON" in plan.configure_command
@@ -133,9 +133,10 @@ def test_cuda_build_plan_is_native_and_does_not_import_or_configure_torch(
     assert plan.target == "tyloi-engine"
     assert plan.build_command[plan.build_command.index("--target") + 1 : -2] == (
         "tyloi-engine",
+        "tyloinfer-d1-native",
     )
     assert "-DTYLOINFER_BUILD_CUDA_ENGINE=ON" in command
-    assert plan.executable == tmp_path / "output" / "tyloi-engine"
+    assert plan.executable == tmp_path / "output" / ("tyloi-engine.exe" if sys.platform == "win32" else "tyloi-engine")
     assert "CMAKE_PREFIX_PATH" not in command
     assert "Python_EXECUTABLE" not in command
     source = (ROOT / "tyloinfer" / "commands" / "build.py").read_text(encoding="utf-8")
@@ -154,6 +155,13 @@ def test_build_plan_disables_unselected_accelerators(tmp_path, monkeypatch, back
     for name in ("CUDA", "HIP", "METAL"):
         expected = "ON" if name.lower() == backend else "OFF"
         assert f"-DTYLOINFER_BUILD_{name}_{'ENGINE' if name == 'CUDA' else 'RUNTIME'}={expected}" in plan.configure_command
+
+
+def test_build_plan_does_not_enable_retired_mfq_formats(tmp_path, monkeypatch):
+    monkeypatch.setattr(build, "detect_backend", lambda _: "cuda")
+    monkeypatch.setattr(build.shutil, "which", lambda name: "/usr/bin/cmake" if name == "cmake" else None)
+    plan = build.create_build_plan(backend="cuda", build_dir=tmp_path)
+    assert not any("MFQ_COMPAT" in value for value in plan.configure_command)
 
 
 def test_default_cuda_cmake_target_has_no_python_or_libtorch_dependency() -> None:
@@ -238,14 +246,6 @@ def test_native_cuda_buffer_retains_its_selected_stream() -> None:
     assert "context_->release(data_, bytes_, stream_.stream());" in source
 
 
-def test_cuda_jit_package_closure_excludes_native_tensor() -> None:
-    import runpy
-
-    cuda_files = runpy.run_path(str(ROOT / "packaging" / "python" / "build.py"))["cuda_files"]
-    sources = cuda_files(ROOT)
-    assert any(path.name == "gated_delta_net_jit.cu" for path in sources)
-    assert not any("native/tensor" in path.as_posix() for path in sources)
-
 
 def test_double_dash_arguments_are_forwarded_without_the_separator(monkeypatch) -> None:
     parser = argparse.ArgumentParser()
@@ -277,7 +277,7 @@ def test_custom_build_is_recorded_and_loaded_for_serve(tmp_path: Path, monkeypat
         lambda name: f"/usr/bin/{name}" if name in {"cmake", "ninja"} else None,
     )
     custom_build = tmp_path / "custom-native-output"
-    executable = custom_build / "metal" / "mfq-decode-metal"
+    executable = custom_build / ("tyloi-engine.exe" if sys.platform == "win32" else "tyloi-engine")
     executable.parent.mkdir(parents=True)
     executable.write_bytes(b"runtime")
     plan = build.create_build_plan(

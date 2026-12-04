@@ -1,4 +1,5 @@
 #pragma once
+#include "../../kernel_dispatch_trace.h"
 
 // A row is decoded once for each pair of input offsets. Routing is expressed
 // entirely by the execution plan; weights remain ordinary TQ row tensors.
@@ -6,7 +7,9 @@ template<int DT,bool Pair,int T>
 __global__ __launch_bounds__(128)
 void tq_indexed_kernel(const TrellisIndexedProjectionJob* jobs,
         const Scalar<DT>* input,Scalar<DT>* output,float limit) {
-    const auto job=jobs[blockIdx.y];
+    using Job=std::conditional_t<(DT==0 && !Pair && T>2),
+        const TrellisIndexedProjectionJob&,const TrellisIndexedProjectionJob>;
+    Job job=jobs[blockIdx.y];
     if (!job.count) return;
     const int warp=threadIdx.x/32,role=Pair?(warp&1):0,slot=Pair?warp/2:warp;
     const auto m=role?job.second:job.weight;
@@ -14,9 +17,13 @@ void tq_indexed_kernel(const TrellisIndexedProjectionJob* jobs,
     const int row=blockIdx.x*R+slot;
     float value[T]{};
     if(row<m.rows) {
-        if constexpr(DT==0) {
-            if(m.columns)multi_dispatch<T,true,true>(m,row,input,0,job.count,0,value,job.input_offsets);
-            else multi_dispatch<T,false,true>(m,row,input,0,job.count,0,value,job.input_offsets);
+        if constexpr(DT==0 && !Pair && T==1) {
+            value[0]=matrix_dot<DT,1,true>(m,row,input+job.input_offsets[0]);
+        }else if constexpr(DT==0) {
+            // Short Down vectors bound live activations across reused rows.
+            constexpr int V=Pair?16:T<=2?8:4;
+            if(m.columns)multi_dispatch<T,true,true,V>(m,row,input,0,job.count,0,value,job.input_offsets);
+            else multi_dispatch<T,false,true,V>(m,row,input,0,job.count,0,value,job.input_offsets);
         }else if constexpr(T>1) {
             // Bound live activations while decoding each compressed row once
             // for the entire job, including BF16/FP32 verification windows.
@@ -64,8 +71,16 @@ int tq_indexed_launch(const TrellisIndexedProjectionJob* jobs,const void* x,
     for(int64_t first=0;first<count;first+=65535) {
         constexpr int R=Pair?2:4;
         const dim3 grid((uint64_t(rows)+R-1)/R,std::min(int64_t(65535),int64_t(count)-first));
-        #define INDEXED(D) tq_indexed_kernel<D,Pair,T><<<grid,128,0,stream>>>( \
-            jobs+first,static_cast<const Scalar<D>*>(x),static_cast<Scalar<D>*>(y),limit)
+        #define INDEXED(D) do { \
+            tq_indexed_kernel<D,Pair,T><<<grid,128,0,stream>>>( \
+                jobs+first,static_cast<const Scalar<D>*>(x),static_cast<Scalar<D>*>(y),limit); \
+            if(tyloi::cuda::dispatch_trace::enabled()) \
+                tyloi::cuda::dispatch_trace::record(stream,Pair?"tq_indexed_gate_up":"tq_indexed_down", \
+                    reinterpret_cast<const void*>(tq_indexed_kernel<D,Pair,T>), \
+                    "M="+std::to_string(T)+" dtype="+std::to_string(D)+" rows="+std::to_string(rows)+ \
+                    " compact_tail="+std::to_string(D==0 && !Pair && T==1)+ \
+                    " fp16_vector="+std::to_string(D!=0?0:Pair || T==1?16:T==2?8:4)); \
+        } while(false)
         if(dtype==0){INDEXED(0);}
         else if(dtype==1){INDEXED(1);}
         else {INDEXED(2);}

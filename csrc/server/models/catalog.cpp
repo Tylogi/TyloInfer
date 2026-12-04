@@ -5,6 +5,7 @@
 #include "instance.h"
 #include "storage/files.h"
 #include "engine/weights/source/gguf.h"
+#include "engine/weights/encoding/error.h"
 #include "engine/models/source/model.h"
 #include "engine/models/source/decision.h"
 #include "engine/state/session/prefix_blocks.h"
@@ -44,7 +45,7 @@ std::string lowercase(std::string value) {
 // TQ and MFQ share the MFQ1 container; GGUF checkpoints are separate.
 bool is_container(const fs::path& path) {
     const auto extension = lowercase(path_utf8(path.extension()));
-    return extension == ".tq" || extension == ".mfq";
+    return extension == ".tq";
 }
 
 bool is_gguf_name(const fs::path& path) {
@@ -158,7 +159,7 @@ ModelCatalog::Artifact inspect(const fs::path& path, const std::vector<fs::path>
     result.modified_at = modified_at(fs::last_write_time(path));
     if (!hf) {
         for (const auto& file : group) result.total_bytes += fs::file_size(file);
-        static const std::regex shard(R"(^.*-([0-9]{5})-of-([0-9]{5})(\.gguf|\.tq|\.mfq)$)");
+        static const std::regex shard(R"(^.*-([0-9]{5})-of-([0-9]{5})(\.gguf|\.tq)$)");
         static const std::regex part(R"(^.*\.gguf\.part-([0-9]{1,5})-of-([0-9]{1,5})$)");
         std::smatch match;
         const auto filename = lowercase(path_utf8(path.filename()));
@@ -290,6 +291,9 @@ ModelCatalog::Artifact inspect(const fs::path& path, const std::vector<fs::path>
         }
         result.modified_at = modified_at(latest);
         result.complete = true;
+    } catch (const UnsupportedTensorFormat& error) {
+        result.error = "this build does not support tensor format " + error.dtype();
+        std::cerr << json{{"event", "model_inspection_failed"}, {"model", name}, {"detail", error.what()}}.dump() << '\n';
     } catch (const std::exception& error) {
         result.error = "model metadata is invalid or incomplete";
         std::cerr << json{{"event", "model_inspection_failed"}, {"model", name}, {"detail", error.what()}}.dump() << '\n';

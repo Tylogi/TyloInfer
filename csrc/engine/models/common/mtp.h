@@ -9,6 +9,7 @@
 #include "engine/requests/sampling.h"
 
 #include <cstdint>
+#include <functional>
 #include <algorithm>
 #include <limits>
 #include <memory>
@@ -49,7 +50,44 @@ enum class MtpStepMode { full, history, tail };
 
 // Predictor weights and math use the explicit state owned by the request.
 struct Mtp {
+    Mtp() = default;
+    Mtp(Mtp&&) noexcept = default;
+    Mtp& operator=(Mtp&&) noexcept = default;
     virtual ~Mtp() = default;
+    bool weights_ready() const noexcept { return !weight_loader_ && !loading_weights_; }
+    std::span<const std::pair<Device, std::size_t>> weight_growth() const noexcept { return weight_growth_; }
+    void defer_weights(std::vector<std::pair<Device, std::size_t>> growth,
+            std::function<void(Mtp&, const std::function<void()>&)> loader) {
+        if (!loader || weight_loader_ || loading_weights_)
+            throw std::logic_error("invalid deferred predictor weight loader");
+        weight_growth_ = std::move(growth);
+        weight_loader_ = std::move(loader);
+    }
+    // Called by the request owner after budget admission, before constructing
+    // predictor state. The object identity remains stable for existing batches.
+    // Load into unpublished owners, finalize shared resources, then publish by
+    // a nonthrowing move. A failed finalization leaves the predictor retryable.
+    void prepare_weights(const std::function<void()>& before_publish = {}) {
+        if (loading_weights_) throw std::logic_error("recursive predictor weight loading");
+        if (!weight_loader_) return;
+        auto loader = std::move(weight_loader_);
+        loading_weights_ = true;
+        try {
+            bool finalized = false;
+            loader(*this, [&] {
+                if (finalized) throw std::logic_error("predictor weights were finalized twice");
+                if (before_publish) before_publish();
+                finalized = true;
+            });
+            if (!finalized) throw std::logic_error("predictor weights were published without finalization");
+            loading_weights_ = false;
+            weight_growth_.clear();
+        } catch (...) {
+            loading_weights_ = false;
+            weight_loader_ = std::move(loader);
+            throw;
+        }
+    }
     virtual std::unique_ptr<MtpState> make_state() const = 0;
     // Predictors that allocate on reset report new backing before admission.
     virtual std::vector<std::pair<Device, std::size_t>> reset_growth(
@@ -119,8 +157,10 @@ struct Mtp {
     virtual std::vector<std::pair<Device, std::size_t>> target_context_growth(
         const MtpState&, std::int64_t, std::int64_t) const { return {}; }
     virtual std::unique_ptr<tyloi::engine::mtp::DepthPolicy> depth_policy(
-            int maximum_depth, tyloi::engine::mtp::PolicyState& state) const {
-        return std::make_unique<tyloi::engine::mtp::AdaptivePolicy>(maximum_depth, &state);
+            int maximum_depth, tyloi::engine::mtp::PolicyState& state,
+            tyloi::engine::mtp::DepthCost cost) const {
+        return std::make_unique<tyloi::engine::mtp::AdaptivePolicy>(maximum_depth, &state,
+            cost.calibrate_graph_windows, false, 0, blockwise_drafting(), cost.periodic_transfers);
     }
     virtual MfqSamplingParams draft_sampling(MfqSamplingParams sampling, bool) const {
         return sampling;
@@ -187,6 +227,10 @@ protected:
         if (!value.belongs_to(*this)) throw std::invalid_argument("predictor state belongs to another model");
         return static_cast<const T&>(value);
     }
+private:
+    std::vector<std::pair<Device, std::size_t>> weight_growth_;
+    std::function<void(Mtp&, const std::function<void()>&)> weight_loader_;
+    bool loading_weights_ = false;
 };
 
 }  // namespace tyloi::models

@@ -2,11 +2,13 @@
 
 #include "engine/ops/ops.h"
 #include "engine/generation/prefill/budget.h"
+#include "engine/generation/sequence.h"
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <utility>
 #include <vector>
@@ -124,6 +126,9 @@ public:
             std::vector<std::pair<const Qsa*, State*>> layers;
             std::int64_t position = 0, maximum = 0, reserve = 0;
             std::int64_t width = 1;
+            std::int64_t staging_width = 1;
+            // -1 scores every query, 0 only appends history, and 1 scores the tail.
+            std::int64_t attention_rows = -1;
         };
         /** Describe a request's capacity, private unmanaged growth and pending append kind. */
         struct Row { std::int64_t capacity = 0; std::size_t growth = 0; int pending_kind = 0; };
@@ -142,12 +147,21 @@ public:
         bool warmup_supported() const;
         /** Plan the window without allocating backend backing. */
         void admit(std::int64_t tokens = 1, std::int64_t previous_capacity = 0, bool hidden = false);
+        /** Optionally admit a shared RAM staging arena for future verification widths. */
+        std::optional<GraphRequest> preferred_staging_reservation(bool& accepted) const;
+        void select_reserved_staging(bool accepted);
+        /** Report whether materialization would replace an existing staging binding. */
+        bool staging_rebind_required() const;
         /** Pending append identity for the admitted window, or zero for dense caches. */
         int pending_kind() const;
         /** Inspect a pending append and borrow its storage until the cache is changed. */
         std::pair<int, std::vector<const DenseTensor*>> pending(std::int64_t tokens, std::int64_t offset = 0) const;
         /** Report per-device backing required by this plan without allocating it. */
-        std::vector<std::pair<Device, std::size_t>> growth() const;
+        std::vector<std::pair<Device, std::size_t>> growth(
+            std::vector<std::pair<Device, std::size_t>>* pinned_growth = nullptr) const;
+        /** Add fresh per-window CPU indexer publication buffers, only before recording. */
+        void add_indexer_capture_growth(std::vector<std::pair<Device, std::size_t>>& growth,
+            std::vector<std::pair<Device, std::size_t>>& pinned_growth, bool allow_mapped = false) const;
         /** Materialize the managed backing after its growth has been admitted. */
         void materialize();
         /** Report whether single-request graph storage must be retired. */
@@ -204,6 +218,7 @@ public:
     std::size_t graph_exit_growth_bytes(const State&) const;
     /** Estimate backing needed for the requested graph capacity. */
     std::size_t graph_growth_bytes(const State&, std::int64_t capacity) const;
+    std::size_t verification_workspace_bytes(const State&, std::int64_t maximum_width) const;
     /** Report whether this request supports session snapshots. */
     bool supports_session(const State&) const;
     /** Validate a snapshot against the request and target device. */
@@ -217,7 +232,7 @@ public:
     /** Return the logical snapshot bytes for the given prefix. */
     std::size_t session_bytes(const State&, std::int64_t count) const;
     /** Capture a committed prefix and add its bytes to the caller's total. */
-    void capture_session(const State&, Snapshot&, std::int64_t count, std::size_t& bytes) const;
+    void capture_session(const State&, Snapshot&, std::int64_t count, std::size_t& bytes, bool host = false) const;
     /** Restore a validated snapshot into request cache storage. */
     void restore_session(State&, const Snapshot&, std::int64_t count) const;
     /** Enumerate unmanaged resident tensors for request telemetry. */

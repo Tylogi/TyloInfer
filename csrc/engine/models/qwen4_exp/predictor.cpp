@@ -41,6 +41,7 @@ std::vector<Tensor> PredictorState::storage() const {
     return result;
 }
 std::unique_ptr<tyloi::models::MtpState> Predictor::make_state() const {
+    if (!weights_ready()) throw std::logic_error("Qwen4 predictor weights are not loaded");
     return std::make_unique<PredictorState>(*this);
 }
 Predictor::Predictor() = default;
@@ -416,7 +417,7 @@ std::size_t Predictor::predictor_parked_history_flush_threshold() const {
 }
 std::size_t Predictor::prefill_workspace_bytes(std::int64_t tokens) const {
     const auto* option=tyloi::engine::environment_value("TYLOINFER_MTP_CACHE_ONLY_PRIME");
-    if (layers.size()!=1 || (option && option[0]=='0') || tokens<=128) return 0;
+    if (config.predictor_layers!=1 || (option && option[0]=='0') || tokens<=128) return 0;
     return (std::size_t(64)<<20)+std::size_t(tokens)*config.hidden*config.streams*sizeof(float)*12;
 }
 tyloi::models::MtpStep Predictor::prefill(tyloi::models::MtpState& value,
@@ -430,10 +431,12 @@ tyloi::models::MtpStep Predictor::prefill(tyloi::models::MtpState& value,
 }
 
 std::unique_ptr<tyloi::engine::mtp::DepthPolicy> Predictor::depth_policy(
-        int maximum_depth, tyloi::engine::mtp::PolicyState& state) const {
+        int maximum_depth, tyloi::engine::mtp::PolicyState& state,
+        tyloi::engine::mtp::DepthCost cost) const {
     const auto* option = tyloi::engine::environment_value("TYLOINFER_MTP_METAL_POLICY");
     const bool batch = !option || option[0] != '0';
-    return std::make_unique<tyloi::engine::mtp::AdaptivePolicy>(maximum_depth, &state, true, batch);
+    return std::make_unique<tyloi::engine::mtp::AdaptivePolicy>(maximum_depth, &state, true, batch, 0,
+        blockwise_drafting(), cost.periodic_transfers);
 }
 
 bool Predictor::supports_session_state(const tyloi::models::MtpState& value) const noexcept {
@@ -449,6 +452,16 @@ bool Predictor::supports_session_state(const tyloi::models::MtpState& value) con
 }
 
 MtpSessionState Predictor::capture_session_state(const tyloi::models::MtpState& value, int64_t target_position,const tyloi::Tensor& input_hidden) const {
+    return capture_session(value, target_position, input_hidden, false);
+}
+
+std::optional<MtpSessionState> Predictor::capture_host_session_state(const tyloi::models::MtpState& value,
+        std::int64_t target_position, const tyloi::Tensor& input_hidden) const {
+    return capture_session(value, target_position, input_hidden, true);
+}
+
+MtpSessionState Predictor::capture_session(const tyloi::models::MtpState& value, int64_t target_position,
+        const tyloi::Tensor& input_hidden, bool host) const {
     const auto& request=this->state<PredictorState>(value);
     const auto& hidden=input_hidden;
     const auto position=target_position-1;
@@ -460,15 +473,17 @@ MtpSessionState Predictor::capture_session_state(const tyloi::models::MtpState& 
     for(std::size_t i=0;i<layers.size();++i) {
         const auto count=std::min(position,request.lengths[i]);
         snapshot.lengths.push_back(count);
-        snapshot.layers.push_back(count?capture_layer_session(*layers[i],*request.layer_states[i],count,state.bytes):tyloi::models::qwen4_exp::LayerSnapshot{});
+        snapshot.layers.push_back(count?capture_layer_session(*layers[i],*request.layer_states[i],count,state.bytes,host):tyloi::models::qwen4_exp::LayerSnapshot{});
         ::tyloi::Tensor pos;
+        std::optional<Device> position_device;
         if(count) {
-            pos=ops::clone(ops::slice(request.positions[i],-1,0,count));
+            pos=capture_session_tensor(ops::slice(request.positions[i],-1,0,count),host,&position_device);
             state.bytes+=session_tensor_bytes(pos);
         }
         snapshot.positions.push_back(std::move(pos));
+        snapshot.positions_devices.push_back(position_device);
     }
-    auto saved_hidden=ops::clone(hidden);state.bytes+=session_tensor_bytes(saved_hidden);
+    auto saved_hidden=capture_session_tensor(hidden,host,&snapshot.hidden_device);state.bytes+=session_tensor_bytes(saved_hidden);
     state.last_target_hidden=std::move(saved_hidden);
     return state;
 }

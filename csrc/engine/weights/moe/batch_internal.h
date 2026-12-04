@@ -6,9 +6,9 @@
 #include "engine/weights/encoding/mfe.h"
 #include "engine/weights/moe/prepare/projection.h"
 
-namespace tyloi::weights {
+namespace tyloi::cuda { class RouteReadback; }
 
-struct GgmlRouteReadback;
+namespace tyloi::weights {
 
 struct ExpertBatch::Impl {
     ~Impl();
@@ -19,9 +19,9 @@ struct ExpertBatch::Impl {
     std::shared_ptr<const MfeTensor> cpu_gate, cpu_up, cpu_gate_up, cpu_down;
     std::shared_ptr<const DenseTensor> dense_gate, dense_up, dense_gate_up, dense_down;
     MoeRoutePlan route;
-    std::optional<ExpertRows> ggml_rows;
-    std::shared_ptr<GgmlRouteReadback> ggml_readback;
-    bool split = false, sharded = false, ggml = false, bundle_prefetched = false;
+    std::optional<ExpertRows> indexed_rows;
+    std::shared_ptr<cuda::RouteReadback> route_readback;
+    bool split = false, sharded = false, ggml = false, indexed_images = false;
     bool prepared = false, readied = false;
     ops::MlpActivation activation = ops::MlpActivation::silu_gated;
     bool ungated = false;
@@ -33,8 +33,7 @@ struct ExpertBatch::Impl {
     std::shared_ptr<const MfeTensor> stage(const std::shared_ptr<const MfeTensor>& source,
                                            const char* label);
 private:
-    bool resident_ggml_routes() const;
-    bool prefetch_bundle();
+    bool resident_routes() const;
 };
 
 } // namespace tyloi::weights

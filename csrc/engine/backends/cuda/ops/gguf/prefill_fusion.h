@@ -5,10 +5,11 @@
 #include <array>
 #include <memory>
 #include <vector>
+namespace tyloi::cuda { class ProjectionInputScope; }
 namespace tyloi::cuda::gguf {
 
 class GgufPrefillInputScope {
-    struct Impl;std::unique_ptr<Impl> impl_;
+    std::unique_ptr<ProjectionInputScope> scope_;
     GgufPrefillInputScope();
 public:
     struct MmqInput { DenseTensor activation, exponents; };

@@ -6,6 +6,7 @@
 #include "engine/backends/cuda/ops/gguf/projection.h"
 #include "engine/backends/cuda/ops/projection/projection.h"
 #include "engine/weights/encoding/tq/tensor.h"
+#include "engine/weights/moe/ggml_bank.h"
 #include "env.h"
 
 #include <stdexcept>
@@ -43,14 +44,7 @@ MoeSharedExpert::MoeSharedExpert(::tyloi::Tensor gate,::tyloi::Tensor up,
     const auto* g=projections[0].representation<tyloi::encoding::TqTensor>();
     const auto* u=projections[1].representation<tyloi::encoding::TqTensor>();
     tq=g && u && g->image().device().is_cuda() && u->image().device().is_cuda();
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    row_parallel=std::all_of(projections.begin(),projections.end(),[](const tyloi::Tensor& weight) {
-        const auto* nint=weight.representation<tyloi::NintTensor>();
-        return nint && !nint->q8_zero;
-    });
-#else
     row_parallel=false;
-#endif
 }
 
 DenseTensor MoeSharedExpert::scale_output(const Projector& project, const DenseTensor& source,
@@ -69,7 +63,7 @@ DenseTensor MoeSharedExpert::scale_output(const Projector& project, const DenseT
 bool MoeSharedExpert::accepts_indexed_input(const GgmlQuantizedTensor& routed,
         const DenseTensor& source, std::int64_t rows) const {
     const auto tokens = source.size(0);
-    if (tokens < 1 || tokens > 32 || (rows > 0 && tokens > rows) ||
+    if (tokens < 1 || tokens > 32 || (rows > 0 && tokens > rows) || gguf::original_input(routed) ||
             source.scalar_type() != kFloat16 || projections[0].size(0) != projections[1].size(0))
         return false;
     return std::all_of(projections.begin(), projections.begin() + 2, [&](const Tensor& weight) {
@@ -80,6 +74,19 @@ bool MoeSharedExpert::accepts_indexed_input(const GgmlQuantizedTensor& routed,
             !gguf::position_major_q8(*image, tokens) &&
             (tokens != 1 || !gguf::prefers_m1_aligned(image->type));
     });
+}
+
+DenseTensor MoeSharedExpert::prepare_indexed_input(std::span<const Tensor> routed_gate_up,
+        const DenseTensor& source, std::int64_t rows) const {
+    if (!source.defined() || !source.is_cuda() || source.dim() != 2 || !source.is_contiguous())
+        return {};
+    for (const auto& weight : routed_gate_up) {
+        const auto* bank = weight.representation<GgmlExpertBank>();
+        if (bank && bank->device() == source.device() && bank->image.neuron_len == source.size(1) &&
+                gguf::supports_indexed_routed(bank->image) && accepts_indexed_input(bank->image, source, rows))
+            return gguf::prepare_indexed_input(bank->image, source);
+    }
+    return {};
 }
 
 DenseTensor MoeSharedExpert::raw(const Projector& project, const DenseTensor& source,
@@ -170,16 +177,7 @@ DenseTensor MoeSharedExpert::forward(const Projector& project, const DenseTensor
 
 DenseTensor MoeSharedExpert::gate(const Projector& project,const DenseTensor& input) const {
     const auto option=::tyloi::cuda::options::shared_gate_fused();
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    const auto* nint_option=tyloi::cuda::env_lookup("TYLOINFER_SHARED_GATE_NINT");
-    const auto* gate_nint=scalar_gate.representation<tyloi::NintTensor>();
-#endif
     const auto* gate_dense=scalar_gate.representation<tyloi::DenseTensor>();
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    if((!option || *option) && (!nint_option || nint_option[0]!='0') &&
-            gate_nint)
-        if(auto output=try_nint_shared_gate_sigmoid_cuda(input,*gate_nint))return *output;
-#endif
     if((!option || *option) && gate_dense)
         if(auto output=try_shared_gate_sigmoid_cuda(input,*gate_dense))return *output;
     return ::tyloi::cuda::sigmoid(project.run(scalar_gate,input));

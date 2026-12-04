@@ -30,7 +30,7 @@ struct RoutedCopyStream {
 
     void reserve_plan(const DenseTensor& ids, std::size_t descriptors) {
         if (!owner.stream()) return;
-        const auto words = static_cast<std::int64_t>(moe_copy_packet_bytes(descriptors) / sizeof(std::uint64_t));
+        const auto words = static_cast<std::int64_t>(moe_staged_copy_plan_bytes(descriptors) / sizeof(std::uint64_t));
         if (!plan.defined() || plan.numel() < words)
             plan = cuda::empty({words}, ids.options().dtype(kInt64));
     }

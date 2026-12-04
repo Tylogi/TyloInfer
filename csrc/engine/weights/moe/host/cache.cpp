@@ -1,5 +1,6 @@
 #include "env.h"
 #include "engine/weights/moe/host/cache.h"
+#include "engine/weights/cache/routed_sources.h"
 #include "engine/memory/host.h"
 
 #include <algorithm>
@@ -250,49 +251,83 @@ struct MoeHostExpertCache::Impl {
         }
         return ledger->managed.load()<=budget-bytes;
     }
-    bool make_room(std::size_t bytes,bool prediction=false) {
-        if (!bytes || bytes>budget) return false;
-        refresh_device_hints();
-        // Keep the ordinary two-queue policy among unique RAM images. A
-        // separate intrusive queue avoids scanning the whole RAM cache on
-        // every miss, and skips leases and transactions just like normal LRU.
-        for(auto* candidate=device_tail;ledger->managed.load()>budget-bytes && candidate;) {
-            auto* previous=candidate->device_prev;const auto key=*candidate->position;
-            if(!exchanging.contains(key) && !(preserve && key.source>=0) && candidate->value.use_count()==1) {
-                counters.device_duplicate_evicted_bytes+=candidate->value->bytes;
-                remove(entries.find(key));++counters.evictions;
-                if(++counters.device_duplicate_evictions==1)std::fprintf(stderr,
-                    "moe_ram_device_duplicate_dispatch scope=first_eviction enabled=1\n");
+    bool can_evict(tyloi::MoeCacheKey key, const Entry& entry) const {
+        return !(preserve && key.source >= 0) && !exchanging.contains(key) && entry.value.use_count() == 1;
+    }
+
+    enum class Eviction { admission, prediction, pressure, backup };
+
+    void evict_duplicates(std::size_t bytes, bool pressure) {
+        const auto before = ledger->managed.load();
+        const auto target = before - std::min(before, bytes);
+        for (auto* candidate = device_tail; candidate && ledger->managed.load() > target;) {
+            auto* previous = candidate->device_prev;
+            const auto key = *candidate->position;
+            if (can_evict(key, *candidate)) {
+                const auto size = candidate->value->bytes;
+                if (pressure && key.source < 0) counters.optional_reclaimed_bytes += size;
+                counters.device_duplicate_evicted_bytes += size;
+                remove(entries.find(key));
+                ++counters.evictions;
+                if (++counters.device_duplicate_evictions == 1 && !pressure)
+                    std::fprintf(stderr, "moe_ram_device_duplicate_dispatch scope=first_eviction enabled=1\n");
             }
-            candidate=previous;
+            candidate = previous;
         }
-        if(ledger->managed.load()<=budget-bytes)return true;
-        for(auto* queue:{&lru,&reused}) {
-          if(prediction && queue==&reused)break;
-          auto candidate=queue->end();
-          while (ledger->managed.load()>budget-bytes && candidate!=queue->begin()) {
-            --candidate;
-            if(exchanging.contains(*candidate))continue;
-            auto found=entries.find(*candidate);
-            // Negative source IDs are reusable prefill backup images. Their
-            // GPU copy still exists outside the loan; discard them before a
-            // request needs more RAM, even in complete-residency mode.
-            if (preserve && candidate->source>=0) continue;
-            // Externally held payloads stay charged even after removal. Keep
-            // their lookup entry rather than evicting useful pinned data.
-            if (found->second.value.use_count()!=1) continue;
-            remember_eviction(*candidate,found->second);
-            device_duplicate(found->second,false);
-            candidate=queue->erase(candidate);
-            counters.resident_bytes-=found->second.value->bytes;
-            if(found->first.source<0)counters.optional_bytes-=found->second.value->bytes;
-            if(found->second.reused)counters.reuse_protected_bytes-=found->second.value->bytes;
-            entries.erase(found);
-            ++counters.evictions;
-          }
-          if(ledger->managed.load()<=budget-bytes)return true;
+    }
+
+    // Leases and exchange readers continue to own their backing independently
+    // of the lookup; only idle entries can contribute to RAM reclamation.
+    std::size_t evict_distinct(std::size_t bytes, Eviction use) {
+        const bool optional = use == Eviction::backup;
+        const auto before = ledger->managed.load();
+        const auto target = before - std::min(before, bytes);
+        for (auto* queue : {&lru, &reused}) {
+            if (queue == &reused && (optional || use == Eviction::prediction)) break;
+            auto candidate = queue->end();
+            while (candidate != queue->begin() && ledger->managed.load() > target) {
+                const auto key = *--candidate;
+                if (optional && key.source >= 0) continue;
+                const auto found = entries.find(key);
+                if (!can_evict(key, found->second)) continue;
+                const auto size = found->second.value->bytes;
+                if (!optional) remember_eviction(key, found->second);
+                if ((optional || use == Eviction::pressure) && key.source < 0)
+                    counters.optional_reclaimed_bytes += size;
+                ++candidate;
+                remove(found);
+                ++counters.evictions;
+                if (optional && !counters.optional_bytes) break;
+            }
+            if (ledger->managed.load() <= target) break;
         }
-        return false;
+        return before - std::min(before, ledger->managed.load());
+    }
+
+    std::size_t reclaim(std::size_t bytes, bool duplicates_only, Eviction use) {
+        if (!bytes) return 0;
+        refresh_device_hints();
+        const auto pressure = use == Eviction::pressure;
+        return tyloi::weights::reclaim_routed_host(bytes, duplicates_only,
+            [&] { return ledger->managed.load(); },
+            [&](auto remaining) {
+                if (pressure && !duplicates_only && counters.optional_bytes)
+                    evict_distinct(remaining, Eviction::backup);
+            },
+            [&](auto remaining) { evict_duplicates(remaining, pressure); },
+            [](std::size_t) { return std::size_t(0); }, [](std::size_t) {},
+            [&](auto remaining) { evict_distinct(remaining, use); });
+    }
+
+    bool make_room(std::size_t bytes, bool prediction = false) {
+        if (!bytes || bytes > budget) return false;
+        const auto target = budget - bytes;
+        const auto used = ledger->managed.load();
+        if (used > target)
+            reclaim(used - target, false, prediction ? Eviction::prediction : Eviction::admission);
+        else
+            refresh_device_hints();
+        return ledger->managed.load() <= target;
     }
     void publish(tyloi::MoeCacheKey key,Lease value) {
         lru.push_front(key);
@@ -582,58 +617,22 @@ bool MoeHostExpertCache::contains(tyloi::MoeCacheKey key) const {
 }
 
 std::size_t MoeHostExpertCache::reclaim_optional(std::size_t bytes) {
-    auto& state=*impl_;std::lock_guard lock(state.mutex);
-    std::size_t released=0;
-    auto candidate=state.lru.end();
-    while(candidate!=state.lru.begin() && released<bytes && state.counters.optional_bytes) {
-        --candidate;
-        if(candidate->source>=0)continue;
-        if(state.exchanging.contains(*candidate))continue;
-        const auto found=state.entries.find(*candidate);
-        if(found->second.value.use_count()!=1)continue;
-        released+=found->second.value->bytes;
-        state.device_duplicate(found->second,false);
-        candidate=state.lru.erase(candidate);
-        state.counters.resident_bytes-=found->second.value->bytes;
-        state.counters.optional_bytes-=found->second.value->bytes;
-        state.entries.erase(found);
-        ++state.counters.evictions;
-    }
-    state.counters.optional_reclaimed_bytes+=released;
-    return released;
+    auto& state = *impl_;
+    std::lock_guard lock(state.mutex);
+    return state.counters.optional_bytes ? state.evict_distinct(bytes, Impl::Eviction::backup) : 0;
 }
 std::size_t MoeHostExpertCache::reclaim(std::size_t bytes,bool duplicates_only) {
-    if(!bytes)return 0;
-    auto released=duplicates_only?0:reclaim_optional(bytes);
-    auto& state=*impl_;std::lock_guard lock(state.mutex);
-    state.refresh_device_hints();
-    for(auto* candidate=state.device_tail;candidate && released<bytes;) {
-        auto* previous=candidate->device_prev;const auto key=*candidate->position;
-        if(!state.exchanging.contains(key) && !(state.preserve && key.source>=0) && candidate->value.use_count()==1) {
-            const auto size=candidate->value->bytes;
-            if(key.source<0)state.counters.optional_reclaimed_bytes+=size;
-            state.counters.device_duplicate_evicted_bytes+=size;
-            state.remove(state.entries.find(key));++state.counters.evictions;++state.counters.device_duplicate_evictions;
-            released+=size;
-        }
-        candidate=previous;
-    }
-    if(duplicates_only)return released;
-    for(auto* queue:{&state.lru,&state.reused}) {
-        auto candidate=queue->end();
-        while(candidate!=queue->begin() && released<bytes) {
-            --candidate;const auto key=*candidate;
-            if(state.exchanging.contains(key) || (state.preserve && key.source>=0))continue;
-            const auto found=state.entries.find(key);
-            if(found->second.value.use_count()!=1)continue;
-            const auto size=found->second.value->bytes;
-            state.remember_eviction(key,found->second);
-            if(key.source<0)state.counters.optional_reclaimed_bytes+=size;
-            ++candidate;state.remove(found);++state.counters.evictions;released+=size;
-        }
-        if(released>=bytes)break;
-    }
-    return released;
+    auto& state = *impl_;
+    std::lock_guard lock(state.mutex);
+    return state.reclaim(bytes, duplicates_only, Impl::Eviction::pressure);
+}
+
+void MoeHostExpertCache::reserve_sources(std::size_t bytes) {
+    auto& state = *impl_;
+    std::lock_guard lock(state.mutex);
+    const auto target = state.budget - std::min(state.budget, bytes);
+    const auto used = state.ledger->managed.load();
+    if (used > target) state.reclaim(used - target, true, Impl::Eviction::admission);
 }
 void MoeHostExpertCache::share(std::size_t requested,std::optional<std::size_t> available) {
     auto& state=*impl_;std::lock_guard lock(state.mutex);

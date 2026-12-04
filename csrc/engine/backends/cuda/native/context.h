@@ -4,9 +4,11 @@
 #include <cuda_runtime_api.h>
 
 #include "stream.h"
+#include "graph_pool_retirement.h"
 #include "engine/tensor/tensor.h"
 
 #include <cstddef>
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <map>
@@ -56,6 +58,7 @@ public:
 
     cublasHandle_t get() const noexcept { return handle_; }
     void set_stream(cudaStream_t stream);
+    void abandon() noexcept { handle_ = nullptr; }
 
 private:
     int device_ = 0;
@@ -70,10 +73,42 @@ struct DeviceMemoryStats {
     std::size_t peak = 0;
 };
 
+// Eager allocation headroom for the calling thread's scopes. Both allocation
+// classes share `free`; each can reuse only its own pool's idle pages. These
+// totals neither reserve pages nor guarantee a contiguous allocation. Graph
+// pools and expert workspace loans retain their separate allocation contracts.
+struct AllocationHeadroom {
+    std::size_t free = 0;
+    std::size_t resident_reusable = 0;
+    std::size_t workspace_reusable = 0;
+};
+
 struct PhysicalDeviceMemoryStats { std::size_t total=0, free=0, used=0; };
 std::optional<PhysicalDeviceMemoryStats> physical_device_memory_stats(int device);
 
 class Context;
+struct FailedGraphRetirement {
+    cudaGraph_t graph = nullptr;
+    cudaGraphExec_t executable = nullptr;
+    cudaStream_t capture_stream = nullptr;
+    bool capturing = false;
+    unsigned long long capture_id = 0;
+    std::vector<int> devices;
+    std::vector<std::pair<StreamHandle, std::shared_ptr<Context>>> participants;
+    std::vector<Event> events;
+    std::unique_ptr<FailedGraphRetirement> next;
+};
+class FailedContextOwner {
+public:
+    FailedContextOwner() = default;
+    FailedContextOwner(const FailedContextOwner&) = delete;
+    FailedContextOwner& operator=(const FailedContextOwner&) = delete;
+    virtual ~FailedContextOwner() noexcept = default;
+    virtual void fence() {}
+private:
+    friend class Context;
+    FailedContextOwner* next_ = nullptr;
+};
 
 // Records the ordinary preparation pass; materialization happens only after admission.
 class GraphAllocationPlan {
@@ -128,7 +163,7 @@ public:
     int device() const noexcept { return device_; }
     Stream& stream() noexcept { return stream_; }
     const Stream& stream() const noexcept { return stream_; }
-    BlasHandle& blas() noexcept { return blas_; }
+    BlasHandle& blas() { check_failure(); return blas_; }
     BlasHandle& blas(cudaStream_t stream);
     std::size_t reusable_workspace_bytes() const;
     bool has_graph_pool(cudaStream_t stream) const;
@@ -136,6 +171,7 @@ public:
     std::size_t graph_available(cudaStream_t stream,std::size_t bytes) const;
     void graph_strict_warmup(cudaStream_t stream,bool enabled);
     std::shared_ptr<ParallelBatchMatmulContext> parallel_blas;
+    void (*abandon_parallel_blas)(ParallelBatchMatmulContext*) noexcept = nullptr;
     cudaMemPool_t memory_pool() const noexcept { return pool_; }
     bool supports_async_allocations() const noexcept { return async_allocations_; }
     DeviceMemoryStats memory_stats() const noexcept;
@@ -144,6 +180,9 @@ public:
     // Process-owned pages, including idle allocator pages and CUDA libraries.
     std::size_t resident_memory_usage() const;
     std::size_t available_memory() const;
+    // Quotes ResidentAllocationScope enabled and disabled, respectively,
+    // preserving the current weight/prefill scopes without creating pools.
+    AllocationHeadroom allocation_headroom() const;
     std::size_t available_routed_weight_memory(std::size_t workspace_reserve) const;
     void reclaim_idle_memory();
     // Temporarily reuse already charged expert-cache storage on one ordered
@@ -181,6 +220,15 @@ public:
     void begin_graph_capture(cudaStream_t stream);
     void end_graph_capture(cudaStream_t stream) noexcept;
     void end_graph_pool(cudaStream_t stream) noexcept;
+    // Cleanup remains possible after failure; new GPU work does not.
+    void drain_graph_retirements();
+    void check_failure() const;
+    bool has_failed_retirements() const noexcept;
+    std::exception_ptr retirement_cleanup_failure() const;
+    void retain_failed_graph(std::unique_ptr<FailedGraphRetirement> graph,
+        std::exception_ptr failure) noexcept;
+    void retain_failed_owner(std::unique_ptr<FailedContextOwner> owner,
+        std::exception_ptr failure) noexcept;
     void trim();
 
 private:
@@ -190,11 +238,28 @@ private:
         bool capturing = false;
         bool warming = false;
         bool strict_warmup = false;
+        bool retiring = false, shared_user_released = false, trim_required = false, private_memory = false;
+        detail::GraphPoolRetirement retirement;
         std::map<std::size_t, std::vector<void*>> available;
         std::unordered_set<void*> owned;
     };
 
     int device_ = 0;
+    friend class Graph;
+    void remember_failure(std::exception_ptr failure, std::exception_ptr cleanup = {}) noexcept;
+    void abandon_unconfirmed() noexcept;
+    std::atomic<bool> failed_{false};
+    mutable std::mutex failure_mutex_;
+    std::exception_ptr failure_;
+    std::exception_ptr cleanup_failure_;
+    mutable std::mutex retirement_mutex_;
+    std::unique_ptr<FailedGraphRetirement> failed_graphs_;
+    FailedContextOwner* failed_owners_ = nullptr;
+    std::size_t retirements_in_progress_ = 0;
+    std::map<std::size_t, std::vector<void*>> failed_releases_;
+    detail::GraphPoolRetirement failed_release_retirement_;
+    std::atomic<bool> untracked_retirement_{false};
+    void retire_graph_pool(cudaStream_t stream, bool cleanup) noexcept;
     Stream stream_;
     BlasHandle blas_;
     cudaMemPool_t pool_ = nullptr;
@@ -222,8 +287,11 @@ private:
         std::shared_ptr<void> backing;
         std::unique_ptr<vmm::VmmRange> alias;
         std::vector<std::uintptr_t> alias_origins;
+        std::unique_ptr<WorkspaceLoan> next;
     };
     std::unique_ptr<WorkspaceLoan> workspace_loan_;
+    std::unique_ptr<WorkspaceLoan> failed_workspace_loans_;
+    void retire_loan_backing(std::unique_ptr<WorkspaceLoan> loan, cudaStream_t stream) noexcept;
     std::unordered_map<cudaStream_t, GraphPool> graph_pools_;
     std::mutex stream_blas_mutex_;
     std::unordered_map<cudaStream_t,std::unique_ptr<BlasHandle>> stream_blas_;

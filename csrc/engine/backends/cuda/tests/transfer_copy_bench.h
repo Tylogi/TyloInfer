@@ -1,5 +1,5 @@
 #pragma once
-#include "kernels/moe/pipeline.h"
+#include "engine/backends/cuda/kernels/moe/pipeline.h"
 
 static void benchmark_transfer_copy(bool timings=true) {
     namespace tb=tyloi::cuda;

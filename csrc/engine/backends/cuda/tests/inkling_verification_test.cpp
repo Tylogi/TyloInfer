@@ -15,7 +15,9 @@
 #include <array>
 #include <cmath>
 #include <iostream>
+#include <span>
 #include <stdexcept>
+#include <vector>
 
 namespace {
 using namespace tyloi;
@@ -74,20 +76,12 @@ void check_attention(int width, int window) {
     }
 }
 
-void check_relative_attention_reference(int tokens, int width, int group) {
-    constexpr int batch = 2, kv_heads = 2, window = 193, extent = 97;
-    const int heads = kv_heads * group, capacity = window + tokens - 1;
-    const auto q = values({batch, heads, tokens, width}, 4, kFloat16);
-    const auto k = values({batch, kv_heads, capacity, width}, 9, kFloat16);
-    const auto v = values({batch, kv_heads, capacity, width}, 17, kFloat16);
-    const auto bias = values({batch, heads, tokens, extent}, 10);
-    const auto sinks = values({batch, heads, tokens}, 11);
-    const std::array<std::int64_t, batch> end{2 * capacity + 17, tokens + 12};
-    auto lengths = gpu::empty({batch}, TensorOptions{}.device(kCPU).dtype(kInt64));
-    std::copy(end.begin(), end.end(), lengths.data_ptr<std::int64_t>());
-    const auto strided_bias = bias.transpose(1, 2).contiguous().transpose(1, 2);
-    auto actual = gpu::attention::relative_attention(q, k, v, lengths.to(q.device()), strided_bias, sinks, window);
-
+DenseTensor relative_attention_reference(const DenseTensor& q, const DenseTensor& k,
+        const DenseTensor& v, const DenseTensor& bias, const DenseTensor& sinks,
+        std::span<const std::int64_t> end, int window) {
+    const int batch = int(q.size(0)), heads = int(q.size(1)), tokens = int(q.size(2)), width = int(q.size(3));
+    const int kv_heads = int(k.size(1)), capacity = int(k.size(2)), group = heads / kv_heads;
+    const int extent = int(bias.size(3));
     const auto host = Device{kCPU};
     const auto q_cpu = q.to(host, kFloat32), k_cpu = k.to(host, kFloat32), v_cpu = v.to(host, kFloat32);
     const auto b_cpu = bias.to(host), s_cpu = sinks.to(host);
@@ -121,7 +115,99 @@ void check_relative_attention_reference(int tokens, int width, int group) {
             }
         }
     }
+    return expected;
+}
+
+void check_relative_attention_reference(int tokens, int width, int group) {
+    constexpr int batch = 2, kv_heads = 2, window = 193, extent = 97;
+    const int heads = kv_heads * group, capacity = window + tokens - 1;
+    const auto q = values({batch, heads, tokens, width}, 4, kFloat16);
+    const auto k = values({batch, kv_heads, capacity, width}, 9, kFloat16);
+    const auto v = values({batch, kv_heads, capacity, width}, 17, kFloat16);
+    const auto bias = values({batch, heads, tokens, extent}, 10);
+    const auto sinks = values({batch, heads, tokens}, 11);
+    const std::array<std::int64_t, batch> end{2 * capacity + 17, tokens + 12};
+    auto lengths = gpu::empty({batch}, TensorOptions{}.device(kCPU).dtype(kInt64));
+    std::copy(end.begin(), end.end(), lengths.data_ptr<std::int64_t>());
+    const auto strided_bias = bias.transpose(1, 2).contiguous().transpose(1, 2);
+    auto actual = gpu::attention::relative_attention(q, k, v, lengths.to(q.device()), strided_bias, sinks, window);
+
+    const auto expected = relative_attention_reference(q, k, v, bias, sinks, end, window);
     equal(actual, expected, 0.001f);
+}
+
+void check_relative_attention_partition(int window) {
+    constexpr int batch = 2, kv_heads = 2, group = 3, tokens = 15, width = 128, extent = 97;
+    const int heads = kv_heads * group, capacity = window + tokens - 1;
+    const auto q = values({batch, heads, tokens, width}, 4, kFloat16);
+    const auto k = values({batch, kv_heads, capacity, width}, 9, kFloat16);
+    const auto v = values({batch, kv_heads, capacity, width}, 17, kFloat16);
+    const auto bias = values({batch, heads, tokens, extent}, 10);
+    const auto sinks = values({batch, heads, tokens}, 11);
+    // One wrapped long context and one short context; all calls use identical
+    // physical K/V bytes, query rows, bias, sinks and logical positions.
+    const std::array<std::int64_t, batch> end{2 * capacity + 17, tokens + 12};
+    auto host_lengths = gpu::empty({batch}, TensorOptions{}.device(kCPU).dtype(kInt64));
+    std::copy(end.begin(), end.end(), host_lengths.data_ptr<std::int64_t>());
+    const auto lengths = host_lengths.to(q.device());
+    auto first_host_lengths = gpu::empty_like(host_lengths);
+    for (int lane = 0; lane < batch; ++lane) first_host_lengths.data_ptr<std::int64_t>()[lane] = end[lane] - 1;
+    const auto first_lengths = first_host_lengths.to(q.device());
+
+    const auto whole = gpu::attention::relative_attention(q, k, v, lengths, bias, sinks, window);
+    const auto last_q = q.narrow(2, tokens - 1, 1).contiguous();
+    const auto last_bias = bias.narrow(2, tokens - 1, 1).contiguous();
+    const auto last_sinks = sinks.narrow(2, tokens - 1, 1).contiguous();
+    const auto expected = relative_attention_reference(last_q, k, v, last_bias, last_sinks, end, window);
+    const auto direct = gpu::attention::relative_attention(last_q, k, v, lengths, last_bias, last_sinks, window);
+
+    auto keys = gpu::empty({batch, kv_heads, tokens, width}, k.options());
+    auto vals = gpu::empty_like(keys);
+    const gpu::attention::RelativeCache partition{k.clone(), v.clone(), window};
+    const auto zero_row = gpu::zeros({1, kv_heads, 1, width}, k.options());
+    for (int lane = 0; lane < batch; ++lane) {
+        for (int token = 0; token < tokens; ++token) {
+            const auto slot = (end[lane] - tokens + token) % capacity;
+            keys.narrow(0, lane, 1).narrow(2, token, 1).copy_(k.narrow(0, lane, 1).narrow(2, slot, 1));
+            vals.narrow(0, lane, 1).narrow(2, token, 1).copy_(v.narrow(0, lane, 1).narrow(2, slot, 1));
+            partition.key.narrow(0, lane, 1).narrow(2, slot, 1).copy_(zero_row);
+            partition.value.narrow(0, lane, 1).narrow(2, slot, 1).copy_(zero_row);
+        }
+    }
+    gpu::attention::append_relative_kv(keys.narrow(2, 0, tokens - 1).contiguous(),
+        vals.narrow(2, 0, tokens - 1).contiguous(), first_lengths, partition);
+    const auto first = gpu::attention::relative_attention(q.narrow(2, 0, tokens - 1).contiguous(),
+        partition.key, partition.value, first_lengths, bias.narrow(2, 0, tokens - 1).contiguous(),
+        sinks.narrow(2, 0, tokens - 1).contiguous(), window);
+    gpu::attention::append_relative_kv(keys.narrow(2, tokens - 1, 1).contiguous(),
+        vals.narrow(2, tokens - 1, 1).contiguous(), lengths, partition);
+    const auto last = gpu::attention::relative_attention(last_q, partition.key, partition.value,
+        lengths, last_bias, last_sinks, window);
+    equal(partition.key, k);
+    equal(partition.value, v);
+
+    const auto report = [&](const char* path, const DenseTensor& actual) {
+        const auto result = actual.to(Device{kCPU}, kFloat32).contiguous();
+        double maximum = 0, square_sum = 0;
+        for (std::int64_t i = 0; i < result.numel(); ++i) {
+            const auto error = double(result.data_ptr<float>()[i]) - expected.data_ptr<float>()[i];
+            maximum = std::max(maximum, std::abs(error));
+            square_sum += error * error;
+        }
+        std::cout << "relative_attention_partition window=" << window << " path=" << path
+                  << " max_error=" << maximum << " rms_error=" << std::sqrt(square_sum / result.numel())
+                  << " tolerance=0.001" << std::endl;
+    };
+    report("M15.last", whole.narrow(2, tokens - 1, 1));
+    report("M14+1.last", last);
+    report("M1", direct);
+    // Preserve the independent FP64 accumulation and the existing absolute
+    // precision contract; shape-dependent arithmetic need not be bitwise.
+    equal(whole.narrow(2, tokens - 1, 1), expected, 0.001f);
+    equal(last, expected, 0.001f);
+    equal(direct, expected, 0.001f);
+    equal(first, whole.narrow(2, 0, tokens - 1), 0.001f);
+    equal(last, direct);
 }
 
 void check_ram_and_int8_attention(int tokens) {
@@ -287,6 +373,8 @@ int main() {
         check_attention(128, 192);
         check_relative_attention_reference(3, 128, 3);
         check_relative_attention_reference(97, 80, 2);
+        check_relative_attention_partition(193);
+        check_relative_attention_partition(4096);
         check_ram_and_int8_attention(3);
         check_ram_and_int8_attention(40);
         check_loop_operators();

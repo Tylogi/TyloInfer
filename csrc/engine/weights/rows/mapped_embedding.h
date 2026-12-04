@@ -59,20 +59,3 @@ inline ::tyloi::Tensor map_dense_embedding(const ::tyloi::DenseTensor& cpu,int d
         throw std::runtime_error("mapped embedding requires a rank-2 floating table");
     return std::make_shared<::tyloi::DenseTensor>(map_embedding_storage(cpu,device,device_read_control));
 }
-
-inline ::tyloi::Tensor map_nint_embedding(const ::tyloi::Tensor& result,int device,bool device_read_control=false) {
-    if (!(result.representation<tyloi::NintTensor>() != nullptr))
-        throw std::runtime_error("mapped NINT embedding requires an unsharded CPU table");
-    auto mapped=std::make_shared<tyloi::NintTensor>(
-        *result.representation<tyloi::NintTensor>());
-    auto* w=mapped.get();
-    if (!w->q_packed.is_cpu())
-        throw std::runtime_error("mapped NINT embedding requires an unsharded CPU table");
-    // Only selected vocabulary rows cross PCIe. Keep small row descriptors on
-    // the GPU so their dependent loads do not add host round trips.
-    for (auto* field : {&w->q_packed, &w->sub_scale, &w->sub_min, &w->q8_zero_scale})
-        if(field->defined())*field=map_embedding_storage(*field,device,device_read_control);
-    for (auto* field : {&w->row_q_bits, &w->row_q_bit_offsets, &w->neuron_scale, &w->neuron_min})
-        if(field->defined())*field=field->to(::tyloi::Device(::tyloi::kCUDA,device));
-    return mapped;
-}

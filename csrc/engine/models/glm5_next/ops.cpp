@@ -1,6 +1,7 @@
 #include "engine/models/load.h"
 #include "engine/models/glm5_next/components.h"
 #include "engine/backends/cuda/ops/ffn/experts/launch.h"
+#include "engine/backends/cuda/ops/ffn/graph.h"
 #include "model.h"
 #include "mtp.h"
 #include "load.h"
@@ -34,6 +35,7 @@ DenseTensor dense_ffn(const tyloi::models::Mlp& weights, const DenseTensor& sour
     }
     return ::tyloi::ops::project(hidden, weights.down()).dense();
 }
+} // namespace
 
 DenseTensor feed_forward(const tyloi::models::Ffn& weights, const DenseTensor& x) {
     if (const auto* dense = std::get_if<tyloi::models::Mlp>(&weights))
@@ -48,19 +50,23 @@ DenseTensor feed_forward(const tyloi::models::Ffn& weights, const DenseTensor& x
     auto shared_output = dense_ffn(moe.shared, source);
     DenseTensor routed;
     {
-        DenseTensor activation;
-        {
-            auto gu = ::tyloi::ops::project(source, moe.gate_up[0], selected.ids).dense();
-            if (moe.gate_up.size() == 2) {
-                auto routed_up = ::tyloi::ops::project(source, moe.gate_up[1], selected.ids).dense();
-                gu = ::tyloi::cuda::cat({gu, routed_up}, -1);
-            }
-            auto g = ::tyloi::cuda::clamp_max(gu.narrow(-1, 0, intermediate), limit);
-            auto u = ::tyloi::cuda::clamp(gu.narrow(-1, intermediate, intermediate), -limit, limit);
-            activation = (g * ::tyloi::cuda::sigmoid(g)) * u;
+        const auto activate = [&](const DenseTensor& left, const DenseTensor& right) {
+            auto g = ::tyloi::cuda::clamp_max(right.defined() ? left : left.narrow(-1, 0, intermediate), limit);
+            auto u = ::tyloi::cuda::clamp(right.defined() ? right : left.narrow(-1, intermediate, intermediate), -limit, limit);
+            return (g * ::tyloi::cuda::sigmoid(g)) * u;
+        };
+        auto pairs = ::tyloi::ops::routed_activated_pairs(moe.gate_up, moe.down, selected.ids.dense(), source,
+            activate, 0, static_cast<int>(source.size(0)));
+        if (!pairs.defined()) {
+            // Existing expert-parallel and dense representations keep their
+            // placement/collective semantics outside the image runtime.
+            auto gate = ::tyloi::ops::project(source, moe.gate_up[0], selected.ids).dense();
+            auto up = moe.gate_up.size() == 2
+                ? ::tyloi::ops::project(source, moe.gate_up[1], selected.ids).dense() : DenseTensor{};
+            auto activation = activate(gate, up);
+            gate = {}; up = {};
+            pairs = ::tyloi::ops::project(activation, moe.down, selected.ids).dense();
         }
-        auto pairs = ::tyloi::ops::project(activation, moe.down, selected.ids).dense();
-        activation = {};
         auto reduced = ::tyloi::cuda::zeros({source.size(0), hidden},
                                             source.options().dtype(::tyloi::kFloat32));
         for (int64_t r = 0; r < moe.top_k; ++r)
@@ -70,7 +76,6 @@ DenseTensor feed_forward(const tyloi::models::Ffn& weights, const DenseTensor& x
     }
     return (routed + shared_output).reshape(x.sizes());
 }
-} // namespace
 
 struct LayerLoader : ::tyloi::weights::Loader {
     using KdaWeights = glm5_next::KdaWeights;

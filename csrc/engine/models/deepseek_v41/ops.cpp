@@ -373,6 +373,16 @@ void Model::validate_forward(std::int64_t, std::int64_t tokens, std::int64_t cac
         cpu_positions = positions.to(::tyloi::kCPU, ::tyloi::kInt64).contiguous();
     }
     auto hidden = prepare_hidden(std::move(embeddings), B, T);
+    struct ForwardScratch {
+        deepseek_v41_runtime::SharedState& state;
+        ~ForwardScratch() {
+            state.previous_pre = {};
+            state.topk = {};
+            state.candidate_blocks = {};
+            state.dspark_target_hiddens.clear();
+            for (auto& layer : state.layers) layer.current_ids = {};
+        }
+    } scratch{*state.shared};
     state.begin_forward(input.raw_hidden != nullptr);
     if (input.trace)
         input.trace->push_back(std::make_shared<DenseTensor>(hidden.to(::tyloi::kFloat32).clone()));

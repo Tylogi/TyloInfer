@@ -1,18 +1,22 @@
 #include "routed.h"
 #include "engine/backends/cuda/ops/ffn/experts/moe.h"
 #include "engine/backends/cuda/ops/ffn/mlp.h"
-#include "engine/backends/cuda/ops/ffn/tq/routed.h"
 #include "engine/backends/cuda/ops/projection/quant_linear.h"
 #include "engine/backends/cuda/ops/projection/projection.h"
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/ops/activation.h"
 #include "engine/backends/cuda/ops/ffn/experts/launch.h"
+#include "engine/backends/cuda/ops/ffn/experts/prefill.h"
+#include "engine/backends/cuda/ops/ffn/graph.h"
 #include "engine/weights/encoding/mfe.h"
 #include "engine/weights/moe/ggml_bank.h"
 #include "engine/weights/moe/experts.h"
 #include "engine/weights/moe/prepare/projection.h"
+#include "engine/weights/moe/image_provider.h"
+#include "engine/weights/cache/routed_cache.h"
 #include "engine/weights/tq/routed.h"
 
+#include <array>
 #include <climits>
 #include <optional>
 #include <stdexcept>
@@ -46,18 +50,12 @@ tyloi::ops::RoutedGeglu routed_geglu(tyloi::DenseTensor input, tyloi::DenseTenso
     const auto* tq_down = down_bank.representation<TqBank>();
     const auto* gguf_gate = gate_bank.representation<GgmlExpertBank>();
     const auto* gguf_down = down_bank.representation<GgmlExpertBank>();
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    const auto* gate = gate_bank.representation<MfeTensor>();
-    const auto* down = down_bank.representation<MfeTensor>();
-    if (gate) ::tyloi::weights::check_placement(
-        ::tyloi::weights::expert_placement(*gate), input.device());
-    if (down) ::tyloi::weights::check_placement(
-        ::tyloi::weights::expert_placement(*down), input.device());
-#else
+    const auto* gate_images = weights::expert_images(gate_bank, input.device());
+    const auto* down_images = weights::expert_images(down_bank, input.device());
     constexpr const MfeTensor* gate = nullptr;
     constexpr const MfeTensor* down = nullptr;
-#endif
-    if ((!dense_gate && !tq_gate && !gguf_gate && !gate) || (!dense_down && !tq_down && !gguf_down && !down))
+    if ((!dense_gate && !tq_gate && !gguf_gate && !gate && !gate_images) ||
+        (!dense_down && !tq_down && !gguf_down && !down && !down_images))
         throw std::invalid_argument("unsupported routed GEGLU expert tensor layout");
     for (const auto* bank : {dense_gate, dense_down}) {
         if (!bank) continue;
@@ -75,91 +73,48 @@ tyloi::ops::RoutedGeglu routed_geglu(tyloi::DenseTensor input, tyloi::DenseTenso
         ids.size(0) > INT_MAX / ids.size(1) ||
         ((tq_gate || tq_down) && ids.size(1) > 65535))
         throw std::invalid_argument("routed GEGLU geometry exceeds CUDA limits");
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    if ((gate && gate->shards.empty() && gate->partial_experts) ||
-        (down && down->shards.empty() && down->partial_experts))
-        throw std::invalid_argument("routed GEGLU requires complete expert banks");
-#endif
     MfqCudaGuard guard(input.device().index);
     auto& executor = Executor::current();
     const auto project = executor.projector(Executor::current_ffn());
     auto& profiler = executor.profiler();
     input = input.contiguous();
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    if ((gate && !gate->shards.empty()) || (down && !down->shards.empty())) {
-        if (project.primary_device() != input.device().index)
-            throw std::invalid_argument("expert-parallel projection must reduce to the input device");
-    }
-    if (gate && down) {
-        auto route = profiler.measure("gemma.route_map", [&] {
-            return build_moe_route_plan(ids.dense(), gate->n_experts);
-        });
-        const bool prefetched =
-            ::tyloi::cuda::prefetch_cached_moe_projection_bundle(*gate, *down, route);
-        auto prefetch_down = [&] {
-            if (!prefetched) ::tyloi::cuda::prefetch_experts(*down, route);
-        };
+    const auto shared_projection = [&](const Tensor& weight, const weights::RoutedExpertBank* images) {
+        return images && (supports_indexed_experts(weight, ids.size(0), ids.size(1)) ||
+            bool(expert_prefill_operator(weight, input.device()).project));
+    };
+    const bool shared_gate = shared_projection(gate_bank, gate_images);
+    const bool shared_down = shared_projection(down_bank, down_images);
+    if ((gate_images && !shared_gate && !tq_gate) || (down_images && !shared_down && !tq_down))
+        throw std::invalid_argument("routed GEGLU image representation has no projection operator");
+    if (shared_gate && shared_down) {
         tyloi::ops::RoutedGeglu result;
-        if (!trace && ::tyloi::weights::supports_geglu(*gate)) {
-            auto hidden = profiler.measure("gemma.moe_gate_up_geglu", [&] {
-                return project.glu(*gate, input.dense(), route, true);
-            });
-            prefetch_down();
-            result.pairs = std::make_shared<DenseTensor>(profiler.measure("gemma.moe_down", [&] {
-                return project.run(*down, hidden, route);
-            }));
-            return result;
-        }
-        auto packed = profiler.measure("gemma.moe_gate_up", [&] {
-            return project.run(*gate, input.dense(), route);
-        });
-        prefetch_down();
-        if (trace) result.gate_up = std::make_shared<DenseTensor>(packed.to(::tyloi::kFloat32).contiguous().clone());
-        if (!trace && packed.size(0) <= 4) {
-            result.pairs = std::make_shared<DenseTensor>(profiler.measure("gemma.moe_geglu_down", [&] {
-                return project.gated(*down, packed, route, true);
-            }));
-            return result;
-        }
-        auto hidden = profiler.measure("gemma.moe_geglu", [&] { return moe_geglu_split_cuda(packed); });
-        if (trace) result.hidden = std::make_shared<DenseTensor>(hidden.to(::tyloi::kFloat32).contiguous().clone());
-        result.pairs = std::make_shared<DenseTensor>(profiler.measure("gemma.moe_down", [&] { return project.run(*down, hidden, route); }));
+        const auto activate = [&](const DenseTensor& packed, const DenseTensor&) {
+            if (trace) result.gate_up = std::make_shared<DenseTensor>(packed.to(kFloat32).contiguous().clone());
+            auto hidden = moe_geglu_split_cuda(packed.to(kFloat16).contiguous());
+            if (trace) result.hidden = std::make_shared<DenseTensor>(hidden.to(kFloat32).contiguous().clone());
+            return hidden;
+        };
+        const std::span joined{&gate_bank, std::size_t{1}};
+        auto pairs = ::tyloi::ops::routed_activated_pairs(joined, down_bank, ids, input,
+            activate, 0, static_cast<int>(ids.size(0)), 0, 1, trace);
+        result.pairs = std::make_shared<DenseTensor>(std::move(pairs));
         return result;
     }
-#endif
     tyloi::ops::RoutedGeglu result;
     std::optional<weights::ExpertRows> gguf_rows;
-    if (gguf_gate || gguf_down) gguf_rows = weights::group_expert_rows(ids, gate_bank.size(0));
-    if (tq_gate || tq_down) {
-        const auto host_ids = ids.contiguous().cpu().to(kInt64);
-        const auto* selected = host_ids.data_ptr<std::int64_t>();
-        for (std::int64_t i = 0; i < host_ids.numel(); ++i)
-            if (selected[i] < 0 || selected[i] >= gate_bank.size(0))
-                throw std::out_of_range("routed GEGLU expert ID is out of bounds");
-    }
+    if (gguf_gate || gguf_down || shared_gate || shared_down)
+        gguf_rows = weights::group_expert_rows(ids, gate_bank.size(0));
     DenseTensor packed;
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    std::optional<MoeRoutePlan> route;
-    if (gate || down) route.emplace(profiler.measure("gemma.route_map", [&] {
-        return build_moe_route_plan(ids.dense(), static_cast<int>(gate_bank.size(0)));
-    }));
-    if (gate) packed = project.run(*gate, input, *route);
-    else
-#endif
     if (dense_gate) packed = dense_routed_projection(*dense_gate, input, ids);
-    else if (gguf_gate) packed = project.run(gate_bank, input, *gguf_rows);
-    else packed = tq_ops::routed_projection(*tq_gate, input, ids);
+    else if (gguf_gate || shared_gate) packed = project.run(gate_bank, input, *gguf_rows);
+    else packed = project.run(gate_bank, input, ids);
     if (trace) result.gate_up = std::make_shared<DenseTensor>(packed.to(kFloat32).contiguous().clone());
     auto hidden = moe_geglu_split_cuda(packed.to(kFloat16).contiguous());
     if (trace) result.hidden = std::make_shared<DenseTensor>(hidden.to(kFloat32).contiguous().clone());
     DenseTensor pairs;
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    if (down) pairs = project.run(*down, hidden, *route);
-    else
-#endif
     if (dense_down) pairs = dense_routed_projection(*dense_down, hidden, ids);
-    else if (gguf_down) pairs = project.run(down_bank, hidden, *gguf_rows);
-    else pairs = tq_ops::routed_projection(*tq_down, hidden, ids);
+    else if (gguf_down || shared_down) pairs = project.run(down_bank, hidden, *gguf_rows);
+    else pairs = project.run(down_bank, hidden, ids);
     result.pairs = std::make_shared<DenseTensor>(std::move(pairs));
     return result;
 }

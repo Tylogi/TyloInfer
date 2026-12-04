@@ -18,6 +18,9 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
+#include <chrono>
+#include <cstdio>
 #include <cstdint>
 #include <cstdlib>
 #include <exception>
@@ -27,33 +30,39 @@
 #include <optional>
 #include <span>
 #include <tuple>
+#include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
 namespace tyloi::weights {
 
-template<class HostImage>
-struct RoutedSourceSnapshot {
-    // Device images are retained by the consumer. Only host sources and
-    // absent images remain to be prepared outside the cache lock.
-    std::vector<std::shared_ptr<HostImage>> host;
-    std::vector<std::size_t> missing;
-};
-
-template<class HostImage, class Resident, class Host>
-RoutedSourceSnapshot<HostImage> snapshot_routed_sources(std::size_t count, Resident resident, Host lookup) {
-    RoutedSourceSnapshot<HostImage> snapshot;
-    for (std::size_t i = 0; i < count; ++i) {
-        if (resident(i)) continue;
-        if (snapshot.host.empty()) snapshot.host.resize(count);
-        snapshot.host[i] = lookup(i);
-        if (!snapshot.host[i]) snapshot.missing.push_back(i);
+namespace detail {
+// The driver's available-memory sample can fall after the initial boundary
+// reclaim. A final shortage must still be offered to the revocable cache,
+// rather than only trimming idle allocator pages and rejecting the request.
+// Retry once: live aliases or a changing driver budget cannot cause unbounded
+// eviction or an admission loop.
+template<class Available, class Trim, class Reclaim>
+std::size_t finish_routed_graph_reservation(std::size_t required,
+        Available available, Trim trim, Reclaim reclaim) {
+    auto bytes = available();
+    if (bytes >= required) return bytes;
+    trim();
+    bytes = available();
+    if (bytes >= required) return bytes;
+    reclaim();
+    bytes = available();
+    if (bytes < required) {
+        trim();
+        bytes = available();
     }
-    return snapshot;
+    return bytes;
 }
+} // namespace detail
 
-// A routed window reuses one pinned packet and one device arena across layers.
+// Host-served variants on one serial stream reuse the packet across layers.
+// Their recorded programs take upload addresses from replay descriptors.
 struct RoutedUploadPacket {
     DenseTensor host, device;
 
@@ -111,16 +120,30 @@ struct RoutedResidentBackupCopy {
 
 inline constexpr std::size_t routed_upload_slots = 3;
 
+// Optional host submission timings; all fields are subsets of submit_ms.
+struct RoutedResidentSubmitProfile {
+    double d2h_ms = 0, h2d_ms = 0, record_stream_ms = 0;
+    double landing_ms = 0, event_ms = 0, stream_query_ms = 0;
+    std::size_t d2h_calls = 0, d2h_bytes = 0;
+    std::size_t h2d_batches = 0, h2d_ranges = 0, h2d_bytes = 0;
+    std::size_t record_stream_calls = 0, landing_calls = 0, event_calls = 0, stream_query_calls = 0;
+};
+
 class RoutedResidentSignals {
+    static std::int64_t storage_words(std::size_t groups) {
+        constexpr auto limit = std::size_t(std::numeric_limits<std::int64_t>::max()) / sizeof(std::uint32_t);
+        if (groups >= limit) throw std::overflow_error("resident signal storage is too large");
+        return static_cast<std::int64_t>(std::min(std::bit_ceil(groups + 1), limit));
+    }
 public:
     RoutedResidentSignals(Device device, std::size_t groups)
-        : words_(cuda::empty({static_cast<std::int64_t>(groups + 1)},
+        : words_(cuda::empty({storage_words(groups)},
               TensorOptions{}.device(kCPU).dtype(kInt32).pinned_memory(true))),
           one_(cuda::empty({1}, TensorOptions{}.device(device).dtype(kInt32))) {
         void* mapped = nullptr;
         TYLOINFER_NATIVE_CUDA_CHECK(cudaHostGetDevicePointer(&mapped, words_.data_ptr(), 0));
         mapped_ = static_cast<const std::uint32_t*>(mapped);
-        words_.data_ptr<std::uint32_t>()[groups] = 1;
+        words_.data_ptr<std::uint32_t>()[words_.numel() - 1] = 1;
     }
 
     bool fits(Device device, std::size_t groups) const {
@@ -136,15 +159,22 @@ public:
         std::atomic_thread_fence(std::memory_order_acquire);
         return true;
     }
-    void record(std::size_t group, cudaStream_t stream) {
+    void record(std::size_t group, cudaStream_t stream, RoutedResidentSubmitProfile* profile = nullptr) {
+        const auto started = profile ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         if (!initialized_) {
             TYLOINFER_NATIVE_CUDA_CHECK(cudaMemcpyAsync(one_.data_ptr(),
                 words_.data_ptr<std::uint32_t>() + words_.numel() - 1,
                 sizeof(std::uint32_t), cudaMemcpyHostToDevice, stream));
             initialized_ = true;
+            if (profile) ++profile->landing_calls;
         }
         TYLOINFER_NATIVE_CUDA_CHECK(cudaMemcpyAsync(words_.data_ptr<std::uint32_t>() + group,
             one_.data_ptr(), sizeof(std::uint32_t), cudaMemcpyDeviceToHost, stream));
+        if (profile) {
+            ++profile->landing_calls;
+            profile->landing_ms += std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - started).count();
+        }
     }
 
 private:
@@ -193,12 +223,24 @@ public:
 
     void consumer_completed_wait(std::size_t group) const noexcept { note_complete(group); }
 
-    void record(std::size_t group, cudaStream_t stream) {
-        if (signals_) signals_->record(group, stream);
+    void record(std::size_t group, cudaStream_t stream, RoutedResidentSubmitProfile* profile = nullptr) {
+        if (signals_) signals_->record(group, stream, profile);
+        const auto before_event = profile ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         events_[group].record(stream);
+        if (profile) {
+            ++profile->event_calls;
+            profile->event_ms += std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - before_event).count();
+        }
         if (signals_) {
+            const auto before_query = profile ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
             const auto status = cudaStreamQuery(stream);
             if (status != cudaErrorNotReady) TYLOINFER_NATIVE_CUDA_CHECK(status);
+            if (profile) {
+                ++profile->stream_query_calls;
+                profile->stream_query_ms += std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - before_query).count();
+            }
         }
         recorded_.store(group + 1, std::memory_order_release);
         recorded_.notify_all();
@@ -242,6 +284,121 @@ struct RoutedLayerUpload {
     const std::uint32_t* mapped_flag() const { return batch->mapped_flag(group); }
 };
 
+// A bounded admission slot owns one CPU tail of an already recorded D2H batch.
+// Readers can claim queued work themselves, so shared prefetch workers never
+// need a free worker merely to satisfy their own backup read.
+class RoutedBackupHostCopy {
+public:
+    struct Copy {
+        DenseTensor source, target;
+        std::shared_ptr<const void> owner;
+    };
+    using Copier = void (*)(const std::vector<HostCopy>&);
+    RoutedBackupHostCopy(std::shared_ptr<const RoutedLayerUpload> fence,
+            std::vector<Copy> copies, bool profile = false)
+        : fence_(std::move(fence)), copies_(std::move(copies)), profile_(profile) {
+        ranges_.reserve(copies_.size());
+        for (const auto& copy : copies_) {
+            if (!copy.source.defined() || !copy.target.defined() ||
+                    !copy.source.device().is_cpu() || !copy.target.device().is_cpu() ||
+                    !copy.source.is_contiguous() || !copy.target.is_contiguous() ||
+                    copy.source.nbytes() != copy.target.nbytes())
+                throw std::invalid_argument("invalid staged backup host copy");
+            ranges_.push_back({copy.target.data_ptr(), copy.source.data_ptr(), copy.target.nbytes()});
+            if (copy.target.nbytes() > SIZE_MAX - bytes_) throw std::overflow_error("backup copy size overflows");
+            bytes_ += copy.target.nbytes();
+        }
+        images_ = copies_.size();
+    }
+    bool ready() const {
+        const auto state = state_.load(std::memory_order_acquire);
+        if (state == failed) std::rethrow_exception(error_);
+        return state == completed;
+    }
+    bool reusable() const {
+        return ready() && !queued_.load(std::memory_order_acquire);
+    }
+    bool mark_queued() noexcept {
+        bool expected = false;
+        return queued_.compare_exchange_strong(expected, true, std::memory_order_acq_rel);
+    }
+    void retire_task() noexcept { queued_.store(false, std::memory_order_release); }
+    // Submission failures occur before this work can be claimed by a worker.
+    // Retain its leases until the enclosing GPU failure teardown has finished.
+    void fail(std::exception_ptr error) noexcept {
+        unsigned expected = pending;
+        if (!state_.compare_exchange_strong(expected, running, std::memory_order_acq_rel)) return;
+        error_ = std::move(error);
+        state_.store(failed, std::memory_order_release);
+        state_.notify_all();
+    }
+    void try_run(Copier copier = &copy_host_ranges) noexcept {
+        unsigned expected = pending;
+        if (!state_.compare_exchange_strong(expected, running, std::memory_order_acq_rel)) return;
+        using Clock = std::chrono::steady_clock;
+        const auto start = profile_ ? Clock::now() : Clock::time_point{};
+        bool gpu_complete = !fence_;
+        try {
+            if (fence_ && !fence_->landed()) fence_->wait();
+            gpu_complete = true;
+            const auto gpu_at = profile_ ? Clock::now() : Clock::time_point{};
+            copier(ranges_);
+            const auto copied_at = profile_ ? Clock::now() : Clock::time_point{};
+            // Drop packet/target leases before exposing CPU completion.
+            copies_.clear();
+            ranges_.clear();
+            fence_.reset();
+            state_.store(completed, std::memory_order_release);
+            state_.notify_all();
+            if (profile_)
+                std::fprintf(stderr, "runtime_routed_backup_host_copy bytes=%zu images=%zu gpu_wait_ms=%.3f copy_ms=%.3f\n",
+                    bytes_, images_, std::chrono::duration<double, std::milli>(gpu_at - start).count(),
+                    std::chrono::duration<double, std::milli>(copied_at - gpu_at).count());
+        } catch (...) {
+            error_ = std::current_exception();
+            // If a device failure prevented a fence, keep its owners until
+            // the enclosing admission teardown retires that GPU batch.
+            if (gpu_complete) { copies_.clear(); ranges_.clear(); fence_.reset(); }
+            state_.store(failed, std::memory_order_release);
+            state_.notify_all();
+        }
+    }
+    void finish() {
+        try_run();
+        auto state = state_.load(std::memory_order_acquire);
+        while (state == pending || state == running) {
+            state_.wait(state, std::memory_order_acquire);
+            state = state_.load(std::memory_order_acquire);
+        }
+        if (state == failed) std::rethrow_exception(error_);
+    }
+private:
+    static constexpr unsigned pending = 0, running = 1, completed = 2, failed = 3;
+    std::atomic<unsigned> state_{pending};
+    std::atomic<bool> queued_{false};
+    std::exception_ptr error_;
+    std::shared_ptr<const RoutedLayerUpload> fence_;
+    std::vector<Copy> copies_;
+    std::vector<HostCopy> ranges_;
+    std::size_t bytes_ = 0, images_ = 0;
+    bool profile_;
+};
+
+inline void submit_routed_backup_host_copy(const std::shared_ptr<RoutedBackupHostCopy>& copy) {
+    if (!copy || !copy->mark_queued()) return;
+    try {
+        submit_weight_prefetch(std::packaged_task<void()>([copy] {
+            copy->try_run();
+            copy->retire_task();
+        }));
+    } catch (...) {
+        copy->retire_task();
+        // Submission failure cannot undo weights already overwritten by DMA.
+        // Complete the existing CPU tail cooperatively using its retained data.
+        copy->finish();
+    }
+}
+
 inline void wait_routed_sources(std::span<const std::shared_ptr<const RoutedLayerUpload>> dependencies) {
     for (const auto& upload : dependencies)
         if (!upload->landed()) upload->wait();
@@ -269,7 +426,7 @@ inline void queue_routed_resident_copies(
         std::span<const RoutedResidentCopy> copies, std::span<const std::size_t> group_ends,
         const DenseTensor& packet, const cuda::StreamHandle& transfer, RoutedResidentUpload& progress,
         std::span<const RoutedResidentBackupCopy> backups = {}, std::span<const std::size_t> backup_ends = {},
-        int mode = routed_dma_mode()) {
+        int mode = routed_dma_mode(), RoutedResidentSubmitProfile* profile = nullptr) {
     const bool batch = mode && copies.size() > 1;
     std::vector<cuda::DmaCopy> transfers;
     std::vector<CUdeviceptr> aliases;
@@ -285,9 +442,14 @@ inline void queue_routed_resident_copies(
         for (const auto end : group_ends) {
             if (!backup_ends.empty()) {
                 const auto backup_end = backup_ends[group];
-                for (const auto& backup : backups.subspan(backup_begin, backup_end - backup_begin))
+                const auto before_d2h = profile ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+                for (const auto& backup : backups.subspan(backup_begin, backup_end - backup_begin)) {
                     TYLOINFER_NATIVE_CUDA_CHECK(cudaMemcpyAsync(backup.target.data_ptr(), backup.source.data_ptr(),
                         backup.source.nbytes(), cudaMemcpyDeviceToHost, transfer.stream()));
+                    if (profile) { ++profile->d2h_calls; profile->d2h_bytes += backup.source.nbytes(); }
+                }
+                if (profile) profile->d2h_ms += std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - before_d2h).count();
                 backup_begin = backup_end;
             }
             transfers.clear();
@@ -309,7 +471,13 @@ inline void queue_routed_resident_copies(
                     source = destination;
                     offset += bytes;
                 }
+                const auto before_record_stream = profile ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
                 copy.target.record_stream(reinterpret_cast<std::uintptr_t>(transfer.stream()), transfer.lifetime());
+                if (profile) {
+                    ++profile->record_stream_calls;
+                    profile->record_stream_ms += std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - before_record_stream).count();
+                }
                 // The packet owns one contiguous pinned range. Combine copies
                 // only when the device views also belong to the same backing.
                 const auto* backing = packed ? copy.target.storage().get() : nullptr;
@@ -327,9 +495,17 @@ inline void queue_routed_resident_copies(
                 if (batch) aliases.push_back(alias);
             }
             std::size_t index = 0;
+            const auto before_h2d = profile ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
             submit_routed_copies(transfers, transfer.stream(), batch ? mode : 0,
                 [&](const void*, std::size_t) { return aliases[index++]; });
-            progress.record(group++, transfer.stream());
+            if (profile) {
+                profile->h2d_ms += std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - before_h2d).count();
+                ++profile->h2d_batches;
+                profile->h2d_ranges += transfers.size();
+                for (const auto& copy : transfers) profile->h2d_bytes += copy.bytes;
+            }
+            progress.record(group++, transfer.stream(), profile);
             begin = end;
         }
     }
@@ -465,12 +641,20 @@ struct RoutedWorkspaceBacking {
     bool retained = false;
 };
 
+// All byte counts refer to unique physical backings, not logical images.
+struct RoutedWorkspaceProbe {
+    std::size_t total_bytes = 0, eligible_bytes = 0, pending_bytes = 0;
+    std::size_t aliased_bytes = 0, pending_aliased_bytes = 0;
+    std::size_t backings = 0, pending_backings = 0, aliased_backings = 0;
+};
+
 // Only the cache's own references may point into a writable loan. A retained
 // graph view, pending upload, or external image lease disqualifies its backing.
 template<class Key, class Value, class Hash, class Storage, class Ready, class Retained, class Backed>
 std::vector<RoutedWorkspaceBacking<Key>> find_routed_workspace(const Lru<Key, Value, Hash>& cache,
         Device device, std::size_t minimum, long references_per_image,
-        Storage storage, Ready ready, Retained retained, Backed backed, std::size_t* capacity = nullptr) {
+        Storage storage, Ready ready, Retained retained, Backed backed, std::size_t* capacity = nullptr,
+        RoutedWorkspaceProbe* probe = nullptr) {
     struct Candidate {
         RoutedWorkspaceBacking<Key> backing;
         bool ready = true, recoverable = true, joinable = false;
@@ -497,8 +681,19 @@ std::vector<RoutedWorkspaceBacking<Key>> find_routed_workspace(const Lru<Key, Va
         }
     }
     std::erase_if(candidates, [&](const auto& candidate) {
-        return !candidate.ready || candidate.backing.storage->use_count() !=
+        if (!probe) return !candidate.ready || candidate.backing.storage->use_count() !=
             static_cast<long>(candidate.count) * references_per_image;
+        const bool pending = !candidate.ready;
+        const bool aliased = candidate.backing.storage->use_count() !=
+            static_cast<long>(candidate.count) * references_per_image;
+        const auto bytes = candidate.backing.bytes;
+        ++probe->backings;
+        probe->total_bytes += bytes;
+        if (pending) { probe->pending_bytes += bytes; ++probe->pending_backings; }
+        if (aliased) { probe->aliased_bytes += bytes; ++probe->aliased_backings; }
+        if (pending && aliased) probe->pending_aliased_bytes += bytes;
+        if (!pending && !aliased) probe->eligible_bytes += bytes;
+        return pending || aliased;
     });
     if (capacity) {
         *capacity = 0;
@@ -523,14 +718,14 @@ std::vector<RoutedWorkspaceBacking<Key>> find_routed_workspace(const Lru<Key, Va
                 largest = total;
             }
         std::sort(candidates.begin(), candidates.end(), [preferred](const auto& a, const auto& b) {
+            // Keep unique coverage before comparing heat or allocation shape.
+            if (a.recoverable != b.recoverable) return a.recoverable;
             // Restorable mappings can join into a large projection/attention
             // arena. Their images return to the same backing on completion.
             const bool a_contiguous = a.joinable && a.backing.bytes == preferred;
             const bool b_contiguous = b.joinable && b.backing.bytes == preferred;
             if (a_contiguous != b_contiguous) return a_contiguous;
             if (a.backing.retained != b.backing.retained) return !a.backing.retained;
-            // A written interval can return in place when every image has a source.
-            if (a.recoverable != b.recoverable) return a.recoverable;
             return a.last_use < b.last_use;
         });
     }
@@ -558,6 +753,12 @@ template<class Key, class Value> struct RoutedWorkspaceImage {
     std::size_t bytes;
     std::size_t group;
     bool writable;
+    RoutedWorkspaceSource source;
+};
+
+template<class Value> struct RoutedWorkspaceReplacement {
+    Value image;
+    DenseTensor view;
     RoutedWorkspaceSource source;
 };
 
@@ -642,8 +843,7 @@ std::vector<std::pair<Key, Key>> refine_routed_workspace(const Lru<Key, Value, H
     struct Change {
         std::size_t index;
         Key incoming;
-        Value image;
-        RoutedWorkspaceSource source;
+        RoutedWorkspaceReplacement<Value> replacement;
     };
     std::vector<Change> changes;
     changes.reserve(images.size());
@@ -670,22 +870,28 @@ std::vector<std::pair<Key, Key>> refine_routed_workspace(const Lru<Key, Value, H
             const auto group = std::span{images}.subspan(victim.begin, victim.end - victim.begin);
             for (auto incoming = candidates.begin(); incoming != candidates.end(); ++incoming) {
                 if (heat.scores[*incoming] <= heat.scores[victim.expert] + heat.margin) break;
-                std::array<std::optional<std::pair<Value, RoutedWorkspaceSource>>, 3> prepared;
+                std::array<std::optional<RoutedWorkspaceReplacement<Value>>, 3> prepared;
                 const auto next_key = [&](std::size_t role) {
                     return make_key((image_id(group[role].key) & 0xffffffff00000000ull) | *incoming);
                 };
                 bool fits = true;
                 for (std::size_t role = 0; role < group.size(); ++role) {
-                    prepared[role] = replace(next_key(role), group[role]);
-                    if (!prepared[role] || (group[role].source.mapped && !prepared[role]->second.mapped)) {
+                    const auto& old = group[role];
+                    auto& replacement = prepared[role];
+                    replacement = replace(next_key(role), old);
+                    if (!replacement || !replacement->source.owner || !replacement->source.payload ||
+                            !replacement->view.defined() || !replacement->view.nbytes() ||
+                            replacement->view.nbytes() > old.view.nbytes() ||
+                            replacement->view.storage() != old.view.storage() ||
+                            replacement->view.byte_offset() != old.view.byte_offset() ||
+                            (old.source.mapped && !replacement->source.mapped)) {
                         fits = false;
                         break;
                     }
                 }
                 if (!fits) continue;
                 for (std::size_t role = 0; role < group.size(); ++role) {
-                    changes.push_back({victim.begin + role, next_key(role),
-                        std::move(prepared[role]->first), std::move(prepared[role]->second)});
+                    changes.push_back({victim.begin + role, next_key(role), std::move(*prepared[role])});
                 }
                 candidates.erase(incoming);
                 break;
@@ -698,8 +904,9 @@ std::vector<std::pair<Key, Key>> refine_routed_workspace(const Lru<Key, Value, H
         auto& image = images[change.index];
         replacements.emplace_back(image.key, change.incoming);
         image.key = change.incoming;
-        image.image = std::move(change.image);
-        image.source = std::move(change.source);
+        image.image = std::move(change.replacement.image);
+        image.view = std::move(change.replacement.view);
+        image.source = std::move(change.replacement.source);
     }
     return replacements;
 }
@@ -721,7 +928,7 @@ auto detach_routed_workspace(const std::vector<RoutedWorkspaceBacking<Key>>& bac
             if (!entry || !cache.find(*entry) || !saved.insert(*entry).second) continue;
             const auto& old = cache.entries().at(*entry);
             const bool borrowed = writable.contains(*entry);
-            auto backup = borrowed ? source(*entry) : RoutedWorkspaceSource{};
+            auto backup = source(*entry);
             images.push_back({*entry, old.value, view(old.value), old.bytes, group, borrowed, std::move(backup)});
         }
     }
@@ -826,10 +1033,11 @@ void return_routed_workspace(Lru<Key, Value, Hash>& cache, std::size_t budget,
 
 // Use the youngest image in each backing to order whole allocations. Evicting
 // only a view cannot give that backing's physical bytes to compute.
-template<class Key, class Value, class Hash, class Storage, class Retained, class Backed, class Evict>
+template<class Key, class Value, class Hash, class Storage, class Retained, class Backed, class Evict,
+    class Remaining = std::nullptr_t>
 bool reclaim_routed_backing(Lru<Key, Value, Hash>& cache, Device device,
         std::size_t bytes, long references_per_image, Storage storage, Retained retained, Backed backed, Evict evict,
-        bool protect_retained = false) {
+        bool protect_retained = false, Remaining remaining = nullptr) {
     if (!bytes) return false;
     struct Backing {
         std::size_t bytes;
@@ -838,6 +1046,7 @@ bool reclaim_routed_backing(Lru<Key, Value, Hash>& cache, Device device,
         bool retained, recoverable;
         std::vector<Key> keys;
         std::size_t physical_bytes = 0;
+        const TensorStorage* identity = nullptr;
     };
     std::unordered_map<const TensorStorage*, std::size_t> indexes;
     std::vector<Backing> backings;
@@ -854,28 +1063,60 @@ bool reclaim_routed_backing(Lru<Key, Value, Hash>& cache, Device device,
         backing.keys.push_back(*it);
     }
     const auto context = cuda::default_context(device.index);
+    std::erase_if(backings, [&](const auto& backing) {
+        return backing.owner->use_count() != static_cast<long>(backing.keys.size()) * references_per_image;
+    });
     for (auto& backing : backings) {
+        backing.identity = backing.owner->get();
         if (backing.recoverable && backing.owner->use_count() ==
                 static_cast<long>(backing.keys.size()) * references_per_image)
             backing.physical_bytes = context->routed_segment_bytes((*backing.owner)->base);
     }
     const auto older = [](const Backing& left, const Backing& right) {
+        if (left.recoverable != right.recoverable) return left.recoverable;
         // Releasing a complete mapping returns device memory even if the
         // routed async pool has fragmented pages that cannot be trimmed.
         if (bool(left.physical_bytes) != bool(right.physical_bytes)) return left.physical_bytes > 0;
         if (left.retained != right.retained) return !left.retained;
-        if (left.recoverable != right.recoverable) return left.recoverable;
         return left.recency < right.recency;
     };
     std::stable_sort(backings.begin(), backings.end(), older);
     bool reclaimed = false;
+    bool pending = false;
     for (const auto& backing : backings) {
         if (protect_retained && backing.retained) continue;
+        // A preceding whole-expert eviction may have removed some of this
+        // allocation's views. Recheck surviving owners without rebuilding
+        // the candidate table, and never count an external lease as free.
+        std::size_t live = 0;
+        const std::shared_ptr<TensorStorage>* owner = nullptr;
+        for (const auto& key : backing.keys) {
+            const auto entry = cache.entries().find(key);
+            if (entry == cache.entries().end()) continue;
+            const auto& current = storage(entry->second.value);
+            if (current.get() != backing.identity) continue;
+            owner = &current;
+            ++live;
+        }
+        if (!owner || owner->use_count() != static_cast<long>(live) * references_per_image) continue;
         for (const auto& key : backing.keys)
             if (cache.find(key)) evict(key);
-        reclaimed = true;
+        reclaimed = pending = true;
         bytes -= std::min(bytes, backing.physical_bytes ? backing.physical_bytes : backing.bytes);
-        if (!bytes) break;
+        if (!bytes) {
+            if constexpr (std::is_same_v<Remaining, std::nullptr_t>) break;
+            else {
+                // Fence a whole batch rather than every allocation. Physical
+                // release can lag removal; continue this same bounded plan
+                // using the caller's measured deficit, without rescanning.
+                bytes = remaining();
+                pending = false;
+                if (!bytes) break;
+            }
+        }
+    }
+    if constexpr (!std::is_same_v<Remaining, std::nullptr_t>) {
+        if (pending) (void)remaining();
     }
     return reclaimed;
 }

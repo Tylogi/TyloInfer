@@ -13,6 +13,7 @@ void write_tq_image(std::span<std::uint8_t> image, std::span<const std::uint8_t>
                     const tyloi::TqLayout& layout);
 std::vector<std::uint8_t> tq_image(
     const std::vector<std::uint8_t>& blob, const tyloi::TqLayout& layout);
+tyloi::encoding::Tq tq_image_layout(const tyloi::TqLayout& layout);
 ::tyloi::encoding::TqTensor tq_view(::tyloi::DenseTensor image,
                  const tyloi::TqLayout& layout, std::int64_t columns);
 ::tyloi::encoding::TqTensor promote_tq(const ::tyloi::encoding::TqTensor& weight,

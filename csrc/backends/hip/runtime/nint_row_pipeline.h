@@ -6,14 +6,8 @@ namespace mfq {class NintRowCache;}
 class NintRowStage {
 public:
     ~NintRowStage();
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    mfq_tensor_backend::Tensor output() const;
-    bool mapped_rows() const;
-    void decode();
-#else
     mfq_tensor_backend::Tensor output() const { throw std::runtime_error("Legacy MFQ row stages require a compatibility build"); }
     void decode() { throw std::runtime_error("Legacy MFQ row stages require a compatibility build"); }
-#endif
 private:
     friend class NintRowPipeline;
     struct Impl;

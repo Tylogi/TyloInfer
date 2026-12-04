@@ -2,13 +2,43 @@
 #include "../step.h"
 #include "../prefill/activity.h"
 #include "../../requests/policy.h"
+#include "components/error.h"
 #include <deque>
+#include <exception>
 #include <functional>
 #include <memory>
 #include <span>
+#include <string>
 #include <unordered_map>
+#include <utility>
 
 namespace tyloi::engine {
+
+// Use only before numerical decode starts; execution failures remain fatal.
+template<class Admit>
+decltype(auto) batch_decode_admission(Admit&& admit) {
+    try { return std::forward<Admit>(admit)(); }
+    catch (const MfqResourceExhausted& error) {
+        throw InferenceInputError(InferenceInputErrorCode::ContextLength,
+            std::string("insufficient batch decode workspace: ") + error.what());
+    }
+}
+
+[[noreturn]] inline void rethrow_batch_cleanup(std::exception_ptr original, std::exception_ptr cleanup) {
+    std::string message = "batch cleanup failed";
+    try { std::rethrow_exception(cleanup); }
+    catch (const std::exception& error) { message += std::string(": ") + error.what(); }
+    catch (...) { message += ": unknown error"; }
+    try { std::rethrow_exception(original); }
+    catch (const std::exception& error) {
+        message += std::string("; initial failure: ") + error.what();
+        std::throw_with_nested(std::runtime_error(std::move(message)));
+    }
+    catch (...) {
+        message += "; initial failure: unknown error";
+        std::throw_with_nested(std::runtime_error(std::move(message)));
+    }
+}
 
 class Budget;
 struct EngineRequest;
@@ -123,7 +153,8 @@ template <class Ops> class ContinuousBatch : public Batch {
             failed.prefilling.push_back(work->request);
         }
         state = {};
-        operations.recover(failed);
+        try { operations.recover(failed); }
+        catch (...) { rethrow_batch_cleanup(error, std::current_exception()); }
     }
     void release(Work& work) {
         if (!requests.contains(work.request->id)) return;
@@ -404,7 +435,12 @@ template <class Ops> class ContinuousBatch : public Batch {
                             operations.retire({request},cache_position());
                             work.active = false;
                             return;
-                        } catch (...) { recover(std::current_exception()); throw; }
+                        } catch (...) {
+                            const auto cleanup = std::current_exception();
+                            const auto original = work.failure;
+                            recover(original);
+                            rethrow_batch_cleanup(original, cleanup);
+                        }
                     }
                 }
             }

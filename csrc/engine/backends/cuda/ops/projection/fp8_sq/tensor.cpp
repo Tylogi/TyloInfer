@@ -1,50 +1,25 @@
 #include "tensor.h"
 
-#include "engine/weights/encoding/format_features.h"
+#include "engine/backends/cuda/ops/projection/quant_linear.h"
 #include "engine/weights/encoding/sq/fp8_blob.h"
+
+::tyloi::DenseTensor fp8_sq_native_dequant_cuda(const tyloi::Fp8SqTensor&, bool);
+::tyloi::DenseTensor fp8_sq_native_matmul_cuda(const tyloi::Fp8SqTensor&, ::tyloi::DenseTensor);
 
 namespace tyloi::cuda {
 
 ::tyloi::DenseTensor sq_matmul(const tyloi::Fp8SqTensor& weight, ::tyloi::DenseTensor x) {
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    if (!weight.blob.is_cuda()) return sq_matmul_cpu(weight, x);
+    if (!weight.blob.is_cuda())
+        return dense_projection(std::move(x), dequant_fp8_sq(weight, true));
     auto shape = x.sizes().vec();
     const auto original_dtype = x.scalar_type();
     auto source = x.reshape({-1, x.size(-1)});
-    if (source.scalar_type() != ::tyloi::kFloat16 &&
-            source.scalar_type() != ::tyloi::kFloat32) {
-        source = source.to(::tyloi::kFloat16).contiguous();
-    } else {
-        source = source.contiguous();
-    }
-    ::tyloi::DenseTensor output;
-    if (weight.dtype == "MXFP8-SQ") {
-        output = mxfp8_sq_matmul_cuda(
-            weight.blob, weight.row_q,
-            weight.row_symbol_byte_offsets, source,
-            weight.out, weight.neuron_len,
-            weight.block_rows, weight.block_columns,
-            weight.scale_rows, weight.scale_columns,
-            weight.palettes_offset, weight.symbols_offset,
-            weight.scales_offset);
-    } else if (weight.dtype == "FP8-128SQ") {
-        output = fp8_128_sq_matmul_cuda(
-            weight.blob, weight.row_q,
-            weight.row_symbol_byte_offsets, source,
-            weight.out, weight.neuron_len, weight.scale_kind,
-            weight.palettes_offset, weight.symbols_offset,
-            weight.scales_offset);
-    } else {
-        throw std::runtime_error("unsupported FP8-SQ linear dtype");
-    }
-    if (original_dtype == ::tyloi::kBFloat16) {
-        output = output.to(original_dtype).contiguous();
-    }
-    shape.back() = output.size(-1);
+    if (source.scalar_type() != ::tyloi::kFloat16 && source.scalar_type() != ::tyloi::kFloat32)
+        source = source.to(::tyloi::kFloat16);
+    auto output = fp8_sq_native_matmul_cuda(weight, source.contiguous());
+    if (original_dtype == ::tyloi::kBFloat16) output = output.to(original_dtype);
+    shape.back() = weight.out;
     return output.reshape(shape);
-#else
-    throw std::runtime_error("Legacy MFQ inference requires a compatibility build");
-#endif
 }
 
 } // namespace tyloi::cuda
@@ -57,8 +32,13 @@ namespace tyloi::cuda {
             {weight.out, weight.neuron_len},
             weight.blob.options().dtype(::tyloi::kFloat32));
         const auto* blob = weight.blob.data_ptr<uint8_t>();
-        const auto layout = tyloi::fp8sq::parse(
-            weight.dtype, blob, weight.blob.numel());
+        const auto layout = !weight.palettes_offset || weight.scale_row_offset
+            ? tyloi::fp8sq::Layout{weight.dtype == "MXFP8-SQ" ? tyloi::fp8sq::Family::Mxfp8 : tyloi::fp8sq::Family::Fp8Block128,
+                static_cast<tyloi::fp8sq::ScaleKind>(weight.scale_kind), weight.format_version,
+                int(weight.out), int(weight.neuron_len), int(weight.block_rows), int(weight.block_columns),
+                int(weight.scale_rows), int(weight.scale_columns), 0, std::size_t(weight.palettes_offset),
+                std::size_t(weight.symbols_offset), std::size_t(weight.scales_offset), std::size_t(weight.blob.nbytes())}
+            : tyloi::fp8sq::parse(weight.dtype, blob, weight.blob.numel());
         mfq_parallel_for(0, weight.out, 1, [&](int64_t begin, int64_t end) {
             for (auto row = begin; row < end; ++row) {
                 for (int64_t column = 0;
@@ -68,7 +48,7 @@ namespace tyloi::cuda {
                             blob, layout,
                             weight.row_q.data_ptr<uint8_t>()[row],
                             weight.row_symbol_byte_offsets.data_ptr<int32_t>()[row],
-                            row, column);
+                            row + weight.scale_row_offset, column);
                 }
             }
         });
@@ -76,6 +56,8 @@ namespace tyloi::cuda {
             ? ::tyloi::kFloat32
             : ::tyloi::kFloat16);
     }
+    if (!weight.palettes_offset || weight.scale_row_offset)
+        return fp8_sq_native_dequant_cuda(weight, fp32);
     if (weight.dtype == "MXFP8-SQ") {
         return mxfp8_sq_dequant_cuda(
             weight.blob, weight.row_q, weight.row_symbol_byte_offsets,

@@ -3,6 +3,8 @@
 
 #include "engine/backends/cuda/native/tensor/backend.h"
 
+#include <array>
+#include <cstddef>
 #include <optional>
 #include <vector>
 
@@ -42,7 +44,14 @@ DenseTensor live_topk_selected_tokens(const DenseTensor& scores, const DenseTens
 // Returns the selected block set with causal masks. Order is unspecified;
 // equal scores prefer lower block IDs. Attention does not depend on rank order.
 DenseTensor live_topk_selected_blocks(const DenseTensor& scores, const DenseTensor& cache_positions,
-    int64_t pool, int64_t count, int64_t budget);
+    int64_t pool, int64_t count, int64_t budget, const DenseTensor& output = {});
+struct LiveTopkWorkspace {
+    std::array<std::size_t, 4> allocations{};
+    bool known = true;
+    std::size_t bytes() const;
+};
+// Additional live-candidate allocations, excluding the selected output.
+LiveTopkWorkspace live_topk_selected_blocks_workspace(int64_t queries, int64_t pools, int64_t count);
 std::vector<DenseTensor> ple_dilated_conv_silu(
     const DenseTensor&, const DenseTensor&, const std::optional<DenseTensor>& state,
     int64_t dilation);

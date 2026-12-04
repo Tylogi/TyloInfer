@@ -63,6 +63,7 @@ private:
 
     void* data_ = nullptr;
     std::size_t bytes_ = 0;
+    std::shared_ptr<void> working_set_;
 };
 
 }  // namespace tyloi::cuda

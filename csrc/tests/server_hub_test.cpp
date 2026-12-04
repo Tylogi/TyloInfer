@@ -20,7 +20,7 @@ namespace {
 #define CHECK(value) do { if (!(value)) throw std::runtime_error(std::string(__FILE__) + ":" + std::to_string(__LINE__) + ": " #value); } while (false)
 struct Directory {
     fs::path root;
-    explicit Directory(const fs::path& parent = fs::temp_directory_path()) : root(parent / ("mfq-hub-" + normalize_uuid({}))) { fs::create_directories(root); }
+    explicit Directory(const fs::path& parent = fs::current_path()) : root(parent / ("mfq-hub-" + normalize_uuid({}))) { fs::create_directories(root); }
     ~Directory() { std::error_code ignored; fs::remove_all(root, ignored); }
 };
 void write(const fs::path& path, const std::string& value) { fs::create_directories(path.parent_path()); std::ofstream out(path, std::ios::binary); out << value; CHECK(out.good()); }
@@ -315,7 +315,8 @@ void routes(const fs::path& executable) {
         const auto selected = temporary.root / "selected"; fs::create_directory(selected);
         const auto folder = server.get("/api/models/directories?path=" + path_utf8(selected));
         auto configured = server.client->Put("/api/hub/download-directory", Json{{"directory_id", folder.at("current_id")}}.dump(), "application/json");
-        CHECK(configured && configured->status == 200 && Json::parse(configured->body)["actual_directory"] == path_utf8(selected));
+        CHECK(configured && configured->status == 200);
+        CHECK(fs::equivalent(fs::u8path(Json::parse(configured->body).at("actual_directory").get<std::string>()), selected));
         configured = server.client->Put("/api/hub/download-directory", R"({"directory_id":null})", "application/json");
         CHECK(configured && configured->status == 200 && Json::parse(configured->body)["directory"].is_null());
         const auto unsupported = server.client->Put("/api/hub/download-directory", R"({"evict_prefix_cache":true})", "application/json");

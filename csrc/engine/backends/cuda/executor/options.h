@@ -18,6 +18,7 @@ QsaKvOffloadOptions qsa_kv_offload();
 // Keep dynamic diagnostic/ablation options at the execution boundary. Values
 // are read on access so changing an option before graph capture remains valid.
 bool resident_plan_overlap();
+bool routed_resident_overlap();
 std::optional<bool> rotary_fusion();
 bool mhc_timings();
 bool layer_timings();

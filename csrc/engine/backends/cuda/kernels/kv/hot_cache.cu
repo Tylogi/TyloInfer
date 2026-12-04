@@ -87,7 +87,7 @@ template<class Word> __global__ void append_exclusive_decode(
         int64_t khs,int64_t kts,int64_t vhs,int64_t vts,int32_t* mapping,int32_t* ids,Stamp* epochs,
         int32_t* cold_map,int32_t* free_rows,int32_t* free_gpu,int32_t* control,Stamp* hot_control,
         const void* index_rows,void* index_storage,int index_width,int64_t index_stride,
-        bool index_input_half,bool index_output_half,bool begin_prepare,bool float_keys,bool float_values) {
+        bool index_input_half,bool index_output_half,bool index_affine,bool begin_prepare,bool float_keys,bool float_values) {
     __shared__ int slots[32],old_rows[32],cold_rows[32];
     const int tid=threadIdx.x;
     const int team=count==1?128:count==2?64:32;
@@ -143,10 +143,14 @@ template<class Word> __global__ void append_exclusive_decode(
         }
         for(int col=lane;col<index_width;col+=team) {
             const auto from=i*index_stride+col,to=positions[i]*index_width+col;
-            const float value=index_input_half?__half2float(static_cast<const __half*>(index_rows)[from]):
-                static_cast<const float*>(index_rows)[from];
-            if(index_output_half)static_cast<__half*>(index_storage)[to]=__float2half_rn(value);
-            else static_cast<float*>(index_storage)[to]=value;
+            if (index_affine) {
+                static_cast<int16_t*>(index_storage)[to] = static_cast<const int16_t*>(index_rows)[from];
+            } else {
+                const float value=index_input_half?__half2float(static_cast<const __half*>(index_rows)[from]):
+                    static_cast<const float*>(index_rows)[from];
+                if(index_output_half)static_cast<__half*>(index_storage)[to]=__float2half_rn(value);
+                else static_cast<float*>(index_storage)[to]=value;
+            }
         }
     }
     __syncthreads();
@@ -333,9 +337,12 @@ bool HotKvCache::append_decode(const ::tyloi::DenseTensor& k,const ::tyloi::Dens
     };
     if(!compatible(k,keys,kw) || !compatible(v,values,vw) || positions.device()!=keys.device())return false;
     int index_width=0;
+    bool index_affine=false;
     if(index_rows.defined() || index_storage.defined()) {
+        if (!index_rows.defined() || !index_storage.defined()) return false;
+        index_affine=index_rows.scalar_type()==::tyloi::kInt16 && index_storage.scalar_type()==::tyloi::kInt16;
         const auto numeric=[](const ::tyloi::DenseTensor& t){return t.scalar_type()==::tyloi::kFloat16 || t.scalar_type()==::tyloi::kFloat32;};
-        if(!index_rows.defined() || !index_storage.defined() || !numeric(index_rows) || !numeric(index_storage) ||
+        if((!index_affine && (!numeric(index_rows) || !numeric(index_storage))) ||
             index_rows.device()!=keys.device() || index_storage.device()!=keys.device() || index_rows.dim()!=3 ||
             index_storage.dim()!=3 || index_rows.size(0)!=1 || index_storage.size(0)!=1 || index_rows.size(1)!=count ||
             index_storage.size(1)!=mapping.numel() || index_rows.size(2)!=index_storage.size(2) ||
@@ -354,16 +361,46 @@ bool HotKvCache::append_decode(const ::tyloi::DenseTensor& k,const ::tyloi::Dens
             cold_control.data_ptr<int32_t>(),reinterpret_cast<Stamp*>(control.data_ptr()),
             index_width?index_rows.data_ptr():nullptr,index_width?index_storage.data_ptr():nullptr,index_width,
             index_width?index_rows.stride(1):0,index_width && index_rows.scalar_type()==::tyloi::kFloat16,
-            index_width && index_storage.scalar_type()==::tyloi::kFloat16,begin_prepare,
+            index_width && index_storage.scalar_type()==::tyloi::kFloat16,index_affine,begin_prepare,
             k.scalar_type()==::tyloi::kFloat32 && keys.scalar_type()==::tyloi::kFloat16,
             v.scalar_type()==::tyloi::kFloat32 && values.scalar_type()==::tyloi::kFloat16);
     };
     if(keys.element_size()==2)launch(uint16_t{});else if(keys.element_size()==4)launch(uint32_t{});else return false;
     TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();return true;
 }
-std::pair<::tyloi::DenseTensor,::tyloi::DenseTensor> HotKvCache::gather(int64_t count) const {
+std::pair<::tyloi::DenseTensor,::tyloi::DenseTensor> HotKvCache::gather(int64_t count, bool host) const {
     if (!(exclusive() && count>0 && count<=mapping.numel()))
         throw std::runtime_error("invalid exclusive KV read");
+    if (host) {
+        // The maps are the existing ownership authority. Archive each
+        // contiguous physical run directly into CPU storage, including cold
+        // mapped rows, without constructing a complete device snapshot.
+        const auto hot_map = mapping.narrow(0,0,count).to(::tyloi::kCPU);
+        const auto cold_map = cold_mapping.narrow(0,0,count).to(::tyloi::kCPU);
+        const auto* hot_ids = hot_map.data_ptr<int32_t>();
+        const auto* cold_ids = cold_map.data_ptr<int32_t>();
+        const auto read_host = [&](const ::tyloi::DenseTensor& gpu, const ::tyloi::DenseTensor& ram) {
+            auto out = ::tyloi::cuda::empty({1,gpu.size(1),count,gpu.size(3)},
+                gpu.options().device(::tyloi::kCPU).pinned_memory(false));
+            for (int64_t begin = 0; begin < count;) {
+                const bool resident = hot_ids[begin] >= 0;
+                const auto* ids = resident ? hot_ids : cold_ids;
+                const auto& source = resident ? gpu : ram;
+                if (ids[begin] < 0 || ids[begin] >= source.size(2))
+                    throw std::runtime_error("exclusive KV archive has a missing physical row");
+                auto end = begin + 1;
+                while (end < count && (hot_ids[end] >= 0) == resident && ids[end] == ids[end-1] + 1 &&
+                        ids[end] < source.size(2)) ++end;
+                for (int64_t head = 0; head < gpu.size(1); ++head) {
+                    auto target = out.select(1,head).narrow(1,begin,end-begin);
+                    ::tyloi::cuda::copy_into(target,source.select(1,head).narrow(1,ids[begin],end-begin));
+                }
+                begin = end;
+            }
+            return out;
+        };
+        return {read_host(keys,cold_keys),read_host(values,cold_values)};
+    }
     auto read=[&](const ::tyloi::DenseTensor& gpu,const ::tyloi::DenseTensor& ram){
         auto out=::tyloi::cuda::empty({1,gpu.size(1),count,gpu.size(3)},gpu.options());
         const int blocks=int(std::min<int64_t>(65535,(out.numel()+255)/256));

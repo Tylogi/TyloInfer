@@ -1,4 +1,5 @@
 #include "env.h"
+#include "engine/config.h"
 #include <stdexcept>
 #include <string>
 #include <math_constants.h>
@@ -72,20 +73,31 @@ Tables tables(int width, int bits, bool value, const ::tyloi::Device& device) {
     TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(mfq_get_current_cuda_stream()));
     cached.emplace(key,result);return result;
 }
+__device__ float hadamard_value(float value,float* work,int width) {
+    const int lane=threadIdx.x;
+    const unsigned active=__activemask();
+    for(int stride=1;stride<min(width,32);stride*=2) {
+        const float other=__shfl_xor_sync(active,value,stride);
+        value=lane&stride?other-value:value+other;
+    }
+    for(int stride=32;stride<width;stride*=2) {
+        work[lane]=value;__syncthreads();
+        const float other=work[lane^stride];__syncthreads();
+        value=lane&stride?other-value:value+other;
+    }
+    return value;
+}
 template<class Input> __global__ void encode_kernel(const Input* input,uint32_t* out,const float* centers,const float* signs,
         int d,int w,int bits,int packed,int input_stride,int output_stride) {
     const int lane=threadIdx.x,row=blockIdx.x;
     __shared__ float work[1024],norms[1024];
     __shared__ uint32_t codes[1024];
     const float x=lane<d?float(input[int64_t(row)*input_stride+lane]):0.f;
-    work[lane]=x*signs[lane];norms[lane]=x*x;__syncthreads();
+    norms[lane]=x*x;__syncthreads();
     for(int stride=w/2;stride;stride/=2){if(lane<stride)norms[lane]+=norms[lane+stride];__syncthreads();}
     const float norm=sqrtf(norms[0]);
-    for(int stride=1;stride<w;stride*=2) {
-        const float a=work[lane&~stride],b=work[lane|stride];__syncthreads();
-        work[lane]=(lane&stride)?a-b:a+b;__syncthreads();
-    }
-    const float rotated=norm>0?work[lane]/(norm*sqrtf(float(w))):0.f;
+    const float transformed=hadamard_value(x*signs[lane],work,w);
+    const float rotated=norm>0?transformed/(norm*sqrtf(float(w))):0.f;
     int lo=0,hi=(1<<bits)-1;
     while(lo<hi){int mid=(lo+hi)/2;if(rotated>(centers[mid]+centers[mid+1])*0.5f)lo=mid+1;else hi=mid;}
     codes[lane]=lo;__syncthreads();
@@ -103,6 +115,12 @@ __device__ float code(const uint32_t* row,int d,int bits,const float* centers) {
     if(shift+bits>32)value|=row[2+offset/32]<<(32-shift);
     return centers[value&((1u<<bits)-1)];
 }
+template<class Output> __device__ void decode_row(const uint32_t* source,Output* out,
+        const float* centers,const float* signs,float* work,int d,int w,int bits) {
+    const int lane=threadIdx.x;
+    const float transformed=hadamard_value(source?code(source,lane,bits,centers):0.f,work,w);
+    if(lane<d)out[lane]=Output(transformed*signs[lane]*(source?__uint_as_float(source[0]):0.f)/sqrtf(float(w)));
+}
 template<class Output> __global__ void decode_kernel(const uint32_t* input,Output* out,const float* centers,const float* signs,
         int d,int w,int bits,int input_stride,int output_stride,int capacity=0,const int32_t* lengths=nullptr) {
     const int lane=threadIdx.x,row=blockIdx.x;
@@ -115,13 +133,8 @@ template<class Output> __global__ void decode_kernel(const uint32_t* input,Outpu
         }
     }
     __shared__ float work[1024];
-    const auto* source=input+int64_t(row)*input_stride;
-    work[lane]=code(source,lane,bits,centers);__syncthreads();
-    for(int stride=1;stride<w;stride*=2) {
-        const float a=work[lane&~stride],b=work[lane|stride];__syncthreads();
-        work[lane]=(lane&stride)?a-b:a+b;__syncthreads();
-    }
-    if(lane<d)out[int64_t(row)*output_stride+lane]=Output(work[lane]*signs[lane]*__uint_as_float(source[0])/sqrtf(float(w)));
+    decode_row(input+int64_t(row)*input_stride,out+int64_t(row)*output_stride,
+        centers,signs,work,d,w,bits);
 }
 struct CacheView {
     const uint32_t* data;
@@ -143,6 +156,13 @@ struct CacheView {
         return base+((int64_t(physical%chunk_pages)*heads+head)*page_size+token%page_size)*packed;
     }
 };
+template<class Output> __global__ void decode_paged_kernel(CacheView cache,Output* out,
+        const float* centers,const float* signs,int d,int w,int bits,int length) {
+    const int row=blockIdx.x;
+    const auto* source=cache.row(row/(cache.heads*length),(row/length)%cache.heads,row%length);
+    __shared__ float work[1024];
+    decode_row(source,out+int64_t(row)*d,centers,signs,work,d,w,bits);
+}
 __global__ void paged_write_kernel(CacheView view,const uint32_t* source,const int64_t* positions,
         int tokens,int position_batches) {
     const int row=blockIdx.x,token=row%tokens,head=(row/tokens)%view.heads,batch=row/(tokens*view.heads);
@@ -153,13 +173,14 @@ __global__ void paged_write_kernel(CacheView view,const uint32_t* source,const i
 }
 __device__ float warp_sum(float x){for(int i=16;i;i/=2)x+=__shfl_xor_sync(0xffffffff,x,i);return x;}
 __device__ float warp_max(float x){for(int i=16;i;i/=2)x=fmaxf(x,__shfl_xor_sync(0xffffffff,x,i));return x;}
-template<int W,bool use_hot=false> __global__ void attention_kernel(const float* query,CacheView keys,CacheView values,
+template<int W,bool use_hot=false,int Bits=0> __global__ void attention_kernel(const float* query,CacheView keys,CacheView values,
         const float* kc,const float* vc,const float* signs,const int32_t* selected,const int64_t* positions,
         const int64_t* lengths,const float* mask,int mask_width,float* partial,float* stats,
         int heads,int kv_heads,int tokens,int d,int capacity,int slots,int parts,int span,
         int offset,int position_batches,int bk,int bv,float scale) {
     constexpr int SG=4,TILE=W<=256?8:W<=512?4:2,N=(W+31)/32;
-    const int lane=threadIdx.x%32,sg=threadIdx.x/32,tid=threadIdx.x;
+    constexpr int ROW_WARPS=TILE<SG?SG/TILE:1,LOAD_ROWS=SG/ROW_WARPS;
+    const int lane=threadIdx.x%32,sg=threadIdx.x/32;
     const int part=blockIdx.x,group=blockIdx.y,bt=blockIdx.z,batch=bt/tokens,token=bt%tokens;
     const int gqa=heads/kv_heads,groups=(gqa+SG-1)/SG,kh=group/groups,local=(group%groups)*SG+sg,head=kh*gqa+local;
     const bool active=local<gqa;
@@ -177,18 +198,44 @@ template<int W,bool use_hot=false> __global__ void attention_kernel(const float*
     for(int i=0;i<N;++i)q[i]*=rsqrtf(float(W));
     float maximum=-CUDART_INF_F,mass=0;
     const int end=selected?slots: ::min(slots,::max(0,visible));
-    for(int start=part*span;start<min((part+1)*span,end);start+=TILE) {
-        for(int at=tid;at<TILE*W;at+=SG*32) {
-            const int slot=start+at/W,dim=at%W;
-            int id=slot<slots&&slot<(part+1)*span?(selected?selected[int64_t(bt)*slots+slot]:slot):-1;
-            bool valid=id>=0&&id<visible;
-            if(valid&&mask)valid=mask[int64_t(batch)*mask_width+id]!=0;
-            const auto* kr=valid?keys.row<use_hot>(batch,kh,id):nullptr;
-            const auto* vr=valid?values.row<use_hot>(batch,kh,id):nullptr;
-            valid=valid&&kr&&vr;
-            if(dim==0)ids[at/W]=valid?id:-1;
-            kt[at]=valid?__uint_as_float(kr[0])*code(kr,dim,bk,kc):0.f;
-            vt[at]=valid?__uint_as_float(vr[0])*code(vr,dim,bv,vc):0.f;
+    int first=part*span,last=min((part+1)*span,end);
+    if(!selected) {
+        // Positions and row lengths change during graph replay. Distribute
+        // visible tiles instead of assigning work to unused cache capacity.
+        const int tiles=int((int64_t(end)+TILE-1)/TILE);
+        const int each=tiles/parts,extra=tiles%parts;
+        const int64_t begin_tile=int64_t(part)*each+min(part,extra);
+        first=int(min(int64_t(end),begin_tile*TILE));
+        last=int(min(int64_t(end),(begin_tile+each+int(part<extra))*TILE));
+    }
+    for(int start=first;start<last;start+=TILE) {
+        for(int j=sg%LOAD_ROWS;j<TILE;j+=LOAD_ROWS) {
+            unsigned long long key_address=0,value_address=0;
+            float key_norm=0,value_norm=0;
+            if(lane==0) {
+                const int slot=start+j;
+                const int id=slot<last?
+                    (selected?selected[int64_t(bt)*slots+slot]:slot):-1;
+                bool valid=id>=0&&id<visible;
+                if(valid&&mask)valid=mask[int64_t(batch)*mask_width+id]!=0;
+                const auto* kr=valid?keys.row<use_hot>(batch,kh,id):nullptr;
+                const auto* vr=valid?values.row<use_hot>(batch,kh,id):nullptr;
+                valid=valid&&kr&&vr;
+                if(sg<LOAD_ROWS)ids[j]=valid?id:-1;
+                if(valid) {
+                    key_address=reinterpret_cast<unsigned long long>(kr);
+                    value_address=reinterpret_cast<unsigned long long>(vr);
+                    key_norm=__uint_as_float(kr[0]);value_norm=__uint_as_float(vr[0]);
+                }
+            }
+            // All coordinates in a warp share the same physical cache row.
+            const auto* kr=reinterpret_cast<const uint32_t*>(__shfl_sync(0xffffffff,key_address,0));
+            const auto* vr=reinterpret_cast<const uint32_t*>(__shfl_sync(0xffffffff,value_address,0));
+            key_norm=__shfl_sync(0xffffffff,key_norm,0);value_norm=__shfl_sync(0xffffffff,value_norm,0);
+            for(int dim=lane+(sg/LOAD_ROWS)*32;dim<W;dim+=32*ROW_WARPS) {
+                kt[j*W+dim]=kr?key_norm*code(kr,dim,Bits?Bits:bk,kc):0.f;
+                vt[j*W+dim]=vr?value_norm*code(vr,dim,Bits?Bits:bv,vc):0.f;
+            }
         }
         __syncthreads();
         float scores[TILE],weights[TILE],top=maximum;
@@ -213,20 +260,21 @@ template<int W,bool use_hot=false> __global__ void attention_kernel(const float*
 __global__ void attention_output(const float* partial,const float* stats,const float* signs,float* out,
         int w,int d,int parts,int heads,int tokens) {
     const int lane=threadIdx.x,row=blockIdx.x;
-    __shared__ float factors[32],norm,work[1024];
+    __shared__ float factors[128],norm,work[1024];
     if(lane<32) {
-        float top=lane<parts?stats[(int64_t(row)*parts+lane)*2]:-CUDART_INF_F;top=warp_max(top);
+        float top=-CUDART_INF_F;
+        for(int i=lane;i<parts;i+=32)top=fmaxf(top,stats[(int64_t(row)*parts+i)*2]);
+        top=warp_max(top);
         float mass=0;
-        if(lane<parts){int64_t at=(int64_t(row)*parts+lane)*2;float f=::isfinite(stats[at])?expf(stats[at]-top):0.f;factors[lane]=f;mass=f*stats[at+1];}
+        for(int i=lane;i<parts;i+=32){int64_t at=(int64_t(row)*parts+i)*2;float f=::isfinite(stats[at])?expf(stats[at]-top):0.f;factors[i]=f;mass+=f*stats[at+1];}
         mass=warp_sum(mass);if(lane==0)norm=mass;
     }
     __syncthreads();
     float x=0;
-    if(lane<w){for(int i=0;i<parts;++i)x+=factors[i]*partial[(int64_t(row)*parts+i)*w+lane];work[lane]=norm>0?x/norm:0.f;}
-    __syncthreads();
-    for(int stride=1;stride<w;stride*=2){float a=lane<w?work[lane&~stride]:0.f,b=lane<w?work[lane|stride]:0.f;__syncthreads();if(lane<w)work[lane]=lane&stride?a-b:a+b;__syncthreads();}
+    if(lane<w)for(int i=0;i<parts;++i)x+=factors[i]*partial[(int64_t(row)*parts+i)*w+lane];
+    x=hadamard_value(norm>0?x/norm:0.f,work,w);
     const int token=row%tokens,head=(row/tokens)%heads,batch=row/(tokens*heads);
-    if(lane<d)out[((int64_t(batch)*tokens+token)*heads+head)*d+lane]=work[lane]*signs[lane]*rsqrtf(float(w));
+    if(lane<d)out[((int64_t(batch)*tokens+token)*heads+head)*d+lane]=x*signs[lane]*rsqrtf(float(w));
 }
 CacheView view(const ::tyloi::DenseTensor& data,const ::tyloi::DenseTensor& chunks,const QuantizedKvPages& pages,int packed) {
     CacheView result{};result.packed=packed;
@@ -244,14 +292,11 @@ CacheView view(const ::tyloi::DenseTensor& data,const ::tyloi::DenseTensor& chun
 }
 
 tyloi::state::KvQuantization cuda_kv_quantization() {
-    const char* text=tyloi::cuda::env_lookup("TYLOINFER_KV_TURBOQUANT_BITS");if(!text||!*text)return {};
-    size_t consumed=0;double bits=std::stod(text,&consumed);
-    if (!(consumed==std::string(text).size()&&valid_bits(bits)))
-        throw std::runtime_error("invalid TurboQuant KV bit width");return {bits};
+    return tyloi::engine::kv_quantization();
 }
 int cuda_kv_packed_width(int d,int bits){if (!(bits>=2&&bits<=8))
     throw std::runtime_error("invalid TurboQuant component bits");return 1+(rotation_width(d)*bits+31)/32;}
-std::string cuda_kv_quantization_tag(){auto q=cuda_kv_quantization();return q.enabled()?"-tq-v1-k"+std::to_string(q.key_bits())+"v"+std::to_string(q.value_bits()):"";}
+std::string cuda_kv_quantization_tag(){return tyloi::engine::kv_quantization_tag();}
 ::tyloi::DenseTensor cuda_kv_encode(const ::tyloi::DenseTensor& source,int bits,bool value) {
     if (!(source.is_cuda()&&source.dim()>0))
         throw std::runtime_error("TurboQuant requires a CUDA tensor");
@@ -275,6 +320,34 @@ std::string cuda_kv_quantization_tag(){auto q=cuda_kv_quantization();return q.en
         throw std::runtime_error("TurboQuant decode grid overflow");auto table=tables(w,bits,value,source.device());
     if(rows)decode_kernel<<<unsigned(rows),w,0,mfq_get_current_cuda_stream()>>>(reinterpret_cast<const uint32_t*>(input.data_ptr()),output.data_ptr<float>(),table.centers.data_ptr<float>(),table.signs.data_ptr<float>(),d,w,bits,p,d);
     TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();return output.to(dtype);
+}
+DenseTensor cuda_kv_decode_paged(const QuantizedKvPages& pages,int batch,int length,
+        int d,int bits,bool value,ScalarType dtype) {
+    const int w=rotation_width(d),packed=cuda_kv_packed_width(d,bits);
+    if (!(pages.enabled()&&pages.pages_per_chunk>0&&pages.heads>0&&batch>0&&length>0&&
+        pages.table.is_cuda()&&pages.table.scalar_type()==kInt32&&pages.table.dim()==2&&
+        pages.table.is_contiguous()&&pages.table.size(0)>=batch&&
+        int64_t(length)<=pages.table.size(1)*pages.page_size&&
+        pages.keys.is_cuda()&&pages.values.is_cuda()&&pages.keys.scalar_type()==kInt64&&
+        pages.values.scalar_type()==kInt64&&pages.keys.is_contiguous()&&pages.values.is_contiguous()&&
+        pages.keys.device()==pages.table.device()&&pages.values.device()==pages.table.device()&&
+        pages.keys.numel()==pages.values.numel()&&pages.keys.numel()>0&&
+        (dtype==kFloat16||dtype==kFloat32)))
+        throw std::runtime_error("invalid paged TurboQuant decode geometry");
+    const int64_t rows=int64_t(batch)*pages.heads*length;
+    if(rows>std::numeric_limits<int>::max())throw std::runtime_error("TurboQuant decode grid overflow");
+    MfqCudaGuard guard(pages.table.get_device());
+    auto result=::tyloi::cuda::empty({batch,pages.heads,length,d},pages.table.options().dtype(dtype));
+    const auto table=tables(w,bits,value,pages.table.device());
+    const auto cache=view({},value?pages.values:pages.keys,pages,packed);
+    if(dtype==kFloat16)
+        decode_paged_kernel<<<unsigned(rows),w,0,mfq_get_current_cuda_stream()>>>(cache,
+            reinterpret_cast<__half*>(result.data_ptr()),table.centers.data_ptr<float>(),table.signs.data_ptr<float>(),d,w,bits,length);
+    else
+        decode_paged_kernel<<<unsigned(rows),w,0,mfq_get_current_cuda_stream()>>>(cache,
+            result.data_ptr<float>(),table.centers.data_ptr<float>(),table.signs.data_ptr<float>(),d,w,bits,length);
+    TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
+    return result;
 }
 DenseTensor cuda_kv_encode_latent(const DenseTensor& source, int latent, int rotary, int bits) {
     if (!source.is_cuda() || source.dim() < 2 || source.scalar_type() != kFloat16 ||
@@ -398,18 +471,25 @@ void cuda_kv_write_paged(const QuantizedKvPages& pages,const ::tyloi::DenseTenso
     auto kv=view(keys,pages.keys,pages,cuda_kv_packed_width(d,quant.key_bits()));
     auto vv=view(values,pages.values,pages,cuda_kv_packed_width(d,quant.value_bits()));
     if(hot.mapping){kv.hot_data=static_cast<const uint32_t*>(hot.keys);vv.hot_data=static_cast<const uint32_t*>(hot.values);kv.hot_mapping=vv.hot_mapping=hot.mapping;kv.hot_cells=vv.hot_cells=hot.cells;kv.cold_mapping=vv.cold_mapping=hot.cold_mapping;kv.cold_cells=vv.cold_cells=hot.cold_cells;}
-    // Prefill already has enough query rows to fill the GPU. Splitting those rows
-    // multiplies scratch storage without adding useful parallelism (GiB at 8K).
-    const int parts=b*h*t>=1024?1:std::min(16,(slots+255)/256);
+    // Each CTA shares decoded rows across four query heads. Count those CTAs,
+    // rather than query heads, when splitting short queries across the device.
+    // Long prefills already supply enough CTAs and retain a single partition.
+    int multiprocessors=0;
+    TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&multiprocessors,cudaDevAttrMultiProcessorCount,query.get_device()));
+    const int64_t groups=int64_t(b)*t*kh*((h/kh+3)/4);
+    const int parallel_parts=int((4LL*multiprocessors+groups-1)/groups);
+    const int parts=std::max(1,std::min({128,(slots+63)/64,parallel_parts}));
     const int span=((slots+parts*8-1)/(parts*8))*8;
     auto partial=::tyloi::cuda::empty({b,h,t,parts,w},q.options()),stats=::tyloi::cuda::empty({b,h,t,parts,2},q.options());
     auto output=::tyloi::cuda::empty({b,t,h,d},q.options());
     const dim3 grid(parts,kh*((h/kh+3)/4),b*t);
-    #define TQ_LAUNCH_H(W,H) attention_kernel<W,H><<<grid,128,0,mfq_get_current_cuda_stream()>>>(q.data_ptr<float>(),kv,vv,kt.centers.data_ptr<float>(),vt.centers.data_ptr<float>(),kt.signs.data_ptr<float>(),ids.defined()?ids.data_ptr<int32_t>():nullptr,pos.defined()?pos.data_ptr<int64_t>():nullptr,len.defined()?len.data_ptr<int64_t>():nullptr,valid.defined()?valid.data_ptr<float>():nullptr,valid.defined()?int(valid.size(1)):0,partial.data_ptr<float>(),stats.data_ptr<float>(),h,kh,t,d,int(capacity),slots,parts,span,int(offset),pos.defined()&&pos.dim()==2,quant.key_bits(),quant.value_bits(),float(scale>0?scale:1/std::sqrt(double(d))))
+    #define TQ_LAUNCH_BITS(W,H,B) attention_kernel<W,H,B><<<grid,128,0,mfq_get_current_cuda_stream()>>>(q.data_ptr<float>(),kv,vv,kt.centers.data_ptr<float>(),vt.centers.data_ptr<float>(),kt.signs.data_ptr<float>(),ids.defined()?ids.data_ptr<int32_t>():nullptr,pos.defined()?pos.data_ptr<int64_t>():nullptr,len.defined()?len.data_ptr<int64_t>():nullptr,valid.defined()?valid.data_ptr<float>():nullptr,valid.defined()?int(valid.size(1)):0,partial.data_ptr<float>(),stats.data_ptr<float>(),h,kh,t,d,int(capacity),slots,parts,span,int(offset),pos.defined()&&pos.dim()==2,quant.key_bits(),quant.value_bits(),float(scale>0?scale:1/std::sqrt(double(d))))
+    #define TQ_LAUNCH_H(W,H) do {if(quant.bits==8) {TQ_LAUNCH_BITS(W,H,8);} else {TQ_LAUNCH_BITS(W,H,0);}} while(false)
     #define TQ_LAUNCH(W) if(hot.mapping){TQ_LAUNCH_H(W,true);}else{TQ_LAUNCH_H(W,false);}
     switch(w){case 1:TQ_LAUNCH(1);break;case 2:TQ_LAUNCH(2);break;case 4:TQ_LAUNCH(4);break;case 8:TQ_LAUNCH(8);break;case 16:TQ_LAUNCH(16);break;case 32:TQ_LAUNCH(32);break;case 64:TQ_LAUNCH(64);break;case 128:TQ_LAUNCH(128);break;case 256:TQ_LAUNCH(256);break;case 512:TQ_LAUNCH(512);break;case 1024:TQ_LAUNCH(1024);break;}
     #undef TQ_LAUNCH
     #undef TQ_LAUNCH_H
+    #undef TQ_LAUNCH_BITS
     attention_output<<<b*h*t,std::max(32,w),0,mfq_get_current_cuda_stream()>>>(partial.data_ptr<float>(),stats.data_ptr<float>(),vt.signs.data_ptr<float>(),output.data_ptr<float>(),w,d,parts,h,t);
     TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();return output;
 }

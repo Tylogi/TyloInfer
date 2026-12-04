@@ -54,11 +54,11 @@ Json directory(const Hub::Directory& value) {
 }
 Json variant_groups(const char* source, const std::string& repo, const std::vector<Hub::File>& files) {
     std::map<std::string, Json> groups;
-    static const std::regex shard(R"((.*)-[0-9]{5}-of-[0-9]{5}(\.tq|\.mfq|\.gguf))");
+    static const std::regex shard(R"((.*)-[0-9]{5}-of-[0-9]{5}(\.tq|\.gguf))");
     for (const auto& file : files) {
         const auto path = std::filesystem::u8path(file.name);
         const auto extension = path.extension();
-        if (extension != ".tq" && extension != ".mfq" && extension != ".safetensors" && extension != ".gguf") continue;
+        if (extension != ".tq" && extension != ".safetensors" && extension != ".gguf") continue;
         const auto format = extension == ".gguf" ? "gguf" : extension == ".safetensors" ? "hf" : "tq";
         std::string key = file.name;
         if (extension == ".safetensors") key = path_utf8(path.parent_path() / "checkpoint");
@@ -207,7 +207,7 @@ Json official_model(const std::vector<const Hub::OfficialModel*>& group, const J
             {"available_memory_bytes", system.at("physical_memory_bytes")}, {"reasons", reasons}}}};
 }
 bool weight_file(const std::string& name) {
-    static const std::vector<std::string> suffixes{".tq", ".mfq", ".safetensors", ".gguf", ".bin"};
+    static const std::vector<std::string> suffixes{".tq", ".safetensors", ".gguf", ".bin"};
     return std::find(suffixes.begin(), suffixes.end(), lowercase(std::filesystem::path(name).extension().string())) != suffixes.end();
 }
 // The only job kinds a client may submit through POST /api/jobs or retry; every other

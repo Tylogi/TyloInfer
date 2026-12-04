@@ -1,6 +1,7 @@
 #include "engine/models/gemma4/load.h"
 #include "engine/models/gemma4/model.h"
 #include "engine/models/gemma4/weights.h"
+#include "engine/models/common/load.h"
 #include "engine/ops/ops.h"
 #include "engine/weights/loader.h"
 #include "engine/weights/tq/source.h"
@@ -81,6 +82,9 @@ void load_layer(Layer& result, const tyloi::weights::Loader& weights, const Conf
     result.device = weights.placement.target.index;
     LayerLoader loader{weights};
     tyloi::models::gemma4::load_layer(result.attention, result, loader, config, layer, type);
+    using tyloi::models::DenseFfnRole;
+    result.ffn = tyloi::models::assemble_mlp(weights, std::move(result.ffn),
+        result.gemma4_moe ? DenseFfnRole::shared_expert : DenseFfnRole::target_layer);
 }
 
 

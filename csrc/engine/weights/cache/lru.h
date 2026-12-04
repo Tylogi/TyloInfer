@@ -86,6 +86,23 @@ public:
     const Key* oldest() const noexcept {
         return recent_.empty() ? nullptr : &recent_.back();
     }
+    // Walk the current recency order without changing it. The next key stays
+    // safe to check even if the cache removes its entry between probes.
+    const Key* next_recent(std::optional<Key>& cursor) const {
+        if (recent_.empty()) {
+            cursor.reset();
+            return nullptr;
+        }
+        auto position = recent_.begin();
+        if (cursor) {
+            const auto entry = entries_.find(*cursor);
+            if (entry != entries_.end()) position = entry->second.recent;
+        }
+        const auto next = std::next(position);
+        if (next == recent_.end()) cursor.reset();
+        else cursor = *next;
+        return &*position;
+    }
     template<class Protected> const Key* oldest_unless(Protected is_protected) const {
         for (auto key = recent_.rbegin(); key != recent_.rend(); ++key)
             if (!is_protected(*key)) return &*key;

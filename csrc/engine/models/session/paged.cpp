@@ -1,8 +1,6 @@
 #include "engine/models/session/paged.h"
 #include "engine/ops/ops.h"
 #include <algorithm>
-#include <iterator>
-#include <span>
 
 #include <cstring>
 #include <limits>
@@ -70,7 +68,7 @@ void SessionBlockReader::skip(size_t size, const char* name) {
     cursor_ += size;
 }
 
-std::pair<::tyloi::Tensor, int> SessionBlockReader::tensor(bool skip) {
+SessionBlockReader::TensorPayload SessionBlockReader::read_tensor() {
     const auto dtype_value = scalar<int32_t>("dtype");
     const auto device = scalar<int32_t>("device");
     const auto rank = scalar<uint32_t>("rank");
@@ -103,14 +101,32 @@ std::pair<::tyloi::Tensor, int> SessionBlockReader::tensor(bool skip) {
     }
     const auto* contents = cursor_;
     cursor_ += static_cast<size_t>(bytes);
-    if (skip) return {};
-    const auto data = std::span<const std::byte>(reinterpret_cast<const std::byte*>(contents),
-                                                  static_cast<size_t>(bytes));
-    auto view = ::tyloi::ops::from_blob(const_cast<std::byte*>(data.data()), shape,
-        ::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(dtype));
-    auto cpu = ::tyloi::ops::clone(view);
     tensor_device_ = ::tyloi::Device(flags == 1 ? ::tyloi::DeviceType::metal : ::tyloi::DeviceType::cuda, device);
-    return {std::move(cpu), device};
+    return {dtype, std::move(shape), contents, static_cast<std::size_t>(bytes)};
+}
+
+std::pair<::tyloi::Tensor, int> SessionBlockReader::tensor() {
+    const auto payload = read_tensor();
+    auto view = ::tyloi::ops::from_blob(const_cast<std::uint8_t*>(payload.bytes), payload.shape,
+        ::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(payload.type));
+    return {::tyloi::ops::clone(view), tensor_device_.index};
+}
+
+void SessionBlockReader::tensor_rows(::tyloi::Tensor& target, std::int64_t offset,
+        std::int64_t count, std::int64_t total) {
+    auto payload = read_tensor();
+    if (payload.shape.size() != 3 || payload.shape[0] != 1 || payload.shape[1] != count ||
+        offset < 0 || count <= 0 || count > total || offset > total - count)
+        throw CudaSessionStateError("invalid paged cache tensor rows");
+    payload.shape[1] = total;
+    if (!target)
+        target = ::tyloi::ops::empty(payload.shape, ::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(payload.type));
+    const auto& dest = target.dense();
+    if (!dest.is_cpu() || !dest.is_contiguous() || dest.scalar_type() != payload.type ||
+        dest.sizes().vec() != payload.shape)
+        throw CudaSessionStateError("incompatible paged cache tensor rows");
+    const auto row_bytes = payload.size / static_cast<std::size_t>(count);
+    std::memcpy(static_cast<std::uint8_t*>(dest.data_ptr()) + row_bytes * offset, payload.bytes, payload.size);
 }
 
 void SessionBlockReader::expect_end() const {

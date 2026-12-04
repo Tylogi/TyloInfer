@@ -53,5 +53,27 @@ inline void run_fused_expert_reduce() {
                 throw std::runtime_error("fused GGUF expert reduction changed FP16 rounding, CPU slots or output tails");
         }
     }
+
+    using namespace tyloi;
+    constexpr float half_ulp_at_one = 1.f / 2048.f;
+    const auto options = TensorOptions{}.device(kCPU).dtype(kFloat32);
+    auto pairs_host = cuda::empty({1, 2, 2}, options);
+    const float pair_values[]{1.f, 1.f + 2 * half_ulp_at_one, half_ulp_at_one, 0.f};
+    std::copy_n(pair_values, 4, pairs_host.data_ptr<float>());
+    auto shared_host = cuda::empty({1, 2}, options);
+    shared_host.data_ptr<float>()[0] = -1.f;
+    shared_host.data_ptr<float>()[1] = half_ulp_at_one;
+    const auto pairs = pairs_host.to(kCUDA);
+    const auto weights = cuda::full({1, 2}, 1.f, pairs.options());
+    const auto shared = shared_host.to(kFloat16).to(kCUDA);
+    auto actual = cuda::empty({1, 2}, shared.options());
+    const auto stream = mfq_current_cuda_stream();
+    cuda::gguf::reduce_moe_output(pairs.data_ptr<float>(), weights.data_ptr<float>(), 1, 2, 2,
+        true, actual.data_ptr(), nullptr, nullptr, nullptr, stream, nullptr, shared.data_ptr());
+    const auto result = actual.cpu().to(kFloat32);
+    // Column zero cancels only when the routed midpoint rounds before adding.
+    // Column one reaches its midpoint after adding and rounds to the even value above it.
+    if (result.data_ptr<float>()[0] != 0.f || result.data_ptr<float>()[1] != 1.f + 4 * half_ulp_at_one)
+        throw std::runtime_error("fused GGUF shared output changed FP16 rounding order");
 }
 } // namespace gguf_routed_reduce_test

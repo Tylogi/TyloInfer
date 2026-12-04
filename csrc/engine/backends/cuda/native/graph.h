@@ -3,16 +3,19 @@
 #include "stream.h"
 
 #include <cstddef>
+#include <exception>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace tyloi::cuda {
 
 class Context;
+struct FailedGraphRetirement;
 
 class Graph final {
 public:
-    Graph() = default;
+    Graph();
     ~Graph() noexcept;
 
     Graph(Graph&& other) noexcept;
@@ -35,18 +38,28 @@ public:
     std::size_t nodes() const;
 
 private:
+    struct Participant {
+        enum class Mark { none, warmup, capture };
+        StreamHandle stream;
+        std::shared_ptr<Context> context;
+        std::optional<Event> abort_event;
+        Mark mark = Mark::none;
+    };
+    void prepare_participants(const std::vector<StreamHandle>& streams);
+    void begin_capture(cudaStreamCaptureMode mode);
+    void release_participant_marks() noexcept;
+    void defer_retirement(std::exception_ptr failure, std::exception_ptr cleanup = {}) noexcept;
+
     int device_ = 0;
     StreamHandle stream_;
     std::shared_ptr<Context> context_;
-    std::vector<StreamHandle> pool_streams_;
-    std::vector<std::shared_ptr<Context>> pool_contexts_;
-    std::vector<StreamHandle> shared_streams_;
-    std::vector<std::shared_ptr<Context>> shared_contexts_;
+    std::unique_ptr<FailedGraphRetirement> retirement_;
+    std::vector<Participant> participants_;
     cudaGraph_t graph_ = nullptr;
     cudaGraphExec_t executable_ = nullptr;
     bool capture_active_ = false;
+    unsigned long long capture_id_ = 0;
     bool shared_pool_ = false;
-    bool shared_capture_active_ = false;
 };
 
 class GraphWarmupScope {

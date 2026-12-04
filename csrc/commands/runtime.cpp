@@ -5,6 +5,7 @@
 #include "engine/generation/mtp/limits.h"
 #include "engine/load.h"
 #if TYLOINFER_CLI_CUDA
+#include "cuda_startup.h"
 #include "engine/models/lfm3/serving.h"
 #endif
 #include "engine/models/source/decision.h"
@@ -264,6 +265,9 @@ int execute_runtime(RuntimeOptions options) {
 
 int run_runtime(int argc, char** argv) {
     try {
+#if TYLOINFER_CLI_CUDA
+        cuda::configure_cuda_startup();
+#endif
         ArgCursor args(argc, argv);
         auto options = parse_runtime(args);
         return execute_runtime(std::move(options));

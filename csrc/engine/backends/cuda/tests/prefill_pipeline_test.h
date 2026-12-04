@@ -49,7 +49,7 @@ void verify_prefill_graph_execution(const std::filesystem::path& root,bool group
             int64_t bundle=0;
             for(int p=0;p<3;++p) {
                 sources[p]=source(root/(names[p]+(p==2?"-2560-640.mfq":"-640-2560.mfq")));
-                bundle+=bytes(sources[p]->metadata()->pools[0]);
+                bundle+=sources[p]->expert_field_bytes(0);
             }
             cfg.moe_host_cache_bytes=12*bundle;caches[mode]=make_moe_expert_cache(2*bundle,cfg);
             for(int layer=0;layer<2;++layer) {

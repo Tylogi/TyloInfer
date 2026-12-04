@@ -14,7 +14,7 @@ struct LinearInputs {
     Tensor qk, value, qkv, gate, beta;
     std::int64_t batch = 0, tokens = 0;
     bool split = false;
-    Tensor updates;
+    Tensor updates, next_recurrent;
 };
 
 struct LinearProjection {

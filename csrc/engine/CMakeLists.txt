@@ -19,6 +19,7 @@ add_library(mfq-engine STATIC
     ops/rope.cpp
     ops/sampling.cpp
     ops/read.cpp
+    weights/prefetch.cpp
     engine.cpp
     executor.cpp
     memory/budget.cpp
@@ -95,7 +96,7 @@ add_library(mfq-engine STATIC
     state/kv/offload.cpp
 )
 target_compile_definitions(mfq-engine PRIVATE
-    TYLOINFER_ENABLE_MFQ_COMPAT=$<BOOL:${TYLOINFER_ENABLE_MFQ_COMPAT}>
+
     TYLOINFER_HAS_CUDA=$<BOOL:${TYLOINFER_BUILD_CUDA_ENGINE}>
     TYLOINFER_HAS_METAL=$<BOOL:${TYLOINFER_BUILD_METAL_RUNTIME}>)
 if(TYLOINFER_BUILD_CUDA_ENGINE)
@@ -122,7 +123,7 @@ target_include_directories(mfq-engine
         ${PROJECT_SOURCE_DIR}/components/tokenizer/src
 )
 target_compile_features(mfq-engine PUBLIC cxx_std_20)
-target_link_libraries(mfq-engine PRIVATE mfq-host-memory)
+target_link_libraries(mfq-engine PRIVATE mfq-host-memory Threads::Threads)
 target_link_libraries(mfq-engine PUBLIC
     mfq-tensor
     mfq-model-source

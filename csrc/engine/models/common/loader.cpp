@@ -2,6 +2,7 @@
 #include "engine/models/common/important_neurons.h"
 #include "engine/models/common/mlp.h"
 #include "engine/models/common/attention.h"
+#include "engine/weights/cache/cache.h"
 #include "engine/weights/loader.h"
 #include "engine/weights/source/read.h"
 
@@ -10,6 +11,12 @@
 #include <nlohmann/json.hpp>
 
 namespace tyloi::models {
+
+Mlp assemble_mlp(const weights::Loader& weights, Mlp mlp, DenseFfnRole role) {
+    if (role == DenseFfnRole::target_layer)
+        weights.cache().register_dense(mlp.projections);
+    return mlp;
+}
 
 std::string configure_yarn(tyloi::ops::YarnScaling& yarn, bool extend, std::string definition,
                            std::string_view backbone, int64_t context) {
@@ -103,13 +110,9 @@ void TransformerWeightLoader::important_neurons(int64_t hidden, int64_t intermed
         case Role::gate_up: role = "gate_up"; break;
         case Role::down: role = "down"; break;
     }
-    if(record.dtype=="TQ") {
-        if(projection==Role::gate_up)
-            throw std::invalid_argument("TQ MoE stores separate Gate, Up and Down tensors: "+name);
-        return weights.experts(name, true, layer, role);
-    }
     if (record.dtype == "F32" || record.dtype == "F16" || record.dtype == "BF16") {
-        // Source-precision banks stay dense instead of entering an MFE cohort.
+        if (weights.placement.target.is_cuda())
+            return weights.experts(name, true, layer, role, cpu_offloaded);
         if (cpu_offloaded)
             throw std::runtime_error(
                 "CPU-offloaded MoE cannot materialize a dense expert bank at layer " +
@@ -125,22 +128,11 @@ void TransformerWeightLoader::important_neurons(int64_t hidden, int64_t intermed
         return bank;
     }
 
-    if (record.dtype == "MLX-AFFINE" || record.dtype.starts_with("GGUF_"))
+    if (record.dtype == "TQ" || record.dtype == "MLX-AFFINE" || record.dtype.starts_with("GGUF_"))
         return weights.experts(name, true, layer, role, cpu_offloaded);
 
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    return weights.experts(name, true, layer, role, cpu_offloaded);
-
-#else
-    throw std::runtime_error("Legacy MFQ inference requires a compatibility build");
-#endif
+    throw std::runtime_error("Legacy MFQ tensor formats are no longer supported");
 }
 ::tyloi::Tensor TransformerWeightLoader::headwise(const std::string& name) const {
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-
-    return weights.experts(name);
-
-#else
-    throw std::runtime_error("Legacy MFQ inference requires a compatibility build");
-#endif
+    throw std::runtime_error("Legacy MFQ tensor formats are no longer supported");
 }

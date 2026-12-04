@@ -86,6 +86,7 @@ struct DecodeOptions {
     std::int64_t reserve_until = 0;
     Readout readout = Readout::none;
     std::size_t replay_growth = 0;
+    std::int64_t maximum_verification_width = 1;
 };
 
 struct Decoded {

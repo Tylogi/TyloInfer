@@ -89,7 +89,8 @@ class RamKvStore {
 public:
     using Allocate=std::function<RamKvImagePtr(const MicroblockImage&)>;
     // Synchronously copy a borrowed encoded image directly into backend
-    // storage, without constructing temporary owning K/V arrays.
+    // storage, without constructing temporary owning K/V arrays. A null
+    // result declines optional SSD-to-RAM admission.
     using AllocateView=std::function<RamKvImagePtr(const RamKvImage&)>;
     // Remaining images of this K/V byte extent in the current policy batch,
     // including the current one. File-only blocks are excluded from the hint.
@@ -116,7 +117,7 @@ public:
     std::vector<RamKvChange> lease(const std::vector<std::size_t>& ids,std::uint64_t epoch);
     // Optional format maintenance may quantize full batches without spilling
     // data to SSD merely to meet its artificial byte target.
-    RamPressurePlan maintain(std::size_t budget,bool allow_ssd=true);
+    RamPressurePlan maintain(std::size_t budget,bool allow_ssd=true,const Encode& encode_batch={});
     // Replace immutable physical images without changing precision, LRU,
     // generation or backing. Publication retains every previous reader.
     using Relocate=std::function<std::vector<RamKvRelocation>(const std::vector<RamKvImagePtr>&)>;
@@ -173,7 +174,16 @@ public:
     void restore(const RamKvSnapshot& state,std::size_t budget,bool borrow_prefix,
                  bool reuse_resident,const std::function<void(std::size_t)>& block_read,
                  const RestoreAllocate& allocate_batch,std::size_t append_bytes);
+    // The request owner has drained this store's background writer. Stage
+    // bounded payload batches without store locks so the allocator can run
+    // shared admission. Publication still validates and commits each batch.
+    void restore_foreground(const RamKvSnapshot& state,std::size_t budget,bool borrow_prefix,
+                 const std::function<void(std::size_t)>& block_read,const RestoreAllocate& allocate_batch,
+                 const Encode& encode_batch,std::size_t append_bytes);
 private:
+    void restore_impl(const RamKvSnapshot& state,std::size_t budget,bool borrow_prefix,
+                 bool reuse_resident,const std::function<void(std::size_t)>& block_read,
+                 const RestoreAllocate& allocate_batch,const Encode& encode_batch,std::size_t append_bytes);
     void read_cpu_image(const RamKvSnapshotBlock& source,std::uint8_t* destination,std::size_t capacity,bool padded);
     void read_cpu_batch(const std::vector<RamKvReadInto>& requests,bool sequential,bool padded);
     struct Impl;std::shared_ptr<Impl> impl_;

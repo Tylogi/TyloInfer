@@ -29,6 +29,8 @@ public:
     virtual std::size_t budget() const = 0;
     virtual std::size_t resident_bytes() const = 0;
     virtual std::size_t cache_demand() const = 0;
+    virtual std::size_t uncovered_bytes(Device device) const = 0;
+    virtual void require_resident(Device device) = 0;
     virtual bool has_streamed_sources() const = 0;
     virtual void resize(std::size_t bytes, bool remember_displaced) = 0;
     virtual std::size_t lendable_bytes(Device device) const = 0;
@@ -44,6 +46,8 @@ public:
     std::size_t reclaim_duplicates(std::size_t bytes) override = 0;
     virtual void share_host_budget(std::size_t bytes) = 0;
     virtual bool set_learning(bool enabled) = 0;
+    virtual void begin_route_warmup() = 0;
+    virtual void end_route_warmup() noexcept = 0;
     virtual void attach_prefill(PrefillRouteJournal&) = 0;
     virtual void detach_prefill(const PrefillRouteJournal&) noexcept = 0;
     virtual void finish_prefill(PrefillRouteJournal&, std::span<const std::uint8_t> accepted) = 0;

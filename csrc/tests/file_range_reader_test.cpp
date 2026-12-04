@@ -1,4 +1,5 @@
 #include "engine/io/file_range_reader.h"
+#include "engine/io/file_read_retry.h"
 #include "engine/io/async_range_reader.h"
 
 #include <algorithm>
@@ -16,8 +17,369 @@
 #include <thread>
 #include <vector>
 
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
 namespace {
 void require(bool value, const char* message) { if (!value) throw std::runtime_error(message); }
+void exercise_native_quota_classification() {
+    using namespace tyloi::file_read_detail;
+#if defined(_WIN32)
+    for (const auto code : std::array<int, 3>{ERROR_WORKING_SET_QUOTA, ERROR_PAGEFILE_QUOTA, ERROR_NOT_ENOUGH_QUOTA}) {
+        const auto quota = std::error_code(code, std::system_category());
+        require(is_quota_error(quota), "native Windows file-read quota error was not classified");
+        require(!is_quota_error({code, std::generic_category()}), "generic error was classified as a Win32 quota");
+        std::size_t attempts = 0;
+        bool failed = false;
+        try {
+            read_with_quota_retry(16384, 4096, 4096,
+                [&](std::size_t offset, std::size_t) -> ReadAttempt {
+                    require(offset == 0, "native quota failure advanced its file offset");
+                    ++attempts; return {0, quota};
+                }, is_quota_error);
+        } catch (const std::system_error& error) {
+            const auto message = std::string(error.what());
+            failed = error.code() == quota && message.find("code=" + std::to_string(code)) != std::string::npos &&
+                message.find("chunk_bytes=4096") != std::string::npos;
+        }
+        require(failed && attempts == 3, "native quota retry lost its floor, numeric code, or failed chunk size");
+        attempts = 0;
+        require(read_with_quota_retry(16384, 4096, 4096,
+                [&](std::size_t, std::size_t count) -> ReadAttempt {
+                    ++attempts; return count > 4096 ? ReadAttempt{0, quota} : ReadAttempt{count, {}};
+                }, is_quota_error) == 16384 && attempts == 6,
+            "native Windows quota did not recover through aligned smaller reads");
+    }
+    for (const auto code : std::array<int, 5>{ERROR_SUCCESS, ERROR_ACCESS_DENIED, ERROR_IO_PENDING,
+            ERROR_INVALID_PARAMETER, ERROR_OPERATION_ABORTED})
+        require(!is_quota_error({code, std::system_category()}), "non-quota Win32 error was classified for retry");
+#else
+    for (int code : {1453, 1454, 1816})
+        require(!is_quota_error({code, std::system_category()}), "Windows-only quota fallback enabled on another platform");
+#endif
+}
+void exercise_quota_reads() {
+    using tyloi::file_read_detail::ReadAttempt;
+    using tyloi::file_read_detail::read_with_quota_retry;
+    const auto quota = std::make_error_code(std::errc::resource_unavailable_try_again);
+    const auto is_quota = [&](const auto& error) { return error == quota; };
+    constexpr std::size_t alignment = 512, bytes = 12 * alignment;
+    std::vector<std::byte> source(bytes), output(bytes + 2, std::byte{0x5a});
+    for (std::size_t i = 0; i < bytes; ++i) source[i] = std::byte((i * 71 + i / 13) & 255);
+    std::size_t completed = 0, rejected = 0;
+    const auto actual = read_with_quota_retry(bytes, alignment, alignment,
+        [&](std::size_t offset, std::size_t count) -> ReadAttempt {
+            require(offset == completed && offset % alignment == 0 && count % alignment == 0,
+                "quota retry advanced a rejected request or lost Direct alignment");
+            // Pressure changes after one successful chunk. Neither the
+            // completed prefix nor a rejected request may be submitted twice.
+            const auto available = completed ? alignment : 3 * alignment;
+            if (count > available) { ++rejected; return {0, quota}; }
+            std::copy_n(source.data() + offset, count, output.data() + 1 + offset);
+            completed += count;
+            return {count, {}};
+        }, is_quota);
+    require(actual == bytes && completed == bytes && rejected == 3 &&
+            std::equal(source.begin(), source.end(), output.begin() + 1) &&
+            output.front() == std::byte{0x5a} && output.back() == std::byte{0x5a},
+        "quota retries changed bytes, guards, or bounded aligned progress");
+
+    std::size_t attempts = 0;
+    bool failed = false;
+    try {
+        read_with_quota_retry(4 * alignment, alignment, alignment,
+            [&](std::size_t offset, std::size_t) -> ReadAttempt {
+                require(offset == 0, "failed quota retry advanced its offset");
+                ++attempts; return {0, quota};
+            }, is_quota);
+    } catch (const std::system_error& error) { failed = error.code() == quota; }
+    require(failed && attempts == 3, "minimum-size quota failure was lost or retried indefinitely");
+    attempts = 0; failed = false;
+    try {
+        read_with_quota_retry(17, 1, 4096,
+            [&](auto, auto) -> ReadAttempt { ++attempts; return {0, quota}; }, is_quota);
+    } catch (const std::system_error& error) { failed = error.code() == quota; }
+    require(failed && attempts == 1, "subpage quota failure was retried below the physical-page floor");
+
+    const auto denied = std::make_error_code(std::errc::permission_denied);
+    attempts = 0; failed = false;
+    try {
+        read_with_quota_retry(bytes, alignment, alignment,
+            [&](auto, auto) -> ReadAttempt { ++attempts; return {0, denied}; }, is_quota);
+    } catch (const std::system_error& error) { failed = error.code() == denied; }
+    require(failed && attempts == 1, "non-quota submission error was retried");
+    attempts = 0; failed = false;
+    try {
+        read_with_quota_retry(bytes, alignment, alignment,
+            [&](auto, auto) -> ReadAttempt {
+                ++attempts; throw std::system_error(quota, "complete model-file read");
+            }, is_quota);
+    } catch (const std::system_error& error) { failed = error.code() == quota; }
+    require(failed && attempts == 1, "completion failure was treated as a rejected submission");
+
+    std::fill(output.begin(), output.end(), std::byte{0x5a});
+    constexpr std::size_t end = 2500;
+    const auto short_read = read_with_quota_retry(bytes, 1, alignment,
+        [&](std::size_t offset, std::size_t count) -> ReadAttempt {
+            if (count > 2048) return {0, quota};
+            const auto available = std::min(count, end - offset);
+            std::copy_n(source.data() + offset, available, output.data() + 1 + offset);
+            return {available, {}};
+        }, is_quota);
+    require(short_read == end && std::equal(source.begin(), source.begin() + end, output.begin() + 1) &&
+            output[end + 1] == std::byte{0x5a}, "quota fallback lost short-read/EOF semantics");
+    attempts = 0;
+    require(read_with_quota_retry(0, 1, alignment,
+            [&](auto, auto) -> ReadAttempt { ++attempts; return {}; }, is_quota) == 0 && !attempts,
+        "empty quota-aware read submitted I/O");
+}
+void exercise_quota_read_waves() {
+    using namespace tyloi::file_read_detail;
+#if defined(_WIN32)
+    const auto quota = std::error_code(ERROR_WORKING_SET_QUOTA, std::system_category());
+    const auto is_quota = is_quota_error;
+#else
+    const auto quota = std::make_error_code(std::errc::resource_unavailable_try_again);
+    const auto is_quota = [&](const auto& error) { return error == quota; };
+#endif
+    constexpr std::size_t requests = 6, bytes = 4096;
+    std::array<bool, requests> pending{}, finished{};
+    std::array<unsigned, requests> submissions{}, completions{};
+    std::vector<std::byte> output(requests * (bytes + 2), std::byte{0x5a});
+    std::size_t in_flight = 0, peak = 0, recoveries = 0;
+    bool serial = false;
+    const auto fill = [&](std::size_t index, std::size_t offset, std::size_t count) {
+        for (std::size_t i = offset; i < offset + count; ++i)
+            output[index * (bytes + 2) + 1 + i] = std::byte((index * 13 + i * 71) & 255);
+    };
+    const auto submit = [&](std::size_t index) -> std::error_code {
+        ++submissions[index];
+        require(!pending[index] && !finished[index], "wave resubmitted a pending/completed range");
+        if (index == 2) {
+            require(in_flight == 2 && !submissions[3], "quota fixture lost its pending prefix or read the suffix early");
+            return quota;
+        }
+        if (serial) require(!in_flight, "quota backoff admitted another concurrent request");
+        pending[index] = true; peak = std::max(peak, ++in_flight);
+        return {};
+    };
+    const auto complete = [&](std::size_t index) {
+        require(pending[index] && completions[index]++ == 0, "wave completed a range twice");
+        pending[index] = false; finished[index] = true; --in_flight; fill(index, 0, bytes);
+    };
+    const auto retry = [&](std::size_t index) {
+        require(index == 2 && serial && !in_flight && finished[0] && finished[1] && !submissions[3],
+            "quota recovery overlapped an earlier read or submitted the suffix early");
+        ++recoveries;
+        const std::uint64_t absolute = (1ULL << 32) + index * 8192;
+        std::size_t progress = 0;
+        const auto actual = read_with_quota_retry(bytes, 512, 512,
+            [&](std::size_t offset, std::size_t count) -> ReadAttempt {
+                require(offset == progress && (absolute + offset) % 512 == 0,
+                    "batch chunk fallback changed the failed range offset/alignment");
+                if (count > 1024) return {0, quota};
+                fill(index, offset, count); progress += count; return {count, {}};
+            }, is_quota);
+        require(actual == bytes, "batch chunk fallback did not finish the rejected range");
+        finished[index] = true; ++completions[index];
+    };
+    submit_file_read_wave(4, serial, submit, complete, retry, is_quota);
+    // Reuse only after the earlier wave drained; the backoff applies to the
+    // next native wave as well, without rereading its completed predecessor.
+    submit_file_read_wave(2, serial, [&](auto i) { return submit(i + 4); },
+        [&](auto i) { complete(i + 4); }, [&](auto) { throw std::runtime_error("unexpected second-wave retry"); }, is_quota);
+    require(serial && peak == 2 && !in_flight && recoveries == 1, "quota wave did not reduce in-flight requests");
+    for (std::size_t index = 0; index < requests; ++index) {
+        require(submissions[index] == 1 && completions[index] == 1 && finished[index] &&
+                output[index * (bytes + 2)] == std::byte{0x5a} && output[(index + 1) * (bytes + 2) - 1] == std::byte{0x5a},
+            "batch recovery repeated a range or changed destination guards");
+        for (std::size_t i = 0; i < bytes; ++i)
+            require(output[index * (bytes + 2) + 1 + i] == std::byte((index * 13 + i * 71) & 255),
+                "batch recovery changed data or a physical range offset");
+    }
+
+    const auto io_error = std::make_error_code(std::errc::io_error);
+    serial = false; std::size_t drained = 0, retried = 0, submitted = 0; bool failed = false;
+    try {
+        submit_file_read_wave(4, serial,
+            [&](auto i) { ++submitted; return i == 2 ? quota : std::error_code{}; },
+            [&](auto i) { ++drained; if (!i) throw std::system_error(io_error, "complete batch read"); },
+            [&](auto) { ++retried; }, is_quota);
+    } catch (const std::system_error& error) { failed = error.code() == io_error; }
+    require(failed && submitted == 3 && drained == 2 && !retried,
+        "quota backoff swallowed completion failure, skipped draining, or read the suffix");
+
+    serial = false; drained = retried = submitted = 0; failed = false;
+    try {
+        submit_file_read_wave(3, serial,
+            [&](auto i) { ++submitted; return i == 1 ? quota : std::error_code{}; },
+            [&](auto i) { require(i == 0, "fallback failure reread a completed prefix"); ++drained; },
+            [&](auto) {
+                read_with_quota_retry(4096, 512, 512,
+                    [&](auto offset, auto) -> ReadAttempt {
+                        require(offset == 0 && drained == 1 && submitted == 2, "failed retry advanced or used an active buffer");
+                        ++retried; return {0, quota};
+                    }, is_quota);
+            }, is_quota);
+    } catch (const std::system_error& error) { failed = error.code() == quota; }
+    require(failed && submitted == 2 && drained == 1 && retried == 4,
+        "batch minimum-quota failure was not finite or submitted unread suffix data");
+
+    serial = true; drained = retried = submitted = 0;
+    submit_file_read_wave(3, serial,
+        [&](auto i) {
+            ++submitted;
+            if (i == 1) require(drained == 1, "serial wave did not finish its prefix before quota rejection");
+            if (i == 2) require(retried == 1, "serial wave read the suffix before finishing quota fallback");
+            return i == 1 ? quota : std::error_code{};
+        }, [&](auto i) { require(i != 1, "serial wave completed an unsubmitted request"); ++drained; },
+        [&](auto i) { require(i == 1 && drained == 1 && submitted == 2, "serial fallback reread a finished prefix"); ++retried; }, is_quota);
+    require(submitted == 3 && drained == 2 && retried == 1,
+        "quota retry changed an already completed prefix or skipped its suffix");
+
+    serial = false;
+    std::vector<int> order;
+    submit_file_read_wave(3, serial,
+        [&](auto i) { order.push_back(int(i)); return std::error_code{}; },
+        [&](auto i) { order.push_back(int(i + 10)); },
+        [&](auto) { throw std::runtime_error("normal wave entered fallback"); }, is_quota);
+    require(!serial && order == std::vector<int>{0, 1, 2, 10, 11, 12},
+        "normal native wave stopped submitting before completion");
+
+    serial = false; drained = submitted = 0; failed = false;
+    const auto denied = std::make_error_code(std::errc::permission_denied);
+    try {
+        submit_file_read_wave(3, serial,
+            [&](auto i) { ++submitted; return i == 1 ? denied : std::error_code{}; },
+            [&](auto) { ++drained; throw std::system_error(io_error, "complete prefix"); },
+            [&](auto) { throw std::runtime_error("fatal submit was retried"); }, is_quota);
+    } catch (const std::runtime_error& error) {
+        try { std::rethrow_if_nested(error); }
+        catch (const std::system_error& primary) { failed = primary.code() == denied; }
+    }
+    require(failed && submitted == 2 && drained == 1, "wave cleanup lost its original submission failure");
+}
+void exercise_cached_quota_recovery(const std::filesystem::path& base) {
+#if defined(_WIN32)
+    using namespace tyloi::file_read_detail;
+    const auto quota = std::error_code(ERROR_WORKING_SET_QUOTA, std::system_category());
+    struct Handle {
+        HANDLE value = INVALID_HANDLE_VALUE;
+        ~Handle() { if (value && value != INVALID_HANDLE_VALUE) CloseHandle(value); }
+    };
+    struct Cleanup {
+        std::filesystem::path path, old;
+        ~Cleanup() {
+            std::error_code ignored;
+            std::filesystem::remove(path, ignored);
+            std::filesystem::remove(old, ignored);
+        }
+    };
+    std::vector<std::byte> expected(65543);
+    for (std::size_t i = 0; i < expected.size(); ++i) expected[i] = std::byte((i * 31 + i / 127) & 255);
+    for (auto mode : {tyloi::FileReadMode::Buffered, tyloi::FileReadMode::Direct}) {
+        auto path = base;
+        path += mode == tyloi::FileReadMode::Direct ? L"-quota-direct" : L"-quota-buffered";
+        auto old = path;
+        old += L"-old";
+        Cleanup cleanup{path, old};
+        { std::ofstream file(path, std::ios::binary);
+          file.write(reinterpret_cast<const char*>(expected.data()), expected.size());
+          require(bool(file), "cannot write cached quota fixture"); }
+        tyloi::FileRangeReader primary(path, mode);
+        Handle handle{CreateFileW(path.c_str(), GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+            FILE_FLAG_OVERLAPPED | FILE_FLAG_RANDOM_ACCESS |
+                (mode == tyloi::FileReadMode::Direct ? FILE_FLAG_NO_BUFFERING : 0), nullptr)};
+        require(handle.value != INVALID_HANDLE_VALUE, "cannot open retained quota fixture");
+        CachedQuotaRead recovery;
+        // ReOpenFile must select this retained object even on its first use.
+        std::filesystem::rename(path, old);
+        { std::ofstream file(path, std::ios::binary); file << "replacement"; }
+        constexpr std::size_t bytes = 32768, start = 17;
+        std::vector<std::byte> output(bytes + 2, std::byte{0x5a});
+        std::size_t calls = 0, recovered = 0, prefix = 0;
+        const auto actual = read_with_quota_retry(bytes, 4096, 4096,
+            [&](std::size_t done, std::size_t count) -> ReadAttempt {
+                ++calls;
+                require(done == prefix, "quota rejection reread a completed prefix");
+                if (count > 16384 || done) return {0, quota};
+                primary.read(start, output.data() + 1, count);
+                prefix += count;
+                return {count, {}};
+            }, is_quota_error,
+            [&](std::size_t done, std::size_t count, const std::error_code& error) {
+                ++recovered;
+                require(error == quota && done == 16384 && count == bytes - done,
+                    "floor recovery changed its original failure or remaining range");
+                return recovery.read(handle.value, start + done, output.data() + 1 + done, count);
+            });
+        require(actual == bytes && calls == 5 && recovered == 1 && prefix == 16384 &&
+            output.front() == std::byte{0x5a} && output.back() == std::byte{0x5a} &&
+            std::equal(output.begin() + 1, output.end() - 1, expected.begin() + start),
+            "cached quota recovery changed file identity, prefix, guards, or bounded progress");
+
+        std::array<std::byte, 33> tail;
+        tail.fill(std::byte{0x5a});
+        require(recovery.read(handle.value, expected.size() - 5, tail.data() + 1, 31) == 5 &&
+            std::equal(tail.begin() + 1, tail.begin() + 6, expected.end() - 5) &&
+            tail.front() == std::byte{0x5a} && tail[6] == std::byte{0x5a},
+            "cached quota recovery changed short-read or destination boundaries");
+        require(recovery.read(handle.value, (std::uint64_t(1) << 32) + 17, tail.data() + 1, 7) == 0,
+            "cached quota recovery truncated a 64-bit offset");
+        std::vector<std::future<void>> readers;
+        for (std::size_t worker = 0; worker < 4; ++worker) readers.push_back(std::async(std::launch::async, [&, worker] {
+            for (std::size_t row = 0; row < 24; ++row) {
+                const auto at = (worker * 7919 + row * 313) % (expected.size() - 511);
+                std::array<std::byte, 513> range;
+                range.fill(std::byte{0x5a});
+                require(recovery.read(handle.value, at, range.data() + 1, 511) == 511 &&
+                    range.front() == std::byte{0x5a} && range.back() == std::byte{0x5a} &&
+                    std::equal(range.begin() + 1, range.end() - 1, expected.begin() + at),
+                    "cached quota recovery raced another positional read");
+            }
+        }));
+        for (auto& reader : readers) reader.get();
+    }
+
+    std::size_t recoveries = 0;
+    bool completion_failed = false;
+    try {
+        read_with_quota_retry(4096, 4096, 4096,
+            [&](auto, auto) -> ReadAttempt { throw std::system_error(quota, "completion failure"); },
+            is_quota_error, [&](auto, auto, auto) { ++recoveries; return std::size_t{0}; });
+    } catch (const std::system_error& error) { completion_failed = error.code() == quota; }
+    require(completion_failed && !recoveries, "completion quota failure entered submission recovery");
+    Handle event{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+    require(event.value && event.value != INVALID_HANDLE_VALUE, "cannot create recovery failure fixture");
+    CachedQuotaRead failed_recovery;
+    bool retained_errors = false;
+    std::array<std::byte, 4096> destination;
+    try {
+        read_with_quota_retry(destination.size(), 4096, 4096,
+            [&](auto, auto) -> ReadAttempt { return {0, quota}; }, is_quota_error,
+            [&](auto done, auto count, auto) {
+                ++recoveries;
+                return failed_recovery.read(event.value, done, destination.data(), count);
+            });
+    } catch (const std::system_error& error) {
+        require(error.code() == quota && std::string(error.what()).find("chunk_bytes=4096") != std::string::npos,
+            "cached recovery lost the original quota code or failed chunk");
+        try { std::rethrow_if_nested(error); }
+        catch (const std::system_error& recovery_error) { retained_errors = bool(recovery_error.code()) && recovery_error.code() != quota; }
+    }
+    require(retained_errors && recoveries == 1, "cached recovery failed repeatedly or discarded its second error");
+#else
+    (void)base;
+#endif
+}
 void exercise_retained_files(const std::filesystem::path& base) {
     struct Files {
         std::vector<std::filesystem::path> paths;
@@ -355,6 +717,10 @@ int main() {
     const auto nonce=std::chrono::steady_clock::now().time_since_epoch().count();
     const auto path=std::filesystem::temp_directory_path()/std::filesystem::u8path("mfq-file-读取-"+std::to_string(nonce)+".bin");
     try {
+        exercise_native_quota_classification();
+        exercise_quota_reads();
+        exercise_quota_read_waves();
+        exercise_cached_quota_recovery(path);
         std::vector<std::byte> expected(65543);
         for (std::size_t i=0;i<expected.size();++i) expected[i]=static_cast<std::byte>((i*73+i/131)&255);
         { std::ofstream stream(path,std::ios::binary); stream.write(reinterpret_cast<const char*>(expected.data()),expected.size());

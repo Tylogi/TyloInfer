@@ -2523,14 +2523,6 @@ private:
             std::is_same_v<Runtime, tyloi::metal::MlxHy4Runtime>;
         std::vector<std::pair<std::string, double>> metrics{
             {"mlx_active_bytes", static_cast<double>(tyloi::metal::active_memory())},
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-            {"mfe_packed_copy_count", static_cast<double>(tyloi::metal::MlxMfeWeight::packed_copy_count())},
-            {"ssd_expert_indirect_dispatch_count", static_cast<double>(tyloi::metal::MlxMfeWeight::indirect_dispatch_count())},
-            {"mfe_uncached_packed_bytes", static_cast<double>(tyloi::metal::MlxMfeWeight::uncached_packed_bytes())},
-            {"ssd_expert_pinned_bytes", static_cast<double>(tyloi::metal::MlxMfeWeight::pinned_packed_bytes())},
-            {"ssd_expert_pin_failures", static_cast<double>(tyloi::metal::MlxMfeWeight::packed_pin_failures())},
-            {"ssd_expert_pooled_staging_count", static_cast<double>(tyloi::metal::MlxMfeWeight::pooled_staging_count())},
-#endif
             {"qsa_kv_offload_supported", qsa_offload_supported},
             {"kv_quantization_supported", kv_quantization_supported ? 1.0 : 0.0},
             {"kv_quantization_bits", kv_quantization_supported ? tyloi::engine::kv_quantization().bits : 0.0},

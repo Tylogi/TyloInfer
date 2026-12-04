@@ -8,6 +8,24 @@
 #include "engine/backends/cuda/ops/projection/prefill.h"
 #include "engine/backends/cuda/ops/projection/projection.h"
 #include "engine/ops/ops.h"
+#include "gguf_projection_precision_test.h"
+#include "gguf_residual_prepare_test.h"
+#include "gguf_quad_storage_test.h"
+#include "gguf_iq2_fractional_test.h"
+#include "gguf_token_vector_test.h"
+#include "gguf_q2_affine_test.h"
+#include "gguf_loader_contract_test.h"
+#include "dense_projection_contract_test.h"
+#include "gguf_normalized_projection_contract_test.h"
+#include "gguf_native_activation_contract_test.h"
+#include "gguf_dense_pairs_test.h"
+#include "gguf_mmq_contract_test.h"
+#include "gguf_combined_contract_test.h"
+#include "gguf_shared_projection_contract_test.h"
+#include "gguf_cpu_expert_contract_test.h"
+#include "routed_host_evacuation_test.h"
+#include "routed_speculative_contract_test.h"
+#include "routed_activation_contract_test.h"
 #include "nlohmann/json.hpp"
 #include <algorithm>
 #include <array>
@@ -234,39 +252,7 @@ static void check_interleaved_projections() {
 }
 
 static void check_shared_projection_inputs() {
-    using namespace tyloi;
-    const auto stream = cuda::current_stream().stream();
-    for (int tokens : {1, 2, 3, 4}) {
-        const gg::DenseProjection empty{nullptr, 0, 0, nullptr, GGML_TYPE_Q8_0};
-        gg::matvec_group(&empty, 1, 256, nullptr, nullptr, tokens, false, stream);
-        auto invalid = empty;
-        invalid.rows = 1;
-        bool rejected = false;
-        try { gg::matvec_group(&invalid, 1, 256, nullptr, nullptr, tokens, false, stream); }
-        catch (const std::invalid_argument&) { rejected = true; }
-        require(rejected, "nonempty projection accepted absent backing");
-    }
-    std::vector<GgmlQuantizedTensor> weights;
-    for (auto type : {
-#define TYLOINFER_GGUF_TEST_FORMAT(name) GGML_TYPE_##name,
-            TYLOINFER_GGUF_FORMATS(TYLOINFER_GGUF_TEST_FORMAT)
-#undef TYLOINFER_GGUF_TEST_FORMAT
-        }) {
-        constexpr int columns = 256;
-        const int rows = 7 + static_cast<int>(weights.size() % 3);
-        const auto bytes = cuda::empty({static_cast<std::int64_t>(rows * ggml_row_size(type, columns))},
-            TensorOptions{}.device(kCPU).dtype(kUInt8));
-        for (std::size_t i = 0; i < bytes.nbytes(); ++i)
-            bytes.data_ptr<std::uint8_t>()[i] = (i * 29 + i / 11 + 7) & 63;
-        weights.push_back(packed_weight(type, rows, columns, bytes, true));
-    }
-    for (int rows : {0, 1, 2, 3, 4, 8, 32}) for (auto type : {kFloat16, kFloat32, kBFloat16}) {
-        const auto input = values({1, rows, 256}, type);
-        const auto result = gg::project_group(weights, input);
-        require(result.size() == weights.size(), "shared Q8 group lost a projection");
-        for (std::size_t i = 0; i < weights.size(); ++i)
-            same(result[i], gg::project(weights[i], input), "shared Q8 group changed a mixed-format result");
-    }
+    tyloi::cuda::test::gguf_shared_projection_contract::verify_shared_projection_inputs();
 }
 
 static void check_iq4_mixed_group() {
@@ -357,8 +343,117 @@ int main(int argc,char** argv)try {
         small_window_rms_checks();TYLOINFER_CUDA_CHECK(cudaDeviceSynchronize());ggml_quantize_free();return 0;
     }
     const auto check = argc == 2 ? std::string_view(argv[1]) : std::string_view{};
+    if (check == "--routed-activation-contract") {
+        tyloi::cuda::test::verify_routed_activation_contract();
+        TYLOINFER_CUDA_CHECK(cudaDeviceSynchronize());
+        return 0;
+    }
+    if (check == "--routed-speculative-contract") {
+        tyloi::cuda::test::verify_routed_speculative_contract(tyloi::Device(tyloi::kCUDA, 0));
+        TYLOINFER_CUDA_CHECK(cudaDeviceSynchronize());
+        return 0;
+    }
+    if (check == "--cpu-expert-contract" || check == "--cpu-auto-balance-contract") {
+        if (check == "--cpu-expert-contract") tyloi::cuda::test::verify_gguf_cpu_expert_contract();
+        else tyloi::cuda::test::verify_gguf_cpu_auto_balance_contract();
+        TYLOINFER_CUDA_CHECK(cudaDeviceSynchronize());
+        ggml_quantize_free();
+        return 0;
+    }
+    if (check == "--host-evacuation-contract") {
+        tyloi::cuda::test::verify_routed_host_evacuation(tyloi::Device(tyloi::kCUDA, 0));
+        TYLOINFER_CUDA_CHECK(cudaDeviceSynchronize());
+        return 0;
+    }
+    if (check == "--combined-contract") {
+        tyloi::cuda::test::verify_gguf_combined_contract(executor);
+        TYLOINFER_CUDA_CHECK(cudaDeviceSynchronize());
+        ggml_quantize_free();
+        return 0;
+    }
+    if (check == "--mmq-contract") {
+        tyloi::cuda::test::verify_gguf_mmq_contract(executor);
+        TYLOINFER_CUDA_CHECK(cudaDeviceSynchronize());
+        ggml_quantize_free();
+        return 0;
+    }
+    if (check == "--dense-pairs-contract") {
+        gguf_dense_pairs_test::run_m1_affine_k();
+        gguf_dense_pairs_test::run_aligned_m1();
+        gguf_dense_pairs_test::run_dense_format_pairs();
+        gguf_dense_pairs_test::run_long_dense_pairs();
+        TYLOINFER_CUDA_CHECK(cudaDeviceSynchronize());
+        ggml_quantize_free();
+        return 0;
+    }
+    if (check == "--native-activation-contract") {
+        gguf_storage_test::verify_gguf_native_fused_rms_input();
+        gguf_storage_test::verify_gguf_native_fused_residual_input();
+        gguf_storage_test::verify_gguf_residual_rms_order();
+        gguf_storage_test::verify_gguf_native_fused_hidden_quantization();
+        TYLOINFER_CUDA_CHECK(cudaDeviceSynchronize());
+        ggml_quantize_free();
+        return 0;
+    }
+    if (check == "--normalized-projection-contract") {
+        gguf_storage_test::verify_gguf_weight_packet_preferences();
+        gguf_storage_test::verify_gguf_corrected_normalized_input();
+        TYLOINFER_CUDA_CHECK(cudaDeviceSynchronize());
+        ggml_quantize_free();
+        return 0;
+    }
+    if (check == "--small-f32-projection-check") {
+        tyloi::cuda::test::verify_dense_projection_contract();
+        TYLOINFER_CUDA_CHECK(cudaDeviceSynchronize());
+        return 0;
+    }
+    if (check == "--loader-contract-check") {
+        tyloi::cuda::test::verify_gguf_loader_contract();
+        TYLOINFER_CUDA_CHECK(cudaDeviceSynchronize());
+        ggml_quantize_free();
+        return 0;
+    }
+    if (check == "--quad-storage-check" || check == "--quad-token-vector-check" ||
+            check == "--q2-packed-affine-check" || check == "--quad-decode-check") {
+        if (check == "--quad-storage-check") {
+            std::cout.setf(std::ios::unitbuf);
+            gguf_storage_test::run_quad_compute_storage();
+            gguf_storage_test::run_iq2_fractional_cpu_reference();
+            gguf_storage_test::run_quad_token_vectors();
+            gguf_storage_test::run_q2_packed_affine();
+        } else if (check == "--quad-token-vector-check") gguf_storage_test::run_quad_token_vectors();
+        else if (check == "--q2-packed-affine-check") gguf_storage_test::run_q2_packed_affine();
+        else gguf_storage_test::run_quad_decode_views();
+        TYLOINFER_CUDA_CHECK(cudaDeviceSynchronize());
+        ggml_quantize_free();
+        return 0;
+    }
+    if (check == "--residual-pre-check") {
+        gguf_residual_prepare_test::run_gguf_residual_pre_runtime();
+        TYLOINFER_CUDA_CHECK(cudaDeviceSynchronize());
+        ggml_quantize_free();
+        return 0;
+    }
+    if (argc == 5 && std::string_view(argv[1]) == "--residual-activation-bench") {
+        gguf_residual_prepare_test::run_gguf_residual_activation(
+            std::stoi(argv[2]),std::stoi(argv[3]),std::stoi(argv[4]));
+        TYLOINFER_CUDA_CHECK(cudaDeviceSynchronize());
+        ggml_quantize_free();
+        return 0;
+    }
     if (check == "--prefill-stream-check") {
         check_streamed_projection();
+        ggml_quantize_free();
+        return 0;
+    }
+    if (check == "--prefill-precision-check" || check == "--parallel-projection-check") {
+        if (check == "--prefill-precision-check") {
+            gguf_projection_precision_test::check_prefill_precision();
+        } else {
+            if (!tyloi::cuda::default_context(stream.device_index())->supports_async_allocations()) return 77;
+            gguf_projection_precision_test::check_parallel_projection(executor);
+        }
+        TYLOINFER_CUDA_CHECK(cudaDeviceSynchronize());
         ggml_quantize_free();
         return 0;
     }

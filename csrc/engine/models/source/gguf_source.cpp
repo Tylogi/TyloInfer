@@ -223,7 +223,7 @@ GgufSource::GgufSource(const std::filesystem::path& path,
             if (!meta.contains("general.architecture")) throw std::runtime_error("GGUF has no architecture");
             impl_->arch = meta["general.architecture"].get<std::string>();
             impl_->asset_data[kTokenizerGgufAsset] = source.tokenizer();
-            if (impl_->arch == "qwen35" || impl_->arch == "sensenova_loop" || impl_->arch == "hy_v4_flash") {
+            if (impl_->arch == "qwen35" || impl_->arch == "qwen4exp" || impl_->arch == "sensenova_loop" || impl_->arch == "hy_v4_flash") {
                 primary_nextn = nextn_geometry(meta.at(impl_->arch + ".block_count"),
                     meta.value(impl_->arch + ".nextn_predict_layers", json(0)));
             }
@@ -239,9 +239,7 @@ GgufSource::GgufSource(const std::filesystem::path& path,
             if (!layers.is_null()) nextn = nextn_geometry(source.scalar(prefix + "block_count"), layers);
             nextn_companion = nextn.layers > 0;
             if (nextn_companion) {
-                if (impl_->arch != family ||
-                        nextn.backbone != (companion_arch == "qwen35" ? primary_nextn.backbone
-                            : meta.at("qwen4exp.block_count").get<std::int64_t>()))
+                if (impl_->arch != family || nextn.backbone != primary_nextn.backbone)
                     throw std::runtime_error("Qwen MTP companion backbone differs");
                 const auto validate = [&](std::string_view suffix) {
                     const auto key = prefix + std::string(suffix);
@@ -287,7 +285,6 @@ GgufSource::GgufSource(const std::filesystem::path& path,
             if (predictor_names.size() != names.size())
                 throw std::runtime_error("GGUF MTP companion contains unsupported predictor tensors");
         }
-        const bool loop = primary && impl_->arch == "sensenova_loop";
         auto trellis_state_bits = primary ? json{} : source.scalar("agention.trellis.state_bits");
         if (trellis_state_bits.is_null()) trellis_state_bits = meta.value("agention.trellis.state_bits", json{});
         for (std::int64_t i = 0; i < source.count(); ++i) {
@@ -301,40 +298,53 @@ GgufSource::GgufSource(const std::filesystem::path& path,
             if (raw_predictor) name = predictor_names.at(raw.name);
             else if (predictor) name = *predictor;
             else name = gguf_name(raw.name, impl_->arch);
-            if (loop && !predictor && raw.name.starts_with("blk.")) {
-                const auto dot = raw.name.find('.', 4);
-                const auto suffix = dot == std::string::npos ? std::string{} : raw.name.substr(dot + 1);
-                const bool joint = suffix == "attn_qkv_gate.weight";
-                if (joint || suffix == "ssm_beta_alpha.weight") {
+            const auto add_rows = [&](const std::string& key, std::int64_t begin, std::int64_t count) {
+                const auto type = static_cast<ggml_type>(raw.type);
+                if (shape.size() != 2 || shape[1] <= 0 || shape[1] % ggml_blck_size(type) ||
+                        begin < 0 || count <= 0 || begin > shape[0] || count > shape[0] - begin)
+                    throw std::runtime_error("invalid packed GGUF row slice");
+                const auto row_bytes = ggml_row_size(type, shape[1]);
+                if (!row_bytes || raw.nbytes % row_bytes || raw.nbytes / row_bytes != std::uint64_t(shape[0]))
+                    throw std::runtime_error("packed GGUF row extent differs from payload");
+                auto slice = raw;
+                slice.tensor_offset += begin * row_bytes;
+                slice.nbytes = count * row_bytes;
+                add_record(key, gguf::prepare(slice, key, {count, shape[1]}));
+            };
+            if (impl_->arch == "sensenova_loop" || impl_->arch == "qwen4exp") {
+                const bool joint = name.ends_with(".linear_attention.qkv_gate.weight");
+                if (joint || name.ends_with(".linear_attention.beta_alpha.weight")) {
                     const auto type = static_cast<ggml_type>(raw.type);
-                    const auto heads = meta.at("sensenova_loop.ssm.time_step_rank").get<std::int64_t>();
-                    const auto state = meta.at("sensenova_loop.ssm.state_size").get<std::int64_t>();
-                    const auto keys = meta.at("sensenova_loop.ssm.group_count").get<std::int64_t>();
-                    const auto width = meta.at("sensenova_loop.embedding_length").get<std::int64_t>();
+                    const auto heads = meta.at(impl_->arch + ".ssm.time_step_rank").get<std::int64_t>();
+                    const auto state = meta.at(impl_->arch + ".ssm.state_size").get<std::int64_t>();
+                    const auto keys = meta.at(impl_->arch + ".ssm.group_count").get<std::int64_t>();
+                    const auto width = meta.at(impl_->arch + ".embedding_length").get<std::int64_t>();
                     if (width <= 0 || heads <= 0 || state <= 0 || keys <= 0 || shape.size() != 2 ||
                             shape[1] != width || shape[0] <= 0 || shape[0] % 2 || width % ggml_blck_size(type))
-                        throw std::runtime_error("invalid SenseNova packed GDN geometry");
+                        throw std::runtime_error("invalid packed GDN geometry");
                     const auto half = shape[0] / 2;
                     if (joint ? (half % state || keys >= half / state || heads != half / state - keys)
                               : half != heads)
-                        throw std::runtime_error("SenseNova packed GDN rows differ from metadata");
-                    const auto row_bytes = ggml_row_size(type, width);
-                    if (!row_bytes || raw.nbytes % row_bytes || raw.nbytes / row_bytes != std::uint64_t(shape[0]))
-                        throw std::runtime_error("invalid SenseNova packed GDN payload");
-                    const auto root = "model.block." + raw.name.substr(4, dot - 4) + ".linear_attention.";
+                        throw std::runtime_error("packed GDN rows differ from metadata");
+                    const std::string_view packed_suffix = joint ? "qkv_gate.weight" : "beta_alpha.weight";
+                    const auto root = name.substr(0, name.size() - packed_suffix.size());
                     const auto trailing = joint ? heads * state : heads;
                     const auto leading = shape[0] - trailing;
-                    const auto view = [&](const char* role, std::int64_t begin, std::int64_t count) {
-                        auto slice = raw;
-                        slice.tensor_offset += begin * row_bytes;
-                        slice.nbytes = count * row_bytes;
-                        const auto key = root + role;
-                        add_record(key, gguf::prepare(slice, key, {count, width}));
-                    };
-                    view(joint ? "qkv.weight" : "beta.weight", 0, leading);
-                    view(joint ? "gate.weight" : "alpha.weight", leading, trailing);
+                    add_rows(root + (joint ? "qkv.weight" : "beta.weight"), 0, leading);
+                    add_rows(root + (joint ? "gate.weight" : "alpha.weight"), leading, trailing);
                     continue;
                 }
+            }
+            if (impl_->arch == "qwen4exp" && name.ends_with(".mhc.down_inject.weight")) {
+                const auto streams = meta.at("qwen4exp.hyper_connection.count").get<std::int64_t>();
+                const auto rank = meta.at("qwen4exp.hyper_connection.low_rank").get<std::int64_t>();
+                const auto hidden = meta.at("qwen4exp.embedding_length").get<std::int64_t>();
+                if (streams <= 0 || rank <= 0 || hidden <= 0 || shape != std::vector<std::int64_t>{rank + streams, streams * hidden})
+                    throw std::runtime_error("packed hyper-connection projections differ from metadata");
+                const auto root = name.substr(0, name.size() - std::string_view("down_inject.weight").size());
+                add_rows(root + "pre.down.weight", 0, rank);
+                add_rows(root + "post.inject.weight", rank, streams);
+                continue;
             }
             if (impl_->arch == "hy_v4_flash" && name == "per_layer_token_embd.weight") {
                 const auto width = meta.at("hy_v4_flash.embedding_length_per_layer_input").get<std::int64_t>();
@@ -357,7 +367,7 @@ GgufSource::GgufSource(const std::filesystem::path& path,
             if (engram_rows && meta.value("deepseek41.engram.encoding", std::string{}) != "e4m3_e8m0_32_row264")
                 throw std::runtime_error("unsupported DeepSeek GGUF Engram row encoding");
             auto record = gguf::prepare(raw, name, std::move(shape), engram_rows);
-            if (nextn_companion && companion_arch == "qwen4exp" && name == "predictor.fusion.weight") {
+            if (impl_->arch == "qwen4exp" && name == "predictor.fusion.weight") {
                 auto split = gguf::split_fusion(record, raw.type, meta.at("qwen4exp.embedding_length").get<std::int64_t>(),
                     {"predictor.fusion.embedding.weight", "predictor.fusion.hidden.weight"});
                 for (auto& projection : split) {

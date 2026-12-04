@@ -30,6 +30,8 @@ Tensor restore(models::State& state, const TextSessionState& snapshot, Executor&
         weights::Cache& weights, engine::Budget& budget, models::Mtp* mtp) {
     const TextSessionState held = snapshot;
     std::unique_ptr<models::Restore> target, predictor;
+    const auto dense_checkpoint = weights.dense_bytes_borrowed();
+    std::vector<std::pair<Device, std::size_t>> growth;
     try {
         if (mtp) {
             if (!state.predictor || !state.predictor->belongs_to(*mtp) ||
@@ -44,7 +46,6 @@ Tensor restore(models::State& state, const TextSessionState& snapshot, Executor&
             if (!predictor)
                 throw std::invalid_argument("joint predictor session restore is unsupported");
         }
-        std::vector<std::pair<Device, std::size_t>> growth;
         const auto merge = [&](const auto& values) {
             for (const auto& [device, bytes] : values) {
                 auto found = std::find_if(growth.begin(), growth.end(),
@@ -59,7 +60,7 @@ Tensor restore(models::State& state, const TextSessionState& snapshot, Executor&
         };
         merge(target->growth());
         if (predictor) merge(predictor->growth());
-        budget.reserve(growth);
+        budget.reserve(growth, true);
         drain(executor, weights);
         target->stage();
         if (predictor) predictor->stage();
@@ -77,7 +78,17 @@ Tensor restore(models::State& state, const TextSessionState& snapshot, Executor&
         return hidden;
     } catch (...) {
         const auto error = std::current_exception();
-        try { drain(executor, weights); } catch (...) {}
+        try {
+            drain(executor, weights);
+            predictor.reset();
+            target.reset();
+            if (weights.dense_bytes_borrowed() != dense_checkpoint) {
+                for (const auto& [device, bytes] : growth) {
+                    if (!bytes || !device.is_cuda()) continue;
+                    try { budget.restore_dense(device, 0, dense_checkpoint); } catch (...) {}
+                }
+            }
+        } catch (...) {}
         std::rethrow_exception(error);
     }
 }

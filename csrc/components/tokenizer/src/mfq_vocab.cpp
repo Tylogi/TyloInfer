@@ -2197,7 +2197,8 @@ void mfq_text_vocab::impl::load(mfq_gguf_loader & ml, const mfq_gguf_keys & kv) 
                 pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_QWEN2;
                 clean_spaces = false;
             } else if (
-                    tokenizer_pre == "qwen35") {
+                    tokenizer_pre == "qwen35" ||
+                    tokenizer_pre == "qwen4") {
                 pre_type = TYLOINFER_TEXT_VOCAB_PRE_TYPE_QWEN35;
                 clean_spaces = false;
             } else if (

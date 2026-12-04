@@ -8,6 +8,7 @@
 #include <memory>
 #include <set>
 #include <tuple>
+#include <vector>
 
 namespace tyloi::state::qsa { struct Session; }
 
@@ -35,8 +36,20 @@ public:
     std::size_t prefill_resident_growth_bytes(std::int64_t rows) const;
     // Peak temporary device bytes for an append, including resident encoding storage.
     engine::PrefillWorkspaceBytes prefill_workspace_bytes(std::int64_t rows) const;
+    // Inputs that the QSA caller will allocate after selecting an append tile.
+    // Existing hidden/position/projection tensors are already charged by the
+    // allocator and must be omitted. Preparation buffers expire before append.
+    struct PrefillInputs {
+        std::vector<std::size_t> fixed, per_row;
+        std::vector<std::size_t> preparation_fixed, preparation_per_row;
+        std::vector<std::size_t> pool_fixed, pool_per_block;
+        std::size_t pool_position_axes = 1;
+        bool history_only = false;
+    };
     // Attention scratch follows the live allocator budget independently of FFN.
-    int64_t prefill_rows(int64_t requested) const;
+    int64_t prefill_rows(int64_t requested, const PrefillInputs& inputs = {}) const;
+    // Retain a layer's staged KV only while the next append's inputs still fit.
+    void prepare_prefill_inputs(int64_t rows, const PrefillInputs& inputs);
     void release_prefill_workspace();
     class PrefillScope {
     public:
@@ -57,7 +70,9 @@ public:
     using GraphScratchPlan = std::set<GraphScratchKey>;
     // Prices a pending graph layout already admitted by pending_graph_kind.
     std::vector<std::pair<tyloi::Device,std::size_t>> graph_growth(int64_t tokens,
-        GraphScratchPlan* scratch = nullptr) const;
+        GraphScratchPlan* scratch = nullptr, std::size_t* pinned_bytes = nullptr,
+        std::int64_t attention_rows = -1) const;
+    std::size_t indexer_capture_pinned_bytes(std::int64_t queries, bool allow_mapped) const;
     void append_graph_tensors(int64_t tokens,std::vector<const Tensor*>& tensors) const;
     bool pending_graph_enabled() const;
     void prepare_decode(bool allow_pending_graph=false);

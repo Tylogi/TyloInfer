@@ -3,28 +3,37 @@
 #include "engine/models/source/model_config.h"
 #include "engine/models/common/ffn.h"
 #include "engine/ops/ops.h"
+#include "engine/weights/cache/workspace.h"
 
 #include <memory>
 #include <string>
 #include <string_view>
 #include <stdexcept>
+#include <utility>
 #include <vector>
+
+namespace tyloi::weights { struct Loader; }
 
 namespace tyloi::models {
 
 enum class ExpertProjection { gate, up, gate_up, down };
+enum class DenseFfnRole { target_layer, shared_expert, predictor, auxiliary };
+
+Mlp assemble_mlp(const weights::Loader& weights, Mlp mlp, DenseFfnRole role);
 
 // Canonical parameter relationships are shared; the loader materializes native
 // weights and chooses packing, projection fusion and device placement.
 template <class Loader>
-Mlp load_dense_ffn(Loader& ops, const ModelConfig& config, const std::string& prefix) {
+Mlp load_dense_ffn(Loader& ops, const ModelConfig& config, const std::string& prefix,
+                   DenseFfnRole role) {
+    const weights::Resident resident(weights::Resident::Kind::dense_weight);
     Mlp result;
     const auto down = prefix + "down.weight", gate = prefix + "gate.weight",
                up = prefix + "up.weight";
     result.down() = ops.linear(down);
     result.gate_up() = ops.gate_up({gate, up}, result.down());
     ops.important_neurons(config.hidden_size, config.intermediate_size, result, down, gate, up);
-    return result;
+    return assemble_mlp(ops.weights, std::move(result), role);
 }
 
 template <class Loader>
@@ -142,7 +151,6 @@ void load_full_attention(Block& block, Loader& ops, const ModelConfig& config, i
 struct ParallelConfig;
 struct LayerPlacementConfig;
 namespace tyloi { class ModelSource; }
-namespace tyloi::weights { struct Loader; }
 namespace tyloi::models { struct FullAttention; }
 
 struct TransformerWeightLoader {

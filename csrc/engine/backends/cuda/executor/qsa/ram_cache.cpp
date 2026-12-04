@@ -2,11 +2,13 @@
 #include "components/error.h"
 #include "engine/backends/cuda/kernels/attention/qsa/ram.h"
 #include "engine/backends/cuda/native/context.h"
+#include "engine/backends/cuda/native/dma_batch.h"
 #include "engine/backends/cuda/native/resident_allocations.h"
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/executor/kv/memory.h"
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/backends/cuda/kernels/moe/pipeline.h"
+#include "engine/generation/prefill/budget.h"
 #include "engine/memory/host.h"
 #include "engine/memory/budget.h"
 #include "engine/backends/cpu/native/host_parallel.h"
@@ -23,9 +25,11 @@
 #include <limits>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <thread>
 #include <tuple>
+#include <utility>
 
 namespace tyloi::cuda {
 
@@ -105,6 +109,7 @@ struct PrefillTransfer {
     std::shared_ptr<RamAccount> account;
     std::size_t charge=0,packet_bytes=0;
     std::array<::tyloi::DenseTensor,2> packets,records;
+    std::array<std::vector<qsa::RamKvImagePtr>,2> readers;
     std::array<cudaEvent_t,2> done{};
     ~PrefillTransfer() {
         for(auto event:done)if(event) {
@@ -188,6 +193,9 @@ struct RamWorker {
         if (const auto link=binding.lock()) return link->value;
         return nullptr;
     }
+    void reserve_host_pinning(std::size_t bytes) const {
+        if (auto* budget=host_budget()) budget->reserve_host_pinning(Device(kCUDA,device),bytes);
+    }
     std::size_t collect() {
         std::vector<RamRetirement> ready;
         {
@@ -209,7 +217,15 @@ struct RamWorker {
                 p.owners.clear();publications.push_back(std::move(p));
             }else {check(cudaEventDestroy(p.done));p.done=nullptr;}
         }
-        ready.clear();trim_pinned_pool(pinned_pool);
+        ready.clear();
+        if(prefill_transfer)for(std::size_t slot=0;slot<prefill_transfer->readers.size();++slot) {
+            auto& readers=prefill_transfer->readers[slot];
+            if(readers.empty())continue;
+            const auto status=cudaEventQuery(prefill_transfer->done[slot]);
+            if(status==cudaSuccess)readers.clear();
+            else if(status!=cudaErrorNotReady)check(status);
+        }
+        trim_pinned_pool(pinned_pool);
         return completed;
     }
     RamRetirement publication(std::size_t count,const ::tyloi::TensorOptions& options,bool mapped) {
@@ -269,6 +285,11 @@ struct RamWorker {
         auto previous=urgent_through.load();
         while(previous<through && !urgent_through.compare_exchange_weak(previous,through)){}
     }
+    std::optional<std::size_t> capacity_limit()const {
+        if(ram_limit)return ram_limit;
+        const auto* cap=tyloi::cuda::env_lookup("TYLOINFER_KV_RAM_LIMIT_BYTES");
+        return cap && *cap?std::optional<std::size_t>(setting("TYLOINFER_KV_RAM_LIMIT_BYTES")):std::nullopt;
+    }
     std::size_t reclaim_capacity(std::size_t per_cache) {
         const auto physical=pool_account->physical.load();std::size_t logical=0,count=0;
         {std::lock_guard<std::mutex> lock(mutex);
@@ -276,14 +297,16 @@ struct RamWorker {
                 const auto bytes=a->logical.load();logical+=bytes;
                 count+=bytes || a->target.load() || a->restore_target.load();
             }}
-        const auto overhead=physical>logical?physical-logical:0;
-        const auto maximum=std::numeric_limits<std::size_t>::max();
-        if(!count || per_cache>(maximum-overhead)/count)throw std::overflow_error("QSA RAM protected capacity overflow");
-        const auto target=per_cache*count+overhead;
         const auto free=tyloi::sample_host_memory().headroom();
-        const auto shortage=qsa::ram_kv_reclaim_bytes(free,physical,target);
+        const auto workspace=workspace_bytes.load();
+        const auto shortage=qsa::ram_kv_shared_reclaim_bytes(free,physical,logical,count,
+            workspace,per_cache,capacity_limit());
         auto* budget=host_budget();
-        return budget?budget->reclaim_ram_capacity(shortage):0;
+        const auto released=budget && shortage && *shortage?budget->reclaim_ram_capacity_to(free+*shortage):0;
+        if(tyloi::cuda::env_lookup("TYLOINFER_TRACE_QSA_TQ"))std::fprintf(stderr,
+            "native_qsa_ram_reclaim free=%zu physical=%zu logical=%zu layers=%zu workspace=%zu per_layer=%zu feasible=%d requested=%zu released=%zu\n",
+            free,physical,logical,count,workspace,per_cache,int(bool(shortage)),shortage.value_or(0),released);
+        return released;
     }
     std::size_t last_reservation=0,last_reservation_free=0;
     std::size_t budget() {
@@ -310,23 +333,19 @@ struct RamWorker {
         // capture. Release disposable prefix RAM before quantizing live KV.
         auto* budget=host_budget();
         if(shortage && budget) {
-            budget->reclaim_ram(shortage);
+            budget->reclaim_ram_to(required_free);
             free=tyloi::sample_host_memory().headroom();
             physical=pool_account->physical.load();
         }
         const auto overhead=physical>logical?physical-logical:0;
         const auto maximum=std::numeric_limits<std::size_t>::max();
-        if(target>maximum-overhead)throw std::overflow_error("QSA shared RAM target overflow");
-        auto limit=ram_limit;
-        if(!limit) {
-            const auto* cap=tyloi::cuda::env_lookup("TYLOINFER_KV_RAM_LIMIT_BYTES");
-            if(cap && *cap)limit=setting("TYLOINFER_KV_RAM_LIMIT_BYTES");
-        }
-        if(limit)target=std::min(target,*limit);
-        const auto wanted=target?target+overhead:0;
+        const auto limit=capacity_limit();
+        const auto ceiling=limit.value_or(maximum);
+        const auto wanted=target?overhead+std::min(target,maximum-overhead):0;
+        const auto physical_target=std::min(ceiling,wanted);
         // Only RAM-only layers require expert reclamation. Existing spillable
         // images may exceed that target and must not inflate its reservation.
-        const auto required=wanted?qsa::ram_kv_reclaim_bytes(0,std::min(physical,wanted),wanted):0;
+        const auto required=physical_target?qsa::ram_kv_reclaim_bytes(0,std::min(physical,physical_target),physical_target):0;
         constexpr std::size_t granule=4ULL<<20;
         const auto rounded=required>maximum-(granule-1)?maximum:
             (required+granule-1)/granule*granule;
@@ -337,10 +356,7 @@ struct RamWorker {
         }
         // Pending prefill outputs and descriptor growth must remain possible
         // throughout the chunk, after every background KV maintenance pass.
-        auto total=qsa::ram_kv_budget(free-std::min(free,workspace),physical);
-        if(limit)total=std::min(total,*limit);
-        const auto retained=physical>logical?physical-logical:0;
-        return count && total>retained?(total-retained)/count:0;
+        return qsa::ram_kv_shared_budget(free,physical,logical,count,workspace,limit);
     }
 };
 // One background encoder per serialized model execution stream. Different
@@ -365,6 +381,10 @@ struct RamSlab {
     std::size_t stride=0;
     std::vector<unsigned> free;
     unsigned occupied=0;
+};
+struct RamPinDemand {
+    qsa::RamKvImage layout;
+    std::size_t count=0;
 };
 struct RamPinnedPool:std::enable_shared_from_this<RamPinnedPool> {
     std::mutex mutex;
@@ -404,7 +424,8 @@ struct RamPinnedPool:std::enable_shared_from_this<RamPinnedPool> {
     static std::size_t image_stride(const qsa::MicroblockImage& image) {
         return image_stride(image.key.size(),image.value.size());
     }
-    qsa::RamKvImagePtr reserve_image(const qsa::RamKvImage& image,bool grow,std::size_t* remaining=nullptr) {
+    qsa::RamKvImagePtr reserve_image(const qsa::RamKvImage& image,bool grow,std::size_t* remaining=nullptr,
+            const RamWorker* admission=nullptr) {
         const auto stride=image_stride(image.key_bytes,image.value_bytes);
         const auto key_extent=(image.key_bytes+15)&~std::size_t(15);
         std::shared_ptr<Allocation> owner;std::shared_ptr<qsa::RamKvImage> result;
@@ -415,7 +436,7 @@ struct RamPinnedPool:std::enable_shared_from_this<RamPinnedPool> {
         if(grow)prepare();
         std::shared_ptr<RamSlab> slab;unsigned slot=0;
         {
-            std::lock_guard<std::mutex> lock(mutex);
+            std::unique_lock lock(mutex);
             const auto found=available.find(stride);
             if(!grow && (found==available.end() || found->second.empty()))return {};
             if(!grow)prepare();
@@ -429,6 +450,17 @@ struct RamPinnedPool:std::enable_shared_from_this<RamPinnedPool> {
             }
             auto& list=available[stride];
             cached_empty_slots.try_emplace(stride,0);
+            std::size_t slots=0;
+            if(list.empty()) {
+                const auto ordinary=std::max<std::size_t>(1,(1ULL<<20)/stride);
+                slots=std::max(ordinary,std::min<std::size_t>(pending,qsa::RamPressureConfig{}.quantize_tokens/4));
+                if(admission) {
+                    lock.unlock();
+                    admission->reserve_host_pinning(slots*stride);
+                    // A codec can return or create a slab while admission runs.
+                    lock.lock();
+                }
+            }
             if(!list.empty()) {
                 slab=list.back();
                 if(!slab->occupied)cached_empty_slots[stride]-=slab->free.size();
@@ -440,8 +472,6 @@ struct RamPinnedPool:std::enable_shared_from_this<RamPinnedPool> {
                 auto& total=total_slabs[stride];
                 if(list.capacity()<=total)list.reserve(std::max(total+1,list.capacity()*2));
                 slab=std::make_shared<RamSlab>();slab->stride=stride;
-                const auto ordinary=std::max<std::size_t>(1,(1ULL<<20)/stride);
-                const auto slots=std::max(ordinary,std::min<std::size_t>(pending,qsa::RamPressureConfig{}.quantize_tokens/4));
                 slab->host=::tyloi::cuda::empty({int64_t(slots*stride)},options.device(::tyloi::kCPU).dtype(::tyloi::kUInt8).pinned_memory(true));
                 void* mapped=nullptr;check(cudaHostGetDevicePointer(&mapped,slab->host.data_ptr(),0));slab->mapped=static_cast<std::uint8_t*>(mapped);
                 slab->free.reserve(slots);for(unsigned i=0;i<slots;++i)slab->free.push_back(unsigned(slots-1-i));
@@ -457,18 +487,31 @@ struct RamPinnedPool:std::enable_shared_from_this<RamPinnedPool> {
         result->key_state_bits=image.key_state_bits;result->value_state_bits=image.value_state_bits;
         return result;
     }
-    qsa::RamKvImagePtr allocate(const qsa::MicroblockImage& image,std::size_t* remaining=nullptr) {
+    qsa::RamKvImagePtr allocate(const qsa::MicroblockImage& image,std::size_t* remaining=nullptr,
+            const RamWorker* admission=nullptr) {
         qsa::RamKvImage layout;
         layout.key=image.key.data();layout.value=image.value.data();
         layout.key_bytes=image.key.size();layout.value_bytes=image.value.size();
         layout.key_bits=image.key_bits;layout.value_bits=image.value_bits;
         layout.key_state_bits=image.key_state_bits;layout.value_state_bits=image.value_state_bits;
-        return allocate_view(layout,remaining);
+        return allocate_view(layout,remaining,admission);
     }
-    qsa::RamKvImagePtr allocate_view(const qsa::RamKvImage& image,std::size_t* remaining=nullptr) {
-        auto result=reserve_image(image,true,remaining);
+    qsa::RamKvImagePtr allocate_view(const qsa::RamKvImage& image,std::size_t* remaining=nullptr,
+            const RamWorker* admission=nullptr,bool grow=true) {
+        auto result=reserve_image(image,grow,remaining,admission);
+        if(!result)return {};
         std::memcpy(const_cast<std::uint8_t*>(result->key),image.key,image.key_bytes);
         std::memcpy(const_cast<std::uint8_t*>(result->value),image.value,image.value_bytes);
+        return result;
+    }
+    std::vector<qsa::RamKvImagePtr> codec_slots(const RamPinDemand& demand,const RamWorker* admission) {
+        std::vector<qsa::RamKvImagePtr> result;result.reserve(demand.count);
+        auto remaining=demand.count;
+        while(remaining) {
+            auto slot=reserve_image(demand.layout,admission!=nullptr,&remaining,admission);
+            if(!slot)throw demand;
+            result.push_back(std::move(slot));
+        }
         return result;
     }
     qsa::RamKvImagePtr try_reserve(const qsa::RamKvSnapshotBlock& source) {
@@ -482,11 +525,12 @@ struct RamPinnedPool:std::enable_shared_from_this<RamPinnedPool> {
         // slots, never call a CUDA allocator or trim pinned slabs here.
         return reserve_image(layout,false);
     }
-    std::vector<qsa::RamKvImagePtr> allocate_batch(const std::vector<qsa::MicroblockImage>& images) {
+    std::vector<qsa::RamKvImagePtr> allocate_batch(const std::vector<qsa::MicroblockImage>& images,
+            const RamWorker* admission=nullptr) {
         std::map<std::size_t,std::size_t> remaining;
         for(const auto& image:images)++remaining[image_stride(image)];
         std::vector<qsa::RamKvImagePtr> result;result.reserve(images.size());
-        for(const auto& image:images)result.push_back(allocate(image,&remaining.at(image_stride(image))));
+        for(const auto& image:images)result.push_back(allocate(image,&remaining.at(image_stride(image)),admission));
         return result;
     }
     std::vector<qsa::RamKvRelocation> compact(const std::vector<qsa::RamKvImagePtr>& images,std::size_t goal) {
@@ -635,18 +679,25 @@ std::shared_ptr<StageArena> allocate_stage_arena(int capacity,int count,int quer
     pinned_account->physical.fetch_add(arena->host_bytes);
     return arena;
 }
-using StageKey=std::tuple<int,cudaStream_t,int,int,std::size_t>;
+using StageGeometry=std::tuple<int,cudaStream_t,int,int,std::size_t>;
+using StageKey=std::pair<StageGeometry,int>;
 auto& stage_arenas() {
     static thread_local std::map<StageKey,std::weak_ptr<StageArena>> arenas;
     return arenas;
 }
-std::shared_ptr<StageArena> arena_for(int device,cudaStream_t stream,int capacity,int count,std::size_t stride,const ::tyloi::TensorOptions& options,
+std::shared_ptr<StageArena> existing_stage_arena(const StageGeometry& geometry,int queries) {
+    const auto& arenas=stage_arenas();
+    for(auto it=arenas.lower_bound({geometry,queries});it!=arenas.end() && it->first.first==geometry;++it)
+        if(auto arena=it->second.lock())return arena;
+    return {};
+}
+std::shared_ptr<StageArena> arena_for(int device,cudaStream_t stream,int capacity,int count,std::size_t stride,int queries,
+        const ::tyloi::TensorOptions& options,
         const std::shared_ptr<RamAccount>& pinned_account) {
-    auto& weak=stage_arenas()[{device,stream,capacity,count,stride}];auto arena=weak.lock();
-    if(!arena) {
-        arena=allocate_stage_arena(capacity,count,max_stage_queries,stride,options,pinned_account,true);
-        weak=arena;
-    }
+    const StageGeometry geometry{device,stream,capacity,count,stride};
+    if(auto arena=existing_stage_arena(geometry,queries))return arena;
+    auto arena=allocate_stage_arena(capacity,count,queries,stride,options,pinned_account,true);
+    stage_arenas()[{geometry,queries}]=arena;
     return arena;
 }
 }
@@ -704,9 +755,18 @@ struct QsaRamCache::Impl {
     std::shared_ptr<RamWorker> worker;
     std::shared_ptr<RamAccount> account=std::make_shared<RamAccount>();
     std::shared_ptr<RamPinnedPool> pool;
-    std::unique_ptr<qsa::RamKvStore> store;
+    std::shared_ptr<qsa::RamKvStore> store;
     std::future<void> maintenance;
     std::uint64_t maintenance_sequence=0;
+    struct CodecSlots {
+        RamPinDemand demand;
+        std::vector<qsa::RamKvImagePtr> images;
+    };
+    struct MaintenanceTarget {
+        std::size_t target,physical;
+        bool pressure;
+    };
+    bool maintenance_needs_slots=false;
     std::atomic<std::size_t> required_capacity{0};
     ::tyloi::DenseTensor sources,live,cache_slots,cache_locks,cache_frame,cache_payload;
     qsa::RamStageCache gpu_cache;
@@ -717,6 +777,7 @@ struct QsaRamCache::Impl {
     ::tyloi::DenseTensor cache_parameters;
     std::uint64_t publication_revision=0,prepared_revision=0;
     std::shared_ptr<StageArena> arena;
+    int declined_decode_queries=0;
     std::shared_ptr<StageArena> prefill_arena;
     cudaStream_t prefill_arena_stream=nullptr;
     std::uint64_t graph_epoch=0;
@@ -752,11 +813,14 @@ struct QsaRamCache::Impl {
             tyloi::cache::QsaKvStoreConfig disk;disk.directory=directory;disk.buffer_bytes=disk.budget_bytes=1ULL<<20;
             config.session_ssd=std::make_shared<tyloi::cache::QsaKvStore>(disk);
         }
-        store=std::make_unique<qsa::RamKvStore>(config,[this](const auto& image){return pool->allocate(image);},
+        store=std::make_shared<qsa::RamKvStore>(config,[this](const auto& image){return pool->allocate(image);},
             [this](const auto& images,auto tier){return convert(images,tier);},
             [this](const auto& changes){queue(changes);},
             [this](const auto& image){
-                auto result=pool->allocate_view(image);
+                // Optional promotion can run while a window still protects
+                // host registration. An SSD hit needs no new resident slab.
+                auto result=pool->allocate_view(image,nullptr,nullptr,false);
+                if(!result)return result;
                 static thread_local bool reported=false;
                 if(!reported && tyloi::cuda::env_lookup("TYLOINFER_TRACE_QSA_TQ")) {
                     reported=true;std::fprintf(stderr,
@@ -819,16 +883,39 @@ struct QsaRamCache::Impl {
         result.sets=int(cache_locks.numel());return result;
     }
     ~Impl() {
-        try {wait();}catch(...){}
+        try {collect_maintenance(true);}catch(...){}
         (void)cudaStreamSynchronize(mfq_current_cuda_stream());
         if(shared_cache && *shared_cache_stream!=mfq_current_cuda_stream())
             (void)cudaStreamSynchronize(*shared_cache_stream);
         try {worker->collect();}catch(...){}
     }
-    std::vector<qsa::RamKvImagePtr> convert(const std::vector<qsa::RamKvImagePtr>& input,qsa::RamKvTier tier) {
-        check(cudaSetDevice(device));std::vector<qsa::RamKvImagePtr> result(input.size());
+    RamPinDemand codec_demand(std::size_t count,qsa::RamKvTier tier)const {
+        RamPinDemand demand{{},count};
+        demand.layout.key_bytes=demand.layout.value_bytes=tier==qsa::RamKvTier::Affine8?affine_bytes:tq4_bytes(rows);
+        return demand;
+    }
+    std::vector<qsa::RamKvImagePtr> convert(const std::vector<qsa::RamKvImagePtr>& input,qsa::RamKvTier tier,
+            const RamWorker* admission=nullptr,CodecSlots* prepared=nullptr) {
+        check(cudaSetDevice(device));
+        const auto demand=codec_demand(input.size(),tier);
+        std::vector<qsa::RamKvImagePtr> result;
+        if(prepared) {
+            if(prepared->images.size()==input.size() && prepared->demand.layout.key_bytes==demand.layout.key_bytes)
+                result=std::move(prepared->images);
+            else prepared->images.clear();
+        }
+        if(result.empty())result=pool->codec_slots(demand,admission);
+        const auto copy_into=[](const qsa::RamKvImagePtr& destination,const qsa::MicroblockImage& image) {
+            auto output=std::const_pointer_cast<qsa::RamKvImage>(destination);
+            if(image.key.size()>output->key_bytes || image.value.size()>output->value_bytes)
+                throw std::logic_error("QSA codec output exceeded its prepared slot");
+            std::memcpy(const_cast<std::uint8_t*>(output->key),image.key.data(),image.key.size());
+            std::memcpy(const_cast<std::uint8_t*>(output->value),image.value.data(),image.value.size());
+            output->key_bytes=image.key.size();output->value_bytes=image.value.size();
+            output->key_bits=image.key_bits;output->value_bits=image.value_bits;
+            output->key_state_bits=image.key_state_bits;output->value_state_bits=image.value_state_bits;
+        };
         if(tier==qsa::RamKvTier::Affine8) {
-            std::size_t remaining=input.size();
             const auto running=worker->running_job.load();
             const bool urgent=foreground_codec.load() || (running && running<=worker->urgent_through.load());
             const auto cpus=std::max(1u,std::thread::hardware_concurrency());
@@ -839,13 +926,15 @@ struct QsaRamCache::Impl {
                     std::fprintf(stderr,"native_qsa_ram_affine actual_match=1 threads=%d urgent=%d shared_pinned_pool=1\n",threads,int(urgent));}
             }
             worker->cpu_codecs.run(0,std::int64_t(input.size()),1,threads,[&](auto first,auto last){check(cudaSetDevice(device));for(auto i=first;i<last;++i) {
-                qsa::CpuTqBlockFitter fitter(copy(*input[i]),rows,1);result[i]=pool->allocate(fitter.image({8,8}),&remaining);
+                qsa::CpuTqBlockFitter fitter(copy(*input[i]),rows,1);
+                const auto encoded=fitter.image({8,8});
+                copy_into(result[i],encoded);
             }});
         }else {
             std::vector<qsa::MicroblockImage> source;source.reserve(input.size());for(const auto& image:input)source.push_back(copy(*image));
             const auto images=encode(source,std::vector<qsa::Precision>(input.size(),{4,4}));
             if(images.size()!=input.size())throw std::runtime_error("QSA RAM GPU codec changed block count");
-            result=pool->allocate_batch(images);
+            for(std::size_t i=0;i<images.size();++i)copy_into(result[i],images[i]);
         }
         return result;
     }
@@ -996,8 +1085,8 @@ struct QsaRamCache::Impl {
             // The ready flag releases the GPU before LRU work. Keep that work
             // off the host data-service thread and join it before admission.
             // Pending descriptor publications retain replaced RAM images.
-            lease_job=s.worker->submit([this,selected=std::move(ids.ids),epoch] {
-                leases=owner->store->lease(selected,epoch);
+            lease_job=s.worker->submit([this,store=s.store,selected=std::move(ids.ids),epoch] {
+                leases=store->lease(selected,epoch);
             },lease_sequence);
         }
         void finish() {
@@ -1023,6 +1112,74 @@ struct QsaRamCache::Impl {
     void update_account() {
         const auto stats=store->stats();account->logical.store(stats.ram_bytes);
         account->target.store(target(stats.resident_target_bytes));
+    }
+    bool can_admit_codec_pinning()const {
+        if(DecodeWindow::recording())return false;
+        cudaStreamCaptureStatus capture;
+        check(cudaStreamIsCapturing(mfq_current_cuda_stream(),&capture));
+        return capture==cudaStreamCaptureStatusNone;
+    }
+    CodecSlots prepare_codec_slots(const RamPinDemand& demand) {
+        return {demand,pool->codec_slots(demand,worker.get())};
+    }
+    std::optional<CodecSlots> prepare_observed_slots(const RamPinDemand& demand,const MaintenanceTarget& current) {
+        try{return prepare_codec_slots(demand);}
+        catch(const MfqResourceExhausted&){
+            if(store->stats().ram_bytes>current.physical)throw;
+            return std::nullopt;
+        }
+    }
+    std::optional<MaintenanceTarget> observed_target() {
+        const auto physical=budget();sampled_budget=physical;budget_sampled=true;
+        auto target=physical;const auto usage=store->stats();
+        const bool pressure=usage.ram_bytes>physical;
+        if(pressure)target=maintenance_budget(physical);
+        if(!pressure && adaptive_precision && bits==4 && usage.tokens[1]>=2048) {
+            // Keep a partial batch of fresh Affine8 images off the serial decode
+            // path. Fit only complete 2048-token batches in optional maintenance.
+            const auto saving=512*(2*affine_bytes-2*tq4_bytes(rows));
+            target=usage.ram_bytes-saving;
+        }
+        if(usage.ram_bytes<=target)return std::nullopt;
+        return MaintenanceTarget{target,physical,pressure};
+    }
+    qsa::RamPressurePlan maintain(std::size_t budget,bool allow_ssd,CodecSlots& slots) {
+        return store->maintain(budget,allow_ssd,[&](const auto& input,qsa::RamKvTier tier) {
+            return convert(input,tier,nullptr,&slots);
+        });
+    }
+    qsa::RamPressurePlan maintain_foreground(std::size_t budget,bool allow_ssd) {
+        CodecSlots slots;
+        for(;;) {
+            try{return maintain(budget,allow_ssd,slots);}
+            catch(const RamPinDemand& demand){slots=prepare_codec_slots(demand);}
+        }
+    }
+    void collect_maintenance(bool wait_for_work) {
+        if(!maintenance.valid())return;
+        if(maintenance.wait_for(std::chrono::seconds(0))!=std::future_status::ready) {
+            if(!wait_for_work)return;
+            worker->prioritize(maintenance_sequence);
+        }
+        try{maintenance.get();}
+        catch(const RamPinDemand&){maintenance_needs_slots=true;}
+    }
+    void maintain_observed(std::size_t target,std::size_t physical,bool pressure,CodecSlots& slots) {
+        worker->release_readers();
+        auto result=maintain(target,false,slots);
+        // Retry only after releasing completed GPU readers. External readers
+        // keep their independent leases and their old K/V images.
+        while(result.needs_readers && worker->release_readers())result=maintain(target,false,slots);
+        if(!pressure && store->stats().ram_bytes>physical)result=maintain(physical,false,slots);
+        const auto stats=store->stats();update_account();
+        if(tyloi::cuda::env_lookup("TYLOINFER_TRACE_QSA_TQ")) {
+            std::fprintf(stderr,"qsa_ram_pressure actual_match=1 budget_bytes=%zu ram_bytes=%zu pooled_pinned_bytes=%zu fp16_tokens=%llu affine8_tokens=%llu tq4_tokens=%llu ssd_tokens=%llu quantized=%llu spilled=%llu maintenance_budget=%zu\n",
+                physical,stats.ram_bytes,pool->account->physical.load(),static_cast<unsigned long long>(stats.tokens[0]),
+                static_cast<unsigned long long>(stats.tokens[1]),static_cast<unsigned long long>(stats.tokens[2]),
+                static_cast<unsigned long long>(stats.tokens[3]),static_cast<unsigned long long>(stats.quantized_blocks),
+                static_cast<unsigned long long>(stats.spilled_blocks),target);
+        }
+        if(stats.ram_bytes>physical)required_capacity.store(stats.ram_bytes);
     }
     std::size_t compacted_physical=0,compacted_logical=0;
     void resolve_capacity() {
@@ -1068,20 +1225,26 @@ struct QsaRamCache::Impl {
                 compacted_physical=worker->pool_account->physical.load();compacted_logical=logical;
             }
             if(needed<=after) {sampled_budget=after;budget_sampled=true;return;}
-            store->maintain(maintenance_budget(after),false);update_account();retire();
+            maintain_foreground(maintenance_budget(after),false);update_account();retire();
             needed=store->stats().ram_bytes;after=budget();
             // Explicit per-layer caps cannot borrow optional expert RAM.
             const auto cap=setting("TYLOINFER_QSA_RAM_BUDGET_BYTES");
-            if(needed>after && !ssd_enabled && (!cap || after<cap)) {
+            if(needed>after && !ssd_enabled && (!cap || needed<=cap)) {
                 released=worker->reclaim_capacity(target(needed));after=budget();
             }
             if(needed>after) {
                 // Spill cold KV before displacing RAM experts. RAM-only
                 // configurations instead reclaim capacity or report exhaustion.
-                const auto result=store->maintain(maintenance_budget(after),ssd_enabled);update_account();
-                if(!result.fits() && !result.needs_readers)throw std::runtime_error(ssd_enabled?
-                    "QSA RAM cannot hold the protected high-precision KV tiers; reduce the context":
-                    "QSA RAM KV exhausted; enable session SSD KV or reduce the context");
+                const auto result=maintain_foreground(maintenance_budget(after),ssd_enabled);update_account();
+                if(!result.fits() && !result.needs_readers) {
+                    if(tyloi::cuda::env_lookup("TYLOINFER_TRACE_QSA_TQ"))std::fprintf(stderr,
+                        "native_qsa_ram_capacity_failure needed=%zu budget=%zu physical=%zu workspace=%zu released=%zu free=%zu\n",
+                        needed,after,worker->pool_account->physical.load(),worker->workspace_bytes.load(),released,
+                        tyloi::sample_host_memory().headroom());
+                    throw std::runtime_error(ssd_enabled?
+                        "QSA RAM cannot hold the protected high-precision KV tiers; reduce the context":
+                        "QSA RAM KV exhausted; enable session SSD KV or reduce the context");
+                }
             }
         }
         sampled_budget=after;budget_sampled=true;
@@ -1090,10 +1253,22 @@ struct QsaRamCache::Impl {
             needed,before,after,released);
     }
     void wait(){
-        if(maintenance.valid()) {
-            if(maintenance.wait_for(std::chrono::seconds(0))!=std::future_status::ready)
-                worker->prioritize(maintenance_sequence);
-            maintenance.get();
+        collect_maintenance(true);
+        if(maintenance_needs_slots && can_admit_codec_pinning()) {
+            maintenance_needs_slots=false;
+            if(const auto current=observed_target()) {
+                CodecSlots slots;
+                RamForegroundCodec foreground(foreground_codec);
+                for(;;) {
+                    try{maintain_observed(current->target,current->physical,current->pressure,slots);break;}
+                    catch(const RamPinDemand& demand){
+                        update_account();
+                        auto prepared=prepare_observed_slots(demand,*current);
+                        if(!prepared)break;
+                        slots=std::move(*prepared);
+                    }
+                }
+            }
         }
         resolve_capacity();
     }
@@ -1116,7 +1291,7 @@ struct QsaRamCache::Impl {
         result.key_bytes=std::uint32_t(image->key_bytes);result.value_bytes=std::uint32_t(image->value_bytes);return result;
     }
     void drain() {
-        if(maintenance.valid() && maintenance.wait_for(std::chrono::seconds(0))==std::future_status::ready)maintenance.get();
+        collect_maintenance(false);
         worker->collect();
         Pending p;
         {std::lock_guard<std::mutex> lock(queue_mutex);p.owners.swap(queued);}
@@ -1171,6 +1346,9 @@ QsaRamCache::~QsaRamCache(){
 }
 std::shared_ptr<void> QsaRamCache::hold_workspace(std::size_t bytes) {
     return hold_worker_workspace(impl_->worker,bytes);
+}
+void QsaRamCache::reserve_prefill_pinning(std::size_t bytes) const {
+    impl_->worker->reserve_host_pinning(bytes);
 }
 const void* QsaRamCache::workspace_pool()const noexcept{return impl_->worker.get();}
 QsaRamCache::WorkspaceProgress QsaRamCache::reclaim_shared_workspace() {
@@ -1233,8 +1411,37 @@ void QsaRamCache::prepare_workspace(std::span<QsaRamCache* const> pools,std::siz
         retried=!progress;previous=current;
     }
 }
-void QsaRamCache::prepare() {
-    auto& s=*impl_;if(!s.arena)s.arena=arena_for(s.device,mfq_current_cuda_stream(),s.capacity,s.count,2*s.fp16_bytes,s.options,s.worker->pool_account);
+int QsaRamCache::maximum_decode_queries() noexcept { return max_stage_queries; }
+int QsaRamCache::decode_stage_capacity() const noexcept {
+    return impl_->arena ? impl_->arena->queries : 0;
+}
+bool QsaRamCache::can_reserve_decode_stage(int queries) const noexcept {
+    return queries > std::max(decode_stage_capacity(), impl_->declined_decode_queries);
+}
+void QsaRamCache::decline_decode_stage_reservation(int queries) noexcept {
+    impl_->declined_decode_queries = std::max(impl_->declined_decode_queries, queries);
+}
+void QsaRamCache::prepare_decode_stage(int queries, bool require_mapped_selection) {
+    if(queries<1 || queries>max_stage_queries)throw std::invalid_argument("Invalid QSA decode staging query count");
+    auto& s=*impl_;
+    const auto check_selection=[&](const StageArena& arena) {
+        if(require_mapped_selection && (!arena.mapped_missing || !arena.mapped_selected))
+            throw MfqResourceExhausted("QSA SSD graph could not map its selection buffers");
+    };
+    if(s.arena && s.arena->queries>=queries) {
+        check_selection(*s.arena);
+        return;
+    }
+    const MfqCudaGuard guard(s.device);
+    auto candidate=arena_for(s.device,mfq_current_cuda_stream(),s.capacity,s.count,2*s.fp16_bytes,queries,
+        s.options,s.worker->pool_account);
+    // A failed mapping must leave the previously prepared graph arena intact.
+    check_selection(*candidate);
+    s.arena=std::move(candidate);
+}
+void QsaRamCache::prepare(int queries) {
+    prepare_decode_stage(queries);
+    auto& s=*impl_;
     s.drain();s.configure_cache(s.store->stats().tokens[3]!=0);
     s.prepared_revision=s.publication_revision;
 }
@@ -1300,30 +1507,43 @@ void QsaRamCache::activate_graph_cache(const std::shared_ptr<KvMemoryManager>& m
         std::fprintf(stderr, "native_qsa_shared_vram_cache bind=complete owner=%llu\n",
             static_cast<unsigned long long>(layout.owner));
 }
-std::pair<std::size_t,std::size_t> QsaRamCache::graph_growth(std::span<QsaRamCache* const> caches, bool host_tasks) {
-    const auto stream=mfq_current_cuda_stream();
-    const auto& arenas=stage_arenas();
+std::pair<std::size_t,std::size_t> QsaRamCache::graph_growth(std::span<QsaRamCache* const> caches,
+        std::span<QsaRamCache* const> host_tasks,
+        int queries,std::vector<std::shared_ptr<void>>* reused_stages,std::size_t* pinned_bytes) {
+    if(queries<1 || queries>max_stage_queries)throw std::invalid_argument("Invalid QSA graph staging query count");
     std::set<StageKey> pending, pending_ssd;
-    std::size_t gpu=0,host=0;
-    for(const auto* cache:caches) {
+    std::set<const StageArena*> bound_ssd;
+    std::size_t gpu=0,host=0,pinned=0;
+    for(auto* cache:caches) {
         const auto& s=*cache->impl_;
-        const StageKey key{s.device,stream,s.capacity,s.count,2*s.fp16_bytes};
-        const auto existing=arenas.find(key);
-        const auto arena=s.arena ? s.arena :
-            (existing!=arenas.end() ? existing->second.lock() : std::shared_ptr<StageArena>{});
-        const auto selected=std::size_t(8)*s.count;
+        const StageGeometry geometry{s.device,current_stream(s.device).stream(),s.capacity,s.count,2*s.fp16_bytes};
+        const StageKey key{geometry,queries};
+        const bool prepared=s.arena && s.arena->queries>=queries;
+        const auto arena=prepared ? s.arena : existing_stage_arena(geometry,queries);
+        // Admission may retire the request or graph that currently owns this
+        // shared arena. Keep the reused allocation charged across that boundary.
+        if(arena && !prepared && reused_stages &&
+                std::ranges::none_of(*reused_stages,[&](const auto& stage){return stage.get()==arena.get();}))
+            reused_stages->push_back(arena);
+        const auto selected=std::size_t(arena ? arena->queries : queries)*s.count;
         if(!arena && pending.insert(key).second) {
             const auto missing=(1+selected)*sizeof(std::int32_t);
             gpu+=selected*2*s.fp16_bytes+std::size_t(s.capacity)*sizeof(std::int32_t)+missing+selected*sizeof(qsa::TqBlockView);
-            host+=missing+2*selected*sizeof(qsa::SelectedBlock);
+            const auto export_bytes=missing+selected*sizeof(qsa::SelectedBlock);
+            pinned+=export_bytes;
+            host+=export_bytes+selected*sizeof(qsa::SelectedBlock);
         }
-        if(host_tasks && (!arena || !arena->ssd) && pending_ssd.insert(key).second) {
+        if(std::ranges::find(host_tasks,cache)!=host_tasks.end() &&
+                (arena ? !arena->ssd && bound_ssd.insert(arena.get()).second : pending_ssd.insert(key).second)) {
             const auto stride=arena ? arena->stride : 2*s.fp16_bytes;
             const auto descriptors=selected*sizeof(qsa::RamBlockView);
-            host+=selected*(stride+sizeof(std::int32_t))+descriptors;
+            const auto bytes=selected*(stride+sizeof(std::int32_t))+descriptors;
+            pinned+=bytes;
+            host+=bytes;
             gpu+=descriptors+sizeof(std::int32_t);
         }
     }
+    if(pinned_bytes)*pinned_bytes=pinned;
     return {gpu,host};
 }
 void QsaRamCache::append_graph_tensors(std::vector<const Tensor*>& tensors) const {
@@ -1340,11 +1560,22 @@ QsaRamCache::Tensor QsaRamCache::prepared_views()const {
     if(!impl_->arena)throw std::logic_error("QSA RAM staging arena was not prepared");
     return impl_->arena->views;
 }
+std::shared_ptr<void> QsaRamCache::prepared_stage_owner() const {
+    if(!impl_->arena)throw std::logic_error("QSA RAM staging arena was not prepared");
+    return impl_->arena;
+}
 std::optional<QsaRamPrefillStage> QsaRamCache::stage_prefill(std::size_t blocks,std::size_t reserve_blocks,
-        const QsaRamPrefillStage* previous,std::size_t next_resident_bytes) {
+        const QsaRamPrefillStage* previous,std::size_t next_resident_bytes,
+        std::span<const std::int32_t> selected) {
     auto& s=*impl_;if(!blocks)return {};
+    const bool sparse=!selected.empty();
+    const auto records=sparse?selected.size():blocks;
     const auto capacity=std::size_t(s.capacity);
     if(blocks>capacity)throw std::out_of_range("QSA prefill staging exceeds cache capacity");
+    if(sparse && (previous || reserve_blocks || selected.front()<0 || std::size_t(selected.back())>=blocks ||
+            !std::is_sorted(selected.begin(),selected.end()) ||
+            std::adjacent_find(selected.begin(),selected.end())!=selected.end()))
+        throw std::invalid_argument("Invalid QSA prefill block union");
     reserve_blocks=std::min(reserve_blocks,capacity);
     const MfqCudaGuard device(s.device);
     const auto current=current_stream(s.device);
@@ -1354,9 +1585,11 @@ std::optional<QsaRamPrefillStage> QsaRamCache::stage_prefill(std::size_t blocks,
     const auto first_block=previous?previous->blocks:0;
     if(first_block>blocks)return {};
     const auto previous_bytes=previous?previous->used_bytes:0;
-    constexpr auto maximum_io_records=(1ULL<<20)/sizeof(qsa::RamKvReadInto);
-    const auto io_bytes=first_block<blocks?qsa::RamKvStore::sequential_read_workspace(
-        std::min(blocks-first_block,std::size_t(maximum_io_records))):0;
+    constexpr std::size_t io_records=(1ULL<<20)/sizeof(qsa::RamKvReadInto);
+    constexpr auto record_capacity=io_records*sizeof(qsa::TqBlockView);
+    const auto maximum_records=sparse?record_capacity/sizeof(qsa::IndexedTqBlockView):io_records;
+    const auto io_bytes=first_block<records?qsa::RamKvStore::sequential_read_workspace(
+        std::min(records-first_block,std::size_t(maximum_records))):0;
     const auto io_reservation=hold_worker_workspace(s.worker,io_bytes);
     if(tyloi::sample_host_memory().available_host_bytes()<io_bytes) {
         const std::array<QsaRamCache*,1> pools{this};prepare_workspace(pools,io_bytes);
@@ -1368,7 +1601,11 @@ std::optional<QsaRamPrefillStage> QsaRamCache::stage_prefill(std::size_t blocks,
     std::vector<qsa::RamKvSnapshotBlock> added;
     const std::vector<qsa::RamKvSnapshotBlock>* sources=nullptr;
     std::shared_ptr<qsa::RamKvSnapshot> snapshot;
-    if(previous) {
+    if(sparse) {
+        added.reserve(records);
+        for(auto id:selected)added.push_back(s.store->source(std::size_t(id)));
+        sources=&added;
+    } else if(previous) {
         const auto prior_payload=previous->payload.weak_storage_owner().lock();
         const auto prior_views=previous->views.weak_storage_owner().lock();
         const auto& progress=s.prefill;
@@ -1398,25 +1635,32 @@ std::optional<QsaRamPrefillStage> QsaRamCache::stage_prefill(std::size_t blocks,
         if(count>std::size_t(INT64_MAX)-bytes)throw std::overflow_error("Prefill KV layer overflows");
         bytes+=count;largest=std::max(largest,count);
     }
+    const auto context=default_context(s.device);
+    const auto headroom=[&] {
+        return engine::prefill_budget_add(context->available_memory(),context->reusable_workspace_bytes());
+    };
     QsaRamPrefillStage result;
+    Tensor indexed_records;
+    const auto indexed_bytes=sparse?std::min(records,std::size_t(maximum_records))*sizeof(qsa::IndexedTqBlockView):0;
     if(previous) {
         if(bytes>previous->payload.nbytes())return {};
+        if(headroom()<next_resident_bytes)return {};
         result=*previous;
     } else {
-        auto context=default_context(s.device);
-        const auto available=context->available_memory();
-        const auto base_rows = reserve_blocks ? live_rows : capacity;
+        const auto available=headroom();
+        if(available<next_resident_bytes)return {};
+        const auto ordinary=available-next_resident_bytes;
+        const auto base_rows = reserve_blocks || sparse ? live_rows : capacity;
         const auto fits=[&](std::size_t payload,std::size_t rows,std::size_t ordinary) {
-            return context->workspace_allocations_fit({payload,rows*sizeof(qsa::TqBlockView)},ordinary,stream);
+            return context->workspace_allocations_fit({payload,rows*sizeof(qsa::TqBlockView),indexed_bytes},ordinary,stream);
         };
-        if (!fits(bytes, base_rows, available)) return {};
+        if (!fits(bytes, base_rows, ordinary)) return {};
         const auto canonical = s.bits == 16 ? s.fp16_bytes :
             s.bits == 4 && !s.adaptive_precision ? tq4_bytes(s.rows) : s.affine_bytes;
         const auto extent = std::max(largest, RamPinnedPool::image_stride(canonical, canonical));
         std::size_t extra = 0;
         if (reserve_blocks > blocks) {
             auto upper = std::min(reserve_blocks - blocks, (std::size_t(INT64_MAX) - bytes) / extent);
-            const auto ordinary = available - std::min(available, next_resident_bytes);
             while (extra < upper) {
                 const auto candidate = extra + (upper - extra + 1) / 2;
                 if (fits(bytes + candidate * extent, std::min(live_rows + candidate, capacity), ordinary))
@@ -1430,33 +1674,37 @@ std::optional<QsaRamPrefillStage> QsaRamCache::stage_prefill(std::size_t blocks,
                 // Create descriptors before the larger allocation consumes new pool pages.
                 const auto table_rows = std::min(base_rows + extra, capacity);
                 result.views = ::tyloi::cuda::empty({int64_t(table_rows), s.live.size(1)}, storage);
+                if(indexed_bytes)indexed_records=::tyloi::cuda::empty({int64_t(indexed_bytes)},storage);
                 result.payload = ::tyloi::cuda::empty({int64_t(bytes + extra * extent)}, storage);
                 const auto limit = context->memory_stats().limit;
-                if (!extra || !limit || context->resident_memory_usage() <= limit) break;
+                if ((!limit || context->resident_memory_usage() <= limit) &&
+                        headroom() >= next_resident_bytes) break;
             } catch (const MfqResourceExhausted&) {
-                if (!extra) return {};
                 (void)cudaGetLastError();
             }
             // Discard only unsubmitted optional allocations. Pool rounding
             // can make a logically fitting extension exceed the process limit.
             result = {};
+            if (!extra) return {};
             extra /= 2;
             context->reclaim_idle_memory();
         }
     }
-    constexpr auto maximum_records=(1ULL<<20)/sizeof(qsa::RamKvReadInto);
     const auto packet_bytes=std::max(largest,std::size_t(8ULL<<20));
     auto& retained=s.worker->prefill_transfer;
-    if(first_block<blocks && (!retained || retained->packet_bytes<packet_bytes)) {
+    if(first_block<records && (!retained || retained->packet_bytes<packet_bytes)) {
+        constexpr int slots=2;
+        const auto slot_bytes=engine::prefill_budget_add(packet_bytes,record_capacity);
+        reserve_prefill_pinning(engine::prefill_budget_add(slot_bytes,slot_bytes));
         if(retained)for(auto event:retained->done)if(event)check(cudaEventSynchronize(event));
         auto next=std::make_shared<PrefillTransfer>();next->account=s.worker->pool_account;
         next->packet_bytes=packet_bytes;
         const auto cpu=s.options.device(::tyloi::kCPU).dtype(::tyloi::kUInt8).pinned_memory(true);
-        for(int slot=0;slot<2;++slot) {
+        for(int slot=0;slot<slots;++slot) {
             next->packets[slot]=::tyloi::cuda::empty({int64_t(packet_bytes)},cpu);
-            next->records[slot]=::tyloi::cuda::empty({int64_t(maximum_records*sizeof(qsa::TqBlockView))},cpu);
+            next->records[slot]=::tyloi::cuda::empty({int64_t(record_capacity)},cpu);
         }
-        for(int slot=0;slot<2;++slot)next->charge+=next->packets[slot].nbytes()+next->records[slot].nbytes();
+        for(int slot=0;slot<slots;++slot)next->charge+=next->packets[slot].nbytes()+next->records[slot].nbytes();
         next->account->physical.fetch_add(next->charge);retained=std::move(next);
     }
     // All layers on this model stream share the ring. Each slot's event
@@ -1464,10 +1712,13 @@ std::optional<QsaRamPrefillStage> QsaRamCache::stage_prefill(std::size_t blocks,
     const auto host=retained;
     result.payload.record_stream(reinterpret_cast<std::uintptr_t>(stream),current.lifetime());
     result.views.record_stream(reinterpret_cast<std::uintptr_t>(stream),current.lifetime());
+    if(indexed_records.defined())indexed_records.record_stream(reinterpret_cast<std::uintptr_t>(stream),current.lifetime());
     constexpr int ring=2;
-    std::size_t first=first_block,offset=previous_bytes,turn=0;bool submitted=false;
+    const bool native_batch=sparse && stream && NativeDmaBatch::available();
+    std::size_t first=first_block,offset=previous_bytes,turn=0,direct_bytes=0,native_ranges=0;
+    bool submitted=false;
     try {
-        if(!previous && !reserve_blocks) {
+        if(!previous && !reserve_blocks && !sparse) {
             check(cudaMemcpyAsync(result.views.data_ptr(),s.live.data_ptr(),s.live.nbytes(),cudaMemcpyDefault,stream));
             submitted=true;
         } else if(live_rows>blocks) {
@@ -1475,15 +1726,37 @@ std::optional<QsaRamPrefillStage> QsaRamCache::stage_prefill(std::size_t blocks,
                 s.live.data_ptr<qsa::TqBlockView>()+blocks,sizeof(qsa::TqBlockView),cudaMemcpyDefault,stream));
             submitted=true;
         }
-        while(first<blocks) {
+        while(first<records) {
             const auto slot=turn++%ring;
             if(host->done[slot])check(cudaEventSynchronize(host->done[slot]));
-            auto* records=host->records[slot].data_ptr<qsa::TqBlockView>();
+            auto& readers=host->readers[slot];
+            readers.clear();
+            const auto& initial=(*sources)[first-first_block];
+            std::size_t direct_count=0;
+            if(initial.image) {
+                // Resident images use the CUDA RAM pool's aligned slot layout.
+                const auto* allocation=static_cast<const RamPinnedPool::Allocation*>(initial.image->owner.get());
+                const auto& slab=*allocation->slab;
+                const auto limit=std::min({records-first,std::size_t(maximum_records),packet_bytes/slab.stride,
+                    slab.host.nbytes()/slab.stride-allocation->slot});
+                while(direct_count<limit) {
+                    const auto& next=(*sources)[first-first_block+direct_count].image;
+                    if(!next || next->key!=initial.image->key+direct_count*slab.stride)break;
+                    ++direct_count;
+                }
+                // Small runs are cheaper to pack together than to submit separately.
+                if(direct_count*slab.stride < (64ULL<<10))direct_count=0;
+                readers.reserve(direct_count);
+            }
+            auto* descriptors=host->records[slot].data_ptr<qsa::TqBlockView>();
+            auto* indexed=host->records[slot].data_ptr<qsa::IndexedTqBlockView>();
             std::vector<qsa::RamKvReadInto> reads;
-            std::size_t used=0,end=first,packed=0;
+            auto* packet=host->packets[slot].data_ptr<std::uint8_t>();
+            const auto packet_end=direct_count?first+direct_count:records;
+            std::size_t used=0,end=first;
             // Bound the CPU request descriptors independently of KV image
             // sizes; this packet limit never limits the GPU attention tile.
-            while(end<blocks && reads.size()<maximum_records) {
+            while(end<packet_end && end-first<maximum_records) {
                 const auto& source=(*sources)[end-first_block];const auto count=image_bytes(source);
                 if(count>packet_bytes-used)break;
                 const auto kb=source.image?source.image->key_bytes:source.backing->key_bytes;
@@ -1493,32 +1766,61 @@ std::optional<QsaRamPrefillStage> QsaRamCache::stage_prefill(std::size_t blocks,
                 const auto key_states=source.image?source.image->key_state_bits:source.backing->key_state_bits;
                 const auto value_states=source.image?source.image->value_state_bits:source.backing->value_state_bits;
                 auto* device=result.payload.data_ptr<std::uint8_t>()+offset+used;
-                records[end-first]={device,device+((kb+15)&~std::size_t(15)),
+                const qsa::TqBlockView descriptor{device,device+((kb+15)&~std::size_t(15)),
                     qsa::tq_precision_flags(key_bits,key_states),qsa::tq_precision_flags(value_bits,value_states)};
-                reads.push_back({&source,host->packets[slot].data_ptr<std::uint8_t>()+packed,kb+vb});
-                packed+=kb+vb;
+                if(sparse)indexed[end-first]={descriptor,selected[end]};
+                else descriptors[end-first]=descriptor;
+                if(direct_count)readers.push_back(source.image);
+                else reads.push_back({&source,packet+used,count});
                 used+=count;++end;
             }
-            s.store->read_packed_cpu_into_batch(reads);
-            // Expand backwards in the existing packet so unread source bytes
-            // survive overlap while device descriptors retain their alignment.
-            std::size_t expanded=used;
-            for(auto i=reads.size();i-->0;) {
-                const auto& source=*reads[i].source;
-                const auto kb=source.image?source.image->key_bytes:source.backing->key_bytes;
-                const auto vb=source.image?source.image->value_bytes:source.backing->value_bytes;
-                const auto extent=(kb+15)&~std::size_t(15);
-                expanded-=image_bytes(source);
-                auto* destination=host->packets[slot].data_ptr<std::uint8_t>()+expanded;
-                if(destination!=reads[i].destination || extent!=kb) {
-                    std::memmove(destination+extent,reads[i].destination+kb,vb);
-                    std::memmove(destination,reads[i].destination,kb);
+            bool batched=false;
+            if(!direct_count && native_batch) {
+                std::vector<DmaCopy> copies;
+                std::vector<CUdeviceptr> aliases;
+                const RamSlab* previous_slab=nullptr;
+                bool mapped=true;
+                for(std::size_t i=0;i<reads.size();++i) {
+                    const auto& image=reads[i].source->image;
+                    if(!image) { mapped=false; break; }
+                    const auto& allocation=*static_cast<const RamPinnedPool::Allocation*>(image->owner.get());
+                    const auto& slab=*allocation.slab;
+                    if(!slab.mapped) { mapped=false; break; }
+                    const auto alias=reinterpret_cast<CUdeviceptr>(slab.mapped+allocation.slot*slab.stride);
+                    const auto bytes=reads[i].capacity;
+                    if(previous_slab==&slab && aliases.back()+copies.back().bytes==alias) {
+                        copies.back().bytes+=bytes;
+                    } else {
+                        copies.push_back({const_cast<std::uint8_t*>(indexed[i].view.key),image->key,bytes});
+                        aliases.push_back(alias);
+                    }
+                    previous_slab=&slab;
+                }
+                if(mapped) {
+                    // Retain versions until both DMA and descriptor publication retire.
+                    for(const auto& read:reads)readers.push_back(read.source->image);
+                    std::size_t alias=0;
+                    submitted=true;
+                    batched=NativeDmaBatch::submit(copies,stream,1,
+                        [&](const void*,std::size_t){return aliases[alias++];});
+                    if(batched)native_ranges+=copies.size();
+                    else readers.clear();
                 }
             }
-            check(cudaMemcpyAsync(result.payload.data_ptr<std::uint8_t>()+offset,
-                host->packets[slot].data_ptr(),used,cudaMemcpyHostToDevice,stream));submitted=true;
-            check(cudaMemcpyAsync(result.views.data_ptr<qsa::TqBlockView>()+first,records,
-                (end-first)*sizeof(*records),cudaMemcpyHostToDevice,stream));
+            if(!batched) {
+                if(!direct_count)s.store->read_cpu_into_batch(reads);
+                check(cudaMemcpyAsync(result.payload.data_ptr<std::uint8_t>()+offset,
+                    direct_count?initial.image->key:packet,used,cudaMemcpyHostToDevice,stream));
+                submitted=true;
+            }
+            if(direct_count || batched)direct_bytes+=used;
+            if(sparse) {
+                check(cudaMemcpyAsync(indexed_records.data_ptr(),indexed,(end-first)*sizeof(*indexed),
+                    cudaMemcpyHostToDevice,stream));
+                check(qsa::tq_publish_prefill_blocks(result.views.data_ptr<qsa::TqBlockView>(),
+                    indexed_records.data_ptr<qsa::IndexedTqBlockView>(),int(end-first),stream));
+            } else check(cudaMemcpyAsync(result.views.data_ptr<qsa::TqBlockView>()+first,descriptors,
+                (end-first)*sizeof(*descriptors),cudaMemcpyHostToDevice,stream));
             if(!host->done[slot])check(cudaEventCreateWithFlags(&host->done[slot],cudaEventDisableTiming));
             check(cudaEventRecord(host->done[slot],stream));offset+=used;first=end;
         }
@@ -1527,18 +1829,23 @@ std::optional<QsaRamPrefillStage> QsaRamCache::stage_prefill(std::size_t blocks,
             (void)cudaStreamSynchronize(stream);
             if(previous)s.prefill={};
         }
+        if(host)for(std::size_t slot=0;slot<host->readers.size();++slot) {
+            if(!host->readers[slot].empty() && host->done[slot])(void)cudaEventSynchronize(host->done[slot]);
+            host->readers[slot].clear();
+        }
         throw;
     }
-    result.blocks=blocks;result.used_bytes=bytes;
-    s.prefill={result.payload.weak_storage_owner(),result.views.weak_storage_owner(),stream,blocks,bytes,blocks};
+    result.blocks=records;result.used_bytes=bytes;
+    if(!sparse)s.prefill={result.payload.weak_storage_owner(),result.views.weak_storage_owner(),stream,blocks,bytes,blocks};
     if(const auto* trace=tyloi::cuda::env_lookup("TYLOINFER_TRACE_QSA_TQ");trace && trace[0]=='1')std::fprintf(stderr,
-        "native_qsa_prefill_layer_stage actual_match=1 blocks=%zu encoded_bytes=%zu original_precision=1 packet_bytes=%zu payload_cuda=%d descriptors_cuda=%d pinned_ring_bytes=%zu shared_host_ring=1 reused_blocks=%zu\n",
-        blocks,bytes-previous_bytes,packet_bytes,int(result.payload.is_cuda()),int(result.views.is_cuda()),host?host->charge:0,first_block);
+        "native_qsa_prefill_layer_stage actual_match=1 blocks=%zu encoded_bytes=%zu original_precision=1 packet_bytes=%zu payload_cuda=%d descriptors_cuda=%d pinned_ring_bytes=%zu shared_host_ring=1 reused_blocks=%zu direct_bytes=%zu selected_union=%d complete_blocks=%zu native_ranges=%zu\n",
+        records,bytes-previous_bytes,packet_bytes,int(result.payload.is_cuda()),int(result.views.is_cuda()),host?host->charge:0,first_block,direct_bytes,int(sparse),blocks,native_ranges);
     return result;
 }
 bool QsaRamCache::collect_graph_selection(const Tensor& selected,int queries,int count) {
     auto& s=*impl_;
-    if(!s.arena || queries<1 || queries>8 || count!=s.count)throw std::logic_error("QSA graph selection was not prepared");
+    if(!s.arena || queries<1 || queries>s.arena->queries || count!=s.count)
+        throw std::logic_error("QSA graph selection was not prepared");
     auto& a=*s.arena;const auto stream=mfq_current_cuda_stream();
     if(!a.mapped_missing || !a.mapped_selected)return false;
     check(qsa::tq_collect_ram_missing(s.sources.data_ptr<qsa::RamBlockView>(),s.capacity,
@@ -1553,9 +1860,11 @@ bool QsaRamCache::graph_task_supported()const {
     const auto& s=*impl_;
     return s.mapped_capability && (!s.arena || (s.arena->mapped_missing && s.arena->mapped_selected)) && s.store->graph_reads_supported();
 }
-void QsaRamCache::prepare_graph_task(std::uint64_t epoch) {
+void QsaRamCache::prepare_graph_task(std::uint64_t epoch,int queries) {
     auto& s=*impl_;
-    if(!s.arena)prepare();
+    const bool initialize=!s.arena || s.arena->queries<queries;
+    prepare_decode_stage(queries,true);
+    if(initialize)prepare(queries);
     wait();
     if(!graph_task_supported())throw std::logic_error("QSA SSD graph task requires mapped control memory");
     // The task graph keeps one compact geometry across RAM/SSD changes.
@@ -1566,7 +1875,7 @@ void QsaRamCache::prepare_graph_task(std::uint64_t epoch) {
         // Match the existing bounded transient slot instead of assuming an
         // exact codec byte count for every externally retained backing.
         auto disk=std::make_shared<SsdGraphArena>();disk->account=s.worker->pool_account;disk->stride=s.arena->stride;
-        const auto n=int64_t(8)*s.count;const auto host=s.options.device(::tyloi::kCPU).pinned_memory(true);
+        const auto n=int64_t(s.arena->queries)*s.count;const auto host=s.options.device(::tyloi::kCPU).pinned_memory(true);
         disk->payload=::tyloi::cuda::empty({n*int64_t(disk->stride)},host.dtype(::tyloi::kUInt8));
         disk->ids=::tyloi::cuda::empty({n},host.dtype(::tyloi::kInt32));
         disk->images=::tyloi::cuda::empty({n*int64_t(sizeof(qsa::RamBlockView))},host.dtype(::tyloi::kUInt8));
@@ -1581,15 +1890,16 @@ void QsaRamCache::prepare_graph_task(std::uint64_t epoch) {
 }
 QsaRamCache::Tensor QsaRamCache::stage_graph_task(const Tensor& selected,int queries,int count,const Tensor& live,const Tensor& position,int appended) {
     auto& s=*impl_;auto* window=DecodeWindow::recording();
-    if(!window || !s.arena || !s.arena->ssd || queries<1 || queries>8 || count!=s.count)
+    if(!window || !s.arena || !s.arena->ssd || queries<1 || queries>s.arena->queries || count!=s.count)
         throw std::logic_error("QSA SSD graph task was not prepared");
     auto state=window->workspace<Impl::GraphTask>(&s,[&]{return std::make_shared<Impl::GraphTask>(s,queries,count);});
-    if(state->queries!=queries || state->count!=count)throw std::logic_error("QSA SSD graph task query geometry changed");
+    if(state->queries!=queries || state->count!=count || state->arena!=s.arena)
+        throw std::logic_error("QSA SSD graph task query geometry changed");
     const auto stream=mfq_current_cuda_stream();cudaStreamCaptureStatus capture;check(cudaStreamIsCapturing(stream,&capture));
     const bool warm=capture==cudaStreamCaptureStatusNone;
     if(warm)state->reset();
     window->enroll({state.get(),[state]{state->reset();},[state]{state->serve();},[state]{state->finish();},
-        [state]{state->exchange.cancel();},[state]{state->clear();},[state]{state->clear();}});
+        [state]{state->exchange.cancel();},[state]() noexcept {state->clear();},[state]() noexcept {state->clear();}});
     auto& a=*s.arena;auto& disk=*a.ssd;
     if(appended>0)check(qsa::tq_publish_ram_append(s.sources.data_ptr<qsa::RamBlockView>(),s.capacity,live.data_ptr<qsa::TqBlockView>(),
         position.defined()?position.data_ptr<int64_t>():nullptr,int64_t(s.graph_epoch),appended,unsigned(s.fp16_bytes),unsigned(s.affine_bytes),stream));
@@ -1623,7 +1933,10 @@ void QsaRamCache::append(std::vector<qsa::MicroblockImage> images,std::uint64_t 
     }
     const auto tq4=tq4_bytes(s.rows);
     const auto tier=s.bits==16?qsa::RamKvTier::Fp16:s.bits==8 || fresh?qsa::RamKvTier::Affine8:qsa::RamKvTier::Tq4;
-    for(const auto& image:s.pool->allocate_batch(images))s.store->append_at_tier(image,{2*s.fp16_bytes,2*s.affine_bytes,2*tq4},tier,epoch);
+    // Both the eager archive and the joined decode window finish their GPU
+    // copy before handing the images to this foreground publication.
+    for(const auto& image:s.pool->allocate_batch(images,s.worker.get()))
+        s.store->append_at_tier(image,{2*s.fp16_bytes,2*s.affine_bytes,2*tq4},tier,epoch);
     s.update_account();s.drain();
     const auto usage=s.store->stats();
     if(!s.budget_sampled || usage.ram_bytes>s.sampled_budget || (s.bits==4 && usage.tokens[1]>=2048))
@@ -1665,15 +1978,26 @@ void QsaRamCache::release_idle() {
 }
 QsaRamCache::Tensor QsaRamCache::stage(const Tensor& selected,int queries,int count,const Tensor& live,
         const Tensor& position,std::int64_t host_position,int appended,bool selection_ready,
-        bool unique_selection,bool prefill_stage) {
+        bool unique_selection,bool prefill_stage,std::shared_ptr<void> stage_owner) {
     auto& s=*impl_;if(queries<1 || queries>max_stage_queries || count!=s.count)throw std::invalid_argument("QSA RAM staging requires its prepared query window");
     const auto stream=mfq_current_cuda_stream();
+    std::shared_ptr<StageArena> arena;
     if(prefill_stage) {
         if(selection_ready || DecodeWindow::recording() || !s.prefill_arena ||
                 s.prefill_arena->queries<queries || s.prefill_arena_stream!=stream)
             throw std::logic_error("QSA prefill staging was not prepared for this stream and query window");
-    } else if(!s.arena)prepare();
-    auto& a=*(prefill_stage?s.prefill_arena:s.arena);
+        arena=s.prefill_arena;
+    } else if(stage_owner) {
+        arena=std::static_pointer_cast<StageArena>(std::move(stage_owner));
+    } else if(auto* window=DecodeWindow::recording()) {
+        if(!s.arena || s.arena->queries<queries)throw std::logic_error("QSA decode staging was not prepared");
+        arena=window->workspace<StageArena>(&s.arena,[&]{return s.arena;});
+    } else {
+        if(!s.arena || s.arena->queries<queries)prepare(queries);
+        arena=s.arena;
+    }
+    if(arena->queries<queries)throw std::logic_error("QSA recall arena is smaller than the query window");
+    auto& a=*arena;
     std::vector<qsa::RamKvChange> leased,temporary;
     struct CopyGuard {
         cudaStream_t stream;bool pending=false;
@@ -1744,8 +2068,11 @@ QsaRamCache::Tensor QsaRamCache::stage(const Tensor& selected,int queries,int co
         RamForegroundCodec foreground(s.foreground_codec);
         for(int at=0;at<missing[0];++at) {
             const auto id=std::size_t(missing[at+1]);if(id>=stored || s.store->resident(id))continue;
-            auto image=s.store->read(id,admission_budget);
-            qsa::RamKvChange change{id,s.store->generation(id),image,{},qsa::RamKvTier::Tq4};leased.push_back(change);
+            const auto source=s.store->source(id);
+            const auto view=s.store->read_cpu_view(source);
+            auto image=s.pool->allocate_view(view,nullptr,s.worker.get());
+            s.store->admit_read(id,source.generation,image,admission_budget);
+            qsa::RamKvChange change{id,source.generation,image,{},qsa::RamKvTier::Tq4};leased.push_back(change);
             if(!s.store->resident(id))temporary.push_back(change);
         }
         if(missing[0] && !s.reported_ssd_fetch && tyloi::cuda::env_lookup("TYLOINFER_TRACE_QSA_TQ")) {
@@ -1812,45 +2139,30 @@ void QsaRamCache::observe(const std::vector<double>& hits,std::uint64_t epoch) {
     auto& s=*impl_;s.drain();std::vector<std::size_t> touched;
     const auto blocks=s.store->stats().blocks;for(std::size_t id=0;id<std::min(blocks,hits.size());++id)if(hits[id]>0)touched.push_back(id);
     s.store->touch(touched,epoch);
-    if(s.maintenance.valid()) {
-        if(s.maintenance.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
-        s.maintenance.get();
-    }
+    s.collect_maintenance(false);
+    if(s.maintenance.valid())return;
     s.resolve_capacity();
-    const auto physical_budget=s.budget();s.sampled_budget=physical_budget;s.budget_sampled=true;
-    auto target=physical_budget;const auto usage=s.store->stats();
-    const bool pressure=usage.ram_bytes>physical_budget;
-    if(pressure)target=s.maintenance_budget(physical_budget);
-    if(!pressure && s.adaptive_precision && s.bits==4 && usage.tokens[1]>=2048) {
-        // Keep a partial batch of fresh Affine8 images off the serial decode
-        // path. Fit only complete2048-token batches on the background worker.
-        const auto saving=512*(2*s.affine_bytes-2*tq4_bytes(s.rows));
-        target=usage.ram_bytes-saving;
-    }
-    if(usage.ram_bytes<=target)return;
-    s.maintenance=s.worker->submit([&s,target,physical_budget,pressure]{
-        check(cudaSetDevice(s.device));s.worker->release_readers();
-        auto result=s.store->maintain(target,false);
-        // A completed GPU publication must stop pinning its old images even
-        // when the model has moved on to other layers. Retry only after
-        // releasing completed leases; long-lived readers remain untouched.
-        while(result.needs_readers && s.worker->release_readers())
-            result=s.store->maintain(target,false);
-        // Fresh blocks can arrive during optional format conversion. Only
-        // the actual RAM limit permits SSD eviction or a capacity error.
-        if(!pressure && s.store->stats().ram_bytes>physical_budget)result=s.store->maintain(physical_budget,false);
-        const auto stats=s.store->stats();s.update_account();
-        if(tyloi::cuda::env_lookup("TYLOINFER_TRACE_QSA_TQ")) {
-            std::fprintf(stderr,"qsa_ram_pressure actual_match=1 budget_bytes=%zu ram_bytes=%zu pooled_pinned_bytes=%zu fp16_tokens=%llu affine8_tokens=%llu tq4_tokens=%llu ssd_tokens=%llu quantized=%llu spilled=%llu maintenance_budget=%zu\n",
-                physical_budget,stats.ram_bytes,s.pool->account->physical.load(),static_cast<unsigned long long>(stats.tokens[0]),static_cast<unsigned long long>(stats.tokens[1]),
-                static_cast<unsigned long long>(stats.tokens[2]),static_cast<unsigned long long>(stats.tokens[3]),
-                static_cast<unsigned long long>(stats.quantized_blocks),static_cast<unsigned long long>(stats.spilled_blocks),target);
+    const auto current=s.observed_target();
+    if(!current){s.maintenance_needs_slots=false;return;}
+    Impl::CodecSlots slots;
+    if(s.maintenance_needs_slots) {
+        if(!s.can_admit_codec_pinning())return;
+        s.maintenance_needs_slots=false;
+        try {
+            // Reuse the planner but stop before the first codec. Destination
+            // slots now match the live policy and fitting stays on the worker.
+            s.store->maintain(current->target,false,[&](const auto& input,qsa::RamKvTier tier)
+                    ->std::vector<qsa::RamKvImagePtr>{throw s.codec_demand(input.size(),tier);});
+        }catch(const RamPinDemand& demand){
+            auto prepared=s.prepare_observed_slots(demand,*current);
+            if(!prepared)return;
+            slots=std::move(*prepared);
         }
-        // Expert cache reclamation may synchronize/free pinned allocations;
-        // hand the capacity request back to the model thread, outside this
-        // background codec job and every store/pool/graph wait lock.
-        if(stats.ram_bytes>physical_budget)
-            s.required_capacity.store(stats.ram_bytes);
+    }
+    s.maintenance=s.worker->submit([&s,work=*current,slots=std::move(slots)]() mutable {
+        check(cudaSetDevice(s.device));
+        try{s.maintain_observed(work.target,work.physical,work.pressure,slots);}
+        catch(const RamPinDemand&){s.update_account();throw;}
     },s.maintenance_sequence);
 }
 void QsaRamCache::wait(){
@@ -1873,6 +2185,7 @@ void QsaRamCache::wait(){
     }
 }
 void QsaRamCache::truncate(std::size_t blocks){
+    if (!blocks) impl_->declined_decode_queries = 0;
     impl_->prefill.valid_blocks=std::min(impl_->prefill.valid_blocks,blocks);
     impl_->wait();impl_->store->truncate(blocks);impl_->update_account();impl_->drain();
     impl_->worker->budget();
@@ -1939,8 +2252,9 @@ void QsaRamCache::restore(const qsa::RamKvSnapshot& state,bool borrow_prefix,
     const auto growth=append && fresh_bytes>SIZE_MAX/append?SIZE_MAX:append*fresh_bytes;
     const auto append_bytes=s.ssd_enabled?growth:0;
     const auto budget=physical_budget;
-    try{s.store->restore(state,budget,borrow_prefix,false,block_read,
-        [&](const auto& image,std::size_t remaining){return s.pool->allocate(image,&remaining);},append_bytes);
+    try{s.store->restore_foreground(state,budget,borrow_prefix,block_read,
+        [&](const auto& image,std::size_t remaining){return s.pool->allocate(image,&remaining,s.worker.get());},
+        [&](const auto& images,qsa::RamKvTier tier){return s.convert(images,tier,s.worker.get());},append_bytes);
     }catch(...){s.update_account();throw;}
     s.update_account();s.drain();
     if(tyloi::cuda::env_lookup("TYLOINFER_TRACE_QSA_TQ")) {
@@ -1953,7 +2267,7 @@ void QsaRamCache::restore(const qsa::RamKvSnapshot& state,bool borrow_prefix,
     }
 }
 qsa::MicroblockImage QsaRamCache::reconstruction_image(std::size_t id){
-    auto& s=*impl_;RamForegroundCodec foreground(s.foreground_codec);return copy(*s.store->read(id,s.budget(),false));
+    auto& store=*impl_->store;return store.read_cpu(store.source(id));
 }
 QsaRamMemory QsaRamCache::memory()const {
     const auto& s=*impl_;const auto stats=s.store->stats();

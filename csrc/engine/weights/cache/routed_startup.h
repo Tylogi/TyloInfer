@@ -5,10 +5,12 @@
 #include "engine/weights/cache/routed_storage.h"
 #include "engine/weights/moe/residency/startup_profile.h"
 #include "engine/weights/moe/residency/heat.h"
+#include "engine/weights/moe/profile.h"
 
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <climits>
 #include <map>
 #include <optional>
 #include <tuple>
@@ -24,15 +26,29 @@ struct RoutedStartupSource {
     std::uint64_t id;
     std::string_view name;
     std::vector<Image> images;
+    int layer = -1;
 };
 
 enum class RoutedStartupTier { device, host };
+
+inline int routed_startup_layer(std::string_view name, int explicit_layer = -1) {
+    if (explicit_layer >= 0) return explicit_layer;
+    constexpr std::string_view prefix = "model.block.";
+    if (!name.starts_with(prefix)) return -1;
+    name.remove_prefix(prefix.size());
+    const auto separator = name.find('.');
+    if (separator == std::string_view::npos) return -1;
+    int layer = -1;
+    const auto [end, error] = std::from_chars(name.data(), name.data() + separator, layer);
+    return error == std::errc{} && end == name.data() + separator && layer >= 0 ? layer : -1;
+}
 
 // Apply the available bytes to complete experts in both tiers. Absent a
 // checkpoint prior, walk the layers before advancing to the next expert ID.
 class RoutedStartup {
 public:
-    RoutedStartup(std::span<const RoutedStartupSource> sources, const ExpertStartupProfile& profile)
+    RoutedStartup(std::span<const RoutedStartupSource> sources, const ExpertStartupProfile& profile,
+            const std::unordered_map<int, int>* registered_layers = nullptr)
         : sources_(sources) {
         std::map<std::string_view, std::array<std::optional<std::size_t>, 4>> roles;
         std::vector<bool> assigned(sources.size());
@@ -70,6 +86,11 @@ public:
         for (std::size_t i = 0; i < sources.size(); ++i)
             if (!assigned[i]) groups_.push_back({{i}, sources[i].images.size(), std::nullopt});
 
+        if (profile.explicit_profile) {
+            apply_profile(*profile.explicit_profile, registered_layers);
+            return;
+        }
+
         std::vector<std::size_t> ranks(profile.ranks.size(), profile.ranks.size());
         for (std::size_t i = 0; i < profile.ranks.size(); ++i)
             if (profile.ranks[i] < ranks.size()) ranks[profile.ranks[i]] = i;
@@ -78,7 +99,11 @@ public:
             if (ranks[i] < ranks.size())
                 prior_heat_[i] = engine::expert_replacement_margin + float(ranks.size() - ranks[i]) / float(ranks.size());
         for (std::size_t group = 0; group < groups_.size(); ++group) {
-            const auto& layout = groups_[group];
+            auto& layout = groups_[group];
+            if (layout.profile_layer) {
+                const auto begin = prior_heat_.begin() + *layout.profile_layer * layout.experts;
+                layout.heat.assign(begin, begin + layout.experts);
+            }
             for (std::size_t expert = 0; expert < layout.experts; ++expert) {
                 const auto priority = layout.profile_layer ?
                     ranks[*layout.profile_layer * layout.experts + expert] : ranks.size();
@@ -114,7 +139,10 @@ public:
             if (!image.in_device && !image.in_host) missing += image.host_bytes;
         }
         if (!missing) return;
-        const auto surplus = mirrors - std::min(mirrors, workspace);
+        // A late registration plans only its new sources. The cache can
+        // reclaim mirrors and idle arena intervals belonging to older banks.
+        const auto reclaimable = current_host.reclaimable_backing.value_or(mirrors);
+        const auto surplus = reclaimable - std::min(reclaimable, workspace);
         const auto usable_surplus = surplus - std::min(surplus, current_host.reserve_shortfall);
         const auto distributable = available_host + std::min(missing - std::min(missing, available_host), usable_surplus);
         auto remaining = distributable;
@@ -135,10 +163,7 @@ public:
             std::array<std::uint64_t, 3> sources{};
             for (std::size_t role = 0; role < group.sources.size(); ++role)
                 sources[role] = sources_[group.sources[role]].id;
-            const auto heat = group.profile_layer
-                ? std::span<const float>(prior_heat_).subspan(*group.profile_layer * group.experts, group.experts)
-                : std::span<const float>();
-            register_group(std::span{sources}.first(group.sources.size()), heat);
+            register_group(std::span{sources}.first(group.sources.size()), std::span<const float>{group.heat});
         }
     }
 
@@ -147,8 +172,49 @@ private:
         std::vector<std::size_t> sources;
         std::size_t experts;
         std::optional<std::size_t> profile_layer;
+        std::vector<float> heat;
     };
     struct Expert { std::size_t group, expert, priority; };
+
+    void apply_profile(const MoeCacheProfile& profile, const std::unordered_map<int, int>* registered_layers) {
+        std::unordered_map<int, int> counts;
+        std::vector<int> layers(groups_.size(), -1);
+        for (std::size_t index = 0; index < groups_.size(); ++index) {
+            const auto& group = groups_[index];
+            for (const auto source : group.sources) {
+                const auto layer = routed_startup_layer(sources_[source].name, sources_[source].layer);
+                if (layer < 0) continue;
+                if (layers[index] >= 0 && layers[index] != layer)
+                    throw std::invalid_argument("expert projection group spans different profile layers");
+                layers[index] = layer;
+            }
+            if (layers[index] < 0) continue;
+            if (group.experts > INT_MAX) throw std::invalid_argument("expert profile layer is too large");
+            const auto [entry, inserted] = counts.emplace(layers[index], int(group.experts));
+            if (!inserted && entry->second != int(group.experts))
+                throw std::invalid_argument("expert profile layer has inconsistent expert counts");
+        }
+        validate_moe_cache_profile(profile, registered_layers ? *registered_layers : counts);
+        const auto ranked = order_moe_profile_candidates(profile, false);
+        std::map<std::pair<int, int>, std::size_t> ranks;
+        for (std::size_t rank = 0; rank < ranked.size(); ++rank)
+            ranks.emplace(std::pair{ranked[rank].layer, ranked[rank].expert}, rank);
+        for (std::size_t index = 0; index < groups_.size(); ++index) {
+            auto& group = groups_[index];
+            group.heat.resize(group.experts);
+            for (std::size_t expert = 0; expert < group.experts; ++expert) {
+                const auto found = ranks.find({layers[index], int(expert)});
+                const auto rank = found == ranks.end() ? ranks.size() : found->second;
+                if (rank < ranks.size())
+                    group.heat[expert] = engine::expert_replacement_margin +
+                        float(ranks.size() - rank) / float(ranks.size());
+                order_.push_back({index, expert, rank});
+            }
+        }
+        std::sort(order_.begin(), order_.end(), [](const auto& a, const auto& b) {
+            return std::tie(a.priority, a.expert, a.group) < std::tie(b.priority, b.expert, b.group);
+        });
+    }
 
     std::optional<std::size_t> fit(const Expert& item, RoutedStartupTier tier, std::size_t room) const {
         for (const auto i : groups_[item.group].sources) {

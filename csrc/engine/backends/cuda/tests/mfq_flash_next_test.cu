@@ -1,12 +1,16 @@
 // Native ABI numerical-test bridge: studio/tests/test_cuda_flash_next.py supplies the
 // same NumPy oracle cases to this executable and the production Torch module.
-#include "engine/backends/cuda/kernels/mfq_cuda_attention_ops.h"
-#include "engine/backends/cuda/kernels/glm5_next.h"
-#include "engine/backends/cuda/kernels/qwen4_exp.h"
-#include "glm5_next/model.h"
-#include "qwen4_exp/model.h"
-#include "engine/backends/cuda/executor/execution.h"
+#include "engine/backends/cuda/ops/attention/launch.h"
+#include "engine/backends/cuda/ops/attention/sequence.h"
+#include "engine/backends/cuda/kernels/attention/deepseek_v4.h"
+#include "engine/backends/cuda/ops/glm5_next.h"
+#include "engine/backends/cuda/ops/qwen4_exp.h"
+#include "engine/ops/gdn.h"
+#include "engine/ops/qsa.h"
+#include "engine/models/glm5_next/model.h"
+#include "engine/models/qwen4_exp/model.h"
 #include "engine/backends/cuda/native/context.h"
+#include "execution_fixture.h"
 #include "rotary_yarn_check.h"
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -15,16 +19,6 @@
 #include <limits>
 #include <memory>
 #include <string>
-
-DenseTensor attention_glm_mla_sparse_cuda(
-    DenseTensor q, DenseTensor kv,
-    DenseTensor indices, DenseTensor meta,
-    double scale);
-DenseTensor attention_dsv4_sparse_cuda(
-    DenseTensor q, DenseTensor kv,
-    DenseTensor indices, DenseTensor mask,
-    DenseTensor sinks, DenseTensor meta,
-    double scale);
 
 namespace {
 using namespace tyloi::cuda;
@@ -158,109 +152,97 @@ DenseTensor input(const Json& j) {
 }
 
 std::vector<DenseTensor> run(const std::string& op, const std::vector<DenseTensor>& a, const Json& p) {
-    CudaStores stores;
-    CudaExecutionContext execution(stores);
     const auto optional = [&](size_t i) -> std::optional<DenseTensor> {
         return a.at(i).defined() ? std::optional<DenseTensor>(a.at(i)) : std::nullopt;
     };
     std::optional<double> scale;
     if (p.contains("scale") && !p.at("scale").is_null()) scale = p.at("scale").get<double>();
     if (op == "runtime_gdn") {
-        const auto linear = [&](int index) -> tyloi::cuda::qwen4_exp::Linear {
-            auto w=a.at(index);return [w](CudaExecutionContext&, const DenseTensor& x) {return matmul(x.to(w.scalar_type()),w.transpose(-1,-2));};
-        };
-        tyloi::cuda::qwen4_exp::GdnWeights w{linear(1),linear(2),linear(3),linear(4),linear(5),a.at(6),a.at(7),a.at(8),a.at(9)};
-        tyloi::cuda::qwen4_exp::Gdn block(std::move(w),p.at("key_heads"),p.at("value_heads"),p.at("width"),
-            p.at("kernel"),p.value("eps",1e-6),p.value("silu_gate",false));
+        tyloi::ops::GdnWeights w{{a.at(1),a.at(2),a.at(3),a.at(4)},
+            a.at(5),a.at(6),a.at(7),a.at(8),a.at(9)};
+        tyloi::ops::Gdn block(std::move(w),p.at("key_heads"),p.at("value_heads"),p.at("width"),
+            p.at("kernel"),p.value("eps",1e-6),p.value("silu_gate",false),a.at(0).device());
+        tyloi::ops::Gdn::State state;
         std::vector<DenseTensor> out;
         for (const auto& step:p.at("steps")) {
-            if (step.value("reset",false)) block.reset();
-            else if (step.value("commit",false)) block.commit();
-            else if (step.value("rollback",false)) block.rollback();
+            if (step.value("reset",false)) block.reset(state);
+            else if (step.value("commit",false)) block.commit(state);
+            else if (step.value("rollback",false)) block.rollback(state);
             else {
-                out.push_back(block.forward(execution,a.at(0).narrow(1,step.at("begin"),step.at("count")),step.value("cache",true),step.value("confirmed",0)));
-                out.push_back(block.conv_state().clone());out.push_back(block.recurrent_state().clone());
+                out.push_back(block.forward(state,a.at(0).narrow(1,step.at("begin"),step.at("count")),step.value("cache",true),step.value("confirmed",0)).dense());
+                out.push_back(state.conv.dense().clone());out.push_back(block.recurrent_state(state).dense().clone());
             }
         }
         return out;
     }
     if (op == "runtime_ngram" || op == "runtime_ple") {
         const auto weights=a.at(op=="runtime_ngram"?1:2);
-        std::vector<tyloi::cuda::qwen4_exp::Embedding> shards;
-        for (int64_t i=0;i<weights.size(0);++i) {
-            auto w=weights.select(0,i);
-            shards.push_back([w](const DenseTensor& ids) {
-                auto shape=ids.sizes().vec();shape.push_back(w.size(1));
-                return w.index_select(0,ids.reshape({-1}).to(kInt64)).reshape(shape);
-            });
-        }
-        tyloi::cuda::qwen4_exp::NgramEmbedding embedding(std::move(shards),weights.size(1),weights.size(2),p.at("ngram"),
+        std::vector<tyloi::Tensor> shards;
+        for (int64_t i=0;i<weights.size(0);++i) shards.emplace_back(weights.select(0,i));
+        tyloi::models::qwen4_exp::NgramEmbedding embedding(std::move(shards),weights.size(1),weights.size(2),p.at("ngram"),
             p.at("heads_per_ngram"),p.at("eos"),p.at("multipliers").get<std::vector<int64_t>>(),
             p.at("offsets").get<std::vector<int64_t>>(),p.at("vocab").get<std::vector<int64_t>>());
         std::vector<DenseTensor> out;
         if (op=="runtime_ngram") {
+            tyloi::models::qwen4_exp::NgramEmbedding::State state;
             for (const auto& step:p.at("steps")) {
-                if (step.value("reset",false)) embedding.reset();
+                if (step.value("reset",false)) embedding.reset(state);
                 else {
-                    DenseTensor ids;
-                    out.push_back(embedding.forward(a.at(0).narrow(1,step.at("begin"),step.at("count")),step.value("cache",true),&ids));
-                    out.push_back(ids);
+                    tyloi::Tensor ids;
+                    out.push_back(embedding.forward(state,a.at(0).narrow(1,step.at("begin"),step.at("count")),step.value("cache",true),&ids).dense());
+                    out.push_back(ids.dense());
                 }
             }
         } else {
-            const auto linear=[&](int i)->tyloi::cuda::qwen4_exp::Linear {
-                auto w=a.at(i);return [w](CudaExecutionContext&, const DenseTensor& x) {return matmul(x.to(w.scalar_type()),w.transpose(-1,-2));};
-            };
-            tyloi::cuda::qwen4_exp::PleWeights w{linear(3),linear(4),a.at(5),a.at(6),a.at(7),a.at(8)};
-            tyloi::cuda::qwen4_exp::Ple block(std::move(embedding),std::move(w),p.at("hidden"),p.at("streams"),p.at("ngram"),p.value("eps",1e-6));
+            tyloi::models::qwen4_exp::PleWeights w{a.at(3),a.at(4),a.at(5),a.at(6),a.at(7),a.at(8)};
+            tyloi::models::qwen4_exp::Ple block(std::move(embedding),std::move(w),p.at("hidden"),p.at("streams"),p.at("ngram"),p.value("eps",1e-6));
+            tyloi::models::qwen4_exp::Ple::State state;
             for (const auto& step:p.at("steps")) {
-                if (step.value("reset",false)) block.reset();
-                else if (step.value("commit",false)) block.commit();
-                else if (step.value("rollback",false)) block.rollback();
+                if (step.value("reset",false)) block.reset(state);
+                else if (step.value("commit",false)) block.commit(state);
+                else if (step.value("rollback",false)) block.rollback(state);
                 else {
                     const int64_t begin=step.at("begin"),count=step.at("count");
-                    out.push_back(block.forward(execution,a.at(0).narrow(1,begin,count),a.at(1).narrow(1,begin,count),step.value("cache",true),step.value("confirmed",0)));
-                    out.push_back(block.conv_state().clone());
+                    out.push_back(block.forward(state,a.at(0).narrow(1,begin,count),a.at(1).narrow(1,begin,count),step.value("cache",true),step.value("confirmed",0)).dense());
+                    out.push_back(block.conv_state(state).dense().clone());
                 }
             }
         }
         return out;
     }
     if (op == "runtime_qsa") {
-        const auto linear = [&](int index) -> tyloi::cuda::qwen4_exp::Linear {
-            auto weight=a.at(index);
-            return [weight](CudaExecutionContext&, const DenseTensor& x) {return matmul(x.to(weight.scalar_type()),weight.transpose(-1,-2));};
-        };
-        auto rotary=std::make_shared<tyloi::cuda::RotaryEmbedding>(p.at("rotary"),p.at("maximum"),p.value("base",1e7),
-            p.value("sections",std::vector<int64_t>{}),p.value("interleaved",false));
-        tyloi::cuda::qwen4_exp::QsaWeights weights{linear(1),linear(2),linear(3),linear(4),linear(5),a.at(6),a.at(7),a.at(8),a.at(9)};
-        tyloi::cuda::qwen4_exp::QsaConfig config{p.at("heads"),p.at("kv_heads"),p.at("width"),p.at("index_heads"),
-            p.at("index_width"),p.at("pool"),p.at("budget"),p.at("maximum"),p.value("eps",1e-6)};
-        tyloi::cuda::qwen4_exp::Qsa block(std::move(weights),config,rotary);
+        tyloi::ops::QsaWeights weights{{a.at(1),a.at(2),a.at(3),a.at(5)},
+            a.at(4),a.at(6),a.at(7),a.at(8),a.at(9)};
+        tyloi::ops::QsaConfig config{p.at("heads"),p.at("kv_heads"),p.at("width"),p.at("index_heads"),
+            p.at("index_width"),p.at("pool"),p.at("budget"),p.at("maximum"),p.value("eps",1e-6),
+            p.at("rotary"),p.value("base",1e7),p.value("sections",std::vector<int64_t>{}),
+            p.value("interleaved",false),{},a.at(0).device()};
+        tyloi::ops::Qsa block(std::move(weights),std::move(config));
+        tyloi::ops::Qsa::State state(block);
         DenseTensor history;
         std::vector<DenseTensor> out;
         for (const auto& step:p.at("steps")) {
-            if (step.value("reset",false)) {block.reset();history={};}
+            if (step.value("reset",false)) {block.reset(state);history={};}
             else if (step.contains("truncate")) {
-                block.truncate(step.at("truncate"));
+                block.truncate(state,step.at("truncate"));
                 history=history.narrow(-1,0,step.at("truncate"));
             } else {
                 auto pos=a.at(10).narrow(-1,step.at("begin"),step.at("count"));
                 const bool cache=step.value("cache",true);
                 auto full=cache && history.defined()?cat({history,pos},-1):pos;
-                std::vector<DenseTensor> trace;
-                out.push_back(block.forward(execution,a.at(0).narrow(1,step.at("begin"),step.at("count")),pos,full,cache,
-                    p.value("trace",false)?&trace:nullptr));
-                out.insert(out.end(),trace.begin(),trace.end());
+                std::vector<tyloi::Tensor> trace;
+                out.push_back(block.forward(state,a.at(0).narrow(1,step.at("begin"),step.at("count")),pos,full,cache,
+                    p.value("trace",false)?&trace:nullptr).dense());
+                for (const auto& value:trace) out.push_back(value.dense());
                 if (cache) history=full;
             }
         }
         return out;
     }
-    if (op == "runtime_select_pooled_blocks") return {tyloi::cuda::attention_ops::select_pooled_blocks(
+    if (op == "runtime_select_pooled_blocks") return {tyloi::cuda::ops::select_pooled_blocks(
         a.at(0), p.at("query_offset"), p.at("logical_length"), p.at("pool"), p.at("budget"), p.at("tail"))};
     if (op == "runtime_sequence_cache") {
-        tyloi::cuda::attention_ops::SequenceCache cache(p.at("maximum"), a.at(0).size(-1));
+        tyloi::cuda::SequenceCache cache(p.at("maximum"), a.at(0).size(-1));
         std::vector<DenseTensor> out;
         for (const auto& step : p.at("steps")) {
             if (step.contains("truncate")) cache.truncate(step.at("truncate"));
@@ -270,24 +252,21 @@ std::vector<DenseTensor> run(const std::string& op, const std::vector<DenseTenso
         return out;
     }
     if (op == "runtime_kda") {
-        const auto linear = [&](int index) -> tyloi::cuda::glm5_next::Linear {
-            auto weight = a.at(index);
-            return [weight](CudaExecutionContext&, const DenseTensor& x) { return matmul(x.to(weight.scalar_type()), weight.transpose(-1,-2)); };
-        };
-        tyloi::cuda::glm5_next::KdaWeights weights{linear(1),linear(2),linear(3),linear(4),linear(5),linear(6),linear(7),
+        tyloi::cuda::glm5_next::KdaWeights weights{a.at(1),a.at(2),a.at(3),a.at(4),a.at(5),a.at(6),a.at(7),
             a.at(8),a.at(9),a.at(10),a.at(11),a.at(12),a.at(13)};
         tyloi::cuda::glm5_next::Kda block(std::move(weights), p.at("heads"), p.at("width"), p.at("kernel"),
             p.value("lower_bound", -5.0), p.value("eps", 1e-5));
+        tyloi::cuda::glm5_next::KdaState state;
         std::vector<DenseTensor> out;
         for (const auto& step : p.at("steps")) {
-            if (step.value("rollback", false)) block.rollback();
-            else if (step.value("commit", false)) block.commit();
-            else if (step.value("reset", false)) block.reset();
+            if (step.value("rollback", false)) state.rollback();
+            else if (step.value("commit", false)) state.commit();
+            else if (step.value("reset", false)) state.reset();
             else {
-                out.push_back(block.forward(execution,a.at(0).narrow(1, step.at("begin"), step.at("count")),
+                out.push_back(block.forward(state,a.at(0).narrow(1, step.at("begin"), step.at("count")),
                     step.value("cache", true), step.value("confirmed", 0)));
-                out.push_back(block.conv_state().clone());
-                out.push_back(block.recurrent_state().clone());
+                out.push_back(state.conv.clone());
+                out.push_back(state.recurrent.clone());
             }
         }
         return out;
@@ -569,12 +548,13 @@ int main(int argc, char** argv) {
         const auto context = tyloi::cuda::default_context(0);
         auto stream = tyloi::cuda::stream_from_pool(false, 0);
         tyloi::cuda::StreamGuard stream_guard(stream);
+        TestExecution execution;
         if(argc==2 && std::string(argv[1])=="--rotary-fused-check") {check_rotary_fusion();return 0;}
         if(argc==2 && std::string(argv[1])=="--rotary-normalized-check") {check_rotary_normalized_fusion();return 0;}
         if(argc==2 && std::string(argv[1])=="--rotary-yarn-check") {check_rotary_yarn_fusion();return 0;}
         if(argc==2 && std::string(argv[1])=="--attention-fused-check") {check_attention_fusion();return 0;}
         if (argc == 1) {
-            auto q = tyloi::cuda::ones({1,1,2,4}, tyloi::TensorOptions{}.device(tyloi::cuda::kCUDA));
+            auto q = tyloi::cuda::ones({1,1,2,4}, tyloi::TensorOptions{}.device(tyloi::kCUDA));
             auto k = tyloi::cuda::ones({1,3,4}, q.options());
             auto got = mfq_qwen4_exp::block_scores(q,k).cpu();
             for (int i = 0; i < 3; ++i)
@@ -598,7 +578,7 @@ int main(int argc, char** argv) {
                 if (op == "runtime_rotary") {
                     rotary = std::make_unique<RotaryEmbedding>(
                         params.at("rotary"), params.at("maximum"), params.value("base", 1e7),
-                        params.value("sections", std::vector<int64_t>{}), params.value("interleaved", false));
+                        params.value("sections", std::vector<int64_t>{}), params.value("interleaved", false), true);
                 }
                 const auto execute = [&]() -> std::vector<DenseTensor> {
                     if (rotary) return {rotary->forward(tensors.at(0), tensors.at(1))};

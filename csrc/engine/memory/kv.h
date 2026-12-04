@@ -21,8 +21,8 @@ struct KvOptions {
     std::int64_t auto_stream_threshold = 65536, resident_cells = 32768;
     std::string directory;
     bool relative_kv_int8 = false;
-    // Empty selects ordinary KV. Zero selects adaptive TQ. Positive values
-    // select the fixed RAM image precision.
+    // Empty selects ordinary KV, zero selects experimental TQ without RAM
+    // snapshots, and positive values specify the canonical RAM precision.
     std::optional<int> qsa_ram_bits;
     bool qsa_fixed_precision = false;
     std::string qsa_directory;

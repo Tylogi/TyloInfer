@@ -320,7 +320,7 @@ def load_runtime_profile(path: str | Path) -> dict[str, Any]:
 def sidecar_paths(mfq_path: str | Path) -> tuple[Path, ...]:
     path = Path(mfq_path)
     exact = Path(f"{path}.runtime.json")
-    match = re.match(r"^(.*)-[0-9]{5}-of-[0-9]{5}\.mfq$", path.name)
+    match = re.match(r"^(.*)-[0-9]{5}-of-[0-9]{5}\.(?:tq|mfq)$", path.name)
     family = (
         path.with_name(f"{match.group(1)}.runtime.json")
         if match

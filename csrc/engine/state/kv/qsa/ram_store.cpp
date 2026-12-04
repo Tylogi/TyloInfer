@@ -559,7 +559,7 @@ std::size_t RamKvStore::relocate(const Relocate& relocate) {
     for(const auto& change:changes)s.entries[change.id].image=change.image;
     return changes.size();
 }
-RamPressurePlan RamKvStore::maintain(std::size_t budget,bool allow_ssd) {
+RamPressurePlan RamKvStore::maintain(std::size_t budget,bool allow_ssd,const Encode& encode_batch) {
     auto& s=*impl_;std::lock_guard<std::mutex> worker(s.maintenance);
     auto pressure=s.config.pressure;
     pressure.ssd_enabled=pressure.ssd_enabled && allow_ssd;
@@ -582,7 +582,7 @@ RamPressurePlan RamKvStore::maintain(std::size_t budget,bool allow_ssd) {
             backings.reserve(old.size());for(const auto& e:old)backings.push_back(s.spill(e));
         }else {
             std::vector<RamKvImagePtr> input;input.reserve(old.size());for(const auto& e:old)input.push_back(e.image);
-            encoded=s.encode(input,action.to);
+            encoded=(encode_batch?encode_batch:s.encode)(input,action.to);
             if(encoded.size()!=old.size())throw std::runtime_error("QSA RAM encoder changed batch size");
             for(std::size_t i=0;i<encoded.size();++i) {
                 validate(encoded[i]);
@@ -675,7 +675,9 @@ RamKvImagePtr RamKvStore::Impl::admit_loaded(std::size_t id,const Entry& origina
     // Copy only after admission is feasible. Backends accepting a borrowed
     // image can populate their final storage without temporary K/V vectors.
     if(!image) {
-        image=s.allocate_view?s.allocate_view(*pending):s.allocate(copy_image(*pending));validate(image);
+        image=s.allocate_view?s.allocate_view(*pending):s.allocate(copy_image(*pending));
+        if(!image)return {};
+        validate(image);
         if(!same_encoding(*image,*original.backing))
             throw std::runtime_error("QSA admission allocator changed the retained encoding");
         if(image->bytes()>original.bytes[unsigned(tier)])throw std::runtime_error("QSA deferred admission exceeded its RAM image size");
@@ -1013,7 +1015,18 @@ void RamKvStore::restore(const RamKvSnapshot& state,std::size_t budget,bool borr
 void RamKvStore::restore(const RamKvSnapshot& state,std::size_t budget,bool borrow_prefix,bool reuse_resident,
                          const std::function<void(std::size_t)>& block_read,const RestoreAllocate& allocate_batch,
                          std::size_t append_bytes) {
-    auto& s=*impl_;std::lock_guard<std::mutex> worker(s.maintenance);
+    restore_impl(state,budget,borrow_prefix,reuse_resident,block_read,allocate_batch,{},append_bytes);
+}
+void RamKvStore::restore_foreground(const RamKvSnapshot& state,std::size_t budget,bool borrow_prefix,
+                         const std::function<void(std::size_t)>& block_read,const RestoreAllocate& allocate_batch,
+                         const Encode& encode_batch,std::size_t append_bytes) {
+    if(!allocate_batch || !encode_batch)throw std::invalid_argument("Missing QSA foreground restore operations");
+    restore_impl(state,budget,borrow_prefix,false,block_read,allocate_batch,encode_batch,append_bytes);
+}
+void RamKvStore::restore_impl(const RamKvSnapshot& state,std::size_t budget,bool borrow_prefix,bool reuse_resident,
+                         const std::function<void(std::size_t)>& block_read,const RestoreAllocate& allocate_batch,
+                         const Encode& encode_batch,std::size_t append_bytes) {
+    auto& s=*impl_;std::unique_lock worker(s.maintenance);
     std::vector<RamPressureBlock> metadata;metadata.reserve(state.blocks.size());
     for(std::size_t i=0;i<state.blocks.size();++i) {
         const auto& b=state.blocks[i];auto tier=b.tier;
@@ -1038,7 +1051,8 @@ void RamKvStore::restore(const RamKvSnapshot& state,std::size_t budget,bool borr
     if(!plan.fits())throw std::runtime_error("QSA prefix cannot fit the RAM budget and protected precision floors");
     for(const auto& action:plan.actions)for(auto id:action.blocks)metadata[id].tier=action.to;
     truncate(0);
-    {std::lock_guard<std::mutex> lock(s.mutex);s.config.prefix_enabled=borrow_prefix;}
+    std::uint64_t restore_serial;
+    {std::lock_guard<std::mutex> lock(s.mutex);s.config.prefix_enabled=borrow_prefix;restore_serial=s.serial;}
     // Sparse conversions may span many SSD-only blocks. Bound source bytes
     // and transaction metadata by one full-precision policy batch, rather
     // than submitting a tiny codec job for every fixed token-position window.
@@ -1090,6 +1104,7 @@ void RamKvStore::restore(const RamKvSnapshot& state,std::size_t budget,bool borr
         const auto count=end-begin;
         std::vector<RamKvImagePtr> images(count);
         std::vector<std::shared_ptr<const RamKvBacking>> backing(count);
+        if(encode_batch)worker.unlock();
         // Only count images which will actually be allocated in this batch.
         // This lets a pinned allocator reserve a shared slab without reserving
         // the entire prefix, or any blocks which remain SSD-only.
@@ -1126,7 +1141,7 @@ void RamKvStore::restore(const RamKvSnapshot& state,std::size_t budget,bool borr
                 if(unsigned(target)>=tier && unsigned(actual)<tier){source.push_back(images[j]);ids.push_back(j);}
             }
             if(source.empty())continue;
-            const auto encoded=s.encode(source,RamKvTier(tier));
+            const auto encoded=(encode_batch?encode_batch:s.encode)(source,RamKvTier(tier));
             if(encoded.size()!=ids.size())throw std::runtime_error("QSA prefix codec changed its block count");
             for(std::size_t j=0;j<ids.size();++j){validate(encoded[j]);images[ids[j]]=encoded[j];}
         }
@@ -1156,8 +1171,10 @@ void RamKvStore::restore(const RamKvSnapshot& state,std::size_t budget,bool borr
         // Publish each complete policy batch once. All storage and LRU nodes
         // are prepared before publication, so rejection leaves no new entries
         // or LRU nodes. The final commit only moves already allocated entries.
+        if(encode_batch)worker.lock();
         std::lock_guard<std::mutex> lock(s.mutex);
-        if(s.entries.size()!=begin)throw std::logic_error("QSA restore changed during publication");
+        if(s.entries.size()!=begin || s.serial!=restore_serial || s.config.prefix_enabled!=borrow_prefix)
+            throw std::logic_error("QSA restore changed during publication");
         if(ram_bytes>std::numeric_limits<std::size_t>::max()-s.counters.ram_bytes)
             throw std::overflow_error("QSA RAM byte count overflow");
         if(end>s.entries.capacity())s.entries.reserve(std::max(end,s.entries.capacity()+s.entries.capacity()/2));
@@ -1177,6 +1194,7 @@ void RamKvStore::restore(const RamKvSnapshot& state,std::size_t budget,bool borr
             s.entries.push_back(std::move(entry));
         }
         for(auto& index:indices)index.commit();
+        restore_serial=s.serial;
         begin=end;
     }
 }

@@ -14,6 +14,8 @@
 
 namespace tyloi::cuda {
 
+Graph::Graph() = default;
+
 GraphWarmupScope::GraphWarmupScope(std::shared_ptr<Context> context, cudaStream_t stream)
     : context_(std::move(context)), stream_(stream) {
     context_->begin_graph_warmup(stream_);
@@ -24,52 +26,40 @@ GraphWarmupScope::~GraphWarmupScope() {
 }
 
 Graph::~Graph() noexcept {
+    const auto original = std::current_exception();
     try { reset(); }
-    catch (const std::exception& error) {
-        std::cerr << "runtime_graph_retirement error=" << error.what() << std::endl;
-        std::terminate();
-    } catch (...) {
-        std::cerr << "runtime_graph_retirement error=unknown" << std::endl;
-        std::terminate();
-    }
+    catch (...) { defer_retirement(original ? original : std::current_exception(),
+        original ? std::current_exception() : std::exception_ptr{}); }
 }
 
 Graph::Graph(Graph&& other) noexcept
     : device_(other.device_),
       stream_(std::move(other.stream_)),
       context_(std::move(other.context_)),
-      pool_streams_(std::move(other.pool_streams_)),
-      pool_contexts_(std::move(other.pool_contexts_)),
-      shared_streams_(std::move(other.shared_streams_)),
-      shared_contexts_(std::move(other.shared_contexts_)),
+      retirement_(std::move(other.retirement_)),
+      participants_(std::move(other.participants_)),
       graph_(std::exchange(other.graph_, nullptr)),
       executable_(std::exchange(other.executable_, nullptr)),
       capture_active_(std::exchange(other.capture_active_, false)),
-      shared_pool_(std::exchange(other.shared_pool_, false)),
-      shared_capture_active_(std::exchange(other.shared_capture_active_, false)) {}
+      capture_id_(std::exchange(other.capture_id_, 0)),
+      shared_pool_(std::exchange(other.shared_pool_, false)) {}
 
 Graph& Graph::operator=(Graph&& other) noexcept {
     if (this != &other) {
+        const auto original = std::current_exception();
         try { reset(); }
-        catch (const std::exception& error) {
-            std::cerr << "runtime_graph_retirement error=" << error.what() << std::endl;
-            std::terminate();
-        } catch (...) {
-            std::cerr << "runtime_graph_retirement error=unknown" << std::endl;
-            std::terminate();
-        }
+        catch (...) { defer_retirement(original ? original : std::current_exception(),
+            original ? std::current_exception() : std::exception_ptr{}); }
         device_ = other.device_;
         stream_ = std::move(other.stream_);
         context_ = std::move(other.context_);
-        pool_streams_ = std::move(other.pool_streams_);
-        pool_contexts_ = std::move(other.pool_contexts_);
-        shared_streams_ = std::move(other.shared_streams_);
-        shared_contexts_ = std::move(other.shared_contexts_);
+        retirement_ = std::move(other.retirement_);
+        participants_ = std::move(other.participants_);
         graph_ = std::exchange(other.graph_, nullptr);
         executable_ = std::exchange(other.executable_, nullptr);
         capture_active_ = std::exchange(other.capture_active_, false);
+        capture_id_ = std::exchange(other.capture_id_, 0);
         shared_pool_ = std::exchange(other.shared_pool_, false);
-        shared_capture_active_ = std::exchange(other.shared_capture_active_, false);
     }
     return *this;
 }
@@ -84,36 +74,64 @@ void Graph::prepare_memory(
     stream_ = current_stream();
     device_ = stream_.device_index();
     context_ = default_context(device_);
-    const auto add_pool = [&](const StreamHandle& candidate) {
-        if (!candidate) return;
-        const auto duplicate = std::find_if(
-            pool_streams_.begin(), pool_streams_.end(),
-            [&](const StreamHandle& existing) {
-                return existing.device_index() == candidate.device_index() &&
-                    existing.stream() == candidate.stream();
-            });
-        if (duplicate != pool_streams_.end()) return;
-        auto participant_context =
-            default_context(candidate.device_index());
-        if (!participant_context->supports_async_allocations()) {
-            throw Error(
-                "CUDA graph participant does not support async allocations");
-        }
-        pool_streams_.reserve(pool_streams_.size() + 1);
-        pool_contexts_.reserve(pool_contexts_.size() + 1);
-        participant_context->begin_graph_pool(candidate.stream());
-        pool_streams_.push_back(candidate);
-        pool_contexts_.push_back(participant_context);
-        participant_context->begin_graph_warmup(candidate.stream());
-    };
+    retirement_ = std::make_unique<FailedGraphRetirement>();
+    retirement_->devices.push_back(device_);
     try {
-        add_pool(stream_);
-        for (const auto& participant : participant_streams) {
-            add_pool(participant);
-        }
+        prepare_participants(participant_streams);
     } catch (...) {
-        reset();
-        throw;
+        const auto failure = std::current_exception();
+        try { reset(); } catch (...) { defer_retirement(failure, std::current_exception()); }
+        std::rethrow_exception(failure);
+    }
+}
+
+void Graph::prepare_participants(const std::vector<StreamHandle>& streams) {
+    participants_.reserve(streams.size() + 1);
+    retirement_->participants.reserve(streams.size() + 1);
+    retirement_->events.reserve(streams.size() + 1);
+    const auto add = [&](const StreamHandle& candidate, bool origin) {
+        if (!candidate) return;
+        if (std::any_of(participants_.begin(), participants_.end(), [&](const Participant& existing) {
+                return existing.stream.device_index() == candidate.device_index() &&
+                    existing.stream.stream() == candidate.stream();
+            })) return;
+        Participant participant{candidate, default_context(candidate.device_index())};
+        auto retained = candidate;
+        const auto& lifetime = candidate.lifetime();
+        // A Context owns its primary Stream. Its retirement record cannot
+        // retain that same Context through an aliasing StreamHandle.
+        if (lifetime && !lifetime.owner_before(context_) && !context_.owner_before(lifetime))
+            retained = StreamHandle(candidate.device_index(), candidate.stream());
+        retirement_->participants.emplace_back(std::move(retained),
+            participant.context == context_ ? std::shared_ptr<Context>{} : participant.context);
+        if (std::find(retirement_->devices.begin(), retirement_->devices.end(), candidate.device_index()) == retirement_->devices.end())
+            retirement_->devices.push_back(candidate.device_index());
+        if (!shared_pool_ && !participant.context->supports_async_allocations())
+            throw Error("CUDA graph participant does not support async allocations");
+        if (!origin) {
+            DeviceGuard guard(candidate.device_index());
+            // Cleanup after resource exhaustion cannot allocate a new event.
+            participant.abort_event.emplace();
+        }
+        if (!shared_pool_) participant.context->begin_graph_pool(candidate.stream());
+        participants_.push_back(std::move(participant));
+        if (!shared_pool_) {
+            auto& stored = participants_.back();
+            stored.context->begin_graph_warmup(candidate.stream());
+            stored.mark = Participant::Mark::warmup;
+        }
+    };
+    add(stream_, true);
+    for (const auto& participant : streams) add(participant, false);
+}
+
+void Graph::release_participant_marks() noexcept {
+    for (auto& participant : participants_) {
+        if (participant.mark == Participant::Mark::capture)
+            participant.context->end_graph_capture(participant.stream.stream());
+        if (participant.mark == Participant::Mark::warmup)
+            participant.context->end_graph_warmup(participant.stream.stream());
+        participant.mark = Participant::Mark::none;
     }
 }
 
@@ -127,22 +145,7 @@ void Graph::capture_begin() {
         throw Error(
             "CUDA graph capture stream differs from its prepared memory stream");
     }
-    DeviceGuard guard(device_);
-    try {
-        for (std::size_t index = 0; index < pool_streams_.size(); ++index) {
-            pool_contexts_[index]->begin_graph_capture(
-                pool_streams_[index].stream());
-        }
-        TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamBeginCapture(
-            stream_.stream(), cudaStreamCaptureModeGlobal));
-        capture_active_ = true;
-    } catch (...) {
-        for (std::size_t index = 0; index < pool_streams_.size(); ++index) {
-            pool_contexts_[index]->end_graph_capture(
-                pool_streams_[index].stream());
-        }
-        throw;
-    }
+    begin_capture(cudaStreamCaptureModeGlobal);
 }
 
 void Graph::capture_begin_shared(const std::vector<StreamHandle>& participants) {
@@ -150,30 +153,36 @@ void Graph::capture_begin_shared(const std::vector<StreamHandle>& participants) 
     stream_ = current_stream();
     device_ = stream_.device_index();
     context_ = default_context(device_);
+    retirement_ = std::make_unique<FailedGraphRetirement>();
+    retirement_->devices.push_back(device_);
     shared_pool_ = true;
-    context_->begin_graph_capture(stream_.stream());
     try {
-        shared_streams_.reserve(participants.size());
-        shared_contexts_.reserve(participants.size());
-        for(const auto& participant:participants) {
-            if(!participant || (participant.device_index()==device_ && participant.stream()==stream_.stream()))continue;
-            if(std::any_of(shared_streams_.begin(),shared_streams_.end(),[&](const auto& existing) {
-                return existing.device_index()==participant.device_index() && existing.stream()==participant.stream();
-            }))continue;
-            auto context=default_context(participant.device_index());
-            context->begin_graph_capture(participant.stream());
-            shared_streams_.push_back(participant);
-            shared_contexts_.push_back(std::move(context));
-        }
-        TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamBeginCapture(
-            stream_.stream(), cudaStreamCaptureModeThreadLocal));
-        capture_active_ = true;
-        shared_capture_active_=true;
+        prepare_participants(participants);
+        begin_capture(cudaStreamCaptureModeThreadLocal);
     } catch (...) {
-        for(std::size_t i=0;i<shared_streams_.size();++i)
-            shared_contexts_[i]->end_graph_capture(shared_streams_[i].stream());
-        shared_streams_.clear();shared_contexts_.clear();
-        context_->end_graph_capture(stream_.stream());
+        // Beginning a shared capture does not acquire any pool leases. No
+        // work belongs to this graph until CUDA has accepted its origin.
+        participants_.clear();
+        stream_ = {};
+        shared_pool_ = false;
+        throw;
+    }
+}
+
+void Graph::begin_capture(cudaStreamCaptureMode mode) {
+    if (capture_active_) throw Error("graph already owns a capture");
+    DeviceGuard guard(device_);
+    try {
+        for (auto& participant : participants_) {
+            participant.context->begin_graph_capture(participant.stream.stream());
+            participant.mark = Participant::Mark::capture;
+        }
+        TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamBeginCapture(stream_.stream(), mode));
+        capture_active_ = true;
+        cudaStreamCaptureStatus status = cudaStreamCaptureStatusNone;
+        TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamGetCaptureInfo(stream_.stream(), &status, &capture_id_));
+    } catch (...) {
+        release_participant_marks();
         throw;
     }
 }
@@ -193,17 +202,18 @@ void Graph::capture_end() {
     DeviceGuard guard(device_);
     const auto capture_status =
         cudaStreamEndCapture(stream_.stream(), &graph_);
-    capture_active_ = false;
-    if (shared_capture_active_) {
-        context_->end_graph_capture(stream_.stream());
-        for(std::size_t i=0;i<shared_streams_.size();++i)
-            shared_contexts_[i]->end_graph_capture(shared_streams_[i].stream());
-        shared_capture_active_=false;
+    if (capture_status == cudaSuccess || capture_status == cudaErrorStreamCaptureInvalidated) {
+        capture_active_ = false;
+        capture_id_ = 0;
+    } else {
+        cudaStreamCaptureStatus status = cudaStreamCaptureStatusNone;
+        unsigned long long id = 0;
+        if (cudaStreamGetCaptureInfo(stream_.stream(), &status, &id) == cudaSuccess && status == cudaStreamCaptureStatusNone) {
+            capture_active_ = false;
+            capture_id_ = 0;
+        }
     }
-    for (std::size_t index = 0; index < pool_streams_.size(); ++index) {
-        pool_contexts_[index]->end_graph_capture(
-            pool_streams_[index].stream());
-    }
+    release_participant_marks();
     TYLOINFER_NATIVE_CUDA_CHECK(capture_status);
     if (const char* dot_path = tyloi::cuda::env_lookup("TYLOINFER_NATIVE_CUDA_GRAPH_DOT");
         dot_path != nullptr && dot_path[0] != '\0') {
@@ -301,6 +311,8 @@ void Graph::replay() {
     if (executable_ == nullptr || !stream_) {
         throw Error("CUDA graph replay called before capture");
     }
+    context_->check_failure();
+    for (const auto& participant : participants_) participant.context->check_failure();
     DeviceGuard guard(device_);
     TYLOINFER_NATIVE_CUDA_CHECK(cudaGraphLaunch(executable_, stream_.stream()));
 }
@@ -309,32 +321,89 @@ void Graph::abort_capture() {
     if (!capture_active_) return;
     DeviceGuard guard(device_);
     cudaStreamCaptureStatus status = cudaStreamCaptureStatusNone;
-    TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamIsCapturing(stream_.stream(), &status));
-    capture_active_ = false;
+    unsigned long long capture_id = 0;
+    TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamGetCaptureInfo(stream_.stream(), &status, &capture_id));
+    if (status != cudaStreamCaptureStatusNone && (!capture_id_ || capture_id != capture_id_))
+        throw Error("cannot abort a CUDA capture owned by another graph");
+    if (status == cudaStreamCaptureStatusActive) {
+        // Operator scopes may already have unwound, and their last tensor
+        // consumers may have added dependencies after a normal branch join.
+        // Only this capture's participants can be joined into its origin.
+        for (auto& participant : participants_) {
+            if (!participant.abort_event) continue;
+            cudaStreamCaptureStatus participant_status = cudaStreamCaptureStatusNone;
+            unsigned long long participant_id = 0;
+            {
+                DeviceGuard selected(participant.stream.device_index());
+                TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamGetCaptureInfo(
+                    participant.stream.stream(), &participant_status, &participant_id));
+                if (participant_status != cudaStreamCaptureStatusActive || participant_id != capture_id) continue;
+                participant.abort_event->record(participant.stream.stream());
+            }
+            TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamWaitEvent(stream_.stream(), participant.abort_event->get(), 0));
+        }
+    }
     if (status != cudaStreamCaptureStatusNone) {
         cudaGraph_t abandoned = nullptr;
         const auto result = cudaStreamEndCapture(stream_.stream(), &abandoned);
         if (abandoned) graph_ = abandoned;
         if (result != cudaErrorStreamCaptureInvalidated) TYLOINFER_NATIVE_CUDA_CHECK(result);
     }
+    capture_active_ = false;
+    capture_id_ = 0;
+    release_participant_marks();
+}
+
+void Graph::defer_retirement(std::exception_ptr failure, std::exception_ptr cleanup) noexcept {
+    if (context_) context_->remember_failure(failure, cleanup);
+    for (auto& participant : participants_)
+        participant.context->remember_failure(failure, cleanup);
+    if (retirement_) {
+        for (auto& participant : participants_)
+            if (participant.abort_event) retirement_->events.push_back(std::move(*participant.abort_event));
+        retirement_->graph = std::exchange(graph_, nullptr);
+        retirement_->executable = std::exchange(executable_, nullptr);
+        retirement_->capturing = std::exchange(capture_active_, false);
+        retirement_->capture_id = std::exchange(capture_id_, 0);
+        retirement_->capture_stream = stream_.stream();
+        if (context_) context_->retain_failed_graph(std::move(retirement_), failure);
+    }
+    release_participant_marks();
+    if (!shared_pool_) for (const auto& participant : participants_)
+        participant.context->end_graph_pool(participant.stream.stream());
+    participants_.clear();
+    stream_ = {};
+    context_.reset();
+    shared_pool_ = false;
 }
 
 void Graph::reset() {
+    if (context_) {
+        try { context_->check_failure(); }
+        catch (...) { defer_retirement(std::current_exception()); return; }
+    }
     abort_capture();
     std::exception_ptr failure;
     const auto wait = [&](const StreamHandle& stream) {
-        if (!stream) return;
         try {
             DeviceGuard guard(stream.device_index());
-            TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamSynchronize(stream.stream()));
+            cudaStreamCaptureStatus status = cudaStreamCaptureStatusNone;
+            TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamIsCapturing(stream.stream(), &status));
+            // The capture owned here has ended. Synchronization on a stream
+            // in another capture can invalidate that independent graph.
+            if (status == cudaStreamCaptureStatusNone)
+                TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamSynchronize(stream.stream()));
         } catch (...) { if (!failure) failure = std::current_exception(); }
     };
-    wait(stream_);
-    for (const auto& stream : pool_streams_)
-        if (stream.device_index() != stream_.device_index() || stream.stream() != stream_.stream()) wait(stream);
-    for (const auto& stream : shared_streams_) wait(stream);
+    // A shared recorder only borrows the participants' pools. If recording
+    // was abandoned before instantiation, it submitted no executable work
+    // to retire. Its caller owns the eager warmup and its stream ordering.
+    // Direct pools still need their warmup fenced, and an executable may
+    // have been uploaded or replayed.
+    if (!shared_pool_ || executable_)
+        for (const auto& participant : participants_) wait(participant.stream);
     if (failure) std::rethrow_exception(failure);
-    if (stream_ || executable_ || graph_ || !pool_streams_.empty()) {
+    if (executable_ || graph_) {
         DeviceGuard guard(device_);
         if (executable_) {
             TYLOINFER_NATIVE_CUDA_CHECK(cudaGraphExecDestroy(executable_));
@@ -344,23 +413,16 @@ void Graph::reset() {
             TYLOINFER_NATIVE_CUDA_CHECK(cudaGraphDestroy(graph_));
             graph_ = nullptr;
         }
-        for (std::size_t index = 0; index < pool_streams_.size(); ++index) {
-            pool_contexts_[index]->end_graph_capture(pool_streams_[index].stream());
-            pool_contexts_[index]->end_graph_pool(pool_streams_[index].stream());
-        }
-        if (shared_capture_active_ && context_) {
-            context_->end_graph_capture(stream_.stream());
-            for(std::size_t i=0;i<shared_streams_.size();++i)
-                shared_contexts_[i]->end_graph_capture(shared_streams_[i].stream());
-            shared_capture_active_=false;
-        }
     }
-    pool_contexts_.clear();
-    pool_streams_.clear();
-    shared_contexts_.clear();
-    shared_streams_.clear();
-    context_.reset();
+    release_participant_marks();
+    if (!shared_pool_) {
+        for (const auto& participant : participants_)
+            participant.context->end_graph_pool(participant.stream.stream());
+    }
+    participants_.clear();
     stream_ = {};
+    context_.reset();
+    retirement_.reset();
     shared_pool_ = false;
 }
 

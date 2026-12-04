@@ -1,8 +1,11 @@
 #pragma once
 #include "engine/backends/cuda/executor/graph/registry.h"
+#include "engine/backends/cuda/executor/graph/growth.h"
+#include "engine/backends/cuda/kernels/moe/published_words.h"
 #include "engine/tensor/tensor.h"
 #include "engine/executor.h"
 #include <span>
+#include <array>
 #include <cuda_runtime_api.h>
 #include <functional>
 #include <exception>
@@ -11,6 +14,9 @@
 #include <string>
 #include <tuple>
 #include <vector>
+
+namespace tyloi { enum class GraphPhase; }
+namespace tyloi::weights { struct RoutedUploadPacket; }
 
 namespace tyloi::cuda {
 class StreamHandle;
@@ -88,6 +94,8 @@ public:
     struct Task {
         const void* identity;
         std::function<void()> reset, serve, finish, cancel;
+        // Runs once after the last consumer fence, possibly after the window
+        // is gone. It must own everything it needs and must not throw.
         std::function<void()> cleanup;
         std::function<void()> release_warm_output;
         // Pins pointers used by the GPU until the final segment has completed.
@@ -119,7 +127,9 @@ public:
         bool retry(std::exception_ptr failure);
         bool needs_admission() const noexcept;
         void pause();
-        bool ready_to_record() const noexcept;
+        GraphPhase admission_phase() const noexcept;
+        // Pin the transition to final recording only when its scratch is complete.
+        bool prepare_recording();
         std::vector<std::pair<Device,std::size_t>> growth() const;
         void resume(bool admitted = true);
         void release_warm_outputs();
@@ -127,15 +137,20 @@ public:
     private:
         friend class DecodeWindow;
         explicit Capture(DecodeWindow& window);
+        void mark_cpu(int layer, const char* phase);
         struct Impl;
         std::unique_ptr<Impl> impl_;
     };
     std::unique_ptr<Capture> begin_capture(DecodeStream* owner = nullptr,
         std::span<const std::int64_t> layout = {});
     static std::vector<std::pair<Device,std::size_t>> fixed_growth(
-        Device device,bool layer_profile,bool compact_sampling,std::size_t signals);
+        Device device,bool layer_profile,bool compact_sampling,std::size_t signals,
+        std::vector<std::pair<Device,std::size_t>>* pinned_growth = nullptr);
     void prepare_pool();
-    void share_pool(const DecodeWindow& other);
+    void share_pool(DecodeWindow& other);
+    void reserve_routed_upload(std::size_t bytes, Device device);
+    std::size_t routed_upload_growth(std::size_t bytes) const;
+    std::shared_ptr<weights::RoutedUploadPacket> routed_upload();
     Tensor buffer(const std::vector<int64_t>& shape,const TensorOptions& options,bool zero=false);
     void retain(std::span<const Tensor> owners);
     void retain(std::span<const DenseTensor* const> dense, std::span<const Tensor> owners);
@@ -152,11 +167,21 @@ public:
         void begin_upload_timing();
         void wait_device();
         void publish_routes(const std::int32_t* ids, std::int32_t* mapped, int count,
-            const void* half_input = nullptr, float* mapped_input = nullptr, int input_count = 0);
+            const void* half_input = nullptr, float* mapped_input = nullptr, int input_count = 0,
+            std::uint64_t* start_clock = nullptr);
+        // Three GPU-domain timestamps in this signal's existing padded slot.
+        // Host consumption requires the submission/segment to have completed.
+        std::uint64_t* mapped_timestamps() const noexcept;
+        std::array<std::uint64_t, 3> timestamps() const noexcept;
         void set_mapped_rows(bool mapped) noexcept;
         const std::uint32_t* admission_flag() const noexcept;
+        // Immutable copy descriptors may precede packed data. Final response
+        // publication still owns all operator addresses and control words.
+        const std::uint32_t* packet_flag() const noexcept;
+        void publish_packet() noexcept;
         std::uint32_t* route_flag() const noexcept;
-        void snapshot(const void* mapped_source, void* destination, std::size_t bytes) const;
+        void snapshot(const void* mapped_source, void* destination, std::size_t bytes,
+            PublishedWords words = {}) const;
         bool probe_transfer_signal() const;
         void publish(bool mapped, bool transfer_signal = false);
         void cancel() noexcept;
@@ -169,6 +194,9 @@ public:
     std::unique_ptr<Signal> signal();
     std::unique_ptr<tyloi::Executor::Scope> transfer_scope();
     void enroll(Task task);
+    // A registered branch uses the caller's policy even while legacy
+    // unregistered stream forks are serialized by capture.
+    bool allows_managed_branches(bool parallel) const;
     // The executor retains this stream's pool across windows; each captured
     // window also owns it until its final GPU submission has completed.
     void prepare_branch_stream(const StreamHandle& stream,std::shared_ptr<void>& owner);
@@ -213,8 +241,11 @@ private:
     GraphRegistry graphs_;
     std::unique_ptr<GraphAllocationPlan> allocation_plan_;
     std::shared_ptr<StreamPool> pool_;
+    std::shared_ptr<weights::RoutedUploadPacket> routed_upload_;
     struct Ownership;
     std::unique_ptr<Ownership> ownership_;
+    void retire(bool discard_graphs, std::exception_ptr failure = {},
+                std::vector<std::shared_ptr<void>> leases = {}) noexcept;
     std::vector<Tensor> buffers_;
     std::shared_ptr<Stream> transfer_;
     struct SignalPage;

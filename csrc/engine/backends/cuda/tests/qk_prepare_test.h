@@ -1,12 +1,13 @@
 #pragma once
-#include "../kernels/gguf.h"
-#include "../kernels/gguf_head_gate.h"
+#include "capture_fixture.h"
+#include "engine/backends/cuda/kernels/projection/gguf/linear.h"
+#include "engine/backends/cuda/kernels/projection/gguf/head_gate.h"
 #include "engine/backends/cuda/ops/rope/rope.h"
-#include "engine/backends/cuda/kernels/mfq_cuda_attention_ops.h"
-#include "engine/backends/cuda/kernels/mfq_cuda_cache_ops.h"
-#include "engine/backends/cuda/kernels/mfq_cuda_norm_ops.h"
-#include "engine/backends/cuda/kernels/mfq_cuda_paged_kv.h"
-#include "engine/backends/cuda/executor/decode_window.h"
+#include "engine/backends/cuda/ops/attention/launch.h"
+#include "engine/backends/cuda/ops/attention/kv/launch.h"
+#include "engine/backends/cuda/ops/norm/launch.h"
+#include "engine/backends/cuda/ops/attention/kv/paged.h"
+#include "engine/backends/cuda/executor/graph/window.h"
 #include <cmath>
 #include <cstring>
 #include <iostream>
@@ -104,7 +105,7 @@ inline void qk_prepare_paged_case(const Data &data, const Equal &equal) {
                             ::tyloi::DenseTensor actual;
                             const double offset = batch == 1 ? 0. : 1.;
                             tyloi::cuda::DecodeWindow graph(mfq_current_cuda_stream());
-                            graph.capture(
+                            tyloi::cuda::test::capture_test_window(graph,
                                 [&] {
                                     actual = qk_norm_rope_paged_cache_cuda(
                                         q, k, v, qw, kw, position, slot, rope.cos, rope.sin,
@@ -251,7 +252,7 @@ inline void qk_prepare_case() {
                             };
                             tyloi::cuda::DecodeWindow graph(mfq_current_cuda_stream());
                             const double offset = batch == 1 ? 0. : 1.;
-                            graph.capture(
+                            tyloi::cuda::test::capture_test_window(graph,
                                 [&] {
                                     actual = qk_norm_rope_cache_cuda(q, k, v, qw, kw, position,
                                                                      slot, rope.cos, rope.sin, kc,

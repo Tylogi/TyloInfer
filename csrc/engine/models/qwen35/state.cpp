@@ -5,6 +5,10 @@
 #include "engine/models/input.h"
 #include "engine/ops/ops.h"
 #include "engine/state/recurrent/layout.h"
+#include "engine/state/kv/precision.h"
+#if TYLOINFER_HAS_CUDA
+#include "engine/backends/cuda/executor/recurrent_copy_batch.h"
+#endif
 
 #include <algorithm>
 #include <cstddef>
@@ -13,6 +17,10 @@
 #include <utility>
 
 namespace tyloi::models::qwen35 {
+
+std::string State::session_cache_key() const {
+    return state::kv_quantization_key(owner_->kv_quantization);
+}
 
 tyloi::engine::Metrics State::metrics() const {
     tyloi::engine::Metrics result;
@@ -388,7 +396,9 @@ void State::reset(std::int64_t new_batch) {
     require_state(new_batch > 0, "Qwen3.5 batch must be positive");
     require_state(!paged_kv_ || new_batch == 1,
                   "Qwen3.5 paged State supports one request row");
-    release_graphs();
+    // A same-size reset clears the state in place. Replay still checks all
+    // backing layouts after prefill and before using a captured window.
+    if (batch != new_batch) release_graphs();
     cache_pos = 0;
     decode_position_delta = 0;
     speculative_start = -1;
@@ -408,10 +418,25 @@ void State::reset(std::int64_t new_batch) {
 }
 
 void State::commit_speculative() {
+    finish_speculative(true);
+}
+
+void State::finish_speculative(bool accept_all) {
     require_state(speculative_start >= 0, "no speculative transaction");
-    for (std::size_t index = 0; index < layers.size(); ++index) {
-        tyloi::ops::DeviceScope guard(layout_[index].device);
-        if (auto* linear = std::get_if<LinearState>(&layers[index])) {
+    if (accept_all) {
+#if TYLOINFER_HAS_CUDA
+        cuda::RecurrentCopyBatch copies;
+#endif
+        for (auto& layer : layers) {
+            if (auto* linear = std::get_if<LinearState>(&layer); linear && linear->projected.next_recurrent)
+                tyloi::ops::copy_into(linear->mixer.view().recurrent, linear->projected.next_recurrent);
+        }
+#if TYLOINFER_HAS_CUDA
+        copies.flush();
+#endif
+    }
+    for (auto& layer : layers) {
+        if (auto* linear = std::get_if<LinearState>(&layer)) {
             linear->projected = {};
             linear->mixer.commit();
         }
@@ -430,16 +455,22 @@ StepSequence<bool> State::rollback_steps(std::int64_t accepted) {
 }
 #endif
 
-std::int64_t State::rewind(std::int64_t accepted_suffix) {
+std::int64_t State::rewind(std::int64_t accepted_suffix, bool initial) {
     require_state(speculative_start >= 0 && accepted_suffix >= 0,
                   "no speculative transaction");
     const auto keep = speculative_start + speculative_confirmed + accepted_suffix;
+#if TYLOINFER_HAS_CUDA
+    cuda::RecurrentCopyBatch copies;
+#endif
     for (std::size_t index = 0; index < layers.size(); ++index) {
         auto* linear = std::get_if<LinearState>(&layers[index]);
         if (linear == nullptr) continue;
         tyloi::ops::DeviceScope guard(layout_[index].device);
-        linear->mixer.rewind(keep);
+        linear->mixer.rewind(keep, initial && bool(linear->projected.next_recurrent));
     }
+#if TYLOINFER_HAS_CUDA
+    copies.flush();
+#endif
     return keep;
 }
 

@@ -671,6 +671,65 @@ void qwen4_source(const std::filesystem::path& directory) {
                 require(std::memcmp(bytes.data()+r*row,packed+(2*r+part)*row,row)==0,
                     "NextN fusion split changed packed quantization blocks");
         }
+        std::map<std::string, std::vector<std::byte>> packed_rows;
+        const auto add_packed = [&](const std::string& name, std::vector<int64_t> shape) {
+            auto* tensor = add(name.c_str(), GGML_TYPE_Q8_0, std::move(shape));
+            auto* bytes = static_cast<std::byte*>(tensor->data);
+            for (std::size_t i = 0; i < ggml_nbytes(tensor); ++i) bytes[i] = std::byte(i % 251);
+            packed_rows[name] = {bytes, bytes + ggml_nbytes(tensor)};
+        };
+        for (int layer = 0; layer < 3; ++layer) {
+            const auto prefix = "blk." + std::to_string(layer) + ".";
+            add_packed(prefix + "attn_qkv_gate.weight", {768, 256});
+            add_packed(prefix + "ssm_beta_alpha.weight", {4, 256});
+        }
+        for (int layer : {0, 4})
+            for (const char* role : {"attn", "ffn"})
+                add_packed("blk." + std::to_string(layer) + ".hc_" + role + "_down_inject.weight", {66, 512});
+        const auto standalone_path = directory / "qwen4-packed-nextn.gguf";
+        require(gguf_write_to_file(nextn, standalone_path.string().c_str(), false),
+            "packed Qwen4 primary write failed");
+        const tyloi::models::GgufSource standalone(standalone_path, {table_path});
+        const auto standalone_config = nlohmann::json::parse(tyloi::models::config_json(standalone));
+        require(standalone_config["num_hidden_layers"] == 4 && standalone_config["mtp_num_hidden_layers"] == 1 &&
+            standalone_config["layer_types"] == nlohmann::json::array({"linear_attention", "linear_attention", "linear_attention", "full_attention"}),
+            "packed Qwen4 primary lost its GDN schedule or counted MTP as a backbone layer");
+        require(standalone.read("predictor.fusion.embedding.weight") == composed.read("predictor.fusion.embedding.weight") &&
+            standalone.read("predictor.fusion.hidden.weight") == composed.read("predictor.fusion.hidden.weight"),
+            "embedded and companion NextN fusion have different packed payloads");
+        const auto check_slice = [&](const std::string& stored, const std::string& name,
+                                     int width, int begin, int count) {
+            const auto* info = standalone.find_tensor(name);
+            require(info && info->dtype == "GGUF_Q8_0" && *info->shape == std::vector<int64_t>{count, width},
+                "packed Qwen4 row slice changed shape or precision");
+            const auto stride = ggml_row_size(GGML_TYPE_Q8_0, width);
+            const auto& original = packed_rows.at(stored);
+            require(standalone.read(name) == std::vector<std::byte>(original.begin() + begin * stride,
+                    original.begin() + (begin + count) * stride), "packed Qwen4 row bytes changed");
+            const auto range = standalone.tensor_file_range(name);
+            require(range && range->path == standalone_path && range->nbytes == stride * count,
+                "packed Qwen4 row slice lost its retained file range");
+            require(!standalone.find_tensor(stored), "packed Qwen4 source alias escaped normalization");
+        };
+        check_slice("blk.0.attn_qkv_gate.weight", "model.block.0.linear_attention.qkv.weight", 256, 0, 512);
+        check_slice("blk.0.attn_qkv_gate.weight", "model.block.0.linear_attention.gate.weight", 256, 512, 256);
+        check_slice("blk.0.ssm_beta_alpha.weight", "model.block.0.linear_attention.beta.weight", 256, 0, 2);
+        check_slice("blk.0.ssm_beta_alpha.weight", "model.block.0.linear_attention.alpha.weight", 256, 2, 2);
+        for (const auto& [layer, root] : std::vector<std::pair<int, std::string>>{
+                 {0, "model.block.0."}, {4, "predictor.block.0."}})
+            for (const auto& [stored_role, role] : std::vector<std::pair<std::string, std::string>>{
+                     {"attn", "attention"}, {"ffn", "mlp"}}) {
+                const auto stored = "blk." + std::to_string(layer) + ".hc_" + stored_role + "_down_inject.weight";
+                check_slice(stored, root + role + ".mhc.pre.down.weight", 512, 0, 64);
+                check_slice(stored, root + role + ".mhc.post.inject.weight", 512, 64, 2);
+            }
+        gguf_set_val_u32(nextn, "qwen4exp.hyper_connection.low_rank", 65);
+        require(gguf_write_to_file(nextn, standalone_path.string().c_str(), false), "invalid packed GR write failed");
+        bool invalid_packed = false;
+        try { tyloi::models::GgufSource invalid(standalone_path, {table_path}); }
+        catch (const std::runtime_error&) { invalid_packed = true; }
+        require(invalid_packed, "packed GR accepted a row count inconsistent with metadata");
+        gguf_set_val_u32(nextn, "qwen4exp.hyper_connection.low_rank", 64);
         gguf_set_val_u32(nextn,"qwen4exp.expert_count",8);
         require(gguf_write_to_file(nextn,nextn_path.string().c_str(),false),"invalid NextN predictor write failed");
         bool rejected=false;

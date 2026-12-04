@@ -4,10 +4,6 @@
 #include "engine/backends/metal/native/tensor/tensor.h"
 #include "backends/metal/storage/mlx_tq_rows.h"
 #include "engine/ops/ops.h"
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-#include "engine/weights/encoding/quant/nint_rows.h"
-#include "engine/backends/metal/ops/mfq/mlx_nint_rows.h"
-#endif
 
 #include <mlx/mlx.h>
 #include <algorithm>
@@ -53,9 +49,6 @@ std::shared_ptr<const RowReader::Source> RowReader::source(std::vector<Tensor> t
     Source::Kind kind;
     if (first->dense_source()) kind = Source::Kind::dense;
     else if (first->tq()) kind = Source::Kind::tq;
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    else if (first->nint()) kind = Source::Kind::nint;
-#endif
     else return {};
     if (rows <= 0) throw std::invalid_argument("invalid row reader geometry");
     for (std::size_t i = 0; i < tables.size(); ++i) {
@@ -72,7 +65,8 @@ std::shared_ptr<const RowReader::Source> RowReader::source(std::vector<Tensor> t
 }
 
 std::vector<std::pair<Device, std::size_t>> RowReader::stage_growth(
-        const std::shared_ptr<const Source>& source, const std::vector<std::int64_t>& shape, const Device& device) {
+        const std::shared_ptr<const Source>& source, const std::vector<std::int64_t>& shape,
+        const Device& device, std::size_t* pinned_bytes) {
     if (!source || device != Device(DeviceType::metal)) throw std::invalid_argument("invalid Metal row stage source");
     const auto count = count_rows(shape);
     const auto& first = source->tables.front();
@@ -83,15 +77,14 @@ std::vector<std::pair<Device, std::size_t>> RowReader::stage_growth(
         for (const auto& table : source->tables) {
             const auto* rows = table.representation<Rows>();
             if (rows->tq()) bound = std::max(bound, multiply(rows->tq()->row_image_bytes_bound(), 6));
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-            if (rows->nint()) bound = std::max(bound, add(rows->nint()->selected_row_nbytes_bound(), 24));
-#endif
         }
         packed = multiply(count, bound);
         host = add(packed, bound);
     }
     // Stable destination, decoded temporary and selected packed inputs coexist.
-    return {{Device(kCPU), host}, {device, add(multiply(output, 2), packed)}};
+    const auto device_bytes = add(multiply(output, 2), packed);
+    if (pinned_bytes) *pinned_bytes = 0;
+    return {{Device(kCPU), host}, {device, device_bytes}};
 }
 
 namespace {
@@ -112,9 +105,6 @@ public:
         if (shape != shape_ || ids.size() != count_) throw std::invalid_argument("Metal row upload shape differs");
         const auto width = source_->tables.front().size(1);
         metal::MlxTqRowBatch tq;
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-        metal::MlxNintRowBatch nint;
-#endif
         std::vector<std::byte> dense;
         if (source_->kind == RowReader::Source::Kind::dense)
             dense.resize(multiply(multiply(count_, std::size_t(width)), output_.element_size()));
@@ -133,19 +123,12 @@ public:
             } else if (source_->kind == RowReader::Source::Kind::tq) {
                 auto image = rows->tq()->slice_rows(row, row + 1);
                 metal::MlxMappedTqRows(image, int(width)).append_row(0, tq);
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-            } else {
-                rows->nint()->append_row(row, nint);
-#endif
             }
         }
         for (std::size_t i = 0; i < reads.size(); ++i)
             if (!reads[i].empty()) source_->tables[i].representation<Rows>()->read_rows(reads[i]);
         dense_ = std::move(dense);
         tq_ = std::move(tq);
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-        nint_ = std::move(nint);
-#endif
         ready_ = true;
     }
     void decode() override {
@@ -158,11 +141,7 @@ public:
         } else {
             mlx::core::array decoded = [&] {
                 if (source_->kind == RowReader::Source::Kind::tq) return tq_.decode();
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-                return nint_.decode();
-#else
                 throw std::logic_error("NINT rows require compatibility support");
-#endif
             }();
             mlx::core::Shape shape;
             for (auto extent : dimensions) {
@@ -175,9 +154,6 @@ public:
         ops::copy_into(output_, values);
         std::vector<std::byte>().swap(dense_);
         tq_ = {};
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-        nint_ = {};
-#endif
         ready_ = false;
     }
 private:
@@ -187,9 +163,6 @@ private:
     Tensor output_;
     std::vector<std::byte> dense_;
     metal::MlxTqRowBatch tq_;
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    metal::MlxNintRowBatch nint_;
-#endif
     bool ready_ = false;
 };
 }

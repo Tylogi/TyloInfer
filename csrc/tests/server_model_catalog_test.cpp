@@ -1,5 +1,6 @@
 // ModelCatalog discovery for the file formats TyloInfer actually loads.
 #include "models/catalog.h"
+#include "engine/weights/encoding/format_features.h"
 
 #include "gguf.h"
 
@@ -29,7 +30,7 @@ void write_name(std::ofstream& stream, const std::string& value) {
 }
 
 // A minimal MFQ1 container; .tq and .mfq share this layout.
-void write_container(const fs::path& path) {
+void write_container(const fs::path& path, const std::string& dtype = "BF16") {
     const std::string config = R"({"model_type":"qwen3_5","max_position_embeddings":8192})";
     std::ofstream stream(path, std::ios::binary);
     stream.write("MFQ1", 4);
@@ -38,7 +39,7 @@ void write_container(const fs::path& path) {
     write_scalar<std::uint32_t>(stream, 0);
     write_scalar<std::uint32_t>(stream, 2);
     write_name(stream, "model.token_embedding.weight");
-    write_name(stream, "BF16");
+    write_name(stream, dtype);
     write_scalar<std::uint64_t>(stream, 14);
     write_name(stream, "__mfq_asset__/model_config.json");
     write_name(stream, "BLOB");
@@ -109,6 +110,12 @@ int main() {
     int failures = 0;
     try {
         write_container(models / "alpha.tq");
+        write_container(models / "unsupported.tq", "TEST_UNSUPPORTED_FORMAT");
+        // Format rejection happens while reading the record table, before
+        // tensor payload decoding. Exercise an explicitly disabled MFQ dtype.
+        write_container(models / "disabled.tq", "NINT");
+        write_container(models / "retired.mfq", "NINT");
+        std::ofstream(models / "broken.tq", std::ios::binary) << "MFQ1";
         write_gguf(models / "beta.gguf", "output_norm.weight");
         write_gguf(models / "ple-table.gguf", "per_layer_token_embd.weight");
         write_gguf(models / "dspark.gguf", "dspark_fuse.weight", 0, 1, true);
@@ -124,6 +131,21 @@ int main() {
         const auto* alpha = find(artifacts, "alpha");
         require(alpha && alpha->format == "tq" && alpha->complete && alpha->shard_count == 1,
             "TQ artifact discovery failed");
+        const auto* unsupported = find(artifacts, "unsupported");
+        require(unsupported && !unsupported->complete &&
+                unsupported->error == "this build does not support tensor format TEST_UNSUPPORTED_FORMAT",
+            "unsupported tensor format was reported as corrupt model metadata");
+        {
+            const auto* disabled = find(artifacts, "disabled");
+            require(disabled && !disabled->complete &&
+                    disabled->error == "this build does not support tensor format NINT",
+                "disabled MFQ build support was reported as corrupt model metadata");
+        }
+        require(find(artifacts, "retired") == nullptr,
+            "retired MFQ files must not appear as loadable checkpoints");
+        const auto* broken = find(artifacts, "broken");
+        require(broken && !broken->complete && broken->error == "model metadata is invalid or incomplete",
+            "malformed metadata lost its existing error classification");
         const auto* beta = find(artifacts, "beta");
         require(beta && beta->format == "gguf" && beta->complete && beta->architecture == "qwen35",
             "GGUF artifact discovery failed");

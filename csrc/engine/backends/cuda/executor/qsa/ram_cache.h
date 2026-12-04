@@ -40,19 +40,28 @@ public:
     ~QsaRamCache();
     // Use the cache's owning worker even after loader/request thread handoff.
     std::shared_ptr<void> hold_workspace(std::size_t bytes);
+    void reserve_prefill_pinning(std::size_t bytes) const;
     const void* workspace_pool()const noexcept;
     // Reserve each worker first; pass one live cache per worker.
     static void prepare_workspace(std::span<QsaRamCache* const> pools,std::size_t bytes);
-    void prepare();
+    void prepare(int queries = 1);
+    void prepare_decode_stage(int queries, bool require_mapped_selection = false);
+    static int maximum_decode_queries() noexcept;
+    int decode_stage_capacity() const noexcept;
+    bool can_reserve_decode_stage(int queries) const noexcept;
+    void decline_decode_stage_reservation(int queries) noexcept;
     static std::pair<std::size_t,std::size_t> graph_growth(std::span<QsaRamCache* const> caches,
-        bool host_tasks = false);
+        std::span<QsaRamCache* const> host_tasks, int queries, std::vector<std::shared_ptr<void>>* reused_stages = nullptr,
+        std::size_t* pinned_bytes = nullptr);
     void append_graph_tensors(std::vector<const Tensor*>& tensors) const;
     Tensor prepared_views()const;
+    std::shared_ptr<void> prepared_stage_owner() const;
     bool collect_graph_selection(const Tensor& selected,int queries,int count);
     bool graph_task_supported()const;
-    void prepare_graph_task(std::uint64_t epoch);
+    void prepare_graph_task(std::uint64_t epoch, int queries = 1);
     Tensor stage_graph_task(const Tensor& selected,int queries,int count,const Tensor& live,const Tensor& positions,int appended);
-    void append(std::vector<tyloinfer::qsa::MicroblockImage> images,std::uint64_t epoch,bool fresh=false);
+    void append(std::vector<tyloinfer::qsa::MicroblockImage> images,std::uint64_t epoch,
+        bool fresh=false);
     void drain();
     // Use the cache's owning worker even when execution moved from the loader
     // thread to the request thread. Called after reset, outside graph capture.
@@ -62,12 +71,15 @@ public:
     void release_prefill_stage() noexcept;
     Tensor stage(const Tensor& selected,int queries,int count,const Tensor& live,
         const Tensor& position,std::int64_t host_position,int appended,bool selection_ready=false,
-        bool unique_selection=false,bool prefill_stage=false);
+        bool unique_selection=false,bool prefill_stage=false,std::shared_ptr<void> stage_owner={});
     // Stage original encoded KV and reserve room for a layer's future blocks.
     // A prior stage from this cache and stream can be extended in place.
+    // Every stage must leave next_resident_bytes available for required work.
     // Return no stage if the prefix or available workspace cannot be reused.
+    // A sorted selection stages only those complete blocks at their logical IDs.
     std::optional<QsaRamPrefillStage> stage_prefill(std::size_t blocks,std::size_t reserve_blocks=0,
-        const QsaRamPrefillStage* previous=nullptr,std::size_t next_resident_bytes=0);
+        const QsaRamPrefillStage* previous=nullptr,std::size_t next_resident_bytes=0,
+        std::span<const std::int32_t> selected={});
     void observe(const std::vector<double>& hits,std::uint64_t epoch);
     void wait();
     void truncate(std::size_t blocks);

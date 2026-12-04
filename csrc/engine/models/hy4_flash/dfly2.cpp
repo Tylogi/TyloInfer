@@ -354,7 +354,7 @@ Mlp draft_ffn(const TransformerWeightLoader& loader, const std::string& prefix) 
     Mlp weights;
     weights.down() = loader.linear(prefix + "down_proj.weight");
     weights.gate_up() = loader.gate_up({prefix + "gate_proj.weight", prefix + "up_proj.weight"}, weights.down());
-    return weights;
+    return assemble_mlp(loader.weights, std::move(weights), DenseFfnRole::predictor);
 }
 
 } // namespace

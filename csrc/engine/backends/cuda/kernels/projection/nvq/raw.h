@@ -62,6 +62,7 @@ struct HeteroQuant {
     const std::int8_t* codes;
     const float* scales;
     const std::int32_t *ids, *active;
+    bool dense_groups = false;
 };
 /** Dispatch heterogeneous quantized routes. */
 void hetero_quant(const HeteroQuant&, cudaStream_t);

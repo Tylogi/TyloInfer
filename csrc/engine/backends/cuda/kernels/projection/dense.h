@@ -10,6 +10,12 @@
     const ::tyloi::DenseTensor& input, const ::tyloi::DenseTensor& weight);
 bool try_dense_bf16_projection_group_cuda(const ::tyloi::DenseTensor& input,
     std::span<const ::tyloi::Tensor> weights, std::span<::tyloi::DenseTensor> outputs);
+// Indexed expert images use the same floating representation as a dense matrix.
+// A missing address or invalid expert ID produces a zero output slot.
+::tyloi::DenseTensor dense_indexed_projection_cuda(const ::tyloi::DenseTensor& input,
+    const ::tyloi::DenseTensor& addresses, const ::tyloi::DenseTensor& ids,
+    const ::tyloi::DenseTensor& groups, ::tyloi::ScalarType weight_type,
+    std::int64_t outputs);
 int nint_float_projection_resident_blocks(int device);
 
 ::tyloi::DenseTensor try_gr_bf16_prefill_projection_cuda(

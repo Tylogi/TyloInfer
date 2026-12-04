@@ -253,7 +253,7 @@ std::optional<LinearPrefill> linear_prefill(Tensor& convolution, const Tensor& q
 std::optional<std::array<Tensor, 2>> linear_readout(const Tensor& attended, const Tensor& gate,
     const ScaledProjection& scaled_gate, const Tensor& linear_norm, const Tensor& out_weight,
     const Tensor& residual, const Tensor& ffn_norm, double eps, double offset);
-struct LinearDecode { Tensor output, updates; };
+struct LinearDecode { Tensor output, updates, next_recurrent; };
 Tensor prepare_linear_decode_rows(std::span<const state::RecurrentView> rows,
         std::int64_t key_heads, std::int64_t value_heads, std::int64_t width, std::int64_t taps);
 // With projection deferred, output holds the normalized and gated FP32 [B,T,value_heads*width] rows.

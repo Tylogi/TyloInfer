@@ -208,11 +208,14 @@ DenseTensor block_hidden(const Draft& model, State& state, const DenseTensor& id
 }
 
 void validate_context(const Config& c, const State& s, const Tensor& hidden, std::int64_t start) {
-    if (start < s.pos || hidden.dim() != 3 || hidden.size(0) != 1 || hidden.size(1) < 1 ||
-        hidden.size(2) != c.hidden * std::int64_t(c.target_layers.size()) ||
-        (start != s.pos && hidden.size(1) < c.window) ||
+    const auto expected = c.hidden * std::int64_t(c.target_layers.size());
+    if (hidden.dim() != 3 || hidden.size(0) != 1 || hidden.size(1) < 1 || hidden.size(2) != expected)
+        throw std::invalid_argument("DFlash2 target feature shape differs: rank=" + std::to_string(hidden.dim()) +
+            " width=" + std::to_string(hidden.dim() ? hidden.size(-1) : 0) + " expected=" + std::to_string(expected));
+    if (start < s.pos || (start != s.pos && hidden.size(1) < c.window) ||
         hidden.size(1) > std::numeric_limits<std::int64_t>::max() - start)
-        throw std::invalid_argument("DFlash2 target features differ");
+        throw std::invalid_argument("DFlash2 target context is discontinuous: start=" + std::to_string(start) +
+            " position=" + std::to_string(s.pos) + " rows=" + std::to_string(hidden.size(1)));
 }
 
 void store_context(const Draft& model, State& s, const DenseTensor& input, const DenseTensor& positions,

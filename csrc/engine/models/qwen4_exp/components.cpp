@@ -58,7 +58,7 @@ tyloi::models::Mtp* Model::predictor() const noexcept { return parts ? parts->mt
 
 std::unique_ptr<tyloi::models::State> Model::make_state() const {
     auto state = std::make_unique<State>(*this);
-    if (auto* mtp = predictor()) state->predictor = mtp->make_state();
+    if (auto* mtp = predictor(); mtp && mtp->weights_ready()) state->predictor = mtp->make_state();
     return state;
 }
 

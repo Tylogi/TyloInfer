@@ -463,7 +463,13 @@ def test_hf_tokenizer_cache_is_reusable_and_runtime_selected(
 
 @pytest.mark.parametrize(
     ("model_type", "tokenizer_pre"),
-    [("qwen3_5", "qwen35"), ("gemma4", "gemma4")],
+    [
+        ("qwen3_5", "qwen35"),
+        ("qwen4_exp", "qwen35"),
+        ("qwen4_moe", "qwen35"),
+        ("qwen4_moe_text", "qwen35"),
+        ("gemma4", "gemma4"),
+    ],
 )
 def test_single_eos_hf_exports_keep_standard_gguf_metadata(
     tmp_path: Path,

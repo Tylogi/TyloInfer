@@ -5,6 +5,8 @@ add_library(mfq-host-parallel STATIC
     native/host_parallel.h
     native/host_copy.cpp
     native/host_copy.h
+    native/host_working_set.cpp
+    native/host_working_set.h
     native/features.cpp
     native/features.h
     native/host_memory_copy.cpp
@@ -43,17 +45,14 @@ add_library(mfq-cpu-ops STATIC
     ops/tensor.cpp
     ops/tensor.h
     ops/attention/qsa_indexer.cpp
+    ops/projection/packed_tq.cpp
 )
-if(TYLOINFER_ENABLE_MFQ_COMPAT)
-    target_sources(mfq-cpu-ops PRIVATE
-        ops/projection/packed_nint.cpp ops/projection/quant_dot.cpp ops/projection/nvq_group.cpp)
-endif()
 target_include_directories(mfq-cpu-ops PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/ops/projection)
 target_include_directories(mfq-cpu-ops PRIVATE
     ${PROJECT_SOURCE_DIR}
 )
-target_link_libraries(mfq-cpu-ops PUBLIC mfq-host-parallel)
+target_link_libraries(mfq-cpu-ops PUBLIC mfq-host-parallel PRIVATE mfq-ggml)
 target_compile_features(mfq-cpu-ops PUBLIC cxx_std_17)
 target_compile_features(mfq-cpu-ops PRIVATE cxx_std_20)
 set_target_properties(mfq-cpu-ops PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -62,15 +61,19 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|X86_64|i.86)$")
     target_sources(mfq-host-parallel PRIVATE native/host_memory_copy_avx2.cpp)
     target_compile_definitions(mfq-host-parallel PRIVATE TYLOINFER_CPU_PACKED_AVX2=1)
     target_sources(mfq-cpu-ops PRIVATE ops/attention/qsa_indexer_avx2.cpp)
-    if(TYLOINFER_ENABLE_MFQ_COMPAT)
-        target_sources(mfq-cpu-ops PRIVATE ops/projection/packed_nint_avx2.cpp ops/projection/quant_dot_avx2.cpp ops/projection/nvq_group_avx2.cpp)
-    endif()
+    target_sources(mfq-cpu-ops PRIVATE ops/projection/packed_tq_avx2.cpp ops/projection/packed_tq_factored_avx2.cpp)
     target_compile_definitions(mfq-cpu-ops PRIVATE TYLOINFER_CPU_PACKED_AVX2=1)
     if(MSVC)
-        set_source_files_properties(ops/projection/packed_nint_avx2.cpp ops/projection/quant_dot_avx2.cpp ops/projection/nvq_group_avx2.cpp native/host_memory_copy_avx2.cpp ops/attention/qsa_indexer_avx2.cpp PROPERTIES
+        set_source_files_properties(ops/projection/packed_tq_avx2.cpp ops/projection/packed_tq_factored_avx2.cpp PROPERTIES
+            COMPILE_OPTIONS "/arch:AVX2;/fp:precise")
+        set_source_files_properties(native/host_memory_copy_avx2.cpp ops/attention/qsa_indexer_avx2.cpp PROPERTIES
             COMPILE_OPTIONS "/arch:AVX2;/fp:precise")
     else()
-        set_source_files_properties(ops/projection/packed_nint_avx2.cpp ops/projection/quant_dot_avx2.cpp ops/projection/nvq_group_avx2.cpp native/host_memory_copy_avx2.cpp ops/attention/qsa_indexer_avx2.cpp PROPERTIES
+        set_source_files_properties(ops/projection/packed_tq_avx2.cpp PROPERTIES
+            COMPILE_OPTIONS "-mavx2;-mf16c;-mno-fma;-ffp-contract=off")
+        set_source_files_properties(ops/projection/packed_tq_factored_avx2.cpp PROPERTIES
+            COMPILE_OPTIONS "-mavx2;-mf16c;-mfma;-ffp-contract=off")
+        set_source_files_properties(native/host_memory_copy_avx2.cpp ops/attention/qsa_indexer_avx2.cpp PROPERTIES
             COMPILE_OPTIONS "-mavx2;-ffp-contract=off")
     endif()
 endif()

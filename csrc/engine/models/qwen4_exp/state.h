@@ -23,6 +23,7 @@ public:
     virtual bool reset(std::int64_t batch, bool reuse) = 0;
     virtual bool begin_forward(bool reuse) = 0;
     virtual void release() = 0;
+    virtual bool commit_recorded(std::int64_t) { return false; }
     virtual tyloi::engine::Metrics metrics() const = 0;
     virtual std::vector<Tensor> storage() const = 0;
 };
@@ -37,12 +38,12 @@ struct LayerState {
     explicit LayerState(const Layer& layer);
     void reset(const Layer& layer);
     void commit(const Layer& layer);
-    void rollback(const Layer& layer, std::int64_t keep);
+    void rollback(const Layer& layer, std::int64_t keep, bool recorded_committed = false);
     std::vector<::tyloi::Tensor*> graph_state(const Layer& layer);
 };
 
 tyloi::models::qwen4_exp::LayerSnapshot capture_layer_session(
-    const Layer& layer, const LayerState& state, std::int64_t position, std::size_t& bytes);
+    const Layer& layer, const LayerState& state, std::int64_t position, std::size_t& bytes, bool host = false);
 void validate_layer_session(const Layer&, const LayerState&,
     const tyloi::models::qwen4_exp::LayerSnapshot&, std::int64_t position);
 void stage_layer_session(const Layer&, LayerState&,
@@ -78,14 +79,18 @@ public:
     std::vector<std::pair<tyloi::Device, std::size_t>> growth(
         const tyloi::models::Input&, const tyloi::models::ForwardOptions&) const override;
     std::vector<std::pair<Device, std::size_t>> batch_growth(std::int64_t tokens) const;
+    engine::PrefillWorkspaceBytes prefill_workspace_bytes(std::int64_t tokens) const override;
+    std::optional<std::size_t> verification_workspace_bytes(Device device, std::int64_t maximum_width) const override;
     std::vector<std::pair<tyloi::Device, std::size_t>> graph_exit_growth() const override;
     std::vector<::tyloi::Tensor> storage() const override;
     std::vector<tyloi::Tensor*> graph_state() override;
 
     bool supports_text_session_state() const override;
     bool supports_paged_text_session_state() const override;
+    bool supports_host_text_session_state() const noexcept override;
     TextSessionStateKind text_session_state_kind() const;
     TextSessionState capture_text_session_state(const std::vector<std::int64_t>& tokens) const;
+    TextSessionState capture_host_text_session_state(const std::vector<std::int64_t>& tokens) const override;
     std::unique_ptr<tyloi::models::Restore> prepare_restore(
         const TextSessionState&, const tyloi::models::Mtp* predictor_model = nullptr) override;
     void publish_restore(State& candidate) noexcept;
@@ -117,6 +122,7 @@ public:
     bool speculative_prefix_retention = false;
 
 private:
+    TextSessionState capture_session(const std::vector<std::int64_t>& tokens, bool host) const;
     std::vector<std::pair<Device, std::size_t>> plan_growth(std::int64_t input_batch,
         std::int64_t tokens, const tyloi::models::Input&, const tyloi::models::ForwardOptions&) const;
     friend tyloi::models::SnapshotSize snapshot_size(const State&, const tyloi::models::Mtp*);

@@ -4,13 +4,16 @@
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/backends/cuda/executor/graph_pool_lease.h"
 #include "engine/backends/cuda/native/context.h"
+#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/kernels/attention/qsa/tq.h"
+#include "engine/backends/cuda/kernels/attention/qsa/tq_capability.h"
 #include "engine/backends/cuda/kernels/hy4_flash/attention.h"
 #include "engine/backends/cuda/ops/attention/kv/storage.h"
 #include "engine/backends/cuda/ops/qwen4_exp.h"
 #include "engine/state/kv/offload.h"
 #include "engine/ops/ops.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -38,26 +41,100 @@ void capture(tyloi::cuda::DecodeWindow& window, Forward forward) {
     recording->complete();
 }
 
+void check_attention_capability_errors() {
+    using tyloinfer::qsa::detail::MmaCapability;
+    using tyloinfer::qsa::detail::query_mma_capability;
+    struct Api {
+        int calls=0,fail_at=0,cleared=0,current_device=0,major=8,ptx=80,limit=65536,blocks=3;
+        std::size_t local=0;
+        cudaError_t failure=cudaErrorMemoryAllocation;
+        cudaError_t next(){return ++calls==fail_at?failure:cudaSuccess;}
+        cudaError_t device(int* value){*value=current_device;return next();}
+        cudaError_t attribute(int* value,cudaDeviceAttr attribute,int) {
+            *value=attribute==cudaDevAttrComputeCapabilityMajor?major:
+                attribute==cudaDevAttrMaxSharedMemoryPerBlockOptin?limit:16;
+            return next();
+        }
+        cudaError_t function(cudaFuncAttributes* value,const void*){value->localSizeBytes=local;value->ptxVersion=ptx;return next();}
+        cudaError_t dynamic_shared(const void*,int){return next();}
+        cudaError_t occupancy(int* value,const void*,int){*value=blocks;return next();}
+        void clear_unsupported(){++cleared;}
+    };
+    const auto probe=[](MmaCapability& cache,Api& api) {
+        return query_mma_capability(cache,api,nullptr,1024,8,true,true);
+    };
+    // Each actual query can fail, including device selection and occupancy.
+    // The next call must retry the production helper rather than a cached false.
+    for(int failed=1;failed<=7;++failed) {
+        MmaCapability cache;Api api;api.fail_at=failed;
+        if(probe(cache,api)!=cudaErrorMemoryAllocation || cache.device!=-1 || api.cleared)
+            throw std::runtime_error("QSA capability swallowed or cached a temporary query failure");
+        api.fail_at=0;
+        if(probe(cache,api)!=cudaSuccess || !cache.available || cache.resident_blocks!=3 || cache.multiprocessors!=16)
+            throw std::runtime_error("QSA capability did not recover after a temporary query failure");
+        const int calls=api.calls;
+        if(probe(cache,api)!=cudaSuccess || api.calls!=calls+1)
+            throw std::runtime_error("QSA capability failed to cache its completed successful query");
+    }
+    for(int rejection=0;rejection<7;++rejection) {
+        MmaCapability cache;Api api;
+        if(rejection==0)api.major=7;
+        if(rejection==1)api.limit=512;
+        if(rejection==2)api.local=4;
+        if(rejection==3)api.blocks=1;
+        if(rejection==4){api.fail_at=5;api.failure=cudaErrorNoKernelImageForDevice;}
+        if(rejection==5){api.fail_at=5;api.failure=cudaErrorInvalidDeviceFunction;}
+        if(rejection==6)api.ptx=70;
+        if(probe(cache,api)!=cudaSuccess || cache.device!=0 || cache.available || api.cleared!=(rejection==4 || rejection==5))
+            throw std::runtime_error("QSA capability mishandled a completed resource/image rejection");
+        const int calls=api.calls;
+        if(probe(cache,api)!=cudaSuccess || api.calls!=calls+1)
+            throw std::runtime_error("QSA capability did not cache a stable rejection");
+    }
+    MmaCapability cache;Api api;
+    if(probe(cache,api)!=cudaSuccess || !cache.available)throw std::runtime_error("QSA capability fixture failed");
+    api.current_device=1;api.fail_at=api.calls+5;api.failure=cudaErrorLaunchFailure;
+    if(probe(cache,api)!=cudaErrorLaunchFailure || cache.device!=0 || !cache.available || api.cleared)
+        throw std::runtime_error("QSA capability cleared an execution failure or poisoned the other device's cache");
+    api.fail_at=0;
+    if(probe(cache,api)!=cudaSuccess || cache.device!=1 || !cache.available)
+        throw std::runtime_error("QSA capability did not retry device-specific failure");
+    for(int ptx:{60,70}) {
+        MmaCapability wmma;Api image;image.ptx=ptx;
+        if(query_mma_capability(wmma,image,nullptr,1024,7,false,false)!=cudaSuccess || wmma.available!=(ptx==70))
+            throw std::runtime_error("QSA WMMA capability ignored its compiled virtual architecture");
+    }
+}
+
+int planned_attention_partitions(int queries,int heads,int kv_heads,int padded,int count,
+        bool fp16,bool fp16_math,bool snapshots=false) {
+    int parts=0;
+    const auto error=tyloinfer::qsa::tq_attention_partitions(queries,heads,kv_heads,padded,count,fp16,fp16_math,&parts,snapshots);
+    if(error)throw std::runtime_error(cudaGetErrorString(cudaError_t(error)));
+    return parts;
+}
+
 void check_attention_partitions() {
     namespace tq=tyloinfer::qsa;
     int cases=0;
     for(int width:{256,512,1024})for(int ratio:{2,4,6,8,12,24})for(int queries:{1,2,3,4,8,9,64})for(int count:{1,3,7,65,129,513}) {
         const int heads=3*ratio;
-        const int exact=tq::tq_attention_partitions(queries,heads,3,width,count,false,false);
+        const int exact=planned_attention_partitions(queries,heads,3,width,count,false,false);
         if(exact!=std::min(queries>8?4:64,count))throw std::runtime_error("FP32 partition fallback changed");
-        const int single=tq::tq_attention_partitions(1,heads,3,width,count,true,false);
+        const int single=planned_attention_partitions(1,heads,3,width,count,true,false);
         for(bool snapshots:{false,true}) {
-            const int half=tq::tq_attention_partitions(queries,heads,3,width,count,true,false,snapshots);
-            const int allowed=tq::tq_attention_partitions(queries,heads,3,width,count,false,true,snapshots);
+            const int half=planned_attention_partitions(queries,heads,3,width,count,true,false,snapshots);
+            const int allowed=planned_attention_partitions(queries,heads,3,width,count,false,true,snapshots);
             if(half!=allowed || half<=0 || half>std::min(count,128))throw std::runtime_error("QSA partition bounds/math mismatch");
             if(queries>8 && half!=std::min(4,count))throw std::runtime_error("Prefill partitions changed");
             if(!snapshots && queries<=8 && half>single)throw std::runtime_error("More queries increased partition storage");
             ++cases;
         }
     }
-    if(tq::tq_attention_partitions(0,6,2,256,513,true,false)!=0 ||
-       tq::tq_attention_partitions(1,5,2,256,513,true,false)!=0 ||
-       tq::tq_attention_partitions(1,6,2,255,513,true,false)!=0)
+    int invalid=123;
+    if(tq::tq_attention_partitions(0,6,2,256,513,true,false,&invalid)!=int(cudaErrorInvalidValue) || invalid ||
+       tq::tq_attention_partitions(1,5,2,256,513,true,false,&invalid)!=int(cudaErrorInvalidValue) ||
+       tq::tq_attention_partitions(1,6,2,255,513,true,false,&invalid)!=int(cudaErrorInvalidValue))
         throw std::runtime_error("Invalid QSA partition geometry accepted");
     std::cerr<<"adaptive QSA resource partition bounds, FP32 fallback, all head widths and query counts PASS cases="<<cases<<'\n';
 }
@@ -177,6 +254,48 @@ void check_selected_blocks() {
         for(int budget:{32,2048})test(pools,4,budget,{int64_t(pools)*4-1},pattern);
     for(int pools:{65536,262144})for(int pattern:{0,1})test(pools,4,2048,{int64_t(pools)*4-2},pattern);
     for(int pattern:{0,1,2,3})test(8193,4,4096,{32770},pattern);
+    struct SelectionMode {
+        static const char* name() { return "TYLOINFER_QSA_LIVE_TOPK"; }
+        std::optional<std::string> saved = tyloi::cuda::env_value(name());
+        ~SelectionMode() {
+            if (saved) tyloi::cuda::env_set(name(), saved->c_str());
+            else tyloi::cuda::env_clear(name());
+        }
+    } selection_mode;
+    const auto test_workspace = [&](int rows, int pools, std::array<std::size_t, 4> expected, bool known) {
+        constexpr int pool = 4, count = 512, budget = count * pool;
+        const auto workspace = mfq_qwen4_exp::live_topk_selected_blocks_workspace(rows, pools, count);
+        if (workspace.known != known || workspace.allocations != expected ||
+                workspace.bytes() != expected[0] + expected[1] + expected[2] + expected[3])
+            throw std::runtime_error("selected-block TopK candidate memory differs from its live rounds");
+        const auto scores = tyloi::cuda::zeros({1, rows, pools}, options);
+        // Equal scores near the tail exercise tie ordering and partial causal blocks.
+        const auto end = int64_t(pools) * pool;
+        const auto positions = tyloi::cuda::arange(end - rows, end, options.dtype(tyloi::kInt64));
+        const auto dynamic = mfq_qwen4_exp::live_topk_selected_blocks(scores, positions, pool, count, budget);
+        constexpr int guard = alignof(std::int32_t);
+        const auto bytes = static_cast<int64_t>(dynamic.nbytes());
+        const auto storage = tyloi::cuda::full({bytes + guard * 2}, 173, options.dtype(tyloi::kUInt8));
+        const auto out = storage.narrow(0, guard, bytes);
+        const auto selected = mfq_qwen4_exp::live_topk_selected_blocks(scores, positions, pool, count, budget, out);
+        if (selected.data_ptr() != out.data_ptr() || selected.sizes() != dynamic.sizes() ||
+                selected.scalar_type() != tyloi::kInt32 ||
+                std::memcmp(selected.cpu().data_ptr(), dynamic.cpu().data_ptr(), dynamic.nbytes()) != 0)
+            throw std::runtime_error("TopK changed selected blocks or ignored its preallocated output");
+        const auto checked = storage.cpu();
+        for (int i = 0; i < guard; ++i)
+            if (checked.data_ptr<std::uint8_t>()[i] != 173 ||
+                    checked.data_ptr<std::uint8_t>()[bytes + guard + i] != 173)
+                throw std::runtime_error("TopK wrote outside its borrowed output view");
+        ++cases;
+    };
+    tyloi::cuda::env_set(SelectionMode::name(), "1");
+    test_workspace(1, 4096, {}, true);
+    test_workspace(97, 4097, {397312, 794624, 0, 0}, true);
+    test_workspace(96, 65536, {3145728, 6291456, 393216, 786432}, true);
+    test_workspace(192, 65611, {6684672, 13369344, 1179648, 2359296}, true);
+    tyloi::cuda::env_set(SelectionMode::name(), "0");
+    test_workspace(2, 4097, {}, false);
     std::cout<<"threshold top-k independent CPU/reference sets,stable ties,signed zero,Inf,causal tail,multi-stage,1M context PASS cases="<<cases<<std::endl;
 }
 
@@ -401,10 +520,10 @@ void check_batch_graph(int heads,int width,int bits) {
     cache.wait();reference.wait();setting(previous);
     std::cerr<<"adaptive QSA M1..8 single-segment graph parity/phase/warmup/rollback/reset PASS heads="<<heads<<" width="<<width<<" bits="<<bits<<" replays="<<replays<<'\n';
 }
-void check_async_history() {
+void check_async_history(int ram_bits=0) {
     constexpr int heads=8,kh=2,width=17,iw=13,length=260;
     const auto f=::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kFloat32);
-    tyloi::cuda::QsaTqCache cache(512,heads,kh,width,3,iw,512,f);
+    tyloi::cuda::QsaTqCache cache(512,heads,kh,width,3,iw,512,f,false,ram_bits,{},true);
     cache.set_budget(16ULL<<20);
     std::vector<float> source(length*kh*width);
     for(std::size_t i=0;i<source.size();++i)source[i]=.04f*std::sin(float(i)*.13f);
@@ -429,11 +548,22 @@ void check_async_history() {
     };
     // Consume an outstanding observation before appending new blocks; no
     // output download or explicit GPU barrier separates these forwards.
-    auto first=append(0,128);
+    auto first=append(0,125);
+    const auto host_growth=[&](int queries) {
+        std::size_t bytes=0;
+        for(const auto& [device,size]:cache.graph_growth(queries))if(device.is_cpu())bytes+=size;
+        return bytes;
+    };
+    // Crossing the observation boundary adds hits only for RAM storage;
+    // GPU precision adaptation also needs the attention-mass payload.
+    if(host_growth(3)!=host_growth(1)+32*sizeof(float)*(ram_bits?1:2))
+        throw std::runtime_error("History growth disagrees with its consumed payload");
+    auto observed=append(125,3);
     auto next=append(128,4);
     validate(next,132);cache.wait();
     const auto updates=cache.stats().updates;
-    if(updates!=1)throw std::runtime_error("Deferred history was lost or consumed twice");
+    if(!ram_bits && updates!=1)throw std::runtime_error("Deferred history was lost or consumed twice");
+    if(cache.stats().blocks!=33)throw std::runtime_error("Deferred history changed appended blocks");
     cache.wait();
     if(cache.stats().updates!=updates)throw std::runtime_error("Repeated wait consumed history twice");
     auto pending=append(132,128);
@@ -441,13 +571,14 @@ void check_async_history() {
     if(cache.position()!=0)throw std::runtime_error("Reset retained an old observation timeline");
     auto restarted=append(0,128);
     validate(restarted,128);cache.wait();
-    if(cache.stats().updates!=updates+2)throw std::runtime_error("History was lost across reset");
+    if(!ram_bits && cache.stats().updates!=updates+2)throw std::runtime_error("History was lost across reset");
+    if(cache.stats().blocks!=32)throw std::runtime_error("Reset retained old history blocks");
     // A reset also safely retires queued attention without an observation.
     auto queued=append(128,4);
     cache.reset();
     auto final=append(0,4);
     validate(final,4);cache.wait();
-    std::cerr<<"adaptive QSA deferred history, exactly-once wait, append growth and queued reset PASS\n";
+    std::cerr<<"adaptive QSA deferred history, wait, append growth and queued reset PASS ram_bits="<<ram_bits<<'\n';
 }
 void check_nonzero_attention(int heads,int kh,int width) {
     constexpr int t=17,iw=13;
@@ -853,6 +984,11 @@ void check_latent_windows() {
 }
 
 int main(int argc,char** argv)try {
+    check_attention_capability_errors();
+    if(argc>1 && std::string(argv[1])=="--capability-only") {
+        std::cout<<"QSA capability failure/retry/cache checks PASS\n";
+        return 0;
+    }
     int devices=0;const auto available=cudaGetDeviceCount(&devices);
     if(available!=cudaSuccess || !devices) {
         std::cerr<<"adaptive QSA cache test SKIP: "<<cudaGetErrorString(available)<<" devices="<<devices<<'\n';return 77;
@@ -876,6 +1012,7 @@ int main(int argc,char** argv)try {
     }
     check_attention_partitions();check_mass_observation();check_selected_blocks();check_packed_decode_windows();
     check_async_history();
+    for(int bits:{16,8,4})check_async_history(bits);
     check(6,17);check(10,257);check(10,257,true,true);check(24,256,true,true);
     check_pending_graph(6,17);check_pending_graph(10,257);check_pending_graph(24,256);
     check_pending_graph(24,257);

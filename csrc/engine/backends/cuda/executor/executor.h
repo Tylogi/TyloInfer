@@ -5,6 +5,8 @@
 #include "engine/backends/cuda/ops/ffn/dense.h"
 #include "engine/backends/cuda/ops/ffn/options.h"
 #include "engine/backends/cuda/ops/projection/projection.h"
+#include "engine/backends/cuda/executor/operator_resources.h"
+#include "engine/backends/cuda/executor/route_readback.h"
 #include "engine/executor.h"
 
 #include <memory>
@@ -37,7 +39,6 @@ public:
     std::unique_ptr<tyloi::Executor::Timer> timer() override;
     std::unique_ptr<tyloi::Executor::Profile> profile(const char* name) override;
     std::unique_ptr<tyloi::Executor::Graph> graph() override;
-    bool prepare_routed_graph(Device device) override;
     bool requires_state_on_submit() const noexcept override { return false; }
     std::vector<tyloi::Executor::Memory> memory(std::span<const tyloi::Device> devices) const override;
     void reclaim(tyloi::Device device) override;
@@ -130,6 +131,8 @@ public:
     std::vector<::tyloi::Tensor> storage() const;
     Projector projector(const FfnMode& mode);
     Projector projector(const FfnMode& mode, int primary);
+    OperatorResources& operator_resources() noexcept { return operator_resources_; }
+    RouteReadbacks& route_readbacks() noexcept { return route_readbacks_; }
     CudaProfiler& profiler() noexcept { return profiler_; }
     KlMmqState& mmq() noexcept { return mmq_; }
     const KlMmqState& mmq() const noexcept { return mmq_; }
@@ -161,6 +164,10 @@ private:
              const std::shared_ptr<BudgetLink>&);
     std::unique_ptr<ContextSet> owned_contexts_;
     ContextSet& contexts_;
+    struct ContextRetirement {
+        ContextSet& contexts;
+        ~ContextRetirement() noexcept;
+    } context_retirement_{contexts_};
     std::unique_ptr<Options> owned_options_;
     const Options& options_;
     std::unique_ptr<Mode> owned_mode_;
@@ -186,6 +193,8 @@ private:
     std::vector<AttentionScratch> scratch_;
     MfeScratch mfe_scratch_;
     MoeScratchCache moe_scratch_;
+    OperatorResources operator_resources_;
+    RouteReadbacks route_readbacks_;
     mutable std::mutex attention_scratch_mutex_;
     std::map<std::pair<int, std::uintptr_t>, std::map<AttentionGeometry, AttentionScratch>> attention_scratch_;
     std::map<int, MlaScratch> mla_scratch_;

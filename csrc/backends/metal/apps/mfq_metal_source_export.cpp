@@ -25,9 +25,6 @@ int main(int argc, char** argv) {
             {"tinfer_gguf_dense", [] { return std::string(tyloi::metal::native_gguf::dense_source); }},
             {"tinfer_gguf_dense_pair", [] { return std::string(tyloi::metal::native_gguf::dense_pair_source); }},
             {"tinfer_gguf_hyper", [] { return std::string(tyloi::metal::native_gguf::hyper_source); }},
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-            {"mfq_dsv4_mxfp4_blocks_v5", tyloi::metal::dsv4_mxfp4_blocks_source},
-#endif
         };
         for (const auto& [name, source] : sources) {
             std::ofstream output(root / (std::string(name) + ".metal"), std::ios::binary);

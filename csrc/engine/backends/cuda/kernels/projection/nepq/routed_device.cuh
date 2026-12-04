@@ -1,5 +1,5 @@
 #pragma once
-template <int FORMAT, int NWARPS, int ROWS_PER_BLOCK>
+template <int FORMAT, int NWARPS, int ROWS_PER_BLOCK, bool INDEXED = false>
 __global__ void __launch_bounds__(NWARPS * 32) nepq_moe_mmvq_kernel(
     const uint8_t * indices,
     int64_t indices_nbytes,
@@ -26,7 +26,10 @@ __global__ void __launch_bounds__(NWARPS * 32) nepq_moe_mmvq_kernel(
     int nsuper,
     int table_stride,
     int sub_bits,
-    bool routed_input) {
+    bool routed_input,
+    tyloi::cuda::mfq::IndexedRoutes indexed = {},
+    const tyloi::cuda::mfq::NepqLayout* expert_layouts = nullptr,
+    int transform = 0) {
     const int pair = blockIdx.y;
     const int row0 = blockIdx.x * ROWS_PER_BLOCK;
     const int warp = threadIdx.y;
@@ -37,10 +40,28 @@ __global__ void __launch_bounds__(NWARPS * 32) nepq_moe_mmvq_kernel(
         static_cast<unsigned int>(global_experts)) {
         return;
     }
-    const int local_expert = expert_local == nullptr ? expert : expert_local[expert];
-    if (static_cast<unsigned int>(local_expert) >=
-        static_cast<unsigned int>(pool_experts)) {
-        return;
+    int local_expert = 0;
+    if constexpr (INDEXED) {
+        const auto& fields = indexed.layouts[expert];
+        const auto& layout = expert_layouts[expert];
+        const auto base = std::uint64_t(indexed.addresses[expert]);
+        if (!base || fields.family != tyloi::cuda::mfq::ExpertEncoding::nepq ||
+                layout.format != FORMAT || layout.transform != transform) return;
+        indices = reinterpret_cast<const uint8_t*>(base + fields.offsets[0]);
+        aux = reinterpret_cast<const uint8_t*>(base + fields.offsets[1]);
+        sub_scale = reinterpret_cast<const uint8_t*>(base + fields.offsets[2]);
+        neuron_scale = reinterpret_cast<const float*>(base + fields.offsets[3]);
+        bank_ids = reinterpret_cast<const uint8_t*>(base + fields.offsets[4]);
+        table_pool = layout.table;
+        indices_nbytes = layout.indices_bytes;
+        aux_nbytes = layout.aux_bytes;
+        sub_scale_nbytes = layout.state_bytes;
+        table_stride = layout.table_stride;
+        sub_bits = layout.state_bits;
+    } else {
+        local_expert = expert_local == nullptr ? expert : expert_local[expert];
+        if (static_cast<unsigned int>(local_expert) >=
+            static_cast<unsigned int>(pool_experts)) return;
     }
     const int source_row = routed_input ? pair : pair / routes;
 

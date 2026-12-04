@@ -84,7 +84,7 @@ void moe_quantize_shared_nint_rows_cuda(::tyloi::DenseTensor input,
     ::tyloi::DenseTensor expert_local, ::tyloi::DenseTensor x,
     ::tyloi::DenseTensor ids, int64_t n_experts, int64_t out_per_expert,
     int64_t neuron_len, bool input_quantized, ::tyloi::DenseTensor out,
-    ::tyloi::DenseTensor qx, ::tyloi::DenseTensor xscale);
+    ::tyloi::DenseTensor qx, ::tyloi::DenseTensor xscale, bool dense_groups = false);
 ::tyloi::DenseTensor nvq_moe_grouped_matmul_active_ws_cuda(
     ::tyloi::DenseTensor weight_ptrs, ::tyloi::DenseTensor weight_sizes,
     ::tyloi::DenseTensor pool_params, ::tyloi::DenseTensor expert_pool,

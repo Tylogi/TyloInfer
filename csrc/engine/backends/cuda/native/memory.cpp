@@ -2,6 +2,8 @@
 #include "context.h"
 #include "device.h"
 #include "components/error.h"
+#include "engine/backends/cpu/native/host_working_set.h"
+#include "engine/memory/operation_timing.h"
 
 #include <stdexcept>
 #include <string>
@@ -54,7 +56,11 @@ HostBuffer::HostBuffer(std::size_t bytes, bool mapped) : bytes_(bytes) {
         return;
     }
     const auto flags = mapped ? cudaHostAllocMapped : cudaHostAllocDefault;
-    const auto allocation=cudaHostAlloc(&data_,bytes_,flags);
+    cudaError_t allocation;
+    {
+        const engine::memory_timing::Scope timing(engine::memory_timing::Operation::host_allocate);
+        allocation=cudaHostAlloc(&data_,bytes_,flags);
+    }
     if(pinned_allocation_rejected(allocation)) {
         (void)cudaGetLastError();
         data_=nullptr;
@@ -62,6 +68,10 @@ HostBuffer::HostBuffer(std::size_t bytes, bool mapped) : bytes_(bytes) {
             " error="+cudaGetErrorName(allocation));
     }
     TYLOINFER_NATIVE_CUDA_CHECK(allocation);
+    {
+        const engine::memory_timing::Scope timing(engine::memory_timing::Operation::host_retain);
+        working_set_ = retain_host_working_set(data_, bytes_);
+    }
 }
 
 HostBuffer::~HostBuffer() noexcept {
@@ -70,19 +80,22 @@ HostBuffer::~HostBuffer() noexcept {
 
 HostBuffer::HostBuffer(HostBuffer&& other) noexcept
     : data_(std::exchange(other.data_, nullptr)),
-      bytes_(std::exchange(other.bytes_, 0)) {}
+      bytes_(std::exchange(other.bytes_, 0)), working_set_(std::move(other.working_set_)) {}
 
 HostBuffer& HostBuffer::operator=(HostBuffer&& other) noexcept {
     if (this != &other) {
         reset();
         data_ = std::exchange(other.data_, nullptr);
         bytes_ = std::exchange(other.bytes_, 0);
+        working_set_ = std::move(other.working_set_);
     }
     return *this;
 }
 
 void HostBuffer::reset() noexcept {
+    working_set_.reset();
     if (data_ != nullptr) {
+        const engine::memory_timing::Scope timing(engine::memory_timing::Operation::host_free);
         (void)cudaFreeHost(data_);
     }
     data_ = nullptr;

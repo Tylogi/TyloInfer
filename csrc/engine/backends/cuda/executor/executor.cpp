@@ -16,6 +16,7 @@
 #include "engine/backends/cuda/ops/projection/mmq.h"
 #include "engine/backends/cuda/executor/kv/memory.h"
 #include "engine/memory/budget.h"
+#include "engine/memory/operation_timing.h"
 #include "engine/state/kv/offload.h"
 #include "engine/weights/cache/cache.h"
 #include "engine/weights/layer_stream.h"
@@ -167,7 +168,6 @@ std::vector<::tyloi::Tensor> Executor::storage() const {
             }
         }
     }
-    if (tq_) for (const auto& tensor : tq_->storage()) append(tensor);
     std::lock_guard lock(attention_scratch_mutex_);
     for (const auto& [key, geometries] : attention_scratch_) {
         (void)key;
@@ -219,6 +219,28 @@ Executor::Executor(ContextSet& contexts, CudaProfiler& profiler, KlMmqState& mmq
 
 Executor::~Executor() = default;
 
+namespace {
+void drain_failed_contexts(ContextSet& contexts) {
+    std::exception_ptr failure;
+    for (const auto& [device, context] : contexts) {
+        if (!context->has_failed_retirements()) continue;
+        try { context->drain_graph_retirements(); }
+        catch (...) {
+            // A completed retirement still preserves the original execution
+            // error. Cleanup propagates only resources that remain unsettled.
+            if (context->has_failed_retirements() && !failure) failure = std::current_exception();
+        }
+    }
+    if (failure) std::rethrow_exception(failure);
+}
+}
+
+Executor::ContextRetirement::~ContextRetirement() noexcept {
+    // Declared before execution resources: their owners have retired before
+    // this last attempt, while the creating Contexts are still held alive.
+    try { drain_failed_contexts(contexts); } catch (...) {}
+}
+
 void Executor::reset() {
     branches_.clear();
     profiler_.reset();
@@ -242,6 +264,8 @@ void Executor::drain() {
     }
     try { join(); } catch (...) { if (!failure) failure = std::current_exception(); }
     try { wait(); } catch (...) { if (!failure) failure = std::current_exception(); }
+    try { route_readbacks_.drain(); } catch (...) { if (!failure) failure = std::current_exception(); }
+    try { drain_failed_contexts(contexts_); } catch (...) { if (!failure) failure = std::current_exception(); }
     if (failure) std::rethrow_exception(failure);
 }
 
@@ -249,6 +273,8 @@ void Executor::clear() {
     if (env_frozen() && env_flag("TYLOINFER_CUDA_ENV_DUMP", false))
         std::cerr << "cuda knobs in use:\n" << env_dump();
     scratch_.clear();
+    operator_resources_.clear();
+    route_readbacks_.clear();
     {
         std::lock_guard lock(attention_scratch_mutex_);
         attention_scratch_.clear();
@@ -265,6 +291,7 @@ void Executor::clear() {
     tq_->clear();
     branches_.clear();
     configure_kv({}, {});
+    drain_failed_contexts(contexts_);
 }
 
 void Executor::join() {
@@ -353,6 +380,7 @@ tyloi::engine::Metrics Executor::metrics() const {
         auto values = offload->metrics();
         result.insert(result.end(), values.begin(), values.end());
     }
+    tyloi::engine::memory_timing::append_metrics(result);
     return result;
 }
 
@@ -518,14 +546,6 @@ void Executor::stage_layer(std::size_t index) {
     stream->stage(index);
 }
 
-bool Executor::prepare_routed_graph(Device device) {
-    if (!device.is_cuda() || device.index < 0)
-        throw std::invalid_argument("routed graph requires a CUDA device");
-    if (tq()->empty()) return false;
-    tq()->get(device.index)->prepare_graph();
-    return true;
-}
-
 std::unique_ptr<tyloi::Executor::Timer> Executor::timer() {
     return std::make_unique<internal::PrefillCudaTimer>();
 }
@@ -574,9 +594,6 @@ void Executor::prepare(std::int64_t vocabulary) {
             (void)sample_apply_penalties_cuda(logits,counts,.2,.05,1.0);
             if(vocabulary>=64)(void)sample_top_k_compact_cuda(logits,64);
         }
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-        prepare_gr_prefill_blas_runtime();
-#endif
     }
     context->reclaim_idle_memory();
     std::cerr<<"runtime_sampling_prepare vocab="<<vocabulary<<" local_before="<<before

@@ -60,7 +60,6 @@ tyloi::models::MtpStep Mtp::prefill(tyloi::models::MtpState& value, const Tensor
         (model_.layers.front().attention.attention_rope.sections &&
          model_.layers.front().attention.attention_rope.sections.numel()) ||
         model_.layers.front().attention.sliding ||
-        model_.layers.front().attention.kv_quantization.enabled() ||
         !hidden || hidden.is_encoded() || hidden.device() != model_.device ||
         hidden.dim() != 3 || hidden.size(0) != 1 ||
         !ids || ids.is_encoded() || ids.device() != model_.device || ids.dim() != 2 || ids.size(0) != 1)

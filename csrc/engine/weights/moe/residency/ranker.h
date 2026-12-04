@@ -2,6 +2,7 @@
 #include "engine/weights/moe/residency/heat.h"
 #include <algorithm>
 #include <cstddef>
+#include <limits>
 #include <stdexcept>
 #include <tuple>
 #include <utility>
@@ -25,27 +26,45 @@ public:
             else if (placement == 0 && heat >= engine::expert_min_admission_heat)
                 cold_.push_back({expert, heat});
         }
-        void finish_group() {
+        template<class Compatible, class Waste>
+        void finish_group(Compatible compatible, Waste waste) {
             if (!cold_.empty() && !hot_.empty()) {
                 std::sort(cold_.begin(), cold_.end(), [](const Item& a, const Item& b) { return colder(b, a); });
-                const auto count = std::min(cold_.size(), hot_.size());
-                std::partial_sort(hot_.begin(), hot_.begin() + count, hot_.end(), colder);
-                for (std::size_t i = 0; i < count; ++i) {
-                    const float gain = cold_[i].heat - hot_[i].heat;
-                    if (gain < engine::expert_replacement_margin) break;
-                    pairs_.push_back({cold_[i].expert, hot_[i].expert, gain});
+                std::sort(hot_.begin(), hot_.end(), colder);
+                std::size_t first = 0;
+                for (const auto& incoming : cold_) {
+                    while (first < hot_.size() && hot_[first].selected) ++first;
+                    Item* selected = nullptr;
+                    std::size_t best = std::numeric_limits<std::size_t>::max();
+                    for (auto i = first; i < hot_.size(); ++i) {
+                        auto& outgoing = hot_[i];
+                        if (outgoing.selected) continue;
+                        if (selected && outgoing.heat > selected->heat) break;
+                        const float gain = incoming.heat - outgoing.heat;
+                        if (gain < engine::expert_replacement_margin) break;
+                        if (!compatible(incoming.expert, outgoing.expert)) continue;
+                        const auto unused = waste(incoming.expert, outgoing.expert);
+                        if (!selected || unused < best) { selected = &outgoing; best = unused; }
+                        if (!best) break;
+                    }
+                    if (selected) {
+                        pairs_.push_back({incoming.expert, selected->expert, incoming.heat - selected->heat});
+                        selected->selected = true;
+                    }
                 }
             }
             cold_.clear();
             hot_.clear();
         }
+        void finish_group() { finish_group([](const Expert&, const Expert&) { return true; },
+            [](const Expert&, const Expert&) { return std::size_t{0}; }); }
         std::vector<Pair>& finish() {
             std::sort(pairs_.begin(), pairs_.end(), [](const Pair& a, const Pair& b) { return a.gain > b.gain; });
             return pairs_;
         }
 
     private:
-        struct Item { Expert expert; float heat; };
+        struct Item { Expert expert; float heat; bool selected = false; };
         std::vector<Item> cold_, hot_;
         std::vector<Pair> pairs_;
         static bool colder(const Item& a, const Item& b) {

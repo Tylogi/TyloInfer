@@ -1,4 +1,5 @@
 #include "tq.h"
+#include "tq_capability.h"
 #include <cuda_fp16.h>
 #include <math_constants.h>
 #include <mma.h>
@@ -1017,57 +1018,65 @@ template<int W,bool Snapshots> __global__ void sparse_attention_mma(const float*
 
 #include "tq_mma.cuh"
 
-template<int W,bool Snapshots,bool Narrow=false,int HeadTiles=1>
-bool mma_attention_available(int* resident=nullptr,int* sms=nullptr) {
-    static thread_local int initialized=-1;
-    static thread_local bool available=false;
-    static thread_local int resident_blocks=0,multiprocessors=0;
-    int device=0;cudaGetDevice(&device);
-    if(initialized!=device) {
-        resident_blocks=0;
-        int major=0,limit=0;cudaDeviceGetAttribute(&major,cudaDevAttrComputeCapabilityMajor,device);
-        cudaDeviceGetAttribute(&limit,cudaDevAttrMaxSharedMemoryPerBlockOptin,device);
-        cudaDeviceGetAttribute(&multiprocessors,cudaDevAttrMultiProcessorCount,device);
-        constexpr int dynamic=Narrow?(W+8)*32+4352*HeadTiles:(W+8)*160+1536;
-        // m16n8k16 requires SM80; the previous WMMA path requires SM70.
-        const void* function=Narrow?reinterpret_cast<const void*>(sparse_attention_mma8<W,Snapshots,false,HeadTiles>):
-            reinterpret_cast<const void*>(sparse_attention_mma<W,Snapshots>);
-        cudaFuncAttributes attributes{};
-        available=major>=(Narrow?8:7) && cudaFuncGetAttributes(&attributes,function)==cudaSuccess &&
-            dynamic+attributes.sharedSizeBytes<=std::size_t(limit);
-        // Two head tiles retain more accumulators. Keep the smaller tile
-        // when the compiled kernel spills them into thread-local memory.
-        if constexpr(Narrow && HeadTiles>1)available=available && !attributes.localSizeBytes;
-        if(available) {
-            available=cudaFuncSetAttribute(function,cudaFuncAttributeMaxDynamicSharedMemorySize,dynamic)==cudaSuccess;
-            if constexpr(Narrow)if(available) {
-                int blocks=0;
-                // Independent CTAs cover compressed-KV decode/load latency.
-                available=cudaOccupancyMaxActiveBlocksPerMultiprocessor(&blocks,function,256,dynamic)==cudaSuccess && blocks>=2;
-                if(available)resident_blocks=blocks;
-            }
-        }
-        initialized=device;
+struct MmaCapabilityApi {
+    cudaError_t device(int* value) { return cudaGetDevice(value); }
+    cudaError_t attribute(int* value,cudaDeviceAttr attribute,int device) {
+        return cudaDeviceGetAttribute(value,attribute,device);
     }
-    if(resident)*resident=available?resident_blocks:0;
-    if(sms)*sms=multiprocessors;
-    return available;
+    cudaError_t function(cudaFuncAttributes* value,const void* kernel) { return cudaFuncGetAttributes(value,kernel); }
+    cudaError_t dynamic_shared(const void* kernel,int bytes) {
+        return cudaFuncSetAttribute(kernel,cudaFuncAttributeMaxDynamicSharedMemorySize,bytes);
+    }
+    cudaError_t occupancy(int* blocks,const void* kernel,int bytes) {
+        return cudaOccupancyMaxActiveBlocksPerMultiprocessor(blocks,kernel,256,bytes);
+    }
+    void clear_unsupported() { (void)cudaGetLastError(); }
+};
+
+template<int W,bool Snapshots,bool Narrow=false,int HeadTiles=1>
+cudaError_t mma_attention_available(bool& available,int* resident=nullptr,int* sms=nullptr) {
+    static thread_local detail::MmaCapability cached;
+    available=false;
+    if(resident)*resident=0;
+    if(sms)*sms=0;
+    constexpr int dynamic=Narrow?(W+8)*32+4352*HeadTiles:(W+8)*160+1536;
+    const void* function=Narrow?reinterpret_cast<const void*>(sparse_attention_mma8<W,Snapshots,false,HeadTiles>):
+        reinterpret_cast<const void*>(sparse_attention_mma<W,Snapshots>);
+    MmaCapabilityApi api;
+    // m16n8k16 needs SM80; WMMA needs SM70. Narrow kernels also need two
+    // resident CTAs; a second head tile must not spill local accumulators.
+    const auto status=detail::query_mma_capability(cached,api,function,dynamic,Narrow?8:7,Narrow,Narrow && HeadTiles>1);
+    if(status!=cudaSuccess)return status;
+    available=cached.available;
+    if(resident)*resident=cached.resident_blocks;
+    if(sms)*sms=cached.multiprocessors;
+    return cudaSuccess;
 }
 
 template<int W,bool Snapshots>
-int narrow_attention_head_tiles(int gqa,int* resident=nullptr,int* sms=nullptr) {
+cudaError_t narrow_attention_head_tiles(int gqa,int& tiles,int* resident=nullptr,int* sms=nullptr) {
     // A second tile is useful only when a KV head serves more than eight
     // query heads. Resource checks use the actual compiled kernel/device.
-    if(gqa>8 && mma_attention_available<W,Snapshots,true,2>(resident,sms))return 2;
-    return mma_attention_available<W,Snapshots,true>(resident,sms)?1:0;
+    tiles=0;
+    bool available=false;
+    if(gqa>8) {
+        const auto status=mma_attention_available<W,Snapshots,true,2>(available,resident,sms);
+        if(status!=cudaSuccess)return status;
+        if(available){tiles=2;return cudaSuccess;}
+    }
+    const auto status=mma_attention_available<W,Snapshots,true>(available,resident,sms);
+    if(status==cudaSuccess && available)tiles=1;
+    return status;
 }
 
-template<int W,bool Snapshots> int attention_partitions(int queries,int heads,int kv_heads,int count,bool fp16,bool fp16_math) {
+template<int W,bool Snapshots> int attention_partitions(int queries,int heads,int kv_heads,int count,bool fp16,bool fp16_math,int& result) {
     const int legacy=std::min(queries>8?4:64,count);
-    if(queries>8 || !(fp16 || fp16_math) || heads/kv_heads<4)return legacy;
-    int resident=0,sms=0;
-    const int tiles_per_head=narrow_attention_head_tiles<W,Snapshots>(heads/kv_heads,&resident,&sms);
-    if(!tiles_per_head || resident<=0 || sms<=0)return legacy;
+    result=legacy;
+    if(queries>8 || !(fp16 || fp16_math) || heads/kv_heads<4)return int(cudaSuccess);
+    int resident=0,sms=0,tiles_per_head=0;
+    const auto status=narrow_attention_head_tiles<W,Snapshots>(heads/kv_heads,tiles_per_head,&resident,&sms);
+    if(status!=cudaSuccess)return int(status);
+    if(!tiles_per_head || resident<=0 || sms<=0)return int(cudaSuccess);
     const int tile_heads=8*tiles_per_head;
     const auto groups=int64_t(queries)*kv_heads*((heads/kv_heads+tile_heads-1)/tile_heads);
     const auto capacity=int64_t(sms)*resident;
@@ -1079,7 +1088,8 @@ template<int W,bool Snapshots> int attention_partitions(int queries,int heads,in
     // on available kernel resources and the requested attention workload.
     const int iterations=(tiles+limit-1)/limit;
     const int needed=(tiles+iterations-1)/iterations;
-    return needed;
+    result=needed;
+    return int(cudaSuccess);
 
 }
 
@@ -1159,17 +1169,26 @@ template<int W,bool Snapshots> int launch_attention(const void* query,const floa
     void* output,float* rotated,float* partial,float* stats,float* block_log_mass,float* log_norm,
     float* hits,float* mass,int queries,int heads,int kv_heads,int width,int count,int parts,
     int64_t token_stride,int64_t head_stride,cudaStream_t stream,const void* gate,bool gate_half,bool output_half,int64_t gt,int64_t gh,bool query_half,bool allow_fp16_math,bool query_pre_rotated,const uint16_t* staged_keys=nullptr,const uint16_t* staged_values=nullptr) {
-    if(!query_pre_rotated)rotate_query<W><<<queries*heads,W,0,stream>>>(query,ks,rotated,heads,width,token_stride,head_stride,query_half);
     // Wider GQA groups reuse a decoded microblock across more query heads.
     // This depends on the attention geometry, independent of the GPU model.
 #define ATTEND(SG) sparse_attention<W,Snapshots,SG><<<dim3(parts,kv_heads*((heads/kv_heads+SG-1)/SG),queries),min(heads/kv_heads,SG)*32,0,stream>>>(rotated, \
         reinterpret_cast<const half*>(relative),blocks,selected,positions,partial,stats,block_log_mass,heads,kv_heads,width,count,parts)
     // At least half of either 8/16-head tile must carry useful work. FP32 callers
     // opt into inference math explicitly; normalization often emits FP32.
-    const int head_tiles=(query_half || allow_fp16_math) && heads/kv_heads>=4?
-        narrow_attention_head_tiles<W,Snapshots>(heads/kv_heads):0;
+    int head_tiles=0;
+    if((query_half || allow_fp16_math) && heads/kv_heads>=4) {
+        const auto status=narrow_attention_head_tiles<W,Snapshots>(heads/kv_heads,head_tiles);
+        if(status!=cudaSuccess)return int(status);
+    }
     const bool use_narrow_mma=head_tiles!=0;
-    const bool use_mma=use_narrow_mma || ((query_half || allow_fp16_math) && heads/kv_heads>=8 && mma_attention_available<W,Snapshots>());
+    bool use_mma=use_narrow_mma;
+    if(!use_mma && (query_half || allow_fp16_math) && heads/kv_heads>=8) {
+        const auto status=mma_attention_available<W,Snapshots>(use_mma);
+        if(status!=cudaSuccess)return int(status);
+    }
+    // A capability failure must reach the caller before any attention work is
+    // submitted, rather than leaking into a later kernel's last-error check.
+    if(!query_pre_rotated)rotate_query<W><<<queries*heads,W,0,stream>>>(query,ks,rotated,heads,width,token_stride,head_stride,query_half);
     static thread_local unsigned reported=0;const unsigned category=queries==1?1:queries<=8?2:4;
     if(const auto* trace=tyloi::cuda::env_lookup("TYLOINFER_TRACE_QSA_TQ");trace && trace[0]=='1' && !(reported&category)) {
         reported|=category;
@@ -1211,10 +1230,11 @@ int tq_observe_selection_hits(const SelectedBlock* selected,const int64_t* posit
 }
 
 int tq_attention_partitions(int queries,int heads,int kv_heads,int padded,int count,
-    bool fp16,bool fp16_math,bool snapshots) {
-    if(queries<=0 || heads<=0 || kv_heads<=0 || heads%kv_heads || count<=0)return 0;
-#define PLAN(W) return snapshots?attention_partitions<W,true>(queries,heads,kv_heads,count,fp16,fp16_math):attention_partitions<W,false>(queries,heads,kv_heads,count,fp16,fp16_math)
-    switch(padded){case 256:PLAN(256);case 512:PLAN(512);case 1024:PLAN(1024);default:return 0;}
+    bool fp16,bool fp16_math,int* partitions,bool snapshots) {
+    if(partitions)*partitions=0;
+    if(!partitions || queries<=0 || heads<=0 || kv_heads<=0 || heads%kv_heads || count<=0)return int(cudaErrorInvalidValue);
+#define PLAN(W) return snapshots?attention_partitions<W,true>(queries,heads,kv_heads,count,fp16,fp16_math,*partitions):attention_partitions<W,false>(queries,heads,kv_heads,count,fp16,fp16_math,*partitions)
+    switch(padded){case 256:PLAN(256);case 512:PLAN(512);case 1024:PLAN(1024);default:return int(cudaErrorInvalidValue);}
 #undef PLAN
 }
 
@@ -1494,11 +1514,13 @@ int tq_sparse_attention(const void* query,const float* ks,const float* vs,const 
         ts,hs,stream,snapshots,gate,gate_half,output_half,gt,gh,query_half,allow_fp16_math,query_pre_rotated);
 }
 
-bool tq_prefill_staging_available(int heads,int kv_heads,int padded) {
-    if(heads<=0 || kv_heads<=0 || heads%kv_heads || heads/kv_heads<4)return false;
-    switch(padded){case 256:return mma_attention_available<256,false,true>();
-        case 512:return mma_attention_available<512,false,true>();
-        case 1024:return mma_attention_available<1024,false,true>();default:return false;}
+int tq_prefill_staging_available(int heads,int kv_heads,int padded,bool* available) {
+    if(!available)return int(cudaErrorInvalidValue);
+    *available=false;
+    if(heads<=0 || kv_heads<=0 || heads%kv_heads || heads/kv_heads<4)return int(cudaSuccess);
+    switch(padded){case 256:return int(mma_attention_available<256,false,true>(*available));
+        case 512:return int(mma_attention_available<512,false,true>(*available));
+        case 1024:return int(mma_attention_available<1024,false,true>(*available));default:return int(cudaSuccess);}
 }
 int tq_stage_attention_blocks(const TqBlockView* blocks,const uint16_t* relative,
     uint16_t* keys,uint16_t* values,int count,int heads,int padded,cudaStream_t stream,

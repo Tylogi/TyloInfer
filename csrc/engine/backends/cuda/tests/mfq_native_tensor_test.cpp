@@ -1,4 +1,5 @@
 #include "engine/backends/cuda/native/tensor/tensor.h"
+#include "engine/memory/host.h"
 
 #include <array>
 #include <cassert>
@@ -132,5 +133,9 @@ using namespace tyloi;
         std::vector<DenseTensor> allocations;
         for(int i=0;i<20;++i)allocations.push_back(empty({4u<<20},options));
     }
-    assert(tensor_host_bytes.load()==fixed_host_bytes+(64u<<20));
+    // Background retirement remains charged until its physical free ends.
+    // Pressure trim must release all idle storage without touching live views.
+    assert(tensor_host_bytes.load()<=fixed_host_bytes+(64u<<20));
+    tyloi::trim_host_cache();
+    assert(tensor_host_bytes.load()==fixed_host_bytes);
 }

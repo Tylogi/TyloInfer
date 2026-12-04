@@ -1,14 +1,11 @@
 #include "read.h"
 #include "engine/weights/encoding/fp8/channel.h"
-#include "engine/weights/encoding/sq/fp8_blob.h"
 
 #include <cstring>
 
 bool is_quant_dtype(const std::string& dtype) {
-    return dtype == "TQ" || dtype == "NINT" || dtype == "NINT8-0" ||
-        dtype == "NVQ" || dtype == "NPQ" || dtype == "NEPQ" || dtype == "MXFP4-SQ" ||
-        tyloi::fp8sq::is_dtype(dtype) || dtype == tyloi::channel_fp8::dtype ||
-        dtype == "MXFP4" || dtype == "MXFP8" ||
+    return dtype == "TQ" || dtype == tyloi::channel_fp8::dtype ||
+        dtype == "FP8-E4M3-BLOCK128" || dtype == "MXFP4" || dtype == "MXFP8" ||
         dtype == "MLX-AFFINE" || dtype.compare(0, 5, "GGUF_") == 0;
 }
 
@@ -56,6 +53,40 @@ std::vector<std::uint8_t> read_tensor(
     source.read_range_into(
         name, 0, reinterpret_cast<std::byte*>(result.data()), result.size());
     return result;
+}
+
+dense::Layout read_dense_layout(const source::Source& source, const TensorMetadata& record,
+        std::size_t item_size, std::optional<std::size_t> expected_rank) {
+    if (record.nbytes > std::numeric_limits<std::size_t>::max())
+        throw std::overflow_error("dense tensor payload is too large: " + record.name);
+    const auto bytes = static_cast<std::size_t>(record.nbytes);
+    constexpr auto rank_bytes = sizeof(std::uint32_t);
+    if (bytes < rank_bytes) throw std::runtime_error("truncated dense tensor header: " + record.name);
+
+    const auto known_rank = record.shape ? std::optional{record.shape->size()} : expected_rank;
+    std::uint32_t rank = 0;
+    if (!known_rank)
+        source.read_range_into(record.name, 0, reinterpret_cast<std::byte*>(&rank), rank_bytes);
+    const auto header_rank = known_rank.value_or(rank);
+    if (header_rank > (bytes - rank_bytes) / sizeof(std::int64_t))
+        throw std::runtime_error("truncated dense tensor shape: " + record.name);
+    std::vector<std::uint8_t> header(rank_bytes + header_rank * sizeof(std::int64_t));
+    if (known_rank) {
+        source.read_range_into(record.name, 0, reinterpret_cast<std::byte*>(header.data()), header.size());
+    } else {
+        std::memcpy(header.data(), &rank, rank_bytes);
+        if (rank)
+            source.read_range_into(record.name, rank_bytes,
+                reinterpret_cast<std::byte*>(header.data() + rank_bytes), header.size() - rank_bytes);
+    }
+    try {
+        auto layout = dense::parse(header, item_size, record.shape, bytes);
+        if (expected_rank && layout.shape.size() != *expected_rank)
+            throw std::runtime_error("unexpected dense tensor rank");
+        return layout;
+    } catch (const std::runtime_error& error) {
+        throw std::runtime_error(std::string(error.what()) + ": " + record.name);
+    }
 }
 
 std::vector<std::uint8_t> read_asset(

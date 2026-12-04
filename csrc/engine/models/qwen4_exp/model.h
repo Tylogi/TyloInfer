@@ -97,10 +97,11 @@ public:
         if (!state.reader) state.reader = std::make_shared<weights::RowReader>(source_);
         return state.reader->stage({b, t, (ngram_ - 1) * heads_}, device);
     }
-    std::vector<std::pair<Device, std::size_t>> graph_stage_growth(int64_t b, int64_t t, const Device& device) const {
+    std::vector<std::pair<Device, std::size_t>> graph_stage_growth(
+            int64_t b, int64_t t, const Device& device, std::size_t* pinned_bytes = nullptr) const {
         if (!bool(source_))
             throw std::runtime_error("PLE graph requires prepared range rows");
-        return weights::RowReader::stage_growth(source_, {b, t, (ngram_ - 1) * heads_}, device);
+        return weights::RowReader::stage_growth(source_, {b, t, (ngram_ - 1) * heads_}, device, pinned_bytes);
     }
     Context stage_graph(State& state, const Tensor& host_ids, RowStage& stage) const {
         if (!(graph_supported() && host_ids.is_cpu() && host_ids.dim() == 2))
@@ -276,8 +277,9 @@ public:
     std::shared_ptr<RowStage> graph_stage(State& state, int64_t tokens, const Device& device) const {
         return embedding_.graph_stage(state.embedding, 1, tokens, device);
     }
-    std::vector<std::pair<Device, std::size_t>> graph_stage_growth(int64_t tokens, const Device& device) const {
-        return embedding_.graph_stage_growth(1, tokens, device);
+    std::vector<std::pair<Device, std::size_t>> graph_stage_growth(
+            int64_t tokens, const Device& device, std::size_t* pinned_bytes = nullptr) const {
+        return embedding_.graph_stage_growth(1, tokens, device, pinned_bytes);
     }
     NgramEmbedding::Context stage_graph(State& state, const Tensor& host_ids, RowStage& stage) const {
         return embedding_.stage_graph(state.embedding, host_ids, stage);

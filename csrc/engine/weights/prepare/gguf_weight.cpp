@@ -1,3 +1,4 @@
+#include "engine/weights/moe/ggml_bank.h"
 #include "gguf_weight.h"
 
 #include "engine/backends/cuda/native/allocation.h"
@@ -6,7 +7,7 @@
 #include "engine/backends/cuda/native/tensor/backend.h"
 #include "engine/backends/cuda/kernels/projection/gguf/quad/storage.h"
 #include "engine/backends/cuda/ops/gguf/projection.h"
-#include "engine/weights/cache/ggml.h"
+#include "engine/weights/cache/routed_cache.h"
 #include "engine/weights/cache/resources.h"
 #include "engine/weights/encoding/gguf_quant.h"
 #include "engine/weights/source/row_residual.h"
@@ -256,7 +257,8 @@ GgmlQuantizedTensor load_gguf(const source::Source& source, const std::string& n
     return result;
 }
 
-Tensor Cache::routed_gguf(const source::Source& source, const std::string& name, Device target) {
+Tensor Cache::routed_gguf(const source::Source& source, const std::string& name, Device target,
+        bool permanent, bool host_only) {
     if (!target.is_cuda()) throw std::invalid_argument("GGUF expert banks require CUDA execution");
     const auto* record = source.find_tensor(name);
     if (!record || !record->shape || record->shape->size() != 3)
@@ -271,6 +273,7 @@ Tensor Cache::routed_gguf(const source::Source& source, const std::string& name,
         throw std::invalid_argument("invalid GGUF expert bank payload: " + name);
 
     auto bank = std::make_shared<GgmlExpertBank>();
+    if (host_only) bank->placement = RoutedSourcePlacement::host_only;
     bank->target = target;
     bank->name = name;
     bank->experts = experts;
@@ -281,44 +284,15 @@ Tensor Cache::routed_gguf(const source::Source& source, const std::string& name,
     bank->image.neuron_len = input;
     const auto device_guard = cuda::DeviceGuard(target.index);
     const cuda::AllocationScope weight_memory;
-    const cuda::ResidentAllocationScope permanent;
+    const cuda::ResidentAllocationScope resident_memory;
     bank->image.rotation = rotation_for(source, name, input, 0, input, target);
     bank->image.correction = correction_for(source, name, 0, experts * out, 0, input, target);
     auto reader = source.tensor_reader(name);
     if (!reader) throw std::invalid_argument("GGUF expert bank has no retained reader: " + name);
-    const bool resident = name.starts_with("predictor.");
-    if (resident) {
-        const auto size = static_cast<std::int64_t>(record->nbytes);
-        auto host = cuda::empty({std::min<std::int64_t>(size, 4 << 20)}, TensorOptions{}.device(kCPU).dtype(kUInt8));
-        bank->image.packed = cuda::empty({size}, TensorOptions{}.device(target).dtype(kUInt8));
-        const auto stream = mfq_get_current_cuda_stream(target.index);
-        for (std::int64_t offset = 0; offset < size;) {
-            const auto bytes = std::min<std::int64_t>(size - offset, host.numel());
-            reader(offset, host.data_ptr<std::byte>(), bytes);
-            TYLOINFER_NATIVE_CUDA_CHECK(cudaMemcpyAsync(bank->image.packed.data_ptr<std::byte>() + offset,
-                host.data_ptr(), bytes, cudaMemcpyHostToDevice, stream.stream()));
-            TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamSynchronize(stream.stream()));
-            offset += bytes;
-        }
-        if (cuda::gguf::supports_indexed_routed(bank->image)) {
-            auto addresses = cuda::empty({experts}, TensorOptions{}.device(kCPU).dtype(kInt64));
-            const auto base = reinterpret_cast<std::uintptr_t>(bank->image.packed.data_ptr());
-            for (std::int64_t expert = 0; expert < experts; ++expert)
-                addresses.data_ptr<std::uint64_t>()[expert] = base + expert * bank->expert_bytes;
-            bank->resident_addresses = addresses.to(target);
-        }
-    }
-    if (!data_->ggml) {
-        auto cache = std::make_shared<GgmlExpertCache>(data_->device_bytes.value_or(0),
-            data_->host_bytes, data_->host_limit);
-        register_host_cache(cache);
-        data_->routed_pools.emplace_back(cache);
-        data_->ggml = std::move(cache);
-    }
-    bank->cache = data_->ggml;
+    bank->cache = routed_cache();
     bank->source_id = bank->cache->register_source(bank,
-        resident ? source::Source::TensorReader{} : std::move(reader),
-        resident ? source::Source::TensorBatchReader{} : source.tensor_batch_reader(name));
+        std::move(reader), source.tensor_batch_reader(name), permanent);
+    bank->image.packed = bank->resident;
     return bank;
 }
 

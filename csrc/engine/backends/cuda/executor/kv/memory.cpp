@@ -1,6 +1,8 @@
 #include "engine/backends/cuda/executor/kv/memory.h"
 
 #include "engine/memory/budget.h"
+#include "engine/config.h"
+#include "engine/load.h"
 #include "engine/generation/prefill/budget.h"
 #include "engine/weights/cache/cache.h"
 #include "components/error.h"
@@ -18,6 +20,7 @@
 #include <iostream>
 #include <set>
 #include <stdexcept>
+#include <string_view>
 #include <tuple>
 
 namespace tyloi::cuda {
@@ -34,13 +37,9 @@ std::size_t setting(const char* name, std::size_t fallback) {
 }
 } // namespace
 
-engine::KvOptions kv_memory_options() {
+engine::KvOptions kv_memory_options(const state::KvPrecisionPolicy* precision) {
     engine::KvOptions o;
-    if (const auto* p = tyloi::cuda::env_lookup("TYLOINFER_KV_DTYPE"); p && *p) {
-        const std::string dtype = p;
-        if (dtype == "int8" || dtype == "q8") o.relative_kv_int8 = true;
-        else if (dtype != "fp16") throw std::invalid_argument("invalid raw KV dtype");
-    }
+    o.relative_kv_int8 = (precision ? *precision : engine::kv_precision_policy()).relative_int8();
     if (const auto* p=tyloi::cuda::env_lookup("TYLOINFER_KV_PLACEMENT")) o.placement=p;
     if (o.placement!="auto" && o.placement!="auto_ssd" && o.placement!="vram" && o.placement!="ram")
         throw std::invalid_argument("invalid KV placement");
@@ -66,6 +65,57 @@ engine::KvOptions kv_memory_options() {
     if (const auto* p=tyloi::cuda::env_lookup("TYLOINFER_QSA_TQ_DIRECTORY")) o.qsa_directory=p;
     return o;
 }
+
+void configure_qsa_kv_memory(engine::KvOptions& policy, const engine::KvLoadOptions& load,
+        bool supported_layout, bool packed_kv) {
+    using Mode = engine::QsaCacheMode;
+    const bool compact = supported_layout && !packed_kv && !policy.dynamic &&
+        (policy.placement == "ram" || policy.placement == "auto" || policy.placement == "auto_ssd");
+    const auto* env_setting = env_lookup("TYLOINFER_QSA_CACHE_MODE");
+    const std::string_view env_mode = env_setting ? env_setting : "";
+    const bool legacy_override = env_setting || env_lookup("TYLOINFER_QSA_RAM_KV_BITS") || policy.qsa_ram_bits;
+    auto mode = load.qsa_mode;
+    if (compact && (!mode || *mode == Mode::automatic) &&
+        (env_mode == "auto" || env_mode == "adaptive"))
+        mode = Mode::adaptive;
+    if (!mode && compact && !legacy_override) mode = Mode::automatic;
+
+    if (!mode) {
+        if (!supported_layout) policy.qsa_ram_bits.reset();
+        return;
+    }
+    if (!compact && *mode != Mode::automatic && *mode != Mode::legacy)
+        throw std::invalid_argument("compressed QSA KV requires four-token blocks and RAM or automatic KV placement");
+
+    switch (*mode) {
+    case Mode::legacy: policy.qsa_ram_bits.reset(); break;
+    case Mode::automatic:
+        if (!compact) policy.qsa_ram_bits.reset();
+        else if (!policy.qsa_ram_bits) {
+            policy.qsa_ram_bits = 8;
+            policy.qsa_fixed_precision = true;
+            if (load.qsa_mode && !load.placement && !env_lookup("TYLOINFER_KV_PLACEMENT") &&
+                !policy.qsa_directory.empty())
+                policy.placement = "auto_ssd";
+        }
+        break;
+    case Mode::fp16: policy.qsa_ram_bits = 16; policy.qsa_fixed_precision = true; break;
+    case Mode::affine8: policy.qsa_ram_bits = 8; policy.qsa_fixed_precision = true; break;
+    case Mode::tq4: policy.qsa_ram_bits = 4; policy.qsa_fixed_precision = true; break;
+    case Mode::adaptive:
+        // Start from Affine8 and let the RAM cache change precision under pressure.
+        policy.qsa_ram_bits = 8;
+        policy.qsa_fixed_precision = false;
+        break;
+    }
+}
+
+std::string qsa_session_key(const engine::KvOptions& policy) {
+    if (!policy.qsa_ram_bits) return {};
+    return ";qsa-ram-session-v3=" + std::to_string(*policy.qsa_ram_bits) +
+        (policy.qsa_fixed_precision ? "-fixed" : "");
+}
+
 KvMemoryManager::KvMemoryManager(engine::KvOptions options):options_(std::move(options)) {
     if (options_.placement!="auto" && options_.placement!="auto_ssd" &&
             options_.placement!="vram" && options_.placement!="ram")

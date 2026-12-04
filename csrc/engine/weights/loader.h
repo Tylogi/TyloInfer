@@ -91,6 +91,7 @@ struct Loader {
     ::tyloi::Tensor dense(const std::string& name) const;
     ::tyloi::Tensor routed(const std::string& name, int layer, int64_t experts, int64_t output,
                   int64_t input, const std::string& role = {}) const;
+    std::size_t routed_resident_bytes(const std::string& name) const;
     std::vector<::tyloi::Tensor> routed_gate_up(const std::string& prefix, int layer, int64_t experts, int64_t width,
                          int64_t input, const std::string& role = {}) const;
 private:

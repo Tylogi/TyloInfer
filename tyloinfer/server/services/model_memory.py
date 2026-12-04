@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Any
 
+from tyloinfer.architectures.flash_next import QWEN4_MOE_TYPES
 from tyloinfer.formats.assets import MODEL_CONFIG_ASSET
 from tyloinfer.formats.io import open_mmap
 from tyloinfer.server.protocol.models import (
@@ -47,7 +48,7 @@ def checkpoint_cache_profile(artifact: DiscoveredModel, *, cuda: bool = False,
     if not isinstance(config, dict):
         return None
     text = config.get('text_config', config)
-    predictor_layers = text.get('mtp_num_hidden_layers', 1) if isinstance(text, dict) and has_predictor else 0
+    predictor_layers = text.get('mtp_num_hidden_layers', text.get('num_mtp_layers', 1)) if isinstance(text, dict) and has_predictor else 0
     if type(predictor_layers) is not int or predictor_layers < 0:
         return None
     return cache_profile(config, include_recurrent=include_recurrent, predictor_layers=predictor_layers, cuda=cuda)
@@ -146,7 +147,7 @@ def cache_profile(config: dict[str, Any], *, include_recurrent: bool = True, pre
                 components.append(ModelCacheComponent(group='GQA', name='raw_kv', layers=full,
                     bytes_per_row=full * row_bytes, head_dimension=dim, kv_heads=heads,
                     allocation='exact' if cuda else 'power_of_two', minimum_rows=0 if cuda else 16))
-        elif kind in {'qwen4_exp', 'qwen4_exp_text', 'qwen3_5', 'qwen3_5_text', 'qwen3_5_moe', 'qwen3_5_moe_text',
+        elif kind in QWEN4_MOE_TYPES or kind in {'qwen3_5', 'qwen3_5_text', 'qwen3_5_moe', 'qwen3_5_moe_text',
                       'qwen3_next', 'sensenova_loop'}:
             types = text.get('layer_types')
             if kind == 'sensenova_loop':
@@ -154,6 +155,8 @@ def cache_profile(config: dict[str, Any], *, include_recurrent: bool = True, pre
                 if not isinstance(pattern, list) or any(type(value) is not bool for value in pattern):
                     return None
                 types = ['linear_attention' if recurrent else 'full_attention' for recurrent in pattern]
+            if kind in QWEN4_MOE_TYPES and isinstance(types, list):
+                types = ['full_attention' if value == 'indexed_attention' else value for value in types]
             if not isinstance(types, list):
                 interval = integer('full_attention_interval', 4)
                 if interval <= 0:
@@ -171,7 +174,7 @@ def cache_profile(config: dict[str, Any], *, include_recurrent: bool = True, pre
                 channels = 2 * keys * key_dim + heads * value_dim
                 if key_dim != value_dim:
                     return None
-                state_copies = 1 if kind in {'qwen4_exp', 'qwen4_exp_text'} else 2
+                state_copies = 1 if kind in QWEN4_MOE_TYPES else 2
                 recurrent = linear * 4 * heads * value_dim * value_dim
                 convolution = linear * 4 * (kernel - 1) * channels
                 state('GDN', 'recurrent_state', linear, recurrent)
@@ -182,12 +185,12 @@ def cache_profile(config: dict[str, Any], *, include_recurrent: bool = True, pre
                 heads, dim = integer('num_key_value_heads'), integer('head_dim')
                 if min(heads, dim) <= 0:
                     return None
-                group = 'QSA' if kind in {'qwen4_exp', 'qwen4_exp_text'} else 'GQA'
+                group = 'QSA' if kind in QWEN4_MOE_TYPES else 'GQA'
                 read_rows = integer('indexer_budget') if group == 'QSA' and 'indexer_budget' in text else None
                 components.append(ModelCacheComponent(group=group, name='raw_kv', layers=full,
                     bytes_per_row=full * heads * dim * 4, allocation='power_of_two', minimum_rows=16,
                     max_read_rows_per_token=read_rows, head_dimension=dim, kv_heads=heads))
-            if kind in {'qwen4_exp', 'qwen4_exp_text'}:
+            if kind in QWEN4_MOE_TYPES:
                 index, ratio = integer('indexer_head_dim'), integer('indexer_compress_ratio')
                 if min(index, ratio) <= 0:
                     return None

@@ -105,7 +105,9 @@ std::string gguf_name(const std::string& name, std::string_view arch) {
         {"ffn_up.weight", "mlp.up.weight"},
         {"ffn_down.weight", "mlp.down.weight"},
         {"attn_qkv.weight", "linear_attention.qkv.weight"},
+        {"attn_qkv_gate.weight", "linear_attention.qkv_gate.weight"},
         {"attn_gate.weight", "linear_attention.gate.weight"},
+        {"ssm_beta_alpha.weight", "linear_attention.beta_alpha.weight"},
         {"ssm_alpha.weight", "linear_attention.alpha.weight"},
         {"ssm_beta.weight", "linear_attention.beta.weight"},
         {"ssm_conv1d.weight", "linear_attention.conv.weight"},
@@ -132,10 +134,12 @@ std::string gguf_name(const std::string& name, std::string_view arch) {
         {"hc_ffn_scale.weight", "mlp.mhc.pre.scale"},
         {"hc_attn_norm.weight", "attention.mhc.pre.norm.weight"},
         {"hc_attn_down.weight", "attention.mhc.pre.down.weight"},
+        {"hc_attn_down_inject.weight", "attention.mhc.down_inject.weight"},
         {"hc_attn_up.weight", "attention.mhc.pre.up.weight"},
         {"hc_attn_inject.weight", "attention.mhc.post.inject.weight"},
         {"hc_ffn_norm.weight", "mlp.mhc.pre.norm.weight"},
         {"hc_ffn_down.weight", "mlp.mhc.pre.down.weight"},
+        {"hc_ffn_down_inject.weight", "mlp.mhc.down_inject.weight"},
         {"hc_ffn_up.weight", "mlp.mhc.pre.up.weight"},
         {"hc_ffn_inject.weight", "mlp.mhc.post.inject.weight"},
         {"indexer.q_proj.weight", "attention.indexer.query.weight"},
@@ -432,6 +436,14 @@ json gguf_config(const json& meta, const json& shapes, const std::string& arch) 
             }
         }
         if (arch == "qwen4exp") {
+            const auto predictors = number("nextn_predict_layers", 0).get<std::int64_t>();
+            if (predictors < 0 || (predictors && predictors >= count))
+                throw std::runtime_error("invalid GGUF Qwen4 predictor layer count");
+            if (predictors) {
+                config["num_hidden_layers"] = count - predictors;
+                auto& types = config.at("layer_types");
+                types.erase(types.begin() + (count - predictors), types.end());
+            }
             config["model_type"] = "qwen4_exp_text";
             config["linear_tiled_heads"] = true;
             for (const auto& [dst, src] : std::map<std::string, std::string>{
@@ -503,6 +515,8 @@ json gguf_config(const json& meta, const json& shapes, const std::string& arch) 
                     ++layers;
                 }
                 if (!layers) throw std::runtime_error("GGUF predictor has no attention layers");
+                if (predictors && layers != predictors)
+                    throw std::runtime_error("GGUF predictor layer count differs from metadata");
                 config["mtp_num_hidden_layers"] = layers;
                 config["mtp_use_dedicated_embeddings"] = false;
             }

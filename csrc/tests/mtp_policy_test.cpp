@@ -19,8 +19,10 @@ template<class F> void rejects(F&& fn) {
 
 #include "mtp_probability_policy_test.h"
 #include "mtp_resident_policy_test.h"
+#include "mtp_deferred_weights_test.h"
 
 int main() {
+    check_deferred_predictor_weights();
     check_probability_depth_policy();
     check_resident_depth_policy();
     using namespace tyloi::engine::mtp;
@@ -154,7 +156,7 @@ int main() {
                 const auto depth = policy.depth(remaining - 1);
                 if (!policy.remaining() && policy.can_release_verification_workspace()) {
                     require(depth == 0);
-                    if (!released_before_parking && released_plain_ms) policy.verification_workspace_released();
+                    if (!released_before_parking && released_plain_ms) policy.verification_workspace_checked(true);
                     released_before_parking = true;
                 }
                 const bool cold = depth && !tried[depth];
@@ -279,6 +281,12 @@ int main() {
         v1::BatchDepthPolicy next({"next-request"}, 3);
         memory.seed(next);
         require(next.remaining() == 118 && next.cooldown() == 256);
+        require(policy.can_release_verification_workspace() && next.can_release_verification_workspace());
+        policy.verification_workspace_checked(true);
+        next.verification_workspace_checked(false);
+        require(!policy.can_release_verification_workspace() && !next.can_release_verification_workspace());
+        next.start_parked(16);
+        require(next.can_release_verification_workspace());
         for (int i = 0; i < 128; ++i) step(0);
         require(!policy.remaining() && policy.depth() == 3);
         require(!policy.cost(1) && !policy.cost(2) && !policy.cost(3));

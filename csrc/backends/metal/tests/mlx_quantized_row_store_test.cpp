@@ -543,9 +543,7 @@ int main() {
         const auto runtime_stream = mlx::core::new_thread_unsafe_stream(mlx::core::Device::gpu);
         mlx::core::set_default_stream(runtime_stream);
         test_tq_shards(root / "tq-runtime-stream");
-#if !TYLOINFER_ENABLE_MFQ_COMPAT
         test_legacy_table_rejection(root / "legacy.mfq");
-#endif
         mlx::core::synchronize();
         mlx::core::set_default_stream(previous_stream);
 

@@ -283,7 +283,7 @@ def topology_from_config(config: Mapping[str, object]) -> GraphTopology:
     predictor_layers = int(
         text.get(
             "mtp_num_hidden_layers",
-            text.get("num_nextn_predict_layers", 0),
+            text.get("num_mtp_layers", text.get("num_nextn_predict_layers", 0)),
         )
         or 0
     )
@@ -2509,7 +2509,7 @@ register_tensor_schema(
 register_tensor_schema(
     TensorSchemaRegistration(
         architecture="qwen4_exp",
-        aliases=("qwen4_exp_text",),
+        aliases=("qwen4_exp_text", "qwen4_moe", "qwen4_moe_text"),
         source_mapper=_qwen4_source_mapper,
         recipe_name_mapper=qwen4_recipe_name,
         recipe_expert_defaults=True,

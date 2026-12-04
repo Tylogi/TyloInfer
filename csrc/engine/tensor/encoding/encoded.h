@@ -45,7 +45,7 @@ public:
         return moved;
     }
 
-    std::shared_ptr<TensorImpl> with_buffers(std::span<const DenseTensor> replacements) const {
+    virtual std::shared_ptr<TensorImpl> with_buffers(std::span<const DenseTensor> replacements) const {
         auto result = cloned();
         const auto fields = result->buffers();
         if (fields.size() != replacements.size())

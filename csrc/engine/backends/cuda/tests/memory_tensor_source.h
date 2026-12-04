@@ -3,6 +3,7 @@
 #include "engine/weights/source/source.h"
 
 #include <cstring>
+#include <functional>
 
 struct MemoryTensorSource final : tyloi::source::Source {
     std::vector<uint8_t> bytes;
@@ -11,6 +12,7 @@ struct MemoryTensorSource final : tyloi::source::Source {
     std::shared_ptr<const tyloi::RowResidualFile> residual;
     std::unordered_map<std::string, std::string> meta;
     std::vector<std::string> asset_names;
+    std::function<void(std::uint64_t, const std::byte*, std::size_t)> before_read;
     const std::vector<std::filesystem::path>& source_paths() const noexcept override { return paths; }
     const std::unordered_map<std::string, std::string>& metadata() const noexcept override { return meta; }
     const std::vector<tyloi::TensorMetadata>& tensors() const noexcept override { return records; }
@@ -33,6 +35,7 @@ struct MemoryTensorSource final : tyloi::source::Source {
     void read_range_into(std::string_view, uint64_t offset, std::byte* output, size_t size) const override {
         if (offset > bytes.size() || size > bytes.size() - offset)
             throw std::out_of_range("memory fixture range");
+        if (before_read) before_read(offset, output, size);
         if (size) std::memcpy(output, bytes.data() + offset, size);
     }
     const std::vector<std::string>& assets() const noexcept override { return asset_names; }

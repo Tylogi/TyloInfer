@@ -13,8 +13,6 @@ namespace tyloi { namespace source { class Source; } }
 
 tyloi::mfe::Data load_mfe_cpu(
     const tyloi::source::Source& source, const std::string& name);
-std::shared_ptr<::tyloi::MfeTensor> load_mfe_cpu_offloaded(
-    const tyloi::source::Source& source, const std::string& name);
 ::tyloi::DenseTensor mfe_dense_reference(
     const tyloi::source::Source& source, const std::string& name,
     ::tyloi::DenseTensor input, const std::vector<std::int32_t>& expert_ids,

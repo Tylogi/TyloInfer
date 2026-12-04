@@ -30,38 +30,9 @@ const char * kl_mmq_mode_name(KlMmqMode mode) {
 ::tyloi::DenseTensor KlMmqState::prepare_activation(
         ::tyloi::DenseTensor input) {
     if (mode != KlMmqMode::Nint8One) return input;
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    const auto original_shape = input.sizes().vec();
-    auto flat = input.reshape({-1, input.size(-1)}).contiguous();
-    auto quantized = nint8_one_quantize_reconstruct_cuda(flat);
-    ++activation_quantize_calls;
-    return quantized.at(3).reshape(original_shape).contiguous();
-#else
     throw std::runtime_error("NINT activation diagnostics require a compatibility build");
-#endif
 }
 
 void KlMmqState::reset() noexcept {
     *this = {};
 }
-
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-::tyloi::DenseTensor nint_kld(
-        CudaProfiler& profiler, KlMmqState& mmq, const ::tyloi::Tensor& weight,
-        ::tyloi::DenseTensor x,
-        ::tyloi::DenseTensor gate,
-        InputGateMode mode) {
-    const auto* nint = weight.representation<tyloi::NintTensor>();
-    if (!(nint != nullptr && tyloi::mfq_compat_enabled))
-        throw std::runtime_error("FP32-output KLD down projection requires a local NINT tensor");
-    if (!(mmq.mode == KlMmqMode::Fp16))
-        throw std::runtime_error("FP32-output NINT MMQ is restricted to the FP16 KLD path");
-    auto shape = x.sizes().vec();
-    auto y = nint_matmul_input_mul_f32(
-        profiler, *nint, x.reshape({-1, x.size(-1)}),
-        gate.reshape({-1, gate.size(-1)}), static_cast<int>(mode));
-    if (nint->q8_zero) ++mmq.dense_calls;
-    shape.back() = y.size(-1);
-    return y.reshape(shape);
-}
-#endif

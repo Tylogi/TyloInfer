@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <type_traits>
+#include "../mfq/indexed.h"
 namespace {
 using Layout=tyloi::cuda::fp8_sq_raw::Layout;
 __device__ __forceinline__ unsigned read_bits(
@@ -90,7 +91,7 @@ __device__ __forceinline__ float decode_scale(
         int output,
         int column) {
     const auto scale_index =
-        static_cast<std::size_t>(output / layout.block_rows) *
+        static_cast<std::size_t>((output + layout.scale_row_offset) / layout.block_rows) *
             layout.scale_columns +
         column / layout.block_columns;
     if constexpr (MXFP8) {
@@ -183,14 +184,14 @@ __global__ void fp8_128_sq_dequant_kernel(
     dequant_body<false>(blob, row_q, row_symbol_byte_offsets, output, layout);
 }
 
-template <bool MXFP8, int TILE_M, typename T, bool ROUTED>
+template <bool MXFP8, int TILE_M, typename T, bool ROUTED, bool INDEXED = false>
 __device__ __forceinline__ void mmq_body(
-        const std::uint8_t* blob,
-        const std::uint8_t* row_q,
-        const std::int32_t* row_symbol_byte_offsets,
+        const std::uint8_t* packed_blob,
+        const std::uint8_t* packed_q,
+        const std::int32_t* packed_offsets,
         const T* input,
         T* output,
-        Layout layout,
+        Layout packed_layout,
         int rows,
         const std::int32_t* expert_ids,
         const std::int32_t* expert_local,
@@ -198,10 +199,11 @@ __device__ __forceinline__ void mmq_body(
         int local_experts,
         int out_per_expert,
         int routes,
-        bool shared_input) {
+        bool shared_input, tyloi::cuda::mfq::IndexedRoutes indexed = {},
+        const Layout* expert_layouts = nullptr) {
     const int lane = static_cast<int>(threadIdx.x) & 31;
     const int warp = static_cast<int>(threadIdx.x) >> 5;
-    const int logical_outputs = ROUTED ? out_per_expert : layout.outputs;
+    const int logical_outputs = ROUTED ? out_per_expert : packed_layout.outputs;
     const auto output_tiles = (static_cast<std::int64_t>(logical_outputs) + 3) / 4;
     const auto row_tiles = (static_cast<std::int64_t>(rows) + TILE_M - 1) / TILE_M;
     for (std::int64_t task = blockIdx.x;
@@ -210,16 +212,30 @@ __device__ __forceinline__ void mmq_body(
         const int logical_output = static_cast<int>(task % output_tiles) * 4 + warp;
         if (logical_output >= logical_outputs) continue;
         const int first_row = static_cast<int>(task / output_tiles) * TILE_M;
-        int local_expert = 0;
+        const auto* blob = packed_blob;
+        const auto* row_q = packed_q;
+        const auto* row_symbol_byte_offsets = packed_offsets;
+        auto layout = packed_layout;
+        int weight_row = logical_output;
         if constexpr (ROUTED) {
             const int expert = expert_ids[first_row];
             if (expert < 0 || expert >= global_experts) continue;
-            local_expert = expert_local[expert];
-            if (local_expert < 0 || local_expert >= local_experts) continue;
+            if constexpr (INDEXED) {
+                using tyloi::cuda::mfq::ExpertEncoding;
+                constexpr auto encoding = MXFP8 ? ExpertEncoding::mxfp8_sq : ExpertEncoding::fp8_128_sq;
+                const auto& fields = indexed.layouts[expert];
+                const auto base = std::uint64_t(indexed.addresses[expert]);
+                if (!base || fields.family != encoding) continue;
+                blob = reinterpret_cast<const std::uint8_t*>(base + fields.offsets[0]);
+                row_q = reinterpret_cast<const std::uint8_t*>(base + fields.offsets[1]);
+                row_symbol_byte_offsets = reinterpret_cast<const std::int32_t*>(base + fields.offsets[2]);
+                layout = expert_layouts[expert];
+            } else {
+                const int local_expert = expert_local[expert];
+                if (local_expert < 0 || local_expert >= local_experts) continue;
+                weight_row += local_expert * out_per_expert;
+            }
         }
-        const int weight_row = ROUTED
-            ? local_expert * out_per_expert + logical_output
-            : logical_output;
         float accumulator[TILE_M] = {};
         for (int column = lane; column < layout.width; column += 32) {
             const float weight = decode_weight<MXFP8>(
@@ -252,6 +268,14 @@ __device__ __forceinline__ void mmq_body(
             }
         }
     }
+}
+
+template <bool MXFP8>
+__global__ void indexed_fp8_sq(tyloi::cuda::mfq::IndexedRoutes route, const Layout* layouts) {
+    mmq_body<MXFP8, 1, __half, true, true>(nullptr, nullptr, nullptr,
+        static_cast<const __half*>(route.input), static_cast<__half*>(route.output), {},
+        route.pairs, route.ids, nullptr, route.experts, 0, route.outputs,
+        route.routes, route.shared_input, route, layouts);
 }
 
 template <int TILE_M, typename T, bool ROUTED = false>
@@ -404,6 +428,12 @@ void matmul(const std::uint8_t* blob,const std::uint8_t* q,const std::int32_t* o
 void routed(const std::uint8_t* blob,const std::uint8_t* q,const std::int32_t* offsets,const void* input,void* output,const std::int32_t* ids,const std::int32_t* local,Layout layout,int count,int routes,int experts,int local_experts,int out_per_expert,bool shared,bool mx,cudaStream_t stream) {
     if(mx)launch_routed<true>(blob,q,offsets,static_cast<const __half*>(input),static_cast<__half*>(output),ids,local,layout,count,routes,experts,local_experts,out_per_expert,shared,stream);
     else launch_routed<false>(blob,q,offsets,static_cast<const __half*>(input),static_cast<__half*>(output),ids,local,layout,count,routes,experts,local_experts,out_per_expert,shared,stream);
+}
+void indexed(const mfq::IndexedRoutes& route, const Layout* layouts, bool mx, cudaStream_t stream) {
+    const auto tasks = std::int64_t(route.pairs) * ((std::int64_t(route.outputs) + 3) / 4);
+    const int blocks = int(std::min<std::int64_t>(tasks, 65535));
+    if (mx) indexed_fp8_sq<true><<<blocks, 128, 0, stream>>>(route, layouts);
+    else indexed_fp8_sq<false><<<blocks, 128, 0, stream>>>(route, layouts);
 }
 cublasStatus_t gemm(cublasHandle_t handle,const void* input,const void* weight,void* output,int rows,int width,int outputs,NumericType type,cudaStream_t stream) {
     (void)stream; // The adapter binds the handle before calling GEMM.

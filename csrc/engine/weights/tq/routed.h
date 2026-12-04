@@ -2,6 +2,7 @@
 
 #include "engine/tensor/tensor.h"
 #include "engine/weights/tensor_parallel.h"
+#include "engine/weights/moe/image_provider.h"
 
 #include <cstdint>
 #include <memory>
@@ -12,12 +13,14 @@ class TqCache;
 namespace tyloi {
 
 // The source table is CPU-backed; selected device images belong to the cache.
-class TqBank final : public TensorImpl {
+class TqBank final : public TensorImpl, public weights::ExpertImageProvider {
 public:
     std::shared_ptr<TqCache> cache;
     std::uint64_t source_id = 0;
     std::int64_t experts = 0, out = 0, input = 0;
     std::vector<TensorParallelSlice> slices;
+
+    const weights::RoutedExpertBank* expert_images(Device device) const override;
 
     bool defined() const noexcept override { return cache && source_id && experts > 0 && out > 0 && input > 0; }
     std::int64_t dim() const noexcept override { return 3; }

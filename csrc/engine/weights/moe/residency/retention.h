@@ -86,6 +86,8 @@ inline void select_expert_retention(std::span<ExpertRetention> items, std::size_
     std::vector<ExpertRetention*> candidates, victims;
     std::size_t used = 0;
     for (auto& item : items) {
+        // A route may be observed while every role is fixed outside VRAM.
+        if (!item.bytes) { item.retained = false; continue; }
         if (item.retained) {
             if (item.bytes > budget - used) rebuild = true;
             else used += item.bytes;
@@ -98,7 +100,7 @@ inline void select_expert_retention(std::span<ExpertRetention> items, std::size_
     if (rebuild) {
         candidates.clear();
         for (auto& item : items) {
-            if (item.heat >= engine::expert_replacement_margin) candidates.push_back(&item);
+            if (item.bytes && item.heat >= engine::expert_replacement_margin) candidates.push_back(&item);
             else item.retained = false;
         }
         std::stable_sort(candidates.begin(), candidates.end(), hotter);

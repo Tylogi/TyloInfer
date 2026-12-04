@@ -12,6 +12,8 @@ inline ::tyloi::DenseTensor biased(
         const Projector& projector, const ::tyloi::Tensor& weight,
         const ::tyloi::DenseTensor* bias,
         ::tyloi::DenseTensor input) {
+    if (!bias || !bias->defined())
+        return projector.run(weight, input).to(input.scalar_type()).contiguous();
     const auto* dense = weight.representation<::tyloi::DenseTensor>();
     if (dense != nullptr) {
         check_projection(weight, input);

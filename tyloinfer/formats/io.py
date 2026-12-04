@@ -205,7 +205,7 @@ def _unpack_tensor(dtype: str, blob: bytes | memoryview) -> MfqTensor:
     if dtype in MX_DTYPES:
         return unpack_mx(dtype, blob)
     if canonical_dtype(dtype) in LEGACY_DTYPES:
-        raise ValueError(f"TyloInfer does not support tensor format {dtype!r} in the Python tensor loader; use the native compatibility runtime")
+        raise ValueError(f"TyloInfer no longer supports loading legacy tensor format {dtype!r}")
     return unpack_dense(dtype, blob)
 
 

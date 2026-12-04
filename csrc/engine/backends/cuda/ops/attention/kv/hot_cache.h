@@ -43,7 +43,7 @@ struct HotKvCache {
         const ::tyloi::DenseTensor& positions,
         const ::tyloi::DenseTensor& index_rows = {}, const ::tyloi::DenseTensor& index_storage = {},
         bool begin_prepare = false);
-    std::pair<::tyloi::DenseTensor,::tyloi::DenseTensor> gather(int64_t count) const;
+    std::pair<::tyloi::DenseTensor,::tyloi::DenseTensor> gather(int64_t count, bool host = false) const;
     HotKvView view() const;
     std::size_t bytes() const;
     void reset();

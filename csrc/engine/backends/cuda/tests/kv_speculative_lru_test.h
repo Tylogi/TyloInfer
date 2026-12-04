@@ -1,5 +1,11 @@
 #pragma once
 
+static void commit_kv_expert_prefix(tyloi::cuda::KvExpertLoan& loan, int rows, int committed) {
+    std::array<std::uint8_t, tyloi::engine::RouteHistory::max_speculative_rows> mask{};
+    std::fill_n(mask.begin(), committed, std::uint8_t{1});
+    loan.commit_speculative(std::span{mask}.first(rows));
+}
+
 static void benchmark_kv_speculative_lru() {
     namespace tb=tyloi::cuda;
     constexpr int layers=32,experts=32,entries=layers*experts,iterations=128,samples=7;
@@ -18,7 +24,8 @@ static void benchmark_kv_speculative_lru() {
     const auto cycle=[&](int committed) {
         loan.begin_speculative(4);
         for(int layer=0;layer<layers;++layer) {
-            loan.next_packet({100+layer,0,0},ids.data(),4,10,experts);
+            loan.next_packet();
+            loan.speculative_packet({100+layer,0,0},ids.data(),4,10,experts);
             for(int expert=0;expert<22;++expert) {
                 std::array<std::size_t,8> offsets{};std::size_t bytes=0;
                 check(loan.pin_existing_projection(100+layer,expert,{int64_t(KvExpertLoan::page)},offsets,bytes)!=nullptr,
@@ -26,7 +33,7 @@ static void benchmark_kv_speculative_lru() {
             }
         }
         const auto started=std::chrono::steady_clock::now();
-        loan.commit_speculative(committed);
+        commit_kv_expert_prefix(loan, 4, committed);
         return std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-started).count();
     };
     for(int committed:{1,3,4}) {
@@ -50,7 +57,7 @@ static void benchmark_kv_speculative_lru() {
 static void check_kv_speculative_lru() {
     namespace tb=tyloi::cuda;
     struct Fixture {
-        Stream copy{0};KvExpertLoan loan;tyloi::DenseTensor arena;
+        Stream copy{0};KvExpertLoan loan;tyloi::DenseTensor arena;int packet_rows=0;
         explicit Fixture(int pages=3) {
             arena=tb::zeros({int64_t(pages)*int64_t(KvExpertLoan::page)},
                 tyloi::TensorOptions().device(tyloi::kCUDA).dtype(tyloi::kUInt8));
@@ -75,8 +82,11 @@ static void check_kv_speculative_lru() {
         void packet(const std::vector<int32_t>& ids,int rows=3) {
             TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamSynchronize(copy.get()));
             check(ids.size()%rows==0,"invalid fixture packet");
-            loan.next_packet({17,18,19},ids.data(),rows,int(ids.size()/rows),64);
+            loan.next_packet();
+            loan.speculative_packet({17,18,19},ids.data(),rows,int(ids.size()/rows),64);
+            packet_rows=rows;
         }
+        void commit(int accepted) { commit_kv_expert_prefix(loan, packet_rows, accepted); }
         void advance() {TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamSynchronize(copy.get()));loan.next_packet();}
         void bytes(int expert,int64_t source=17) {
             const auto* pointer=get(expert,source);check(pointer!=nullptr,"speculative payload was lost");
@@ -92,7 +102,7 @@ static void check_kv_speculative_lru() {
         Fixture f;for(int expert:{1,2,3})f.put(expert);
         f.loan.begin_speculative(3);f.packet({1,2,3});
         for(int expert:{3,2,1})f.hit(expert);
-        f.loan.commit_speculative(3);f.advance();f.put(4);
+        f.commit(3);f.advance();f.put(4);
         check(!f.get(1) && f.get(2) && f.get(3),"GPU cache kept read order instead of the last accepted token");
         for(int expert:{2,3,4})f.bytes(expert);++cases;
     }
@@ -100,7 +110,7 @@ static void check_kv_speculative_lru() {
         Fixture f(4);for(int expert:{1,2,3,4})f.put(expert);
         f.loan.begin_speculative(3);f.packet({1,2,2,3,1,4});
         for(int expert:{4,3,2,1})f.hit(expert);
-        f.loan.commit_speculative(2);f.advance();f.put(5);f.advance();f.put(6);
+        f.commit(2);f.advance();f.put(5);f.advance();f.put(6);
         check(!f.get(1) && !f.get(4) && f.get(2) && f.get(3),
             "rejected later rows changed accepted-token cache chronology");
         for(int expert:{2,3,5,6})f.bytes(expert);++cases;
@@ -112,7 +122,7 @@ static void check_kv_speculative_lru() {
         const auto* accepted=f.get(1);
         if(tracking)f.loan.begin_speculative(3);
         f.packet({1,1,2,2,3,3});for(int expert:{1,2,3})f.hit(expert);
-        f.loan.commit_speculative(committed);f.advance();f.put(4);
+        f.commit(committed);f.advance();f.put(4);
         const int evicted=!tracking || committed==3?1:committed==2?3:2;
         check(!f.get(evicted),"speculative cache chose the wrong eviction victim");
         if(tracking && committed<3)check(f.get(1)==accepted,"rejected hits displaced the accepted expert");
@@ -130,7 +140,7 @@ static void check_kv_speculative_lru() {
     {
         Fixture f(4);for(int expert:{1,2,3})f.put(expert);
         f.loan.begin_speculative(3);f.packet({1,4,2});f.hit(1);const auto* rejected=f.put(4);f.hit(2);
-        f.loan.commit_speculative(1);
+        f.commit(1);
         check(f.get(4)==rejected,"rejected insertion was freed before its packet fence");f.bytes(4);
         f.advance();f.put(5);
         check(!f.get(4) && f.get(1) && f.get(2) && f.get(3),"new rejected expert stayed hotter than existing experts");
@@ -138,12 +148,12 @@ static void check_kv_speculative_lru() {
     }
     {
         Fixture f;for(int expert:{1,2,3})f.put(expert);
-        f.loan.begin_speculative(3);f.packet({1,2,1});f.hit(2);f.hit(1);f.loan.commit_speculative(1);
+        f.loan.begin_speculative(3);f.packet({1,2,1});f.hit(2);f.hit(1);f.commit(1);
         f.advance();f.put(4);check(f.get(1) && !f.get(2),"expert used by accepted and rejected rows became cold");++cases;
     }
     {
         Fixture f;f.put(1);f.put(2);f.put(3,23);
-        f.loan.begin_speculative(3);f.packet({1,2,3});f.hit(1);f.hit(2);f.hit(3,23);f.loan.commit_speculative(1);
+        f.loan.begin_speculative(3);f.packet({1,2,3});f.hit(1);f.hit(2);f.hit(3,23);f.commit(1);
         f.advance();f.put(4);
         check(f.get(3,23) && f.get(1) && !f.get(2),"another source inherited the target's speculative priority");
         f.bytes(3,23);++cases;
@@ -151,30 +161,30 @@ static void check_kv_speculative_lru() {
     {
         Fixture f(2);f.put(1);f.put(2);f.loan.begin_speculative(3);f.packet({1,2,3});f.hit(2);
         f.packet({1,2,3});f.put(3);f.packet({1,2,3});f.put(4);f.packet({1,2,3});f.put(2);
-        f.loan.commit_speculative(1);
+        f.commit(1);
         check(f.loan.speculative_stats().cold_insertions==1 && !f.loan.speculative_stats().reverted_hits,
             "evicted/reinserted transaction key reused an earlier cache lifetime");f.bytes(2);++cases;
     }
     {
         Fixture f;for(int expert:{1,2,3})f.put(expert);
         f.loan.begin_speculative(3);f.packet({1,2,3});f.hit(2);f.loan.retire_expert(17,2,1);
-        f.loan.commit_speculative(1);f.advance();check(!f.get(2),"retired speculative expert survived its packet");++cases;
+        f.commit(1);f.advance();check(!f.get(2),"retired speculative expert survived its packet");++cases;
     }
     {
         Fixture f;for(int expert:{1,2,3})f.put(expert);
-        f.loan.begin_speculative(3);f.packet({1,2,3});f.hit(2);f.loan.ensure(3);f.loan.commit_speculative(1);
+        f.loan.begin_speculative(3);f.packet({1,2,3});f.hit(2);f.loan.ensure(3);f.commit(1);
         check(!f.loan.bytes(),"KV reclamation retained a speculative expert");++cases;
     }
     for(int committed:{31,32}) {
         Fixture f;for(int expert:{1,2,3})f.put(expert);
         std::vector<int32_t> ids(32,1);ids.back()=2;
-        f.loan.begin_speculative(32);f.packet(ids,32);f.hit(1);f.hit(2);f.loan.commit_speculative(committed);
+        f.loan.begin_speculative(32);f.packet(ids,32);f.hit(1);f.hit(2);f.commit(committed);
         f.advance();f.put(4);check(!f.get(committed==32?3:2),"32-row accepted-prefix mask changed eviction");++cases;
     }
     {
         Fixture f;for(int expert:{1,2,3})f.put(expert);
         f.loan.begin_speculative(3);f.loan.speculative_packet({17,18,19},nullptr,2,1,64);
-        f.packet({1,2,3});for(int expert:{1,2,3})f.hit(expert);f.loan.commit_speculative(1);
+        f.packet({1,2,3});for(int expert:{1,2,3})f.hit(expert);f.commit(1);
         f.advance();f.put(4);
         check(!f.get(1) && f.loan.speculative_stats().disabled==1,"unsupported row geometry changed normal LRU behavior");++cases;
     }

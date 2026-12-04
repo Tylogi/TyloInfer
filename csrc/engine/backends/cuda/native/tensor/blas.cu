@@ -162,10 +162,15 @@ struct ParallelBatchMatmulContext {
 
 namespace {
 ParallelBatchMatmulContext& parallel_batch_matmul_context(int device) {
-    auto& parallel = default_context(device)->parallel_blas;
+    const auto context = default_context(device);
+    context->check_failure();
+    auto& parallel = context->parallel_blas;
     if (!parallel) {
         DeviceGuard guard(device);
         parallel = std::make_shared<ParallelBatchMatmulContext>(device);
+        context->abandon_parallel_blas=[](ParallelBatchMatmulContext* value) noexcept {
+            for (auto& handle : value->handles) handle.abandon();
+        };
     }
     return *parallel;
 }

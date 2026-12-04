@@ -122,6 +122,12 @@ struct TrellisIndexedProjectionJob {
     int64_t input_offsets[4],output_offsets[4];
     int count;
 };
+namespace tyloi::cuda { struct RouteGroup; }
+// Convert shared raw image addresses and the shared GPU route groups into
+// ordinary indexed jobs. Missing images produce empty jobs. Group size <= 4.
+extern "C" TYLOINFER_TRELLIS_API int mfq_tq_prepare_image_indexed(const std::uint64_t* addresses,
+    const std::int64_t* ids, const tyloi::cuda::RouteGroup* groups, TrellisIndexedProjectionJob* jobs,
+    int slots,int routes,int experts,int input,int output,bool routed_input,cudaStream_t stream);
 extern "C" TYLOINFER_TRELLIS_API int mfq_tq_prepare_resident_indexed(const TrellisProjectionView* gate,
     const TrellisProjectionView* up,const TrellisProjectionView* down,const int64_t* ids,
     TrellisIndexedProjectionJob* gate_up,TrellisIndexedProjectionJob* output_jobs,
@@ -130,6 +136,16 @@ extern "C" TYLOINFER_TRELLIS_API int mfq_tq_prepare_resident_indexed(const Trell
 extern "C" TYLOINFER_TRELLIS_API int mfq_tq_snapshot_resident_slots(const TrellisProjectionView* gate,
         const TrellisProjectionView* up,const TrellisProjectionView* down,const uint8_t* ready,const int64_t* ids,
     TrellisProjectionView* slots,int routes,int experts,cudaStream_t stream,const std::uint64_t* admission_ready);
+// Read the integer type of the router output directly. The legacy entry points already take INT64.
+extern "C" TYLOINFER_TRELLIS_API int mfq_tq_prepare_resident_indexed_native(const TrellisProjectionView* gate,
+    const TrellisProjectionView* up, const TrellisProjectionView* down, const void* ids, int id_bytes,
+    TrellisIndexedProjectionJob* gate_up, TrellisIndexedProjectionJob* output_jobs,
+    int slots, int routes, int experts, int input, int hidden, int output, int tile, cudaStream_t stream,
+    const std::uint8_t* ready = nullptr, const std::uint64_t* admission_ready = nullptr);
+extern "C" TYLOINFER_TRELLIS_API int mfq_tq_snapshot_resident_slots_native(const TrellisProjectionView* gate,
+    const TrellisProjectionView* up, const TrellisProjectionView* down, const std::uint8_t* ready,
+    const void* ids, int id_bytes, TrellisProjectionView* slots, int routes, int experts,
+    cudaStream_t stream, const std::uint64_t* admission_ready = nullptr);
 extern "C" TYLOINFER_TRELLIS_API int mfq_tq_resident_slot_swiglu(const TrellisProjectionView* gate,
     const TrellisProjectionView* up,const void* input,void* hidden,int routes,int rows,int dtype,float limit,cudaStream_t stream);
 extern "C" TYLOINFER_TRELLIS_API int mfq_tq_resident_slot_down(const TrellisProjectionView* down,const void* hidden,
@@ -168,6 +184,23 @@ struct TrellisPrefillMoeJob {
     int64_t first;
     int count;
 };
+// Split arithmetic phases for the shared routed pipeline. GU writes hidden
+// into activations; Down consumes that same storage. The caller retains it
+// across phases and supplies a phase-specific job table with ready images.
+extern "C" TYLOINFER_TRELLIS_API int mfq_tq_prefill_moe_phase(const TrellisPrefillMoeJob* jobs,
+    const int64_t* slots,const void* input,void* pairs,int batch,int capacity,
+    int input_width,int hidden_width,int routes,float limit,void* activations,
+    uint64_t activation_bytes,bool down,cudaStream_t stream);
+extern "C" TYLOINFER_TRELLIS_API int mfq_tq_prefill_moe_gemm_phase(const TrellisPrefillMoeJob* jobs,
+    const int64_t* slots,const void* input,void* pairs,int batch,int capacity,
+    int input_width,int hidden_width,int routes,float limit,void* workspace,
+    uint64_t workspace_bytes,void* activations,uint64_t activation_bytes,
+    void* blas,bool down,cudaStream_t stream);
+extern "C" TYLOINFER_TRELLIS_API int mfq_tq_prefill_moe_compact_phase(const TrellisPrefillMoeJob* jobs,
+    const int64_t* slots,const int64_t* bounds,const void* input,void* pairs,int batch,int capacity,
+    int64_t first_slot,int64_t rows,int input_width,int hidden_width,int routes,float limit,
+    void* workspace,uint64_t workspace_bytes,void* activations,uint64_t activation_bytes,
+    bool down,cudaStream_t stream);
 // FP16 WMMA requires SM70; older devices keep ordinary projection kernels.
 // Scratch bytes: align16(B*T*max(K,H)*2)+align16(B*T*H*2)+B*T*max(K,H)*2.
 // Scratch must not alias input, pairs, plans, slots or compressed images.

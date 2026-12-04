@@ -12,6 +12,10 @@
 #include <stdexcept>
 #include <utility>
 
+const tyloi::weights::RoutedExpertBank* tyloi::TqBank::expert_images(Device device) const {
+    return cache && device.is_cuda() && slices.empty() ? cache->expert_images(source_id, device.index) : nullptr;
+}
+
 ::tyloi::encoding::TqTensor load_tq_weight(const tyloi::source::Source& source,
                          const std::string& name, int device, bool cuda) {
     const auto shape = tyloi::tq_projection_shape(source, name);
@@ -33,17 +37,17 @@
 
 tyloi::Tensor tyloi::weights::Cache::routed_tq(
         const tyloi::source::Source& source, const std::string& name,
-        const ParallelConfig& parallel) {
+        const ParallelConfig& parallel, bool permanent, bool host_only) {
     const auto shape = tyloi::tq_shape(source, name);
     if (shape.size() != 3)
         throw std::invalid_argument("TQ expert bank must be [experts,out,in]: " + name);
-    return routed_tq(source, name, parallel, shape[0], shape[1], shape[2]);
+    return routed_tq(source, name, parallel, shape[0], shape[1], shape[2], permanent, host_only);
 }
 
 tyloi::Tensor tyloi::weights::Cache::routed_tq(
         const tyloi::source::Source& source, const std::string& name,
         const ParallelConfig& parallel, std::int64_t experts, std::int64_t output,
-        std::int64_t input) {
+        std::int64_t input, bool permanent, bool host_only) {
     auto table = tyloi::tq_table(source, name);
     if (experts < 1 || experts > UINT32_MAX || output < 1 || input < 1 ||
         table->rows() % experts || table->rows() / experts != std::uint64_t(output) ||
@@ -54,15 +58,7 @@ tyloi::Tensor tyloi::weights::Cache::routed_tq(
     auto slices = parallel.enabled()
         ? plan_slices(experts, 1, parallel)
         : std::vector<tyloi::TensorParallelSlice>{};
-    if (!data_->tq) {
-        const auto bytes = data_->device_bytes.value_or(moe_expert_cache_budget_bytes(data_->moe));
-        const bool explicit_budget = data_->device_bytes.has_value() || bool(data_->moe);
-        auto cache = std::make_shared<TqCache>(bytes, data_->host_bytes, data_->host_limit,
-            !explicit_budget, data_->exec);
-        ::tyloi::register_host_cache(cache);
-        data_->routed_pools.emplace_back(cache);
-        data_->tq = std::move(cache);
-    }
+    if (!data_->tq) data_->tq = std::make_shared<TqCache>(routed_cache(), data_->exec);
     auto cache = data_->tq;
     auto result = std::make_shared<tyloi::TqBank>();
     result->cache = cache;
@@ -70,7 +66,6 @@ tyloi::Tensor tyloi::weights::Cache::routed_tq(
     result->out = output;
     result->input = input;
     result->slices = std::move(slices);
-    result->source_id = cache->add(std::move(table), output,
-        !parallel.enabled() && name.starts_with("predictor."), name);
+    result->source_id = cache->add(std::move(table), output, permanent, name, host_only);
     return result;
 }

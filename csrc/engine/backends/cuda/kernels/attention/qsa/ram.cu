@@ -381,6 +381,62 @@ int tq_stage_ram_selected(const RamBlockView* sources,int capacity,
     return cudaGetLastError();
 }
 
+namespace {
+__global__ void mark_prefill_blocks(const SelectedBlock* selected,int entries,int count,int recall_rows,
+        int complete_blocks,int words,std::uint32_t* bitmaps) {
+    const auto i=std::int64_t(blockIdx.x)*blockDim.x+threadIdx.x;
+    if(i>=entries)return;
+    const auto block=selected[i];
+    if(block.token_mask && block.id>=0 && block.id<complete_blocks) {
+        const auto window=i/count/recall_rows;
+        atomicOr(bitmaps+window*words+block.id/32,1u<<(block.id%32));
+    }
+}
+
+__global__ void reduce_prefill_blocks(const std::uint32_t* bitmaps,int words,int windows,
+        std::uint32_t* result) {
+    const auto word=std::int64_t(blockIdx.x)*blockDim.x+threadIdx.x;
+    if(word>=words)return;
+    std::uint32_t combined=0,reads=0;
+    for(int window=0;window<windows;++window) {
+        const auto mask=bitmaps[std::int64_t(window)*words+word];
+        combined|=mask;
+        reads+=__popc(mask);
+    }
+    result[word]=combined;
+    result[words+word]=reads;
+}
+
+__global__ void publish_prefill_blocks(TqBlockView* destination,const IndexedTqBlockView* records,int count) {
+    const auto i=std::int64_t(blockIdx.x)*blockDim.x+threadIdx.x;
+    if(i<count)destination[records[i].id]=records[i].view;
+}
+}
+
+int tq_mark_prefill_blocks(const SelectedBlock* selected,int queries,int count,int recall_rows,
+        int complete_blocks,std::uint32_t* bitmaps,cudaStream_t stream) {
+    if(!selected || queries<=0 || count<=0 || queries>INT_MAX/count || recall_rows<=0 ||
+            complete_blocks<=0 || !bitmaps)return cudaErrorInvalidValue;
+    const int entries=queries*count,words=int((std::int64_t(complete_blocks)+31)/32);
+    mark_prefill_blocks<<<unsigned((std::int64_t(entries)+255)/256),256,0,stream>>>(
+        selected,entries,count,recall_rows,complete_blocks,words,bitmaps);
+    return cudaGetLastError();
+}
+
+int tq_reduce_prefill_blocks(const std::uint32_t* bitmaps,int words,int windows,
+        std::uint32_t* result,cudaStream_t stream) {
+    if(!bitmaps || words<=0 || windows<=0 || !result)return cudaErrorInvalidValue;
+    reduce_prefill_blocks<<<unsigned((std::int64_t(words)+255)/256),256,0,stream>>>(bitmaps,words,windows,result);
+    return cudaGetLastError();
+}
+
+int tq_publish_prefill_blocks(TqBlockView* destination,const IndexedTqBlockView* records,
+        int count,cudaStream_t stream) {
+    if(!destination || !records || count<=0)return cudaErrorInvalidValue;
+    publish_prefill_blocks<<<unsigned((std::int64_t(count)+255)/256),256,0,stream>>>(destination,records,count);
+    return cudaGetLastError();
+}
+
 int tq_publish_ram_sources(RamBlockView* sources,int capacity,const std::int32_t* ids,
         const RamBlockView* images,int count,cudaStream_t stream,TqBlockView* live) {
     if(count<0 || capacity<0)return cudaErrorInvalidValue;if(!count)return cudaSuccess;

@@ -1,5 +1,5 @@
 #pragma once
-#include "engine/backends/cuda/kernels/mfq_cuda_attention_ops.h"
+#include "engine/backends/cuda/ops/attention/launch.h"
 
 namespace rotary_angles_test {
 void setting(const char* name,const char* value) {

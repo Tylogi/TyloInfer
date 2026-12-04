@@ -11,8 +11,9 @@ using namespace tyloi::engine;
 using Row = std::shared_ptr<BatchRequest>;
 
 struct BatchLog {
-    enum class Failure { none, prefill_row, prefill_group, decode_growth };
+    enum class Failure { none, prefill_row, prefill_group, decode_growth, raw_growth, numerical };
     Failure failure = Failure::none;
+    bool fail_retire = false, fail_recover = false;
     std::vector<std::vector<std::string>> decode;
     std::vector<std::pair<std::string, std::int64_t>> prefill;
     std::vector<std::pair<std::string, bool>> published;
@@ -39,6 +40,7 @@ struct NumericalOps {
     void activate(const Row&, const Sample&) {}
     void discard_prefill(const Row& row) { log.discarded.push_back(row->id); }
     void retire(const std::vector<Row>& rows, std::int64_t) {
+        if (std::exchange(log.fail_retire, false)) throw std::runtime_error("injected retire failure");
         for (const auto& row : rows) log.retired.push_back(row->id);
     }
     Sample prefill(const Row& row, PrefillChunk chunk) {
@@ -66,6 +68,12 @@ struct NumericalOps {
         for (const auto& row : state.active) if (row->eligible) ids.push_back(row->id);
         if (log.failure == BatchLog::Failure::decode_growth && ids.size() > 1)
             throw InferenceInputError(InferenceInputErrorCode::ContextLength, "decode limit");
+        batch_decode_admission([&] {
+            if (log.failure == BatchLog::Failure::raw_growth && ids.size() > 1)
+                throw MfqResourceExhausted("injected raw capacity");
+        });
+        if (log.failure == BatchLog::Failure::numerical && ids.size() > 1)
+            throw MfqResourceExhausted("injected execution failure");
         return 0;
     }
     Sample sample(const Row& row, int) {
@@ -80,7 +88,9 @@ struct NumericalOps {
     }
     void report(const Row&, InferenceOutput&) {}
     std::int64_t cache_length(const Row& row) { return row->prompt.size() + row->produced; }
-    void recover(State&) {}
+    void recover(State&) {
+        if (std::exchange(log.fail_recover, false)) throw std::runtime_error("injected recovery failure");
+    }
     Metrics metrics() const { return {}; }
 };
 
@@ -159,8 +169,8 @@ void check_packed_failure(BatchLog::Failure failure) {
         {"restored", true}, {"pressure", false}, {"restored", true}}));
 }
 
-void check_growth_failure() {
-    BatchLog log{.failure = BatchLog::Failure::decode_growth};
+void check_growth_failure(BatchLog::Failure failure) {
+    BatchLog log{.failure = failure};
     BatchHarness batch(2, 4, log);
     Lane a(batch, "survivor"), b(batch, "pressure");
     for (int step = 0; step < 40 && (!a.done || !b.done); ++step) tick(batch, {&a, &b});
@@ -168,6 +178,44 @@ void check_growth_failure() {
     assert((a.tokens == std::vector<std::int64_t>{10, 11, 12, 13, 14}));
     assert((b.tokens == std::vector<std::int64_t>{10}));
     assert((log.retired == std::vector<std::string>{"pressure", "survivor"}));
+    log.failure = BatchLog::Failure::none;
+    Lane next(batch, "next");
+    for (int step = 0; step < 40 && !next.done; ++step) tick(batch, {&next});
+    assert(batch.empty() && !next.failed && next.tokens.size() == 5);
+}
+
+void check_decode_failure_boundary(bool cleanup_failure, bool recovery_failure = false) {
+    BatchLog log{.failure = cleanup_failure ? BatchLog::Failure::raw_growth : BatchLog::Failure::numerical};
+    log.fail_retire = cleanup_failure;
+    log.fail_recover = recovery_failure;
+    BatchHarness batch(2, 4, log);
+    Lane a(batch, "survivor"), b(batch, "pressure");
+    bool caught = false;
+    for (int step = 0; step < 40 && !caught; ++step) {
+        try { tick(batch, {&a, &b}); }
+        catch (const std::exception& error) {
+            caught = true;
+            if (!cleanup_failure) {
+                assert(dynamic_cast<const MfqResourceExhausted*>(&error));
+                assert(std::string(error.what()) == "injected execution failure");
+            } else {
+                assert(std::string(error.what()).find(recovery_failure ? "injected recovery failure" :
+                    "injected retire failure") != std::string::npos);
+                assert(std::string(error.what()).find("initial failure: ") != std::string::npos);
+                assert(std::string(error.what()).find("injected raw capacity") != std::string::npos);
+                bool original = false;
+                try { std::rethrow_if_nested(error); }
+                catch (const InferenceInputError& source) {
+                    original = source.code == InferenceInputErrorCode::ContextLength &&
+                        std::string(source.what()).find("injected raw capacity") != std::string::npos;
+                }
+                assert(original);
+            }
+        }
+    }
+    assert(caught);
+    a.generation = {}; b.generation = {};
+    assert(batch.empty());
 }
 
 void check_cancel_paused_lane() {
@@ -198,13 +246,42 @@ void check_graph_capture_runway() {
     rows[1].eligible = true;
     assert(!tyloi::models::batch_graph_has_runway(rows, 16));
 }
+
+void check_compatible_verification_groups() {
+    using tyloi::models::VerificationRow;
+    using tyloi::models::verification_group_size;
+    std::vector<VerificationRow> rows{
+        {{30, 31, 32}, 7}, {{10}, 1}, {{40, 41, 42}, 3}, {{20}, 4}};
+    assert(verification_group_size(rows) == 1);
+    std::stable_sort(rows.begin(), rows.end(), [](const auto& left, const auto& right) {
+        return left.tokens.size() < right.tokens.size();
+    });
+    const std::span<const VerificationRow> packed(rows);
+    assert(verification_group_size(packed) == 2);
+    assert(verification_group_size(packed.subspan(2)) == 2);
+    assert(verification_group_size(packed.last(0)) == 0);
+    assert(rows[0].tokens.front() == 10 && rows[1].tokens.front() == 20);
+    assert(rows[2].tokens.front() == 30 && rows[3].tokens.front() == 40);
+
+    rows.erase(rows.begin());
+    assert(verification_group_size(rows) == 1);
+    assert(verification_group_size(std::span<const VerificationRow>(rows).subspan(1)) == 2);
+    assert(rows[1].remaining == 7 && rows[2].remaining == 3);
+    rows[2].tokens.resize(2);
+    assert(verification_group_size(std::span<const VerificationRow>(rows).subspan(1)) == 1);
+}
 }
 
 int main() {
     check_staggered_decode();
     check_packed_failure(BatchLog::Failure::prefill_row);
     check_packed_failure(BatchLog::Failure::prefill_group);
-    check_growth_failure();
+    check_growth_failure(BatchLog::Failure::decode_growth);
+    check_growth_failure(BatchLog::Failure::raw_growth);
+    check_decode_failure_boundary(false);
+    check_decode_failure_boundary(true);
+    check_decode_failure_boundary(true, true);
     check_cancel_paused_lane();
     check_graph_capture_runway();
+    check_compatible_verification_groups();
 }

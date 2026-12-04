@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from tyloinfer.architectures.flash_next import QWEN4_MOE_TYPES
 from tyloinfer.server.vision.decode import (
     MultimodalProcessor,
     ProcessedVisionRequest,
@@ -53,7 +54,7 @@ def multimodal_processor_for_architecture(
         "deepseek_v41_vision",
     }:
         return DeepseekV41VisionProcessor()
-    if identity in {"qwen4_exp", "qwen4_exp_text"}:
+    if identity in QWEN4_MOE_TYPES:
         return Qwen4ExpVisionProcessor(avfoundation_library=avfoundation_library)
     if identity in {"qwen3_5", "qwen3_5_text", "qwen35"}:
         return Qwen35VisionProcessor(avfoundation_library=avfoundation_library)

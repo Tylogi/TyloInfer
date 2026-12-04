@@ -1,14 +1,14 @@
 #pragma once
-#include "../kernels/gguf_input.h"
-#include "../ops/gguf/gguf_rotation.h"
-#include "engine/backends/cuda/kernels/nepq.h"
+#include "gguf_input_test.h"
+#include "engine/backends/cuda/ops/gguf/rotation.h"
+#include "engine/backends/cuda/kernels/hadamard/transform.h"
 
 namespace gguf_rotation_test {
 inline void bench(int rows,int columns) {
     namespace gg=tyloi::cuda::gguf;
     if(rows<=0 || columns<=0 || columns%128)throw std::invalid_argument("Hadamard benchmark geometry");
     const auto stream=mfq_current_cuda_stream();
-    GgufInputRotation rotation;rotation.block=128;rotation.signs_cpu.resize(columns);
+    tyloi::GgmlInputRotation rotation;rotation.block=128;rotation.signs_cpu.resize(columns);
     auto signs=::tyloi::cuda::empty({columns},::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(::tyloi::kInt8));
     for(int k=0;k<columns;++k)signs.data_ptr<int8_t>()[k]=rotation.signs_cpu[k]=(k*17+k/7)%3?-1:1;
     rotation.signs_device=signs.to(::tyloi::kCUDA);
@@ -74,14 +74,14 @@ inline void check() {
             for(int64_t i=0;i<host.numel();++i)host.data_ptr<float>()[i]=i%43==0?0:std::sin(float(i)*.071f)*17.f;
             auto backing=host.to(dtype).to(::tyloi::kCUDA);
             auto input=view?backing.slice(1,1,2*columns+1,2):backing.narrow(1,0,columns);
-            GgufInputRotation rotation;rotation.block=block;
+            tyloi::GgmlInputRotation rotation;rotation.block=block;
             if(!identity) {
                 rotation.signs_cpu.resize(columns);
                 auto signs=::tyloi::cuda::empty({columns},host.options().dtype(::tyloi::kInt8));
                 for(int k=0;k<columns;++k)signs.data_ptr<int8_t>()[k]=rotation.signs_cpu[k]=(k*17+k/7)%3?-1:1;
                 rotation.signs_device=signs.to(::tyloi::kCUDA);
             }
-            const auto values=rotation.apply(input).to(::tyloi::kFloat32);
+            const auto values=tyloi::cuda::gguf::apply_rotation(rotation,input).to(::tyloi::kFloat32);
             const auto bytes=int64_t(rows*gg::q8_row_bytes(columns));
             auto reference=::tyloi::cuda::empty({bytes},backing.options().dtype(::tyloi::kUInt8));
             auto actual=::tyloi::cuda::empty({bytes+32},reference.options());
@@ -118,7 +118,7 @@ inline void check() {
             for(float limit:{0.f,1.3f}) {
                 auto hidden=::tyloi::cuda::empty({rows,columns},gate.options().dtype(dtype));
                 gg::materialize_moe_hidden(gate.data_ptr<float>(),up.data_ptr<float>(),rows,columns,dtype==::tyloi::kFloat16,limit,hidden.data_ptr(),stream);
-                const auto transformed=rotation.apply(hidden).to(::tyloi::kFloat32);
+                const auto transformed=tyloi::cuda::gguf::apply_rotation(rotation,hidden).to(::tyloi::kFloat32);
                 gg::quantize_input(transformed.data_ptr<float>(),rows,columns,reference.data_ptr(),stream);
                 if(!gg::try_quantize_rotated_moe_hidden(gate.data_ptr<float>(),up.data_ptr<float>(),rows,columns,
                         dtype==::tyloi::kFloat16,limit,identity?nullptr:rotation.signs_device.data_ptr<int8_t>(),block,actual.data_ptr(),stream))

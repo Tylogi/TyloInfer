@@ -1,8 +1,8 @@
-"""MFQ file headers and tensor-level metadata.
+"""TQ container headers and tensor-level metadata.
 
-An MFQ file consists of one global header and several tensor records. The header stores the magic number,
-version, and model-structure summary. Each tensor record stores its precision specification (NINT variant,
-group size, and so on) and the location of its compressed weight blob.
+A container consists of one global header and several tensor records. The header
+stores the magic number, version, and model structure. Each tensor record stores
+its encoding label and the location of its weight payload.
 
 See :mod:`tyloinfer.formats.io` for the binary layout.
 """
@@ -14,7 +14,7 @@ from typing import Any
 
 TYLOINFER_MAGIC = b"MFQ1"
 # TQ checkpoints use the same MFQ1 container and shard metadata.
-TYLOINFER_SUFFIXES = (".tq", ".mfq")
+TYLOINFER_SUFFIXES = (".tq",)
 TENSOR_DTYPES = frozenset({'TQ', 'BF16', 'F16', 'F32', 'F8_E4M3', 'I32', 'I64', 'MXFP4', 'MXFP8', 'BLOB'})
 
 
@@ -34,7 +34,7 @@ class TensorRecord:
     """Location and precision metadata for one tensor in the file."""
 
     name: str
-    dtype: str          # Canonical public dtype, e.g. "NINT", "MFE", "BF16"
+    dtype: str          # Canonical public dtype, e.g. "TQ", "MXFP4", "BF16"
     shape: tuple[int, ...]
     offset: int         # Byte offset of the weight blob in the file
     nbytes: int         # Size of the weight blob in bytes

@@ -1,8 +1,11 @@
 #pragma once
 #include "gguf_input_test.h"
-#include "../kernels/gguf_route_groups.h"
+#include "engine/backends/cuda/kernels/moe/routed_snapshot.h"
 
 namespace gguf_resident_prepare_test {
+using tyloi::cuda::RouteGroup;
+using tyloi::cuda::prepare_route_groups;
+using tyloi::cuda::snapshot_routed_addresses;
 inline void run(int slots,int experts,int tokens,bool bench) {
 
     using namespace tyloi::cuda::gguf;
@@ -23,19 +26,19 @@ inline void run(int slots,int experts,int tokens,bool bench) {
     *reinterpret_cast<std::uint32_t*>(static_cast<std::uint8_t*>(host.data())+table_bytes)=1;
     auto* clock=reinterpret_cast<std::uint64_t*>(static_cast<std::uint8_t*>(mapped)+table_bytes+8);
     auto addresses=::tyloi::cuda::zeros({3*experts},options);
-    const int capacity=route_group_capacity(tokens);
+    const int capacity=tyloi::cuda::route_group_capacity(tokens);
     auto groups=tokens>1?::tyloi::cuda::empty({std::int64_t((slots+1)*sizeof(RouteGroup))},options.dtype(::tyloi::kUInt8)): ::tyloi::DenseTensor{};
     auto* grouped=groups.defined()?static_cast<RouteGroup*>(groups.data_ptr()):nullptr;
     const auto launch=[&](bool fused) {
         if(fused) {
-            if(!try_prepare_resident_routes(static_cast<const std::uint64_t*>(mapped),
+            if(!tyloi::cuda::try_prepare_resident_routes(static_cast<const std::uint64_t*>(mapped),
                 reinterpret_cast<std::uint64_t*>(addresses.data_ptr()),ids.data_ptr<std::int64_t>(),slots,experts,
                 capacity,grouped,admission,clock,stream))return false;
         } else {
             snapshot_routed_addresses(static_cast<const std::uint64_t*>(mapped),
                 reinterpret_cast<std::uint64_t*>(addresses.data_ptr()),ids.data_ptr<std::int64_t>(),slots,experts,stream,admission);
             tyloi::cuda::moe_stamp_clock(clock,stream);
-            if(grouped)prepare_route_groups(ids.data_ptr<std::int64_t>(),slots,tokens,grouped,stream);
+            if(grouped)tyloi::cuda::prepare_route_groups(ids.data_ptr<std::int64_t>(),slots,tokens,grouped,stream);
         }
         return true;
     };
@@ -83,7 +86,7 @@ inline void run(int slots,int experts,int tokens,bool bench) {
 }
 inline void check() {
     for(int tokens:{1,2,4,8,32})for(int slots:{1,7,33,130,320})run(slots,37,tokens,false);
-    if(tyloi::cuda::gguf::try_prepare_resident_routes(nullptr,nullptr,nullptr,INT64_MAX,0,1,nullptr,nullptr,nullptr,mfq_current_cuda_stream()))
+    if(tyloi::cuda::try_prepare_resident_routes(nullptr,nullptr,nullptr,INT64_MAX,0,1,nullptr,nullptr,nullptr,mfq_current_cuda_stream()))
         throw std::runtime_error("resident preparation ignored actual block-thread limit");
     std::cout<<"GGUF fused resident pointers/groups duplicate/invalid/tail slots PASS\n";
 }

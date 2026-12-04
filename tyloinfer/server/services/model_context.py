@@ -11,7 +11,7 @@ def yarn_context_limits(config: dict[str, Any], architecture: str = "") -> tuple
     native = declared_context_size(text)
     model_type = text.get("model_type") or config.get("model_type") or architecture
     model_type = model_type.replace("-", "_") if isinstance(model_type, str) else ""
-    supported = model_type in {"qwen3_5", "qwen3_5_text", "qwen3_5_moe", "qwen3_6", "qwen3_8", "qwen4_exp", "qwen4_exp_text"}
+    supported = model_type in {"qwen3_5", "qwen3_5_text", "qwen3_5_moe", "qwen3_6", "qwen3_8", "qwen4_exp", "qwen4_exp_text", "qwen4_moe", "qwen4_moe_text"}
     rope = text.get("rope_parameters") or text.get("rope_scaling") or {}
     if isinstance(rope, dict) and isinstance(rope.get("full_attention"), dict):
         rope = rope["full_attention"]

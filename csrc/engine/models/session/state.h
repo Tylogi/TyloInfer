@@ -150,7 +150,8 @@ KvSnapshot capture_kv(
     size_t& bytes,
     bool host = false);
 
-::tyloi::Tensor capture_session_tensor(const ::tyloi::Tensor& tensor, bool host);
+::tyloi::Tensor capture_session_tensor(const ::tyloi::Tensor& tensor, bool host,
+    std::optional<::tyloi::Device>* destination = nullptr);
 
 // Draft attention keeps rows before heads, while session blocks store heads before rows.
 ::tyloi::Tensor capture_token_major_kv(const ::tyloi::DenseTensor& tensor,

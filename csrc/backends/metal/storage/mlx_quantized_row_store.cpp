@@ -579,9 +579,6 @@ MlxQuantizedRowBatch MlxQuantizedRowStore::prepare_rows(
 
 mlx::core::array MlxQuantizedRowBatch::decode() const {
     if (tq.rows()) return tq.decode();
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    if (packed.rows()) return packed.decode(mlx::core::float16);
-#endif
     if (width <= 0 || values.size() % static_cast<std::size_t>(width) != 0)
         throw std::invalid_argument("invalid quantized row batch");
     return mlx::core::array(values.begin(),

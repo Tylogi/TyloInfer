@@ -422,26 +422,11 @@ class NgramEmbedding {
     void restore(Context context) { context_ = std::move(context); }
     bool graph_stage_supported()const{return bool(pipeline_) || bool(stage_factory_);}
     void prefetch(const Tensor& host_ids) {
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-
-        if(!pipeline_)return;
-        TYLOINFER_RUNTIME_CHECK(host_ids.is_cpu() && host_ids.dim()==2,"PLE prefetch requires host token IDs");
-        auto host=host_ids.to(tb::kInt64).contiguous();const auto b=host.size(0),t=host.size(1);
-        auto hashes=mfq::models::qwen4_exp::ngram_hashes(host.data_ptr<int64_t>(),b,t,ngram_,heads_,eos_,
-            multipliers_,offsets_,vocab_,context_,true);
-        pipeline_->issue(hashes.ids,{b,t,(ngram_-1)*heads_});
-#else
         (void)host_ids;
-#endif
     }
     std::shared_ptr<RowStage> graph_stage(int64_t b,int64_t t,const tb::Device& device) {
         if(stage_factory_)return stage_factory_({b,t,(ngram_-1)*heads_},device);
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-        TYLOINFER_RUNTIME_CHECK(pipeline_,"PLE graph requires prepared range rows");
-        return std::make_shared<NintStage>(pipeline_,std::vector<int64_t>{b,t,(ngram_-1)*heads_},device);
-#else
         throw std::runtime_error("PLE graph requires a TQ row stage");
-#endif
     }
     void upload_graph(const Tensor& host_ids,RowStage& stage) {
         TYLOINFER_RUNTIME_CHECK((pipeline_ || stage_factory_) && host_ids.is_cpu() && host_ids.dim()==2,"PLE graph requires host token IDs");
@@ -486,14 +471,6 @@ class NgramEmbedding {
             if(cache)context_=std::move(hashes.next);
             return result.reshape({b,t,nh*dimension_});
         }
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-        if(pipeline_) {
-            auto result=pipeline_->collect(global,{b,t,nh},ids.device());
-            if(hashed_ids)*hashed_ids=tb::tensor(global).reshape({b,t,nh}).to(ids.device());
-            if(cache)context_=std::move(hashes.next);
-            return result.reshape({b,t,nh*dimension_});
-        }
-#endif
 
         auto global_tensor =
             tb::from_blob(global.data(), {b, t, nh}, tb::TensorOptions().dtype(tb::kInt64))

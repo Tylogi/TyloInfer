@@ -17,18 +17,23 @@ class Tensor;
 enum class StepState { waiting, advanced, complete };
 
 /** Report graph allocation, input readiness and synthetic startup boundaries. */
-enum class GraphPhase { admit, prepare, ready, before_recording, installed, warmup, target, settle };
+enum class GraphPhase { admit, snapshot, prepare, ready, before_discovery, before_validation, before_recording, installed, warmup, target, settle };
 
 struct GraphRequest {
     // A constructor preserves the vector's ownership when GCC lowers co_yield.
     explicit GraphRequest(GraphPhase phase, bool* prepared = nullptr,
-            std::vector<std::pair<Device, std::size_t>> growth = {})
-        : phase(phase), prepared(prepared), growth(std::move(growth)) {}
+            std::vector<std::pair<Device, std::size_t>> growth = {}, bool measured = false,
+            std::vector<std::pair<Device, std::size_t>> pinned_growth = {})
+        : phase(phase), prepared(prepared), growth(std::move(growth)), measured(measured),
+          pinned_growth(std::move(pinned_growth)) {}
 
     GraphPhase phase;
     bool* prepared;
     // On installation this describes only temporary work outside replay.
     std::vector<std::pair<Device, std::size_t>> growth;
+    bool measured;
+    // Subset of CPU growth charged to each accelerator's host-pinning quota.
+    std::vector<std::pair<Device, std::size_t>> pinned_growth;
 };
 
 /** Describe the lifetime of one numerical prefill layer's working set. */

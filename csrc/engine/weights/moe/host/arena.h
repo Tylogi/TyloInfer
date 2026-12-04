@@ -21,15 +21,13 @@ class MoePinnedExpertArena {
         Free free;
         Fits fits;
         std::size_t used=0;
-        static mfq::cuda::HostBuffer optional_storage(std::size_t bytes) {
-            const mfq::cuda::PinnedReclaimPause optional;
-            return mfq::cuda::HostBuffer(bytes,true);
-        }
+        std::atomic_size_t largest_free{0};
         std::shared_ptr<std::atomic_size_t> releases;
         explicit State(std::size_t bytes,std::shared_ptr<std::atomic_size_t> released)
-            :storage(optional_storage(bytes)),releases(std::move(released)) {
+            :storage(bytes,true),releases(std::move(released)) {
             TYLOINFER_NATIVE_CUDA_CHECK(cudaHostGetDevicePointer(&mapped,storage.data(),0));
-            free.emplace(0,bytes);fits.emplace(bytes,0);tyloi::cuda::charge_tensor_host_bytes(bytes);
+            free.emplace(0,bytes);fits.emplace(bytes,0);largest_free.store(bytes,std::memory_order_relaxed);
+            tyloi::cuda::charge_tensor_host_bytes(bytes);
         }
         ~State(){tyloi::cuda::tensor_host_bytes.fetch_sub(storage.size());}
         // Caller holds mutex; both tree nodes were allocated by the owner.
@@ -50,6 +48,7 @@ class MoePinnedExpertArena {
             }
             size_interval.value()={interval.mapped(),interval.key()};
             free.insert(std::move(interval));fits.insert(std::move(size_interval));
+            largest_free.store(fits.rbegin()->first,std::memory_order_release);
             if(releases)releases->fetch_add(1,std::memory_order_release);
         }
     };
@@ -134,16 +133,17 @@ public:
                 auto size_rest=state_->fits.extract(fit);size_rest.value()={rest.mapped(),rest.key()};
                 state_->free.insert(std::move(rest));state_->fits.insert(std::move(size_rest));
             }
-            block->interval.key()=offset;block->state=state_;state_->used+=bytes;return block;
+            block->interval.key()=offset;block->state=state_;state_->used+=bytes;
+            state_->largest_free.store(state_->fits.empty()?0:state_->fits.rbegin()->first,std::memory_order_release);
+            return block;
         }
     }
     void* data() const {return state_->storage.data();}
     const void* allocation_id() const noexcept {return state_.get();}
     std::size_t bytes() const {return state_->storage.size();}
     std::size_t used_bytes() const {std::lock_guard lock(state_->mutex);return state_->used;}
-    std::size_t largest_free_bytes() const {
-        std::lock_guard lock(state_->mutex);
-        return state_->fits.empty()?0:state_->fits.rbegin()->first;
+    std::size_t largest_free_bytes() const noexcept {
+        return state_->largest_free.load(std::memory_order_acquire);
     }
     ::tyloi::DenseTensor tensor() const {
         auto storage=std::make_shared<::tyloi::TensorStorage>();

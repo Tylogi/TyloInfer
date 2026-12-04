@@ -777,7 +777,7 @@ std::vector<std::pair<std::string, std::uint64_t>> Hub::reusable(const Source& r
     std::vector<std::pair<std::string, std::uint64_t>> result;
     for (const auto& file : info(reference).files) {
         const auto extension = fs::u8path(file.name).extension();
-        if (file.size == 0 || (extension != ".tq" && extension != ".mfq")) continue;
+        if (file.size == 0 || extension != ".tq") continue;
         std::error_code error;
         const auto size = fs::is_regular_file(base / fs::u8path(file.name), error) ? fs::file_size(base / fs::u8path(file.name), error) : 0;
         if (!error && size == file.size) result.emplace_back(file.name, file.size);

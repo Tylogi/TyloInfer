@@ -7,6 +7,7 @@ inline constexpr int prefill_rows=64, prefill_threads=prefill_rows/16*128;
 /** Describe contiguous MX buffers, geometry and optional routed metadata. */
 struct Args {
     const std::uint8_t *values=nullptr,*scales=nullptr;
+    const std::int64_t* expert_pointers=nullptr;
     const void* input=nullptr; void* output=nullptr;
     const std::int64_t* ids64=nullptr;
     const std::int32_t *ids=nullptr,*expert_local=nullptr,*ids_dst=nullptr,*expert_bounds=nullptr,*tile_bounds=nullptr,*tile_experts=nullptr;

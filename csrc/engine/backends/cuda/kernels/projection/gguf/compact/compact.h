@@ -1,4 +1,5 @@
 #pragma once
+#include "engine/backends/cuda/kernels/moe/routed_snapshot.h"
 #include <cuda_runtime_api.h>
 #include <cstdint>
 
@@ -16,9 +17,14 @@ std::uint64_t compact_row_bytes(CompactFormat format, std::int64_t columns);
 void compact_project(CompactFormat format, const void* packed, std::uint64_t row_stride,
     std::int64_t rows, std::int64_t columns, const void* input, CompactInput input_type,
     std::int64_t tokens, void* output, bool half_output, cudaStream_t stream);
+void compact_project_indexed(CompactFormat format, const std::uint64_t* addresses,
+    std::uint64_t row_stride, std::int64_t experts, std::int64_t rows, std::int64_t columns,
+    const std::int64_t* ids, const RouteGroup* groups, std::int64_t tokens, std::int64_t routes,
+    const void* input, CompactInput input_type, bool routed_input, float* output,
+    bool preserve_missing, cudaStream_t stream);
 void compact_dequantize(CompactFormat format, const void* packed, std::uint64_t row_stride,
     std::int64_t rows, std::int64_t columns, void* output, bool half_output, cudaStream_t stream);
-struct RouteGroup;
+using ::tyloi::cuda::RouteGroup;
 // Original-codebook trellis projections, with adjacent states decoded together
 // and grouped inputs staged once per CTA. A second bank can share the launch.
 bool try_compact_routed_project(CompactFormat format,const std::uint64_t* addresses,

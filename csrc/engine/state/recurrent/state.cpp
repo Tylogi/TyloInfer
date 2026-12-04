@@ -102,11 +102,12 @@ Recurrent::Checkpoint Recurrent::checkpoint() const {
     return {saved_, start_, confirmed_, tokens_};
 }
 
-int64_t Recurrent::rewind(int64_t position) {
+int64_t Recurrent::rewind(int64_t position, bool recurrence_unchanged) {
     if (!(pending() && position >= start_ &&
         position - start_ >= confirmed_ && position - start_ < tokens_))
         throw std::runtime_error("invalid recurrent rollback position");
-    copy(saved_);
+    if (recurrence_unchanged) ::tyloi::ops::copy_into(state_.convolution, saved_.convolution);
+    else copy(saved_);
     return position - start_;
 }
 

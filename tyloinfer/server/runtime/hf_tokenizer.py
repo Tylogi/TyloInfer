@@ -150,7 +150,7 @@ def _split_patterns(pre_tokenizer: object) -> tuple[str, ...]:
 
 
 def _tokenizer_pre(model_type: str, tokenizer: dict[str, Any]) -> str:
-    if model_type.startswith(("qwen3_5", "qwen3_6", "qwen3_8", "qwen4_exp")):
+    if model_type.startswith(("qwen3_5", "qwen3_6", "qwen3_8", "qwen4_exp", "qwen4_moe")):
         return "qwen35"
     if model_type.startswith(("glm5_next", "glm_moe_dsa")):
         return "glm4"

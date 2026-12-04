@@ -43,7 +43,8 @@ inline std::size_t host_memory_headroom(const HostMemorySample& sample,
     return static_cast<std::size_t>(available > maximum ? maximum : available);
 }
 HostMemorySample sample_host_memory();
-void trim_host_cache() noexcept;
+// Returns allocator storage physically released; live cache entries are kept.
+std::size_t trim_host_cache() noexcept;
 /** Limit an optional cache while allowing another owner to grow into free RAM. */
 inline std::size_t shared_host_cache_limit(std::size_t ordinary, std::size_t used,
         std::size_t available, std::size_t requested) noexcept {
@@ -61,6 +62,9 @@ public:
     // Return only released backing bytes; outstanding leases remain valid.
     virtual std::size_t reclaim(std::size_t bytes) = 0;
     virtual std::size_t reclaim_duplicates(std::size_t) { return 0; }
+    // Allocator-owned idle blocks have no live consumers. Pressure handling
+    // releases these before displacing useful model or session cache entries.
+    virtual std::size_t reclaim_unused(std::size_t) { return 0; }
 };
 void register_host_cache(const std::shared_ptr<HostCache>& cache);
 std::size_t reclaim_host_caches(std::size_t bytes) noexcept;

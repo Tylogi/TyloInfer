@@ -5,6 +5,7 @@
 
 #include <memory>
 #include <functional>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -31,6 +32,11 @@ struct MfeQuantExpert {
 class MfeQuantExpertStore {
 public:
     using Read=NintRows::Read;
+    struct PlannedRead {
+        std::vector<ReadSpan> spans;
+        std::function<void()> finish;
+        std::size_t bytes = 0;
+    };
     MfeQuantExpertStore(std::size_t bytes,Read read,NintRows::ReadBatch batch={});
     int num_experts() const noexcept { return experts_; }
     int out_per_expert() const noexcept { return output_; }
@@ -55,6 +61,14 @@ public:
                           std::size_t* source_bytes=nullptr) const;
     bool copy_mxfp4_fields(int expert,const std::array<QuantFieldTarget,2>& targets,
                           std::size_t* source_bytes=nullptr) const;
+    std::optional<PlannedRead> plan_nint_fields(int expert,
+        const std::array<QuantFieldTarget, 7>& targets) const;
+    std::optional<PlannedRead> plan_nvq_fields(int expert,
+        const std::array<NvqRows::FieldTarget, 4>& targets, bool allow_unaligned) const;
+    std::optional<PlannedRead> plan_mxfp4_fields(int expert,
+        const std::array<QuantFieldTarget, 2>& targets) const;
+    PlannedRead plan_expert(int expert, std::function<void(MfeQuantExpert)> materialize) const;
+    void read_spans(const std::vector<ReadSpan>& spans) const;
     // Startup-only sequential pool read; the temporary canonical pool is
     // released before advancing to the next pool. Visitors own each leaf.
     // An optional executor slices immutable pool bytes concurrently; callers

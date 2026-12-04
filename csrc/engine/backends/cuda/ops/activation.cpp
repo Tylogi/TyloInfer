@@ -1,7 +1,13 @@
 #include "backend.h"
 #include "engine/backends/cuda/kernels/elementwise.h"
 #include "engine/backends/cuda/kernels/elementwise/activation_raw.h"
+#include "engine/backends/cuda/native/env.h"
+#include <algorithm>
 #include <array>
+#include <cmath>
+#include <cstdio>
+#include <limits>
+#include <mutex>
 #include <stdexcept>
 #include <vector>
 
@@ -13,6 +19,48 @@ tyloi::cuda::activation_raw::Type raw_type(tyloi::ScalarType type) {
     if (type == tyloi::kBFloat16) return Type::bf16;
     throw std::invalid_argument("unsupported activation dtype");
 }
+}
+
+::tyloi::DenseTensor staged_swiglu_cuda(const ::tyloi::DenseTensor& gate,
+        const ::tyloi::DenseTensor& up, double limit) {
+    using namespace tyloi;
+    if (!gate.is_cuda() || up.device() != gate.device() || gate.sizes() != up.sizes() ||
+            gate.scalar_type() != up.scalar_type() || !gate.is_contiguous() || !up.is_contiguous() ||
+            !std::isfinite(limit) || limit < 0)
+        throw std::invalid_argument("staged SwiGLU requires matching contiguous CUDA operands and a finite clamp");
+    const auto type = raw_type(gate.scalar_type());
+    const MfqCudaGuard guard(gate.get_device());
+    const auto stream = mfq_get_current_cuda_stream(gate.get_device());
+    auto output = cuda::empty(gate.sizes(), gate.options().dtype(limit > 0 ? kFloat16 : gate.scalar_type()));
+    for (const auto& tensor : {gate, up, output}) mfq_cuda_record_stream(tensor, stream);
+    cuda::activation_raw::staged_swiglu(gate.data_ptr(), up.data_ptr(), type,
+        gate.numel(), limit > 0, static_cast<float>(std::min(limit, double(std::numeric_limits<float>::max()))),
+        output.data_ptr(), stream.stream());
+    return output;
+}
+
+::tyloi::DenseTensor rounded_gate_mul_cuda(const ::tyloi::DenseTensor& input,
+        const ::tyloi::DenseTensor& gate, bool silu) {
+    using namespace tyloi;
+    if (!input.defined() || !gate.defined()) return {};
+    const bool fp16 = input.scalar_type() == kFloat16;
+    if (!input.is_cuda() || input.device() != gate.device() || !input.is_contiguous() ||
+        !gate.is_contiguous() || input.sizes() != gate.sizes() ||
+        input.scalar_type() != gate.scalar_type() || (!fp16 && input.scalar_type() != kFloat32))
+        return {};
+    const MfqCudaGuard guard(input.get_device());
+    const auto stream = mfq_get_current_cuda_stream(input.get_device());
+    auto output = cuda::empty_like(input);
+    for (const auto& tensor : {input, gate, output}) mfq_cuda_record_stream(tensor, stream);
+    cuda::activation_raw::gated_input(input.data_ptr(), gate.data_ptr(), fp16, input.numel(),
+        silu, output.data_ptr(), stream.stream());
+    if (const auto* trace = cuda::env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH"); trace && trace[0] == '1') {
+        static std::once_flag reported;
+        std::call_once(reported, [] {
+            std::fputs("native_gate_mul actual_match=1 dtype_rounding=1\n", stderr);
+        });
+    }
+    return output;
 }
 
 ::tyloi::DenseTensor clipped_silu_mul_cuda(::tyloi::DenseTensor gate,

@@ -114,35 +114,10 @@ void TransformerWeightLoader::experts(FFN& ffn, mfq::models::ExpertProjection pr
         return;
     }
 
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    MfeWeight* weight = nullptr;
-    std::shared_ptr<MixedMoeRuntime>* cpu = nullptr;
-    const char* role = nullptr;
-    switch (projection) {
-        case Role::gate: weight = &ffn.moe_gate; cpu = &ffn.cpu_moe_gate; role = "gate"; break;
-        case Role::up: weight = &ffn.moe_up; cpu = &ffn.cpu_moe_up; role = "up"; break;
-        case Role::gate_up: weight = &ffn.moe_gate_up; cpu = &ffn.cpu_moe_gate_up; role = "gate_up"; break;
-        case Role::down: weight = &ffn.moe_down; cpu = &ffn.cpu_moe_down; role = "down"; break;
-    }
-    if (cpu_offloaded) {
-        *cpu = load_mfe_cpu_offloaded(source, name);
-        *weight = cpu_mixed_moe_metadata(*cpu);
-    } else {
-        *weight = load_mfe_gpu(execution, source, name, true, layer, role);
-    }
-
-#else
-    throw std::runtime_error("Legacy MFQ inference requires a compatibility build");
-#endif
+    throw std::runtime_error("Legacy MFQ tensor formats are no longer supported");
 }
 MfeWeight TransformerWeightLoader::headwise(const std::string& name) const {
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-
-    return load_mfe_gpu(execution, source, name);
-
-#else
-    throw std::runtime_error("Legacy MFQ inference requires a compatibility build");
-#endif
+    throw std::runtime_error("Legacy MFQ tensor formats are no longer supported");
 }
 FFN load_moe_weights(CudaExecutionContext& execution, const mfq::ModelSource& source,
                      std::string_view prefix, const MoeWeightLoadOptions& options) {

@@ -6,6 +6,7 @@
 #include "engine/models/qwen4_exp/state.h"
 #include <memory>
 #include <optional>
+#include <span>
 #include <vector>
 
 namespace tyloi::models::qwen4_exp {
@@ -17,16 +18,18 @@ class Qwen4BatchDecodeGraph {
         std::vector<int> signature;
         std::vector<int64_t> capacities;
         std::vector<std::pair<Device, std::size_t>> growth;
+        std::vector<std::pair<Device, std::size_t>> pinned_growth;
         ::tyloi::cuda::RoutedGraphRequirements experts;
         std::unique_ptr<tyloi::ops::Qsa::Graph> attention;
         ::tyloi::cuda::BatchTokenLayout tokens;
-        bool rebuild = false, verification = false;
+        bool rebuild = false, verification = false, target_taps = false;
     };
     struct Output { Tensor logits, raw; };
     explicit Qwen4BatchDecodeGraph(Model&);
     ~Qwen4BatchDecodeGraph();
     tyloi::StepSequence<Plan> plan(std::vector<State*>, bool greedy,
-        std::vector<std::int64_t> widths = {});
+        std::vector<std::int64_t> widths = {}, bool retain_raw = false,
+        std::span<const std::int64_t> maximum_verification_widths = {});
     tyloi::StepSequence<Output> run(
         const std::vector<State*>&,
         const ::tyloi::Tensor& host_ids, bool greedy, const Plan&, bool prepared);

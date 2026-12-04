@@ -134,6 +134,33 @@ int main() {
                 legacy_qwen4.topology.predictor_layers == 1,
             "legacy Qwen4 split predictor fusion was not recovered");
 
+        const auto qwen4_moe = tyloi::synthesize_legacy_model_graph(
+            "qwen4_moe",
+            R"json({"model_type":"qwen4_moe","text_config":{"model_type":"qwen4_moe_text","num_hidden_layers":40,"mtp_num_hidden_layers":1},"vision_config":{"depth":27}})json",
+            [](std::string_view name) {
+                return name == "mtp.fc_hidden.weight" || name == "model.visual.patch_embed.proj.weight";
+            });
+        require(qwen4_moe.architecture == "qwen4_moe" && qwen4_moe.backbone == "qwen4_exp" &&
+                qwen4_moe.has_component("predictor") && qwen4_moe.has_component("vision") &&
+                qwen4_moe.topology.text_layers == 40 && qwen4_moe.topology.predictor_layers == 1 &&
+                qwen4_moe.topology.vision_layers == 27,
+            "Qwen4 MoE did not share the existing QSA backbone and optional components");
+        const auto qwen4_moe_names = tyloi::models::legacy_names("qwen4_moe",
+            R"json({"model_type":"qwen4_moe","text_config":{"model_type":"qwen4_moe_text","num_hidden_layers":40,"mtp_num_hidden_layers":1}})json",
+            {"model.language_model.layers.0.mlp.experts.gate_up_proj",
+             "model.language_model.layers.3.self_attn.indexer.index_qk_proj.weight",
+             "model.language_model.layers.1.ple.ple_embedding.ngram_embedding.shard_127.weight",
+             "mtp.layers.0.mlp.experts.down_proj"});
+        require(qwen4_moe_names.canonical_to_stored.at("model.block.0.mlp.experts.gate_up.weight") ==
+                "model.language_model.layers.0.mlp.experts.gate_up_proj" &&
+                qwen4_moe_names.canonical_to_stored.at("model.block.3.attention.indexer.query_key.weight") ==
+                "model.language_model.layers.3.self_attn.indexer.index_qk_proj.weight" &&
+                qwen4_moe_names.canonical_to_stored.at("model.block.1.position_embedding.ngram.shard.127.weight") ==
+                "model.language_model.layers.1.ple.ple_embedding.ngram_embedding.shard_127.weight" &&
+                qwen4_moe_names.canonical_to_stored.at("predictor.block.0.mlp.experts.down.weight") ==
+                "mtp.layers.0.mlp.experts.down_proj",
+            "Qwen4 MoE source tensors were not mapped to shared operators");
+
         const std::unordered_set<std::string> legacy_v41_tensors{
             "vision.patch_embedding.weight",
             "predictor.stage.0.main_projection.weight",

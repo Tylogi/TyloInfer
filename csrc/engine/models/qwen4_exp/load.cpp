@@ -3,6 +3,8 @@
 #include "engine/models/qwen4_exp/components.h"
 #include "engine/models/qwen4_exp/layer.h"
 #include "engine/weights/loader.h"
+#include "engine/weights/cache/workspace.h"
+#include "engine/weights/encoding/dense/blob.h"
 #include "engine/weights/memory.h"
 #include "engine/weights/source/read.h"
 #include "engine/weights/group.h"
@@ -21,9 +23,11 @@
 #include "engine/weights/cache/cache.h"
 
 #include <algorithm>
+#include <initializer_list>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+#include <unordered_map>
 #include <utility>
 
 namespace tyloi::models::qwen4_exp {
@@ -109,8 +113,9 @@ struct LayerLoader : tyloi::weights::Loader {
             yarn, placement.target, kv_quantization};
         return std::make_unique<ops::Qsa>(std::move(w), std::move(geometry));
     }
-    Ffn ffn(const std::string& root, const Config& c, int layer) const {
+    Ffn ffn(const std::string& root, const Config& c, int layer, DenseFfnRole role) const {
         if (!c.experts) {
+            const weights::Resident resident(weights::Resident::Kind::dense_weight);
             Mlp result;
             result.down() = weight(root + ".down.weight", TensorParallelAxis::Input);
             if (!(result.down().dim() == 2 && result.down().size(0) == c.hidden &&
@@ -124,7 +129,7 @@ struct LayerLoader : tyloi::weights::Loader {
             for (const auto& projection : result.gate_up())
                 if (!(projection.dim() == 2 && projection.size(0) == rows && projection.size(1) == c.hidden))
                     throw std::runtime_error("dense Qwen4 FFN gate/up projections disagree with its config");
-            return result;
+            return assemble_mlp(*this, std::move(result), role);
         }
         tyloi::models::Moe f;
         f.gate_up = routed_gate_up(root, layer, c.experts, c.moe_width, c.hidden);
@@ -185,13 +190,151 @@ std::unique_ptr<Layer> LayerLoader::layer(const Config& c, int layer, bool predi
     result->config = c;
     result->attention_gr = residual(root + ".attention", c);
     result->ffn_gr = residual(root + ".mlp", c);
-    result->ffn = ffn(root + ".mlp", c, layer);
+    result->ffn = ffn(root + ".mlp", c, layer,
+        predictor ? DenseFfnRole::predictor : DenseFfnRole::target_layer);
     if (c.linear_layer(layer, predictor)) result->gdn = gdn(root + ".linear_attention", c);
     else result->qsa = qsa(root + ".attention", c);
     if (c.position_embedding_layer(layer, predictor)) result->ple = ple(root + ".position_embedding", c);
     if (const auto* routed = std::get_if<Moe>(&result->ffn))
         tyloi::weights::prepare_experts(routed->gate_up, routed->down, routed->top_k, routed->swiglu_limit);
     return result;
+}
+
+std::size_t add_predictor_bytes(std::size_t total, std::uint64_t bytes) {
+    if (bytes > std::numeric_limits<std::size_t>::max() - total)
+        throw std::overflow_error("Qwen4 predictor weight bytes overflow");
+    return total + static_cast<std::size_t>(bytes);
+}
+
+bool predictor_tensor_shape(const TensorMetadata& tensor, std::span<const std::int64_t> expected) {
+    const auto& shape = *tensor.shape;
+    if (std::ranges::equal(shape, expected)) return true;
+    if (tensor.dtype != "TQ" || expected.size() != 3 || (shape.size() != 2 && shape.size() != 3) ||
+        shape.back() != expected.back()) return false;
+    if (expected[0] > std::numeric_limits<std::int64_t>::max() / expected[1]) return false;
+    const auto rows = expected[0] * expected[1];
+    // The routed TQ reader validates the total row count regardless of storage rank.
+    if (shape.size() == 2) return shape[0] == rows;
+    return shape[0] > 0 && rows % shape[0] == 0 && shape[1] == rows / shape[0];
+}
+
+std::size_t predictor_weight_bytes(const LayerLoader& loader, const Config& c) {
+    std::size_t bytes = 0, conversion = 0;
+    std::unordered_map<std::string_view, std::size_t> routed_resident;
+
+    const auto require = [&](const std::string& name,
+            std::initializer_list<std::int64_t> shape = {}) -> const TensorMetadata& {
+        const auto& tensor = require_tensor(loader.source, name);
+        if (!shape.size()) return tensor;
+        if (tensor.shape) {
+            if (!predictor_tensor_shape(tensor, {shape.begin(), shape.size()}))
+                throw std::runtime_error("Qwen4 predictor tensor shape mismatch: " + name);
+        } else if (tensor.dtype == "BF16" || tensor.dtype == "F16" || tensor.dtype == "F32") {
+            // Native records without a declared shape carry it in the tensor prefix.
+            std::vector<std::uint8_t> prefix(sizeof(std::uint32_t) + shape.size() * sizeof(std::int64_t));
+            loader.source.read_range_into(name, 0, reinterpret_cast<std::byte*>(prefix.data()), prefix.size());
+            const auto item_size = tensor.dtype == "F32" ? sizeof(float) : sizeof(std::uint16_t);
+            dense::parse(prefix, item_size, std::vector<std::int64_t>(shape),
+                add_predictor_bytes(0, tensor.nbytes));
+        }
+        return tensor;
+    };
+    const auto routed = [&](const std::string& name, std::initializer_list<std::int64_t> shape) {
+        const auto& tensor = require(name, shape);
+        routed_resident.emplace(tensor.name, loader.routed_resident_bytes(name));
+    };
+    const auto norm = [&](const std::string& name, std::int64_t width = 0, bool source_cast = true) {
+        const auto& tensor = width ? require(name, {width}) : require(name);
+        if (tensor.dtype == "BF16" || tensor.dtype == "F16") {
+            // The final float norm replaces the half-precision backing.
+            bytes = add_predictor_bytes(bytes, tensor.nbytes);
+            if (source_cast) conversion = std::max(conversion, static_cast<std::size_t>(tensor.nbytes));
+        }
+    };
+    const auto residual = [&](const std::string& root, bool final = false) {
+        if (c.streams == 1) {
+            norm(root + (final ? ".output_norm.weight" : ".norm.weight"), c.hidden, false);
+            return;
+        }
+        norm(root + ".mhc.pre.norm.weight");
+        require(root + ".mhc.pre.down.weight");
+        require(root + ".mhc.pre.up.weight");
+        if (!final) require(root + ".mhc.post.inject.weight");
+    };
+
+    norm("predictor.embedding_norm.weight", c.hidden, false);
+    norm("predictor.hidden_norm.weight", c.hidden * c.streams, false);
+    require("predictor.fusion.embedding.weight", {c.hidden, c.hidden});
+    require("predictor.fusion.hidden.weight", {c.hidden, c.hidden});
+    residual("predictor", true);
+    for (std::int64_t i = 0; i < c.predictor_layers; ++i) {
+        const auto root = "predictor.block." + std::to_string(i);
+        const auto attention = root + ".attention";
+        const auto ffn = root + ".mlp";
+        residual(attention);
+        residual(ffn);
+        for (const auto* field : {"query", "key", "value", "output"})
+            require(attention + "." + field + ".weight");
+        if (loader.has(attention + ".indexer.query_key.weight")) {
+            require(attention + ".indexer.query_key.weight");
+        } else {
+            require(attention + ".indexer.query.weight");
+            require(attention + ".indexer.key.weight");
+        }
+        for (const auto* field : {"query_norm", "key_norm", "indexer.query_norm", "indexer.key_norm"})
+            norm(attention + "." + field + ".weight");
+        if (loader.has(attention + ".indexer.pre_key_norm.weight"))
+            norm(attention + ".indexer.pre_key_norm.weight");
+        if (!c.experts) {
+            require(ffn + ".gate.weight", {c.moe_width, c.hidden});
+            require(ffn + ".up.weight", {c.moe_width, c.hidden});
+            require(ffn + ".down.weight", {c.hidden, c.moe_width});
+            continue;
+        }
+        const auto experts = ffn + ".experts";
+        const bool gate = loader.has(experts + ".gate.weight"), up = loader.has(experts + ".up.weight");
+        if (gate != up)
+            throw std::runtime_error("incomplete routed Gate/Up pair under " + experts);
+        if (gate) {
+            routed(experts + ".gate.weight", {c.experts, c.moe_width, c.hidden});
+            routed(experts + ".up.weight", {c.experts, c.moe_width, c.hidden});
+        } else {
+            routed(experts + ".gate_up.weight", {c.experts, 2 * c.moe_width, c.hidden});
+        }
+        routed(experts + ".down.weight", {c.experts, c.hidden, c.moe_width});
+        require(ffn + ".router.weight", {c.experts, c.hidden});
+        for (const auto* field : {"router", "gate", "up", "down"})
+            require(ffn + ".shared_expert." + field + ".weight");
+    }
+    for (const auto& tensor : loader.source.tensors()) {
+        if (!tensor.name.starts_with("predictor.")) continue;
+        const auto resident = routed_resident.find(tensor.name);
+        bytes = add_predictor_bytes(bytes, resident == routed_resident.end() ? tensor.nbytes : resident->second);
+    }
+    return add_predictor_bytes(bytes, conversion);
+}
+
+Tensor predictor_vocabulary(const LayerLoader& loader, const Config& c) {
+    constexpr auto head = "predictor.output.weight";
+    constexpr auto tokens = "predictor.output.token_ids";
+    const bool has_head = loader.has(head), has_tokens = loader.has(tokens);
+    if (has_head != has_tokens)
+        throw std::runtime_error("MTP draft output requires both weights and vocabulary IDs");
+    if (!has_head) return {};
+    const auto& metadata = require_tensor(loader.source, tokens);
+    if (!(metadata.dtype == "I64" || metadata.dtype == "I32"))
+        throw std::runtime_error("MTP draft vocabulary IDs must be integers");
+    auto ids = loader.host(tokens);
+    const auto& weight = require_tensor(loader.source, head);
+    if (!(ids.dim() == 1 && ids.numel() > 0 && weight.shape &&
+        *weight.shape == std::vector<int64_t>({ids.numel(), c.hidden})))
+        throw std::runtime_error("MTP draft output geometry differs from target");
+    auto ordered = tyloi::ops::read_integers(ids);
+    std::sort(ordered.begin(), ordered.end());
+    if (!(ordered.front() >= 0 && ordered.back() < c.vocab &&
+        std::adjacent_find(ordered.begin(), ordered.end()) == ordered.end()))
+        throw std::runtime_error("MTP draft vocabulary contains invalid or duplicate IDs");
+    return ids;
 }
 
 } // namespace
@@ -215,6 +358,24 @@ std::optional<Predictor> Predictor::load_if_present(const tyloi::weights::Loader
     if (main.dedicated_predictor_embeddings)
         throw std::runtime_error("Qwen4 dedicated predictor embeddings are not supported");
     result.config = main;
+    const auto ids = result.device.is_cuda() ? predictor_vocabulary(loader, main) : Tensor{};
+    if (options.defer_predictor_weights) {
+        auto bytes = predictor_weight_bytes(loader, main);
+        if (ids && ids.scalar_type() == kInt32)
+            bytes = add_predictor_bytes(bytes, ids.dense().nbytes());
+        auto eager = options;
+        eager.defer_predictor_weights = false;
+        result.defer_weights({{result.device, bytes}}, [weights, eager](tyloi::models::Mtp& value,
+                const std::function<void()>& before_publish) {
+            auto& predictor = static_cast<Predictor&>(value);
+            auto loaded = load_if_present(weights, eager, predictor.config, predictor.embedding,
+                predictor.output, predictor.softcap);
+            if (!loaded) throw std::logic_error("deferred Qwen4 predictor source is missing");
+            before_publish();
+            predictor = std::move(*loaded);
+        });
+        return result;
+    }
     result.embedding_norm = loader.norm("predictor.embedding_norm.weight", main.hidden);
     result.hidden_norm = loader.norm("predictor.hidden_norm.weight", main.hidden * main.streams);
     result.embedding_fusion = loader.weight("predictor.fusion.embedding.weight");
@@ -222,31 +383,11 @@ std::optional<Predictor> Predictor::load_if_present(const tyloi::weights::Loader
     result.final_mixer = std::make_unique<ops::Residual>(loader.residual("predictor", main, true));
     for (std::int64_t i = 0; i < main.predictor_layers; ++i)
         result.layers.push_back(loader.layer(main, static_cast<int>(i), true));
-    if (result.device.is_cuda()) {
-        constexpr auto head = "predictor.output.weight";
-        constexpr auto tokens = "predictor.output.token_ids";
-        const bool has_head = loader.has(head), has_tokens = loader.has(tokens);
-        if (!(has_head == has_tokens))
-            throw std::runtime_error("MTP draft output requires both weights and vocabulary IDs");
-        if (has_head) {
-            const auto& metadata = require_tensor(loader.source, tokens);
-            if (!(metadata.dtype == "I64" || metadata.dtype == "I32"))
-                throw std::runtime_error("MTP draft vocabulary IDs must be integers");
-            auto ids = loader.host(tokens);
-            const auto& weight = require_tensor(loader.source, head);
-            if (!(ids.dim() == 1 && ids.numel() > 0 && weight.shape &&
-                *weight.shape == std::vector<int64_t>({ids.numel(), main.hidden})))
-                throw std::runtime_error("MTP draft output geometry differs from target");
-            auto ordered = tyloi::ops::read_integers(ids);
-            std::sort(ordered.begin(), ordered.end());
-            if (!(ordered.front() >= 0 && ordered.back() < main.vocab &&
-                std::adjacent_find(ordered.begin(), ordered.end()) == ordered.end()))
-                throw std::runtime_error("MTP draft vocabulary contains invalid or duplicate IDs");
-            result.draft_output = loader.weight(head, TensorParallelAxis::Mirrored);
-            result.draft_token_ids = tyloi::ops::contiguous(tyloi::ops::copy(
-                tyloi::ops::cast(ids, tyloi::kInt64), result.device));
-            tyloi::weights::observe_weight(result.draft_token_ids);
-        }
+    if (ids) {
+        result.draft_output = loader.weight("predictor.output.weight", TensorParallelAxis::Mirrored);
+        result.draft_token_ids = tyloi::ops::contiguous(tyloi::ops::copy(
+            tyloi::ops::cast(ids, tyloi::kInt64), result.device));
+        tyloi::weights::observe_weight(result.draft_token_ids);
     }
     return result;
 }
@@ -328,10 +469,7 @@ void load(Model& model, const tyloi::weights::Loader& tensors, LayerPlacementCon
                       << model.metadata.layer_types.at(static_cast<std::size_t>(layer)) << ' '
                       << (cpu ? "CPU" : device.is_cuda() ? "CUDA" : "Metal") << std::endl;
             LayerLoader placed{tensors.for_layer(cpu ? Device(kCPU) : device), options.yarn, options.kv_quantization};
-            auto block = placed.layer(model.config, layer, false);
-            if (const auto* dense = std::get_if<Mlp>(&block->ffn))
-                tensors.cache().register_dense(dense->projections);
-            model.layers.push_back(std::move(block));
+            model.layers.push_back(placed.layer(model.config, layer, false));
         }
     }
 }

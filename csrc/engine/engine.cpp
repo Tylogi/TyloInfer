@@ -7,6 +7,7 @@
 #include "components/error.h"
 
 #include <algorithm>
+#include <chrono>
 #include <exception>
 #include <iostream>
 #include <utility>
@@ -210,7 +211,8 @@ void Engine::install(std::unique_ptr<tyloi::Executor::Graph> graph) {
     graph_.emplace(0, config_.device, std::move(graph));
     try {
         auto* predictor = model_->predictor();
-        if (predictor && (!idle_state_ || !idle_state_->predictor || !idle_state_->predictor->belongs_to(*predictor) ||
+        if (predictor && (!idle_state_ || (predictor->weights_ready() &&
+                          (!idle_state_->predictor || !idle_state_->predictor->belongs_to(*predictor))) ||
                           !predictor_execution_ || !model_->supports_speculation()))
             throw std::invalid_argument("predictor resources are unavailable or incompatible");
         model_info_ = model_->info();
@@ -262,7 +264,7 @@ void Engine::install(std::unique_ptr<tyloi::Executor::Graph> graph) {
                 budget_->reserve(idle_state_->preallocate_growth());
                 idle_state_->preallocate();
             }
-            if (predictor) {
+            if (predictor && idle_state_->predictor) {
                 budget_->reserve(predictor->reset_growth(*idle_state_->predictor, 1));
                 predictor->reset(*idle_state_->predictor, 1);
             }
@@ -343,6 +345,44 @@ void Engine::discard_idle_serial_state() {
 
 void Engine::prepare_request(Request& request, bool batched) {
     engine::prepare_request(request, text_.get(), info_, batched, model_->predictor() != nullptr);
+    if (auto* predictor = model_->predictor(); predictor && !predictor->weights_ready() &&
+            request.input.sampling.enable_mtp && request.input.sampling.max_tokens > 1) {
+        const bool trace = environment_enabled("TYLOINFER_TRACE_RESIDENCY_POOLS", false);
+        auto phase_start = std::chrono::steady_clock::now();
+        const auto report_phase = [&](const char* phase) {
+            if (!trace) return;
+            const auto now = std::chrono::steady_clock::now();
+            std::cerr << "runtime_predictor_prepare phase=" << phase << " ms="
+                << std::chrono::duration<double, std::milli>(now - phase_start).count() << '\n';
+            phase_start = now;
+        };
+        try {
+            drain();
+            report_phase("drain");
+            weights::LoadScope memory_load(*ledger_);
+            budget_->reserve(predictor->weight_growth());
+            report_phase("reserve");
+            weights::Resident resident(weights::Resident::Kind::dense_weight);
+            auto sources = weights_->begin_source_registration();
+            predictor->prepare_weights([&] {
+                report_phase("weights");
+                sources.commit();
+                report_phase("sources");
+            });
+            executor_->drain();
+            report_phase("submit");
+            executor_->reclaim(config_.device);
+            report_phase("reclaim");
+        } catch (const MfqResourceExhausted& error) {
+            request.output.reset();
+            request.input = {};
+            throw InferenceInputError(InferenceInputErrorCode::ContextLength, error.what());
+        } catch (...) {
+            request.output.reset();
+            request.input = {};
+            throw;
+        }
+    }
     if (batched) {
         if (!batch_) throw std::logic_error("continuous batching is unavailable for this model");
         if (idle_state_) {
@@ -357,7 +397,7 @@ void Engine::prepare_request(Request& request, bool batched) {
             if (batch_) batch_->release_idle_buffers();
             executor_->reclaim(config_.device);
             auto fresh = model_->make_state();
-            if (auto* predictor = model_->predictor(); predictor && !fresh->predictor)
+            if (auto* predictor = model_->predictor(); predictor && predictor->weights_ready() && !fresh->predictor)
                 fresh->predictor = predictor->make_state();
             idle_state_ = std::move(fresh);
             serial_state_ = idle_state_.get();
@@ -375,6 +415,16 @@ void Engine::prepare_request(Request& request, bool batched) {
         request.output.reset();
         request.input = {};
         throw std::logic_error("native engine state is already in use");
+    }
+    if (auto* predictor = model_->predictor(); predictor && predictor->weights_ready() &&
+            request.input.sampling.enable_mtp && request.input.sampling.max_tokens > 1 && !idle_state_->predictor) {
+        try {
+            idle_state_->predictor = predictor->make_state();
+        } catch (const MfqResourceExhausted& error) {
+            request.output.reset();
+            request.input = {};
+            throw InferenceInputError(InferenceInputErrorCode::ContextLength, error.what());
+        }
     }
     request.state = std::move(idle_state_);
 }
@@ -513,7 +563,7 @@ SessionResult Engine::set_budget(const SessionCommand& command) {
         idle_state_->release_graphs();
         budget_->reserve(idle_state_->reset_growth(1));
         idle_state_->reset(1);
-        if (auto* predictor = model_->predictor()) {
+        if (auto* predictor = model_->predictor(); predictor && idle_state_->predictor) {
             budget_->reserve(predictor->reset_growth(*idle_state_->predictor, 1));
             predictor->reset(*idle_state_->predictor, 1);
         }

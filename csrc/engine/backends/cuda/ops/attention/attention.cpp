@@ -7,11 +7,13 @@
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/ops/attention/scratch.h"
 #include "engine/backends/cuda/native/context.h"
+#include "engine/config.h"
 #include "engine/generation/prefill/budget.h"
 #include "components/error.h"
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <initializer_list>
 #include <limits>
 #include <stdexcept>
@@ -143,7 +145,7 @@ bool rope_kv_supported(const tyloi::ops::AttentionInput& input,
         input.query.dim() == 4 && input.key.dim() == 4 &&
         input.query.device().is_cuda() &&
         input.write_positions.dim() == 1 && input.positions.dim() == 1 && input.query.size(2) == 1 &&
-        !kv.paged() && !kv.ring && table.rotary_dim == 128 &&
+        !kv.paged() && !kv.ring && !kv.quantization.enabled() && table.rotary_dim == 128 &&
         (!table.sections || !table.sections.defined() || table.sections.numel() == 0) &&
         input.query.size(1) == 32 && input.key.size(1) == 8 && input.query.size(3) == 128 &&
         kv.dtype == tyloi::ScalarType::bfloat16;
@@ -344,11 +346,25 @@ tyloi::ops::AttentionResult ops::attention(const tyloi::ops::AttentionInput& inp
         }
         if (kv.quantization.enabled()) {
             attention_token_major = true;
-            // Decode just this layer's contiguous prefix for tensor-core prefill.
+            if (tokens >= 32) {
+                static thread_local bool reported = false;
+                const auto* trace = engine::environment_value("TYLOINFER_TRACE_KERNEL_DISPATCH");
+                if (!reported && trace && trace[0] == '1') {
+                    reported = true;
+                    std::fprintf(stderr, "native_quantized_attention_prefill tokens=%lld width=%lld sequential=%d lengths=%d mask=%d mma=%d paged=%d ring=%d\n",
+                        static_cast<long long>(tokens), static_cast<long long>(head_dim),
+                        int(input.sequential_kv), int(bool(request.sequence_lengths)),
+                        int(bool(request.attention_mask)), int(config.kernels.mma_prefill),
+                        int(kv.paged()), int(public_kv.ring));
+                }
+            }
+            // Decode just this layer's visible prefix for tensor-core prefill.
             if (input.sequential_kv && tokens >= 32 && head_dim == 256 && !config.sliding &&
-                !public_kv.ring && !kv.paged() && !request.sequence_lengths && !request.attention_mask &&
+                !public_kv.ring && !request.sequence_lengths && !request.attention_mask &&
                 config.kernels.mma_prefill) {
                 const auto visible = request.cache_position + tokens;
+                const auto capacity = kv.paged() ? kv.page_table.size(1) * kv.page_size :
+                    std::min(kv.physical_key.size(2), kv.physical_value.size(2));
                 int major = 0;
                 TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, q.get_device()));
                 const auto context = default_context(q.get_device());
@@ -357,14 +373,24 @@ tyloi::ops::AttentionResult ops::attention(const tyloi::ops::AttentionInput& inp
                     context->workspace_available());
                 const auto bytes = std::size_t(batch) * head_dim *
                     (std::size_t(kv_heads) * visible * 12 + std::size_t(heads) * tokens * 8);
-                if (major >= 7 && visible <= kv.physical_key.size(2) &&
-                    visible <= kv.physical_value.size(2) && bytes <= available) {
+                if (major >= 7 && visible <= capacity && visible <= std::numeric_limits<int>::max() && bytes <= available) {
                     try {
                         return profiler.measure("full.quantized_prefill_mma", [&] {
-                            auto key = cuda_kv_decode(kv.physical_key.narrow(2, 0, visible), int(head_dim),
-                                kv.quantization.key_bits(), false);
-                            auto value = cuda_kv_decode(kv.physical_value.narrow(2, 0, visible), int(head_dim),
-                                kv.quantization.value_bits(), true);
+                            static thread_local bool reported = false;
+                            const auto* trace = engine::environment_value("TYLOINFER_TRACE_KERNEL_DISPATCH");
+                            if (!reported && trace && trace[0] == '1') {
+                                reported = true;
+                                std::fprintf(stderr, "native_quantized_prefill_mma actual_match=1 paged=%d tokens=%lld\n",
+                                    int(kv.paged()), static_cast<long long>(tokens));
+                            }
+                            const auto decode = [&](bool value) {
+                                const auto bits = value ? kv.quantization.value_bits() : kv.quantization.key_bits();
+                                if (kv.paged())
+                                    return cuda_kv_decode_paged(pages, int(batch), int(visible), int(head_dim), bits, value);
+                                return cuda_kv_decode((value ? kv.physical_value : kv.physical_key).narrow(2, 0, visible),
+                                    int(head_dim), bits, value);
+                            };
+                            auto key = decode(false), value = decode(true);
                             return mfq_attention_mma256_prefix_cuda(q.to(kFloat32).contiguous(), key, value, attn_scale);
                         });
                     } catch (const MfqResourceExhausted&) {

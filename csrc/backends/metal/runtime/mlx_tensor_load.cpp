@@ -1,5 +1,5 @@
 #include "mlx_tensor.h"
-#include "tyloinfer/channel_fp8.h"
+#include "engine/weights/encoding/fp8/channel.h"
 #include "mfq_container.h"
 #include "mlx_kernel_prepare.h"
 #include "engine/backends/metal/native/allocation.h"
@@ -163,13 +163,6 @@ MlxLinear MlxLinear::load(
         model.record_prepared(name);
         return finish(MlxLinear(std::move(weight)));
     }
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    if (is_nint8_zero_dtype(record.dtype)) return finish(MlxLinear(MlxNint8ZeroWeight::from_blob(model.map_record(name).view())));
-    if (is_nint_dtype(record.dtype)) return finish(MlxLinear(MlxNintWeight::from_blob(model.map_record(name).view())));
-    if (is_vq_dtype(record.dtype)) return finish(MlxLinear(MlxVqWeight::from_blob(record.dtype, model.map_record(name).view())));
-    if (is_fp8_sq_dtype(record.dtype)) return finish(MlxLinear(MlxFp8SqWeight::from_blob(record.dtype, model.map_record(name).view())));
-    if (is_mxfp4_sq_dtype(record.dtype)) return finish(MlxLinear(MlxMxfp4SqWeight::from_blob(model.map_record(name).view())));
-#endif
     if (record.dtype == "TQ") return finish(MlxLinear(MlxTqWeight::load(model, name)));
     if (is_gguf_dtype(record.dtype)) {
         const bool can_drop_rows = record.dtype == "GGUF_Q8_0" || record.dtype == "GGUF_Q4_1";
@@ -207,13 +200,6 @@ MlxEmbedding MlxEmbedding::load(
         return result;
     };
     const auto& record = model.record(name);
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    if (is_nint8_zero_dtype(record.dtype)) return finish(MlxEmbedding(MlxNint8ZeroWeight::from_blob(model.map_record(name).view())));
-    if (is_nint_dtype(record.dtype)) return finish(MlxEmbedding(MlxNintWeight::from_blob(model.map_record(name).view())));
-    if (is_vq_dtype(record.dtype)) return finish(MlxEmbedding(MlxVqWeight::from_blob(record.dtype, model.map_record(name).view())));
-    if (is_fp8_sq_dtype(record.dtype)) return finish(MlxEmbedding(MlxFp8SqWeight::from_blob(record.dtype, model.map_record(name).view())));
-    if (is_mxfp4_sq_dtype(record.dtype)) return finish(MlxEmbedding(MlxMxfp4SqWeight::from_blob(model.map_record(name).view())));
-#endif
     if (record.dtype == "TQ") return finish(MlxEmbedding(MlxTqWeight::load(model, name)));
     if (is_gguf_dtype(record.dtype)) return finish(MlxEmbedding(MlxGgufWeight::load(model, name)));
     if (record.dtype == "MLX-AFFINE") return finish(MlxEmbedding(MlxAffineWeight::load(model, name)));

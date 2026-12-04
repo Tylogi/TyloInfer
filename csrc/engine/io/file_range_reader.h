@@ -26,6 +26,8 @@ struct FileReadStats {
     std::uint64_t read_nanoseconds = 0;
     std::uint64_t staging_cached_bytes = 0;
     std::uint64_t staging_allocations = 0;
+    std::uint64_t quota_recovery_calls = 0;
+    std::uint64_t quota_recovery_bytes = 0;
 };
 
 inline void add_file_read_stats(FileReadStats& result,const FileReadStats& value) noexcept {
@@ -35,12 +37,15 @@ inline void add_file_read_stats(FileReadStats& result,const FileReadStats& value
     result.errors+=value.errors;result.staging_bytes+=value.staging_bytes;
     result.staging_peak_bytes+=value.staging_peak_bytes;result.read_nanoseconds+=value.read_nanoseconds;
     result.staging_cached_bytes+=value.staging_cached_bytes;result.staging_allocations+=value.staging_allocations;
+    result.quota_recovery_calls+=value.quota_recovery_calls;result.quota_recovery_bytes+=value.quota_recovery_bytes;
 }
 
-// Owning positional reads. Direct mode never silently reverts to buffered I/O.
+// Owning positional reads. Windows Direct reads use cached synchronous recovery
+// only after immediate quota rejection at the minimum chunk. Stats expose it.
 // Arbitrary byte ranges use aligned temporary storage. Readers share a bounded
 // idle pool with at most 8 MiB per arena. Only storage is reused: every
-// request reads the file, without a shared file-position lock.
+// normal request reads the file without a shared file-position lock. Quota
+// recovery serializes the independent position of its cached fallback handle.
 // Linux batches use a per-worker native AIO queue when supported by the file
 // system; otherwise the same Direct descriptor is read on that SSD worker.
 class FileRangeReader;

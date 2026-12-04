@@ -6,6 +6,7 @@
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/backends/cuda/executor/graph_pool_lease.h"
 #include "engine/backends/cuda/ops/attention/scratch.h"
+#include "engine/backends/cuda/ops/attention/kv/graph.h"
 #include "engine/generation/prefill/budget.h"
 
 #include <algorithm>
@@ -13,6 +14,7 @@
 #include <exception>
 #include <limits>
 #include <map>
+#include <optional>
 #include <stdexcept>
 #include <tuple>
 #include <utility>
@@ -36,10 +38,12 @@ struct DecodeGraphs {
         std::map<std::int64_t, std::unique_ptr<cuda::DecodeWindow>> rollbacks;
     };
 
-    explicit DecodeGraphs(cuda::StreamHandle stream) : stream(std::move(stream)) {}
+    DecodeGraphs(cuda::StreamHandle stream, std::int64_t extent)
+        : stream(std::move(stream)), extent(extent) {}
 
-    using Key = std::tuple<std::int64_t, std::int64_t, std::int64_t, models::DecodeOptions::Readout>;
+    using Key = std::tuple<std::int64_t, std::int64_t, models::DecodeOptions::Readout>;
     cuda::StreamHandle stream;
+    const std::int64_t extent;
     std::shared_ptr<cuda::GraphPoolLease> pool;
     std::vector<DenseTensor> replay_workspace;
     std::map<Key, std::unique_ptr<Cell>> cells;
@@ -56,9 +60,12 @@ std::int64_t capacity(const Model& model, const State& state) {
         if (layer.device != model.device) return 0;
         if (const auto* full = std::get_if<Full>(&layer.weights)) {
             const auto* cache = std::get_if<tyloi::state::KvView>(&state.layers[i]);
-            if (!cache || !cache->defined() || cache->paged() || cache->ring ||
-                full->attention.sliding || full->attention.kv_quantization.enabled() ||
-                cache->head_dim > 512) return 0;
+            const auto& attention = full->attention;
+            if (!cache || attention.sliding || !cuda::supports_contiguous_kv_graph(*cache, model.device) ||
+                cache->batch != state.batch || cache->heads != attention.kv_heads ||
+                cache->head_dim != attention.attention_head_dim ||
+                cache->dtype != (attention.official_bf16 ? kBFloat16 : kFloat16) ||
+                cache->quantization != attention.kv_quantization) return 0;
             limit = std::min(limit, cache->physical_key.size(2));
         } else {
             const auto* linear = std::get_if<LinearState>(&state.layers[i]);
@@ -68,10 +75,11 @@ std::int64_t capacity(const Model& model, const State& state) {
     return limit;
 }
 
-void prepare_replay(const Model& model, State& state, DecodeGraphs& graphs, DecodeGraphs::Cell& cell) {
+std::optional<cuda::RecordedGdnReplayBatch::Plan> plan_replay(
+        const Model& model, State& state, const DecodeGraphs& graphs, const DecodeGraphs::Cell& cell) {
     std::vector<cuda::RecordedGdnReplayBatch::Layer> layers;
     for (const auto& checkpoint : cell.checkpoints) {
-        if (!checkpoint.projected.updates) return;
+        if (!checkpoint.projected.updates) return std::nullopt;
         const auto index = checkpoint.layer;
         const auto& view = std::get<LinearState>(state.layers[index]).mixer.view();
         const auto& attention = std::get<Linear>(model.layers[index].weights).attention;
@@ -80,7 +88,7 @@ void prepare_replay(const Model& model, State& state, DecodeGraphs& graphs, Deco
             view.convolution.dense(), view.convolution.dense(), view.recurrent.dense(),
             int(attention.key_heads), view.transposed, attention.tiled_v_heads});
     }
-    cell.replay = cuda::RecordedGdnReplayBatch::create(std::move(layers), graphs.replay_workspace);
+    return cuda::RecordedGdnReplayBatch::plan(std::move(layers), graphs.replay_workspace);
 }
 
 } // namespace
@@ -107,11 +115,12 @@ StepSequence<models::Decoded> Model::decode(models::Input input, models::State& 
 
     const auto end = start + tokens;
     const auto extent = std::clamp(options.reserve_until > 0 ? options.reserve_until : limit, end, limit);
-    const DecodeGraphs::Key key{tokens, confirmed, extent, options.readout};
+    const DecodeGraphs::Key key{tokens, confirmed, options.readout};
     const auto stream = mfq_get_current_cuda_stream(device.index);
     auto& graphs = state->decode_graphs;
-    if (graphs && graphs->stream.stream() != stream.stream()) state->release_graphs();
-    if (!graphs) graphs = std::make_shared<DecodeGraphs>(stream);
+    if (graphs && (graphs->stream.stream() != stream.stream() || graphs->extent != extent))
+        graphs.reset();
+    if (!graphs) graphs = std::make_shared<DecodeGraphs>(stream, extent);
     graphs->active = nullptr;
     auto& slot = graphs->cells[key];
     if (slot && !slot->window.matches(state->storage())) slot.reset();
@@ -119,20 +128,9 @@ StepSequence<models::Decoded> Model::decode(models::Input input, models::State& 
     if (capture) {
         co_yield GraphPhase::ready;
         std::size_t bytes = (2 * tokens + 1) * sizeof(std::int64_t);
-        std::size_t descriptors = 0;
         const auto tensors = state->graph_state();
         for (const auto* tensor : tensors) bytes = engine::prefill_budget_add(bytes, tensor->nbytes());
-        if (confirmed > 0) {
-            for (const auto& layer : state->layers) {
-                if (const auto* linear = std::get_if<LinearState>(&layer)) {
-                    bytes = engine::prefill_budget_add(bytes, linear->mixer.view().convolution.nbytes());
-                    descriptors = engine::prefill_budget_add(descriptors, sizeof(GdnReplayLayer));
-                }
-            }
-            bytes = engine::prefill_budget_add(bytes, descriptors);
-        }
-        auto growth = std::vector<std::pair<Device, std::size_t>>{{device, bytes}};
-        if (descriptors) growth.emplace_back(Device(kCPU), descriptors);
+        std::vector<std::pair<Device, std::size_t>> growth{{device, bytes}};
         co_yield GraphRequest{GraphPhase::admit, nullptr, std::move(growth)};
         if (!graphs->pool)
             graphs->pool = cuda::GraphPoolLease::acquire(cuda::default_context(device.index), stream.stream());
@@ -160,7 +158,7 @@ StepSequence<models::Decoded> Model::decode(models::Input input, models::State& 
         std::vector<Saved> saved;
         for (auto* tensor : state->graph_state()) saved.push_back({tensor, ops::clone(*tensor)});
         const auto restore = [&] {
-            if (state->speculating()) state->commit_speculative();
+            if (state->speculating()) state->finish_speculative(false);
             for (const auto& item : saved) ops::copy_into(*item.live, item.copy);
         };
         try {
@@ -202,9 +200,8 @@ StepSequence<models::Decoded> Model::decode(models::Input input, models::State& 
                     cell.checkpoints.clear();
                     recording->release_warm_outputs();
                     recording->pause();
-                    const auto phase = recording->ready_to_record()
-                        ? GraphPhase::before_recording : GraphPhase::admit;
-                    co_yield GraphRequest{phase, nullptr, recording->growth()};
+                    const auto phase = recording->admission_phase();
+                    co_yield GraphRequest{phase, nullptr, recording->growth(), true};
                     recording->resume();
                 }
             }
@@ -214,7 +211,11 @@ StepSequence<models::Decoded> Model::decode(models::Input input, models::State& 
             throw;
         }
         cell.window.retain(state->storage());
-        prepare_replay(*this, *state, *graphs, cell);
+        if (auto plan = plan_replay(*this, *state, *graphs, cell)) {
+            saved.clear();
+            co_yield GraphRequest{GraphPhase::admit, nullptr, plan->growth(), true};
+            cell.replay = cuda::RecordedGdnReplayBatch::materialize(std::move(*plan), graphs->replay_workspace);
+        }
     }
 
     models::Decoded result = cell.output;
@@ -289,7 +290,7 @@ StepSequence<bool> replay_graph(const Model& model, State& state, std::int64_t r
                 // Each pass must consume the same initial recurrence.
                 state.rewind(accepted);
                 recording->pause();
-                co_yield GraphRequest{GraphPhase::admit, nullptr, recording->growth()};
+                co_yield GraphRequest{GraphPhase::admit, nullptr, recording->growth(), true};
                 recording->resume();
             }
         }

@@ -85,7 +85,10 @@ StepSequence<EventData> Engine::generate_decisions(Request& request) {
         budget_->reserve(state.reset_growth(1));
         state.reset(1);
     };
-    ExecutionCleanup cleanup{output.cleanup_failure, reset};
+    ExecutionCleanup cleanup{output.cleanup_failure, [&] {
+        reset();
+        if (budget_->retire_borrowed_dense_graphs()) budget_->restore_dense(config_.device, 0);
+    }};
     const bool caching = decisions.prefix_cache && cache_->persistent_prefix_enabled() &&
         state.supports_text_session_state();
     const std::string readout = spec ? (spec->vocabulary_readout ? "vocabulary" : "trained") : "base";

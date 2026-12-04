@@ -84,7 +84,15 @@ public:
                 auto& pool=cpu_->pools[index];
                 auto prototype=pool;
                 prototype.local_experts=1;
-                auto layouts=moe_cache_field_layouts(prototype);
+                const auto& ids=store.pool_expert_ids(index);
+                std::vector<MoeCacheFieldLayout> layouts;
+                for (const auto& field : quant_source_->image_fields(ids.front())) {
+                    const auto itemsize=tyloi::scalar_size(field.dtype);
+                    if (!itemsize || field.bytes % itemsize)
+                        throw std::invalid_argument("MFQ source field has an invalid scalar extent");
+                    layouts.push_back({field.dtype,field.shape,std::int64_t(field.bytes/itemsize),
+                        std::int64_t(itemsize)});
+                }
                 MoeCachedCohort cohort;
                 cohort.index=static_cast<int>(index); cohort.cpu=&pool;
                 cohort.arena=cache_->register_cohort_layout(prototype,cpu_->out_per_expert,cpu_->neuron_len,
@@ -93,21 +101,10 @@ public:
                 cohort.mapped_fields.assign(cohort.bytes_per_expert.size(),nullptr);
                 cohort.host_map.assign(cpu_->n_experts,-1);
                 cohort.expert_to_local.assign(cpu_->n_experts,-1);
-                const auto& ids=store.pool_expert_ids(index);
                 for (std::size_t local=0; local<ids.size(); ++local) {
                     expert_to_cohort_[ids[local]]=static_cast<int>(index);
                     expert_to_local_[ids[local]]=static_cast<int>(local);
                     cohort.expert_to_local[ids[local]]=static_cast<int>(local);
-                }
-                // Retain only the shared table and geometry after registration.
-                // Cache misses materialize one expert's fields through the source.
-                if (pool.family==MixedMoeFamily::Nint) {
-                    pool.nint.q_packed={}; pool.nint.row_q_bits={}; pool.nint.row_q_bit_offsets={};
-                    pool.nint.sub_scale={}; pool.nint.sub_min={}; pool.nint.neuron_scale={}; pool.nint.neuron_min={};
-                } else if(pool.family==MixedMoeFamily::Mxfp4) {
-                    pool.mxfp4.values={};pool.mxfp4.scales={};
-                } else {
-                    pool.nvq.indices_packed={}; pool.nvq.aux_packed={}; pool.nvq.sub_scale_packed={}; pool.nvq.neuron_scale={};
                 }
                 cohorts_.push_back(std::move(cohort));
             }

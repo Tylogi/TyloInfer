@@ -5,6 +5,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 namespace tyloi::cuda { class BlasResources; }
@@ -12,6 +13,9 @@ namespace tyloi::cuda::gguf { struct GgufPrefillProduct; }
 
 namespace tyloi::cuda::tq {
 TrellisProjectionView view(const ::tyloi::encoding::TqTensor& weight);
+// Temporary arithmetic storage only; image residency and activations are separate.
+std::size_t projection_scratch_bytes(std::int64_t outputs, std::int64_t columns,
+    std::int64_t tokens, ScalarType type, std::int64_t groups = 1);
 DenseTensor project(const ::tyloi::encoding::TqTensor& weight, BlasResources*, DenseTensor input);
 gguf::GgufPrefillProduct prefill_product(const encoding::TqTensor& weight, const DenseTensor& input,
     const DenseTensor& input_exponents = {});
@@ -25,20 +29,22 @@ DenseTensor groupwise(const ::tyloi::encoding::TqTensor& weight, BlasResources*,
 DenseTensor embedding(const ::tyloi::encoding::TqTensor& weight, DenseTensor ids);
 void validate_group(const std::vector<::tyloi::encoding::TqTensor>& weights);
 }
-// Device row plan only; compressed weights retain their original storage.
+class TqGemmResources;
+
 class TqProjectionGroup {
+    friend class TqGemmResources;
+    struct Plan;
     std::vector<::tyloi::encoding::TqTensor> weights_;
-    std::vector<TrellisProjectionJob> host_plan_;
-    ::tyloi::DenseTensor plan_;
-    std::int64_t input_=0,output_=0;
+    std::shared_ptr<const Plan> plan_;
     std::size_t joined_prefix_=1;
     std::int64_t joined_rows_=0;
-    int blocks_=0;
+    TqProjectionGroup(std::vector<::tyloi::encoding::TqTensor>, std::shared_ptr<const Plan>);
+    static bool expired(const Plan&);
+    static bool matches(const Plan&, const std::vector<::tyloi::encoding::TqTensor>&);
+    void retain_for_compute() const;
 public:
     TqProjectionGroup()=default;
     explicit TqProjectionGroup(std::vector<::tyloi::encoding::TqTensor>);
-    bool matches(const std::vector<::tyloi::encoding::TqTensor>& weights) const;
-    std::vector<::tyloi::DenseTensor> buffers() const;
     void join_prefix(std::size_t count);
     bool defined()const noexcept{return !weights_.empty();}
     std::vector<::tyloi::DenseTensor> forward(tyloi::cuda::BlasResources*,::tyloi::DenseTensor)const;

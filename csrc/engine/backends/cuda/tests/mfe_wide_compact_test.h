@@ -68,7 +68,6 @@ void verify_mfe_wide_compact(const std::filesystem::path& root,bool benchmark=tr
                 weight.sub_scale_packed=repeat(weight.sub_scale_packed).to(tyloi::kCUDA);
                 weight.neuron_scale=repeat(weight.neuron_scale).to(tyloi::kCUDA);
                 weight.codebook=weight.codebook.to(tyloi::kCUDA);weight.out*=copies;
-                if(nvq1 && weight.decode_records.defined())weight.decode_records=repeat(weight.decode_records);
                 pool.nvq=std::move(weight);
             }
             pool.local_experts*=copies;

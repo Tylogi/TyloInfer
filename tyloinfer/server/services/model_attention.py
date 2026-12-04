@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from tyloinfer.architectures.flash_next import QWEN4_MOE_TYPES
+
 from typing import Any
 
 from tyloinfer.server.protocol.models import ModelAttentionProfile
@@ -11,7 +13,9 @@ def attention_profile(config: dict[str, Any]) -> ModelAttentionProfile | None:
         return None
     kind = text.get('model_type', config.get('model_type'))
     types = text.get('layer_types')
-    qwen_hybrid = kind in {'qwen4_exp', 'qwen4_exp_text', 'qwen3_5', 'qwen3_5_text',
+    if kind in QWEN4_MOE_TYPES and isinstance(types, list):
+        types = ['full_attention' if value == 'indexed_attention' else value for value in types]
+    qwen_hybrid = kind in QWEN4_MOE_TYPES or kind in {'qwen3_5', 'qwen3_5_text',
         'qwen3_5_moe', 'qwen3_5_moe_text', 'qwen3_next'}
     if not isinstance(types, list) and qwen_hybrid:
         layers, interval = text.get('num_hidden_layers'), text.get('full_attention_interval', 4)
@@ -28,7 +32,7 @@ def attention_profile(config: dict[str, Any]) -> ModelAttentionProfile | None:
         if qwen_hybrid or kind in {'glm5_next', 'glm5_next_text'}:
             return None
         hybrid = False
-    sparse_kinds = {'qwen4_exp', 'qwen4_exp_text', 'glm5_next', 'glm5_next_text',
+    sparse_kinds = {*QWEN4_MOE_TYPES, 'glm5_next', 'glm5_next_text',
         'glm_dsa', 'glm_moe_dsa', 'deepseek_v32', 'deepseek_v4', 'deepseek_v41', 'deepseek_v41_text', 'hy_v4_flash'}
     dense_kinds = {'qwen2', 'qwen2_moe', 'qwen3', 'qwen3_moe', 'qwen3_5', 'qwen3_5_text',
         'qwen3_5_moe', 'qwen3_5_moe_text', 'qwen3_next', 'llama', 'mistral', 'mixtral',

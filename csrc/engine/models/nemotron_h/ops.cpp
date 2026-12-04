@@ -513,7 +513,7 @@ void validate_components(const tyloi::ModelGraph& graph) {
 
 Layer load_layer(const ::tyloi::weights::Loader& weights,
                  const Config& config, int layer, const std::string& type,
-                 std::string_view tensor_root) {
+                 tyloi::models::DenseFfnRole role, std::string_view tensor_root) {
     MfqCudaGuard guard(weights.placement.target.index);
     Layer result;
     result.device = weights.placement.target.index;
@@ -539,6 +539,8 @@ Layer load_layer(const ::tyloi::weights::Loader& weights,
         case tyloi::models::nemotron_h::MixerKind::mlp: {
             auto& moe = result.weights.emplace<Moe>();
             tyloi::models::nemotron_h::load_dense_mlp(moe, loader, config, layer, tensor_root);
+            auto& ffn = std::get<tyloi::models::Mlp>(moe.ffn);
+            ffn = tyloi::models::assemble_mlp(weights, std::move(ffn), role);
             break;
         }
     }
@@ -599,7 +601,8 @@ void load(Model& model, const ::tyloi::weights::Loader& weights,
                 const auto& type = model.metadata.layer_types.at(static_cast<std::size_t>(index));
                 std::cerr << "loading layer " << index << ' ' << type << " CUDA" << std::endl;
                 model.layers.push_back(load_layer(weights.for_layer(::tyloi::Device(::tyloi::kCUDA, device)),
-                                                  config, index, type));
+                                                  config, index, type,
+                                                  tyloi::models::DenseFfnRole::target_layer));
             }
         }
     } else {

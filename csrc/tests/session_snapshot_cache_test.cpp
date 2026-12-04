@@ -1,6 +1,8 @@
 #include "engine/config.h"
 #include "engine/memory/host.h"
 #include "engine/models/session/cache.h"
+#include "engine/models/session/codec.h"
+#include "engine/models/source/model.h"
 #include "engine/ops/ops.h"
 #include "engine/requests/request.h"
 #include "engine/state/session/cache.h"
@@ -13,6 +15,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace {
@@ -25,6 +28,65 @@ struct State {
 
 void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
+}
+
+class PrefixIdentitySource final : public tyloi::ModelSource {
+public:
+    std::string identity;
+    std::optional<tyloi::ModelGraph> graph;
+    const std::vector<std::filesystem::path> paths;
+    const std::unordered_map<std::string, std::string> properties;
+    const std::vector<tyloi::TensorMetadata> records;
+    const std::vector<std::string> blobs;
+
+    std::string_view architecture() const noexcept override { return identity; }
+    std::optional<tyloi::ModelGraph> model_graph() const override { return graph; }
+    const std::vector<std::filesystem::path>& source_paths() const noexcept override { return paths; }
+    const std::unordered_map<std::string, std::string>& metadata() const noexcept override { return properties; }
+    const std::vector<tyloi::TensorMetadata>& tensors() const noexcept override { return records; }
+    const tyloi::TensorMetadata* find_tensor(std::string_view) const noexcept override { return nullptr; }
+    void read_range_into(std::string_view, std::uint64_t, std::byte*, std::size_t) const override {
+        throw std::runtime_error("identity fixture has no tensor data");
+    }
+    const std::vector<std::string>& assets() const noexcept override { return blobs; }
+    bool has_asset(std::string_view) const noexcept override { return false; }
+    std::vector<std::byte> read_asset(std::string_view) const override {
+        throw std::runtime_error("identity fixture has no assets");
+    }
+};
+
+void test_prefix_identity_survives_backbone_aliases() {
+    for (const auto& [architecture, backbone, codec] :
+         std::vector<std::tuple<std::string, std::string, std::string>>{
+             {"qwen4_exp", "qwen4_exp", "qwen4-session-v1"},
+             {"qwen4_exp_text", "qwen4_exp", "full-attention-kv-v1"},
+             {"qwen4", "qwen4", "full-attention-kv-v1"},
+             {"qwen4_text", "qwen4", "full-attention-kv-v1"},
+             {"deepseek_v41", "deepseek_v41", "deepseek-v41-session-v1"},
+             {"deepseek_v41_text", "deepseek_v41", "full-attention-kv-v1"},
+             {"deepseek_v4", "deepseek_v4", "full-attention-kv-v1"},
+             {"qwen3_5", "qwen3_5", "full-attention-kv-v1"},
+             {"nemotron_h", "nemotron_h", "full-attention-kv-v1"},
+             {"hy4_flash", "hy4_flash", "full-attention-kv-v1"},
+             {"gemma4", "gemma4", "full-attention-kv-v1"},
+             {"sensenova_loop", "sensenova_loop", "full-attention-kv-v1"},
+             {"qwen4_moe", "qwen4_exp", "full-attention-kv-v1"}}) {
+        PrefixIdentitySource source;
+        source.identity = architecture;
+        for (const auto device : {tyloi::Device{tyloi::DeviceType::cuda, 0}, tyloi::Device{tyloi::DeviceType::metal, 0}}) {
+            const std::string backend = device.is_cuda() ? "cuda" : "metal";
+            const auto expected = "mfq-" + backend + "-prefix-v1\ncodec=" + backend + '-' + codec +
+                "\ncontext=32768\narchitecture=" + architecture + "\nkv=int8\n";
+            source.graph.reset();
+            require(tyloi::models::prefix_cache_compatibility_key(source, 32768, device, "int8") == expected,
+                    "legacy prefix compatibility key changed");
+            source.graph.emplace();
+            source.graph->architecture = architecture;
+            source.graph->backbone = backbone;
+            require(tyloi::models::prefix_cache_compatibility_key(source, 32768, device, "int8") == expected,
+                    "model graph normalization changed an existing prefix key");
+        }
+    }
 }
 
 const auto same_snapshot = [](const State& left, const State& right) {
@@ -308,6 +370,7 @@ void test_paged_checkpoint_tail() {
 } // namespace
 
 int main() {
+    test_prefix_identity_survives_backbone_aliases();
     test_paged_checkpoint_tail();
     test_host_snapshots();
     test_hybrid_checkpoint_pages(false);

@@ -3,7 +3,6 @@
 #include "window.h"
 #include "routes/stream_plan.cuh"
 #include "compact/compact.h"
-#include "routes/route_groups.h"
 #include "engine/weights/encoding/gguf_quant.h"
 #include "ggml-cuda/common.cuh"
 #include "decode.cuh"
@@ -12,6 +11,7 @@
 #include "../../warp_sums.cuh"
 #include "../../system_ready.cuh"
 #include "../../ffn/situ.cuh"
+#include "../../moe/reduce.cuh"
 #include "routes/rows.cuh"
 #include "routes/shared.cuh"
 #include "quantize.cuh"
@@ -54,34 +54,6 @@ constexpr int projection_reduction_warps(std::int64_t parts) {
 __global__ void copy_cpu_input(const float* input,float* mapped,std::int64_t count) {
     const auto i=std::int64_t(blockIdx.x)*blockDim.x+threadIdx.x;
     if(i<count)mapped[i]=input[i];
-}
-template<bool Half, bool MultiWordMask>
-__global__ void reduce_expert_pairs(const float* pairs,const float* weights,std::int64_t tokens,
-        std::int64_t routes,std::int64_t columns,void* output,const volatile float* cpu_values,
-        const std::uint32_t* cpu_masks,const half* shared) {
-    const auto words = (routes - 1) / 32 + 1;
-    for(auto i=std::int64_t(blockIdx.x)*blockDim.x+threadIdx.x;i<tokens*columns;
-            i+=std::int64_t(gridDim.x)*blockDim.x) {
-        const auto token=i/columns,column=i%columns;
-        auto cpu_mask = cpu_masks ? cpu_masks[token * words] : 0u;
-        float sum=0;
-        for(std::int64_t route=0;route<routes;++route) {
-            if constexpr (MultiWordMask)
-                if (cpu_masks && route && !(route & 31)) cpu_mask = cpu_masks[token * words + route / 32];
-            const auto slot=token*routes+route,index=slot*columns+column;
-            const auto from_cpu = (cpu_mask & 1u) != 0;
-            cpu_mask >>= 1;
-            float value=from_cpu?cpu_values[index]:pairs[index];
-            if constexpr(Half)value=__half2float(__float2half_rn(value));
-            sum+=weights[slot]*value;
-        }
-        if constexpr(Half) {
-            auto value=__float2half_rn(sum);
-            if (shared) value=__float2half_rn(__half2float(value)+__half2float(shared[i]));
-            static_cast<half*>(output)[i]=value;
-        }
-        else static_cast<float*>(output)[i]=sum;
-    }
 }
 __global__ void snapshot_direct_cpu_plan(const std::uint64_t* source,const std::uint32_t* cancelled,
         std::uint64_t* destination,std::uint64_t capacity,const volatile std::int32_t* cpu_slots,
@@ -235,52 +207,6 @@ bool single_token_dense_cooperative(std::int64_t rows,std::int64_t parts,std::ui
         return active>0 && blocks<std::uint64_t(sms)*std::uint64_t(active);
     }
 }
-template<bool Masked>
-__global__ void snapshot_addresses(const std::uint64_t* mapped,std::uint64_t* device,
-        const std::int64_t* ids,std::int64_t slots,std::int64_t experts,const std::uint32_t* admission_ready,
-        int banks, const std::uint32_t* active_slots, const std::uint64_t* upload_ready) {
-    if constexpr (Masked) if (!*active_slots) return;
-    __shared__ bool admitted;
-    if(admission_ready) {
-        if(!threadIdx.x) {
-            const auto* observed=reinterpret_cast<const volatile std::uint32_t*>(admission_ready);
-            while(!*observed) {
-#if __CUDA_ARCH__ >= 700
-                __nanosleep(64);
-#endif
-            }
-            admitted = *observed == 1;
-            __threadfence_system();
-        }
-        __syncthreads();
-    }
-    const auto slot=std::int64_t(blockIdx.x)*blockDim.x+threadIdx.x;
-    if(slot>=slots)return;
-    if constexpr (Masked) if (!(*active_slots & (1u << slot))) return;
-    const auto expert=ids[slot];
-    if(expert<0 || expert>=experts)return;
-    for(std::int64_t earlier=0;earlier<slot;++earlier)if(ids[earlier]==expert)return;
-    const bool accepted = !admission_ready || admitted;
-    if (accepted) detail::wait_system_ready_at(upload_ready, expert);
-    for (int role = 0; role < banks; ++role) {
-        const auto offset = role * experts + expert;
-        device[offset] = accepted ? mapped[offset] : 0;
-    }
-}
-__global__ void group_routes(const std::int64_t* ids,std::int64_t count,int capacity,RouteGroup* groups) {
-    const auto slot=std::int64_t(blockIdx.x)*blockDim.x+threadIdx.x;
-    if(slot>=count)return;
-    const auto expert=ids[slot];
-    int previous=0;
-    for(std::int64_t i=0;i<slot;++i)previous+=ids[i]==expert;
-    // Repeated routes are allowed. Split an expert's occurrences into bounded
-    // groups, preserving each routed activation and every output slot.
-    if(previous%capacity)return;
-    auto& group=groups[1+atomicAdd(&groups[0].count,1)];group.count=0;
-    group.expert=expert;
-    for(auto i=slot;i<count && group.count<capacity;++i)
-        if(ids[i]==expert)group.slots[group.count++]=int(i);
-}
 template<int Format>
 __global__ void project_grouped_q8(const std::uint64_t* addresses,std::uint64_t stride,
         std::int64_t experts,std::int64_t rows,std::int64_t columns,const RouteGroup* groups,
@@ -433,15 +359,18 @@ void reduce_moe_output(const float* pairs,const float* weights,std::int64_t toke
         std::uint64_t* cpu_waited_until,const void* shared_f16) {
     if(!tokens || !columns)return;
     if(tokens<0 || routes<=0 || columns<0 || tokens>INT64_MAX/columns || (shared_f16 && !half_output) ||
-        ((cpu_values!=nullptr || cpu_masks!=nullptr || cpu_ready!=nullptr) &&
-        (!cpu_values || !cpu_masks || !cpu_ready)))throw std::invalid_argument("GGUF routed output geometry");
+        ((cpu_values == nullptr) != (cpu_masks == nullptr)) ||
+        (cpu_ready && !cpu_values) || (cpu_waited_until && !cpu_ready))
+        throw std::invalid_argument("GGUF routed output geometry");
     const auto blocks=unsigned(std::min<std::int64_t>(65535,(tokens*columns+255)/256));
     // One system-memory flag read for the whole grid. Repeating it in every
-    // reduction CTA makes PCIe control latency grow with matrix width.
+    // reduction CTA makes PCIe control latency grow with matrix width. A
+    // public Graph stage may already have joined CPU completion on this
+    // stream; in that case the paired values/masks need no second wait.
     if(cpu_ready)tyloi::cuda::wait_mapped_flag(cpu_ready,stream,cpu_waited_until);
     const auto launch=[&]<bool Half>() {
         const auto run=[&]<bool MultiWordMask>() {
-            const auto function = reduce_expert_pairs<Half, MultiWordMask>;
+            const auto function = moe_reduce_detail::reduce_float_pairs<Half, MultiWordMask>;
             function<<<blocks,256,0,stream>>>(
                 pairs,weights,tokens,routes,columns,output,cpu_values,cpu_masks,static_cast<const half*>(shared_f16));
             if (dispatch_trace::enabled() && (cpu_masks || shared_f16))
@@ -1058,35 +987,6 @@ void routed_matvec_q8(ggml_type type, const std::uint64_t* addresses,
     checked_launch();
 }
 
-void prepare_route_groups(const std::int64_t* ids,std::int64_t slots,int tokens,RouteGroup* groups,cudaStream_t stream) {
-    if(!slots)return;
-    const int capacity=route_group_capacity(tokens);
-    const auto status=cudaMemsetAsync(&groups[0].count,0,sizeof(int),stream);
-    if(status!=cudaSuccess)throw std::runtime_error(cudaGetErrorString(status));
-    group_routes<<<unsigned((slots+127)/128),128,0,stream>>>(ids,slots,capacity,groups);
-    checked_launch();
-}
-void snapshot_routed_addresses(const std::uint64_t* mapped,std::uint64_t* device,
-        const std::int64_t* ids,std::int64_t slots,std::int64_t experts,cudaStream_t stream,
-        const std::uint32_t* admission_ready, int banks, const std::uint32_t* active_slots,
-        const std::uint64_t* upload_ready) {
-    if (banks < 1 || banks > 3) throw std::invalid_argument("invalid GGUF snapshot bank count");
-    if (active_slots && (slots < 0 || slots > 32))
-        throw std::invalid_argument("invalid GGUF snapshot slot mask");
-    if(!slots)return;
-    const auto launch = [&]<bool Masked>() {
-        const auto function = snapshot_addresses<Masked>;
-        function<<<unsigned((slots+127)/128),128,0,stream>>>(mapped,device,ids,slots,experts,
-            admission_ready,banks,active_slots,upload_ready);
-        if(tyloi::cuda::dispatch_trace::enabled())tyloi::cuda::dispatch_trace::record(stream,
-            "gguf_resident_snapshot",reinterpret_cast<const void*>(function),
-            "slots="+std::to_string(slots)+" layer_admission_guard="+std::to_string(admission_ready!=nullptr)+
-            " slot_mask="+std::to_string(Masked));
-    };
-    if (active_slots) launch.template operator()<true>();
-    else launch.template operator()<false>();
-    checked_launch();
-}
 bool supports_shared_routed_decode(ggml_type type) noexcept {
     switch(type) {
 #define TYLOINFER_GGUF_SHARED_SUPPORT(name) case GGML_TYPE_##name: \
@@ -1251,7 +1151,7 @@ void grouped_routed_matvec_q8(ggml_type type,const std::uint64_t* addresses,
             int device=0,sms=0,max_shared=0;
             check(cudaGetDevice(&device));check(cudaDeviceGetAttribute(&sms,cudaDevAttrMultiProcessorCount,device));
             check(cudaDeviceGetAttribute(&max_shared,cudaDevAttrMaxSharedMemoryPerBlockOptin,device));
-            const auto bytes=std::size_t(route_group_capacity(int(tokens)))*columns/32*sizeof(block_q8_1);
+            const auto bytes=std::size_t(::tyloi::cuda::route_group_capacity(int(tokens)))*columns/32*sizeof(block_q8_1);
             const auto invoke=[&]<int Format>() {
                 if constexpr(requires {typename PreparedDot<Format>::DecodedWeight;}) {
                     const auto launch=[&]<int Capacity>() {
@@ -1297,7 +1197,7 @@ void grouped_routed_matvec_q8(ggml_type type,const std::uint64_t* addresses,
     if(device_status!=cudaSuccess)throw std::runtime_error(cudaGetErrorString(device_status));
     const auto sm_status=cudaDeviceGetAttribute(&multiprocessors,cudaDevAttrMultiProcessorCount,device);
     if(sm_status!=cudaSuccess)throw std::runtime_error(cudaGetErrorString(sm_status));
-    const int capacity=route_group_capacity(int(tokens));
+    const int capacity=::tyloi::cuda::route_group_capacity(int(tokens));
     switch(type) {
 #define TYLOINFER_GGUF_ROUTED_GROUP(name) case GGML_TYPE_##name: { \
             int active=0;const auto status=cudaOccupancyMaxActiveBlocksPerMultiprocessor(&active, \

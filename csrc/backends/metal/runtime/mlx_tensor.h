@@ -88,13 +88,6 @@ public:
     explicit MlxLinear(MlxGgufWeight weight);
     explicit MlxLinear(MlxAffineWeight weight);
     explicit MlxLinear(MlxChannelFp8Weight weight);
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    explicit MlxLinear(MlxNintWeight weight);
-    explicit MlxLinear(MlxNint8ZeroWeight weight);
-    explicit MlxLinear(MlxVqWeight weight);
-    explicit MlxLinear(MlxFp8SqWeight weight);
-    explicit MlxLinear(MlxMxfp4SqWeight weight);
-#endif
     explicit MlxLinear(mlx::core::array weight);
     mlx::core::array operator()(const mlx::core::array& input) const;
     mlx::core::array project_rows(const mlx::core::array& input, const mlx::core::array& rows) const;
@@ -144,9 +137,6 @@ public:
     std::optional<MlxGroupedLinearWeightRef>
     grouped_weight_ref() const noexcept;
     const MlxMxWeight* mx_weight_ref() const noexcept;
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    const MlxNintWeight* nint_weight_ref() const noexcept;
-#endif
     const MlxTqWeight* tq_weight_ref() const noexcept;
     const MlxAffineWeight* affine_weight_ref() const noexcept;
     const MlxGgufWeight* gguf_weight_ref() const noexcept;
@@ -158,13 +148,6 @@ public:
 
 private:
     std::variant<
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-        MlxNintWeight,
-        MlxNint8ZeroWeight,
-        MlxVqWeight,
-        MlxFp8SqWeight,
-        MlxMxfp4SqWeight,
-#endif
         MlxMxWeight,
         MlxTqWeight,
         MlxGgufWeight,
@@ -186,13 +169,6 @@ public:
     explicit MlxEmbedding(MlxTqWeight weight);
     explicit MlxEmbedding(MlxGgufWeight weight);
     explicit MlxEmbedding(MlxAffineWeight weight);
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    explicit MlxEmbedding(MlxNintWeight weight);
-    explicit MlxEmbedding(MlxNint8ZeroWeight weight);
-    explicit MlxEmbedding(MlxVqWeight weight);
-    explicit MlxEmbedding(MlxFp8SqWeight weight);
-    explicit MlxEmbedding(MlxMxfp4SqWeight weight);
-#endif
     explicit MlxEmbedding(mlx::core::array weight);
     mlx::core::array operator()(const mlx::core::array& token_ids,
         mlx::core::Dtype dtype = mlx::core::float16) const;
@@ -211,13 +187,6 @@ public:
 
 private:
     std::variant<
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-        MlxNintWeight,
-        MlxNint8ZeroWeight,
-        MlxVqWeight,
-        MlxFp8SqWeight,
-        MlxMxfp4SqWeight,
-#endif
         MlxMxWeight,
         MlxTqWeight,
         MlxGgufWeight,

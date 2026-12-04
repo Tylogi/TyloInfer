@@ -78,10 +78,13 @@ void MtpState::prepare(int64_t batch, int64_t tokens, int64_t kl_capacity) {
 }
 
 void MtpState::reset(int64_t batch) {
-    graphs.reset();
     position_ = 0;
-    for (auto& cache : kv_)
-        if (!cache.defined() || cache.batch != batch) cache = {};
+    for (auto& cache : kv_) {
+        if (cache.defined() && cache.batch != batch) {
+            release_graphs();
+            cache = {};
+        }
+    }
 }
 
 void MtpState::advance(int64_t tokens) {

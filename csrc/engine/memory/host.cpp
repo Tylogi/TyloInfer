@@ -83,21 +83,41 @@ std::size_t reclaim_caches(std::size_t bytes, HostReclaimer reclaim) noexcept {
     return released;
 }
 
+std::size_t trim_allocator_storage() noexcept {
+    const auto released = reclaim_caches(std::numeric_limits<std::size_t>::max(),
+        &tyloi::HostCache::reclaim_unused);
+#if defined(__GLIBC__)
+    (void)malloc_trim(0);
+#elif defined(__APPLE__)
+    (void)malloc_zone_pressure_relief(malloc_default_zone(), 0);
+#endif
+    return released;
+}
+
 std::size_t reclaim_pressure(std::size_t bytes, std::uint64_t process_limit, HostReclaimer reclaim) noexcept {
     if (!bytes) return 0;
     try {
-        const auto available = tyloi::sample_host_memory().headroom(process_limit);
+        auto available = tyloi::sample_host_memory().headroom(process_limit);
         if (available >= bytes) return 0;
+        const auto unused = trim_allocator_storage();
+        available = tyloi::sample_host_memory().headroom(process_limit);
+        if (available >= bytes) return unused;
         const auto reclaimed = reclaim_caches(bytes - available, reclaim);
-        tyloi::trim_host_cache();
-        return reclaimed;
+        // Cache eviction can enqueue physical frees. Complete them before the
+        // caller samples RAM again; live tensor views remain untouched.
+        trim_allocator_storage();
+        return unused + std::min(reclaimed, std::numeric_limits<std::size_t>::max() - unused);
     } catch (...) {}
     return 0;
 }
 } // namespace
 
 std::size_t tyloi::reclaim_host_caches(std::size_t bytes) noexcept {
-    return reclaim_caches(bytes, &HostCache::reclaim);
+    if (!bytes) return 0;
+    const auto unused = trim_allocator_storage();
+    const auto reclaimed = reclaim_caches(bytes - std::min(bytes, unused), &HostCache::reclaim);
+    trim_allocator_storage();
+    return unused + std::min(reclaimed, std::numeric_limits<std::size_t>::max() - unused);
 }
 
 std::size_t tyloi::reclaim_host(std::size_t bytes, std::uint64_t process_limit) noexcept {
@@ -175,10 +195,6 @@ tyloi::HostMemorySample tyloi::sample_host_memory() {
 #endif
 }
 
-void tyloi::trim_host_cache() noexcept {
-#if defined(__GLIBC__)
-    (void)malloc_trim(0);
-#elif defined(__APPLE__)
-    (void)malloc_zone_pressure_relief(malloc_default_zone(), 0);
-#endif
+std::size_t tyloi::trim_host_cache() noexcept {
+    return trim_allocator_storage();
 }

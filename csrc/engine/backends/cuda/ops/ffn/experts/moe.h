@@ -12,6 +12,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -72,6 +73,8 @@ public:
     MoeSharedExpert(::tyloi::Tensor gate, ::tyloi::Tensor up, ::tyloi::Tensor down,
                     ::tyloi::Tensor scalar_gate);
     bool accepts_indexed_input(const GgmlQuantizedTensor&, const DenseTensor&, std::int64_t rows) const;
+    DenseTensor prepare_indexed_input(std::span<const Tensor> routed_gate_up,
+        const DenseTensor& source, std::int64_t rows) const;
     DenseTensor forward(const Projector&, const DenseTensor&, std::int64_t rows,
         const DenseTensor& indexed_input = {}) const;
     DenseTensor forward(const DenseTensor&, std::int64_t rows,

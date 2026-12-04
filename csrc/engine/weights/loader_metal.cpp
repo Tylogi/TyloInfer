@@ -1,6 +1,5 @@
 #include "engine/weights/loader.h"
 #include "engine/weights/cache/cache.h"
-#include "engine/weights/encoding/dense/blob.h"
 #include "engine/weights/encoding/metal.h"
 #include "engine/weights/encoding/rows.h"
 #include "engine/weights/memory.h"
@@ -57,12 +56,11 @@ DenseTensor Loader::host_value(const std::string& name) const {
     else if (record.dtype == "I32") type = kInt32;
     else if (record.dtype == "I64") type = kInt64;
     else throw std::invalid_argument("expected dense weight: " + name);
-    const auto blob = read_tensor(source, name);
-    if (placement.drop_cache) source.drop_file_cache();
-    const auto layout = dense::parse(blob, scalar_size(type), record.shape);
-    const auto bytes = blob.size() - layout.offset;
+    const auto layout = read_dense_layout(source, record, scalar_size(type));
+    const auto bytes = static_cast<std::size_t>(record.nbytes) - layout.offset;
     auto payload = std::make_shared<std::vector<std::uint8_t>>(bytes);
-    if (bytes) std::memcpy(payload->data(), blob.data() + layout.offset, bytes);
+    if (bytes) source.read_range_into(record.name, layout.offset, reinterpret_cast<std::byte*>(payload->data()), bytes);
+    if (placement.drop_cache) source.drop_file_cache();
     auto storage = std::make_shared<TensorStorage>();
     storage->owner = payload;
     storage->base = payload->data();
@@ -163,10 +161,6 @@ std::vector<Tensor> Loader::gate_up(const std::vector<std::string>& names,
 Tensor Loader::embedding(const std::string& name, bool, std::size_t*) const { return weight(name); }
 Tensor Loader::rows(const std::string& name) const {
     if (is_tq_table(source, name)) return std::make_shared<Rows>(tq_table(source, name));
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    if (require_tensor(source, name).dtype == "NINT")
-        return std::make_shared<Rows>(load_nint_rows(source, name));
-#endif
     const auto& dtype = require_tensor(source, name).dtype;
     if (dtype == "F32" || dtype == "F16" || dtype == "BF16")
         return load_dense_rows(source, name);
@@ -175,9 +169,6 @@ Tensor Loader::rows(const std::string& name) const {
 Tensor Loader::dense(const std::string& name) const {
     const auto& dtype = require_tensor(source, name).dtype;
     if (dtype == "F32" || dtype == "F16" || dtype == "BF16") return native(name);
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    if (dtype == "NINT" || dtype == "NINT8-0") return tensor(name);
-#endif
     throw std::invalid_argument("expected a dense parameter: " + name);
 }
 Tensor Loader::experts(const std::string& name, bool, int layer, const std::string& role,
@@ -197,6 +188,11 @@ Tensor Loader::routed(const std::string& name, int layer, std::int64_t experts,
     if (value.dim() != 3 || value.size(0) != experts || value.size(1) != output || value.size(2) != input)
         throw std::invalid_argument("routed expert bank shape mismatch: " + name);
     return value;
+}
+std::size_t Loader::routed_resident_bytes(const std::string& name) const {
+    const auto bytes = require_tensor(source, name).nbytes;
+    if (bytes > SIZE_MAX) throw std::overflow_error("routed tensor storage is too large: " + name);
+    return static_cast<std::size_t>(bytes);
 }
 std::vector<Tensor> Loader::routed_gate_up(const std::string& prefix, int layer,
         std::int64_t experts, std::int64_t width, std::int64_t input, const std::string&) const {

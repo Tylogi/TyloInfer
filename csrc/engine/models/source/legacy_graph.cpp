@@ -80,6 +80,11 @@ ModelGraph synthesize_legacy_model_graph(
         starts_with(stored_family, "qwen3_6") ||
         starts_with(stored_family, "qwen3_8")) {
         family = backbone = "qwen3_5";
+    } else if (text_family == "qwen4_moe" || text_family == "qwen4_moe_text" ||
+               config_family == "qwen4_moe" || config_family == "qwen4_moe_text" ||
+               starts_with(stored_family, "qwen4_moe")) {
+        family = "qwen4_moe";
+        backbone = "qwen4_exp";
     } else if (starts_with(text_family, "qwen4_exp") ||
                starts_with(config_family, "qwen4_exp") ||
                starts_with(stored_family, "qwen4_exp")) {
@@ -151,7 +156,7 @@ ModelGraph synthesize_legacy_model_graph(
         }
     };
 
-    const bool qwen_grid = family == "qwen3_5" || family == "qwen4_exp" || family == "qwen4" ||
+    const bool qwen_grid = family == "qwen3_5" || backbone == "qwen4_exp" || family == "qwen4" ||
         family == "sensenova_loop";
     const bool glm_grid = family == "glm5_next";
     const bool has_grid_vision =
@@ -169,7 +174,7 @@ ModelGraph synthesize_legacy_model_graph(
 
     std::int64_t predictor_layers = integer_value(
         text, "mtp_num_hidden_layers",
-        integer_value(text, "num_nextn_predict_layers", 0));
+        integer_value(text, "num_mtp_layers", integer_value(text, "num_nextn_predict_layers", 0)));
     bool has_predictor = contains_tensor("predictor.fusion.weight") ||
         contains_tensor("predictor.fusion.embedding.weight") ||
         contains_tensor("predictor.fusion.hidden.weight") ||

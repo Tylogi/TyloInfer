@@ -41,18 +41,19 @@ std::vector<std::uint8_t> tq_image(
     return image;
 }
 
-::tyloi::encoding::TqTensor tq_view(::tyloi::DenseTensor image,
-                 const tyloi::TqLayout& layout, std::int64_t columns) {
-    if (columns < 1 || columns > layout.width || layout.rows > INT_MAX ||
-        layout.width > INT_MAX) {
-        throw std::invalid_argument("invalid TQ CUDA logical shape");
-    }
+tyloi::encoding::Tq tq_image_layout(const tyloi::TqLayout& layout) {
     const auto [words_offset, relative_offset] = image_offsets(layout);
     int gslog = 0;
     for (auto gs = layout.gs; gs > 1; gs >>= 1) ++gslog;
-    return ::tyloi::encoding::tq_tensor(image, layout.rows, columns,
-        {words_offset, layout.packed_bytes, layout.scales, layout.scale_bytes,
-         relative_offset, relative_offset + 32, layout.width, gslog, layout.columns});
+    return {words_offset, layout.packed_bytes, layout.scales, layout.scale_bytes,
+        relative_offset, relative_offset + 32, layout.width, gslog, layout.columns};
+}
+
+::tyloi::encoding::TqTensor tq_view(::tyloi::DenseTensor image,
+                 const tyloi::TqLayout& layout, std::int64_t columns) {
+    if (columns < 1 || columns > layout.width || layout.rows > INT_MAX || layout.width > INT_MAX)
+        throw std::invalid_argument("invalid TQ CUDA logical shape");
+    return ::tyloi::encoding::tq_tensor(image, layout.rows, columns, tq_image_layout(layout));
 }
 
 ::tyloi::encoding::TqTensor promote_tq(const ::tyloi::encoding::TqTensor& weight,

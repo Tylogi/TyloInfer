@@ -45,7 +45,7 @@ void load_ffn(Loader& ops, const Config& c, int i, models::Ffn& f) {
         f = std::move(moe);
         return;
     }
-    f = models::load_dense_ffn(ops, c, p);
+    f = models::load_dense_ffn(ops, c, p, DenseFfnRole::target_layer);
 }
 
 template <class Block, class Loader>

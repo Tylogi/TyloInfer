@@ -101,11 +101,15 @@ struct Predictor final : tyloi::models::Mtp {
         const tyloi::Tensor& ids, const tyloi::Tensor& positions,
         const tyloi::models::ForwardOptions& options) const override;
     std::unique_ptr<tyloi::engine::mtp::DepthPolicy> depth_policy(
-        int maximum_depth, tyloi::engine::mtp::PolicyState& state) const override;
+        int maximum_depth, tyloi::engine::mtp::PolicyState& state,
+        tyloi::engine::mtp::DepthCost cost) const override;
     bool supports_session_state(const tyloi::models::MtpState&) const noexcept override;
     MtpSessionState capture_session_state(const tyloi::models::MtpState&, int64_t,const tyloi::Tensor&) const override;
+    std::optional<MtpSessionState> capture_host_session_state(
+        const tyloi::models::MtpState&, std::int64_t, const tyloi::Tensor&) const override;
 
 private:
+    MtpSessionState capture_session(const tyloi::models::MtpState&, std::int64_t, const tyloi::Tensor&, bool host) const;
     static void validate_positions(const Tensor& positions, int64_t batch, int64_t tokens);
     Tensor normalize_positions(const Tensor& positions, int64_t batch, int64_t tokens) const;
     std::size_t position_growth(const Tensor& positions, int64_t batch, int64_t tokens) const;

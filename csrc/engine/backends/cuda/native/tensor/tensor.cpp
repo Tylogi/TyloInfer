@@ -1,6 +1,8 @@
 #include "host.h"
 #include "env.h"
 #include "tensor.h"
+#include "engine/memory/pageable_storage_pool.h"
+#include "engine/memory/host_allocation_profile.h"
 
 #include <cstdlib>
 #include <cstring>
@@ -16,83 +18,84 @@
 namespace tyloi::cuda {
 namespace {
 
-struct HostStoragePool {
-    static constexpr std::size_t minimum=256u<<10,maximum=8u<<20,budget=64u<<20;
-    struct Block {void* data=nullptr;std::size_t bytes=0;std::uint64_t order=0;};
-    std::mutex mutex;
-    std::array<Block,16> blocks{};
-    std::size_t idle=0;
-    std::uint64_t order=0;
-    void erase(Block& block) noexcept {
-        if(!block.data)return;
-        ::operator delete(block.data,std::align_val_t{64});
-        tensor_host_bytes.fetch_sub(block.bytes);
-        idle-=block.bytes;block={};
-    }
-    ~HostStoragePool(){for(auto& block:blocks)erase(block);}
-    Block acquire(std::size_t bytes) {
-        Block result;
-        const auto capacity=(bytes+4095)/4096*4096;
-        {
-            std::lock_guard lock(mutex);
-            auto best=blocks.end();
-            for(auto it=blocks.begin();it!=blocks.end();++it)
-                if(it->data && it->bytes==capacity){best=it;break;}
-            if(best!=blocks.end()){result=*best;*best={};idle-=result.bytes;}
-        }
-        if(result.data) {
-            static std::atomic<bool> reported{false};
-            if(!reported.load(std::memory_order_relaxed) && !reported.exchange(true,std::memory_order_relaxed))
-                std::fprintf(stderr,"tensor_host_storage_pool scope=first_reuse enabled=1 max_idle_bytes=%zu bytes=%zu\n",budget,result.bytes);
-            return result;
-        }
-        result={::operator new(capacity,std::align_val_t{64}),capacity};
-        charge_tensor_host_bytes(capacity);return result;
-    }
-    void release(void* data,std::size_t bytes) noexcept {
-        std::lock_guard lock(mutex);
-        for(;;) {
-            auto free=blocks.end(),oldest=blocks.end();
-            for(auto it=blocks.begin();it!=blocks.end();++it) {
-                if(!it->data)free=it;
-                else if(oldest==blocks.end() || it->order<oldest->order)oldest=it;
-            }
-            if(free!=blocks.end() && bytes<=budget-idle) {
-                *free={data,bytes,++order};idle+=bytes;return;
-            }
-            erase(*oldest);
-        }
-    }
-};
+void destroy_host_storage(void*, PageableStoragePool::Block block) noexcept {
+    ::operator delete(block.data,std::align_val_t{64});
+    tensor_host_bytes.fetch_sub(block.bytes);
+}
 
 std::shared_ptr<TensorStorage> allocate_cpu_storage(std::size_t bytes, bool pinned) {
     if (pinned) {
         throw std::invalid_argument(
             "pinned host allocation is provided by the native CUDA translation unit");
     }
+    auto* profile = active_host_allocation_profile;
     const auto allocation_bytes = std::max<std::size_t>(bytes, 1);
     void* pointer=nullptr;
     std::shared_ptr<void> owner;
-    if(allocation_bytes>=HostStoragePool::minimum && allocation_bytes<=HostStoragePool::maximum) {
+    if(allocation_bytes>=PageableStoragePool::min_pool_block && allocation_bytes<=PageableStoragePool::max_pool_block) {
         // Keep only a bounded idle working set. SSD expert churn can reuse
         // these pages instead of repeatedly freeing and faulting megabytes.
         // Live views retain the allocation; pinned storage uses its own path.
-        static auto pool=std::make_shared<HostStoragePool>();
-        const auto block=pool->acquire(allocation_bytes);pointer=block.data;
-        owner=std::shared_ptr<void>(pointer,[held=pool,capacity=block.bytes](void* value){held->release(value,capacity);});
+        static auto pool=[] {
+            auto value=std::make_shared<PageableStoragePool>(destroy_host_storage);
+            register_host_cache(value);
+            return value;
+        }();
+        const auto capacity=(allocation_bytes+4095)/4096*4096;
+        const auto before_pool = profile ? HostAllocationClock::now() : HostAllocationClock::time_point{};
+        auto block=pool->acquire(capacity);
+        if (profile) profile->pool_ms += std::chrono::duration<double, std::milli>(HostAllocationClock::now() - before_pool).count();
+        if (!block.data) {
+            const auto before_new = profile ? HostAllocationClock::now() : HostAllocationClock::time_point{};
+            block={::operator new(capacity,std::align_val_t{64}),capacity};
+            if (profile) {
+                profile->new_ms += std::chrono::duration<double, std::milli>(HostAllocationClock::now() - before_new).count();
+                ++profile->new_calls; profile->new_bytes += capacity;
+            }
+            charge_tensor_host_bytes(capacity);
+        } else {
+            static std::atomic<bool> reported{false};
+            if(!reported.load(std::memory_order_relaxed) && !reported.exchange(true,std::memory_order_relaxed))
+                std::fprintf(stderr,"tensor_host_storage_pool scope=first_reuse enabled=1 max_idle_bytes=%zu bytes=%zu\n",
+                    PageableStoragePool::default_budget,block.bytes);
+        }
+        pointer=block.data;
+        const auto before_owner = profile ? HostAllocationClock::now() : HostAllocationClock::time_point{};
+        owner=make_pageable_storage_owner(pool, block);
+        if (profile) {
+            profile->owner_ms += std::chrono::duration<double, std::milli>(HostAllocationClock::now() - before_owner).count();
+            ++profile->owner_calls;
+        }
     } else {
+        const auto before_new = profile ? HostAllocationClock::now() : HostAllocationClock::time_point{};
         pointer=::operator new(allocation_bytes,std::align_val_t{64});
+        if (profile) {
+            profile->new_ms += std::chrono::duration<double, std::milli>(HostAllocationClock::now() - before_new).count();
+            ++profile->new_calls; profile->new_bytes += allocation_bytes;
+        }
         charge_tensor_host_bytes(allocation_bytes);
+        const auto before_owner = profile ? HostAllocationClock::now() : HostAllocationClock::time_point{};
         owner=std::shared_ptr<void>(pointer,[allocation_bytes](void* value) {
-            ::operator delete(value,std::align_val_t{64});tensor_host_bytes.fetch_sub(allocation_bytes);
+            profile_host_release(HostReleaseReason::unpooled, allocation_bytes, [&] {
+                ::operator delete(value,std::align_val_t{64});tensor_host_bytes.fetch_sub(allocation_bytes);
+            });
         });
+        if (profile) {
+            profile->owner_ms += std::chrono::duration<double, std::milli>(HostAllocationClock::now() - before_owner).count();
+            ++profile->owner_calls;
+        }
     }
+    const auto before_storage = profile ? HostAllocationClock::now() : HostAllocationClock::time_point{};
     auto storage = std::make_shared<TensorStorage>();
     storage->owner = std::move(owner);
     storage->base = pointer;
     storage->bytes = bytes;
     storage->device = Device{DeviceType::cpu, 0};
     storage->pinned = false;
+    if (profile) {
+        profile->owner_ms += std::chrono::duration<double, std::milli>(HostAllocationClock::now() - before_storage).count();
+        ++profile->owner_calls;
+    }
     return storage;
 }
 

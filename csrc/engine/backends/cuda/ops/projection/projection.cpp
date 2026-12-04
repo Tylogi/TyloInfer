@@ -1,7 +1,11 @@
+#include "engine/weights/moe/image_provider.h"
+#include "engine/weights/cache/routed_cache.h"
 #include "projection.h"
 #include "engine/backends/cuda/executor/options.h"
 #include "engine/backends/cuda/executor/graph/window.h"
+#include "engine/backends/cuda/executor/routed_prefill.h"
 #include "engine/backends/cuda/kernels/projection/dense.h"
+#include "engine/backends/cuda/kernels/kernel_dispatch_trace.h"
 #include "engine/backends/cuda/native/branches.h"
 #include "engine/backends/cuda/native/collectives.h"
 #include "engine/backends/cuda/executor/tq/resources.h"
@@ -10,18 +14,19 @@
 #include "engine/backends/cuda/ops/activation.h"
 #include "engine/backends/cuda/ops/projection/quant.h"
 #include "engine/backends/cuda/ops/projection/channel_fp8.h"
+#include "engine/backends/cuda/ops/projection/fp8_sq/tensor.h"
+#include "engine/weights/moe/matrix_bank.h"
 #include "engine/backends/cuda/ops/gguf/projection.h"
+#include "engine/backends/cuda/ops/projection/input_scope.h"
 #include "engine/backends/cuda/ops/gguf/rows.h"
-#include "engine/backends/cuda/ops/projection/nint/input.h"
 #include "engine/weights/tq/routed.h"
+#include "engine/weights/tq/cache.h"
 #include "engine/weights/moe/ggml_bank.h"
+#include "engine/weights/moe/float_bank.h"
 #include "engine/weights/encoding/rows.h"
 #include "engine/weights/rows/gguf.h"
 #include "engine/weights/moe/prepare/projection.h"
 #include "engine/backends/cuda/ops/projection/tq/rows.h"
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-#include "engine/backends/cuda/ops/projection/nint/tensor.h"
-#endif
 
 #include <stdexcept>
 #include <algorithm>
@@ -79,53 +84,51 @@ void project_gguf_inputs(std::span<const tyloi::Tensor> weights,
     }
 }
 
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-bool extend_rows(tyloi::DenseTensor& first, const tyloi::DenseTensor& next) {
-    if (!first.defined() || !next.defined() || !first.is_contiguous() || !next.is_contiguous() ||
-        first.dim() != next.dim() || first.dim() == 0 || first.scalar_type() != next.scalar_type() ||
-        first.device() != next.device() || first.storage().get() != next.storage().get() ||
-        first.storage().owner_before(next.storage()) || next.storage().owner_before(first.storage()) ||
-        first.byte_offset() > first.storage()->bytes || first.nbytes() > first.storage()->bytes - first.byte_offset() ||
-        next.byte_offset() > next.storage()->bytes ||
-        next.byte_offset() != first.byte_offset() + first.nbytes() ||
-        next.nbytes() > next.storage()->bytes - next.byte_offset()) return false;
-    for (int64_t i = 0; i < first.dim(); ++i)
-        if ((i && first.size(i) != next.size(i)) || first.stride(i) != next.stride(i)) return false;
-    auto view = first.view_descriptor();
-    view.sizes[0] += next.size(0);
-    first = first.alias(view, first.byte_offset());
-    return true;
+// The encoded operator writes only its own result slots. The dense projections
+// use the original activation and leave all encoded results and packing alone.
+template<class Encoded>
+bool project_mixed_groups(const tyloi::DenseTensor& input, std::span<const tyloi::Tensor> weights,
+        std::vector<tyloi::DenseTensor>& outputs, tyloi::cuda::Branches& branches,
+        bool parallel, bool has_independent_groups,
+        Encoded&& project_encoded) {
+    using namespace tyloi::cuda;
+    std::optional<SideBranch::Scope> fork;
+    bool dense = false;
+    auto* window = DecodeWindow::recording();
+    if (window && has_independent_groups && input.is_contiguous() && input.size(-1) > 0 &&
+            input.numel() == input.size(-1) && window->allows_managed_branches(parallel)) {
+        const auto parent = current_stream(input.get_device());
+        auto& branch = branches.side(input.get_device());
+        if (parent.stream() != branch.stream().stream()) {
+            auto pool = branch.pool();
+            window->prepare_branch_stream(branch.stream(), pool);
+            branch.retain_pool(pool);
+            fork.emplace(branch, parent);
+            fork->submit([&](const StreamHandle&) -> tyloi::DenseTensor {
+                dense = try_dense_bf16_projection_group_cuda(input, weights, outputs);
+                return {};
+            });
+            if (dense && dispatch_trace::enabled()) {
+                static thread_local bool reported = false;
+                cudaStreamCaptureStatus status{};
+                if (!reported && cudaStreamIsCapturing(parent.stream(), &status) == cudaSuccess &&
+                        status == cudaStreamCaptureStatusActive) {
+                    std::fprintf(stderr, "native_mixed_projection_branch captured=1 rows=1\n");
+                    reported = true;
+                }
+            }
+        }
+    }
+    project_encoded();
+    if (!fork) return try_dense_bf16_projection_group_cuda(input, weights, outputs);
+    if (dense) {
+        for (std::size_t i = 0; i < outputs.size(); ++i)
+            if (outputs[i].defined() && weights[i].representation<tyloi::DenseTensor>())
+                fork->join(outputs[i]);
+    }
+    return dense;
 }
 
-bool extend_nint(tyloi::NintTensor& first, const tyloi::NintTensor& next) {
-    if (first.ng != next.ng || first.gs != next.gs || first.neuron_len != next.neuron_len ||
-        first.q8_zero != next.q8_zero) return false;
-    auto merged = first;
-    if (first.q8_zero) {
-        if (!extend_rows(merged.q_packed, next.q_packed) ||
-            !extend_rows(merged.q8_zero_scale, next.q8_zero_scale)) return false;
-    } else {
-        const auto& a = first.q_packed;
-        const auto& b = next.q_packed;
-        if (!a.defined() || !b.defined() || !a.is_contiguous() || !b.is_contiguous() ||
-            a.storage().get() != b.storage().get() || a.storage().owner_before(b.storage()) ||
-            b.storage().owner_before(a.storage()) || a.byte_offset() != b.byte_offset() ||
-            a.data_ptr() != b.data_ptr() || a.nbytes() != b.nbytes() ||
-            a.byte_offset() > a.storage()->bytes || a.nbytes() > a.storage()->bytes - a.byte_offset() ||
-            !extend_rows(merged.row_q_bits, next.row_q_bits) ||
-            !extend_rows(merged.row_q_bit_offsets, next.row_q_bit_offsets) ||
-            !extend_rows(merged.sub_scale, next.sub_scale) || !extend_rows(merged.sub_min, next.sub_min) ||
-            !extend_rows(merged.neuron_scale, next.neuron_scale) ||
-            !extend_rows(merged.neuron_min, next.neuron_min)) return false;
-    }
-    merged.out += next.out;
-    merged.shape[0] = merged.out;
-    merged.aligned_q8 = merged.aligned_q8 && next.aligned_q8;
-    if (merged.uniform_qbits != next.uniform_qbits) merged.uniform_qbits = 0;
-    first = std::move(merged);
-    return true;
-}
-#endif
 }
 
 QuantLinearGroup tyloi::cuda::Projector::group(
@@ -147,41 +150,7 @@ QuantLinearGroup tyloi::cuda::Projector::group(
         if (!tq || !tq->is_cuda()) all_tq = false;
         else tq_weights.push_back(*tq);
     }
-    if (all_tq) result.tq = *tq_.get(tq_weights.front().get_device())->group(std::move(tq_weights));
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    const auto* nvq0 = weights.size() >= 2 ? weights[0].representation<tyloi::NvqTensor>() : nullptr;
-    const auto* nvq1 = weights.size() >= 2 ? weights[1].representation<tyloi::NvqTensor>() : nullptr;
-    result.nvq_prefix2 = tyloi::mfq_compat_enabled && nvq0 && nvq1 &&
-        nvq0->is_cuda() && nvq_pair_compatible(*nvq0, *nvq1);
-    if (options_.nint_grouped && !independent_ && tyloi::mfq_compat_enabled) {
-        std::vector<tyloi::NintTensor> segments;
-        std::vector<std::vector<int64_t>> sizes;
-        bool all_nint = true;
-        for (const auto& weight : weights) {
-            const auto* nint = weight.representation<tyloi::NintTensor>();
-            if (!nint || !nint->q_packed.is_cuda()) { all_nint = false; break; }
-            if (!segments.empty() && extend_nint(segments.back(), *nint)) {
-                sizes.back().push_back(nint->out);
-            } else {
-                segments.push_back(*nint);
-                sizes.push_back({nint->out});
-            }
-        }
-        if (all_nint) {
-            result.nint_grouped = true;
-            result.nint.outs = result.outs;
-            if (segments.size() == 1) {
-                result.nint.w = std::move(segments.front());
-                if (result.nint.w.q8_zero)
-                    for (const auto& weight : weights)
-                        result.nint.projection_w.push_back(*weight.representation<tyloi::NintTensor>());
-            } else {
-                result.nint.split_w = std::move(segments);
-                result.nint.split_outs = std::move(sizes);
-            }
-        }
-    }
-#endif
+    if (all_tq) result.tq = tq_.get(tq_weights.front().get_device())->group(std::move(tq_weights));
     return result;
 }
 
@@ -199,9 +168,6 @@ tyloi::DenseTensor tyloi::cuda::ops::embedding(tyloi::DenseTensor ids, const ::t
             return gguf::lookup_rows({rows->gguf()}, rows->gguf()->rows(), values,
                 shape, ids.device()).dense();
         }
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-        if (rows->nint()) return nint_row_embedding_lookup(*rows->nint(), ids);
-#endif
         throw std::invalid_argument("unsupported streamed row table");
     }
     return quant_embedding_lookup(weight, ids);
@@ -223,18 +189,7 @@ tyloi::DenseTensor tyloi::cuda::ops::project(tyloi::DenseTensor input, const ::t
 }
 
 tyloi::DenseTensor tyloi::cuda::ops::head_project(tyloi::DenseTensor input, const ::tyloi::Tensor& weight) {
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    MfqCudaGuard guard(input.device().index);
-    auto& executor = Executor::current();
-    const auto rows = input.numel() / input.size(3);
-    const auto& route = executor.mla_scratch(input.device().index).head_route(
-        rows, static_cast<int>(input.size(2)));
-    auto output = executor.projector(Executor::current_ffn()).run(
-        weight, input.contiguous().reshape({rows, input.size(3)}), route);
-    return output.reshape({input.size(0), input.size(1), input.size(2), weight.size(1)});
-#else
     throw std::runtime_error("Legacy head-wise projections require a compatibility build");
-#endif
 }
 
 tyloi::DenseTensor tyloi::cuda::ops::low_rank(tyloi::DenseTensor input, const ::tyloi::Tensor& output_a,
@@ -371,20 +326,7 @@ tyloi::DenseTensor tyloi::cuda::ops::sigmoid_project(tyloi::DenseTensor input, t
             return tyloi::cuda::tq::project(*tq_weight, &resources->blas(), std::move(x));
         });
     }
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    if (const auto* sq4 = weight.representation<tyloi::Mxfp4SqTensor>()) {
-        if (!tyloi::mfq_compat_enabled)
-            throw std::runtime_error("MXFP4-SQ linear requires a compatibility build");
-        if (gate.has_value()) gated(InputGateMode::Sigmoid, InputGateMode::Silu);
-        check_device(*sq4, x);
-        if (gate.has_value())
-            x = x * (gate_mode == InputGateMode::Sigmoid
-                ? ::tyloi::cuda::sigmoid(gate.value()) : ::tyloi::cuda::silu(gate.value()));
-        return tyloi::cuda::sq_matmul(*sq4, x);
-    }
     if (const auto* sq8 = weight.representation<tyloi::Fp8SqTensor>()) {
-        if (!tyloi::mfq_compat_enabled)
-            throw std::runtime_error("FP8-SQ linear requires a compatibility build");
         if (gate.has_value()) gated(InputGateMode::Sigmoid, InputGateMode::Silu);
         check_device(*sq8, x);
         if (gate.has_value())
@@ -392,21 +334,6 @@ tyloi::DenseTensor tyloi::cuda::ops::sigmoid_project(tyloi::DenseTensor input, t
                 ? ::tyloi::cuda::sigmoid(gate.value()) : ::tyloi::cuda::silu(gate.value()));
         return tyloi::cuda::sq_matmul(*sq8, x);
     }
-    if (const auto* nint = weight.representation<tyloi::NintTensor>()) {
-        if (!tyloi::mfq_compat_enabled)
-            throw std::runtime_error("NINT linear requires a compatibility build");
-        if (!gate.has_value() || gate_mode == InputGateMode::Sigmoid || gate_mode == InputGateMode::Silu)
-            check_device(*nint, x);
-        return run_nint_linear(profiler, kl_mmq, *nint, x, gate, gate_mode);
-    }
-    if (const auto* nvq = weight.representation<tyloi::NvqTensor>()) {
-        if (!tyloi::mfq_compat_enabled)
-            throw std::runtime_error("NVQ linear requires a compatibility build");
-        if (!gate.has_value() || gate_mode == InputGateMode::Sigmoid || gate_mode == InputGateMode::Silu)
-            check_device(*nvq, x);
-        return run_nvq_linear(profiler, kl_mmq, *nvq, x, gate, gate_mode);
-    }
-#endif
     if (const auto* mx4 = weight.representation<tyloi::Mxfp4Tensor>()) {
         if (gate.has_value())
             throw std::runtime_error("MXFP4 tensor-parallel linear does not support input gating");
@@ -482,18 +409,6 @@ using ::tyloi::indexing::Slice;
             return run(output_b, low_rank).reshape({batch, tokens, output_b.size(0)});
         });
     }
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    const auto* nint = output_a.representation<tyloi::NintTensor>();
-    if (groupwise_output && tyloi::mfq_compat_enabled && nint != nullptr &&
-        nint->bits == 8 && nint->gs == 48 && nint->out == groups * rank) {
-        auto low_rank = measure("dsv4.output_a", [&]() {
-            return nint_matmul_groupwise_u8(profiler_, *nint, grouped, groups);
-        });
-        return measure("dsv4.output_b", [&]() {
-            return run(output_b, low_rank).reshape({batch, tokens, output_b.size(0)});
-        });
-    }
-#endif
     if (groupwise_output &&
         holds<tyloi::Mxfp8Tensor>(output_a) &&
         output_a.size(0) == groups * rank) {
@@ -699,6 +614,8 @@ Projector::grouped(
     check_projection(weight, x);
     if (const auto* encoded = local_format<tyloi::GgmlQuantizedTensor>(weight))
         return gguf::project(*encoded, std::move(x));
+    if (const auto* block = local_format<tyloi::Fp8SqTensor>(weight))
+        return sq_matmul(*block, std::move(x));
     if (const auto* fp8 = local_format<tyloi::ChannelFp8Tensor>(weight))
         return channel_fp8_projection(*fp8, std::move(x), &profiler_);
     if (const auto* tq = local_format<tyloi::encoding::TqTensor>(weight); tq != nullptr)
@@ -706,26 +623,6 @@ Projector::grouped(
             const auto resources = tq_.get(x.get_device());
             return tyloi::cuda::tq::project(*tq, &resources->blas(), std::move(x));
         });
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    if (const auto* nint = local_format<tyloi::NintTensor>(weight); nint != nullptr) {
-        if (!tyloi::mfq_compat_enabled)
-            throw std::runtime_error("NINT linear requires a compatibility build");
-        auto shape = x.sizes().vec();
-        auto flat = x.reshape({-1, x.size(-1)});
-        auto y = run_nint_linear(profiler_, mmq_, *nint, flat);
-        shape.back() = y.size(-1);
-        return y.reshape(shape);
-    }
-    if (const auto* nvq = local_format<tyloi::NvqTensor>(weight); nvq != nullptr) {
-        if (!tyloi::mfq_compat_enabled)
-            throw std::runtime_error("NVQ linear requires a compatibility build");
-        auto shape = x.sizes().vec();
-        auto flat = x.reshape({-1, x.size(-1)});
-        auto y = run_nvq_linear(profiler_, mmq_, *nvq, flat);
-        shape.back() = y.size(-1);
-        return y.reshape(shape);
-    }
-#endif
     if (const auto* sharded_weight = weight.representation<tyloi::ShardedTensor>()) {
         auto shape = x.sizes().vec();
         auto y = sharded(*sharded_weight, x.reshape({-1, x.size(-1)}), mfq_nullopt, InputGateMode::None);
@@ -738,18 +635,6 @@ Projector::grouped(
         shape.back() = y.size(-1);
         return y.reshape(shape);
     }
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    if (const auto* sq4 = local_format<tyloi::Mxfp4SqTensor>(weight); sq4 != nullptr) {
-        if (!tyloi::mfq_compat_enabled)
-            throw std::runtime_error("MXFP4-SQ linear requires a compatibility build");
-        return sq_matmul(*sq4, x);
-    }
-    if (const auto* sq8 = local_format<tyloi::Fp8SqTensor>(weight); sq8 != nullptr) {
-        if (!tyloi::mfq_compat_enabled)
-            throw std::runtime_error("FP8-SQ linear requires a compatibility build");
-        return sq_matmul(*sq8, x);
-    }
-#endif
     if (const auto* dense = local_format<::tyloi::DenseTensor>(weight); dense != nullptr)
         return dense_projection(x, *dense);
     const auto& mx8 = payload_as<tyloi::Mxfp8Tensor>(weight);
@@ -762,10 +647,10 @@ Projector::grouped(
 ::tyloi::DenseTensor Projector::run(
         const ::tyloi::Tensor& weight, ::tyloi::DenseTensor x,
         ::tyloi::DenseTensor ids) const {
-    if (const auto* bank = weight.representation<::tyloi::GgmlExpertBank>())
+    if (ids.dim() == 2 && supports_indexed_experts(weight, ids.size(0), ids.size(1)))
+        return run(weight, std::move(x), weights::group_expert_rows(ids, weight.size(0)));
+    if (const auto* bank = weights::expert_images(weight, x.device()))
         return run(weight, std::move(x), weights::group_expert_rows(ids, bank->experts));
-    if (const auto* tq = weight.representation<::tyloi::TqBank>())
-        return tq_ops::routed_projection(*tq, x, ids);
     if (const auto* w = weight.representation<::tyloi::DenseTensor>()) {
         const auto rows = ids.size(0), routes = ids.size(1);
         const auto output = w->size(1), input = w->size(2);
@@ -774,43 +659,179 @@ Projector::grouped(
         auto source = x.dim() == 2 ? x.unsqueeze(1).expand({rows, routes, input}) : x;
         return ::tyloi::cuda::matmul(selected, source.to(w->scalar_type()).unsqueeze(-1)).squeeze(-1);
     }
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    if (!weight.representation<::tyloi::MfeTensor>())
-        throw std::invalid_argument("unsupported expert tensor layout");
-    auto route = build_moe_route_plan(ids.to(::tyloi::kInt32).contiguous(), int(weight.size(0)));
-    return run(weight, x.contiguous(), route);
-#else
-    throw std::runtime_error("Legacy MFQ inference requires a compatibility build");
-#endif
+    throw std::runtime_error("Legacy MFQ tensor formats are no longer supported");
+}
+
+bool supports_indexed_experts(const Tensor& weight, std::int64_t rows, std::int64_t routes) {
+    if (rows <= 0 || routes <= 0 || rows > INT_MAX / routes) return false;
+    if (const auto* dense = weight.representation<FloatingExpertBank>())
+        return dense->defined() && dense->out > 0 && dense->out <= INT_MAX &&
+            dense->input > 0 && dense->input < INT_MAX &&
+            (dense->dtype == kFloat16 || dense->dtype == kBFloat16 || dense->dtype == kFloat32);
+    if (const auto* ggml = weight.representation<GgmlExpertBank>())
+        return rows <= 32 && routes <= 16 && gguf::supports_indexed_routed(ggml->image);
+    if (const auto* tq = weight.representation<TqBank>())
+        return tq->defined() && tq->slices.empty() && tq->experts <= INT_MAX &&
+            tq->input <= INT_MAX - 255 && tq->out <= INT_MAX;
+    return false;
+}
+
+bool supports_resident_expert_routes(std::span<const Tensor> gate_up, const Tensor& down,
+        const DenseTensor& ids) {
+    if (!ids.is_cuda() || ids.dim() != 2 || ids.size(0) > 32 ||
+            !weights::resident_expert_images(gate_up, down, ids.device()))
+        return false;
+    const auto indexed = [&](const Tensor& weight) {
+        return supports_indexed_experts(weight, ids.size(0), ids.size(1));
+    };
+    return indexed(down) && std::ranges::all_of(gate_up, indexed);
+}
+
+bool supports_indexed_expert_mask(const Tensor& weight, std::int64_t rows, std::int64_t routes) {
+    if (!supports_indexed_experts(weight, rows, routes)) return false;
+    // Each operator explicitly guarantees zero for absent expert images.
+    if (weight.representation<GgmlExpertBank>() || weight.representation<TqBank>() ||
+        weight.representation<FloatingExpertBank>()) return true;
+    return false;
+}
+
+DenseTensor project_indexed_experts(const Tensor& weight, const DenseTensor& addresses,
+        const weights::ExpertRows& rows, const DenseTensor& input) {
+    if (const auto* dense = weight.representation<FloatingExpertBank>()) {
+        if (rows.experts != dense->experts || input.size(-1) != dense->input)
+            throw std::invalid_argument("floating expert projection geometry differs");
+        return dense_indexed_projection_cuda(input, addresses,
+            rows.device_ids.reshape({rows.tokens, rows.routes}), rows.device_groups, dense->dtype, dense->out);
+    }
+    if (const auto* ggml = weight.representation<GgmlExpertBank>())
+        return gguf::project_indexed(ggml->image, addresses, rows, input);
+    if (const auto* tq = weight.representation<TqBank>())
+        return tq_ops::project_indexed_images(*tq, addresses, rows, input);
+    throw std::invalid_argument("expert representation has no indexed operator");
+}
+
+ExpertPrefillOperator expert_prefill_operator(const Tensor& weight, Device device) {
+    if (const auto* bank = weight.representation<MatrixExpertBank>()) {
+        return {std::size_t(bank->out) * bank->input * sizeof(std::uint16_t),
+            [bank, owner = weight.implementation()](std::int64_t expert,
+                    const DenseTensor& image, const DenseTensor& input) {
+                return ops::project(input, bank->view_image(expert, image)).to(input.scalar_type());
+            }};
+    }
+    if (const auto* bank = weight.representation<FloatingExpertBank>()) {
+        return {0,
+            [bank, owner = weight.implementation()](std::int64_t, const DenseTensor& image, const DenseTensor& input) {
+                const auto matrix = bank->view_image(image);
+                return cuda::matmul(input.to(bank->dtype), matrix.transpose(0, 1));
+            }, {}, [columns = bank->input, type = bank->dtype](std::size_t rows, ScalarType input, std::int64_t) {
+                return input == type ? std::size_t{0} : engine::prefill_budget_mul(
+                    engine::prefill_budget_mul(rows, std::size_t(columns)), scalar_size(type));
+            }, {}, [type = bank->dtype](ScalarType) { return type; }};
+    }
+    if (const auto* bank = weight.representation<TqBank>()) {
+        const auto resources = Executor::current().tq()->get(device.index);
+        const auto cache = bank->cache;
+        const auto source = bank->source_id;
+        return {0,
+            [cache, source, resources](std::int64_t expert, const DenseTensor& image, const DenseTensor& input) {
+                return tq::project(cache->view_image(source, expert, image), &resources->blas(), input);
+            }, [bank, owner = weight.implementation()](std::span<const DenseTensor> images,
+                    std::span<const std::int64_t> experts, const weights::ExpertRows& rows,
+                    std::size_t first, const DenseTensor& input, DenseTensor& output, bool grouped_only) {
+                if (grouped_only) return false;
+                return tq_ops::routed_projection(*bank, images, experts, rows, first, input, output);
+            }, [outputs = weight.size(1), columns = weight.size(2)](
+                    std::size_t rows, ScalarType type, std::int64_t request_rows) {
+                if (const auto indexed = tq_ops::routed_projection_scratch(request_rows, rows)) return *indexed;
+                return tq::projection_scratch_bytes(outputs, columns, rows, type);
+            }};
+    }
+    if (const auto* ggml = weight.representation<GgmlExpertBank>()) {
+        const auto image = ggml->image;
+        return {std::size_t(weight.size(1)) * weight.size(2) * sizeof(std::uint16_t),
+            [image](std::int64_t expert, const DenseTensor& bytes, const DenseTensor& input) {
+                auto view = image;
+                view.packed = bytes;
+                if (view.correction) {
+                    view.correction->first = expert * view.out;
+                    view.correction->rows = view.out;
+                }
+                return gguf::project(view, input);
+            }, [ggml, owner = weight.implementation()](std::span<const DenseTensor> images,
+                    std::span<const std::int64_t> experts, const weights::ExpertRows& rows,
+                    std::size_t first, const DenseTensor& input, DenseTensor& output, bool grouped_only) {
+                weights::PreparedExperts prepared;
+                prepared.images.assign(images.begin(), images.end());
+                weights::attach_ggml_views(prepared, *ggml, experts);
+                return gguf::project_routed(prepared.ggml, rows, first, input, output, grouped_only);
+            }, {}, [image, device](std::size_t rows, ScalarType type) {
+                return gguf::grouped_routed_scratch(image, rows, type, device.index);
+            }, [](ScalarType input) { return input == kBFloat16 ? kFloat16 : input; }};
+    }
+    return {};
 }
 
 DenseTensor Projector::run(const ::tyloi::Tensor& weight, DenseTensor input,
         const weights::ExpertRows& rows) const {
-    const auto* bank = weight.representation<GgmlExpertBank>();
-    if (!bank || !bank->defined() || input.device() != bank->device() ||
-        (input.dim() != 2 && input.dim() != 3) || rows.experts != bank->experts ||
-        input.size(0) != rows.tokens || input.size(-1) != bank->image.neuron_len ||
+    const auto* bank = weights::expert_images(weight, input.device());
+    if (!bank || !weight.defined() || (input.dim() != 2 && input.dim() != 3) ||
+        rows.experts != bank->experts || input.size(0) != rows.tokens || input.size(-1) != weight.size(2) ||
         (input.dim() == 3 && input.size(1) != rows.routes) ||
         (rows.tokens && (rows.device_ids.defined() ? rows.device_ids.device() : rows.slots.device()) != input.device()))
-        throw std::invalid_argument("invalid GGUF routed projection geometry");
+        throw std::invalid_argument("invalid routed projection geometry");
     const cuda::DeviceGuard guard(input.device().index);
     if (rows.device_ids.defined())
-        return gguf::project_indexed(bank->image, bank->resident_addresses, rows, input);
-    auto result = cuda::empty({rows.tokens, rows.routes, bank->image.out}, input.options());
-    auto output = result.reshape({rows.tokens * rows.routes, bank->image.out});
-    const std::span selected(rows.groups);
-    for (std::size_t first = 0; first < selected.size();) {
-        auto prepared = weights::prepare_cached_projection(*bank, selected.subspan(first));
-        prepared.wait();
-        try {
-            gguf::project_routed(prepared.ggml, rows, first, input, output);
-        } catch (...) {
-            prepared.retire();
-            throw;
+        return project_indexed_experts(weight, bank->resident_addresses, rows, input);
+    const auto arithmetic = expert_prefill_operator(weight, input.device());
+    const bool use_projection = arithmetic.project && (arithmetic.routed || (rows.tokens > 32 && input.scalar_type() == kFloat16) ||
+        !supports_indexed_experts(weight, rows.tokens, rows.routes));
+    const auto output_options = input.options().dtype(arithmetic.result_type(input.scalar_type()));
+    auto result = arithmetic.routed || use_projection
+        ? cuda::empty({rows.tokens, rows.routes, weight.size(1)}, output_options)
+        : cuda::zeros({rows.tokens, rows.routes, weight.size(1)}, output_options);
+    auto output = result.reshape({rows.tokens * rows.routes, weight.size(1)});
+    auto indexed = rows;
+    if (!arithmetic.routed && !use_projection)
+        indexed.device_ids = rows.host_ids.to(input.device()).to(kInt32).contiguous();
+    if (rows.groups.empty()) return result;
+    // The routed MMQ operator consumes contiguous ranges in the row plan.
+    // Keep that order and account for the largest group in each upload wave.
+    std::vector<std::size_t> order(rows.groups.size());
+    std::iota(order.begin(), order.end(), 0);
+    std::size_t maximum = 0;
+    for (const auto& group : rows.groups) maximum = std::max(maximum, std::size_t(group.count));
+    const auto scratch = [&](std::size_t) {
+        const auto projected_rows = arithmetic.routed || use_projection ? maximum : std::size_t(rows.tokens * rows.routes);
+        const auto decoded = arithmetic.scratch_bytes(projected_rows, input.scalar_type(), rows.tokens);
+        const auto activation = engine::prefill_budget_mul(engine::prefill_budget_mul(projected_rows,
+            engine::prefill_budget_add(std::size_t(weight.size(1)), std::size_t(weight.size(2)))), sizeof(float));
+        return engine::prefill_budget_add(decoded, activation);
+    };
+    const auto project = [&](const RoutedPrefillWave& wave, const weights::RoutedImages& images) {
+        if (arithmetic.routed && arithmetic.routed(images.images, wave.experts, rows, wave.first, input, output, false))
+            return;
+        if (use_projection) {
+            const auto source = input.reshape({-1, input.size(-1)});
+            const auto& indices = input.dim() == 3 ? rows.slots : rows.inputs;
+            for (std::size_t i = 0; i < images.images.size(); ++i) {
+                const auto& group = rows.groups[wave.indices[i]];
+                auto value = arithmetic.project(group.expert, images.images[i],
+                    source.index_select(0, indices.narrow(0, group.begin, group.count)));
+                output.index_copy_(0, rows.slots.narrow(0, group.begin, group.count), value);
+            }
+        } else {
+            auto host = cuda::zeros({bank->experts}, TensorOptions{}.device(kCPU).dtype(kInt64));
+            for (std::size_t i = 0; i < images.images.size(); ++i)
+                host.data_ptr<std::int64_t>()[wave.experts[i]] = reinterpret_cast<std::intptr_t>(images.images[i].data_ptr());
+            auto partial = project_indexed_experts(weight, host.to(input.device()), indexed, input);
+            result = (result + partial).contiguous();
         }
-        prepared.retire();
-        first += prepared.ggml.size();
-    }
+    };
+    RoutedPrefillStats stats;
+    if (!run_routed_prefill(std::span{&bank, 1}, rows, order, input.options(), {}, scratch,
+            [](const RoutedPrefillWave&) {},
+            [](const RoutedPrefillWave&, std::span<weights::RoutedImages>) {}, project, stats))
+        throw std::runtime_error("insufficient workspace for routed projection");
     return result;
 }
 
@@ -818,7 +839,6 @@ bool Projector::grouped(std::span<const ::tyloi::Tensor> weights) const {
     if (weights.empty()) return false;
     const ::tyloi::encoding::TqTensor* first = nullptr;
     size_t tq_count = 0;
-    bool all_nint = options_.nint_grouped && !independent_ && tyloi::mfq_compat_enabled;
     bool all_fp8 = true;
     bool all_gguf = true;
     const tyloi::GgmlQuantizedTensor* first_gguf = nullptr;
@@ -837,20 +857,15 @@ bool Projector::grouped(std::span<const ::tyloi::Tensor> weights) const {
             if (!first) first = tq;
             ++tq_count;
         }
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-        const auto* nint = weight.representation<tyloi::NintTensor>();
-        all_nint = all_nint && nint && nint->q_packed.is_cuda() && weight.size(1) == weights.front().size(1);
-#else
-        all_nint = false;
-#endif
     }
-    return tq_count >= 2 || all_nint || all_fp8 || all_gguf ||
+    return tq_count >= 2 || all_fp8 || all_gguf ||
         !group_gguf_inputs(weights).empty() || has_dense_bf16_group(weights);
 }
 
 std::vector<::tyloi::DenseTensor> Projector::run(
         std::span<const ::tyloi::Tensor> weights,
         ::tyloi::DenseTensor x, size_t prefix) const {
+    const ProjectionInputScope prepared_input(x, true);
     if (!(prefix >= 1 && prefix <= weights.size()))
         throw std::runtime_error("invalid grouped projection prefix");
     struct {
@@ -883,15 +898,7 @@ std::vector<::tyloi::DenseTensor> Projector::run(
         if (projections.joined) projections.group.tq.join_prefix(prefix);
     } else if (compatible && grouped(weights)) {
         projections.group = group(weights);
-        auto& nint = projections.group.nint;
-        projections.joined = projections.group.nint_grouped && prefix > 1 &&
-            (nint.split_w.empty() || nint.split_outs.front().size() >= prefix);
-        if (projections.joined) {
-            auto& sizes = nint.split_w.empty() ? nint.outs : nint.split_outs.front();
-            const auto combined = std::accumulate(sizes.begin(), sizes.begin() + prefix, int64_t(0));
-            sizes.erase(sizes.begin(), sizes.begin() + prefix);
-            sizes.insert(sizes.begin(), combined);
-        }
+
     }
     const auto join = [&projections](std::vector<::tyloi::DenseTensor> outputs) {
         if (projections.prefix <= 1 || outputs.empty()) return outputs;
@@ -912,15 +919,16 @@ std::vector<::tyloi::DenseTensor> Projector::run(
     };
 
     if (projections.group.tq.defined() && x.is_cuda()) {
-        auto grouped = run(projections.group, x);
-        std::vector<::tyloi::DenseTensor> outputs(
-            projections.weights.size());
-        for (size_t i = 0, j = 0; i < projections.indices.size(); ++i) {
-            outputs[projections.indices[i]] = std::move(grouped[j++]);
-            if (projections.joined && i == 0) i += projections.prefix - 1;
-        }
-        project_gguf_inputs(projections.weights, group_gguf_inputs(projections.weights), x, outputs);
-        try_dense_bf16_projection_group_cuda(x, projections.weights, outputs);
+        std::vector<::tyloi::DenseTensor> outputs(projections.weights.size());
+        project_mixed_groups(x, projections.weights, outputs, branches_, options_.parallel,
+            has_dense_bf16_group(projections.weights), [&] {
+                auto grouped = run(projections.group, x);
+                for (size_t i = 0, j = 0; i < projections.indices.size(); ++i) {
+                    outputs[projections.indices[i]] = std::move(grouped[j++]);
+                    if (projections.joined && i == 0) i += projections.prefix - 1;
+                }
+                project_gguf_inputs(projections.weights, group_gguf_inputs(projections.weights), x, outputs);
+            });
         for (size_t i = 0; i < projections.weights.size(); ++i) {
             if (projections.joined && i > 0 && i < projections.prefix) {
                 continue;
@@ -936,7 +944,7 @@ std::vector<::tyloi::DenseTensor> Projector::run(
         return join(std::move(outputs));
     }
 
-    if (!projections.group.nint_grouped && !projections.group.layers.empty() &&
+    if (!projections.group.layers.empty() &&
             x.is_cuda() && (x.numel() / x.size(-1) > 8 ||
                 projections.group.layers.front().representation<tyloi::GgmlQuantizedTensor>() ||
                 !group_gguf_inputs(weights).empty() || has_dense_bf16_group(weights))) {
@@ -954,12 +962,6 @@ std::vector<::tyloi::DenseTensor> Projector::run(
             }
         }
         return join(run(projections.group, x));
-    }
-    if (projections.group.nint_grouped && x.is_cuda() &&
-            mmq_.mode == KlMmqMode::Default &&
-            x.numel() / x.size(-1) <= 8) {
-        auto outputs = run(projections.group, x);
-        return projections.joined ? outputs : join(std::move(outputs));
     }
     return run_separate();
 }
@@ -1024,26 +1026,6 @@ std::vector<::tyloi::DenseTensor> Projector::run(
         gate.defined() && gate.dim() > 0 && width == 1)
         width = gate.size(-1);
     check_projection_width(weight, width);
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    if (const auto* nint = local_format<tyloi::NintTensor>(weight); nint != nullptr) {
-        if (!tyloi::mfq_compat_enabled)
-            throw std::runtime_error("NINT linear requires a compatibility build");
-        auto shape = x.sizes().vec();
-        auto y = run_nint_linear(profiler_, mmq_, *nint, x.reshape({-1, x.size(-1)}),
-                                 gate.reshape({-1, gate.size(-1)}), mode);
-        shape.back() = y.size(-1);
-        return y.reshape(shape);
-    }
-    if (const auto* nvq = local_format<tyloi::NvqTensor>(weight); nvq != nullptr) {
-        if (!tyloi::mfq_compat_enabled)
-            throw std::runtime_error("NVQ linear requires a compatibility build");
-        auto shape = x.sizes().vec();
-        auto y = run_nvq_linear(profiler_, mmq_, *nvq, x.reshape({-1, x.size(-1)}),
-                                gate.reshape({-1, gate.size(-1)}), mode);
-        shape.back() = y.size(-1);
-        return y.reshape(shape);
-    }
-#endif
     if (const auto* sharded_weight = weight.representation<tyloi::ShardedTensor>()) {
         auto shape = x.sizes().vec();
         auto y = sharded(*sharded_weight, x.reshape({-1, x.size(-1)}),
@@ -1071,6 +1053,8 @@ std::vector<::tyloi::DenseTensor> Projector::run(
         }
     }
     auto local_gate = gate.to(x.scalar_type());
+    if (auto fused = rounded_gate_mul_cuda(x, local_gate, mode == InputGateMode::Silu); fused.defined())
+        return run(weight, std::move(fused));
     auto gated = mode == InputGateMode::Sigmoid
         ? x * ::tyloi::cuda::sigmoid(local_gate)
         : x * ::tyloi::cuda::silu(local_gate);
@@ -1080,6 +1064,7 @@ std::vector<::tyloi::DenseTensor> Projector::run(
 std::vector<::tyloi::DenseTensor> Projector::run(
         const QuantLinearGroup& group,
         ::tyloi::DenseTensor x) const {
+    const ProjectionInputScope prepared_input(x, true);
     check_projection(group, x);
     if(group.tq.defined())return profiler_.measure("tq.parallel",[&] {
         const auto resources=tq_.get(x.get_device());
@@ -1088,8 +1073,6 @@ std::vector<::tyloi::DenseTensor> Projector::run(
     const bool default_mmq =
         mmq_.mode == KlMmqMode::Default;
     if (!x.is_cuda()) {
-        if (!(!group.nint_grouped))
-            throw std::runtime_error("CPU dense offload requires separate compact linear weights");
         std::vector<::tyloi::DenseTensor> result;
         result.reserve(group.layers.size());
         for (const auto & layer : group.layers) {
@@ -1111,29 +1094,10 @@ std::vector<::tyloi::DenseTensor> Projector::run(
     const bool dense_group = has_dense_bf16_group(group.layers);
     if (!gguf_buckets.empty() || dense_group) {
         std::vector<::tyloi::DenseTensor> outputs(group.layers.size());
-        auto* window = DecodeWindow::recording();
-        const auto parent = current_stream(x.get_device());
-        bool dense = false;
-        std::optional<SideBranch::Scope> fork;
-        if (window && dense_group && !gguf_buckets.empty() &&
-                decode_branches(options_.parallel, serial_, x.numel() / x.size(-1))) {
-            auto& branch = branches_.side(x.get_device());
-            if (parent.stream() != branch.stream().stream()) {
-                auto pool = branch.pool();
-                window->prepare_branch_stream(branch.stream(), pool);
-                branch.retain_pool(pool);
-                fork.emplace(branch, parent);
-                fork->submit([&](const StreamHandle&) -> DenseTensor {
-                    dense = try_dense_bf16_projection_group_cuda(x, group.layers, outputs);
-                    return {};
-                });
-            }
-        }
-        project_gguf_inputs(group.layers, gguf_buckets, x, outputs);
-        if (!fork) dense = try_dense_bf16_projection_group_cuda(x, group.layers, outputs);
-        else for (std::size_t i = 0; i < outputs.size(); ++i)
-            if (outputs[i].defined() && group.layers[i].representation<DenseTensor>())
-                fork->join(outputs[i]);
+        const bool dense = project_mixed_groups(x, group.layers, outputs, branches_, options_.parallel,
+            dense_group && !gguf_buckets.empty(), [&] {
+                project_gguf_inputs(group.layers, gguf_buckets, x, outputs);
+            });
         if (dense || !gguf_buckets.empty()) {
             for (std::size_t i = 0; i < outputs.size(); ++i)
                 if (!outputs[i].defined()) outputs[i] = run(group.layers[i], x);
@@ -1158,57 +1122,6 @@ std::vector<::tyloi::DenseTensor> Projector::run(
             group.tensor_parallel_output_compatible()) {
         return grouped(group.tensor_parallel_output_projections(), x);
     }
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    if (tyloi::mfq_compat_enabled && group.nint_grouped) {
-        return run(group.nint, x);
-    }
-    if (tyloi::mfq_compat_enabled && default_mmq && group.nvq_prefix2 && options_.nvq_fusion) {
-        const auto* nvq0 = local_format<tyloi::NvqTensor>(group.layers[0]);
-        const auto* nvq1 = local_format<tyloi::NvqTensor>(group.layers[1]);
-        if (!(nvq0 != nullptr && nvq1 != nullptr))
-            throw std::runtime_error("NVQ group fusion requires two local NVQ projections");
-        if (nvq_pair_compatible(*nvq0, *nvq1)) {
-            check_device(*nvq0, x);
-            check_device(*nvq1, x);
-        }
-        auto shape = x.sizes().vec();
-        const auto flat =
-            x.reshape({-1, x.size(-1)});
-        std::vector<::tyloi::DenseTensor> branch_outputs;
-        const bool parallel =
-            group.decode_branch_parallel &&
-            decode_branches(
-                options_.parallel, serial_, flat.size(0)) &&
-            group.layers.size() > 2 &&
-            branches_.run(
-                group.layers.size() - 1,
-                [&](size_t branch) {
-                    if (branch == 0) {
-                        return nvq_matmul_multi2(profiler_, *nvq0, *nvq1, flat);
-                    }
-                    return run(group.layers[branch + 1], x);
-                },
-                branch_outputs);
-        auto combined = parallel
-            ? branch_outputs[0]
-            : nvq_matmul_multi2(profiler_, *nvq0, *nvq1, flat);
-        auto pair = combined.split_with_sizes({group.outs[0], group.outs[1]}, -1);
-        std::vector<::tyloi::DenseTensor> result;
-        result.reserve(group.layers.size());
-        for (size_t i = 0; i < 2; ++i) {
-            auto part_shape = shape;
-            part_shape.back() = group.outs[i];
-            result.push_back(pair[i].reshape(part_shape));
-        }
-        for (size_t i = 2; i < group.layers.size(); ++i) {
-            result.push_back(
-                parallel
-                    ? branch_outputs[i - 1]
-                    : run(group.layers[i], x));
-        }
-        return result;
-    }
-#endif
     std::vector<::tyloi::DenseTensor> result;
     if (default_mmq && group.decode_branch_parallel &&
             decode_branches(
@@ -1239,21 +1152,6 @@ std::vector<::tyloi::DenseTensor> Projector::run(
         });
     const bool default_mmq =
         mmq_.mode == KlMmqMode::Default;
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    if (tyloi::mfq_compat_enabled && default_mmq && group.nint_grouped && group.nint.split_w.empty() &&
-            x.numel() / x.size(-1) >= 1 && x.numel() / x.size(-1) <= 6) {
-        return swiglu(group.nint, x);
-    }
-    if (tyloi::mfq_compat_enabled && default_mmq && group.nvq_prefix2 && group.layers.size() == 2 &&
-            options_.nvq_fusion) {
-        const auto& nvq0 = payload_as<tyloi::NvqTensor>(group.layers[0]);
-        const auto& nvq1 = payload_as<tyloi::NvqTensor>(group.layers[1]);
-        auto shape = x.sizes().vec();
-        auto y = nvq_matmul_swiglu(profiler_, nvq0, nvq1, x.reshape({-1, x.size(-1)}));
-        shape.back() = y.size(-1);
-        return y.reshape(shape);
-    }
-#endif
     if (group.outs.size() != 2 || group.outs[0] != group.outs[1]) {
         throw std::runtime_error("SwiGLU requires equal gate/up output widths");
     }
@@ -1265,13 +1163,6 @@ std::vector<::tyloi::DenseTensor> Projector::run(
         const QuantLinearGroup& group,
         ::tyloi::DenseTensor x) const {
     check_projection(group, x);
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    if (mmq_.mode == KlMmqMode::Default &&
-            group.nint_grouped && group.nint.split_w.empty() &&
-            x.numel() / x.size(-1) == 1) {
-        return geglu(group.nint, x);
-    }
-#endif
 
     if (group.outs.size() != 2 || group.outs[0] != group.outs[1]) {
         throw std::runtime_error("GeGLU requires equal gate/up output widths");
@@ -1280,97 +1171,6 @@ std::vector<::tyloi::DenseTensor> Projector::run(
     return gelu_mul_cuda(parts[0].contiguous(), parts[1].contiguous());
 }
 
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-std::vector<::tyloi::DenseTensor> Projector::run(
-        const NintLinearGroup& group, ::tyloi::DenseTensor x) const {
-    auto shape = x.sizes().vec();
-    std::vector<::tyloi::DenseTensor> parts;
-    auto xf = x.reshape({-1, x.size(-1)});
-    if (group.w.q8_zero && xf.size(0) > 64 &&
-            group.projection_w.size() == group.outs.size()) {
-        for (const auto& weight : group.projection_w) check_device(weight, xf);
-        parts.reserve(group.projection_w.size());
-        for (const auto & projection : group.projection_w) {
-            parts.push_back(run_nint_linear(
-                profiler_, mmq_, projection, xf));
-        }
-    } else if (!group.split_w.empty()) {
-        for (const auto& weight : group.split_w) check_device(weight, xf);
-        parts.reserve(group.outs.size());
-        std::vector<int> shared_groups;
-        if(serial_ && ::tyloi::cuda::options::nint_group_quantize().value_or(true) &&
-                mmq_.mode==KlMmqMode::Default && xf.is_contiguous() &&
-                xf.size(0)>=1 && xf.size(0)<=6 &&
-                (xf.scalar_type()==::tyloi::kFloat16 || xf.scalar_type()==::tyloi::kFloat32)) {
-            bool compatible=true;
-            for(const auto& weight:group.split_w) {
-                compatible=compatible && !weight.q8_zero && weight.neuron_len==xf.size(1) &&
-                    (weight.gs==24 || weight.gs==28 || weight.gs==48);
-                if(std::find(shared_groups.begin(),shared_groups.end(),weight.gs)==shared_groups.end())
-                    shared_groups.push_back(weight.gs);
-            }
-            if(!compatible || shared_groups.size()<2)shared_groups.clear();
-        }
-        NintInputQuantizationScope prepared(xf,shared_groups);
-        std::vector<::tyloi::DenseTensor> grouped_outputs;
-        const bool parallel =
-            decode_branches(
-                options_.parallel, serial_, xf.size(0)) &&
-            branches_.run(
-                group.split_w.size(),
-                [&](size_t index) {
-                    return run_nint_linear(
-                        profiler_, mmq_, group.split_w[index], xf);
-                },
-                grouped_outputs);
-        for (size_t i = 0; i < group.split_w.size(); ++i) {
-            auto y = parallel
-                ? grouped_outputs[i]
-                : run_nint_linear(
-                      profiler_, mmq_, group.split_w[i], xf);
-            auto ys = y.split_with_sizes(group.split_outs[i], -1);
-            for (auto & p : ys) parts.push_back(p);
-        }
-    } else {
-        check_device(group.w, xf);
-        auto y = run_nint_linear(
-            profiler_, mmq_,
-            group.w, x.reshape({-1, x.size(-1)}));
-        parts = y.split_with_sizes(group.outs, -1);
-    }
-    for (auto & p : parts) {
-        auto s = shape;
-        s.back() = p.size(-1);
-        p = p.reshape(s);
-    }
-    return parts;
-}
-
-::tyloi::DenseTensor Projector::swiglu(
-        const NintLinearGroup& group, ::tyloi::DenseTensor x) const {
-    if (!group.split_w.empty() || group.outs.size() != 2 || group.outs[0] != group.outs[1]) {
-        throw std::runtime_error("NINT SwiGLU fusion requires one packed [gate, up] group");
-    }
-    auto shape = x.sizes().vec();
-    auto y = nint_matmul_swiglu(
-        profiler_, group.w, x.reshape({-1, x.size(-1)}));
-    shape.back() = y.size(-1);
-    return y.reshape(shape);
-}
-
-::tyloi::DenseTensor Projector::geglu(
-        const NintLinearGroup& group, ::tyloi::DenseTensor x) const {
-    if (!group.split_w.empty() || group.outs.size() != 2 || group.outs[0] != group.outs[1]) {
-        throw std::runtime_error("NINT GeGLU fusion requires one packed [gate, up] group");
-    }
-    auto shape = x.sizes().vec();
-    auto y = nint_matmul_geglu(
-        profiler_, group.w, x.reshape({-1, x.size(-1)}));
-    shape.back() = y.size(-1);
-    return y.reshape(shape);
-}
-
-#endif
 
 ::tyloi::DenseTensor embed(const ::tyloi::Tensor& weight, ::tyloi::DenseTensor ids,
         Collectives& copies, CudaProfiler& profiler, int device) {

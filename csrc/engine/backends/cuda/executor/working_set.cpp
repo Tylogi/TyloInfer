@@ -13,20 +13,6 @@
 
 namespace tyloi::cuda {
 namespace {
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-using Key = std::array<std::uintptr_t, 11>;
-Key key(const NintTensor& w) {
-    return {reinterpret_cast<std::uintptr_t>(w.q_packed.data_ptr()),
-        reinterpret_cast<std::uintptr_t>(w.row_q_bits.data_ptr()),
-        reinterpret_cast<std::uintptr_t>(w.row_q_bit_offsets.data_ptr()),
-        reinterpret_cast<std::uintptr_t>(w.sub_scale.data_ptr()),
-        reinterpret_cast<std::uintptr_t>(w.sub_min.data_ptr()),
-        reinterpret_cast<std::uintptr_t>(w.neuron_scale.data_ptr()),
-        reinterpret_cast<std::uintptr_t>(w.neuron_min.data_ptr()),
-        std::uintptr_t(w.neuron_len), std::uintptr_t(w.gs), std::uintptr_t(w.out),
-        std::uintptr_t(w.q_packed.get_device())};
-}
-#endif
 class WorkingSet;
 thread_local WorkingSet* active = nullptr;
 
@@ -54,26 +40,13 @@ public:
             if (event.index >= 0) executor_.stage_layer(static_cast<std::size_t>(event.index));
             layer_ = true;
             mode_ = event.mode;
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-            enabled_ = event.mode == Mode::packed;
-            if (event.mode == Mode::tiled) {
-                const auto option = options::nint_prefill_decode_reuse();
-                enabled_ = !option || *option;
-            }
-#endif
             break;
         }
         case Phase::clear:
             if (!layer_) throw std::logic_error("prefill layer is not active");
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-            decoded_.clear();
-#endif
             break;
         case Phase::end:
             if (!layer_) throw std::logic_error("prefill layer is not active");
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-            decoded_.clear();
-#endif
             layer_ = false;
             enabled_ = false;
             break;
@@ -89,25 +62,12 @@ public:
         return &*row_packet_;
     }
     bool enabled() const noexcept { return layer_ && enabled_; }
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    DenseTensor find(const NintTensor& weight) const {
-        if (!enabled()) return {};
-        const auto found = decoded_.find(key(weight));
-        return found == decoded_.end() ? DenseTensor{} : found->second;
-    }
-    void store(const NintTensor& weight, const DenseTensor& value) {
-        if (enabled()) decoded_.emplace(key(weight), value);
-    }
-#endif
 private:
     Executor& executor_;
     bool layer_ = false;
     bool enabled_ = false;
     tyloi::LayerEvent::Mode mode_ = tyloi::LayerEvent::Mode::single;
     std::optional<gguf::EagerRowPacket> row_packet_;
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    std::map<Key, DenseTensor> decoded_;
-#endif
 };
 }
 
@@ -118,12 +78,4 @@ gguf::EagerRowPacket* eager_gguf_row_packet() {
     return active ? active->row_packet() : nullptr;
 }
 bool decoded_work_active() noexcept { return active && active->enabled(); }
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-DenseTensor decoded_work_find(const NintTensor& weight) {
-    return active ? active->find(weight) : DenseTensor{};
-}
-void decoded_work_store(const NintTensor& weight, const DenseTensor& value) {
-    if (active) active->store(weight, value);
-}
-#endif
 }

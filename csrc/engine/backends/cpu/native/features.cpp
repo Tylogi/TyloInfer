@@ -27,4 +27,36 @@ bool has_avx2() {
     return supported;
 }
 
+bool has_avx2_f16c() {
+    static const bool supported = [] {
+        if (!has_avx2()) return false;
+#if defined(TYLOINFER_CPU_PACKED_AVX2) && defined(_MSC_VER)
+        int leaf[4];
+        __cpuidex(leaf, 1, 0);
+        return (leaf[2] & (1 << 29)) != 0;
+#elif defined(TYLOINFER_CPU_PACKED_AVX2) && (defined(__GNUC__) || defined(__clang__))
+        return static_cast<bool>(__builtin_cpu_supports("f16c"));
+#else
+        return false;
+#endif
+    }();
+    return supported;
+}
+
+bool has_avx2_f16c_fma() {
+    static const bool supported = [] {
+        if (!has_avx2_f16c()) return false;
+#if defined(TYLOINFER_CPU_PACKED_AVX2) && defined(_MSC_VER)
+        int leaf[4];
+        __cpuidex(leaf, 1, 0);
+        return (leaf[2] & (1 << 12)) != 0;
+#elif defined(TYLOINFER_CPU_PACKED_AVX2) && (defined(__GNUC__) || defined(__clang__))
+        return static_cast<bool>(__builtin_cpu_supports("fma"));
+#else
+        return false;
+#endif
+    }();
+    return supported;
+}
+
 } // namespace tyloi::cpu

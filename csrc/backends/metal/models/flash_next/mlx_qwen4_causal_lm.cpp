@@ -325,16 +325,7 @@ float scalar_float(const MfqContainer& model, const std::string& name) {
 MlxMfeWeight moe_weight(
     const MfqContainer& model,
     const std::string& name) {
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    if (model.record(name).dtype != "MFE") {
-        throw std::runtime_error(
-            "Qwen4 routed expert tensor must use MFE: " + name);
-    }
-    const auto mapped = model.map_record(name);
-    return MlxMfeWeight::from_blob(mapped.view());
-#else
-    throw std::runtime_error("Legacy MFQ inference requires a compatibility build");
-#endif
+    throw std::runtime_error("Legacy MFQ tensor formats are no longer supported");
 }
 
 class Qwen4RoutedWeight {
@@ -544,16 +535,7 @@ public:
         const array& expert_ids,
         const array& route_order,
         int block_rows) const {
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-        if (!packed_) {
-            throw std::runtime_error(
-                "dense routed projection has no grouped MMQ plan");
-        }
-        return packed_->build_grouped_mmq_plan(
-            expert_ids, route_order, block_rows);
-    #else
-    throw std::runtime_error("Legacy MFQ inference requires a compatibility build");
-#endif
+    throw std::runtime_error("Legacy MFQ tensor formats are no longer supported");
 }
 
     array routed_matmul_sorted(
@@ -564,22 +546,7 @@ public:
         bool fused_swiglu,
         float swiglu_limit,
         const MlxGroupedMmqPlan* plan) const {
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-        if (!packed_) {
-            throw std::runtime_error(
-                "dense routed projection has no grouped MMQ path");
-        }
-        return packed_->routed_matmul_sorted(
-            input,
-            expert_ids,
-            route_order,
-            input_is_sorted,
-            fused_swiglu,
-            swiglu_limit,
-            plan);
-    #else
-    throw std::runtime_error("Legacy MFQ inference requires a compatibility build");
-#endif
+    throw std::runtime_error("Legacy MFQ tensor formats are no longer supported");
 }
 
     int experts() const noexcept {
@@ -1184,19 +1151,7 @@ public:
     }
 
     std::optional<Qwen4CachedRoute> cached_route() const {
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-        if (!tyloi::mfq_compat_enabled || !mfe_offload_cache_) return std::nullopt;
-        Qwen4CachedRoute route{mfe_offload_cache_, {}, std::nullopt};
-        for (const auto& name : {gate_name_, up_name_.value_or(down_name_), down_name_}) {
-            if (route.projections.size() == 2 && !up_name_) break;
-            auto projection = mfe_offload_cache_->cached_projection(name);
-            if (!projection) return std::nullopt;
-            route.projections.push_back(std::move(projection));
-        }
-        return route;
-    #else
     return std::nullopt;
-#endif
 }
 
     array operator()(
@@ -1306,200 +1261,6 @@ public:
                 static_cast<std::size_t>(tokens)
                     * static_cast<std::size_t>(routes.ids.shape(1)),
                 "Qwen4 routed row count");
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-            if (prefetched != nullptr) {
-                if (!ssd_expert_cache_ ||
-                    prefetched->layer() != expert_cache_layer_) {
-                    throw std::invalid_argument(
-                        "Qwen4 SSD prefetch layer mismatch");
-                }
-                const auto& weights = prefetched->wait();
-                auto intermediate = weights.gate_up.swiglu(
-                    source, routes.ids, 0.0f);
-                if (tyloi::profiling::active()) {
-                    tyloi::metal::profile_eval(
-                        "qwen4.moe.routed_gate_up",
-                        intermediate);
-                }
-                auto output = tokens <= 6
-                    ? weights.down.combine(
-                          intermediate,
-                          routes.ids,
-                          routes.weights)
-                    : weights.down(intermediate, routes.ids);
-                routed_is_reduced = tokens <= 6;
-                if (tyloi::profiling::active()) {
-                    tyloi::metal::profile_eval(
-                        "qwen4.moe.routed_down", output);
-                }
-                return output;
-            }
-            if (tyloi::mfq_compat_enabled && ssd_expert_cache_) {
-                auto prepared = ssd_expert_cache_->prepare_routes(
-                    expert_cache_layer_, routes.ids);
-                auto intermediate =
-                    prepared.weights().gate_up.swiglu(
-                        source, prepared.expert_ids(), 0.0f);
-                if (tyloi::profiling::active()) {
-                    tyloi::metal::profile_eval(
-                        "qwen4.moe.routed_gate_up",
-                        intermediate);
-                }
-                auto output = tokens <= 6
-                    ? prepared.weights().down.combine(
-                          intermediate,
-                          prepared.expert_ids(),
-                          routes.weights)
-                    : prepared.weights().down(
-                          intermediate, prepared.expert_ids());
-                routed_is_reduced = tokens <= 6;
-                if (tyloi::profiling::active()) {
-                    tyloi::metal::profile_eval(
-                        "qwen4.moe.routed_down", output);
-                }
-                return output;
-            }
-            if (tyloi::mfq_compat_enabled && mfe_offload_cache_) {
-                if (tokens == 1 && !tyloi::profiling::active()) {
-                    auto local_route = deferred_route ? std::nullopt : cached_route();
-                    auto* cached = deferred_route ? deferred_route : local_route ? &*local_route : nullptr;
-                    if (cached) {
-                        auto output = cached_mfe(*cached, source, routes.ids);
-                        if (deferred_route) return output;
-                        mlx::core::async_eval({output});
-                        if (cached->resolve()) return output;
-                    }
-                }
-                auto global_ids = mlx::core::contiguous(
-                    mlx::core::astype(routes.ids, mlx::core::int32));
-                global_ids.eval();
-                std::vector<std::int32_t> active;
-                active.reserve(static_cast<std::size_t>(global_ids.size()));
-                std::vector<std::uint32_t> seen(
-                    static_cast<std::size_t>(config_.num_experts), 0);
-                const auto* ids = global_ids.data<std::int32_t>();
-                for (std::size_t index = 0; index < global_ids.size(); ++index) {
-                    const auto expert = ids[index];
-                    if (expert < 0 || expert >= config_.num_experts) {
-                        throw std::runtime_error(
-                            "Qwen4 routed expert ID is out of range");
-                    }
-                    if (seen[static_cast<std::size_t>(expert)] == 0) {
-                        active.push_back(expert);
-                    }
-                    ++seen[static_cast<std::size_t>(expert)];
-                }
-                if (tokens > 6 && !batched_decode) {
-                    std::vector<std::string> names{gate_name_, down_name_};
-                    if (up_name_) names.push_back(*up_name_);
-                    if (auto layer = mfe_offload_cache_->layer_mfe(names, active)) {
-                        auto intermediate = up_name_
-                            ? (*layer)[0].routed_swiglu_pair((*layer)[2], source, global_ids)
-                            : (*layer)[0].routed_swiglu(source, global_ids);
-                        auto output = (*layer)[1].routed_matmul(intermediate, global_ids);
-                        mfe_offload_cache_->retain_until_drain(std::move(*layer), {output});
-                        return output;
-                    }
-                }
-                std::vector<std::int32_t> global_to_local(
-                    static_cast<std::size_t>(config_.num_experts), -1);
-                for (std::size_t local = 0; local < active.size(); ++local) {
-                    global_to_local[static_cast<std::size_t>(active[local])] =
-                        static_cast<std::int32_t>(local);
-                }
-                std::vector<std::int32_t> local_routes(global_ids.size());
-                for (std::size_t index = 0; index < local_routes.size(); ++index)
-                    local_routes[index] = global_to_local[ids[index]];
-                auto local_ids = array(local_routes.begin(), global_ids.shape(), mlx::core::int32);
-                std::vector<std::uint32_t> activation_counts;
-                activation_counts.reserve(active.size());
-                for (const auto expert : active) activation_counts.push_back(seen[expert]);
-                std::optional<array> groups;
-                if (tokens > 1 && (tokens <= 6 || (batched_decode && tokens <= 24))) {
-                    groups = moe_route_groups_host(local_routes, tokens, global_ids.shape(1));
-                }
-                const auto* local_groups = groups ? &*groups : nullptr;
-                std::optional<MlxMfeWeight> up;
-                const bool prefill_scan = tokens > 6 && !batched_decode;
-                auto gate = [&] {
-                    if (!up_name_) return mfe_offload_cache_->grouped_mfe(gate_name_, active, activation_counts, prefill_scan);
-                    const std::array names{gate_name_, *up_name_};
-                    auto weights = mfe_offload_cache_->grouped_mfe(names, active, activation_counts, prefill_scan);
-                    up.emplace(std::move(weights[1]));
-                    return std::move(weights[0]);
-                }();
-                std::optional<array> sorted_routes;
-                std::optional<MlxGroupedMmqPlan> gate_plan;
-                if (prefill_scan && tokens >= 32 && gate.supports_grouped_mmq()
-                    && (!up || up->supports_grouped_mmq())) {
-                    sorted_routes = mlx::core::contiguous(mlx::core::astype(
-                        mlx::core::argsort(mlx::core::reshape(local_ids, Shape{route_count})), mlx::core::int32));
-                    gate_plan = gate.build_grouped_mmq_plan(local_ids, *sorted_routes,
-                        gate.recommended_grouped_mmq_block_rows(route_count, !up));
-                }
-                auto intermediate = [&]() {
-                    if (sorted_routes) {
-                        auto result = gate.routed_matmul_sorted(source, local_ids,
-                            *sorted_routes, false, !up, 0.0f, &*gate_plan);
-                        if (!up) return result;
-                        const int rows = up->recommended_grouped_mmq_block_rows(route_count, false);
-                        const auto plan = rows == gate_plan->block_rows ? *gate_plan
-                            : up->build_grouped_mmq_plan(local_ids, *sorted_routes, rows);
-                        return moe_swiglu_pair(std::move(result), up->routed_matmul_sorted(
-                            source, local_ids, *sorted_routes, false, false, 0.0f, &plan));
-                    }
-                    if (up) {
-                        return gate.routed_swiglu_pair(
-                            *up, source, local_ids, 0.0f, local_groups);
-                    }
-                    return gate.routed_swiglu(source, local_ids, 0.0f, local_groups);
-                }();
-                if (tyloi::profiling::active()) {
-                    tyloi::metal::profile_eval(
-                        "qwen4.moe.routed_gate_up", intermediate);
-                }
-                std::vector<MlxMfeWeight> gate_up_weights;
-                gate_up_weights.push_back(std::move(gate));
-                if (up) gate_up_weights.push_back(std::move(*up));
-                mfe_offload_cache_->retain_until_drain(std::move(gate_up_weights), {intermediate});
-                if ((tokens <= 6 || batched_decode || sorted_routes) && !tyloi::profiling::active())
-                    mlx::core::async_eval({intermediate});
-                auto down = mfe_offload_cache_->grouped_mfe(
-                    down_name_, active, activation_counts, prefill_scan);
-                if (sorted_routes && down.supports_grouped_mmq()) {
-                    const int rows = down.recommended_grouped_mmq_block_rows(route_count, false);
-                    const auto plan = rows == gate_plan->block_rows ? *gate_plan
-                        : down.build_grouped_mmq_plan(local_ids, *sorted_routes, rows);
-                    auto output = down.routed_matmul_sorted(intermediate, local_ids,
-                        *sorted_routes, true, false, 0.0f, &plan);
-                    if (tyloi::profiling::active())
-                        tyloi::metal::profile_eval("qwen4.moe.routed_down", output);
-                    auto result = mlx::core::reshape(mlx::core::take(output,
-                        moe_inverse_permutation(*sorted_routes), 0),
-                        Shape{tokens, global_ids.shape(1), down.out_per_expert()});
-                    mfe_offload_cache_->retain_until_drain({std::move(down)}, {result});
-                    return result;
-                }
-                if (sorted_routes) intermediate = mlx::core::reshape(mlx::core::take(
-                    intermediate, moe_inverse_permutation(*sorted_routes), 0),
-                    Shape{tokens, global_ids.shape(1), down.neuron_len()});
-                const bool combine_routes = tokens <= 6 &&
-                    down.supports_fused_routed_reduce(local_groups);
-                auto output = combine_routes
-                    ? down.routed_matmul_reduce(
-                          intermediate,
-                          local_ids,
-                          routes.weights, local_groups)
-                    : down.routed_matmul(intermediate, local_ids, local_groups);
-                routed_is_reduced = combine_routes;
-                if (tyloi::profiling::active()) {
-                    tyloi::metal::profile_eval(
-                        "qwen4.moe.routed_down", output);
-                }
-                mfe_offload_cache_->retain_until_drain({std::move(down)}, {output});
-                return output;
-            }
-#endif
             if (tyloi::mfq_compat_enabled && tokens >= 32
                 && gate_up_->supports_grouped_mmq()
                 && down_->supports_grouped_mmq()) {

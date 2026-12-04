@@ -1,7 +1,8 @@
 #pragma once
 
+template<class Id>
 __global__ void tq_prepare_resident_indexed_kernel(const TrellisProjectionView* gate,const TrellisProjectionView* up,
-        const TrellisProjectionView* down,const int64_t* ids,TrellisIndexedProjectionJob* gate_up,
+        const TrellisProjectionView* down,const Id* ids,TrellisIndexedProjectionJob* gate_up,
         TrellisIndexedProjectionJob* output_jobs,int slots,int routes,int experts,int input,int hidden,int output,int tile,
         const std::uint8_t* ready,const std::uint64_t* admission_ready) {
     const auto slot=int64_t(blockIdx.x)*blockDim.x+threadIdx.x;
@@ -25,20 +26,34 @@ __global__ void tq_prepare_resident_indexed_kernel(const TrellisProjectionView* 
     gate_up[slot]=g;output_jobs[slot]=d;
 }
 
-extern "C" int mfq_tq_prepare_resident_indexed(const TrellisProjectionView* gate,const TrellisProjectionView* up,
-        const TrellisProjectionView* down,const int64_t* ids,TrellisIndexedProjectionJob* gate_up,
+extern "C" int mfq_tq_prepare_resident_indexed_native(const TrellisProjectionView* gate,const TrellisProjectionView* up,
+        const TrellisProjectionView* down,const void* ids,int id_bytes,TrellisIndexedProjectionJob* gate_up,
         TrellisIndexedProjectionJob* output_jobs,int slots,int routes,int experts,int input,int hidden,int output,
         int tile,cudaStream_t stream,const std::uint8_t* ready,const std::uint64_t* admission_ready) {
     if(!gate || !up || !down || !ids || !gate_up || !output_jobs || gate_up==output_jobs ||
         slots<1 || routes<1 || slots%routes || experts<1 || input<1 || hidden<1 || output<1 || tile<1 || tile>4)
         return -1;
-    tq_prepare_resident_indexed_kernel<<<(uint64_t(slots)+127)/128,128,0,stream>>>(gate,up,down,ids,
-        gate_up,output_jobs,slots,routes,experts,input,hidden,output,tile,ready,admission_ready);
+    const auto launch = [&]<class Id>() {
+        tq_prepare_resident_indexed_kernel<Id><<<(uint64_t(slots)+127)/128,128,0,stream>>>(gate,up,down,
+            static_cast<const Id*>(ids),gate_up,output_jobs,slots,routes,experts,input,hidden,output,tile,ready,admission_ready);
+    };
+    if(id_bytes==sizeof(std::int32_t))launch.template operator()<std::int32_t>();
+    else if(id_bytes==sizeof(std::int64_t))launch.template operator()<std::int64_t>();
+    else return -1;
     return int(cudaGetLastError());
 }
 
+extern "C" int mfq_tq_prepare_resident_indexed(const TrellisProjectionView* gate,const TrellisProjectionView* up,
+        const TrellisProjectionView* down,const int64_t* ids,TrellisIndexedProjectionJob* gate_up,
+        TrellisIndexedProjectionJob* output_jobs,int slots,int routes,int experts,int input,int hidden,int output,
+        int tile,cudaStream_t stream,const std::uint8_t* ready,const std::uint64_t* admission_ready) {
+    return mfq_tq_prepare_resident_indexed_native(gate,up,down,ids,sizeof(*ids),gate_up,output_jobs,
+        slots,routes,experts,input,hidden,output,tile,stream,ready,admission_ready);
+}
+
+template<class Id>
 __global__ void tq_snapshot_resident_slots(const TrellisProjectionView* gate,const TrellisProjectionView* up,
-        const TrellisProjectionView* down,const uint8_t* ready,const int64_t* ids,TrellisProjectionView* selected,
+        const TrellisProjectionView* down,const uint8_t* ready,const Id* ids,TrellisProjectionView* selected,
         int routes,int experts,const std::uint64_t* admission_ready) {
     for(int slot=threadIdx.x;slot<routes;slot+=blockDim.x) {
         const auto expert=ids[slot];
@@ -51,12 +66,25 @@ __global__ void tq_snapshot_resident_slots(const TrellisProjectionView* gate,con
     }
 }
 
+extern "C" int mfq_tq_snapshot_resident_slots_native(const TrellisProjectionView* gate,const TrellisProjectionView* up,
+        const TrellisProjectionView* down,const uint8_t* ready,const void* ids,int id_bytes,TrellisProjectionView* slots,
+        int routes,int experts,cudaStream_t stream,const std::uint64_t* admission_ready) {
+    if(!gate || !up || !down || !ready || !ids || !slots || routes<1 || routes>65535 || experts<1)return -1;
+    const auto launch = [&]<class Id>() {
+        tq_snapshot_resident_slots<Id><<<1,128,0,stream>>>(gate,up,down,ready,
+            static_cast<const Id*>(ids),slots,routes,experts,admission_ready);
+    };
+    if(id_bytes==sizeof(std::int32_t))launch.template operator()<std::int32_t>();
+    else if(id_bytes==sizeof(std::int64_t))launch.template operator()<std::int64_t>();
+    else return -1;
+    return int(cudaGetLastError());
+}
+
 extern "C" int mfq_tq_snapshot_resident_slots(const TrellisProjectionView* gate,const TrellisProjectionView* up,
         const TrellisProjectionView* down,const uint8_t* ready,const int64_t* ids,TrellisProjectionView* slots,
         int routes,int experts,cudaStream_t stream,const std::uint64_t* admission_ready) {
-    if(!gate || !up || !down || !ready || !ids || !slots || routes<1 || routes>65535 || experts<1)return -1;
-    tq_snapshot_resident_slots<<<1,128,0,stream>>>(gate,up,down,ready,ids,slots,routes,experts,admission_ready);
-    return int(cudaGetLastError());
+    return mfq_tq_snapshot_resident_slots_native(gate,up,down,ready,ids,sizeof(*ids),slots,
+        routes,experts,stream,admission_ready);
 }
 
 template<int DT,bool SlotViews=false>

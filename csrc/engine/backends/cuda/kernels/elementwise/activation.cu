@@ -6,6 +6,7 @@
 #include <cuda_runtime.h>
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <stdexcept>
 #include <type_traits>
@@ -41,6 +42,36 @@ template <typename T>
 __device__ __forceinline__ T activation_from_float(float value) {
     if constexpr (std::is_same_v<T, half>) return __float2half_rn(value);
     else return static_cast<T>(value);
+}
+
+template<class T>
+__global__ void gated_input_kernel(const T* input, const T* gate, T* output,
+        std::int64_t count, bool silu) {
+    for (auto i = std::int64_t(blockIdx.x) * blockDim.x + threadIdx.x; i < count;
+         i += std::int64_t(gridDim.x) * blockDim.x) {
+        const auto value = activation_as_float(gate[i]);
+        const auto activated = activation_from_float<T>((silu ? value : 1.f) / (1.f + expf(-value)));
+        output[i] = activation_from_float<T>(__fmul_rn(activation_as_float(activated), activation_as_float(input[i])));
+    }
+}
+
+template<class T, bool Clipped>
+__global__ void staged_swiglu_kernel(const T* gate, const T* up,
+        std::conditional_t<Clipped, half, T>* output, std::int64_t count, float limit) {
+    for (auto i = std::int64_t(blockIdx.x) * blockDim.x + threadIdx.x; i < count;
+         i += std::int64_t(blockDim.x) * gridDim.x) {
+        float g = activation_as_float(gate[i]), u = activation_as_float(up[i]);
+        if constexpr (Clipped) {
+            g = fminf(g, limit);
+            u = fminf(limit, fmaxf(-limit, u));
+            const float sigmoid = 1.f / (1.f + expf(-g));
+            output[i] = __float2half_rn(__fmul_rn(__fmul_rn(g, sigmoid), u));
+        } else {
+            const auto sigmoid = activation_from_float<T>(1.f / (1.f + expf(-g)));
+            const auto activated = activation_from_float<T>(__fmul_rn(g, activation_as_float(sigmoid)));
+            output[i] = activation_from_float<T>(__fmul_rn(activation_as_float(activated), u));
+        }
+    }
 }
 
 __global__ void silu_mul_f32_kernel(
@@ -199,6 +230,44 @@ __global__ void linear_gate_beta_kernel(
 }
 
 namespace tyloi::cuda::activation_raw {
+void staged_swiglu(const void* gate, const void* up, Type type, std::int64_t count,
+        bool clipped, float limit, void* output, cudaStream_t stream) {
+    if (count < 0 || (count && (!gate || !up || !output)) || !std::isfinite(limit) || limit < 0)
+        throw std::invalid_argument("Invalid staged SwiGLU operands");
+    if (!count) return;
+    const auto blocks = unsigned(std::min<std::int64_t>(65535, (count - 1) / 256 + 1));
+    const auto launch = [&]<class T>() {
+        if (clipped)
+            staged_swiglu_kernel<T, true><<<blocks, 256, 0, stream>>>(
+                static_cast<const T*>(gate), static_cast<const T*>(up), static_cast<half*>(output), count, limit);
+        else
+            staged_swiglu_kernel<T, false><<<blocks, 256, 0, stream>>>(
+                static_cast<const T*>(gate), static_cast<const T*>(up), static_cast<T*>(output), count, limit);
+    };
+    if (type == Type::f16) launch.template operator()<half>();
+    else if (type == Type::f32) launch.template operator()<float>();
+    else if (type == Type::bf16) launch.template operator()<__nv_bfloat16>();
+    else throw std::invalid_argument("staged SwiGLU dtype must be f32, f16, or bf16");
+    const auto status = cudaGetLastError();
+    if (status != cudaSuccess) throw std::runtime_error(cudaGetErrorString(status));
+}
+
+void gated_input(const void* input, const void* gate, bool fp16, std::int64_t count,
+        bool silu, void* output, cudaStream_t stream) {
+    if (count < 0 || (count && (!input || !gate || !output)))
+        throw std::invalid_argument("Invalid materialized gate operands");
+    if (!count) return;
+    const auto blocks = unsigned(std::min<std::int64_t>(65535, (count - 1) / 256 + 1));
+    if (fp16)
+        gated_input_kernel<<<blocks, 256, 0, stream>>>(static_cast<const half*>(input),
+            static_cast<const half*>(gate), static_cast<half*>(output), count, silu);
+    else
+        gated_input_kernel<<<blocks, 256, 0, stream>>>(static_cast<const float*>(input),
+            static_cast<const float*>(gate), static_cast<float*>(output), count, silu);
+    const auto status = cudaGetLastError();
+    if (status != cudaSuccess) throw std::runtime_error(cudaGetErrorString(status));
+}
+
 void silu_mul(const void* gate, const void* up, void* output, std::size_t n, Type type, cudaStream_t stream) {
     if (!n) return;
     constexpr int block = 256;

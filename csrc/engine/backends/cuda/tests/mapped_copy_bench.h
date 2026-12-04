@@ -1,6 +1,6 @@
 #pragma once
-#include "env.h"
-#include "kernels/moe/pipeline.h"
+#include "engine/backends/cuda/native/env.h"
+#include "engine/backends/cuda/kernels/moe/pipeline.h"
 
 static void benchmark_mapped_copy(bool timings=true,bool pinned_source=false) {
     namespace tb=tyloi::cuda;

@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <queue>
 #include <stdexcept>
 #include <vector>
@@ -59,6 +60,40 @@ inline std::size_t ram_kv_reclaim_bytes(std::size_t system_free,
     const auto maximum=std::numeric_limits<std::size_t>::max();
     const auto needed=extra>maximum-reserve ? maximum : extra+reserve;
     return needed>system_free ? needed-system_free : 0;
+}
+
+// All layers on one execution stream share the physical pool. Workspace is
+// free capacity promised to pending work; pinned allocation overhead is paid
+// once before dividing the remaining payload budget among active layers.
+inline std::size_t ram_kv_shared_budget(std::size_t system_free,
+        std::size_t physical,std::size_t logical,std::size_t count,
+        std::size_t workspace,std::optional<std::size_t> limit={}) {
+    auto total=ram_kv_budget(system_free-std::min(system_free,workspace),physical);
+    if(limit)total=std::min(total,*limit);
+    const auto overhead=physical-std::min(physical,logical);
+    return count && total>overhead?(total-overhead)/count:0;
+}
+
+// Exact inverse of the shared budget, with the same workspace, allocation
+// overhead and explicit total cap. No solution means that reclaiming other
+// owners cannot make this target fit; do not evict experts for such a target.
+inline std::optional<std::size_t> ram_kv_shared_reclaim_bytes(std::size_t system_free,
+        std::size_t physical,std::size_t logical,std::size_t count,
+        std::size_t workspace,std::size_t per_cache,std::optional<std::size_t> limit={}) {
+    if(!per_cache)return 0;
+    const auto maximum=std::numeric_limits<std::size_t>::max();
+    const auto overhead=physical-std::min(physical,logical);
+    if(!count || per_cache>(maximum-overhead)/count)return std::nullopt;
+    const auto target=per_cache*count+overhead;
+    if(limit && target>*limit)return std::nullopt;
+    const auto reserve=target/4+(target%4!=0);
+    if(target>maximum-reserve)return std::nullopt;
+    const auto pool=target+reserve;
+    if(pool<=physical)return 0;
+    const auto extra=pool-physical;
+    if(workspace>maximum-extra)return std::nullopt;
+    const auto free=workspace+extra;
+    return free>system_free?free-system_free:0;
 }
 
 inline long double ram_batch_tail_bytes(std::size_t blocks,const std::array<long double,3>& b,

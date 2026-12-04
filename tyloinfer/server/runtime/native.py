@@ -189,9 +189,9 @@ def native_gguf_companion_arguments(model: str | Path, companions: list[str], ba
         try:
             path = Path(value).expanduser().resolve(strict=True)
             if path.is_dir():
-                if not any(item.is_file() and item.suffix.lower() in {".safetensors", ".tq", ".mfq"} for item in path.iterdir()):
+                if not any(item.is_file() and item.suffix.lower() in {".safetensors", ".tq"} for item in path.iterdir()):
                     raise ValueError("The Engram folder contains no supported table files")
-            elif path.is_file() and path.suffix.lower() in {".tq", ".mfq"}:
+            elif path.is_file() and path.suffix.lower() == ".tq":
                 pass
             elif is_gguf_path(path) and gguf_is_table_component(path):
                 path = gguf_part_paths(path)[0]

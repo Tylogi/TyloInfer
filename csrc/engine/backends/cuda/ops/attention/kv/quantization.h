@@ -24,6 +24,10 @@ struct QuantizedKvPages {
     int page_size = 0, pages_per_chunk = 0, heads = 0;
     bool enabled() const noexcept { return page_size > 0; }
 };
+// Materialize one visible prefix for a dense attention operator. The page table
+// and packed cache remain unchanged; key and value bit widths may differ.
+DenseTensor cuda_kv_decode_paged(const QuantizedKvPages&, int batch, int length,
+    int dimension, int bits, bool value, ScalarType dtype = kFloat16);
 void cuda_kv_write_paged(const QuantizedKvPages&, const ::tyloi::DenseTensor& keys,
     const ::tyloi::DenseTensor& values, const ::tyloi::DenseTensor& positions);
 // Query [B,H,T,D], packed caches [B,KVH,L,P], selected [B,T,N] or empty for dense.

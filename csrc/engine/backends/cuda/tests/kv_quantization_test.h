@@ -27,7 +27,7 @@ using namespace tyloi;
     }
     for(double bits:{2.,2.5,3.,3.5,4.,6.,8.})for(int d:{8,64,128,256,384,512}) {
         constexpr int b=2,h=6,kh=2,t=3,length=513;
-        KvQuantization quant{bits};
+        tyloi::state::KvQuantization quant{bits};
         auto q=data({b,h,t,d},23,.5f).to(tyloi::kFloat32);
         auto k=data({b,kh,length,d},27,.5f).to(tyloi::kFloat32);
         auto v=data({b,kh,length,d},33,.5f).to(tyloi::kFloat32);

@@ -2,9 +2,6 @@
 
 #include "engine/backends/cuda/ops/projection/fp8_sq/tensor.h"
 #include "engine/backends/cuda/ops/projection/mx/tensor.h"
-#include "engine/backends/cuda/ops/projection/mxfp4_sq/tensor.h"
-#include "engine/backends/cuda/ops/projection/nint/tensor.h"
-#include "engine/backends/cuda/ops/projection/vq/tensor.h"
 #include "engine/backends/cuda/ops/projection/tq/tensor.h"
 #include "engine/weights/encoding/format_features.h"
 #include "engine/weights/encoding/tq/tensor.h"
@@ -35,19 +32,7 @@ struct QuantLinearGroup;
 class TqExec;
 namespace tyloi::cuda { class Collectives; }
 namespace tyloi::cuda::gguf { struct GgufPrefillProduct; }
-namespace tyloi::cuda {
-gguf::GgufPrefillProduct mfq_prefill_product(const Tensor& weight, const DenseTensor& input,
-    const DenseTensor& input_exponents = {});
-}
 
-::tyloi::DenseTensor run_nint_linear(
-    CudaProfiler& profiler, KlMmqState& kl_mmq,
-    const tyloi::NintTensor& weight, ::tyloi::DenseTensor input,
-    MfqOptional<::tyloi::DenseTensor> gate = mfq_nullopt, InputGateMode mode = InputGateMode::None);
-::tyloi::DenseTensor run_nvq_linear(
-    CudaProfiler& profiler, KlMmqState& kl_mmq,
-    const tyloi::NvqTensor& weight, ::tyloi::DenseTensor input,
-    MfqOptional<::tyloi::DenseTensor> gate = mfq_nullopt, InputGateMode mode = InputGateMode::None);
 
 ::tyloi::DenseTensor run_quant_linear_shard(
     CudaProfiler& profiler,
@@ -59,13 +44,6 @@ gguf::GgufPrefillProduct mfq_prefill_product(const Tensor& weight, const DenseTe
     InputGateMode gate_mode = InputGateMode::None);
 
 
-struct NintLinearGroup {
-    tyloi::NintTensor w;
-    std::vector<tyloi::NintTensor> projection_w;
-    std::vector<tyloi::NintTensor> split_w;
-    std::vector<std::vector<int64_t>> split_outs;
-    std::vector<int64_t> outs;
-};
 
 // Reads the concrete representation a projection was prepared with, and
 // rejects a weight that is not one.
@@ -103,10 +81,7 @@ bool tensor_parallel_output_projections_compatible(
     const std::vector<::tyloi::Tensor>& projections);
 
 struct QuantLinearGroup {
-    bool nint_grouped = false;
-    bool nvq_prefix2 = false;
     bool decode_branch_parallel = true;
-    NintLinearGroup nint;
     TqProjectionGroup tq;
     std::vector<::tyloi::Tensor> layers;
     std::vector<int64_t> outs;
@@ -126,30 +101,13 @@ struct QuantLinearGroup {
 
 void check_projection(const QuantLinearGroup& group, const ::tyloi::DenseTensor& input);
 
-::tyloi::DenseTensor nint_kld(
-    CudaProfiler& profiler, KlMmqState& mmq, const ::tyloi::Tensor& weight,
-    ::tyloi::DenseTensor input, ::tyloi::DenseTensor gate, InputGateMode mode);
 
 ::tyloi::DenseTensor quant_embedding_lookup(
     const ::tyloi::Tensor& weight, ::tyloi::DenseTensor token_ids);
 
-::tyloi::DenseTensor nvq_ffn_swiglu_down(
-    CudaProfiler& profiler,
-    const tyloi::NvqTensor& gate,
-    const tyloi::NvqTensor& up,
-    const tyloi::NvqTensor& down,
-    ::tyloi::DenseTensor input,
-    MfqOptional<::tyloi::DenseTensor> residual = mfq_nullopt);
 
-bool nvq_fused_residual_format(std::int64_t kernel_format);
 
-::tyloi::DenseTensor nint_matmul_groupwise_u8(
-    CudaProfiler& profiler,
-    const tyloi::NintTensor& weight,
-    ::tyloi::DenseTensor input,
-    std::int64_t groups);
 
-::tyloi::DenseTensor dequant_nint_dense_f32(const tyloi::NintTensor& weight);
 
 ::tyloi::DenseTensor quant_linear_reference_weight(
     const ::tyloi::Tensor& linear);

@@ -1,17 +1,21 @@
 #pragma once
 
 #include "components/error.h"
+#include "engine/backends/cpu/native/host_copy.h"
 #include "engine/backends/cuda/executor/graph/registry.h"
 #include "engine/backends/cuda/executor/options.h"
 #include "engine/backends/cuda/native/device.h"
 #include "engine/backends/cuda/native/resident_allocations.h"
 #include "engine/memory/host.h"
+#include "engine/memory/operation_timing.h"
 #include "engine/weights/moe/host/arena.h"
 
 #include <algorithm>
 #include <atomic>
 #include <cstring>
 #include <map>
+#include <new>
+#include <optional>
 #include <type_traits>
 #include <unordered_map>
 #include <vector>
@@ -36,6 +40,8 @@ inline std::size_t routed_startup_host_room(std::size_t process_limit) {
 struct RoutedStartupHostSpace {
     std::size_t available;
     std::size_t reserve_shortfall;
+    // A reclamation quote, never space available for a new allocation.
+    std::optional<std::size_t> reclaimable_backing;
 };
 
 inline RoutedStartupHostSpace routed_startup_host_space(std::size_t logical, std::size_t process_limit) {
@@ -48,15 +54,44 @@ inline std::size_t routed_host_cache_budget(std::size_t configured, std::size_t 
     return configured ? configured : routed_startup_host_room(process_limit);
 }
 
-// Scratch uploads hold their sources until DMA completes. A short-lived
-// prefill source can use free RAM without displacing decode sources.
-inline bool use_temporary_prefill_source(bool scratch_upload, std::size_t bytes, std::size_t process_limit) {
-    return scratch_upload && bytes <= routed_host_headroom(process_limit);
-}
-
 // Caller serializes allocation and trimming. Each block retains its backing
 // independently until the last transfer using it has completed.
 class RoutedPinnedHost {
+    using Block = MoePinnedExpertArena::Block;
+
+    template<class Cache, class IdleBlock, class Eligible>
+    auto idle_arenas(const Cache& cache, IdleBlock idle_block, Eligible eligible) const {
+        using Key = std::remove_cvref_t<decltype(cache.entries().begin()->first)>;
+        struct Image { Key key; const Block* block; };
+        struct Victim {
+            MoePinnedExpertArena* arena;
+            std::size_t used;
+            std::vector<Image> images;
+        };
+        std::unordered_map<const void*, Victim> by_allocation;
+        for (const auto& arena : arenas_)
+            if (eligible(*arena))
+                by_allocation.emplace(arena->allocation_id(), Victim{arena.get(), arena->used_bytes(), {}});
+        std::vector<Victim> victims;
+        if (by_allocation.empty()) return victims;
+        for (const auto& [key, entry] : cache.entries())
+            if (const auto* block = idle_block(entry.value))
+                if (const auto found = by_allocation.find(block->allocation_id()); found != by_allocation.end())
+                    found->second.images.push_back({key, block});
+
+        for (const auto& arena : arenas_) {
+            const auto found = by_allocation.find(arena->allocation_id());
+            if (found == by_allocation.end()) continue;
+            auto& victim = found->second;
+            std::size_t accounted = 0;
+            for (const auto& image : victim.images) accounted += image.block->bytes();
+            if (victim.used == accounted && accounted)
+                victims.push_back(std::move(victim));
+        }
+        std::stable_sort(victims.begin(), victims.end(), [](const auto& a, const auto& b) { return a.used < b.used; });
+        return victims;
+    }
+
 public:
     std::size_t startup_room(int device, std::size_t budget, std::size_t process_limit,
             std::size_t host_reserve = routed_host_reserve) const {
@@ -98,7 +133,7 @@ public:
 
     std::shared_ptr<MoePinnedExpertArena::Block> repin(const void* data, std::size_t bytes) {
         auto block = reuse(bytes);
-        if (block) std::memcpy(block->data(), data, bytes);
+        if (block) copy_host_range({block->data(), data, bytes});
         return block;
     }
 
@@ -113,42 +148,15 @@ public:
     // any cache entry. A backing with live readers remains unchanged.
     template<class Cache, class IdleBlock, class Replace>
     std::size_t compact(std::size_t target, Cache& cache, IdleBlock idle_block, Replace replace) {
+        const engine::memory_timing::Scope timing(engine::memory_timing::Operation::host_compact);
         if (!target || arenas_.size() < 2) return 0;
         auto registration = cuda::try_host_registration();
         if (!registration.owns_lock()) return 0;
         auto released = trim_empty(target);
         if (released >= target || arenas_.size() < 2) return released;
 
-        using Key = std::remove_cvref_t<decltype(cache.entries().begin()->first)>;
-        using Block = MoePinnedExpertArena::Block;
-        struct Image { Key key; const Block* block; };
-        struct Victim {
-            MoePinnedExpertArena* arena;
-            std::size_t used;
-            std::vector<Image> images;
-        };
-        std::unordered_map<const void*, Victim> by_allocation;
         const auto free = free_bytes();
-        for (const auto& arena : arenas_)
-            if (arena->bytes() <= free)
-                by_allocation.emplace(arena->allocation_id(), Victim{arena.get(), arena->used_bytes(), {}});
-        if (by_allocation.empty()) return released;
-        for (const auto& [key, entry] : cache.entries())
-            if (const auto* block = idle_block(entry.value))
-                if (const auto found = by_allocation.find(block->allocation_id()); found != by_allocation.end())
-                    found->second.images.push_back({key, block});
-
-        std::vector<Victim> victims;
-        for (const auto& arena : arenas_) {
-            const auto found = by_allocation.find(arena->allocation_id());
-            if (found == by_allocation.end()) continue;
-            auto& victim = found->second;
-            std::size_t accounted = 0;
-            for (const auto& image : victim.images) accounted += image.block->bytes();
-            if (victim.used == accounted && accounted)
-                victims.push_back(std::move(victim));
-        }
-        std::stable_sort(victims.begin(), victims.end(), [](const auto& a, const auto& b) { return a.used < b.used; });
+        auto victims = idle_arenas(cache, idle_block, [free](const auto& arena) { return arena.bytes() <= free; });
 
         for (auto& victim : victims) {
             if (victim.arena->used_bytes() != victim.used) continue;
@@ -182,6 +190,49 @@ public:
         return released;
     }
 
+    // Convert only complete idle arenas. The cache keeps its original images
+    // until all their pageable replacements have been copied successfully.
+    template<class Cache, class IdleBlock, class HasRoom, class CopyPageable>
+    std::size_t demote(std::size_t target, Cache& cache, IdleBlock idle_block,
+            HasRoom has_room, CopyPageable copy_pageable) {
+        const engine::memory_timing::Scope timing(engine::memory_timing::Operation::host_demote);
+        if (!target || arenas_.empty()) return 0;
+        {
+            auto registration = cuda::try_host_registration();
+            if (!registration.owns_lock()) return 0;
+        }
+        using Owner = std::remove_cvref_t<decltype(cache.entries().begin()->second.value)>;
+        const auto victims = idle_arenas(cache, idle_block, [](const auto&) { return true; });
+        std::size_t released = 0;
+        for (const auto& victim : victims) {
+            if (!has_room(victim.used)) break;
+            std::vector<Owner> replacements;
+            try {
+                replacements.reserve(victim.images.size());
+                for (const auto& image : victim.images) {
+                    auto replacement = copy_pageable(cache.at(image.key));
+                    if (!replacement) break;
+                    replacements.push_back(std::move(replacement));
+                }
+            } catch (const std::bad_alloc&) {
+                break;
+            }
+            if (replacements.size() != victim.images.size()) break;
+
+            auto registration = cuda::try_host_registration();
+            if (!registration.owns_lock()) break;
+            if (victim.arena->used_bytes() != victim.used ||
+                    !std::ranges::all_of(victim.images, [&](const auto& image) {
+                        return idle_block(cache.at(image.key)) == image.block;
+                    })) continue;
+            for (std::size_t i = 0; i < replacements.size(); ++i)
+                cache.at(victim.images[i].key) = std::move(replacements[i]);
+            released += trim_empty(target - released);
+            if (released >= target) break;
+        }
+        return released;
+    }
+
     std::size_t reserved_bytes() const noexcept { return reserved_; }
     std::size_t free_bytes() const {
         std::size_t bytes = 0;
@@ -202,12 +253,17 @@ private:
     }
 
     std::shared_ptr<MoePinnedExpertArena::Block> reuse(std::size_t bytes) {
-        if (!bytes) return {};
+        if (!bytes || bytes > SIZE_MAX - 15) return {};
+        const auto aligned = (bytes + 15) & ~std::size_t(15);
         const auto revision = releases_->load(std::memory_order_acquire);
         // An unsuccessful scan remains valid until a lease releases space.
         if (failed_at_ == revision && bytes >= smallest_miss_) return {};
-        for (auto arena = arenas_.rbegin(); arena != arenas_.rend(); ++arena)
+        for (auto arena = arenas_.rbegin(); arena != arenas_.rend(); ++arena) {
+            // A returned tail can invalidate the pool-wide failed probe while
+            // still being too small for this image. Skip unchanged full arenas.
+            if ((*arena)->largest_free_bytes() < aligned) continue;
             if (auto block = (*arena)->allocate(bytes)) return block;
+        }
         if (failed_at_ != revision) smallest_miss_ = bytes;
         else smallest_miss_ = std::min(smallest_miss_, bytes);
         failed_at_ = revision;

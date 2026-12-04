@@ -20,7 +20,6 @@ struct ResidualOptions {
 struct FfnOptions {
     bool small_heterogeneous = true;
     bool delayed_readback = true;
-    bool bundle_prefetch = true;
     bool swiglu_fusion = true;
     bool reduce_fusion = true;
 };

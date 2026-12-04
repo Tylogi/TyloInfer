@@ -22,16 +22,18 @@ class RecurrentCopyBatch {
         const auto x=reinterpret_cast<std::uintptr_t>(a),y=reinterpret_cast<std::uintptr_t>(b);
         return x<=y?y-x<an:x-y<bn;
     }
-    void append(DenseTensor& destination,const DenseTensor& source) {
+    bool append(DenseTensor& destination,const DenseTensor& source) {
         if(!enabled_ || !destination.is_cuda() || !source.is_cuda() ||
                 destination.device()!=source.device() || !destination.is_contiguous() ||
                 !source.is_contiguous() || destination.scalar_type()!=source.scalar_type() ||
-                destination.numel()!=source.numel()) {
-            flush();destination.copy_(source);return;
+                destination.sizes()!=source.sizes()) {
+            flush();
+            return false;
         }
-        if(!source.numel() || destination.data_ptr()==source.data_ptr())return;
+        if(!source.numel() || destination.data_ptr()==source.data_ptr())return true;
         if(overlaps(destination.data_ptr(),destination.nbytes(),source.data_ptr(),source.nbytes())) {
-            flush();destination.copy_(source);return;
+            flush();
+            return false;
         }
         const auto stream = current_stream(destination.get_device());
         if (device_ != destination.get_device() || stream_.stream() != stream.stream()) {
@@ -47,6 +49,7 @@ class RecurrentCopyBatch {
         }
         copies_.push_back({destination.data_ptr(),source.data_ptr(),source.nbytes()});
         owners_.push_back({destination,source});
+        return true;
     }
 public:
     explicit RecurrentCopyBatch(bool enabled=true):previous_(current_) {
@@ -72,12 +75,12 @@ public:
         copies_.clear();owners_.clear();
     }
     std::size_t batched_copies()const{return batched_;}
-    static void copy(DenseTensor& destination,const DenseTensor& source) {
-        if(current_)current_->append(destination,source);else destination.copy_(source);
+    static bool try_copy(DenseTensor& destination,const DenseTensor& source) {
+        return current_ && current_->append(destination,source);
     }
 };
 inline void copy_recurrent_state(DenseTensor& destination,const DenseTensor& source) {
-    RecurrentCopyBatch::copy(destination,source);
+    if (!RecurrentCopyBatch::try_copy(destination, source)) destination.copy_(source);
 }
 
 // Each source is an independent confirmed state. Capturing this operation

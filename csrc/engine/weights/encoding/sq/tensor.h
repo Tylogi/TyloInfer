@@ -30,6 +30,8 @@ public:
     int64_t palettes_offset = 0;
     int64_t symbols_offset = 0;
     int64_t scales_offset = 0;
+    // An expert may begin inside the first retained native scale block.
+    int64_t scale_row_offset = 0;
     int format_version = 0;
     double aggregate_bpw = 0.0;
     double distribution_entropy = 0.0;

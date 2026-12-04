@@ -1,4 +1,5 @@
 #pragma once
+#include "capture_fixture.h"
 #include "engine/backends/cuda/native/env.h"
 
 class GdnColumnsScope {
@@ -12,8 +13,12 @@ public:
     }
     static void set(int columns,const char* key="TYLOINFER_GDN_PREFILL_COLUMNS") {
         const auto value=columns<0?std::string():std::to_string(columns);
-        if(value.empty()?tyloi::cuda::env_clear(key):tyloi::cuda::env_set(key,value.c_str()))
-            throw std::runtime_error("GDN columns option");
+        try {
+            if(value.empty())tyloi::cuda::env_clear(key);
+            else tyloi::cuda::env_set(key,value.c_str());
+        } catch(const std::runtime_error& error) {
+            throw std::runtime_error(std::string("GDN columns option: ")+error.what());
+        }
     }
     ~GdnColumnsScope() {
         if(present_)tyloi::cuda::env_set(key_,previous_.c_str());
@@ -24,7 +29,7 @@ public:
 void gdn_prefill_columns_case() {
     GdnColumnsScope keyhead(0,"TYLOINFER_GDN_PREFILL_KEYHEAD");
     GdnColumnsScope option(0);
-    const auto bits=[](const Tensor& a,const Tensor& b,const char* label) {
+    const auto bits=[](const tyloi::DenseTensor& a,const tyloi::DenseTensor& b,const char* label) {
         auto x=a.cpu().contiguous(),y=b.cpu().contiguous();
         if(x.sizes()!=y.sizes() || std::memcmp(x.data_ptr(),y.data_ptr(),x.numel()*x.element_size()))
             throw std::runtime_error(std::string(label)+" differs");
@@ -48,7 +53,7 @@ void gdn_prefill_columns_case() {
                 auto s=state.clone();
                 return (transposed?gdn_inplace_transposed_cuda:gdn_inplace_cuda)(q,k,v,g,beta,s);
             }
-            MfqOptional<Tensor> input;
+            MfqOptional<tyloi::DenseTensor> input;
             if(initial)input=state;
             return (transposed?gdn_transposed_cuda:gdn_cuda)(q,k,v,g,beta,input);
         };
@@ -101,7 +106,7 @@ void gdn_short_columns_benchmark() {
     GdnColumnsScope option(0);
     constexpr int nk=16,nv=48,width=128,replays=256;
     const auto stream=mfq_current_cuda_stream();auto context=default_context(mfq_current_cuda_device());
-    const auto bits=[](const Tensor& x,const Tensor& y) {
+    const auto bits=[](const tyloi::DenseTensor& x,const tyloi::DenseTensor& y) {
         auto a=x.contiguous().cpu(),b=y.contiguous().cpu();
         if(a.sizes()!=b.sizes() || std::memcmp(a.data_ptr(),b.data_ptr(),a.numel()*a.element_size()))
             throw std::runtime_error("short GDN column output/state differs");
@@ -116,7 +121,7 @@ void gdn_short_columns_benchmark() {
         for(int columns:{0,2,4,-1}) {
             q.copy_(data(q.sizes().vec(),381,.04f).to(tyloi::kFloat32));
             k.copy_(data(k.sizes().vec(),382,.04f).to(tyloi::kFloat32));
-            GdnColumnsScope::set(columns);std::vector<Tensor> result;
+            GdnColumnsScope::set(columns);std::vector<tyloi::DenseTensor> result;
             const auto compute=[&]{result=gdn_transposed_cuda(q,k,v,g,beta,state);};
             compute();bits(result[0],expected[0]);bits(result[1],expected[1]);
             {GraphWarmupScope warmup(context,stream);compute();}
@@ -147,7 +152,7 @@ void gdn_prefill_columns_benchmark() {
         auto g=tb::ones({1,nv,tokens},q.options())*(-.07f),beta=tb::ones({1,nv,tokens},q.options())*.21f;
         auto state=data({1,nv,width,width},384,.03f).to(tyloi::kFloat32);
         for(int columns:{0,2,4}) {
-            GdnColumnsScope::set(columns);std::vector<Tensor> result;
+            GdnColumnsScope::set(columns);std::vector<tyloi::DenseTensor> result;
             for(int i=0;i<3;++i)result=gdn_transposed_cuda(q,k,v,g,beta,state);
             cudaEvent_t begin,end;cudaEventCreate(&begin);cudaEventCreate(&end);
             cudaEventRecord(begin,mfq_current_cuda_stream());

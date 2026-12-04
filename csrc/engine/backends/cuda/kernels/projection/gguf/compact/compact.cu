@@ -315,28 +315,48 @@ __device__ float4 input_four(const T* input, std::int64_t at, bool aligned) {
     }
 }
 
-template<int Bits, int Steps, int Tile, bool ExactTile, class T, class Output>
+template<int Bits, int Steps, int Tile, bool ExactTile, class T, class Output, bool Indexed = false>
 __global__ void project_compact(const std::uint8_t* weights, std::uint64_t stride,
         std::int64_t rows, std::int64_t columns, const T* input, std::int64_t tokens,
-        Output* output, bool aligned) {
+        Output* output, bool aligned, const std::uint64_t* addresses,
+        const std::int64_t* ids, const RouteGroup* groups, std::int64_t experts,
+        std::int64_t routes, bool routed_input, bool preserve_missing) {
     constexpr int Bytes = Bits ? 2 + Bits * Steps / 8 : 28;
     const auto row_tiles = (rows + 3) / 4;
-    const auto token_tiles = ExactTile ? 1 : (tokens + Tile - 1) / Tile;
+    const auto token_tiles = Indexed ? (groups ? std::int64_t(groups[0].count) : tokens * routes)
+        : ExactTile ? 1 : (tokens + Tile - 1) / Tile;
     const int lane = threadIdx.x % 32;
     for (auto token_tile = std::int64_t(blockIdx.y); token_tile < token_tiles; token_tile += gridDim.y)
     for (auto row_tile = std::int64_t(blockIdx.x); row_tile < row_tiles; row_tile += gridDim.x) {
         const auto row = row_tile * 4 + threadIdx.x / 32;
         const auto first = ExactTile ? 0 : token_tile * Tile;
         if (row >= rows) continue; // Entire warp leaves together.
+        const auto count = Indexed ? (groups ? groups[token_tile + 1].count : 1)
+            : ExactTile ? Tile : int(min(std::int64_t(Tile), tokens - first));
+        const std::uint8_t* image = weights;
+        if constexpr (Indexed) {
+            const auto expert = groups ? groups[token_tile + 1].expert : ids[token_tile];
+            image = expert >= 0 && expert < experts
+                ? reinterpret_cast<const std::uint8_t*>(addresses[expert]) : nullptr;
+            if (!image && preserve_missing) continue;
+        }
+        std::int64_t input_rows[Tile], output_rows[Tile];
+        #pragma unroll
+        for (int m = 0; m < Tile; ++m) if (ExactTile || m < count) {
+            const auto slot = Indexed ? (groups ? std::int64_t(groups[token_tile + 1].slots[m]) : token_tile)
+                : first + m;
+            output_rows[m] = slot;
+            input_rows[m] = Indexed && !routed_input ? slot / routes : slot;
+        }
         float sums[Tile]{};
-        for (std::int64_t block = 0; block < columns / 128; ++block) {
-            const auto* q = weights + row * stride + block * Bytes;
+        for (std::int64_t block = 0; image && block < columns / 128; ++block) {
+            const auto* q = image + row * stride + block * Bytes;
             const float scale = scale_at(q + (Bits ? 0 : 26));
             if constexpr (!Bits && std::is_same_v<T, Q8>) {
                 const auto codes = ternary_four(q, lane);
                 #pragma unroll
-                for (int m = 0; m < Tile; ++m) if (ExactTile || first + m < tokens) {
-                    const auto& x = input[(first + m) * (columns / 32) + block * 4 + lane / 8];
+                for (int m = 0; m < Tile; ++m) if (ExactTile || m < count) {
+                    const auto& x = input[input_rows[m] * (columns / 32) + block * 4 + lane / 8];
                     const auto values = *reinterpret_cast<const int*>(x.qs + (lane % 8) * 4);
                     int dot = 0;
 #if __CUDA_ARCH__ >= 610
@@ -353,17 +373,17 @@ __global__ void project_compact(const std::uint8_t* weights, std::uint64_t strid
                 w.x = __fmul_rn(w.x, scale); w.y = __fmul_rn(w.y, scale);
                 w.z = __fmul_rn(w.z, scale); w.w = __fmul_rn(w.w, scale);
                 #pragma unroll
-                for (int m = 0; m < Tile; ++m) if (ExactTile || first + m < tokens) {
-                    const auto x = input_four(input, (first + m) * columns + block * 128 + lane * 4, aligned);
+                for (int m = 0; m < Tile; ++m) if (ExactTile || m < count) {
+                    const auto x = input_four(input, input_rows[m] * columns + block * 128 + lane * 4, aligned);
                     sums[m] = __fmaf_rn(w.x, x.x, sums[m]); sums[m] = __fmaf_rn(w.y, x.y, sums[m]);
                     sums[m] = __fmaf_rn(w.z, x.z, sums[m]); sums[m] = __fmaf_rn(w.w, x.w, sums[m]);
                 }
             }
         }
         #pragma unroll
-        for (int m = 0; m < Tile; ++m) if (ExactTile || first + m < tokens) {
+        for (int m = 0; m < Tile; ++m) if (ExactTile || m < count) {
             for (int offset = 16; offset; offset >>= 1) sums[m] += __shfl_down_sync(0xffffffffu, sums[m], offset);
-            if (!lane) output[(first + m) * rows + row] = Output(sums[m]);
+            if (!lane) output[output_rows[m] * rows + row] = Output(sums[m]);
         }
     }
 }
@@ -438,7 +458,8 @@ void compact_project(CompactFormat format, const void* packed, std::uint64_t str
                     const dim3 grid(unsigned(std::min<std::int64_t>(65535, (rows + 3) / 4)),
                         unsigned(std::min<std::int64_t>(65535, (tokens + Tile - 1) / Tile)));
                     project_compact<Bits, Steps, Tile, ExactTile><<<grid, 128, 0, stream>>>(
-                        static_cast<const std::uint8_t*>(packed), stride, rows, columns, x, tokens, dest, aligned);
+                        static_cast<const std::uint8_t*>(packed), stride, rows, columns, x, tokens, dest, aligned,
+                        nullptr, nullptr, nullptr, 0, 1, false, false);
                     check(cudaGetLastError());
                     if (dispatch_trace::enabled()) dispatch_trace::record(stream, "gguf_compact_project",
                         reinterpret_cast<const void*>(project_compact<Bits, Steps, Tile, ExactTile, T, Output>),
@@ -460,6 +481,51 @@ void compact_project(CompactFormat format, const void* packed, std::uint64_t str
         case CompactInput::Float32: launch_input(static_cast<const float*>(input)); break;
         case CompactInput::Q8_1: launch_input(static_cast<const Q8*>(input)); break;
     }
+}
+
+void compact_project_indexed(CompactFormat format, const std::uint64_t* addresses,
+        std::uint64_t stride, std::int64_t experts, std::int64_t rows, std::int64_t columns,
+        const std::int64_t* ids, const RouteGroup* groups, std::int64_t tokens, std::int64_t routes,
+        const void* input, CompactInput input_type, bool routed_input, float* output,
+        bool preserve_missing, cudaStream_t stream) {
+    if (tokens < 0 || routes < 1 || experts < 1 || tokens > INT64_MAX / routes ||
+            (tokens > 1 && !groups))
+        throw std::invalid_argument("compact GGUF indexed geometry");
+    const auto slots = tokens * routes;
+    validate(format, stride, rows, columns, slots);
+    if (input_type != CompactInput::Float16 && input_type != CompactInput::Float32)
+        throw std::invalid_argument("compact GGUF indexed activation type");
+    if (!rows || !tokens) return;
+    if (!addresses || !ids || !input || !output)
+        throw std::invalid_argument("compact GGUF null indexed buffer");
+    const auto launch_input = [&](auto* x) {
+        using T = std::remove_cv_t<std::remove_pointer_t<decltype(x)>>;
+        if (reinterpret_cast<std::uintptr_t>(x) % alignof(T) ||
+                reinterpret_cast<std::uintptr_t>(output) % alignof(float))
+            throw std::invalid_argument("compact GGUF indexed buffer alignment");
+        const bool aligned = reinterpret_cast<std::uintptr_t>(x) % (std::is_same_v<T, __half> ? 4 : 16) == 0;
+        dispatch(format, [&]<int Bits, int Steps>() {
+            const auto launch = [&]<int Tile>() {
+                const dim3 grid(unsigned(std::min<std::int64_t>(65535, (rows + 3) / 4)),
+                    unsigned(std::min<std::int64_t>(65535, slots)));
+                project_compact<Bits, Steps, Tile, false, T, float, true><<<grid, 128, 0, stream>>>(
+                    nullptr, stride, rows, columns, x, tokens, output, aligned,
+                    addresses, ids, groups, experts, routes, routed_input, preserve_missing);
+                if (dispatch_trace::enabled()) dispatch_trace::record(stream, "gguf_compact_indexed",
+                    reinterpret_cast<const void*>(project_compact<Bits, Steps, Tile, false, T, float, true>),
+                    "format=" + std::to_string(int(format)) + " token_tile=" + std::to_string(Tile) + " original_input=1 decode_reuse=1");
+            };
+            switch (tokens) {
+                case 1: launch.template operator()<1>(); break;
+                case 2: launch.template operator()<2>(); break;
+                case 3: launch.template operator()<3>(); break;
+                default: launch.template operator()<4>();
+            }
+        });
+    };
+    if (input_type == CompactInput::Float16) launch_input(static_cast<const __half*>(input));
+    else launch_input(static_cast<const float*>(input));
+    check(cudaGetLastError());
 }
 
 void compact_dequantize(CompactFormat format, const void* packed, std::uint64_t stride,

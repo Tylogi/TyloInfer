@@ -1,6 +1,10 @@
 #include "engine/weights/cache/resources.h"
-#include "engine/weights/cache/ggml.h"
+#include "components/error.h"
+#include "engine/weights/cache/routed_cache.h"
+#include "engine/weights/cache/routed_host.h"
+#include "engine/weights/cache/routed_storage.h"
 #include "engine/memory/host.h"
+#include "engine/memory/operation_timing.h"
 #include "engine/generation/prefill/budget.h"
 
 #include "engine/backends/cuda/native/context.h"
@@ -9,12 +13,10 @@
 #include "engine/backends/cuda/executor/options.h"
 #include "engine/backends/cuda/executor/kv/memory.h"
 #include "engine/backends/cuda/executor/tq/resources.h"
-#include "engine/weights/moe/residency/expert_cache.h"
 #include "engine/weights/moe/residency/prefill_routes.h"
 #include "engine/weights/moe/residency/startup_profile.h"
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-#include "engine/weights/moe/residency/expert_cache_internal.h"
-#endif
+#include "engine/weights/moe/float_bank.h"
+#include "engine/weights/moe/profile.h"
 #include "engine/weights/source/source.h"
 #include "engine/weights/prefetch.h"
 #include "engine/weights/tq/cache.h"
@@ -23,7 +25,9 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <climits>
 #include <iostream>
+#include <new>
 #include <stdexcept>
 
 namespace tyloi::weights {
@@ -39,8 +43,95 @@ std::size_t routed_bytes(const std::vector<std::shared_ptr<RoutedWeightPool>>& p
 
 } // namespace
 
+std::shared_ptr<RoutedExpertCache> Cache::routed_cache() {
+    if (!data_->routed) {
+        auto cache = std::make_shared<RoutedExpertCache>(data_->device_bytes.value_or(0),
+            data_->host_bytes, data_->host_limit);
+        register_host_cache(cache);
+        if (source_registration_active_) cache->begin_source_registration();
+        data_->routed_pools.emplace_back(cache);
+        data_->routed = std::move(cache);
+    }
+    return data_->routed;
+}
+
+Tensor Cache::routed_float(const source::Source& source, const TensorMetadata& record,
+        source::Source::TensorReader read, ScalarType dtype, Device target, bool host_only,
+        std::span<const std::int64_t> expected) {
+    if (!target.is_cuda() || !read ||
+            (dtype != kFloat32 && dtype != kFloat16 && dtype != kBFloat16))
+        throw std::invalid_argument("invalid floating expert bank placement or dtype: " + record.name);
+    const auto layout = read_dense_layout(source, record, scalar_size(dtype), 3);
+    const auto experts = layout.shape[0], out = layout.shape[1], input = layout.shape[2];
+    const auto payload = record.nbytes - layout.offset;
+    if (experts <= 0 || experts > INT_MAX || out <= 0 || out > INT_MAX ||
+            input <= 0 || input > INT_MAX || payload > std::uint64_t(INT64_MAX) ||
+            (!expected.empty() && !std::ranges::equal(layout.shape, expected)))
+        throw std::invalid_argument("invalid floating expert bank geometry: " + record.name);
+
+    auto bank = std::make_shared<FloatingExpertBank>();
+    if (host_only) bank->placement = RoutedSourcePlacement::host_only;
+    bank->target = target;
+    bank->name = record.name;
+    bank->experts = experts;
+    bank->expert_bytes = static_cast<std::int64_t>(payload / experts);
+    bank->out = out;
+    bank->input = input;
+    bank->dtype = dtype;
+
+    const auto offset = [start = layout.offset, payload](std::uint64_t relative, std::size_t size) {
+        if (relative > payload || size > payload - relative)
+            throw std::out_of_range("floating expert image read exceeds the matrix bank");
+        return start + relative;
+    };
+    source::Source::TensorBatchReader read_batch;
+    if (auto batch = source.tensor_batch_reader(record.name)) {
+        read_batch = [batch = std::move(batch), offset](const std::vector<ReadSpan>& reads) {
+            auto ranges = reads;
+            for (auto& range : ranges) range.offset = offset(range.offset, range.size);
+            batch(ranges);
+        };
+    }
+    bank->cache = routed_cache();
+    bank->source_id = bank->cache->register_source(bank,
+        [read = std::move(read), offset](std::uint64_t relative, std::byte* output, std::size_t size) {
+            read(offset(relative, size), output, size);
+        }, std::move(read_batch));
+    return bank;
+}
+
+Cache::SourceRegistration Cache::begin_source_registration() {
+    join_route_admission();
+    if (source_registration_active_) throw std::logic_error("source registration is already active");
+    const auto tq = data_->tq ? std::optional{data_->tq->source_registration_count()} : std::nullopt;
+    const auto routed = data_->routed ? std::optional{data_->routed->begin_source_registration()} : std::nullopt;
+    source_registration_active_ = true;
+    return SourceRegistration(*this, routed, tq);
+}
+
+void Cache::commit_source_registration(std::optional<std::size_t> routed) {
+    if (data_->routed) data_->routed->commit_source_registration(routed.value_or(0), data_->assert_resident,
+        data_->decode_workspace ? data_->decode_workspace->second : storage_workspace_reserve());
+    source_registration_active_ = false;
+}
+
+void Cache::rollback_source_registration(std::optional<std::size_t> routed,
+        std::optional<std::size_t> tq) noexcept {
+    if (data_->tq) {
+        data_->tq->rollback_source_registrations(tq.value_or(0));
+        if (!tq) data_->tq.reset();
+    }
+    if (data_->routed) {
+        data_->routed->rollback_source_registrations(routed.value_or(0));
+        if (!routed) {
+            std::erase(data_->routed_pools, data_->routed);
+            data_->routed.reset();
+        }
+    }
+    source_registration_active_ = false;
+}
+
 struct Cache::Routes::Impl {
-    std::shared_ptr<MoeExpertCache> cache;
     std::vector<std::shared_ptr<RoutedWeightPool>> pools;
     struct Prompt {
         std::shared_ptr<RoutedWeightPool> pool;
@@ -49,12 +140,10 @@ struct Cache::Routes::Impl {
     std::vector<Prompt> prompts;
     int rows = 0;
 
-    bool speculating() const { return cache || !pools.empty(); }
+    bool speculating() const { return !pools.empty(); }
     void discard() noexcept {
-        discard_moe_speculative_routes(cache);
         for (const auto& pool : pools) pool->discard_routes();
         for (const auto& prompt : prompts) prompt.pool->detach_prefill(*prompt.journal);
-        cache.reset();
         pools.clear();
         rows = 0;
         prompts.clear();
@@ -72,21 +161,17 @@ void Cache::Routes::begin(Cache& owner, int rows) {
     if (!impl_) impl_ = std::make_unique<Impl>();
     if (impl_->speculating() || !impl_->prompts.empty())
         throw std::logic_error("speculative routes already pending");
-    auto cache = owner.data_->moe;
     auto pools = owner.data_->routed_pools;
     std::size_t started = 0;
     try {
-        begin_moe_speculative_routes(cache, rows);
         for (const auto& pool : pools) {
             pool->begin_routes(rows);
             ++started;
         }
     } catch (...) {
         while (started) pools[--started]->discard_routes();
-        discard_moe_speculative_routes(cache);
         throw;
     }
-    impl_->cache = std::move(cache);
     impl_->pools = std::move(pools);
     impl_->rows = rows;
 }
@@ -102,7 +187,7 @@ bool Cache::Routes::begin_prefill(Cache& owner, std::span<const int> request_row
     auto pending = std::make_unique<Impl>();
     try {
         for (const auto& pool : owner.data_->routed_pools) {
-            if (!pool->cache_demand()) continue;
+            if (!pool->has_streamed_sources()) continue;
             pending->prompts.push_back({pool, std::make_shared<PrefillRouteJournal>(request_rows)});
             pool->attach_prefill(*pending->prompts.back().journal);
         }
@@ -175,60 +260,56 @@ void Cache::Routes::commit(std::span<const std::uint8_t> keep, bool single_seque
     try {
         if (keep.size() != std::size_t(impl_->rows))
             throw std::invalid_argument("speculative route mask row count is out of range");
-        commit_moe_speculative_routes(impl_->cache, keep, single_sequence);
         for (const auto& pool : impl_->pools) pool->commit_routes(keep, single_sequence);
     } catch (...) {
         impl_->discard();
         throw;
     }
-    impl_->cache.reset();
     impl_->pools.clear();
     impl_->rows = 0;
 }
 
 struct Cache::Warmup::Impl {
-    std::shared_ptr<MoeExpertCache> cache;
-    std::vector<std::pair<std::shared_ptr<RoutedWeightPool>, bool>> learning;
-    bool suspended = false;
-    bool previous_residency = false;
-    bool previous_learning = false;
+    Cache* owner;
+    std::vector<std::shared_ptr<RoutedWeightPool>> pools;
 };
 
 Cache::Warmup::Warmup(Cache& owner, bool suspend_residency) : impl_(std::make_unique<Impl>()) {
-    impl_->cache = owner.data_->moe;
+    impl_->owner = &owner;
     const auto& pools = owner.data_->routed_pools;
-    impl_->learning.reserve(pools.size());
-    impl_->suspended = suspend_residency;
-    if (suspend_residency) impl_->previous_residency = suspend_moe_residency(impl_->cache, true);
-    impl_->previous_learning = set_moe_reuse_learning(impl_->cache, false);
+    impl_->pools.reserve(pools.size());
     try {
-        for (const auto& pool : pools)
-            impl_->learning.emplace_back(pool, pool->set_learning(false));
+        for (const auto& pool : pools) {
+            pool->begin_route_warmup();
+            impl_->pools.push_back(pool);
+        }
     } catch (...) {
-        for (const auto& [pool, previous] : impl_->learning) pool->set_learning(previous);
-        set_moe_reuse_learning(impl_->cache, impl_->previous_learning);
-        if (impl_->suspended) suspend_moe_residency(impl_->cache, impl_->previous_residency);
+        for (const auto& pool : impl_->pools) pool->end_route_warmup();
         throw;
     }
 }
 
 Cache::Warmup::~Warmup() {
-    for (const auto& [pool, previous] : impl_->learning) pool->set_learning(previous);
-    set_moe_reuse_learning(impl_->cache, impl_->previous_learning);
-    if (impl_->suspended) suspend_moe_residency(impl_->cache, impl_->previous_residency);
+    for (const auto& pool : impl_->pools) pool->end_route_warmup();
 }
 
 void Cache::Warmup::drain() {
-    finish_moe_expert_exchanges(impl_->cache);
+    impl_->owner->finish_exchange();
 }
 
 void Cache::Warmup::release(Device device, bool decode) {
     if (!device.is_cuda() || device.index < 0)
         throw std::invalid_argument("warmup requires a CUDA device");
-    if (decode) release_moe_decode_buffers(impl_->cache);
-    else release_moe_prefill_buffers(impl_->cache);
+    drain();
     cuda::default_context(device.index)->reclaim_idle_memory();
 }
+
+// The shared prefill scheduler requests only the active layer's image wave.
+// No speculative format-specific workers need a separate priority mask.
+struct Cache::Priority::Impl {};
+Cache::Priority::Priority(Cache&, int, int) {}
+Cache::Priority::~Priority() = default;
+void Cache::Priority::finish() {}
 
 void Cache::begin_load(bool adaptive_routes) {
     reset();
@@ -242,43 +323,38 @@ void Cache::begin_load(bool adaptive_routes) {
 
 void Cache::configure(std::size_t bytes, const CachePolicy& policy, bool preload,
         const std::string& profile_path) {
-    data_->device_bytes = bytes;
+    auto profile = profile_path.empty() ? std::shared_ptr<const MoeCacheProfile>{}
+        : std::make_shared<const MoeCacheProfile>(load_moe_cache_profile(profile_path));
+    data_->device_bytes = bytes ? std::optional<std::size_t>{bytes} : std::nullopt;
     data_->adaptive_routes = policy.adapt;
-    const auto& options = cuda::Executor::current().options();
-    data_->moe = make_moe_expert_cache(static_cast<std::int64_t>(bytes), MoeCacheOptions{
-        .policy = policy,
-        .host_bytes = data_->host_bytes,
-        .host_limit = data_->host_limit,
-        .preload = preload,
-        .heterogeneous = options.projection.moe.heterogeneous});
-    if (!profile_path.empty() && data_->moe)
-        set_moe_expert_cache_profile(*data_->moe, tyloi::load_moe_cache_profile(profile_path));
+    // Startup may read the checkpoint before the routed pool is sealed.
+    data_->assert_resident = policy.assert_resident || !cuda::env_flag("TYLOINFER_MOE_SSD_EXPERTS", true);
+    data_->startup_profile = std::move(profile);
+    data_->finalized = false;
+    // Startup warms every available tier for all representations. Transfer
+    // concurrency and mapped access belong to the shared executor options;
+    // legacy copy-block and worker settings do not create a second pipeline.
 }
 
 bool Cache::needs_finalize() const {
-    const auto& moe = data_->moe;
-    return moe_expert_cache_has_sources(moe) && !moe_expert_cache_finalized(moe);
+    return !data_->finalized && !data_->routed_pools.empty();
 }
 
 void Cache::finalize(std::size_t reserve, std::size_t kv_charge) {
-    if (needs_finalize())
-        finalize_moe_expert_cache(data_->moe, reserve, kv_charge);
     const auto demand = routed_bytes(data_->routed_pools, &RoutedWeightPool::cache_demand);
     if (data_->device_bytes && !data_->routed_pools.empty()) {
-        const auto ceiling = moe_expert_cache_has_sources(data_->moe)
-            ? std::min(*data_->device_bytes, moe_expert_cache_budget_bytes(data_->moe)) : *data_->device_bytes;
-        resize_budget(ceiling);
+        resize_budget(*data_->device_bytes);
     } else if (demand) {
         const auto context = cuda::default_context(mfq_current_cuda_device());
         const auto available = context->available_memory();
         const auto workspace = engine::prefill_budget_add(reserve, cuda::options::workspace_reserve_bytes());
         resize_budget(std::min(demand, available - std::min(available, workspace)));
     }
+    data_->finalized = true;
 }
 
 std::vector<std::pair<std::string, double>> Cache::metrics() const {
-    auto result = moe_expert_cache_has_sources(data_->moe) ? moe_expert_memory_metrics(data_->moe)
-        : std::vector<std::pair<std::string, double>>{};
+    std::vector<std::pair<std::string, double>> result;
     const auto merge = [&](auto counters) {
         for (auto& [name, value] : counters) {
             const auto match = std::find_if(result.begin(), result.end(), [&](const auto& entry) { return entry.first == name; });
@@ -299,49 +375,43 @@ std::vector<std::pair<std::string, double>> Cache::metrics() const {
 }
 
 void Cache::report(std::ostream& output) const {
-    if (data_->moe) print_moe_expert_cache_stats(data_->moe, output);
+    output << "routed_weight_cache";
+    for (const auto& [name, value] : metrics()) output << ' ' << name << '=' << value;
+    output << '\n';
 }
 
 Cache::Activity Cache::activity() const {
-    auto bytes = moe_expert_streamed_bytes(data_->moe);
+    std::uint64_t bytes = 0;
     for (const auto& pool : data_->routed_pools) bytes += pool->streamed_bytes();
-    return {bytes, moe_expert_graph_captures(data_->moe)};
+    return {bytes, 0};
 }
 
 std::size_t Cache::budget() const {
-    return engine::prefill_budget_add(routed_bytes(data_->routed_pools, &RoutedWeightPool::budget),
-        moe_expert_cache_has_sources(data_->moe) ? moe_expert_cache_budget_bytes(data_->moe) : 0);
+    return routed_bytes(data_->routed_pools, &RoutedWeightPool::budget);
 }
 
 std::size_t Cache::minimum() const {
-    return moe_expert_cache_minimum_bytes(data_->moe);
+    return 0;
 }
 
 bool Cache::empty() const {
-    return !data_->moe && data_->routed_pools.empty();
+    return !data_->device_bytes && data_->routed_pools.empty();
 }
 
 Cache::Routing Cache::routing() const {
     return {
-        .shared_slots = moe_expert_cache_has_sources(data_->moe),
+        .shared_slots = false,
         .needs_expert_staging = std::ranges::any_of(data_->routed_pools, &RoutedWeightPool::has_streamed_sources),
-        .storage_misses = moe_expert_cache_ssd_experts(data_->moe),
+        .storage_misses = false,
     };
 }
 
 bool Cache::legacy_experts_resident() const {
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    const auto& cache = data_->moe;
-    return cache && cache->has_sources() && cache->finalized() &&
-        cache->complete_residency() && cache->budget_bytes() > 0;
-#else
     return false;
-#endif
 }
 
 Cache::PrefillBudget Cache::prefill_budget(bool allow_borrow) const {
-    const auto budget = moe_prefill_workspace_budget(data_->moe, allow_borrow);
-    std::size_t lendable = budget.lendable_bytes;
+    std::size_t lendable = 0;
     const auto* option = cuda::env_lookup("TYLOINFER_PREFILL_BORROW");
     const bool routed_loan_enabled = (!option || option[0] != '0') && !data_->routed_pools.empty();
     if (allow_borrow && routed_loan_enabled) {
@@ -354,7 +424,7 @@ Cache::PrefillBudget Cache::prefill_budget(bool allow_borrow) const {
     std::size_t reserve = route.shared_slots || route.needs_expert_staging ? expert_reserve : 0;
     if (route.storage_misses)
         reserve = std::max(expert_reserve, cuda::options::workspace_reserve_bytes());
-    return {reserve, lendable, budget.transfer_bytes, routed_loan_enabled};
+    return {reserve, lendable, 0, routed_loan_enabled};
 }
 
 Cache::PrefillReservation::PrefillReservation(Cache& cache, Device device, std::size_t workspace) {
@@ -364,9 +434,7 @@ Cache::PrefillReservation::PrefillReservation(Cache& cache, Device device, std::
     const auto& data = *cache.data_;
     const auto context = cuda::default_context(device.index);
     if (context->workspace_loan_active()) return;
-    const auto fixed = moe_expert_cache_has_sources(data.moe) ? moe_expert_cache_budget_bytes(data.moe) : 0;
-    const auto resident = engine::prefill_budget_add(fixed,
-        routed_bytes(data.routed_pools, &RoutedWeightPool::resident_bytes));
+    const auto resident = routed_bytes(data.routed_pools, &RoutedWeightPool::resident_bytes);
     const auto available = context->available_memory();
     const auto spare = available - std::min(available, workspace);
     // Keep newly admitted experts from claiming the workspace during prefill.
@@ -396,13 +464,11 @@ void Cache::workspace(std::size_t bytes) {
         for (const auto& pool : data_->routed_pools)
             pool->reclaim_device(device, bytes, true);
     }
-    reserve_moe_workspace(data_->moe, bytes);
 }
 
 void Cache::request(bool retire_decode) {
     finish_exchange();
-    if (retire_decode) release_moe_decode_buffers(data_->moe);
-    else retire_prefill();
+    if (!retire_decode) retire_prefill();
 }
 
 std::size_t Cache::storage_workspace_reserve() const {
@@ -410,7 +476,9 @@ std::size_t Cache::storage_workspace_reserve() const {
 }
 
 bool Cache::lend_decode_storage(std::size_t workspace) {
-    return lend_moe_decode_cache_for_prefill(data_->moe, workspace);
+    // Common graph storage belongs to its window. Expert backing is lent by
+    // Loan::begin after the caller has priced the actual workspace demand.
+    return false;
 }
 
 static std::size_t installed_graph_reserve(std::size_t transient) {
@@ -439,8 +507,7 @@ void Cache::prepare(Stage stage, Device device, const source::Source* source,
         if (!cuda::env_lookup("TYLOINFER_CUDA_WORKSPACE_RESERVE_GIB")) return *admitted_workspace;
         return std::max(*admitted_workspace, cuda::options::workspace_reserve_bytes());
     }();
-    if ((decode || loaded_graph) && admitted_workspace &&
-            !moe_expert_cache_has_sources(data_->moe) && !data_->routed_pools.empty()) {
+    if ((decode || loaded_graph) && admitted_workspace && !data_->routed_pools.empty()) {
         // The initial limit leaves space for prompt work and graph creation.
         // Once decode has a concrete allowance, give its unused part back
         // to the same expert pools without displacing live arenas.
@@ -456,10 +523,14 @@ void Cache::prepare(Stage stage, Device device, const source::Source* source,
         }
     }
     if (stage == Stage::loaded && !data_->routed_pools.empty()) {
-        const auto profile = source ? expert_startup_profile(*source) : ExpertStartupProfile{};
+        auto profile = source ? expert_startup_profile(*source) : ExpertStartupProfile{};
+        profile.explicit_profile = data_->startup_profile.get();
         for (const auto& pool : data_->routed_pools) {
             pool->reclaim_device(device, reserve, false);
             pool->prime_sources(device, reserve, profile);
+        }
+        if (data_->assert_resident) {
+            for (const auto& pool : data_->routed_pools) pool->require_resident(device);
         }
         if (loaded_graph) {
             data_->decode_workspace = std::pair{device, reserve};
@@ -472,37 +543,47 @@ void Cache::prepare(Stage stage, Device device, const source::Source* source,
         for (const auto& pool : data_->routed_pools)
             pool->restore_decode(device, reserve, true);
     if (decode) data_->decode_workspace = std::pair{device, reserve};
-    if (decode && !data_->moe) return;
+    if (decode) return;
     if (!device.is_cuda() || device.index < 0)
         throw std::invalid_argument("budget requires a CUDA device");
-    prepare_moe_decode_residency(data_->moe);
     cuda::default_context(device.index)->reclaim_idle_memory();
     restore_workspace(cuda::options::workspace_reserve_bytes(), source);
 }
 
 bool Cache::supports_graph_residency_restore(Device device) const {
-    if (!device.is_cuda() || data_->routed_pools.empty() || moe_expert_cache_has_sources(data_->moe))
+    if (!device.is_cuda() || data_->routed_pools.empty())
         return false;
     return !cuda::default_context(device.index)->workspace_loan_active();
 }
 
-bool Cache::restore_graph_residency(Device device, std::size_t transient) {
-    if (!supports_graph_residency_restore(device)) return false;
+void Cache::reclaim_graph_residency(Device device, std::size_t reserve, bool refill) {
     const auto context = cuda::default_context(device.index);
-
-    const bool trace = cuda::env_flag("TYLOINFER_TRACE_RESIDENCY_POOLS", false);
-    const auto started = trace ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-    const auto reserve = installed_graph_reserve(transient);
+    // A boundary trim can synchronize the device. Finish every previously
+    // scheduled submission before entering the driver, not just its planner.
+    join_route_admission();
     const auto before = budget();
-    // The graph already owns its scratch. Only drain and trim when the
-    // measured free space cannot cover subsequent requests on this device.
+    // The graph already owns its scratch. Idle pages in another allocator
+    // cannot fund routed allocations until that allocator releases them.
+    // This entry runs at a paused capture or decode boundary.
     auto available = context->available_memory();
-    if (available < reserve) {
+    bool trim = available < reserve;
+    if (!trim && refill) {
+        const auto resident = routed_bytes(data_->routed_pools, &RoutedWeightPool::resident_bytes);
+        const auto demand = routed_bytes(data_->routed_pools, &RoutedWeightPool::cache_demand);
+        const auto target = std::min(demand, data_->device_bytes.value_or(demand));
+        const auto headroom = context->available_routed_weight_memory(reserve);
+        if (resident < target && headroom < target - resident) {
+            const auto [used, reserved] = context->pool_memory_stats();
+            const auto idle = reserved - std::min(reserved, used);
+            const auto routed_idle = context->available_routed_weight_memory(SIZE_MAX);
+            trim = idle > routed_idle;
+        }
+    }
+    if (trim) {
         context->reclaim_idle_memory();
         available = context->available_memory();
     }
     if (available < reserve) {
-        join_route_admission();
         // A removed view may leave the segment mapped while other experts
         // still own it. Reclaim whole eligible backings before pricing refill.
         for (const auto& pool : data_->routed_pools)
@@ -512,6 +593,31 @@ bool Cache::restore_graph_residency(Device device, std::size_t transient) {
         const auto target = std::max(minimum(), engine::prefill_budget_add(resident, headroom));
         if (target < before) resize_budget(target, true);
     }
+}
+
+bool Cache::reserve_graph_residency(Device device, std::size_t transient, std::size_t pending) {
+    if (!supports_graph_residency_restore(device)) return false;
+    const auto required = engine::prefill_budget_add(installed_graph_reserve(transient), pending);
+    reclaim_graph_residency(device, required, false);
+    const auto context = cuda::default_context(device.index);
+    const auto available = detail::finish_routed_graph_reservation(required,
+        [&] { return context->available_memory(); },
+        [&] { context->reclaim_idle_memory(); },
+        [&] { reclaim_graph_residency(device, required, false); });
+    if (available < required)
+        throw MfqResourceExhausted("insufficient CUDA Graph residency: required=" + std::to_string(required) +
+            " available=" + std::to_string(available) + " pending=" + std::to_string(pending));
+    return true;
+}
+
+bool Cache::restore_graph_residency(Device device, std::size_t transient) {
+    if (!supports_graph_residency_restore(device)) return false;
+    const auto context = cuda::default_context(device.index);
+    const bool trace = cuda::env_flag("TYLOINFER_TRACE_RESIDENCY_POOLS", false);
+    const auto started = trace ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    const auto reserve = installed_graph_reserve(transient);
+    const auto before = budget();
+    reclaim_graph_residency(device, reserve, true);
     const auto reclaimed = trace ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     prepare(Stage::graph_installed, device, nullptr, reserve);
     if (trace) {
@@ -533,13 +639,10 @@ void Cache::resize(std::size_t bytes) {
 
 void Cache::resize_budget(std::size_t bytes, bool preserve_fixed_capacity) {
     join_route_admission();
-    const bool legacy = moe_expert_cache_has_sources(data_->moe);
-    const auto required = legacy && preserve_fixed_capacity
-        ? moe_expert_cache_budget_bytes(data_->moe) : minimum();
+    const auto required = minimum();
     if (bytes < required || bytes > std::size_t(INT64_MAX))
         throw std::invalid_argument("invalid routed weight cache budget");
-    const auto legacy_demand = preserve_fixed_capacity ? required : moe_expert_cache_demand(data_->moe);
-    long double unassigned_demand = legacy_demand - std::min(legacy_demand, required);
+    long double unassigned_demand = 0;
     struct Grant { RoutedWeightPool* pool; std::size_t old, demand, next; };
     std::vector<Grant> grants;
     grants.reserve(data_->routed_pools.size());
@@ -561,50 +664,86 @@ void Cache::resize_budget(std::size_t bytes, bool preserve_fixed_capacity) {
     // Release backing before applying any growth against the shared ceiling.
     for (const auto& grant : grants)
         if (grant.old > grant.next) grant.pool->resize(grant.next, preserve_fixed_capacity);
-    try {
-        if (legacy && !preserve_fixed_capacity) resize_moe_expert_cache(data_->moe, required + unassigned_bytes);
-    } catch (...) {
-        for (const auto& grant : grants)
-            if (grant.old > grant.next) grant.pool->resize(grant.old, false);
-        throw;
-    }
     for (const auto& grant : grants)
         if (grant.old < grant.next) grant.pool->resize(grant.next, false);
 }
 
 std::size_t Cache::reserve(std::size_t bytes) {
-    const auto reclaimed = reclaim_host(bytes, data_->host_limit);
-    return reclaimed + reclaim_moe_optional_host(data_->moe, bytes);
+    return reclaim_host(bytes, data_->host_limit);
 }
 
 std::size_t Cache::reclaim_host_duplicates(std::size_t bytes) {
-    std::size_t reclaimed = 0;
+    if (!bytes) return 0;
+    std::size_t reclaimed = trim_host_cache();
     for (const auto& pool : data_->routed_pools) {
         if (reclaimed >= bytes) break;
-        reclaimed += pool->reclaim_duplicates(bytes - reclaimed);
+        const auto released = pool->reclaim_duplicates(bytes - reclaimed);
+        reclaimed += std::min(released, std::numeric_limits<std::size_t>::max() - reclaimed);
     }
-    if (reclaimed < bytes) reclaimed += reclaim_moe_expert_duplicates(data_->moe, bytes - reclaimed);
+    trim_host_cache();
     return reclaimed;
 }
 
 std::size_t Cache::reserve_host_capacity(std::size_t bytes) {
-    const auto reclaimed = reclaim_host(bytes, data_->host_limit);
-    return reclaimed + reserve_moe_expert_host(data_->moe, bytes);
+    return reclaim_host(bytes, data_->host_limit);
+}
+
+void Cache::reserve_host_pinning(Device device, std::size_t pending) {
+    using engine::memory_timing::Operation;
+    using engine::memory_timing::Scope;
+    const Scope admission(Operation::pin_admission);
+    if (!pending) return;
+    if (!device.is_cuda() || device.index < 0)
+        throw std::invalid_argument("pinned Graph storage requires a CUDA device");
+    const auto query = [&] {
+        const Scope timing(Operation::pin_query);
+        return cuda::shared_memory_available(device.index);
+    };
+    auto available = query();
+    if (!available) return;
+    // Expert growth reserves execution space. An execution allocation spends
+    // that space instead of evicting reusable uploads to replenish it.
+    if (*available >= pending) return;
+    {
+        const Scope timing(Operation::pin_join);
+        join_route_admission();
+    }
+    // The joined admission can release or grow host staging storage.
+    available = query();
+    if (!available) return;
+    for (;;) {
+        if (*available >= pending) return;
+        std::size_t released = 0;
+        try {
+            const Scope timing(Operation::pin_reclaim);
+            const Scope reason(Operation::pin_hard_reclaim);
+            if (data_->routed) released = data_->routed->reclaim_pinned(pending - *available);
+        } catch (const std::bad_alloc&) {
+            // A failed optional relocation preserves its source images. The
+            // actual quota below still decides whether execution can proceed.
+        }
+        const auto previous = *available;
+        available = query();
+        if (!available || *available >= pending) return;
+        if (!released || *available <= previous) break;
+    }
+    // Idle expert pinning yields its spare quota to execution. Active readers
+    // may retain it; reject only when the actual new storage cannot fit.
+    if (*available < pending)
+        throw MfqResourceExhausted("insufficient CUDA host-pinning space: required=" +
+            std::to_string(pending) + " available=" + std::to_string(*available));
 }
 
 void Cache::share_host(std::size_t bytes) {
     for (const auto& pool : data_->routed_pools) pool->share_host_budget(bytes);
-    share_moe_expert_host(data_->moe, bytes);
 }
 
 void Cache::drain() const {
     join_route_admission();
-    drain_moe_expert_cache(data_->moe);
 }
 
 void Cache::finish_exchange() const {
     join_route_admission();
-    finish_moe_expert_exchanges(data_->moe);
 }
 
 void Cache::admit_routes(Device device, bool defer_scheduled) {
@@ -670,11 +809,11 @@ void Cache::run_route_admission(Device device, std::size_t reserve) {
 }
 
 void Cache::retire_prefill() {
-    release_moe_prefill_buffers(data_->moe);
+    // Scoped prefill callbacks own their packets and workspace leases.
 }
 
 void Cache::discard_prefill() {
-    discard_moe_prefill_routes(data_->moe);
+    // Routes owns acceptance and rollback for the active request.
 }
 
 void Cache::settle() {
@@ -684,7 +823,7 @@ void Cache::settle() {
 
 void Cache::trace(const char* boundary, bool wait, const source::Source* source) {
     std::cerr << "moe_request_cache_stats boundary=" << boundary << '\n';
-    if (wait) print_moe_expert_cache_stats(data_->moe, std::cerr);
+    if (wait) { finish_exchange(); report(std::cerr); }
     std::cerr << "moe_phase_metrics boundary=" << boundary;
     for (const auto& [name, value] : metrics())
         if (name == "ssd_expert_read_wait_ms" || name == "expert_route_wait_ms" ||
@@ -710,10 +849,12 @@ void Cache::reset() noexcept {
     data_->dense_projections.clear();
     data_->dense_bytes_borrowed = 0;
     data_->dense_bytes_restored = 0;
-    data_->moe.reset();
+    data_->startup_profile.reset();
+    data_->assert_resident = false;
+    data_->finalized = false;
     data_->routed_pools.clear();
     data_->tq.reset();
-    data_->ggml.reset();
+    data_->routed.reset();
     data_->device_bytes.reset();
     data_->decode_workspace.reset();
     data_->adaptive_routes = true;

@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from tyloinfer.architectures.flash_next import QWEN4_MOE_TYPES
 from tyloinfer.server.protocol.models import ModelCapabilities, ModelFeatureSet
 
 
@@ -82,7 +83,7 @@ _REGISTRY = (
     ),
     _CapabilityRegistration(
         family="qwen4_exp",
-        aliases=("qwen4_exp", "qwen4_exp_text"),
+        aliases=QWEN4_MOE_TYPES,
         features=ModelFeatureSet(
             text=True,
             image_input=True,

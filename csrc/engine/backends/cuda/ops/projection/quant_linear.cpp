@@ -8,7 +8,7 @@
 #include "engine/backends/cuda/kernels/projection/gguf/linear.h"
 #include "engine/backends/cuda/ops/projection/prefill.h"
 #include "components/error.h"
-#include "engine/weights/encoding/sq/mxfp4_decode.h"
+#include "engine/backends/cuda/ops/projection/fp8_sq/tensor.h"
 
 #include <algorithm>
 #include <cmath>
@@ -82,16 +82,10 @@ void check_fields(const ::tyloi::TensorImpl& weight, ::tyloi::Device device, boo
     }
 }
 
-// NINT and NVQ pack input groups, so a narrower activation is accepted.
-bool width_is_padded(const ::tyloi::Tensor& weight) {
-    return weight.representation<tyloi::NintTensor>() != nullptr ||
-           weight.representation<tyloi::NvqTensor>() != nullptr;
-}
-
 void check_projection_width(const ::tyloi::Tensor& weight, int64_t width) {
     const auto* sharded = weight.representation<tyloi::ShardedTensor>();
     if (!sharded) {
-        check_width(width, weight.size(1), width_is_padded(weight));
+        check_width(width, weight.size(1), false);
         return;
     }
     if (sharded->axis == TensorParallelAxis::Input) {
@@ -100,11 +94,11 @@ void check_projection_width(const ::tyloi::Tensor& weight, int64_t width) {
             if (shard.input_begin < 0 || shard.input_end <= shard.input_begin || shard.input_end > width)
                 throw std::invalid_argument("projection input does not cover tensor-parallel shard");
             check_width(shard.input_end - shard.input_begin, shard.weight.size(1),
-                        width_is_padded(shard.weight));
+                        false);
         }
     } else if (sharded->axis == TensorParallelAxis::Output) {
         for (const auto& shard : sharded->shards)
-            check_width(width, shard.weight.size(1), width_is_padded(shard.weight));
+            check_width(width, shard.weight.size(1), false);
     } else {
         throw std::invalid_argument("tensor-parallel linear has an invalid axis");
     }
@@ -149,21 +143,7 @@ void check_projection(const QuantLinearGroup& group, const ::tyloi::DenseTensor&
         for (const auto& layer : group.layers) check_projection(layer, input);
         return;
     }
-    if (!group.nint_grouped || !input.is_cuda())
-        throw std::invalid_argument("projection group is not prepared for input");
-    for (size_t i = 0; i < group.outs.size(); ++i) {
-        check_width(input.size(-1), group.cols[i], true);
-        tyloi::weights::check_placement(group.placements[i], input.device());
-    }
-    const auto check_nint_weight = [&](const tyloi::NintTensor& weight) {
-        if (!weight.q_packed.defined())
-            throw std::invalid_argument("projection weight is not prepared");
-        check_width(input.size(-1), weight.neuron_len, true);
-        check_device(weight, input);
-    };
-    if (group.nint.split_w.empty()) check_nint_weight(group.nint.w);
-    for (const auto& weight : group.nint.projection_w) check_nint_weight(weight);
-    for (const auto& weight : group.nint.split_w) check_nint_weight(weight);
+    throw std::invalid_argument("projection group is not prepared for input");
 }
 
 void check_device(const ::tyloi::DenseTensor& weight, const ::tyloi::DenseTensor& input) {
@@ -177,36 +157,7 @@ void check_device(const ::tyloi::TensorImpl& weight, const ::tyloi::DenseTensor&
 }
 
 
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-#include "linear_dispatch.inc"
 
-::tyloi::DenseTensor dequant_nint_dense_f32(const tyloi::NintTensor & w) {
-    if (w.q8_zero) {
-        return nint8_zero_dequant_f32_cuda(
-            w.q_packed, w.q8_zero_scale, w.neuron_len).contiguous();
-    }
-    return nint_decode_f32_cuda(
-        w.q_packed, w.row_q_bits, w.row_q_bit_offsets,
-        w.sub_scale, w.sub_min, w.neuron_scale, w.neuron_min,
-        w.neuron_len, w.gs).contiguous();
-}
-#endif
-
-tyloi::cuda::gguf::GgufPrefillProduct tyloi::cuda::mfq_prefill_product(
-        const Tensor& weight, const DenseTensor& input, const DenseTensor& input_exponents) {
-    gguf::GgufPrefillProduct product;
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    if (const auto* nint = weight.representation<NintTensor>())
-        scaled_prefill(*nint, input, &product, input_exponents);
-    else if (const auto* nvq = weight.representation<NvqTensor>())
-        scaled_prefill(*nvq, input, &product, input_exponents);
-#else
-    (void)weight;
-    (void)input;
-    (void)input_exponents;
-#endif
-    return product;
-}
 
 ::tyloi::DenseTensor quant_embedding_lookup(
         const ::tyloi::Tensor & weight,
@@ -226,28 +177,6 @@ tyloi::cuda::gguf::GgufPrefillProduct tyloi::cuda::mfq_prefill_product(
     }
     if (const auto* gguf = weight.representation<tyloi::GgmlQuantizedTensor>())
         return tyloi::cuda::gguf::embedding(*gguf, std::move(token_ids));
-    if (const auto* nvq = weight.representation<tyloi::NvqTensor>()) {
-        if (!tyloi::mfq_compat_enabled)
-            throw std::runtime_error("NVQ embedding weight is not enabled");
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-        check_device(*nvq, token_ids);
-        return nvq_embedding(*nvq, token_ids);
-#endif
-    }
-    if (const auto* nint = weight.representation<tyloi::NintTensor>()) {
-        if (!tyloi::mfq_compat_enabled)
-            throw std::runtime_error("NINT embedding weight is not enabled");
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-        check_device(*nint, token_ids);
-        if (nint->q8_zero)
-            return nint8_zero_embedding_lookup_cuda(
-                nint->q_packed, nint->q8_zero_scale, token_ids, nint->neuron_len);
-        return nint_embedding_cuda(
-            nint->q_packed, nint->row_q_bits, nint->row_q_bit_offsets,
-            nint->sub_scale, nint->sub_min, nint->neuron_scale, nint->neuron_min,
-            token_ids, nint->neuron_len, nint->gs);
-#endif
-    }
     if (const auto* mx4 = weight.representation<tyloi::Mxfp4Tensor>()) {
         check_device(*mx4, token_ids);
         return mxfp4_embedding_lookup_cuda(mx4->values, mx4->scales, token_ids);
@@ -256,9 +185,6 @@ tyloi::cuda::gguf::GgufPrefillProduct tyloi::cuda::mfq_prefill_product(
         check_device(*mx8, token_ids);
         return mxfp8_embedding_lookup_cuda(mx8->values, mx8->scales, token_ids);
     }
-    if (!(weight.representation<tyloi::Mxfp4SqTensor>() == nullptr &&
-            weight.representation<tyloi::Fp8SqTensor>() == nullptr))
-        throw std::runtime_error("SQ tensors do not support embedding lookup");
     throw std::runtime_error("unsupported quantized embedding weight");
 }
 
@@ -296,44 +222,10 @@ bool tensor_parallel_output_projections_compatible(
             ::tyloi::TensorOptions{}.dtype(::tyloi::kInt64).device(tq->device()));
         return tyloi::cuda::tq::embedding(*tq, ids);
     }
-    if (const auto* nint = weight.representation<tyloi::NintTensor>()) {
-        if (!tyloi::mfq_compat_enabled)
-            throw std::runtime_error("NINT linear weight is not enabled");
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-        return nint->q8_zero
-            ? nint8_zero_dequant_cuda(nint->q_packed, nint->q8_zero_scale, nint->neuron_len)
-            : nint_decode_cuda(nint->q_packed, nint->row_q_bits, nint->row_q_bit_offsets,
-                               nint->sub_scale, nint->sub_min, nint->neuron_scale,
-                               nint->neuron_min, nint->neuron_len, nint->gs);
-#endif
-    }
-    if (const auto* nvq = weight.representation<tyloi::NvqTensor>()) {
-        if (!tyloi::mfq_compat_enabled)
-            throw std::runtime_error("NVQ linear weight is not enabled");
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-        return nvq_dequant(*nvq);
-#endif
-    }
     if (const auto* mx4 = weight.representation<tyloi::Mxfp4Tensor>())
         return mxfp4_dequant_cuda(mx4->values, mx4->scales);
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    if (const auto* sq4 = weight.representation<tyloi::Mxfp4SqTensor>()) {
-        if (!tyloi::mfq_compat_enabled)
-            throw std::runtime_error("MXFP4-SQ linear weight is not enabled");
-        if (!sq4->blob.is_cuda()) return dequant_mxfp4_sq_cpu(*sq4).to(::tyloi::kFloat16);
-        return mxfp4_sq_dequant_cuda(
-            sq4->blob, sq4->row_q, sq4->row_symbol_byte_offsets, sq4->row_auxiliary,
-            sq4->bits, sq4->out, sq4->neuron_len, sq4->matrix_scale_base,
-            sq4->q_sum, sq4->sq4_rows, false);
-    }
-#endif
-    if (const auto* sq8 = weight.representation<tyloi::Fp8SqTensor>()) {
-        if (!tyloi::mfq_compat_enabled)
-            throw std::runtime_error("FP8-SQ linear weight is not enabled");
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-        return dequant_fp8_sq(*sq8, false);
-#endif
-    }
+    if (const auto* block = weight.representation<tyloi::Fp8SqTensor>())
+        return dequant_fp8_sq(*block, false);
     if (const auto* mx8 = weight.representation<tyloi::Mxfp8Tensor>())
         return mxfp8_cpu_reference(*mx8);
     if (const auto* dense = weight.representation<::tyloi::DenseTensor>()) return *dense;
@@ -343,16 +235,6 @@ bool tensor_parallel_output_projections_compatible(
 ::tyloi::DenseTensor prefill_linear_weight(const ::tyloi::Tensor& weight) {
     if (const auto* mx8 = weight.representation<tyloi::Mxfp8Tensor>())
         return mxfp8_dequant_cuda(mx8->values, mx8->scales);
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    if (const auto* nint = weight.representation<tyloi::NintTensor>())
-        return dequant_nint_dense_f32(*nint).to(tyloi::kFloat16).contiguous();
-    if (const auto* sq4 = weight.representation<tyloi::Mxfp4SqTensor>())
-        return mxfp4_sq_dequant_cuda(sq4->blob, sq4->row_q, sq4->row_symbol_byte_offsets,
-            sq4->row_auxiliary, sq4->bits, sq4->out, sq4->neuron_len, sq4->matrix_scale_base,
-            sq4->q_sum, sq4->sq4_rows, true).to(tyloi::kFloat16).contiguous();
-    if (const auto* sq8 = weight.representation<tyloi::Fp8SqTensor>())
-        return dequant_fp8_sq(*sq8, true).to(tyloi::kFloat16).contiguous();
-#endif
     return quant_linear_reference_weight(weight).to(tyloi::kFloat16).contiguous();
 }
 

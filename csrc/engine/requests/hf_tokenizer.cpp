@@ -46,7 +46,7 @@ bool has_tekken_split(const Json& step) {
 }
 
 const char* tokenizer_pre(std::string_view type, const Json& definition) {
-    for (const auto prefix : {"qwen3_5", "qwen3_6", "qwen3_8", "qwen4_exp"})
+    for (const auto prefix : {"qwen3_5", "qwen3_6", "qwen3_8", "qwen4_exp", "qwen4_moe"})
         if (type.starts_with(prefix)) return "qwen35";
     if (type.starts_with("glm5_next") || type.starts_with("glm_moe_dsa")) return "glm4";
     if (type.starts_with("gemma4")) return "gemma4";

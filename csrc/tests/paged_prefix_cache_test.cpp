@@ -1,6 +1,6 @@
-#include "mfq_paged_prefix_cache.h"
-#include "paged_session_bindings.h"
-#include "engine/weights/encoding/file_read_window.h"
+#include "engine/state/session/prefix_cache.h"
+#include "engine/state/session/paged.h"
+#include "engine/weights/encoding/readers/window.h"
 
 #include <algorithm>
 #include <array>
@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <future>
 #include <cstring>
 #include <iostream>
@@ -16,8 +17,13 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <vector>
+
+namespace tyloi::cache::detail {
+void set_prefix_text_write_probe_for_test(const std::function<void()>*) noexcept;
+}
 
 namespace {
 
@@ -96,11 +102,99 @@ void check_read_window() {
     require(!read(1,0),"Recovery window survived its owning scope");
 }
 
+void check_sidecar_publication() {
+    using namespace tyloi::cache;
+    constexpr auto deadline = std::chrono::seconds(5);
+    for (const bool inline_write : {false, true}) for (const bool clearing : {false, true}) {
+        const auto root = temporary_directory();
+        PrefixBlockStoreConfig config{root, "sidecar-publication", 4, 4096, 0, 8};
+        config.min_disk_free_bytes = 0;
+        if (inline_write) config.max_pending_bytes = 0;
+        {
+            PagedPrefixCache cache(config);
+            const std::vector<std::int64_t> tokens{101, 102, 103, 104};
+            const auto hash = cache.store({}, tokens.data(), tokens.size(), payload({1, 2, 3, 4}));
+            cache.blocks.flush();
+            auto old_reader = clearing ? decltype(cache.blocks.borrow(hash)){} : cache.blocks.borrow(hash);
+            std::promise<void> entered, resume, operation_started;
+            auto paused = entered.get_future();
+            auto resumed = resume.get_future().share();
+            auto started = operation_started.get_future();
+            std::atomic<bool> first{true};
+            bool released = false;
+            std::future<BlockHash> writer;
+            std::future<bool> query;
+            std::future<std::size_t> operation;
+            const std::function<void()> probe = [&] {
+                if (!first.exchange(false)) return;
+                entered.set_value();
+                resumed.wait();
+            };
+            const auto release = [&] {
+                if (!released) { released = true; resume.set_value(); }
+            };
+            const auto finish = [&] {
+                release();
+                if (writer.valid()) writer.wait();
+                if (query.valid()) query.wait();
+                if (operation.valid()) operation.wait();
+                cache.blocks.flush();
+                detail::set_prefix_text_write_probe_for_test(nullptr);
+            };
+            detail::set_prefix_text_write_probe_for_test(&probe);
+            try {
+                writer = std::async(std::launch::async, [&] {
+                    return cache.replace({}, tokens.data(), tokens.size(), payload({5, 6, 7, 8}));
+                });
+                require(paused.wait_for(deadline) == std::future_status::ready,
+                    "Sidecar fixture did not reach filesystem publication");
+                query = std::async(std::launch::async, [&] {
+                    return cache.match(tokens).matched_tokens == tokens.size() &&
+                        cache.metrics().pending_writes != 0;
+                });
+                require(query.wait_for(deadline) == std::future_status::ready && query.get(),
+                    "Sidecar filesystem work blocked foreground cache queries");
+                operation = std::async(std::launch::async, [&]() -> std::size_t {
+                    operation_started.set_value();
+                    if (clearing) return cache.blocks.clear();
+                    (void)cache.replace({}, tokens.data(), tokens.size(), payload({9, 10, 11, 12}));
+                    return 0;
+                });
+                require(started.wait_for(deadline) == std::future_status::ready,
+                    "Concurrent cache operation did not start");
+                require(operation.wait_for(std::chrono::milliseconds(20)) == std::future_status::timeout,
+                    "Cache mutation crossed an unfinished sidecar publication");
+                release();
+                require(writer.get() == hash, "Sidecar publication changed the block identity");
+                (void)operation.get();
+                finish();
+                if (clearing) {
+                    require(cache.metrics().disk_blocks == 0 && cache.metrics().pending_writes == 0 &&
+                            !cache.blocks.load(hash), "Clear retained an in-flight sidecar block");
+                } else {
+                    require(cache.blocks.load(hash) == std::vector<std::uint8_t>({9, 10, 11, 12}),
+                        "Concurrent replacement published stale bytes");
+                    require(old_reader && old_reader->read_range(0, 4) == std::vector<std::uint8_t>({1, 2, 3, 4}),
+                        "Concurrent replacement invalidated an existing file reader");
+                }
+                old_reader.reset();
+                PagedPrefixCache reopened(config);
+                require(reopened.match(tokens).matched_tokens == (clearing ? 0 : tokens.size()),
+                    "Sidecar publication left an inconsistent persistent prefix index");
+            } catch (...) {
+                finish();
+                throw;
+            }
+        }
+        std::filesystem::remove_all(root);
+    }
+}
+
 void check_ancestry_eviction() {
     using namespace tyloi::cache;
     const auto root = temporary_directory();
     constexpr std::uint64_t file_bytes = 156 + 4;
-    PagedPrefixCacheConfig config{root, "durable-prefix-ancestry", 4, 4096, 0, 8};
+    PrefixBlockStoreConfig config{root, "durable-prefix-ancestry", 4, 4096, 0, 8};
     config.min_disk_free_bytes = 0;
     config.max_pending_bytes = 0;
     {
@@ -109,20 +203,20 @@ void check_ancestry_eviction() {
         const auto first = cache.store({}, tokens.data(), 4, payload({1,2,3,4}));
         const auto second = cache.store(first, tokens.data()+4, 4, payload({5,6,7,8}));
         const auto third = cache.store(second, tokens.data()+8, 4, payload({9,10,11,12}));
-        cache.flush();
-        require(cache.load(first).has_value(), "Ancestry fixture lost its first page");
-        cache.set_disk_limit(2*file_bytes);
-        cache.flush();
-        require(cache.match(tokens).matched_tokens == 8 && cache.load(second) && !cache.load(third),
+        cache.blocks.flush();
+        require(cache.blocks.load(first).has_value(), "Ancestry fixture lost its first page");
+        cache.blocks.set_disk_limit(2*file_bytes);
+        cache.blocks.flush();
+        require(cache.match(tokens).matched_tokens == 8 && cache.blocks.load(second) && !cache.blocks.load(third),
             "Disk LRU removed an interior prefix page instead of the branch leaf");
         require(cache.metrics().disk_bytes == 2*file_bytes && cache.metrics().evictions == 1,
             "Ancestry-aware eviction exceeded its byte budget");
-        cache.set_disk_limit(file_bytes);
-        cache.flush();
-        require(cache.match(tokens).matched_tokens == 4 && !cache.load(second),
+        cache.blocks.set_disk_limit(file_bytes);
+        cache.blocks.flush();
+        require(cache.match(tokens).matched_tokens == 4 && !cache.blocks.load(second),
             "Repeated disk shrink did not retain the usable prefix root");
-        cache.set_disk_limit(0);
-        cache.flush();
+        cache.blocks.set_disk_limit(0);
+        cache.blocks.flush();
         require(cache.metrics().disk_blocks == 0, "Zero SSD budget left prefix ancestors behind");
     }
     config.compatibility_key = "branched-prefix-ancestry";
@@ -132,10 +226,10 @@ void check_ancestry_eviction() {
         const auto first = cache.store({}, trunk.data(), 4, payload({1,2,3,4}));
         const auto old_leaf = cache.store(first, a.data(), 4, payload({5,6,7,8}));
         const auto recent_leaf = cache.store(first, b.data(), 4, payload({9,10,11,12}));
-        cache.flush();
-        cache.set_disk_limit(2*file_bytes);
-        cache.flush();
-        require(cache.load(first) && !cache.load(old_leaf) && cache.load(recent_leaf),
+        cache.blocks.flush();
+        cache.blocks.set_disk_limit(2*file_bytes);
+        cache.blocks.flush();
+        require(cache.blocks.load(first) && !cache.blocks.load(old_leaf) && cache.blocks.load(recent_leaf),
             "Branch leaf selection stopped respecting LRU");
     }
     config.compatibility_key = "pinned-prefix-leaf";
@@ -144,14 +238,14 @@ void check_ancestry_eviction() {
         const std::vector<std::int64_t> tokens{1,2,3,4,5,6,7,8};
         const auto first = cache.store({}, tokens.data(), 4, payload({1,2,3,4}));
         const auto second = cache.store(first, tokens.data()+4, 4, payload({5,6,7,8}));
-        cache.flush();
-        cache.pin({second});
-        cache.set_disk_limit(file_bytes);
-        cache.flush();
+        cache.blocks.flush();
+        cache.blocks.pin({second});
+        cache.blocks.set_disk_limit(file_bytes);
+        cache.blocks.flush();
         require(cache.match(tokens).matched_tokens == 8,
             "Pinned child retained its payload but lost its prefix ancestor");
-        cache.unpin({second});
-        cache.flush();
+        cache.blocks.unpin({second});
+        cache.blocks.flush();
         require(cache.match(tokens).matched_tokens == 4,
             "Unpinned leaf prevented deferred ancestor-safe eviction");
     }
@@ -161,7 +255,7 @@ void check_ancestry_eviction() {
 void check_deferred_replacement() {
     using namespace tyloi::cache;
     const auto root = temporary_directory();
-    PagedPrefixCacheConfig config{root, "deferred-current-version", 4, 4096, 16, 8};
+    PrefixBlockStoreConfig config{root, "deferred-current-version", 4, 4096, 16, 8};
     config.spill_hot_on_eviction = true;
     config.max_pending_bytes = 0;
     config.min_disk_free_bytes = 0;
@@ -169,22 +263,22 @@ void check_deferred_replacement() {
         PagedPrefixCache cache(config);
         const std::vector<std::int64_t> tokens{1,2,3,4};
         const auto hash = cache.store({},tokens.data(),4,payload({1,2,3,4}));
-        cache.trim_hot();cache.flush();
-        const auto old = cache.borrow(hash);
+        cache.blocks.trim_hot();cache.blocks.flush();
+        const auto old = cache.blocks.borrow(hash);
         require(old && old->payload_bytes==4,"Deferred replacement lost initial SSD version");
         const auto replacement = cache.replace({},tokens.data(),4,payload({9,8,7,6,5,4}));
-        cache.flush();
+        cache.blocks.flush();
         require(replacement==hash && cache.metrics().writes==1 && cache.metrics().hot_bytes==6,
             "RAM replacement unexpectedly wrote through to SSD");
-        require(!cache.borrow(hash) && !cache.borrow_prefix({hash}).front(),
+        require(!cache.blocks.borrow(hash) && !cache.blocks.borrow_prefix({hash}).front(),
             "Dirty RAM replacement exposed its stale SSD file lease");
-        const auto loaded = cache.load(hash);
+        const auto loaded = cache.blocks.load(hash);
         require(loaded && *loaded==std::vector<std::uint8_t>({9,8,7,6,5,4}),
             "Current RAM replacement was not readable");
         require(old->read_range(0,4)==std::vector<std::uint8_t>({1,2,3,4}),
             "RAM replacement invalidated an earlier immutable SSD lease");
-        cache.trim_hot();cache.flush();
-        const auto current = cache.borrow(hash);
+        cache.blocks.trim_hot();cache.blocks.flush();
+        const auto current = cache.blocks.borrow(hash);
         require(current && current!=old && current->payload_bytes==6 &&
                 current->read_range(0,6)==*loaded && cache.metrics().writes==2,
             "Evicted RAM replacement did not publish its current SSD version");
@@ -216,7 +310,7 @@ void run_benchmark() {
             "prefix cache benchmark size overflow");
     const auto total_bytes = block_count * payload_bytes;
     {
-        PagedPrefixCache cache(PagedPrefixCacheConfig{
+        PagedPrefixCache cache(PrefixBlockStoreConfig{
             root,
             "benchmark-v1",
             block_tokens,
@@ -233,12 +327,12 @@ void run_benchmark() {
                 block_tokens,
                 shared);
         }
-        cache.flush();
+        cache.blocks.flush();
         const auto match = cache.match(tokens, {}, false);
         volatile std::uint64_t checksum = 0;
         const auto started = std::chrono::steady_clock::now();
         for (const auto& hash : match.blocks) {
-            const auto loaded = cache.load(hash);
+            const auto loaded = cache.blocks.load(hash);
             require(loaded.has_value(), "benchmark hot load failed");
             checksum += loaded->front();
             checksum += loaded->back();
@@ -251,7 +345,7 @@ void run_benchmark() {
                   << " checksum=" << checksum << '\n';
         checksum = 0;
         const auto shared_started = std::chrono::steady_clock::now();
-        const auto loaded = cache.load_prefix(match.blocks);
+        const auto loaded = cache.blocks.load_prefix(match.blocks);
         require(loaded.size() == block_count, "benchmark shared hot load failed");
         for (const auto& block : loaded) {
             checksum += block->front();
@@ -265,7 +359,7 @@ void run_benchmark() {
                   << " checksum=" << checksum << '\n';
     }
     const auto benchmark_cold = [&](const char* phase, std::size_t readers) {
-        PagedPrefixCache cache(PagedPrefixCacheConfig{
+        PagedPrefixCache cache(PrefixBlockStoreConfig{
             root,
             "benchmark-v1",
             block_tokens,
@@ -278,7 +372,7 @@ void run_benchmark() {
         const auto match = cache.match(tokens, {}, false);
         volatile std::uint64_t checksum = 0;
         const auto started = std::chrono::steady_clock::now();
-        const auto loaded = cache.load_prefix(match.blocks);
+        const auto loaded = cache.blocks.load_prefix(match.blocks);
         require(loaded.size() == block_count, "benchmark cold load failed");
         for (const auto& block : loaded) {
             checksum += block->front();
@@ -303,6 +397,7 @@ void run_benchmark() {
 int main() try {
     using namespace tyloi::cache;
     check_read_window();
+    check_sidecar_publication();
     check_ancestry_eviction();
     check_deferred_replacement();
     const auto inspect_root = temporary_directory();
@@ -315,11 +410,11 @@ int main() try {
         require(block_hash_hex(sha256(image->data(),image->size()))==
             "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0",
             "SHA-256 million-byte known-answer mismatch");
-        PagedPrefixCacheConfig config{inspect_root/"streamed-sha","streamed-sha",4,8ULL<<20,0,8};
+        PrefixBlockStoreConfig config{inspect_root/"streamed-sha","streamed-sha",4,8ULL<<20,0,8};
         config.max_pending_bytes=0;PagedPrefixCache cache(config);
         const std::vector<std::int64_t> tokens{1,2,3,4};
-        const auto hash=cache.store({},tokens.data(),tokens.size(),image);cache.flush();
-        auto reader=cache.borrow(hash);
+        const auto hash=cache.store({},tokens.data(),tokens.size(),image);cache.blocks.flush();
+        auto reader=cache.blocks.borrow(hash);
         require(reader && reader->read_range(65530,80)==std::vector<std::uint8_t>(80,'a'),
             "Streaming SHA-256 validation rejected a known payload across read boundaries");
         tyloinfer::ScopedFileReadWindow window;
@@ -328,12 +423,12 @@ int main() try {
                 "Recovery read-ahead changed the borrowed payload");
     }
     {
-        PagedPrefixCacheConfig config{inspect_root/"verified-leases","verified-file-lease",4,4096,0,8};
+        PrefixBlockStoreConfig config{inspect_root/"verified-leases","verified-file-lease",4,4096,0,8};
         config.max_pending_bytes=0;
         PagedPrefixCache cache(config);
         const std::vector<std::int64_t> tokens{1,2,3,4};
-        const auto hash=cache.store({},tokens.data(),tokens.size(),payload({1,2,3,4}));cache.flush();
-        auto incoming=cache.borrow_prefix({hash,hash,{}});
+        const auto hash=cache.store({},tokens.data(),tokens.size(),payload({1,2,3,4}));cache.blocks.flush();
+        auto incoming=cache.blocks.borrow_prefix({hash,hash,{}});
         require(incoming.size()==3 && !incoming.back(),"Batch prefix borrow lost its missing-entry boundary");
         auto first=incoming.front(),second=incoming[1];incoming.clear();
         std::array<uint8_t,6> direct{};direct.fill(0x6a);
@@ -346,59 +441,68 @@ int main() try {
         tyloinfer::ScopedFileReadWindow window;
         require(first && first==second,"Repeated borrow did not reuse its verified immutable file lease");
         const std::weak_ptr<const PagedPrefixReadLease> weak=first;
-        cache.replace({},tokens.data(),tokens.size(),payload({5,6,7,8}));cache.flush();
-        auto replaced=cache.borrow(hash);
+        cache.replace({},tokens.data(),tokens.size(),payload({5,6,7,8}));cache.blocks.flush();
+        auto replaced=cache.blocks.borrow(hash);
         require(replaced && replaced!=first && replaced->read_range(0,4)==std::vector<uint8_t>({5,6,7,8}) &&
             first->read_range(0,4)==std::vector<uint8_t>({1,2,3,4}),"Replacement mixed old and new prefix file versions");
         first.reset();second.reset();require(weak.expired(),"Verified-lease memo retained an unused file handle");
         std::atomic<unsigned> failures{0};std::vector<std::thread> readers;
-        for(int i=0;i<6;++i)readers.emplace_back([&]{if(cache.borrow(hash)!=replaced)++failures;});
+        for(int i=0;i<6;++i)readers.emplace_back([&]{if(cache.blocks.borrow(hash)!=replaced)++failures;});
         for(auto& thread:readers)thread.join();require(!failures,"Concurrent readers lost the shared file version");
-        cache.clear();require(!cache.borrow(hash),"Clear retained a borrowable cache entry");
-        require(replaced->read_range(0,4)==std::vector<uint8_t>({5,6,7,8}),"Clear invalidated a live file lease");
+        bool clear_blocked=false;
+        try { cache.blocks.clear(); }
+        catch (const std::system_error& error) {
+            if (error.code()!=std::errc::device_or_resource_busy) throw;
+            clear_blocked=true;
+        }
+        require(clear_blocked,"Clear did not protect an active prefix reader");
+        require(cache.blocks.borrow(hash)==replaced,"Rejected clear removed the current prefix");
+        require(replaced->read_range(0,4)==std::vector<uint8_t>({5,6,7,8}),"Rejected clear changed a live file lease");
         replaced->read_range_into(0,direct.data(),4);
-        require(std::equal(direct.begin(),direct.begin()+4,std::array<uint8_t,4>{5,6,7,8}.begin()),"Clear invalidated a direct prefix reader");
-        cache.store({},tokens.data(),tokens.size(),payload({9,10,11,12}));cache.flush();
-        auto before_corruption=cache.borrow(hash);require(bool(before_corruption),"Fresh cache lease missing");
+        require(std::equal(direct.begin(),direct.begin()+4,std::array<uint8_t,4>{5,6,7,8}.begin()),"Rejected clear changed a direct prefix reader");
+        replaced.reset();
+        cache.blocks.clear();require(!cache.blocks.borrow(hash),"Clear retained a borrowable cache entry");
+        cache.store({},tokens.data(),tokens.size(),payload({9,10,11,12}));cache.blocks.flush();
+        auto before_corruption=cache.blocks.borrow(hash);require(bool(before_corruption),"Fresh cache lease missing");
         const auto hex=block_hash_hex(hash);
         const auto file=config.cache_dir/block_hash_hex(sha256(config.compatibility_key))/hex.substr(0,2)/(hex+".mfqkv");
         const auto stamp=std::filesystem::last_write_time(file);
         {std::fstream output(file,std::ios::binary|std::ios::in|std::ios::out);output.seekp(-1,std::ios::end);output.put(0);}
         std::filesystem::last_write_time(file,stamp+std::chrono::seconds(2));
-        require(!cache.borrow(hash),"Changed prefix file bypassed checksum validation through the lease memo");
+        require(!cache.blocks.borrow(hash),"Changed prefix file bypassed checksum validation through the lease memo");
     }
     for (const bool disk : {false, true}) {
-        PagedPrefixCacheConfig config{inspect_root, disk ? "disposable-ram-ssd" : "disposable-ram", 4,
+        PrefixBlockStoreConfig config{inspect_root, disk ? "disposable-ram-ssd" : "disposable-ram", 4,
             disk ? 4096ULL : 0ULL, 8, 8};
         config.spill_hot_on_eviction = true;
         PagedPrefixCache cache(config);
         const std::vector<std::int64_t> a{1,2,3,4}, b{5,6,7,8}, c{9,10,11,12};
         const auto first = cache.store({}, a.data(), a.size(), payload({1,2,3,4}));
         const auto second = cache.store({}, b.data(), b.size(), payload({5,6,7,8}));
-        cache.pin({first, second});
-        cache.flush();
+        cache.blocks.pin({first, second});
+        cache.blocks.flush();
         require(cache.metrics().disk_bytes == 0, "RAM hits must not write through to SSD");
-        require(cache.load(first).has_value(), "first RAM hit missing");
+        require(cache.blocks.load(first).has_value(), "first RAM hit missing");
         cache.store({}, c.data(), c.size(), payload({9,10,11,12}));
-        cache.flush();
+        cache.blocks.flush();
         require(cache.metrics().hot_bytes == 8, "pinned prefixes exceeded disposable RAM budget");
         require(cache.metrics().disk_blocks == (disk ? 1 : 0), "LRU eviction did not spill to enabled SSD");
         require(cache.match(a).matched_tokens == 4, "most recent RAM prefix evicted");
         require(cache.match(b).matched_tokens == (disk ? 4 : 0), "LRU victim retention incorrect");
-        require(cache.set_hot_limit(4) == 4, "partial RAM reclaim failed");
-        require(cache.set_hot_limit(0) == 4, "complete RAM reclaim failed");
+        require(cache.blocks.set_hot_limit(4) == 4, "partial RAM reclaim failed");
+        require(cache.blocks.set_hot_limit(0) == 4, "complete RAM reclaim failed");
         require(cache.metrics().hot_bytes == 0 && cache.metrics().pending_bytes == 0,
             "reclaimed prefixes still hold RAM");
-        require(cache.load(second).has_value() == disk, "SSD restore/discard behavior incorrect");
-        cache.set_hot_limit(8);
-        cache.set_disk_limit(0);
-        cache.flush();
+        require(cache.blocks.load(second).has_value() == disk, "SSD restore/discard behavior incorrect");
+        cache.blocks.set_hot_limit(8);
+        cache.blocks.set_disk_limit(0);
+        cache.blocks.flush();
         cache.store({}, a.data(), a.size(), payload({1,2,3,4}));
-        cache.set_hot_limit(0);
-        require(cache.metrics().disk_bytes == 0 && !cache.load(first), "disabling SSD still retained an evicted prefix");
+        cache.blocks.set_hot_limit(0);
+        require(cache.metrics().disk_bytes == 0 && !cache.blocks.load(first), "disabling SSD still retained an evicted prefix");
     }
     {
-        PagedPrefixCacheConfig config{inspect_root, "ram-pressure", 4, 0, 8, 8};
+        PrefixBlockStoreConfig config{inspect_root, "ram-pressure", 4, 0, 8, 8};
         config.spill_hot_on_eviction = true;
         std::atomic<std::uint64_t> available{100};
         config.available_ram_bytes = [&] { return available.load(); };
@@ -406,23 +510,23 @@ int main() try {
         PagedPrefixCache cache(config);
         const std::vector<std::int64_t> tokens{1,2,3,4};
         auto hash = cache.store({}, tokens.data(), tokens.size(), payload({1,2,3,4}));
-        cache.pin({hash});
-        require(cache.reserve_ram(96) == 4 && cache.metrics().hot_bytes == 0,
+        cache.blocks.pin({hash});
+        require(cache.blocks.reserve_ram(96) == 4 && cache.metrics().hot_bytes == 0,
             "higher priority RAM allocation did not reclaim prefixes first");
         hash = cache.store({}, tokens.data(), tokens.size(), payload({1,2,3,4}));
         available = 0;
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
         while (cache.metrics().hot_bytes && std::chrono::steady_clock::now() < deadline)
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        require(cache.metrics().hot_bytes == 0 && !cache.load(hash), "host pressure must reclaim pinned RAM without a request");
+        require(cache.metrics().hot_bytes == 0 && !cache.blocks.load(hash), "host pressure must reclaim pinned RAM without a request");
     }
     {
-        PagedPrefixCacheConfig config{inspect_root, "text-record-test", 4, 4096, 4096, 8};
+        PrefixBlockStoreConfig config{inspect_root, "text-record-test", 4, 4096, 4096, 8};
         config.model_path = inspect_root / "sample.mfq";
         PagedPrefixCache cache(config);
         const std::vector<std::int64_t> sequence{1, 2, 3, 4};
         const auto hash = cache.store({}, sequence.data(), 4, payload({1, 2}));
-        cache.flush();
+        cache.blocks.flush();
         const auto name = block_hash_hex(hash);
         const auto directory = inspect_root / block_hash_hex(cache.compatibility_hash());
         const auto block = directory / name.substr(0, 2) / (name + ".mfqkv");
@@ -447,22 +551,22 @@ int main() try {
         record.close();
         std::filesystem::remove(block);
         std::filesystem::remove(text);
-        require(cache.refresh_disk_index() == 1, "external deletion did not refresh native cache index");
+        require(cache.blocks.refresh_disk_index() == 1, "external deletion did not refresh native cache index");
         require(cache.metrics().hot_blocks == 0 && cache.metrics().disk_blocks == 0,
             "deleted cache retained stale hot payloads");
         require(cache.match(sequence).matched_tokens == 0, "deleted cache still matched");
         cache.store({}, sequence.data(), 4, payload({1, 2}));
-        cache.flush();
-        cache.clear();
+        cache.blocks.flush();
+        cache.blocks.clear();
         require(!std::filesystem::exists(text), "clearing left a token sidecar behind");
     }
     {
-        PagedPrefixCacheConfig config{inspect_root, "disk-reserve-test", 4, 4096, 4096, 8};
+        PrefixBlockStoreConfig config{inspect_root, "disk-reserve-test", 4, 4096, 4096, 8};
         config.min_disk_free_bytes = std::numeric_limits<std::uint64_t>::max();
         PagedPrefixCache cache(config);
         const std::vector<std::int64_t> sequence{1, 2, 3, 4};
         cache.store({}, sequence.data(), 4, payload({1, 2}));
-        cache.flush();
+        cache.blocks.flush();
         require(cache.metrics().low_disk_space_skips == 1 && cache.metrics().failed_writes == 1,
             "disk reserve did not reject the write");
         require(cache.metrics().disk_blocks == 0 && cache.match(sequence).matched_tokens == 4,
@@ -471,7 +575,7 @@ int main() try {
     std::filesystem::remove_all(inspect_root);
     const auto tail_root = temporary_directory();
     for (const bool disk : {false, true}) {
-        const PagedPrefixCacheConfig config{tail_root, disk ? "tail-disk" : "tail-ram", 4,
+        const PrefixBlockStoreConfig config{tail_root, disk ? "tail-disk" : "tail-ram", 4,
             disk ? 4096U : 0U, disk ? 0U : 4096U, 8};
         const std::vector<std::int64_t> sequence{1, 2, 3, 4, 5, 6, 7};
         {
@@ -484,15 +588,15 @@ int main() try {
                 "divergent tail did not fall back");
             require(cache.match({1, 2, 3, 4, 5}).matched_tokens == 4,
                 "tail matched an incomplete token sequence");
-            cache.flush();
+            cache.blocks.flush();
         }
         if (disk) {
             PagedPrefixCache cache(config);
             const auto match = cache.match(sequence);
             require(match.matched_tokens == 7 && match.blocks.size() == 2,
                 "tail index did not survive restart");
-            require(cache.load_prefix(match.blocks).size() == 2, "tail payload did not reload");
-            cache.clear();
+            require(cache.blocks.load_prefix(match.blocks).size() == 2, "tail payload did not reload");
+            cache.blocks.clear();
             require(cache.match(sequence).matched_tokens == 0, "cleared tail still matched");
         }
     }
@@ -505,24 +609,24 @@ int main() try {
         cache.store({}, branch.data(), branch.size(), payload({9}));
         for (std::size_t count = 2; count <= sequence.size(); ++count) {
             cache.store({}, sequence.data(), count, payload({static_cast<std::uint8_t>(count)}));
-            cache.flush();
+            cache.blocks.flush();
         }
         require(cache.metrics().disk_blocks == 3, "growing tails retained obsolete snapshots");
         require(cache.match(sequence).matched_tokens == 6, "newest tail was discarded");
         require(cache.match({1, 2, 3, 4, 5, 99}).matched_tokens == 5, "previous tail fallback was discarded");
         require(cache.match(branch).matched_tokens == 3, "unrelated branch tail was discarded");
-        require(cache.set_hot_limit(0) > 0 && cache.metrics().hot_bytes == 0, "online hot budget did not trim RAM");
-        require(cache.load_prefix(cache.match(sequence).blocks).size() == 1, "hot budget change deleted durable cache");
+        require(cache.blocks.set_hot_limit(0) > 0 && cache.metrics().hot_bytes == 0, "online hot budget did not trim RAM");
+        require(cache.blocks.load_prefix(cache.match(sequence).blocks).size() == 1, "hot budget change deleted durable cache");
         require(cache.metrics().hot_bytes == 0, "disabled hot tier retained restored payloads");
-        cache.set_disk_limit(0);
-        cache.flush();
+        cache.blocks.set_disk_limit(0);
+        cache.blocks.flush();
         require(cache.metrics().disk_bytes == 0,
             "online SSD disable retained durable cache");
-        cache.set_disk_limit(4096);
+        cache.blocks.set_disk_limit(4096);
         cache.store({}, sequence.data(), sequence.size(), payload({6}));
         cache.store({}, sequence.data(), sequence.size() - 1, payload({5}));
         cache.store({}, branch.data(), branch.size(), payload({9}));
-        cache.flush();
+        cache.blocks.flush();
         require(cache.metrics().disk_blocks == 3, "online SSD enable did not resume writes");
     }
     {
@@ -531,7 +635,7 @@ int main() try {
         require(cache.metrics().disk_blocks == 3, "restart restored discarded tail versions");
         const std::vector<std::int64_t> full{1, 2, 3, 4, 5, 6, 7, 8};
         cache.store({}, full.data(), full.size(), payload({8}));
-        cache.flush();
+        cache.blocks.flush();
         require(cache.metrics().disk_blocks == 3, "full block left superseded tail versions");
         require(cache.match(full).matched_tokens == 8, "full block was not reusable");
     }
@@ -541,9 +645,9 @@ int main() try {
         PagedPrefixCache cache({budgets_root, "concurrent-budgets", 4, 0, 4096, 64});
         std::thread budgets([&] {
             for (std::size_t index = 0; index < 64; ++index) {
-                cache.set_disk_limit(index % 2 ? 4096 : 16384);
-                cache.set_hot_limit(index % 2 ? 0 : 4096);
-                cache.trim_hot(0);
+                cache.blocks.set_disk_limit(index % 2 ? 4096 : 16384);
+                cache.blocks.set_hot_limit(index % 2 ? 0 : 4096);
+                cache.blocks.trim_hot(0);
             }
         });
         for (std::int64_t index = 0; index < 64; ++index) {
@@ -552,9 +656,9 @@ int main() try {
             (void)cache.metrics();
         }
         budgets.join();
-        cache.set_disk_limit(0);
-        cache.set_hot_limit(0);
-        cache.flush();
+        cache.blocks.set_disk_limit(0);
+        cache.blocks.set_hot_limit(0);
+        cache.blocks.flush();
         const auto stats = cache.metrics();
         require(stats.disk_bytes == 0 && stats.hot_bytes == 0 && stats.pending_bytes == 0,
             "concurrent budget updates left pending or over-budget cache data");
@@ -565,26 +669,26 @@ int main() try {
     std::filesystem::remove_all(budgets_root);
     const auto binding_root = temporary_directory();
     {
-        auto cache = std::make_shared<PagedPrefixCache>(PagedPrefixCacheConfig{binding_root, "bound-disk", 4, 200, 0, 8});
+        auto cache = std::make_shared<PagedPrefixCache>(PrefixBlockStoreConfig{binding_root, "bound-disk", 4, 200, 0, 8});
         tyloi::engine::PagedSessionBindings bindings(cache, 16);
         const std::vector<std::int64_t> a{1, 2, 3, 4}, b{5, 6, 7, 8};
         const auto first_block = cache->store({}, a.data(), 4, payload({1}));
-        cache->flush();
+        cache->blocks.flush();
         bindings.bind("idle-a", {first_block}, 4);
         const auto second_block = cache->store({}, b.data(), 4, payload({2}));
-        cache->flush();
+        cache->blocks.flush();
         bindings.bind("idle-b", {second_block}, 4);
         require(cache->metrics().disk_bytes <= 200, "idle session pins bypassed the SSD budget");
         require(cache->match(a).matched_tokens == 0 && cache->match(b).matched_tokens == 4, "SSD LRU did not evict the older idle session");
         require(bindings.clear() == 2, "stale bindings could not be released safely");
     }
     {
-        auto cache = std::make_shared<PagedPrefixCache>(PagedPrefixCacheConfig{binding_root, "bound-ram", 4, 0, 4, 8});
+        auto cache = std::make_shared<PagedPrefixCache>(PrefixBlockStoreConfig{binding_root, "bound-ram", 4, 0, 4, 8});
         tyloi::engine::PagedSessionBindings bindings(cache, 16);
         const std::vector<std::int64_t> sequence{1, 2, 3, 4};
         const auto block = cache->store({}, sequence.data(), 4, payload({1, 2, 3, 4}));
         bindings.bind("idle-ram", {block}, 4);
-        require(cache->set_hot_limit(0) == 4, "idle session bypassed the RAM budget");
+        require(cache->blocks.set_hot_limit(0) == 4, "idle session bypassed the RAM budget");
         require(cache->match(sequence).matched_tokens == 0, "evicted RAM-only prefix still matched");
         require(bindings.close("idle-ram") == 1, "evicted RAM-only binding could not be closed");
     }
@@ -599,7 +703,7 @@ int main() try {
     BlockHash first{};
     BlockHash second{};
     {
-        PagedPrefixCache cache(PagedPrefixCacheConfig{
+        PagedPrefixCache cache(PrefixBlockStoreConfig{
             root,
             "model-sha|layout-v1|fp16",
             4,
@@ -611,28 +715,28 @@ int main() try {
         first = cache.store(parent, tokens.data(), 4, payload({10, 11, 12}));
         second = cache.store(
             first, tokens.data() + 4, 4, payload({20, 21, 22, 23}));
-        cache.flush();
+        cache.blocks.flush();
 
         const auto match = cache.match(tokens);
         require(match.matched_tokens == 8, "longest prefix match failed");
         require(match.blocks.size() == 2, "prefix block chain length mismatch");
         require(match.blocks[0] == first && match.blocks[1] == second,
                 "prefix block chain mismatch");
-        const auto shared_chain = cache.load_prefix(match.blocks);
+        const auto shared_chain = cache.blocks.load_prefix(match.blocks);
         require(shared_chain.size() == 2,
                 "shared prefix chain load length mismatch");
         require(*shared_chain[0] == std::vector<std::uint8_t>({10, 11, 12}) &&
                     *shared_chain[1] ==
                         std::vector<std::uint8_t>({20, 21, 22, 23}),
                 "shared prefix chain payload mismatch");
-        const auto loaded = cache.load(second);
+        const auto loaded = cache.blocks.load(second);
         require(loaded && *loaded == std::vector<std::uint8_t>({20, 21, 22, 23}),
                 "hot block load mismatch");
 
         const auto duplicate = cache.store(
             first, tokens.data() + 4, 4, payload({99}));
         require(duplicate == second, "content address changed on duplicate store");
-        const auto original = cache.load(second);
+        const auto original = cache.blocks.load(second);
         require(original && *original == std::vector<std::uint8_t>({20, 21, 22, 23}),
                 "duplicate store replaced deterministic block content");
         const auto replaced = cache.replace(
@@ -642,12 +746,12 @@ int main() try {
             payload({30, 31, 32, 33, 34}));
         require(replaced == second,
                 "payload refresh changed the content-addressed block hash");
-        const auto refreshed = cache.load(second);
+        const auto refreshed = cache.blocks.load(second);
         require(refreshed &&
                     *refreshed ==
                         std::vector<std::uint8_t>({30, 31, 32, 33, 34}),
                 "pending payload refresh was not immediately visible");
-        cache.flush();
+        cache.blocks.flush();
         const auto stats = cache.metrics();
         require(stats.writes == 3, "unexpected physical write count");
         require(stats.deduplicated_writes == 1, "deduplication was not counted");
@@ -656,7 +760,7 @@ int main() try {
 
     {
         auto cache = std::make_shared<PagedPrefixCache>(
-            PagedPrefixCacheConfig{
+            PrefixBlockStoreConfig{
                 root,
                 "model-sha|layout-v1|fp16",
                 4,
@@ -688,7 +792,7 @@ int main() try {
         output << "incomplete";
     }
     {
-        PagedPrefixCache cache(PagedPrefixCacheConfig{
+        PagedPrefixCache cache(PrefixBlockStoreConfig{
             root,
             "model-sha|layout-v1|fp16",
             4,
@@ -698,10 +802,10 @@ int main() try {
         });
         const auto match = cache.match(tokens);
         require(match.matched_tokens == 8, "restart prefix recovery failed");
-        const auto loaded = cache.load(first);
+        const auto loaded = cache.blocks.load(first);
         require(loaded && *loaded == std::vector<std::uint8_t>({10, 11, 12}),
                 "restart disk load mismatch");
-        const auto replaced = cache.load(second);
+        const auto replaced = cache.blocks.load(second);
         require(replaced &&
                     *replaced ==
                         std::vector<std::uint8_t>({30, 31, 32, 33, 34}),
@@ -711,7 +815,7 @@ int main() try {
     }
 
     {
-        PagedPrefixCache incompatible(PagedPrefixCacheConfig{
+        PagedPrefixCache incompatible(PrefixBlockStoreConfig{
             root,
             "different-model",
             4,
@@ -726,7 +830,7 @@ int main() try {
 
     const auto semantic_root = temporary_directory();
     {
-        PagedPrefixCache cache(PagedPrefixCacheConfig{
+        PagedPrefixCache cache(PrefixBlockStoreConfig{
             semantic_root,
             "semantic-invalidation",
             4,
@@ -738,11 +842,11 @@ int main() try {
             BlockHash{}, tokens.data(), 4, payload({1, 3, 5, 7}));
         require(cache.match(tokens).matched_tokens == 4,
                 "hot-only block was not indexed");
-        require(cache.invalidate(block),
+        require(cache.blocks.invalidate(block),
                 "semantic invalidation did not remove the block");
         require(cache.match(tokens).matched_tokens == 0,
                 "semantically invalid block remained matchable");
-        require(!cache.invalidate(block),
+        require(!cache.blocks.invalidate(block),
                 "semantic invalidation reported a missing block");
         require(cache.metrics().corrupt_blocks == 1,
                 "semantic invalidation metric was not stable");
@@ -751,7 +855,7 @@ int main() try {
 
     const auto effective_metrics_root = temporary_directory();
     {
-        PagedPrefixCache cache(PagedPrefixCacheConfig{
+        PagedPrefixCache cache(PrefixBlockStoreConfig{
             effective_metrics_root,
             "effective-match-metrics",
             4,
@@ -777,7 +881,7 @@ int main() try {
 
     const auto multiprocess_root = temporary_directory();
     {
-        const PagedPrefixCacheConfig config{
+        const PrefixBlockStoreConfig config{
             multiprocess_root,
             "cross-process-upgrade",
             4,
@@ -792,7 +896,7 @@ int main() try {
             tokens.data(),
             4,
             payload({21, 22, 23, 24, 25}));
-        upgrading_writer.flush();
+        upgrading_writer.blocks.flush();
         require(
             stale_writer.store(
                 BlockHash{},
@@ -800,9 +904,9 @@ int main() try {
                 4,
                 payload({1, 2})) == block,
             "stale writer changed the shared block identity");
-        stale_writer.flush();
+        stale_writer.blocks.flush();
         PagedPrefixCache reader(config);
-        const auto loaded = reader.load(block);
+        const auto loaded = reader.blocks.load(block);
         require(
             loaded &&
                 *loaded == std::vector<std::uint8_t>({21, 22, 23, 24, 25}),
@@ -811,11 +915,53 @@ int main() try {
     std::filesystem::remove_all(multiprocess_root);
 
     {
+        PrefixBlockStoreConfig config;
+        config.cache_dir = root / "shared-namespace-clear";
+        config.compatibility_key = "shared-clear";
+        config.block_size_tokens = 4;
+        config.max_disk_bytes = 4096;
+        config.max_pending_bytes = 0;
+        config.min_disk_free_bytes = 0;
+        PagedPrefixCache first(config);
+        const auto local = first.store({}, tokens.data(), 4, payload({1, 2}));
+        PagedPrefixCache second(config);
+        const std::int64_t later[]{31, 32, 33, 34};
+        const auto foreign = second.store({}, later, 4, payload({3, 4}));
+        require(first.metrics().disk_blocks == 1 && second.metrics().disk_blocks == 2,
+                "shared clear fixture did not give the first owner a stale index");
+
+        auto other_config = config;
+        other_config.compatibility_key = "other-clear";
+        PagedPrefixCache other(other_config);
+        const auto unrelated = other.store({}, later, 4, payload({5, 6}));
+        auto lease = second.blocks.borrow(foreign);
+        require(bool(lease), "shared clear fixture did not retain a second-owner lease");
+        bool busy = false;
+        try { first.blocks.clear(); }
+        catch (const std::system_error& error) {
+            if (error.code() != std::errc::device_or_resource_busy) throw;
+            busy = true;
+        }
+        require(busy && first.blocks.load(local) == std::vector<std::uint8_t>({1, 2}) &&
+                    lease->read_range(0, 2) == std::vector<std::uint8_t>({3, 4}) &&
+                    other.blocks.load(unrelated) == std::vector<std::uint8_t>({5, 6}),
+                "busy clear changed a page in the shared directory");
+        lease.reset();
+
+        require(first.blocks.clear() == 2 && first.metrics().disk_blocks == 0 &&
+                    second.metrics().disk_blocks == 0 && !first.blocks.borrow(local) &&
+                    !second.blocks.borrow(foreign),
+                "clear left a second-owner page in the same namespace");
+        require(other.blocks.load(unrelated) == std::vector<std::uint8_t>({5, 6}),
+                "clear removed another namespace's page");
+    }
+
+    {
         const auto header_root = root / "header-chain-validation";
         const std::vector<std::int64_t> header_tokens{61, 62, 63, 64};
         BlockHash block{};
         {
-            PagedPrefixCache cache(PagedPrefixCacheConfig{
+            PagedPrefixCache cache(PrefixBlockStoreConfig{
                 header_root,
                 "header-chain-validation",
                 4,
@@ -829,7 +975,7 @@ int main() try {
                 header_tokens.data(),
                 4,
                 payload({31, 32, 33}));
-            cache.flush();
+            cache.blocks.flush();
         }
         const auto block_text = block_hash_hex(block);
         const auto block_path =
@@ -850,7 +996,7 @@ int main() try {
             file.seekp(token_count_offset);
             file.write(partial_count.data(), partial_count.size());
         }
-        PagedPrefixCache cache(PagedPrefixCacheConfig{
+        PagedPrefixCache cache(PrefixBlockStoreConfig{
             header_root,
             "header-chain-validation",
             4,
@@ -872,7 +1018,7 @@ int main() try {
         const std::vector<std::int64_t> new_tokens{41, 42, 43, 44};
         std::uint64_t one_file_bytes = 0;
         {
-            PagedPrefixCache cache(PagedPrefixCacheConfig{
+            PagedPrefixCache cache(PrefixBlockStoreConfig{
                 lru_root,
                 "restart-lru",
                 4,
@@ -883,12 +1029,12 @@ int main() try {
             BlockHash parent{};
             (void)cache.store(
                 parent, old_tokens.data(), old_tokens.size(), payload({1, 2, 3}));
-            cache.flush();
+            cache.blocks.flush();
             one_file_bytes = cache.metrics().disk_bytes;
             require(one_file_bytes > 0, "restart LRU fixture was not persisted");
         }
         {
-            PagedPrefixCache cache(PagedPrefixCacheConfig{
+            PagedPrefixCache cache(PrefixBlockStoreConfig{
                 lru_root,
                 "restart-lru",
                 4,
@@ -899,7 +1045,7 @@ int main() try {
             BlockHash parent{};
             (void)cache.store(
                 parent, new_tokens.data(), new_tokens.size(), payload({4, 5, 6}));
-            cache.flush();
+            cache.blocks.flush();
             require(cache.match(new_tokens).matched_tokens == 4,
                     "new block was treated as oldest after restart");
             require(cache.match(old_tokens).matched_tokens == 0,
@@ -911,7 +1057,7 @@ int main() try {
         const auto recovery_root = root / "scan-recovery-test";
         std::filesystem::path canonical;
         {
-            PagedPrefixCache cache(PagedPrefixCacheConfig{
+            PagedPrefixCache cache(PrefixBlockStoreConfig{
                 recovery_root,
                 "scan-recovery",
                 4,
@@ -922,7 +1068,7 @@ int main() try {
             BlockHash parent{};
             const auto hash = cache.store(
                 parent, tokens.data(), 4, payload({7, 8, 9}));
-            cache.flush();
+            cache.blocks.flush();
             const auto text = block_hash_hex(hash);
             canonical = recovery_root /
                 block_hash_hex(sha256("scan-recovery")) /
@@ -941,7 +1087,7 @@ int main() try {
             output << "incomplete";
         }
         {
-            PagedPrefixCache cache(PagedPrefixCacheConfig{
+            PagedPrefixCache cache(PrefixBlockStoreConfig{
                 recovery_root,
                 "scan-recovery",
                 4,
@@ -962,7 +1108,7 @@ int main() try {
 
     {
         const auto pin_root = root / "pin-test";
-        PagedPrefixCache cache(PagedPrefixCacheConfig{
+        PagedPrefixCache cache(PrefixBlockStoreConfig{
             pin_root,
             "pin-before-write",
             4,
@@ -973,18 +1119,18 @@ int main() try {
         BlockHash parent{};
         const auto pinned = cache.store(
             parent, tokens.data(), 4, payload({1, 2, 3, 4}));
-        cache.pin({pinned});
-        cache.flush();
+        cache.blocks.pin({pinned});
+        cache.blocks.flush();
         require(cache.metrics().disk_blocks == 1,
                 "pending pinned block was evicted after write");
-        cache.unpin({pinned});
+        cache.blocks.unpin({pinned});
         require(cache.metrics().disk_blocks == 0,
                 "unpinned over-budget block was not evicted");
     }
 
     {
         const auto hot_only_root = root / "hot-only-test";
-        PagedPrefixCache cache(PagedPrefixCacheConfig{
+        PagedPrefixCache cache(PrefixBlockStoreConfig{
             hot_only_root,
             "hot-only",
             4,
@@ -997,7 +1143,7 @@ int main() try {
             parent, tokens.data(), 4, payload({5, 6, 7, 8}));
         const auto duplicate = cache.store(
             parent, tokens.data(), 4, payload({9, 9, 9, 9}));
-        cache.flush();
+        cache.blocks.flush();
         const auto stats = cache.metrics();
         require(duplicate == hot, "RAM-only duplicate changed its block hash");
         require(stats.disk_blocks == 0 && stats.hot_blocks == 1,
@@ -1008,7 +1154,7 @@ int main() try {
                 "RAM-only duplicate store was not deduplicated");
         require(cache.match(tokens).matched_tokens == 4,
                 "RAM-only prefix block was not matched");
-        const auto loaded = cache.load(hot);
+        const auto loaded = cache.blocks.load(hot);
         require(loaded && *loaded == std::vector<std::uint8_t>({5, 6, 7, 8}),
                 "RAM-only prefix block could not be loaded");
         require(
@@ -1018,17 +1164,17 @@ int main() try {
                 4,
                 payload({10, 11, 12, 13})) == hot,
             "RAM-only payload refresh changed its block hash");
-        const auto refreshed = cache.load(hot);
+        const auto refreshed = cache.blocks.load(hot);
         require(refreshed &&
                     *refreshed == std::vector<std::uint8_t>({10, 11, 12, 13}),
                 "RAM-only payload refresh was not visible");
-        cache.pin({hot});
-        require(cache.trim_hot() == 0,
+        cache.blocks.pin({hot});
+        require(cache.blocks.trim_hot() == 0,
                 "trim discarded a pinned RAM-only prefix block");
-        cache.unpin({hot});
-        require(cache.trim_hot() == 4,
+        cache.blocks.unpin({hot});
+        require(cache.blocks.trim_hot() == 4,
                 "trim did not reclaim an unpinned RAM-only prefix block");
-        require(!cache.load(hot),
+        require(!cache.blocks.load(hot),
                 "trimmed RAM-only prefix block remained readable");
         require(std::none_of(
                     std::filesystem::recursive_directory_iterator(hot_only_root),
@@ -1039,7 +1185,7 @@ int main() try {
 
     {
         const auto trim_root = root / "hot-trim-test";
-        PagedPrefixCache cache(PagedPrefixCacheConfig{
+        PagedPrefixCache cache(PrefixBlockStoreConfig{
             trim_root,
             "hot-trim",
             4,
@@ -1052,15 +1198,15 @@ int main() try {
             parent, tokens.data(), 4, payload({12, 13, 14, 15}));
         const auto second = cache.store(
             block, tokens.data(), 4, payload({16, 17, 18, 19}));
-        cache.flush();
+        cache.blocks.flush();
         require(cache.metrics().hot_bytes == 8,
                 "durable block was not promoted into the hot tier");
-        require(cache.trim_hot(4) == 4,
+        require(cache.blocks.trim_hot(4) == 4,
                 "hot trim did not report released durable payload bytes");
         const auto trimmed = cache.metrics();
         require(trimmed.hot_bytes == 4 && trimmed.disk_blocks == 2,
                 "hot trim deleted or retained the wrong cache tier");
-        const auto restored = cache.load_prefix({block, second});
+        const auto restored = cache.blocks.load_prefix({block, second});
         require(restored.size() == 2 &&
                     *restored[0] == std::vector<std::uint8_t>({12, 13, 14, 15}) &&
                     *restored[1] == std::vector<std::uint8_t>({16, 17, 18, 19}),
@@ -1071,7 +1217,7 @@ int main() try {
 
     {
         const auto byte_root = root / "pending-byte-test";
-        PagedPrefixCache cache(PagedPrefixCacheConfig{
+        PagedPrefixCache cache(PrefixBlockStoreConfig{
             byte_root,
             "pending-byte-budget",
             4,
@@ -1095,7 +1241,7 @@ int main() try {
     {
         const auto clear_root = root / "concurrent-clear-test";
         constexpr std::size_t payload_size = 16ULL * 1024ULL * 1024ULL;
-        PagedPrefixCache cache(PagedPrefixCacheConfig{
+        PagedPrefixCache cache(PrefixBlockStoreConfig{
             clear_root,
             "concurrent-clear",
             4,
@@ -1129,7 +1275,7 @@ int main() try {
         if (!observed_inline_write) writer.join();
         require(observed_inline_write,
                 "concurrent clear fixture did not overlap an inline write");
-        (void)cache.clear();
+        (void)cache.blocks.clear();
         writer.join();
         const auto stats = cache.metrics();
         require(stats.pending_writes == 0 && stats.disk_blocks == 0 &&
@@ -1141,7 +1287,7 @@ int main() try {
 
     {
         const auto clear_root = root / "queued-clear-test";
-        PagedPrefixCache cache(PagedPrefixCacheConfig{
+        PagedPrefixCache cache(PrefixBlockStoreConfig{
             clear_root,
             "queued-clear",
             4,
@@ -1155,12 +1301,43 @@ int main() try {
                 64ULL * 1024ULL, 0x6b);
         const std::shared_ptr<const std::vector<std::uint8_t>> queued_payload =
             mutable_payload;
+        std::promise<void> resume;
+        std::future<std::size_t> clearing;
+        struct ResumeWriter {
+            std::promise<void>& resume;
+            bool resumed = false;
+            void release() {
+                if (resumed) return;
+                resume.set_value();
+                resumed = true;
+            }
+            ~ResumeWriter() { release(); }
+        } resume_writer{resume};
+        const auto paused = std::make_shared<std::promise<void>>();
+        auto worker_paused = paused->get_future();
+        const auto resume_signal = resume.get_future().share();
+        const auto caller = std::this_thread::get_id();
+        auto first_payload = std::shared_ptr<const std::vector<std::uint8_t>>(
+            new std::vector<std::uint8_t>{0x6a},
+            [paused, resume_signal, caller](const std::vector<std::uint8_t>* value) {
+                delete value;
+                // A synchronous store/ownership failure must unwind normally.
+                if (std::this_thread::get_id() == caller) return;
+                paused->set_value();
+                resume_signal.wait();
+            });
+        const std::int64_t first_tokens[]{901, 902, 903, 904};
+        (void)cache.store({}, first_tokens, 4, std::move(first_payload));
+        constexpr auto deadline = std::chrono::seconds(5);
+        require(worker_paused.wait_for(deadline) == std::future_status::ready,
+                "queued clear fixture did not pause its asynchronous writer");
+        require(cache.metrics().writes == 1, "queued clear fixture failed to write its first page");
         std::array<std::int64_t, 4> queued_tokens{};
-        std::size_t submitted = 0;
-        for (; submitted < 128; ++submitted) {
+        constexpr std::size_t queued = 4;
+        for (std::size_t index = 0; index < queued; ++index) {
             for (std::size_t token = 0; token < queued_tokens.size(); ++token) {
                 queued_tokens[token] = static_cast<std::int64_t>(
-                    submitted * queued_tokens.size() + token + 1000);
+                    index * queued_tokens.size() + token + 1000);
             }
             BlockHash parent{};
             (void)cache.store(
@@ -1168,20 +1345,55 @@ int main() try {
                 queued_tokens.data(),
                 queued_tokens.size(),
                 queued_payload);
-            if (cache.metrics().pending_writes >= 4) {
-                ++submitted;
-                break;
-            }
         }
-        require(cache.metrics().pending_writes >= 4,
+        require(cache.metrics().pending_writes == queued,
                 "queued clear fixture did not build a write backlog");
-        (void)cache.clear();
+        clearing = std::async(std::launch::async, [&] { return cache.blocks.clear(); });
+        const bool cleared_while_paused = clearing.wait_for(deadline) == std::future_status::ready;
+        resume_writer.release();
+        (void)clearing.get();
+        require(cleared_while_paused, "clear waited for queued writes while the writer was paused");
         const auto stats = cache.metrics();
         require(stats.pending_writes == 0 && stats.pending_bytes == 0 &&
                     stats.disk_blocks == 0 && stats.hot_blocks == 0,
                 "clear retained a queued prefix write");
-        require(stats.writes < submitted,
+        require(stats.writes < queued + 1,
                 "clear flushed queued prefix writes before deleting them");
+
+        PagedPrefixCache sibling(PrefixBlockStoreConfig{
+            clear_root, "queued-clear-sibling", 4, 8ULL * 1024ULL * 1024ULL, 0, 32});
+        const auto kept = sibling.store({}, tokens.data(), 4, payload({1, 2, 3, 4}));
+        sibling.blocks.flush();
+        auto reader = sibling.blocks.borrow(kept);
+        require(bool(reader), "Busy clear fixture did not retain a directory reader");
+        std::vector<BlockHash> accepted;
+        for (std::int64_t index = 0; index < 16; ++index) {
+            const std::int64_t next[]{2000 + index * 4, 2001 + index * 4, 2002 + index * 4, 2003 + index * 4};
+            accepted.push_back(cache.store({}, next, 4, queued_payload));
+        }
+        bool busy = false;
+        try { cache.blocks.clear(); }
+        catch (const std::system_error& error) {
+            if (error.code() != std::errc::device_or_resource_busy) throw;
+            busy = true;
+        }
+        require(busy && reader->read_range(0, 4) == std::vector<std::uint8_t>({1, 2, 3, 4}),
+                "Busy clear changed another owner's borrowed directory bytes");
+        cache.blocks.flush();
+        require(cache.metrics().writes == stats.writes + accepted.size(),
+                "Busy clear canceled accepted writes");
+        const auto loaded = cache.blocks.load_prefix(accepted);
+        require(loaded.size() == accepted.size() &&
+                    std::all_of(loaded.begin(), loaded.end(), [&](const auto& value) { return *value == *queued_payload; }),
+                "Busy clear did not preserve every queued payload");
+        reader.reset();
+        const std::int64_t sibling_tokens[]{3001, 3002, 3003, 3004};
+        const auto sibling_queued = sibling.store({}, sibling_tokens, 4, queued_payload);
+        cache.blocks.clear();
+        require(cache.metrics().disk_blocks == 0 && !cache.blocks.borrow(accepted.front()) &&
+                    sibling.blocks.load(kept) == std::vector<std::uint8_t>({1, 2, 3, 4}) &&
+                    sibling.blocks.load(sibling_queued) == *queued_payload,
+                "Clear canceled another namespace's accepted write");
     }
 
     {
@@ -1191,7 +1403,7 @@ int main() try {
             concurrent_tokens[index] = static_cast<std::int64_t>(index + 100);
         }
         {
-            PagedPrefixCache cache(PagedPrefixCacheConfig{
+            PagedPrefixCache cache(PrefixBlockStoreConfig{
                 concurrent_root,
                 "concurrent-load",
                 4,
@@ -1208,9 +1420,9 @@ int main() try {
                     4,
                     payload({1, 3, 5, 7, 9}));
             }
-            cache.flush();
+            cache.blocks.flush();
         }
-        PagedPrefixCache cache(PagedPrefixCacheConfig{
+        PagedPrefixCache cache(PrefixBlockStoreConfig{
             concurrent_root,
             "concurrent-load",
             4,
@@ -1224,7 +1436,7 @@ int main() try {
             callers.emplace_back([&] {
                 for (int iteration = 0; iteration < 4; ++iteration) {
                     const auto match = cache.match(concurrent_tokens);
-                    const auto loaded = cache.load_prefix(match.blocks);
+                    const auto loaded = cache.blocks.load_prefix(match.blocks);
                     if (loaded.size() != 8 || loaded.front()->at(2) != 5) {
                         ++failures;
                     }
@@ -1252,7 +1464,7 @@ int main() try {
         file.write(&byte, 1);
     }
     {
-        PagedPrefixCache cache(PagedPrefixCacheConfig{
+        PagedPrefixCache cache(PrefixBlockStoreConfig{
             root,
             "model-sha|layout-v1|fp16",
             4,
@@ -1263,7 +1475,7 @@ int main() try {
         const auto match = cache.match(tokens);
         require(match.matched_tokens == 8,
                 "corrupt block was not indexed for validation");
-        const auto loaded = cache.load_prefix(match.blocks);
+        const auto loaded = cache.blocks.load_prefix(match.blocks);
         require(loaded.size() == 1 &&
                     *loaded.front() == std::vector<std::uint8_t>({10, 11, 12}),
                 "batch load did not stop at the corrupt block");

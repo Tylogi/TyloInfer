@@ -158,6 +158,7 @@ public:
                     refresh_standard();
                     confirm_loss_ = true;
                     recheck_without_workspace_ = true;
+                    verification_release_checked_ = false;
                     return;
                 }
             } else {
@@ -217,6 +218,7 @@ public:
                 refresh_standard();
                 confirm_loss_ = true;
                 recheck_without_workspace_ = clearly_losing;
+                verification_release_checked_ = false;
                 current_ = best;
                 return;
             }
@@ -228,6 +230,7 @@ public:
         confirm_loss_ = false;
         recheck_without_workspace_ = false;
         verification_retired_ = false;
+        verification_release_checked_ = false;
         cooldown_ = next ? next : std::min<std::uint64_t>(4096, remaining * 2);
         decisions_ = 0;
     }
@@ -235,10 +238,11 @@ public:
     std::uint64_t cooldown() const noexcept { return cooldown_; }
     std::uint64_t parks() const noexcept { return parks_; }
     bool can_release_verification_workspace() const noexcept {
-        return remaining_ || recheck_without_workspace_;
+        return !verification_release_checked_ && (remaining_ || recheck_without_workspace_);
     }
-    void verification_workspace_released() noexcept {
-        verification_retired_ |= recheck_without_workspace_;
+    void verification_workspace_checked(bool released) noexcept {
+        verification_release_checked_ = true;
+        verification_retired_ |= released && recheck_without_workspace_;
     }
     bool held_up() const noexcept { return decisions_ >= 32; }
 
@@ -319,6 +323,7 @@ private:
     std::size_t ordinary_requests_;
     int maximum_, current_, first_depth_ = 1, standard_warmup_ = 2, losing_ = 0, clear_losing_ = 0, last_depth_ = -1;
     bool refresh_yields_, confirm_loss_ = false, recheck_without_workspace_ = false, verification_retired_ = false;
+    bool verification_release_checked_ = false;
     std::optional<double> previous_standard_ms_;
     std::array<double, kMaximumReportedDraftDepth + 1> committed_mean_{};
     std::array<double, kMaximumReportedDraftDepth + 1> committed_weight_{};

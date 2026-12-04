@@ -12,6 +12,9 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import TypeAlias
 
+QWEN4_MOE_PREFIXES = ("qwen4_exp", "qwen4_moe")
+QWEN4_MOE_TYPES = ("qwen4_exp", "qwen4_exp_text", "qwen4_moe", "qwen4_moe_text")
+
 
 def _object(value: object, name: str) -> Mapping[str, object]:
     if not isinstance(value, Mapping):
@@ -175,10 +178,12 @@ class Qwen4ExpConfig:
         outer_type = str(outer.get("model_type", ""))
         text = _object(outer.get("text_config", outer), "text_config")
         text_type = str(text.get("model_type", outer_type))
-        if outer_type not in {"qwen4_exp", "qwen4_exp_text"} or text_type != "qwen4_exp_text":
-            raise ValueError(f"expected qwen4_exp/qwen4_exp_text, got {outer_type!r}/{text_type!r}")
+        family = "qwen4_moe" if outer_type in {"qwen4_moe", "qwen4_moe_text"} else "qwen4_exp"
+        if outer_type not in QWEN4_MOE_TYPES or text_type != family + "_text":
+            raise ValueError(f"expected a Qwen4 MoE text config, got {outer_type!r}/{text_type!r}")
         layers = _positive(text.get("num_hidden_layers"), "num_hidden_layers")
-        layer_types = _strings(text.get("layer_types"), "layer_types")
+        layer_types = tuple("full_attention" if value == "indexed_attention" else value
+                            for value in _strings(text.get("layer_types"), "layer_types"))
         if len(layer_types) != layers or set(layer_types) - {
             "linear_attention",
             "full_attention",
@@ -249,7 +254,7 @@ class Qwen4ExpConfig:
             or vision.attention_bias
         ):
             raise ValueError("unsupported Qwen4-Exp vision-tower semantics")
-        mtp_count = int(text.get("mtp_num_hidden_layers", 0) or 0)
+        mtp_count = int(text.get("mtp_num_hidden_layers", text.get("num_mtp_layers", 0)) or 0)
         mtp_raw = text.get("mtp")
         if mtp_count < 0:
             raise ValueError("Qwen4-Exp MTP layer count must be non-negative")
@@ -260,7 +265,7 @@ class Qwen4ExpConfig:
                 raise ValueError("Qwen4-Exp MTP layer counts disagree")
         return cls(
             family="qwen4_exp",
-            model_type="qwen4_exp",
+            model_type=family,
             text_model_type=text_type,
             vocab_size=_positive(text.get("vocab_size"), "vocab_size"),
             hidden_size=hidden,
@@ -548,7 +553,7 @@ def parse_flash_next_config(config: Mapping[str, object]) -> FlashNextConfig:
     text = config.get("text_config")
     text_type = str(text.get("model_type", "")) if isinstance(text, Mapping) else ""
     identity = text_type or model_type
-    if identity == "qwen4_exp_text" or model_type == "qwen4_exp":
+    if identity in QWEN4_MOE_TYPES or model_type in QWEN4_MOE_TYPES:
         return Qwen4ExpConfig.from_hf_config(config)
     if identity == "glm5_next_text" or model_type == "glm5_next":
         return Glm5NextConfig.from_hf_config(config)

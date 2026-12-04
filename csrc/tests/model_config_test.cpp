@@ -233,6 +233,44 @@ int main() {
         flash["mtp_num_hidden_layers"] = 1;
         require(tyloi::models::qwen4_exp::Config::parse(flash).predictor_layers == 1,
                 "matching active predictor configuration was rejected");
+        auto qwen4_moe = flash;
+        qwen4_moe.update({{"model_type", "qwen4_moe_text"}, {"vocab_size", 248320},
+            {"hidden_size", 2048}, {"num_hidden_layers", 40}, {"max_position_embeddings", 1048576},
+            {"num_attention_heads", 16}, {"num_key_value_heads", 2}, {"head_dim", 256},
+            {"full_attention_interval", 4}, {"hc_count", 4}, {"hc_lowrank", 256},
+            {"linear_num_key_heads", 16}, {"linear_num_value_heads", 32},
+            {"linear_key_head_dim", 128}, {"linear_value_head_dim", 128},
+            {"num_experts", 256}, {"num_experts_per_tok", 8}, {"moe_intermediate_size", 512},
+            {"shared_expert_intermediate_size", 512}, {"indexer_n_heads", 4},
+            {"indexer_head_dim", 128}, {"indexer_compress_ratio", 4}, {"indexer_budget", 2048},
+            {"ngram_size", 3}, {"heads_per_ngram", 8}, {"split_ngram_parts", 128},
+            {"ngram_vocab_size_base", 10000000}, {"ple_embed_dim", 2048},
+            {"ple_layer_ids", {2}}, {"eos_token_id", 248044}, {"output_gate_type", "sigmoid"},
+            {"partial_rotary_factor", 0.25},
+            {"rope_parameters", {{"rope_theta", 10000000}, {"mrope_interleaved", true},
+                                 {"mrope_section", {11, 11, 10}}}}});
+        qwen4_moe["layer_types"] = nlohmann::json::array();
+        for (int layer = 0; layer < 40; ++layer)
+            qwen4_moe["layer_types"].push_back((layer + 1) % 4 ? "linear_attention" : "full_attention");
+        const auto official_moe = tyloi::models::qwen4_exp::Config::parse(
+            {{"model_type", "qwen4_moe"}, {"text_config", qwen4_moe}});
+        require(official_moe.layers == 40 && official_moe.hidden == 2048 && official_moe.experts == 256 &&
+                official_moe.topk == 8 && official_moe.moe_width == 512 && official_moe.rank == 256 &&
+                official_moe.rotary == 64 && official_moe.predictor_layers == 1 && !official_moe.silu_gate &&
+                official_moe.position_embedding_layer(1) && official_moe.routing().normalize,
+            "Qwen4-35B-A3B config did not reach the shared QSA/MoE contract");
+        qwen4_moe.erase("mtp_num_hidden_layers");
+        qwen4_moe["num_mtp_layers"] = 1;
+        for (auto& type : qwen4_moe["layer_types"])
+            if (type == "full_attention") type = "indexed_attention";
+        require(tyloi::models::qwen4_exp::Config::parse(qwen4_moe).predictor_layers == 1 &&
+                !tyloi::models::qwen4_exp::Config::parse(qwen4_moe).linear_layer(3),
+            "normalized Qwen4 MoE attention or MTP aliases were not accepted");
+        qwen4_moe["model_type"] = "qwen4_text";
+        rejected = false;
+        try { static_cast<void>(tyloi::models::qwen4_exp::Config::parse(qwen4_moe)); }
+        catch (const std::runtime_error&) { rejected = true; }
+        require(rejected, "Qwen4 dense config silently accepted routed experts");
         for (auto count : {-1, 2}) {
             flash["mtp_num_hidden_layers"] = count;
             rejected = false;

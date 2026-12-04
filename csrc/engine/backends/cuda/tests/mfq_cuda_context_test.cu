@@ -4,8 +4,7 @@
 #include "engine/backends/cuda/native/resident_allocations.h"
 #include "components/error.h"
 #include "engine/backends/cuda/native/graph.h"
-#include "context.h"
-#include "engine/backends/cuda/native/stream_context.h"
+#include "engine/backends/cuda/native/context.h"
 
 #include <cuda_runtime_api.h>
 
@@ -16,8 +15,178 @@
 #include <cstdlib>
 #include <iostream>
 #include <string>
-#include <thread>
-#include <exception>
+#include <stdexcept>
+
+int graph_retirement_contract_case() {
+    using tyloi::cuda::detail::GraphPoolRetirement;
+    using tyloi::cuda::detail::retire_graph_pool;
+    using tyloi::cuda::detail::extract_retired_record;
+    {
+        using tyloi::cuda::FailedGraphRetirement;
+        using tyloi::cuda::Stream;
+        using tyloi::cuda::StreamHandle;
+        std::weak_ptr<int> old_owner,new_owner,tail_owner;
+        const auto record=[](std::weak_ptr<int>& weak) {
+            auto result=std::make_unique<FailedGraphRetirement>();
+            auto owner=std::make_shared<int>(1);
+            weak=owner;
+            // A CPU lifetime alias exercises the real record's stream owner
+            // without constructing a CUDA Stream or querying a GPU.
+            result->participants.emplace_back(StreamHandle(0,nullptr,std::shared_ptr<Stream>(owner,nullptr)),nullptr);
+            return result;
+        };
+        auto head=record(old_owner);
+        head->next=record(tail_owner);
+        auto* completed=head.get();
+        auto incoming=record(new_owner);
+        incoming->next=std::move(head);
+        head=std::move(incoming); // Deterministic prepend during the old fence.
+        auto retired=extract_retired_record(head,completed);
+        if(!retired || retired.get()!=completed || retired->next || !head || !head->next ||
+                old_owner.expired() || new_owner.expired() || tail_owner.expired())
+            throw std::runtime_error("graph retirement discarded a concurrently prepended record");
+        if(extract_retired_record(head,completed))
+            throw std::runtime_error("completed graph record was extracted twice");
+        retired.reset();
+        if(!old_owner.expired() || new_owner.expired() || tail_owner.expired())
+            throw std::runtime_error("graph retirement released an unretired record's owner");
+        head.reset();
+        if(!new_owner.expired() || !tail_owner.expired())
+            throw std::runtime_error("graph retirement list lost a retained stream owner");
+    }
+    for (int failure_at : {1, 2, 3}) {
+        GraphPoolRetirement state;
+        int first=0,second=0;
+        state.allocations[4096]={&first,&second};
+        int charged=8192,free_calls=0,sync_calls=0,failures=0;
+        bool fail=true;
+        std::exception_ptr cause;
+        const auto release=[&](void* pointer) {
+            ++free_calls;
+            if(fail && free_calls==failure_at)throw std::runtime_error("injected free rejection");
+            ++*static_cast<int*>(pointer);
+        };
+        const auto sync=[&] {
+            ++sync_calls;
+            if(fail && failure_at==3)throw std::runtime_error("injected retirement fence failure");
+        };
+        const auto account=[&](const auto& blocks) {
+            for(const auto& [bytes,pointers]:blocks)charged-=int(bytes*pointers.size());
+        };
+        const auto failure=[&](std::exception_ptr error) {++failures;if(!cause)cause=error;};
+        if(retire_graph_pool(state,release,sync,account,failure) || charged!=8192 || failures!=1 || !cause)
+            throw std::runtime_error("failed graph retirement threw or released unconfirmed charge");
+        const auto submitted=state.submitted;
+        if(submitted!=std::size_t(failure_at==1?0:failure_at==2?1:2))
+            throw std::runtime_error("graph retirement lost the accepted-free cursor");
+        fail=false;
+        if(!retire_graph_pool(state,release,sync,account,failure) || charged || first!=1 || second!=1)
+            throw std::runtime_error("graph retirement retried an accepted free or lost its charge");
+        const auto completed_calls=free_calls;
+        if(!retire_graph_pool(state,release,sync,account,failure) || charged || free_calls!=completed_calls ||
+                first!=1 || second!=1 || failures!=1)
+            throw std::runtime_error("completed graph retirement freed or accounted twice");
+        try{std::rethrow_exception(cause);}catch(const std::runtime_error& error){
+            if(std::string(error.what()).find("injected")==std::string::npos)throw;
+        }
+    }
+    std::cout<<"graph_retirement_contract failure_cursor=PASS completion_charge=PASS repeated_drain=PASS\n";
+    return 0;
+}
+
+int graph_retirement_context_case(bool foreign_capture=false) {
+    using namespace tyloi::cuda;
+    auto context=std::make_shared<Context>(0);
+    if(!context->supports_async_allocations()) {
+        std::cout<<"graph_retirement_context SKIP: async graph pool required\n";
+        return 77;
+    }
+    ContextSet contexts{{0,context}};
+    ContextGuard owner(contexts);
+    const auto stream=context->stream().get();
+    StreamGuard active(StreamHandle(0,stream));
+    const auto baseline=context->memory_stats().allocated;
+    auto output=std::make_unique<Buffer>(context,4096);
+    auto backing=std::make_shared<Buffer>(context,8192);
+    std::weak_ptr<Buffer> loan_backing=backing;
+    context->begin_workspace_loan({{backing->data(),backing->size()}},stream,backing);
+    auto loan_slice=std::make_unique<Buffer>(context,1024);
+    backing.reset();
+    context->retire_workspace_loan();
+    Graph target;
+    target.prepare_memory();
+    { Buffer scratch(context,8192); }
+    target.capture_begin();
+    TYLOINFER_NATIVE_CUDA_CHECK(cudaMemsetAsync(output->data(),0x37,output->size(),stream));
+    target.capture_end();target.replay();context->stream().synchronize();
+    struct Owner final : FailedContextOwner {
+        std::unique_ptr<Buffer> output;
+        std::unique_ptr<HostBuffer> host=std::make_unique<HostBuffer>(4096);
+        std::shared_ptr<int> marker=std::make_shared<int>(7);
+        std::unique_ptr<Buffer> loan_slice;
+    };
+    auto retained=std::make_unique<Owner>();
+    retained->output=std::move(output);
+    retained->loan_slice=std::move(loan_slice);
+    std::weak_ptr<int> marker=retained->marker;
+    auto healthy=std::make_shared<Context>(0);
+    ContextSet other{{0,healthy}};
+    Graph pending;
+    pending.capture_begin_shared();
+    TYLOINFER_NATIVE_CUDA_CHECK(cudaMemsetAsync(retained->output->data(),0x19,4,stream));
+    if(foreign_capture) {
+        cudaGraph_t ended=nullptr;
+        TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamEndCapture(stream,&ended));
+        TYLOINFER_NATIVE_CUDA_CHECK(cudaGraphDestroy(ended));
+        TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamBeginCapture(stream,cudaStreamCaptureModeThreadLocal));
+    }
+    const auto charged=context->memory_stats().allocated;
+    const auto first=std::make_exception_ptr(Error("injected new-window Event creation failure"));
+    context->retain_failed_graph({},first);
+    context->retain_failed_owner(std::move(retained),first);
+    // Check the graph's captured owner, even when TLS now names a healthy
+    // context for the same device.
+    bool refused=false;
+    { ContextGuard changed(other);
+        try{target.replay();}catch(const Error& error){
+            refused=std::string(error.what()).find("new-window Event")!=std::string::npos;
+        }
+    }
+    if(!refused)throw std::runtime_error("retained graph replay checked the wrong Context");
+    target.reset(); // Retains graph/exec handles; cannot terminate or free them.
+    pending.reset();
+    if(context->memory_stats().allocated!=charged || marker.expired() || loan_backing.expired() || !context->has_failed_retirements())
+        throw std::runtime_error("failed Context released unconfirmed graph or output charge");
+    bool original=false;
+    if(foreign_capture) {
+        bool refused_foreign=false;
+        try{context->drain_graph_retirements();}catch(const Error& error){
+            refused_foreign=std::string(error.what()).find("another graph")!=std::string::npos;
+        }
+        cudaStreamCaptureStatus status=cudaStreamCaptureStatusNone;
+        TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamIsCapturing(stream,&status));
+        if(!refused_foreign || status!=cudaStreamCaptureStatusActive || marker.expired() ||
+                context->memory_stats().allocated!=charged || loan_backing.expired() || !context->has_failed_retirements())
+            throw std::runtime_error("failed retirement ended a foreign capture or released its owners");
+        cudaGraph_t ended=nullptr;
+        TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamEndCapture(stream,&ended));
+        TYLOINFER_NATIVE_CUDA_CHECK(cudaGraphDestroy(ended));
+    }
+    try{context->drain_graph_retirements();}catch(const Error& error){
+        original=std::string(error.what()).find("new-window Event")!=std::string::npos;
+    }
+    if(!original || context->has_graph_pool(stream) || context->memory_stats().allocated!=baseline ||
+            !marker.expired() || !loan_backing.expired() || context->has_failed_retirements())
+        throw std::runtime_error("checked retirement lost its first cause or failed to release completed storage");
+    try{context->drain_graph_retirements();}catch(const Error&){}
+    if(context->memory_stats().allocated!=baseline)
+        throw std::runtime_error("repeated checked retirement debited storage twice");
+    bool allocate_refused=false;
+    try{(void)context->allocate(4,stream);}catch(const Error&){allocate_refused=true;}
+    if(!allocate_refused)throw std::runtime_error("failed Context resumed GPU allocation after cleanup");
+    std::cout<<"graph_retirement_context retained_target=PASS actual_owner=PASS charge=PASS first_cause=PASS foreign_capture="<<foreign_capture<<'\n';
+    return 0;
+}
 
 int memory_limit_cases() {
     constexpr auto mib=std::size_t(1024)*1024;
@@ -130,19 +299,24 @@ int graph_pool_isolation_case() {
     constexpr auto mib=std::size_t(1024)*1024;
     auto context=std::make_shared<tyloi::cuda::Context>(0);
     auto observer=std::make_shared<tyloi::cuda::Context>(0);
+    if(!context->supports_async_allocations()) {
+        std::cout<<"cuda_graph_pool_isolation SKIP: async graph pool required\n";
+        return 77;
+    }
     const auto stream=context->stream().get();
     tyloi::cuda::StreamGuard active(tyloi::cuda::StreamHandle(0,stream));
     tyloi::cuda::Buffer resident(context,16*mib);
     context->stream().synchronize();
-    cudaMemPool_t default_pool=nullptr;
-    TYLOINFER_NATIVE_CUDA_CHECK(cudaDeviceGetDefaultMemPool(&default_pool,0));
+    // Ordinary allocations use this Context's own pool, independently of
+    // CUDA's device-default pool and the shared graph scratch pool.
+    const auto ordinary_pool=context->memory_pool();
     std::uint64_t baseline=0;
-    TYLOINFER_NATIVE_CUDA_CHECK(cudaMemPoolGetAttribute(default_pool,cudaMemPoolAttrUsedMemCurrent,&baseline));
+    TYLOINFER_NATIVE_CUDA_CHECK(cudaMemPoolGetAttribute(ordinary_pool,cudaMemPoolAttrUsedMemCurrent,&baseline));
     context->begin_graph_pool(stream);
     {
         tyloi::cuda::Buffer outside_capture(context,8*mib);context->stream().synchronize();
         std::uint64_t ordinary=0;
-        TYLOINFER_NATIVE_CUDA_CHECK(cudaMemPoolGetAttribute(default_pool,cudaMemPoolAttrUsedMemCurrent,&ordinary));
+        TYLOINFER_NATIVE_CUDA_CHECK(cudaMemPoolGetAttribute(ordinary_pool,cudaMemPoolAttrUsedMemCurrent,&ordinary));
         if(ordinary<baseline+8*mib)
             throw std::runtime_error("ordinary request storage entered the graph scratch pool");
     }
@@ -155,7 +329,7 @@ int graph_pool_isolation_case() {
     }
     context->stream().synchronize();
     std::uint64_t current=0;
-    TYLOINFER_NATIVE_CUDA_CHECK(cudaMemPoolGetAttribute(default_pool,cudaMemPoolAttrUsedMemCurrent,&current));
+    TYLOINFER_NATIVE_CUDA_CHECK(cudaMemPoolGetAttribute(ordinary_pool,cudaMemPoolAttrUsedMemCurrent,&current));
     const auto [used,reserved]=observer->pool_memory_stats();
     if(current!=baseline || used<baseline+48*mib || reserved<used)
         throw std::runtime_error("graph pages were mixed with resident weights or omitted across contexts");
@@ -187,7 +361,7 @@ int graph_pool_isolation_case() {
     context->reclaim_idle_memory();
     if(context->memory_stats().allocated!=16*mib)
         throw std::runtime_error("retired graph pools leaked after repeated captures");
-    std::cout<<"cuda_graph_pool_isolation default_pool_unchanged=PASS shared_telemetry=PASS persistent_lifetime=PASS repeated_pools=128\n";
+    std::cout<<"cuda_graph_pool_isolation ordinary_pool_isolated=PASS shared_telemetry=PASS persistent_lifetime=PASS repeated_pools=128\n";
     return 0;
 }
 
@@ -232,48 +406,15 @@ int resident_allocation_case() {
     return 0;
 }
 
-int stream_context_case() {
-    auto context=std::make_shared<tyloi::cuda::Context>(0);
-    const auto stream=context->stream().get();
-    CUcontext owner=nullptr;
-    if(cuStreamGetCtx(reinterpret_cast<CUstream>(stream),&owner)!=CUDA_SUCCESS || !owner)
-        throw std::runtime_error("stream owner context is unavailable");
-    const auto current=[] {
-        CUcontext value=nullptr;
-        if(cuCtxGetCurrent(&value)!=CUDA_SUCCESS)
-            throw std::runtime_error("current context query failed");
-        return value;
-    };
-    const auto verify=[&] {
-        const auto before=current();
-        {
-            const tyloi::cuda::NativeStreamContext active(stream);
-            if(current()!=owner)throw std::runtime_error("stream context was not bound");
-        }
-        if(current()!=before)throw std::runtime_error("stream context was not restored");
-    };
-    verify();
-    std::exception_ptr failure;
-    std::thread worker([&] {
-        try {
-            if(current())throw std::runtime_error("fresh thread already has a context");
-            verify();
-        }catch(...){failure=std::current_exception();}
-    });
-    worker.join();
-    if(failure)std::rethrow_exception(failure);
-    std::cout<<"cuda_native_stream_context current_thread=PASS fresh_thread=PASS\n";
-    return 0;
-}
-
 int main(int argc,char** argv) {
+    if(argc==2 && std::string(argv[1])=="--graph-retirement-contract")return graph_retirement_contract_case();
     int devices = 0;
     TYLOINFER_NATIVE_CUDA_CHECK(cudaGetDeviceCount(&devices));
     if (devices == 0) {
         return 77;
     }
-    if(argc==2 && std::string(argv[1])=="--stream-context") {
-        try {return stream_context_case();}
+    if(argc==2 && std::string(argv[1])=="--graph-retirement") {
+        try{const auto first=graph_retirement_context_case();return first?first:graph_retirement_context_case(true);}
         catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}
     }
     if(argc==2 && std::string(argv[1])=="--memory-limit")return memory_limit_cases();

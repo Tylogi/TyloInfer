@@ -3,6 +3,7 @@
 #include "compact.cuh"
 #include "../../ffn/residual/bf16_activation.cuh"
 #include "../../kernel_dispatch_trace.h"
+#include "../../parameter.h"
 #include <climits>
 
 // The fixed book before its final FP16 rounding is affine in the byte sum
@@ -249,20 +250,15 @@ void q8_projection(TrellisProjectionView plain,const TrellisProjectionJob* jobs,
         }
     }
 }
-// __grid_constant__ (SM70+) lets every thread address the same parameter
+// Grid-constant parameters let every thread address the same parameter
 // image without making a local copy. Older targets read the existing device
 // plan. 32 descriptors plus other arguments fit the 4-KiB parameter limit.
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 700
-#define TQ_GRID_CONSTANT __grid_constant__
-#else
-#define TQ_GRID_CONSTANT
-#endif
 struct TqInlineProjectionPlan {TrellisProjectionJob jobs[32];};
 template<int DT,int T>
 __global__ __launch_bounds__(128)
-void q8_inline_projection(TQ_GRID_CONSTANT const TqInlineProjectionPlan plan,const TrellisProjectionJob* device_jobs,int count,int first,int begin_block,int common_slot,
+void q8_inline_projection(TYLOINFER_CUDA_GRID_CONSTANT const TqInlineProjectionPlan plan,const TrellisProjectionJob* device_jobs,int count,int first,int begin_block,int common_slot,
         const uint32_t* input,Scalar<DT>* output,int qc,int joined,int joined_rows) {
-#if __CUDA_ARCH__ >= 700
+#if TYLOINFER_CUDA_HAS_GRID_CONSTANT
     const auto& jobs=plan.jobs;
 #else
     const auto* jobs=device_jobs+first;
@@ -290,7 +286,6 @@ void q8_inline_projection(TQ_GRID_CONSTANT const TqInlineProjectionPlan plan,con
 }
 
 static_assert(sizeof(TqInlineProjectionPlan)+256<=4096,"projection parameters exceed 4 KiB");
-#undef TQ_GRID_CONSTANT
 
 static int tq_prepare_q8_tokens(TrellisProjectionView m,const void* x,void* y,
         int tokens,int groups,int dtype,void* scratch,uint64_t bytes,cudaStream_t stream,int& qc) {

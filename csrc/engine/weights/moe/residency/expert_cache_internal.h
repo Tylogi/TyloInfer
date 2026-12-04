@@ -554,6 +554,7 @@ public:
         }
     };
     std::unique_ptr<SsdExpertReads> prepare_ssd_expert_reads(std::vector<SsdExpertRequest> requests,bool background=false,bool prediction=false);
+    bool prepare_host_sources(std::size_t bytes, bool scratch_upload);
     void execute_ssd_expert_reads(SsdExpertReads& reads,bool background=false);
     void execute_ssd_expert_reads(SsdExpertReads& reads,tyloi::HostParallelPool& pool,int workers,bool touch=true,
         SsdReadPriority::Demand* demand=nullptr);

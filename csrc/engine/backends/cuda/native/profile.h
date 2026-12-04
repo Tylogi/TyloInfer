@@ -94,6 +94,8 @@ struct CudaProfiler {
 
 namespace tyloi::cuda::internal {
 
+CudaProfiler* active_profiler() noexcept;
+
 class PrefillCudaTimer : public tyloi::Executor::Timer {
 public:
     PrefillCudaTimer();

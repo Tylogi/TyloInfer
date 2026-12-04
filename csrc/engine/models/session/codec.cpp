@@ -5,6 +5,7 @@
 #include "engine/models/hy4_flash/session_codec.h"
 #include "engine/models/qwen4_exp/session_codec.h"
 #include "engine/models/source/model.h"
+#include "engine/weights/encoding/readers/window.h"
 
 #include <array>
 #include <chrono>
@@ -96,6 +97,10 @@ TextSessionState SessionOps::load_prefix(tyloi::cache::PrefixBlockStore& cache,
 
 SessionBlockPayload SessionOps::encode(
     const Snapshot& state, std::size_t block_size, std::size_t index) {
+    // Borrowed prefix images retain immutable file versions. Serializing one
+    // block visits adjacent small KV/index ranges; share the existing bounded
+    // read window across every codec without retaining another payload cache.
+    tyloinfer::ScopedFileReadWindow reads;
     if (state.kind() == TextSessionStateKind::Qwen4)
         return tyloi::models::qwen4_exp::encode_block(state, block_size, index);
     if (state.kind() == TextSessionStateKind::DeepseekV41)

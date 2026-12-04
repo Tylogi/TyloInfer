@@ -25,15 +25,36 @@ template<int DT> __device__ __forceinline__ Scalar<DT> scalar_round(float value)
 }
 
 
-template<int DT,int V,bool Columns=false> struct DotValues {
+template<int DT,int V,bool Columns=false,bool ChunkedActivation=false> struct DotValues {
     const Scalar<DT>* x;
     int logical;
-    const half* columns;
-    uint32_t packed_x[V/2];
+    TqColumnScalePairs<V> columns;
+    std::conditional_t<ChunkedActivation,uint4,uint32_t[V/2]> packed_x;
     float sums[2];
+
+    __device__ __forceinline__ uint32_t activation_pair(int j) {
+        if constexpr(!ChunkedActivation) return packed_x[j/2];
+        else {
+            // Consume one 128-bit group before loading the next group.
+            const int first=j&~7;
+            if(first+8<=logical && (reinterpret_cast<uintptr_t>(x)&15)==0) {
+                if(j==first)packed_x=__ldg(reinterpret_cast<const uint4*>(x+first));
+                switch((j&7)/2) {
+                case 0:return packed_x.x;
+                case 1:return packed_x.y;
+                case 2:return packed_x.z;
+                default:return packed_x.w;
+                }
+            }
+            const uint32_t lo=j<logical?__ldg(x+j):0;
+            const uint32_t hi=j+1<logical?__ldg(x+j+1):0;
+            return lo|(hi<<16);
+        }
+    }
+
     __device__ __forceinline__ void operator()(int j,float a,float b) {
         if constexpr(Columns) {
-            const uint32_t packed=__ldg(reinterpret_cast<const uint32_t*>(columns+j));
+            const uint32_t packed=columns.pair(j);
             a=__fmul_rn(a,__half2float(__ushort_as_half(uint16_t(packed))));
             b=__fmul_rn(b,__half2float(__ushort_as_half(uint16_t(packed>>16))));
         }
@@ -41,8 +62,9 @@ template<int DT,int V,bool Columns=false> struct DotValues {
             if(j<logical)sums[j%2]=__fmaf_rn(a,__ldg(x+j),sums[j%2]);
             if(j+1<logical)sums[(j+1)%2]=__fmaf_rn(b,__ldg(x+j+1),sums[(j+1)%2]);
         } else {
-            sums[j%2]=__fmaf_rn(a,scalar_float<DT>(uint16_t(packed_x[j/2])),sums[j%2]);
-            sums[(j+1)%2]=__fmaf_rn(b,scalar_float<DT>(uint16_t(packed_x[j/2]>>16)),sums[(j+1)%2]);
+            const uint32_t packed=activation_pair(j);
+            sums[j%2]=__fmaf_rn(a,scalar_float<DT>(uint16_t(packed)),sums[j%2]);
+            sums[(j+1)%2]=__fmaf_rn(b,scalar_float<DT>(uint16_t(packed>>16)),sums[(j+1)%2]);
         }
     }
 };
@@ -55,11 +77,13 @@ template<int DT,int W,bool C,int Bits,int V>
 __device__ __forceinline__ float factored_range(TrellisProjectionView m,uint64_t d,int row,
         const Scalar<DT>* x,int begin,int end) {
     const int tid=threadIdx.x%(W*32);
+    constexpr bool chunked_activation=DT==0 && W==1 && V==16;
+    using Consumer=DotValues<DT,V,C,chunked_activation>;
     float acc=0;
     for(int col=begin+tid*V;col<end;col+=W*32*V) {
-        DotValues<DT,V,C> consumer{};
+        Consumer consumer{};
         consumer.x=x+col;consumer.logical=m.input_columns-col;
-        if constexpr(DT!=2) {
+        if constexpr(DT!=2 && !chunked_activation) {
             #pragma unroll
             for(int j=0;j<V/2;++j)consumer.packed_x[j]=0;
             if(col+V<=m.input_columns && (reinterpret_cast<uintptr_t>(x)&(V==4?7:15))==0) {
@@ -80,8 +104,8 @@ __device__ __forceinline__ float factored_range(TrellisProjectionView m,uint64_t
             }
         }
 
-        if constexpr(C)consumer.columns=static_cast<const half*>(m.scales)+col;
-        visit_values<V,true,C,Bits,DotValues<DT,V,C>,true>(m.words,d,m.scales,
+        if constexpr(C)consumer.columns.source=static_cast<const half*>(m.scales)+col;
+        visit_values<V,true,C,Bits,Consumer,true>(m.words,d,m.scales,
             static_cast<const half*>(m.relative),nullptr,nullptr,row,col,m.stored_columns,m.gslog,consumer);
         const float partial=consumer.sums[0]+consumer.sums[1];
         float scale=1.f;
@@ -138,12 +162,16 @@ __device__ __forceinline__ float width_dispatch(TrellisProjectionView m,int row,
     const bool compact=Tail && tail>0 && tail<=W*32*4;
     const int prefix=compact?m.input_columns-tail:m.input_columns;
     float value=0;
-    #define GB(K) case K-1:value=projection_range<DT,W,C,K,16>(m,d,row,x,0,prefix);break
+    // Keep the row precision for the compact tail as well as the full vectors.
+    // Both partial dots and their final addition retain the same FP32 order.
+    #define GB(K) case K-1: \
+        value=projection_range<DT,W,C,K,16>(m,d,row,x,0,prefix); \
+        if constexpr(Tail) { \
+            if(compact)value+=projection_range<DT,W,C,K,4>(m,d,row,x,prefix,m.input_columns); \
+        } \
+        break
     switch((d>>32)&7){GB(1);GB(2);GB(3);GB(4);GB(5);GB(6);GB(7);GB(8);}
     #undef GB
-    if constexpr(Tail) {
-        if(compact)value+=projection_range<DT,W,C,0,4>(m,d,row,x,prefix,m.input_columns);
-    }
     return value;
 }
 

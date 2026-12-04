@@ -23,6 +23,7 @@ public:
         static_cast<int>(max_continuous_batch_sequences) * (mtp::kMaximumReportedDraftDepth + 1);
     enum class HeatMode { count, unique, normalized, executed };
     struct Bundle { int experts; bool verified; };
+    struct Route { std::size_t bundle; int32_t expert; };
     struct Stats {
         std::uint64_t observed = 0, windows = 0, committed = 0, discarded = 0,
                       cancels = 0, heat_routes = 0;
@@ -104,6 +105,22 @@ public:
                 history.observations[expert] += 1.0f;
             observed_ += ids.size();
         }
+    }
+
+    // Return accepted routes in token order for the host cache transaction.
+    std::span<const Route> selected(std::span<const std::uint8_t> keep) {
+        validate_keep(keep);
+        selected_.clear();
+        for (int row = 0; row < pending_rows_; ++row) {
+            if (!keep[row]) continue;
+            for (std::size_t bundle = 0; bundle < histories_.size(); ++bundle) {
+                const auto& history = histories_[bundle];
+                if (row >= history.rows || !history.published[row] || !history.learning[row]) continue;
+                for (int route = 0; route < history.routes; ++route)
+                    selected_.push_back({bundle, history.ids[std::size_t(row) * history.routes + route]});
+            }
+        }
+        return selected_;
     }
 
     // A successful single-sequence verification retains recency for the
@@ -224,30 +241,36 @@ public:
     void prefill_counts(std::size_t bundle, std::span<const int32_t> counts, int rows, int routes,
             std::span<const float> recent = {}, bool seed_decode = true) {
         auto& history = histories_.at(bundle);
-        if (rows < 1 || routes < 1 || counts.size() != history.heat.size() ||
-                (!recent.empty() && recent.size() != counts.size()))
-            throw std::invalid_argument("invalid prefill route geometry");
-        const auto expected = std::uint64_t(rows) * std::uint64_t(routes);
-        std::uint64_t total = 0;
-        for (const auto count : counts) {
-            if (count < 0 || std::uint64_t(count) > expected - total)
-                throw std::invalid_argument("invalid prefill route counts");
-            total += std::uint64_t(count);
+        validate_prefill_counts(history, counts, rows, routes, recent);
+        set_prefill_heat(history, counts, rows, recent, seed_decode);
+        history.accepted_prefill.clear();
+    }
+
+    // Accepted chunks and separate requests share a refill until the next
+    // decode restores residency. Keep raw counts and each request's tail so
+    // this gives the same scores as one packed prompt journal.
+    void accept_prefill_counts(std::size_t bundle, std::span<const int32_t> counts, int rows, int routes,
+            std::span<const float> recent, bool seed_decode) {
+        auto& history = histories_.at(bundle);
+        validate_prefill_counts(history, counts, rows, routes, recent);
+        auto& accepted = history.accepted_prefill;
+        if (rows > std::numeric_limits<int>::max() - accepted.rows)
+            throw std::overflow_error("accepted prefill route row count overflows");
+        if (!accepted.rows) {
+            accepted.counts.resize(counts.size());
+            accepted.recent.resize(counts.size());
+            accepted.seed_decode = seed_decode;
         }
-        if (total != expected) throw std::invalid_argument("invalid prefill route counts");
-        auto& scores = seed_decode ? history.heat : history.refill;
-        scores.resize(counts.size());
-        for (std::size_t expert = 0; expert < counts.size(); ++expert)
-            scores[expert] = expert_prefill_usage(std::uint64_t(counts[expert]), std::size_t(rows));
-        for (std::size_t expert = 0; expert < recent.size(); ++expert)
-            scores[expert] += recent[expert];
-        // Use the same replacement margin for vacant slots after either a
-        // cold or warm prompt. Cold scores already reside in decode heat.
-        history.refill_margin = expert_replacement_margin * expert_prefill_usage(1, rows);
-        if (!seed_decode) return;
-        history.refill.clear();
-        std::fill(history.observations.begin(), history.observations.end(), 0.0f);
-        history.prefill_reset = false;
+        // Freeze the mode for this boundary. A later request cannot clear a
+        // sibling's accepted prompt if the decode history became warm.
+        if (!accepted.seed_decode) history.refill.reserve(counts.size());
+        accepted.rows += rows;
+        for (std::size_t expert = 0; expert < counts.size(); ++expert) {
+            accepted.counts[expert] += std::uint64_t(counts[expert]);
+            if (!recent.empty()) accepted.recent[expert] += recent[expert];
+        }
+        set_prefill_heat(history, std::span<const std::uint64_t>{accepted.counts},
+            accepted.rows, accepted.recent, accepted.seed_decode);
     }
 
     void stage_prefill(std::size_t bundle, std::span<const int32_t> ids, int rows) {
@@ -293,10 +316,12 @@ public:
         return total_heat(bundle, expert) + (scores.empty() ? 0.f : scores.at(std::size_t(expert)));
     }
     float refill_margin(std::size_t bundle) const { return histories_.at(bundle).refill_margin; }
+    bool has_accepted_prefill(std::size_t bundle) const { return histories_.at(bundle).accepted_prefill.rows > 0; }
     void clear_refill_heat(std::size_t bundle) {
         auto& history = histories_.at(bundle);
         history.refill.clear();
         history.refill_margin = 0.f;
+        history.accepted_prefill.clear();
     }
     Stats stats() const noexcept {
         return {observed_.load(), windows_.load(), committed_.load(), discarded_.load(),
@@ -304,6 +329,18 @@ public:
     }
 
 private:
+    struct AcceptedPrefill {
+        std::vector<std::uint64_t> counts;
+        std::vector<float> recent;
+        int rows = 0;
+        bool seed_decode = false;
+
+        void clear() noexcept {
+            counts.clear();
+            recent.clear();
+            rows = 0;
+        }
+    };
     struct History {
         bool verified;
         std::vector<float> heat, observations;
@@ -314,7 +351,41 @@ private:
         int rows = 0, routes = 0;
         bool prefill_reset = false;
         float refill_margin = 0.f;
+        AcceptedPrefill accepted_prefill;
     };
+
+    static void validate_prefill_counts(const History& history, std::span<const int32_t> counts,
+            int rows, int routes, std::span<const float> recent) {
+        if (rows < 1 || routes < 1 || counts.size() != history.heat.size() ||
+                (!recent.empty() && recent.size() != counts.size()))
+            throw std::invalid_argument("invalid prefill route geometry");
+        const auto expected = std::uint64_t(rows) * std::uint64_t(routes);
+        std::uint64_t total = 0;
+        for (const auto count : counts) {
+            if (count < 0 || std::uint64_t(count) > expected - total)
+                throw std::invalid_argument("invalid prefill route counts");
+            total += std::uint64_t(count);
+        }
+        if (total != expected) throw std::invalid_argument("invalid prefill route counts");
+    }
+
+    template<class Count>
+    static void set_prefill_heat(History& history, std::span<const Count> counts,
+            int rows, std::span<const float> recent, bool seed_decode) {
+        auto& scores = seed_decode ? history.heat : history.refill;
+        scores.resize(counts.size());
+        for (std::size_t expert = 0; expert < counts.size(); ++expert)
+            scores[expert] = expert_prefill_usage(std::uint64_t(counts[expert]), std::size_t(rows));
+        for (std::size_t expert = 0; expert < recent.size(); ++expert)
+            scores[expert] += recent[expert];
+        // Use the same replacement margin for vacant slots after either a
+        // cold or warm prompt. Cold scores already reside in decode heat.
+        history.refill_margin = expert_replacement_margin * expert_prefill_usage(1, rows);
+        if (!seed_decode) return;
+        history.refill.clear();
+        std::fill(history.observations.begin(), history.observations.end(), 0.0f);
+        history.prefill_reset = false;
+    }
 
     static void prefill_values(std::vector<float>& values, std::span<const int32_t> ids, int rows) {
         std::vector<std::uint64_t> counts(values.size());
@@ -353,6 +424,7 @@ private:
     }
 
     std::vector<History> histories_;
+    std::vector<Route> selected_;
     HeatMode mode_;
     float retention_;
     int pending_rows_ = 0;

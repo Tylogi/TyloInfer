@@ -26,30 +26,63 @@
 #include <utility>
 
 namespace tyloi::engine {
+namespace {
 
-std::size_t save_session(models::State& state, state::Sessions& sessions,
+using SessionClock = std::chrono::steady_clock;
+
+double session_ms(SessionClock::time_point start, SessionClock::time_point end) {
+    return std::chrono::duration<double, std::milli>(end - start).count();
+}
+
+bool trace_session_timing(const Config& config) {
+    const auto* level = config.session_cache.trace
+        ? environment_value("TYLOINFER_RUNTIME_TRACE_SESSION_CACHE") : nullptr;
+    return level && level[0] == '2' && level[1] == '\0';
+}
+
+std::size_t save_session_at(models::State& state, state::Sessions& sessions,
         const std::string& session, const std::vector<std::int64_t>& history,
-        const std::string& input_key, models::Mtp* mtp, const Tensor& last_hidden) {
+        const std::string& input_key, models::Mtp* mtp, const Tensor& last_hidden,
+        const char* timing_phase) {
     const auto position = state.position();
     if (position <= 0 || static_cast<std::size_t>(position) > history.size()) return 0;
     if (mtp && (!last_hidden || !last_hidden.defined() || position <= 1)) return 0;
     if (sessions.host_snapshots() && !sessions.persistent_prefix_enabled()) return 0;
+    const auto started = timing_phase ? SessionClock::now() : SessionClock::time_point{};
     try {
         std::vector<std::int64_t> tokens(history.begin(), history.begin() + position);
-        const bool host = sessions.host_snapshots();
+        const bool host = sessions.host_snapshots() ||
+            (sessions.prefer_host_capture() && state.supports_host_text_session_state());
         auto saved = host ? state.capture_host_text_session_state(tokens) : state.capture_text_session_state(tokens);
         saved.input_key = input_key;
         if (mtp) {
-            saved.mtp = host ? mtp->capture_host_session_state(*state.predictor, position, last_hidden)
-                             : std::optional<MtpSessionState>(mtp->capture_session_state(*state.predictor, position, last_hidden));
-            if (saved.mtp) saved.bytes += saved.mtp->bytes;
+            if (host) saved.mtp = mtp->capture_host_session_state(*state.predictor, position, last_hidden);
+            // Host target capture does not imply host predictor support. Keep
+            // the predictor's valid native checkpoint when that ability is absent.
+            if (!saved.mtp) saved.mtp = mtp->capture_session_state(*state.predictor, position, last_hidden);
+            saved.bytes += saved.mtp->bytes;
         }
+        const auto captured = timing_phase ? SessionClock::now() : SessionClock::time_point{};
         sessions.store(session, std::move(saved));
+        if (timing_phase) {
+            const auto stored = SessionClock::now();
+            std::cerr << "runtime_session_timing action=save phase=" << timing_phase
+                      << " tokens=" << position << " capture_ms=" << session_ms(started, captured)
+                      << " store_ms=" << session_ms(captured, stored) << '\n';
+        }
         return static_cast<std::size_t>(position);
     } catch (const std::exception& error) {
         std::cerr << "runtime_session_cache action=skip error=" << error.what() << '\n';
     }
     return 0;
+}
+
+} // namespace
+
+std::size_t save_session(models::State& state, state::Sessions& sessions,
+        const std::string& session, const std::vector<std::int64_t>& history,
+        const std::string& input_key, models::Mtp* mtp, const Tensor& last_hidden) {
+    return save_session_at(state, sessions, session, history, input_key, mtp, last_hidden, nullptr);
 }
 
 namespace {
@@ -85,6 +118,10 @@ struct Plain {
     void reserve(const models::Input& input) {
         budget.reserve(state.growth(input, forward_options));
     }
+    std::int64_t decode_reserve_until() const {
+        return std::min<std::int64_t>(info.max_context,
+            std::int64_t(input.prompt.size()) + std::min<std::int64_t>(input.sampling.max_tokens, 256));
+    }
     double prefill(const PrefillChunk& chunk) {
         models::Input model_input;
         model_input.ids = ops::slice(full_ids, 1, chunk.offset, chunk.offset + chunk.count);
@@ -92,11 +129,14 @@ struct Plain {
         model_input.ids = ops::contiguous(model_input.ids);
         if (prepared && prepared->transformed())
             slice_prepared_prefill(model_input, *prepared, chunk.offset, chunk.count);
+        const bool completes_prompt = chunk.offset + chunk.count == int64_t(input.prompt.size());
+        const auto reserve_until = completes_prompt && input.sampling.max_tokens > 1 &&
+            config.decode_graph.enabled && info.graph == models::GraphOwner::model ? decode_reserve_until() : 0;
         auto result = engine::prefill(model, state, executor, weights, budget, forward_options,
-            std::move(model_input), chunk_size, output);
+            std::move(model_input), chunk_size, output, {.decode_reserve_until = reserve_until});
         auto hidden = std::move(result.hidden);
         if (prepared && prepared->transformed()) state.set_position_delta(prepared->decode_position_delta);
-        if (!output.stopped() && chunk.offset + chunk.count == int64_t(input.prompt.size()))
+        if (!output.stopped() && completes_prompt)
             pending = sample_logits(sampler, project(hidden, true), graph.counts, input.token_constraint);
         const auto ms = result.elapsed_ms;
         if (config.decode_graph.trace) std::cerr << "runtime_prefill_chunk offset=" << chunk.offset
@@ -108,17 +148,18 @@ struct Plain {
     int64_t first_token() {
         const auto token = ops::item(pending);
         pending_host = token;
-        // Model-owned Graphs admit their workspace during the first decode
-        // step. Keep the borrowed space available through that admission.
         const bool needs_model_graph = config.decode_graph.enabled &&
             info.graph == models::GraphOwner::model && (!prepared || !prepared->transformed());
-        dense_restore_pending = needs_model_graph && weights.has_borrowed_dense();
-        if (!needs_model_graph && budget.retire_borrowed_dense_graphs()) {
+        if (weights.has_borrowed_dense()) {
             models::Input next;
-            next.ids = ops::reshape(pending, {1, 1});
-            next.advance = true;
-            budget.restore_dense(config.device, state.growth(next, forward_options));
+            if (state.position() < info.max_context) {
+                next.ids = ops::reshape(pending, {1, 1});
+                next.advance = true;
+            }
+            prepare_decode_residency(budget, config.device, state, forward_options, next.ids ? &next : nullptr);
         }
+        // The first graph can retry a partial return after measuring scratch.
+        dense_restore_pending = needs_model_graph && weights.has_borrowed_dense();
         weights.prepare(::tyloi::weights::Cache::Stage::decode, config.device, source);
         graph_active = config.decode_graph.enabled &&
             (!prepared || !prepared->transformed()) && !input.token_constraint && info.decode_graph &&
@@ -150,8 +191,7 @@ struct Plain {
                 replay_growth = policy.projection == models::DecodeOptions::Projection::greedy
                     ? sizeof(std::int64_t) : ops::sample_workspace_bytes(config.device, info.vocab_size,
                         sampler.params().top_k, sampler.greedy(), bool(input.token_constraint));
-            policy.reserve_until = std::min<std::int64_t>(info.max_context,
-                std::int64_t(input.prompt.size()) + std::min<std::int64_t>(input.sampling.max_tokens, 256));
+            policy.reserve_until = decode_reserve_until();
             if (auto result = engine::decode(model, state, executor, weights, budget, forward_options,
                     std::move(model_input), policy, replay_growth)) {
                 weights.schedule_route_admission(config.device);
@@ -274,7 +314,7 @@ struct Native {
         exit_unmanaged_graph(state, weights, budget);
         budget.reserve(state.reset_growth(1), true);
         state.reset(1);
-        if (auto* predictor = model.predictor()) {
+        if (auto* predictor = model.predictor(); predictor && state.predictor) {
             if (!state.predictor || !state.predictor->belongs_to(*predictor))
                 throw std::invalid_argument("predictor state is unavailable or belongs to another model");
             budget.reserve(predictor->reset_growth(*state.predictor, 1));
@@ -293,18 +333,36 @@ struct Native {
     std::pair<std::int64_t, double> plan_prefill(std::size_t rows) {
         const auto borrowed = weights.dense_bytes_borrowed();
         const auto started = std::chrono::steady_clock::now();
-        const auto chunk_size = budget.prefill(rows, config.generation.prefill_chunk_size,
-            info.prefill_row_bytes, state.position() > 0, config.prefill_chunk_auto);
-        const double borrow_ms = weights.dense_bytes_borrowed() == borrowed ? 0.0
-            : std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+        auto chunk_size = budget.prefill(rows, config.generation.prefill_chunk_size,
+            info.prefill_row_bytes, state.position() > 0, config.prefill_chunk_auto, true);
+        const auto workspace = state.prefill_workspace_bytes(chunk_size);
+        if (workspace.ordinary || workspace.loanable || workspace.contiguous_scratch) {
+            const auto admitted = budget.batch(config.device, info.prefill_row_bytes, {0, chunk_size, true},
+                [&](std::int64_t count) {
+                    auto demand = count == chunk_size ? workspace : state.prefill_workspace_bytes(count);
+                    models::Input shape;
+                    shape.ids = ops::empty({1, count}, TensorOptions().device(kCPU).dtype(kInt64));
+                    for (const auto& [placement, bytes] : state.growth(shape, forward_options))
+                        if (placement == config.device)
+                            demand.ordinary = prefill_budget_add(demand.ordinary, bytes);
+                    return demand;
+                }, true);
+            chunk_size = admitted.count;
+        }
+        const double elapsed = session_ms(started, SessionClock::now());
+        const double borrow_ms = weights.dense_bytes_borrowed() == borrowed ? 0.0 : elapsed;
+        if (trace_session_timing(config))
+            std::cerr << "runtime_session_timing action=prefill_plan tokens=" << rows
+                      << " compute_chunk=" << chunk_size << " ms=" << elapsed
+                      << " accounted_ms=" << borrow_ms << '\n';
         return {chunk_size, borrow_ms};
     }
     Generation plain(InferenceRequest& input, InferenceOutput& output, std::size_t reused, std::size_t stable) {
         const auto& prompt = input.prompt;
         const auto system = std::min(stable, input.cache_plan.system_prefix_tokens);
         const auto [chunk_size, borrow_ms] = plan_prefill(prompt.size() - reused);
-        const auto logical_chunk = prefill_span(model, state, budget, prompt.size(), chunk_size, reused,
-            stable, prepared && prepared->transformed());
+        const auto logical_chunk = prefill_span(model, state, budget, prompt.size() - reused,
+            chunk_size, prepared && prepared->transformed());
         auto full_ids = ops::reshape(ops::tensor(std::span<const int64_t>(prompt),
             config.device), {1, -1});
         graph.ensure_storage(info.vocab_size);
@@ -344,8 +402,8 @@ struct Native {
                          const Tensor& restored, Hidden* last_hidden) {
         if (!predictor_execution) throw std::invalid_argument("predictor executor is unavailable");
         const auto [chunk_size, borrow_ms] = plan_prefill(input.prompt.size() - reused);
-        const auto logical_chunk = prefill_span(model, state, budget, input.prompt.size(), chunk_size, reused,
-            prefix_boundary, prepared && prepared->transformed());
+        const auto logical_chunk = prefill_span(model, state, budget, input.prompt.size() - reused,
+            chunk_size, prepared && prepared->transformed());
         return generate_mtp(model, state, executor, *predictor_execution, weights, budget, source,
             mtp_state, input, output, logical_chunk, chunk_size, borrow_ms, prepared ? &*prepared : nullptr, reused, restored,
             last_hidden, prefix_boundary, config.device, forward_options, config.profile_mtp, config.decode_graph.enabled);
@@ -368,14 +426,21 @@ Generation generate_session(Native& ops, InferenceRequest& request, InferenceOut
         plan.stable_prefix_tokens > 0 &&
         (!cache_plan.session_id.empty() || session_cache.persistent_prefix_enabled());
     const bool use_mtp = mtp && sampling.enable_mtp && sampling.max_tokens > 1;
+    const bool trace_timing = caching && trace_session_timing(ops.config);
     // Prefix restore leaves one prompt token to recover the next logits.
     // Recurrent models therefore need a checkpoint at that same boundary.
     const auto prefix_boundary=caching?std::min(plan.stable_prefix_tokens,prompt.size()-1):0;
     ops.prefix_boundary = prefix_boundary;
     state::SessionRestore restored;
     if (caching) {
+        const auto started = trace_timing ? SessionClock::now() : SessionClock::time_point{};
         restored = session_cache.restore_best(state, ops.executor, ops.weights, ops.budget,
             use_mtp ? mtp : nullptr, cache_plan.session_id, prompt, plan.stable_prefix_tokens, input_key);
+        if (trace_timing) {
+            const auto finished = SessionClock::now();
+            std::cerr << "runtime_session_timing action=restore requested_tokens=" << prompt.size()
+                      << " reused_tokens=" << restored.tokens << " ms=" << session_ms(started, finished) << '\n';
+        }
     }
     require_cached_prefix(cache_plan.minimum_cached_tokens, restored.tokens);
     if (restored.tokens || use_mtp)
@@ -384,13 +449,13 @@ Generation generate_session(Native& ops, InferenceRequest& request, InferenceOut
     std::vector<int64_t> history = prompt;
     Tensor last_target_hidden;
     std::size_t last_snapshot = 0;
-    const auto snapshot = [&] {
+    const auto snapshot = [&](const char* phase) {
         const auto position = state.position();
         if (!caching || output.result.cancelled ||
             static_cast<std::size_t>(position) == last_snapshot)
             return;
-        const auto saved = save_session(state, session_cache, cache_plan.session_id,
-            history, input_key, use_mtp ? mtp : nullptr, last_target_hidden);
+        const auto saved = save_session_at(state, session_cache, cache_plan.session_id,
+            history, input_key, use_mtp ? mtp : nullptr, last_target_hidden, trace_timing ? phase : nullptr);
         if (saved) last_snapshot = saved;
     };
     auto sequence = use_mtp
@@ -402,7 +467,7 @@ Generation generate_session(Native& ops, InferenceRequest& request, InferenceOut
         auto& event = step.value;
         if (auto *progress = event ? std::get_if<PrefillProgress>(&*event) : nullptr;
             progress && progress->session_boundary && caching) {
-            snapshot();
+            snapshot(traced_decode_boundary ? "after_first_token" : "before_first_token");
         }
         if (auto *delta = event ? std::get_if<OutputDelta>(&*event) : nullptr) {
             if (!traced_decode_boundary && !delta->token_ids.empty()) {
@@ -423,7 +488,7 @@ Generation generate_session(Native& ops, InferenceRequest& request, InferenceOut
         auto tail=output.finish();
         if(!tail.diffs.empty())co_yield std::move(tail);
     }
-    snapshot();
+    snapshot(traced_decode_boundary ? "after_first_token" : "finish_without_token");
 }
 
 Generation generate_request(Native& ops, InferenceRequest& request, InferenceOutput& output) {

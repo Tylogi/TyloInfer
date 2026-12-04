@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from tyloinfer.architectures.flash_next import QWEN4_MOE_TYPES
+
 import json
 import math
 import re
@@ -63,7 +65,7 @@ def _advanced(text: dict[str, Any], graph: dict[str, Any], tensors: list[Analysi
         shared_width = shared_width // shared_count if shared_width % shared_count == 0 else None
     hc_count = _integer(text, "hc_count", "hc_mult")
     architecture = str(text.get("model_type") or graph.get("architecture") or "")
-    qwen4 = architecture in {"qwen4_exp", "qwen4_exp_text"}
+    qwen4 = architecture in QWEN4_MOE_TYPES
     qwen35 = architecture in {"qwen3_5", "qwen3_5_text", "qwen3_5_moe", "qwen3_5_moe_text", "qwen3_next"}
     has_gdn = any(tensor.category == "gdn" for tensor in tensors)
     has_ple = any(tensor.category in {"ple", "ple_projection"} for tensor in tensors)

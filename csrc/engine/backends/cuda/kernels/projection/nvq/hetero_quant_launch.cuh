@@ -4,6 +4,15 @@ void hetero_quant(const HeteroQuant& q, cudaStream_t stream) {
     const int K=a.width,ng=(K+23)/24,tokens=a.tokens,routes=a.routes,pairs=tokens*routes;
     const int n_experts=a.experts,pools=a.pools,out_per_expert=a.output_rows;
     const bool routed_input=a.routed_input;
+    // Compact group records need the existing layout-aware reader. Reuse the
+    // same heterogeneous route table for compact and canonical experts.
+    if(q.dense_groups) {
+        nvq_moe_groups_hetero_kernel<<<dim3((out_per_expert+3)/4,pairs),dim3(32,4),0,stream>>>(
+            a.weight_ptrs,a.weight_sizes,a.pool_params,a.expert_pool,a.expert_local,q.ids,
+            q.codes,q.scales,static_cast<half*>(a.output),q.active,
+            n_experts,pools,out_per_expert,routes,pairs,routed_input);
+        return;
+    }
 #define NVQ_MOE_HETERO_MMVQ_LAUNCH(NWARPS_VALUE, ROWS_VALUE)                   \
     nvq_moe_mmvq_hetero_kernel<                                                \
         NWARPS_VALUE, ROWS_VALUE, false><<<                                    \

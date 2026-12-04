@@ -12,6 +12,13 @@ using Type = NumericType;
 /** Launch elementwise SiLU gate multiplication. */
 void silu_mul(const void* gate, const void* up, void* output,
     std::size_t elements, Type type, cudaStream_t stream);
+// Keep the activation's dtype rounding before the multiplication.
+void gated_input(const void* input, const void* gate, bool half, std::int64_t elements,
+    bool silu, void* output, cudaStream_t stream);
+// Round sigmoid and its first product in the source dtype before the final
+// product. A positive clamp evaluates all three operations in F32 and writes F16.
+void staged_swiglu(const void* gate, const void* up, Type type, std::int64_t elements,
+    bool clipped, float limit, void* output, cudaStream_t stream);
 /** Launch elementwise tanh-GELU gate multiplication. */
 void gelu_mul(const void* gate, const void* up, void* output,
     std::size_t elements, Type type, cudaStream_t stream);

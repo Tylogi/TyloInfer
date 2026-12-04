@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -65,14 +66,23 @@ public:
     void skip(size_t size, const char* name);
     size_t offset() const noexcept { return static_cast<size_t>(cursor_ - start_); }
     /** Read a host tensor and its original accelerator index. */
-    std::pair<::tyloi::Tensor, int> tensor() { return tensor(false); }
-    void skip_tensor() { (void)tensor(true); }
+    std::pair<::tyloi::Tensor, int> tensor();
+    void skip_tensor() { (void)read_tensor(); }
+    void tensor_rows(::tyloi::Tensor& target, std::int64_t offset,
+                     std::int64_t count, std::int64_t total);
     ::tyloi::Device tensor_device() const noexcept { return tensor_device_; }
     void expect_end() const;
     size_t remaining() const;
+    std::span<const std::uint8_t> remaining_bytes() const noexcept { return {cursor_, remaining()}; }
 
 private:
-    std::pair<::tyloi::Tensor, int> tensor(bool skip);
+    struct TensorPayload {
+        ::tyloi::ScalarType type;
+        std::vector<std::int64_t> shape;
+        const std::uint8_t* bytes;
+        std::size_t size;
+    };
+    TensorPayload read_tensor();
 
     const uint8_t* start_;
     const uint8_t* cursor_;

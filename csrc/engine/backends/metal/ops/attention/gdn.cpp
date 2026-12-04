@@ -216,6 +216,10 @@ Tensor Gdn::forward_graph(State&, const Tensor&, std::int64_t, std::vector<Tenso
 void Gdn::bind_graph_checkpoint(State&, const std::vector<Tensor>&, const std::vector<Tensor>&, std::int64_t) const {
     throw std::logic_error("Metal GDN graph capture is unsupported");
 }
+bool Gdn::records_verification(const State&, std::int64_t) const { return false; }
+Tensor Gdn::verify_readonly(const State&, const Tensor&, VerificationRecord&) const {
+    throw std::logic_error("Metal GDN does not record verification in CUDA graphs");
+}
 Tensor Gdn::forward_chunk(State& state, const Tensor& input, bool cache,
         std::vector<Tensor> projections, bool project_result, Tensor checkpoint_conv,
         Tensor checkpoint_state, bool* snapshot_written) const {

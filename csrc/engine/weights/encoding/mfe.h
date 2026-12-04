@@ -2,6 +2,7 @@
 
 #include "engine/tensor/tensor.h"
 #include "engine/weights/moe/prepare/pool.h"
+#include "engine/weights/moe/image_provider.h"
 
 #include <memory>
 #include <vector>
@@ -9,10 +10,11 @@
 struct MixedNvqDispatch;
 struct MixedNintDispatch;
 class MoeCachedSource;
+namespace tyloi::weights { class MfqExpertImageSource; }
 
 namespace tyloi {
 
-class MfeTensor final : public TensorImpl {
+class MfeTensor final : public TensorImpl, public weights::ExpertImageProvider {
 public:
     struct Shard {
         int device = 0;
@@ -30,8 +32,14 @@ public:
     std::shared_ptr<MixedNintDispatch> nint_dispatch;
     std::shared_ptr<const std::vector<MfePoolWeight>> compact;
     std::shared_ptr<MoeCachedSource> cached_source;
+    std::shared_ptr<weights::RoutedExpertBank> routed_bank;
+    std::shared_ptr<const weights::MfqExpertImageSource> representation;
     std::vector<Shard> shards;
     Device source_device;
+
+    const weights::RoutedExpertBank* expert_images(Device device) const override {
+        return routed_bank && device == routed_bank->target ? routed_bank.get() : nullptr;
+    }
 
     bool nint_only() const;
     bool defined() const noexcept override;

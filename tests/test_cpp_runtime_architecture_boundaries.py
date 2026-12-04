@@ -846,17 +846,6 @@ def test_qwen4_tq_ple_uses_shared_row_decode_without_resident_weights() -> None:
     assert "dequantize(" not in embedding
 
 
-def test_mapped_nint_rows_keep_quantized_arithmetic_outside_model_owners() -> None:
-    source = (METAL / "ops" / "mfq" / "mlx_nint_rows.cpp").read_text(encoding="utf-8")
-    layout = (CORE / "nint_rows.cpp").read_text(encoding="utf-8")
-    assert "mfq_cpp_nint_mapped_row_decode" in source
-    assert "k_selectors_" in layout and "q_selectors_" in layout
-    assert "cohort_rank(" in layout
-    assert "mfq_nint_row_bits(" in source
-    assert "qbits = layout & 15u" in source
-    assert "kbits = (layout >> 4u) & 15u" in source
-    assert "MlxNintWeight::from_blob" not in source
-    assert "Qwen" not in source
 
 
 def test_qwen4_qsa_caches_completed_index_blocks_incrementally() -> None:

@@ -6,6 +6,7 @@
 #include "head_gate.h"
 #include "../../kernel_dispatch_trace.h"
 #include "../../elementwise/acc_raw.h"
+#include "../../elementwise/activation_raw.h"
 #include <climits>
 #include <algorithm>
 #include <stdexcept>
@@ -454,6 +455,10 @@ void quantize_rms_gated_input(const float* input,const float* gate,const float* 
         int64_t batch,int64_t heads,int64_t tokens,int64_t width,int64_t batch_stride,int64_t token_stride,
         float eps,void* output,cudaStream_t stream) {
     quantize_rms_gated_input(input,gate,weight,batch,heads,tokens,width,batch_stride,token_stride,eps,true,output,stream);
+}
+void materialize_gated_input(const void* up,const void* gate,bool fp16,std::int64_t count,
+        bool silu,void* output,cudaStream_t stream) {
+    activation_raw::gated_input(up, gate, fp16, count, silu, output, stream);
 }
 
 bool rms_gated_prefill_available(int64_t columns,int device) {

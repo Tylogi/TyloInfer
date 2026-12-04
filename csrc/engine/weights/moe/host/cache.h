@@ -69,6 +69,7 @@ public:
     // and the last CPU copies of routed experts are never reclaimed here.
     std::size_t reclaim_optional(std::size_t bytes);
     std::size_t reclaim(std::size_t bytes,bool duplicates_only=false);
+    void reserve_sources(std::size_t bytes);
     void share(std::size_t requested,std::optional<std::size_t> available);
     bool contains(tyloi::MoeCacheKey key) const;
     // Read an already cached immutable image without invoking a loader.

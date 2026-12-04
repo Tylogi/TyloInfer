@@ -136,7 +136,7 @@ void KvMemoryAllocation::materialize(const engine::KvOptions& policy, const engi
         std::shared_ptr<state::KvOffloadStore> store, weights::Cache* lending) {
     const auto cells = placement.cells;
     const auto shape=[&](int64_t w){return std::vector<int64_t>{1,layout.heads,layout.maximum,w};};
-    auto index_options=options;index_options.dtype(::tyloi::kFloat16);
+    auto index_options=options;index_options.dtype(::tyloi::kInt16);
     index=::tyloi::cuda::zeros({1,layout.maximum,layout.index_width},index_options);
     pooled=::tyloi::cuda::zeros({1,layout.pooled_rows(),layout.index_width},index_options);
     host=policy.placement=="ram" || placement.automatic_ram || placement.exclusive || placement.raw_host_only;offload=std::move(store);

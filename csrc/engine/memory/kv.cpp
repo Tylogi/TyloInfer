@@ -93,7 +93,7 @@ KvPlacement Budget::place_kv(const KvOptions& options, const KvDemand& demand,
         }
         if (required <= ram) return;
         if (can_spill) {
-            if (cache.reclaim_host_duplicates(required - ram)) trim_host_cache();
+            cache.reclaim_host_duplicates(required - ram);
         } else {
             cache.reserve(prefill_budget_add(prefill_budget_add(required, demand.host_index_bytes),
                 kv_ram_headroom));

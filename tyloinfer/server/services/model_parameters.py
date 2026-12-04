@@ -10,7 +10,7 @@ def parameter_breakdown(config: dict[str, Any]) -> ModelParameterBreakdown | Non
     if not isinstance(text, dict):
         return None
     kind = text.get('model_type', config.get('model_type'))
-    if kind not in {'qwen4_exp', 'qwen4_exp_text', 'deepseek_v4'}:
+    if kind not in {'qwen4_exp', 'qwen4_exp_text', 'qwen4_moe', 'qwen4_moe_text', 'deepseek_v4'}:
         return None
 
     def integer(key: str, default: int | None = None) -> int:

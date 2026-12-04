@@ -1,9 +1,6 @@
 #include "engine/models/deepseek_v41/engram.h"
 #include "context.h"
 #include "engine/backends/cuda/executor/executor.h"
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-#include "tests/nint_row_fixture.h"
-#endif
 #include <atomic>
 #include <iostream>
 
@@ -26,14 +23,6 @@ class Rows final : public tyloi::source::Source {
     std::vector<float> nint_reference;
     std::vector<tyloi::TensorMetadata> records;
     Rows(bool batch,bool nint=false,bool mapping=false) : batched(batch), data(56 + count * (width + width / 32), 0),mapped(mapping) {
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-        if(nint) {
-            auto fixture=tyloi::test::fixture(count,width,24,6);
-            data=std::move(fixture.blob);nint_reference=std::move(fixture.reference);
-            records.push_back({"table","NINT","NINT",{},data.size()});
-            return;
-        }
-#endif
         std::memcpy(data.data(), "MXT1", 4); data[4] = 1; data[5] = 8;
         const uint64_t header[]{count, width, count, width, count, width / 32};
         std::memcpy(data.data() + 8, header, sizeof(header));
@@ -88,9 +77,6 @@ class Rows final : public tyloi::source::Source {
     bool has_asset(std::string_view) const noexcept override { return false; }
     std::vector<std::byte> read_asset(std::string_view) const override { return {}; }
     float decoded(int row, int col) const {
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-        if(!nint_reference.empty())return float(mfq_half(nint_reference[row*width+col]));
-#endif
         const auto value = engram_detail::decode_e4m3(data[56 + row * width + col]);
         const int scale = data[56 + count * width + row * (width / 32) + col / 32];
         return value * std::ldexp(1.f, scale - 127);
@@ -206,10 +192,6 @@ int main(int argc,char** argv) try {
     auto scope = executor.enter();
     if(argc==2 && std::string(argv[1])=="--bench") {benchmark_gate();return 0;}
     check_rows(true,64); check_rows(false,2); check_rows(false,0);
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    check_rows(true,64,true);check_rows(false,2,true);check_rows(false,0,true);
-    check_rows(true,64,true,true);check_rows(false,2,true,true);check_rows(false,0,true,true);
-#endif
     check_bad_row(false); check_bad_row(true);
     check_gate(1,1,5120,false); check_gate(2,3,67,true); check_gate(1,128,5120,false);
     std::cout<<"DeepSeek-V4.1 Engram row pipeline and fused gate tests passed\n";

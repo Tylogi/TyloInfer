@@ -55,7 +55,7 @@ public:
     // The state reference remains valid until commit, restore, reset or a new begin.
     Checkpoint checkpoint() const;
     // Keep the checkpoint until replay succeeds, so abort can undo a failed replay.
-    int64_t rewind(int64_t position);
+    int64_t rewind(int64_t position, bool recurrence_unchanged = false);
     void abort();
     void commit() noexcept;
 

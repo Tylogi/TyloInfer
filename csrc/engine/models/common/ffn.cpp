@@ -89,6 +89,14 @@ Tensor linear(const Weights& weights, const std::array<Tensor, 2>& pair, bool se
 
 } // namespace
 
+std::size_t dense_ffn_prefill_bytes(const Mlp& weights, std::int64_t tokens) {
+    if (tokens <= 8 || !weights.down()) return 0;
+    // Gate, Up and their product may all be live before the Down projection.
+    return make_contiguous_view(nullptr,
+        std::array<std::int64_t, 3>{3, tokens, weights.down().size(1)},
+        kFloat32, weights.down().device()).nbytes();
+}
+
 Tensor mlp(const Mlp& weights, const Tensor& input) {
     if (weights.gate_up().empty() || !weights.down())
         throw std::logic_error("MLP weights are missing");

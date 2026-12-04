@@ -2,6 +2,7 @@
 
 #include "engine/ops/ops.h"
 #include "engine/state/kv/layout.h"
+#include "engine/state/kv/precision.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -37,7 +38,9 @@ struct LoadOptions {
     bool host_tokens = false;
     bool optional_components = true;
     bool native_predictor = true;
+    bool defer_predictor_weights = false;
     tyloi::state::KvQuantization kv_quantization;
+    tyloi::state::KvPrecisionPolicy kv_precision;
     std::string dflash2_draft_path;
     std::optional<bool> stream_layer_weights;
     bool prefetch_layer_weights = true;

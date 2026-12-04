@@ -20,9 +20,12 @@ inline constexpr std::size_t kDenseRoutedGatherBudgetBytes = std::size_t(512) <<
 
 namespace tyloi::cuda {
 
+enum class SwiGluExpression { silu_product, sigmoid_product };
+
 ::tyloi::DenseTensor expert_activation(
     tyloi::ops::MlpActivation activation, ::tyloi::DenseTensor gate,
-    ::tyloi::DenseTensor up, double limit);
+    ::tyloi::DenseTensor up, double limit,
+    SwiGluExpression expression = SwiGluExpression::silu_product);
 
 // Read-only projection view; routing, cache leases and branch scheduling stay with the caller.
 struct Mlp {

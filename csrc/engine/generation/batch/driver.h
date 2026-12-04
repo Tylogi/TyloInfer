@@ -9,7 +9,8 @@ class Budget;
 
 /** Reserve the combined per-device backing for a batch operation. */
 void reserve_batch(Budget& budget, Device device, const models::BatchGrowth& values,
-    std::size_t margin, bool primary = false, bool graph_workspace = false);
+    std::size_t margin, bool primary = false, bool graph_workspace = false,
+    std::span<const std::pair<Device, std::size_t>> pinned_growth = {});
 
 /** Submit numerical outputs together with request state retained for later steps. */
 void submit_batch(Executor& executor, std::span<const Tensor> outputs,

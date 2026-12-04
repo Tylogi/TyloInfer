@@ -1,5 +1,5 @@
 #pragma once
-#include "core/attention.h"
+#include "engine/backends/cuda/ops/attention/attention.h"
 #include "engine/backends/cuda/ops/rope/rope.h"
 #include <cmath>
 #include <iostream>

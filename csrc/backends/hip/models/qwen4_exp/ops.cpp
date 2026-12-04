@@ -53,35 +53,10 @@ struct Gr {
         return {tq_gr_mix(up.weight->tq,projected[0],normalized,streams),input,projected[1]};
     }
     bool can_fuse(CudaExecutionContext& execution,const Tensor& x,const GatedResidualMarker& marker)const {
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-
-        if(!execution.config.gr_two_stage || marker || !execution.config.gr_fused_projections ||
-            !execution.config.gr_native_projection_input || !down.weight || !up.weight || !injection.weight ||
-            !down.weight->is_nint() || !up.weight->is_nint() || streams<1 || streams>4 ||
-            x.dim()<1 || x.numel()!=hidden*streams || !x.is_cuda() || !x.is_contiguous() ||
-            (x.scalar_type()!=tb::kFloat16 && x.scalar_type()!=tb::kFloat32) ||
-            !norm.is_contiguous() || norm.scalar_type()!=tb::kFloat32)return false;
-        if(!injection.weight->is_nint() && !(execution.config.gr_two_stage_dense_injection &&
-            injection.weight->is_dense() && injection.weight->dense.is_contiguous() &&
-            injection.weight->dense.scalar_type()==tb::kBFloat16))return false;
-        const auto& w=up.weight->nint;
-        return w.ng==1 || (w.out+3)/4>=nint_float_projection_resident_blocks(x.get_device());
-
-#else
     return false;
-#endif
 }
     std::vector<Tensor> fused(const Tensor& branch,const Tensor& residual,const Tensor& prior,bool after)const {
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-
-        const auto& projection=*injection.weight;
-        return gated_residual_two_stage_cuda(branch,residual,prior,norm,down.weight->nint,up.weight->nint,
-            projection.is_nint()?&projection.nint:nullptr,streams,eps,after,
-            projection.is_dense()?projection.dense:Tensor{},injection.prepared_right);
-
-#else
-    throw std::runtime_error("Legacy MFQ inference requires a compatibility build");
-#endif
+    throw std::runtime_error("Legacy MFQ tensor formats are no longer supported");
 }
     std::vector<Tensor> pre(CudaExecutionContext &execution, const Tensor &x,
         const GatedResidualMarker& marker={}) const {
@@ -150,9 +125,6 @@ static Linear qwen_moe(weight_loader::Routed gate_up, weight_loader::Routed down
         tq->up=gate_up.tq_projections[1];tq->down=down.tq_projections[0];
     }
     MoeFfnForward pipeline;
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    if(!tq)pipeline=make_moe_ffn_pipeline(gate_up.projections,down.projections,shared,{},std::move(shared_weights),prefetch);
-#endif
     return [gate_up, down, router, shared, pipeline, tq, c,router_weight,shared_gate_weight,sg_weight,su_weight,sd,sd_weight,shared_gate](CudaExecutionContext &execution,
                                                                const Tensor &x) {
         auto source = x.reshape({-1, c.hidden}).to(tb::kFloat16);
@@ -374,15 +346,6 @@ struct BlockLoader : weight_loader::Loader {
             Embedding lookup{[table](const Tensor& ids){return table->lookup(ids);},{},table};
             return std::pair{std::move(lookup),std::array<int64_t,2>{static_cast<int64_t>(table->rows()),table->width()}};
         }
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-        if (require_tensor(source, name).dtype == "NINT") {
-            auto table = load_nint_row_table(source, name);
-            Embedding lookup{[table](const Tensor &ids) {
-                return nint_row_embedding_lookup(*table, ids);
-            },table};
-            return std::pair{std::move(lookup), std::array<int64_t, 2>{table->rows(), table->width()}};
-        }
-#endif
 
         auto weight = std::make_shared<QuantLinear>(load_quant_linear(execution, source, name));
         Embedding lookup{[weight](const Tensor &ids) { return quant_embedding_lookup(*weight, ids); },{}};
@@ -403,11 +366,6 @@ struct BlockLoader : weight_loader::Loader {
         std::vector<std::shared_ptr<TqRowTable>> tq;
         for(auto& shard:shards){functions.push_back(std::move(shard.function));ranges.push_back(std::move(shard.range));tq.push_back(std::move(shard.tq));}
         std::shared_ptr<NintRowPipeline> pipeline;
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-        if(std::all_of(ranges.begin(),ranges.end(),[](const auto& p){return bool(p);})) {
-            pipeline=std::make_shared<NintRowPipeline>(std::move(ranges));
-        }
-#endif
 
         NgramEmbedding::RowLookup lookup;NgramEmbedding::StageFactory stage;
         if(std::all_of(tq.begin(),tq.end(),[](const auto& table){return bool(table);})) {

@@ -141,9 +141,7 @@ void configure_load(CudaLoadConfig& config, const tyloi::engine::LoadOptions& op
         throw std::runtime_error("--moe-gpu-cache-gb cannot be combined with tensor/expert parallelism");
     const auto* automatic = env_lookup("TYLOINFER_MOE_AUTO_CACHE_PROFILE");
     config.cache_profile = tyloi::resolve_moe_cache_profile_path(options.moe_cache_profile_path,
-        options.moe_gpu_cache_gb > 0.0 ? options.model_path : std::string{}, !automatic || automatic[0] != '0');
-    if (!config.cache_profile.empty() && options.moe_gpu_cache_gb <= 0.0)
-        throw std::runtime_error("--moe-cache-profile requires --moe-gpu-cache-gb");
+        options.model_path, !automatic || automatic[0] != '0');
     if (options.moe_gpu_cache_gb > 0.0) {
         constexpr double gib = 1024.0 * 1024.0 * 1024.0;
         const double bytes = options.moe_gpu_cache_gb * gib;

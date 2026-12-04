@@ -6,6 +6,69 @@
 #include <vector>
 namespace tq=tyloinfer::qsa;
 void require(bool value,const char* message){if(!value)throw std::runtime_error(message);}
+void shared_workspace_budget() {
+    constexpr std::size_t MiB=1ULL<<20;
+    // The old inverse requested only 16 MiB here. The pending 32 MiB
+    // workspace still left every layer below its 4 MiB payload requirement.
+    const auto old=tq::ram_kv_reclaim_bytes(0,64*MiB,64*MiB);
+    require(tq::ram_kv_shared_budget(old,64*MiB,48*MiB,12,32*MiB)<4*MiB,
+        "Workspace regression no longer exercises an insufficient reclaim");
+    const auto fixed=tq::ram_kv_shared_reclaim_bytes(0,64*MiB,48*MiB,12,32*MiB,4*MiB);
+    require(fixed && *fixed==48*MiB &&
+        tq::ram_kv_shared_budget(*fixed,64*MiB,48*MiB,12,32*MiB)==4*MiB,
+        "Shared reclaim omitted pending workspace or counted allocation overhead twice");
+
+    std::size_t cases=0;
+    const std::array<std::optional<std::size_t>,4> caps{std::nullopt,0,13,71};
+    for(std::size_t physical=0;physical<=12;++physical)
+        for(std::size_t logical:{std::size_t(0),std::size_t(5),std::size_t(17)})
+            for(std::size_t count:{std::size_t(1),std::size_t(2),std::size_t(5)})
+                for(std::size_t workspace:{std::size_t(0),std::size_t(1),std::size_t(7),std::size_t(23)})
+                    for(const auto cap:caps)for(std::size_t target=0;target<=12;++target) {
+                        // Small independent arithmetic and a bounded exhaustive
+                        // search establish the minimum; do not mirror the inverse.
+                        const auto budget=[&](std::size_t free) {
+                            auto total=((free>workspace?free-workspace:0)+physical)*4/5;
+                            if(cap)total=std::min(total,*cap);
+                            const auto overhead=physical>logical?physical-logical:0;
+                            return total>overhead?(total-overhead)/count:0;
+                        };
+                        std::optional<std::size_t> first;
+                        for(std::size_t free=0;free<=128;++free)if(budget(free)>=target){first=free;break;}
+                        for(std::size_t free:{std::size_t(0),std::size_t(1),std::size_t(7),std::size_t(31),std::size_t(128)}) {
+                            require(tq::ram_kv_shared_budget(free,physical,logical,count,workspace,cap)==budget(free),
+                                "Shared RAM budget changed workspace, rounding or total cap semantics");
+                            const auto reclaim=tq::ram_kv_shared_reclaim_bytes(free,physical,logical,count,workspace,target,cap);
+                            require(reclaim.has_value()==first.has_value(),"Shared RAM inverse misclassified an explicit cap");
+                            if(reclaim) {
+                                require(*reclaim==(*first>free?*first-free:0),"Shared RAM inverse did not return the exact shortage");
+                                require(tq::ram_kv_shared_budget(free+*reclaim,physical,logical,count,workspace,cap)>=target,
+                                    "Exact shared RAM reclaim still leaves a layer below its target");
+                                if(*reclaim)require(budget(free+*reclaim-1)<target,"Shared RAM reclaim exceeded the minimum");
+                            }
+                            ++cases;
+                        }
+                    }
+    const auto maximum=std::numeric_limits<std::size_t>::max();
+    require(tq::ram_kv_shared_reclaim_bytes(0,0,0,0,maximum,0)==std::optional<std::size_t>(0),
+        "An empty worker reserved or reclaimed RAM");
+    require(!tq::ram_kv_shared_reclaim_bytes(0,0,0,0,0,1),"A worker without active layers received capacity");
+    require(!tq::ram_kv_shared_reclaim_bytes(0,0,0,2,0,maximum),"Shared payload multiplication overflowed");
+    require(!tq::ram_kv_shared_reclaim_bytes(0,maximum,0,1,0,1),"Shared physical overhead addition overflowed");
+    require(!tq::ram_kv_shared_reclaim_bytes(0,0,0,1,0,maximum),"Unrepresentable 20 percent reserve was accepted");
+    require(!tq::ram_kv_shared_reclaim_bytes(0,0,0,1,maximum,1),"Pending workspace overflowed the free RAM target");
+    const auto largest=maximum/5*4+maximum%5*4/5;
+    const auto reclaim=tq::ram_kv_shared_reclaim_bytes(0,maximum,maximum,1,maximum,largest,largest);
+    require(reclaim && !*reclaim && tq::ram_kv_shared_budget(0,maximum,maximum,1,maximum,largest)==largest,
+        "An already fitting large pool incorrectly reclaimed workspace RAM");
+    require(!tq::ram_kv_shared_reclaim_bytes(0,maximum,maximum,1,0,largest+1),
+        "An unrepresentable shared pool target was accepted");
+    require(!tq::ram_kv_shared_reclaim_bytes(0,0,0,2,0,3,5),"A total cap was mistaken for a per-layer cap");
+    const auto capped=tq::ram_kv_shared_reclaim_bytes(0,0,0,2,7,3,6);
+    require(capped && *capped==15 && tq::ram_kv_shared_budget(*capped,0,0,2,7,6)==3,
+        "An exactly fitting explicit cap rejected required workspace");
+    std::printf("QSA shared RAM workspace inverse, exact reclaim and cap boundaries PASS cases=%zu\n",cases);
+}
 std::vector<tq::RamPressureBlock> fixture(std::size_t count=8192) {
     std::vector<tq::RamPressureBlock> b(count);
     for(std::size_t i=0;i<count;++i) {
@@ -48,6 +111,7 @@ void check_plan(const std::vector<tq::RamPressureBlock>& original,const tq::RamP
     require(bytes==plan.ram_bytes && tokens==plan.tokens,"Final pressure accounting differs");
 }
 int main()try {
+    shared_workspace_budget();
     constexpr std::size_t MiB=1ULL<<20;
     require(tq::ram_kv_budget(8*MiB,32*MiB)==32*MiB,"RAM reserve shrank with KV growth");
     require(tq::ram_kv_budget(3*MiB,2*MiB)==4*MiB,"RAM reserve did not track other process usage");

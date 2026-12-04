@@ -9,6 +9,7 @@
 #include "engine/io/read_span.h"
 
 namespace tyloi {
+namespace detail { class PackedRowRead; }
 // Index over a canonical NVQ/NPQ tensor. Only its compact header and
 // codebook are retained; anchors and packed streams stay in the source.
 class NvqRows {
@@ -23,6 +24,7 @@ public:
     bool byte_aligned_rows(std::int64_t rows) const noexcept;
     std::size_t index_nbytes() const noexcept { return prefix_.size(); }
     std::vector<std::uint8_t> slice_rows_blob(std::int64_t begin,std::int64_t end) const;
+    detail::PackedRowRead prepare_rows_blob(std::int64_t begin, std::int64_t end) const;
     struct Fields {
         std::vector<std::uint16_t> neuron_scale;
         std::vector<std::uint8_t> states,indices,aux;
@@ -35,6 +37,23 @@ public:
     // the same packed fields without constructing another complete NVQ blob.
     std::optional<Fields> slice_rows_fields(std::int64_t begin,std::int64_t end) const;
     struct FieldTarget {std::uint8_t* data=nullptr;std::size_t bytes=0;};
+    struct FieldRead {
+        FieldRead() = default;
+        FieldRead(FieldRead&&) noexcept = default;
+        FieldRead& operator=(FieldRead&&) noexcept = default;
+
+        std::vector<ReadSpan> spans;
+        std::array<FieldTarget, 4> targets;
+        std::array<std::vector<std::uint8_t>, 4> rebasing;
+        std::array<unsigned, 4> shifts{}, tails{};
+        std::vector<std::uint64_t> records;
+        std::size_t rows = 0, source_bytes = 0;
+        int groups = 0, vectors = 0;
+
+        void finish() const;
+    };
+    std::optional<FieldRead> prepare_rows_fields(std::int64_t begin, std::int64_t end,
+        const std::array<FieldTarget, 4>& targets, bool allow_unaligned) const;
     // Anchor (FP16), states, indices and auxiliary bits. Unsupported physical
     // layouts return false before reading or touching any target.
     bool copy_rows_fields(std::int64_t begin,std::int64_t end,const std::array<FieldTarget,4>& targets,

@@ -221,6 +221,8 @@ def test_flash_next_imports_share_the_canonical_component_vocabulary(
     "model_type,text_type,backbone,predictor_key",
     [
         ("qwen4_exp", "qwen4_exp_text", "qwen4_exp", "mtp_num_hidden_layers"),
+        ("qwen4_moe", "qwen4_moe_text", "qwen4_exp", "mtp_num_hidden_layers"),
+        ("qwen4_moe", "qwen4_moe_text", "qwen4_exp", "num_mtp_layers"),
         ("glm5_next", "glm5_next_text", "glm5_next", "num_nextn_predict_layers"),
     ],
 )

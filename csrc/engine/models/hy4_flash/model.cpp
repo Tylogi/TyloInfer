@@ -1119,6 +1119,7 @@ class ContinuousBatch final : public Batch {
     struct GraphPlan : Plan {
         std::vector<Request*> states;
         std::int64_t reserve = 0, width = 1;
+        std::size_t routed_upload_bytes = 0;
         RouteRows routes;
         std::vector<std::shared_ptr<tyloi::ops::KvGatherWorkspace>> gathers;
     };
@@ -1129,6 +1130,7 @@ class ContinuousBatch final : public Batch {
     };
     struct GraphCell {
         std::int64_t reserve = 0;
+        std::vector<Request*> states;
         gpu::BatchDecodeInputs inputs;
         std::vector<EngramRows> engram;
         GraphOutput output;
@@ -1258,7 +1260,7 @@ public:
         auto reserved = ::decode_graph_bucket(required, model_.metadata().max_position_embeddings);
         if (indexed && required <= model_.config.index_budget) reserved = std::min(reserved, model_.config.index_budget);
         const auto cell = graphs_.find({width, greedy, routes.offset, routes.total});
-        const bool reuse = states_ == states && cell != graphs_.end() && cell->second.reserve == reserved &&
+        const bool reuse = cell != graphs_.end() && cell->second.states == states && cell->second.reserve == reserved &&
             cell->second.window->matches(storage(states));
         auto result = std::make_unique<GraphPlan>();
         result->states = std::move(states);
@@ -1270,11 +1272,13 @@ public:
             if (!batch_graph_has_runway(rows, config_.minimum)) co_return;
             gpu::RoutedGraphRequirements experts;
             for (const auto& block : model_.blocks) if (const auto* moe = std::get_if<Moe>(&block.ffn)) {
-                if (!gpu::routed_graph_requirements(moe->gate_up, moe->down, model_.device,
+                if (!gpu::routed_graph_requirements(moe->gate_up, moe->down, moe->activation, model_.device,
                         result->states.size() * width, moe->top_k, 1, &experts)) co_return;
             }
             co_yield GraphRequest{GraphPhase::ready};
-            result->growth = gpu::batch_graph_fixed_growth(model_.device, false, result->states.size() * width, experts);
+            result->growth = gpu::batch_graph_fixed_growth(model_.device, false, result->states.size() * width, experts,
+                &result->pinned_growth);
+            result->routed_upload_bytes = experts.peak_images;
             for (const auto* state : result->states) {
                 const auto growth = state->growth_rows(1, width, reserved);
                 result->growth.insert(result->growth.end(), growth.begin(), growth.end());
@@ -1304,10 +1308,12 @@ public:
                     } else {
                         result->growth.emplace_back(model_.device, layout.gpu_bytes());
                         result->growth.emplace_back(Device{kCPU}, layout.host_bytes());
+                        gpu::add_graph_pinned_growth(&result->pinned_growth, model_.device, layout.host_bytes());
                     }
                 }
                 result->growth.emplace_back(model_.device, stage_bytes * result->states.size());
                 result->growth.emplace_back(Device{kCPU}, metadata_bytes * result->states.size());
+                gpu::add_graph_pinned_growth(&result->pinned_growth, model_.device, metadata_bytes, result->states.size());
             }
             result->restores_routed_on_install = true;
         }
@@ -1343,17 +1349,18 @@ public:
         auto scope = stream_->enter();
         const auto key = std::tuple{width, greedy, plan.routes.offset, plan.routes.total};
         if (plan.rebuild) {
-            if (states_ != states) clear();
-            for (auto* state : states) prepare_state(*state, plan.reserve, width);
             graphs_.erase(key);
             if (plan.routes.total)
                 std::erase_if(graphs_, [&](const auto& entry) {
                     return std::get<0>(entry.first) == width && std::get<3>(entry.first);
                 });
-            const auto live = storage(states);
-            std::erase_if(graphs_, [&](const auto& entry) { return !entry.second.window->matches(live); });
+            for (auto* state : states) prepare_state(*state, plan.reserve, width);
+            std::erase_if(graphs_, [&](const auto& entry) {
+                return !entry.second.window->matches(storage(entry.second.states));
+            });
             auto& cell = graphs_[key];
             cell.reserve = plan.reserve;
+            cell.states = states;
             cell.window = std::make_unique<gpu::DecodeWindow>(false, count > 1);
             cell.window->set_profile_geometry(verify ? "hy4_verify" : "batch_decode", int(rows));
             for (const auto& [other, entry] : graphs_) if (other != key) {
@@ -1362,7 +1369,6 @@ public:
             }
             cell.window->prepare_pool();
             cell.inputs.allocate(*cell.window, model_.device, rows);
-            states_ = states;
         }
         auto& cell = graphs_.at(key);
         const auto* ids = host_ids.dense().data_ptr<std::int64_t>();
@@ -1444,7 +1450,9 @@ public:
                     for (auto* state : states) for (auto& layer : state->layers)
                         if (layer.selection.defined()) result.selections.emplace_back(&layer, layer.selection);
                     return result;
-                }, restore);
+                }, restore, {}, {}, [&] {
+                    for (auto& item : saved) { item.values = {}; item.logits = {}; }
+                }, plan.routed_upload_bytes);
                 while (auto step = recording.next()) if (step.graph) co_yield *step.graph;
                 cell.window->retain(storage(states));
                 ++captures_;
@@ -1492,32 +1500,25 @@ public:
         }
 
         std::vector<Decoded> result;
-        const auto same_width = std::ranges::all_of(ids,
-            [&](const auto& item) { return item.numel() == ids.front().numel(); });
+        result.reserve(rows.size());
+        const bool uniform = verification_group_size(window) == rows.size();
         std::int64_t offset = 0;
         for (std::size_t first = 0; first < rows.size();) {
-            const auto end = same_width ? rows.size() : first + 1;
+            const auto end = first + verification_group_size(window.subspan(first));
             const std::span group{rows.data() + first, end - first};
             const auto width = ids[first].numel();
             const auto count = std::int64_t(group.size());
-            const RouteRows routes = same_width ? RouteRows{} : RouteRows{offset, std::ssize(host)};
-            auto states = active(group);
-            ContinuousBatch* owner = this;
-            if (!same_width) {
-                auto& request = *states.front();
-                if (!request.decode_graphs) request.decode_graphs = std::make_shared<ContinuousBatch>(model_, config_);
-                owner = request.decode_graphs.get();
-            }
+            const RouteRows routes = uniform ? RouteRows{} : RouteRows{offset, std::ssize(host)};
             std::unique_ptr<Plan> plan;
-            auto planning = owner->plan_graph(group, std::move(states), false, width, routes);
+            auto planning = plan_graph(group, active(group), false, width, routes);
             while (auto step = planning.next()) {
                 if (step.graph) co_yield *step.graph;
                 else if (step.value) plan = std::move(*step.value);
             }
             if (plan) {
-                if (plan->rebuild) co_yield GraphRequest{GraphPhase::admit, nullptr, plan->growth};
-                auto tokens = same_width ? ops::tensor(host, Device{kCPU}) : ids[first];
-                auto graph = owner->capture_graph(tokens, false, *plan);
+                if (plan->rebuild) co_yield GraphRequest{GraphPhase::admit, nullptr, plan->growth, false, plan->pinned_growth};
+                auto tokens = ops::tensor(std::span<const std::int64_t>{host}.subspan(offset, count * width), Device{kCPU});
+                auto graph = capture_graph(tokens, false, *plan);
                 while (auto step = graph.next()) {
                     if (step.graph) co_yield *step.graph;
                     else if (step.value) {
@@ -1533,8 +1534,7 @@ public:
                     }
                 }
             } else {
-                clear();
-                if (owner != this) owner->clear();
+                graphs_.erase({width, false, routes.offset, routes.total});
                 std::size_t workspace = 0;
                 for (auto i = first; i < end; ++i)
                     workspace = std::max(workspace, batch[i]->prefill_workspace_bytes(width).contiguous_scratch);
@@ -1564,12 +1564,20 @@ public:
     }
 
     void release(BatchState& state) override {
-        if (std::ranges::find(states_, &row(&state).request) != states_.end()) clear();
+        const auto* request = &row(&state).request;
+        std::erase_if(graphs_, [request](const auto& entry) {
+            const auto& states = entry.second.states;
+            return std::ranges::find(states, request) != states.end();
+        });
     }
-    void clear() override {
-        graphs_.clear();
-        states_.clear();
+    bool release_verification_workspace() override {
+        return std::erase_if(graphs_, [](const auto& entry) {
+            const auto& [width, greedy, offset, total] = entry.first;
+            return width > 1 || total != 0;
+        }) != 0;
     }
+    void recover() override { clear(); }
+    void clear() override { graphs_.clear(); }
     tyloi::engine::Metrics metrics() const override {
         return {{"continuous_batching_cuda_graph_captures", double(captures_)},
             {"continuous_batching_cuda_graph_replays", double(replays_)},
@@ -1654,7 +1662,6 @@ private:
     const Model& model_;
     BatchConfig config_;
     std::unique_ptr<gpu::DecodeStream> stream_;
-    std::vector<Request*> states_;
     std::map<std::tuple<std::int64_t, bool, std::int64_t, std::int64_t>, GraphCell> graphs_;
     std::uint64_t captures_ = 0, replays_ = 0;
     std::uint64_t verification_replays_ = 0, verification_tokens_ = 0, joint_verification_replays_ = 0;
@@ -1759,7 +1766,7 @@ Block load_layer(const Model& model, const weights::Loader& loader, int index) {
         ModelConfig shape;
         shape.hidden_size = config.metadata.hidden_size;
         shape.intermediate_size = config.dense_width;
-        block.ffn = load_dense_ffn(weights, shape, m);
+        block.ffn = load_dense_ffn(weights, shape, m, DenseFfnRole::target_layer);
     } else {
         auto moe = ::load_moe_weights(loader, m, {.layer = index});
         moe.routing = config.routing;

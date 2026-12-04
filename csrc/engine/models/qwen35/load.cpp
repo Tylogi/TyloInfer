@@ -257,11 +257,25 @@ std::unique_ptr<Model> load(std::shared_ptr<const tyloi::ModelSource> source,
                             LayerPlacementConfig& placement, const tyloi::models::LoadOptions& options,
                             int& cpu_layers) {
     auto model = std::make_unique<Model>(read(std::move(source), definition, options.context));
+    const auto cpu_prefix = options.gpu_layers < 0 ? 0 :
+        std::max<std::int64_t>(model->config.num_hidden_layers - options.gpu_layers, 0);
+    bool full_attention = false, packed_storage = weights.placement.target.is_cuda();
+    for (std::size_t index = 0; index < model->config.layer_types.size(); ++index) {
+        if (Config::attention_kind(model->config.layer_types[index]) != Config::AttentionKind::full) continue;
+        full_attention = true;
+        packed_storage &= static_cast<std::int64_t>(index) >= cpu_prefix;
+    }
+    const auto persistent_kv = full_attention &&
+        (!model->decision || model->decision->attention == DecisionAttention::causal);
+    const auto capability = !persistent_kv ? state::KvPrecisionCapability::no_persistent_kv :
+        packed_storage ? state::KvPrecisionCapability::packed :
+        state::KvPrecisionCapability::unchanged;
+    const auto quantization = options.kv_precision.resolve(capability, options.kv_quantization);
     load(*model, weights, placement, options.yarn, cpu_layers,
          {.gpu_layers = options.gpu_layers, .expert_parallel = options.expert_parallel,
           .mirror_scalars = options.mirror_scalars,
           .recurrent_transposed = options.recurrent_transposed,
-          .kv_quantization = options.kv_quantization,
+          .kv_quantization = quantization,
           .stream_layer_weights = options.stream_layer_weights,
           .prefetch_layer_weights = options.prefetch_layer_weights});
     return model;
@@ -387,10 +401,6 @@ void load(Model& model, const ::tyloi::weights::Loader& weights,
                     config.layer_types.at(static_cast<std::size_t>(index)), options.mirror_scalars,
                     "model", model.kv_quantization);
                 layer.device = target;
-                if (!streamed) std::visit([&](const auto& block) {
-                    if (const auto* dense = std::get_if<Mlp>(&block.ffn))
-                        weights.cache().register_dense(dense->projections);
-                }, layer.weights);
                 if (config.loop) {
                     if (auto* full = std::get_if<Full>(&layer.weights)) full->attention.layer = index;
                     const auto physical = config.loop->layers.physical_layer(index);
@@ -509,7 +519,8 @@ std::optional<tyloi::models::qwen35::Predictor> load_predictor(LayerLoader& load
         if (loader.has(mlp + "experts.gate_up.weight") || loader.has(mlp + "experts.gate.weight") ||
             loader.has(mlp + "experts.up.weight") || loader.has(mlp + "experts.down.weight"))
             throw std::runtime_error("Qwen MTP requires dense predictor projections");
-        layer.ffn = tyloi::models::load_dense_ffn(loader, config, mlp);
+        layer.ffn = tyloi::models::load_dense_ffn(loader, config, mlp,
+            tyloi::models::DenseFfnRole::predictor);
         model.layers.push_back(std::move(layer));
     }
     return model;

@@ -31,16 +31,7 @@ int checked_int(std::int64_t value, const char* name) {
 MlxMfeWeight moe_weight(
     const MfqContainer& model,
     const std::string& name) {
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    if (model.record(name).dtype != "MFE") {
-        throw std::runtime_error(
-            "DeepSeek-V4.1 routed expert tensor must use MFE: " + name);
-    }
-    const auto mapped = model.map_record(name);
-    return MlxMfeWeight::from_blob(mapped.view());
-#else
-    throw std::runtime_error("Legacy MFQ inference requires a compatibility build");
-#endif
+    throw std::runtime_error("Legacy MFQ tensor formats are no longer supported");
 }
 
 array limited_swiglu(
@@ -348,66 +339,21 @@ MlxDeepseekV41Moe::MlxDeepseekV41Moe(
 std::size_t MlxDeepseekV41Moe::resident_routed_bytes() const noexcept {
     if (gguf_) return gguf_->at(0).packed_nbytes() + gguf_->at(1).packed_nbytes() + gguf_->at(2).packed_nbytes();
     if (tq_) return tq_->gate.packed_nbytes() + tq_->up.packed_nbytes() + tq_->down.packed_nbytes();
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    std::size_t bytes = routed_gate_up_ ? routed_gate_up_->packed_nbytes() : 0;
-    for (const auto* projection : {&routed_gate_, &routed_up_, &routed_down_}) {
-        if (*projection) bytes += (*projection)->weight().packed_nbytes();
-    }
-    return bytes;
-#else
     return 0;
-#endif
 }
 
 void MlxDeepseekV41Moe::validate_offload(
     const std::shared_ptr<MlxMfeOffloadCache>& cache) const {
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    for (const auto& name : {streamed_gate_up_name_,
-             streamed_up_name_.value_or(streamed_gate_up_name_),
-             streamed_down_name_}) {
-        if (!cache->can_offload(name)) {
-            throw std::runtime_error("expert projection cannot be offloaded: " + name);
-        }
-    }
-#else
-    throw std::runtime_error("Legacy MFQ inference requires a compatibility build");
-#endif
+    throw std::runtime_error("Legacy MFQ tensor formats are no longer supported");
 }
 
 void MlxDeepseekV41Moe::use_offload(
     const std::shared_ptr<MlxMfeOffloadCache>& cache) {
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    cache->activate_record(streamed_gate_up_name_);
-    if (streamed_up_name_) cache->activate_record(*streamed_up_name_);
-    cache->activate_record(streamed_down_name_);
-    routed_gate_up_.reset();
-    routed_gate_.reset();
-    routed_up_.reset();
-    routed_down_.reset();
-    ssd_expert_cache_.reset();
-    mfe_offload_cache_ = cache;
-#else
-    throw std::runtime_error("Legacy MFQ inference requires a compatibility build");
-#endif
+    throw std::runtime_error("Legacy MFQ tensor formats are no longer supported");
 }
 
 int MlxDeepseekV41Moe::recommended_prefill_chunk_size() const noexcept {
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    if (ssd_expert_cache_ || mfe_offload_cache_ ||
-        (!routed_gate_up_ && !routed_gate_) || !routed_down_) {
-        return 0;
-    }
-    const int gate_up = routed_gate_up_
-        ? routed_gate_up_->recommended_mxfp4_nax_prefill_tokens(top_k_)
-        : std::min(
-              routed_gate_->recommended_mxfp4_nax_prefill_tokens(top_k_),
-              routed_up_->recommended_mxfp4_nax_prefill_tokens(top_k_));
-    const int down =
-        routed_down_->recommended_mxfp4_nax_prefill_tokens(top_k_);
-    return gate_up > 0 && down > 0 ? std::min(gate_up, down) : 0;
-#else
     return 0;
-#endif
 }
 
 void MlxDeepseekV41Moe::validate_tq_offload(const std::shared_ptr<MlxTqExpertCache>& cache) const {
@@ -433,35 +379,12 @@ void MlxDeepseekV41Moe::use_gguf_offload(const std::shared_ptr<MlxGgufExpertCach
 }
 
 std::optional<MlxMfeCachedRoute> MlxDeepseekV41Moe::cached_route() const {
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    if (!tyloi::mfq_compat_enabled || !mfe_offload_cache_) return std::nullopt;
-    MlxMfeCachedRoute route{mfe_offload_cache_, {}, std::nullopt};
-    std::vector<std::string> names{streamed_gate_up_name_};
-    if (streamed_up_name_) names.push_back(*streamed_up_name_);
-    names.push_back(streamed_down_name_);
-    for (const auto& name : names) {
-        auto projection = mfe_offload_cache_->cached_projection(name);
-        if (!projection) return std::nullopt;
-        route.projections.push_back(std::move(projection));
-    }
-    return route;
-#else
     return std::nullopt;
-#endif
 }
 
 std::optional<MlxSsdPrefetchedExpertLayer>
 MlxDeepseekV41Moe::prefetch_routed(std::size_t rows) const {
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    constexpr std::size_t kFullLayerPrefetchRows = 512;
-    if (tyloi::mfq_compat_enabled && ssd_expert_cache_ && rows >= kFullLayerPrefetchRows &&
-        ssd_expert_cache_->prefill_overlap_enabled()) {
-        return ssd_expert_cache_->prefetch_layer(expert_cache_layer_);
-    }
     return std::nullopt;
-#else
-    return std::nullopt;
-#endif
 }
 
 MlxDeepseekV41MoeResult MlxDeepseekV41Moe::forward(
@@ -563,189 +486,6 @@ MlxDeepseekV41MoeResult MlxDeepseekV41Moe::forward(
 
     auto shared = shared_down_(shared_hidden);
     array routed(0.0f);
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    const bool route_transaction = ssd_expert_cache_ &&
-        ssd_expert_cache_->route_transaction_active();
-    if (prefetched != nullptr) {
-        if (!ssd_expert_cache_ ||
-            prefetched->layer() != expert_cache_layer_) {
-            throw std::invalid_argument(
-                "DeepSeek-V4.1 SSD prefetch layer mismatch");
-        }
-        const auto& weights = prefetched->wait();
-        auto routed_hidden = weights.gate_up.swiglu(
-            source, routes.ids, swiglu_limit_);
-        routed = weights.down.combine(
-            routed_hidden,
-            routes.ids,
-            routes.weights);
-        tyloi::metal::eval_with_timing(routed);
-    } else if (route_transaction) {
-        auto snapshot = ssd_expert_cache_->snapshot_page_table(
-            expert_cache_layer_);
-        auto resident_ids = mlx::core::take(
-            snapshot.slot_ids(),
-            mlx::core::astype(routes.ids, mlx::core::int32));
-        auto routed_hidden = snapshot.weights().gate_up.swiglu(
-            source, resident_ids, swiglu_limit_);
-        routed = snapshot.weights().down.combine(
-            routed_hidden,
-            resident_ids,
-            routes.weights);
-        snapshot.defer_transaction_global(routes.ids);
-    } else if (tyloi::mfq_compat_enabled && ssd_expert_cache_) {
-        auto prepared = ssd_expert_cache_->prepare_routes(
-            expert_cache_layer_, routes.ids);
-        auto routed_hidden = prepared.weights().gate_up.swiglu(
-            source, prepared.expert_ids(), swiglu_limit_);
-        routed = prepared.weights().down.combine(
-            routed_hidden,
-            prepared.expert_ids(),
-            routes.weights);
-    } else if (tyloi::mfq_compat_enabled && mfe_offload_cache_) {
-        if (deferred_route) {
-            auto output = cached_mfe(*deferred_route, source, routes.ids, swiglu_limit_, &routes.weights);
-            return {mlx::core::reshape(std::move(output), input.shape()),
-                mlx::core::reshape(std::move(shared), input.shape())};
-        }
-        if (rows == 1 && !image_mask && !tyloi::profiling::active()) {
-            if (auto cached = cached_route()) {
-                auto output = cached_mfe(*cached, source, routes.ids, swiglu_limit_, &routes.weights);
-                mlx::core::async_eval({output});
-                if (cached->resolve()) {
-                    return {mlx::core::reshape(std::move(output), input.shape()),
-                        mlx::core::reshape(std::move(shared), input.shape())};
-                }
-            }
-        }
-        auto global_ids = mlx::core::contiguous(
-            mlx::core::astype(routes.ids, mlx::core::int32));
-        tyloi::metal::eval_with_timing(global_ids);
-        if (rows <= 6) mlx::core::async_eval({shared});
-        const auto* ids = global_ids.data<std::int32_t>();
-        std::vector<std::int32_t> active;
-        active.reserve(global_ids.size());
-        std::vector<std::uint32_t> seen(
-            static_cast<std::size_t>(experts_), 0);
-        for (std::size_t index = 0; index < global_ids.size(); ++index) {
-            const auto expert = ids[index];
-            if (expert == -1) {
-                continue;
-            }
-            if (expert < -1 || expert >= experts_) {
-                throw std::runtime_error(
-                    "DeepSeek-V4.1 routed expert ID is out of range");
-            }
-            if (seen[static_cast<std::size_t>(expert)] == 0) {
-                active.push_back(expert);
-            }
-            ++seen[static_cast<std::size_t>(expert)];
-        }
-        if (active.empty()) {
-            throw std::runtime_error(
-                "DeepSeek-V4.1 routing selected no resident expert");
-        }
-        std::vector<std::int32_t> global_to_local(
-            static_cast<std::size_t>(experts_) + 1, -1);
-        for (std::size_t local = 0; local < active.size(); ++local) {
-            global_to_local[static_cast<std::size_t>(active[local]) + 1] =
-                static_cast<std::int32_t>(local);
-        }
-        std::vector<std::int32_t> local_routes(global_ids.size(), -1);
-        for (std::size_t index = 0; index < global_ids.size(); ++index)
-            local_routes[index] = global_to_local[static_cast<std::size_t>(ids[index] + 1)];
-        auto local_ids = array(local_routes.begin(), global_ids.shape(), mlx::core::int32);
-        const auto groups = rows <= 6
-            ? moe_route_groups_host(local_routes, rows, global_ids.shape(1)) : std::nullopt;
-        const auto* route_groups = groups ? &*groups : nullptr;
-        std::vector<std::uint32_t> activation_counts;
-        for (const auto expert : active) activation_counts.push_back(seen[expert]);
-        std::vector<std::string> names{streamed_gate_up_name_};
-        if (streamed_up_name_) names.push_back(*streamed_up_name_);
-        names.push_back(streamed_down_name_);
-        const bool prefill_scan = rows > 6;
-        auto weights = prefill_scan ? mfe_offload_cache_->layer_mfe(names, active)
-            : std::nullopt;
-        bool layer_ready = weights.has_value();
-        std::optional<array> staged_hidden;
-        if (weights) {
-            local_ids = global_ids;
-        } else if (rows == 1 && streamed_up_name_) {
-            weights = mfe_offload_cache_->grouped_mfe(names, active, activation_counts, false,
-                [&](const std::vector<MlxMfeWeight>& gu) {
-                    staged_hidden = gu[0].routed_swiglu_pair(gu[1], source,
-                        local_ids, swiglu_limit_, route_groups);
-                    mfe_offload_cache_->retain_until_drain(
-                        std::vector<MlxMfeWeight>(gu.begin(), gu.end()),
-                        {*staged_hidden});
-                    mlx::core::async_eval({*staged_hidden});
-                });
-            layer_ready = true;
-        } else {
-            const auto projections = std::span<const std::string>(names);
-            weights = mfe_offload_cache_->grouped_mfe(projections.first(projections.size() - 1),
-                active, activation_counts, prefill_scan);
-        }
-        const auto& gate = weights->front();
-        const int route_count = static_cast<int>(local_ids.size());
-        std::optional<array> sorted_routes;
-        std::optional<MlxGroupedMmqPlan> gate_plan;
-        if (prefill_scan && rows >= 32 && gate.supports_grouped_mmq() &&
-            (!streamed_up_name_ || weights->at(1).supports_grouped_mmq())) {
-            sorted_routes = mlx::core::contiguous(mlx::core::astype(
-                mlx::core::argsort(mlx::core::reshape(local_ids, Shape{route_count})), mlx::core::int32));
-            gate_plan = gate.build_grouped_mmq_plan(local_ids, *sorted_routes,
-                gate.recommended_grouped_mmq_block_rows(route_count, !streamed_up_name_));
-        }
-        array routed_hidden = [&]() {
-            if (staged_hidden) return *staged_hidden;
-            if (sorted_routes) {
-                auto projected = gate.routed_matmul_sorted(source, local_ids, *sorted_routes,
-                    false, !streamed_up_name_, swiglu_limit_, &*gate_plan);
-                if (!streamed_up_name_) return projected;
-                const auto& up = weights->at(1);
-                const int block_rows = up.recommended_grouped_mmq_block_rows(route_count, false);
-                const auto plan = block_rows == gate_plan->block_rows ? *gate_plan
-                    : up.build_grouped_mmq_plan(local_ids, *sorted_routes, block_rows);
-                auto up_projected = up.routed_matmul_sorted(
-                    source, local_ids, *sorted_routes, false, false, 0.0f, &plan);
-                return swiglu_limit_ > 0.0f
-                    ? moe_limited_swiglu_pair(std::move(projected), std::move(up_projected), swiglu_limit_)
-                    : moe_swiglu_pair(std::move(projected), std::move(up_projected));
-            }
-            if (streamed_up_name_) {
-                return gate.routed_swiglu_pair(
-                    weights->at(1), source, local_ids, swiglu_limit_, route_groups);
-            }
-            return gate.routed_swiglu(
-                source, local_ids, swiglu_limit_, route_groups);
-        }();
-        if (!layer_ready) {
-            if (!prefill_scan || sorted_routes) mlx::core::async_eval({routed_hidden});
-            mfe_offload_cache_->retain_until_drain(*weights, {routed_hidden});
-            weights->clear();
-            weights->push_back(mfe_offload_cache_->grouped_mfe(
-                streamed_down_name_, active, activation_counts, prefill_scan));
-        }
-        const auto& down = weights->back();
-        if (sorted_routes && down.supports_grouped_mmq()) {
-            const int block_rows = down.recommended_grouped_mmq_block_rows(route_count, false);
-            const auto plan = block_rows == gate_plan->block_rows ? *gate_plan
-                : down.build_grouped_mmq_plan(local_ids, *sorted_routes, block_rows);
-            auto sorted_output = down.routed_matmul_sorted(routed_hidden, local_ids,
-                *sorted_routes, true, false, 0.0f, &plan);
-            routed = moe_weighted_reduce(mlx::core::reshape(
-                moe_restore_routed_rows(sorted_output, *sorted_routes, local_ids),
-                Shape{rows, top_k_, hidden_}), routes.weights);
-        } else {
-            if (sorted_routes) routed_hidden = mlx::core::reshape(
-                moe_restore_routed_rows(routed_hidden, *sorted_routes, local_ids),
-                Shape{rows, top_k_, intermediate_});
-            routed = down.routed_matmul_reduce(routed_hidden, local_ids, routes.weights, route_groups);
-        }
-        mfe_offload_cache_->retain_until_drain(std::move(*weights), {routed});
-    } else
-#endif
     if (gguf_expert_cache_) {
         routed = gguf_expert_cache_->apply_ffn(expert_cache_layer_, source, routes.ids, routes.weights, &shared, swiglu_limit_);
     } else if (gguf_) {
@@ -756,22 +496,7 @@ MlxDeepseekV41MoeResult MlxDeepseekV41Moe::forward(
     } else if (tq_) {
         routed = tq_->routed_ffn(source, routes.ids, routes.weights, swiglu_limit_);
     } else {
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-        auto routed_hidden = routed_gate_up_
-            ? routed_gate_up_->routed_swiglu(
-                  source, routes.ids, swiglu_limit_)
-            : routed_gate_->swiglu_pair(
-                  *routed_up_,
-                  source,
-                  routes.ids,
-                  swiglu_limit_);
-        routed = routed_down_->combine(
-            routed_hidden,
-            routes.ids,
-            routes.weights);
-#else
         throw std::runtime_error("No TQ expert weights are available");
-#endif
     }
     return {
         mlx::core::reshape(std::move(routed), input.shape()),

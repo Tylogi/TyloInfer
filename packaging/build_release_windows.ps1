@@ -491,8 +491,7 @@ function Build-NativeServer {
         "-DTYLOINFER_CUDA_ARCHITECTURES=$Architectures",
         '-DTYLOINFER_BUILD_SERVER=ON', '-DTYLOINFER_BUILD_CUDA_ENGINE=ON',
         '-DTYLOINFER_BUILD_HIP_RUNTIME=OFF', '-DTYLOINFER_BUILD_METAL_RUNTIME=OFF',
-        '-DTYLOINFER_BUILD_TRANSPORT=ON',
-        "-DTYLOINFER_ENABLE_MFQ_COMPAT=$(if ($env:TYLOINFER_ENABLE_MFQ_COMPAT) { $env:TYLOINFER_ENABLE_MFQ_COMPAT } else { 'OFF' })"
+        '-DTYLOINFER_BUILD_TRANSPORT=ON'
     )
     if ($Prefix) { $arguments += "-DCMAKE_PREFIX_PATH=$Prefix" }
     Invoke-Checked $Context.Tools.CMake $arguments

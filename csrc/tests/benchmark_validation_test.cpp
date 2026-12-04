@@ -1,10 +1,8 @@
-#include "cuda_format_comparison/cases.h"
 #include "numerical_check.h"
 
 #include <array>
 #include <cassert>
 #include <limits>
-#include <sstream>
 #include <string>
 
 template<class Function>
@@ -16,33 +14,6 @@ void expect_failure(Function function, const std::string& message) {
         return;
     }
     assert(false && "expected validation failure");
-}
-
-void check_manifest_keys() {
-    const std::string first = "NINT4\tmodel-a.mfq\tgate\t0\t640\t2560\t4.5\n";
-    for (const auto& second : {
-             "NINT4\tmodel-b.mfq\tgate\t0\t640\t2560\t4.5\n",
-             "NINT4\tmodel-a.mfq\tup\t0\t640\t2560\t4.5\n",
-             "NINT4\tmodel-a.mfq\tgate\t1\t640\t2560\t4.5\n",
-             "NINT4\tmodel-a.mfq\tgate\t0\t640\t2560\t4.5\n"}) {
-        std::istringstream manifest(first + second);
-        int exports = 0;
-        expect_failure([&] {
-            for (const auto& entry : format_bench::read_cases(manifest)) {
-                (void)entry;
-                ++exports;
-            }
-        }, "duplicate benchmark case key: NINT4_640x2560");
-        assert(exports == 0);
-    }
-    std::istringstream distinct(first +
-        "NINT4-b\tmodel-b.mfq\tgate\t0\t640\t2560\t4.5\n"
-        "NINT4\tmodel-a.mfq\tdown\t0\t2560\t640\t4.5\n");
-    const auto cases = format_bench::read_cases(distinct);
-    assert(cases.size() == 3);
-    assert(cases[0].name() == "NINT4_640x2560");
-    assert(cases[1].name() == "NINT4-b_640x2560");
-    assert(cases[2].name() == "NINT4_2560x640");
 }
 
 void check_numerical_values() {
@@ -72,6 +43,5 @@ void check_numerical_values() {
 }
 
 int main() {
-    check_manifest_keys();
     check_numerical_values();
 }

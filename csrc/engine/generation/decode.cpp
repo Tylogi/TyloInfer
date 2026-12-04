@@ -7,11 +7,83 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <exception>
+#include <cstdio>
+#include <cstdlib>
 #include <stdexcept>
 #include <utility>
 
 namespace tyloi::engine {
+namespace {
+using GraphTraceClock = std::chrono::steady_clock;
+thread_local std::uint64_t graph_trace_job = 0;
+
+bool trace_graph_phases() {
+    const auto* value = std::getenv("TYLOINFER_TRACE_NATIVE_CUDA_GRAPH");
+    return value && value[0] == '2';
+}
+
+const char* graph_phase_name(GraphPhase phase) {
+    switch (phase) {
+    case GraphPhase::admit: return "admit";
+    case GraphPhase::snapshot: return "snapshot";
+    case GraphPhase::prepare: return "prepare";
+    case GraphPhase::ready: return "ready";
+    case GraphPhase::before_discovery: return "before_discovery";
+    case GraphPhase::before_validation: return "before_validation";
+    case GraphPhase::before_recording: return "before_recording";
+    case GraphPhase::installed: return "installed";
+    case GraphPhase::warmup: return "warmup";
+    case GraphPhase::target: return "target";
+    case GraphPhase::settle: return "settle";
+    }
+    return "unknown";
+}
+
+struct GraphPhaseTrace {
+    bool enabled = trace_graph_phases();
+    GraphPhase phase;
+    GraphTraceClock::time_point mark = enabled ? GraphTraceClock::now() : GraphTraceClock::time_point{};
+    double join_ms = 0, budget_ms = 0;
+
+    explicit GraphPhaseTrace(GraphPhase value) : phase(value) {}
+    double elapsed() {
+        const auto now = GraphTraceClock::now();
+        const auto ms = std::chrono::duration<double, std::milli>(now - mark).count();
+        mark = now;
+        return ms;
+    }
+    void joined() { if (enabled) join_ms = elapsed(); }
+    void budgeted() { if (enabled) budget_ms = elapsed(); }
+    ~GraphPhaseTrace() {
+        if (enabled) std::fprintf(stderr,
+            "runtime_decode_phase job=%llu phase=%s join_ms=%.3f budget_ms=%.3f action_ms=%.3f\n",
+            static_cast<unsigned long long>(graph_trace_job), graph_phase_name(phase), join_ms, budget_ms, elapsed());
+    }
+};
+
+struct GraphJobTrace {
+    bool enabled = trace_graph_phases();
+    std::uint64_t previous = graph_trace_job;
+    std::uint64_t id = 0;
+    std::int64_t rows;
+    explicit GraphJobTrace(std::int64_t count) : rows(count) {
+        static std::atomic<std::uint64_t> sequence{0};
+        if (enabled) graph_trace_job = id = sequence.fetch_add(1, std::memory_order_relaxed) + 1;
+    }
+    ~GraphJobTrace() { graph_trace_job = previous; }
+    auto start() const { return enabled ? GraphTraceClock::now() : GraphTraceClock::time_point{}; }
+    void report(const char* from, const char* to, GraphTraceClock::time_point started) const {
+        if (!enabled) return;
+        const auto ms = std::chrono::duration<double, std::milli>(GraphTraceClock::now() - started).count();
+        std::fprintf(stderr, "runtime_decode_job job=%llu rows=%lld from=%s to=%s ms=%.3f\n",
+            static_cast<unsigned long long>(id), static_cast<long long>(rows), from, to, ms);
+    }
+};
+}
+
 models::DecodeOptions model_graph_policy(const models::Info& info, bool enabled) {
     models::DecodeOptions options;
     options.enabled = enabled && info.decode_graph;
@@ -24,25 +96,37 @@ Capture::Capture(Executor& executor, weights::Cache& weights, Budget& budget, De
       dense_replay_growth_(dense_replay_growth) {}
 Capture::~Capture() = default;
 void Capture::step(GraphRequest request, bool needs_routed_restore, std::optional<std::size_t>* deferred_workspace) {
+    GraphPhaseTrace trace(request.phase);
     // Graph planning can inspect stable metadata during submission. Resource
     // changes must wait for the cache's new placement to be published.
     weights_.finish_route_admission();
+    trace.joined();
+    if (request.phase == GraphPhase::snapshot) {
+        if (!request.prepared) throw std::invalid_argument("graph snapshot needs a placement result");
+        *request.prepared = budget_.place_graph_snapshots(request.growth);
+        trace.budgeted();
+        return;
+    }
     if (request.phase == GraphPhase::admit && request.prepared) {
         // A previously observed allocation shape is optional. The caller
         // can discover the current shape instead if it cannot reserve it.
         *request.prepared = false;
         try {
-            budget_.reserve_graph(request.growth);
+            budget_.reserve_graph(request.growth, request.measured, request.pinned_growth);
             *request.prepared = true;
         } catch (const MfqResourceExhausted&) {
         } catch (const InferenceInputError& error) {
             if (error.code != InferenceInputErrorCode::ContextLength) throw;
         }
+        trace.budgeted();
         return;
     }
-    if (request.phase != GraphPhase::installed) budget_.reserve_graph(request.growth);
+    if (request.phase != GraphPhase::installed)
+        budget_.reserve_graph(request.growth, request.measured, request.pinned_growth);
+    trace.budgeted();
     switch (request.phase) {
-    case GraphPhase::admit: break;
+    case GraphPhase::admit:
+    case GraphPhase::snapshot: break;
     case GraphPhase::prepare: {
         const bool prepared = executor_.prepare_routed_graph(device_);
         if (request.prepared) *request.prepared = prepared;
@@ -50,12 +134,26 @@ void Capture::step(GraphRequest request, bool needs_routed_restore, std::optiona
     }
     case GraphPhase::ready:
         weights_.retire_prefill(); drain(); break;
+    case GraphPhase::before_discovery: {
+        // Pending upload storage and discovery execution coexist. Reclaim
+        // their combined demand before submitting the packet allocations.
+        std::size_t pending = 0;
+        for (const auto& [device, bytes] : request.growth)
+            if (device == device_) pending = prefill_budget_add(pending, bytes);
+        weights_.reserve_graph_residency(device_, 0, pending);
+        break;
+    }
+    case GraphPhase::before_validation:
     case GraphPhase::before_recording:
         if (dense_replay_growth_ && !warmup_ && weights_.has_borrowed_dense()) {
             auto remaining = *dense_replay_growth_;
-            dense_replay_growth_.reset();
             for (const auto& [device, bytes] : request.growth)
                 if (device == device_) remaining = prefill_budget_add(remaining, bytes);
+            if (request.phase == GraphPhase::before_validation) {
+                const std::array devices{device_};
+                const auto available = executor_.memory(devices).front().allocatable;
+                if (prefill_budget_add(remaining, weights_.borrowed_dense_bytes(device_)) > available) break;
+            } else dense_replay_growth_.reset();
             drain();
             const std::array pending{std::pair{device_, remaining}};
             budget_.restore_dense(device_, pending);
@@ -67,6 +165,9 @@ void Capture::step(GraphRequest request, bool needs_routed_restore, std::optiona
         for (const auto& [device, bytes] : request.growth)
             if (device == device_) remaining = prefill_budget_add(remaining, bytes);
         if (deferred_workspace) {
+            // Verification defers heat-driven refill until acceptance. Its
+            // first replay still needs the installed Graph's execution room.
+            weights_.reserve_graph_residency(device_, remaining);
             *deferred_workspace = std::max(deferred_workspace->value_or(0), remaining);
             break;
         }
@@ -106,15 +207,21 @@ namespace {
 std::optional<models::Decoded> run_decode(StepSequence<models::Decoded> job,
         models::State& state, Executor& executor, weights::Cache& weights, Budget& budget, Device device,
         bool require_result, std::optional<std::size_t> dense_replay_growth = std::nullopt,
-        std::optional<std::size_t>* deferred_routed_restore = nullptr) {
+        std::optional<std::size_t>* deferred_routed_restore = nullptr, std::int64_t rows = 0) {
+    GraphJobTrace trace(rows);
     Capture capture(executor, weights, budget, device, dense_replay_growth);
     auto work = executor.work();
     std::optional<models::Decoded> result;
     bool observed = false;
+    const char* previous = "begin";
     try {
         for (;;) {
             StepResult<models::Decoded> step;
+            const auto started = trace.start();
             { auto scope = work->enter(); step = job.next(); }
+            const auto* event = step.graph ? graph_phase_name(step.graph->phase) : step.value ? "result" : "end";
+            trace.report(previous, event, started);
+            previous = event;
             if (step.workspace || step.layer || (step.graph && step.value) ||
                 (!step && (step.graph || step.value)))
                 throw std::logic_error("invalid decode job event");
@@ -125,15 +232,23 @@ std::optional<models::Decoded> run_decode(StepSequence<models::Decoded> job,
         }
         if (observed && require_result && !result)
             throw std::logic_error("decode job ended without a result");
+        const auto finishing = trace.start();
         if (result) {
             executor.submit(state.storage());
             const std::array<Tensor, 5> outputs{result->hidden, result->raw, result->logits, result->compact, result->ids};
             executor.submit(outputs);
         }
         capture.finish(); work->finish(); job = {};
+        trace.report("end", "finish", finishing);
         return result;
     } catch (...) {
         auto failure = std::current_exception();
+        if (std::getenv("TYLOINFER_TRACE_NATIVE_CUDA_GRAPH")) {
+            try { std::rethrow_exception(failure); }
+            catch (const std::exception& error) {
+                std::fprintf(stderr, "runtime_decode_failure before_cleanup=1 message=%s\n", error.what());
+            } catch (...) {}
+        }
         try { capture.drain(); } catch (...) {}
         job = {};
         if (observed) try { budget.reserve(state.graph_exit_growth()); state.release_graphs(); } catch (...) {}
@@ -147,10 +262,11 @@ std::optional<models::Decoded> decode(const models::CausalModel& model, models::
         models::Input input, models::DecodeOptions decode_options, std::optional<std::size_t> dense_replay_growth,
         std::optional<std::size_t>* deferred_routed_restore) {
     const auto device = input.ids.device();
+    const auto rows = input.ids.numel();
     auto* raw = input.raw_hidden;
     decode_options.replay_growth = dense_replay_growth.value_or(0);
     auto result = run_decode(model.decode(std::move(input), state, options, decode_options),
-        state, executor, weights, budget, device, true, dense_replay_growth, deferred_routed_restore);
+        state, executor, weights, budget, device, true, dense_replay_growth, deferred_routed_restore, rows);
     if (raw && result && result->raw) *raw = result->raw;
     return result;
 }

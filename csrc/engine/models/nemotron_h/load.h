@@ -8,7 +8,7 @@
 
 struct LayerPlacementConfig;
 namespace tyloi::weights { struct Loader; }
-namespace tyloi::models { struct LoadOptions; }
+namespace tyloi::models { enum class DenseFfnRole; struct LoadOptions; }
 
 namespace tyloi::cuda::nemotron_h {
 
@@ -23,8 +23,9 @@ void load(Model&, const ::tyloi::weights::Loader&, LayerPlacementConfig&,
 /** Populate an already owned layer using the selected placement. */
 void load_layer(Layer&, const ::tyloi::weights::Loader&, const Config&, int index,
                 const std::string& type, std::string_view tensor_root = "model");
-/** Construct a predictor layer through the existing component loader. */
+/** Construct a layer through the existing component loader. */
 Layer load_layer(const ::tyloi::weights::Loader&, const Config&, int index,
-                 const std::string& type, std::string_view tensor_root = "model");
+                 const std::string& type, tyloi::models::DenseFfnRole,
+                 std::string_view tensor_root = "model");
 
 } // namespace tyloi::cuda::nemotron_h

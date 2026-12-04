@@ -70,10 +70,10 @@ int pp_batch_project(const TrellisPrefillMoeJob* jobs,const half* x,float* y,int
 
 } // namespace tq_prefill_batch_gemm
 
-extern "C" int mfq_tq_prefill_moe_gemm_staged(const TrellisPrefillMoeJob* jobs,const int64_t* slots,
+extern "C" int mfq_tq_prefill_moe_gemm_phase(const TrellisPrefillMoeJob* jobs,const int64_t* slots,
         const void* input,void* pairs,int batch,int capacity,int input_width,int hidden_width,
         int routes,float limit,void* workspace,uint64_t workspace_bytes,void* activations,
-        uint64_t activation_bytes,void* blas,cudaEvent_t down_ready,cudaStream_t stream) {
+        uint64_t activation_bytes,void* blas,bool down,cudaStream_t stream) {
     if(!jobs || !slots || !input || !pairs || !workspace || !activations || !blas ||
        batch<1 || batch>65535 || capacity<1 || input_width<1 || input_width>INT_MAX-255 ||
        hidden_width<1 || hidden_width>INT_MAX/2 || routes<1 || !std::isfinite(limit) || limit<0 ||
@@ -95,6 +95,7 @@ extern "C" int mfq_tq_prefill_moe_gemm_staged(const TrellisPrefillMoeJob* jobs,c
     auto* x=static_cast<half*>(activations);
     auto* values=reinterpret_cast<float*>(static_cast<uint8_t*>(activations)+input_bytes);
     const auto vectors=rows*((uint64_t(input_width)+7)/8);
+    if(!down) {
     tq_prefill::pp_batch_gather<<<(vectors+127)/128,128,0,stream>>>(jobs,slots,
         static_cast<const half*>(input),x,batch,capacity,input_width,routes);
     auto error=cudaGetLastError();if(error)return int(error);
@@ -102,13 +103,25 @@ extern "C" int mfq_tq_prefill_moe_gemm_staged(const TrellisPrefillMoeJob* jobs,c
         workspace,workspace_bytes,handle,stream);if(status)return status;
     tq_prefill_batch_gemm::pp_batch_activate<<<(rows*hidden_width+255)/256,256,0,stream>>>(
         jobs,values,x,batch,capacity,hidden_width,limit);
-    error=cudaGetLastError();if(error)return int(error);
-    if(down_ready){error=cudaStreamWaitEvent(stream,down_ready,0);if(error)return int(error);}
-    status=tq_prefill_batch_gemm::pp_batch_project<2>(jobs,x,values,batch,capacity,hidden_width,input_width,
+    return int(cudaGetLastError());
+    }
+    const auto status=tq_prefill_batch_gemm::pp_batch_project<2>(jobs,x,values,batch,capacity,hidden_width,input_width,
         workspace,workspace_bytes,handle,stream);if(status)return status;
     tq_prefill_batch_gemm::pp_batch_scatter<<<(rows*input_width+255)/256,256,0,stream>>>(
         jobs,slots,values,static_cast<half*>(pairs),batch,capacity,input_width);
     return int(cudaGetLastError());
+}
+
+extern "C" int mfq_tq_prefill_moe_gemm(const TrellisPrefillMoeJob* jobs,const int64_t* slots,
+        const void* input,void* pairs,int batch,int capacity,int input_width,int hidden_width,
+        int routes,float limit,void* workspace,uint64_t workspace_bytes,void* activations,
+        uint64_t activation_bytes,void* blas,cudaEvent_t down_ready,cudaStream_t stream) {
+    const auto status=mfq_tq_prefill_moe_gemm_phase(jobs,slots,input,pairs,batch,capacity,input_width,hidden_width,
+        routes,limit,workspace,workspace_bytes,activations,activation_bytes,blas,false,stream);
+    if(status)return status;
+    if(down_ready){const auto error=cudaStreamWaitEvent(stream,down_ready,0);if(error)return int(error);}
+    return mfq_tq_prefill_moe_gemm_phase(jobs,slots,input,pairs,batch,capacity,input_width,hidden_width,
+        routes,limit,workspace,workspace_bytes,activations,activation_bytes,blas,true,stream);
 }
 
 namespace tq_prefill_compact {
@@ -153,28 +166,29 @@ int project(const TrellisPrefillMoeJob* jobs,const int64_t* bounds,const half* i
 }
 } // namespace tq_prefill_compact
 
-extern "C" int mfq_tq_prefill_moe_compact(const TrellisPrefillMoeJob* jobs,const int64_t* slots,
+extern "C" int mfq_tq_prefill_moe_compact_phase(const TrellisPrefillMoeJob* jobs,const int64_t* slots,
         const int64_t* bounds,const void* input,void* pairs,int batch,int capacity,int64_t first_slot,
-        int64_t rows,int input_width,int hidden_width,int output_width,int routes,float limit,
+        int64_t rows,int input_width,int hidden_width,int routes,float limit,
         void* workspace,uint64_t workspace_bytes,void* activations,uint64_t activation_bytes,
-        cudaEvent_t down_ready,cudaStream_t stream) {
+        bool down,cudaStream_t stream) {
     if(!jobs || !slots || !bounds || !input || !pairs || !workspace || !activations ||
             batch<1 || batch>65535 || capacity<1 || capacity>65535*32 || first_slot<0 || rows<batch ||
             uint64_t(rows)>uint64_t(batch)*capacity || input_width<1 || input_width>INT_MAX-255 ||
             hidden_width<1 || hidden_width>INT_MAX/2 ||
-            output_width<1 || routes<1 || !std::isfinite(limit) || limit<0 ||
+            routes<1 || !std::isfinite(limit) || limit<0 ||
             (reinterpret_cast<uintptr_t>(workspace)&15) || (reinterpret_cast<uintptr_t>(activations)&15) ||
             workspace==input || workspace==pairs || workspace==activations || activations==input || activations==pairs)return -1;
     const auto width=uint64_t(std::max(input_width,hidden_width));
-    const auto outputs=uint64_t(std::max(output_width,2*hidden_width));
+    const auto outputs=uint64_t(std::max(input_width,2*hidden_width));
     if(uint64_t(rows)>(UINT64_MAX-15)/(width*2+outputs*4))return -1;
     const auto input_bytes=(uint64_t(rows)*width*2+15)&~uint64_t(15);
     if(input_bytes+uint64_t(rows)*outputs*4>activation_bytes || workspace_bytes<uint64_t(batch)*width*2 ||
             (uint64_t(rows)*input_width+1023)/1024>INT_MAX ||
             (uint64_t(capacity)*hidden_width+255)/256>INT_MAX ||
-            (uint64_t(capacity)*output_width+255)/256>INT_MAX)return -1;
+            (uint64_t(capacity)*input_width+255)/256>INT_MAX)return -1;
     auto* x=static_cast<half*>(activations);
     auto* values=reinterpret_cast<float*>(static_cast<uint8_t*>(activations)+input_bytes);
+    if(!down) {
     tyloi::cuda::routed_prefill_f16::gather<<<(uint64_t(rows)*input_width+1023)/1024,128,0,stream>>>(
         slots,static_cast<const half*>(input),x,first_slot,rows,input_width,routes);
     auto error=cudaGetLastError();if(error)return int(error);
@@ -182,11 +196,24 @@ extern "C" int mfq_tq_prefill_moe_compact(const TrellisPrefillMoeJob* jobs,const
         workspace,workspace_bytes,stream);if(status)return status;
     tq_prefill_compact::activate<<<dim3((uint64_t(capacity)*hidden_width+255)/256,batch),256,0,stream>>>(
         jobs,bounds,values,x,capacity,hidden_width,limit);
-    error=cudaGetLastError();if(error)return int(error);
-    if(down_ready){error=cudaStreamWaitEvent(stream,down_ready,0);if(error)return int(error);}
-    status=tq_prefill_compact::project<2>(jobs,bounds,x,values,batch,capacity,hidden_width,output_width,
-        workspace,workspace_bytes,stream);if(status)return status;
-    tq_prefill_compact::scatter<<<dim3((uint64_t(capacity)*output_width+255)/256,batch),256,0,stream>>>(
-        jobs,slots,bounds,values,static_cast<half*>(pairs),output_width);
     return int(cudaGetLastError());
+    }
+    const auto status=tq_prefill_compact::project<2>(jobs,bounds,x,values,batch,capacity,hidden_width,input_width,
+        workspace,workspace_bytes,stream);if(status)return status;
+    tq_prefill_compact::scatter<<<dim3((uint64_t(capacity)*input_width+255)/256,batch),256,0,stream>>>(
+        jobs,slots,bounds,values,static_cast<half*>(pairs),input_width);
+    return int(cudaGetLastError());
+}
+
+extern "C" int mfq_tq_prefill_moe_compact(const TrellisPrefillMoeJob* jobs,const int64_t* slots,
+        const int64_t* bounds,const void* input,void* pairs,int batch,int capacity,int64_t first_slot,
+        int64_t rows,int input_width,int hidden_width,int routes,float limit,
+        void* workspace,uint64_t workspace_bytes,void* activations,uint64_t activation_bytes,
+        cudaEvent_t down_ready,cudaStream_t stream) {
+    const auto status=mfq_tq_prefill_moe_compact_phase(jobs,slots,bounds,input,pairs,batch,capacity,first_slot,
+        rows,input_width,hidden_width,routes,limit,workspace,workspace_bytes,activations,activation_bytes,false,stream);
+    if(status)return status;
+    if(down_ready){const auto error=cudaStreamWaitEvent(stream,down_ready,0);if(error)return int(error);}
+    return mfq_tq_prefill_moe_compact_phase(jobs,slots,bounds,input,pairs,batch,capacity,first_slot,
+        rows,input_width,hidden_width,routes,limit,workspace,workspace_bytes,activations,activation_bytes,true,stream);
 }

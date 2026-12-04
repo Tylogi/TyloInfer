@@ -1,5 +1,7 @@
 #include "engine/weights/cache/workspace.h"
 #include "engine/weights/cache/resources.h"
+#include "engine/weights/cache/routed_host.h"
+#include "engine/weights/cache/routed_sources.h"
 #include "engine/memory/budget.h"
 #include "engine/memory/host.h"
 #include "engine/weights/moe/prepare/prepare.h"
@@ -69,9 +71,7 @@ struct MoeSsdPrefillReader {
 std::optional<std::size_t> MoeExpertCache::available_host_ram() const {
     const auto* option=tyloi::cuda::env_lookup("TYLOINFER_PREFILL_BACKUP_PRESSURE");
     if(option && option[0]=='0')return std::nullopt;
-    try {
-        return MoeResidencyManager::sample_host_memory().headroom(options_.host_limit);
-    } catch(const std::runtime_error&) {return 0;}
+    return tyloi::weights::routed_host_headroom(options_.host_limit);
 }
 
 std::size_t MoeExpertCache::reclaim_optional_host(std::size_t allocation_bytes) {
@@ -781,18 +781,49 @@ void MoeExpertCache::initialize_ssd_residency() {
 std::unique_ptr<MoeExpertCache::SsdExpertReads> MoeExpertCache::prepare_ssd_expert_reads(
         std::vector<SsdExpertRequest> requests,bool background,bool prediction) {
     auto reads=std::make_unique<SsdExpertReads>();reads->requests=std::move(requests);
-    reads->leases.resize(reads->requests.size());
     reads->request_bytes.resize(reads->requests.size());
-    std::uint64_t hits=0;
-    for(std::size_t i=0;i<reads->requests.size();++i) {
+    auto sources = tyloi::weights::snapshot_routed_sources<const MoeHostExpert>(
+        reads->requests.size(), [](auto) { return false; }, [&](auto i) -> MoeHostExpertCache::Lease {
         const auto& [source,expert]=reads->requests[i];
         reads->request_bytes[i]=source->expert_field_bytes(expert);
-        if(const auto& cache=source->host_cache())reads->leases[i]=cache->try_find(source->host_key(expert),!background,!prediction);
-        if(reads->leases[i])++hits;
-        else {if(reads->missing.empty())reads->missing.reserve(reads->requests.size());reads->missing.push_back(i);}
+        if (const auto& cache = source->host_cache())
+            return cache->try_find(source->host_key(expert), !background, !prediction);
+        return {};
+    });
+    ssd_ram_read_fast_hits_.fetch_add(reads->requests.size() - sources.missing.size(), std::memory_order_relaxed);
+    reads->leases = std::move(sources.host);
+    reads->missing = std::move(sources.missing);
+    if (!background && !reads->missing.empty()) {
+        std::unordered_set<tyloi::MoeCacheKey, tyloi::MoeCacheKeyHash> keys;
+        keys.reserve(reads->missing.size());
+        const auto requested = tyloi::weights::routed_source_bytes(reads->missing,
+            [&](auto i) {
+                const auto& [source, expert] = reads->requests[i];
+                return keys.insert(source->host_key(expert)).second ? reads->request_bytes[i] : std::size_t(0);
+            });
+        prepare_host_sources(requested, false);
     }
-    ssd_ram_read_fast_hits_.fetch_add(hits,std::memory_order_relaxed);
     return reads;
+}
+
+bool MoeExpertCache::prepare_host_sources(std::size_t bytes, bool scratch_upload) {
+    bool under_pressure = false;
+    const auto transient = tyloi::weights::prepare_routed_host_sources(bytes,
+        tyloi::weights::routed_host_headroom(options_.host_limit), scratch_upload,
+        [&] {
+            host_experts_->reserve_sources(bytes);
+            const auto stats = host_experts_->stats();
+            return bytes <= stats.budget_bytes - std::min(stats.budget_bytes, stats.managed_bytes);
+        },
+        [&](auto deficit) {
+            under_pressure = true;
+            host_experts_->reclaim(deficit, true);
+        });
+    if (under_pressure) {
+        tyloi::reclaim_host(bytes, options_.host_limit);
+        reserve_host(bytes);
+    }
+    return transient;
 }
 
 void MoeExpertCache::execute_ssd_expert_reads(SsdExpertReads& reads,bool background) {
@@ -988,19 +1019,28 @@ std::array<std::future<void>,2> MoeExpertCache::queue_ssd_prefill_phases(
 void MoeExpertCache::copy_ssd_experts(const std::vector<SsdExpertCopy>& requests) {
     if(requests.empty())return;
     if(!ssd_read_pool_)throw std::logic_error("SSD expert copy pool is not initialized");
-    struct Item {std::size_t index;int source,pool,local;bool bulk;};
+    struct Item {std::size_t index;int source,pool,local;bool missing;std::size_t bytes;};
     std::vector<Item> order;order.reserve(requests.size());
+    std::vector<std::size_t> missing;
     for(std::size_t i=0;i<requests.size();++i) {
         const auto& request=requests[i];const auto& source=*request.source;
         const auto pool=source.store().expert_pool(request.expert);
-        const auto host=source.host_cache();
-        const auto memory=host?host->stats():MoeHostExpertCacheStats{};
-        const bool spare=memory.managed_bytes<=memory.budget_bytes &&
-            source.expert_field_bytes(request.expert)<=memory.budget_bytes-memory.managed_bytes;
-        const bool bulk=source.metadata()->pools[pool].family==MixedMoeFamily::Nvq && !spare &&
-            (!host || !host->contains(source.host_key(request.expert)));
-        order.push_back({i,source.host_key(request.expert).source,pool,source.store().expert_local(request.expert),bulk});
+        const auto key = source.host_key(request.expert);
+        const auto& host = source.host_cache();
+        const bool absent = !host || !host->contains(key);
+        if (absent) missing.push_back(i);
+        order.push_back({i,key.source,pool,source.store().expert_local(request.expert),absent,
+            source.expert_field_bytes(request.expert)});
     }
+    const auto bytes = tyloi::weights::routed_source_bytes(missing, [&](auto i) { return order[i].bytes; });
+    const bool temporary = bytes && prepare_host_sources(bytes, true);
+    const auto memory = host_experts_->stats();
+    const auto can_batch = [&](const Item& item) {
+        const auto& source = *requests[item.index].source;
+        const auto available = memory.budget_bytes - std::min(memory.budget_bytes, memory.managed_bytes);
+        return item.missing && (temporary || item.bytes > available) &&
+            source.metadata()->pools[item.pool].family == MixedMoeFamily::Nvq;
+    };
     std::sort(order.begin(),order.end(),[&](const Item& a,const Item& b) {
         if(a.source!=b.source)return a.source<b.source;
         return a.pool!=b.pool?a.pool<b.pool:a.local<b.local;
@@ -1010,10 +1050,10 @@ void MoeExpertCache::copy_ssd_experts(const std::vector<SsdExpertCopy>& requests
     std::vector<std::pair<std::size_t,std::size_t>> jobs;
     for(std::size_t first=0;first<order.size();) {
         auto last=first+1;
-        while(order[first].bulk && last<order.size() && last-first<batch_limit) {
+        while(can_batch(order[first]) && last<order.size() && last-first<batch_limit) {
             const auto& previous=order[last-1];const auto& next=order[last];
             const auto& a=requests[previous.index];const auto& b=requests[next.index];
-            if(!next.bulk || a.source!=b.source || previous.pool!=next.pool || next.local!=previous.local+1 ||
+            if(!can_batch(next) || a.source!=b.source || previous.pool!=next.pool || next.local!=previous.local+1 ||
                     a.fields.size()!=4 || b.fields.size()!=4)break;
             bool adjacent=true;
             for(int f=0;f<4;++f)if(a.fields[f].nbytes()!=b.fields[f].nbytes() ||
@@ -1041,7 +1081,8 @@ void MoeExpertCache::copy_ssd_experts(const std::vector<SsdExpertCopy>& requests
                 }
                 for(auto i=first;i<last;++i) {
                     const auto& request=requests[order[i].index];
-                    request.source->copy_expert_fields(request.expert,request.fields,false);
+                    request.source->copy_expert_fields(request.expert, request.fields, temporary
+                        ? MoeQuantRangeSource::FieldRead::temporary : MoeQuantRangeSource::FieldRead::scan);
                 }
             }
         });
@@ -2517,32 +2558,6 @@ static std::shared_ptr<const tyloi::MfeTensor> wrap_cached_moe_source(
     return result;
 }
 
-bool tyloi::cuda::prefetch_cached_moe_projection_bundle(
-        const tyloi::MfeTensor & gate,
-        const tyloi::MfeTensor & up,
-        const tyloi::MfeTensor & down,
-        const MoeRoutePlan & route) {
-    if (!gate.cached_source ||
-            !up.cached_source ||
-            !down.cached_source) {
-        return false;
-    }
-    return MoeCachedSource::prefetch_bundle(
-        {gate.cached_source, up.cached_source, down.cached_source},
-        route);
-}
-
-bool tyloi::cuda::prefetch_cached_moe_projection_bundle(
-        const tyloi::MfeTensor & gate_up,
-        const tyloi::MfeTensor & down,
-        const MoeRoutePlan & route) {
-    if (!gate_up.cached_source || !down.cached_source) {
-        return false;
-    }
-    return MoeCachedSource::prefetch_bundle(
-        {gate_up.cached_source, down.cached_source}, route);
-}
-
 std::shared_ptr<const tyloi::MfeTensor> cache_moe_weight(
         const std::shared_ptr<MoeExpertCache>& cache,
         const std::string& name,
@@ -2564,7 +2579,9 @@ std::shared_ptr<const tyloi::MfeTensor> cache_moe_weight(
 std::shared_ptr<MoeExpertCache> make_moe_expert_cache(
         std::int64_t bytes,
         const MoeCacheOptions& options) {
-    return std::make_shared<MoeExpertCache>(bytes, options);
+    auto resolved = options;
+    resolved.host_bytes = tyloi::weights::routed_host_cache_budget(options.host_bytes, options.host_limit);
+    return std::make_shared<MoeExpertCache>(bytes, resolved);
 }
 
 std::shared_ptr<const tyloi::MfeTensor> cache_quant_moe_weight(const std::shared_ptr<MoeExpertCache>& cache,
@@ -3019,25 +3036,4 @@ std::vector<int> MoeExpertCache::prioritize_prefill_layers(int first,int last) {
     for(const auto& source:sources_)
         if(source->layer_id_<first || source->layer_id_>=last)inactive.push_back(source->id_);
     return set_prefill_low_priority_sources(std::move(inactive));
-}
-
-struct tyloi::weights::Cache::Priority::Impl {
-    std::shared_ptr<MoeExpertCache> cache;
-    std::vector<int> previous;
-};
-
-tyloi::weights::Cache::Priority::Priority(Cache& owner, int first, int last) {
-    auto cache = owner.data_->moe;
-    if(!cache || !cache->ssd_experts())return;
-    auto impl = std::make_unique<Impl>();
-    impl->previous=cache->prioritize_prefill_layers(first,last);impl->cache=std::move(cache);
-    impl_ = std::move(impl);
-    std::cerr<<"runtime_moe_prefill_priority first_layer="<<first<<" last_layer="<<last<<'\n';
-}
-tyloi::weights::Cache::Priority::~Priority() {
-    try {finish();}catch(...) {}
-}
-void tyloi::weights::Cache::Priority::finish() {
-    if(!impl_ || !impl_->cache)return;
-    impl_->cache->set_prefill_low_priority_sources(std::move(impl_->previous));impl_->cache.reset();
 }

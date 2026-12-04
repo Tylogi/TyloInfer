@@ -48,6 +48,19 @@
 #endif
 
 namespace tyloi::cache {
+namespace detail {
+
+// Internal observation point for the controlled sidecar-publication contract
+// test. The caller keeps the probe alive until its writes have drained.
+namespace {
+std::atomic<const std::function<void()>*> text_write_probe{nullptr};
+}
+
+void set_prefix_text_write_probe_for_test(const std::function<void()>* probe) noexcept {
+    text_write_probe.store(probe, std::memory_order_release);
+}
+
+} // namespace detail
 namespace {
 
 constexpr std::array<std::uint8_t, 8> kMagic{
@@ -435,6 +448,7 @@ void sync_directory_best_effort(const std::filesystem::path& path) noexcept {
 struct PrefixDirectoryRegistration {
     std::function<void(const std::optional<std::string>&)> publish;
     bool active = true;
+    bool queued = false;
     std::size_t calls = 0;
 };
 
@@ -443,7 +457,9 @@ struct PrefixDirectoryCoordinator {
     std::condition_variable changed;
     std::size_t active = 0;
     std::size_t retained = 0;
+    std::size_t queued = 0;
     bool reclaiming = false;
+    const PrefixDirectoryRegistration* discard_queue = nullptr;
     std::vector<std::weak_ptr<PrefixDirectoryRegistration>> owners;
 };
 
@@ -492,7 +508,10 @@ public:
         std::lock_guard lock(owner_->mutex);
         --owner_->active;
         if (retained_) --owner_->retained;
-        if (writer_) owner_->reclaiming = false;
+        if (writer_) {
+            owner_->reclaiming = false;
+            owner_->discard_queue = nullptr;
+        }
         owner_->changed.notify_all();
     }
     PrefixDirectoryLease(const PrefixDirectoryLease&) = delete;
@@ -522,30 +541,45 @@ std::shared_ptr<const void> acquire_directory_read(
         std::move(lease));
 }
 
-std::shared_ptr<const void> try_acquire_directory_read(
-        const std::shared_ptr<PrefixDirectoryCoordinator>& coordinator) {
+void try_start_directory_work(const std::shared_ptr<PrefixDirectoryCoordinator>& coordinator,
+        std::optional<PrefixDirectoryLease>& lease, const PrefixDirectoryRegistration* registration = nullptr) {
     std::lock_guard lock(coordinator->mutex);
-    if (coordinator->reclaiming) return {};
-    auto lease = std::make_shared<PrefixDirectoryLease>(coordinator, false, false);
+    // Queued work was accepted before the directory fence and may finish
+    // unless that fence intends to discard this particular queue.
+    if (registration ? coordinator->discard_queue == registration : coordinator->reclaiming) return;
+    lease.emplace(coordinator, false, false);
     ++coordinator->active;
-    return std::static_pointer_cast<const void>(
-        std::move(lease));
 }
 
 void retain_directory_file_read(const std::shared_ptr<const void>& lease) {
     std::static_pointer_cast<const PrefixDirectoryLease>(lease)->retain();
 }
 
+void set_directory_queue(const std::shared_ptr<PrefixDirectoryCoordinator>& coordinator,
+        PrefixDirectoryRegistration& registration, bool queued) {
+    std::lock_guard lock(coordinator->mutex);
+    if (registration.queued == queued) return;
+    registration.queued = queued;
+    if (queued) ++coordinator->queued;
+    else --coordinator->queued;
+    coordinator->changed.notify_all();
+}
+
 std::shared_ptr<const void> acquire_directory_write(
-        const std::shared_ptr<PrefixDirectoryCoordinator>& coordinator) {
+        const std::shared_ptr<PrefixDirectoryCoordinator>& coordinator,
+        const PrefixDirectoryRegistration* discard_queue = nullptr) {
     std::unique_lock lock(coordinator->mutex);
     coordinator->changed.wait(lock, [&] { return !coordinator->reclaiming; });
     coordinator->reclaiming = true;
+    coordinator->discard_queue = discard_queue;
     coordinator->changed.wait(lock, [&] {
-        return coordinator->active == coordinator->retained;
+        if (discard_queue && coordinator->retained) return true;
+        const auto queued = discard_queue && discard_queue->queued ? 1 : 0;
+        return coordinator->active == coordinator->retained && coordinator->queued == queued;
     });
     if (coordinator->retained) {
         coordinator->reclaiming = false;
+        coordinator->discard_queue = nullptr;
         coordinator->changed.notify_all();
         throw std::system_error(std::make_error_code(std::errc::device_or_resource_busy),
             "prefix cache has active file readers");
@@ -556,6 +590,7 @@ std::shared_ptr<const void> acquire_directory_write(
         return std::static_pointer_cast<const void>(std::move(lease));
     } catch (...) {
         coordinator->reclaiming = false;
+        coordinator->discard_queue = nullptr;
         coordinator->changed.notify_all();
         throw;
     }
@@ -729,21 +764,44 @@ struct ScannedPrefixBlock {
     std::vector<std::int64_t> text_tokens;
 };
 
+bool prefix_block_path(const std::filesystem::path& path, std::string_view bucket) {
+    const auto extension = path.extension();
+    if (extension != ".tqkv" && extension != ".mfqkv") return false;
+    const auto digest = path.stem().string();
+    if (!hex_digest(digest) || bucket != std::string_view(digest).substr(0, 2)) return false;
+    std::error_code error;
+    return std::filesystem::is_regular_file(std::filesystem::symlink_status(path, error)) && !error;
+}
+
+template<class Visit>
+void visit_prefix_blocks(const std::filesystem::path& space, Visit visit) {
+    std::error_code error;
+    const auto status = std::filesystem::symlink_status(space, error);
+    if (error == std::errc::no_such_file_or_directory) return;
+    if (error) throw std::filesystem::filesystem_error("inspect prefix cache namespace", space, error);
+    if (!std::filesystem::is_directory(status)) return;
+    for (const auto& bucket : std::filesystem::directory_iterator(space)) {
+        const auto bucket_name = bucket.path().filename().string();
+        if (bucket_name.size() != 2 || !std::all_of(bucket_name.begin(), bucket_name.end(),
+                [](unsigned char c) { return std::isxdigit(c) != 0; }) ||
+            bucket.is_symlink() || !bucket.is_directory()) continue;
+        for (const auto& entry : std::filesystem::directory_iterator(bucket.path()))
+            visit(entry.path(), bucket_name);
+    }
+}
+
 std::optional<ScannedPrefixBlock> inspect_block(const std::filesystem::path& path,
         std::string_view space, std::string_view bucket, bool include_tokens) {
     const auto physical_path = tyloi::native_path(path);
-    const auto extension = physical_path.extension();
-    if (extension != ".tqkv" && extension != ".mfqkv") return {};
+    if (!prefix_block_path(physical_path, bucket)) return {};
     std::error_code error;
-    if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(physical_path, error)) || error)
-        return {};
     std::ifstream input(physical_path, std::ios::binary);
     RawPrefixHeader header;
     if (!input || !read_raw_header(input, header)) return {};
     const auto total = std::filesystem::file_size(physical_path, error);
     const auto digest = block_hash_hex(header.hash);
     if (error || block_hash_hex(header.compatibility) != space || physical_path.stem().string() != digest ||
-        bucket != digest.substr(0, 2) || !header.block_size || header.block_size > 65536 ||
+        !header.block_size || header.block_size > 65536 ||
         !header.token_count || header.token_count > header.block_size ||
         header.payload_bytes > std::numeric_limits<std::uintmax_t>::max() - kHeaderBytes ||
         total != kHeaderBytes + header.payload_bytes) return {};
@@ -777,17 +835,11 @@ std::vector<ScannedPrefixBlock> scan_directory(const std::filesystem::path& dire
     }
     for (const auto& space : std::filesystem::directory_iterator(physical_directory)) {
         const auto namespace_name = space.path().filename().string();
-        if (!hex_digest(namespace_name) || space.is_symlink() || !space.is_directory()) continue;
-        for (const auto& bucket : std::filesystem::directory_iterator(space.path())) {
-            const auto bucket_name = bucket.path().filename().string();
-            if (bucket_name.size() != 2 || !std::all_of(bucket_name.begin(), bucket_name.end(),
-                    [](unsigned char c) { return std::isxdigit(c) != 0; }) ||
-                bucket.is_symlink() || !bucket.is_directory()) continue;
-            for (const auto& entry : std::filesystem::directory_iterator(bucket.path())) {
-                if (auto block = inspect_block(entry.path(), namespace_name, bucket_name, false))
-                    result.push_back(std::move(*block));
-            }
-        }
+        if (!hex_digest(namespace_name)) continue;
+        visit_prefix_blocks(space.path(), [&](const auto& path, const auto& bucket) {
+            if (auto block = inspect_block(path, namespace_name, bucket, false))
+                result.push_back(std::move(*block));
+        });
     }
     return result;
 }
@@ -864,7 +916,6 @@ private:
         std::uint64_t epoch = 0;
         bool replace_existing = false;
         std::vector<std::int64_t> tokens;
-        std::shared_ptr<const void> directory_lease;
     };
 
     using ParsedHeader = RawPrefixHeader;
@@ -920,7 +971,7 @@ public:
             std::filesystem::perm_options::replace,
             error);
         scan();
-        if (config_.max_disk_bytes > 0) write_identity(scan_lease);
+        if (config_.max_disk_bytes > 0) write_identity();
         registration_ = std::make_shared<PrefixDirectoryRegistration>();
         registration_->publish = [this](const std::optional<std::string>& space) {
             publish_reclaim(space);
@@ -997,14 +1048,14 @@ public:
             token_count > config_.block_size_tokens) {
             throw std::invalid_argument("invalid paged prefix token block");
         }
-        auto directory_lease = acquire_directory_read(directory_);
+        std::shared_ptr<const void> directory_lease;
         bool write_inline = false;
         std::uint64_t write_epoch = 0;
         const auto payload_bytes = static_cast<std::uint64_t>(
             payload->size());
         {
-            std::unique_lock<std::mutex> lock(mutex_);
-            writes_finished_.wait(lock, [this, &hash, replace_existing] {
+            std::unique_lock<std::mutex> lock(mutex_, std::defer_lock);
+            directory_lease = await_directory_read(lock, [this, &hash, replace_existing] {
                 return !clearing_ &&
                     (!replace_existing || pending_.count(hash) == 0);
             });
@@ -1022,15 +1073,18 @@ public:
                 }
                 deferred_[hash] = WriteRequest{hash, parent, static_cast<std::uint32_t>(token_count),
                     payload, cache_epoch_, replace_existing,
-                    std::vector<std::int64_t>(token_ids, token_ids + token_count), {}};
-                put_hot_locked(hash, std::move(payload), directory_lease);
+                    std::vector<std::int64_t>(token_ids, token_ids + token_count)};
+                put_hot_locked(hash, std::move(payload));
                 remember_tail_locked(hash, parent, token_count);
                 prune_tail_cleanup_locked();
-                trim_for_ram_pressure_locked(directory_lease);
+                trim_for_ram_pressure_locked();
                 const bool drain = pending_write_bytes_ > config_.max_pending_bytes ||
                     writes_.size() >= config_.max_pending_writes;
                 lock.unlock();
-                if (drain) flush();
+                if (drain) {
+                    directory_lease.reset();
+                    flush();
+                }
                 return hash;
             }
             deferred_.erase(hash);
@@ -1039,7 +1093,7 @@ public:
                     ++metrics_.deduplicated_writes;
                     return hash;
                 }
-                put_hot_locked(hash, std::move(payload), directory_lease);
+                put_hot_locked(hash, std::move(payload));
                 if (hot_.count(hash) != 0) remember_tail_locked(hash, parent, token_count);
                 prune_tail_cleanup_locked();
                 sync_metrics_locked();
@@ -1060,7 +1114,7 @@ public:
                 ? std::numeric_limits<std::uint64_t>::max()
                 : pending_payloads + pending_headers;
             enforce_disk_budget_locked(reserved_bytes);
-            put_hot_locked(hash, payload, directory_lease);
+            put_hot_locked(hash, payload);
             write_epoch = cache_epoch_;
             const bool pending_bytes_full =
                 config_.max_pending_bytes == 0 ||
@@ -1072,7 +1126,7 @@ public:
                 write_inline = true;
                 pending_[hash] = payload;
             } else {
-                writes_.push_back(WriteRequest{
+                enqueue_write_locked(WriteRequest{
                     hash,
                     parent,
                     static_cast<std::uint32_t>(token_count),
@@ -1080,7 +1134,6 @@ public:
                     write_epoch,
                     replace_existing,
                     std::vector<std::int64_t>(token_ids, token_ids + token_count),
-                    std::move(directory_lease),
                 });
                 pending_[hash] = writes_.back().payload;
             }
@@ -1098,7 +1151,6 @@ public:
                 write_epoch,
                 replace_existing,
                 std::vector<std::int64_t>(token_ids, token_ids + token_count),
-                std::move(directory_lease),
             };
             bool success = false;
             try {
@@ -1125,13 +1177,12 @@ public:
     }
 
     std::shared_ptr<const PagedPrefixReadLease> borrow(const BlockHash& hash) {
-        const auto operation_lease = acquire_directory_read(directory_);
         std::shared_ptr<PrefixFileLease> file;
         std::shared_ptr<ReadLeaseMemo> memo;
         std::filesystem::file_time_type stamp{};
         {
-            std::unique_lock<std::mutex> lock(mutex_);
-            writes_finished_.wait(lock,[&]{return pending_.count(hash)==0;});
+            std::unique_lock<std::mutex> lock(mutex_, std::defer_lock);
+            const auto operation_lease = await_directory_read(lock,[&]{return pending_.count(hash)==0;});
             // A deferred RAM replacement supersedes the old SSD file even
             // before it is persisted. Callers must load that current RAM
             // version; lending the old file can lose a new exact/MTP state.
@@ -1359,7 +1410,7 @@ public:
                     request.payload =
                         std::make_shared<const std::vector<std::uint8_t>>(
                             std::move(*cold_payloads[index]));
-                    put_hot_locked(request.hash, request.payload, directory_lease);
+                    put_hot_locked(request.hash, request.payload);
                     const auto found = disk_.find(request.hash);
                     if (found != disk_.end()) {
                         found->second.last_used = ++clock_;
@@ -1394,9 +1445,8 @@ public:
     }
 
     bool invalidate(const BlockHash& hash) {
-        const auto directory_lease = acquire_directory_read(directory_);
-        std::unique_lock<std::mutex> lock(mutex_);
-        writes_finished_.wait(lock, [this, &hash] {
+        std::unique_lock<std::mutex> lock(mutex_, std::defer_lock);
+        const auto directory_lease = await_directory_read(lock, [this, &hash] {
             return pending_.count(hash) == 0;
         });
         return erase_corrupt_locked(hash);
@@ -1443,24 +1493,30 @@ public:
     }
 
     std::uint64_t trim_hot(std::uint64_t target_bytes) {
-        const auto directory_lease = acquire_directory_read(directory_);
+        auto directory_lease = acquire_directory_read(directory_);
         std::unique_lock<std::mutex> lock(mutex_);
-        const auto released = trim_hot_locked(target_bytes, directory_lease);
+        const auto released = trim_hot_locked(target_bytes);
         sync_metrics_locked();
         lock.unlock();
-        if (config_.spill_hot_on_eviction) flush();
+        if (config_.spill_hot_on_eviction) {
+            directory_lease.reset();
+            flush();
+        }
         return released;
     }
 
     std::uint64_t set_hot_limit(std::uint64_t max_bytes) {
-        const auto directory_lease = acquire_directory_read(directory_);
+        auto directory_lease = acquire_directory_read(directory_);
         std::unique_lock<std::mutex> lock(mutex_);
         config_.max_hot_bytes = max_bytes;
         metrics_.hot_pressure_bytes = 0;
-        const auto released = trim_hot_locked(max_bytes, directory_lease);
+        const auto released = trim_hot_locked(max_bytes);
         sync_metrics_locked();
         lock.unlock();
-        if (config_.spill_hot_on_eviction) flush();
+        if (config_.spill_hot_on_eviction) {
+            directory_lease.reset();
+            flush();
+        }
         return released;
     }
 
@@ -1472,21 +1528,21 @@ public:
     }
 
     std::uint64_t set_disk_limit(std::uint64_t max_bytes) {
-        auto directory_lease = acquire_directory_read(directory_);
+        const auto directory_lease = acquire_directory_read(directory_);
         std::lock_guard<std::mutex> lock(mutex_);
         if (config_.max_disk_bytes == max_bytes) return 0;
         disk_identity_pending_ |= config_.max_disk_bytes == 0 && max_bytes > 0;
         config_.max_disk_bytes = max_bytes;
         disk_budget_pending_ = true;
-        disk_budget_lease_ = std::move(directory_lease);
+        update_directory_queue_locked();
         work_available_.notify_one();
         return 0;
     }
 
     std::size_t refresh_disk_index() {
-        const auto directory_lease = acquire_directory_read(directory_);
-        std::unique_lock<std::mutex> lock(mutex_);
-        writes_finished_.wait(lock, [this] { return writes_.empty() && active_writes_ == 0; });
+        std::unique_lock<std::mutex> lock(mutex_, std::defer_lock);
+        const auto directory_lease = await_directory_read(lock,
+            [this] { return writes_.empty() && active_writes_ == 0; });
         std::size_t removed = 0;
         for (auto entry = disk_.begin(); entry != disk_.end();) {
             std::error_code error;
@@ -1508,21 +1564,28 @@ public:
     }
 
     std::size_t clear() {
-        const auto directory_lease = acquire_directory_write(directory_);
+        const auto directory_lease = acquire_directory_write(directory_, registration_.get());
+        // Another live store can have committed pages absent from this index.
+        std::vector<std::filesystem::path> files;
+        visit_prefix_blocks(namespace_dir_, [&](const auto& path, const auto& bucket) {
+            if (prefix_block_path(path, bucket)) files.push_back(path);
+        });
         std::unique_lock<std::mutex> lock(mutex_);
         writes_finished_.wait(lock, [this] { return !clearing_; });
+        if (disk_identity_pending_) write_identity();
         clearing_ = true;
         ++cache_epoch_;
         writes_.clear();
+        disk_budget_pending_ = disk_identity_pending_ = false;
+        update_directory_queue_locked();
         pending_.clear();
         pending_write_bytes_ = 0;
         sync_metrics_locked();
         std::size_t removed = 0;
-        for (const auto& [hash, entry] : disk_) {
-            (void)hash;
+        for (const auto& path : files) {
             std::error_code error;
-            if (std::filesystem::remove(entry.path, error) && !error) ++removed;
-            remove_text(entry.path);
+            if (std::filesystem::remove(path, error) && !error) ++removed;
+            remove_text(path);
         }
         disk_.clear();
         hot_.clear();
@@ -1572,6 +1635,29 @@ public:
     }
 
 private:
+    template<class Ready>
+    std::shared_ptr<const void> await_directory_read(std::unique_lock<std::mutex>& lock, Ready ready) {
+        for (;;) {
+            auto lease = acquire_directory_read(directory_);
+            lock.lock();
+            if (ready()) return lease;
+            // Clear may need to cancel the queued write this operation is
+            // waiting for. Reenter the directory after the wait.
+            lease.reset();
+            writes_finished_.wait(lock, ready);
+            lock.unlock();
+        }
+    }
+
+    void update_directory_queue_locked() {
+        set_directory_queue(directory_, *registration_, !writes_.empty() || disk_budget_pending_);
+    }
+
+    void enqueue_write_locked(WriteRequest request) {
+        writes_.push_back(std::move(request));
+        update_directory_queue_locked();
+    }
+
     std::filesystem::path path_for(const BlockHash& hash) const {
         const auto text = block_hash_hex(hash);
         return namespace_dir_ / text.substr(0, 2) / (text + ".mfqkv");
@@ -1585,6 +1671,7 @@ private:
     }
 
     void write_text(const WriteRequest& request) {
+        if (const auto* probe = detail::text_write_probe.load(std::memory_order_acquire)) (*probe)();
         DiskWriteGuard space_guard(namespace_dir_, 108 + request.tokens.size() * 8, config_.min_disk_free_bytes);
         if (!space_guard.allowed()) return;
         auto target = tyloi::native_path(path_for(request.hash));
@@ -1768,7 +1855,8 @@ private:
         return true;
     }
 
-    void write_identity(std::shared_ptr<const void>) {
+    // The caller holds a directory lease for the duration of this write.
+    void write_identity() {
         DiskWriteGuard space_guard(namespace_dir_, 32768, config_.min_disk_free_bytes);
         if (!space_guard.allowed()) return;
         const auto target = namespace_dir_ / "identity.txt";
@@ -1791,6 +1879,20 @@ private:
     }
 
     void finish_write(const WriteRequest& request, bool success) {
+        if (success) {
+            bool current;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                current = request.epoch == cache_epoch_;
+            }
+            // Both the inline caller and writer_loop retain their directory
+            // lease through this function. Clear cannot advance the epoch,
+            // and pending_/active_writes_ still fence replacement and flush.
+            // Sidecar filesystem work must not hold the cache index mutex.
+            if (current) {
+                try { write_text(request); } catch (...) {}
+            }
+        }
         std::lock_guard<std::mutex> lock(mutex_);
         const auto pending = pending_.find(request.hash);
         if (pending != pending_.end()) {
@@ -1802,7 +1904,6 @@ private:
             pending_.erase(pending);
         }
         if (success && request.epoch == cache_epoch_) {
-            try { write_text(request); } catch (...) {}
             const auto path = path_for(request.hash);
             std::error_code error;
             const auto file_bytes = std::filesystem::file_size(path, error);
@@ -1848,19 +1949,30 @@ private:
     void writer_loop() {
         while (true) {
             WriteRequest request;
-            std::shared_ptr<const void> maintenance_lease;
+            // Release directory access before destroying the caller's payload.
+            std::optional<PrefixDirectoryLease> directory_lease;
             {
                 std::unique_lock<std::mutex> lock(mutex_);
                 work_available_.wait_for(lock, std::chrono::milliseconds(250), [this] {
                     return stopping_ || !writes_.empty() || disk_budget_pending_;
                 });
                 if (stopping_ && writes_.empty()) return;
+                if (!writes_.empty() || disk_budget_pending_) {
+                    try_start_directory_work(directory_, directory_lease, registration_.get());
+                    if (!directory_lease) {
+                        lock.unlock();
+                        std::unique_lock directory_lock(directory_->mutex);
+                        directory_->changed.wait(directory_lock, [this] {
+                            return directory_->discard_queue != registration_.get();
+                        });
+                        continue;
+                    }
+                }
                 if (!writes_.empty()) {
                     request = std::move(writes_.front());
                     writes_.pop_front();
                     ++active_writes_;
-                } else if (disk_budget_pending_) {
-                    maintenance_lease = disk_budget_lease_;
+                    update_directory_queue_locked();
                 }
             }
             if (request.payload) {
@@ -1880,10 +1992,9 @@ private:
             }
 
             // RAM pressure and disk-budget work are unsolicited maintenance.
-            // Do not wait for the directory gate here: an already queued write
-            // owns the only lease that can let reclaim drain to completion.
-            if (!maintenance_lease) maintenance_lease = try_acquire_directory_read(directory_);
-            if (!maintenance_lease) {
+            // Unsolicited maintenance cannot delay a directory writer.
+            if (!directory_lease) try_start_directory_work(directory_, directory_lease);
+            if (!directory_lease) {
                 std::unique_lock<std::mutex> lock(mutex_);
                 work_available_.wait_for(lock, std::chrono::milliseconds(250), [this] {
                     return stopping_ || !writes_.empty() || !disk_budget_pending_;
@@ -1893,16 +2004,16 @@ private:
             {
                 std::unique_lock<std::mutex> lock(mutex_);
                 if (!writes_.empty()) continue;
-                if (!clearing_) trim_for_ram_pressure_locked(maintenance_lease);
+                if (!clearing_) trim_for_ram_pressure_locked();
                 if (disk_budget_pending_) {
                     const bool write_identity_file = disk_identity_pending_;
                     lock.unlock();
-                    if (write_identity_file) write_identity(maintenance_lease);
+                    if (write_identity_file) write_identity();
                     lock.lock();
                     if (disk_budget_pending_) {
                         disk_identity_pending_ = false;
                         disk_budget_pending_ = enforce_disk_budget_locked(0, 1);
-                        if (!disk_budget_pending_) disk_budget_lease_.reset();
+                        update_directory_queue_locked();
                     }
                     writes_finished_.notify_all();
                 }
@@ -2018,8 +2129,7 @@ private:
 
     void put_hot_locked(
         const BlockHash& hash,
-        std::shared_ptr<const std::vector<std::uint8_t>> payload,
-        const std::shared_ptr<const void>& directory_lease) {
+        std::shared_ptr<const std::vector<std::uint8_t>> payload) {
         auto previous = hot_.find(hash);
         if (previous != hot_.end()) {
             hot_bytes_ -= previous->second.payload->size();
@@ -2035,12 +2145,11 @@ private:
         }
         hot_[hash] = HotEntry{std::move(payload), ++clock_};
         hot_bytes_ += hot_[hash].payload->size();
-        trim_hot_locked(config_.max_hot_bytes, directory_lease);
+        trim_hot_locked(config_.max_hot_bytes);
         sync_metrics_locked();
     }
 
-    std::uint64_t trim_hot_locked(std::uint64_t target_bytes,
-            const std::shared_ptr<const void>& directory_lease) {
+    std::uint64_t trim_hot_locked(std::uint64_t target_bytes) {
         const auto before = hot_bytes_;
         while (hot_bytes_ > target_bytes && !hot_.empty()) {
             auto victim = hot_.end();
@@ -2066,13 +2175,12 @@ private:
                 bool reclaiming = false;
                 {
                     std::lock_guard lock(directory_->mutex);
-                    reclaiming = directory_->reclaiming;
+                    reclaiming = directory_->reclaiming && !directory_->discard_queue;
                 }
                 if (config_.max_disk_bytes > 0 && !reclaiming) {
-                    if (!dirty->second.directory_lease) dirty->second.directory_lease = directory_lease;
                     pending_[hash] = dirty->second.payload;
                     pending_write_bytes_ += dirty->second.payload->size();
-                    writes_.push_back(std::move(dirty->second));
+                    enqueue_write_locked(std::move(dirty->second));
                     work_available_.notify_one();
                 }
                 deferred_.erase(dirty);
@@ -2084,12 +2192,12 @@ private:
     }
 
 
-    void trim_for_ram_pressure_locked(const std::shared_ptr<const void>& directory_lease) {
+    void trim_for_ram_pressure_locked() {
         if (!config_.available_ram_bytes || hot_bytes_ == 0) return;
         const auto available = config_.available_ram_bytes();
         if (available >= config_.min_free_ram_bytes) return;
         const auto shortage = config_.min_free_ram_bytes - available;
-        trim_hot_locked(hot_bytes_ > shortage ? hot_bytes_ - shortage : 0, directory_lease);
+        trim_hot_locked(hot_bytes_ > shortage ? hot_bytes_ - shortage : 0);
         sync_metrics_locked();
     }
 
@@ -2302,7 +2410,6 @@ private:
         deferred_.clear();
         hot_bytes_ = 0;
         disk_budget_pending_ = false;
-        disk_budget_lease_.reset();
         disk_identity_pending_ = false;
         tail_cleanup_.clear();
         pins_.clear();
@@ -2350,7 +2457,6 @@ private:
     std::size_t active_writes_ = 0;
     bool stopping_ = false;
     bool disk_budget_pending_ = false;
-    std::shared_ptr<const void> disk_budget_lease_;
     bool disk_identity_pending_ = false;
     bool clearing_ = false;
     PrefixBlockStoreMetrics metrics_;

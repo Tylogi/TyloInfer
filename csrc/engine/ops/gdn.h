@@ -40,6 +40,12 @@ public:
         friend class detail::GdnCore;
     };
 
+    struct VerificationRecord {
+        Tensor qkv, updates;
+        int key_heads = 0;
+        bool transposed = false, tiled_heads = false;
+    };
+
     /** Preserve projection row geometry while evaluating a complete prefill layer. */
     class ProjectionScope {
     public:
@@ -99,6 +105,8 @@ public:
     Tensor forward_graph(State&, const Tensor&, std::int64_t confirmed,
         std::vector<Tensor>& checkpoint_conv, std::vector<Tensor>& checkpoint_state,
         const std::vector<Tensor>& projections = {}) const;
+    bool records_verification(const State&, std::int64_t width) const;
+    Tensor verify_readonly(const State&, const Tensor&, VerificationRecord&) const;
     /** Bind graph checkpoints for speculative rollback. */
     void bind_graph_checkpoint(State&, const std::vector<Tensor>& conv,
         const std::vector<Tensor>& recurrent, std::int64_t position) const;

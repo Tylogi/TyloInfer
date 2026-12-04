@@ -99,13 +99,6 @@ Tensor load_metal_encoded(const source::Source& source, const std::string& name)
     const auto& entry = require_tensor(source, name);
     const auto blob = read_tensor(source, name);
     const auto& dtype = entry.dtype;
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    if (metal::is_nint8_zero_dtype(dtype)) return make_weight(metal::MlxNint8ZeroWeight::from_blob(blob));
-    if (metal::is_nint_dtype(dtype)) return make_weight(metal::MlxNintWeight::from_blob(blob));
-    if (metal::is_vq_dtype(dtype)) return make_weight(metal::MlxVqWeight::from_blob(dtype, blob));
-    if (metal::is_fp8_sq_dtype(dtype)) return make_weight(metal::MlxFp8SqWeight::from_blob(dtype, blob));
-    if (metal::is_mxfp4_sq_dtype(dtype)) return make_weight(metal::MlxMxfp4SqWeight::from_blob(blob));
-#endif
     if (dtype == "MLX-AFFINE") {
         auto weight = affine(blob);
         const auto layout = MlxAffineLayout::parse(reinterpret_cast<const std::byte*>(blob.data()), blob.size());

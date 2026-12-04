@@ -1,59 +1,78 @@
 #include "execution_fixture.h"
-#include "engine/backends/cuda/kernels/mfq_cuda_norm_ops.h"
-#include "memory_tensor_source.h"
-#include "engine/backends/cuda/executor/execution.h"
-#include "cuda_runtime_config.h"
-#include "cuda_sampling.h"
-#include "diagnostics/generation_result.h"
-#include "storage/session/text_cache.h"
-#include "mfq_paged_prefix_cache.h"
-#include "models/gemma4/causal_lm.h"
-#include "models/minicpmo45/ops.h"
-#include "engine/models/minicpmo45/tts.h"
-#include "engine/backends/cuda/ops/attention/linear.h"
-#include "models/qwen35/ops.h"
-#include "engine/models/qwen4_exp/model.h"
-#include "engine/models/session/state.h"
-#include "moe.h"
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-#include "engine/weights/moe/expert_store.h"
-#endif
-#include "engine/weights/moe/expert_cache.h"
-#include "engine/weights/loader.h"
-#include "engine/state/kv_memory.h"
-#include "engine/weights/moe/kv_expert_loan.h"
-#include "storage/weights/moe/dma_copy_batch.h"
-#include "runtime/device_memory_topology.h"
-#include "tyloinfer/native_file_path.h"
-#include "engine/weights/encoding/tq/rows.h"
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-#include "mfe_cached_dispatch_test.h"
-#endif
+#include "engine/backends/cuda/executor/graph/window.h"
+#include "engine/backends/cuda/executor/graph_pool_lease.h"
+#include "engine/backends/cuda/executor/kv/memory.h"
 #include "engine/backends/cuda/kernels/attention_mma_verify.h"
+#include "engine/backends/cuda/native/branches.h"
+#include "engine/backends/cuda/native/copy_batch.h"
+#include "engine/backends/cuda/native/collectives.h"
+#include "engine/backends/cuda/native/graph.h"
+#include "engine/backends/cuda/native/memory.h"
+#include "engine/backends/cuda/native/resident_allocations.h"
+#include "engine/backends/cuda/ops/attention/gdn/launch.h"
+#include "engine/backends/cuda/ops/ffn/tq/banks.h"
+#include "engine/backends/cuda/ops/norm/launch.h"
+#include "engine/backends/cuda/ops/attention/kv/quantization.h"
+#include "engine/backends/cuda/ops/qwen4_exp.h"
+#include "engine/backends/cuda/ops/projection/projection.h"
+#include "engine/backends/cuda/ops/sampling/sampler.h"
+#include "engine/weights/encoding/tq/table.h"
+#include "engine/weights/sharded.h"
+#include "engine/weights/moe/residency/kv_expert_loan.h"
+#include "engine/weights/tq/cache.h"
+#include "engine/weights/tq/image.h"
+#include "engine/models/minicpmo45/tts.h"
+#include "engine/ops/ffn.h"
+#include "engine/ops/ops.h"
+#include "engine/state/kv/offload.h"
 
 #include <algorithm>
-#include <cmath>
-#include <numeric>
+#include <array>
+#include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <filesystem>
+#include <exception>
 #include <iostream>
+#include <map>
+#include <memory>
+#include <numeric>
 #include <stdexcept>
+#include <string_view>
+#include <thread>
+#include <vector>
 
-using namespace tyloi::cuda;
 using namespace tyloi;
-using namespace tyloi::cuda::internal;
+using namespace tyloi::cuda;
 
 static void check(bool ok, const char *message) {
     if (!ok)
         throw std::runtime_error(message);
 }
 
+template <class Body>
+static void capture_window(DecodeWindow& window, Body body) {
+    auto capture = window.begin_capture();
+    while (capture->next()) {
+        bool repeat;
+        try {
+            body();
+            repeat = capture->finish();
+        } catch (...) {
+            if (!capture->retry(std::current_exception())) throw;
+            repeat = true;
+        }
+        if (repeat) { capture->pause(); capture->resume(); }
+    }
+    capture->complete();
+}
+
 static void check_attention_logical_prefix() {
 
     const auto context = default_context();
     const auto stream = mfq_current_cuda_stream();
-    context->begin_graph_pool(stream);
+    const auto pool=GraphPoolLease::acquire(context,stream);
     int cases = 0, skipped = 0;
     for (auto [width, capacity] : {std::pair{64, 1024}, std::pair{128, 1024},
                                   std::pair{256, 32768}, std::pair{512, 1024}})
@@ -133,47 +152,15 @@ static void check_attention_logical_prefix() {
             ++cases;
         }
     }
-    context->end_graph_pool(stream);
     std::cout << "Logical-prefix attention: " << cases << " changing Graph/reference cases passed; "
               << skipped << " variants unavailable with current MMA resources\n";
 }
 
-struct MemoryTensorSource final : tyloi::ModelSource {
-    std::vector<uint8_t> bytes;
-    std::vector<tyloi::TensorMetadata> records{{"weight", "F32", "F32", std::nullopt, 0}};
-    std::vector<std::filesystem::path> paths;
-    std::unordered_map<std::string, std::string> meta;
-    std::vector<std::string> asset_names;
-    const std::vector<std::filesystem::path>& source_paths() const noexcept override { return paths; }
-    std::string_view architecture() const noexcept override { return {}; }
-    const std::unordered_map<std::string, std::string>& metadata() const noexcept override { return meta; }
-    const std::vector<tyloi::TensorMetadata>& tensors() const noexcept override { return records; }
-    const tyloi::TensorMetadata* find_tensor(std::string_view name) const noexcept override {
-        for(const auto& record:records)if(record.name==name)return &record;
-        return nullptr;
-    }
-    void read_range_into(std::string_view, uint64_t offset, std::byte* output, size_t size) const override {
-        check(offset <= bytes.size() && size <= bytes.size() - offset, "memory fixture range");
-        if (size) std::memcpy(output, bytes.data() + offset, size);
-    }
-    TensorReader tensor_reader(std::string_view name) const override {
-        if(!find_tensor(name))throw std::out_of_range("unknown memory fixture tensor");
-        auto image=std::make_shared<const std::vector<std::uint8_t>>(bytes);
-        return [image=std::move(image)](std::uint64_t offset,std::byte* output,std::size_t count) {
-            check(offset<=image->size() && count<=image->size()-offset,"retained memory fixture range");
-            if(count)std::memcpy(output,image->data()+offset,count);
-        };
-    }
-    const std::vector<std::string>& assets() const noexcept override { return asset_names; }
-    bool has_asset(std::string_view) const noexcept override { return false; }
-    std::vector<std::byte> read_asset(std::string_view) const override { throw std::runtime_error("no assets"); }
-    std::optional<tyloi::ModelGraph> model_graph() const override { return std::nullopt; }
-};
-
 static void check_sampling_fallback() {
     namespace tb=tyloi::cuda;
     int checks=0;
-    auto context=default_context();const auto stream=mfq_current_cuda_stream();context->begin_graph_pool(stream);
+    auto context=default_context();const auto stream=mfq_current_cuda_stream();
+    const auto pool=GraphPoolLease::acquire(context,stream);
     for(auto [vocab,k]:{std::pair{129,65},std::pair{4096,257},std::pair{4096,1024},std::pair{248320,65}})
     for(int rows:{1,2})for(auto dtype:{tyloi::kFloat16,tyloi::kBFloat16,tyloi::kFloat32})for(float p:{0.f,.8f,1.f}) {
         auto cpu=tb::empty({rows,vocab},tyloi::TensorOptions().device(tyloi::kCPU).dtype(tyloi::kFloat32));
@@ -209,7 +196,6 @@ static void check_sampling_fallback() {
             }
         }
     }
-    context->end_graph_pool(stream);
     std::cout<<"Fallback sampling CPU/graph checks="<<checks<<" top-k65/257/1024, Half/BFloat16/Float, ties and top-p PASS\n";
 }
 
@@ -231,181 +217,17 @@ using namespace tyloi;
     MfqSamplingParams params;
     params.temperature = 0.8; params.top_k = 4; params.top_p = 0.9;
     params.seed = 73; params.repetition_penalty = 1.2;
-    Sampler first(params), second(params);
-    check(first.ops().random_host().data_ptr() != second.ops().random_host().data_ptr(),
+    Sampler first(params, ids.device()), second(params, ids.device());
+    check(first.random_host().dense().data_ptr() != second.random_host().dense().data_ptr(),
           "samplers share their host random buffer");
     auto logits = tensor(std::vector<float>{1, 2, 3, 4, 5, 6},
                          TensorOptions().device(kCUDA).dtype(kFloat32)).reshape({1, 6});
     for (int i = 0; i < 16; ++i)
-        check(sample_logits(first, logits.clone(), counts).item<int64_t>() ==
-              sample_logits(second, logits.clone(), owned).item<int64_t>(),
+        check(tyloi::ops::item(engine::sample_logits(first, logits.clone(), counts)) ==
+              tyloi::ops::item(engine::sample_logits(second, logits.clone(), owned)),
               "owned/reused sampling storage changed seeded output");
     (void)SamplingOps::token_counts(ids, 6, storage);
     check(owned.sum().item<int64_t>() == 3, "resetting one sampler changed another");
-}
-
-static void check_graph_warmup_state() {
-    using namespace tyloi::cuda;
-using namespace tyloi;
-    Qwen35CausalLm model;
-    auto block = std::make_unique<qwen35::LinearAttentionBlock>();
-    auto* recurrent = block.get();
-    const auto options = TensorOptions().device(kCUDA).dtype(kFloat32);
-    recurrent->mixer.convolution = ones({2}, options);
-    recurrent->mixer.recurrent = ones({3}, options);
-    const auto* conv_address = recurrent->mixer.convolution.data_ptr();
-    const auto* gdn_address = recurrent->mixer.recurrent.data_ptr();
-    model.blocks.push_back(std::move(block));
-    model.cache_pos = 5;
-    for (bool fail : {false, true}) {
-        MfqCudaGraph graph;
-        int calls = 0;
-        bool threw = false;
-        try {
-            prepare_decode_graph_memory(model, graph, [&] {
-                ++calls;
-                recurrent->mixer.convolution.zero_();
-                recurrent->mixer.recurrent.zero_();
-                if (fail) throw std::runtime_error("warmup failed");
-            });
-        } catch (const std::runtime_error&) { threw = true; }
-        check(threw == fail && calls == (fail ? 1 : 2), "graph warmup execution changed");
-        check(model.cache_pos == 5 && recurrent->mixer.convolution.data_ptr() == conv_address &&
-                  recurrent->mixer.recurrent.data_ptr() == gdn_address,
-              "graph warmup changed persistent state addresses");
-        check(recurrent->mixer.convolution.sum().item<float>() == 2 &&
-                  recurrent->mixer.recurrent.sum().item<float>() == 3,
-              "graph warmup did not restore recurrent state");
-    }
-    recurrent->mixer.speculative_pending = true;
-    bool rejected = false;
-    try { (void)recurrent->graph_warmup_state(); }
-    catch (const std::exception&) { rejected = true; }
-    check(rejected, "graph warmup accepted unconfirmed recurrent state");
-}
-
-
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-static void check_cached_moe_binding() {
-    using namespace tyloi::cuda;
-using namespace tyloi;
-    MfeCpu cpu;
-    cpu.n_experts = 2;
-    cpu.out_per_expert = 4;
-    cpu.neuron_len = 32;
-    MfeCpuPool pool;
-    pool.dtype = "MXFP4";
-    pool.expert_ids = {0, 1};
-    pool.mxfp4 = {8, 32, std::vector<uint8_t>(128), std::vector<uint8_t>(8, 127)};
-    for (size_t i = 0; i < pool.mxfp4.values.size(); ++i)
-        pool.mxfp4.values[i] = static_cast<uint8_t>(i * 17);
-    cpu.pools.push_back(pool);
-
-    // The same weights exercise host-backed and exact-range cache registration.
-    auto append = [](auto& bytes, uint64_t value, int width) {
-        for (int i = 0; i < width; ++i) bytes.push_back(static_cast<uint8_t>(value >> (8 * i)));
-    };
-    std::vector<uint8_t> payload{'M', 'X', 'T', '1', 1, 4, 0, 0};
-    for (uint64_t value : {8, 32, 8, 16, 8, 1}) append(payload, value, 8);
-    payload.insert(payload.end(), pool.mxfp4.values.begin(), pool.mxfp4.values.end());
-    payload.insert(payload.end(), pool.mxfp4.scales.begin(), pool.mxfp4.scales.end());
-    std::vector<uint8_t> blob{'N', 'I', 'M', '2'};
-    for (uint64_t value : {2, 4, 32, 1, 2, 5}) append(blob, value, 4);
-    append(blob, payload.size(), 8);
-    append(blob, 0, 8);
-    append(blob, 0, 4);
-    append(blob, 1, 4);
-    blob.insert(blob.end(), pool.dtype.begin(), pool.dtype.end());
-    blob.insert(blob.end(), payload.begin(), payload.end());
-    auto store = std::make_shared<MfeMxfp4ExpertStore>(MfqRecordRange{
-        "experts", "MFE", {}, 0, blob.size(),
-        [&blob](uint64_t offset, std::span<uint8_t> output) {
-            check(offset <= blob.size() && output.size() <= blob.size() - offset,
-                  "expert range is out of bounds");
-            std::copy_n(blob.data() + offset, output.size(), output.data());
-        }});
-    TestExecution execution;
-    const auto resident = to_gpu_mixed_moe(cpu, execution.config);
-    auto options = TensorOptions().device(kCUDA);
-    auto input = (arange(32, options.dtype(kFloat32)) * 0.01 - 0.1)
-                     .to(kFloat16).reshape({1, 32});
-    for (bool ranges : {false, true}) {
-        execution.stores.moe_expert_cache = make_moe_expert_cache(1 << 20, execution.config);
-        auto& cache = execution.stores.moe_expert_cache;
-        std::weak_ptr<MoeExpertCache> lifetime = cache;
-        auto runtime = ranges ? make_mxfp4_range_runtime(*store)
-                              : make_mixed_moe_runtime(cpu, false);
-        auto weight = cache_moe_weight(cache, "experts", runtime, 1, 0, "gate",
-                                       ranges ? store : nullptr);
-        check(moe_expert_cache_has_sources(cache), "MoE source was not registered");
-        finalize_moe_expert_cache(cache);
-        CudaStores other_stores;
-        CudaExecutionContext other(other_stores);
-        other.stores.moe_expert_cache = make_moe_expert_cache(1 << 20, other.config);
-        execution.reset();
-        check(cache == lifetime.lock(), "execution reset retired borrowed storage");
-        execution.stores.reset();
-        check(!lifetime.expired(), "store retirement destroyed a live weight lease");
-        check(!moe_expert_cache_has_sources(other.stores.moe_expert_cache),
-              "Engine instances share registered MoE sources");
-        for (int32_t expert : {0, 1, 0}) {
-            auto ids = tensor(std::vector<int32_t>{expert}, options.dtype(kInt32)).reshape({1, 1});
-            auto route = build_moe_route_plan(ids, 2);
-            auto expected = resident.forward(execution, input, route).to(kFloat32);
-            auto actual = weight.forward(execution, input, route).to(kFloat32);
-            check((actual - expected).abs().max().item<float>() == 0,
-                  "cache registration changed expert output");
-        }
-        auto retained_forward = weight.mixed_forward;
-        weight = {};
-        check(!lifetime.expired(), "copied projection lost its cache");
-        auto ids = tensor(std::vector<int32_t>{1}, options.dtype(kInt32)).reshape({1, 1});
-        auto route = build_moe_route_plan(ids, 2);
-        auto actual = retained_forward(execution, input, route).to(kFloat32);
-        auto expected = resident.forward(execution, input, route).to(kFloat32);
-        check((actual - expected).abs().max().item<float>() == 0,
-              "retained projection cannot use its cache");
-        retained_forward = {};
-        check(lifetime.expired(), "registered sources form a cache ownership cycle");
-        check(bool(other.stores.moe_expert_cache), "releasing one cache changed another Engine");
-    }
-}
-
-#endif
-
-static void check_gemma_composition() {
-    using namespace tyloi::cuda;
-using namespace tyloi;
-    using tyloi::models::gemma4::FfnNorm;
-    auto fp32 = TensorOptions().dtype(kFloat32).device(kCUDA);
-    auto values = arange(16, fp32).reshape({2, 8});
-    auto dense = ((values - 8) * 0.09).to(kFloat16);
-    auto routed = ((values + 2) * 0.13).to(kFloat16);
-    auto residual = ((values - 3) * 0.05).to(kFloat16);
-    auto weight = arange(8, fp32) * 0.02 + 1;
-    auto dense_norm = weight, expert_norm = weight + 0.1, output_norm = weight + 0.2;
-    auto scale = full({1}, 0.8, fp32).to(kFloat16);
-    auto run = [&](bool fused) {
-        return tyloi::models::gemma4::feed_forward(
-            true, true, fused, residual, [&] { return dense; }, [&] { return routed; },
-            [&](DenseTensor x, FfnNorm role) {
-                auto norm = role == FfnNorm::dense     ? dense_norm
-                            : role == FfnNorm::experts ? expert_norm
-                                                       : output_norm;
-                return rms_norm_f16_cuda(x.contiguous(), norm, 1e-6, 0.0);
-            },
-            [](DenseTensor x, DenseTensor y) { return x + y; },
-            [](DenseTensor x, DenseTensor y) { return acc_cuda(x.contiguous(), y.contiguous()); },
-            [&](DenseTensor x) { return x * scale; },
-            [&](DenseTensor d, DenseTensor e, DenseTensor r) {
-                return gemma4_ffn_merge_f16_cuda(d, e, r, dense_norm, expert_norm, output_norm,
-                                                 scale, 1e-6);
-            });
-    };
-    auto expected = run(false).to(kFloat32);
-    auto actual = run(true).to(kFloat32);
-    check((actual - expected).abs().max().item<float>() < 3e-3F,
-          "shared Gemma FFN composition differs from the fused kernel");
 }
 
 static void check_tts_sampling() {
@@ -437,6 +259,67 @@ using namespace tyloi;
     }
 }
 
+static void check_gemma_composition(Device device) {
+    const auto fp32 = TensorOptions{}.device(device).dtype(kFloat32);
+    auto values = cuda::arange(16, fp32).reshape({2, 8});
+    auto dense = ((values - 8) * .09).to(kFloat16);
+    auto experts = ((values + 2) * .13).to(kFloat16);
+    auto residual = ((values - 3) * .05).to(kFloat16);
+    auto norm = cuda::arange(8, fp32) * .02 + 1;
+    auto expert_norm = norm + .1, output_norm = norm + .2;
+    auto scale = cuda::full({1}, .8, fp32).to(kFloat16);
+    constexpr double eps = 1e-6;
+    const auto separately_normalized = rms_norm_f16_cuda(dense, norm, eps, 0) +
+        rms_norm_f16_cuda(experts, expert_norm, eps, 0);
+    const auto expected = acc_cuda(residual, rms_norm_f16_cuda(separately_normalized, output_norm, eps, 0)) * scale;
+    const auto actual = tyloi::ops::merge_norms(dense, experts, residual, norm, expert_norm, output_norm, scale, eps);
+    check((actual.dense().to(kFloat32) - expected.to(kFloat32)).abs().max().item<float>() < 3e-3f,
+        "shared Gemma FFN composition differs from the fused kernel");
+}
+
+static void check_ffn_branches(TestExecution& execution) {
+    using tyloi::ops::Ffn;
+    using tyloi::ops::MlpActivation;
+    const auto fp32 = TensorOptions{}.device(execution.device).dtype(kFloat32);
+    const auto linear = [&](int out, int in, float scale) {
+        return Tensor(((cuda::arange(out * in, fp32).reshape({out, in}) - out * in / 2) * scale).to(kFloat16));
+    };
+    const std::array low{linear(16, 8, .01f), linear(16, 8, .005f)};
+    const std::array high{linear(16, 8, .015f), linear(16, 8, .0075f)};
+    const auto low_down = linear(8, 16, .01f / 3), high_down = linear(8, 16, .005f);
+    auto input = ((cuda::arange(24, fp32).reshape({3, 8}) - 12) * .05).to(kFloat16);
+    auto decode = input.narrow(0, 0, 1);
+    const auto expected = acc_cuda(Ffn::dense(decode, low, low_down, MlpActivation::silu_gated, 0).dense(),
+        Ffn::dense(decode, high, high_down, MlpActivation::silu_gated, 0).dense());
+    for (bool serial : {true, false}) {
+        auto mode = tyloi::cuda::Executor::current_ffn();
+        mode.serial = serial;
+        auto scope = execution.executor.enter(mode);
+        const auto actual = Ffn::additive(decode, low, low_down, MlpActivation::silu_gated, 0,
+            high, high_down, MlpActivation::silu_gated, 0).dense();
+        check((actual.to(kFloat32) - expected.to(kFloat32)).abs().max().item<float>() < 1e-3f,
+            "important-neuron branch composition changed");
+        const auto& options = execution.executor.options();
+        if (!serial && options.projection.parallel && options.dense.important_parallel)
+            check(!execution.executor.branches().empty(), "parallel FFN did not prepare shared branch streams");
+    }
+    const auto shard = [&](Tensor weight, TensorParallelAxis axis) -> Tensor {
+        const auto out = weight.size(0), in = weight.size(1);
+        return std::make_shared<ShardedTensor>(out, in, weight.scalar_type(), axis,
+            std::vector{ShardedTensor::Shard{execution.device.index, 0, in, 0, out, std::move(weight)}});
+    };
+    const std::array parallel{shard(low[0], TensorParallelAxis::Output), shard(low[1], TensorParallelAxis::Output)};
+    const auto parallel_down = shard(low_down, TensorParallelAxis::Input);
+    for (int kind = 0; kind < 3; ++kind) {
+        const auto activation = kind == 1 ? MlpActivation::gelu_gated : MlpActivation::silu_gated;
+        const auto limit = kind == 2 ? .1 : 0.;
+        const auto expected = Ffn::dense(input, low, low_down, activation, limit).dense().to(kFloat32);
+        const auto actual = Ffn::dense(input, parallel, parallel_down, activation, limit).dense().to(kFloat32);
+        check((actual - expected).abs().max().item<float>() < 1e-3f,
+            "tensor-parallel gated MLP differs from local composition");
+    }
+}
+
 static std::vector<std::uint8_t> tq_test_image(int outputs,int width,bool columns) {
     std::size_t packed=0;
     for(int row=0;row<outputs;++row)packed+=width*(row%8+1)/8;
@@ -461,781 +344,214 @@ static std::vector<std::uint8_t> tq_test_image(int outputs,int width,bool column
     return blob;
 }
 
-static void check_tq_expert_parallel() {
-    namespace tb=tyloi::cuda;
-    constexpr int experts=3,width=256,routes=2;
-    int devices=0;TYLOINFER_CUDA_CHECK(cudaGetDeviceCount(&devices));
-    for(bool columns:{false,true}) {
-        MemoryTensorSource source;
-        source.bytes=tq_test_image(experts*width,width,columns);
-        source.records.clear();
-        for(const auto* name:{"gate","up","down"})source.records.push_back({name,"TQ","TQ",
-            std::vector<std::int64_t>{experts,width,width},source.bytes.size()});
-        TestExecution execution;
-        execution.expert_parallel.devices={0,devices>=2?1:0};
-        execution.expert_parallel.split={1,2};
-        execution.expert_parallel.allow_duplicate_devices=devices<2;
-        execution.model_parallel_collectives.configure(execution.expert_parallel.devices,devices<2);
-        TqMoeBanks banks;
-        banks.gate=std::make_shared<TqRoutedWeight>(execution,source,"gate",experts,width,width);
-        banks.up=std::make_shared<TqRoutedWeight>(execution,source,"up",experts,width,width);
-        banks.down=std::make_shared<TqRoutedWeight>(execution,source,"down",experts,width,width);
-        const auto options=tyloi::TensorOptions().device(tyloi::kCUDA).dtype(tyloi::kFloat32);
-        for(int tokens:{1,2,6,16,64,257})for(bool one_owner:{false,true})
-            for(auto dtype:{tyloi::kFloat16,tyloi::kBFloat16,tyloi::kFloat32})for(float limit:{0.f,.05f}) {
-            std::vector<int64_t> selected(tokens*routes);
-            for(int i=0;i<tokens*routes;++i)selected[i]=one_owner?0:i%experts;
-            const auto ids=tb::tensor(selected,options.dtype(tyloi::kInt64)).reshape({tokens,routes});
-            const auto weights=tb::full({tokens,routes},.5,options);
-            const auto input=((tb::arange(tokens*width,options).reshape({tokens,width}).remainder(31)-15)*.01).to(dtype);
-            const auto expected=banks.forward(input,ids,weights,limit).to(tyloi::kFloat32);
-            const auto actual=banks.forward_parallel(execution,input,ids,weights,limit).to(tyloi::kFloat32);
-            const auto error=actual-expected;
-            const float scale=(expected*expected).sum().item<float>();
-            check(std::sqrt((error*error).sum().item<float>()/std::max(scale,1e-20f))
-                <(dtype==tyloi::kBFloat16?.01f:.0025f),"TQ expert parallelism changed routed FFN values");
-            const auto empty=banks.forward(input,ids,weights,limit,nullptr,0,0);
-            check(empty.abs().max().item<float>()==0,"TQ empty expert partition did not return zero");
-        }
-    }
-    std::cout<<"TQ expert-partitioned decode and prefill checks passed\n";
+static std::shared_ptr<TqRows> tq_test_rows(std::vector<std::uint8_t> blob) {
+    const auto source = std::make_shared<const std::vector<std::uint8_t>>(std::move(blob));
+    return std::make_shared<TqRows>(source->size(), [source](std::uint64_t offset, std::byte* output, std::size_t bytes) {
+        if (offset > source->size() || bytes > source->size() - offset)
+            throw std::out_of_range("TQ test read exceeds its packed source");
+        std::memcpy(output, source->data() + offset, bytes);
+    });
 }
 
-static void check_tq_parallel() {
-    namespace tb=tyloi::cuda;
-    constexpr int outputs=17,width=768;
-    TestExecution execution;
-    int devices=0;
-    TYLOINFER_CUDA_CHECK(cudaGetDeviceCount(&devices));
-    const auto options=tyloi::TensorOptions().device(tyloi::kCUDA).dtype(tyloi::kFloat32);
-    for(bool columns:{false,true}) {
-        const auto blob=tq_test_image(outputs,width,columns);
-        const tyloi::TqRows rows(blob.size(),[&](std::uint64_t offset,std::byte* data,std::size_t bytes) {
-            if(offset>blob.size() || bytes>blob.size()-offset)throw std::out_of_range("TQ test read");
-            std::memcpy(data,blob.data()+offset,bytes);
-        });
-        QuantLinear local;
-        local.kind=QuantLinearKind::Tq;local.tq=to_device_tq(blob,width,0);
-        const auto reference=quant_linear_reference_weight(local);
-        for(const auto axis:{TensorParallelAxis::Output,TensorParallelAxis::Input}) {
-            QuantLinear parallel;
-            parallel.kind=QuantLinearKind::Tq;parallel.tensor_parallel_axis=axis;
-            parallel.logical_out=outputs;parallel.logical_neuron_len=width;
-            const int split=axis==TensorParallelAxis::Output?5:256;
-            const int extent=axis==TensorParallelAxis::Output?outputs:width;
-            for(const auto [begin,end]:{std::pair{0,split},std::pair{split,extent}}) {
-                QuantLinearShard shard;
-                shard.kind=QuantLinearKind::Tq;shard.device=0;
-                shard.input_begin=axis==TensorParallelAxis::Input?begin:0;
-                shard.input_end=axis==TensorParallelAxis::Input?end:width;
-                shard.output_begin=axis==TensorParallelAxis::Output?begin:0;
-                shard.output_end=axis==TensorParallelAxis::Output?end:outputs;
-                const auto image=axis==TensorParallelAxis::Output
-                    ?rows.slice_rows(begin,end):rows.slice_columns(begin,end);
-                shard.tq=to_device_tq(image,shard.input_end-shard.input_begin,0);
-                QuantLinear piece;piece.kind=QuantLinearKind::Tq;piece.tq=shard.tq;
-                const auto expected=axis==TensorParallelAxis::Output
-                    ?reference.narrow(0,begin,end-begin):reference.narrow(1,begin,end-begin);
-                check((quant_linear_reference_weight(piece)-expected).abs().max().item<float>()==0,
+static std::shared_ptr<TqBank> tq_test_bank(const std::shared_ptr<TqCache>& cache,
+        const std::shared_ptr<TqTable>& table, int experts, int outputs, const char* name) {
+    auto result = std::make_shared<TqBank>();
+    result->cache = cache;
+    result->experts = experts;
+    result->out = outputs;
+    result->input = table->width();
+    result->source_id = cache->add(table, outputs, false, name);
+    return result;
+}
+
+static float projection_error(const DenseTensor& actual, const DenseTensor& expected) {
+    const auto reference = expected.to(kFloat32);
+    const auto difference = actual.to(kFloat32) - reference;
+    const auto sum = (reference * reference).sum().item<float>();
+    return std::sqrt((difference * difference).sum().item<float>() / std::max(sum, 1e-20f));
+}
+
+static DenseTensor decode_tq(const Tensor& weight) {
+    auto decoded = cuda::empty({weight.size(0), weight.size(1)},
+        TensorOptions{}.device(weight.device()).dtype(kFloat16));
+    const auto* encoded = weight.representation<encoding::TqTensor>();
+    check(encoded && mfq_tq_decode_rows(tq::view(*encoded), 0, int(weight.size(0)),
+        decoded.data_ptr(), current_stream(weight.device().index).stream()) == 0,
+        "TQ shard reference could not decode its compressed weight");
+    return decoded;
+}
+
+static void check_tq_expert_parallel(TestExecution& execution, int devices) {
+    constexpr int experts = 3, width = 256, routes = 2;
+    auto& executor = execution.executor;
+    const auto gpu = TensorOptions{}.device(execution.device).dtype(kFloat32);
+    const auto project = executor.projector(tyloi::cuda::Executor::current_ffn());
+    for (bool columns : {false, true}) {
+        auto wire = tq_test_image(experts * width, width, columns);
+        const auto stored_bytes = wire.size();
+        auto table = std::make_shared<TqTable>(std::vector{tq_test_rows(std::move(wire))},
+            width, experts * width, stored_bytes);
+        table->prepare_routed_metadata();
+        auto cache = std::make_shared<TqCache>(8 << 20, 8 << 20, 0, false, executor.tq());
+        TqMoeBanks banks;
+        banks.gate = tq_test_bank(cache, table, experts, width, "gate");
+        banks.up = tq_test_bank(cache, table, experts, width, "up");
+        banks.down = tq_test_bank(cache, table, experts, width, "down");
+        auto partitioned = banks;
+        const auto second = devices >= 2 ? 1 : execution.device.index;
+        partitioned.slices = {{execution.device.index, 0, 1}, {second, 1, experts}};
+        executor.collectives().configure({execution.device.index, second}, second == execution.device.index);
+        for (int tokens : {1, 2, 6, 16, 64, 257}) for (bool one_owner : {false, true})
+        for (auto dtype : {kFloat16, kBFloat16, kFloat32}) for (float limit : {0.f, .05f}) {
+            std::vector<std::int64_t> selected(tokens * routes);
+            for (int i = 0; i < tokens * routes; ++i) selected[i] = one_owner ? 0 : i % experts;
+            auto ids = cuda::tensor(selected, gpu.dtype(kInt64)).reshape({tokens, routes});
+            auto scores = cuda::full({tokens, routes}, .5, gpu);
+            auto input = ((cuda::arange(tokens * width, gpu).reshape({tokens, width}).remainder(31) - 15) * .01).to(dtype);
+            auto expected = banks.forward(*executor.tq(), input, ids, scores, limit);
+            auto actual = project.run(partitioned, input, ids, scores, limit);
+            check(projection_error(actual, expected) < (dtype == kBFloat16 ? .01f : .0025f),
+                "TQ expert parallelism changed routed FFN values");
+            auto empty = banks.forward(*executor.tq(), input, ids, scores, limit, nullptr, 0, 0);
+            check(empty.abs().max().item<float>() == 0, "TQ empty expert partition did not return zero");
+        }
+    }
+    std::cout << "TQ expert-partitioned decode and prefill checks passed\n";
+}
+
+static void check_tq_parallel(TestExecution& execution, int devices) {
+    constexpr int outputs = 17, width = 768;
+    const auto gpu = TensorOptions{}.device(execution.device).dtype(kFloat32);
+    auto& executor = execution.executor;
+    const auto project = executor.projector(tyloi::cuda::Executor::current_ffn());
+    for (bool columns : {false, true}) {
+        const auto blob = tq_test_image(outputs, width, columns);
+        auto rows = tq_test_rows(blob);
+        const auto encode = [&](const std::vector<std::uint8_t>& image, int columns) {
+            return Tensor(std::make_shared<encoding::TqTensor>(to_device_tq(image, columns, execution.device.index)));
+        };
+        const auto local = encode(blob, width);
+        const auto reference = decode_tq(local);
+        for (const auto axis : {TensorParallelAxis::Output, TensorParallelAxis::Input}) {
+            const bool input_axis = axis == TensorParallelAxis::Input;
+            const int split = input_axis ? 256 : 5, extent = input_axis ? width : outputs;
+            std::vector<ShardedTensor::Shard> shards;
+            for (const auto [begin, end] : {std::pair{0, split}, std::pair{split, extent}}) {
+                const auto image = input_axis ? rows->slice_columns(begin, end) : rows->slice_rows(begin, end);
+                auto piece = encode(image, input_axis ? end - begin : width);
+                const auto expected = reference.narrow(input_axis ? 1 : 0, begin, end - begin);
+                check((decode_tq(piece) - expected).abs().max().item<float>() == 0,
                     "TQ compressed shard changed decoded weights");
-                parallel.tensor_parallel_shards.push_back(std::move(shard));
+                shards.push_back({execution.device.index, input_axis ? begin : 0, input_axis ? end : width,
+                    input_axis ? 0 : begin, input_axis ? outputs : end, std::move(piece)});
             }
-            check(parallel.out()==outputs && parallel.neuron_len()==width,"TQ TP logical dimensions lost");
-            MemoryTensorSource residual_source;
-            residual_source.bytes=blob;residual_source.records[0].dtype="TQ";
-            residual_source.records[0].stored_dtype="TQ";residual_source.records[0].nbytes=blob.size();
-            const auto residual=weight_loader::residual_linear(execution,residual_source,"weight");
-            *std::const_pointer_cast<QuantLinear>(residual.weight)=parallel;
-            for(int tokens:{1,2,6,8,32})for(auto dtype:{tyloi::kFloat16,tyloi::kBFloat16,tyloi::kFloat32}) {
-                auto input=((tb::arange(tokens*width,options).reshape({tokens,width}).remainder(31)-15)*.01).to(dtype);
-                const auto promoted=dtype==tyloi::kFloat16?input:input.to(tyloi::kFloat32);
-                check((residual(execution,input)-parallel.forward(execution,promoted)).abs().max().item<float>()==0,
-                    "TQ residual projection bypassed tensor-parallel shards or dtype promotion");
-                for(auto mode:{InputGateMode::None,InputGateMode::Sigmoid,InputGateMode::Silu}) {
-                    const auto expected=mode!=InputGateMode::None?local.forward_input_mul(execution,input,input,mode):local.forward(execution,input);
-                    const auto actual=mode!=InputGateMode::None?parallel.forward_input_mul(execution,input,input,mode):parallel.forward(execution,input);
-                    const auto error=actual.to(tyloi::kFloat32)-expected.to(tyloi::kFloat32);
-                    const float scale=(expected.to(tyloi::kFloat32)*expected.to(tyloi::kFloat32)).sum().item<float>();
-                    const float squared=(error*error).sum().item<float>();
-                    check(std::sqrt(squared/std::max(scale,1e-20f))<.01f,"TQ TP projection differs from local execution");
-                }
+            const Tensor parallel(std::make_shared<ShardedTensor>(outputs, width, kFloat16, axis, std::move(shards)));
+            check(parallel.size(0) == outputs && parallel.size(1) == width, "TQ TP logical dimensions lost");
+            for (int tokens : {1, 2, 6, 8, 32}) for (auto dtype : {kFloat16, kBFloat16, kFloat32}) {
+                auto input = ((cuda::arange(tokens * width, gpu).reshape({tokens, width}).remainder(31) - 15) * .01).to(dtype);
+                const auto actual = ::tyloi::ops::linear(Tensor(input), parallel).dense();
+                check(actual.equal(project.run(parallel, input)), "ordinary TQ linear bypassed its TP shards");
+                check(projection_error(actual, project.run(local, input)) < .01f,
+                    "TQ TP projection differs from local execution");
+                for (auto mode : {InputGateMode::Sigmoid, InputGateMode::Silu})
+                    check(projection_error(project.gated(parallel, input, input, mode),
+                        project.gated(local, input, input, mode)) < .01f,
+                        "TQ TP gated projection differs from local execution");
             }
         }
-        {
-            MemoryTensorSource source;
-            source.bytes=blob;source.records[0].dtype="TQ";source.records[0].stored_dtype="TQ";
-            source.records[0].nbytes=blob.size();
-            CudaStores resident_stores;
-            CudaExecutionContext resident(resident_stores);
-            TqRoutedWeight weight(resident,source,"weight",1,outputs,width);
-            const auto input=::tyloi::cuda::ones({1,width},options.dtype(::tyloi::kFloat16));
-            const auto ids=::tyloi::cuda::zeros({1,1},options.dtype(::tyloi::kInt64));
-            // Residency is checked against decoded weights. The ordinary
-            // projection may additionally quantize activations to Q8.
-            const auto expected=::tyloi::cuda::matmul(input.to(::tyloi::kFloat32),reference.to(::tyloi::kFloat32).transpose(0,1))
-                .to(::tyloi::kFloat16).to(::tyloi::kFloat32);
-            for(int pass=0;pass<2;++pass) {
-                const auto actual=weight.forward(input,ids).reshape({1,outputs}).to(tyloi::kFloat32);
-                const auto error=actual-expected;
-                const float scale=(expected*expected).sum().item<float>();
-                const auto relative=std::sqrt((error*error).sum().item<float>()/std::max(scale,1e-20f));
-                if(relative>=.0015f)std::cerr<<"TQ residency mismatch columns="<<columns<<" pass="<<pass
-                    <<" relative="<<relative<<" budget="<<tq_expert_cache_budget_bytes(resident.tq_expert_cache)<<'\n';
-                check(relative<.0015f,"TQ default residency changed expert projection values");
+        auto table = std::make_shared<TqTable>(std::vector{std::move(rows)}, width, outputs, blob.size());
+        table->prepare_routed_metadata();
+        auto storage = std::make_shared<weights::RoutedExpertCache>(1 << 20, 1 << 20, 0);
+        auto cache = std::make_shared<TqCache>(storage, executor.tq());
+        const Tensor bank(tq_test_bank(cache, table, 1, outputs, "weight"));
+        // The routed kernel uses decoded F16 weights. The standalone short
+        // projection may fold column scales into Q8 activation blocks.
+        const auto decoded = reference.cpu().to(kFloat32).contiguous();
+        const auto routed_reference = [&](const DenseTensor& activation) {
+            const auto source = activation.cpu().to(kFloat32).contiguous();
+            const auto* values = source.data_ptr<float>();
+            const auto* matrix = decoded.data_ptr<float>();
+            std::vector<float> output(outputs);
+            for (int row = 0; row < outputs; ++row) {
+                double sum = 0;
+                for (int column = 0; column < width; ++column)
+                    sum += double(values[column]) * matrix[row * width + column];
+                output[row] = float(sum);
             }
-            const auto metrics=tq_expert_memory_metrics(resident.stores.tq_expert_cache);
-            const auto hits=std::find_if(metrics.begin(),metrics.end(),[](const auto& item) {
-                return item.first=="expert_cache_hits";
-            });
-            check(hits!=metrics.end() && hits->second==1,"TQ default loading disabled GPU expert residency");
-            resize_tq_expert_cache(resident.stores.tq_expert_cache,0);
-            check(tq_expert_cache_budget_bytes(resident.stores.tq_expert_cache)==0,
-                "TQ explicit zero budget did not disable expert residency");
+            return cuda::tensor(output).reshape({1, outputs}).to(kFloat16).to(execution.device);
+        };
+        const auto input = cuda::ones({1, width}, gpu.dtype(kFloat16));
+        const auto ids = cuda::zeros({1, 1}, gpu.dtype(kInt64));
+        const auto expected = routed_reference(input);
+        for (int pass = 0; pass < 2; ++pass) {
+            const auto actual = project.run(bank, input, ids).reshape({1, outputs});
+            const auto error = projection_error(actual, expected);
+            if (!(error < .0015f)) {
+                const auto a = actual.to(kFloat32).cpu(), e = expected.to(kFloat32).cpu();
+                throw std::runtime_error("TQ default residency changed expert projection values: columns=" +
+                    std::to_string(columns) + " pass=" + std::to_string(pass) + " relative=" +
+                    std::to_string(error) + " actual0=" + std::to_string(a.data_ptr<float>()[0]) +
+                    " expected0=" + std::to_string(e.data_ptr<float>()[0]));
+            }
         }
-        if(devices>=2) {
-            MemoryTensorSource source;
-            source.bytes=blob;source.records[0].dtype="TQ";source.records[0].stored_dtype="TQ";
-            source.records[0].nbytes=blob.size();
-            CudaStores streamed_stores;
-            CudaExecutionContext streamed(streamed_stores);
-            streamed.config.moe_host_cache_bytes=1;
-            TqRoutedWeight weight(streamed,source,"weight",1,outputs,width);
-            resize_tq_expert_cache(streamed.tq_expert_cache,std::size_t{1}<<20);
-            auto input=((::tyloi::cuda::arange(width,::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(::tyloi::kFloat32)).remainder(31)-15)*.01)
-                .to(::tyloi::kFloat16).reshape({1,width});
-            const auto expected=::tyloi::cuda::matmul(input.to(::tyloi::Device(::tyloi::kCUDA,0),::tyloi::kFloat32),reference.to(::tyloi::kFloat32).transpose(0,1))
-                .to(::tyloi::kFloat16).to(::tyloi::kCPU,::tyloi::kFloat32);
-            for(int device:{0,1,0,1}) {
-                const MfqCudaGuard guard(device);
-                const auto destination=tb::Device(tyloi::kCUDA,device);
-                auto ids=tb::zeros({1,1},tyloi::TensorOptions().device(destination).dtype(tyloi::kInt64));
-                const auto actual=weight.forward(input.to(destination),ids);
-                check(actual.get_device()==device,"TQ cache returned an image on the wrong device");
-                const auto error=actual.reshape({1,outputs}).to(tyloi::kCPU,tyloi::kFloat32)-expected;
-                const float scale=(expected*expected).sum().item<float>();
-                check(std::sqrt((error*error).sum().item<float>()/std::max(scale,1e-20f))<.0015f,
+        const auto metrics = storage->metrics();
+        const auto hits = std::ranges::find(metrics, "expert_cache_hits", &std::pair<std::string, double>::first);
+        check(hits != metrics.end() && hits->second == 1, "TQ demand loading lost a resident hit");
+        storage->resize(0);
+        check(storage->budget() == 0 && storage->resident_bytes() == 0,
+            "TQ explicit zero budget did not disable expert residency");
+        if (devices >= 2) {
+            auto shared_storage = std::make_shared<weights::RoutedExpertCache>(1 << 20, 1, 0);
+            auto shared_cache = std::make_shared<TqCache>(shared_storage, executor.tq());
+            const Tensor shared_bank(tq_test_bank(shared_cache, table, 1, outputs, "device_local_weight"));
+            const auto device_input = ((cuda::arange(width, gpu).remainder(31) - 15) * .01)
+                .to(kFloat16).reshape({1, width});
+            const auto expected = routed_reference(device_input);
+            for (int index : {execution.device.index, 1, execution.device.index, 1}) {
+                const Device target(kCUDA, index);
+                const DeviceGuard guard(index);
+                auto actual = project.run(shared_bank, device_input.to(target), ids.to(target));
+                check(actual.device() == target, "TQ cache returned an image on the wrong device");
+                check(projection_error(actual.reshape({1, outputs}).to(execution.device), expected) < .0015f,
                     "TQ device-local expert cache changed projection values");
             }
-            const auto metrics=tq_expert_memory_metrics(streamed.stores.tq_expert_cache);
-            const auto hits=std::find_if(metrics.begin(),metrics.end(),[](const auto& item) {
-                return item.first=="expert_cache_hits";
-            });
-            check(hits!=metrics.end() && hits->second==2,"TQ cache shared images across devices or lost resident hits");
+            const auto metrics = shared_storage->metrics();
+            const auto hits = std::ranges::find(metrics, "expert_cache_hits", &std::pair<std::string, double>::first);
+            check(hits != metrics.end() && hits->second == 2,
+                "TQ cache shared images across devices or lost resident hits");
         }
     }
-    if(devices<2)std::cout<<"TQ cross-device expert cache check requires two GPUs; skipped\n";
-    check_tq_expert_parallel();
-    std::cout<<"TQ compressed input/output sharding and projection checks passed\n";
+    if (devices < 2) std::cout << "TQ cross-device expert cache check requires two GPUs\n";
+    check_tq_expert_parallel(execution, devices);
+    std::cout << "TQ compressed input/output sharding and projection checks passed\n";
 }
 
-static void check_ffn_branches() {
-    using namespace tyloi::cuda;
-using namespace tyloi;
-    const auto options = TensorOptions().dtype(kFloat32).device(kCUDA);
-    auto linear = [&](int64_t out, int64_t in, float scale) {
-        QuantLinear result;
-        result.kind = QuantLinearKind::Dense;
-        result.dense =
-            ((arange(out * in, options).reshape({out, in}) - out * in / 2) * scale).to(kFloat16);
-        return result;
-    };
-    auto dense_ffn = [&](float scale) {
-        FFN result;
-        result.gate_up.layers = {linear(16, 8, scale), linear(16, 8, scale / 2)};
-        result.gate_up.outs = {16, 16};
-        result.down = linear(8, 16, scale / 3);
-        return result;
-    };
-    auto input = ((arange(24, options).reshape({3, 8}) - 12) * 0.05).to(kFloat16);
-    TestExecution execution;
-    auto low = dense_ffn(0.01F);
-    auto high = std::make_unique<FFN>(dense_ffn(0.015F));
-    execution.config.decode_branch_parallel = true;
-    auto decode = input.narrow(0, 0, 1);
-    auto expected = acc_cuda(low.forward(execution, decode), high->forward(execution, decode));
-    low.important_neurons = std::move(high);
-    for (bool parallel : {false, true}) {
-        execution.config.important_neuron_branch_parallel = parallel;
-        auto actual = low.forward(execution, decode);
-        if (parallel)
-            check(low.important_neuron_executor->streams.size() == 2,
-                  "IN parallel fixture did not use two streams");
-        check((actual.to(kFloat32) - expected.to(kFloat32)).abs().max().item<float>() < 1e-3,
-              "important-neuron branch composition changed");
-    }
-    // One physical shard exercises the TP operation binding on single-GPU hosts.
-    auto shard = [](QuantLinear &weight, TensorParallelAxis axis) {
-        QuantLinearShard piece;
-        piece.kind = QuantLinearKind::Dense;
-        piece.dense = weight.dense;
-        piece.input_end = weight.dense.size(1);
-        piece.output_end = weight.dense.size(0);
-        weight.logical_out = piece.output_end;
-        weight.logical_neuron_len = piece.input_end;
-        weight.tensor_parallel_axis = axis;
-        weight.tensor_parallel_shards = {std::move(piece)};
-    };
-    for (int activation = 0; activation < 3; ++activation) {
-        auto local = dense_ffn(0.01F);
-        auto parallel = dense_ffn(0.01F);
-        local.geglu = parallel.geglu = activation == 1;
-        local.swiglu_limit = parallel.swiglu_limit = activation == 2 ? 0.1 : 0.0;
-        auto expected = local.forward(execution, input);
-        for (auto &projection : parallel.gate_up.layers)
-            shard(projection, TensorParallelAxis::Output);
-        shard(parallel.down, TensorParallelAxis::Input);
-        check(parallel.tensor_parallel_dense_compatible(), "TP fixture is not eligible");
-        auto actual = parallel.forward(execution, input);
-        check((actual.to(kFloat32) - expected.to(kFloat32)).abs().max().item<float>() < 1e-3,
-              "tensor-parallel gated MLP differs from local composition");
-    }
-}
-
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-static void check_linear_execution() {
-    Nint8ZeroCpu nint_cpu;
-    nint_cpu.out = 2;
-    nint_cpu.ng = 1;
-    nint_cpu.neuron_len = 32;
-    nint_cpu.shape = {2, 32};
-    nint_cpu.q.assign(64, 1);
-    nint_cpu.scale_h.assign(2, 0x3c00); // FP16 1
-    QuantLinear nint;
-    nint.kind = QuantLinearKind::Nint;
-    nint.nint = to_gpu_nint8_zero(nint_cpu);
-
-    NvqCpu nvq_cpu;
-    nvq_cpu.format = 3; // D4, four values per codebook entry
-    nvq_cpu.sub_bits = 4;
-    nvq_cpu.gs = nvq_cpu.neuron_len = 24;
-    nvq_cpu.out = 2;
-    nvq_cpu.ng = 1;
-    nvq_cpu.nvec = 6;
-    nvq_cpu.nsign = 3;
-    nvq_cpu.shape = {2, 24};
-    nvq_cpu.indices_packed.assign(12, 0);
-    nvq_cpu.aux_packed.assign(6, 0);
-    nvq_cpu.sub_scale_packed.assign(1, 0xff);
-    nvq_cpu.neuron_scale_h.assign(2, 0x3c00);
-    nvq_cpu.codebook.assign(256 * 4, 1);
-    QuantLinear nvq;
-    nvq.kind = QuantLinearKind::Nvq;
-    nvq.nvq = to_gpu_nvq(nvq_cpu);
-
-    CudaStores owner_stores;
-    CudaExecutionContext owner(owner_stores);
-    CudaStores other_stores;
-    CudaExecutionContext other(other_stores);
-    for (const auto* linear : {&nint, &nvq}) {
-        const auto input = (tyloi::cuda::arange(
-            16 * linear->neuron_len(),
-            tyloi::TensorOptions().device(tyloi::kCUDA)
-                .dtype(tyloi::kFloat32)) * 0.013)
-            .to(tyloi::kFloat16).reshape({2, 8, linear->neuron_len()});
-        for (auto mode : {KlMmqMode::Default, KlMmqMode::Fp16, KlMmqMode::Nint8One}) {
-            owner.kl_mmq.mode = mode;
-            other.kl_mmq.mode = mode == KlMmqMode::Nint8One
-                ? KlMmqMode::Fp16 : KlMmqMode::Nint8One;
-            auto verify = [&](auto run) {
-                auto expected = run(input.reshape({16, linear->neuron_len()}))
-                    .reshape({2, 8, 2});
-                const auto calls = owner.kl_mmq.activation_quantize_calls;
-                const auto dense_calls = owner.kl_mmq.dense_calls;
-                const auto actual = run(input);
-                check(actual.scalar_type() == expected.scalar_type() &&
-                          actual.equal(expected),
-                      "linear output lost its shape/dtype");
-                check(owner.kl_mmq.activation_quantize_calls == calls +
-                          (mode == KlMmqMode::Nint8One ? 1 : 0) &&
-                      owner.kl_mmq.dense_calls == dense_calls +
-                          (mode != KlMmqMode::Default ? 1 : 0) &&
-                      other.kl_mmq.activation_quantize_calls == 0 &&
-                      other.kl_mmq.dense_calls == 0,
-                      "linear diagnostics escaped the explicit execution");
-                check(run(input).equal(expected),
-                      "linear execution changed without hidden state");
-            };
-            verify([&](auto x) { return linear->forward(owner, x); });
-            verify([&](auto x) { return linear->forward_bf16_output(owner, x); });
-            for (auto gate_mode : {InputGateMode::Sigmoid, InputGateMode::Silu}) {
-                verify([&](auto x) { return linear->forward_input_mul(owner, x, x, gate_mode); });
-                if (linear->is_nint() && mode == KlMmqMode::Fp16) {
-                    verify([&](auto x) {
-                        return linear->forward_input_mul_f32_kld(owner, x, x, gate_mode);
-                    });
-                }
-            }
-        }
-    }
-}
-
-#endif
-
-static void check_collective_reset_device() {
-    int devices=0;
-    TYLOINFER_CUDA_CHECK(cudaGetDeviceCount(&devices));
-    if(devices<2) {
-        std::cout << "Collective reset device restoration requires two GPUs; skipped\n";
-        return;
-    }
-    const MfqCudaGuard primary(0);
-    ModelParallelCollectiveRuntime collective;
-    collective.devices={0,1};
-    collective.reset();
-    check(mfq_current_cuda_device()==0,"collective reset changed the caller's active CUDA device");
-}
-
-static void check_memory_topology() {
-    check(device_has_separate_memory(false, false), "discrete capability classification failed");
-    for (const auto flags : {std::pair{true, false}, std::pair{false, true}, std::pair{true, true}})
-        check(!device_has_separate_memory(flags.first, flags.second), "shared memory capability classification failed");
-    check(!separate_memory_override(nullptr) && !separate_memory_override("") &&
-        !separate_memory_override("unknown"), "unresolved memory override must use device capabilities");
-    check(separate_memory_override("discrete") == true && separate_memory_override("unified") == false,
-        "explicit memory topology override changed");
-    bool rejected = false;
-    try { (void)separate_memory_override("invalid"); }
-    catch (const std::invalid_argument&) { rejected = true; }
-    check(rejected, "invalid memory topology override was silently accepted");
-    check(cuda_has_separate_memory() == device_has_separate_memory(mfq_current_cuda_device()),
-        "prefix and KV memory topology disagree");
-}
-
-static void check_paged_tensor_codecs() {
-
-    const auto device = mfq_current_cuda_device();
-    CudaPagedPayload int16_payload;
-    std::int32_t expected_code=0;
-    for (const auto dtype : {::tyloi::kUInt8, ::tyloi::kInt8, ::tyloi::kInt16, ::tyloi::kInt32,
-                            ::tyloi::kInt64, ::tyloi::kFloat16, ::tyloi::kBFloat16, ::tyloi::kFloat32}) {
-        auto cpu = ::tyloi::cuda::empty({3, 5}, ::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(dtype));
-        auto* bytes = static_cast<std::uint8_t*>(cpu.data_ptr());
-        for (std::size_t i = 0; i < cpu.nbytes(); ++i) bytes[i] = std::uint8_t(i * 37 + 19);
-        auto source = cpu.to(::tyloi::Device(::tyloi::kCUDA, device)).transpose(0, 1);
-        CudaPagedWriter writer;
-        writer.tensor(source);
-        const auto payload = std::move(writer).finish();
-        check(payload->size()>=4 && (*payload)[0]==++expected_code &&
-            (*payload)[1]==0 && (*payload)[2]==0 && (*payload)[3]==0,
-            "paged tensor wire IDs changed with the backend enum");
-        CudaPagedReader reader(*payload);
-        const auto [decoded, owner] = reader.tensor();
-        reader.expect_end();
-        const auto expected = source.contiguous().to(::tyloi::kCPU);
-        check(owner == device && decoded.scalar_type() == dtype && decoded.sizes() == expected.sizes(),
-              "paged tensor changed dtype, device or transposed dimensions");
-        check(std::memcmp(decoded.data_ptr(), expected.data_ptr(), expected.nbytes()) == 0,
-              "paged tensor changed encoded bits");
-        if (dtype == ::tyloi::kInt16) int16_payload = payload;
-    }
-    const auto rejected = [](const std::vector<std::uint8_t>& payload) {
-        try { CudaPagedReader reader(payload); (void)reader.tensor(); }
-        catch (const CudaSessionStateError&) { return true; }
-        return false;
-    };
-    auto corrupted = *int16_payload;
-    std::fill_n(corrupted.begin(), sizeof(std::int32_t), std::uint8_t{0x7f});
-    check(rejected(corrupted), "paged tensor accepted an unknown dtype");
-    corrupted = *int16_payload;
-    corrupted[1] = 1;
-    check(rejected(corrupted), "paged tensor accepted a dtype narrowed from an invalid integer");
-    corrupted = *int16_payload;
-    corrupted.pop_back();
-    check(rejected(corrupted), "paged tensor accepted a truncated INT16 payload");
-    corrupted = *int16_payload;
-    std::fill_n(corrupted.begin() + 32, sizeof(std::uint64_t), std::uint8_t{0});
-    check(rejected(corrupted), "paged tensor accepted an inconsistent INT16 byte count");
-    bool empty_rejected = false;
-    try {
-        CudaPagedWriter writer;
-        writer.tensor(::tyloi::cuda::empty({0}, ::tyloi::TensorOptions().device(::tyloi::Device(::tyloi::kCUDA, device)).dtype(::tyloi::kInt16)));
-    }catch (const std::runtime_error&) { empty_rejected = true; }
-    check(empty_rejected, "paged writer emitted an unreadable empty tensor");
-    std::cout << "Paged tensor codecs preserve quantized bytes and reject malformed payloads\n";
-}
-
-static void check_snapshots(CudaExecutionContext& execution, bool hybrid) {
-    Qwen35CausalLm model;
-    model.execution = &execution;
-    auto full = std::make_unique<FullBlock>();
-    full->cache = KVCache(1, 1, 8, 4);
-    model.blocks.push_back(std::move(full));
-    if (hybrid) {
-        auto linear = std::make_unique<qwen35::LinearAttentionBlock>();
-        auto& config = linear->qwen_config;
-        config.linear_conv_kernel_dim = 2;
-        config.linear_num_key_heads = config.linear_num_value_heads = 1;
-        config.linear_key_head_dim = config.linear_value_head_dim = 2;
-        const auto options = tyloi::TensorOptions()
-            .device(tyloi::kCUDA).dtype(tyloi::kFloat32);
-        linear->mixer.convolution = tyloi::cuda::zeros({1, 1, 6}, options);
-        linear->mixer.recurrent = tyloi::cuda::zeros({1, 1, 2, 2}, options);
-        model.blocks.push_back(std::move(linear));
-    }
-    model.cache_pos = 2;
-    const auto text = model.capture_text_session_state({1, 2});
-    check(text.kind() == (hybrid ? TextSessionStateKind::HybridAttention
-                                : TextSessionStateKind::FullAttention),
-          "wrong session codec");
-    model.decode_position_delta = -1;
-    auto image = model.capture_text_session_state({1, 2});
-    image.input_key = "image";
-    check(image.decode_position_delta == -1, "image position not captured");
-
-    TextSessionCache memory({}, {});
-    memory.store("text", text);
-    memory.store("image", image);
-    check(memory.restore_best(model, nullptr, "text", {1, 2, 3}, 2).tokens == 2,
-          "text snapshot missed");
-    check(model.decode_position_delta == 0, "image position leaked into text");
-    check(memory.restore_best(model, nullptr, "image", {1, 2, 3}, 2, "image").tokens == 2,
-          "image snapshot missed");
-    check(model.decode_position_delta == -1, "image position not restored");
-    if (hybrid) return;
-
-    bool rejected = false;
-    try {
-        (void)encode_cuda_paged_session(image, 2, 0);
-    } catch (const std::runtime_error&) {
-        rejected = true;
-    }
-    check(rejected, "paged codec silently discarded media positions");
-    const auto decoded = decode_cuda_paged_session(
-        encode_cuda_paged_session(text, 2, 0), text.tokens, 2);
-    model.restore_text_session_state(decoded);
-    check(model.decode_position_delta == 0, "paged text retained media position");
-
-    const auto directory = tyloi::native_file_path(std::filesystem::temp_directory_path() /
-        ("mfq-runtime-state-" + std::to_string(
-            std::chrono::steady_clock::now().time_since_epoch().count())));
-    {
-        tyloi::cache::PagedPrefixCacheConfig config;
-        config.cache_dir = directory;
-        config.compatibility_key = "runtime-state-test";
-        config.block_size_tokens = 2;
-        auto paged = std::make_shared<tyloi::cache::PagedPrefixCache>(config);
-        TextSessionCache mixed({}, {}, paged);
-        mixed.store("source", text);
-        mixed.store("source", image);
-        check(mixed.fork_session("source", "fork") == 2,
-              "fork omitted a cache backend");
-        check(mixed.close_session("source") == 2,
-              "close omitted a cache backend");
-        check(mixed.restore_best(model, nullptr, "fork", {1, 2, 3}, 2, "image").tokens == 2,
-              "forked memory snapshot missing");
-        check(mixed.close_session("fork") == 2, "fork ownership missing");
-        // Prefix lookup is cross-session: close both owners before checking.
-        check(mixed.restore_best(model, nullptr, "source", {1, 2, 3}, 2, "image").tokens == 0,
-              "closed memory snapshot is still reusable");
-        mixed.store("source", text);
-        mixed.store("source", image);
-        check(mixed.clear_live_sessions() == 2, "live clear omitted a backend");
-        check(mixed.restore_best(model, nullptr, "source", {1, 2, 3}, 2, "image").tokens == 0,
-              "live clear retained memory snapshot");
-        mixed.store("source", text);
-        mixed.store("source", image);
-        check(mixed.clear() >= 1, "clear released nothing");
-        check(mixed.restore_best(model, nullptr, "source", {1, 2, 3}, 2, "image").tokens == 0,
-              "clear retained memory snapshot");
-        check(mixed.restore_best(model, nullptr, "source", {1, 2, 3}, 2).tokens == 0,
-              "clear retained paged snapshot");
-    }
-    {
-        tyloi::cache::PagedPrefixCacheConfig config;
-        config.cache_dir = directory / "vram-ssd";
-        config.compatibility_key = "vram-ssd-prefix-test";
-        config.block_size_tokens = 2;
-        config.max_hot_bytes = 0;
-        auto paged = std::make_shared<tyloi::cache::PagedPrefixCache>(config);
-        tyloi::engine::PrefixCacheConfig prefix;
-        prefix.hot_bytes = text.bytes * 2;
-        TextSessionCache cache({}, prefix, paged, true, 0, true);
-        const auto metric = [&](const char* name) {
-            for (const auto& entry : cache.metrics()) if (entry.first == name) return entry.second;
-            throw std::runtime_error(std::string("missing prefix metric ") + name);
-        };
-        cache.store("", text);paged->flush();
-        check(metric("prefix_cache_hot_bytes") == text.bytes && metric("prefix_cache_ram_bytes") == 0,
-              "discrete prefix cache must retain native GPU snapshots without a RAM hot layer");
-        check(cache.restore_best(model, nullptr, "", {1,2,3}, 2).tokens == 2 && metric("prefix_cache_hot_hits") == 1,
-              "anonymous requests must reuse GPU-hot prefixes");
-        check(cache.trim_hot(0) == text.bytes && metric("prefix_cache_hot_bytes") == 0,
-              "GPU-hot prefix trim did not release its snapshot");
-        check(cache.restore_best(model, nullptr, "", {1,2,3}, 2).tokens == 2,
-              "SSD-cold prefix restore failed after GPU eviction");
-        check(metric("prefix_cache_hot_bytes") == text.bytes && metric("prefix_cache_ram_bytes") == 0,
-              "SSD prefix restore must promote directly into the GPU hot tier");
-        check(cache.set_hot_limit(0) == text.bytes,
-              "GPU prefix budget change did not release native snapshots");
-        check(cache.restore_best(model, nullptr, "", {1,2,3}, 2).tokens == 2 && !metric("prefix_cache_hot_bytes") && !metric("prefix_cache_ram_bytes"),
-              "zero GPU-hot budget must retain SSD reuse without RAM residency");
-    }
-    std::filesystem::remove_all(directory);
-}
-
-static void check_media_steps(tyloi::engine::Engine& engine, const char* model_path) {
-    using namespace tyloi::engine;
-    if (!engine.info().capabilities.image_input) return;
-    const auto source = tyloi::open_model_source(model_path);
-    const auto config = tyloi::models::qwen35::Config::from_source(*source);
-    const auto& vision = config.grid_vision.value();
-    const auto side = static_cast<int32_t>(vision.spatial_merge_size);
-    EngineRequest image;
-    image.id = "image";
-    image.input.chat_input.emplace().preformatted_prompt =
-        "<|im_start|>user\n<|vision_start|><|image_pad|><|vision_end|>Describe this image."
-        "<|im_end|>\n<|im_start|>assistant\n";
-    image.input.sampling.temperature = 0;
-    image.input.sampling.top_k = 1;
-    image.input.sampling.max_tokens = 8;
-    image.input.sampling.enable_mtp = false;
-    auto& media = image.input.media.emplace();
-    media.processor = MfqMultimodalProcessor::grid_vision;
-    media.processor_name = tyloi::kMfqGridVisionInputContract;
-    media.vision_grid = media.image_grid = {1, side, side};
-    media.vision_grid_shape = media.image_grid_shape = {1, 3};
-    media.vision_types = {1};
-    media.pixel_shape = {side * side, vision.patch_width()};
-    media.pixel_values.assign(side * side * vision.patch_width(), 0.1F);
-    const auto run = [&] {
-        check(engine.admit(image) == Admission::accepted, "image admission");
-        std::vector<int64_t> tokens;
-        int terminals = 0, preparation_steps = 0;
-        bool preparing = true;
-        for (int tick = 0; tick < 128 && !terminals; ++tick) {
-            auto result = engine.step({image.id});
-            if (preparing && result.events.empty() && !result.advanced.empty()) ++preparation_steps;
-            for (const auto& event : result.events) {
-                if (auto* failure = std::get_if<Failed>(&event.data)) throw std::runtime_error(failure->message);
-                if (std::holds_alternative<PrefillProgress>(event.data)) preparing = false;
-                if (auto* delta = std::get_if<OutputDelta>(&event.data))
-                    tokens.insert(tokens.end(), delta->token_ids.begin(), delta->token_ids.end());
-                terminals += terminal(event.data);
-            }
-        }
-        check(terminals == 1 && !tokens.empty(), "image request did not finish");
-        return std::pair{tokens, preparation_steps};
-    };
-    const auto [reference, steps] = run();
-    check(steps >= vision.depth + 2, "image encoder did not yield between layers");
-    for (const auto stop : {int64_t(0), int64_t(2), 2 + vision.depth / 2, 2 + vision.depth}) {
-        auto interrupted = image;
-        interrupted.input.media->pixel_values[0] += static_cast<float>(stop + 1); // Bypass the image cache.
-        check(engine.admit(std::move(interrupted)) == Admission::accepted, "image cancellation admission");
-        for (int tick = 0; tick < stop; ++tick) {
-            auto result = engine.step({image.id});
-            check(result.events.empty() && result.advanced.size() == 1, "image preparation crossed its quantum");
-        }
-        engine.cancel(image.id);
-        auto result = engine.step({});
-        check(result.events.size() == 2 && std::holds_alternative<Cancelled>(result.events.back().data),
-              "image cancellation did not release before its terminal");
-        check(engine.step({}).events.empty(), "image emitted after cancellation");
-        check(run().first == reference, "image cancellation changed subsequent output");
-    }
-    std::cout << "CUDA media step checks passed layers=" << vision.depth << " cancellation=4\n";
-}
-
-// Optional real-model check: pass a Qwen3.5 model directory and tokenizer GGUF.
-static void check_batching(const char* model_path, const char* tokenizer) {
-    CudaEngineOptions options;
-    options.model_path = model_path;
-    options.tokenizer_model = tokenizer;
-    options.context_size = 256;
-    options.continuous_batching = 2;
-    options.prefill_chunk_size = 8;
-    auto engine = load_cuda_engine(options);
-    using namespace tyloi::engine;
-    MfqSamplingParams sampling;
-    sampling.max_tokens = 32; sampling.temperature = 0; sampling.top_k = 1; sampling.enable_mtp = false;
-    const auto reference = tyloi::cuda::diagnostics::check_engine_steps(*engine, {101, 202, 303}, sampling);
-    check(reference.size() == 32, "batched generation length");
-    check(tyloi::cuda::diagnostics::check_engine_steps(*engine, {101, 202, 303}, sampling) == reference,
-          "batched repeat changed output");
-    EngineRequest cancelled; cancelled.id = "cancel";
-    cancelled.token_ids = {101, 202, 303}; cancelled.input.sampling = sampling;
-    check(engine->admit(cancelled) == Admission::accepted, "cancel admission");
-    engine->cancel("cancel");
-    auto result = engine->step({});
-    check(std::count_if(result.events.begin(), result.events.end(), [](const auto& event) {
-              return terminal(event.data);
-          }) == 1 && std::holds_alternative<Cancelled>(result.events.back().data),
-          "cancel before prefill did not release");
-    cancelled.token_ids.assign(32, 101);
-    check(engine->admit(cancelled) == Admission::accepted, "prefill cancel admission");
-    for (int tick = 0; tick < 8; ++tick) {
-        result = engine->step({"cancel"});
-        if (!result.events.empty()) break;
-    }
-    check(result.events.size() == 1 && std::holds_alternative<PrefillProgress>(result.events[0].data),
-          "prefill did not yield after one chunk");
-    engine->cancel("cancel");
-    result = engine->step({});
-    check(std::count_if(result.events.begin(), result.events.end(), [](const auto& event) {
-              return terminal(event.data);
-          }) == 1 && std::holds_alternative<Cancelled>(result.events.back().data),
-          "cancel during prefill did not release");
-    check(tyloi::cuda::diagnostics::check_engine_steps(*engine, {101, 202, 303}, sampling) == reference,
-          "cancel changed subsequent output");
-    check_media_steps(*engine, model_path);
-}
-
-static void check_speculative_recurrent_input_reuse() {
-
-    const auto data=[](std::vector<int64_t> shape,float phase,float scale) {
-        auto cpu=::tyloi::cuda::empty(shape,::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(::tyloi::kFloat32));
-        for(int64_t i=0;i<cpu.numel();++i)cpu.data_ptr<float>()[i]=std::sin(float(i)*.037f+phase)*scale;
-        return cpu.to(::tyloi::kCUDA);
-    };
-    int cases=0;
-    double largest_fused_relative_error=0;
-    for(int batch:{1,2})for(int width:{32,64,128})for(int tokens:{2,3,4,8})
-    for(bool transposed:{false,true})for(bool tiled:{false,true})for(int retained=1;retained<tokens;++retained) {
-        const int nk=2,nv=4,channels=(2*nk+nv)*width;
-        auto convolution=data({batch,3,channels},.1f,.2f);
-        auto recurrent=data({batch,nv,width,width},.2f,.01f);
-        auto projected=data({batch,tokens,channels+7},.3f,.4f).narrow(2,0,channels);
-        auto weight=data({channels,1,4},.4f,.3f);
-        auto empty=::tyloi::cuda::empty({0},convolution.options());
-        auto conv=ssm_conv_silu_cuda(::tyloi::cuda::cat({convolution,projected},1),weight,empty,tokens);
-        auto q=conv.narrow(2,0,nk*width).reshape({batch,tokens,nk,width}).transpose(1,2);
-        auto k=conv.narrow(2,nk*width,nk*width).reshape({batch,tokens,nk,width}).transpose(1,2);
-        auto v=conv.narrow(2,2*nk*width,nv*width).reshape({batch,tokens,nv,width}).transpose(1,2);
-        q=l2_norm_cuda(q.contiguous().reshape({-1,width}),1e-6).reshape_as(q);
-        k=l2_norm_cuda(k.contiguous().reshape({-1,width}),1e-6).reshape_as(k);
-        qwen35::LinearRecurrentInputs inputs;
-        inputs.batch=batch;inputs.tokens=tokens;inputs.qkv=projected;
-        inputs.gate=data({batch,nv,tokens},.5f,.1f);
-        inputs.beta=data({batch,nv,tokens},.6f,.2f)+.5f;
-        qwen35::LinearAttentionBlock reference,reused,fused;
-        for(auto* block:{&reference,&reused,&fused}) {
-            block->qwen_config.linear_conv_kernel_dim=4;
-            block->qwen_config.linear_num_key_heads=nk;
-            block->qwen_config.linear_num_value_heads=nv;
-            block->qwen_config.linear_key_head_dim=width;
-            block->qwen_config.linear_value_head_dim=width;
-            block->qwen_config.rms_norm_eps=1e-6;
-            block->transposed_gdn_state=transposed;block->conv_weight=weight;
-            block->tiled_v_heads=tiled;
-            block->mixer.convolution=convolution.clone();block->mixer.recurrent=recurrent.clone();
-        }
-        reference.replay_recurrent_cuda(inputs,retained);
-        inputs.normalized_q=q.contiguous();inputs.normalized_k=k.contiguous();inputs.convolved_v=v;
-        reused.replay_recurrent_cuda(inputs,retained);
-        const auto* conv_address=fused.mixer.convolution.data_ptr();
-        const auto* state_address=fused.mixer.recurrent.data_ptr();
-        fused.mixer.convolution.fill_(-5);fused.mixer.recurrent.fill_(-7);
-        check(try_gdn_replay_state_cuda(inputs.normalized_k,inputs.convolved_v,inputs.gate,inputs.beta,
-            inputs.qkv,convolution,recurrent,fused.mixer.convolution,fused.mixer.recurrent,
-            retained,transposed,tiled),"fused GDN replay did not accept strided retained inputs");
-        const auto exact=[](const auto& a,const auto& b) {
-            auto x=a.cpu().contiguous(),y=b.cpu().contiguous();
-            return x.nbytes()==y.nbytes() && std::memcmp(x.data_ptr(),y.data_ptr(),x.nbytes())==0;
-        };
-        check(exact(reference.mixer.convolution,reused.mixer.convolution),
-            "reused recurrent inputs changed convolution rollback");
-        check(exact(reference.mixer.recurrent,reused.mixer.recurrent),
-            "reused recurrent inputs changed GDN rollback");
-        const bool same_convolution=exact(reference.mixer.convolution,fused.mixer.convolution);
-        bool same_recurrent=exact(reference.mixer.recurrent,fused.mixer.recurrent);
-        if(!same_recurrent) {
-            auto a=reference.mixer.recurrent.cpu().contiguous(),b=fused.mixer.recurrent.cpu().contiguous();
-            double error=0,norm=0,max_error=0;
-            for(int64_t i=0;i<a.numel();++i) {
-                const double d=double(a.data_ptr<float>()[i])-b.data_ptr<float>()[i];
-                error+=d*d;norm+=double(a.data_ptr<float>()[i])*a.data_ptr<float>()[i];
-                max_error=std::max(max_error,std::abs(d));
-            }
-            const double relative=std::sqrt(error/std::max(norm,1e-30));
-            largest_fused_relative_error=std::max(largest_fused_relative_error,relative);
-            // The state-only kernel explicitly contracts the rank-one update;
-            // existing readout kernels can contract either product instead.
-            same_recurrent=std::isfinite(relative) && relative<=1e-6 && max_error<=1e-6;
-            if(!same_recurrent)std::cerr<<"GDN state replay relative="<<relative<<" max="<<max_error<<'\n';
-        }
-        check(same_convolution && same_recurrent,
-            "fused GDN state replay differs from raw convolution/recurrent replay");
-        check(conv_address==fused.mixer.convolution.data_ptr() && state_address==fused.mixer.recurrent.data_ptr(),
-            "fused GDN replay replaced graph state storage");
-        auto alias_state=recurrent.clone(),alias_conv=::tyloi::cuda::empty_like(convolution);
-        check(try_gdn_replay_state_cuda(inputs.normalized_k,inputs.convolved_v,inputs.gate,inputs.beta,
-            inputs.qkv,convolution,alias_state,alias_conv,alias_state,
-            retained,transposed,tiled),"in-place retained GDN commit rejected a safe column alias");
-        check(exact(alias_state,fused.mixer.recurrent) && exact(alias_conv,fused.mixer.convolution),
-            "in-place retained GDN commit differs from independent-output replay");
-        if (batch==2 && retained==1) {
-            const auto prefix=::tyloi::cuda::tensor(std::vector<int64_t>{0,tokens-1},convolution.options().dtype(::tyloi::kInt64));
-            auto outputs=::tyloi::cuda::empty_like(convolution),states=::tyloi::cuda::empty_like(recurrent);
-            check(try_gdn_replay_state_cuda(inputs.normalized_k,inputs.convolved_v,inputs.gate,inputs.beta,
-                inputs.qkv,convolution,recurrent,outputs,states,tokens,transposed,tiled,prefix),
-                "GDN replay rejected different retained lengths in one batch");
-            auto expected_conv=::tyloi::cuda::empty_like(convolution.narrow(0,1,1));
-            auto expected_state=::tyloi::cuda::empty_like(recurrent.narrow(0,1,1));
-            check(try_gdn_replay_state_cuda(inputs.normalized_k.narrow(0,1,1),inputs.convolved_v.narrow(0,1,1),
-                inputs.gate.narrow(0,1,1),inputs.beta.narrow(0,1,1),inputs.qkv.narrow(0,1,1),
-                convolution.narrow(0,1,1),recurrent.narrow(0,1,1),expected_conv,expected_state,tokens-1,
-                transposed,tiled),
-                "GDN single-lane replay rejected the reference prefix");
-            check(exact(outputs.narrow(0,0,1),convolution.narrow(0,0,1)) &&
-                exact(states.narrow(0,0,1),recurrent.narrow(0,0,1)) &&
-                exact(outputs.narrow(0,1,1),expected_conv) && exact(states.narrow(0,1,1),expected_state),
-                "GDN batch retention changed the paused lane or the accepted prefix");
-        }
-        ++cases;
-    }
-    std::cout<<"Retained Q/K/V and fused GDN rollback: "<<cases
-        <<" cases PASS, largest fused state relative error="<<largest_fused_relative_error<<'\n';
-}
-
-static void check_retained_recurrent_storage() {
+static void check_kv_memory(TestExecution& execution) {
     namespace tb=tyloi::cuda;
-    const auto options=tyloi::TensorOptions().device(tyloi::kCUDA).dtype(tyloi::kFloat32);
-    qwen4_exp::GdnWeights weights;
-    weights.norm=tb::ones({32},options);
-    qwen4_exp::Gdn gdn(std::move(weights),1,1,32,4,1e-6,true);
-    auto state=gdn.graph_state();
-    *state[0]=tb::full({1,3,96},2.0,options);
-    *state[1]=tb::full({1,1,32,32},3.0,options);
-    const auto conv=state[0]->clone(),recurrent=state[1]->clone();
-    const auto* conv_address=state[0]->data_ptr();
-    const auto* recurrent_address=state[1]->data_ptr();
-    gdn.reset(true);
-    check(state[0]->sum().item<float>()==0 && state[1]->sum().item<float>()==0,
-        "retained GDN storage leaked the previous request state");
-    gdn.restore_session(conv,recurrent,true);
-    check(state[0]->data_ptr()==conv_address && state[1]->data_ptr()==recurrent_address,
-        "prefix restoration invalidated captured GDN pointers");
-    check(state[0]->sum().item<float>()==576 && state[1]->sum().item<float>()==3072,
-        "prefix restoration lost GDN state values");
-    gdn.reset();
-    check(!state[0]->defined() && !state[1]->defined(),"explicit reset retained GDN storage");
-}
-
-static void check_kv_memory() {
-    namespace tb=tyloi::cuda;
-    auto options=tyloi::TensorOptions().device(tyloi::kCUDA).dtype(tyloi::kFloat16);
-    KvMemoryOptions config;config.dynamic=true;
+    const auto options=tyloi::TensorOptions().device(tyloi::kCUDA).dtype(tyloi::kFloat16);
+    engine::KvOptions config;config.dynamic=true;
     KvMemoryManager manager(config);
-    auto allocation=manager.add(32768,2,128,128,16,4,options);
-    manager.finalize();
+    // The arena receives encoded row width, including both affine records.
+    auto allocation=manager.add(32768,2,128,128,16+2,4,options);
+    manager.finalize(execution.weights);
     check(allocation->index.scalar_type()==::tyloi::kInt16 && allocation->pooled.scalar_type()==::tyloi::kInt16 &&
         allocation->index.size(-1)==18 && allocation->pooled.size(-1)==18,
         "QSA Indexer allocation lost INT16 affine scale/zero records");
     const auto bytes=allocation->gpu_bytes();
-    auto* address=allocation->keys.data_ptr();
+    auto* address=allocation->keys.dense().data_ptr();
     auto prefix=tb::full({1,2,16,128},3.0,options);
-    allocation->keys.narrow(2,0,16).copy_(prefix);
+    allocation->keys.dense().narrow(2,0,16).copy_(prefix);
     manager.ensure(24576);
-    check(allocation->keys.data_ptr()==address,"dynamic KV moved its virtual address");
+    check(allocation->keys.dense().data_ptr()==address,"dynamic KV moved its virtual address");
     check(allocation->gpu_bytes()>bytes,"dynamic KV failed to map growth pages");
-    auto host=allocation->keys.narrow(2,0,16).to(tyloi::kCPU,tyloi::kFloat32).contiguous();
+    auto host=allocation->keys.dense().narrow(2,0,16).to(tyloi::kCPU,tyloi::kFloat32).contiguous();
     for(int i=0;i<host.numel();++i)check(host.data_ptr<float>()[i]==3.0f,"dynamic KV growth corrupted existing values");
     // Allocation admission must fail before creating any SSD fallback.
-    KvMemoryOptions constrained;constrained.gpu_limit=8192;constrained.ram_limit_set=true;constrained.ram_limit=0;
+    engine::KvOptions constrained;constrained.gpu_limit=8192;constrained.ram_limit_set=true;constrained.ram_limit=0;
     KvMemoryManager rejected(constrained);
     auto pending=rejected.add(128,1,32,32,32,2,options);
     bool failed=false;
-    try {rejected.finalize();} catch(const std::runtime_error& e) {
+    try {rejected.finalize(execution.weights);} catch(const std::runtime_error& e) {
         failed=std::string(e.what()).find("kv_memory_insufficient:")==0;
     }
     check(failed && !pending->ready,"automatic KV silently exceeded RAM/VRAM capacity");
@@ -1243,7 +559,7 @@ static void check_kv_memory() {
     // A small resident window deliberately overflows the selected-row union.
     // Both GPU hits and direct RAM reads must agree with a GPU-only oracle.
     for(int width:{32,256})for(double bits:{0.,2.5,4.}) {
-        KvMemoryOptions automatic;automatic.auto_stream_threshold=128;automatic.resident_cells=4;
+        engine::KvOptions automatic;automatic.auto_stream_threshold=128;automatic.resident_cells=4;
         automatic.ram_limit_set=true;automatic.ram_limit=1<<20;
         KvMemoryManager tiered(automatic);
         const auto floating=options.dtype(tyloi::kFloat32);
@@ -1251,15 +567,15 @@ static void check_kv_memory() {
         const int key_width=bits?cuda_kv_packed_width(width,key_bits):width;
         const int value_width=bits?cuda_kv_packed_width(width,value_bits):width;
         auto memory=tiered.add(128,1,key_width,value_width,8,4,options.dtype(bits?tyloi::kInt32:tyloi::kFloat16));
-        tiered.finalize();
+        tiered.finalize(execution.weights);
         check(memory->host && memory->hot.defined() && !memory->offload,
             "automatic RAM KV did not keep a graph-compatible resident window");
-        check(memory->ram_bytes()==memory->raw_bytes() && memory->gpu_bytes()<memory->raw_bytes()+memory->index_bytes()+4096,
+        check(memory->ram_bytes()==memory->layout.raw_bytes() && memory->gpu_bytes()<memory->layout.raw_bytes()+memory->layout.index_bytes()+4096,
             "automatic RAM KV incorrectly charged the full raw cache to VRAM");
         auto raw=tb::arange(128*width,floating).remainder(23).reshape({1,1,128,width})/23.;
         auto encoded_keys=bits?cuda_kv_encode(raw,key_bits,false):raw.to(tyloi::kFloat16);
         auto encoded_values=bits?cuda_kv_encode(raw*.5,value_bits,true):(raw*.5).to(tyloi::kFloat16);
-        memory->keys.copy_(encoded_keys);memory->values.copy_(encoded_values);
+        memory->keys.dense().copy_(encoded_keys);memory->values.dense().copy_(encoded_values);
         auto query=tb::full({1,2,2,width},.125,floating);
         auto selected=tb::tensor(std::vector<int32_t>{1,2,3,4,127,2,1,5,6,126},options.dtype(tyloi::kInt32)).reshape({1,2,5});
         const auto check_published=[&](const std::vector<int>& rows) {
@@ -1267,8 +583,8 @@ static void check_kv_memory() {
             const auto slots=memory->hot.slot_ids.cpu().contiguous();
             for(int row:rows)check(tags.data_ptr<int32_t>()[row]>=0,
                 "published KV row was not resident");
-            for(const auto& pair:{std::pair{memory->keys,memory->hot.keys},
-                                  std::pair{memory->values,memory->hot.values}}) {
+            for(const auto& pair:{std::pair{memory->keys.dense(),memory->hot.keys},
+                                  std::pair{memory->values.dense(),memory->hot.values}}) {
                 const auto raw=pair.first.cpu().contiguous(),hot=pair.second.cpu().contiguous();
                 const auto bytes=raw.size(3)*raw.element_size();
                 for(int row=0;row<128;++row) {
@@ -1281,68 +597,68 @@ static void check_kv_memory() {
                 }
             }
         };
-        memory->hot.publish(memory->keys,memory->values,tb::arange(4,options.dtype(tyloi::kInt64)));
+        memory->hot.publish(memory->keys.dense(),memory->values.dense(),tb::arange(4,options.dtype(tyloi::kInt64)));
         check_published({0,1,2,3});
         auto prefix=tb::tensor(std::vector<int32_t>{0,1,2,3},options.dtype(tyloi::kInt32)).reshape({1,1,4});
-        memory->hot.prepare(memory->keys,memory->values,prefix,
+        memory->hot.prepare(memory->keys.dense(),memory->values.dense(),prefix,
             tb::tensor(std::vector<int64_t>{3},options.dtype(tyloi::kInt64)),128,true);
         check(memory->hot.control.cpu().contiguous().data_ptr<int64_t>()[2]==0,
             "resident short prefix still queued RAM reads");
         // One append larger than the cache must retain the final window.
-        memory->hot.publish(memory->keys,memory->values,tb::arange(10,options.dtype(tyloi::kInt64)));
+        memory->hot.publish(memory->keys.dense(),memory->values.dense(),tb::arange(10,options.dtype(tyloi::kInt64)));
         check_published({6,7,8,9});
         const auto wrapped=memory->hot.mapping.cpu().contiguous();
         for(int row=0;row<6;++row)check(wrapped.data_ptr<int32_t>()[row]<0,
             "wrapped KV append retained an overwritten row tag");
         const auto compare=[&] {
-            auto key=memory->keys.clone(),value=memory->values.clone();
-            memory->hot.prepare(memory->keys,memory->values,selected);
-            auto expected=bits?cuda_kv_attention(query,key,value,KvQuantization{double(bits)},selected):
+            auto key=memory->keys.dense().clone(),value=memory->values.dense().clone();
+            memory->hot.prepare(memory->keys.dense(),memory->values.dense(),selected);
+            auto expected=bits?cuda_kv_attention(query,key,value,state::KvQuantization{double(bits)},selected):
                 mfq_qwen4_exp::sparse_gqa_attention(query,key,value,selected);
-            auto actual=bits?cuda_kv_attention(query,memory->keys,memory->values,KvQuantization{double(bits)},selected,
+            auto actual=bits?cuda_kv_attention(query,memory->keys.dense(),memory->values.dense(),state::KvQuantization{double(bits)},selected,
                 {},0,{},0,{},{},0,memory->hot.view()):
-                mfq_qwen4_exp::sparse_gqa_attention(query,memory->keys,memory->values,selected,memory->hot.view());
+                mfq_qwen4_exp::sparse_gqa_attention(query,memory->keys.dense(),memory->values.dense(),selected,memory->hot.view());
             auto a=actual.cpu().contiguous(),e=expected.cpu().contiguous();
             for(int64_t i=0;i<a.numel();++i)check(std::abs(a.data_ptr<float>()[i]-e.data_ptr<float>()[i])<1e-5,
                 "resident/RAM selected attention changed the GPU-only result");
         };
         compare();compare();
-        memory->hot.prepare(memory->keys,memory->values,
+        memory->hot.prepare(memory->keys.dense(),memory->values.dense(),
             tb::tensor(std::vector<int32_t>{1},options.dtype(tyloi::kInt32)).reshape({1,1,1}));
         check(memory->hot.mapping.cpu().contiguous().data_ptr<int32_t>()[1]>=0,
             "KV overwrite test did not begin with a resident old row");
         auto replacement=tb::full({1,1,1,width},.875,floating);
-        memory->keys.narrow(2,1,1).copy_(bits?cuda_kv_encode(replacement,key_bits,false):replacement.to(tyloi::kFloat16));
-        memory->values.narrow(2,1,1).copy_(bits?cuda_kv_encode(replacement,value_bits,true):replacement.to(tyloi::kFloat16));
-        memory->hot.publish(memory->keys,memory->values,
+        memory->keys.dense().narrow(2,1,1).copy_(bits?cuda_kv_encode(replacement,key_bits,false):replacement.to(tyloi::kFloat16));
+        memory->values.dense().narrow(2,1,1).copy_(bits?cuda_kv_encode(replacement,value_bits,true):replacement.to(tyloi::kFloat16));
+        memory->hot.publish(memory->keys.dense(),memory->values.dense(),
             tb::tensor(std::vector<int64_t>{1},options.dtype(tyloi::kInt64)));
         check_published({1});
         // Rewind below the hot-window boundary after a long-prefix lookup.
-        memory->hot.publish(memory->keys,memory->values,tb::arange(2,options.dtype(tyloi::kInt64)));
+        memory->hot.publish(memory->keys.dense(),memory->values.dense(),tb::arange(2,options.dtype(tyloi::kInt64)));
         check_published({0,1});
         compare();memory->hot.reset();compare();
         auto counters=memory->hot.control.cpu().contiguous();
         check(counters.data_ptr<int64_t>()[4]>0 && counters.data_ptr<int64_t>()[5]>0,
             "resident KV test failed to exercise cold fills and bounded overflow");
     }
-    KvMemoryOptions no_ram;no_ram.auto_stream_threshold=128;no_ram.resident_cells=4;
+    engine::KvOptions no_ram;no_ram.auto_stream_threshold=128;no_ram.resident_cells=4;
     no_ram.ram_limit_set=true;no_ram.ram_limit=0;
     KvMemoryManager gpu_only(no_ram);
-    auto resident=gpu_only.add(128,1,32,32,8,4,options);gpu_only.finalize();
+    auto resident=gpu_only.add(128,1,32,32,8,4,options);gpu_only.finalize(execution.weights);
     check(!resident->host && !resident->hot.defined(),"automatic KV ignored an unavailable RAM budget");
 }
 
-static void check_exclusive_kv() {
+static void check_exclusive_kv(TestExecution& execution) {
     namespace tb=tyloi::cuda;
     const auto options=tyloi::TensorOptions().device(tyloi::kCUDA);
     for(int width:{32,256})for(double bits:{0.,2.5,4.}) {
         const int maximum=128,heads=2,cells=5;
         const int kw=bits?cuda_kv_packed_width(width,int(std::floor(bits))):width;
         const int vw=bits?cuda_kv_packed_width(width,int(std::ceil(bits))):width;
-        KvMemoryOptions policy;policy.budget_policy=true;policy.ram_limit_set=true;policy.ram_limit=1<<20;
+        engine::KvOptions policy;policy.budget_policy=true;policy.ram_limit_set=true;policy.ram_limit=1<<20;
         policy.gpu_budget=(maximum+maximum/4)*(8+2)*2+cells*heads*(kw+vw)*(bits?4:2);
         KvMemoryManager manager(policy);
-        auto memory=manager.add(maximum,heads,kw,vw,8,4,options.dtype(bits?tyloi::kInt32:tyloi::kFloat16));manager.finalize();
+        auto memory=manager.add(maximum,heads,kw,vw,8+2,4,options.dtype(bits?tyloi::kInt32:tyloi::kFloat16));manager.finalize(execution.weights);
         check(memory->hot.exclusive(),"budgeted KV did not use exclusive GPU/RAM tiers");
         check(memory->ram_bytes()==std::size_t(maximum-cells)*heads*(kw+vw)*(bits?4:2),"RAM KV duplicated GPU capacity");
         auto raw=tb::arange(heads*maximum*width,options.dtype(tyloi::kFloat32)).remainder(29).reshape({1,heads,maximum,width})/29.;
@@ -1354,10 +670,10 @@ static void check_exclusive_kv() {
         auto selected=tb::tensor(std::vector<int32_t>{1,2,3,4,127,2,1,5,6,126},options.dtype(tyloi::kInt32)).reshape({1,2,5});
         auto query=tb::full({1,4,2,width},.125,options.dtype(tyloi::kFloat32));
         const auto compare=[&] {
-            memory->hot.prepare(memory->keys,memory->values,selected);
-            auto expected=bits?cuda_kv_attention(query,k,v,KvQuantization{bits},selected):mfq_qwen4_exp::sparse_gqa_attention(query,k,v,selected);
-            auto actual=bits?cuda_kv_attention(query,memory->keys,memory->values,KvQuantization{bits},selected,{},0,{},0,{},{},0,memory->hot.view()):
-                mfq_qwen4_exp::sparse_gqa_attention(query,memory->keys,memory->values,selected,memory->hot.view());
+            memory->hot.prepare(memory->keys.dense(),memory->values.dense(),selected);
+            auto expected=bits?cuda_kv_attention(query,k,v,state::KvQuantization{bits},selected):mfq_qwen4_exp::sparse_gqa_attention(query,k,v,selected);
+            auto actual=bits?cuda_kv_attention(query,memory->keys.dense(),memory->values.dense(),state::KvQuantization{bits},selected,{},0,{},0,{},{},0,memory->hot.view()):
+                mfq_qwen4_exp::sparse_gqa_attention(query,memory->keys.dense(),memory->values.dense(),selected,memory->hot.view());
             auto a=actual.cpu().contiguous(),e=expected.cpu().contiguous();
             for(int64_t i=0;i<a.numel();++i)check(std::abs(a.data_ptr<float>()[i]-e.data_ptr<float>()[i])<1e-5,"exclusive KV attention differs from GPU-only oracle");
             auto saved=memory->hot.gather(maximum);
@@ -1380,7 +696,8 @@ static void check_exclusive_kv() {
 static void check_decode_kv_append() {
     namespace tb=tyloi::cuda;
     auto stream=mfq_get_stream_from_pool();MfqCudaStreamGuard guard(stream);
-    auto context=default_context();context->begin_graph_pool(stream.stream());
+    auto context=default_context();
+    const auto pool=GraphPoolLease::acquire(context,stream.stream());
     constexpr int maximum=96,cells=32,heads=2,width=32,iw=8;
     const auto options=tyloi::TensorOptions().device(tyloi::kCUDA);
     for(auto type:{tyloi::kFloat16,tyloi::kFloat32,tyloi::kInt32})for(auto index_type:{tyloi::kFloat16,tyloi::kFloat32})
@@ -1426,17 +743,16 @@ static void check_decode_kv_append() {
         auto index=raw.narrow(1,0,6).contiguous();
         auto source_k=k.to(type).contiguous(),source_v=v.to(type).contiguous();
         DecodeWindow window(mfq_current_cuda_stream(),false);
-        window.capture([&] {
+        capture_window(window, [&] {
             check(hot.append_decode(key,value,pos,index,stored,true),"captured KV append rejected");
             hot.prepare(source_k,source_v,pos.reshape({1,1,6}),pos,6,true,true);
-        },[]{},[]{});
+        });
         for(int start:{0,90,31,12,60,1}) {
             pos.copy_(positions.narrow(0,start,6));key.copy_(k.narrow(2,start,6));
             value.copy_(v.narrow(2,start,6));index.copy_(raw.narrow(1,start,6));
             window.run();compare();
         }
     }
-    context->end_graph_pool(stream.stream());
 }
 
 static void check_kv_expert_loan() {
@@ -1461,16 +777,6 @@ static void check_kv_expert_loan() {
     check(loan.bytes()==0 && !loan.copy({0,1,2},source.data_ptr(),destination.data_ptr(),source.nbytes(),copy.get(),hit),"KV growth did not reclaim expert pages");
     auto result=destination.cpu().contiguous();
     for(int64_t i=0;i<result.numel();++i)check(result.data_ptr<uint8_t>()[i]==73,"KV reclamation raced an expert transfer");
-    KvOffloadConfig config;config.preallocate=true;config.ssd_enabled=false;
-    config.buffer_bytes=256<<10;config.gpu_budget_bytes=(512<<10)+config.buffer_bytes;
-    KvOffloadStore store(config);auto shared=std::make_shared<KvExpertLoan>();store.set_expert_loan(shared);
-    check(shared->copy({1,1,2},source.data_ptr(),destination.data_ptr(),source.nbytes(),copy.get(),hit),"streamed KV arena did not lend unused storage");
-    check(store.expert_loan_bytes()==source.nbytes(),"streamed KV loan accounting is incorrect");
-    auto rows=tb::full({128,512},7,options.dtype(tyloi::kFloat16));auto block=store.write(rows);
-    check(store.expert_loan_bytes()==0,"streamed KV growth did not reclaim its expert pages");
-    auto recovered=store.read(block).to(tyloi::kCPU,tyloi::kFloat32).contiguous();
-    for(int64_t i=0;i<recovered.numel();++i)check(recovered.data_ptr<float>()[i]==7,"streamed KV overwrote a live expert transfer");
-
     KvExpertLoan retired;auto retirement_arena=tb::zeros({512<<10},options);
     retired.add(retirement_arena,128,4096,true);
     for(const auto key:{KvExpertLoan::Key{1,2,0},{1,2,1},{2,2,0},{1,3,0}})
@@ -1742,7 +1048,7 @@ static void check_graph_workspace_reuse() {
     namespace tb=tyloi::cuda;
     auto context=default_context();const auto stream=mfq_current_cuda_stream();
     const auto before=context->memory_stats().allocated;
-    context->begin_graph_pool(stream);
+    auto pool=GraphPoolLease::acquire(context,stream);
     DenseTensor retained;
     {
         GraphWarmupScope warmup(context,stream);
@@ -1752,76 +1058,11 @@ static void check_graph_workspace_reuse() {
         check(retained.data_ptr()==address,"smaller graph shape did not reuse available scratch");
         retained.fill_(7);
     }
-    context->end_graph_pool(stream);
+    pool.reset();
     check(context->memory_stats().allocated==before+65536,"retained graph block lost its allocation capacity");
     check(retained.cpu().data_ptr<uint8_t>()[49151]==7,"retired graph pool invalidated a live tensor");
     retained={};context->reclaim_idle_memory();
     check(context->memory_stats().allocated==before,"oversized graph block was not fully released");
-}
-
-static void check_streamed_graph_segments() {
-    namespace tb=tyloi::cuda;
-    auto context=default_context();const auto stream=mfq_current_cuda_stream();
-    context->begin_graph_pool(stream);
-    {
-        auto input=tb::ones({16},tyloi::TensorOptions().device(tyloi::kCUDA).dtype(tyloi::kFloat32));
-        auto first=tb::empty_like(input),second=tb::empty_like(input),output=tb::empty_like(input);
-        int calls=0;bool fail=false;
-        DecodeWindow window(stream);
-        window.capture([&] {
-            first.copy_(input*2);
-            window.host_barrier([&] {
-                ++calls;
-                check(first.cpu().data_ptr<float>()[0]==input.cpu().data_ptr<float>()[0]*2,"host I/O ran before its GPU producer");
-                if(fail)throw std::runtime_error("injected KV read failure");
-                first.copy_(first+3);
-            });
-            second.copy_(first*4);
-            window.host_barrier([&] {++calls;second.copy_(second+5);});
-            output.copy_(second*6);
-        },[]{});
-        check(calls==0 && window.segments()==3,"capture executed host I/O or lost a boundary");
-        for(int i=1;i<=3;++i) {
-            input.fill_(i);window.run();
-            auto host=output.cpu();
-            for(int j=0;j<16;++j)check(host.data_ptr<float>()[j]==((i*2+3)*4+5)*6,"segmented graph replay changed its data dependency");
-        }
-        check(calls==6,"host I/O was duplicated during replay");
-        fail=true;bool caught=false;
-        try {window.run();} catch(const std::runtime_error& error) {caught=std::string(error.what())=="injected KV read failure";}
-        check(caught && calls==7,"failed I/O ran a dependent segment");
-    }
-    context->end_graph_pool(stream);
-    for(const auto dtype:{tyloi::kFloat16,tyloi::kInt32})for(bool preallocate_ram:{false,true}) {
-        KvOffloadConfig config;config.preallocate=true;config.ram_preallocated=preallocate_ram;
-        config.buffer_bytes=4096;config.gpu_budget_bytes=6144;config.ram_budget_bytes=1024;
-        config.directory=(std::filesystem::current_path()/"streamed-kv-test").string();
-        auto store=std::make_shared<KvOffloadStore>(config);KvOffloadSequence sequence(store,128,2,dtype);
-        auto source=tb::arange(64*128,tyloi::TensorOptions().device(tyloi::kCUDA).dtype(tyloi::kInt64)).remainder(997).to(dtype).reshape({64,128});
-        sequence.append(source);
-        for(int planar:{0,32}) {
-            auto workspace=sequence.gather_workspace(16,2,planar);
-            for(int pass=0;pass<2;++pass) {
-                std::vector<int64_t> selected{63,0,7,62,12,0,61};
-                if(pass)std::reverse(selected.begin(),selected.end());
-                sequence.gather_into(selected,*workspace);
-                DenseTensor actual;
-                if(planar) {
-                    auto flat=workspace->rows.reshape({-1});
-                    auto keys=flat.narrow(0,0,16*64).reshape({2,16,32}).permute({1,0,2}).reshape({16,64});
-                    auto values=flat.narrow(0,16*64,16*64).reshape({2,16,32}).permute({1,0,2}).reshape({16,64});
-                    actual=tb::cat({keys,values},1).narrow(0,0,selected.size());
-                } else actual=workspace->rows.narrow(0,0,selected.size());
-                auto expected=source.index_select(0,tb::tensor(selected).to(tyloi::kCUDA)).cpu().contiguous();
-                auto host=actual.cpu().contiguous();
-                check(host.nbytes()==expected.nbytes() && !std::memcmp(host.data_ptr(),expected.data_ptr(),host.nbytes()),"fixed KV gather changed RAM/SSD/GPU rows");
-            }
-        }
-        double reads=0,hits=0;for(const auto& [name,value]:store->metrics()) {
-            if(name=="qsa_kv_ssd_reads")reads=value;if(name=="qsa_kv_gpu_hits")hits=value;
-        }
-        check(reads>0 && hits>0,"streamed gather test missed cold or hot rows");
-    }
 }
 
 void check_gelu_approximations() {
@@ -1870,70 +1111,115 @@ using namespace tyloi;
     }
 }
 
+static void check_streamed_graph_segments() {
+    auto input = cuda::ones({16}, TensorOptions{}.device(kCUDA).dtype(kFloat32));
+    auto first = cuda::empty_like(input), second = cuda::empty_like(input), output = cuda::empty_like(input);
+    int calls = 0;
+    bool fail = false;
+    DecodeWindow window(mfq_current_cuda_stream());
+    capture_window(window, [&] {
+        first.copy_(input * 2);
+        window.host_barrier([&] {
+            ++calls;
+            check(first.cpu().data_ptr<float>()[0] == input.cpu().data_ptr<float>()[0] * 2,
+                "host I/O ran before its GPU producer");
+            if (fail) throw std::runtime_error("injected KV read failure");
+            first.copy_(first + 3);
+        });
+        second.copy_(first * 4);
+        window.host_barrier([&] { ++calls; second.copy_(second + 5); });
+        output.copy_(second * 6);
+    });
+    check(calls == 0 && window.segments() == 3, "capture executed host I/O or lost a boundary");
+    for (int value : {1, 2, 3}) {
+        input.fill_(value);
+        window.run();
+        const auto host = output.cpu();
+        for (int j = 0; j < 16; ++j)
+            check(host.data_ptr<float>()[j] == ((value * 2 + 3) * 4 + 5) * 6,
+                "segmented graph replay changed its data dependency");
+    }
+    check(calls == 6, "host I/O was duplicated during replay");
+    fail = true;
+    bool caught = false;
+    try { window.run(); }
+    catch (const std::runtime_error& error) { caught = std::string_view(error.what()) == "injected KV read failure"; }
+    check(caught && calls == 7, "failed I/O ran a dependent segment");
+}
+
+static void check_streamed_kv_gather(TestExecution& execution) {
+    namespace tb = tyloi::cuda;
+    using namespace tyloi::state;
+    for(const auto dtype:{tyloi::kFloat16,tyloi::kInt32})for(bool preallocate_ram:{false,true}) {
+        KvOffloadConfig config;config.preallocate=true;config.ram_preallocated=preallocate_ram;
+        config.buffer_bytes=4096;config.gpu_budget_bytes=6144;config.ram_budget_bytes=1024;
+        config.directory=(std::filesystem::current_path()/"streamed-kv-test").string();
+        auto store=std::make_shared<KvOffloadStore>(config, &execution.executor);KvOffloadSequence sequence(store,128,2,dtype);
+        auto source=tb::arange(64*128,tyloi::TensorOptions().device(tyloi::kCUDA).dtype(tyloi::kInt64)).remainder(997).to(dtype).reshape({64,128});
+        sequence.append(source);
+        for(int planar:{0,32}) {
+            auto workspace=sequence.gather_workspace(16,2,planar);
+            for(int pass=0;pass<2;++pass) {
+                std::vector<int64_t> selected{63,0,7,62,12,0,61};
+                if(pass)std::reverse(selected.begin(),selected.end());
+                sequence.gather_into(selected,*workspace);
+                DenseTensor actual;
+                if(planar) {
+                    auto flat=workspace->rows.dense().reshape({-1});
+                    auto keys=flat.narrow(0,0,16*64).reshape({2,16,32}).permute({1,0,2}).reshape({16,64});
+                    auto values=flat.narrow(0,16*64,16*64).reshape({2,16,32}).permute({1,0,2}).reshape({16,64});
+                    actual=tb::cat({keys,values},1).narrow(0,0,selected.size());
+                } else actual=workspace->rows.dense().narrow(0,0,selected.size());
+                auto expected=source.index_select(0,tb::tensor(selected).to(tyloi::kCUDA)).cpu().contiguous();
+                auto host=actual.cpu().contiguous();
+                check(host.nbytes()==expected.nbytes() && !std::memcmp(host.data_ptr(),expected.data_ptr(),host.nbytes()),"fixed KV gather changed RAM/SSD/GPU rows");
+            }
+        }
+        double reads=0,hits=0;for(const auto& [name,value]:store->metrics()) {
+            if(name=="qsa_kv_ssd_reads")reads=value;if(name=="qsa_kv_gpu_hits")hits=value;
+        }
+        check(reads>0 && hits>0,"streamed gather test missed cold or hot rows");
+    }
+}
+
 #include "kv_cache_bench.h"
+#include "kv_speculative_lru_test.h"
 #include "mapped_copy_bench.h"
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-#include "mfe_prepare_bench.h"
-#endif
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-#include "mfe_transfer_bench.h"
-#endif
 #include "sampling_bench.h"
 #include "transfer_copy_bench.h"
-#include "kv_speculative_lru_test.h"
+
 int main(int argc, char** argv) try {
     int devices = 0;
     if (cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0) return 77;
-    check_memory_topology();
-    if (argc == 2 && std::string(argv[1]) == "--attention-prefix-check") {
-        check_attention_logical_prefix(); return 0;
+    TestExecution execution;
+    if (argc == 2) {
+        const std::string_view option(argv[1]);
+        if (option == "--attention-prefix-check") check_attention_logical_prefix();
+        else if (option == "--tq-tp-check") check_tq_parallel(execution, devices);
+        else if (option == "--kv-expert-loan-check") { check_kv_expert_loan(); check_kv_projection_loan(); check_reused_projection_observer(); }
+        else if (option == "--kv-speculative-lru-check") check_kv_speculative_lru();
+        else if (option == "--kv-speculative-lru-bench") benchmark_kv_speculative_lru();
+        else if (option == "--kv-cache-bench") benchmark_decode_kv_cache();
+        else if (option == "--route-export-bench") benchmark_route_export();
+        else if (option == "--kv-append-check") { check_exclusive_kv(execution); check_decode_kv_append(); }
+        else if (option == "--workspace-loan-check") { check_workspace_loan(); check_graph_workspace_reuse(); }
+        else if (option == "--sampling-bench") benchmark_sampling_keys();
+        else if (option == "--conditional-compact-sampling-check") check_conditional_compact_sampling();
+        else if (option == "--sampling-fallback-check") check_sampling_fallback();
+        else if (option == "--sampling-check") benchmark_sampling_keys(false);
+        else if (option == "--transfer-copy-bench") benchmark_transfer_copy();
+        else if (option == "--transfer-copy-check") benchmark_transfer_copy(false);
+        else if (option == "--mapped-copy-bench") benchmark_mapped_copy();
+        else if (option == "--mapped-copy-check") benchmark_mapped_copy(false);
+        else if (option == "--mapped-copy-pcie-bench") benchmark_mapped_copy(true, true);
+        else throw std::invalid_argument("unknown CUDA runtime state check");
+        return 0;
     }
-    if(argc==2 && std::string(argv[1])=="--tq-tp-check") {check_tq_parallel();return 0;}
-    if(argc==2 && std::string(argv[1])=="--workspace-loan-check") {
-        check_workspace_loan();check_graph_workspace_reuse();
-        std::cout<<"CUDA workspace loan ranges and graph reuse checks passed\n";return 0;
-    }
-    if(argc==2 && std::string(argv[1])=="--kv-expert-loan-check") {
-        const auto context=default_context();check_kv_expert_loan();check_kv_projection_loan();check_reused_projection_observer();return 0;
-    }
-    if(argc==2 && std::string(argv[1])=="--kv-speculative-lru-check") {
-        const auto context=default_context();check_kv_speculative_lru();return 0;
-    }
-    if(argc==2 && std::string(argv[1])=="--kv-speculative-lru-bench") {
-        const auto context=default_context();benchmark_kv_speculative_lru();return 0;
-    }
-    if(argc==2 && std::string(argv[1])=="--gdn-prefix-check") {check_speculative_recurrent_input_reuse();return 0;}
-    if(argc==2 && std::string(argv[1])=="--sampling-bench") {benchmark_sampling_keys();return 0;}
-    if(argc==2 && std::string(argv[1])=="--conditional-compact-sampling-check") {check_conditional_compact_sampling();return 0;}
-    if(argc==2 && std::string(argv[1])=="--sampling-fallback-check") {check_sampling_fallback();return 0;}
-    if(argc==2 && std::string(argv[1])=="--sampling-check") {benchmark_sampling_keys(false);return 0;}
-    if(argc==2 && std::string(argv[1])=="--transfer-copy-bench") {benchmark_transfer_copy();return 0;}
-    if(argc==2 && std::string(argv[1])=="--transfer-copy-check") {benchmark_transfer_copy(false);return 0;}
-    if(argc==2 && std::string(argv[1])=="--kv-cache-bench") {benchmark_decode_kv_cache();return 0;}
-    if(argc==2 && std::string(argv[1])=="--route-export-bench") {benchmark_route_export();return 0;}
-    if(argc==2 && std::string(argv[1])=="--mapped-copy-bench") {benchmark_mapped_copy();return 0;}
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    if(argc==2 && std::string(argv[1])=="--mfe-prepare-bench") {benchmark_mfe_prepare();return 0;}
-#endif
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    if(argc==2 && std::string(argv[1])=="--mfe-prepare-check") {benchmark_mfe_prepare(false);return 0;}
-#endif
-    if(argc==2 && std::string(argv[1])=="--mapped-copy-check") {benchmark_mapped_copy(false);return 0;}
-    if(argc==2 && std::string(argv[1])=="--mapped-copy-pcie-bench") {benchmark_mapped_copy(true,true);return 0;}
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    if(argc==2 && std::string(argv[1])=="--mfe-transfer-bench") {benchmark_mfe_transfer();return 0;}
-#endif
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    if(argc==2 && std::string(argv[1])=="--mfe-transfer-check") {benchmark_mfe_transfer(false);return 0;}
-#endif
-    if(argc==2 && std::string(argv[1])=="--kv-append-check") {
-        check_exclusive_kv();check_decode_kv_append();
-        std::cout<<"Exclusive short KV/index append and graph replay checks passed\n";return 0;
-    }
+    check(argc == 1, "usage: mfq-cuda-engine-state-test [check]");
     check_dma_copy_buckets();
     check_workspace_loan();
-    check_kv_memory();
-    check_exclusive_kv();
+    check_kv_memory(execution);
+    check_exclusive_kv(execution);
     check_decode_kv_append();
     check_kv_expert_loan();
     check_kv_projection_loan();
@@ -1941,32 +1227,13 @@ int main(int argc, char** argv) try {
     check_graph_workspace_reuse();
     check_gelu_approximations();
     check_streamed_graph_segments();
-    check_retained_recurrent_storage();
-    check_speculative_recurrent_input_reuse();
+    check_streamed_kv_gather(execution);
+    check_gemma_composition(execution.device);
+    check_tts_sampling();
+    check_ffn_branches(execution);
     check_attention_logical_prefix();
     check_sampling_storage();
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    check_linear_execution();
-#endif
-    check_graph_warmup_state();
-    check_cached_moe_binding();
-#endif
-    check_gemma_composition();
-    check_tts_sampling();
-    check_ffn_branches();
-    check_tq_parallel();
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    check_mfe_cached_dispatch_geometry();
-#endif
-    {
-        TestExecution execution;
-        check_collective_reset_device();
-        check_paged_tensor_codecs();
-        check_snapshots(execution, false);
-        check_snapshots(execution, true);
-    }
-    if (argc == 3) check_batching(argv[1], argv[2]);
-    else check(argc == 1, "usage: mfq-cuda-runtime-state-test [model tokenizer]");
+    check_tq_parallel(execution, devices);
     std::cout << "CUDA runtime state checks passed\n";
     return 0;
 } catch (const std::exception& error) {

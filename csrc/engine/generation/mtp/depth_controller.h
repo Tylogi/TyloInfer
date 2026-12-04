@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -15,6 +16,7 @@
 #include <limits>
 #include <optional>
 #include <stdexcept>
+#include <string_view>
 #include <vector>
 
 namespace tyloi::engine::mtp {
@@ -34,6 +36,7 @@ public:
           marginal_ms_(marginal_ms > 0.0 ? marginal_ms : 7.0),
           exit_margin_(std::clamp(exit_margin, 1.0, 1.5)),
           acceptance_(static_cast<std::size_t>(maximum_depth_)),
+          block_yields_(blockwise_ ? static_cast<std::size_t>(maximum_depth_ + 1) : 0),
           cycle_ms_(static_cast<std::size_t>(maximum_depth_ + 1)),
           cycle_age_ms_(static_cast<std::size_t>(maximum_depth_ + 1)) {
         if(gradual_warmup && cold_window_ms>0.0 && (!seed || seed->measurement_order_.empty())) {
@@ -85,6 +88,11 @@ public:
         if(gradual_warmup)warmup_.insert(warmup_.end(),periodic_cost_?4:1,0);
         if (seed && !seed->measurement_order_.empty()) {
             width_baseline_ms_=seed->width_baseline_ms_;
+            if (blockwise_ && seed->blockwise_) {
+                yield_epoch_ = seed->yield_epoch_;
+                std::copy_n(seed->block_yields_.begin(),
+                    std::min(block_yields_.size(), seed->block_yields_.size()), block_yields_.begin());
+            }
             for (int position = 0; position < std::min(maximum_depth_, seed->maximum_depth_); ++position)
                 acceptance_[static_cast<std::size_t>(position)] = seed->acceptance_[static_cast<std::size_t>(position)];
             for (int depth = 0; depth <= std::min(maximum_depth_, seed->maximum_depth_); ++depth) {
@@ -110,6 +118,13 @@ public:
                 current_depth_=preferred;
                 cycle_age_ms_[static_cast<std::size_t>(preferred)]=
                     std::numeric_limits<double>::infinity();
+                // A block draft pays for its complete prediction block.
+                // Refresh a competitive wider verification window before a
+                // cold estimate can exclude it for an entire hot response.
+                if (blockwise_) if (const auto wider = best_rival(true)) {
+                    warmup_.push_back(*wider);
+                    cycle_age_ms_[static_cast<std::size_t>(*wider)] = std::numeric_limits<double>::infinity();
+                }
             }
         }
     }
@@ -154,6 +169,12 @@ public:
             const double hit = position < accepted_drafts ? 1.0 : 0.0;
             acceptance_[index] = 0.92 * *acceptance_[index] + 0.08 * hit;
             if (position >= accepted_drafts) break;
+        }
+        if (blockwise_ && used_depth > 0) {
+            auto& yield = block_yields_[static_cast<std::size_t>(used_depth)];
+            const auto weight = 0.92 * yield.weight_at(++yield_epoch_);
+            yield = {(weight * yield.mean + accepted_drafts + 1.0) / (weight + 1.0),
+                weight + 1.0, yield_epoch_};
         }
         cycle_ms = std::max(0.0, cycle_ms);
         if (time_sample) {
@@ -257,6 +278,16 @@ public:
     }
 
 private:
+    struct BlockYield {
+        double mean = 0.0;
+        double weight = 0.0;
+        std::uint64_t epoch = 0;
+
+        double weight_at(std::uint64_t current) const {
+            return weight * std::pow(0.98, static_cast<double>(current - epoch));
+        }
+    };
+
     bool baseline_changed_since_width(int depth) const {
         if(!gradual_warmup_ || !cache_resweep_ || depth<=0 || width_baseline_ms_[depth]<=0.0 ||
                 !cycle_ms_.front() || *cycle_ms_.front()<=0.0)return false;
@@ -374,11 +405,19 @@ private:
             marginal_estimate() * (depth-reference));
     }
 
-    double score(int depth) const {
+    double score(int depth, bool measured_yield = true) const {
         double expected = 1.0, run = 1.0;
         for (int position = 0; position < depth; ++position) {
             run *= conditional_acceptance(position);
             expected += run;
+        }
+        if (measured_yield && blockwise_ && depth > 0) {
+            // Changing a joint draft changes its proposals at earlier positions.
+            // Use the shared acceptance prior only while this width has little evidence.
+            const auto& yield = block_yields_[static_cast<std::size_t>(depth)];
+            const double weight = yield.weight_at(yield_epoch_);
+            constexpr double prior_weight = 4.0;
+            expected = (prior_weight * expected + weight * yield.mean) / (prior_weight + weight);
         }
         return expected / std::max(1.0e-6, time_estimate(depth));
     }
@@ -395,18 +434,20 @@ private:
         return best;
     }
 
-    std::optional<int> best_rival() const {
-        const double current_score = score(current_depth_);
-        if (current_score <= 0.0) return most_stale();
+    std::optional<int> best_rival(bool wider_only = false) const {
+        // A new request can make a previously cold width useful. Compare
+        // against the shared prior for the initial wider-width recheck.
+        const double current_score = score(current_depth_, !wider_only);
+        if (current_score <= 0.0) return wider_only ? std::nullopt : most_stale();
         std::optional<int> rival;
         double rival_score = 0.0;
         const auto consider = [&](int depth) {
             if (depth == current_depth_) return;
-            const double candidate = score(depth);
+            const double candidate = score(depth, !wider_only);
             if (candidate > rival_score) { rival = depth; rival_score = candidate; }
         };
-        for (int depth = 1; depth <= maximum_depth_; ++depth) consider(depth);
-        consider(0);
+        for (int depth = wider_only ? current_depth_ + 1 : 1; depth <= maximum_depth_; ++depth) consider(depth);
+        if (!wider_only) consider(0);
         return rival && rival_score >= current_score / 1.15 ? rival : std::nullopt;
     }
 
@@ -436,6 +477,8 @@ private:
     double milliseconds_since_probe_ = 0.0;
     double milliseconds_since_explore_ = 0.0;
     std::vector<std::optional<double>> acceptance_;
+    std::vector<BlockYield> block_yields_;
+    std::uint64_t yield_epoch_ = 0;
     std::vector<std::optional<double>> cycle_ms_;
     std::vector<std::optional<double>> cycle_age_ms_;
     std::vector<int> warmup_;
@@ -567,6 +610,15 @@ public:
             bool metal_batch_policy=false,int fixed_depth=0,bool blockwise=false,bool periodic_cost=true)
         : state_(state ? *state : local_state_),gradual_warmup_(gradual_warmup),blockwise_(blockwise),
           periodic_cost_(periodic_cost),fixed_depth_(fixed_depth) {
+        if (!fixed_depth_) {
+            if (const auto* configured = std::getenv("TYLOINFER_MTP_FIXED_DRAFT_DEPTH"); configured && *configured) {
+                const std::string_view value(configured);
+                const auto end = value.data() + value.size();
+                const auto [parsed, error] = std::from_chars(value.data(), end, fixed_depth_);
+                if (error != std::errc{} || parsed != end)
+                    throw std::invalid_argument("invalid TYLOINFER_MTP_FIXED_DRAFT_DEPTH");
+            }
+        }
         if(fixed_depth_<0 || fixed_depth_>maximum_depth)
             throw std::invalid_argument("fixed MTP draft depth exceeds the request limit");
         if(fixed_depth_) {

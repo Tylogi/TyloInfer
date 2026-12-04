@@ -1,5 +1,6 @@
 #include "../ffn/residual/bf16_activation.cuh"
 #include "dense.h"
+#include "engine/backends/cuda/kernels/moe/routed_snapshot.h"
 #include "engine/backends/cuda/native/context.h"
 #include <stdexcept>
 #include <cublas_v2.h>
@@ -16,19 +17,89 @@
 #include <array>
 #include <cstdio>
 #include <cuda_bf16.h>
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-#include "../ffn/residual/prefill_tf32.cuh"
-#include "../ffn/residual/prefill_half2.cuh"
-#include "../ffn/residual/prefill_decode.cuh"
-#include "../ffn/residual/prefill_pipeline.cuh"
-#include "../ffn/residual/prefill_blas.h"
-#include "../ffn/residual/prefill_matmul.cuh"
-#include "../ffn/residual/prefill_mix.cuh"
-#endif
 #include "../kernel_dispatch_trace.h"
 #include "../ffn/residual/bf16_prefill_mix.cuh"
 
 namespace {
+template<class T> __device__ __forceinline__ float routed_float_load(T value) {
+    if constexpr (std::is_same_v<T, std::uint16_t>)
+        return __uint_as_float(std::uint32_t(value) << 16);
+    else return float(value);
+}
+
+template<class T> __device__ __forceinline__ T routed_float_store(float value) {
+    if constexpr (std::is_same_v<T, std::uint16_t>)
+        return __bfloat16_as_ushort(__float2bfloat16_rn(value));
+    else if constexpr (std::is_same_v<T, __half>) return __float2half_rn(value);
+    else return value;
+}
+
+template<class T> __device__ __forceinline__ float2 routed_float_pair(const T* source) {
+    if constexpr (std::is_same_v<T, std::uint16_t>) {
+        const auto bits = *reinterpret_cast<const std::uint32_t*>(source);
+        return make_float2(__uint_as_float(bits << 16), __uint_as_float(bits & 0xffff0000u));
+    } else if constexpr (std::is_same_v<T, __half>)
+        return __half22float2(*reinterpret_cast<const __half2*>(source));
+    else return *reinterpret_cast<const float2*>(source);
+}
+
+template<class T, bool Grouped>
+__global__ __launch_bounds__(128) void dense_indexed_projection_kernel(
+        const T* input, const std::uint64_t* addresses, const std::int64_t* ids,
+        const tyloi::cuda::RouteGroup* groups, T* output, int width, int outputs,
+        std::int64_t slots, int routes, std::int64_t experts, bool routed_input) {
+    // The shared route plan bounds each reuse tile to its eight slot entries.
+    constexpr int Rows = Grouped ? 8 : 1;
+    __shared__ float partial[Rows][4];
+    const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
+    const auto count = Grouped ? std::int64_t(groups[0].count) : slots;
+    for (std::int64_t block = blockIdx.x; block < count * outputs; block += gridDim.x) {
+        const auto group = block / outputs;
+        const int row = int(block % outputs);
+        const auto expert = Grouped ? groups[group + 1].expert : ids[group];
+        if (expert < 0 || expert >= experts || !addresses[expert]) continue;
+        const auto* weight = reinterpret_cast<const T*>(addresses[expert]) + std::int64_t(row) * width;
+        const int active = Grouped ? groups[group + 1].count : 1;
+        std::int64_t selected[Rows];
+        const T* source[Rows];
+        float sums[Rows]{};
+        #pragma unroll
+        for (int m = 0; m < Rows; ++m) if (m < active) {
+            selected[m] = Grouped ? groups[group + 1].slots[m] : group;
+            source[m] = input + (routed_input ? selected[m] : selected[m] / routes) * width;
+        }
+        const bool packed = width % 2 == 0 &&
+            (reinterpret_cast<std::uintptr_t>(weight) | reinterpret_cast<std::uintptr_t>(input)) % (2 * sizeof(T)) == 0;
+        for (int pair = tid; pair < (width + 1) / 2; pair += 128) {
+            const int column = pair * 2;
+            float2 w;
+            if (packed) w = routed_float_pair(weight + column);
+            else w = make_float2(routed_float_load(weight[column]),
+                column + 1 < width ? routed_float_load(weight[column + 1]) : 0.f);
+            #pragma unroll
+            for (int m = 0; m < Rows; ++m) if (m < active) {
+                float2 x;
+                if (packed) x = routed_float_pair(source[m] + column);
+                else x = make_float2(routed_float_load(source[m][column]),
+                    column + 1 < width ? routed_float_load(source[m][column + 1]) : 0.f);
+                sums[m] = __fmaf_rn(w.x, x.x, sums[m]);
+                if (column + 1 < width) sums[m] = __fmaf_rn(w.y, x.y, sums[m]);
+            }
+        }
+        #pragma unroll
+        for (int m = 0; m < Rows; ++m) if (m < active) {
+            #pragma unroll
+            for (int step = 16; step; step >>= 1)
+                sums[m] += __shfl_down_sync(0xffffffffu, sums[m], step);
+            if (!lane) partial[m][warp] = sums[m];
+        }
+        __syncthreads();
+        if (tid < active) output[selected[tid] * outputs + row] = routed_float_store<T>(
+            (partial[tid][0] + partial[tid][2]) + (partial[tid][1] + partial[tid][3]));
+        __syncthreads();
+    }
+}
+
 template<bool Vectorized,int Rows=1,int QueryTiles=2>
 __global__ __launch_bounds__(256) void dense_f32_projection_kernel(
         const float* __restrict__ input,const float* __restrict__ weight,float* output,int width,int outputs) {
@@ -286,305 +357,9 @@ __global__ void __launch_bounds__(256) gr_bf16_up_mix_kernel(
     }
 }
 
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-template<bool AlignedQ8=false,int FixedGroup=0,class Input>
-__device__ __forceinline__ float affine_sum(
-    const Input* input, const unsigned char* values,
-    const unsigned char* row_bits, const int64_t* row_offsets,
-    const unsigned char* scales, const unsigned char* minima,
-    const float* row_scales, const float* row_minima, const __half* zero_scales,
-    int64_t width, int64_t groups, int group_size, bool zero,
-    int64_t neuron,int64_t sample,int64_t first,int64_t last,int lane) {
-    const int bits = AlignedQ8 || zero ? 8 : row_bits[neuron];
-    float sum = 0;
-    for (int64_t group = first; group < last; ++group) {
-        const int64_t meta = neuron * groups + group;
-        const float scale = FixedGroup==0 && zero ? __half2float(zero_scales[meta])
-            : row_scales[neuron] * float(scales[meta]);
-        const float minimum = FixedGroup==0 && zero ? 0 : row_minima[neuron] * float(minima[meta]);
-        if constexpr(FixedGroup>0) {
-            const auto* packed=values+(row_offsets[neuron]>>3)+group*FixedGroup;
-            const auto* activation=input+sample*width+group*FixedGroup;
-            if((group+1)*FixedGroup<=width) {
-#pragma unroll
-                for(int j=lane;j<FixedGroup;j+=32) {
-                    const float weight=__fsub_rn(__fmul_rn(scale,float(packed[j])),minimum);
-                    sum=fmaf(weight,static_cast<float>(activation[j]),sum);
-                }
-            } else {
-#pragma unroll
-                for(int j=lane;j<FixedGroup;j+=32) {
-                    if(group*FixedGroup+j>=width)continue;
-                    const float weight=__fsub_rn(__fmul_rn(scale,float(packed[j])),minimum);
-                    sum=fmaf(weight,static_cast<float>(activation[j]),sum);
-                }
-            }
-        } else {
-            for (int j = lane; j < group_size; j += 32) {
-                const int64_t column = group * group_size + j;
-                if (column >= width) continue;
-                float q;
-                if (zero) {
-                    q = float(static_cast<signed char>(values[meta * group_size + j]));
-                } else if constexpr(AlignedQ8) {
-                    q=float(values[(row_offsets[neuron]>>3)+column]);
-                } else {
-                    const uint64_t bit = uint64_t(row_offsets[neuron]) + uint64_t(column) * bits;
-                    const int shift = int(bit & 7);
-                    unsigned packed = values[bit >> 3];
-                    if (shift + bits > 8) packed |= unsigned(values[(bit >> 3) + 1]) << 8;
-                    q = float((packed >> shift) & ((1u << bits) - 1));
-                }
-                // Separate affine rounding matches the canonical FP32 decoder.
-                const float weight = __fsub_rn(__fmul_rn(scale, q), minimum);
-                sum = fmaf(weight, static_cast<float>(input[sample * width + column]), sum);
-            }
-        }
-    }
-    for (int step = 16; step; step >>= 1) sum += __shfl_down_sync(0xffffffffu, sum, step);
-    return sum;
-}
-
-template<class Output,int Activation>
-__device__ __forceinline__ Output projection_activation(float sum,float streams) {
-    const Output projected=static_cast<Output>(sum);
-    const Output low=static_cast<Output>(__fdiv_rn(static_cast<float>(projected),streams));
-    const Output gate=static_cast<Output>(1.0f/(1.0f+expf(-static_cast<float>(low))));
-    const float multiplier=Activation==2?2.0f:static_cast<float>(low);
-    return static_cast<Output>(__fmul_rn(multiplier,static_cast<float>(gate)));
-}
-
-template<class Input,bool AlignedQ8=false,int FixedGroup=0,class Output=float,int Activation=0>
-__global__ void affine_projection(
-    const Input* input,const unsigned char* values,
-    const unsigned char* row_bits,const int64_t* row_offsets,
-    const unsigned char* scales,const unsigned char* minima,
-    const float* row_scales,const float* row_minima,const __half* zero_scales,
-    Output* output,int64_t width,int64_t outputs,int64_t groups,int group_size,bool zero,
-    int splits,float streams) {
-    const int lane=threadIdx.x&31;
-    const int64_t neuron=int64_t(blockIdx.x)*4+(threadIdx.x>>5);
-    if(neuron>=outputs)return;
-    const int64_t sample=blockIdx.y;
-    const float sum=affine_sum<AlignedQ8,FixedGroup>(input,values,row_bits,row_offsets,scales,minima,row_scales,
-        row_minima,zero_scales,width,groups,group_size,zero,neuron,sample,
-        groups*blockIdx.z/splits,groups*(blockIdx.z+1)/splits,lane);
-    if (!lane) {
-        if constexpr(Activation==0)output[(sample * outputs + neuron)*splits+blockIdx.z]=sum;
-        else output[sample*outputs+neuron]=projection_activation<Output,Activation>(sum,streams);
-    }
-}
-
-template<class Gate,class Value,bool AlignedQ8,class Input,int FixedGroup=0>
-__global__ void affine_projection_mix(const Input* input,const unsigned char* values,
-    const unsigned char* row_bits,const int64_t* row_offsets,
-    const unsigned char* scales,const unsigned char* minima,
-    const float* row_scales,const float* row_minima,const __half* zero_scales,
-    const Value* normalized,
-    std::conditional_t<std::is_same_v<Gate,float> || std::is_same_v<Value,float>,float,__half>* output,
-    int64_t width,int64_t hidden,int64_t groups,int group_size,bool zero,int streams) {
-    using Output=std::conditional_t<std::is_same_v<Gate,float> || std::is_same_v<Value,float>,float,__half>;
-    const int lane=threadIdx.x&31,warp=threadIdx.x>>5;
-    const int stream=warp;
-    const int64_t hidden_column=blockIdx.x;
-    const int64_t neuron=int64_t(stream)*hidden+hidden_column,sample=blockIdx.y;
-    __shared__ float products[32];
-    if(hidden_column<hidden) {
-        const float sum=affine_sum<AlignedQ8,FixedGroup>(input,values,row_bits,row_offsets,scales,minima,row_scales,
-            row_minima,zero_scales,width,groups,group_size,zero,neuron,sample,0,groups,lane);
-        if(!lane) {
-            const Gate projection=static_cast<Gate>(sum);
-            const Gate gate=static_cast<Gate>(1.0f/(1.0f+expf(-static_cast<float>(projection))));
-            const Output product=static_cast<Output>(__fmul_rn(static_cast<float>(gate),
-                static_cast<float>(normalized[sample*hidden*streams+neuron])));
-            products[warp]=static_cast<float>(product);
-        }
-    }
-    __syncthreads();
-    if(!lane && !stream && hidden_column<hidden) {
-        float mixed=0;
-        for(int s=0;s<streams;++s)mixed=__fadd_rn(mixed,products[s]);
-        output[sample*hidden+hidden_column]=static_cast<Output>(__fdiv_rn(mixed,float(streams)));
-    }
-}
-template<class Gate,class Value,class Input,int FixedGroup,int Streams>
-__global__ void affine_projection_warp_mix(const Input* input,const unsigned char* values,
-    const int64_t* row_offsets,const unsigned char* scales,const unsigned char* minima,
-    const float* row_scales,const float* row_minima,const Value* normalized,
-    std::conditional_t<std::is_same_v<Gate,float> || std::is_same_v<Value,float>,float,__half>* output,
-    int64_t width,int64_t hidden,int64_t groups) {
-    using Output=std::conditional_t<std::is_same_v<Gate,float> || std::is_same_v<Value,float>,float,__half>;
-    const int lane=threadIdx.x&31;
-    const int64_t column=int64_t(blockIdx.x)*Streams+(threadIdx.x>>5),sample=blockIdx.y;
-    if(column>=hidden)return;
-    float sums[Streams]{};
-    const unsigned char* packed[Streams];
-    float row_scale[Streams],row_minimum[Streams];
-#pragma unroll
-    for(int s=0;s<Streams;++s) {
-        const auto neuron=int64_t(s)*hidden+column;
-        packed[s]=values+(row_offsets[neuron]>>3);
-        row_scale[s]=row_scales[neuron];
-        row_minimum[s]=row_minima[neuron];
-    }
-    for(int64_t group=0;group<groups;++group) {
-        float group_scale[Streams],group_minimum[Streams];
-#pragma unroll
-        for(int s=0;s<Streams;++s) {
-            const auto meta=(int64_t(s)*hidden+column)*groups+group;
-            group_scale[s]=__fmul_rn(row_scale[s],float(scales[meta]));
-            group_minimum[s]=__fmul_rn(row_minimum[s],float(minima[meta]));
-        }
-#pragma unroll
-        for(int j=lane;j<FixedGroup;j+=32) {
-            if(group*FixedGroup+j>=width)continue;
-            const float activation=static_cast<float>(input[sample*width+group*FixedGroup+j]);
-#pragma unroll
-            for(int s=0;s<Streams;++s) {
-                const float q=float(packed[s][group*FixedGroup+j]);
-                const float weight=__fsub_rn(__fmul_rn(group_scale[s],q),group_minimum[s]);
-                sums[s]=fmaf(weight,activation,sums[s]);
-            }
-        }
-    }
-    for(int step=16;step;step>>=1) {
-#pragma unroll
-        for(int s=0;s<Streams;++s)sums[s]+=__shfl_down_sync(0xffffffffu,sums[s],step);
-    }
-    if(!lane) {
-        float mixed=0;
-#pragma unroll
-        for(int s=0;s<Streams;++s) {
-            const Gate projection=static_cast<Gate>(sums[s]);
-            const Gate gate=static_cast<Gate>(1.0f/(1.0f+expf(-static_cast<float>(projection))));
-            const auto neuron=int64_t(s)*hidden+column;
-            const Output product=static_cast<Output>(__fmul_rn(static_cast<float>(gate),
-                static_cast<float>(normalized[sample*hidden*Streams+neuron])));
-            mixed=__fadd_rn(mixed,static_cast<float>(product));
-        }
-        output[sample*hidden+column]=static_cast<Output>(__fdiv_rn(mixed,float(Streams)));
-    }
-}
-__global__ void reduce_projection_splits(const float* partial,float* output,int64_t count,int splits) {
-    for(int64_t row=int64_t(blockIdx.x)*blockDim.x+threadIdx.x;row<count;row+=int64_t(gridDim.x)*blockDim.x) {
-        float sum=0;
-        for(int split=0;split<splits;++split)sum+=partial[row*splits+split];
-        output[row]=sum;
-    }
-}
-template<class Output,int Activation>
-__global__ void reduce_projection_activation(const float* partial,Output* output,int64_t count,int splits,float streams) {
-    for(int64_t row=int64_t(blockIdx.x)*blockDim.x+threadIdx.x;row<count;row+=int64_t(gridDim.x)*blockDim.x) {
-        float sum=0;
-        for(int split=0;split<splits;++split)sum+=partial[row*splits+split];
-        output[row]=projection_activation<Output,Activation>(sum,streams);
-    }
-}
-int projection_resident_blocks(int device) {
-    static std::mutex mutex;
-    static std::map<int,int> devices;
-    std::lock_guard lock(mutex);
-    if(const auto found=devices.find(device);found!=devices.end())return found->second;
-    cudaDeviceProp properties{};
-    TYLOINFER_CUDA_CHECK(cudaGetDeviceProperties(&properties,device));
-    int active=0;
-    TYLOINFER_CUDA_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&active,affine_projection<float,false>,128,0));
-    const int blocks=active*properties.multiProcessorCount;
-    devices.emplace(device,blocks);return blocks;
-}
-#endif
 
 } // namespace
 
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-namespace {
-::tyloi::DenseTensor float_projection_impl(
-        const tyloi::NintTensor& weight, const ::tyloi::DenseTensor& input,bool parallel_groups,bool native_input,
-        bool fixed_groups,int activation,int64_t streams) {
-    if (!(input.is_cuda() && weight.q_packed.is_cuda() &&
-        input.device() == weight.q_packed.device() && input.dim() >= 1 &&
-        input.size(-1) == weight.neuron_len && weight.neuron_len > 0 && weight.out > 0 &&
-        weight.gs > 0 && weight.gs <= 64 &&
-        weight.ng == (weight.neuron_len + weight.gs - 1) / weight.gs))
-        throw std::runtime_error("packed float projection dimensions/device disagree");
-    MfqCudaGuard guard(input.device());
-    auto x = native_input && input.scalar_type()==::tyloi::kFloat16
-        ? input.contiguous() : input.to(::tyloi::kFloat32).contiguous();
-    auto shape = x.sizes().vec();
-    const auto rows = x.numel() / weight.neuron_len;
-    if (!(rows <= 65535 && (weight.out + 3) / 4 <= std::numeric_limits<int>::max()))
-        throw std::runtime_error("packed float projection exceeds CUDA launch geometry");
-    shape.back() = weight.out;
-    const auto output_dtype=activation && input.scalar_type()==::tyloi::kFloat16?::tyloi::kFloat16: ::tyloi::kFloat32;
-    auto result = ::tyloi::cuda::empty(shape, x.options().dtype(output_dtype));
-    if (!rows) return result;
-    const int64_t blocks=((weight.out+3)/4)*rows;
-    const int target=parallel_groups?projection_resident_blocks(x.get_device()):1;
-    const int splits=int(std::min<int64_t>(weight.ng,std::max<int64_t>(1,(target+blocks-1)/blocks)));
-    auto partial=splits>1?::tyloi::cuda::empty({rows,weight.out,splits},result.options().dtype(::tyloi::kFloat32)):result;
-    const auto launch=[&](auto input_tag,auto aligned_tag,auto group_tag) {
-        using Input=decltype(input_tag);constexpr bool aligned=decltype(aligned_tag)::value;
-        constexpr int group=decltype(group_tag)::value;
-        const auto invoke=[&](auto output_tag,auto activation_tag,const ::tyloi::DenseTensor& target) {
-        using Output=decltype(output_tag);constexpr int action=decltype(activation_tag)::value;
-        affine_projection<Input,aligned,group,Output,action><<<dim3(unsigned((weight.out + 3) / 4), unsigned(rows),unsigned(splits)), 128, 0,
-        mfq_current_cuda_stream()>>>(x.data_ptr<Input>(), weight.q_packed.data_ptr<uint8_t>(),
-        weight.q8_zero ? nullptr : weight.row_q_bits.data_ptr<uint8_t>(),
-        weight.q8_zero ? nullptr : weight.row_q_bit_offsets.data_ptr<int64_t>(),
-        weight.q8_zero ? nullptr : weight.sub_scale.data_ptr<uint8_t>(),
-        weight.q8_zero ? nullptr : weight.sub_min.data_ptr<uint8_t>(),
-        weight.q8_zero ? nullptr : weight.neuron_scale.data_ptr<float>(),
-        weight.q8_zero ? nullptr : weight.neuron_min.data_ptr<float>(),
-        weight.q8_zero ? weight.q8_zero_scale.data_ptr<__half>() : nullptr,
-        target.data_ptr<Output>(), weight.neuron_len, weight.out, weight.ng, int(weight.gs),
-        weight.q8_zero,splits,float(streams));
-        };
-        if(!activation || splits>1)invoke(float{},std::integral_constant<int,0>{},partial);
-        else {
-            const auto activated=[&](auto output_tag) {
-                if(activation==2)invoke(output_tag,std::integral_constant<int,2>{},result);
-                else invoke(output_tag,std::integral_constant<int,1>{},result);
-            };
-            if(output_dtype==::tyloi::kFloat16)activated(__half{});else activated(float{});
-        }
-    };
-    const auto dispatch=[&](auto input_tag) {
-        if(native_input && weight.aligned_q8) {
-            if(fixed_groups && !weight.q8_zero) {
-                switch(weight.gs) {
-                    case 32:launch(input_tag,std::true_type{},std::integral_constant<int,32>{});return;
-                    case 48:launch(input_tag,std::true_type{},std::integral_constant<int,48>{});return;
-                    case 64:launch(input_tag,std::true_type{},std::integral_constant<int,64>{});return;
-                }
-            }
-            launch(input_tag,std::true_type{},std::integral_constant<int,0>{});
-        } else launch(input_tag,std::false_type{},std::integral_constant<int,0>{});
-    };
-    if(x.scalar_type()==::tyloi::kFloat16)dispatch(__half{});else dispatch(float{});
-    TYLOINFER_CUDA_CHECK(cudaGetLastError());
-    if(splits>1) {
-        const int64_t count=rows*weight.out;
-        if(!activation)reduce_projection_splits<<<unsigned((count+255)/256),256,0,mfq_current_cuda_stream()>>>(
-                partial.data_ptr<float>(),result.data_ptr<float>(),count,splits);
-        else {
-            const auto invoke=[&](auto output_tag,auto activation_tag) {
-                using Output=decltype(output_tag);constexpr int action=decltype(activation_tag)::value;
-                reduce_projection_activation<Output,action><<<unsigned((count+255)/256),256,0,mfq_current_cuda_stream()>>>(
-                    partial.data_ptr<float>(),result.data_ptr<Output>(),count,splits,float(streams));
-            };
-            const auto activated=[&](auto output_tag) {
-                if(activation==2)invoke(output_tag,std::integral_constant<int,2>{});
-                else invoke(output_tag,std::integral_constant<int,1>{});
-            };
-            if(output_dtype==::tyloi::kFloat16)activated(__half{});else activated(float{});
-        }
-        TYLOINFER_CUDA_CHECK(cudaGetLastError());
-    }
-    return result;
-}
-} // namespace
-
-#endif
 
 ::tyloi::DenseTensor try_gr_bf16_prefill_projection_cuda(const ::tyloi::DenseTensor& input,
         const ::tyloi::DenseTensor& weight) {
@@ -703,6 +478,61 @@ namespace {
     };
     dispatch_dense_bf16(int(rows), input.scalar_type(), launch);
     TYLOINFER_CUDA_CHECK(cudaGetLastError());return output;
+}
+
+::tyloi::DenseTensor dense_indexed_projection_cuda(const ::tyloi::DenseTensor& input,
+        const ::tyloi::DenseTensor& addresses, const ::tyloi::DenseTensor& ids,
+        const ::tyloi::DenseTensor& groups, ::tyloi::ScalarType weight_type,
+        std::int64_t outputs) {
+    using namespace tyloi;
+    const auto floating = [](ScalarType type) {
+        return type == kFloat16 || type == kBFloat16 || type == kFloat32;
+    };
+    if (!input.defined() || !input.is_cuda() || (input.dim() != 2 && input.dim() != 3) ||
+        !floating(input.scalar_type()) || !floating(weight_type) || input.size(-1) <= 0 ||
+        input.size(-1) > INT_MAX - 1 || outputs <= 0 || outputs > INT_MAX ||
+        !addresses.defined() || addresses.device() != input.device() || !addresses.is_contiguous() ||
+        addresses.scalar_type() != kInt64 || addresses.dim() != 1 || addresses.numel() <= 0 ||
+        !ids.defined() || ids.device() != input.device() || ids.dim() != 2 ||
+        (ids.scalar_type() != kInt32 && ids.scalar_type() != kInt64) ||
+        ids.size(0) != input.size(0) || ids.size(0) <= 0 || ids.size(1) <= 0 || ids.size(1) > INT_MAX ||
+        (input.dim() == 3 && input.size(1) != ids.size(1)) || ids.numel() > INT64_MAX / outputs)
+        throw std::invalid_argument("invalid floating indexed expert projection");
+    // Descriptors come from the shared route-group producer and contain valid route slots.
+    if (groups.defined() && (groups.device() != input.device() || !groups.is_contiguous() ||
+        groups.scalar_type() != kUInt8 || groups.dim() != 1 ||
+        reinterpret_cast<std::uintptr_t>(groups.data_ptr()) % alignof(cuda::RouteGroup) != 0 ||
+        std::size_t(ids.numel()) >= SIZE_MAX / sizeof(cuda::RouteGroup) ||
+        groups.nbytes() < (std::size_t(ids.numel()) + 1) * sizeof(cuda::RouteGroup)))
+        throw std::invalid_argument("invalid floating indexed expert groups");
+    const MfqCudaGuard guard(input.get_device());
+    const auto stream = mfq_get_current_cuda_stream(input.get_device());
+    auto x = input.to(weight_type).contiguous();
+    auto indices = ids.to(kInt64).contiguous();
+    auto output = cuda::zeros({ids.size(0), ids.size(1), outputs}, input.options().dtype(weight_type));
+    for (const auto& tensor : {x, addresses, indices, groups, output})
+        if (tensor.defined()) mfq_cuda_record_stream(tensor, stream);
+    // A grid-stride loop also handles route counts beyond the portable grid-Y limit.
+    const auto blocks = static_cast<unsigned>(std::min<std::int64_t>(65535, ids.numel() * outputs));
+    const auto launch = [&](auto tag) {
+        using T = decltype(tag);
+        const auto kernel = groups.defined() ? dense_indexed_projection_kernel<T, true>
+                                            : dense_indexed_projection_kernel<T, false>;
+        kernel<<<blocks, 128, 0, stream.stream()>>>(static_cast<const T*>(x.data_ptr()),
+            addresses.data_ptr<std::uint64_t>(), indices.data_ptr<std::int64_t>(),
+            groups.defined() ? groups.data_ptr<cuda::RouteGroup>() : nullptr,
+            static_cast<T*>(output.data_ptr()), int(input.size(-1)), int(outputs), ids.numel(),
+            int(ids.size(1)), addresses.numel(), input.dim() == 3);
+        if (cuda::dispatch_trace::enabled()) cuda::dispatch_trace::record(stream.stream(),
+            "floating_indexed_experts", reinterpret_cast<const void*>(kernel),
+            "M=" + std::to_string(ids.size(0)) + " routes=" + std::to_string(ids.size(1)) +
+            " grouped=" + std::to_string(groups.defined()));
+    };
+    if (weight_type == kFloat32) launch(float{});
+    else if (weight_type == kFloat16) launch(__half{});
+    else launch(std::uint16_t{});
+    TYLOINFER_CUDA_CHECK(cudaGetLastError());
+    return output;
 }
 
 bool try_dense_bf16_projection_group_cuda(const ::tyloi::DenseTensor& input,
@@ -857,132 +687,6 @@ std::vector<::tyloi::DenseTensor> try_gr_bf16_down_injection_cuda(const ::tyloi:
     TYLOINFER_CUDA_CHECK(cudaGetLastError());return output;
 }
 
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-::tyloi::DenseTensor nint_float_projection_cuda(const tyloi::NintTensor& weight,
-        const ::tyloi::DenseTensor& input,bool parallel_groups,bool native_input,bool fixed_groups) {
-    if(gr_prefill_selected(input))return gr_prefill_matmul(weight,input);
-    return float_projection_impl(weight,input,parallel_groups,native_input,fixed_groups,0,1);
-}
-
-int nint_float_projection_resident_blocks(int device) {
-    return projection_resident_blocks(device);
-}
-
-::tyloi::DenseTensor nint_float_projection_activation_cuda(const tyloi::NintTensor& weight,
-        const ::tyloi::DenseTensor& input,int64_t streams,bool injection,
-        bool parallel_groups,bool native_input,bool fixed_groups) {
-    if (!(streams>0))
-        throw std::runtime_error("packed residual activation requires positive stream count");
-    if(gr_prefill_selected(input)) {
-        auto projected=gr_prefill_matmul(weight,input);
-        if(input.scalar_type()==::tyloi::kFloat16)projected=projected.to(::tyloi::kFloat16);
-        return injection ? mfq_qwen4_exp::gated_residual_injection(projected,streams)
-                         : mfq_qwen4_exp::gated_residual_bottleneck(projected,streams);
-    }
-    return float_projection_impl(weight,input,parallel_groups,native_input,fixed_groups,injection?2:1,streams);
-}
-
-::tyloi::DenseTensor nint_float_projection_mix_cuda(const tyloi::NintTensor& weight,
-        const ::tyloi::DenseTensor& input,const ::tyloi::DenseTensor& normalized,
-        int64_t streams,bool native_input,bool fixed_groups,bool compact) {
-    if (!(input.dim()>0 && streams>0 && weight.out>0 && weight.out%streams==0 &&
-        normalized.dim()==input.dim()))
-        throw std::runtime_error("packed residual mixing dimensions disagree");
-    auto expected=input.sizes().vec();expected.back()=weight.out;
-    if (!(normalized.sizes().vec()==expected && input.is_cuda() && normalized.is_cuda() &&
-        input.device()==normalized.device() && input.device()==weight.q_packed.device() &&
-        input.size(-1)==weight.neuron_len && weight.ng>0 && weight.gs>0 && weight.gs<=64 &&
-        weight.ng==(weight.neuron_len+weight.gs-1)/weight.gs))
-        throw std::runtime_error("packed residual mixing geometry/device disagree");
-    const auto rows=input.numel()/weight.neuron_len,hidden=weight.out/streams;
-    if(gr_prefill_selected(input)) {
-        if(gr_prefill_blas_selected(weight,input) && normalized.is_contiguous() &&
-                (normalized.scalar_type()==::tyloi::kFloat16 || normalized.scalar_type()==::tyloi::kFloat32))
-            return gr_prefill_blas_mix(weight,input,normalized,streams);
-        if(gr_prefill_mix_selected(weight,input,normalized,streams))return gr_prefill_fused_mix(weight,input,normalized);
-        auto projected=gr_prefill_matmul(weight,input);
-        if(input.scalar_type()==::tyloi::kFloat16)projected=projected.to(::tyloi::kFloat16);
-        return mfq_qwen4_exp::gated_residual_mix(projected,normalized,streams);
-    }
-    const auto ordinary_blocks=((weight.out+3)/4)*rows;
-    MfqCudaGuard guard(input.device());
-    // Retain the original group partition whenever the ordinary projection splits.
-    const bool unsplit=weight.ng==1 || !rows || ordinary_blocks>=projection_resident_blocks(input.get_device());
-    const auto half_or_float=[](const ::tyloi::DenseTensor& value) {
-        return value.scalar_type()==::tyloi::kFloat16 || value.scalar_type()==::tyloi::kFloat32;
-    };
-    if(!unsplit || streams>32 || !input.is_contiguous() || !normalized.is_contiguous() ||
-        !half_or_float(input) || !half_or_float(normalized)) {
-        auto projection=nint_float_projection_cuda(weight,input,true,native_input,fixed_groups);
-        if(input.scalar_type()==::tyloi::kFloat16)projection=projection.to(::tyloi::kFloat16);
-        return mfq_qwen4_exp::gated_residual_mix(projection,normalized,streams);
-    }
-    if (!(rows<=65535 && hidden<=std::numeric_limits<int>::max()))
-        throw std::runtime_error("packed residual mixing exceeds CUDA launch geometry");
-    auto x=native_input && input.scalar_type()==::tyloi::kFloat16?input:input.to(::tyloi::kFloat32);
-    auto shape=input.sizes().vec();shape.back()=hidden;
-    const auto dtype=input.scalar_type()==::tyloi::kFloat32 || normalized.scalar_type()==::tyloi::kFloat32
-        ?::tyloi::kFloat32: ::tyloi::kFloat16;
-    auto output=::tyloi::cuda::empty(shape,input.options().dtype(dtype));
-    if(!rows)return output;
-    const auto launch=[&](auto gate_tag,auto value_tag,auto aligned_tag,auto input_tag,auto group_tag) {
-        using Gate=decltype(gate_tag);using Value=decltype(value_tag);
-        using Input=decltype(input_tag);
-        using Output=std::conditional_t<std::is_same_v<Gate,float> || std::is_same_v<Value,float>,float,__half>;
-        constexpr bool aligned=decltype(aligned_tag)::value;
-        constexpr int group=decltype(group_tag)::value;
-        if constexpr(aligned && group>0) {
-            if(compact && (streams==3 || streams==4)) {
-                const auto warp_launch=[&](auto stream_tag) {
-                    constexpr int count=decltype(stream_tag)::value;
-                    affine_projection_warp_mix<Gate,Value,Input,group,count><<<
-                        dim3(unsigned((hidden+count-1)/count),unsigned(rows)),count*32,0,mfq_current_cuda_stream()>>>(
-                        x.data_ptr<Input>(),weight.q_packed.data_ptr<uint8_t>(),weight.row_q_bit_offsets.data_ptr<int64_t>(),
-                        weight.sub_scale.data_ptr<uint8_t>(),weight.sub_min.data_ptr<uint8_t>(),
-                        weight.neuron_scale.data_ptr<float>(),weight.neuron_min.data_ptr<float>(),
-                        normalized.data_ptr<Value>(),output.data_ptr<Output>(),weight.neuron_len,hidden,weight.ng);
-                };
-                if(streams==3)warp_launch(std::integral_constant<int,3>{});
-                else warp_launch(std::integral_constant<int,4>{});
-                return;
-            }
-        }
-        affine_projection_mix<Gate,Value,aligned,Input,group><<<dim3(unsigned(hidden),unsigned(rows)),unsigned(streams*32),0,
-            mfq_current_cuda_stream()>>>(x.data_ptr<Input>(),weight.q_packed.data_ptr<uint8_t>(),
-            weight.q8_zero?nullptr:weight.row_q_bits.data_ptr<uint8_t>(),
-            weight.q8_zero?nullptr:weight.row_q_bit_offsets.data_ptr<int64_t>(),
-            weight.q8_zero?nullptr:weight.sub_scale.data_ptr<uint8_t>(),
-            weight.q8_zero?nullptr:weight.sub_min.data_ptr<uint8_t>(),
-            weight.q8_zero?nullptr:weight.neuron_scale.data_ptr<float>(),
-            weight.q8_zero?nullptr:weight.neuron_min.data_ptr<float>(),
-            weight.q8_zero?weight.q8_zero_scale.data_ptr<__half>():nullptr,
-            normalized.data_ptr<Value>(),output.data_ptr<Output>(),weight.neuron_len,hidden,weight.ng,
-            int(weight.gs),weight.q8_zero,int(streams));
-    };
-    const auto dispatch=[&](auto gate_tag,auto value_tag) {
-        const auto typed=[&](auto input_tag) {
-            if(weight.aligned_q8) {
-                if(fixed_groups && !weight.q8_zero) {
-                    switch(weight.gs) {
-                        case 32:launch(gate_tag,value_tag,std::true_type{},input_tag,std::integral_constant<int,32>{});return;
-                        case 48:launch(gate_tag,value_tag,std::true_type{},input_tag,std::integral_constant<int,48>{});return;
-                        case 64:launch(gate_tag,value_tag,std::true_type{},input_tag,std::integral_constant<int,64>{});return;
-                    }
-                }
-                launch(gate_tag,value_tag,std::true_type{},input_tag,std::integral_constant<int,0>{});
-            } else launch(gate_tag,value_tag,std::false_type{},input_tag,std::integral_constant<int,0>{});
-        };
-        if(x.scalar_type()==::tyloi::kFloat16)typed(__half{});else typed(float{});
-    };
-    if(input.scalar_type()==::tyloi::kFloat16 && normalized.scalar_type()==::tyloi::kFloat16)dispatch(__half{},__half{});
-    else if(input.scalar_type()==::tyloi::kFloat16)dispatch(__half{},float{});
-    else if(normalized.scalar_type()==::tyloi::kFloat16)dispatch(float{},__half{});
-    else dispatch(float{},float{});
-    TYLOINFER_CUDA_CHECK(cudaGetLastError());
-    return output;
-}
-
-#endif
 
 ::tyloi::DenseTensor prepare_gr_dense_vector_right(const ::tyloi::DenseTensor& right) {
     if (!(right.is_cuda() && right.dim()==2 && right.scalar_type()==::tyloi::kFloat32 &&

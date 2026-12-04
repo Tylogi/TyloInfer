@@ -3,6 +3,7 @@
 #include "engine/weights/encoding/quant/mfe_quant_expert_store.h"
 
 #include "engine/weights/moe/prepare/pool.h"
+#include "engine/weights/moe/prepare/image_source.h"
 #include "engine/weights/moe/host/cache.h"
 #include <cstddef>
 #include <cstdint>
@@ -18,14 +19,26 @@ namespace tyloi { class MfeTensor; }
 // Only one prototype per format cohort is read at registration. Its codebook
 // is shared by all experts; fields are released after arena registration.
 class MoePinnedExpertArena;
-class MoeQuantRangeSource {
+class MoeQuantRangeSource : public tyloi::weights::MfqExpertImageSource {
 public:
     explicit MoeQuantRangeSource(std::shared_ptr<tyloi::MfeQuantExpertStore> store);
-    const std::shared_ptr<::tyloi::MfeTensor>& metadata() const { return metadata_; }
+    const std::shared_ptr<::tyloi::MfeTensor>& metadata() const override { return metadata_; }
     const tyloi::MfeQuantExpertStore& store() const { return *store_; }
+    std::size_t expert_pool(int expert) const override { return store_->expert_pool(expert); }
     MixedMoePool read_expert(int expert) const;
     MixedMoePool allocate_expert(int expert) const;
-    void copy_expert_fields(int expert,const std::vector<::tyloi::DenseTensor>& targets,bool touch_cache=true) const;
+    std::size_t image_bytes(int expert) const override;
+    const MixedMoePool& expert_prototype(int expert) const override {
+        return image_layouts_.at(expert_pool(expert)).prototype();
+    }
+    std::span<const tyloi::weights::MfqExpertImageLayout::Field> image_fields(int expert) const override;
+    MixedMoePool view_image(int expert, const tyloi::DenseTensor& image) const override;
+    void read_image(int expert, const tyloi::DenseTensor& image) const override;
+    void read_images(std::span<const Read> images) const override;
+    tyloi::MfeQuantExpertStore::PlannedRead plan_image(const Read& entry) const;
+    enum class FieldRead { demand, scan, temporary };
+    void copy_expert_fields(int expert, const std::vector<::tyloi::DenseTensor>& targets,
+        FieldRead use = FieldRead::demand) const;
     bool copy_nvq_expert_fields(const std::vector<int>& experts,
         const std::array<::tyloi::DenseTensor,4>& targets) const;
     MixedMoePool decode_expert(int expert,const tyloi::MfeQuantExpert& encoded) const;
@@ -61,16 +74,11 @@ private:
     void record_format_io(int format,std::uint64_t bytes,std::uint64_t encoded_ns,
                           std::uint64_t materialize_ns,std::uint64_t reads=1) const;
     MixedMoePool read_expert_canonical(int expert) const;
-    struct FieldLayout {
-        std::vector<std::int64_t> shape;
-        ::tyloi::ScalarType dtype;
-        std::size_t offset=0,bytes=0;
-    };
     std::shared_ptr<tyloi::MfeQuantExpertStore> store_;
     std::shared_ptr<::tyloi::MfeTensor> metadata_;
     std::vector<std::int64_t> q_strides_;
     std::vector<std::size_t> field_bytes_;
-    std::vector<std::vector<FieldLayout>> field_layouts_;
+    std::vector<tyloi::weights::MfqExpertImageLayout> image_layouts_;
     std::vector<std::size_t> arena_bytes_;
     std::shared_ptr<MoePinnedExpertArena> pinned_arena_;
     bool dense_groups_=false;

@@ -1,24 +1,23 @@
 #pragma once
 
 #include "engine/tensor/encoding/ggml.h"
+#include "engine/weights/cache/routed_bank.h"
+#include "engine/weights/moe/image_provider.h"
 
 #include <string>
 
-namespace tyloi::weights { class GgmlExpertCache; }
+namespace tyloi::weights { class RoutedExpertCache; }
 
 namespace tyloi {
 
 // Rank-three routed weights publish one quantized matrix per selected expert.
-class GgmlExpertBank final : public TensorImpl {
+class GgmlExpertBank final : public TensorImpl, public weights::RoutedExpertBank, public weights::ExpertImageProvider {
 public:
     GgmlQuantizedTensor image;
-    DenseTensor resident_addresses;
-    std::shared_ptr<weights::GgmlExpertCache> cache;
-    Device target;
-    std::string name;
-    std::uint32_t source_id = 0;
-    std::int64_t experts = 0;
-    std::int64_t expert_bytes = 0;
+
+    const weights::RoutedExpertBank* expert_images(Device device) const override {
+        return device == target ? this : nullptr;
+    }
 
     bool defined() const noexcept override { return source_id && experts > 0; }
     std::int64_t dim() const noexcept override { return 3; }

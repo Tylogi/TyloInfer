@@ -1,6 +1,6 @@
 #pragma once
-#include "env.h"
-#include "mfe_ffn_prepare.h"
+#include "engine/backends/cuda/native/env.h"
+#include "engine/backends/cuda/kernels/ffn/mfe/prepare.h"
 
 static void benchmark_mfe_transfer(bool timings=true) {
     namespace tb=tyloi::cuda;

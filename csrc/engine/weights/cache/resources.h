@@ -7,11 +7,11 @@
 #include <optional>
 #include <utility>
 
-class MoeExpertCache;
 class TqCache;
 class TqExec;
+namespace tyloi { struct MoeCacheProfile; }
 namespace tyloi::weights {
-class GgmlExpertCache;
+class RoutedExpertCache;
 class RoutedWeightPool;
 struct PrefillWorkspace;
 struct KvLoanState;
@@ -20,9 +20,11 @@ struct Cache::Resources {
     Resources();
     ~Resources();
     std::shared_ptr<KvLoanState> kv;
-    std::shared_ptr<MoeExpertCache> moe;
+    std::shared_ptr<const MoeCacheProfile> startup_profile;
+    bool assert_resident = false;
+    bool finalized = false;
     std::shared_ptr<TqCache> tq;
-    std::shared_ptr<GgmlExpertCache> ggml;
+    std::shared_ptr<RoutedExpertCache> routed;
     std::vector<std::shared_ptr<RoutedWeightPool>> routed_pools;
     std::optional<std::size_t> device_bytes;
     std::optional<std::pair<Device, std::size_t>> decode_workspace;
@@ -39,8 +41,10 @@ struct Cache::Resources {
     struct BorrowedDense {
         std::weak_ptr<DenseProjections> projections;
         std::size_t index;
+        std::size_t buffer_index;
         Device device;
         std::shared_ptr<DensePinnedWeight> host;
+        std::uint64_t borrowed_at;
     };
     std::vector<BorrowedDense> borrowed_dense;
     std::uint64_t dense_bytes_borrowed = 0;

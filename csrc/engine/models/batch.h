@@ -74,6 +74,7 @@ struct BatchRow {
     bool eligible, greedy;
     Tensor* raw_output = nullptr;
     bool short_continuation = false;
+    std::int64_t maximum_verification_width = 1;
 };
 
 inline bool batch_graph_has_runway(std::span<const BatchRow> rows, std::int64_t minimum) {
@@ -86,7 +87,16 @@ inline bool batch_graph_has_runway(std::span<const BatchRow> rows, std::int64_t 
 struct VerificationRow {
     std::vector<std::int64_t> tokens;
     std::int64_t remaining;
+    std::int64_t maximum_verification_width = 1;
 };
+
+/** Return the number of consecutive requests that can share the first row's verification width. */
+inline std::size_t verification_group_size(std::span<const VerificationRow> rows) {
+    if (rows.empty()) return 0;
+    const auto width = rows.front().tokens.size();
+    const auto end = std::ranges::find_if(rows, [width](const auto& row) { return row.tokens.size() != width; });
+    return static_cast<std::size_t>(end - rows.begin());
+}
 
 struct BatchGrowthRow {
     BatchState* state;
@@ -103,6 +113,8 @@ public:
         virtual ~Plan() = default;
         /** New device backing admitted before capture. */
         BatchGrowth growth;
+        /** Pinned CPU subset charged to each CUDA device's host-pinning quota. */
+        BatchGrowth pinned_growth;
         /** Whether the captured layout must be rebuilt. */
         bool rebuild = false;
         /** Whether capture publishes an installed boundary before first replay. */

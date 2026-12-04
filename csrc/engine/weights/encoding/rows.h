@@ -4,6 +4,7 @@
 #include "engine/io/read_span.h"
 #include <functional>
 #include <memory>
+#include <mutex>
 
 namespace tyloi { class NintRows; class TqTable; }
 namespace tyloi::weights {
@@ -19,7 +20,7 @@ public:
     using Read = std::function<void(const std::vector<ReadSpan>&)>;
     using Row = std::pair<std::int64_t, std::byte*>;
     /** Retain a dense matrix's payload reader without loading the table. */
-    Rows(std::int64_t rows, std::int64_t width, ScalarType dtype, Read read);
+    Rows(std::int64_t rows, std::int64_t width, ScalarType dtype, Read read, bool parallel = false);
     bool defined() const noexcept override;
     std::int64_t dim() const noexcept override { return 2; }
     std::int64_t numel() const override;
@@ -40,6 +41,7 @@ public:
     const std::shared_ptr<NintRows>& nint() const noexcept { return nint_; }
     const std::shared_ptr<GgufRows>& gguf() const noexcept { return gguf_; }
     bool dense_source() const noexcept { return bool(read_); }
+    bool parallel_reads() const noexcept { return parallel_; }
     /** Read selected rows into caller-owned storage, preserving source precision. */
     void read_rows(const std::vector<Row>& rows) const;
 private:
@@ -49,6 +51,9 @@ private:
     std::vector<std::int64_t> shape_;
     ScalarType dtype_ = kFloat16;
     Read read_;
+    // Copies and CPU relocation retain the same serial callback owner.
+    std::shared_ptr<std::mutex> read_mutex_;
+    bool parallel_ = false;
     Device device_{kCPU, 0};
 };
 }

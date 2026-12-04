@@ -1,4 +1,6 @@
 #pragma once
+#include <functional>
+#include <optional>
 
 #include "quant_linear.h"
 #include "engine/backends/cuda/ops/ffn/experts/moe.h"
@@ -26,12 +28,32 @@ namespace tyloi::weights { struct ExpertRows; }
 namespace tyloi::cuda {
 
 class Branches;
+class RouteReadback;
 
-QuantLinearGroup make_quant_group(
-    std::vector<::tyloi::Tensor> layers,
-    bool group_nint,
-    bool cpu_layer,
-    bool preserve_projection_boundaries = false);
+// Indexed operators consume public image addresses and never manage residency.
+bool supports_indexed_experts(const Tensor& weight, std::int64_t rows, std::int64_t routes);
+bool supports_resident_expert_routes(std::span<const Tensor> gate_up, const Tensor& down,
+    const DenseTensor& ids);
+// A zero expert address produces zero in every corresponding router slot.
+bool supports_indexed_expert_mask(const Tensor& weight, std::int64_t rows, std::int64_t routes);
+DenseTensor project_indexed_experts(const Tensor& weight, const DenseTensor& addresses,
+    const weights::ExpertRows& rows, const DenseTensor& input);
+
+struct ExpertPrefillOperator {
+    std::size_t decoded_bytes = 0;
+    std::function<DenseTensor(std::int64_t, const DenseTensor&, const DenseTensor&)> project;
+    std::function<bool(std::span<const DenseTensor>, std::span<const std::int64_t>,
+        const weights::ExpertRows&, std::size_t, const DenseTensor&, DenseTensor&, bool)> routed;
+    std::function<std::size_t(std::size_t, ScalarType, std::int64_t)> scratch;
+    std::function<std::optional<std::size_t>(std::size_t, ScalarType)> grouped_scratch;
+    std::function<ScalarType(ScalarType)> output_type;
+    ScalarType result_type(ScalarType input) const { return output_type ? output_type(input) : input; }
+    std::size_t scratch_bytes(std::size_t rows, ScalarType type, std::int64_t request_rows = 0) const {
+        return scratch ? scratch(rows, type, request_rows) : decoded_bytes;
+    }
+};
+ExpertPrefillOperator expert_prefill_operator(const Tensor& weight, Device device);
+
 
 // Bound resources and options must outlive this object; drain before resetting them.
 class Projector {
@@ -41,7 +63,6 @@ public:
         bool reduce_to_primary = true;
         bool fp16_reduce = true;
         bool grouped = true;
-        bool nint_grouped = true;
         bool parallel = true;
         bool nvq_fusion = true;
         MoeOptions moe;
@@ -96,7 +117,8 @@ public:
         const TqMoeBanks& banks, ::tyloi::DenseTensor input,
         ::tyloi::DenseTensor ids, ::tyloi::DenseTensor weights,
         float swiglu_limit = 0, std::int64_t row_offset = 0,
-        std::int64_t row_total = 0, bool independent = false, bool prefill = false) const;
+        std::int64_t row_total = 0, bool independent = false, bool prefill = false,
+        RouteReadback* route_readback = nullptr) const;
 
 private:
     CudaProfiler& profiler_;
@@ -114,10 +136,6 @@ private:
 
     ::tyloi::DenseTensor sharded(const ::tyloi::ShardedTensor& weight, ::tyloi::DenseTensor input,
                                       MfqOptional<::tyloi::DenseTensor> gate, InputGateMode mode) const;
-    std::vector<::tyloi::DenseTensor> run(
-        const NintLinearGroup& group, ::tyloi::DenseTensor input) const;
-    ::tyloi::DenseTensor swiglu(const NintLinearGroup& group, ::tyloi::DenseTensor input) const;
-    ::tyloi::DenseTensor geglu(const NintLinearGroup& group, ::tyloi::DenseTensor input) const;
 };
 
 ::tyloi::DenseTensor embed(const ::tyloi::Tensor& weight, ::tyloi::DenseTensor ids,

@@ -44,6 +44,7 @@ public:
     std::size_t row_image_bytes_bound() const;
     std::vector<std::uint8_t> slice_rows(std::uint64_t begin,
                                          std::uint64_t end) const;
+    TqLayout expert_layout(std::uint64_t expert, std::uint64_t count) const;
     std::size_t expert_image_bytes(std::uint64_t expert, std::uint64_t count) const;
     std::vector<std::vector<std::uint8_t>> slice_experts(
         const std::vector<std::int64_t>& experts, std::uint64_t rows_per_expert) const;

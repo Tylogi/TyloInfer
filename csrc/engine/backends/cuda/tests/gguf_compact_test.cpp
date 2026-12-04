@@ -1,3 +1,4 @@
+#include "engine/backends/cuda/kernels/moe/routed_snapshot.h"
 #include "engine/backends/cuda/kernels/projection/gguf/compact/compact.h"
 #include "engine/backends/cuda/kernels/projection/gguf/linear.h"
 #include "components/ggml/include/ggml.h"
@@ -272,7 +273,7 @@ void run_routed(int format,int tokens,bool routed,bool preserve,
     check(cudaMemcpyAsync(first.data,weights[0].data()+upload_shift,weights[0].size()-upload_shift,cudaMemcpyHostToDevice,graph.stream));
     check(cudaMemcpyAsync(second.data,weights[1].data()+upload_shift,weights[1].size()-upload_shift,cudaMemcpyHostToDevice,graph.stream));
     const auto launch=[&] {
-        prepare_route_groups(selected.data,slots,tokens,groups.data,graph.stream);
+        tyloi::cuda::prepare_route_groups(selected.data,slots,tokens,groups.data,graph.stream);
         if(!(async?try_compact_routed_project_async:try_compact_routed_project)(type,first_addresses.data,stride,experts,rows,columns,
                 selected.data,groups.data,tokens,routes,x.data,routed,out.data+1,graph.stream,preserve,
                 second_addresses.data,stride,up.data+1,true,true,true))

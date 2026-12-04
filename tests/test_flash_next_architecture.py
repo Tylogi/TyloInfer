@@ -97,6 +97,105 @@ def _qwen_config() -> dict[str, object]:
     }
 
 
+def _qwen4_moe_35ba3b_config() -> dict[str, object]:
+    raw = _qwen_config()
+    raw["model_type"] = "qwen4_moe"
+    raw["text_config"].update(
+        model_type="qwen4_moe_text", hidden_size=2048, num_hidden_layers=40,
+        num_attention_heads=16, max_position_embeddings=1048576,
+        hc_lowrank=256, linear_num_value_heads=32, num_experts=256,
+        num_experts_per_tok=8, moe_intermediate_size=512,
+        shared_expert_intermediate_size=512, ple_embed_dim=2048,
+        ngram_vocab_size_base=10000000, make_ngram_vocab_size_divisible_by=512,
+        output_gate_type="sigmoid",
+        layer_types=["linear_attention"] * 3 + ["full_attention"],
+    )
+    raw["text_config"]["layer_types"] *= 10
+    raw["vision_config"].update(
+        depth=27, hidden_size=1152, intermediate_size=4304,
+        num_heads=16, patch_size=16, out_hidden_size=2048,
+    )
+    return raw
+
+
+@pytest.mark.parametrize("normalized", [False, True])
+def test_qwen4_moe_35ba3b_uses_shared_flash_next_geometry(normalized):
+    raw = _qwen4_moe_35ba3b_config()
+    text = raw["text_config"]
+    if normalized:
+        text["layer_types"] = [
+            "indexed_attention" if value == "full_attention" else value
+            for value in text["layer_types"]
+        ]
+        text["num_mtp_layers"] = text.pop("mtp_num_hidden_layers")
+    config = parse_flash_next_config(raw)
+    assert isinstance(config, Qwen4ExpConfig)
+    assert config.family == "qwen4_exp"
+    assert config.model_type == "qwen4_moe"
+    assert config.text_model_type == "qwen4_moe_text"
+    assert (config.num_hidden_layers, config.hidden_size) == (40, 2048)
+    assert (config.num_experts, config.num_experts_per_tok) == (256, 8)
+    assert (config.moe_intermediate_size, config.shared_expert_intermediate_size) == (512, 512)
+    assert config.rotary_dim == 64 and config.hc_lowrank == 256
+    assert config.layer_types.count("full_attention") == 10
+    assert config.mtp_num_hidden_layers == 1 and config.norm_topk_prob
+    assert config.output_gate_type == "sigmoid"
+    assert config.ple_layer_ids == (2,) and config.ple_embed_dim == 2048
+    assert config.vision.depth == 27 and config.vision.out_hidden_size == 2048
+
+
+def test_qwen4_moe_rejects_mismatched_text_family():
+    raw = _qwen4_moe_35ba3b_config()
+    raw["text_config"]["model_type"] = "qwen4_text"
+    with pytest.raises(ValueError, match="Qwen4 MoE text config"):
+        Qwen4ExpConfig.from_hf_config(raw)
+
+
+@pytest.mark.parametrize("architecture", ["qwen4_moe", "qwen4_moe_text"])
+def test_qwen4_moe_uses_shared_serving_capabilities_and_kv_policy(architecture):
+    from types import SimpleNamespace
+
+    from tyloinfer.server.protocol.models import ModelLoadRequest
+    from tyloinfer.server.protocol.output_protocols import output_protocol_for_architecture
+    from tyloinfer.server.runtime.capabilities import capabilities_for_architecture
+    from tyloinfer.server.runtime.load_context import apply_load_context
+    from tyloinfer.server.runtime.qsa_kv_policy import qsa_index_requirement
+    from tyloinfer.server.services.model_attention import attention_profile
+    from tyloinfer.server.services.model_memory import cache_profile
+    from tyloinfer.server.vision import multimodal_processor_for_architecture
+    from tyloinfer.server.vision.qwen import Qwen4ExpVisionProcessor
+
+    capabilities = capabilities_for_architecture(architecture)
+    assert capabilities.architecture_family == "qwen4_exp"
+    assert capabilities.features.image_input and capabilities.features.mtp
+    assert output_protocol_for_architecture(architecture) is output_protocol_for_architecture("qwen4_exp")
+    assert isinstance(multimodal_processor_for_architecture(architecture), Qwen4ExpVisionProcessor)
+    request = ModelLoadRequest(model="test", context_size=32768, context_management={
+        "automatic": False, "ssd_kv": True, "ram_preallocated": False,
+        "kv_quantization": {"enabled": True, "bits": 8},
+    })
+    assert apply_load_context(request, architecture, "cuda") == apply_load_context(request, "qwen4_exp", "cuda")
+
+    raw = _qwen4_moe_35ba3b_config()
+    original = json.loads(json.dumps(raw))
+    original["model_type"] = "qwen4_exp"
+    original["text_config"]["model_type"] = "qwen4_exp_text"
+    assert cache_profile(raw, predictor_layers=1, cuda=True) == cache_profile(original, predictor_layers=1, cuda=True)
+    assert attention_profile(raw) == attention_profile(original)
+    profile = cache_profile(raw, predictor_layers=1, cuda=True)
+    assert profile is not None and profile.components[0].layers == 11
+    artifact = SimpleNamespace(source_config=raw, source_tensors={"mtp.fc_hidden.weight": object()},
+                               resource=SimpleNamespace(architecture=architecture))
+    expected = qsa_index_requirement(artifact, 32768, cuda=True)
+    raw["text_config"]["layer_types"] = [
+        "indexed_attention" if value == "full_attention" else value
+        for value in raw["text_config"]["layer_types"]
+    ]
+    raw["text_config"]["num_mtp_layers"] = raw["text_config"].pop("mtp_num_hidden_layers")
+    assert qsa_index_requirement(artifact, 32768, cuda=True) == expected
+    assert cache_profile(raw, predictor_layers=1, cuda=True) == profile
+
+
 @pytest.mark.parametrize("active,nested", [(0, 1), (1, 1), (2, 2)])
 def test_qwen_predictor_active_count(active, nested):
     raw = _qwen_config()

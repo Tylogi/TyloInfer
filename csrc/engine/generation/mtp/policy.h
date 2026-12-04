@@ -21,6 +21,10 @@
 
 namespace tyloi::engine::mtp {
 
+struct DepthCost {
+    bool calibrate_graph_windows = false;
+    bool periodic_transfers = true;
+};
 
 struct ChainVerification {
     std::size_t accepted_drafts = 0;

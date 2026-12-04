@@ -28,7 +28,6 @@
 #include "engine/ops/ffn.h"
 #include "engine/state/kv/view.h"
 #include "engine/weights/loader.h"
-#include "engine/weights/moe/ggml_bank.h"
 #include "engine/weights/moe/prepare/projection.h"
 
 #include <algorithm>
@@ -97,11 +96,13 @@ struct TargetGraph {
     VerificationOutput output;
     std::vector<std::int64_t> reserves;
     std::vector<Request*> states;
+    bool verifies_drafts = false;
 };
 
 struct TargetGraphs {
     std::unique_ptr<gpu::DecodeStream> stream;
-    std::map<std::tuple<std::int64_t, bool, bool, std::int64_t, std::int64_t>, std::unique_ptr<TargetGraph>> cells;
+    std::map<std::tuple<std::int64_t, std::int64_t, bool, bool, std::int64_t, std::int64_t>,
+        std::unique_ptr<TargetGraph>> cells;
     void clear() { cells.clear(); }
 };
 
@@ -598,12 +599,6 @@ DenseTensor attention(std::span<Layer* const> layers, std::span<const std::int64
     return convolve(layers, block, gpu::ops::project(gated, block.output), 2, {}, journals);
 }
 
-bool resident_experts(const Block& block) {
-    const auto* gate = block.gate_up.representation<GgmlExpertBank>();
-    const auto* down = block.down.representation<GgmlExpertBank>();
-    return gate && down && gate->resident_addresses.defined() && down->resident_addresses.defined();
-}
-
 DenseTensor mixture(const Model& model, const Block& block, const DenseTensor& input,
         std::int64_t route_visit, std::int64_t route_visits, RouteRows span,
         std::span<Layer* const> layers, std::span<LayerJournal* const> journals, const DenseTensor& residual) {
@@ -634,9 +629,8 @@ DenseTensor mixture(const Model& model, const Block& block, const DenseTensor& i
         static_cast<int>(span.offset), static_cast<int>(span.total ? span.total : flat.size(0)), route_visit, route_visits,
         {model.config.situ_beta, model.config.situ_linear_beta});
     if (pairs.defined()) return finish(pairs);
-    const auto* gate = block.gate_up.representation<GgmlExpertBank>();
-    const auto* down = block.down.representation<GgmlExpertBank>();
-    const auto direct = flat.size(0) <= max_decode_rows && resident_experts(block);
+    const auto direct = gpu::supports_resident_expert_routes({&block.gate_up, 1}, block.down,
+        selected.ids.dense());
     auto rows = weights::group_expert_rows(selected.ids.dense(), model.metadata().num_experts, direct);
     pairs = ops::routed_prefill_pairs(block.gate_up, block.down, rows, flat, activate);
     if (!pairs.defined()) {
@@ -644,12 +638,9 @@ DenseTensor mixture(const Model& model, const Block& block, const DenseTensor& i
         auto hidden = activate(project.run(block.gate_up, flat, rows));
         pairs = project.run(block.down, std::move(hidden), rows).contiguous();
     }
-    if (gate && down && rows.host_ids.defined()) {
-        const std::array<const GgmlExpertBank*, 2> banks{gate, down};
-        weights::observe_ggml_routes(banks, rows.host_ids, static_cast<int>(span.offset),
-            static_cast<int>(span.total ? span.total : flat.size(0)), false,
-            route_visit, route_visits);
-    }
+    weights::observe_expert_routes({&block.gate_up, 1}, block.down, flat.device(), rows.host_ids,
+        static_cast<int>(span.offset), static_cast<int>(span.total ? span.total : flat.size(0)),
+        false, route_visit, route_visits);
     return finish(pairs);
 }
 
@@ -739,19 +730,21 @@ StepSequence<Decoded> capture_target(const Model& model, TargetGraphs& owner, st
     for (std::size_t lane = 0; lane < states.size(); ++lane)
         reserves.push_back(full == model.weights.end() ? 0 :
             capacity(model, *full, states[lane]->cursor, width, requested_reserve[lane]));
-    const auto key = std::tuple{rows, raw, project_logits, routes.offset, routes.total};
+    const auto key = std::tuple{batch, width, raw, project_logits, routes.offset, routes.total};
     const auto found = owner.cells.find(key);
     const bool rebuild = found == owner.cells.end() || found->second->reserves != reserves ||
         found->second->states != states || !found->second->window.matches(gpu::batch_graph_storage(states));
+    gpu::RoutedGraphRequirements experts;
     if (rebuild) {
-        gpu::RoutedGraphRequirements experts;
         for (std::size_t i = 0; i < states.front()->layers.size(); ++i) {
             const auto& block = model.visit(i);
-            if (!gpu::routed_graph_requirements({&block.gate_up, 1}, block.down, device, rows, block.top_k, 1, &experts))
+            if (!gpu::routed_graph_requirements({&block.gate_up, 1}, block.down,
+                    std::nullopt, device, rows, block.top_k, 1, &experts))
                 co_return;
         }
         co_yield GraphPhase::ready;
-        auto growth = gpu::batch_graph_fixed_growth(device, gpu::options::layer_timings(), std::size_t(rows), experts);
+        std::vector<std::pair<Device, std::size_t>> pinned;
+        auto growth = gpu::batch_graph_fixed_growth(device, gpu::options::layer_timings(), std::size_t(rows), experts, &pinned);
         for (std::size_t lane = 0; lane < states.size(); ++lane) {
             Input input{.ids = ops::slice(host, 0, lane, lane + 1), .confirmed = verify ? 1 : 0};
             auto backing = states[lane]->growth(input, ForwardOptions{.kv_capacity = reserves[lane]});
@@ -760,7 +753,7 @@ StepSequence<Decoded> capture_target(const Model& model, TargetGraphs& owner, st
                 for (const auto& history : block.history)
                     growth.emplace_back(history.device(), history.nbytes());
         }
-        co_yield GraphRequest{GraphPhase::admit, nullptr, std::move(growth)};
+        co_yield GraphRequest{GraphPhase::admit, nullptr, std::move(growth), false, std::move(pinned)};
     }
 
     if (!owner.stream) owner.stream = std::make_unique<gpu::DecodeStream>();
@@ -782,6 +775,7 @@ StepSequence<Decoded> capture_target(const Model& model, TargetGraphs& owner, st
         auto cell = std::make_unique<TargetGraph>();
         cell->reserves = reserves;
         cell->states = states;
+        cell->verifies_drafts = verify;
         cell->window.set_profile_geometry(verify ? (batch > 1 ? "batch_verify" : "inkling_verify") : "inkling_decode", int(rows));
         if (!owner.cells.empty()) cell->window.share_pool(owner.cells.begin()->second->window);
         cell->inputs.allocate(cell->window, device, rows);
@@ -797,10 +791,10 @@ StepSequence<Decoded> capture_target(const Model& model, TargetGraphs& owner, st
         }
     cell.inputs.upload();
     if (!cell.window.valid()) {
-        const auto saved = snapshot_convolutions(states);
+        auto saved = snapshot_convolutions(states);
         const auto restore = [&] {
             gpu::RecurrentCopyBatch copies;
-            for (std::size_t lane = 0; lane < states.size(); ++lane)
+            for (std::size_t lane = 0; lane < saved.size(); ++lane)
                 for (std::size_t i = 0; i < saved[lane].layers.size(); ++i)
                     for (std::size_t slot = 0; slot < saved[lane].layers[i].size(); ++slot)
                         gpu::copy_recurrent_state(states[lane]->layers[i].history[slot].dense(),
@@ -816,7 +810,7 @@ StepSequence<Decoded> capture_target(const Model& model, TargetGraphs& owner, st
             if (project_logits)
                 result.decoded.logits = model.logits(result.decoded.hidden, true, LogitPrecision::model);
             return result;
-        }, restore);
+        }, restore, {}, {}, [&] { saved.clear(); }, experts.peak_images);
         while (auto step = record.next()) if (step.graph) co_yield *step.graph;
         cell.window.retain(gpu::batch_graph_storage(states));
         scope.reset();
@@ -1005,6 +999,7 @@ private:
     struct GraphPlan final : Plan {
         std::vector<Request*> states;
         std::vector<std::int64_t> reserves;
+        std::size_t routed_upload_bytes = 0;
         bool greedy = false;
     };
 
@@ -1099,8 +1094,7 @@ StepSequence<std::vector<Decoded>> ContinuousBatch::verify(std::vector<BatchStat
     std::int64_t offset = 0;
     for (std::size_t first = 0; first < rows.size();) {
         const auto width = std::int64_t(verification[first].tokens.size());
-        auto end = first + 1;
-        while (end < rows.size() && std::int64_t(verification[end].tokens.size()) == width) ++end;
+        const auto end = first + verification_group_size(verification.subspan(first));
         const auto batch = std::int64_t(end - first), count = batch * width;
         std::vector<Request*> states;
         std::vector<std::int64_t> values;
@@ -1252,7 +1246,7 @@ StepSequence<std::unique_ptr<Batch::Plan>> ContinuousBatch::plan(std::span<const
         if (!batch_graph_has_runway(rows, config_.minimum)) co_return;
         for (std::size_t visit = 0; visit < states.front()->layers.size(); ++visit) {
             const auto& block = model_.visit(visit);
-            if (!gpu::routed_graph_requirements({&block.gate_up, 1}, block.down, model_.device,
+            if (!gpu::routed_graph_requirements({&block.gate_up, 1}, block.down, std::nullopt, model_.device,
                     states.size(), block.top_k, 1, &experts)) co_return;
         }
         co_yield GraphPhase::ready;
@@ -1264,7 +1258,8 @@ StepSequence<std::unique_ptr<Batch::Plan>> ContinuousBatch::plan(std::span<const
     result->rebuild = !reuse;
     if (!reuse) {
         result->growth = gpu::batch_graph_fixed_growth(model_.device, gpu::options::layer_timings(),
-            result->states.size(), experts);
+            result->states.size(), experts, &result->pinned_growth);
+        result->routed_upload_bytes = experts.peak_images;
         for (std::size_t i = 0; i < result->states.size(); ++i) {
             const auto* state = result->states[i];
             const auto growth = state->growth_rows(1, 1, result->reserves[i]);
@@ -1311,20 +1306,23 @@ StepSequence<std::optional<Tensor>> ContinuousBatch::capture(std::span<const Bat
     }
     inputs_.upload();
     if (!graph_->valid()) {
-        struct Saved { Tensor* target; Tensor value; };
-        std::vector<Saved> saved;
+        gpu::GraphStateSnapshots saved;
         for (auto* state : states)
-            for (auto* history : state->graph_state()) saved.push_back({history, ops::clone(*history)});
-        const auto restore = [&] {
-            for (const auto& item : saved) ops::copy_into(*item.target, item.value);
-        };
+            for (auto* history : state->graph_state()) saved.add(*history);
+        if (!saved.empty()) {
+            scope.reset();
+            co_yield saved.request();
+            scope = stream_->enter();
+        }
+        saved.save();
+        const auto restore = [&] { saved.restore(); };
         try {
             auto recording = gpu::record_batch_forward(*graph_, *stream_, scope, output_, [&] {
                 const auto& inputs = inputs_.tensor().dense();
                 auto logits = evaluate(inputs.select(0, 0).reshape({count, 1}), inputs.select(0, 1),
                     inputs.select(0, 2), states, plan.reserves);
                 return gpu::batch_graph_readout(std::move(logits), greedy);
-            }, restore);
+            }, restore, {}, {}, [&] { saved.clear(); }, plan.routed_upload_bytes);
             while (auto step = recording.next()) if (step.graph) co_yield *step.graph;
             graph_->retain(gpu::batch_graph_storage(states));
             ++captures_;
@@ -1349,9 +1347,9 @@ void ContinuousBatch::release(BatchState& state) {
 }
 
 bool ContinuousBatch::release_verification_workspace() {
-    if (verification_graphs_.cells.empty()) return false;
-    verification_graphs_.clear();
-    return true;
+    return std::erase_if(verification_graphs_.cells, [](const auto& entry) {
+        return entry.second->verifies_drafts;
+    }) != 0;
 }
 
 void ContinuousBatch::clear() {

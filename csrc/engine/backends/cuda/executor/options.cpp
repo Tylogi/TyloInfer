@@ -53,6 +53,11 @@ bool resident_plan_overlap() {
     // Keep mixed CPU scheduling explicit until it has the same coverage.
     return exact_one("TYLOINFER_MOE_RAM_PCIE_FRACTION");
 }
+bool routed_resident_overlap() {
+    const auto* value = tyloi::cuda::env_lookup("TYLOINFER_ROUTED_RESIDENT_OVERLAP");
+    if (!value) value = tyloi::cuda::env_lookup("TYLOINFER_GGUF_RESIDENT_OVERLAP");
+    return !value || value[0] != '0';
+}
 std::optional<bool> rotary_fusion() {
     const auto* value = tyloi::cuda::env_lookup("TYLOINFER_ROTARY_FUSED");
     return value ? std::optional<bool>(std::string_view(value) == "1") : std::nullopt;
@@ -623,8 +628,6 @@ std::pair<tyloi::cuda::CudaLoadConfig, tyloi::cuda::Executor::Options> tyloi::cu
         "TYLOINFER_DISABLE_MOE_SMALL_HETERO");
     numeric.ffn.delayed_readback = tyloi::cuda::env_flag(
         "TYLOINFER_MOE_DELAYED_ROUTE_READBACK", true);
-    numeric.ffn.bundle_prefetch = enabled_unless_disabled(
-        "TYLOINFER_DISABLE_MOE_PROJECTION_BUNDLE_PREFETCH");
     numeric.ffn.swiglu_fusion = enabled_unless_disabled(
         "TYLOINFER_DISABLE_MOE_SWIGLU_QUANT_FUSION");
     numeric.ffn.reduce_fusion = enabled_unless_disabled(
@@ -641,7 +644,6 @@ std::pair<tyloi::cuda::CudaLoadConfig, tyloi::cuda::Executor::Options> tyloi::cu
         "TYLOINFER_DSV4_GROUPWISE_OUTPUT_A", true);
     result.weights.grouped = enabled_unless_disabled(
         "TYLOINFER_DIAGNOSTIC_DISABLE_NINT_GROUP");
-    numeric.projection.nint_grouped = result.weights.grouped;
     numeric.dense.fp32_residual = tyloi::cuda::env_flag(
         "TYLOINFER_DIAGNOSTIC_FP32_RESIDUAL", false);
     numeric.dense.important_fp32 = tyloi::cuda::env_flag(

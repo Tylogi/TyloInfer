@@ -6,7 +6,7 @@
 #include "engine/weights/moe/prepare/load.h"
 #include "engine/weights/loader.h"
 #include "engine/weights/prepare/quant.h"
-#include "engine/weights/tq/routed.h"
+#include "engine/weights/moe/experts.h"
 
 #include <stdexcept>
 #include <string>
@@ -24,21 +24,6 @@ tyloi::models::Moe load_moe_weights(const tyloi::weights::Loader& weights,
     auto result=tyloi::models::load_moe_weights(
         loader, std::string(prefix), options.layer, options.router_bias_required,
         options.ungated_experts, options.ungated_shared);
-    std::shared_ptr<const tyloi::TqBank> gate, up, down;
-    if (result.gate_up.size() == 2)
-        gate = std::dynamic_pointer_cast<const tyloi::TqBank>(result.gate_up[0].implementation());
-    if (!result.gate_up.empty())
-        up = std::dynamic_pointer_cast<const tyloi::TqBank>(
-            result.gate_up.size() == 2 ? result.gate_up[1].implementation() : result.gate_up[0].implementation());
-    down = std::dynamic_pointer_cast<const tyloi::TqBank>(result.down.implementation());
-    if (gate || up || down) {
-        if (!(up && down && (options.ungated_experts || gate)))
-            throw std::runtime_error("TQ expert banks cannot be mixed with legacy routed formats");
-        if (!(up->experts==down->experts &&
-            up->out==down->input && up->input==down->out &&
-            (!gate || (gate->experts==up->experts &&
-                gate->out==up->out && gate->input==up->input))))
-            throw std::runtime_error("TQ Gate/Up/Down expert dimensions disagree");
-    }
+    tyloi::weights::validate_expert_geometry(result.gate_up, result.down, options.ungated_experts);
     return result;
 }

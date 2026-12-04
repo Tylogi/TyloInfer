@@ -66,16 +66,28 @@ int main() try {
        tyloi::select_moe_cpu_work({{100,100,true}},{1,0,10000,true})!=std::vector<bool>{false})
         throw std::runtime_error("CPU transfer budget admitted slow or cached work");
     std::cout<<"MFQ CPU transfer budget boundary cases=4 PASS\n";
-    tyloi::MoeCpuSplit fast_cpu, slow_cpu;
-    for (int step = 0; step < 16; ++step) {
-        const auto fast = fast_cpu.quota(8), slow = slow_cpu.quota(8);
-        fast_cpu.observe(8, fast, fast, false);
-        slow_cpu.observe(8, slow, slow, true);
+    tyloi::MoeCpuSplit cold_cpu;
+    for (const std::size_t missing : {1u, 8u, 64u, 1024u}) {
+        if (cold_cpu.quota(missing, false) != 1 || cold_cpu.quota(missing) != 1)
+            throw std::runtime_error("unmeasured CPU quota scaled with the miss count");
+        cold_cpu.observe(missing, 1, 0, false, 0., 1000., 0.);
     }
+    cold_cpu.observe(1, 1, 1, false, 1., 1000., 0.);
+    if (cold_cpu.quota(8, false) != 1 || cold_cpu.quota(64, false) != 1)
+        throw std::runtime_error("one measured CPU expert became an untested proportional quota");
+    tyloi::MoeCpuSplit fast_cpu, slow_cpu;
+    // Establish the old four-expert starting point with an actual completed
+    // observation; a fresh controller now tests only one expert.
+    fast_cpu.observe(8, 4, 4, true, 1., 1000., 0.);
+    for (int step = 0; step < 16; ++step) {
+        const auto fast = fast_cpu.quota(8);
+        fast_cpu.observe(8, fast, fast, false, 1., 1000., 0.);
+    }
+    slow_cpu.observe(8, 4, 4, true, 4000., 4000., 2000.);
     if (fast_cpu.quota(8) != 6 || slow_cpu.quota(8) != 2 || fast_cpu.quota(0))
         throw std::runtime_error("automatic CPU quota did not balance measured overlap");
     tyloi::MoeCpuSplit stalled_cpu;
-    stalled_cpu.observe(1, 1, 1, true);
+    stalled_cpu.observe(1, 1, 1, true, 2000., 1000., 1800.);
     for (int step = 0; step < 63; ++step)
         if (stalled_cpu.quota(1)) throw std::runtime_error("slow CPU probe ran too early");
     if (stalled_cpu.quota(1) != 1) throw std::runtime_error("slow CPU was not probed again");

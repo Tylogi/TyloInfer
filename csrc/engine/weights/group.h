@@ -11,9 +11,5 @@ std::vector<::tyloi::Tensor> pack_projections(
     bool group_nint,
     bool cpu_layer);
 
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-std::vector<::tyloi::Tensor> pack_nint(
-    std::vector<::tyloi::Tensor> weights);
-#endif
 
 } // namespace tyloi::weights

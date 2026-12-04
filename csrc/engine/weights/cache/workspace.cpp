@@ -1,10 +1,6 @@
 #include "engine/weights/cache/workspace.h"
 
 #include "engine/ops/ops.h"
-#include "engine/weights/moe/residency/expert_cache.h"
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-#include "engine/weights/moe/residency/expert_cache_internal.h"
-#endif
 #include "engine/weights/moe/residency/kv_expert_loan.h"
 #include "engine/weights/cache/resources.h"
 #include "engine/weights/cache/routed_pool.h"
@@ -16,7 +12,6 @@
 #include "engine/backends/cuda/native/tensor/tensor.h"
 #include "engine/memory/host.h"
 #include "engine/tensor/encoding/encoded.h"
-#include "engine/weights/encoding/tq/tensor.h"
 #include "engine/weights/fields.h"
 #include "engine/weights/memory.h"
 #include "components/error.h"
@@ -30,15 +25,24 @@
 #include <exception>
 #include <iostream>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace tyloi::weights {
 using namespace tyloi::cuda;
-struct Resident::Impl { tyloi::cuda::ResidentAllocationScope scope; };
-Resident::Resident() : impl_(std::make_unique<Impl>()) {}
+struct Resident::Impl {
+    explicit Impl(Kind kind) {
+        if (kind == Kind::dense_weight) dense.emplace();
+        else state.emplace();
+    }
+    std::optional<tyloi::cuda::ResidentAllocationScope> state;
+    std::optional<tyloi::cuda::DenseWeightAllocationScope> dense;
+};
+Resident::Resident(Kind kind) : impl_(std::make_unique<Impl>(kind)) {}
 Resident::~Resident() = default;
 namespace {
 
@@ -69,7 +73,6 @@ struct PrefillWorkspace {
 
 struct KvLoanState {
     std::shared_ptr<KvExpertLoan> loan = std::make_shared<KvExpertLoan>();
-    std::weak_ptr<MoeExpertCache> moe;
 };
 
 struct KvRegion::Impl {
@@ -98,7 +101,6 @@ KvRegion::~KvRegion() noexcept {
 void KvRegion::reset() {
     if (!impl_) return;
     if (auto owner = impl_->owner.lock()) {
-        finish_moe_expert_exchanges(owner->moe.lock());
         owner->loan->remove(impl_->region);
     }
     impl_.reset();
@@ -136,32 +138,35 @@ Tensor& dense_projection(DenseProjections& projections, std::size_t index) {
     return index ? projections.gate_up.at(index - 1) : projections.down;
 }
 
-const DenseTensor* lendable_image(const Tensor& weight, Device device) {
+const DenseTensor* lendable_image(const Tensor& weight, Device device, std::size_t buffer_index) {
     if (weight.device() != device || weight.implementation().use_count() != 1)
         return nullptr;
-    const auto* encoded = weight.representation<EncodedTensor>();
-    const auto* tq = weight.representation<encoding::TqTensor>();
-    if (!encoded && !tq && !weight.representation<DenseTensor>()) return nullptr;
+    if (!weight.representation<EncodedTensor>() && !weight.representation<DenseTensor>()) return nullptr;
     const auto buffers = weight.buffers();
-    if (buffers.size() != 1 || !buffers.front() || !buffers.front()->defined()) return nullptr;
-    const auto* image = buffers.front();
+    if (buffer_index >= buffers.size() || !buffers[buffer_index] || !buffers[buffer_index]->defined()) return nullptr;
+    const auto* image = buffers[buffer_index];
     const auto& storage = image->storage();
     // Independent packed buffers keep the kernel layout and exclude shards or
     // subviews sharing backing with another projection.
     if (!image->is_contiguous() || image->byte_offset() || !storage || storage->device != device ||
         !storage->bytes || image->nbytes() != storage->bytes ||
-        storage.use_count() != (tq ? 2 : 1))
+        storage.use_count() != 1)
         return nullptr;
     return image;
 }
 
-Tensor rebind_dense_projection(const Tensor& weight, const DenseTensor& image) {
-    if (weight.representation<DenseTensor>()) return Tensor(image);
-    if (const auto* encoded = weight.representation<EncodedTensor>())
-        return Tensor(encoded->with_buffers(std::span(&image, 1)));
-    const auto* tq = weight.representation<encoding::TqTensor>();
-    if (!tq) throw std::logic_error("dense weight image cannot be rebound");
-    return std::make_shared<encoding::TqTensor>(image, tq->size(0), tq->size(1), tq->layout());
+Tensor rebind_dense_projection(const Tensor& weight, std::size_t buffer_index, const DenseTensor& image) {
+    if (weight.representation<DenseTensor>()) {
+        if (buffer_index) throw std::out_of_range("dense weight buffer index");
+        return Tensor(image);
+    }
+    if (const auto* encoded = weight.representation<EncodedTensor>()) {
+        std::vector<DenseTensor> replacements;
+        for (const auto* buffer : weight.buffers()) replacements.push_back(*buffer);
+        replacements.at(buffer_index) = image;
+        return Tensor(encoded->with_buffers(replacements));
+    }
+    throw std::logic_error("dense weight image cannot be rebound");
 }
 } // namespace
 
@@ -173,10 +178,10 @@ void Cache::register_dense(const std::shared_ptr<DenseProjections>& projections)
 
 bool Cache::has_dense_projections() const noexcept { return !data_->dense_projections.empty(); }
 bool Cache::has_borrowed_dense() const noexcept { return !data_->borrowed_dense.empty(); }
-std::size_t Cache::borrowed_dense_bytes(Device device) const noexcept {
+std::size_t Cache::borrowed_dense_bytes(Device device, std::uint64_t borrowed_after) const noexcept {
     std::size_t bytes = 0;
     for (const auto& loan : data_->borrowed_dense) {
-        if (loan.device != device || loan.projections.expired()) continue;
+        if (loan.borrowed_at <= borrowed_after || loan.device != device || loan.projections.expired()) continue;
         const auto size = loan.host->bytes;
         bytes += std::min(size, std::numeric_limits<std::size_t>::max() - bytes);
     }
@@ -203,102 +208,151 @@ void Cache::borrow_dense(Device device, std::size_t required, std::size_t reserv
         for (std::size_t index = 0; index <= projections->gate_up.size(); ++index) {
             if (context->available_memory() >= required) return;
             auto& weight = dense_projection(*projections, index);
-            const auto* image = lendable_image(weight, device);
-            if (!image) continue;
-            const auto bytes = image->nbytes();
-            if (bytes > std::numeric_limits<std::size_t>::max() - reserved_ram) continue;
-            reserve_ram(bytes + reserved_ram);
-            if (cuda::routed_host_pinning_room(device.index, sample_host_memory().headroom(data_->host_limit),
-                                              reserved_ram) < bytes) continue;
-            std::shared_ptr<DensePinnedWeight> host;
-            try {
-                void* address = nullptr;
-                host = cuda::make_graph_resource<DensePinnedWeight>();
-                {
-                    auto registration = cuda::try_host_registration();
-                    if (!registration.owns_lock()) return;
-                    host->allocate(bytes);
-                    const auto status = cudaHostGetDevicePointer(&address, host->buffer->data(), 0);
-                    if (status == cudaErrorInvalidValue || status == cudaErrorNotSupported) {
-                        (void)cudaGetLastError();
-                        return;
+            const auto buffer_count = weight.buffers().size();
+            for (std::size_t buffer_index = 0; buffer_index < buffer_count; ++buffer_index) {
+                if (context->available_memory() >= required) return;
+                const auto* image = lendable_image(weight, device, buffer_index);
+                if (!image) continue;
+                const auto bytes = image->nbytes();
+                if (bytes > std::numeric_limits<std::size_t>::max() - reserved_ram) continue;
+                reserve_ram(bytes + reserved_ram);
+                if (cuda::routed_host_pinning_room(device.index, sample_host_memory().headroom(data_->host_limit),
+                                                  reserved_ram) < bytes) continue;
+                std::shared_ptr<DensePinnedWeight> host;
+                try {
+                    void* address = nullptr;
+                    host = cuda::make_graph_resource<DensePinnedWeight>();
+                    {
+                        auto registration = cuda::try_host_registration();
+                        if (!registration.owns_lock()) return;
+                        host->allocate(bytes);
+                        const auto status = cudaHostGetDevicePointer(&address, host->buffer->data(), 0);
+                        if (status == cudaErrorInvalidValue || status == cudaErrorNotSupported) {
+                            (void)cudaGetLastError();
+                            return;
+                        }
+                        TYLOINFER_CUDA_CHECK(status);
                     }
-                    TYLOINFER_CUDA_CHECK(status);
+                    auto storage = std::make_shared<TensorStorage>();
+                    storage->base = address;
+                    storage->owner = host;
+                    storage->bytes = bytes;
+                    storage->device = Device(kCPU);
+                    storage->pinned = true;
+                    auto mapped = rebind_dense_projection(weight, buffer_index, DenseTensor(storage, image->view_descriptor()));
+                    TYLOINFER_CUDA_CHECK(cudaMemcpyAsync(host->buffer->data(), image->data_ptr(), bytes,
+                                                         cudaMemcpyDeviceToHost, stream));
+                    TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream));
+                    const auto borrowed_at = data_->dense_bytes_borrowed + bytes;
+                    data_->borrowed_dense.push_back({projections, index, buffer_index, device, std::move(host), borrowed_at});
+                    weight = std::move(mapped);
+                    data_->dense_bytes_borrowed = borrowed_at;
+                    context->reclaim_idle_memory();
+                } catch (const MfqResourceExhausted&) {
+                    (void)cudaGetLastError();
                 }
-                auto storage = std::make_shared<TensorStorage>();
-                storage->base = address;
-                storage->owner = host;
-                storage->bytes = bytes;
-                storage->device = Device(kCPU);
-                storage->pinned = true;
-                auto mapped = rebind_dense_projection(weight, DenseTensor(storage, image->view_descriptor()));
-                TYLOINFER_CUDA_CHECK(cudaMemcpyAsync(host->buffer->data(), image->data_ptr(), bytes,
-                                                     cudaMemcpyDeviceToHost, stream));
-                TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream));
-                data_->borrowed_dense.push_back({projections, index, device, std::move(host)});
-                weight = std::move(mapped);
-                data_->dense_bytes_borrowed += bytes;
-                context->reclaim_idle_memory();
-            } catch (const MfqResourceExhausted&) {
-                (void)cudaGetLastError();
             }
         }
     }
 }
 
-void Cache::restore_dense(Device device, std::size_t reserve) {
+void Cache::restore_dense(Device device, std::size_t reserve, std::uint64_t borrowed_after) {
     if (!device.is_cuda() || !has_borrowed_dense()) return;
     const cuda::DeviceGuard guard(device.index);
     const auto context = cuda::default_context(device.index);
     context->reclaim_idle_memory();
+    const bool trace_return = cuda::env_flag("TYLOINFER_TRACE_RESIDENCY_MEMORY", false);
+    const auto report_return = [&](const char* phase) {
+        if (!trace_return) return;
+        const auto [pool_used, pool_reserved] = context->pool_memory_stats();
+        std::fprintf(stderr, "dense_return phase=%s available=%zu local=%zu owned=%zu pool_used=%llu pool_reserved=%llu ordinary_idle=%zu borrowed=%zu reserve=%zu\n",
+            phase, context->available_memory(), context->local_memory_usage(), context->memory_stats().allocated,
+            static_cast<unsigned long long>(pool_used), static_cast<unsigned long long>(pool_reserved),
+            context->reusable_workspace_bytes(), borrowed_dense_bytes(device, borrowed_after), reserve);
+    };
+    report_return("begin");
     const auto stream = cuda::current_stream(device.index).stream();
     auto& loans = data_->borrowed_dense;
-    for (auto it = loans.begin(); it != loans.end();) {
-        const auto projections = it->projections.lock();
-        if (!projections) {
-            it = loans.erase(it);
-            continue;
-        }
-        const auto bytes = it->host->bytes;
+    std::erase_if(loans, [](const auto& loan) { return loan.projections.expired(); });
+    struct Return {
+        std::size_t loan_index;
+        std::shared_ptr<DenseProjections> projections;
+        DenseTensor image;
+        Tensor weight;
+    };
+    std::vector<Return> ready;
+    ready.reserve(loans.size());
+    for (std::size_t i = 0; i < loans.size(); ++i) {
+        const auto& loan = loans[i];
+        auto projections = loan.projections.lock();
+        if (!projections || device != loan.device || loan.borrowed_at <= borrowed_after) continue;
+        const auto bytes = loan.host->bytes;
         const auto available = context->available_memory();
-        if (device != it->device || available < reserve || bytes > available - reserve) {
-            ++it;
-            continue;
-        }
+        const auto free = available - std::min(available, reserve);
+        // Charged scratch pages can accept a returned weight without growing
+        // the pool. The allocation still has to leave the requested reserve.
+        const bool reuse_dense = bytes > free && bytes - free <= cuda::reusable_dense_weight_bytes(device.index);
+        const bool reuse_workspace = bytes > free && !reuse_dense && bytes - free <= context->reusable_workspace_bytes();
+        if (available < reserve || (bytes > free && !reuse_dense && !reuse_workspace)) continue;
         try {
-            const cuda::ResidentAllocationScope residency;
+            const cuda::DenseWeightAllocationScope residency(!reuse_workspace);
             auto image = cuda::empty({static_cast<std::int64_t>(bytes)},
                 TensorOptions{}.device(device).dtype(kUInt8));
-            auto& weight = dense_projection(*projections, it->index);
-            auto restored = rebind_dense_projection(weight, DenseTensor(image.storage(),
-                weight.buffers().front()->view_descriptor()));
             if (context->available_memory() < reserve) {
-                ++it;
+                image = {};
+                context->reclaim_idle_memory();
                 continue;
             }
-            TYLOINFER_CUDA_CHECK(cudaMemcpyAsync(image.data_ptr(), it->host->buffer->data(), bytes,
-                                                 cudaMemcpyHostToDevice, stream));
-            TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream));
-            // Pool growth can exceed the weight size. Validate the charged
-            // pages before replacing the usable RAM mapping.
-            context->check_memory_limit(reserve);
-            weight = std::move(restored);
-            data_->dense_bytes_restored += bytes;
-            it = loans.erase(it);
+            const auto* weight = &dense_projection(*projections, loan.index);
+            // Compose multiple returned buffers of one projection before publishing.
+            for (auto previous = ready.rbegin(); previous != ready.rend(); ++previous)
+                if (previous->projections == projections && loans[previous->loan_index].index == loan.index) {
+                    weight = &previous->weight;
+                    break;
+                }
+            auto restored = rebind_dense_projection(*weight, loan.buffer_index, DenseTensor(image.storage(),
+                weight->buffers().at(loan.buffer_index)->view_descriptor()));
+            ready.push_back({i, std::move(projections), std::move(image), std::move(restored)});
         } catch (const MfqResourceExhausted&) {
             (void)cudaGetLastError();
             context->reclaim_idle_memory();
-            ++it;
         } catch (const std::runtime_error& error) {
             if (!is_memory_pressure(error)) throw;
-            ++it;
         }
     }
+    if (!ready.empty()) {
+        try {
+            for (const auto& entry : ready) {
+                const auto& host = *loans[entry.loan_index].host;
+                TYLOINFER_CUDA_CHECK(cudaMemcpyAsync(entry.image.data_ptr(), host.buffer->data(), host.bytes,
+                    cudaMemcpyHostToDevice, stream));
+            }
+            TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream));
+            context->check_memory_limit(reserve);
+        } catch (const MfqResourceExhausted&) {
+            (void)cudaGetLastError();
+            ready.clear();
+            context->reclaim_idle_memory();
+        } catch (...) {
+            (void)cudaStreamSynchronize(stream);
+            throw;
+        }
+        // Publish only after the complete batch is ready. The original RAM
+        // images remain readable until this synchronization point.
+        for (auto& entry : ready) {
+            const auto& loan = loans[entry.loan_index];
+            dense_projection(*entry.projections, loan.index) = std::move(entry.weight);
+            data_->dense_bytes_restored += loan.host->bytes;
+        }
+        for (auto it = ready.rbegin(); it != ready.rend(); ++it) {
+            loans.erase(loans.begin() + it->loan_index);
+        }
+    }
+    report_return("end");
 }
 
 void Cache::prepare_kv() {
     if (!data_->kv) data_->kv = std::make_shared<KvLoanState>();
-    data_->kv->moe = data_->moe;
 }
 
 KvRegion Cache::lend_kv(const Tensor& backing, std::int64_t capacity,
@@ -326,8 +380,8 @@ KvRegion Cache::lend_kv(const Tensor& arena) {
 }
 
 void Cache::commit_kv() {
-    if (data_->kv) data_->kv->moe = data_->moe;
-    set_moe_kv_expert_loan(data_->moe, data_->kv ? data_->kv->loan : nullptr);
+    // KV arenas retain their own views; shared expert pools lend storage
+    // through Loan rather than retaining mutable KV pages.
 }
 void Cache::protect_kv(std::int64_t end) {
     if (data_->kv) data_->kv->loan->ensure(end);
@@ -338,23 +392,12 @@ Cache::KvMetrics Cache::kv_metrics() const {
     return {loan.bytes() - loan.external_bytes(), loan.hits(), loan.lookup_us()};
 }
 void Cache::bind(engine::Budget& budget, Device device, bool predictor) {
-    if (!data_->moe) return;
-    if (!data_->kv && (predictor || moe_expert_cache_ssd_experts(data_->moe))) {
-        prepare_kv();
-        commit_kv();
-    }
-    if (data_->kv) {
-        clear_workspace();
-        data_->workspace = std::make_unique<PrefillWorkspace>();
-        data_->workspace->device = device.index;
-    }
-    bind_moe_budget(data_->moe, &budget);
+    // Budget already owns the shared cache and admits each concrete loan.
 }
 void Cache::unbind() noexcept {
-    bind_moe_budget(data_->moe, nullptr);
 }
 void Cache::retire_decode() {
-    release_moe_decode_buffers(data_->moe);
+    finish_exchange();
 }
 
 void Cache::clear_workspace() noexcept {
@@ -388,7 +431,7 @@ void Cache::release_workspace(std::size_t required_available, const char* reason
             << " available_bytes=" << context->available_memory() << '\n';
     }
 
-    finish_moe_expert_exchanges(data_->moe);
+    finish_exchange();
     TYLOINFER_CUDA_CHECK(cudaDeviceSynchronize());
     const auto context = default_context(w.device);
     const bool all = required_available == std::numeric_limits<std::size_t>::max();
@@ -530,7 +573,6 @@ struct Loan::Impl {
         }
     };
     Cache& weights;
-    std::shared_ptr<MoeExpertCache> moe;
     std::shared_ptr<cuda::Context> context;
     cuda::StreamHandle compute;
     std::weak_ptr<Backing> backing;
@@ -539,8 +581,7 @@ struct Loan::Impl {
 Loan::Loan(Cache& cache) { cache.lend(*this); }
 
 void Cache::lend(Loan& loan) {
-    loan.impl_ = std::make_unique<Loan::Impl>(*this,
-        moe_expert_cache_has_sources(data_->moe) ? data_->moe : nullptr);
+    loan.impl_ = std::make_unique<Loan::Impl>(*this);
 }
 
 Loan::Loan(Cache& cache, std::size_t bytes) : Loan(cache) { begin(bytes); }
@@ -560,7 +601,7 @@ std::size_t Loan::begin(std::size_t bytes) {
     const auto& pools = impl_->weights.data_->routed_pools;
     const auto* option = cuda::env_lookup("TYLOINFER_PREFILL_BORROW");
     const bool force = option && std::string_view(option) == "force";
-    if (bytes && (!pools.empty() || impl_->moe) && (!option || option[0] != '0')) {
+    if (bytes && !pools.empty() && (!option || option[0] != '0')) {
         const auto device = mfq_current_cuda_device();
         const Device target(kCUDA, device);
         const auto context = cuda::default_context(device);
@@ -619,7 +660,7 @@ std::size_t Loan::begin(std::size_t bytes) {
                                     std::chrono::steady_clock::now() - started).count() << '\n';
                 return context->workspace_available();
             };
-            if (!impl_->moe && pools.size() == 1) {
+            if (pools.size() == 1) {
                 const auto borrowed = lease(pools.front());
                 if (borrowed) {
                     active_ = true;
@@ -632,20 +673,14 @@ std::size_t Loan::begin(std::size_t bytes) {
                 std::size_t capacity;
                 std::shared_ptr<RoutedWeightPool> pool;
             };
-            const auto packed = moe_prefill_workspace_budget(impl_->moe, true);
             std::vector<Lender> lenders;
-            lenders.reserve(pools.size() + 1);
+            lenders.reserve(pools.size());
             for (const auto& pool : pools) lenders.push_back({pool->lendable_bytes(target), pool});
-            lenders.push_back({packed.lendable_bytes, {}});
             std::sort(lenders.begin(), lenders.end(),
                 [](const auto& left, const auto& right) { return left.capacity > right.capacity; });
             for (const auto& lender : lenders) {
                 if (!lender.capacity) break;
-                std::size_t borrowed = 0;
-                if (const auto& pool = lender.pool) borrowed = lease(pool);
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-                else borrowed = impl_->moe->begin_prefill_loan(bytes);
-#endif
+                const auto borrowed = lease(lender.pool);
                 if (borrowed) {
                     active_ = true;
                     return borrowed;
@@ -658,20 +693,16 @@ std::size_t Loan::begin(std::size_t bytes) {
 }
 
 std::size_t Loan::predictor(std::size_t bytes) {
-    prepare_moe_decode_residency(impl_->moe);
-    return begin(bytes + moe_prefill_transfer_bytes(impl_->moe, true));
+    return begin(bytes);
 }
 
 std::size_t Loan::transfer_bytes() const {
-    return moe_prefill_transfer_bytes(impl_->moe, false);
+    return 0;
 }
 
 void Loan::suspend() {
     if (!active_) return;
     if (impl_->context) impl_->context->suspend_workspace_loan();
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    else impl_->moe->suspend_prefill_loan();
-#endif
 }
 bool Loan::resume() {
     return active_ && impl_->context && impl_->context->resume_workspace_loan(
@@ -702,9 +733,6 @@ void Loan::finish() {
         impl_->compute = {};
         impl_->backing.reset();
     }
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    else impl_->moe->end_prefill_loan();
-#endif
     active_ = false;
 }
 

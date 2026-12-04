@@ -4,6 +4,8 @@
 #include "engine/weights/encoding/tq/tensor.h"
 #include "engine/weights/cache/lru.h"
 #include "engine/weights/cache/routed_pool.h"
+#include "engine/weights/cache/routed_cache.h"
+#include "engine/weights/encoding/tq/rows.h"
 
 #include <array>
 #include <cstdint>
@@ -24,6 +26,7 @@ namespace tyloi { class TqTable; }
 class TqExec;
 struct TrellisProjectionView;
 namespace tyloi::weights {
+class Cache;
 class RoutedPinnedHost;
 class RoutedDisplacements;
 template<class Key> struct RoutedWorkspaceBacking;
@@ -40,11 +43,19 @@ class TqCache final : public ::tyloi::weights::RoutedWeightPool {
 public:
     TqCache(std::size_t budget, std::size_t host_budget, std::size_t process_limit,
             bool retain_all, std::shared_ptr<TqExec> exec);
+    explicit TqCache(std::shared_ptr<tyloi::weights::RoutedExpertCache> storage, std::shared_ptr<TqExec> exec);
     ~TqCache() override;
 
+    const tyloi::weights::RoutedExpertBank* expert_images(std::uint64_t source, int device) {
+        return bank(source, device).get();
+    }
+    tyloi::encoding::TqTensor view_image(std::uint64_t source, std::int64_t expert,
+        const tyloi::DenseTensor& image) const;
+
     std::uint64_t add(std::shared_ptr<const tyloi::TqTable>, std::int64_t rows, bool resident = false,
-        std::string name = {});
-    ::tyloi::DenseTensor resident_views(std::uint64_t source, int device);
+        std::string name = {}, bool host_only = false);
+    ::tyloi::DenseTensor resident_views(std::uint64_t source, int device,
+        std::span<const ::tyloi::DenseTensor> images = {});
     std::shared_lock<std::shared_mutex> lock_residency() const;
     std::shared_ptr<const tyloi::weights::RoutedLayerUpload> graph_upload(int device,
         std::span<const std::uint64_t> sources) const;
@@ -67,6 +78,7 @@ public:
         ::tyloi::weights::RoutedUploadSlots* slots = nullptr;
         std::size_t role = 0;
         std::span<const std::int64_t> previous_experts;
+        std::array<tyloi::weights::RoutedUploadSlots*, 3> projection_slots{};
     };
     std::vector<::tyloi::encoding::TqTensor> get(std::uint64_t source, const std::int64_t* ids,
         std::size_t count, int device, UploadArena* arena = nullptr, bool replay = false);
@@ -79,6 +91,8 @@ public:
     std::size_t budget() const override;
     std::size_t resident_bytes() const override;
     std::size_t cache_demand() const override;
+    std::size_t uncovered_bytes(::tyloi::Device device) const override;
+    void require_resident(::tyloi::Device device) override;
     bool has_streamed_sources() const override { return cache_demand() != 0; }
     std::size_t lendable_bytes(int device) const;
     std::vector<std::shared_ptr<::tyloi::TensorStorage>> take_workspace(int device, std::size_t bytes);
@@ -113,119 +127,25 @@ public:
     void commit_routes(std::span<const std::uint8_t> keep, bool single_sequence) override;
     void discard_routes() noexcept override;
     bool set_learning(bool enabled) override;
+    void begin_route_warmup() override;
+    void end_route_warmup() noexcept override;
     std::uint64_t streamed_bytes() const override;
     std::vector<std::pair<std::string, double>> metrics() const override;
 
 private:
-    struct HostAccounting;
-    struct Upload;
-    struct HostImage;
-    struct ImageSources;
-    struct Stage;
-    struct HostTransfer {
-        std::shared_ptr<Upload> ready;
-        std::vector<std::shared_ptr<HostImage>> images;
-        ~HostTransfer() noexcept;
-    };
-    struct DeviceKey {
-        std::uint64_t image;
-        int device;
-        bool operator==(const DeviceKey&) const = default;
-    };
-    struct DeviceKeyHash {
-        std::size_t operator()(const DeviceKey& key) const noexcept {
-            return std::hash<std::uint64_t>{}(key.image) ^ (std::hash<int>{}(key.device) << 1);
-        }
-    };
-    struct DeviceEntry {
-        ::tyloi::encoding::TqTensor weight;
-        std::shared_ptr<Upload> uploaded;
-        std::size_t source_bytes = 0;
-        std::size_t slot_bytes = 0;
-
-    };
-    std::vector<tyloi::weights::RoutedWorkspaceBacking<DeviceKey>> workspace_backing(int device, std::size_t minimum,
-        std::size_t* capacity = nullptr) const;
-    std::shared_ptr<const HostImage> workspace_source(std::uint64_t key) const;
+    friend class tyloi::weights::Cache;
+    std::size_t source_registration_count();
+    void rollback_source_registrations(std::size_t first) noexcept;
+    struct Source;
     struct ViewTable;
-    struct Routes;
-    struct AdmissionChanges;
-    std::optional<std::size_t> register_route_group(const std::array<std::uint64_t, 3>& sources, int device);
-    bool is_retained(const DeviceKey&) const;
-    struct DeviceStages {
-        std::array<std::unique_ptr<Stage>, 2> stages;
-        unsigned index = 0;
-    };
-    struct Source {
-        std::shared_ptr<const tyloi::TqTable> table;
-        std::int64_t rows;
-        std::vector<::tyloi::encoding::TqTensor> resident;
-        ::tyloi::DenseTensor resident_views;
-        std::vector<std::uint64_t> changes;
-        std::uint64_t revision = 0;
-        std::string name;
-        std::vector<std::size_t> image_bytes;
-    };
-
-    // Streams outlive every cached tensor and its final consumer fence.
+    std::shared_ptr<tyloi::weights::RoutedExpertCache> storage_;
     std::shared_ptr<TqExec> tq_;
-    std::shared_ptr<HostAccounting> host_accounting_;
-    std::unique_ptr<tyloi::weights::RoutedPinnedHost> pinned_host_;
-    std::unique_ptr<tyloi::weights::RoutedDisplacements> displaced_;
-    tyloi::weights::Lru<std::uint64_t, std::shared_ptr<HostImage>> host_;
-    tyloi::weights::Lru<DeviceKey, DeviceEntry, DeviceKeyHash> device_;
-    std::optional<std::size_t> device_budget_;
-    std::optional<std::size_t> workspace_budget_;
-    struct WorkspaceImages;
-    std::unique_ptr<WorkspaceImages> workspace_images_;
-    std::unique_ptr<Routes> routes_;
-    ::tyloi::weights::PrefillRouteJournal* prefill_ = nullptr;
-    bool learning_ = true;
+    std::vector<std::shared_ptr<Source>> sources_;
     std::unordered_map<std::uint64_t, std::vector<ViewTable>> view_tables_;
-    std::size_t payload_bytes_ = 0, resident_bound_ = 0, process_host_limit_ = 0;
-    std::size_t predictor_resident_bytes_ = 0;
-    std::size_t ordinary_host_limit_;
-    std::uint64_t source_reads_ = 0, source_batches_ = 0;
-    std::vector<Source> sources_;
-    mutable std::mutex mutex_;
-    mutable std::shared_mutex residency_;
-    std::uint64_t resident_revision_ = 0;
-    std::unordered_map<int, DeviceStages> stages_;
-    std::list<HostTransfer> host_transfers_;
-    std::uint64_t calls_ = 0, gpu_hits_ = 0, host_hits_ = 0, source_bytes_ = 0, transfer_bytes_ = 0;
-    std::uint64_t direct_transfer_bytes_ = 0, direct_batch_ranges_ = 0;
-    std::uint64_t route_admit_groups_ = 0, route_admit_images_ = 0, route_admit_bytes_ = 0;
-    std::uint64_t route_admit_skips_ = 0, route_admit_failures_ = 0;
-    std::uint64_t demoted_bytes_ = 0;
-    double fetch_ms_ = 0, upload_submit_ms_ = 0, demotion_ms_ = 0;
-    bool profile_;
-
-    std::shared_ptr<HostImage> allocate_host_image(int device, std::size_t bytes, std::size_t wire_bytes,
-        bool allow_pinned, bool allow_growth, std::size_t reserve);
-    std::shared_ptr<HostImage> load_host_image(int device, std::span<const std::uint8_t> wire,
-        bool allow_pinned, bool allow_growth, std::size_t reserve);
-    std::shared_ptr<HostImage> lookup_host_image(std::uint64_t key);
-    std::size_t physical_host_bytes() const noexcept;
-    std::size_t reclaim_host_locked(std::size_t bytes, bool duplicates_only = false);
-    std::size_t reserve_host_headroom_locked(std::size_t bytes);
-    std::size_t reserve_host_locked(std::size_t bytes);
-    bool admit_host_locked(std::size_t reserve) const;
-    void record_resident_change(const DeviceKey& key);
-    void erase_device(const DeviceKey& key);
-    void evict_device_image(const DeviceKey& key);
-    void evict_device(DeviceKey key, bool remember_displaced = false,
-        tyloi::weights::PrefillRouteJournal* prompt = nullptr);
-    void trim_device(std::size_t bytes, bool protect = false, bool remember_displaced = false);
-    bool reserve_device(std::size_t bytes, int device);
-    bool adapt_routes(bool prefill);
-    void admit_live_routes(int device, std::size_t workspace_reserve,
-        bool boundary = false, bool restore_displaced = false);
-    ImageSources snapshot_sources(std::uint64_t source, std::span<const std::int64_t> experts, int device,
-        bool direct, std::vector<::tyloi::encoding::TqTensor> retained = {});
-    void read_sources(ImageSources& sources, std::span<const std::int64_t> experts);
-    std::vector<::tyloi::encoding::TqTensor> get_locked(std::uint64_t source,const std::int64_t* ids,
-        std::size_t count,int device,bool demand=true,UploadArena* arena=nullptr,bool allow_admission=true,
-        ImageSources* prepared=nullptr);
-    void report() const;
-    void upload(const ::tyloi::DenseTensor&, std::span<const std::uint8_t>);
+    std::mutex mutex_;
+    bool automatic_budget_ = false;
+    std::shared_ptr<Source> source(std::uint64_t id) const;
+    std::shared_ptr<tyloi::weights::RoutedExpertBank> bank(std::uint64_t id, int device);
+    std::array<const tyloi::weights::RoutedExpertBank*, 3> banks(const std::array<std::uint64_t, 3>&, int device);
+    void upload(const tyloi::DenseTensor&, std::span<const std::uint8_t>);
 };

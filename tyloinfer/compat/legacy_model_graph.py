@@ -91,7 +91,7 @@ def legacy_model_graph(
             )
             capabilities.append("speculative_prediction")
         family = backbone = "qwen3_5"
-    elif identity.startswith("qwen4_exp"):
+    elif identity.startswith(("qwen4_exp", "qwen4_moe")):
         family = backbone = "qwen4_exp"
         roots.append(
             {

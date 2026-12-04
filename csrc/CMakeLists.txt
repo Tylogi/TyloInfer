@@ -10,7 +10,6 @@ set(TYLOINFER_REPOSITORY_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/..")
 
 option(TYLOINFER_BUILD_SERVER "Build the native public server" OFF)
 
-option(TYLOINFER_ENABLE_MFQ_COMPAT "Include legacy MFQ inference formats" OFF)
 option(
     TYLOINFER_BUILD_METAL_RUNTIME
     "Build the native MLX/Metal runtime on Apple Silicon"
@@ -74,7 +73,7 @@ endif()
 # canonical model graph and several public policy headers consume it.
 add_subdirectory(components/json)
 find_package(Threads REQUIRED)
-add_library(mfq-host-memory STATIC engine/memory/host.cpp)
+add_library(mfq-host-memory STATIC engine/memory/host.cpp engine/memory/pageable_storage_pool.cpp)
 target_link_libraries(mfq-host-memory PRIVATE Threads::Threads)
 target_include_directories(mfq-host-memory PUBLIC ${PROJECT_SOURCE_DIR})
 target_compile_features(mfq-host-memory PUBLIC cxx_std_17)

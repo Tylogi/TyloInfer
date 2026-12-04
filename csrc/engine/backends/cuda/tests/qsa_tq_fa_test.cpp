@@ -193,7 +193,9 @@ int main()try {
     const int blocks=rows/4;
     for(int ratio:{4,5,6,8,9,12})for(int width:{17,256})for(bool query_half:{false,true})for(bool output_half:{false,true}) {
         if(rows==65536 && (ratio!=6 || width!=17 || query_half))continue;
-        const int heads=kvheads*ratio,parts=tq::tq_attention_partitions(queries,heads,kvheads,padded,count,query_half,true);
+        const int heads=kvheads*ratio;
+        int parts=0;
+        ck(cudaError_t(tq::tq_attention_partitions(queries,heads,kvheads,padded,count,query_half,true,&parts)));
         std::vector<float> q(queries*heads*width),gate(q.size()),signs(padded),vsigns(padded);
         std::vector<half> qh(q.size()),gh(q.size()),k(rows*kvheads*padded),v(k.size());
         for(size_t i=0;i<q.size();++i){q[i]=.25f*std::sin(float(i)*.071f);qh[i]=__float2half(q[i]);gate[i]=.31f*std::cos(float(i)*.049f);gh[i]=__float2half(gate[i]);}

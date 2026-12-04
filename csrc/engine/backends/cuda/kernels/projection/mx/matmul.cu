@@ -433,7 +433,7 @@ __global__ void __launch_bounds__(256) mxfp4_matmul_f16_kernel(
     }
 }
 
-template <bool COMPACT_ROUTE>
+template <bool COMPACT_ROUTE, bool INDEXED_IMAGES = false>
 __global__ void __launch_bounds__(256) mxfp4_moe_grouped_f16_kernel(
         const std::uint8_t * __restrict__ values,
         const std::uint8_t * __restrict__ scales,
@@ -453,7 +453,8 @@ __global__ void __launch_bounds__(256) mxfp4_moe_grouped_f16_kernel(
         int width,
         int max_tiles,
         int row_tiles,
-        bool routed_input) {
+        bool routed_input,
+        const std::int64_t* expert_pointers = nullptr) {
     constexpr int kTileM = 8;
     constexpr int kRowsPerBlock = 8;
     const int warp = int(threadIdx.y);
@@ -483,10 +484,17 @@ __global__ void __launch_bounds__(256) mxfp4_moe_grouped_f16_kernel(
             first = single_pair;
             last = single_pair + 1;
         }
+        if (static_cast<unsigned>(expert) >= static_cast<unsigned>(global_experts)) continue;
         const int local_expert = expert_local[expert];
         if (static_cast<unsigned>(local_expert) >=
                 static_cast<unsigned>(pool_experts)) {
             continue;
+        }
+        const auto* expert_values = values;
+        const auto* expert_scales = scales;
+        if constexpr (INDEXED_IMAGES) {
+            expert_values = reinterpret_cast<const std::uint8_t*>(expert_pointers[int64_t(expert) * 2]);
+            expert_scales = reinterpret_cast<const std::uint8_t*>(expert_pointers[int64_t(expert) * 2 + 1]);
         }
         const int local_row = row_tile * kRowsPerBlock + warp;
         if (local_row >= out_per_expert) continue;
@@ -495,12 +503,12 @@ __global__ void __launch_bounds__(256) mxfp4_moe_grouped_f16_kernel(
 #pragma unroll
         for (int item = 0; item < kTileM; ++item) accum[item] = 0.0f;
         for (int column = lane; column < width; column += 32) {
-            const std::uint8_t packed = values[
+            const std::uint8_t packed = expert_values[
                 static_cast<int64_t>(packed_row) * packed_columns + column / 2];
             const std::uint8_t code = static_cast<std::uint8_t>(
                 (packed >> ((column & 1) * 4)) & 15u);
             const float weight = decode_mxfp4_e2m1(code) * decode_e8m0(
-                scales[static_cast<int64_t>(packed_row) * scale_columns +
+                expert_scales[static_cast<int64_t>(packed_row) * scale_columns +
                        column / 32]);
 #pragma unroll
             for (int item = 0; item < kTileM; ++item) {
@@ -667,7 +675,13 @@ void gemm4(const Args& a,cudaStream_t s) {
 }
 void routed4(const Args& a,cudaStream_t s) {
     const int row_tiles=(a.out_per_expert+7)/8,pairs=a.tokens*a.routes;
-    if(a.compact && a.tensor_core) {
+    if(a.expert_pointers) {
+        const int blocks=int(std::min<int64_t>(int64_t(pairs)*row_tiles,4096));
+        mxfp4_moe_grouped_f16_kernel<false,true><<<blocks,dim3(32,8),0,s>>>(nullptr,nullptr,
+            static_cast<const __half*>(a.input),a.ids,a.expert_local,nullptr,nullptr,nullptr,nullptr,
+            static_cast<__half*>(a.output),a.tokens,a.routes,a.global_experts,1,a.out_per_expert,
+            a.width,0,row_tiles,a.routed_input,a.expert_pointers);
+    } else if(a.compact && a.tensor_core) {
         const int output_tiles=(a.out_per_expert+63)/64;
         const int blocks=int(std::min<int64_t>(int64_t(a.max_tiles)*output_tiles,4096));
         mxfp4_moe_grouped_tensor_kernel<<<blocks,128,0,s>>>(a.values,a.scales,static_cast<const __half*>(a.input),a.expert_local,a.ids_dst,a.expert_bounds,a.tile_bounds,a.tile_experts,static_cast<__half*>(a.output),a.routes,a.global_experts,a.pool_experts,a.out_per_expert,a.width,a.max_tiles,output_tiles,a.routed_input);

@@ -136,6 +136,8 @@ _REGISTRY = (
                 "qwen38",
                 "qwen4_exp",
                 "qwen4_exp_text",
+                "qwen4_moe",
+                "qwen4_moe_text",
             }
         ),
         prefixes=(
@@ -146,6 +148,7 @@ _REGISTRY = (
             "qwen3_8",
             "qwen38",
             "qwen4_exp",
+            "qwen4_moe",
         ),
         protocol=_QWEN_PROTOCOL,
     ),

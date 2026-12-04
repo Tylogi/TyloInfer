@@ -6,6 +6,7 @@
 
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/ops/norm/rms.h"
+#include "engine/models/common/load.h"
 #include "engine/models/common/mtp.h"
 #include "engine/models/nemotron_h/forward.h"
 #include "engine/models/nemotron_h/load.h"
@@ -87,8 +88,8 @@ struct Mtp final : tyloi::models::Mtp {
             const auto type =
                 std::string(tyloi::models::nemotron_h::Config::mixer_name(main.mtp_mixers[index]));
             result.layers.push_back(load_layer(
-                                               weights, main,
-                                               static_cast<int>(index), type, "predictor"));
+                weights, main, static_cast<int>(index), type,
+                tyloi::models::DenseFfnRole::predictor, "predictor"));
         }
         return result;
     }

@@ -1,6 +1,7 @@
 #include "qsa_blocks.h"
 #include "../disk_budget.h"
 #include "engine/weights/encoding/readers/window.h"
+#include "engine/io/temporary_file.h"
 
 #include <algorithm>
 #include <condition_variable>
@@ -22,88 +23,8 @@
 #include <climits>
 #include <cstdio>
 #include <cstdlib>
-#ifdef _WIN32
-#include <io.h>
-#include <fcntl.h>
-#include <share.h>
-#include <sys/stat.h>
-#else
-#include <unistd.h>
-#include <fcntl.h>
-#endif
 
 namespace tyloi::cache {
-
-namespace {
-int open_temporary(const std::filesystem::path& directory) {
-#ifdef _WIN32
-    static std::atomic<std::uint64_t> counter{0};
-    for (int attempt = 0; attempt < 32; ++attempt) {
-        const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
-        const auto path = directory / ("mfq-qsa-kv-" + std::to_string(nonce) + "-" + std::to_string(++counter));
-        int descriptor = -1;
-        const auto error = _wsopen_s(&descriptor, path.c_str(),
-            _O_RDWR | _O_CREAT | _O_EXCL | _O_BINARY | _O_TEMPORARY,
-            _SH_DENYNO, _S_IREAD | _S_IWRITE);
-        if (!error) return descriptor;
-        if (error != EEXIST) break;
-    }
-    throw std::runtime_error("cannot create session-owned QSA KV offload file");
-#else
-    auto name = (directory / "mfq-qsa-kv-XXXXXX").string();
-    std::vector<char> path(name.begin(), name.end()); path.push_back(0);
-    const int descriptor = ::mkstemp(path.data());
-    if (descriptor < 0) throw std::runtime_error("cannot create QSA KV offload file");
-    if (::unlink(path.data()) != 0) { ::close(descriptor); throw std::runtime_error("cannot unlink QSA KV offload file"); }
-    return descriptor;
-#endif
-}
-void close_file(int descriptor) {
-#ifdef _WIN32
-    ::_close(descriptor);
-#else
-    ::close(descriptor);
-#endif
-}
-int truncate_file(int descriptor,[[maybe_unused]] std::mutex& file_mutex) {
-#ifdef _WIN32
-    std::lock_guard<std::mutex> lock(file_mutex);
-    return ::_chsize_s(descriptor, 0);
-#else
-    return ::ftruncate(descriptor, 0);
-#endif
-}
-std::int64_t write_file(int descriptor, const void* data, std::size_t bytes, std::int64_t offset,
-        [[maybe_unused]] std::mutex& file_mutex) {
-#ifdef _WIN32
-    std::lock_guard<std::mutex> lock(file_mutex);
-    if (::_lseeki64(descriptor, offset, SEEK_SET) < 0) return -1;
-    return ::_write(descriptor, data, static_cast<unsigned>(std::min(bytes, std::size_t{INT_MAX})));
-#else
-    return ::pwrite(descriptor, data, bytes, static_cast<off_t>(offset));
-#endif
-}
-std::int64_t read_file(int descriptor, void* data, std::size_t bytes, std::int64_t offset,
-        [[maybe_unused]] std::mutex& file_mutex) {
-#ifdef _WIN32
-    std::lock_guard<std::mutex> lock(file_mutex);
-    if(offset<0){errno=EINVAL;return -1;}
-    // A synchronous handle accepts an explicit OVERLAPPED offset. Recall
-    // each microblock with one read instead of a separate seek and CRT read.
-    OVERLAPPED position{};position.Offset=DWORD(std::uint64_t(offset));
-    position.OffsetHigh=DWORD(std::uint64_t(offset)>>32);
-    DWORD count=0;
-    if(!ReadFile(reinterpret_cast<HANDLE>(::_get_osfhandle(descriptor)),data,
-            DWORD(std::min(bytes,std::size_t{INT_MAX})),&count,&position)) {
-        if(GetLastError()==ERROR_HANDLE_EOF)return 0;
-        errno=EIO;return -1;
-    }
-    return count;
-#else
-    return ::pread(descriptor, data, bytes, static_cast<off_t>(offset));
-#endif
-}
-}
 
 struct QsaKvStore::Block {
     std::uint64_t id = 0;
@@ -122,7 +43,7 @@ struct QsaKvStore::Impl {
         directory = config.directory.empty() ? std::filesystem::temp_directory_path()
             : std::filesystem::path(config.directory);
         std::filesystem::create_directories(directory);
-        fd = open_temporary(directory);
+        file = std::make_unique<TemporaryFile>(directory, "mfq-qsa-kv-");
         worker = std::thread([this] { run(); });
     }
 
@@ -136,15 +57,14 @@ struct QsaKvStore::Impl {
     }
     ~Impl() {
         stop();
-        close_file(fd);
     }
 
     void check() const { if (error) std::rethrow_exception(error); }
     void read_payload(const Block& block,std::uint8_t* destination) {
         std::size_t done=0;
         while(done<block.bytes) {
-            const auto count=read_file(fd,destination+done,block.bytes-done,
-                static_cast<std::int64_t>(block.offset+done),io_mutex);
+            const auto count=file->read_some(destination+done,block.bytes-done,
+                static_cast<std::int64_t>(block.offset+done));
             if(count<0 && errno==EINTR)continue;
             if(count<=0)throw std::runtime_error("QSA KV SSD read failed");
             done+=static_cast<std::size_t>(count);
@@ -193,7 +113,7 @@ struct QsaKvStore::Impl {
         }
         free_offsets[block->bytes].push_back(block->offset);
         if (block->queued) disk_bytes -= block->bytes;
-        if (--live_blocks == 0 && truncate_file(fd,io_mutex) == 0) {
+        if (--live_blocks == 0 && file->truncate(0)) {
             free_offsets.clear();
             next_offset = 0;
         }
@@ -235,8 +155,8 @@ struct QsaKvStore::Impl {
                         size+=batch[end++]->bytes;
                     std::size_t done=0;
                     while(done<size) {
-                        const auto written=write_file(fd,bytes.data()+buffer_offset+done,size-done,
-                            static_cast<std::int64_t>(batch[begin]->offset+done),io_mutex);
+                        const auto written=file->write_some(bytes.data()+buffer_offset+done,size-done,
+                            static_cast<std::int64_t>(batch[begin]->offset+done));
                         if(written<0 && errno==EINTR)continue;
                         if(written<=0)throw std::runtime_error("QSA KV SSD write failed");
                         done+=static_cast<std::size_t>(written);++operations;
@@ -267,10 +187,7 @@ struct QsaKvStore::Impl {
     };
     QsaKvStoreConfig config;
     std::filesystem::path directory;
-    int fd = -1;
-    // A CRT descriptor has a shared seek cursor. Serialize seek+I/O per
-    // store, allowing independent files/layers to progress concurrently.
-    std::mutex io_mutex;
+    std::unique_ptr<TemporaryFile> file;
     mutable std::recursive_mutex mutex;
     std::condition_variable_any changed;
     std::thread worker;

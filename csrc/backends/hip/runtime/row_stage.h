@@ -18,16 +18,3 @@ public:
 };
 
 #include "nint_row_pipeline.h"
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-class NintStage final:public RowStage {
-    std::shared_ptr<NintRowPipeline> pipeline_;
-    std::shared_ptr<NintRowStage> stage_;
-public:
-    NintStage(std::shared_ptr<NintRowPipeline> pipeline,const std::vector<int64_t>& shape,
-        const mfq_tensor_backend::Device& device):pipeline_(std::move(pipeline)),stage_(pipeline_->make_stage(shape,device)){}
-    mfq_tensor_backend::Tensor output()const override{return stage_->output();}
-    bool mapped_rows()const override{return false;}
-    void upload(const std::vector<int64_t>& ids,const std::vector<int64_t>& shape)override{pipeline_->upload(*stage_,ids,shape);}
-    void decode()override{stage_->decode();}
-};
-#endif

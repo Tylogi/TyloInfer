@@ -22,6 +22,9 @@ public:
 
     bool persistent_prefix_enabled() const noexcept override;
     bool host_snapshots() const noexcept override { return host_snapshots_; }
+    bool prefer_host_capture() const noexcept override {
+        return host_snapshots_ || (native_hot_snapshots_ && !snapshots_.enabled());
+    }
     tyloi::state::SessionRestore restore_best(tyloi::models::State& state, tyloi::Executor& executor,
         tyloi::weights::Cache& weights, Budget& budget, tyloi::models::Mtp* mtp,
         const std::string& session, const std::vector<std::int64_t>& prompt,

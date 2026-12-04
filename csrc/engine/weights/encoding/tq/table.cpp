@@ -138,7 +138,7 @@ std::vector<std::uint8_t> TqTable::slice_rows(
     return join_rows(pieces);
 }
 
-std::size_t TqTable::expert_image_bytes(std::uint64_t expert, std::uint64_t count) const {
+TqLayout TqTable::expert_layout(std::uint64_t expert, std::uint64_t count) const {
     if (!count || rows() % count || expert >= rows() / count)
         throw std::out_of_range("invalid TQ expert image range");
     const auto begin = expert * count, end = begin + count;
@@ -163,7 +163,20 @@ std::size_t TqTable::expert_image_bytes(std::uint64_t expert, std::uint64_t coun
     const auto metadata = (64 + count * 8 + scales + 3) & ~std::uint64_t(3);
     if (metadata > SIZE_MAX - 32 || packed > SIZE_MAX - 32 - metadata)
         throw std::overflow_error("TQ expert image bytes");
-    return std::size_t(metadata) + packed + 32;
+    if (count > UINT32_MAX || packed > UINT32_MAX) throw std::overflow_error("TQ expert layout exceeds format limits");
+    auto result = layout;
+    result.rows = static_cast<std::uint32_t>(count);
+    result.packed_bytes = static_cast<std::uint32_t>(packed);
+    result.scales = 64 + count * 8;
+    result.scale_bytes = scales;
+    result.packed = result.scales + scales;
+    result.bytes = result.packed + packed;
+    return result;
+}
+
+std::size_t TqTable::expert_image_bytes(std::uint64_t expert, std::uint64_t count) const {
+    const auto layout = expert_layout(expert, count);
+    return ((layout.packed + 3) & ~std::size_t(3)) + layout.packed_bytes + 32;
 }
 
 std::vector<std::vector<std::uint8_t>> TqTable::slice_experts(

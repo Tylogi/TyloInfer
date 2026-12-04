@@ -40,8 +40,10 @@ struct Config {
         const auto &text = outer.contains("text_config") ? outer.at("text_config") : outer;
         const auto outer_type = outer.value("model_type", std::string{});
         const bool dense = outer_type == "qwen4" || outer_type == "qwen4_text";
-        if ((!dense && outer_type != "qwen4_exp" && outer_type != "qwen4_exp_text") ||
-            text.value("model_type", outer_type) != (dense ? "qwen4_text" : "qwen4_exp_text"))
+        const bool moe = outer_type == "qwen4_moe" || outer_type == "qwen4_moe_text";
+        const auto text_type = dense ? "qwen4_text" : moe ? "qwen4_moe_text" : "qwen4_exp_text";
+        if ((!dense && !moe && outer_type != "qwen4_exp" && outer_type != "qwen4_exp_text") ||
+            text.value("model_type", outer_type) != text_type)
             throw std::runtime_error("expected a Qwen4 text config");
         const auto positive = [&](const char *key) {
             const auto &v = text.at(key);
@@ -63,6 +65,8 @@ struct Config {
         if (c.streams > std::numeric_limits<std::int64_t>::max() / c.hidden)
             throw std::runtime_error("Qwen4 residual stream width overflows");
         c.layer_types = text.at("layer_types").get<std::vector<std::string>>();
+        for (auto& type : c.layer_types)
+            if (type == "indexed_attention") type = "full_attention";
         if (c.layer_types.size() != static_cast<std::size_t>(c.layers))
             throw std::runtime_error("Qwen4 layer schedule must describe every layer");
         for (int64_t i = 0; i < c.layers; ++i)
@@ -140,7 +144,7 @@ struct Config {
             throw std::runtime_error("invalid Qwen4 norm epsilon");
         c.normalize_routes = text.value("norm_topk_prob", true);
         c.tied_embeddings = text.value("tie_word_embeddings", false);
-        c.predictor_layers = text.value("mtp_num_hidden_layers", int64_t(0));
+        c.predictor_layers = text.value("mtp_num_hidden_layers", text.value("num_mtp_layers", int64_t(0)));
         // Packed text-only releases set the active count to zero while retaining
         // the original optional-head configuration. Validate it only if active.
         if (c.predictor_layers < 0 ||

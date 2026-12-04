@@ -248,7 +248,7 @@ void verify_predictor_exchange_overlap(const std::filesystem::path& root) {
         for(int i=0;i<6;++i) {
             const auto format=i<3 || shared_arena?"nint5":"nvq3j-512";
             paths[i]=format+std::string(i%3==2?"-2560-640.mfq":"-640-2560.mfq");
-            sources[i]=source(root/paths[i]);budget+=bytes(sources[i]->metadata()->pools[0]);
+            sources[i]=source(root/paths[i]);budget+=sources[i]->expert_field_bytes(0);
         }
         cfg.moe_host_cache_bytes=8*budget+(1<<20);
         auto cache=make_moe_expert_cache(budget,cfg);
@@ -342,7 +342,7 @@ void verify_direct_exchange(const std::filesystem::path& root) {
         std::array<std::shared_ptr<MfeWeight>,3> weights;int64_t budget=0;
         for(int p=0;p<3;++p) {
             sources[p]=source(root/(format+(p==2?"-2560-640.mfq":"-640-2560.mfq")));
-            budget+=bytes(sources[p]->metadata()->pools[0]);
+            budget+=sources[p]->expert_field_bytes(0);
         }
         execution.config.moe_host_cache_bytes=shadow?4*budget+(1<<20):3*budget;
         auto cache=make_moe_expert_cache(budget,execution.config);
@@ -354,7 +354,7 @@ void verify_direct_exchange(const std::filesystem::path& root) {
             std::string(shadow)=="stale",std::string(shadow)=="reclaimed");
         if(gpu_wire) {
             int64_t incoming_bytes=budget;
-            for(int p=0;p<cached_projections;++p)incoming_bytes-=bytes(sources[p]->metadata()->pools[0]);
+            for(int p=0;p<cached_projections;++p)incoming_bytes-=sources[p]->expert_field_bytes(0);
             MoeResidencyTestAccess::seed_exchange_wire(*cache,incoming_bytes);
         }
         if(!MoeResidencyTestAccess::transfer_enabled(*cache))throw std::runtime_error("direct fixture needs transfer caching");
@@ -476,7 +476,7 @@ void verify_indexed_shadow_exchange(const std::filesystem::path& root) {
         const auto filename=[&](int projection) {
             return root/(format+(projection==2?"-2560-640.mfq":"-640-2560.mfq"));
         };
-        for(int p=0;p<3;++p){sources[p]=source(filename(p));budget+=bytes(sources[p]->metadata()->pools[0]);}
+        for(int p=0;p<3;++p){sources[p]=source(filename(p));budget+=sources[p]->expert_field_bytes(0);}
         execution.config.moe_host_cache_bytes=6*budget+(1<<20);
         auto cache=make_moe_expert_cache(2*budget,execution.config);
         for(int p=0;p<3;++p)weights[p]=std::make_shared<MfeWeight>(cache_quant_moe_weight(
@@ -489,7 +489,7 @@ void verify_indexed_shadow_exchange(const std::filesystem::path& root) {
         MoeResidencyTestAccess::seed_prefill_shadow(*cache,image=="stale",image=="reclaimed",true);
         if(gpu_wire) {
             int64_t incoming=budget;
-            for(int p=0;p<cached_projections;++p)incoming-=bytes(sources[p]->metadata()->pools[0]);
+            for(int p=0;p<cached_projections;++p)incoming-=sources[p]->expert_field_bytes(0);
             MoeResidencyTestAccess::seed_exchange_wire(*cache,incoming);
         }
         for(int p=0;p<cached_projections;++p)MoeResidencyTestAccess::seed(*cache,p,2);
@@ -560,7 +560,7 @@ void verify_prefill_cpu_prefetch(const std::filesystem::path& root) {
         std::array<std::string,3>{"nint5","nint5","nint5"},
         {"nvq3j-512","nvq3j-512","nvq3j-512"},{"nint6","nvq3j-l","nvq2j-xl"}};
     int64_t unit=0;
-    for(int p=0;p<3;++p)unit+=bytes(source(root/(formats[0][p]+(p==2?"-2560-640.mfq":"-640-2560.mfq")))->metadata()->pools[0]);
+    for(int p=0;p<3;++p)unit+=source(root/(formats[0][p]+(p==2?"-2560-640.mfq":"-640-2560.mfq")))->expert_field_bytes(0);
     cfg.moe_host_cache_bytes=36*unit;
     auto cache=make_moe_expert_cache(3*unit,cfg);
     std::array<MoeFfnForward,3> forward;

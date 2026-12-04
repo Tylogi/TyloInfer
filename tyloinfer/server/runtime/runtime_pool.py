@@ -21,6 +21,7 @@ from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, SkipValidation
 
+from tyloinfer.architectures.flash_next import QWEN4_MOE_PREFIXES
 from tyloinfer.server.state.catalog import DiscoveredModel, ModelArtifactNotFoundError, ModelCatalog
 from tyloinfer.server.runtime.host_memory import (
     MemoryReleaseCredit,
@@ -636,21 +637,21 @@ class RuntimePool:
         if request.kv_memory.allocation == "dynamic" and request.kv_memory.placement in {"ram", "auto_ssd"}:
             raise _job_error("kv_dynamic_unavailable", "Experimental dynamic KV requires VRAM or automatic without SSD")
         if request.kv_memory != KvMemorySettings() and (self.backend != "cuda" or
-                not artifact.resource.architecture.casefold().startswith("qwen4_exp")):
+                not artifact.resource.architecture.casefold().startswith(QWEN4_MOE_PREFIXES)):
             raise _job_error("kv_memory_unsupported", "Configurable KV placement currently requires the CUDA QSA backend")
         if 'kv_quantization' not in request.model_fields_set:
             saved_quantization = self.context_policy.model_kv_quantization.get(artifact.resource.name)
             if saved_quantization is not None:
                 request = request.model_copy(update={"kv_quantization": saved_quantization})
         if request.kv_quantization.enabled and (self.backend not in {"cuda", "metal"} or not artifact.resource.architecture.casefold().startswith(
-            ("qwen4_exp", "qwen3.5", "qwen3_5", "qwen35"))):
+            QWEN4_MOE_PREFIXES + ("qwen3.5", "qwen3_5", "qwen35"))):
             raise _job_error("kv_quantization_unsupported", "TurboQuant KV is not supported by this model/backend")
         if request.yarn_enabled and (self.backend not in {"cuda", "metal"} or artifact.resource.yarn_context_capacity is None):
             raise _job_error("yarn_unsupported", "YaRN extension is not supported by this model/backend")
         resolved = self.resolve_context_size(artifact, request.context_size, yarn_enabled=request.yarn_enabled)
         request = request.model_copy(update={"context_size": resolved,
             "qsa_kv_offload": request.qsa_kv_offload.model_copy(update={"target_context": resolved})})
-        if self.backend == "cuda" and artifact.resource.architecture.casefold().startswith("qwen4_exp"):
+        if self.backend == "cuda" and artifact.resource.architecture.casefold().startswith(QWEN4_MOE_PREFIXES):
             await asyncio.to_thread(self._validate_kv_memory_budget, artifact, request)
         if request.qsa_kv_offload.enabled:
             await self._validate_qsa_kv_policy(artifact, request.qsa_kv_offload, yarn_enabled=request.yarn_enabled)

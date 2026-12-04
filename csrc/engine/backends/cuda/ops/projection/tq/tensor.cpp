@@ -2,11 +2,14 @@
 #include "tensor.h"
 #include "layout.h"
 #include "engine/weights/tq/image.h"
+#include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/backends/cuda/native/blas.h"
+#include "engine/backends/cuda/native/resident_allocations.h"
 #include "engine/backends/cuda/ops/activation.h"
 #include "engine/backends/cuda/ops/gguf/prefill_fusion.h"
 #include "engine/backends/cuda/kernels/projection/gguf/linear.h"
 #include "engine/backends/cuda/ops/projection/prefill.h"
+#include "engine/generation/prefill/budget.h"
 #include "components/error.h"
 #include <algorithm>
 #include <cassert>
@@ -31,9 +34,81 @@ TrellisProjectionView tyloi::cuda::tq::view(const ::tyloi::encoding::TqTensor& w
 }
 
 namespace {
+using tyloi::engine::prefill_budget_add;
+using tyloi::engine::prefill_budget_mul;
+
+constexpr std::size_t minimum_gemm_workspace = 8ull << 20;
+constexpr std::size_t maximum_gemm_workspace = 64ull << 20;
+
 bool short_q8(::tyloi::ScalarType type,int64_t tokens) {
     return tokens>=1 && tokens<=4 &&
         (type==::tyloi::kFloat32 || type==::tyloi::kFloat16);
+}
+
+std::size_t q8_workspace_bytes(std::size_t columns, std::size_t tokens, std::size_t slots) {
+    const auto padded = prefill_budget_add(columns, 511) / 512 * 512;
+    return prefill_budget_mul(prefill_budget_mul(slots, tokens),
+        prefill_budget_add(padded, padded / 2));
+}
+
+struct ProjectionScratch {
+    std::size_t minimum = 0, preferred = 0;
+};
+
+ProjectionScratch projection_scratch(std::int64_t outputs, std::int64_t columns,
+        std::int64_t tokens, tyloi::ScalarType type, std::int64_t groups) {
+    if (outputs <= 0 || columns <= 0 || tokens < 0 || groups <= 0)
+        throw std::invalid_argument("invalid TQ projection workspace geometry");
+    if (!tokens) return {};
+    // A single output tile can reuse the direct GEMV without packing Q8 first.
+    if (tokens == 1 && outputs <= TRELLIS_GROUP_ROWS) return {};
+    if (short_q8(type, tokens) && groups <= 65535) {
+        const auto bytes = q8_workspace_bytes(columns, tokens, groups);
+        return {bytes, bytes};
+    }
+    if (tokens < tq_detail::gemm_min_tokens(type)) return {};
+    const bool half = type == tyloi::kFloat16;
+    const auto row_bytes = prefill_budget_mul(columns, half ? 2 : 8);
+    const auto minimum = std::max(minimum_gemm_workspace,
+        prefill_budget_add(row_bytes, half ? 15 : 36));
+    const auto preferred = half && tokens >= 256
+        ? std::max(minimum, std::min(maximum_gemm_workspace,
+            prefill_budget_add(prefill_budget_mul(std::min<std::int64_t>(outputs / groups, 65535), row_bytes), 15)))
+        : minimum;
+    return {minimum, preferred};
+}
+
+bool scaled_prefill_enabled(std::int64_t tokens) {
+    const auto* setting = tyloi::cuda::prefill_tensorcore_setting();
+    if (tokens <= 32 || tokens > INT_MAX) return false;
+    return (!setting || setting[0] == 'a') ? tokens >= 512 : setting[0] == '1';
+}
+
+struct ScaledPrefillScratch {
+    std::size_t columns, tokens;
+
+    // Each tile column has decoded FP16 weights, an exponent, and a FP16 product column.
+    std::size_t tile_row_bytes() const {
+        return prefill_budget_add(prefill_budget_mul(prefill_budget_add(columns, tokens), sizeof(std::uint16_t)),
+            sizeof(std::int32_t));
+    }
+
+    std::int64_t max_tile_rows() const {
+        return std::clamp<std::size_t>(maximum_gemm_workspace / tile_row_bytes(), 1, 65535);
+    }
+
+    std::size_t bytes(std::int64_t tile, bool prepared_input) const {
+        const auto tile_bytes = prefill_budget_mul(tile, tile_row_bytes());
+        if (prepared_input) return tile_bytes;
+        const auto input_row_bytes = prefill_budget_add(prefill_budget_mul(columns, sizeof(std::uint16_t)),
+            sizeof(std::int32_t));
+        return prefill_budget_add(tile_bytes, prefill_budget_mul(tokens, input_row_bytes));
+    }
+};
+
+std::int64_t workspace_length(std::size_t bytes) {
+    if (bytes > std::size_t(INT64_MAX)) throw std::overflow_error("TQ projection workspace exceeds tensor size range");
+    return static_cast<std::int64_t>(bytes);
 }
 
 int residual_rows(const tyloi::encoding::TqTensor& weight, const tyloi::DenseTensor& input,
@@ -61,40 +136,19 @@ void project_tokens(const TrellisProjectionView& view,tyloi::cuda::BlasResources
 }
 
 ::tyloi::DenseTensor projection_workspace(const ::tyloi::encoding::TqTensor& weight,int tokens,::tyloi::ScalarType type,int groups=1) {
-    // A single-token projection fitting one output tile cannot amortize a
-    // separate Q8 preparation launch. The direct TQ kernel also cooperates
-    // across warps on these narrow contractions, instead of serializing K
-    // within one warp. Parallel projection groups still share Q8 preparation.
-    if(tokens==1 && weight.size(0)<=TRELLIS_GROUP_ROWS)return {};
-    if(short_q8(type,tokens) && groups<=65535) {
-        const auto columns=(std::uint64_t(weight.size(1))+511)/512*512;
-        const auto bytes=std::uint64_t(groups)*tokens*columns*3/2;
-        return ::tyloi::cuda::empty({static_cast<std::int64_t>(bytes)},weight.options().dtype(::tyloi::kUInt8));
-    }
-    if(tokens<tq_detail::gemm_min_tokens(type))return {};
-    // Bound temporary decode storage independently of the matrix size and
-    // prompt length; experts retain only their compressed images in caches.
-    auto bytes=std::max<std::uint64_t>(std::uint64_t(8)<<20,
-        type==::tyloi::kFloat16?
-            std::uint64_t(weight.size(1))*2+15:
-            std::uint64_t(weight.size(1))*8+36);
-    if(type==::tyloi::kFloat16 && tokens>=256) {
-        // A larger row tile amortizes decode/GEMM submissions and avoids
-        // narrow GEMMs on long prefill. This remains temporary storage, bounded
-        // by useful matrix rows, 64 MiB, and 1/16 of currently free VRAM.
-        const auto row_bytes=std::uint64_t(weight.size(1))*2;
-        const auto wanted=std::min<std::uint64_t>(std::uint64_t(64)<<20,
-            std::min<std::uint64_t>(weight.size(0)/groups,65535)*row_bytes+15);
-        if(wanted>bytes) {
-            std::size_t available=0,total=0;TYLOINFER_CUDA_CHECK(cudaMemGetInfo(&available,&total));
-            bytes=std::max<std::uint64_t>(bytes,std::min<std::uint64_t>(wanted,available/16));
-        }
+    const auto required = projection_scratch(weight.size(0), weight.size(1), tokens, type, groups);
+    if (!required.minimum) return {};
+    auto bytes = required.minimum;
+    if (required.preferred > bytes) {
+        std::size_t available = 0, total = 0;
+        TYLOINFER_CUDA_CHECK(cudaMemGetInfo(&available, &total));
+        bytes = std::max(bytes, std::min(required.preferred, available / 16));
     }
     if(bytes>(std::uint64_t(8)<<20) && tyloi::cuda::env_lookup("TYLOINFER_TQ_PROFILE_CACHE"))
         std::fprintf(stderr,"tq_projection_workspace tokens=%d K=%lld N=%lld groups=%d bytes=%llu\n",
             tokens,static_cast<long long>(weight.size(1)),static_cast<long long>(weight.size(0)),groups,
             static_cast<unsigned long long>(bytes));
-    return ::tyloi::cuda::empty({static_cast<std::int64_t>(bytes)},weight.options().dtype(::tyloi::kUInt8));
+    return ::tyloi::cuda::empty({workspace_length(bytes)},weight.options().dtype(::tyloi::kUInt8));
 }
 
 bool scaled_prefill(const tyloi::encoding::TqTensor& weight,
@@ -114,10 +168,7 @@ bool scaled_prefill(const tyloi::encoding::TqTensor& weight,
     if (packed_input && (input_exponents.device() != source.device() || input_exponents.scalar_type() != kInt32 ||
         !input_exponents.is_contiguous() || input_exponents.numel() != tokens))
         return false;
-    const auto* setting = prefill_tensorcore_setting();
-    if (tokens <= 32 || tokens > INT_MAX ||
-        (setting && setting[0] != '1' && setting[0] != 'a') ||
-        ((!setting || setting[0] == 'a') && tokens < 512)) return false;
+    if (!scaled_prefill_enabled(tokens)) return false;
     const auto device = source.get_device();
     const DeviceGuard guard(device);
     const auto stream = current_stream(device);
@@ -128,9 +179,8 @@ bool scaled_prefill(const tyloi::encoding::TqTensor& weight,
 
     const auto half = source.options().dtype(kFloat16);
     const auto integers = source.options().dtype(kInt32);
-    const auto bytes_per_row = 2 * (std::uint64_t(columns) + tokens) + sizeof(std::int32_t);
-    const auto cap = std::clamp<std::int64_t>((64ull << 20) / bytes_per_row, 1, 65535);
-    const auto tile = std::min(cap, prefill_weight_rows(rows, bytes_per_row, 32, device));
+    const ScaledPrefillScratch scratch{std::size_t(columns), std::size_t(tokens)};
+    const auto tile = std::min(scratch.max_tile_rows(), prefill_weight_rows(rows, scratch.tile_row_bytes(), 32, device));
     // shortcut: defer restoration only if one tile fits, extend once multi-tile products are validated.
     if (deferred && tile != rows) return false;
     DenseTensor input, row_exponents, image, column_exponents, product;
@@ -139,6 +189,7 @@ bool scaled_prefill(const tyloi::encoding::TqTensor& weight,
         row_exponents = input_exponents;
     }
     const bool prepared = packed_input || gguf::GgufPrefillInputScope::lookup(source, input, row_exponents);
+    if (scratch.bytes(tile, prepared) > std::size_t(INT64_MAX)) return false;
     try {
         if (!prepared) {
             input = empty({tokens, columns}, half);
@@ -173,6 +224,16 @@ bool scaled_prefill(const tyloi::encoding::TqTensor& weight,
     }
     return true;
 }
+}
+
+std::size_t tyloi::cuda::tq::projection_scratch_bytes(std::int64_t outputs, std::int64_t columns,
+        std::int64_t tokens, ScalarType type, std::int64_t groups) {
+    auto bytes = projection_scratch(outputs, columns, tokens, type, groups).preferred;
+    if (groups == 1 && type == kFloat32 && scaled_prefill_enabled(tokens)) {
+        const ScaledPrefillScratch scratch{std::size_t(columns), std::size_t(tokens)};
+        bytes = std::max(bytes, scratch.bytes(std::min(outputs, scratch.max_tile_rows()), false));
+    }
+    return bytes;
 }
 
 tyloi::cuda::gguf::GgufPrefillProduct tyloi::cuda::tq::prefill_product(
@@ -357,36 +418,67 @@ void tyloi::cuda::tq::validate_group(const std::vector<::tyloi::encoding::TqTens
     }
 }
 
-TqProjectionGroup::TqProjectionGroup(std::vector<::tyloi::encoding::TqTensor> weights):weights_(std::move(weights)) {
-    tyloi::cuda::tq::validate_group(weights_);
-    input_=weights_[0].size(1);
-    const auto device=weights_[0].device();
-    std::vector<TrellisProjectionJob> jobs;jobs.reserve(weights_.size());
-    std::int64_t blocks=0;
-    for(const auto& weight:weights_) {
-        blocks+=(weight.size(0)+TRELLIS_GROUP_ROWS-1)/TRELLIS_GROUP_ROWS;
-        jobs.push_back({tyloi::cuda::tq::view(weight),output_,static_cast<int>(blocks)});
-        output_+=weight.size(0);
+struct TqProjectionGroup::Plan {
+    struct Identity {
+        std::weak_ptr<tyloi::TensorStorage> storage;
+        const void* address;
+        std::size_t offset;
+        std::int64_t rows, columns;
+        tyloi::Device device;
+        tyloi::encoding::Tq layout;
+    };
+    std::vector<Identity> identities;
+    std::vector<TrellisProjectionJob> host;
+    tyloi::DenseTensor device;
+    std::int64_t input=0, output=0;
+    int blocks=0;
+
+    explicit Plan(const std::vector<tyloi::encoding::TqTensor>& weights) {
+        tyloi::cuda::tq::validate_group(weights);
+        input=weights.front().size(1);
+        identities.reserve(weights.size());
+        host.reserve(weights.size());
+        std::int64_t block_count=0;
+        for (const auto& weight : weights) {
+            block_count += (weight.size(0)+TRELLIS_GROUP_ROWS-1)/TRELLIS_GROUP_ROWS;
+            if (block_count > INT_MAX) throw std::overflow_error("TQ grouped projection has too many output tiles");
+            host.push_back({tyloi::cuda::tq::view(weight), output, static_cast<int>(block_count)});
+            identities.push_back({weight.storage(), weight.image().data_ptr(), weight.byte_offset(),
+                weight.size(0), weight.size(1), weight.device(), weight.layout()});
+            output+=weight.size(0);
+        }
+        blocks=static_cast<int>(block_count);
+        const MfqCudaGuard guard(weights.front().get_device());
+        const auto bytes=static_cast<std::int64_t>(host.size()*sizeof(TrellisProjectionJob));
+        const tyloi::cuda::ResidentAllocationScope resident;
+        device=tyloi::cuda::from_blob(host.data(),{bytes},tyloi::TensorOptions().dtype(tyloi::kUInt8))
+            .clone().to(weights.front().device(),false,false).contiguous();
     }
-    const MfqCudaGuard guard(weights_[0].get_device());
-    blocks_=static_cast<int>(blocks);
-    const auto bytes=static_cast<std::int64_t>(jobs.size()*sizeof(TrellisProjectionJob));
-    plan_=::tyloi::cuda::from_blob(jobs.data(),{bytes},::tyloi::TensorOptions().dtype(::tyloi::kUInt8))
-        .clone().to(device,false,false).contiguous();
-    host_plan_=std::move(jobs);
+};
+
+TqProjectionGroup::TqProjectionGroup(std::vector<tyloi::encoding::TqTensor> weights)
+    : weights_(std::move(weights)), plan_(std::make_shared<Plan>(weights_)) {}
+
+TqProjectionGroup::TqProjectionGroup(std::vector<tyloi::encoding::TqTensor> weights,
+        std::shared_ptr<const Plan> plan)
+    : weights_(std::move(weights)), plan_(std::move(plan)) {}
+
+bool TqProjectionGroup::expired(const Plan& plan) {
+    return std::ranges::any_of(plan.identities,
+        [](const auto& identity) { return identity.storage.expired(); });
 }
 
-bool TqProjectionGroup::matches(const std::vector<::tyloi::encoding::TqTensor>& weights) const {
-    if (weights.size() != weights_.size()) return false;
+bool TqProjectionGroup::matches(const Plan& plan,
+        const std::vector<tyloi::encoding::TqTensor>& weights) {
+    if (weights.size() != plan.identities.size()) return false;
     for (std::size_t i = 0; i < weights.size(); ++i) {
-        const auto& a = weights_[i];
+        const auto& a = plan.identities[i];
         const auto& b = weights[i];
-        const auto& x = a.layout();
+        const auto& x = a.layout;
         const auto& y = b.layout();
-        if (a.size(0) != b.size(0) || a.size(1) != b.size(1) || a.device() != b.device() ||
-            a.storage().get() != b.storage().get() ||
-            a.storage().owner_before(b.storage()) || b.storage().owner_before(a.storage()) ||
-            a.image().data_ptr() != b.image().data_ptr() || a.byte_offset() != b.byte_offset() ||
+        if (a.rows != b.size(0) || a.columns != b.size(1) || a.device != b.device() ||
+            a.storage.owner_before(b.storage()) || b.storage().owner_before(a.storage) ||
+            a.address != b.image().data_ptr() || a.offset != b.byte_offset() ||
             x.words != y.words || x.words_bytes != y.words_bytes || x.scales != y.scales ||
             x.scales_bytes != y.scales_bytes || x.relative != y.relative || x.bytes != y.bytes ||
             x.stored_columns != y.stored_columns || x.gslog != y.gslog || x.columns != y.columns)
@@ -395,11 +487,16 @@ bool TqProjectionGroup::matches(const std::vector<::tyloi::encoding::TqTensor>& 
     return true;
 }
 
-std::vector<::tyloi::DenseTensor> TqProjectionGroup::buffers() const {
-    std::vector<::tyloi::DenseTensor> result;
-    if (plan_.defined()) result.push_back(plan_);
-    for (const auto& weight : weights_) result.push_back(weight.image());
-    return result;
+void TqProjectionGroup::retain_for_compute() const {
+    const auto stream=tyloi::cuda::current_stream(plan_->device.get_device());
+    const auto address=reinterpret_cast<std::uintptr_t>(stream.stream());
+    const auto owner=stream.lifetime();
+    plan_->device.record_stream(address,owner);
+    for (const auto& weight : weights_) weight.record_stream(address,owner);
+    if (auto* window=tyloi::cuda::DecodeWindow::recording())
+        window->workspace<TqProjectionGroup>(plan_.get(), [this] {
+            return std::make_shared<TqProjectionGroup>(*this);
+        });
 }
 
 void TqProjectionGroup::join_prefix(std::size_t count) {
@@ -410,11 +507,13 @@ void TqProjectionGroup::join_prefix(std::size_t count) {
 
 std::vector<::tyloi::DenseTensor> TqProjectionGroup::forward(tyloi::cuda::BlasResources* blas,::tyloi::DenseTensor input)const {
     input.require_dense();
-    if(!defined() || !input.is_cuda() || input.device()!=plan_.device() || input.size(-1)!=input_)
+    if(!defined() || !input.is_cuda() || input.device()!=plan_->device.device() || input.size(-1)!=plan_->input)
         throw std::invalid_argument("TQ group input shape or device differs");
     const MfqCudaGuard guard(input.get_device());
+    retain_for_compute();
+    const auto input_width=plan_->input, output_width=plan_->output;
     const auto source=input.contiguous();
-    const auto tokens=source.numel()/input_;
+    const auto tokens=source.numel()/input_width;
     const auto join=[&](std::vector<::tyloi::DenseTensor> values) {
         if(joined_prefix_>1) {
             auto combined=::tyloi::cuda::cat(std::vector<::tyloi::DenseTensor>(values.begin(),values.begin()+joined_prefix_),-1);
@@ -431,22 +530,21 @@ std::vector<::tyloi::DenseTensor> TqProjectionGroup::forward(tyloi::cuda::BlasRe
     if(tokens>1 || short_q8(source.scalar_type(),tokens)) {
         // Projection-major storage gives every output a contiguous view,
         // while one static row plan fuses all parallel token-reuse kernels.
-        auto output=::tyloi::cuda::empty({tokens*output_},source.options());
-        const auto* jobs=reinterpret_cast<const TrellisProjectionJob*>(plan_.data_ptr());
+        auto output=::tyloi::cuda::empty({tokens*output_width},source.options());
+        const auto* jobs=reinterpret_cast<const TrellisProjectionJob*>(plan_->device.data_ptr());
         const bool q8=short_q8(source.scalar_type(),tokens) && weights_.size()<65535;
         if(q8) {
-            const auto columns=(std::uint64_t(input_)+511)/512*512;
-            const bool column_scaled=std::any_of(host_plan_.begin(),host_plan_.end(),
+            const bool column_scaled=std::any_of(plan_->host.begin(),plan_->host.end(),
                 [](const auto& job){return job.weight.columns!=0;});
             const auto slots=column_scaled?weights_.size()+1:1;
-            const auto bytes=slots*tokens*columns*3/2;
-            auto workspace=::tyloi::cuda::empty({static_cast<std::int64_t>(bytes)},source.options().dtype(::tyloi::kUInt8));
-            tq_detail::status(mfq_tq_q8_parallel_tokens(host_plan_.data(),jobs,static_cast<int>(weights_.size()),blocks_,source.data_ptr(),
-                output.data_ptr(),static_cast<int>(tokens),static_cast<int>(input_),tq_detail::dtype(source.scalar_type()),workspace.data_ptr(),
+            const auto bytes=q8_workspace_bytes(input_width,tokens,slots);
+            auto workspace=::tyloi::cuda::empty({workspace_length(bytes)},source.options().dtype(::tyloi::kUInt8));
+            tq_detail::status(mfq_tq_q8_parallel_tokens(plan_->host.data(),jobs,static_cast<int>(weights_.size()),plan_->blocks,source.data_ptr(),
+                output.data_ptr(),static_cast<int>(tokens),static_cast<int>(input_width),tq_detail::dtype(source.scalar_type()),workspace.data_ptr(),
                 workspace.nbytes(),joined_prefix_>1?static_cast<int>(joined_prefix_):0,
                 static_cast<int>(joined_rows_),mfq_current_cuda_stream()));
-        }else tq_detail::status(mfq_tq_parallel_tokens(jobs,static_cast<int>(weights_.size()),blocks_,source.data_ptr(),output.data_ptr(),
-            static_cast<int>(tokens),static_cast<int>(input_),tq_detail::dtype(source.scalar_type()),mfq_current_cuda_stream()));
+        }else tq_detail::status(mfq_tq_parallel_tokens(jobs,static_cast<int>(weights_.size()),plan_->blocks,source.data_ptr(),output.data_ptr(),
+            static_cast<int>(tokens),static_cast<int>(input_width),tq_detail::dtype(source.scalar_type()),mfq_current_cuda_stream()));
         std::vector<::tyloi::DenseTensor> result;result.reserve(weights_.size());
         std::int64_t offset=0;
         for(std::size_t i=0;i<weights_.size();) {
@@ -458,16 +556,16 @@ std::vector<::tyloi::DenseTensor> TqProjectionGroup::forward(tyloi::cuda::BlasRe
         }
         return q8?result:join(std::move(result));
     }
-    auto shape=input.sizes().vec();shape.back()=output_;
+    auto shape=input.sizes().vec();shape.back()=output_width;
     auto output=::tyloi::cuda::empty(shape,input.options());
     const auto element=source.element_size();
     for(std::int64_t start=0;start<tokens;start+=65535) {
         const int count=static_cast<int>(std::min<std::int64_t>(65535,tokens-start));
-        tq_detail::status(mfq_tq_parallel(reinterpret_cast<const TrellisProjectionJob*>(plan_.data_ptr()),
-            static_cast<int>(weights_.size()),blocks_,
-            static_cast<const std::uint8_t*>(source.data_ptr())+start*input_*element,
-            static_cast<std::uint8_t*>(output.data_ptr())+start*output_*element,
-            count,static_cast<int>(input_),static_cast<int>(output_),tq_detail::dtype(input.scalar_type()),mfq_current_cuda_stream()));
+        tq_detail::status(mfq_tq_parallel(reinterpret_cast<const TrellisProjectionJob*>(plan_->device.data_ptr()),
+            static_cast<int>(weights_.size()),plan_->blocks,
+            static_cast<const std::uint8_t*>(source.data_ptr())+start*input_width*element,
+            static_cast<std::uint8_t*>(output.data_ptr())+start*output_width*element,
+            count,static_cast<int>(input_width),static_cast<int>(output_width),tq_detail::dtype(input.scalar_type()),mfq_current_cuda_stream()));
     }
     std::vector<::tyloi::DenseTensor> result;result.reserve(weights_.size());
     std::int64_t offset=0;
@@ -483,23 +581,25 @@ std::vector<::tyloi::DenseTensor> TqProjectionGroup::forward(tyloi::cuda::BlasRe
 ::tyloi::DenseTensor TqProjectionGroup::swiglu(tyloi::cuda::BlasResources* blas,::tyloi::DenseTensor input)const {
     input.require_dense();
     if(weights_.size()!=2 || weights_[0].size(0)!=weights_[1].size(0) || !input.is_cuda() ||
-       input.device()!=plan_.device() || input.size(-1)!=input_)
+       input.device()!=plan_->device.device() || input.size(-1)!=plan_->input)
         throw std::invalid_argument("TQ SwiGLU group requires two matching projections");
     const MfqCudaGuard guard(input.get_device());
+    retain_for_compute();
+    const auto input_width=plan_->input;
     const auto source=input.contiguous();
-    if(source.numel()/input_>=tq_detail::gemm_min_tokens(source.scalar_type())) {
+    if(source.numel()/input_width>=tq_detail::gemm_min_tokens(source.scalar_type())) {
         const auto gate=tyloi::cuda::tq::project(weights_[0],blas,source),up=tyloi::cuda::tq::project(weights_[1],blas,source);
         return silu_mul_cuda(gate,up);
     }
     const auto rows=weights_[0].size(0);
     auto shape=input.sizes().vec();shape.back()=rows;
     auto output=::tyloi::cuda::empty(shape,input.options());
-    const auto tokens=source.numel()/input_;
+    const auto tokens=source.numel()/input_width;
     const auto element=source.element_size();
     for(std::int64_t start=0;start<tokens;start+=65535) {
         const int count=static_cast<int>(std::min<std::int64_t>(65535,tokens-start));
         tq_detail::status(mfq_tq_swiglu_tokens(tyloi::cuda::tq::view(weights_[0]),tyloi::cuda::tq::view(weights_[1]),
-            static_cast<const std::uint8_t*>(source.data_ptr())+start*input_*element,
+            static_cast<const std::uint8_t*>(source.data_ptr())+start*input_width*element,
             static_cast<std::uint8_t*>(output.data_ptr())+start*rows*element,
             count,tq_detail::dtype(input.scalar_type()),mfq_current_cuda_stream()));
     }

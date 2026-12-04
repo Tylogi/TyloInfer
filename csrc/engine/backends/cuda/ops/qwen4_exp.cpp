@@ -3,6 +3,7 @@
 #include "engine/backends/cuda/ops/norm/launch.h"
 
 #include "engine/backends/cuda/kernels/attention/selected.h"
+#include "engine/generation/prefill/budget.h"
 
 #include <stdexcept>
 #include <cmath>
@@ -271,15 +272,53 @@ DenseTensor live_block_scores(const DenseTensor& query,const DenseTensor& pooled
     TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();return out;
 }
 
-static DenseTensor live_topk_impl(const DenseTensor& scores,const DenseTensor& positions,int64_t pool,int64_t count,int64_t budget,bool emit_blocks=false) {
+static constexpr auto live_topk_tile_columns = 4096;
+
+static int64_t live_topk_tiles(int64_t columns) {
+    return 1 + (columns - 1) / live_topk_tile_columns;
+}
+
+static bool use_live_topk(int64_t count) {
+    const auto* option=tyloi::cuda::env_lookup("TYLOINFER_QSA_LIVE_TOPK");
+    return count<=1024 && (!option || option[0]!='0');
+}
+
+std::size_t LiveTopkWorkspace::bytes() const {
+    std::size_t total = 0;
+    for (const auto size : allocations) total = tyloi::engine::prefill_budget_add(total, size);
+    return total;
+}
+
+LiveTopkWorkspace live_topk_selected_blocks_workspace(int64_t queries, int64_t pools, int64_t count) {
+    if (queries <= 0 || pools <= 0 || count <= 0 || count > pools ||
+            queries > INT_MAX || pools > INT_MAX)
+        throw std::invalid_argument("invalid QSA top-k workspace geometry");
+    LiveTopkWorkspace workspace;
+    workspace.known = use_live_topk(count);
+    if (!workspace.known) return workspace;
+    // Candidate columns decrease on successive rounds. The first two
+    // allocating rounds therefore give the largest simultaneous live pair.
+    auto columns = pools;
+    for (std::size_t round = 0; round < workspace.allocations.size() && live_topk_tiles(columns) > 1;
+            round += 2) {
+        columns = live_topk_tiles(columns) * count;
+        const auto elements = tyloi::engine::prefill_budget_mul(std::size_t(queries), std::size_t(columns));
+        workspace.allocations[round] = tyloi::engine::prefill_budget_mul(elements, sizeof(float));
+        workspace.allocations[round + 1] = tyloi::engine::prefill_budget_mul(elements, sizeof(std::int64_t));
+    }
+    return workspace;
+}
+
+static DenseTensor live_topk_impl(const DenseTensor& scores,const DenseTensor& positions,int64_t pool,
+        int64_t count,int64_t budget,bool emit_blocks=false,DenseTensor selected={}) {
     if (!(!budget || (pool>0 && pool<=INT_MAX && budget>0 &&
         budget<=INT_MAX-pool && count<=budget/pool)))
         throw std::runtime_error("invalid live QSA token selection geometry");
-    const auto* option=tyloi::cuda::env_lookup("TYLOINFER_QSA_LIVE_TOPK");
-    if((option && option[0]=='0') || count>1024) {
+    if(!use_live_topk(count)) {
         auto ids=std::get<1>(::tyloi::cuda::topk(scores,count,-1,true,false));
         if(emit_blocks) {
-            auto selected=::tyloi::cuda::empty({1,scores.size(1),(budget+2*pool-2)/pool,2},scores.options().dtype(::tyloi::kInt32));
+            if (!selected.defined())
+                selected=::tyloi::cuda::empty({1,scores.size(1),(budget+2*pool-2)/pool,2},scores.options().dtype(::tyloi::kInt32));
             raw::selected_blocks(ids.data_ptr<int64_t>(),positions.data_ptr<int64_t>(),selected.data_ptr<int32_t>(),
                 int(scores.size(1)),int(pool),int(count),int(budget),mfq_current_cuda_stream());
             TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();return selected;
@@ -297,13 +336,12 @@ static DenseTensor live_topk_impl(const DenseTensor& scores,const DenseTensor& p
     const bool compact=!compact_option || compact_option[0]!='0';
     int columns=pools,stage=0;
     auto keys=scores;DenseTensor ids;
-    DenseTensor selected;
-    if(budget)selected=emit_blocks?
+    if(budget && !selected.defined())selected=emit_blocks?
         ::tyloi::cuda::empty({1,rows,(budget+2*pool-2)/pool,2},scores.options().dtype(::tyloi::kInt32)):
         ::tyloi::cuda::empty({1,rows,budget+pool-1},scores.options().dtype(::tyloi::kInt32));
     TYLOINFER_CUDA_CHECK(raw::prepare_live_topk());
     do {
-        const int tiles=int((int64_t(columns)+4095)/4096);
+        const int tiles=int(live_topk_tiles(columns));
         const bool write_candidates = tiles > 1 || !selected.defined();
         DenseTensor next, next_ids;
         if (write_candidates) {
@@ -330,14 +368,25 @@ DenseTensor live_topk_selected_tokens(const DenseTensor& scores,const DenseTenso
     return live_topk_impl(scores,positions,pool,count,budget);
 }
 
-DenseTensor live_topk_selected_blocks(const DenseTensor& scores,const DenseTensor& positions,int64_t pool,int64_t count,int64_t budget) {
+DenseTensor live_topk_selected_blocks(const DenseTensor& scores,const DenseTensor& positions,int64_t pool,
+        int64_t count,int64_t budget,const DenseTensor& output) {
     if (!(scores.is_cuda() && scores.is_contiguous() && scores.dim()==3 && scores.size(0)==1 &&
         scores.scalar_type()==::tyloi::kFloat32 && positions.is_cuda() && positions.is_contiguous() &&
         positions.scalar_type()==::tyloi::kInt64 && positions.numel()==scores.size(1) && count<=scores.size(2) &&
         scores.size(1)<=INT_MAX && scores.size(2)<=INT_MAX && pool>0 && pool<=32 && budget>0 && budget%pool==0 &&
         budget<=INT_MAX-2*pool && count>0 && count<=budget/pool))
         throw std::runtime_error("invalid live QSA block-mask geometry");
-    return live_topk_impl(scores,positions,pool,count,budget,true);
+    DenseTensor selected;
+    if (output.defined()) {
+        const auto view = tyloi::make_contiguous_view(nullptr,
+            std::array<int64_t, 4>{1, scores.size(1), (budget+2*pool-2)/pool, 2},
+            tyloi::kInt32, scores.device());
+        if (!output.is_contiguous() || output.device() != scores.device() || output.nbytes() < view.nbytes() ||
+                output.byte_offset() % alignof(std::int32_t))
+            throw std::invalid_argument("invalid QSA top-k selected output buffer");
+        selected = output.alias(view, output.byte_offset());
+    }
+    return live_topk_impl(scores,positions,pool,count,budget,true,std::move(selected));
 }
 
 std::vector<DenseTensor> ple_dilated_conv_silu(const DenseTensor& input,

@@ -15,7 +15,8 @@ class RoutedWeightPool;
 // Keep allocations made in this scope outside borrowed expert workspace.
 class Resident {
 public:
-    Resident();
+    enum class Kind { state, dense_weight };
+    explicit Resident(Kind kind = Kind::state);
     ~Resident();
     Resident(const Resident&) = delete;
     Resident& operator=(const Resident&) = delete;

@@ -23,12 +23,26 @@ private:
 // Evictable routed images must not share allocator pages with model weights.
 class RoutedWeightAllocationScope {
 public:
-    explicit RoutedWeightAllocationScope(bool enabled=true) noexcept;
+    // Opportunistic admission must not wait for unrelated work to free memory.
+    // A nested scope cannot re-enable retries disabled by its outer owner.
+    explicit RoutedWeightAllocationScope(bool enabled=true, bool retry=true) noexcept;
     ~RoutedWeightAllocationScope() noexcept;
+    static bool retry_enabled() noexcept;
     RoutedWeightAllocationScope(const RoutedWeightAllocationScope&)=delete;
     RoutedWeightAllocationScope& operator=(const RoutedWeightAllocationScope&)=delete;
 private:
     ResidentAllocationScope resident_;
+    bool previous_, previous_retry_;
+};
+class DenseWeightAllocationScope {
+public:
+    explicit DenseWeightAllocationScope(bool enabled = true) noexcept;
+    ~DenseWeightAllocationScope() noexcept;
+    DenseWeightAllocationScope(const DenseWeightAllocationScope&) = delete;
+    DenseWeightAllocationScope& operator=(const DenseWeightAllocationScope&) = delete;
+private:
+    ResidentAllocationScope resident_;
     bool previous_;
 };
+std::size_t reusable_dense_weight_bytes(int device);
 }

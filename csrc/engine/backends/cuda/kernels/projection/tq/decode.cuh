@@ -17,6 +17,39 @@ __device__ __forceinline__ uint32_t select_word(const uint32_t* chunks,int count
     return value;
 }
 
+// Consume consecutive even j values in [0,V). Every load stays inside this
+// V-column vector; callers use stored columns, including logical padding.
+// Keep only the current four/eight scales live and preserve their pair order.
+template<int V> struct TqColumnScalePairs {
+    static_assert(V%4==0,"Column scale vectors must contain complete four-column groups");
+    const half* source;
+    uint4 current;
+    __device__ __forceinline__ uint32_t pair(int j) {
+        if constexpr(V>=8) {
+            if((reinterpret_cast<uintptr_t>(source)&15)==0) {
+                if((j&7)==0)current=__ldg(reinterpret_cast<const uint4*>(source+j));
+                switch((j&7)/2) {
+                case 0:return current.x;
+                case 1:return current.y;
+                case 2:return current.z;
+                default:return current.w;
+                }
+            }
+        }
+        if((reinterpret_cast<uintptr_t>(source)&7)==0) {
+            if((j&3)==0) {
+                const uint2 value=__ldg(reinterpret_cast<const uint2*>(source+j));
+                current.x=value.x;current.y=value.y;
+            }
+            return (j&2)?current.y:current.x;
+        }
+        if((reinterpret_cast<uintptr_t>(source)&3)==0)
+            return __ldg(reinterpret_cast<const uint32_t*>(source+j));
+        return uint32_t(__half_as_ushort(__ldg(source+j))) |
+            (uint32_t(__half_as_ushort(__ldg(source+j+1)))<<16);
+    }
+};
+
 template<int V,bool Lookup,bool Columns,int Bits,class Consumer,bool RawBook=false,bool CachedWords=true>
 __device__ __forceinline__ void visit_values(const uint32_t* words,uint64_t descriptor,
         const void* selectors,const half* relative,const half* lut,const half* coefficients,
@@ -50,11 +83,9 @@ __device__ __forceinline__ void visit_values(const uint32_t* words,uint64_t desc
     float column_scales[V];
     if constexpr(!RawBook && Columns) {
         uint32_t packed_scale[V/2];
-        // TQ images align column scales to eight bytes;
-        // pairs need four-byte alignment and also cover the compact tail.
+        TqColumnScalePairs<V> scales{static_cast<const half*>(selectors)+col};
         #pragma unroll
-        for(int j=0;j<V/2;++j)packed_scale[j]=__ldg(
-            reinterpret_cast<const uint32_t*>(static_cast<const half*>(selectors)+col)+j);
+        for(int j=0;j<V/2;++j)packed_scale[j]=scales.pair(2*j);
         #pragma unroll
         for(int j=0;j<V;++j)column_scales[j]=__fmul_rn(anchor,__half2float(__ushort_as_half(uint16_t(packed_scale[j/2]>>((j&1)*16)))));
     }

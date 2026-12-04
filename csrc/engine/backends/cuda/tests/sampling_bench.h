@@ -1,12 +1,129 @@
 #pragma once
-#include "env.h"
+#include "engine/backends/cuda/native/env.h"
+#include "engine/backends/cuda/executor/graph_pool_lease.h"
+#include "engine/backends/cuda/ops/sampling/launch.h"
+#include "engine/backends/cuda/kernels/moe/pipeline.h"
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <limits>
+#include <thread>
+
+static void check_window_compact_sampling() {
+    namespace tb = tyloi::cuda;
+    const auto context = default_context();
+    const auto stream = mfq_current_cuda_stream();
+    int checks = 0;
+    for (int rows : {1, 4}) for (auto dtype : {tyloi::kFloat32, tyloi::kFloat16, tyloi::kBFloat16}) {
+        const auto options = tyloi::TensorOptions().device(tyloi::kCUDA).dtype(dtype);
+        std::array<tyloi::DenseTensor, 3> values, compact_reference, greedy_reference;
+        for (int step = 0; step < 3; ++step) {
+            auto host = tb::empty({rows, 257}, options.device(tyloi::kCPU).dtype(tyloi::kFloat32));
+            for (int row = 0; row < rows; ++row) for (int i = 0; i < 257; ++i)
+                host.data_ptr<float>()[row * 257 + i] = float((i * 13 + step * 37) % 257) * .25f + row * .125f;
+            values[step] = host.to(tyloi::kCUDA).to(dtype);
+            compact_reference[step] = sample_top_k_compact_cuda(values[step], 64).cpu().contiguous();
+            greedy_reference[step] = sample_greedy_cuda(values[step]).cpu().contiguous();
+        }
+        auto logits = values[0].clone();
+        auto greedy = tb::empty({rows}, options.device(tyloi::kCPU).dtype(tyloi::kInt64).pinned_memory(true));
+        auto compact = tb::empty({rows, 64}, greedy.options());
+        auto compact_saved = tb::empty({3, rows, 64}, options.dtype(tyloi::kInt64));
+        auto greedy_saved = tb::empty({3, rows}, options.dtype(tyloi::kInt64));
+        auto arena = tb::empty({4096}, options.dtype(tyloi::kUInt8));
+        tb::DecodeWindow window(stream);
+        struct LoanCleanup {
+            std::shared_ptr<tb::Context> context;
+            bool active = false;
+            ~LoanCleanup() { if (active) context->retire_workspace_loan(); }
+        } loan{context};
+        context->begin_workspace_loan({{arena.data_ptr(), arena.nbytes()}}, stream, arena.storage());
+        loan.active = true;
+        window.set_compact_sampling(true, "test", rows);
+        TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream));
+        check(context->workspace_touched_regions().empty(), "persistent sampling control borrowed workspace storage");
+        context->end_workspace_loan(); loan.active = false;
+        arena.fill_(0x7f);
+        capture_window(window, [&] { (void)window.sample(logits, greedy, compact, rows); });
+        window.run();
+        const auto nodes = window.nodes();
+        const auto* compact_address = compact.data_ptr();
+        window.set_compact_sampling(false, "test", rows);
+        TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream));
+
+        // Hold the stream before the first replay so all three updates are
+        // genuinely queued. A bounded watchdog also releases the gate if a
+        // driver submission unexpectedly waits for it on the caller thread.
+        tb::HostBuffer gate(128, true);
+        auto* host_gate = static_cast<std::uint32_t*>(gate.data());
+        std::uint32_t* device_gate = nullptr;
+        TYLOINFER_CUDA_CHECK(cudaHostGetDevicePointer(reinterpret_cast<void**>(&device_gate), gate.data(), 0));
+        *host_gate = 1;
+        tb::wait_mapped_flag(device_gate, stream);
+        TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream));
+        *host_gate = 0;
+        tb::Event queued;
+        struct ReleaseGate {
+            std::uint32_t* word;
+            cudaStream_t stream;
+            std::atomic<bool> released{false}, expired{false};
+            std::thread watchdog;
+            ReleaseGate(std::uint32_t* value, cudaStream_t target) : word(value), stream(target), watchdog([this] {
+                const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+                while (!released.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                if (!released.load(std::memory_order_acquire)) {
+                    expired = true;
+                    std::atomic_ref<std::uint32_t>(*word).store(1, std::memory_order_release);
+                }
+            }) {}
+            void open() {
+                std::atomic_ref<std::uint32_t>(*word).store(1, std::memory_order_release);
+                released.store(true, std::memory_order_release);
+                if (watchdog.joinable()) watchdog.join();
+            }
+            ~ReleaseGate() { open(); (void)cudaStreamSynchronize(stream); }
+        } release(host_gate, stream);
+        tb::wait_mapped_flag(device_gate, stream);
+        for (int step = 0; step < 3; ++step) {
+            logits.copy_(values[step]);
+            window.set_compact_sampling(step != 1, "test", rows);
+            check(window.enqueue_if_device_only(), "sampling Graph unexpectedly requires host service");
+            if (step == 0) {
+                queued.record(stream);
+                check(!queued.ready(), "sampling toggle did not overlap a queued prior replay");
+            }
+            TYLOINFER_CUDA_CHECK(cudaMemcpyAsync(compact_saved.data_ptr<int64_t>() + step * rows * 64,
+                compact.data_ptr(), compact.nbytes(), cudaMemcpyHostToDevice, stream));
+            TYLOINFER_CUDA_CHECK(cudaMemcpyAsync(greedy_saved.data_ptr<int64_t>() + step * rows,
+                greedy.data_ptr(), greedy.nbytes(), cudaMemcpyHostToDevice, stream));
+        }
+        release.open();
+        TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream));
+        check(!release.expired, "sampling control update blocked behind its queued prior replay");
+        const auto actual = compact_saved.cpu(), actual_greedy = greedy_saved.cpu();
+        for (int step = 0; step < 3; ++step) {
+            // Disabled compact kernels leave their stable output unchanged;
+            // greedy sampling still follows the current logits on every pass.
+            const auto& expected = compact_reference[step == 1 ? 0 : step];
+            check(!std::memcmp(actual.data_ptr<int64_t>() + step * rows * 64, expected.data_ptr(), expected.nbytes()),
+                "queued window compact sampling lost its true/false/true stream order");
+            check(!std::memcmp(actual_greedy.data_ptr<int64_t>() + step * rows,
+                    greedy_reference[step].data_ptr(), greedy_reference[step].nbytes()),
+                "window sampling toggle changed greedy packets");
+            ++checks;
+        }
+        check(window.nodes() == nodes && compact.data_ptr() == compact_address,
+            "sampling toggle rebuilt its Graph or replaced the output");
+    }
+    std::cout << "Window compact sampling workspace lifetime and queued toggle checks=" << checks << " PASS\n";
+}
 
 static void check_conditional_compact_sampling() {
+    check_window_compact_sampling();
     namespace tb=tyloi::cuda;
     const auto context=default_context();const auto stream=mfq_current_cuda_stream();
-    context->begin_graph_pool(stream);
+    const auto pool=tyloi::cuda::GraphPoolLease::acquire(context,stream);
     tyloi::cuda::HostBuffer flag(128);
     auto device_flag=tb::zeros({1},tyloi::TensorOptions().device(tyloi::kCUDA).dtype(tyloi::kInt32));
     auto* device=device_flag.data_ptr<int32_t>();
@@ -68,7 +185,7 @@ static void check_conditional_compact_sampling() {
         TYLOINFER_CUDA_CHECK(cudaEventDestroy(first));TYLOINFER_CUDA_CHECK(cudaEventDestroy(last));
         std::cout<<"conditional_compact rows="<<rows<<" k="<<k<<" mode="<<mode<<" us="<<ms*1000/128<<'\n';
     }
-    TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream));context->end_graph_pool(stream);
+    TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream));
     std::cout<<"Conditional compact sampling graph checks="<<checks<<" PASS"<<std::endl;
 }
 
@@ -84,7 +201,8 @@ static void sampling_key_variant(int variant) {
 
 static void benchmark_sampling_keys(bool timings=true) {
     namespace tb=tyloi::cuda;
-    auto context=default_context();const auto stream=mfq_current_cuda_stream();context->begin_graph_pool(stream);
+    auto context=default_context();const auto stream=mfq_current_cuda_stream();
+    const auto pool=tyloi::cuda::GraphPoolLease::acquire(context,stream);
     int checks=0;
     for(int vocab:{7,31,255,256,257,1009,151936,248320})
     for(int top_k:{1,2,20,64})if(top_k<=vocab)

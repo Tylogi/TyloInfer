@@ -667,7 +667,7 @@ MoeActivationWorkspace MoeScratch::prefill_activation_workspace(
                 view.sizes[2]=w.sub_scale_packed.numel();
                 view.groups=int(w.ng);view.vectors=int((neuron_len+7)/8);
                 view.format=int(w.kernel_format);view.local_experts=pool.local_experts;
-                decode_done=tyloi::cuda::try_nvq_decode(view,w.decode_records,w.integer_codebook,value,route.ids,pool.expert_local,qx,xscale,
+                decode_done=tyloi::cuda::try_nvq_decode(view,w.decode_records(),w.integer_codebook,value,route.ids,pool.expert_local,qx,xscale,
                     output,n_experts,out_per_expert,input_quantized);
             }
             if(decode_done)activation_quantized_after_call=true;

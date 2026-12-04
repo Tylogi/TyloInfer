@@ -1,8 +1,10 @@
 #include "engine/memory/budget.h"
 
+#include "engine/config.h"
 #include "engine/generation/prefill/budget.h"
 #include "engine/generation/sequence.h"
 #include "engine/memory/host.h"
+#include "engine/memory/operation_timing.h"
 #include "engine/state/session/sessions.h"
 #include "engine/requests/processor.h"
 #include "engine/engine.h"
@@ -28,7 +30,9 @@ static void require_device(Device device) {
 }
 
 static std::size_t accelerator_growth_with_headroom(std::size_t bytes) {
-    return bytes ? prefill_budget_add(bytes, std::size_t(64) << 20) : 0;
+    // Small state changes can reuse live allocator pages. Scale the allowance
+    // with the requested growth so a short packet cannot reserve a full tile.
+    return prefill_budget_add(bytes, std::min(bytes, std::size_t(64) << 20));
 }
 
 Budget::Budget(::tyloi::Executor& executor,
@@ -77,8 +81,9 @@ bool Budget::retire_borrowed_dense_graphs() {
     return true;
 }
 
-void Budget::restore_dense(Device device, std::size_t reserve) {
-    const auto borrowed = weights_.borrowed_dense_bytes(device);
+void Budget::restore_dense(Device device, std::size_t reserve, std::uint64_t borrowed_after) {
+    const auto borrowed = weights_.borrowed_dense_bytes(device, borrowed_after);
+    if (borrowed_after && !borrowed) return;
     if (borrowed) {
         const auto demand = prefill_budget_add(borrowed, reserve);
         if (memory(device).allocatable < demand) {
@@ -87,7 +92,7 @@ void Budget::restore_dense(Device device, std::size_t reserve) {
                 executor_.reclaim(device);
         }
     }
-    weights_.restore_dense(device, reserve);
+    weights_.restore_dense(device, reserve, borrowed_after);
 }
 
 void Budget::restore_dense(Device device, std::span<const std::pair<Device, std::size_t>> growth) {
@@ -174,16 +179,14 @@ std::size_t host_target(std::size_t free, std::size_t shortage) {
 }
 }
 
-void Budget::reclaim_ram(std::size_t shortage) {
-    if (!shortage) return;
-    const auto target = host_target(sample_host_memory().headroom(), shortage);
+void Budget::reclaim_ram_to(std::size_t target) {
     cache_.reserve_ram(target);
     const auto free = sample_host_memory().headroom();
-    if (target > free && weights_.reclaim_host_duplicates(target - free)) trim_host_cache();
+    if (target > free) weights_.reclaim_host_duplicates(target - free);
 }
 
-std::size_t Budget::reclaim_ram_capacity(std::size_t shortage) {
-    return shortage ? weights_.reserve_host_capacity(host_target(sample_host_memory().headroom(), shortage)) : 0;
+std::size_t Budget::reclaim_ram_capacity_to(std::size_t target) {
+    return weights_.reserve_host_capacity(target);
 }
 
 void Budget::share_ram(const void* worker, std::size_t bytes) {
@@ -208,6 +211,13 @@ void Budget::share_ram(const void* worker, std::size_t bytes) {
 }
 
 void Budget::reserve(std::span<const std::pair<Device, std::size_t>> growth, bool prefill) {
+    reserve_growth(growth, prefill, false);
+}
+
+void Budget::reserve_growth(std::span<const std::pair<Device, std::size_t>> growth, bool prefill, bool measured) {
+    const auto accelerator_bytes = [measured](std::size_t bytes) {
+        return measured ? bytes : accelerator_growth_with_headroom(bytes);
+    };
     if (shared_memory_) {
         std::size_t cpu = 0, accelerator = 0;
         for (const auto& [device, bytes] : growth) {
@@ -220,7 +230,7 @@ void Budget::reserve(std::span<const std::pair<Device, std::size_t>> growth, boo
             }
         }
         if (!cpu && !accelerator) return;
-        const auto total = prefill_budget_add(cpu, accelerator_growth_with_headroom(accelerator));
+        const auto total = prefill_budget_add(cpu, accelerator_bytes(accelerator));
         if (cpu) {
             cache_.reserve_ram(cpu);
             weights_.reserve(cpu);
@@ -237,12 +247,48 @@ void Budget::reserve(std::span<const std::pair<Device, std::size_t>> growth, boo
     }
     for (const auto& [device, bytes] : totals) {
         if (device.is_cpu()) reserve_ram(bytes);
-        else reserve_kv(device, accelerator_growth_with_headroom(bytes), prefill);
+        else reserve_kv(device, accelerator_bytes(bytes), prefill);
     }
 }
 
-void Budget::reserve_graph(std::span<const std::pair<Device, std::size_t>> growth) {
-    reserve(growth);
+void Budget::reserve_host_pinning(Device device, std::size_t bytes) {
+    if (!bytes) return;
+    require_device(device);
+    if (!device.is_cuda()) throw std::invalid_argument("pinned storage requires a CUDA device");
+    weights_.reserve_host_pinning(device, bytes);
+}
+
+void Budget::reserve_graph(std::span<const std::pair<Device, std::size_t>> growth, bool measured,
+        std::span<const std::pair<Device, std::size_t>> pinned_growth) {
+    reserve_growth(growth, false, measured);
+    std::vector<std::pair<Device, std::size_t>> totals;
+    for (const auto& [device, bytes] : pinned_growth) {
+        if (!bytes) continue;
+        require_device(device);
+        if (!device.is_cuda()) throw std::invalid_argument("pinned Graph growth requires a CUDA device");
+        const auto entry = std::ranges::find(totals, device, &std::pair<Device, std::size_t>::first);
+        if (entry == totals.end()) totals.emplace_back(device, bytes);
+        else entry->second = prefill_budget_add(entry->second, bytes);
+    }
+    for (const auto& [device, bytes] : totals) reserve_host_pinning(device, bytes);
+}
+
+bool Budget::place_graph_snapshots(std::span<const std::pair<Device, std::size_t>> growth) {
+    std::size_t bytes = 0;
+    bool fits = true;
+    for (const auto& [device, size] : growth) {
+        bytes = prefill_budget_add(bytes, size);
+        if (!device.is_cpu() && memory(device).allocatable < accelerator_growth_with_headroom(size))
+            fits = false;
+    }
+    // Warmup snapshots are temporary. Keep expert and graph storage intact
+    // when the backup fits in idle host memory without reclaiming anything.
+    const bool use_device = shared_memory_ || fits || sample_host_memory().headroom() < bytes;
+    if (use_device) reserve_graph(growth);
+    if (environment_enabled("TYLOINFER_TRACE_RESIDENCY_POOLS", false))
+        std::cerr << "runtime_graph_snapshot placement=" << (use_device ? "device" : "ram")
+            << " bytes=" << bytes << '\n';
+    return use_device;
 }
 
 std::size_t Budget::trim_prefix(std::size_t bytes, Device device) {
@@ -256,14 +302,24 @@ std::size_t Budget::trim_prefix(std::size_t bytes, Device device) {
 }
 
 void Budget::workspace(Device device, std::size_t bytes) {
+    const memory_timing::Scope timing(memory_timing::Operation::workspace);
     require_device(device);
     if(memory(device).allocatable>=bytes)return;
-    executor_.reclaim(device);
+    {
+        const memory_timing::Scope reclaim(memory_timing::Operation::workspace_reclaim);
+        executor_.reclaim(device);
+    }
     if(memory(device).allocatable>=bytes)return;
     const auto released=trim_prefix(bytes, device);
     if(memory(device).allocatable<bytes) {
-        weights_.workspace(bytes);
-        executor_.reclaim(device);
+        {
+            const memory_timing::Scope weights(memory_timing::Operation::workspace_weights);
+            weights_.workspace(bytes);
+        }
+        {
+            const memory_timing::Scope reclaim(memory_timing::Operation::workspace_reclaim);
+            executor_.reclaim(device);
+        }
     }
     // Expert workspace can be returned after prefill. Destroy the recorded
     // decode program only if the loan still cannot cover the allocation.
@@ -344,7 +400,7 @@ PrefillChunk Budget::batch(Device device, std::size_t row_bytes, PrefillChunk ch
         const std::function<PrefillWorkspaceBytes(std::int64_t)>& demand, bool allow_borrow, BatchWorkspace* admitted_workspace) {
     require_device(device);
     if (chunk.count <= 0 || !row_bytes) throw std::invalid_argument("invalid batch prefill workspace geometry");
-    const auto wanted = std::min(chunk.count, max_prefill_compute_chunk);
+    const auto wanted = admitted_workspace ? chunk.count : std::min(chunk.count, max_prefill_compute_chunk);
     auto resources = memory(device);
     const auto prefill = weights_.prefill_budget(false);
     const auto fixed = prefill_budget_add(batch_prefill_margin, prefill.transfer_bytes);
@@ -376,10 +432,11 @@ PrefillChunk Budget::batch(Device device, std::size_t row_bytes, PrefillChunk ch
         resources = memory(device);
         if (allow_borrow) lendable = weights_.prefill_budget(true).lendable_bytes;
     }
-    const auto selected = engine::select_prefill_chunk(wanted,
-        [&](std::int64_t count) {
-            return required(count == wanted ? target : workspace_bytes(count), available_loan()) <= resources.allocatable;
-        });
+    const auto fits = [&](std::int64_t count) {
+        return required(count == wanted ? target : workspace_bytes(count), available_loan()) <= resources.allocatable;
+    };
+    const auto selected = admitted_workspace ? (fits(wanted) ? wanted : 0)
+        : engine::select_prefill_chunk(wanted, fits);
     if (!selected || (admitted_workspace && selected != chunk.count)) throw InferenceInputError(
         InferenceInputErrorCode::ContextLength,
         device.is_cuda()
@@ -426,7 +483,7 @@ bool Budget::retained_prefill(std::size_t tokens, bool resumed) const {
 }
 
 std::int64_t Budget::prefill(std::size_t tokens, std::int64_t limit,
-        std::size_t row_bytes, bool resumed, bool automatic) {
+        std::size_t row_bytes, bool resumed, bool automatic, bool allow_borrow) {
     const auto routing = weights_.routing();
     if (retained_prefill(tokens, resumed)) {
         std::cerr << "runtime_streamed_prefill retained_decode=1 tokens=" << tokens
@@ -436,7 +493,7 @@ std::int64_t Budget::prefill(std::size_t tokens, std::int64_t limit,
         if (tokens > 8) weights_.lend_decode_storage(reserve);
         workspace(primary_, reserve);
     }
-    return chunk(primary_, tokens, limit, row_bytes, resumed, automatic);
+    return chunk(primary_, tokens, limit, row_bytes, resumed, automatic, allow_borrow);
 }
 
 std::int64_t Budget::chunk(Device device, std::size_t tokens, std::int64_t limit,

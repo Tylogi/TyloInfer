@@ -160,13 +160,6 @@ plan_moe_expert_parallel_slices(
     int64_t extent,
     const std::string & name);
 
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-static NintLinearGroup make_linear_group(const std::vector<NintWeight>& weights);
-static mfq_tensor_backend::Tensor dequant_mxfp4_sq_cpu(const Mxfp4SqWeight& weight);
-
-static mfq_tensor_backend::Tensor dequant_nint_dense_f32(
-    const NintWeight & weight);
-#endif
 
 mfq_tensor_backend::Tensor load_dense_gpu(
         CudaExecutionContext& execution,
@@ -176,54 +169,11 @@ mfq_tensor_backend::Tensor load_dense_gpu(
     const bool cpu_layer = execution.loading_cpu_layer;
     MfqCudaGuard guard(active_weight_load_device(execution));
     const auto & rec = require_tensor(mfq, name);
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    if (rec.dtype == "MFE") {
-        auto dense = materialize_mfe_dense(mfq, name)
-            .to(mfq_tensor_backend::kFloat32)
-            .contiguous();
-        return cpu_layer ? dense.cpu().contiguous() : dense;
-    }
-    if (rec.dtype != "NINT8-0" && rec.dtype != "NINT") {
-        auto value = load_dense_cpu(execution, mfq, name);
-        if (rec.dtype == "BF16" || rec.dtype == "F16")
-            value = value.to(mfq_tensor_backend::kFloat32);
-        return cpu_layer ? value : value.to(mfq_tensor_backend::kCUDA).contiguous();
-    }
-    auto blob = read_tensor(execution.drop_file_cache, mfq, name);
-    if (rec.dtype == "NINT8-0") {
-        const auto source = unpack_nint8_zero(blob);
-        if (cpu_layer) {
-            return dequant_nint8_zero_cpu(source);
-        }
-        const auto packed = to_gpu_nint8_zero(source);
-        auto dense = nint8_zero_dequant_cuda(
-            packed.q_packed,
-            packed.q8_zero_scale,
-            packed.neuron_len)
-            .to(mfq_tensor_backend::kFloat32)
-            .contiguous();
-        if (packed.shape.size() != 2 ||
-            dense.size(0) != packed.shape[0] ||
-            dense.size(1) != packed.shape[1]) {
-            throw std::runtime_error(
-                "NINT8-0 dense tensor shape mismatch: " + name);
-        }
-        return dense;
-    }
-    auto dense = dequant_nint_dense_f32(to_gpu_nint(unpack_nint(blob)));
-    return cpu_layer
-        ? dense.cpu().contiguous()
-        : dense;
-#else
     auto value = load_dense_cpu(execution, mfq, name);
     if (rec.dtype == "BF16" || rec.dtype == "F16") value = value.to(mfq_tensor_backend::kFloat32);
     return cpu_layer ? value : value.to(mfq_tensor_backend::kCUDA).contiguous();
-#endif
 }
 
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-#include "../mfq/linear_dispatch.inc"
-#endif
 
 mfq_tensor_backend::Tensor run_quant_linear_shard(
         CudaProfiler& profiler,
@@ -852,243 +802,6 @@ QuantLinear load_quant_linear(
         result.logical_neuron_len = result.tq.neuron_len;
         return result;
     }
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    if (is_nint_linear_dtype(dtype)) {
-        result.kind = QuantLinearKind::Nint;
-        const auto blob = read_tensor(
-            execution.drop_file_cache, mfq, name);
-        if (dtype == "NINT8-0") {
-            const auto cpu = unpack_nint8_zero(blob);
-            result.logical_out = cpu.out;
-            result.logical_neuron_len = cpu.neuron_len;
-            if (execution.tensor_parallel.enabled() &&
-                axis != TensorParallelAxis::Mirrored) {
-                const int64_t extent =
-                    axis == TensorParallelAxis::Output
-                    ? cpu.out : cpu.ng;
-                const int64_t preferred =
-                    axis == TensorParallelAxis::Output
-                    ? 128
-                    : 4;
-                for (const auto & slice :
-                     select_slices(
-                         extent, preferred)) {
-                    auto shard_cpu =
-                        axis == TensorParallelAxis::Output
-                        ? slice_nint8_zero_cpu_output(
-                            cpu, slice.begin, slice.end)
-                        : slice_nint8_zero_cpu_input_groups(
-                            cpu, slice.begin, slice.end);
-                    QuantLinearShard shard;
-                    shard.device = slice.device;
-                    shard.kind = QuantLinearKind::Nint;
-                    shard.output_begin =
-                        axis == TensorParallelAxis::Output
-                        ? slice.begin : 0;
-                    shard.output_end =
-                        axis == TensorParallelAxis::Output
-                        ? slice.end : cpu.out;
-                    shard.input_begin =
-                        axis == TensorParallelAxis::Input
-                        ? slice.begin * 32 : 0;
-                    shard.input_end =
-                        axis == TensorParallelAxis::Input
-                        ? std::min<int64_t>(
-                            slice.end * 32,
-                            cpu.neuron_len)
-                        : cpu.neuron_len;
-                    shard.nint =
-                        to_cuda_device_nint8_zero(
-                            shard_cpu, slice.device);
-                    result.tensor_parallel_shards.push_back(
-                        std::move(shard));
-                }
-            } else {
-                if (cpu_layer) {
-                    result.nint = to_device_nint8_zero(cpu, false);
-                } else {
-                    MfqCudaGuard guard(active_weight_load_device(execution));
-                    result.nint =
-                        to_device_nint8_zero(cpu, true);
-                }
-            }
-        } else {
-            const auto cpu = unpack_nint(blob);
-            result.logical_out = cpu.out;
-            result.logical_neuron_len = cpu.neuron_len;
-            if (execution.tensor_parallel.enabled() &&
-                axis != TensorParallelAxis::Mirrored) {
-                const int64_t extent =
-                    axis == TensorParallelAxis::Output
-                    ? cpu.out : cpu.ng;
-                const int64_t preferred =
-                    axis == TensorParallelAxis::Output
-                    ? 128
-                    : std::lcm<int64_t>(cpu.gs, 128) / cpu.gs;
-                for (const auto & slice :
-                     select_slices(
-                         extent, preferred)) {
-                    auto shard_cpu =
-                        axis == TensorParallelAxis::Output
-                        ? slice_nint_cpu_output(
-                            cpu, slice.begin, slice.end)
-                        : slice_nint_cpu_input_groups(
-                            cpu, slice.begin, slice.end);
-                    QuantLinearShard shard;
-                    shard.device = slice.device;
-                    shard.kind = QuantLinearKind::Nint;
-                    shard.output_begin =
-                        axis == TensorParallelAxis::Output
-                        ? slice.begin : 0;
-                    shard.output_end =
-                        axis == TensorParallelAxis::Output
-                        ? slice.end : cpu.out;
-                    shard.input_begin =
-                        axis == TensorParallelAxis::Input
-                        ? slice.begin * cpu.gs : 0;
-                    shard.input_end =
-                        axis == TensorParallelAxis::Input
-                        ? std::min<int64_t>(
-                            slice.end * cpu.gs,
-                            cpu.neuron_len)
-                        : cpu.neuron_len;
-                    shard.nint = to_cuda_device_nint(
-                        shard_cpu, slice.device);
-                    result.tensor_parallel_shards.push_back(
-                        std::move(shard));
-                }
-            } else {
-                if (cpu_layer) {
-                    result.nint = to_device_nint(cpu, false);
-                } else {
-                    MfqCudaGuard guard(active_weight_load_device(execution));
-                    result.nint =
-                        to_device_nint(cpu, true);
-                }
-            }
-        }
-    } else if (is_nvq_linear_dtype(dtype)) {
-        result.kind = QuantLinearKind::Nvq;
-        const auto cpu = unpack_nvq(
-            read_tensor(execution.drop_file_cache, mfq, name), dtype);
-        result.logical_out = cpu.out;
-        result.logical_neuron_len = cpu.neuron_len;
-        if (execution.tensor_parallel.enabled() &&
-            axis != TensorParallelAxis::Mirrored) {
-            const int64_t extent =
-                axis == TensorParallelAxis::Output
-                ? cpu.out : cpu.ng;
-            const int64_t preferred =
-                axis == TensorParallelAxis::Output
-                ? 128
-                : std::lcm<int64_t>(cpu.gs, 128) / cpu.gs;
-            for (const auto & slice :
-                 select_slices(
-                     extent, preferred)) {
-                auto shard_cpu = slice_nvq_cpu(
-                    cpu, axis, slice.begin, slice.end);
-                QuantLinearShard shard;
-                shard.device = slice.device;
-                shard.kind = QuantLinearKind::Nvq;
-                shard.output_begin =
-                    axis == TensorParallelAxis::Output
-                    ? slice.begin : 0;
-                shard.output_end =
-                    axis == TensorParallelAxis::Output
-                    ? slice.end : cpu.out;
-                shard.input_begin =
-                    axis == TensorParallelAxis::Input
-                    ? slice.begin * cpu.gs : 0;
-                shard.input_end =
-                    axis == TensorParallelAxis::Input
-                    ? std::min<int64_t>(
-                        slice.end * cpu.gs,
-                        cpu.neuron_len)
-                    : cpu.neuron_len;
-                shard.nvq = to_cuda_device_nvq(
-                    shard_cpu, slice.device);
-                result.tensor_parallel_shards.push_back(
-                    std::move(shard));
-            }
-        } else {
-            if (cpu_layer) {
-                result.nvq = to_device_nvq(cpu, false, execution.config);
-            } else {
-                MfqCudaGuard guard(active_weight_load_device(execution));
-                result.nvq = to_device_nvq(cpu, true, execution.config);
-            }
-        }
-    } else if (dtype == "MXFP4-SQ") {
-        result.kind = QuantLinearKind::Mxfp4Sq;
-        const auto payload = read_tensor(
-            execution.drop_file_cache, mfq, name);
-        const auto layout = mfq::sq::parse(payload.data(), payload.size());
-        result.logical_out = layout.outputs;
-        result.logical_neuron_len = layout.width;
-        if (!cpu_layer && execution.tensor_parallel.enabled() &&
-                axis != TensorParallelAxis::Mirrored) {
-            const bool output_axis = axis == TensorParallelAxis::Output;
-            for (const auto& slice : select_slices(
-                    output_axis ? layout.outputs : layout.width,
-                    output_axis ? 128 : 32)) {
-                QuantLinearShard shard;
-                shard.kind = result.kind;
-                shard.device = slice.device;
-                shard.output_begin = output_axis ? slice.begin : 0;
-                shard.output_end = output_axis ? slice.end : layout.outputs;
-                shard.input_begin = output_axis ? 0 : slice.begin;
-                shard.input_end = output_axis ? layout.width : slice.end;
-                std::vector<int64_t> rows(
-                    shard.output_end - shard.output_begin);
-                std::iota(rows.begin(), rows.end(), shard.output_begin);
-                shard.mxfp4_sq.weight = to_device_mxfp4_sq(
-                    mfq::sq::select_rows(
-                        payload, rows, shard.input_begin, shard.input_end),
-                    true, slice.device);
-                result.tensor_parallel_shards.push_back(std::move(shard));
-            }
-        } else {
-            result.mxfp4_sq.weight = to_device_mxfp4_sq(
-                payload, !cpu_layer,
-                cpu_layer ? -1 : active_weight_load_device(execution));
-        }
-    } else if (mfq::fp8sq::is_dtype(dtype)) {
-        result.kind = QuantLinearKind::Fp8Sq;
-        const auto payload = read_tensor(
-            execution.drop_file_cache, mfq, name);
-        const auto layout = mfq::fp8sq::parse(
-            dtype, payload.data(), payload.size());
-        result.logical_out = layout.outputs;
-        result.logical_neuron_len = layout.width;
-        if (!cpu_layer && execution.tensor_parallel.enabled() &&
-                axis != TensorParallelAxis::Mirrored) {
-            const bool output_axis = axis == TensorParallelAxis::Output;
-            const auto alignment = output_axis
-                ? layout.block_rows : layout.block_columns;
-            for (const auto& slice : select_slices(
-                    output_axis ? layout.outputs : layout.width, alignment)) {
-                QuantLinearShard shard;
-                shard.kind = result.kind;
-                shard.device = slice.device;
-                shard.output_begin = output_axis ? slice.begin : 0;
-                shard.output_end = output_axis ? slice.end : layout.outputs;
-                shard.input_begin = output_axis ? 0 : slice.begin;
-                shard.input_end = output_axis ? layout.width : slice.end;
-                shard.fp8_sq.weight = to_device_fp8_sq(
-                    dtype, mfq::fp8sq::slice(
-                        dtype, payload,
-                        shard.output_begin, shard.output_end,
-                        shard.input_begin, shard.input_end),
-                    true, slice.device);
-                result.tensor_parallel_shards.push_back(std::move(shard));
-            }
-        } else {
-            result.fp8_sq.weight = to_device_fp8_sq(
-                dtype, payload, !cpu_layer,
-                cpu_layer ? -1 : active_weight_load_device(execution));
-        }
-    } else
-#endif
     if (dtype == "MXFP4") {
         result.kind = QuantLinearKind::Mxfp4;
         const auto cpu = unpack_mxfp4(
@@ -1251,9 +964,6 @@ QuantLinearGroup make_quant_group(
         !diagnostic_keep_nint_separate && !cpu_layer &&
         !any_tensor_parallel) {
         result.nint_grouped = true;
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-        result.nint = make_linear_group(nint_weights);
-#endif
     } else {
         result.layers = std::move(layers);
         result.nvq_prefix2 = !cpu_layer && result.layers.size() >= 2 &&
@@ -1398,20 +1108,12 @@ DenseLinearGroup make_dense_group(const std::vector<mfq_tensor_backend::Tensor> 
     return g;
 }
 
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-#include "../mfq/linear_reference.inc"
-#endif
 
 static mfq_tensor_backend::Tensor dequant_quant_linear_f32(
         CudaExecutionContext& execution,
         const QuantLinear& linear) {
     if (!linear.tensor_parallel()) {
         if (linear.is_tq()) return linear.tq.materialize(mfq_tensor_backend::kFloat32);
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-        if ((mfq::mfq_compat_enabled && linear.is_nint())) {
-            return dequant_nint_dense_f32(linear.nint);
-        }
-#endif
         if ((mfq::mfq_compat_enabled && linear.is_nvq())) {
             return nvq_dequant(linear.nvq)
                 .to(mfq_tensor_backend::kFloat32).contiguous();
@@ -1428,24 +1130,6 @@ static mfq_tensor_backend::Tensor dequant_quant_linear_f32(
                 linear.mxfp4.weight.scales)
                 .to(mfq_tensor_backend::kFloat32).contiguous();
         }
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-        if ((mfq::mfq_compat_enabled && linear.is_mxfp4_sq())) {
-            const auto & weight = linear.mxfp4_sq.weight;
-            if (!weight.blob.is_cuda()) return dequant_mxfp4_sq_cpu(weight);
-            return mxfp4_sq_dequant_cuda(
-                weight.blob,
-                weight.row_q,
-                weight.row_symbol_byte_offsets,
-                weight.row_auxiliary,
-                weight.bits,
-                weight.out,
-                weight.neuron_len,
-                weight.matrix_scale_base,
-                weight.q_sum,
-                weight.sq4_rows,
-                true).contiguous();
-        }
-#endif
         if ((mfq::mfq_compat_enabled && linear.is_fp8_sq())) {
             return dequant_fp8_sq(linear.fp8_sq.weight, true).contiguous();
         }
@@ -1466,14 +1150,6 @@ static mfq_tensor_backend::Tensor dequant_quant_linear_f32(
     for (const auto & shard : linear.tensor_parallel_shards) {
         MfqCudaGuard shard_guard(shard.device);
         mfq_tensor_backend::Tensor part;
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-        if ((mfq::mfq_compat_enabled && shard.kind == QuantLinearKind::Nint)) {
-            part = dequant_nint_dense_f32(shard.nint);
-        } else if ((mfq::mfq_compat_enabled && shard.kind == QuantLinearKind::Nvq)) {
-            part = nvq_dequant(shard.nvq)
-                .to(mfq_tensor_backend::kFloat32).contiguous();
-        } else
-#endif
         if (shard.kind == QuantLinearKind::Mxfp8) {
             part = mxfp8_dequant_cuda(
                 shard.mxfp8.values,
@@ -1519,20 +1195,6 @@ DenseLinearGroup make_fp32_quant_group(
         QuantLinearGroup group) {
     DenseLinearGroup dense;
     dense.outs = group.outs;
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    if (group.nint_grouped) {
-        if (group.nint.split_w.empty()) {
-            dense.w = dequant_nint_dense_f32(group.nint.w);
-        } else {
-            std::vector<mfq_tensor_backend::Tensor> parts;
-            parts.reserve(group.nint.split_w.size());
-            for (const auto & weight : group.nint.split_w) {
-                parts.push_back(dequant_nint_dense_f32(weight));
-            }
-            dense.w = mfq_tensor_backend::cat(parts, 0).contiguous();
-        }
-    } else
-#endif
     {
         std::vector<mfq_tensor_backend::Tensor> parts;
         parts.reserve(group.layers.size());
@@ -1571,20 +1233,6 @@ mfq_tensor_backend::Tensor quant_linear_reference_weight(
         return mxfp4_dequant_cuda(
             linear.mxfp4.weight.values, linear.mxfp4.weight.scales);
     }
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    if ((mfq::mfq_compat_enabled && linear.is_mxfp4_sq())) {
-        const auto& weight = linear.mxfp4_sq.weight;
-        if (!weight.blob.is_cuda()) {
-            return dequant_mxfp4_sq_cpu(weight)
-                .to(mfq_tensor_backend::kFloat16);
-        }
-        return mxfp4_sq_dequant_cuda(
-            weight.blob, weight.row_q, weight.row_symbol_byte_offsets,
-            weight.row_auxiliary, weight.bits, weight.out,
-            weight.neuron_len, weight.matrix_scale_base,
-            weight.q_sum, weight.sq4_rows, false);
-    }
-#endif
     if ((mfq::mfq_compat_enabled && linear.is_fp8_sq())) {
         return dequant_fp8_sq(linear.fp8_sq.weight, false);
     }
@@ -1714,16 +1362,7 @@ mfq_tensor_backend::Tensor QuantLinear::forward(
     if (tensor_parallel() || (mfq::mfq_compat_enabled && is_nint()) || (mfq::mfq_compat_enabled && is_nvq())) {
         auto shape = x.sizes().vec();
         auto flat = x.reshape({-1, x.size(-1)});
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-        auto y = tensor_parallel()
-            ? forward_tensor_parallel_flat(execution, flat, mfq_nullopt, 0)
-            : (mfq::mfq_compat_enabled && is_nint()) ? run_nint_linear(
-                  execution.profiler, execution.kl_mmq, nint, flat)
-                        : run_nvq_linear(
-                  execution.profiler, execution.kl_mmq, nvq, flat);
-#else
         auto y = forward_tensor_parallel_flat(execution, flat, mfq_nullopt, 0);
-#endif
         shape.back() = y.size(-1);
         return y.reshape(shape);
     }
@@ -1785,18 +1424,7 @@ mfq_tensor_backend::Tensor QuantLinear::forward_input_mul(
         auto shape = x.sizes().vec();
         auto flat = x.reshape({-1, x.size(-1)});
         auto flat_gate = gate.reshape({-1, gate.size(-1)});
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-        auto y = tensor_parallel()
-            ? forward_tensor_parallel_flat(execution, flat, flat_gate, mode)
-            : (mfq::mfq_compat_enabled && is_nint()) ? run_nint_linear(
-                  execution.profiler, execution.kl_mmq,
-                  nint, flat, flat_gate, mode)
-                        : run_nvq_linear(
-                  execution.profiler, execution.kl_mmq,
-                  nvq, flat, flat_gate, mode);
-#else
         auto y = forward_tensor_parallel_flat(execution, flat, flat_gate, mode);
-#endif
         shape.back() = y.size(-1);
         return y.reshape(shape);
     }
@@ -2012,13 +1640,6 @@ mfq_tensor_backend::Tensor QuantLinearGroup::forward_swiglu(
 mfq_tensor_backend::Tensor QuantLinearGroup::forward_geglu(
         CudaExecutionContext& execution,
         mfq_tensor_backend::Tensor x) const {
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    if (execution.kl_mmq.mode == KlMmqMode::Default &&
-            nint_grouped && nint.split_w.empty() &&
-            x.numel() / x.size(-1) == 1) {
-        return nint.forward_geglu(execution.profiler, x);
-    }
-#endif
 
     if (outs.size() != 2 || outs[0] != outs[1]) {
         throw std::runtime_error("GeGLU requires equal gate/up output widths");
@@ -2038,7 +1659,3 @@ std::vector<mfq_tensor_backend::Tensor> DenseLinearGroup::forward(mfq_tensor_bac
     }
     return parts;
 }
-
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-#include "../mfq/linear_groups.inc"
-#endif

@@ -72,7 +72,10 @@ public:
     bool launch(std::uint64_t identity, int tokens, int timeout_ms, std::string& error) const;
     std::size_t size() const { return graphs_.size(); }
     std::size_t captures() const { return captures_; }
-    void clear() { graphs_.clear(); }
+    void abort_captures();
+    // The caller ended our captures or marked their Context failed.
+    void discard() noexcept { graphs_.clear(); }
+    void clear();
     void begin(std::uint64_t identity, int tokens);
     void end(std::uint64_t identity, int tokens);
     // Host barriers may delimit an empty device segment.

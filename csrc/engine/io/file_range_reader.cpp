@@ -1,4 +1,5 @@
 #include "file_range_reader.h"
+#include "file_read_retry.h"
 #include "engine/io/path.h"
 #include "engine/backends/cpu/native/host_parallel.h"
 #include "engine/backends/cpu/native/host_copy.h"
@@ -38,6 +39,61 @@
 #endif
 
 namespace tyloi {
+namespace file_read_detail {
+bool is_quota_error(const std::error_code& error) noexcept {
+#if defined(_WIN32)
+    if (error.category() != std::system_category()) return false;
+    return error.value() == ERROR_WORKING_SET_QUOTA || error.value() == ERROR_PAGEFILE_QUOTA ||
+        error.value() == ERROR_NOT_ENOUGH_QUOTA;
+#else
+    (void)error;
+    return false;
+#endif
+}
+#if defined(_WIN32)
+CachedQuotaRead::~CachedQuotaRead() {
+    if (handle_) CloseHandle(static_cast<HANDLE>(handle_));
+}
+std::size_t CachedQuotaRead::read(void* original, std::uint64_t offset, void* destination, std::size_t bytes) {
+    if (!bytes) return 0;
+    if (!original || original == INVALID_HANDLE_VALUE || !destination)
+        throw std::invalid_argument("invalid cached file-read recovery handle or destination");
+    if (offset > std::uint64_t(std::numeric_limits<std::int64_t>::max()) ||
+            bytes > std::uint64_t(std::numeric_limits<std::int64_t>::max()) - offset)
+        throw std::overflow_error("cached file-read recovery range overflow");
+    std::lock_guard lock(mutex_);
+    if (handle_ && original_ != original)
+        throw std::invalid_argument("cached file-read recovery changed its original handle");
+    if (!handle_) {
+        // Reopen the retained object rather than its possibly replaced path.
+        // Cached synchronous reads avoid locking the caller's DMA target.
+        const auto opened = ReOpenFile(static_cast<HANDLE>(original), GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, FILE_FLAG_RANDOM_ACCESS);
+        if (opened == INVALID_HANDLE_VALUE) throw std::system_error(GetLastError(),
+            std::system_category(), "reopen model file for cached quota recovery");
+        handle_ = opened;
+        original_ = original;
+    }
+    LARGE_INTEGER position{};
+    position.QuadPart = static_cast<LONGLONG>(offset);
+    if (!SetFilePointerEx(static_cast<HANDLE>(handle_), position, nullptr, FILE_BEGIN))
+        throw std::system_error(GetLastError(), std::system_category(), "seek cached model-file recovery");
+    std::array<std::byte, 65536> bounce;
+    std::size_t done = 0;
+    while (done < bytes) {
+        const auto count = static_cast<DWORD>(std::min(bytes - done, bounce.size()));
+        DWORD actual = 0;
+        if (!ReadFile(static_cast<HANDLE>(handle_), bounce.data(), count, &actual, nullptr))
+            throw std::system_error(GetLastError(), std::system_category(), "read cached model-file recovery");
+        if (actual > count) throw std::runtime_error("cached model-file recovery exceeded its requested size");
+        std::memcpy(static_cast<std::byte*>(destination) + done, bounce.data(), actual);
+        done += actual;
+        if (actual < count) break;
+    }
+    return done;
+}
+#endif
+}
 namespace {
 std::size_t direct_chunk_limit(std::size_t alignment) {
     return std::max<std::size_t>(1,(1u<<20)/alignment)*alignment;
@@ -82,8 +138,10 @@ struct FileRangeReader::Impl {
     std::shared_ptr<std::atomic<std::uint64_t>> cached_staging=
         std::make_shared<std::atomic<std::uint64_t>>(0);
     mutable std::atomic<std::uint64_t> staging_allocations{0};
+    mutable std::atomic<std::uint64_t> quota_recovery_calls{0}, quota_recovery_bytes{0};
 #if defined(_WIN32)
     HANDLE handle = INVALID_HANDLE_VALUE;
+    mutable file_read_detail::CachedQuotaRead quota_recovery;
 #else
     int handle = -1;
 #endif
@@ -202,16 +260,33 @@ struct FileRangeReader::Impl {
         // Each positional operation joins before this worker reuses its event.
         // The event retains no file handle or caller-owned buffer.
         static thread_local Event event;
-        OVERLAPPED request{};
-        request.Offset = static_cast<DWORD>(offset);
-        request.OffsetHigh = static_cast<DWORD>(offset >> 32);
-        request.hEvent = event.value;
-        DWORD actual = 0;
-        if (!ReadFile(handle, buffer, static_cast<DWORD>(bytes), nullptr, &request) && GetLastError() != ERROR_IO_PENDING)
-            throw std::system_error(GetLastError(), std::system_category(), "read model file");
-        if (!GetOverlappedResult(handle, &request, &actual, TRUE))
-            throw std::system_error(GetLastError(), std::system_category(), "complete model-file read");
-        return actual;
+        static const auto page_bytes = [] {
+            SYSTEM_INFO info{};GetSystemInfo(&info);return std::size_t(info.dwPageSize);
+        }();
+        return file_read_detail::read_with_quota_retry(bytes, alignment, page_bytes,
+            [&](std::size_t done, std::size_t count) -> file_read_detail::ReadAttempt {
+                OVERLAPPED request{};
+                const auto position = offset + done;
+                request.Offset = static_cast<DWORD>(position);
+                request.OffsetHigh = static_cast<DWORD>(position >> 32);
+                request.hEvent = event.value;
+                const auto ok = ReadFile(handle, static_cast<std::byte*>(buffer) + done,
+                    static_cast<DWORD>(count), nullptr, &request);
+                const auto error = ok ? ERROR_SUCCESS : GetLastError();
+                if (!ok && error != ERROR_IO_PENDING)
+                    return {0, {static_cast<int>(error), std::system_category()}};
+                DWORD actual = 0;
+                if (!GetOverlappedResult(handle, &request, &actual, TRUE))
+                    throw std::system_error(GetLastError(), std::system_category(), "complete model-file read");
+                return {actual, {}};
+            }, file_read_detail::is_quota_error,
+            [&](std::size_t done, std::size_t count, const std::error_code&) {
+                quota_recovery_calls.fetch_add(1, std::memory_order_relaxed);
+                const auto actual = quota_recovery.read(handle, offset + done,
+                    static_cast<std::byte*>(buffer) + done, count);
+                quota_recovery_bytes.fetch_add(actual, std::memory_order_relaxed);
+                return actual;
+            });
 #else
         ssize_t actual;
         do { actual = ::pread(handle, buffer, bytes, static_cast<off_t>(offset)); } while (actual < 0 && errno == EINTR);
@@ -238,6 +313,7 @@ struct FileRangeReader::Impl {
         struct Requests {
             std::array<Interval*,64> intervals{};
             std::array<const Impl*,64> owners{};
+            std::array<std::byte*,64> destinations{};
             std::array<OVERLAPPED,64> native{};
             std::array<DWORD,64> bytes{};
             std::array<bool,64> submitted{},finished{},pending{};
@@ -251,6 +327,7 @@ struct FileRangeReader::Impl {
             }
         };
         std::map<const Impl*,Interval> times;
+        bool serial_quota = false;
         try {
             std::size_t span_index=0,span_offset=0;
             while(span_index<range_count) {
@@ -267,28 +344,51 @@ struct FileRangeReader::Impl {
                     // Poll this operation's completion status; the shared file
                     // signal cannot identify one request among concurrent reads.
                     requests.bytes[i]=static_cast<DWORD>(std::min<std::size_t>(span.size-span_offset,std::numeric_limits<DWORD>::max()));
-                    auto& interval=times[owner];if(interval.first==Clock::time_point{})interval.first=Clock::now();
-                    requests.intervals[i]=&interval;
-                    owner->calls.fetch_add(1,std::memory_order_relaxed);
-                    const auto ok=ReadFile(owner->handle,span.destination+span_offset,requests.bytes[i],nullptr,&request);
-                    const auto error=ok?ERROR_SUCCESS:GetLastError();
-                    if(!ok && error!=ERROR_IO_PENDING)throw std::system_error(error,std::system_category(),"submit buffered batch read");
-                    requests.pending[i]=!ok;
-                    requests.submitted[i]=true;requests.owners[i]=owner;span_offset+=requests.bytes[i];
+                    requests.intervals[i]=&times[owner];
+                    requests.owners[i]=owner;
+                    requests.destinations[i]=span.destination+span_offset;
+                    span_offset+=requests.bytes[i];
                 }
-                for(std::size_t i=0;i<requests.count;++i) {
-                    DWORD actual=0;
-                    const auto ok=complete_buffered(requests.owners[i]->handle,&requests.native[i],&actual,requests.pending[i]);
+                const auto finish_request = [&](std::size_t i, std::size_t actual) {
                     requests.finished[i]=true;
-                    if(!ok)throw std::system_error(GetLastError(),std::system_category(),"complete buffered batch read");
                     const auto* owner=requests.owners[i];
                     requests.intervals[i]->second=Clock::now();
                     owner->physical.fetch_add(actual,std::memory_order_relaxed);
                     if(actual!=requests.bytes[i])throw std::runtime_error("model file truncated during buffered batch read");
                     owner->logical.fetch_add(actual,std::memory_order_relaxed);
-                }
+                };
+                file_read_detail::submit_file_read_wave(requests.count, serial_quota,
+                    [&](std::size_t i) -> std::error_code {
+                        const auto* owner = requests.owners[i];
+                        auto& interval = *requests.intervals[i];
+                        if (interval.first == Clock::time_point{}) interval.first = Clock::now();
+                        owner->calls.fetch_add(1, std::memory_order_relaxed);
+                        const auto ok = ReadFile(owner->handle, requests.destinations[i], requests.bytes[i],
+                            nullptr, &requests.native[i]);
+                        const auto error = ok ? ERROR_SUCCESS : GetLastError();
+                        if (!ok && error != ERROR_IO_PENDING)
+                            return {static_cast<int>(error), std::system_category()};
+                        requests.pending[i] = !ok;
+                        requests.submitted[i] = true;
+                        return {};
+                    }, [&](std::size_t i) {
+                        DWORD actual = 0;
+                        const auto ok = complete_buffered(requests.owners[i]->handle, &requests.native[i],
+                            &actual, requests.pending[i]);
+                        requests.finished[i] = true;
+                        if (!ok) throw std::system_error(GetLastError(), std::system_category(), "complete buffered batch read");
+                        finish_request(i, actual);
+                    }, [&](std::size_t i) {
+                        const auto offset = std::uint64_t(requests.native[i].Offset) |
+                            (std::uint64_t(requests.native[i].OffsetHigh) << 32);
+                        finish_request(i, requests.owners[i]->transfer(offset, requests.destinations[i], requests.bytes[i]));
+                    }, file_read_detail::is_quota_error);
             }
-        }catch(...){for(const auto& [owner,interval]:times)owner->errors.fetch_add(1,std::memory_order_relaxed);throw;}
+        } catch (...) {
+            for (const auto& [owner, interval] : times)
+                if (interval.first != Clock::time_point{}) owner->errors.fetch_add(1, std::memory_order_relaxed);
+            throw;
+        }
         for(const auto& [owner,interval]:times)owner->nanos.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(
             interval.second-interval.first).count(),std::memory_order_relaxed);
         if(times.size()>1)if(const auto* option=std::getenv("TYLOINFER_TRACE_KERNEL_DISPATCH");option && option[0]=='1') {
@@ -510,7 +610,8 @@ void FileRangeReader::read(std::uint64_t offset, std::byte* destination, std::si
 FileReadStats FileRangeReader::stats() const noexcept {
     const auto& p = *impl_;
     return {p.mode, 1, p.calls.load(), p.logical.load(), p.physical.load(), p.errors.load(),
-            p.staging.load(), p.peak.load(), p.nanos.load(),p.cached_staging->load(),p.staging_allocations.load()};
+            p.staging.load(), p.peak.load(), p.nanos.load(),p.cached_staging->load(),p.staging_allocations.load(),
+            p.quota_recovery_calls.load(),p.quota_recovery_bytes.load()};
 }
 
 #if defined(__linux__)
@@ -652,6 +753,7 @@ void FileRangeReader::read_batch(const std::vector<ReadSpan>& spans) const {
     BatchStorage storage(*impl_);
     std::array<std::optional<Request>,256> requests;
     std::size_t count=0;
+    bool serial_quota = false;
     try {
         const auto alignment = impl_->alignment;
         // Keep several native reads outstanding even when only one cold
@@ -705,28 +807,39 @@ void FileRangeReader::read_batch(const std::vector<ReadSpan>& spans) const {
                 std::fprintf(stderr,"model_direct_staging_batch enabled=1 requests=%zu bytes=%zu arena_allocations=1\n",count,batch_bytes);
             // Keep every IO request in this bounded batch outstanding before
             // waiting for completion. Ordinary expert field batches fit here.
-            for (std::size_t i=0;i<count;++i) {
-                auto& request=requests[i];
-                request->storage=request->aligned_target?request->destination:
-                    static_cast<std::byte*>(storage.data)+request->storage_offset;
-                impl_->calls.fetch_add(1, std::memory_order_relaxed);
-                const auto ok = ReadFile(impl_->handle, request->storage,
-                    static_cast<DWORD>(request->allocation), nullptr, &request->native);
-                const auto error = ok ? ERROR_SUCCESS : GetLastError();
-                if (!ok && error != ERROR_IO_PENDING)
-                    throw std::system_error(error, std::system_category(), "submit batch read");
-                request->submitted = true;
-            }
-            for (std::size_t i=0;i<count;++i) {
-                auto& request=requests[i];
-                DWORD actual = 0;
-                const auto ok = GetOverlappedResult(impl_->handle, &request->native, &actual, TRUE);
+            const auto finish_request = [&](std::size_t i, std::size_t actual) {
+                auto& request = requests[i];
                 request->finished = true;
-                if (!ok) throw std::system_error(GetLastError(), std::system_category(), "complete batch read");
                 impl_->physical.fetch_add(actual, std::memory_order_relaxed);
                 if (actual < request->prefix + request->bytes)
                     throw std::runtime_error("model file truncated during batch read");
-            }
+            };
+            file_read_detail::submit_file_read_wave(count, serial_quota,
+                [&](std::size_t i) -> std::error_code {
+                    auto& request = requests[i];
+                    request->storage = request->aligned_target ? request->destination :
+                        static_cast<std::byte*>(storage.data) + request->storage_offset;
+                    impl_->calls.fetch_add(1, std::memory_order_relaxed);
+                    const auto ok = ReadFile(impl_->handle, request->storage,
+                        static_cast<DWORD>(request->allocation), nullptr, &request->native);
+                    const auto error = ok ? ERROR_SUCCESS : GetLastError();
+                    if (!ok && error != ERROR_IO_PENDING)
+                        return {static_cast<int>(error), std::system_category()};
+                    request->submitted = true;
+                    return {};
+                }, [&](std::size_t i) {
+                    auto& request = requests[i];
+                    DWORD actual = 0;
+                    const auto ok = GetOverlappedResult(impl_->handle, &request->native, &actual, TRUE);
+                    request->finished = true;
+                    if (!ok) throw std::system_error(GetLastError(), std::system_category(), "complete batch read");
+                    finish_request(i, actual);
+                }, [&](std::size_t i) {
+                    auto& request = requests[i];
+                    const auto offset = std::uint64_t(request->native.Offset) |
+                        (std::uint64_t(request->native.OffsetHigh) << 32);
+                    finish_request(i, impl_->transfer(offset, request->storage, request->allocation));
+                }, file_read_detail::is_quota_error);
             for (std::size_t i=0;i<count;++i) {
                 auto& request=requests[i];
                 if(!request->aligned_target)copy_read_buffer(request->destination,

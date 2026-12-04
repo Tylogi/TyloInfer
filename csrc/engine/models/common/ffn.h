@@ -9,6 +9,8 @@ namespace tyloi::models {
 
 using Ffn = std::variant<Mlp, Moe>;
 
+std::size_t dense_ffn_prefill_bytes(const Mlp& weights, std::int64_t tokens);
+
 Tensor full_ffn(const Ffn& weights, const Tensor& norm,
     const Tensor& residual, const Tensor& attention_output,
     double epsilon, double offset, bool bf16, bool trace,

@@ -55,7 +55,7 @@ export const officialCatalog: OfficialModelList = {
     sources: [catalogSource], selected_source: catalogSource, revision: 'test',
     downloads: 1000, likes: 25, updated_at: createdAt, configuration: catalogConfiguration,
     variants: ['S2-L', 'S3-L', 'S4-L'].map((label, tier) => ({
-      id: label, label, format: 'tq' as const, files: [`studio-${label}.mfq`],
+      id: label, label, format: 'tq' as const, files: [`studio-${label}.tq`],
       byte_size: (64 + tier * 24) * 2 ** 30,
       configuration: { ...catalogConfiguration, required_memory_bytes: (64 + tier * 24) * 2 ** 30 },
     })),

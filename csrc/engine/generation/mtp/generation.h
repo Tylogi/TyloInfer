@@ -7,11 +7,13 @@ namespace tyloi {
 class Executor;
 class ModelSource;
 namespace weights { class Cache; }
-namespace models { class CausalModel; struct Mtp; class MtpState; class State; }
+namespace models { class CausalModel; struct Info; struct Mtp; struct MtpDraft; struct MtpRow; class MtpState; class State; }
 namespace engine {
 class Budget;
 namespace mtp {
 struct State;
+struct DepthCost;
+DepthCost depth_cost(const models::Info&, const weights::Cache&, bool graph_enabled);
 struct PrimedHistory {
     std::int64_t rows;
     double elapsed_ms;
@@ -21,6 +23,8 @@ PrimedHistory prime_history(const models::Mtp&, models::MtpState&, Executor& tar
     models::ForwardOptions options, bool measure = false);
 Tensor run_block_draft(const models::Mtp&, models::MtpState&, Executor&, weights::Cache&, Budget&, Device,
     const Tensor& ids, int depth, bool graph, const Tensor& context, bool& initialized);
+models::MtpDraft run_greedy_draft(const models::CausalModel&, const models::Mtp&, models::MtpRow, int depth,
+    const models::ForwardOptions&, Executor&, weights::Cache&, Budget&, Device);
 }
 Generation generate_mtp(const models::CausalModel& model, models::State& state,
     ::tyloi::Executor& executor, ::tyloi::Executor& predictor_execution,

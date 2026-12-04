@@ -1,3 +1,4 @@
+#include "engine/backends/cuda/kernels/moe/routed_snapshot.h"
 #include "engine/backends/cuda/kernels/projection/gguf/linear.h"
 #include "engine/backends/cuda/kernels/projection/gguf/input.h"
 #include "engine/backends/cuda/kernels/hadamard/transform.h"
@@ -298,7 +299,7 @@ void check_type(ggml_type type, int columns, int rows=5) {
             columns, selected_device.data, tokens, routes, quantized.data, routed, dy.data, nullptr);
         check(cudaMemcpy(y.data(), dy.data, y.size() * sizeof(float), cudaMemcpyDeviceToHost));
         DeviceArray<tyloi::cuda::gguf::RouteGroup> groups(selected.size()+1);
-        tyloi::cuda::gguf::prepare_route_groups(selected_device.data,selected.size(),tokens,groups.data,nullptr);
+        tyloi::cuda::prepare_route_groups(selected_device.data,selected.size(),tokens,groups.data,nullptr);
         if(tokens>4) {
             std::vector<tyloi::cuda::gguf::RouteGroup> plan(selected.size()+1);
             check(cudaMemcpy(plan.data(),groups.data,plan.size()*sizeof(plan[0]),cudaMemcpyDeviceToHost));
@@ -755,7 +756,7 @@ void bench_routed(int skip_cases,bool joined=false,int only_tokens=0,int hidden_
             DeviceArray<int64_t> ids(count);
             check(cudaMemcpy(ids.data,selected.data(),count*sizeof(int64_t),cudaMemcpyHostToDevice));
             DeviceArray<g::RouteGroup> groups(count+1);
-            g::prepare_route_groups(ids.data,count,tokens,groups.data,nullptr);
+            tyloi::cuda::prepare_route_groups(ids.data,count,tokens,groups.data,nullptr);
             g::routed_matvec_q8(type,addresses.data,stride,experts,rows,columns,ids.data,tokens,routes,
                 qx.data,down,reference.data,nullptr);
             if(hidden_mode>=0) {
@@ -862,7 +863,7 @@ void bench_interleaved_gate_up(int tokens,int rows,int columns,int experts,int r
         std::vector<std::int64_t> selected(tokens*routes);
         for(int t=0;t<tokens;++t)for(int k=0;k<routes;++k)selected[t*routes+k]=(k+t*diversity)%experts;
         check(cudaMemcpy(ids.data,selected.data(),selected.size()*sizeof(selected[0]),cudaMemcpyHostToDevice));
-        g::prepare_route_groups(ids.data,tokens*routes,tokens,groups.data,nullptr);
+        tyloi::cuda::prepare_route_groups(ids.data,tokens*routes,tokens,groups.data,nullptr);
         const auto execute=[&](Bank& bank,cudaStream_t selected_stream) {
             if(!g::try_gate_up_matvec_q8(bank.type,bank.gate_addresses.data,bank.up_addresses.data,
                     bank.stride,bank.stride,experts,rows,columns,ids.data,groups.data,tokens,routes,

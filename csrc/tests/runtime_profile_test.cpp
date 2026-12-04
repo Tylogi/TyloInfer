@@ -60,7 +60,7 @@ int main() {
         "DeepSeek-V4.1 registry sampling mismatch");
 
     const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
-    const auto root = std::filesystem::temp_directory_path() /
+    const auto root = std::filesystem::current_path() /
         ("mfq-runtime-profile-test-" + std::to_string(nonce));
     std::filesystem::create_directories(root);
     const auto model = root / "model-00002-of-00003.mfq";

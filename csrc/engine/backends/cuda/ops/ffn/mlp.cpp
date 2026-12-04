@@ -61,7 +61,8 @@ DenseTensor dense_routed_projection(const DenseTensor &bank, const DenseTensor &
 namespace tyloi::cuda {
 
 
-DenseTensor expert_activation(ActivationKind activation, DenseTensor gate, DenseTensor up, double limit) {
+DenseTensor expert_activation(ActivationKind activation, DenseTensor gate, DenseTensor up, double limit,
+        SwiGluExpression expression) {
     if (activation == ActivationKind::relu_squared) {
         if (gate.defined()) throw std::runtime_error("relu-squared experts have no gate projection");
         return relu_squared_cuda(up.contiguous());
@@ -69,6 +70,8 @@ DenseTensor expert_activation(ActivationKind activation, DenseTensor gate, Dense
     if (!gate.defined()) throw std::runtime_error("gated experts require a gate projection");
     if (activation == ActivationKind::gelu_gated)
         return gelu_mul_cuda(gate.contiguous(), up.contiguous());
+    if (expression == SwiGluExpression::sigmoid_product)
+        return staged_swiglu_cuda(gate.contiguous(), up.contiguous(), limit);
     if (limit > 0.0) {
         auto clipped_gate = ::tyloi::cuda::clamp_max(
             gate.to(::tyloi::kFloat32), limit);
@@ -77,7 +80,8 @@ DenseTensor expert_activation(ActivationKind activation, DenseTensor gate, Dense
         return (::tyloi::cuda::silu(clipped_gate) * clipped_up)
             .to(::tyloi::kFloat16).contiguous();
     }
-    return (up * ::tyloi::cuda::silu(gate)).contiguous();
+    auto fused = rounded_gate_mul_cuda(up, gate, true);
+    return fused.defined() ? fused : (up * ::tyloi::cuda::silu(gate)).contiguous();
 }
 
 void Mlp::check(const DenseTensor& input, int primary) const {
@@ -193,36 +197,10 @@ bool Mlp::parallel() const {
                                 [&]() { return project.run(down, hidden); });
     }
     const double limit = geglu ? 0.0 : swiglu_limit;
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    const auto* gate0 = gate_up.layers[0].representation<tyloi::NvqTensor>();
-    const auto* gate1 = gate_up.layers.size() == 2
-        ? gate_up.layers[1].representation<tyloi::NvqTensor>() : nullptr;
-    const auto* down_nvq = down.representation<tyloi::NvqTensor>();
-    if (!geglu && !(limit > 0.0) && tyloi::mfq_compat_enabled && options.nvq_fusion &&
-        xh.numel() / xh.size(-1) == 1 && gate_up.nvq_prefix2 && gate_up.layers.size() == 2 &&
-        gate0 != nullptr && gate1 != nullptr && down_nvq != nullptr &&
-        gate_up.outs.size() == 2 && gate_up.outs[0] == gate_up.outs[1] &&
-        gate_up.outs[0] == down_nvq->neuron_len &&
-        (down_nvq->gs == 24 || down_nvq->gs == 28 || down_nvq->gs == 32)) {
-        auto shape = xh.sizes().vec();
-        shape.back() = down_nvq->out;
-        return nvq_ffn_swiglu_down(profiler, *gate0, *gate1,
-                                   *down_nvq, xh.reshape({-1, xh.size(-1)}))
-            .reshape(shape);
-    }
-#endif
     std::optional<DenseTensor> fused_hidden;
     if (limit <= 0.0 && !geglu && gate_up.tq.defined() &&
         gate_up.outs.size() == 2 && gate_up.outs[0] == gate_up.outs[1])
         fused_hidden = profiler.measure("ffn.gate_up_swiglu", [&] { return project.swiglu(gate_up, xh); });
-    else if (tyloi::mfq_compat_enabled && !(limit > 0.0) && gate_up.nint_grouped && gate_up.nint.split_w.empty()) {
-        const auto rows = xh.numel() / xh.size(-1);
-        if (geglu && options.gelu_fusion && rows == 1)
-            fused_hidden = profiler.measure("ffn.gate_up_geglu", [&] { return project.geglu(gate_up, xh); });
-        else if (!geglu && options.silu_fusion && rows >= 1 &&
-                 rows <= 6 && gate_up.outs.size() == 2 && gate_up.outs[0] == gate_up.outs[1])
-            fused_hidden = profiler.measure("ffn.gate_up_swiglu", [&] { return project.swiglu(gate_up, xh); });
-    }
     if (fused_hidden)
         return profiler.measure("ffn.down", [&] { return project.run(down, *fused_hidden); });
     auto parts = profiler.measure("ffn.gate_up", [&] { return project.run(gate_up, xh); });
@@ -246,7 +224,7 @@ bool Mlp::parallel() const {
             return (::tyloi::cuda::silu(g) * u).to(::tyloi::kFloat16).contiguous();
         });
     else
-        hidden = profiler.measure("ffn.swiglu", [&] { return (up * ::tyloi::cuda::silu(gate)).contiguous(); });
+        hidden = profiler.measure("ffn.swiglu", [&] { return expert_activation(activation, gate, up, 0); });
     gate = {};
     up = {};
     return profiler.measure("ffn.down", [&] { return project.run(down, hidden); });
@@ -278,30 +256,9 @@ bool Mlp::parallel() const {
 ::tyloi::DenseTensor Mlp::kld(
         const Projector& project, CudaProfiler& profiler, KlMmqState& mmq,
         ::tyloi::DenseTensor xh) const {
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    {
-        if (!(!parallel() &&
-                          activation == ActivationKind::silu_gated && !geglu &&
-                          swiglu_limit <= 0.0))
-            throw std::runtime_error("FP32-output IN diagnostic requires a local dense SiLU FFN");
-    }
-    auto parts = profiler.measure("ffn.gate_up", [&]() { return project.run(gate_up, xh); });
-    return profiler.measure("ffn.down.fp32_output", [&]() {
-        return nint_kld(profiler, mmq, down, parts[1], parts[0], InputGateMode::Silu);
-    });
-#else
-    throw std::runtime_error("Legacy MFQ inference requires a compatibility build");
-#endif
+    throw std::runtime_error("Legacy MFQ tensor formats are no longer supported");
 }
 
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-namespace {
-// The fused NVQ FFN path needs all three weights as NVQ, unsharded.
-const tyloi::NvqTensor* nvq_of(const ::tyloi::Tensor& linear) {
-    return linear.representation<tyloi::NvqTensor>();
-}
-}  // namespace
-#endif
 
 std::optional<DenseTensor> Mlp::project_residual(const Projector& project,
         CudaProfiler& profiler, const DenseTensor& input, const DenseTensor& residual) const {
@@ -331,8 +288,7 @@ std::optional<DenseTensor> Mlp::project_residual(const Projector& project,
     const auto* trellis = down.representation<encoding::TqTensor>();
     const bool decode_weight = down.representation<DenseTensor>() ||
         down.representation<Mxfp4Tensor>() || down.representation<Mxfp8Tensor>() ||
-        (mfq_compat_enabled && (down.representation<NintTensor>() || down.representation<NvqTensor>() ||
-            down.representation<Mxfp4SqTensor>() || down.representation<Fp8SqTensor>()));
+        down.representation<Fp8SqTensor>();
     if (!fp8 && (!ggml || !gguf::can_prefill_residual(*ggml, input.size(0), residual)) &&
         (!(trellis || decode_weight) ||
             !can_prefill_f16_residual(input.size(0), down.size(0), down.size(1), down.device(), residual)))
@@ -372,49 +328,11 @@ std::optional<DenseTensor> Mlp::project_residual(const Projector& project,
 }
 
 bool Mlp::can_fuse(const DenseTensor& x, const DenseTensor& residual) const {
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    if (activation != ActivationKind::silu_gated || geglu || swiglu_limit > 0.0 ||
-        parallel() || !x.is_cuda() || !residual.is_cuda() ||
-        x.scalar_type() != ::tyloi::kFloat16 ||
-        residual.scalar_type() != ::tyloi::kFloat16 || !x.is_contiguous() ||
-        !residual.is_contiguous() || x.dim() < 1 || residual.dim() < 1 ||
-        x.numel() / x.size(-1) != 1 || residual.numel() / residual.size(-1) != 1 ||
-        gate_up.layers.size() != 2 || !gate_up.nvq_prefix2 ||
-        gate_up.outs.size() != 2 ||
-        gate_up.outs[0] != gate_up.outs[1]) {
-        return false;
-    }
-    const auto* gate0 = nvq_of(gate_up.layers[0]);
-    const auto* gate1 = nvq_of(gate_up.layers[1]);
-    const auto* down_nvq = nvq_of(down);
-    if (gate0 == nullptr || gate1 == nullptr || down_nvq == nullptr ||
-        gate_up.outs[0] != down_nvq->neuron_len ||
-        x.size(-1) != gate0->neuron_len || residual.size(-1) != down_nvq->out)
-        return false;
-    return nvq_fused_residual_format(down_nvq->kernel_format);
-#else
     return false;
-#endif
 }
 
 DenseTensor Mlp::fused(CudaProfiler& profiler, DenseTensor x, DenseTensor residual) const {
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    {
-        if (!can_fuse(x, residual))
-            throw std::runtime_error("FFN fused residual requires a compatible single-token NVQ FFN");
-    }
-    auto shape = x.sizes().vec();
-    const auto& gate0 = payload_as<tyloi::NvqTensor>(gate_up.layers[0]);
-    const auto& gate1 = payload_as<tyloi::NvqTensor>(gate_up.layers[1]);
-    const auto& down_nvq = payload_as<tyloi::NvqTensor>(down);
-    shape.back() = down_nvq.out;
-    auto output =
-        nvq_ffn_swiglu_down(profiler, gate0, gate1, down_nvq,
-                            x.reshape({1, x.size(-1)}), residual.reshape({1, residual.size(-1)}));
-    return output.reshape(shape);
-#else
-    throw std::runtime_error("Legacy MFQ inference requires a compatibility build");
-#endif
+    throw std::runtime_error("Legacy MFQ tensor formats are no longer supported");
 }
 
 } // namespace tyloi::cuda

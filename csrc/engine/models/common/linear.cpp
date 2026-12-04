@@ -188,7 +188,8 @@ LinearOutput LinearAttention::run_projected(const Tensor& input, LinearView stat
             out_proj, key_heads, nv, dv, rms_norm_eps, state.transposed, tiled_v_heads, verify, addresses,
             output_projection);
         if (output) {
-            if (captured) *captured = {{}, {}, qkv, {}, {}, B, T, false, output->updates};
+            if (captured)
+                *captured = {{}, {}, qkv, {}, {}, B, T, false, output->updates, std::move(output->next_recurrent)};
             return {input, ops::reshape(output->output, {B, T, output_projection ? H : vsz}), {}};
         }
     }

@@ -1,6 +1,7 @@
 #include "engine/weights/rows/mapped_embedding.h"
 #include "engine/backends/cuda/native/device.h"
 #include "engine/backends/cuda/native/allocation.h"
+#include "engine/backends/cuda/native/weight_upload.h"
 #include "components/error.h"
 #include "engine/memory/host.h"
 #include <stdexcept>
@@ -17,7 +18,6 @@
 #include "engine/weights/prepare/quant.h"
 #include "engine/weights/prepare/channel_fp8.h"
 #include "engine/weights/sharded.h"
-#include "engine/weights/encoding/dense/blob.h"
 #include "engine/weights/encoding/fp8/tensor.h"
 #include "engine/tensor/encoding/ggml.h"
 #include "engine/weights/encoding/gguf_quant.h"
@@ -25,15 +25,11 @@
 #include "engine/weights/source/transform.h"
 #include "engine/backends/cuda/ops/projection/quant.h"
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstring>
 #include <numeric>
-#include "engine/weights/moe/residency/expert_cache.h"
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-#include "engine/weights/encoding/sq/fp8_blob.h"
-#endif
 #include "engine/weights/moe/prepare/expert_store.h"
-#include "engine/weights/moe/prepare/quant_range_source.h"
 #include "engine/weights/tq/load.h"
 #include "engine/weights/tq/image.h"
 #include "engine/weights/tq/source.h"
@@ -46,10 +42,9 @@
 
 struct tyloi::weights::Loader::Impl {
     tyloi::weights::Cache& cache;
-    std::shared_ptr<MoeExpertCache> moe;
     std::shared_ptr<const ::tyloi::MfeTensor> experts(
         const Loader& loader, const std::string& name, bool cacheable,
-        int layer, const std::string& role) const;
+        int layer, const std::string& role, bool host_only) const;
 };
 
 tyloi::weights::Loader::Loader(const tyloi::source::Source& source, Options options,
@@ -61,7 +56,7 @@ tyloi::weights::Loader tyloi::weights::Cache::loader(const source::Source& sourc
         Loader::Options options, Loader::Placement placement) {
     options.mirror_attention_kv = tyloi::cuda::env_flag(
         "TYLOINFER_TP_MIRROR_QWEN35_ATTENTION_KV", true);
-    auto impl = std::make_shared<Loader::Impl>(Loader::Impl{*this, data_->moe});
+    auto impl = std::make_shared<Loader::Impl>(Loader::Impl{*this});
     return Loader(source, std::move(options), std::move(placement), std::move(impl));
 }
 
@@ -135,60 +130,11 @@ static std::vector<std::uint8_t> read_weight(
         return std::make_shared<::tyloi::DenseTensor>(cpu_layer?value.cpu().contiguous():value);
     }
     const auto & rec = tyloi::require_tensor(mfq, name);
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    if (rec.dtype == "MFE") {
-        auto dense = materialize_mfe_dense(mfq, name, cuda_device(placement))
-            .to(::tyloi::kFloat32)
-            .contiguous();
-        return std::make_shared<::tyloi::DenseTensor>(cpu_layer ? dense.cpu().contiguous() : dense);
-    }
-    if (rec.dtype != "NINT8-0" && rec.dtype != "NINT") {
-        auto value = host_value(name);
-        if (rec.dtype == "BF16" || rec.dtype == "F16")
-            value = value.to(::tyloi::kFloat32);
-        return std::make_shared<::tyloi::DenseTensor>(cpu_layer ? value : value.to(::tyloi::Device(::tyloi::kCUDA, cuda_device(placement))).contiguous());
-    }
-    auto blob = read_weight(placement.drop_cache, mfq, name);
-    if (rec.dtype == "NINT8-0") {
-        const auto source = tyloi::nint8::unpack(blob);
-        if (cpu_layer) {
-            return std::make_shared<::tyloi::DenseTensor>(dequant_nint8_zero_cpu(source));
-        }
-        const auto packed = to_device_nint8_zero(source, true);
-        auto dense = nint8_zero_dequant_f32_cuda(
-            packed.q_packed,
-            packed.q8_zero_scale,
-            packed.neuron_len)
-            .contiguous();
-        if (packed.shape.size() != 2 ||
-            dense.size(0) != packed.shape[0] ||
-            dense.size(1) != packed.shape[1]) {
-            throw std::runtime_error(
-                "NINT8-0 dense tensor shape mismatch: " + name);
-        }
-        return std::make_shared<::tyloi::DenseTensor>(std::move(dense));
-    }
-    auto dense = dequant_nint_dense_f32(
-        to_device_nint(tyloi::nint::unpack(blob), true));
-    return std::make_shared<::tyloi::DenseTensor>(cpu_layer
-        ? dense.cpu().contiguous()
-        : dense);
-#else
     auto value = host_value(name);
     if (rec.dtype == "BF16" || rec.dtype == "F16") value = value.to(::tyloi::kFloat32);
     return std::make_shared<::tyloi::DenseTensor>(cpu_layer ? value : value.to(::tyloi::Device(::tyloi::kCUDA, cuda_device(placement))).contiguous());
-#endif
 }
 
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-static bool is_nint_linear_dtype(const std::string & dtype) {
-    return dtype == "NINT" || dtype == "NINT8-0";
-}
-
-static bool is_nvq_linear_dtype(const std::string & dtype) {
-    return dtype == "NVQ" || dtype == "NPQ";
-}
-#endif
 
 static TensorParallelAxis infer_tensor_parallel_axis(
         const std::string & name) {
@@ -221,10 +167,6 @@ static TensorParallelAxis infer_tensor_parallel_axis(
 
 ::tyloi::Tensor tyloi::weights::Loader::rows(const std::string& name) const {
     if (tyloi::is_tq_table(source, name)) return std::make_shared<Rows>(tyloi::tq_table(source, name));
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    if (tyloi::require_tensor(source, name).dtype == "NINT")
-        return std::make_shared<Rows>(load_nint_rows(source, name));
-#endif
     const auto& dtype = tyloi::require_tensor(source, name).dtype;
     if (tyloi::gguf::is_quantized(dtype)) return load_gguf_rows(source, name);
     if (dtype == "BF16" || dtype == "F16" || dtype == "F32") {
@@ -302,188 +244,7 @@ static TensorParallelAxis infer_tensor_parallel_axis(
                 shards.push_back(std::move(shard));
             }
         } else weight = std::make_shared<tyloi::encoding::TqTensor>(load_tq_weight(mfq,name,cuda_device(placement),!cpu_layer));
-    } else
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    if (is_nint_linear_dtype(dtype)) {
-        const auto blob = read_weight(placement.drop_cache, mfq, name);
-        if (dtype == "NINT8-0") {
-            const auto cpu = tyloi::nint8::unpack(blob);
-            logical_out = cpu.out;
-            logical_neuron_len = cpu.neuron_len;
-            if (placement.tensor.enabled() &&
-                axis != TensorParallelAxis::Mirrored) {
-                const int64_t extent =
-                    axis == TensorParallelAxis::Output
-                    ? cpu.out : cpu.ng;
-                const int64_t preferred =
-                    axis == TensorParallelAxis::Output
-                    ? 128
-                    : 4;
-                for (const auto & slice :
-                     select_slices(
-                         extent, preferred)) {
-                    auto shard_cpu =
-                        axis == TensorParallelAxis::Output
-                        ? slice_nint8_zero_cpu_output(
-                            cpu, slice.begin, slice.end)
-                        : slice_nint8_zero_cpu_input_groups(
-                            cpu, slice.begin, slice.end);
-                    tyloi::ShardedTensor::Shard shard;
-                    shard.device = slice.device;
-                    shard.output_begin =
-                        axis == TensorParallelAxis::Output
-                        ? slice.begin : 0;
-                    shard.output_end =
-                        axis == TensorParallelAxis::Output
-                        ? slice.end : cpu.out;
-                    shard.input_begin =
-                        axis == TensorParallelAxis::Input
-                        ? slice.begin * 32 : 0;
-                    shard.input_end =
-                        axis == TensorParallelAxis::Input
-                        ? std::min<int64_t>(
-                            slice.end * 32,
-                            cpu.neuron_len)
-                        : cpu.neuron_len;
-                    shard.weight = std::make_shared<tyloi::NintTensor>(to_device_nint8_zero(
-                        shard_cpu, true, slice.device));
-                    shards.push_back(
-                        std::move(shard));
-                }
-            } else {
-                weight = std::make_shared<tyloi::NintTensor>(to_device_nint8_zero(
-                    cpu, !cpu_layer,
-                    cpu_layer ? -1 : cuda_device(placement)));
-            }
-        } else {
-            const auto cpu = tyloi::nint::unpack(blob);
-            logical_out = cpu.out;
-            logical_neuron_len = cpu.neuron_len;
-            if (placement.tensor.enabled() &&
-                axis != TensorParallelAxis::Mirrored) {
-                const int64_t extent =
-                    axis == TensorParallelAxis::Output
-                    ? cpu.out : cpu.ng;
-                const int64_t preferred =
-                    axis == TensorParallelAxis::Output
-                    ? 128
-                    : std::lcm<int64_t>(cpu.gs, 128) / cpu.gs;
-                for (const auto & slice :
-                     select_slices(
-                         extent, preferred)) {
-                    auto shard_cpu =
-                        axis == TensorParallelAxis::Output
-                        ? slice_nint_cpu_output(
-                            cpu, slice.begin, slice.end)
-                        : slice_nint_cpu_input_groups(
-                            cpu, slice.begin, slice.end);
-                    tyloi::ShardedTensor::Shard shard;
-                    shard.device = slice.device;
-                    shard.output_begin =
-                        axis == TensorParallelAxis::Output
-                        ? slice.begin : 0;
-                    shard.output_end =
-                        axis == TensorParallelAxis::Output
-                        ? slice.end : cpu.out;
-                    shard.input_begin =
-                        axis == TensorParallelAxis::Input
-                        ? slice.begin * cpu.gs : 0;
-                    shard.input_end =
-                        axis == TensorParallelAxis::Input
-                        ? std::min<int64_t>(
-                            slice.end * cpu.gs,
-                            cpu.neuron_len)
-                        : cpu.neuron_len;
-                    shard.weight = std::make_shared<tyloi::NintTensor>(to_device_nint(
-                        shard_cpu, true, slice.device));
-                    shards.push_back(
-                        std::move(shard));
-                }
-            } else {
-                weight = std::make_shared<tyloi::NintTensor>(to_device_nint(
-                    cpu, !cpu_layer,
-                    cpu_layer ? -1 : cuda_device(placement)));
-            }
-        }
-    } else if (is_nvq_linear_dtype(dtype)) {
-        const auto cpu = tyloi::nvq::unpack(
-            read_weight(placement.drop_cache, mfq, name), dtype);
-        logical_out = cpu.out;
-        logical_neuron_len = cpu.neuron_len;
-        if (placement.tensor.enabled() &&
-            axis != TensorParallelAxis::Mirrored) {
-            const int64_t extent =
-                axis == TensorParallelAxis::Output
-                ? cpu.out : cpu.ng;
-            const int64_t preferred =
-                axis == TensorParallelAxis::Output
-                ? 128
-                : std::lcm<int64_t>(cpu.gs, 128) / cpu.gs;
-            for (const auto & slice :
-                 select_slices(
-                     extent, preferred)) {
-                auto shard_cpu = slice_nvq_cpu(
-                    cpu, axis, slice.begin, slice.end);
-                tyloi::ShardedTensor::Shard shard;
-                shard.device = slice.device;
-                shard.output_begin =
-                    axis == TensorParallelAxis::Output
-                    ? slice.begin : 0;
-                shard.output_end =
-                    axis == TensorParallelAxis::Output
-                    ? slice.end : cpu.out;
-                shard.input_begin =
-                    axis == TensorParallelAxis::Input
-                    ? slice.begin * cpu.gs : 0;
-                shard.input_end =
-                    axis == TensorParallelAxis::Input
-                    ? std::min<int64_t>(
-                        slice.end * cpu.gs,
-                        cpu.neuron_len)
-                    : cpu.neuron_len;
-                shard.weight = std::make_shared<tyloi::NvqTensor>(to_device_nvq(
-                    shard_cpu, true, false, false, slice.device));
-                shards.push_back(
-                    std::move(shard));
-            }
-        } else {
-            weight = std::make_shared<tyloi::NvqTensor>(to_device_nvq(
-                cpu, !cpu_layer, options.quant.nvq2,
-                options.quant.nvq_groups,
-                cpu_layer ? -1 : cuda_device(placement)));
-        }
-    } else if (dtype == "MXFP4-SQ") {
-        const auto payload = read_weight(placement.drop_cache, mfq, name);
-        const auto layout = tyloi::sq::parse(payload.data(), payload.size());
-        logical_out = layout.outputs;
-        logical_neuron_len = layout.width;
-        if (!cpu_layer && placement.tensor.enabled() &&
-                axis != TensorParallelAxis::Mirrored) {
-            const bool output_axis = axis == TensorParallelAxis::Output;
-            for (const auto& slice : select_slices(
-                    output_axis ? layout.outputs : layout.width,
-                    output_axis ? 128 : 32)) {
-                tyloi::ShardedTensor::Shard shard;
-                shard.device = slice.device;
-                shard.output_begin = output_axis ? slice.begin : 0;
-                shard.output_end = output_axis ? slice.end : layout.outputs;
-                shard.input_begin = output_axis ? 0 : slice.begin;
-                shard.input_end = output_axis ? layout.width : slice.end;
-                std::vector<int64_t> rows(
-                    shard.output_end - shard.output_begin);
-                std::iota(rows.begin(), rows.end(), shard.output_begin);
-                shard.weight = std::make_shared<tyloi::Mxfp4SqTensor>(to_device_mxfp4_sq(
-                    tyloi::sq::select_rows(
-                        payload, rows, shard.input_begin, shard.input_end),
-                    true, slice.device));
-                shards.push_back(std::move(shard));
-            }
-        } else {
-            weight = std::make_shared<tyloi::Mxfp4SqTensor>(to_device_mxfp4_sq(
-                payload, !cpu_layer,
-                cpu_layer ? -1 : cuda_device(placement)));
-        }
-    } else if (tyloi::fp8sq::is_dtype(dtype)) {
+    } else if (dtype == tyloi::fp8sq::kNativeBlock128Dtype) {
         const auto payload = read_weight(placement.drop_cache, mfq, name);
         const auto layout = tyloi::fp8sq::parse(
             dtype, payload.data(), payload.size());
@@ -502,7 +263,7 @@ static TensorParallelAxis infer_tensor_parallel_axis(
                 shard.output_end = output_axis ? slice.end : layout.outputs;
                 shard.input_begin = output_axis ? 0 : slice.begin;
                 shard.input_end = output_axis ? layout.width : slice.end;
-                shard.weight = std::make_shared<tyloi::Fp8SqTensor>(to_device_fp8_sq(
+                shard.weight = std::make_shared<tyloi::Fp8SqTensor>(to_device_block_fp8(
                     dtype, tyloi::fp8sq::slice(
                         dtype, payload,
                         shard.output_begin, shard.output_end,
@@ -511,13 +272,11 @@ static TensorParallelAxis infer_tensor_parallel_axis(
                 shards.push_back(std::move(shard));
             }
         } else {
-            weight = std::make_shared<tyloi::Fp8SqTensor>(to_device_fp8_sq(
+            weight = std::make_shared<tyloi::Fp8SqTensor>(to_device_block_fp8(
                 dtype, payload, !cpu_layer,
                 cpu_layer ? -1 : cuda_device(placement)));
         }
-    } else
-#endif
-    if (dtype == "MXFP4") {
+    } else if (dtype == "MXFP4") {
         const auto cpu = tyloi::mxfp4::unpack(
             read_weight(placement.drop_cache, mfq, name));
         logical_out = cpu.out;
@@ -700,7 +459,7 @@ static TensorParallelAxis infer_tensor_parallel_axis(
         // Keep native floating-point linears whole on the primary TP rank.
         // Splitting these matrices changes the cuBLAS GEMM geometry and causes
         // materially larger drift than the weight formats under test. They
-        // are a small fraction of the model; routed experts and MXFP8/NINT/NVQ
+        // are a small fraction of the model; routed experts and quantized
         // weights remain sharded.
         const bool shard_native_float =
             options.shard_dense;
@@ -738,7 +497,7 @@ static TensorParallelAxis infer_tensor_parallel_axis(
         }
     } else {
         throw std::runtime_error(
-            "linear tensor must be NINT/NVQ/MXFP4-SQ/MXFP8-SQ/FP8-128SQ/MXFP4/MXFP8/FP8-E4M3-CHANNEL/GGUF/BF16/F16/F32: " +
+            "unsupported linear tensor format: " +
             name + " dtype=" + dtype);
     }
     if (shards.empty()) return weight;
@@ -775,136 +534,12 @@ tensor_parallel_output_slices_for_input(
 std::shared_ptr<const tyloi::MfeTensor> tyloi::weights::Loader::Impl::experts(const Loader& loader, const std::string & name,
         bool cacheable,
         int layer_id,
-        const std::string & projection_role) const {
+        const std::string & projection_role,
+        bool host_only) const {
     const auto& mfq = loader.source;
     const auto& placement = loader.placement;
     const auto& options = loader.options;
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-
-    MfqCudaGuard guard(cuda_device(placement));
-    const auto& quant = options.quant;
-    const tyloi::cuda::AllocationScope weight_memory;
-    const auto& cache = moe;
-    if (cache && cacheable &&
-            !placement.experts.enabled() &&
-            options.ranges) {
-        const auto & record = tyloi::require_tensor(mfq, name);
-        tyloi::source::Source::TensorReader reader;
-        tyloi::source::Source::TensorBatchReader batch_reader;
-        try {
-            // Streaming workers read independent experts concurrently. A
-            // shared buffered FILE serializes their seeks across all fields.
-            const bool direct=mfq.file_read_stats().mode==tyloi::FileReadMode::Direct;
-            bool mapped=false;
-            if(!options.preload && !direct) {
-                reader=mfq.mapped_tensor_reader(name);
-                batch_reader=mfq.mapped_tensor_batch_reader(name);
-                mapped=bool(reader);
-            }
-            // Final GPU allocation can leave too little RAM for complete
-            // residency. Keep batched I/O ready even when that decision is
-            // made after these canonical sources have been registered.
-            if(!batch_reader)batch_reader=mfq.tensor_batch_reader(name);
-            if(direct && batch_reader)reader=[batch=batch_reader](uint64_t offset,std::byte* out,std::size_t count) {
-                batch({{offset,out,count}});
-            };
-            if(!reader)reader=mfq.tensor_reader(name);
-            static std::atomic_bool reported{false};
-            if(reader && !reported.exchange(true))
-                std::fprintf(stderr,"moe_ssd_source_dispatch mapped=%d parallel_reads=%d batch_fields=%d direct=%d\n",
-                    int(mapped),int(mapped || mfq.supports_parallel_tensor_reads()),int(bool(batch_reader)),int(direct));
-        } catch (const tyloi::TensorReaderUnsupported&) {
-            // Sources without retained readers keep the existing CPU loader.
-        }
-        if (reader) {
-            if (record.dtype == "NINT") {
-                if(batch_reader)batch_reader=[batch=std::move(batch_reader)](const std::vector<tyloi::ReadSpan>& spans) {
-                    static std::atomic_bool reported{false};
-                    if(!reported.exchange(true))
-                        std::fprintf(stderr,"moe_nint_expert_batch_dispatch fields=%zu\n",spans.size());
-                    batch(spans);
-                };
-                auto store = tyloi::make_packed_nint_expert_store(record.nbytes,
-                    [reader](std::size_t offset, std::uint8_t* output, std::size_t bytes) {
-                        reader(offset, reinterpret_cast<std::byte*>(output), bytes);
-                    },std::move(batch_reader));
-                const int minimum = std::min(options.min_slots, store->num_experts());
-                return cache_quant_moe_weight(cache, name,
-                    std::make_shared<MoeQuantRangeSource>(std::move(store)), minimum, layer_id, projection_role);
-            }
-            try {
-                auto store=std::make_shared<tyloi::MfeQuantExpertStore>(record.nbytes,
-                    [reader](std::size_t offset,std::uint8_t* output,std::size_t bytes) {
-                        reader(offset,reinterpret_cast<std::byte*>(output),bytes);
-                    },batch_reader);
-                const int minimum=std::min(options.min_slots,store->num_experts());
-                return cache_quant_moe_weight(cache,name,std::make_shared<MoeQuantRangeSource>(std::move(store)),
-                    minimum,layer_id,projection_role);
-            } catch (const tyloi::MfeQuantRangeUnsupported&) {
-                // Other canonical pool families retain the existing CPU path.
-            }
-        }
-    }
-    auto cpu = load_mfe_cpu(mfq, name);
-    const bool has_matrix_local_sq = std::any_of(
-        cpu.pools.begin(), cpu.pools.end(), [](const tyloi::mfe::Pool & pool) {
-            return pool.dtype == "MXFP4-SQ" ||
-                tyloi::fp8sq::is_dtype(pool.dtype);
-        });
-    if (placement.experts.enabled()) {
-        auto slices = tyloi::weights::plan_slices(cpu.n_experts, 1, placement.experts);
-        auto result = std::make_shared<tyloi::MfeTensor>();
-        result->n_experts = cpu.n_experts;
-        result->out_per_expert =
-            cpu.out_per_expert;
-        result->neuron_len =
-            cpu.neuron_len;
-        for (const auto & slice : slices) {
-            auto shard = to_cuda_device_moe_expert_slice(
-                cpu, slice.begin, slice.end, slice.device, quant);
-            result->shards.push_back({
-                slice.device,
-                slice.begin,
-                slice.end,
-                std::move(shard),
-            });
-        }
-        return result;
-    }
-    if (cache && cacheable && !has_matrix_local_sq) {
-        auto runtime =
-            make_mfe(cpu, false);
-        return cache_moe_weight(
-            cache,
-            name, runtime,
-            std::min(
-                options.min_slots,
-                runtime->n_experts),
-            layer_id,
-            projection_role);
-    }
-    const bool all_nint = std::all_of(
-        cpu.pools.begin(), cpu.pools.end(), [](const tyloi::mfe::Pool & pool) {
-            return pool.dtype == "NINT";
-        });
-    return all_nint
-        ? to_gpu_mfe(cpu)
-        : to_gpu_mixed_moe(cpu, quant);
-
-#else
-    throw std::runtime_error("Legacy MFQ inference requires a compatibility build");
-#endif
-}
-
-std::shared_ptr<::tyloi::MfeTensor> load_mfe_cpu_offloaded(
-        const tyloi::source::Source & mfq, const std::string & name) {
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-
-    return make_mfe(load_mfe_cpu(mfq, name), false);
-
-#else
-    throw std::runtime_error("Legacy MFQ inference requires a compatibility build");
-#endif
+    throw std::runtime_error("Legacy MFQ tensor formats are no longer supported");
 }
 
 namespace tyloi::weights {
@@ -924,16 +559,6 @@ std::vector<::tyloi::Tensor> Loader::group(const std::vector<std::string>& names
         tq_weights.push_back(*tq);
     }
     if (!tq_weights.empty()) tyloi::cuda::tq::validate_group(tq_weights);
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    const bool all_nint = std::all_of(layers.begin(), layers.end(), [](const Tensor& layer) {
-        const auto* nint = layer.representation<tyloi::NintTensor>();
-        return nint && nint->q_packed.is_cuda();
-    });
-    if (all_nint && options.grouped && !placement.target.is_cpu() && !preserve_boundaries) {
-        MfqCudaGuard guard(cuda_device(placement));
-        return pack_nint(std::move(layers));
-    }
-#endif
     return layers;
 }
 std::vector<::tyloi::Tensor> Loader::gate_up(const std::vector<std::string>& names,
@@ -942,51 +567,97 @@ std::vector<::tyloi::Tensor> Loader::gate_up(const std::vector<std::string>& nam
     return group(names, std::min(prefix, names.size()), slices.empty() ? nullptr : &slices,
                  preserve_boundaries);
 }
+namespace {
+std::optional<ScalarType> floating_expert_type(std::string_view dtype) {
+    if (dtype == "BF16") return kBFloat16;
+    if (dtype == "F16") return kFloat16;
+    if (dtype == "F32") return kFloat32;
+    return std::nullopt;
+}
+
+source::Source::TensorReader floating_expert_reader(const Loader& loader, const TensorMetadata& record) {
+    if (!loader.placement.target.is_cuda()) return {};
+    if (loader.placement.experts.enabled())
+        throw std::invalid_argument("floating expert banks require unsharded CUDA execution: " + record.name);
+    try {
+        return loader.source.tensor_reader(record.name);
+    } catch (const TensorReaderUnsupported&) {
+        return {};
+    }
+}
+} // namespace
+
+std::size_t Loader::routed_resident_bytes(const std::string& name) const {
+    const auto& record = require_tensor(source, name);
+    if (floating_expert_type(record.dtype)) {
+        if (floating_expert_reader(*this, record)) return 0;
+    } else if (placement.target.is_cuda()) {
+        // Packed routed sources register their images lazily.
+        if (record.dtype == "TQ" || record.dtype == "NATIVE-EXPERTS" || gguf::is_quantized(record.dtype))
+            return 0;
+    }
+    if (record.nbytes > SIZE_MAX) throw std::overflow_error("routed tensor storage is too large: " + name);
+    return static_cast<std::size_t>(record.nbytes);
+}
+
 ::tyloi::Tensor Loader::experts(const std::string& name, bool cacheable,
     int layer, const std::string& role, bool cpu_offloaded) const {
+    if (cpu_offloaded && (!placement.target.is_cuda() || placement.experts.enabled()))
+        throw std::invalid_argument("CPU-offloaded routed experts require unsharded CUDA execution: " + name);
     if (const auto* record = source.find_tensor(name); record && tyloi::gguf::is_quantized(record->dtype)) {
-        if (cpu_offloaded || placement.experts.enabled())
+        if (placement.experts.enabled())
             throw std::invalid_argument("GGUF experts require unsharded CUDA execution: " + name);
-        return impl_->cache.routed_gguf(source, name, placement.target);
+        return impl_->cache.routed_gguf(source, name, placement.target, false, cpu_offloaded);
     }
-    if (cpu_offloaded) return load_mfe_cpu_offloaded(source, name);
     if (tyloi::is_tq_table(source, name)) {
         MfqCudaGuard guard(cuda_device(placement));
-        return impl_->cache.routed_tq(source, name, placement.experts);
+        return impl_->cache.routed_tq(source, name, placement.experts, false, cpu_offloaded);
     }
-    const auto& dtype = tyloi::require_tensor(source, name).dtype;
-    if (dtype == "F32" || dtype == "F16" || dtype == "BF16") {
+    const auto& record = tyloi::require_tensor(source, name);
+    if (record.dtype == "NATIVE-EXPERTS") {
+        if (placement.experts.enabled())
+            throw std::invalid_argument("native expert images require unsharded CUDA execution: " + name);
+        return impl_->cache.routed_matrix(source, record, placement.target, cpu_offloaded);
+    }
+    if (auto dtype = floating_expert_type(record.dtype)) {
+        if (cacheable || cpu_offloaded) {
+            if (auto read = floating_expert_reader(*this, record))
+                return impl_->cache.routed_float(source, record, std::move(read), *dtype,
+                    placement.target, cpu_offloaded);
+        }
+        if (cpu_offloaded)
+            throw std::invalid_argument("CPU-offloaded dense expert banks are unsupported: " + name);
         auto bank = native(name);
         if (bank.dim() != 3)
             throw std::runtime_error("dense routed expert tensor must be [experts,out,in]: " + name);
         return bank;
     }
-    return impl_->experts(*this, name, cacheable, layer, role);
+    return impl_->experts(*this, name, cacheable || cpu_offloaded, layer, role, cpu_offloaded);
 }
 ::tyloi::Tensor Loader::dense(const std::string& name) const {
     const auto& file = source;
     const tyloi::cuda::AllocationScope weight_memory;
     const auto& dtype=tyloi::require_tensor(file, name).dtype;
     const bool dense_storage = dtype=="F32" || dtype=="F16" || dtype=="BF16";
-    const bool quantized_storage = tyloi::mfq_compat_enabled &&
-        (dtype=="NINT" || dtype=="NINT8-0" || dtype=="MFE");
-    if (!(dense_storage || quantized_storage))
+    if (!dense_storage)
         throw std::runtime_error(std::string("expected a dense parameter: ") + name);
-    auto value=tensor(name);
-    if (!dense_storage) return value;
-    std::optional<MfqCudaGuard> guard;
-    if (value.device().is_cuda()) guard.emplace(cuda_device(placement));
-    return std::make_shared<::tyloi::DenseTensor>(value.dense().to(
-        dtype=="F16" ? ::tyloi::kFloat16 : dtype=="BF16" ? ::tyloi::kBFloat16 : ::tyloi::kFloat32));
+    return native(name);
 }
 
 ::tyloi::Tensor Loader::routed(const std::string& name, int layer,
     int64_t experts, int64_t output, int64_t input, const std::string& role) const {
     const auto& file = source;
-    const auto& dtype=tyloi::require_tensor(file, name).dtype;
+    const auto& record = tyloi::require_tensor(file, name);
+    const auto& dtype = record.dtype;
+    if (dtype == "NATIVE-EXPERTS") {
+        if (placement.experts.enabled())
+            throw std::invalid_argument("native expert images require unsharded CUDA execution: " + name);
+        const std::array shape{experts, output, input};
+        return impl_->cache.routed_matrix(source, record, placement.target, false, shape);
+    }
     if(dtype=="TQ") {
         MfqCudaGuard guard(cuda_device(placement));
-        return impl_->cache.routed_tq(file, name, placement.experts, experts, output, input);
+        return impl_->cache.routed_tq(file, name, placement.experts, experts, output, input, false);
     }
     if (tyloi::gguf::is_quantized(dtype)) {
         auto bank = this->experts(name, true, layer, role);
@@ -994,27 +665,20 @@ std::vector<::tyloi::Tensor> Loader::gate_up(const std::vector<std::string>& nam
             throw std::invalid_argument("GGUF expert bank shape differs: " + name);
         return bank;
     }
-    if (dtype=="F32" || dtype=="F16" || dtype=="BF16") {
+    if (const auto scalar = floating_expert_type(dtype)) {
         if (!(!placement.experts.enabled()))
             throw std::runtime_error(std::string("expert parallelism requires packed routed tensors: ") + name);
+        if (auto read = floating_expert_reader(*this, record)) {
+            const std::array shape{experts, output, input};
+            return impl_->cache.routed_float(source, record, std::move(read), *scalar, placement.target, false, shape);
+        }
         auto w=dense(name);
         if (!(w.dim()==3 && w.size(0)==experts && w.size(1)==output && w.size(2)==input))
             throw std::runtime_error(std::string("dense expert tensor shape mismatch: ") + name);
         return w;
     }
 
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    // Predictor layers have their own expert images and must not share the
-    // backbone's layer-zero transfer range or prefill lookahead.
-    if(name.starts_with("predictor."))layer=-1-layer;
-    auto w=this->experts(name,true,layer,role.empty() ? this->role : role);
-    if (!(w.size(0)==experts && w.size(1)==output && w.size(2)==input))
-        throw std::runtime_error(std::string("routed tensor shape mismatch: ") + name);
-    return w;
-
-#else
-    throw std::runtime_error("Legacy MFQ inference requires a compatibility build");
-#endif
+    throw std::runtime_error("Legacy MFQ tensor formats are no longer supported");
 }
 
 std::vector<::tyloi::Tensor> Loader::routed_gate_up(const std::string& mlp_prefix,
@@ -1034,27 +698,34 @@ std::vector<::tyloi::Tensor> Loader::routed_gate_up(const std::string& mlp_prefi
 
 } // namespace tyloi::weights
 
-::tyloi::DenseTensor tyloi::weights::Loader::host_value(const std::string &name) const {
-    const auto &record = tyloi::require_tensor(source, name);
-    ::tyloi::ScalarType dtype;
-    size_t item_size;
-    if (record.dtype == "BF16") { dtype = ::tyloi::kBFloat16; item_size = 2; }
-    else if (record.dtype == "F16") { dtype = ::tyloi::kFloat16; item_size = 2; }
-    else if (record.dtype == "F32") { dtype = ::tyloi::kFloat32; item_size = 4; }
-    else if (record.dtype == "I64") { dtype = ::tyloi::kInt64; item_size = 8; }
-    else if (record.dtype == "I32") { dtype = ::tyloi::kInt32; item_size = 4; }
-    else throw std::runtime_error("unsupported dense dtype: " + record.dtype + " tensor " + name);
+namespace {
 
-    auto blob = tyloi::read_tensor(source, name);
+tyloi::ScalarType native_dense_dtype(const tyloi::TensorMetadata& record) {
+    if (record.dtype == "BF16") return tyloi::kBFloat16;
+    if (record.dtype == "F16") return tyloi::kFloat16;
+    if (record.dtype == "F32") return tyloi::kFloat32;
+    if (record.dtype == "I64") return tyloi::kInt64;
+    if (record.dtype == "I32") return tyloi::kInt32;
+    throw std::runtime_error("unsupported dense dtype: " + record.dtype + " tensor " + record.name);
+}
+
+tyloi::DenseTensor read_native_host(const tyloi::source::Source& source, const tyloi::TensorMetadata& record,
+        const tyloi::dense::Layout& layout, tyloi::ScalarType dtype) {
+    auto value = tyloi::cuda::empty(layout.shape, tyloi::TensorOptions{}.dtype(dtype));
+    if (value.nbytes())
+        source.read_range_into(record.name, layout.offset, value.data_ptr<std::byte>(), value.nbytes());
+    return value;
+}
+
+} // namespace
+
+::tyloi::DenseTensor tyloi::weights::Loader::host_value(const std::string &name) const {
+    const auto& record = tyloi::require_tensor(source, name);
+    const auto dtype = native_dense_dtype(record);
+    const auto layout = tyloi::read_dense_layout(source, record, tyloi::scalar_size(dtype));
+    auto result = read_native_host(source, record, layout, dtype);
     if (placement.drop_cache) source.drop_file_cache();
-    tyloi::dense::Layout layout;
-    try {
-        layout = tyloi::dense::parse(blob, item_size, record.shape);
-    } catch (const std::runtime_error& error) {
-        throw std::runtime_error(std::string(error.what()) + ": " + name);
-    }
-    return ::tyloi::cuda::from_blob(blob.data() + layout.offset, layout.shape,
-                         ::tyloi::TensorOptions().dtype(dtype)).clone();
+    return result;
 }
 
 ::tyloi::Tensor tyloi::weights::Loader::host(const std::string &name) const {
@@ -1063,10 +734,31 @@ std::vector<::tyloi::Tensor> Loader::routed_gate_up(const std::string& mlp_prefi
 
 ::tyloi::Tensor tyloi::weights::Loader::native(const std::string &name) const {
     const tyloi::cuda::AllocationScope weight_memory;
-    auto value = host_value(name);
-    if (placement.target.is_cpu()) return std::make_shared<::tyloi::DenseTensor>(std::move(value));
-    MfqCudaGuard guard(cuda_device(placement));
-    return std::make_shared<::tyloi::DenseTensor>(value.to(placement.target).contiguous());
+    const auto& record = tyloi::require_tensor(source, name);
+    const auto dtype = native_dense_dtype(record);
+    const auto layout = tyloi::read_dense_layout(source, record, tyloi::scalar_size(dtype));
+    const auto bytes = static_cast<std::size_t>(record.nbytes) - layout.offset;
+    auto value = [&] {
+        if (placement.target.is_cpu() || bytes <= tyloi::cuda::WeightUploadStaging::chunk_bytes) {
+            auto host = read_native_host(source, record, layout, dtype);
+            return placement.target.is_cpu() ? std::move(host) : host.to(placement.target).contiguous();
+        }
+        const auto device = cuda_device(placement);
+        const MfqCudaGuard guard(device);
+        auto result = tyloi::cuda::empty(layout.shape,
+            tyloi::TensorOptions{}.device(placement.target).dtype(dtype));
+        tyloi::cuda::WeightUploadStaging staging(device);
+        staging.prepare(bytes);
+        const auto stream = tyloi::cuda::current_stream(device);
+        staging.upload(result.data_ptr<std::byte>(), bytes, stream.stream(),
+            [&](std::size_t offset, std::byte* destination, std::size_t count) {
+                source.read_range_into(record.name, layout.offset + offset, destination, count);
+            });
+        staging.finish();
+        return result;
+    }();
+    if (placement.drop_cache) source.drop_file_cache();
+    return std::make_shared<::tyloi::DenseTensor>(std::move(value));
 }
 
 ::tyloi::Tensor tyloi::weights::Loader::embedding(const std::string& name, bool independent_output,
@@ -1090,10 +782,9 @@ std::vector<::tyloi::Tensor> Loader::routed_gate_up(const std::string& mlp_prefi
     }
     const bool table = !source.find_tensor(name) && tyloi::is_tq_table(source, name);
     const auto dtype = table ? std::string("TQ") : tyloi::require_tensor(source,name).dtype;
-    const bool nint=tyloi::mfq_compat_enabled && dtype=="NINT";
     const bool tq = dtype == "TQ";
     const bool gguf = tyloi::gguf::is_quantized(dtype);
-    if (dtype == "BF16" || dtype == "F16" || dtype == "F32" || nint || tq || gguf) {
+    if (dtype == "BF16" || dtype == "F16" || dtype == "F32" || tq || gguf) {
         MfqCudaGuard guard(device);
         const auto report_fallback = [](const std::exception& error) {
             (void)cudaGetLastError();
@@ -1101,7 +792,7 @@ std::vector<::tyloi::Tensor> Loader::routed_gate_up(const std::string& mlp_prefi
         };
         try {
             const tyloi::cuda::AllocationScope weight_memory;
-            if(nint || tq || gguf) {
+            if(tq || gguf) {
                 auto cpu = for_layer(::tyloi::Device(::tyloi::kCPU)).weight(name);
                 ::tyloi::Tensor result;
                 std::size_t bytes = 0;
@@ -1120,12 +811,7 @@ std::vector<::tyloi::Tensor> Loader::routed_gate_up(const std::string& mlp_prefi
                     result = std::make_shared<tyloi::encoding::TqTensor>(
                         image, packed->size(0), packed->size(1), packed->layout());
                 } else {
-                    const auto* packed_nint = cpu.representation<tyloi::NintTensor>();
-                    if (!packed_nint) throw std::logic_error("mapped weight changed encoding");
-                    for (const auto* field : {&packed_nint->q_packed, &packed_nint->sub_scale,
-                                             &packed_nint->sub_min, &packed_nint->q8_zero_scale})
-                        bytes += field->nbytes();
-                    result = map_nint_embedding(cpu, device, mapped_control);
+                    throw std::logic_error("mapped weight changed encoding");
                 }
                 if (host_bytes) *host_bytes = bytes;
                 std::cerr<<"mapped_token_embedding rows="<<result.size(0)<<" width="<<result.size(1)

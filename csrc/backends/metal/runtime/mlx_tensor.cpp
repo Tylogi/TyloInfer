@@ -75,13 +75,6 @@ std::optional<array> unpack_quantized_weight(const Variant& weight, int output_s
     if (const auto* affine = std::get_if<MlxAffineWeight>(&weight)) return affine->dequantize();
     if (const auto* tq = std::get_if<MlxTqWeight>(&weight))
         return tq->embedding(mlx::core::arange(output_size, mlx::core::int32), mlx::core::float16);
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    if (const auto* packed = std::get_if<MlxNintWeight>(&weight)) return packed->embedding(mlx::core::arange(output_size, mlx::core::int32), mlx::core::float16);
-    if (const auto* packed = std::get_if<MlxNint8ZeroWeight>(&weight)) return packed->embedding(mlx::core::arange(output_size, mlx::core::int32), mlx::core::float16);
-    if (const auto* packed = std::get_if<MlxVqWeight>(&weight)) return packed->embedding(mlx::core::arange(output_size, mlx::core::int32), mlx::core::float16);
-    if (const auto* packed = std::get_if<MlxFp8SqWeight>(&weight)) return packed->embedding(mlx::core::arange(output_size, mlx::core::int32), mlx::core::float16);
-    if (const auto* packed = std::get_if<MlxMxfp4SqWeight>(&weight)) return packed->embedding(mlx::core::arange(output_size, mlx::core::int32), mlx::core::float16);
-#endif
     return std::nullopt;
 }
 
@@ -286,18 +279,6 @@ array MlxChannelFp8Weight::embedding(const array& rows, Dtype dtype) const {
 
 
 
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-MlxLinear::MlxLinear(MlxNintWeight weight)
-    : weight_(weight), input_size_(weight.input_size()), output_size_(weight.output_size()) {}
-MlxLinear::MlxLinear(MlxNint8ZeroWeight weight)
-    : weight_(weight), input_size_(weight.input_size()), output_size_(weight.output_size()) {}
-MlxLinear::MlxLinear(MlxVqWeight weight)
-    : weight_(weight), input_size_(weight.input_size()), output_size_(weight.output_size()) {}
-MlxLinear::MlxLinear(MlxFp8SqWeight weight)
-    : weight_(weight), input_size_(weight.input_size()), output_size_(weight.output_size()) {}
-MlxLinear::MlxLinear(MlxMxfp4SqWeight weight)
-    : weight_(weight), input_size_(weight.input_size()), output_size_(weight.output_size()) {}
-#endif
 
 namespace {
 using StorageList = std::vector<std::shared_ptr<tyloi::TensorStorage>>;
@@ -334,36 +315,6 @@ std::vector<std::shared_ptr<tyloi::TensorStorage>> MlxAffineWeight::backings() c
     if (native_) for (const auto& plane : native_->planes) append_backings(result, plane);
     return result;
 }
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-std::vector<std::shared_ptr<tyloi::TensorStorage>> MlxNintWeight::backings() const {
-    StorageList result;
-    for (const auto& item : {q_packed_, sub_scale_, sub_min_, row_metadata_}) append_backings(result, item);
-    return result;
-}
-std::vector<std::shared_ptr<tyloi::TensorStorage>> MlxNint8ZeroWeight::backings() const {
-    StorageList result;
-    append_backings(result, q_); append_backings(result, scales_);
-    return result;
-}
-std::vector<std::shared_ptr<tyloi::TensorStorage>> MlxVqWeight::backings() const {
-    StorageList result;
-    for (const auto& item : {indices_packed_, state_packed_, aux_packed_, anchors_, codebooks_,
-            scale_lut_, state_to_codebank_, bank_ids_, rotation_signs_, parameters_,
-            residual_codebook_, residual_first_, residual_second_}) append_backings(result, item);
-    return result;
-}
-std::vector<std::shared_ptr<tyloi::TensorStorage>> MlxFp8SqWeight::backings() const {
-    StorageList result;
-    for (const auto& item : {blob_, row_q_, row_symbol_byte_offsets_, palette_values_, palette_quads_, palette_pairs_})
-        append_backings(result, item);
-    return result;
-}
-std::vector<std::shared_ptr<tyloi::TensorStorage>> MlxMxfp4SqWeight::backings() const {
-    StorageList result;
-    for (const auto& item : {blob_, row_q_, row_symbol_byte_offsets_, row_auxiliary_}) append_backings(result, item);
-    return result;
-}
-#endif
 
 MlxLinear::MlxLinear(MlxTqWeight weight)
     : weight_(weight), input_size_(weight.input_size()), output_size_(weight.output_size()) {}
@@ -396,9 +347,6 @@ MlxLinear::MlxLinear(array weight)
 
 std::optional<array> MlxLinear::greedy_argmax(
     const array& input) const {
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    if (const auto* weight = std::get_if<MlxNintWeight>(&weight_)) return weight->greedy_argmax(input);
-#endif
     return std::nullopt;
 }
 
@@ -414,13 +362,6 @@ array MlxLinear::project_rows(const array& input, const array& rows) const {
 array MlxLinear::operator()(const array& input) const {
     if (input.ndim() == 0 || input.shape(-1) != input_size_)
         throw std::runtime_error("linear input width mismatch");
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    if (const auto* weight = std::get_if<MlxNintWeight>(&weight_)) return weight->matmul(input);
-    if (const auto* weight = std::get_if<MlxNint8ZeroWeight>(&weight_)) return weight->matmul(input);
-    if (const auto* weight = std::get_if<MlxVqWeight>(&weight_)) return weight->matmul(input);
-    if (const auto* weight = std::get_if<MlxFp8SqWeight>(&weight_)) return weight->matmul(input);
-    if (const auto* weight = std::get_if<MlxMxfp4SqWeight>(&weight_)) return weight->matmul(input);
-#endif
     if (const auto* weight = std::get_if<MlxTqWeight>(&weight_)) return weight->matmul(input);
     if (const auto* weight = std::get_if<MlxGgufWeight>(&weight_)) return weight->matmul(input);
     if (const auto* weight = std::get_if<MlxAffineWeight>(&weight_)) return weight->matmul(input);
@@ -470,12 +411,6 @@ array MlxLinear::grouped_row_matmul(
         throw std::runtime_error(
             "grouped-row linear shape/group mismatch");
     }
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    if (const auto* weight = std::get_if<MlxNintWeight>(&weight_)) {
-        if (auto output = weight->grouped_row_matmul(input, group_count)) return *output;
-    }
-    if (const auto* weight = std::get_if<MlxNint8ZeroWeight>(&weight_)) return weight->grouped_row_matmul(input, group_count);
-#endif
     if (const auto* tq = std::get_if<MlxTqWeight>(&weight_)) return tq->grouped_row_matmul(input, group_count);
     if (const auto* gguf = std::get_if<MlxGgufWeight>(&weight_)) return gguf->grouped_row_matmul(input, group_count);
     if (mlx_reference_enabled()) {
@@ -621,13 +556,6 @@ array MlxLinear::grouped_row_matmul_inverse_rope(
 
 std::optional<MlxGroupedLinearWeightRef>
 MlxLinear::grouped_weight_ref() const noexcept {
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    if (const auto* weight = std::get_if<MlxNintWeight>(&weight_)) return MlxGroupedLinearWeightRef{weight};
-    if (const auto* weight = std::get_if<MlxNint8ZeroWeight>(&weight_)) return MlxGroupedLinearWeightRef{weight};
-    if (const auto* weight = std::get_if<MlxVqWeight>(&weight_)) return MlxGroupedLinearWeightRef{weight};
-    if (const auto* weight = std::get_if<MlxFp8SqWeight>(&weight_)) return MlxGroupedLinearWeightRef{weight};
-    if (const auto* weight = std::get_if<MlxMxfp4SqWeight>(&weight_)) return MlxGroupedLinearWeightRef{weight};
-#endif
     if (mlx_reference_enabled()) {
         if (const auto* packed =
                 std::get_if<MlxMxWeight>(&weight_)) {
@@ -656,11 +584,6 @@ const MlxMxWeight* MlxLinear::mx_weight_ref() const noexcept {
     return std::get_if<MlxMxWeight>(&weight_);
 }
 
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-const MlxNintWeight* MlxLinear::nint_weight_ref() const noexcept {
-    return std::get_if<MlxNintWeight>(&weight_);
-}
-#endif
 
 const MlxTqWeight* MlxLinear::tq_weight_ref() const noexcept {
     return std::get_if<MlxTqWeight>(&weight_);
@@ -699,18 +622,6 @@ void MlxLinear::materialize_fp16() {
     tyloi::weights::observe_weight(std::get<tyloi::Tensor>(weight_));
 }
 
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-MlxEmbedding::MlxEmbedding(MlxNintWeight weight)
-    : weight_(weight), vocabulary_size_(weight.output_size()), hidden_size_(weight.input_size()) {}
-MlxEmbedding::MlxEmbedding(MlxNint8ZeroWeight weight)
-    : weight_(weight), vocabulary_size_(weight.output_size()), hidden_size_(weight.input_size()) {}
-MlxEmbedding::MlxEmbedding(MlxVqWeight weight)
-    : weight_(weight), vocabulary_size_(weight.output_size()), hidden_size_(weight.input_size()) {}
-MlxEmbedding::MlxEmbedding(MlxFp8SqWeight weight)
-    : weight_(weight), vocabulary_size_(weight.output_size()), hidden_size_(weight.input_size()) {}
-MlxEmbedding::MlxEmbedding(MlxMxfp4SqWeight weight)
-    : weight_(weight), vocabulary_size_(weight.output_size()), hidden_size_(weight.input_size()) {}
-#endif
 
 MlxEmbedding::MlxEmbedding(MlxTqWeight weight)
     : weight_(weight), vocabulary_size_(weight.output_size()), hidden_size_(weight.input_size()) {}
@@ -761,13 +672,6 @@ void MlxEmbedding::set_activation_dtype(Dtype dtype) {
 array MlxEmbedding::operator()(
     const array& token_ids,
     Dtype dtype) const {
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    if (const auto* weight = std::get_if<MlxNintWeight>(&weight_)) return weight->embedding(token_ids, dtype);
-    if (const auto* weight = std::get_if<MlxNint8ZeroWeight>(&weight_)) return weight->embedding(token_ids, dtype);
-    if (const auto* weight = std::get_if<MlxVqWeight>(&weight_)) return weight->embedding(token_ids, dtype);
-    if (const auto* weight = std::get_if<MlxFp8SqWeight>(&weight_)) return weight->embedding(token_ids, dtype);
-    if (const auto* weight = std::get_if<MlxMxfp4SqWeight>(&weight_)) return weight->embedding(token_ids, dtype);
-#endif
     if (const auto* tq = std::get_if<MlxTqWeight>(&weight_)) return tq->embedding(token_ids, dtype);
     if (const auto* gguf = std::get_if<MlxGgufWeight>(&weight_)) return gguf->embedding(token_ids, dtype);
     if (const auto* affine = std::get_if<MlxAffineWeight>(&weight_)) return affine->embedding(token_ids, dtype);
@@ -797,13 +701,6 @@ array MlxEmbedding::project(const array& input) const {
         throw std::runtime_error(
             "embedding projection input width mismatch");
     }
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    if (const auto* weight = std::get_if<MlxNintWeight>(&weight_)) return weight->matmul(input);
-    if (const auto* weight = std::get_if<MlxNint8ZeroWeight>(&weight_)) return weight->matmul(input);
-    if (const auto* weight = std::get_if<MlxVqWeight>(&weight_)) return weight->matmul(input);
-    if (const auto* weight = std::get_if<MlxFp8SqWeight>(&weight_)) return weight->matmul(input);
-    if (const auto* weight = std::get_if<MlxMxfp4SqWeight>(&weight_)) return weight->matmul(input);
-#endif
     if (const auto* tq = std::get_if<MlxTqWeight>(&weight_)) return tq->matmul(input);
     if (const auto* gguf = std::get_if<MlxGgufWeight>(&weight_)) return gguf->matmul(input);
     if (const auto* affine = std::get_if<MlxAffineWeight>(&weight_)) return affine->matmul(input);

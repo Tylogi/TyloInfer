@@ -166,24 +166,34 @@ NvqRows::NvqRows(std::size_t bytes,Read read,ReadBatch batch)
 }
 
 std::vector<std::uint8_t> NvqRows::slice_rows_blob(std::int64_t begin,std::int64_t end) const {
+    auto plan = prepare_rows_blob(begin, end);
+    std::vector<ReadSpan> spans;
+    plan.append_reads(spans);
+    if (read_batch_) read_batch_(spans);
+    else for (const auto& span : spans) read_(span.offset, reinterpret_cast<std::uint8_t*>(span.destination), span.size);
+    plan.finish();
+    return std::move(plan.bytes);
+}
+
+detail::PackedRowRead NvqRows::prepare_rows_blob(std::int64_t begin, std::int64_t end) const {
     if (begin<0 || end<=begin || end>rows_) throw std::out_of_range("NVQ contiguous row range");
     const auto rows64=end-begin; const auto rows32=static_cast<std::uint32_t>(rows64);
-    std::vector<std::uint8_t> result;
+    detail::PackedRowRead plan;
+    auto& result = plan.bytes;
     result.reserve(row_range_nbytes(begin,end));
     result.insert(result.end(),prefix_.begin(),prefix_.end());
     std::memcpy(result.data()+20,&rows64,8); std::memcpy(result.data()+36,&rows32,4);
-    const auto anchor=result.size(); result.resize(anchor+static_cast<std::size_t>(rows64)*2);
-    read_(anchor_+static_cast<std::size_t>(begin)*2,result.data()+anchor,static_cast<std::size_t>(rows64)*2);
     const auto field=[&](std::size_t offset,int items,int bits) {
-        detail::append_packed_range(result,read_,offset,std::uint64_t(begin)*items*bits,
+        plan.append(offset,std::uint64_t(begin)*items*bits,
             std::uint64_t(rows64)*items*bits);
     };
+    field(anchor_, 1, 16);
     if (group64_) field(states_,groups_,64);
     else {
         field(states_,groups_,state_bits_); field(indices_,vectors_,index_bits_);
         field(aux_,aux_bits_==1 ? groups_ : signs_,aux_bits_);
     }
-    return result;
+    return plan;
 }
 
 std::optional<NvqRows::Fields> NvqRows::slice_rows_fields(std::int64_t begin,std::int64_t end) const {
@@ -191,55 +201,19 @@ std::optional<NvqRows::Fields> NvqRows::slice_rows_fields(std::int64_t begin,std
     Fields result;
     const auto rows=static_cast<std::uint64_t>(end-begin);
     result.neuron_scale.resize(static_cast<std::size_t>(rows));
-    const ReadSpan anchor_span{anchor_+static_cast<std::size_t>(begin)*2,
-        reinterpret_cast<std::byte*>(result.neuron_scale.data()),result.neuron_scale.size()*2};
-    const auto validate_anchors=[&] {
-        for(const auto anchor:result.neuron_scale)
-            if((anchor&0x7c00u)==0x7c00u || (anchor&0x8000u))
-                throw std::runtime_error("NVQ neuron anchors must be finite and non-negative");
-    };
-    if(group64_) {
-        result.states.resize(packed(rows*groups_,4));
-        result.indices.resize(packed(rows*vectors_,12));
-        result.aux.resize(packed(rows*vectors_,7));
-        const std::array<FieldTarget,4> targets{{
-            {reinterpret_cast<std::uint8_t*>(result.neuron_scale.data()),result.neuron_scale.size()*2},
-            {result.states.data(),result.states.size()},{result.indices.data(),result.indices.size()},
-            {result.aux.data(),result.aux.size()}}};
-        copy_rows_fields(begin,end,targets,&result.source_nbytes);
-        return result;
-    }
-    const int aux_items=aux_bits_==1?groups_:signs_;
-    if(read_batch_ && !(std::uint64_t(begin)*groups_*state_bits_&7) &&
-            !(std::uint64_t(begin)*vectors_*index_bits_&7) &&
-            !(std::uint64_t(begin)*aux_items*aux_bits_&7)) {
-        std::vector<ReadSpan> spans{anchor_span};
-        const auto plan=[&](auto& output,std::size_t offset,int items,int bits) {
-            output.resize(packed(rows*items,bits));
-            if(!output.empty())spans.push_back({offset+std::uint64_t(begin)*items*bits/8,
-                reinterpret_cast<std::byte*>(output.data()),output.size()});
-        };
-        plan(result.states,states_,groups_,state_bits_);
-        plan(result.indices,indices_,vectors_,index_bits_);
-        plan(result.aux,aux_,aux_items,aux_bits_);
-        read_batch_(spans);validate_anchors();
-        const auto trim=[&](auto& output,std::uint64_t bits) {
-            if(bits&7)output.back()&=std::uint8_t((1u<<(bits&7))-1);
-        };
-        trim(result.states,rows*groups_*state_bits_);
-        trim(result.indices,rows*vectors_*index_bits_);
-        trim(result.aux,rows*aux_items*aux_bits_);
-        result.source_nbytes=result.nbytes();return result;
-    }
-    read_(anchor_span.offset,reinterpret_cast<std::uint8_t*>(anchor_span.destination),anchor_span.size);
-    validate_anchors();
-    const auto field=[&](auto& output,std::size_t offset,int items,int bits) {
-        detail::append_packed_range(output,read_,offset,std::uint64_t(begin)*items*bits,rows*items*bits);
-    };
-    field(result.states,states_,groups_,state_bits_);
-    field(result.indices,indices_,vectors_,index_bits_);
-    field(result.aux,aux_,aux_bits_==1?groups_:signs_,aux_bits_);
-    result.source_nbytes=result.nbytes();
+    result.states.resize(packed(rows * groups_, group64_ ? 4 : state_bits_));
+    result.indices.resize(packed(rows * vectors_, index_bits_));
+    result.aux.resize(packed(rows * (group64_ ? vectors_ : aux_bits_ == 1 ? groups_ : signs_), aux_bits_));
+    const std::array<FieldTarget, 4> targets{{
+        {reinterpret_cast<std::uint8_t*>(result.neuron_scale.data()), result.neuron_scale.size() * 2},
+        {result.states.data(), result.states.size()}, {result.indices.data(), result.indices.size()},
+        {result.aux.data(), result.aux.size()}}};
+    auto plan = prepare_rows_fields(begin, end, targets, true);
+    if (!plan) throw std::logic_error("missing NVQ field read plan");
+    if (read_batch_) read_batch_(plan->spans);
+    else for (const auto& span : plan->spans) read_(span.offset, reinterpret_cast<std::uint8_t*>(span.destination), span.size);
+    plan->finish();
+    result.source_nbytes = group64_ ? plan->source_bytes : result.nbytes();
     return result;
 }
 
@@ -253,27 +227,35 @@ bool NvqRows::byte_aligned_rows(std::int64_t rows) const noexcept {
 
 bool NvqRows::copy_rows_fields(std::int64_t begin,std::int64_t end,
         const std::array<FieldTarget,4>& targets,std::size_t* source_bytes) const {
+    auto plan = prepare_rows_fields(begin, end, targets, false);
+    if (!plan) return false;
+    if (read_batch_) read_batch_(plan->spans);
+    else for (const auto& span : plan->spans) read_(span.offset, reinterpret_cast<std::uint8_t*>(span.destination), span.size);
+    plan->finish();
+    if (source_bytes) *source_bytes = plan->source_bytes;
+    return true;
+}
+
+std::optional<NvqRows::FieldRead> NvqRows::prepare_rows_fields(std::int64_t begin,
+        std::int64_t end, const std::array<FieldTarget, 4>& targets, bool allow_unaligned) const {
     if(begin<0 || end<=begin || end>rows_)throw std::out_of_range("NVQ direct field range");
     const auto rows=std::uint64_t(end-begin);
+    FieldRead plan;
+    plan.targets = targets;
+    plan.rows = std::size_t(rows);
+    plan.groups = groups_;
+    plan.vectors = vectors_;
     if(group64_) {
         const std::array<std::size_t,4> sizes={std::size_t(rows)*2,packed(rows*groups_,4),
             packed(rows*vectors_,12),packed(rows*vectors_,7)};
         for(int f=0;f<4;++f)if(targets[f].bytes!=sizes[f] || (sizes[f] && !targets[f].data))
             throw std::invalid_argument("NVQ group64 target size differs");
-        std::vector<std::uint64_t> records(std::size_t(rows)*groups_);
-        const std::vector<ReadSpan> spans{
+        plan.records.resize(std::size_t(rows)*groups_);
+        plan.spans = {
             {anchor_+std::size_t(begin)*2,reinterpret_cast<std::byte*>(targets[0].data),sizes[0]},
-            {states_+std::size_t(begin)*groups_*8,reinterpret_cast<std::byte*>(records.data()),records.size()*8}};
-        if(read_batch_)read_batch_(spans);
-        else for(const auto& span:spans)read_(span.offset,reinterpret_cast<std::uint8_t*>(span.destination),span.size);
-        for(std::size_t row=0;row<std::size_t(rows);++row) {
-            std::uint16_t anchor;std::memcpy(&anchor,targets[0].data+row*2,2);
-            if((anchor&0x7c00u)==0x7c00u || (anchor&0x8000u))
-                throw std::runtime_error("NVQ neuron anchors must be finite and non-negative");
-        }
-        unpack_group64(records,std::size_t(rows),groups_,vectors_,targets);
-        if(source_bytes)*source_bytes=sizes[0]+records.size()*8;
-        return true;
+            {states_+std::size_t(begin)*groups_*8,reinterpret_cast<std::byte*>(plan.records.data()),plan.records.size()*8}};
+        plan.source_bytes = sizes[0] + plan.records.size() * 8;
+        return plan;
     }
     const int aux_items=aux_bits_==1?groups_:signs_;
     const std::array<std::uint64_t,4> first={std::uint64_t(begin)*16,
@@ -282,23 +264,37 @@ bool NvqRows::copy_rows_fields(std::int64_t begin,std::int64_t end,
     const std::array<std::uint64_t,4> counts={rows*16,rows*groups_*state_bits_,
         rows*vectors_*index_bits_,rows*aux_items*aux_bits_};
     const std::array<std::size_t,4> offsets={anchor_,states_,indices_,aux_};
-    for(int f=0;f<4;++f)if((first[f]|counts[f])&7)return false;
-    std::vector<ReadSpan> spans;
+    if (!allow_unaligned)
+        for (int f = 0; f < 4; ++f) if ((first[f] | counts[f]) & 7) return {};
     for(int f=0;f<4;++f) {
-        if(targets[f].bytes!=counts[f]/8 || (targets[f].bytes && !targets[f].data))
+        if(targets[f].bytes!=packed(counts[f],1) || (targets[f].bytes && !targets[f].data))
             throw std::invalid_argument("NVQ direct field target size differs");
-        if(targets[f].bytes)spans.push_back({offsets[f]+first[f]/8,
-            reinterpret_cast<std::byte*>(targets[f].data),targets[f].bytes});
+        if (!targets[f].bytes) continue;
+        auto* destination = targets[f].data;
+        auto bytes = targets[f].bytes;
+        plan.shifts[f] = unsigned(first[f] & 7);
+        plan.tails[f] = unsigned(counts[f] & 7);
+        if (plan.shifts[f]) {
+            bytes = packed(counts[f] + plan.shifts[f], 1);
+            plan.rebasing[f].resize(bytes);
+            destination = plan.rebasing[f].data();
+        }
+        plan.spans.push_back({offsets[f] + first[f] / 8, reinterpret_cast<std::byte*>(destination), bytes});
+        plan.source_bytes += bytes;
     }
-    if(read_batch_)read_batch_(spans);
-    else for(const auto& span:spans)read_(span.offset,reinterpret_cast<std::uint8_t*>(span.destination),span.size);
-    for(std::size_t row=0;row<std::size_t(rows);++row) {
+    return plan;
+}
+
+void NvqRows::FieldRead::finish() const {
+    for(std::size_t row=0;row<rows;++row) {
         std::uint16_t anchor;std::memcpy(&anchor,targets[0].data+row*2,2);
         if((anchor&0x7c00u)==0x7c00u || (anchor&0x8000u))
             throw std::runtime_error("NVQ neuron anchors must be finite and non-negative");
     }
-    if(source_bytes)*source_bytes=targets[0].bytes+targets[1].bytes+targets[2].bytes+targets[3].bytes;
-    return true;
+    if (!records.empty()) return unpack_group64(records, rows, groups, vectors, targets);
+    for (int f = 1; f < 4; ++f)
+        if (shifts[f] || tails[f]) detail::rebase_packed_range({targets[f].data, targets[f].bytes},
+            rebasing[f], shifts[f], tails[f]);
 }
 
 std::size_t NvqRows::row_range_nbytes(std::int64_t begin,std::int64_t end) const {

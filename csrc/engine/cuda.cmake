@@ -1,22 +1,5 @@
-if(TYLOINFER_ENABLE_MFQ_COMPAT)
-add_library(mfq-cuda-storage STATIC
-    ${PROJECT_SOURCE_DIR}/engine/weights/moe/prepare/expert_store.cpp
-)
-add_library(mfq::cuda-storage ALIAS mfq-cuda-storage)
-target_include_directories(mfq-cuda-storage PUBLIC ${PROJECT_SOURCE_DIR})
-target_link_libraries(mfq-cuda-storage PUBLIC Threads::Threads)
-target_compile_features(mfq-cuda-storage PUBLIC cxx_std_20)
-set_target_properties(mfq-cuda-storage PROPERTIES
-    POSITION_INDEPENDENT_CODE ON
-)
-if(MSVC)
-    target_compile_options(mfq-cuda-storage PRIVATE /utf-8 /EHsc)
-endif()
-
-else()
     add_library(mfq-cuda-storage INTERFACE)
     add_library(mfq::cuda-storage ALIAS mfq-cuda-storage)
-endif()
 
 # Engine assembly uses model and weight dependencies. Kernel/quant
 # ops have no Engine, model-family, scheduler or transport link.
@@ -41,15 +24,16 @@ set(TYLOINFER_CUDA_LOADING_SOURCES
     ${PROJECT_SOURCE_DIR}/engine/weights/encoding/rows.cpp
     ${PROJECT_SOURCE_DIR}/engine/weights/rows/source.cpp
     ${PROJECT_SOURCE_DIR}/engine/weights/rows/cache.cpp
-    ${PROJECT_SOURCE_DIR}/engine/weights/prefetch.cpp
     ${PROJECT_SOURCE_DIR}/engine/weights/rows/tq.cpp
     ${PROJECT_SOURCE_DIR}/engine/weights/rows/gguf.cpp
     ${PROJECT_SOURCE_DIR}/engine/weights/rows/gguf_read.cpp
+    ${PROJECT_SOURCE_DIR}/engine/weights/rows/packet.cpp
     ${PROJECT_SOURCE_DIR}/engine/weights/rows/stage.cpp
     ${PROJECT_SOURCE_DIR}/engine/weights/rows/rows.cpp
     ${PROJECT_SOURCE_DIR}/engine/weights/loader.cpp
     ${PROJECT_SOURCE_DIR}/engine/weights/cache/routed.cpp
-    ${PROJECT_SOURCE_DIR}/engine/weights/cache/ggml.cpp
+    ${PROJECT_SOURCE_DIR}/engine/weights/cache/routed_cache.cpp
+    ${PROJECT_SOURCE_DIR}/engine/weights/cache/routed_images.cpp
     ${PROJECT_SOURCE_DIR}/engine/weights/cache/workspace.cpp
     ${PROJECT_SOURCE_DIR}/engine/weights/group.cpp
     ${PROJECT_SOURCE_DIR}/engine/weights/format.cpp
@@ -58,24 +42,11 @@ set(TYLOINFER_CUDA_LOADING_SOURCES
     ${PROJECT_SOURCE_DIR}/engine/weights/prepare/gguf_weight.cpp
     ${PROJECT_SOURCE_DIR}/engine/weights/moe/experts.cpp
     ${PROJECT_SOURCE_DIR}/engine/weights/moe/batch.cpp
+    ${PROJECT_SOURCE_DIR}/engine/weights/moe/matrix_bank.cpp
     ${PROJECT_SOURCE_DIR}/engine/models/common/load.cpp
 )
-if(TYLOINFER_ENABLE_MFQ_COMPAT)
-    list(APPEND TYLOINFER_CUDA_LOADING_SOURCES
-    ${PROJECT_SOURCE_DIR}/engine/weights/moe/residency/expert_cache.cpp
-    ${PROJECT_SOURCE_DIR}/engine/weights/moe/prepare/load.cpp
-    ${PROJECT_SOURCE_DIR}/engine/weights/moe/prepare/prepare.cpp
-    ${PROJECT_SOURCE_DIR}/engine/weights/moe/prepare/quant_range_source.cpp
-    ${PROJECT_SOURCE_DIR}/engine/weights/moe/host/cache.cpp
-    ${PROJECT_SOURCE_DIR}/engine/weights/moe/residency/residency.cpp
-    ${PROJECT_SOURCE_DIR}/engine/weights/rows/nint_pipeline.cpp
-    ${PROJECT_SOURCE_DIR}/engine/weights/prepare/nint.cpp
-    ${PROJECT_SOURCE_DIR}/engine/weights/prepare/vq.cpp
-    )
-else()
     list(APPEND TYLOINFER_CUDA_LOADING_SOURCES
         ${PROJECT_SOURCE_DIR}/engine/weights/moe/disabled.cpp)
-endif()
 add_library(mfq-cuda-loading OBJECT ${TYLOINFER_CUDA_LOADING_SOURCES})
 mfq_configure_cuda_engine_target(mfq-cuda-loading)
 target_compile_definitions(mfq-cuda-loading PRIVATE NOMINMAX TYLOINFER_HAS_CUDA=1 TYLOINFER_HAS_METAL=0)

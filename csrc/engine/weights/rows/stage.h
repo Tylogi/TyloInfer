@@ -1,5 +1,6 @@
 #pragma once
 #include "engine/tensor/tensor.h"
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <utility>
@@ -38,8 +39,10 @@ class RowReader {
 public:
     struct Source;
     static std::shared_ptr<const Source> source(std::vector<Tensor> tables, std::int64_t rows_per_shard);
+    // pinned_bytes reports the locked subset of host growth, already included in the CPU entry.
     static std::vector<std::pair<Device, std::size_t>> stage_growth(
-        const std::shared_ptr<const Source>&, const std::vector<std::int64_t>& shape, const Device& device);
+        const std::shared_ptr<const Source>&, const std::vector<std::int64_t>& shape, const Device& device,
+        std::size_t* pinned_bytes = nullptr);
     explicit RowReader(std::shared_ptr<const Source> source);
     ~RowReader();
     bool prefetch(const std::vector<std::int64_t>& ids, const std::vector<std::int64_t>& shape, bool early_prefix,

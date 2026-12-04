@@ -1,6 +1,6 @@
 #include "mfq.h"
+#include "engine/weights/encoding/error.h"
 #include "engine/weights/encoding/tensor_dtype.h"
-#include "engine/weights/encoding/legacy.h"
 #include "nlohmann/json.hpp"
 
 #include <algorithm>
@@ -21,6 +21,8 @@
 namespace tyloi::archive {
 namespace {
 
+// TQ archives retain the MFQ1 container framing. Tensor types are validated
+// independently; the retired MFQ quantizers are not accepted by this reader.
 constexpr std::uint64_t kMaxStringBytes = std::uint64_t{64} << 20;
 constexpr std::uint32_t kMaxMetadataEntries = std::uint32_t{1} << 16;
 constexpr std::uint32_t kMaxRecordEntries = std::uint32_t{1} << 20;
@@ -178,14 +180,9 @@ File read(const std::filesystem::path& requested) {
         record.tensor.name = canonical_asset_name(input.string("record name"));
         record.tensor.stored_dtype = input.string("record dtype");
         const auto dtype =
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-            canonical_format_dtype(record.tensor.stored_dtype);
-#else
             std::string_view(record.tensor.stored_dtype);
-#endif
         if (!supported_tensor_dtype(dtype)) {
-            throw std::runtime_error("TyloInfer does not support tensor format "
-                + record.tensor.stored_dtype + ": " + record.tensor.name);
+            throw UnsupportedTensorFormat(record.tensor.stored_dtype, record.tensor.name);
         }
         record.tensor.dtype = std::string(dtype);
         record.tensor.nbytes = input.scalar<std::uint64_t>("record length");

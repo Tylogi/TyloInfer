@@ -1,4 +1,5 @@
 import struct
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -26,9 +27,9 @@ def test_legacy_metadata_does_not_restore_python_weight_decoding(tmp_path):
             metadata = inspect_tensor('NINT5', view, rows=True)
             assert metadata.shape == (2, 32)
             assert metadata.row_bytes.sum() == len(blob)
-    assert '.mfq' in TYLOINFER_SUFFIXES
+    assert '.mfq' not in TYLOINFER_SUFFIXES
     assert 'NINT' not in TENSOR_DTYPES
-    with pytest.raises(ValueError, match='native compatibility runtime'):
+    with pytest.raises(ValueError, match='no longer supports loading legacy tensor format'):
         unpack_tensor_payload('NINT', blob)
 
 
@@ -54,21 +55,9 @@ def test_legacy_dtype_aliases_are_read_only_metadata(alias, expected):
     assert canonical_dtype(alias) == expected
 
 
-def test_ordinary_build_is_explicit_and_compatibility_is_opt_in():
+def test_build_does_not_offer_retired_mfq_inference():
     cmake = (ROOT / 'csrc/CMakeLists.txt').read_text()
-    assert 'option(TYLOINFER_ENABLE_MFQ_COMPAT' in cmake
-    assert '"Include legacy MFQ inference formats" OFF)' in cmake
-    for backend in ('cpu', 'cuda', 'hip', 'metal'):
-        source = (ROOT / f'csrc/backends/{backend}/CMakeLists.txt').read_text()
-        assert 'if(TYLOINFER_ENABLE_MFQ_COMPAT)' in source
-        assert 'ops/common/' in source
-        assert 'ops/mfq/' in source
-    assert '-DTYLOINFER_ENABLE_MFQ_COMPAT=OFF' in (ROOT / 'tyloinfer/commands/build.py').read_text()
-
-
-def test_moved_native_operators_keep_resolvable_relative_includes():
-    for path in (ROOT / 'csrc/backends').rglob('*'):
-        if path.suffix not in {'.h', '.cpp', '.cu', '.hip', '.mm'}:
-            continue
-        for include in re.findall(r'^#include\s+"(\.\.[^"]+)"', path.read_text(), re.M):
-            assert (path.parent / include).is_file(), (path, include)
+    assert 'TYLOINFER_ENABLE_MFQ_COMPAT' not in cmake
+    assert 'TYLOINFER_ENABLE_MFQ_COMPAT' not in (ROOT / 'tyloinfer/commands/build.py').read_text()
+    for path in (ROOT / 'csrc').rglob('CMakeLists.txt'):
+        assert 'TYLOINFER_ENABLE_MFQ_COMPAT' not in path.read_text()

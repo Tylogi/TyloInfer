@@ -18,6 +18,30 @@ size_t length(SessionBlockReader& r,const char* name) {
     const auto n=r.scalar<uint64_t>(name);
     require(n<=std::numeric_limits<size_t>::max(),"QSA prefix size overflow");return size_t(n);
 }
+void verify_legacy_image(std::span<const std::uint8_t> image, std::uint64_t rows, unsigned bits,
+        std::uint64_t fp16, std::uint64_t affine) {
+    if (bits == 0 || bits == qsa::affine8_tag) {
+        require(image.size() == (bits == 0 ? fp16 : affine), "legacy QSA image length disagrees with its precision");
+        return;
+    }
+    // TurboQuant stores FP16 anchors, a four-bit scale per row, and optional
+    // three-bit row widths. Each row then stores 256 packed symbols.
+    const auto base = 2 * rows + (rows + 1) / 2;
+    const auto fields = bits == 255 ? (3 * rows + 7) / 8 : 0;
+    const auto metadata = (base + fields + 3) & ~std::uint64_t(3);
+    require(metadata <= image.size(), "truncated legacy QSA image metadata");
+    std::uint64_t widths = rows * bits;
+    if (fields) {
+        widths = 0;
+        for (std::uint64_t row = 0; row < rows; ++row) {
+            const auto byte = row * 3 / 8, shift = row * 3 % 8;
+            unsigned code = image[base + byte];
+            if (shift > 5) code |= unsigned(image[base + byte + 1]) << 8;
+            widths += 1 + ((code >> shift) & 7);
+        }
+    }
+    require(image.size() == metadata + 32 * widths, "legacy QSA packed symbols disagree with their precision");
+}
 void write_tail(SessionBlockWriter& w,const ::tyloi::DenseTensor& t) {
     if(!t.defined()){w.scalar<uint64_t>(0);return;}
     const auto cpu=::tyloi::ops::contiguous(::tyloi::ops::cast(t,::tyloi::kFloat32,::tyloi::Device(::tyloi::kCPU)));
@@ -57,11 +81,13 @@ void write_ram_page(SessionBlockWriter& w,const state::qsa::Session& s,size_t st
 }
 
 void read_ram_page(SessionBlockReader& r,state::qsa::Session& s,size_t start,size_t count,bool exact,
-        const std::shared_ptr<const qsa::RamKvReadSource>& source) {
+        const std::shared_ptr<const qsa::RamKvReadSource>& source,bool legacy_adaptive) {
     require(start<=size_t(std::numeric_limits<int64_t>::max()) &&
         count<=size_t(std::numeric_limits<int64_t>::max())-start,"invalid compressed QSA prefix boundary");
     std::array<uint32_t,6> geometry{};for(auto& n:geometry)n=r.scalar<uint32_t>("QSA geometry");
-    const auto [heads,kv_heads,width,padded,iw,bits]=geometry;
+    const auto [heads,kv_heads,width,padded,iw,wire_bits]=geometry;
+    if (legacy_adaptive) require(wire_bits == 0,"legacy QSA page did not use adaptive RAM precision");
+    const auto bits = legacy_adaptive ? 8u : wire_bits;
     require(heads && heads<=INT_MAX && kv_heads && kv_heads<=INT_MAX && heads%kv_heads==0 &&
         width && width<=INT_MAX && padded>=width && padded<=INT_MAX && padded%256==0 &&
         iw && iw<=INT_MAX && (bits==16 || bits==8 || bits==4) && uint64_t(kv_heads)*padded<=INT_MAX,
@@ -100,6 +126,11 @@ void read_ram_page(SessionBlockReader& r,state::qsa::Session& s,size_t start,siz
         require(key_bytes && value_bytes && key_bytes<=fp16 && value_bytes<=fp16 && ilen==index_bytes &&
             key_bytes<=r.remaining() && value_bytes<=r.remaining()-key_bytes && ilen<=r.remaining()-key_bytes-value_bytes,
             "invalid compressed QSA prefix extent");
+        if (legacy_adaptive) {
+            const auto payload = r.remaining_bytes();
+            verify_legacy_image(payload.first(key_bytes), rows, kb, fp16, affine);
+            verify_legacy_image(payload.subspan(key_bytes, value_bytes), rows, vb, fp16, affine);
+        }
         const auto actual=kb==0 && vb==0?qsa::RamKvTier::Fp16:
             kb==qsa::affine8_tag && vb==qsa::affine8_tag?qsa::RamKvTier::Affine8:qsa::RamKvTier::Tq4;
         require(tier==3 || unsigned(actual)==tier,"QSA payload precision does not match its RAM tier");

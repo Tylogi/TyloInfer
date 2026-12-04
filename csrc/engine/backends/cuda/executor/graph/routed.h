@@ -11,14 +11,12 @@
 #include <array>
 #include <cstdio>
 #include <map>
+#include <optional>
 #include <shared_mutex>
 #include <tuple>
 #include <utility>
 
 namespace tyloi::cuda {
-
-template<class Bank, class Stage>
-using RoutedGraphStages = std::map<const Bank*, std::map<std::pair<int, std::int64_t>, std::shared_ptr<Stage>>>;
 
 inline void select_routed_graph_experts(std::span<const std::int64_t> ids, const void* layer,
         std::int64_t experts, std::vector<std::int64_t>& missing, std::vector<std::int64_t>& hits,
@@ -31,22 +29,23 @@ inline void select_routed_graph_experts(std::span<const std::int64_t> ids, const
 }
 
 struct RoutedHostBuffers {
-    DenseTensor input, values, masks, gpu_wait_clock;
+    DenseTensor input, values, masks;
     float* mapped_input = nullptr;
     float* mapped_values = nullptr;
     std::uint32_t* mapped_masks = nullptr;
-    std::uint64_t* mapped_gpu_wait_clock = nullptr;
     int routes;
 
-    RoutedHostBuffers(int rows, int routes, int columns, int output) : routes(routes) {
+    RoutedHostBuffers(int rows, int routes, int columns, int output,
+            std::optional<Device> placement_device = {}) : routes(routes) {
         // Start the persistent CPU workers before the first replay can wait
         // on their expert outputs.
         (void)cpu::expert_pool();
         const auto host = TensorOptions{}.device(kCPU).pinned_memory(true);
         input = cuda::empty({rows, columns}, host.dtype(kFloat32));
         values = cuda::empty({std::int64_t(rows) * routes, output}, host.dtype(kFloat32));
-        masks = cuda::empty({rows, (std::int64_t(routes) + 31) / 32}, host.dtype(kInt32));
-        gpu_wait_clock = cuda::empty({1}, host.dtype(kInt64));
+        const auto words = (std::int64_t(routes) + 31) / 32;
+        placement_ = cuda::empty({1 + rows * words}, host.dtype(kInt32));
+        masks = placement_.narrow(0, 1, rows * words).reshape({rows, words});
         const auto alias = [](const DenseTensor& tensor) {
             void* pointer = nullptr;
             TYLOINFER_NATIVE_CUDA_CHECK(cudaHostGetDevicePointer(&pointer, tensor.data_ptr(), 0));
@@ -54,18 +53,29 @@ struct RoutedHostBuffers {
         };
         mapped_input = static_cast<float*>(alias(input));
         mapped_values = static_cast<float*>(alias(values));
-        mapped_masks = static_cast<std::uint32_t*>(alias(masks));
-        mapped_gpu_wait_clock = static_cast<std::uint64_t*>(alias(gpu_wait_clock));
+        mapped_placement_ = static_cast<std::uint32_t*>(alias(placement_));
+        mapped_masks = mapped_placement_ + 1;
+        if (placement_device)
+            device_placement_ = cuda::empty({placement_.numel()}, TensorOptions{}.device(*placement_device).dtype(kInt32));
     }
 
-    void reset_gpu_wait() { *gpu_wait_clock.data_ptr<std::uint64_t>() = 0; }
-    bool gpu_waiting() const {
-        return *static_cast<const volatile std::uint64_t*>(gpu_wait_clock.data_ptr()) != 0;
+    PublishedWords placement() const noexcept {
+        return device_placement_.defined() ? PublishedWords{mapped_placement_,
+            device_placement_.data_ptr<std::uint32_t>(), placement_.numel()} : PublishedWords{};
+    }
+
+    void mark_host_routes(bool selected) { placement_.data_ptr<std::uint32_t>()[0] = selected; }
+
+    const std::uint32_t* joined_masks() const {
+        return device_placement_.defined() ? device_placement_.data_ptr<std::uint32_t>() + 1 : mapped_masks;
     }
 
     // A later layer publishes its routes only after this layer reduces its results.
     template<class Job, class Retain>
-    void partition(std::vector<std::int64_t>& missing, std::size_t quota, std::vector<Job>& jobs, Retain retain) {
+    void partition(std::vector<std::int64_t>& missing, std::size_t quota, std::vector<Job>& jobs, Retain retain,
+            std::vector<std::vector<std::int64_t>>* slots = nullptr) {
+        if (slots && slots->size() != missing.size())
+            throw std::invalid_argument("host expert route groups differ from selected images");
         auto* placement = reinterpret_cast<std::uint32_t*>(masks.data_ptr<std::int32_t>());
         const auto words = masks.size(1);
         std::fill_n(placement, masks.numel(), 0u);
@@ -89,14 +99,43 @@ struct RoutedHostBuffers {
                 const auto route = pair % routes;
                 placement[(pair / routes) * words + route / 32] |= std::uint32_t{1} << (route % 32);
             }
-        std::erase_if(missing, [&](const auto expert) {
-            return std::ranges::any_of(jobs, [&](const auto& job) { return job.expert == expert; });
-        });
+        std::size_t kept = 0;
+        for (std::size_t i = 0; i < missing.size(); ++i) {
+            if (std::ranges::any_of(jobs, [&](const auto& job) { return job.expert == missing[i]; })) continue;
+            missing[kept] = missing[i];
+            if (slots && kept != i) (*slots)[kept] = std::move((*slots)[i]);
+            ++kept;
+        }
+        missing.resize(kept);
+        if (slots) slots->resize(kept);
     }
+
+private:
+    DenseTensor placement_, device_placement_;
+    std::uint32_t* mapped_placement_ = nullptr;
+};
+
+// The graph owns the selected host lane and its completion. Arithmetic is
+// supplied by the projection capability, without a format-specific scheduler.
+class RoutedHostWork {
+public:
+    explicit RoutedHostWork(RoutedHostBuffers& buffers) : buffers(buffers) {}
+    virtual ~RoutedHostWork() = default;
+    virtual std::size_t select(std::span<const std::int64_t> ids, std::vector<std::int64_t>& missing,
+        std::size_t quota, std::vector<std::vector<std::int64_t>>* slots = nullptr) = 0;
+    // Reserve/touch owned scratch only, before publishing the transfer phases
+    // that precede the CPU join. This must not consume unpublished inputs.
+    virtual void prepare_workspace() {}
+    virtual void run() = 0;
+    virtual DenseTensor prepare_input_export(const DenseTensor&) const = 0;
+    virtual void merge_pairs(DenseTensor&) const = 0;
+    RoutedHostBuffers& buffers;
 };
 
 class RoutedGraphWorkspace {
 public:
+    explicit RoutedGraphWorkspace(DecodeWindow& window) : upload(window.routed_upload()) {}
+
     template<class Cache>
     std::shared_ptr<void> retain(const Cache& cache) {
         auto& saved = readers_[&cache];
@@ -108,10 +147,11 @@ public:
         return reader;
     }
 
-    weights::RoutedUploadPacket upload;
+    std::shared_ptr<weights::RoutedUploadPacket> upload;
 
-    RoutedHostBuffers& host_buffers(int rows, int routes, int columns, int output) {
-        return host_buffers_.try_emplace({rows, routes, columns, output}, rows, routes, columns, output).first->second;
+    RoutedHostBuffers& host_buffers(Device device, int rows, int routes, int columns, int output) {
+        return host_buffers_.try_emplace({device.index, rows, routes, columns, output},
+            rows, routes, columns, output, device).first->second;
     }
 
     void reset_upload_tiles() noexcept { previous_tile_ = -1; }
@@ -144,14 +184,14 @@ public:
 
     static RoutedGraphWorkspace& of(DecodeWindow& window) {
         static const char identity{};
-        return *window.workspace<RoutedGraphWorkspace>(&identity, [] {
-            return std::make_shared<RoutedGraphWorkspace>();
+        return *window.workspace<RoutedGraphWorkspace>(&identity, [&] {
+            return std::make_shared<RoutedGraphWorkspace>(window);
         });
     }
 
 private:
     std::map<const void*, std::weak_ptr<void>> readers_;
-    std::map<std::tuple<int, int, int, int>, RoutedHostBuffers> host_buffers_;
+    std::map<std::tuple<int, int, int, int, int>, RoutedHostBuffers> host_buffers_;
     std::optional<Event> ready_;
     UploadSlots upload_slots_;
     std::array<const void*, 3> previous_layer_{};
@@ -203,10 +243,9 @@ inline DecodeWindow::Task routed_graph_task(const void* identity,
 
 // A mapped mailbox is serviced within its graph submission. A non-mapped
 // mailbox can be read only after the producing graph segment finishes.
-template<class Wait, class Warmup, class Serve>
-void prepare_routed_graph(DecodeWindow& window, bool capture, bool mapped, bool direct,
-        DecodeWindow::Task task, Wait wait, Warmup warmup, Serve serve) {
-    if (!capture) warmup();
+template<class Wait, class Serve>
+void prepare_routed_graph(DecodeWindow& window, bool mapped, bool direct,
+        DecodeWindow::Task task, Wait wait, Serve serve) {
     const auto* trace = env_lookup("TYLOINFER_TRACE_MOE_SERVE");
     const bool verbose = trace && trace[0] == '3';
     const auto prepare = [serve, verbose] {

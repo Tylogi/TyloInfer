@@ -16,6 +16,7 @@
 #include <iostream>
 #include <mutex>
 #include <stdexcept>
+#include <system_error>
 
 namespace tq=tyloinfer::qsa;
 tq::RamKvImagePtr allocate(const tq::MicroblockImage& input) {
@@ -256,7 +257,7 @@ void check_sparse_restore_batches(const std::filesystem::path& root) {
         live+=bytes;peak=std::max(peak,live);
         result->owner=std::shared_ptr<Counted>(new Counted{result->owner,bytes,&live});return result;
     };
-    tq::RamKvStore store(config,counted,[&](const auto& input,tq::RamKvTier tier) {
+    const auto encode_batch=[&](const auto& input,tq::RamKvTier tier) {
         ++codec_calls;largest=std::max(largest,input.size());
         assert(input.size()<=batch);
         std::vector<tq::RamKvImagePtr> result;
@@ -266,7 +267,8 @@ void check_sparse_restore_batches(const std::filesystem::path& root) {
             bytes.key_bits=value->key_bits;bytes.value_bits=value->value_bits;result.push_back(counted(bytes));
         }
         return result;
-    },[&](const auto& changes){if(recording){if(reject)throw std::runtime_error("Sparse restore publication failure");
+    };
+    tq::RamKvStore store(config,counted,encode_batch,[&](const auto& changes){if(recording){if(reject)throw std::runtime_error("Sparse restore publication failure");
         for(const auto& change:changes)assert(change.id==published++);}});
     const auto observer=[&](std::size_t id){assert(id==visited++ && store.stats().blocks<=id);
         if(fail && id==1024)throw std::runtime_error("Sparse restore companion read failure");};
@@ -289,6 +291,30 @@ void check_sparse_restore_batches(const std::filesystem::path& root) {
     fail=false;reject=true;try{restore();assert(false);}catch(const std::runtime_error&){}
     assert(store.stats().blocks==0 && live==0);
     reject=false;restore();assert(store.stats().blocks==blocks);
+    recording=false;store.truncate(0);assert(live==0);
+    // Both foreground callbacks may enter shared resource admission. Reenter
+    // a method that takes both store locks to verify payload staging has left
+    // them, then check that an interrupted batch publishes no images.
+    const auto foreground=[&](bool reject_encode) {
+        visited=published=codec_calls=largest=0;recording=true;
+        std::size_t allocated=0;
+        store.restore_foreground(snapshot,budget,true,observer,
+            [&](const auto& bytes,std::size_t remaining) {
+                assert(remaining && remaining<=batch);
+                if(!allocated++)store.reserve_metadata(blocks);
+                return counted(bytes);
+            },[&](const auto& source,tq::RamKvTier tier) {
+                store.reserve_metadata(blocks);
+                if(reject_encode)throw std::runtime_error("Injected foreground codec failure");
+                return encode_batch(source,tier);
+            },0);
+        assert(allocated==batch);
+    };
+    try{foreground(true);assert(false);}catch(const std::runtime_error&){}
+    assert(!published && !live && !store.stats().blocks);
+    foreground(false);
+    assert(published==blocks && visited==blocks && largest==batch &&
+        store.stats().ram_bytes==budget && store.stats().tokens[3]==(blocks-batch)*4);
     recording=false;store.truncate(0);assert(live==0);
     std::cout<<"Sparse restore batches: bounded codec calls/temporary bytes, ordered observers/publication, exact data and failure/retry PASS\n";
 }
@@ -358,12 +384,13 @@ void check_admit_view(const std::filesystem::path& root) {
         qsa_test::reader(*backing).read_range=[kb,vb](std::size_t,std::size_t){std::vector<std::uint8_t> bytes(kb+vb,31);std::fill(bytes.begin()+kb,bytes.end(),73);return bytes;};
         tq::RamKvStoreConfig config;config.pressure.ssd_enabled=true;
         config.session_ssd=disk(root/std::to_string(tier));
-        unsigned allocations=0;bool fail=false,reject=false;
+        unsigned allocations=0;bool skip=false,fail=false,reject=false;
         tq::RamKvStore store(config,[](const auto&)->tq::RamKvImagePtr {
             throw std::runtime_error("Deferred view admission used temporary K/V arrays");
         },encode,[&](const auto&){if(reject)throw std::runtime_error("View publication failure");},
         [&](const tq::RamKvImage& source)->tq::RamKvImagePtr {
             assert(source.key==view.key && source.value==view.value && source.key_state_bits==14);
+            if(skip)return {};
             ++allocations;if(fail)throw std::runtime_error("View allocator failure");
             auto bytes=std::make_shared<std::vector<std::uint8_t>>(source.bytes());
             std::memcpy(bytes->data(),source.key,kb);std::memcpy(bytes->data()+kb,source.value,vb);
@@ -375,6 +402,9 @@ void check_admit_view(const std::filesystem::path& root) {
         store.admit_read(0,generation,view,size-1);
         store.admit_read(0,generation+1,view,size);
         assert(allocations==0 && !store.resident(0));
+        skip=true;store.admit_read(0,generation,view,size);skip=false;
+        if(allocations || store.resident(0) || store.backing(0)!=backing || store.generation(0)!=generation)
+            throw std::runtime_error("Optional promotion without a reusable slot changed its SSD source");
         fail=true;
         try{store.admit_read(0,generation,view,size);assert(false);}catch(const std::runtime_error&){}
         assert(allocations==1 && !store.resident(0) && store.stats().ram_bytes==0);
@@ -811,7 +841,7 @@ void check_batched_ssd(const std::filesystem::path& root) {
 void check_prefix_reclamation(const std::filesystem::path& root) {
     assert(!tyloi::cache::make_ram_prefix_reclaimer({}));
     for(bool ssd:{false,true}) {
-        tyloi::cache::PagedPrefixCacheConfig cfg;
+        tyloi::cache::PrefixBlockStoreConfig cfg;
         cfg.cache_dir=root/(ssd?"ssd":"ram");cfg.compatibility_key="ram-pressure";
         cfg.block_size_tokens=4;cfg.max_hot_bytes=1024;cfg.max_disk_bytes=ssd?1<<20:0;
         cfg.spill_hot_on_eviction=true;cfg.min_disk_free_bytes=0;
@@ -822,12 +852,12 @@ void check_prefix_reclamation(const std::filesystem::path& root) {
             const std::int64_t tokens[]{i*4,i*4+1,i*4+2,i*4+3};
             hashes.push_back(cache->store({},tokens,4,std::make_shared<std::vector<std::uint8_t>>(256,std::uint8_t(i))));
         }
-        cache->pin(hashes);assert(cache->metrics().hot_bytes==1024);
+        cache->blocks.pin(hashes);assert(cache->metrics().hot_bytes==1024);
         assert(reclaim(0)==0 && cache->metrics().hot_bytes==1024);
         assert(reclaim(300)==512 && cache->metrics().hot_bytes==512);
         assert(reclaim(4096)==512 && cache->metrics().hot_bytes==0);
         for(int i=0;i<4;++i) {
-            const auto bytes=cache->load(hashes[i]);
+            const auto bytes=cache->blocks.load(hashes[i]);
             assert(bool(bytes)==ssd);
             if(bytes)assert(*bytes==std::vector<std::uint8_t>(256,std::uint8_t(i)));
         }
@@ -1179,60 +1209,76 @@ int main(int argc,char** argv)try {
     assert(optional.stats().spilled_blocks==0 && optional.stats().ssd_written_bytes==0);
     assert(optional.maintain(512*256+512).fits());
 #if defined(TYLOINFER_TEST_PREFIX_BORROW)
-    // Borrow an actual paged prefix's packed KV range. The open file lease
-    // survives replacement, cache clear and destruction without a RAM copy
-    // of the complete prefix or any duplicate session SSD write.
-    tyloi::cache::PagedPrefixCacheConfig paged_config;
+    // The borrowed range survives replacement and cache destruction. Clear
+    // succeeds after every QSA owner releases the file lease.
+    tyloi::cache::PrefixBlockStoreConfig paged_config;
     paged_config.cache_dir=root/"paged";paged_config.compatibility_key="qsa-ram-range-test";
     paged_config.block_size_tokens=4;paged_config.min_disk_free_bytes=0;
-    auto paged=std::make_unique<tyloi::cache::PagedPrefixCache>(paged_config);
-    auto packed_image=image(37,256,4);
-    auto payload=std::make_shared<std::vector<std::uint8_t>>(4096,0x6a);
-    std::memcpy(payload->data()+101,packed_image->key,128);std::memcpy(payload->data()+229,packed_image->value,128);
     const std::int64_t tokens[]{11,12,13,14};
-    const auto hash=paged->store({},tokens,4,payload);paged->flush();
-    auto range=paged->borrow(hash);assert(range && range->payload_bytes==payload->size());
-    assert(range->read_range(101,256)==std::vector<std::uint8_t>(payload->begin()+101,payload->begin()+357));
-    try {range->read_range(4090,7);assert(false);}catch(const std::out_of_range&){}
-    auto borrowed=std::make_shared<tq::RamKvBacking>();borrowed->key_bytes=borrowed->value_bytes=128;
-    borrowed->key_bits=borrowed->value_bits=4;borrowed->tier=tq::RamKvTier::Tq4;
-    qsa_test::reader(*borrowed).read_range=[range](std::size_t,std::size_t){return range->read_range(101,256);};
-    auto borrowed_config=fixed;borrowed_config.prefix_enabled=true;
-    tq::RamKvStore borrowed_store(borrowed_config,allocate,encode,[](const auto&){});
-    borrowed_store.append(packed_image,{1024,512,256},1,borrowed);packed_image.reset();
-    const auto session_bytes=session->stats().written_bytes;
-    assert(borrowed_store.maintain(0).fits() && borrowed_store.stats().prefix_reused_bytes==256);
-    assert(borrowed_store.stats().ssd_written_bytes==0 && session->stats().written_bytes==session_bytes);
-    auto replacement=std::make_shared<std::vector<std::uint8_t>>(4096,0x55);
-    paged->replace({},tokens,4,replacement);paged->flush();
-    assert(paged->borrow(hash)->read_range(101,1)[0]==0x55);
-    std::vector<std::uint8_t> original_key(128),original_value(128);
-    assert(range->read_ranges_into);
-    range->read_ranges_into({{229,reinterpret_cast<std::byte*>(original_value.data()),128},
-        {101,reinterpret_cast<std::byte*>(original_key.data()),128}});
-    assert(original_key[0]==37 && original_value[0]==44);
-    paged->clear();paged.reset();payload.reset();range.reset();borrowed.reset();
-    auto borrowed_image=borrowed_store.read(0,0,false);
-    assert(borrowed_image->key[0]==37 && borrowed_image->value[0]==44);
-    assert(!borrowed_store.resident(0) && borrowed_store.stats().ssd_read_bytes==256);
-    auto snapshot=borrowed_store.snapshot(1);const auto captured_generation=borrowed_store.generation(0);
-    borrowed_store.truncate(0);borrowed_store.restore(*snapshot,0,true);
-    assert(borrowed_store.stats().blocks==1 && borrowed_store.generation(0)>captured_generation);
-    assert(borrowed_store.stats().ssd_written_bytes==0 && borrowed_store.read(0,0,false)->key[0]==37);
-    tq::RamKvStore session_only(fixed,allocate,encode,[](const auto&){});
-    session_only.restore(*snapshot,0,false);
-    assert(session_only.backing(0)->store==session && session_only.stats().ssd_written_bytes==256);
-    assert(session_only.stats().prefix_reused_bytes==0 && session_only.read(0,0,false)->key[0]==37);
-    // Publish a prefix backing to an immutable live version. A later reset
-    // and ID reuse must never attach that old backing to the new KV block.
-    tq::RamKvStore live(fixed,allocate,encode,[](const auto&){});
-    live.append(image(37,256,4),{1024,512,256},1);auto live_snapshot=live.snapshot(1);
-    auto durable=snapshot->blocks[0].backing;
-    live_snapshot->bind_prefix(0,durable);assert(live.backing(0)==durable && !live_snapshot->blocks[0].image);
-    const auto written=session->stats().written_bytes;
-    assert(live.maintain(0).fits() && live.stats().ssd_written_bytes==0 && session->stats().written_bytes==written);
-    live.truncate(0);live.append(image(9,256,4),{1024,512,256},2);
-    live_snapshot->bind_prefix(0,durable);assert(!live.backing(0) && live.resident(0)->key[0]==9);
+    tyloi::cache::BlockHash hash{};
+    {
+        auto paged=std::make_unique<tyloi::cache::PagedPrefixCache>(paged_config);
+        auto packed_image=image(37,256,4);
+        auto payload=std::make_shared<std::vector<std::uint8_t>>(4096,0x6a);
+        std::memcpy(payload->data()+101,packed_image->key,128);std::memcpy(payload->data()+229,packed_image->value,128);
+        hash=paged->store({},tokens,4,payload);paged->blocks.flush();
+        auto range=paged->blocks.borrow(hash);assert(range && range->payload_bytes==payload->size());
+        assert(range->read_range(101,256)==std::vector<std::uint8_t>(payload->begin()+101,payload->begin()+357));
+        try {range->read_range(4090,7);assert(false);}catch(const std::out_of_range&){}
+        auto borrowed=std::make_shared<tq::RamKvBacking>();borrowed->key_bytes=borrowed->value_bytes=128;
+        borrowed->key_bits=borrowed->value_bits=4;borrowed->tier=tq::RamKvTier::Tq4;
+        qsa_test::reader(*borrowed).read_range=[range](std::size_t,std::size_t){return range->read_range(101,256);};
+        auto borrowed_config=fixed;borrowed_config.prefix_enabled=true;
+        tq::RamKvStore borrowed_store(borrowed_config,allocate,encode,[](const auto&){});
+        borrowed_store.append(packed_image,{1024,512,256},1,borrowed);packed_image.reset();
+        const auto session_bytes=session->stats().written_bytes;
+        assert(borrowed_store.maintain(0).fits() && borrowed_store.stats().prefix_reused_bytes==256);
+        assert(borrowed_store.stats().ssd_written_bytes==0 && session->stats().written_bytes==session_bytes);
+        auto replacement=std::make_shared<std::vector<std::uint8_t>>(4096,0x55);
+        paged->replace({},tokens,4,replacement);paged->blocks.flush();
+        assert(paged->blocks.borrow(hash)->read_range(101,1)[0]==0x55);
+        bool clear_blocked=false;
+        try { paged->blocks.clear(); }
+        catch (const std::system_error& error) {
+            if (error.code()!=std::errc::device_or_resource_busy) throw;
+            clear_blocked=true;
+        }
+        assert(clear_blocked);
+        assert(paged->blocks.borrow(hash)->read_range(101,1)[0]==0x55);
+        std::vector<std::uint8_t> original_key(128),original_value(128);
+        assert(range->read_ranges_into);
+        range->read_ranges_into({{229,reinterpret_cast<std::byte*>(original_value.data()),128},
+            {101,reinterpret_cast<std::byte*>(original_key.data()),128}});
+        assert(original_key[0]==37 && original_value[0]==44);
+        assert(std::equal(original_key.begin(),original_key.end(),payload->begin()+101) &&
+            std::equal(original_value.begin(),original_value.end(),payload->begin()+229));
+        paged.reset();payload.reset();range.reset();borrowed.reset();
+        auto borrowed_image=borrowed_store.read(0,0,false);
+        assert(borrowed_image->key[0]==37 && borrowed_image->value[0]==44);
+        assert(!borrowed_store.resident(0) && borrowed_store.stats().ssd_read_bytes==256);
+        auto snapshot=borrowed_store.snapshot(1);const auto captured_generation=borrowed_store.generation(0);
+        borrowed_store.truncate(0);borrowed_store.restore(*snapshot,0,true);
+        assert(borrowed_store.stats().blocks==1 && borrowed_store.generation(0)>captured_generation);
+        assert(borrowed_store.stats().ssd_written_bytes==0 && borrowed_store.read(0,0,false)->key[0]==37);
+        tq::RamKvStore session_only(fixed,allocate,encode,[](const auto&){});
+        session_only.restore(*snapshot,0,false);
+        assert(session_only.backing(0)->store==session && session_only.stats().ssd_written_bytes==256);
+        assert(session_only.stats().prefix_reused_bytes==0 && session_only.read(0,0,false)->key[0]==37);
+        // Publish a prefix backing to an immutable live version. A later reset
+        // and ID reuse must never attach that old backing to the new KV block.
+        tq::RamKvStore live(fixed,allocate,encode,[](const auto&){});
+        live.append(image(37,256,4),{1024,512,256},1);auto live_snapshot=live.snapshot(1);
+        auto durable=snapshot->blocks[0].backing;
+        live_snapshot->bind_prefix(0,durable);assert(live.backing(0)==durable && !live_snapshot->blocks[0].image);
+        const auto written=session->stats().written_bytes;
+        assert(live.maintain(0).fits() && live.stats().ssd_written_bytes==0 && session->stats().written_bytes==written);
+        live.truncate(0);live.append(image(9,256,4),{1024,512,256},2);
+        live_snapshot->bind_prefix(0,durable);assert(!live.backing(0) && live.resident(0)->key[0]==9);
+    }
+    tyloi::cache::PagedPrefixCache reopened(paged_config);
+    assert(reopened.blocks.borrow(hash));
+    reopened.blocks.clear();
+    assert(!reopened.blocks.borrow(hash) && reopened.metrics().disk_blocks==0);
 #endif
     std::cout<<"QSA RAM pressure execution, real SSD/prefix reuse, hot promotion, reader leases, rollback generations and concurrent touch PASS publications="<<publications<<"\n";
     return 0;

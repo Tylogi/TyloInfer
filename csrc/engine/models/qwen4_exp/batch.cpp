@@ -42,15 +42,7 @@ public:
         return state.batch_growth(tokens);
     }
     engine::PrefillWorkspaceBytes prefill_workspace_bytes(std::int64_t tokens) const override {
-        engine::PrefillWorkspaceBytes peak;
-        for (std::size_t i = 0; i < model_.layers.size(); ++i) {
-            const auto& qsa = model_.layers[i]->qsa;
-            if (!qsa) continue;
-            const auto layer = qsa->prefill_workspace_bytes(*state.layers[i]->qsa, tokens);
-            peak.ordinary = std::max(peak.ordinary, layer.ordinary);
-            peak.loanable = std::max(peak.loanable, layer.loanable);
-        }
-        return peak;
+        return state.prefill_workspace_bytes(tokens);
     }
     std::vector<Tensor> storage() const override { return state.storage(); }
     State state;

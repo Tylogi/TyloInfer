@@ -215,26 +215,6 @@ if(NOT _TYLOINFER_STEEL_ATTN_EXPAND_RESULT EQUAL 0)
         "Failed to embed MLX Steel attention headers: "
         "${_TYLOINFER_STEEL_ATTN_EXPAND_ERROR}")
 endif()
-if(TYLOINFER_ENABLE_MFQ_COMPAT)
-set(_TYLOINFER_MFE_PREFILL_METAL
-    "${TYLOINFER_METAL_ROOT}/kernels/mfq/mfq_mfe_prefill.metal")
-file(READ "${_TYLOINFER_MFE_PREFILL_METAL}"
-    TYLOINFER_MFE_PREFILL_SOURCE)
-string(REPLACE
-    "#include \"mlx/backend/metal/kernels/steel/gemm/gemm.h\""
-    ""
-    TYLOINFER_MFE_PREFILL_SOURCE
-    "${TYLOINFER_MFE_PREFILL_SOURCE}")
-set(_TYLOINFER_NINT_PREFILL_METAL
-    "${TYLOINFER_METAL_ROOT}/kernels/mfq/mfq_nint_prefill.metal")
-file(READ "${_TYLOINFER_NINT_PREFILL_METAL}"
-    TYLOINFER_NINT_PREFILL_SOURCE)
-string(REPLACE
-    "#include \"mlx/backend/metal/kernels/steel/gemm/gemm.h\""
-    ""
-    TYLOINFER_NINT_PREFILL_SOURCE
-    "${TYLOINFER_NINT_PREFILL_SOURCE}")
-endif()
 set(_TYLOINFER_DSA_SPARSE_PREFILL_METAL
     "${TYLOINFER_METAL_ROOT}/kernels/common/mfq_dsa_sparse_prefill.metal")
 file(READ "${_TYLOINFER_DSA_SPARSE_PREFILL_METAL}"
@@ -362,7 +342,7 @@ function(mfq_configure_metal target)
     target_compile_features(${target} PRIVATE cxx_std_20)
     target_compile_definitions(${target} PRIVATE
         TYLOINFER_HAS_CUDA=0 TYLOINFER_HAS_METAL=1
-        TYLOINFER_ENABLE_MFQ_COMPAT=$<BOOL:${TYLOINFER_ENABLE_MFQ_COMPAT}>)
+        )
     set_target_properties(${target} PROPERTIES POSITION_INDEPENDENT_CODE ON)
 endfunction()
 
@@ -497,29 +477,7 @@ add_library(mfq-metal-runtime STATIC
     ${PROJECT_SOURCE_DIR}/backends/metal/models/inkling2/mlx_inkling2.cpp
     ${PROJECT_SOURCE_DIR}/backends/metal/models/hy4/mlx_hy4.cpp
 )
-if(TYLOINFER_ENABLE_MFQ_COMPAT)
-    target_sources(mfq-metal-compute PRIVATE
-        ${TYLOINFER_METAL_ROOT}/ops/mfq/mlx_moe.cpp
-        ${TYLOINFER_METAL_ROOT}/ops/mfq/mlx_fp8_sq.cpp
-        ${TYLOINFER_METAL_ROOT}/ops/mfq/mlx_mxfp4_sq.cpp
-        ${TYLOINFER_METAL_ROOT}/ops/mfq/mlx_nint.cpp
-        ${TYLOINFER_METAL_ROOT}/ops/mfq/mlx_nint_rows.cpp
-        ${TYLOINFER_METAL_ROOT}/ops/mfq/mlx_nint8_zero.cpp
-        ${TYLOINFER_METAL_ROOT}/ops/mfq/mlx_vq.cpp
-        ${TYLOINFER_METAL_ROOT}/ops/mfq/mlx_grouped_linear_mfq.cpp
-    )
-    target_sources(mfq-metal-engine PRIVATE
-        ${PROJECT_SOURCE_DIR}/engine/tensor/encoding/metal_experts.cpp
-        ${PROJECT_SOURCE_DIR}/engine/weights/cache/metal_mfe.cpp
-    )
-    target_sources(mfq-metal-runtime PRIVATE
-        ${PROJECT_SOURCE_DIR}/backends/metal/storage/mlx_mfe.cpp
-        ${PROJECT_SOURCE_DIR}/backends/metal/runtime/mlx_ssd_expert_arena.cpp
-        ${PROJECT_SOURCE_DIR}/backends/metal/runtime/mlx_ssd_expert_cache.cpp
-    )
-else()
     target_sources(mfq-metal-compute PRIVATE ${TYLOINFER_METAL_ROOT}/ops/common/mlx_grouped_linear.cpp)
-endif()
 if(BUILD_TESTING)
 add_executable(tyloinfer-metal-affine-test ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_affine_test.cpp)
 add_executable(tyloinfer-metal-dflash2-test ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_dflash2_test.cpp)
@@ -674,9 +632,6 @@ if(TARGET mfq-paged-prefix-cache)
         COMPILE_DEFINITIONS TYLOINFER_METAL_PAGED_PREFIX_CACHE=1)
 endif()
 target_compile_features(mfq-metal-runtime PUBLIC cxx_std_20)
-target_compile_definitions(mfq-metal-runtime PRIVATE
-    TYLOINFER_ENABLE_MFQ_COMPAT=$<BOOL:${TYLOINFER_ENABLE_MFQ_COMPAT}>)
-
 function(tyloinfer_add_metal_format target)
     add_library(${target} OBJECT ${ARGN})
     mfq_configure_metal(${target})
@@ -774,8 +729,6 @@ target_link_libraries(mfq-decode-metal PRIVATE
     mfq-mlx
 )
 target_include_directories(mfq-decode-metal PRIVATE ${TYLOINFER_METAL_INCLUDE_DIRS})
-target_compile_definitions(mfq-decode-metal PRIVATE
-    TYLOINFER_ENABLE_MFQ_COMPAT=$<BOOL:${TYLOINFER_ENABLE_MFQ_COMPAT}>)
 target_compile_features(mfq-decode-metal PRIVATE cxx_std_20)
 target_link_options(mfq-decode-metal PRIVATE -Wl,-dead_strip)
 
@@ -819,8 +772,6 @@ target_include_directories(mfq-metal-source-export PRIVATE
     "${CMAKE_CURRENT_BINARY_DIR}/ops/gguf/native"
     "${PROJECT_SOURCE_DIR}/backends/metal/runtime" "${TYLOINFER_METAL_ROOT}/ops/common" "${TYLOINFER_METAL_ROOT}/ops/tq" "${TYLOINFER_METAL_ROOT}/ops/mfq" "${CMAKE_CURRENT_BINARY_DIR}")
 target_compile_features(mfq-metal-source-export PRIVATE cxx_std_20)
-target_compile_definitions(mfq-metal-source-export PRIVATE
-    TYLOINFER_ENABLE_MFQ_COMPAT=$<BOOL:${TYLOINFER_ENABLE_MFQ_COMPAT}>)
 if(TYLOINFER_BUILD_PRECOMPILED_METAL)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     execute_process(COMMAND xcrun --find metal OUTPUT_VARIABLE _TYLOINFER_METAL_COMPILER
@@ -916,49 +867,8 @@ target_compile_features(tyloinfer-metal-native-projection-test PRIVATE cxx_std_2
 set_target_properties(tyloinfer-metal-native-projection-test PROPERTIES BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib")
 add_test(NAME tyloinfer-metal-native-projection-test COMMAND tyloinfer-metal-native-projection-test)
 
-if(TYLOINFER_ENABLE_MFQ_COMPAT)
-add_executable(mfq-metal-container-test
-    ${PROJECT_SOURCE_DIR}/backends/metal/tests/mfq_container_test.cpp
-)
-target_link_libraries(mfq-metal-container-test PRIVATE
-    mfq-metal-runtime
-)
-target_compile_features(mfq-metal-container-test PRIVATE cxx_std_20)
 
-enable_testing()
-add_test(NAME mfq-metal-container-test COMMAND mfq-metal-container-test)
 
-endif()
-
-if(TYLOINFER_ENABLE_MFQ_COMPAT)
-add_executable(mfq-metal-nint-test
-    ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_nint_test.cpp
-)
-target_link_libraries(mfq-metal-nint-test PRIVATE
-    mfq-metal-runtime
-)
-target_compile_features(mfq-metal-nint-test PRIVATE cxx_std_20)
-set_target_properties(mfq-metal-nint-test PROPERTIES
-    BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib"
-)
-add_test(NAME mfq-metal-nint-test COMMAND mfq-metal-nint-test)
-add_test(NAME mfq-metal-nint-portable-test
-    COMMAND ${CMAKE_COMMAND} -E env TYLOINFER_METAL_DISABLE_NAX=1
-        $<TARGET_FILE:mfq-metal-nint-test>)
-
-endif()
-
-if(TYLOINFER_ENABLE_MFQ_COMPAT)
-add_executable(mfq-metal-kernel-prepare-test ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_kernel_prepare_test.cpp)
-target_link_libraries(mfq-metal-kernel-prepare-test PRIVATE mfq-metal-runtime)
-target_compile_features(mfq-metal-kernel-prepare-test PRIVATE cxx_std_20)
-set_target_properties(mfq-metal-kernel-prepare-test PROPERTIES BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib")
-add_test(NAME mfq-metal-kernel-prepare-test COMMAND mfq-metal-kernel-prepare-test)
-add_test(NAME mfq-metal-kernel-prepare-portable-test
-    COMMAND ${CMAKE_COMMAND} -E env TYLOINFER_METAL_DISABLE_NAX=1
-        $<TARGET_FILE:mfq-metal-kernel-prepare-test>)
-
-endif()
 
 add_executable(mfq-metal-inference-warmup-test ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_inference_warmup_test.cpp)
 target_link_libraries(mfq-metal-inference-warmup-test PRIVATE mfq-metal-runtime)
@@ -966,15 +876,6 @@ target_compile_features(mfq-metal-inference-warmup-test PRIVATE cxx_std_20)
 set_target_properties(mfq-metal-inference-warmup-test PROPERTIES BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib")
 add_test(NAME mfq-metal-inference-warmup-test COMMAND mfq-metal-inference-warmup-test)
 
-if(TYLOINFER_ENABLE_MFQ_COMPAT)
-add_executable(mfq-metal-nint-rows-test ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_nint_rows_test.cpp)
-target_link_libraries(mfq-metal-nint-rows-test PRIVATE mfq-metal-runtime)
-target_compile_features(mfq-metal-nint-rows-test PRIVATE cxx_std_20)
-set_target_properties(mfq-metal-nint-rows-test PROPERTIES
-    BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib")
-add_test(NAME mfq-metal-nint-rows-test COMMAND mfq-metal-nint-rows-test)
-
-endif()
 
 add_executable(mfq-metal-memory-residency-test ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_memory_residency_test.cpp)
 target_link_libraries(mfq-metal-memory-residency-test PRIVATE mfq-metal-runtime)
@@ -984,92 +885,43 @@ set_target_properties(mfq-metal-memory-residency-test PROPERTIES
     BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib")
 add_test(NAME mfq-metal-memory-residency-test COMMAND mfq-metal-memory-residency-test)
 
-if(TYLOINFER_ENABLE_MFQ_COMPAT)
-add_executable(mfq-metal-mx-test
-    ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_mx_test.cpp
+
+
+
+
+
+
+add_executable(mfq-metal-mx-benchmark
+    ${PROJECT_SOURCE_DIR}/backends/metal/benchmarks/mlx_mx_benchmark.cpp
 )
-target_link_libraries(mfq-metal-mx-test PRIVATE
+target_link_libraries(mfq-metal-mx-benchmark PRIVATE
     mfq-metal-runtime
 )
-target_compile_features(mfq-metal-mx-test PRIVATE cxx_std_20)
-set_target_properties(mfq-metal-mx-test PROPERTIES
+target_compile_features(mfq-metal-mx-benchmark PRIVATE cxx_std_20)
+set_target_properties(mfq-metal-mx-benchmark PROPERTIES
     BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib"
 )
-add_test(NAME mfq-metal-mx-test COMMAND mfq-metal-mx-test)
 
-endif()
 
-if(TYLOINFER_ENABLE_MFQ_COMPAT)
-add_executable(mfq-metal-fp8-sq-test
-    ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_fp8_sq_test.cpp
+add_executable(mfq-metal-dense-smallm-benchmark
+    ${PROJECT_SOURCE_DIR}/backends/metal/benchmarks/mlx_dense_smallm_benchmark.cpp
 )
-target_link_libraries(mfq-metal-fp8-sq-test PRIVATE
+mfq_configure_metal(mfq-metal-dense-smallm-benchmark)
+target_link_libraries(mfq-metal-dense-smallm-benchmark PRIVATE
     mfq-metal-runtime
 )
-target_compile_features(mfq-metal-fp8-sq-test PRIVATE cxx_std_20)
-set_target_properties(mfq-metal-fp8-sq-test PROPERTIES
-    BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib"
+target_include_directories(mfq-metal-dense-smallm-benchmark PRIVATE
+    ${TYLOINFER_REPOSITORY_ROOT}/bench
 )
-add_test(NAME mfq-metal-fp8-sq-test COMMAND mfq-metal-fp8-sq-test)
-
-endif()
-
-if(TYLOINFER_ENABLE_MFQ_COMPAT)
-add_executable(mfq-metal-mxfp4-sq2-test
-    ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_mxfp4_sq2_test.cpp
-)
-target_link_libraries(mfq-metal-mxfp4-sq2-test PRIVATE
-    mfq-metal-runtime
-)
-target_compile_features(mfq-metal-mxfp4-sq2-test PRIVATE cxx_std_20)
-set_target_properties(mfq-metal-mxfp4-sq2-test PROPERTIES
-    BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib"
-)
-add_test(
-    NAME mfq-metal-mxfp4-sq2-test
-    COMMAND mfq-metal-mxfp4-sq2-test
-)
-
-endif()
-
-if(TYLOINFER_ENABLE_MFQ_COMPAT)
-add_executable(mfq-metal-mxfp4-sq3-test
-    ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_mxfp4_sq3_test.cpp
-)
-target_link_libraries(mfq-metal-mxfp4-sq3-test PRIVATE
-    mfq-metal-runtime
-)
-target_compile_features(mfq-metal-mxfp4-sq3-test PRIVATE cxx_std_20)
-set_target_properties(mfq-metal-mxfp4-sq3-test PROPERTIES
-    BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib"
-)
-add_test(
-    NAME mfq-metal-mxfp4-sq3-test
-    COMMAND mfq-metal-mxfp4-sq3-test
-)
-
-endif()
-
-if(TYLOINFER_ENABLE_MFQ_COMPAT)
-add_executable(mfq-metal-qwen35-projection-profile
-    ${PROJECT_SOURCE_DIR}/backends/metal/tools/qwen35_projection_profile.cpp
-)
-target_link_libraries(
-    mfq-metal-qwen35-projection-profile PRIVATE
-    mfq-metal-runtime mfq-mlx
-)
-target_include_directories(mfq-metal-qwen35-projection-profile PRIVATE ${TYLOINFER_METAL_INCLUDE_DIRS})
-target_compile_definitions(mfq-metal-qwen35-projection-profile PRIVATE
-    TYLOINFER_ENABLE_MFQ_COMPAT=$<BOOL:${TYLOINFER_ENABLE_MFQ_COMPAT}>)
-target_compile_features(
-    mfq-metal-qwen35-projection-profile PRIVATE cxx_std_20
-)
-set_target_properties(
-    mfq-metal-qwen35-projection-profile PROPERTIES
+set_target_properties(mfq-metal-dense-smallm-benchmark PROPERTIES
     BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib"
 )
 
-endif()
+
+
+
+
+
 
 add_executable(mfq-metal-qwen35-decode-overhead-profile
     ${PROJECT_SOURCE_DIR}/backends/metal/tools/qwen35_decode_overhead_profile.cpp
@@ -1080,7 +932,7 @@ target_link_libraries(
 )
 target_include_directories(mfq-metal-qwen35-decode-overhead-profile PRIVATE ${TYLOINFER_METAL_INCLUDE_DIRS})
 target_compile_definitions(mfq-metal-qwen35-decode-overhead-profile PRIVATE
-    TYLOINFER_ENABLE_MFQ_COMPAT=$<BOOL:${TYLOINFER_ENABLE_MFQ_COMPAT}>
+
     TYLOINFER_MLX_METALLIB_DEFAULT="${TYLOINFER_MLX_METALLIB_DEFAULT}")
 target_compile_features(
     mfq-metal-qwen35-decode-overhead-profile PRIVATE cxx_std_20
@@ -1090,42 +942,7 @@ set_target_properties(
     BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib"
 )
 
-if(TYLOINFER_ENABLE_MFQ_COMPAT)
-add_executable(mfq-metal-nint8-zero-test
-    ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_nint8_zero_test.cpp
-)
-target_link_libraries(mfq-metal-nint8-zero-test PRIVATE
-    mfq-metal-runtime
-)
-target_compile_features(mfq-metal-nint8-zero-test PRIVATE cxx_std_20)
-set_target_properties(mfq-metal-nint8-zero-test PROPERTIES
-    BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib"
-)
-add_test(
-    NAME mfq-metal-nint8-zero-test
-    COMMAND mfq-metal-nint8-zero-test
-)
 
-endif()
-
-if(TYLOINFER_ENABLE_MFQ_COMPAT)
-add_executable(mfq-metal-grouped-linear-test
-    ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_grouped_linear_test.cpp
-)
-target_link_libraries(mfq-metal-grouped-linear-test PRIVATE
-    mfq-metal-runtime
-)
-target_compile_features(
-    mfq-metal-grouped-linear-test PRIVATE cxx_std_20)
-set_target_properties(mfq-metal-grouped-linear-test PROPERTIES
-    BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib"
-)
-add_test(
-    NAME mfq-metal-grouped-linear-test
-    COMMAND mfq-metal-grouped-linear-test
-)
-
-endif()
 
 add_executable(mfq-metal-deepseek-v4-hc-test
     ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_deepseek_v4_hc_test.cpp
@@ -1155,26 +972,6 @@ set_target_properties(mfq-metal-deepseek-v41-fusions-test PROPERTIES
 )
 add_test(NAME mfq-metal-deepseek-v41-fusions-test COMMAND mfq-metal-deepseek-v41-fusions-test)
 
-if(TYLOINFER_ENABLE_MFQ_COMPAT)
-add_executable(mfq-metal-deepseek-v4-model-test
-    ${PROJECT_SOURCE_DIR}/backends/metal/tests/deepseek_v4_model_test.cpp
-)
-target_link_libraries(
-    mfq-metal-deepseek-v4-model-test PRIVATE
-    mfq-metal-runtime
-)
-target_compile_features(
-    mfq-metal-deepseek-v4-model-test PRIVATE cxx_std_20)
-set_target_properties(
-    mfq-metal-deepseek-v4-model-test PROPERTIES
-    BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib"
-)
-add_test(
-    NAME mfq-metal-deepseek-v4-model-test
-    COMMAND mfq-metal-deepseek-v4-model-test
-)
-
-endif()
 
 add_executable(mfq-metal-hf-safetensors-store-test
     ${PROJECT_SOURCE_DIR}/backends/metal/storage/hf_safetensors_store.cpp
@@ -1208,46 +1005,9 @@ add_test(
     COMMAND mfq-metal-quantized-row-store-test
 )
 
-if(TYLOINFER_ENABLE_MFQ_COMPAT)
-add_executable(mfq-metal-ssd-expert-arena-test
-    ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_ssd_expert_arena_test.cpp
-)
-target_link_libraries(
-    mfq-metal-ssd-expert-arena-test PRIVATE
-    mfq-metal-runtime
-)
-target_compile_features(
-    mfq-metal-ssd-expert-arena-test PRIVATE cxx_std_20)
-set_target_properties(
-    mfq-metal-ssd-expert-arena-test PROPERTIES
-    BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib"
-)
-add_test(
-    NAME mfq-metal-ssd-expert-arena-test
-    COMMAND mfq-metal-ssd-expert-arena-test
-)
 
-endif()
 
-if(TYLOINFER_ENABLE_MFQ_COMPAT)
-add_executable(mfq-metal-ssd-expert-real-smoke
-    ${PROJECT_SOURCE_DIR}/backends/metal/tools/ssd_expert_real_smoke.cpp
-)
-target_link_libraries(
-    mfq-metal-ssd-expert-real-smoke PRIVATE
-    mfq-metal-runtime mfq-mlx
-)
-target_include_directories(mfq-metal-ssd-expert-real-smoke PRIVATE ${TYLOINFER_METAL_INCLUDE_DIRS})
-target_compile_definitions(mfq-metal-ssd-expert-real-smoke PRIVATE
-    TYLOINFER_ENABLE_MFQ_COMPAT=$<BOOL:${TYLOINFER_ENABLE_MFQ_COMPAT}>)
-target_compile_features(
-    mfq-metal-ssd-expert-real-smoke PRIVATE cxx_std_20)
-set_target_properties(
-    mfq-metal-ssd-expert-real-smoke PROPERTIES
-    BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib"
-)
 
-endif()
 
 add_executable(mfq-metal-ssd-hf-model-smoke
     ${PROJECT_SOURCE_DIR}/backends/metal/tools/ssd_hf_model_smoke.cpp
@@ -1257,8 +1017,6 @@ target_link_libraries(
     mfq-metal-runtime mfq-mlx
 )
 target_include_directories(mfq-metal-ssd-hf-model-smoke PRIVATE ${TYLOINFER_METAL_INCLUDE_DIRS})
-target_compile_definitions(mfq-metal-ssd-hf-model-smoke PRIVATE
-    TYLOINFER_ENABLE_MFQ_COMPAT=$<BOOL:${TYLOINFER_ENABLE_MFQ_COMPAT}>)
 target_compile_features(
     mfq-metal-ssd-hf-model-smoke PRIVATE cxx_std_20)
 set_target_properties(
@@ -1274,8 +1032,6 @@ target_link_libraries(
     mfq-metal-runtime mfq-mlx
 )
 target_include_directories(mfq-metal-ssd-hf-prefill-smoke PRIVATE ${TYLOINFER_METAL_INCLUDE_DIRS})
-target_compile_definitions(mfq-metal-ssd-hf-prefill-smoke PRIVATE
-    TYLOINFER_ENABLE_MFQ_COMPAT=$<BOOL:${TYLOINFER_ENABLE_MFQ_COMPAT}>)
 target_compile_features(
     mfq-metal-ssd-hf-prefill-smoke PRIVATE cxx_std_20)
 set_target_properties(
@@ -1301,26 +1057,6 @@ add_test(
     COMMAND mfq-metal-deepseek-v4-attention-test
 )
 
-if(TYLOINFER_ENABLE_MFQ_COMPAT)
-add_executable(mfq-metal-deepseek-v4-causal-lm-test
-    ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_deepseek_v4_causal_lm_test.cpp
-)
-target_link_libraries(
-    mfq-metal-deepseek-v4-causal-lm-test PRIVATE
-    mfq-metal-runtime
-)
-target_compile_features(
-    mfq-metal-deepseek-v4-causal-lm-test PRIVATE cxx_std_20)
-set_target_properties(
-    mfq-metal-deepseek-v4-causal-lm-test PROPERTIES
-    BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib"
-)
-add_test(
-    NAME mfq-metal-deepseek-v4-causal-lm-test
-    COMMAND mfq-metal-deepseek-v4-causal-lm-test
-)
-
-endif()
 
 add_executable(mfq-metal-deepseek-v4-sparse-test
     ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_deepseek_v4_sparse_test.cpp
@@ -1340,26 +1076,6 @@ add_test(
     COMMAND mfq-metal-deepseek-v4-sparse-test
 )
 
-if(TYLOINFER_ENABLE_MFQ_COMPAT)
-add_executable(mfq-metal-deepseek-v4-moe-test
-    ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_deepseek_v4_moe_test.cpp
-)
-target_link_libraries(
-    mfq-metal-deepseek-v4-moe-test PRIVATE
-    mfq-metal-runtime
-)
-target_compile_features(
-    mfq-metal-deepseek-v4-moe-test PRIVATE cxx_std_20)
-set_target_properties(
-    mfq-metal-deepseek-v4-moe-test PROPERTIES
-    BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib"
-)
-add_test(
-    NAME mfq-metal-deepseek-v4-moe-test
-    COMMAND mfq-metal-deepseek-v4-moe-test
-)
-
-endif()
 
 add_executable(mfq-metal-mtp-test ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_mtp_test.cpp)
 target_link_libraries(mfq-metal-mtp-test PRIVATE mfq-metal-runtime)
@@ -1374,26 +1090,6 @@ target_link_libraries(mfq-mtp-lora-sessions-test PRIVATE mfq-metal-runtime)
 target_compile_features(mfq-mtp-lora-sessions-test PRIVATE cxx_std_20)
 add_test(NAME mfq-mtp-lora-sessions-test COMMAND mfq-mtp-lora-sessions-test)
 
-if(TYLOINFER_ENABLE_MFQ_COMPAT)
-add_executable(mfq-metal-deepseek-v4-dspark-test
-    ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_deepseek_v4_dspark_test.cpp
-)
-target_link_libraries(
-    mfq-metal-deepseek-v4-dspark-test PRIVATE
-    mfq-metal-runtime
-)
-target_compile_features(
-    mfq-metal-deepseek-v4-dspark-test PRIVATE cxx_std_20)
-set_target_properties(
-    mfq-metal-deepseek-v4-dspark-test PROPERTIES
-    BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib"
-)
-add_test(
-    NAME mfq-metal-deepseek-v4-dspark-test
-    COMMAND mfq-metal-deepseek-v4-dspark-test
-)
-
-endif()
 
 add_executable(mfq-metal-deepseek-v4-vision-test
     ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_deepseek_v4_vision_test.cpp
@@ -1422,10 +1118,6 @@ set_target_properties(mfq-metal-deepseek-v41-vision-test PROPERTIES
     BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib"
 )
 add_test(NAME mfq-metal-deepseek-v41-vision-test COMMAND mfq-metal-deepseek-v41-vision-test)
-if(TYLOINFER_ENABLE_MFQ_COMPAT)
-    add_test(NAME mfq-metal-deepseek-v41-vision-routing-test COMMAND mfq-metal-moe-test --test-v41-vision-routing)
-    add_test(NAME mfq-metal-deepseek-v41-prefix-test COMMAND mfq-metal-moe-test --test-v41-prefix)
-endif()
 
 add_executable(mfq-metal-moe-ops-test
     ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_moe_ops_test.cpp
@@ -1443,83 +1135,9 @@ add_test(
     COMMAND mfq-metal-moe-ops-test
 )
 
-if(TYLOINFER_ENABLE_MFQ_COMPAT)
-add_executable(mfq-metal-moe-test
-    ${PROJECT_SOURCE_DIR}/backends/metal/runtime/mlx_paged_session_codec.cpp
-    ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_moe_test.cpp
-)
-target_link_libraries(mfq-metal-moe-test PRIVATE
-    mfq-metal-runtime
-)
-target_compile_features(
-    mfq-metal-moe-test PRIVATE cxx_std_20)
-set_target_properties(mfq-metal-moe-test PROPERTIES
-    BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib"
-)
-add_test(
-    NAME mfq-metal-moe-test
-    COMMAND mfq-metal-moe-test
-)
-add_test(NAME mfq-metal-moe-compat-test COMMAND mfq-metal-moe-test --test-compat)
-add_test(NAME mfq-metal-moe-portable-test COMMAND mfq-metal-moe-test)
-set_tests_properties(mfq-metal-moe-portable-test PROPERTIES ENVIRONMENT "TYLOINFER_METAL_DISABLE_NAX=1")
-add_test(NAME mfq-metal-moe-prepare-test COMMAND mfq-metal-moe-test --test-prepare)
-add_test(NAME mfq-metal-model-prepare-test COMMAND mfq-metal-moe-test --test-model-prepare)
-option(TYLOINFER_TEST_ANE "Run private ANE hardware tests" OFF)
-if(TYLOINFER_TEST_ANE)
-    add_test(NAME mfq-ane-test COMMAND mfq-ane-test)
-    add_test(NAME mfq-metal-ane-autograd-test COMMAND mfq-metal-moe-test --test-ane-autograd)
-    add_test(NAME mfq-metal-mtp-ttt-test COMMAND mfq-metal-moe-test --test-mtp-ttt)
-endif()
 
-endif()
 
-if(TYLOINFER_ENABLE_MFQ_COMPAT)
-add_executable(mfq-metal-vq-test
-    ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_vq_test.cpp
-)
-target_link_libraries(mfq-metal-vq-test PRIVATE
-    mfq-metal-runtime
-)
-target_compile_features(
-    mfq-metal-vq-test PRIVATE cxx_std_20)
-set_target_properties(mfq-metal-vq-test PROPERTIES
-    BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib"
-)
-add_test(
-    NAME mfq-metal-vq-test
-    COMMAND mfq-metal-vq-test
-)
 
-endif()
-
-if(TYLOINFER_ENABLE_MFQ_COMPAT)
-add_executable(mfq-metal-tensor-test
-    ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_tensor_test.cpp
-)
-target_link_libraries(mfq-metal-tensor-test PRIVATE
-    mfq-metal-runtime
-)
-target_compile_features(mfq-metal-tensor-test PRIVATE cxx_std_20)
-set_target_properties(mfq-metal-tensor-test PROPERTIES
-    BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib"
-)
-add_test(NAME mfq-metal-tensor-test COMMAND mfq-metal-tensor-test)
-
-endif()
-
-if(TYLOINFER_ENABLE_MFQ_COMPAT)
-add_executable(mfq-metal-dynamic-geometry-test
-    ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_dynamic_geometry_test.cpp
-)
-target_link_libraries(mfq-metal-dynamic-geometry-test PRIVATE mfq-metal-runtime)
-target_compile_features(mfq-metal-dynamic-geometry-test PRIVATE cxx_std_20)
-set_target_properties(mfq-metal-dynamic-geometry-test PROPERTIES
-    BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib"
-)
-add_test(NAME mfq-metal-dynamic-geometry-test COMMAND mfq-metal-dynamic-geometry-test)
-
-endif()
 
 add_executable(mfq-metal-transformer-test
     ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_transformer_test.cpp
@@ -1567,24 +1185,6 @@ add_test(
     COMMAND mfq-metal-linear-attention-test
 )
 
-if(TYLOINFER_ENABLE_MFQ_COMPAT)
-add_executable(mfq-metal-qwen35-config-test
-    ${PROJECT_SOURCE_DIR}/backends/metal/tests/qwen35_config_test.cpp
-)
-target_link_libraries(mfq-metal-qwen35-config-test PRIVATE
-    mfq-metal-runtime
-)
-target_compile_features(
-    mfq-metal-qwen35-config-test PRIVATE cxx_std_20)
-set_target_properties(mfq-metal-qwen35-config-test PROPERTIES
-    BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib"
-)
-add_test(
-    NAME mfq-metal-qwen35-config-test
-    COMMAND mfq-metal-qwen35-config-test
-)
-
-endif()
 
 add_executable(mfq-metal-qwen4-config-test
     ${PROJECT_SOURCE_DIR}/backends/metal/tests/qwen4_config_test.cpp

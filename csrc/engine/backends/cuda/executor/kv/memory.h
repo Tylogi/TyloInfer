@@ -12,11 +12,15 @@
 #include <utility>
 #include <vector>
 
-namespace tyloi::engine { class Budget; }
+namespace tyloi::engine { class Budget; struct KvLoadOptions; }
 namespace tyloi::ops { struct KvGatherWorkspace; }
+namespace tyloi::state { struct KvPrecisionPolicy; }
 namespace tyloi::cuda {
 
-engine::KvOptions kv_memory_options();
+engine::KvOptions kv_memory_options(const state::KvPrecisionPolicy* precision = nullptr);
+void configure_qsa_kv_memory(engine::KvOptions&, const engine::KvLoadOptions&,
+    bool supported_layout, bool packed_kv);
+std::string qsa_session_key(const engine::KvOptions&);
 class QsaTqCache;
 class QsaRamCache;
 struct QsaSharedRamStageCache;

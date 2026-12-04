@@ -3,6 +3,7 @@
 #include "engine/models/session/snapshot.h"
 #include "engine/models/deepseek_v41/snapshot.h"
 #include "engine/models/session/state.h"
+#include "engine/weights/cache/workspace.h"
 
 #include <algorithm>
 #include <array>
@@ -133,6 +134,7 @@ void State::reset(std::int64_t next_batch) {
 }
 
 void State::allocate() {
+    const weights::Resident resident;
     for (auto& block : model_.blocks) block->reset(*shared, batch);
 }
 

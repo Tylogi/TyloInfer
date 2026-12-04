@@ -28,6 +28,7 @@
 #include "engine/backends/cuda/ops/vision/attention.h"
 #include "engine/backends/cuda/ops/ffn/dense.h"
 #include "engine/backends/cuda/ops/ffn/experts/routed.h"
+#include "engine/backends/cuda/ops/ffn/experts/prefill.h"
 #include "engine/backends/cuda/ops/ffn/residual.h"
 #include "engine/backends/cuda/ops/projection/projection.h"
 #include "engine/backends/cuda/ops/projection/tq/tensor.h"
@@ -388,7 +389,7 @@ RoutedExperts Ffn::routed(const Tensor& input_tensor, const Tensor& weights_tens
     const bool tq_routed = bool(b.tq.gate || b.tq.up || b.tq.down);
     if ((b.ungated && spec.swiglu_limit != 0) ||
         (spec.activation == MlpActivation::gelu_gated &&
-         (tq_routed || b.sharded || (!dense_routed && !b.ggml))))
+         (tq_routed || b.sharded || (!dense_routed && !b.indexed_images))))
         throw std::invalid_argument("unsupported routed expert activation or clamp");
     if (gate.dim() != 3 || up.dim() != 3 || down.dim() != 3 ||
         gate.size(0) <= 0 || gate.size(0) != up.size(0) || gate.size(0) != down.size(0) ||
@@ -406,14 +407,16 @@ RoutedExperts Ffn::routed(const Tensor& input_tensor, const Tensor& weights_tens
     auto& stats = executor.routes();
     const auto& options = executor.options().ffn;
     const auto& projection = executor.options().projection;
-    if (b.ggml && !b.route.prefill && !b.ungated) {
+    if ((b.indexed_images || b.ungated) && !b.route.prefill) {
         auto pairs = routed_graph_pairs(gate_bank, down, ids, x,
             [&](const DenseTensor& left, const DenseTensor& right) {
                 const auto width = down.size(2);
-                if (right.defined()) return cuda::expert_activation(spec.activation, left, right, spec.swiglu_limit);
+                if (b.ungated) return cuda::expert_activation(spec.activation, {}, left, 0, cuda::SwiGluExpression::sigmoid_product);
+                if (right.defined()) return cuda::expert_activation(spec.activation, left, right, spec.swiglu_limit, cuda::SwiGluExpression::sigmoid_product);
                 return cuda::expert_activation(spec.activation, left.narrow(-1, 0, width),
-                    left.narrow(-1, width, width), spec.swiglu_limit);
-            }, static_cast<int>(b.route.row_offset), static_cast<int>(b.route.row_total));
+                    left.narrow(-1, width, width), spec.swiglu_limit, cuda::SwiGluExpression::sigmoid_product);
+            }, static_cast<int>(b.route.row_offset), static_cast<int>(b.route.row_total), 0, 1, {}, true,
+            cuda::HostExpertActivation{spec.activation, spec.swiglu_limit, cuda::SwiGluExpression::sigmoid_product});
         if (pairs.defined()) {
             stats.record(spec.layer, ids, weights, pairs, static_cast<int>(gate.size(0)));
             b.retire();
@@ -429,13 +432,15 @@ RoutedExperts Ffn::routed(const Tensor& input_tensor, const Tensor& weights_tens
             throw std::runtime_error("TQ routed FFN requires matching Gate, Up and Down projections");
         if (b.ungated) {
             auto up_value = profiler.measure("moe.tq_up", [&] {
-                return tq_ops::routed_projection(*b.tq.up, routed_input, ids);
+                return b.indexed_rows ? project.run(up, routed_input, *b.indexed_rows)
+                                      : project.run(up, routed_input, ids);
             });
             auto hidden = profiler.measure("moe.tq_activation", [&] {
-                return cuda::expert_activation(spec.activation, {}, std::move(up_value), 0);
+                return cuda::expert_activation(spec.activation, {}, std::move(up_value), 0, cuda::SwiGluExpression::sigmoid_product);
             });
             auto pairs = profiler.measure("moe.tq_down", [&] {
-                return tq_ops::routed_projection(*b.tq.down, hidden, ids);
+                return b.indexed_rows ? project.run(down, hidden, *b.indexed_rows)
+                                      : project.run(down, hidden, ids);
             });
             result = profiler.measure("moe.tq_reduce", [&] {
                 return moe_weighted_reduce_cuda(pairs, weights);
@@ -444,22 +449,27 @@ RoutedExperts Ffn::routed(const Tensor& input_tensor, const Tensor& weights_tens
             result = profiler.measure("moe.tq", [&] {
                 return project.run(b.tq, routed_input, ids, weights,
                                    static_cast<float>(spec.swiglu_limit),
-                                   b.route.row_offset, b.route.row_total, mode.batch_serial, b.route.prefill);
+                                   b.route.row_offset, b.route.row_total, mode.batch_serial, b.route.prefill,
+                                   b.route_readback.get());
             });
         }
         reduced = true;
-    } else if (dense_routed || b.ggml) {
-        if (!b.ggml && (!b.dense_down || (b.ungated && !b.dense_up) ||
+    } else if (dense_routed || b.indexed_images) {
+        if (!b.indexed_images && (!b.dense_down || (b.ungated && !b.dense_up) ||
             (!b.ungated && !b.dense_gate && !b.dense_gate_up)))
             throw std::runtime_error("dense routed MoE requires compatible Gate, Up and Down banks");
-        const auto& rows = b.ggml_rows;
+        const auto& rows = b.indexed_rows;
         DenseTensor pairs;
-        if (rows && rows->tokens > 32 && b.split && spec.activation == MlpActivation::silu_gated &&
-                !mode.batch_serial) {
-            pairs = profiler.measure("moe.gguf_prefill", [&] {
-                return cuda::gguf::project_prefill_moe(*gate.representation<GgmlExpertBank>(),
-                    *up.representation<GgmlExpertBank>(), *down.representation<GgmlExpertBank>(),
-                    *rows, x, spec.swiglu_limit);
+        if (rows && rows->tokens > 32 && !b.ungated && !mode.batch_serial) {
+            pairs = profiler.measure("moe.prefill", [&] {
+                return cuda::project_prefill_experts(gate_bank, down, *rows, x,
+                    [&](const DenseTensor& left, const DenseTensor& right) {
+                        const auto width = down.size(2);
+                        return cuda::expert_activation(spec.activation,
+                            right.defined() ? left : left.narrow(-1, 0, width),
+                            right.defined() ? right : left.narrow(-1, width, width), spec.swiglu_limit, cuda::SwiGluExpression::sigmoid_product);
+                    }, spec.activation == MlpActivation::silu_gated
+                        ? std::optional<double>{spec.swiglu_limit} : std::nullopt);
             });
         }
         if (!pairs.defined()) {
@@ -484,7 +494,7 @@ RoutedExperts Ffn::routed(const Tensor& input_tensor, const Tensor& weights_tens
             if (b.split)
                 gate_value = profiler.measure(rows ? "moe.gguf_gate" : "moe.dense_gate", [&] { return selected(gate, x); });
             auto hidden = profiler.measure(rows ? "moe.gguf_activation" : "moe.dense_activation", [&] {
-                return cuda::expert_activation(spec.activation, std::move(gate_value), std::move(up_value), spec.swiglu_limit);
+                return cuda::expert_activation(spec.activation, std::move(gate_value), std::move(up_value), spec.swiglu_limit, cuda::SwiGluExpression::sigmoid_product);
             });
             pairs = profiler.measure(rows ? "moe.gguf_down" : "moe.dense_down", [&] { return selected(down, hidden); });
         }
@@ -493,144 +503,7 @@ RoutedExperts Ffn::routed(const Tensor& input_tensor, const Tensor& weights_tens
                      static_cast<int>(gate.size(0)));
         reduced = true;
     }
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    else if (b.sharded) {
-        auto& collectives = executor.collectives();
-        const auto& first = b.ungated ? b.up : b.gate_up;
-        if (!first)
-            throw std::runtime_error("sharded routed expert bank is missing");
-        const size_t count = first->shards.size();
-        std::vector<DenseTensor> partials(count), down_partials;
-        const bool energy = stats.energy();
-        if (energy) down_partials.resize(count);
-        result = profiler.measure("moe.sharded_experts", [&] {
-            for (size_t pos = 0; pos < count; ++pos) {
-                const auto index = ::parallel_index(projection.peer_first, pos, count);
-                const auto& gs = first->shards[index];
-                const auto& ds = b.down->shards[index];
-                MfqCudaGuard guard(gs.device);
-                auto local_x = collectives.copy(routed_input, gs.device);
-                auto local_weights = collectives.copy(weights, gs.device);
-                const auto& route = ::moe_route_to_device(collectives, b.route, gs.device);
-                DenseTensor pairs;
-                if (b.ungated) {
-                    auto up_value = project.run(*gs.weight, local_x, route);
-                    auto hidden = ::relu_squared_cuda(up_value);
-                    pairs = project.run(*ds.weight, hidden, route);
-                } else if (spec.swiglu_limit <= 0 && !mode.materialized && cuda::supports_projection_glu_epilogue(*gs.weight)) {
-                    auto hidden = project.glu(*gs.weight, local_x, route, false);
-                    pairs = project.run(*ds.weight, hidden, route);
-                } else {
-                    auto gu = project.run(*gs.weight, local_x, route);
-                    const bool fusion = !mode.materialized && options.swiglu_fusion &&
-                        (gu.size(0) == 1 || (gu.size(0) <= 4 && options.small_heterogeneous));
-                    if (fusion && spec.swiglu_limit <= 0)
-                        pairs = project.gated(*ds.weight, gu, route, false);
-                    else if (fusion && cuda::supports_clamped_swiglu(*ds.weight))
-                        pairs = project.clamped(*ds.weight, gu, route, spec.swiglu_limit);
-                    else {
-                        DenseTensor hidden;
-                        if (spec.swiglu_limit <= 0) hidden = moe_swiglu_split_cuda(gu);
-                        else {
-                            const auto width = gu.size(-1) / 2;
-                            auto g = cuda::clamp_max(gu.narrow(-1, 0, width).to(kFloat32), spec.swiglu_limit);
-                            auto u = cuda::clamp(gu.narrow(-1, width, width).to(kFloat32), -spec.swiglu_limit, spec.swiglu_limit);
-                            hidden = (cuda::silu(g) * u).to(kFloat16).contiguous();
-                        }
-                        pairs = project.run(*ds.weight, hidden, route);
-                    }
-                }
-                if (energy) down_partials[index] = pairs;
-                partials[index] = moe_weighted_reduce_cuda(pairs, local_weights);
-            }
-            if (stats.enabled()) {
-                DenseTensor complete;
-                if (energy) complete = collectives.sum(std::move(down_partials), project.primary_device(), projection.reduce_to_primary, projection.fp16_reduce);
-                stats.record(spec.layer, b.route.ids, weights, complete, first->n_experts);
-            }
-            return collectives.sum(std::move(partials), project.primary_device(), projection.reduce_to_primary, projection.fp16_reduce);
-        });
-        reduced = true;
-    } else {
-        // Local MFE keeps the cache, staging and fusion path for selected experts.
-        auto active_gate_up = b.gate_up, active_gate = b.gate, active_up = b.up;
-        DenseTensor gu, hidden;
-        if (b.split) {
-            if (b.cpu_gate) active_gate = b.stage(b.cpu_gate, "moe.cpu_offload_gate_h2d");
-            if (b.cpu_up) active_up = b.stage(b.cpu_up, "moe.cpu_offload_up_h2d");
-            gu = profiler.measure("moe.gate_up_split", [&] {
-                const bool reuse = mode.reuse_input && executor.mmq().mode == KlMmqMode::Default && x.size(0) <= 8 &&
-                    active_gate && active_up && cuda::can_reuse_activation_for(*active_gate, *active_up);
-                if (!active_gate)
-                    throw std::runtime_error("MFE input must be contiguous CUDA f16 with exact K");
-                auto g = project.run(*active_gate, x, b.route);
-                if (!b.bundle_prefetched && active_up) cuda::prefetch_experts(*active_up, b.route);
-                if (!active_up)
-                    throw std::runtime_error("MFE input must be contiguous CUDA f16 with exact K");
-                auto u = reuse ? project.run(*active_up, x, b.route, true) : project.run(*active_up, x, b.route);
-                return cuda::cat({g, u}, -1).contiguous();
-            });
-        } else if (b.ungated) {
-            if (b.cpu_up) active_up = b.stage(b.cpu_up, "moe.cpu_offload_up_h2d");
-            hidden = profiler.measure("moe.up_relu_squared", [&] {
-                if (!active_up)
-                    throw std::runtime_error("MFE input must be contiguous CUDA f16 with exact K");
-                return ::relu_squared_cuda(project.run(*active_up, x, b.route));
-            });
-        } else {
-            if (b.cpu_gate_up) active_gate_up = b.stage(b.cpu_gate_up, "moe.cpu_offload_gate_up_h2d");
-            if (spec.swiglu_limit <= 0 && !mode.materialized && active_gate_up && cuda::supports_projection_glu_epilogue(*active_gate_up))
-                hidden = profiler.measure("moe.gate_up_swiglu", [&] { return project.glu(*active_gate_up, x, b.route, false); });
-            else
-                gu = profiler.measure("moe.gate_up", [&] {
-                    if (!active_gate_up)
-                        throw std::runtime_error("MFE input must be contiguous CUDA f16 with exact K");
-                    return project.run(*active_gate_up, x, b.route);
-                });
-        }
-        active_gate_up.reset(); active_gate.reset(); active_up.reset();
-        if (!b.bundle_prefetched && b.down) cuda::prefetch_experts(*b.down, b.route);
-        auto active_down = b.down;
-        if (b.cpu_down) active_down = b.stage(b.cpu_down, "moe.cpu_offload_down_h2d");
-        if (hidden.defined()) {
-            result = profiler.measure("moe.down", [&] {
-                if (!active_down)
-                    throw std::runtime_error("MFE input must be contiguous CUDA f16 with exact K");
-                return project.run(*active_down, hidden, b.route);
-            });
-        } else {
-            const bool fusion = !mode.materialized && options.swiglu_fusion &&
-                (gu.size(0) == 1 || (gu.size(0) <= 4 && options.small_heterogeneous));
-            if (fusion && spec.swiglu_limit <= 0)
-                result = profiler.measure("moe.swiglu_down", [&] {
-                    if (!active_down)
-                        throw std::runtime_error("fused MFE GLU input has an unsupported layout");
-                    return project.gated(*active_down, gu, b.route, false);
-                });
-            else if (fusion && active_down && cuda::supports_clamped_swiglu(*active_down))
-                result = profiler.measure("moe.swiglu_down", [&] { return project.clamped(*active_down, gu, b.route, spec.swiglu_limit); });
-            else {
-                hidden = profiler.measure("moe.swiglu", [&] {
-                    if (spec.swiglu_limit <= 0) return moe_swiglu_split_cuda(gu);
-                    const auto width = gu.size(-1) / 2;
-                    auto g = cuda::clamp_max(gu.slice(-1, 0, width).to(kFloat32), spec.swiglu_limit);
-                    auto u = cuda::clamp(gu.slice(-1, width, 2 * width).to(kFloat32), -spec.swiglu_limit, spec.swiglu_limit);
-                    return (cuda::silu(g) * u).to(kFloat16).contiguous();
-                });
-                result = profiler.measure("moe.down", [&] {
-                    if (!active_down)
-                        throw std::runtime_error("MFE input must be contiguous CUDA f16 with exact K");
-                    return project.run(*active_down, hidden, b.route);
-                });
-            }
-        }
-        stats.record(spec.layer, ids, weights, result,
-                     b.split ? b.gate->n_experts : (b.ungated ? b.up->n_experts : b.gate_up->n_experts));
-        active_down.reset();
-    }
-#else
-    else throw std::runtime_error("Legacy MFQ inference requires a compatibility build");
-#endif
+    else throw std::runtime_error("Legacy MFQ tensor formats are no longer supported");
     b.retire();
     return {owner(std::move(result)), reduced};
 }
@@ -1009,7 +882,7 @@ std::optional<LinearDecode> linear_decode(const Tensor& qkv, const Tensor& gate,
     auto result = verify
         ? gdn_verify_window_cuda(x, z, a, b, conv, state, weight, dt, log, scale,
               nk, nv, eps, eps, true, false, transposed, tiled, quantized, position_major,
-              independent ? dense(addresses) : DenseTensor{}, true)
+              independent ? dense(addresses) : DenseTensor{}, independent)
         : gdn_decode_core_cuda(x, z, a, b, conv, state, weight, dt, log, scale,
               nk, nv, width, eps, eps, true, false, transposed, workspace, true,
               independent ? dense(addresses) : DenseTensor{}, tiled, quantized);
@@ -1025,7 +898,8 @@ std::optional<LinearDecode> linear_decode(const Tensor& qkv, const Tensor& gate,
             std::fprintf(stderr, "native_gdn_independent_decode actual_match=1 rows=%lld tokens=%lld tiles=%d\n",
                 static_cast<long long>(batch), static_cast<long long>(tokens), tiles);
     }
-    return LinearDecode{std::move(output), verify ? owner(std::move(result[3])) : Tensor{}};
+    return LinearDecode{std::move(output), verify ? owner(std::move(result[3])) : Tensor{},
+        verify && !independent ? owner(std::move(result[2])) : Tensor{}};
 }
 
 void linear_replay(Tensor& convolution, Tensor& recurrent, const Tensor& qkv,
@@ -1049,7 +923,7 @@ static cuda::gguf::GgufPrefillProduct prefill_product(const Tensor& weight, cons
             return cuda::gguf::gguf_prefill_product(*ggml, input, input_exponents);
         if (const auto* tq = weight.representation<encoding::TqTensor>())
             return cuda::tq::prefill_product(*tq, input, input_exponents);
-        return cuda::mfq_prefill_product(weight, input, input_exponents);
+        return {};
     } catch (const MfqResourceExhausted&) {
         return {};
     }

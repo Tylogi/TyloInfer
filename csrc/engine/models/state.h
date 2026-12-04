@@ -3,10 +3,12 @@
 #include "engine/tensor/tensor.h"
 #include "engine/metrics.h"
 #include "engine/generation/sequence.h"
+#include "engine/generation/prefill/budget.h"
 
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -70,6 +72,7 @@ public:
     // Retire graphs owned by this request; externally owned graphs are retired by their owner.
     virtual void release_graphs() {}
     virtual std::vector<std::pair<tyloi::Device, std::size_t>> graph_exit_growth() const { return {}; }
+    virtual std::optional<std::size_t> verification_workspace_bytes(Device, std::int64_t) const { return std::nullopt; }
     virtual std::int64_t position() const noexcept = 0;
     virtual void advance(std::int64_t tokens) noexcept = 0;
     virtual void set_position_delta(std::int64_t delta) noexcept = 0;
@@ -79,6 +82,7 @@ public:
         const Input&, const ForwardOptions&) const {
         throw std::logic_error("state allocation planning is not implemented");
     }
+    virtual engine::PrefillWorkspaceBytes prefill_workspace_bytes(std::int64_t) const { return {}; }
     virtual void begin_speculative_suffix(std::int64_t) {
         throw std::logic_error("speculative suffix is not supported");
     }

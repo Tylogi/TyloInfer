@@ -6,10 +6,10 @@
 #include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/native/stream.h"
 #include "engine/backends/cuda/native/tensor/tensor.h"
+#include "engine/backends/cuda/native/weight_upload.h"
 #include "engine/io/file_range_reader.h"
 #include "engine/memory/host.h"
 #include "engine/tensor/encoding/ggml.h"
-#include "engine/weights/encoding/tq/tensor.h"
 #include "engine/weights/memory.h"
 #include "engine/weights/prefetch.h"
 
@@ -27,8 +27,6 @@ namespace tyloi::weights {
 namespace {
 
 Tensor replace_buffers(const Tensor& tensor, const std::vector<DenseTensor>& buffers) {
-    if (const auto* tq = tensor.representation<encoding::TqTensor>())
-        return std::make_shared<encoding::TqTensor>(buffers.at(0), tq->size(0), tq->size(1), tq->layout());
     if (const auto* ggml = tensor.representation<GgmlQuantizedTensor>(); ggml && (ggml->rotation || ggml->correction))
         throw std::invalid_argument("streamed GGML layers require self-contained weights");
     if (const auto* encoded = tensor.representation<EncodedTensor>())
@@ -45,7 +43,6 @@ DenseTensor view(const DenseTensor& arena, const DenseTensor& source, std::size_
 } // namespace
 
 struct LayerStream::Impl {
-    static constexpr std::size_t chunk = 4u << 20;
     struct Fragment {
         std::size_t offset;
         std::size_t bytes;
@@ -64,58 +61,40 @@ struct LayerStream::Impl {
         std::size_t layer = std::numeric_limits<std::size_t>::max();
         bool consumed = false;
     };
-    struct HostSlot {
-        DenseTensor bytes;
-        cuda::Event copied;
-        bool pending = false;
-    };
 
     Device device;
     cuda::Stream copy;
     std::map<std::filesystem::path, std::unique_ptr<FileRangeReader>> readers;
     std::vector<Layer> layers;
     std::array<Slot, 2> slots;
-    std::array<HostSlot, 2> host_slots;
+    cuda::WeightUploadStaging staging;
     std::size_t slot_count, maximum = 0, host = 0, file = 0;
     std::size_t pinned = 0;
     bool pack_host;
-    std::size_t next_host_slot = 0;
     Slot* active = nullptr;
     cuda::StreamHandle compute;
     std::future<void> prefetch;
 
     Impl(Device target, bool prefetch, bool pack_host)
-        : device(target), copy(target.index), slot_count(prefetch ? 2 : 1), pack_host(pack_host) {}
+        : device(target), copy(target.index), staging(target.index),
+          slot_count(prefetch ? 2 : 1), pack_host(pack_host) {}
 
     Slot& slot(std::size_t index) { return slots[index % slot_count]; }
-    void prepare_host_staging() {
-        if (host_slots.back().bytes.defined()) return;
-        const auto options = TensorOptions{}.device(kCPU).dtype(kUInt8).pinned_memory(true);
-        const auto bytes = static_cast<std::int64_t>(std::min(maximum, chunk));
-        for (auto& slot : host_slots) slot.bytes = cuda::empty({bytes}, options);
-    }
     void upload(Slot& target, const Fragment& fragment) {
+        auto* data = target.bytes.data_ptr<std::byte>() + fragment.offset;
         const auto* host = fragment.source.defined() ? fragment.source.data_ptr<std::byte>() : nullptr;
-        const bool pinned = host && fragment.source.is_pinned();
-        for (std::size_t offset = 0; offset < fragment.bytes; offset += chunk) {
-            const auto count = std::min(chunk, fragment.bytes - offset);
-            auto* staging = pinned ? nullptr : &host_slots[next_host_slot++ % host_slots.size()];
-            const void* data;
-            if (staging) {
-                // The copy event fences the last DMA read before the CPU fills the slot again.
-                if (staging->pending) staging->copied.synchronize();
-                auto* destination = staging->bytes.data_ptr<std::byte>();
+        if (host && fragment.source.is_pinned()) {
+            constexpr auto chunk = cuda::WeightUploadStaging::chunk_bytes;
+            for (std::size_t offset = 0; offset < fragment.bytes; offset += chunk) {
+                const auto count = std::min(chunk, fragment.bytes - offset);
+                TYLOINFER_NATIVE_CUDA_CHECK(cudaMemcpyAsync(
+                    data + offset, host + offset, count, cudaMemcpyHostToDevice, copy.get()));
+            }
+        } else {
+            staging.upload(data, fragment.bytes, copy.get(), [&](std::size_t offset, std::byte* destination, std::size_t count) {
                 if (fragment.reader) fragment.reader->read(fragment.file_offset + offset, destination, count);
                 else std::memcpy(destination, host + offset, count);
-                data = destination;
-            } else data = host + offset;
-            TYLOINFER_NATIVE_CUDA_CHECK(cudaMemcpyAsync(
-                static_cast<std::byte*>(target.bytes.data_ptr()) + fragment.offset + offset,
-                data, count, cudaMemcpyHostToDevice, copy.get()));
-            if (staging) {
-                staging->copied.record(copy.get());
-                staging->pending = true;
-            }
+            });
         }
     }
 
@@ -134,7 +113,7 @@ struct LayerStream::Impl {
 
     void look_ahead(std::size_t index) {
         if (slot_count != 2 || index >= layers.size() || slot(index).layer == index) return;
-        if (!host_slots.front().bytes.defined() || layers[index].packed.defined()) {
+        if (!staging.allocated_bytes() || layers[index].packed.defined()) {
             queue(index);
             return;
         }
@@ -160,6 +139,7 @@ LayerStream::~LayerStream() {
     try {
         if (impl_->prefetch.valid()) impl_->prefetch.wait();
         impl_->copy.synchronize();
+        impl_->staging.finish();
         if (impl_->active) TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamSynchronize(impl_->compute.stream()));
         for (auto& slot : impl_->slots)
             if (slot.consumed) slot.used.synchronize();
@@ -253,11 +233,11 @@ Tensor LayerStream::pack(std::size_t index, const Tensor& tensor, std::size_t& b
                         if (!reader) reader = std::make_unique<FileRangeReader>(range.path, model_file_read_mode());
                         if (range.offset > reader->size() || range.nbytes > reader->size() - range.offset)
                             throw std::out_of_range("streamed layer weight exceeds its file");
-                        impl_->prepare_host_staging();
+                        impl_->staging.prepare(impl_->maximum);
                         layer.fragments.push_back({offset, buffer->nbytes(), {}, reader.get(), range.offset});
                         impl_->file += buffer->nbytes();
                     } else {
-                        if (!buffer->is_pinned()) impl_->prepare_host_staging();
+                        if (!buffer->is_pinned()) impl_->staging.prepare(impl_->maximum);
                         layer.fragments.push_back({offset, buffer->nbytes(), *buffer});
                         observe_weight(*buffer);
                     }
@@ -276,7 +256,7 @@ void LayerStream::bind(const std::shared_ptr<LayerStream>& stream) {
     if (cuda::env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH"))
         std::fprintf(stderr, "native_layer_stream host_bytes=%zu file_bytes=%zu pinned_image_bytes=%zu staging_bytes=%zu device_bytes=%zu slots=%zu files=%zu\n",
             stream->host_bytes(), stream->file_bytes(), stream->impl_->pinned,
-            stream->impl_->host_slots.front().bytes.defined() ? 2 * std::min(stream->impl_->maximum, Impl::chunk) : 0,
+            stream->impl_->staging.allocated_bytes(),
             stream->device_bytes(), stream->impl_->slot_count, stream->impl_->readers.size());
 }
 

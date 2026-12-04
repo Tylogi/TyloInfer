@@ -34,7 +34,7 @@ namespace tyloi::cuda::deepseek_v4 {
 
 void load_layer(Layer& layer, const tyloi::weights::Loader& weights, const Config &c, int i,
                  const std::string &type, Collectives& collectives, int primary,
-                 const std::unordered_set<int>& offload, int64_t& host_bytes) {
+                 const std::unordered_set<int>& offload) {
     const auto &config = c;
     if (type != "deepseek_v4")
         throw std::runtime_error("invalid DeepSeek V4 layer type");
@@ -114,15 +114,6 @@ void load_layer(Layer& layer, const tyloi::weights::Loader& weights, const Confi
 
     const bool cpu_offload = offload.count(i) != 0;
     load_ffn(layer.ffn, weights, c, i, cpu_offload);
-    if (cpu_offload) {
-        int64_t gate_up_bytes = 0;
-        for (const auto& bank : layer.ffn.gate_up) gate_up_bytes += bank.backing_nbytes();
-        const int64_t down_bytes = layer.ffn.down.backing_nbytes();
-        host_bytes += gate_up_bytes + down_bytes;
-        std::cerr << "cpu_offload layer=" << i << " gate_up_bytes=" << gate_up_bytes
-                  << " down_bytes=" << down_bytes
-                  << " total_host_bytes=" << host_bytes << std::endl;
-    }
     const bool base_shapes =
         layer.attn_norm.numel() == c.hidden_size && layer.ffn_norm.numel() == c.hidden_size &&
         layer.q_a_norm.numel() == c.q_lora_rank && layer.kv_norm.numel() == c.head_dim &&
@@ -285,10 +276,9 @@ void load(std::unique_ptr<tyloi::models::CausalModel>& owner,
     validate_offload(model.config, options.cpu_offload_layers);
     if (options.expert_parallel && model.config.num_experts <= 0)
         throw std::invalid_argument("--expert-parallel requires a model with routed experts");
-    std::int64_t host_bytes = 0;
     auto& executor = tyloi::cuda::Executor::current();
     load(model, weights, placement, executor.collectives(), placement.primary_device(),
-         options.cpu_offload_layers, host_bytes, options.gpu_layers);
+         options.cpu_offload_layers, options.gpu_layers);
     if (options.optional_components)
         for (const auto& component : model.graph.components)
             if (component.kind != "text")
@@ -318,8 +308,7 @@ void load_deferred(Model& model, const tyloi::weights::Loader& weights,
 }
 
 void load(Model& model, const tyloi::weights::Loader& weights, LayerPlacementConfig& placement,
-          Collectives& collectives, int primary, const std::unordered_set<int>& offload,
-          int64_t& host_bytes, int gpu_layers) {
+          Collectives& collectives, int primary, const std::unordered_set<int>& offload, int gpu_layers) {
     load_deferred(model, weights, placement, gpu_layers);
     const auto& c = model.config;
     model.layers.reserve(static_cast<size_t>(c.num_hidden_layers));
@@ -329,7 +318,7 @@ void load(Model& model, const tyloi::weights::Loader& weights, LayerPlacementCon
         std::cerr << "loading layer " << index << ' ' << type << " CUDA" << std::endl;
         model.layers.emplace_back();
         load_layer(model.layers.back(), weights.for_layer(::tyloi::Device(::tyloi::kCUDA, device)), c, index, type,
-                   collectives, primary, offload, host_bytes);
+                   collectives, primary, offload);
     }
 }
 

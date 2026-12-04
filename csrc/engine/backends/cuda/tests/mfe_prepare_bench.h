@@ -1,6 +1,6 @@
 #pragma once
-#include "mfe_ffn_prepare.h"
-#include "kernels/moe/pipeline.h"
+#include "engine/backends/cuda/kernels/ffn/mfe/prepare.h"
+#include "engine/backends/cuda/kernels/moe/pipeline.h"
 
 static void benchmark_mfe_prepare(bool timings=true) {
     namespace tb=tyloi::cuda;

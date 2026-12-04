@@ -89,6 +89,7 @@ public:
     void reset(std::int64_t new_batch) override;
     void release_graphs() noexcept override;
     tyloi::engine::Metrics metrics() const override;
+    std::string session_cache_key() const override;
     std::int64_t position() const noexcept override { return cache_pos; }
     void advance(std::int64_t tokens) noexcept override { cache_pos += tokens; }
     void set_position_delta(std::int64_t delta) noexcept override { decode_position_delta = delta; }
@@ -99,7 +100,8 @@ public:
 #endif
     bool speculating() const noexcept override { return speculative_start >= 0; }
     std::int64_t confirmed_prefix() const noexcept override { return speculative_confirmed; }
-    std::int64_t rewind(std::int64_t accepted_suffix);
+    void finish_speculative(bool accept_all);
+    std::int64_t rewind(std::int64_t accepted_suffix, bool initial = false);
     void abort_speculative() noexcept;
     bool retains_partial_prefix(std::int64_t accepted) const noexcept override {
         return speculative_start >= 0 && accepted >= 0 &&

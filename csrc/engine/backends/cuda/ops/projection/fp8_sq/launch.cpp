@@ -1,5 +1,6 @@
 #include "backend.h"
 #include "engine/backends/cuda/kernels/projection/sq/fp8_raw.h"
+#include "engine/weights/encoding/sq/tensor.h"
 #include <stdexcept>
 #include <cuda_fp16.h>
 #include <algorithm>
@@ -32,7 +33,8 @@ void validate_metadata(
         throw std::runtime_error("FP8-SQ row metadata must be matching CUDA arrays");
     if (!(layout.outputs > 0 && layout.width > 0 &&
         layout.block_rows > 0 && layout.block_columns > 0 &&
-        layout.scale_rows == (layout.outputs + layout.block_rows - 1) /
+        layout.scale_row_offset >= 0 && layout.scale_row_offset < layout.block_rows &&
+        layout.scale_rows == (std::int64_t(layout.outputs) + layout.scale_row_offset + layout.block_rows - 1) /
             layout.block_rows &&
         layout.scale_columns == (layout.width + layout.block_columns - 1) /
             layout.block_columns &&
@@ -202,6 +204,29 @@ void routed_matmul(
     TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
+}
+::tyloi::DenseTensor fp8_sq_native_dequant_cuda(const tyloi::Fp8SqTensor& weight, bool fp32) {
+    auto layout = make_layout(weight.out, weight.neuron_len, weight.block_rows, weight.block_columns,
+        weight.scale_rows, weight.scale_columns, weight.scale_kind,
+        weight.palettes_offset, weight.symbols_offset, weight.scales_offset);
+    layout.scale_row_offset = static_cast<int>(weight.scale_row_offset);
+    if (weight.dtype == "MXFP8-SQ")
+        return dequant<true>(weight.blob, weight.row_q, weight.row_symbol_byte_offsets, layout, fp32);
+    if (weight.dtype == "FP8-128SQ")
+        return dequant<false>(weight.blob, weight.row_q, weight.row_symbol_byte_offsets, layout, fp32);
+    throw std::invalid_argument("invalid native FP8-SQ dtype");
+}
+
+::tyloi::DenseTensor fp8_sq_native_matmul_cuda(const tyloi::Fp8SqTensor& weight, ::tyloi::DenseTensor input) {
+    auto layout = make_layout(weight.out, weight.neuron_len, weight.block_rows, weight.block_columns,
+        weight.scale_rows, weight.scale_columns, weight.scale_kind,
+        weight.palettes_offset, weight.symbols_offset, weight.scales_offset);
+    layout.scale_row_offset = static_cast<int>(weight.scale_row_offset);
+    if (weight.dtype == "MXFP8-SQ")
+        return matmul<true>(weight.blob, weight.row_q, weight.row_symbol_byte_offsets, std::move(input), layout);
+    if (weight.dtype == "FP8-128SQ")
+        return matmul<false>(weight.blob, weight.row_q, weight.row_symbol_byte_offsets, std::move(input), layout);
+    throw std::invalid_argument("invalid native FP8-SQ dtype");
 }
 ::tyloi::DenseTensor mxfp8_sq_dequant_cuda(
         ::tyloi::DenseTensor blob,

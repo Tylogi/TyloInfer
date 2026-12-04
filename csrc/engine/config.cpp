@@ -21,19 +21,20 @@ const char* environment_value(const char* name) {
 #endif
 }
 
+state::KvPrecisionPolicy kv_precision_policy(std::optional<double> key_bits,
+        std::optional<double> value_bits) {
+    const auto* dtype = environment_value("TYLOINFER_KV_DTYPE");
+    const auto* bits = environment_value("TYLOINFER_KV_TURBOQUANT_BITS");
+    return state::parse_kv_precision(dtype ? dtype : "", bits ? bits : "", key_bits, value_bits);
+}
+
 state::KvQuantization kv_quantization() {
-    const char* text = environment_value("TYLOINFER_KV_TURBOQUANT_BITS");
-    if (!text || !*text) return {};
-    std::size_t consumed = 0;
-    const double bits = std::stod(text, &consumed);
-    if (consumed != std::string(text).size() || !state::kv_bits_valid(bits))
-        throw std::invalid_argument("invalid TurboQuant KV bit width");
-    return {bits};
+    const auto policy = kv_precision_policy();
+    return {policy.turboquant_bits.value_or(0)};
 }
 
 std::string kv_quantization_tag() {
-    const auto settings = kv_quantization();
-    return settings.enabled() ? "-tq-v1-k" + std::to_string(settings.key_bits()) + "v" + std::to_string(settings.value_bits()) : "";
+    return state::kv_quantization_key(kv_quantization());
 }
 
 std::uint64_t environment_uint64(

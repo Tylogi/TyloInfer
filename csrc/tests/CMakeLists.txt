@@ -23,6 +23,16 @@ target_include_directories(tyloinfer-benchmark-validation-test PRIVATE
 target_compile_features(tyloinfer-benchmark-validation-test PRIVATE cxx_std_17)
 add_test(NAME tyloinfer-benchmark-validation-test COMMAND tyloinfer-benchmark-validation-test)
 
+add_executable(tyloinfer-pageable-storage-pool-test pageable_storage_pool_test.cpp)
+target_link_libraries(tyloinfer-pageable-storage-pool-test PRIVATE mfq-host-memory Threads::Threads)
+target_compile_features(tyloinfer-pageable-storage-pool-test PRIVATE cxx_std_17)
+add_test(NAME tyloinfer-pageable-storage-pool-test COMMAND tyloinfer-pageable-storage-pool-test)
+set_tests_properties(tyloinfer-pageable-storage-pool-test PROPERTIES TIMEOUT 30)
+
+add_executable(tyloinfer-kv-precision-test kv_precision_test.cpp)
+target_compile_features(tyloinfer-kv-precision-test PRIVATE cxx_std_20)
+add_test(NAME tyloinfer-kv-precision-test COMMAND tyloinfer-kv-precision-test)
+
 add_executable(tyloinfer-cuda-tensor-view-test
     ${PROJECT_SOURCE_DIR}/engine/backends/cuda/tests/mfq_cuda_tensor_view_test.cpp
 )
@@ -76,6 +86,8 @@ function(tyloinfer_add_core_test target source)
 endfunction()
 
 tyloinfer_add_core_test(tyloinfer-tq-rows-test tq_rows_test.cpp)
+tyloinfer_add_core_test(tyloinfer-packed-tq-cpu-test packed_tq_cpu_test.cpp)
+target_link_libraries(tyloinfer-packed-tq-cpu-test PRIVATE mfq-cpu-ops mfq-ggml)
 tyloinfer_add_core_test(tyloinfer-qsa-precision-policy-test qsa_precision_policy_test.cpp)
 tyloinfer_add_core_test(tyloinfer-qsa-ram-policy-test qsa_ram_policy_test.cpp)
 tyloinfer_add_core_test(tyloinfer-qsa-ram-codec-test qsa_ram_codec_test.cpp)
@@ -125,6 +137,10 @@ endif()
 
 tyloinfer_add_core_test(tyloinfer-model-graph-test model_graph_test.cpp)
 tyloinfer_add_core_test(tyloinfer-model-source-test model_source_test.cpp)
+add_executable(tyloinfer-owned-source-test owned_source_test.cpp)
+target_link_libraries(tyloinfer-owned-source-test PRIVATE mfq-weight-source Threads::Threads)
+target_compile_features(tyloinfer-owned-source-test PRIVATE cxx_std_17)
+add_test(NAME tyloinfer-owned-source-test COMMAND tyloinfer-owned-source-test ${CMAKE_CURRENT_BINARY_DIR})
 add_executable(tyloinfer-mlx-affine-source-test mlx_affine_model_source_test.cpp)
 target_include_directories(tyloinfer-mlx-affine-source-test PRIVATE ${PROJECT_SOURCE_DIR})
 target_link_libraries(tyloinfer-mlx-affine-source-test PRIVATE mfq-model-source mfq-json)
@@ -139,9 +155,9 @@ tyloinfer_add_core_test(tyloinfer-file-range-reader-test file_range_reader_test.
 tyloinfer_add_core_test(tyloinfer-mirrored-file-reader-test mirrored_file_reader_test.cpp)
 tyloinfer_add_core_test(tyloinfer-moe-dispatch-plan-test moe_dispatch_plan_test.cpp)
 target_link_libraries(tyloinfer-moe-dispatch-plan-test PRIVATE mfq-cpu-execution)
-tyloinfer_add_core_test(tyloinfer-nint-rows-test nint_rows_test.cpp)
-tyloinfer_add_core_test(tyloinfer-quant-expert-range-test quant_expert_range_test.cpp)
 tyloinfer_add_core_test(tyloinfer-host-parallel-test host_parallel_test.cpp)
+tyloinfer_add_core_test(tyloinfer-host-copy-profile-test host_copy_profile_test.cpp)
+tyloinfer_add_core_test(tyloinfer-host-working-set-test host_working_set_test.cpp)
 tyloinfer_add_core_test(tyloinfer-cpu-expert-pool-test cpu_expert_pool_test.cpp)
 target_link_libraries(tyloinfer-cpu-expert-pool-test PRIVATE mfq-cpu-execution)
 
@@ -154,12 +170,6 @@ add_test(NAME tyloinfer-gguf-cpu-activation-test
 add_test(NAME tyloinfer-gguf-cpu-hidden-quantize-test
     COMMAND tyloinfer-gguf-cpu-arithmetic-test --cpu-quantize-check)
 
-if(TYLOINFER_ENABLE_MFQ_COMPAT)
-tyloinfer_add_core_test(tyloinfer-packed-nint-cpu-test packed_nint_cpu_test.cpp)
-target_link_libraries(tyloinfer-packed-nint-cpu-test PRIVATE mfq-cpu-ops)
-tyloinfer_add_core_test(tyloinfer-nvq-group-cpu-test nvq_group_cpu_test.cpp)
-target_link_libraries(tyloinfer-nvq-group-cpu-test PRIVATE mfq-cpu-ops)
-endif()
 tyloinfer_add_core_test(tyloinfer-grid-vision-test grid_vision_test.cpp)
 target_link_libraries(tyloinfer-grid-vision-test PRIVATE mfq-engine)
 
@@ -254,13 +264,13 @@ if(MSVC)
 endif()
 add_test(NAME tyloinfer-moe-cache-profile-test COMMAND tyloinfer-moe-cache-profile-test)
 
-if(TARGET mfq-paged-prefix-cache)
+if(TARGET mfq-prefix-blocks)
     add_executable(tyloinfer-paged-prefix-cache-test
         paged_prefix_cache_test.cpp
     )
     target_link_libraries(tyloinfer-paged-prefix-cache-test PRIVATE
         mfq-engine
-        mfq-paged-prefix-cache
+        mfq-prefix-blocks
     )
     target_compile_features(tyloinfer-paged-prefix-cache-test PRIVATE cxx_std_17)
     add_test(NAME tyloinfer-paged-prefix-cache-test COMMAND tyloinfer-paged-prefix-cache-test)
@@ -271,15 +281,14 @@ if(TARGET mfq-protocol)
     target_link_libraries(tyloinfer-protocol-timing-test PRIVATE mfq-protocol)
 endif()
 
-if(TARGET mfq-runtime-communication)
+if(TARGET mfq-transport)
     tyloinfer_add_core_test(tyloinfer-runtime-transport-test runtime_transport_test.cpp)
-    target_link_libraries(tyloinfer-runtime-transport-test PRIVATE mfq-runtime-communication mfq-json)
-    target_include_directories(tyloinfer-runtime-transport-test PRIVATE
-        ${PROJECT_SOURCE_DIR}/transport/src
-    )
+    target_link_libraries(tyloinfer-runtime-transport-test PRIVATE mfq-transport mfq-json)
+    tyloinfer_link_engine_test(tyloinfer-runtime-transport-test)
 
     add_executable(tyloinfer-runtime-profile-test runtime_profile_test.cpp)
-    target_link_libraries(tyloinfer-runtime-profile-test PRIVATE mfq-runtime-communication)
+    target_link_libraries(tyloinfer-runtime-profile-test PRIVATE mfq-transport)
+    tyloinfer_link_engine_test(tyloinfer-runtime-profile-test)
     target_compile_features(tyloinfer-runtime-profile-test PRIVATE cxx_std_17)
     add_test(NAME tyloinfer-runtime-profile-test COMMAND tyloinfer-runtime-profile-test)
 endif()
@@ -291,8 +300,8 @@ add_test(NAME tyloinfer-deepseek-v41-vision-layout-test COMMAND tyloinfer-deepse
 # The split policy is pure host arithmetic and is testable without CUDA or a GPU.
 add_executable(tyloinfer-qsa-ram-store-test qsa_ram_store_test.cpp)
 target_link_libraries(tyloinfer-qsa-ram-store-test PRIVATE mfq-qsa-kv-store)
-if(TARGET mfq-paged-prefix-cache)
-    target_link_libraries(tyloinfer-qsa-ram-store-test PRIVATE mfq-paged-prefix-cache)
+if(TARGET mfq-prefix-blocks)
+    target_link_libraries(tyloinfer-qsa-ram-store-test PRIVATE mfq-engine mfq-prefix-blocks)
     target_compile_definitions(tyloinfer-qsa-ram-store-test PRIVATE TYLOINFER_TEST_PREFIX_BORROW=1)
 endif()
 target_compile_features(tyloinfer-qsa-ram-store-test PRIVATE cxx_std_17)
@@ -301,6 +310,6 @@ add_test(NAME tyloinfer-qsa-ram-store-test COMMAND tyloinfer-qsa-ram-store-test 
 add_executable(tyloinfer-gguf-cpu-balance-test gguf_cpu_balance_test.cpp)
 target_include_directories(tyloinfer-gguf-cpu-balance-test PRIVATE ${PROJECT_SOURCE_DIR})
 find_package(Threads REQUIRED)
-target_link_libraries(tyloinfer-gguf-cpu-balance-test PRIVATE Threads::Threads)
+target_link_libraries(tyloinfer-gguf-cpu-balance-test PRIVATE Threads::Threads mfq-engine)
 target_compile_features(tyloinfer-gguf-cpu-balance-test PRIVATE cxx_std_20)
 add_test(NAME tyloinfer-gguf-cpu-balance-test COMMAND tyloinfer-gguf-cpu-balance-test)

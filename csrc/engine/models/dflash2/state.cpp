@@ -177,14 +177,14 @@ void Draft::reset(MtpState& value, std::int64_t batch) const {
     if (batch != 1) throw std::invalid_argument("DFlash2 requires a single sequence");
     (void)ring_bytes(*this);
     ops::DeviceScope guard(device);
-    current.release_graphs();
     current.keys.resize(config.layers);
     current.values.resize(config.layers);
     for (auto* rings : {&current.keys, &current.values}) for (auto& ring : *rings) {
-        if (!compatible_ring(ring, *this))
+        if (!compatible_ring(ring, *this)) {
+            current.release_graphs();
             ring = ops::zeros({config.window, config.kv_heads, config.dimension},
                 TensorOptions().device(device).dtype(ring_dtype(*this))).dense();
-        else {
+        } else {
             Tensor view = ring;
             ops::fill(view, 0);
         }

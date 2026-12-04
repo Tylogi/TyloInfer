@@ -1,13 +1,8 @@
 #include "qwen35_model.h"
 
 #include "engine/weights/encoding/quant/nint_blob.h"
-#include "tyloinfer/channel_fp8.h"
+#include "engine/weights/encoding/fp8/channel.h"
 #include "tyloinfer/loop_layer_plan.h"
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-#include "mlx_nint.h"
-#include "mlx_nint8_zero.h"
-#include "mlx_vq.h"
-#endif
 
 #include "mlx_legacy_tensor_compat.h"
 
@@ -126,9 +121,6 @@ bool is_dense_float_dtype(const std::string& dtype) {
 bool is_supported_linear_dtype(const std::string& dtype) {
     return is_dense_float_dtype(dtype) || dtype == "TQ" || is_mx_dtype(dtype) || is_gguf_dtype(dtype) ||
         dtype == channel_fp8::dtype
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-        || is_nint_dtype(dtype) || is_nint8_zero_dtype(dtype) || is_vq_dtype(dtype)
-#endif
         ;
 }
 
@@ -347,109 +339,6 @@ Qwen35TensorMetadata inspect_qwen35_tensor_metadata(
         return metadata;
     }
 
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    if (is_nint8_zero_dtype(record.dtype)) {
-        if (cursor.bytes(4, "NINT8-0 magic") != "NI80") {
-            throw std::runtime_error(
-                "invalid NINT8-0 tensor magic: " + name);
-        }
-        metadata.packed = true;
-        metadata.bits = 8;
-        metadata.axis = cursor.scalar<std::int32_t>("axis");
-        metadata.neuron_len =
-            cursor.scalar<std::int32_t>("neuron length");
-        metadata.shape = read_shape(
-            cursor,
-            cursor.scalar<std::uint32_t>("dimension count"),
-            name);
-        metadata.output_size =
-            cursor.scalar<std::uint32_t>("output size");
-        metadata.groups =
-            cursor.scalar<std::uint32_t>("group count");
-        if (metadata.neuron_len <= 0 ||
-            metadata.neuron_len % 32 != 0 ||
-            shape_product_except_axis(
-                metadata.shape,
-                metadata.axis,
-                name) != metadata.neuron_len ||
-            metadata.output_size !=
-                static_cast<std::uint32_t>(
-                    metadata.shape.at(
-                        static_cast<std::size_t>(metadata.axis))) ||
-            metadata.groups !=
-                static_cast<std::uint32_t>(metadata.neuron_len / 32)) {
-            throw std::runtime_error(
-                "inconsistent NINT8-0 tensor header: " + name);
-        }
-        const auto expected = cursor.offset() +
-            static_cast<std::uint64_t>(metadata.output_size) *
-            metadata.groups * 34u;
-        if (expected != record.nbytes) {
-            throw std::runtime_error(
-                "invalid NINT8-0 tensor length: " + name);
-        }
-        return metadata;
-    }
-
-    if (is_nint_dtype(record.dtype)) {
-        metadata.packed = true;
-        metadata.bits = tyloi::nint_logical_bits(
-            cursor.scalar<std::uint8_t>("NINT bits"));
-        metadata.sub_bits = static_cast<std::int32_t>(
-            cursor.scalar<std::uint8_t>("NINT sub bits") & 0x7fu);
-        metadata.group_size =
-            cursor.scalar<std::int32_t>("NINT group size");
-        metadata.axis = cursor.scalar<std::int32_t>("NINT axis");
-        metadata.neuron_len =
-            cursor.scalar<std::int32_t>("NINT neuron length");
-        metadata.shape = read_shape(
-            cursor,
-            cursor.scalar<std::uint32_t>("dimension count"),
-            name);
-        metadata.output_size =
-            cursor.scalar<std::uint32_t>("output size");
-        metadata.groups =
-            cursor.scalar<std::uint32_t>("group count");
-        if (metadata.bits <= 0 || metadata.bits > 8 ||
-            metadata.sub_bits <= 0 || metadata.sub_bits > 8 ||
-            metadata.group_size <= 0 ||
-            metadata.neuron_len <= 0 ||
-            shape_product_except_axis(
-                metadata.shape,
-                metadata.axis,
-                name) != metadata.neuron_len ||
-            metadata.output_size !=
-                static_cast<std::uint32_t>(
-                    metadata.shape.at(
-                        static_cast<std::size_t>(metadata.axis))) ||
-            metadata.groups !=
-                static_cast<std::uint32_t>(
-                    (metadata.neuron_len +
-                     metadata.group_size - 1) /
-                    metadata.group_size) ||
-            (record.dtype.size() == 5 &&
-             metadata.bits != record.dtype[4] - '0')) {
-            throw std::runtime_error(
-                "inconsistent NINT tensor header: " + name);
-        }
-        return metadata;
-    }
-
-    if (is_vq_dtype(record.dtype)) {
-        const auto vq = inspect_vq_blob(record.dtype, prefix);
-        metadata.packed = true;
-        metadata.neuron_len = vq.input_size;
-        metadata.output_size =
-            static_cast<std::uint32_t>(vq.output_size);
-        metadata.shape.reserve(vq.output_shape.size() + 1);
-        for (const int dimension : vq.output_shape) {
-            metadata.shape.push_back(dimension);
-        }
-        metadata.shape.push_back(vq.input_size);
-        return metadata;
-    }
-
-#endif
     throw std::runtime_error(
         "unsupported Qwen3.5 tensor dtype " +
         record.dtype + ": " + name);

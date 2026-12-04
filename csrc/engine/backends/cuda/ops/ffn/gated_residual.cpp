@@ -125,18 +125,7 @@ ResidualCore::Projection ResidualCore::projection(::tyloi::Tensor weight, Part p
     }
     if (result.weight.representation<tyloi::ChannelFp8Tensor>())
         return result;
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    result.can_mix = result.can_activate = result.weight.representation<tyloi::NintTensor>() != nullptr;
-    const auto group_option = ::tyloi::cuda::options::gr_up_group_coefficients();
-    const auto& nint = payload_as<tyloi::NintTensor>(result.weight);
-    if (group_option && *group_option != '0' && nint.aligned_q8 && !nint.q8_zero &&
-        nint.gs == 48 && nint.out == 10240 && nint.neuron_len == 320)
-        result.up_group_coefficients = *group_option == '2' ? prepare_gr_up_packed_metadata(nint)
-                                                           : prepare_gr_up_group_coefficients(nint);
-    return result;
-#else
-    throw std::runtime_error("Legacy MFQ inference requires a compatibility build");
-#endif
+    throw std::runtime_error("Legacy MFQ tensor formats are no longer supported");
 }
 
 ResidualCore::DenseTensor ResidualCore::Projection::forward(const DenseTensor& input) const {
@@ -160,29 +149,11 @@ ResidualCore::DenseTensor ResidualCore::Projection::forward(const DenseTensor& i
                 result.defined()) return result;
         return mfq_selected_attention::promoted_matmul(input, right);
     }
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    auto output = executor.profiler().measure("nint.float_projection", [&] {
-        return nint_float_projection_cuda(payload_as<tyloi::NintTensor>(weight), input, true,
-                                           options.native_input, options.fixed_group);
-    });
-    return input.scalar_type() == ::tyloi::kFloat16 ? output.to(::tyloi::kFloat16) : output;
-#else
-    throw std::runtime_error("Legacy MFQ inference requires a compatibility build");
-#endif
+    throw std::runtime_error("Legacy MFQ tensor formats are no longer supported");
 }
 
 ResidualCore::DenseTensor ResidualCore::Projection::mix(
         const DenseTensor& input, const DenseTensor& normalized, int64_t streams) const {
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    if (const auto* nint = weight.representation<tyloi::NintTensor>()) {
-        auto& executor = Executor::current();
-        const auto& options = executor.residual_options();
-        return executor.profiler().measure("nint.float_projection_mix", [&] {
-            return nint_float_projection_mix_cuda(*nint, input, normalized, streams,
-                options.native_input, options.fixed_group, options.compact_mix);
-        });
-    }
-#endif
     if (const auto* packed = weight.representation<tyloi::encoding::TqTensor>()) {
         auto output = tq::residual_epilogue(*packed, input, normalized, streams, false);
         return output.defined() ? std::move(output) : mfq_qwen4_exp::gated_residual_mix(forward(input), normalized, streams);
@@ -202,16 +173,6 @@ ResidualCore::DenseTensor ResidualCore::Projection::mix(
 
 ResidualCore::DenseTensor ResidualCore::Projection::activate(
         const DenseTensor& input, int64_t streams, bool injection) const {
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    if (const auto* nint = weight.representation<tyloi::NintTensor>()) {
-        auto& executor = Executor::current();
-        const auto& options = executor.residual_options();
-        return executor.profiler().measure("nint.float_projection_activation", [&] {
-            return nint_float_projection_activation_cuda(*nint, input, streams, injection, true,
-                options.native_input, options.fixed_group);
-        });
-    }
-#endif
     const auto option = ::tyloi::cuda::options::gr_dense_bf16_direct();
     if (const auto* packed = weight.representation<tyloi::encoding::TqTensor>()) {
         if (auto output = tq::residual_epilogue(*packed, input, {}, streams, injection); output.defined())
@@ -267,63 +228,10 @@ ResidualCore::Result ResidualCore::bounded_pre(const DenseTensor& input,int64_t 
 bool ResidualCore::can_fuse(const DenseTensor& input)const {
     if(!initialized_)return false;
     const auto& options=Executor::current().residual_options();
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    const auto* down_nint = down.weight
-        ? down.weight.representation<tyloi::NintTensor>() : nullptr;
-    const auto* up_nint = up.weight
-        ? up.weight.representation<tyloi::NintTensor>() : nullptr;
-    if(!options.two_stage || !options.fused_projections ||
-        !options.native_input || down_nint == nullptr || up_nint == nullptr ||
-        streams<1 || streams>4 ||
-        input.dim()<1 || input.size(-1)!=hidden*streams || input.numel()<hidden*streams ||
-        input.numel()/(hidden*streams)>32 || !input.is_cuda() || !input.is_contiguous() ||
-        (input.scalar_type()!=::tyloi::kFloat16 && input.scalar_type()!=::tyloi::kFloat32) ||
-        !norm.dense().is_contiguous() || norm.dense().scalar_type()!=::tyloi::kFloat32)return false;
-    const auto* injection_nint = injection.weight
-        ? injection.weight.representation<tyloi::NintTensor>() : nullptr;
-    const auto* injection_dense = injection.weight
-        ? injection.weight.representation<DenseTensor>() : nullptr;
-    if(injection_nint == nullptr && !(options.dense_injection && injection_dense &&
-        injection_dense->is_contiguous() &&
-        injection_dense->scalar_type()==::tyloi::kBFloat16))return false;
-    const auto& w=*up_nint;
-    const auto rows=input.numel()/(hidden*streams);
-    const auto continuous=::tyloi::cuda::options::gr_continuous_two_stage();
-    const bool cache_serial=Executor::current_ffn().batch_serial;
-    if(rows>8 && (!cache_serial || (continuous && !*continuous)))
-        return false;
-    const auto batch=::tyloi::cuda::options::gr_batch_two_stage();
-    if(rows>1 && batch && !*batch)return false;
-    const bool selected=w.ng==1 || ((w.out+3)/4)*rows>=nint_float_projection_resident_blocks(input.get_device());
-    const auto trace=::tyloi::cuda::options::trace_gr_dispatch();
-    if(selected && trace && *trace) {
-        static thread_local uint64_t seen[2]{};
-        const int kind=input.scalar_type()==::tyloi::kFloat16?0:1;
-        if(!(seen[kind]&(uint64_t(1)<<rows))) {
-            seen[kind]|=uint64_t(1)<<rows;
-            std::fprintf(stderr,"gr_two_stage rows=%lld half=%d continuous=%d\n",
-                static_cast<long long>(rows),kind==0,int(cache_serial));
-        }
-    }
-    return selected;
-#else
     return false;
-#endif
 }
 ResidualCore::Result ResidualCore::fused(const DenseTensor& input,const DenseTensor& residual,const DenseTensor& gate,bool after)const {
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    const auto& injection_payload = injection.weight;
-    const auto* injection_nint = injection_payload.representation<tyloi::NintTensor>();
-    const auto* injection_dense = injection_payload.representation<DenseTensor>();
-    auto result=gated_residual_two_stage_cuda(input,residual,gate,payload_as<DenseTensor>(norm),
-        payload_as<tyloi::NintTensor>(down.weight),
-        payload_as<tyloi::NintTensor>(up.weight),
-        injection_nint,streams,eps,after,
-        injection_dense ? *injection_dense : DenseTensor{},injection.prepared_right,nullptr,up.up_group_coefficients);
-    return {std::move(result[0]),std::move(result[1]),std::move(result[2])};
-#else
-    throw std::runtime_error("Legacy MFQ inference requires a compatibility build");
-#endif
+    throw std::runtime_error("Legacy MFQ tensor formats are no longer supported");
 }
 ResidualCore::Result ResidualCore::pre(const DenseTensor &input,
     ::tyloi::ops::ResidualRole role) const {

@@ -4,6 +4,7 @@
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/backends/cuda/executor/graph_pool_lease.h"
 #include "engine/backends/cuda/ops/attention/scratch.h"
+#include "engine/backends/cuda/ops/attention/kv/graph.h"
 #include "engine/generation/prefill/budget.h"
 
 #include <algorithm>
@@ -80,27 +81,19 @@ StepSequence<Mtp::GraphResult> Mtp::graph(const CausalModel& target, MtpRow row,
     const auto storage = request->storage();
     if (storage.size() != model_.layers.size() * 2) co_return;
     const auto kv = request->views();
+    bool contiguous_tail = true;
     auto extent = std::min<std::int64_t>(model_.config.max_position_embeddings, std::numeric_limits<int>::max());
     for (std::size_t i = 0; i < model_.layers.size(); ++i) {
         const auto& attention = model_.layers[i].attention;
         const auto& cache = kv[i];
-        if (attention.sliding || attention.kv_quantization.enabled() || attention.attention_head_dim <= 0 ||
-            attention.attention_head_dim > 512 || attention.kv_heads <= 0 ||
+        if (attention.sliding || attention.kv_heads <= 0 ||
             attention.attention_heads <= 0 || attention.attention_heads % attention.kv_heads ||
             (attention.attention_rope.sections && attention.attention_rope.sections.numel()) ||
-            !cache.defined() || cache.paged() || cache.ring || cache.quantization.enabled() ||
-            cache.batch != 1 || cache.physical_key.device() != model_.device ||
-            cache.physical_value.device() != model_.device || cache.physical_key.is_encoded() ||
-            cache.physical_value.is_encoded() || !cache.physical_key.is_contiguous() ||
-            !cache.physical_value.is_contiguous() || cache.physical_key.dim() != 4 ||
-            cache.physical_value.dim() != 4 ||
-            cache.physical_key.size(0) != 1 || cache.physical_key.size(1) != attention.kv_heads ||
-            cache.physical_key.size(3) != attention.attention_head_dim ||
-            cache.physical_value.size(0) != 1 || cache.physical_value.size(1) != attention.kv_heads ||
-            cache.physical_value.size(2) != cache.physical_key.size(2) ||
-            cache.physical_value.size(3) != attention.attention_head_dim ||
-            cache.physical_key.scalar_type() != (attention.official_bf16 ? kBFloat16 : kFloat16) ||
-            cache.physical_value.scalar_type() != cache.physical_key.scalar_type()) co_return;
+            !cuda::supports_contiguous_kv_graph(cache, model_.device) || cache.batch != 1 ||
+            cache.heads != attention.kv_heads || cache.head_dim != attention.attention_head_dim ||
+            cache.dtype != (attention.official_bf16 ? kBFloat16 : kFloat16) ||
+            cache.quantization != attention.kv_quantization) co_return;
+        contiguous_tail &= !cache.quantization.enabled();
         extent = std::min(extent, cache.physical_key.size(2));
     }
     const auto written = tokens + std::max(0, depth - 1);
@@ -158,7 +151,7 @@ StepSequence<Mtp::GraphResult> Mtp::graph(const CausalModel& target, MtpRow row,
                         step.cache_position = start + offset;
                         step.planned_kv_length = extent;
                         step.decode_attention_parts = parts;
-                        step.contiguous_tail = true;
+                        step.contiguous_tail = contiguous_tail;
                         return model_.forward(hidden, value, step, kv, model_.rope, nullptr, -1, history_only);
                     };
                     if (mode == MtpStepMode::history) {

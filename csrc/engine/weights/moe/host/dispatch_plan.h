@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <numeric>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace tyloi {
@@ -76,26 +77,75 @@ inline double measured_pcie_share(double gbps) {
 }
 
 // Balance CPU work against the GPU branch on real routed decode steps.
-// Adjust at most one expert per eight observations at the current miss count.
+// Grow by at most one expert per eight successful observations.
 class MoeCpuSplit {
 public:
-    std::size_t quota(std::size_t missing) {
+    std::size_t quota(std::size_t missing, bool learn = true) {
+        probing_ = false;
         if (!missing) return 0;
-        const auto count = static_cast<std::size_t>(std::lround(share_ * missing));
+        // Recording freezes observations. Each new window must therefore
+        // test only one expert until an actual completed CPU lane establishes
+        // its quota, regardless of how many misses the window contains.
+        if (!measured_) return 1;
+        const auto count = std::min(missing, static_cast<std::size_t>(std::lround(quota_)));
         if (count) return count;
-        // Occasionally recheck a slow CPU lane after workload or load changes.
-        return ++idle_steps_ % 64 == 0 ? 1 : 0;
+        // Recheck changed load, while paying for the measured extra GPU wait
+        // from completed GPU windows. A fixed interval alone makes an 8 ms
+        // rejected lane expensive even when the GPU needs only 30 us.
+        if (!learn || ++idle_steps_ % 64 || probe_credit_ns_ < probe_cost_ns_) return 0;
+        probing_ = true;
+        return 1;
     }
 
-    void observe(std::size_t missing, std::size_t target, std::size_t assigned, bool gpu_waiting) {
+    void observe(std::size_t missing, std::size_t target, std::size_t assigned, bool gpu_waiting,
+            double cpu_ns, double gpu_ns, double extra_wait_ns) {
+        if (!missing || target > missing || assigned > target ||
+                !std::isfinite(cpu_ns) || cpu_ns < 0 || !std::isfinite(gpu_ns) || gpu_ns <= 0 ||
+                !std::isfinite(extra_wait_ns) || extra_wait_ns < 0 || (assigned && cpu_ns <= 0))
+            throw std::invalid_argument("CPU split observation requires completed measured lane times");
+        // 1/64 (1.5625%) leaves the old 1.6% exploration ceiling intact.
+        // Charge actual wait, including an unexpected slowdown; negative
+        // credit delays the next probe instead of forgetting that overrun.
+        probe_credit_ns_ += gpu_ns / 64.;
+        const bool probing = std::exchange(probing_, false);
+        if (probing && assigned) {
+            probe_credit_ns_ -= extra_wait_ns;
+            // Recovery submits one expert. A normal multi-expert batch
+            // does not measure the cost of that recovery request.
+            probe_cost_ns_ = extra_wait_ns;
+        }
         if (!assigned) return;
-        const auto step = 1.0 / (8.0 * missing);
-        if (gpu_waiting) share_ = std::max(0.0, share_ - step);
-        else if (assigned == target) share_ = std::min(1.0, share_ + step);
+        if (!measured_) {
+            // A partial assignment prices only the experts actually executed;
+            // the existing assigned==target guard still forbids its growth.
+            quota_ = double(assigned);
+            measured_ = true;
+        }
+        // The GPU interval starts at route publication, before the CPU can
+        // start its math. When CPU math exceeds the concurrent window, the
+        // GPU's additional wait estimates how much of that math did not fit.
+        // A wait that starts only during ready publication is not an overrun.
+        if (gpu_waiting) {
+            const auto overlap = std::min(gpu_ns, std::max(0.0, cpu_ns - extra_wait_ns));
+            const auto fit = static_cast<std::size_t>(std::lround(assigned * (overlap / cpu_ns)));
+            // A demand-limited batch cannot invalidate a larger measured
+            // quota when every assigned expert fit. With the full quota,
+            // discard fractional growth so handoff jitter cannot grow it.
+            if (fit < assigned || target >= static_cast<std::size_t>(std::lround(quota_)))
+                quota_ = std::min(quota_, double(fit));
+        } else if (probing) {
+            // The recovery step has already measured one affordable expert.
+            quota_ = std::max(quota_, 1.0);
+        } else if (assigned == target && quota_ < missing) {
+            // No additional experts were tested when demand capped the batch.
+            quota_ = std::min(double(missing), quota_ + 1.0 / 8.0);
+        }
     }
 
 private:
-    double share_ = 0.5;
+    double quota_ = 0;
+    double probe_credit_ns_ = 0, probe_cost_ns_ = 0;
+    bool probing_ = false, measured_ = false;
     unsigned idle_steps_ = 0;
 };
 

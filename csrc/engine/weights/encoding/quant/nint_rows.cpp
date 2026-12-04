@@ -174,37 +174,22 @@ std::size_t NintRows::index_nbytes() const noexcept {
 }
 
 std::vector<std::uint8_t> NintRows::slice_rows_blob(std::int64_t begin,std::int64_t end) const {
+    auto plan = prepare_rows_blob(begin, end);
+    std::vector<ReadSpan> spans;
+    plan.append_reads(spans);
+    if (read_batch_) read_batch_(spans);
+    else for (const auto& span : spans) read_(span.offset, reinterpret_cast<std::uint8_t*>(span.destination), span.size);
+    plan.finish();
+    return std::move(plan.bytes);
+}
+
+detail::PackedRowRead NintRows::prepare_rows_blob(std::int64_t begin, std::int64_t end) const {
     if (begin<0 || end<=begin || end>rows_)
         throw std::out_of_range("NINT contiguous row range");
     const auto count=static_cast<std::uint32_t>(end-begin);
-    std::vector<std::uint8_t> result;
+    detail::PackedRowRead plan;
+    auto& result = plan.bytes;
     result.reserve(row_range_nbytes(begin,end));
-    std::vector<ReadSpan> reads;
-    struct OutputRead {std::size_t source,destination,bytes;};
-    std::vector<OutputRead> output_reads;
-    struct Rebase {std::size_t offset,bytes;unsigned shift,tail;std::vector<std::uint8_t> source;};
-    std::vector<Rebase> rebases;
-    const auto append_range=[&](std::size_t stream,std::uint64_t bit,std::uint64_t bits) {
-        if(!read_batch_){detail::append_packed_range(result,read_,stream,bit,bits);return;}
-        if(!bits)return;
-        const auto shift=unsigned(bit&7);
-        if(bits>std::numeric_limits<std::uint64_t>::max()-shift-7)
-            throw std::overflow_error("packed row batch range is too large");
-        const auto bytes64=(bits+7)/8,source64=(bits+shift+7)/8;
-        if(source64>std::numeric_limits<std::size_t>::max() ||
-                bit/8>std::numeric_limits<std::size_t>::max()-stream ||
-                bytes64>result.max_size()-result.size())
-            throw std::overflow_error("packed row batch exceeds reserved storage");
-        const auto offset=stream+std::size_t(bit/8),bytes=std::size_t(bytes64),start=result.size();
-        result.resize(start+bytes);
-        if(shift) {
-            rebases.push_back({start,bytes,shift,unsigned(bits&7),std::vector<std::uint8_t>(std::size_t(source64))});
-            reads.push_back({offset,reinterpret_cast<std::byte*>(rebases.back().source.data()),std::size_t(source64)});
-        }else {
-            output_reads.push_back({offset,start,bytes});
-            if(bits&7)rebases.push_back({start,bytes,0,unsigned(bits&7),{}});
-        }
-    };
     const auto scalar=[&](auto value) {
         const auto* bytes=reinterpret_cast<const std::uint8_t*>(&value);
         result.insert(result.end(),bytes,bytes+sizeof(value));
@@ -215,11 +200,8 @@ std::vector<std::uint8_t> NintRows::slice_rows_blob(std::int64_t begin,std::int6
     scalar(static_cast<std::int32_t>(width_)); scalar(std::uint32_t(2));
     scalar(static_cast<std::int64_t>(count)); scalar(static_cast<std::int64_t>(width_));
     scalar(count); scalar(static_cast<std::uint32_t>(groups_));
-    for (auto base: {neuron_scale_offset_,neuron_min_offset_}) {
-        const auto start=result.size(); result.resize(start+std::size_t(count)*2);
-        if(read_batch_)output_reads.push_back({base+static_cast<std::size_t>(begin)*2,start,std::size_t(count)*2});
-        else read_(base+static_cast<std::size_t>(begin)*2,result.data()+start,std::size_t(count)*2);
-    }
+    for (auto base: {neuron_scale_offset_,neuron_min_offset_})
+        plan.append(base, std::uint64_t(begin) * 16, std::uint64_t(count) * 16);
     const auto selected_bits=[&](const std::uint8_t* selectors,int bits) {
         detail::append_packed_range(result,[&](std::size_t offset,std::uint8_t* out,std::size_t size) {
             std::memcpy(out,selectors+offset,size);
@@ -237,8 +219,8 @@ std::vector<std::uint8_t> NintRows::slice_rows_blob(std::int64_t begin,std::int6
         const int bits=adaptive_ ? sub_bits_-1+cohort : sub_bits_;
         const auto first_bit=std::uint64_t(first)*groups_*bits;
         const auto total_bits=std::uint64_t(last-first)*groups_*bits;
-        append_range(scale_offsets_[cohort],first_bit,total_bits);
-        append_range(min_offsets_[cohort],first_bit,total_bits);
+        plan.append(scale_offsets_[cohort],first_bit,total_bits);
+        plan.append(min_offsets_[cohort],first_bit,total_bits);
     }
     if (adaptive_) selected_bits(q_selectors_,3);
     for (int cohort=0; cohort<(adaptive_ ? 8 : 1); ++cohort) {
@@ -250,24 +232,10 @@ std::vector<std::uint8_t> NintRows::slice_rows_blob(std::int64_t begin,std::int6
         const auto first=rank(begin), last=rank(end);
         const auto values=std::uint64_t(groups_)*group_size_;
         const int bits=adaptive_ ? cohort+1 : bits_;
-        append_range(q_offsets_[cohort],
+        plan.append(q_offsets_[cohort],
             std::uint64_t(first)*values*bits,std::uint64_t(last-first)*values*bits);
     }
-    if(read_batch_) {
-        for(const auto& read:output_reads)
-            reads.push_back({read.source,reinterpret_cast<std::byte*>(result.data()+read.destination),read.bytes});
-        read_batch_(reads);
-        for(const auto& range:rebases) {
-            auto* destination=result.data()+range.offset;
-            if(range.shift)for(std::size_t i=0;i<range.bytes;++i) {
-                std::uint16_t word=range.source[i];
-                if(i+1<range.source.size())word|=std::uint16_t(range.source[i+1])<<8;
-                destination[i]=std::uint8_t(word>>range.shift);
-            }
-            if(range.tail)destination[range.bytes-1]&=std::uint8_t((1u<<range.tail)-1);
-        }
-    }
-    return result;
+    return plan;
 }
 
 std::size_t NintRows::row_range_nbytes(std::int64_t begin,std::int64_t end) const {

@@ -4,12 +4,15 @@
 #include "engine/backends/cuda/executor/graph_pool_lease.h"
 #include "engine/backends/cuda/native/branches.h"
 #include "engine/backends/cuda/native/context.h"
+#include "engine/backends/cuda/native/graph.h"
 #include "engine/backends/cuda/native/memory.h"
 #include "engine/backends/cuda/native/tensor/backend.h"
 #include "engine/state/kv/view.h"
 #include <array>
 #include <iostream>
+#include <memory>
 #include <stdexcept>
+#include <string_view>
 
 namespace {
 void test_ring_resize() {
@@ -40,26 +43,82 @@ void test_ring_resize() {
         throw std::runtime_error("ring resize changed source capacity");
 }
 
+void test_capture_state_snapshots() {
+    using namespace tyloi;
+    const Device device(kCUDA, mfq_current_cuda_device());
+    const auto options = TensorOptions{}.device(device).dtype(kFloat32);
+    for (const bool on_device : {false, true}) {
+        Tensor state = cuda::full({31}, 1.25f, options);
+        Tensor second = cuda::full({17}, -3.5f, options);
+        const auto original = state.dense().data_ptr();
+        const auto other = second.dense().data_ptr();
+        cuda::GraphStateSnapshots snapshots;
+        snapshots.add(state);
+        snapshots.add(second);
+        auto placement = snapshots.request();
+        if (placement.phase != GraphPhase::snapshot || !placement.prepared ||
+                placement.growth.size() != 1 ||
+                placement.growth.front() != std::pair{device, state.nbytes() + second.nbytes()})
+            throw std::runtime_error("capture snapshot did not aggregate backing bytes");
+        *placement.prepared = on_device;
+        snapshots.save();
+        for (const float modified : {19.f, -7.f}) {
+            state.dense().fill_(modified);
+            second.dense().fill_(modified);
+            snapshots.restore();
+            if (state.dense().data_ptr() != original || second.dense().data_ptr() != other ||
+                    state.dense().select(0, 30).item<float>() != 1.25f ||
+                    second.dense().select(0, 16).item<float>() != -3.5f)
+                throw std::runtime_error("capture snapshot changed state contents or addresses");
+        }
+        snapshots.clear();
+        state.dense().fill_(6.f);
+        snapshots.restore();
+        if (!snapshots.empty() || state.dense().select(0, 30).item<float>() != 6.f)
+            throw std::runtime_error("released capture snapshot restored stale state");
+    }
+}
+
 void test_reusable_capture_sizes() {
     using namespace tyloi;
     cuda::DecodeStream stream;
     const auto options = TensorOptions{}.device(kCUDA).dtype(kFloat32);
     const auto run = [&](std::int64_t key, std::int64_t width, float value,
             bool reject_hint = false, bool host_work = false, cuda::SideBranch* branch = nullptr,
-            cudaStream_t retired = nullptr, std::unique_ptr<cuda::DecodeWindow>* previous = nullptr) {
+            cudaStream_t retired = nullptr, std::unique_ptr<cuda::DecodeWindow>* previous = nullptr,
+            std::size_t upload_bytes = 0) {
         auto scope = stream.enter();
         auto owner = std::make_unique<cuda::DecodeWindow>(false);
         auto& window = *owner;
         auto input = cuda::full({width}, value, options);
         auto output = cuda::zeros({1}, options);
+        constexpr float initial_state = 37.f;
+        auto state = cuda::full({1}, initial_state, options);
+        auto snapshot = state.clone();
+        const std::weak_ptr<TensorStorage> snapshot_storage = snapshot.storage();
+        const auto capture_stream = mfq_current_cuda_stream();
         const std::array layout{key};
         int passes = 0;
         int host_calls = 0;
-        int record_boundaries = 0;
+        int record_boundaries = 0, discovery_boundaries = 0;
+        int warm_passes = 0, strict_passes = 0, recorded_passes = 0;
+        int restores = 0, released_restores = 0, releases = 0;
         bool used_plan = false;
         bool recorded = false;
         auto capture = cuda::record_batch_forward(window, stream, scope, recorded, [&] {
             ++passes;
+            cudaStreamCaptureStatus status;
+            TYLOINFER_CUDA_CHECK(cudaStreamIsCapturing(capture_stream, &status));
+            if (status == cudaStreamCaptureStatusActive) {
+                ++recorded_passes;
+                if (releases != 1 || snapshot.defined() || !snapshot_storage.expired())
+                    throw std::runtime_error("formal recording retained the restored warmup snapshot");
+            } else {
+                ++warm_passes;
+                strict_passes += cuda::GraphAllocationPlan::warming() != nullptr;
+                if (releases || !snapshot.defined() || state.item<float>() != initial_state)
+                    throw std::runtime_error("capture warmup did not restore the recurrent state");
+            }
             auto scratch = [&] {
                 if (!branch) return input + 2.f;
                 auto pool = branch->pool();
@@ -71,13 +130,52 @@ void test_reusable_capture_sizes() {
                 return value;
             }();
             output.copy_(scratch.narrow(0, 0, 1));
+            state.add_(scratch.narrow(0, 0, 1));
             if (host_work) window.host_barrier([&] { ++host_calls; });
-        }, [] {}, layout);
+        }, [&] {
+            if (snapshot.defined()) {
+                state.copy_(snapshot);
+                ++restores;
+            } else ++released_restores;
+        }, layout, {}, [&] {
+            cudaStreamCaptureStatus status;
+            TYLOINFER_CUDA_CHECK(cudaStreamIsCapturing(capture_stream, &status));
+            if (scope || cuda::DecodeWindow::recording() || cuda::GraphAllocationPlan::current() ||
+                    cuda::GraphAllocationPlan::warming() || status != cudaStreamCaptureStatusNone ||
+                    !strict_passes || restores != warm_passes || ++releases != 1)
+                throw std::runtime_error("warmup snapshot released outside the paused recording boundary");
+            snapshot = {};
+            if (!snapshot_storage.expired())
+                throw std::runtime_error("capture retained an owner of the released warmup snapshot");
+        }, upload_bytes);
         while (auto step = capture.next()) if (step.graph) {
+            if (step.graph->phase == GraphPhase::before_discovery) {
+                cudaStreamCaptureStatus status;
+                TYLOINFER_CUDA_CHECK(cudaStreamIsCapturing(capture_stream, &status));
+                if (scope || passes || step.graph->prepared ||
+                        cuda::DecodeWindow::recording() || cuda::GraphAllocationPlan::current() ||
+                        cuda::GraphAllocationPlan::warming() || status != cudaStreamCaptureStatusNone ||
+                        !snapshot.defined() || snapshot_storage.expired())
+                    throw std::runtime_error("discovery reclamation did not pause before executing warmup");
+                if (upload_bytes) {
+                    const auto& growth = step.graph->growth;
+                    if (growth.size() != 2 || growth[0].second != upload_bytes || growth[1].second != upload_bytes ||
+                            !growth[0].first.is_cuda() || !growth[1].first.is_cpu() ||
+                            window.routed_upload_growth(upload_bytes) != upload_bytes)
+                        throw std::runtime_error("upload packet allocated before its combined admission");
+                } else if (!step.graph->growth.empty()) {
+                    throw std::runtime_error("capture without an upload requested packet storage");
+                }
+                ++discovery_boundaries;
+            }
             if (step.graph->phase == GraphPhase::before_recording) {
                 if (step.graph->prepared || !passes)
                     throw std::runtime_error("batch graph reported its recording boundary before warmup");
+                if (releases != 1 || !snapshot_storage.expired())
+                    throw std::runtime_error("recording boundary yielded before releasing restored state");
                 ++record_boundaries;
+            } else if (releases || !snapshot.defined()) {
+                throw std::runtime_error("capture admission released state before warmup validation");
             }
             if (step.graph->prepared) {
                 used_plan = true;
@@ -85,8 +183,13 @@ void test_reusable_capture_sizes() {
                 *step.graph->prepared = !reject_hint;
             }
         }
-        if (record_boundaries != 1)
-            throw std::runtime_error("batch graph did not report one recording boundary");
+        if (discovery_boundaries != 1 || record_boundaries != 1)
+            throw std::runtime_error("batch graph omitted a discovery or recording boundary");
+        if (upload_bytes && window.routed_upload_growth(upload_bytes))
+            throw std::runtime_error("admitted upload packet was not allocated before recording");
+        if (releases != 1 || recorded_passes != 1 || released_restores != 1 ||
+                restores != warm_passes || !strict_passes || state.item<float>() != initial_state)
+            throw std::runtime_error("recording consumed state or repeated snapshot restoration after release");
         if (retired && cuda::default_context()->has_graph_pool(retired))
             throw std::runtime_error("discarded capture sizes retained an unused stream pool");
         window.run();
@@ -94,6 +197,18 @@ void test_reusable_capture_sizes() {
             throw std::runtime_error("reused capture sizes changed the live inputs");
         if (host_calls != int(host_work))
             throw std::runtime_error("reused capture sizes changed host service");
+        float expected_state = initial_state + value + 2.f;
+        if (state.item<float>() != expected_state)
+            throw std::runtime_error("first replay started from an unrestored warmup state");
+        for (float next : {value + 4.f, -value}) {
+            input.fill_(next);
+            window.run();
+            expected_state += next + 2.f;
+            if (output.item<float>() != next + 2.f || state.item<float>() != expected_state)
+                throw std::runtime_error("changing-input replay reused or restored a released snapshot");
+        }
+        if (host_calls != 3 * int(host_work) || releases != 1 || released_restores != 1)
+            throw std::runtime_error("replay changed host service or the restored-state callback lifetime");
         if (previous && !used_plan) *previous = std::move(owner);
         return std::pair{used_plan, passes};
     };
@@ -103,6 +218,7 @@ void test_reusable_capture_sizes() {
     const auto updated = run(1, 8192, 11.f);
     const auto unrelated = run(2, 8192, 13.f);
     const auto rejected = run(1, 128, 15.f, true);
+    (void)run(7, 128, 29.f, false, false, nullptr, nullptr, nullptr, 65536);
     const auto host_cold = run(3, 128, 17.f, false, true);
     const auto host_reused = run(3, 128, 19.f, false, true);
     auto branch = std::make_unique<cuda::SideBranch>(mfq_current_cuda_device());
@@ -217,6 +333,151 @@ void test_batch_capture_restores_after_abort() {
     throw std::runtime_error("batch graph did not reach its failing record pass");
 }
 
+void test_batch_capture_keeps_snapshot_after_warmup_failure() {
+    using namespace tyloi;
+    cuda::DecodeStream stream;
+    auto scope = stream.enter();
+    auto window = std::make_unique<cuda::DecodeWindow>(false);
+    const auto options = TensorOptions{}.device(kCUDA).dtype(kFloat32);
+    constexpr float initial_state = 19.f;
+    auto state = cuda::full({1}, initial_state, options);
+    auto snapshot = state.clone();
+    const std::weak_ptr<TensorStorage> snapshot_storage = snapshot.storage();
+    auto input = cuda::full({1}, 3.f, options);
+    auto output = cuda::zeros({1}, options);
+    const std::array<std::int64_t, 1> layout{1};
+    bool recorded = false, inject_failure = true, failed = false;
+    int warm_passes = 0, strict_passes = 0, restores = 0, releases = 0;
+    struct WarmupFailure {};
+    const auto forward = [&] {
+        cudaStreamCaptureStatus status;
+        TYLOINFER_CUDA_CHECK(cudaStreamIsCapturing(mfq_current_cuda_stream(), &status));
+        if (status != cudaStreamCaptureStatusActive) {
+            ++warm_passes;
+            strict_passes += cuda::GraphAllocationPlan::warming() != nullptr;
+            if (!snapshot.defined() || state.item<float>() != initial_state)
+                throw std::runtime_error("warmup retry used state changed by its failed predecessor");
+        } else if (releases != 1 || !snapshot_storage.expired()) {
+            throw std::runtime_error("recovered capture retained its warmup snapshot");
+        }
+        auto scratch = input + 2.f;
+        state.add_(scratch);
+        output.copy_(state);
+        if (inject_failure && cuda::GraphAllocationPlan::warming()) {
+            inject_failure = false;
+            throw WarmupFailure{};
+        }
+    };
+    const auto restore = [&] {
+        if (snapshot.defined()) {
+            state.copy_(snapshot);
+            ++restores;
+        }
+    };
+    const auto release = [&] {
+        if (scope || cuda::DecodeWindow::recording() || !strict_passes ||
+                restores != warm_passes || ++releases != 1)
+            throw std::runtime_error("warmup failure changed the restored-state release boundary");
+        snapshot = {};
+        if (!snapshot_storage.expired())
+            throw std::runtime_error("recovered recording retained the warmup state owner");
+    };
+    try {
+        auto capture = cuda::record_batch_forward(*window, stream, scope, recorded,
+            forward, restore, layout, {}, release);
+        while (capture.next()) {}
+    } catch (const WarmupFailure&) { failed = true; }
+    if (!failed || window->valid() || releases || !snapshot.defined() ||
+            snapshot_storage.expired() || !strict_passes || restores != warm_passes ||
+            state.item<float>() != initial_state)
+        throw std::runtime_error("failed strict warmup released its snapshot or left modified GPU state");
+
+    // A failed recording is discarded; the live recurrent state and its snapshot
+    // remain usable for a new window on the same request stream.
+    window = std::make_unique<cuda::DecodeWindow>(false);
+    auto capture = cuda::record_batch_forward(*window, stream, scope, recorded,
+        forward, restore, layout, {}, release);
+    while (auto step = capture.next()) {
+        if (step.graph && step.graph->phase == GraphPhase::before_recording &&
+                (releases != 1 || !snapshot_storage.expired()))
+            throw std::runtime_error("recovered recording yielded before releasing its restored state");
+    }
+    if (!window->valid() || releases != 1 || state.item<float>() != initial_state)
+        throw std::runtime_error("strict-warmup recovery changed the initial replay state");
+    float expected = initial_state;
+    for (float value : {1.f, 4.f, -2.f}) {
+        input.fill_(value);
+        window->run();
+        expected += value + 2.f;
+        if (state.item<float>() != expected || output.item<float>() != expected || releases != 1)
+            throw std::runtime_error("strict-warmup recovery changed consecutive replay state");
+    }
+}
+
+void test_batch_capture_keeps_snapshot_for_missing_scratch() {
+    using namespace tyloi;
+    cuda::DecodeStream stream;
+    auto scope = stream.enter();
+    cuda::DecodeWindow window(false);
+    const auto options = TensorOptions{}.device(kCUDA).dtype(kFloat32);
+    constexpr float initial_state = 23.f;
+    auto state = cuda::full({1}, initial_state, options);
+    auto snapshot = state.clone();
+    const std::weak_ptr<TensorStorage> snapshot_storage = snapshot.storage();
+    auto input = cuda::full({128}, 3.f, options);
+    auto output = cuda::zeros({1}, options);
+    DenseTensor retained_scratch;
+    bool recorded = false;
+    int warm_passes = 0, strict_passes = 0, restores = 0, releases = 0, boundaries = 0;
+    auto capture = cuda::record_batch_forward(window, stream, scope, recorded, [&] {
+        cudaStreamCaptureStatus status;
+        TYLOINFER_CUDA_CHECK(cudaStreamIsCapturing(mfq_current_cuda_stream(), &status));
+        if (status != cudaStreamCaptureStatusActive) {
+            ++warm_passes;
+            if (!snapshot.defined() || state.item<float>() != initial_state)
+                throw std::runtime_error("unprepared recording lost its warmup state restoration");
+        } else if (releases || !snapshot.defined()) {
+            throw std::runtime_error("nonzero graph growth released the recurrent snapshot");
+        }
+        auto scratch = input + 2.f;
+        state.add_(scratch.narrow(0, 0, 1));
+        output.copy_(state);
+        if (cuda::GraphAllocationPlan::warming()) {
+            ++strict_passes;
+            // Keep the validated block busy until admission. The plan therefore
+            // has real growth at before_recording and cannot promise a retry-free resume.
+            retained_scratch = std::move(scratch);
+        }
+    }, [&] {
+        if (!snapshot.defined()) throw std::runtime_error("unprepared recording cannot restore its state");
+        state.copy_(snapshot);
+        ++restores;
+    }, {}, {}, [&] { ++releases; snapshot = {}; });
+    while (auto step = capture.next()) {
+        if (!step.graph || step.graph->phase != GraphPhase::before_recording) continue;
+        ++boundaries;
+        if (!strict_passes || step.graph->growth.empty() || !retained_scratch.defined() ||
+                releases || !snapshot.defined() || snapshot_storage.expired() || restores != warm_passes)
+            throw std::runtime_error("missing graph scratch incorrectly sealed recording or released state");
+        // Return the actual block before ordinary resume/materialize. This also
+        // verifies that refusing to seal does not disable the existing resume path.
+        retained_scratch = {};
+    }
+    if (boundaries != 1 || !window.valid() || releases || restores != warm_passes + 1 ||
+            state.item<float>() != initial_state)
+        throw std::runtime_error("unprepared recording changed restore or materialization behavior");
+    snapshot = {};
+    if (!snapshot_storage.expired()) throw std::runtime_error("unprepared graph retained a warmup snapshot owner");
+    float expected = initial_state;
+    for (float value : {5.f, -3.f, 7.f}) {
+        input.fill_(value);
+        window.run();
+        expected += value + 2.f;
+        if (output.item<float>() != expected || state.item<float>() != expected || releases)
+            throw std::runtime_error("unprepared recording replay restored stale snapshot contents");
+    }
+}
+
 template<class Body, class Restore>
 void capture(tyloi::cuda::DecodeWindow& window, Body body, Restore restore) {
     window.prepare_pool();
@@ -230,6 +491,260 @@ void capture(tyloi::cuda::DecodeWindow& window, Body body, Restore restore) {
         }
     }
     recording->complete();
+}
+
+void test_capture_aborts_unjoined_participants() {
+    using namespace tyloi;
+    struct BodyFailure : std::runtime_error {
+        BodyFailure() : std::runtime_error("injected side-stream capture failure") {}
+    };
+    for (const bool allocation_failure : {false, true}) for (const bool segmented : {false, true}) {
+        cuda::DecodeStream stream;
+        auto scope = stream.enter();
+        const auto options = TensorOptions{}.device(kCUDA).dtype(kFloat32);
+        auto input = cuda::full({8}, 2, options), output = cuda::zeros({8}, options);
+        auto side = cuda::zeros({8}, options), zero = cuda::zeros({8}, options);
+        cuda::SideBranch branch(input.get_device()), idle(input.get_device());
+        cuda::Event tail_ready, tail_done;
+        const auto parent = cuda::current_stream(input.get_device());
+        const auto restore = [&] { output.zero_(); side.zero_(); };
+        const auto body = [&](cuda::DecodeWindow& window, bool inject) {
+            for (auto* participant : {&branch, &idle}) {
+                auto pool = participant->pool();
+                window.prepare_branch_stream(participant->stream(), pool);
+                participant->retain_pool(pool);
+            }
+            {
+                cuda::SideBranch::Scope fork(branch, parent);
+                auto result = fork.submit([&](const auto&) {
+                    side.copy_(input * 2.f);
+                    return side;
+                });
+                fork.join(result);
+            }
+            if (segmented) window.host_barrier([] {});
+            // Late consumers may add work after the operator's Scope joined
+            // and left the stack. Abort must use the retained participants.
+            tail_ready.record(parent.stream());
+            TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamWaitEvent(branch.stream().stream(), tail_ready.get(), 0));
+            { cuda::StreamGuard selected(branch.stream()); side.add_(input); }
+            cudaStreamCaptureStatus status = cudaStreamCaptureStatusNone;
+            TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamIsCapturing(parent.stream(), &status));
+            if (inject && status == cudaStreamCaptureStatusActive) {
+                if (allocation_failure) {
+                    // This size never appears during discovery/strict warmup.
+                    auto unexpected = cuda::empty({123457}, options.dtype(kUInt8));
+                    (void)unexpected;
+                    throw std::runtime_error("capture unexpectedly accepted an un-warmed allocation");
+                }
+                throw BodyFailure{};
+            }
+            tail_done.record(branch.stream().stream());
+            TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamWaitEvent(parent.stream(), tail_done.get(), 0));
+            output.copy_(side);
+        };
+        cuda::DecodeWindow failed_window(parent.stream());
+        bool recorded = false, caught = false;
+        try {
+            auto recording = cuda::record_batch_forward(failed_window, stream, scope, recorded,
+                [&] { body(failed_window, true); }, restore);
+            while (recording.next()) {}
+        } catch (const BodyFailure&) {
+            if (allocation_failure) throw;
+            caught = true;
+        } catch (const std::exception& error) {
+            if (!allocation_failure || std::string(error.what()).find(
+                    "CUDA graph capture requested an un-warmed allocation") == std::string::npos) throw;
+            caught = true;
+        }
+        if (!caught || failed_window.valid() || !output.equal(zero) || !side.equal(zero))
+            throw std::runtime_error("capture abort replaced its original exception or skipped state restoration");
+        for (const auto& participant : {parent, branch.stream(), idle.stream()}) {
+            cudaStreamCaptureStatus status = cudaStreamCaptureStatusNone;
+            TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamIsCapturing(participant.stream(), &status));
+            if (status != cudaStreamCaptureStatusNone)
+                throw std::runtime_error("capture abort left a participant or idle stream capturing");
+        }
+        cuda::DecodeWindow recovered(parent.stream());
+        capture(recovered, [&] { body(recovered, false); }, restore);
+        if (!recovered.valid() || !recovered.nodes())
+            throw std::runtime_error("capture cleanup prevented a subsequent public Graph");
+        for (const float value : {1.f, -3.f, 7.f}) {
+            input.fill_(value); recovered.run();
+            if (!output.equal(input * 3.f))
+                throw std::runtime_error("Graph after a side-stream abort replayed stale arithmetic");
+        }
+    }
+}
+
+void test_capture_abort_ignores_another_capture() {
+    using namespace tyloi;
+    const auto parent = cuda::current_stream();
+    auto unrelated = std::make_shared<cuda::Stream>(parent.device_index());
+    const cuda::StreamHandle other(parent.device_index(), unrelated->get(), unrelated);
+    const auto context = cuda::default_context(parent.device_index());
+    auto primary_pool = cuda::GraphPoolLease::acquire(context, parent.stream());
+    auto other_pool = cuda::GraphPoolLease::acquire(context, other.stream());
+    auto value = cuda::zeros({1}, TensorOptions{}.device(kCUDA).dtype(kFloat32));
+    cuda::Graph graph;
+    graph.capture_begin_shared({other});
+    TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamBeginCapture(other.stream(), cudaStreamCaptureModeThreadLocal));
+    { cuda::StreamGuard selected(other); value.fill_(7); }
+    unsigned long long before = 0, after = 0;
+    cudaStreamCaptureStatus status = cudaStreamCaptureStatusNone;
+    TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamGetCaptureInfo(other.stream(), &status, &before));
+    graph.abort_capture();
+    graph.reset();
+    TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamGetCaptureInfo(other.stream(), &status, &after));
+    const bool untouched = status == cudaStreamCaptureStatusActive && before == after;
+    cudaGraph_t discard = nullptr;
+    TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamEndCapture(other.stream(), &discard));
+    if (discard) TYLOINFER_NATIVE_CUDA_CHECK(cudaGraphDestroy(discard));
+    if (!untouched) throw std::runtime_error("capture abort or retirement disturbed another capture ID");
+
+    cuda::Graph retained, blocked;
+    {
+        cuda::StreamGuard selected(other);
+        retained.capture_begin_shared();
+        value.fill_(7);
+    }
+    bool rejected = false;
+    try { blocked.capture_begin_shared({other}); }
+    catch (const cuda::Error& error) {
+        if (std::string_view(error.what()) != "CUDA graph memory pool is already capturing") throw;
+        rejected = true;
+    }
+    if (!rejected) throw std::runtime_error("graph registered a participant owned by another capture");
+    // Failure must release its origin mark, while the other Context mark is
+    // still held. Retry with the same Graph while the retained capture runs.
+    blocked.capture_begin_shared();
+    blocked.abort_capture();
+    bool other_mark_retained = false;
+    try { context->begin_graph_capture(other.stream()); }
+    catch (const cuda::Error& error) {
+        if (std::string_view(error.what()) != "CUDA graph memory pool is already capturing") throw;
+        other_mark_retained = true;
+    }
+    if (!other_mark_retained) {
+        context->end_graph_capture(other.stream());
+        throw std::runtime_error("failed registration retired another graph's capture mark");
+    }
+    retained.capture_end();
+    retained.replay();
+    { cuda::StreamGuard selected(other); if (value.item<float>() != 7.f)
+        throw std::runtime_error("failed registration left the independent capture unusable"); }
+}
+
+void test_window_retains_unfenced_resources() {
+    using namespace tyloi;
+    struct SubmissionFailure : std::runtime_error {
+        SubmissionFailure() : std::runtime_error("injected window submission failure") {}
+    };
+    struct ForeignCapture {
+        cudaStream_t stream = nullptr;
+        void begin(cudaStream_t value) {
+            TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamBeginCapture(value, cudaStreamCaptureModeRelaxed));
+            stream = value;
+        }
+        void finish() {
+            cudaGraph_t discarded = nullptr;
+            TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamEndCapture(stream, &discarded));
+            stream = nullptr;
+            if (discarded) TYLOINFER_NATIVE_CUDA_CHECK(cudaGraphDestroy(discarded));
+        }
+        ~ForeignCapture() {
+            if (!stream) return;
+            cudaGraph_t discarded = nullptr;
+            (void)cudaStreamEndCapture(stream, &discarded);
+            if (discarded) (void)cudaGraphDestroy(discarded);
+        }
+    };
+    // Discovery and replay both need quarantine when a consumer is still
+    // capturing. A replay with a confirmed fence releases its short lease.
+    const std::array cases{std::pair{false, true}, std::pair{true, true}, std::pair{true, false}};
+    for (auto [replay, quarantine] : cases) {
+        // A cleanup failure intentionally poisons this Context. Keep the
+        // ordinary healthy-window tests on their own Executor.
+        cuda::Executor isolated({}, mfq_current_cuda_device());
+        auto execution = isolated.enter();
+        const auto primary = cuda::current_stream();
+        const auto context = cuda::default_context(primary.device_index());
+        ForeignCapture foreign;
+        std::weak_ptr<int> replay_lease, workspace;
+        std::weak_ptr<cuda::DecodeWindow::Signal> signal;
+        std::weak_ptr<weights::RoutedUploadPacket> packet;
+        bool cancelled = false;
+        bool original = false;
+        auto cleanups = std::make_shared<int>(0);
+        {
+            cuda::DecodeWindow window(false);
+            std::shared_ptr<cuda::DecodeWindow::Signal> ready = window.signal();
+            signal = ready;
+            packet = window.routed_upload();
+            workspace = window.workspace<int>(&workspace, [] { return std::make_shared<int>(2); });
+            const auto fail = [&] {
+                if (quarantine) {
+                    auto scope = window.transfer_scope();
+                    foreign.begin(cuda::current_stream().stream());
+                }
+                throw SubmissionFailure();
+            };
+            auto value = cuda::zeros({1}, TensorOptions{}.device(kCUDA).dtype(kFloat32));
+            window.retain_result(value);
+            const auto body = [&] {
+                window.enroll({ready.get(), [ready] { ready->reset(); }, fail, {},
+                    [ready, &cancelled] { ready->cancel(); cancelled = true; },
+                    [cleanups]() noexcept { ++*cleanups; }, {}, [&] {
+                        auto lease = std::make_shared<int>(7);
+                        replay_lease = lease;
+                        return lease;
+                    }});
+                cudaStreamCaptureStatus status = cudaStreamCaptureStatusNone;
+                TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamIsCapturing(primary.stream(), &status));
+                if (status == cudaStreamCaptureStatusActive) ready->wait_device();
+                value.fill_(3);
+            };
+            if (replay) {
+                capture(window, body, [] {});
+                try { window.run(); }
+                catch (const SubmissionFailure&) { original = true; }
+                if (!quarantine && (!original || !cancelled || !replay_lease.expired() ||
+                        context->has_failed_retirements() || *cleanups != 0))
+                    throw std::runtime_error("confirmed replay fence did not release just its current lease");
+            } else {
+                auto recording = window.begin_capture();
+                if (!recording->next()) throw std::runtime_error("missing discovery pass");
+                body();
+                try { fail(); }
+                catch (const SubmissionFailure&) {
+                    original = true;
+                    if (recording->retry(std::current_exception()))
+                        throw std::runtime_error("unexpected capture retry after submission failure");
+                }
+                recording.reset();
+            }
+        }
+        if (!quarantine) {
+            if (*cleanups != 1 || !signal.expired() || !packet.expired() || !workspace.expired())
+                throw std::runtime_error("confirmed window destruction did not clean up once");
+            continue;
+        }
+        if (!original || !cancelled || !context->has_failed_retirements() || *cleanups != 0 ||
+                signal.expired() || packet.expired() || workspace.expired() ||
+                (replay && replay_lease.expired()))
+            throw std::runtime_error("unconfirmed window fence released its resources or original error");
+        cudaStreamCaptureStatus status = cudaStreamCaptureStatusNone;
+        TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamIsCapturing(foreign.stream, &status));
+        if (status != cudaStreamCaptureStatusActive)
+            throw std::runtime_error("window retirement disturbed a foreign capture");
+        foreign.finish();
+        bool preserved = false;
+        try { context->drain_graph_retirements(); }
+        catch (const SubmissionFailure&) { preserved = true; }
+        if (!preserved || context->has_failed_retirements() || *cleanups != 1 || !signal.expired() ||
+                !packet.expired() || !workspace.expired() || !replay_lease.expired())
+            throw std::runtime_error("window drain failed to release owners or preserve the original error");
+    }
 }
 }
 
@@ -250,10 +765,16 @@ int main()try{
  tyloi::cuda::Executor executor({}, mfq_current_cuda_device());
  auto execution = executor.enter();
  test_ring_resize();
+ test_capture_state_snapshots();
  test_reusable_capture_sizes();
  test_batch_position_history();
  test_borrowed_graph_storage();
  test_batch_capture_restores_after_abort();
+ test_batch_capture_keeps_snapshot_after_warmup_failure();
+ test_batch_capture_keeps_snapshot_for_missing_scratch();
+ test_capture_aborts_unjoined_participants();
+ test_capture_abort_ignores_another_capture();
+ test_window_retains_unfenced_resources();
  auto stream = mfq_current_cuda_stream();
  auto options=::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kFloat32);
  auto value=::tyloi::cuda::zeros({1},options),two=::tyloi::cuda::full({1},2,options),four=::tyloi::cuda::full({1},4,options),eight=::tyloi::cuda::full({1},8,options);

@@ -114,6 +114,14 @@ void test_embedded_hf_tokenizer() {
     require(tokenizer.tokenize("hi", true) == std::vector<std::int64_t>{2}, "embedded BPE merge was lost");
     require(tokenizer.chat_template() == "{{ messages[0]['content'] }}", "embedded chat template was lost");
 
+    for (const char* family : {"qwen4_exp", "qwen4_exp_text", "qwen4_moe", "qwen4_moe_text"}) {
+        source.blobs["__mfq_asset__/model_config.json"] =
+            nlohmann::json{{"model_type", family}, {"text_config", {{"vocab_size", 8}}}}.dump();
+        const auto compatible = TextProcessor::load(source, "", 8, family);
+        require(compatible->tokenizer().tokenize("hi", true) == std::vector<std::int64_t>{2},
+            "Qwen tokenizer compatibility lost the embedded BPE merge");
+    }
+
     source.blobs["__mfq_asset__/hf/generation_config.json"] = R"({"eos_token_id":[8]})";
     bool rejected = false;
     try { (void)TextProcessor::load(source, "", 8, "qwen3_8"); }

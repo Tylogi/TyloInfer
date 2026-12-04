@@ -8,12 +8,6 @@
 #include "engine/weights/moe/experts.h"
 #include "engine/weights/source/read.h"
 #include "engine/weights/tq/source.h"
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-#include "engine/tensor/encoding/metal_experts.h"
-#include "engine/weights/cache/metal_mfe.h"
-#include "engine/backends/metal/ops/mfq/mlx_moe.h"
-#include "engine/backends/metal/ops/mfq/mlx_nint.h"
-#endif
 #include "mlx_tq_expert_cache.h"
 #include "mlx_gguf_expert_cache.h"
 #include "mlx_affine_expert_cache.h"
@@ -34,17 +28,10 @@
 
 namespace tyloi::weights {
 
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-// Private policy storage. MFE is a residency policy, not a numeric ExpertBank.
-using MetalCachePolicy = std::variant<
-    metal::ExpertCache,
-    std::shared_ptr<metal::MlxMfeOffloadCache>>;
-#else
 using MetalCachePolicy = metal::ExpertCache;
-#endif
 
 struct Resident::Impl {};
-Resident::Resident() : impl_(std::make_unique<Impl>()) {}
+Resident::Resident(Kind) : impl_(std::make_unique<Impl>()) {}
 Resident::~Resident() = default;
 
 struct Cache::Resources {
@@ -62,61 +49,39 @@ struct Cache::Resources {
     engine::Budget* budget = nullptr;
 };
 
+Cache::SourceRegistration Cache::begin_source_registration() {
+    if (source_registration_active_) throw std::logic_error("source registration is already active");
+    source_registration_active_ = true;
+    return SourceRegistration(*this, std::nullopt, std::nullopt);
+}
+
+void Cache::commit_source_registration(std::optional<std::size_t>) { source_registration_active_ = false; }
+void Cache::rollback_source_registration(std::optional<std::size_t>, std::optional<std::size_t>) noexcept {
+    source_registration_active_ = false;
+}
+
 namespace {
 std::size_t add(std::size_t a, std::size_t b) {
     if (b > std::numeric_limits<std::size_t>::max() - a)
         throw std::overflow_error("Metal expert cache budget overflow");
     return a + b;
 }
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-bool mfe_policy(const MetalCachePolicy& cache) {
-    return std::holds_alternative<std::shared_ptr<metal::MlxMfeOffloadCache>>(cache);
-}
-#endif
 template <typename Visitor>
 decltype(auto) visit_cache(const MetalCachePolicy& cache, Visitor&& visitor) {
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    return std::visit([&](const auto& value) -> decltype(auto) {
-        using Value = std::decay_t<decltype(value)>;
-        if constexpr (std::is_same_v<Value, std::shared_ptr<metal::MlxMfeOffloadCache>>)
-            return visitor(value);
-        else
-            return std::visit([&](const auto& item) -> decltype(auto) { return visitor(item); }, value);
-    }, cache);
-#else
     return std::visit(std::forward<Visitor>(visitor), cache);
-#endif
 }
 std::size_t limit(const MetalCachePolicy& cache) {
     return visit_cache(cache, [](const auto& value) {
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-        using Value = std::decay_t<decltype(value)>;
-        if constexpr (std::is_same_v<Value, std::shared_ptr<metal::MlxMfeOffloadCache>>)
-            return value->cache_limit_bytes();
-        else
-#endif
             return value->limit_bytes();
     });
 }
 std::size_t resident(const MetalCachePolicy& cache) {
     return visit_cache(cache, [](const auto& value) {
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-        using Value = std::decay_t<decltype(value)>;
-        if constexpr (std::is_same_v<Value, std::shared_ptr<metal::MlxMfeOffloadCache>>)
-            return value->resident_packed_bytes();
-        else
-#endif
             return value->resident_bytes();
     });
 }
 std::size_t set_limit(const MetalCachePolicy& cache, std::size_t bytes) {
     return visit_cache(cache, [&](const auto& value) {
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-        using Value = std::decay_t<decltype(value)>;
-        if constexpr (std::is_same_v<Value, std::shared_ptr<metal::MlxMfeOffloadCache>>)
-            return value->set_cache_limit(bytes);
-        else
-#endif
             return value->set_limit(bytes);
     });
 }
@@ -125,12 +90,6 @@ void clear(const MetalCachePolicy& cache) {
 }
 void preload_cache(const MetalCachePolicy& cache) {
     visit_cache(cache, [](const auto& value) {
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-        using Value = std::decay_t<decltype(value)>;
-        if constexpr (std::is_same_v<Value, std::shared_ptr<metal::MlxMfeOffloadCache>>)
-            throw std::invalid_argument("Metal native MFE expert preload is unsupported");
-        else
-#endif
             value->preload();
     });
 }
@@ -180,10 +139,10 @@ Cache::Cache() : data_(std::make_unique<Resources>()) {}
 void Cache::register_dense(const std::shared_ptr<DenseProjections>&) {}
 bool Cache::has_dense_projections() const noexcept { return false; }
 bool Cache::has_borrowed_dense() const noexcept { return false; }
-std::size_t Cache::borrowed_dense_bytes(Device) const noexcept { return 0; }
+std::size_t Cache::borrowed_dense_bytes(Device, std::uint64_t) const noexcept { return 0; }
 std::uint64_t Cache::dense_bytes_borrowed() const noexcept { return 0; }
 void Cache::borrow_dense(Device, std::size_t, std::size_t, const std::function<void(std::size_t)>&) {}
-void Cache::restore_dense(Device, std::size_t) {}
+void Cache::restore_dense(Device, std::size_t, std::uint64_t) {}
 Cache::~Cache() {
     try { retire(); } catch (...) { std::terminate(); }
 }
@@ -215,17 +174,6 @@ std::vector<std::pair<std::string, double>> Cache::metrics() const {
     for (const auto& group : data_->groups) {
         bytes = add(bytes, resident(group.cache));
         visit_cache(group.cache, [&](const auto& cache) {
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-            using Value = std::decay_t<decltype(cache)>;
-            if constexpr (std::is_same_v<Value, std::shared_ptr<metal::MlxMfeOffloadCache>>) {
-                const auto stats = cache->reuse_stats();
-                hits += stats.expert_hits;
-                misses += stats.expert_loads;
-                evictions += stats.evictions;
-                read += stats.bytes_read;
-                calls += stats.read_calls;
-            } else
-#endif
             {
                 const auto stats = cache->stats();
                 hits += stats.hits; misses += stats.misses; evictions += stats.evictions;
@@ -246,15 +194,7 @@ Cache::Activity Cache::activity() const {
     std::uint64_t bytes = 0;
     for (const auto& group : data_->groups)
         visit_cache(group.cache, [&](const auto& cache) {
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-            using Value = std::decay_t<decltype(cache)>;
-            if constexpr (std::is_same_v<Value, std::shared_ptr<metal::MlxMfeOffloadCache>>)
-                bytes += cache->reuse_stats().bytes_read;
-            else
-                bytes += cache->stats().bytes_read;
-#else
             bytes += cache->stats().bytes_read;
-#endif
         });
     return {bytes, 0};
 }
@@ -274,23 +214,11 @@ void Cache::resize(std::size_t bytes) {
     next.reserve(data_->groups.size());
     for (const auto& group : data_->groups) next.push_back(group.minimum);
     auto remaining = bytes - minimum_bytes;
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    const auto has_mfe = std::any_of(data_->groups.begin(), data_->groups.end(),
-        [](const auto& group) { return mfe_policy(group.cache); });
-#else
     constexpr bool has_mfe = false;
-#endif
     if (has_mfe) {
         // MFE has no truthful static maximum. Fixed pools keep their real
         // minimum; the remaining configured budget is its physical ceiling.
         for (std::size_t i = 0; i < data_->groups.size(); ++i) {
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-            if (mfe_policy(data_->groups[i].cache)) {
-                next[i] = add(next[i], remaining);
-                remaining = 0;
-                break;
-            }
-#endif
         }
     } else {
         std::size_t total_room = 0;
@@ -329,9 +257,6 @@ void Cache::resize(std::size_t bytes) {
     }
     for (std::size_t i = 0; i < next.size(); ++i) {
         data_->groups[i].limit = next[i];
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-        if (mfe_policy(data_->groups[i].cache)) data_->groups[i].maximum = next[i];
-#endif
     }
     data_->configured = bytes;
 }
@@ -339,30 +264,6 @@ std::size_t Cache::reserve(std::size_t bytes) {
     reclaim_host(bytes);
     std::size_t before = 0;
     for (const auto& group : data_->groups) before = add(before, resident(group.cache));
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    const auto has_mfe = std::any_of(data_->groups.begin(), data_->groups.end(),
-        [](const auto& group) { return mfe_policy(group.cache); });
-    if (has_mfe) {
-        if (bytes) for (auto& group : data_->groups) {
-            if (!mfe_policy(group.cache) || !group.limit) continue;
-            const auto ceiling = group.limit;
-            const auto current = resident(group.cache);
-            const auto target = current > bytes ? std::min(ceiling, current - bytes) : 0;
-            try {
-                set_limit(group.cache, target);
-                set_limit(group.cache, ceiling);
-            } catch (...) {
-                try { set_limit(group.cache, ceiling); } catch (...) {}
-                throw;
-            }
-            break;
-        }
-        std::size_t after = 0;
-        for (const auto& group : data_->groups) after = add(after, resident(group.cache));
-        // resize() already keeps fixed pools at their minimum while MFE is active.
-        return before > after ? before - after : 0;
-    }
-#endif
     std::size_t current = 0;
     for (const auto& group : data_->groups) current = add(current, group.limit);
     if (current <= minimum()) return 0;
@@ -430,6 +331,10 @@ void KvRegion::advance(std::int64_t) {}
 void KvRegion::protect(std::int64_t) {}
 std::size_t KvRegion::bytes() const { return 0; }
 bool Cache::supports_graph_residency_restore(Device) const { return false; }
+bool Cache::reserve_graph_residency(Device device, std::size_t, std::size_t) { require_metal(device); return false; }
+void Cache::reserve_host_pinning(Device, std::size_t pending) {
+    if (pending) throw std::invalid_argument("Metal Graph storage does not use CUDA host pinning");
+}
 bool Cache::restore_graph_residency(Device device, std::size_t) { require_metal(device); return false; }
 void Cache::prepare_kv() {}
 KvRegion Cache::lend_kv(const Tensor&, std::int64_t, std::size_t, bool, std::int64_t) { return {}; }
@@ -495,25 +400,7 @@ void Cache::Priority::finish() {}
 Tensor Cache::experts(const source::Source& source, const std::string& name,
                             int, const std::string& role) {
     const auto& record = require_tensor(source, name);
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    const auto paged_mfe = data_->configured.has_value() &&
-        (record.dtype == "MFE" || metal::is_nint_dtype(record.dtype));
-    if (paged_mfe && data_->preload)
-        throw std::invalid_argument("Metal native MFE expert preload is unsupported");
-    if (!data_->configured && (record.dtype == "MFE" || metal::is_nint_dtype(record.dtype))) {
-        // Without an explicit cache budget, preserve the existing full-resident path.
-        const auto blob = read_tensor(source, name);
-        auto weight = record.dtype == "MFE" ? metal::MlxMfeWeight::from_blob(blob)
-                                             : metal::MlxMfeWeight::from_nint_blob(blob);
-        auto value = std::make_shared<encoding::MetalExperts>(std::move(weight));
-        if (record.shape && (*record.shape != std::vector<std::int64_t>{value->size(0), value->size(1), value->size(2)}))
-            throw std::invalid_argument("Metal expert bank shape differs from payload: " + name);
-        observe_weight(value);
-        return value;
-    }
-#else
     constexpr bool paged_mfe = false;
-#endif
     using metal::ExpertRole;
     ExpertRole kind = ExpertRole::gate;
     std::string prefix;
@@ -529,21 +416,6 @@ Tensor Cache::experts(const source::Source& source, const std::string& name,
     }
     if (data_->source && data_->source != &source)
         throw std::invalid_argument("Metal expert cache belongs to a different source");
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    std::shared_ptr<metal::MlxMfeOffloadCache> requested_mfe;
-    bool attach_mfe = false;
-    if (paged_mfe) {
-        for (const auto& group : data_->groups)
-            if (const auto* value = std::get_if<std::shared_ptr<metal::MlxMfeOffloadCache>>(&group.cache)) {
-                requested_mfe = *value;
-                break;
-            }
-        if (!requested_mfe) {
-            requested_mfe = std::make_shared<metal::MlxMfeOffloadCache>(source, 0);
-            attach_mfe = data_->source != nullptr;
-        }
-    }
-#endif
 
     if (!data_->source) {
         enum class Format { tq, gguf, affine };
@@ -554,11 +426,7 @@ Tensor Cache::experts(const source::Source& source, const std::string& name,
             return std::nullopt;
         };
         std::map<Format, std::vector<std::string>> prefixes;
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-        const auto has_mfe = bool(requested_mfe);
-#else
         constexpr bool has_mfe = false;
-#endif
         const std::string gate_suffix = ".mlp.experts.gate.weight";
         for (const auto& tensor : source.tensors()) {
             if (tensor.name.size() <= gate_suffix.size() ||
@@ -642,24 +510,12 @@ Tensor Cache::experts(const source::Source& source, const std::string& name,
                     std::move(std::get<AffinePlan>(item.plan)), item.limit, data_->policy.io_workers));
             prepared.push_back({std::move(cache), std::move(item.prefixes), item.minimum, item.maximum, item.limit});
         }
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-        if (has_mfe) {
-            prepared.push_back({requested_mfe, {}, 0, budget, 0});
-        }
-#endif
         data_->groups = std::move(prepared);
         data_->source = &source;
         const auto configured = data_->configured;
         resize(budget);
         data_->configured = configured;
     }
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    if (attach_mfe) {
-        const auto budget = data_->configured.value();
-        data_->groups.push_back({requested_mfe, {}, 0, budget, 0});
-        resize(budget);
-    }
-#endif
     if (!data_->ready) {
         std::size_t full = 0;
         for (const auto& group : data_->groups) full = add(full, group.maximum);
@@ -668,32 +524,12 @@ Tensor Cache::experts(const source::Source& source, const std::string& name,
         for (const auto& group : data_->groups) {
             if (data_->preload) preload_cache(group.cache);
             else if (group.limit >= group.maximum) {
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-                if (const auto* native = std::get_if<metal::ExpertCache>(&group.cache))
-                    if (const auto* tq = std::get_if<std::shared_ptr<metal::MlxTqExpertCache>>(native))
-                        (*tq)->preload();
-#else
                 if (const auto* tq = std::get_if<std::shared_ptr<metal::MlxTqExpertCache>>(&group.cache))
                     (*tq)->preload();
-#endif
             }
         }
         data_->ready = true;
     }
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    if (paged_mfe) {
-        if (!requested_mfe) throw std::invalid_argument("Metal cache has no MFE policy for: " + name);
-        if (!requested_mfe->can_offload(name))
-            throw std::invalid_argument("Metal bounded MFE/NINT record is not streamable: " + name);
-        requested_mfe->activate_record(name);
-        const auto info = requested_mfe->projection_info(name);
-        const std::array<std::int64_t, 3> shape{
-            info.experts, info.out_per_expert, info.neuron_len};
-        if (record.shape && *record.shape != std::vector<std::int64_t>{shape[0], shape[1], shape[2]})
-            throw std::invalid_argument("Metal expert bank shape differs from MFE header: " + name);
-        return std::make_shared<encoding::MetalExperts>(requested_mfe, name, shape);
-    }
-#endif
     std::vector<std::int64_t> shape;
     if (record.dtype == "TQ") shape = tq_shape(source, name);
     else if (record.shape) shape = *record.shape;
@@ -707,13 +543,7 @@ Tensor Cache::experts(const source::Source& source, const std::string& name,
     for (const auto& group : data_->groups) {
         const auto found = std::lower_bound(group.prefixes.begin(), group.prefixes.end(), prefix);
         if (found == group.prefixes.end() || *found != prefix) continue;
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-        const auto* cache = std::get_if<metal::ExpertCache>(&group.cache);
-        if (!cache) throw std::invalid_argument("Metal expert cache bank uses a non-numeric policy: " + name);
-        return std::make_shared<metal::ExpertBank>(*cache,
-#else
         return std::make_shared<metal::ExpertBank>(group.cache,
-#endif
             static_cast<std::size_t>(found - group.prefixes.begin()), kind,
             std::array<std::int64_t, 3>{shape[0], shape[1], shape[2]});
     }

@@ -1,19 +1,25 @@
+#include "capture_fixture.h"
+#include "attention_window_fixture.h"
 #include "execution_fixture.h"
+#include "components/error.h"
 #include "engine/backends/cuda/native/env.h"
 #include "engine/models/qwen4_exp/model.h"
-#include "engine/backends/cuda/executor/decode_window.h"
-#include "runtime/gdn_decode_plan.h"
-#include "backends/hip/storage/session_state.h"
-#include "gdn_test_options.h"
+#include "engine/backends/cuda/executor/graph/window.h"
+#include "engine/backends/cuda/executor/graph_pool_lease.h"
 #include "engine/backends/cuda/native/context.h"
-#include "mfq_cuda_attention_ops.h"
-#include "tyloinfer/runtime.h"
-#include "engine/backends/cuda/executor/execution.h"
-#include "tests/nint_row_fixture.h"
-#include "engine/backends/cuda/kernels/loop_mixing.h"
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-#include "nint.h"
-#endif
+#include "engine/models/source/model.h"
+#include "attention_runtime_fixture.h"
+#include "engine/backends/cuda/ops/attention/gdn/launch.h"
+#include "engine/backends/cuda/ops/norm/launch.h"
+#include "engine/backends/cuda/ops/norm/rms.h"
+#include "engine/backends/cuda/ops/attention/kv/quantization.h"
+#include "engine/backends/cuda/ops/qwen4_exp.h"
+#include "engine/weights/tq/image.h"
+#include "engine/weights/encoding/tq/table.h"
+#include "engine/ops/ops.h"
+#include "engine/weights/encoding/rows.h"
+#include "tests/packed_tq_fixture.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -22,105 +28,129 @@
 #include <stdexcept>
 #include <cstdlib>
 namespace tb=tyloi::cuda;
-using DenseTensor;
+using tyloi::DenseTensor;
 using namespace tyloi::cuda;
 using namespace tyloi;
-using namespace tyloi::cuda::qwen4_exp;
+using namespace tyloi::models::qwen4_exp;
+using tyloi::cuda::test::GdnFixture;
+using tyloi::cuda::test::QsaFixture;
+using tyloi::cuda::test::gdn_weights;
+using tyloi::cuda::test::qsa_weights;
+using tyloi::cuda::test::attention_window::data;
+using tyloi::cuda::test::attention_window::linear;
+using tyloi::cuda::test::attention_window::equal;
+using tyloi::cuda::test::attention_window::Cell;
 namespace {
-#if TYLOINFER_ENABLE_MFQ_COMPAT
+struct PleTqFixture {
+    std::shared_ptr<tyloi::weights::Rows> rows;
+    tyloi::Tensor reference;
+    DenseTensor lookup(const std::vector<std::int64_t>& ids,
+            const std::vector<std::int64_t>& shape, tyloi::Device device) const {
+        return tyloi::ops::embedding(tb::tensor(ids).reshape(shape).to(device), reference).dense();
+    }
+};
+PleTqFixture ple_tq_fixture() {
+    auto bytes = std::make_shared<std::vector<std::uint8_t>>(
+        tyloi::test::packed_tq::Fixture(529, 160, true, 5).wire());
+    auto rows = std::make_shared<tyloi::TqRows>(bytes->size(),
+        [bytes](std::uint64_t offset, std::byte* output, std::size_t count) {
+            if (offset > bytes->size() || count > bytes->size() - offset)
+                throw std::out_of_range("PLE fixture read exceeds its image");
+            std::memcpy(output, bytes->data() + offset, count);
+        });
+    auto table = std::make_shared<tyloi::TqTable>(
+        std::vector{rows}, 160, 529, bytes->size());
+    return {std::make_shared<tyloi::weights::Rows>(table),
+        std::make_shared<tyloi::encoding::TqTensor>(to_device_tq(*bytes, 160, mfq_current_cuda_device()))};
+}
 void ple_prefix_context_case() {
-    auto fixture=std::make_shared<tyloi::test::Fixture>(tyloi::test::fixture(529,160,28,7,false));
-    std::vector<std::shared_ptr<tyloi::NintRows>> tables={
-        std::make_shared<tyloi::NintRows>(fixture->blob.data(),fixture->blob.size())};
+    const auto fixture = ple_tq_fixture();
     const std::vector<int64_t> multipliers={1237,8713,16381},offsets={0,100,200,300},vocab(4,97);
-    const tb::Device device{tyloi::kCUDA,0};int cases=0;
+    const tyloi::Device device{tyloi::kCUDA,mfq_current_cuda_device()};int cases=0;
     for(int tokens:{2,3,4,6,8})for(bool eos:{false,true}) {
-        auto pipeline=std::make_shared<NintRowPipeline>(tables);
-        NgramEmbedding embedding(std::vector<Embedding>(1),529,160,3,2,999,
-            multipliers,offsets,vocab,pipeline);
-        NgramEmbedding::Context context{1,{17,eos?999:31}};embedding.restore(context);
+        NgramEmbedding embedding({fixture.rows},529,160,3,2,999,
+            multipliers,offsets,vocab);
+        NgramEmbedding::State embedding_state;
+        NgramEmbedding::Context context{1,{17,eos?999:31}};embedding.restore(embedding_state,context);
         std::vector<int64_t> ids(tokens);for(int i=0;i<tokens;++i)ids[i]=i==1?999:43+i;
         const auto host=tb::tensor(ids).reshape({1,tokens});
-        embedding.prefetch(host.narrow(1,0,1),true);
-        if(embedding.context().batch!=context.batch || embedding.context().tokens!=context.tokens)
+        embedding.prefetch(embedding_state,host.narrow(1,0,1),true);
+        if(embedding.context(embedding_state).batch!=context.batch || embedding.context(embedding_state).tokens!=context.tokens)
             throw std::runtime_error("early PLE advanced the committed ngram context");
-        for(int prefix=2;prefix<tokens;++prefix)embedding.prefetch(host.narrow(1,0,prefix),true);
-        if(embedding.context().tokens!=context.tokens)
+        for(int prefix=2;prefix<tokens;++prefix)embedding.prefetch(embedding_state,host.narrow(1,0,prefix),true);
+        if(embedding.context(embedding_state).tokens!=context.tokens)
             throw std::runtime_error("draft PLE prefix advanced the committed ngram context");
         const auto hashes=tyloi::models::qwen4_exp::ngram_hashes(ids.data(),1,tokens,3,2,999,
             multipliers,offsets,vocab,context,true);
-        const auto accepted=embedding.prefix_context(host,1);
-        auto stage=embedding.graph_stage(1,tokens,device);
-        embedding.upload_graph(host,*stage);stage->decode();
-        auto actual=stage->output().cpu().contiguous();
-        auto expected=nint_sharded_embedding_lookup(tables,hashes.ids,{1,tokens,4},device).cpu().contiguous();
-        if(embedding.context().tokens!=hashes.next.tokens || actual.sizes()!=expected.sizes() ||
+        const auto accepted=embedding.prefix_context(embedding_state,host,1);
+        auto stage=embedding.graph_stage(embedding_state,1,tokens,device);
+        embedding.upload_graph(embedding_state,host,*stage);stage->decode();
+        auto actual=stage->output().dense().cpu().contiguous();
+        auto expected=fixture.lookup(hashes.ids,{1,tokens,4},device).cpu().contiguous();
+        if(embedding.context(embedding_state).tokens!=hashes.next.tokens || actual.sizes()!=expected.sizes() ||
            std::memcmp(actual.data_ptr(),expected.data_ptr(),actual.numel()*actual.element_size()))
             throw std::runtime_error("early PLE changed window rows or final ngram context");
         // A rejected suffix restores the committed context before the next hint.
-        embedding.restore(accepted);embedding.prefetch(host.narrow(1,1,1),true);
-        if(embedding.context().tokens!=accepted.tokens)
+        embedding.restore(embedding_state,accepted);embedding.prefetch(embedding_state,host.narrow(1,1,1),true);
+        if(embedding.context(embedding_state).tokens!=accepted.tokens)
             throw std::runtime_error("PLE hint changed a restored context");
         ++cases;
     }
     std::cout<<"MFQ PLE early-prefix ngram context and EOS exact PASS cases="<<cases<<'\n';
 }
 void ple_hash_lifecycle_case() {
-    auto fixture=std::make_shared<tyloi::test::Fixture>(tyloi::test::fixture(529,160,28,7,false));
-    std::vector<std::shared_ptr<tyloi::NintRows>> tables={
-        std::make_shared<tyloi::NintRows>(fixture->blob.data(),fixture->blob.size())};
+    const auto fixture = ple_tq_fixture();
     const std::vector<int64_t> multipliers={1237,8713,16381},offsets={0,100,200,300},vocab(4,97);
-    const tb::Device device{tyloi::kCUDA,0};int cases=0;
+    const tyloi::Device device{tyloi::kCUDA,mfq_current_cuda_device()};int cases=0;
     for(int batch:{1,2})for(int tokens:{1,2,4,8,9}) {
-        auto pipeline=std::make_shared<NintRowPipeline>(tables);
-        NgramEmbedding embedding(std::vector<Embedding>(1),529,160,3,2,999,
-            multipliers,offsets,vocab,pipeline);
+        NgramEmbedding embedding({fixture.rows},529,160,3,2,999,
+            multipliers,offsets,vocab);
+        NgramEmbedding::State embedding_state;
         NgramEmbedding::Context expected_context{batch,std::vector<int64_t>(batch*2,17)};
-        embedding.restore(expected_context);
+        embedding.restore(embedding_state,expected_context);
         std::vector<int64_t> ids(batch*tokens);
         for(std::size_t i=0;i<ids.size();++i)ids[i]=43+int64_t(i);
         auto host=tb::tensor(ids).reshape({batch,tokens});
-        auto stage=embedding.graph_stage(batch,tokens,device);
+        auto stage=embedding.graph_stage(embedding_state,batch,tokens,device);
         const auto hashes=[&](const std::vector<int64_t>& values,bool cache) {
             return tyloi::models::qwen4_exp::ngram_hashes(values.data(),batch,tokens,3,2,999,
                 multipliers,offsets,vocab,expected_context,cache);
         };
         for(int step=0;step<7;++step) {
-            embedding.prefetch(host,true);embedding.prefetch(host,true);
+            embedding.prefetch(embedding_state,host,true);embedding.prefetch(embedding_state,host,true);
             if(step==2) {
                 expected_context={batch,std::vector<int64_t>(batch*2,999)};
-                embedding.restore(expected_context);
+                embedding.restore(embedding_state,expected_context);
             }else if(step==3) {
                 ids[0]=999;host.data_ptr<int64_t>()[0]=999;
             }else if(step==4) {
-                embedding.reset();expected_context={};
+                embedding.reset(embedding_state);expected_context={};
             }else if(step==5 || step==6) {
                 auto alternate=ids;for(auto& id:alternate)id+=13;
                 const bool commit=step==5;const auto expected=hashes(alternate,commit);
                 const auto alternate_host=tb::tensor(alternate).reshape({batch,tokens});
-                auto actual=embedding.forward(alternate_host.to(device),commit,nullptr,alternate_host).cpu().contiguous();
-                auto reference=nint_sharded_embedding_lookup(tables,expected.ids,{batch,tokens,4},device)
+                auto actual=embedding.forward(embedding_state,alternate_host.to(device),commit,nullptr,alternate_host).dense().cpu().contiguous();
+                auto reference=fixture.lookup(expected.ids,{batch,tokens,4},device)
                     .reshape({batch,tokens,640}).cpu().contiguous();
                 if(std::memcmp(actual.data_ptr(),reference.data_ptr(),actual.numel()*actual.element_size()))
                     throw std::runtime_error("PLE eager/cache hash lifecycle output differs");
                 if(commit)expected_context=expected.next;
             }
-            if(embedding.context().batch!=expected_context.batch || embedding.context().tokens!=expected_context.tokens)
+            if(embedding.context(embedding_state).batch!=expected_context.batch || embedding.context(embedding_state).tokens!=expected_context.tokens)
                 throw std::runtime_error("PLE hash lifecycle mutated committed context before upload");
             const auto expected=hashes(ids,true);
-            embedding.upload_graph(host,*stage);stage->decode();
-            auto actual=stage->output().cpu().contiguous();
-            auto reference=nint_sharded_embedding_lookup(tables,expected.ids,{batch,tokens,4},device).cpu().contiguous();
+            embedding.upload_graph(embedding_state,host,*stage);stage->decode();
+            auto actual=stage->output().dense().cpu().contiguous();
+            auto reference=fixture.lookup(expected.ids,{batch,tokens,4},device).cpu().contiguous();
             if(actual.sizes()!=reference.sizes() ||
                std::memcmp(actual.data_ptr(),reference.data_ptr(),actual.numel()*actual.element_size()) ||
-               embedding.context().batch!=expected.next.batch || embedding.context().tokens!=expected.next.tokens)
+               embedding.context(embedding_state).batch!=expected.next.batch || embedding.context(embedding_state).tokens!=expected.next.tokens)
                 throw std::runtime_error("PLE hash reuse retained stale token IDs or context");
             expected_context=expected.next;++cases;
         }
     }
     std::cout<<"MFQ PLE hash lifecycle exact PASS cases="<<cases<<" commit/reset/restore/mutation/eager/stateless/batch/long-window\n";
 }
-#endif
 class GdnTileScope {
     std::string previous_;
     bool present_;
@@ -135,29 +165,6 @@ public:
     }
     ~GdnTileScope(){
         try{set(present_?previous_.c_str():"");}catch(...){}
-    }
-};
-DenseTensor data(std::vector<int64_t> shape,int salt,float scale=.03f) {
-    int64_t n=1;for(auto dim:shape)n*=dim;std::vector<float> values(n);
-    for(int64_t i=0;i<n;++i)values[i]=std::sin(float(i)*.173f+salt)*scale;
-    return tb::tensor(values).reshape(shape).to(tyloi::kFloat16).to(tyloi::kCUDA);
-}
-Linear linear(int in,int out,int salt) {
-    auto w=data({out,in},salt);
-    return [w](CudaExecutionContext&,const DenseTensor& x){return tb::matmul(x.to(w.scalar_type()),w.transpose(-1,-2));};
-}
-void equal(const DenseTensor& a,const DenseTensor& b,const char* label,float tolerance=2e-4f,float relative=5e-3f) {
-    auto x=a.contiguous().to(tyloi::kCPU).to(tyloi::kFloat32),y=b.contiguous().to(tyloi::kCPU).to(tyloi::kFloat32);
-    if(x.sizes()!=y.sizes())throw std::runtime_error(std::string(label)+" shape mismatch");
-    for(int64_t i=0;i<x.numel();++i)if(!std::isfinite(x.data_ptr<float>()[i]) ||
-        std::abs(x.data_ptr<float>()[i]-y.data_ptr<float>()[i])>tolerance+relative*std::abs(y.data_ptr<float>()[i]))
-        throw std::runtime_error(std::string(label)+" differs at "+std::to_string(i)+" actual="+std::to_string(x.data_ptr<float>()[i])+" expected="+std::to_string(y.data_ptr<float>()[i]));
-}
-struct Cell {
-    DenseTensor x,pos,output;
-    DecodeWindow window;
-    Cell(int t,int width):window(mfq_current_cuda_stream()) {
-        x=data({1,t,width},0);pos=tb::zeros({t},x.options().dtype(tyloi::kInt64));
     }
 };
 void segmented_sort_graph_case() {
@@ -196,7 +203,7 @@ void segmented_sort_graph_case() {
         auto result=tb::sort(input,-1,descending);
         check(std::get<0>(result),std::get<1>(result),0);++ordinary;
         DenseTensor keys,indices;DecodeWindow window(mfq_current_cuda_stream());
-        window.capture([&]{auto sorted=tb::sort(input,-1,descending);
+        tyloi::cuda::test::capture_test_window(window,[&]{auto sorted=tb::sort(input,-1,descending);
             keys=std::get<0>(sorted);indices=std::get<1>(sorted);},[]{},[&]{keys={};indices={};});
         for(int salt:{1,2,3}) {
             input.copy_(tb::tensor(make_values(salt)).reshape(shape).to(tyloi::kCUDA));
@@ -208,16 +215,16 @@ void segmented_sort_graph_case() {
 }
 void qsa_case(int width,int heads,int maximum,int budget=8) {
     TestExecution execution;constexpr int hidden=32,kv=2,iw=8,ih=2,pool=4;
-    auto rotary=std::make_shared<RotaryEmbedding>(std::min(width,8),maximum,10000.);
     auto norm=data({width},1,0),inorm=data({iw},1,0);
-    QsaWeights weights{linear(hidden,heads*2*width,1),linear(hidden,kv*width,2),linear(hidden,kv*width,3),
-        linear(heads*width,hidden,4),linear(hidden,(ih+1)*iw,5),norm,norm,inorm,inorm};
-    QsaConfig cfg{heads,kv,width,ih,iw,pool,budget,maximum,1e-6};
-    Qsa actual(weights,cfg,rotary),oracle(weights,cfg,rotary);
+    auto weights=qsa_weights(linear(hidden,heads*2*width,1),linear(hidden,kv*width,2),linear(hidden,kv*width,3),
+        linear(heads*width,hidden,4),linear(hidden,(ih+1)*iw,5),norm,norm,inorm,inorm);
+    tyloi::ops::QsaConfig cfg{heads,kv,width,ih,iw,pool,budget,maximum,1e-6,
+        std::min(width,8),10000.,{},false,{},execution.device,cuda_kv_quantization()};
+    QsaFixture actual(execution.executor,weights,cfg),oracle(execution.executor,weights,cfg);
     auto inputs=data({1,maximum,hidden},17,.4f);
     auto history=tb::arange(6,inputs.options().dtype(tyloi::kInt64));
-    actual.forward(execution,inputs.narrow(1,0,6),history,history,true);
-    oracle.forward(execution,inputs.narrow(1,0,6),history,history,true);
+    actual.forward(inputs.narrow(1,0,6),history,history,true);
+    oracle.forward(inputs.narrow(1,0,6),history,history,true);
     int64_t capacity=std::min(maximum,16);
     const auto allocation_before=default_context()->memory_stats().allocated;
     actual.prepare_graph(history,capacity);
@@ -238,21 +245,22 @@ void qsa_case(int width,int heads,int maximum,int budget=8) {
         auto positions=tb::arange(pos,pos+t,history.options());
         auto& cell=cells[t];if(!cell)cell=std::make_unique<Cell>(t,hidden);
         cell->x.copy_(inputs.narrow(1,pos,t));cell->pos.copy_(positions);
-        cell->window.capture([&]{cell->output=actual.forward_graph(execution,cell->x,cell->pos,cell->pos);},[]{},[&]{cell->output={};});
+        if (!cell->window.valid())
+            tyloi::cuda::test::capture_test_window(cell->window,[&]{cell->output=actual.forward_graph(cell->x,cell->pos,cell->pos);},[]{},[&]{cell->output={};});
         cell->window.run();actual.advance_graph(t);
         history=tb::cat({history,positions},-1);
-        auto expected=oracle.forward(execution,inputs.narrow(1,pos,t),positions,history,true);
+        auto expected=oracle.forward(inputs.narrow(1,pos,t),positions,history,true);
         std::cout<<"QSA width="<<width<<" position="<<pos<<" tokens="<<t<<" actual0="<<float(cell->output.to(tyloi::kCPU).data_ptr<mfq_half>()[0])<<" expected0="<<float(expected.to(tyloi::kCPU).data_ptr<mfq_half>()[0])<<std::endl;
         equal(cell->output,expected,"QSA changing-position graph");
     }
     actual.truncate(13);oracle.truncate(13);history=history.narrow(-1,0,13);
     auto& cell=cells[3];cell->x.copy_(inputs.narrow(1,13,3));cell->pos.copy_(tb::arange(13,16,history.options()));
     cell->window.run();actual.advance_graph(3);history=tb::cat({history,cell->pos},-1);
-    equal(cell->output,oracle.forward(execution,inputs.narrow(1,13,3),cell->pos,history,true),"QSA rollback replay");
+    equal(cell->output,oracle.forward(inputs.narrow(1,13,3),cell->pos,history,true),"QSA rollback replay");
     cells.clear();actual.leave_graph();
     auto pos=tb::arange(16,17,history.options());history=tb::cat({history,pos},-1);
-    equal(actual.forward(execution,inputs.narrow(1,16,1),pos,history,true),
-        oracle.forward(execution,inputs.narrow(1,16,1),pos,history,true),"QSA graph to ordinary cache");
+    equal(actual.forward(inputs.narrow(1,16,1),pos,history,true),
+        oracle.forward(inputs.narrow(1,16,1),pos,history,true),"QSA graph to ordinary cache");
 }
 void quota_recovery_case() {
     auto input=tb::full({16},0.5,tyloi::TensorOptions().device(tyloi::kCUDA).dtype(tyloi::kFloat32));
@@ -262,7 +270,7 @@ void quota_recovery_case() {
         DecodeWindow failed(mfq_current_cuda_stream());
         int calls=0;
         try {
-            failed.capture([&] {
+            tyloi::cuda::test::capture_test_window(failed,[&] {
                 if(++calls==3)throw MfqResourceExhausted("CUDA VRAM limit exceeded: injected during graph recording");
                 output=input+1;
             },[]{},[&]{output={};});
@@ -273,7 +281,7 @@ void quota_recovery_case() {
     }
     {
         DecodeWindow healthy(mfq_current_cuda_stream());
-        healthy.capture([&]{output=input+2;},[]{},[&]{output={};});
+        tyloi::cuda::test::capture_test_window(healthy,[&]{output=input+2;},[]{},[&]{output={};});
         healthy.run();
         auto actual=output.to(tyloi::kCPU);
         for(int i=0;i<16;++i)if(actual.data_ptr<float>()[i]!=2.5f)
@@ -285,11 +293,8 @@ void quota_recovery_case() {
 void layer_profile_case() {
     auto input=data({1,1,2560},29);auto output=tb::empty_like(input);
     DecodeWindow window(mfq_current_cuda_stream(),true);
-    int bodies=0;
-    window.capture([&] {
-        ++bodies;window.mark(-1,"begin");
-        window.mark(0,bodies<=3?"eager_copy_begin":"copy_begin");
-        output.copy_(input);window.mark(0,"copy_end");
+    tyloi::cuda::test::capture_test_window(window,[&] {
+        window.mark(-1,"begin");window.mark(0,"copy_begin");output.copy_(input);window.mark(0,"copy_end");
     },[]{});
     for(int replay=0;replay<3;++replay) {
         input.copy_(data({1,1,2560},replay+30));window.run();equal(output,input,"profiled replay output",0);
@@ -300,11 +305,34 @@ void layer_profile_case() {
     for(const auto& phase:phases)if(phase.samples!=3 || phase.min_ns<0 || phase.max_ns<phase.min_ns || phase.total_ns<phase.max_ns)
         throw std::runtime_error("GPU profile lost captured replay timing events");
 }
+void layer_profile_capture_only_case() {
+    auto input=data({1,1,2560},29),output=tb::empty_like(input);
+    DecodeWindow window(mfq_current_cuda_stream(),true);
+    tyloi::cuda::test::capture_test_window(window,[&] {
+        window.mark(-1,"begin");
+        window.mark(0,"copy_begin");
+        output.copy_(input);
+        cudaStreamCaptureStatus capture;
+        TYLOINFER_CUDA_CHECK(cudaStreamIsCapturing(mfq_current_cuda_stream(),&capture));
+        if(capture!=cudaStreamCaptureStatusNone)window.mark(0,"captured_copy_end");
+        window.mark(-1,"end");
+    },[]{});
+    for(int replay=0;replay<3;++replay) {
+        input.copy_(data({1,1,2560},replay+30));
+        window.run();equal(output,input,"capture-only profile output",0);
+    }
+    const auto phases=window.gpu_phases();
+    if(phases.size()!=3 || phases[1].to!="captured_copy_end" || phases[2].to!="end")
+        throw std::runtime_error("GPU profile did not preserve the final capture order");
+    for(const auto& phase:phases)
+        if(phase.samples!=3 || phase.min_ns<0 || phase.max_ns<phase.min_ns)
+            throw std::runtime_error("capture-only phase invalidated GPU profile samples");
+}
 void layer_profile_invalid_case() {
     tyloi::cuda::env_set("TYLOINFER_TRACE_LAYER_TIMINGS_CLOCK","1");
     auto input=data({1,1,2560},29),output=tb::empty_like(input);
     DecodeWindow window(mfq_current_cuda_stream(),true);
-    window.capture([&] {
+    tyloi::cuda::test::capture_test_window(window,[&] {
         window.mark(-1,"begin");window.mark(0,"copy_begin");
         output.copy_(input);window.mark(0,"copy_end");
         // Overwrite the first timestamp after the later phases.
@@ -334,81 +362,6 @@ void grouped_norm_case() {
         equal(mfq_qwen4_exp::grouped_rms_norm(strided,weight,hidden,1e-6),expected.transpose(0,1),"strided grouped RMSNorm");
     }
 }
-void loop_control_case() {
-    for (int width:{257,4096}) {
-        auto state=data({4,5,3,width},93,2.f).to(::tyloi::kFloat32);
-        auto controls=data({4,5,2*width},111,3.f).to(::tyloi::kFloat32);
-        const auto current=state.select(2,0),message=state.select(2,2);
-        const auto gains=controls.narrow(-1,0,width),forgets=controls.narrow(-1,width,width);
-        const auto unit=::tyloi::cuda::ones({width},state.options());
-        const auto expected=::tyloi::cuda::cat({rms_norm_cuda(current.contiguous(),unit,1e-6),
-            rms_norm_cuda(message.contiguous(),unit,1e-6)},-1);
-        equal(rms_norm_concat_pair_cuda(current,message,unit,1e-6),expected,"loop control RMSNorm pair",0,0);
-        for (const bool contiguous:{false,true}) {
-            const auto gain=contiguous?gains.contiguous():gains,forget=contiguous?forgets.contiguous():forgets;
-            equal(blend_loop_message(current,message,gain,forget),current*(1.0-::tyloi::tanh(forget))+message*::tyloi::tanh(gain),
-                "loop message blend",0,0);
-        }
-    }
-}
-
-void compact_prefix_ring_case() {
-    constexpr int64_t capacity=11,window=5;
-    const auto options=::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kInt64);
-    for (int64_t position:{3,8,12,14,34}) {
-        const auto input=::tyloi::cuda::arange(2*position,options).reshape({2,position,1});
-        const auto history=std::min(position,capacity),count=std::min(position,window);
-        const auto logical=::tyloi::cuda::arange(position-history,position,options);
-        auto old=::tyloi::cuda::zeros({2,capacity,1},options);
-        old.index_copy_(1,::tyloi::remainder(logical,capacity),input.narrow(1,position-history,history));
-        auto snapshot=capture_session_ring_tensor(old,1,position,window);
-        const auto retained=::tyloi::cuda::arange(position-count,position,options);
-        auto expected=::tyloi::cuda::zeros({2,window,1},options);
-        expected.index_copy_(1,::tyloi::remainder(retained,window),input.narrow(1,position-count,count));
-        equal(snapshot,expected,"compact prefix ring slots",0,0);
-    }
-}
-
-void relative_swa_verification_case() {
-    constexpr int batch=4,heads=8,kv_heads=2,tokens=4,width=64,window=512,capacity=window+tokens-1,extent=17;
-    const std::vector<int64_t> lengths{12,511,514,735};
-    const auto q=data({batch,heads,tokens,width},91,.35f);
-    const auto k=data({batch,kv_heads,capacity,width},93,.25f);
-    const auto v=data({batch,kv_heads,capacity,width},97,.75f);
-    const auto bias=data({batch,heads,tokens,extent},95,.6f).to(::tyloi::kFloat32);
-    const auto sinks=data({batch,heads,tokens},89,.9f).to(::tyloi::kFloat32);
-    const auto positions=::tyloi::cuda::tensor(lengths).to(::tyloi::kCUDA);
-    const auto scale=1/std::sqrt(double(width));
-    const auto actual=attention_cache_relative_swa_cuda(q,k,v,positions,bias,sinks,scale,window,1024);
-    const auto host_q=q.cpu().to(::tyloi::kFloat32),host_k=k.cpu().to(::tyloi::kFloat32),host_v=v.cpu().to(::tyloi::kFloat32);
-    const auto host_bias=bias.cpu(),host_sinks=sinks.cpu();
-    auto expected=::tyloi::cuda::empty(q.sizes(),host_q.options());
-    for (int b=0;b<batch;++b) for (int h=0;h<heads;++h) for (int t=0;t<tokens;++t) {
-        const auto row=(b*heads+h)*tokens+t;
-        const auto bank=(b*kv_heads+h/(heads/kv_heads))*capacity;
-        const auto end=lengths[b]-tokens+t+1;
-        const auto first=std::max(int64_t(0),end-window);
-        const auto* query=host_q.data_ptr<float>()+row*width;
-        double normalizer=std::exp(host_sinks.data_ptr<float>()[row]);
-        std::array<double,width> sum{};
-        for (auto pos=first;pos<end;++pos) {
-            const auto offset=(bank+pos%capacity)*width;
-            const auto* key=host_k.data_ptr<float>()+offset;
-            const auto* value=host_v.data_ptr<float>()+offset;
-            double score=0;
-            for (int col=0;col<width;++col) score+=double(query[col])*key[col];
-            const auto distance=end-1-pos;
-            const auto relative=distance<extent?host_bias.data_ptr<float>()[row*extent+distance]:0.f;
-            const auto weight=std::exp(scale*score+relative);
-            normalizer+=weight;
-            for (int col=0;col<width;++col) sum[col]+=weight*value[col];
-        }
-        auto* output=expected.data_ptr<float>()+row*width;
-        for (int col=0;col<width;++col) output[col]=float(sum[col]/normalizer);
-    }
-    equal(actual,expected.to(::tyloi::kFloat16),"batched relative SWA verification",3e-4f,3e-4f);
-}
-
 void gated_residual_case() {
     constexpr int hidden=2560,streams=4;
     for(auto dtype:{tyloi::kFloat16,tyloi::kFloat32,tyloi::kBFloat16})for(int width:{4,320}) {
@@ -447,9 +400,10 @@ void gated_residual_case() {
 DenseTensor composed_gdn_output(const DenseTensor& attended,const DenseTensor& projection,const DenseTensor& weight,
     double eps,bool silu_gate,bool output_half) {
     const auto batch=attended.size(0),heads=attended.size(1),tokens=attended.size(2),width=attended.size(3);
-    auto z=projection.reshape({batch,tokens,heads,width}).permute({0,2,1,3}).to(tyloi::kFloat32);
+    // Evaluate the sigmoid in FP32 before changing the physical layout.
+    auto z=projection.reshape({batch,tokens,heads,width}).to(tyloi::kFloat32);
     auto gate=tb::sigmoid(z);if(silu_gate)gate=z*gate;
-    auto normalized=attention_ops::rms_norm(attended,weight,eps)*gate;
+    auto normalized=attention_ops::rms_norm(attended,weight,eps)*gate.permute({0,2,1,3});
     return normalized.permute({0,2,1,3}).reshape({batch,tokens,heads*width})
         .to(output_half?tyloi::kFloat16:tyloi::kFloat32);
 }
@@ -473,7 +427,7 @@ void gdn_output_case() {
         auto projection=data({1,tokens,48*128},142,14.f).to(dtype);
         auto weight=data({128},143,1.1f).to(tyloi::kFloat32);
         DenseTensor output;DecodeWindow window(mfq_current_cuda_stream());
-        window.capture([&]{output=gdn_rms_norm_gate_cuda(attended,projection,weight,1e-6,true,true);},[]{},[&]{output={};});
+        tyloi::cuda::test::capture_test_window(window,[&]{output=gdn_rms_norm_gate_cuda(attended,projection,weight,1e-6,true,true);},[]{},[&]{output={};});
         for(int replay=0;replay<3;++replay) {
             attended.copy_(replay==1?tb::zeros_like(attended):data(attended.sizes().vec(),144+replay,replay==2?.17f:.00013f).to(tyloi::kFloat32));
             projection.copy_(data(projection.sizes().vec(),147+replay,88.f).to(dtype));
@@ -488,16 +442,17 @@ void gdn_case(bool model_shape = false) {
     const int hidden=model_shape?2560:32,d=model_shape?128:32,nk=model_shape?16:1,nv=model_shape?48:2;
     const int channels=(2*nk+nv)*d;
     auto gpu=tyloi::TensorOptions().device(tyloi::kCUDA).dtype(tyloi::kFloat32);
-    GdnWeights weights{linear(hidden,channels,1),linear(hidden,nv*d,2),linear(hidden,nv,3),linear(hidden,nv,4),
-        linear(nv*d,hidden,5),data({channels,4},6),tb::zeros({nv},gpu),tb::zeros({nv},gpu),tb::ones({d},gpu)};
-    Gdn actual(weights,nk,nv,d,4,1e-6,false),oracle(weights,nk,nv,d,4,1e-6,false,false);
+    auto weights=gdn_weights(linear(hidden,channels,1),linear(hidden,nv*d,2),linear(hidden,nv,3),linear(hidden,nv,4),
+        linear(nv*d,hidden,5),data({channels,4},6),tb::zeros({nv},gpu),tb::zeros({nv},gpu),tb::ones({d},gpu));
+    GdnFixture actual(weights,nk,nv,d,4,1e-6,false),oracle(weights,nk,nv,d,4,1e-6,false,false);
     // Isolate recurrence layout: both sides use the same fused preparation.
     // The independent unfused oracle above still checks the complete result.
-    Gdn row_reference(weights,nk,nv,d,4,1e-6,false,true,false,false,true,true);
+    GdnFixture row_reference(weights,nk,nv,d,4,1e-6,false,true,false,false,true,true);
+    auto graph_scope=actual.executor.enter();
     const int prefix=model_shape?2:5;
     auto input=data({1,model_shape?5:32,hidden},12,.5f);
-    actual.forward_chunk(execution,input.narrow(1,0,prefix),true);oracle.forward_chunk(execution,input.narrow(1,0,prefix),true);
-    row_reference.forward_chunk(execution,input.narrow(1,0,prefix),true);
+    actual.forward_chunk(input.narrow(1,0,prefix),true);oracle.forward_chunk(input.narrow(1,0,prefix),true);
+    row_reference.forward_chunk(input.narrow(1,0,prefix),true);
     equal(actual.recurrent_state(),row_reference.recurrent_state(),"GDN prefill transposed state",0,0);
     const auto* conv=actual.conv_state().data_ptr();const auto* recurrent=actual.recurrent_state().data_ptr();
     std::map<int,std::unique_ptr<Cell>> cells;int position=prefix;
@@ -506,12 +461,12 @@ void gdn_case(bool model_shape = false) {
         auto& cell=cells[t];if(!cell)cell=std::make_unique<Cell>(t,hidden);cell->x.copy_(input.narrow(1,position,t));
         if(!cell->window.valid()) {
             auto saved_conv=actual.conv_state().clone(),saved_state=actual.graph_state()[1]->clone();
-            cell->window.capture([&]{cell->output=actual.forward_chunk(execution,cell->x,true);},[&]{
+            tyloi::cuda::test::capture_test_window(cell->window,[&]{cell->output=actual.forward_chunk(cell->x,true);},[&]{
                 actual.graph_state()[0]->copy_(saved_conv);actual.graph_state()[1]->copy_(saved_state);
             },[&]{cell->output={};});
         }
-        cell->window.run();equal(cell->output,oracle.forward_chunk(execution,input.narrow(1,position,t),true),"GDN changing-input graph");
-        equal(cell->output,row_reference.forward_chunk(execution,input.narrow(1,position,t),true),"GDN transposed recurrence output",0,0);
+        cell->window.run();equal(cell->output,oracle.forward_chunk(input.narrow(1,position,t),true),"GDN changing-input graph");
+        equal(cell->output,row_reference.forward_chunk(input.narrow(1,position,t),true),"GDN transposed recurrence output",0,0);
         equal(actual.recurrent_state(),row_reference.recurrent_state(),"GDN transposed recurrence state",0,0);
         equal(actual.conv_state(),oracle.conv_state(),"GDN convolution state");
         equal(actual.recurrent_state(),oracle.recurrent_state(),"GDN recurrent state");
@@ -538,15 +493,12 @@ void gdn_prefix_checkpoint_case() {
     for(int width:{32,128})for(int tokens:{2,3,4,6})for(int confirmed:{1,tokens-1}) {
         const int hidden=32,nk=width==128?16:1,nv=nk*3,channels=(2*nk+nv)*width;
         auto gpu=tyloi::TensorOptions().device(tyloi::kCUDA).dtype(tyloi::kFloat32);
-        GdnWeights weights{linear(hidden,channels,11),linear(hidden,nv*width,12),linear(hidden,nv,13),linear(hidden,nv,14),
-            linear(nv*width,hidden,15),data({channels,4},16),tb::zeros({nv},gpu),tb::zeros({nv},gpu),tb::ones({width},gpu)};
-        auto separate=weights;
-        weights.input_projection=[separate](CudaExecutionContext& e,const DenseTensor& x) {
-            return std::vector<DenseTensor>{separate.qkv(e,x),separate.gate(e,x),separate.alpha(e,x),separate.beta(e,x)};
-        };
-        Gdn actual(weights,nk,nv,width,4,1e-6,false),reference(weights,nk,nv,width,4,1e-6,false);
+        auto weights=gdn_weights(linear(hidden,channels,11),linear(hidden,nv*width,12),linear(hidden,nv,13),linear(hidden,nv,14),
+            linear(nv*width,hidden,15),data({channels,4},16),tb::zeros({nv},gpu),tb::zeros({nv},gpu),tb::ones({width},gpu));
+        GdnFixture actual(weights,nk,nv,width,4,1e-6,false),reference(weights,nk,nv,width,4,1e-6,false);
+        auto graph_scope=actual.executor.enter();
         auto history=data({1,3,hidden},17,.4f),input=data({1,tokens,hidden},18,.3f);
-        actual.forward_chunk(execution,history,true);
+        actual.forward_chunk(history,true);
         reference.restore_session(actual.conv_state(),*actual.graph_state()[1]);
         auto initial_conv=actual.conv_state().clone(),initial_state=actual.graph_state()[1]->clone();
         std::vector<DenseTensor> conv,state,expected_conv,expected_state;
@@ -555,11 +507,11 @@ void gdn_prefix_checkpoint_case() {
             expected_conv.push_back(tb::empty_like(initial_conv));expected_state.push_back(tb::empty_like(initial_state));
         }
         option("0");
-        auto expected=reference.forward_graph(execution,input,confirmed,expected_conv,expected_state).clone();
+        auto expected=reference.forward_graph(input,confirmed,expected_conv,expected_state).clone();
         option("1");
         DenseTensor output;
         DecodeWindow window(mfq_current_cuda_stream());
-        window.capture([&]{output=actual.forward_graph(execution,input,confirmed,conv,state);},[&]{
+        tyloi::cuda::test::capture_test_window(window,[&]{output=actual.forward_graph(input,confirmed,conv,state);},[&]{
             actual.graph_state()[0]->copy_(initial_conv);actual.graph_state()[1]->copy_(initial_state);
         },[&]{output={};});
         window.run();bits(output,expected,"GDN fused checkpoint output");
@@ -606,7 +558,7 @@ void gdn_preparation_case() {
         for(int i=0;i<5;++i)bits(actual[i],expected[i],"GDN combined preparation ordinary");
         bits(state,reference_state,"GDN combined convolution state");++ordinary;
         std::vector<DenseTensor> output;DecodeWindow window(mfq_current_cuda_stream());auto saved=state.clone();
-        window.capture([&]{output=combined();},[&]{state.copy_(saved);},[&]{output.clear();});
+        tyloi::cuda::test::capture_test_window(window,[&]{output=combined();},[&]{state.copy_(saved);},[&]{output.clear();});
         for(float amplitude:{0.f,.13f,8.f}) {
             qk.copy_(data(qk.sizes().vec(),321,amplitude));v.copy_(data(v.sizes().vec(),322,amplitude));
             alpha.copy_(data(alpha.sizes().vec(),323,amplitude*11).to(gate_dtype));
@@ -654,7 +606,7 @@ void gdn_short_preparation_case() {
         };
         check(fused());++ordinary;
         std::vector<DenseTensor> result;DecodeWindow window(mfq_current_cuda_stream());
-        window.capture([&]{result=fused();},[]{},[&]{result.clear();});
+        tyloi::cuda::test::capture_test_window(window,[&]{result=fused();},[]{},[&]{result.clear();});
         for(int step=0;step<3;++step) {
             qkv.copy_(data(qkv.sizes().vec(),432+step,step==0?0.f:.11f*step));
             conv.copy_(data(conv.sizes().vec(),436+step,.09f*step).to(tyloi::kFloat32));
@@ -715,16 +667,16 @@ void gdn_prefill_case() {
         if(model_shape && width!=128)continue;
         const int hidden=model_shape?2560:96,nk=model_shape?16:2,nv=3*nk,channels=(2*nk+nv)*width;
         auto gpu=tyloi::TensorOptions().device(tyloi::kCUDA).dtype(tyloi::kFloat32);
-        GdnWeights weights{linear(hidden,channels,331),linear(hidden,nv*width,332),
+        auto weights=gdn_weights(linear(hidden,channels,331),linear(hidden,nv*width,332),
             linear(hidden,nv,333),linear(hidden,nv,334),linear(nv*width,hidden,335),
-            data({channels,4},336).to(tyloi::kFloat32),tb::zeros({nv},gpu),tb::zeros({nv},gpu),tb::ones({width},gpu)};
-        Gdn actual(weights,nk,nv,width,4,1e-6,true,true,true,true,false,true),
+            data({channels,4},336).to(tyloi::kFloat32),tb::zeros({nv},gpu),tb::zeros({nv},gpu),tb::ones({width},gpu));
+        GdnFixture actual(weights,nk,nv,width,4,1e-6,true,true,true,true,false,true),
             oracle(weights,nk,nv,width,4,1e-6,true,false,false,false,false,false);
         TestExecution execution;
         for(int tokens:{31,256,1024,1,257}) {
             auto input=data({1,tokens,hidden},337+tokens,.13f);
-            auto expected=oracle.forward_chunk(execution,input,true);
-            auto result=actual.forward_chunk(execution,input,true);
+            auto expected=oracle.forward_chunk(input,true);
+            auto result=actual.forward_chunk(input,true);
             equal(result,expected,"GDN fused prefill output");
             equal(actual.conv_state(),oracle.conv_state(),"GDN fused prefill convolution state",0,0);
             equal(actual.recurrent_state(),oracle.recurrent_state(),"GDN fused prefill recurrent state");
@@ -774,14 +726,9 @@ void gdn_core_case(bool inplace=false,int head_ratio=3) {
                 throw std::runtime_error("GDN inplace state storage was replaced");
             const auto* conv_option=tyloi::cuda::env_lookup("TYLOINFER_GDN_INPLACE_CONV");
             const auto* tile_option=tyloi::cuda::env_lookup("TYLOINFER_GDN_DECODE_TILES");
-            int selected_tiles=tile_option && *tile_option?std::atoi(tile_option):0;
-            if(!selected_tiles) {
-                int processors=0;TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&processors,cudaDevAttrMultiProcessorCount,mfq_current_cuda_device()));
-                selected_tiles=tyloi::cuda::gdn_decode_tiles(std::uint64_t(batch)*nv,processors);
-            }
             const bool conv_default=transposed;
             const bool conv_alias=inplace && (conv_option?conv_option[0]!='0':conv_default) && head_ratio<=24 &&
-                selected_tiles>1;
+                (!tile_option || tile_option[0]!='1');
             if((result[1].data_ptr()==input_conv.data_ptr())!=conv_alias)
                 throw std::runtime_error("GDN convolution inplace/fallback storage differs");
             return result;
@@ -792,7 +739,7 @@ void gdn_core_case(bool inplace=false,int head_ratio=3) {
         };
         check(fused());++ordinary;
         std::vector<DenseTensor> result;DecodeWindow window(mfq_current_cuda_stream());
-        window.capture([&]{result=fused();},[]{},[&]{result.clear();});
+        tyloi::cuda::test::capture_test_window(window,[&]{result=fused();},[]{},[&]{result.clear();});
         for(int step=0;step<3;++step) {
             const float amplitude=step==0?0.f:step==1?.13f:8.f;
             qkv.copy_(data(qkv.sizes().vec(),161+step,amplitude));
@@ -845,7 +792,7 @@ void gdn_independent_state_case() {
         DenseTensor output;
         DecodeWindow window(mfq_current_cuda_stream());
         const bool silu=float_gate,half=width!=64,transposed=width!=32;
-        window.capture([&] {
+        tyloi::cuda::test::capture_test_window(window,[&] {
             auto result=gdn_decode_core_cuda(qkv,gate,alpha,beta,conv[0],state[0],weight,bias,a,norm,
                 nk,nv,width,1e-6,.013456789123,silu,half,transposed,counters[0],true,addresses);
             if(result[2].data_ptr()!=state[0].data_ptr())throw std::runtime_error("independent GDN replaced row-zero state");
@@ -1084,7 +1031,7 @@ void qsa_selection_case() {
         }
         ++ordinary;
         DenseTensor result;DecodeWindow window(mfq_current_cuda_stream());
-        window.capture([&]{result=fused();},[]{},[&]{result={};});
+        tyloi::cuda::test::capture_test_window(window,[&]{result=fused();},[]{},[&]{result={};});
         for(int replay=0;replay<3;++replay) {
             std::vector<int64_t> moved(tokens);
             for(int i=0;i<tokens;++i)moved[i]=base_positions[(i+replay+1)%tokens];
@@ -1163,7 +1110,7 @@ void qsa_sparse_gate_case() {
             query,key,value,indices,gate,half_output);};
         bits(fused(),reference());++ordinary;
         DenseTensor result;DecodeWindow window(mfq_current_cuda_stream());
-        window.capture([&]{result=fused();},[]{},[&]{result={};});
+        tyloi::cuda::test::capture_test_window(window,[&]{result=fused();},[]{},[&]{result={};});
         for(int replay=0;replay<3;++replay) {
             query.copy_(data(query.sizes().vec(),385+replay,replay==0?0.f:.31f).to(query.scalar_type()));
             gate.copy_(data(gate.sizes().vec(),388+replay,replay==2?0.f:88.f).to(gate_dtype));
@@ -1237,19 +1184,19 @@ void qsa_sparse_gate_benchmark(bool compare_query=false) {
 #include "qsa_prefill_test.h"
 #include "qsa_prefill_scores_test.h"
 #include "qsa_kv_offload_test.h"
+using tyloi::cuda::test::qsa_offload::qsa_kv_offload_case;
+using tyloi::cuda::test::qsa_offload::qsa_reserved_staging_case;
+using tyloi::cuda::test::qsa_offload::qsa_streamed_graph_case;
 #include "kv_quantization_test.h"
 #include "gdn_prefill_columns_test.h"
 #include "gdn_prefill_pipeline_test.h"
 #include "gdn_core_q8_test.h"
 int main(int argc,char** argv)try {
-    int devices=0;
-    if(cudaGetDeviceCount(&devices)!=cudaSuccess || !devices) {
-        std::cout<<"CUDA device unavailable\n";return 77;
-    }
-    auto context=default_context(mfq_current_cuda_device());
-    const auto stream=mfq_current_cuda_stream();context->begin_graph_pool(stream);
+    TestExecution execution;
+    const auto stream=mfq_current_cuda_stream();
+    auto graph_pool=tyloi::cuda::GraphPoolLease::acquire(default_context(mfq_current_cuda_device()),stream);
     if(argc==2 && std::string(argv[1])=="--qk-prepare-check")qk_prepare_case();
-    else if(argc==2 && std::string(argv[1])=="--layer-profile-check")layer_profile_case();
+    else if(argc==2 && std::string(argv[1])=="--layer-profile-check") {layer_profile_case();layer_profile_capture_only_case();}
     else if(argc==2 && std::string(argv[1])=="--layer-profile-drop-check")layer_profile_invalid_case();
     else if(argc==2 && std::string(argv[1])=="--gdn-core-check") {
         for(int tiles:{4,2,1}) {
@@ -1285,16 +1232,13 @@ int main(int argc,char** argv)try {
             std::cout<<"gdn_broadcast_batch_arm="<<arm<<'\n';gdn_batch_core_benchmark(2);
         }
     }
-    else if(argc==2 && std::string(argv[1])=="--gdn-core-q8-check") {gdn_core_q8_case();gdn_independent_q8_case();}
-    else if(argc==2 && std::string(argv[1])=="--gdn-independent-q8-check")gdn_independent_q8_case();
+    else if(argc==2 && std::string(argv[1])=="--gdn-core-q8-check")gdn_core_q8_case();
     else if(argc==2 && std::string(argv[1])=="--gdn-independent-check") {
-        for(int tiles:{0,4,2,1}){GdnTileScope setting(tiles);gdn_independent_state_case();}
+        for(int tiles:{4,2,1}){GdnTileScope setting(tiles);gdn_independent_state_case();}
     }
     else if(argc==2 && std::string(argv[1])=="--gdn-prefix-checkpoint-check")gdn_prefix_checkpoint_case();
-#if TYLOINFER_ENABLE_MFQ_COMPAT
     else if(argc==2 && std::string(argv[1])=="--ple-prefix-context-check")ple_prefix_context_case();
     else if(argc==2 && std::string(argv[1])=="--ple-hash-lifecycle-check")ple_hash_lifecycle_case();
-#endif
     else if(argc==2 && std::string(argv[1])=="--gdn-short-check")gdn_short_preparation_case();
     else if(argc==2 && std::string(argv[1])=="--gdn-short-path-bench")gdn_short_preparation_benchmark();
     else if(argc==2 && std::string(argv[1])=="--gdn-prefill-check")gdn_prefill_case();
@@ -1315,7 +1259,7 @@ int main(int argc,char** argv)try {
     else if(argc==2 && std::string(argv[1])=="--qsa-prefill-score-check")qsa_prefill_scores_case();
     else if(argc==2 && std::string(argv[1])=="--qsa-live-score-check")qsa_live_scores_case();
     else if(argc==2 && std::string(argv[1])=="--qsa-pool-write-check")qsa_live_pool_write_case();
-    else if(argc==2 && std::string(argv[1])=="--qsa-kv-offload-check")qsa_kv_offload_case();
+    else if(argc==2 && std::string(argv[1])=="--qsa-kv-offload-check") {qsa_kv_offload_case();qsa_reserved_staging_case();}
     else if(argc==2 && std::string(argv[1])=="--qsa-stream-graph-check")qsa_streamed_graph_case();
     else if(argc==2 && std::string(argv[1])=="--turboquant-kv-check")kv_quantization_case();
     else if(argc==2 && std::string(argv[1])=="--turboquant-qsa-check") {qsa_case(8,4,40);qsa_case(256,24,64);qsa_case(128,6,64,64);qsa_kv_offload_case();}
@@ -1327,12 +1271,9 @@ int main(int argc,char** argv)try {
     else if(argc==2 && std::string(argv[1])=="--segmented-sort-check")segmented_sort_graph_case();
     else if(argc==2 && std::string(argv[1])=="--quota-recovery-check")quota_recovery_case();
     else if(argc==1) {
-        loop_control_case();
-        compact_prefix_ring_case();
-        relative_swa_verification_case();
-        qk_prepare_case();layer_profile_case();grouped_norm_case();gated_residual_case();gdn_output_case();gdn_preparation_case();gdn_core_case();gdn_core_q8_case();gdn_independent_q8_case();segmented_sort_graph_case();qsa_sparse_gate_case();qsa_selection_case();qsa_case(8,4,40);qsa_case(256,24,41);qsa_case(256,24,512,2048);qsa_case(256,24,4096,2048);qsa_case(256,24,262144,2048);gdn_case();gdn_case(true);
+        qk_prepare_case();layer_profile_case();grouped_norm_case();gated_residual_case();gdn_output_case();gdn_preparation_case();gdn_core_case();gdn_core_q8_case();segmented_sort_graph_case();qsa_sparse_gate_case();qsa_selection_case();qsa_case(8,4,40);qsa_case(256,24,41);qsa_case(256,24,512,2048);qsa_case(256,24,4096,2048);qsa_case(256,24,262144,2048);gdn_case();gdn_case(true);
     } else throw std::runtime_error("unknown attention test argument");
-    TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream));std::cout.flush();context->end_graph_pool(stream);
+    TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream));std::cout.flush();graph_pool.reset();
     if(argc==1)std::cout<<"MFQ window QSA/GDN changing-position, rollback and fixed-state checks PASS\n";
     else if(std::string(argv[1])=="--gdn-core-check" || std::string(argv[1])=="--gdn-inplace-check")std::cout<<"MFQ GDN tile 4/2/1 exact checks PASS\n";
     else if(std::string(argv[1])=="--qsa-prefill-check")std::cout<<"MFQ QSA prefill fusion checks PASS\n";

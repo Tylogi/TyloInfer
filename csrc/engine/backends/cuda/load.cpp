@@ -103,24 +103,16 @@ std::unique_ptr<engine::Engine> load_native_engine(tyloi::engine::EngineOptions 
         {
             auto outer_scope = root->enter(load.layer_placement.primary_device());
             weights->begin_load(load.cache.adapt);
-            if (load.cache_bytes) {
-                weights->configure(load.cache_bytes, load.cache, load.weights.preload, load.cache_profile);
-                if (!load.cache_profile.empty() && !weights->empty())
-                    std::cerr << "moe_cache_profile source=" << (options.moe_cache_profile_path.empty() ? "sidecar" : "explicit")
-                        << " path=" << load.cache_profile << '\n';
-            }
+            weights->configure(load.cache_bytes, load.cache, load.weights.preload, load.cache_profile);
+            if (!load.cache_profile.empty())
+                std::cerr << "moe_cache_profile source=" << (options.moe_cache_profile_path.empty() ? "sidecar" : "explicit")
+                    << " path=" << load.cache_profile << '\n';
             ledger = std::make_shared<tyloi::weights::Memory>();
             tyloi::weights::LoadScope memory_load(*ledger);
-            auto quantization = cuda_kv_quantization();
-            if (options.kv.turboquant_k_bits || options.kv.turboquant_v_bits) {
-                const auto k = options.kv.turboquant_k_bits ? *options.kv.turboquant_k_bits : *options.kv.turboquant_v_bits;
-                const auto v = options.kv.turboquant_v_bits.value_or(k);
-                quantization.bits = (double(k) + double(v)) / 2.0;
-                if (!state::kv_bits_valid(quantization.bits) ||
-                        quantization.key_bits() != k || quantization.value_bits() != v)
-                    throw std::invalid_argument("unsupported TurboQuant K/V precision");
-            }
-            auto kv_policy = kv_memory_options();
+            const auto kv_precision = engine::kv_precision_policy(options.kv.turboquant_k_bits,
+                options.kv.turboquant_v_bits);
+            const state::KvQuantization quantization{kv_precision.turboquant_bits.value_or(0)};
+            auto kv_policy = kv_memory_options(&kv_precision);
             {
                 auto scope = root->enter(load.layer_placement.primary_device());
                 const auto block_draft = options.dflash2_draft_path.empty()
@@ -167,31 +159,7 @@ std::unique_ptr<engine::Engine> load_native_engine(tyloi::engine::EngineOptions 
                 const auto width = text_config.value("head_dim", 0);
                 const bool qsa = (backbone=="qwen4_exp" || backbone=="qwen4") &&
                     text_config.value("indexer_compress_ratio",0)==4 && width>0 && width<=1024;
-                const bool compact = qsa && !quantization.enabled() && !kv_policy.dynamic &&
-                    (kv_policy.placement=="ram" || kv_policy.placement=="auto" || kv_policy.placement=="auto_ssd");
-                const bool legacy_qsa_override = env_lookup("TYLOINFER_QSA_CACHE_MODE") ||
-                    env_lookup("TYLOINFER_QSA_RAM_KV_BITS") || kv_policy.qsa_ram_bits.has_value();
-                if (kv.qsa_mode || (compact && !legacy_qsa_override)) {
-                    switch (kv.qsa_mode.value_or(engine::QsaCacheMode::automatic)) {
-                    case engine::QsaCacheMode::legacy: kv_policy.qsa_ram_bits.reset(); break;
-                    case engine::QsaCacheMode::automatic:
-                        if (!compact) kv_policy.qsa_ram_bits.reset();
-                        else if (!kv_policy.qsa_ram_bits) {
-                            kv_policy.qsa_ram_bits = 8;
-                            kv_policy.qsa_fixed_precision = true;
-                            if (kv.qsa_mode && !kv.placement && !env_lookup("TYLOINFER_KV_PLACEMENT") &&
-                                !kv_policy.qsa_directory.empty())
-                                kv_policy.placement = "auto_ssd";
-                        }
-                        break;
-                    case engine::QsaCacheMode::fp16: kv_policy.qsa_ram_bits = 16; kv_policy.qsa_fixed_precision = true; break;
-                    case engine::QsaCacheMode::affine8: kv_policy.qsa_ram_bits = 8; kv_policy.qsa_fixed_precision = true; break;
-                    case engine::QsaCacheMode::tq4: kv_policy.qsa_ram_bits = 4; kv_policy.qsa_fixed_precision = true; break;
-                    case engine::QsaCacheMode::adaptive: kv_policy.qsa_ram_bits = 0; kv_policy.qsa_fixed_precision = false; break;
-                    }
-                    if (kv_policy.qsa_ram_bits && !compact)
-                        throw std::invalid_argument("compressed QSA KV requires four-token blocks and RAM or automatic KV placement");
-                } else if (!qsa) kv_policy.qsa_ram_bits.reset();
+                configure_qsa_kv_memory(kv_policy, kv, qsa, quantization.enabled());
                 root->init_kv(kv_policy, kv.placement || kv.dynamic || kv.qsa_mode ||
                     kv.ram_preallocated || kv.gpu_budget_bytes || kv.ram_budget_bytes || !kv.ssd_directory.empty());
                 const auto loader = weights->loader(*source, load.weights,
@@ -199,6 +167,7 @@ std::unique_ptr<engine::Engine> load_native_engine(tyloi::engine::EngineOptions 
                         load.tensor_parallel, moe_parallel_config(load)});
                 auto policy = model_options(load, options.context_size, true, root->mode().transposed);
                 policy.kv_quantization = quantization;
+                policy.kv_precision = kv_precision;
                 policy.preallocate = config.preallocate_kv;
                 if (options.jev_full_vram) {
                     if (!models::decision_spec(*source))
@@ -210,6 +179,7 @@ std::unique_ptr<engine::Engine> load_native_engine(tyloi::engine::EngineOptions 
                 policy.prefetch_layer_weights = env_int("TYLOINFER_LAYER_WEIGHT_PREFETCH", 1, 0, 1) != 0;
                 policy.dflash2_draft_path = block_draft;
                 policy.native_predictor = native_predictor;
+                policy.defer_predictor_weights = true;
                 models::load(model, source, definition, loader, load.layer_placement, policy);
                 if (model->info().streamed_weights && config.continuous_batch.max_sequences)
                     throw std::invalid_argument("layer weight streaming requires serial inference");
@@ -220,7 +190,7 @@ std::unique_ptr<engine::Engine> load_native_engine(tyloi::engine::EngineOptions 
                 if (model->predictor())
                     predictor_execution = root->fork(load.layer_placement.primary_device());
                 state = model->make_state();
-                if (auto* predictor = model->predictor(); predictor && !state->predictor)
+                if (auto* predictor = model->predictor(); predictor && predictor->weights_ready() && !state->predictor)
                     state->predictor = predictor->make_state();
                 root->finalize_kv(*weights);
                 std::size_t pending_kv = 0;
@@ -245,11 +215,7 @@ std::unique_ptr<engine::Engine> load_native_engine(tyloi::engine::EngineOptions 
                     throw std::invalid_argument("CUDA streamed KV requires a QSA model");
             }
             graph = root->graph();
-            auto kv_key = quantization.enabled() ? "-tq-v1-k" + std::to_string(quantization.key_bits()) +
-                "v" + std::to_string(quantization.value_bits()) : std::string{};
-            if (kv_policy.qsa_ram_bits)
-                kv_key += ";qsa-ram-session-v3=" + std::to_string(*kv_policy.qsa_ram_bits) +
-                    (kv_policy.qsa_fixed_precision ? "-fixed" : "");
+            auto kv_key = state::kv_quantization_key(quantization) + qsa_session_key(kv_policy);
             if (const auto* draft = model->predictor()) kv_key += draft->session_cache_key();
             kv_key += state->session_cache_key();
             const bool separate = separate_memory(load.layer_placement.primary_device());

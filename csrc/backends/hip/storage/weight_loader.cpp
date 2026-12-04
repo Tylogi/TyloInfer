@@ -17,41 +17,7 @@
 
 std::shared_ptr<mfq::NintRows> load_nint_row_table(
         const mfq::ModelSource& source, const std::string& name, bool prefer_mapping) {
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-
-    const auto& metadata = require_tensor(source, name);
-    TYLOINFER_RUNTIME_CHECK(metadata.dtype == "NINT", "NINT row table requires packed NINT");
-    TYLOINFER_RUNTIME_CHECK(metadata.nbytes <= std::numeric_limits<std::size_t>::max(),
-        "NINT row table size overflow");
-    auto read = source.tensor_reader(name);
-    bool parallel=source.supports_parallel_tensor_reads();
-    const auto* batched=std::getenv("TYLOINFER_PLE_BATCH_READ");
-    auto batch=(!batched || batched[0]!='0') ? source.tensor_batch_reader(name) : mfq::ModelSource::TensorBatchReader{};
-    bool mapped_file=false;
-    const auto* mapped_setting=std::getenv("TYLOINFER_PLE_FILE_MAP");
-    const std::optional<bool> mapped=mapped_setting?std::optional<bool>(mapped_setting[0]=='1'):std::nullopt;
-    if(mapped.value_or(prefer_mapping && source.file_read_stats().mode!=mfq::FileReadMode::Direct)) {
-        if(auto mapping=source.mapped_tensor_batch_reader(name)) {
-            batch=std::move(mapping);
-            read=[batch](uint64_t offset,std::byte* out,std::size_t count){batch({{offset,out,count}});};
-            parallel=true;mapped_file=true;
-        } else if(auto mapping=source.mapped_tensor_reader(name)) {
-            read=std::move(mapping);parallel=true;batch={};mapped_file=true;
-        }
-    }
-    if(const auto* trace=std::getenv("TYLOINFER_TRACE_PLE_TIMINGS");trace && trace[0]=='1')
-        std::fprintf(stderr,"nint_row_source mapped_file=%d nbytes=%llu name=%s\n",int(mapped_file),
-            static_cast<unsigned long long>(metadata.nbytes),name.c_str());
-    auto table=std::make_shared<mfq::NintRows>(static_cast<std::size_t>(metadata.nbytes),
-        [read = std::move(read)](std::size_t offset, std::uint8_t* out, std::size_t count) {
-            read(offset, reinterpret_cast<std::byte*>(out), count);
-        }, parallel,std::move(batch));
-    mfq::cuda::observe_streamed_ple(table,static_cast<std::size_t>(metadata.nbytes));
-    return table;
-
-#else
-    throw std::runtime_error("Legacy MFQ inference requires a compatibility build");
-#endif
+    throw std::runtime_error("Legacy MFQ tensor formats are no longer supported");
 }
 
 MfeWeight load_mfe_gpu(
@@ -60,129 +26,12 @@ MfeWeight load_mfe_gpu(
         bool cacheable,
         int layer_id,
         const std::string & projection_role) {
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-
-    const mfq::cuda::WeightAllocationScope weight_memory;
-    auto& cache = execution.moe_expert_cache;
-    if (cache && cacheable &&
-            !moe_parallel_config(execution).enabled() &&
-            execution.config.moe_ssd_ranges) {
-        const auto & record = require_tensor(mfq, name);
-        mfq::ModelSource::TensorReader reader;
-        try {
-            reader=mfq.tensor_reader(name);
-        } catch (const mfq::TensorReaderUnsupported&) {
-            // Sources without retained readers keep the existing CPU loader.
-        }
-        if (reader) {
-            try {
-                auto store =
-                    std::make_shared<mfq::cuda::MfeMxfp4ExpertStore>(
-                        mfq::cuda::MfqRecordRange{
-                            name,
-                            record.dtype,
-                            {},
-                            0,
-                            record.nbytes,
-                            [reader](
-                                    std::uint64_t offset,
-                                    std::span<std::uint8_t> destination) {
-                                reader(offset,
-                                    reinterpret_cast<std::byte*>(destination.data()),
-                                    destination.size());
-                            },
-                        });
-                auto runtime = make_mxfp4_range_runtime(*store);
-                return cache_moe_weight(
-                    cache,
-                    name,
-                    runtime,
-                    std::min(
-                        execution.moe_cache_registration_min_slots,
-                        runtime->n_experts),
-                    layer_id,
-                    projection_role, std::move(store));
-            } catch (const mfq::cuda::MfeMxfp4Unsupported &) {
-                try {
-                    auto store=std::make_shared<mfq::MfeQuantExpertStore>(record.nbytes,
-                        [reader](std::size_t offset,std::uint8_t* output,std::size_t bytes) {
-                            reader(offset,reinterpret_cast<std::byte*>(output),bytes);
-                        });
-                    const int minimum=std::min(execution.moe_cache_registration_min_slots,store->num_experts());
-                    return cache_quant_moe_weight(cache,name,std::make_shared<MoeQuantRangeSource>(std::move(store)),
-                        minimum,layer_id,projection_role);
-                } catch (const mfq::MfeQuantRangeUnsupported&) {
-                    // Other canonical pool families retain the existing CPU path.
-                }
-            }
-        }
-    }
-    auto cpu = load_mfe_cpu(mfq, name);
-    const bool has_matrix_local_sq = std::any_of(
-        cpu.pools.begin(), cpu.pools.end(), [](const MfeCpuPool & pool) {
-            return pool.dtype == "MXFP4-SQ" ||
-                mfq::fp8sq::is_dtype(pool.dtype);
-        });
-    if (moe_parallel_config(execution).enabled()) {
-        auto slices = plan_moe_expert_parallel_slices(
-            moe_parallel_config(execution), cpu.n_experts, name);
-        MfeWeight result;
-        result.n_experts = cpu.n_experts;
-        result.out_per_expert =
-            cpu.out_per_expert;
-        result.neuron_len =
-            cpu.neuron_len;
-        for (const auto & slice : slices) {
-            auto shard =
-                std::make_shared<MfeWeight>(
-                    to_cuda_device_moe_expert_slice(
-                        cpu, slice.begin,
-                        slice.end,
-                        slice.device,
-                        execution.config));
-            result.expert_parallel_shards.push_back({
-                slice.device,
-                slice.begin,
-                slice.end,
-                std::move(shard),
-            });
-        }
-        return result;
-    }
-    if (cache && cacheable && !has_matrix_local_sq) {
-        auto runtime =
-            make_mixed_moe_runtime(cpu, false);
-        return cache_moe_weight(
-            cache,
-            name, runtime,
-            std::min(
-                execution.moe_cache_registration_min_slots,
-                runtime->n_experts),
-            layer_id,
-            projection_role);
-    }
-    const bool all_nint = std::all_of(
-        cpu.pools.begin(), cpu.pools.end(), [](const MfeCpuPool & pool) {
-            return pool.dtype == "NINT";
-        });
-    return all_nint
-        ? to_gpu_mfe(cpu)
-        : to_gpu_mixed_moe(cpu, execution.config);
-
-#else
-    throw std::runtime_error("Legacy MFQ inference requires a compatibility build");
-#endif
+    throw std::runtime_error("Legacy MFQ tensor formats are no longer supported");
 }
 
 std::shared_ptr<MixedMoeRuntime> load_mfe_cpu_offloaded(
         const mfq::ModelSource & mfq, const std::string & name) {
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-
-    return make_mixed_moe_runtime(load_mfe_cpu(mfq, name), false);
-
-#else
-    throw std::runtime_error("Legacy MFQ inference requires a compatibility build");
-#endif
+    throw std::runtime_error("Legacy MFQ tensor formats are no longer supported");
 }
 
 namespace mfq::cuda::weight_loader {
@@ -231,64 +80,7 @@ LinearGroup grouped_linear(CudaExecutionContext& execution, std::vector<Linear>&
             return outputs;
         };
     }
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    if(!execution.config.diagnostic_nint_group)return {};
-    std::vector<QuantLinear> weights;
-    weights.reserve(functions.size());
-    for (const auto& function : functions) {
-        const auto weight = linear_weight(function);
-        if (!weight || !weight->is_nint() || weight->tensor_parallel() || !weight->nint.q_packed.is_cuda()) return {};
-        if (!weights.empty() && weight->neuron_len() != weights.front().neuron_len()) return {};
-        weights.push_back(*weight);
-    }
-    auto group = std::make_shared<QuantLinearGroup>(make_quant_group(execution, weights));
-    if (!group->nint_grouped) return {};
-    std::vector<Linear> separate;
-    separate.reserve(weights.size());
-    size_t matrix_index = 0;
-    int64_t row = 0, packed_bytes = 0;
-    for (const auto& original : weights) {
-        const auto& matrix = group->nint.split_w.empty() ? group->nint.w : group->nint.split_w.at(matrix_index);
-        TYLOINFER_RUNTIME_CHECK(row + original.out() <= matrix.out && original.nint.ng == matrix.ng &&
-            original.nint.gs == matrix.gs && original.nint.q8_zero == matrix.q8_zero,
-            "grouped projection storage geometry mismatch");
-        auto weight = std::make_shared<QuantLinear>(original);
-        auto& view = weight->nint;
-        view.workspaces.clear();
-        view.q_packed = matrix.q_packed;
-        if (view.q8_zero) {
-            view.q_packed = matrix.q_packed.narrow(0, row, view.out);
-            view.q8_zero_scale = matrix.q8_zero_scale.narrow(0, row, view.out);
-        }
-        else {
-            view.row_q_bits = matrix.row_q_bits.narrow(0, row, view.out);
-            view.row_q_bit_offsets = matrix.row_q_bit_offsets.narrow(0, row, view.out);
-            view.sub_scale = matrix.sub_scale.narrow(0, row, view.out);
-            view.sub_min = matrix.sub_min.narrow(0, row, view.out);
-            view.neuron_scale = matrix.neuron_scale.narrow(0, row, view.out);
-            view.neuron_min = matrix.neuron_min.narrow(0, row, view.out);
-            view.aligned_q8 = original.nint.aligned_q8 && (packed_bytes % 4 == 0);
-        }
-        separate.emplace_back(LoadedLinear{std::move(weight)});
-        row += original.out();
-        packed_bytes += original.nint.q_packed.numel();
-        if (row == matrix.out) {++matrix_index;row = 0;packed_bytes = 0;}
-    }
-    TYLOINFER_RUNTIME_CHECK(row == 0 && matrix_index == (group->nint.split_w.empty() ? 1 : group->nint.split_w.size()),
-        "grouped projection storage is not fully covered");
-    functions = separate;
-    return [group=std::move(group), separate=std::move(separate)](CudaExecutionContext& context, const Tensor& input) {
-        if (input.is_cuda() && context.kl_mmq.mode == KlMmqMode::Default &&
-            input.numel() / input.size(-1) <= 8) return group->forward(context, input);
-        std::vector<Tensor> outputs;
-        outputs.reserve(separate.size());
-        for (const auto& projection : separate) outputs.push_back(projection(context, input));
-        return outputs;
-    };
-
-#else
     return {};
-#endif
 }
 
 ResidualLinear residual_linear(CudaExecutionContext& execution, const mfq::ModelSource& file, const std::string& name) {
@@ -334,37 +126,7 @@ ResidualLinear residual_linear(CudaExecutionContext& execution, const mfq::Model
         };
         return {std::move(forward),{},std::move(activated),std::move(weight),std::move(prepared_right)};
     }
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-
-    Linear forward=[weight](CudaExecutionContext& execution, const Tensor& input) {
-        auto output = execution.profiler.measure("nint.float_projection", [&] {
-            return nint_float_projection_cuda(weight->nint, input,true,execution.config.gr_native_projection_input,
-                execution.config.gr_fixed_group_projection);
-        });
-        // Match Metal's promotion of NINT's logical F16 weight dtype.
-        return input.scalar_type() == tb::kFloat16 ? output.to(tb::kFloat16) : output;
-    };
-    GatedResidualMixProjection mixed;
-    if(weight->is_nint())mixed=[weight](CudaExecutionContext& execution,const Tensor& input,
-        const Tensor& normalized,int64_t streams) {
-        return execution.profiler.measure("nint.float_projection_mix",[&] {
-            return nint_float_projection_mix_cuda(weight->nint,input,normalized,streams,execution.config.gr_native_projection_input,
-                execution.config.gr_fixed_group_projection,execution.config.gr_compact_mix);
-        });
-    };
-    GatedResidualActivationProjection activated;
-    if(weight->is_nint())activated=[weight](CudaExecutionContext& execution,const Tensor& input,
-        int64_t streams,bool injection) {
-        return execution.profiler.measure("nint.float_projection_activation",[&] {
-            return nint_float_projection_activation_cuda(weight->nint,input,streams,injection,true,
-                execution.config.gr_native_projection_input,execution.config.gr_fixed_group_projection);
-        });
-    };
-    return {std::move(forward),std::move(mixed),std::move(activated),std::move(weight)};
-
-#else
-    throw std::runtime_error("Legacy MFQ inference requires a compatibility build");
-#endif
+    throw std::runtime_error("Legacy MFQ tensor formats are no longer supported");
 }
 
 Tensor dense(CudaExecutionContext& execution, const mfq::ModelSource& file, const std::string& name) {
@@ -400,19 +162,7 @@ Routed routed(CudaExecutionContext& execution, const mfq::ModelSource& file, con
             return moe_dense_matmul_hip(w,x,ids);
         };
     }
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    auto w=std::make_shared<MfeWeight>(load_mfe_gpu(execution, file,name,true,layer,role));
-    TYLOINFER_RUNTIME_CHECK(w->n_experts==experts && w->out_per_expert==output && w->neuron_len==input,
-        "routed tensor shape mismatch: ",name);
-    Routed result=[w,experts](CudaExecutionContext& execution, const Tensor& x,const Tensor& ids) {
-        auto route=build_moe_route_plan(ids.to(tb::kInt32).contiguous(),int(experts));
-        return w->forward(execution,x.contiguous(),route);
-    };
-    result.projections.push_back(w);
-    return result;
-#else
-    throw std::runtime_error("Legacy MFQ inference requires a compatibility build");
-#endif
+    throw std::runtime_error("Legacy MFQ tensor formats are no longer supported");
 }
 
 Routed routed_gate_up(CudaExecutionContext& execution, const mfq::ModelSource& file, const std::string& mlp_prefix,

@@ -140,8 +140,8 @@ void LayerState::commit(const Layer& layer) {
         layer.ple->commit(ple);
 }
 
-void LayerState::rollback(const Layer& layer, std::int64_t keep) {
-    if (layer.gdn)
+void LayerState::rollback(const Layer& layer, std::int64_t keep, bool recorded_committed) {
+    if (layer.gdn && (!recorded_committed || gdn.saved_conv.defined()))
         layer.gdn->rollback(gdn, keep);
     if (layer.qsa)
         layer.qsa->truncate(*qsa, keep);
@@ -161,29 +161,33 @@ std::vector<::tyloi::Tensor*> LayerState::graph_state(const Layer& layer) {
 }
 
 tyloi::models::qwen4_exp::LayerSnapshot capture_layer_session(
-        const Layer& layer, const LayerState& state, std::int64_t position, std::size_t& bytes) {
+        const Layer& layer, const LayerState& state, std::int64_t position, std::size_t& bytes, bool host) {
     tyloi::models::qwen4_exp::LayerSnapshot snapshot;
-    const auto save = [&](const Tensor& tensor) {
+    const auto save = [&](const Tensor& tensor, std::size_t field) {
         if (!tensor.defined())
             throw std::runtime_error("Qwen4 recurrent session state is unavailable");
-        auto saved = tyloi::ops::clone(tensor);
+        auto saved = capture_session_tensor(tensor, host, &snapshot.devices[field]);
         bytes += session_tensor_bytes(saved);
         return saved;
     };
     if (layer.qsa) {
         tyloi::ops::Qsa::Snapshot attention;
-        layer.qsa->capture_session(*state.qsa, attention, position, bytes);
+        layer.qsa->capture_session(*state.qsa, attention, position, bytes, host);
         snapshot.keys = std::move(attention.keys);
         snapshot.values = std::move(attention.values);
         snapshot.index = std::move(attention.index);
         snapshot.ram = std::move(attention.ram);
+        const std::array fields{&snapshot.keys, &snapshot.values, &snapshot.index};
+        for (std::size_t i = 0; i < fields.size(); ++i)
+            if (fields[i]->defined() && fields[i]->device() != layer.device)
+                snapshot.devices[i] = layer.device;
     }
     if (layer.gdn) {
-        snapshot.convolution = save(state.gdn.conv);
-        snapshot.recurrent = save(state.gdn.recurrent);
+        snapshot.convolution = save(state.gdn.conv, 3);
+        snapshot.recurrent = save(state.gdn.recurrent, 4);
     }
     if (layer.ple) {
-        snapshot.ple_convolution = save(layer.ple->conv_state(state.ple));
+        snapshot.ple_convolution = save(layer.ple->conv_state(state.ple), 5);
         const auto& context = layer.ple->session_context(state.ple);
         snapshot.ple_batch = context.batch;
         snapshot.ple_tokens = context.tokens;
@@ -351,10 +355,60 @@ std::vector<std::pair<tyloi::Device, std::size_t>> State::growth(
     return plan_growth(input_batch, tokens, input, options);
 }
 
+engine::PrefillWorkspaceBytes State::prefill_workspace_bytes(std::int64_t tokens) const {
+    engine::PrefillWorkspaceBytes peak;
+    for (std::size_t i = 0; i < model_.layers.size(); ++i) {
+        const auto& block = *model_.layers[i];
+        if (const auto* ffn = std::get_if<Mlp>(&block.ffn); ffn && block.device == model_.device)
+            peak.loanable = std::max(peak.loanable, dense_ffn_prefill_bytes(*ffn, tokens));
+        const auto& qsa = block.qsa;
+        if (!qsa) continue;
+        const auto layer = qsa->prefill_workspace_bytes(*layers[i]->qsa, tokens);
+        peak.ordinary = std::max(peak.ordinary, layer.ordinary);
+        peak.loanable = std::max(peak.loanable, layer.loanable);
+        peak.contiguous_scratch = std::max(peak.contiguous_scratch, layer.contiguous_scratch);
+    }
+    return peak;
+}
+
 std::vector<std::pair<Device, std::size_t>> State::batch_growth(std::int64_t tokens) const {
     tyloi::models::ForwardOptions options;
     options.primary = model_.device.index;
     return plan_growth(1, tokens, {}, options);
+}
+
+std::optional<std::size_t> State::verification_workspace_bytes(Device device, std::int64_t maximum_width) const {
+    std::size_t bytes = 0;
+    for (std::size_t i = 0; i < model_.layers.size(); ++i) {
+        const auto& layer = *model_.layers[i];
+        if (layer.device != device) continue;
+        const auto& state = *layers[i];
+        if (layer.qsa)
+            bytes = engine::prefill_budget_add(bytes,
+                layer.qsa->verification_workspace_bytes(*state.qsa, maximum_width));
+        if (layer.ple) {
+            const auto& convolution = state.ple.conv;
+            if (convolution)
+                for (std::int64_t row = 0; row < maximum_width; ++row)
+                    bytes = engine::prefill_budget_add(bytes, convolution.nbytes());
+        }
+        if (!layer.gdn) continue;
+        const auto& gdn = state.gdn;
+        if (layer.gdn->records_verification(gdn, maximum_width)) {
+            const auto channels = gdn.conv.size(2);
+            const auto record_width = gdn.recurrent.size(1) * (2 * gdn.recurrent.size(-1) + 1);
+            for (std::int64_t width = 2; width <= maximum_width; ++width)
+                bytes = engine::prefill_budget_add(bytes, make_contiguous_view(nullptr,
+                    std::array<std::int64_t, 2>{width, channels + record_width}, kFloat32, device).nbytes());
+            bytes = engine::prefill_budget_add(bytes, gdn.conv.nbytes());
+        } else {
+            bytes = engine::prefill_budget_add(bytes,
+                layer.gdn->checkpoint_growth_bytes(gdn, 1, maximum_width, 1));
+            bytes = engine::prefill_budget_add(bytes, gdn.conv.nbytes());
+            bytes = engine::prefill_budget_add(bytes, gdn.recurrent.nbytes());
+        }
+    }
+    return bytes;
 }
 
 std::vector<std::pair<Device, std::size_t>> State::plan_growth(std::int64_t input_batch,
@@ -538,6 +592,7 @@ void State::begin_speculative_suffix(std::int64_t draft_tokens) {
 void State::commit_speculative() {
     if (!(speculative_start >= 0))
         throw std::runtime_error("no speculative transaction");
+    if (graph_registry) graph_registry->commit_recorded(cache_pos - speculative_start);
     for (std::size_t i=0; i<model_.layers.size(); ++i)
         layers[i]->commit(*model_.layers[i]);
     speculative_prefix_retention = false;
@@ -552,9 +607,10 @@ void State::rollback_speculative(std::int64_t accepted) {
     if (!(!speculative_suffix_journal || accepted == 0))
         throw std::runtime_error("suffix checkpoint cannot retain an accepted prefix");
     const auto keep = speculative_start + speculative_confirmed + accepted;
+    const bool recorded_committed = graph_registry && graph_registry->commit_recorded(keep - speculative_start);
     speculative_prefix_retention = false;
     for (std::size_t i = 0; i < model_.layers.size(); ++i)
-        layers[i]->rollback(*model_.layers[i], keep);
+        layers[i]->rollback(*model_.layers[i], keep, recorded_committed);
     if (positions.defined()) positions = ops::slice(positions, -1, 0, keep);
     cache_pos = keep;
     speculative_suffix_journal = false;
@@ -581,7 +637,19 @@ bool State::supports_paged_text_session_state() const {
     return text_session_state_kind() == TextSessionStateKind::Qwen4;
 }
 
+bool State::supports_host_text_session_state() const noexcept {
+    return supports_text_session_state();
+}
+
 TextSessionState State::capture_text_session_state(const std::vector<std::int64_t>& tokens) const {
+    return capture_session(tokens, false);
+}
+
+TextSessionState State::capture_host_text_session_state(const std::vector<std::int64_t>& tokens) const {
+    return capture_session(tokens, true);
+}
+
+TextSessionState State::capture_session(const std::vector<std::int64_t>& tokens, bool host) const {
     if (!(text_session_state_kind() == TextSessionStateKind::Qwen4 && batch == 1 &&
         cache_pos > 0 && std::size_t(cache_pos) == tokens.size() &&
         speculative_start < 0))
@@ -592,8 +660,8 @@ TextSessionState State::capture_text_session_state(const std::vector<std::int64_
     state.decode_position_delta = decode_position_delta;
     tyloi::models::qwen4_exp::Snapshot snapshot;
     for (std::size_t i=0; i<model_.layers.size(); ++i)
-        snapshot.layers.push_back(capture_layer_session(*model_.layers[i], *layers[i], cache_pos, state.bytes));
-    snapshot.positions = tyloi::ops::clone(positions);
+        snapshot.layers.push_back(capture_layer_session(*model_.layers[i], *layers[i], cache_pos, state.bytes, host));
+    snapshot.positions = capture_session_tensor(positions, host, &snapshot.positions_device);
     state.bytes += session_tensor_bytes(snapshot.positions);
     state.payload = std::move(snapshot);
     return state;

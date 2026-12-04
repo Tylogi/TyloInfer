@@ -38,7 +38,7 @@ public:
     void bind_indexer_spill(std::function<std::size_t(Device, std::size_t)> spill);
     void bind_idle_graph_release(std::function<bool(Device)> release);
     bool retire_borrowed_dense_graphs();
-    void restore_dense(Device device, std::size_t reserve);
+    void restore_dense(Device device, std::size_t reserve, std::uint64_t borrowed_after = 0);
     void restore_dense(Device device, std::span<const std::pair<Device, std::size_t>> growth);
 
     class Change {
@@ -66,13 +66,16 @@ public:
     void reclaim_kv(Device device, std::size_t bytes);
     void reserve_kv(Device device, std::size_t bytes, bool prefill = false);
     void reserve_ram(std::size_t bytes);
+    void reserve_host_pinning(Device device, std::size_t bytes);
     /** Relieve immediate host pressure before compacting live KV. */
-    void reclaim_ram(std::size_t shortage);
-    std::size_t reclaim_ram_capacity(std::size_t shortage);
+    void reclaim_ram_to(std::size_t available);
+    std::size_t reclaim_ram_capacity_to(std::size_t available);
     /** Keep capacity available for active RAM KV workers until they release it. */
     void share_ram(const void* worker, std::size_t bytes);
     void reserve(std::span<const std::pair<Device, std::size_t>> growth, bool prefill = false);
-    void reserve_graph(std::span<const std::pair<Device, std::size_t>> growth);
+    void reserve_graph(std::span<const std::pair<Device, std::size_t>> growth, bool measured = false,
+        std::span<const std::pair<Device, std::size_t>> pinned_growth = {});
+    bool place_graph_snapshots(std::span<const std::pair<Device, std::size_t>> growth);
     void workspace(Device device, std::size_t bytes);
     std::int64_t tiled_workspace(Device device, weights::Loan& loan, const Workspace& request,
         bool allow_dense_loan = true);
@@ -89,12 +92,13 @@ public:
     void request(Device device, bool retire_decode);
     bool retained_prefill(std::size_t tokens, bool resumed) const;
     std::int64_t prefill(std::size_t tokens, std::int64_t limit,
-        std::size_t row_bytes, bool resumed, bool automatic);
+        std::size_t row_bytes, bool resumed, bool automatic, bool allow_borrow = false);
     std::int64_t chunk(Device device, std::size_t tokens, std::int64_t limit,
         std::size_t row_bytes, bool resumed, bool automatic, bool allow_borrow = false);
     bool snapshot(Device device, std::size_t bytes, std::size_t peak);
 
 private:
+    void reserve_growth(std::span<const std::pair<Device, std::size_t>> growth, bool prefill, bool measured);
     ::tyloi::Executor::Memory memory(Device device) const;
     std::size_t trim_prefix(std::size_t bytes, Device device);
     void prefill_workspace(Device device, std::size_t bytes);

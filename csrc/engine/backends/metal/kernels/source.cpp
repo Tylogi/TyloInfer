@@ -1,7 +1,4 @@
 #include "engine/backends/metal/kernels/source.h"
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-#include "engine/backends/metal/ops/mfq/mlx_nint_metadata.h"
-#endif
 #include "mfq_mfe_prefill_embedded.h"
 #include <utility>
 #include <stdexcept>
@@ -32,17 +29,7 @@ std::string sparse_attention_source() {
 }
 
 std::string dsv4_mxfp4_blocks_source() {
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    std::string source = "#include <metal_stdlib>\n"
-        "#include <metal_simdgroup>\n#include <metal_simdgroup_matrix>\n"
-        "#define TYLOINFER_ENABLE_DSV4_MXFP4_BLOCKS 1\nusing namespace metal;\n";
-    source += detail::kNintMetadataSource;
-    source += detail::kSteelMmaSource;
-    source += detail::kMfePrefillSource;
-    return source;
-#else
-    throw std::runtime_error("Legacy MFQ inference requires a compatibility build");
-#endif
+    throw std::runtime_error("Legacy MFQ tensor formats are no longer supported");
 }
 
 std::string sdpa_decode_source() {

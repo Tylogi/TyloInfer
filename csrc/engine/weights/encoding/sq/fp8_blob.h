@@ -21,6 +21,8 @@ namespace tyloi::fp8sq {
 // hardware-native acceleration.  Their packed SQ streams are storage
 // representations; they do not define replacement arithmetic formats.
 
+// Native block-scaled FP8 shares the byte decoder, with fixed eight-bit rows.
+inline constexpr std::string_view kNativeBlock128Dtype = "FP8-E4M3-BLOCK128";
 inline constexpr std::size_t kHeaderBytes = 44;
 inline constexpr std::size_t kPaletteBytes = 256;
 
@@ -65,7 +67,7 @@ struct RowMetadata {
 };
 
 inline bool is_dtype(std::string_view dtype) noexcept {
-    return dtype == "MXFP8-SQ" || dtype == "FP8-128SQ";
+    return dtype == "MXFP8-SQ" || dtype == "FP8-128SQ" || dtype == kNativeBlock128Dtype;
 }
 
 inline std::uint16_t read_u16(const std::uint8_t* data, std::size_t offset) {
@@ -254,6 +256,8 @@ inline Layout parse(
     std::size_t row_symbol_offset = 0;
     for (int row = 0; row < outputs; ++row) {
         const auto q = read_q(data + kHeaderBytes, static_cast<std::size_t>(row));
+        if (dtype == kNativeBlock128Dtype && q != 8)
+            throw std::runtime_error("native block FP8 requires eight-bit rows");
         if (q == 8) {
             const auto* codes = data + symbols + row_symbol_offset;
             for (int column = 0; column < width; ++column) {

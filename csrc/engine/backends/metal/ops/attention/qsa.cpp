@@ -1,4 +1,5 @@
 #include "engine/ops/qsa.h"
+#include "engine/models/session/state.h"
 #include "engine/state/sequence.h"
 #include "engine/backends/metal/native/tensor/tensor.h"
 #include "engine/backends/metal/ops/attention/attention.h"
@@ -168,6 +169,7 @@ std::size_t Qsa::growth_bytes(const State& state, std::int64_t tokens) const {
 std::size_t Qsa::exit_growth(const State&, std::int64_t) const { return 0; }
 std::size_t Qsa::graph_exit_growth_bytes(const State&) const { return 0; }
 std::size_t Qsa::graph_growth_bytes(const State&, std::int64_t) const { throw std::logic_error("Metal QSA does not support graphs"); }
+std::size_t Qsa::verification_workspace_bytes(const State&, std::int64_t) const { return 0; }
 bool Qsa::supports_session(const State&) const { return true; }
 void Qsa::validate_session(const State&, const Snapshot& snapshot, std::int64_t count, Device device) const {
     const auto check = [&](const Tensor& value, std::int64_t width, ScalarType type) {
@@ -208,9 +210,11 @@ std::size_t Qsa::session_bytes(const State&, std::int64_t count) const {
     kv = multiply_bytes(kv, scalar_size(impl_->cache_type));
     return multiply_bytes(std::size_t(count), add_bytes(kv, multiply_bytes(std::size_t(impl_->config.index_width), 2)));
 }
-void Qsa::capture_session(const State& state, Snapshot& snapshot, std::int64_t count, std::size_t& bytes) const {
+void Qsa::capture_session(const State& state, Snapshot& snapshot, std::int64_t count, std::size_t& bytes, bool host) const {
     if (count <= 0 || count > position(state)) throw std::invalid_argument("invalid QSA session boundary");
-    const auto save = [count](const tyloi::state::Sequence& value) { return clone(slice(value.storage(), 1, 0, count)); };
+    const auto save = [count, host](const tyloi::state::Sequence& value) {
+        return capture_session_tensor(slice(value.storage(), 1, 0, count), host);
+    };
     Snapshot result{save(state.impl_->keys), save(state.impl_->values), save(state.impl_->index)};
     bytes = add_bytes(bytes, add_bytes(add_bytes(result.keys.nbytes(), result.values.nbytes()), result.index.nbytes()));
     snapshot = std::move(result);
@@ -360,9 +364,20 @@ bool Qsa::Graph::eligible(bool) const { return false; }
 bool Qsa::Graph::reusable() const { return false; }
 bool Qsa::Graph::warmup_supported() const { return false; }
 void Qsa::Graph::admit(std::int64_t, std::int64_t, bool) { throw std::logic_error("Metal QSA does not support graphs"); }
+std::optional<GraphRequest> Qsa::Graph::preferred_staging_reservation(bool& accepted) const {
+    accepted = false;
+    return {};
+}
+void Qsa::Graph::select_reserved_staging(bool) {}
+bool Qsa::Graph::staging_rebind_required() const { return false; }
 int Qsa::Graph::pending_kind() const { return 0; }
 std::pair<int, std::vector<const DenseTensor*>> Qsa::Graph::pending(std::int64_t, std::int64_t) const { return {}; }
-std::vector<std::pair<Device, std::size_t>> Qsa::Graph::growth() const {
+std::vector<std::pair<Device, std::size_t>> Qsa::Graph::growth(
+        std::vector<std::pair<Device, std::size_t>>*) const {
+    throw std::logic_error("Metal QSA does not support graphs");
+}
+void Qsa::Graph::add_indexer_capture_growth(std::vector<std::pair<Device, std::size_t>>&,
+        std::vector<std::pair<Device, std::size_t>>&, bool) const {
     throw std::logic_error("Metal QSA does not support graphs");
 }
 void Qsa::Graph::materialize() { throw std::logic_error("Metal QSA does not support graphs"); }

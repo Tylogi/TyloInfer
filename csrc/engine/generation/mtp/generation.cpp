@@ -163,6 +163,25 @@ Tensor mtp::run_block_draft(const models::Mtp& model, models::MtpState& predicto
     return std::move(*result);
 }
 
+mtp::DepthCost mtp::depth_cost(const models::Info& info, const weights::Cache& weights, bool graph_enabled) {
+    const auto routing = weights.routing();
+    return {graph_enabled && info.decode_graph,
+        routing.shared_slots || routing.needs_expert_staging || routing.storage_misses ||
+        info.streamed_weights || info.streamed_kv};
+}
+
+models::MtpDraft mtp::run_greedy_draft(const models::CausalModel& target, const models::Mtp& model,
+        models::MtpRow row, int depth, const models::ForwardOptions& options,
+        Executor& execution, weights::Cache& weights, Budget& budget, Device device) {
+    auto& predictor = *row.state;
+    bool initialized = false;
+    auto result = drive_draft(model.greedy_draft(target, std::move(row), depth, options),
+        depth, initialized, predictor, execution, weights, budget, device);
+    if (!result) return {};
+    result->initialized |= initialized;
+    return std::move(*result);
+}
+
 namespace {
 struct MtpOps {
     using Tensor = ::tyloi::Tensor;
@@ -192,10 +211,12 @@ struct MtpOps {
     int32_t projected_predictor_greedy = -1;
     std::optional<Sampler> sampler_;
     bool penalties = false;
+    bool dense_restore_pending = false;
+    int maximum_depth = 0;
     bool target_maintenance = false;
     bool predictor_maintenance = false;
     std::uint64_t target_graph_captures = 0, target_transfer_bytes = 0;
-    std::int64_t target_extent = 0;
+    std::int64_t target_extent = 0, target_end = 0;
     std::optional<std::size_t> deferred_routed_restore;
     std::array<double, 6> target_profile{};
     weights::Cache::Routes target_routes;
@@ -203,10 +224,10 @@ struct MtpOps {
     std::array<double, 6> target_costs() const {
         std::array<double, 6> result{};
         for (const auto& [name, value] : weights.metrics()) {
-            if (name == "expert_route_wait_ms") result[0] = value;
-            else if (name == "expert_host_fetch_ms") result[1] = value;
-            else if (name == "expert_host_copy_ms") result[2] = value;
-            else if (name == "ssd_expert_read_wait_ms") result[3] = value;
+            if (name == "gguf_graph_pageable_pack_ms") result[0] = value;
+            else if (name == "expert_cpu_math_ms") result[1] = value;
+            else if (name == "expert_cpu_extra_wait_ms") result[2] = value;
+            else if (name == "routed_unique_d2h_ms") result[3] = value;
         }
         if (source) {
             const auto io = source->file_read_stats();
@@ -215,11 +236,17 @@ struct MtpOps {
         }
         return result;
     }
-    void begin_target_routes(int rows) { target_routes.begin(weights, rows); }
+    void begin_target_routes(int rows) {
+        // Residency can only change between speculative route transactions.
+        weights.admit_routes(device);
+        target_routes.begin(weights, rows);
+    }
     void resolve_target_routes(int rows, bool cancelled) {
         target_routes.resolve(rows, cancelled);
         if (const auto remaining = std::exchange(deferred_routed_restore, std::nullopt); remaining && !cancelled)
             weights.restore_graph_residency(device, *remaining);
+        else if (!cancelled)
+            weights.schedule_route_admission(device);
     }
     bool take_target_maintenance() {
         const auto captures = weights.activity().graph_captures;
@@ -266,7 +293,8 @@ struct MtpOps {
         input_ids = ids_for(prompt);
         const auto prefix = std::min<std::int64_t>(prompt.size(), info.max_context);
         const auto growth = std::clamp<std::int64_t>(sampling.max_tokens, 0, info.max_context - prefix);
-        target_extent = decode_bucket(prefix + growth, info.max_context);
+        target_end = prefix + growth;
+        target_extent = decode_bucket(target_end, info.max_context);
         sampler_.emplace(sampling, device);
         penalties = sampler().has_penalties();
         if (penalties) {
@@ -304,8 +332,12 @@ struct MtpOps {
         executor.submit(outputs);
         return hidden;
     }
+    std::int64_t verification_width_at(std::int64_t position) const {
+        return mtp.split_target_verification() ? 0 : std::clamp<std::int64_t>(
+            target_end - position, 1, std::int64_t(maximum_depth) + 1);
+    }
     Tensor target_forward(Tensor ids, Tensor* raw = nullptr, int64_t confirmed = 0, bool queued = false) {
-        weights.admit_routes(device);
+        if (!confirmed) weights.admit_routes(device);
         target_transfer_bytes = 0;
         const auto before = weights.activity().streamed_bytes;
         const auto costs = profile ? target_costs() : std::array<double, 6>{};
@@ -316,12 +348,35 @@ struct MtpOps {
         projected_target_hidden = {}; projected_target_logits = {}; projected_target_compact = {};
         projected_target_ids = {};
         projected_target_tokens.clear();
+        const bool restore_dense = std::exchange(dense_restore_pending, false) && budget.retire_borrowed_dense_graphs();
+        std::optional<std::size_t> replay_growth;
+        if (restore_dense) {
+            const auto width = std::min(std::int64_t(maximum_depth) + 1, info.max_context - state.position());
+            replay_growth = std::size_t(info.vocab_size) * sizeof(float);
+            if (width > input.shape().second) {
+                if (const auto workspace = state.verification_workspace_bytes(device, width)) {
+                    *replay_growth = prefill_budget_add(*replay_growth, *workspace);
+                    for (std::int64_t rows = 2; rows <= width; ++rows)
+                        *replay_growth = prefill_budget_add(*replay_growth,
+                            std::size_t(info.vocab_size) * sizeof(float) * std::size_t(rows));
+                } else {
+                    models::Input verification;
+                    verification.ids = ops::empty({1, width}, TensorOptions().device(kCPU).dtype(kInt64));
+                    verification.confirmed = 1;
+                    verification.advance = true;
+                    for (const auto& [placement, bytes] : state.growth(verification, options))
+                        if (placement == device) *replay_growth = prefill_budget_add(*replay_growth, bytes);
+                }
+            }
+        }
         if (graph_enabled && info.decode_graph && (!prepared || !prepared->transformed())) {
             budget.reserve(state.graph_exit_growth());
-            budget.reserve(state.growth(input, options));
+            // The decode graph admits its own growth. Eager forward reserves
+            // model state and scratch only when the graph declines the step.
             auto policy = model_graph_policy(info, graph_enabled);
             policy.projection = models::DecodeOptions::Projection::hidden;
             policy.reserve_until = target_extent;
+            policy.maximum_verification_width = verification_width_at(state.position());
             if (sampler_ && !penalties && sampler().greedy()) {
                 policy.readout = queued ? models::DecodeOptions::Readout::verification
                                         : models::DecodeOptions::Readout::greedy;
@@ -329,7 +384,7 @@ struct MtpOps {
             policy.compact_sampling = sampler_ && !penalties && !sampler().greedy() &&
                 sampler().params().top_k > 0 && sampler().params().top_k <= 64;
             if (auto result = engine::decode(model, state, executor, weights, budget, options, input, policy,
-                    std::nullopt, confirmed ? &deferred_routed_restore : nullptr)) {
+                    replay_growth, confirmed ? &deferred_routed_restore : nullptr)) {
                 hidden = result->hidden;
                 projected_target_hidden = hidden; projected_target_logits = result->logits;
                 projected_target_compact = result->compact; projected_target_tokens = std::move(result->tokens);
@@ -337,7 +392,10 @@ struct MtpOps {
                 target_maintenance = target_maintenance || result->initialized;
             }
         }
-        if (!hidden) hidden = forward(std::move(input));
+        if (!hidden) {
+            if (replay_growth) budget.restore_dense(device, *replay_growth);
+            hidden = forward(std::move(input));
+        }
         target_transfer_bytes = weights.activity().streamed_bytes - before;
         if (profile) {
             const auto after = target_costs();
@@ -378,8 +436,12 @@ struct MtpOps {
         const std::array<Device, 1> devices{device};
         const auto available = executor.memory(devices).front().allocatable;
         const bool host = capture_raw && mtp.host_prompt_history(chunk.count, available, info.raw_row_bytes);
+        // The final prompt window shares its staging addresses with generation.
+        const auto verification_width = graph_enabled && chunk.last && info.graph == models::GraphOwner::model
+            ? verification_width_at(input_ids.size(1)) : 0;
         auto result = engine::prefill(model, state, executor, weights, budget, options,
-            std::move(input), prefill_chunk_size, output, host);
+            std::move(input), prefill_chunk_size, output,
+            {.raw_host = host, .maximum_verification_width = verification_width});
         if (prepared && prepared->transformed()) state.set_position_delta(prepared->decode_position_delta);
         return {std::move(result.hidden), std::move(result.raw), result.elapsed_ms};
     }
@@ -434,16 +496,14 @@ struct MtpOps {
             reserve_target_context(predictor.position(), context.size(1), false);
         auto predictor_options = options;
         predictor_options.serial_experts = false;
-        bool initialized = false;
-        auto result = drive_draft(mtp.greedy_draft(model, {&predictor, hidden, ids, {}, std::move(context)}, depth, predictor_options),
-            depth, initialized, predictor, predictor_execution, weights, budget, device);
-        if (!result) return {};
+        auto result = mtp::run_greedy_draft(model, mtp, {&predictor, hidden, ids, {}, std::move(context)}, depth,
+            predictor_options, predictor_execution, weights, budget, device);
+        if (!result.ids) return {};
         projected_predictor_hidden = {};
         projected_predictor_logits = {};
         projected_predictor_compact = {};
         projected_predictor_greedy = -1;
-        result->initialized = result->initialized || initialized;
-        return std::move(*result);
+        return result;
     }
     Tensor draft_block(const Tensor& ids, int depth, bool& initialized, const Tensor& context) {
         auto result = mtp::run_block_draft(mtp, predictor, predictor_execution, weights, budget, device,
@@ -461,7 +521,6 @@ struct MtpOps {
     std::size_t predictor_history_merge_limit() const { return mtp.predictor_history_merge_limit(); }
     std::size_t predictor_history_flush_threshold() const { return mtp.predictor_history_flush_threshold(); }
     std::size_t predictor_parked_history_flush_threshold() const { return mtp.predictor_parked_history_flush_threshold(); }
-    double end_predictor_prefill() { weights.prepare(weights::Cache::Stage::decode, device, source); return 0; }
     ::tyloi::engine::mtp::PrimedHistory predictor_prefill(Tensor hidden, Tensor ids, Tensor positions) {
         const auto primed = ::tyloi::engine::mtp::prime_history(mtp, predictor, executor, predictor_execution, weights, budget,
             device, std::move(hidden), std::move(ids), std::move(positions), options, true);
@@ -469,9 +528,11 @@ struct MtpOps {
         projected_predictor_greedy = -1;
         return primed;
     }
-    void trace_prompt_prefill(double target_ms, double predictor_ms, double workspace_ms) const {
+    void finish_prefill(double target_ms, double predictor_ms, bool streamed) {
+        const auto restore_started = std::chrono::steady_clock::now();
         const bool needs_model_graph = graph_enabled && info.graph == models::GraphOwner::model &&
             (!prepared || !prepared->transformed());
+        dense_restore_pending = needs_model_graph && weights.has_borrowed_dense();
         if (!needs_model_graph && budget.retire_borrowed_dense_graphs()) {
             const auto width = std::min({std::int64_t(mtp.maximum_draft_depth()) + 1,
                 input_ids.size(1), info.max_context - state.position()});
@@ -483,9 +544,14 @@ struct MtpOps {
                 budget.restore_dense(device, state.growth(next, options));
             }
         }
-        if (!mtp.teacher_forced_prompt_prime()) weights.prepare(weights::Cache::Stage::decode, device, source);
+        // All prompt chunks and checkpoint pairs share one generation boundary.
+        // Priming a history slice must not refill experts needed by later prompt work.
+        weights.prepare(weights::Cache::Stage::decode, device, source);
+        const auto restore_ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - restore_started).count();
         std::cerr << "runtime_mtp_prefill target_ms=" << target_ms << " predictor_ms=" << predictor_ms
-                  << " predictor_workspace_ms=" << workspace_ms << " streamed=0" << std::endl;
+                  << " predictor_workspace_ms=0 decode_restore_ms=" << restore_ms
+                  << " streamed=" << streamed << std::endl;
     }
     void trace_cycle(uint64_t cycle, int depth, int accepted, double draft_ms, double verify_ms, double commit_ms) {
         if (profile || (cycle <= 32 && draft_ms + verify_ms + commit_ms >= 55.0)) {
@@ -493,8 +559,8 @@ struct MtpOps {
                       << " depth=" << depth << " accepted=" << accepted << " draft_ms=" << draft_ms
                       << " verify_ms=" << verify_ms << " commit_ms=" << commit_ms
                       << " target_transfer_mb=" << target_transfer_bytes / 1048576.0;
-            if (profile) std::cerr << " target_route_ms=" << target_profile[0] << " target_fetch_ms=" << target_profile[1]
-                << " target_host_copy_ms=" << target_profile[2] << " target_ssd_wait_ms=" << target_profile[3]
+            if (profile) std::cerr << " target_host_pack_ms=" << target_profile[0] << " target_cpu_math_ms=" << target_profile[1]
+                << " target_cpu_extra_wait_ms=" << target_profile[2] << " target_host_evict_ms=" << target_profile[3]
                 << " target_parallel_read_ms=" << target_profile[4] << " target_physical_read_mb=" << target_profile[5];
             std::cerr << '\n';
         }
@@ -682,13 +748,15 @@ Generation speculative_sequence(MtpOps ops, InferenceRequest &request, Inference
         (!greedy && !compact_stochastic)
             ? 1
             : std::clamp<int>(sampling.mtp_max_draft_tokens, 1, mtp.blockwise_drafting() ? policy::kMaximumBlockwiseDraftDepth : policy::kMaximumDraftDepth));
-    auto depth_controller = mtp.depth_policy(maximum_depth, mtp_state.policy);
+    ops.maximum_depth = maximum_depth;
+    auto depth_controller = mtp.depth_policy(maximum_depth, mtp_state.policy,
+        mtp::depth_cost(metadata, ops.weights, ops.graph_enabled && !transformed_prompt));
     mtp_state.stats.park_count=depth_controller->parks();
     {
         Tensor raw, hidden;
         std::vector<Tensor> raw_chunks;
         double prefill_ms = prefill_prepare_ms;
-        double target_prefill_ms=prefill_prepare_ms, predictor_prefill_ms=0.0, predictor_workspace_ms=0.0;
+        double target_prefill_ms=prefill_prepare_ms, predictor_prefill_ms=0.0;
         const auto checkpoint=(mtp.blockwise_drafting() || mtp.teacher_forced_prompt_prime()) && session_last_hidden &&
             stable_prefix_tokens>reused_tokens && stable_prefix_tokens<prompt.size()
             ?static_cast<int64_t>(stable_prefix_tokens):int64_t(0);
@@ -728,10 +796,6 @@ Generation speculative_sequence(MtpOps ops, InferenceRequest &request, Inference
                 prefill_ms += history.elapsed_ms;
                 predictor_prefill_ms += history.elapsed_ms;
                 offset += history.rows;
-            }
-            {
-                const auto elapsed=ops.end_predictor_prefill();
-                prefill_ms+=elapsed;predictor_workspace_ms+=elapsed;
             }
         };
         for (int64_t offset = static_cast<int64_t>(reused_tokens);
@@ -898,16 +962,12 @@ Generation speculative_sequence(MtpOps ops, InferenceRequest &request, Inference
                 if (output.result.cancelled)
                     co_return;
                 offset += history.rows;
-                if(offset == pairs) {
-                    const auto elapsed=ops.end_predictor_prefill();
-                    prefill_ms+=elapsed;predictor_workspace_ms+=elapsed;
-                }
                 co_yield PrefillProgress{
                     {prompt.size() - reused_tokens, prefill_ms, 0.0, prefill_ms}};
             }
         }
 
-        ops.trace_prompt_prefill(target_prefill_ms,predictor_prefill_ms,predictor_workspace_ms);
+        ops.finish_prefill(target_prefill_ms,predictor_prefill_ms,stream_prompt_history || stream_target_history);
         if (output.result.cancelled)
             co_return;
         // Only one boundary row is needed after prompt priming. A contiguous

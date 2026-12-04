@@ -35,6 +35,15 @@ struct RouteMap {
 void build_map(const RouteMap&, cudaStream_t);
 /** Reduce route-weighted outputs in their original storage precision. */
 void reduce(const void*, const float*, void*, int tokens, int routes, int width, NumericType, cudaStream_t);
+// Round host pairs to the input storage type, then accumulate in route order
+// with separately rounded FP32 products and additions. The caller joins host
+// completion before passing both optional host pointers.
+void reduce_rounded_pairs(const void*, const float*, void*, int tokens, int routes,
+    int width, NumericType, cudaStream_t, const float* host_values = nullptr,
+    const std::uint32_t* host_masks = nullptr);
+// The caller waits for host completion before writing disjoint CPU route slots.
+void merge_host_pairs(void*, const float*, const std::uint32_t*, int tokens,
+    int routes, int width, NumericType, cudaStream_t);
 /** Apply the original split SiLU or GELU gate. */
 void glu(const void*, void*, int rows, int width, bool gelu, cudaStream_t);
 /** Fill the original single- and double-precision sigmoid tables. */
@@ -47,35 +56,4 @@ void expert_scale(float*, const int32_t*, const float*, int count, cudaStream_t)
 void add_shared(const void*, const void*, const float*, void*, int rows, int width, cudaStream_t);
 /** Reduce routed outputs and add a sigmoid-gated shared output. */
 void reduce_shared(const void*, const float*, const void*, const float*, void*, int tokens, int routes, int width, cudaStream_t);
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-/** Quantize a shared expert input using the caller's descriptors. */
-void quantize_shared(const void*, const int64_t*, int rows, int width, int groups, cudaStream_t);
-/** Build routed NINT row metadata and optionally quantize shared input. */
-void quantize_nint_rows(const void*, const int64_t*, int rows, int width, int groups, bool quantize,
-    int64_t*, float*, float*, void*, const int32_t*, const int32_t*, int pairs,
-    int experts, int output_rows, int local_experts, int blocks, cudaStream_t);
-/** Quantize one activation matrix into caller-owned input workspaces. */
-void quantize(const void*, int8_t*, float*, int rows, int width, int padded_width,
-    int groups, int group_size, cudaStream_t);
-/** Describe packed NINT8-0 inputs, route maps, and caller-owned output. */
-struct Nint8 {
-    const uint8_t* q;
-    const void* scale;
-    const void* input;
-    const int8_t* qx;
-    const float* xscale;
-    const int32_t *ids, *local, *ids_dst, *expert_bounds, *tile_bounds, *tile_experts;
-    void* output;
-    int tokens, routes, experts, output_rows, groups, width;
-    bool routed_input;
-};
-/** Run one of the original NINT8-0 direct token kernels. */
-void nint8_direct(const Nint8&, int items, cudaStream_t);
-/** Run the original persistent grouped NINT8-0 kernel. */
-void nint8_persistent(const Nint8&, int blocks, cudaStream_t);
-/** Run the original grouped NINT8-0 tile kernel. */
-void nint8_grouped(const Nint8&, int blocks, int max_tiles, cudaStream_t);
-/** Run the original routed NINT8-0 MMA specialization. */
-void nint8_mma(const Nint8&, int blocks, int rows_per_tile, bool coarse, cudaStream_t);
-#endif
 }

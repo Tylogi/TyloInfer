@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from tyloinfer.architectures.flash_next import QWEN4_MOE_TYPES
 from tyloinfer.formats.assets import MODEL_CONFIG_ASSET
 from tyloinfer.formats.io import open_mmap
 from tyloinfer.server.services.model_context import yarn_context_limits
@@ -29,7 +30,7 @@ def qsa_index_requirement(artifact: DiscoveredModel, context: int, budget_bytes:
     text = config.get("text_config", config)
     model_type = text.get("model_type") if isinstance(text, dict) else None
     if model_type == "hy_v4_flash":
-        from server.services.model_memory import cache_profile
+        from tyloinfer.server.services.model_memory import cache_profile
         profile = cache_profile(config, cuda=cuda)
         if profile is None or not 512 <= context <= (maximum_context or profile.max_context):
             raise ValueError("IndexPool target context exceeds the model capacity")
@@ -49,7 +50,7 @@ def qsa_index_requirement(artifact: DiscoveredModel, context: int, budget_bytes:
             raise ValueError(f"IndexPool KV budget needs at least {buffer * 4} bytes for microblock I/O")
         key_bytes = 2 if packed_kv else 4
         return index.layers * (index_width * ((ratio + 5) * 2 + (context // ratio) * key_bytes) + 2)
-    if model_type not in {"qwen4_exp", "qwen4_exp_text"}:
+    if model_type not in QWEN4_MOE_TYPES:
         raise ValueError("KV offload requires a supported sparse attention model")
 
     def integer(name: str, default: int | None = None) -> int:
@@ -75,9 +76,9 @@ def qsa_index_requirement(artifact: DiscoveredModel, context: int, budget_bytes:
     types = text.get("layer_types", ["full_attention" if (i + 1) % interval == 0 else "linear_attention" for i in range(count)])
     if not isinstance(types, list) or len(types) != count:
         raise ValueError("invalid QSA layer schedule")
-    layers = types.count("full_attention")
+    layers = sum(value in {"full_attention", "indexed_attention"} for value in types)
     if has_predictor:
-        layers += integer("mtp_num_hidden_layers", 0)
+        layers += integer("mtp_num_hidden_layers", integer("num_mtp_layers", 0))
     if not layers:
         raise ValueError("the model has no QSA layers")
     if budget_bytes is not None:

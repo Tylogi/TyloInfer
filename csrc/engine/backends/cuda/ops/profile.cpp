@@ -45,6 +45,7 @@ struct ProfileCapture::Impl {
     ~Impl() {
         if (selected && !report_name.empty() && std::uncaught_exceptions() == 0) {
             try {
+                profiler.enabled = true;
                 profiler.report(report_name);
                 profiler.reset();
             } catch (const std::exception& error) {
@@ -80,6 +81,11 @@ ProfileCapture ProfileCapture::prefill_once(std::int64_t tokens) {
         << " tokens=" << tokens << " collect=" << int(selected) << '\n';
     return ProfileCapture(selected, "prefill_regression_once");
 }
+}
+
+CudaProfiler* tyloi::cuda::internal::active_profiler() noexcept {
+    auto* executor = tyloi::cuda::Executor::active();
+    return executor ? &executor->profiler() : nullptr;
 }
 
 void tyloi::cuda::append_graph_profile_metrics(const DecodeWindow& window, const std::string& prefix,

@@ -60,6 +60,21 @@ int tq_publish_ram_stage_cache(RamStageCache* target, RamStageCache cache, cudaS
 // Serialized publication follows prior attention reads on the same stream.
 int tq_publish_ram_sources(RamBlockView* sources,int capacity,
     const std::int32_t* ids,const RamBlockView* images,int count,cudaStream_t stream,TqBlockView* live=nullptr);
+
+struct IndexedTqBlockView {
+    TqBlockView view;
+    std::int32_t id;
+};
+
+// Mark one bitmap per bounded recall window, then produce the union and the
+// original number of unique reads in each word across those windows.
+int tq_mark_prefill_blocks(const SelectedBlock* selected,int queries,int count,int recall_rows,
+    int complete_blocks,std::uint32_t* bitmaps,cudaStream_t stream);
+int tq_reduce_prefill_blocks(const std::uint32_t* bitmaps,int words,int windows,
+    std::uint32_t* result,cudaStream_t stream);
+// Keep logical block IDs and per-query causal masks unchanged during prefill.
+int tq_publish_prefill_blocks(TqBlockView* destination,const IndexedTqBlockView* records,
+    int count,cudaStream_t stream);
 // Bridge newly generated device images while their RAM archive is pending.
 // The live table contains FP16 H4 modes or canonical Affine8. Position is
 // either a device graph scalar or the supplied host position.

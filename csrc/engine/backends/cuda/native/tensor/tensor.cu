@@ -6,6 +6,8 @@
 
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/native/memory.h"
+#include "engine/backends/cpu/native/host_working_set.h"
+#include "engine/memory/operation_timing.h"
 #include "engine/backends/cuda/native/resident_allocations.h"
 #include "engine/backends/cuda/native/stream.h"
 #include "engine/backends/cuda/native/device.h"
@@ -134,7 +136,11 @@ std::shared_ptr<TensorStorage> allocate_cuda_storage(
 std::shared_ptr<TensorStorage> allocate_pinned_storage(std::size_t bytes) {
     void* pointer = nullptr;
     if (bytes != 0) {
-        const auto result=cudaHostAlloc(&pointer,bytes,cudaHostAllocDefault);
+        cudaError_t result;
+        {
+            const engine::memory_timing::Scope timing(engine::memory_timing::Operation::host_allocate);
+            result=cudaHostAlloc(&pointer,bytes,cudaHostAllocDefault);
+        }
         if(pinned_allocation_rejected(result)) {
             // Allocation rejection is recoverable. Do not leave the driver's
             // last error for an unrelated kernel launch or state restoration.
@@ -145,9 +151,15 @@ std::shared_ptr<TensorStorage> allocate_pinned_storage(std::size_t bytes) {
         }
         TYLOINFER_NATIVE_CUDA_CHECK(result);
     }
+    auto working_set = [&] {
+        const engine::memory_timing::Scope timing(engine::memory_timing::Operation::host_retain);
+        return retain_host_working_set(pointer, bytes);
+    }();
     charge_tensor_host_bytes(bytes);
-    auto owner = std::shared_ptr<void>(pointer, [bytes](void* value) {
+    auto owner = std::shared_ptr<void>(pointer, [bytes, working_set = std::move(working_set)](void* value) mutable {
+        working_set.reset();
         if (value != nullptr) {
+            const engine::memory_timing::Scope timing(engine::memory_timing::Operation::host_free);
             (void)cudaFreeHost(value);
         }
         tensor_host_bytes.fetch_sub(bytes);

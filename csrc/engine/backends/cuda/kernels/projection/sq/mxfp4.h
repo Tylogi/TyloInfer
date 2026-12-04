@@ -1,5 +1,5 @@
 #pragma once
-#include "backend.h"
+#include "engine/backends/cuda/native/tensor/backend.h"
 #include "engine/weights/encoding/sq/mxfp4_blob.h"
 
 // Parse the self-describing blob on CPU before upload.  These capture-safe

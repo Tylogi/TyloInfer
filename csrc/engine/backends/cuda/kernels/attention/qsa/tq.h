@@ -187,7 +187,7 @@ int tq8_fit_online(const float* rows, const std::uint16_t* codebook,
 // Choose bounded partial storage from the actual kernel occupancy. Both
 // graph preparation and eager execution must use this same plan.
 int tq_attention_partitions(int queries,int heads,int kv_heads,int padded,int count,
-    bool query_fp16,bool allow_fp16_math,bool snapshots=false);
+    bool query_fp16,bool allow_fp16_math,int* partitions,bool snapshots=false);
 
 int tq_sparse_attention(const void* query, const float* key_signs, const float* value_signs,
     const std::uint16_t* relative, const TqBlockView* blocks, const SelectedBlock* selected,
@@ -203,7 +203,7 @@ int tq_sparse_attention(const void* query, const float* key_signs, const float* 
 
 // Transient FP16 token tiles retain the exact operands of the streaming MMA
 // kernel. Compressed resident/archive images remain unchanged.
-bool tq_prefill_staging_available(int heads,int kv_heads,int padded);
+int tq_prefill_staging_available(int heads,int kv_heads,int padded,bool* available);
 int tq_observe_selection_hits(const SelectedBlock* selected,const std::int64_t* positions,
     float* hits,int queries,int count,cudaStream_t stream);
 int tq_stage_attention_blocks(const TqBlockView* blocks,const std::uint16_t* relative,

@@ -418,7 +418,7 @@ struct DeepseekV41Dspark final : tyloi::models::Mtp {
     bool blockwise_drafting() const noexcept override { return true; }
     std::int64_t target_context_window() const noexcept override { return config.sliding_window; }
     std::unique_ptr<tyloi::engine::mtp::DepthPolicy> depth_policy(
-            int maximum_depth, tyloi::engine::mtp::PolicyState&) const override {
+            int maximum_depth, tyloi::engine::mtp::PolicyState&, tyloi::engine::mtp::DepthCost) const override {
         return std::make_unique<tyloi::models::deepseek_v41::Policy>(maximum_depth);
     }
     MfqSamplingParams draft_sampling(MfqSamplingParams sampling, bool compact) const override {

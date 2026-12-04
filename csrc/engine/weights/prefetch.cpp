@@ -4,11 +4,13 @@
 #include <array>
 #include <condition_variable>
 #include <memory>
+#include <limits>
 #include <mutex>
 #include <queue>
 #include <stdexcept>
 #include <thread>
 #include <utility>
+#include <unordered_map>
 
 namespace tyloi::weights {
 namespace {
@@ -54,6 +56,31 @@ private:
     bool stopping_ = false;
 };
 } // namespace
+
+PackedRowRead read_packed_rows(const source::Source::TensorBatchReader& read,
+        std::span<const std::int64_t> ids, std::size_t width) {
+    if (!width || ids.size() > std::numeric_limits<std::size_t>::max() / width)
+        throw std::overflow_error("Invalid packed row packet size");
+    PackedRowRead packet{std::vector<std::byte>(ids.size() * width), std::vector<std::size_t>(ids.size())};
+    std::vector<ReadSpan> spans;
+    spans.reserve(ids.size());
+    std::unordered_map<std::int64_t, std::size_t> first_rows;
+    first_rows.reserve(ids.size());
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+        packet.source_rows[i] = i;
+        if (ids[i] < 0) continue;
+        const auto [entry, first] = first_rows.try_emplace(ids[i], i);
+        packet.source_rows[i] = entry->second;
+        if (first) {
+            const auto row = static_cast<std::uint64_t>(ids[i]);
+            if (row > std::numeric_limits<std::uint64_t>::max() / width)
+                throw std::overflow_error("Invalid packed row offset");
+            spans.push_back({row * width, packet.packed.data() + i * width, width});
+        }
+    }
+    if (!spans.empty()) read(spans);
+    return packet;
+}
 
 void submit_weight_prefetch(std::packaged_task<void()> job) {
     static Workers workers;
