@@ -6,9 +6,7 @@
 #include "engine/models/qwen4_exp/predictor.h"
 #include "engine/weights/loader.h"
 
-#if TYLOINFER_HAS_CUDA
-#include "engine/models/dflash2/model.h"
-#endif
+#include "engine/models/dflash2/load.h"
 
 #include <algorithm>
 #include <stdexcept>
@@ -27,7 +25,7 @@ tyloi::models::Info Model::info() const {
         std::size_t(metadata.hidden_size) * sizeof(float) * 8, decode_graph, decode_graph};
     result.streamed_kv = device.is_cuda() && std::any_of(layers.begin(), layers.end(),
         [](const auto& layer) { return bool(layer->qsa); });
-    result.decision_readout = device.is_cuda();
+    result.decision_readout = device.is_cuda() || device.is_metal();
     result.graph = device.is_cuda() ? tyloi::models::GraphOwner::model : tyloi::models::GraphOwner::executor;
     result.graph_weights = tyloi::models::GraphWeights::native;
     result.raw_row_bytes = std::size_t(metadata.hidden_size) * metadata.hc_mult * sizeof(std::uint16_t);
@@ -133,13 +131,9 @@ void load_components(
                 component->input_contract, component->position_policy, load_options.vision_resident));
     }
     if (!load_options.dflash2_draft_path.empty()) {
-#if TYLOINFER_HAS_CUDA
-        result.mtp = dflash2::load(model, load_options.dflash2_draft_path, model.device,
+        result.mtp = dflash2::load_predictor(model, load_options.dflash2_draft_path, model.device,
             model.hidden_size(), model.metadata.vocab_size, model.num_hidden_layers());
         return;
-#else
-        throw std::invalid_argument("DFlash2 requires CUDA");
-#endif
     }
     if (!load_options.native_predictor || !model.graph.has_component("predictor")) return;
     if (!model.supports_speculation())

@@ -128,7 +128,7 @@ array load_dense_array(
     const auto tensor = tyloi::metal::copy_from_host(
         cursor.data(), shape, tyloi::metal::scalar_type(dtype));
     tyloi::weights::observe_weight(tensor);
-    auto result = tyloi::metal::array(tensor);
+    auto result = tyloi::metal::as_array(tensor);
     tyloi::metal::AllocationScope::record(result);
     return result;
 }

@@ -459,6 +459,26 @@ void qwen4_source(const std::filesystem::path& directory) {
     gguf_free(main); gguf_free(companion); ggml_free(tensors);
     raw_part_source(main_path, {table_path});
     const tyloi::models::GgufSource source(main_path, {table_path});
+    {
+        const auto found = std::find_if(source.tensors().begin(), source.tensors().end(), [&](const auto& tensor) {
+            return tensor.nbytes >= 8 && bool(source.tensor_file_range(tensor.name));
+        });
+        require(found != source.tensors().end(), "fixture has no contiguous GGUF tensor");
+        const auto expected = source.read(found->name);
+        const auto read = [&] {
+            tyloi::models::GgufSource temporary(main_path, {table_path});
+            return temporary.mapped_tensor_batch_reader(found->name);
+        }();
+        require(bool(read), "GGUF source did not expose its retained mapping");
+        std::vector<std::byte> head(8), tail(8);
+        read({{0, head.data(), head.size()}, {expected.size() - 8, tail.data(), tail.size()}});
+        require(std::equal(head.begin(), head.end(), expected.begin()) &&
+            std::equal(tail.begin(), tail.end(), expected.end() - 8), "retained GGUF mapping returned wrong ranges");
+        bool invalid = false;
+        try { read({{expected.size(), head.data(), 1}}); } catch (const std::out_of_range&) { invalid = true; }
+        require(invalid, "GGUF mapping accepted a read beyond its tensor");
+    }
+
     for (const auto* role : {"gate", "up", "down"}) {
         const auto name = std::string("model.block.1.mlp.experts.") + role + ".weight";
         const auto* tensor = source.find_tensor(name);
@@ -467,6 +487,8 @@ void qwen4_source(const std::filesystem::path& directory) {
         const auto& expected = mixed_payloads.at(std::string("1") + role);
         require(source.read(name) == expected, "mixed expert bank did not preserve expert order");
         require(!source.tensor_file_range(name), "mixed expert bank exposed a false contiguous file range");
+        require(!source.mapped_tensor_reader(name) && !source.mapped_tensor_batch_reader(name),
+            "mixed expert bank exposed a false contiguous mapping");
         std::vector<std::byte> partial(97), tail(17);
         source.tensor_batch_reader(name)({{499, partial.data(), partial.size()}, {expected.size() - 17, tail.data(), tail.size()}});
         require(std::equal(partial.begin(), partial.end(), expected.begin() + 499) &&

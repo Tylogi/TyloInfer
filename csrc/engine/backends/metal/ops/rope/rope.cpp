@@ -31,7 +31,8 @@ const mlx::core::fast::CustomKernelFunction& kernel() {
         if (axis >= uint(AXES)) axis = 0;
     }
     uint batch = BATCHES ? row / uint(TOKENS * ROWS_PER_BATCH) : 0;
-    long p = pos[(GRID ? axis : batch) * uint(TOKENS) + token];
+    uint position_row = GRID ? axis * uint(POSITION_BATCHES) + (POSITION_BATCHES > 1 ? batch : 0) : batch;
+    long p = pos[position_row * uint(TOKENS) + token];
     p = max(long(0), min(long(TABLE_LEN - 1), p));
     float c = cosine[p * HALF + pair], s = sine[p * HALF + pair];
     float a = float(x[row * DIM + pair]), b = float(x[row * DIM + pair + HALF]);
@@ -76,7 +77,7 @@ Tensor rope(const Tensor& input, const Tensor& positions, const ::tyloi::ops::Ro
         input.size(-2) <= 0 || input.size(-1) <= 0 || input.numel() <= 0 || input.numel() > INT32_MAX ||
         (input.scalar_type() != ScalarType::float16 && input.scalar_type() != ScalarType::bfloat16 &&
          input.scalar_type() != ScalarType::float32) || !positions.defined() || positions.is_encoded() ||
-        (!positions.is_cpu() && positions.device() != gpu) || positions.dim() < 1 || positions.dim() > 2 ||
+        (!positions.is_cpu() && positions.device() != gpu) || positions.dim() < 1 || positions.dim() > 3 ||
         positions.size(-1) != input.size(-2) || table.rotary_dim <= 0 || table.rotary_dim % 2 ||
         table.rotary_dim > input.size(-1) || !table.cos.defined() || !table.sin.defined() ||
         table.cos.device() != gpu || table.sin.device() != gpu || table.cos.scalar_type() != ScalarType::float32 ||
@@ -99,8 +100,14 @@ Tensor rope(const Tensor& input, const Tensor& positions, const ::tyloi::ops::Ro
         if (sections[0] + sections[1] + sections[2] != table.rotary_dim / 2)
             throw std::invalid_argument("RoPE sections do not match rotary dimension");
     }
+    const bool batched_grid = positions.dim() == 3;
+    if (batched_grid && (!grid || !has_sections || input.dim() < 4 ||
+            (positions.size(1) != 1 && positions.size(1) != input.size(0))))
+        throw std::invalid_argument("invalid batched RoPE coordinate positions");
     const int axes = positions.dim() == 1 ? 1 : int(positions.size(0));
-    const int batches = !(grid && has_sections) && positions.dim() == 2 ? axes : 0;
+    const int batches = batched_grid ? int(input.size(0)) :
+        !(grid && has_sections) && positions.dim() == 2 ? axes : 0;
+    const int position_batches = batched_grid ? int(positions.size(1)) : 1;
     if (axes <= 0 || (grid && has_sections && axes != 3) || (batches && rows % batches))
         throw std::invalid_argument("invalid RoPE positions");
     const bool interleaved = grid && table.interleaved_order.defined();
@@ -109,17 +116,18 @@ Tensor rope(const Tensor& input, const Tensor& positions, const ::tyloi::ops::Ro
         table.interleaved_inverse.numel() != table.rotary_dim / 2))
         throw std::invalid_argument("invalid RoPE interleaving");
     auto stream = mlx::core::default_stream(mlx::core::Device::gpu);
-    auto pos = metal::array(positions.device() == gpu ? positions : metal::copy(positions, gpu));
-    auto x = mlx::core::contiguous(mlx::core::astype(metal::array(input), bf16 ? mlx::core::bfloat16 : mlx::core::float32, stream), stream);
-    pos = mlx::core::contiguous(mlx::core::astype(pos, mlx::core::int64, stream), stream);
-    auto inverse = interleaved ? mlx::core::contiguous(metal::array(table.interleaved_inverse), stream) : pos;
-    auto cosine = mlx::core::contiguous(metal::array(table.cos), stream);
-    auto sine = mlx::core::contiguous(metal::array(table.sin), stream);
+    auto pos = metal::as_array(positions.device() == gpu ? positions : metal::copy(positions, gpu));
+    auto x = mlx::core::contiguous(mlx::core::astype(metal::as_array(input), bf16 ? mlx::core::bfloat16 : mlx::core::float32, stream), false, stream);
+    pos = mlx::core::contiguous(mlx::core::astype(pos, mlx::core::int64, stream), false, stream);
+    auto inverse = interleaved ? mlx::core::contiguous(metal::as_array(table.interleaved_inverse), false, stream) : pos;
+    auto cosine = mlx::core::contiguous(metal::as_array(table.cos), false, stream);
+    auto sine = mlx::core::contiguous(metal::as_array(table.sin), false, stream);
     auto output = kernel()({x, pos, cosine, sine, inverse}, {x.shape()}, {x.dtype()},
         {int(input.numel()), 1, 1}, {std::min(256, int(input.numel())), 1, 1},
         {{"T", x.dtype()}, {"SIZE", int(input.numel())}, {"DIM", int(input.size(-1))},
          {"ROTARY", int(table.rotary_dim)}, {"TOKENS", int(tokens)}, {"AXES", axes},
          {"BATCHES", batches}, {"ROWS_PER_BATCH", int(batches ? rows / batches : rows)},
+         {"POSITION_BATCHES", position_batches},
          {"TABLE_LEN", int(table.cos.size(0))}, {"GRID", int(grid && has_sections)},
          {"S0", sections[0]}, {"S1", sections[1]}, {"INTERLEAVED", int(interleaved)}, {"BF16", int(bf16)}},
         std::nullopt, false, stream);
@@ -165,7 +173,7 @@ RopeTable build_rope(std::int64_t positions, std::int64_t dimension, double base
     }
     auto freq = metal::copy_from_host(frequencies.data(), std::array<std::int64_t, 1>{half}, kFloat32);
     auto pos = mx::arange(0, static_cast<int>(positions), 1, mx::float32);
-    auto angle = mx::expand_dims(pos, 1) * mx::expand_dims(metal::array(freq), 0);
+    auto angle = mx::expand_dims(pos, 1) * mx::expand_dims(metal::as_array(freq), 0);
     const float factor = yarn.enabled() ? float(1 + 0.1 * std::log(yarn.factor)) : 1.0f;
     RopeTable result;
     result.cos = metal::tensor(mx::cos(angle) * factor);

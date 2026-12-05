@@ -1,9 +1,12 @@
 #include "engine/backends/metal/ops/attention/attention.h"
 #include "qwen4_ops.h"
+#include "mlx_kernel_prepare.h"
 #include "engine/backends/metal/native/device.h"
 #include "engine/backends/metal/native/env.h"
 #include "mlx_nint_metadata.h"
 #include "engine/backends/metal/native/kernel.h"
+#include "engine/backends/metal/native/tensor/tensor.h"
+#include "engine/backends/metal/ops/tensor.h"
 
 #include "mlx_transformer.h"
 #include "mlx_sparse_attention.h"
@@ -2356,23 +2359,9 @@ void require_rank(const array& value, int rank, const char* name) {
 
 array qwen4_stream_mean(const array& streams, int hidden, int count) {
     if (streams.ndim() != 3 || hidden <= 0 || count <= 0 ||
-        std::int64_t(hidden) * count != streams.shape(2) || streams.shape(0) <= 0 || streams.shape(1) <= 0)
+        std::int64_t(hidden) * count != streams.shape(2))
         throw std::invalid_argument("invalid Qwen4 stream capture geometry");
-    static const auto kernel = tyloi::metal::custom_kernel("tinfer_qwen4_stream_mean_capture",
-        {"input", "params"}, {"output"}, R"METAL(
-uint index = thread_position_in_grid.x;
-uint hidden = params[0], groups = params[1], rows = params[2];
-if (index >= hidden * rows) return;
-uint row = index / hidden, column = index % hidden;
-float total = 0.f;
-for (uint group = 0u; group < groups; ++group) total += float(input[(ulong(row) * groups + group) * hidden + column]);
-output[index] = bfloat(total / float(groups));
-)METAL");
-    const auto rows = streams.size() / streams.shape(2);
-    if (rows * hidden > std::numeric_limits<int>::max()) throw std::invalid_argument("Qwen4 capture exceeds Metal grid limits");
-    return kernel({streams, array({uint32_t(hidden), uint32_t(count), uint32_t(rows)})},
-        {{streams.shape(0), streams.shape(1), hidden}}, {mlx::core::bfloat16},
-        {int(rows * hidden), 1, 1}, {256, 1, 1}, {}, std::nullopt, false, {})[0];
+    return as_array(ops::mean_groups(tensor(streams), count, kBFloat16));
 }
 
 array qwen4_grouped_rms_norm(
@@ -2980,7 +2969,7 @@ array qwen4_qsa_tiled_tree_attention(const array& query, std::span<const MlxQsaT
     }
     if (begin != total) throw std::invalid_argument("invalid tiled QSA tree layout");
     const auto layout = array(Shape{width, Params}, uint32,
-        std::make_shared<QsaTreeCacheLayout>(default_stream(Device::gpu),std::move(params)),std::move(cache_inputs));
+        std::make_shared<QsaTreeCacheLayout>(default_stream(mlx::core::Device::gpu),std::move(params)),std::move(cache_inputs));
     static const auto pack = tyloi::metal::custom_kernel("tylo_splash_qsa_pack", {"query","layout"}, {"packed"}, R"METAL(
 constexpr uint D = 256, G = 12, M = 96, P = 19;
 const uint3 g = threadgroup_position_in_grid;
@@ -3224,7 +3213,7 @@ array qwen4_qsa_batched_tree_attention(const array& query, std::span<const MlxQs
     }
     if (first != total) throw std::invalid_argument("invalid QSA verification layout");
     const auto layout = array(Shape{width, Words}, uint32,
-        std::make_shared<QsaTreeCacheLayout>(default_stream(Device::gpu), std::move(geometry)), std::move(backing));
+        std::make_shared<QsaTreeCacheLayout>(default_stream(mlx::core::Device::gpu), std::move(geometry)), std::move(backing));
     static const auto pack = tyloi::metal::custom_kernel("tylo_qsa_pack_for_mlx_attention",
         {"query","layout","sizes","hk0","hk1","hk2","hk3","hv0","hv1","hv2","hv3",
         "pk0","pk1","pk2","pk3","pv0","pv1","pv2","pv3"}, {"q","k","v","mask"}, R"METAL(

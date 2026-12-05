@@ -13,6 +13,7 @@
 #include <new>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <thread>
 #include <vector>
@@ -713,10 +714,41 @@ void exercise(const std::filesystem::path& path, const std::vector<std::byte>& e
 }
 }
 
-int main() {
+int main(int argc, char** argv) {
+    const bool large_range = argc == 2 && std::string_view(argv[1]) == "--large-range";
+    if (argc != 1 && !large_range) return 2;
     const auto nonce=std::chrono::steady_clock::now().time_since_epoch().count();
     const auto path=std::filesystem::temp_directory_path()/std::filesystem::u8path("mfq-file-读取-"+std::to_string(nonce)+".bin");
     try {
+        if (large_range) {
+            constexpr std::size_t boundary = std::size_t(1) << 30;
+            constexpr std::size_t bytes = boundary + 4099;
+            {
+                std::ofstream stream(path, std::ios::binary);
+                for (const auto offset : {std::size_t(0), boundary - 1, boundary, bytes - 1}) {
+                    stream.seekp(offset);
+                    stream.put(char(0x5a));
+                }
+                require(bool(stream), "cannot write large sparse range fixture");
+            }
+            auto output = std::make_unique_for_overwrite<std::byte[]>(bytes + 2);
+            for (const auto mode : {tyloi::FileReadMode::Buffered, tyloi::FileReadMode::Direct}) {
+                output[0] = output[bytes + 1] = std::byte{0x73};
+                tyloi::FileRangeReader reader(path, mode);
+                reader.read(0, output.get() + 1, bytes);
+                for (const auto offset : {std::size_t(0), boundary - 1, boundary, bytes - 1})
+                    require(output[offset + 1] == std::byte{0x5a}, "large read lost a chunk boundary or its tail");
+                for (const auto offset : {std::size_t(1), boundary - 2, boundary + 1, bytes - 2})
+                    require(output[offset + 1] == std::byte{}, "large read changed a sparse byte");
+                require(output[0] == std::byte{0x73} && output[bytes + 1] == std::byte{0x73},
+                    "large read changed destination guards");
+                require(reader.stats().logical_bytes == bytes && !reader.stats().errors,
+                    "large read accounting differs");
+            }
+            std::filesystem::remove(path);
+            std::cout << "large buffered/direct reads across 1 GiB PASS\n";
+            return 0;
+        }
         exercise_native_quota_classification();
         exercise_quota_reads();
         exercise_quota_read_waves();

@@ -47,6 +47,7 @@ Tensor sqrt(const Tensor& value);
 Tensor logical_not(const Tensor& value);
 Tensor sum(const Tensor& value, std::int64_t dim, bool keepdim);
 Tensor mean(const Tensor& value, std::int64_t dim, bool keepdim);
+Tensor mean_groups(const Tensor& value, std::int64_t groups, ScalarType output_type);
 Tensor amax(const Tensor& value, std::int64_t dim, bool keepdim);
 Tensor argmax(const Tensor& value, std::int64_t dim, bool keepdim);
 Tensor all(const Tensor& value, std::int64_t dim, bool keepdim);

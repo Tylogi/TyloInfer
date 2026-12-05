@@ -1,0 +1,190 @@
+#include "engine/backends/metal/executor/executor.h"
+#include "engine/backends/metal/native/stream.h"
+#include "engine/backends/metal/native/tensor/tensor.h"
+#include "engine/ops/qsa.h"
+#include "engine/ops/tree.h"
+#include "backends/metal/runtime/mlx_kernel_prepare.h"
+#include <cmath>
+#include <iostream>
+#include <numeric>
+
+namespace {
+namespace mx = mlx::core;
+using namespace tyloi;
+using ops::Qsa;
+Tensor data(mx::Shape shape, float phase) {
+    std::vector<float> values(std::accumulate(shape.begin(), shape.end(), std::size_t{1}, std::multiplies<>()));
+    for (std::size_t i = 0; i < values.size(); ++i) values[i] = .05f * std::sin(float(i) * .13f + phase);
+    return metal::tensor(mx::array(values.data(), shape));
+}
+Tensor duplicate(const Tensor& value) { return ops::cat(std::array{value, value}, 0); }
+void compare(const Tensor& actual, const Tensor& expected, const char* message) {
+    auto a = mx::contiguous(mx::astype(metal::as_array(actual), mx::float32));
+    auto b = mx::contiguous(mx::astype(metal::as_array(expected), mx::float32));
+    if (a.shape() != b.shape()) throw std::runtime_error("QSA bridge output geometry differs");
+    metal::eval({a, b});
+    for (std::size_t i = 0; i < a.size(); ++i)
+        if (!std::isfinite(a.data<float>()[i]) || !std::isfinite(b.data<float>()[i]) ||
+            std::abs(a.data<float>()[i] - b.data<float>()[i]) > 5e-3f * (1 + std::abs(b.data<float>()[i])))
+            throw std::runtime_error(message);
+}
+void check(int index_width) {
+    constexpr int hidden = 16, heads = 4, kv = 2, width = 64, index_heads = 2;
+    ops::QsaWeights weights;
+    weights.input_projection = {data({heads * 2 * width, hidden}, .1f), data({kv * width, hidden}, .2f),
+        data({kv * width, hidden}, .3f), data({(index_heads + 1) * index_width, hidden}, .4f)};
+    weights.output = data({hidden, heads * width}, .5f);
+    weights.query_norm = data({width}, .6f); weights.key_norm = data({width}, .7f);
+    weights.index_query_norm = data({index_width}, .8f); weights.index_key_norm = data({index_width}, .9f);
+    ops::QsaConfig config{heads, kv, width, index_heads, index_width, 4, 16, 128, 1e-6, 32, 10000,
+        {}, false, {}, Device{DeviceType::metal}};
+    metal::MlxKernelPreparation preparation(32, 17);
+    Qsa model(weights, config);
+    if (!preparation.size()) throw std::runtime_error("QSA load did not collect its kernels");
+    preparation.finish();
+    {
+        metal::MlxKernelPreparation small(1, 1);
+        auto limited = config;
+        limited.maximum = 1;
+        Qsa minimal(weights, limited);
+        small.finish();
+    }
+    Qsa::State state(model);
+    const auto hidden_rows = data({1, 41, hidden}, 1.2f);
+    const auto positions = metal::tensor(mx::arange(41, mx::int32));
+    auto run = [&](Qsa::State& cache, int start, int count) {
+        return model.forward(cache, ops::slice(hidden_rows, 1, start, start + count),
+            ops::slice(positions, 0, start, start + count), ops::slice(positions, 0, 0, start + count), true);
+    };
+    auto reference = [&](int start, int count) {
+        Qsa::State cache(model);
+        auto input = duplicate(ops::slice(hidden_rows, 1, 0, start + count));
+        auto p = ops::slice(positions, 0, 0, start + count);
+        return ops::slice(ops::slice(model.forward(cache, input, p, p, false), 0, 0, 1), 1, start, start + count);
+    };
+    compare(run(state, 0, 19), reference(0, 19), "QSA sparse prefill differs from full reference");
+    compare(run(state, 19, 5), reference(19, 5), "QSA fused verification differs from full reference");
+    model.truncate(state, 20);
+    compare(run(state, 20, 3), reference(20, 3), "QSA rollback retained rejected index pools");
+    Qsa::Snapshot snapshot;
+    std::size_t bytes = 0;
+    model.capture_session(state, snapshot, 23, bytes, true);
+    Qsa::State restored(model);
+    model.restore_session(restored, snapshot, 23);
+    compare(run(restored, 23, 1), reference(23, 1), "QSA prefix restore failed to rebuild index pools");
+    compare(run(state, 23, 1), reference(23, 1), "QSA snapshot changed the source request");
+    for (int start = 24; start < 31; ++start)
+        compare(run(restored, start, 1), reference(start, 1), "QSA incremental index pool differs after append");
+
+    const auto coordinates = ops::expand(ops::reshape(positions, {1, 1, 41}), {3, 1, 41});
+    Qsa::State primed(model);
+    auto prefix = ops::slice(coordinates, -1, 0, 19);
+    if (model.forward(primed, ops::slice(hidden_rows, 1, 0, 19), prefix, prefix,
+            true, nullptr, {}, true, true))
+        throw std::runtime_error("QSA history priming returned an unused attention output");
+    compare(model.forward(primed, ops::slice(hidden_rows, 1, 19, 24),
+        ops::slice(coordinates, -1, 19, 24), ops::slice(coordinates, -1, 0, 24), true),
+        reference(19, 5), "MTP coordinate history differs from ordinary QSA positions");
+    const auto original = model.position(primed);
+    bool invalid = false;
+    try {
+        model.forward(primed, ops::slice(hidden_rows, 1, 24, 25),
+            ops::expand(ops::reshape(ops::slice(positions, 0, 24, 25), {1, 1, 1}), {3, 2, 1}),
+            ops::slice(coordinates, -1, 0, 25), true);
+    } catch (const std::invalid_argument&) { invalid = true; }
+    if (!invalid || model.position(primed) != original)
+        throw std::runtime_error("invalid QSA coordinates changed committed history");
+
+    config.sections = {4, 6, 6};
+    Qsa grid_model(weights, config);
+    const auto offsets = metal::tensor(mx::reshape(mx::array({0, 2, 5}, mx::int32), {3, 1, 1}));
+    const auto spatial_first = ops::add(coordinates, offsets);
+    const auto spatial = ops::cat(std::array{spatial_first,
+        ops::add(spatial_first, ops::cast(ops::full(std::array<std::int64_t, 3>{3, 1, 41}, 3,
+            positions.device()), positions.scalar_type()))}, 1);
+    std::vector<Tensor> expected;
+    for (int lane = 0; lane < 2; ++lane) {
+        Qsa::State independent(grid_model);
+        auto p = ops::slice(spatial, 1, lane, lane + 1);
+        expected.push_back(grid_model.forward(independent, hidden_rows, p, p, false));
+    }
+    Qsa::State grouped(grid_model);
+    compare(grid_model.forward(grouped, duplicate(hidden_rows), spatial, spatial, false),
+        ops::cat(expected, 0), "batched spatial QSA positions mixed request coordinates");
+    auto four_axes = ops::cat(std::array{ops::zeros({1, 2, 41}, positions.options()), spatial}, 0);
+    compare(grid_model.forward(grouped, duplicate(hidden_rows), four_axes, four_axes, false),
+        ops::cat(expected, 0), "four-axis QSA positions retained the non-rotary axis");
+}
+void trees(int heads, int width, mx::Dtype dtype) {
+    constexpr int hidden = 16, kv = 2, index_heads = 2, index_width = 32;
+    const auto weight = [&](mx::Shape shape, float phase) {
+        return metal::tensor(mx::astype(metal::as_array(data(std::move(shape), phase)), dtype));
+    };
+    ops::QsaWeights weights;
+    weights.input_projection = {weight({heads * 2 * width, hidden}, .1f), weight({kv * width, hidden}, .2f),
+        weight({kv * width, hidden}, .3f), weight({(index_heads + 1) * index_width, hidden}, .4f)};
+    weights.output = weight({hidden, heads * width}, .5f);
+    weights.query_norm = data({width}, .6f); weights.key_norm = data({width}, .7f);
+    weights.index_query_norm = data({index_width}, .8f); weights.index_key_norm = data({index_width}, .9f);
+    ops::QsaConfig config{heads, kv, width, index_heads, index_width, 4, 128, 256, 1e-6, 32, 10000,
+        {}, false, {}, Device{DeviceType::metal}};
+    Qsa model(weights, config);
+    const std::array<std::vector<int>, 3> parents{{{-1, 0, 0, 1, 2, 3}, {-1, 0, 1}, {-1, 0, 0, 2}}};
+    for (int lanes : {1, 3}) {
+        std::vector<Qsa::State> states;
+        std::vector<Tensor> prefix, input;
+        for (int lane = 0; lane < lanes; ++lane) {
+            states.emplace_back(model);
+            prefix.push_back(weight({1, 19 + lane, hidden}, float(lane)));
+            input.push_back(weight({1, int(parents[lane].size()), hidden}, float(lane) + 2));
+            auto p = metal::tensor(mx::arange(19 + lane, mx::int32));
+            model.forward(states.back(), prefix.back(), p, p, true);
+        }
+        std::vector<Qsa::TreeRow> rows;
+        for (int lane = 0; lane < lanes; ++lane) rows.push_back({&states[lane], input[lane], {}, parents[lane]});
+        const auto packed = lanes > 1 ? model.project_inputs(ops::cat(input, 1)) : std::vector<Tensor>{};
+        Tensor packed_output;
+        const auto output = model.forward_tree_batch(rows, true, 4, packed, &packed_output);
+        compare(packed_output, ops::cat(output, 1), "packed QSA tree output lost request rows");
+        for (int lane = 0; lane < lanes; ++lane) {
+            const int start = 19 + lane;
+            if (model.position(states[lane]) != start) throw std::runtime_error("QSA tree changed committed cursor");
+            for (int node = 0; node < int(parents[lane].size()); ++node) {
+                auto path = ops::tree_path(parents[lane], node);
+                auto selected = metal::tensor(mx::array(path.data(), {int(path.size())}, mx::int32));
+                auto sequence = ops::cat(std::array{prefix[lane], ops::index_select(input[lane], 1, selected)}, 1);
+                Qsa::State reference(model);
+                auto p = metal::tensor(mx::arange(int(sequence.size(1)), mx::int32));
+                auto expected = model.forward(reference, sequence, p, p, false);
+                compare(ops::slice(output[lane], 1, node, node + 1),
+                    ops::slice(expected, 1, sequence.size(1) - 1, sequence.size(1)), "QSA tree branch differs from independent path");
+            }
+            const int accepted = lane == 1 ? -1 : int(parents[lane].size()) - 1;
+            auto path = ops::tree_path(parents[lane], accepted);
+            auto selected = metal::tensor(mx::array(path.data(), {int(path.size())}, mx::int32));
+            auto prior = path.empty() ? prefix[lane] : ops::cat(std::array{prefix[lane],
+                ops::index_select(input[lane], 1, selected)}, 1);
+            model.resolve_tree(states[lane], accepted);
+            if (model.position(states[lane]) != start + int(path.size()))
+                throw std::runtime_error("QSA tree committed rejected branch rows");
+            auto next = weight({1, 1, hidden}, 7.f);
+            const int length = int(prior.size(1));
+            auto all_positions = metal::tensor(mx::arange(length + 1, mx::int32));
+            auto actual = model.forward(states[lane], next, ops::slice(all_positions, 0, length, length + 1), all_positions, true);
+            Qsa::State reference(model);
+            auto expected = model.forward(reference, ops::cat(std::array{prior, next}, 1), all_positions, all_positions, false);
+            compare(actual, ops::slice(expected, 1, length, length + 1), "QSA tree continuation retained rejected keys");
+        }
+    }
+}
+}
+int main() {
+    try {
+        mx::set_default_device(mx::Device::gpu);
+        auto stream = std::make_shared<tyloi::metal::Stream>(mx::default_stream(mx::Device::gpu));
+        tyloi::metal::Executor executor(stream);
+        auto scope = executor.enter();
+        check(32); check(128); trees(4, 64, mx::float16); trees(24, 256, mx::bfloat16); executor.drain();
+        std::cout << "Metal QSA: fused decode, incremental pools, truncation and prefix restore PASS\n";
+    } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
+}

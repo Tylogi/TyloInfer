@@ -53,16 +53,17 @@ void require_cuda(const Tensor& value_tensor) {
 } // namespace
 #endif
 
-Tensor embedding(const Tensor& ids_tensor, const ::tyloi::Tensor& weight) {
+Tensor embedding(const Tensor& ids_tensor, const ::tyloi::Tensor& weight, std::optional<ScalarType> dtype) {
 #if TYLOINFER_HAS_METAL
     if ((ids_tensor.defined() && ids_tensor.device().is_metal()) ||
         (weight.defined() && weight.device().is_metal()))
-        return metal::ops::embedding(ids_tensor, weight);
+        return metal::ops::embedding(ids_tensor, weight, dtype.value_or(kFloat16));
 #endif
 #if TYLOINFER_HAS_CUDA
     const auto& ids = ::tyloi::ops::dense(ids_tensor);
     input(ids);
-    return owner(cuda::ops::embedding(ids, weight));
+    auto output = owner(cuda::ops::embedding(ids, weight));
+    return dtype ? cast(output, *dtype) : output;
 #else
     throw std::invalid_argument("embedding is not supported on this device");
 #endif

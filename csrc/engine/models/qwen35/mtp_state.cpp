@@ -134,7 +134,8 @@ MtpState::Restore MtpState::prepare(const MtpSessionState& saved) const {
     if (saved.cache_pos <= 0 || blocks == nullptr || blocks->size() != kv_.size() ||
         !hidden.defined() || hidden.is_encoded() || hidden.dim() != 3 ||
         (saved.last_target_hidden_destination && (!hidden.device().is_cpu() ||
-            !saved.last_target_hidden_destination->is_cuda())) ||
+            (!saved.last_target_hidden_destination->is_cuda() &&
+             !saved.last_target_hidden_destination->is_metal()))) ||
         hidden.size(0) != 1 || hidden.size(1) != 1 || hidden.size(2) != hidden_)
         throw CudaSessionStateError("Qwen MTP session state is incompatible");
     for (size_t index = 0; index < blocks->size(); ++index) {

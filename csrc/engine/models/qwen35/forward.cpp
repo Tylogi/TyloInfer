@@ -292,6 +292,11 @@ static ops::TwoStreamMix begin_loop_ffn(const Layer& layer, const LoopConfig& co
 
 static Tensor loop_ffn(const Layer& layer, const Config& config, const Tensor& input) {
     return std::visit([&](const auto& weights) {
+        if (const auto* dense = std::get_if<models::Mlp>(&weights.ffn); dense && !dense->important_neurons)
+            if (auto output = ops::Ffn::normalized(input, weights.ffn_norm, config.rms_norm_eps,
+                    config.legacy_tensor_layout.norm_weight_offset, dense->gate_up(), dense->down(),
+                    dense->activation, dense->swiglu_limit))
+                return std::move(*output);
         auto normalized = ops::rms_norm(input, weights.ffn_norm, config.rms_norm_eps,
             config.legacy_tensor_layout.norm_weight_offset, input.scalar_type());
         return models::feed_forward(weights.ffn, normalized);
@@ -364,6 +369,7 @@ static StepSequence<models::Decoded> forward_one(const Model& model, State& sele
                 hidden = finish_layer(layer, std::move(attention), layer_options);
             }
             taps.capture(static_cast<std::int64_t>(index), hidden);
+            ops::schedule_layer(hidden ? hidden : loop_streams, index);
             if (!capture && std::get_if<Linear>(&layer.weights) != nullptr && prepared.input.confirmed > 0) {
                 auto& linear = std::get<LinearState>(state.layers[index]);
                 ++linear.speculative_projection_batches;
@@ -474,7 +480,7 @@ std::vector<Tensor> prepare_linear_decode_rows(const Model& model, std::span<Sta
     for (std::size_t index = 0; index < model.layers.size(); ++index) {
         const auto& layer = model.layers[index];
         const auto* linear = std::get_if<Linear>(&layer.weights);
-        if (!linear || !layer.device.is_cuda()) continue;
+        if (!linear || layer.device.is_cpu()) continue;
         ops::DeviceScope scope(layer.device);
         addresses[index] = linear->attention.prepare_decode_rows(linear_views(states, index));
     }
@@ -547,8 +553,15 @@ StepSequence<std::vector<models::Decoded>> forward_batch(
         const bool equal_verification = packed_verification && std::ranges::all_of(prepared, [&](const auto& row) {
             return row.tokens == window && row.input.confirmed == 1;
         });
+        if (equal_verification && !capture && linear_addresses.empty()) {
+            std::vector<State*> states;
+            for (const auto& row : prepared) states.push_back(row.state);
+            eager_addresses = prepare_linear_decode_rows(model, states);
+            linear_addresses = eager_addresses;
+        }
         const auto publish_hidden = [&](const Tensor& packed, std::int64_t layer) {
             taps.capture(layer, packed);
+            ops::schedule_layer(packed, layer);
             for (std::size_t index = 0; index < prepared.size(); ++index) {
                 hidden[index] = ops::slice(packed, 1, offsets[index], offsets[index + 1]);
                 if (prepared[index].input.trace)
@@ -638,9 +651,11 @@ StepSequence<std::vector<models::Decoded>> forward_batch(
                                 for (std::int64_t lane = 0; lane < lanes; ++lane) {
                                     auto& state = std::get<LinearState>(prepared[lane].state->layers[layer_index]);
                                     state.projected = {{}, {}, ops::slice(journal.qkv, 0, lane, lane + 1),
-                                        {}, {}, 1, window, false,
-                                        ops::reshape(ops::slice(journal.updates, 0, lane, lane + 1),
-                                            {window, linear.value_heads, journal.updates.size(-1)})};
+                                        journal.gate ? ops::slice(journal.gate, 0, lane, lane + 1) : Tensor{},
+                                        journal.beta ? ops::slice(journal.beta, 0, lane, lane + 1) : Tensor{},
+                                        1, window, false, journal.updates
+                                            ? ops::reshape(ops::slice(journal.updates, 0, lane, lane + 1),
+                                                {window, linear.value_heads, journal.updates.size(-1)}) : Tensor{}};
                                 }
                                 packed_attention = {std::move(input),
                                     ops::reshape(joined.output, {1, offsets.back(), joined.output.size(-1)}), {}};
@@ -708,6 +723,7 @@ StepSequence<std::vector<models::Decoded>> forward_batch(
                     ffn, loop_ffn(layer, model.config, ffn.branch),
                     tracing || taps.contains(layer_index) || enters_layer_without_streams(model, layer_index));
                 if (packed_hidden) publish_hidden(packed_hidden, layer_index);
+                else ops::schedule_layer(packed_loop_streams, layer_index);
                 co_yield LayerEvent{LayerEvent::Phase::end, LayerEvent::Mode::packed};
                 continue;
             }
@@ -735,6 +751,8 @@ StepSequence<std::vector<models::Decoded>> forward_batch(
                 }
                 if (taps.contains(layer_index))
                     taps.capture(layer_index, hidden.size() == 1 ? hidden.front() : ops::cat(hidden, 1));
+                for (std::size_t index = 0; index < hidden.size(); ++index)
+                    ops::schedule_layer(hidden[index] ? hidden[index] : loop_streams[index], layer_index);
                 co_yield LayerEvent{LayerEvent::Phase::end, LayerEvent::Mode::packed};
                 continue;
             }

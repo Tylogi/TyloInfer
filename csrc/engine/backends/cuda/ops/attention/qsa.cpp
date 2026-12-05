@@ -1994,4 +1994,11 @@ void Qsa::Graph::prepare(std::size_t request_index, const Tensor& positions) con
     for (std::size_t i = 0; i < request.layers.size(); ++i) prepare(request_index, i, positions);
 }
 
+bool Qsa::supports_tree(const State&, std::int64_t) const noexcept { return false; }
+std::vector<Tensor> Qsa::forward_tree_batch(std::span<const TreeRow>, bool, int, std::span<const Tensor>, Tensor*) const {
+    throw std::logic_error("CUDA QSA tree verification is unavailable");
+}
+void Qsa::resolve_tree(State&, int) const {
+    throw std::logic_error("CUDA QSA tree verification is unavailable");
+}
 } // namespace tyloi::ops

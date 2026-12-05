@@ -26,10 +26,8 @@ public:
         if (!contains(layer)) return;
         const auto slot = std::lower_bound(layers_.begin(), layers_.end(), layer) - layers_.begin();
         ops::DeviceScope scope(device_);
-        auto value = ops::cast(ops::copy(hidden, device_), kFloat32);
-        if (streams_ != 1)
-            value = ops::mean(ops::reshape(value, {hidden.size(0), hidden.size(1), streams_, -1}), 2);
-        values_[slot] = ops::contiguous(value);
+        values_[slot] = ops::contiguous(ops::mean_groups(ops::copy(hidden, device_), streams_));
+        ops::schedule(values_[slot]);
     }
 
     Tensor finish(Tensor fallback) {

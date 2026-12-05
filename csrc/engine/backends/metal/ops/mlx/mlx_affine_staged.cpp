@@ -336,7 +336,7 @@ std::optional<mlx::core::array> MlxAffineStaged::project(const MlxAffineWeight& 
         ? std::tuple{config.tile_x * threads, ((capacity + config.tile_x - 1) / config.tile_x) * columns, 1}
         : std::tuple{columns * threads, capacity, 1};
     const auto result_dtype = swiglu ? input.dtype() : weight.activation_dtype();
-    auto result = projection_kernel()({x, tyloi::metal::array(weight.values_), tyloi::metal::array(weight.scales_), tyloi::metal::array(weight.biases_), *plan.order_, tiles, count, params},
+    auto result = projection_kernel()({x, tyloi::metal::as_array(weight.values_), tyloi::metal::as_array(weight.scales_), tyloi::metal::as_array(weight.biases_), *plan.order_, tiles, count, params},
         {{int(total), 1, swiglu ? output / 2 : output}}, {result_dtype}, grid, {threads, 1, 1},
         {{"T", weight.activation_dtype()}, {"Q", weight.bits_}, {"GS", weight.group_size_},
          {"BM", config.rows}, {"BK", config.depth}, {"DB", config.double_buffer},

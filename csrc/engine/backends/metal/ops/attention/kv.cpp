@@ -304,8 +304,8 @@ const Kernel& attention_output() {
 
 std::pair<array, array> mlx_kv_append(const tyloi::state::KvView& kv,
     const array& key, const array& value, int position) {
-    const auto& key_storage = tyloi::metal::array(kv.physical_key);
-    const auto& value_storage = tyloi::metal::array(kv.physical_value);
+    const auto& key_storage = tyloi::metal::as_array(kv.physical_key);
+    const auto& value_storage = tyloi::metal::as_array(kv.physical_value);
     const Shape start{0, 0, position, 0};
     const Shape stop{static_cast<int>(kv.batch), static_cast<int>(kv.heads),
         position + key.shape(2), key_storage.shape(3)};
@@ -319,13 +319,43 @@ std::pair<array, array> mlx_kv_append(const tyloi::state::KvView& kv,
     return {std::move(next_key), std::move(next_value)};
 }
 
+std::pair<array, array> mlx_kv_append_paged(const tyloi::state::KvView& kv,
+    const array& key, const array& value, const array& positions) {
+    const auto& table = as_array(kv.page_table);
+    auto logical = mlx::core::broadcast_to(mlx::core::astype(positions, mlx::core::int32),
+        {key.shape(0), key.shape(2)});
+    auto pages = mlx::core::take_along_axis(table,
+        mlx::core::floor_divide(logical, array(int(kv.page_size))), 1);
+    auto physical = mlx::core::reshape(pages * array(int(kv.page_size)) +
+        mlx::core::remainder(logical, array(int(kv.page_size))), {-1});
+    const auto update = [&](const Tensor& storage, const array& input, bool is_value) {
+        auto values = floating(input, tyloi::metal::dtype(kv.dtype));
+        if (kv.quantization.enabled()) values = mlx_kv_encode(values,
+            is_value ? kv.quantization.value_bits() : kv.quantization.key_bits(), is_value);
+        auto rows = mlx::core::reshape(mlx::core::transpose(values, {0, 2, 1, 3}),
+            {key.shape(0) * key.shape(2), 1, int(kv.heads), 1, values.shape(3)});
+        return mlx::core::scatter(as_array(storage), physical, rows, 2);
+    };
+    return {update(kv.physical_key, key, false), update(kv.physical_value, value, true)};
+}
+
 std::pair<array, array> mlx_kv_view(const tyloi::state::KvView& kv, int position) {
-    const auto& key = tyloi::metal::array(kv.physical_key);
-    const auto& value = tyloi::metal::array(kv.physical_value);
+    const auto& key = tyloi::metal::as_array(kv.physical_key);
+    const auto& value = tyloi::metal::as_array(kv.physical_value);
     const Shape start{0, 0, 0, 0};
-    auto result = std::pair{
-        mlx::core::slice(key, start, Shape{static_cast<int>(kv.batch), static_cast<int>(kv.heads), position, key.shape(3)}),
-        mlx::core::slice(value, start, Shape{static_cast<int>(kv.batch), static_cast<int>(kv.heads), position, value.shape(3)})};
+    auto read = [&](const array& storage) {
+        if (!kv.paged()) return mlx::core::slice(storage, start,
+            Shape{int(kv.batch), int(kv.heads), position, storage.shape(3)});
+        auto logical = mlx::core::arange(position, mlx::core::int32);
+        auto pages = mlx::core::take(as_array(kv.page_table),
+            mlx::core::floor_divide(logical, array(int(kv.page_size))), 1);
+        // Shorter lanes may not own the padded tail pages. The attention mask
+        // hides those rows; use a valid physical row for their unused gathers.
+        auto physical = mlx::core::maximum(pages, array(0)) * array(int(kv.page_size)) +
+            mlx::core::remainder(logical, array(int(kv.page_size)));
+        return mlx::core::transpose(mlx::core::squeeze(mlx::core::take(storage, physical, 2), 0), {1, 0, 2, 3});
+    };
+    auto result = std::pair{read(key), read(value)};
     if (kv.quantization.enabled())
         return {mlx_kv_decode(result.first, static_cast<int>(kv.head_dim), kv.quantization.key_bits(), false, tyloi::metal::dtype(kv.dtype)),
                 mlx_kv_decode(result.second, static_cast<int>(kv.head_dim), kv.quantization.value_bits(), true, tyloi::metal::dtype(kv.dtype))};
@@ -333,8 +363,8 @@ std::pair<array, array> mlx_kv_view(const tyloi::state::KvView& kv, int position
 }
 
 array mlx_kv_attention(const array& query, const tyloi::state::KvView& kv, int position, bool causal) {
-    const auto& key_storage = tyloi::metal::array(kv.physical_key);
-    const auto& value_storage = tyloi::metal::array(kv.physical_value);
+    const auto& key_storage = tyloi::metal::as_array(kv.physical_key);
+    const auto& value_storage = tyloi::metal::as_array(kv.physical_value);
     if (!kv.quantization.enabled()) {
         const auto cached = mlx_kv_view(kv, position);
         return scaled_dot_product_attention(query, cached.first, cached.second, causal);

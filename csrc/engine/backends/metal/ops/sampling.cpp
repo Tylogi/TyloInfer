@@ -813,7 +813,7 @@ LogitsView normalize_logits(const array& logits) {
         values.dtype() != mlx::core::bfloat16) {
         values = mlx::core::astype(values, mlx::core::float32, gpu_stream());
     }
-    values = mlx::core::contiguous(values, gpu_stream());
+    values = mlx::core::contiguous(values, false, gpu_stream());
     const int vocab = values.shape(-1);
     if (values.size() % static_cast<std::size_t>(vocab) != 0) {
         throw std::invalid_argument("invalid sampling logits shape");
@@ -839,7 +839,7 @@ array normalize_random(const array& random, int rows) {
     values = mlx::core::contiguous(
         mlx::core::reshape(
             values,
-            Shape{checked_int(values.size(), "random value count")}, gpu_stream()), gpu_stream());
+            Shape{checked_int(values.size(), "random value count")}, gpu_stream()), false, gpu_stream());
     if (values.size() != static_cast<std::size_t>(rows)) {
         throw std::invalid_argument(
             "sampling random values must contain one item per row");
@@ -947,9 +947,9 @@ array run_sorted(
             -1, gpu_stream());
     }();
     order = mlx::core::contiguous(
-        mlx::core::astype(order, mlx::core::int32, gpu_stream()), gpu_stream());
+        mlx::core::astype(order, mlx::core::int32, gpu_stream()), false, gpu_stream());
     auto ordered = mlx::core::contiguous(
-        mlx::core::take_along_axis(scores, order, -1, gpu_stream()), gpu_stream());
+        mlx::core::take_along_axis(scores, order, -1, gpu_stream()), false, gpu_stream());
     const array params(
         {static_cast<float>(top_p)},
         mlx::core::float32);
@@ -1166,14 +1166,14 @@ array counts_array(
     auto current = mlx::core::contiguous(
         mlx::core::reshape(
             mlx::core::astype(counts, mlx::core::int32, gpu_stream()),
-            Shape{checked_int(counts.size(), "token count size")}, gpu_stream()), gpu_stream());
+            Shape{checked_int(counts.size(), "token count size")}, gpu_stream()), false, gpu_stream());
     if (current.size() == 0) {
         throw std::invalid_argument("token counts cannot be empty");
     }
     auto token_ids = mlx::core::contiguous(
         mlx::core::reshape(
             tokens,
-            Shape{checked_int(tokens.size(), "token id count")}, gpu_stream()), gpu_stream());
+            Shape{checked_int(tokens.size(), "token id count")}, gpu_stream()), false, gpu_stream());
     const int vocab = checked_int(current.size(), "vocabulary size");
     auto outputs = token_counts_kernel()(
         {current, token_ids},
@@ -1216,7 +1216,7 @@ array penalties_array(
     auto token_counts = mlx::core::contiguous(
         mlx::core::reshape(
             mlx::core::astype(counts, mlx::core::int32, gpu_stream()),
-            Shape{checked_int(counts.size(), "penalty count size")}, gpu_stream()), gpu_stream());
+            Shape{checked_int(counts.size(), "penalty count size")}, gpu_stream()), false, gpu_stream());
     if (token_counts.size() !=
         static_cast<std::size_t>(view.vocab)) {
         throw std::invalid_argument(
@@ -1258,7 +1258,7 @@ namespace {
 const array& checked(const Tensor& value) {
     if (!value.defined() || value.device() != Device{DeviceType::metal, 0} || value.is_encoded() || !value.is_contiguous())
         throw std::invalid_argument("sampling requires a contiguous, unencoded Metal 0 tensor");
-    return metal::array(value);
+    return metal::as_array(value);
 }
 
 const array& checked_logits(const Tensor& logits) {
@@ -1287,20 +1287,20 @@ void decode_commit(const Tensor& next, Tensor& generated, Tensor& step, Tensor& 
     if (next.numel() != 1 || generated.numel() < 1 || step.numel() != 1 ||
         input.numel() != 1 || position.numel() != 1 || length.numel() != 1)
         throw std::invalid_argument("invalid decode commit geometry");
-    auto flat = mlx::core::reshape(metal::array(generated), {-1}, gpu_stream());
-    auto updated = mlx::core::put_along_axis(flat, mlx::core::reshape(metal::array(step), {1}, gpu_stream()),
-        mlx::core::reshape(metal::array(next), {1}, gpu_stream()), 0, gpu_stream());
-    updated = mlx::core::reshape(updated, metal::array(generated).shape(), gpu_stream());
+    auto flat = mlx::core::reshape(metal::as_array(generated), {-1}, gpu_stream());
+    auto updated = mlx::core::put_along_axis(flat, mlx::core::reshape(metal::as_array(step), {1}, gpu_stream()),
+        mlx::core::reshape(metal::as_array(next), {1}, gpu_stream()), 0, gpu_stream());
+    updated = mlx::core::reshape(updated, metal::as_array(generated).shape(), gpu_stream());
     metal::eval(updated);
     const auto write = [](Tensor& destination, const array& value) {
-        metal::ops::copy_into(destination, metal::tensor(mlx::core::contiguous(value, gpu_stream())));
+        metal::ops::copy_into(destination, metal::tensor(mlx::core::contiguous(value, false, gpu_stream())));
     };
     write(generated, updated);
-    write(input, metal::array(next));
+    write(input, metal::as_array(next));
     const array one(std::int64_t(1), mlx::core::int64);
-    write(position, mlx::core::add(metal::array(position), one, gpu_stream()));
-    write(length, mlx::core::add(metal::array(length), one, gpu_stream()));
-    write(step, mlx::core::add(metal::array(step), one, gpu_stream()));
+    write(position, mlx::core::add(metal::as_array(position), one, gpu_stream()));
+    write(length, mlx::core::add(metal::as_array(length), one, gpu_stream()));
+    write(step, mlx::core::add(metal::as_array(step), one, gpu_stream()));
 }
 
 Tensor sample_greedy(const Tensor& logits) {
@@ -1342,7 +1342,7 @@ void apply_penalties(Tensor& logits, const Tensor& counts, double presence, doub
     const auto& values = checked_logits(logits);
     if (logits.size(0) != 1) throw std::invalid_argument("penalty logits must be [1,vocab]");
     checked_counts(counts, logits.size(1));
-    auto result = metal::tensor(penalties_array(values, metal::array(counts), presence, frequency, repetition));
+    auto result = metal::tensor(penalties_array(values, metal::as_array(counts), presence, frequency, repetition));
     metal::ops::copy_into(logits, result);
 }
 
@@ -1357,8 +1357,8 @@ std::pair<std::vector<float>, std::vector<std::int64_t>> read_topk(
     auto scores = mlx::core::astype(values, mlx::core::float32, gpu_stream());
     auto order = mlx::core::argsort(mlx::core::negative(scores, gpu_stream()), -1, gpu_stream());
     order = mlx::core::slice(order, Shape{0, 0}, Shape{rows, k}, gpu_stream());
-    auto selected = mlx::core::contiguous(mlx::core::take_along_axis(scores, order, -1, gpu_stream()), gpu_stream());
-    auto indices = mlx::core::contiguous(mlx::core::astype(order, mlx::core::int64, gpu_stream()), gpu_stream());
+    auto selected = mlx::core::contiguous(mlx::core::take_along_axis(scores, order, -1, gpu_stream()), false, gpu_stream());
+    auto indices = mlx::core::contiguous(mlx::core::astype(order, mlx::core::int64, gpu_stream()), false, gpu_stream());
     metal::eval(std::vector<array>{selected, indices});
     const auto size = static_cast<std::size_t>(rows) * static_cast<std::size_t>(k);
     return {{selected.data<float>(), selected.data<float>() + size},

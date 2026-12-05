@@ -3,10 +3,13 @@
 #include "engine/backends/metal/native/stream.h"
 
 #include <mlx/backend/metal/device.h>
+#include <mlx/primitives.h>
 
 #include <cstring>
 #include <limits>
+#include <set>
 #include <stdexcept>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 
@@ -76,6 +79,8 @@ public:
     }
 
     const mlx::core::array& value() const noexcept { return value_; }
+    std::shared_ptr<const PreparedProjectionGroup> group;
+    std::shared_ptr<const RecurrentRows> rows;
     void replace(mlx::core::array value) {
         if (value.shape() != value_.shape() || value.dtype() != value_.dtype())
             throw std::invalid_argument("Metal tensor replacement metadata differs");
@@ -91,28 +96,53 @@ private:
 }  // namespace
 
 std::vector<std::shared_ptr<TensorStorage>> backings(const mlx::core::array& value) {
+    return backings(std::span(&value, 1));
+}
+
+std::vector<std::shared_ptr<TensorStorage>> backings(std::span<const mlx::core::array> values,
+        std::vector<mlx::core::Stream>* streams) {
     std::vector<std::shared_ptr<TensorStorage>> storages;
-    std::vector<mlx::core::array> worklist{value};
-    std::unordered_set<std::uintptr_t> visited;
+    constexpr unsigned storage_path = 1, stream_path = 2;
+    std::vector<std::pair<mlx::core::array, unsigned>> worklist;
+    for (const auto& value : values) worklist.emplace_back(value, streams ? storage_path | stream_path : storage_path);
+    std::unordered_map<std::uintptr_t, unsigned> visited;
+    std::unordered_set<void*> retained;
+    std::set<mlx::core::Stream> selected_streams;
     while (!worklist.empty()) {
-        auto node = std::move(worklist.back());
+        auto [node, paths] = std::move(worklist.back());
         worklist.pop_back();
-        if (!visited.insert(node.id()).second) continue;
-        auto data = node.data_shared_ptr();
-        if (data) {
-            auto buffer = allocation_buffer(*data);
-            if (buffer.ptr()) {
-                auto storage = std::make_shared<TensorStorage>();
-                storage->owner = std::shared_ptr<void>(data, buffer.ptr());
-                storage->bytes = static_cast<MTL::Buffer*>(buffer.ptr())->allocatedSize();
-                storage->device = Device{DeviceType::metal, 0};
-                storages.push_back(std::move(storage));
-                continue;
+        auto& seen = visited[node.id()];
+        paths &= ~seen;
+        if (!paths) continue;
+        seen |= paths;
+        if (paths & stream_path) {
+            if (node.has_primitive()) selected_streams.insert(node.primitive().stream());
+            // Scheduled arrays detach their primitive graph. Their completion
+            // event still identifies the stream that owns the in-flight work.
+            if (node.event().valid()) selected_streams.insert(node.event().stream());
+        }
+        if (paths & storage_path) {
+            auto data = node.data_shared_ptr();
+            if (data) {
+                auto buffer = allocation_buffer(*data);
+                if (buffer.ptr()) {
+                    if (retained.insert(buffer.ptr()).second) {
+                        auto storage = std::make_shared<TensorStorage>();
+                        storage->owner = std::shared_ptr<void>(data, buffer.ptr());
+                        storage->bytes = static_cast<MTL::Buffer*>(buffer.ptr())->allocatedSize();
+                        storage->device = Device{DeviceType::metal, 0};
+                        storages.push_back(std::move(storage));
+                    }
+                    // Retain the allocated frontier, but still discover upstream streams.
+                    paths &= ~storage_path;
+                }
             }
         }
+        if (!paths) continue;
         const auto& inputs = node.inputs();
-        worklist.insert(worklist.end(), inputs.rbegin(), inputs.rend());
+        for (auto it = inputs.rbegin(); it != inputs.rend(); ++it) worklist.emplace_back(*it, paths);
     }
+    if (streams) streams->assign(selected_streams.begin(), selected_streams.end());
     return storages;
 }
 
@@ -246,7 +276,29 @@ tyloi::Tensor tensor(mlx::core::array value) {
     return tyloi::Tensor{std::make_shared<Array>(std::move(value))};
 }
 
-const mlx::core::array& array(const tyloi::Tensor& value) {
+std::shared_ptr<const PreparedProjectionGroup> projection_group(const Tensor& value) {
+    const auto* array = value.representation<Array>();
+    return array ? array->group : nullptr;
+}
+
+Tensor with_projection_group(const Tensor& value, std::shared_ptr<const PreparedProjectionGroup> group) {
+    auto result = std::make_shared<Array>(as_array(value));
+    result->group = std::move(group);
+    return result;
+}
+
+Tensor recurrent_rows(std::shared_ptr<const RecurrentRows> rows) {
+    auto result = std::make_shared<Array>(mlx::core::zeros({int(rows->convolution.size()), 2}, mlx::core::uint64));
+    result->rows = std::move(rows);
+    return result;
+}
+
+std::shared_ptr<const RecurrentRows> recurrent_rows(const Tensor& value) {
+    const auto* array = value.representation<Array>();
+    return array ? array->rows : nullptr;
+}
+
+const mlx::core::array& as_array(const tyloi::Tensor& value) {
     const auto* representation = value.representation<Array>();
     if (!representation) throw std::invalid_argument("tensor is not an MLX array");
     return representation->value();

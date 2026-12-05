@@ -8,7 +8,7 @@ namespace tyloi {
 class Executor;
 class ModelSource;
 namespace weights { class Cache; }
-namespace models { class CausalModel; struct Info; struct Mtp; struct MtpDraft; struct MtpRow; struct MtpStep; enum class MtpStepMode; class MtpState; class State; }
+namespace models { class CausalModel; struct Info; struct Mtp; struct MtpDraft; struct MtpGreedyRow; struct MtpTree; struct MtpTreeInput; struct MtpRow; struct MtpStep; enum class MtpStepMode; class MtpState; class State; }
 namespace engine {
 class Budget;
 namespace mtp {
@@ -25,6 +25,11 @@ PrimedHistory prime_history(const models::Mtp&, models::MtpState&, Executor& tar
 Tensor run_block_draft(const models::Mtp&, models::MtpState&, Executor&, weights::Cache&, Budget&, Device,
     const Tensor& ids, int depth, bool graph, const Tensor& context, bool& initialized);
 models::MtpDraft run_greedy_draft(const models::CausalModel&, const models::Mtp&, models::MtpRow, int depth,
+    const models::ForwardOptions&, Executor&, weights::Cache&, Budget&, Device);
+std::vector<models::MtpDraft> run_greedy_draft_batch(const models::CausalModel&, const models::Mtp&,
+    std::span<const models::MtpGreedyRow>, const models::ForwardOptions&, Executor&, weights::Cache&, Budget&, Device);
+std::vector<models::MtpTree> run_greedy_tree_batch(const models::CausalModel&, const models::Mtp&,
+    std::span<const models::MtpGreedyRow>, std::span<const models::MtpTreeInput>,
     const models::ForwardOptions&, Executor&, weights::Cache&, Budget&, Device);
 std::optional<models::MtpStep> run_predictor_graph(const models::CausalModel&, const models::Mtp&,
     models::MtpRow, models::MtpStepMode, const models::ForwardOptions&, Executor&,

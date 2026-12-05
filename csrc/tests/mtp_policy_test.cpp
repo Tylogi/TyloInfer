@@ -1,4 +1,5 @@
 #include "engine/generation/mtp/policy.h"
+#include "engine/generation/mtp/cohort_policy.h"
 #include <array>
 #include <iostream>
 #include <source_location>
@@ -26,6 +27,58 @@ int main() {
     check_probability_depth_policy();
     check_resident_depth_policy();
     using namespace tyloi::engine::mtp;
+    {
+        using namespace std::chrono_literals;
+        for (const int lanes : {1, 3}) {
+            CohortPolicy resident(std::vector<std::string>(lanes, "resident"), 5, 0, true);
+            CohortPolicy::Clock::time_point now{};
+            const auto observe = [&](int depth, std::chrono::milliseconds elapsed) {
+                const auto start = now;
+                now += elapsed;
+                std::vector<BatchAcceptance> samples(lanes, {depth, depth});
+                resident.observe(depth, samples, start, now, true, false);
+            };
+            for (int step = 0; step < 5; ++step) observe(0, 10ms);
+            require(resident.depth() == 5);
+            // A cold first Metal width must not suppress the predictor for
+            // the rest of a short response, even with a bounded horizon.
+            resident.set_probe_horizon(80, 5);
+            observe(5, 400ms);
+            require(!resident.cost(5) && resident.depth() == 5 && !resident.remaining());
+            for (int step = 0; step < 3; ++step) observe(5, 25ms);
+            require(resident.cost(5) == 25. && resident.depth() == 4 && resident.parks() == 0);
+            require(resident.depth(2) == 2 && resident.depth(0) == 0);
+            require(!resident.can_release_verification_workspace());
+        }
+    }
+    {
+        // The public scheduler adapter preserves CUDA's graph and residency
+        // accounting, including horizon-limited probes and interruption.
+        CohortPolicy shared({"one", "two"}, 5, 1, false);
+        v1::BatchDepthPolicy cuda({"one", "two"}, 5, 1);
+        CohortPolicy::Clock::time_point now{};
+        for (int step = 0; step < 100; ++step) {
+            shared.set_probe_horizon(200 - step, 5);
+            cuda.set_probe_horizon(200 - step, 5);
+            const int depth = shared.depth();
+            require(depth == cuda.depth());
+            const std::array<int, 2> accepted{depth, depth / 2};
+            const std::array<BatchAcceptance, 2> samples{{{depth, accepted[0]}, {depth, accepted[1]}}};
+            const auto start = now;
+            now += std::chrono::milliseconds(12 + 3 * depth);
+            const bool stable = step % 13 != 0, interrupted = step % 23 == 0;
+            shared.observe(depth, samples, start, now, stable, interrupted);
+            cuda.observe(depth, depth ? std::span<const int>(accepted) : std::span<const int>{},
+                start, now, stable, interrupted);
+            require(shared.parks() == cuda.parks() && shared.remaining() == cuda.remaining());
+            require(shared.cost(depth) == cuda.cost(depth));
+            require(shared.can_release_verification_workspace() == cuda.can_release_verification_workspace());
+            if (shared.can_release_verification_workspace()) {
+                shared.verification_workspace_checked(true);
+                cuda.verification_workspace_checked(true);
+            }
+        }
+    }
     {
         BatchDepthPolicy policy({"short", "long"}, 5, 1);
         using namespace std::chrono_literals;

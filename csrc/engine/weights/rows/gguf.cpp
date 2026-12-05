@@ -1,5 +1,6 @@
 #include "engine/weights/rows/gguf.h"
 #include "engine/weights/rows/cache.h"
+#include "engine/backends/cpu/native/host_parallel.h"
 
 #include "engine/weights/encoding/gguf/decode.h"
 #include "engine/weights/encoding/gguf_quant.h"
@@ -28,9 +29,10 @@ struct GgufRows::Cache {
     source::Source::TensorReader read;
     source::Source::TensorBatchReader batch;
     std::shared_ptr<const RowResidualFile> correction;
+    bool parallel_mapped = false;
 };
 
-GgufRows::GgufRows(const source::Source& source, const std::string& name)
+GgufRows::GgufRows(const source::Source& source, const std::string& name, bool prefer_mapping)
     : cache_(std::make_unique<Cache>()) {
     const auto* record = source.find_tensor(name);
     if (!record) throw std::invalid_argument("missing row table: " + name);
@@ -71,12 +73,12 @@ GgufRows::GgufRows(const source::Source& source, const std::string& name)
         throw std::invalid_argument("invalid GGUF row table payload: " + name);
 
     auto batch = source.tensor_batch_reader(name);
-    auto reader = batch ? source::Source::TensorReader{} : source.mapped_tensor_reader(name);
+    auto reader = (!batch || prefer_mapping) ? source.mapped_tensor_reader(name) : source::Source::TensorReader{};
     const bool mapped = bool(reader);
     if (!batch && !reader) reader = source.tensor_reader(name);
     if (!batch && !reader) throw std::invalid_argument("GGUF row table has no retained reader: " + name);
     if (mapped) {
-        if (auto mapped_batch = source.mapped_tensor_batch_reader(name)) batch = std::move(mapped_batch);
+        batch = source.mapped_tensor_batch_reader(name);
     }
     if (reader) cache_->read = [reader = std::move(reader), payload_offset](std::uint64_t offset, std::byte* out, std::size_t bytes) {
         reader(payload_offset + offset, out, bytes);
@@ -95,6 +97,7 @@ GgufRows::GgufRows(const source::Source& source, const std::string& name)
     staged_row_bytes_ = cache_->correction ? gguf::row_bytes(GGML_TYPE_F16, width_) : row_bytes_;
     if (staged_row_bytes_ > SIZE_MAX) throw std::invalid_argument("GGUF staged row is too large");
     parallel_ = source.supports_parallel_tensor_reads() || (mapped && !cache_->correction);
+    cache_->parallel_mapped = prefer_mapping && mapped && !cache_->correction;
     cache_->rows = make_row_cache();
 }
 
@@ -132,7 +135,8 @@ void GgufRows::read_staged_rows(const std::vector<ReadSpan>& rows) const {
 }
 
 void GgufRows::read_rows(const std::vector<ReadSpan>& requests) const {
-    std::lock_guard lock(cache_->read_mutex);
+    std::unique_lock lock(cache_->read_mutex, std::defer_lock);
+    if (!cache_->parallel_mapped) lock.lock();
     std::vector<ReadSpan> missing;
     std::unordered_map<std::uint64_t, std::byte*> unique;
     std::vector<std::pair<std::byte*, const std::byte*>> repeated;
@@ -151,7 +155,18 @@ void GgufRows::read_rows(const std::vector<ReadSpan>& requests) const {
     std::size_t batch_bytes = 0;
     const auto flush = [&] {
         if (batch.empty()) return;
-        if (cache_->batch) cache_->batch(batch);
+        if (cache_->parallel_mapped && batch.size() > 1 && batch.size() <= 128) {
+            // Sparse decode rows fault independently. Keep their I/O workers
+            // separate from CPU expert computation and bound the fan-out.
+            static HostParallelPool reads;
+            reads.run(0, std::int64_t(batch.size()), 1, 8, [&](std::int64_t begin, std::int64_t end) {
+                const MappedPrefetchScope copied(false, true);
+                for (auto i = begin; i < end; ++i) {
+                    const auto& span = batch[std::size_t(i)];
+                    cache_->read(span.offset, span.destination, span.size);
+                }
+            });
+        } else if (cache_->batch) cache_->batch(batch);
         else for (const auto& span : batch) cache_->read(span.offset, span.destination, span.size);
         batch.clear();
         batch_bytes = 0;

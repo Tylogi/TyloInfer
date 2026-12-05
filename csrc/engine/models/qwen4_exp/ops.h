@@ -70,6 +70,7 @@ struct Model : tyloi::models::CausalModel {
     tyloi::models::CausalLmMetadata metadata;
     std::unique_ptr<Components> parts;
     Device device;
+    ScalarType activation_type = kFloat16;
     bool host_tokens = false;
     std::shared_ptr<const tyloi::ModelSource> source;
     tyloi::ModelGraph graph;
@@ -85,7 +86,7 @@ struct Model : tyloi::models::CausalModel {
     }
     Tensor embed_tokens(const Tensor& ids) const {
         ops::ProfileRange range("model.embed", ids.device());
-        auto result = ops::embedding(ids, embed);
+        auto result = ops::embedding(ids, embed, activation_type);
         range.finish();
         return result;
     }
@@ -95,7 +96,7 @@ struct Model : tyloi::models::CausalModel {
     bool tie_word_embeddings() const noexcept { return metadata.tie_word_embeddings; }
     void load_config(std::string_view payload);
     virtual Tensor repeat_hidden(const Tensor& hidden, std::int64_t streams) const {
-        return ops::repeat(ops::cast(hidden, kFloat16), {1, 1, streams});
+        return ops::repeat(ops::cast(hidden, activation_type), {1, 1, streams});
     }
     Model();
     ~Model();

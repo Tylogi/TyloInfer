@@ -13,10 +13,11 @@ namespace tyloi::metal::test {
 
 // Small immutable weights for the production Model/Batch interfaces. Every
 // request owns its full-attention KV and recurrent convolution/GDN state.
-inline std::unique_ptr<models::qwen35::Model> qwen35_model() {
+inline std::unique_ptr<models::qwen35::Model> qwen35_model(int hidden = 32, int vocabulary = 19) {
     namespace mx = mlx::core;
     namespace qwen = models::qwen35;
-    constexpr int hidden = 32, vocabulary = 19, maximum = 128, channels = 3 * hidden;
+    constexpr int maximum = 128;
+    const int channels = 3 * hidden;
     const Device device{DeviceType::metal, 0};
     const auto weights = [](mx::Shape shape, float phase, float scale = .04f) {
         const auto size = std::accumulate(shape.begin(), shape.end(), std::size_t{1},

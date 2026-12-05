@@ -280,7 +280,7 @@ const array& MlxDeepseekV41DSparkState::ring(std::size_t stage) const {
 MlxDeepseekV41DSparkState MlxDeepseekV41DSparkState::snapshot(bool copy_arrays) const {
     std::vector<array> rings;
     rings.reserve(rings_.size());
-    for (const auto& ring : rings_) rings.push_back(copy_arrays ? mlx::core::array(tyloi::metal::array(
+    for (const auto& ring : rings_) rings.push_back(copy_arrays ? mlx::core::array(tyloi::metal::as_array(
         tyloi::metal::ops::clone(tyloi::metal::tensor(ring)))) : ring);
     return MlxDeepseekV41DSparkState(std::move(rings), position_);
 }

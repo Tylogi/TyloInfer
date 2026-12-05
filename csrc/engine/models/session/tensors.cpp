@@ -224,9 +224,10 @@ KvSnapshot capture_kv(const tyloi::state::KvView &cache, int64_t cache_pos, size
             key.size(3) != layout.key_width || value.size(3) != layout.value_width)
             throw std::runtime_error("full-attention KV cache is unavailable");
         const auto saved_tokens = cache.ring ? capacity : std::min(cache_pos, capacity);
-        KvSnapshot state{tyloi::ops::clone(tyloi::ops::slice(key, 2, 0, saved_tokens)),
-                         tyloi::ops::clone(tyloi::ops::slice(value, 2, 0, saved_tokens)),
+        KvSnapshot state{capture_session_tensor(tyloi::ops::slice(key, 2, 0, saved_tokens), host),
+                         capture_session_tensor(tyloi::ops::slice(value, 2, 0, saved_tokens), host),
                          capacity, cache.ring};
+        if (state.k.device() != key.device()) state.destination = key.device();
         bytes += session_tensor_bytes(state.k);
         bytes += session_tensor_bytes(state.v);
         return state;

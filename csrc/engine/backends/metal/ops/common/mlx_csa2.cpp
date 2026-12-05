@@ -1,4 +1,5 @@
 #include "mlx_csa2.h"
+#include "engine/backends/metal/native/env.h"
 #include "engine/backends/metal/native/kernel.h"
 
 #include "mfq_mfe_prefill_embedded.h"

@@ -1,9 +1,11 @@
 #include "engine/ops/residual.h"
 
 #include "engine/backends/metal/ops/ffn/projection.h"
+#include "engine/backends/metal/ops/tensor.h"
 #include "engine/backends/metal/native/allocation.h"
 #include "engine/backends/metal/ops/gguf/native/mlx_native_gguf.h"
 #include "backends/metal/models/flash_next/qwen4_ops.h"
+#include "backends/metal/runtime/mlx_kernel_prepare.h"
 
 #include <array>
 #include <cmath>
@@ -59,7 +61,7 @@ struct Residual::Impl {
             if (lower && upper && (!injection || injection->dense_weight_ref() ||
                     injection->gguf_weight_ref() || injection->affine_weight_ref())) {
                 native.emplace(std::array{*lower, *upper});
-                native_norm.emplace(mlx::core::astype(metal::array(norm), mlx::core::float32) + mlx::core::array(1.f));
+                native_norm.emplace(mlx::core::astype(metal::as_array(norm), mlx::core::float32) + mlx::core::array(1.f));
                 if (injection) {
                     if (const auto* dense = injection->dense_weight_ref())
                         native_injection.emplace(mlx::core::astype(*dense, mlx::core::float32));
@@ -95,7 +97,7 @@ struct Residual::Impl {
             }
             return {std::move(values[0]), value, std::move(gate)};
         }
-        return finish(metal::qwen4_gated_residual_pre(value, metal::array(norm), down, up, injection,
+        return finish(metal::qwen4_gated_residual_pre(value, metal::as_array(norm), down, up, injection,
             config.hidden, config.streams, config.eps));
     }
 
@@ -110,31 +112,46 @@ struct Residual::Impl {
 
 Residual::Residual() = default;
 Residual::Residual(ResidualWeights weights, ResidualConfig config)
-    : impl_(std::make_unique<Impl>(std::move(weights), config)) {}
+    : impl_(std::make_unique<Impl>(std::move(weights), config)) {
+    if (auto* preparation = metal::MlxKernelPreparation::current()) preparation->collect([&] {
+        for (const auto dtype : {mlx::core::float16, mlx::core::bfloat16, mlx::core::float32})
+            for (const auto rows : preparation->row_buckets()) {
+                const auto input = metal::tensor(mlx::core::zeros({1, rows, int(config.hidden * config.streams)}, dtype));
+                if (config.final) preparation->add(metal::as_array(metal::ops::mean_groups(input, config.streams, kFloat32)));
+                auto mixed = pre(input);
+                preparation->add(metal::as_array(mixed.mixed));
+                if (mixed.gate) {
+                    preparation->add(metal::as_array(mixed.gate));
+                    preparation->add(metal::as_array(post(mixed.mixed, mixed.residual, mixed.gate)));
+                    preparation->add(metal::as_array(pre_after(mixed.mixed, mixed.residual, mixed.gate).mixed));
+                }
+            }
+    });
+}
 Residual::~Residual() = default;
 Residual::Residual(Residual&&) noexcept = default;
 Residual& Residual::operator=(Residual&&) noexcept = default;
 
 Residual::Result Residual::pre(const Tensor& input, ResidualRole) const {
     if (!impl_) throw std::logic_error("gated-residual operator is not initialized");
-    return result(impl_->pre(metal::array(input)));
+    return result(impl_->pre(metal::as_array(input)));
 }
 
 Residual::Result Residual::pre_after(const Tensor& input, const Tensor& residual, const Tensor& gate,
                                      ResidualRole) const {
     if (!impl_) throw std::logic_error("gated-residual operator is not initialized");
-    if (impl_->use_native(metal::array(residual)))
-        return result(impl_->pre(metal::qwen4_gated_residual_post(metal::array(input), metal::array(residual),
-            metal::array(gate), impl_->config.streams)));
-    return result(impl_->finish(metal::qwen4_gated_residual_pre_after(metal::array(input), metal::array(residual),
-        metal::array(gate), metal::array(impl_->norm), impl_->down, impl_->up, impl_->injection,
+    if (impl_->use_native(metal::as_array(residual)))
+        return result(impl_->pre(metal::qwen4_gated_residual_post(metal::as_array(input), metal::as_array(residual),
+            metal::as_array(gate), impl_->config.streams)));
+    return result(impl_->finish(metal::qwen4_gated_residual_pre_after(metal::as_array(input), metal::as_array(residual),
+        metal::as_array(gate), metal::as_array(impl_->norm), impl_->down, impl_->up, impl_->injection,
         impl_->config.hidden, impl_->config.streams, impl_->config.eps)));
 }
 
 Tensor Residual::post(const Tensor& input, const Tensor& residual, const Tensor& gate, const Tensor&) const {
     if (!impl_) throw std::logic_error("gated-residual operator is not initialized");
-    return metal::tensor(metal::qwen4_gated_residual_post(metal::array(input), metal::array(residual),
-        metal::array(gate), impl_->config.streams));
+    return metal::tensor(metal::qwen4_gated_residual_post(metal::as_array(input), metal::as_array(residual),
+        metal::as_array(gate), impl_->config.streams));
 }
 
 bool Residual::can_chain(const Tensor& input) const {

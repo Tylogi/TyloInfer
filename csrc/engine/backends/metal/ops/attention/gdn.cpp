@@ -1,14 +1,19 @@
 #include "engine/ops/gdn.h"
 #include "engine/ops/ops.h"
+#include "engine/ops/tree.h"
 #include "engine/backends/metal/native/tensor/tensor.h"
 #include "engine/backends/metal/ops/common/mlx_linear_attention.h"
+#include "engine/weights/memory.h"
+#include "backends/metal/runtime/mlx_kernel_prepare.h"
 
 #include <mlx/mlx.h>
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <limits>
+#include <map>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <utility>
 
@@ -43,13 +48,21 @@ void require_metal(const Tensor& value, const char* what) {
 }
 }
 
-struct Gdn::State::Impl {};
+struct Gdn::State::Impl {
+    std::optional<metal::MlxGatedDeltaSpeculativeState> journal;
+    struct Tree {
+        std::vector<int> parents;
+        mx::array qk, value, keys, values, decay, beta;
+    };
+    std::optional<Tree> tree;
+};
 struct Gdn::Impl {
     GdnWeights weights;
     std::int64_t keys, values, width, kernel;
     double eps;
     bool silu_gate;
     Device target;
+    Tensor decay;
 
     Impl(GdnWeights w, std::int64_t k, std::int64_t v, std::int64_t d,
          std::int64_t conv, double epsilon, bool silu, Device device)
@@ -68,6 +81,10 @@ struct Gdn::Impl {
         require_metal(weights.dt_bias, "Metal GDN requires Metal time bias");
         require_metal(weights.a_log, "Metal GDN requires Metal decay weights");
         require_metal(weights.norm, "Metal GDN requires Metal norm weights");
+        auto scale = -mx::exp(metal::as_array(weights.a_log));
+        scale.eval();
+        decay = metal::tensor(std::move(scale));
+        tyloi::weights::observe_weight(decay);
     }
     std::int64_t channels() const { return (2 * keys + values) * width; }
     std::size_t conv_bytes(std::int64_t batch) const { return bytes({batch, kernel - 1, channels()}, target); }
@@ -80,7 +97,53 @@ Gdn::State::State(State&&) noexcept = default;
 Gdn::State& Gdn::State::operator=(State&&) noexcept = default;
 Gdn::Gdn(GdnWeights weights, std::int64_t key_heads, std::int64_t value_heads,
         std::int64_t width, std::int64_t kernel, double eps, bool silu_gate, Device target)
-    : impl_(std::make_unique<Impl>(std::move(weights), key_heads, value_heads, width, kernel, eps, silu_gate, target)) {}
+    : impl_(std::make_unique<Impl>(std::move(weights), key_heads, value_heads, width, kernel, eps, silu_gate, target)) {
+    if (auto* preparation = metal::MlxKernelPreparation::current()) preparation->collect([&] {
+        const auto hidden = int(impl_->weights.input_projection.front().size(-1));
+        for (const auto dtype : {mx::float16, mx::bfloat16}) {
+            for (const auto tokens : preparation->row_buckets()) {
+                State state;
+                auto input = metal::tensor(mx::zeros({1, tokens, hidden}, dtype));
+                preparation->add(metal::as_array(forward_chunk(state, input, false)));
+            }
+            for (const int lanes : {1, 2, 3, 4}) for (int tokens = 1; tokens <= 8; ++tokens) {
+                std::vector<State> states(lanes);
+                std::vector<RequestRow> rows;
+                for (auto& state : states) {
+                    initialize_request_cache(state, false);
+                    rows.push_back({&state, metal::tensor(mx::zeros({1, tokens, hidden}, dtype)), {}, tokens > 1 ? 1 : 0, 0});
+                }
+                for (const auto& output : forward_batch(rows)) preparation->add(metal::as_array(output));
+                for (auto& state : states) {
+                    preparation->add(metal::as_array(state.conv));
+                    preparation->add(metal::as_array(state.recurrent));
+                    if (tokens > 1) {
+                        rollback(state, tokens - 1);
+                        preparation->add(metal::as_array(state.conv));
+                        preparation->add(metal::as_array(state.recurrent));
+                    }
+                }
+            }
+            if (supports_tree()) for (const int lanes : {1, 2, 3, 4}) for (const int tokens : {1, 3, 8, 16}) {
+                if (tokens == 16 && lanes != 3) continue;
+                std::vector<State> states(lanes);
+                std::vector<int> parents(tokens);
+                for (int i = 0; i < tokens; ++i) parents[i] = i ? std::min(i - 1, 6) : -1;
+                std::vector<TreeRow> rows;
+                for (auto& state : states) {
+                    initialize_request_cache(state, false);
+                    rows.push_back({&state, metal::tensor(mx::zeros({1, tokens, hidden}, dtype)), {}, parents});
+                }
+                for (const auto& output : forward_tree_batch(rows)) preparation->add(metal::as_array(output));
+                for (auto& state : states) {
+                    resolve_tree(state, tokens - 1);
+                    preparation->add(metal::as_array(state.conv));
+                    preparation->add(metal::as_array(state.recurrent));
+                }
+            }
+        }
+    });
+}
 Gdn::~Gdn() = default;
 Gdn::Gdn(Gdn&&) noexcept = default;
 Gdn& Gdn::operator=(Gdn&&) noexcept = default;
@@ -88,17 +151,32 @@ Gdn::ProjectionScope::ProjectionScope(std::int64_t rows) : previous_(projection_
 Gdn::ProjectionScope::~ProjectionScope() { projection_rows = previous_; }
 
 void Gdn::commit(State& state) const {
+    state.impl_->journal.reset();
+    state.impl_->tree.reset();
     state.saved_conv = {}; state.saved_state = {};
     state.saved_prefix_conv.clear(); state.saved_prefix_state.clear(); state.saved_prefix_position = -1;
 }
 void Gdn::reset(State& state, bool retain) const {
     commit(state);
     if (retain) {
-        if (state.conv.defined()) metal::replace(state.conv, mx::zeros_like(metal::array(state.conv)));
-        if (state.recurrent.defined()) metal::replace(state.recurrent, mx::zeros_like(metal::array(state.recurrent)));
+        if (state.conv.defined()) metal::replace(state.conv, mx::zeros_like(metal::as_array(state.conv)));
+        if (state.recurrent.defined()) metal::replace(state.recurrent, mx::zeros_like(metal::as_array(state.recurrent)));
     } else { state.conv = {}; state.recurrent = {}; }
 }
 void Gdn::rollback(State& state, std::int64_t keep) const {
+    if (state.impl_->journal) {
+        const auto& journal = *state.impl_->journal;
+        const auto accepted = keep < 0 ? 0 : keep - journal.position - journal.confirmed_tokens;
+        if (accepted < 0 || accepted > journal.total_tokens - journal.confirmed_tokens)
+            throw std::out_of_range("GDN prefix checkpoint is out of range");
+        auto restored = metal::replay_gated_delta_speculative_prefix(journal, int(accepted),
+            metal::as_array(impl_->weights.conv), int(impl_->keys), int(impl_->values),
+            int(impl_->width), int(impl_->width), std::nullopt, 1e-6f, true, impl_->weights.tiled_heads);
+        state.conv = metal::tensor(std::move(restored.convolution_state));
+        state.recurrent = metal::tensor(std::move(restored.recurrent_state));
+        commit(state);
+        return;
+    }
     if (!state.saved_conv.defined() || !state.saved_state.defined())
         throw std::logic_error("GDN has no speculative checkpoint");
     Tensor conv = state.saved_conv, recurrent = state.saved_state;
@@ -178,18 +256,19 @@ std::vector<Tensor> Gdn::storage(const State& state) const {
     add_value(state.conv); add_value(state.recurrent); add_value(state.saved_conv); add_value(state.saved_state);
     for (const auto& value : state.saved_prefix_conv) add_value(value);
     for (const auto& value : state.saved_prefix_state) add_value(value);
+    if (const auto& journal = state.impl_->journal) {
+        for (const auto* value : {&journal->qk, &journal->value, &journal->gate, &journal->beta})
+            if (*value) result.push_back(metal::tensor(**value));
+    }
+    if (const auto& tree = state.impl_->tree)
+        for (const auto* value : {&tree->qk, &tree->value, &tree->keys, &tree->values, &tree->decay, &tree->beta})
+            result.push_back(metal::tensor(*value));
     return result;
 }
 std::vector<Tensor> Gdn::project_inputs(const Tensor& input) const {
     require_metal(input, "GDN input must be on Metal");
     const auto project = [&](const Tensor& value) {
-        std::vector<Tensor> qkv;
-        for (std::size_t i = 0; i < impl_->weights.qkv_count; ++i)
-            qkv.push_back(ops::project(value, impl_->weights.input_projection[i]));
-        std::vector<Tensor> result{join(qkv, -1)};
-        for (std::size_t i = impl_->weights.qkv_count; i < impl_->weights.input_projection.size(); ++i)
-            result.push_back(ops::project(value, impl_->weights.input_projection[i]));
-        return result;
+        return ops::project_group(value, impl_->weights.input_projection, impl_->weights.qkv_count);
     };
     if (projection_rows <= 0 || input.dim() != 3 || input.size(0) != 1 || input.size(1) <= projection_rows)
         return project(input);
@@ -224,6 +303,7 @@ Tensor Gdn::forward_chunk(State& state, const Tensor& input, bool cache,
         std::vector<Tensor> projections, bool project_result, Tensor checkpoint_conv,
         Tensor checkpoint_state, bool* snapshot_written) const {
     if (snapshot_written) *snapshot_written = false;
+    if (state.impl_->tree) throw std::logic_error("resolve the previous GDN tree");
     require_metal(input, "GDN input must be on Metal");
     if (input.dim() != 3 || input.size(0) <= 0 || input.size(1) <= 0 ||
         input.size(0) > INT32_MAX || input.size(1) > INT32_MAX)
@@ -250,21 +330,41 @@ Tensor Gdn::forward_chunk(State& state, const Tensor& input, bool cache,
         projections[2].numel() != std::int64_t(b) * t * nv ||
         projections[3].numel() != std::int64_t(b) * t * nv)
         throw std::invalid_argument("GDN projection geometry mismatch");
-    const auto initial_conv = cache && state.conv.defined() ? metal::array(state.conv) :
+    const auto initial_conv = cache && state.conv.defined() ? metal::as_array(state.conv) :
         mx::zeros({b, int(impl_->kernel - 1), channels}, mx::float32);
-    const auto initial_recurrent = cache && state.recurrent.defined() ? metal::array(state.recurrent) :
+    const auto initial_recurrent = cache && state.recurrent.defined() ? metal::as_array(state.recurrent) :
         mx::zeros({b, nv, d, d}, mx::float32);
-    auto pieces = mx::split(metal::array(projections[0]), mx::Shape{2 * nk * d}, -1);
-    const auto alpha = mx::reshape(metal::array(projections[2]), {b, t, nv});
-    const auto beta = mx::reshape(metal::array(projections[3]), {b, t, nv});
-    const auto decay = -mx::exp(metal::array(impl_->weights.a_log)) * mx::array(1.0f);
-    auto gates = metal::gated_delta_gates(alpha, beta, metal::array(impl_->weights.dt_bias), decay);
+    auto pieces = mx::split(metal::as_array(projections[0]), mx::Shape{2 * nk * d}, -1);
+    const auto alpha = mx::reshape(metal::as_array(projections[2]), {b, t, nv});
+    const auto beta = mx::reshape(metal::as_array(projections[3]), {b, t, nv});
+    if (b == 1 && t <= 8 && d == 128 && impl_->kernel == 4) {
+        auto decoded = metal::gated_delta_decode_step(pieces[0], pieces[1],
+            metal::as_array(projections[1]), alpha, beta, initial_conv, initial_recurrent,
+            metal::as_array(impl_->weights.conv), metal::as_array(impl_->weights.dt_bias),
+            metal::as_array(impl_->decay), metal::as_array(impl_->weights.norm), nk, nv, d,
+            1e-6f, float(impl_->eps), impl_->silu_gate, impl_->weights.tiled_heads,
+            metal::as_array(input).dtype(), true);
+        auto output = metal::tensor(std::move(decoded.output));
+        if (project_result) output = project_output(output);
+        if (cache) {
+            state.conv = metal::tensor(std::move(decoded.convolution_state));
+            state.recurrent = metal::tensor(std::move(decoded.recurrent_state));
+            if (checkpoint_conv.defined()) {
+                ops::copy_into(checkpoint_conv, state.conv);
+                ops::copy_into(checkpoint_state, state.recurrent);
+                if (snapshot_written) *snapshot_written = true;
+            }
+        }
+        return output;
+    }
+    auto gates = metal::gated_delta_gates(alpha, beta, metal::as_array(impl_->weights.dt_bias),
+        metal::as_array(impl_->decay));
     auto convolved = metal::linear_conv_qkv(initial_conv, pieces[0], pieces[1],
-        metal::array(impl_->weights.conv), nk, nv, d, d, std::nullopt, 1e-6f);
+        metal::as_array(impl_->weights.conv), nk, nv, d, d, std::nullopt, 1e-6f);
     auto recurrent = metal::gated_delta_net(convolved.query, convolved.key, convolved.value,
         gates.gate, gates.beta, initial_recurrent, true, impl_->weights.tiled_heads);
-    auto normalized = metal::gated_delta_output_norm(recurrent.output, metal::array(projections[1]),
-        metal::array(impl_->weights.norm), float(impl_->eps), impl_->silu_gate, metal::array(input).dtype());
+    auto normalized = metal::gated_delta_output_norm(recurrent.output, metal::as_array(projections[1]),
+        metal::as_array(impl_->weights.norm), float(impl_->eps), impl_->silu_gate, metal::as_array(input).dtype());
     Tensor output = metal::tensor(std::move(normalized));
     if (project_result) output = project_output(output);
     if (cache) {
@@ -288,10 +388,23 @@ Tensor Gdn::forward(State& state, const Tensor& input, bool cache,
     const auto tokens = input.size(1);
     if (!confirmed || confirmed == tokens) return forward_chunk(state, input, cache);
     if (state.saved_conv.defined()) throw std::logic_error("resolve the previous GDN checkpoint");
+    if (input.size(0) == 1 && tokens <= 8 && impl_->width == 128 && impl_->kernel == 4 &&
+        cache_position >= 0 && state.conv && state.recurrent) {
+        const RequestRow row{&state, input, {}, confirmed, cache_position};
+        return forward_batch(std::span(&row, 1)).front();
+    }
+    return forward_sequence(state, input, confirmed, cache_position, {}, true);
+}
+
+Tensor Gdn::forward_sequence(State& state, const Tensor& input, std::int64_t confirmed,
+        std::int64_t cache_position, std::vector<Tensor> projected, bool project_result) const {
+    const auto tokens = input.size(1);
+    if (cache_position > std::numeric_limits<std::int64_t>::max() - tokens)
+        throw std::overflow_error("GDN checkpoint position overflow");
     const bool prefixes = cache_position >= 0 && tokens <= 8;
     if (prefixes && (!state.conv.defined() || !state.recurrent.defined()))
         throw std::invalid_argument("GDN verification requires committed recurrent state");
-    auto projected = project_inputs(input);
+    if (projected.empty()) projected = project_inputs(input);
     const auto run = [&](std::int64_t first, std::int64_t count) {
         std::vector<Tensor> part;
         part.reserve(projected.size());
@@ -314,7 +427,181 @@ Tensor Gdn::forward(State& state, const Tensor& input, bool cache,
                 state.saved_prefix_state.push_back(state.recurrent);
             }
         }
-        return project_output(join(outputs, 1));
+        auto output = join(outputs, 1);
+        return project_result ? project_output(output) : output;
     } catch (...) { rollback(state); throw; }
+}
+
+std::vector<Tensor> Gdn::forward_batch(std::span<const RequestRow> rows, bool project_result) const {
+    std::vector<Tensor> result(rows.size());
+    std::map<std::int64_t, std::vector<std::size_t>> groups;
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        const auto& row = rows[i];
+        if (!row.state || !row.input || row.input.dim() != 3 || row.input.size(0) != 1 ||
+            row.input.size(1) < 1 || row.confirmed < 0 || row.confirmed > row.input.size(1))
+            throw std::invalid_argument("invalid independent GDN row");
+        require_metal(row.input, "GDN batch input must be on Metal");
+        if (row.confirmed && row.position > INT32_MAX - row.input.size(1))
+            throw std::overflow_error("GDN checkpoint position exceeds int32");
+        if (row.state->saved_conv || row.state->impl_->journal || row.state->impl_->tree)
+            throw std::logic_error("resolve the previous GDN checkpoint");
+        if (row.confirmed == row.input.size(1)) {
+            result[i] = forward_chunk(*row.state, row.input, true, row.projections, project_result);
+        } else if (row.input.size(1) <= 8 && impl_->width == 128 && impl_->kernel == 4 &&
+            row.state->conv && row.state->recurrent && (!row.confirmed || row.position >= 0)) {
+            groups[row.input.size(1)].push_back(i);
+        } else if (row.confirmed) {
+            result[i] = forward_sequence(*row.state, row.input, row.confirmed, row.position,
+                row.projections, project_result);
+        } else result[i] = forward_chunk(*row.state, row.input, true, row.projections, project_result);
+    }
+    for (const auto& [tokens, indices] : groups) {
+        std::vector<metal::MlxGatedDeltaDecodeInput> inputs;
+        inputs.reserve(indices.size());
+        const auto dtype = metal::as_array(rows[indices.front()].input).dtype();
+        for (auto index : indices) {
+            const auto& row = rows[index];
+            auto projected = row.projections.empty() ? project_inputs(row.input) : row.projections;
+            if (projected.size() != 4 || metal::as_array(row.input).dtype() != dtype)
+                throw std::invalid_argument("incompatible independent GDN projections");
+            auto pieces = mx::split(metal::as_array(projected[0]), mx::Shape{int(2 * impl_->keys * impl_->width)}, -1);
+            inputs.push_back({pieces[0], pieces[1], metal::as_array(projected[1]),
+                mx::reshape(metal::as_array(projected[2]), {1, int(tokens), int(impl_->values)}),
+                mx::reshape(metal::as_array(projected[3]), {1, int(tokens), int(impl_->values)}),
+                metal::as_array(row.state->conv), metal::as_array(row.state->recurrent)});
+        }
+        auto output = metal::gated_delta_decode_steps(inputs, metal::as_array(impl_->weights.conv),
+            metal::as_array(impl_->weights.dt_bias), metal::as_array(impl_->decay),
+            metal::as_array(impl_->weights.norm), int(impl_->keys), int(impl_->values), int(impl_->width),
+            1e-6f, float(impl_->eps), impl_->silu_gate, impl_->weights.tiled_heads, dtype, true);
+        for (std::size_t i = 0; i < indices.size(); ++i) {
+            const auto index = indices[i];
+            const auto& row = rows[index];
+            auto& state = *row.state;
+            if (row.confirmed) {
+                state.impl_->journal.emplace(metal::MlxGatedDeltaSpeculativeState{
+                    inputs[i].convolution_state, inputs[i].recurrent_state, inputs[i].qk, inputs[i].value,
+                    output[i].gate, output[i].beta, int(row.position), 1, int(row.confirmed), int(tokens)});
+                state.saved_conv = state.conv; state.saved_state = state.recurrent;
+            }
+            state.conv = metal::tensor(std::move(output[i].convolution_state));
+            state.recurrent = metal::tensor(std::move(output[i].recurrent_state));
+            result[index] = metal::tensor(std::move(output[i].output));
+            if (project_result) result[index] = project_output(result[index]);
+        }
+    }
+    return result;
+}
+
+bool Gdn::supports_tree() const noexcept { return impl_->width == 128 && impl_->kernel == 4; }
+
+std::vector<Tensor> Gdn::forward_tree_batch(std::span<const TreeRow> rows, bool project_result,
+        std::span<const Tensor> packed_projections, Tensor* packed_output) const {
+    if (rows.empty()) return {};
+    if (!supports_tree()) throw std::invalid_argument("unsupported GDN tree geometry");
+    std::set<State*> owners;
+    std::vector<std::vector<Tensor>> projections;
+    std::vector<metal::MlxGatedDeltaTreeLane> lanes;
+    std::vector<int> offsets{0};
+    if (!packed_projections.empty()) {
+        std::int64_t total = 0;
+        for (const auto& row : rows) total += row.parents.size();
+        if (packed_projections.size() != 4) throw std::invalid_argument("invalid packed GDN projections");
+        for (const auto& value : packed_projections)
+            if (!value.is_metal() || value.dim() != 3 || value.size(0) != 1 || value.size(1) != total)
+                throw std::invalid_argument("invalid packed GDN projection rows");
+    }
+    for (const auto& row : rows) {
+        tree_depths(row.parents, 16, 8);
+        if (!row.state || !owners.insert(row.state).second || !row.input.is_metal() ||
+                row.input.dim() != 3 || row.input.size(0) != 1 ||
+                row.input.size(1) != std::int64_t(row.parents.size()) ||
+                row.input.scalar_type() != rows.front().input.scalar_type())
+            throw std::invalid_argument("invalid independent GDN tree row");
+        const auto& state = *row.state;
+        if (!state.conv || !state.recurrent || state.saved_conv || state.impl_->journal || state.impl_->tree)
+            throw std::logic_error("GDN tree requires a committed recurrent state");
+        std::vector<Tensor> projected;
+        if (packed_projections.empty()) projected = row.projections.empty() ? project_inputs(row.input) : row.projections;
+        else for (const auto& value : packed_projections)
+            projected.push_back(slice_rows(value, offsets.back(), row.parents.size()));
+        if (projected.size() != 4) throw std::invalid_argument("invalid GDN tree projections");
+        auto split = mx::split(metal::as_array(projected[0]), mx::Shape{int(2 * impl_->keys * impl_->width)}, -1);
+        projections.push_back({metal::tensor(split[0]), metal::tensor(split[1]), projected[1], projected[2], projected[3]});
+        lanes.push_back({row.parents, metal::as_array(state.conv), metal::as_array(state.recurrent)});
+        offsets.push_back(offsets.back() + int(row.parents.size()));
+    }
+    std::vector<mx::array> packed;
+    if (!packed_projections.empty()) {
+        const auto split = mx::split(metal::as_array(packed_projections[0]), mx::Shape{int(2 * impl_->keys * impl_->width)}, -1);
+        packed = {split[0], split[1], metal::as_array(packed_projections[1]),
+            metal::as_array(packed_projections[2]), metal::as_array(packed_projections[3])};
+    } else for (std::size_t field = 0; field < 5; ++field) {
+        std::vector<mx::array> values;
+        for (const auto& row : projections) values.push_back(metal::as_array(row[field]));
+        packed.push_back(values.size() == 1 ? values.front() : mx::concatenate(values, 1));
+    }
+    std::vector<metal::MlxGatedDeltaTreeResult> tapes;
+    std::vector<Tensor> result;
+    const auto dtype = metal::as_array(rows.front().input).dtype();
+    if (rows.size() >= 2 && rows.size() <= 4) {
+        auto output = metal::gated_delta_decode_packed_trees(packed, lanes,
+            metal::as_array(impl_->weights.conv), metal::as_array(impl_->weights.dt_bias),
+            metal::as_array(impl_->decay), metal::as_array(impl_->weights.norm),
+            int(impl_->keys), int(impl_->values), float(impl_->eps), impl_->silu_gate,
+            impl_->weights.tiled_heads, dtype);
+        auto projected = metal::tensor(std::move(output.output));
+        if (project_result) projected = project_output(projected);
+        if (packed_output) *packed_output = projected;
+        for (std::size_t i = 0; i < rows.size(); ++i)
+            result.push_back(slice_rows(projected, offsets[i], offsets[i + 1] - offsets[i]));
+        tapes = std::move(output.tapes);
+    } else {
+        std::vector<Tensor> outputs;
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            const auto& p = projections[i];
+            metal::MlxGatedDeltaDecodeInput input{metal::as_array(p[0]), metal::as_array(p[1]),
+                metal::as_array(p[2]), metal::as_array(p[3]), metal::as_array(p[4]),
+                lanes[i].convolution, lanes[i].recurrent};
+            auto output = metal::gated_delta_decode_tree(input, rows[i].parents,
+                metal::as_array(impl_->weights.conv), metal::as_array(impl_->weights.dt_bias),
+                metal::as_array(impl_->decay), metal::as_array(impl_->weights.norm),
+                int(impl_->keys), int(impl_->values), float(impl_->eps), impl_->silu_gate,
+                impl_->weights.tiled_heads, dtype);
+            outputs.push_back(metal::tensor(output.output));
+            tapes.push_back(std::move(output));
+        }
+        auto projected = join(outputs, 1);
+        if (project_result) projected = project_output(projected);
+        if (packed_output) *packed_output = projected;
+        for (std::size_t i = 0; i < rows.size(); ++i)
+            result.push_back(slice_rows(projected, offsets[i], offsets[i + 1] - offsets[i]));
+    }
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        auto& tape = tapes[i];
+        rows[i].state->impl_->tree.emplace(State::Impl::Tree{
+            {rows[i].parents.begin(), rows[i].parents.end()}, metal::as_array(projections[i][0]),
+            metal::as_array(projections[i][1]), std::move(tape.keys), std::move(tape.values),
+            std::move(tape.decay), std::move(tape.beta)});
+    }
+    return result;
+}
+
+void Gdn::resolve_tree(State& state, int node) const {
+    if (!state.impl_->tree) {
+        if (node == -1) return;
+        throw std::logic_error("GDN has no verification tree");
+    }
+    const auto& tape = *state.impl_->tree;
+    const auto path = tree_path(tape.parents, node);
+    if (!path.empty()) {
+        auto retained = mx::array(path.data(), {int(path.size())}, mx::int32);
+        auto folded = metal::fold_gated_delta_tree(
+            {metal::as_array(state.conv), metal::as_array(state.recurrent)}, tape.qk, tape.value,
+            tape.keys, tape.values, tape.decay, tape.beta, retained, impl_->weights.tiled_heads);
+        state.conv = metal::tensor(std::move(folded.convolution));
+        state.recurrent = metal::tensor(std::move(folded.recurrent));
+    }
+    state.impl_->tree.reset();
 }
 } // namespace tyloi::ops

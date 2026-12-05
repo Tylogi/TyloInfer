@@ -91,6 +91,8 @@ public:
         throw std::logic_error("speculative suffix is not supported");
     }
     virtual bool speculating() const noexcept { return false; }
+    virtual bool tree_pending() const noexcept { return false; }
+    virtual void resolve_tree(int) { throw std::logic_error("tree verification is unsupported"); }
     virtual std::int64_t confirmed_prefix() const noexcept { return 0; }
     virtual void commit_speculative() {
         throw std::logic_error("speculative transactions are not supported");

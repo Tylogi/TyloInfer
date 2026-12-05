@@ -11,7 +11,7 @@ namespace tyloi::metal {
 class MlxPackedExpertCache;
 class MlxTqExpertCache;
 
-enum class ExpertRole { gate, up, down };
+enum class ExpertRole { gate, up, down, gate_up };
 using ExpertCache = std::variant<std::shared_ptr<MlxPackedExpertCache>,
                                  std::shared_ptr<MlxTqExpertCache>>;
 

@@ -88,6 +88,8 @@ struct VerificationRow {
     std::vector<std::int64_t> tokens;
     std::int64_t remaining;
     std::int64_t maximum_verification_width = 1;
+    std::vector<int> parents;
+    int tuned_width = 0;
 };
 
 /** Return the number of consecutive requests that can share the first row's verification width. */
@@ -103,6 +105,7 @@ struct BatchGrowthRow {
     std::int64_t tokens;
     const Tensor* verification_ids = nullptr;
     std::int64_t confirmed = 0;
+    bool tree = false;
 };
 
 /** Own batch computation and graph state; request scheduling stays in the Engine. */
@@ -135,6 +138,7 @@ public:
     virtual bool prefers_uniform_verification() const noexcept { return false; }
     /** Return predictor inputs alongside ordinary decode when a row requests them. */
     virtual bool supports_decode_raw() const noexcept { return false; }
+    virtual bool supports_tree_verification(BatchState&, std::int64_t) const noexcept { return false; }
     /** Create uninitialized numerical state for one request. */
     virtual std::unique_ptr<BatchState> make_state(std::int64_t prompt_tokens) = 0;
     /** Report whether independent prompt spans can be computed together. */

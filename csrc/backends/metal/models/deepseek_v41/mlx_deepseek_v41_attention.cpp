@@ -466,12 +466,12 @@ MlxDeepseekV41AttentionState::snapshot(bool copy_arrays) const {
     }
     const auto copy_optional = [copy_arrays](const std::optional<array>& value) {
         return value
-            ? std::optional<array>(copy_arrays ? mlx::core::array(tyloi::metal::array(
+            ? std::optional<array>(copy_arrays ? mlx::core::array(tyloi::metal::as_array(
                 tyloi::metal::ops::clone(tyloi::metal::tensor(*value)))) : *value)
             : std::nullopt;
     };
     MlxDeepseekV41AttentionState result;
-    result.local_kv = copy_arrays ? mlx::core::array(tyloi::metal::array(
+    result.local_kv = copy_arrays ? mlx::core::array(tyloi::metal::as_array(
         tyloi::metal::ops::clone(tyloi::metal::tensor(local_kv)))) : local_kv;
     result.compressed_kv = copy_optional(compressed_kv);
     result.index_k = copy_optional(index_k);
@@ -686,11 +686,11 @@ std::vector<array> MlxDeepseekV41Attention::begin_speculative(
     std::optional<array> partial_kv_backup;
     std::optional<array> partial_score_backup;
     if (state.partial_kv) {
-        partial_kv_backup = mlx::core::array(tyloi::metal::array(
+        partial_kv_backup = mlx::core::array(tyloi::metal::as_array(
             tyloi::metal::ops::clone(tyloi::metal::tensor(*state.partial_kv))));
     }
     if (state.partial_score) {
-        partial_score_backup = mlx::core::array(tyloi::metal::array(
+        partial_score_backup = mlx::core::array(tyloi::metal::as_array(
             tyloi::metal::ops::clone(tyloi::metal::tensor(*state.partial_score))));
     }
     state.speculation = std::make_shared<

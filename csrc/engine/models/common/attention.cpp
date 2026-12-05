@@ -46,7 +46,7 @@ std::optional<AttentionRow> AttentionRowBatch::join_paged_decode_rows(
     const auto& first = rows.front().cache;
     if (!first.paged() || first.ring || first.dtype != kFloat16 ||
             !state::kv_bits_valid(first.quantization.bits) ||
-            !first.defined() || !first.page_table.is_cuda() ||
+            !first.defined() || (!first.page_table.is_cuda() && !first.page_table.is_metal()) ||
             first.pages_per_chunk <= 0 || first.heads <= 0 || first.head_dim <= 0 ||
             (first.quantization.enabled() && first.head_dim > 1024))
         return std::nullopt;
@@ -55,8 +55,13 @@ std::optional<AttentionRow> AttentionRowBatch::join_paged_decode_rows(
         return table && table.device() == device && table.scalar_type() == kInt64 &&
             table.is_contiguous() && table.numel() > 0;
     };
-    if (!pointer_table(first.key_chunk_ptrs) || !pointer_table(first.value_chunk_ptrs) ||
-            first.key_chunk_ptrs.numel() != first.value_chunk_ptrs.numel()) return std::nullopt;
+    if (device.is_cuda() && (!pointer_table(first.key_chunk_ptrs) || !pointer_table(first.value_chunk_ptrs) ||
+            first.key_chunk_ptrs.numel() != first.value_chunk_ptrs.numel())) return std::nullopt;
+    const auto same_pool = [&](const state::KvView& cache) {
+        return device.is_metal()
+            ? cache.physical_key.same_view(first.physical_key) && cache.physical_value.same_view(first.physical_value)
+            : cache.key_chunk_ptrs.same_view(first.key_chunk_ptrs) && cache.value_chunk_ptrs.same_view(first.value_chunk_ptrs);
+    };
     const auto on_device = [&](const Tensor& input, std::int64_t count) {
         return input && input.device() == device && valid_cache_positions(input, 1, count);
     };
@@ -67,8 +72,7 @@ std::optional<AttentionRow> AttentionRowBatch::join_paged_decode_rows(
                 cache.quantization != first.quantization ||
                 cache.page_size != first.page_size || cache.pages_per_chunk != first.pages_per_chunk ||
                 cache.heads != first.heads || cache.head_dim != first.head_dim ||
-                !cache.key_chunk_ptrs.same_view(first.key_chunk_ptrs) ||
-                !cache.value_chunk_ptrs.same_view(first.value_chunk_ptrs) ||
+                !same_pool(cache) ||
                 !cache.page_table || cache.page_table.device() != device ||
                 cache.page_table.scalar_type() != kInt32 ||
                 cache.page_table.dim() != 2 || cache.page_table.size(0) != 1 ||

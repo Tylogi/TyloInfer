@@ -43,7 +43,6 @@ set(TYLOINFER_CUDA_LOADING_SOURCES
     ${PROJECT_SOURCE_DIR}/engine/weights/moe/experts.cpp
     ${PROJECT_SOURCE_DIR}/engine/weights/moe/batch.cpp
     ${PROJECT_SOURCE_DIR}/engine/weights/moe/matrix_bank.cpp
-    ${PROJECT_SOURCE_DIR}/engine/models/common/load.cpp
 )
     list(APPEND TYLOINFER_CUDA_LOADING_SOURCES
         ${PROJECT_SOURCE_DIR}/engine/weights/moe/disabled.cpp)

@@ -2,6 +2,7 @@
 #include "dspark.h"
 #include "load.h"
 
+#if TYLOINFER_HAS_CUDA
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/executor/graph/batch.h"
 #include "engine/backends/cuda/executor/options.h"
@@ -17,6 +18,8 @@
 #include "engine/backends/cuda/ops/ffn/graph.h"
 #include "engine/backends/cuda/ops/norm/launch.h"
 #include "engine/backends/cuda/ops/projection/projection.h"
+
+#endif
 #include "engine/models/causal_model.h"
 #include "engine/models/common/load.h"
 #include "engine/models/common/mtp.h"
@@ -26,9 +29,12 @@
 #include "engine/models/source/model.h"
 #include "engine/models/source/model_graph.h"
 #include "engine/ops/ffn.h"
+#include "engine/ops/loop.h"
 #include "engine/state/kv/view.h"
 #include "engine/weights/loader.h"
+#if TYLOINFER_HAS_CUDA
 #include "engine/weights/moe/prepare/projection.h"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -42,26 +48,23 @@
 namespace tyloi::models::inkling2 {
 namespace {
 
+#if TYLOINFER_HAS_CUDA
 namespace gpu = tyloi::cuda;
-using ::tyloi::cuda::attention::relative_attention;
-using ::tyloi::cuda::attention::relative_decode;
-using ::tyloi::cuda::attention::RelativeCache;
-using ::tyloi::cuda::inkling2::situ_gate_up;
-using ::tyloi::cuda::inkling2::residual_depth_mix;
-using ::tyloi::cuda::inkling2::normalize_loop_attention_projection;
-using ::tyloi::cuda::inkling2::residual_short_convolution;
-using ::tyloi::cuda::inkling2::blend_loop_message;
+#endif
 
-constexpr int max_decode_rows = std::min(gpu::attention::max_relative_cache_rows, gpu::inkling2::max_convolution_rows);
-
+Tensor norm(const Tensor& input, const Tensor& weight, double epsilon) {
+    return ops::rms_norm(input, weight, epsilon, 0);
+}
+constexpr int max_decode_rows = 32;
+using ops::RelativeCache;
 struct Controller { Tensor down; std::vector<Tensor> gain_forget; };
 
 struct Block {
     std::vector<Tensor> query;
     Tensor k, v, output, key_taps, value_taps;
-    DenseTensor q_norm, k_norm, v_norm, ffn_norm, query_clip, relative_clip, relative_bias;
-    DenseTensor attention_query, ffn_query, loop_query, unit;
-    std::array<DenseTensor, 4> convolution;
+    Tensor q_norm, k_norm, v_norm, ffn_norm, query_clip, relative_clip, relative_bias;
+    Tensor attention_query, ffn_query, loop_query;
+    std::array<Tensor, 4> convolution;
     std::array<Controller, 4> controllers;
     Tensor router, router_bias, gate_up, down;
     std::int64_t query_heads, kv_heads, top_k, intermediate;
@@ -74,7 +77,7 @@ struct Layer {
 };
 
 struct ConvolutionJournal {
-    DenseTensor previous, input;
+    Tensor previous, input;
 };
 using LayerJournal = std::array<ConvolutionJournal, 4>;
 
@@ -90,6 +93,7 @@ struct VerificationOutput {
 
 struct Request;
 
+#if TYLOINFER_HAS_CUDA
 struct TargetGraph {
     gpu::DecodeWindow window{gpu::options::layer_timings()};
     gpu::BatchDecodeInputs inputs;
@@ -106,6 +110,12 @@ struct TargetGraphs {
     void clear() { cells.clear(); }
 };
 
+
+#else
+struct TargetGraphs { void clear() {} };
+
+
+#endif
 struct Model;
 
 struct Request final : State {
@@ -148,7 +158,7 @@ struct Model final : CausalModel {
     int kv_width = 0;
     ModelGraph graph;
     Tensor embed, head;
-    DenseTensor embedding_norm, output_norm, output_query;
+    Tensor embedding_norm, output_norm, output_query;
     std::vector<Block> weights;
     std::unique_ptr<Mtp> draft;
 
@@ -156,8 +166,8 @@ struct Model final : CausalModel {
     const Block& visit(std::size_t index) const { return weights.at(config.plan->physical_layer(index)); }
     Info info() const override {
         auto result = model_info(metadata());
-        result.decode_graph = true;
-        result.predictor_graph = draft != nullptr;
+        result.decode_graph = device.is_cuda();
+        result.predictor_graph = device.is_cuda() && draft != nullptr;
         result.batch_graph_weights = GraphWeights::native;
         if (draft && !draft->target_layers().empty())
             result.raw_row_bytes = std::size_t(metadata().hidden_size) * draft->target_layers().size() * sizeof(float);
@@ -178,10 +188,10 @@ struct Model final : CausalModel {
         throw std::invalid_argument("Inkling supports text input only");
     }
     Tensor embedding(const Tensor& ids, int) const override {
-        return rms_norm_cuda(ops::embedding(ids, embed).dense().contiguous(), embedding_norm, metadata().rms_norm_eps);
+        return norm(ops::contiguous(ops::embedding(ids, embed)), embedding_norm, metadata().rms_norm_eps);
     }
     Tensor normalize(const Tensor& value, std::int64_t, std::int64_t) const override {
-        return rms_norm_cuda(value.dense().contiguous(), output_norm, metadata().rms_norm_eps);
+        return norm(ops::contiguous(value), output_norm, metadata().rms_norm_eps);
     }
     Tensor softcap(const Tensor& scores) const override {
         const auto cap = metadata().final_logit_softcapping;
@@ -211,7 +221,11 @@ void ensure_cache(Layer& layer, const Model& model, const Block& block, std::int
         std::int64_t wanted, std::int64_t position) {
     auto& cache = layer.cache;
     if (cache.defined() && cache.physical_key.size(2) >= wanted) return;
-    const gpu::ResidentAllocationScope resident;
+
+#if TYLOINFER_HAS_CUDA
+const gpu::ResidentAllocationScope resident;
+#endif
+
     if (cache.defined()) {
         cache = cache.ring
             ? state::resize_ring_kv(cache, wanted, position, state::kv_window_history(position, model.config.window))
@@ -232,7 +246,7 @@ void Request::reset(std::int64_t count) {
     } else {
         for (auto& layer : layers)
             for (auto& history : layer.history)
-                if (history.defined()) history.dense().zero_();
+                if (history.defined()) ops::fill(history, 0);
     }
     cursor = position_delta = 0;
     batch = count;
@@ -248,11 +262,10 @@ void Request::rollback_speculative(std::int64_t accepted) {
     if (!verification || accepted < 0 || accepted >= cursor - verification->start)
         throw std::invalid_argument("invalid Inkling accepted draft boundary");
     const auto kept = accepted + 1;
-    const auto lengths = gpu::full({1}, kept, TensorOptions{}.device(model.device).dtype(kInt64));
     for (std::size_t i = 0; i < layers.size(); ++i)
         for (std::size_t slot = 0; slot < layers[i].history.size(); ++slot) {
             const auto& saved = verification->layers[i][slot];
-            gpu::inkling2::retain_convolution_prefix(layers[i].history[slot].dense(), saved.previous, saved.input, lengths);
+            ops::retain_convolution(layers[i].history[slot], saved.previous, saved.input, kept);
         }
     // Sliding backing includes every proposed row and the still-live prefix.
     cursor = verification->start + kept;
@@ -369,9 +382,9 @@ TextSessionState Request::capture_text_session_state(const std::vector<std::int6
             saved.full_attention = capture_kv(compact, cursor, result.bytes, true);
         } else saved.full_attention = capture_kv(cache, cursor, result.bytes, true);
         saved.full_attention.destination = model.device;
-        std::array<DenseTensor, 4> concatenated;
-        for (std::size_t j = 0; j < concatenated.size(); ++j) concatenated[j] = layer.history[j].dense();
-        saved.convolution = gpu::cat(concatenated, -1).to(Device{kCPU});
+        std::array<Tensor, 4> concatenated;
+        for (std::size_t j = 0; j < concatenated.size(); ++j) concatenated[j] = layer.history[j];
+        saved.convolution = ops::copy(ops::cat(concatenated, -1), Device{kCPU});
         result.bytes += session_tensor_bytes(saved.convolution);
     }
     result.payload = std::move(blocks);
@@ -426,7 +439,11 @@ public:
     }
 
     void stage() override {
-        const gpu::ResidentAllocationScope resident;
+
+#if TYLOINFER_HAS_CUDA
+const gpu::ResidentAllocationScope resident;
+#endif
+
         const auto& blocks = std::get<std::vector<HybridBlockSessionState>>(saved_.payload);
         for (std::size_t i = 0; i < next_.size(); ++i) {
             const auto& model = request_.model;
@@ -436,7 +453,7 @@ public:
             const auto widths = history_widths(model, model.visit(i));
             std::int64_t offset = 0;
             for (std::size_t j = 0; j < widths.size(); ++j) {
-                next.history[j] = blocks[i].convolution.dense().narrow(2, offset, widths[j]).contiguous().to(model.device);
+                next.history[j] = ops::copy(ops::contiguous(ops::slice(blocks[i].convolution, 2,  offset, ( offset) + ( widths[j]))), model.device);
                 offset += widths[j];
             }
         }
@@ -466,209 +483,127 @@ tyloi::engine::Metrics Request::metrics() const {
     std::size_t bytes = 0;
     for (const auto& layer : layers)
         if (layer.cache.defined())
-            bytes += layer.cache.physical_key.dense().nbytes() + layer.cache.physical_value.dense().nbytes();
+            bytes += layer.cache.physical_key.nbytes() + layer.cache.physical_value.nbytes();
     return {{"kv_cache_bytes", double(bytes)}, {"kv_cache_contexts", double(cursor > 0)},
         {"relative_kv_ram_bytes", model.kv_device.is_cpu() ? double(bytes) : 0.0}};
 }
 
-DenseTensor convolve(std::span<Layer* const> layers, const Block& block, DenseTensor input, int slot,
-        const DenseTensor& dynamic = {}, std::span<LayerJournal* const> journals = {}) {
-    input = input.to(kFloat32).contiguous();
-    const auto states = layers.size() == 1 ? input.size(0) : 1;
-    std::array<DenseTensor*, max_decode_rows> histories{};
-    for (std::size_t i = 0; i < layers.size(); ++i) {
-        auto& history = layers[i]->history[slot];
-        if (!history.defined()) {
-            const gpu::ResidentAllocationScope resident;
-            history = gpu::zeros({states, block.convolution[slot].size(1) - 1, input.size(2)}, input.options());
-        }
-        histories[i] = &history.dense();
-        if (!journals.empty())
-            (*journals[i])[slot].input = layers.size() == 1 ? input : input.narrow(0, i, 1).contiguous();
+Tensor convolve(std::span<Layer* const> layers, const Block& block, Tensor input, int slot,
+        const Tensor& dynamic = {}, std::span<LayerJournal* const> journals = {}) {
+    input = ops::contiguous(ops::cast(input, kFloat32));
+    std::array<Tensor*, max_decode_rows> histories{};
+    for (std::size_t i=0;i<layers.size();++i) {
+        auto& history=layers[i]->history[slot];
+        if (!history) history=ops::zeros({layers.size()==1 ? input.size(0) : 1,
+            block.convolution[slot].size(1)-1,input.size(2)},input.options());
+        histories[i]=&history;
+        if (!journals.empty()) (*journals[i])[slot].input=layers.size()==1 ? input : ops::slice(input,0,i,i+1);
     }
-    if (layers.size() == 1) {
-        return residual_short_convolution(*histories.front(), input, block.convolution[slot], dynamic);
-    }
-    return residual_short_convolution(std::span<DenseTensor* const>{histories.data(), layers.size()},
-        input, block.convolution[slot], dynamic);
-}
-
-DenseTensor clip_norm(DenseTensor input, const DenseTensor& weights, float limit) {
-    if (auto result = normalize_loop_attention_projection(input, weights, limit, true); result.defined())
-        return result;
-    if (weights.defined()) input = input * weights;
-    const auto norm = gpu::sqrt(gpu::sum(input * input, -1, true)) + 1e-6;
-    return input * gpu::clamp_max(limit / norm, 1.0);
+    return ops::residual_convolution({histories.data(),layers.size()},input,block.convolution[slot],dynamic);
 }
 
 template<class Staged>
-DenseTensor attention(std::span<Layer* const> layers, std::span<const std::int64_t> cursors, const Model& model, const Block& block,
-        const std::array<DenseTensor, 3>& inputs, bool repeated, const DenseTensor& positions,
-        const DenseTensor& cache_positions, const DenseTensor& lengths, std::span<const std::int64_t> reserves,
-        std::span<LayerJournal* const> journals, Staged&& take_staged) {
-    const auto [batch, tokens, width] = std::array{inputs[0].size(0), inputs[0].size(1), model.metadata().head_dim};
-    const auto epsilon = model.metadata().rms_norm_eps;
-    const auto same = block.sliding && !repeated;
-    const auto project_normalized = [&](const DenseTensor& input, const DenseTensor& norm, std::span<const Tensor> weights) {
-        const auto source = input.contiguous();
+Tensor attention(std::span<Layer* const> layers, std::span<const std::int64_t> cursors,
+        const Model& model, const Block& block, const std::array<Tensor,3>& inputs,
+        bool repeated, const Tensor& positions, const Tensor& cache_positions, const Tensor& lengths,
+        std::span<const std::int64_t> reserves, std::span<LayerJournal* const> journals, Staged&& take_staged) {
+    const auto batch=inputs[0].size(0),tokens=inputs[0].size(1),width=model.metadata().head_dim;
+    const auto epsilon=model.metadata().rms_norm_eps;
+    const bool same=block.sliding && !repeated;
+    const auto project_normalized=[&](const Tensor& input,const Tensor& norm,std::span<const Tensor> weights) {
         Tensor normalized;
-        const auto fused = ops::project_group_rms(source, norm, weights, epsilon, 0.0, normalized);
-        if (fused.empty())
-            return gpu::ops::project_group(rms_norm_cuda(source, norm, epsilon), weights);
-        std::vector<DenseTensor> result;
-        result.reserve(fused.size());
-        for (const auto& output : fused) result.push_back(output.dense());
-        return result;
+        auto result=ops::project_group_rms(input,norm,weights,epsilon,0,normalized);
+        return result.empty() ? ops::project_group(ops::rms_norm(input,norm,epsilon,0),weights) : result;
     };
-    const auto projection = project_normalized(inputs[0], block.q_norm, std::span{block.query}.first(same ? 6 : 4));
-    auto query = projection[0].to(kFloat32).reshape({batch, tokens, block.query_heads, width}).contiguous();
-    auto relative = projection[1].to(kFloat32).reshape({batch, tokens, block.query_heads, model.config.relative_dim}).contiguous();
-    const auto projected_cache = [&](int slot, const DenseTensor& input, const DenseTensor& norm,
-            const Tensor& weight, const Tensor& taps) {
-        if (same) return convolve(layers, block, projection[4 + slot], slot, {}, journals);
-        const std::array group{weight, taps};
-        const auto outputs = project_normalized(input, norm, std::span{group}.first(block.sliding ? 1 : 2));
-        const auto dynamic = block.sliding ? DenseTensor{} : outputs[1].to(kFloat32).reshape(
-            {batch, tokens, block.kv_heads, model.config.taps}).contiguous();
-        return convolve(layers, block, outputs[0], slot, dynamic, journals);
+    const auto projected=project_normalized(inputs[0],block.q_norm,std::span{block.query}.first(same?6:4));
+    auto query=ops::reshape(ops::cast(projected[0],kFloat32),{batch,tokens,block.query_heads,width});
+    auto relative=ops::reshape(ops::cast(projected[1],kFloat32),{batch,tokens,block.query_heads,model.config.relative_dim});
+    const auto cache_input=[&](int slot,const Tensor& input,const Tensor& norm,const Tensor& weight,const Tensor& taps) {
+        if (same) return convolve(layers,block,projected[4+slot],slot,{},journals);
+        const std::array group{weight,taps};
+        const auto values=project_normalized(input,norm,std::span{group}.first(block.sliding?1:2));
+        const auto dynamic=block.sliding ? Tensor{} : ops::reshape(ops::cast(values[1],kFloat32),{batch,tokens,block.kv_heads,model.config.taps});
+        return convolve(layers,block,values[0],slot,dynamic,journals);
     };
-    auto key = projected_cache(0, inputs[1], block.k_norm, block.k, block.key_taps)
-        .reshape({batch, tokens, block.kv_heads, width});
-    auto value = projected_cache(1, inputs[2], block.v_norm, block.v, block.value_taps)
-        .reshape({batch, tokens, block.kv_heads, width});
-    const bool scaled = !block.sliding && model.config.log_scale_alpha > 0;
-    using Norm = gpu::attention::ProjectionNormalization;
-    const std::array norms{Norm{query, block.query_clip, model.config.qk_clip, true, true, scaled},
-        Norm{key, {}, model.config.qk_clip, true, true, false},
-        Norm{value, {}, float(epsilon), false, true, false},
-        Norm{relative, block.relative_clip, model.config.relative_clip, true, false, scaled}};
-    auto normalized = gpu::attention::normalize_attention_projections(norms, positions,
-        float(model.config.log_scale_floor), model.config.log_scale_alpha);
-    if (!normalized[0].defined()) {
-        query = clip_norm(query, block.query_clip, model.config.qk_clip);
-        key = clip_norm(key, {}, model.config.qk_clip);
-        value = normalize_loop_attention_projection(value, {}, float(epsilon), false);
-        relative = clip_norm(relative, block.relative_clip, model.config.relative_clip);
-        if (scaled) {
-            auto scale = 1.0 + gpu::log(gpu::clamp_min((positions.to(kFloat32) + 1.0) / model.config.log_scale_floor, 1.0)) *
-                model.config.log_scale_alpha;
-            scale = scale.reshape({positions.numel() / tokens, tokens, 1, 1});
-            query = query * scale;
-            relative = relative * scale;
-        }
-        normalized = {query.to(kFloat16).transpose(1, 2).contiguous(),
-            key.transpose(1, 2).to(kFloat16).contiguous(), value.transpose(1, 2).to(kFloat16).contiguous(), relative};
+    auto key=ops::reshape(cache_input(0,inputs[1],block.k_norm,block.k,block.key_taps),{batch,tokens,block.kv_heads,width});
+    auto value=ops::reshape(cache_input(1,inputs[2],block.v_norm,block.v,block.value_taps),{batch,tokens,block.kv_heads,width});
+    const bool scaled=!block.sliding && model.config.log_scale_alpha>0;
+    using Norm=ops::LoopProjectionNormalization;
+    const std::array norms{Norm{query,block.query_clip,model.config.qk_clip,true,true,scaled},
+        Norm{key,{},model.config.qk_clip,true,true,false},Norm{value,{},epsilon,false,true,false},
+        Norm{relative,block.relative_clip,model.config.relative_clip,true,false,scaled}};
+    auto normalized=ops::normalize_loop_projections(norms,positions,model.config.log_scale_floor,model.config.log_scale_alpha);
+    const auto& [half_q,half_k,half_v,rel]=normalized;
+    const auto bias=ops::transpose(ops::matmul(rel,ops::transpose(block.relative_bias,0,1)),1,2);
+    const auto sinks=ops::contiguous(ops::transpose(ops::cast(projected[2],kFloat32),1,2));
+    std::vector<ops::RelativeCache> caches,backing;
+    const auto staged=take_staged();
+    for (std::size_t row=0;row<layers.size();++row) {
+        auto& layer=*layers[row];
+        ensure_cache(layer,model,block,layers.size()==1?batch:1,
+            capacity(model,block,cursors[row],tokens,reserves[row]),cursors[row]);
+        const auto window=std::min(layer.cache.physical_key.size(2),block.sliding ? model.config.window : std::max(cursors[row]+tokens,reserves[row]));
+        caches.push_back({layer.cache.physical_key,layer.cache.physical_value,window});
+        if (!staged.empty()) backing.push_back({staged[2*row],staged[2*row+1],window});
     }
-    const auto& [half_q, half_k, half_v, rel] = normalized;
-    const auto bias = gpu::matmul(rel, block.relative_bias.transpose(0, 1)).transpose(1, 2);
-    const auto sinks = projection[2].to(kFloat32).transpose(1, 2).contiguous();
-    const auto prepare = [&](std::size_t row, std::int64_t count) {
-        const auto cursor = cursors[row];
-        const auto reserve = reserves[row];
-        auto& layer = *layers[row];
-        ensure_cache(layer, model, block, count, capacity(model, block, cursor, tokens, reserve), cursor);
-        const auto& k = layer.cache.physical_key.dense(), &v = layer.cache.physical_value.dense();
-        const auto window = std::min(k.size(2), block.sliding ? model.config.window : std::max(cursor + tokens, reserve));
-        if (window <= 0 || window > std::numeric_limits<int>::max())
-            throw std::invalid_argument("Inkling attention window exceeds the kernel range");
-        return RelativeCache{k, v, int(window)};
-    };
-    const auto staged = take_staged();
-    DenseTensor attended;
-    if (layers.size() == 1 && staged.empty()) {
-        auto cache = prepare(0, batch);
-        if (model.kv_dtype == kFloat16 && model.kv_device.is_cuda())
-            gpu::ops::append_kv(layers.front()->cache, half_k, half_v, cache_positions, cursors.front(), false);
-        else gpu::attention::append_relative_kv(half_k, half_v, lengths, cache);
-        attended = relative_attention(half_q, cache.key, cache.value, lengths, bias, sinks, cache.window);
-    } else {
-        std::array<RelativeCache, max_decode_rows> caches, backing;
-        for (std::size_t i = 0; i < layers.size(); ++i) {
-            caches[i] = prepare(i, 1);
-            if (!staged.empty()) backing[i] = {staged[2*i], staged[2*i+1], caches[i].window};
-        }
-        attended = relative_decode(half_q, half_k, half_v, lengths, bias, sinks,
-            std::span<const RelativeCache>{caches.data(), layers.size()},
-            std::span<const RelativeCache>{backing.data(), staged.empty() ? 0 : layers.size()});
-    }
-    auto gated = gpu::attention::apply_attention_gate(attended, projection[3]);
-    if (!gated.defined()) {
-        attended = attended.transpose(1, 2).reshape({batch, tokens, block.query_heads * width}).contiguous();
-        gated = attended * gpu::sigmoid(projection[3]);
-    }
-    return convolve(layers, block, gpu::ops::project(gated, block.output), 2, {}, journals);
+    auto attended=ops::relative_attention(half_q,half_k,half_v,lengths,bias,sinks,caches,backing,cursors);
+    attended=ops::reshape(ops::transpose(attended,1,2),{batch,tokens,block.query_heads*width});
+    return convolve(layers,block,ops::sigmoid_project(attended,projected[3],block.output),2,{},journals);
 }
 
-DenseTensor mixture(const Model& model, const Block& block, const DenseTensor& input,
-        std::int64_t route_visit, std::int64_t route_visits, RouteRows span,
-        std::span<Layer* const> layers, std::span<LayerJournal* const> journals, const DenseTensor& residual) {
-    const auto flat = input.reshape({-1, input.size(-1)}).contiguous();
-    const auto logits = gpu::ops::project(flat, block.router);
+Tensor mixture(const Model& model,const Block& block,const Tensor& input,
+        std::int64_t visit,std::int64_t visits,RouteRows span,std::span<Layer* const> layers,
+        std::span<LayerJournal* const> journals,const Tensor& residual) {
+    const auto flat=ops::contiguous(ops::reshape(input,{-1,input.size(-1)}));
     ops::MoeRouting policy;
-    policy.activation = ops::RouterActivation::sigmoid;
-    policy.normalize = true;
-    policy.scale = model.config.routed_scale;
-    const auto selected = ops::topk(logits, block.top_k, policy, block.router_bias);
-    const auto finish = [&](const DenseTensor& values) {
-        if (input.size(1) == 1 && journals.empty() && std::all_of(layers.begin(), layers.end(),
-                [](const auto* layer) { return layer->history[3].defined(); })) {
-            std::array<DenseTensor*, max_decode_rows> histories{};
-            for (std::size_t i = 0; i < layers.size(); ++i) histories[i] = &layers[i]->history[3].dense();
-            auto fused = gpu::inkling2::routed_short_convolution_step(
-                {histories.data(), layers.size()}, values, selected.weights.dense(), block.convolution[3], residual);
-            if (fused.defined()) return fused;
-        }
-        const auto reduced = ops::weighted_reduce(values, selected.weights).dense().reshape(input.sizes());
-        return residual + convolve(layers, block, reduced, 3, {}, journals);
-    };
-    const auto activate = [&](const DenseTensor& projected) {
-        return situ_gate_up(projected.contiguous(), model.config.situ_beta, model.config.situ_linear_beta);
-    };
-    auto pairs = ops::routed_graph_pairs({&block.gate_up, 1}, block.down, selected.ids.dense(), flat,
-        [&](const DenseTensor& gate_up, const DenseTensor&) { return activate(gate_up); },
-        static_cast<int>(span.offset), static_cast<int>(span.total ? span.total : flat.size(0)), route_visit, route_visits,
-        {model.config.situ_beta, model.config.situ_linear_beta});
-    if (pairs.defined()) return finish(pairs);
-    const auto direct = gpu::supports_resident_expert_routes({&block.gate_up, 1}, block.down,
-        selected.ids.dense());
-    auto rows = weights::group_expert_rows(selected.ids.dense(), model.metadata().num_experts, direct);
-    pairs = ops::routed_prefill_pairs(block.gate_up, block.down, rows, flat, activate);
-    if (!pairs.defined()) {
-        auto project = gpu::Executor::current().projector(gpu::Executor::current_ffn());
-        auto hidden = activate(project.run(block.gate_up, flat, rows));
-        pairs = project.run(block.down, std::move(hidden), rows).contiguous();
+    policy.activation=ops::RouterActivation::sigmoid;policy.normalize=true;policy.scale=model.config.routed_scale;
+    const auto selected=ops::topk(ops::project(flat,block.router),block.top_k,policy,block.router_bias);
+    auto experts=ops::situ_experts(flat,selected.ids,selected.weights,block.gate_up,block.down,
+        model.config.situ_beta,model.config.situ_linear_beta,span.offset,span.total?span.total:flat.size(0),visit,visits);
+    if (!experts.reduced && input.size(1)==1 && journals.empty() && std::all_of(layers.begin(),layers.end(),
+            [](const auto* layer){return bool(layer->history[3]);})) {
+        std::array<Tensor*,max_decode_rows> histories{};
+        for (std::size_t i=0;i<layers.size();++i) histories[i]=&layers[i]->history[3];
+        if (auto fused=ops::routed_residual_convolution({histories.data(),layers.size()},experts.values,selected.weights,block.convolution[3],residual))
+            return *fused;
     }
-    weights::observe_expert_routes({&block.gate_up, 1}, block.down, flat.device(), rows.host_ids,
-        static_cast<int>(span.offset), static_cast<int>(span.total ? span.total : flat.size(0)),
-        false, route_visit, route_visits);
-    return finish(pairs);
+    const auto reduced=experts.reduced?experts.values:ops::weighted_reduce(experts.values,selected.weights);
+    return ops::add(residual,convolve(layers,block,ops::reshape(reduced,{input.size(0),input.size(1),input.size(2)}),3,{},journals));
 }
 
-DenseTensor forward_layers(const Model& model, DenseTensor hidden, std::span<Request* const> requests,
-    const DenseTensor& positions, const DenseTensor& cache_positions, const DenseTensor& lengths,
+Tensor forward_layers(const Model& model, Tensor hidden, std::span<Request* const> requests,
+    const Tensor& positions, const Tensor& cache_positions, const Tensor& lengths,
     std::span<const std::int64_t> reserves, TargetTaps* taps = nullptr,
     std::span<Verification> journals = {}, RouteRows routes = {});
 
 std::vector<Verification> snapshot_convolutions(std::span<Request* const> states) {
     std::vector<Verification> result;
     result.reserve(states.size());
+#if TYLOINFER_HAS_CUDA
     gpu::RecurrentCopyBatch copies;
+#endif
     for (const auto* state : states) {
-        auto& snapshot = result.emplace_back(Verification{state->cursor, std::vector<LayerJournal>(state->layers.size())});
-        for (std::size_t i = 0; i < state->layers.size(); ++i)
-            for (std::size_t slot = 0; slot < snapshot.layers[i].size(); ++slot) {
+        auto& saved = result.emplace_back(Verification{state->cursor, std::vector<LayerJournal>(state->layers.size())});
+        for (std::size_t i=0;i<state->layers.size();++i)
+            for (std::size_t slot=0;slot<4;++slot) {
+#if TYLOINFER_HAS_CUDA
                 const auto& history = state->layers[i].history[slot].dense();
-                auto& saved = snapshot.layers[i][slot].previous;
-                saved = gpu::empty_like(history);
-                gpu::copy_recurrent_state(saved, history);
+                auto& previous = saved.layers[i][slot].previous;
+                previous = gpu::empty_like(history);
+                gpu::copy_recurrent_state(previous.dense(), history);
+#else
+                saved.layers[i][slot].previous = ops::clone(state->layers[i].history[slot]);
+#endif
             }
     }
+#if TYLOINFER_HAS_CUDA
     copies.flush();
+#endif
     return result;
 }
 
-VerificationOutput evaluate_target(const Model& model, std::span<Request* const> states, DenseTensor hidden,
-        const DenseTensor& positions, const DenseTensor& cache_positions, const DenseTensor& lengths,
+VerificationOutput evaluate_target(const Model& model, std::span<Request* const> states, Tensor hidden,
+        const Tensor& positions, const Tensor& cache_positions, const Tensor& lengths,
         std::span<const std::int64_t> reserves, bool keep_raw, bool verify, RouteRows routes = {}) {
     const auto batch = hidden.size(0), tokens = hidden.size(1);
     auto journals = verify ? snapshot_convolutions(states) : std::vector<Verification>{};
@@ -700,17 +635,17 @@ Tensor Model::forward(Input input, State& state, const ForwardOptions& options) 
             tokens > metadata().max_position_embeddings - cursor)
         throw std::invalid_argument("unsupported Inkling forward geometry");
     if (!cursor) request->reset(batch);
-    auto hidden = (input.embeddings ? input.embeddings : embedding(
-        ops::reshape(ops::copy(input.ids, device), {batch, tokens}), device.index)).dense().to(kFloat32).contiguous();
+    auto hidden = ops::contiguous(ops::cast((input.embeddings ? input.embeddings : embedding(
+        ops::reshape(ops::copy(input.ids, device), {batch, tokens}), device.index)), kFloat32));
     if (hidden.size(-1) != metadata().hidden_size)
         throw std::invalid_argument("invalid Inkling input width");
-    const auto positions = input.positions ? input.positions.dense().to(device, kInt64).reshape({tokens}) :
-        gpu::arange(cursor + request->position_delta, cursor + request->position_delta + tokens,
-            TensorOptions{}.device(device).dtype(kInt64));
-    const auto position_options = TensorOptions{}.device(device).dtype(kInt64);
-    const auto cache_positions = graph_input ? input.cache_positions.dense()
-        : gpu::arange(cursor, cursor + tokens, position_options);
-    const auto lengths = graph_input ? input.lengths.dense() : gpu::full({batch}, cursor + tokens, position_options);
+    const auto positions = input.positions ? ops::reshape(ops::cast(input.positions, kInt64, device), {tokens}) :
+        ops::arange(cursor + request->position_delta, cursor + request->position_delta + tokens,
+            device);
+    const auto position_options = device;
+    const auto cache_positions = graph_input ? input.cache_positions
+        : ops::arange(cursor, cursor + tokens, position_options);
+    const auto lengths = graph_input ? input.lengths : ops::full(std::array{batch}, cursor + tokens, position_options);
     const auto reserve = std::max(options.kv_capacity, input.kv_length);
     if (graph_input && (!input.positions || batch != 1 || tokens != 1 || cache_positions.numel() != 1 ||
                         lengths.numel() != 1))
@@ -724,6 +659,7 @@ Tensor Model::forward(Input input, State& state, const ForwardOptions& options) 
     return std::move(output.decoded.hidden);
 }
 
+#if TYLOINFER_HAS_CUDA
 StepSequence<Decoded> capture_target(const Model& model, TargetGraphs& owner, std::vector<Request*> states,
         Tensor host, std::span<const std::int64_t> requested_reserve, bool raw, bool project_logits, RouteRows routes) {
     const auto device = model.device;
@@ -803,7 +739,7 @@ StepSequence<Decoded> capture_target(const Model& model, TargetGraphs& owner, st
                 for (std::size_t i = 0; i < saved[lane].layers.size(); ++i)
                     for (std::size_t slot = 0; slot < saved[lane].layers[i].size(); ++slot)
                         gpu::copy_recurrent_state(states[lane]->layers[i].history[slot].dense(),
-                            saved[lane].layers[i][slot].previous);
+                            saved[lane].layers[i][slot].previous.dense());
             copies.flush();
         };
         auto record = gpu::record_batch_forward(cell.window, stream, scope, cell.output, [&] {
@@ -860,8 +796,13 @@ StepSequence<Decoded> Model::decode(Input input, State& state, const ForwardOpti
     }
 }
 
-DenseTensor forward_layers(const Model& model, DenseTensor hidden, std::span<Request* const> requests,
-        const DenseTensor& positions, const DenseTensor& cache_positions, const DenseTensor& lengths,
+
+#else
+StepSequence<Decoded> Model::decode(Input, State&, const ForwardOptions&, const DecodeOptions&) const { co_return; }
+
+#endif
+Tensor forward_layers(const Model& model, Tensor hidden, std::span<Request* const> requests,
+        const Tensor& positions, const Tensor& cache_positions, const Tensor& lengths,
         std::span<const std::int64_t> reserves, TargetTaps* taps, std::span<Verification> verification, RouteRows routes) {
     const auto& config = model.config;
     const auto loop_width = config.loop_end - config.loop_start;
@@ -871,13 +812,14 @@ DenseTensor forward_layers(const Model& model, DenseTensor hidden, std::span<Req
     std::array<Layer*, max_decode_rows> layer_store{};
     std::array<LayerJournal*, max_decode_rows> journal_store{};
     const auto layers = std::span<Layer*>{layer_store.data(), requests.size()};
-    const auto mix = [](const std::vector<DenseTensor>& history, const DenseTensor& value, const DenseTensor& queries) {
+    const auto mix = [](const std::vector<Tensor>& history, const Tensor& value, const Tensor& queries) {
         const auto width = value.size(-1), heads = queries.numel() / width;
-        return residual_depth_mix(history, value, queries.reshape({heads, width}), 1e-6f)
-            .reshape({value.size(0), value.size(1), heads, width});
+        return ops::reshape(ops::depth_mix(history, value, ops::reshape(queries, {heads, width}), 1e-6f)
+            , {value.size(0), value.size(1), heads, width});
     };
     const auto visits = requests.front()->layers.size();
     const auto tokens = hidden.size(1);
+#if TYLOINFER_HAS_CUDA
     std::vector<gpu::KvReadAhead::Planes> pinned_layers;
     if (model.kv_device.is_cpu() && hidden.size(0) == std::int64_t(requests.size()) && gpu::DecodeWindow::recording()) {
         pinned_layers.resize(visits);
@@ -899,8 +841,10 @@ DenseTensor forward_layers(const Model& model, DenseTensor hidden, std::span<Req
     }
     gpu::KvReadAhead read_ahead(model.device, pinned_layers);
 
-    std::vector<DenseTensor> depth, prelude_depth, previous_depth;
-    DenseTensor prelude, previous_output;
+
+#endif
+    std::vector<Tensor> depth, prelude_depth, previous_depth;
+    Tensor prelude, previous_output;
     for (std::size_t i = 0; i < visits; ++i) {
         const auto& block = model.visit(i);
         for (std::size_t row = 0; row < layers.size(); ++row) layers[row] = &requests[row]->layers[i];
@@ -918,55 +862,50 @@ DenseTensor forward_layers(const Model& model, DenseTensor hidden, std::span<Req
             hidden = prelude;
             depth = prelude_depth;
         }
-        const auto messages = repeated ? mix(previous_depth, previous_output, block.loop_query) : DenseTensor{};
-        const auto mix_rows = block.attention_query.defined() ? mix(depth, hidden, block.attention_query) : hidden.unsqueeze(2);
-        const auto control = [&](DenseTensor current, int branch) {
-            if (!repeated) return current;
-            const auto message = messages.select(2, branch);
-            const auto joined = rms_norm_concat_pair_cuda(current, message, block.unit, 1e-6);
-            const auto& controller = block.controllers[branch];
-            const auto projection = gpu::ops::project_group(gpu::ops::project(joined, controller.down), controller.gain_forget);
-            return blend_loop_message(current, message, projection[0].to(kFloat32), projection[1].to(kFloat32));
-        };
-        std::array<DenseTensor, 3> inputs;
-        for (int row = 0; row < 3; ++row)
-            inputs[row] = mix_rows.select(2, block.sliding || !block.attention_query.defined() ? 0 : row);
-        const auto pick_control = [&](const DenseTensor& current, const DenseTensor& message, int branch) {
+        const auto messages = repeated ? mix(previous_depth, previous_output, block.loop_query) : Tensor{};
+        const auto mix_rows = block.attention_query.defined() ? mix(depth, hidden, block.attention_query) : ops::unsqueeze(hidden, 2);
+        const auto controller = [&](const Tensor& current, int branch) {
             const auto& weights = block.controllers[branch];
-            return gpu::projection::LowRankBlend{current, message, weights.down,
+            return ops::LoopControl{current, ops::select(messages, 2, branch), weights.down,
                 weights.gain_forget[0], weights.gain_forget[1]};
         };
+        std::array<Tensor, 3> inputs;
+        for (int row = 0; row < 3; ++row)
+            inputs[row] = ops::select(mix_rows, 2, block.sliding || !block.attention_query.defined() ? 0 : row);
         if (repeated) {
-            const std::array messages_by_branch{messages.select(2, 0), messages.select(2, 1), messages.select(2, 2)};
-            const std::array controls{pick_control(inputs[0], messages_by_branch[0], 0),
-                pick_control(inputs[1], messages_by_branch[1], 1), pick_control(inputs[2], messages_by_branch[2], 2)};
-            const auto blended = gpu::projection::grouped_low_rank_blend(controls, 1e-6f);
-            for (int row = 0; row < 3; ++row)
-                inputs[row] = blended.defined() ? blended.select(0, row) : control(inputs[row], row);
+            const std::array controls{controller(inputs[0],0),controller(inputs[1],1),controller(inputs[2],2)};
+            const auto blended=ops::loop_controls(controls,1e-6);
+            for (int row=0;row<3;++row) inputs[row]=blended[row];
         }
         for (std::size_t row = 0; row < verification.size(); ++row) journal_store[row] = &verification[row].layers[i];
         const std::span<LayerJournal* const> journals{journal_store.data(), verification.size()};
-        const auto staged = [&] { return read_ahead.take(i); };
+        #if TYLOINFER_HAS_CUDA
+const auto staged = [&] {
+            const auto raw = read_ahead.take(i);
+            return std::vector<Tensor>(raw.begin(), raw.end());
+        };
+#else
+const auto staged = [&] { return std::vector<Tensor>{}; };
+#endif
+
         auto current = attention(std::span<Layer* const>{layers.data(), layers.size()},
             std::span<const std::int64_t>{cursors.data(), layers.size()}, model, block, inputs,
             repeated, positions, cache_positions, lengths, reserves, journals, staged);
         if (physical % config.residual_block == 0) depth.push_back(hidden);
-        else current = current + hidden;
-        auto ffn = mix(depth, current, block.ffn_query).squeeze(2);
+        else current = ops::add(current, hidden);
+        auto ffn = ops::select(mix(depth, current, block.ffn_query),2,0);
         if (repeated) {
-            const auto message = messages.select(2, 3);
-            const std::array controls{pick_control(ffn, message, 3)};
-            const auto blended = gpu::projection::grouped_low_rank_blend(controls, 1e-6f);
-            ffn = blended.defined() ? blended.select(0, 0) : control(ffn, 3);
+            ffn = ops::loop_controls(std::array{controller(ffn,3)},1e-6).front();
         }
-        auto normalized = rms_norm_cuda(ffn.contiguous(), block.ffn_norm, model.metadata().rms_norm_eps);
+        auto normalized = norm(ops::contiguous(ffn), block.ffn_norm, model.metadata().rms_norm_eps);
         const auto in_loop = physical >= config.loop_start && physical < config.loop_end;
         const auto route_visit = in_loop ? (static_cast<std::int64_t>(i) - first_visit) / loop_width : 0;
         hidden = mixture(model, block, normalized, route_visit, in_loop ? loop_visits : 1, routes,
             layers, journals, current);
+        ops::schedule_layer(hidden, i);
         if (taps && i + 1 < requests.front()->layers.size()) taps->capture(i + 1, hidden);
     }
-    return mix(depth, hidden, model.output_query).squeeze(2);
+    return ops::select(mix(depth, hidden, model.output_query),2,0);
 }
 
 class ContinuousBatch final : public Batch {
@@ -991,6 +930,7 @@ public:
     StepSequence<std::optional<Tensor>> capture(std::span<const BatchRow>, const Tensor&, bool, const Plan&) override;
     void release(BatchState& state) override;
     bool pause_decode(BatchState& state) override {
+#if TYLOINFER_HAS_CUDA
         const auto* target = &request(&state);
         if (graph_ && graph_->valid() && graph_states_.size() == 1 && graph_states_.front() == target)
             return true;
@@ -998,6 +938,9 @@ public:
             return entry.second->window.valid() && entry.second->states.size() == 1 &&
                 entry.second->states.front() == target;
         });
+#else
+        return false;
+#endif
     }
     bool release_verification_workspace() override;
     void clear() override;
@@ -1051,11 +994,12 @@ private:
         return candidate->state;
     }
     std::vector<Request*> active(std::span<const BatchRow> rows) const;
-    Tensor evaluate(Tensor ids, const DenseTensor& positions, const DenseTensor& lengths,
+    Tensor evaluate(Tensor ids, const Tensor& positions, const Tensor& lengths,
         const std::vector<Request*>& states, std::span<const std::int64_t> reserves) const;
 
     const Model& model_;
     BatchConfig config_;
+#if TYLOINFER_HAS_CUDA
     std::unique_ptr<gpu::DecodeStream> stream_;
     std::unique_ptr<gpu::DecodeWindow> graph_;
     gpu::BatchDecodeInputs inputs_;
@@ -1063,6 +1007,8 @@ private:
     std::vector<Request*> graph_states_;
     std::vector<std::int64_t> graph_reserves_;
     TargetGraphs verification_graphs_;
+
+#endif
     std::uint64_t captures_ = 0, replays_ = 0;
     std::uint64_t verification_replays_ = 0, joint_verification_replays_ = 0, verification_rows_ = 0;
     bool graph_greedy_ = false;
@@ -1132,6 +1078,7 @@ StepSequence<std::vector<Decoded>> ContinuousBatch::verify(std::vector<BatchStat
                 std::min(remaining, model_.metadata().max_position_embeddings - state.cursor));
         }
         Decoded decoded;
+#if TYLOINFER_HAS_CUDA
         if (config_.graph && mfq_cuda_graph_capture_supported()) {
             auto capture = capture_target(model_, verification_graphs_, states, host, reserves, true, true, routes);
             while (auto step = capture.next()) {
@@ -1148,6 +1095,8 @@ StepSequence<std::vector<Decoded>> ContinuousBatch::verify(std::vector<BatchStat
                 }
             }
         }
+
+#endif
         if (!decoded.hidden) {
             values.clear();
             values.reserve(2 * count + batch);
@@ -1156,10 +1105,10 @@ StepSequence<std::vector<Decoded>> ContinuousBatch::verify(std::vector<BatchStat
             for (const auto* state : states)
                 for (std::int64_t t = 0; t < width; ++t) values.push_back(state->cursor + t);
             for (const auto* state : states) values.push_back(state->cursor + width);
-            const auto positions = ops::copy(ops::tensor(values, Device{kCPU}), model_.device).dense();
-            auto embedded = model_.embedding(ops::copy(host, model_.device), model_.device.index).dense().to(kFloat32);
-            auto eval = evaluate_target(model_, states, std::move(embedded), positions.narrow(0, 0, count),
-                positions.narrow(0, count, count), positions.narrow(0, 2 * count, batch), reserves, true, width > 1, routes);
+            const auto positions = ops::copy(ops::tensor(values, Device{kCPU}), model_.device);
+            auto embedded = ops::cast(model_.embedding(ops::copy(host, model_.device), model_.device.index), kFloat32);
+            auto eval = evaluate_target(model_, states, std::move(embedded), ops::slice(positions, 0,  0, ( 0) + ( count)),
+                ops::slice(positions, 0,  count, ( count) + ( count)), ops::slice(positions, 0,  2 * count, ( 2 * count) + ( batch)), reserves, true, width > 1, routes);
             decoded = std::move(eval.decoded);
             decoded.logits = model_.logits(decoded.hidden, true, LogitPrecision::model);
             for (std::size_t i = 0; i < states.size(); ++i) {
@@ -1193,15 +1142,21 @@ BatchGrowth ContinuousBatch::activate_growth(const BatchState& row) const {
 
 void ContinuousBatch::activate(BatchState& row) {
     auto& state = request(&row);
+#if TYLOINFER_HAS_CUDA
     const std::array states{&state};
     const auto retained = gpu::batch_graph_storage(states);
     if ((graph_ && graph_states_ == std::vector<Request*>{&state} && graph_->matches(retained)) ||
             std::ranges::any_of(verification_graphs_.cells, [&](const auto& item) {
                 return item.second->states == std::vector<Request*>{&state} && item.second->window.matches(retained);
             })) return;
+#endif
     const auto window = std::min(model_.config.window, model_.metadata().max_position_embeddings);
     const auto position = state.position();
-    const gpu::ResidentAllocationScope resident;
+
+#if TYLOINFER_HAS_CUDA
+const gpu::ResidentAllocationScope resident;
+#endif
+
     for (auto& layer : state.layers) {
         auto& cache = layer.cache;
         if (cache.ring && cache.physical_key.size(2) > window)
@@ -1221,14 +1176,14 @@ std::vector<Request*> ContinuousBatch::active(std::span<const BatchRow> rows) co
     return result;
 }
 
-Tensor ContinuousBatch::evaluate(Tensor ids, const DenseTensor& positions, const DenseTensor& lengths,
+Tensor ContinuousBatch::evaluate(Tensor ids, const Tensor& positions, const Tensor& lengths,
         const std::vector<Request*>& states, std::span<const std::int64_t> reserves) const {
     const auto count = std::int64_t(states.size());
     if (count <= 0 || ids.dim() != 2 || ids.size(0) != count || ids.size(1) != 1)
         throw std::invalid_argument("Inkling batch decode requires one token per active request");
-    auto embedded = model_.embedding(ids, config_.forward.primary).dense().to(kFloat32).contiguous();
+    auto embedded = ops::contiguous(ops::cast(model_.embedding(ids, config_.forward.primary), kFloat32));
     const auto hidden = forward_layers(model_, std::move(embedded),
-        std::span<Request* const>{states.data(), states.size()}, positions, lengths - 1.0, lengths, reserves);
+        std::span<Request* const>{states.data(), states.size()}, positions, ops::add(lengths, -1), lengths, reserves);
     return ops::reshape(model_.logits(model_.normalize(hidden, count, 1), true, LogitPrecision::model), {count, -1});
 }
 
@@ -1243,13 +1198,14 @@ Tensor ContinuousBatch::decode(std::span<const BatchRow> rows, Tensor ids, const
         lengths.push_back(state->position() + 1);
     }
     positions.insert(positions.end(), lengths.begin(), lengths.end());
-    const auto offsets = ops::copy(ops::tensor(positions, Device{kCPU}), model_.device).dense();
+    const auto offsets = ops::copy(ops::tensor(positions, Device{kCPU}), model_.device);
     const std::vector<std::int64_t> reserves(states.size(), config_.forward.kv_capacity);
-    auto logits = evaluate(std::move(ids), offsets.narrow(0, 0, count), offsets.narrow(0, count, count), states, reserves);
+    auto logits = evaluate(std::move(ids), ops::slice(offsets, 0,  0, ( 0) + ( count)), ops::slice(offsets, 0,  count, ( count) + ( count)), states, reserves);
     for (auto* state : states) state->advance(1);
     return logits;
 }
 
+#if TYLOINFER_HAS_CUDA
 StepSequence<std::unique_ptr<Batch::Plan>> ContinuousBatch::plan(std::span<const BatchRow> rows, bool greedy) {
     if (!config_.graph || !mfq_cuda_graph_capture_supported()) co_return;
     auto states = active(rows);
@@ -1381,6 +1337,16 @@ void ContinuousBatch::clear() {
     verification_graphs_.clear();
 }
 
+
+#else
+StepSequence<std::unique_ptr<Batch::Plan>> ContinuousBatch::plan(std::span<const BatchRow>, bool) { co_return; }
+StepSequence<std::optional<Tensor>> ContinuousBatch::capture(std::span<const BatchRow>, const Tensor&, bool, const Plan&) { co_return; }
+void ContinuousBatch::release(BatchState& state) { (void)request(&state); }
+bool ContinuousBatch::release_verification_workspace() { return false; }
+void ContinuousBatch::clear() {}
+
+
+#endif
 std::unique_ptr<Batch> Model::make_batch(const BatchConfig& config) const {
     return std::make_unique<ContinuousBatch>(*this, config);
 }
@@ -1407,26 +1373,25 @@ Block load_block(const Model& model, const weights::Loader& loader, int physical
         block.query.push_back(block.v);
     }
     block.output = loader.weight(attn + "output.weight");
-    block.q_norm = loader.tensor(attn + (block.sliding ? "norm.weight" : "query_input_norm.weight")).dense();
-    block.k_norm = block.sliding ? block.q_norm : loader.tensor(attn + "key_input_norm.weight").dense();
-    block.v_norm = block.sliding ? block.q_norm : loader.tensor(attn + "value_input_norm.weight").dense();
+    block.q_norm = loader.tensor(attn + (block.sliding ? "norm.weight" : "query_input_norm.weight"));
+    block.k_norm = block.sliding ? block.q_norm : loader.tensor(attn + "key_input_norm.weight");
+    block.v_norm = block.sliding ? block.q_norm : loader.tensor(attn + "value_input_norm.weight");
     if (!block.sliding) {
         block.key_taps = loader.weight(attn + "key_conv_projection.weight");
         block.value_taps = loader.weight(attn + "value_conv_projection.weight");
     }
-    block.ffn_norm = loader.tensor(ffn + "norm.weight").dense();
-    block.query_clip = loader.tensor(attn + "query_clip.weight").dense().contiguous();
-    block.relative_clip = loader.tensor(attn + "relative.clip.weight").dense().contiguous();
-    block.relative_bias = loader.tensor(attn + "relative.bias.weight").dense();
-    block.convolution = {loader.tensor(attn + "key_conv.weight").dense().contiguous(),
-        loader.tensor(attn + "value_conv.weight").dense().contiguous(),
-        loader.tensor(attn + "output_conv.weight").dense().contiguous(),
-        loader.tensor(ffn + "output_conv.weight").dense().contiguous()};
-    if (physical) block.attention_query = loader.tensor(attn + "residual_query.weight").dense().contiguous();
-    block.ffn_query = loader.tensor(ffn + "residual_query.weight").dense().contiguous();
+    block.ffn_norm = loader.tensor(ffn + "norm.weight");
+    block.query_clip = ops::contiguous(loader.tensor(attn + "query_clip.weight"));
+    block.relative_clip = ops::contiguous(loader.tensor(attn + "relative.clip.weight"));
+    block.relative_bias = loader.tensor(attn + "relative.bias.weight");
+    block.convolution = {ops::contiguous(loader.tensor(attn + "key_conv.weight")),
+        ops::contiguous(loader.tensor(attn + "value_conv.weight")),
+        ops::contiguous(loader.tensor(attn + "output_conv.weight")),
+        ops::contiguous(loader.tensor(ffn + "output_conv.weight"))};
+    if (physical) block.attention_query = ops::contiguous(loader.tensor(attn + "residual_query.weight"));
+    block.ffn_query = ops::contiguous(loader.tensor(ffn + "residual_query.weight"));
     if (physical >= config.loop_start && physical < config.loop_end) {
-        block.loop_query = loader.tensor(root + "loop_msg_query.weight").dense().contiguous();
-        block.unit = gpu::ones({model.metadata().hidden_size}, block.ffn_norm.options());
+        block.loop_query = ops::contiguous(loader.tensor(root + "loop_msg_query.weight"));
         constexpr std::array names{"q", "k", "v", "ffn"};
         for (std::size_t i = 0; i < names.size(); ++i) {
             const auto control = root + "loop_" + names[i] + "_ctrl_";
@@ -1437,8 +1402,14 @@ Block load_block(const Model& model, const weights::Loader& loader, int physical
     const auto hidden = model.metadata().hidden_size, experts = model.metadata().num_experts;
     block.router = loader.weight(ffn + "router.weight");
     if (loader.has(ffn + "router.bias")) block.router_bias = loader.tensor(ffn + "router.bias");
+#if TYLOINFER_HAS_CUDA
     block.gate_up = loader.routed(ffn + "experts.gate_up.weight", physical, experts, 2 * block.intermediate, hidden, "gate_up");
     block.down = loader.routed(ffn + "experts.down.weight", physical, experts, hidden, block.intermediate, "down");
+#else
+    block.gate_up = loader.weight(ffn + "experts.gate_up.weight");
+    block.down = loader.weight(ffn + "experts.down.weight");
+#endif
+
     return block;
 }
 
@@ -1453,16 +1424,24 @@ void load(std::unique_ptr<CausalModel>& owner, std::shared_ptr<const ModelSource
     model->config = Config::from_json(definition);
     model->device = loader.placement.target;
     auto& metadata = model->config.metadata;
+#if TYLOINFER_HAS_CUDA
     const auto memory = gpu::Executor::current().kv_memory();
     const auto kv = memory ? memory->policy() : engine::KvOptions{};
     model->kv_device = kv.placement == "ram" ? Device{kCPU} : model->device;
     model->kv_dtype = kv.relative_kv_int8 ? kUInt8 : kFloat16;
     model->kv_width = gpu::attention::relative_kv_width(int(metadata.head_dim), model->kv_dtype);
+
+#else
+    model->kv_device = model->device;
+    model->kv_dtype = kFloat16;
+    model->kv_width = metadata.head_dim;
+
+#endif
     if (model->graph.backbone != metadata.model_type || model->graph.topology.text_layers != metadata.num_hidden_layers)
         throw std::invalid_argument("Inkling graph and config differ");
-    if (!model->device.is_cuda() || placement.enabled() || loader.placement.tensor.enabled() ||
+    if (model->device.is_cpu() || placement.enabled() || loader.placement.tensor.enabled() ||
             options.expert_parallel || options.gpu_layers >= 0 || !options.cpu_offload_layers.empty())
-        throw std::invalid_argument("Inkling requires one CUDA device");
+        throw std::invalid_argument("Inkling requires one GPU device");
     if (options.kv_quantization.enabled())
         throw std::invalid_argument("TurboQuant is unsupported by relative attention");
     if (options.context > metadata.max_position_embeddings)
@@ -1471,13 +1450,19 @@ void load(std::unique_ptr<CausalModel>& owner, std::shared_ptr<const ModelSource
     placement.prepare(metadata.num_hidden_layers);
     model->embed = loader.embedding("model.token_embedding.weight", loader.has("model.output.weight"));
     model->head = loader.has("model.output.weight") ? loader.weight("model.output.weight") : model->embed;
-    model->embedding_norm = loader.tensor("model.token_embedding_norm.weight").dense();
-    model->output_norm = loader.tensor("model.output_norm.weight").dense();
-    model->output_query = loader.tensor("model.residual.output_query.weight").dense().contiguous();
+    model->embedding_norm = loader.tensor("model.token_embedding_norm.weight");
+    model->output_norm = loader.tensor("model.output_norm.weight");
+    model->output_query = ops::contiguous(loader.tensor("model.residual.output_query.weight"));
     for (int physical = 0; physical < model->config.plan->weight_layers(); ++physical)
         model->weights.push_back(load_block(*model, loader, physical));
+#if TYLOINFER_HAS_CUDA
     if (!options.dflash2_draft_path.empty())
         model->draft = load_dspark(*model, model->config, model->config.padded_vocab, loader, options.dflash2_draft_path);
+#else
+    if (!options.dflash2_draft_path.empty())
+        throw std::invalid_argument("Inkling DSpark predictor is not supported by this backend");
+#endif
+
     owner = std::move(model);
 }
 

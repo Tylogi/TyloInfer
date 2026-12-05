@@ -2,8 +2,8 @@
 #include "engine/weights/source/read.h"
 #include "engine/weights/memory.h"
 #include "engine/weights/encoding/rows.h"
-#if TYLOINFER_HAS_CUDA
 #include "engine/weights/rows/gguf.h"
+#if TYLOINFER_HAS_CUDA
 #include "engine/backends/cuda/native/env.h"
 #else
 #include <cstdlib>
@@ -17,14 +17,12 @@
 #include <unordered_map>
 #include <utility>
 
-#if TYLOINFER_HAS_CUDA
 std::shared_ptr<tyloi::weights::Rows> tyloi::weights::load_gguf_rows(
-        const source::Source& source, const std::string& name) {
-    auto table = std::make_shared<GgufRows>(source, name);
+        const source::Source& source, const std::string& name, bool prefer_mapping) {
+    auto table = std::make_shared<GgufRows>(source, name, prefer_mapping);
     observe_streamed_ple(table, static_cast<std::size_t>(require_tensor(source, name).nbytes));
     return std::make_shared<Rows>(std::move(table));
 }
-#endif
 
 std::shared_ptr<tyloi::weights::Rows> tyloi::weights::load_dense_rows(
         const source::Source& source, const std::string& name) {

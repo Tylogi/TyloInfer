@@ -23,9 +23,9 @@ Tensor layer_norm(const Tensor& input, const Tensor& weight, const Tensor& bias,
     const auto stream = mlx::core::default_stream(mlx::core::Device::gpu);
     const float eps = static_cast<float>(epsilon);
     const auto output_type = metal::dtype(input.scalar_type());
-    auto source = mlx::core::astype(metal::array(input), mlx::core::float32, stream);
-    auto scale = mlx::core::astype(metal::array(weight), mlx::core::float32, stream);
-    auto shift = mlx::core::astype(metal::array(bias), mlx::core::float32, stream);
+    auto source = mlx::core::astype(metal::as_array(input), mlx::core::float32, stream);
+    auto scale = mlx::core::astype(metal::as_array(weight), mlx::core::float32, stream);
+    auto shift = mlx::core::astype(metal::as_array(bias), mlx::core::float32, stream);
     auto result = mlx::core::fast::layer_norm(source, std::optional<mlx::core::array>(scale),
         std::optional<mlx::core::array>(shift), eps, stream);
     return metal::tensor(mlx::core::astype(result, output_type, stream));

@@ -6,6 +6,7 @@
 #include "engine/backends/metal/native/device.h"
 #include "engine/models/causal_model.h"
 #include "engine/models/common/load.h"
+#include "engine/models/common/mtp.h"
 #include "engine/models/state.h"
 #include "engine/models/load.h"
 #include "engine/models/prepare.h"
@@ -17,6 +18,7 @@
 #include "engine/state/session/sessions.h"
 #include "engine/weights/cache/cache.h"
 #include "engine/weights/memory.h"
+#include "backends/metal/runtime/mlx_kernel_prepare.h"
 
 #include <mlx/mlx.h>
 #include <cmath>
@@ -89,11 +91,15 @@ std::unique_ptr<Engine> assemble(EngineOptions options, Engine* target) {
                 weights->configure(static_cast<std::size_t>(bytes), {}, false, {});
             }
             source = open_model_source(options.model_path, options.gguf_companions);
+            MlxKernelPreparation preparation(int(options.context_size),
+                int(options.prefill_chunk_size > 0 ? options.prefill_chunk_size : 512));
+            preparation.set_activation_dtype(mlx::core::bfloat16);
             auto definition = models::config_json(*source, options.config_path);
             auto loader = weights->loader(*source, {}, {.target = options.device});
             LayerPlacementConfig placement;
             models::LoadOptions policy;
             policy.context = options.context_size;
+            policy.dflash2_draft_path = options.dflash2_draft_path;
             policy.kv_quantization = quantization;
             definition = models::configure_yarn(policy.yarn, options.yarn_context_extension,
                 std::move(definition), models::graph(*source).backbone, options.context_size);
@@ -101,14 +107,17 @@ std::unique_ptr<Engine> assemble(EngineOptions options, Engine* target) {
             state = model->make_state();
             if (model->predictor()) predictor_execution = executor();
             const auto info = model->info();
+            auto session_key = kv_fingerprint + state->session_cache_key();
+            if (const auto* predictor = model->predictor()) session_key += predictor->session_cache_key();
             sessions = models::make_sessions(*source, config.session_cache, config.prefix_cache,
                 info.max_context, state->supports_text_session_state(),
-                state->supports_paged_text_session_state(), options.device, false, kv_fingerprint);
+                state->supports_paged_text_session_state(), options.device, false, session_key);
             text = TextProcessor::load(*source, options.tokenizer_model,
                 static_cast<std::int32_t>(info.vocab_size), info.model_type);
             config.stop_token_ids = models::stop_token_ids(definition, info.vocab_size);
             weights->drain();
             execution->drain();
+            preparation.finish();
         }
         models::ForwardOptions forward{};
         if (target) {

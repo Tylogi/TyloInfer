@@ -7,7 +7,19 @@
 
 namespace tyloi::metal {
 
-class MlxRmsNorm;
+struct MlxHyperNorm {
+    mlx::core::array weights;
+    float epsilon;
+    MlxHyperNorm(mlx::core::array value, float eps) : weights(std::move(value)), epsilon(eps) {}
+    const mlx::core::array& weight() const { return weights; }
+    float eps() const { return epsilon; }
+    int width() const { return weights.shape(-1); }
+    mlx::core::array operator()(const mlx::core::array& input,
+            std::optional<mlx::core::Dtype> output = {}) const {
+        auto value = mlx::core::astype(mlx::core::fast::rms_norm(input, weights, epsilon), input.dtype());
+        return output ? mlx::core::astype(value, *output) : value;
+    }
+};
 
 struct MlxHyperConnectionConfig {
     int streams = 0;
@@ -36,10 +48,11 @@ public:
 
     // When supplied, normalize the collapsed branch before returning it.
     MlxHyperConnectionState collapse(const mlx::core::array& residual,
-        const MlxRmsNorm* branch_norm = nullptr) const;
+        const MlxHyperNorm* branch_norm = nullptr, bool packed_decode = false) const;
     std::pair<mlx::core::array, MlxHyperConnectionState> expand_and_collapse(
         const mlx::core::array& residual, const mlx::core::array& branch,
-        const MlxHyperConnectionState& state, const MlxRmsNorm* branch_norm = nullptr) const;
+        const MlxHyperConnectionState& state, const MlxHyperNorm* branch_norm = nullptr,
+        bool packed_decode = false, const MlxHyperNorm* update_norm = nullptr) const;
     static mlx::core::array expand(const mlx::core::array& residual,
         const mlx::core::array& branch, const MlxHyperConnectionState& state);
 

@@ -34,6 +34,10 @@ using Trace = std::vector<std::pair<std::string, Tensor>>;
 // The scope does not wait and must end before suspending generation.
 std::unique_ptr<::tyloi::Executor::Scope> dense_scope(::tyloi::Executor* executor, Device device);
 
+// Lazy backends may submit a completed layer while the caller builds the next one.
+void schedule_layer(const Tensor& hidden, std::size_t index);
+void schedule(const Tensor& value);
+
 // Query, key and value are [B,H,T,D]; KV may use fewer heads.
 struct AttentionInput {
     const Tensor &query, &key, &value, &positions, &write_positions;
@@ -205,7 +209,8 @@ Tensor scale(const Tensor& input, double factor);
 // Scalar division preserves shape and dtype.
 Tensor divide(const Tensor& input, double divisor);
 // Prepared weights determine supported host, CUDA and sharded projection/embedding paths.
-Tensor embedding(const Tensor& ids, const ::tyloi::Tensor& weight);
+Tensor embedding(const Tensor& ids, const ::tyloi::Tensor& weight,
+                 std::optional<ScalarType> dtype = {});
 Tensor project(const Tensor& input, const ::tyloi::Tensor& weight);
 // Select one weight bank per route; keep the route axis in the result.
 Tensor project(const Tensor& input, const Tensor& weight, const Tensor& ids);
@@ -253,10 +258,17 @@ std::optional<LinearPrefill> linear_prefill(Tensor& convolution, const Tensor& q
 std::optional<std::array<Tensor, 2>> linear_readout(const Tensor& attended, const Tensor& gate,
     const ScaledProjection& scaled_gate, const Tensor& linear_norm, const Tensor& out_weight,
     const Tensor& residual, const Tensor& ffn_norm, double eps, double offset);
-struct LinearDecode { Tensor output, updates, next_recurrent; };
+struct LinearDecode {
+    Tensor output, updates, next_recurrent;
+    // Backends may retain prepared gates instead of a recorded matrix update.
+    Tensor gate, beta;
+};
 Tensor prepare_linear_decode_rows(std::span<const state::RecurrentView> rows,
         std::int64_t key_heads, std::int64_t value_heads, std::int64_t width, std::int64_t taps);
-// With projection deferred, output holds the normalized and gated FP32 [B,T,value_heads*width] rows.
+void prepare_linear_kernels(const Tensor& conv_weight, const Tensor& dt_bias,
+    const Tensor& a_log, const Tensor& norm, const Tensor& output,
+    std::int64_t keys, std::int64_t values, std::int64_t width, double eps, bool tiled);
+// With projection deferred, output holds the normalized and gated [B,T,value_heads*width] rows.
 std::optional<LinearDecode> linear_decode(const Tensor& qkv, const Tensor& gate,
     const Tensor& alpha, const Tensor& beta, Tensor& convolution, Tensor& recurrent,
         Tensor& decode_workspace,
@@ -266,6 +278,10 @@ std::optional<LinearDecode> linear_decode(const Tensor& qkv, const Tensor& gate,
     const Tensor& addresses = {}, bool project_output = true);
 void linear_replay(Tensor& convolution, Tensor& recurrent, const Tensor& qkv,
     const Tensor& updates, std::int64_t retained_tokens, bool transposed);
+bool linear_replay_prefix(Tensor& convolution, Tensor& recurrent, const Tensor& qk,
+    const Tensor& value, const Tensor& gate, const Tensor& beta, const Tensor& weight,
+    const Tensor& bias, std::int64_t keys, std::int64_t values, std::int64_t key_width,
+    std::int64_t value_width, double eps, std::int64_t retained, bool transposed, bool tiled);
 Tensor silu_project(const Tensor& input, const Tensor& gate, const Tensor& weight);
 std::optional<std::vector<Tensor>> linear_shared(const Tensor& input, std::span<const Tensor> qkv,
     const Tensor& z, std::span<const Tensor> ab);
@@ -274,6 +290,8 @@ Tensor sigmoid_project(const Tensor& input, const Tensor& gate, const ::tyloi::T
 // Copy, cast, views and allocation support CPU as well as CUDA, subject to dtype support.
 // Numeric reductions, elementwise ops and in-place writers require CUDA unless stated.
 Tensor mean(const Tensor& input, std::int64_t dim, bool keepdim = false);
+// [B,T,G*H] -> [B,T,H], accumulating independent groups in float32.
+Tensor mean_groups(const Tensor& input, std::int64_t groups, ScalarType output_type = kFloat32);
 Tensor amax(const Tensor& input, std::int64_t dim, bool keepdim = false);
 Tensor argmax(const Tensor& input, std::int64_t dim, bool keepdim = false);
 Tensor all(const Tensor& input, std::int64_t dim, bool keepdim = false);
@@ -337,6 +355,7 @@ Tensor expand(const Tensor& input, std::span<const std::int64_t> shape);
 inline Tensor expand(const Tensor& input, std::initializer_list<std::int64_t> shape) {
     return ops::expand(input, std::span<const std::int64_t>(shape.begin(), shape.size()));
 }
+// Concatenation converts inputs to the first tensor's scalar type.
 Tensor cat(std::span<const Tensor> inputs, std::int64_t dim);
 // Allocation uses current device resources; it does not require executor scratch or wait.
 Tensor zeros(std::span<const std::int64_t> shape, const TensorOptions& options);
@@ -413,6 +432,7 @@ struct ExpertSpec {
     int layer = -1;
     ExpertGateUp gate_up = nullptr;
     ExpertDown down = nullptr;
+    bool unique_per_token = false;
 };
 struct RoutedExperts { Tensor values; bool reduced = false; };
 struct SelectedExperts { Tensor ids, weights; };

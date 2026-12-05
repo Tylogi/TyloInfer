@@ -460,8 +460,8 @@ void MlxQwen35LinearAttentionBlock::reset_cache(int batch) {
         zero_cache_batch_ = batch;
     }
     tyloi::state::Recurrent::State state{
-        tyloi::metal::tensor(tyloi::metal::array(zero_state_.convolution)),
-        tyloi::metal::tensor(tyloi::metal::array(zero_state_.recurrent)),
+        tyloi::metal::tensor(tyloi::metal::as_array(zero_state_.convolution)),
+        tyloi::metal::tensor(tyloi::metal::as_array(zero_state_.recurrent)),
         zero_state_.transposed};
     cache_.view() = std::move(state);
     cache_position_ = 0;
@@ -472,20 +472,20 @@ void MlxQwen35LinearAttentionBlock::reset_cache(int batch) {
 
 std::optional<array> MlxQwen35LinearAttentionBlock::convolution_state() const {
     if (!cache_.view().convolution.defined()) return std::nullopt;
-    return tyloi::metal::array(cache_.view().convolution);
+    return tyloi::metal::as_array(cache_.view().convolution);
 }
 
 std::optional<array> MlxQwen35LinearAttentionBlock::recurrent_state() const {
     if (!cache_.view().recurrent.defined()) return std::nullopt;
-    return tyloi::metal::array(cache_.view().recurrent);
+    return tyloi::metal::as_array(cache_.view().recurrent);
 }
 
 void MlxQwen35LinearAttentionBlock::report_cache_resources() noexcept {
     std::size_t bytes = 0;
     const auto count = [&bytes](const auto& live, const auto& zero) {
-        if (live.defined()) bytes += tyloi::metal::array(live).nbytes();
-        if (zero.defined() && (!live.defined() || tyloi::metal::array(live).id() != tyloi::metal::array(zero).id()))
-            bytes += tyloi::metal::array(zero).nbytes();
+        if (live.defined()) bytes += tyloi::metal::as_array(live).nbytes();
+        if (zero.defined() && (!live.defined() || tyloi::metal::as_array(live).id() != tyloi::metal::as_array(zero).id()))
+            bytes += tyloi::metal::as_array(zero).nbytes();
     };
     count(cache_.view().convolution, zero_state_.convolution);
     count(cache_.view().recurrent, zero_state_.recurrent);
@@ -495,8 +495,8 @@ void MlxQwen35LinearAttentionBlock::report_cache_resources() noexcept {
 void MlxQwen35LinearAttentionBlock::materialize_cache() {
     if (cache_.view().defined()) {
         mlx::core::eval(
-            tyloi::metal::array(cache_.view().convolution),
-            tyloi::metal::array(cache_.view().recurrent));
+            tyloi::metal::as_array(cache_.view().convolution),
+            tyloi::metal::as_array(cache_.view().recurrent));
     }
 }
 
@@ -521,8 +521,8 @@ MlxQwen35LinearAttentionBlock::snapshot_cache(bool detached) const {
     const auto snapshot = detached
         ? (cache_.pending() ? tyloi::state::Recurrent::clone(cache_.view()) : cache_.snapshot())
         : cache_.view();
-    auto convolution = tyloi::metal::array(snapshot.convolution);
-    auto recurrent = tyloi::metal::array(snapshot.recurrent);
+    auto convolution = tyloi::metal::as_array(snapshot.convolution);
+    auto recurrent = tyloi::metal::as_array(snapshot.recurrent);
     if (detached) tyloi::metal::eval_with_timing({convolution, recurrent});
     return {
         std::move(convolution),
@@ -549,9 +549,9 @@ void MlxQwen35LinearAttentionBlock::restore_cache(
         throw std::runtime_error(
             "Qwen3.5 linear-attention cache snapshot topology mismatch");
     }
-    auto convolution = detached ? mlx::core::array(tyloi::metal::array(
+    auto convolution = detached ? mlx::core::array(tyloi::metal::as_array(
         tyloi::ops::clone(tyloi::metal::tensor(snapshot.convolution_state)))) : snapshot.convolution_state;
-    auto recurrent = detached ? mlx::core::array(tyloi::metal::array(
+    auto recurrent = detached ? mlx::core::array(tyloi::metal::as_array(
         tyloi::ops::clone(tyloi::metal::tensor(snapshot.recurrent_state)))) : snapshot.recurrent_state;
     if (detached) mlx::core::eval(convolution, recurrent);
     tyloi::state::Recurrent::State state{
@@ -705,7 +705,7 @@ array MlxQwen35LinearAttentionBlock::forward_attention(
         const bool bf16_projection = tokens == 1 && activation_dtype == mlx::core::float16 && quantized_output &&
             !quantized_output->has_hadamard() && quantized_output->native_weight_ref();
         auto decoded = gated_delta_decode_step(qk, value_input, z, alpha, beta_logits,
-            tyloi::metal::array(cache_.view().convolution), tyloi::metal::array(cache_.view().recurrent), convolution_weight_, dt_bias_, a_,
+            tyloi::metal::as_array(cache_.view().convolution), tyloi::metal::as_array(cache_.view().recurrent), convolution_weight_, dt_bias_, a_,
             linear_norm_.weight(), key_heads, value_heads, dimension,
             static_cast<float>(config_.rms_norm_eps), linear_norm_.eps(), true,
             gguf_layout_, bf16_projection ? mlx::core::bfloat16 : activation_dtype, false, bf16_projection);
@@ -768,7 +768,7 @@ array MlxQwen35LinearAttentionBlock::forward_attention(
             Shape{batch, kernel - 1, channels},
             mlx::core::float32);
     const auto& convolution_state = use_cache
-        ? tyloi::metal::array(cache_.view().convolution)
+        ? tyloi::metal::as_array(cache_.view().convolution)
         : zero_convolution_state;
     auto convolved = linear_conv_qkv(
         convolution_state,
@@ -868,8 +868,8 @@ array MlxQwen35LinearAttentionBlock::forward_speculative_impl(
     }
     commit_speculative();
     tyloi::state::Recurrent::State checkpoint{
-        tyloi::metal::tensor(tyloi::metal::array(cache_.view().convolution)),
-        tyloi::metal::tensor(tyloi::metal::array(cache_.view().recurrent)), false};
+        tyloi::metal::tensor(tyloi::metal::as_array(cache_.view().convolution)),
+        tyloi::metal::tensor(tyloi::metal::as_array(cache_.view().recurrent)), false};
     cache_.begin(position_offset, confirmed_tokens, tokens, std::move(checkpoint));
     projected_.batch = batch;
     projected_.tokens = tokens;
@@ -901,10 +901,10 @@ void MlxQwen35LinearAttentionBlock::rollback_speculative(
     }
     const auto saved = cache_.checkpoint();
     const auto optional_array = [](const tyloi::Tensor& value) -> std::optional<array> {
-        return value.defined() ? std::optional<array>(tyloi::metal::array(value)) : std::nullopt;
+        return value.defined() ? std::optional<array>(tyloi::metal::as_array(value)) : std::nullopt;
     };
     MlxGatedDeltaSpeculativeState replay{
-        tyloi::metal::array(saved.state.convolution), tyloi::metal::array(saved.state.recurrent),
+        tyloi::metal::as_array(saved.state.convolution), tyloi::metal::as_array(saved.state.recurrent),
         optional_array(projected_.qk), optional_array(projected_.value),
         optional_array(projected_.gate), optional_array(projected_.beta),
         static_cast<int>(saved.start), static_cast<int>(projected_.batch),

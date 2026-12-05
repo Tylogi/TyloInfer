@@ -1,7 +1,9 @@
 #include "tensor.h"
+#include "engine/backends/metal/ops/common/mlx_hyper_connection.h"
 
 #include "engine/backends/metal/native/tensor/tensor.h"
 #include "engine/backends/metal/native/kernel.h"
+#include "engine/backends/metal/native/stream.h"
 
 #include <mlx/mlx.h>
 #include <mlx/backend/metal/device.h>
@@ -19,7 +21,7 @@ const mlx::core::array& input(const Tensor& value) {
     if (!value.defined() || value.device() != Device{DeviceType::metal, 0} || value.is_encoded()) {
         throw std::invalid_argument("expected a defined, unencoded Metal 0 tensor");
     }
-    return metal::array(value);
+    return metal::as_array(value);
 }
 
 int dimension(std::int64_t dim, std::size_t rank) {
@@ -201,6 +203,7 @@ void copy_into(Tensor destination, const Tensor& source) {
     } else {
         write(destination, &source);
     }
+    metal::submit_write({input(destination)});
 }
 
 void fill(Tensor& value, double number) {
@@ -448,6 +451,32 @@ Tensor mean(const Tensor& value, std::int64_t dim, bool keepdim) {
     if (x.dtype() != mlx::core::float16 && x.dtype() != mlx::core::bfloat16 && x.dtype() != mlx::core::float32)
         throw std::invalid_argument("native mean requires a floating dtype");
     return metal::tensor(mlx::core::astype(mlx::core::mean(x, axis, keepdim, stream), x.dtype(), stream));
+}
+Tensor mean_groups(const Tensor& value, std::int64_t groups, ScalarType output_type) {
+    const auto& x = input(value);
+    if (x.ndim() != 3 || groups <= 0 || x.shape(2) <= 0 || x.shape(2) % groups ||
+        (x.dtype() != mlx::core::float16 && x.dtype() != mlx::core::bfloat16 && x.dtype() != mlx::core::float32) ||
+        (output_type != kFloat16 && output_type != kBFloat16 && output_type != kFloat32))
+        throw std::invalid_argument("invalid Metal grouped mean geometry or type");
+    const int hidden = int(x.shape(2) / groups);
+    const auto rows = x.size() / x.shape(2);
+    if (rows * hidden > std::numeric_limits<int>::max())
+        throw std::invalid_argument("grouped mean exceeds Metal grid limits");
+    const auto dtype = metal::dtype(output_type);
+    if (!rows || groups == 1) return metal::tensor(mlx::core::astype(x, dtype));
+    static const auto kernel = metal::custom_kernel("tyloi_grouped_mean",
+        {"input", "params"}, {"output"}, R"METAL(
+uint index = thread_position_in_grid.x;
+uint hidden = params[0], groups = params[1], rows = params[2];
+if (index >= hidden * rows) return;
+uint row = index / hidden, column = index % hidden;
+float total = 0.f;
+for (uint group = 0u; group < groups; ++group) total += float(input[(ulong(row) * groups + group) * hidden + column]);
+output[index] = O(total / float(groups));
+)METAL");
+    return metal::tensor(kernel({x, mlx::core::array({uint32_t(hidden), uint32_t(groups), uint32_t(rows)})},
+        {{x.shape(0), x.shape(1), hidden}}, {dtype},
+        {int(rows * hidden), 1, 1}, {256, 1, 1}, {{"O", dtype}}, std::nullopt, false, {})[0]);
 }
 Tensor amax(const Tensor& value, std::int64_t dim, bool keepdim) {
     const auto& x = input(value); const auto axis = dimension(dim, x.ndim()); const auto stream = gpu_stream();
@@ -709,9 +738,13 @@ tyloi::ops::TwoStreamMix mix_two_streams(const Tensor& streams, const Tensor& fu
         throw std::invalid_argument("invalid Metal two-stream mHC geometry");
     const auto batch = residual.shape(0), tokens = residual.shape(1), width = residual.shape(3);
     const auto stream = gpu_stream();
-    auto normalized = mx::fast::rms_norm(mx::reshape(mx::astype(residual, mx::float32, stream),
-        {batch, tokens, 2 * width}, stream), std::nullopt, 1e-6f, stream);
-    auto projected = mx::add(mx::matmul(normalized, mx::transpose(matrix, {1, 0}, stream), stream), offset, stream);
+    auto projected = [&] {
+        if (auto fused = metal::mlx_hyper_connection_decode_projection(residual, matrix, 1e-6f))
+            return mx::add(*fused, offset, stream);
+        auto normalized = mx::fast::rms_norm(mx::reshape(mx::astype(residual, mx::float32, stream),
+            {batch, tokens, 2 * width}, stream), std::nullopt, 1e-6f, stream);
+        return mx::add(mx::matmul(normalized, mx::transpose(matrix, {1, 0}, stream), stream), offset, stream);
+    }();
     auto pre = mx::sigmoid(mx::slice(projected, {0, 0, 0}, {batch, tokens, 2}, stream), stream);
     auto post = mx::sigmoid(mx::slice(projected, {0, 0, 2}, {batch, tokens, 4}, stream), stream) * mx::array(2.0f);
     auto branch = mx::squeeze(mx::matmul(mx::expand_dims(mx::astype(pre, residual.dtype(), stream), -2, stream),
@@ -753,12 +786,9 @@ Tensor merge_two_streams(const Tensor& streams, const Tensor& branch, const tylo
     const auto& residual = input(streams);
     const auto& update = input(branch);
     const auto& post = input(mix.post);
-    const auto stream = gpu_stream();
-    auto mixed = mix.combination
-        ? mx::matmul(mx::astype(input(mix.combination), residual.dtype(), stream), residual, stream)
-        : residual;
-    return metal::tensor(mixed + mx::expand_dims(mx::astype(post, update.dtype(), stream), -1, stream) *
-        mx::expand_dims(update, -2, stream));
+    const auto combination = mix.combination ? std::optional<mx::array>(input(mix.combination)) : std::nullopt;
+    return metal::tensor(metal::MlxHyperConnection::expand(residual, update,
+        {update, post, combination}));
 }
 
 }  // namespace tyloi::metal::ops

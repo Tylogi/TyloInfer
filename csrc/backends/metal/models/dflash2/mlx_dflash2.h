@@ -49,6 +49,10 @@ struct MlxDFlash2Context {
     std::size_t bytes() const noexcept;
 };
 
+struct MlxDFlash2Block {
+    mlx::core::array logits, selector, candidates;
+};
+
 struct MlxDFlash2Proposal {
     mlx::core::array tokens;
     mlx::core::array confidence;
@@ -88,13 +92,20 @@ public:
     void reset(MlxDFlash2Context& context) const;
     void restore_context(MlxDFlash2Context& context, const MlxDFlash2Context& snapshot) const;
     void append_context(MlxDFlash2Context& context, const mlx::core::array& target_hidden,
-        int start_position) const;
+        int start_position, bool submit = true) const;
     struct ContextCommit {
         MlxDFlash2Context* context;
         mlx::core::array features;
         int position;
     };
-    void append_context_batch(std::span<const ContextCommit> commits) const;
+    void append_context_batch(std::span<const ContextCommit> commits, bool submit = true) const;
+    void restore_context(MlxDFlash2Context& context) const;
+    MlxDFlash2Block block(const MlxDFlash2Context& context, const mlx::core::array& embeddings,
+        const std::function<mlx::core::array(const mlx::core::array&)>& output_head,
+        const std::function<void(std::string_view, const mlx::core::array&)>& trace = {}) const;
+    MlxDFlash2Proposal select(const MlxDFlash2Block& block, const mlx::core::array& anchor) const;
+    mlx::core::array selector_logits(const MlxDFlash2Block& block, int row,
+        const mlx::core::array& previous, const mlx::core::array& logits) const;
     MlxDFlash2Proposal propose(const MlxDFlash2Context& context, int anchor,
         const mlx::core::array& embeddings,
         const std::function<mlx::core::array(const mlx::core::array&)>& output_head,

@@ -53,6 +53,7 @@ add_library(mfq-engine STATIC
     models/deepseek_v41/axial_patch_vision.cpp
     models/common/attention.cpp
     models/common/loader.cpp
+    models/common/load.cpp
     models/common/ffn.cpp
     models/common/linear.cpp
     models/common/moe.cpp

@@ -1,9 +1,11 @@
 #include "engine/weights/encoding/metal.h"
 
 #include "engine/weights/encoding/mx/affine.h"
+#include "engine/weights/encoding/fp8/channel.h"
 #include "engine/weights/source/read.h"
 #include "engine/weights/tq/source.h"
 #include "mlx_tensor.h"
+#include "mlx_kernel_prepare.h"
 
 #include <climits>
 #include <cstring>
@@ -47,6 +49,12 @@ Tensor make_weight(Weight weight, std::vector<std::int64_t> shape = {}) {
         throw std::invalid_argument("Metal encoded weight shape differs from payload");
     auto linear = std::make_shared<metal::MlxLinear>(weight);
     auto embedding = std::make_shared<metal::MlxEmbedding>(std::move(weight));
+    if (auto* preparation = metal::MlxKernelPreparation::current(); preparation && shape.size() == 2)
+        preparation->collect([&] {
+            for (const auto dtype : {mlx::core::float16, mlx::core::bfloat16})
+                for (const auto rows : preparation->row_buckets())
+                    preparation->add((*linear)(mlx::core::zeros({rows, int(shape.back())}, dtype)));
+        });
     return std::make_shared<MetalTensor>(std::move(linear), std::move(embedding),
         std::move(shape));
 }
@@ -80,7 +88,7 @@ metal::MlxAffineWeight affine(const std::vector<std::uint8_t>& blob) {
 }
 } // namespace
 
-Tensor load_metal_encoded(const source::Source& source, const std::string& name) {
+Tensor load_metal_encoded(const source::Source& source, const std::string& name, bool native_projection) {
     const auto* record = source.find_tensor(name);
     const bool tq = (!record && is_tq_table(source, name)) || (record && record->dtype == "TQ");
     if (tq) {
@@ -99,6 +107,14 @@ Tensor load_metal_encoded(const source::Source& source, const std::string& name)
     const auto& entry = require_tensor(source, name);
     const auto blob = read_tensor(source, name);
     const auto& dtype = entry.dtype;
+    if (dtype == channel_fp8::dtype) {
+        auto weight = metal::MlxChannelFp8Weight::from_blob(blob);
+        std::vector<std::int64_t> shape{weight.output_size(), weight.input_size()};
+        if (entry.shape && *entry.shape != shape)
+            throw std::invalid_argument("channel FP8 weight shape differs from payload");
+        return std::make_shared<MetalTensor>(
+            std::make_shared<metal::MlxLinear>(std::move(weight)), nullptr, std::move(shape));
+    }
     if (dtype == "MLX-AFFINE") {
         auto weight = affine(blob);
         const auto layout = MlxAffineLayout::parse(reinterpret_cast<const std::byte*>(blob.data()), blob.size());
@@ -112,7 +128,7 @@ Tensor load_metal_encoded(const source::Source& source, const std::string& name)
             if (extent <= 0 || extent > INT_MAX) throw std::invalid_argument("GGUF weight dimension out of range");
             shape.push_back(static_cast<int>(extent));
         }
-        auto weight = metal::MlxGgufWeight::from_bytes(dtype, blob, std::move(shape), source, name);
+        auto weight = metal::MlxGgufWeight::from_bytes(dtype, blob, std::move(shape), source, name, native_projection);
         return make_weight(std::move(weight), *entry.shape);
     }
     throw std::invalid_argument("unsupported Metal encoded weight: " + dtype);

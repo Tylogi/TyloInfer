@@ -28,7 +28,7 @@ public:
     static Executor& current();
 
 private:
-    void require_current() const;
+    void require_current(const char* operation) const;
     std::shared_ptr<Stream> stream_;
 };
 

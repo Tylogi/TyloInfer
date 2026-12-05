@@ -55,7 +55,8 @@ struct Rows {
     std::vector<std::int64_t> offsets{0};
 };
 
-Rows prepare(const Model& model, const std::vector<State*>& states, const std::vector<Tensor>& ids) {
+Rows prepare(const Model& model, const std::vector<State*>& states, const std::vector<Tensor>& ids,
+        std::span<const VerificationRow> trees = {}) {
     if (!(!states.empty() && states.size() == ids.size()))
         throw std::runtime_error("invalid Qwen4 batch rows");
     Rows result;
@@ -70,6 +71,13 @@ Rows prepare(const Model& model, const std::vector<State*>& states, const std::v
         // The full position history survives the numerical workspace.
         const weights::Resident resident;
         auto current = ops::arange(state.cache_pos, state.cache_pos + chunk.size(1), model.device);
+        if (!trees.empty()) {
+            const auto depths = ops::tree_depths(trees[row].parents, 16, 8);
+            if (depths.size() != std::size_t(chunk.size(1))) throw std::invalid_argument("Qwen4 tree rows differ");
+            std::vector<int64_t> positions;
+            for (int depth : depths) positions.push_back(state.cache_pos + depth);
+            current = ops::tensor(positions, model.device);
+        }
         if (state.decode_position_delta) current = ops::add(current, state.decode_position_delta);
         result.current.push_back(current);
         result.full.push_back(state.positions
@@ -84,7 +92,9 @@ Rows prepare(const Model& model, const std::vector<State*>& states, const std::v
 Tensor layer(const Layer& weights, const std::vector<State*>& requests, std::size_t index,
         const std::vector<Tensor>& ids, const std::vector<Tensor>& host, const Rows& rows,
         Tensor hidden, bool decode, bool batch_projection,
-        const std::vector<std::int64_t>* confirmed_rows = nullptr) {
+        const std::vector<std::int64_t>* confirmed_rows = nullptr,
+        const ops::Residual::Result* previous = nullptr, ops::Residual::Result* deferred = nullptr,
+        std::span<const VerificationRow> trees = {}, Ple::TreeBatch* ple_prefetched = nullptr) {
     const auto axis = decode ? 0 : 1;
     for (std::size_t row = 0; row < requests.size(); ++row) {
         const auto confirmed = confirmed_rows ? (*confirmed_rows)[row] : std::int64_t{0};
@@ -92,54 +102,72 @@ Tensor layer(const Layer& weights, const std::vector<State*>& requests, std::siz
             confirmed > 0 && ids[row].size(1) <= 8;
     }
     if (weights.ple) {
-        std::vector<Tensor> values;
+        std::vector<Ple::BatchRow> ple_rows;
+        std::vector<Ple::TreeRow> ple_trees;
         for (std::size_t row = 0; row < requests.size(); ++row) {
             const auto first = decode ? std::int64_t(row) : rows.offsets[row];
             const auto last = decode ? first + 1 : rows.offsets[row + 1];
             auto input = ops::slice(hidden, axis, first, last);
             const auto confirmed = confirmed_rows ? (*confirmed_rows)[row] : std::int64_t{0};
-            auto ple = weights.ple->forward(requests[row]->layers[index]->ple, input,
-                ids[row], true, confirmed, host[row],
-                rows.full[row].size(-1) - ids[row].size(1));
-            values.push_back(ops::add(input, ple));
+            ple_rows.push_back({&requests[row]->layers[index]->ple, input, ids[row], host[row],
+                confirmed, rows.full[row].size(-1) - ids[row].size(1)});
+            if (!trees.empty()) ple_trees.push_back({&requests[row]->layers[index]->ple, input,
+                trees[row].tokens, trees[row].parents});
         }
-        hidden = values.size() == 1 ? ops::contiguous(values.front()) : ops::cat(values, axis);
+        Tensor packed_ple;
+        auto values = trees.empty() ? weights.ple->forward_batch(ple_rows)
+            : weights.ple->forward_tree_batch(ple_trees, hidden, &packed_ple, ple_prefetched);
+        if (packed_ple) hidden = ops::add(hidden, packed_ple);
+        else {
+            for (std::size_t row = 0; row < values.size(); ++row) values[row] = ops::add(ple_rows[row].input, values[row]);
+            hidden = values.size() == 1 ? ops::contiguous(values.front()) : ops::cat(values, axis);
+        }
     }
-    auto mix = weights.attention_gr.pre(hidden);
+    auto mix = previous ? weights.attention_gr.pre_after(hidden, previous->residual, previous->gate)
+        : weights.attention_gr.pre(hidden);
     const bool any_speculative = confirmed_rows && std::any_of(
         confirmed_rows->begin(), confirmed_rows->end(), [](std::int64_t value) { return value > 0; });
-    // A speculative GDN row must use its journal-aware request path.  This
-    // disables only the grouped GDN projection; QSA keeps the shared path.
+    // Metal recurrence consumes the grouped rows and retains a per-request journal.
     const bool project = requests.size() > 1 && batch_projection &&
-        !(weights.gdn && any_speculative);
+        !(weights.gdn && any_speculative && !weights.device.is_metal());
     const auto projections = project ? (weights.gdn ? weights.gdn->project_inputs(mix.mixed)
         : weights.qsa->project_inputs(mix.mixed)) : std::vector<Tensor>{};
     std::vector<Tensor> attended;
+    std::vector<ops::Gdn::RequestRow> recurrent;
+    std::vector<ops::Gdn::TreeRow> gdn_trees;
+    std::vector<ops::Qsa::TreeRow> qsa_trees;
     for (std::size_t row = 0; row < requests.size(); ++row) {
         const auto first = decode ? std::int64_t(row) : rows.offsets[row];
         const auto last = decode ? first + 1 : rows.offsets[row + 1];
         auto input = ops::slice(mix.mixed, axis, first, last);
         std::vector<Tensor> row_projections;
-        for (const auto& value : projections) row_projections.push_back(ops::slice(value, axis, first, last));
+        if (trees.empty()) for (const auto& value : projections)
+            row_projections.push_back(ops::slice(value, axis, first, last));
         auto& state = *requests[row]->layers[index];
         const auto confirmed = confirmed_rows ? (*confirmed_rows)[row] : std::int64_t{0};
-        if (weights.gdn && (confirmed > 0 || !project)) {
-            attended.push_back(weights.gdn->forward(state.gdn, input, true, confirmed,
-                rows.full[row].size(-1) - ids[row].size(1)));
-        } else {
-            attended.push_back(weights.gdn
-                ? weights.gdn->forward_chunk(state.gdn, input, true,
-                    std::move(row_projections), !project)
-                : weights.qsa->forward(*state.qsa, input, rows.current[row], rows.full[row], true,
-                    nullptr, std::move(row_projections), !project));
-        }
+        if (!trees.empty()) {
+            if (weights.gdn) gdn_trees.push_back({&state.gdn, input, std::move(row_projections), trees[row].parents});
+            else qsa_trees.push_back({state.qsa.get(), input, std::move(row_projections),
+                trees[row].parents, requests[row]->decode_position_delta});
+        } else if (weights.gdn)
+            recurrent.push_back({&state.gdn, input, std::move(row_projections), confirmed,
+                rows.full[row].size(-1) - ids[row].size(1)});
+        else attended.push_back(weights.qsa->forward(*state.qsa, input, rows.current[row], rows.full[row], true,
+            nullptr, std::move(row_projections), !project));
     }
-    auto attention = attended.size() == 1 ? ops::contiguous(attended.front()) : ops::cat(attended, axis);
+    Tensor packed_attention;
+    if (!trees.empty()) attended = weights.gdn ? weights.gdn->forward_tree_batch(gdn_trees, !project, projections, &packed_attention)
+        : weights.qsa->forward_tree_batch(qsa_trees, !project, trees.front().tuned_width, projections, &packed_attention);
+    else if (weights.gdn) attended = weights.gdn->forward_batch(recurrent, !project);
+    auto attention = packed_attention ? std::move(packed_attention)
+        : attended.size() == 1 ? ops::contiguous(attended.front()) : ops::cat(attended, axis);
     if (project) attention = weights.gdn ? weights.gdn->project_output(attention)
                                         : weights.qsa->project_output(attention);
     auto ffn = weights.ffn_gr.pre_after(attention, mix.residual, mix.gate);
-    auto output = tyloi::models::qwen4_exp::feed_forward(weights, ffn.mixed);
-    const auto destination = !decode && !confirmed_rows ? ffn.residual : Tensor{};
+    auto output = tyloi::models::qwen4_exp::feed_forward(weights, ffn.mixed, 0, 0, 0,
+        {any_speculative || !trees.empty(), !trees.empty() && trees.front().tuned_width >= 3});
+    if (deferred) { *deferred = std::move(ffn); return output; }
+    const auto destination = !decode && !confirmed_rows && trees.empty() ? ffn.residual : Tensor{};
     return weights.ffn_gr.post(output, ffn.residual, ffn.gate, destination);
 }
 } // namespace
@@ -151,6 +179,22 @@ Batch::Batch(Model& model, const BatchConfig& config, bool batch_attention_proje
     for (const auto& layer : model.layers)
         if (!(layer->device == model.device))
             throw std::runtime_error("Qwen4 continuous batching requires one device");
+}
+
+bool Batch::supports_tree_verification(BatchState& state, std::int64_t rows) const noexcept {
+    const auto* request = dynamic_cast<Request*>(&state);
+    return request && request->state.belongs_to(model_) && request->state.supports_tree(rows);
+}
+BatchGrowth Batch::step_growth(std::span<const BatchGrowthRow> rows, const ForwardOptions& options) const {
+    BatchGrowth result;
+    for (const auto& row : rows) {
+        const auto* request = dynamic_cast<Request*>(row.state);
+        if (!request || !request->state.belongs_to(model_)) throw std::invalid_argument("Qwen4 growth state differs");
+        const auto growth = row.tree ? request->state.tree_growth(row.tokens)
+            : models::Batch::step_growth(std::span{&row, 1}, options);
+        for (const auto& [device, bytes] : growth) add_session_growth(result, device, bytes);
+    }
+    return result;
 }
 
 std::unique_ptr<BatchState> Batch::make_state(std::int64_t) { return std::make_unique<Request>(model_); }
@@ -176,12 +220,14 @@ StepSequence<std::vector<Decoded>> Batch::prefill(std::vector<BatchState*> batch
 }
 
 StepSequence<std::vector<Decoded>> Batch::verify(std::vector<BatchState*> batch,
-        std::vector<Tensor> ids, std::span<const VerificationRow>) {
-    return forward(std::move(batch), std::move(ids), true);
+        std::vector<Tensor> ids, std::span<const VerificationRow> rows) {
+    const bool tree = std::ranges::any_of(rows, [](const auto& row) { return !row.parents.empty(); });
+    return forward(std::move(batch), std::move(ids), true,
+        tree ? std::vector<VerificationRow>(rows.begin(), rows.end()) : std::vector<VerificationRow>{});
 }
 
 StepSequence<std::vector<Decoded>> Batch::forward(std::vector<BatchState*> batch,
-        std::vector<Tensor> ids, bool verify) {
+        std::vector<Tensor> ids, bool verify, std::vector<VerificationRow> trees) {
     std::vector<State*> requests;
     requests.reserve(batch.size());
     for (auto* value : batch) {
@@ -193,7 +239,7 @@ StepSequence<std::vector<Decoded>> Batch::forward(std::vector<BatchState*> batch
     if (!(!requests.empty() && requests.size() == ids.size()))
         throw std::runtime_error(verify ? "invalid Qwen4 verification rows" : "invalid Qwen4 batch rows");
     std::vector<std::int64_t> confirmed;
-    if (verify) {
+    if (verify && trees.empty()) {
         confirmed.assign(ids.size(), 0);
         for (std::size_t row = 0; row < requests.size(); ++row) {
             if (!(ids[row].dim() == 2 && ids[row].size(0) == 1 && ids[row].size(1) > 0))
@@ -222,14 +268,43 @@ StepSequence<std::vector<Decoded>> Batch::forward(std::vector<BatchState*> batch
         if (verify) row = ops::slice(all_ids, 1, offset, end);
         offset = end;
     }
-    auto rows = prepare(model_, requests, ids);
-    // Prefill already has host token IDs for the row reader.
-    const bool single_ple_prefetch = requests.size() == 1 && (!verify || model_.host_tokens);
+    if (!trees.empty()) {
+        if (trees.size() != requests.size()) throw std::invalid_argument("Qwen4 tree batch count differs");
+        for (std::size_t row = 0; row < trees.size(); ++row) {
+            if (!requests[row]->supports_tree(ids[row].size(1)) || trees[row].tokens.size() != std::size_t(ids[row].size(1)))
+                throw std::invalid_argument("Qwen4 tree batch geometry is unsupported");
+            if (trees[row].parents.empty()) {
+                for (int node = 0; node < ids[row].size(1); ++node) trees[row].parents.push_back(node - 1);
+            }
+        }
+    }
+    auto rows = prepare(model_, requests, ids, trees);
+    struct TreeGuard {
+        std::vector<State*> requests;
+        bool published = false;
+        ~TreeGuard() {
+            if (!published) for (auto* state : requests) {
+                try { state->resolve_tree(-1); } catch (...) {}
+            }
+        }
+    } guard;
+    if (!trees.empty()) {
+        guard.requests = requests;
+        for (std::size_t row = 0; row < requests.size(); ++row) requests[row]->tree_parents = trees[row].parents;
+    }
+    // Tree rows already own their host tokens, independently of device-token mirroring.
+    const bool ple_prefetch = !verify || model_.host_tokens || !trees.empty();
+    std::vector<std::optional<Ple::TreeBatch>> ple_pipeline(model_.layers.size());
     const auto prefetch_ple = [&](std::size_t index) {
-        if (index < model_.layers.size() && model_.layers[index]->ple)
-            model_.layers[index]->ple->prefetch_tokens(requests.front()->layers[index]->ple, host.front());
+        if (index < model_.layers.size() && model_.layers[index]->ple) {
+            std::vector<Ple::TreeRow> packed;
+            for (std::size_t row = 0; row < requests.size(); ++row)
+                if (trees.empty()) model_.layers[index]->ple->prefetch_tokens(requests[row]->layers[index]->ple, host[row]);
+                else packed.push_back({&requests[row]->layers[index]->ple, {}, trees[row].tokens, trees[row].parents});
+            if (!packed.empty()) ple_pipeline[index].emplace(model_.layers[index]->ple->prefetch_tree_batch(packed));
+        }
     };
-    if (single_ple_prefetch) {
+    if (ple_prefetch) {
         if (verify) {
             for (std::size_t i = 0; i < model_.layers.size(); ++i) prefetch_ple(i);
         } else {
@@ -244,13 +319,22 @@ StepSequence<std::vector<Decoded>> Batch::forward(std::vector<BatchState*> batch
     std::vector<std::uint8_t> tap_rows;
     if (tap_tail) for (const auto* state : requests) tap_rows.push_back(bool(state->predictor));
     PackedTargetTaps taps(targets, model_.metadata.hc_mult, model_.device, rows.offsets, tap_tail, tap_rows);
-    const auto* confirmed_rows = verify ? &confirmed : nullptr;
+    const auto* confirmed_rows = verify && trees.empty() ? &confirmed : nullptr;
+    std::optional<ops::Residual::Result> pending;
     for (std::size_t i = 0; i < model_.layers.size(); ++i) {
         co_yield LayerEvent{LayerEvent::Phase::begin, requests.size() > 1 ? LayerEvent::Mode::packed : LayerEvent::Mode::single};
-        if (single_ple_prefetch && !verify) prefetch_ple(i + 1);
+        if (ple_prefetch && !verify) prefetch_ple(i + 1);
+        std::optional<ops::Residual::Result> next;
+        if (!profiling::active() && rows.offsets.back() <= 64 && i + 1 < model_.layers.size() &&
+            !taps.contains(i) && !model_.layers[i + 1]->ple &&
+            model_.layers[i + 1]->attention_gr.can_chain(pending ? pending->residual : hidden)) next.emplace();
         hidden = layer(*model_.layers[i], requests, i, ids, host, rows,
-            std::move(hidden), false, true, confirmed_rows);
+            std::move(hidden), false, true, confirmed_rows, pending ? &*pending : nullptr, next ? &*next : nullptr, trees,
+            ple_pipeline[i] ? &*ple_pipeline[i] : nullptr);
+        ple_pipeline[i].reset();
+        pending = std::move(next);
         taps.capture(i, hidden);
+        ops::schedule_layer(hidden, i);
         co_yield LayerEvent{LayerEvent::Phase::end};
     }
     auto raw = taps.finish((verify || want_raw) ? hidden : Tensor{});
@@ -268,9 +352,12 @@ StepSequence<std::vector<Decoded>> Batch::forward(std::vector<BatchState*> batch
         if (verify)
             decoded.logits = ops::slice(logits, 1, rows.offsets[row], rows.offsets[row + 1]);
         result.push_back(std::move(decoded));
-        requests[row]->finish_forward(rows.full[row], 1, ids[row].size(1));
-        requests[row]->cache_pos += ids[row].size(1);
+        if (trees.empty()) {
+            requests[row]->finish_forward(rows.full[row], 1, ids[row].size(1));
+            requests[row]->cache_pos += ids[row].size(1);
+        }
     }
+    guard.published = true;
     co_yield std::move(result);
 }
 
@@ -286,16 +373,27 @@ Tensor Batch::decode(std::span<const BatchRow> rows, Tensor ids, const Tensor& h
         host.push_back(ops::slice(host_all, 0, row, row + 1));
     }
     auto positions = prepare(model_, requests, chunks);
+    for (std::size_t i = 0; i < model_.layers.size(); ++i) if (model_.layers[i]->ple)
+        for (std::size_t row = 0; row < requests.size(); ++row)
+            model_.layers[i]->ple->prefetch_tokens(requests[row]->layers[i]->ple, host[row]);
     auto hidden = model_.repeat_hidden(model_.embed_tokens(ids), model_.metadata.hc_mult);
     const auto* draft = model_.predictor();
     const bool want_raw = std::ranges::any_of(rows, [](const auto& row) { return row.eligible && row.raw_output; });
     TargetTaps taps(want_raw && draft ? draft->target_layers() : std::span<const std::int64_t>{},
         model_.metadata.hc_mult, model_.device);
+    std::optional<ops::Residual::Result> pending;
     for (std::size_t i = 0; i < model_.layers.size(); ++i) {
         const auto& weights = *model_.layers[i];
         const bool project = batch_attention_projections_ && (weights.gdn || !model_.device.is_cuda());
-        hidden = layer(weights, requests, i, chunks, host, positions, std::move(hidden), true, project);
+        std::optional<ops::Residual::Result> next;
+        if (!profiling::active() && i + 1 < model_.layers.size() &&
+            !taps.contains(i) && !model_.layers[i + 1]->ple &&
+            model_.layers[i + 1]->attention_gr.can_chain(pending ? pending->residual : hidden)) next.emplace();
+        hidden = layer(weights, requests, i, chunks, host, positions, std::move(hidden), true, project,
+            nullptr, pending ? &*pending : nullptr, next ? &*next : nullptr);
+        pending = std::move(next);
         taps.capture(i, hidden);
+        ops::schedule_layer(hidden, i);
     }
     const auto raw = taps.finish(hidden);
     std::int64_t index = 0;

@@ -112,6 +112,12 @@ bool routed_graph_requirements(std::span<const Tensor> gate_up, const Tensor& do
 } // namespace tyloi::cuda
 
 namespace tyloi::ops {
+
+std::shared_ptr<const FusedMoe> Ffn::prepare_moe(std::span<const Tensor>, const Tensor&,
+        const Tensor&, std::int64_t, const MoeRouting&, std::span<const Tensor>,
+        const Tensor&, const Tensor&, const ExpertSpec&) {
+    return {};
+}
 namespace {
 
 using DenseTensor = ::tyloi::DenseTensor;

@@ -15,6 +15,8 @@ public:
     bool supports_mtp() const noexcept override { return true; }
     bool supports_target_taps() const noexcept override { return true; }
     bool supports_decode_raw() const noexcept override { return true; }
+    bool supports_tree_verification(BatchState&, std::int64_t) const noexcept override;
+    BatchGrowth step_growth(std::span<const BatchGrowthRow>, const ForwardOptions&) const override;
     bool supports_packed() const override { return true; }
     std::size_t prefill_row_bytes() const override;
     bool supports_prefill_workspace_loan() const override;
@@ -31,7 +33,7 @@ protected:
     Model& model_;
 private:
     StepSequence<std::vector<Decoded>> forward(std::vector<BatchState*>,
-        std::vector<Tensor>, bool verify);
+        std::vector<Tensor>, bool verify, std::vector<VerificationRow> trees = {});
     bool batch_attention_projections_;
 };
 } // namespace tyloi::models::qwen4

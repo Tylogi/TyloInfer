@@ -264,7 +264,7 @@ struct MlxExpertSegmentCache::Impl {
     bool evict_one(const std::unordered_set<std::uint64_t>& protected_keys, bool prefer_reused = false) {
         if (prefer_reused && !prefill_priority_active) {
             for (auto remaining = entries.keys().size(); remaining; --remaining) {
-                const auto* candidate = entries.oldest(protected_keys);
+                const auto* candidate = entries.oldest_unless([&](auto key) { return protected_keys.contains(key); });
                 if (!candidate) break;
                 const auto key = *candidate;
                 auto* entry = entries.find(key);
@@ -277,7 +277,7 @@ struct MlxExpertSegmentCache::Impl {
             if (protected_keys.contains(*it)) continue;
             erase(*it); return true;
         }
-        if (const auto* key = entries.oldest(protected_keys)) {
+        if (const auto* key = entries.oldest_unless([&](auto key) { return protected_keys.contains(key); })) {
             erase(*key); return true;
         }
         return false;
@@ -548,7 +548,7 @@ void MlxExpertSegmentCache::preload() {
     for (std::size_t index = 0; index < impl_->layers.size(); ++index) {
         std::vector<std::int32_t> experts(impl_->layers[index].source.experts);
         std::iota(experts.begin(), experts.end(), 0);
-        impl_->prepare(index, experts, 0, [] {});
+        impl_->prepare(index, experts, 0, false, [] {});
     }
 }
 void MlxExpertSegmentCache::set_prefill_next_rows(std::size_t layer, std::size_t rows) {

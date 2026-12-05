@@ -3,6 +3,7 @@
 #include "engine/models/source/gguf.h"
 #include "engine/models/source/legacy_names.h"
 #include "engine/weights/prepare/gguf.h"
+#include "engine/weights/source/mapped.h"
 
 #include "components/ggml/include/ggml.h"
 #include "nlohmann/json.hpp"
@@ -511,6 +512,14 @@ std::optional<TensorFileRange> GgufSource::tensor_file_range(std::string_view na
     const auto it = impl_->records.find(std::string(name));
     if (it == impl_->records.end()) return std::nullopt;
     return it->second.file_range();
+}
+GgufSource::TensorReader GgufSource::mapped_tensor_reader(std::string_view name) const {
+    const auto range = tensor_file_range(name);
+    return range ? tyloi::mapped_reader(range->path, range->offset, range->nbytes) : TensorReader{};
+}
+GgufSource::TensorBatchReader GgufSource::mapped_tensor_batch_reader(std::string_view name) const {
+    const auto range = tensor_file_range(name);
+    return range ? tyloi::mapped_batch_reader(range->path, range->offset, range->nbytes) : TensorBatchReader{};
 }
 FileReadStats GgufSource::file_read_stats() const noexcept {
     FileReadStats result;

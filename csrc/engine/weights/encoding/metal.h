@@ -6,7 +6,7 @@
 #include <string>
 #include <vector>
 
-namespace tyloi::metal { class MlxLinear; class MlxEmbedding; }
+namespace tyloi::metal { class MlxLinear; class MlxEmbedding; struct PreparedProjectionGroup; }
 namespace tyloi::source { class Source; }
 
 namespace tyloi::encoding {
@@ -19,7 +19,16 @@ public:
         std::vector<std::int64_t> shape);
 
     const metal::MlxLinear& linear() const noexcept { return *linear_; }
-    const metal::MlxEmbedding& embedding() const noexcept { return *embedding_; }
+    const metal::MlxEmbedding& embedding() const {
+        if (!embedding_) throw std::invalid_argument("Metal projection format does not support row lookup");
+        return *embedding_;
+    }
+    const std::shared_ptr<const metal::PreparedProjectionGroup>& projection_group() const noexcept { return group_; }
+    std::shared_ptr<MetalTensor> with_projection_group(std::shared_ptr<const metal::PreparedProjectionGroup> group) const {
+        auto result = std::make_shared<MetalTensor>(linear_, embedding_, shape_);
+        result->group_ = std::move(group);
+        return result;
+    }
     bool defined() const noexcept override { return bool(linear_); }
     std::int64_t dim() const noexcept override { return shape_.size(); }
     std::int64_t numel() const override;
@@ -39,10 +48,11 @@ public:
 private:
     std::shared_ptr<const metal::MlxLinear> linear_;
     std::shared_ptr<const metal::MlxEmbedding> embedding_;
+    std::shared_ptr<const metal::PreparedProjectionGroup> group_;
     std::vector<std::int64_t> shape_;
     Device device_{DeviceType::metal};
 };
 
-Tensor load_metal_encoded(const source::Source& source, const std::string& name);
+Tensor load_metal_encoded(const source::Source& source, const std::string& name, bool native_projection = true);
 
 } // namespace tyloi::encoding

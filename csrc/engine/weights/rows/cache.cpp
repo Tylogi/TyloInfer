@@ -1,5 +1,7 @@
 #include "engine/weights/rows/cache.h"
+#if TYLOINFER_HAS_CUDA
 #include "engine/backends/cuda/native/tensor/tensor.h"
+#endif
 
 #include <cstring>
 #include <iterator>
@@ -18,12 +20,16 @@ constexpr std::size_t kCacheBytes = 8u << 20;
 struct Image {
     std::vector<std::byte> bytes;
     Image(const std::byte* source, std::size_t size) : bytes(source, source + size) {
+#if TYLOINFER_HAS_CUDA
         cuda::charge_tensor_host_bytes(bytes.capacity());
+#endif
     }
     ~Image() {
         const auto size = bytes.capacity();
         { std::vector<std::byte> released; bytes.swap(released); }
+#if TYLOINFER_HAS_CUDA
         cuda::tensor_host_bytes.fetch_sub(size);
+#endif
     }
 };
 } // namespace

@@ -59,6 +59,14 @@
 #include <limits>
 
 namespace tyloi::ops {
+
+Tensor Ffn::prepare_router(const Tensor& weights) { return weights; }
+Tensor Ffn::router(const Tensor& input,const Tensor& weights) {
+    auto value=cast(input,kFloat32);
+    return weights.is_encoded()?ops::project(value,weights):matmul(value,transpose(weights,0,1));
+}
+void schedule_layer(const Tensor&, std::size_t) {}
+void schedule(const Tensor&) {}
 std::unique_ptr<::tyloi::Executor::Scope> dense_scope(::tyloi::Executor* executor, Device target) {
     if (!executor) return cuda::Executor::current().enter(cuda::FfnMode{});
     if (!target.is_cuda() || target.index < 0)
@@ -602,6 +610,9 @@ Tensor Ffn::dense(const Tensor& value_tensor, std::span<const Tensor> gate_up, c
     input(value);
     return owner(cuda::ops::mlp(value, gate_up, down, activation, swiglu_limit));
 }
+std::optional<Tensor> Ffn::normalized(const Tensor&, const Tensor&, double, double,
+        std::span<const Tensor>, const Tensor&, MlpActivation, double) { return std::nullopt; }
+
 Tensor Ffn::bf16(const Tensor& value, std::span<const Tensor> gate_up, const Tensor& down,
         MlpActivation activation, double swiglu_limit) {
     input(value);
@@ -910,6 +921,13 @@ void linear_replay(Tensor& convolution, Tensor& recurrent, const Tensor& qkv,
                                      conv, state, retained, transposed))
         throw std::invalid_argument("invalid linear-attention recorded replay");
 }
+
+bool linear_replay_prefix(Tensor&, Tensor&, const Tensor&, const Tensor&, const Tensor&, const Tensor&,
+        const Tensor&, const Tensor&, std::int64_t, std::int64_t, std::int64_t, std::int64_t,
+        double, std::int64_t, bool, bool) { return false; }
+
+void prepare_linear_kernels(const Tensor&, const Tensor&, const Tensor&, const Tensor&, const Tensor&,
+        std::int64_t, std::int64_t, std::int64_t, double, bool) {}
 
 Tensor materialize(const ScaledProjection& product) {
     return owner(cuda::gguf::gguf_prefill_materialize({

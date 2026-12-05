@@ -70,10 +70,10 @@ MlxGgufWeight MlxGgufWeight::load(const MfqContainer& model, const std::string& 
     }
     auto result = allocate_packed(record.dtype, std::move(shape), record.nbytes);
     result.configure_hadamard(model, name);
-    auto packed = tyloi::metal::array(result.bytes_);
+    auto packed = tyloi::metal::as_array(result.bytes_);
     model.read_range_into(name, 0, {reinterpret_cast<std::byte*>(packed.data<std::uint8_t>()), record.nbytes});
     if (native_projection && result.shape_.size() == 2 && supports_native(model, name)) {
-        auto prepared = mlx_native_gguf_pack(tyloi::metal::array(result.bytes_), result.format_, result.output_size(), result.input_size(), result.row_bytes_);
+        auto prepared = mlx_native_gguf_pack(tyloi::metal::as_array(result.bytes_), result.format_, result.output_size(), result.input_size(), result.row_bytes_);
         eval(std::vector<array>(prepared.planes.begin(), prepared.planes.end()));
         for (const auto& plane : prepared.planes) {
             tyloi::metal::AllocationScope::record(plane);
@@ -84,9 +84,9 @@ MlxGgufWeight MlxGgufWeight::load(const MfqContainer& model, const std::string& 
     }
     if (!result.native_ && gguf_staged_enabled() && result.expert_count() <= 512)
         MlxGgufStagedPrefill::prepare(result);
-    if (result.bytes_.nbytes()) tyloi::metal::AllocationScope::record(tyloi::metal::array(result.bytes_));
+    if (result.bytes_.nbytes()) tyloi::metal::AllocationScope::record(tyloi::metal::as_array(result.bytes_));
     if (result.planes_) for (const auto& plane : *result.planes_) {
-        tyloi::metal::AllocationScope::record(tyloi::metal::array(plane));
+        tyloi::metal::AllocationScope::record(tyloi::metal::as_array(plane));
         tyloi::weights::observe_weight(plane);
     }
     model.record_prepared(name);

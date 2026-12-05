@@ -53,22 +53,7 @@ StreamGuard::~StreamGuard() {
 void Stream::record(const std::vector<mlx::core::array>& values) {
     Submission submission;
     submission.outputs = values;
-    std::vector<mlx::core::array> worklist = values;
-    std::unordered_set<std::uintptr_t> visited;
-    std::set<mlx::core::Stream> streams;
-    for (const auto& value : values) {
-        auto backings = metal::backings(value);
-        submission.backings.insert(submission.backings.end(), backings.begin(), backings.end());
-    }
-    while (!worklist.empty()) {
-        auto node = std::move(worklist.back());
-        worklist.pop_back();
-        if (!visited.insert(node.id()).second) continue;
-        if (node.has_primitive()) streams.insert(node.primitive().stream());
-        const auto& inputs = node.inputs();
-        worklist.insert(worklist.end(), inputs.begin(), inputs.end());
-    }
-    submission.streams.assign(streams.begin(), streams.end());
+    submission.backings = metal::backings(std::span<const mlx::core::array>(values), &submission.streams);
     pending_.push_back(std::move(submission));
 }
 
@@ -109,13 +94,23 @@ void submit(std::vector<mlx::core::array> values) {
     std::lock_guard lock(active_stream->mutex_);
     active_stream->retire_ready();
     active_stream->record(values);
-    mlx::core::async_eval(std::move(values));
+    // Retain already scheduled roots without inserting another completion task.
+    std::unordered_set<std::uintptr_t> unique;
+    std::erase_if(values, [&](const auto& value) {
+        return value.status() != mlx::core::array::Status::unscheduled || !unique.insert(value.id()).second;
+    });
+    if (!values.empty()) mlx::core::async_eval(std::move(values));
 }
 
 void wait(Stream& stream) {
     std::lock_guard lock(stream.mutex_);
     mlx::core::synchronize(stream.get());
     stream.retire_ready();
+}
+
+void submit_write(std::vector<mlx::core::array> values) {
+    if (active_stream) submit(std::move(values));
+    else mlx::core::async_eval(std::move(values));
 }
 
 void drain(Stream& stream) {

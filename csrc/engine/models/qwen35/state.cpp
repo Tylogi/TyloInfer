@@ -77,7 +77,7 @@ void validate_linear_snapshot(const Layout& model_layer, const LinearLayout& lay
                              bool allow_host = false) {
     const auto on_device = [&](const Tensor& tensor) {
         return on_layer_device(tensor, model_layer) ||
-            (allow_host && model_layer.device.is_cuda() && tensor.device().is_cpu());
+            (allow_host && !model_layer.device.is_cpu() && tensor.device().is_cpu());
     };
     const auto width = 2 * layer.key_heads * layer.key_dim +
                        layer.value_heads * layer.value_dim;
@@ -581,7 +581,7 @@ TextSessionState State::capture_session(const std::vector<std::int64_t>& tokens,
                       "Qwen paged KV cache has no owning pool");
         const auto [key, value] = paged_kv_->read(pages_, paged_layer++, cache_pos);
         KvSnapshot saved{key, value, cache_pos, false};
-        if (host && key.device().is_cuda()) {
+        if (host && !key.device().is_cpu()) {
             saved.destination = key.device();
             saved.k = tyloi::ops::copy(key, Device(kCPU));
             saved.v = tyloi::ops::copy(value, Device(kCPU));
@@ -726,7 +726,7 @@ public:
         std::vector<std::pair<Device, std::size_t>> staging;
         const auto add_kv = [&](const KvSnapshot& kv) {
             if (!target_.pool) add_kv_restore_growth(result, kv);
-            else if (kv.target_device().is_cuda() && kv.k.device().is_cpu()) {
+            else if (!kv.target_device().is_cpu() && kv.k.device().is_cpu()) {
                 const auto bytes = session_tensor_bytes(kv.k) + session_tensor_bytes(kv.v);
                 const auto device = kv.target_device();
                 auto item = std::find_if(staging.begin(), staging.end(), [device](const auto& value) {

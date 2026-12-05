@@ -848,7 +848,7 @@ MlxDeepseekV4PoolState::snapshot() const {
         const std::optional<array>& value)
         -> std::optional<array> {
         return value
-            ? std::optional<array>(mlx::core::array(tyloi::metal::array(
+            ? std::optional<array>(mlx::core::array(tyloi::metal::as_array(
                 tyloi::metal::ops::clone(tyloi::metal::tensor(*value)))))
             : std::nullopt;
     };
@@ -863,9 +863,9 @@ MlxDeepseekV4PoolState::snapshot() const {
         // Retaining the fixed-capacity pool here would pin one context-sized
         // allocation per historical session snapshot after reset_cache().
         mlx::core::array(0.0f),
-        mlx::core::array(tyloi::metal::array(
+        mlx::core::array(tyloi::metal::as_array(
             tyloi::metal::ops::clone(tyloi::metal::tensor(state_kv_)))),
-        mlx::core::array(tyloi::metal::array(
+        mlx::core::array(tyloi::metal::as_array(
             tyloi::metal::ops::clone(tyloi::metal::tensor(state_gate_)))),
         copy_optional(prev_kv_),
         copy_optional(prev_gate_));
@@ -875,7 +875,7 @@ MlxDeepseekV4PoolState::snapshot() const {
         const auto& visible_pool = pool_prefix_backup_
             ? *pool_prefix_backup_
             : pool_prefix(*this);
-        result.pool_prefix_backup_ = mlx::core::array(tyloi::metal::array(
+        result.pool_prefix_backup_ = mlx::core::array(tyloi::metal::as_array(
             tyloi::metal::ops::clone(tyloi::metal::tensor(visible_pool))));
     }
     return result;
@@ -1248,7 +1248,7 @@ struct MlxDeepseekV4LayerSpeculation {
 MlxDeepseekV4LayerState
 MlxDeepseekV4LayerState::snapshot() const {
     MlxDeepseekV4LayerState result(
-        mlx::core::array(tyloi::metal::array(
+        mlx::core::array(tyloi::metal::as_array(
             tyloi::metal::ops::clone(tyloi::metal::tensor(local_)))),
         main_
             ? std::optional<MlxDeepseekV4PoolState>(

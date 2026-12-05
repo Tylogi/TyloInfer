@@ -1,4 +1,5 @@
 #include "engine/generation/mtp/generation.h"
+#include "engine/ops/tree.h"
 #include "engine/generation/mtp/policy.h"
 #include "engine/generation/mtp/sampling.h"
 #include "engine/generation/mtp/state.h"
@@ -90,7 +91,7 @@ namespace {
 template<class T>
 std::optional<T> drive_draft(StepSequence<T> job, int64_t depth, bool& initialized,
         std::span<models::MtpState* const> predictors, Executor& predictor_execution, weights::Cache& weights, Budget& budget,
-        Device device, models::MtpStepMode mode = models::MtpStepMode::full) {
+        Device device, models::MtpStepMode mode = models::MtpStepMode::full, std::span<const int> depths = {}) {
     auto scope = ops::dense_scope(&predictor_execution, device);
     Capture capture(predictor_execution, weights, budget, device);
     std::optional<T> result;
@@ -110,6 +111,27 @@ std::optional<T> drive_draft(StepSequence<T> job, int64_t depth, bool& initializ
                     if (!output || output.device() != device || output.scalar_type() != kInt64 ||
                         output.dim() != 2 || output.size(0) != 1 || output.size(1) != depth + 1)
                         throw std::logic_error("incomplete MTP verification window");
+                } else if constexpr (std::is_same_v<T, std::vector<models::MtpDraft>>) {
+                    if (step.value->size() != predictors.size() || depths.size() != predictors.size())
+                        throw std::logic_error("greedy draft batch returned the wrong row count");
+                    outputs.clear();
+                    for (std::size_t i = 0; i < step.value->size(); ++i) {
+                        const auto& output = step.value->at(i).ids;
+                        if (!output || output.device() != device || output.scalar_type() != kInt64 ||
+                            output.dim() != 2 || output.size(0) != 1 || output.size(1) != depths[i] + 1)
+                            throw std::logic_error("incomplete batched MTP verification window");
+                        outputs.push_back(output);
+                    }
+                } else if constexpr (std::is_same_v<T, std::vector<models::MtpTree>>) {
+                    if (step.value->size() != predictors.size() || depths.size() != predictors.size())
+                        throw std::logic_error("tree draft batch returned the wrong row count");
+                    outputs.clear();
+                    for (std::size_t i = 0; i < step.value->size(); ++i) {
+                        const auto& tree = step.value->at(i);
+                        (void)ops::tree_depths(tree.parents, 16, depths[i] + 1);
+                        if (tree.tokens.size() != tree.parents.size() || tree.reach.size() != tree.parents.size())
+                            throw std::logic_error("incomplete MTP tree proposal");
+                    }
                 } else if constexpr (std::is_same_v<T, models::MtpStep>) {
                     outputs = {step.value->sample_hidden, step.value->chain_hidden, step.value->sample_logits,
                         step.value->sample_compact};
@@ -153,7 +175,10 @@ std::optional<T> drive_draft(StepSequence<T> job, int64_t depth, bool& initializ
         }
         if (admitted && !result) throw std::logic_error("MTP draft graph ended without a result");
         if (result) {
-            for (auto* predictor : predictors) predictor_execution.submit(predictor->storage());
+            for (auto* predictor : predictors) {
+                auto storage = predictor->storage();
+                outputs.insert(outputs.end(), storage.begin(), storage.end());
+            }
             predictor_execution.submit(outputs);
         }
         capture.finish();
@@ -195,6 +220,61 @@ models::MtpDraft mtp::run_greedy_draft(const models::CausalModel& target, const 
         depth, initialized, predictors, execution, weights, budget, device);
     if (!result) return {};
     result->initialized |= initialized;
+    return std::move(*result);
+}
+
+std::vector<models::MtpDraft> mtp::run_greedy_draft_batch(const models::CausalModel& target,
+        const models::Mtp& model, std::span<const models::MtpGreedyRow> rows,
+        const models::ForwardOptions& options, Executor& execution, weights::Cache& weights,
+        Budget& budget, Device device) {
+    if (rows.empty()) return {};
+    std::vector<models::MtpState*> predictors;
+    std::vector<int> depths;
+    for (const auto& row : rows) {
+        if (!row.state || !row.state->belongs_to(model) || row.depth < 1 ||
+            row.depth > model.maximum_draft_depth() || row.anchor < 0 ||
+            std::find(predictors.begin(), predictors.end(), row.state) != predictors.end())
+            throw std::invalid_argument("invalid greedy predictor batch row");
+        predictors.push_back(row.state); depths.push_back(row.depth);
+    }
+    std::vector<std::pair<Device, std::size_t>> growth;
+    for (const auto& row : rows) if (row.context)
+        for (const auto& [placement, bytes] : model.target_context_growth(*row.state, row.state->position(), row.context.size(1))) {
+            auto found = std::find_if(growth.begin(), growth.end(), [&](const auto& value) { return value.first == placement; });
+            if (found == growth.end()) growth.emplace_back(placement, bytes);
+            else found->second = prefill_budget_add(found->second, bytes);
+        }
+    if (!growth.empty()) budget.reserve(growth);
+    bool initialized = false;
+    auto result = drive_draft(model.greedy_draft_batch(target, rows, options), 0, initialized,
+        predictors, execution, weights, budget, device, models::MtpStepMode::full, depths);
+    if (!result) return {};
+    for (auto& row : *result) row.initialized |= initialized;
+    return std::move(*result);
+}
+
+std::vector<models::MtpTree> mtp::run_greedy_tree_batch(const models::CausalModel& target,
+        const models::Mtp& model, std::span<const models::MtpGreedyRow> rows,
+        std::span<const models::MtpTreeInput> inputs, const models::ForwardOptions& options,
+        Executor& execution, weights::Cache& weights, Budget& budget, Device device) {
+    if (rows.size() != inputs.size()) throw std::invalid_argument("tree proposal input count differs");
+    if (rows.empty()) return {};
+    std::vector<models::MtpState*> predictors;
+    std::vector<int> depths;
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        const auto& row = rows[i];
+        if (!row.state || !row.state->belongs_to(model) || row.context || row.depth < 1 ||
+                row.depth > model.maximum_draft_depth() || row.depth != inputs[i].depth ||
+                inputs[i].rows < 1 || inputs[i].rows > 16 ||
+                std::find(predictors.begin(), predictors.end(), row.state) != predictors.end())
+            throw std::invalid_argument("invalid greedy tree draft row");
+        predictors.push_back(row.state); depths.push_back(row.depth);
+    }
+    bool initialized = false;
+    auto result = drive_draft(model.greedy_tree_batch(target, rows, inputs, options), 0, initialized,
+        predictors, execution, weights, budget, device, models::MtpStepMode::full, depths);
+    if (!result) return {};
+    for (auto& tree : *result) tree.initialized |= initialized;
     return std::move(*result);
 }
 

@@ -141,6 +141,8 @@ struct LayerLoader : tyloi::weights::Loader {
         f.router = weight(root + ".router.weight");
         f.shared_gate = weight(root + ".shared_expert.router.weight");
         f.shared.gate_up() = {weight(root + ".shared_expert.gate.weight"), weight(root + ".shared_expert.up.weight")};
+        if (placement.target.is_metal())
+            f.shared.gate_up() = weights::pack_projections(std::move(f.shared.gate_up()), true, false);
         f.shared.down() = weight(root + ".shared_expert.down.weight");
         f.routing = c.routing();
         f.top_k = c.topk;
@@ -152,6 +154,7 @@ struct LayerLoader : tyloi::weights::Loader {
             f.down && f.down.dim() == 3 && f.down.size(0) == c.experts &&
             f.down.size(1) == c.hidden && f.down.size(2) == c.moe_width))
             throw std::runtime_error("Qwen4 shared and routed expert projections are incomplete");
+        prepare_moe(f);
         return f;
     }
     std::vector<int64_t> integers(const std::string &name) const {
@@ -362,11 +365,11 @@ std::optional<Predictor> Predictor::load_if_present(const tyloi::weights::Loader
     if (main.dedicated_predictor_embeddings)
         throw std::runtime_error("Qwen4 dedicated predictor embeddings are not supported");
     result.config = main;
-    const auto ids = result.device.is_cuda() ? predictor_vocabulary(loader, main) : Tensor{};
+    const auto ids = predictor_vocabulary(loader, main);
     if (options.defer_predictor_weights) {
         auto bytes = predictor_weight_bytes(loader, main);
         if (ids && ids.scalar_type() == kInt32)
-            bytes = add_predictor_bytes(bytes, ids.dense().nbytes());
+            bytes = add_predictor_bytes(bytes, ids.nbytes());
         auto eager = options;
         eager.defer_predictor_weights = false;
         result.defer_weights({{result.device, bytes}}, [weights, eager, factory](tyloi::models::Mtp& value,
@@ -454,6 +457,8 @@ void load(Model& model, const tyloi::weights::Loader& tensors, LayerPlacementCon
     if (model.graph.has_component("vision") && dense_cpu_layer_count > 0)
         throw std::runtime_error("CUDA grid-Vision currently requires GPU-resident text layers");
     model.device = tensors.placement.target;
+    model.activation_type = model.device.is_metal() && tensors.source.metadata().contains("gguf_metadata")
+        ? kBFloat16 : kFloat16;
     constexpr auto embedding = "model.token_embedding.weight";
     constexpr auto output = "model.output.weight";
     const bool independent = !model.tie_word_embeddings() && tensors.has(output);

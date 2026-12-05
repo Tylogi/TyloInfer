@@ -102,8 +102,9 @@ CMake、Ninja、SQLite3/cURL/OpenSSL 开发库。脚本不清空或重建环境�
 
 准备流程构建 `tyloinfer-server`，将其放到 `Resources/tyloinfer-server/tyloinfer-server`；
 保留 `mlx.metallib`、预编译 `mfq-metal`，以及 `Frameworks` 中的 `libmlx`、`libjaccl`、
-AVFoundation bridge。`mfq-decode-metal` 只作为构建这些资源的辅助目标，不再作为产品
-externalBin；服务的 Frameworks rpath 按新位置设置为 `@executable_path/../../Frameworks`。
+AVFoundation bridge。辅助资源通过公共 `tyloi-engine` 和 `mfq-avfoundation-video` 目标构建；
+默认构建不再依赖旧 `mfq-decode-metal` 运行时。服务的 Frameworks rpath
+按新位置设置为 `@executable_path/../../Frameworks`。
 已存在的固定资源目录会被保护并提示手动处理。
 
 `--prepare-only` 不生成 DMG，也不宣称完整 dylib 闭包、Metal 推理、签名和安装更新

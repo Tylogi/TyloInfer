@@ -135,7 +135,7 @@ mlx::core::array mlx_attention_relative_bias(const mlx::core::array& table, cons
     const auto rows = std::size_t(table.shape(0)) * table.shape(2) * count;
     if (!rows || rows > std::numeric_limits<int>::max() / key_positions.size())
         throw std::invalid_argument("relative attention bias grid is too large");
-    static const auto kernel = cached_metal_kernel("tyloinfer_relative_attention_bias_with_sink",
+    static const auto kernel = tyloi::metal::custom_kernel("tyloinfer_relative_attention_bias_with_sink",
         {"table", "sinks", "positions", "params"}, {"bias"}, R"METAL(
         const uint i = thread_position_in_grid.x;
         const uint keys = uint(positions_shape[0]);

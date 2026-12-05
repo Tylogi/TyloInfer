@@ -64,6 +64,7 @@ public:
     State& operator=(State&&) = delete;
     ~State() override;
     bool belongs_to(const Model& model) const noexcept { return &model_ == &model; }
+    std::string session_cache_key() const override;
 
     void preallocate() override {}
     std::vector<std::pair<tyloi::Device, std::size_t>> preallocate_growth() const override { return {}; }
@@ -71,7 +72,11 @@ public:
     void reset(std::int64_t batch, bool retain_batch_storage);
     void release_graphs() override;
     std::int64_t position() const noexcept override { return cache_pos; }
-    bool speculating() const noexcept override { return speculative_start >= 0; }
+    bool speculating() const noexcept override { return speculative_start >= 0 || tree_pending(); }
+    bool tree_pending() const noexcept override { return !tree_parents.empty(); }
+    void resolve_tree(int node) override;
+    bool supports_tree(std::int64_t rows) const noexcept;
+    std::vector<std::pair<Device, std::size_t>> tree_growth(std::int64_t rows) const;
     std::int64_t confirmed_prefix() const noexcept override { return speculative_confirmed; }
     tyloi::engine::Metrics metrics() const override;
     void advance(std::int64_t tokens) noexcept override { cache_pos += tokens; }
@@ -110,6 +115,7 @@ public:
     std::int64_t decode_position_delta = 0;
     std::int64_t batch = 0;
     std::int64_t speculative_start = -1;
+    std::vector<int> tree_parents;
     std::int64_t speculative_confirmed = 0;
     bool speculative_suffix_forward = false;
     bool speculative_suffix_journal = false;

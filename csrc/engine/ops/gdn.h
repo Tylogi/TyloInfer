@@ -117,7 +117,29 @@ public:
     Tensor forward_chunk(State&, const Tensor&, bool cache, std::vector<Tensor> projections = {},
         bool project_output = true, Tensor checkpoint_conv = {}, Tensor checkpoint_state = {},
         bool* snapshot_written = nullptr) const;
+    struct RequestRow {
+        State* state;
+        Tensor input;
+        std::vector<Tensor> projections;
+        std::int64_t confirmed = 0, position = -1;
+    };
+    /** Execute independent request states with shared projections and recurrence weights. */
+    std::vector<Tensor> forward_batch(std::span<const RequestRow>, bool project_output = true) const;
+    struct TreeRow {
+        State* state;
+        Tensor input;
+        std::vector<Tensor> projections;
+        std::span<const int> parents;
+    };
+    bool supports_tree() const noexcept;
+    /** Verify independent trees without changing their committed recurrent states. */
+    std::vector<Tensor> forward_tree_batch(std::span<const TreeRow>, bool project_output = true,
+        std::span<const Tensor> packed_projections = {}, Tensor* packed_output = nullptr) const;
+    /** Commit the root-to-node path, or discard the transaction with node -1. */
+    void resolve_tree(State&, int node) const;
 private:
+    Tensor forward_sequence(State&, const Tensor&, std::int64_t confirmed, std::int64_t position,
+        std::vector<Tensor> projections, bool project_output) const;
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

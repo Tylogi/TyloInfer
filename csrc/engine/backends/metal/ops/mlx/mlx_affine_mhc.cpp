@@ -128,8 +128,8 @@ std::optional<std::vector<array>> MlxAffineWeight::gated_residual(const array& n
     const int splits = rows == 1 && width_ >= 4096 &&
         width_ / streams % group_size_ == 0 && width_ / streams % inject.group_size_ == 0 ? streams : 1;
     auto source = reshape(normalized, {rows, width_});
-    auto first = down_kernel()({source, tyloi::metal::array(values_), tyloi::metal::array(scales_), tyloi::metal::array(biases_),
-        tyloi::metal::array(inject.values_), tyloi::metal::array(inject.scales_), tyloi::metal::array(inject.biases_)},
+    auto first = down_kernel()({source, tyloi::metal::as_array(values_), tyloi::metal::as_array(scales_), tyloi::metal::as_array(biases_),
+        tyloi::metal::as_array(inject.values_), tyloi::metal::as_array(inject.scales_), tyloi::metal::as_array(inject.biases_)},
         {{rows, splits, output_size() + streams}}, {float32},
         {((output_size() + (injection ? streams : 0) + 3) / 4) * 128, splits, rows}, {128, 1, 1},
         {{"T", dtype}, {"WIDTH", width_}, {"LOW", output_size()}, {"HC", streams},
@@ -137,8 +137,8 @@ std::optional<std::vector<array>> MlxAffineWeight::gated_residual(const array& n
          {"HAS_INJECT", int(injection != nullptr)}, {"SPLITS", splits}}, std::nullopt, false, {});
     auto shape = normalized.shape(); shape.back() /= streams;
     auto gate_shape = normalized.shape(); gate_shape.back() = streams;
-    auto mixed = mix_kernel()({first[0], tyloi::metal::array(up.values_), tyloi::metal::array(up.scales_),
-        tyloi::metal::array(up.biases_), source}, {shape, gate_shape}, {dtype, dtype},
+    auto mixed = mix_kernel()({first[0], tyloi::metal::as_array(up.values_), tyloi::metal::as_array(up.scales_),
+        tyloi::metal::as_array(up.biases_), source}, {shape, gate_shape}, {dtype, dtype},
         {((width_ / streams + 15) / 16) * 128, rows, 1}, {128, 1, 1},
         {{"T", dtype}, {"Q", up.bits_}, {"GS", up.group_size_}, {"LOW", output_size()},
          {"HIDDEN", width_ / streams}, {"HC", streams}, {"SPLITS", splits},

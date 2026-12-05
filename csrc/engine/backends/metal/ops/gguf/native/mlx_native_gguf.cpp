@@ -543,6 +543,17 @@ bool mlx_native_gguf_supported(int type, int rows, int width) noexcept {
 }
 
 
+std::optional<std::size_t> mlx_native_gguf_packed_bytes(int type, int rows, int width) noexcept {
+    if (!mlx_native_gguf_supported(type, rows, width)) return std::nullopt;
+    const auto padded = (std::size_t(rows) + QUANT_TILE_ROWS - 1) / QUANT_TILE_ROWS * QUANT_TILE_ROWS;
+    for (const auto& f : kQuantFormats) if (f.ggml_type == std::uint32_t(type)) {
+        const auto groups = padded * std::size_t(width) / 32;
+        const auto bytes = groups * (f.plane0_bytes + f.plane1_bytes) + groups / f.meta_groups * f.meta_bytes;
+        if (bytes <= INT_MAX) return bytes;
+    }
+    return std::nullopt;
+}
+
 MlxNativeGgufWeight mlx_native_gguf_pack(const array& packed, int type, int rows, int width, int row_bytes) {
     std::uint32_t format = GGUF_FMT_COUNT;
     for (std::uint32_t i = 0; i < GGUF_FMT_COUNT; ++i) if (kQuantFormats[i].ggml_type == std::uint32_t(type)) format = i;

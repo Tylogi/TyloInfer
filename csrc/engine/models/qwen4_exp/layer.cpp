@@ -17,7 +17,7 @@ Layer::RoutingInput Layer::prepare_routing(const Tensor& input, const Moe& weigh
 }
 
 Tensor feed_forward(const Layer& layer, const Tensor& input, std::int64_t projection_rows,
-                    std::int64_t prefill_offset, std::int64_t prefill_rows) {
+                    std::int64_t prefill_offset, std::int64_t prefill_rows, ops::MoeExecution execution) {
     const auto& ffn = layer.ffn;
     if (const auto* dense = std::get_if<Mlp>(&ffn)) return mlp(*dense, input);
     const auto& weights = std::get<Moe>(ffn);
@@ -26,6 +26,9 @@ Tensor feed_forward(const Layer& layer, const Tensor& input, std::int64_t projec
         throw std::invalid_argument("invalid Qwen4 FFN input");
     std::vector<std::int64_t> shape;
     for (std::int64_t axis = 0; axis < input.dim(); ++axis) shape.push_back(input.size(axis));
+    if (weights.fused)
+        if (auto output = weights.fused->forward(ops::reshape(input, {-1, input.size(-1)}), execution))
+            return ops::reshape(*output, shape);
     auto [source, logits] = layer.prepare_routing(input, weights, projection_rows);
     auto selected = ops::topk(logits, weights.top_k, weights.routing);
     tyloi::weights::ExpertBatch batch(weights.gate_up, weights.down, selected.ids,
@@ -42,7 +45,8 @@ Tensor forward(const Layer& weights, LayerState& request,
                     Tensor x, const Tensor& ids,
                     const Tensor& positions, const Tensor& full_positions,
                     int64_t confirmed, const Tensor& host_ids,
-                    std::int64_t prefill_offset, std::int64_t prefill_rows) {
+                    std::int64_t prefill_offset, std::int64_t prefill_rows,
+                    const ops::Residual::Result* previous, ops::Residual::Result* deferred) {
     request.retained_prefix = confirmed > 0 && ids.size(1) <= 8;
     const auto device = weights.device;
     if (weights.ple) {
@@ -55,7 +59,8 @@ Tensor forward(const Layer& weights, LayerState& request,
     tyloi::ops::Residual::Result attention_mix;
     {
         ::tyloi::ops::ProfileRange range("prefill.gr_attention", device);
-        attention_mix = weights.attention_gr.pre(x);
+        attention_mix = previous ? weights.attention_gr.pre_after(x, previous->residual, previous->gate)
+            : weights.attention_gr.pre(x);
         range.finish();
     }
     Tensor attention_output;
@@ -77,9 +82,11 @@ Tensor forward(const Layer& weights, LayerState& request,
     Tensor ffn_output;
     {
         ::tyloi::ops::ProfileRange range("prefill.ffn", device);
-        ffn_output = feed_forward(weights, ffn_mix.mixed, 0, prefill_offset, prefill_rows);
+        ffn_output = feed_forward(weights, ffn_mix.mixed, 0, prefill_offset, prefill_rows,
+            {confirmed > 0, false});
         range.finish();
     }
+    if (deferred) { *deferred = std::move(ffn_mix); return ffn_output; }
     ::tyloi::ops::ProfileRange range("prefill.gr_ffn_post", device);
     auto output = weights.ffn_gr.post(ffn_output, ffn_mix.residual, ffn_mix.gate);
     range.finish();

@@ -57,7 +57,7 @@ public:
     int input_size() const noexcept { return width_; }
     int output_size() const noexcept { return values_.size(-2); }
     int expert_count() const noexcept { return values_.dim() == 3 ? values_.size(0) : 1; }
-    mlx::core::Dtype activation_dtype() const noexcept { return tyloi::metal::array(scales_).dtype(); }
+    mlx::core::Dtype activation_dtype() const noexcept { return tyloi::metal::as_array(scales_).dtype(); }
     std::size_t packed_nbytes() const noexcept;
 private:
     MlxAffineWeight(mlx::core::array values, mlx::core::array scales, mlx::core::array biases,

@@ -2129,7 +2129,7 @@ public:
     }
     void snapshot(MlxQwen4LayerCacheSnapshot& state) const {
         if (!convolution_state_ || rollback_) throw std::runtime_error("PLE checkpoint is not committed");
-        state.ple_convolution = mlx::core::array(tyloi::metal::array(
+        state.ple_convolution = mlx::core::array(tyloi::metal::as_array(
             tyloi::metal::ops::clone(tyloi::metal::tensor(*convolution_state_))));
         state.ple_convolution->eval();
         state.ple_context = embedding_.context();
@@ -2144,7 +2144,7 @@ public:
             state.ple_convolution->dtype() != mlx::core::float32)
             throw std::runtime_error("PLE checkpoint topology mismatch");
         reset(state.batch);
-        convolution_state_ = mlx::core::array(tyloi::metal::array(
+        convolution_state_ = mlx::core::array(tyloi::metal::as_array(
             tyloi::metal::ops::clone(tyloi::metal::tensor(*state.ple_convolution))));
         convolution_state_->eval();
         embedding_.restore_context(state.ple_context);
@@ -2782,9 +2782,9 @@ public:
         MlxQwen4LayerCacheSnapshot state;
         state.position = position_;
         state.batch = batch_;
-        state.convolution = mlx::core::array(tyloi::metal::array(
+        state.convolution = mlx::core::array(tyloi::metal::as_array(
             tyloi::metal::ops::clone(tyloi::metal::tensor(*convolution_state_))));
-        state.recurrent = mlx::core::array(tyloi::metal::array(
+        state.recurrent = mlx::core::array(tyloi::metal::as_array(
             tyloi::metal::ops::clone(tyloi::metal::tensor(*recurrent_state_))));
         mlx::core::eval(*state.convolution, *state.recurrent);
         return state;
@@ -2801,9 +2801,9 @@ public:
                 static_cast<int>(config_.linear_value_head_dim)} ||
             state.convolution->dtype() != mlx::core::float32 || state.recurrent->dtype() != mlx::core::float32)
             throw std::runtime_error("GDN checkpoint topology mismatch");
-        convolution_state_ = mlx::core::array(tyloi::metal::array(
+        convolution_state_ = mlx::core::array(tyloi::metal::as_array(
             tyloi::metal::ops::clone(tyloi::metal::tensor(*state.convolution))));
-        recurrent_state_ = mlx::core::array(tyloi::metal::array(
+        recurrent_state_ = mlx::core::array(tyloi::metal::as_array(
             tyloi::metal::ops::clone(tyloi::metal::tensor(*state.recurrent))));
         mlx::core::eval(*convolution_state_, *recurrent_state_);
         batch_ = state.batch;
@@ -3644,7 +3644,7 @@ public:
         if (index_position() != position)
             throw std::runtime_error("QSA history caches diverged");
         append_index_keys(raw_key, positions_full);
-        return mlx::core::depends({cache_->key_storage()}, {cache_->value_storage(), *index_tail_, tyloi::metal::array(pooled_index_cache_.view())}).at(0);
+        return mlx::core::depends({cache_->key_storage()}, {cache_->value_storage(), *index_tail_, tyloi::metal::as_array(pooled_index_cache_.view())}).at(0);
     }
 
     MlxQwen4LayerCacheSnapshot snapshot(bool detached) const override {
@@ -3655,7 +3655,7 @@ public:
         state.batch = batch_;
         state.index_start = index_tail_start_;
         state.index_ratio = static_cast<int>(config_.indexer_compress_ratio);
-        state.index_keys = detached ? mlx::core::array(tyloi::metal::array(
+        state.index_keys = detached ? mlx::core::array(tyloi::metal::as_array(
             tyloi::metal::ops::clone(tyloi::metal::tensor(*index_tail_)))) : *index_tail_;
         if (offloaded_kv_) {
             state.offloaded_kv = offloaded_kv_->snapshot();
@@ -3663,8 +3663,8 @@ public:
         } else {
             state.kv = cache_->snapshot(detached);
             if (pooled_index_cache_.position() > 0)
-                state.pooled_keys = detached ? mlx::core::array(tyloi::metal::array(
-                    tyloi::metal::ops::clone(pooled_index_cache_.view()))) : tyloi::metal::array(pooled_index_cache_.view());
+                state.pooled_keys = detached ? mlx::core::array(tyloi::metal::as_array(
+                    tyloi::metal::ops::clone(pooled_index_cache_.view()))) : tyloi::metal::as_array(pooled_index_cache_.view());
         }
         if (state.index_keys) state.index_keys->eval();
         if (state.pooled_keys) state.pooled_keys->eval();
@@ -3690,7 +3690,7 @@ public:
             (pooled && !state.pooled_keys && !state.offloaded_pooled_keys))
             throw std::runtime_error("QSA checkpoint topology mismatch");
         reset(state.batch);
-        index_tail_ = mlx::core::array(tyloi::metal::array(
+        index_tail_ = mlx::core::array(tyloi::metal::as_array(
             tyloi::metal::ops::clone(tyloi::metal::tensor(*state.index_keys))));
         index_tail_start_ = state.index_start;
         index_position_ = state.position;
@@ -3977,7 +3977,7 @@ public:
         }
         const int ratio = static_cast<int>(config_.indexer_compress_ratio);
         const auto pooled_keys = [&]() -> array {
-            return use_cache ? tyloi::metal::array(pooled_index_cache_.view()) : pool_index_keys(
+            return use_cache ? tyloi::metal::as_array(pooled_index_cache_.view()) : pool_index_keys(
                 raw_key, positions_full, 0, tokens / ratio);
         };
         if (auto* lora = MlxMtpLora::current(); lora && lora->collecting()) {
@@ -4068,7 +4068,7 @@ public:
                 : sparse;
         }();
         if (use_cache) attended = offloaded_kv_ ? mlx::core::depends({attended}, {*index_tail_}).at(0)
-            : mlx::core::depends({attended}, {*index_tail_, tyloi::metal::array(pooled_index_cache_.view())}).at(0);
+            : mlx::core::depends({attended}, {*index_tail_, tyloi::metal::as_array(pooled_index_cache_.view())}).at(0);
         const Shape gate_shape{batch, tokens, static_cast<int>(config_.num_attention_heads), static_cast<int>(config_.head_dim)};
         auto output_input = qwen4_qsa_output_gate(mlx::core::reshape(attended, gate_shape),
             mlx::core::reshape(output_gate, gate_shape), hidden.dtype());
@@ -4165,7 +4165,7 @@ private:
             else append_pooled(pooled);
         }
         const int keep = std::max(index_tail_start_, std::max(0, end - MlxQwen4CausalLm::maximum_verification_rows) / ratio * ratio);
-        index_tail_ = mlx::core::array(tyloi::metal::array(
+        index_tail_ = mlx::core::array(tyloi::metal::as_array(
             tyloi::metal::ops::clone(tyloi::metal::tensor(mlx::core::slice(
                 raw, Shape{0, keep - index_tail_start_, 0},
                 Shape{keys.shape(0), raw.shape(1), keys.shape(2)})))));
@@ -4177,7 +4177,7 @@ private:
         if (position < index_tail_start_ || position > index_position_)
             throw std::runtime_error("QSA rollback exceeds the uncommitted index tail");
         if (position == 0) index_tail_.reset();
-        else index_tail_ = mlx::core::array(tyloi::metal::array(
+        else index_tail_ = mlx::core::array(tyloi::metal::as_array(
             tyloi::metal::ops::clone(tyloi::metal::tensor(mlx::core::slice(
                 *index_tail_, Shape{0, 0, 0},
                 Shape{batch_, position - index_tail_start_, static_cast<int>(config_.indexer_head_dim)})))));
@@ -4877,7 +4877,7 @@ public:
             }
             if (position < state.index_start)
                 throw std::runtime_error("MTP checkpoint exceeds the uncommitted index tail");
-            state.index_keys = mlx::core::array(tyloi::metal::array(
+            state.index_keys = mlx::core::array(tyloi::metal::as_array(
                 tyloi::metal::ops::clone(tyloi::metal::tensor(mlx::core::slice(
                     *state.index_keys, Shape{0, 0, 0},
                     Shape{state.batch, position - state.index_start, state.index_keys->shape(2)})))));

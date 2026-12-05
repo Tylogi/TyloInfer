@@ -62,7 +62,8 @@ Tensor Predictor::logits(Tensor hidden) const {
     ::tyloi::ops::ProfileRange range("model.lm_head", hidden.device());
     if (draft_output) {
         auto subset = ops::project(hidden, draft_output);
-        auto shape = subset.dense().sizes().vec();
+        std::vector<std::int64_t> shape;
+        for (std::int64_t i = 0; i < subset.dim(); ++i) shape.push_back(subset.size(i));
         shape.back() = config.vocab;
         auto logits = ops::empty(shape, subset.options());
         ops::fill(logits, -std::numeric_limits<float>::infinity());

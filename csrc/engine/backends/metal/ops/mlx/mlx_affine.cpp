@@ -58,15 +58,15 @@ std::optional<MlxAffineWeight> MlxAffineWeight::join_rows(const MlxAffineWeight&
     if (first.bits_ != second.bits_ || first.group_size_ != second.group_size_ || first.width_ != second.width_ ||
         first.activation_dtype() != second.activation_dtype() || first.values_.dim() != second.values_.dim() ||
         first.expert_count() != second.expert_count()) return std::nullopt;
-    return from_arrays(concatenate({tyloi::metal::array(first.values_), tyloi::metal::array(second.values_)}, -2),
-        concatenate({tyloi::metal::array(first.scales_), tyloi::metal::array(second.scales_)}, -2), concatenate({tyloi::metal::array(first.biases_), tyloi::metal::array(second.biases_)}, -2),
+    return from_arrays(concatenate({tyloi::metal::as_array(first.values_), tyloi::metal::as_array(second.values_)}, -2),
+        concatenate({tyloi::metal::as_array(first.scales_), tyloi::metal::as_array(second.scales_)}, -2), concatenate({tyloi::metal::as_array(first.biases_), tyloi::metal::as_array(second.biases_)}, -2),
         first.bits_, first.group_size_);
 }
 void MlxAffineWeight::prepare_native() {
     if (native_ || activation_dtype() != bfloat16 ||
         (values_.dim() == 3 && output_size() % 64) ||
         !mlx_native_affine_supported(bits_, group_size_, output_size(), width_)) return;
-    auto weight = mlx_native_affine_pack(tyloi::metal::array(values_), tyloi::metal::array(scales_), tyloi::metal::array(biases_), bits_, group_size_);
+    auto weight = mlx_native_affine_pack(tyloi::metal::as_array(values_), tyloi::metal::as_array(scales_), tyloi::metal::as_array(biases_), bits_, group_size_);
     eval(std::vector<array>(weight.planes.begin(), weight.planes.end()));
     for (const auto& plane : weight.planes) {
         tyloi::metal::AllocationScope::record(plane);
@@ -86,12 +86,12 @@ array MlxAffineWeight::matmul(const array& input) const {
     if (values_.dim() != 2) throw std::invalid_argument("MLX expert matrix requires routed projection");
     if (native_ && input.ndim() >= 2 && input.size() > std::size_t(width_))
         return mlx_native_gguf_project(std::span(native_.get(), 1), input)[0];
-    auto result = quantized_matmul(astype(input, activation_dtype()), tyloi::metal::array(values_), tyloi::metal::array(scales_), tyloi::metal::array(biases_),
+    auto result = quantized_matmul(astype(input, activation_dtype()), tyloi::metal::as_array(values_), tyloi::metal::as_array(scales_), tyloi::metal::as_array(biases_),
         true, group_size_, bits_, "affine");
     return result.dtype() == input.dtype() ? result : astype(result, input.dtype());
 }
 array MlxAffineWeight::dequantize(Dtype dtype) const {
-    return mlx::core::dequantize(tyloi::metal::array(values_), tyloi::metal::array(scales_), tyloi::metal::array(biases_), group_size_, bits_, "affine", std::nullopt, dtype);
+    return mlx::core::dequantize(tyloi::metal::as_array(values_), tyloi::metal::as_array(scales_), tyloi::metal::as_array(biases_), group_size_, bits_, "affine", std::nullopt, dtype);
 }
 array MlxAffineWeight::embedding(const array& ids, Dtype dtype) const {
     if (values_.dim() != 2) throw std::invalid_argument("MLX embedding requires a matrix");
@@ -99,7 +99,7 @@ array MlxAffineWeight::embedding(const array& ids, Dtype dtype) const {
     if (!ids.size()) return zeros(shape, dtype);
     auto index = astype(ids, int32);
     auto safe = clip(index, array(0, int32), array(output_size() - 1, int32));
-    auto packed = take(tyloi::metal::array(values_), safe, 0), scales = take(tyloi::metal::array(scales_), safe, 0), biases = take(tyloi::metal::array(biases_), safe, 0);
+    auto packed = take(tyloi::metal::as_array(values_), safe, 0), scales = take(tyloi::metal::as_array(scales_), safe, 0), biases = take(tyloi::metal::as_array(biases_), safe, 0);
     auto result = mlx::core::dequantize(packed, scales, biases, group_size_, bits_, "affine", std::nullopt, dtype);
     return where(expand_dims(logical_and(index >= 0, index < output_size()), -1), result, zeros(shape, dtype));
 }
@@ -164,7 +164,7 @@ array MlxAffineWeight::routed_matmul(const array& input, const MlxAffineRoutePla
         if (shared_input) x = take(x, floor_divide(*plan.order_, array(plan.routes_, uint32)), 0);
         else if (!input_in_route_order) x = take(x, *plan.order_, 0);
     } else x = reshape(x, {plan.tokens_, shared_input ? 1 : plan.routes_, 1, width_});
-    auto result = gather_qmm(x, tyloi::metal::array(values_), tyloi::metal::array(scales_), tyloi::metal::array(biases_), std::nullopt, plan.ids_,
+    auto result = gather_qmm(x, tyloi::metal::as_array(values_), tyloi::metal::as_array(scales_), tyloi::metal::as_array(biases_), std::nullopt, plan.ids_,
         true, group_size_, bits_, "affine", std::nullopt, plan.order_.has_value());
     result = astype(result, input.dtype());
     return reshape(result, plan.order_ ? Shape{plan.tokens_ * plan.routes_, 1, output_size()} : shape);

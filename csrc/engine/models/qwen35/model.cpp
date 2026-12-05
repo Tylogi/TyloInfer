@@ -9,7 +9,7 @@ namespace tyloi::models::qwen35 {
 
 tyloi::models::Info Model::info() const {
     auto result = tyloi::models::model_info(metadata);
-    result.decision_readout = device.is_cuda();
+    result.decision_readout = device.is_cuda() || device.is_metal();
     if (layer_stream) {
         result.streamed_weights = true;
         result.decode_graph = false;
@@ -104,7 +104,7 @@ tyloi::StepSequence<tyloi::models::Prepared> Model::prepare(
     auto shaped = tyloi::ops::reshape(hidden, {batch, tokens, metadata.hidden_size});
     return tyloi::ops::measure("model.output_norm", shaped.device(), [&] {
         return tyloi::ops::rms_norm(shaped, output_norm, metadata.rms_norm_eps,
-                                    metadata.norm_weight_offset);
+            metadata.norm_weight_offset, device.is_metal() ? shaped.scalar_type() : kFloat32);
     });
 }
 

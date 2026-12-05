@@ -189,7 +189,8 @@ LinearOutput LinearAttention::run_projected(const Tensor& input, LinearView stat
             output_projection);
         if (output) {
             if (captured)
-                *captured = {{}, {}, qkv, {}, {}, B, T, false, output->updates, std::move(output->next_recurrent)};
+                *captured = {{}, {}, qkv, std::move(output->gate), std::move(output->beta), B, T, false,
+                             output->updates, std::move(output->next_recurrent)};
             return {input, ops::reshape(output->output, {B, T, output_projection ? H : vsz}), {}};
         }
     }
@@ -261,6 +262,13 @@ void LinearAttention::replay(LinearView state, const LinearInputs& inputs,
                            retained_tokens, state.transposed);
         return;
     }
+    const auto qk = inputs.split ? inputs.qk : ops::slice(inputs.qkv, -1, 0, 2 * key_heads * key_dim);
+    const auto values = inputs.split ? inputs.value : ops::slice(inputs.qkv, -1,
+        2 * key_heads * key_dim, inputs.qkv.size(-1));
+    if (ops::linear_replay_prefix(state.convolution, state.recurrent, qk, values,
+            inputs.gate, inputs.beta, conv_weight, conv_bias, key_heads, value_heads,
+            key_dim, value_dim, rms_norm_eps, retained_tokens, state.transposed, tiled_v_heads))
+        return;
     auto first = ops::slice(inputs.split ? inputs.qk : inputs.qkv, 1, 0, retained_tokens);
     auto value = inputs.split ? ops::slice(inputs.value, 1, 0, retained_tokens) : Tensor{};
     auto qkv = ops::linear_conv(state.convolution, first, value, conv_weight, conv_bias,

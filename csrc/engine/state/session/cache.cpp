@@ -330,7 +330,7 @@ std::map<int, std::size_t> SessionCache::device_hot_bytes() const {
     std::map<std::pair<int, std::uintptr_t>, std::size_t> allocations;
     const auto tensor = [&](const ::tyloi::Tensor& value) {
         for (const auto& storage : value.backings()) {
-            if (!storage->device.is_cuda()) continue;
+            if (storage->device.is_cpu()) continue;
             const void* identity = storage->owner ? storage->owner.get() : storage->base;
             if (!identity) continue;
             auto& bytes = allocations[{storage->device.index, reinterpret_cast<std::uintptr_t>(identity)}];

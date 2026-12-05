@@ -57,7 +57,8 @@ bool exact(const SessionBlockPayload& payload, bool predictor) {
 
 SessionBlockPayload encode_block(const TextSessionState& state, std::size_t block_size, std::size_t index) {
     const auto* snapshot = std::get_if<Snapshot>(&state.payload);
-    if (!snapshot || snapshot->layers.empty() || snapshot->layers.size() > 4096 || !snapshot->device.is_cuda() ||
+    if (!snapshot || snapshot->layers.empty() || snapshot->layers.size() > 4096 ||
+            (!snapshot->device.is_cuda() && !snapshot->device.is_metal()) ||
             state.cache_pos <= 0 || state.cache_pos > UINT32_MAX || state.tokens.size() != std::size_t(state.cache_pos) ||
             !block_size || index > (state.tokens.size() - 1) / block_size || !state.input_key.empty() ||
             snapshot->engram_context.size() > 65536)
@@ -88,7 +89,11 @@ SessionBlockPayload encode_block(const TextSessionState& state, std::size_t bloc
         } else writer.tensor(ops::slice(layer.kv, 1, start, end), device);
         if (group) {
             const auto first = start / group, last = end / group;
-            if (last > first) writer.tensor(ops::slice(layer.records, 1, first, last), device);
+            if (last > first) {
+                if (!valid_rows(layer.records, device.is_metal() ? kFloat16 : kInt16, state.cache_pos / group))
+                    throw CudaSessionStateError("invalid latent attention index layout");
+                writer.tensor(ops::slice(layer.records, 1, first, last), device);
+            }
             if (terminal) {
                 writer.tensor(layer.pending_values, device);
                 writer.tensor(layer.pending_logits, device);
@@ -156,7 +161,11 @@ TextSessionState decode_session(const std::vector<SessionBlockPayload>& payloads
                 if (ring && !terminal) reader.skip_tensor();
                 else {
                     auto kv = reader.tensor().first;
-                    if (!snapshot.device.is_cuda()) snapshot.device = reader.tensor_device();
+                    const auto target = reader.tensor_device();
+                    if ((!target.is_cuda() && !target.is_metal()) ||
+                            ((snapshot.device.is_cuda() || snapshot.device.is_metal()) && snapshot.device != target))
+                        throw CudaSessionStateError("inconsistent latent attention checkpoint device");
+                    snapshot.device = target;
                     if (!valid_rows(kv, bits ? kInt32 : kFloat16, ring ? capacity : header.count))
                         throw CudaSessionStateError("invalid latent attention KV page");
                     if (ring) layer.kv = std::move(kv);
@@ -167,7 +176,8 @@ TextSessionState decode_session(const std::vector<SessionBlockPayload>& payloads
                 const auto count = end / group - start / group;
                 if (count) {
                     auto records = reader.tensor().first;
-                    if (!valid_rows(records, kInt16, count))
+                    if (reader.tensor_device() != snapshot.device ||
+                            !valid_rows(records, snapshot.device.is_metal() ? kFloat16 : kInt16, count))
                         throw CudaSessionStateError("invalid latent attention index page");
                     parts.index.push_back(std::move(records));
                 }
@@ -204,6 +214,7 @@ TextSessionState decode_session(const std::vector<SessionBlockPayload>& payloads
                     auto& draft = state.mtp.emplace();
                     draft.cache_pos = state.cache_pos;
                     draft.last_target_hidden = reader.tensor().first;
+                    draft.last_target_hidden_destination = reader.tensor_device();
                     draft.bytes = draft.last_target_hidden.nbytes();
                     state.bytes += draft.bytes;
                 } else reader.skip_tensor();

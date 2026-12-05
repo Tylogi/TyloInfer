@@ -57,6 +57,8 @@ private:
 void eval(mlx::core::array& value);
 void eval(std::vector<mlx::core::array> values);
 void submit(std::vector<mlx::core::array> values);
+// Writes through temporary views must survive the view's destruction.
+void submit_write(std::vector<mlx::core::array> values);
 void wait(Stream& stream);
 void drain(Stream& stream);
 

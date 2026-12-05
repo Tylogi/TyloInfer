@@ -208,7 +208,7 @@ void test_hybrid_checkpoint_pages(bool recurrent, bool predictor = false) {
     }
 }
 
-void test_latent_checkpoint_pages() {
+void test_latent_checkpoint_pages(bool metal) {
     using namespace tyloi;
     using models::SessionOps;
     const auto cpu = TensorOptions{}.device(kCPU);
@@ -217,19 +217,20 @@ void test_latent_checkpoint_pages() {
     state.cache_pos = static_cast<std::int64_t>(state.tokens.size());
     state.decode_position_delta = 2;
     auto& snapshot = state.payload.emplace<models::hy4_flash::Snapshot>();
-    snapshot.device = Device{kCUDA, 0};
+    snapshot.device = Device{metal ? DeviceType::metal : DeviceType::cuda, 0};
     snapshot.engram_context = {19, 23};
     snapshot.layers.resize(2);
     auto& indexed = snapshot.layers[0];
     indexed.kv_capacity = 10;
-    indexed.kv_bits = 4;
-    indexed.kv = ops::zeros({1, 10, 1}, cpu.dtype(kInt32));
+    indexed.kv_bits = metal ? 0 : 4;
+    indexed.kv = ops::zeros({1, 10, 1}, cpu.dtype(metal ? kFloat16 : kInt32));
     indexed.index_capacity = 8;
     indexed.index_group_size = 4;
-    indexed.records = ops::zeros({1, 2, 1}, cpu.dtype(kInt16));
-    indexed.kv.dense().data_ptr<std::int32_t>()[7] = 321;
-    indexed.records.dense().data_ptr<std::int16_t>()[0] = 37;
-    indexed.records.dense().data_ptr<std::int16_t>()[1] = 41;
+    indexed.records = ops::zeros({1, 2, 1}, cpu.dtype(metal ? kFloat16 : kInt16));
+    if (metal) reinterpret_cast<std::uint16_t*>(indexed.kv.dense().data_ptr())[7] = 0x3c00;
+    else indexed.kv.dense().data_ptr<std::int32_t>()[7] = 321;
+    reinterpret_cast<std::int16_t*>(indexed.records.dense().data_ptr())[0] = 37;
+    reinterpret_cast<std::int16_t*>(indexed.records.dense().data_ptr())[1] = 41;
     indexed.pending_values = ops::zeros({1, 4, 1}, cpu.dtype(kFloat32));
     indexed.pending_logits = ops::clone(indexed.pending_values);
     indexed.pending_values.dense().data_ptr<float>()[0] = 5;
@@ -255,13 +256,15 @@ void test_latent_checkpoint_pages() {
     const auto& loaded = std::get<models::hy4_flash::Snapshot>(decoded.payload);
     const auto& layer = loaded.layers[0];
     require(loaded.engram_context == snapshot.engram_context && decoded.decode_position_delta == 2 &&
-        layer.kv_bits == 4 && layer.kv.size(1) == 10 && layer.kv.dense().data_ptr<std::int32_t>()[7] == 321 &&
+        loaded.device == snapshot.device && layer.kv_bits == indexed.kv_bits && layer.kv.size(1) == 10 &&
+        (metal ? reinterpret_cast<const std::uint16_t*>(layer.kv.dense().data_ptr())[7] == 0x3c00
+               : layer.kv.dense().data_ptr<std::int32_t>()[7] == 321) &&
         layer.index_group_size == 4 && layer.index_capacity == 8 && layer.records.size(1) == 2 &&
-        layer.records.dense().data_ptr<std::int16_t>()[0] == 37 && layer.records.dense().data_ptr<std::int16_t>()[1] == 41 &&
+        reinterpret_cast<const std::int16_t*>(layer.records.dense().data_ptr())[0] == 37 && reinterpret_cast<const std::int16_t*>(layer.records.dense().data_ptr())[1] == 41 &&
         layer.pending_values.dense().data_ptr<float>()[0] == 5 &&
         layer.selection.dense().data_ptr<std::int32_t>()[0] == 3, "latent prefix state changed");
     require(loaded.layers[1].ring && loaded.layers[1].kv.size(1) == 4 && decoded.mtp &&
-        decoded.mtp->cache_pos == state.cache_pos &&
+        decoded.mtp->cache_pos == state.cache_pos && decoded.mtp->last_target_hidden_destination == snapshot.device &&
         decoded.mtp->last_target_hidden.dense().data_ptr<float>()[0] == 17, "latent ring or predictor state changed");
 }
 
@@ -414,7 +417,8 @@ int main() {
     test_hybrid_checkpoint_pages(false);
     test_hybrid_checkpoint_pages(true);
     test_hybrid_checkpoint_pages(true, true);
-    test_latent_checkpoint_pages();
+    test_latent_checkpoint_pages(false);
+    test_latent_checkpoint_pages(true);
     tyloi::engine::SessionSnapshotCache<State> cache({2, 2, 100});
     cache.store("a", {{1}, "", 10}, same_snapshot);
     cache.store("a", {{1, 2}, "", 20}, same_snapshot);

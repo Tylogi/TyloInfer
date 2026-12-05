@@ -49,7 +49,7 @@ cmake -S "${mfq_project_dir}/csrc" -B "${mfq_native_build_dir}" -G Ninja \
   -DTYLOINFER_BUILD_CUDA_ENGINE=OFF -DTYLOINFER_BUILD_HIP_RUNTIME=OFF \
   -DTYLOINFER_BUILD_METAL_RUNTIME=ON -DTYLOINFER_BUILD_PRECOMPILED_METAL=ON \
   -DTYLOINFER_MLX_ROOT="${mfq_mlx_root}" -DTYLOINFER_MLX_METALLIB_DEFAULT:STRING=
-cmake --build "${mfq_native_build_dir}" --target tyloinfer-server mfq-decode-metal \
+cmake --build "${mfq_native_build_dir}" --target tyloinfer-server tyloi-engine mfq-avfoundation-video \
   --parallel "${TYLOINFER_RELEASE_JOBS:-$(sysctl -n hw.ncpu)}"
 
 mfq_server_source="${mfq_native_build_dir}/server/tyloinfer-server"

@@ -14,6 +14,9 @@
 #include "engine/generation/batch/driver.h"
 #include "engine/generation/decode.h"
 #include "engine/generation/mtp/generation.h"
+#include "engine/generation/mtp/cohort_policy.h"
+#include "engine/generation/mtp/tree_policy.h"
+#include "engine/ops/tree.h"
 #include "engine/generation/mtp/sampling.h"
 #include "engine/generation/prefill/budget.h"
 #include "engine/generation/sampling.h"
@@ -61,6 +64,11 @@ struct BatchRow : BatchRequest {
     Tensor raw;
     models::Decoded verified;
     std::vector<std::int32_t> drafts;
+    std::optional<models::MtpTree> tree;
+    mtp::TreeLookup tree_lookup;
+    std::size_t lookup_tokens = 0, maximum_tree_width = 0;
+    std::vector<int> accepted_path;
+    int tree_depth = 0;
     std::vector<mtp::CompactDistribution> compact_proposals;
     std::vector<std::vector<float>> proposals;
     std::vector<std::int64_t> candidates;
@@ -235,6 +243,9 @@ public:
         result.emplace_back("continuous_batching_mtp_released_workspaces", mtp_released_workspaces_);
         result.emplace_back("continuous_batching_mtp_draft_batches",draft_batches_);
         result.emplace_back("continuous_batching_mtp_draft_rows",draft_rows_);
+        result.emplace_back("continuous_batching_mtp_tree_batches", tree_batches_);
+        result.emplace_back("continuous_batching_mtp_linear_tree_batches", linear_tree_batches_);
+        result.emplace_back("continuous_batching_mtp_tree_branch_rows", tree_branch_rows_);
         return result;
     }
     void suspend_decode() {
@@ -927,7 +938,8 @@ private:
     void rollback(const std::shared_ptr<Request>& request, bool retain_state = true) {
         if (retain_state && request->state) {
             auto* target=request->state->target();
-            if (target && target->speculating()) target->rollback_speculative(0);
+            if (target && target->tree_pending()) target->resolve_tree(-1);
+            else if (target && target->speculating()) target->rollback_speculative(0);
         }
         if (request->unresolved) {
             request->unresolved=false;
@@ -978,7 +990,7 @@ private:
         request->predictor_history.clear();
         request->predictor_history_ids.clear();
     }
-    void keep_block_context(const std::shared_ptr<Request>& request, const Tensor& committed) {
+    models::MtpContextRow block_context(const std::shared_ptr<Request>& request, const Tensor& committed) {
         auto& state = predictor(request);
         const auto position = request->state->position();
         const auto window = mtp_->target_context_window();
@@ -987,12 +999,47 @@ private:
         if (rows <= 0 || (from != state.position() && (!window || rows < window)))
             throw std::logic_error("batch block predictor requires a contiguous suffix or a complete window");
         auto hidden = ops::slice(committed, 1, committed.size(1) - rows, committed.size(1));
-        budget_->reserve(mtp_->target_context_growth(state, from, rows));
+        return {&state, std::move(hidden), from};
+    }
+    void keep_block_context(const std::shared_ptr<Request>& request, const Tensor& committed) {
+        const auto row = block_context(request, committed);
+        auto& state = *row.state;
+        const auto position = request->state->position();
+        budget_->reserve(mtp_->target_context_growth(state, row.start, row.hidden.size(1)));
         auto scope = ops::dense_scope(predictor_execution_, device_);
-        if (!state.position()) mtp_->seed_target_context(state, hidden, position);
-        else mtp_->append_target_context(state, hidden, from);
+        if (!state.position()) mtp_->seed_target_context(state, row.hidden, position);
+        else mtp_->append_target_context(state, row.hidden, row.start);
         if (state.position() != position) throw std::logic_error("batch block predictor boundary mismatch");
         predictor_execution_->submit(state.storage());
+    }
+    bool keep_block_context_batch(std::span<const std::shared_ptr<Request>> requests) {
+        if (!mtp_->blockwise_drafting() || !mtp_->batches_target_context() ||
+                std::ranges::count_if(requests, [](const auto& row) { return row->speculative; }) < 2)
+            return false;
+        const auto started = mtp::DepthPolicy::Clock::now();
+        std::vector<models::MtpContextRow> rows;
+        models::BatchGrowth growth;
+        for (const auto& request : requests) if (request->speculative) {
+            auto row = block_context(request, ops::slice(request->verified.raw, 1, 0, request->accepted + 1));
+            if (!row.state->position()) throw std::logic_error("batched predictor context was not seeded");
+            merge_growth(growth, mtp_->target_context_growth(*row.state, row.start, row.hidden.size(1)));
+            rows.push_back(std::move(row));
+        }
+        budget_->reserve(growth);
+        auto scope = ops::dense_scope(predictor_execution_, device_);
+        mtp_->append_target_context_batch(rows);
+        std::vector<Tensor> storage;
+        for (const auto& request : requests) if (request->speculative) {
+            auto& state = predictor(request);
+            if (state.position() != request->state->position())
+                throw std::logic_error("batched predictor context boundary mismatch");
+            auto tensors = state.storage();
+            storage.insert(storage.end(), tensors.begin(), tensors.end());
+        }
+        predictor_execution_->submit(storage);
+        const auto elapsed = std::chrono::duration<double, std::milli>(mtp::DepthPolicy::Clock::now() - started).count();
+        for (const auto& request : requests) if (request->speculative) request->mtp_stats.rollback_ms += elapsed;
+        return true;
     }
     void prime_prompt(const std::shared_ptr<Request>& request, PrefillChunk chunk, const Tensor& raw) {
         if (!request->speculative) return;
@@ -1035,6 +1082,23 @@ private:
         return std::clamp<std::int64_t>(request.generation_limit - request.produced,
             1, std::int64_t(request.depth->maximum_depth()) + 1);
     }
+    bool tree_eligible(const std::vector<std::shared_ptr<Request>>& requests) const {
+        if (!mtp_ || !mtp_->queues_greedy_tree() || requests.empty() ||
+                !environment_enabled("TYLOINFER_METAL_DFLASH2_TREES", true)) return false;
+        const bool wide = requests.size() == 3 && mtp_->calibrated_tree_costs() &&
+            environment_enabled("TYLOINFER_METAL_DFLASH2_AUTO_TREE_ROWS", true) &&
+            std::ranges::all_of(requests, [](const auto& row) { return row->maximum_tree_width <= 3; });
+        return std::ranges::all_of(requests, [&](const auto& row) {
+            return row->speculative && row->sampler->greedy() && !row->counts && !row->token_constraint &&
+                batch_->supports_tree_verification(*row->state, wide ? 16 : row->depth->maximum_depth() + 1);
+        });
+    }
+    std::size_t verification_rows(const Request& request) const {
+        return request.tree ? request.tree->tokens.size() : request.drafts.size() + 1;
+    }
+    int draft_depth(const Request& request) const {
+        return request.tree ? request.tree_depth : int(request.drafts.size());
+    }
     void draft(const std::vector<std::shared_ptr<Request>>& requests, std::optional<int> cohort_depth) {
         struct Row {
             std::shared_ptr<Request> request;
@@ -1044,6 +1108,14 @@ private:
         };
         const bool blockwise = mtp_->blockwise_drafting();
         std::vector<Row> active;
+        const bool wide_three = tree_round_ && requests.size() == 3 && mtp_->calibrated_tree_costs() &&
+            environment_enabled("TYLOINFER_METAL_DFLASH2_AUTO_TREE_ROWS", true) &&
+            std::ranges::all_of(requests, [](const auto& row) { return row->maximum_tree_width <= 3; });
+        if (tree_round_) for (const auto& request : requests) {
+            request->maximum_tree_width = std::max(request->maximum_tree_width, requests.size());
+            request->tree = models::MtpTree{{request->pending_token}, {-1}, {1.0f}};
+            request->tree_depth = 0;
+        }
         for (const auto& request:requests) if (request->speculative) {
             request->started=mtp::DepthPolicy::Clock::now();
             auto& state = predictor(request);
@@ -1054,7 +1126,7 @@ private:
             request->predictor_token = request->pending_token;
             const auto remaining=std::min<std::int64_t>(request->generation_limit-request->produced-1,
                 max_context()-request->state->position()-1);
-            const auto limit = cohort_depth ? std::min(*cohort_depth, request->depth->maximum_depth())
+            const auto limit = tree_round_ ? request->depth->maximum_depth() : cohort_depth ? std::min(*cohort_depth, request->depth->maximum_depth())
                                             : request->depth->depth();
             const auto depth=std::max(0,int(std::min<std::int64_t>(limit,remaining)));
             if (!depth) continue;
@@ -1066,7 +1138,88 @@ private:
         }
         auto options=forward_;
         options.serial_experts=false;
-        if (active.size() == 1 && config_.cuda_graph && !mtp_->split_target_verification()) {
+        if (tree_round_) {
+            std::vector<models::MtpGreedyRow> rows;
+            std::vector<models::MtpTreeInput> inputs;
+            for (const auto& row : active) {
+                auto& request = *row.request;
+                if (request.lookup_tokens > request.history.size()) throw std::logic_error("tree lookup history shrank");
+                request.tree_lookup.append(std::span(request.history).subspan(request.lookup_tokens));
+                request.lookup_tokens = request.history.size();
+                rows.push_back({&predictor(row.request), row.hidden, request.pending_token, row.depth, {}});
+                inputs.push_back(request.tree_lookup.propose(row.depth, wide_three ? 16 : row.depth + 1));
+            }
+            auto trees = mtp::run_greedy_tree_batch(model_, *mtp_, rows, inputs, options,
+                *predictor_execution_, weights_, *budget_, device_);
+            if (trees.size() != active.size()) throw std::logic_error("tree predictor omitted a request");
+            const auto all_width = [&](std::size_t width) {
+                return std::ranges::all_of(requests, [width](const auto& row) { return row->maximum_tree_width == width; });
+            };
+            const bool calibrated = mtp_->calibrated_tree_costs();
+            tree_calibrated_ = all_width(3) && calibrated;
+            const bool four = all_width(4) && requests.size() >= 3 && calibrated;
+            const auto routing = weights_.routing();
+            tree_price_wide_ = requests.size() >= 5 && calibrated && !routing.storage_misses;
+            tree_adaptive_ = trees.size() == requests.size() &&
+                environment_enabled("TYLOINFER_METAL_DFLASH2_AUTO_TREE_ROWS", !all_width(2));
+            if (tree_adaptive_ && (!tree_calibrated_ || requests.size() == 3)) {
+                std::vector<double> weights;
+                const int limit = requests.front()->generation_limit;
+                if (tree_price_wide_ && all_width(8) && limit > 0 &&
+                        std::ranges::all_of(requests, [limit](const auto& row) { return row->generation_limit == limit; })) {
+                    double total = 0;
+                    for (const auto& row : requests) total += limit - row->produced;
+                    if (total > 0) for (const auto& row : requests)
+                        weights.push_back(std::clamp((limit - row->produced) * requests.size() / total, .75, 1.25));
+                }
+                tree_budget_.choose(trees, tree_calibrated_ || four, tree_price_wide_, weights);
+            }
+            for (std::size_t lane = 0; lane < active.size(); ++lane) {
+                auto& request = *active[lane].request;
+                auto& tree = trees[lane];
+                const auto depth = ops::tree_depths(tree.parents, 16, active[lane].depth + 1);
+                if (tree.tokens.empty() || tree.tokens.front() != request.pending_token ||
+                        std::ranges::any_of(tree.tokens, [&](auto token) { return token < 0 || token >= vocab_size(); }))
+                    throw std::logic_error("invalid tree predictor token");
+                request.tree_depth = *std::max_element(depth.begin(), depth.end());
+                request.drafts.assign(tree.tokens.begin() + 1, tree.tokens.end());
+                request.draft_initialized = tree.initialized;
+                request.tree = std::move(tree);
+            }
+            if (!active.empty()) { ++draft_batches_; draft_rows_ += active.size(); }
+            return;
+        }
+        if (!active.empty() && mtp_->queues_greedy_draft() && !mtp_->split_target_verification() &&
+                std::ranges::all_of(active, [](const auto& row) { return row.request->sampler->greedy() && !row.counts; })) {
+            std::vector<models::MtpGreedyRow> rows;
+            for (const auto& row : active)
+                rows.push_back({&predictor(row.request), row.hidden, row.request->pending_token, row.depth, {}});
+            auto queued = mtp::run_greedy_draft_batch(model_, *mtp_, rows, options,
+                *predictor_execution_, weights_, *budget_, device_);
+            if (!queued.empty()) {
+                if (queued.size() != active.size()) throw std::logic_error("invalid queued predictor batch size");
+                auto scope = ops::dense_scope(predictor_execution_, device_);
+                std::vector<Tensor> windows;
+                for (const auto& row : queued) windows.push_back(row.ids);
+                const auto ids = ops::read_integers(ops::cat(windows, 1));
+                std::size_t offset = 0;
+                for (std::size_t i = 0; i < active.size(); ++i) {
+                    auto& row = active[i];
+                    auto& request = *row.request;
+                    const auto window = std::span(ids).subspan(offset, std::size_t(row.depth) + 1);
+                    if (window.front() != request.pending_token || std::ranges::any_of(window.subspan(1),
+                            [&](auto token) { return token < 0 || token >= vocab_size(); }))
+                        throw std::logic_error("invalid queued predictor batch output");
+                    request.drafts.assign(window.begin() + 1, window.end());
+                    request.draft_initialized = queued[i].initialized;
+                    offset += window.size();
+                }
+                ++draft_batches_; draft_rows_ += active.size();
+                return;
+            }
+        }
+        if (active.size() == 1 && (config_.cuda_graph || mtp_->queues_greedy_draft()) &&
+                !mtp_->split_target_verification()) {
             auto& row = active.front();
             auto& request = *row.request;
             if (request.sampler->greedy() && !row.counts) {
@@ -1118,12 +1271,14 @@ private:
                 }
                 if (outputs.empty()) outputs = mtp_->batch_step(rows, options);
                 if (outputs.size() != rows.size()) throw std::logic_error("invalid batched predictor output count");
+                std::vector<Tensor> roots;
                 for (std::size_t i = 0; i < rows.size(); ++i) {
-                    predictor_execution_->submit(rows[i].state->storage());
+                    auto storage = rows[i].state->storage();
+                    roots.insert(roots.end(), storage.begin(), storage.end());
                     const auto& value = outputs[i];
-                    const std::array<Tensor, 3> roots{value.sample_hidden, value.chain_hidden, value.sample_logits};
-                    predictor_execution_->submit(roots);
+                    roots.insert(roots.end(), {value.sample_hidden, value.chain_hidden, value.sample_logits});
                 }
+                predictor_execution_->submit(roots);
             }
             Tensor logits;
             if (std::any_of(outputs.begin(),outputs.end(),[](const auto& value) { return !value.sample_logits; })) {
@@ -1209,7 +1364,7 @@ private:
                 if (!logits.empty() && (values.device() != logits.front().device() ||
                     values.scalar_type() != logits.front().scalar_type())) continue;
 
-                const auto rows = request.drafts.size() + 1;
+                const auto rows = verification_rows(request);
                 lanes.push_back(lane);
                 logits.push_back(ops::reshape(values, {static_cast<std::int64_t>(rows), vocab_size()}));
                 if (!greedy) parameters.insert(parameters.end(), rows, request.sampling);
@@ -1220,14 +1375,14 @@ private:
             if (greedy) {
                 const auto selected = ops::read_integers(ops::sample_greedy(packed));
                 for (const auto lane : lanes) {
-                    const auto count = requests[lane]->drafts.size() + 1;
+                    const auto count = verification_rows(*requests[lane]);
                     ranks[lane].greedy.assign(selected.begin() + offset, selected.begin() + offset + count);
                     offset += count;
                 }
             } else {
                 auto selected = mtp::compact_rows(packed, parameters);
                 for (const auto lane : lanes) {
-                    const auto count = requests[lane]->drafts.size() + 1;
+                    const auto count = verification_rows(*requests[lane]);
                     auto& target = ranks[lane].compact;
                     target.reserve(count);
                     for (std::size_t i = 0; i < count; ++i) target.push_back(std::move(selected[offset + i]));
@@ -1258,6 +1413,30 @@ private:
 
     void verify(const std::shared_ptr<Request>& request, VerificationRanks ranks) {
         auto& value=*request;
+        if (value.tree) {
+            const auto& tree = *value.tree;
+            auto selected = std::move(ranks.greedy);
+            if (selected.empty()) {
+                const auto values = ops::read_integers(ops::sample_greedy(
+                    ops::reshape(value.verified.logits, {int64_t(tree.tokens.size()), vocab_size()})));
+                selected.assign(values.begin(), values.end());
+            }
+            if (selected.size() != tree.tokens.size()) throw std::logic_error("tree verification rank count differs");
+            value.accepted_path = {0}; value.candidates.clear();
+            int node = 0;
+            for (;;) {
+                const int token = selected[node];
+                if (token < 0 || token >= vocab_size()) throw std::logic_error("invalid tree target prediction");
+                value.candidates.push_back(token);
+                int child = -1;
+                for (int next = node + 1; next < int(tree.tokens.size()); ++next)
+                    if (tree.parents[next] == node && tree.tokens[next] == token) { child = next; break; }
+                if (child < 0) break;
+                node = child; value.accepted_path.push_back(node);
+            }
+            value.accepted = value.accepted_path.size() - 1;
+            return;
+        }
         const auto count=value.drafts.size();
         auto logits=ops::reshape(value.verified.logits,{std::int64_t(count)+1,vocab_size()});
         auto counts=value.counts ? ops::clone(value.counts) : Tensor{};
@@ -1329,7 +1508,9 @@ private:
             request->row=std::int64_t(requests.size());
             requests.push_back(request);
         }
-        const auto cohort_depth = select_cohort_depth(requests);
+        tree_round_ = tree_eligible(requests);
+        if (tree_round_) mtp_cohort_.reset();
+        const auto cohort_depth = tree_round_ ? std::optional<int>{} : select_cohort_depth(requests);
         cohort_started_ = mtp::DepthPolicy::Clock::now();
         const auto draft_started = cohort_started_;
         draft(requests, cohort_depth);
@@ -1350,6 +1531,8 @@ private:
             }
         }
         if (!has_drafts && batch_->supports_decode_raw()) {
+            for (const auto& request : requests) request->tree.reset();
+            tree_round_ = false;
             const auto started = mtp::DepthPolicy::Clock::now();
             auto output = decode_plain(state, true);
             for (const auto& request : requests) if (request->speculative && !request->verified.raw)
@@ -1364,6 +1547,12 @@ private:
         cohort_depth_ = has_drafts ? cohort_depth.value_or(0) : 0;
         if (!has_drafts) prepare_mtp_weights();
         const bool restore_dense = prepare_dense_decode();
+        const bool linear_trees = !tree_round_ && !mtp_->blockwise_drafting() && device_.is_metal() &&
+            requests.size() >= 2 && requests.size() <= 4 && !weights_.routing().storage_misses &&
+            std::ranges::all_of(requests, [&](const auto& row) {
+                return row->speculative && !row->drafts.empty() &&
+                    batch_->supports_tree_verification(*row->state, row->drafts.size() + 1);
+            });
         std::vector<std::shared_ptr<Request>> grouped;
         if (batch_->prefers_uniform_verification()) {
             const auto width = [](const auto& a, const auto& b) { return a->drafts.size() < b->drafts.size(); };
@@ -1387,10 +1576,17 @@ private:
             states.push_back(request->state.get());
             std::vector<std::int64_t> window{request->pending_token};
             window.insert(window.end(),request->drafts.begin(),request->drafts.end());
+            if (request->tree) window = request->tree->tokens;
             verification.push_back({std::move(window), request->generation_limit-request->produced,
-                maximum_verification_width(*request)});
+                maximum_verification_width(*request), request->tree ? request->tree->parents : std::vector<int>{},
+                request->tree && mtp_->calibrated_tree_costs() ? int(request->maximum_tree_width) : 0});
+            if (linear_trees) {
+                for (int node = 0; node < int(verification.back().tokens.size()); ++node)
+                    verification.back().parents.push_back(node - 1);
+                verification.back().tuned_width = int(requests.size());
+            }
             ids.push_back(ops::reshape(ops::tensor(verification.back().tokens, Device(kCPU)), {1, -1}));
-            spans.push_back({request->state.get(), ids.back().size(1), &ids.back(), request->drafts.empty() ? 0 : 1});
+            spans.push_back({request->state.get(), ids.back().size(1), &ids.back(), request->drafts.empty() ? 0 : 1, !verification.back().parents.empty()});
             request->route_offset=tokens;
             tokens+=ids.back().size(1);
         }
@@ -1405,7 +1601,6 @@ private:
         auto timer=executor_.timer();
         auto outputs=run_prefill(std::move(states),std::move(ids),verification, nullptr, &verification_workspace_);
         if (outputs.size()!=requests.size()) throw std::logic_error("invalid MTP target output count");
-        timer->stop();
         for (std::size_t i = 0; i < target_requests.size(); ++i) {
             auto& request = *target_requests[i];
             request.verified = std::move(outputs[i]);
@@ -1415,9 +1610,22 @@ private:
         auto ranks = rank_verification(requests);
         for (std::size_t i = 0; i < requests.size(); ++i)
             verify(requests[i], std::move(ranks[i]));
+        timer->stop();
         const auto elapsed = timer->elapsed_ms();
         for (const auto& request : requests)
             if (request->speculative) request->mtp_stats.target_ms += elapsed;
+        if (linear_trees) ++linear_tree_batches_;
+        if (tree_round_) {
+            ++tree_batches_;
+            for (const auto& request : requests) {
+                std::array<bool, 16> seen{};
+                for (const int parent : std::span(request->tree->parents).subspan(1)) {
+                    tree_branch_rows_ += seen[parent]; seen[parent] = true;
+                }
+            }
+            if (tree_adaptive_ && !tree_calibrated_) tree_budget_.observe(int(requests.size()), int(tokens),
+                std::chrono::duration<double, std::milli>(mtp::DepthPolicy::Clock::now() - cohort_started_).count(), tree_price_wide_);
+        }
         ++mtp_batches_; ++decode_batches_; decode_tokens_+=tokens;
         return {{},{},true};
     }
@@ -1426,7 +1634,7 @@ private:
         weights_.finish_exchange();
     }
     std::optional<int> select_cohort_depth(const std::vector<std::shared_ptr<Request>>& requests) {
-        if (requests.size() < 2) {
+        if (requests.size() < 2 && !device_.is_metal()) {
             mtp_cohort_.reset();
             return std::nullopt;
         }
@@ -1441,8 +1649,9 @@ private:
         if (!ordinary && batch_->prefers_uniform_verification())
             for (const auto& request : requests)
                 maximum = std::min(maximum, request->depth->maximum_depth());
-        if (!mtp_cohort_ || mtp_cohort_->requests() != ids || mtp_cohort_->ordinary_requests() != ordinary)
-            mtp_cohort_.emplace(std::move(ids), maximum, ordinary);
+        if (!mtp_cohort_ || mtp_cohort_->requests() != ids || mtp_cohort_->ordinary_requests() != ordinary ||
+                mtp_cohort_->maximum() != maximum)
+            mtp_cohort_.emplace(std::move(ids), maximum, ordinary, device_.is_metal());
         auto horizon = std::numeric_limits<std::int64_t>::max();
         for (const auto& request : requests) if (request->speculative)
             horizon = std::min({horizon, context - request->state->position(),
@@ -1459,10 +1668,11 @@ private:
             mtp_cohort_->interrupt();
             return;
         }
-        std::vector<int> accepted;
+        std::vector<mtp::BatchAcceptance> accepted;
         bool ready = true;
         for (const auto& row : rows) {
-            if (row->speculative && depth) accepted.push_back(static_cast<int>(row->accepted));
+            if (row->speculative) accepted.push_back({static_cast<int>(row->drafts.size()),
+                depth ? static_cast<int>(row->accepted) : 0});
             ready &= !row->verified.initialized;
         }
         const auto parks = mtp_cohort_->parks();
@@ -1478,7 +1688,17 @@ private:
         const weights::Cache::PinnedRecovery required_pinned(weights_, device_);
         const auto accepted=std::min(request->accepted,emitted.size());
         auto* target=request->state->target();
-        if (!request->drafts.empty()) {
+        if (request->tree) {
+            target->resolve_tree(request->accepted_path.at(accepted));
+            std::vector<Tensor> selected;
+            for (std::size_t i = 0; i <= accepted; ++i) {
+                const auto node = request->accepted_path[i];
+                selected.push_back(ops::slice(request->verified.raw, 1, node, node + 1));
+                if (!emitted.empty()) route_keep_.at(request->route_offset + node) = 1;
+            }
+            request->verified.raw = ops::contiguous(selected.size() == 1 ? selected.front() : ops::cat(selected, 1));
+        } else if (target->tree_pending()) target->resolve_tree(int(accepted));
+        else if (!request->drafts.empty()) {
             if (accepted==request->drafts.size()) target->commit_speculative();
             else {
                 if (!target->retains_partial_prefix(accepted))
@@ -1487,7 +1707,7 @@ private:
             }
         }
         request->accepted=accepted;
-        if (!emitted.empty())
+        if (!emitted.empty() && !request->tree)
             std::fill_n(route_keep_.begin()+request->route_offset,accepted+1,std::uint8_t(1));
         request->unresolved=false;
         committed_.push_back(request);
@@ -1496,7 +1716,8 @@ private:
         routes_.reset(); route_keep_.clear();
         observe_cohort(committed_, cohort_depth_);
         // Predictor replay can visit the same expert pool after target learning commits.
-        for (const auto& row:committed_) commit_predictor(row);
+        const bool context_committed = keep_block_context_batch(committed_);
+        for (const auto& row:committed_) commit_predictor(row, context_committed);
         committed_.clear();
         // Installed verification graphs can borrow expert backing at capture.
         // Refill after the committed routes and predictor state are available.
@@ -1505,7 +1726,7 @@ private:
         else
             weights_.schedule_route_admission(device_);
     }
-    void commit_predictor(const std::shared_ptr<Request>& request) {
+    void commit_predictor(const std::shared_ptr<Request>& request, bool context_committed = false) {
         const auto started=mtp::DepthPolicy::Clock::now();
         const auto accepted=request->accepted;
         auto* target=request->state->target();
@@ -1530,15 +1751,16 @@ private:
             }
             request->raw = ops::clone(ops::slice(request->verified.raw, 1, accepted, accepted + 1));
             executor_.submit(std::span<const Tensor>{&request->raw, 1});
-            if (blockwise) keep_block_context(request, ops::slice(request->verified.raw, 1, 0, accepted + 1));
+            if (blockwise && !context_committed)
+                keep_block_context(request, ops::slice(request->verified.raw, 1, 0, accepted + 1));
             const auto pending = static_cast<std::int64_t>(request->predictor_history_ids.size());
             if (!mtp_->session_boundary(target->position(), state.position() + pending))
                 throw std::logic_error("batch MTP committed predictor boundary mismatch");
             const auto finished=mtp::DepthPolicy::Clock::now();
-            const int depth=request->drafts.size();
+            const int depth=draft_depth(*request);
             const bool time_sample = !request->verified.initialized && !request->draft_initialized;
             auto& stats=request->mtp_stats;
-            if (!mtp_cohort_) {
+            if (!mtp_cohort_ && !request->tree) {
                 const auto parks = request->depth->parks();
                 const auto reentries = request->depth->reentries();
                 if (depth) request->depth->observe_window(depth,accepted,request->started,finished,time_sample);
@@ -1546,12 +1768,12 @@ private:
                 stats.park_count += request->depth->parks() - parks;
                 stats.reentry_probes += request->depth->reentries() - reentries;
             }
-            ++stats.cycles; stats.drafted_tokens+=depth; stats.accepted_tokens+=accepted;
+            ++stats.cycles; stats.drafted_tokens += request->tree ? request->tree->tokens.size() - 1 : depth; stats.accepted_tokens+=accepted;
             ++stats.depth_cycles.at(depth);
             for (int i=0;i<depth;++i) ++stats.position_drafted.at(i);
             for (std::size_t i=0;i<accepted;++i) ++stats.position_accepted.at(i);
             if (!depth) ++stats.standard_tokens;
-            stats.selected_depth = mtp_cohort_ ? std::min(mtp_cohort_->depth(), request->depth->maximum_depth())
+            stats.selected_depth = request->tree ? depth : mtp_cohort_ ? std::min(mtp_cohort_->depth(), request->depth->maximum_depth())
                                                : request->depth->depth();
             stats.rollback_ms+=std::chrono::duration<double,std::milli>(finished-started).count();
             for (int i=0;i<=request->depth->maximum_depth();++i)
@@ -1559,6 +1781,7 @@ private:
                     stats.measured_depth_ms.at(i)=*cost;
         }
         request->verified={}; request->drafts.clear(); request->proposals.clear();
+        request->tree.reset(); request->accepted_path.clear(); request->tree_depth = 0;
         request->compact_proposals.clear(); request->candidates.clear();
     }
     void checkpoint_prefill(const std::shared_ptr<Request>& request) {
@@ -1721,7 +1944,10 @@ private:
     models::ForwardOptions forward_;
     models::Mtp* mtp_;
     Executor* predictor_execution_;
-    std::optional<mtp::v1::BatchDepthPolicy> mtp_cohort_;
+    mtp::TreeBudget tree_budget_;
+    bool tree_round_ = false, tree_adaptive_ = false, tree_calibrated_ = false, tree_price_wide_ = false;
+    std::int64_t tree_batches_ = 0, tree_branch_rows_ = 0, linear_tree_batches_ = 0;
+    std::optional<mtp::CohortPolicy> mtp_cohort_;
     mtp::DepthPolicy::Clock::time_point cohort_started_;
     int cohort_depth_ = 0;
     std::optional<std::size_t> verification_workspace_;

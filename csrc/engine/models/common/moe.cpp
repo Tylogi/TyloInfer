@@ -16,13 +16,8 @@ Tensor token_ids_for_row(const Tensor& ids, std::int64_t row) {
 Tensor routed(const Moe& weights, const Tensor& input, const Tensor& bias,
               const Tensor& token_ids, std::int64_t row_offset,
               std::int64_t row_total) {
-    auto input_f32 = ops::measure("moe.input_f32", input.device(), [&] {
-        return ops::cast(input, kFloat32);
-    });
     auto logits = ops::measure("moe.router", input.device(), [&] {
-        return weights.router.is_encoded()
-            ? ops::project(input_f32, weights.router)
-            : ops::matmul(input_f32, ops::transpose(weights.router, 0, 1));
+        return ops::Ffn::router(input, weights.router);
     });
     auto selected = ops::measure("moe.route", input.device(), [&] {
         if (weights.hash_ids) {
@@ -42,12 +37,14 @@ Tensor routed(const Moe& weights, const Tensor& input, const Tensor& bias,
     auto shared = ops::measure("moe.shared", input.device(), [&] {
         return mlp(weights.shared, input);
     });
-    shared = ops::cast(ops::contiguous(ops::reshape(shared, {input.size(0), input.size(1)})), kFloat16);
+    shared = ops::cast(ops::contiguous(ops::reshape(shared, {input.size(0), input.size(1)})),
+        input.device().is_metal() ? input.scalar_type() : kFloat16);
 
     auto routed_input = input;
     if (weights.latent_in)
         routed_input = ops::project(routed_input, weights.latent_in);
-    const ops::ExpertSpec spec{weights.activation, weights.swiglu_limit, weights.layer};
+    ops::ExpertSpec spec{weights.activation, weights.swiglu_limit, weights.layer};
+    spec.unique_per_token = !weights.hash_ids;
     auto experts = ops::Ffn::routed(routed_input, selected.weights, batch, spec);
     if (weights.latent_out) {
         if (!experts.reduced)
@@ -59,13 +56,25 @@ Tensor routed(const Moe& weights, const Tensor& input, const Tensor& bias,
     Tensor shared_logits;
     if (weights.shared_gate) {
         shared_logits = ops::measure("moe.shared_gate", input.device(), [&] {
-            return ops::project(input_f32, weights.shared_gate);
+            return ops::project(ops::cast(input,kFloat32), weights.shared_gate);
         });
     }
     return ops::Ffn::combine(experts, selected.weights, shared, shared_logits);
 }
 
 } // namespace
+
+void prepare_moe(Moe& weights) {
+    weights.router = ops::Ffn::prepare_router(weights.router);
+    weights.fused.reset();
+    if (weights.router_bias || weights.hash_ids || weights.latent_in || weights.latent_out ||
+        weights.shared.activation != ops::MlpActivation::silu_gated || weights.shared.swiglu_limit != 0 ||
+        weights.shared.important_neurons)
+        return;
+    weights.fused = ops::Ffn::prepare_moe(weights.gate_up, weights.down, weights.router,
+        weights.top_k, weights.routing, weights.shared.gate_up(), weights.shared.down(),
+        weights.shared_gate, {weights.activation, weights.swiglu_limit, weights.layer});
+}
 
 Tensor moe(const Moe& weights, const Tensor& input, bool serial_experts,
            const Tensor& ids, const Tensor& router_bias, RouteRows rows) {
@@ -83,14 +92,17 @@ Tensor moe(const Moe& weights, const Tensor& input, bool serial_experts,
         throw std::invalid_argument("hash-routed MoE requires token ids");
 
     const Tensor& bias = router_bias ? router_bias : weights.router_bias;
+    if (!bias && !serial_experts && weights.fused)
+        if (auto output = weights.fused->forward(input)) return std::move(*output);
     if (bias && !weights.hash_ids &&
         !((bias.dim() == 1 && bias.size(0) == weights.router.size(0)) ||
           (bias.dim() == 2 && bias.size(0) == input.size(0) &&
            bias.size(1) == weights.router.size(0))))
         throw std::invalid_argument("MoE router correction bias shape mismatch");
 
-    auto half = input.scalar_type() == kFloat16 ? input :
-        ops::measure("ffn.input_cast", input.device(), [&] { return ops::cast(input, kFloat16); });
+    const auto activation_type = input.device().is_metal() ? input.scalar_type() : kFloat16;
+    auto half = input.scalar_type() == activation_type ? input :
+        ops::measure("ffn.input_cast", input.device(), [&] { return ops::cast(input, activation_type); });
     half = ops::contiguous(half);
     auto flat_ids = ids ? ops::reshape(ids, {-1}) : Tensor{};
 

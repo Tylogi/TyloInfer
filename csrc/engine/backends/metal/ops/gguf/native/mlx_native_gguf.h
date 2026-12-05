@@ -29,6 +29,7 @@ MlxNativeGgufWeight mlx_native_gguf_float(const mlx::core::array& weight);
 mlx::core::array mlx_native_gguf_moe(const MlxNativeGgufMoe& weights, const mlx::core::array& input,
     bool uniform_expert_rows = false, bool use_short_expert_tiles = false);
 bool mlx_native_gguf_supported(int ggml_type, int rows, int width) noexcept;
+std::optional<std::size_t> mlx_native_gguf_packed_bytes(int ggml_type, int rows, int width) noexcept;
 MlxNativeGgufWeight mlx_native_gguf_pack(const mlx::core::array& packed,
     int ggml_type, int rows, int width, int row_bytes);
 MlxNativeGgufWeight mlx_native_affine_pack(const mlx::core::array& values,

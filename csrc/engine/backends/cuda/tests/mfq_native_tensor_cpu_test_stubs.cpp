@@ -20,7 +20,7 @@ void fill_cuda(DenseTensor&, double) {
     throw std::runtime_error("CUDA is unavailable in the host-only tensor test");
 }
 
-void copy_cuda(DenseTensor&, const DenseTensor&) {
+void copy_cuda(DenseTensor&, const DenseTensor&, bool) {
     throw std::runtime_error("CUDA is unavailable in the host-only tensor test");
 }
 

@@ -2,6 +2,7 @@
 #include "engine/memory/host.h"
 #include "engine/weights/cache/workspace.h"
 #include "engine/memory/budget.h"
+#include "engine/backends/metal/executor/executor.h"
 #include "engine/backends/metal/ops/moe.h"
 #include "engine/weights/encoding/mx/affine.h"
 #include "engine/weights/memory.h"
@@ -47,6 +48,7 @@ struct Cache::Resources {
     CachePolicy policy;
     bool preload = false;
     engine::Budget* budget = nullptr;
+    metal::Executor* budget_executor = nullptr;
 };
 
 Cache::SourceRegistration Cache::begin_source_registration() {
@@ -120,10 +122,12 @@ void prepare_experts(std::span<const Tensor> gate_up, const Tensor& down,
     const auto* up = gate_up.size() == 2 ? gate_up.back().representation<metal::ExpertBank>() : nullptr;
     const auto* down_bank = down.representation<metal::ExpertBank>();
     if (!gate && !up && !down_bank) return;
-    if (!gate || !up || !down_bank || gate->role() != metal::ExpertRole::gate ||
-        up->role() != metal::ExpertRole::up || down_bank->role() != metal::ExpertRole::down ||
-        gate->cache() != up->cache() || gate->cache() != down_bank->cache() ||
-        gate->layer() != up->layer() || gate->layer() != down_bank->layer())
+    const bool combined = gate_up.size() == 1 && gate && gate->role() == metal::ExpertRole::gate_up;
+    if (!gate || !down_bank || down_bank->role() != metal::ExpertRole::down ||
+        gate->cache() != down_bank->cache() || gate->layer() != down_bank->layer() ||
+        (!combined && (!up || gate->role() != metal::ExpertRole::gate ||
+            up->role() != metal::ExpertRole::up || gate->cache() != up->cache() ||
+            gate->layer() != up->layer())))
         throw std::invalid_argument("incompatible Metal expert cache banks");
     std::visit([&](const auto& cache) {
         cache->validate_layer(gate->layer(), static_cast<int>(down.size(0)),
@@ -278,7 +282,11 @@ std::size_t Cache::reclaim_host_duplicates(std::size_t) { return 0; }
 std::size_t Cache::reserve_host_capacity(std::size_t bytes) { return reserve(bytes); }
 void Cache::share_host(std::size_t) {}
 void Cache::workspace(std::size_t bytes) {
-    if (data_->budget) data_->budget->reclaim(bytes);
+    if (data_->budget) {
+        // Predictor loans share the target budget, whose executor owns reclamation.
+        auto scope = data_->budget_executor->enter();
+        data_->budget->reclaim(bytes);
+    }
 }
 void Cache::release_workspace(std::size_t bytes, const char*) {
     if (bytes != std::numeric_limits<std::size_t>::max()) (void)reserve(bytes);
@@ -302,8 +310,12 @@ std::size_t Cache::storage_workspace_reserve() const { return 0; }
 bool Cache::lend_decode_storage(std::size_t) { return false; }
 void Cache::prepare(Stage, Device device, const source::Source*, std::optional<std::size_t>) { require_metal(device); }
 void Cache::trace(const char*, bool wait, const source::Source*) { if (wait) drain(); }
-void Cache::bind(engine::Budget& budget, Device device, bool) { require_metal(device); data_->budget = &budget; }
-void Cache::unbind() noexcept { data_->budget = nullptr; }
+void Cache::bind(engine::Budget& budget, Device device, bool) {
+    require_metal(device);
+    data_->budget_executor = &metal::Executor::current();
+    data_->budget = &budget;
+}
+void Cache::unbind() noexcept { data_->budget = nullptr; data_->budget_executor = nullptr; }
 void Cache::retire_decode() { drain(); }
 void Cache::retire() {
     drain();
@@ -312,7 +324,7 @@ void Cache::retire() {
     data_->source = nullptr;
     data_->ready = false;
     data_->configured.reset();
-    data_->budget = nullptr;
+    unbind();
 }
 void Cache::reset() noexcept {
     try { retire(); }
@@ -403,22 +415,21 @@ Cache::Priority::~Priority() = default;
 void Cache::Priority::finish() {}
 
 Tensor Cache::experts(const source::Source& source, const std::string& name,
-                            int, const std::string& role) {
+                            int, const std::string&) {
     const auto& record = require_tensor(source, name);
-    constexpr bool paged_mfe = false;
     using metal::ExpertRole;
     ExpertRole kind = ExpertRole::gate;
     std::string prefix;
-    if (!paged_mfe) {
-        if (role == "gate") kind = ExpertRole::gate;
-        else if (role == "up") kind = ExpertRole::up;
-        else if (role == "down") kind = ExpertRole::down;
-        else throw std::invalid_argument("Metal cached experts require separate gate, up and down banks");
-        const auto suffix = std::string(".mlp.experts.") + role + ".weight";
-        if (name.size() <= suffix.size() || name.compare(name.size() - suffix.size(), suffix.size(), suffix))
-            throw std::invalid_argument("unexpected Metal expert bank name: " + name);
+    for (const auto& [suffix_role, value] : std::array{
+            std::pair{"gate", ExpertRole::gate}, std::pair{"up", ExpertRole::up},
+            std::pair{"down", ExpertRole::down}, std::pair{"gate_up", ExpertRole::gate_up}}) {
+        const auto suffix = std::string(".mlp.experts.") + suffix_role + ".weight";
+        if (!name.ends_with(suffix)) continue;
         prefix = name.substr(0, name.size() - suffix.size());
+        kind = value;
+        break;
     }
+    if (prefix.empty()) throw std::invalid_argument("unexpected Metal expert bank name: " + name);
     if (data_->source && data_->source != &source)
         throw std::invalid_argument("Metal expert cache belongs to a different source");
 
@@ -433,21 +444,28 @@ Tensor Cache::experts(const source::Source& source, const std::string& name,
         std::map<Format, std::vector<std::string>> prefixes;
         constexpr bool has_mfe = false;
         const std::string gate_suffix = ".mlp.experts.gate.weight";
+        const std::string combined_suffix = ".mlp.experts.gate_up.weight";
         for (const auto& tensor : source.tensors()) {
-            if (tensor.name.size() <= gate_suffix.size() ||
-                tensor.name.compare(tensor.name.size() - gate_suffix.size(), gate_suffix.size(), gate_suffix)) continue;
+            const bool combined = tensor.name.ends_with(combined_suffix);
+            const auto& suffix = combined ? combined_suffix : gate_suffix;
+            if (tensor.name.size() <= suffix.size() || !tensor.name.ends_with(suffix)) continue;
             if (tensor.dtype == "F32" || tensor.dtype == "F16" || tensor.dtype == "BF16") continue;
-            const auto base = tensor.name.substr(0, tensor.name.size() - gate_suffix.size());
+            const auto base = tensor.name.substr(0, tensor.name.size() - suffix.size());
             const auto format = classify(tensor.dtype);
             if (!format) continue;
-            const auto& up = require_tensor(source, base + ".mlp.experts.up.weight");
+            if (combined && *format != Format::gguf)
+                throw std::invalid_argument("combined Metal expert banks require GGUF storage");
+            if (combined && (source.find_tensor(base + ".mlp.experts.gate.weight") ||
+                    source.find_tensor(base + ".mlp.experts.up.weight")))
+                throw std::invalid_argument("ambiguous Metal expert Gate/Up banks: " + base);
+            const auto& up = combined ? tensor : require_tensor(source, base + ".mlp.experts.up.weight");
             const auto& down = require_tensor(source, base + ".mlp.experts.down.weight");
             if (classify(up.dtype) != format || classify(down.dtype) != format)
                 throw std::invalid_argument("Metal expert banks use incompatible formats: " + base);
             prefixes[*format].push_back(base);
         }
         using TqPlan = metal::MlxTqExpertCache::Plan;
-        using GgufPlan = metal::MlxGgmlExpertCache::Plan;
+        using GgufPlan = metal::MlxGgufExpertCache::Plan;
         using AffinePlan = metal::MlxAffineExpertCache::Plan;
         struct Pending {
             Format format;
@@ -464,7 +482,7 @@ Tensor Cache::experts(const source::Source& source, const std::string& name,
                 const auto low = plan.minimum(), high = plan.maximum();
                 pending.push_back({format, std::move(names), low, high, low, std::move(plan)});
             } else if (format == Format::gguf) {
-                auto plan = metal::MlxGgmlExpertCache::plan(source, names);
+                auto plan = metal::MlxGgufExpertCache::plan(source, names);
                 const auto low = plan.minimum(), high = plan.capacity();
                 pending.push_back({format, std::move(names), low, high, low, std::move(plan)});
             } else {
@@ -508,7 +526,7 @@ Tensor Cache::experts(const source::Source& source, const std::string& name,
                 item.maximum = tq->maximum();
                 cache = std::move(tq);
             } else if (item.format == Format::gguf)
-                cache = std::shared_ptr<metal::MlxPackedExpertCache>(std::make_shared<metal::MlxGgmlExpertCache>(
+                cache = std::shared_ptr<metal::MlxPackedExpertCache>(std::make_shared<metal::MlxGgufExpertCache>(
                     std::move(std::get<GgufPlan>(item.plan)), item.limit, data_->policy.io_workers));
             else
                 cache = std::shared_ptr<metal::MlxPackedExpertCache>(std::make_shared<metal::MlxAffineExpertCache>(
@@ -527,11 +545,7 @@ Tensor Cache::experts(const source::Source& source, const std::string& name,
         if (data_->preload && budget() < full)
             throw std::invalid_argument("Metal expert preload requires the complete cache budget");
         for (const auto& group : data_->groups) {
-            if (data_->preload) preload_cache(group.cache);
-            else if (group.limit >= group.maximum) {
-                if (const auto* tq = std::get_if<std::shared_ptr<metal::MlxTqExpertCache>>(&group.cache))
-                    (*tq)->preload();
-            }
+            if (data_->preload || group.limit >= group.maximum) preload_cache(group.cache);
         }
         data_->ready = true;
     }
@@ -552,7 +566,7 @@ Tensor Cache::experts(const source::Source& source, const std::string& name,
             static_cast<std::size_t>(found - group.prefixes.begin()), kind,
             std::array<std::int64_t, 3>{shape[0], shape[1], shape[2]});
     }
-    throw std::invalid_argument("Metal expert cache has no split bank: " + name);
+    throw std::invalid_argument("Metal expert cache has no bank: " + name);
 }
 
 } // namespace tyloi::weights

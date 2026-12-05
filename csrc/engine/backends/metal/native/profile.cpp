@@ -21,7 +21,7 @@ void materialize(Stream& stream, std::initializer_list<Tensor> roots) {
             root.representation<DenseTensor>()) continue;
         if (root.device() != Device{DeviceType::metal, 0} || root.is_encoded())
             throw std::invalid_argument("profiling root must be a dense Metal 0 array");
-        arrays.push_back(metal::array(root));
+        arrays.push_back(metal::as_array(root));
     }
     if (!arrays.empty()) {
         StreamGuard guard(stream);

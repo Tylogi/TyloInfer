@@ -845,6 +845,13 @@ inline DenseTensor GdnCore::project_output_q8(const GgmlQuantizedTensor& weight,
     return output;
 }
 } // namespace detail
+bool Gdn::supports_tree() const noexcept { return false; }
+std::vector<Tensor> Gdn::forward_tree_batch(std::span<const TreeRow>, bool, std::span<const Tensor>, Tensor*) const {
+    throw std::logic_error("CUDA GDN tree verification is unavailable");
+}
+void Gdn::resolve_tree(State&, int) const {
+    throw std::logic_error("CUDA GDN tree verification is unavailable");
+}
 } // namespace tyloi::ops
 
 namespace tyloi::ops {
@@ -1065,6 +1072,19 @@ Tensor Gdn::verify_readonly(const State& state, const Tensor& input, Verificatio
     const MfqCudaGuard guard(impl_->target);
     return hold(impl_->core.verify_readonly(state, input.dense(), record));
 }
+std::vector<Tensor> Gdn::forward_batch(std::span<const RequestRow> rows, bool project_output) const {
+    std::vector<Tensor> result;
+    result.reserve(rows.size());
+    for (const auto& row : rows) {
+        if (!row.state) throw std::invalid_argument("GDN batch row has no state");
+        if (row.confirmed) {
+            if (!project_output) throw std::invalid_argument("CUDA speculative GDN batch requires output projection");
+            result.push_back(forward(*row.state, row.input, true, row.confirmed, row.position));
+        } else result.push_back(forward_chunk(*row.state, row.input, true, row.projections, project_output));
+    }
+    return result;
+}
+
 Tensor Gdn::forward(State& state, const Tensor& input, bool cache, std::int64_t confirmed,
                     std::int64_t cache_position) const {
     std::optional<MfqCudaGuard> guard;

@@ -265,6 +265,17 @@ public:
         bool query_tail = false, const Tensor& pool_positions = {}) const;
     /** Project and attend independently cached graph rows without the output projection. */
     Tensor forward_independent_graph(const Tensor& hidden, std::span<const GraphRow> rows) const;
+    struct TreeRow {
+        State* state;
+        Tensor input;
+        std::vector<Tensor> projections;
+        std::span<const int> parents;
+        std::int64_t position_delta = 0;
+    };
+    bool supports_tree(const State&, std::int64_t maximum_path) const noexcept;
+    std::vector<Tensor> forward_tree_batch(std::span<const TreeRow>, bool project_output = true,
+        int tuned_width = 0, std::span<const Tensor> packed_projections = {}, Tensor* packed_output = nullptr) const;
+    void resolve_tree(State&, int node) const;
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

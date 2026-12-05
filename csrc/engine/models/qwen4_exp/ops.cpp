@@ -92,7 +92,7 @@ Tensor Model::forward(Input input, models::State& state_value, const ForwardOpti
     auto hidden = repeat_hidden(ops::contiguous(ops::copy(embeddings, device)), metadata.hc_mult);
     const auto prefill_rows = input.advance && batch == 1 && tokens > 8 && !input.suffix && !confirmed ? tokens : 0;
     const auto* mtp = predictor();
-    const auto targets = device.is_cuda() && input.raw_hidden && mtp
+    const auto targets = input.raw_hidden && mtp
         ? mtp->target_layers() : std::span<const std::int64_t>{};
     TargetTaps taps(targets, metadata.hc_mult, device);
     state->begin_forward();
@@ -100,6 +100,7 @@ Tensor Model::forward(Input input, models::State& state_value, const ForwardOpti
         if (input.trace) input.trace->push_back(ops::clone(ops::cast(ops::copy(hidden, device), kFloat32)));
     };
     trace();
+    std::optional<ops::Residual::Result> pending;
     for (std::size_t i = 0; i < layers.size(); ++i) {
         const auto& layer = *layers[i];
         ops::DeviceScope scope(layer.device);
@@ -107,9 +108,16 @@ Tensor Model::forward(Input input, models::State& state_value, const ForwardOpti
         auto local_positions = layer.device.is_cpu() ? cpu_positions : ops::copy(current, layer.device);
         auto local_full = ops::copy(full_positions, layer.device);
         hidden = ops::contiguous(ops::copy(hidden, layer.device));
+        std::optional<ops::Residual::Result> next;
+        if (!input.trace && !profiling::active() && batch * tokens <= 64 && i + 1 < layers.size() &&
+            !taps.contains(i) && !layers[i + 1]->ple && layers[i + 1]->device == layer.device &&
+            layers[i + 1]->attention_gr.can_chain(pending ? pending->residual : hidden)) next.emplace();
         hidden = qwen4_exp::forward(layer, *state->layers[i], std::move(hidden),
-            local_ids, local_positions, local_full, confirmed, host_ids, 0, prefill_rows);
+            local_ids, local_positions, local_full, confirmed, host_ids, 0, prefill_rows,
+            pending ? &*pending : nullptr, next ? &*next : nullptr);
+        pending = std::move(next);
         taps.capture(std::int64_t(i), hidden);
+        ops::schedule_layer(hidden, i);
         trace();
     }
     state->finish_forward(full_positions, batch, tokens);

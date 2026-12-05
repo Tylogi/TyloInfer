@@ -8,6 +8,7 @@
 #include "engine/generation/mtp/policy.h"
 #include "engine/requests/sampling.h"
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <algorithm>
@@ -44,6 +45,32 @@ struct MtpDraft {
     // The last history ID followed by the device-generated proposals.
     Tensor ids;
     bool initialized = false;
+};
+
+struct MtpGreedyRow {
+    MtpState* state = nullptr;
+    Tensor hidden;
+    std::int64_t anchor = 0;
+    int depth = 0;
+    Tensor context;
+};
+
+struct MtpTreeInput {
+    int depth = 0, rows = 0;
+    std::vector<std::int32_t> lookup;
+    std::vector<std::array<float, 4>> lookup_rates;
+};
+struct MtpTree {
+    std::vector<std::int64_t> tokens;
+    std::vector<int> parents;
+    std::vector<float> reach;
+    bool initialized = false;
+};
+
+struct MtpContextRow {
+    MtpState* state = nullptr;
+    Tensor hidden;
+    std::int64_t start = 0;
 };
 
 enum class MtpStepMode { full, history, tail };
@@ -112,8 +139,17 @@ struct Mtp {
         std::span<const MtpRow>, const ForwardOptions& = {}) const {
         throw std::logic_error("batched MTP step is unsupported");
     }
+    // Some lazy backends queue a full greedy draft without captured execution.
+    virtual bool queues_greedy_draft() const noexcept { return false; }
     virtual StepSequence<MtpDraft> greedy_draft(
         const CausalModel&, MtpRow, int, const ForwardOptions&) const { return {}; }
+    virtual StepSequence<std::vector<MtpDraft>> greedy_draft_batch(
+        const CausalModel&, std::span<const MtpGreedyRow>, const ForwardOptions&) const { return {}; }
+    virtual bool queues_greedy_tree() const noexcept { return false; }
+    virtual bool calibrated_tree_costs() const noexcept { return false; }
+    virtual StepSequence<std::vector<MtpTree>> greedy_tree_batch(
+        const CausalModel&, std::span<const MtpGreedyRow>, std::span<const MtpTreeInput>,
+        const ForwardOptions&) const { return {}; }
     virtual StepSequence<MtpStep> graph_step(
         const CausalModel&, MtpRow, MtpStepMode, const ForwardOptions&) const { return {}; }
     virtual StepSequence<std::vector<MtpStep>> graph_batch_step(
@@ -203,6 +239,14 @@ struct Mtp {
         std::int64_t) const {
         throw std::runtime_error(
             "this CUDA MTP predictor has no target-context adapter");
+    }
+    virtual bool batches_target_context() const noexcept { return false; }
+    virtual void append_target_context_batch(std::span<const MtpContextRow> rows) const {
+        for (const auto& row : rows) {
+            if (!row.state || !row.state->belongs_to(*this))
+                throw std::invalid_argument("target context belongs to a different predictor");
+            append_target_context(*row.state, row.hidden, row.start);
+        }
     }
     virtual StepSequence<Tensor> draft_block(
         MtpState&,

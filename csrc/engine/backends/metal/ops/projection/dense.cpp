@@ -204,7 +204,7 @@ array dense_small_m_matmul(
         auto source = mlx::core::reshape(
             input.flags().row_contiguous
                 ? input
-                : mlx::core::contiguous(input, stream()),
+                : mlx::core::contiguous(input, false, stream()),
             Shape{rows, input_size}, stream());
         auto outputs = dense_small_m_exact_kernel()(
             {weight, std::move(source)},
@@ -235,7 +235,7 @@ array dense_small_m_matmul(
     const int k_lanes = input_size >= 16384 ? 16 : 32;
     const int outputs_per_threadgroup = simd_groups * 32 / k_lanes;
     auto source = mlx::core::reshape(
-        input.flags().row_contiguous ? input : mlx::core::contiguous(input, stream()),
+        input.flags().row_contiguous ? input : mlx::core::contiguous(input, false, stream()),
         Shape{rows, input_size}, stream());
     auto outputs = dense_small_m_kernel()(
         {weight, std::move(source)},
@@ -279,7 +279,7 @@ array dense_decode_consistent_matmul(
     auto source = mlx::core::reshape(
         input.flags().row_contiguous
             ? input
-            : mlx::core::contiguous(input, stream()),
+            : mlx::core::contiguous(input, false, stream()),
         Shape{rows, input_size}, stream());
     auto projected = mlx::core::matmul(
         weight,
@@ -380,7 +380,7 @@ array moe_dense_router_logits(
         input.dtype() == weight.dtype()
             ? input
             : mlx::core::astype(input, weight.dtype(), stream()),
-        Shape{weight.shape(1)}, stream()), stream());
+        Shape{weight.shape(1)}, stream()), false, stream());
     const int experts = weight.shape(0);
     auto outputs = dense_router_logits_kernel(weight.dtype())(
         {std::move(source), weight},
@@ -410,8 +410,8 @@ Tensor dense_project(const Tensor& input, const Tensor& weight) {
         weight.size(0) <= 0 || weight.size(1) <= 0 || input.size(-1) != weight.size(1) ||
         !floating(input.scalar_type()) || !floating(weight.scalar_type()))
         throw std::invalid_argument("invalid Metal dense projection input");
-    const auto& dense = metal::array(weight);
-    const auto& original = metal::array(input);
+    const auto& dense = metal::as_array(weight);
+    const auto& original = metal::as_array(input);
     auto source = original.dtype() == dense.dtype() ? original : mlx::core::astype(original, dense.dtype(), stream());
     const int input_size = dense.shape(1), output_size = dense.shape(0);
     const auto rows = source.size() / static_cast<std::size_t>(input_size);
@@ -438,7 +438,7 @@ Tensor dense_embedding(const Tensor& ids, const Tensor& weight) {
         weight.size(0) <= 0 || weight.size(1) <= 0)
         throw std::invalid_argument("invalid Metal dense embedding input");
     const auto selected = ids.device() == gpu ? ids : metal::copy(ids, gpu);
-    return metal::tensor(mlx::core::take(metal::array(weight), metal::array(selected), 0, stream()));
+    return metal::tensor(mlx::core::take(metal::as_array(weight), metal::as_array(selected), 0, stream()));
 }
 
 } // namespace tyloi::metal::ops

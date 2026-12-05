@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/models/common/mlp.h"
+#include "engine/ops/ffn.h"
 
 namespace tyloi::models {
 
@@ -15,7 +16,10 @@ struct Moe {
     std::int64_t top_k = 0;
     double swiglu_limit = 0;
     int layer = -1;
+    std::shared_ptr<const ops::FusedMoe> fused;
 };
+
+void prepare_moe(Moe& weights);
 
 struct RouteRows {
     std::int64_t offset = 0;

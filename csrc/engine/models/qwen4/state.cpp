@@ -4,6 +4,7 @@
 #include "engine/models/qwen4/snapshot.h"
 #include "engine/models/qwen4/predictor.h"
 #include "engine/models/session/state.h"
+#include "engine/weights/cache/workspace.h"
 
 #include <algorithm>
 #include <iterator>
@@ -12,6 +13,11 @@
 #include <stdexcept>
 
 namespace tyloi::models::qwen4 {
+
+std::string State::session_cache_key() const {
+    if (!model_.device.is_metal()) return {};
+    return model_.activation_type == kBFloat16 ? "metal-qwen4-bf16-v2" : "metal-qwen4-fp16-v2";
+}
 
 namespace {
 std::vector<std::int64_t> shape_of(const Tensor& value) {
@@ -86,6 +92,7 @@ void State::publish_restore(State& candidate) noexcept {
     cache_pos = candidate.cache_pos;
     decode_position_delta = candidate.decode_position_delta;
     batch = candidate.batch;
+    tree_parents.clear();
     speculative_start = -1;
     speculative_confirmed = 0;
     speculative_suffix_forward = false;
@@ -99,6 +106,7 @@ void State::reset(std::int64_t new_batch) {
 
 void State::reset(std::int64_t new_batch, bool retain_batch_storage) {
     cache_pos = decode_position_delta = 0;
+    tree_parents.clear();
     speculative_start = -1;
     speculative_confirmed = 0;
     speculative_suffix_forward = false;
@@ -113,6 +121,7 @@ void State::reset(std::int64_t new_batch, bool retain_batch_storage) {
 }
 
 void State::begin_forward() {
+    if (tree_pending()) throw std::logic_error("resolve the verification tree before forwarding");
     for (auto& layer : layers) layer->retained_prefix = false;
     if (graph_registry && !graph_registry->begin_forward(reuse_decode_graphs)) graph_registry.reset();
 }
@@ -421,7 +430,7 @@ std::vector<std::pair<Device, std::size_t>> State::plan_growth(std::int64_t inpu
             (input.confirmed >= tokens || batch != 1 || cache_pos <= 0 || !model_.supports_speculation())) ||
         tokens <= 0 || cache_pos < 0 || cache_pos > model_.max_position_embeddings() ||
         tokens > model_.max_position_embeddings() - cache_pos || speculative_start >= 0 ||
-        speculative_suffix_forward || options.primary < 0 || layers.size() != model_.layers.size())
+        tree_pending() || speculative_suffix_forward || options.primary < 0 || layers.size() != model_.layers.size())
         throw std::invalid_argument("invalid Qwen4 ordinary state growth");
     struct Growth { tyloi::Device device; std::size_t retained = 0, peak = 0; };
     std::vector<Growth> growth;
@@ -526,6 +535,7 @@ std::vector<::tyloi::Tensor> State::storage() const {
         if(block.ple) {
             const auto& ple=layer.ple;
             add(ple.conv);add(ple.saved_conv);
+            if (ple.tree) add(ple.tree->normalized);
             for(const auto& value:ple.saved_prefix_conv)add(value);
         }
         if(block.qsa)
@@ -589,7 +599,72 @@ void State::begin_speculative_suffix(std::int64_t draft_tokens) {
     speculative_confirmed = 0;
 }
 
+bool State::supports_tree(std::int64_t rows) const noexcept {
+    if (!model_.device.is_metal() || speculating() || cache_pos <= 0 || rows < 1 || rows > 16 ||
+            rows > model_.max_position_embeddings() - cache_pos || batch != 1 ||
+            !positions || positions.dim() != 1 || layers.size() != model_.layers.size()) return false;
+    for (std::size_t i = 0; i < layers.size(); ++i) {
+        const auto& block = *model_.layers[i];
+        const auto& state = *layers[i];
+        if (block.gdn && (!block.gdn->supports_tree() || !state.gdn.conv || !state.gdn.recurrent)) return false;
+        if (block.qsa && (!state.qsa || !block.qsa->supports_tree(*state.qsa, std::min<int64_t>(rows, 8)))) return false;
+        if (block.ple && (!state.ple.conv || state.ple.saved || state.ple.tree)) return false;
+    }
+    return true;
+}
+
+std::vector<std::pair<Device, std::size_t>> State::tree_growth(std::int64_t rows) const {
+    if (!supports_tree(rows)) throw std::invalid_argument("unsupported Qwen4 verification tree growth");
+    std::vector<std::pair<Device, std::size_t>> result;
+    add_session_growth(result, model_.device, std::size_t(cache_pos + rows) * sizeof(int64_t));
+    for (std::size_t i = 0; i < layers.size(); ++i) {
+        const auto& block = *model_.layers[i];
+        const auto& state = *layers[i];
+        if (block.gdn) {
+            const auto [retained, temporary] = block.gdn->ordinary_growth_bytes(state.gdn, 1, rows);
+            add_session_growth(result, block.device, retained);
+            add_session_growth(result, block.device, temporary);
+        }
+        if (block.ple) {
+            const auto [retained, temporary] = block.ple->ordinary_growth_bytes(state.ple, 1, rows);
+            add_session_growth(result, block.device, retained);
+            add_session_growth(result, block.device, temporary);
+        }
+        if (block.qsa) add_session_growth(result, block.device,
+            block.qsa->allocation_bytes(*state.qsa, 1, rows, false));
+    }
+    return result;
+}
+
+void State::resolve_tree(int node) {
+    if (!tree_pending()) {
+        if (node == -1) return;
+        throw std::logic_error("Qwen4 has no pending verification tree");
+    }
+    const auto path = ops::tree_path(tree_parents, node);
+    Tensor next_positions;
+    if (!path.empty()) {
+        const weights::Resident resident;
+        auto current = ops::arange(cache_pos, cache_pos + int64_t(path.size()), model_.device);
+        if (decode_position_delta) current = ops::add(current, decode_position_delta);
+        next_positions = ops::cat(std::array<Tensor, 2>{positions, current}, -1);
+    }
+    for (std::size_t i = 0; i < layers.size(); ++i) {
+        const auto& block = *model_.layers[i];
+        auto& state = *layers[i];
+        if (block.gdn) block.gdn->resolve_tree(state.gdn, node);
+        if (block.qsa) block.qsa->resolve_tree(*state.qsa, node);
+        if (block.ple) block.ple->resolve_tree(state.ple, node);
+    }
+    if (!path.empty()) {
+        positions = std::move(next_positions);
+        cache_pos += int64_t(path.size());
+    }
+    tree_parents.clear();
+}
+
 void State::commit_speculative() {
+    if (tree_pending()) throw std::logic_error("tree verification requires a selected node");
     if (!(speculative_start >= 0))
         throw std::runtime_error("no speculative transaction");
     if (graph_registry) graph_registry->commit_recorded(cache_pos - speculative_start);
@@ -597,11 +672,13 @@ void State::commit_speculative() {
         layers[i]->commit(*model_.layers[i]);
     speculative_prefix_retention = false;
     speculative_suffix_journal = false;
+    tree_parents.clear();
     speculative_start = -1;
     speculative_confirmed = 0;
 }
 
 void State::rollback_speculative(std::int64_t accepted) {
+    if (tree_pending()) throw std::logic_error("tree verification requires a selected node");
     if (!(speculative_start >= 0 && accepted >= 0))
         throw std::runtime_error("no speculative transaction");
     if (!(!speculative_suffix_journal || accepted == 0))
@@ -614,6 +691,7 @@ void State::rollback_speculative(std::int64_t accepted) {
     if (positions.defined()) positions = ops::slice(positions, -1, 0, keep);
     cache_pos = keep;
     speculative_suffix_journal = false;
+    tree_parents.clear();
     speculative_start = -1;
     speculative_confirmed = 0;
 }
@@ -652,7 +730,7 @@ TextSessionState State::capture_host_text_session_state(const std::vector<std::i
 TextSessionState State::capture_session(const std::vector<std::int64_t>& tokens, bool host) const {
     if (!(text_session_state_kind() == TextSessionStateKind::Qwen4 && batch == 1 &&
         cache_pos > 0 && std::size_t(cache_pos) == tokens.size() &&
-        speculative_start < 0))
+        !speculating()))
         throw std::runtime_error("Qwen4 text session boundary is unavailable");
     TextSessionState state;
     state.tokens = tokens;
@@ -675,7 +753,7 @@ public:
         : state_(state), model_(model), snapshot_(snapshot) {
         const auto* saved = std::get_if<tyloi::models::qwen4::Snapshot>(&snapshot_.payload);
         const auto* positions = saved ? &saved->positions : nullptr;
-        if (!state_.supports_text_session_state() || state_.speculative_start >= 0 ||
+        if (!state_.supports_text_session_state() || state_.speculating() ||
             state_.speculative_suffix_forward || !saved || saved->layers.size() != model_.layers.size() ||
             snapshot_.cache_pos <= 0 || snapshot_.cache_pos > model_.config.maximum ||
             snapshot_.tokens.size() != std::size_t(snapshot_.cache_pos) || !positions || !positions->defined() ||

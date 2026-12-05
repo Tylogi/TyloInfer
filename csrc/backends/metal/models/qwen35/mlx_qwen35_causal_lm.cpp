@@ -106,7 +106,7 @@ array validate_positions(
     }
 
     auto prepared = tyloi::metal::ops::contiguous(tyloi::metal::tensor(positions));
-    auto result = tyloi::metal::array(prepared);
+    auto result = tyloi::metal::as_array(prepared);
     tyloi::metal::eval(result);
     if (result.dtype() == mlx::core::int32) {
         const auto* values = result.data<std::int32_t>();

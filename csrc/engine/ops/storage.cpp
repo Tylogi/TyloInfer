@@ -292,6 +292,16 @@ Tensor update_slice(const Tensor& destination, const Tensor& source, std::int64_
 }
 
 Tensor cat(std::span<const Tensor> values, std::int64_t dim) {
+    if (values.empty()) throw std::invalid_argument("cat requires at least one tensor");
+    for (const auto& value : values)
+        if (!value.defined() || value.is_encoded()) throw std::invalid_argument("cat requires defined dense tensors");
+    std::vector<Tensor> converted;
+    const auto dtype = values.front().scalar_type();
+    if (std::any_of(values.begin(), values.end(), [&](const Tensor& value) { return value.scalar_type() != dtype; })) {
+        converted.reserve(values.size());
+        for (const auto& value : values) converted.push_back(cast(value, dtype));
+        values = converted;
+    }
     if (!values.empty() && values.front().defined() && values.front().device().is_cpu())
         return cpu::ops::cat(values, dim);
 #if TYLOINFER_HAS_METAL

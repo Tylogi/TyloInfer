@@ -11,6 +11,21 @@
 #include <optional>
 
 namespace tyloi::ops {
+void prepare_ple(const PleWeights&, std::int64_t, std::int64_t, std::int64_t, double) {}
+std::vector<PleTreeResult> ple_tree_batch(std::span<const PleTreeRow>, const PleWeights&,
+        std::int64_t, std::int64_t, std::int64_t, double, const Tensor&, Tensor*, const Tensor&) {
+    throw std::logic_error("CUDA PLE tree verification is unavailable");
+}
+std::vector<Tensor> ple_batch(std::span<const PleRow> rows, const PleWeights& weights,
+        std::int64_t hidden, std::int64_t streams, std::int64_t dilation, double eps) {
+    std::vector<Tensor> result;
+    for (const auto& row : rows) {
+        if (!row.convolution) throw std::invalid_argument("PLE row has no convolution state");
+        result.push_back(ple(row.input, row.embeddings, weights, *row.convolution,
+            true, hidden, streams, dilation, eps, row.checkpoints));
+    }
+    return result;
+}
 Tensor ple(const Tensor& input, const Tensor& embeddings, const PleWeights& w,
         Tensor& convolution, bool cache, std::int64_t hidden, std::int64_t streams,
         std::int64_t dilation, double eps, std::vector<Tensor>* checkpoints,

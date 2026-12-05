@@ -1,5 +1,7 @@
 #include "engine/config.h"
 #include "mlx_kernel_prepare.h"
+#include "engine/backends/metal/native/tensor/tensor.h"
+#include "engine/backends/metal/ops/sampling.h"
 
 #include <algorithm>
 #include <atomic>
@@ -52,7 +54,7 @@ MlxKernelPreparation::MlxKernelPreparation(int context, int chunk_size)
         const int rows = std::min(context, requested);
         if (std::find(rows_.begin(), rows_.end(), rows) == rows_.end()) rows_.push_back(rows);
     }
-    if (mfq::engine::environment_enabled("TYLOINFER_METAL_DFLASH2_TREES", false)) {
+    if (tyloi::engine::environment_enabled("TYLOINFER_METAL_DFLASH2_TREES", true)) {
         // Compact verification trees can choose any of these short row counts.
         // The dense projection groups specialize on the exact count.
         for (const int rows : {9, 10, 11, 13, 14, 15})
@@ -162,7 +164,9 @@ void MlxKernelPreparation::collect_sampling(int vocab, const MlxSamplingParams& 
                 for (const auto& random : {mlx::core::zeros({rows}, mlx::core::float32),
                         mlx::core::array(random_values.begin(), mlx::core::Shape{rows})}) {
                     add(sample_softmax(logits, random));
-                    add(sample(logits, defaults, random));
+                    if (!defaults.greedy())
+                        add(as_array(ops::sample_stochastic(tensor(logits), tensor(random),
+                            defaults.temperature, defaults.top_k, defaults.top_p)));
                     if (defaults.top_k > 0 && defaults.top_k <= 128)
                         add(sample_top_k_distribution(logits, random, 1.0, std::min(defaults.top_k, vocab)).sampled);
                 }

@@ -28,6 +28,16 @@ std::unique_ptr<::tyloi::Executor::Scope> dense_scope(::tyloi::Executor* executo
     if(!backend)throw std::invalid_argument("dense scope requires a Metal executor");
     return backend->enter();
 }
+void schedule_layer(const Tensor& hidden, std::size_t index) {
+    if (!hidden || hidden.device() != gpu || profiling::active()) return;
+    const auto rows = hidden.numel() / hidden.size(-1);
+    if (rows <= 64 && (index < 6 || index % 3 == 0))
+        schedule(hidden);
+}
+void schedule(const Tensor& value) {
+    if (value && value.device() == gpu && !profiling::active())
+        metal::Executor::current().submit(std::span<const Tensor>(&value, 1));
+}
 struct ProfileRange::Impl {
     Capture* owner;
     std::string name;

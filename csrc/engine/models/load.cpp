@@ -2,6 +2,8 @@
 
 #include "engine/models/causal_model.h"
 #include "engine/models/qwen35/load.h"
+#include "engine/models/inkling2/load.h"
+#include "engine/models/hy4_flash/load.h"
 #include "engine/models/qwen4_exp/load.h"
 #include "engine/models/qwen4/load.h"
 #include "engine/models/source/decision.h"
@@ -18,8 +20,6 @@
 #include "engine/models/nemotron_h/load.h"
 #include "engine/models/minicpmo45/text/load.h"
 #include "engine/models/minicpmo45/model.h"
-#include "engine/models/inkling2/load.h"
-#include "engine/models/hy4_flash/load.h"
 #endif
 
 #include <stdexcept>
@@ -31,6 +31,8 @@ namespace {
 enum class ModelFamily {
     unsupported,
     qwen35,
+    inkling2,
+    hy4_flash,
     qwen4_exp,
     qwen4,
 #if TYLOINFER_HAS_CUDA
@@ -42,8 +44,6 @@ enum class ModelFamily {
     nemotron_h,
     minicpmo45,
     minicpmo_tts,
-    inkling2,
-    hy4_flash,
 #endif
 };
 
@@ -73,6 +73,8 @@ ModelFamily select_family(const tyloi::ModelGraph& model_graph, tyloi::Device ta
     }
     if (target.is_metal()) {
 #if TYLOINFER_HAS_METAL
+        if (model_graph.backbone == "hy_v4_flash") return ModelFamily::hy4_flash;
+        if (model_graph.backbone == "inkling2_loop") return ModelFamily::inkling2;
         return qwen_family;
 #else
         return ModelFamily::unsupported;
@@ -124,17 +126,19 @@ void load(
     const auto model_graph = graph(*source);
     const auto family = select_family(model_graph, weights.placement.target);
     const bool cuda_qwen = family == ModelFamily::qwen35 && weights.placement.target.is_cuda();
-    if (!cuda_qwen && decision_spec(*source))
-        throw std::invalid_argument("Jev decision models require CUDA Qwen");
+    if (decision_spec(*source) && (family != ModelFamily::qwen35 ||
+            (!weights.placement.target.is_cuda() && !weights.placement.target.is_metal())))
+        throw std::invalid_argument("Jev decision models require CUDA or Metal Qwen");
     if (!cuda_qwen && options.stream_layer_weights.value_or(false))
         throw std::invalid_argument("layer weight streaming requires CUDA Qwen");
     if (!options.dflash2_draft_path.empty()) {
-        bool supported = family == ModelFamily::qwen35 || family == ModelFamily::qwen4_exp || family == ModelFamily::qwen4;
+        bool supported = family == ModelFamily::qwen35 || family == ModelFamily::qwen4_exp || family == ModelFamily::qwen4 || family == ModelFamily::hy4_flash;
 #if TYLOINFER_HAS_CUDA
         supported = supported || family == ModelFamily::hy4_flash || family == ModelFamily::inkling2;
 #endif
-        if (!supported || !weights.placement.target.is_cuda() || !options.optional_components)
-            throw std::invalid_argument("block drafts require a CUDA Qwen3.5, Qwen4, Hy4 or Inkling target");
+        if (!supported || (!weights.placement.target.is_cuda() && !weights.placement.target.is_metal()) ||
+            !options.optional_components)
+            throw std::invalid_argument("block drafts require a supported device-resident target");
     }
     switch (family) {
 #if TYLOINFER_HAS_CUDA
@@ -155,6 +159,12 @@ void load(
             options.gpu_layers, options.expert_parallel);
         return;
 #endif
+    case ModelFamily::hy4_flash:
+        hy4_flash::load(owner, std::move(source), definition, weights, placement, options);
+        return;
+    case ModelFamily::inkling2:
+        inkling2::load(owner, std::move(source), definition, weights, placement, options);
+        return;
     case ModelFamily::qwen35: {
         int cpu_layers = 0;
         auto model = ::tyloi::models::qwen35::load(
@@ -184,12 +194,6 @@ void load(
         return;
     case ModelFamily::minicpmo_tts:
         ::tyloi::cuda::minicpmo45::load(owner, std::move(source), definition, weights, placement, options);
-        return;
-    case ModelFamily::inkling2:
-        inkling2::load(owner, std::move(source), definition, weights, placement, options);
-        return;
-    case ModelFamily::hy4_flash:
-        hy4_flash::load(owner, std::move(source), definition, weights, placement, options);
         return;
 #endif
     case ModelFamily::unsupported:

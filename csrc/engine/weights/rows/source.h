@@ -25,7 +25,8 @@ std::future<PackedRowRead> prefetch_packed_rows(const source::Source::TensorBatc
 
 /** Open a dense matrix as retained, bounded row reads. */
 std::shared_ptr<Rows> load_dense_rows(const source::Source& source, const std::string& name);
-std::shared_ptr<Rows> load_gguf_rows(const source::Source& source, const std::string& name);
+std::shared_ptr<Rows> load_gguf_rows(const source::Source& source, const std::string& name,
+    bool prefer_mapping = false);
 
 /** Open a packed NINT row source and retain its reader and accounting. */
 std::shared_ptr<NintRows> load_nint_rows(

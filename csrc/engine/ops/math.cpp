@@ -293,6 +293,19 @@ Tensor mean(const Tensor& value_tensor, std::int64_t dim, bool keepdim) {
 #endif
 }
 
+Tensor mean_groups(const Tensor& value, std::int64_t groups, ScalarType output_type) {
+    if (!value || value.dim() != 3 || groups <= 0 || value.size(2) <= 0 || value.size(2) % groups ||
+        (value.scalar_type() != kFloat16 && value.scalar_type() != kBFloat16 && value.scalar_type() != kFloat32) ||
+        (output_type != kFloat16 && output_type != kBFloat16 && output_type != kFloat32))
+        throw std::invalid_argument("invalid grouped mean geometry or output type");
+#if TYLOINFER_HAS_METAL
+    if (value.is_metal()) return metal::ops::mean_groups(value, groups, output_type);
+#endif
+    if (groups == 1) return cast(value, output_type);
+    auto source = reshape(cast(value, kFloat32), {value.size(0), value.size(1), groups, -1});
+    return cast(mean(source, 2), output_type);
+}
+
 Tensor amax(const Tensor& value_tensor, std::int64_t dim, bool keepdim) {
 #if TYLOINFER_HAS_METAL
     if ((value_tensor.defined() && value_tensor.device().is_metal()))

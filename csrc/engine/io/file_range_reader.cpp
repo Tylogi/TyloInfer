@@ -289,7 +289,7 @@ struct FileRangeReader::Impl {
             });
 #else
         ssize_t actual;
-        do { actual = ::pread(handle, buffer, bytes, static_cast<off_t>(offset)); } while (actual < 0 && errno == EINTR);
+        do { actual = ::pread(handle, buffer, std::min(bytes, std::size_t{1} << 30), static_cast<off_t>(offset)); } while (actual < 0 && errno == EINTR);
         if (actual < 0) throw std::system_error(errno, std::generic_category(), "read model file");
         return static_cast<std::size_t>(actual);
 #endif
@@ -563,11 +563,9 @@ void FileRangeReader::read(std::uint64_t offset, std::byte* destination, std::si
         const auto alignment = impl_->alignment;
 #if defined(_WIN32)
         const auto limit = std::size_t(std::numeric_limits<DWORD>::max()) / alignment * alignment;
-#elif defined(__linux__)
-        // Linux caps a single read below 2 GiB, even with a 64-bit size_t.
-        const auto limit = (std::size_t(1) << 30) / alignment * alignment;
 #else
-        const auto limit = std::size_t(std::numeric_limits<ssize_t>::max()) / alignment * alignment;
+        // Match the bounded POSIX transfer on every platform, including macOS.
+        const auto limit = (std::size_t(1) << 30) / alignment * alignment;
 #endif
         while (size) {
             const auto aligned_offset = offset / alignment * alignment;

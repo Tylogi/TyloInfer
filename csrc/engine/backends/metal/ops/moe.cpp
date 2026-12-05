@@ -1,6 +1,8 @@
 #include "engine/backends/metal/ops/moe.h"
 #include "engine/backends/metal/native/tensor/tensor.h"
+#include "engine/backends/metal/native/allocation.h"
 #include "engine/backends/metal/ops/ffn/projection.h"
+#include "engine/backends/metal/ops/projection/projection.h"
 #include "engine/backends/metal/ops/common/mlx_moe_ops.h"
 #include "engine/ops/ops.h"
 #include "engine/ops/ffn.h"
@@ -9,6 +11,9 @@
 #include "backends/metal/runtime/mlx_packed_expert_cache.h"
 #include "backends/metal/runtime/mlx_projection_batch.h"
 #include "backends/metal/runtime/mlx_tq_expert_cache.h"
+#include "backends/metal/storage/gguf/mlx_gguf_expert_cache.h"
+#include "backends/metal/runtime/mlx_kernel_prepare.h"
+#include "engine/weights/memory.h"
 
 #include <algorithm>
 #include <array>
@@ -83,18 +88,127 @@ ExpertBatch::ExpertBatch(ExpertBatch&&) noexcept = default;
 ExpertBatch& ExpertBatch::operator=(ExpertBatch&&) noexcept = default;
 
 bool cached(const Tensor& bank) {
-    if (bank.representation<metal::ExpertBank>()) return true;
+    if (const auto* expert = bank.representation<metal::ExpertBank>())
+        return std::visit([](const auto& cache) {
+            using Cache = typename std::decay_t<decltype(cache)>::element_type;
+            if constexpr (std::is_same_v<Cache, metal::MlxTqExpertCache>)
+                return cache->limit_bytes() < cache->maximum();
+            else return cache->requires_row_admission();
+        }, expert->cache());
     return false;
 }
 
 } // namespace tyloi::weights
 
 namespace tyloi::ops {
+
+Tensor Ffn::router(const Tensor& value, const Tensor& weights) {
+    if (weights.is_encoded()) return ops::project(cast(value,kFloat32),weights);
+    using namespace mx;
+    const auto& input=metal::as_array(value);
+    const auto& weight=metal::as_array(weights);
+    if (input.ndim()!=2 || input.shape(1)!=3072 || input.shape(0)<1 || input.shape(0)>32 ||
+            input.dtype()!=bfloat16 || weight.dtype()!=bfloat16 || weight.shape()!=Shape{512,3072})
+        return metal::tensor(matmul(astype(input,float32),transpose(astype(weight,float32))));
+        static const auto kernel = [] {
+            CompileOptions options;
+            options.math_mode = MathMode::Fast;
+            return fast::metal_kernel("moe_f32_router_from_bf16", {"input", "weights"}, {"logits"}, R"METAL(
+            {
+            #pragma clang fp reassociate(off)
+                const uint lane = thread_index_in_simdgroup;
+                const uint first = (threadgroup_position_in_grid.x * 4u + simdgroup_index_in_threadgroup) * 2u;
+                const uint first_row = TILE == 1 ? 0u : threadgroup_position_in_grid.y * TILE;
+                float sum[TILE][2] = {};
+                for (uint k = lane * 4u; k < 3072u; k += 128u) {
+                    float4 weights_for_output[2];
+                    #pragma clang loop unroll(full)
+                    for (uint i = 0u; i < 2u; ++i)
+                        weights_for_output[i] = float4(*reinterpret_cast<device const bfloat4*>(
+                            weights + 3072u * (first + i) + k));
+                    #pragma clang loop unroll(full)
+                    for (uint r = 0u; r < TILE; ++r) {
+                        const uint row = first_row + r;
+                        if constexpr (TILE > 1) if (row >= uint(input_shape[0])) continue;
+                        const auto activation = float4(*reinterpret_cast<device const bfloat4*>(
+                            input + row * 3072u + k));
+                        #pragma clang loop unroll(full)
+                        for (uint i = 0u; i < 2u; ++i) {
+                            const auto w = weights_for_output[i];
+                            sum[r][i] = fma(w.x, activation.x, sum[r][i]);
+                            sum[r][i] = fma(w.y, activation.y, sum[r][i]);
+                            sum[r][i] = fma(w.z, activation.z, sum[r][i]);
+                            sum[r][i] = fma(w.w, activation.w, sum[r][i]);
+                        }
+                    }
+                }
+                // Keep the reduction order of the FP32 router projection.
+                #pragma clang loop unroll(full)
+                for (uint r = 0u; r < TILE; ++r) {
+                    const uint row = first_row + r;
+                    if constexpr (TILE > 1) if (row >= uint(input_shape[0])) continue;
+                    #pragma clang loop unroll(full)
+                    for (uint i = 0u; i < 2u; ++i) {
+                        for (ushort offset = 16u; offset > 0u; offset /= 2u)
+                            sum[r][i] += simd_shuffle_down(sum[r][i], offset);
+                        if (lane == 0u) logits[row * 512u + first + i] = sum[r][i];
+                    }
+                }
+            }
+            )METAL", "", true, false, options);
+        }();
+        const int rows = input.shape(0), tile = std::min(rows, 4);
+        return metal::tensor(kernel({contiguous(input), weight}, {{rows, 512}}, {float32},
+            {8192, (rows + tile - 1) / tile, 1}, {128, 1, 1}, {{"TILE", tile}},
+            std::nullopt, false, {}).front());
+}
+Tensor Ffn::prepare_router(const Tensor& weights) {
+    if (weights.is_encoded() || weights.dim()!=2 || weights.size(0)!=512 || weights.size(1)!=3072 ||
+            weights.scalar_type()!=kFloat32) return weights;
+    const auto& weight=metal::as_array(weights);
+    auto compact=mx::astype(weight,mx::bfloat16);
+    if (!mx::array_equal(mx::astype(compact,mx::float32),weight).item<bool>()) return weights;
+    compact.eval();
+    metal::AllocationScope::record(compact);
+    auto result=metal::tensor(std::move(compact));
+    if(auto* preparation=metal::MlxKernelPreparation::current()) preparation->collect([&] {
+        for(int rows:{1,2,3,4,6,8,16,32})
+            preparation->add(metal::as_array(router(metal::tensor(mx::zeros({rows,3072},mx::bfloat16)),result)));
+    });
+    return result;
+}
 namespace {
+
+class NativeMoe final : public FusedMoe {
+public:
+    std::shared_ptr<metal::MlxGgufExpertCache> cache;
+    std::size_t layer;
+    std::array<metal::MlxNativeGgufWeight, 3> shared;
+    mx::array router, scalar_gate, slots;
+    int top_k;
+
+    NativeMoe(std::shared_ptr<metal::MlxGgufExpertCache> cache, std::size_t layer,
+            std::array<metal::MlxNativeGgufWeight, 3> shared, mx::array router,
+            mx::array scalar_gate, int top_k)
+        : cache(std::move(cache)), layer(layer), shared(std::move(shared)),
+          router(std::move(router)), scalar_gate(std::move(scalar_gate)),
+          slots(mx::arange(this->router.shape(0), mx::uint32)), top_k(top_k) {
+        mx::eval(this->router, this->scalar_gate, slots);
+        for (const auto& value : {this->router, this->scalar_gate, slots})
+            weights::observe_weight(metal::tensor(value));
+    }
+
+    std::optional<Tensor> forward(const Tensor& input, MoeExecution execution = {}) const override {
+        if (auto output = cache->apply_fused(layer, metal::as_array(input), shared,
+                router, scalar_gate, slots, top_k, execution.uniform_expert_rows,
+                execution.short_expert_tiles)) return metal::tensor(std::move(*output));
+        return std::nullopt;
+    }
+};
 
 mx::array dense_projection(const mx::array& input, const Tensor& bank,
                            const mx::array& ids, bool paired) {
-    auto selected = mx::take(metal::array(bank), ids, 0);
+    auto selected = mx::take(metal::as_array(bank), ids, 0);
     auto matrix = mx::transpose(selected, {0, 1, 3, 2});
     auto source = mx::astype(input, selected.dtype());
     auto rows = paired ? mx::expand_dims(source, 2)
@@ -132,13 +246,8 @@ Tensor shared_ffn(std::span<const Tensor> gate_up, const Tensor& down_weight,
     if (gate_up.size() != 2 || !gate_up[0] || !gate_up[1] || !down_weight ||
         input.dim() != 2)
         throw std::invalid_argument("Metal shared FFN requires Gate, Up and Down projections");
-    auto gate = metal::ffn_projection(gate_up[0]);
-    auto up = metal::ffn_projection(gate_up[1]);
-    auto down = metal::ffn_projection(down_weight);
-    metal::MlxProjectionBatch projections({&gate, &up});
     return rows(input, projection_rows, [&](const Tensor& part) {
-        return metal::tensor(down(projections.swiglu(
-            metal::array(part), static_cast<float>(limit))));
+        return project(metal::ops::project_swiglu(part, gate_up, limit), down_weight);
     });
 }
 
@@ -154,6 +263,64 @@ bool paged_mfe_or_limited_tq(std::span<const Tensor> gate_up, const Tensor& down
 
 
 } // namespace
+
+std::shared_ptr<const FusedMoe> Ffn::prepare_moe(std::span<const Tensor> gate_up,
+        const Tensor& down, const Tensor& router, std::int64_t top_k, const MoeRouting& routing,
+        std::span<const Tensor> shared_gate_up, const Tensor& shared_down,
+        const Tensor& shared_gate, const ExpertSpec& spec) {
+    if ((gate_up.size() != 1 && gate_up.size() != 2) || !down || !router || !shared_gate ||
+        router.is_encoded() || shared_gate.is_encoded() || router.dim() != 2 ||
+        shared_gate.dim() != 2 || shared_gate.size(0) != 1 || shared_gate.size(1) != router.size(1) ||
+        top_k <= 0 || top_k > router.size(0) || router.size(0) > 512 || router.size(0) % 8 || router.size(1) % 256 ||
+        !routing.normalize || routing.delayed_softmax || routing.activation != RouterActivation::softmax ||
+        routing.scale != 1 || spec.activation != MlpActivation::silu_gated || spec.swiglu_limit != 0 ||
+        shared_gate_up.size() != 2 || !shared_down || down.size(2) % 64) return {};
+    const auto* gate = gate_up.front().representation<metal::ExpertBank>();
+    const auto* lower = down.representation<metal::ExpertBank>();
+    if (!gate || !lower || lower->role() != metal::ExpertRole::down ||
+        gate->cache() != lower->cache() || gate->layer() != lower->layer()) return {};
+    if (gate_up.size() == 1) {
+        if (gate->role() != metal::ExpertRole::gate_up) return {};
+    } else {
+        const auto* up = gate_up[1].representation<metal::ExpertBank>();
+        if (!up || gate->role() != metal::ExpertRole::gate || up->role() != metal::ExpertRole::up ||
+            gate->cache() != up->cache() || gate->layer() != up->layer()) return {};
+    }
+    const auto* packed = std::get_if<std::shared_ptr<metal::MlxPackedExpertCache>>(&gate->cache());
+    auto cache = packed ? std::dynamic_pointer_cast<metal::MlxGgufExpertCache>(*packed) : nullptr;
+    if (!cache) return {};
+    std::vector<metal::MlxNativeGgufWeight> projections;
+    for (const auto& weight : {shared_gate_up[0], shared_gate_up[1], shared_down}) {
+        if (!weight || weight.dim() != 2) return {};
+        const auto linear = metal::ffn_projection(weight);
+        const auto* gguf = linear.gguf_weight_ref();
+        if (!gguf || !gguf->native_weight_ref()) return {};
+        projections.push_back(*gguf->native_weight_ref());
+    }
+    if (projections[0].outputs != down.size(2) || projections[1].outputs != down.size(2) ||
+        projections[0].width != router.size(1) || projections[1].width != router.size(1) ||
+        projections[2].width != down.size(2) || projections[2].outputs != router.size(1) ||
+        !cache->prepare_fused(gate->layer())) return {};
+    auto r = metal::as_array(router);
+    if (r.dtype() != mx::bfloat16 && r.dtype() != mx::float32) r = mx::astype(r, mx::float32);
+    auto result = std::make_shared<NativeMoe>(cache, gate->layer(),
+        std::array{projections[0], projections[1], projections[2]}, std::move(r),
+        mx::astype(metal::as_array(shared_gate), mx::float32), int(top_k));
+    if (auto* preparation = metal::MlxKernelPreparation::current()) preparation->collect([&] {
+        for (const auto rows : preparation->row_buckets()) {
+            const auto input = metal::tensor(mx::zeros({rows, int(router.size(1))}, preparation->activation_dtype()));
+            if (auto output = result->forward(input)) preparation->add(metal::as_array(*output));
+            if (rows <= 32) for (const MoeExecution execution : {MoeExecution{true, false}, MoeExecution{true, true}})
+                if (auto output = result->forward(input, execution)) preparation->add(metal::as_array(*output));
+        }
+    });
+    return result;
+}
+
+Tensor weighted_reduce(const Tensor& pairs, const Tensor& weights) {
+    return metal::tensor(metal::moe_weighted_reduce(
+        metal::as_array(pairs), metal::as_array(weights)));
+}
 
 RoutedExperts Ffn::routed(const Tensor& input, const Tensor& route_weights,
                           weights::ExpertBatch& batch, const ExpertSpec& spec) {
@@ -175,20 +342,26 @@ RoutedExperts Ffn::routed(const Tensor& input, const Tensor& route_weights,
     Tensor result;
     if (gate || down || (b.gate_up.size() == 2 && b.gate_up[1].representation<metal::ExpertBank>())) {
         const auto* up = b.gate_up.size() == 2 ? b.gate_up[1].representation<metal::ExpertBank>() : nullptr;
-        if (!gate || !up || !down || gate->role() != metal::ExpertRole::gate ||
-            up->role() != metal::ExpertRole::up || down->role() != metal::ExpertRole::down ||
-            gate->layer() != up->layer() || gate->layer() != down->layer() ||
-            gate->cache() != up->cache() || gate->cache() != down->cache())
+        const bool combined = b.gate_up.size() == 1 && gate &&
+            gate->role() == metal::ExpertRole::gate_up;
+        if (!gate || !down || down->role() != metal::ExpertRole::down ||
+            gate->layer() != down->layer() || gate->cache() != down->cache() ||
+            (!combined && (!up || gate->role() != metal::ExpertRole::gate ||
+                up->role() != metal::ExpertRole::up || gate->layer() != up->layer() ||
+                gate->cache() != up->cache())))
             throw std::invalid_argument("incompatible Metal cached expert banks");
-        const auto& ids = metal::array(b.ids);
-        const auto& weights = metal::array(route_weights);
+        const auto& ids = metal::as_array(b.ids);
+        const auto& weights = metal::as_array(route_weights);
         auto value = std::visit([&](const auto& cache) -> mx::array {
             using Cache = typename std::decay_t<decltype(cache)>::element_type;
             if constexpr (std::is_same_v<Cache, metal::MlxTqExpertCache>) {
-                return cache->apply_ffn(gate->layer(), metal::array(input), ids, weights,
+                return cache->apply_ffn(gate->layer(), metal::as_array(input), ids, weights,
                                         static_cast<float>(spec.swiglu_limit), false);
             } else {
-                return cache->apply_ffn(gate->layer(), metal::array(input), ids, weights, nullptr,
+                if (spec.unique_per_token)
+                    return cache->apply_unique_ffn(gate->layer(), metal::as_array(input), ids, weights,
+                                                   static_cast<float>(spec.swiglu_limit));
+                return cache->apply_ffn(gate->layer(), metal::as_array(input), ids, weights, nullptr,
                                         static_cast<float>(spec.swiglu_limit));
             }
         }, gate->cache());
@@ -197,36 +370,36 @@ RoutedExperts Ffn::routed(const Tensor& input, const Tensor& route_weights,
         if (b.down.is_encoded() || std::any_of(b.gate_up.begin(), b.gate_up.end(),
                                                [](const Tensor& bank) { return bank.is_encoded(); }))
             throw std::invalid_argument("unsupported Metal expert bank representation");
-        const auto& ids = metal::array(b.ids);
-        auto gate_values = dense_projection(metal::array(input), b.gate_up[0], ids, false);
+        const auto& ids = metal::as_array(b.ids);
+        auto gate_values = dense_projection(metal::as_array(input), b.gate_up[0], ids, false);
         auto hidden = b.gate_up.size() == 1
             ? (spec.swiglu_limit > 0 ? metal::moe_limited_swiglu_split(gate_values, spec.swiglu_limit)
                                      : metal::moe_swiglu_split(gate_values))
             : ([&] {
-                auto up = dense_projection(metal::array(input), b.gate_up[1], ids, false);
+                auto up = dense_projection(metal::as_array(input), b.gate_up[1], ids, false);
                 return spec.swiglu_limit > 0 ? metal::moe_limited_swiglu_pair(gate_values, up, spec.swiglu_limit)
                                              : metal::moe_swiglu_pair(gate_values, up);
             })();
         auto pairs = dense_projection(hidden, b.down, ids, true);
-        result = metal::tensor(metal::moe_weighted_reduce(pairs, metal::array(route_weights)));
+        result = metal::tensor(metal::moe_weighted_reduce(pairs, metal::as_array(route_weights)));
     }
     return {cast(result, input.scalar_type()), true};
 }
 
 Tensor Ffn::combine(const RoutedExperts& experts, const Tensor& route_weights,
                     const Tensor& shared, const Tensor& shared_logits) {
-    auto values = experts.reduced ? metal::array(experts.values) :
-        metal::moe_weighted_reduce(metal::array(experts.values), metal::array(route_weights));
+    auto values = experts.reduced ? metal::as_array(experts.values) :
+        metal::moe_weighted_reduce(metal::as_array(experts.values), metal::as_array(route_weights));
     if (!shared) return metal::tensor(std::move(values));
     if (!shared_logits)
-        return metal::tensor(values + metal::array(shared));
+        return metal::tensor(values + metal::as_array(shared));
     if (shared.dim() != 2 || shared.size(0) != experts.values.size(0) ||
         shared.size(1) != experts.values.size(-1) || shared_logits.dim() != 2 ||
         shared_logits.size(0) != shared.size(0) || shared_logits.size(1) != 1 ||
         shared_logits.scalar_type() != kFloat32)
         throw std::invalid_argument("Metal shared expert combination geometry mismatch");
-    return metal::tensor(metal::moe_add_shared_gate(values, metal::array(shared),
-                                                    metal::array(shared_logits)));
+    return metal::tensor(metal::moe_add_shared_gate(values, metal::as_array(shared),
+                                                    metal::as_array(shared_logits)));
 }
 
 Tensor Ffn::routed_shared(const Tensor& input, const Tensor& route_weights,

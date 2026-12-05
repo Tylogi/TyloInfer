@@ -1,4 +1,5 @@
 #include "engine/weights/loader.h"
+#include "engine/weights/group.h"
 #include "engine/weights/cache/cache.h"
 #include "engine/weights/encoding/metal.h"
 #include "engine/weights/encoding/rows.h"
@@ -7,7 +8,10 @@
 #include "engine/weights/tq/source.h"
 #include "engine/backends/metal/native/tensor/tensor.h"
 #include "engine/backends/metal/native/stream.h"
+#include "engine/backends/metal/ops/projection/projection.h"
 #include "engine/ops/ops.h"
+#include "engine/ops/ffn.h"
+#include "backends/metal/runtime/mlx_kernel_prepare.h"
 
 #include <algorithm>
 #include <cstring>
@@ -23,7 +27,7 @@ void require_target(Device target) {
 }
 Tensor materialize_weight(Tensor value) {
     if (value.is_metal()) {
-        auto array = metal::array(value);
+        auto array = metal::as_array(value);
         metal::eval(array);
     }
     observe_weight(value);
@@ -152,18 +156,57 @@ std::vector<Tensor> Loader::group(const std::vector<std::string>& names, std::si
     std::vector<Tensor> result;
     result.reserve(names.size());
     for (const auto& name : names) result.push_back(weight(name, std::nullopt, slices));
-    return result;
+    return metal::ops::prepare_projection_group(std::move(result));
 }
 std::vector<Tensor> Loader::gate_up(const std::vector<std::string>& names,
-        const Tensor&, std::size_t prefix, bool preserve_boundaries) const {
-    return group(names, std::min(prefix, names.size()), nullptr, preserve_boundaries);
+        const Tensor& down, std::size_t prefix, bool preserve_boundaries) const {
+    auto result = group(names, std::min(prefix, names.size()), nullptr, preserve_boundaries);
+    if (auto* preparation = metal::MlxKernelPreparation::current();
+            preparation && result.size() == 2 && down && down.dim() == 2 &&
+            result[0].size(0) == result[1].size(0) && down.size(1) == result[0].size(0))
+        preparation->collect([&] {
+            const auto width = int(result[0].size(-1));
+            const auto norm = metal::tensor(mlx::core::ones({width}, mlx::core::float32));
+            for (const auto rows : preparation->row_buckets()) {
+                const auto input = metal::tensor(mlx::core::zeros({1, rows, width}, mlx::core::float16));
+                if (auto output = ops::Ffn::normalized(input, norm, 1e-6, 0, result, down,
+                        ops::MlpActivation::silu_gated, 0))
+                    preparation->add(metal::as_array(*output));
+            }
+        });
+    return result;
 }
-Tensor Loader::embedding(const std::string& name, bool, std::size_t*) const { return weight(name); }
+std::vector<Tensor> pack_projections(std::vector<Tensor> weights, bool, bool) {
+    return metal::ops::prepare_projection_group(std::move(weights));
+}
+
+Tensor Loader::embedding(const std::string& name, bool, std::size_t* host_bytes, EmbeddingMode) const {
+    if (host_bytes) *host_bytes = 0;
+    const auto* record = source.find_tensor(name);
+    Tensor value;
+    if (placement.target.is_metal() && ((!record && is_tq_table(source, name)) ||
+            (record && is_quant_dtype(record->dtype)))) {
+        value = encoding::load_metal_encoded(source, name, false);
+        if (placement.drop_cache) source.drop_file_cache();
+    } else value = weight(name);
+    if (auto* preparation = metal::MlxKernelPreparation::current(); preparation && value.is_metal())
+        preparation->collect([&] {
+            // Small and buffered index arrays use different Metal argument bindings.
+            for (const auto type : {kFloat16, kBFloat16, kFloat32})
+                for (const int count : {1, 8}) {
+                    const std::vector<std::int32_t> indices(count, 0);
+                    const auto ids = metal::tensor(mlx::core::array(indices.data(), {1, count}));
+                    preparation->add(metal::as_array(ops::embedding(ids, value, type)));
+                }
+        });
+    return value;
+}
 Tensor Loader::rows(const std::string& name) const {
     if (is_tq_table(source, name)) return std::make_shared<Rows>(tq_table(source, name));
     const auto& dtype = require_tensor(source, name).dtype;
     if (dtype == "F32" || dtype == "F16" || dtype == "BF16")
         return load_dense_rows(source, name);
+    if (dtype.starts_with("GGUF_")) return load_gguf_rows(source, name, true);
     return weight(name);
 }
 Tensor Loader::dense(const std::string& name) const {

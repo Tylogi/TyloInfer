@@ -12,6 +12,9 @@ namespace tyloi::metal {
 std::pair<mlx::core::array, mlx::core::array> mlx_kv_append(
     const tyloi::state::KvView& kv, const mlx::core::array& key,
     const mlx::core::array& value, int position);
+std::pair<mlx::core::array, mlx::core::array> mlx_kv_append_paged(
+    const tyloi::state::KvView& kv, const mlx::core::array& key,
+    const mlx::core::array& value, const mlx::core::array& positions);
 std::pair<mlx::core::array, mlx::core::array> mlx_kv_view(
     const tyloi::state::KvView& kv, int position);
 mlx::core::array mlx_kv_attention(const mlx::core::array& query,
@@ -27,7 +30,7 @@ mlx::core::array mlx_kv_decode(const mlx::core::array& input, int dimension, int
 struct MlxMlaKvFormat {
     int latent_dimension;
     int rotary_dimension;
-    MlxKvQuantization quantization;
+    tyloi::state::KvQuantization quantization;
 
     int width() const;
     mlx::core::Dtype dtype() const noexcept;

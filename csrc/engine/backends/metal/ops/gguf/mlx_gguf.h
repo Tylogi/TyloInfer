@@ -44,7 +44,7 @@ public:
         std::span<const std::uint8_t> bytes, mlx::core::Shape shape, bool stage = true);
     static MlxGgufWeight from_bytes(std::string_view dtype,
         std::span<const std::uint8_t> bytes, mlx::core::Shape shape,
-        const tyloi::source::Source& source, const std::string& name);
+        const tyloi::source::Source& source, const std::string& name, bool native_projection = false);
     static MlxGgufWeight from_experts(std::string_view dtype, mlx::core::Shape shape,
         const std::vector<std::int32_t>& ids, const std::vector<mlx::core::array>& packed,
         std::shared_ptr<tyloi::metal::ResidentAllocations> residency = {});
@@ -88,9 +88,11 @@ public:
     void prepare_grouped();
     std::size_t packed_nbytes() const noexcept;
 private:
+    friend class MlxGgufExpertCache;
     static MlxGgufWeight from_bytes_impl(std::string_view dtype,
         std::span<const std::uint8_t> bytes, mlx::core::Shape shape,
-        const tyloi::source::Source* source, const std::string& name, bool stage = true);
+        const tyloi::source::Source* source, const std::string& name, bool native_projection, bool stage = true);
+    void prepare_native();
     friend class MlxGgufPrefillPlan;
     friend class MlxGgufStagedPrefill;
     static MlxGgufWeight allocate_packed(std::string_view dtype, mlx::core::Shape shape,

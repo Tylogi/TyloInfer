@@ -44,7 +44,7 @@ std::size_t add_bytes(std::size_t left, std::size_t right) {
     return left + right;
 }
 
-std::size_t round_page(std::size_t bytes, std::size_t page) {
+std::size_t page_aligned_bytes(std::size_t bytes, std::size_t page) {
     return add_bytes(bytes, page - 1) / page * page;
 }
 
@@ -346,7 +346,7 @@ MlxTqExpertCache::Plan MlxTqExpertCache::plan(const source::Source& source,
             throw std::invalid_argument("TQ expert Gate/Up/Down dimensions differ");
     }
     const auto page = tyloi::metal::pool_page();
-    const auto device_limit = std::size_t(mlx::core::metal::device(Device::gpu).mtl_device()->maxBufferLength()) / page * page;
+    const auto device_limit = std::size_t(mlx::core::metal::device(mlx::core::Device::gpu).mtl_device()->maxBufferLength()) / page * page;
     for (int p = 0; p < 3; ++p) {
         std::size_t layer_max = 0;
         for (const auto& layer : data->layers) {
@@ -354,7 +354,7 @@ MlxTqExpertCache::Plan MlxTqExpertCache::plan(const source::Source& source,
             for (const auto& range : layer.banks[p].ranges) bytes = add_bytes(bytes, aligned(range.bytes));
             layer_max = std::max(layer_max, bytes);
         }
-        data->chunk[p] = std::min(device_limit, std::max(page, round_page(layer_max, page)));
+        data->chunk[p] = std::min(device_limit, std::max(page, page_aligned_bytes(layer_max, page)));
         std::size_t packed = 0;
         for (const auto& layer : data->layers) for (const auto& range : layer.banks[p].ranges) {
             const auto size = aligned(range.bytes);
@@ -363,8 +363,8 @@ MlxTqExpertCache::Plan MlxTqExpertCache::plan(const source::Source& source,
                 packed = add_bytes(packed, data->chunk[p] - packed % data->chunk[p]);
             packed = add_bytes(packed, size);
         }
-        data->capacity[p] = round_page(packed, page);
-        data->minimum = add_bytes(data->minimum, round_page(data->largest[p], page));
+        data->capacity[p] = page_aligned_bytes(packed, page);
+        data->minimum = add_bytes(data->minimum, page_aligned_bytes(data->largest[p], page));
         data->maximum = add_bytes(data->maximum, data->capacity[p]);
     }
     data->minimum = add_bytes(data->minimum, data->metadata);
@@ -511,7 +511,7 @@ struct MlxTqExpertCache::Impl {
     std::array<std::size_t, 3> pool_capacities(std::size_t budget) const {
         std::array<std::size_t, 3> smallest{}, capacity{};
         const auto page = tyloi::metal::pool_page();
-        const auto device_limit = std::size_t(mlx::core::metal::device(Device::gpu).mtl_device()->maxBufferLength())
+        const auto device_limit = std::size_t(mlx::core::metal::device(mlx::core::Device::gpu).mtl_device()->maxBufferLength())
             / page * page;
         for (int p = 0; p < 3; ++p) {
             smallest[p] = (bank_largest[p] + page - 1) / page * page;
@@ -552,7 +552,7 @@ struct MlxTqExpertCache::Impl {
         }
         for(const auto& [key,item]:entries.entries())for(int projection=0;projection<3;++projection) {
             const auto& entry = item.value;
-            auto descriptors = tyloi::metal::array(layers[entry.layer].banks[projection].weight->descriptors_);
+            auto descriptors = tyloi::metal::as_array(layers[entry.layer].banks[projection].weight->descriptors_);
             descriptors.data<std::uint64_t>()[
                 layers[entry.layer].banks[projection].weight->rows_+entry.expert]=pools[projection].address(entry.allocations[projection].offset);
         }
@@ -634,7 +634,7 @@ struct MlxTqExpertCache::Impl {
                     }
                     if (!entry) break;
                     entry->allocations[p] = *target;
-                    auto descriptors = tyloi::metal::array(layers[entry->layer].banks[p].weight->descriptors_);
+                    auto descriptors = tyloi::metal::as_array(layers[entry->layer].banks[p].weight->descriptors_);
                     descriptors.data<std::uint64_t>()[
                         layers[entry->layer].banks[p].weight->rows_+entry->expert]=pools[p].address(target->offset);
                 }
@@ -750,7 +750,7 @@ struct MlxTqExpertCache::Impl {
         } }
         catch (...) {
             const auto failure = std::current_exception();
-            try { synchronize(default_stream(Device::gpu)); }
+            try { synchronize(default_stream(mlx::core::Device::gpu)); }
             catch (...) { std::rethrow_exception(failure); }
             pending_output.reset(); hot_outputs.clear(); hot_routes.clear();
             std::rethrow_exception(failure);
@@ -801,7 +801,7 @@ struct MlxTqExpertCache::Impl {
             if(next>pool.capacity||span.bytes>pool.capacity-next)throw std::runtime_error("TQ compacted working set exceeds the chunked pool");
             if (span.offset != next) std::memmove(pool.data + next, pool.data + span.offset, span.bytes);
             span.offset = next;
-            auto descriptors = tyloi::metal::array(layers[entry->layer].banks[projection].weight->descriptors_);
+            auto descriptors = tyloi::metal::as_array(layers[entry->layer].banks[projection].weight->descriptors_);
             descriptors.data<std::uint64_t>()[
                 layers[entry->layer].banks[projection].weight->rows_+entry->expert]=pool.address(next);
             next += span.bytes;
@@ -858,7 +858,7 @@ struct MlxTqExpertCache::Impl {
                 return true;
             };
             while (!fits()) {
-                const auto victim = entries.oldest(protected_keys);
+                const auto victim = entries.oldest_unless([&](auto key) { return protected_keys.contains(key); });
                 if (!victim) {
                     if (!allow_compact) return;
                     for (int p = 0; p < 3; ++p) compact(p);
@@ -962,7 +962,7 @@ struct MlxTqExpertCache::Impl {
                     if (!job.demand->loaded.at(entry.expert*3+p))
                         throw std::logic_error("required expert prefetch was skipped");
                 for (int p = 0; p < 3; ++p) {
-                    auto descriptors = tyloi::metal::array(layers[job.layer].banks[p].weight->descriptors_);
+                    auto descriptors = tyloi::metal::as_array(layers[job.layer].banks[p].weight->descriptors_);
                     descriptors.data<std::uint64_t>()[
                         layers[job.layer].banks[p].weight->rows_ + entry.expert] = pools[p].address(entry.allocations[p].offset);
                 }
@@ -1101,7 +1101,7 @@ struct MlxTqExpertCache::Impl {
                 for (const auto key : added) {
                     const auto& entry = entries.at(key);
                     for (int p = first; p < last; ++p) {
-                        auto descriptors = tyloi::metal::array(layer.banks[p].weight->descriptors_);
+                        auto descriptors = tyloi::metal::as_array(layer.banks[p].weight->descriptors_);
                         descriptors.data<std::uint64_t>()[layer.banks[p].weight->rows_+entry.expert]=pools[p].address(entry.allocations[p].offset);
                     }
                 }
@@ -1136,7 +1136,7 @@ struct MlxTqExpertCache::Impl {
         } catch (...) {
             if (stage_started) {
                 const auto failure = std::current_exception();
-                try { synchronize(default_stream(Device::gpu)); } catch (...) {}
+                try { synchronize(default_stream(mlx::core::Device::gpu)); } catch (...) {}
                 for (auto key : added) if (entries.find(key)) erase(key);
                 std::rethrow_exception(failure);
             }
@@ -1155,7 +1155,7 @@ struct MlxTqExpertCache::Impl {
             return output;
         } catch (...) {
             const auto failure = std::current_exception();
-            try { synchronize(default_stream(Device::gpu)); } catch (...) {}
+            try { synchronize(default_stream(mlx::core::Device::gpu)); } catch (...) {}
             std::rethrow_exception(failure);
         }
     }
@@ -1229,7 +1229,7 @@ struct MlxTqExpertCache::Impl {
             return result;
         } catch (...) {
             const auto failure = std::current_exception();
-            try { if (resident_work) synchronize(default_stream(Device::gpu)); } catch (...) {}
+            try { if (resident_work) synchronize(default_stream(mlx::core::Device::gpu)); } catch (...) {}
             resident_work.reset();
             std::rethrow_exception(failure);
         }
@@ -1340,7 +1340,7 @@ std::size_t MlxTqExpertCache::limit_bytes() const noexcept { return impl_->reque
 std::size_t MlxTqExpertCache::minimum() const {
     auto bytes = impl_->metadata;
     for (const auto size : impl_->bank_largest)
-        bytes = add_bytes(bytes, round_page(size, tyloi::metal::pool_page()));
+        bytes = add_bytes(bytes, page_aligned_bytes(size, tyloi::metal::pool_page()));
     return bytes;
 }
 std::size_t MlxTqExpertCache::maximum() const {

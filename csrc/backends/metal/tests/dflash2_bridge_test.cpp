@@ -1,0 +1,252 @@
+#include "qwen35_native_fixture.h"
+#include "engine/backends/metal/executor/executor.h"
+#include "engine/backends/metal/native/stream.h"
+#include "engine/models/dflash2/load.h"
+#include "backends/metal/models/dflash2/mlx_dflash2.h"
+#include "engine/weights/memory.h"
+#include <mlx/io.h>
+#include <nlohmann/json.hpp>
+#include <array>
+#include <fstream>
+#include <iostream>
+#include <unistd.h>
+
+namespace {
+namespace mx = mlx::core;
+using namespace tyloi;
+const Device device{DeviceType::metal};
+void require(bool ok, const char* message) { if (!ok) throw std::runtime_error(message); }
+void compare(const Tensor& a, const Tensor& b, const char* message) {
+    auto x = metal::as_array(a), y = metal::as_array(b);
+    require(x.shape() == y.shape() && mx::all(x == y).item<bool>(), message);
+}
+Tensor greedy(const models::Mtp& draft, const models::CausalModel& target,
+        models::MtpState& state, const Tensor& anchor, int depth) {
+    auto job = draft.greedy_draft(target, {&state, {}, anchor, {}}, depth, {});
+    Tensor result;
+    while (auto step = job.next()) {
+        require(!step.graph && !step.workspace, "Metal draft requested CUDA graph capture");
+        if (step.value) result = step.value->ids;
+    }
+    require(result.defined(), "Metal block draft returned no proposals");
+    return result;
+}
+void write_fixture(const std::filesystem::path& directory) {
+    std::filesystem::create_directories(directory);
+    nlohmann::json config{{"model_type", "qwen3"}, {"hidden_size", 64}, {"vocab_size", 19}, {"num_hidden_layers", 1},
+        {"intermediate_size", 64}, {"num_attention_heads", 1}, {"num_key_value_heads", 1}, {"head_dim", 64},
+        {"sliding_window", 16}, {"rms_norm_eps", 1e-6}, {"rope_parameters", {{"rope_theta", 10000}}}};
+    config["dflash_config"] = {{"block_size", 8}, {"conv_group_size", 16}, {"conv_kernel_size", 2},
+        {"mask_token_id", 18}, {"selector_rank", 32}, {"selector_top_k", 16}, {"target_layer_ids", {0}}};
+    std::ofstream(directory / "config.json") << config;
+    std::unordered_map<std::string, mx::array> weights;
+    const auto dense = [&](const std::string& name, mx::Shape shape, float value = 0.f) {
+        weights.emplace(name, mx::full(shape, value, mx::bfloat16));
+    };
+    dense("fc.weight", {64, 64}); dense("hidden_norm.weight", {64}, 1); dense("norm.weight", {64}, 1);
+    dense("candidate_selector.hidden_projection.weight", {32, 64}, .01f);
+    dense("candidate_selector.predecessor_codebook", {19, 32}, 1);
+    weights.emplace("candidate_selector.successor_codebook",
+        mx::astype(mx::reshape(mx::arange(19 * 32, mx::float32) * .01f, {19, 32}), mx::bfloat16));
+    const std::string p = "layers.0.";
+    for (const auto* name : {"input_layernorm", "post_attention_layernorm", "self_attn.q_norm", "self_attn.k_norm"})
+        dense(p + name + ".weight", {64}, 1);
+    for (const auto* name : {"attention_conv", "mlp_conv"}) {
+        dense(p + name + ".base_kernel", {2, 2, 64});
+        dense(p + name + ".kernel_projection.weight", {16, 64});
+    }
+    for (const auto* name : {"self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj",
+            "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj"}) dense(p + name + ".weight", {64, 64});
+    weights.at("fc.weight") = mx::eye(64, mx::bfloat16);
+    weights.at(p + "self_attn.k_proj.weight") = mx::eye(64, mx::bfloat16);
+    weights.at(p + "self_attn.v_proj.weight") = mx::eye(64, mx::bfloat16);
+    mx::save_safetensors((directory / "model.safetensors").string(), weights);
+}
+void check(const std::filesystem::path& directory, metal::Executor& executor) {
+    auto target = metal::test::qwen35_model(64);
+    weights::Memory memory;
+    weights::LoadScope loading(memory);
+    auto draft = models::dflash2::load_predictor(*target, directory, device, 64, 19, 2);
+    require(memory.resident_bytes(device) > 0, "Metal draft weights escaped the shared memory ledger");
+    require(draft->blockwise_drafting() && draft->maximum_draft_depth() == 7 &&
+        !draft->session_cache_key().empty(), "Metal draft capabilities or cache identity missing");
+    auto a = draft->make_state(), b = draft->make_state();
+    draft->reset(*a, 1); draft->reset(*b, 1);
+    auto hidden = metal::tensor(mx::reshape(mx::arange(17 * 64, mx::float32) * .001f, {1, 17, 64}));
+    draft->seed_target_context(*a, hidden, 17);
+    draft->seed_target_context(*b, hidden, 17);
+    const auto anchor = metal::tensor(mx::full({1, 1}, 3, mx::int64));
+    auto expected = greedy(*draft, *target, *a, anchor, 7);
+    auto core = metal::MlxDFlash2::load(directory);
+    metal::MlxDFlash2Context context;
+    core.reset(context);
+    core.append_context(context, metal::as_array(hidden), 0);
+    auto input = mx::concatenate({metal::as_array(anchor), mx::full({1, 7}, 18, mx::int64)}, 1);
+    auto embeddings = metal::as_array(target->embedding(metal::tensor(input)));
+    const auto head = [&](const mx::array& value) { return metal::as_array(target->logits(metal::tensor(value))); };
+    const auto native = core.propose(context, 3, embeddings, head);
+    compare(ops::slice(expected, 1, 1, 8), metal::tensor(mx::reshape(mx::astype(native.tokens, mx::int64), {1, 7})),
+        "shared draft differs from rebased core selector");
+    auto second = context;
+    core.append_context(second, metal::as_array(ops::slice(hidden, 1, 0, 2)), 17);
+    const metal::MlxDFlash2Context* contexts[]{&context, &second};
+    const std::int32_t anchors[]{3, 3};
+    const int depths[]{7, 3};
+    const auto batched = core.propose_batch(contexts, anchors, mx::concatenate({embeddings, embeddings}, 0), head, depths);
+    compare(metal::tensor(mx::slice(batched.tokens, {0, 0}, {1, 7})),
+        metal::tensor(mx::reshape(native.tokens, {1, 7})), "rebased batch changed first proposal lane");
+    const auto native_second = core.propose(second, 3, embeddings, head);
+    compare(metal::tensor(mx::slice(batched.tokens, {1, 0}, {2, 3})),
+        metal::tensor(mx::reshape(mx::slice(native_second.tokens, {0}, {3}), {1, 3})),
+        "rebased ragged batch changed second proposal lane");
+    auto c = draft->make_state();
+    draft->reset(*c, 1); draft->seed_target_context(*c, hidden, 17);
+    draft->append_target_context(*c, ops::slice(hidden, 1, 0, 2), 17);
+    const std::array rows{models::MtpGreedyRow{a.get(), {}, 3, 7, {}}, models::MtpGreedyRow{c.get(), {}, 5, 3, {}}};
+    auto batch_job = draft->greedy_draft_batch(*target, rows, {});
+    std::vector<models::MtpDraft> proposals;
+    while (auto step = batch_job.next()) {
+        require(!step.graph && !step.workspace, "Metal greedy batch requested graph capture");
+        if (step.value) proposals = std::move(*step.value);
+    }
+    require(proposals.size() == 2, "shared greedy batch omitted a request");
+    compare(proposals[0].ids, expected, "shared greedy batch changed the first lane");
+    const auto second_input = mx::concatenate({mx::full({1, 1}, 5, mx::int64), mx::full({1, 7}, 18, mx::int64)}, 1);
+    const auto second_embedding = metal::as_array(target->embedding(metal::tensor(second_input)));
+    const auto second_reference = core.propose(second, 5, second_embedding, head);
+    compare(proposals[1].ids, metal::tensor(mx::concatenate({mx::full({1, 1}, 5, mx::int64),
+        mx::reshape(mx::astype(mx::slice(second_reference.tokens, {0}, {3}), mx::int64), {1, 3})}, 1)),
+        "shared greedy batch mixed anchors or ragged depths");
+    require(a->position() == 17 && c->position() == 19, "shared greedy batch changed committed positions");
+    for (const int depth : {1, 3, 7}) {
+        const std::array single{models::MtpGreedyRow{a.get(), {}, 3, depth, {}}};
+        auto job = draft->greedy_draft_batch(*target, single, {});
+        std::vector<models::MtpDraft> result;
+        while (auto step = job.next()) if (step.value) result = std::move(*step.value);
+        require(result.size() == 1, "single-request batch omitted its proposal");
+        compare(result.front().ids, ops::slice(expected, 1, 0, depth + 1),
+            "packed single-request draft changed the selector prefix");
+    }
+    require(draft->queues_greedy_tree(), "shared DFlash2 omitted tree proposals");
+    const std::array tree_input{models::MtpTreeInput{7, 16, {5, 4, 3},
+        {{.95f, .2f, .1f, .7f}, {.9f, .2f, .1f, .7f}, {.8f, .2f, .1f, .7f}}},
+        models::MtpTreeInput{3, 4, {}, {}}};
+    auto tree_job = draft->greedy_tree_batch(*target, rows, tree_input, {});
+    std::vector<models::MtpTree> trees;
+    while (auto step = tree_job.next()) if (step.value) trees = std::move(*step.value);
+    const std::array core_input{metal::MlxDFlash2TreeInput{7, 16, tree_input[0].lookup, tree_input[0].lookup_rates},
+        metal::MlxDFlash2TreeInput{3, 4, {}, {}}};
+    const std::int32_t tree_anchors[]{3, 5};
+    const auto reference_trees = core.propose_tree_batch(contexts, tree_anchors,
+        mx::concatenate({embeddings, second_embedding}, 0), head, core_input);
+    require(trees.size() == 2 && a->position() == 17 && c->position() == 19,
+        "shared tree proposals changed committed context");
+    for (std::size_t lane = 0; lane < trees.size(); ++lane)
+        require(trees[lane].tokens == reference_trees[lane].tokens &&
+            trees[lane].parents == reference_trees[lane].parents && trees[lane].reach == reference_trees[lane].reach,
+            "shared tree proposals lost lookup, branch reach or independent anchors");
+    const std::array duplicate{rows[0], rows[0]};
+    bool repeated = false;
+    try { auto invalid = draft->greedy_draft_batch(*target, duplicate, {}); (void)invalid.next(); }
+    catch (const std::invalid_argument&) { repeated = true; }
+    require(repeated && a->position() == 17, "shared greedy batch accepted the same state twice");
+    auto block = draft->draft_block(*b, anchor, 7, false, {});
+    Tensor logits;
+    while (auto step = block.next()) if (step.value) logits = *step.value;
+    require(logits && logits.size(1) == 7, "Metal draft sampling block has wrong depth");
+    Tensor previous = anchor;
+    std::vector<Tensor> ids{anchor};
+    for (int row = 0; row < 7; ++row) {
+        auto selected = draft->draft_next(*b, ops::slice(logits, 1, row, row + 1), previous);
+        previous = ops::cast(ops::argmax(selected, -1, false), kInt64);
+        ids.push_back(previous);
+    }
+    compare(expected, ops::cat(ids, 1), "sampled selector disagrees with fused greedy chain");
+    require(a->position() == 17 && b->position() == 17, "draft generation advanced committed context");
+    const auto last = ops::slice(hidden, 1, 16, 17);
+    for (bool host : {false, true}) {
+        auto saved = host ? *draft->capture_host_session_state(*a, 17, last)
+                          : draft->capture_session_state(*a, 17, last);
+        require(std::get<std::vector<KvSnapshot>>(saved.payload).size() == 1,
+            "shared snapshot retained the retired hidden window");
+        auto restored = draft->make_state();
+        auto restore = draft->prepare_restore(*restored, saved);
+        restore->stage(); executor.submit(restore->storage()); executor.drain(); restore->publish();
+        require(restored->position() == 17, "DFlash2 prefix restore lost its position");
+        compare(greedy(*draft, *target, *restored, anchor, 7), expected, "DFlash2 prefix restore changed proposals");
+        auto suffix = ops::slice(hidden, 1, 0, 2);
+        draft->append_target_context(*restored, suffix, 17);
+        require(a->position() == 17 && restored->position() == 19, "DFlash2 requests share context state");
+        compare(greedy(*draft, *target, *a, anchor, 7), expected, "DFlash2 suffix changed cached prefix");
+        auto invalid = saved; invalid.cache_pos = -1;
+        bool rejected = false;
+        try { (void)draft->prepare_restore(*restored, invalid); }
+        catch (const std::invalid_argument&) { rejected = true; }
+        require(rejected && restored->position() == 19, "invalid DFlash2 snapshot changed the live request");
+    }
+    auto independent = draft->make_state();
+    draft->reset(*independent, 1); draft->seed_target_context(*independent, hidden, 17);
+    const auto first_suffix = ops::slice(hidden, 1, 0, 2);
+    const auto second_suffix = ops::slice(hidden, 1, 3, 4);
+    draft->append_target_context(*independent, first_suffix, 17);
+    const auto retained = draft->capture_session_state(*a, 17, last);
+    const std::array commits{models::MtpContextRow{a.get(), first_suffix, 17},
+        models::MtpContextRow{c.get(), second_suffix, 19}};
+    draft->append_target_context_batch(commits);
+    draft->append_target_context(*b, first_suffix, 17);
+    draft->append_target_context(*independent, second_suffix, 19);
+    require(a->position() == 19 && c->position() == 20, "batch context lost independent positions");
+    const auto compare_context = [&](const models::MtpState& left, const models::MtpState& right) {
+        const auto actual = left.storage(), expected = right.storage();
+        require(actual.size() == expected.size(), "batch context storage count differs");
+        for (std::size_t i = 0; i < actual.size(); ++i) {
+            const auto x = metal::as_array(actual[i]), y = metal::as_array(expected[i]);
+            require(x.shape() == y.shape(), "batched context changed ring geometry");
+            const auto reference = mx::astype(y, mx::float32);
+            const auto error = mx::abs(mx::astype(x, mx::float32) - reference);
+            const auto scale = std::max(1.f, mx::max(mx::abs(reference)).item<float>());
+            const auto relative = mx::sqrt(mx::sum(error * error) /
+                mx::maximum(mx::sum(reference * reference), mx::array(1e-12f))).item<float>();
+            // BF16 GEMV and packed GEMM may round before rotary cancellation.
+            // Bound both peak error and whole-ring relative error instead of
+            // dividing by individual near-zero rotated coordinates.
+            if (mx::max(error).item<float>() > .02f * scale || relative > .01f) {
+                const auto index = mx::argmax(mx::reshape(error, {-1})).item<std::uint32_t>();
+                std::cerr << "context buffer=" << i << " position=" << left.position()
+                    << " max_error=" << mx::max(error).item<float>() << " relative=" << relative << " index=" << index
+                    << " actual=" << mx::take(mx::reshape(mx::astype(x, mx::float32), {-1}), mx::array(index)).item<float>()
+                    << " expected=" << mx::take(mx::reshape(mx::astype(y, mx::float32), {-1}), mx::array(index)).item<float>() << '\n';
+                require(false, "batched context changed ring keys or values");
+            }
+        }
+    };
+    compare_context(*a, *b); compare_context(*c, *independent);
+    const std::array bad{models::MtpContextRow{a.get(), second_suffix, 19},
+        models::MtpContextRow{c.get(), second_suffix, 19}};
+    bool invalid_batch = false;
+    try { draft->append_target_context_batch(bad); }
+    catch (const std::invalid_argument&) { invalid_batch = true; }
+    require(invalid_batch && a->position() == 19 && c->position() == 20,
+        "invalid context batch partially committed a request");
+    auto restored = draft->make_state();
+    auto restore = draft->prepare_restore(*restored, retained);
+    restore->stage(); executor.submit(restore->storage()); executor.drain(); restore->publish();
+    compare(greedy(*draft, *target, *restored, anchor, 7), expected,
+        "batch append mutated a captured prefix");
+}
+} // namespace
+int main() {
+    const auto directory = std::filesystem::temp_directory_path() / ("tyloinfer-dflash2-bridge-" + std::to_string(getpid()));
+    try {
+        mx::set_default_device(mx::Device::gpu);
+        auto stream = std::make_shared<tyloi::metal::Stream>(mx::default_stream(mx::Device::gpu));
+        tyloi::metal::Executor executor(stream);
+        auto scope = executor.enter();
+        write_fixture(directory); check(directory, executor); executor.drain();
+        std::filesystem::remove_all(directory);
+        std::cout << "Metal DFlash2 shared factory: selector, request isolation and host/device prefix restore PASS\n";
+    } catch (const std::exception& error) {
+        std::filesystem::remove_all(directory);
+        std::cerr << error.what() << '\n'; return 1;
+    }
+}

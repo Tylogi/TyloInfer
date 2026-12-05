@@ -57,7 +57,7 @@ void print_help() {
         << "  -ngl, --n-gpu-layers N          non-negative GPU layer count\n"
         << "  --cpu-offload-layers RANGES     explicit CPU-offloaded layers\n"
         << "  --moe-cache-profile PATH        MoE cache profile\n"
-        << "  --dflash2-draft PATH             CUDA DFlash2 (Qwen) or DFly2 (Hy4) draft checkpoint\n"
+        << "  --dflash2-draft PATH             DFlash2 (Qwen) or DFly2 (Hy4) checkpoint for CUDA/Metal\n"
         << "  --jev-weights stream|vram       Jev weight placement (default stream)\n"
         << "  --tensor-parallel DEVICES       device count or comma-separated IDs\n"
         << "  --tensor-split WEIGHTS          tensor-parallel weights\n"
@@ -225,7 +225,8 @@ int run_transport_runtime(RuntimeOptions& options) {
         source ? read_runtime_asset_text(*source, tyloi::kModelConfigAsset) : std::string{},
         options.runtime_sampling_profile);
     const auto* draft = tyloi::engine::environment_value("TYLOINFER_DFLASH2_DRAFT");
-    if (options.device.is_cuda() && (!options.dflash2_draft_path.empty() || (draft && *draft)))
+    if ((options.device.is_cuda() || options.device.is_metal()) &&
+        (!options.dflash2_draft_path.empty() || (draft && *draft)))
         transport_config.runtime_profile.chat.mtp_max_draft_tokens =
             tyloi::engine::mtp::kMaximumBlockwiseDraftDepth;
 

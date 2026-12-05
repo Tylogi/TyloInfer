@@ -44,8 +44,9 @@ Executor& Executor::current() {
     return *active_executor;
 }
 
-void Executor::require_current() const {
-    if (active_executor != this) throw std::logic_error("Metal executor is not active");
+void Executor::require_current(const char* operation) const {
+    if (active_executor != this)
+        throw std::logic_error(std::string("Metal executor is not active for ") + operation);
 }
 
 std::unique_ptr<tyloi::Executor::Scope> Executor::enter() {
@@ -53,12 +54,12 @@ std::unique_ptr<tyloi::Executor::Scope> Executor::enter() {
 }
 
 std::unique_ptr<tyloi::Executor::Timer> Executor::timer() {
-    require_current();
+    require_current("timer");
     return metal::timer(stream_);
 }
 
 std::unique_ptr<tyloi::Executor::Profile> Executor::profile(const char* name) {
-    require_current();
+    require_current("profile");
     return metal::profile(stream_, name);
 }
 
@@ -67,7 +68,7 @@ std::unique_ptr<tyloi::Executor::Graph> Executor::graph() {
 }
 
 void Executor::submit(std::span<const Tensor> outputs) {
-    require_current();
+    require_current("submit");
     std::vector<mlx::core::array> values;
     values.reserve(outputs.size());
     for (const auto& output : outputs) {
@@ -80,13 +81,13 @@ void Executor::submit(std::span<const Tensor> outputs) {
         }
         if (output.device() != Device{DeviceType::metal, 0})
             throw std::invalid_argument("Metal submission requires CPU:0 or Metal:0 tensors");
-        values.push_back(metal::array(output));
+        values.push_back(metal::as_array(output));
     }
     if (!values.empty()) metal::submit(std::move(values));
 }
 
 std::vector<tyloi::Executor::Memory> Executor::memory(std::span<const Device> devices) const {
-    require_current();
+    require_current("memory");
     for (const auto device : devices)
         if (device != Device{DeviceType::cpu, 0}) require_device(device);
     if (devices.empty()) return {};
@@ -107,14 +108,14 @@ std::vector<tyloi::Executor::Memory> Executor::memory(std::span<const Device> de
 }
 
 void Executor::reclaim(Device device) {
-    require_current();
+    require_current("reclaim");
     require_device(device);
     drain();
     metal::clear_cache();
 }
 
 void Executor::set_memory_limit(Device device, std::size_t bytes) {
-    require_current();
+    require_current("set_memory_limit");
     require_device(device);
     drain();
     if (bytes && metal::active_memory() > bytes)
@@ -126,12 +127,12 @@ void Executor::set_memory_limit(Device device, std::size_t bytes) {
 }
 
 void Executor::drain() {
-    require_current();
+    require_current("drain");
     metal::drain(*stream_);
 }
 
 void Executor::clear() {
-    require_current();
+    require_current("clear");
     drain();
     metal::clear_cache();
 }

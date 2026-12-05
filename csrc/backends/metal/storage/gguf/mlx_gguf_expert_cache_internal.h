@@ -1,11 +1,13 @@
 #pragma once
 #include "mlx_gguf_expert_cache.h"
 #include "mlx_expert_segment_cache.h"
+#include "engine/weights/source/source.h"
 #include "nlohmann/json.hpp"
 #include <algorithm>
 #include <array>
 #include <climits>
 #include <unordered_map>
+#include <type_traits>
 
 namespace tyloi::metal {
 namespace gguf_cache_detail {
@@ -20,6 +22,7 @@ struct Projection {
 };
 using Layer = std::array<Projection, 3>;
 std::size_t metadata_reservation(const std::vector<Layer>& layers);
+std::size_t resident_reservation(const std::vector<Layer>& layers);
 
 
 using Metadata = std::unordered_map<std::string, std::string>;
@@ -50,10 +53,16 @@ Description describe(const Source& model, const std::vector<std::string>& prefix
             : nlohmann::json::parse(rotations->second);
         nlohmann::json shapes;
         for (const auto& prefix : prefixes) {
+            const auto combined_name = prefix + ".mlp.experts.gate_up.weight";
+            bool combined = false;
+            if constexpr (std::is_base_of_v<tyloi::source::Source, Source>)
+                combined = model.find_tensor(combined_name) != nullptr;
             Layer layer;
             tyloi::weights::Segments definition;
             for (int p = 0; p < 3; ++p) {
-                const auto name = prefix + ".mlp.experts." + std::array{"gate", "up", "down"}[p] + ".weight";
+                const bool split = combined && p < 2;
+                const auto name = split ? combined_name :
+                    prefix + ".mlp.experts." + std::array{"gate", "up", "down"}[p] + ".weight";
                 auto& projection = layer[p];
                 projection.dtype = dtype(model, name);
                 const auto shape = gguf_cache_detail::shape(model, name, shapes);
@@ -62,6 +71,10 @@ Description describe(const Source& model, const std::vector<std::string>& prefix
                     std::any_of(shape.begin(), shape.end(), [](auto d) { return d < 1 || d > INT_MAX; }))
                     throw std::invalid_argument("GGUF expert cache requires native rank-three tensors");
                 for (const auto d : shape) projection.shape.push_back(int(d));
+                if (split) {
+                    if (shape[1] % 2) throw std::invalid_argument("combined GGUF Gate/Up has odd row count");
+                    projection.shape[1] /= 2;
+                }
                 if (projection.dtype == "GGUF_MIXED") {
                     const auto& entries = mixed_layouts.at(name);
                     if (!entries.is_array() || entries.size() != std::size_t(shape[0]))
@@ -76,7 +89,8 @@ Description describe(const Source& model, const std::vector<std::string>& prefix
                         if (offset != next || offset > extent(model, name) || bytes > extent(model, name) - offset ||
                             stride > INT_MAX || bytes != std::size_t(shape[1]) * stride)
                             throw std::invalid_argument("GGUF mixed cache expert byte range differs");
-                        field.expert_offsets.push_back(offset); field.expert_sizes.push_back(bytes);
+                        field.expert_offsets.push_back(offset + (split ? std::size_t(p) * (bytes / 2) : 0));
+                        field.expert_sizes.push_back(split ? bytes / 2 : bytes);
                         projection.expert_dtypes.push_back(dtype); next += bytes;
                     }
                     if (next != extent(model, name)) throw std::invalid_argument("GGUF mixed cache has trailing bytes");
@@ -91,7 +105,16 @@ Description describe(const Source& model, const std::vector<std::string>& prefix
                 const auto bytes = std::size_t(shape[1]) * stride;
                 if (bytes > SIZE_MAX / shape[0] || bytes * shape[0] != extent(model, name))
                     throw std::invalid_argument("GGUF expert extent differs from tensor geometry");
-                definition.experts = int(shape[0]); definition.fields.push_back({name, 0, bytes});
+                definition.experts = int(shape[0]);
+                tyloi::weights::Segment field{name, 0, bytes};
+                if (split) {
+                    field.expert_bytes = bytes / 2;
+                    for (int expert = 0; expert < shape[0]; ++expert) {
+                        field.expert_offsets.push_back(std::size_t(expert) * bytes + std::size_t(p) * (bytes / 2));
+                        field.expert_sizes.push_back(bytes / 2);
+                    }
+                }
+                definition.fields.push_back(std::move(field));
                 prepared(model, name);
             }
             if (layer[0].shape != layer[1].shape || layer[2].shape !=
@@ -105,7 +128,9 @@ Description describe(const Source& model, const std::vector<std::string>& prefix
 struct MlxGgufExpertCache::Plan::Impl {
     std::vector<gguf_cache_detail::Layer> layers;
     MlxExpertSegmentCache::Plan segments;
+    std::size_t resident_capacity;
     Impl(std::vector<gguf_cache_detail::Layer> value, MlxExpertSegmentCache::Plan plan)
-        : layers(std::move(value)), segments(std::move(plan)) {}
+        : layers(std::move(value)), segments(std::move(plan)),
+          resident_capacity(std::max(segments.capacity(), gguf_cache_detail::resident_reservation(layers))) {}
 };
 } // namespace tyloi::metal

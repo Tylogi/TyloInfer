@@ -87,7 +87,7 @@ array adjacent_rope(
         source.dtype() != mlx::core::float32) {
         source = mlx::core::astype(source, mlx::core::float16, stream);
     }
-    source = mlx::core::contiguous(source, stream);
+    source = mlx::core::contiguous(source, false, stream);
     const int dimension = source.shape(-1);
     const int tokens = source.ndim() == 2 ? source.shape(0) : source.shape(1);
     const int heads = source.ndim() == 4 ? source.shape(2) : 1;
@@ -98,9 +98,9 @@ array adjacent_rope(
             "adjacent RoPE table is not token-broadcastable");
     }
     auto cos_values = mlx::core::contiguous(
-        mlx::core::astype(cosine, mlx::core::float32, stream), stream);
+        mlx::core::astype(cosine, mlx::core::float32, stream), false, stream);
     auto sin_values = mlx::core::contiguous(
-        mlx::core::astype(sine, mlx::core::float32, stream), stream);
+        mlx::core::astype(sine, mlx::core::float32, stream), false, stream);
     if (source.size() >
         static_cast<std::size_t>(std::numeric_limits<int>::max())) {
         throw std::invalid_argument("adjacent RoPE tensor exceeds Metal limits");
@@ -197,11 +197,11 @@ Tensor tail_rope(const Tensor& input, const Tensor& positions,
     y[i] = T((column & 1) ? b * c + a * s : a * c - b * s);
 )METAL", "", true, false);
     auto stream = mlx::core::default_stream(mlx::core::Device::gpu);
-    auto x = mlx::core::contiguous(metal::array(input), stream);
-    auto pos = metal::array(positions.device() == gpu ? positions : metal::copy(positions, gpu));
-    pos = mlx::core::contiguous(mlx::core::astype(pos, mlx::core::int64, stream), stream);
-    auto cosine = mlx::core::contiguous(metal::array(table.cos), stream);
-    auto sin_values = mlx::core::contiguous(metal::array(sine), stream);
+    auto x = mlx::core::contiguous(metal::as_array(input), false, stream);
+    auto pos = metal::as_array(positions.device() == gpu ? positions : metal::copy(positions, gpu));
+    pos = mlx::core::contiguous(mlx::core::astype(pos, mlx::core::int64, stream), false, stream);
+    auto cosine = mlx::core::contiguous(metal::as_array(table.cos), false, stream);
+    auto sin_values = mlx::core::contiguous(metal::as_array(sine), false, stream);
     auto result = kernel({x, pos, cosine, sin_values}, {x.shape()}, {x.dtype()},
         {int(input.numel()), 1, 1}, {std::min(256, int(input.numel())), 1, 1},
         {{"T", x.dtype()}, {"SIZE", int(input.numel())}, {"DIM", int(input.size(-1))},

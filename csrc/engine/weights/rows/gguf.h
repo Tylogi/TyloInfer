@@ -14,7 +14,7 @@ namespace tyloi::weights {
 
 class GgufRows {
 public:
-    GgufRows(const source::Source& source, const std::string& name);
+    GgufRows(const source::Source& source, const std::string& name, bool prefer_mapping = false);
     ~GgufRows();
 
     std::int64_t rows() const noexcept { return rows_; }

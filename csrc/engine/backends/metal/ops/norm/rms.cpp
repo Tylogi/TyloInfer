@@ -100,9 +100,9 @@ Tensor rms_norm(const Tensor& input, const Tensor& weight, double eps, double of
     if (input.size(-1) > std::numeric_limits<int>::max()) throw std::overflow_error("RMSNorm width exceeds int32");
     const int width = static_cast<int>(input.size(-1));
     const auto stream = mlx::core::default_stream(mlx::core::Device::gpu);
-    auto source = metal::array(input);
+    auto source = metal::as_array(input);
     auto scale = mlx::core::add(mlx::core::contiguous(mlx::core::astype(
-        mlx::core::reshape(metal::array(weight), Shape{width}, stream), mlx::core::float32, stream), stream),
+        mlx::core::reshape(metal::as_array(weight), Shape{width}, stream), mlx::core::float32, stream), false, stream),
         array(weight_offset), stream);
     if (source.dtype() != mlx::core::float16 && source.dtype() != mlx::core::bfloat16 && source.dtype() != mlx::core::float32)
         source = mlx::core::astype(source, mlx::core::float16, stream);
@@ -115,7 +115,7 @@ Tensor rms_norm(const Tensor& input, const Tensor& weight, double eps, double of
     if (fused_enabled && source.dtype() == mlx::core::float16 && result_dtype != mlx::core::float32 &&
         width >= 1024 && width <= 8192 && width % 128 == 0 && rows >= 1 && rows <= 8) {
         const int threads = std::min(width / 4, 1024);
-        auto contiguous = mlx::core::contiguous(mlx::core::reshape(source, Shape{int(rows), width}, stream), stream);
+        auto contiguous = mlx::core::contiguous(mlx::core::reshape(source, Shape{int(rows), width}, stream), false, stream);
         return metal::tensor(fused_fp16_rms_norm_kernel()(
             {contiguous, scale}, {source.shape()}, {result_dtype}, {threads * int(rows), 1, 1},
             {threads, 1, 1}, {{"WIDTH", width}, {"THREADS", threads}, {"EPS_BITS", std::bit_cast<std::int32_t>(epsilon)},

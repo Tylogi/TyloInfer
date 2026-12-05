@@ -381,9 +381,9 @@ void PagedKv::write(const Sequence& sequence, size_t index,
         "Paged KV write tensor geometry is invalid");
     // A strided host slice cannot be copied directly to a GPU page. Transfer
     // this layer once, then scatter the pages on the same stream.
-    const auto key_rows = pool.layout.device.is_cuda() && key.device().is_cpu()
+    const auto key_rows = !pool.layout.device.is_cpu() && key.device().is_cpu()
         ? ops::copy(ops::contiguous(key), pool.layout.device) : key;
-    const auto value_rows = pool.layout.device.is_cuda() && value.device().is_cpu()
+    const auto value_rows = !pool.layout.device.is_cpu() && value.device().is_cpu()
         ? ops::copy(ops::contiguous(value), pool.layout.device) : value;
     int64_t remaining = tokens;
     int64_t offset = 0;
@@ -394,10 +394,12 @@ void PagedKv::write(const Sequence& sequence, size_t index,
         const auto source_value = ops::slice(value_rows, 2, offset, offset + count);
         if (pool.layout.device.is_metal()) {
             const auto start = static_cast<int64_t>(physical) * kPageSize;
-            ops::copy_into(ops::slice(pool.storage.physical_key, 2, start, start + count),
-                source_key);
-            ops::copy_into(ops::slice(pool.storage.physical_value, 2, start, start + count),
-                source_value);
+            for (int64_t head = 0; head < pool.layout.heads; ++head) {
+                ops::copy_into(ops::slice(ops::slice(pool.storage.physical_key, 1, head, head + 1),
+                    2, start, start + count), ops::contiguous(ops::slice(source_key, 1, head, head + 1)));
+                ops::copy_into(ops::slice(ops::slice(pool.storage.physical_value, 1, head, head + 1),
+                    2, start, start + count), ops::contiguous(ops::slice(source_value, 1, head, head + 1)));
+            }
         } else {
             const auto chunk = static_cast<size_t>(physical) / kPagesPerChunk;
             const auto page = static_cast<int64_t>(static_cast<size_t>(physical) % kPagesPerChunk);

@@ -190,7 +190,7 @@ MlxProjectionBatch::MlxProjectionBatch(
     if (auto* preparation = MlxKernelPreparation::current(); preparation && !preparation->model_paths()) {
         preparation->collect([&] {
             for (const auto rows : preparation->row_buckets()) {
-                for (const auto dtype : {mlx::core::float16, mlx::core::float32}) {
+                for (const auto dtype : {mlx::core::float16, mlx::core::bfloat16, mlx::core::float32}) {
                     const auto input = mlx::core::zeros(
                         Shape{rows, impl_->linears.front().input_size()}, dtype);
                     for (const auto& output : (*this)(input)) preparation->add(output);

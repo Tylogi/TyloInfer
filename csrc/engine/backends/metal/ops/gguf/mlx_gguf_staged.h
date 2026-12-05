@@ -14,6 +14,8 @@ void gguf_private_workspaces(std::span<mlx::core::array> outputs, std::span<cons
 class MlxGgufStagedPrefill {
 public:
     static bool supports(const MlxGgufWeight& weight) noexcept;
+    static std::optional<std::array<std::size_t, 3>> plane_sizes(int format,
+        int experts, int outputs, int inputs, bool rotation) noexcept;
     static bool supports_grouped_format(int format) noexcept;
     static bool supports_grouped(const MlxGgufWeight& weight) noexcept;
     static bool prefers_weighted_down(const MlxGgufWeight& weight) noexcept;

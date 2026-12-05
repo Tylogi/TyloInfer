@@ -1,5 +1,6 @@
 #include "engine/models/source/model.h"
 #include "engine/ops/ops.h"
+#include "engine/ops/mhc.h"
 #include "engine/models/qwen35/load.h"
 #include "engine/weights/memory.h"
 
@@ -17,8 +18,8 @@
 
 #if TYLOINFER_HAS_CUDA
 #include "engine/backends/cuda/native/device.h"
-#include "engine/models/dflash2/model.h"
 #endif
+#include "engine/models/dflash2/load.h"
 
 #include <algorithm>
 #include <iostream>
@@ -132,6 +133,11 @@ struct LayerLoader : TransformerWeightLoader {
             ? a : ::tyloi::ops::log_negative(a);
         attention.linear_norm = weights.tensor(linear + "norm.weight");
         linear_output(attention, linear + "output.weight");
+        if (!attention.split_in_proj && !attention.dense_out_proj && !attention.conv_bias &&
+                attention.key_dim == attention.value_dim && attention.conv_kernel == 4)
+            ::tyloi::ops::prepare_linear_kernels(attention.conv_weight, attention.dt_bias,
+                attention.a_log, attention.linear_norm, attention.out_proj, attention.key_heads,
+                attention.value_heads, attention.value_dim, attention.rms_norm_eps, attention.tiled_v_heads);
     }
 };
 
@@ -199,6 +205,10 @@ void load_layer(Layer& result, const ::tyloi::weights::Loader& weights, const Co
         loader.load_linear_attention(linear.attention, config, index, tensor_root);
         linear.ffn = tyloi::models::qwen35::load_ffn(loader, config, index, tensor_root);
     }
+    if (weights.placement.target.is_metal())
+        std::visit([](auto& layer) {
+            if (auto* moe = std::get_if<models::Moe>(&layer.ffn)) models::prepare_moe(*moe);
+        }, result.weights);
     if (weights.placement.target.is_cuda())
         std::visit([](const auto& layer) {
             if (const auto* moe = std::get_if<models::Moe>(&layer.ffn))
@@ -331,7 +341,8 @@ void load(Model& model, const ::tyloi::weights::Loader& weights,
         throw std::invalid_argument("SenseNova loop requires GPU-resident text layers");
 
     if (model.decision) {
-        if (!model.device.is_cuda() || (model.decision->attention != DecisionAttention::causal &&
+        if ((!model.device.is_cuda() && !model.device.is_metal()) ||
+            (model.decision->attention != DecisionAttention::causal &&
                 (cpu_layers > 0 || model.kv_quantization.enabled())))
             throw std::invalid_argument("decision attention is unsupported by the selected placement or KV encoding");
         if (!model.decision->vocabulary_readout) {
@@ -413,6 +424,10 @@ void load(Model& model, const ::tyloi::weights::Loader& weights,
                         layer.loop_mix = std::make_shared<LoopMix>(LoopMix{
                             parameter(".attention.mhc.pre.function"), parameter(".attention.mhc.pre.bias"),
                             parameter(".mlp.mhc.pre.function"), parameter(".mlp.mhc.pre.bias")});
+                        for(const auto& pair:{std::pair{layer.loop_mix->attention,layer.loop_mix->attention_bias},
+                                std::pair{layer.loop_mix->ffn,layer.loop_mix->ffn_bias}})
+                            ::tyloi::ops::prepare_two_streams(pair.first,pair.second,config.loop->pre_scale,
+                                config.loop->iterations,config.loop->fixed_identity);
                     }
                 }
                 model.layers.push_back(std::move(layer));
@@ -450,17 +465,13 @@ void load_components(Model& model, const ::tyloi::weights::Loader& weights,
 
     load_vision(model, weights, options.vision_resident);
     if (!options.dflash2_draft_path.empty()) {
-#if TYLOINFER_HAS_CUDA
         if (!mtp_allowed || !weights.cache().empty() || model.metadata.num_experts ||
-            !model.device.is_cuda() || !model.supports_speculation())
+            (!model.device.is_cuda() && !model.device.is_metal()) || !model.supports_speculation())
             throw std::invalid_argument("DFlash2 requires dense device-resident Qwen3.5 layers");
         const auto& m = model.metadata;
-        model.mtp = dflash2::load(model, options.dflash2_draft_path, model.device,
+        model.mtp = dflash2::load_predictor(model, options.dflash2_draft_path, model.device,
             m.hidden_size, m.vocab_size, m.num_hidden_layers);
         return;
-#else
-        throw std::invalid_argument("DFlash2 requires CUDA");
-#endif
     }
     if (options.native_predictor && model.graph.has_component("predictor")) {
         if (mtp_allowed && model.metadata.num_experts == 0 && model.supports_speculation()) {

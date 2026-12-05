@@ -7,6 +7,13 @@
 #include <stdexcept>
 
 namespace tyloi::models::qwen35 {
+namespace {
+Tensor normalize_activation(const Predictor& model, const Tensor& input, const Tensor& norm) {
+    return ops::rms_norm(input, norm, model.config.rms_norm_eps,
+        model.config.legacy_tensor_layout.norm_weight_offset,
+        model.device.is_metal() ? input.scalar_type() : kFloat32);
+}
+}
 
 Tensor Predictor::step(const Tensor& hidden, const Tensor& next_ids, const Tensor& positions,
                        tyloi::models::qwen35::MtpState& state, const ForwardOptions& options,
@@ -119,11 +126,8 @@ std::vector<tyloi::models::MtpStep> Predictor::batch_step(
     auto embedded = ops::embedding(ids, embedding);
     auto embedded_value = ops::cast(ops::contiguous(ops::cast(embedded, kFloat16)),
                                     hidden.scalar_type());
-    auto embedded_norm = ops::rms_norm(embedded_value, embedding_norm,
-                                       config.rms_norm_eps,
-                                       config.legacy_tensor_layout.norm_weight_offset);
-    auto hidden_normed = ops::rms_norm(hidden, hidden_norm, config.rms_norm_eps,
-                                       config.legacy_tensor_layout.norm_weight_offset);
+    auto embedded_norm = normalize_activation(*this, embedded_value, embedding_norm);
+    auto hidden_normed = normalize_activation(*this, hidden, hidden_norm);
     std::array<Tensor, 2> fusion_inputs{embedded_norm, hidden_normed};
     auto current = ops::project(ops::cat(fusion_inputs, -1), fusion);
 
@@ -146,8 +150,7 @@ std::vector<tyloi::models::MtpStep> Predictor::batch_step(
                            layer.attention.attention_output_gate,
                            trace_for(layer.attention.layer));
     }
-    auto output = ops::rms_norm(current, output_norm, config.rms_norm_eps,
-                                config.legacy_tensor_layout.norm_weight_offset);
+    auto output = normalize_activation(*this, current, output_norm);
 
     std::vector<tyloi::models::MtpStep> result;
     result.reserve(rows.size());
@@ -182,10 +185,8 @@ Tensor Predictor::forward(const Tensor& hidden, const Tensor& embeddings, const 
         if (auto* output = trace_for(0))
             output->emplace_back(name, ops::clone(ops::contiguous(ops::cast(value, kFloat32))));
     };
-    auto embedded_norm = ops::rms_norm(embeddings, embedding_norm, config.rms_norm_eps,
-                                       config.legacy_tensor_layout.norm_weight_offset);
-    auto hidden_value = ops::rms_norm(hidden, hidden_norm, config.rms_norm_eps,
-                                      config.legacy_tensor_layout.norm_weight_offset);
+    auto embedded_norm = normalize_activation(*this, embeddings, embedding_norm);
+    auto hidden_value = normalize_activation(*this, hidden, hidden_norm);
     record("mtp.embedding_norm", embedded_norm);
     record("mtp.hidden_norm", hidden_value);
     std::array<Tensor, 2> fusion_inputs{embedded_norm, hidden_value};
@@ -202,8 +203,7 @@ Tensor Predictor::forward(const Tensor& hidden, const Tensor& embeddings, const 
                            attention.official_bf16, attention.attention_output_gate,
                            trace_for(attention.layer));
     }
-    auto output = ops::rms_norm(current, output_norm, config.rms_norm_eps,
-                                config.legacy_tensor_layout.norm_weight_offset);
+    auto output = normalize_activation(*this, current, output_norm);
     record("mtp.output_norm", output);
     return output;
 }

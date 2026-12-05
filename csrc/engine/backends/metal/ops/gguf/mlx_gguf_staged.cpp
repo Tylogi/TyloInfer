@@ -1493,12 +1493,25 @@ if (row0 < m) {
 const std::string& MlxGgufStagedPrefill::decoder_header() { return header(); }
 const std::string& MlxGgufStagedPrefill::scalar_decoder_header() { return scalar_header(); }
 
+std::optional<std::array<std::size_t, 3>> MlxGgufStagedPrefill::plane_sizes(int format,
+        int experts, int outputs, int inputs, bool rotation) noexcept {
+    const bool gyro = format >= 144 && format <= 151;
+    const auto fields = layout(format);
+    if ((rotation && !gyro) || experts < 1 || experts > 512 || outputs < 1 ||
+        outputs % 64 || inputs < 1 || inputs % 32 || experts > INT_MAX / outputs || !fields.payload)
+        return std::nullopt;
+    const auto groups = std::size_t(experts) * outputs * (inputs / 32);
+    const auto payload = groups * fields.payload, auxiliary = groups * fields.auxiliary;
+    const auto metadata = groups / fields.meta_groups * fields.meta_halfs;
+    if (groups > INT_MAX - 127 || payload > INT_MAX || auxiliary > INT_MAX || metadata > INT_MAX)
+        return std::nullopt;
+    return std::array{payload, std::max<std::size_t>(1, auxiliary), metadata * sizeof(std::uint16_t)};
+}
+
 bool MlxGgufStagedPrefill::supports(const MlxGgufWeight& weight) noexcept {
-    const bool gyro = weight.format_ >= 144 && weight.format_ <= 151;
-    return (!weight.rotation_ || gyro) && !weight.indirect_ && (weight.shape_.size() == 3 || weight.shape_.size() == 2) && weight.output_size() % 64 == 0 &&
-        weight.expert_count() <= 512 && weight.expert_count() <= INT_MAX / weight.output_size() &&
-        layout(weight.format_).payload != 0 && (!gyro || std::size_t(weight.expert_count()) * weight.output_size() *
-            (weight.input_size() / 32) * layout(weight.format_).payload <= INT_MAX - 127);
+    return !weight.indirect_ && (weight.shape_.size() == 3 || weight.shape_.size() == 2) &&
+        plane_sizes(weight.format_, weight.expert_count(), weight.output_size(),
+                    weight.input_size(), bool(weight.rotation_)).has_value();
 }
 
 bool MlxGgufStagedPrefill::supports_grouped_format(int format) noexcept {
@@ -1514,7 +1527,7 @@ bool MlxGgufStagedPrefill::supports_grouped(const MlxGgufWeight& weight) noexcep
 void MlxGgufStagedPrefill::prepare(MlxGgufWeight& weight) {
     if (weight.planes_ || !supports(weight)) return;
     const int rows = weight.expert_count() * weight.output_size();
-    auto planes = pack(tyloi::metal::array(weight.bytes_), zeros({1}, float16), weight.format_, rows,
+    auto planes = pack(tyloi::metal::as_array(weight.bytes_), zeros({1}, float16), weight.format_, rows,
         weight.input_size(), weight.row_bytes_);
     eval(planes);
     weight.planes_.emplace(std::array<tyloi::Tensor, 2>{tyloi::metal::tensor(std::move(planes[1])), tyloi::metal::tensor(std::move(planes[2]))});
@@ -1525,7 +1538,7 @@ array MlxGgufStagedPrefill::dequantize(const MlxGgufWeight& weight, Dtype dtype)
     if (!weight.planes_) throw std::invalid_argument("GGUF weight has no compressed planes");
     const auto groups = std::size_t(weight.expert_count()) * weight.output_size() * weight.input_size() / 32;
     if (groups > INT_MAX - 127) throw std::overflow_error("GGUF dequantization grid is too large");
-    return dequantize_planes_kernel()({tyloi::metal::array(weight.bytes_), tyloi::metal::array((*weight.planes_)[0]), tyloi::metal::array((*weight.planes_)[1]),
+    return dequantize_planes_kernel()({tyloi::metal::as_array(weight.bytes_), tyloi::metal::as_array((*weight.planes_)[0]), tyloi::metal::as_array((*weight.planes_)[1]),
         array({uint32_t(weight.input_size()), uint32_t(weight.expert_count() * weight.output_size())})},
         {weight.shape_}, {dtype}, {int((groups + 127) / 128 * 128), 1, 1}, {128, 1, 1},
         {{"F", weight.format_}, {"T", dtype}}, std::nullopt, false, {}).front();
@@ -1537,7 +1550,7 @@ array MlxGgufStagedPrefill::embedding(const MlxGgufWeight& weight, const array& 
     const auto groups = ids.size() * (weight.input_size() / 32);
     if (groups > INT_MAX - 127) throw std::overflow_error("GGUF embedding grid is too large");
     auto shape = ids.shape(); shape.push_back(weight.input_size());
-    return embedding_planes_kernel()({tyloi::metal::array(weight.bytes_), tyloi::metal::array((*weight.planes_)[0]), tyloi::metal::array((*weight.planes_)[1]),
+    return embedding_planes_kernel()({tyloi::metal::as_array(weight.bytes_), tyloi::metal::as_array((*weight.planes_)[0]), tyloi::metal::as_array((*weight.planes_)[1]),
         contiguous(astype(ids, int32)), array({uint32_t(weight.input_size()), uint32_t(weight.output_size()), uint32_t(ids.size())})},
         {shape}, {dtype}, {int((groups + 127) / 128 * 128), 1, 1}, {128, 1, 1},
         {{"F", weight.format_}, {"T", dtype}}, std::nullopt, false, {}).front();
@@ -1555,7 +1568,7 @@ array MlxGgufStagedPrefill::project(const MlxGgufWeight& weight, const array& in
         : weight.output_size() >= 16384 ? 1 : 4;
     const int tile_rows = m <= 6 ? 6 : 8;
     auto shape = input.shape(); shape.back() = weight.output_size() / groups;
-    return projection_kernel()({tyloi::metal::array(weight.bytes_), tyloi::metal::array((*weight.planes_)[0]), tyloi::metal::array((*weight.planes_)[1]), contiguous(input),
+    return projection_kernel()({tyloi::metal::as_array(weight.bytes_), tyloi::metal::as_array((*weight.planes_)[0]), tyloi::metal::as_array((*weight.planes_)[1]), contiguous(input),
         array({uint32_t(weight.input_size()), uint32_t(weight.output_size()), uint32_t(m), uint32_t(groups)})},
         {shape}, {input.dtype()}, {weight.output_size() / (64 / lanes) * 64, int((m + tile_rows - 1) / tile_rows), 1}, {64, 1, 1},
         {{"F", weight.format_}, {"T", input.dtype()}, {"L", lanes}, {"MR", tile_rows}, {"GROUPED", groups > 1}}, std::nullopt, false, {}).front();
@@ -1620,7 +1633,7 @@ std::vector<array> MlxGgufStagedPrefill::project_many(std::span<const MlxGgufWei
         const auto& weight = weights[std::min(std::size_t(i), weights.size() - 1)];
         if (!weight.planes_ || weight.shape_.size() != 2 || weight.input_size() != k)
             throw std::invalid_argument("GGUF projection batch requires matching native matrices");
-        inputs.insert(inputs.end(), {tyloi::metal::array(weight.bytes_), tyloi::metal::array((*weight.planes_)[0]), tyloi::metal::array((*weight.planes_)[1])});
+        inputs.insert(inputs.end(), {tyloi::metal::as_array(weight.bytes_), tyloi::metal::as_array((*weight.planes_)[0]), tyloi::metal::as_array((*weight.planes_)[1])});
         const int n = i < weights.size() ? weight.output_size() : 0;
         const int lanes = weight.output_size() >= 16384 ? 1 : 4;
         auto shape = input.shape(); shape.back() = n;
@@ -1642,8 +1655,8 @@ std::vector<array> MlxGgufStagedPrefill::project_many(std::span<const MlxGgufWei
 array MlxGgufStagedPrefill::dense(const MlxGgufWeight& weight, const array& input) {
     const int k = weight.input_size(), n = weight.output_size();
     const int m = int(input.size() / k);
-    auto planes = weight.planes_ ? std::vector<array>{tyloi::metal::array(weight.bytes_), tyloi::metal::array((*weight.planes_)[0]), tyloi::metal::array((*weight.planes_)[1])}
-        : pack(tyloi::metal::array(weight.bytes_), input, weight.format_, n, k, weight.row_bytes_);
+    auto planes = weight.planes_ ? std::vector<array>{tyloi::metal::as_array(weight.bytes_), tyloi::metal::as_array((*weight.planes_)[0]), tyloi::metal::as_array((*weight.planes_)[1])}
+        : pack(tyloi::metal::as_array(weight.bytes_), input, weight.format_, n, k, weight.row_bytes_);
     auto shape = input.shape(); shape.back() = n;
     auto result = dense_kernel()({planes[0], planes[1], planes[2], contiguous(astype(input, float16)),
         array({uint32_t(k), uint32_t(n), uint32_t(m)})}, {shape}, {float32},
@@ -1663,7 +1676,7 @@ array MlxGgufStagedPrefill::dense_small(const MlxGgufWeight& weight, const array
     if (rows < 8) x = concatenate({x, zeros({8 - int(rows), k}, float16)}, 0);
     const int splits = compact_splits(n, k);
     if (splits > 1) {
-        auto partial = compact_split_kernel()({tyloi::metal::array(weight.bytes_), tyloi::metal::array((*weight.planes_)[0]), tyloi::metal::array((*weight.planes_)[1]), x,
+        auto partial = compact_split_kernel()({tyloi::metal::as_array(weight.bytes_), tyloi::metal::as_array((*weight.planes_)[0]), tyloi::metal::as_array((*weight.planes_)[1]), x,
             array({uint32_t(k), uint32_t(n), uint32_t(splits)})}, {{splits, 8, n}}, {float32},
             {n, splits, 1}, {64, 1, 1}, {{"F", weight.format_}}, std::nullopt, false, {})[0];
         auto output = astype(sum(partial, 0), input.dtype());
@@ -1726,8 +1739,8 @@ array MlxGgufStagedPrefill::gate_up(const MlxGgufWeight& gate, const MlxGgufWeig
             !(single_token && first.format_ == 146 && second.format_ == 149);
         const auto& second_input = up_input ? *up_input : input;
         static const auto counters = [] { const std::array<uint32_t, 64> values{}; return array(values.data(), Shape{64}, uint32); }();
-        auto result = independent_gate_up_kernel()({tyloi::metal::array(first.bytes_), tyloi::metal::array((*first.planes_)[0]), tyloi::metal::array((*first.planes_)[1]),
-            tyloi::metal::array(second.bytes_), tyloi::metal::array((*second.planes_)[0]), tyloi::metal::array((*second.planes_)[1]), reverse ? second_input : input, reverse ? input : second_input, routes.descriptors,
+        auto result = independent_gate_up_kernel()({tyloi::metal::as_array(first.bytes_), tyloi::metal::as_array((*first.planes_)[0]), tyloi::metal::as_array((*first.planes_)[1]),
+            tyloi::metal::as_array(second.bytes_), tyloi::metal::as_array((*second.planes_)[0]), tyloi::metal::as_array((*second.planes_)[1]), reverse ? second_input : input, reverse ? input : second_input, routes.descriptors,
             array({uint32_t(gate.input_size()), uint32_t(n), uint32_t(gate.expert_count()), std::bit_cast<uint32_t>(limit), uint32_t(reverse), uint32_t(source_topk)}),
             routes.count, routes.grouped_routes, counters}, {{output_rows, n}}, {dtype},
             {n / (interleaved ? 8 : 16) * 64, interleaved ? routes.tiles : 2, interleaved ? 1 : routes.tiles}, {64, 1, 1},
@@ -1749,15 +1762,15 @@ array MlxGgufStagedPrefill::gate_up(const MlxGgufWeight& gate, const MlxGgufWeig
     const auto* shared_second = reverse ? shared_gate : shared_up;
     const auto& second_input = up_input ? *up_input : input;
     const auto empty_meta = array({uint16_t(0)}, uint16);
-    const auto aux = [](const MlxGgufWeight& w) { return w.planes_ ? tyloi::metal::array((*w.planes_)[0]) : tyloi::metal::array(w.bytes_); };
-    const auto meta = [&](const MlxGgufWeight& w) { return w.planes_ ? tyloi::metal::array((*w.planes_)[1]) : empty_meta; };
+    const auto aux = [](const MlxGgufWeight& w) { return w.planes_ ? tyloi::metal::as_array((*w.planes_)[0]) : tyloi::metal::as_array(w.bytes_); };
+    const auto meta = [&](const MlxGgufWeight& w) { return w.planes_ ? tyloi::metal::as_array((*w.planes_)[1]) : empty_meta; };
     const bool serial = q8 && !shared && (routes.tile_rows == 1 ||
         (routes.tile_rows <= 8 && routes.maximum_live_rows > 0 && routes.maximum_live_rows <= 2));
-    return gate_up_kernel()({tyloi::metal::array(first.bytes_), tyloi::metal::array(second.bytes_), reverse ? second_input : input, routes.descriptors, routes.count,
+    return gate_up_kernel()({tyloi::metal::as_array(first.bytes_), tyloi::metal::as_array(second.bytes_), reverse ? second_input : input, routes.descriptors, routes.count,
         array({uint32_t(gate.input_size()), uint32_t(n), uint32_t(input.shape(0)), uint32_t(gate.expert_count()),
             uint32_t(routes.tile_rows == 1 ? routes.descriptors.size() : 0), std::bit_cast<uint32_t>(limit),
             uint32_t(source_topk) | (uint32_t(reverse) << 31u)}),
-        aux(first), meta(first), aux(second), meta(second), reverse ? input : second_input, tyloi::metal::array(shared_first->bytes_), tyloi::metal::array(shared_second->bytes_),
+        aux(first), meta(first), aux(second), meta(second), reverse ? input : second_input, tyloi::metal::as_array(shared_first->bytes_), tyloi::metal::as_array(shared_second->bytes_),
         aux(*shared_first), meta(*shared_first), aux(*shared_second), meta(*shared_second), routes.grouped_routes},
         {{output_rows, n}}, {dtype}, {n / ((serial ? 64 : 32) / column_lanes) * 64, routes.tiles, 1}, {64, 1, 1},
         {{"FG", first.format_}, {"FU", second.format_}, {"T", dtype}, {"PG", first.planes_.has_value()},
@@ -1782,11 +1795,11 @@ array MlxGgufStagedPrefill::down(const MlxGgufWeight& weight, const array& input
     const int column_lanes = ((routes.tile_rows == 1 && weight.input_size() > n) ||
         (routes.tile_rows == 8 && !weight.planes_)) ? 4 : 1;
     const auto empty_meta = array({uint16_t(0)}, uint16);
-    return down_kernel()({tyloi::metal::array(weight.bytes_), contiguous(astype(input, float16)), routes.descriptors, routes.count,
+    return down_kernel()({tyloi::metal::as_array(weight.bytes_), contiguous(astype(input, float16)), routes.descriptors, routes.count,
         array({uint32_t(weight.input_size()), uint32_t(n), uint32_t(input.shape(0)), uint32_t(weight.expert_count()),
             uint32_t(routes.tile_rows == 1 ? routes.descriptors.size() : 0), std::bit_cast<uint32_t>(limit)}),
-        weight.planes_ ? tyloi::metal::array((*weight.planes_)[0]) : tyloi::metal::array(weight.bytes_), weight.planes_ ? tyloi::metal::array((*weight.planes_)[1]) : empty_meta,
-        tyloi::metal::array(shared->bytes_), shared->planes_ ? tyloi::metal::array((*shared->planes_)[0]) : tyloi::metal::array(shared->bytes_), shared->planes_ ? tyloi::metal::array((*shared->planes_)[1]) : empty_meta,
+        weight.planes_ ? tyloi::metal::as_array((*weight.planes_)[0]) : tyloi::metal::as_array(weight.bytes_), weight.planes_ ? tyloi::metal::as_array((*weight.planes_)[1]) : empty_meta,
+        tyloi::metal::as_array(shared->bytes_), shared->planes_ ? tyloi::metal::as_array((*shared->planes_)[0]) : tyloi::metal::as_array(shared->bytes_), shared->planes_ ? tyloi::metal::as_array((*shared->planes_)[1]) : empty_meta,
         gate ? *gate : input},
         {{output_rows, n}}, {dtype}, {n * column_lanes, routes.tiles, 1}, {64, 1, 1},
         {{"F", weight.format_}, {"T", dtype}, {"PACKED", weight.planes_.has_value()}, {"MAX_ROWS", routes.tile_rows},
@@ -1808,7 +1821,7 @@ array MlxGgufStagedPrefill::weighted_down(const MlxGgufWeight& weight, const arr
     const int columns = weight.format_ == 12 && weight.input_size() == 1536 && n == 1536 &&
         ids.shape(1) == 16 && metal_apple_gpu_core_count() >= 32 ? 8 : 32;
     const int threads = groups * columns;
-    return weighted_down_kernel()({tyloi::metal::array(weight.bytes_), tyloi::metal::array((*weight.planes_)[0]), tyloi::metal::array((*weight.planes_)[1]),
+    return weighted_down_kernel()({tyloi::metal::as_array(weight.bytes_), tyloi::metal::as_array((*weight.planes_)[0]), tyloi::metal::as_array((*weight.planes_)[1]),
         contiguous(astype(input, float16)), contiguous(reshape(astype(ids, int32), {-1})),
         contiguous(reshape(astype(probabilities, float32), {-1})),
         array({uint32_t(weight.input_size()), uint32_t(n), uint32_t(weight.expert_count()), uint32_t(ids.shape(1)), uint32_t(groups)})},
@@ -1832,7 +1845,7 @@ std::optional<array> MlxGgufStagedPrefill::routed_pair_ffn(const std::array<MlxG
         (ids.dtype() != int32 && ids.dtype() != uint32) ||
         input.ndim() < 2 || k <= 0 || n <= 0 || k % block_values != 0 || n % block_values != 0 ||
         input.shape(-1) != k || input.size() != 2 * std::size_t(k) ||
-        (dtype != float16 && dtype != bfloat16) || default_device() != Device::gpu ||
+        (dtype != float16 && dtype != bfloat16) || default_device() != mlx::core::Device::gpu ||
         gate.format_ != 16 || up.format_ != 16 || down.format_ != 12)
         return std::nullopt;
     for (const auto& w : weights) {
@@ -1844,24 +1857,24 @@ std::optional<array> MlxGgufStagedPrefill::routed_pair_ffn(const std::array<MlxG
 
     const int routes = ids.shape(1);
     const auto down_threads = std::size_t(2 * columns) * routes;
-    const auto* device = mlx::core::metal::device(Device::gpu).mtl_device();
+    const auto* device = mlx::core::metal::device(mlx::core::Device::gpu).mtl_device();
     if (down_threads > device->maxThreadsPerThreadgroup().width ||
         down_threads * sizeof(std::uint16_t) + sizeof(std::uint32_t) > device->maxThreadgroupMemoryLength() ||
         n > INT_MAX / 8 || std::size_t(k / columns) > std::size_t(INT_MAX) / down_threads)
         return std::nullopt;
 
     const auto experts = contiguous(astype(ids, int32));
-    const auto hidden = paired_gate_up_kernel()({tyloi::metal::array(gate.bytes_),
-        tyloi::metal::array((*gate.planes_)[0]), tyloi::metal::array((*gate.planes_)[1]),
-        tyloi::metal::array(up.bytes_), tyloi::metal::array((*up.planes_)[0]),
-        tyloi::metal::array((*up.planes_)[1]), contiguous(astype(input, float16)), experts,
+    const auto hidden = paired_gate_up_kernel()({tyloi::metal::as_array(gate.bytes_),
+        tyloi::metal::as_array((*gate.planes_)[0]), tyloi::metal::as_array((*gate.planes_)[1]),
+        tyloi::metal::as_array(up.bytes_), tyloi::metal::as_array((*up.planes_)[0]),
+        tyloi::metal::as_array((*up.planes_)[1]), contiguous(astype(input, float16)), experts,
         array({uint32_t(k), uint32_t(n), uint32_t(gate.expert_count()), std::bit_cast<uint32_t>(limit)})},
         {{2 * routes, n}}, {dtype}, {n / (32 / lanes) * 64, 2 * routes, 1}, {64, 1, 1},
         {{"T", dtype}, {"LANES", lanes}, {"ROUTES", routes}, {"CLIPPED", limit > 0.f}},
         std::nullopt, false, {}).front();
     const int threads = static_cast<int>(down_threads);
-    return paired_down_kernel()({tyloi::metal::array(down.bytes_), tyloi::metal::array((*down.planes_)[0]),
-        tyloi::metal::array((*down.planes_)[1]), contiguous(astype(hidden, float16)), experts,
+    return paired_down_kernel()({tyloi::metal::as_array(down.bytes_), tyloi::metal::as_array((*down.planes_)[0]),
+        tyloi::metal::as_array((*down.planes_)[1]), contiguous(astype(hidden, float16)), experts,
         contiguous(astype(probabilities, float32)), array({uint32_t(n), uint32_t(k), uint32_t(down.expert_count())})},
         {{2, k}}, {dtype}, {k / columns * threads, 1, 1}, {threads, 1, 1},
         {{"T", dtype}, {"ROUTES", routes}, {"COLUMNS", columns}}, std::nullopt, false, {}).front();

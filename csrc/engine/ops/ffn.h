@@ -4,13 +4,36 @@
 
 namespace tyloi::ops {
 
+struct MoeExecution {
+    bool uniform_expert_rows = false;
+    bool short_expert_tiles = false;
+};
+
+class FusedMoe {
+public:
+    virtual ~FusedMoe() = default;
+    // A cache budget change may require the caller's ordinary routed path.
+    virtual std::optional<Tensor> forward(const Tensor& input, MoeExecution execution = {}) const = 0;
+};
+
 // Numerical operations borrow their operands for the call; models retain weights.
 struct Ffn {
     Ffn() = delete;
 
+    static Tensor prepare_router(const Tensor& weight);
+    static Tensor router(const Tensor& input, const Tensor& weight);
+
+    static std::shared_ptr<const FusedMoe> prepare_moe(std::span<const Tensor> gate_up,
+        const Tensor& down, const Tensor& router, std::int64_t top_k, const MoeRouting& routing,
+        std::span<const Tensor> shared_gate_up, const Tensor& shared_down,
+        const Tensor& shared_gate, const ExpertSpec& spec);
+
     static Tensor dense(const Tensor& input, std::span<const Tensor> gate_up,
         const Tensor& down, MlpActivation activation, double limit);
     static Tensor bf16(const Tensor& input, std::span<const Tensor> gate_up,
+        const Tensor& down, MlpActivation activation, double limit);
+    static std::optional<Tensor> normalized(const Tensor& input, const Tensor& norm,
+        double eps, double offset, std::span<const Tensor> gate_up,
         const Tensor& down, MlpActivation activation, double limit);
     static Tensor additive(const Tensor& input, std::span<const Tensor> gate_up,
         const Tensor& down, MlpActivation activation, double limit,
