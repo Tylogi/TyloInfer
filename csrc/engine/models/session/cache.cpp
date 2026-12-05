@@ -3,6 +3,7 @@
 #include "engine/memory/host.h"
 #include "engine/config.h"
 #include "engine/models/session/codec.h"
+#include "engine/models/qwen4/session_codec.h"
 #include "engine/state/session/prefix_cache.h"
 #include "engine/state/session/paged.h"
 #include "engine/state/session/cache.h"
@@ -57,8 +58,18 @@ std::unique_ptr<tyloi::state::Sessions> make_sessions(
     auto cache = make_paged_prefix_cache(
         source, maximum_context, paged, prefix_config, device, separate_memory, kv_fingerprint);
     const bool host = separate_memory && !cache && host_snapshots;
+    tyloi::engine::SessionCache::PrefixDecoder decoder = nullptr;
+    if (source.architecture() == "qwen4" || source.architecture() == "qwen4_text") {
+        // The source fingerprint already validates model identity. Older dense
+        // checkpoints used the same storage schema with the previous tag.
+        decoder = [](tyloi::cache::PrefixBlockStore& blocks,
+                std::vector<tyloi::cache::BlockHash>& hashes,
+                const std::vector<std::int64_t>& prompt, bool) -> TextSessionState {
+            return qwen4::decode_prefix(blocks, hashes, prompt);
+        };
+    }
     return std::make_unique<tyloi::engine::SessionCache>(
-        session_config, prefix_config, std::move(cache), supported, supported ? 0 : 1, separate_memory, host);
+        session_config, prefix_config, std::move(cache), supported, supported ? 0 : 1, separate_memory, host, decoder);
 }
 
 } // namespace tyloi::models

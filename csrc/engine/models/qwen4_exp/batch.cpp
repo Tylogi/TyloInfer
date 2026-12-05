@@ -84,7 +84,7 @@ Rows prepare(const Model& model, const std::vector<State*>& states, const std::v
 Tensor layer(const Layer& weights, const std::vector<State*>& requests, std::size_t index,
         const std::vector<Tensor>& ids, const std::vector<Tensor>& host, const Rows& rows,
         Tensor hidden, bool decode, bool batch_projection,
-        const std::vector<std::int64_t>* confirmed_rows = nullptr, Tensor* attention_input = nullptr) {
+        const std::vector<std::int64_t>* confirmed_rows = nullptr) {
     const auto axis = decode ? 0 : 1;
     for (std::size_t row = 0; row < requests.size(); ++row) {
         const auto confirmed = confirmed_rows ? (*confirmed_rows)[row] : std::int64_t{0};
@@ -106,7 +106,6 @@ Tensor layer(const Layer& weights, const std::vector<State*>& requests, std::siz
         hidden = values.size() == 1 ? ops::contiguous(values.front()) : ops::cat(values, axis);
     }
     auto mix = weights.attention_gr.pre(hidden);
-    if (attention_input) *attention_input = mix.mixed;
     const bool any_speculative = confirmed_rows && std::any_of(
         confirmed_rows->begin(), confirmed_rows->end(), [](std::int64_t value) { return value > 0; });
     // A speculative GDN row must use its journal-aware request path.  This
@@ -244,17 +243,14 @@ StepSequence<std::vector<Decoded>> Batch::forward(std::vector<BatchState*> batch
     const auto tap_tail = targets.empty() || verify ? 0 : draft->target_context_window();
     std::vector<std::uint8_t> tap_rows;
     if (tap_tail) for (const auto* state : requests) tap_rows.push_back(bool(state->predictor));
-    PackedTargetTaps taps(targets, 1, model_.device, rows.offsets, tap_tail, tap_rows);
+    PackedTargetTaps taps(targets, model_.metadata.hc_mult, model_.device, rows.offsets, tap_tail, tap_rows);
     const auto* confirmed_rows = verify ? &confirmed : nullptr;
     for (std::size_t i = 0; i < model_.layers.size(); ++i) {
         co_yield LayerEvent{LayerEvent::Phase::begin, requests.size() > 1 ? LayerEvent::Mode::packed : LayerEvent::Mode::single};
         if (single_ple_prefetch && !verify) prefetch_ple(i + 1);
-        const auto target_layer = std::int64_t(i) - 1;
-        Tensor attention_input;
         hidden = layer(*model_.layers[i], requests, i, ids, host, rows,
-            std::move(hidden), false, true, confirmed_rows,
-            taps.contains(target_layer) ? &attention_input : nullptr);
-        taps.capture(target_layer, attention_input);
+            std::move(hidden), false, true, confirmed_rows);
+        taps.capture(i, hidden);
         co_yield LayerEvent{LayerEvent::Phase::end};
     }
     auto raw = taps.finish((verify || want_raw) ? hidden : Tensor{});
@@ -294,15 +290,12 @@ Tensor Batch::decode(std::span<const BatchRow> rows, Tensor ids, const Tensor& h
     const auto* draft = model_.predictor();
     const bool want_raw = std::ranges::any_of(rows, [](const auto& row) { return row.eligible && row.raw_output; });
     TargetTaps taps(want_raw && draft ? draft->target_layers() : std::span<const std::int64_t>{},
-        1, model_.device);
+        model_.metadata.hc_mult, model_.device);
     for (std::size_t i = 0; i < model_.layers.size(); ++i) {
         const auto& weights = *model_.layers[i];
         const bool project = batch_attention_projections_ && (weights.gdn || !model_.device.is_cuda());
-        const auto target_layer = std::int64_t(i) - 1;
-        Tensor attention_input;
-        hidden = layer(weights, requests, i, chunks, host, positions, std::move(hidden), true, project,
-            nullptr, taps.contains(target_layer) ? &attention_input : nullptr);
-        taps.capture(target_layer, attention_input);
+        hidden = layer(weights, requests, i, chunks, host, positions, std::move(hidden), true, project);
+        taps.capture(i, hidden);
     }
     const auto raw = taps.finish(hidden);
     std::int64_t index = 0;

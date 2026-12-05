@@ -157,7 +157,7 @@ std::unique_ptr<engine::Engine> load_native_engine(tyloi::engine::EngineOptions 
                 const auto model_config = nlohmann::json::parse(definition);
                 const auto& text_config = model_config.contains("text_config") ? model_config.at("text_config") : model_config;
                 const auto width = text_config.value("head_dim", 0);
-                const bool qsa = (backbone=="qwen4_exp" || backbone=="qwen4") &&
+                const bool qsa = (backbone=="qwen4_exp" || backbone=="qwen4" || backbone=="qwen4_moe") &&
                     text_config.value("indexer_compress_ratio",0)==4 && width>0 && width<=1024;
                 configure_qsa_kv_memory(kv_policy, kv, qsa, quantization.enabled());
                 root->init_kv(kv_policy, kv.placement || kv.dynamic || kv.qsa_mode ||

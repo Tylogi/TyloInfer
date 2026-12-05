@@ -22,7 +22,7 @@ std::string configure_yarn(tyloi::ops::YarnScaling& yarn, bool extend, std::stri
                            std::string_view backbone, int64_t context) {
     yarn = {};
     if(extend) {
-        if(backbone!="qwen3_5" && backbone!="qwen4_exp")
+        if(backbone!="qwen3_5" && backbone!="qwen4_exp" && backbone!="qwen4" && backbone!="qwen4_moe")
             throw std::invalid_argument("YaRN extension requires a Qwen model");
         auto config=nlohmann::json::parse(definition);
         auto& text=config.contains("text_config") ? config["text_config"] : config.contains("language_config") ? config["language_config"] : config;

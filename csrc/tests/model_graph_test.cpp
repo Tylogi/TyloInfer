@@ -140,11 +140,11 @@ int main() {
             [](std::string_view name) {
                 return name == "mtp.fc_hidden.weight" || name == "model.visual.patch_embed.proj.weight";
             });
-        require(qwen4_moe.architecture == "qwen4_moe" && qwen4_moe.backbone == "qwen4_exp" &&
+        require(qwen4_moe.architecture == "qwen4_moe" && qwen4_moe.backbone == "qwen4_moe" &&
                 qwen4_moe.has_component("predictor") && qwen4_moe.has_component("vision") &&
                 qwen4_moe.topology.text_layers == 40 && qwen4_moe.topology.predictor_layers == 1 &&
                 qwen4_moe.topology.vision_layers == 27,
-            "Qwen4 MoE did not share the existing QSA backbone and optional components");
+            "Qwen4 MoE did not retain its own backbone and optional components");
         const auto qwen4_moe_names = tyloi::models::legacy_names("qwen4_moe",
             R"json({"model_type":"qwen4_moe","text_config":{"model_type":"qwen4_moe_text","num_hidden_layers":40,"mtp_num_hidden_layers":1}})json",
             {"model.language_model.layers.0.mlp.experts.gate_up_proj",

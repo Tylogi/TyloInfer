@@ -39,12 +39,10 @@ struct Config {
     static Config parse(const nlohmann::json &outer) {
         const auto &text = outer.contains("text_config") ? outer.at("text_config") : outer;
         const auto outer_type = outer.value("model_type", std::string{});
-        const bool dense = outer_type == "qwen4" || outer_type == "qwen4_text";
-        const bool moe = outer_type == "qwen4_moe" || outer_type == "qwen4_moe_text";
-        const auto text_type = dense ? "qwen4_text" : moe ? "qwen4_moe_text" : "qwen4_exp_text";
-        if ((!dense && !moe && outer_type != "qwen4_exp" && outer_type != "qwen4_exp_text") ||
-            text.value("model_type", outer_type) != text_type)
-            throw std::runtime_error("expected a Qwen4 text config");
+        constexpr bool dense = false;
+        if ((outer_type != "qwen4_exp" && outer_type != "qwen4_exp_text") ||
+            text.value("model_type", outer_type) != "qwen4_exp_text")
+            throw std::runtime_error("expected a Flash-Next text config");
         const auto positive = [&](const char *key) {
             const auto &v = text.at(key);
             if (!v.is_number_integer() || v.get<int64_t>() <= 0)

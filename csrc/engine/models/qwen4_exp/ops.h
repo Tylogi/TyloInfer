@@ -29,7 +29,7 @@ struct Components;
 // The model record owns weights and load-time state.
 struct Model : tyloi::models::CausalModel {
     using CausalConfig = tyloi::models::qwen4_exp::Config;
-    static bool accepts_backbone(std::string_view backbone) { return backbone == "qwen4_exp" || backbone == "qwen4"; }
+    static bool accepts_backbone(std::string_view backbone) { return backbone == "qwen4_exp"; }
 
     virtual std::string_view optimization_package() const noexcept { return {}; }
     virtual LayerFactory layer_factory() const { return {}; }

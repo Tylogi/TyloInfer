@@ -446,6 +446,16 @@ void qwen4_source(const std::filesystem::path& directory) {
     gguf_add_tensor(companion, ple);
     const auto table_path = directory / "ple.gguf";
     require(gguf_write_to_file(companion, table_path.string().c_str(), false), "Qwen4 PLE write failed");
+    const auto qwen4_path = directory / "qwen4-tokenizer.gguf";
+    gguf_set_val_str(main, "tokenizer.ggml.pre", "qwen4");
+    require(gguf_write_to_file(main, qwen4_path.string().c_str(), false), "Qwen4 tokenizer fixture write failed");
+    {
+        tyloi::models::GgufSource qwen4_source(qwen4_path, {table_path});
+        const auto qwen4_config = nlohmann::json::parse(tyloi::models::config_json(qwen4_source));
+        require(qwen4_source.architecture() == "qwen4_moe" && qwen4_config["model_type"] == "qwen4_moe_text",
+            "Qwen4 tokenizer was routed into Flash-Next");
+    }
+    gguf_set_val_str(main, "tokenizer.ggml.pre", "qwen35");
     gguf_free(main); gguf_free(companion); ggml_free(tensors);
     raw_part_source(main_path, {table_path});
     const tyloi::models::GgufSource source(main_path, {table_path});

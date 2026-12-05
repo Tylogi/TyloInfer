@@ -2,6 +2,7 @@
 
 #include "engine/weights/cache/routed_cache.h"
 #include "engine/weights/cache/routed_images.h"
+#include "engine/memory/operation_timing.h"
 #include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/native/stream.h"
 #include "engine/backends/cuda/native/tensor/backend.h"
@@ -149,6 +150,23 @@ inline void verify_routed_prefill_sources(Device device) {
         f.verify(first, true);
         check(metric(*f.cache, "ssd_expert_read_count") == reads + 1,
             "prefill failed to replace a RAM mirror while preserving every unique source");
+    }
+    {
+        Fixture f(device, 4, true);
+        f.verify(first, false, true);
+        const std::array<std::int64_t, 3> streamed{1, 2, 3};
+        f.verify(streamed, true);
+        const auto reads = *f.reads;
+        const auto& allocations = engine::memory_timing::counters[
+            static_cast<std::size_t>(engine::memory_timing::Operation::host_allocate)].calls;
+        const auto before = allocations.load();
+        check(f.cache->reclaim_duplicates(1) >= 1 &&
+                metric(*f.cache, "ram_expert_duplicate_payload_bytes") == 0,
+            "duplicate reclamation discarded upload staging before a redundant weight image");
+        f.verify(streamed, true);
+        f.verify(first, true);
+        check(allocations.load() == before && *f.reads == reads,
+            "prefill repinned its upload packet or reread weights after duplicate reclamation");
     }
     std::cout << "Shared prefill RAM retention, transient pressure and duplicate reclamation PASS\n";
 }

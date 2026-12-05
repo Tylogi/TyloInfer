@@ -83,8 +83,7 @@ ModelGraph synthesize_legacy_model_graph(
     } else if (text_family == "qwen4_moe" || text_family == "qwen4_moe_text" ||
                config_family == "qwen4_moe" || config_family == "qwen4_moe_text" ||
                starts_with(stored_family, "qwen4_moe")) {
-        family = "qwen4_moe";
-        backbone = "qwen4_exp";
+        family = backbone = "qwen4_moe";
     } else if (starts_with(text_family, "qwen4_exp") ||
                starts_with(config_family, "qwen4_exp") ||
                starts_with(stored_family, "qwen4_exp")) {
@@ -156,7 +155,7 @@ ModelGraph synthesize_legacy_model_graph(
         }
     };
 
-    const bool qwen_grid = family == "qwen3_5" || backbone == "qwen4_exp" || family == "qwen4" ||
+    const bool qwen_grid = family == "qwen3_5" || backbone == "qwen4_exp" || family == "qwen4" || family == "qwen4_moe" ||
         family == "sensenova_loop";
     const bool glm_grid = family == "glm5_next";
     const bool has_grid_vision =

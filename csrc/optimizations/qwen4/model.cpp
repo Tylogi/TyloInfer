@@ -28,7 +28,7 @@ bool router_input_supported(const Tensor& input, const Tensor& weight, std::int6
         input.dense().is_contiguous() && weight.dense().is_contiguous();
 }
 
-models::qwen4_exp::Layer::RoutingInput project_router(const Tensor& input, const Tensor& weight) {
+models::qwen4::Layer::RoutingInput project_router(const Tensor& input, const Tensor& weight) {
     const MfqCudaGuard guard(input.device());
     const bool half_input = input.scalar_type() == kFloat16;
     auto source = half_input ? input : ops::empty({input.size(0), input.size(1)}, input.options().dtype(kFloat16));
@@ -157,7 +157,7 @@ bool project_expert_down(const Tensor& weight, const DenseTensor& addresses,
     TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();return true;
 }
 
-class Layer final : public models::qwen4_exp::Layer {
+class Layer final : public models::qwen4::Layer {
 public:
     void configure_experts(ops::ExpertSpec& spec) const override {
         if(device.is_cuda())spec.down=project_expert_down;
@@ -176,27 +176,27 @@ public:
                     ops::Ffn::input_type(weights.gate_up.front(), input.scalar_type()) == kFloat16)
                 return project_router(flat, weights.router);
         }
-        return models::qwen4_exp::Layer::prepare_routing(input, weights, projection_rows);
+        return models::qwen4::Layer::prepare_routing(input, weights, projection_rows);
     }
 
     Tensor router_logits(const Tensor& input, const Tensor& weight,
             std::int64_t projection_rows) const override {
         if (!router_input_supported(input, weight, projection_rows) || input.scalar_type() != kFloat16)
-            return models::qwen4_exp::Layer::router_logits(input, weight, projection_rows);
+            return models::qwen4::Layer::router_logits(input, weight, projection_rows);
         return project_router(input, weight).logits;
     }
 };
 }
 
-models::qwen4_exp::LayerFactory Model::layer_factory() const {
-    return []() -> std::unique_ptr<models::qwen4_exp::Layer> { return std::make_unique<Layer>(); };
+models::qwen4::LayerFactory Model::layer_factory() const {
+    return []() -> std::unique_ptr<models::qwen4::Layer> { return std::make_unique<Layer>(); };
 }
 
 Tensor Model::repeat_hidden(const Tensor& hidden, std::int64_t streams) const {
     const auto* value = hidden.representation<DenseTensor>();
     if (!value || !hidden.device().is_cuda() || hidden.dim() != 3 ||
         !value->is_contiguous() || (hidden.scalar_type() != kFloat16 && hidden.scalar_type() != kFloat32))
-        return models::qwen4_exp::Model::repeat_hidden(hidden, streams);
+        return models::qwen4::Model::repeat_hidden(hidden, streams);
     if (streams <= 0 || hidden.size(-1) <= 0 ||
         hidden.numel() > std::numeric_limits<std::int64_t>::max() / streams ||
         hidden.size(-1) > std::numeric_limits<std::int64_t>::max() / streams)

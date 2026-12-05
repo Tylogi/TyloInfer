@@ -15,10 +15,12 @@ struct PrefixCacheConfig;
 
 class SessionCache final : public tyloi::state::Sessions {
 public:
+    using PrefixDecoder = TextSessionState (*)(tyloi::cache::PrefixBlockStore&,
+        std::vector<tyloi::cache::BlockHash>&, const std::vector<std::int64_t>&, bool);
     explicit SessionCache(const SessionCacheConfig& session_config, const PrefixCacheConfig& prefix_config,
         std::shared_ptr<tyloi::cache::PagedPrefixCache> paged_cache = {}, bool supported = true,
         int disabled_reason = 0, bool native_hot_snapshots = false,
-        bool host_snapshots = false);
+        bool host_snapshots = false, PrefixDecoder prefix_decoder = nullptr);
 
     bool persistent_prefix_enabled() const noexcept override;
     std::uint64_t revision() const noexcept override { return revision_; }
@@ -68,6 +70,7 @@ private:
     int disabled_reason_ = 0;
     bool native_hot_snapshots_ = false;
     bool host_snapshots_ = false;
+    PrefixDecoder prefix_decoder_ = nullptr;
     std::uint64_t host_pressure_bytes_ = 0;
     std::uint64_t anonymous_snapshots_ = 0;
     std::uint64_t revision_ = 0;

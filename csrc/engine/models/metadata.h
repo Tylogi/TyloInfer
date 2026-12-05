@@ -62,7 +62,7 @@ struct CausalLmMetadata {
     // NoPE models have no rotary table; adapters leave rotary_dim at zero.
     bool no_rope = false;
     bool multi_axis_positions = false;
-    bool flash_next = false;
+    bool separate_projections = true;
     bool gemma4 = false;
     bool decode_graph_double_warmup = false;
     std::string model_type;
@@ -72,7 +72,7 @@ struct CausalLmMetadata {
 inline Info model_info(const CausalLmMetadata& metadata) {
     return {metadata.vocab_size, metadata.max_position_embeddings, metadata.model_type,
         std::size_t(metadata.hidden_size) * metadata.hc_mult * sizeof(float) * 8,
-        !metadata.flash_next, metadata.decode_graph_double_warmup};
+        metadata.separate_projections, metadata.decode_graph_double_warmup};
 }
 
 } // namespace tyloi::models

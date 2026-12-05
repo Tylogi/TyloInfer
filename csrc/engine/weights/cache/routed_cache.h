@@ -248,7 +248,7 @@ private:
     std::shared_ptr<std::atomic_size_t> host_physical_ = std::make_shared<std::atomic_size_t>(0);
     // A full prefill wave can have Gate, Up and Down packets in flight.
     std::array<Upload, 3> staging_;
-    std::unordered_map<int, std::shared_ptr<cuda::Stream>> admission_streams_;
+    std::unordered_map<int, std::shared_ptr<cuda::Stream>> readback_streams_;
     std::unique_ptr<PrefillHostPackets> prefill_packets_;
     std::unique_ptr<RoutedPinnedHost> pinned_;
     std::unique_ptr<RoutedDisplacements> displaced_;

@@ -134,12 +134,8 @@ void load_components(
     }
     if (!load_options.dflash2_draft_path.empty()) {
 #if TYLOINFER_HAS_CUDA
-        auto draft = dflash2::load(model, load_options.dflash2_draft_path, model.device,
+        result.mtp = dflash2::load(model, load_options.dflash2_draft_path, model.device,
             model.hidden_size(), model.metadata.vocab_size, model.num_hidden_layers());
-        if (draft->target_layers().back() + 1 >= model.num_hidden_layers())
-            throw std::invalid_argument("Qwen4 draft taps require a following attention layer");
-        draft->cache_key += "\nattention-input-v1";
-        result.mtp = std::move(draft);
         return;
 #else
         throw std::invalid_argument("DFlash2 requires CUDA");

@@ -95,7 +95,7 @@ target_sources(mfq-cuda-engine PRIVATE
     ${PROJECT_SOURCE_DIR}/optimizations/qwen4/model.cpp
     ${PROJECT_SOURCE_DIR}/optimizations/qwen4/bridge.cpp)
 target_link_libraries(mfq-cuda-engine PRIVATE ${CMAKE_DL_LIBS})
-set_property(SOURCE "${PROJECT_SOURCE_DIR}/engine/models/qwen4_exp/factory.cpp"
+set_property(SOURCE "${PROJECT_SOURCE_DIR}/engine/models/qwen4/factory.cpp"
     TARGET_DIRECTORY mfq-cuda-engine APPEND PROPERTY COMPILE_DEFINITIONS
     TYLOINFER_DYNAMIC_OPTIMIZATIONS=1)
 if("qwen4" IN_LIST TYLOINFER_MODEL_OPTIMIZATIONS)

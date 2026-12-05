@@ -31,6 +31,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <bit>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -2177,7 +2178,18 @@ RoutedImages RoutedExpertCache::prepare_images(const RoutedExpertBank& bank, std
         ready = host_packet->upload(*prefill, packet_bytes, stream);
     if (!ready && (direct || packet_bytes <= upload_packet_limit)) {
         std::lock_guard lock(staging_mutex_);
-        auto slot = std::ranges::find_if(staging_, &Upload::idle);
+        auto slot = staging_.end();
+        for (auto candidate = staging_.begin(); candidate != staging_.end(); ++candidate) {
+            if (!candidate->idle()) continue;
+            if (direct) { slot = candidate; break; }
+            const auto capacity = candidate->packet.defined() ? candidate->packet.nbytes() : 0;
+            const auto selected = slot != staging_.end() && slot->packet.defined() ? slot->packet.nbytes() : 0;
+            // Prefer a fitting idle packet, then the largest reusable packet.
+            if (slot == staging_.end() ||
+                    (capacity >= packet_bytes && (selected < packet_bytes || capacity < selected)) ||
+                    (capacity < packet_bytes && selected < packet_bytes && capacity > selected))
+                slot = candidate;
+        }
         if (slot == staging_.end() && uploads.size() > 1) {
             slot = direct ? staging_.begin() :
                 std::find_if(staging_.begin(), staging_.end(), [packet_bytes](const Upload& upload) {
@@ -2195,7 +2207,10 @@ RoutedImages RoutedExpertCache::prepare_images(const RoutedExpertBank& bank, std
                 routed_host_headroom(host_limit_) >= packet_bytes) {
                 try {
                     const cuda::PinnedReclaimPause optional_packet;
-                    slot->packet = cuda::empty({static_cast<std::int64_t>(packet_bytes)},
+                    const auto capacity = std::min({std::bit_ceil(packet_bytes), upload_packet_limit,
+                        routed_host_headroom(host_limit_)});
+                    if (capacity < packet_bytes) throw MfqResourceExhausted("insufficient RAM for expert upload staging");
+                    slot->packet = cuda::empty({static_cast<std::int64_t>(capacity)},
                         TensorOptions{}.device(kCPU).dtype(kUInt8).pinned_memory(true));
                 } catch (const MfqResourceExhausted&) {}
             }
@@ -2338,7 +2353,9 @@ bool RoutedExpertCache::preserve_device_source(std::uint64_t key, const DeviceIm
             const cuda::DeviceGuard guard(image.tensor.get_device());
             // A graph may wait for host service on its compute stream. Use an
             // independent stream and join only this immutable image's producer.
-            const auto stream = cuda::stream_from_pool(false, image.tensor.get_device());
+            auto& owner = readback_streams_[image.tensor.get_device()];
+            if (!owner) owner = std::make_shared<cuda::Stream>(image.tensor.get_device());
+            const cuda::StreamHandle stream(image.tensor.get_device(), owner->get(), owner);
             const cuda::StreamGuard transfer(stream);
             if (image.completion) {
                 if (image.completion->ready)
@@ -2807,10 +2824,14 @@ std::size_t RoutedExpertCache::evacuate_host(std::size_t bytes, bool& interrupte
 }
 
 std::size_t RoutedExpertCache::reclaim_duplicates(std::size_t bytes) {
-    const auto staged = reclaim_upload_packets(bytes);
-    if (staged >= bytes) return staged;
-    std::lock_guard lock(mutex_);
-    return staged + reclaim_host_locked(bytes - staged, true);
+    // Reusable transfer packets are small execution resources. Release
+    // redundant weight mirrors before forcing the next layer to pin again.
+    std::size_t released;
+    {
+        std::lock_guard lock(mutex_);
+        released = reclaim_host_locked(bytes, true);
+    }
+    return released >= bytes ? released : released + reclaim_upload_packets(bytes - released);
 }
 
 std::size_t RoutedExpertCache::compact_pinned(std::size_t bytes) {

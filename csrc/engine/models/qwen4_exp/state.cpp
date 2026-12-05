@@ -626,7 +626,7 @@ TextSessionStateKind State::text_session_state_kind() const {
                 !model_.layers[i]->qsa->supports_session(*layers[i]->qsa))))
             return TextSessionStateKind::Unsupported;
     }
-    return TextSessionStateKind::Qwen4;
+    return TextSessionStateKind::Qwen4Exp;
 }
 
 bool State::supports_text_session_state() const {
@@ -634,7 +634,7 @@ bool State::supports_text_session_state() const {
 }
 
 bool State::supports_paged_text_session_state() const {
-    return text_session_state_kind() == TextSessionStateKind::Qwen4;
+    return text_session_state_kind() == TextSessionStateKind::Qwen4Exp;
 }
 
 bool State::supports_host_text_session_state() const noexcept {
@@ -650,7 +650,7 @@ TextSessionState State::capture_host_text_session_state(const std::vector<std::i
 }
 
 TextSessionState State::capture_session(const std::vector<std::int64_t>& tokens, bool host) const {
-    if (!(text_session_state_kind() == TextSessionStateKind::Qwen4 && batch == 1 &&
+    if (!(text_session_state_kind() == TextSessionStateKind::Qwen4Exp && batch == 1 &&
         cache_pos > 0 && std::size_t(cache_pos) == tokens.size() &&
         speculative_start < 0))
         throw std::runtime_error("Qwen4 text session boundary is unavailable");

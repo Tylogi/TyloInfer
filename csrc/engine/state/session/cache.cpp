@@ -46,7 +46,7 @@ SessionResult SessionCache::control(const SessionCommand &command) {
 
 SessionCache::SessionCache(const SessionCacheConfig &session_config, const PrefixCacheConfig &prefix_config,
         std::shared_ptr<tyloi::cache::PagedPrefixCache> paged_cache, bool supported,
-        int disabled_reason, bool native_hot_snapshots, bool host_snapshots)
+        int disabled_reason, bool native_hot_snapshots, bool host_snapshots, PrefixDecoder prefix_decoder)
     : snapshots_([&] {
           auto configuration = session_config.snapshots;
           if (host_snapshots) configuration.max_bytes = prefix_config.enabled
@@ -59,7 +59,8 @@ SessionCache::SessionCache(const SessionCacheConfig &session_config, const Prefi
       paged_hot_budget_(paged_cache_ ? prefix_config.hot_bytes : 0),
       paged_ram_budget_(paged_cache_ && native_hot_snapshots ? prefix_config.ram_bytes : 0),
       trace_(session_config.trace), supported_(supported), disabled_reason_(disabled_reason),
-      native_hot_snapshots_(native_hot_snapshots && !host_snapshots), host_snapshots_(host_snapshots) {
+      native_hot_snapshots_(native_hot_snapshots && !host_snapshots), host_snapshots_(host_snapshots),
+      prefix_decoder_(prefix_decoder ? prefix_decoder : SessionOps::load_prefix) {
     if (host_snapshots_ && paged_cache_)
         throw std::invalid_argument("host snapshots cannot replace a paged prefix cache");
 }
@@ -155,7 +156,7 @@ std::optional<SessionCache::PagedMatch> SessionCache::find_paged(const std::vect
     };
     auto match = paged_cache_->match_checkpoint(candidate, input_key, better_than, accept);
     if (match.matched_tokens <= better_than) return {};
-    auto snapshot = SessionOps::load_prefix(blocks, match.blocks, candidate, native_hot_snapshots_);
+    auto snapshot = prefix_decoder_(blocks, match.blocks, candidate, native_hot_snapshots_);
     if (snapshot.tokens.size() <= better_than || (mtp && !snapshot.mtp)) return {};
     snapshot.input_key = input_key;
     return PagedMatch{std::move(snapshot), std::move(match.blocks)};

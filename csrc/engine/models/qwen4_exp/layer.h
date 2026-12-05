@@ -47,8 +47,7 @@ Tensor forward(const Layer& weights, LayerState& request,
                     Tensor x, const Tensor& ids,
                     const Tensor& positions, const Tensor& full_positions,
                     int64_t confirmed = 0, const Tensor& host_ids = {},
-                    std::int64_t prefill_offset = 0, std::int64_t prefill_rows = 0,
-                    Tensor* attention_input = nullptr);
+                    std::int64_t prefill_offset = 0, std::int64_t prefill_rows = 0);
 
 Tensor prefill_ple(const Layer& weights, LayerState& request,
                         Tensor x, const Tensor& ids, const Tensor& host_ids);
@@ -61,6 +60,6 @@ Tensor prefill_attention_core(const Layer& weights, LayerState& request,
 tyloi::ops::Residual::Result prefill_attention(const Layer& weights, LayerState& request,
                                         Tensor x, const Tensor& ids,
                                         const Tensor& host_ids, const Tensor& positions,
-                                        const Tensor& full_positions, Tensor* attention_input = nullptr);
+                                        const Tensor& full_positions);
 
 } // namespace tyloi::models::qwen4_exp

@@ -1,3 +1,4 @@
+#include "engine/models/qwen4/factory.h"
 #include "engine/models/qwen4_exp/factory.h"
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/native/tensor/backend.h"
@@ -88,7 +89,7 @@ static void close(const Tensor& actual, const Tensor& expected) {
     }
 }
 
-static double router_time(const models::qwen4_exp::Layer& layer, const Tensor& input, const Tensor& weight,
+static double router_time(const models::qwen4::Layer& layer, const Tensor& input, const Tensor& weight,
         bool prepare = false) {
     constexpr int count = 100;
     cuda::DecodeWindow graph(mfq_current_cuda_stream());
@@ -164,7 +165,7 @@ static Tensor quantized_residual_weight(int rows,int columns,ggml_type type,unsi
     encoded->row_bytes=stride;encoded->type=type;return encoded;
 }
 
-static void test_down(const models::qwen4_exp::Layer& layer) {
+static void test_down(const models::qwen4::Layer& layer) {
     ops::ExpertSpec spec;
     layer.configure_experts(spec);
     require(spec.down != nullptr, "Down optimization was not installed");
@@ -240,7 +241,7 @@ static void test_down(const models::qwen4_exp::Layer& layer) {
     }
 }
 
-static void test_gate_up(const models::qwen4_exp::Layer& layer) {
+static void test_gate_up(const models::qwen4::Layer& layer) {
     const bool timing=std::getenv("TYLOINFER_TEST_GATE_UP_TIMING")!=nullptr;
     ops::ExpertSpec spec;
     layer.configure_experts(spec);
@@ -340,7 +341,7 @@ static void test_gate_up(const models::qwen4_exp::Layer& layer) {
     }
 }
 
-static void test_residual_operator(const models::qwen4_exp::Layer& layer) {
+static void test_residual_operator(const models::qwen4::Layer& layer) {
     const bool timing=std::getenv("TYLOINFER_TEST_RESIDUAL_TIMING")!=nullptr;
     for(int streams:{1,3,4})for(int hidden:{256,2048})for(auto type:{GGML_TYPE_Q8_0,GGML_TYPE_Q5_K})for(int rank:{256,2048}) {
         if(rank==2048 && (streams!=4 || hidden!=256 || type!=GGML_TYPE_Q8_0))continue;
@@ -493,11 +494,15 @@ static void test_residual_mix() {
 }
 
 int main(int argc, char** argv) try {
-    using namespace models::qwen4_exp;
+    using namespace models::qwen4;
     int devices = 0;
     if (cudaGetDeviceCount(&devices) != cudaSuccess || !devices) return 77;
     const MfqCudaGuard guard(0);
     SelectionEnvironment selection;
+    static_assert(!std::is_base_of_v<models::qwen4_exp::Model, models::qwen4::Model>);
+    auto flash = models::qwen4_exp::make_model(Device(kCUDA, 0));
+    require(flash->optimization_package().empty() && !flash->layer_factory(),
+        "Qwen4 plugin changed Flash-Next");
     auto cpu = make_model(Device(kCPU));
     auto generic = make_model(Device(kCUDA, 0), false);
     auto selected = make_model(Device(kCUDA, 0));
@@ -512,7 +517,7 @@ int main(int argc, char** argv) try {
     require(generic->optimization_package().empty(), "explicit generic selection ignored");
     require(!generic->layer_factory() && !cpu->layer_factory(), "generic layer selection changed");
     ops::ExpertSpec generic_experts;
-    models::qwen4_exp::Layer generic_layer;
+    models::qwen4::Layer generic_layer;
     generic_layer.device=Device(kCUDA,0);
     generic_layer.configure_experts(generic_experts);
     require(!generic_experts.gate_up && !generic_experts.down, "generic expert implementation changed");

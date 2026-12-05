@@ -86,8 +86,7 @@ tyloi::ops::Residual::Result graph_attention(const qwen4_exp::Layer& weights, qw
         ::tyloi::DenseTensor x, const ::tyloi::DenseTensor& ids, const ::tyloi::DenseTensor& positions,
         const ::tyloi::DenseTensor& cache_positions, const ::tyloi::DenseTensor& ple_rows, int layer,
         int64_t confirmed = 0, GraphCheckpoint* checkpoint = nullptr,
-        const std::optional<tyloi::ops::Residual::Result>& pending_residual = {},
-        Tensor* captured_attention_input = nullptr) {
+        const std::optional<tyloi::ops::Residual::Result>& pending_residual = {}) {
     if(auto* window=DecodeWindow::recording())window->set_profile_layer_kind(layer,weights.gdn?"gdn":"qsa");
     const auto mark=[&](const char* phase){if(auto* window=DecodeWindow::recording())window->mark(layer,phase);};
     if(weights.ple)x=x+(confirmed
@@ -96,7 +95,6 @@ tyloi::ops::Residual::Result graph_attention(const qwen4_exp::Layer& weights, qw
     auto [attention_input,attention_residual,attention_gate]=pending_residual
         ? weights.attention_gr.pre_after(x,pending_residual->residual,pending_residual->gate,tyloi::ops::ResidualRole::attention)
         : weights.attention_gr.pre(x,tyloi::ops::ResidualRole::attention);
-    if(captured_attention_input)*captured_attention_input=attention_input;
     mark("attention_core_begin");
     auto attention_output=weights.gdn
         ? (confirmed ? (checkpoint->records_gdn ? weights.gdn->verify_readonly(state.gdn, attention_input, checkpoint->record)
@@ -966,7 +964,7 @@ struct Qwen4DecodeGraph final : DecodeGraph {
                 const auto forward = [&] {
                     cell.window.mark(-1,"window_begin");
                     auto hidden=model.repeat_hidden(model.embed_tokens(cell.ids),model.metadata.hc_mult).dense();
-                    models::TargetTaps taps(tap_layers,1,model.device);
+                    models::TargetTaps taps(tap_layers,model.metadata.hc_mult,model.device);
                     std::size_t ple_index=0;int layer=0;
                     std::optional<tyloi::ops::Residual::Result> pending_residual;
                     const auto chain_setting=::tyloi::cuda::options::gr_chain_ffn_post();
@@ -1003,11 +1001,8 @@ struct Qwen4DecodeGraph final : DecodeGraph {
                         }
                         {
                             auto& layer_state=*request.layers[layer];
-                            Tensor attention_input;
                             auto ffn_result=graph_attention(b,layer_state,std::move(hidden),cell.ids,cell.positions,
-                                cell.cache_positions,rows,layer,confirmed,confirmed?&cell.checkpoints[layer]:nullptr,pending_residual,
-                                taps.contains(layer-1)?&attention_input:nullptr);
-                            taps.capture(layer-1,attention_input);
+                                cell.cache_positions,rows,layer,confirmed,confirmed?&cell.checkpoints[layer]:nullptr,pending_residual);
                             const auto& ffn_input=ffn_result.mixed;
                             auto ffn_output=tyloi::models::qwen4_exp::feed_forward(b,ffn_input).dense();
                             if(defer) {
@@ -1016,6 +1011,7 @@ struct Qwen4DecodeGraph final : DecodeGraph {
                             } else hidden=b.ffn_gr.post(ffn_output,ffn_result.residual,ffn_result.gate).dense();
                         }
                         pending_residual=std::move(next_residual);
+                        taps.capture(layer,hidden);
                         cell.window.mark(layer++,"block_end");
                     }
                     if(kind>=3 || want_raw)cell.raw_hidden=taps.finish(hidden).dense().clone();
@@ -1613,7 +1609,7 @@ tyloi::StepSequence<Qwen4BatchDecodeGraph::Output> Qwen4BatchDecodeGraph::run(
             graph.window->mark(-1,"window_begin");
             auto hidden = model.repeat_hidden(model.embed_tokens(graph.ids),model.metadata.hc_mult).dense();
             models::TargetTaps taps(plan.target_taps ? draft->target_layers() : std::span<const std::int64_t>{},
-                1, model.device);
+                model.metadata.hc_mult, model.device);
             std::optional<tyloi::ops::Residual::Result> pending_residual;
             const auto chain_setting=::tyloi::cuda::options::gr_chain_ffn_post();
             const bool chain_post=(!chain_setting || *chain_setting) && batch<=8;
@@ -1643,7 +1639,6 @@ tyloi::StepSequence<Qwen4BatchDecodeGraph::Output> Qwen4BatchDecodeGraph::run(
                 auto mix = pending_residual
                     ? block.attention_gr.pre_after(hidden,pending_residual->residual,pending_residual->gate,tyloi::ops::ResidualRole::attention)
                     : block.attention_gr.pre(hidden,tyloi::ops::ResidualRole::attention);
-                taps.capture(std::int64_t(i)-1,mix.mixed);
                 graph.window->mark(static_cast<int>(i),"attention_core_begin");
                 const bool project_batch = batch > 1 && ::tyloi::cuda::options::batch_attention_projections();
                 const bool project_gdn = project_batch && block.gdn &&
@@ -1693,6 +1688,7 @@ tyloi::StepSequence<Qwen4BatchDecodeGraph::Output> Qwen4BatchDecodeGraph::run(
                 }
                 if(defer){hidden=std::move(ffn_output);pending_residual=std::move(ffn_mix);}
                 else {hidden=block.ffn_gr.post(ffn_output,ffn_mix.residual,ffn_mix.gate).dense();pending_residual.reset();}
+                taps.capture(i, hidden);
                 graph.window->mark(static_cast<int>(i),"block_end");
             }
             if (plan.verification || draft) graph.raw = taps.finish(hidden).dense();
@@ -2099,7 +2095,7 @@ tyloi::StepSequence<tyloi::models::Prefill> qwen4_exp::Model::prefill(
     if (batch_experts && batch_tokens < 1024)
         throw std::runtime_error("expert prefill batch must cover at least 1024 tokens");
     const auto started=std::chrono::steady_clock::now();
-    std::optional<models::TargetTaps> taps(std::in_place,tap_layers,1,model.device);
+    std::optional<models::TargetTaps> taps(std::in_place,tap_layers,model.metadata.hc_mult,model.device);
     int layer=0;
     for(auto& block:model.layers) {
         auto& layer_state=*state.layers[layer];
@@ -2111,7 +2107,7 @@ tyloi::StepSequence<tyloi::models::Prefill> qwen4_exp::Model::prefill(
         DenseTensor next_hidden=hidden;
         DenseTensor ffn_inputs,ffn_gate;
         tyloi::ops::Residual::Result attention_result;
-        DenseTensor attention_output,tap_input;
+        DenseTensor attention_output;
         if(bulk_gr) {
             auto& qwen_block=*block;
             DenseTensor source=hidden;
@@ -2133,7 +2129,6 @@ tyloi::StepSequence<tyloi::models::Prefill> qwen4_exp::Model::prefill(
                 attention_result = qwen_block.attention_gr.pre(source);
                 range.finish();
             }
-            taps->capture(layer-1,attention_result.mixed);
             if(bulk_gdn && qwen_block.gdn) {
                 capture.suspend(); co_yield tyloi::StepState::advanced; capture.resume();
                 const tyloi::ops::Gdn::ProjectionScope projection_rows(compute_chunk);
@@ -2155,8 +2150,6 @@ tyloi::StepSequence<tyloi::models::Prefill> qwen4_exp::Model::prefill(
                 block->ple->prefetch_tokens(layer_state.ple, host_ids);
             auto input=hidden.narrow(1,begin,count);
             DenseTensor output;
-            Tensor attention_input;
-            auto* capture_input=!bulk_gr && taps->contains(layer-1)?&attention_input:nullptr;
             if(bulk_gr) {
                 auto& qwen_block=*block;
                 auto attention_chunk=qwen4_exp::prefill_attention_core(qwen_block,layer_state,
@@ -2170,7 +2163,7 @@ tyloi::StepSequence<tyloi::models::Prefill> qwen4_exp::Model::prefill(
             } else if(batch_experts) {
                 auto& qwen_block=*block;
                 auto mix=qwen4_exp::prefill_attention(qwen_block,layer_state,
-                    input,chunk_ids,host_ids,positions,full_positions,capture_input);
+                    input,chunk_ids,host_ids,positions,full_positions);
                 if(!ffn_inputs.defined()) {
                     ffn_inputs=::tyloi::cuda::empty({1,tokens,model.hidden_size()},mix.mixed.dense().options().dtype(::tyloi::kFloat16));
                     ffn_gate=::tyloi::cuda::empty({1,tokens,mix.gate.size(-1)},mix.gate.dense().options());
@@ -2180,14 +2173,7 @@ tyloi::StepSequence<tyloi::models::Prefill> qwen4_exp::Model::prefill(
                 ffn_gate.narrow(1,begin,count).copy_(mix.gate.dense());
                 output=mix.residual.dense();
             } else output=qwen4_exp::forward(*block,layer_state,
-                input,chunk_ids,positions,full_positions,0,host_ids,begin,tokens,capture_input).dense();
-            if(capture_input) {
-                if(!tap_input.defined()) {
-                    auto shape=attention_input.dense().sizes().vec();shape[1]=tokens;
-                    tap_input=::tyloi::cuda::empty(shape,attention_input.dense().options());
-                }
-                tap_input.narrow(1,begin,count).copy_(attention_input.dense());
-            }
+                input,chunk_ids,positions,full_positions,0,host_ids,begin,tokens).dense();
             // Retain the original rounding at every layer boundary. The next
             // chunk is independent of this input once its cache writes retire.
             if (!(output.sizes()==input.sizes()))
@@ -2201,8 +2187,6 @@ tyloi::StepSequence<tyloi::models::Prefill> qwen4_exp::Model::prefill(
                 throw std::runtime_error("layer-major decoder output dtype changed within a layer");
             next_hidden.narrow(1,begin,count).copy_(output);
         }
-        if(!bulk_gr)taps->capture(layer-1,tap_input);
-        tap_input={};
         attention_workspace.reset();
         // Attention's decoded matrices are no longer needed by FFN. Keep
         // reuse within each phase, without retaining both sets at peak memory.
@@ -2266,6 +2250,10 @@ tyloi::StepSequence<tyloi::models::Prefill> qwen4_exp::Model::prefill(
             next_hidden=std::move(post_hidden);
         }
         hidden=std::move(next_hidden);
+        // Layer-major prefill reuses hidden in place. Stream reduction owns its
+        // output; a single-stream tap needs its own copy before the next layer.
+        if (taps->contains(layer))
+            taps->capture(layer, model.metadata.hc_mult == 1 ? hidden.clone() : hidden);
         capture.suspend(); co_yield tyloi::LayerEvent{tyloi::LayerEvent::Phase::end}; capture.resume();
         ++layer;
         if(trace && (layer%4==0 || layer==int(model.layers.size()))) {

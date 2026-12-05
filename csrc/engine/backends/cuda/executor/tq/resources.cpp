@@ -5,7 +5,9 @@
 #include "engine/backends/cuda/native/resident_allocations.h"
 
 #include <algorithm>
+#include <bit>
 #include <exception>
+#include <limits>
 #include <stdexcept>
 
 
@@ -53,21 +55,23 @@ bool TqGemmResources::prefill_mma() const noexcept { return prefill_mma_; }
 int TqGemmResources::device() const noexcept { return device_; }
 
 std::shared_ptr<TqPrefillPlan> TqGemmResources::prefill_plan(std::int64_t bytes) {
+    if (bytes <= 0) throw std::invalid_argument("TQ prefill plan requires a positive capacity");
     std::lock_guard<std::mutex> guard(mutex_);
-    for (auto it = prefill_plans_.begin(); it != prefill_plans_.end();) {
-        if (it->use_count() != 1 || !(*it)->done.ready()) {
-            ++it;
-            continue;
+    for (const auto& plan : prefill_plans_) {
+        if (plan.use_count() == 1 && plan->host.numel() >= bytes && plan->done.ready()) {
+            mfq_cuda_record_stream(plan->device, mfq_get_current_cuda_stream(device_));
+            return plan;
         }
-        if ((*it)->host.numel() >= bytes) {
-            mfq_cuda_record_stream((*it)->device,
-                mfq_get_current_cuda_stream(device_));
-            return *it;
-        }
-        it = prefill_plans_.erase(it);
     }
+    std::erase_if(prefill_plans_, [](const auto& plan) {
+        return plan.use_count() == 1 && plan->done.ready();
+    });
     auto plan = std::make_shared<TqPrefillPlan>();
-    const auto capacity = (bytes + 4095) & ~std::int64_t(4095);
+    // Row descriptors vary with each expert wave. Keep geometric capacity
+    // so slightly larger waves do not repeatedly register pinned memory.
+    const auto rounded = std::bit_ceil(static_cast<std::uint64_t>(bytes));
+    const auto capacity = rounded <= std::uint64_t(std::numeric_limits<std::int64_t>::max())
+        ? static_cast<std::int64_t>(rounded) : bytes;
     plan->host = ::tyloi::cuda::empty(
         {capacity}, ::tyloi::TensorOptions()
             .dtype(::tyloi::kUInt8).pinned_memory(true));

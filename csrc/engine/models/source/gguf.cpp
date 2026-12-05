@@ -444,7 +444,8 @@ json gguf_config(const json& meta, const json& shapes, const std::string& arch) 
                 auto& types = config.at("layer_types");
                 types.erase(types.begin() + (count - predictors), types.end());
             }
-            config["model_type"] = "qwen4_exp_text";
+            const bool qwen4 = meta.value("tokenizer.ggml.pre", std::string{}) == "qwen4";
+            config["model_type"] = qwen4 ? "qwen4_moe_text" : "qwen4_exp_text";
             config["linear_tiled_heads"] = true;
             for (const auto& [dst, src] : std::map<std::string, std::string>{
                      {"num_experts", "expert_count"}, {"num_experts_per_tok", "expert_used_count"},

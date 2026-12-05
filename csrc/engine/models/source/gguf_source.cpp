@@ -179,6 +179,7 @@ struct GgufSource::Impl {
     std::vector<std::shared_ptr<const gguf::File>> files;
     FileReadMode default_read_mode = model_file_read_mode();
     std::string arch;
+    std::string family;
     std::unordered_map<std::string, std::string> metadata;
     HadamardTransforms hadamard;
     std::vector<TensorMetadata> tensors;
@@ -468,6 +469,8 @@ GgufSource::GgufSource(const std::filesystem::path& path,
         }
     }
     const auto model_config = gguf_config(meta, shapes, impl_->arch);
+    if (model_config.value("model_type", std::string{}) == "qwen4_moe_text")
+        impl_->family = "qwen4_moe";
     if (impl_->arch == "deepseek41") {
         auto asset = deepseek_engram_asset(meta, model_config);
         if (!asset.empty()) impl_->asset_data["__mfq_asset__/deepseek-v41-engram-v1.bin"] = std::move(asset);
@@ -484,7 +487,7 @@ GgufSource::GgufSource(const std::filesystem::path& path,
 
 GgufSource::~GgufSource() = default;
 const std::vector<std::filesystem::path>& GgufSource::source_paths() const noexcept { return impl_->paths; }
-std::string_view GgufSource::architecture() const noexcept { return impl_->arch; }
+std::string_view GgufSource::architecture() const noexcept { return impl_->family.empty() ? impl_->arch : impl_->family; }
 TensorLayout GgufSource::tensor_layout() const noexcept {
     if (impl_->arch == "qwen35" || impl_->arch == "sensenova_loop")
         return {0.0, false, true};

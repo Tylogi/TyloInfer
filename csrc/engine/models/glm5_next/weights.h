@@ -144,7 +144,7 @@ inline void load_config(std::string_view payload, Config& config, models::Causal
     metadata.rms_norm_eps = config.eps;
     metadata.hc_eps = config.hc_eps;
     metadata.tie_word_embeddings = config.tied_embeddings;
-    metadata.flash_next = true;
+    metadata.separate_projections = false;
     metadata.model_type = "glm5_next";
     metadata.layer_types = config.layer_types;
 }

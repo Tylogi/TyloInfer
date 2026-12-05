@@ -71,7 +71,7 @@ void test_prefix_identity_survives_backbone_aliases() {
              {"hy4_flash", "hy4_flash", "full-attention-kv-v1"},
              {"gemma4", "gemma4", "full-attention-kv-v1"},
              {"sensenova_loop", "sensenova_loop", "full-attention-kv-v1"},
-             {"qwen4_moe", "qwen4_exp", "full-attention-kv-v1"}}) {
+             {"qwen4_moe", "qwen4_moe", "qwen4-session-v2"}}) {
         PrefixIdentitySource source;
         source.identity = architecture;
         for (const auto device : {tyloi::Device{tyloi::DeviceType::cuda, 0}, tyloi::Device{tyloi::DeviceType::metal, 0}}) {

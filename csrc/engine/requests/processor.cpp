@@ -260,7 +260,7 @@ InferenceRequest TextProcessor::prepare(
                         prompt.substr(0, prompt.size() - policy.first.size()), true).size();
             }
             if (input.prefix_cache_enabled && !input.media && !input.benchmark_prompt_tokens &&
-                    (impl_->model_type == "qwen4_exp" || impl_->model_type == "qwen4")) {
+                    (impl_->model_type == "qwen4_exp" || impl_->model_type == "qwen4" || impl_->model_type == "qwen4_moe")) {
                 const auto end = std::find_if(inputs.messages.begin(), inputs.messages.end(),
                     [](const auto& message) { return message.role != "system"; });
                 if (end != inputs.messages.begin() && end != inputs.messages.end()) {
