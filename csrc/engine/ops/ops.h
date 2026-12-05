@@ -404,11 +404,15 @@ using ExpertGateUp = DenseTensor (*)(const Tensor& gate, const Tensor& up, const
     const DenseTensor& gate_addresses, const DenseTensor& up_addresses,
     const weights::ExpertRows&, const DenseTensor& gate_input, const DenseTensor& up_input);
 
+using ExpertDown = bool (*)(const Tensor& weight, const DenseTensor& addresses,
+    const weights::ExpertRows& rows, const DenseTensor& input, DenseTensor& output, bool preserve_missing);
+
 struct ExpertSpec {
     MlpActivation activation = MlpActivation::silu_gated;
     double swiglu_limit = 0;
     int layer = -1;
     ExpertGateUp gate_up = nullptr;
+    ExpertDown down = nullptr;
 };
 struct RoutedExperts { Tensor values; bool reduced = false; };
 struct SelectedExperts { Tensor ids, weights; };

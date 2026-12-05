@@ -11,7 +11,7 @@ set(TYLOINFER_REPOSITORY_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/..")
 option(TYLOINFER_BUILD_SERVER "Build the native public server" OFF)
 
 set(TYLOINFER_MODEL_OPTIMIZATIONS "" CACHE STRING
-    "Optional model optimization packages (semicolon-separated; available: qwen4)")
+    "Standalone runtime plugins to build (semicolon-separated; available: qwen4)")
 foreach(package IN LISTS TYLOINFER_MODEL_OPTIMIZATIONS)
     if(NOT package STREQUAL "qwen4")
         message(FATAL_ERROR "Unknown model optimization package: ${package}")

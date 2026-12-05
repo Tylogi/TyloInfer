@@ -3,6 +3,7 @@
 #include "optimizations/qwen4/router.h"
 #include "optimizations/qwen4/residual.h"
 #include "optimizations/qwen4/gate_up.h"
+#include "optimizations/qwen4/down.h"
 #include "engine/weights/moe/ggml_bank.h"
 #include "engine/weights/moe/prepare/projection.h"
 #include "engine/backends/cuda/ops/gguf/residual.h"
@@ -125,9 +126,38 @@ DenseTensor project_expert_gate_up(const Tensor& gate, const Tensor& up, const T
     return hidden;
 }
 
+bool project_expert_down(const Tensor& weight, const DenseTensor& addresses,
+        const weights::ExpertRows& rows, const DenseTensor& input, DenseTensor& output, bool preserve) {
+    const auto* bank=weight.representation<GgmlExpertBank>();
+    if(!bank || rows.tokens<1 || rows.tokens>4 || rows.experts<1 ||
+            rows.experts>std::numeric_limits<int>::max() || rows.routes<1 || rows.routes>65535/rows.tokens ||
+            (rows.tokens>1 && !rows.device_groups.defined()))return false;
+    const auto& image=bank->image;
+    // Q6's original single-row tile has lower register pressure.
+    if((image.type==GGML_TYPE_Q6_K && rows.tokens==1) || image.correction || image.rotation || image.quad_storage_rows ||
+            !cuda::gguf::supports_indexed_routed(image) || cuda::gguf::original_input(image) ||
+            image.out<1 || image.out>std::numeric_limits<int>::max() || image.neuron_len<256 ||
+            image.neuron_len%256 || image.neuron_len>std::numeric_limits<int>::max() ||
+            !input.is_cuda() || input.scalar_type()!=kUInt8 || !input.is_contiguous() ||
+            input.nbytes()!=rows.tokens*rows.routes*cuda::gguf::q8_row_bytes(image.neuron_len) ||
+            output.scalar_type()!=kFloat32 || !output.is_contiguous() || output.device()!=input.device() ||
+            output.numel()!=rows.tokens*rows.routes*image.out || !rows.device_ids.defined() ||
+            rows.device_ids.numel()!=rows.tokens*rows.routes || addresses.numel()!=rows.experts)return false;
+    const auto stream=cuda::current_stream(input.get_device());
+    for(const auto& value:{input,output,addresses,rows.device_ids,rows.device_groups})
+        if(value.defined())value.record_stream(reinterpret_cast<std::uintptr_t>(stream.stream()),stream.lifetime());
+    image.record_stream(reinterpret_cast<std::uintptr_t>(stream.stream()),stream.lifetime());
+    if(!down_cuda(image.type,addresses.data_ptr<std::uint64_t>(),image.row_bytes,int(rows.experts),int(image.out),
+            int(image.neuron_len),rows.device_ids.data_ptr<std::int64_t>(),
+            rows.device_groups.defined()?rows.device_groups.data_ptr<cuda::RouteGroup>():nullptr,
+            int(rows.tokens),int(rows.routes),input.data_ptr(),output.data_ptr<float>(),preserve,stream.stream()))return false;
+    TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();return true;
+}
+
 class Layer final : public models::qwen4_exp::Layer {
 public:
     void configure_experts(ops::ExpertSpec& spec) const override {
+        if(device.is_cuda())spec.down=project_expert_down;
         if(device.is_cuda() && spec.activation==ops::MlpActivation::silu_gated && spec.swiglu_limit==0)
             spec.gate_up=project_expert_gate_up;
     }

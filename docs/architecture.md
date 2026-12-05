@@ -46,11 +46,16 @@ Existing shared expert kernels remain available to the generic model. Unchanged 
 prefill, single/batch decode, MTP and Graph execution, remain inherited. Expert admission, transfer, budgets, KV and
 Graph lifetimes retain their existing owners; packages cannot introduce replacement runtime managers.
 
-Packages are opt-in build components. Configure with `-DTYLOINFER_MODEL_OPTIMIZATIONS=qwen4` to include the Qwen4
-package, or an empty value to omit all packages. The CUDA target uses the build's existing architecture selection.
-At runtime, `TYLOINFER_MODEL_OPTIMIZATIONS=off` selects the generic model even when a package was built; the default
-`auto` uses an available compatible package. A missing package uses the generic implementation. This first version
-links packages at build time and does not support loading independently compiled libraries into a running process.
+Packages are standalone DLL/SO libraries loaded through the versioned C ABI in `csrc/plugins/`.
+Core contains the model adapter and the shared loader, but does not link package kernels or require an installed package.
+Configure with `-DTYLOINFER_MODEL_OPTIMIZATIONS=qwen4` to build the separate library; an empty value builds Core alone.
+The plugin can be added to an existing Core installation without recompiling Core. See
+[optimization packages](optimization-packages.md) for installation and compatibility.
+At runtime, `TYLOINFER_MODEL_OPTIMIZATIONS=off` selects the generic model; the default `auto` uses a compatible
+installed package. Missing libraries, unsupported GPUs and incompatible interfaces select the generic implementation.
+Host adapters retain allocation and stream ownership. Only pointers, fixed-width scalars and versioned function
+tables cross the library boundary. Loaded libraries remain mapped until Core exits because CUDA Graphs retain
+kernel addresses. New installations become available on model reload; replacing a loaded library requires a restart.
 
 Package-only numerical changes require correctness and performance checks for the affected model. Changes to shared
 runtime or computation contracts require regression checks of their other users. An optimization can remain isolated

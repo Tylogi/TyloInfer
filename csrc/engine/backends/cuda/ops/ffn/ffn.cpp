@@ -566,13 +566,16 @@ Tensor Ffn::routed_shared(const Tensor& input_tensor, const Tensor& route_weight
                         tables[0], *indexed_rows, source);
                     return cuda::gguf::prepare_indexed_swiglu_input(down_bank, gu);
                 };
+                const auto project_down = [&](const DenseTensor& addresses, const DenseTensor& input, bool preserve) {
+                    if (spec.down && spec.down(selected.down_weight, addresses, *indexed_rows, input, values, preserve)) return;
+                    cuda::gguf::project_indexed_down(down_bank, addresses, *indexed_rows, input, values, preserve);
+                };
                 routed = cuda::execute_routed_moe([&] {
                     if (!overlap) return;
                     window->mark_current("hot_begin");
                     const auto hidden = gate_up(streamed->resident_addresses);
                     window->mark_current("resident_gate_up_end");
-                    cuda::gguf::project_indexed_down(down_bank, streamed->resident_addresses[down],
-                        *indexed_rows, hidden, values, false);
+                    project_down(streamed->resident_addresses[down], hidden, false);
                     window->mark_current("resident_down_end");
                 }, [&](weights::RoutedPhase phase) {
                     streamed->join_phase(phase, indexed_rows->device_ids);
@@ -588,8 +591,7 @@ Tensor Ffn::routed_shared(const Tensor& input_tensor, const Tensor& route_weight
                 }, [&] {
                     activation = gate_up(streamed->addresses);
                 }, [&] {
-                    cuda::gguf::project_indexed_down(down_bank, streamed->addresses[down],
-                        *indexed_rows, activation, values, overlap);
+                    project_down(streamed->addresses[down], activation, overlap);
                     window->mark_current("stream_down_end");
                 }, [&] {
                     const auto route_weights = weights.contiguous();

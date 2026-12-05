@@ -22,6 +22,16 @@ __global__ void repeat_hidden(const T* input, __half* output, std::int64_t count
 
 } // namespace
 
+bool probe_cuda() {
+    cudaFuncAttributes attributes{};
+    const auto result = cudaFuncGetAttributes(&attributes, repeat_hidden<__half>);
+    if (result != cudaSuccess) {
+        cudaGetLastError();
+        return false;
+    }
+    return attributes.maxThreadsPerBlock >= 256;
+}
+
 void repeat_hidden_cuda(const void* input, void* output, std::int64_t count,
         std::int64_t width, std::int64_t streams, bool half_input, cudaStream_t stream) {
     if (!count) return;

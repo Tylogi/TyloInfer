@@ -98,7 +98,7 @@ bool gate_up_cuda(ggml_type type,const std::uint64_t* gate,const std::uint64_t* 
         (tokens>1 && !groups) || experts<1 || rows<1 || columns<256 || columns%256 ||
         routes<1 || routes>65535/tokens || (hidden && rows%32) ||
         !gate || !up || !ids || !input || (!hidden && (!gate_output || !up_output)))return false;
-    const auto bytes=std::uint64_t(columns/256)*ggml_type_size(type);
+    const auto bytes=std::uint64_t(columns/256)*(type==GGML_TYPE_Q4_K?sizeof(block_q4_K):sizeof(block_q5_K));
     if(gate_stride<bytes || up_stride<bytes)return false;
     const auto launch=[&]<int Format,int Capacity,bool Fused>() {
         constexpr int Lanes=Fused?16:32,Tile=Fused?32:8;

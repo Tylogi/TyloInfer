@@ -2,16 +2,15 @@
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/native/tensor/backend.h"
 #include "capture_fixture.h"
-#if TYLOINFER_TEST_QWEN4_PACKAGE
 #include "optimizations/qwen4/residual.h"
 #include "optimizations/qwen4/gate_up.h"
+#include "optimizations/qwen4/down.h"
 #include "engine/backends/cuda/kernels/projection/gguf/residual/residual.h"
 #include "engine/backends/cuda/kernels/projection/gguf/linear.h"
 #include "components/ggml/src/ggml-quants.h"
 #include "engine/tensor/encoding/ggml.h"
 #include "engine/weights/moe/ggml_bank.h"
 #include "engine/weights/moe/prepare/projection.h"
-#endif
 
 #include <cmath>
 #include <algorithm>
@@ -130,7 +129,6 @@ static double router_time(const models::qwen4_exp::Layer& layer, const Tensor& i
 
 
 
-#if TYLOINFER_TEST_QWEN4_PACKAGE
 template<class Run> static double residual_time(Run run) {
     cuda::DecodeWindow graph(mfq_current_cuda_stream());
     cuda::test::capture_test_window(graph, [&] { for (int i=0;i<64;++i) run(i); }, [] {}, [] {});
@@ -158,10 +156,86 @@ static Tensor quantized_residual_weight(int rows,int columns,ggml_type type,unsi
     auto host=cuda::empty({int64_t(rows*stride)},source.options().dtype(kUInt8));
     if(type==GGML_TYPE_Q8_0)quantize_row_q8_0_ref(source.data_ptr<float>(),static_cast<block_q8_0*>(host.data_ptr()),source.numel());
     else if(type==GGML_TYPE_Q4_K)quantize_row_q4_K_ref(source.data_ptr<float>(),static_cast<block_q4_K*>(host.data_ptr()),source.numel());
+    else if(type==GGML_TYPE_Q6_K)quantize_row_q6_K_ref(source.data_ptr<float>(),static_cast<block_q6_K*>(host.data_ptr()),source.numel());
     else quantize_row_q5_K_ref(source.data_ptr<float>(),static_cast<block_q5_K*>(host.data_ptr()),source.numel());
     auto encoded=std::make_shared<GgmlQuantizedTensor>();
     encoded->packed=host.to(kCUDA);encoded->out=rows;encoded->neuron_len=columns;
     encoded->row_bytes=stride;encoded->type=type;return encoded;
+}
+
+static void test_down(const models::qwen4_exp::Layer& layer) {
+    ops::ExpertSpec spec;
+    layer.configure_experts(spec);
+    require(spec.down != nullptr, "Down optimization was not installed");
+    const bool timing = std::getenv("TYLOINFER_TEST_DOWN_TIMING") != nullptr;
+    for (auto type : {GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K, GGML_TYPE_Q8_0})
+    for (auto shape : {std::array<int, 2>{2048, 512}, {71, 256}, {1024, 1024}}) {
+        const auto rows = shape[0], columns = shape[1];
+        const int experts = 16, routes = 8;
+        auto tensor = quantized_residual_weight(experts * rows, columns, type, 27);
+        const auto& weight = *tensor.representation<GgmlQuantizedTensor>();
+        for (int tokens : {1, 2, 3, 4}) for (bool masked : {false, true}) {
+            auto ids_host = cuda::empty({tokens, routes}, TensorOptions{}.device(kCPU).dtype(kInt64));
+            for (int i = 0; i < tokens * routes; ++i) ids_host.data_ptr<int64_t>()[i] = (i % routes + 3 * (i / routes)) % experts;
+            if (masked) { ids_host.data_ptr<int64_t>()[0] = -1; ids_host.data_ptr<int64_t>()[1] = experts; }
+            auto ids = ids_host.to(kCUDA);
+            auto host = cuda::empty({experts}, ids_host.options());
+            for (int i = 0; i < experts; ++i) host.data_ptr<uint64_t>()[i] = masked && i % 3 == 0 ? 0 :
+                reinterpret_cast<uint64_t>(weight.packed.data_ptr()) + std::uint64_t(i) * rows * weight.row_bytes;
+            auto addresses = host.to(kCUDA);
+            auto groups = cuda::empty({int64_t((tokens * routes + 1) * sizeof(cuda::RouteGroup))}, ids.options().dtype(kUInt8));
+            const auto stream = mfq_current_cuda_stream();
+            cuda::prepare_route_groups(ids.data_ptr<int64_t>(), tokens * routes, tokens, groups.data_ptr<cuda::RouteGroup>(), stream);
+            auto source = random_values({tokens * routes, columns}, kFloat32, 83);
+            auto input = cuda::empty({int64_t(tokens * routes * cuda::gguf::q8_row_bytes(columns))}, groups.options());
+            cuda::gguf::quantize_input(source.dense().data_ptr<float>(), tokens * routes, columns, input.data_ptr(), stream);
+            auto output = random_values({tokens, routes, rows}, kFloat32, 54).dense();
+            auto expected = output.clone();
+            const auto baseline = [&](int) {
+                cuda::gguf::grouped_routed_matvec_q8(type, addresses.data_ptr<uint64_t>(), weight.row_bytes, experts,
+                    rows, columns, ids.data_ptr<int64_t>(), groups.data_ptr<cuda::RouteGroup>(), tokens, routes,
+                    input.data_ptr(), true, expected.data_ptr<float>(), stream, masked);
+            };
+            const auto optimized = [&](int) {
+                require(optimizations::qwen4::down_cuda(type, addresses.data_ptr<uint64_t>(), weight.row_bytes, experts,
+                    rows, columns, ids.data_ptr<int64_t>(), groups.data_ptr<cuda::RouteGroup>(), tokens, routes,
+                    input.data_ptr(), output.data_ptr<float>(), masked, stream), "supported Down shape was rejected");
+                TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
+            };
+            baseline(0); optimized(0);
+            try { same(output, expected); }
+            catch (...) { std::cerr << "down type=" << int(type) << " N=" << rows << " K=" << columns << " M=" << tokens << '\n'; throw; }
+            auto bank=std::make_shared<GgmlExpertBank>();bank->image=weight;bank->image.out=rows;
+            bank->source_id=1;bank->experts=experts;bank->target=Device(kCUDA,0);
+            weights::ExpertRows route_rows{};
+            route_rows.tokens=tokens;route_rows.routes=routes;route_rows.experts=experts;
+            route_rows.device_ids=ids;route_rows.device_groups=groups;
+            const auto integrated=[&] {return spec.down(bank,addresses,route_rows,input,output,masked);};
+            if(type==GGML_TYPE_Q6_K && tokens==1)require(!integrated(),"Q6 single-row tile was replaced");
+            else {
+                require(integrated(),"supported Down operator was rejected");same(output,expected);
+                if(rows==71 && !masked) {
+                    cuda::DecodeWindow graph(stream);
+                    cuda::test::capture_test_window(graph,[&]{require(integrated(),"Down capture rejected");},[]{},[]{});
+                    require(graph.valid(),"Down operator did not capture");graph.run();same(output,expected);
+                    std::swap(host.data_ptr<uint64_t>()[0],host.data_ptr<uint64_t>()[1]);
+                    host.data_ptr<uint64_t>()[2]=0;
+                    TYLOINFER_NATIVE_CUDA_CHECK(cudaMemcpyAsync(addresses.data_ptr(),host.data_ptr(),host.nbytes(),cudaMemcpyHostToDevice,stream));
+                    std::swap(ids_host.data_ptr<int64_t>()[0],ids_host.data_ptr<int64_t>()[routes-1]);
+                    TYLOINFER_NATIVE_CUDA_CHECK(cudaMemcpyAsync(ids.data_ptr(),ids_host.data_ptr(),ids.nbytes(),cudaMemcpyHostToDevice,stream));
+                    cuda::prepare_route_groups(ids.data_ptr<int64_t>(),tokens*routes,tokens,groups.data_ptr<cuda::RouteGroup>(),stream);
+                    baseline(0);graph.run();same(output,expected);
+                    if(tokens==1){route_rows.device_groups={};require(integrated(),"single Down route rejected");same(output,expected);}
+                    route_rows.tokens=5;require(!integrated(),"unsupported Down window was accepted");
+                }
+            }
+            if (timing && rows == 2048 && !masked) {
+                const auto before = residual_time(baseline), after = residual_time(optimized);
+                same(output, expected);
+                std::cout << "down type=" << int(type) << " M=" << tokens << " generic_us=" << before << " package_us=" << after << '\n';
+            }
+        }
+    }
 }
 
 static void test_gate_up(const models::qwen4_exp::Layer& layer) {
@@ -357,19 +431,32 @@ static void test_residual_mix() {
         }
     }
 }
-#endif
 
-int main() try {
+int main(int argc, char** argv) try {
     using namespace models::qwen4_exp;
+    int devices = 0;
+    if (cudaGetDeviceCount(&devices) != cudaSuccess || !devices) return 77;
+    const MfqCudaGuard guard(0);
     SelectionEnvironment selection;
     auto cpu = make_model(Device(kCPU));
     auto generic = make_model(Device(kCUDA, 0), false);
     auto selected = make_model(Device(kCUDA, 0));
+    if (argc > 1) {
+        const std::string expected(argv[1]);
+        require(expected == "--present" || expected == "--absent", "unknown package expectation");
+        require(selected->optimization_package().empty() == (expected == "--absent"),
+            "runtime plugin selection did not match the expected installation");
+    }
     require(cpu->optimization_package().empty(), "CUDA package selected for CPU");
     require(generic->optimization_package().empty(), "explicit generic selection ignored");
     require(!generic->layer_factory() && !cpu->layer_factory(), "generic layer selection changed");
+    ops::ExpertSpec generic_experts;
+    models::qwen4_exp::Layer generic_layer;
+    generic_layer.device=Device(kCUDA,0);
+    generic_layer.configure_experts(generic_experts);
+    require(!generic_experts.gate_up && !generic_experts.down, "generic expert implementation changed");
     require(selected->optimization_package().empty() != optimization_package_available(),
-        "package factory disagrees with the build");
+        "package factory disagrees with the loaded plugin");
     selection.set("off");
     require(make_model(Device(kCUDA, 0))->optimization_package().empty(),
         "runtime opt-out ignored");
@@ -381,19 +468,19 @@ int main() try {
         "an absent package changed legacy option handling");
     selection.set("auto");
 
-    int devices = 0;
-    if (cudaGetDeviceCount(&devices) != cudaSuccess || !devices) return 77;
-    const MfqCudaGuard guard(0);
     cuda::Executor executor({}, 0);
     auto execution = executor.enter();
-#if TYLOINFER_TEST_QWEN4_PACKAGE
-    auto expert_layer=selected->layer_factory()();expert_layer->device=Device(kCUDA,0);
-    test_gate_up(*expert_layer);
-    if(std::getenv("TYLOINFER_TEST_GATE_UP_TIMING"))return 0;
-    test_residual_mix();
-    if (const auto factory=selected->layer_factory())test_residual_operator(*factory());
-    if (std::getenv("TYLOINFER_TEST_RESIDUAL_TIMING")) return 0;
-#endif
+    if (selected->layer_factory()) {
+        auto down_layer=selected->layer_factory()();down_layer->device=Device(kCUDA,0);
+        test_down(*down_layer);
+        if(std::getenv("TYLOINFER_TEST_DOWN_TIMING"))return 0;
+        auto expert_layer=selected->layer_factory()();expert_layer->device=Device(kCUDA,0);
+        test_gate_up(*expert_layer);
+        if(std::getenv("TYLOINFER_TEST_GATE_UP_TIMING"))return 0;
+        test_residual_mix();
+        if (const auto factory=selected->layer_factory())test_residual_operator(*factory());
+        if (std::getenv("TYLOINFER_TEST_RESIDUAL_TIMING")) return 0;
+    }
     const auto factory = selected->layer_factory();
     auto optimized_layer = factory ? factory() : std::make_unique<Layer>();
     Layer original_layer;

@@ -427,8 +427,18 @@ if(BUILD_TESTING)
 
     mfq_add_cuda_test(tyloinfer-model-optimization-test
         ${TYLOINFER_CUDA_ROOT}/tests/model_optimization_test.cpp mfq-cuda-engine mfq-engine)
-    if("qwen4" IN_LIST TYLOINFER_MODEL_OPTIMIZATIONS)
-        target_compile_definitions(tyloinfer-model-optimization-test PRIVATE TYLOINFER_TEST_QWEN4_PACKAGE=1)
+    add_subdirectory("${PROJECT_SOURCE_DIR}/plugins/tests" plugins/tests)
+    set_tests_properties(tyloinfer-model-optimization-test PROPERTIES
+        ENVIRONMENT "TYLOINFER_PLUGIN_DIR=${CMAKE_BINARY_DIR}/plugins")
+    add_test(NAME tyloinfer-model-optimization-absent-test
+        COMMAND tyloinfer-model-optimization-test --absent)
+    set_tests_properties(tyloinfer-model-optimization-absent-test PROPERTIES
+        SKIP_RETURN_CODE 77 ENVIRONMENT "TYLOINFER_PLUGIN_DIR=${CMAKE_BINARY_DIR}/no-plugins")
+    if(TARGET tyloinfer-opt-qwen4)
+        add_test(NAME tyloinfer-model-optimization-present-test
+            COMMAND tyloinfer-model-optimization-test --present)
+        set_tests_properties(tyloinfer-model-optimization-present-test PROPERTIES
+            SKIP_RETURN_CODE 77 ENVIRONMENT "TYLOINFER_PLUGIN_DIR=${CMAKE_BINARY_DIR}/plugins")
     endif()
 
 
