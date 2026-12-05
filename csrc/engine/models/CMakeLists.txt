@@ -2,6 +2,7 @@ set(TYLOINFER_MODEL_ASSEMBLY_SOURCES
     ${PROJECT_SOURCE_DIR}/engine/models/load.cpp
     ${PROJECT_SOURCE_DIR}/engine/models/qwen35/load.cpp
     ${PROJECT_SOURCE_DIR}/engine/models/qwen4_exp/ops.cpp
+    ${PROJECT_SOURCE_DIR}/engine/models/qwen4_exp/factory.cpp
     ${PROJECT_SOURCE_DIR}/engine/models/qwen4_exp/layer.cpp
     ${PROJECT_SOURCE_DIR}/engine/models/qwen4_exp/state.cpp
     ${PROJECT_SOURCE_DIR}/engine/models/qwen4_exp/components.cpp

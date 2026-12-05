@@ -403,7 +403,7 @@ StepSequence<MtpStep> Predictor::graph_step(const CausalModel& target, MtpRow ro
                 auto residual = block.attention_gr.post(attention,
                     ::tyloi::ops::slice(mix.residual, 1, prefix, tokens), ::tyloi::ops::slice(mix.gate, 1, prefix, tokens));
                 auto ffn = block.ffn_gr.pre(residual);
-                auto chain = block.ffn_gr.post(qwen4_exp::feed_forward(block.ffn, ffn.mixed), ffn.residual, ffn.gate);
+                auto chain = block.ffn_gr.post(qwen4_exp::feed_forward(block, ffn.mixed), ffn.residual, ffn.gate);
                 auto sample = final_mixer->pre(chain).mixed;
                 const auto end = sample.size(1);
                 auto last = ::tyloi::ops::slice(sample, 1, end - 1, end);
@@ -541,7 +541,7 @@ StepSequence<std::vector<MtpStep>> Predictor::graph_batch_step(const CausalModel
             auto attended = qsa.project_output(qsa.forward_independent_graph(mix.mixed, attention_rows));
             auto residual = block.attention_gr.post(attended, mix.residual, mix.gate);
             auto ffn = block.ffn_gr.pre(residual);
-            auto chain = block.ffn_gr.post(qwen4_exp::feed_forward(block.ffn, ffn.mixed), ffn.residual, ffn.gate);
+            auto chain = block.ffn_gr.post(qwen4_exp::feed_forward(block, ffn.mixed), ffn.residual, ffn.gate);
             auto sample = final_mixer->pre(chain).mixed;
             auto scores = draft_token_ids ? logits(sample) : target.logits(sample);
             cell.output = {std::move(sample), std::move(chain), std::move(scores)};
@@ -1004,7 +1004,7 @@ struct Qwen4DecodeGraph final : DecodeGraph {
                             auto ffn_result=graph_attention(b,layer_state,std::move(hidden),cell.ids,cell.positions,
                                 cell.cache_positions,rows,layer,confirmed,confirmed?&cell.checkpoints[layer]:nullptr,pending_residual);
                             const auto& ffn_input=ffn_result.mixed;
-                            auto ffn_output=tyloi::models::qwen4_exp::feed_forward(b.ffn,ffn_input).dense();
+                            auto ffn_output=tyloi::models::qwen4_exp::feed_forward(b,ffn_input).dense();
                             if(defer) {
                                 next_residual=std::move(ffn_result);
                                 hidden=std::move(ffn_output);
@@ -1682,7 +1682,7 @@ tyloi::StepSequence<Qwen4BatchDecodeGraph::Output> Qwen4BatchDecodeGraph::run(
                 graph.window->mark(static_cast<int>(i),"attention_core_end");
                 auto ffn_mix = block.ffn_gr.pre_after(std::move(attention),mix.residual,mix.gate,tyloi::ops::ResidualRole::ffn);
                 graph.window->mark(static_cast<int>(i),"ffn_pre_end");
-                auto ffn_output=tyloi::models::qwen4_exp::feed_forward(block.ffn,ffn_mix.mixed).dense();
+                auto ffn_output=tyloi::models::qwen4_exp::feed_forward(block,ffn_mix.mixed).dense();
                 bool defer=false;
                 if(chain_post && i+1<model.layers.size() && !taps.contains(i)) {
                     const auto& next=*model.layers[i+1];
@@ -2217,7 +2217,7 @@ tyloi::StepSequence<tyloi::models::Prefill> qwen4_exp::Model::prefill(
                 // Keep tiny tails in the prefill path to retain shared prefill images.
                 if(tail>0 && tail<=8)count-=16-tail;
                 tyloi::ops::ProfileRange range("prefill.ffn");
-                auto part=tyloi::models::qwen4_exp::feed_forward(qwen_block.ffn,
+                auto part=tyloi::models::qwen4_exp::feed_forward(qwen_block,
                     ffn_inputs.narrow(1,begin,count),projection_rows,begin,tokens).dense();
                 range.finish();
                 if(count==tokens) {

@@ -1,5 +1,6 @@
 #include "engine/models/qwen4_exp/ops.h"
 #include "engine/models/qwen4_exp/load.h"
+#include "engine/models/qwen4_exp/factory.h"
 #include "engine/models/qwen4_exp/components.h"
 #include "engine/models/qwen4_exp/layer.h"
 #include "engine/weights/loader.h"
@@ -36,14 +37,16 @@ namespace {
 struct LayerLoader : tyloi::weights::Loader {
     const tyloi::ops::YarnScaling& yarn;
     const tyloi::state::KvQuantization& kv_quantization;
+    LayerFactory factory = nullptr;
 
     LayerLoader(const weights::Loader& weights, const ops::YarnScaling& yarn,
-                const state::KvQuantization& kv_quantization)
-        : Loader(weights), yarn(yarn), kv_quantization(kv_quantization) {
+                const state::KvQuantization& kv_quantization, LayerFactory factory = nullptr)
+        : Loader(weights), yarn(yarn), kv_quantization(kv_quantization), factory(factory) {
         role = "qwen4_exp";
     }
 
-    ops::Residual residual(const std::string& root, const Config& c, bool final = false) const {
+    ops::Residual residual(const std::string& root, const Config& c, bool final = false,
+            const Layer* layer = nullptr) const {
         ops::ResidualWeights values;
         if (c.streams == 1) {
             values.norm = norm(root + (final ? ".output_norm.weight" : ".norm.weight"), c.hidden);
@@ -54,10 +57,11 @@ struct LayerLoader : tyloi::weights::Loader {
             values.up = weight(prefix + "up.weight");
             if (!final) values.injection = weight(root + ".mhc.post.inject.weight");
         }
-        return ops::Residual(std::move(values),
-            {c.hidden, c.streams, c.eps, final, placement.target,
+        ops::ResidualConfig config{c.hidden, c.streams, c.eps, final, placement.target,
                 placement.target.is_metal() && source.metadata().contains("gguf_metadata"),
-                c.norm_weight_offset});
+                c.norm_weight_offset};
+        if (layer) layer->configure_residual(config);
+        return ops::Residual(std::move(values), config);
     }
     std::unique_ptr<ops::Gdn> gdn(const std::string& p, const Config& c) const {
         const bool independent = has(p + ".query.weight") || has(p + ".key.weight") || has(p + ".value.weight");
@@ -185,11 +189,11 @@ struct LayerLoader : tyloi::weights::Loader {
 
 std::unique_ptr<Layer> LayerLoader::layer(const Config& c, int layer, bool predictor) const {
     const auto root = std::string(predictor ? "predictor" : "model") + ".block." + std::to_string(layer);
-    auto result = std::make_unique<Layer>();
+    auto result = factory ? factory() : std::make_unique<Layer>();
     result->device = placement.target;
     result->config = c;
-    result->attention_gr = residual(root + ".attention", c);
-    result->ffn_gr = residual(root + ".mlp", c);
+    result->attention_gr = residual(root + ".attention", c, false, result.get());
+    result->ffn_gr = residual(root + ".mlp", c, false, result.get());
     result->ffn = ffn(root + ".mlp", c, layer,
         predictor ? DenseFfnRole::predictor : DenseFfnRole::target_layer);
     if (c.linear_layer(layer, predictor)) result->gdn = gdn(root + ".linear_attention", c);
@@ -343,13 +347,13 @@ std::optional<Predictor> Predictor::load_if_present(const tyloi::weights::Loader
                                                       const tyloi::models::LoadOptions& options,
                                                       const tyloi::models::qwen4_exp::Config &main,
                                                       ::tyloi::Tensor embedding, ::tyloi::Tensor output,
-                                                      double softcap) {
+                                                      double softcap, LayerFactory factory) {
     Predictor result;
     result.embedding = std::move(embedding);
     result.output = std::move(output);
     result.softcap = softcap;
     result.device = weights.placement.target;
-    LayerLoader loader{weights, options.yarn, options.kv_quantization};
+    LayerLoader loader{weights, options.yarn, options.kv_quantization, factory};
     if (!loader.has("predictor.embedding_norm.weight") || main.predictor_layers <= 0) {
         if (loader.has_prefix("predictor"))
             throw std::runtime_error("Qwen4 model source contains an incomplete or undeclared MTP head");
@@ -365,11 +369,11 @@ std::optional<Predictor> Predictor::load_if_present(const tyloi::weights::Loader
             bytes = add_predictor_bytes(bytes, ids.dense().nbytes());
         auto eager = options;
         eager.defer_predictor_weights = false;
-        result.defer_weights({{result.device, bytes}}, [weights, eager](tyloi::models::Mtp& value,
+        result.defer_weights({{result.device, bytes}}, [weights, eager, factory](tyloi::models::Mtp& value,
                 const std::function<void()>& before_publish) {
             auto& predictor = static_cast<Predictor&>(value);
             auto loaded = load_if_present(weights, eager, predictor.config, predictor.embedding,
-                predictor.output, predictor.softcap);
+                predictor.output, predictor.softcap, factory);
             if (!loaded) throw std::logic_error("deferred Qwen4 predictor source is missing");
             before_publish();
             predictor = std::move(*loaded);
@@ -454,7 +458,7 @@ void load(Model& model, const tyloi::weights::Loader& tensors, LayerPlacementCon
     constexpr auto output = "model.output.weight";
     const bool independent = !model.tie_word_embeddings() && tensors.has(output);
     model.embed = tensors.embedding(embedding, independent);
-    LayerLoader loader{tensors, options.yarn, options.kv_quantization};
+    LayerLoader loader{tensors, options.yarn, options.kv_quantization, model.layer_factory()};
     model.final_mixer = std::make_unique<ops::Residual>(loader.residual("model", model.config, true));
     model.lm_head = independent ? tensors.weight(output, TensorParallelAxis::Output)
         : tensors.placement.tensor.enabled() ? tensors.weight(embedding, TensorParallelAxis::Output)
@@ -468,7 +472,8 @@ void load(Model& model, const tyloi::weights::Loader& tensors, LayerPlacementCon
             std::cerr << "loading layer " << layer << ' '
                       << model.metadata.layer_types.at(static_cast<std::size_t>(layer)) << ' '
                       << (cpu ? "CPU" : device.is_cuda() ? "CUDA" : "Metal") << std::endl;
-            LayerLoader placed{tensors.for_layer(cpu ? Device(kCPU) : device), options.yarn, options.kv_quantization};
+            LayerLoader placed{tensors.for_layer(cpu ? Device(kCPU) : device), options.yarn,
+                options.kv_quantization, model.layer_factory()};
             model.layers.push_back(placed.layer(model.config, layer, false));
         }
     }
@@ -480,8 +485,10 @@ void load(std::unique_ptr<tyloi::models::CausalModel>& owner,
           const tyloi::models::LoadOptions& options) {
     if (!options.cpu_offload_layers.empty())
         throw std::invalid_argument("Qwen4 does not support --cpu-offload-layers");
-    owner = std::make_unique<Model>();
+    owner = make_model(weights.placement.target);
     auto& model = static_cast<Model&>(*owner);
+    std::cerr << "model_optimization=" << (model.optimization_package().empty()
+        ? "generic" : model.optimization_package()) << std::endl;
     model.host_tokens = options.host_tokens;
     read(model, std::move(source), definition, options.context);
     load(model, weights, placement, options, true);

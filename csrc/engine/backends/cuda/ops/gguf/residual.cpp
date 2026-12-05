@@ -45,7 +45,7 @@ std::vector<::tyloi::DenseTensor> gated_residual_pre(
         const ::tyloi::DenseTensor& input,const ::tyloi::DenseTensor& norm,
         const GgmlQuantizedTensor& down,const GgmlQuantizedTensor& up,const GgmlQuantizedTensor& injection,
         std::int64_t streams,double eps,const ::tyloi::DenseTensor& branch,
-        const ::tyloi::DenseTensor& prior_injection) {
+        const ::tyloi::DenseTensor& prior_injection, ResidualActivationMix activation_mix) {
 
     if(!input.defined() || !input.is_cuda() || !input.is_contiguous() || input.dim()<1 ||
             input.scalar_type()!=::tyloi::kFloat32 || streams<1 || streams>INT_MAX ||
@@ -108,7 +108,9 @@ std::vector<::tyloi::DenseTensor> gated_residual_pre(
     ::tyloi::DenseTensor inject,mixed;
     const auto* mix_setting=tyloi::cuda::env_lookup("TYLOINFER_GGUF_GR_MIX");
     const bool fused_activation=down.out<=INT_MAX && down.out%32==0 && (!mix_setting || mix_setting[0]!='0');
-    if(fused_activation) {
+    const bool customized=fused_activation && activation_mix &&
+        activation_mix(up,projected[0],projected[1],normalized,streams,mixed,inject);
+    if(!customized && fused_activation) {
         auto activation=::tyloi::cuda::empty({std::int64_t(tokens*tyloi::cuda::gguf::q8_row_bytes(down.out))},up.packed.options());
         inject=::tyloi::cuda::empty_like(projected[1]);
         auto shape=input.sizes().vec();shape.back()=hidden;
@@ -121,7 +123,7 @@ std::vector<::tyloi::DenseTensor> gated_residual_pre(
         const auto image=canonical_packed(up);mfq_cuda_record_stream(image,stream);
         tyloi::cuda::gguf::residual_mix(up.type,image.data_ptr(),up.row_bytes,up.out,up.neuron_len,
             activation.data_ptr(),tokens,normalized.data_ptr<float>(),streams,mixed.data_ptr<float>(),stream.stream());
-    } else {
+    } else if(!customized) {
         auto low=mfq_qwen4_exp::gated_residual_bottleneck(projected[0],streams);
         inject=mfq_qwen4_exp::gated_residual_injection(projected[1],streams);
         mixed=residual_mix(up,low,normalized,streams);

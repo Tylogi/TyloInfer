@@ -16,7 +16,17 @@
 namespace tyloi::models::qwen4_exp {
 struct LayerState;
 
-struct Layer final {
+struct Layer {
+    struct RoutingInput { Tensor source, logits; };
+    virtual ~Layer() = default;
+    virtual void configure_residual(ops::ResidualConfig&) const {}
+    virtual void configure_experts(ops::ExpertSpec&) const {}
+    virtual RoutingInput prepare_routing(const Tensor& input, const Moe& weights,
+        std::int64_t projection_rows = 0) const;
+    virtual Tensor router_logits(const Tensor& input, const Tensor& weight,
+        std::int64_t projection_rows = 0) const {
+        return ops::Ffn::project(input, weight, projection_rows);
+    }
     // Placement, as the layer loop sets it for CPU-offloaded layers.
     ::tyloi::Device device;
     tyloi::models::qwen4_exp::Config config;
@@ -27,7 +37,9 @@ struct Layer final {
     std::unique_ptr<Ple> ple;
 };
 
-Tensor feed_forward(const Ffn& weights, const Tensor& input,
+using LayerFactory = std::unique_ptr<Layer> (*)();
+
+Tensor feed_forward(const Layer& weights, const Tensor& input,
                     std::int64_t projection_rows = 0, std::int64_t prefill_offset = 0,
                     std::int64_t prefill_rows = 0);
 

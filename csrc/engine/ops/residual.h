@@ -6,6 +6,11 @@
 namespace tyloi::ops {
 /** Immutable projections and normalization for gated residual mixing. */
 struct ResidualWeights { Tensor norm, down, up, injection; };
+struct ResidualResult { Tensor mixed, residual, gate; };
+// An optional numerical implementation may decline an unsupported input.
+// Residency, graph capture and allocation remain owned by the operator.
+using ResidualPrepare = ResidualResult (*)(const ResidualWeights&, std::int64_t streams,
+    double eps, const Tensor& input, const Tensor& branch, const Tensor& prior_gate);
 /** Geometry and numerical policy for gated residual mixing. */
 struct ResidualConfig {
     std::int64_t hidden = 0, streams = 0;
@@ -16,6 +21,7 @@ struct ResidualConfig {
     /** Preserve the native GGUF/Affine hyper-connection precision policy. */
     bool native_hyper = false;
     double norm_weight_offset = 0;
+    ResidualPrepare prepare = nullptr;
 };
 /** Identify the numerical stage in graph profiling. */
 enum class ResidualRole { none, attention, ffn, final };
@@ -23,7 +29,7 @@ enum class ResidualRole { none, attention, ffn, final };
 class Residual {
 public:
     /** Own the mixed output, residual stream and optional injection gate. */
-    struct Result { Tensor mixed, residual, gate; };
+    using Result = ResidualResult;
     /** Create an empty slot that can later receive a loaded residual layer. */
     Residual();
     /** Prepare projection weights for this residual layer. */

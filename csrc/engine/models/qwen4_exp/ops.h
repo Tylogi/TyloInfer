@@ -31,6 +31,9 @@ struct Model : tyloi::models::CausalModel {
     using CausalConfig = tyloi::models::qwen4_exp::Config;
     static bool accepts_backbone(std::string_view backbone) { return backbone == "qwen4_exp" || backbone == "qwen4"; }
 
+    virtual std::string_view optimization_package() const noexcept { return {}; }
+    virtual LayerFactory layer_factory() const { return {}; }
+
     // ---- tyloi::models::CausalModel
     tyloi::models::Info info() const override;
     MfqModelCapabilities capabilities() const override;
@@ -91,7 +94,7 @@ struct Model : tyloi::models::CausalModel {
     std::int64_t num_hidden_layers() const noexcept { return config.layers; }
     bool tie_word_embeddings() const noexcept { return metadata.tie_word_embeddings; }
     void load_config(std::string_view payload);
-    static Tensor repeat_hidden(const Tensor& hidden, std::int64_t streams) {
+    virtual Tensor repeat_hidden(const Tensor& hidden, std::int64_t streams) const {
         return ops::repeat(ops::cast(hidden, kFloat16), {1, 1, streams});
     }
     Model();

@@ -146,7 +146,7 @@ void load_components(
         throw std::runtime_error("invalid Qwen4 predictor model");
     auto predictor = Predictor::load_if_present(
         weights, load_options, model.config, model.embed, model.lm_head,
-        model.metadata.final_logit_softcapping);
+        model.metadata.final_logit_softcapping, model.layer_factory());
     if (!predictor.has_value())
         throw std::runtime_error("Qwen4 graph declares the predictor component but the source has no MTP weights");
     result.mtp = std::make_unique<Predictor>(std::move(*predictor));

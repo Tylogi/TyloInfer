@@ -553,9 +553,15 @@ Tensor Ffn::routed_shared(const Tensor& input_tensor, const Tensor& route_weight
                 const auto gate_input = paired ? cuda::gguf::prepare_indexed_input(gate_bank, source) : DenseTensor{};
                 const auto up_input = paired ? cuda::gguf::prepare_indexed_input(up_bank, source) : DenseTensor{};
                 const auto gate_up = [&](const auto& tables) {
-                    if (paired)
+                    if (paired) {
+                        if (spec.gate_up) {
+                            auto result = spec.gate_up(selected.gate_up_weights[0], selected.gate_up_weights[1],
+                                selected.down_weight, tables[0], tables[1], *indexed_rows, gate_input, up_input);
+                            if (result.defined()) return result;
+                        }
                         return cuda::gguf::project_indexed_gate_up(gate_bank, up_bank, down_bank,
                             tables[0], tables[1], *indexed_rows, gate_input, up_input);
+                    }
                     const auto gu = cuda::project_indexed_experts(selected.gate_up_weights[0],
                         tables[0], *indexed_rows, source);
                     return cuda::gguf::prepare_indexed_swiglu_input(down_bank, gu);

@@ -18,7 +18,7 @@
 #include <vector>
 
 
-namespace tyloi::weights { class ExpertBatch; }
+namespace tyloi::weights { class ExpertBatch; struct ExpertRows; }
 namespace tyloi::state { struct RecurrentView; }
 
 namespace tyloi::ops {
@@ -397,10 +397,18 @@ struct MoeRouting {
     double scale = 1.0;
 };
 
+// Optional numerical override for prepared indexed projections. The result uses
+// Down's prepared activation encoding; an empty result selects the original kernel.
+// Operands are borrowed. Cache placement, transfers and route scheduling remain shared.
+using ExpertGateUp = DenseTensor (*)(const Tensor& gate, const Tensor& up, const Tensor& down,
+    const DenseTensor& gate_addresses, const DenseTensor& up_addresses,
+    const weights::ExpertRows&, const DenseTensor& gate_input, const DenseTensor& up_input);
+
 struct ExpertSpec {
     MlpActivation activation = MlpActivation::silu_gated;
     double swiglu_limit = 0;
     int layer = -1;
+    ExpertGateUp gate_up = nullptr;
 };
 struct RoutedExperts { Tensor values; bool reduced = false; };
 struct SelectedExperts { Tensor ids, weights; };

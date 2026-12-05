@@ -425,6 +425,12 @@ if(BUILD_TESTING)
     mfq_add_cuda_test(tyloinfer-cuda-build-smoke-test
         ${PROJECT_SOURCE_DIR}/tests/cuda_build_smoke_test.cpp mfq-cuda-engine mfq-engine)
 
+    mfq_add_cuda_test(tyloinfer-model-optimization-test
+        ${TYLOINFER_CUDA_ROOT}/tests/model_optimization_test.cpp mfq-cuda-engine mfq-engine)
+    if("qwen4" IN_LIST TYLOINFER_MODEL_OPTIMIZATIONS)
+        target_compile_definitions(tyloinfer-model-optimization-test PRIVATE TYLOINFER_TEST_QWEN4_PACKAGE=1)
+    endif()
+
 
 
     mfq_add_cuda_test(mfq-cuda-context-test

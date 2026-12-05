@@ -27,6 +27,35 @@ retain the explicit scope limits in the plan.
 The five runtime modules are requests, scheduler, generation, state and weights. Tensor/ops/memory/IO, models and
 backends support them; directory count is not module count.
 
+### Optional model optimization packages
+
+`csrc/optimizations/<model>/` contains optional numerical implementations. A package inherits the complete model
+implementation and overrides narrow computation interfaces. Packages are strictly additive: do not remove existing
+fast paths, replace generic computation, or change default scheduling to create a package. Omitting every package
+must preserve the existing model behavior and performance; selecting one may affect only its model family.
+The Qwen4 CUDA package is the first implementation:
+it fuses input conversion and residual-stream expansion, and prepares the expert input and router projection in one
+CUDA kernel. Short router windows reuse weights across token rows while retaining the generic FP32 summation order.
+Its Q8 residual up-mix kernels retain the original reduction tree and fuse bottleneck activation for short windows.
+Residual overrides reuse the shared preparation and projection pipeline; an absent override keeps the existing kernels.
+Its Q4_K/Q5_K expert Gate/Up kernels share activation loads and weight decoding across token rows. The optional
+`ExpertSpec::gate_up` numerical override is called by the shared indexed execution path for both resident and streamed
+experts. It returns Down's prepared activation encoding; unsupported representations or shapes retain the original kernels.
+The layer factory applies these computation overrides to both target and native MTP layers, including deferred loads.
+Existing shared expert kernels remain available to the generic model. Unchanged methods, including
+prefill, single/batch decode, MTP and Graph execution, remain inherited. Expert admission, transfer, budgets, KV and
+Graph lifetimes retain their existing owners; packages cannot introduce replacement runtime managers.
+
+Packages are opt-in build components. Configure with `-DTYLOINFER_MODEL_OPTIMIZATIONS=qwen4` to include the Qwen4
+package, or an empty value to omit all packages. The CUDA target uses the build's existing architecture selection.
+At runtime, `TYLOINFER_MODEL_OPTIMIZATIONS=off` selects the generic model even when a package was built; the default
+`auto` uses an available compatible package. A missing package uses the generic implementation. This first version
+links packages at build time and does not support loading independently compiled libraries into a running process.
+
+Package-only numerical changes require correctness and performance checks for the affected model. Changes to shared
+runtime or computation contracts require regression checks of their other users. An optimization can remain isolated
+until broader validation justifies promoting it into the common implementation.
+
 ```text
 Server or CLI/transport → Engine → Scheduler → generation → CausalModel(input, State)
                              │                                  ↓

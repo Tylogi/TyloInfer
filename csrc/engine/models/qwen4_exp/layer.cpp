@@ -8,8 +8,17 @@
 
 namespace tyloi::models::qwen4_exp {
 
-Tensor feed_forward(const Ffn& ffn, const Tensor& input, std::int64_t projection_rows,
+Layer::RoutingInput Layer::prepare_routing(const Tensor& input, const Moe& weights,
+        std::int64_t projection_rows) const {
+    auto source = ops::contiguous(ops::cast(ops::reshape(input, {-1, input.size(-1)}),
+        ops::Ffn::input_type(weights.gate_up.front(), input.scalar_type())));
+    auto logits = router_logits(source, weights.router, projection_rows);
+    return {std::move(source), std::move(logits)};
+}
+
+Tensor feed_forward(const Layer& layer, const Tensor& input, std::int64_t projection_rows,
                     std::int64_t prefill_offset, std::int64_t prefill_rows) {
+    const auto& ffn = layer.ffn;
     if (const auto* dense = std::get_if<Mlp>(&ffn)) return mlp(*dense, input);
     const auto& weights = std::get<Moe>(ffn);
     if (!input || input.dim() < 2 || weights.gate_up.empty() ||
@@ -17,13 +26,12 @@ Tensor feed_forward(const Ffn& ffn, const Tensor& input, std::int64_t projection
         throw std::invalid_argument("invalid Qwen4 FFN input");
     std::vector<std::int64_t> shape;
     for (std::int64_t axis = 0; axis < input.dim(); ++axis) shape.push_back(input.size(axis));
-    auto source = ops::contiguous(ops::cast(ops::reshape(input, {-1, input.size(-1)}),
-        ops::Ffn::input_type(weights.gate_up.front(), input.scalar_type())));
-    auto logits = ops::Ffn::project(source, weights.router, projection_rows);
+    auto [source, logits] = layer.prepare_routing(input, weights, projection_rows);
     auto selected = ops::topk(logits, weights.top_k, weights.routing);
     tyloi::weights::ExpertBatch batch(weights.gate_up, weights.down, selected.ids,
         prefill_offset, prefill_rows ? prefill_rows : source.size(0), weights.activation, prefill_rows != 0);
-    const ops::ExpertSpec spec{weights.activation, weights.swiglu_limit, weights.layer};
+    ops::ExpertSpec spec{weights.activation, weights.swiglu_limit, weights.layer};
+    layer.configure_experts(spec);
     auto output = ops::Ffn::routed_shared(source, selected.weights, batch,
         weights.shared.gate_up(), weights.shared.down(), source, weights.shared_gate,
         spec, projection_rows);
@@ -69,7 +77,7 @@ Tensor forward(const Layer& weights, LayerState& request,
     Tensor ffn_output;
     {
         ::tyloi::ops::ProfileRange range("prefill.ffn", device);
-        ffn_output = feed_forward(weights.ffn, ffn_mix.mixed, 0, prefill_offset, prefill_rows);
+        ffn_output = feed_forward(weights, ffn_mix.mixed, 0, prefill_offset, prefill_rows);
         range.finish();
     }
     ::tyloi::ops::ProfileRange range("prefill.gr_ffn_post", device);

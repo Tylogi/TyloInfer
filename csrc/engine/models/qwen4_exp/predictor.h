@@ -3,6 +3,7 @@
 #include "engine/models/common/mtp.h"
 #include "engine/models/session/snapshot.h"
 #include "engine/models/qwen4_exp/config.h"
+#include "engine/models/qwen4_exp/layer.h"
 
 namespace tyloi::weights { struct Loader; }
 namespace tyloi::models { struct LoadOptions; }
@@ -51,7 +52,7 @@ struct Predictor final : tyloi::models::Mtp {
                                                       const tyloi::models::LoadOptions& options,
                                                       const tyloi::models::qwen4_exp::Config &main,
                                                       ::tyloi::Tensor embedding, ::tyloi::Tensor output,
-                                                      double softcap);
+                                                      double softcap, LayerFactory factory = nullptr);
 
     Tensor embed(Tensor ids) const;
     Tensor logits(Tensor hidden) const;

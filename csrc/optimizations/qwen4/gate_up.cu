@@ -1,0 +1,133 @@
+#include "gate_up.h"
+#include "engine/weights/encoding/gguf_quant.h"
+#include "ggml-cuda/common.cuh"
+#include "engine/backends/cuda/kernels/projection/gguf/decode.cuh"
+#include "engine/backends/cuda/kernels/projection/gguf/dot/dot.cuh"
+#include "engine/backends/cuda/kernels/projection/gguf/quantize.cuh"
+#include "engine/backends/cuda/kernels/warp_sums.cuh"
+#include "engine/backends/cuda/kernels/kernel_dispatch_trace.h"
+#include <climits>
+#include <stdexcept>
+
+namespace tyloi::optimizations::qwen4 {
+namespace {
+template<int Format,int Capacity,bool Fused>
+__global__ void paired_gate_up(const std::uint64_t* gate,const std::uint64_t* up,
+        std::uint64_t gate_stride,std::uint64_t up_stride,int experts,int rows,int columns,
+        const std::int64_t* ids,const cuda::RouteGroup* groups,int routes,const block_q8_1* input,
+        float* gate_output,float* up_output,block_q8_1* hidden) {
+    using F=tyloi::cuda::gguf::PreparedDot<Format>;
+    constexpr int Lanes=Fused?16:32,Parts=32/Lanes,Tile=Fused?32:8;
+    const int tid=int(threadIdx.x),lane=tid%Lanes,row=int(blockIdx.x)*Tile+tid/Lanes;
+    const int group_index=int(blockIdx.y);
+    if(groups && group_index>=groups[0].count)return;
+    const auto* group=groups?groups+1+group_index:nullptr;
+    const auto expert=group?group->expert:ids[group_index];
+    const int count=group?group->count:1;
+    const auto ga=expert>=0 && expert<experts?gate[expert]:0;
+    const auto ua=expert>=0 && expert<experts?up[expert]:0;
+    extern __shared__ unsigned activation_words[];
+    const int words=columns/32*int(sizeof(block_q8_1)/sizeof(unsigned));
+    for(int t=0;t<count;++t) {
+        const int slot=group?group->slots[t]:group_index;
+        const auto* source=reinterpret_cast<const unsigned*>(input)+(slot/routes)*words;
+        for(int i=tid;i<words;i+=blockDim.x)activation_words[t*words+i]=source[i];
+    }
+    __syncthreads();
+    const auto* staged=reinterpret_cast<const block_q8_1*>(activation_words);
+    __shared__ float gate_values[Fused?Capacity*32:1],up_values[Fused?Capacity*32:1];
+    const auto compute=[&]<int Count>() {
+        const auto project=[&]<bool IsUp>() {
+            const auto address=IsUp?ua:ga,stride=IsUp?up_stride:gate_stride;
+            float sums[Count][Parts]{};
+            #pragma unroll
+            for(int p=0;p<Parts;++p)for(int i=lane+p*Lanes;row<rows && address && i<columns/F::qk*F::parts;i+=32) {
+                const int block=i/F::parts,part=F::step*(i%F::parts);
+                const auto weight=F::load(reinterpret_cast<const std::uint8_t*>(address)+std::uint64_t(row)*stride,block,part);
+                #pragma unroll
+                for(int t=0;t<Count;++t) {
+                    const auto a=F::load_activation(staged+t*(columns/32)+block*(F::qk/32),part);
+                    sums[t][p]+=F::apply_activation(weight,a);
+                }
+            }
+            constexpr int Reduction=tyloi::cuda::warp_sums::capacity(Count);
+            float values[Reduction]{};
+            #pragma unroll
+            for(int t=0;t<Count;++t) {
+                if constexpr(Parts==2)values[t]=sums[t][0]+sums[t][1];
+                else values[t]=sums[t][0];
+            }
+            const float value=tyloi::cuda::warp_sums::reduce<Reduction,Lanes>(values,lane);
+            const int token=tyloi::cuda::warp_sums::index<Reduction,Lanes>(lane);
+            if(token<Count && lane==tyloi::cuda::warp_sums::owner<Reduction,Lanes>(token) && row<rows) {
+                if constexpr(Fused)(IsUp?up_values:gate_values)[token*32+tid/Lanes]=value;
+                else {
+                    const int slot=group?group->slots[token]:group_index;
+                    (IsUp?up_output:gate_output)[std::int64_t(slot)*rows+row]=value;
+                }
+            }
+        };
+        project.template operator()<false>();
+        project.template operator()<true>();
+        if constexpr(Fused) {
+            __syncthreads();
+            const int token=tid/32,column=tid%32;
+            if(token<Count) {
+                const int slot=group?group->slots[token]:group_index;
+                const float value=tyloi::cuda::gguf::swiglu_q8_value<true>(
+                    gate_values[token*32+column],up_values[token*32+column],0);
+                tyloi::cuda::gguf::store_q8(value,std::int64_t(slot)*rows+std::int64_t(blockIdx.x)*32+column,hidden);
+            }
+        }
+    };
+    if constexpr(Capacity==1)compute.template operator()<1>();
+    else if(count==1)compute.template operator()<1>();
+    else if constexpr(Capacity==2)compute.template operator()<2>();
+    else if(count==2)compute.template operator()<2>();
+    else if constexpr(Capacity==3)compute.template operator()<3>();
+    else if(count==3)compute.template operator()<3>();
+    else compute.template operator()<4>();
+}
+}
+
+bool gate_up_cuda(ggml_type type,const std::uint64_t* gate,const std::uint64_t* up,
+        std::uint64_t gate_stride,std::uint64_t up_stride,int experts,int rows,int columns,
+        const std::int64_t* ids,const cuda::RouteGroup* groups,int tokens,int routes,const void* input,
+        float* gate_output,float* up_output,void* hidden,cudaStream_t stream) {
+    if((type!=GGML_TYPE_Q4_K && type!=GGML_TYPE_Q5_K) || tokens<1 || tokens>4 ||
+        (tokens>1 && !groups) || experts<1 || rows<1 || columns<256 || columns%256 ||
+        routes<1 || routes>65535/tokens || (hidden && rows%32) ||
+        !gate || !up || !ids || !input || (!hidden && (!gate_output || !up_output)))return false;
+    const auto bytes=std::uint64_t(columns/256)*ggml_type_size(type);
+    if(gate_stride<bytes || up_stride<bytes)return false;
+    const auto launch=[&]<int Format,int Capacity,bool Fused>() {
+        constexpr int Lanes=Fused?16:32,Tile=Fused?32:8;
+        const auto kernel=paired_gate_up<Format,Capacity,Fused>;
+        const auto shared=std::size_t(Capacity)*(columns/32)*sizeof(block_q8_1);
+        cudaFuncAttributes attributes{};
+        const auto status=cudaFuncGetAttributes(&attributes,kernel);
+        if(status!=cudaSuccess)throw std::runtime_error(cudaGetErrorString(status));
+        if(shared>std::size_t(attributes.maxDynamicSharedSizeBytes) || Tile*Lanes>attributes.maxThreadsPerBlock)return false;
+        kernel<<<dim3(unsigned((rows-1)/Tile+1),unsigned(tokens*routes)),Tile*Lanes,shared,stream>>>(
+            gate,up,gate_stride,up_stride,experts,rows,columns,ids,groups,routes,
+            static_cast<const block_q8_1*>(input),gate_output,up_output,static_cast<block_q8_1*>(hidden));
+        if(tyloi::cuda::dispatch_trace::enabled())tyloi::cuda::dispatch_trace::record(stream,
+            "qwen4_package_gate_up",reinterpret_cast<const void*>(kernel),
+            "M="+std::to_string(Capacity)+" format="+std::to_string(Format)+" fused_hidden="+std::to_string(Fused));
+        return true;
+    };
+    const auto extent=[&]<int Format,bool Fused>() {
+        if(tokens==1)return launch.template operator()<Format,1,Fused>();
+        if(tokens==2)return launch.template operator()<Format,2,Fused>();
+        if(tokens==3)return launch.template operator()<Format,3,Fused>();
+        return launch.template operator()<Format,4,Fused>();
+    };
+    if(type==GGML_TYPE_Q4_K) {
+        if(hidden)return extent.template operator()<GGML_TYPE_Q4_K,true>();
+        return extent.template operator()<GGML_TYPE_Q4_K,false>();
+    } else {
+        if(hidden)return extent.template operator()<GGML_TYPE_Q5_K,true>();
+        return extent.template operator()<GGML_TYPE_Q5_K,false>();
+    }
+}
+}

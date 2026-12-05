@@ -10,6 +10,14 @@ set(TYLOINFER_REPOSITORY_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/..")
 
 option(TYLOINFER_BUILD_SERVER "Build the native public server" OFF)
 
+set(TYLOINFER_MODEL_OPTIMIZATIONS "" CACHE STRING
+    "Optional model optimization packages (semicolon-separated; available: qwen4)")
+foreach(package IN LISTS TYLOINFER_MODEL_OPTIMIZATIONS)
+    if(NOT package STREQUAL "qwen4")
+        message(FATAL_ERROR "Unknown model optimization package: ${package}")
+    endif()
+endforeach()
+
 option(
     TYLOINFER_BUILD_METAL_RUNTIME
     "Build the native MLX/Metal runtime on Apple Silicon"
@@ -46,6 +54,10 @@ unset(_TYLOINFER_BUILD_HIP_RUNTIME_DEFAULT)
 if(TYLOINFER_BUILD_CUDA_ENGINE AND TYLOINFER_BUILD_HIP_RUNTIME)
     message(FATAL_ERROR
         "Select either TYLOINFER_BUILD_CUDA_ENGINE or TYLOINFER_BUILD_HIP_RUNTIME; use separate build directories for both backends")
+endif()
+
+if(TYLOINFER_MODEL_OPTIMIZATIONS AND NOT TYLOINFER_BUILD_CUDA_ENGINE)
+    message(FATAL_ERROR "The qwen4 optimization package currently requires the CUDA backend")
 endif()
 
 if(TYLOINFER_BUILD_CUDA_ENGINE AND TYLOINFER_BUILD_METAL_RUNTIME)

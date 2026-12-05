@@ -44,7 +44,7 @@ public:
     static Projection projection(::tyloi::Tensor, Part);
     ResidualCore(::tyloi::ops::ResidualWeights weights,::tyloi::ops::ResidualConfig config)
         : norm(std::move(weights.norm)), hidden(config.hidden),streams(config.streams),eps(config.eps),
-          plain_norm_offset(config.norm_weight_offset),initialized_(true) {
+          plain_norm_offset(config.norm_weight_offset),initialized_(true),prepare_override(config.prepare) {
         std::optional<MfqCudaGuard> guard;
         if (config.target.is_cuda()) guard.emplace(config.target);
         if (streams == 1 && !weights.down && !weights.up && !weights.injection) {
@@ -69,6 +69,14 @@ private:
     double eps=0;
     double plain_norm_offset = 0;
     bool initialized_=false;
+    ::tyloi::ops::ResidualPrepare prepare_override=nullptr;
+    Result customized_pre(const DenseTensor& input,const DenseTensor& branch={},const DenseTensor& gate={}) const {
+        if(!prepare_override)return {};
+        auto value=prepare_override({norm,down.weight,up.weight,injection.weight},streams,eps,
+            Tensor{input},Tensor{branch},Tensor{gate});
+        if(!value.mixed.defined())return {};
+        return {value.mixed.dense(),value.residual.dense(),value.gate.dense()};
+    }
     int64_t prefill_work_chunk(const DenseTensor&) const;
     template<class Project> Result bounded_pre(const DenseTensor&,int64_t,bool,Project) const;
     Result fused(const DenseTensor&,const DenseTensor&,const DenseTensor&,bool) const;
@@ -235,6 +243,8 @@ ResidualCore::Result ResidualCore::fused(const DenseTensor& input,const DenseTen
 }
 ResidualCore::Result ResidualCore::pre(const DenseTensor &input,
     ::tyloi::ops::ResidualRole role) const {
+    if(prepare_override && Executor::current().residual_options().fused_projections)
+        if(auto result=customized_pre(input);result.mixed.defined())return result;
     if (streams == 1 && !down) {
         if (!input.defined() || input.dim() == 0 || input.size(-1) != hidden || input.device() != norm.device())
             throw std::invalid_argument("single-stream residual input disagrees with its norm weight");
@@ -277,6 +287,9 @@ DenseTensor ResidualCore::post(const DenseTensor& input,const DenseTensor& resid
 }
 ResidualCore::Result ResidualCore::pre_after(const DenseTensor& input,
     const DenseTensor& residual,const DenseTensor& gate,::tyloi::ops::ResidualRole role) const {
+    if(prepare_override && Executor::current().residual_options().fused_projections &&
+            Executor::current().residual_options().fused_post_norm)
+        if(auto result=customized_pre(residual,input,gate);result.mixed.defined())return result;
     if (streams == 1 && !down) return pre(post(input, residual, gate), role);
     if (const auto* down_weight = down.weight.representation<tyloi::GgmlQuantizedTensor>();
             down_weight && Executor::current().residual_options().fused_projections &&
