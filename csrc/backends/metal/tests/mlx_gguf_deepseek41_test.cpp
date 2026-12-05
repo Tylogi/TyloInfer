@@ -13,7 +13,7 @@
 #include <iostream>
 
 namespace {
-using namespace mfq::metal;
+using namespace tyloi::metal;
 using namespace mlx::core;
 using nlohmann::json;
 

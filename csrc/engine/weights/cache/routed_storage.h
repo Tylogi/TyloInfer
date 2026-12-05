@@ -1,4 +1,5 @@
 #pragma once
+#include "engine/backends/cuda/native/memory.h"
 
 #include "engine/backends/cpu/native/host_copy.h"
 #include "engine/backends/cuda/executor/graph/registry.h"
@@ -67,6 +68,7 @@ struct RoutedUploadPacket {
     DenseTensor host, device;
 
     bool reserve(std::size_t bytes, const TensorOptions& options) {
+        const cuda::PinnedReclaimPause optional_packet;
         if (!bytes || (device.defined() && device.nbytes() >= bytes)) return false;
         if (bytes > std::size_t(INT64_MAX)) throw std::overflow_error("routed upload packet is too large");
         const auto size = static_cast<std::int64_t>(bytes);
@@ -136,9 +138,12 @@ class RoutedResidentSignals {
         return static_cast<std::int64_t>(std::min(std::bit_ceil(groups + 1), limit));
     }
 public:
+    static DenseTensor signal_storage(std::size_t groups) {
+        const cuda::PinnedReclaimPause optional_signals;
+        return cuda::empty({storage_words(groups)}, TensorOptions{}.device(kCPU).dtype(kInt32).pinned_memory(true));
+    }
     RoutedResidentSignals(Device device, std::size_t groups)
-        : words_(cuda::empty({storage_words(groups)},
-              TensorOptions{}.device(kCPU).dtype(kInt32).pinned_memory(true))),
+        : words_(signal_storage(groups)),
           one_(cuda::empty({1}, TensorOptions{}.device(device).dtype(kInt32))) {
         void* mapped = nullptr;
         TYLOINFER_NATIVE_CUDA_CHECK(cudaHostGetDevicePointer(&mapped, words_.data_ptr(), 0));

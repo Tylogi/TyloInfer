@@ -53,6 +53,7 @@ struct RamKvStoreConfig {
 };
 struct RamKvStoreStats {
     std::size_t blocks=0,ram_bytes=0;
+    std::size_t shared_prefix_ram_bytes=0;
     // Capacity for this context's nominal precision mix, before SSD eviction.
     std::size_t resident_target_bytes=0;
     std::size_t session_disk_bytes=0;
@@ -85,6 +86,19 @@ struct RamKvSnapshot {
     std::function<void(std::size_t,std::uint64_t,std::shared_ptr<const RamKvBacking>)> bind_live;
     void bind_prefix(std::size_t id,std::shared_ptr<const RamKvBacking> backing);
 };
+// Weak entries lend immutable prefix images without extending their lifetime.
+// Backend owners share this index only when they share physical accounting.
+class RamKvPrefixImages {
+public:
+    RamKvPrefixImages();
+    ~RamKvPrefixImages();
+    RamKvPrefixImages(const RamKvPrefixImages&)=delete;
+    RamKvPrefixImages& operator=(const RamKvPrefixImages&)=delete;
+    RamKvImagePtr find(const RamKvSnapshotBlock& block) const;
+    void remember(const RamKvSnapshot& source,const RamKvSnapshot& resident);
+private:
+    struct Impl;std::unique_ptr<Impl> impl_;
+};
 class RamKvStore {
 public:
     using Allocate=std::function<RamKvImagePtr(const MicroblockImage&)>;
@@ -92,9 +106,11 @@ public:
     // storage, without constructing temporary owning K/V arrays. A null
     // result declines optional SSD-to-RAM admission.
     using AllocateView=std::function<RamKvImagePtr(const RamKvImage&)>;
-    // Remaining images of this K/V byte extent in the current policy batch,
-    // including the current one. File-only blocks are excluded from the hint.
     using RestoreAllocate=std::function<RamKvImagePtr(const MicroblockImage&,std::size_t)>;
+    // Reserve writable storage for this layout, with V at align16(key_bytes).
+    // The count includes this image and the remaining images of the same size
+    // in the batch. Blocks kept exclusively on SSD are excluded.
+    using RestoreReserve=std::function<RamKvImagePtr(const RamKvImage&,std::size_t)>;
     using Encode=std::function<std::vector<RamKvImagePtr>(const std::vector<RamKvImagePtr>&,RamKvTier)>;
     // Queue descriptors in stream order and retain each previous owner until
     // preceding GPU readers finish. Publication must have a strong exception
@@ -118,6 +134,10 @@ public:
     // Optional format maintenance may quantize full batches without spilling
     // data to SSD merely to meet its artificial byte target.
     RamPressurePlan maintain(std::size_t budget,bool allow_ssd=true,const Encode& encode_batch={});
+    // Reclaim cold images that have a durable copy without coding or writing.
+    RamPressurePlan evict_backed(std::size_t budget);
+    // Under physical pressure, use SSD placement without changing the live encoding.
+    RamPressurePlan spill_preserving_precision(std::size_t budget);
     // Replace immutable physical images without changing precision, LRU,
     // generation or backing. Publication retains every previous reader.
     using Relocate=std::function<std::vector<RamKvRelocation>(const std::vector<RamKvImagePtr>&)>;
@@ -146,8 +166,10 @@ public:
     void read_packed_cpu_into_batch(const std::vector<RamKvReadInto>& requests,bool sequential=true);
     void admit_read(std::size_t id,std::uint64_t generation,const MicroblockImage& image,std::size_t budget);
     // A borrowed view is consumed synchronously; rejected admissions do not copy it.
-    void admit_read(std::size_t id,std::uint64_t generation,const RamKvImage& image,std::size_t budget);
-    void admit_read(std::size_t id,std::uint64_t generation,RamKvImagePtr image,std::size_t budget);
+    void admit_read(std::size_t id,std::uint64_t generation,const RamKvImage& image,std::size_t budget,
+                    bool evict_cold=true);
+    void admit_read(std::size_t id,std::uint64_t generation,RamKvImagePtr image,std::size_t budget,
+                    bool evict_cold=true);
     bool graph_reads_supported()const;
     RamKvImagePtr resident(std::size_t id)const;
     std::uint64_t generation(std::size_t id)const;
@@ -161,7 +183,9 @@ public:
     std::size_t release_idle_metadata();
     bool has_spilled_blocks() const;
     RamKvStoreStats stats()const;
-    std::shared_ptr<RamKvSnapshot> snapshot(std::size_t blocks)const;
+    // Per-block admission charge for live entries and immutable backing owners.
+    static std::size_t metadata_bytes_per_block();
+    std::shared_ptr<RamKvSnapshot> snapshot(std::size_t blocks,std::size_t first=0)const;
     void restore(const RamKvSnapshot& state,std::size_t budget,bool borrow_prefix,
                  bool reuse_resident=false);
     // Runs in block order after each source is read (or retained on SSD),
@@ -179,13 +203,22 @@ public:
     // shared admission. Publication still validates and commits each batch.
     void restore_foreground(const RamKvSnapshot& state,std::size_t budget,bool borrow_prefix,
                  const std::function<void(std::size_t)>& block_read,const RestoreAllocate& allocate_batch,
-                 const Encode& encode_batch,std::size_t append_bytes);
+                 const Encode& encode_batch,std::size_t append_bytes,
+                 const RestoreReserve& reserve_batch={},
+                 const std::vector<RamKvImagePtr>* shared_images=nullptr);
+    void restore_reserved(const RamKvSnapshot& state,std::size_t budget,bool borrow_prefix,
+                 const std::function<void(std::size_t)>& block_read,
+                 const RestoreReserve& reserve_batch,std::size_t append_bytes=0,
+                 const std::vector<RamKvImagePtr>* shared_images=nullptr);
 private:
-    void restore_impl(const RamKvSnapshot& state,std::size_t budget,bool borrow_prefix,
-                 bool reuse_resident,const std::function<void(std::size_t)>& block_read,
-                 const RestoreAllocate& allocate_batch,const Encode& encode_batch,std::size_t append_bytes);
+    enum class PressureMode { Adaptive, Backed, ExactSpill };
+    RamPressurePlan maintain(std::size_t budget,bool allow_ssd,PressureMode mode,const Encode& encode_batch);
     void read_cpu_image(const RamKvSnapshotBlock& source,std::uint8_t* destination,std::size_t capacity,bool padded);
-    void read_cpu_batch(const std::vector<RamKvReadInto>& requests,bool sequential,bool padded);
+    void read_cpu_batch(const std::vector<RamKvReadInto>& requests,bool sequential,bool padded,bool count_reads=true);
+    void restore_impl(const RamKvSnapshot& state,std::size_t budget,bool borrow_prefix,bool reuse_resident,
+                 const std::function<void(std::size_t)>& block_read,const RestoreAllocate& allocate_batch,
+                 const RestoreReserve& reserve_batch,const Encode& encode_batch,std::size_t append_bytes,
+                 const std::vector<RamKvImagePtr>* shared_images);
     struct Impl;std::shared_ptr<Impl> impl_;
 };
 } // namespace tyloinfer::qsa

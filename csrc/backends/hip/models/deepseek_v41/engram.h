@@ -7,7 +7,7 @@
 #include "engine/models/deepseek_v41/hash.h"
 #include "models/deepseek_v41/causal_lm.h"
 #include "quant_linear.h"
-#include "tyloinfer/kernels/hip/deepseek_v41.h"
+#include "backends/hip/kernels/deepseek_v41.h"
 
 #include <algorithm>
 #include <array>

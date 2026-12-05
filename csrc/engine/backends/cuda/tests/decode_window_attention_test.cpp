@@ -1191,6 +1191,68 @@ using tyloi::cuda::test::qsa_offload::qsa_streamed_graph_case;
 #include "gdn_prefill_columns_test.h"
 #include "gdn_prefill_pipeline_test.h"
 #include "gdn_core_q8_test.h"
+void qsa_request_projection_graph_case() {
+    constexpr int hidden=32,heads=6,kv=2,iw=32,ih=3,maximum=64;
+    auto& executor=tyloi::cuda::Executor::current();
+    int cases=0;
+    for(bool half:{false,true})for(int width:{32,48})for(int batch:{2,3,4,8})for(int tokens:{1,2}) {
+        const auto dtype=half?tyloi::kFloat16:tyloi::kFloat32;
+        const auto weight=[&](int in,int out,int salt)->tyloi::Tensor {
+            return data({out,in},salt,.2f).to(dtype);
+        };
+        const auto options=tyloi::TensorOptions{}.device(tyloi::kCUDA).dtype(tyloi::kFloat32);
+        auto norm=tb::ones({width},options),inorm=tb::ones({iw},options);
+        auto weights=qsa_weights(weight(hidden,heads*2*width,1),weight(hidden,kv*width,2),
+            weight(hidden,kv*width,3),weight(heads*width,hidden,4),weight(hidden,(ih+1)*iw,5),
+            norm,norm,inorm,inorm);
+        weights.index_pre_key_norm=tb::ones({iw},options);
+        tyloi::ops::QsaConfig config{heads,kv,width,ih,iw,4,maximum,maximum,1e-6,
+            width/2,10000.,{},false,{},tyloi::Device(tyloi::kCUDA,mfq_current_cuda_device()),{}};
+        std::vector<std::unique_ptr<QsaFixture>> actual,oracle;
+        std::vector<tyloi::DenseTensor> positions,cache_positions;
+        std::vector<tyloi::ops::Qsa::GraphRow> rows;
+        auto input=data({batch,tokens,hidden},17,.7f).to(dtype);
+        for(int row=0;row<batch;++row) {
+            positions.push_back(tb::arange(tokens,options.dtype(tyloi::kInt64))+row+3);
+            cache_positions.push_back(tb::arange(tokens,options.dtype(tyloi::kInt64))+3);
+            actual.push_back(std::make_unique<QsaFixture>(executor,weights,config));
+            oracle.push_back(std::make_unique<QsaFixture>(executor,weights,config));
+            const auto prefix=data({1,3,hidden},31+row,.7f).to(dtype);
+            const auto prefix_positions=tb::arange(3,options.dtype(tyloi::kInt64));
+            actual.back()->forward(prefix,prefix_positions,prefix_positions,true);
+            oracle.back()->forward(prefix,prefix_positions,prefix_positions,true);
+            actual.back()->prepare_graph(prefix_positions,maximum);
+            oracle.back()->prepare_graph(prefix_positions,maximum);
+            rows.push_back({actual.back()->state.get(),positions.back(),cache_positions.back()});
+        }
+        tyloi::DenseTensor output;
+        DecodeWindow window(mfq_current_cuda_stream());
+        tyloi::cuda::test::capture_test_window(window,[&] {
+            output=actual.front()->operation->forward_independent_graph(input,rows).dense();
+        },[]{},[&]{output={};});
+        for(int iteration=0;iteration<3;++iteration) {
+            input.copy_(data(input.sizes().vec(),23+iteration,.7f).to(dtype));
+            for(int row=0;row<batch;++row)
+                positions[row].copy_(tb::arange(tokens,positions[row].options())*(row+iteration+1)+row*3+iteration+7);
+            window.run();
+            for(int row=0;row<batch;++row) {
+                const auto expected=oracle[row]->forward_graph(input.narrow(0,row,1),positions[row],cache_positions[row],{},false);
+                // Batched and scalar projections use different GEMM reductions.
+                // Attention retains the shared fixture's quantized-cache tolerance.
+                equal(output.narrow(0,row,1),expected,"independent QSA request projection and attention",
+                    half?3e-3f:2e-4f,5e-3f);
+                ++cases;
+            }
+        }
+        bool rejected=false;
+        try { actual.front()->operation->forward_independent_graph(input,
+            std::span<const tyloi::ops::Qsa::GraphRow>(rows.data(),rows.size()-1)); }
+        catch(const std::exception&) { rejected=true; }
+        if(!rejected)throw std::runtime_error("QSA independent graph accepted missing request rows");
+    }
+    std::cout<<"QSA native independent requests: changing positions, graph input, FP16/FP32 and channel tails cases="<<cases<<" PASS\n";
+}
+
 int main(int argc,char** argv)try {
     TestExecution execution;
     const auto stream=mfq_current_cuda_stream();
@@ -1253,6 +1315,7 @@ int main(int argc,char** argv)try {
     else if(argc==2 && std::string(argv[1])=="--gdn-prefill-decay-check")gdn_prefill_pipeline_case(false,true);
     else if(argc==2 && std::string(argv[1])=="--gdn-prefill-columns-bench")gdn_prefill_columns_benchmark();
     else if(argc==2 && std::string(argv[1])=="--gdn-short-columns-bench")gdn_short_columns_benchmark();
+    else if(argc==2 && std::string(argv[1])=="--qsa-request-projection-check")qsa_request_projection_graph_case();
     else if(argc==2 && std::string(argv[1])=="--qsa-prefill-check")qsa_prefill_fusion_case();
     else if(argc==2 && std::string(argv[1])=="--qsa-history-prime-check")qsa_history_prime_case();
     else if(argc==2 && std::string(argv[1])=="--qsa-scalar-history-chain-check")qsa_scalar_history_chain_case();

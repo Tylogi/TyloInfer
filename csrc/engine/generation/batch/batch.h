@@ -222,6 +222,7 @@ template <class Ops> class ContinuousBatch : public Batch {
         work->output = &output;
         const auto reused = operations.prepare(work->request);
         require_cached_prefix(input.cache_plan.minimum_cached_tokens, static_cast<std::size_t>(reused));
+        output.metrics.cached_tokens = static_cast<std::size_t>(reused);
         const auto prompt_tokens = static_cast<int64_t>(input.prompt.size());
         const auto prefix = std::clamp(operations.prefix_tokens(work->request), int64_t{0}, prompt_tokens);
         const auto system = static_cast<int64_t>(

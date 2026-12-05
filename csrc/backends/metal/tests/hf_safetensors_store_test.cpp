@@ -120,8 +120,8 @@ int main() {
         ("mfq-hf-store-test-" + std::to_string(::getpid()));
     try {
         write_fixture(root);
-        auto checkpoint = std::make_shared<mfq::metal::HfSafetensorStore>(root);
-        mfq::metal::MlxNativeMxfp4ExpertStore store(
+        auto checkpoint = std::make_shared<tyloi::metal::HfSafetensorStore>(root);
+        tyloi::metal::MlxNativeMxfp4ExpertStore store(
             checkpoint,
             std::vector<std::string>{"model.block.0"},
             1,
@@ -184,7 +184,7 @@ int main() {
             std::fill(scattered[part].begin(), scattered[part].end(), std::byte{0});
         }
 
-        const mfq::metal::MlxNativeMxfp4ExpertDestination phased{
+        const tyloi::metal::MlxNativeMxfp4ExpertDestination phased{
             .w1_scale = scattered[0],
             .w2_scale = scattered[1],
             .w3_scale = scattered[2],

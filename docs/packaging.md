@@ -120,7 +120,7 @@ externalBin；服务的 Frameworks rpath 按新位置设置为 `@executable_path
 ```
 
 设置 `TYLOINFER_TEST_NSIS` 为 `makensis.exe` 路径，可运行真实便携提取/缓存修复测试。
-将 `tests/fixtures/windows_standalone_app.cpp` 用 MSVC `/MT /SUBSYSTEM:WINDOWS` 编译，
+将 `csrc/tests/fixtures/windows_standalone_app.cpp` 用 MSVC `/MT /SUBSYSTEM:WINDOWS` 编译，
 再设置 `TYLOINFER_TEST_STANDALONE_APP` 可验证启动及更新父进程等待。
 这些明确使用夹具的测试只证明启动器行为，不证明 Studio 或 GPU 能工作。
 

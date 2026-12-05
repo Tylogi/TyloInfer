@@ -962,7 +962,7 @@ void paged_kv_cache_gather_cuda(
             page_table.data_ptr<int32_t>(), k.data_ptr<Scalar>(), v.data_ptr<Scalar>(),
             B, H, T, DK, DV, static_cast<int>(page_table.size(1)), page_size, pages_per_chunk);
     };
-    if (k.scalar_type()==mfq_tensor_backend::kInt32) launch.template operator()<int32_t>();
+    if (k.scalar_type()==::tyloi::kInt32) launch.template operator()<int32_t>();
     else TYLOINFER_DISPATCH_FLOATING_TYPES_AND2(mfq_dispatch_half,mfq_dispatch_bfloat16,
         k.scalar_type(),"paged_kv_cache_gather_cuda",[&] { launch.template operator()<scalar_t>(); });
     TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();

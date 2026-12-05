@@ -351,17 +351,7 @@ const Kernel& sparse_block_nax_prefill_kernel() {
 }
 
 bool sparse_block_nax_available() {
-    if (mlx_metal_nax_disabled()) return false;
-    static const bool available = [] {
-        if (!__builtin_available(macOS 26.2, iOS 26.2, tvOS 26.2, visionOS 26.2, *)) {
-            return false;
-        }
-        const auto& device = tyloi::metal::kernel_device(mlx::core::Device::gpu);
-        const auto& architecture = device.get_architecture();
-        return !architecture.empty() && device.get_architecture_gen() >=
-            (architecture.back() == 'p' ? 18 : 17);
-    }();
-    return available;
+    return !mlx_metal_nax_disabled() && metal_supports_nax();
 }
 
 const Kernel& sparse_selected_mla_short_kernel() {

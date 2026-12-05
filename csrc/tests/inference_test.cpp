@@ -2,6 +2,7 @@
 #include "engine/models/prepare.h"
 #include "engine/requests/output.h"
 #include "engine/requests/policy.h"
+#include "components/tokenizer/chat/chat-peg-parser.h"
 #include <cassert>
 int main() {
     using namespace tyloi::engine;

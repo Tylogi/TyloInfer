@@ -32,6 +32,8 @@ struct RamKvImage {
     const std::uint8_t* value = nullptr;
     std::size_t key_bytes = 0, value_bytes = 0;
     std::uint8_t key_bits = 0, value_bits = 0, key_state_bits = 16, value_state_bits = 16;
+    // A request owns its image lease and shares the encoded allocation.
+    bool shared_prefix_allocation = false;
     std::size_t bytes() const { return key_bytes + value_bytes; }
 };
 using RamKvImagePtr = std::shared_ptr<const RamKvImage>;

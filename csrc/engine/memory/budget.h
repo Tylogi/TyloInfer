@@ -67,6 +67,7 @@ public:
     void reserve_kv(Device device, std::size_t bytes, bool prefill = false);
     void reserve_ram(std::size_t bytes);
     void reserve_host_pinning(Device device, std::size_t bytes);
+    std::size_t reclaim_host_pinning(std::size_t bytes);
     /** Relieve immediate host pressure before compacting live KV. */
     void reclaim_ram_to(std::size_t available);
     std::size_t reclaim_ram_capacity_to(std::size_t available);

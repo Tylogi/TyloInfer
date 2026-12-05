@@ -444,7 +444,7 @@ array gguf_dense_prefill(const array& input, const array& weight) {
 
 bool gguf_expert_prefill_available(const array& input) {
     return input.ndim() >= 2 && input.shape(-1) > 0 && input.size() / input.shape(-1) > 6 &&
-        !mlx_metal_nax_disabled() && mlx_apple_chip_starts_with("Apple M5");
+        !mlx_metal_nax_disabled() && metal_supports_nax();
 }
 
 bool gguf_short_sparse_routes(const array& ids, int experts) {
@@ -469,7 +469,7 @@ bool gguf_compact_ffn_available(const MlxGgufWeight& gate, const MlxGgufWeight& 
     const auto raw_iq2 = [](const MlxGgufWeight& weight) { return weight.format() == 16 || weight.format() == 17 || weight.format() == 22; };
     const auto q8 = [](const MlxGgufWeight& weight) { return weight.format() == 8 || weight.format() == 15; };
     return ids.ndim() == 2 && ids.size() && ids.shape(0) > 0 && ids.shape(0) <= 6 &&
-        !mlx_metal_nax_disabled() && mlx_apple_chip_starts_with("Apple M5") &&
+        !mlx_metal_nax_disabled() && metal_supports_nax() &&
         !gate.has_mixed_formats() && !up.has_mixed_formats() && !down.has_mixed_formats() &&
         (gate.has_staged_planes() || up.has_staged_planes() || (raw_k(gate) && raw_k(up)) ||
          (ids.shape(0) > 1 && ((raw_k(gate) && raw_iq2(up)) || (raw_k(up) && raw_iq2(gate)) ||
@@ -518,7 +518,7 @@ MlxGgufPrefillPlan::MlxGgufPrefillPlan(const array& input, const array& ids, int
     : source_(input), ids_(ids), positions_(ids), input_(input), dtype_(input.dtype()),
       tokens_(ids.ndim() == 2 ? ids.shape(0) : 0), selected_(ids.ndim() == 2 ? ids.shape(1) : 0), padded_rows_(0) {
     if (input.ndim() < 2 || input.shape(-1) <= 0 || mlx_metal_nax_disabled() ||
-        !mlx_apple_chip_starts_with("Apple M5") || ids.ndim() != 2 || !ids.size() ||
+        !metal_supports_nax() || ids.ndim() != 2 || !ids.size() ||
         input.size() / input.shape(-1) != std::size_t(tokens_) * (shared_input ? 1 : selected_) ||
         (include_shared && (!shared_input || tile_rows == 16)) ||
         (tile_rows != 8 && tile_rows != 16 && tile_rows != 32 && tile_rows != 48))

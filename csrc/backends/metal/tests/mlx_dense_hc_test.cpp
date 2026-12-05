@@ -47,16 +47,16 @@ void check_qsa_output_gate() {
                         const auto gate = split(packed, 2, -1).at(1);
                         const auto expected = astype(reshape(astype(attended, float32) *
                             sigmoid(astype(gate, float32)), {2, rows, heads * dimension}), output_dtype);
-                        compare(mfq::metal::qwen4_qsa_output_gate(attended, gate, output_dtype), expected,
+                        compare(tyloi::metal::qwen4_qsa_output_gate(attended, gate, output_dtype), expected,
                             output_dtype == float32 ? 1e-7f : 0.f);
                     }
     for (const int invalid : {0, 1, 2}) {
         bool rejected = false;
         try {
             const auto value = zeros({1, 1, 3, 7}, float16);
-            if (!invalid) (void)mfq::metal::qwen4_qsa_output_gate(value, value, int32);
-            else if (invalid == 1) (void)mfq::metal::qwen4_qsa_output_gate(value, zeros({1, 2, 3, 7}, float16));
-            else (void)mfq::metal::qwen4_qsa_output_gate(astype(value, int32), value);
+            if (!invalid) (void)tyloi::metal::qwen4_qsa_output_gate(value, value, int32);
+            else if (invalid == 1) (void)tyloi::metal::qwen4_qsa_output_gate(value, zeros({1, 2, 3, 7}, float16));
+            else (void)tyloi::metal::qwen4_qsa_output_gate(astype(value, int32), value);
         } catch (const std::invalid_argument&) { rejected = true; }
         if (!rejected) throw std::runtime_error("QSA output gate accepted invalid inputs");
     }
@@ -69,13 +69,13 @@ void check(Dtype dtype, bool with_injection) {
     const auto down = astype(reshape(sin(arange(low * width, float32) * .019f) * .002f, {low, width}), bfloat16);
     const auto up = astype(reshape(cos(arange(width * low, float32) * .023f) * .01f, {width, low}), bfloat16);
     const auto inject = astype(reshape(sin(arange(streams * width, float32) * .027f) * .01f, {streams, width}), bfloat16);
-    const auto normalized = mfq::metal::qwen4_grouped_rms_norm(input, norm, hidden);
+    const auto normalized = tyloi::metal::qwen4_grouped_rms_norm(input, norm, hidden);
     const auto projected = reference_projection(normalized, down);
     const auto scaled = projected / array(float(streams), projected.dtype());
     const auto activated = scaled * sigmoid(scaled);
     const auto gates = sigmoid(reference_projection(activated, up));
     const auto expected = mean(reshape(gates * astype(normalized, gates.dtype()), {1, 1, streams, hidden}), -2);
-    const auto actual = mfq::metal::qwen4_gated_residual_pre(input, norm, down, up,
+    const auto actual = tyloi::metal::qwen4_gated_residual_pre(input, norm, down, up,
         with_injection ? std::optional(inject) : std::nullopt, hidden, streams);
     const float tolerance = expected.dtype() == bfloat16 ? .008f : expected.dtype() == float16 ? .001f : 2e-5f;
     compare(actual.branch, expected, tolerance);
@@ -98,9 +98,9 @@ void check_qsa_cache_prologue() {
             const auto weight = sin(arange(256, float32) * .031f) + 1.f;
             const auto index_weight = cos(arange(128, float32) * .037f) + 1.f;
             const auto positions = arange(4096, 4096 + rows, int32);
-            const auto reference = mfq::metal::qwen4_qsa_decode_prologue(contiguous(qg), contiguous(key), contiguous(iqk), weight, weight, index_weight,
+            const auto reference = tyloi::metal::qwen4_qsa_decode_prologue(contiguous(qg), contiguous(key), contiguous(iqk), weight, weight, index_weight,
                 positions, 24, 2, 4, 256, 128, 64, 1e7f, 1e-6f);
-            const auto cached = mfq::metal::qwen4_qsa_decode_prologue(qg, key, iqk, weight, weight, index_weight,
+            const auto cached = tyloi::metal::qwen4_qsa_decode_prologue(qg, key, iqk, weight, weight, index_weight,
                 positions, 24, 2, 4, 256, 128, 64, 1e7f, 1e-6f, &value);
             compare(cached.query, reference.query, 0.f);
             compare(cached.output_gate, reference.output_gate, 0.f);
@@ -110,7 +110,7 @@ void check_qsa_cache_prologue() {
                 throw std::runtime_error("QSA cache prologue changed optional output contract");
             compare(*cached.cache_value, transpose(reshape(astype(value, float16), {1, rows, 2, 256}), {0, 2, 1, 3}), 0.f);
             compare(*cached.cache_index_key, astype(slice(iqk, {0, 0, 4 * 128}, {1, rows, 5 * 128}), float16), 0.f);
-            const auto half_query = mfq::metal::qwen4_qsa_decode_prologue(qg, key, iqk, weight, weight, index_weight,
+            const auto half_query = tyloi::metal::qwen4_qsa_decode_prologue(qg, key, iqk, weight, weight, index_weight,
                 positions, 24, 2, 4, 256, 128, 64, 1e7f, 1e-6f, &value, true);
             compare(half_query.query, astype(reference.query, float16), 0.f);
             compare(half_query.output_gate, reference.output_gate, 0.f);
@@ -129,12 +129,12 @@ void check_qsa_index_pool() {
             const auto weight = cos(arange(128, float32) * .019f) * .2f + 1.f;
             const auto positions = arange(1000, 1000 + tokens + 7, int32);
             const auto means = mean(reshape(slice(raw, {0, 4, 0}, {2, (blocks + 1) * 4, 128}), {2, blocks, 4, 128}), -2);
-            const auto normalized = mfq::metal::MlxRmsNorm(weight)(means);
-            const auto expected = reshape(mfq::metal::apply_rope(reshape(normalized, {2, 1, blocks, 128}),
+            const auto normalized = tyloi::metal::MlxRmsNorm(weight)(means);
+            const auto expected = reshape(tyloi::metal::apply_rope(reshape(normalized, {2, 1, blocks, 128}),
                 take(positions, arange(11, 11 + blocks * 4, 4, int32), -1), 64, 1e7f, {}, false), {2, blocks, 128});
-            const auto actual = mfq::metal::qwen4_qsa_pool_index_keys(raw, weight, positions, 1, blocks + 1, 7, 64, 1e7f, 1e-6f);
+            const auto actual = tyloi::metal::qwen4_qsa_pool_index_keys(raw, weight, positions, 1, blocks + 1, 7, 64, 1e7f, 1e-6f);
             if (actual.dtype() != float32) throw std::runtime_error("QSA index pool changed the FP32 cache dtype");
-            const auto key = mfq::metal::mlx_kernel_preparation_key(actual.primitive());
+            const auto key = tyloi::metal::mlx_kernel_preparation_key(actual.primitive());
             if (preparation_key.empty()) preparation_key = key;
             if (key != preparation_key) throw std::runtime_error("QSA index pool specializes by runtime block count");
             const auto reference = astype(expected, float32);
@@ -154,7 +154,7 @@ void check_qsa_index_pool() {
     const auto raw = zeros({1, 4, 128}, float16), weight = ones({128}, float32), positions = arange(4, int32);
     for (const int end : {0, 2}) {
         bool rejected = false;
-        try { mfq::metal::qwen4_qsa_pool_index_keys(raw, weight, positions, 0, end, 0, 64, 1e7f, 1e-6f); }
+        try { tyloi::metal::qwen4_qsa_pool_index_keys(raw, weight, positions, 0, end, 0, 64, 1e7f, 1e-6f); }
         catch (const std::invalid_argument&) { rejected = true; }
         if (!rejected) throw std::runtime_error("QSA index pool accepted an invalid range");
     }
@@ -170,9 +170,9 @@ void check_residual_boundary(Dtype dtype) {
         const auto input = astype(reshape(sin(arange(rows * width, float32) * .017f), {1, rows, width}), dtype);
         const auto branch = astype(reshape(cos(arange(rows * hidden, float32) * .029f), {1, rows, hidden}), dtype);
         const auto previous_gate = astype(reshape(sin(arange(rows * streams, float32) * .031f) + .7f, {1, rows, streams}), gate_dtype);
-        const auto updated = mfq::metal::qwen4_gated_residual_post(branch, input, previous_gate, streams);
-        const auto expected = mfq::metal::qwen4_gated_residual_pre(updated, norm, down, up, inject, hidden, streams);
-        const auto actual = mfq::metal::qwen4_gated_residual_pre_after(branch, input, previous_gate, norm, down, up, inject, hidden, streams);
+        const auto updated = tyloi::metal::qwen4_gated_residual_post(branch, input, previous_gate, streams);
+        const auto expected = tyloi::metal::qwen4_gated_residual_pre(updated, norm, down, up, inject, hidden, streams);
+        const auto actual = tyloi::metal::qwen4_gated_residual_pre_after(branch, input, previous_gate, norm, down, up, inject, hidden, streams);
         compare(actual.residual, expected.residual, 0.f);
         compare(actual.branch, expected.branch, 0.f);
         compare(*actual.injection, *expected.injection, 0.f);
@@ -202,10 +202,10 @@ void check_batch(Dtype dtype, bool with_injection, Dtype weight_dtype = bfloat16
         const auto flat_branch = reshape(branch, {rows, hidden}), flat_gates = reshape(gates, {rows, streams});
         for (bool chained : {false, true}) {
             const auto actual = chained
-                ? mfq::metal::qwen4_gated_residual_pre_after(branch, input, gates, norm, down, up, injection, hidden, streams)
-                : mfq::metal::qwen4_gated_residual_pre(input, norm, down, up, injection, hidden, streams);
+                ? tyloi::metal::qwen4_gated_residual_pre_after(branch, input, gates, norm, down, up, injection, hidden, streams)
+                : tyloi::metal::qwen4_gated_residual_pre(input, norm, down, up, injection, hidden, streams);
             if (!chained) {
-                const auto key = mfq::metal::mlx_kernel_preparation_key(actual.branch.primitive());
+                const auto key = tyloi::metal::mlx_kernel_preparation_key(actual.branch.primitive());
                 if (preparation_key.empty()) preparation_key = key;
                 if (key != preparation_key) throw std::runtime_error("dense HC specializes by runtime row count");
             }
@@ -215,8 +215,8 @@ void check_batch(Dtype dtype, bool with_injection, Dtype weight_dtype = bfloat16
                 const auto b = reshape(slice(flat_branch, {row, 0}, {row + 1, hidden}), {1, 1, hidden});
                 const auto g = reshape(slice(flat_gates, {row, 0}, {row + 1, streams}), {1, 1, streams});
                 const auto expected = chained
-                    ? mfq::metal::qwen4_gated_residual_pre_after(b, x, g, norm, down, up, injection, hidden, streams)
-                    : mfq::metal::qwen4_gated_residual_pre(x, norm, down, up, injection, hidden, streams);
+                    ? tyloi::metal::qwen4_gated_residual_pre_after(b, x, g, norm, down, up, injection, hidden, streams)
+                    : tyloi::metal::qwen4_gated_residual_pre(x, norm, down, up, injection, hidden, streams);
                 expected_branches.push_back(reshape(expected.branch, {1, hidden}));
                 expected_residuals.push_back(reshape(expected.residual, {1, width}));
                 if (with_injection) expected_gates.push_back(reshape(*expected.injection, {1, streams}));
@@ -233,28 +233,28 @@ void check_prefill(Dtype weight_dtype, bool with_injection, int rows = 65, int h
     const int width = hidden * streams;
     const auto input = reshape(sin(arange(rows * width, float32) * .017f), {1, rows, width});
     const auto norm = sin(arange(width, float32) * .013f) * .1f;
-    const mfq::metal::MlxLinear down(astype(reshape(sin(arange(low * width, float32) * .019f) * .002f, {low, width}), weight_dtype));
-    const mfq::metal::MlxLinear up(astype(reshape(cos(arange(width * low, float32) * .023f) * .01f, {width, low}), weight_dtype));
-    const auto inject = mfq::metal::MlxLinear(astype(reshape(sin(arange(streams * width, float32) * .027f) * .01f, {streams, width}), weight_dtype));
-    const std::optional<mfq::metal::MlxLinear> injection = with_injection ? std::optional(inject) : std::nullopt;
+    const tyloi::metal::MlxLinear down(astype(reshape(sin(arange(low * width, float32) * .019f) * .002f, {low, width}), weight_dtype));
+    const tyloi::metal::MlxLinear up(astype(reshape(cos(arange(width * low, float32) * .023f) * .01f, {width, low}), weight_dtype));
+    const auto inject = tyloi::metal::MlxLinear(astype(reshape(sin(arange(streams * width, float32) * .027f) * .01f, {streams, width}), weight_dtype));
+    const std::optional<tyloi::metal::MlxLinear> injection = with_injection ? std::optional(inject) : std::nullopt;
     for (const float epsilon : {-1.f, std::numeric_limits<float>::quiet_NaN()}) {
         bool rejected = false;
-        try { (void)mfq::metal::qwen4_gated_residual_pre(input, norm, down, up, injection, hidden, streams, epsilon); }
+        try { (void)tyloi::metal::qwen4_gated_residual_pre(input, norm, down, up, injection, hidden, streams, epsilon); }
         catch (const std::invalid_argument&) { rejected = true; }
         if (!rejected) throw std::runtime_error("dense prefill mHC accepted invalid epsilon");
     }
     for (const bool chained : {false, true}) {
         const auto branch = reshape(cos(arange(rows * hidden, float32) * .029f), {1, rows, hidden});
         const auto gates = full({1, rows, streams}, .75f, float32);
-        const auto residual = chained ? mfq::metal::qwen4_gated_residual_post(branch, input, gates, streams) : input;
-        const auto normalized = mfq::metal::qwen4_grouped_rms_norm(residual, norm, hidden);
+        const auto residual = chained ? tyloi::metal::qwen4_gated_residual_post(branch, input, gates, streams) : input;
+        const auto normalized = tyloi::metal::qwen4_grouped_rms_norm(residual, norm, hidden);
         const auto scaled = down(normalized) / array(float(streams), float32);
         const auto activated = scaled * sigmoid(scaled);
         const auto logits = up(activated);
         const auto expected = mean(reshape(sigmoid(logits) * normalized, {1, rows, streams, hidden}), -2);
         const auto actual = chained
-            ? mfq::metal::qwen4_gated_residual_pre_after(branch, input, gates, norm, down, up, injection, hidden, streams)
-            : mfq::metal::qwen4_gated_residual_pre(input, norm, down, up, injection, hidden, streams);
+            ? tyloi::metal::qwen4_gated_residual_pre_after(branch, input, gates, norm, down, up, injection, hidden, streams)
+            : tyloi::metal::qwen4_gated_residual_pre(input, norm, down, up, injection, hidden, streams);
         compare(actual.branch, expected, 2e-6f);
         compare(actual.residual, residual, 0.f);
         if (bool(actual.injection) != with_injection)

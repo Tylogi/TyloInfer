@@ -12,7 +12,7 @@
 #include <stdexcept>
 
 namespace {
-using namespace mfq::metal;
+using namespace tyloi::metal;
 using namespace mlx::core;
 
 void require(bool condition, const char* message) {

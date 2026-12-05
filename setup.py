@@ -1,18 +1,28 @@
-"""Build the portable CPU row fitter; no GPU architecture is required."""
+"""Build the portable CPU residual fitter and its Python bindings."""
 
 import sys
 
-from setuptools import Extension, find_packages, setup
+from setuptools import Extension, find_namespace_packages, setup
 
+
+GYRO = "csrc/components/agention-gyro"
+packages = find_namespace_packages(include=["tyloinfer", "tyloinfer.*"])
+if "tyloinfer._gyro" not in packages:
+    packages.append("tyloinfer._gyro")
 
 setup(
-    packages=find_packages(exclude=["tests", "tests.*"]),
-    py_modules=["config", "serve", "_version"],
+    packages=packages,
+    package_dir={"tyloinfer._gyro": f"{GYRO}/python"},
+    package_data={"tyloinfer._gyro": ["LICENSE", "NOTICE"]},
     ext_modules=[
         Extension(
-            "_gyro_fit",
-            sources=["_gyro/module.c", "_gyro/codebook.c"],
-            depends=["_gyro/fit_core.inc", "_gyro/gyro_internal.h"],
+            "tyloinfer._gyro_fit",
+            sources=[f"{GYRO}/module.c", f"{GYRO}/codebook.c"],
+            depends=[
+                f"{GYRO}/fit_core.inc",
+                f"{GYRO}/gyro_internal.h",
+                f"{GYRO}/codebook_f16.inc",
+            ],
             libraries=[] if sys.platform == "win32" else ["m"],
         )
     ],

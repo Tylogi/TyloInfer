@@ -908,7 +908,7 @@ y[index] = T(gate * up);
 }
 
 bool has_nax() {
-    return !mlx_metal_nax_disabled() && mlx_apple_chip_starts_with("Apple M5");
+    return !mlx_metal_nax_disabled() && metal_supports_nax();
 }
 
 bool use_nax(const array& input, int rows = 0) {

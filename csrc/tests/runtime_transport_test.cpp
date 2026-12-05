@@ -51,6 +51,7 @@ protected:
         auto& work = active.at(id);
         auto& output = *request.output;
         output.metrics.mtp.cycles = std::stoi(id);
+        output.metrics.cached_tokens = 16 + std::stoul(id);
         // This transport fixture emits three-token quanta. max_tokens retains
         // its original role here as the number of mock output quanta.
         const auto end = int(work.request.token_ids.size()) + work.request.input.sampling.max_tokens;
@@ -130,6 +131,7 @@ int drain(const std::shared_ptr<Output>& handle, bool cancelled = false, bool fa
             if (const auto* completed = std::get_if<Completed>(&event.data)) {
                 assert(completed->metrics.mtp.available);
                 assert(completed->metrics.mtp.cycles == std::stoul(event.id));
+                assert(completed->metrics.cached_tokens == 16 + std::stoul(event.id));
             }
         }
     }
@@ -240,6 +242,7 @@ void test_live_request_metrics() {
         [&] { scheduler.cancel_request("0"); });
     while (completion.next()) {}
     assert(completion.progress()["generated_tokens"] == 6);
+    assert(completion.metrics.cached_tokens == 16);
 }
 
 int main() {

@@ -35,16 +35,15 @@ it('downloads an explicit draft and enables loading after it appears in the cata
   await waitFor(() => expect(load).toHaveBeenCalledWith(draft.id));
 });
 
-it('confirms the reload of a running model and offers a separate switch after loading', async () => {
+it('requires unloading before selecting another draft and preserves the loaded draft switch', async () => {
   const load = vi.fn(async () => null);
   const toggle = vi.fn(async () => null);
   const props = { model, artifacts: [model, draft], backend: 'metal', tr: (_zh: string, en: string) => en,
     onDownload: vi.fn(), onLoad: load, onToggle: toggle };
   const { rerender } = render(<DFlash2Controls {...props} instance={instance} />);
-  fireEvent.click(screen.getByRole('button', { name: 'Load DFlash2 draft' }));
+  expect(screen.getByRole('button', { name: 'Load DFlash2 draft' })).toBeDisabled();
   expect(load).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole('button', { name: 'Reload and load' }));
-  await waitFor(() => expect(load).toHaveBeenCalledWith(draft.id));
+  expect(screen.queryByRole('button', { name: 'Reload and load' })).toBeNull();
   rerender(<DFlash2Controls {...props} instance={{ ...instance, dflash2_draft: draft.name, dflash2_enabled: true }} />);
   const control = screen.getByRole('switch', { name: 'Enable DFlash2' });
   await waitFor(() => expect(control).not.toBeDisabled());

@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
-from _gyro.reference import GGUF, TYPES, block_bytes, hadamard_unrotate
+from tyloinfer._gyro.reference import GGUF, TYPES, block_bytes, hadamard_unrotate
 
 
 class GgufWeightRows:

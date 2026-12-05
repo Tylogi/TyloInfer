@@ -70,6 +70,19 @@ public:
         std::unique_ptr<Impl> impl_;
     };
 
+    // Instantiate on the serialized request owner, around preparation/compute.
+    // The cache outlives the guard. Workers do not inherit this authority.
+    class PinnedRecovery {
+    public:
+        PinnedRecovery(Cache& cache, Device device);
+        ~PinnedRecovery();
+        PinnedRecovery(const PinnedRecovery&) = delete;
+        PinnedRecovery& operator=(const PinnedRecovery&) = delete;
+    private:
+        struct Impl;
+        std::unique_ptr<Impl> impl_;
+    };
+
     class Warmup {
     public:
         Warmup(Cache& cache, bool suspend_residency);
@@ -158,6 +171,8 @@ public:
     std::size_t reclaim_host_duplicates(std::size_t bytes);
     std::size_t reserve_host_capacity(std::size_t free_bytes);
     void reserve_host_pinning(Device device, std::size_t pending_bytes);
+    // Required execution storage can return idle optional pinning at its owner boundary.
+    std::size_t reclaim_host_pinning(std::size_t bytes);
     void share_host(std::size_t free_bytes);
     void drain() const;
     void finish_exchange() const;

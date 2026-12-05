@@ -208,6 +208,7 @@ std::optional<models::Decoded> run_decode(StepSequence<models::Decoded> job,
         models::State& state, Executor& executor, weights::Cache& weights, Budget& budget, Device device,
         bool require_result, std::optional<std::size_t> dense_replay_growth = std::nullopt,
         std::optional<std::size_t>* deferred_routed_restore = nullptr, std::int64_t rows = 0) {
+    const weights::Cache::PinnedRecovery required_pinned(weights, device);
     GraphJobTrace trace(rows);
     Capture capture(executor, weights, budget, device, dense_replay_growth);
     auto work = executor.work();

@@ -39,13 +39,14 @@ InstanceInfo EngineInstance::snapshot() const {
     const auto execution = engine_->snapshot();
     const auto state = close_failed_ || !execution.status.healthy ? InstanceInfo::State::failed :
         stopping_ ? InstanceInfo::State::unloading : InstanceInfo::State::loaded;
-    return {state, id, model, artifact_id, backend, engine_->info(), execution, policy_, sampling_.max_tokens};
+    return {state, id, model, artifact_id, backend, engine_->info(), execution, policy_, sampling_.max_tokens, dflash2_draft_};
 }
 
 std::shared_ptr<engine::Output> EngineInstance::submit(engine::EngineRequest request) {
     std::lock_guard guard(admission_);
     if (!accepting_ || stopping_) throw ModelError(ModelError::Kind::stopping, "model_stopping", "engine instance is stopping");
     if (mtp_enabled_ && !mtp_enabled_->load(std::memory_order_relaxed)) request.input.sampling.enable_mtp = false;
+    if (!dflash2_draft_.empty() && !policy_.dflash2_enabled) request.input.sampling.enable_mtp = false;
     last_activity_ = engine::Clock::now();
     auto lifetime = std::make_shared<RequestLifetime>();
     lifetime->instance = shared_from_this();
@@ -196,6 +197,7 @@ std::shared_ptr<EngineInstance> EngineInstances::create(const ModelCatalog::Arti
     if (!engine) throw std::runtime_error("engine factory returned no engine");
     auto instance = std::make_shared<EngineInstance>(artifact, factory_.backend, std::move(engine));
     instance->policy_ = policy;
+    instance->dflash2_draft_ = options.dflash2_name.empty() ? path_utf8(options.dflash2_draft.filename()) : options.dflash2_name;
     instance->mtp_enabled_ = mtp_enabled_;
     try {
         control.checkpoint(LoadControl::Phase::initializing);
@@ -258,19 +260,22 @@ void EngineInstances::unload(const std::string& instance_id, bool force) {
 }
 
 InstanceInfo EngineInstance::apply_policy(std::optional<bool> pin,
-        std::optional<std::optional<std::chrono::seconds>> idle_ttl) {
+        std::optional<std::optional<std::chrono::seconds>> idle_ttl, std::optional<bool> dflash2_enabled) {
     std::lock_guard guard(admission_);
     const bool pinned = pin.value_or(policy_.pin);
     const auto ttl = idle_ttl ? *idle_ttl : policy_.idle_ttl;
     if (pinned && ttl)
         throw ModelError(ModelError::Kind::invalid, "invalid_request", "pinned instances cannot have an idle timeout");
+    if (dflash2_enabled && dflash2_draft_.empty())
+        throw ModelError(ModelError::Kind::invalid, "invalid_request", "this instance has no block draft model");
+    if (dflash2_enabled) policy_.dflash2_enabled = *dflash2_enabled;
     policy_.pin = pinned;
     policy_.idle_ttl = ttl;
     return snapshot();
 }
 
 InstanceInfo EngineInstances::update_policy(const std::string& instance_id, std::optional<bool> pin,
-        std::optional<std::optional<std::chrono::seconds>> idle_ttl) {
+        std::optional<std::optional<std::chrono::seconds>> idle_ttl, std::optional<bool> dflash2_enabled) {
     std::shared_ptr<EngineInstance> instance;
     {
         std::lock_guard guard(mutex_);
@@ -279,7 +284,7 @@ InstanceInfo EngineInstances::update_policy(const std::string& instance_id, std:
     }
     if (!instance) throw ModelError(ModelError::Kind::not_found, "runtime_instance_not_found",
         "runtime instance was not found: " + instance_id);
-    return instance->apply_policy(pin, idle_ttl);
+    return instance->apply_policy(pin, idle_ttl, dflash2_enabled);
 }
 
 std::vector<std::shared_ptr<EngineInstance>> EngineInstances::targets(const std::optional<std::string>& instance_id) {

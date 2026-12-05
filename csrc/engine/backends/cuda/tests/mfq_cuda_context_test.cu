@@ -10,6 +10,8 @@
 
 #include <array>
 #include <cassert>
+#include <thread>
+#include <limits>
 #include <cstdint>
 #include <memory>
 #include <cstdlib>
@@ -406,7 +408,31 @@ int resident_allocation_case() {
     return 0;
 }
 
+int pinned_recovery_contract_case() {
+    using namespace tyloi::cuda;
+    const auto require=[](bool value) { if(!value)throw std::runtime_error("pinned recovery control contract failed"); };
+    const auto maximum = std::numeric_limits<std::size_t>::max();
+    require(pinned_headroom_shortage(32, 64, 8, 8) == 0);
+    require(pinned_headroom_shortage(48, 64, 16, 8) == 8);
+    require(pinned_headroom_shortage(80, 64, 16, 8) == 40);
+    require(pinned_headroom_shortage(80, 64, maximum, 8) == maximum);
+    require(!pinned_allocation_scope_active());
+    { const PinnedAllocationScope outer(0, nullptr, [](std::size_t n) { return n; });
+      require(pinned_allocation_scope_active());
+      { const PinnedAllocationScope nested(0, nullptr, [](std::size_t n) { return n * 2; });
+        const PinnedReclaimPause pause;
+        require(reclaim_pinned_allocation(7) == 0); }
+      require(pinned_allocation_scope_active());
+      bool inherited=true;
+      std::thread worker([&] { inherited=pinned_allocation_scope_active(); });
+      worker.join();require(!inherited); }
+    require(!pinned_allocation_scope_active());
+    std::cout << "pinned recovery overflow/nesting/pause/thread isolation PASS\n";
+    return 0;
+}
+
 int main(int argc,char** argv) {
+    if(argc==2 && std::string(argv[1])=="--pinned-recovery-contract")return pinned_recovery_contract_case();
     if(argc==2 && std::string(argv[1])=="--graph-retirement-contract")return graph_retirement_contract_case();
     int devices = 0;
     TYLOINFER_NATIVE_CUDA_CHECK(cudaGetDeviceCount(&devices));

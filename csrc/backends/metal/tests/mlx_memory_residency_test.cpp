@@ -1,5 +1,5 @@
 #include "mlx_memory_residency.h"
-#include "mlx_pinned_pool_storage.h"
+#include "engine/backends/metal/native/pinned.h"
 
 #include <mlx/allocator.h>
 #include <mlx/mlx.h>
@@ -33,7 +33,7 @@ static bool user_wired(void* pointer) {
 }
 
 static void* check_pool_page_lock() {
-    mfq::metal::detail::MlxPinnedPoolStorage storage;
+    tyloi::metal::detail::MlxPinnedPoolStorage storage;
     const auto page = std::size_t(getpagesize());
     storage.bytes = page * 4;
     storage.data = mmap(nullptr, storage.bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
@@ -72,7 +72,7 @@ static void* check_pool_page_lock() {
 int main() {
     const auto released = check_pool_page_lock();
     if (page_info(released)) throw std::runtime_error("pinned pool destruction retained its mapping");
-    using mfq::metal::MlxMemoryResidency;
+    using tyloi::metal::MlxMemoryResidency;
     using mlx::core::array;
     constexpr std::size_t limit = 128 << 20;
     constexpr int bytes = 96 << 20;
@@ -83,7 +83,7 @@ int main() {
         auto value = array(mlx::core::allocator::malloc(size),
             mlx::core::Shape{size}, mlx::core::uint8);
         std::memset(value.data<std::uint8_t>(), 1, size);
-        mfq::metal::MlxWeightResidency::track(value);
+        tyloi::metal::MlxWeightResidency::track(value);
         return value;
     };
     std::optional<array> scratch{allocate(bytes)};
@@ -99,19 +99,19 @@ int main() {
     const auto after = MlxMemoryResidency::wired_bytes();
     assert(after >= bytes && after <= limit);
     bool weight_budget_rejected = false;
-    try { mfq::metal::MlxWeightResidency::finish_load(bytes - 1); }
+    try { tyloi::metal::MlxWeightResidency::finish_load(bytes - 1); }
     catch (const std::runtime_error&) { weight_budget_rejected = true; }
     assert(weight_budget_rejected);
-    mfq::metal::MlxWeightResidency::begin_load();
-    mfq::metal::MlxWeightResidency::track(*weights);
+    tyloi::metal::MlxWeightResidency::begin_load();
+    tyloi::metal::MlxWeightResidency::track(*weights);
     auto alias = mlx::core::reshape(*weights, mlx::core::Shape{bytes / 2, 2});
     mlx::core::eval(alias);
-    mfq::metal::MlxWeightResidency::track(alias);
-    auto residency = mfq::metal::MlxWeightResidency::finish_load(limit);
+    tyloi::metal::MlxWeightResidency::track(alias);
+    auto residency = tyloi::metal::MlxWeightResidency::finish_load(limit);
     assert(residency && residency->bytes() == weights->buffer_size());
     assert(weights->data<std::uint8_t>()[0] == 1);
     assert(weights->data<std::uint8_t>()[bytes - 1] == 1);
-    assert(!mfq::metal::MlxWeightResidency::finish_load(limit));
+    assert(!tyloi::metal::MlxWeightResidency::finish_load(limit));
     std::this_thread::sleep_for(std::chrono::milliseconds(1100));
     assert(residency->bytes() == weights->buffer_size());
     assert(weights->data<std::uint8_t>()[0] == 1);

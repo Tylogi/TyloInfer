@@ -443,6 +443,7 @@ Generation generate_session(Native& ops, InferenceRequest& request, InferenceOut
         }
     }
     require_cached_prefix(cache_plan.minimum_cached_tokens, restored.tokens);
+    output.metrics.cached_tokens = restored.tokens;
     if (restored.tokens || use_mtp)
         ops.graph.invalidate();
     if (!restored.tokens) ops.reset();

@@ -23,8 +23,12 @@ class MoePinnedExpertArena {
         std::size_t used=0;
         std::atomic_size_t largest_free{0};
         std::shared_ptr<std::atomic_size_t> releases;
+        static tyloi::cuda::HostBuffer optional_storage(std::size_t bytes) {
+            const tyloi::cuda::PinnedReclaimPause optional_cache;
+            return tyloi::cuda::HostBuffer(bytes, true);
+        }
         explicit State(std::size_t bytes,std::shared_ptr<std::atomic_size_t> released)
-            :storage(bytes,true),releases(std::move(released)) {
+            :storage(optional_storage(bytes)),releases(std::move(released)) {
             TYLOINFER_NATIVE_CUDA_CHECK(cudaHostGetDevicePointer(&mapped,storage.data(),0));
             free.emplace(0,bytes);fits.emplace(bytes,0);largest_free.store(bytes,std::memory_order_relaxed);
             tyloi::cuda::charge_tensor_host_bytes(bytes);

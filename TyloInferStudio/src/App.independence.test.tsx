@@ -5,7 +5,8 @@ import { expect, it, vi } from 'vitest';
 import App from './App';
 
 vi.mock('./features/settings/UpdateManager', () => ({ StudioUpdateProvider: ({ children }: { children: ReactNode }) => children }));
-vi.mock('./app/RuntimeProvider', () => ({ RuntimeProvider: ({ children }: { children: ReactNode }) => children }));
+vi.mock('./app/RuntimeProvider', () => ({ RuntimeProvider: ({ children }: { children: ReactNode }) => children, useRuntime: () => ({ connectionRevision: 0 }) }));
+vi.mock('./features/chat/ChatProvider', () => ({ ChatProvider: ({ children }: { children: ReactNode }) => children }));
 vi.mock('./app/StudioShell', () => ({ StudioShell: () => <Outlet /> }));
 vi.mock('./features/runtime/OverviewPage', () => ({ OverviewPage: () => <p>Independent inference overview</p> }));
 function Location() { return <output aria-label="route">{useLocation().pathname}</output>; }

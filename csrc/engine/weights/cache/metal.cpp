@@ -332,6 +332,11 @@ void KvRegion::protect(std::int64_t) {}
 std::size_t KvRegion::bytes() const { return 0; }
 bool Cache::supports_graph_residency_restore(Device) const { return false; }
 bool Cache::reserve_graph_residency(Device device, std::size_t, std::size_t) { require_metal(device); return false; }
+struct Cache::PinnedRecovery::Impl {};
+Cache::PinnedRecovery::PinnedRecovery(Cache&, Device) {}
+Cache::PinnedRecovery::~PinnedRecovery() = default;
+std::size_t Cache::reclaim_host_pinning(std::size_t) { return 0; }
+
 void Cache::reserve_host_pinning(Device, std::size_t pending) {
     if (pending) throw std::invalid_argument("Metal Graph storage does not use CUDA host pinning");
 }

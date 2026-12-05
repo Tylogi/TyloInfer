@@ -13,6 +13,7 @@
 #include "engine/backends/cuda/executor/graph/routed_profile.h"
 #include "engine/backends/cuda/executor/options.h"
 #include "engine/backends/cuda/native/context.h"
+#include "engine/backends/cuda/native/memory.h"
 #include "engine/backends/cuda/native/allocation.h"
 #include "engine/backends/cuda/native/device.h"
 #include "engine/backends/cuda/native/dma_batch.h"
@@ -216,6 +217,7 @@ RoutedExpertCache::HostImage::~HostImage() {
 
 std::shared_ptr<RoutedExpertCache::HostImage> RoutedExpertCache::allocate_host_image(
         Device device, std::size_t bytes, HostPin pin, bool locked) {
+    const cuda::PinnedReclaimPause optional_cache;
     std::shared_ptr<MoePinnedExpertArena::Block> block;
     if (pinned_ && pin != HostPin::none) {
         std::unique_lock lock(mutex_, std::defer_lock);
@@ -2192,6 +2194,7 @@ RoutedImages RoutedExpertCache::prepare_images(const RoutedExpertBank& bank, std
             if (!direct && (!slot->packet.defined() || slot->packet.nbytes() < packet_bytes) &&
                 routed_host_headroom(host_limit_) >= packet_bytes) {
                 try {
+                    const cuda::PinnedReclaimPause optional_packet;
                     slot->packet = cuda::empty({static_cast<std::int64_t>(packet_bytes)},
                         TensorOptions{}.device(kCPU).dtype(kUInt8).pinned_memory(true));
                 } catch (const MfqResourceExhausted&) {}

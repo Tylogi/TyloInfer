@@ -1,4 +1,4 @@
-#include "runtime_config.h"
+#include "engine/config.h"
 #include "mlx_kernel_prepare.h"
 
 #include <algorithm>

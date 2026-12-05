@@ -1,4 +1,5 @@
 #pragma once
+#include "engine/backends/cuda/native/memory.h"
 
 #include "engine/backends/cuda/executor/graph/registry.h"
 #include "engine/backends/cuda/native/context.h"
@@ -37,6 +38,7 @@ public:
     }
 
     bool issue(std::size_t bytes, std::size_t available, std::vector<Range> ranges) {
+        const cuda::PinnedReclaimPause optional_ring;
         if (!bytes || ranges.empty()) return false;
         std::size_t end = 0;
         for (const auto& range : ranges) {

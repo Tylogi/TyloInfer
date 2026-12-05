@@ -9,7 +9,8 @@
 #include "engine/backends/metal/native/allocation.h"
 #include "mlx_kernel_prepare.h"
 #include "engine/generation/mtp/policy.h"
-#include "mlx_platform.h"
+#include "engine/backends/metal/native/device.h"
+#include "engine/backends/metal/native/env.h"
 #include "../flash_next/mlx_qwen4_causal_lm.h"
 #include "../qwen35/mlx_qwen35_causal_lm.h"
 
@@ -569,7 +570,7 @@ MlxDFlash2::ProposalLattice MlxDFlash2::proposal_lattice(std::span<const MlxDFla
     int maximum_depth = 0;
     const bool direct_ring = batch >= 2 && batch <= 8 && c.block_size == 8 && c.window == 2048 &&
         c.query_heads == 32 && c.kv_heads == 8 && c.head_dimension == 128 &&
-        mlx_apple_chip_is("Apple M5 Max") && !std::getenv("MLX_SDPA_BLOCKS") &&
+        metal_threadgroup_supported(1024,4096) && !std::getenv("MLX_SDPA_BLOCKS") &&
         std::all_of(contexts.begin(), contexts.end(), [&](const auto* context) {
             return context && (batch <= 4 ? context->position < c.window : context->position <= 512);
         });
@@ -841,7 +842,7 @@ void MlxDFlash2::prepare(const std::function<array(const array&)>& output_head, 
         if (tree_batch) {
             if (c.block_size == 8 && c.window == 2048 &&
                 c.query_heads == 32 && c.kv_heads == 8 && c.head_dimension == 128 &&
-                mlx_apple_chip_is("Apple M5 Max") && !std::getenv("MLX_SDPA_BLOCKS")) {
+                metal_threadgroup_supported(1024,4096) && !std::getenv("MLX_SDPA_BLOCKS")) {
                 const auto ring = zeros({1, 8, 2048, 128}, bfloat16);
                 const std::vector<array> past(8, ring);
                 const auto kv = zeros({8, 8, 8, 128}, bfloat16);

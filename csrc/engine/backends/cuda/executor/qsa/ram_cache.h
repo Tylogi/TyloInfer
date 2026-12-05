@@ -89,7 +89,7 @@ public:
     std::shared_ptr<tyloinfer::qsa::RamKvSnapshot> snapshot(std::size_t blocks);
     // Hold all incoming layer targets before hydrating the first layer. The
     // lease restores the previous target even if a later layer fails to load.
-    std::shared_ptr<void> reserve_restore(const tyloinfer::qsa::RamKvSnapshot& state);
+    std::shared_ptr<void> reserve_restore(const tyloinfer::qsa::RamKvSnapshot& state,bool borrow_prefix=false);
     void restore(const tyloinfer::qsa::RamKvSnapshot& state,bool borrow_prefix);
     void restore(const tyloinfer::qsa::RamKvSnapshot& state,bool borrow_prefix,
                  const std::function<void(std::size_t)>& block_read);

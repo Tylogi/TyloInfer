@@ -47,6 +47,10 @@ EvaluationScope::~EvaluationScope() {
     active_ = previous_;
 }
 
+double evaluation_ms() noexcept {
+    return EvaluationScope::active_ ? *EvaluationScope::active_ : 0.0;
+}
+
 bool active() noexcept {
     return ProfileScope::active_ != nullptr;
 }

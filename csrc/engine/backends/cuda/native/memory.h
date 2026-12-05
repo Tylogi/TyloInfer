@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <memory>
+#include <functional>
 
 namespace tyloi::cuda {
 
@@ -44,6 +45,46 @@ inline bool pinned_allocation_rejected(cudaError_t status) noexcept {
     return status == cudaErrorMemoryAllocation || status == cudaErrorAlreadyMapped ||
            status == cudaErrorMapBufferObjectFailed;
 }
+
+// A request owner may reclaim optional host pinning before retrying required
+// execution storage. The scope stays on its thread; captured/worker allocations
+// cannot call back into a model that is waiting for them.
+class PinnedAllocationScope {
+    friend std::size_t reclaim_pinned_allocation(std::size_t);
+    const PinnedAllocationScope* previous_ = nullptr;
+    int device_;
+    cudaStream_t stream_;
+    bool current_stream_ = false;
+    std::function<std::size_t(std::size_t)> reclaim_;
+public:
+    PinnedAllocationScope(int device, cudaStream_t stream,
+        std::function<std::size_t(std::size_t)> reclaim);
+    PinnedAllocationScope(int device, std::function<std::size_t(std::size_t)> reclaim);
+    ~PinnedAllocationScope() noexcept;
+    PinnedAllocationScope(const PinnedAllocationScope&) = delete;
+    PinnedAllocationScope& operator=(const PinnedAllocationScope&) = delete;
+};
+class PinnedReclaimPause {
+public:
+    PinnedReclaimPause() noexcept;
+    ~PinnedReclaimPause() noexcept;
+    PinnedReclaimPause(const PinnedReclaimPause&) = delete;
+    PinnedReclaimPause& operator=(const PinnedReclaimPause&) = delete;
+};
+bool pinned_allocation_scope_active() noexcept;
+std::size_t reclaim_pinned_allocation(std::size_t bytes);
+cudaError_t allocate_pinned_host(void** destination, std::size_t bytes,
+    unsigned flags, const char* role);
+cudaError_t release_pinned_host(void* pointer, std::size_t bytes) noexcept;
+struct PinnedMemoryBudgetStats {
+    std::size_t live_bytes = 0, proven_bytes = 0;
+    bool proven = false;
+};
+PinnedMemoryBudgetStats pinned_memory_budget_stats() noexcept;
+std::size_t pinned_headroom_shortage(std::size_t live, std::size_t budget,
+    std::size_t required, std::size_t margin) noexcept;
+void reserve_pinned_workspace(std::size_t required, std::size_t margin,
+    const std::function<std::size_t(std::size_t)>& reclaim);
 
 class HostBuffer final {
 public:

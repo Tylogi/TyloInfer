@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { RuntimeStatus, RuntimeInstance } from '../../shared/api/contracts/runtime';
 import { OverviewPage } from './OverviewPage';
 import { setApiBaseUrl } from '../../shared/api/client';
+import { runtimeApi } from '../../shared/api/resources/runtime';
 
 const state = vi.hoisted(() => ({ runtime: null as RuntimeStatus | null, models: [], instances: [] as RuntimeInstance[],
   connectionRevision: 0, refreshRuntime: vi.fn() }));
@@ -33,10 +34,12 @@ it('uses placeholders without statistics, not unsupported or old request speed',
   expect(screen.getByText('Concurrency').closest('.metric-tile')).toHaveTextContent('--');
 });
 
-it('shows native aggregate statistics as unavailable and uses its shared Anthropic endpoint', async () => {
+it('reads native aggregate statistics and uses its shared Anthropic endpoint', async () => {
+  const read = vi.spyOn(runtimeApi, 'servingStatistics').mockRejectedValue(new Error('statistics temporarily unavailable'));
   state.runtime = { source: 'native-instances', active_requests: 2 };
   await act(async () => { render(<OverviewPage />); });
-  expect(screen.getByText(/does not provide aggregate statistics/)).toBeInTheDocument();
+  expect(read).toHaveBeenCalled();
+  expect(screen.queryByText(/does not provide aggregate statistics/)).toBeNull();
   expect(screen.getByText(`${window.location.origin}/v1/messages`)).toBeInTheDocument();
   expect(screen.getByText('Prefill').closest('.metric-tile')).toHaveTextContent('--');
 });

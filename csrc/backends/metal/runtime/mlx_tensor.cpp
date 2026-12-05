@@ -1,5 +1,5 @@
 #include "mlx_tensor.h"
-#include "tyloinfer/channel_fp8.h"
+#include "engine/weights/encoding/fp8/channel.h"
 #include "mlx_kernel_prepare.h"
 #include "mlx_moe_ops.h"
 #include "engine/backends/metal/native/env.h"
@@ -10,7 +10,7 @@
 #include "engine/weights/memory.h"
 #include "engine/backends/metal/ops/gguf/native/mlx_native_gguf.h"
 #include "engine/backends/metal/ops/gguf/mlx_gguf_rotation.h"
-#include "mlx_platform.h"
+#include "engine/backends/metal/native/device.h"
 #include "engine/backends/metal/native/allocation.h"
 
 #include <algorithm>
@@ -192,7 +192,7 @@ MlxChannelFp8Weight::Activation MlxChannelFp8Weight::quantize(const array& input
 array MlxChannelFp8Weight::product(const array& source) const {
     namespace mx = mlx::core;
     if (source.dtype() == mx::bfloat16 && source.shape(0) >= 4096 &&
-        mlx_apple_chip_starts_with("Apple M5") && !mlx_metal_nax_disabled()) {
+        metal_supports_nax() && !mlx_metal_nax_disabled()) {
         const auto expanded = values_.nbytes() * 2;
         const auto active = mx::get_active_memory(), limit = mx::get_memory_limit();
         if (expanded <= (256u << 20) && active < limit && expanded <= (limit - active) / 4) {

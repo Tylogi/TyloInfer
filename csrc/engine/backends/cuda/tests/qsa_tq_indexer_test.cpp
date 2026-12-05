@@ -281,7 +281,7 @@ int weighted_index_pool_cases() {
         for (const bool reserve_tail : {false, true}) for (const bool integer : {false, true}) {
             check(tyloinfer::qsa::index_pool_affine16_scores(f.q.as<float>(),keys.as<std::int16_t>(),
                 head_weights.as<float>(),f.p.as<std::int64_t>(),f.out.as<float>(),queries,heads,f.width,f.blocks,
-                4,reserve_tail,nullptr,integer?scratch.data:nullptr,integer?scratch_bytes:0));
+                4,reserve_tail,nullptr,integer?scratch.data:nullptr,integer?scratch_bytes:0,1));
             std::vector<float> actual(std::size_t(queries)*f.blocks);
             check(cudaMemcpy(actual.data(),f.out.data,actual.size()*sizeof(actual[0]),cudaMemcpyDeviceToHost));
             for (int query=0; query<queries; ++query) for (int block=0; block<f.blocks; ++block) {
@@ -334,7 +334,7 @@ int weighted_index_pool_cases() {
                 batch_q.as<float>()+lane*f.query.size(),batch_k.as<int16_t>()+lane*records.size(),
                 batch_w.as<float>()+lane*weights.size(),batch_p.as<int64_t>()+lane*queries,
                 single_out.as<float>()+lane*outputs,queries,heads,f.width,f.blocks,4,true,
-                nullptr,integer?scratch.data:nullptr,integer?scratch_bytes:0));
+                nullptr,integer?scratch.data:nullptr,integer?scratch_bytes:0,1));
             std::vector<float> combined(2*outputs),separate(2*outputs);
             check(cudaMemcpy(combined.data(),batch_out.data,2*outputs*sizeof(float),cudaMemcpyDeviceToHost));
             check(cudaMemcpy(separate.data(),single_out.data,2*outputs*sizeof(float),cudaMemcpyDeviceToHost));

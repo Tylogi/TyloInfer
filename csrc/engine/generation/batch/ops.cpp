@@ -127,6 +127,7 @@ public:
             return std::nullopt;
         const auto start = std::chrono::steady_clock::now();
         auto scope = executor_.enter();
+        const weights::Cache::PinnedRecovery required_pinned(weights_, device_);
         weights::Cache::Warmup freeze_routes(weights_, false);
         std::unique_ptr<models::BatchState> row;
         const auto release = [&] {
@@ -236,6 +237,7 @@ public:
     }
     void suspend_decode() {
         auto scope=executor_.enter();
+        const weights::Cache::PinnedRecovery required_pinned(weights_, device_);
         if (mtp_cohort_) mtp_cohort_->interrupt();
         std::exception_ptr failure;
         try { weights_.finish_exchange(); } catch (...) { failure=std::current_exception(); }
@@ -257,6 +259,7 @@ public:
     bool release_weight_graphs() {
         if (unresolved_) return false;
         auto scope = executor_.enter();
+        const weights::Cache::PinnedRecovery required_pinned(weights_, device_);
         suspend_decode();
         for (const auto& weak : requests_) {
             const auto request = weak.lock();
@@ -269,10 +272,12 @@ public:
     }
     void resume_decode(std::int64_t position) {
         auto scope=executor_.enter();
+        const weights::Cache::PinnedRecovery required_pinned(weights_, device_);
         batch_->resume(position);
     }
     std::int64_t prepare(const std::shared_ptr<Request>& request) {
         auto scope = executor_.enter();
+        const weights::Cache::PinnedRecovery required_pinned(weights_, device_);
         finish_prefill_workspace();
         if (!idle_state_) suspend_decode();
         initialize(request, {});
@@ -308,6 +313,7 @@ public:
     }
     PrefillChunk prefill_chunk(const std::shared_ptr<Request>& request, PrefillChunk chunk) {
         auto scope = executor_.enter();
+        const weights::Cache::PinnedRecovery required_pinned(weights_, device_);
         finish_prefill_workspace();
         if (!request->state) weights_.finish_exchange();
         initialize(request, chunk);
@@ -335,6 +341,7 @@ public:
     void release_prefill_workspace() {
         if (!prefill_workspace_) return;
         auto scope = executor_.enter();
+        const weights::Cache::PinnedRecovery required_pinned(weights_, device_);
         finish_prefill_workspace();
     }
 
@@ -342,6 +349,7 @@ public:
         decode_residency_dirty_ = true;
         try {
             auto scope = executor_.enter();
+            const weights::Cache::PinnedRecovery required_pinned(weights_, device_);
             initialize(request, chunk);
             auto timer = executor_.timer();
             weights::Cache::Routes routes;
@@ -386,6 +394,7 @@ public:
     std::vector<PrefillBatchResult<Sample>> prefill_batch(
         const std::vector<std::pair<std::shared_ptr<Request>, PrefillChunk>>& items) {
         auto scope = executor_.enter();
+        const weights::Cache::PinnedRecovery required_pinned(weights_, device_);
         decode_residency_dirty_ |= !items.empty();
         weights_.retire_decode();
         std::vector<PrefillBatchResult<Sample>> result(items.size());
@@ -511,6 +520,7 @@ public:
 
     void activate(const std::shared_ptr<Request>& request, const Sample&) {
         auto scope=executor_.enter();
+        const weights::Cache::PinnedRecovery required_pinned(weights_, device_);
         reserve(batch_->activate_growth(*request->state),std::size_t(64)<<20);
         batch_->activate(*request->state);
         for (const auto& weak : requests_)
@@ -518,6 +528,7 @@ public:
     }
     void discard_prefill(const std::shared_ptr<Request>& request) {
         auto scope=executor_.enter();
+        const weights::Cache::PinnedRecovery required_pinned(weights_, device_);
         finish_prefill_workspace();
         request->planned_prefill_routes.reset();
         suspend_decode();
@@ -535,6 +546,7 @@ public:
     }
     void retire(const std::vector<std::shared_ptr<Request>>& retired, std::int64_t position) {
         auto scope=executor_.enter();
+        const weights::Cache::PinnedRecovery required_pinned(weights_, device_);
         finish_prefill_workspace();
         weights_.finish_exchange();
         for (const auto& request : retired) rollback(request);
@@ -584,6 +596,7 @@ public:
     }
     Decoded decode(State& state) {
         auto scope=executor_.enter();
+        const weights::Cache::PinnedRecovery required_pinned(weights_, device_);
         finish_prefill_workspace();
         paused_graph_ = nullptr;
         const bool speculative = std::any_of(state.active.begin(),state.active.end(),[](const auto& request) {
@@ -826,6 +839,7 @@ public:
         if (request->unresolved) resolve(request, emitted);
         else if (request->speculative && request->verified.raw) {
             auto scope = executor_.enter();
+            const weights::Cache::PinnedRecovery required_pinned(weights_, device_);
             request->accepted = 0;
             commit_predictor(request);
         }
@@ -839,6 +853,7 @@ public:
     }
     void recover(State& state) {
         auto scope=executor_.enter();
+        const weights::Cache::PinnedRecovery required_pinned(weights_, device_);
         std::exception_ptr failure;
         try { finish_prefill_workspace(); } catch (...) { failure=std::current_exception(); }
         try { weights_.drain(); } catch (...) { if (!failure) failure=std::current_exception(); }
@@ -1440,6 +1455,7 @@ private:
     }
     void resolve(const std::shared_ptr<Request>& request, std::span<const std::int64_t> emitted) {
         auto scope=executor_.enter();
+        const weights::Cache::PinnedRecovery required_pinned(weights_, device_);
         const auto accepted=std::min(request->accepted,emitted.size());
         auto* target=request->state->target();
         if (!request->drafts.empty()) {

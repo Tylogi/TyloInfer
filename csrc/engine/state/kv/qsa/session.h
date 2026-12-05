@@ -23,7 +23,7 @@ struct IndexArchive {
     // Restore the active INT16 suffix directly without copying its retained
     // FP32 companion. Validate the complete archive geometry before any read.
     void read_slice_into(std::size_t at,std::uint8_t* destination,std::size_t count,std::size_t expected_bytes,
-                         std::vector<mfq::FileReadRange>* pending=nullptr)const {
+                         std::vector<tyloi::FileReadRange>* pending=nullptr)const {
         if(at>expected_bytes || count>expected_bytes-at)throw std::out_of_range("QSA index slice exceeds archive");
         if(count && !destination)throw std::invalid_argument("QSA index destination is null");
         if(source && !resident) {

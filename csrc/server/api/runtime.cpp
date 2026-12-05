@@ -206,7 +206,7 @@ void record_serving_request(sqlite3* database, const std::string& instance, cons
         const auto perf = protocol::request_metric_values(result, metrics);
         const auto completion = static_cast<std::size_t>(std::max(0, result.completion_tokens));
         const std::array measurements{double(prompt_tokens), double(perf.prefill_tokens), double(completion),
-            double(prompt_tokens - std::min(prompt_tokens, perf.prefill_tokens)), perf.prefill_ms, perf.decode_ms, perf.ttft_ms,
+            double(std::min(prompt_tokens, perf.cached_tokens)), perf.prefill_ms, perf.decode_ms, perf.ttft_ms,
             double(completion - std::min(completion, perf.first_step_tokens))};
         sqlite::Statement write(database, "INSERT OR IGNORE INTO serving_requests VALUES (?,?,?,?,?,?,?,?,?,?,?,?)");
         write.bind(1, instance);

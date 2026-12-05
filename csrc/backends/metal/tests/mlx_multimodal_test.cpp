@@ -49,7 +49,7 @@ int main() {
     try {
         using mlx::core::Shape;
         using mlx::core::array;
-        using mfq::metal::MlxGridShape;
+        using tyloi::metal::MlxGridShape;
 
         const std::vector<float> token_embedding_values{
             0.0f, 1.0f,
@@ -69,7 +69,7 @@ int main() {
             replacement_values.begin(),
             Shape{3, 2});
         const auto injected =
-            mfq::metal::replace_multimodal_token_embeddings(
+            tyloi::metal::replace_multimodal_token_embeddings(
                 token_embeddings,
                 replacement,
                 {10, 101, 101, 11, 102},
@@ -87,7 +87,7 @@ int main() {
         require_invalid(
             [&] {
                 const std::vector<float> short_values{1.0f, 2.0f};
-                (void)mfq::metal::replace_multimodal_token_embeddings(
+                (void)tyloi::metal::replace_multimodal_token_embeddings(
                     token_embeddings,
                     array(short_values.begin(), Shape{1, 2}),
                     {10, 101, 101, 11, 102},
@@ -95,7 +95,7 @@ int main() {
             },
             "placeholder/replacement count mismatch was accepted");
 
-        const auto image_positions = mfq::metal::build_grid_mrope_positions(
+        const auto image_positions = tyloi::metal::build_grid_mrope_positions(
             {7, 101, 101, 101, 101, 8},
             101,
             102,
@@ -115,7 +115,7 @@ int main() {
         require(image_positions.decode_delta == -2,
                 "image MRoPE decode delta");
 
-        const auto video_positions = mfq::metal::build_grid_mrope_positions(
+        const auto video_positions = tyloi::metal::build_grid_mrope_positions(
             {9, 102, 10, 102, 11},
             101,
             102,
@@ -135,7 +135,7 @@ int main() {
 
         require_invalid(
             [] {
-                (void)mfq::metal::build_grid_mrope_positions(
+                (void)tyloi::metal::build_grid_mrope_positions(
                     {101, 101, 101},
                     101,
                     102,

@@ -1,4 +1,5 @@
 #pragma once
+#include "engine/backends/cuda/native/memory.h"
 
 #include "components/error.h"
 #include "engine/memory/host_allocation_profile.h"
@@ -958,6 +959,7 @@ public:
             }
             const auto rounded = std::bit_ceil(required_packet);
             const auto capacity = std::max(required_packet, std::min({rounded, room, limit}));
+            const cuda::PinnedReclaimPause optional_packet;
             const auto options = TensorOptions{}.device(kCPU).dtype(kUInt8).pinned_memory(true);
             // The slot's former upload has finished. Release its packet before
             // growing it so idle staging does not compete with the new allocation.

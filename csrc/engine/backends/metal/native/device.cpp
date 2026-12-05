@@ -2,6 +2,7 @@
 #include "memory.h"
 
 #include <mlx/mlx.h>
+#include <mlx/backend/metal/device.h>
 #include <mach-o/dyld.h>
 #include <cstdint>
 #include <cstdlib>
@@ -79,6 +80,27 @@ void initialize() {
             "cannot locate mlx.metallib; set TYLOINFER_MLX_METALLIB or keep "
             "lib/mlx.metallib beside the runtime executable");
     });
+}
+
+bool metal_supports_nax() noexcept {
+    static const bool supported=[] {
+        if (!__builtin_available(macOS 26.2, iOS 26.2, tvOS 26.2, visionOS 26.2, *)) return false;
+        try {
+            return mlx::core::metal::device(mlx::core::Device::gpu).mtl_device()->supportsFamily(MTL::GPUFamilyApple10);
+        } catch (...) { return false; }
+    }();
+    return supported;
+}
+
+bool metal_threadgroup_supported(std::size_t threads,std::size_t bytes) noexcept {
+    struct Limits { std::size_t threads=0,bytes=0; };
+    static const auto limits=[] {
+        try {
+            const auto* device=mlx::core::metal::device(mlx::core::Device::gpu).mtl_device();
+            return Limits{device->maxThreadsPerThreadgroup().width,device->maxThreadgroupMemoryLength()};
+        } catch (...) { return Limits{}; }
+    }();
+    return threads && threads<=limits.threads && bytes<=limits.bytes;
 }
 
 int metal_apple_gpu_core_count() noexcept {

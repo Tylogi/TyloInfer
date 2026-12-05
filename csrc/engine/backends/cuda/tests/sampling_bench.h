@@ -237,9 +237,9 @@ static void benchmark_sampling_keys(bool timings=true) {
         }
     }
     {
-        auto logits=tb::empty({4,4096},tb::TensorOptions().device(tb::kCPU).dtype(tb::kFloat32));
+        auto logits=tb::empty({4,4096},tyloi::TensorOptions().device(tyloi::kCPU).dtype(tyloi::kFloat32));
         for (int i=0;i<logits.numel();++i) logits.data_ptr<float>()[i]=float((i*37)%317-158)/53;
-        logits=logits.to(tb::kCUDA);
+        logits=logits.to(tyloi::kCUDA);
         const auto random=tb::tensor({0.031f,0.217f,0.561f,0.921f},logits.options());
         for (int k:{100,256,1024}) {
 #ifdef _WIN32

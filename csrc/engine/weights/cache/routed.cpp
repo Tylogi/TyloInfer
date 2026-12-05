@@ -8,6 +8,7 @@
 #include "engine/generation/prefill/budget.h"
 
 #include "engine/backends/cuda/native/context.h"
+#include "engine/backends/cuda/native/memory.h"
 #include "engine/backends/cuda/native/device.h"
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/executor/options.h"
@@ -686,6 +687,24 @@ std::size_t Cache::reclaim_host_duplicates(std::size_t bytes) {
 
 std::size_t Cache::reserve_host_capacity(std::size_t bytes) {
     return reclaim_host(bytes, data_->host_limit);
+}
+
+struct Cache::PinnedRecovery::Impl {
+    cuda::PinnedAllocationScope scope;
+    Impl(Cache& cache, int device) : scope(device, [&cache](std::size_t bytes) {
+        return cache.reclaim_host_pinning(bytes);
+    }) {}
+};
+Cache::PinnedRecovery::PinnedRecovery(Cache& cache, Device device) {
+    if (device.is_cuda()) impl_ = std::make_unique<Impl>(cache, device.index);
+}
+Cache::PinnedRecovery::~PinnedRecovery() = default;
+
+std::size_t Cache::reclaim_host_pinning(std::size_t bytes) {
+    if (!bytes) return 0;
+    join_route_admission();
+    const cuda::PinnedReclaimPause boundary;
+    return data_->routed ? data_->routed->reclaim_pinned(bytes) : 0;
 }
 
 void Cache::reserve_host_pinning(Device device, std::size_t pending) {

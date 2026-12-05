@@ -379,9 +379,7 @@ class QsaCore {
         if(request.adaptive) {
             validate_session(request,state,count,c_.device);
             ResidentAllocationScope resident;
-            const auto manager=tyloi::cuda::Executor::current().kv_memory();
-            const bool borrow=manager && manager->ssd_enabled() &&
-                std::any_of(state.ram->kv->blocks.begin(),state.ram->kv->blocks.end(),
+            const bool borrow=std::any_of(state.ram->kv->blocks.begin(),state.ram->kv->blocks.end(),
                     [](const auto& block) {return block.backing && block.backing->source;});
             request.adaptive->restore_session(*state.ram,borrow);
             return;

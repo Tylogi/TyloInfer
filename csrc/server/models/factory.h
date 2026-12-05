@@ -21,6 +21,7 @@ struct LoadOptions {
     int device_index = 0;
     std::vector<std::filesystem::path> gguf_companions;
     std::filesystem::path dflash2_draft;
+    std::string dflash2_name;
     std::optional<bool> jev_full_vram;
     engine::KvLoadOptions kv;
 };

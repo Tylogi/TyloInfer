@@ -101,7 +101,7 @@ void profile_load(const Services& services, const httplib::Request& request, htt
 
 void runtime_instance_patch(const Services& services, const httplib::Request& request, httplib::Response& response) {
     const auto body = parse_json(request);
-    fields(body, {"pinned", "idle_ttl_seconds"});
+    fields(body, {"pinned", "idle_ttl_seconds", "dflash2_enabled"});
     if (body.empty()) throw ApiError(400, "invalid_request", "at least one runtime policy field is required");
     std::optional<bool> pinned;
     std::optional<std::optional<std::chrono::seconds>> idle_ttl;
@@ -117,7 +117,12 @@ void runtime_instance_patch(const Services& services, const httplib::Request& re
             idle_ttl = std::chrono::seconds(body["idle_ttl_seconds"].get<std::int64_t>());
         }
     }
-    set_json(response, instance_json(services.instances.update_policy(normalize_uuid(request.matches[1]), pinned, idle_ttl)));
+    std::optional<bool> dflash2_enabled;
+    if (body.contains("dflash2_enabled")) {
+        if (!body["dflash2_enabled"].is_boolean()) throw ApiError(400, "invalid_request", "dflash2_enabled must be a boolean");
+        dflash2_enabled = body["dflash2_enabled"].get<bool>();
+    }
+    set_json(response, instance_json(services.instances.update_policy(normalize_uuid(request.matches[1]), pinned, idle_ttl, dflash2_enabled)));
 }
 
 } // namespace tyloi::server

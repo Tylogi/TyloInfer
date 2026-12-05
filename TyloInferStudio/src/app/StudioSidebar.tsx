@@ -76,7 +76,7 @@ export function StudioSidebar() {
               <button
                 key={item.path}
                 type="button"
-                aria-current={location.pathname === item.path ? 'page' : undefined}
+                aria-current={location.pathname.replace(/\/+$/, '') === item.path ? 'page' : undefined}
                 onClick={() => open(item.path)}
               >
                 <Icon name={item.icon} size={17} />

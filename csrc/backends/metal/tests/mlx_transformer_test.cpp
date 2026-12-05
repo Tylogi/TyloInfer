@@ -150,7 +150,7 @@ void test_runtime_rope_length_reuse() {
             values[index] = float(int(index % 29) - 14) / 32.0f;
         for (int token = 0; token < tokens; ++token) positions[token] = 100 + token;
         const array input(values.begin(), Shape{1, heads, tokens, dimension});
-        const auto rotated = mfq::metal::apply_rope(
+        const auto rotated = tyloi::metal::apply_rope(
             input, array(positions.begin(), Shape{tokens}), rotary, 10000.0f);
         check(rotated, mrope_signature);
         const auto expected = reference_mrope(
@@ -168,7 +168,7 @@ void test_runtime_rope_length_reuse() {
         const array adjacent_input(values.begin(), Shape{1, tokens, heads, dimension});
         const array cosine(cosines.begin(), Shape{1, tokens, pairs});
         const array sine(sines.begin(), Shape{1, tokens, pairs});
-        const auto adjacent = mfq::metal::mlx_rope_adjacent(
+        const auto adjacent = tyloi::metal::mlx_rope_adjacent(
             adjacent_input, rotary, cosine, sine);
         check(adjacent, adjacent_signature);
         auto adjacent_expected = values;
@@ -198,7 +198,7 @@ int main() {
             constexpr float eps = 1e-5f;
             auto expected = matmul(fast::rms_norm(reshape(astype(residual, float32), {1, rows, 12288}),
                 std::nullopt, eps), transpose(weight));
-            auto fused = mfq::metal::mlx_hyper_connection_decode_projection(residual, weight, eps);
+            auto fused = tyloi::metal::mlx_hyper_connection_decode_projection(residual, weight, eps);
             if (!fused) throw std::runtime_error("small Hy4 iHC projection was not fused");
             require_array_close(*fused, expected);
         }
@@ -207,13 +207,13 @@ int main() {
             const auto branch = astype(ones({1, 3, 32}), bfloat16);
             const auto gates = full({1, 3, 2}, array(0.25f));
             const auto mixing = broadcast_to(array({0.75f, 0.25f, 0.25f, 0.75f}, {1, 1, 2, 2}), {1, 3, 2, 2});
-            const mfq::metal::MlxHyperConnectionState state{branch, gates, mixing};
+            const tyloi::metal::MlxHyperConnectionState state{branch, gates, mixing};
             const auto expected = matmul(astype(mixing, bfloat16), residual) +
                 expand_dims(astype(gates, bfloat16), -1) * expand_dims(branch, -2);
-            require_array_close(mfq::metal::MlxHyperConnection::expand(residual, branch, state), expected);
+            require_array_close(tyloi::metal::MlxHyperConnection::expand(residual, branch, state), expected);
         }
         for (const double factor : {2.0, 4.0}) {
-            auto scaling = mfq::metal::qwen_yarn_scaling({}, 262144, static_cast<int>(262144 * factor), 4.0);
+            auto scaling = tyloi::metal::qwen_yarn_scaling({}, 262144, static_cast<int>(262144 * factor), 4.0);
             require_close(scaling.attention_factor, 1.0 + 0.1 * std::log(factor));
             for (const int tokens : {1, 2, 6, 17}) {
                 constexpr int dimension = 96, rotary = 64;
@@ -222,7 +222,7 @@ int main() {
                 for (int axis = 0; axis < 3; ++axis) for (int token = 0; token < tokens; ++token)
                     positions[axis * tokens + token] = static_cast<int>(262144 * factor) - 32 + token - axis * 37;
                 for (const bool interleaved : {false, true}) {
-                    auto actual = mfq::metal::apply_rope(array(source.begin(), Shape{1, 1, tokens, dimension}),
+                    auto actual = tyloi::metal::apply_rope(array(source.begin(), Shape{1, 1, tokens, dimension}),
                         array(positions.begin(), Shape{3, tokens}), rotary, 1e7f, {11, 11, 10}, interleaved, scaling);
                     actual.eval();
                     const auto* values = actual.data<float>();
@@ -242,38 +242,38 @@ int main() {
                 }
             }
         }
-        if (mfq::metal::qwen_yarn_scaling({}, 262144, 262144, 4).enabled)
+        if (tyloi::metal::qwen_yarn_scaling({}, 262144, 262144, 4).enabled)
             throw std::runtime_error("native context unexpectedly enabled YaRN");
         bool limit_rejected = false;
-        try { (void)mfq::metal::qwen_yarn_scaling({}, 262144, 1048577, 4); }
+        try { (void)tyloi::metal::qwen_yarn_scaling({}, 262144, 1048577, 4); }
         catch (const std::invalid_argument&) { limit_rejected = true; }
         if (!limit_rejected) throw std::runtime_error("YaRN context limit was not enforced");
-        const auto empty_resources = mfq::metal::MlxResourceTelemetry::snapshot();
+        const auto empty_resources = tyloi::metal::MlxResourceTelemetry::snapshot();
         {
-            mfq::metal::MlxKvCache first(1, 2, 16, 4, 2, float16);
+            tyloi::metal::MlxKvCache first(1, 2, 16, 4, 2, float16);
             first.reserve_append(1);
-            mfq::metal::MlxSequenceCache second(16, 4, float16);
+            tyloi::metal::MlxSequenceCache second(16, 4, float16);
             second.reset(1, 2);
             const auto bytes = first.key_storage().nbytes() + first.value_storage().nbytes()
                 + second.storage_bytes();
-            const auto live = mfq::metal::MlxResourceTelemetry::snapshot();
+            const auto live = tyloi::metal::MlxResourceTelemetry::snapshot();
             if (live.cache_bytes != empty_resources.cache_bytes + bytes || live.contexts != 1)
                 throw std::runtime_error("shared cache resource accounting mismatch");
             auto saved = first.snapshot();
             auto checkpoint = first;
             first = checkpoint;
             auto moved = std::move(first);
-            if (mfq::metal::MlxResourceTelemetry::snapshot().cache_bytes != live.cache_bytes)
+            if (tyloi::metal::MlxResourceTelemetry::snapshot().cache_bytes != live.cache_bytes)
                 throw std::runtime_error("snapshot or move duplicated resource accounting");
             second.clear();
-            if (mfq::metal::MlxResourceTelemetry::snapshot().cache_bytes !=
+            if (tyloi::metal::MlxResourceTelemetry::snapshot().cache_bytes !=
                 live.cache_bytes - bytes + moved.key_storage().nbytes() + moved.value_storage().nbytes())
                 throw std::runtime_error("cleared cache retained resource accounting");
         }
-        if (mfq::metal::MlxResourceTelemetry::snapshot().cache_bytes != empty_resources.cache_bytes)
+        if (tyloi::metal::MlxResourceTelemetry::snapshot().cache_bytes != empty_resources.cache_bytes)
             throw std::runtime_error("destroyed cache retained resource accounting");
 
-        const mfq::metal::MlxRmsNorm norm(
+        const tyloi::metal::MlxRmsNorm norm(
             array({0.0f, 0.0f}, Shape{2}),
             1e-6f,
             1.0f);
@@ -315,7 +315,7 @@ int main() {
             wide_weight_values[static_cast<std::size_t>(index)] =
                 0.75f + static_cast<float>((index * 13) % 41) / 97.0f;
         }
-        const mfq::metal::MlxRmsNorm wide_norm(
+        const tyloi::metal::MlxRmsNorm wide_norm(
             array(
                 wide_weight_values.begin(),
                 Shape{4096},
@@ -353,7 +353,7 @@ int main() {
             const auto values = astype(reshape(sin(arange(width, float32) * .017f) * amplitude,
                 Shape{1, width}), float16);
             const auto weights = cos(arange(width, float32) * .013f) * .1f + .9f;
-            const mfq::metal::MlxRmsNorm norm(weights, epsilon);
+            const tyloi::metal::MlxRmsNorm norm(weights, epsilon);
             const auto actual = norm(values);
             const auto reference = astype(fast::rms_norm(values, std::optional<array>(norm.weight()), epsilon), float16);
             if (actual.dtype() != float16 || std::string(actual.primitive().name()) != "CustomKernel")
@@ -368,7 +368,7 @@ int main() {
         }
         {
             constexpr int width = 5120;
-            const mfq::metal::MlxRmsNorm norm(ones(Shape{width}, float32), 1e-6f);
+            const tyloi::metal::MlxRmsNorm norm(ones(Shape{width}, float32), 1e-6f);
             std::optional<std::pair<std::string, std::string>> previous;
             for (const int rows : {1, 2, 3, 4, 6, 8}) {
                 const auto input = astype(reshape(sin(arange(rows * width, float32) * .017f),
@@ -397,7 +397,7 @@ int main() {
         for (const auto dtype : {float16, bfloat16, float32})
         for (const int width : {64, 513})
         for (const int rows : {1, 16}) {
-            const mfq::metal::MlxRmsNorm norm(ones(Shape{width}, float32), 1e-5f);
+            const tyloi::metal::MlxRmsNorm norm(ones(Shape{width}, float32), 1e-5f);
             const auto input = astype(reshape(sin(arange(rows * width, float32) * .017f), Shape{rows, width}), dtype);
             const auto reference = norm(input);
             for (const auto output_dtype : {float16, bfloat16, float32}) {
@@ -411,7 +411,7 @@ int main() {
         const array rope_input(
             {1.0f, 2.0f, 3.0f, 4.0f},
             Shape{1, 1, 1, 4});
-        auto rotated = mfq::metal::apply_rope(
+        auto rotated = tyloi::metal::apply_rope(
             rope_input,
             4,
             10000.0f,
@@ -466,12 +466,12 @@ int main() {
         const array text_position_array_3d(
             text_positions_3d.begin(),
             Shape{3, mrope_tokens});
-        auto text_fast = mfq::metal::apply_rope(
+        auto text_fast = tyloi::metal::apply_rope(
             mrope_input,
             mrope_rotary,
             mrope_base,
             5);
-        auto text_explicit = mfq::metal::apply_rope(
+        auto text_explicit = tyloi::metal::apply_rope(
             mrope_input,
             text_position_array,
             mrope_rotary,
@@ -479,7 +479,7 @@ int main() {
             mrope_sections,
             false);
         auto text_mrope_interleaved =
-            mfq::metal::apply_rope(
+            tyloi::metal::apply_rope(
                 mrope_input,
                 text_position_array_3d,
                 mrope_rotary,
@@ -516,14 +516,14 @@ int main() {
         const array multimodal_input(
             multimodal_input_values.begin(),
             Shape{1, 1, 2, mrope_dimension});
-        auto contiguous_mrope = mfq::metal::apply_rope(
+        auto contiguous_mrope = tyloi::metal::apply_rope(
             multimodal_input,
             multimodal_position_array,
             mrope_rotary,
             mrope_base,
             mrope_sections,
             false);
-        auto interleaved_mrope = mfq::metal::apply_rope(
+        auto interleaved_mrope = tyloi::metal::apply_rope(
             multimodal_input,
             multimodal_position_array,
             mrope_rotary,
@@ -580,7 +580,7 @@ int main() {
                 "interleaved MRoPE did not differ from "
                 "contiguous sections");
         }
-        auto half_mrope = mfq::metal::apply_rope(
+        auto half_mrope = tyloi::metal::apply_rope(
             astype(multimodal_input, float16),
             multimodal_position_array,
             mrope_rotary,
@@ -598,7 +598,7 @@ int main() {
                 Shape{1, 1, 2, mrope_dimension}),
             3e-3f);
 
-        mfq::metal::MlxKvCache cache(
+        tyloi::metal::MlxKvCache cache(
             1,
             1,
             8,
@@ -655,7 +655,7 @@ int main() {
             const auto position = cache.position();
             const auto capacity = cache.capacity();
             bool denied = false;
-            mfq::metal::MlxResidentBudgetScope scope([&](std::size_t bytes) {
+            tyloi::metal::MlxResidentBudgetScope scope([&](std::size_t bytes) {
                 if (bytes == 0) throw std::runtime_error("missing reservation size");
                 throw std::runtime_error("test budget exhausted");
             });
@@ -666,7 +666,7 @@ int main() {
                 throw std::runtime_error("rejected KV growth mutated the live cache");
         }
 
-        mfq::metal::MlxSequenceCache sequence_cache(8, 2, float32);
+        tyloi::metal::MlxSequenceCache sequence_cache(8, 2, float32);
         sequence_cache.reset(1, 1);
         sequence_cache.append(
             array({1.0f, 2.0f}, Shape{1, 1, 2}));
@@ -693,7 +693,7 @@ int main() {
         if (sequence_view.shape() != Shape{1, 3, 2}) {
             throw std::runtime_error("sequence cache view mismatch");
         }
-        mfq::metal::MlxSequenceCache packed_cache(8, 2, uint32);
+        tyloi::metal::MlxSequenceCache packed_cache(8, 2, uint32);
         packed_cache.reset(1, 1);
         const auto packed_rows = array({0xfe123456u, 0u, 0x80000000u, 0xffffffffu}, {1, 2, 2}, uint32);
         packed_cache.append(packed_rows);
@@ -727,7 +727,7 @@ int main() {
                     }
                 }
             }
-            const auto actual = mfq::metal::mlx_attention_relative_bias(relative, sink_logits, key_positions,
+            const auto actual = tyloi::metal::mlx_attention_relative_bias(relative, sink_logits, key_positions,
                 1, 3, 18, window, bfloat16);
             const auto reference = array(expected.begin(), {2, 3, 3, 6}, bfloat16);
             if (!all(actual == reference).item<bool>())
@@ -743,7 +743,7 @@ int main() {
             },
             Shape{1, 4, 2});
         auto circular_history =
-            mfq::metal::mlx_circular_cache_history(circular_cache, 6);
+            tyloi::metal::mlx_circular_cache_history(circular_cache, 6);
         require_array_close(
             circular_history,
             array(
@@ -755,7 +755,7 @@ int main() {
                 },
                 Shape{1, 4, 2}));
         auto partial_circular_history =
-            mfq::metal::mlx_circular_cache_history(circular_cache, 2);
+            tyloi::metal::mlx_circular_cache_history(circular_cache, 2);
         require_array_close(
             partial_circular_history,
             array(
@@ -768,12 +768,12 @@ int main() {
         const array appended(
             {60.0f, 61.0f, 70.0f, 71.0f, 80.0f, 81.0f, 90.0f, 91.0f, 100.0f, 101.0f},
             Shape{1, 5, 2});
-        auto latest = mfq::metal::mlx_circular_cache_append(circular_cache, appended, 6, circular_history);
-        require_array_close(mfq::metal::mlx_circular_cache_history(latest, 11),
+        auto latest = tyloi::metal::mlx_circular_cache_append(circular_cache, appended, 6, circular_history);
+        require_array_close(tyloi::metal::mlx_circular_cache_history(latest, 11),
             array({70.0f, 71.0f, 80.0f, 81.0f, 90.0f, 91.0f, 100.0f, 101.0f}, Shape{1, 4, 2}));
-        auto decoded = mfq::metal::mlx_circular_cache_append(
+        auto decoded = tyloi::metal::mlx_circular_cache_append(
             latest, array({110.0f, 111.0f}, Shape{1, 1, 2}), 11);
-        require_array_close(mfq::metal::mlx_circular_cache_history(decoded, 12),
+        require_array_close(tyloi::metal::mlx_circular_cache_history(decoded, 12),
             array({80.0f, 81.0f, 90.0f, 91.0f, 100.0f, 101.0f, 110.0f, 111.0f}, Shape{1, 4, 2}));
 
         const array query(
@@ -785,7 +785,7 @@ int main() {
         const array values(
             {2.0f, 4.0f, 6.0f, 8.0f},
             Shape{1, 1, 2, 2});
-        auto attended = mfq::metal::scaled_dot_product_attention(
+        auto attended = tyloi::metal::scaled_dot_product_attention(
             query,
             keys,
             values,
@@ -811,7 +811,7 @@ int main() {
             if (dense_values) v = contiguous(v);
             auto live_k = slice(k, {0, 0, 0, 0}, {1, kv_heads, length, dimension});
             auto live_v = slice(v, {0, 0, 0, 0}, {1, kv_heads, length, dimension});
-            auto staged = mfq::metal::mlx_staged_attention(q, live_k, live_v, true, 1.f / 16.f, std::nullopt);
+            auto staged = tyloi::metal::mlx_staged_attention(q, live_k, live_v, true, 1.f / 16.f, std::nullopt);
             if (!staged) continue;
             ++staged_attention_fixtures;
             auto query_head_values = reshape(floor(arange(query_heads, float32) / float(group)) / 32.f,
@@ -820,19 +820,19 @@ int main() {
                 {1, 1, tokens, 1}) + query_head_values, q.shape()), dtype);
             const float tolerance = dtype == bfloat16 ? .002f : .0005f;
             require_array_close(*staged, expected, tolerance);
-            require_array_close(mfq::metal::scaled_dot_product_attention(q, live_k, live_v, true), expected, tolerance);
-            if (mfq::metal::mlx_staged_attention(q, live_k, live_v, false, 1.f / 16.f, std::nullopt) ||
-                mfq::metal::mlx_staged_attention(q, live_k, live_v, true, 1.f / 8.f, std::nullopt) ||
-                mfq::metal::mlx_staged_attention(q, live_k, live_v, true, 1.f / 16.f, ones({tokens, length}, bool_)))
+            require_array_close(tyloi::metal::scaled_dot_product_attention(q, live_k, live_v, true), expected, tolerance);
+            if (tyloi::metal::mlx_staged_attention(q, live_k, live_v, false, 1.f / 16.f, std::nullopt) ||
+                tyloi::metal::mlx_staged_attention(q, live_k, live_v, true, 1.f / 8.f, std::nullopt) ||
+                tyloi::metal::mlx_staged_attention(q, live_k, live_v, true, 1.f / 16.f, ones({tokens, length}, bool_)))
                 throw std::runtime_error("staged attention accepted unsupported mask or scale");
         }
         std::cout << "staged_attention_fixtures=" << staged_attention_fixtures << std::endl;
         if (staged_attention_fixtures) {
-            mfq::metal::MlxKernelPreparation preparation(128, 128);
+            tyloi::metal::MlxKernelPreparation preparation(128, 128);
             preparation.collect([&] {
                 const auto q = zeros({1, 24, 8, 256}, float16);
                 const auto kv = zeros({1, 4, 32, 256}, float16);
-                auto staged = mfq::metal::mlx_staged_attention(q, kv, kv, true, 1.f / 16.f, std::nullopt);
+                auto staged = tyloi::metal::mlx_staged_attention(q, kv, kv, true, 1.f / 16.f, std::nullopt);
                 if (!staged) throw std::runtime_error("staged attention preparation did not dispatch");
                 preparation.add(*staged);
             });
@@ -868,7 +868,7 @@ int main() {
                         const auto expected = mlx::core::fast::scaled_dot_product_attention(
                             contiguous(q), contiguous(k), contiguous(v),
                             1.f / std::sqrt(float(dimension)), causal ? "causal" : "");
-                        const auto actual = mfq::metal::scaled_dot_product_attention(q, k, v, causal);
+                        const auto actual = tyloi::metal::scaled_dot_product_attention(q, k, v, causal);
                         const float tolerance = stride == 1 ? 0.f :
                             dtype == bfloat16 ? .004f : dtype == float16 ? .0005f : 1e-5f;
                         require_array_close(actual, expected, tolerance);
@@ -880,21 +880,21 @@ int main() {
         for (const double bits : {2.0, 2.5, 3.0, 3.5, 4.0, 6.0, 8.0}) {
             const auto setting = std::to_string(bits);
             setenv("TYLOINFER_KV_TURBOQUANT_BITS", setting.c_str(), 1);
-            mfq::metal::MlxKvCache quantized(1, 2, 64, 256, 2, float16, true);
+            tyloi::metal::MlxKvCache quantized(1, 2, 64, 256, 2, float16, true);
             std::vector<float> data(2 * 9 * 256);
             for (std::size_t i = 0; i < data.size(); ++i) data[i] = std::sin(i * 1.71f) + std::cos(i * 0.53f);
             const array original(data.begin(), Shape{1, 2, 9, 256});
             quantized.append_only(original, original * 2);
             auto snapshot = quantized.snapshot();
             if (snapshot.dtype != uint32 || snapshot.quantization.bits != bits || snapshot.nbytes() >= original.nbytes() ||
-                snapshot.key.shape(3) != mfq::metal::mlx_kv_packed_width(256, std::floor(bits)) ||
-                snapshot.value.shape(3) != mfq::metal::mlx_kv_packed_width(256, std::ceil(bits)))
+                snapshot.key.shape(3) != tyloi::metal::mlx_kv_packed_width(256, std::floor(bits)) ||
+                snapshot.value.shape(3) != tyloi::metal::mlx_kv_packed_width(256, std::ceil(bits)))
                 throw std::runtime_error("TurboQuant packed storage mismatch");
             auto decoded = quantized.view();
             const float error = mean(square(astype(decoded.first, float32) - original)).item<float>();
             const float limit = bits < 3 ? 0.20f : bits < 4 ? 0.08f : bits < 6 ? 0.025f : bits < 8 ? 0.002f : 0.0003f;
             if (!std::isfinite(error) || error > limit) throw std::runtime_error("TurboQuant KV reconstruction error: " + std::to_string(error));
-            mfq::metal::MlxKvCache restored(1, 2, 64, 256, 1, float16, true);
+            tyloi::metal::MlxKvCache restored(1, 2, 64, 256, 1, float16, true);
             restored.restore_snapshot(snapshot);
             require_array_close(restored.view().first, decoded.first, 0);
             quantized.trim(3); quantized.append_only(slice(original, {0, 0, 6, 0}, {1, 2, 9, 256}),
@@ -902,10 +902,10 @@ int main() {
             require_array_close(quantized.view().first, restored.view().first, 0);
             const auto q = zeros(Shape{1, 4, 2, 256}, float16);
             auto sparse = restored.sparse_attention(q, std::nullopt, 7, 4, 16);
-            auto reference = mfq::metal::scaled_dot_product_attention(q, decoded.first, decoded.second, true);
+            auto reference = tyloi::metal::scaled_dot_product_attention(q, decoded.first, decoded.second, true);
             require_array_close(sparse, transpose(reference, {0, 2, 1, 3}), 0.002f);
             require_array_close(restored.attention(q), reference, 0.002f);
-            require_array_close(mfq::metal::mlx_kv_decode(mfq::metal::mlx_kv_encode(zeros(Shape{2, 256}), std::floor(bits), false),
+            require_array_close(tyloi::metal::mlx_kv_decode(tyloi::metal::mlx_kv_encode(zeros(Shape{2, 256}), std::floor(bits), false),
                 256, std::floor(bits), false, float32), zeros(Shape{2, 256}), 0);
         }
         unsetenv("TYLOINFER_KV_TURBOQUANT_BITS");

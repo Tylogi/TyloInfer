@@ -16,8 +16,11 @@ export function OverviewModels({ names, instances, runtime, selectedModel, busy,
         const instance = instances.find(candidate => candidate.model === name && candidate.state !== 'failed');
         const selected = name === selectedModel;
         const stateLabel = instance?.state === 'busy' ? tr('使用中', 'Busy') : tr('就绪', 'Ready');
-        const details = [instance?.devices.join(' + '), instance?.context_size ? `${formatNumber(instance.context_size)} ctx` : null,
-          instance ? tr(`${instance.active_sessions} 个会话`, `${instance.active_sessions} sessions`) : null].filter(Boolean).join(' · ');
+        const activity = instance?.active_requests != null
+          ? tr(`${instance.active_requests} 个活动请求`, `${instance.active_requests} active requests`)
+          : instance?.active_sessions != null ? tr(`${instance.active_sessions} 个会话`, `${instance.active_sessions} sessions`) : null;
+        const details = [instance?.devices?.join(' + ') || instance?.backend,
+          instance?.context_size ? `${formatNumber(instance.context_size)} ctx` : null, activity].filter(Boolean).join(' · ');
         return <button aria-pressed={selected} className={`overview-model-card${selected ? ' selected' : ''}`} disabled={busy || selected} key={name} onClick={() => selectModel(name)} type="button">
           <ModelMonogram name={name} state="ready" /><span className="overview-model-copy"><strong title={name}>{name}</strong><small>{details || stateLabel}</small></span>
           <span className="model-identity-trailing"><ModelVendorMark name={name} architecture={name === runtime?.model ? runtime.model_capabilities?.architecture_family || runtime.model_type : undefined} />

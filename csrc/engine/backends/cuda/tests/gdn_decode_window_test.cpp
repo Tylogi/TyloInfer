@@ -445,25 +445,33 @@ int main(int argc,char** argv)try {
  {
   constexpr int batch=3,tokens=2,nk=2,nv=4,channels=(2*nk+nv)*128;
   for(bool transposed:{false,true}) {
-   auto qkv=data({batch,tokens,channels+17},301,.4f,tb::kFloat16).narrow(-1,0,channels);
-   auto gate=data({batch,tokens,nv*128+13},302,4,tb::kFloat16).narrow(-1,0,nv*128);
-   auto alpha=data({batch,tokens,2*nv},303,2,tb::kFloat16).slice(2,0,2*nv,2);
-   auto beta=data({batch,tokens,2*nv},304,2,tb::kFloat16).slice(2,1,2*nv,2);
+   auto qkv=data({batch,tokens,channels+17},301,.4f,tyloi::kFloat16).narrow(-1,0,channels);
+   auto gate=data({batch,tokens,nv*128+13},302,4,tyloi::kFloat16).narrow(-1,0,nv*128);
+   auto alpha=data({batch,tokens,2*nv},303,2,tyloi::kFloat16).slice(2,0,2*nv,2);
+   auto beta=data({batch,tokens,2*nv},304,2,tyloi::kFloat16).slice(2,1,2*nv,2);
    auto conv=data({batch,3,channels},305,.3f),state=data({batch,nv,128,128},306,.17f);
    auto weight=data({4,channels},307,.19f),bias=data({nv},308,1.3f);
    auto decay=data({nv},309,.3f),norm=data({128},310,1.3f);
    auto before_conv=conv.clone(),before_state=state.clone();
-   const auto journal=gdn_verify_window_cuda(qkv,gate,alpha,beta,conv,state,weight,bias,decay,norm,
-    nk,nv,1e-6,1e-6,true,true,transposed,true,false,false,true);
+   std::vector<Tensor> conv_views(batch),state_views(batch);
+   std::vector<std::array<const Tensor*,3>> pointers;
+   for(int lane=0;lane<batch;++lane) {
+    conv_views[lane]=conv.narrow(0,lane,1);
+    state_views[lane]=state.narrow(0,lane,1);
+    pointers.push_back({&conv_views[lane],&state_views[lane],nullptr});
+   }
+   const auto addresses=gdn_decode_state_addresses(pointers,qkv.device());
+   const auto journal=gdn_verify_window_cuda(qkv,gate,alpha,beta,conv_views[0],state_views[0],weight,bias,decay,norm,
+    nk,nv,1e-6,1e-6,true,true,transposed,true,false,false,addresses);
    exact(conv,before_conv,"batched verification changed convolution");
    exact(state,before_state,"batched verification changed state");
-   const auto quantized=gdn_verify_window_cuda(qkv,gate,alpha,beta,conv,state,weight,bias,decay,norm,
-    nk,nv,1e-6,1e-6,true,true,transposed,true,true,true,true);
+   const auto quantized=gdn_verify_window_cuda(qkv,gate,alpha,beta,conv_views[0],state_views[0],weight,bias,decay,norm,
+    nk,nv,1e-6,1e-6,true,true,transposed,true,true,true,addresses);
    auto packet=tb::empty_like(quantized[0]);
-   mfq::cuda::gguf::quantize_input_interleaved(journal[0].data_ptr(),true,batch*tokens,nv*128,
+   tyloi::cuda::gguf::quantize_input_interleaved(journal[0].data_ptr(),true,batch*tokens,nv*128,
     packet.data_ptr(),nullptr,stream);
    exact(quantized[0],packet,"batched verification packed output");
-   auto keep=tb::tensor(std::vector<int64_t>{0,1,2}).to(tb::kCUDA);
+   auto keep=tb::tensor(std::vector<int64_t>{0,1,2}).to(tyloi::kCUDA);
    if(!try_gdn_replay_updates_cuda(qkv,journal[3],conv,state,conv,state,tokens,transposed,keep))
     throw std::runtime_error("batched GDN journal replay unavailable");
    for(int slot=0;slot<batch;++slot) {

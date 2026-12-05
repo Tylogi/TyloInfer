@@ -523,7 +523,7 @@ MlxQwen35LinearAttentionBlock::snapshot_cache(bool detached) const {
         : cache_.view();
     auto convolution = tyloi::metal::array(snapshot.convolution);
     auto recurrent = tyloi::metal::array(snapshot.recurrent);
-    if (detached) detail::eval_with_timing({convolution, recurrent});
+    if (detached) tyloi::metal::eval_with_timing({convolution, recurrent});
     return {
         std::move(convolution),
         std::move(recurrent),

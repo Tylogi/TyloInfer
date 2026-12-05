@@ -1,6 +1,6 @@
 #pragma once
 
-#include "mfq_paged_prefix_cache.h"
+#include "engine/state/session/prefix_cache.h"
 #include "mlx_minicpmo45.h"
 #include "mlx_inkling2.h"
 #include "mlx_hy4.h"

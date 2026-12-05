@@ -42,6 +42,7 @@
 #include "routed_ssd_policy_test.h"
 #include "row_prefetch_contract_test.h"
 #include "prefix_dense_loan_test.h"
+#include "engine/backends/cuda/kernels/elementwise/activation_raw.h"
 #include <algorithm>
 #include <array>
 #include <climits>
@@ -1863,7 +1864,7 @@ int main(int argc,char** argv)try {
         .transpose(1,2).contiguous().reshape({batch*tokens,cols});
     auto gated=::tyloi::cuda::empty_like(normalized);auto reference=::tyloi::cuda::empty_like(packed),reference_exp=::tyloi::cuda::empty_like(exp);
     auto contiguous_gate=gate.contiguous();
-    tyloi::cuda::gguf::materialize_gated_input(normalized.data_ptr(),contiguous_gate.data_ptr(),false,normalized.numel(),silu,gated.data_ptr(),stream.stream());
+    tyloi::cuda::activation_raw::gated_input(normalized.data_ptr(),contiguous_gate.data_ptr(),false,normalized.numel(),silu,gated.data_ptr(),stream.stream());
     tyloi::cuda::gguf::pack_scaled_f16_unit(gated.data_ptr<float>(),reference.data_ptr(),reference_exp.data_ptr<int32_t>(),batch*tokens,cols,stream.stream());
     if(width%32==0) {
         auto q8=::tyloi::cuda::empty({int64_t(batch*tokens*tyloi::cuda::gguf::q8_row_bytes(cols))},gpu.options().dtype(::tyloi::kUInt8)),expected=::tyloi::cuda::empty_like(q8);

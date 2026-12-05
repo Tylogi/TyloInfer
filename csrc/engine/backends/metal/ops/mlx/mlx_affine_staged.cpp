@@ -312,7 +312,7 @@ std::optional<mlx::core::array> MlxAffineStaged::project(const MlxAffineWeight& 
         (weight.group_size_ != 32 && weight.group_size_ != 64 && weight.group_size_ != 128) ||
         (weight.activation_dtype() != float16 && weight.activation_dtype() != bfloat16) ||
         input.size() >= std::uint64_t(1) << 32 || mlx_metal_nax_disabled() ||
-        !mlx_apple_chip_starts_with("Apple M5")) return std::nullopt;
+        !metal_supports_nax()) return std::nullopt;
     const auto total = std::int64_t(plan.tokens_) * plan.routes_;
     if (total > INT_MAX) return std::nullopt;
     const auto config = geometry(int(total), plan.experts_, width, output);
@@ -354,7 +354,7 @@ std::optional<mlx::core::array> MlxAffineStaged::project_indirect(const MlxAffin
         (weight.group_size_ != 32 && weight.group_size_ != 64 && weight.group_size_ != 128) ||
         weight.dtype_ != input.dtype() || (input.dtype() != float16 && input.dtype() != bfloat16) ||
         input.size() >= std::uint64_t(1) << 32 || mlx_metal_nax_disabled() ||
-        !mlx_apple_chip_starts_with("Apple M5")) return std::nullopt;
+        !metal_supports_nax()) return std::nullopt;
     const auto config = geometry(int(ids.size()), experts, width, output);
     const int capacity = int(std::min(ids.size(), (ids.size() + config.rows - 1) / config.rows + experts - 1));
     if (plan.order.size() != ids.size() || plan.bounds.shape() != Shape{experts, 2})

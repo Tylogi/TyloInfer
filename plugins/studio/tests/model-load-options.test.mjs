@@ -2,21 +2,22 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { defaultLoadOptions, nativeLoadRequest, normalizeLoadOptions, loadModelDrafts, saveModelDrafts } from '../src/model-load-options.js';
 
-test('asks the core to choose context and precision using the default reserve', () => {
+test('leaves automatic context and KV selection to the native runtime', () => {
   assert.deepEqual(nativeLoadRequest({ id: 'a'.repeat(32) }, defaultLoadOptions()), {
-    model: 'a'.repeat(32), pin: false, context_management: { reserve_percent: 10, precision: null, vram_preallocated: true },
+    model: 'a'.repeat(32), pin: false,
   });
 });
-test('passes explicit context, reserve, KV, device and residency fields', () => {
+test('passes explicit context, KV, device and residency fields', () => {
   const options = defaultLoadOptions();
   options.context.context_size = 65536;
-  options.context.reserve_percent = 20;
-  options.context.precision = 4;
+  options.context.automatic = false;
+  options.context.kv_quantization = { enabled: true, bits: 4, algorithm: 'turboquant' };
   options.context.vram_preallocated = false;
   options.devices = ['0']; options.ttl = 900;
   const request = nativeLoadRequest({ id: 'a'.repeat(32) }, options);
   assert.equal(request.context_size, 65536);
-  assert.deepEqual(request.context_management, { reserve_percent: 20, precision: 4, vram_preallocated: false });
+  assert.deepEqual(request.context_management, { automatic: false, ssd_kv: false, ram_preallocated: true,
+    vram_preallocated: false, kv_quantization: { enabled: true, bits: 4, algorithm: 'turboquant' }, qsa_mode: undefined });
   assert.deepEqual(request.device_ids, ['0']);
   assert.equal(request.idle_ttl_seconds, 900);
   assert.ok(!('jev_weights' in request));
@@ -32,4 +33,10 @@ test('keeps browser drafts per artifact and discards malformed saved values', ()
   assert.equal(loadModelDrafts(storage)['b'.repeat(32)], undefined);
   assert.deepEqual(normalizeLoadOptions({ pin: 'false', context: { context_size: -1, kv_quantization: { enabled: true, bits: 99 } } }), defaultLoadOptions());
   assert.deepEqual(loadModelDrafts(() => { throw new Error('blocked'); }), {});
+});
+
+test('does not revive removed capacity presets from saved settings', () => {
+  const value = normalizeLoadOptions({ context: { reserve_percent: 5, precision: 2, vram_preallocated: true } });
+  assert.deepEqual(value, defaultLoadOptions());
+  assert.equal(nativeLoadRequest({ id: 'a'.repeat(32) }, value).context_management, undefined);
 });

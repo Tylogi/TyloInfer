@@ -15,6 +15,7 @@ export const flashNextDraft = {
 
 function draftTarget(architecture: string, backend?: string) {
   if (backend && backend !== 'cuda' && backend !== 'metal') return;
+  if (typeof architecture !== 'string') return;
   const kind = architecture.toLowerCase();
   if (kind.startsWith('qwen4_exp')) return { model: flashNextTarget, draft: 'DFlash2', download: true };
   if (backend !== 'cuda') return;

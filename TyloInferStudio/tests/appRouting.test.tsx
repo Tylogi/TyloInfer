@@ -124,7 +124,7 @@ it('retains native authentication and aliases while all runtime settings tabs av
 it('searches and browses the native hub while keeping cache reclamation unavailable', async () => {
   renderApp('/model-hub');
   await waitFor(() => expect(requests.some(request => request.path === '/api/hub/official')).toBe(true));
-  expect(screen.getByRole('checkbox', { name: 'Reclaim SSD prefix budget' })).toBeDisabled();
+  expect(screen.queryByRole('checkbox', { name: 'Reclaim SSD prefix budget' })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('tab', { name: 'Model browser' }));
   const search = await screen.findByRole('textbox', { name: 'Search models' });
   expect(search).toHaveAttribute('placeholder', 'Model name, owner/repo, or repository URL');
@@ -141,7 +141,7 @@ it.each(['/chat', '/chat/'])('renders the real native chat page at %s without re
   await waitFor(() => expect(screen.getByRole('textbox', { name: 'Message' })).toBeEnabled());
   expect(screen.getByLabelText('Current path')).toHaveTextContent(path);
   expect(screen.getByRole('heading', { name: 'Native conversation' })).toBeInTheDocument();
-  expect(within(screen.getByRole('navigation', { name: 'Inference' })).getByRole('button', { name: 'Chat' })).toHaveAttribute('aria-current', 'page');
+  expect(within(screen.getByRole('navigation', { name: 'Inference navigation' })).getByRole('button', { name: 'Chat' })).toHaveAttribute('aria-current', 'page');
 });
 
 it('allows a native idle server to open and create text chats, then guides model selection', async () => {
@@ -170,7 +170,7 @@ it('keeps a real text stream alive across App routes and synchronizes persisted 
   fireEvent.click(screen.getByRole('button', { name: 'Overview' }));
   await screen.findByRole('heading', { name: 'Overview' });
   expect(generationSignal?.aborted).toBe(false);
-  fireEvent.click(within(screen.getByRole('navigation', { name: 'Inference' })).getByRole('button', { name: 'Chat' }));
+  fireEvent.click(within(screen.getByRole('navigation', { name: 'Inference navigation' })).getByRole('button', { name: 'Chat' }));
   await screen.findByRole('button', { name: 'Stop generation' });
   expect(generationSignal?.aborted).toBe(false);
   sessions = [{ ...savedSession(), revision: 2 }];

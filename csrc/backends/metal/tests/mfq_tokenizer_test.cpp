@@ -24,7 +24,7 @@ int main(int argc, char** argv) {
         require(
             argc == 2 || argc == 3,
             "usage: mfq-metal-tokenizer-test MODEL.mfq [TEXT]");
-        const mfq::metal::MfqContainer model(argv[1]);
+        const tyloi::metal::MfqContainer model(argv[1]);
         require(
             model.contains(kTokenizerAsset),
             "MFQ has no embedded tokenizer GGUF");

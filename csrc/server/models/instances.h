@@ -17,6 +17,7 @@ class Storage;
 struct LoadPolicy {
     bool pin = false;
     std::optional<std::chrono::seconds> idle_ttl;
+    bool dflash2_enabled = true;
 };
 struct InstanceInfo {
     enum class State { loaded, unloading, failed } state;
@@ -25,6 +26,7 @@ struct InstanceInfo {
     engine::Engine::Snapshot execution;
     LoadPolicy policy;
     std::int32_t default_max_tokens = 0;
+    std::string dflash2_draft;
 };
 
 class EngineInstance : public std::enable_shared_from_this<EngineInstance> {
@@ -41,7 +43,7 @@ private:
     void close(bool force);
     // A partial policy patch: an absent optional keeps the current value and a set-but-empty idle
     // timeout clears it. The result never combines a pin with an idle timeout.
-    InstanceInfo apply_policy(std::optional<bool> pin, std::optional<std::optional<std::chrono::seconds>> idle_ttl);
+    InstanceInfo apply_policy(std::optional<bool> pin, std::optional<std::optional<std::chrono::seconds>> idle_ttl, std::optional<bool> dflash2_enabled = {});
     std::unique_ptr<engine::Engine> engine_;
     MfqSamplingParams sampling_;
     std::shared_ptr<const std::atomic_bool> mtp_enabled_;
@@ -49,6 +51,7 @@ private:
     std::mutex admission_;
     bool accepting_ = true;
     LoadPolicy policy_;
+    std::string dflash2_draft_;
     engine::Clock::time_point last_activity_ = engine::Clock::now();
     bool idle_expired(engine::Clock::time_point now);
 };
@@ -74,7 +77,7 @@ public:
     void unload(const std::string& instance_id, bool force = false);
     // Applies a PATCH-style policy update to one instance and returns its new representation.
     InstanceInfo update_policy(const std::string& instance_id, std::optional<bool> pin,
-        std::optional<std::optional<std::chrono::seconds>> idle_ttl);
+        std::optional<std::optional<std::chrono::seconds>> idle_ttl, std::optional<bool> dflash2_enabled = {});
     // Runs a cache/session command on one instance or every loaded instance; returns released units.
     std::size_t cache_control(const std::optional<std::string>& instance_id, const engine::SessionCommand& command);
     // Reclaims on-disk prefix blocks after all loaded instances pass a quiescence barrier.

@@ -439,7 +439,29 @@ void run(int bits,size_t page,const std::filesystem::path& directory,
     try {cache.blocks.clear();}
     catch(const std::system_error& error) {clear_blocked=error.code()==std::errc::device_or_resource_busy;}
     require(clear_blocked,"Prefix clear did not protect active SSD readers");
-    runtime.reset();runtime.restore_session(*restored,true);same(expected,append(prefix,3));
+    runtime.reset();runtime.restore_session(*restored,true);
+    {
+        tyloi::cuda::QsaTqCache peer(length,heads,kh,width,1,iw,32,f,
+            adaptive && adaptive->placement == "auto_ssd", adaptive ? adaptive->qsa_ram_bits : std::nullopt,
+            adaptive ? (directory/"peer-kv").string() : std::string{}, adaptive && adaptive->qsa_fixed_precision);
+        peer.restore_session(*restored,true);
+        const auto original=runtime.ram()->snapshot(prefix/4),shared=peer.ram()->snapshot(prefix/4);
+        std::size_t shared_bytes=0;
+        for(std::size_t id=0;id<shared->blocks.size();++id)if(original->blocks[id].image) {
+            const auto& image=shared->blocks[id].image;
+            require(image && image->shared_prefix_allocation && image->key==original->blocks[id].image->key &&
+                image->value==original->blocks[id].image->value,"Prefix restore duplicated resident encoded KV");
+            shared_bytes+=image->bytes();
+        }
+        require(shared_bytes>0,"Prefix restore did not reuse any resident encoded KV");
+        runtime.reset();
+        auto positions=::tyloi::cuda::arange(prefix,prefix+3,f.dtype(::tyloi::kInt64)).reshape({1,3});
+        const auto output=peer.forward(query.narrow(2,prefix,3),values.narrow(1,prefix,3),values.narrow(1,prefix,3),
+            iq.narrow(1,prefix,3),raw.narrow(1,prefix,3),positions,pool,false,
+            ::tyloi::cuda::zeros({1,3,heads,width},f)).to(::tyloi::kCPU).contiguous();
+        same(expected,output);
+    }
+    runtime.restore_session(*restored,true);same(expected,append(prefix,3));
     runtime.reset();runtime.restore_session(*std::get<qwen::MtpSnapshot>(imported.mtp->payload).layers[0].ram,true);same(expected,append(prefix,3));
     require(cache.metrics().writes==payloads.size()+1,"Prefix reuse wrote pages beyond the explicit replacement");
     auto truncated=std::make_shared<std::vector<uint8_t>>(*payloads.back());truncated->resize(truncated->size()-1);

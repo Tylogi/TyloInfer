@@ -18,7 +18,7 @@ endfunction()
 
 add_executable(tyloinfer-benchmark-validation-test benchmark_validation_test.cpp)
 target_include_directories(tyloinfer-benchmark-validation-test PRIVATE
-    ${TYLOINFER_REPOSITORY_ROOT}/bench
+    ${PROJECT_SOURCE_DIR}/bench
 )
 target_compile_features(tyloinfer-benchmark-validation-test PRIVATE cxx_std_17)
 add_test(NAME tyloinfer-benchmark-validation-test COMMAND tyloinfer-benchmark-validation-test)

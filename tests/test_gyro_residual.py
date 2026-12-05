@@ -6,10 +6,20 @@ import struct
 import numpy as np
 import pytest
 
-import _gyro_fit
+from tyloinfer import _gyro_fit
+from tyloinfer._gyro import reference as gyro_reference
 from tyloinfer.formats.gguf_residual import RowResidual
 from tyloinfer.formats.gyro import FORMATS, codebook, decode_row
 from tyloinfer.runtime.gguf_residual import OnlineResidual, fit_residual
+
+
+def test_codebook_shared_by_native_and_python_decoders():
+    payload = _gyro_fit.codebook()
+    assert isinstance(payload, bytes)
+    assert len(payload) == 8192
+    np.testing.assert_array_equal(gyro_reference.CODEBOOK_F16, np.frombuffer(payload, "<u2"))
+    np.testing.assert_array_equal(gyro_reference.CODEBOOK, codebook().astype(np.float32))
+    assert not codebook().flags.writeable
 
 
 def test_normative_codebook():

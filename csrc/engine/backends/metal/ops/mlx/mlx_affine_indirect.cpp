@@ -243,7 +243,7 @@ array MlxAffineIndirectWeight::routed_matmul(const array& input, const array& id
     std::optional<MlxExpertRouteTiles> owned;
     if (!plan) { owned = mlx_expert_route_tiles(ids, expert_count()); plan = &*owned; }
     if (auto result = MlxAffineStaged::project_indirect(*this, input, ids, shared, *plan)) return *result;
-    const bool nax = input.dtype() != float32 && !mlx_metal_nax_disabled() && mlx_apple_chip_starts_with("Apple M5");
+    const bool nax = input.dtype() != float32 && !mlx_metal_nax_disabled() && metal_supports_nax();
     const int tile_width = nax ? 128 : 32;
     return prefill_kernel(nax)({tables_[0], tables_[1], tables_[2], input, plan->order, plan->bounds, plan->tile_offsets, params},
         {shape}, {input.dtype()}, {((output_size() + tile_width - 1) / tile_width) * 128, plan->tiles, 1}, {128, 1, 1},

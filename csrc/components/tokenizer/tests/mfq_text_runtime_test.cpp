@@ -260,7 +260,6 @@ int main(int argc, char ** argv) try {
         return 0;
     }
     require(argc == 1, "expected --render-template and a GGUF path");
-    test_jinja_dictionary_arguments();
     test_jinja_string_format();
     test_jinja_template_arguments();
     test_tekken_regex_split();

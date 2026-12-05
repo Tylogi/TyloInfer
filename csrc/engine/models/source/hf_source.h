@@ -31,7 +31,6 @@ public:
     const TensorMetadata* find_tensor(
         std::string_view name) const noexcept override;
     TensorLayout tensor_layout() const noexcept override;
-    TensorReader tensor_reader(std::string_view name) const override;
     TensorBatchReader tensor_batch_reader(std::string_view name) const override;
     bool supports_parallel_tensor_reads() const noexcept override;
     std::optional<TensorFileRange> tensor_file_range_at(std::string_view name,

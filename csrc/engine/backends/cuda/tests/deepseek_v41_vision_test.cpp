@@ -139,10 +139,11 @@ void test() {
     auto& state=dynamic_cast<deepseek_v41::State&>(*target);
     state.reset(1);
     state.cache_pos=1;
-    state.shared->previous_pre=tb::ones({1,5,4},options);
     tyloi::engine::InferenceRequest request;
     tyloi::engine::InferenceOutput output(request,nullptr,{});
     for (int offset : {0,5}) {
+        // The vision-only fixture has no transformer layer to prepare mHC state.
+        state.shared->previous_pre=tb::ones({1,5,4},options);
         models::Input input;
         input.ids=tyloi::ops::reshape(tyloi::ops::tensor(
             std::span<const std::int64_t>{ids}.subspan(offset,5),execution.device),{1,5});

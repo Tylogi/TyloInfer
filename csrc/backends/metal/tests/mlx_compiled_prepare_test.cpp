@@ -26,7 +26,7 @@ int main() {
         const auto slice_source = reshape(sin(arange(48, float32)), {2, 3, 8});
         const auto sliced = slice(slice_source, {0, 0, 0}, {2, 3, 8}, {1, 1, 2});
         const auto sliced_outputs = function({sliced, broadcasted});
-        mfq::metal::MlxKernelPreparation preparation(128, 128);
+        tyloi::metal::MlxKernelPreparation preparation(128, 128);
         for (const auto& output : outputs) preparation.add(output);
         preparation.add(scattered);
         preparation.add(gathered);

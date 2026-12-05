@@ -27,13 +27,13 @@
 
 namespace {
 
-using mfq::metal::DeepseekV4Config;
-using mfq::metal::MlxDeepseekV4Attention;
-using mfq::metal::MlxDeepseekV4AttentionComponents;
-using mfq::metal::MlxDeepseekV4LayerState;
-using mfq::metal::MlxDeepseekV4PoolState;
-using mfq::metal::MlxLinear;
-using mfq::metal::deepseek_v4_image_visibility;
+using tyloi::metal::DeepseekV4Config;
+using tyloi::metal::MlxDeepseekV4Attention;
+using tyloi::metal::MlxDeepseekV4AttentionComponents;
+using tyloi::metal::MlxDeepseekV4LayerState;
+using tyloi::metal::MlxDeepseekV4PoolState;
+using tyloi::metal::MlxLinear;
+using tyloi::metal::deepseek_v4_image_visibility;
 using mlx::core::Shape;
 using mlx::core::array;
 
@@ -351,13 +351,13 @@ MlxDeepseekV4Attention attention(
     int ratio,
     int max_context) {
     auto base =
-        mfq::metal::mlx_yarn_tables(
+        tyloi::metal::mlx_yarn_tables(
             static_cast<int>(
                 config.qk_rope_head_dim),
             max_context,
             static_cast<float>(config.rope_theta));
     auto compressed =
-        mfq::metal::mlx_yarn_tables(
+        tyloi::metal::mlx_yarn_tables(
             static_cast<int>(
                 config.qk_rope_head_dim),
             max_context,
@@ -697,7 +697,7 @@ std::vector<float> local_attention_reference(
 
 void test_yarn_rope_and_rms() {
     auto tables =
-        mfq::metal::mlx_yarn_tables(
+        tyloi::metal::mlx_yarn_tables(
             4,
             3,
             100.0f);
@@ -733,12 +733,12 @@ void test_yarn_rope_and_rms() {
         {std::sin(angle0), std::sin(angle1)},
         Shape{1, 2});
     const auto rotated =
-        mfq::metal::mlx_rope_adjacent(
+        tyloi::metal::mlx_rope_adjacent(
             value,
             cos_pair,
             sin_pair);
     const auto restored =
-        mfq::metal::mlx_rope_adjacent(
+        tyloi::metal::mlx_rope_adjacent(
             rotated,
             cos_pair,
             sin_pair,
@@ -750,7 +750,7 @@ void test_yarn_rope_and_rms() {
         "adjacent inverse RoPE");
 
     const auto rms =
-        mfq::metal::deepseek_v4_unweighted_rms(
+        tyloi::metal::deepseek_v4_unweighted_rms(
             float_array(
                 {3.0f, 4.0f},
                 Shape{1, 2}),
@@ -764,14 +764,14 @@ void test_yarn_rope_and_rms() {
         1e-6f,
         "unweighted RMS");
 
-    mfq::metal::MlxYarnScaling scaled;
+    tyloi::metal::MlxYarnScaling scaled;
     scaled.enabled = true;
     scaled.factor = 2.0;
     scaled.beta_fast = 32.0;
     scaled.beta_slow = 1.0;
     scaled.original_max_position_embeddings = 64;
     auto scaled_tables =
-        mfq::metal::mlx_yarn_tables(
+        tyloi::metal::mlx_yarn_tables(
             64,
             4,
             10'000.0f,
@@ -823,11 +823,11 @@ void test_v41_fused_window_kv_matches_composition() {
 
     ::setenv("TYLOINFER_METAL_FUSED_KV_PREP", "0", 1);
     const auto reference = evaluated_float(
-        mfq::metal::mlx_weighted_rms_rope_mxfp8_sim(
+        tyloi::metal::mlx_weighted_rms_rope_mxfp8_sim(
             input, norm, 1.0e-6f, rotary, cosine, sine));
     ::setenv("TYLOINFER_METAL_FUSED_KV_PREP", "1", 1);
     const auto fused = evaluated_float(
-        mfq::metal::mlx_weighted_rms_rope_mxfp8_sim(
+        tyloi::metal::mlx_weighted_rms_rope_mxfp8_sim(
             input, norm, 1.0e-6f, rotary, cosine, sine));
     ::unsetenv("TYLOINFER_METAL_FUSED_KV_PREP");
     require_close(
@@ -848,7 +848,7 @@ void test_weighted_rms() {
             auto source = astype(input, float32);
             auto expected = astype(source * rsqrt(mean(source * source, -1, true) + 1e-6f)
                 * astype(weight, float32), dtype);
-            auto actual = mfq::metal::mlx_weighted_rms(input, weight, 1e-6f);
+            auto actual = tyloi::metal::mlx_weighted_rms(input, weight, 1e-6f);
             require_close(evaluated_float(actual), evaluated_float(expected), 0.f,
                 std::string("weighted RMS strided inputs and native norm precision; dtype=")
                 + (dtype == float16 ? "f16" : dtype == bfloat16 ? "bf16" : "f32")
@@ -857,7 +857,7 @@ void test_weighted_rms() {
                 + ", rows=" + std::to_string(rows) + ", row_gap=" + std::to_string(row_gap));
         }
     bool rejected = false;
-    try { mfq::metal::mlx_weighted_rms(ones({1, 513}, float16), ones({512}, float32), 1e-6f); }
+    try { tyloi::metal::mlx_weighted_rms(ones({1, 513}, float16), ones({512}, float32), 1e-6f); }
     catch (const std::invalid_argument&) { rejected = true; }
     if (!rejected) throw std::runtime_error("weighted RMS accepts mismatched norm width");
 }
@@ -876,12 +876,12 @@ void test_weighted_rms_kv_preparation() {
             const auto source = astype(input, float32);
             const auto normalized = astype(source * rsqrt(mean(source * source, -1, true) + 1e-6f)
                 * astype(weight, float32), dtype);
-            const auto fused_norm = mfq::metal::mlx_weighted_rms(input, weight, 1e-6f);
+            const auto fused_norm = tyloi::metal::mlx_weighted_rms(input, weight, 1e-6f);
             require_close(evaluated_float(fused_norm), evaluated_float(normalized),
                 0.f, "weighted RMS original reduction order");
-            const auto expected = mfq::metal::mlx_mxfp8_sim(mfq::metal::mlx_rope_adjacent(
+            const auto expected = tyloi::metal::mlx_mxfp8_sim(tyloi::metal::mlx_rope_adjacent(
                 normalized, rotary, cosine, sine));
-            const auto actual = mfq::metal::mlx_weighted_rms_rope_mxfp8_sim(
+            const auto actual = tyloi::metal::mlx_weighted_rms_rope_mxfp8_sim(
                 input, weight, 1e-6f, rotary, cosine, sine);
             const auto delta = astype(actual, float32) - astype(expected, float32);
             const auto relative_rms = sqrt(mean(delta * delta) /
@@ -893,7 +893,7 @@ void test_weighted_rms_kv_preparation() {
 }
 
 void test_v41_ced_encoder_source_and_replay() {
-    using namespace mfq::metal;
+    using namespace tyloi::metal;
     DeepseekV41Config config;
     config.vocab = 8;
     config.hidden = 4;
@@ -1037,7 +1037,7 @@ void test_v41_ced_encoder_source_and_replay() {
 }
 
 void test_v41_attention_snapshot_is_detached() {
-    using mfq::metal::MlxDeepseekV41AttentionState;
+    using tyloi::metal::MlxDeepseekV41AttentionState;
     MlxDeepseekV41AttentionState state;
     state.local_kv = mlx::core::ones(
         Shape{1, 8, 16}, mlx::core::float16);
@@ -1109,7 +1109,7 @@ void test_v41_attention_snapshot_is_detached() {
 
 void test_csa2_packed_execution() {
     using namespace mlx::core;
-    using namespace mfq::metal;
+    using namespace tyloi::metal;
     const auto values = [](Shape shape) {
         std::size_t count = 1;
         for (int size : shape) count *= size;
@@ -1282,7 +1282,7 @@ void test_pool_and_ratio_schedule() {
         1,
         8);
     auto tables =
-        mfq::metal::mlx_yarn_tables(
+        tyloi::metal::mlx_yarn_tables(
             64,
             8,
             160'000.0f);
@@ -1776,7 +1776,7 @@ void test_container_load_and_rejections() {
         "mfq-dsv4-attention-test.mfq";
     write_attention_container(path, config);
     try {
-        const mfq::metal::MfqContainer model(path);
+        const tyloi::metal::MfqContainer model(path);
         auto loaded = MlxDeepseekV4Attention::load(
             model,
             config,

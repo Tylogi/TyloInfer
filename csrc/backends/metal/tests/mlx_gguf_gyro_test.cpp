@@ -16,7 +16,7 @@
 #include <unistd.h>
 
 namespace {
-using namespace mfq::metal;
+using namespace tyloi::metal;
 using namespace mlx::core;
 
 void require(bool value, const char* message) { if (!value) throw std::runtime_error(message); }
@@ -45,7 +45,7 @@ std::vector<float> inverse_rows(std::vector<float> values, int width) {
 
 int main() {
     using namespace mlx::core;
-    using namespace mfq::metal;
+    using namespace tyloi::metal;
     const auto path = std::filesystem::temp_directory_path() /
         ("tinfer-gyro-rotation-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".gguf");
     const auto identity_path = std::filesystem::path(path.string() + ".identity.gguf");

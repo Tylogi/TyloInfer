@@ -540,6 +540,7 @@ static __global__ void quantize_mmq_q8_1(
                                  as_float(packed.y), as_float(packed.y >> 16));
             }
         } else {
+            const auto* x4 = reinterpret_cast<const float4*>(x);
             xi = x4[(base_idx+i00)/4];
         }
     }

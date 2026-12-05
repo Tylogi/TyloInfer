@@ -251,6 +251,10 @@ void Budget::reserve_growth(std::span<const std::pair<Device, std::size_t>> grow
     }
 }
 
+std::size_t Budget::reclaim_host_pinning(std::size_t bytes) {
+    return weights_.reclaim_host_pinning(bytes);
+}
+
 void Budget::reserve_host_pinning(Device device, std::size_t bytes) {
     if (!bytes) return;
     require_device(device);

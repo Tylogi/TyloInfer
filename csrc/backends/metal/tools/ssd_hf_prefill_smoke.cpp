@@ -1,5 +1,5 @@
 #include "mlx_deepseek_v4_causal_lm.h"
-#include "mlx_eval_timing.h"
+#include "engine/backends/metal/native/profile.h"
 #include "mfq_container.h"
 
 #include <mlx/mlx.h>
@@ -48,9 +48,9 @@ int main(int argc, char** argv) {
                 static_cast<std::int32_t>((index * 17 + 3) % 129280);
         }
         const bool profile_components =
-            tyloi::metal::detail::component_profile_requested();
-        tyloi::metal::detail::ComponentProfile component_profile;
-        tyloi::metal::detail::ScopedComponentProfile component_scope(
+            tyloi::metal::component_profile_requested();
+        tyloi::profiling::Components component_profile;
+        tyloi::profiling::ProfileScope component_scope(
             profile_components ? &component_profile : nullptr);
         const auto started = std::chrono::steady_clock::now();
         auto logits = model.prefill(

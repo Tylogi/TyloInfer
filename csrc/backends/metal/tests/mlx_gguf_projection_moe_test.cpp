@@ -25,7 +25,7 @@
 
 namespace {
 using namespace mlx::core;
-using namespace mfq::metal;
+using namespace tyloi::metal;
 using Clock = std::chrono::steady_clock;
 
 void compare(const array& actual, const array& expected, const std::string& label) {

@@ -1,6 +1,7 @@
 #include "engine/state/session/prefix_cache.h"
 #include "engine/state/session/paged.h"
 #include "engine/weights/encoding/readers/window.h"
+#include "engine/io/path.h"
 
 #include <algorithm>
 #include <array>
@@ -392,6 +393,47 @@ void run_benchmark() {
     std::filesystem::remove_all(root);
 }
 
+void check_failed_spill_retry() {
+    using namespace tyloi::cache;
+    const auto root = temporary_directory();
+    PrefixBlockStoreConfig config{root, "failed-spill-retry", 4, 4096, 4096, 8};
+    config.spill_hot_on_eviction = true;
+    config.min_disk_free_bytes = 0;
+    const std::vector<std::int64_t> tokens{11, 12, 13, 14};
+    BlockHash block{};
+    {
+        PagedPrefixCache cache(config);
+        block = cache.block_hash({}, tokens.data(), tokens.size());
+        const auto blocked_parent = root / block_hash_hex(cache.compatibility_hash()) /
+            block_hash_hex(block).substr(0, 2);
+        std::ofstream blocker(blocked_parent, std::ios::binary);
+        blocker << "block parent creation";
+        blocker.close();
+        cache.store({}, tokens.data(), tokens.size(), payload({7, 8, 9}));
+        require(cache.metrics().deferred_writes == 1, "dirty RAM checkpoint was not exposed");
+        require(cache.blocks.set_hot_limit(0) == 0, "failed spill claimed released checkpoint bytes");
+        auto stats = cache.metrics();
+        require(stats.failed_writes == 1 && stats.pending_writes == 0 &&
+            stats.deferred_writes == 1 && stats.dirty_bytes == 3 && stats.hot_bytes == 3,
+            "failed spill discarded its only checkpoint copy");
+        const auto retained = cache.blocks.load(block);
+        require(retained && *retained == std::vector<std::uint8_t>({7, 8, 9}),
+            "failed spill was not recoverable from RAM");
+        std::filesystem::remove(blocked_parent);
+        require(cache.blocks.set_hot_limit(0) == 3, "explicit spill retry did not release saved bytes");
+        stats = cache.metrics();
+        require(stats.disk_blocks == 1 && stats.deferred_writes == 0 && stats.dirty_bytes == 0,
+            "spill retry did not durably publish the checkpoint");
+    }
+    {
+        PagedPrefixCache restarted(config);
+        const auto loaded = restarted.blocks.load(block);
+        require(loaded && *loaded == std::vector<std::uint8_t>({7, 8, 9}),
+            "retried checkpoint did not survive restart");
+    }
+    std::filesystem::remove_all(root);
+    std::cout << "failed_spill_retry PASS retained_on_failure=1 retry=1 restart=1\n";
+}
 } // namespace
 
 int main() try {
@@ -400,6 +442,7 @@ int main() try {
     check_sidecar_publication();
     check_ancestry_eviction();
     check_deferred_replacement();
+    check_failed_spill_retry();
     const auto inspect_root = temporary_directory();
     require(block_hash_hex(sha256(""))=="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
         "SHA-256 empty known-answer mismatch");
@@ -1487,6 +1530,31 @@ int main() try {
     if (const auto* enabled = std::getenv("TYLOINFER_PREFIX_CACHE_BENCHMARK");
         enabled != nullptr && enabled[0] == '1') {
         run_benchmark();
+    }
+    {
+        auto directory=temporary_directory();
+        auto long_directory=directory;
+        while(long_directory.native().size()<320)long_directory/="cache-segment";
+        tyloi::cache::PrefixBlockStoreConfig cfg;cfg.cache_dir=long_directory;
+        cfg.compatibility_key="long-path";cfg.block_size_tokens=4;cfg.min_disk_free_bytes=0;
+        tyloi::cache::BlockHash hash;
+        const std::vector<std::uint8_t> payload{1,3,5,7};
+        const std::int64_t tokens[]{11,12,13,14};
+        {
+            tyloi::cache::PagedPrefixCache cache(cfg);
+            hash=cache.store({},tokens,4,std::make_shared<std::vector<std::uint8_t>>(payload));cache.blocks.flush();
+            require(cache.metrics().failed_writes==0 && cache.metrics().disk_blocks==1,
+                "long cache path prevented durable prefix writes");
+        }
+        {
+            tyloi::cache::PagedPrefixCache cache(cfg);
+            const auto loaded=cache.blocks.load(hash);
+            require(loaded && *loaded==payload,"long cache path could not be restored after restart");
+            const auto lease=cache.blocks.borrow(hash);
+            require(lease && lease->read_range(1,2)==std::vector<std::uint8_t>({3,5}),
+                "long cache path could not supply a borrowed KV range");
+        }
+        std::filesystem::remove_all(tyloi::native_path(directory));
     }
     std::cout << "MFQ paged prefix cache tests passed\n";
     return 0;

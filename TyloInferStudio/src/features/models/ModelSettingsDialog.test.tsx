@@ -16,7 +16,7 @@ it('allows live residency changes while keeping KV configuration for the next lo
     modelSettingsTriggerRef: { current: null }, setSettingsModel: vi.fn(),
   } as unknown as ReturnType<typeof useModelCatalog>;
   render(<ModelSettingsDialog catalog={catalog} />);
-  expect(screen.getByText(/Set the next-load context size/)).toBeInTheDocument();
+  expect(screen.getByText(/native server cannot change context or KV/)).toBeInTheDocument();
   fireEvent.click(screen.getByRole('tab', { name: 'Residency and device' }));
   expect(screen.getByText(/Applies immediately to this running instance/)).toBeInTheDocument();
   expect(screen.getByRole('switch', { name: 'Pin in memory' })).toBeEnabled();

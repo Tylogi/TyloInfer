@@ -14,8 +14,9 @@
 #include "mlx_weight_residency.h"
 #include "mlx_indirect_weight_residency.h"
 #include "mlx_kernel_prepare.h"
-#include "mlx_eval_timing.h"
-#include "mlx_platform.h"
+#include "engine/backends/metal/native/profile.h"
+#include "engine/backends/metal/native/device.h"
+#include "engine/backends/metal/native/env.h"
 #include "mfq_tq_embedded.h"
 #include "qwen4_ops.h"
 
@@ -41,7 +42,7 @@
 #include <stdexcept>
 
 using namespace mlx::core;
-using namespace mfq::metal;
+using namespace tyloi::metal;
 
 static void check(const array& actual, const array& expected, float tolerance,
         const std::source_location location = std::source_location::current()) {
@@ -201,7 +202,7 @@ static MlxTqWeight pooled_weight(const std::vector<std::uint8_t>& blob, int widt
 static void check_ffn_column_inputs();
 
 static void check_shared_pair_prefill() {
-    const bool nax = !mlx_metal_nax_disabled() && mlx_apple_chip_starts_with("Apple M5");
+    const bool nax = !mlx_metal_nax_disabled() && metal_supports_nax();
     constexpr int tokens = 257, routes = 2, experts = 7, width = 1025, outputs = 129;
     std::vector<int> selected;
     for (int expert = 0, count = 257; expert < 6; ++expert, count /= 2)
@@ -231,9 +232,9 @@ y[index] = half(gate * up);
             const auto input = reshape(astype(sin(arange(tokens * (shared_input ? 1 : routes) * width, float32))
                 * .1f, float16), shared_input ? Shape{tokens, width} : Shape{tokens, routes, width});
             for (const auto [limit, gelu] : {std::pair{0.f, false}, {.125f, false}, {.125f, true}}) {
-                detail::ComponentProfile profile;
+                tyloi::profiling::Components profile;
                 auto actual = [&] {
-                    detail::ScopedComponentProfile scope(&profile);
+                    tyloi::profiling::ProfileScope scope(&profile);
                     return gate.swiglu(up, input, ids, limit, gelu);
                 }();
                 if (!std::any_of(profile.timings().begin(), profile.timings().end(), [&](const auto& item) {
@@ -249,7 +250,7 @@ y[index] = half(gate * up);
 }
 
 static void check_shared_dense_prefill() {
-    if (mlx_metal_nax_disabled() || !mlx_apple_chip_starts_with("Apple M5")) return;
+    if (mlx_metal_nax_disabled() || !metal_supports_nax()) return;
     constexpr int width = 4097, outputs = 16385;
     const auto blob = random_blob(outputs, width, 3841, 512, true);
     const auto first = MlxTqWeight::from_blob(blob, width), pooled = pooled_weight(blob, width, 1);
@@ -665,9 +666,9 @@ static void check_ffn_column_inputs() {
                     auto ids = reshape(arange(first, first + routes, int32), {1, routes});
                     auto shared = cos(x);
                     const auto expected = bank.routed_ffn(x, ids, factors, .05f);
-                    detail::ComponentProfile profile;
+                    tyloi::profiling::Components profile;
                     {
-                        detail::ScopedComponentProfile scope(&profile);
+                        tyloi::profiling::ProfileScope scope(&profile);
                         check(cache.apply_ffn(0, x, ids, factors, .05f, false, &shared), expected, 0.f);
                     }
                     for (const auto* prefix : {"tq.dispatch.column_pair_down_inputs.", "tq.dispatch.prepared_column_inputs."})
@@ -978,7 +979,7 @@ static void check_dense_dispatch() {
             auto expected = matmul(astype(input, float32), transpose(reference));
             check(op.matmul(input), expected, dtype == bfloat16 ? .004f : .001f);
             if (dtype == float16 && tokens == 6 && outputs == 2561
-                && !mlx_metal_nax_disabled() && mlx_apple_chip_starts_with("Apple M5")) {
+                && !mlx_metal_nax_disabled() && metal_supports_nax()) {
                 const auto expanded = concatenate({input, zeros({1, width}, dtype)}, 0);
                 check(op.matmul(input), slice(op.matmul(expanded), {0, 0}, {tokens, outputs}), .001f);
             }
@@ -1285,7 +1286,7 @@ static void check_compact_repeated_routes() {
             }
         }
     }
-    const bool hardware_nax = !mlx_metal_nax_disabled() && mlx_apple_chip_starts_with("Apple M5");
+    const bool hardware_nax = !mlx_metal_nax_disabled() && metal_supports_nax();
     for (const auto geometry : {std::array{1024, 512, 2, 16}, std::array{1024, 1024, 7, 16},
             std::array{1024, 1024, 8, 8}, std::array{1024, 2048, 1, 8}}) {
         const int k = geometry[0], n = geometry[1], selected_routes = geometry[2];
@@ -1297,9 +1298,9 @@ static void check_compact_repeated_routes() {
             const auto ids = array(selected.begin(), {tokens, selected_routes}, int32);
             const auto plan = make_tq_reuse_plan(selected, tokens, selected_routes, selected_routes);
             if (!plan) throw std::runtime_error("TQ NAX dispatch fixture has no reuse plan");
-            detail::ComponentProfile profile;
+            tyloi::profiling::Components profile;
             {
-                detail::ScopedComponentProfile scope(&profile);
+                tyloi::profiling::ProfileScope scope(&profile);
                 (void)gate.swiglu(up, zeros({tokens, k}, float16), ids, 0.f, false, &*plan);
             }
             const std::string marker = hardware_nax && tokens >= geometry[3]
@@ -1336,9 +1337,9 @@ static void check_singleton_reuse_columns() {
             shared ? Shape{tokens, width} : Shape{tokens, routes, width});
         const auto weights = full({tokens, routes}, 1.f / routes, float32);
         const auto reference = bank.routed_ffn(input, ids, weights, .01f);
-        detail::ComponentProfile profile;
+        tyloi::profiling::Components profile;
         auto actual = [&] {
-            detail::ScopedComponentProfile scope(&profile);
+            tyloi::profiling::ProfileScope scope(&profile);
             return bank.routed_ffn(input, ids, weights, .01f, false, &*plan);
         }();
         for (const auto& marker : {"tq.dispatch.routed_pair_reuse_column.", "tq.dispatch.routed_reuse_column."})

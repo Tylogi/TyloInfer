@@ -27,4 +27,16 @@ int main() {
     assert(std::abs(speculative.decode_tps - 60.0) < 1e-12);
     assert(speculative.decode_ms == single.decode_ms);
     assert(speculative.ttft_ms == single.ttft_ms);
+
+    metrics.cached_tokens = 3840;
+    const auto cached = tyloi::protocol::request_metric_values(result, metrics);
+    assert(cached.cached_tokens == 3840);
+    const auto usage = tyloi::protocol::usage_json(4096, result.completion_tokens, cached.cached_tokens);
+    assert(usage.at("prompt_tokens") == 4096);
+    assert(usage.at("prompt_tokens_details").at("cached_tokens") == 3840);
+    assert(usage.at("total_tokens") == 4102);
+    const auto cold = tyloi::protocol::usage_json(4096, result.completion_tokens);
+    assert(cold.at("prompt_tokens_details").at("cached_tokens") == 0);
+    const auto clamped = tyloi::protocol::usage_json(128, 1, 256);
+    assert(clamped.at("prompt_tokens_details").at("cached_tokens") == 128);
 }

@@ -11,6 +11,8 @@ export interface NativeRuntimeInstance {
   max_requests: number;
   active_requests: number;
   decisions_available?: boolean;
+  dflash2_draft?: string | null;
+  dflash2_enabled?: boolean;
   capabilities: ModelCapabilities;
   policy: { pin: boolean; idle_ttl_seconds: number | null };
   metrics_age_ms: number;
@@ -31,6 +33,8 @@ export function adaptNativeInstance(instance: NativeRuntimeInstance): RuntimeIns
     context_size: instance.context_size,
     max_requests: instance.max_requests,
     decisions_available: instance.decisions_available,
+    dflash2_draft: instance.dflash2_draft,
+    dflash2_enabled: instance.dflash2_enabled,
     capabilities: instance.capabilities,
     pinned: instance.policy.pin,
     idle_ttl_seconds: instance.policy.idle_ttl_seconds,

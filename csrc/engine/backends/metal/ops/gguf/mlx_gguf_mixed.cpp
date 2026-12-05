@@ -212,7 +212,7 @@ bool gather_prefill(int input, int output, int experts, std::size_t routes, cons
 
 bool simd_prefill(int input, int output, int experts, std::size_t routes) {
     return routes >= std::size_t(experts) * (output > input ? 32 : 16) &&
-        (mlx_metal_nax_disabled() || !mlx_apple_chip_starts_with("Apple M5"));
+        (mlx_metal_nax_disabled() || !metal_supports_nax());
 }
 
 array gather_prefill_input(const array& input, int experts, int routes, bool shared, const MlxGgufRoutePlan& plan) {
@@ -556,7 +556,7 @@ array MlxGgufWeight::mixed_matmul(const array& input, const array& ids, bool sha
             {shape}, {input.dtype()}, {((n + 31) / 32) * 128, plan->tiles, (plan->tile_rows + 15) / 16}, {128, 1, 1},
             {{"MASK", mixed_mask_}, {"T", input.dtype()}, {"SHARED", shared_input}, {"BM", plan->tile_rows}}, 0.f, false, {}).front();
     }
-    if (tokens > 8 && !mlx_metal_nax_disabled() && mlx_apple_chip_starts_with("Apple M5")) {
+    if (tokens > 8 && !mlx_metal_nax_disabled() && metal_supports_nax()) {
         std::optional<MlxGgufRoutePlan> owned;
         if (!plan) { owned = gguf_route_plan(ids, expert_count(), true); plan = &*owned; }
         if (!gather_prefill(input_size(), n, expert_count(), ids.size(), *plan))
@@ -581,7 +581,7 @@ array MlxGgufWeight::mixed_swiglu(const MlxGgufWeight& up, const array& input, c
     if (ids.shape(0) > 8) {
         std::optional<MlxGgufRoutePlan> owned;
         std::optional<array> gathered;
-        const bool nax = !mlx_metal_nax_disabled() && mlx_apple_chip_starts_with("Apple M5");
+        const bool nax = !mlx_metal_nax_disabled() && metal_supports_nax();
         if (nax || simd_prefill(input_size(), output_size(), expert_count(), ids.size())) {
             if (!plan) { owned = gguf_route_plan(ids, expert_count(), true); plan = &*owned; }
             if (nax && gather_prefill(input_size(), output_size(), expert_count(), ids.size(), *plan))

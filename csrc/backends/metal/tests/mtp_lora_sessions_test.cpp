@@ -1,5 +1,5 @@
 #include "mtp_lora_sessions.h"
-#include "mfq_paged_prefix_cache.h"
+#include "engine/state/session/prefix_cache.h"
 
 #include <chrono>
 #include <condition_variable>
@@ -12,11 +12,11 @@
 
 namespace {
 void require(bool value, const char* message) { if (!value) throw std::runtime_error(message); }
-double metric(const mfq::metal::MtpLoraSessions& sessions, const char* name) {
+double metric(const tyloi::metal::MtpLoraSessions& sessions, const char* name) {
     for (const auto& [key, value] : sessions.metrics()) if (key == name) return value;
     throw std::runtime_error("missing LoRA metric");
 }
-void wait(const mfq::metal::MtpLoraSessions& sessions) {
+void wait(const tyloi::metal::MtpLoraSessions& sessions) {
     const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     while (metric(sessions, "mtp_ttt_completed") < metric(sessions, "mtp_ttt_submitted")) {
         if (std::chrono::steady_clock::now() >= limit) throw std::runtime_error("LoRA worker timeout");
@@ -33,7 +33,7 @@ template <typename Predicate> void until(Predicate predicate) {
 }
 
 int main() {
-    using namespace mfq::metal;
+    using namespace tyloi::metal;
     char temporary[] = "/tmp/mfq-mtp-lora-test-XXXXXX";
     if (!mkdtemp(temporary)) return 1;
     const std::filesystem::path root(temporary);

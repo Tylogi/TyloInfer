@@ -469,10 +469,6 @@ add_library(mfq-metal-runtime STATIC
     ${PROJECT_SOURCE_DIR}/backends/metal/storage/gguf/mlx_gguf_expert_cache_load.cpp
     ${PROJECT_SOURCE_DIR}/backends/metal/storage/mlx/mlx_affine_rows.cpp
     ${PROJECT_SOURCE_DIR}/backends/metal/storage/mlx/mlx_affine_expert_cache_load.cpp
-    ${PROJECT_SOURCE_DIR}/backends/metal/runtime/mlx_engine.cpp
-    ${PROJECT_SOURCE_DIR}/backends/metal/runtime/mlx_generation_job.cpp
-    ${PROJECT_SOURCE_DIR}/backends/metal/runtime/mlx_server_components.cpp
-    ${PROJECT_SOURCE_DIR}/backends/metal/runtime/mlx_dflash2_serving.cpp
     ${TYLOINFER_METAL_ROOT}/ops/common/mlx_hyper_connection.cpp
     ${PROJECT_SOURCE_DIR}/backends/metal/models/inkling2/mlx_inkling2.cpp
     ${PROJECT_SOURCE_DIR}/backends/metal/models/hy4/mlx_hy4.cpp
@@ -691,21 +687,11 @@ if(BUILD_TESTING)
         COMMAND ${CMAKE_COMMAND} -E env TYLOINFER_METAL_DISABLE_NAX=1 $<TARGET_FILE:mfq-metal-tq-test> --gated-residual)
     add_test(NAME tyloinfer-metal-tq-compact-reuse-test COMMAND mfq-metal-tq-test --compact-reuse)
 endif()
-
-
-add_executable(mfq-metal-engine-test ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_engine_test.cpp)
-target_link_libraries(mfq-metal-engine-test PRIVATE mfq-metal-engine)
-target_compile_features(mfq-metal-engine-test PRIVATE cxx_std_20)
-add_test(NAME mfq-metal-engine-test COMMAND mfq-metal-engine-test)
-
 add_executable(mfq-qsa-kv-offload-test ${PROJECT_SOURCE_DIR}/backends/metal/tests/qsa_kv_offload_test.cpp ${PROJECT_SOURCE_DIR}/backends/metal/runtime/mlx_paged_session_codec.cpp)
 target_link_libraries(mfq-qsa-kv-offload-test PRIVATE mfq-metal-runtime)
 target_compile_features(mfq-qsa-kv-offload-test PRIVATE cxx_std_20)
 add_test(NAME mfq-qsa-kv-offload-test COMMAND mfq-qsa-kv-offload-test)
 
-add_executable(mfq-decode-metal
-    ${PROJECT_SOURCE_DIR}/backends/metal/apps/mfq_decode_mlx.cpp
-)
 if(TARGET mfq-transport)
     add_executable(tyloi-engine
         ${PROJECT_SOURCE_DIR}/apps/runtime_main.cpp
@@ -723,19 +709,8 @@ if(TARGET mfq-transport)
         BUILD_WITH_INSTALL_RPATH ON
         INSTALL_RPATH "@executable_path/lib")
 endif()
-add_dependencies(mfq-decode-metal mfq-avfoundation-video)
-target_link_libraries(mfq-decode-metal PRIVATE
-    mfq-metal-runtime
-    mfq-mlx
-)
-target_include_directories(mfq-decode-metal PRIVATE ${TYLOINFER_METAL_INCLUDE_DIRS})
-target_compile_features(mfq-decode-metal PRIVATE cxx_std_20)
-target_link_options(mfq-decode-metal PRIVATE -Wl,-dead_strip)
 
 if(TARGET mfq-paged-prefix-cache)
-    target_sources(mfq-decode-metal PRIVATE
-        ${PROJECT_SOURCE_DIR}/backends/metal/runtime/mlx_paged_session_codec.cpp
-    )
 
     add_executable(mfq-metal-paged-session-codec-test
         ${PROJECT_SOURCE_DIR}/backends/metal/runtime/mlx_paged_session_codec.cpp
@@ -753,11 +728,6 @@ if(TARGET mfq-paged-prefix-cache)
     )
 endif()
 
-set_target_properties(mfq-decode-metal PROPERTIES
-    BUILD_RPATH "@executable_path/lib"
-    BUILD_WITH_INSTALL_RPATH ON
-    INSTALL_RPATH "@executable_path/lib"
-)
 
 # Native executables live in this binary directory and use the same
 # relocatable MLX runtime bundle. A single dependency target prevents parallel
@@ -793,7 +763,6 @@ if(TYLOINFER_BUILD_PRECOMPILED_METAL)
         DEPENDS mfq-metal-source-export "${CMAKE_CURRENT_LIST_DIR}/compile_metal_libraries.py"
         VERBATIM)
     add_custom_target(mfq-metal-precompiled DEPENDS "${_TYLOINFER_AOT_ROOT}/manifest.json")
-    add_dependencies(mfq-decode-metal mfq-metal-precompiled)
     if(TARGET tyloi-engine)
         add_dependencies(tyloi-engine mfq-metal-precompiled)
     endif()
@@ -821,12 +790,6 @@ add_custom_command(
     COMMENT "Building the shared native Metal runtime bundle"
 )
 
-if(TARGET mfq-runtime-communication)
-    target_link_libraries(mfq-decode-metal PRIVATE mfq-metal-engine mfq-runtime-communication)
-    target_compile_definitions(
-        mfq-decode-metal PRIVATE TYLOINFER_METAL_RUNTIME_COMMUNICATION=1)
-
-endif()
 
 add_custom_command(
     OUTPUT "${_TYLOINFER_METAL_RUNTIME_BUNDLE_STAMP}"
@@ -836,9 +799,9 @@ add_custom_command(
 )
 add_custom_target(mfq-metal-runtime-bundle
     DEPENDS "${_TYLOINFER_METAL_RUNTIME_BUNDLE_STAMP}")
-add_dependencies(mfq-decode-metal mfq-metal-runtime-bundle)
 if(TARGET tyloi-engine)
     add_dependencies(tyloi-engine mfq-metal-runtime-bundle)
+    add_dependencies(tyloi-engine mfq-avfoundation-video)
 endif()
 
 add_executable(tyloinfer-d1-native
@@ -859,7 +822,9 @@ set_target_properties(tyloinfer-d1-native PROPERTIES
     INSTALL_RPATH "@executable_path/lib"
 )
 add_dependencies(tyloinfer-d1-native mfq-metal-runtime-bundle)
-add_dependencies(mfq-decode-metal tyloinfer-d1-native)
+if(TARGET tyloi-engine)
+    add_dependencies(tyloi-engine tyloinfer-d1-native)
+endif()
 
 add_executable(tyloinfer-metal-native-projection-test ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_mx_test.cpp)
 target_link_libraries(tyloinfer-metal-native-projection-test PRIVATE mfq-metal-runtime)
@@ -911,7 +876,7 @@ target_link_libraries(mfq-metal-dense-smallm-benchmark PRIVATE
     mfq-metal-runtime
 )
 target_include_directories(mfq-metal-dense-smallm-benchmark PRIVATE
-    ${TYLOINFER_REPOSITORY_ROOT}/bench
+    ${PROJECT_SOURCE_DIR}/bench
 )
 set_target_properties(mfq-metal-dense-smallm-benchmark PROPERTIES
     BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib"
@@ -1203,10 +1168,6 @@ add_test(
     COMMAND mfq-metal-qwen4-config-test
 )
 
-add_executable(mfq-metal-qwen4-batching-test ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_qwen4_batching_test.cpp)
-target_link_libraries(mfq-metal-qwen4-batching-test PRIVATE mfq-metal-runtime mfq-engine)
-target_compile_features(mfq-metal-qwen4-batching-test PRIVATE cxx_std_20)
-set_target_properties(mfq-metal-qwen4-batching-test PROPERTIES BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib")
 
 add_executable(mfq-metal-sparse-attention-test
     ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_sparse_attention_test.cpp

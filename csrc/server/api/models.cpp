@@ -329,6 +329,7 @@ void models_load(const Services& services, const httplib::Request& request, http
         if (draft.id != id || draft.asset_kind != "dflash2" || !draft.complete)
             throw ApiError(400, "invalid_request", "a registered block draft artifact ID is required");
         options.dflash2_draft = draft.path;
+        options.dflash2_name = draft.name;
     }
     const auto policy_body = body.value("policy", json::object());
     fields(policy_body, {"pin", "idle_ttl_seconds"});

@@ -2,7 +2,8 @@
 #include "mlx_affine.h"
 #include "mlx_affine_indirect.h"
 #include "mlx_moe_ops.h"
-#include "mlx_platform.h"
+#include "engine/backends/metal/native/device.h"
+#include "engine/backends/metal/native/env.h"
 #include "mlx_weight_residency.h"
 #include "../kernels/mlx/mlx_affine_decode.h"
 #include "mfq_container.h"
@@ -17,7 +18,7 @@
 #include <unistd.h>
 
 namespace {
-using namespace mfq::metal;
+using namespace tyloi::metal;
 using namespace mlx::core;
 void require(bool value, const char* message) { if (!value) throw std::runtime_error(message); }
 void compare(const array& actual, const array& expected) {
@@ -85,7 +86,7 @@ void vector_projections() {
 }
 
 void route_plan_reuse() {
-    if (mlx_metal_nax_disabled() || !mlx_apple_chip_starts_with("Apple M5")) return;
+    if (mlx_metal_nax_disabled() || !metal_supports_nax()) return;
     std::vector<MlxAffineWeight> direct;
     std::vector<MlxAffineIndirectWeight> indirect;
     for (int projection = 0; projection < 3; ++projection) {

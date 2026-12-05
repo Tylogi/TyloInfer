@@ -664,13 +664,6 @@ RequestInput parse_input(
 }
 
 
-json usage_json(size_t prompt_tokens, int32_t completion_tokens) {
-    return {
-        {"prompt_tokens", prompt_tokens},
-        {"completion_tokens", completion_tokens},
-        {"total_tokens", prompt_tokens + static_cast<size_t>(completion_tokens)},
-    };
-}
 
 static json chat_tool_calls_json(
     const std::vector<common_chat_tool_call> & tool_calls);

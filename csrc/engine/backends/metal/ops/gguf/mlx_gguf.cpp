@@ -734,7 +734,7 @@ gguf_matmul<8, BM, bfloat, bfloat>(packed, x, y, params[0], params[1], params[3]
 }
 
 bool use_nax() {
-    return !mlx_metal_nax_disabled() && mlx_apple_chip_starts_with("Apple M5");
+    return !mlx_metal_nax_disabled() && metal_supports_nax();
 }
 int checked_int(std::size_t value) {
     if (value > INT_MAX) throw std::overflow_error("GGUF tensor dimension exceeds runtime limits");

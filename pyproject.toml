@@ -94,10 +94,6 @@ license-files = ["LICENSE", "NOTICE", "LICENSES/*.txt"]
 [tool.setuptools.dynamic]
 version = { attr = "tyloinfer._version.__version__" }
 
-[tool.setuptools.packages.find]
-where = ["."]
-include = ["tyloinfer*"]
-
 [tool.setuptools.package-data]
 "tyloinfer.server" = [
     "state/*.sql",

@@ -192,7 +192,7 @@ void test_greedy() {
             logits.data() + row * 4,
             4));
     }
-    auto output = mfq::metal::sample_greedy(input);
+    auto output = tyloi::metal::sample_greedy(input);
     require(
         output.shape() == Shape({2, 2}),
         "greedy did not preserve the logits prefix shape");
@@ -202,7 +202,7 @@ void test_greedy() {
         "greedy f32");
 
     require_ids(
-        mfq::metal::sample_greedy(
+        tyloi::metal::sample_greedy(
             mlx::core::astype(input, mlx::core::float16)),
         expected,
         "greedy f16");
@@ -226,7 +226,7 @@ void test_greedy_large() {
             auto rounded = evaluated_floats(input);
             std::vector<std::int32_t> expected;
             for (int row = 0; row < 8; ++row) expected.push_back(cpu_greedy(rounded.data() + row * vocab, vocab));
-            auto selected = mfq::metal::sample_greedy(input);
+            auto selected = tyloi::metal::sample_greedy(input);
             require(selected.shape() == Shape{2, 4}, "tiled greedy changed the logits prefix shape");
             require_ids(std::move(selected), expected, "tiled greedy NaN/tie/tail");
             auto strided = mlx::core::slice(input, {0, 0, 0}, {2, 4, vocab}, {1, 1, 2});
@@ -234,7 +234,7 @@ void test_greedy_large() {
             const int width = strided.shape(-1);
             expected.clear();
             for (int row = 0; row < 8; ++row) expected.push_back(cpu_greedy(rounded.data() + row * width, width));
-            require_ids(mfq::metal::sample_greedy(strided), expected, "tiled greedy strided input");
+            require_ids(tyloi::metal::sample_greedy(strided), expected, "tiled greedy strided input");
         }
     }
 }
@@ -257,14 +257,14 @@ void test_softmax() {
     }
     const auto random = floats(uniforms, Shape{2});
     require_ids(
-        mfq::metal::sample_softmax(
+        tyloi::metal::sample_softmax(
             floats(logits, Shape{2, 5}),
             random,
             0.75),
         expected,
         "softmax f32");
     require_ids(
-        mfq::metal::sample_softmax(
+        tyloi::metal::sample_softmax(
             floats(logits, Shape{2, 5}, mlx::core::float16),
             random,
             0.75),
@@ -289,7 +289,7 @@ void test_direct_top_k_top_p() {
             0.7f));
     }
     require_ids(
-        mfq::metal::sample_top_k_top_p(
+        tyloi::metal::sample_top_k_top_p(
             floats(logits, Shape{2, 8}),
             floats(uniforms, Shape{2}),
             1.25,
@@ -324,7 +324,7 @@ void test_direct_top_k_large_vocab_and_stable_ties() {
     for (const auto dtype :
          {mlx::core::float32, mlx::core::float16}) {
         require_ids(
-            mfq::metal::sample_top_k_top_p(
+            tyloi::metal::sample_top_k_top_p(
                 floats(
                     tied_logits,
                     Shape{rows, vocab},
@@ -376,7 +376,7 @@ void test_direct_top_k_large_vocab_and_stable_ties() {
                 0.82f));
         }
         require_ids(
-            mfq::metal::sample_top_k_top_p(
+            tyloi::metal::sample_top_k_top_p(
                 floats(logits, Shape{rows, vocab}),
                 floats(uniforms, Shape{rows}),
                 0.85,
@@ -392,7 +392,7 @@ void test_direct_top_k_large_vocab_and_stable_ties() {
     for (const auto dtype :
          {mlx::core::float32, mlx::core::float16}) {
         require_ids(
-            mfq::metal::sample_top_k_top_p(
+            tyloi::metal::sample_top_k_top_p(
                 floats(single_row, Shape{1, vocab}, dtype),
                 floats({uniforms.front()}, Shape{1}),
                 0.85,
@@ -418,7 +418,7 @@ void test_direct_top_k_large_vocab_and_stable_ties() {
     exceptional[17] =
         std::numeric_limits<float>::quiet_NaN();
     require_ids(
-        mfq::metal::sample_top_k_top_p(
+        tyloi::metal::sample_top_k_top_p(
             floats(exceptional, Shape{1, vocab}),
             floats({0.0f}, Shape{1}),
             1.0,
@@ -439,7 +439,7 @@ void test_sorted_top_k_and_global_top_p() {
     const auto input = floats(logits, Shape{1, vocab});
 
     require_ids(
-        mfq::metal::sample_top_k_top_p(
+        tyloi::metal::sample_top_k_top_p(
             input,
             floats({0.61f}, Shape{1}),
             0.9,
@@ -456,12 +456,12 @@ void test_sorted_top_k_and_global_top_p() {
         },
         "sorted top-k/top-p");
 
-    mfq::metal::MlxSamplingParams params;
+    tyloi::metal::MlxSamplingParams params;
     params.temperature = 0.9;
     params.top_k = 0;
     params.top_p = 0.72;
     require_ids(
-        mfq::metal::sample(
+        tyloi::metal::sample(
             input,
             params,
             floats({0.44f}, Shape{1})),
@@ -490,7 +490,7 @@ void test_batched_hierarchical_top_k_distribution() {
             auto logits = floats(values, Shape{rows, vocab});
             if (rows == 6) logits = mlx::core::reshape(logits, {2, 3, vocab});
             for (const int top_k : {65, 100, 128}) {
-                auto result = mfq::metal::sample_top_k_distribution(logits,
+                auto result = tyloi::metal::sample_top_k_distribution(logits,
                     floats(uniforms, Shape{rows}), 0.85, top_k, 0.82);
                 std::vector<std::int32_t> expected;
                 for (int row = 0; row < rows; ++row)
@@ -507,7 +507,7 @@ void test_batched_hierarchical_top_k_distribution() {
                 auto indices = mlx::core::reshape(result.indices, {rows, top_k});
                 auto probabilities = mlx::core::reshape(result.probabilities, {rows, top_k});
                 for (int row = 0; row < rows; ++row) {
-                    auto single = mfq::metal::sample_top_k_distribution(
+                    auto single = tyloi::metal::sample_top_k_distribution(
                         floats(std::vector<float>(values.begin() + row * vocab, values.begin() + (row + 1) * vocab), {1, vocab}),
                         floats({uniforms[row]}, {1}), 0.85, top_k, 0.82);
                     require(evaluated_ids(mlx::core::slice(indices, {row, 0}, {row + 1, top_k})) == evaluated_ids(single.indices),
@@ -535,13 +535,13 @@ void test_hierarchical_top_k_dtype_and_layout() {
     }
     for (const auto dtype : {mlx::core::float32, mlx::core::float16, mlx::core::bfloat16}) {
         auto logits = mlx::core::transpose(floats(transposed, {vocab, rows}, dtype));
-        auto result = mfq::metal::sample_top_k_distribution(logits,
+        auto result = tyloi::metal::sample_top_k_distribution(logits,
             floats(uniforms, {rows}), 0.85, 100, 0.82);
         std::vector<std::int32_t> expected;
         for (int row = 0; row < rows; ++row) {
             expected.push_back(cpu_sample(values.data() + row * vocab, vocab,
                 uniforms[row], 0.85f, 100, 0.82f));
-            auto single = mfq::metal::sample_top_k_distribution(
+            auto single = tyloi::metal::sample_top_k_distribution(
                 floats(std::vector<float>(values.begin() + row * vocab, values.begin() + (row + 1) * vocab), {1, vocab}, dtype),
                 floats({uniforms[row]}, {1}), 0.85, 100, 0.82);
             require(evaluated_ids(mlx::core::slice(result.indices, {row, 0}, {row + 1, 100})) == evaluated_ids(single.indices),
@@ -557,12 +557,12 @@ void test_host_sampling_distribution() {
     const std::vector<float> values{0.0f, 1.0f, 2.0f};
     const mlx::core::array logits(
         values.begin(), mlx::core::Shape{1, 3}, mlx::core::float32);
-    mfq::metal::MlxSamplingParams params;
+    tyloi::metal::MlxSamplingParams params;
     params.temperature = 1.0;
     params.top_k = 2;
     params.top_p = 1.0;
     const auto probabilities =
-        mfq::metal::host_sampling_distribution(logits, params);
+        tyloi::metal::host_sampling_distribution(logits, params);
     require(probabilities.size() == 3, "host distribution size mismatch");
     require(std::abs(probabilities[0]) < 1e-6f,
             "host top-k retained an excluded token");
@@ -571,7 +571,7 @@ void test_host_sampling_distribution() {
             "host top-k probabilities mismatch");
     params.top_p = 0.7;
     const auto nucleus =
-        mfq::metal::host_sampling_distribution(logits, params);
+        tyloi::metal::host_sampling_distribution(logits, params);
     require(nucleus[2] == 1.0f && nucleus[0] == 0.0f &&
                 nucleus[1] == 0.0f,
             "host nucleus filtering mismatch");
@@ -581,7 +581,7 @@ void test_compact_top_k_distribution() {
     const auto logits = floats(
         {0.0f, 1.0f, 2.0f},
         Shape{1, 3});
-    auto compact = mfq::metal::sample_top_k_distribution(
+    auto compact = tyloi::metal::sample_top_k_distribution(
         logits,
         floats({0.2f}, Shape{1}),
         1.0,
@@ -603,7 +603,7 @@ void test_compact_top_k_distribution() {
             std::abs(probabilities[1] - 0.2689414f) < 1e-5f,
         "compact top-k probabilities mismatch");
 
-    compact = mfq::metal::sample_top_k_distribution(
+    compact = tyloi::metal::sample_top_k_distribution(
         logits,
         floats({0.9f}, Shape{1}),
         1.0,
@@ -634,7 +634,7 @@ void test_compact_top_k_distribution() {
                 static_cast<float>(token % 29) * 0.00390625f;
         }
     }
-    auto hierarchical = mfq::metal::sample_top_k_distribution(
+    auto hierarchical = tyloi::metal::sample_top_k_distribution(
         floats(large_logits, Shape{rows, vocab}),
         floats(uniforms, Shape{rows}),
         temperature,
@@ -705,7 +705,7 @@ void benchmark_direct_top_k() {
     // Warm both the MLX graph and the TOP_K=20 Metal specialization before
     // measuring synchronous single-row decode sampling.
     for (int iteration = 0; iteration < 3; ++iteration) {
-        mfq::metal::sample_top_k_top_p(
+        tyloi::metal::sample_top_k_top_p(
             input,
             random,
             0.7,
@@ -715,7 +715,7 @@ void benchmark_direct_top_k() {
     const auto start = std::chrono::steady_clock::now();
     std::int64_t checksum = 0;
     for (int iteration = 0; iteration < iterations; ++iteration) {
-        auto sampled = mfq::metal::sample_top_k_top_p(
+        auto sampled = tyloi::metal::sample_top_k_top_p(
             input,
             random,
             0.7,
@@ -736,7 +736,7 @@ void benchmark_direct_top_k() {
         << '\n';
 
     for (int iteration = 0; iteration < 3; ++iteration) {
-        mfq::metal::sample_top_k_top_p(
+        tyloi::metal::sample_top_k_top_p(
             input,
             random,
             0.7,
@@ -746,7 +746,7 @@ void benchmark_direct_top_k() {
     const auto hierarchical_start = std::chrono::steady_clock::now();
     checksum = 0;
     for (int iteration = 0; iteration < iterations; ++iteration) {
-        auto sampled = mfq::metal::sample_top_k_top_p(
+        auto sampled = tyloi::metal::sample_top_k_top_p(
             input,
             random,
             0.7,
@@ -777,11 +777,11 @@ void test_seeded_sampler() {
         0.0f);
     const auto input = floats(logits, Shape{1, vocab});
 
-    mfq::metal::MlxSamplingParams params;
+    tyloi::metal::MlxSamplingParams params;
     params.temperature = 1.0;
     params.seed = 0x123456789abcdef0ULL;
-    mfq::metal::MlxSampler first(params);
-    mfq::metal::MlxSampler second(params);
+    tyloi::metal::MlxSampler first(params);
+    tyloi::metal::MlxSampler second(params);
     std::mt19937_64 reference_rng(params.seed);
     std::uniform_real_distribution<float> uniform(0.0f, 1.0f);
 
@@ -811,7 +811,7 @@ void test_seeded_sampler() {
         "sampler reset_seed");
 
     require_ids(
-        mfq::metal::sample(input, params),
+        tyloi::metal::sample(input, params),
         {initial},
         "stateless seeded sample");
 }
@@ -823,7 +823,7 @@ void test_counts_and_penalties() {
     const array tokens(
         {1, 2, 2, 4, -1, 8},
         mlx::core::int32);
-    auto updated = mfq::metal::sample_token_counts_add(
+    auto updated = tyloi::metal::sample_token_counts_add(
         counts,
         tokens);
     require_ids(
@@ -856,7 +856,7 @@ void test_counts_and_penalties() {
     for (const auto dtype :
          {mlx::core::float32, mlx::core::float16}) {
         const auto actual = evaluated_floats(
-            mfq::metal::sample_apply_penalties(
+            tyloi::metal::sample_apply_penalties(
                 floats(logits, Shape{2, 5}, dtype),
                 updated,
                 0.25,
@@ -871,10 +871,10 @@ void test_counts_and_penalties() {
         }
     }
 
-    mfq::metal::MlxSamplingParams params;
+    tyloi::metal::MlxSamplingParams params;
     params.temperature = 0.0;
     params.presence_penalty = 0.5;
-    mfq::metal::MlxSampler sampler(params);
+    tyloi::metal::MlxSampler sampler(params);
     require_ids(
         sampler.sample(
             floats({2.0f, 1.9f}, Shape{1, 2}),
@@ -889,17 +889,17 @@ void test_validation_and_greedy_precedence() {
 
     require_throws(
         [&] {
-            (void)mfq::metal::sample_greedy(array(1.0f));
+            (void)tyloi::metal::sample_greedy(array(1.0f));
         },
         "scalar logits were accepted");
     require_throws(
         [&] {
-            (void)mfq::metal::sample_softmax(logits, random, 0.0);
+            (void)tyloi::metal::sample_softmax(logits, random, 0.0);
         },
         "zero temperature was accepted by softmax");
     require_throws(
         [&] {
-            (void)mfq::metal::sample_top_k_top_p(
+            (void)tyloi::metal::sample_top_k_top_p(
                 logits,
                 random,
                 1.0,
@@ -909,7 +909,7 @@ void test_validation_and_greedy_precedence() {
         "top_k above vocab was accepted");
     require_throws(
         [&] {
-            (void)mfq::metal::sample_top_k_top_p(
+            (void)tyloi::metal::sample_top_k_top_p(
                 logits,
                 random,
                 1.0,
@@ -919,21 +919,21 @@ void test_validation_and_greedy_precedence() {
         "zero top_p was accepted");
     require_throws(
         [&] {
-            mfq::metal::MlxSamplingParams params;
+            tyloi::metal::MlxSamplingParams params;
             params.top_k = -1;
-            (void)mfq::metal::sample(logits, params);
+            (void)tyloi::metal::sample(logits, params);
         },
         "negative top_k was accepted");
     require_throws(
         [&] {
-            (void)mfq::metal::sample_apply_penalties(
+            (void)tyloi::metal::sample_apply_penalties(
                 logits,
                 array({0, 0}, mlx::core::int32));
         },
         "mismatched penalty counts were accepted");
     require_throws(
         [&] {
-            (void)mfq::metal::sample_apply_penalties(
+            (void)tyloi::metal::sample_apply_penalties(
                 logits,
                 array({0, 0, 0}, mlx::core::int32),
                 0.0,
@@ -942,12 +942,12 @@ void test_validation_and_greedy_precedence() {
         },
         "non-positive repetition penalty was accepted");
 
-    mfq::metal::MlxSamplingParams greedy;
+    tyloi::metal::MlxSamplingParams greedy;
     greedy.temperature = 0.0;
     greedy.top_k = 9999;
     greedy.top_p = 0.0;
     require_ids(
-        mfq::metal::sample(logits, greedy),
+        tyloi::metal::sample(logits, greedy),
         {2},
         "temperature-zero greedy precedence");
 
@@ -955,7 +955,7 @@ void test_validation_and_greedy_precedence() {
         std::numeric_limits<double>::quiet_NaN();
     greedy.top_k = 1;
     require_ids(
-        mfq::metal::sample(logits, greedy),
+        tyloi::metal::sample(logits, greedy),
         {2},
         "top-k-one greedy precedence");
 }

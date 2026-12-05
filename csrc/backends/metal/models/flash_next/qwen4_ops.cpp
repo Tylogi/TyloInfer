@@ -1,6 +1,7 @@
 #include "engine/backends/metal/ops/attention/attention.h"
 #include "qwen4_ops.h"
-#include "mlx_platform.h"
+#include "engine/backends/metal/native/device.h"
+#include "engine/backends/metal/native/env.h"
 #include "mlx_nint_metadata.h"
 #include "engine/backends/metal/native/kernel.h"
 
@@ -3183,7 +3184,9 @@ output[((p[0]+row)*24u+head)*D+dim]=value;
 }
 
 array qwen4_qsa_batched_tree_attention(const array& query, std::span<const MlxQsaTreeAttentionLane> lanes) {
-    if (!mlx_metal_nax_disabled() && mlx_apple_chip_is("Apple M5 Max"))
+    // The matrix tile uses 96 rows, 16 keys and 256 channels.
+    constexpr std::size_t tile_shared_bytes=(16*256+96*16)*sizeof(std::uint16_t)+(96*16+3*96+1)*sizeof(float);
+    if (!mlx_metal_nax_disabled() && metal_supports_nax() && metal_threadgroup_supported(256,tile_shared_bytes))
         return qwen4_qsa_tiled_tree_attention(query, lanes);
     using namespace mlx::core;
     constexpr int Heads = 24, KvHeads = 2, Dim = 256, Words = 19;

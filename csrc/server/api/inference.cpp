@@ -140,7 +140,7 @@ void chat_completions(const Services& services, const httplib::Request& request,
         }
         set_json(response, {{"id", "chatcmpl-" + id}, {"object", "chat.completion"}, {"created", created}, {"model", model},
             {"choices", json::array({{{"index", 0}, {"message", std::move(message)}, {"finish_reason", result.finish_reason}}})},
-            {"usage", tyloi::protocol::usage_json(completion->prompt_tokens, result.completion_tokens)}});
+            {"usage", tyloi::protocol::usage_json(completion->prompt_tokens, result.completion_tokens, completion->metrics.cached_tokens)}});
         return;
     }
     response.set_header("Cache-Control", "no-cache");
@@ -178,7 +178,7 @@ void chat_completions(const Services& services, const httplib::Request& request,
                 if (include_usage) {
                     auto usage = chunk(id, created, model, json::object());
                     usage["choices"] = json::array();
-                    usage["usage"] = tyloi::protocol::usage_json(completion->prompt_tokens, completion->result.completion_tokens);
+                    usage["usage"] = tyloi::protocol::usage_json(completion->prompt_tokens, completion->result.completion_tokens, completion->metrics.cached_tokens);
                     if (!sse(sink, usage)) return false;
                 }
                 constexpr char done[] = "data: [DONE]\n\n";

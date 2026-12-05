@@ -799,7 +799,7 @@ void Sessions::save(Reply::State& state) {
         Json usage, performance;
         if (state.outbox) {
             engine::InferenceResult result; result.completion_tokens = static_cast<int32_t>(state.usage.completion_tokens);
-            usage = tyloi::protocol::usage_json(state.usage.prompt_tokens, result.completion_tokens);
+            usage = tyloi::protocol::usage_json(state.usage.prompt_tokens, result.completion_tokens, state.metrics.cached_tokens);
             auto metrics = tyloi::protocol::request_metric_values_json(tyloi::protocol::request_metric_values(result, state.metrics), state.sampling);
             metrics["sampling"]["enable_vision"] = state.sampling.enable_vision;
             tyloi::protocol::add_request_runtime_metrics(metrics, state.metrics);

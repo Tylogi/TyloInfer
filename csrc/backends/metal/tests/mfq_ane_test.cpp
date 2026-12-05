@@ -1,4 +1,4 @@
-#include "mfq_ane.h"
+#include "engine/backends/metal/native/ane.h"
 #include "mtp_lora.h"
 
 #include <cmath>
@@ -7,7 +7,7 @@
 
 int main(int argc, char**) {
     try {
-        mfq::metal::AneMatmul multiply(32, 64, 32);
+        tyloi::metal::AneMatmul multiply(32, 64, 32);
         std::vector<float> a(32 * 64), b(64 * 32);
         for (std::size_t i = 0; i < a.size(); ++i) a[i] = std::sin(float(i)) * 0.1f;
         for (std::size_t i = 0; i < b.size(); ++i) b[i] = std::cos(float(i)) * 0.1f;
@@ -22,9 +22,9 @@ int main(int argc, char**) {
             for (auto& value : b) value *= -0.5f;
         }
         std::cout << "ANE dynamic weights: two evaluations passed\n";
-        auto state = mfq::metal::MtpLoraState::create(64, 65, 16);
+        auto state = tyloi::metal::MtpLoraState::create(64, 65, 16);
         std::vector<float> gradient(state.a.size() + state.b.size(), 0.01f);
-        const auto update = mfq::metal::mtp_lora_adam(state, gradient);
+        const auto update = tyloi::metal::mtp_lora_adam(state, gradient);
         if (!update || update->version != 1 || update->a == state.a || state.version != 0)
             throw std::runtime_error("LoRA optimizer mutated its immutable input");
         return 0;

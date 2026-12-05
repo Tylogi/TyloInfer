@@ -2,7 +2,7 @@
 # the optional service transport; only the runtime service below does.
 
 set(TYLOINFER_CUDA_ROOT "${PROJECT_SOURCE_DIR}/engine/backends/cuda")
-# Single source of the shared CUDA kernels; the Python extension builds the same files.
+# Shared CUDA kernel sources are owned by the native inference backend.
 set(TYLOINFER_CUDA_KERNEL_ROOT "${PROJECT_SOURCE_DIR}/engine/backends/cuda/kernels")
 
 set(TYLOINFER_CUDA_ARCHITECTURES "" CACHE STRING
@@ -429,6 +429,7 @@ if(BUILD_TESTING)
 
     mfq_add_cuda_test(mfq-cuda-context-test
         ${TYLOINFER_CUDA_ROOT}/tests/mfq_cuda_context_test.cu)
+    add_test(NAME tyloinfer-cuda-pinned-recovery-test COMMAND mfq-cuda-context-test --pinned-recovery-contract)
     add_executable(mfq-cuda-env-test ${TYLOINFER_CUDA_ROOT}/tests/native/env_test.cpp)
     target_include_directories(mfq-cuda-env-test PRIVATE ${TYLOINFER_CUDA_ROOT})
     target_link_libraries(mfq-cuda-env-test PRIVATE mfq-cuda-core)
@@ -646,7 +647,7 @@ if(BUILD_TESTING)
         add_test(NAME tyloinfer-cuda-${case}-test COMMAND tyloinfer-cuda-runtime-state-test --${case}-check)
         set_tests_properties(tyloinfer-cuda-${case}-test PROPERTIES SKIP_RETURN_CODE 77)
     endforeach()
-    foreach(case ple-prefix-context ple-hash-lifecycle gdn-model-graph gdn-prefix-checkpoint gdn-independent gdn-short gdn-prefill qsa-live-score qsa-pool-write qsa-history-prime turboquant-kv)
+    foreach(case ple-prefix-context ple-hash-lifecycle gdn-model-graph gdn-prefix-checkpoint gdn-independent gdn-short gdn-prefill qsa-request-projection qsa-live-score qsa-pool-write qsa-history-prime turboquant-kv)
         add_test(NAME tyloinfer-cuda-${case}-test COMMAND tyloinfer-cuda-attention-window-test --${case}-check)
         set_tests_properties(tyloinfer-cuda-${case}-test PROPERTIES SKIP_RETURN_CODE 77)
     endforeach()

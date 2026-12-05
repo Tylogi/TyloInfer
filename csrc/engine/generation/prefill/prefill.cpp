@@ -69,6 +69,7 @@ models::Prefill prefill(const models::CausalModel& model, models::State& state, 
     weights::Cache& weights, Budget& budget, const models::ForwardOptions& options,
     models::Input input, std::int64_t compute, InferenceOutput& output, PrefillExecution execution) {
     const auto device = input.ids.device();
+    const weights::Cache::PinnedRecovery required_pinned(weights, device);
     const auto tokens = input.ids.size(1);
     const bool transformed = bool(input.embeddings) || bool(input.positions) || bool(input.lengths) ||
         bool(input.cache_positions) || bool(input.image_mask) || bool(input.trace) ||

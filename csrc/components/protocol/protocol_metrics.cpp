@@ -46,6 +46,7 @@ json request_metric_values_json(
         const MfqSamplingParams & sampling) {
     return {
         {"prefill_tokens", values.prefill_tokens},
+        {"cached_tokens", values.cached_tokens},
         {"ttft_ms", values.ttft_ms},
         {"first_step_ms", values.first_step_ms},
         {"first_step_tokens", values.first_step_tokens},
@@ -151,6 +152,7 @@ void RuntimeRequestMetrics::complete(
         {"stream", stream},
         {"prompt_tokens", prompt_tokens},
         {"prefill_tokens", values.prefill_tokens},
+        {"cached_tokens", values.cached_tokens},
         {"completion_tokens", result.completion_tokens},
         {"ttft_ms", values.ttft_ms},
         {"prefill_ms", values.prefill_ms},

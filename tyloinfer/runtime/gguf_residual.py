@@ -6,7 +6,7 @@ from threading import Lock
 
 import numpy as np
 
-from _gyro.parallel import map_rows
+from tyloinfer._gyro.parallel import map_rows
 from tyloinfer.formats.gguf_residual import RowResidual
 from tyloinfer.formats.gyro import FORMATS, decode_row, format_name
 
@@ -30,7 +30,7 @@ def fit_residual(reference, base, formats="TQK6", *, importance=None, workers=No
     and ``read_rows(begin,end)``. Format choices are a scalar or one per row;
     None disables a row. Corrections that fail to lower weighted SSE are omitted.
     """
-    import _gyro_fit
+    from tyloinfer import _gyro_fit
 
     shape = tuple(base.shape)
     if len(shape) != 2 or min(shape) < 1 or tuple(reference.shape) != shape:

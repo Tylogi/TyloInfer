@@ -88,7 +88,7 @@ export function ModelSettingsDialogView({ catalog, refreshRuntime, connectionSco
       </section>
       <section role="tabpanel" id="model-settings-section-residency" aria-labelledby="model-settings-tab-residency" hidden={section !== 'residency'}>
         {loaded || wasLoaded.current ? <>
-          <p className="configuration-effect" role="status">{native ? tr('原生服务暂不支持修改运行实例的驻留策略。请卸载后修改加载策略，再重新加载。', 'The native server cannot update residency on a running instance. Unload it, change the load policy and load it again.') : tr('立即应用到此运行实例，无需重载。', 'Applies immediately to this running instance without reloading.')}</p>
+          <p className="configuration-effect" role="status">{tr('立即应用到此运行实例，无需重载。', 'Applies immediately to this running instance without reloading.')}</p>
           <SettingRow title={tr('计算设备', 'Compute device')}
             detail={tr('更换设备需先卸载模型。', 'Unload the model before changing its device.')}
             trailing={<span>{instance?.devices?.join(' · ') || '—'}</span>} />

@@ -132,7 +132,7 @@ void write_tq_shards(const std::filesystem::path& path, const nlohmann::json& ma
 
 void test_tq_shards(const std::filesystem::path& root) {
     using namespace mlx::core;
-    using namespace mfq::metal;
+    using namespace tyloi::metal;
     std::filesystem::create_directories(root);
     const nlohmann::json manifest = {{"table.weight",
         {"table.weight.tq_row_shard.00000", "table.weight.tq_row_shard.00001"}}};
@@ -207,7 +207,7 @@ void test_legacy_table_rejection(const std::filesystem::path& path) {
     for (const auto* dtype : {"NINT", "NVQ", "MFE", "MXFP4-SQ", "MXFP8-SQ", "FP8-128SQ"}) {
         write_fixture(path, dtype, "unsupported");
         bool rejected = false;
-        try { mfq::metal::MfqContainer model(path); }
+        try { tyloi::metal::MfqContainer model(path); }
         catch (const std::runtime_error& error) {
             rejected = std::string(error.what()).find("does not support tensor format") != std::string::npos;
         }
@@ -240,13 +240,13 @@ void test_shared_engram_rows(const std::filesystem::path& root) {
         write_fixture(first, "MXFP8", row_table_payload(), "model.input.weight", 0);
         write_fixture(last, "MXFP8", row_table_payload(), "model.output.weight", 2);
         for (const auto& entry : {first, last}) {
-            mfq::metal::MfqContainer model(entry);
+            tyloi::metal::MfqContainer model(entry);
             require(model.source_paths().size() == 3 &&
                 model.record(name).source_path == std::filesystem::canonical(shared),
                 "Metal did not resolve the original shared Engram file");
-            const auto initial = mfq::metal::MlxResourceTelemetry::snapshot();
-            mfq::metal::MlxQuantizedRowStore store(model, name, 4, 32, 2, 2);
-            require(mfq::metal::MlxResourceTelemetry::snapshot().ple_payload_bytes
+            const auto initial = tyloi::metal::MlxResourceTelemetry::snapshot();
+            tyloi::metal::MlxQuantizedRowStore store(model, name, 4, 32, 2, 2);
+            require(tyloi::metal::MlxResourceTelemetry::snapshot().ple_payload_bytes
                 == initial.ple_payload_bytes + model.record(name).nbytes,
                 "shared MXFP8 Engram backing is missing from SSD telemetry");
             const std::array<std::int64_t, 4> request{3, 0, 3, 2};
@@ -266,7 +266,7 @@ void test_shared_engram_rows(const std::filesystem::path& root) {
 } // namespace
 
 void test_large_mxfp8_rows(const std::filesystem::path& root) {
-    using namespace mfq::metal;
+    using namespace tyloi::metal;
     constexpr int rows = 16385;
     for (int width : {32, 256}) {
         const auto path = root / ("large-" + std::to_string(width) + ".mfq");
@@ -339,7 +339,7 @@ void test_large_mxfp8_rows(const std::filesystem::path& root) {
 }
 
 void test_interleaved_mxfp8_rows(const std::filesystem::path& root) {
-    using namespace mfq::metal;
+    using namespace tyloi::metal;
     constexpr int rows = 257, width = 256;
     std::string payload;
     for (int row = 0; row < rows; ++row) {
@@ -402,7 +402,7 @@ void test_interleaved_mxfp8_rows(const std::filesystem::path& root) {
 }
 
 void test_engram_prefetch_order(const std::filesystem::path& path) {
-    using namespace mfq::metal;
+    using namespace tyloi::metal;
     struct Record { std::string name, dtype, payload; };
     std::vector<Record> records;
     const auto dense = [&](const std::string& name, int rows, int width) {
@@ -489,17 +489,17 @@ int main() {
         test_large_mxfp8_rows(root);
         test_interleaved_mxfp8_rows(root);
         test_engram_prefetch_order(root / "engram-prefetch.mfq");
-        const auto initial = mfq::metal::MlxResourceTelemetry::snapshot();
+        const auto initial = tyloi::metal::MlxResourceTelemetry::snapshot();
         test_tq_shards(root / "tq");
         test_shared_engram_rows(root / "shared");
-        const auto released = mfq::metal::MlxResourceTelemetry::snapshot();
+        const auto released = tyloi::metal::MlxResourceTelemetry::snapshot();
         require(released.ple_payload_bytes == initial.ple_payload_bytes
             && released.dynamic_weight_bytes == initial.dynamic_weight_bytes,
             "destroyed row stores leaked resource telemetry");
         const auto path = root / "fixture.mfq";
         write_fixture(path);
-        mfq::metal::MfqContainer model(path);
-        mfq::metal::MlxQuantizedRowStore store(
+        tyloi::metal::MfqContainer model(path);
+        tyloi::metal::MlxQuantizedRowStore store(
             model, "table.weight", 4, 32, 2, 2);
 
         const std::array<std::int64_t, 3> request{0, 1, 0};

@@ -1,4 +1,4 @@
-#include "mlx_cached_kernel.h"
+#include "engine/backends/metal/native/kernel.h"
 #include "mlx_kernel_prepare.h"
 #include <mlx/mlx.h>
 #include <cmath>
@@ -6,7 +6,7 @@
 #include <stdexcept>
 
 using namespace mlx::core;
-using mfq::metal::cached_metal_kernel;
+using tyloi::metal::cached_metal_kernel;
 
 namespace {
 void assert_same(const array& actual, const array& expected) {
@@ -81,7 +81,7 @@ if (i < uint(x_shape[0] * x_shape[1])) {
             if (ready) eval(parent);
             auto input = slice(parent, {16, 0}, {48, 1024});
             if (strided) input = transpose(input);
-            const auto view = mfq::metal::mlx_row_contiguous_view(input, default_stream(Device::gpu));
+            const auto view = tyloi::metal::mlx_row_contiguous_view(input, default_stream(Device::gpu));
             eval(view);
             if (!view.flags().row_contiguous) throw std::runtime_error("row-major view retained strided input");
             if (!strided && (view.buffer().ptr() != input.buffer().ptr() || view.offset() != input.offset()))
@@ -140,7 +140,7 @@ if (i < uint(x_shape[0] * x_shape[1])) {
         auto x = zeros({19}, float32);
         auto output = cached({x}, {{19}}, {float32}, {19, 1, 1}, {32, 1, 1},
             {{"FACTOR", 3}}, std::nullopt, false, {}).front();
-        mfq::metal::MlxKernelPreparation preparation(128, 128);
+        tyloi::metal::MlxKernelPreparation preparation(128, 128);
         preparation.add(output);
         if (preparation.size() != 1) throw std::runtime_error("cached kernel not collected for preparation");
         preparation.finish();

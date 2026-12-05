@@ -51,7 +51,7 @@ void write_model_string(std::ofstream& stream, const std::string& value) {
     stream.write(value.data(), static_cast<std::streamsize>(value.size()));
 }
 
-void write_mfq(const fs::path& path) {
+void write_tq(const fs::path& path) {
     const std::string config = R"({"model_type":"qwen3_5","max_position_embeddings":8192})";
     std::ofstream stream(path, std::ios::binary);
     stream.write("MFQ1", 4);
@@ -943,7 +943,7 @@ void runtime_profiles() {
     Fixture f;
     auto server = f.start({}, root_environment);
     const auto root = f.data / "models";
-    write_mfq(root / "beta.MFQ");
+    write_tq(root / "beta.TQ");
     const auto artifacts = server.get("/api/models?refresh=true", admin).document().at("data");
     CHECK(artifacts.size() == 1);
     const auto artifact_id = artifacts.at(0).at("id").get<std::string>();
@@ -1000,7 +1000,7 @@ void runtime_profiles() {
 
     // Rewriting the artifact changes what the profile pinned, so reads report drift and load refuses.
     std::this_thread::sleep_for(std::chrono::milliseconds(1100));
-    write_mfq(root / "beta.MFQ");
+    write_tq(root / "beta.TQ");
     CHECK(server.get("/api/models?refresh=true", admin).document().at("data").at(0).at("modified_at") != modified_at);
     const auto drifted = server.get("/api/runtime/profiles/" + id, admin).document();
     CHECK(drifted.at("drifted") == true &&
@@ -1070,7 +1070,7 @@ void model_catalog() {
         CHECK(server.get(std::string("/api/models/directories?") + query, admin).status == 400);
     CHECK(server.get("/api/models/directories?directory_id=00000000000000000000000000000000", admin).status == 404);
     write_hf(root / "alpha");
-    write_mfq(root / "beta.MFQ");
+    write_tq(root / "beta.TQ");
     write_file(root / "broken.tq", "broken");
     write_file(root / "split-00002-of-00003.tq", "missing shards");
     CHECK(server.get("/api/models", admin).document().at("data").empty());
@@ -1139,7 +1139,7 @@ void model_catalog() {
     auto deep = f.root / "deep";
     for (int i = 0; i < 34; ++i) deep /= "d";
     fs::create_directories(deep);
-    write_mfq(deep / "deep.tq");
+    write_tq(deep / "deep.tq");
     CHECK(server.send("POST", "/api/models/directories/register", {{"path", (f.root / "deep").u8string()}}, admin).status == 413);
     CHECK(read_file(index) == saved);
     json large{{"version", 1}, {"files", json::array()}};
@@ -1191,7 +1191,7 @@ void model_inspection() {
         json{{"name", "model.block.1.attention.q_proj.weight"}, {"dtype", "BF16"}, {"shape", {8, 8}}, {"bytes", 128}},
         json{{"name", "model.block.1.mlp.down_proj.weight"}, {"dtype", "BF16"}, {"shape", {8, 16}}, {"bytes", 256}}}));
     auto server = f.start({}, root_environment);
-    write_mfq(root / "beta.tq");
+    write_tq(root / "beta.tq");
     const auto artifacts = server.get("/api/models?refresh=true", admin).document().at("data");
     CHECK(artifacts.size() == 2);
     std::string id, tq_id;
@@ -1371,7 +1371,7 @@ void directory_browsing() {
     fs::create_directories(busy);
     fs::create_directory(visible);
     write_hf(root / "hf");
-    write_mfq(root / "visible.tq");
+    write_tq(root / "visible.tq");
     auto server = f.start();
     const auto browse = [&](const fs::path& path) {
         return server.get("/api/models/directories?path=" + httplib::encode_uri_component(path.u8string()));
@@ -1474,7 +1474,7 @@ void model_roots() {
     CHECK(alias.get("/api/models/directories").document().at("data").size() == 1);
     alias.stop();
 #endif
-    write_mfq(environment / "ignored.tq");
+    write_tq(environment / "ignored.tq");
     auto dual_format = f.start({"--model-dir", environment.u8string()});
     const auto artifacts = dual_format.get("/api/models").document().at("data");
     CHECK(artifacts.size() == 1);

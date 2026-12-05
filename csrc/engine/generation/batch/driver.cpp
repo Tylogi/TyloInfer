@@ -71,6 +71,7 @@ std::vector<models::Decoded> prefill_batch(models::Batch& batch, Executor& execu
         Budget& budget, Device device, std::vector<models::BatchState*> states, std::vector<Tensor> ids,
         std::span<const models::VerificationRow> verification, weights::Loan* prefill_loan,
         std::optional<std::size_t>* deferred_workspace) {
+    const weights::Cache::PinnedRecovery required_pinned(weights, device);
     Capture capture(executor,weights,budget,device);
     auto work=executor.work();
     std::unique_ptr<weights::Loan> loan;
@@ -137,6 +138,7 @@ std::vector<models::Decoded> prefill_batch(models::Batch& batch, Executor& execu
 
 std::unique_ptr<models::Batch::Plan> plan_batch(models::Batch& batch, Executor& executor,
         weights::Cache& weights, Budget& budget, Device device, const std::vector<models::BatchRow>& rows, bool greedy) {
+    const weights::Cache::PinnedRecovery required_pinned(weights, device);
     Capture capture(executor,weights,budget,device);
     std::unique_ptr<models::Batch::Plan> plan;
     StepSequence<std::unique_ptr<models::Batch::Plan>> job;

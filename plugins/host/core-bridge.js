@@ -29,7 +29,7 @@ function parseCall(endpoint, payload) {
     if (!call) throw badRequest();
     return call;
   }
-  if (endpoint === 'models/cache-profile' || endpoint === 'models/directory' || endpoint === 'models/load-plan') {
+  if (endpoint === 'models/cache-profile' || endpoint === 'models/directory') {
     const call = resolveModelDetails(endpoint, payload);
     if (!call) throw badRequest();
     return call;
@@ -192,23 +192,8 @@ function nativeLoadRequest(input, artifact) {
     if (input[key] != null && (!Array.isArray(input[key]) || input[key].length)) requirements[key] = input[key];
   }
   if (input.context_management) {
-    const settings = input.context_management;
-    if (typeof settings.automatic === 'boolean') requirements.context_management = settings;
-    else if (artifact.manual_kv_settings) {
-      if (settings.reserve_percent != null && settings.reserve_percent !== 10) {
-        throw new BridgeFailure('tyloinfer/operation-not-supported', 'This core does not accept a custom memory reserve on load');
-      }
-      if (settings.precision != null || settings.vram_preallocated === false) {
-        const precision = settings.precision;
-        if (artifact.sparse_attention && precision != null && ![4, 8].includes(precision)) {
-          throw new BridgeFailure('tyloinfer/operation-not-supported', 'Select INT8 or TQ4 for fixed sparse-attention KV');
-        }
-        requirements.context_management = { automatic: false,
-          ...(settings.vram_preallocated === false && !artifact.sparse_attention ? { vram_preallocated: false } : {}),
-          ...(precision != null && (artifact.sparse_attention ? { qsa_mode: precision === 8 ? 'affine8' : 'tq4' }
-            : { kv_quantization: { algorithm: 'turboquant', enabled: true, bits: precision } })) };
-      }
-    }
+    if (typeof input.context_management.automatic !== 'boolean') throw badRequest();
+    requirements.context_management = input.context_management;
   }
   if (input.replace_instance_id != null) {
     throw new BridgeFailure('tyloinfer/operation-not-supported', 'Unload the instance before loading it with a new draft');
@@ -370,8 +355,6 @@ export function createCoreBridge({ getProvider, resolveCredential, prepareProvid
         return { ok: true, value: response.value };
       }
       if (call.kind === 'read') {
-        if (native && call.resource === 'model_load_plan')
-          throw new BridgeFailure('tyloinfer/operation-not-supported', 'The core does not provide a load preview', { http_status: 404 });
         if (native && ['status', 'loaded_models', 'capabilities'].includes(call.resource)) {
           const snapshot = (await request('/api/v1/runtime/instances')).value;
           if (!Array.isArray(snapshot?.data)) throw new BridgeFailure('tyloinfer/core-invalid-response', 'The core returned invalid runtime instances');

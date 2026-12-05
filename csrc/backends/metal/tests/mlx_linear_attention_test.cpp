@@ -1,6 +1,6 @@
 #include "mlx_linear_attention.h"
 #include "mlx_kernel_prepare.h"
-#include "metal_device_info.h"
+#include "engine/backends/metal/native/device.h"
 
 #include <algorithm>
 #include <cmath>
@@ -85,7 +85,7 @@ void require_vector_close(
     }
 }
 
-mfq::metal::MlxGatedDeltaGates reference_gates(
+tyloi::metal::MlxGatedDeltaGates reference_gates(
     const mlx::core::array& alpha,
     const mlx::core::array& beta,
     const mlx::core::array& bias,
@@ -120,7 +120,7 @@ void test_gdn_gates() {
                     auto bias = astype(arange(heads) * array(0.0193f), weight_type);
                     auto decay = astype(-exp(arange(heads) * array(0.0321f)), weight_type);
                     auto expected = reference_gates(alpha, beta, bias, decay);
-                    auto actual = mfq::metal::gated_delta_gates(alpha, beta, bias, decay);
+                    auto actual = tyloi::metal::gated_delta_gates(alpha, beta, bias, decay);
                     eval(actual.gate, actual.beta, expected.gate, expected.beta);
                     for (const auto& pair : {
                              std::pair{actual.gate, contiguous(expected.gate)},
@@ -151,7 +151,7 @@ void test_gdn_gates() {
     }
     bool rejected = false;
     try {
-        mfq::metal::gated_delta_gates(
+        tyloi::metal::gated_delta_gates(
             zeros({1, 1, 4}), zeros({1, 1, 3}), zeros({4}), zeros({4}));
     } catch (const std::invalid_argument&) {
         rejected = true;
@@ -169,7 +169,7 @@ void benchmark_gdn_gates() {
     eval(alpha, beta, bias, decay);
     auto execute = [&](bool fused) {
         auto gates = fused
-            ? mfq::metal::gated_delta_gates(alpha, beta, bias, decay)
+            ? tyloi::metal::gated_delta_gates(alpha, beta, bias, decay)
             : reference_gates(alpha, beta, bias, decay);
         eval(gates.gate, gates.beta);
     };
@@ -228,7 +228,7 @@ void test_linear_conv_prefill(int value_dim = 47, int layout = 0, int key_dim = 
                     Shape{channels}, 23, 1.0f / 2047.0f), float32);
                 auto input = concatenate({state, concatenate(
                     {astype(qk, float32), astype(value, float32)}, -1)}, 1);
-                auto expected = mfq::metal::ssm_conv_silu(input, weight, tokens, bias);
+                auto expected = tyloi::metal::ssm_conv_silu(input, weight, tokens, bias);
                 const auto normalized = [&](int begin, int end) {
                     auto rows = reshape(slice(expected, Shape{0, 0, begin},
                         Shape{batch, tokens, end}), Shape{batch, tokens, key_heads, key_dim});
@@ -242,7 +242,7 @@ void test_linear_conv_prefill(int value_dim = 47, int layout = 0, int key_dim = 
                     Shape{batch, tokens, value_heads, value_dim}), {0, 2, 1, 3}));
                 auto expected_state = contiguous(slice(input, Shape{0, tokens, 0},
                     Shape{batch, tokens + taps - 1, channels}));
-                auto actual = mfq::metal::linear_conv_qkv(state, qk, value, weight,
+                auto actual = tyloi::metal::linear_conv_qkv(state, qk, value, weight,
                     key_heads, value_heads, key_dim, value_dim, bias, 1e-6f);
                 const auto compare = [&](array actual_value, array expected_value, const char* name) {
                     eval(actual_value, expected_value);
@@ -284,7 +284,7 @@ void test_gdn_output_norm() {
                     auto expected = astype(reshape(transpose(
                         fast::rms_norm(recurrent, std::optional<array>(weight), eps) * activation,
                         {0, 2, 1, 3}), gate.shape()), dtype);
-                    auto actual = mfq::metal::gated_delta_output_norm(
+                    auto actual = tyloi::metal::gated_delta_output_norm(
                         recurrent, gate, weight, eps, silu_gate, dtype);
                     if (actual.dtype() != dtype || actual.shape() != gate.shape())
                         throw std::runtime_error("GDN output norm shape/dtype mismatch");
@@ -301,7 +301,7 @@ void test_gdn_output_norm() {
     }
     bool rejected = false;
     try {
-        mfq::metal::gated_delta_output_norm(zeros(Shape{1, 1, 7, 128}),
+        tyloi::metal::gated_delta_output_norm(zeros(Shape{1, 1, 7, 128}),
             zeros(Shape{1, 7, 127}), ones(Shape{128}), 1e-6f, true, float16);
     } catch (const std::invalid_argument&) {
         rejected = true;
@@ -382,7 +382,7 @@ void test_gdn_decode_step(
     const auto decay = layout(array(decay_data.begin(), Shape{value_heads}));
     const auto norm = layout(array(norm_data.begin(), Shape{dimension}));
 
-    const auto gates = mfq::metal::gated_delta_gates(
+    const auto gates = tyloi::metal::gated_delta_gates(
         alpha, beta, bias, decay);
 
     for (const bool transposed_state : {false, true})
@@ -394,11 +394,11 @@ void test_gdn_decode_step(
         for (int step = 0; step < 8; ++step) {
             const float convolution_eps = step % 2 ? 1e-5f : 1e-6f;
             const float norm_eps = step % 3 ? 1e-4f : 1e-6f;
-            const auto convolved = mfq::metal::linear_conv_qkv(
+            const auto convolved = tyloi::metal::linear_conv_qkv(
                 reference_conv_state, qk, value, convolution_weight,
                 key_heads, value_heads, dimension, dimension,
                 std::nullopt, convolution_eps);
-            const auto recurrent = mfq::metal::gated_delta_net(
+            const auto recurrent = tyloi::metal::gated_delta_net(
                 convolved.query, convolved.key, convolved.value,
                 gates.gate, gates.beta, reference_recurrent_state, transposed_state, tiled_heads);
             auto normalized = fast::rms_norm(
@@ -416,7 +416,7 @@ void test_gdn_decode_step(
             auto reference_output = reshape(
                 transpose(normalized * gate, {0, 2, 1, 3}),
                 Shape{1, 1, value_width});
-            auto actual = mfq::metal::gated_delta_decode_step(
+            auto actual = tyloi::metal::gated_delta_decode_step(
                 qk,
                 value,
                 output_gate,
@@ -434,7 +434,7 @@ void test_gdn_decode_step(
                 convolution_eps,
                 norm_eps,
                 silu_gate, tiled_heads, float32, transposed_state);
-            const auto* prepared = dynamic_cast<const mfq::metal::MlxPreparableKernel*>(&actual.output.primitive());
+            const auto* prepared = dynamic_cast<const tyloi::metal::MlxPreparableKernel*>(&actual.output.primitive());
             if (!prepared || prepared->preparation_key().find("_split4") != std::string::npos)
                 throw std::runtime_error("GDN decode head partition dispatch mismatch");
             eval(
@@ -445,7 +445,7 @@ void test_gdn_decode_step(
                 actual.convolution_state,
                 actual.recurrent_state);
             if (!step) for (const auto output_dtype : {float16, bfloat16}) {
-                auto rounded = mfq::metal::gated_delta_decode_step(qk, value, output_gate, alpha, beta,
+                auto rounded = tyloi::metal::gated_delta_decode_step(qk, value, output_gate, alpha, beta,
                     actual_conv_state, actual_recurrent_state, convolution_weight, bias, decay, norm,
                     key_heads, value_heads, dimension, convolution_eps, norm_eps, silu_gate, tiled_heads, output_dtype,
                     transposed_state);
@@ -453,7 +453,7 @@ void test_gdn_decode_step(
                 require_bit_exact(rounded.convolution_state, actual.convolution_state, "GDN typed output convolution state");
                 require_bit_exact(rounded.recurrent_state, actual.recurrent_state, "GDN typed output recurrent state");
                 if (output_dtype == float16) {
-                    auto projected = mfq::metal::gated_delta_decode_step(qk, value, output_gate, alpha, beta,
+                    auto projected = tyloi::metal::gated_delta_decode_step(qk, value, output_gate, alpha, beta,
                         actual_conv_state, actual_recurrent_state, convolution_weight, bias, decay, norm,
                         key_heads, value_heads, dimension, convolution_eps, norm_eps, silu_gate, tiled_heads,
                         bfloat16, transposed_state, true);
@@ -496,18 +496,18 @@ void test_gdn_decode_step(
         "GDN retained recurrent checkpoint");
 
     for (const bool silu_gate : {false, true}) {
-        std::vector<mfq::metal::MlxGatedDeltaDecodeInput> rows{
+        std::vector<tyloi::metal::MlxGatedDeltaDecodeInput> rows{
             {qk, value, output_gate, alpha, beta, convolution_state, recurrent_state},
             {astype(qk * array(.7f), qk.dtype()), astype(value * array(.8f), value.dtype()), output_gate, alpha, beta,
                 convolution_state * array(.3f), recurrent_state * array(.5f)}};
         for (int step = 0; step < 4; ++step) {
-            std::vector<mfq::metal::MlxGatedDeltaDecodeResult> expected;
+            std::vector<tyloi::metal::MlxGatedDeltaDecodeResult> expected;
             for (const auto& row : rows)
-                expected.push_back(mfq::metal::gated_delta_decode_step(row.qk, row.value,
+                expected.push_back(tyloi::metal::gated_delta_decode_step(row.qk, row.value,
                     row.output_gate, row.alpha, row.beta, row.convolution_state, row.recurrent_state,
                     convolution_weight, bias, decay, norm, key_heads, value_heads, dimension,
                     1e-6f, 1e-6f, silu_gate));
-            auto actual = mfq::metal::gated_delta_decode_steps(rows, convolution_weight,
+            auto actual = tyloi::metal::gated_delta_decode_steps(rows, convolution_weight,
                 bias, decay, norm, key_heads, value_heads, dimension, 1e-6f, 1e-6f, silu_gate);
             std::vector<array> evaluated;
             for (std::size_t row = 0; row < rows.size(); ++row)
@@ -532,8 +532,8 @@ void test_gdn_decode_step(
 
     for (int batch = 2; batch <= 8; ++batch) {
         std::vector<std::vector<array>> projections(5);
-        std::vector<mfq::metal::MlxGatedDeltaDecodeState> states;
-        std::vector<mfq::metal::MlxGatedDeltaDecodeResult> expected;
+        std::vector<tyloi::metal::MlxGatedDeltaDecodeState> states;
+        std::vector<tyloi::metal::MlxGatedDeltaDecodeResult> expected;
         states.reserve(batch);
         expected.reserve(batch);
         for (int row = 0; row < batch; ++row) {
@@ -544,7 +544,7 @@ void test_gdn_decode_step(
             projections[3].push_back(astype(alpha / scale, alpha.dtype()));
             projections[4].push_back(astype(beta * scale, beta.dtype()));
             states.push_back({convolution_state * scale, recurrent_state / scale});
-            expected.push_back(mfq::metal::gated_delta_decode_step(projections[0].back(), projections[1].back(),
+            expected.push_back(tyloi::metal::gated_delta_decode_step(projections[0].back(), projections[1].back(),
                 projections[2].back(), projections[3].back(), projections[4].back(), states.back().convolution,
                 states.back().recurrent, convolution_weight, bias, decay, norm, key_heads, value_heads, dimension,
                 1e-6f, 1e-6f, true));
@@ -559,7 +559,7 @@ void test_gdn_decode_step(
         const auto gate = expand_dims(packed[3], -1);
         packed[3] = slice(reshape(concatenate({zeros_like(gate), gate}, -1), {1, batch, 2 * gate_width}),
             {0, 0, 1}, {1, batch, 2 * gate_width}, {1, 1, 2});
-        auto actual = mfq::metal::gated_delta_decode_batch(packed, states, convolution_weight, bias, decay, norm,
+        auto actual = tyloi::metal::gated_delta_decode_batch(packed, states, convolution_weight, bias, decay, norm,
             key_heads, value_heads, 1e-6f, 1e-6f, true, false, float32);
         for (int row = 0; row < batch; ++row) {
             auto output = slice(actual.output, {0, row, 0}, {1, row + 1, actual.output.shape(2)});
@@ -589,34 +589,34 @@ void test_gdn_decode_step(
                 as.push_back(scaled(alpha, .9f + token * .05f));
                 bs.push_back(scaled(beta, .6f + token * .03f));
             }
-            const std::vector<mfq::metal::MlxGatedDeltaDecodeInput> requests{
+            const std::vector<tyloi::metal::MlxGatedDeltaDecodeInput> requests{
                 {concatenate(qs, 1), concatenate(vs, 1), concatenate(zs, 1),
                     concatenate(as, 1), concatenate(bs, 1), convolution_state, recurrent_state},
                 {concatenate(qs, 1), concatenate(vs, 1), concatenate(zs, 1),
                     concatenate(as, 1), concatenate(bs, 1), convolution_state * array(.3f),
                     recurrent_state * array(.5f)}};
-            auto actual = mfq::metal::gated_delta_decode_steps(requests, convolution_weight,
+            auto actual = tyloi::metal::gated_delta_decode_steps(requests, convolution_weight,
                 bias, decay, norm, key_heads, value_heads, dimension, 1e-6f, 1e-6f, silu_gate, tiled_heads, float32, transposed_state);
-            const auto* prepared = dynamic_cast<const mfq::metal::MlxPreparableKernel*>(&actual[0].output.primitive());
-            const int cores = mfq::metal::metal_apple_gpu_core_count();
+            const auto* prepared = dynamic_cast<const tyloi::metal::MlxPreparableKernel*>(&actual[0].output.primitive());
+            const int cores = tyloi::metal::metal_apple_gpu_core_count();
             const bool split_heads = !transposed_state && cores > 0 && value_heads < cores * 2;
             if (!prepared || (prepared->preparation_key().find("_split4") != std::string::npos) != split_heads)
                 throw std::runtime_error("GDN sequence head partition dispatch mismatch");
             if (transposed_state && tokens == 8 && !tiled_heads && !silu_gate) {
                 const auto& second = requests[1];
-                const mfq::metal::MlxGatedDeltaDecodeInput short_request{
+                const tyloi::metal::MlxGatedDeltaDecodeInput short_request{
                     qs[0], vs[0], zs[0], as[0], bs[0], second.convolution_state, second.recurrent_state};
-                const auto ragged = mfq::metal::gated_delta_decode_steps({requests[0], short_request},
+                const auto ragged = tyloi::metal::gated_delta_decode_steps({requests[0], short_request},
                     convolution_weight, bias, decay, norm, key_heads, value_heads, dimension,
                     1e-6f, 1e-6f);
-                const auto single = mfq::metal::gated_delta_decode_steps({short_request}, convolution_weight,
+                const auto single = tyloi::metal::gated_delta_decode_steps({short_request}, convolution_weight,
                     bias, decay, norm, key_heads, value_heads, dimension, 1e-6f, 1e-6f).front();
                 require_bit_exact(ragged[0].output, actual[0].output, "GDN long window in mixed batch");
                 require_bit_exact(ragged[1].output, single.output, "GDN anchor-only window in mixed batch");
                 require_bit_exact(ragged[1].recurrent_state, single.recurrent_state, "GDN mixed anchor recurrent state");
             }
             for (const auto output_dtype : {float16, bfloat16}) {
-                auto rounded = mfq::metal::gated_delta_decode_steps(requests, convolution_weight,
+                auto rounded = tyloi::metal::gated_delta_decode_steps(requests, convolution_weight,
                     bias, decay, norm, key_heads, value_heads, dimension, 1e-6f, 1e-6f, silu_gate, tiled_heads, output_dtype, transposed_state);
                 for (std::size_t row = 0; row < requests.size(); ++row) {
                     require_bit_exact(rounded[row].output, astype(actual[row].output, output_dtype), "GDN sequence fused cast");
@@ -626,7 +626,7 @@ void test_gdn_decode_step(
                     require_bit_exact(*rounded[row].beta, *actual[row].beta, "GDN sequence typed beta replay");
                 }
                 if (output_dtype == float16) {
-                    auto projected = mfq::metal::gated_delta_decode_steps(requests, convolution_weight,
+                    auto projected = tyloi::metal::gated_delta_decode_steps(requests, convolution_weight,
                         bias, decay, norm, key_heads, value_heads, dimension, 1e-6f, 1e-6f,
                         silu_gate, tiled_heads, bfloat16, transposed_state, true);
                     for (std::size_t row = 0; row < requests.size(); ++row) {
@@ -640,14 +640,14 @@ void test_gdn_decode_step(
                 auto state = requests[row].recurrent_state;
                 std::vector<array> output;
                 for (int token = 0; token < tokens; ++token) {
-                    auto step = mfq::metal::gated_delta_decode_step(qs[token], vs[token], zs[token],
+                    auto step = tyloi::metal::gated_delta_decode_step(qs[token], vs[token], zs[token],
                         as[token], bs[token], conv, state, convolution_weight, bias, decay,
                         norm, key_heads, value_heads, dimension, 1e-6f, 1e-6f, silu_gate, tiled_heads, float32, transposed_state);
                     output.push_back(std::move(step.output));
                     conv = std::move(step.convolution_state);
                     state = std::move(step.recurrent_state);
                 }
-                auto gates = mfq::metal::gated_delta_gates(requests[row].alpha,
+                auto gates = tyloi::metal::gated_delta_gates(requests[row].alpha,
                     requests[row].beta, bias, decay);
                 const std::array<array, 5> expected{concatenate(output, 1), conv, state,
                     gates.gate, gates.beta};
@@ -668,7 +668,7 @@ void test_gdn_decode_step(
 
     bool rejected = false;
     try {
-        mfq::metal::gated_delta_decode_step(
+        tyloi::metal::gated_delta_decode_step(
             qk,
             value,
             output_gate,
@@ -787,7 +787,7 @@ void test_blocked_gdn_prefill(bool tiled_heads, int tokens, int query_heads = 2,
         }
     }
 
-    auto result = mfq::metal::gated_delta_net(
+    auto result = tyloi::metal::gated_delta_net(
         array(query.begin(), Shape{batch, query_heads, tokens, dimension}),
         array(key.begin(), Shape{batch, query_heads, tokens, dimension}),
         array(value.begin(), Shape{batch, value_heads, tokens, dimension}),
@@ -818,9 +818,9 @@ void test_mixed_gdn_projection_types() {
         auto value = ones(Shape{1, tokens, 128}, float16);
         auto state = zeros(Shape{1, 3, 384});
         auto weight = full(Shape{384, 4}, 1e-20f);
-        auto expected = mfq::metal::linear_conv_qkv(state, astype(qk, float32),
+        auto expected = tyloi::metal::linear_conv_qkv(state, astype(qk, float32),
             astype(value, float32), weight, 1, 1, 128, 128);
-        auto actual = mfq::metal::linear_conv_qkv(state, qk, value, weight, 1, 1, 128, 128);
+        auto actual = tyloi::metal::linear_conv_qkv(state, qk, value, weight, 1, 1, 128, 128);
         for (const auto& pair : {std::pair{actual.query, expected.query},
                  std::pair{actual.key, expected.key}, std::pair{actual.value, expected.value},
                  std::pair{actual.state, expected.state}}) {
@@ -855,13 +855,13 @@ void test_gdn_state_only() {
             for (const bool kda : {false, true}) {
                 auto gate = -abs(input(kda ? value_shape : Shape{2, 4, tokens}, 31, 0.003f));
                 for (const bool transposed : {false, true}) for (const bool tiled : {false, true}) {
-                    auto expected = mfq::metal::gated_delta_net(query, key, value, gate, beta, state, transposed, tiled);
-                    auto actual = mfq::metal::gated_delta_net_state(key, value, gate, beta, state, transposed, tiled);
+                    auto expected = tyloi::metal::gated_delta_net(query, key, value, gate, beta, state, transposed, tiled);
+                    auto actual = tyloi::metal::gated_delta_net_state(key, value, gate, beta, state, transposed, tiled);
                     auto matches = all(equal(actual, expected.state));
                     eval(matches);
                     if (!matches.item<bool>()) throw std::runtime_error("state-only GDN changed recurrent state");
-                    auto second = mfq::metal::gated_delta_net_state(key, value, gate, beta, actual, transposed, tiled);
-                    auto repeated = mfq::metal::gated_delta_net(query, key, value, gate, beta, expected.state, transposed, tiled);
+                    auto second = tyloi::metal::gated_delta_net_state(key, value, gate, beta, actual, transposed, tiled);
+                    auto repeated = tyloi::metal::gated_delta_net(query, key, value, gate, beta, expected.state, transposed, tiled);
                     matches = all(equal(second, repeated.state));
                     eval(matches);
                     if (!matches.item<bool>()) throw std::runtime_error("state-only GDN feedback changed recurrent state");
@@ -873,8 +873,8 @@ void test_gdn_state_only() {
     const auto value = input({1, 2, 3, 32}, 19, 0.002f);
     const auto gate = full({1, 2, 3}, -0.125f, float32);
     const auto beta = full({1, 2, 3}, 0.625f, float32);
-    auto expected = mfq::metal::gated_delta_net(key, key, value, gate, beta);
-    auto actual = mfq::metal::gated_delta_net_state(key, value, gate, beta);
+    auto expected = tyloi::metal::gated_delta_net(key, key, value, gate, beta);
+    auto actual = tyloi::metal::gated_delta_net_state(key, value, gate, beta);
     auto matches = all(equal(actual, expected.state));
     eval(matches);
     if (!matches.item<bool>()) throw std::runtime_error("state-only GDN zero-initialized state differs");
@@ -911,21 +911,21 @@ void test_runtime_token_kernel_reuse() {
     for (const int tokens : {7, 30, 31, 53, 54, 63, 64, 65, 97, 129}) {
         const auto alpha = full(Shape{1, tokens, value_heads}, 0.02f);
         const auto beta = full(Shape{1, tokens, value_heads}, 0.03f);
-        auto gates = mfq::metal::gated_delta_gates(alpha, beta, bias, decay);
+        auto gates = tyloi::metal::gated_delta_gates(alpha, beta, bias, decay);
         check(gates.gate, gates_signature, "GDN gates");
         const auto qk = full(Shape{1, tokens, 2 * key_heads * dimension}, 0.004f);
         const auto value = full(Shape{1, tokens, value_heads * dimension}, 0.005f);
-        auto convolved = mfq::metal::linear_conv_qkv(convolution, qk, value, weight,
+        auto convolved = tyloi::metal::linear_conv_qkv(convolution, qk, value, weight,
             key_heads, value_heads, dimension, dimension);
         check(convolved.query, conv_signatures[tokens >= 64], "GDN convolution");
-        auto recurrent = mfq::metal::gated_delta_net(convolved.query, convolved.key,
+        auto recurrent = tyloi::metal::gated_delta_net(convolved.query, convolved.key,
             convolved.value, gates.gate, gates.beta, initial, true);
         check(recurrent.output, recurrent_signatures[tokens >= 64], "GDN recurrent");
-        auto normalized = mfq::metal::gated_delta_output_norm(recurrent.output,
+        auto normalized = tyloi::metal::gated_delta_output_norm(recurrent.output,
             value, norm_weight, 1e-5f, false, float32);
         check(normalized, norm_signature, "GDN output norm");
         const auto input = full(Shape{1, tokens + 2, channels}, 0.01f);
-        auto ssm = mfq::metal::ssm_conv_silu(input, weight, tokens);
+        auto ssm = tyloi::metal::ssm_conv_silu(input, weight, tokens);
         check(ssm, ssm_signature, "SSM convolution");
         eval(normalized, recurrent.state, convolved.state, ssm);
     }
@@ -980,7 +980,7 @@ void test_cached_depthwise_dilated_decode() {
         Shape{0, 1, 0},
         Shape{batch, state_length + 1, channels}));
 
-    auto actual = mfq::metal::cached_depthwise_conv_silu(
+    auto actual = tyloi::metal::cached_depthwise_conv_silu(
         input,
         weight,
         std::optional<array>(state),
@@ -999,7 +999,7 @@ void test_cached_depthwise_dilated_decode() {
 
 void test_bfloat16_gdn_tree() {
     using namespace mlx::core;
-    using namespace mfq::metal;
+    using namespace tyloi::metal;
     constexpr int heads = 2, key_heads = 1, rows = 3, width = 128, channels = 4 * width;
     const std::array parents{-1, 0, 0};
     const MlxGatedDeltaDecodeInput input{full({1, rows, 2 * width}, .25f, bfloat16),
@@ -1019,7 +1019,7 @@ void test_bfloat16_gdn_tree() {
 
 void test_packed_gdn_trees() {
     using namespace mlx::core;
-    using namespace mfq::metal;
+    using namespace tyloi::metal;
     constexpr int heads = 2, key_heads = 1, width = 128, channels = 4 * width;
     const std::array first_parents{-1, 0, 0};
     const std::array second_parents{-1, 0, 1, 0, 3};
@@ -1146,7 +1146,7 @@ int main(int argc, char** argv) {
         const array conv_bias(
             {0.5f, -0.5f},
             Shape{2});
-        auto convolved = mfq::metal::ssm_conv_silu(
+        auto convolved = tyloi::metal::ssm_conv_silu(
             conv_input,
             conv_weight,
             2,
@@ -1185,7 +1185,7 @@ int main(int argc, char** argv) {
             weight_data.begin(),
             Shape{channels, 2});
 
-        auto projected = mfq::metal::linear_conv_qkv(
+        auto projected = tyloi::metal::linear_conv_qkv(
             state,
             qk_values,
             value_values,
@@ -1225,7 +1225,7 @@ int main(int argc, char** argv) {
         const array recurrent_value(
             recurrent_value_data.begin(),
             Shape{1, 1, 2, dimension});
-        auto recurrent = mfq::metal::gated_delta_net(
+        auto recurrent = tyloi::metal::gated_delta_net(
             projected.query,
             projected.key,
             recurrent_value,
@@ -1248,7 +1248,7 @@ int main(int argc, char** argv) {
 
         const auto initial_recurrent = zeros(
             Shape{1, 1, dimension, dimension}, float32);
-        mfq::metal::MlxGatedDeltaSpeculativeState transaction{
+        tyloi::metal::MlxGatedDeltaSpeculativeState transaction{
             state,
             initial_recurrent,
             qk_values,
@@ -1261,7 +1261,7 @@ int main(int argc, char** argv) {
             2,
         };
         auto restored =
-            mfq::metal::replay_gated_delta_speculative_prefix(
+            tyloi::metal::replay_gated_delta_speculative_prefix(
                 transaction,
                 0,
                 weights,
@@ -1269,7 +1269,7 @@ int main(int argc, char** argv) {
                 1,
                 dimension,
                 dimension);
-        auto prefix_convolution = mfq::metal::linear_conv_qkv(
+        auto prefix_convolution = tyloi::metal::linear_conv_qkv(
             state,
             slice(
                 qk_values,
@@ -1284,7 +1284,7 @@ int main(int argc, char** argv) {
             1,
             dimension,
             dimension);
-        auto prefix_recurrent = mfq::metal::gated_delta_net(
+        auto prefix_recurrent = tyloi::metal::gated_delta_net(
             prefix_convolution.query,
             prefix_convolution.key,
             prefix_convolution.value,
@@ -1317,10 +1317,10 @@ int main(int argc, char** argv) {
             2e-4f,
             "speculative recurrent replay");
 
-        auto compiled_replay = mfq::metal::compile_gated_delta_speculative_replay(
+        auto compiled_replay = tyloi::metal::compile_gated_delta_speculative_replay(
             weights, 1, 1, dimension, dimension);
         for (int accepted = 0; accepted <= 1; ++accepted) {
-            auto expected = mfq::metal::replay_gated_delta_speculative_prefix(
+            auto expected = tyloi::metal::replay_gated_delta_speculative_prefix(
                 transaction, accepted, weights, 1, 1, dimension, dimension);
             auto actual = compiled_replay(transaction, accepted);
             eval(expected.convolution_state, expected.recurrent_state,
@@ -1358,18 +1358,18 @@ int main(int argc, char** argv) {
                 auto weight = make({channels, 4}, .0007f) * .1f;
                 auto gate = make({1, hv, 8}, .007f) * -.3f - .1f;
                 auto beta = make({1, hv, 8}, .03f) * .2f + .5f;
-                mfq::metal::MlxGatedDeltaSpeculativeState transaction{
+                tyloi::metal::MlxGatedDeltaSpeculativeState transaction{
                     conv, state, qk, value, gate, beta, 7, 1, 1, 8};
-                auto reference_conv = mfq::metal::linear_conv_qkv(conv,
+                auto reference_conv = tyloi::metal::linear_conv_qkv(conv,
                     slice(qk, {0, 0, 0}, {1, keep, 2 * hk * 128}),
                     slice(value, {0, 0, 0}, {1, keep, hv * 128}), weight, hk, hv, 128, 128);
-                auto reference_state = mfq::metal::gated_delta_net_state(
+                auto reference_state = tyloi::metal::gated_delta_net_state(
                     reference_conv.key, reference_conv.value,
                     slice(gate, {0, 0, 0}, {1, hv, keep}), slice(beta, {0, 0, 0}, {1, hv, keep}),
                     state, transposed, tiled);
-                auto actual = mfq::metal::replay_gated_delta_speculative_prefix(transaction, keep - 1,
+                auto actual = tyloi::metal::replay_gated_delta_speculative_prefix(transaction, keep - 1,
                     weight, hk, hv, 128, 128, std::nullopt, 1e-6f, transposed, tiled);
-                if (mfq::metal::mlx_kernel_preparation_key(actual.recurrent_state.primitive()).find(
+                if (tyloi::metal::mlx_kernel_preparation_key(actual.recurrent_state.primitive()).find(
                         "mfq_cpp_gdn_cache_replay_fused_v1") == std::string::npos)
                     throw std::runtime_error("eligible speculative replay did not select the fused kernel");
                 if (actual.position != 7 + keep ||

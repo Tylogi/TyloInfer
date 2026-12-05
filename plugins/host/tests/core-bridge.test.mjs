@@ -63,7 +63,7 @@ test('native model loads resolve the catalog artifact and preserve checked model
     return json({ status: 'accepted', operation_id: id }, 202);
   }, { health: { ...health, management_api: '/api' } });
   const result = await h.call('models/load', { request: { model: 'fixture', context_size: 32768, pin: true,
-    continuous_batching: 4, context_management: { reserve_percent: 10, precision: 8, vram_preallocated: true } } });
+    continuous_batching: 4, context_management: { automatic: false, qsa_mode: 'affine8' } } });
   assert.equal(result.ok, true);
   assert.equal(result.value.operation_id, id);
 });

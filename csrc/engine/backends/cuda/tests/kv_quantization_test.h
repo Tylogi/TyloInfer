@@ -124,7 +124,7 @@ using namespace tyloi;
             const auto fast=mfq_attention_mma256_prefix_cuda(q,cuda_kv_decode(k,d,8,false),
                 cuda_kv_decode(v,d,8,true),1.0/std::sqrt(double(d)));
             if(!fast.defined())continue;
-            const auto reference=cuda_kv_attention(q,k,v,KvQuantization{8},{},{},prefix,{},length);
+            const auto reference=cuda_kv_attention(q,k,v,tyloi::state::KvQuantization{8},{},{},prefix,{},length);
             equal(fast,reference,"TurboQuant MMA causal prefill and append");
         }
     }

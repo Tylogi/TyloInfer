@@ -3,7 +3,8 @@
 #include "mlx_qwen4_causal_lm.h"
 #include "engine/backends/metal/ops/attention/attention.h"
 #include "engine/backends/metal/ops/attention/kv.h"
-#include "mlx_platform.h"
+#include "engine/backends/metal/native/device.h"
+#include "engine/backends/metal/native/env.h"
 #include "native/mlx_native_gguf.h"
 #include "mlx_gguf_rows.h"
 #include "mlx_affine_rows.h"
@@ -3145,7 +3146,6 @@ private:
                         };
                         for (const auto& [count, rows] : layouts) prepare_tree(count, rows, rows);
                         if (config_.hidden_size == 2560 && config_.hc_count == 4 && !config_.ple_layer_ids.empty() &&
-                            mlx_apple_chip_is("Apple M5 Max") &&
                             tyloi::engine::environment_enabled("TYLOINFER_METAL_DFLASH2_AUTO_TREE_ROWS", true)) {
                             // A three-request group can spend most of its 16 rows on one lane.
                             prepare_tree(3, 3, 10);
@@ -5529,7 +5529,7 @@ struct MlxQwen4CausalLm::Impl {
             if (config.hidden_size == 2560 && config.hc_count == 4 && !config.ple_layer_ids.empty() &&
                 config.num_attention_heads == 24 && config.num_key_value_heads == 2 && config.head_dim == 256 &&
                 !config.yarn.enabled && qsa_decode_prologue_enabled() &&
-                preparation->activation_dtype() == mlx::core::bfloat16 && mlx_apple_chip_is("Apple M5 Max"))
+                preparation->activation_dtype() == mlx::core::bfloat16 && metal_supports_nax())
                 qwen4_qsa_prepare_batched_tree();
         }
         std::optional<MlxLinear> output;
@@ -6574,7 +6574,7 @@ std::vector<std::pair<array, array>> MlxQwen4CausalLm::forward_request_windows(
         const auto& config = impl_->config;
         const bool linear_trees = native_mtp && impl_->mtp && caches.size() >= 2 && caches.size() <= 4 &&
             config.hidden_size == 2560 && config.hc_count == 4 && !config.ple_layer_ids.empty() &&
-            !ssd_expert_payload_bytes() && mlx_apple_chip_is("Apple M5 Max") &&
+            !ssd_expert_payload_bytes() &&
             std::ranges::all_of(windows, [](const auto& window) { return window.size() > 1; }) &&
             std::ranges::all_of(caches, [this](const auto& cache) { return cache && can_verify_request_tree(*cache); });
         if (!linear_trees) return forward_packed_requests(caches, tokens, offsets, true);

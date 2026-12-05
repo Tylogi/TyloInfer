@@ -139,7 +139,7 @@ std::shared_ptr<TensorStorage> allocate_pinned_storage(std::size_t bytes) {
         cudaError_t result;
         {
             const engine::memory_timing::Scope timing(engine::memory_timing::Operation::host_allocate);
-            result=cudaHostAlloc(&pointer,bytes,cudaHostAllocDefault);
+            result=allocate_pinned_host(&pointer,bytes,cudaHostAllocDefault,"tensor");
         }
         if(pinned_allocation_rejected(result)) {
             // Allocation rejection is recoverable. Do not leave the driver's
@@ -153,14 +153,15 @@ std::shared_ptr<TensorStorage> allocate_pinned_storage(std::size_t bytes) {
     }
     auto working_set = [&] {
         const engine::memory_timing::Scope timing(engine::memory_timing::Operation::host_retain);
-        return retain_host_working_set(pointer, bytes);
+        try { return retain_host_working_set(pointer, bytes); }
+        catch (...) { (void)release_pinned_host(pointer, bytes); throw; }
     }();
     charge_tensor_host_bytes(bytes);
     auto owner = std::shared_ptr<void>(pointer, [bytes, working_set = std::move(working_set)](void* value) mutable {
         working_set.reset();
         if (value != nullptr) {
             const engine::memory_timing::Scope timing(engine::memory_timing::Operation::host_free);
-            (void)cudaFreeHost(value);
+            (void)release_pinned_host(value, bytes);
         }
         tensor_host_bytes.fetch_sub(bytes);
     });

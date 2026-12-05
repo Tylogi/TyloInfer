@@ -136,9 +136,6 @@ export interface PrefixCacheText {
 }
 
 export const runtimeApi = {
-  servingStatistics(scope: 'session' | 'alltime', signal?: AbortSignal): Promise<ServingStatistics> {
-    return request(`/api/runtime/serving?scope=${scope}`, { signal });
-  },
   authenticationPolicy(): Promise<RuntimeAuthenticationPolicy> {
     return request('/api/auth/policy');
   },
@@ -196,8 +193,8 @@ export const runtimeApi = {
     return { data: data.map(adaptNativeInstance), backend };
   },
 
-  configureInstance(instanceId: string, policy: { pinned?: boolean; idle_ttl_seconds?: number | null; dflash2_enabled?: boolean }): Promise<RuntimeInstance> {
-    return request(`/api/runtime/instances/${encodeURIComponent(instanceId)}`, { method: 'PATCH', body: JSON.stringify(policy) });
+  async configureInstance(instanceId: string, policy: { pinned?: boolean; idle_ttl_seconds?: number | null; dflash2_enabled?: boolean }): Promise<RuntimeInstance> {
+    return adaptNativeInstance(await request<NativeRuntimeInstance>(`/api/runtime/instances/${encodeURIComponent(instanceId)}`, { method: 'PATCH', body: JSON.stringify(policy) }));
   },
 
 

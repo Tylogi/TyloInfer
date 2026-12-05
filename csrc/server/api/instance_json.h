@@ -17,6 +17,8 @@ inline nlohmann::json instance_json(const InstanceInfo& item) {
     return {{"instance_id", item.id}, {"model", item.model}, {"artifact_id", item.artifact_id}, {"backend", item.backend},
         {"state", state}, {"context_size", item.capabilities.max_context}, {"max_requests", item.capabilities.max_requests},
         {"default_max_tokens", item.default_max_tokens},
+        {"dflash2_draft", item.dflash2_draft.empty() ? json(nullptr) : json(item.dflash2_draft)},
+        {"dflash2_enabled", !item.dflash2_draft.empty() && item.policy.dflash2_enabled},
         {"active_requests", item.execution.requests}, {"input_bytes", item.execution.input_bytes},
         {"decisions_available", item.capabilities.decisions},
         {"capabilities", tyloi::protocol::model_capability_profile_json(item.capabilities.capabilities)},

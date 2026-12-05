@@ -135,6 +135,7 @@ StepSequence<EventData> Engine::generate_decisions(Request& request) {
         result.cached_tokens = reused;
         result.prefill_ms = prefill_ms;
         output.metrics.prefill_tokens += total;
+        output.metrics.cached_tokens += reused;
         output.metrics.prefill_ms += prefill_ms;
         output.metrics.model_prefill_ms += prefill_ms;
         output.metrics.saw_prefill = true;

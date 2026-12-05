@@ -156,9 +156,11 @@ private:
     static thread_local double* active_;
     double* previous_ = nullptr;
     template<class Function> friend void measure(Function&&);
+    friend double evaluation_ms() noexcept;
 };
 
 bool active() noexcept;
+double evaluation_ms() noexcept;
 void mark(std::string_view component);
 
 // Lazy graph construction is excluded; only explicit evaluation is timed.
