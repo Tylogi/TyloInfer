@@ -81,7 +81,7 @@ __global__ void project_down(const std::uint64_t* addresses, std::uint64_t strid
 bool down_cuda(ggml_type type, const std::uint64_t* addresses, std::uint64_t stride,
         int experts, int rows, int columns, const std::int64_t* ids, const cuda::RouteGroup* groups,
         int tokens, int routes, const void* input, float* output, bool preserve_missing, cudaStream_t stream) {
-    if (tokens < 1 || tokens > 4 || (tokens > 1 && !groups) || experts < 1 || rows < 1 ||
+    if (tokens < 1 || (tokens > 1 && !groups) || experts < 1 || rows < 1 ||
         columns < 256 || columns % 256 || routes < 1 || routes > 65535 / tokens ||
         !addresses || !ids || !input || !output) return false;
     if (type != GGML_TYPE_Q4_K && type != GGML_TYPE_Q5_K && type != GGML_TYPE_Q6_K && type != GGML_TYPE_Q8_0)
@@ -103,7 +103,7 @@ bool down_cuda(ggml_type type, const std::uint64_t* addresses, std::uint64_t str
             addresses, stride, experts, rows, columns, ids, groups,
             static_cast<const block_q8_1*>(input), output, preserve_missing);
         if (cuda::dispatch_trace::enabled()) cuda::dispatch_trace::record(stream, "qwen4_package_down",
-            reinterpret_cast<const void*>(kernel), "M=" + std::to_string(Capacity) + " format=" + std::to_string(Format));
+            reinterpret_cast<const void*>(kernel), "M=" + std::to_string(tokens) + " tile=" + std::to_string(Capacity) + " format=" + std::to_string(Format));
         return true;
     };
     const auto extent = [&]<int Format>() {

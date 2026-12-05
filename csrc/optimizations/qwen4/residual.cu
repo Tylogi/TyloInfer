@@ -5,16 +5,26 @@
 #include "engine/backends/cuda/kernels/projection/gguf/dot/dot.cuh"
 #include "engine/backends/cuda/kernels/warp_sums.cuh"
 #include "engine/backends/cuda/kernels/projection/gguf/quantize.cuh"
+#include "engine/backends/cuda/kernels/projection/gguf/residual/residual_prepare.cuh"
 #include "engine/backends/cuda/kernels/kernel_dispatch_trace.h"
 #include <climits>
 #include <stdexcept>
 
 namespace tyloi::optimizations::qwen4 {
+bool residual_prepare_input_cuda(const float* residual,const void* branch,bool half_branch,
+        const void* injection,bool half_injection,const float* norm,
+        std::int64_t tokens,std::int64_t hidden,std::int64_t streams,float eps,
+        float* updated,float* normalized,void* native_q8,cudaStream_t stream) {
+    tyloi::cuda::gguf::residual_detail::launch_residual_input<true>(residual,branch,half_branch,
+        injection,half_injection,norm,tokens,hidden,streams,eps,updated,normalized,native_q8,stream);
+    return true;
+}
 namespace {
 template<int M, int Streams, int Warps = 4>
 __device__ __forceinline__ void mix_q8_body(const std::uint8_t* packed, std::uint64_t stride,
         int hidden, int rank, const block_q8_1* input, const float* normalized, float* output) {
-    using F = tyloi::cuda::gguf::PreparedDot<GGML_TYPE_Q8_0>;
+    using F = std::conditional_t<(M > 4), tyloi::cuda::gguf::WholeQ8Prepared,
+        tyloi::cuda::gguf::PreparedDot<GGML_TYPE_Q8_0>>;
     constexpr int Lanes = 32 / Streams;
     constexpr int Capacity = tyloi::cuda::warp_sums::capacity(M);
     const int row = int(blockIdx.x) * Warps + int(threadIdx.y);
@@ -30,8 +40,12 @@ __device__ __forceinline__ void mix_q8_body(const std::uint8_t* packed, std::uin
             const int block = i / F::parts, part = F::step * (i % F::parts);
             const auto decoded = F::load(weight, block, part);
             #pragma unroll
-            for (int m = 0; m < M; ++m)
-                partial[p][m] += F::apply(decoded, input + m * (rank / 32) + block);
+            for (int m = 0; m < M; ++m) {
+                const auto* activation = input + m * (rank / 32) + block;
+                if constexpr (M > 4)
+                    partial[p][m] += F::apply_activation(decoded, F::load_activation(activation, 0));
+                else partial[p][m] += F::apply(decoded, activation);
+            }
         }
     }
     float values[Capacity]{};
@@ -61,7 +75,7 @@ __device__ __forceinline__ void mix_q8_body(const std::uint8_t* packed, std::uin
 template<int M, int Streams>
 __global__ void mix_q8(const std::uint8_t* packed,std::uint64_t stride,int hidden,int rank,
         const block_q8_1* input,const float* normalized,float* output) {
-    mix_q8_body<M,Streams>(packed,stride,hidden,rank,input,normalized,output);
+    mix_q8_body<M,Streams,2>(packed,stride,hidden,rank,input,normalized,output);
 }
 template<int M,int Streams,int Warps=8>
 __global__ void activate_mix_q8(const std::uint8_t* packed,std::uint64_t stride,int hidden,int rank,
@@ -85,12 +99,14 @@ __global__ void activate_mix_q8(const std::uint8_t* packed,std::uint64_t stride,
 bool residual_mix_q8_cuda(const void* weight, std::uint64_t stride, int hidden, int rank,
         int streams, int tokens, const void* activation, const float* normalized,
         float* output, cudaStream_t stream) {
-    if (hidden < 1 || rank < 32 || rank % 32 || tokens < 1 || tokens > 4 || rank > INT_MAX / tokens ||
+    if (hidden < 1 || rank < 32 || rank % 32 || tokens < 1 || tokens > 8 || rank > INT_MAX / tokens ||
+        // Wider windows use the generic whole-block dot's single-warp reduction.
+        (tokens > 4 && rank / 32 >= 64) ||
         (streams != 1 && streams != 2 && streams != 4) ||
         stride < std::uint64_t(rank / 32) * sizeof(block_q8_0)) return false;
     const auto launch = [&]<int M, int Streams>() {
         const auto kernel = mix_q8<M, Streams>;
-        kernel<<<unsigned((hidden - 1) / 4 + 1), dim3(32, 4), 0, stream>>>(
+        kernel<<<unsigned((hidden - 1) / 2 + 1), dim3(32, 2), 0, stream>>>(
             static_cast<const std::uint8_t*>(weight), stride, hidden, rank,
             static_cast<const block_q8_1*>(activation), normalized, output);
         if (tyloi::cuda::dispatch_trace::enabled()) tyloi::cuda::dispatch_trace::record(stream,
@@ -105,7 +121,11 @@ bool residual_mix_q8_cuda(const void* weight, std::uint64_t stride, int hidden, 
     if (tokens == 1) dispatch.template operator()<1>();
     else if (tokens == 2) dispatch.template operator()<2>();
     else if (tokens == 3) dispatch.template operator()<3>();
-    else dispatch.template operator()<4>();
+    else if (tokens == 4) dispatch.template operator()<4>();
+    else if (tokens == 5) dispatch.template operator()<5>();
+    else if (tokens == 6) dispatch.template operator()<6>();
+    else if (tokens == 7) dispatch.template operator()<7>();
+    else dispatch.template operator()<8>();
     return true;
 }
 }
@@ -114,7 +134,8 @@ namespace tyloi::optimizations::qwen4 {
 bool residual_activate_mix_q8_cuda(const void* weight,std::uint64_t stride,int hidden,int rank,
         int streams,int tokens,const float* down,const float* injection,const float* normalized,
         float* output,float* gate,cudaStream_t stream) {
-    if(hidden<1 || rank<32 || rank%32 || tokens<1 || tokens>4 || rank>INT_MAX/tokens ||
+    if(hidden<1 || rank<32 || rank%32 || tokens<1 || tokens>8 || rank>INT_MAX/tokens ||
+        (tokens>4 && rank/32>=64) ||
         (streams!=1 && streams!=2 && streams!=4) || stride<std::uint64_t(rank/32)*sizeof(block_q8_0))return false;
     const auto bytes=std::uint64_t(tokens)*(rank/32)*sizeof(block_q8_1);
     const auto launch=[&]<int M,int Streams>() {
@@ -138,6 +159,10 @@ bool residual_activate_mix_q8_cuda(const void* weight,std::uint64_t stride,int h
     if(tokens==1)return dispatch.template operator()<1>();
     if(tokens==2)return dispatch.template operator()<2>();
     if(tokens==3)return dispatch.template operator()<3>();
-    return dispatch.template operator()<4>();
+    if(tokens==4)return dispatch.template operator()<4>();
+    if(tokens==5)return dispatch.template operator()<5>();
+    if(tokens==6)return dispatch.template operator()<6>();
+    if(tokens==7)return dispatch.template operator()<7>();
+    return dispatch.template operator()<8>();
 }
 }

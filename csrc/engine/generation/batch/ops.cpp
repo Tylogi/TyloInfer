@@ -55,6 +55,7 @@ struct BatchRow : BatchRequest {
     double packed_ms = 0;
     bool caching = false;
     bool speculative = false;
+    std::size_t live_prefix_tokens = 0;
     bool short_continuation = false;
     std::uint64_t last_decode_epoch = 0;
     Tensor raw;
@@ -228,6 +229,7 @@ public:
         })) result.emplace_back("continuous_batching_moe_cached_row_serial", 0.0);
         result.emplace_back("continuous_batching_request_kv_bytes", bytes);
         result.emplace_back("continuous_batching_request_contexts", contexts);
+        result.emplace_back("continuous_batching_live_continuations", live_continuations_);
         result.emplace_back("continuous_batching_mtp_batches",mtp_batches_);
         result.emplace_back("continuous_batching_mtp_plain_batches",mtp_plain_batches_);
         result.emplace_back("continuous_batching_mtp_released_workspaces", mtp_released_workspaces_);
@@ -250,6 +252,8 @@ public:
     }
     bool release_idle_graph(Device device) {
         if (device != device_ || !paused_graph_) return false;
+        if (environment_enabled("TYLOINFER_TRACE_NATIVE_CUDA_GRAPH", false))
+            std::fprintf(stderr, "runtime_live_session action=release_idle\n");
         // pause_decode already left the attention replay layout.
         batch_->clear();
         paused_graph_ = nullptr;
@@ -280,7 +284,7 @@ public:
         const weights::Cache::PinnedRecovery required_pinned(weights_, device_);
         finish_prefill_workspace();
         if (!idle_state_) suspend_decode();
-        initialize(request, {});
+        initialize(request, {}, true);
         auto* target = request->state->target();
         if (supports_sessions() && !target)
             throw std::logic_error("batch session state is unavailable");
@@ -289,6 +293,13 @@ public:
             (!request->cache_plan.session_id.empty() || sessions_.persistent_prefix_enabled());
         if (!request->caching) return 0;
         request->prefix = std::min(request->cache_plan.stable_prefix_tokens, request->prompt.size() - 1);
+        if (request->live_prefix_tokens) {
+            request->checkpoint = request->live_prefix_tokens;
+            ++live_continuations_;
+            if (environment_enabled("TYLOINFER_TRACE_NATIVE_CUDA_GRAPH", false))
+                std::fprintf(stderr, "runtime_live_session action=reuse tokens=%zu\n", request->live_prefix_tokens);
+            return static_cast<std::int64_t>(request->live_prefix_tokens);
+        }
         const auto restored = sessions_.restore_best(*target, executor_, weights_, *budget_, request->speculative ? mtp_ : nullptr,
             request->cache_plan.session_id, request->prompt, request->cache_plan.stable_prefix_tokens, {}, [&] {
                 if (paused_graph_ == request->state.get()) leave_decode_graph();
@@ -560,7 +571,16 @@ public:
             if (request->completed) checkpoint(request);
             if (request->state) {
                 if (alone && request->completed && batch_->pause_decode(*request->state)) {
-                    request->state->reset_for_next_request();
+                    if (environment_enabled("TYLOINFER_TRACE_NATIVE_CUDA_GRAPH", false))
+                        std::fprintf(stderr, "runtime_live_session action=retain position=%lld\n",
+                            static_cast<long long>(request->state->position()));
+                    auto* target = request->state->target();
+                    if (request->caching && target) {
+                        if (request->speculative) flush_predictor_history(request);
+                        retain_live_session(*target, sessions_, request->cache_plan.session_id,
+                            request->history, {}, request->speculative ? mtp_ : nullptr, request->raw);
+                        drain_predictor();
+                    } else request->state->reset_for_next_request();
                     idle_state_ = std::move(request->state);
                     paused_graph_ = idle_state_.get();
                     executor_.submit(idle_state_->storage());
@@ -1615,7 +1635,7 @@ private:
     std::unique_ptr<models::Batch::Plan> plan_graph(const std::vector<models::BatchRow>& rows, bool greedy) {
         return plan_batch(*batch_,executor_,weights_,*budget_,device_,rows,greedy);
     }
-    void initialize(const std::shared_ptr<Request>& request, PrefillChunk chunk) {
+    void initialize(const std::shared_ptr<Request>& request, PrefillChunk chunk, bool preparing = false) {
         if (!request->state) {
             if (chunk.offset!=0) throw std::runtime_error("batch lost request state");
             std::erase_if(requests_,[](const auto& weak){return weak.expired();});
@@ -1624,21 +1644,36 @@ private:
             });
             if (!active) { weights_.retire_decode(); executor_.reclaim(device_); }
             requests_.push_back(request);
-            if (idle_state_) request->state = std::move(idle_state_);
+            request->speculative = request->sampling.enable_mtp && supports_mtp();
+            if (idle_state_) {
+                request->state = std::move(idle_state_);
+                auto* target = request->state->target();
+                const bool caching = preparing && supports_sessions() && target &&
+                    target->supports_text_session_state() && request->cache_plan.stable_prefix_tokens > 0 &&
+                    (!request->cache_plan.session_id.empty() || sessions_.persistent_prefix_enabled());
+                if (caching) {
+                    auto restored = take_live_session(*target, sessions_, request->cache_plan.session_id,
+                        request->prompt, request->cache_plan.stable_prefix_tokens, {}, request->speculative ? mtp_ : nullptr);
+                    request->live_prefix_tokens = restored.tokens;
+                    request->raw = std::move(restored.mtp_last_target_hidden);
+                } else if (target) target->live_session.reset();
+                if (!request->live_prefix_tokens) request->state->reset_for_next_request();
+            }
             else {
                 auto state=batch_->make_state(static_cast<std::int64_t>(request->prompt.size()));
                 budget_->reserve(state->initial_growth_bytes(), true);
                 request->state=std::move(state);
                 request->state->initialize();
             }
-            request->speculative = request->sampling.enable_mtp && supports_mtp();
             if (request->speculative) {
                 auto* target=request->state->target();
                 if (!target) throw std::logic_error("batch predictor requires an independent target state");
                 if (!target->predictor || !target->predictor->belongs_to(*mtp_))
-                    target->predictor=mtp_->make_state();
-                budget_->reserve(mtp_->reset_growth(*target->predictor,1));
-                mtp_->reset(*target->predictor,1);
+                    target->predictor=target->make_predictor(*mtp_);
+                if (!request->live_prefix_tokens) {
+                    budget_->reserve(mtp_->reset_growth(*target->predictor,1));
+                    mtp_->reset(*target->predictor,1);
+                }
                 const bool compact=mtp::compact_sampling(request->sampling, device_);
                 const bool greedy=request->sampling.temperature<=0 || request->sampling.top_k==1;
                 const auto max_depth = mtp_->blockwise_drafting() ? mtp::kMaximumBlockwiseDraftDepth : mtp::kMaximumDraftDepth;
@@ -1657,7 +1692,8 @@ private:
                 ops::add_token_counts(request->counts,request->ids);
             }
         }
-        if (request->state->position()!=chunk.offset) throw std::runtime_error("batch prefill position mismatch");
+        if (!(preparing && request->live_prefix_tokens) && request->state->position()!=chunk.offset)
+            throw std::runtime_error("batch prefill position mismatch");
     }
     Sample finish(const std::shared_ptr<Request>& request, Tensor next) {
         if (!next) return {};
@@ -1702,6 +1738,7 @@ private:
     std::int64_t packed_batches_=0,packed_requests_=0,packed_rows_=0;
     std::int64_t mtp_batches_=0,mtp_plain_batches_=0,draft_batches_=0,draft_rows_=0;
     std::int64_t mtp_released_workspaces_ = 0;
+    std::uint64_t live_continuations_ = 0;
 };
 } // namespace
 

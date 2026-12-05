@@ -1502,13 +1502,16 @@ Generation speculative_sequence(MtpOps ops, InferenceRequest &request, Inference
                         append_blockwise_context(ops.slice(verified_raw,1,0,rows),predictor_history_position);
                         predictor_history_position+=rows;
                     }
-                } else if (mtp.teacher_forced_prompt_prime() && !delta.token_ids.empty()) {
-                    std::vector<int32_t> committed_ids(
-                        delta.token_ids.begin(), delta.token_ids.end());
-                    (void)prepare_draft(ops.slice(verified_raw, 1, 0, committed_ids.size()),
-                        committed_ids,
-                        0,
-                        false);
+                } else if (mtp.teacher_forced_prompt_prime()) {
+                    // The bonus token has not entered the target KV yet.
+                    // Keep the shifted predictor history at target minus one.
+                    mtp.trim_cache_to(predictor, predictor_history_position);
+                    if (emitted_accepted) {
+                        std::vector<int32_t> committed_ids(delta.token_ids.begin(),
+                            delta.token_ids.begin() + emitted_accepted);
+                        (void)prepare_draft(ops.slice(verified_raw, 1, 0, committed_ids.size()),
+                            committed_ids, 0, false);
+                    }
                 }
                 finish();
                 co_yield std::move(delta);

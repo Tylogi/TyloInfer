@@ -42,7 +42,7 @@ Tensor forward(const Layer& weights, LayerState& request,
                     Tensor x, const Tensor& ids,
                     const Tensor& positions, const Tensor& full_positions,
                     int64_t confirmed, const Tensor& host_ids,
-                    std::int64_t prefill_offset, std::int64_t prefill_rows) {
+                    std::int64_t prefill_offset, std::int64_t prefill_rows, Tensor* attention_input) {
     request.retained_prefix = confirmed > 0 && ids.size(1) <= 8;
     const auto device = weights.device;
     if (weights.ple) {
@@ -58,6 +58,7 @@ Tensor forward(const Layer& weights, LayerState& request,
         attention_mix = weights.attention_gr.pre(x);
         range.finish();
     }
+    if (attention_input) *attention_input = attention_mix.mixed;
     Tensor attention_output;
     {
         ::tyloi::ops::ProfileRange range(weights.gdn ? "prefill.gdn" : "prefill.qsa", device);
@@ -112,7 +113,7 @@ Tensor prefill_attention_core(const Layer& weights, LayerState& request,
 tyloi::ops::Residual::Result prefill_attention(const Layer& weights, LayerState& request,
                                         Tensor x, const Tensor& ids,
                                         const Tensor& host_ids, const Tensor& positions,
-                                        const Tensor& full_positions) {
+                                        const Tensor& full_positions, Tensor* attention_input) {
     const auto device = weights.device;
     x = prefill_ple(weights, request, std::move(x), ids, host_ids);
     tyloi::ops::Residual::Result mix;
@@ -121,6 +122,7 @@ tyloi::ops::Residual::Result prefill_attention(const Layer& weights, LayerState&
         mix = weights.attention_gr.pre(x);
         range.finish();
     }
+    if (attention_input) *attention_input = mix.mixed;
     auto attention_output = prefill_attention_core(weights, request,
                                                     mix.mixed, positions, full_positions);
     ::tyloi::ops::ProfileRange range("prefill.gr_ffn_pre", device);

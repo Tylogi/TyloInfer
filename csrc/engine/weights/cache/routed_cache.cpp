@@ -974,7 +974,7 @@ void RoutedExpertCache::exchange_resident_slots(Device device, std::size_t works
                 return context->available_routed_weight_memory(workspace_reserve);
             });
             return std::array{logical, new_image_room,
-                std::min(logical_host, physical_cap + reusable), routed_host_headroom(host_limit_), reusable};
+                std::min(logical_host, physical_cap + reusable), routed_startup_host_room(host_limit_), reusable};
         };
         const auto available = space();
         const auto reserve_backup = [&](std::size_t shortage, const auto& protected_keys) {

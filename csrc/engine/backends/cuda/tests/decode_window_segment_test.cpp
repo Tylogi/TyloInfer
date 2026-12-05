@@ -41,6 +41,28 @@ void test_ring_resize() {
     }
     if (ring.physical_key.size(2) != 7 || compact.physical_key.size(2) != 5 || grown.physical_key.size(2) != 9)
         throw std::runtime_error("ring resize changed source capacity");
+    auto appended = compact;
+    const auto key_address = appended.physical_key.dense().data_ptr();
+    const auto value_address = appended.physical_value.dense().data_ptr();
+    state::RingKvAppend append;
+    append.preserve(appended, 5);
+    appended = state::resize_ring_kv(appended, 9, 16, 4);
+    for (int row = 16; row < 20; ++row) {
+        appended.physical_key.dense().select(2, row % 9).fill_(float(row));
+        appended.physical_value.dense().select(2, row % 9).fill_(float(-row));
+    }
+    append.finish(20);
+    if (appended.physical_key.dense().data_ptr() != key_address ||
+            appended.physical_value.dense().data_ptr() != value_address)
+        throw std::runtime_error("append replaced retained ring addresses");
+    const auto final_key = appended.physical_key.dense().to(kCPU);
+    const auto final_value = appended.physical_value.dense().to(kCPU);
+    for (int head = 0; head < 2; ++head)
+        for (int row = 16; row < 20; ++row) {
+            const auto slot = head * 5 + row % 5;
+            if (final_key.data_ptr<float>()[slot] != float(row) || final_value.data_ptr<float>()[slot] != float(-row))
+                throw std::runtime_error("append lost the new ring tail");
+        }
 }
 
 void test_capture_state_snapshots() {

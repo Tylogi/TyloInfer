@@ -87,13 +87,24 @@ int32_t TYLOINFER_PLUGIN_CALL probe(char* error, size_t capacity) noexcept {
     } catch (...) {}
     return 0;
 }
+int32_t TYLOINFER_PLUGIN_CALL launch_residual_prepare_input_cuda(
+        const float* residual,const void* branch,int32_t half_branch,
+        const void* injection,int32_t half_injection,const float* norm,
+        int64_t tokens,int64_t hidden,int64_t streams,float eps,
+        float* updated,float* normalized,void* native_q8,void* stream,char* error,size_t capacity) noexcept {
+    return protect(error,capacity,[&] {
+        return residual_prepare_input_cuda(residual,branch,half_branch,injection,half_injection,norm,
+            tokens,hidden,streams,eps,updated,normalized,native_q8,static_cast<cudaStream_t>(stream));
+    });
+}
 const TyloInferQwen4V1 functions{sizeof(TyloInferQwen4V1), TYLOINFER_QWEN4_INTERFACE_VERSION,
     launch_repeat_hidden_cuda,
     launch_router_projection_cuda,
     launch_residual_mix_q8_cuda,
     launch_residual_activate_mix_q8_cuda,
     launch_gate_up_cuda,
-    launch_down_cuda};
+    launch_down_cuda,
+    launch_residual_prepare_input_cuda};
 const void* TYLOINFER_PLUGIN_CALL get_interface(const char* name, uint32_t version) noexcept {
     return name && std::strcmp(name, TYLOINFER_QWEN4_INTERFACE) == 0 &&
         version == TYLOINFER_QWEN4_INTERFACE_VERSION ? &functions : nullptr;

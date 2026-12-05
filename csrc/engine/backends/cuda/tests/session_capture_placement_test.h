@@ -8,6 +8,8 @@
 #include "engine/generation/decode.h"
 #include "engine/generation/session.h"
 #include "engine/models/qwen4_exp/ops.h"
+#include "engine/models/qwen4_exp/components.h"
+#include "engine/models/dflash2/model.h"
 #include "engine/models/qwen4_exp/predictor.h"
 #include "engine/models/qwen4_exp/session_codec.h"
 #include "engine/models/session/cache.h"
@@ -302,10 +304,9 @@ inline Tensor qsa_append(const models::qwen4_exp::Layer& layer,
         {data(128, 0), data(32, 1), data(32, 2), data(16, 3)}, false), true);
 }
 
-inline void qwen4_discovery_retry() {
-    TestExecution test;
+inline models::qwen4_exp::Model qwen4_test_model(TestExecution& test, int layers = 1) {
     constexpr std::int64_t hidden = 32, width = 128, kernel = 4, channels = 3 * width;
-    constexpr std::int64_t vocab = 16, maximum = 32;
+    constexpr std::int64_t vocab = 16, maximum = 512;
     const auto options = TensorOptions{}.device(test.device).dtype(kFloat32);
     const auto data = [&](std::vector<std::int64_t> shape, float phase) -> Tensor {
         auto host = cuda::empty(shape, options.device(kCPU));
@@ -319,7 +320,8 @@ inline void qwen4_discovery_retry() {
     model.config = {};
     model.config.hidden = hidden;
     model.config.maximum = maximum;
-    model.config.layers = model.config.streams = 1;
+    model.config.layers = layers;
+    model.config.streams = 1;
     model.config.key_heads = model.config.value_heads = 1;
     model.config.linear_width = width;
     model.config.kernel = kernel;
@@ -334,24 +336,33 @@ inline void qwen4_discovery_retry() {
             {hidden, 1, 1e-6, final, test.device});
     };
     model.final_mixer = std::make_unique<ops::Residual>(residual(true));
-    auto layer = std::make_unique<models::qwen4_exp::Layer>();
-    layer->device = test.device;
-    layer->config = model.config;
-    layer->attention_gr = residual();
-    layer->ffn_gr = residual();
-    ops::GdnWeights gdn;
-    gdn.input_projection = {data({channels, hidden}, .3f), data({width, hidden}, .4f),
-        data({1, hidden}, .5f), data({1, hidden}, .6f)};
-    gdn.output = data({hidden, width}, .7f);
-    gdn.conv = data({channels, kernel}, .8f);
-    gdn.dt_bias = data({1}, .9f);
-    gdn.a_log = data({1}, 1.f);
-    gdn.norm = cuda::ones({width}, options);
-    layer->gdn = std::make_unique<ops::Gdn>(std::move(gdn), 1, 1, width, kernel, 1e-6, false, test.device);
-    auto& mlp = std::get<models::Mlp>(layer->ffn);
-    mlp.gate_up() = {data({hidden, hidden}, 1.1f), data({hidden, hidden}, 1.2f)};
-    mlp.down() = data({hidden, hidden}, 1.3f);
-    model.layers.push_back(std::move(layer));
+    for (int i = 0; i < layers; ++i) {
+        auto layer = std::make_unique<models::qwen4_exp::Layer>();
+        layer->device = test.device;
+        layer->config = model.config;
+        layer->attention_gr = residual();
+        layer->ffn_gr = residual();
+        ops::GdnWeights gdn;
+        gdn.input_projection = {data({channels, hidden}, .3f), data({width, hidden}, .4f),
+            data({1, hidden}, .5f), data({1, hidden}, .6f)};
+        gdn.output = data({hidden, width}, .7f);
+        gdn.conv = data({channels, kernel}, .8f);
+        gdn.dt_bias = data({1}, .9f);
+        gdn.a_log = data({1}, 1.f);
+        gdn.norm = cuda::ones({width}, options);
+        layer->gdn = std::make_unique<ops::Gdn>(std::move(gdn), 1, 1, width, kernel, 1e-6, false, test.device);
+        auto& mlp = std::get<models::Mlp>(layer->ffn);
+        mlp.gate_up() = {data({hidden, hidden}, 1.1f), data({hidden, hidden}, 1.2f)};
+        mlp.down() = data({hidden, hidden}, 1.3f);
+        model.layers.push_back(std::move(layer));
+    }
+    return model;
+}
+
+inline void qwen4_discovery_retry() {
+    TestExecution test;
+    auto model = qwen4_test_model(test);
+    const auto options = TensorOptions{}.device(test.device).dtype(kFloat32);
 
     models::qwen4_exp::State retry(model), control(model);
     const auto prefix = cuda::arange(1, 4, options.dtype(kInt64)).reshape({1, 3});
@@ -423,6 +434,70 @@ inline void qwen4_discovery_retry() {
     same(capture_session_tensor(recurrent.conv, true), capture_session_tensor(control.layers.front()->gdn.conv, true));
     same(capture_session_tensor(recurrent.recurrent, true), capture_session_tensor(control.layers.front()->gdn.recurrent, true));
     same(capture_session_tensor(retry.positions, true), capture_session_tensor(control.positions, true));
+}
+
+inline void qwen4_attention_taps() {
+    TestExecution test;
+    auto model = qwen4_test_model(test, 2);
+    models::dflash2::Config config{};
+    config.target_layers = {0};
+    config.window = 512;
+    model.parts = std::make_unique<models::qwen4_exp::Components>();
+    model.parts->mtp = std::make_unique<models::dflash2::Draft>(model, config, test.device);
+    const auto options = TensorOptions{}.device(test.device).dtype(kInt64);
+    const auto ids = cuda::full({1, 129}, std::int64_t(3), options);
+    const auto close = [&](const Tensor& actual, const Tensor& expected) {
+        const auto a = actual.dense().to(kFloat32).cpu().contiguous();
+        const auto b = expected.dense().to(kFloat32).cpu().contiguous();
+        require(a.sizes() == b.sizes(), "Qwen4 draft tap shape changed");
+        for (std::int64_t i = 0; i < a.numel(); ++i) {
+            const auto x = a.data_ptr<float>()[i], y = b.data_ptr<float>()[i];
+            require(std::isfinite(x) && std::abs(x-y) < .003f + .003f*std::abs(y),
+                "Qwen4 draft tap is not the next attention input");
+        }
+    };
+    models::qwen4_exp::State eager(model);
+    models::Input::Trace trace;
+    Tensor raw;
+    (void)model.forward({.ids = ids, .trace = &trace, .raw_hidden = &raw, .advance = true}, eager);
+    close(raw, model.layers[1]->attention_gr.pre(trace.at(1)).mixed);
+    const auto reference = ops::clone(raw);
+
+    // Chunked prefill must expose the same features as the unchunked target.
+    models::qwen4_exp::State layered(model);
+    layered.reset(1);
+    models::PrefillOptions policy{.tokens = 129, .compute = 64};
+    require(model.prefill_plan(layered, policy).layered, "Qwen4 tap test did not select layered prefill");
+    engine::Capture capture(test.executor, test.weights, test.budget, test.device);
+    auto job = model.prefill({.ids = ids, .raw_hidden = &raw, .advance = true}, layered, {}, policy);
+    bool completed = false;
+    while (auto step = job.next()) {
+        if (step.graph) capture.step(*step.graph);
+        if (step.value && step.value->phase == models::Prefill::Phase::complete) {
+            close(step.value->raw, reference);
+            completed = true;
+        }
+    }
+    capture.finish();
+    require(completed, "Qwen4 layered prefill returned no draft taps");
+
+    // Capture and replay must keep the tap before the next attention operation.
+    for (int token : {4, 5}) {
+        const auto next = cuda::full({1, 1}, std::int64_t(token), options);
+        trace.clear();
+        (void)model.forward({.ids = next, .trace = &trace, .raw_hidden = &raw, .advance = true}, eager);
+        const auto expected = ops::clone(raw);
+        engine::Capture decode(test.executor, test.weights, test.budget, test.device);
+        auto sequence = model.decode({.ids = next, .raw_hidden = &raw}, layered, {}, {});
+        bool produced = false;
+        while (auto step = sequence.next()) {
+            if (step.graph) decode.step(*step.graph);
+            if (step.value) { close(step.value->raw, expected); produced = true; }
+        }
+        decode.finish();
+        require(produced, "Qwen4 graph returned no draft taps");
+    }
+    require(layered.decode_graph_captures == 1, "Qwen4 tap graph did not replay");
 }
 
 inline void quantized_qsa_capture() {
@@ -575,6 +650,7 @@ inline void verify_session_capture_placement() {
     session_capture_placement_detail::quantized_qsa_capture();
     session_capture_placement_detail::physical_layouts();
     session_capture_placement_detail::qwen4_discovery_retry();
+    session_capture_placement_detail::qwen4_attention_taps();
 }
 
 } // namespace tyloi::cuda::test

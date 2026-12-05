@@ -398,7 +398,7 @@ void Engine::prepare_request(Request& request, bool batched) {
             executor_->reclaim(config_.device);
             auto fresh = model_->make_state();
             if (auto* predictor = model_->predictor(); predictor && predictor->weights_ready() && !fresh->predictor)
-                fresh->predictor = predictor->make_state();
+                fresh->predictor = fresh->make_predictor(*predictor);
             idle_state_ = std::move(fresh);
             serial_state_ = idle_state_.get();
         } catch (const MfqResourceExhausted& error) {
@@ -419,7 +419,7 @@ void Engine::prepare_request(Request& request, bool batched) {
     if (auto* predictor = model_->predictor(); predictor && predictor->weights_ready() &&
             request.input.sampling.enable_mtp && request.input.sampling.max_tokens > 1 && !idle_state_->predictor) {
         try {
-            idle_state_->predictor = predictor->make_state();
+            idle_state_->predictor = idle_state_->make_predictor(*predictor);
         } catch (const MfqResourceExhausted& error) {
             request.output.reset();
             request.input = {};

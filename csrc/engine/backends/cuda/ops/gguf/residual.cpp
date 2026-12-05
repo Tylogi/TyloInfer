@@ -45,13 +45,14 @@ std::vector<::tyloi::DenseTensor> gated_residual_pre(
         const ::tyloi::DenseTensor& input,const ::tyloi::DenseTensor& norm,
         const GgmlQuantizedTensor& down,const GgmlQuantizedTensor& up,const GgmlQuantizedTensor& injection,
         std::int64_t streams,double eps,const ::tyloi::DenseTensor& branch,
-        const ::tyloi::DenseTensor& prior_injection, ResidualActivationMix activation_mix) {
+        const ::tyloi::DenseTensor& prior_injection, ResidualActivationMix activation_mix,
+        std::int64_t maximum_tokens, ResidualInputPreparation input_preparation) {
 
     if(!input.defined() || !input.is_cuda() || !input.is_contiguous() || input.dim()<1 ||
             input.scalar_type()!=::tyloi::kFloat32 || streams<1 || streams>INT_MAX ||
             input.size(-1)<1 || input.size(-1)>INT_MAX || input.size(-1)%streams)return {};
     const auto width=input.size(-1),tokens=input.numel()/width,hidden=width/streams;
-    if(tokens<1 || tokens>4 || down.out<1 || down.neuron_len!=width || up.neuron_len!=down.out ||
+    if(tokens<1 || tokens>maximum_tokens || tokens>8 || down.out<1 || down.neuron_len!=width || up.neuron_len!=down.out ||
             up.out!=width || injection.neuron_len!=width || injection.out!=streams ||
             !tyloi::cuda::gguf::residual_mix_supported(up.type))return {};
     for(const auto* weight:{&down,&up,&injection})
@@ -85,13 +86,15 @@ std::vector<::tyloi::DenseTensor> gated_residual_pre(
         const auto stream=mfq_get_current_cuda_stream(input.get_device());
         for(const auto& tensor:{input,branch,prior_injection,weight,updated,normalized,prepared_activation})
             if(tensor.defined())mfq_cuda_record_stream(tensor,stream);
-        tyloi::cuda::gguf::prepare_residual_input(input.data_ptr<float>(),
+        const auto prepare=[&](auto kernel) { return kernel(input.data_ptr<float>(),
             branch.defined()?branch.data_ptr():nullptr,branch.defined() && branch.scalar_type()==::tyloi::kFloat16,
             prior_injection.defined()?prior_injection.data_ptr():nullptr,
             prior_injection.defined() && prior_injection.scalar_type()==::tyloi::kFloat16,
             weight.data_ptr<float>(),tokens,hidden,streams,float(eps),
             branch.defined()?updated.data_ptr<float>():nullptr,normalized.data_ptr<float>(),
-            prepared_activation.data_ptr(),stream.stream());
+            prepared_activation.data_ptr(),stream.stream()); };
+        if(!input_preparation || !prepare(input_preparation))
+            prepare(tyloi::cuda::gguf::prepare_residual_input);
     } else if(branch.defined()) {
         auto prepared=mfq_qwen4_exp::gated_residual_post_norm(branch,input,prior_injection,norm,streams,eps);
         updated=prepared[0];normalized=prepared[1];
@@ -110,7 +113,7 @@ std::vector<::tyloi::DenseTensor> gated_residual_pre(
     const bool fused_activation=down.out<=INT_MAX && down.out%32==0 && (!mix_setting || mix_setting[0]!='0');
     const bool customized=fused_activation && activation_mix &&
         activation_mix(up,projected[0],projected[1],normalized,streams,mixed,inject);
-    if(!customized && fused_activation) {
+    if(!customized && fused_activation && tokens<=4) {
         auto activation=::tyloi::cuda::empty({std::int64_t(tokens*tyloi::cuda::gguf::q8_row_bytes(down.out))},up.packed.options());
         inject=::tyloi::cuda::empty_like(projected[1]);
         auto shape=input.sizes().vec();shape.back()=hidden;

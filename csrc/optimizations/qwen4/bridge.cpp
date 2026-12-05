@@ -42,7 +42,7 @@ bool available() noexcept {
         if (plugin->probe(error, sizeof(error)) != 1) return false;
         const auto* value = static_cast<const TyloInferQwen4V1*>(
             plugin->get_interface(TYLOINFER_QWEN4_INTERFACE, TYLOINFER_QWEN4_INTERFACE_VERSION));
-        if (!value || value->struct_size < sizeof(TyloInferQwen4V1) ||
+        if (!value || value->struct_size < offsetof(TyloInferQwen4V1, residual_prepare_input_cuda) ||
             value->version != TYLOINFER_QWEN4_INTERFACE_VERSION ||
             !value->repeat_hidden_cuda ||
             !value->router_projection_cuda ||
@@ -65,6 +65,16 @@ void router_projection_cuda(const void* input, bool half_input, void* prepared_i
 bool residual_mix_q8_cuda(const void* weight, uint64_t stride, int32_t hidden, int32_t rank, int32_t streams, int32_t tokens, const void* activation, const float* normalized, float* output, cudaStream_t stream) {
     char error[256]{};
     return checked(api().residual_mix_q8_cuda(weight, stride, hidden, rank, streams, tokens, activation, normalized, output, stream, error, sizeof(error)), error);
+}
+bool residual_prepare_input_cuda(const float* residual,const void* branch,bool half_branch,
+        const void* injection,bool half_injection,const float* norm,
+        std::int64_t tokens,std::int64_t hidden,std::int64_t streams,float eps,
+        float* updated,float* normalized,void* native_q8,cudaStream_t stream) {
+    const auto& functions=api();
+    if(functions.struct_size<sizeof(TyloInferQwen4V1) || !functions.residual_prepare_input_cuda)return false;
+    char error[256]{};
+    return checked(functions.residual_prepare_input_cuda(residual,branch,half_branch,injection,half_injection,
+        norm,tokens,hidden,streams,eps,updated,normalized,native_q8,stream,error,sizeof(error)),error);
 }
 bool residual_activate_mix_q8_cuda(const void* weight, uint64_t stride, int32_t hidden, int32_t rank, int32_t streams, int32_t tokens, const float* down, const float* injection, const float* normalized, float* output, float* gate, cudaStream_t stream) {
     char error[256]{};

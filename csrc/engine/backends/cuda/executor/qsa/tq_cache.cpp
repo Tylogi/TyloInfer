@@ -1907,8 +1907,14 @@ struct QsaTqCache::Impl {
                 if(status!=int(cudaErrorNotSupported)){check(status);fa_used=true;}
             }
             const bool streamed_ram=ram && append_small && !layer_stage;
+            // Eager append must not resize the arena retained by decode graphs.
+            struct AppendRecallStage {
+                QsaRamCache* cache;
+                ~AppendRecallStage() { if (cache) cache->release_prefill_stage(); }
+            } append_recall{streamed_ram ? ram.get() : nullptr};
+            if (append_recall.cache) append_recall.cache->prepare_prefill_stage(int(t));
             const auto operands=streamed_ram?ram->stage(blocks,int(t),count,views,{},
-                archive_committed?tokens-remainder:start,archive_committed?int(remainder):int(t)):
+                archive_committed?tokens-remainder:start,archive_committed?int(remainder):int(t),false,false,true):
                 union_stage?union_stage->views:layer_stage?layer_stage->views:views;
             if(!fa_used)check(qsa_codec::tq_sparse_attention_staged(decoded_operands.defined()?static_cast<const std::uint16_t*>(decoded_operands.data_ptr()):nullptr,
                 decoded_operands.defined()?static_cast<const std::uint16_t*>(decoded_operands.data_ptr())+staged_elements/2:nullptr,q.data_ptr(),ks.data_ptr<float>(),vs.data_ptr<float>(),relative.data_ptr<std::uint16_t>(),operands.data_ptr<qsa_codec::TqBlockView>(),

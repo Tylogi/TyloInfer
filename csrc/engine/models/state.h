@@ -4,6 +4,7 @@
 #include "engine/metrics.h"
 #include "engine/generation/sequence.h"
 #include "engine/generation/prefill/budget.h"
+#include "engine/state/session/live.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -62,6 +63,9 @@ public:
     virtual ~State() = default;
     virtual tyloi::engine::Metrics metrics() const { return {}; }
     std::unique_ptr<MtpState> predictor;
+    // Models whose predictor reads target-owned state bind those views here.
+    virtual std::unique_ptr<MtpState> make_predictor(const Mtp&);
+    std::optional<state::LiveSession> live_session;
     virtual void preallocate() = 0;
     virtual std::vector<std::pair<tyloi::Device, std::size_t>> preallocate_growth() const {
         throw std::logic_error("state preallocation planning is not implemented");

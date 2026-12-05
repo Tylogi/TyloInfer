@@ -39,6 +39,13 @@ typedef struct TyloInferQwen4V1 {
     int32_t (TYLOINFER_PLUGIN_CALL *down_cuda)(
         int32_t type, const uint64_t* addresses, uint64_t stride, int32_t experts, int32_t rows, int32_t columns, const int64_t* ids, const void* groups, int32_t tokens, int32_t routes, const void* input, float* output, int32_t preserve_missing, void* stream,
         char* error, size_t capacity);
+    /* Optional extension; older plugins retain the Core input preparation. */
+    int32_t (TYLOINFER_PLUGIN_CALL *residual_prepare_input_cuda)(
+        const float* residual, const void* branch, int32_t half_branch,
+        const void* injection, int32_t half_injection, const float* norm,
+        int64_t tokens, int64_t hidden, int64_t streams, float eps,
+        float* updated, float* normalized, void* native_q8, void* stream,
+        char* error, size_t capacity);
 } TyloInferQwen4V1;
 #ifdef __cplusplus
 }

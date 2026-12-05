@@ -97,3 +97,26 @@ tyloi::state::KvView tyloi::state::grow_kv(
     }
     return result;
 }
+
+void tyloi::state::RingKvAppend::preserve(KvView& cache, std::int64_t window) {
+    if (!cache.defined() || !cache.ring) return;
+    if (cache.paged() || cache.quantization.enabled() || window <= 0 ||
+            cache.physical_key.size(2) < window)
+        throw std::invalid_argument("invalid ring append backing");
+    entries_.push_back({&cache, cache, window});
+}
+
+void tyloi::state::RingKvAppend::finish(std::int64_t end) {
+    for (auto& entry : entries_) {
+        const auto& current = *entry.current;
+        if (current.physical_key.dense().data_ptr() == entry.original.physical_key.dense().data_ptr() &&
+                current.physical_value.dense().data_ptr() == entry.original.physical_value.dense().data_ptr()) continue;
+        const auto keep = kv_window_history(end, entry.window);
+        entry.original.physical_key = copy_ring_rows(std::move(entry.original.physical_key),
+            current.physical_key, 2, end, keep);
+        entry.original.physical_value = copy_ring_rows(std::move(entry.original.physical_value),
+            current.physical_value, 2, end, keep);
+        *entry.current = std::move(entry.original);
+    }
+    entries_.clear();
+}

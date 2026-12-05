@@ -29,6 +29,7 @@ class Sessions {
 public:
     virtual ~Sessions() = default;
     virtual bool persistent_prefix_enabled() const noexcept = 0;
+    virtual std::uint64_t revision() const noexcept { return 0; }
     virtual bool host_snapshots() const noexcept { return false; }
     // Archive-only storage can consume CPU copies without retaining device snapshots.
     // Callers still check the State's host-capture capability.

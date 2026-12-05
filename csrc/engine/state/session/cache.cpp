@@ -18,6 +18,7 @@ using Restore = tyloi::state::SessionRestore;
 using tyloi::models::SessionOps;
 
 SessionResult SessionCache::control(const SessionCommand &command) {
+    if (command.kind != SessionCommand::Kind::metrics) ++revision_;
     switch (command.kind) {
     case SessionCommand::Kind::fork:
         return {fork_session(command.source, command.target), {}};

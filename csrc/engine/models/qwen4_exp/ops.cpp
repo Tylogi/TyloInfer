@@ -94,7 +94,8 @@ Tensor Model::forward(Input input, models::State& state_value, const ForwardOpti
     const auto* mtp = predictor();
     const auto targets = device.is_cuda() && input.raw_hidden && mtp
         ? mtp->target_layers() : std::span<const std::int64_t>{};
-    TargetTaps taps(targets, metadata.hc_mult, device);
+    // Draft layer IDs identify the preceding block; capture the next attention input.
+    TargetTaps taps(targets, 1, device);
     state->begin_forward();
     const auto trace = [&] {
         if (input.trace) input.trace->push_back(ops::clone(ops::cast(ops::copy(hidden, device), kFloat32)));
@@ -107,9 +108,12 @@ Tensor Model::forward(Input input, models::State& state_value, const ForwardOpti
         auto local_positions = layer.device.is_cpu() ? cpu_positions : ops::copy(current, layer.device);
         auto local_full = ops::copy(full_positions, layer.device);
         hidden = ops::contiguous(ops::copy(hidden, layer.device));
+        const auto target_layer = std::int64_t(i) - 1;
+        Tensor attention_input;
         hidden = qwen4_exp::forward(layer, *state->layers[i], std::move(hidden),
-            local_ids, local_positions, local_full, confirmed, host_ids, 0, prefill_rows);
-        taps.capture(std::int64_t(i), hidden);
+            local_ids, local_positions, local_full, confirmed, host_ids, 0, prefill_rows,
+            taps.contains(target_layer) ? &attention_input : nullptr);
+        taps.capture(target_layer, attention_input);
         trace();
     }
     state->finish_forward(full_positions, batch, tokens);

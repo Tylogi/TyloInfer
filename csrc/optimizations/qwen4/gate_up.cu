@@ -94,7 +94,7 @@ bool gate_up_cuda(ggml_type type,const std::uint64_t* gate,const std::uint64_t* 
         std::uint64_t gate_stride,std::uint64_t up_stride,int experts,int rows,int columns,
         const std::int64_t* ids,const cuda::RouteGroup* groups,int tokens,int routes,const void* input,
         float* gate_output,float* up_output,void* hidden,cudaStream_t stream) {
-    if((type!=GGML_TYPE_Q4_K && type!=GGML_TYPE_Q5_K) || tokens<1 || tokens>4 ||
+    if((type!=GGML_TYPE_Q4_K && type!=GGML_TYPE_Q5_K) || tokens<1 ||
         (tokens>1 && !groups) || experts<1 || rows<1 || columns<256 || columns%256 ||
         routes<1 || routes>65535/tokens || (hidden && rows%32) ||
         !gate || !up || !ids || !input || (!hidden && (!gate_output || !up_output)))return false;
@@ -113,7 +113,7 @@ bool gate_up_cuda(ggml_type type,const std::uint64_t* gate,const std::uint64_t* 
             static_cast<const block_q8_1*>(input),gate_output,up_output,static_cast<block_q8_1*>(hidden));
         if(tyloi::cuda::dispatch_trace::enabled())tyloi::cuda::dispatch_trace::record(stream,
             "qwen4_package_gate_up",reinterpret_cast<const void*>(kernel),
-            "M="+std::to_string(Capacity)+" format="+std::to_string(Format)+" fused_hidden="+std::to_string(Fused));
+            "M="+std::to_string(tokens)+" tile="+std::to_string(Capacity)+" format="+std::to_string(Format)+" fused_hidden="+std::to_string(Fused));
         return true;
     };
     const auto extent=[&]<int Format,bool Fused>() {

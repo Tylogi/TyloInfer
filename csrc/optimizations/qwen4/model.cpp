@@ -47,7 +47,8 @@ bool activation_mix(const GgmlQuantizedTensor& up, const DenseTensor& down,
         DenseTensor& mixed, DenseTensor& gate) {
     const auto rank=up.neuron_len,tokens=down.numel()/rank,hidden=up.out/streams;
     if(up.type!=GGML_TYPE_Q8_0 || rank<32 || rank%32 || rank>std::numeric_limits<int>::max() ||
-        tokens<1 || tokens>4 || rank>std::numeric_limits<int>::max()/tokens ||
+        tokens<1 || tokens>8 || rank>std::numeric_limits<int>::max()/tokens ||
+        (tokens>4 && rank/32>=64) ||
         (streams!=1 && streams!=2 && streams!=4))return false;
     const auto image=cuda::gguf::canonical_packed(up);
     const auto stream=mfq_get_current_cuda_stream(down.get_device());
@@ -66,7 +67,7 @@ bool activation_mix(const GgmlQuantizedTensor& up, const DenseTensor& down,
         tokens,rank,streams,activation.data_ptr(),gate.data_ptr<float>(),stream.stream());
     if(!residual_mix_q8_cuda(image.data_ptr(),up.row_bytes,int(hidden),int(rank),int(streams),int(tokens),
             activation.data_ptr(),normalized.data_ptr<float>(),mixed.data_ptr<float>(),stream.stream()))
-        throw std::logic_error("validated residual mix geometry was rejected");
+        return false;
     TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();return true;
 }
 
@@ -78,7 +79,8 @@ ops::ResidualResult prepare_residual(const ops::ResidualWeights& weights,std::in
     if(!down || !up || !injection || up->type!=GGML_TYPE_Q8_0 ||
             !input.representation<DenseTensor>() || !weights.norm.representation<DenseTensor>())return {};
     auto result=cuda::gguf::gated_residual_pre(input.dense(),weights.norm.dense(),*down,*up,*injection,streams,eps,
-        branch.defined()?branch.dense():DenseTensor{},prior_gate.defined()?prior_gate.dense():DenseTensor{},activation_mix);
+        branch.defined()?branch.dense():DenseTensor{},prior_gate.defined()?prior_gate.dense():DenseTensor{},
+        activation_mix,8,residual_prepare_input_cuda);
     if(result.size()!=3)return {};
     return {Tensor{std::move(result[0])},Tensor{std::move(result[1])},Tensor{std::move(result[2])}};
 }
@@ -89,7 +91,7 @@ DenseTensor project_expert_gate_up(const Tensor& gate, const Tensor& up, const T
     const auto* g=gate.representation<GgmlExpertBank>();
     const auto* u=up.representation<GgmlExpertBank>();
     const auto* d=down.representation<GgmlExpertBank>();
-    if(!g || !u || !d || rows.tokens<1 || rows.tokens>4 || rows.experts<1 ||
+    if(!g || !u || !d || rows.tokens<1 || rows.experts<1 ||
             rows.experts>std::numeric_limits<int>::max() || rows.routes<1 || rows.routes>65535/rows.tokens ||
             (rows.tokens>1 && !rows.device_groups.defined()))return {};
     const auto& gw=g->image;const auto& uw=u->image;const auto& dw=d->image;
@@ -129,12 +131,13 @@ DenseTensor project_expert_gate_up(const Tensor& gate, const Tensor& up, const T
 bool project_expert_down(const Tensor& weight, const DenseTensor& addresses,
         const weights::ExpertRows& rows, const DenseTensor& input, DenseTensor& output, bool preserve) {
     const auto* bank=weight.representation<GgmlExpertBank>();
-    if(!bank || rows.tokens<1 || rows.tokens>4 || rows.experts<1 ||
+    if(!bank || rows.tokens<1 || rows.experts<1 ||
             rows.experts>std::numeric_limits<int>::max() || rows.routes<1 || rows.routes>65535/rows.tokens ||
             (rows.tokens>1 && !rows.device_groups.defined()))return false;
     const auto& image=bank->image;
-    // Q6's original single-row tile has lower register pressure.
-    if((image.type==GGML_TYPE_Q6_K && rows.tokens==1) || image.correction || image.rotation || image.quad_storage_rows ||
+    // Q6 single-row and wider Q8 windows favor the original projection tile.
+    if((image.type==GGML_TYPE_Q6_K && rows.tokens==1) ||
+            (image.type==GGML_TYPE_Q8_0 && rows.tokens>4) || image.correction || image.rotation || image.quad_storage_rows ||
             !cuda::gguf::supports_indexed_routed(image) || cuda::gguf::original_input(image) ||
             image.out<1 || image.out>std::numeric_limits<int>::max() || image.neuron_len<256 ||
             image.neuron_len%256 || image.neuron_len>std::numeric_limits<int>::max() ||

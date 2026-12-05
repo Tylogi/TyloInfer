@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <memory>
 #include <stdexcept>
+#include <vector>
 
 namespace tyloi::state {
 
@@ -48,5 +49,16 @@ KvView grow_kv(const KvView& cache, std::int64_t capacity, std::int64_t keep);
 // Changes ring capacity while preserving the live rows at their absolute positions.
 KvView resize_ring_kv(const KvView& cache, std::int64_t capacity,
     std::int64_t end, std::int64_t keep);
+
+// An append may need a wider ring than decode. Return its live tail to the
+// original backing so a retained decode graph can keep using its addresses.
+class RingKvAppend {
+public:
+    void preserve(KvView&, std::int64_t window);
+    void finish(std::int64_t end);
+private:
+    struct Entry { KvView* current; KvView original; std::int64_t window; };
+    std::vector<Entry> entries_;
+};
 
 } // namespace tyloi::state

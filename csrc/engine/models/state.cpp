@@ -1,11 +1,16 @@
 #include "engine/models/state.h"
 #include "engine/models/batch.h"
+#include "engine/models/common/mtp.h"
 #include "engine/generation/prefill/budget.h"
 #include "engine/models/session/snapshot.h"
 
 #include <algorithm>
 
 namespace tyloi::models {
+
+std::unique_ptr<MtpState> State::make_predictor(const Mtp& model) {
+    return model.make_state();
+}
 
 BatchGrowth Batch::step_growth(std::span<const BatchGrowthRow> rows, const ForwardOptions& options) const {
     BatchGrowth result;

@@ -95,6 +95,7 @@ class ContinuousBatch;
 
 struct Request final : State {
     explicit Request(const Model&);
+    std::unique_ptr<MtpState> make_predictor(const Mtp&) override;
     void preallocate() override;
     BatchGrowth preallocate_growth() const override;
     BatchGrowth growth(const Input&, const ForwardOptions&) const override;
@@ -237,7 +238,12 @@ void grow_index(Layer& layer, const Model& model, std::int64_t batch, std::int64
 
 Request::Request(const Model& owner) : model(owner), layers(owner.blocks.size()) {
     if (owner.engram_parameters) hash.emplace(owner.engram_parameters);
-    if (owner.draft) predictor = owner.draft->bind([this](auto kv, auto index, auto position, auto recent) {
+    if (owner.draft) predictor = make_predictor(*owner.draft);
+}
+
+std::unique_ptr<MtpState> Request::make_predictor(const Mtp& draft) {
+    if (&draft != model.draft.get()) throw std::invalid_argument("Hy4 predictor belongs to another model");
+    return model.draft->bind([this](auto kv, auto index, auto position, auto recent) {
         return gather(kv, index, position, recent);
     });
 }
@@ -1575,6 +1581,12 @@ public:
             const auto& [width, greedy, offset, total] = entry.first;
             return width > 1 || total != 0;
         }) != 0;
+    }
+    bool pause_decode(BatchState& state) override {
+        const auto* target = &row(&state).request;
+        return std::ranges::any_of(graphs_, [&](const auto& entry) {
+            return entry.second.states.size() == 1 && entry.second.states.front() == target;
+        });
     }
     void recover() override { clear(); }
     void clear() override { graphs_.clear(); }

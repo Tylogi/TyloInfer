@@ -1560,6 +1560,39 @@ void mixed_prefix_graph(const std::string& directory, std::optional<int> fixed={
                 throw std::runtime_error("Mixed prefix Graph/RAM mismatch M="+std::to_string(n)+" cache="+std::to_string(cache_bytes)+
                     " max="+std::to_string(maximum)+" NMSE="+std::to_string(error/std::max(energy,1e-30)));
             actual.wait();reference.wait();
+            if (n == 1) {
+                std::vector<const tyloi::DenseTensor*> retained;
+                actual.append_graph_tensors(1, retained);
+                std::vector<const void*> addresses;
+                for (const auto* tensor : retained) addresses.push_back(tensor->data_ptr());
+                constexpr int appended = 7;
+                auto more_keys = ::tyloi::cuda::full({1,appended,kh,width},.042,h);
+                auto more_query = ::tyloi::cuda::full({1,heads,appended,width},.061,h);
+                auto more_raw = ::tyloi::cuda::full({1,appended,iw},.033,f);
+                auto more_index = ::tyloi::cuda::full({1,appended,index_heads,iw},-.023,f);
+                auto more_positions = ::tyloi::cuda::arange(prompt+1,prompt+1+appended,
+                    f.dtype(::tyloi::kInt64)).reshape({1,appended});
+                auto more_gate = ::tyloi::cuda::full({1,appended,heads,width},.31,h);
+                actual.forward(more_query,more_keys,more_keys,more_index,more_raw,more_positions,pool,false,more_gate);
+                reference.forward(more_query,more_keys,more_keys,more_index,more_raw,more_positions,pool,false,more_gate);
+                actual.prepare_decode_tokens(1,true,8);
+                retained.clear();actual.append_graph_tensors(1,retained);
+                if (retained.size() != addresses.size())
+                    throw std::runtime_error("Append changed decode Graph storage count");
+                for (std::size_t at=0;at<retained.size();++at)
+                    if (retained[at]->data_ptr() != addresses[at])
+                        throw std::runtime_error("Append replaced retained decode Graph storage");
+                next.fill_(prompt+1+appended);
+                const auto resumed_expected = reference.forward(q,keys,keys,index_query,raw_next,next,pool,false,gate)
+                    .to(::tyloi::kCPU,::tyloi::kFloat32).contiguous();
+                window.run();actual.advance_graph(1);
+                const auto resumed = out.to(::tyloi::kCPU,::tyloi::kFloat32).contiguous();
+                for (int64_t at=0;at<resumed.numel();++at)
+                    if (!std::isfinite(resumed.data_ptr<float>()[at]) ||
+                            std::abs(resumed.data_ptr<float>()[at]-resumed_expected.data_ptr<float>()[at])>2e-4)
+                        throw std::runtime_error("Retained decode Graph changed attention after append");
+                actual.wait();reference.wait();
+            }
             if(fixed && n>=4) {
                 const auto completed=actual.ram()->snapshot((prompt+n)/4);
                 const auto expected_tier=*fixed==8 ? tq::RamKvTier::Affine8 : tq::RamKvTier::Tq4;

@@ -191,7 +191,7 @@ std::unique_ptr<engine::Engine> load_native_engine(tyloi::engine::EngineOptions 
                     predictor_execution = root->fork(load.layer_placement.primary_device());
                 state = model->make_state();
                 if (auto* predictor = model->predictor(); predictor && predictor->weights_ready() && !state->predictor)
-                    state->predictor = predictor->make_state();
+                    state->predictor = state->make_predictor(*predictor);
                 root->finalize_kv(*weights);
                 std::size_t pending_kv = 0;
                 if (config.preallocate_kv) {

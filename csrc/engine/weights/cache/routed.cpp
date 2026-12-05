@@ -500,6 +500,14 @@ void Cache::prepare(Stage stage, Device device, const source::Source* source,
         return;
     }
     const bool decode = stage == Stage::decode || stage == Stage::graph_installed;
+    // Refill can grow upload packets and host backups. Reclaim duplicate
+    // backing before entering a pool's admission lock, preserving execution
+    // headroom without evicting the only RAM copy of a streamed expert.
+    if (decode) {
+        const auto available = routed_host_headroom(data_->host_limit);
+        if (available < routed_host_reserve)
+            reclaim_host_duplicates(routed_host_reserve - available);
+    }
     const bool loaded_graph = stage == Stage::loaded && admitted_workspace && supports_graph_residency_restore(device);
     const auto reserve = [&] {
         if (loaded_graph) return installed_graph_reserve(*admitted_workspace);
@@ -714,6 +722,12 @@ void Cache::reserve_host_pinning(Device device, std::size_t pending) {
     if (!pending) return;
     if (!device.is_cuda() || device.index < 0)
         throw std::invalid_argument("pinned Graph storage requires a CUDA device");
+    // A driver pinning quota does not guarantee physical RAM. Restore the
+    // existing execution reserve from duplicate caches before locking pages.
+    const auto target = engine::prefill_budget_add(pending, routed_host_reserve);
+    const auto host_available = routed_host_headroom(data_->host_limit);
+    if (host_available < target) reclaim_host_duplicates(target - host_available);
+    reclaim_host(pending, data_->host_limit);
     const auto query = [&] {
         const Scope timing(Operation::pin_query);
         return cuda::shared_memory_available(device.index);

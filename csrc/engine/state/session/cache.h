@@ -21,6 +21,7 @@ public:
         bool host_snapshots = false);
 
     bool persistent_prefix_enabled() const noexcept override;
+    std::uint64_t revision() const noexcept override { return revision_; }
     bool host_snapshots() const noexcept override { return host_snapshots_; }
     bool prefer_host_capture() const noexcept override {
         return host_snapshots_ || (native_hot_snapshots_ && !snapshots_.enabled());
@@ -69,6 +70,7 @@ private:
     bool host_snapshots_ = false;
     std::uint64_t host_pressure_bytes_ = 0;
     std::uint64_t anonymous_snapshots_ = 0;
+    std::uint64_t revision_ = 0;
 };
 
 } // namespace tyloi::engine

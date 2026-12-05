@@ -1077,14 +1077,40 @@ bool DecodeWindow::matches(std::span<const DenseTensor* const> dense, std::span<
     if(!ownership_ || !ownership_->has_snapshot)return false;
     const auto scratch=Executor::current().storage();
     const auto& layouts=ownership_->layouts;
-    if(dense.size()+owners.size()+scratch.size()!=layouts.size())return false;
+    const bool trace = env_flag("TYLOINFER_TRACE_NATIVE_CUDA_GRAPH", false);
+    if(dense.size()+owners.size()+scratch.size()!=layouts.size()) {
+        if (trace) std::fprintf(stderr, "runtime_graph_storage_miss kind=count dense=%zu owners=%zu scratch=%zu expected=%zu\n",
+            dense.size(), owners.size(), scratch.size(), layouts.size());
+        return false;
+    }
     auto layout=layouts.begin();
     for (const auto* tensor : dense)
-        if (!decode_graph_detail::same_layout(*layout++, *tensor)) return false;
+        if (!decode_graph_detail::same_layout(*layout++, *tensor)) {
+            if (trace) {
+                std::fprintf(stderr, "runtime_graph_storage_miss kind=dense index=%zu expected_shape=", std::size_t(layout-layouts.begin()-1));
+                for (auto dimension : (layout-1)->shape) std::fprintf(stderr, "%lld,", static_cast<long long>(dimension));
+                std::fprintf(stderr, " actual_shape=");
+                for (auto dimension : tensor->sizes()) std::fprintf(stderr, "%lld,", static_cast<long long>(dimension));
+                std::fprintf(stderr, "\n");
+            }
+            return false;
+        }
     for (const auto& tensor : owners)
-        if (!decode_graph_detail::same_layout(*layout++, tensor)) return false;
+        if (!decode_graph_detail::same_layout(*layout++, tensor)) {
+            if (trace) {
+                std::fprintf(stderr, "runtime_graph_storage_miss kind=owner index=%zu expected_shape=", std::size_t(layout-layouts.begin()-1));
+                for (auto dimension : (layout-1)->shape) std::fprintf(stderr, "%lld,", static_cast<long long>(dimension));
+                std::fprintf(stderr, " actual_shape=");
+                for (int axis = 0; axis < tensor.dim(); ++axis) std::fprintf(stderr, "%lld,", static_cast<long long>(tensor.size(axis)));
+                std::fprintf(stderr, "\n");
+            }
+            return false;
+        }
     for (const auto& tensor : scratch)
-        if (!decode_graph_detail::same_layout(*layout++, tensor)) return false;
+        if (!decode_graph_detail::same_layout(*layout++, tensor)) {
+            if (trace) std::fprintf(stderr, "runtime_graph_storage_miss kind=scratch index=%zu\n", std::size_t(layout-layouts.begin()-1));
+            return false;
+        }
     return true;
 }
 void DecodeWindow::prepare_pool() {

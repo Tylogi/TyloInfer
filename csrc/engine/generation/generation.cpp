@@ -26,6 +26,40 @@
 #include <utility>
 
 namespace tyloi::engine {
+
+state::SessionRestore take_live_session(models::State& state, const state::Sessions& sessions,
+        const std::string& session, const std::vector<std::int64_t>& prompt, std::size_t limit,
+        const std::string& input_key, models::Mtp* mtp) {
+    auto saved = std::exchange(state.live_session, std::nullopt);
+    if (environment_enabled("TYLOINFER_TRACE_NATIVE_CUDA_GRAPH", false))
+        std::fprintf(stderr, "runtime_live_session retained=%d position=%lld tokens=%zu limit=%zu speculative=%d\n",
+            int(saved.has_value()), static_cast<long long>(state.position()), saved ? saved->tokens.size() : 0,
+            limit, int(mtp != nullptr));
+    if (!saved || state.speculating() ||
+            (mtp && (!state.predictor || !state.predictor->belongs_to(*mtp) ||
+                !mtp->session_boundary(state.position(), state.predictor->position()))) ||
+            !saved->matches(state.position(), prompt, limit, session, input_key, sessions.revision(),
+                mtp, mtp ? state.predictor->position() : 0)) return {};
+    return {saved->tokens.size(), std::move(saved->last_hidden)};
+}
+
+void retain_live_session(models::State& state, const state::Sessions& sessions,
+        const std::string& session, const std::vector<std::int64_t>& history,
+        const std::string& input_key, models::Mtp* mtp, const Tensor& last_hidden) {
+    state.live_session.reset();
+    const auto position = state.position();
+    if (environment_enabled("TYLOINFER_TRACE_NATIVE_CUDA_GRAPH", false))
+        std::fprintf(stderr, "runtime_live_session action=save target=%lld predictor=%lld hidden=%d\n",
+            static_cast<long long>(position), static_cast<long long>(mtp && state.predictor ? state.predictor->position() : -1),
+            int(bool(last_hidden)));
+    if (position <= 0 || std::uint64_t(position) > history.size() || state.speculating() ||
+            (mtp && (!state.predictor || !state.predictor->belongs_to(*mtp) || !last_hidden ||
+                !mtp->session_boundary(position, state.predictor->position())))) return;
+    state.live_session = state::LiveSession{
+        {history.begin(), history.begin() + position}, session, input_key, sessions.revision(),
+        mtp, mtp ? state.predictor->position() : 0, last_hidden};
+}
+
 namespace {
 
 using SessionClock = std::chrono::steady_clock;
@@ -311,6 +345,7 @@ struct Native {
         weights.trace(boundary, wait, source);
     }
     void reset() {
+        state.live_session.reset();
         exit_unmanaged_graph(state, weights, budget);
         budget.reserve(state.reset_growth(1), true);
         state.reset(1);
@@ -324,7 +359,7 @@ struct Native {
     void release() {
         trace_expert_cache("end");
         try {
-            reset();
+            if (!state.live_session || std::uncaught_exceptions()) reset();
             if (budget.retire_borrowed_dense_graphs()) budget.restore_dense(config.device, 0);
         }
         catch (...) { graph.invalidate(); throw; }
@@ -432,10 +467,15 @@ Generation generate_session(Native& ops, InferenceRequest& request, InferenceOut
     const auto prefix_boundary=caching?std::min(plan.stable_prefix_tokens,prompt.size()-1):0;
     ops.prefix_boundary = prefix_boundary;
     state::SessionRestore restored;
+    bool continued = false;
     if (caching) {
         const auto started = trace_timing ? SessionClock::now() : SessionClock::time_point{};
-        restored = session_cache.restore_best(state, ops.executor, ops.weights, ops.budget,
-            use_mtp ? mtp : nullptr, cache_plan.session_id, prompt, plan.stable_prefix_tokens, input_key);
+        restored = take_live_session(state, session_cache, cache_plan.session_id, prompt,
+            plan.stable_prefix_tokens, input_key, use_mtp ? mtp : nullptr);
+        continued = restored.tokens != 0;
+        if (!continued)
+            restored = session_cache.restore_best(state, ops.executor, ops.weights, ops.budget,
+                use_mtp ? mtp : nullptr, cache_plan.session_id, prompt, plan.stable_prefix_tokens, input_key);
         if (trace_timing) {
             const auto finished = SessionClock::now();
             std::cerr << "runtime_session_timing action=restore requested_tokens=" << prompt.size()
@@ -444,7 +484,7 @@ Generation generate_session(Native& ops, InferenceRequest& request, InferenceOut
     }
     require_cached_prefix(cache_plan.minimum_cached_tokens, restored.tokens);
     output.metrics.cached_tokens = restored.tokens;
-    if (restored.tokens || use_mtp)
+    if (!continued && (restored.tokens || use_mtp))
         ops.graph.invalidate();
     if (!restored.tokens) ops.reset();
     std::vector<int64_t> history = prompt;
@@ -490,6 +530,9 @@ Generation generate_session(Native& ops, InferenceRequest& request, InferenceOut
         if(!tail.diffs.empty())co_yield std::move(tail);
     }
     snapshot(traced_decode_boundary ? "after_first_token" : "finish_without_token");
+    if (caching && !output.result.cancelled)
+        retain_live_session(state, session_cache, cache_plan.session_id, history, input_key,
+            use_mtp ? mtp : nullptr, last_target_hidden);
 }
 
 Generation generate_request(Native& ops, InferenceRequest& request, InferenceOutput& output) {

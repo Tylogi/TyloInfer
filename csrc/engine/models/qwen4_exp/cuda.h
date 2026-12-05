@@ -39,6 +39,7 @@ class Qwen4BatchDecodeGraph {
     bool release_verification_workspace();
     void clear();
     int64_t captures() const;
+    double capture_ms() const;
     int64_t replays() const;
   private:
     struct Impl;

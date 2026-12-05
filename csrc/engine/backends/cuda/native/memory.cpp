@@ -8,6 +8,7 @@
 
 #include <stdexcept>
 #include <atomic>
+#include <chrono>
 #include <limits>
 #include <cstdio>
 #include <string>
@@ -21,6 +22,26 @@ thread_local unsigned pinned_reclaim_pauses = 0;
 thread_local bool pinned_reclaim_running = false;
 std::atomic_size_t pinned_live{0}, pinned_proven{std::numeric_limits<std::size_t>::max()};
 constexpr auto unknown_pinned_budget = std::numeric_limits<std::size_t>::max();
+struct PinnedAllocationTrace {
+    using Clock = std::chrono::steady_clock;
+    static bool enabled() {
+        static const bool value = env_flag("TYLOINFER_TRACE_HOST_ALLOCATION", false);
+        return value;
+    }
+    std::size_t bytes, live;
+    const char* role;
+    Clock::time_point started;
+    explicit PinnedAllocationTrace(std::size_t size, const char* name)
+        : bytes(size), live(enabled() ? pinned_live.load(std::memory_order_relaxed) : 0), role(name),
+          started(enabled() ? Clock::now() : Clock::time_point{}) {}
+    ~PinnedAllocationTrace() {
+        if (!enabled()) return;
+        const auto ms = std::chrono::duration<double, std::milli>(Clock::now() - started).count();
+        if (ms >= 1.0)
+            std::fprintf(stderr, "native_host_allocation role=%s bytes=%zu live_before=%zu live_after=%zu elapsed_ms=%.3f\n",
+                role ? role : "storage", bytes, live, pinned_live.load(std::memory_order_relaxed), ms);
+    }
+};
 }
 PinnedAllocationScope::PinnedAllocationScope(int device, cudaStream_t stream,
         std::function<std::size_t(std::size_t)> reclaim)
@@ -51,6 +72,7 @@ cudaError_t allocate_pinned_host(void** destination, std::size_t bytes, unsigned
     if (!destination) return cudaErrorInvalidValue;
     *destination = nullptr;
     if (!bytes) return cudaSuccess;
+    const PinnedAllocationTrace trace(bytes, role);
     auto result = cudaHostAlloc(destination, bytes, flags);
     const auto charge = [&] {
         const auto live = pinned_live.fetch_add(bytes, std::memory_order_relaxed) + bytes;

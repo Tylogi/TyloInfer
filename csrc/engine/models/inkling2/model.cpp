@@ -690,6 +690,10 @@ Tensor Model::forward(Input input, State& state, const ForwardOptions& options) 
     const auto [batch, tokens] = input.shape();
     const auto cursor = request->cursor;
     const auto graph_input = input.cache_positions && input.lengths && input.kv_length > 0 && !input.advance;
+    state::RingKvAppend ring_append;
+    if (cursor && tokens > 1 && !input.confirmed && !graph_input)
+        for (auto& layer : request->layers)
+            ring_append.preserve(layer.cache, std::min(config.window, metadata().max_position_embeddings));
     if ((input.confirmed && (!draft || input.confirmed != 1 || !cursor || batch != 1 || tokens <= 1 || input.positions)) ||
             request->verification || input.suffix || ((input.cache_positions || input.lengths) && !graph_input) || input.image_mask ||
             input.bidirectional_prefix || (cursor && request->batch != batch) ||
@@ -716,6 +720,7 @@ Tensor Model::forward(Input input, State& state, const ForwardOptions& options) 
     if (input.raw_hidden) *input.raw_hidden = std::move(output.decoded.raw);
     if (input.confirmed) request->verification = std::move(output.journals.front());
     if (!input.positions || input.advance) request->advance(tokens);
+    ring_append.finish(request->cursor);
     return std::move(output.decoded.hidden);
 }
 
@@ -985,6 +990,15 @@ public:
     StepSequence<std::unique_ptr<Plan>> plan(std::span<const BatchRow>, bool) override;
     StepSequence<std::optional<Tensor>> capture(std::span<const BatchRow>, const Tensor&, bool, const Plan&) override;
     void release(BatchState& state) override;
+    bool pause_decode(BatchState& state) override {
+        const auto* target = &request(&state);
+        if (graph_ && graph_->valid() && graph_states_.size() == 1 && graph_states_.front() == target)
+            return true;
+        return std::ranges::any_of(verification_graphs_.cells, [&](const auto& entry) {
+            return entry.second->window.valid() && entry.second->states.size() == 1 &&
+                entry.second->states.front() == target;
+        });
+    }
     bool release_verification_workspace() override;
     void clear() override;
     tyloi::engine::Metrics metrics() const override {
@@ -1179,6 +1193,12 @@ BatchGrowth ContinuousBatch::activate_growth(const BatchState& row) const {
 
 void ContinuousBatch::activate(BatchState& row) {
     auto& state = request(&row);
+    const std::array states{&state};
+    const auto retained = gpu::batch_graph_storage(states);
+    if ((graph_ && graph_states_ == std::vector<Request*>{&state} && graph_->matches(retained)) ||
+            std::ranges::any_of(verification_graphs_.cells, [&](const auto& item) {
+                return item.second->states == std::vector<Request*>{&state} && item.second->window.matches(retained);
+            })) return;
     const auto window = std::min(model_.config.window, model_.metadata().max_position_embeddings);
     const auto position = state.position();
     const gpu::ResidentAllocationScope resident;

@@ -1488,6 +1488,8 @@ void QsaRamCache::prepare_prefill_stage(int queries) {
     check(cudaStreamIsCapturing(stream,&capture));
     if(DecodeWindow::recording() || capture!=cudaStreamCaptureStatusNone)
         throw std::logic_error("QSA prefill recall staging requires uncaptured execution");
+    s.drain();
+    s.configure_cache(s.store->stats().tokens[3]!=0);
     if(s.prefill_arena && s.prefill_arena->queries==queries && s.prefill_arena_stream==stream)return;
     release_prefill_stage();
     s.prefill_arena=allocate_stage_arena(s.capacity,s.count,queries,2*s.fp16_bytes,

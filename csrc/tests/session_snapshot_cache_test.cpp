@@ -8,6 +8,7 @@
 #include "engine/state/session/cache.h"
 #include "engine/state/session/prefix_cache.h"
 #include "engine/state/session/snapshot.h"
+#include "engine/state/session/live.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -370,6 +371,43 @@ void test_paged_checkpoint_tail() {
 } // namespace
 
 int main() {
+    {
+        using tyloi::state::LiveSession;
+        LiveSession live{{1, 2, 3}, "conversation", "media-key", 7};
+        const std::vector<std::int64_t> prompt{1, 2, 3, 4};
+        require(live.matches(3, prompt, 3, "conversation", "media-key", 7, nullptr, 0),
+            "committed live continuation was not reusable");
+        require(!live.matches(0, prompt, 3, "conversation", "media-key", 7, nullptr, 0),
+            "reset state retained a live continuation");
+        require(!live.matches(3, {1, 9, 3, 4}, 3, "conversation", "media-key", 7, nullptr, 0),
+            "edited history reused live storage");
+        require(!live.matches(3, {1, 2, 3}, 3, "conversation", "media-key", 7, nullptr, 0),
+            "live continuation did not leave a token for logits");
+        require(!live.matches(3, prompt, 2, "conversation", "media-key", 7, nullptr, 0),
+            "live continuation exceeded the stable prefix boundary");
+        require(!live.matches(3, prompt, 3, "another", "media-key", 7, nullptr, 0),
+            "live continuation crossed sessions");
+        require(!live.matches(3, prompt, 3, "conversation", "changed-media", 7, nullptr, 0),
+            "live continuation crossed media identities");
+        require(!live.matches(3, prompt, 3, "conversation", "media-key", 8, nullptr, 0),
+            "cache invalidation retained a live continuation");
+        const auto* predictor = reinterpret_cast<const tyloi::models::Mtp*>(&live);
+        require(!live.matches(3, prompt, 3, "conversation", "media-key", 7, predictor, 0),
+            "ordinary state reused a speculative continuation");
+        live.predictor = predictor;
+        live.predictor_position = 2;
+        live.last_hidden = tyloi::ops::zeros({1, 1, 2}, tyloi::TensorOptions().device(tyloi::kCPU));
+        require(live.matches(3, prompt, 3, "conversation", "media-key", 7, predictor, 2),
+            "speculative continuation was not reusable");
+        require(!live.matches(3, prompt, 3, "conversation", "media-key", 7, predictor, 3),
+            "changed predictor boundary reused a live continuation");
+        tyloi::engine::SessionCache cache({}, {});
+        const auto revision = cache.revision();
+        cache.control({tyloi::engine::SessionCommand::Kind::metrics});
+        require(cache.revision() == revision, "metrics invalidated live sessions");
+        cache.control({tyloi::engine::SessionCommand::Kind::clear});
+        require(cache.revision() != revision, "explicit clear retained live sessions");
+    }
     test_prefix_identity_survives_backbone_aliases();
     test_paged_checkpoint_tail();
     test_host_snapshots();
