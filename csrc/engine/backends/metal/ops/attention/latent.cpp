@@ -392,16 +392,19 @@ Tensor latent_query_projection(const Tensor& query,const Tensor& weights,const T
     auto result=tensor(transpose(reshape(*fused,{heads,batch,tokens,fused->shape(-1)}),{1,0,2,3}));
     return dtype ? ops::cast(result,*dtype) : result;
 }
-Tensor latent_value_projection(const Tensor& attended,const Tensor& weights,const Tensor& gate,ScalarType dtype) {
+Tensor prepare_latent_gate(const Tensor&) { return {}; }
+Tensor latent_value_projection(const Tensor& attended,const Tensor& weights,const Tensor& gate,ScalarType dtype,
+        const Tensor& prepared_gate) {
     using namespace mx;
     const auto& x=as_array(attended);const int batch=x.shape(0),tokens=x.shape(1),heads=x.shape(2),count=batch*tokens;
     auto w=contiguous(transpose(as_array(weights),{0,2,1}));
-    if(dtype==kBFloat16 && (count==6 || count==8) && (heads==32 || heads==64) && x.shape(3)==512 &&
+    if(!prepared_gate && dtype==kBFloat16 && (count==6 || count==8) && (heads==32 || heads==64) && x.shape(3)==512 &&
             w.shape()==Shape{heads,512,256} && w.dtype()==float16 && short_mla_nax_available())
         return tensor(reshape(expand_and_gate_mla_values(reshape(x,{1,count,heads,512}),w,
             reshape(as_array(gate),{1,count,heads*256})),{batch,tokens,heads*256}));
     auto expanded=matmul(astype(transpose(x,{0,2,1,3}),w.dtype()),w);
-    auto output=reshape(transpose(expanded,{0,2,1,3}),{batch,tokens,heads*w.shape(2)})*sigmoid(as_array(gate));
+    auto output=reshape(transpose(expanded,{0,2,1,3}),{batch,tokens,heads*w.shape(2)})*
+        (prepared_gate ? as_array(prepared_gate) : sigmoid(as_array(gate)));
     return tensor(astype(output,metal::dtype(dtype)));
 }
 void prepare_latent_projection(const Tensor& query_norm,const Tensor& kv_norm,const Tensor& key,

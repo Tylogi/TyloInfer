@@ -86,7 +86,8 @@ struct Model : tyloi::models::CausalModel {
     }
     Tensor embed_tokens(const Tensor& ids) const {
         ops::ProfileRange range("model.embed", ids.device());
-        auto result = ops::embedding(ids, embed, activation_type);
+        auto result = ops::embedding(ids, embed,
+            device.is_metal() ? std::optional{activation_type} : std::nullopt);
         range.finish();
         return result;
     }

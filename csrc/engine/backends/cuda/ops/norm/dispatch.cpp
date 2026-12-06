@@ -25,6 +25,10 @@ tyloi::DenseTensor tyloi::cuda::ops::rms_norm(tyloi::DenseTensor input, const ty
     if (value.is_cuda() && output_type == tyloi::ScalarType::float16 && value.scalar_type() == tyloi::ScalarType::float16)
         return rms_norm_f16_cuda(flat.contiguous(), weight, eps, offset)
             .reshape(value.sizes());
+    if (value.is_cuda() && output_type == tyloi::ScalarType::float32 &&
+            (value.scalar_type() == tyloi::kFloat32 || value.scalar_type() == tyloi::kFloat16 ||
+             value.scalar_type() == tyloi::kBFloat16))
+        return rms_norm_offset_cuda(flat.contiguous(), weight, eps, offset).reshape(value.sizes());
     auto normalized = qwen_rms_norm(flat.to(::tyloi::kFloat32),
                                     weight, eps, offset);
     if (output_type == tyloi::ScalarType::float16)

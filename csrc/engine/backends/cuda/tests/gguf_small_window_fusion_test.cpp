@@ -8,6 +8,8 @@
 #include "engine/backends/cuda/ops/projection/prefill.h"
 #include "engine/backends/cuda/ops/projection/projection.h"
 #include "engine/ops/ops.h"
+#include "engine/models/qwen4/ops.h"
+#include "engine/models/qwen4_exp/ops.h"
 #include "gguf_projection_precision_test.h"
 #include "gguf_residual_prepare_test.h"
 #include "gguf_quad_storage_test.h"
@@ -82,6 +84,33 @@ static GgmlQuantizedTensor quantized_weight(ggml_type type,int rows,int columns,
     require(ggml_quantize_chunk(type,host.data_ptr<float>(),bytes.data_ptr(),0,rows,columns,
         importance.data_ptr<float>())==bytes.nbytes(),"synthetic GGUF quantization failed");
     return packed_weight(type, rows, columns, bytes, quad);
+}
+
+static void model_embedding_precision_check() {
+    const tyloi::Device device{tyloi::kCUDA,0};
+    const std::array<int64_t,3> tokens{0,3,7};
+    const auto ids=tyloi::ops::reshape(tyloi::ops::tensor(tokens,device),{1,3});
+    const std::array<Tensor,3> tables{Tensor{values({8,256},tyloi::kFloat32)},
+        std::make_shared<GgmlQuantizedTensor>(quantized_weight(GGML_TYPE_Q4_0,8,256,false)),
+        std::make_shared<GgmlQuantizedTensor>(quantized_weight(GGML_TYPE_Q8_0,8,256,false))};
+    const auto check=[&](auto& model) {
+        model.device=device;
+        for (const auto& table:tables) {
+            model.embed=table;
+            auto expected=tyloi::ops::embedding(ids,table);
+            require(expected.scalar_type()==tyloi::kFloat32,"embedding fixture must retain FP32 values");
+            auto actual=model.embedding(ids);
+            same(actual.dense(),expected.dense(),"target embedding lost precision before draft projection");
+            auto repeated=model.repeat_hidden(actual,4);
+            same(repeated.dense(),tyloi::ops::repeat(tyloi::ops::cast(expected,tyloi::kFloat16),{1,1,4}).dense(),
+                "target activation conversion changed");
+        }
+    };
+    tyloi::models::qwen4::Model released;
+    tyloi::models::qwen4_exp::Model experimental;
+    check(released);
+    check(experimental);
+    std::cout<<"Target embedding precision and activation conversion PASS\n";
 }
 
 static void check_streamed_projection() {
@@ -398,6 +427,12 @@ int main(int argc,char** argv)try {
     if (check == "--normalized-projection-contract") {
         gguf_storage_test::verify_gguf_weight_packet_preferences();
         gguf_storage_test::verify_gguf_corrected_normalized_input();
+        TYLOINFER_CUDA_CHECK(cudaDeviceSynchronize());
+        ggml_quantize_free();
+        return 0;
+    }
+    if (check == "--model-embedding-contract") {
+        model_embedding_precision_check();
         TYLOINFER_CUDA_CHECK(cudaDeviceSynchronize());
         ggml_quantize_free();
         return 0;

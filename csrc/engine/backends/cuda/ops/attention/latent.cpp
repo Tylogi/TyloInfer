@@ -24,9 +24,12 @@ Tensor latent_query_projection(const Tensor& query,const Tensor& weights,const T
     const auto output_type=dtype.value_or(kFloat16);
     return contiguous(cat(std::array{cast(matmul(base,transpose(weights,1,2)),output_type),cast(rotated,output_type)},-1));
 }
-Tensor latent_value_projection(const Tensor& attended,const Tensor& weights,const Tensor& gate,ScalarType dtype) {
+Tensor prepare_latent_gate(const Tensor& gate) { return latent_sigmoid(gate); }
+Tensor latent_value_projection(const Tensor& attended,const Tensor& weights,const Tensor& gate,ScalarType dtype,
+        const Tensor& prepared_gate) {
     auto result=matmul(cast(transpose(attended,1,2),weights.scalar_type()),transpose(weights,1,2));
-    return cast(multiply(reshape(transpose(result,1,2),{attended.size(0),attended.size(1),-1}),latent_sigmoid(gate)),dtype);
+    return cast(multiply(reshape(transpose(result,1,2),{attended.size(0),attended.size(1),-1}),
+        prepared_gate ? prepared_gate : latent_sigmoid(gate)),dtype);
 }
 Tensor latent_attention_batch(std::span<const LatentAttentionRow> rows,const Tensor& sinks,
         std::int64_t group,bool ring,bool keep_tail,std::int64_t value_width,double scale) {

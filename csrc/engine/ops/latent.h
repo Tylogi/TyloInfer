@@ -9,7 +9,9 @@ Tensor latent_sigmoid(const Tensor& input);
 std::pair<Tensor,Tensor> prepare_latent_weights(const Tensor& key,const Tensor& value);
 Tensor latent_query_projection(const Tensor& query,const Tensor& weights,const Tensor& positions,
     const RopeTable& rope,std::optional<ScalarType> dtype = {});
-Tensor latent_value_projection(const Tensor& attended,const Tensor& weights,const Tensor& gate,ScalarType dtype);
+Tensor prepare_latent_gate(const Tensor& gate);
+Tensor latent_value_projection(const Tensor& attended,const Tensor& weights,const Tensor& gate,ScalarType dtype,
+    const Tensor& prepared_gate = {});
 void prepare_latent_projection(const Tensor& query_norm,const Tensor& kv_norm,const Tensor& key,
     const Tensor& value,const RopeTable& rope,std::int64_t rank,double epsilon);
 struct LatentAttentionRow {

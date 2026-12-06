@@ -685,11 +685,25 @@ void check_rms_input_conversion() {
         auto actual=rms_norm_offset_cuda(x,weight,1e-5,offset).cpu();
         require(actual.scalar_type()==tyloi::kFloat32 && actual.sizes()==expected.sizes() &&
                 std::memcmp(actual.data_ptr(),expected.data_ptr(),actual.nbytes())==0,"RMSNorm input fusion changed FP32 results");
+        auto dispatched=tyloi::ops::rms_norm(tyloi::Tensor{x},tyloi::Tensor{weight},1e-5,offset,
+            tyloi::kFloat32).dense().cpu();
+        require(dispatched.sizes()==expected.sizes() &&
+                std::memcmp(dispatched.data_ptr(),expected.data_ptr(),dispatched.nbytes())==0,
+                "public RMSNorm dispatch changed FP32 results");
         if(offset==0.) {
             auto plain=rms_norm_cuda(x,weight,1e-5).cpu();
             require(std::memcmp(plain.data_ptr(),expected.data_ptr(),plain.nbytes())==0,"RMSNorm plain input fusion changed FP32 results");
         }
         ++cases;
+    }
+    for (auto dtype : {tyloi::kFloat64, tyloi::kInt16}) {
+        auto x=upload(pattern(3*127,3.f,1.f),{3,127}).to(dtype);
+        auto weight=upload(pattern(127,.7f,.2f),{127});
+        auto expected=rms_norm_offset_cuda(x.to(tyloi::kFloat32),weight,1e-5,1.).cpu();
+        auto actual=tyloi::ops::rms_norm(tyloi::Tensor{x},tyloi::Tensor{weight},1e-5,1.,
+            tyloi::kFloat32).dense().cpu();
+        require(std::memcmp(actual.data_ptr(),expected.data_ptr(),actual.nbytes())==0,
+            "public RMSNorm conversion fallback changed FP32 results");
     }
     std::cout<<"RMSNorm FP16/BF16/FP32 input to FP32 output: "<<cases<<" exact cases PASS\n";
 }

@@ -695,12 +695,13 @@ Tensor select_groups(Layer& state,const Block& weights,const Model& model,const 
 struct AttentionProjection {
     Tensor query_a, query_b, kv, gate;
     bool prepared_kv=false;
-    Tensor absorbed;
+    Tensor absorbed, prepared_gate;
 
     AttentionProjection row(std::int64_t index) const {
         return {ops::slice(query_a, 0,  index, ( index) + ( 1)), ops::slice(query_b, 0,  index, ( index) + ( 1)),
-            ops::slice(kv, 0,  index, ( index) + ( 1)), ops::slice(gate, 0,  index, ( index) + ( 1)), prepared_kv,
-            absorbed ? ops::slice(absorbed,0,index,index+1) : Tensor{}};
+            ops::slice(kv, 0, index, index + 1), gate ? ops::slice(gate, 0, index, index + 1) : Tensor{}, prepared_kv,
+            absorbed ? ops::slice(absorbed,0,index,index+1) : Tensor{},
+            prepared_gate ? ops::slice(prepared_gate,0,index,index+1) : Tensor{}};
     }
 };
 
@@ -716,8 +717,8 @@ AttentionProjection project_attention(const Tensor& input, const Block& weights,
         {input.size(0),input.size(1),weights.heads,weights.key_b.size(2)+rope.rotary_dim}),weights.key_b,positions,rope) : Tensor{};
     return {std::move(latent), std::move(query), normalized ? normalized->second :
         ops::cast(projected[1], input.device().is_cuda() ? kFloat32 : projected[1].scalar_type()),
-        input.device().is_cuda() ? projected[2] : ops::cast(projected[2],kFloat32),
-        bool(normalized), std::move(absorbed)};
+        input.device().is_cuda() ? Tensor{} : ops::cast(projected[2],kFloat32),
+        bool(normalized), std::move(absorbed), ops::prepare_latent_gate(projected[2])};
 }
 
 #if TYLOINFER_HAS_CUDA
@@ -789,6 +790,11 @@ LatentInputs prepare_latent(Layer& state, const Block& weights, const Model& mod
     const auto epsilon = meta.rms_norm_eps;
     const auto query = ops::reshape(projection.query_b, {batch, tokens, heads, meta.head_dim});
     const auto plain = meta.head_dim - meta.rotary_dim;
+    Tensor q_rope, q_plain;
+    if (!projection.absorbed) {
+        q_rope = rotary(ops::contiguous(ops::cast(ops::slice(query,3,plain,meta.head_dim),kFloat32)),positions,rope);
+        q_plain = ops::cast(ops::transpose(ops::slice(query,3,0,plain),1,2),weights.key_b.scalar_type());
+    }
     const auto& packed = projection.kv;
     auto rows = projection.prepared_kv ? packed : [&] {
         const auto k=norm(ops::contiguous(ops::slice(packed,2,0,config.kv_rank)),weights.kv_norm,epsilon);
@@ -810,8 +816,6 @@ LatentInputs prepare_latent(Layer& state, const Block& weights, const Model& mod
     }) : Tensor{};
     auto q = ops::measure("prefill.query_absorption", [&] {
         if (projection.absorbed) return projection.absorbed;
-        const auto q_rope = rotary(ops::contiguous(ops::cast(ops::slice(query,3,plain,meta.head_dim),kFloat32)),positions,rope);
-        const auto q_plain = ops::cast(ops::transpose(ops::slice(query,3,0,plain),1,2),weights.key_b.scalar_type());
         return ops::contiguous(ops::cat(std::array{ops::cast(ops::matmul(q_plain, ops::transpose(weights.key_b, 1, 2)), kFloat16),
             ops::cast(q_rope, kFloat16)}, -1));
     });
@@ -824,7 +828,7 @@ Tensor latent_readout(const Model& model, const Block& weights, const AttentionP
     const auto batch = attended.size(0), tokens = attended.size(1);
     return ops::measure("prefill.value_projection", [&] {
         return ops::latent_value_projection(attended,weights.value_b,projection.gate,
-            model.device.is_cuda() ? kFloat32 : stream_type(model.device));
+            model.device.is_cuda() ? kFloat32 : stream_type(model.device),projection.prepared_gate);
     });
 }
 
@@ -1002,6 +1006,8 @@ Tensor run_layer(const Model& model, Tensor streams, const Tensor& ids,
         profile.finish();
     }
     ops::IndependentHc::Result ffn_mix;
+    Tensor attention_update;
+    ops::IndependentHc::Result attention_result;
     {
         ops::ProfileRange attention_profile("prefill.attention");
         const auto attention_mix = [&] {
@@ -1064,12 +1070,18 @@ Tensor run_layer(const Model& model, Tensor streams, const Tensor& ids,
             }
             attention=ops::cat(rows,0);
         }
-        attention = ops::contiguous(ops::project(attention, block.output));
-        auto next = block.ffn_route->pre_after(streams, attention,
-            attention_mix, block.ffn_norm, block.attention_output_norm);
+        attention_update = ops::contiguous(ops::project(attention, block.output));
+        attention_result.post = attention_mix.post;
+        attention_profile.finish();
+    }
+    {
+        // Release attention projections before allocating the next branch.
+        auto next = block.ffn_route->pre_after(streams, attention_update,
+            attention_result, block.ffn_norm, block.attention_output_norm);
         streams = std::move(next.first);
         ffn_mix = std::move(next.second);
-        attention_profile.finish();
+        attention_update = {};
+        attention_result = {};
     }
     ops::ProfileRange ffn_profile("prefill.ffn");
     const auto& row = ffn_mix.branch;

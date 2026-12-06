@@ -8,6 +8,7 @@
 #include "engine/models/common/attention.h"
 #include "engine/models/common/ffn.h"
 #include "engine/state/kv/view.h"
+#include "engine/ops/latent.h"
 
 #include <algorithm>
 #include <cmath>
@@ -584,6 +585,33 @@ std::vector<int64_t> reference_topk(const std::vector<float>& logits, const std:
     return result;
 }
 
+void check_latent_prepared_gate() {
+    constexpr int batch = 3, heads = 2, rank = 32, width = 16;
+    for (int tokens : {1, 4}) {
+        auto attended = upload(pattern(batch * tokens * heads * rank, .3f, .1f),
+            {batch, tokens, heads, rank}, tyloi::kFloat32);
+        auto weights = upload(pattern(heads * width * rank, .2f, .2f),
+            {heads, width, rank}, tyloi::kFloat16);
+        auto gate = upload(pattern(batch * tokens * heads * width, 2.f, .3f),
+            {batch, tokens, heads * width}, tyloi::kFloat32);
+        const auto expected = host_values(tyloi::ops::latent_value_projection(
+            attended, weights, gate, tyloi::kFloat32).dense());
+        auto prepared = tyloi::ops::prepare_latent_gate(gate);
+        require(bool(prepared), "CUDA latent gate preparation returned no activation");
+        gate = {};
+        for (int lane = 0; lane < batch; ++lane) {
+            auto result = tyloi::ops::latent_value_projection(attended.narrow(0, lane, 1),
+                weights, {}, tyloi::kFloat32, tyloi::ops::slice(prepared, 0, lane, lane + 1));
+            const auto values = host_values(result.dense());
+            require(values.size() == std::size_t(tokens * heads * width),
+                "prepared latent gate changed the output shape");
+            for (std::size_t i = 0; i < values.size(); ++i)
+                require(std::abs(values[i] - expected[lane * values.size() + i]) <= 1e-5f,
+                    "prepared latent gate changed a lane's output");
+        }
+    }
+}
+
 void check_topk_512() {
     TestExecution execution;
     constexpr int top_k = 22;
@@ -626,6 +654,7 @@ int main() {
         check_latent_removal_detected();
         check_dense_routed_chunking();
         check_topk_512();
+        check_latent_prepared_gate();
         std::cout << "NoPE attention and latent MoE checks PASS\n";
         return 0;
     } catch (const std::exception& error) {
