@@ -427,6 +427,12 @@ target_sources(mfq-metal-engine PRIVATE
     ${PROJECT_SOURCE_DIR}/backends/metal/models/dflash2/mlx_dflash2.cpp
     ${TYLOINFER_METAL_ROOT}/models/dflash2.cpp)
 if(BUILD_TESTING)
+add_executable(tyloinfer-metal-kv-ring-test
+    ${PROJECT_SOURCE_DIR}/backends/metal/tests/kv_ring_test.cpp)
+target_link_libraries(tyloinfer-metal-kv-ring-test PRIVATE mfq-metal-engine mfq-mlx)
+target_compile_features(tyloinfer-metal-kv-ring-test PRIVATE cxx_std_20)
+set_target_properties(tyloinfer-metal-kv-ring-test PROPERTIES BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib")
+add_test(NAME tyloinfer-metal-kv-ring-test COMMAND tyloinfer-metal-kv-ring-test)
 add_executable(tyloinfer-metal-loop-bridge-test
     ${PROJECT_SOURCE_DIR}/backends/metal/tests/loop_bridge_test.cpp)
 target_link_libraries(tyloinfer-metal-loop-bridge-test PRIVATE mfq-metal-engine mfq-mlx)
