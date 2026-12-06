@@ -723,8 +723,8 @@ Tensor streamed_attention(Layer& layer, const Model& model, const Block& block,
     const auto encoded = model.encode_kv(rows);
     if (recording() && batch == 1) {
         const auto capacity = std::min(planned, selection.numel());
-        const auto stage = gpu::ops::stage_selected_kv(sequences.front(), ops::select(encoded,0,0), selection,
-            capacity, 1, 0, positions);
+        const auto stage = gpu::ops::stage_selected_kv(sequences.front(), ops::select(encoded,0,0).dense(), selection.dense(),
+            capacity, 1, 0, positions.dense());
         return ops::selected_latent_attention(queries, ops::unsqueeze(model.decode_kv(stage.rows),0),
             stage.indices, block.sinks, model.config.kv_rank, scale);
     }
@@ -954,8 +954,8 @@ Tensor attend_streamed_rows(const Model& model, const Block& block, std::size_t 
         if (selected.size(2) < columns)
             selected = ops::cat(std::array{selected, ops::cast(ops::full(std::array<std::int64_t,3>{1,tokens,columns-selected.size(2)},-1,selected.device()),selected.scalar_type())}, 2);
     const auto encoded = model.encode_kv(ops::cat(rows, 0));
-    const auto staged = gpu::ops::stage_selected_kv(sequences, encoded, ops::cat(selections, 0), capacity,
-        1, 0, ops::cat(positions, 0));
+    const auto staged = gpu::ops::stage_selected_kv(sequences, encoded.dense(), ops::cat(selections, 0).dense(), capacity,
+        1, 0, ops::cat(positions, 0).dense());
     const auto attended = ops::selected_latent_attention(ops::cat(queries, 0), model.decode_kv(staged.rows, staged.lengths),
         staged.indices, block.sinks, config.kv_rank, 1.0 / std::sqrt(double(model.metadata().head_dim)));
     return latent_readout(model, block, projection, attended);

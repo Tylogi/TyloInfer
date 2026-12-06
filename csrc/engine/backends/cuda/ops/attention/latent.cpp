@@ -1,4 +1,5 @@
 #include "engine/ops/latent.h"
+#include "components/error.h"
 #include "engine/backends/cpu/ops/attention/qsa_indexer.h"
 #include "engine/backends/cuda/kernels/attention/qsa/tq.h"
 #include "engine/backends/cuda/kernels/hy4_flash/attention.h"
