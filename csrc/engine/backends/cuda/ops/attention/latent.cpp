@@ -16,14 +16,24 @@ namespace gpu=tyloi::cuda;
 namespace kernels=tyloi::cuda::hy4_flash;
 std::pair<Tensor,Tensor> prepare_latent_weights(const Tensor& key,const Tensor& value) { return {key,value}; }
 void prepare_latent_projection(const Tensor&,const Tensor&,const Tensor&,const Tensor&,const RopeTable&,std::int64_t,double) {}
+namespace {
+Tensor project_latent_heads(const Tensor& input, const Tensor& weights) {
+    const auto batch = input.size(0), heads = input.size(1), tokens = input.size(2);
+    // Share each head's weights across requests with one strided batched GEMM.
+    const auto rows = reshape(contiguous(transpose(input, 0, 1)),
+        {heads, batch * tokens, input.size(3)});
+    const auto projected = matmul(rows, transpose(weights, 1, 2));
+    return transpose(reshape(projected, {heads, batch, tokens, weights.size(1)}), 0, 1);
+}
+}
 Tensor latent_query_projection(const Tensor& query,const Tensor& weights,const Tensor& positions,const RopeTable& rope) {
     const auto plain=query.size(3)-rope.rotary_dim;
     auto base=cast(transpose(slice(query,3,0,plain),1,2),weights.scalar_type());
     auto rotated=pool_rotary(transpose(cast(slice(query,3,plain,query.size(3)),kFloat32),1,2),positions,rope);
-    return contiguous(cat(std::array{cast(matmul(base,transpose(weights,1,2)),kFloat16),cast(rotated,kFloat16)},-1));
+    return contiguous(cat(std::array{cast(project_latent_heads(base,weights),kFloat16),cast(rotated,kFloat16)},-1));
 }
 Tensor latent_value_projection(const Tensor& attended,const Tensor& weights,const Tensor& gate,ScalarType dtype) {
-    auto result=matmul(cast(transpose(attended,1,2),weights.scalar_type()),transpose(weights,1,2));
+    auto result=project_latent_heads(cast(transpose(attended,1,2),weights.scalar_type()),weights);
     return cast(multiply(reshape(transpose(result,1,2),{attended.size(0),attended.size(1),-1}),latent_sigmoid(gate)),dtype);
 }
 Tensor latent_attention_batch(std::span<const LatentAttentionRow> rows,const Tensor& sinks,

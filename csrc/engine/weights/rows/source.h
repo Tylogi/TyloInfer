@@ -17,6 +17,14 @@ struct PackedRowRead {
     std::vector<std::size_t> source_rows;
 };
 
+struct RetainedRowReader {
+    source::Source::TensorBatchReader read;
+    bool parallel = false;
+};
+
+RetainedRowReader retain_row_reader(const source::Source& source, const std::string& name,
+    bool prefer_mapping = false);
+
 // Read distinct rows from a contiguous table. Negative IDs denote zero rows.
 PackedRowRead read_packed_rows(const source::Source::TensorBatchReader& read,
     std::span<const std::int64_t> ids, std::size_t width);

@@ -667,6 +667,9 @@ Tensor select_groups(Layer& state,const Block& weights,const Model& model,const 
     const auto batch=input.size(0),tokens=input.size(1),width=config.index_width,group=config.group_size;
     grow_index(state,model,batch,index_capacity(config,planned),start/group);
     if(!state.pending_values) {
+#if TYLOINFER_HAS_CUDA
+        const gpu::ResidentAllocationScope resident;
+#endif
         state.pending_values=ops::zeros({batch,group,width},input.options().dtype(kFloat32));
         state.pending_logits=ops::zeros({batch,group,width},input.options().dtype(kFloat32));
     }
@@ -707,7 +710,8 @@ AttentionProjection project_attention(const Tensor& input, const Block& weights,
     auto query = ops::project(latent, weights.q_b);
     auto absorbed = positions ? ops::latent_query_projection(ops::reshape(query,
         {input.size(0),input.size(1),weights.heads,weights.key_b.size(2)+rope.rotary_dim}),weights.key_b,positions,rope) : Tensor{};
-    return {std::move(latent), std::move(query), normalized ? normalized->second : projected[1],
+    return {std::move(latent), std::move(query), normalized ? normalized->second :
+        ops::cast(projected[1], input.device().is_cuda() ? kFloat32 : projected[1].scalar_type()),
         ops::cast(projected[2],kFloat32), bool(normalized), std::move(absorbed)};
 }
 
@@ -814,7 +818,8 @@ Tensor latent_readout(const Model& model, const Block& weights, const AttentionP
         const Tensor& attended) {
     const auto batch = attended.size(0), tokens = attended.size(1);
     return ops::measure("prefill.value_projection", [&] {
-        return ops::latent_value_projection(attended,weights.value_b,projection.gate,stream_type(model.device));
+        return ops::latent_value_projection(attended,weights.value_b,projection.gate,
+            model.device.is_cuda() ? kFloat32 : stream_type(model.device));
     });
 }
 
@@ -1051,7 +1056,7 @@ Tensor run_layer(const Model& model, Tensor streams, const Tensor& ids,
             }
             attention=ops::cat(rows,0);
         }
-        attention = ops::contiguous(ops::project(ops::cast(attention,streams.scalar_type()), block.output));
+        attention = ops::contiguous(ops::project(attention, block.output));
         auto next = block.ffn_route->pre_after(streams, attention,
             attention_mix, block.ffn_norm, block.attention_output_norm);
         streams = std::move(next.first);
@@ -1885,10 +1890,9 @@ void load_engram(Model& model, const ModelSource& source, const EngramConfig& co
             table->shape->at(1) != config.row_width || table->nbytes % std::uint64_t(config.row_width) ||
             table->nbytes / std::uint64_t(config.row_width) != std::uint64_t(table->shape->at(0)))
         throw std::invalid_argument("Hy4 FP8 Engram table has an incompatible shape");
-    model.read_engram = source.mapped_tensor_batch_reader(name);
-    model.parallel_engram_reads = bool(model.read_engram) || source.supports_parallel_tensor_reads();
-    if (!model.read_engram) model.read_engram = source.tensor_batch_reader(name);
-    if (!model.read_engram) throw std::invalid_argument("Hy4 Engram requires row-addressable weights");
+    auto reader = weights::retain_row_reader(source, name, model.device.is_metal());
+    model.read_engram = std::move(reader.read);
+    model.parallel_engram_reads = reader.parallel;
     auto parameters = std::make_shared<Hash::Parameters>();
     parameters->vocabulary = int(config.remap.size());
     parameters->max_ngram_size = int(config.ngram);
