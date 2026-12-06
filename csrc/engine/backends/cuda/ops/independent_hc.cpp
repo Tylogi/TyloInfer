@@ -24,7 +24,10 @@ std::pair<Tensor,IndependentHc::Result> IndependentHc::pre_after(const Tensor& r
 }
 Tensor IndependentHc::post(const Tensor& residual,const Tensor& update,const Result& previous,
         const Tensor& update_norm,double epsilon) {
-    auto branch=update_norm?cast(rms_norm(update,update_norm,epsilon,0,kFloat32),residual.scalar_type()):update;
-    return cuda::independent_hc_merge(residual.dense(),branch.dense(),previous.post.dense());
+    auto branch = update_norm
+        ? rms_norm_cuda(update.dense().contiguous(), update_norm.dense(), epsilon)
+            .to(residual.scalar_type()).contiguous()
+        : update.dense();
+    return cuda::independent_hc_merge(residual.dense(),branch,previous.post.dense());
 }
 }

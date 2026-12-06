@@ -177,7 +177,8 @@ std::optional<T> drive_draft(StepSequence<T> job, int64_t depth, bool& initializ
         if (result) {
             for (auto* predictor : predictors) {
                 auto storage = predictor->storage();
-                outputs.insert(outputs.end(), storage.begin(), storage.end());
+                if (device.is_metal()) outputs.insert(outputs.end(), storage.begin(), storage.end());
+                else predictor_execution.submit(storage);
             }
             predictor_execution.submit(outputs);
         }

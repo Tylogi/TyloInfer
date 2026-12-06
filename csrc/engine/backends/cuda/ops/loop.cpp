@@ -7,6 +7,7 @@
 #include "engine/backends/cuda/ops/ffn/graph.h"
 #include "engine/backends/cuda/ops/norm/launch.h"
 #include "engine/backends/cuda/ops/projection/projection.h"
+#include "engine/backends/cuda/ops/attention/kv/cache.h"
 #include "engine/weights/moe/prepare/projection.h"
 
 namespace tyloi::ops {
@@ -39,17 +40,27 @@ void retain_convolution(Tensor& history,const Tensor& previous,const Tensor& inp
 }
 Tensor relative_attention(const Tensor& query,const Tensor& key,const Tensor& value,const Tensor& lengths,
         const Tensor& bias,const Tensor& sinks,std::span<const RelativeCache> caches,
-        std::span<const RelativeCache> staged,std::span<const std::int64_t>) {
+        std::span<const RelativeCache> staged,std::span<const std::int64_t> cursors,const Tensor& cache_positions) {
     std::vector<gpu::attention::RelativeCache> targets,backing;
     for(const auto& c:caches) targets.push_back({c.key.dense(),c.value.dense(),int(c.window)});
     for(const auto& c:staged) backing.push_back({c.key.dense(),c.value.dense(),int(c.window)});
     if(targets.size()==1 && backing.empty()) {
-        gpu::attention::append_relative_kv(key.dense(),value.dense(),lengths.dense(),targets[0]);
+        if (caches.front().view && caches.front().key.is_cuda() && caches.front().key.scalar_type() == kFloat16)
+            gpu::ops::append_kv(*caches.front().view, key.dense(), value.dense(), cache_positions.dense(), cursors.front(), false);
+        else gpu::attention::append_relative_kv(key.dense(),value.dense(),lengths.dense(),targets[0]);
         return gpu::attention::relative_attention(query.dense(),targets[0].key,targets[0].value,
             lengths.dense(),bias.dense(),sinks.dense(),targets[0].window);
     }
     return gpu::attention::relative_decode(query.dense(),key.dense(),value.dense(),lengths.dense(),
         bias.dense(),sinks.dense(),targets,backing);
+}
+Tensor relative_attention_project(const Tensor& attended,const Tensor& gate,const Tensor& weight) {
+    auto gated = gpu::attention::apply_attention_gate(attended.dense(), gate.dense());
+    if (!gated.defined()) {
+        auto flat = attended.dense().transpose(1, 2).reshape({attended.size(0), attended.size(2), -1}).contiguous();
+        gated = flat * gpu::sigmoid(gate.dense());
+    }
+    return gpu::ops::project(gated, weight);
 }
 Tensor situ(const Tensor& input,double beta,double linear_beta) {
     return gpu::inkling2::situ_gate_up(input.dense(),beta,linear_beta);
@@ -62,8 +73,7 @@ std::vector<Tensor> loop_controls(std::span<const LoopControl> controls,double e
     for(std::size_t i=0;i<controls.size();++i) {
         if(combined.defined()) {result.push_back(combined.select(0,i));continue;}
         const auto& c=controls[i];
-        auto unit=gpu::ones({c.current.size(-1)},c.current.options());
-        auto joined=rms_norm_concat_pair_cuda(c.current.dense(),c.message.dense(),unit,epsilon);
+        auto joined=rms_norm_concat_pair_cuda(c.current.dense(),c.message.dense(),c.unit.dense(),epsilon);
         const std::array group{c.gain,c.forget};
         auto projected=gpu::ops::project_group(gpu::ops::project(joined,c.down),group);
         result.push_back(gpu::inkling2::blend_loop_message(c.current.dense(),c.message.dense(),projected[0].to(kFloat32),projected[1].to(kFloat32)));

@@ -77,8 +77,7 @@ struct EngramTable::Impl {
     explicit Impl(std::shared_ptr<const Shared> resources) : shared(std::move(resources)) {
         if (shared->tq_table) return;
 
-        read_batch = shared->source.mapped_tensor_batch_reader(shared->name);
-        if (!read_batch) read_batch = shared->source.tensor_batch_reader(shared->name);
+        read_batch = weights::retain_row_reader(shared->source, shared->name).read;
     }
     ~Impl() {
         {

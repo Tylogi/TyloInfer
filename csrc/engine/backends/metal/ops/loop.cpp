@@ -401,7 +401,7 @@ Tensor situ(const Tensor& projected, double beta, double linear_beta) {
 Tensor relative_attention(const Tensor& query, const Tensor& key, const Tensor& value,
         const Tensor&, const Tensor& bias, const Tensor& sinks,
         std::span<const RelativeCache> caches, std::span<const RelativeCache> staged,
-        std::span<const std::int64_t> cursors) {
+        std::span<const std::int64_t> cursors, const Tensor&) {
     if (!staged.empty() || caches.empty() || caches.size() != cursors.size() ||
             (caches.size() > 1 && caches.size() != std::size_t(query.size(0))))
         throw std::invalid_argument("relative attention cache geometry mismatch");
@@ -450,6 +450,11 @@ Tensor relative_attention(const Tensor& query, const Tensor& key, const Tensor& 
     return tensor(output.size()==1 ? output.front() : concatenate(output,0));
 }
 
+
+Tensor relative_attention_project(const Tensor& attended, const Tensor& gate, const Tensor& weight) {
+    auto flat = ops::reshape(ops::transpose(attended, 1, 2), {attended.size(0), attended.size(2), -1});
+    return ops::sigmoid_project(flat, gate, weight);
+}
 
 std::vector<Tensor> loop_controls(std::span<const LoopControl> controls, double epsilon) {
     if (std::abs(epsilon - 1e-6) > 1e-12) throw std::invalid_argument("loop controller epsilon must be 1e-6");

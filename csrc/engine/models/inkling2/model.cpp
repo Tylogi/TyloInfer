@@ -63,7 +63,7 @@ struct Block {
     std::vector<Tensor> query;
     Tensor k, v, output, key_taps, value_taps;
     Tensor q_norm, k_norm, v_norm, ffn_norm, query_clip, relative_clip, relative_bias;
-    Tensor attention_query, ffn_query, loop_query;
+    Tensor attention_query, ffn_query, loop_query, unit;
     std::array<Tensor, 4> convolution;
     std::array<Controller, 4> controllers;
     Tensor router, router_bias, gate_up, down;
@@ -494,8 +494,13 @@ Tensor convolve(std::span<Layer* const> layers, const Block& block, Tensor input
     std::array<Tensor*, max_decode_rows> histories{};
     for (std::size_t i=0;i<layers.size();++i) {
         auto& history=layers[i]->history[slot];
-        if (!history) history=ops::zeros({layers.size()==1 ? input.size(0) : 1,
-            block.convolution[slot].size(1)-1,input.size(2)},input.options());
+        if (!history) {
+#if TYLOINFER_HAS_CUDA
+            const gpu::ResidentAllocationScope resident;
+#endif
+            history=ops::zeros({layers.size()==1 ? input.size(0) : 1,
+                block.convolution[slot].size(1)-1,input.size(2)},input.options());
+        }
         histories[i]=&history;
         if (!journals.empty()) (*journals[i])[slot].input=layers.size()==1 ? input : ops::slice(input,0,i,i+1);
     }
@@ -511,9 +516,10 @@ Tensor attention(std::span<Layer* const> layers, std::span<const std::int64_t> c
     const auto epsilon=model.metadata().rms_norm_eps;
     const bool same=block.sliding && !repeated;
     const auto project_normalized=[&](const Tensor& input,const Tensor& norm,std::span<const Tensor> weights) {
+        const auto source=ops::contiguous(input);
         Tensor normalized;
-        auto result=ops::project_group_rms(input,norm,weights,epsilon,0,normalized);
-        return result.empty() ? ops::project_group(ops::rms_norm(input,norm,epsilon,0),weights) : result;
+        auto result=ops::project_group_rms(source,norm,weights,epsilon,0,normalized);
+        return result.empty() ? ops::project_group(ops::rms_norm(source,norm,epsilon,0),weights) : result;
     };
     const auto projected=project_normalized(inputs[0],block.q_norm,std::span{block.query}.first(same?6:4));
     auto query=ops::reshape(ops::cast(projected[0],kFloat32),{batch,tokens,block.query_heads,width});
@@ -543,12 +549,11 @@ Tensor attention(std::span<Layer* const> layers, std::span<const std::int64_t> c
         ensure_cache(layer,model,block,layers.size()==1?batch:1,
             capacity(model,block,cursors[row],tokens,reserves[row]),cursors[row]);
         const auto window=std::min(layer.cache.physical_key.size(2),block.sliding ? model.config.window : std::max(cursors[row]+tokens,reserves[row]));
-        caches.push_back({layer.cache.physical_key,layer.cache.physical_value,window});
+        caches.push_back({layer.cache.physical_key,layer.cache.physical_value,window,&layer.cache});
         if (!staged.empty()) backing.push_back({staged[2*row],staged[2*row+1],window});
     }
-    auto attended=ops::relative_attention(half_q,half_k,half_v,lengths,bias,sinks,caches,backing,cursors);
-    attended=ops::reshape(ops::transpose(attended,1,2),{batch,tokens,block.query_heads*width});
-    return convolve(layers,block,ops::sigmoid_project(attended,projected[3],block.output),2,{},journals);
+    auto attended=ops::relative_attention(half_q,half_k,half_v,lengths,bias,sinks,caches,backing,cursors,cache_positions);
+    return convolve(layers,block,ops::relative_attention_project(attended,projected[3],block.output),2,{},journals);
 }
 
 Tensor mixture(const Model& model,const Block& block,const Tensor& input,
@@ -867,7 +872,7 @@ Tensor forward_layers(const Model& model, Tensor hidden, std::span<Request* cons
         const auto controller = [&](const Tensor& current, int branch) {
             const auto& weights = block.controllers[branch];
             return ops::LoopControl{current, ops::select(messages, 2, branch), weights.down,
-                weights.gain_forget[0], weights.gain_forget[1]};
+                weights.gain_forget[0], weights.gain_forget[1], block.unit};
         };
         std::array<Tensor, 3> inputs;
         for (int row = 0; row < 3; ++row)
@@ -1392,6 +1397,8 @@ Block load_block(const Model& model, const weights::Loader& loader, int physical
     block.ffn_query = ops::contiguous(loader.tensor(ffn + "residual_query.weight"));
     if (physical >= config.loop_start && physical < config.loop_end) {
         block.loop_query = ops::contiguous(loader.tensor(root + "loop_msg_query.weight"));
+        if (model.device.is_cuda())
+            block.unit = ops::cast(ops::full(std::array{model.metadata().hidden_size}, 1, model.device), kFloat32);
         constexpr std::array names{"q", "k", "v", "ffn"};
         for (std::size_t i = 0; i < names.size(); ++i) {
             const auto control = root + "loop_" + names[i] + "_ctrl_";

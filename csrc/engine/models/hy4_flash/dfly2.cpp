@@ -259,11 +259,14 @@ Tensor Draft::block(Tensor hidden, const Tensor& previous, const Tensor& positio
         const auto& weights = layers[i];
         const auto heads = weights.layout.heads;
         const auto input = norm(ops::contiguous(hidden), weights.input_norm, eps);
-        const auto projected = ops::project_group(input, weights.projections);
+        const auto projected = device_.is_metal() ? ops::project_group(input, weights.projections)
+            : std::vector<Tensor>{ops::project(input,weights.q_a),
+                ops::project(input,weights.kv_a),ops::project(input,weights.gate)};
         const auto low = norm(ops::contiguous(projected[0]), weights.q_norm, eps);
         auto query = ops::reshape(ops::project(low, weights.q_b), {batch,tokens,heads,meta.head_dim});
         if(!device_.is_metal())query=ops::cast(query,kFloat32);
-        const auto q = ops::latent_query_projection(query,weights.key_b,positions,rope_);
+        const auto q = ops::latent_query_projection(query,weights.key_b,positions,rope_,
+            device_.is_cuda() ? std::optional<ScalarType>{kFloat32} : std::nullopt);
         const auto packed = ops::cast(projected[1], kFloat32);
         const auto k = norm(ops::contiguous(ops::slice(packed, 2,  0, ( 0) + ( geometry_.kv_rank))), weights.kv_norm, eps);
         const auto k_rope = ops::select(rotate(ops::unsqueeze(ops::contiguous(ops::slice(packed, 2,  geometry_.kv_rank, ( geometry_.kv_rank) + ( meta.rotary_dim))), 2)), 1, 0);
@@ -272,7 +275,8 @@ Tensor Draft::block(Tensor hidden, const Tensor& previous, const Tensor& positio
         const auto selected = ops::draft_latent_selection(indices, tokens, history[i].first.size(1));
         auto result = ops::selected_latent_attention(q, kv, selected, weights.sinks, geometry_.kv_rank,
             1.0 / std::sqrt(double(meta.head_dim)));
-        result = ops::latent_value_projection(result,weights.value_b,projected[2],hidden.scalar_type());
+        result = ops::latent_value_projection(result,weights.value_b,projected[2],
+            device_.is_cuda() ? kFloat32 : hidden.scalar_type());
         auto output = ops::project(result,weights.output);
         if (weights.output_norm.defined()) output = norm(ops::contiguous(output), weights.output_norm, eps);
         hidden = ops::add(hidden, ops::cast(output, hidden.scalar_type()));
@@ -419,7 +423,7 @@ StepSequence<Tensor> Draft::draft_block(MtpState& value, const Tensor& anchor, i
             layers.size() * (std::size_t(capacity) * width * sizeof(std::uint16_t) +
                 std::size_t(index_capacity) * sizeof(std::int32_t));
         co_yield GraphRequest{GraphPhase::admit, nullptr, {{device, bytes}}};
-
+        const gpu::ResidentAllocationScope resident;
         cell = std::make_shared<Graph>(stream, capacity, index_capacity);
         cell->embeddings = gpu::empty_like(embeddings.dense());
         cell->anchor_hidden = gpu::empty_like(state.hidden.dense());
@@ -519,7 +523,10 @@ std::unique_ptr<Dfly2> load_dfly2(const CausalModel& model, const Config& target
         layer.kv_norm = dense(attention + "kv_a_layernorm.weight");
         layer.sinks = dense(attention + "learnable_sink_param");
         if (loader.has(attention + "post_proj_norm.weight")) layer.output_norm = dense(attention + "post_proj_norm.weight");
-        layer.projections = loader.group({attention+"q_a_proj.weight",attention+"kv_a_proj_with_mqa.weight",attention+"linear_gate.weight"});
+        layer.projections = device.is_metal()
+            ? loader.group({attention+"q_a_proj.weight",attention+"kv_a_proj_with_mqa.weight",attention+"linear_gate.weight"})
+            : std::vector<Tensor>{loader.weight(attention+"q_a_proj.weight"),
+                loader.weight(attention+"kv_a_proj_with_mqa.weight"),loader.weight(attention+"linear_gate.weight")};
         layer.q_a = layer.projections[0];
         layer.q_b = loader.weight(attention + "q_b_proj.weight");
         layer.kv_a = layer.projections[1];

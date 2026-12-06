@@ -293,7 +293,8 @@ StepSequence<std::vector<Decoded>> Batch::forward(std::vector<BatchState*> batch
         for (std::size_t row = 0; row < requests.size(); ++row) requests[row]->tree_parents = trees[row].parents;
     }
     // Tree rows already own their host tokens, independently of device-token mirroring.
-    const bool ple_prefetch = !verify || model_.host_tokens || !trees.empty();
+    const bool ple_prefetch = (model_.device.is_metal() || requests.size() == 1) &&
+        (!verify || model_.host_tokens || !trees.empty());
     std::vector<std::optional<Ple::TreeBatch>> ple_pipeline(model_.layers.size());
     const auto prefetch_ple = [&](std::size_t index) {
         if (index < model_.layers.size() && model_.layers[index]->ple) {
@@ -325,7 +326,7 @@ StepSequence<std::vector<Decoded>> Batch::forward(std::vector<BatchState*> batch
         co_yield LayerEvent{LayerEvent::Phase::begin, requests.size() > 1 ? LayerEvent::Mode::packed : LayerEvent::Mode::single};
         if (ple_prefetch && !verify) prefetch_ple(i + 1);
         std::optional<ops::Residual::Result> next;
-        if (!profiling::active() && rows.offsets.back() <= 64 && i + 1 < model_.layers.size() &&
+        if (model_.device.is_metal() && !profiling::active() && rows.offsets.back() <= 64 && i + 1 < model_.layers.size() &&
             !taps.contains(i) && !model_.layers[i + 1]->ple &&
             model_.layers[i + 1]->attention_gr.can_chain(pending ? pending->residual : hidden)) next.emplace();
         hidden = layer(*model_.layers[i], requests, i, ids, host, rows,
@@ -373,9 +374,10 @@ Tensor Batch::decode(std::span<const BatchRow> rows, Tensor ids, const Tensor& h
         host.push_back(ops::slice(host_all, 0, row, row + 1));
     }
     auto positions = prepare(model_, requests, chunks);
-    for (std::size_t i = 0; i < model_.layers.size(); ++i) if (model_.layers[i]->ple)
-        for (std::size_t row = 0; row < requests.size(); ++row)
-            model_.layers[i]->ple->prefetch_tokens(requests[row]->layers[i]->ple, host[row]);
+    if (model_.device.is_metal())
+        for (std::size_t i = 0; i < model_.layers.size(); ++i) if (model_.layers[i]->ple)
+            for (std::size_t row = 0; row < requests.size(); ++row)
+                model_.layers[i]->ple->prefetch_tokens(requests[row]->layers[i]->ple, host[row]);
     auto hidden = model_.repeat_hidden(model_.embed_tokens(ids), model_.metadata.hc_mult);
     const auto* draft = model_.predictor();
     const bool want_raw = std::ranges::any_of(rows, [](const auto& row) { return row.eligible && row.raw_output; });
@@ -386,7 +388,7 @@ Tensor Batch::decode(std::span<const BatchRow> rows, Tensor ids, const Tensor& h
         const auto& weights = *model_.layers[i];
         const bool project = batch_attention_projections_ && (weights.gdn || !model_.device.is_cuda());
         std::optional<ops::Residual::Result> next;
-        if (!profiling::active() && i + 1 < model_.layers.size() &&
+        if (model_.device.is_metal() && !profiling::active() && i + 1 < model_.layers.size() &&
             !taps.contains(i) && !model_.layers[i + 1]->ple &&
             model_.layers[i + 1]->attention_gr.can_chain(pending ? pending->residual : hidden)) next.emplace();
         hidden = layer(weights, requests, i, chunks, host, positions, std::move(hidden), true, project,

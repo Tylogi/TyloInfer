@@ -109,8 +109,12 @@ void tyloi::state::RingKvAppend::preserve(KvView& cache, std::int64_t window) {
 void tyloi::state::RingKvAppend::finish(std::int64_t end) {
     for (auto& entry : entries_) {
         const auto& current = *entry.current;
-        if (current.physical_key.same_view(entry.original.physical_key) &&
-                current.physical_value.same_view(entry.original.physical_value)) continue;
+        const auto unchanged = [](const Tensor& value, const Tensor& original) {
+            return value.device().is_metal() ? value.same_view(original)
+                : value.dense().data_ptr() == original.dense().data_ptr();
+        };
+        if (unchanged(current.physical_key, entry.original.physical_key) &&
+                unchanged(current.physical_value, entry.original.physical_value)) continue;
         const auto keep = kv_window_history(end, entry.window);
         entry.original.physical_key = copy_ring_rows(std::move(entry.original.physical_key),
             current.physical_key, 2, end, keep);

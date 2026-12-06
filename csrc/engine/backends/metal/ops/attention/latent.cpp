@@ -271,7 +271,7 @@ Tensor engram_lookup(const Tensor& values,const Tensor& weight) {
     return tensor(mx::fast::rms_norm(mx::astype(as_array(values),mx::float32),std::nullopt,1e-6)*as_array(weight));
 }
 Tensor engram_residual(const Tensor& streams,const Tensor& projected,const Tensor& valid,
-        const Tensor& norm,const Tensor& gate,const Tensor& scale) {
+        const Tensor& norm,const Tensor& gate,const Tensor& scale,const Tensor&) {
     const auto& x=as_array(streams);const auto& p=as_array(projected);const int channels=x.shape(2),width=x.shape(3);
     auto keys=cut(p,2,0,channels);
     auto signal=mx::fast::rms_norm(cut(p,2,channels,channels+1),std::nullopt,1e-6)*as_array(norm);
@@ -368,7 +368,7 @@ std::pair<Tensor,Tensor> prepare_latent_weights(const Tensor& key,const Tensor& 
     return {prepare(key),prepare(value)};
 }
 Tensor latent_query_projection(const Tensor& query,const Tensor& weights,const Tensor& positions,
-        const RopeTable& rope) {
+        const RopeTable& rope,std::optional<ScalarType> dtype) {
     using namespace mx;
     const auto& x=as_array(query); const int batch=x.shape(0),tokens=x.shape(1),heads=x.shape(2),dim=x.shape(3);
     const int count=batch*tokens,plain=dim-rope.rotary_dim;
@@ -389,7 +389,8 @@ Tensor latent_query_projection(const Tensor& query,const Tensor& weights,const T
             tensor(ids),rope));
         fused=concatenate({astype(absorbed,float32),astype(rotated,float32)},-1);
     }
-    return tensor(transpose(reshape(*fused,{heads,batch,tokens,fused->shape(-1)}),{1,0,2,3}));
+    auto result=tensor(transpose(reshape(*fused,{heads,batch,tokens,fused->shape(-1)}),{1,0,2,3}));
+    return dtype ? ops::cast(result,*dtype) : result;
 }
 Tensor latent_value_projection(const Tensor& attended,const Tensor& weights,const Tensor& gate,ScalarType dtype) {
     using namespace mx;

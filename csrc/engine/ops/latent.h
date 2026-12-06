@@ -7,7 +7,8 @@ struct PoolAppend { Tensor keys, positions; };
 Tensor pool_rotary(const Tensor& input,const Tensor& positions,const RopeTable& rope);
 Tensor latent_sigmoid(const Tensor& input);
 std::pair<Tensor,Tensor> prepare_latent_weights(const Tensor& key,const Tensor& value);
-Tensor latent_query_projection(const Tensor& query,const Tensor& weights,const Tensor& positions,const RopeTable& rope);
+Tensor latent_query_projection(const Tensor& query,const Tensor& weights,const Tensor& positions,
+    const RopeTable& rope,std::optional<ScalarType> dtype = {});
 Tensor latent_value_projection(const Tensor& attended,const Tensor& weights,const Tensor& gate,ScalarType dtype);
 void prepare_latent_projection(const Tensor& query_norm,const Tensor& kv_norm,const Tensor& key,
     const Tensor& value,const RopeTable& rope,std::int64_t rank,double epsilon);
@@ -23,7 +24,7 @@ std::pair<Tensor,Tensor> latent_history(const Tensor& cache,const Tensor& select
 Tensor draft_latent_selection(const Tensor& indices,std::int64_t tokens,std::int64_t history);
 Tensor engram_lookup(const Tensor& values,const Tensor& weight);
 Tensor engram_residual(const Tensor& streams,const Tensor& projected,const Tensor& valid,
-    const Tensor& norm,const Tensor& gate,const Tensor& scale);
+    const Tensor& norm,const Tensor& gate,const Tensor& scale,const Tensor& unit);
 std::optional<std::pair<Tensor,Tensor>> normalize_latent_projection(const Tensor& query,const Tensor& kv,
     const Tensor& query_norm,const Tensor& kv_norm,const Tensor& positions,const RopeTable& rope,
     std::int64_t rank,double epsilon);

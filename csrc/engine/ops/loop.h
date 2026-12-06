@@ -10,13 +10,14 @@ Tensor loop_position_scale(const Tensor& input, const Tensor& positions, double 
 Tensor residual_convolution(std::span<Tensor* const> histories, const Tensor& input,
     const Tensor& weight, const Tensor& dynamic = {});
 void retain_convolution(Tensor& history, const Tensor& previous, const Tensor& input, std::int64_t retained);
-struct RelativeCache { Tensor key, value; std::int64_t window = 0; };
+struct RelativeCache { Tensor key, value; std::int64_t window = 0; const state::KvView* view = nullptr; };
 Tensor relative_attention(const Tensor& query, const Tensor& key, const Tensor& value,
     const Tensor& lengths, const Tensor& bias, const Tensor& sinks,
     std::span<const RelativeCache> caches, std::span<const RelativeCache> staged,
-    std::span<const std::int64_t> cursors);
+    std::span<const std::int64_t> cursors, const Tensor& cache_positions);
+Tensor relative_attention_project(const Tensor& attended, const Tensor& gate, const Tensor& weight);
 Tensor situ(const Tensor& gate_up, double beta, double linear_beta);
-struct LoopControl { Tensor current, message, down, gain, forget; };
+struct LoopControl { Tensor current, message, down, gain, forget, unit; };
 std::vector<Tensor> loop_controls(std::span<const LoopControl> controls, double epsilon);
 RoutedExperts situ_experts(const Tensor& input, const Tensor& ids, const Tensor& coefficients,
     const Tensor& gate_up, const Tensor& down, double beta, double linear_beta,

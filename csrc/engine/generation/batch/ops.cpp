@@ -1274,11 +1274,17 @@ private:
                 std::vector<Tensor> roots;
                 for (std::size_t i = 0; i < rows.size(); ++i) {
                     auto storage = rows[i].state->storage();
-                    roots.insert(roots.end(), storage.begin(), storage.end());
                     const auto& value = outputs[i];
-                    roots.insert(roots.end(), {value.sample_hidden, value.chain_hidden, value.sample_logits});
+                    const std::array<Tensor, 3> output_roots{value.sample_hidden, value.chain_hidden, value.sample_logits};
+                    if (device_.is_metal()) {
+                        roots.insert(roots.end(), storage.begin(), storage.end());
+                        roots.insert(roots.end(), output_roots.begin(), output_roots.end());
+                    } else {
+                        predictor_execution_->submit(storage);
+                        predictor_execution_->submit(output_roots);
+                    }
                 }
-                predictor_execution_->submit(roots);
+                if (device_.is_metal()) predictor_execution_->submit(roots);
             }
             Tensor logits;
             if (std::any_of(outputs.begin(),outputs.end(),[](const auto& value) { return !value.sample_logits; })) {
@@ -1650,7 +1656,7 @@ private:
             for (const auto& request : requests)
                 maximum = std::min(maximum, request->depth->maximum_depth());
         if (!mtp_cohort_ || mtp_cohort_->requests() != ids || mtp_cohort_->ordinary_requests() != ordinary ||
-                mtp_cohort_->maximum() != maximum)
+                (device_.is_metal() && mtp_cohort_->maximum() != maximum))
             mtp_cohort_.emplace(std::move(ids), maximum, ordinary, device_.is_metal());
         auto horizon = std::numeric_limits<std::int64_t>::max();
         for (const auto& request : requests) if (request->speculative)

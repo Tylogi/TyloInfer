@@ -1077,7 +1077,7 @@ std::vector<Tensor> Gdn::forward_batch(std::span<const RequestRow> rows, bool pr
     result.reserve(rows.size());
     for (const auto& row : rows) {
         if (!row.state) throw std::invalid_argument("GDN batch row has no state");
-        if (row.confirmed) {
+        if (row.confirmed || (project_output && row.projections.empty())) {
             if (!project_output) throw std::invalid_argument("CUDA speculative GDN batch requires output projection");
             result.push_back(forward(*row.state, row.input, true, row.confirmed, row.position));
         } else result.push_back(forward_chunk(*row.state, row.input, true, row.projections, project_output));

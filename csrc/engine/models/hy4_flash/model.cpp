@@ -595,7 +595,11 @@ const gpu::ResidentAllocationScope resident;
         const auto transfer = [](const Tensor& value, std::int64_t capacity, std::int64_t width, TensorOptions options) {
             if (!capacity) return Tensor{};
             auto target = ops::empty({1, capacity, width}, options);
-            if (value) target = ops::update_slice(target, ops::copy(value, target.device()), 1, 0);
+            if (value) {
+                if (target.device().is_metal())
+                    target = ops::update_slice(target, ops::copy(value, target.device()), 1, 0);
+                else ops::copy_into(ops::slice(target, 1, 0, value.size(1)), value);
+            }
             return target;
         };
         for (std::size_t i = 0; i < next_.size(); ++i) {
@@ -708,11 +712,12 @@ AttentionProjection project_attention(const Tensor& input, const Block& weights,
         weights.kv_norm, positions, rope, rank, epsilon) : std::nullopt;
     auto latent = normalized ? normalized->first : norm(ops::contiguous(projected[0]), weights.q_norm, epsilon);
     auto query = ops::project(latent, weights.q_b);
-    auto absorbed = positions ? ops::latent_query_projection(ops::reshape(query,
+    auto absorbed = positions && input.device().is_metal() ? ops::latent_query_projection(ops::reshape(query,
         {input.size(0),input.size(1),weights.heads,weights.key_b.size(2)+rope.rotary_dim}),weights.key_b,positions,rope) : Tensor{};
     return {std::move(latent), std::move(query), normalized ? normalized->second :
         ops::cast(projected[1], input.device().is_cuda() ? kFloat32 : projected[1].scalar_type()),
-        ops::cast(projected[2],kFloat32), bool(normalized), std::move(absorbed)};
+        input.device().is_cuda() ? projected[2] : ops::cast(projected[2],kFloat32),
+        bool(normalized), std::move(absorbed)};
 }
 
 #if TYLOINFER_HAS_CUDA
@@ -912,7 +917,7 @@ Tensor engram(const Engram& weights,const EngramRows& rows,const Tensor& streams
     const auto normalized=ops::engram_lookup(rows.values,weights.lookup_norm);
     const auto projected=ops::add(ops::reshape(ops::cast(ops::project(ops::reshape(normalized,{batch,tokens,-1}),weights.projection),kFloat32),
         {batch,tokens,channels+1,hidden}),weights.bias);
-    return ops::engram_residual(streams,projected,rows.valid,weights.gamma,weights.gate,weights.scale);
+    return ops::engram_residual(streams,projected,rows.valid,weights.gamma,weights.gate,weights.scale,weights.unit);
 }
 
 struct Lane {
@@ -1010,9 +1015,12 @@ Tensor run_layer(const Model& model, Tensor streams, const Tensor& ids,
             return block.attention_route->pre(streams, block.attention_norm);
         }();
         const auto& attention_in = attention_mix.branch;
-        std::vector<Tensor> position_rows;
-        for (const auto& lane : lanes) position_rows.push_back(ops::reshape(lane.rope_positions, {1,tokens}));
-        const auto positions = ops::cat(position_rows,0);
+        Tensor positions;
+        if (model.device.is_metal()) {
+            std::vector<Tensor> position_rows;
+            for (const auto& lane : lanes) position_rows.push_back(ops::reshape(lane.rope_positions, {1,tokens}));
+            positions = ops::cat(position_rows,0);
+        }
         const auto projection = ops::measure("prefill.attention_projections", [&] {
             return project_attention(attention_in, block, epsilon, positions,
                 block.attention==Block::sliding?model.sliding_rope:model.rope, model.config.kv_rank);
@@ -1025,7 +1033,7 @@ Tensor run_layer(const Model& model, Tensor streams, const Tensor& ids,
                 lane.cache_positions, lane.rope_positions, lane.state->cursor, options.kv_capacity, journal);
         } else if (model.offloaded(block) && recording()) {
             attention = attend_streamed_rows(model, block, i, lanes, attention_in, projection, options.kv_capacity);
-        } else if (!model.offloaded(block)) {
+        } else if (!model.offloaded(block) && model.device.is_metal()) {
             std::vector<ops::LatentAttentionRow> rows;
             std::vector<Tensor> selections(lanes.size());
             for (std::size_t j=0;j<lanes.size();++j) {
@@ -1086,7 +1094,8 @@ Tensor run_layers(const Model& model, Tensor streams, const Tensor& ids,
     std::optional<PendingResidual> deferred;
     for (std::size_t i = 0; i < model.blocks.size(); ++i)
         streams = run_layer(model, std::move(streams), ids, lanes, hashes, options, i,
-            staged_engram.empty() ? nullptr : &staged_engram[i], nullptr, routes, &deferred);
+            staged_engram.empty() ? nullptr : &staged_engram[i], nullptr, routes,
+            model.device.is_metal() ? &deferred : nullptr);
     if (deferred) streams = ops::IndependentHc::post(streams, deferred->update, deferred->mixer, deferred->norm, model.metadata().rms_norm_eps);
     return model.normalize(streams, batch, tokens);
 }
@@ -1136,7 +1145,8 @@ StepSequence<Tensor> Model::forward_pass(Input input, State& state, const Forwar
         if (layer_boundaries) co_yield LayerEvent{LayerEvent::Phase::begin, LayerEvent::Mode::single};
         if (blocks[i].engram.slot >= 0 && pending.valid()) prefetched = pending.get();
         streams = run_layer(*this, std::move(streams), ids, std::span{&lane, 1}, hashes, options, i,
-            nullptr, prefetched ? &*prefetched : nullptr, routes, &deferred);
+            nullptr, prefetched ? &*prefetched : nullptr, routes,
+            device.is_metal() ? &deferred : nullptr);
         if (layer_boundaries) co_yield LayerEvent{LayerEvent::Phase::end, LayerEvent::Mode::single};
     }
     if (deferred) streams = ops::IndependentHc::post(streams, deferred->update, deferred->mixer, deferred->norm, metadata().rms_norm_eps);
@@ -1225,7 +1235,9 @@ public:
     }
     bool supports_sessions() const noexcept override { return true; }
     bool supports_mtp() const noexcept override { return bool(model_.draft); }
-    bool prefers_uniform_verification() const noexcept override { return !model_.host_indexer(); }
+    bool prefers_uniform_verification() const noexcept override {
+        return (model_.device.is_metal() || config_.graph) && !model_.host_indexer();
+    }
     bool supports_decode_raw() const noexcept override { return true; }
     bool supports_prefill_workspace_loan() const override { return true; }
     std::size_t prefill_row_bytes() const override { return model_.info().prefill_row_bytes; }
@@ -1578,28 +1590,50 @@ public:
             } else {
                 graphs_.erase({width, false, routes.offset, routes.total});
 #endif
-                std::size_t workspace = 0;
-                for (auto i = first; i < end; ++i)
-                    workspace = engine::prefill_budget_add(workspace, batch[i]->prefill_workspace_bytes(width).contiguous_scratch);
-                co_yield GraphRequest{GraphPhase::admit, nullptr, {{model_.device, workspace}}};
-                std::vector<Lane> lanes;
-                auto states = active(group);
-                for (auto* request : states) {
-                    auto positions = ops::arange(request->cursor, request->cursor + width, model_.device);
-                    if (width > 1) {
-                        request->verification = Verification{request->cursor, positions, std::vector<Verification::Layer>(model_.blocks.size())};
-                        if (request->hash) request->hash->begin_speculative();
+                if (model_.device.is_cuda()) {
+                    std::size_t workspace = 0;
+                    for (auto i = first; i < end; ++i)
+                        workspace = std::max(workspace, batch[i]->prefill_workspace_bytes(width).contiguous_scratch);
+                    co_yield GraphRequest{GraphPhase::admit, nullptr, {{model_.device, workspace}}};
+                    auto fallback_offset = offset;
+                    for (auto i = first; i < end; ++i) {
+                        auto& request = row(batch[i]).request;
+                        Input input{.ids = ops::copy(ids[i], model_.device), .confirmed = width > 1 ? 1 : 0, .host_ids = ids[i]};
+                        auto pass = model_.forward_pass(std::move(input), request, config_.forward, true,
+                            {fallback_offset, std::ssize(host)});
+                        while (auto step = pass.next()) {
+                            if (step.layer) co_yield *step.layer;
+                            else if (step.value) {
+                                auto logits = model_.logits(*step.value, true, LogitPrecision::model);
+                                result.push_back({.raw = std::move(*step.value), .logits = std::move(logits)});
+                            }
+                        }
+                        fallback_offset += width;
                     }
-                    lanes.push_back({request, positions, request->position_delta ? ops::add(positions, request->position_delta) : positions});
-                }
-                const auto host_ids = ops::reshape(ops::tensor(std::span<const std::int64_t>{host}.subspan(offset, count * width), Device{kCPU}), {count,width});
-                const auto hashes = pack_hashes(states, host_ids, width);
-                const auto packed = ops::copy(host_ids, model_.device);
-                auto hidden = evaluate(packed, lanes, hashes, config_.forward, {}, routes);
-                auto logits = model_.logits(hidden, true, LogitPrecision::model);
-                for (std::int64_t i=0;i<count;++i) {
-                    states[i]->advance(width);
-                    result.push_back({.raw=ops::slice(hidden,0,i,i+1),.logits=ops::slice(logits,0,i,i+1)});
+                } else {
+                    std::size_t workspace = 0;
+                    for (auto i = first; i < end; ++i)
+                        workspace = engine::prefill_budget_add(workspace, batch[i]->prefill_workspace_bytes(width).contiguous_scratch);
+                    co_yield GraphRequest{GraphPhase::admit, nullptr, {{model_.device, workspace}}};
+                    std::vector<Lane> lanes;
+                    auto states = active(group);
+                    for (auto* request : states) {
+                        auto positions = ops::arange(request->cursor, request->cursor + width, model_.device);
+                        if (width > 1) {
+                            request->verification = Verification{request->cursor, positions, std::vector<Verification::Layer>(model_.blocks.size())};
+                            if (request->hash) request->hash->begin_speculative();
+                        }
+                        lanes.push_back({request, positions, request->position_delta ? ops::add(positions, request->position_delta) : positions});
+                    }
+                    const auto host_ids = ops::reshape(ops::tensor(std::span<const std::int64_t>{host}.subspan(offset, count * width), Device{kCPU}), {count,width});
+                    const auto hashes = pack_hashes(states, host_ids, width);
+                    const auto packed = ops::copy(host_ids, model_.device);
+                    auto hidden = evaluate(packed, lanes, hashes, config_.forward, {}, routes);
+                    auto logits = model_.logits(hidden, true, LogitPrecision::model);
+                    for (std::int64_t i=0;i<count;++i) {
+                        states[i]->advance(width);
+                        result.push_back({.raw=ops::slice(hidden,0,i,i+1),.logits=ops::slice(logits,0,i,i+1)});
+                    }
                 }
 #if TYLOINFER_HAS_CUDA
             }
@@ -1818,15 +1852,17 @@ Block load_layer(const Model& model, const weights::Loader& loader, int index) {
     block.attention_output_norm = dense(a + "output_norm.weight");
     block.ffn_norm = dense(m + "norm.weight");
     block.ffn_output_norm = dense(m + "output_norm.weight");
-    const auto projections = loader.group({a+"query_a.weight",a+"key_value_a.weight",a+"gate.weight"});
-    block.q_a = projections[0];
+    std::vector<Tensor> projections;
+    if (model.device.is_metal())
+        projections = loader.group({a+"query_a.weight",a+"key_value_a.weight",a+"gate.weight"});
+    block.q_a = projections.empty() ? loader.weight(a + "query_a.weight") : projections[0];
     block.q_b = loader.weight(a + "query_b.weight");
     block.q_norm = dense(a + "query_a_norm.weight");
-    block.kv_a = projections[1];
+    block.kv_a = projections.empty() ? loader.weight(a + "key_value_a.weight") : projections[1];
     block.kv_norm = dense(a + "key_value_norm.weight");
     block.key_b = loader.native(a + "key_b.weight");
     block.value_b = loader.native(a + "value_b.weight");
-    block.gate = projections[2];
+    block.gate = projections.empty() ? loader.weight(a + "gate.weight") : projections[2];
     if (model.device.is_metal()) {
         block.key_b = ops::cast(block.key_b,kFloat16);
         block.value_b = ops::cast(block.value_b,kFloat16);
@@ -1855,9 +1891,11 @@ Block load_layer(const Model& model, const weights::Loader& loader, int index) {
         moe.routing = config.routing;
         moe.top_k = config.expert_top_k;
         moe.swiglu_limit = config.swiglu_limit.at(index);
-        moe.shared = assemble_mlp(loader, std::move(moe.shared), DenseFfnRole::shared_expert);
-        tyloi::weights::prepare_experts(moe.gate_up, moe.down, moe.top_k, moe.swiglu_limit);
-        prepare_moe(moe);
+        if (model.device.is_metal()) {
+            moe.shared = assemble_mlp(loader, std::move(moe.shared), DenseFfnRole::shared_expert);
+            tyloi::weights::prepare_experts(moe.gate_up, moe.down, moe.top_k, moe.swiglu_limit);
+            prepare_moe(moe);
+        }
         block.ffn = std::move(moe);
     }
     if (config.engram) {

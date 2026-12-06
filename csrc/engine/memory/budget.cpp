@@ -215,7 +215,7 @@ void Budget::reserve(std::span<const std::pair<Device, std::size_t>> growth, boo
 }
 
 void Budget::reserve_growth(std::span<const std::pair<Device, std::size_t>> growth, bool prefill, bool measured) {
-    auto scope = executor_.enter();
+    auto scope = primary_.is_metal() ? executor_.enter() : nullptr;
     const auto accelerator_bytes = [measured](std::size_t bytes) {
         return measured ? bytes : accelerator_growth_with_headroom(bytes);
     };
@@ -279,7 +279,7 @@ void Budget::reserve_graph(std::span<const std::pair<Device, std::size_t>> growt
 }
 
 bool Budget::place_graph_snapshots(std::span<const std::pair<Device, std::size_t>> growth) {
-    auto scope = executor_.enter();
+    auto scope = primary_.is_metal() ? executor_.enter() : nullptr;
     std::size_t bytes = 0;
     bool fits = true;
     for (const auto& [device, size] : growth) {

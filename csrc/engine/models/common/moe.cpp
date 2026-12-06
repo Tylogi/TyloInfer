@@ -16,8 +16,10 @@ Tensor token_ids_for_row(const Tensor& ids, std::int64_t row) {
 Tensor routed(const Moe& weights, const Tensor& input, const Tensor& bias,
               const Tensor& token_ids, std::int64_t row_offset,
               std::int64_t row_total) {
+    const auto routing_input = input.device().is_metal() ? input :
+        ops::measure("moe.input_f32", input.device(), [&] { return ops::cast(input, kFloat32); });
     auto logits = ops::measure("moe.router", input.device(), [&] {
-        return ops::Ffn::router(input, weights.router);
+        return ops::Ffn::router(routing_input, weights.router);
     });
     auto selected = ops::measure("moe.route", input.device(), [&] {
         if (weights.hash_ids) {
@@ -56,7 +58,7 @@ Tensor routed(const Moe& weights, const Tensor& input, const Tensor& bias,
     Tensor shared_logits;
     if (weights.shared_gate) {
         shared_logits = ops::measure("moe.shared_gate", input.device(), [&] {
-            return ops::project(ops::cast(input,kFloat32), weights.shared_gate);
+            return ops::project(ops::cast(routing_input,kFloat32), weights.shared_gate);
         });
     }
     return ops::Ffn::combine(experts, selected.weights, shared, shared_logits);

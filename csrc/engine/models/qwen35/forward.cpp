@@ -553,7 +553,7 @@ StepSequence<std::vector<models::Decoded>> forward_batch(
         const bool equal_verification = packed_verification && std::ranges::all_of(prepared, [&](const auto& row) {
             return row.tokens == window && row.input.confirmed == 1;
         });
-        if (equal_verification && !capture && linear_addresses.empty()) {
+        if (model.device.is_metal() && equal_verification && !capture && linear_addresses.empty()) {
             std::vector<State*> states;
             for (const auto& row : prepared) states.push_back(row.state);
             eager_addresses = prepare_linear_decode_rows(model, states);
