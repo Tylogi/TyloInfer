@@ -176,6 +176,19 @@ __global__ void selected_blocks_from_ids(const int64_t* ids,const int64_t* posit
 }
 #include "attention/qsa/topk_threshold.cuh"
 
+// Isolate the smaller radix specializations from the full-capacity kernel's
+// register allocation and instruction scheduling. This remains one launch.
+template<int Items> __device__ __noinline__ void live_topk_threshold_short(
+        const float* source,const int64_t* ids,float* output,int64_t* out_ids,
+        int row,int columns,int begin,int available,int pools,int count,int64_t out,
+        unsigned char* temporary,bool emit_tokens) {
+    live_topk_threshold<Items>(source,ids,output,out_ids,row,columns,begin,available,
+        pools,count,out,temporary,emit_tokens);
+    // Reconverge the device call before the caller reuses the block barrier
+    // for selected-ID publication, including lanes with no published key.
+    __syncthreads();
+}
+
 template<int Items>
 __device__ void live_topk_sort(const float* source,const int64_t* ids,float* output,int64_t* out_ids,
         int row,int columns,int begin,int live,int pools,int count,int64_t out,unsigned char* temporary,bool emit_tokens) {
@@ -226,8 +239,20 @@ __global__ void live_topk_blocks_kernel(const float* source,const int64_t* ids,
     // shorter live prefix. Keep the reduction tiles and output layout fixed,
     // but sort only the power-of-two range containing this tile's live rows.
     // CUB's stable ordering is unchanged because input column order is kept.
-    if constexpr(Blocks)
-        live_topk_threshold<Items>(source,ids,output,out_ids,row,columns,begin,available,pools,count,out,temporary,selected!=nullptr);
+    if constexpr(Blocks) {
+        // Keep the full-tile body in this kernel. Smaller live-prefix bodies
+        // are out of line so their control flow does not perturb full tiles.
+        if(available>(Items/2)*256 || Items==1)
+            live_topk_threshold<Items>(source,ids,output,out_ids,row,columns,begin,available,pools,count,out,temporary,selected!=nullptr);
+        else if(available<=256)
+            live_topk_threshold_short<1>(source,ids,output,out_ids,row,columns,begin,available,pools,count,out,temporary,selected!=nullptr);
+        else if(available<=512)
+            live_topk_threshold_short<2>(source,ids,output,out_ids,row,columns,begin,available,pools,count,out,temporary,selected!=nullptr);
+        else if(available<=1024)
+            live_topk_threshold_short<4>(source,ids,output,out_ids,row,columns,begin,available,pools,count,out,temporary,selected!=nullptr);
+        else
+            live_topk_threshold_short<8>(source,ids,output,out_ids,row,columns,begin,available,pools,count,out,temporary,selected!=nullptr);
+    }
     else if(compact && available<=256)
         live_topk_sort<1>(source,ids,output,out_ids,row,columns,begin,live,pools,count,out,temporary,selected!=nullptr);
     else if(compact && available<=512)

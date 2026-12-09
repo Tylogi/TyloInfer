@@ -1,5 +1,6 @@
 #pragma once
 #include "../../../warp_sums.cuh"
+#include "../../../dependent_launch.cuh"
 // Cooperative row layout follows Strata native_mmvq.cu (MIT,
 // ../../../third_party/strata.LICENSE). Preserve each ggml block dot; only
 // FP32 reduction grouping differs from the one-warp dense implementation.
@@ -150,6 +151,70 @@ __global__ void __launch_bounds__(32*BlockWarps) project_dense_reused_q8(
     else if constexpr(Rows==2)project_dense_single_q8_body<Format>(packed,stride,rows,columns,input,output,half_output,blockIdx.x,scratch);
     else project_dense_reused_q8_body<Format,Rows>(packed,stride,rows,columns,input,output,half_output,blockIdx.x);
 }
+// A 4096-column Q8 row has four fragments per cooperating lane. Keep these
+// immutable weights in registers before waiting for its producer. The dot,
+// lane sums, cross-warp sums and output rounding match the ordinary kernel.
+__global__ void __launch_bounds__(128) project_dense_q8_prefetched(
+        const std::uint8_t* packed,std::uint64_t stride,const block_q8_1* input,
+        void* output,bool half_output) {
+    using F=PreparedDot<GGML_TYPE_Q8_0>;
+    dependent_release();
+    typename F::Weight weights[4];
+    const int lane=threadIdx.x,warp=threadIdx.y,tid=warp*32+lane;
+    const auto* row=packed+std::uint64_t(blockIdx.x)*stride;
+    #pragma unroll
+    for(int j=0;j<4;++j) {
+        const int fragment=tid+j*128;
+        weights[j]=F::load(row,fragment/4,2*(fragment%4));
+    }
+    dependent_wait();
+    float sum=0.f;
+    #pragma unroll
+    for(int j=0;j<4;++j)sum+=F::apply(weights[j],input+(tid+j*128)/4);
+    __shared__ float partial[3][32];
+    if(warp)partial[warp-1][lane]=sum;
+    __syncthreads();if(warp)return;
+    #pragma unroll
+    for(int w=0;w<3;++w)sum+=partial[w][lane];
+    float values[1]{sum};sum=warp_sums::reduce<1>(values,lane);
+    if(!lane)store_projection(output,blockIdx.x,sum,half_output);
+}
+
+// Same four-fragment lane sums and cross-warp-first reduction as the
+// accepted prefetched output kernel; amortize CTA scheduling over R rows.
+template<int R> __global__ void __launch_bounds__(128) project_dense_q8_rows_prefetched(
+        const unsigned char* packed,std::uint64_t stride,const block_q8_1* input,void* output,bool half_output) {
+    using F=PreparedDot<GGML_TYPE_Q8_0>;
+    tyloi::cuda::dependent_release();
+    typename F::Weight weights[R][4];
+    const int lane=threadIdx.x,warp=threadIdx.y,tid=warp*32+lane;
+    #pragma unroll
+    for(int r=0;r<R;++r) {
+        const auto* row=packed+std::uint64_t(blockIdx.x*R+r)*stride;
+        #pragma unroll
+        for(int j=0;j<4;++j)weights[r][j]=F::load(row,(tid+j*128)/4,2*((tid+j*128)%4));
+    }
+    tyloi::cuda::dependent_wait();
+    float sums[R]{};
+    #pragma unroll
+    for(int r=0;r<R;++r)
+        #pragma unroll
+        for(int j=0;j<4;++j)sums[r]+=F::apply(weights[r][j],input+(tid+j*128)/4);
+    __shared__ float partial[3][R][32];
+    if(warp) {
+        #pragma unroll
+        for(int r=0;r<R;++r)partial[warp-1][r][lane]=sums[r];
+    }
+    __syncthreads();if(warp)return;
+    #pragma unroll
+    for(int r=0;r<R;++r)
+        #pragma unroll
+        for(int w=0;w<3;++w)sums[r]+=partial[w][r][lane];
+    const float sum=tyloi::cuda::warp_sums::reduce<R>(sums,lane);
+    const int r=tyloi::cuda::warp_sums::index<R>(lane);
+    if(lane==tyloi::cuda::warp_sums::owner<R>(r))store_projection(output,blockIdx.x*R+r,sum,half_output);
+}
+
 template<class F>__device__ __forceinline__ typename F::Activation window_activation(
         const block_q8_1* input,int columns,int token,int block,int part){
     if constexpr(requires {F::load_window_activation(input,columns,token,block,part);})

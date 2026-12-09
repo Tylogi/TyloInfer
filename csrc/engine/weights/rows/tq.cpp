@@ -7,6 +7,7 @@
 #include "engine/backends/cuda/native/tensor/tensor.h"
 
 #include <algorithm>
+#include <array>
 #include <climits>
 #include <cstring>
 #include <future>
@@ -22,6 +23,7 @@ struct TqRead::Source {
     std::int64_t rows_per_shard;
     std::size_t stride = 0;
     bool parallel = true;
+    bool paired = true;
 };
 
 namespace {
@@ -71,40 +73,58 @@ TqSelection read(const TqRead::Source& source, TqRowSelection selected,
     TqSelection result;
     result.rows.resize(selected.selected.size());
     result.inverse = std::move(selected.inverse);
-    const auto prepare = [&](std::int64_t begin, std::int64_t end) {
-        for (auto i = begin; i < end; ++i) {
-            const auto id = selected.selected[static_cast<std::size_t>(i)];
-            const auto shard = static_cast<std::size_t>(id / source.rows_per_shard);
-            const auto row = static_cast<std::uint64_t>(id % source.rows_per_shard);
-            const auto& table = *source.tables[shard];
-            std::size_t first = 0, last = table.segment_count();
-            while (first < last) {
-                const auto mid = first + (last - first) / 2;
-                if (row < table.segment_end(mid)) last = mid;
-                else first = mid + 1;
-            }
-            const auto start = first ? table.segment_end(first - 1) : 0;
-            const auto& segment = table.segment(first);
-            const auto& metadata = segment.layout();
-            auto* image = target + static_cast<std::size_t>(i) * source.stride;
-            const auto cached = source.caches[shard]->copy(row, reinterpret_cast<std::byte*>(image), source.stride);
-            TqRowImageLayout layout;
-            if (cached) {
-                const auto scales = metadata.columns ? metadata.scale_bytes : (metadata.groups + 1) / 2;
-                const auto packed = (72 + scales + 3) & ~std::size_t(3);
-                layout = {packed, cached - sizeof(kTqRelative), cached};
-            } else {
-                const MappedPrefetchScope copied(false, true);
-                layout = segment.stage_row_image(row - start, image, source.stride);
-                source.caches[shard]->insert(row, reinterpret_cast<const std::byte*>(image), layout.bytes);
-            }
-            result.rows[static_cast<std::size_t>(i)] = {layout, metadata.width, metadata.gs, metadata.columns};
+    const auto prepare_row = [&](std::int64_t i, bool cache_only) {
+        const auto id = selected.selected[static_cast<std::size_t>(i)];
+        const auto shard = static_cast<std::size_t>(id / source.rows_per_shard);
+        const auto row = static_cast<std::uint64_t>(id % source.rows_per_shard);
+        const auto& table = *source.tables[shard];
+        std::size_t first = 0, last = table.segment_count();
+        while (first < last) {
+            const auto mid = first + (last - first) / 2;
+            if (row < table.segment_end(mid)) last = mid;
+            else first = mid + 1;
         }
+        const auto start = first ? table.segment_end(first - 1) : 0;
+        const auto& segment = table.segment(first);
+        const auto& metadata = segment.layout();
+        auto* image = target + static_cast<std::size_t>(i) * source.stride;
+        const auto cached = source.caches[shard]->copy(row, reinterpret_cast<std::byte*>(image), source.stride);
+        if (cache_only && !cached) return false;
+        TqRowImageLayout layout;
+        if (cached) {
+            const auto scales = metadata.columns ? metadata.scale_bytes : (metadata.groups + 1) / 2;
+            const auto packed = (72 + scales + 3) & ~std::size_t(3);
+            layout = {packed, cached - sizeof(kTqRelative), cached};
+        } else {
+            const MappedPrefetchScope copied(false, true);
+            layout = segment.stage_row_image(table.physical_row(row - start), image, source.stride);
+            source.caches[shard]->insert(row, reinterpret_cast<const std::byte*>(image), layout.bytes);
+        }
+        result.rows[static_cast<std::size_t>(i)] = {layout, metadata.width, metadata.gs, metadata.columns, table.column_offset(row - start)};
+        return true;
+    };
+    const auto prepare = [&](std::int64_t begin, std::int64_t end) {
+        for (auto i = begin; i < end; ++i) (void)prepare_row(i, false);
     };
     const bool parallel = std::all_of(selected.selected.begin(), selected.selected.end(), [&](auto id) {
         return source.tables[static_cast<std::size_t>(id / source.rows_per_shard)]->parallel_reads();
     });
-    if (parallel && selected.selected.size() > 1)
+    // Cached decode rows are cheaper to copy inline than to dispatch to the
+    // worker pool. Keep misses parallel: first-touch mmap faults can dominate
+    // their cost even when all file data is already in the OS page cache.
+    if (source.paired && selected.selected.size() <= 16) {
+        std::array<std::int64_t, 16> missing{};
+        std::int64_t missing_count = 0;
+        for (std::size_t i = 0; i < selected.selected.size(); ++i)
+            if (!prepare_row(static_cast<std::int64_t>(i), true)) missing[missing_count++] = i;
+        const auto prepare_missing = [&](std::int64_t begin, std::int64_t end) {
+            for (auto i = begin; i < end; ++i) (void)prepare_row(missing[i], false);
+        };
+        if (parallel && missing_count > 1)
+            host_parallel_for(0, missing_count, 1,
+                static_cast<int>(std::min<std::int64_t>(missing_count, 8)), prepare_missing);
+        else prepare_missing(0, missing_count);
+    } else if (parallel && selected.selected.size() > 1)
         host_parallel_for(0, static_cast<std::int64_t>(selected.selected.size()), 1,
             static_cast<int>(std::min<std::size_t>(selected.selected.size(), 8)), prepare);
     else prepare(0, static_cast<std::int64_t>(selected.selected.size()));
@@ -130,6 +150,7 @@ std::shared_ptr<const TqRead::Source> TqRead::source(
             throw std::invalid_argument("TQ row shard widths differ");
         result->stride = std::max(result->stride, table->row_image_bytes_bound());
         result->parallel = result->parallel && table->parallel_reads();
+        result->paired = result->paired && table->paired_rows();
         result->caches.push_back(make_row_cache());
     }
     result->tables = std::move(tables);

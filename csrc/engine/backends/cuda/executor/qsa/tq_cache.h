@@ -47,7 +47,8 @@ public:
         bool history_only = false;
     };
     // Attention scratch follows the live allocator budget independently of FFN.
-    int64_t prefill_rows(int64_t requested, const PrefillInputs& inputs = {}) const;
+    int64_t prefill_rows(int64_t requested) const;
+    int64_t prefill_rows(int64_t requested, const PrefillInputs& inputs) const;
     // Retain a layer's staged KV only while the next append's inputs still fit.
     void prepare_prefill_inputs(int64_t rows, const PrefillInputs& inputs);
     void release_prefill_workspace();
@@ -75,13 +76,17 @@ public:
     std::size_t indexer_capture_pinned_bytes(std::int64_t queries, bool allow_mapped) const;
     void append_graph_tensors(int64_t tokens,std::vector<const Tensor*>& tensors) const;
     bool pending_graph_enabled() const;
+    bool graph_publication_pending()const;
     void prepare_decode(bool allow_pending_graph=false);
     void prepare_decode_tokens(int64_t tokens,bool allow_pending_graph=false,int host_mode=0,const Tensor& history={});
+    // Layers of one request may share the prepared block position descriptor.
+    void prepare_decode_tokens_shared(int64_t tokens, bool allow_pending_graph, int host_mode,
+        const Tensor& history, const QsaTqCache* prepared_positions);
     bool graph_task_supported()const;
     bool advance_graph(int64_t tokens,int64_t attention_rows=-1);
     Tensor forward_pending_graph(const Tensor& query,const Tensor& key,const Tensor& value,const Tensor& iq,
         const Tensor& raw_index,const Tensor& cache_positions,const Tensor& gate,Tensor output,
-        const Pool& pool={},const Tensor& absolute_positions={},const CompletePool& complete_pool={});
+        const Pool& pool={},const Tensor& absolute_positions={},const CompletePool& complete_pool={},const Tensor& quantized_output={});
     Tensor forward(const Tensor& query,const Tensor& keys,const Tensor& values,const Tensor& iq,
                    const Tensor& raw_index,const Tensor& positions,const Pool& pool,bool history_only=false,
                    const Tensor& gate={},Tensor output={},bool fp16_math=true,const Tensor& full_positions={});
@@ -105,4 +110,10 @@ public:
 private:
     struct Impl;std::unique_ptr<Impl> impl_;
 };
+
+// Construct the nested aggregate after its enclosing class is complete; GCC 11
+// rejects it as a default argument while PrefillInputs has member initializers.
+inline int64_t QsaTqCache::prefill_rows(int64_t requested) const {
+    return prefill_rows(requested, PrefillInputs{});
+}
 } // namespace tyloi::cuda

@@ -268,9 +268,10 @@ ExpertRows group_expert_rows(const DenseTensor& ids, std::int64_t experts, bool 
         result.device_ids = ids.to(kInt64).contiguous();
         const auto* selected = result.device_ids.data_ptr<std::int64_t>();
         if (snapshot) {
-            if (cuda::try_prepare_resident_routes(snapshot->mapped, snapshot->device, selected,
+            if (cuda::try_prepare_resident_routes_cached(snapshot->mapped, snapshot->device, selected,
                     slots, experts, cuda::route_group_capacity(static_cast<int>(result.tokens)),
-                    groups, nullptr, nullptr, stream.stream(), snapshot->upload_ready))
+                    groups, stream.stream(), snapshot->upload_ready, snapshot->generation,
+                    snapshot->cached_generations, {snapshot->publish_ids, snapshot->publish_ready, snapshot->publish_clock}))
                 return result;
             cuda::snapshot_routed_addresses(snapshot->mapped, snapshot->device, selected,
                 slots, experts, stream.stream(), nullptr, 3, nullptr, snapshot->upload_ready);
@@ -297,11 +298,20 @@ ExpertRows group_expert_rows(const DenseTensor& ids, std::int64_t experts, bool 
         readback->wait();
         result.host_ids = readback->host_ids();
     } else result.host_ids = ids.contiguous().cpu();
-    const auto host_ids = result.host_ids.to(kInt64);
+    const auto host_ids = result.host_ids;
     std::vector<std::int64_t> unique;
     std::vector<std::vector<std::int64_t>> groups;
-    weights::group_routed_experts({host_ids.data_ptr<std::int64_t>(), std::size_t(host_ids.numel())},
-        experts, unique, &groups);
+    // Keep the established I64 grouping implementation. Instantiating it for
+    // both widths regresses its host loop with the supported GCC toolchain.
+    // Widen I32 into ordinary vector storage, never another pinned tensor.
+    std::vector<std::int64_t> widened;
+    const std::int64_t* group_ids;
+    if (host_ids.scalar_type() == kInt32) {
+        const auto* begin = host_ids.data_ptr<std::int32_t>();
+        widened.assign(begin, begin + host_ids.numel());
+        group_ids = widened.data();
+    } else group_ids = host_ids.data_ptr<std::int64_t>();
+    weights::group_routed_experts({group_ids, std::size_t(host_ids.numel())}, experts, unique, &groups);
     std::vector<std::int64_t> inputs, slots;
     inputs.reserve(host_ids.numel());
     slots.reserve(host_ids.numel());
@@ -373,7 +383,7 @@ void observe_expert_routes(std::span<const Tensor> gate_up, const Tensor& down, 
     if (!output) return;
     const std::array banks{expert_images(gate_up.front(), device),
         gate_up.size() == 2 ? expert_images(gate_up.back(), device) : output, output};
-    output->cache->observe_routes(std::span{banks}.first(gate_up.size() + 1), host_ids,
+    output->cache->observe_routes(std::span{banks}.first(gate_up.size() + 1), host_ids.to(kInt32),
         row_offset, row_total, prefill, visit, visits);
 }
 

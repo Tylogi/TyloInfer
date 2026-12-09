@@ -1,0 +1,102 @@
+#pragma once
+
+#include "engine/generation/batch/plan_cache.h"
+#include "engine/backends/cuda/executor/graph/bindings.h"
+#include "engine/backends/cuda/native/tensor/backend.h"
+#include "engine/ops/qsa.h"
+#include "engine/backends/cuda/executor/graph/window.h"
+#include <array>
+#include <stdexcept>
+
+inline void check_batch_plan_reuse() {
+    using namespace tyloi;
+    const auto require = [](bool condition) {
+        if (!condition) throw std::runtime_error("batch plan reuse check failed");
+    };
+    engine::BatchPlanCache cache;
+    std::array<models::BatchRow, 2> rows{};
+    for (auto& row : rows) { row.eligible = row.greedy = true; row.maximum_verification_width = 1; }
+    bool backing_valid = true, fail_refresh = false;
+    int refreshes = 0, completions = 0;
+    const auto install = [&] {
+        auto plan = std::make_unique<models::ReplayPlan<int>>();
+        plan->refresh_layout = [&](int&, auto, bool) {
+            ++refreshes;
+            if (fail_refresh) throw std::runtime_error("injected plan refresh failure");
+            return backing_valid;
+        };
+        plan->complete_layout = [&](int&) { ++completions; };
+        cache.replace(std::move(plan), rows, true);
+    };
+    install();
+    require(!cache.reuse(rows, true));
+    cache.completed();
+    rows[0].position = 19; rows[0].token = 43; rows[0].remaining = 90;
+    require(cache.reuse(rows, true) && refreshes == 1);
+    // An execution that never completes cannot reuse its consumed plan.
+    require(!cache.reuse(rows, true));
+    cache.completed();
+    auto changed = rows;
+    changed[0].eligible = false;
+    require(!cache.reuse(changed, true));
+    install(); cache.completed(); changed = rows;
+    changed[0].maximum_verification_width = 4;
+    require(!cache.reuse(changed, true));
+    install(); cache.completed();
+    require(!cache.reuse(std::span(rows).first(1), true));
+    install(); cache.completed();
+    require(!cache.reuse(rows, false));
+    install(); cache.completed(); backing_valid = false;
+    require(!cache.reuse(rows, true));
+    backing_valid = true; install(); cache.completed(); changed = rows;
+    changed[0].raw_output = reinterpret_cast<Tensor*>(&cache);
+    require(!cache.reuse(changed, true));
+    install(); cache.completed(); changed = rows;
+    changed[0].state = reinterpret_cast<models::BatchState*>(&cache);
+    require(!cache.reuse(changed, true));
+    install(); cache.completed(); fail_refresh = true;
+    bool threw = false;
+    try { (void)cache.reuse(rows, true); } catch (const std::runtime_error&) { threw = true; }
+    require(threw); fail_refresh = false; require(!cache.reuse(rows, true));
+    backing_valid = true; install(); cache.completed(); cache.reset();
+    require(!cache.reuse(rows, true));
+    cache.replace(std::make_unique<models::Batch::Plan>(), rows, true);
+    cache.completed(); require(!cache.reuse(rows, true));
+    require(completions >= 7);
+
+    using Graph = ops::Qsa::Graph;
+    for (std::int64_t width = 1; width <= 8; ++width) {
+        Graph::Request request;
+        request.position = 4; request.maximum = 512; request.width = width;
+        Graph graph({request}, true);
+        require(graph.eligible(true));
+        graph.admit(); graph.layout(); graph.materialize();
+        std::array<std::int64_t, 1> positions{4 + width};
+        require(graph.refresh(positions));
+        require(!graph.refresh(positions));
+        graph.materialize(); positions[0] = 512;
+        require(!graph.refresh(positions));
+        positions[0] = -1; require(!graph.refresh(positions));
+        require(!graph.refresh({}));
+        require(!graph.matches_layer(0, 0, nullptr, nullptr));
+    }
+    auto matrix = cuda::empty({2, 3}, TensorOptions().device(kCPU).dtype(kFloat32));
+    std::array<Tensor, 3> values{Tensor{matrix}, Tensor{}, Tensor{matrix.narrow(1, 1, 2)}};
+    auto bindings = cuda::DenseGraphBindings::capture(values);
+    require(bindings && bindings->size() == values.size());
+    for (std::size_t i = 0; i < values.size(); ++i) require(bindings->matches(i, values[i]));
+    require(!bindings->matches(0, matrix.transpose(0, 1)));
+    require(!bindings->matches(0, matrix.reshape({6})));
+    require(!bindings->matches(2, matrix.narrow(1, 0, 2)));
+    require(!bindings->matches(1, matrix));
+    require(!bindings->matches(3, matrix));
+    auto other_owner = std::shared_ptr<TensorStorage>(matrix.storage().get(), [](TensorStorage*) {});
+    require(!bindings->matches(0, DenseTensor(other_owner, matrix.view_descriptor(), matrix.byte_offset())));
+    values[0].dense() = matrix.transpose(0, 1);
+    require(!bindings->matches(0, values[0]));
+    values[0] = Tensor{matrix}; require(bindings->matches(0, values[0]));
+
+    cuda::DecodeWindow first(false, false), second(false, false);
+    require(first.binding_generation() && second.binding_generation() &&
+        first.binding_generation() != second.binding_generation());
+}

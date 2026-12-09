@@ -12,6 +12,7 @@
 #include "engine/backends/cuda/native/matmul_rows.h"
 #include "engine/backends/cuda/ops/attention/gdn/launch.h"
 #include "engine/backends/cuda/ops/gguf/projection.h"
+#include "engine/backends/cuda/ops/gguf/prefill_fusion.h"
 #include "engine/backends/cuda/ops/norm/launch.h"
 #include "engine/backends/cuda/ops/qwen4_exp.h"
 #include "engine/backends/cuda/native/env.h"
@@ -466,7 +467,7 @@ class GdnCore {
                     w_->norm.dense(),nk_,nv_,d_,1e-6,eps_,silu_gate_,
                     x.scalar_type()==::tyloi::kFloat16,true,request.impl_->core_workspace.dense(),
                     [] {const auto value=::tyloi::cuda::options::gdn_inplace_state();return !value || *value;}(),
-                    {}, w_->tiled_heads, q8_output != nullptr);
+                    {}, w_->tiled_heads, q8_output != nullptr, false, w_->decode);
                 };
                 const auto* checkpoint_option=tyloi::cuda::env_lookup("TYLOINFER_MTP_GDN_FUSED_CHECKPOINT");
                 const bool fused_snapshot=checkpoint_conv.defined() && checkpoint_state.defined() &&
@@ -657,6 +658,7 @@ class GdnCore {
                 }
                 return std::array<DenseTensor, 2>{attended, next_state};
             };
+        std::unique_ptr<cuda::gguf::GgufPrefillInputScope> readout_input;
         const auto norm_gate = [&](DenseTensor attended) {
                 const auto stride_setting=::tyloi::cuda::options::gdn_strided_projections();
                 const bool strided=!stride_setting || *stride_setting;
@@ -664,6 +666,19 @@ class GdnCore {
                     ?project_weight(w_->input_projection[w_->qkv_count],x)
                     :strided?projections[1]:projections[1].contiguous();
                 projections.clear();
+                // Retain the ordinary FP32 output and original projection
+                // dispatch; its tensor-core consumer can reuse this packet.
+                if(t>=512 && t<=8192 && project_output && fused_decode_ && fused_output_ &&
+                        x.scalar_type()==kFloat32) {
+                    const auto* weight=w_->output.representation<GgmlQuantizedTensor>();
+                    if(weight && weight->type==GGML_TYPE_Q8_0 && !cuda::gguf::original_input(*weight) &&
+                            weight->neuron_len==4096 && weight->out==2048) {
+                        DenseTensor normalized;
+                        readout_input=cuda::gguf::GgufPrefillInputScope::prepare_gdn(
+                            attended,projected_gate,w_->norm.dense(),eps_,silu_gate_,normalized);
+                        if(readout_input)return normalized;
+                    }
+                }
                 if(fused_decode_ && fused_output_ && attended.is_contiguous() &&
                     attended.scalar_type()==::tyloi::kFloat32 && (projected_gate.is_contiguous() ||
                         (strided && projected_gate.dim()==3 && projected_gate.stride(2)==1)) &&
@@ -750,15 +765,15 @@ inline DenseTensor gdn_project_rows(const DenseTensor& source,Project project) {
 }
 
 inline DenseTensor GdnCore::project_weight(const ::tyloi::Tensor& weight,const DenseTensor& source) const {
-    return gdn_project_rows(source,[&](const DenseTensor& input){return ::tyloi::ops::project(input,weight).dense();});
+    return gdn_project_rows(source,[&](const DenseTensor& input){return w_->projection.project(input,weight).dense();});
 }
 
 inline DenseTensor GdnCore::project_qkv(const DenseTensor& source) const {
     if(w_->qkv_count==1)return project_weight(w_->input_projection[0],source);
     return gdn_project_rows(source,[&](const DenseTensor& input) {
-        return ::tyloi::cuda::cat({::tyloi::ops::project(input,w_->input_projection[0]).dense(),
-            ::tyloi::ops::project(input,w_->input_projection[1]).dense(),
-            ::tyloi::ops::project(input,w_->input_projection[2]).dense()},-1);
+        return ::tyloi::cuda::cat({w_->projection.project(input,w_->input_projection[0]).dense(),
+            w_->projection.project(input,w_->input_projection[1]).dense(),
+            w_->projection.project(input,w_->input_projection[2]).dense()},-1);
     });
 }
 
@@ -774,7 +789,7 @@ inline std::vector<DenseTensor> GdnCore::project_inputs(const DenseTensor& sourc
     const auto project=[&](const DenseTensor& input) {
         const auto option=::tyloi::cuda::options::gdn_packed_qkv();
         const size_t prefix=w_->qkv_count==3 && (!option || *option)?3:1;
-        auto handles=::tyloi::ops::project_group(input,w_->input_projection,prefix);
+        auto handles=w_->projection.group(input,w_->input_projection,prefix);
         std::vector<DenseTensor> result;
         for(const auto& handle:handles)result.push_back(handle.dense());
         if(w_->qkv_count==3 && prefix==1) {
@@ -964,6 +979,7 @@ void Gdn::restore_session(State& state, const Tensor& convolution, const Tensor&
 }
 Tensor Gdn::recurrent_state(const State& state) const { return hold(impl_->core.recurrent_state(state)); }
 std::vector<Tensor*> Gdn::graph_state(State& state) const { return impl_->core.graph_state(state); }
+std::array<Tensor*, 2> Gdn::graph_state_view(State& state) const { return {&state.conv, &state.recurrent}; }
 std::vector<Tensor> Gdn::storage(const State& state) const {
     std::vector<Tensor> result;
     const auto add = [&](const Tensor& value) {

@@ -1,5 +1,6 @@
 #include "ram.h"
 #include <algorithm>
+#include <cub/block/block_scan.cuh>
 #include <climits>
 #include <cstdint>
 #include <limits>
@@ -29,6 +30,34 @@ __global__ void publish_sources(RamBlockView* destination,const std::int32_t* id
     const int id=ids[at];if(id<0 || id>=capacity){asm volatile("trap;");return;}
     const auto record=source[at];destination[id]=record;if(live)live[id]=record.image;
 }
+struct PublicationBatch {
+    RamPublication updates[ram_inline_publication_capacity];
+};
+static_assert(sizeof(PublicationBatch) + 64 <= 4096);
+__global__ void publish_batch(PublicationBatch batch,int count) {
+    const int at=threadIdx.x;
+    if(at<count) {
+        const auto& update=batch.updates[at];
+        *update.destination=update.image;
+        if(update.live)*update.live=update.image.image;
+    }
+}
+template<int Count> struct InlinePublication {
+    RamBlockView images[Count];
+    std::int32_t ids[Count];
+};
+static_assert(sizeof(InlinePublication<ram_inline_publication_capacity>) + 64 <= 4096);
+template<int Count> __global__ void publish_sources_inline(RamBlockView* destination,TqBlockView* live,
+        InlinePublication<Count> records,int count) {
+    const auto at=threadIdx.x;
+    if(at<count) {
+        const auto id=records.ids[at];
+        const auto image=records.images[at];
+        destination[id]=image;
+        if(live)live[id]=image.image;
+    }
+}
+
 __global__ void publish_append(RamBlockView* destination,const TqBlockView* live,
         const std::int64_t* position,std::int64_t host_position,int tokens,
         unsigned fp16_bytes,unsigned affine8_bytes,int capacity) {
@@ -199,7 +228,7 @@ template<int Step,bool Unique> __device__ void stage_selected_impl(const RamBloc
         const std::uint32_t* first,TqBlockView* output,std::uint8_t* arena,
         std::size_t stride,int count,int capacity,std::uint64_t* bytes);
 
-template<bool AllowMissing=false,bool Dynamic=false,bool Unique=false> __global__ void stage_cache_misses(const RamBlockView* source,const SelectedBlock* selected,
+template<bool AllowMissing=false,bool Dynamic=false,bool Unique=false,bool Deferred=false> __global__ void stage_cache_misses(const RamBlockView* source,const SelectedBlock* selected,
         TqBlockView* output,std::uint8_t* arena,
         std::size_t stride,RamStageCache cache,
         std::uint64_t* copied,const RamStageCache* device_cache=nullptr,int count=0,int capacity=0) {
@@ -245,13 +274,18 @@ template<bool AllowMissing=false,bool Dynamic=false,bool Unique=false> __global_
             }
             __syncthreads();
             const auto following=next;
-            if(destination.key) {
+            if constexpr(!Deferred)if(destination.key) {
                 copy_image(const_cast<std::uint8_t*>(destination.key),record.image.key,record.key_bytes);
                 copy_image(const_cast<std::uint8_t*>(destination.value),record.image.value,record.value_bytes);
                 __syncthreads();
             }
             if(!threadIdx.x) {
                 output[at]=destination;
+                // Cache/arena destinations are 16-byte aligned. The transient
+                // low bit marks a planned copy; the following kernel clears
+                // it before any attention reader can observe these views.
+                if constexpr(Deferred)if(destination.key)
+                    output[at].key=reinterpret_cast<const std::uint8_t*>(reinterpret_cast<std::uintptr_t>(destination.key)|1u);
                 if(destination.key) {
                     if(slot>=0)for(int way=0;way<slot_width;++way)cache.slots[slot+way]={s.id,record.generation,frame,cache.owner};
                     if(copied)atomicAdd(reinterpret_cast<unsigned long long*>(copied),
@@ -262,6 +296,104 @@ template<bool AllowMissing=false,bool Dynamic=false,bool Unique=false> __global_
             __syncthreads();link=following;
         }
     }
+}
+
+// Resolve a bounded unique window cooperatively, then copy independent PCIe
+// images in parallel. The directory avoids scanning hash ways on every hit.
+__global__ __launch_bounds__(1024) void plan_fixed_cache(const RamBlockView* source,const SelectedBlock* selected,TqBlockView* output,
+        std::uint8_t* arena,int count,int capacity,std::size_t stride,const RamStageCache* descriptor,
+        std::int32_t* directory,std::uint64_t* copied,std::uint64_t* hits) {
+    const auto cache=*descriptor;
+    // A fixed image occupies one slot. All selected hits are protected before
+    // allocating any miss, including hits belonging to preceding layer calls.
+    if(cache.sets && (!cache.slot_bytes || !cache.locks || !cache.frame || !cache.slots || !cache.payload ||
+        std::size_t(cache.sets)*ram_cache_ways>cache.payload_bytes/cache.slot_bytes)) {asm volatile("trap;");return;}
+    auto* hand=cache.locks;
+    using Scan=cub::BlockScan<int,1024>;
+    __shared__ typename Scan::TempStorage scan;
+    __shared__ int miss[1024],need,cut;
+    __shared__ std::uint64_t frame;
+    const int tid=threadIdx.x;
+    if(!tid){need=0;frame=cache.frame?++*cache.frame:1;if(copied)*copied=0;if(hits)*hits=0;}
+    __syncthreads();
+    if(tid<count) {
+        const auto item=selected[tid];
+        if(item.id<0 || item.id>=capacity || !item.token_mask)output[tid]={};
+        else {
+            const auto record=source[item.id];const auto extent=(std::size_t(record.key_bytes)+15)&~std::size_t(15);
+            if(extent+record.value_bytes>stride){asm volatile("trap;");return;}
+            const int sl=directory[item.id];
+            const bool cached=cache.sets && record.generation!=ram_uncached_generation && sl>=0 && sl<cache.sets*ram_cache_ways &&
+                cache.slots[sl].id==item.id && cache.slots[sl].owner==cache.owner && cache.slots[sl].generation==record.generation;
+            if(cached) {
+                cache.slots[sl].last_frame=frame;
+                const auto* key=cache.payload+std::size_t(sl)*cache.slot_bytes;
+                output[tid]={key,key+extent,record.image.key_bits,record.image.value_bits};
+                if(hits)atomicAdd(reinterpret_cast<unsigned long long*>(hits),1ULL);
+            }else if(record.generation==ram_uncached_generation &&
+                    !(reinterpret_cast<std::uintptr_t>(record.image.key)&15u)) {
+                // The device append is owned by this serialized window. It
+                // changes on replay and must not become a persistent cache hit.
+                if(!record.image.key || !record.image.value){asm volatile("trap;");return;}
+                output[tid]=record.image;
+            }else {
+                if(!record.image.key || !record.image.value){asm volatile("trap;");return;}
+                auto* key=arena+std::size_t(tid)*stride;
+                output[tid]={reinterpret_cast<const std::uint8_t*>(reinterpret_cast<std::uintptr_t>(key)|1),key+extent,record.image.key_bits,record.image.value_bits};
+                if(copied)atomicAdd(reinterpret_cast<unsigned long long*>(copied),static_cast<unsigned long long>(record.key_bytes)+record.value_bytes);
+                if(cache.sets && record.generation!=ram_uncached_generation &&
+                        extent+record.value_bytes<=cache.slot_bytes)miss[atomicAdd(&need,1)]=tid;
+            }
+        }
+    }
+    __syncthreads();
+    if(!need)return;
+    // Fixed slots never become empty except at cache reset. Remember a
+    // completed empty-slot sweep in the high bit of the existing clock hand;
+    // a full cache can then start at the age pass without rescanning all slots.
+    // Reset clears this bit together with the hand, and no extra cache storage
+    // or replacement-policy change is needed. Slot indices fit in 31 bits.
+    constexpr unsigned full_bit=1u<<31;
+    int placed=0;const int slots=cache.sets*ram_cache_ways;
+    const unsigned state=slots?*hand:0;
+    bool full=state&full_bit;
+    int cursor=slots?int((state&~full_bit)%unsigned(slots)):0;
+    // Frame-aged clock: empty, older-than-previous-frame, then any slot not
+    // protected by this selection. Overflow remains in the transient arena.
+    for(int pass=full?1:0;pass<3 && placed<need;++pass)for(int scanned=0;scanned<slots && placed<need;scanned+=1024) {
+        const int at=(cursor+tid)%slots,active=min(1024,slots-scanned);
+        bool eligible=false;
+        if(tid<active){const auto entry=cache.slots[at];eligible=entry.last_frame!=frame && (pass==0?entry.id<0:pass==1?entry.last_frame+1<frame:true);}
+        int rank,total;Scan(scan).ExclusiveSum(int(eligible),rank,total);
+        __syncthreads();if(!tid)cut=active;__syncthreads();
+        if(eligible && rank==need-placed-1)cut=tid+1;
+        __syncthreads();
+        if(eligible && rank<need-placed) {
+            const int chosen=miss[placed+rank];const auto item=selected[chosen];const auto record=source[item.id];
+            const auto extent=(std::size_t(record.key_bytes)+15)&~std::size_t(15);
+            auto* key=cache.payload+std::size_t(at)*cache.slot_bytes;
+            output[chosen]={reinterpret_cast<const std::uint8_t*>(reinterpret_cast<std::uintptr_t>(key)|1),key+extent,record.image.key_bits,record.image.value_bits};
+            cache.slots[at]={item.id,record.generation,frame,cache.owner};directory[item.id]=at;
+        }
+        if(pass==0 && scanned+active==slots && total<=need-placed)full=true;
+        placed+=min(total,need-placed);cursor=(cursor+cut)%slots;
+        __syncthreads();
+    }
+    if(!tid && slots)*hand=unsigned(cursor)|(full?full_bit:0u);
+}
+
+__global__ void copy_planned_images(const RamBlockView* source,const SelectedBlock* selected,
+        TqBlockView* output,int count) {
+    const int at=blockIdx.x;if(at>=count)return;
+    const auto view=output[at];
+    const auto address=reinterpret_cast<std::uintptr_t>(view.key);
+    if(!(address&1u))return;
+    const auto record=source[selected[at].id];
+    auto* key=reinterpret_cast<std::uint8_t*>(address&~std::uintptr_t(1));
+    copy_image(key,record.image.key,record.key_bytes);
+    copy_image(const_cast<std::uint8_t*>(view.value),record.image.value,record.value_bytes);
+    __syncthreads();
+    if(!threadIdx.x)output[at].key=key;
 }
 
 __global__ void collect_missing(const RamBlockView* source,const SelectedBlock* selected,
@@ -437,6 +569,37 @@ int tq_publish_prefill_blocks(TqBlockView* destination,const IndexedTqBlockView*
     return cudaGetLastError();
 }
 
+int tq_publish_ram_batch(const RamPublication* updates,int count,cudaStream_t stream) {
+    if(count<0 || count>ram_inline_publication_capacity || (count && !updates))return cudaErrorInvalidValue;
+    if(!count)return cudaSuccess;
+    PublicationBatch batch{};
+    for(int i=0;i<count;++i) {
+        if(!updates[i].destination)return cudaErrorInvalidValue;
+        batch.updates[i]=updates[i];
+    }
+    publish_batch<<<1,32,0,stream>>>(batch,count);
+    return cudaGetLastError();
+}
+int tq_publish_ram_sources_inline(RamBlockView* sources,int capacity,
+        const std::int32_t* host_ids,const RamBlockView* host_images,int count,
+        cudaStream_t stream,TqBlockView* live) {
+    if(count<0 || count>ram_inline_publication_capacity || capacity<0)return cudaErrorInvalidValue;
+    if(!count)return cudaSuccess;
+    if(!sources || !host_ids || !host_images || !capacity)return cudaErrorInvalidValue;
+    for(int i=0;i<count;++i)
+        if(host_ids[i]<0 || host_ids[i]>=capacity)return cudaErrorInvalidValue;
+    if(count<=4) {
+        InlinePublication<4> records{};
+        for(int i=0;i<count;++i){records.ids[i]=host_ids[i];records.images[i]=host_images[i];}
+        publish_sources_inline<<<1,32,0,stream>>>(sources,live,records,count);
+    } else {
+        InlinePublication<ram_inline_publication_capacity> records{};
+        for(int i=0;i<count;++i){records.ids[i]=host_ids[i];records.images[i]=host_images[i];}
+        publish_sources_inline<<<1,32,0,stream>>>(sources,live,records,count);
+    }
+    return cudaGetLastError();
+}
+
 int tq_publish_ram_sources(RamBlockView* sources,int capacity,const std::int32_t* ids,
         const RamBlockView* images,int count,cudaStream_t stream,TqBlockView* live) {
     if(count<0 || capacity<0)return cudaErrorInvalidValue;if(!count)return cudaSuccess;
@@ -549,6 +712,24 @@ int tq_collect_ram_missing(const RamBlockView* sources,int capacity,const Select
     return cudaGetLastError();
 }
 
+int tq_stage_ram_selected_fixed(const RamBlockView* sources,int capacity,
+        const SelectedBlock* selected,int count,TqBlockView* output,
+        void* arena,std::size_t arena_bytes,std::size_t stride,
+        const RamStageCache* descriptor,std::int32_t* directory,
+        std::uint64_t* copied,std::uint64_t* hits,cudaStream_t stream) {
+    if(count<0 || count>1024 || capacity<=0 || !sources || !descriptor || !directory ||
+        !stride || (stride&15u))return cudaErrorInvalidValue;
+    if(!count)return cudaSuccess;
+    if(!selected || !output || !arena || (reinterpret_cast<std::uintptr_t>(arena)&15u) ||
+        stride>std::numeric_limits<std::size_t>::max()/std::size_t(count) ||
+        arena_bytes<std::size_t(count)*stride)return cudaErrorInvalidValue;
+    plan_fixed_cache<<<1,1024,0,stream>>>(sources,selected,output,static_cast<std::uint8_t*>(arena),
+        count,capacity,stride,descriptor,directory,copied,hits);
+    auto error=cudaGetLastError();if(error!=cudaSuccess)return error;
+    copy_planned_images<<<count,256,0,stream>>>(sources,selected,output,count);
+    return cudaGetLastError();
+}
+
 int tq_stage_ram_selected_cached(const RamBlockView* sources,int capacity,
         const SelectedBlock* selected,int queries,int count,std::uint32_t* first,
         TqBlockView* output,void* arena,std::size_t arena_bytes,std::size_t stride,
@@ -579,8 +760,10 @@ int tq_stage_ram_selected_cached(const RamBlockView* sources,int capacity,
         bucket_cached_hits<false,true,true><<<unsigned((std::int64_t(total)+7)/8),256,0,stream>>>(
             sources,selected,nullptr,output,total,capacity,stride,cache,hits,device_cache);
         error=cudaGetLastError();if(error!=cudaSuccess)return error;
-        stage_cache_misses<false,true,true><<<ctas,512,0,stream>>>(sources,selected,output,
+        stage_cache_misses<false,true,true,true><<<ctas,32,0,stream>>>(sources,selected,output,
             static_cast<std::uint8_t*>(arena),stride,cache,copied,device_cache,total,capacity);
+        error=cudaGetLastError();if(error!=cudaSuccess)return error;
+        copy_planned_images<<<unsigned(total),256,0,stream>>>(sources,selected,output,total);
         return cudaGetLastError();
     }
     const auto grid=unsigned((std::int64_t(std::max(capacity,cache.sets))+255)/256);

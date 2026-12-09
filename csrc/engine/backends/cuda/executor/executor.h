@@ -9,6 +9,7 @@
 #include "engine/backends/cuda/executor/route_readback.h"
 #include "engine/executor.h"
 
+#include <functional>
 #include <memory>
 #include <map>
 #include <mutex>
@@ -129,6 +130,9 @@ public:
     const ContextSet& contexts() const noexcept { return contexts_; }
 
     std::vector<::tyloi::Tensor> storage() const;
+    // The callback borrows each current buffer while its scratch lock is held.
+    // It must not mutate or re-enter the executor.
+    void visit_storage(const std::function<void(const DenseTensor&)>& visitor) const;
     Projector projector(const FfnMode& mode);
     Projector projector(const FfnMode& mode, int primary);
     OperatorResources& operator_resources() noexcept { return operator_resources_; }

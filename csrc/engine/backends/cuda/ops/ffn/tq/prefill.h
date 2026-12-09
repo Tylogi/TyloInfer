@@ -12,5 +12,7 @@ namespace tq_ops {
     const ::tyloi::DenseTensor& input, const ::tyloi::DenseTensor& ids,
     std::span<const std::int64_t> experts,
     const std::vector<std::vector<std::int64_t>>& slots, float limit, bool partitioned,
-    CudaProfiler* profiler, ::tyloi::cuda::RoutedPrefillStats* execution_stats = nullptr);
+    CudaProfiler* profiler, ::tyloi::cuda::RoutedPrefillStats* execution_stats = nullptr,
+    ::tyloi::ops::ExpertIndexedDown indexed_down = nullptr,
+    ::tyloi::ops::ExpertIndexedShort indexed_short = nullptr, bool stage_indexed_jobs = false);
 }

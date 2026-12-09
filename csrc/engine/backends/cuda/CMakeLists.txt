@@ -425,11 +425,24 @@ if(BUILD_TESTING)
         set_tests_properties(${target} PROPERTIES SKIP_RETURN_CODE 77)
     endfunction()
 
+    mfq_add_cuda_test(tyloinfer-cuda-dependent-launch-test
+        ${TYLOINFER_CUDA_ROOT}/tests/dependent_launch_test.cu)
+
     mfq_add_cuda_test(tyloinfer-cuda-build-smoke-test
         ${PROJECT_SOURCE_DIR}/tests/cuda_build_smoke_test.cpp mfq-cuda-engine mfq-engine)
 
     mfq_add_cuda_test(tyloinfer-model-optimization-test
         ${TYLOINFER_CUDA_ROOT}/tests/model_optimization_test.cpp mfq-cuda-engine mfq-engine)
+    if(CMAKE_LINK_GROUP_USING_RESCAN_SUPPORTED)
+        target_link_libraries(tyloinfer-model-optimization-test PRIVATE
+            "$<LINK_GROUP:RESCAN,mfq-cuda-engine,mfq-engine,mfq-cuda-native-kernels,mfq-cuda-core,mfq-tensor,tyloinfer-d1-serving>")
+    endif()
+    mfq_add_cuda_test(tyloinfer-hc-gdn-projection-test
+        ${TYLOINFER_CUDA_ROOT}/tests/hc_gdn_projection_test.cpp mfq-cuda-engine mfq-engine)
+    if(CMAKE_LINK_GROUP_USING_RESCAN_SUPPORTED)
+        target_link_libraries(tyloinfer-hc-gdn-projection-test PRIVATE
+            "$<LINK_GROUP:RESCAN,mfq-cuda-engine,mfq-engine,mfq-cuda-native-kernels,mfq-cuda-core,mfq-tensor,tyloinfer-d1-serving>")
+    endif()
     add_subdirectory("${PROJECT_SOURCE_DIR}/plugins/tests" plugins/tests)
     set_tests_properties(tyloinfer-model-optimization-test PROPERTIES
         ENVIRONMENT "TYLOINFER_PLUGIN_DIR=${CMAKE_BINARY_DIR}/plugins")
@@ -442,9 +455,29 @@ if(BUILD_TESTING)
             COMMAND tyloinfer-model-optimization-test --present)
         set_tests_properties(tyloinfer-model-optimization-present-test PROPERTIES
             SKIP_RETURN_CODE 77 ENVIRONMENT "TYLOINFER_PLUGIN_DIR=${CMAKE_BINARY_DIR}/plugins")
+        add_test(NAME tyloinfer-model-moe-hc-test COMMAND tyloinfer-model-optimization-test --present)
+        set_tests_properties(tyloinfer-model-moe-hc-test PROPERTIES SKIP_RETURN_CODE 77
+            ENVIRONMENT "TYLOINFER_PLUGIN_DIR=${CMAKE_BINARY_DIR}/plugins;TYLOINFER_TEST_MOE_HC_ONLY=1")
     endif()
 
 
+
+    mfq_add_cuda_test(tyloinfer-cuda-pp-host-lifecycle-test
+        ${TYLOINFER_CUDA_ROOT}/tests/pp_host_lifecycle_test.cpp mfq-cuda-engine mfq-engine)
+    if(CMAKE_LINK_GROUP_USING_RESCAN_SUPPORTED)
+        target_link_libraries(tyloinfer-cuda-pp-host-lifecycle-test PRIVATE
+            "$<LINK_GROUP:RESCAN,mfq-cuda-engine,mfq-engine,mfq-cuda-native-kernels,mfq-cuda-core,mfq-tensor,tyloinfer-d1-serving>")
+    endif()
+    set_tests_properties(tyloinfer-cuda-pp-host-lifecycle-test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+
+    mfq_add_cuda_test(tyloinfer-cuda-qsa-archive-view-test
+        ${TYLOINFER_CUDA_ROOT}/tests/qsa_ram_prefill_pin_test.cpp mfq-cuda-engine mfq-engine)
+    target_compile_definitions(tyloinfer-cuda-qsa-archive-view-test PRIVATE PP_DIRECT_ARCHIVE=1)
+    if(CMAKE_LINK_GROUP_USING_RESCAN_SUPPORTED)
+        target_link_libraries(tyloinfer-cuda-qsa-archive-view-test PRIVATE
+            "$<LINK_GROUP:RESCAN,mfq-cuda-engine,mfq-engine,mfq-cuda-native-kernels,mfq-cuda-core,mfq-tensor,tyloinfer-d1-serving>")
+    endif()
+    set_tests_properties(tyloinfer-cuda-qsa-archive-view-test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
 
     mfq_add_cuda_test(mfq-cuda-context-test
         ${TYLOINFER_CUDA_ROOT}/tests/mfq_cuda_context_test.cu)
@@ -578,12 +611,60 @@ if(BUILD_TESTING)
     endif()
 
     add_executable(mfq-deepseek-v41-ced-test ${TYLOINFER_CUDA_ROOT}/tests/deepseek_v41_ced_test.cpp)
+    mfq_add_cuda_test(tyloinfer-cuda-paired-ple-test
+        ${TYLOINFER_CUDA_ROOT}/tests/paired_ple_test.cpp mfq-cuda-engine mfq-ggml)
+    mfq_configure_cuda_engine_target(tyloinfer-cuda-paired-ple-test)
+    target_compile_definitions(tyloinfer-cuda-paired-ple-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
+    if(CMAKE_LINK_GROUP_USING_RESCAN_SUPPORTED)
+        target_link_libraries(tyloinfer-cuda-paired-ple-test PRIVATE
+            "$<LINK_GROUP:RESCAN,mfq-cuda-engine,mfq-engine,mfq-cuda-native-kernels,mfq-cuda-core,mfq-tensor,tyloinfer-d1-serving>")
+    endif()
     mfq_add_cuda_test(tyloinfer-cuda-row-residual-test
         ${TYLOINFER_CUDA_ROOT}/tests/gguf_row_residual_test.cpp mfq-core mfq-ggml mfq-cuda-native-kernels)
     mfq_add_cuda_test(tyloinfer-cuda-qsa-tq-encode-test
         ${TYLOINFER_CUDA_ROOT}/tests/qsa_tq_encode_test.cpp mfq-qsa-kv-store mfq-cuda-native-kernels)
     mfq_add_cuda_test(tyloinfer-cuda-qsa-indexer-test
         ${TYLOINFER_CUDA_ROOT}/tests/qsa_tq_indexer_test.cpp mfq-cuda-native-kernels)
+    add_executable(tyloinfer-cuda-qsa-topk-test ${TYLOINFER_CUDA_ROOT}/tests/qsa_topk_test.cpp)
+    mfq_configure_cuda_engine_target(tyloinfer-cuda-qsa-topk-test)
+    target_link_libraries(tyloinfer-cuda-qsa-topk-test PRIVATE mfq-cuda-engine)
+    if(CMAKE_LINK_GROUP_USING_RESCAN_SUPPORTED)
+        target_link_libraries(tyloinfer-cuda-qsa-topk-test PRIVATE
+            "$<LINK_GROUP:RESCAN,mfq-cuda-engine,mfq-engine,mfq-cuda-native-kernels,mfq-cuda-core,mfq-tensor,tyloinfer-d1-serving>")
+    endif()
+    add_test(NAME tyloinfer-cuda-qsa-topk-test COMMAND tyloinfer-cuda-qsa-topk-test)
+    set_tests_properties(tyloinfer-cuda-qsa-topk-test PROPERTIES SKIP_RETURN_CODE 77)
+    add_executable(tyloinfer-cuda-qsa-archive-test ${TYLOINFER_CUDA_ROOT}/tests/qsa_archive_test.cpp)
+    # The complete-layer probe writes timing/state artifacts and is run explicitly.
+    add_executable(tyloinfer-cuda-qsa-complete-probe EXCLUDE_FROM_ALL
+        ${TYLOINFER_CUDA_ROOT}/tests/qsa_complete_probe.cpp)
+    add_executable(tyloinfer-cuda-qsa-state-probe EXCLUDE_FROM_ALL
+        ${TYLOINFER_CUDA_ROOT}/tests/qsa_state_probe.cpp)
+    if(UNIX AND NOT APPLE)
+        add_executable(tyloinfer-cuda-qsa-state-test ${TYLOINFER_CUDA_ROOT}/tests/qsa_state_test.cpp)
+        target_link_options(tyloinfer-cuda-qsa-state-test PRIVATE "-Wl,--wrap=cudaHostAlloc")
+        mfq_configure_cuda_engine_target(tyloinfer-cuda-qsa-state-test)
+        target_compile_definitions(tyloinfer-cuda-qsa-state-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
+        target_link_libraries(tyloinfer-cuda-qsa-state-test PRIVATE mfq-cuda-engine)
+        if(CMAKE_LINK_GROUP_USING_RESCAN_SUPPORTED)
+            target_link_libraries(tyloinfer-cuda-qsa-state-test PRIVATE
+                "$<LINK_GROUP:RESCAN,mfq-cuda-engine,mfq-engine,mfq-cuda-native-kernels,mfq-cuda-core,mfq-tensor,tyloinfer-d1-serving>")
+        endif()
+        add_test(NAME tyloinfer-cuda-qsa-state-test COMMAND tyloinfer-cuda-qsa-state-test
+            ${CMAKE_CURRENT_BINARY_DIR}/qsa-state-test-data)
+        set_tests_properties(tyloinfer-cuda-qsa-state-test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+    endif()
+    foreach(target tyloinfer-cuda-qsa-archive-test tyloinfer-cuda-qsa-complete-probe tyloinfer-cuda-qsa-state-probe)
+        mfq_configure_cuda_engine_target(${target})
+        target_compile_definitions(${target} PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
+        target_link_libraries(${target} PRIVATE mfq-cuda-engine)
+        if(CMAKE_LINK_GROUP_USING_RESCAN_SUPPORTED)
+            target_link_libraries(${target} PRIVATE
+                "$<LINK_GROUP:RESCAN,mfq-cuda-engine,mfq-engine,mfq-cuda-native-kernels,mfq-cuda-core,mfq-tensor,tyloinfer-d1-serving>")
+        endif()
+    endforeach()
+    add_test(NAME tyloinfer-cuda-qsa-archive-test COMMAND tyloinfer-cuda-qsa-archive-test)
+    set_tests_properties(tyloinfer-cuda-qsa-archive-test PROPERTIES SKIP_RETURN_CODE 77)
     mfq_add_cuda_test(tyloinfer-cuda-moe-publication-test
         ${TYLOINFER_CUDA_ROOT}/tests/moe_publication_test.cpp mfq-cuda-native-kernels Threads::Threads)
     add_executable(tyloinfer-cuda-qsa-indexer-cache-test ${TYLOINFER_CUDA_ROOT}/tests/qsa_indexer_cache_test.cpp)
@@ -609,6 +690,10 @@ if(BUILD_TESTING)
     mfq_configure_cuda_engine_target(tyloinfer-cuda-gdn-recorded-replay-batch-test)
     target_compile_definitions(tyloinfer-cuda-gdn-recorded-replay-batch-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
     target_link_libraries(tyloinfer-cuda-gdn-recorded-replay-batch-test PRIVATE mfq-cuda-engine)
+    if(CMAKE_LINK_GROUP_USING_RESCAN_SUPPORTED)
+        target_link_libraries(tyloinfer-cuda-gdn-recorded-replay-batch-test PRIVATE
+            "$<LINK_GROUP:RESCAN,mfq-cuda-engine,mfq-engine,mfq-cuda-native-kernels,mfq-cuda-core,mfq-tensor,tyloinfer-d1-serving>")
+    endif()
     add_test(NAME tyloinfer-cuda-gdn-recorded-replay-batch-test COMMAND tyloinfer-cuda-gdn-recorded-replay-batch-test)
     set_tests_properties(tyloinfer-cuda-gdn-recorded-replay-batch-test PROPERTIES SKIP_RETURN_CODE 77)
     add_test(NAME tyloinfer-cuda-gdn-recorded-replay-copy-override-test COMMAND tyloinfer-cuda-gdn-recorded-replay-batch-test --copy-batch-override-check)
@@ -649,6 +734,10 @@ if(BUILD_TESTING)
     mfq_configure_cuda_engine_target(tyloinfer-cuda-qsa-tq-prefill-test)
     target_compile_definitions(tyloinfer-cuda-qsa-tq-prefill-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
     target_link_libraries(tyloinfer-cuda-qsa-tq-prefill-test PRIVATE mfq-cuda-engine)
+    if(CMAKE_LINK_GROUP_USING_RESCAN_SUPPORTED)
+        target_link_libraries(tyloinfer-cuda-qsa-tq-prefill-test PRIVATE
+            "$<LINK_GROUP:RESCAN,mfq-cuda-engine,mfq-engine,mfq-cuda-native-kernels,mfq-cuda-core,mfq-tensor,tyloinfer-d1-serving>")
+    endif()
     add_test(NAME tyloinfer-cuda-qsa-tq-prefill-test COMMAND tyloinfer-cuda-qsa-tq-prefill-test)
     set_tests_properties(tyloinfer-cuda-qsa-tq-prefill-test PROPERTIES SKIP_RETURN_CODE 77)
 
@@ -656,6 +745,10 @@ if(BUILD_TESTING)
         ${TYLOINFER_CUDA_ROOT}/tests/cuda_runtime_state_test.cpp mfq-cuda-engine mfq-engine)
     mfq_add_cuda_test(tyloinfer-cuda-attention-window-test
         ${TYLOINFER_CUDA_ROOT}/tests/decode_window_attention_test.cpp mfq-cuda-engine mfq-engine)
+    if(CMAKE_LINK_GROUP_USING_RESCAN_SUPPORTED)
+        target_link_libraries(tyloinfer-cuda-attention-window-test PRIVATE
+            "$<LINK_GROUP:RESCAN,mfq-cuda-engine,mfq-engine,mfq-cuda-native-kernels,mfq-cuda-core,mfq-tensor,tyloinfer-d1-serving>")
+    endif()
     foreach(suite runtime-state attention-window)
         target_compile_definitions(tyloinfer-cuda-${suite}-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
         if(MSVC)
@@ -709,6 +802,10 @@ if(BUILD_TESTING)
     mfq_configure_cuda_engine_target(tyloinfer-cuda-gguf-small-window-fusion-test)
     target_compile_definitions(tyloinfer-cuda-gguf-small-window-fusion-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
     target_link_libraries(tyloinfer-cuda-gguf-small-window-fusion-test PRIVATE mfq-cuda-engine)
+    if(CMAKE_LINK_GROUP_USING_RESCAN_SUPPORTED)
+        target_link_libraries(tyloinfer-cuda-gguf-small-window-fusion-test PRIVATE
+            "$<LINK_GROUP:RESCAN,mfq-cuda-engine,mfq-engine,mfq-cuda-native-kernels,mfq-cuda-core,mfq-tensor,tyloinfer-d1-serving>")
+    endif()
     add_test(NAME tyloinfer-cuda-gguf-small-window-fusion-test COMMAND tyloinfer-cuda-gguf-small-window-fusion-test)
     set_tests_properties(tyloinfer-cuda-gguf-small-window-fusion-test PROPERTIES SKIP_RETURN_CODE 77)
     add_test(NAME tyloinfer-mmq-contract-test COMMAND tyloinfer-cuda-gguf-small-window-fusion-test --mmq-contract)
@@ -736,11 +833,19 @@ if(BUILD_TESTING)
     mfq_configure_cuda_engine_target(tyloinfer-cuda-qsa-ram-prefix-test)
     target_compile_definitions(tyloinfer-cuda-qsa-ram-prefix-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
     target_link_libraries(tyloinfer-cuda-qsa-ram-prefix-test PRIVATE mfq-cuda-engine)
+    if(CMAKE_LINK_GROUP_USING_RESCAN_SUPPORTED)
+        target_link_libraries(tyloinfer-cuda-qsa-ram-prefix-test PRIVATE
+            "$<LINK_GROUP:RESCAN,mfq-cuda-engine,mfq-engine,mfq-cuda-native-kernels,mfq-cuda-core,mfq-tensor,tyloinfer-d1-serving>")
+    endif()
     add_test(NAME tyloinfer-cuda-qsa-ram-prefix-test COMMAND tyloinfer-cuda-qsa-ram-prefix-test)
     set_tests_properties(tyloinfer-cuda-qsa-ram-prefix-test PROPERTIES SKIP_RETURN_CODE 77)
     mfq_configure_cuda_engine_target(tyloinfer-cuda-qsa-ram-runtime-test)
     target_compile_definitions(tyloinfer-cuda-qsa-ram-runtime-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
     target_link_libraries(tyloinfer-cuda-qsa-ram-runtime-test PRIVATE mfq-cuda-engine)
+    if(CMAKE_LINK_GROUP_USING_RESCAN_SUPPORTED)
+        target_link_libraries(tyloinfer-cuda-qsa-ram-runtime-test PRIVATE
+            "$<LINK_GROUP:RESCAN,mfq-cuda-engine,mfq-engine,mfq-cuda-native-kernels,mfq-cuda-core,mfq-tensor,tyloinfer-d1-serving>")
+    endif()
     add_test(NAME tyloinfer-cuda-qsa-ram-runtime-test COMMAND tyloinfer-cuda-qsa-ram-runtime-test ${CMAKE_CURRENT_BINARY_DIR}/qsa-ram-runtime-ssd-test-data)
     set_tests_properties(tyloinfer-cuda-qsa-ram-runtime-test PROPERTIES SKIP_RETURN_CODE 77)
     add_test(NAME mfq-flash-next-rotary-yarn-test COMMAND tyloinfer-cuda-qsa-ram-runtime-test --rotary-yarn-check)
@@ -754,8 +859,18 @@ if(BUILD_TESTING)
     mfq_configure_cuda_engine_target(tyloinfer-cuda-qsa-tq-cache-test)
     target_compile_definitions(tyloinfer-cuda-qsa-tq-cache-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
     target_link_libraries(tyloinfer-cuda-qsa-tq-cache-test PRIVATE mfq-cuda-engine)
+    if(CMAKE_LINK_GROUP_USING_RESCAN_SUPPORTED)
+        target_link_libraries(tyloinfer-cuda-qsa-tq-cache-test PRIVATE
+            "$<LINK_GROUP:RESCAN,mfq-cuda-engine,mfq-engine,mfq-cuda-native-kernels,mfq-cuda-core,mfq-tensor,tyloinfer-d1-serving>")
+    endif()
     add_test(NAME tyloinfer-cuda-qsa-tq-cache-test COMMAND tyloinfer-cuda-qsa-tq-cache-test)
     set_tests_properties(tyloinfer-cuda-qsa-tq-cache-test PROPERTIES SKIP_RETURN_CODE 77)
+    add_test(NAME tyloinfer-cuda-qsa-accepted-prefix-rollback-test
+        COMMAND tyloinfer-cuda-qsa-tq-cache-test ${CMAKE_CURRENT_BINARY_DIR}/qsa-rollback-test-data --rollback-only)
+    set_tests_properties(tyloinfer-cuda-qsa-accepted-prefix-rollback-test PROPERTIES SKIP_RETURN_CODE 77)
+    add_test(NAME tyloinfer-cuda-qsa-causal-pending-test
+        COMMAND tyloinfer-cuda-qsa-tq-cache-test ${CMAKE_CURRENT_BINARY_DIR}/qsa-causal-test-data --causal-views-only)
+    set_tests_properties(tyloinfer-cuda-qsa-causal-pending-test PROPERTIES SKIP_RETURN_CODE 77)
     add_executable(tyloinfer-cuda-gguf-runtime-test
         ${TYLOINFER_CUDA_ROOT}/tests/gguf_runtime_test.cpp
         ${TYLOINFER_CUDA_ROOT}/tests/gguf_row_correction_test.cpp
@@ -769,6 +884,10 @@ if(BUILD_TESTING)
     add_executable(tyloinfer-cuda-gr-bf16-test ${TYLOINFER_CUDA_ROOT}/tests/gr_bf16_test.cpp)
     mfq_configure_cuda_engine_target(tyloinfer-cuda-gr-bf16-test)
     target_link_libraries(tyloinfer-cuda-gr-bf16-test PRIVATE mfq-cuda-engine)
+    if(CMAKE_LINK_GROUP_USING_RESCAN_SUPPORTED)
+        target_link_libraries(tyloinfer-cuda-gr-bf16-test PRIVATE
+            "$<LINK_GROUP:RESCAN,mfq-cuda-engine,mfq-engine,mfq-cuda-native-kernels,mfq-cuda-core,mfq-tensor,tyloinfer-d1-serving>")
+    endif()
     target_compile_definitions(tyloinfer-cuda-gr-bf16-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
     if(MSVC)
         target_compile_options(tyloinfer-cuda-gr-bf16-test PRIVATE /EHsc)
@@ -810,6 +929,10 @@ if(BUILD_TESTING)
     set_tests_properties(tyloinfer-cuda-dflash2-q4-test PROPERTIES SKIP_RETURN_CODE 77)
     mfq_configure_cuda_engine_target(tyloinfer-cuda-gguf-runtime-test)
     target_link_libraries(tyloinfer-cuda-gguf-runtime-test PRIVATE mfq-cuda-engine)
+    if(CMAKE_LINK_GROUP_USING_RESCAN_SUPPORTED)
+        target_link_libraries(tyloinfer-cuda-gguf-runtime-test PRIVATE
+            "$<LINK_GROUP:RESCAN,mfq-cuda-engine,mfq-engine,mfq-cuda-native-kernels,mfq-cuda-core,mfq-tensor,tyloinfer-d1-serving>")
+    endif()
     target_include_directories(tyloinfer-cuda-gguf-runtime-test PRIVATE
         ${PROJECT_SOURCE_DIR}/components/strata/include)
     target_compile_definitions(tyloinfer-cuda-gguf-runtime-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
@@ -835,6 +958,8 @@ if(BUILD_TESTING)
     add_test(NAME tyloinfer-cuda-gguf-m1-residual COMMAND tyloinfer-cuda-gguf-quant-test --m1-residual-check)
     set_tests_properties(tyloinfer-cuda-gguf-iq-codebooks tyloinfer-cuda-gguf-m1-residual PROPERTIES SKIP_RETURN_CODE 77)
     add_test(NAME tyloinfer-cuda-gguf-runtime-test COMMAND tyloinfer-cuda-gguf-runtime-test)
+    add_test(NAME tyloinfer-shared-f32-stream-test COMMAND tyloinfer-cuda-gguf-runtime-test --shared-f32-stream-check)
+    set_tests_properties(tyloinfer-shared-f32-stream-test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
     add_test(NAME tyloinfer-cuda-gguf-gr-prepare-test COMMAND tyloinfer-cuda-gguf-small-window-fusion-test --residual-pre-check)
     set_tests_properties(tyloinfer-cuda-gguf-gr-prepare-test PROPERTIES SKIP_RETURN_CODE 77)
     add_test(NAME tyloinfer-cuda-gguf-mmq-swiglu-test COMMAND tyloinfer-cuda-gguf-prefill-fusion-test --mmq-swiglu-check)

@@ -27,6 +27,10 @@ bool try_prepare_resident_routes(const std::uint64_t* mapped, std::uint64_t* dev
     const std::int64_t* ids, std::int64_t slots, std::int64_t experts, int group_capacity,
     RouteGroup* groups, const std::uint32_t* admission_ready, std::uint64_t* start_clock,
     cudaStream_t stream, const std::uint64_t* upload_ready = nullptr);
+bool try_prepare_resident_routes_cached(const std::uint64_t* mapped,std::uint64_t* device,
+    const std::int64_t* ids,std::int64_t slots,std::int64_t experts,int capacity,
+    RouteGroup* groups,cudaStream_t stream,const std::uint64_t* upload_ready,
+    const std::uint64_t* generation,std::uint64_t* cached_generations,RoutePublication publish);
 bool try_prepare_resident_routes(const std::uint64_t* mapped, std::uint64_t* device,
     const std::int32_t* ids, std::int64_t* wide_ids, std::int64_t slots, std::int64_t experts,
     int group_capacity, RouteGroup* groups, cudaStream_t stream, const std::uint64_t* upload_ready,

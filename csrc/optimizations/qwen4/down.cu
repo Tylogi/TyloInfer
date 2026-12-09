@@ -1,3 +1,4 @@
+#include "dependent.cuh"
 #include "down.h"
 #include "engine/weights/encoding/gguf_quant.h"
 #include "ggml-cuda/common.cuh"
@@ -15,6 +16,8 @@ template<int Format, int Capacity>
 __global__ void project_down(const std::uint64_t* addresses, std::uint64_t stride,
         int experts, int rows, int columns, const std::int64_t* ids, const cuda::RouteGroup* groups,
         const block_q8_1* input, float* output, bool preserve_missing) {
+    cuda::dependent_wait();
+    cuda::dependent_release();
     using F = cuda::gguf::PreparedDot<Format>;
     constexpr int Lanes = Format == GGML_TYPE_Q6_K || Format == GGML_TYPE_Q8_0 ? 16 : 8;
     constexpr int Tile = 256 / Lanes, Parts = 32 / Lanes;
@@ -99,7 +102,7 @@ bool down_cuda(ggml_type type, const std::uint64_t* addresses, std::uint64_t str
         if (status != cudaSuccess) throw std::runtime_error(cudaGetErrorString(status));
         if (shared > std::size_t(attributes.maxDynamicSharedSizeBytes) || attributes.maxThreadsPerBlock < 256) return false;
         constexpr int Tile = Format == GGML_TYPE_Q6_K || Format == GGML_TYPE_Q8_0 ? 16 : 32;
-        kernel<<<dim3(unsigned((rows - 1) / Tile + 1), unsigned(tokens * routes)), 256, shared, stream>>>(
+        launch_dependent(kernel,dim3(unsigned((rows - 1) / Tile + 1), unsigned(tokens * routes)), 256, shared, stream,
             addresses, stride, experts, rows, columns, ids, groups,
             static_cast<const block_q8_1*>(input), output, preserve_missing);
         if (cuda::dispatch_trace::enabled()) cuda::dispatch_trace::record(stream, "qwen4_package_down",

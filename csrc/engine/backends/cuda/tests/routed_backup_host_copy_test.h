@@ -276,11 +276,29 @@ inline void cpu_lease_after_backup(Device device) {
     auto sample = cuda::full({16, 1}, 1, TensorOptions{}.device(kCPU).dtype(kInt32));
     cache->observe_routes(roles, sample, 0, 16, false, 0, 1);
 
+    weights::RoutedResidentSnapshot snapshot;
+    std::array<std::uint64_t, 4> resident{};
+    cache->refresh_resident(roles, resident, snapshot);
+    require(resident[0] && !resident[1] && resident[2] && !resident[3],
+        "CPU backup lease fixture did not begin with both outgoing roles resident");
+    const auto previous = resident;
+    const auto exchanged = metric("gguf_graph_expert_exchange_bytes");
     WorkerGate workers;
     cache->admit_routes(device, 0);
+    require(metric("gguf_graph_expert_exchange_bytes") == exchanged + 2 * bytes,
+        "CPU backup lease fixture did not exchange both routed expert roles");
     auto receipt = cache->graph_upload(device.index, sources);
-    require(receipt != nullptr, "CPU backup lease fixture did not exchange the routed expert");
-    await([&] { return receipt->ready(); }, "CPU backup lease D2H did not finish with the worker gate closed");
+    // graph_upload is an outstanding GPU dependency, not an exchange receipt:
+    // a small transfer can already have landed while CPU backup workers wait.
+    if (receipt)
+        await([&] { return receipt->ready(); }, "CPU backup lease D2H did not finish with the worker gate closed");
+    await([&] {
+        cache->refresh_resident(roles, resident, snapshot);
+        return resident[1] && resident[3];
+    }, "CPU backup lease incoming roles did not become resident");
+    require(!resident[0] && !resident[2] && resident[1] == previous[0] && resident[3] == previous[2] &&
+            cache->resident_bytes() == 2 * bytes,
+        "CPU backup lease exchange changed the wrong expert or failed to reuse its paid role slots");
 
     // Leave no ordinary RAM cache room so collect must retain the finished
     // host image under its admission owner. The queued CPU copy stays gated.
@@ -437,7 +455,7 @@ inline void prefill_nonmonotonic_slots(Device device, bool overlap) {
     const auto bytes = admission.exchange_prefill(candidates, device, std::array<std::int64_t, 1>{0}, {}, 0,
         [&](const auto& image) {
             const auto role = image.key - 200;
-            return Admission::Source{sources[role]->data_ptr<std::byte>(), mapped[role], sources[role]};
+            return Admission::Source{sources[role]->template data_ptr<std::byte>(), mapped[role], sources[role]};
         }, [&](const auto& image) { return slots.at(image.key - 100); },
         [&](auto changes) { published.assign(changes.begin(), changes.end()); }, [](auto) {});
     require(bytes == (overlap ? 0 : lengths[0] + lengths[1] + lengths[2]),

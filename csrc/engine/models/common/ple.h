@@ -278,6 +278,7 @@ public:
     }
     const Tensor& conv_state(const State& state) const { return state.conv; }
     std::vector<Tensor*> graph_state(State& state) const { return {&state.conv}; }
+    std::array<Tensor*, 1> graph_state_view(State& state) const { return {&state.conv}; }
     std::pair<std::size_t, std::size_t> ordinary_growth_bytes(const State& state, int64_t batch, int64_t tokens) const {
         if (state.conv && !(state.conv.size(0) == batch))
             throw std::runtime_error("PLE batch changed");

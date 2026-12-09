@@ -250,7 +250,7 @@ struct Plain {
                 ? engine::prefill(model, state, executor, weights, budget, forward_options,
                     std::move(model_input), 1, output).hidden
                 : model.forward(std::move(model_input), state, forward_options);
-            executor.submit(state.storage());
+            if (executor.requires_state_on_submit()) executor.submit(state.storage());
             pending = sample_logits(sampler,
                 project(hidden, !(sampler.greedy() && !penalties && !input.token_constraint)),
                 graph.counts, input.token_constraint);

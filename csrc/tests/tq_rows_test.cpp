@@ -103,6 +103,30 @@ void check(bool columns) {
     }
 }
 
+void check_paired_shape() {
+    auto wire = tensor(true, 7);
+    std::size_t bytes = 0;
+    auto read = reader(wire, bytes);
+    assert((tyloi::tq_tensor_shape(wire.size(), read, {6, 128}) ==
+        std::vector<std::int64_t>{6, 128}));
+    // Ordinary 128-wide padding is still an ordinary table when row counts match.
+    assert((tyloi::tq_tensor_shape(wire.size(), read, {3, 128}) ==
+        std::vector<std::int64_t>{3, 128}));
+    for (const auto& shape : std::vector<std::vector<std::int64_t>>{
+            {5, 128}, {6, 127}, {6, 256}, {1, 6, 128}, {0, 128}}) {
+        bool rejected = false;
+        try { (void)tyloi::tq_tensor_shape(wire.size(), read, shape); }
+        catch (const std::invalid_argument&) { rejected = true; }
+        assert(rejected);
+    }
+    for (auto invalid : {tensor(false, 7), tensor(true, 7, 512)}) {
+        bool rejected = false;
+        try { (void)tyloi::tq_tensor_shape(invalid.size(), reader(invalid, bytes), {6, 128}); }
+        catch (const std::invalid_argument&) { rejected = true; }
+        assert(rejected);
+    }
+}
+
 void check_columns(bool columns, unsigned gs) {
     auto value = tensor(columns, 3, 1024, gs);
     const tyloi::TqLayout original(value.data(), value.size());
@@ -162,6 +186,7 @@ void check_columns(bool columns, unsigned gs) {
 }
 
 int main() {
+    check_paired_shape();
     check(false);
     check(true);
     for (unsigned gs : {16, 128, 256, 512, 1024, 2048}) {

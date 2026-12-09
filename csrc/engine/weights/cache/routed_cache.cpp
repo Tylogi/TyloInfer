@@ -1865,7 +1865,7 @@ void RoutedExpertCache::prepare_graph_upload(const RoutedExpertBank& bank, std::
         if (!placement) cursor += routed_upload_stride(bytes);
         high_water = std::max(high_water, offset + bytes);
         const auto& image = host[index];
-        const auto* source = image->tensor.data_ptr<std::byte>();
+        const auto* source = image->tensor.template data_ptr<std::byte>();
         result.graph_host_images_.push_back(image);
         if (registered) {
             result.graph_copies.push_back({source, image->mapped, arena.data() + offset, bytes});
@@ -2503,7 +2503,7 @@ std::vector<std::shared_ptr<TensorStorage>> RoutedExpertCache::take_workspace(De
         return result;
     }, [](const auto& image) { return image.tensor; }, [this](auto key) {
         auto source = workspace_source(key);
-        return source ? RoutedWorkspaceSource{source, source->tensor.data_ptr<std::byte>(), source->mapped}
+        return source ? RoutedWorkspaceSource{source, source->tensor.template data_ptr<std::byte>(), source->mapped}
             : RoutedWorkspaceSource{};
     }, [this](auto key) { evict_device(key, true, nullptr, false); });
     if (owners.empty()) return {};

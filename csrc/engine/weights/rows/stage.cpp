@@ -19,6 +19,7 @@ struct RowReader::Source {
     std::vector<Tensor> dense;
     std::shared_ptr<const RowPacketRead::Source> dense_rows;
     std::int64_t rows;
+    bool paired_tq = false;
 };
 struct RowReader::Impl {
     std::shared_ptr<const Source> source;
@@ -64,7 +65,10 @@ std::shared_ptr<const RowReader::Source> RowReader::source(std::vector<Tensor> t
     }
     for (const auto& table : tables) {
         const auto& rows = *table.representation<Rows>();
-        if (rows.tq()) result->tq.push_back(rows.tq());
+        if (rows.tq()) {
+            result->paired_tq = result->paired_tq || rows.tq()->paired_rows();
+            result->tq.push_back(rows.tq());
+        }
     }
     if (!result->tq.empty()) result->tq_rows = TqRead::source(result->tq, rows_per_shard);
     return result;
@@ -127,7 +131,11 @@ Tensor RowReader::collect(const std::vector<std::int64_t>& ids, const std::vecto
         count *= std::size_t(extent);
     }
     if (count != ids.size()) throw std::invalid_argument("row reader shape mismatch");
-    if (impl_->tq->matches(ids, shape)) {
+    // Paired PLE eagerly gathers all shards into one packet too. Falling back
+    // to per-shard lookup creates a fresh reader/stage and synchronizes for
+    // every touched shard, discarding this reader's reusable row cache.
+    // Keep empty requests on the existing empty-output path.
+    if (impl_->tq->matches(ids, shape) || (count && impl_->source->paired_tq)) {
         auto transfer = stage(shape, device);
         transfer->upload(ids, shape);
         transfer->decode();

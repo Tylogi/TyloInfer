@@ -92,6 +92,7 @@ target_compile_definitions(mfq-cuda-engine PRIVATE NOMINMAX TYLOINFER_HAS_CUDA=1
 target_sources(mfq-cuda-engine PRIVATE
     ${PROJECT_SOURCE_DIR}/engine/plugins/loader.cpp
     ${PROJECT_SOURCE_DIR}/optimizations/qwen4/model.cpp
+    ${PROJECT_SOURCE_DIR}/optimizations/qwen4/prefill_adapter.cpp
     ${PROJECT_SOURCE_DIR}/optimizations/qwen4/bridge.cpp)
 target_link_libraries(mfq-cuda-engine PRIVATE ${CMAKE_DL_LIBS})
 set_property(SOURCE "${PROJECT_SOURCE_DIR}/engine/models/qwen4/factory.cpp"

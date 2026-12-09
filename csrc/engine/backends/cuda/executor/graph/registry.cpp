@@ -1,3 +1,4 @@
+#include "engine/weights/encoding/cpu_wait.h"
 #include "engine/backends/cuda/executor/graph/registry.h"
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/native/stream.h"
@@ -149,11 +150,13 @@ bool CapturedGraph::launch(void* stream, std::string& error) const {
 bool CapturedGraph::wait_ms(int timeout_ms) const {
     if (!valid() || timeout_ms < 0) return false;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
-    do {
+    for (;;) {
         if (impl_->completion.ready()) return true;
-        std::this_thread::yield();
-    } while (std::chrono::steady_clock::now() < deadline);
-    return false;
+        if (std::chrono::steady_clock::now() >= deadline) return false;
+        // Keep short graph waits on the serving thread without an OS reschedule.
+        // The deadline remains wall-clock based even when a device stops progressing.
+        for (int pause = 0; pause < 64; ++pause) cpu::spin_pause();
+    }
 }
 void GraphRegistry::begin(std::uint64_t identity,int tokens) {
     if(find(identity,tokens))throw Error("CUDA graph segment already exists");

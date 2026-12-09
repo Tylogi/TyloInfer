@@ -503,6 +503,11 @@ std::size_t Context::available_memory() const {
     DeviceGuard guard(device_);
     std::size_t free=0,total=0;
     TYLOINFER_NATIVE_CUDA_CHECK(cudaMemGetInfo(&free,&total));
+    return available_memory(free,memory_stats().limit?resident_memory_usage():0);
+}
+
+std::size_t Context::available_memory(std::size_t free,std::size_t resident) const {
+    DeviceGuard guard(device_);
     if(const auto physical=physical_device_memory_stats(device_))free=std::min(free,physical->free);
 #ifdef _WIN32
     // CUDA may allocate beyond WDDM's current local-memory budget and let the
@@ -524,8 +529,7 @@ std::size_t Context::available_memory() const {
 #endif
     const auto budget=memory_stats();
     if(budget.limit) {
-        const auto used=resident_memory_usage();
-        free=std::min(free,used<budget.limit?budget.limit-used:0);
+        free=std::min(free,resident<budget.limit?budget.limit-resident:0);
     }
     return free;
 }

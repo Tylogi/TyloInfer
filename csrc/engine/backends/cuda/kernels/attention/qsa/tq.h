@@ -121,6 +121,36 @@ struct PendingBatchPublication {
     bool archive_index;
 };
 int tq_publish_graph_batch(const PendingBatchPublication& batch,cudaStream_t stream);
+// A verification window can finish a block that is still incomplete for an
+// earlier query. Give each such query the same zero-future FP16 modes as M1,
+// while retaining the published canonical images of its completed blocks.
+// Raw inputs include the initial partial block and are contiguous FP32
+// [staged_tokens,heads,width]. Previous rotations are the immutable seeded
+// tail from before this window, not the tail updated by its publication.
+// Scratch: keys/values [queries,heads,4,padded_width] FP16; views
+// [queries,selected_blocks]. All must outlive the attention consumer.
+// The final partial block also updates committed rotations for the next M1
+// append. queries=0 performs only that update (history-only execution).
+struct PendingBatchCausalViews {
+    const std::int64_t* append_position;
+    const std::int64_t* query_positions;
+    const float* raw_keys;
+    const float* raw_values;
+    const float* previous_rotated_keys;
+    const float* previous_rotated_values;
+    float* committed_rotated_keys;
+    float* committed_rotated_values;
+    const float* key_signs;
+    const float* value_signs;
+    const TqBlockView* source_views;
+    const SelectedBlock* selected;
+    std::uint16_t* keys;
+    std::uint16_t* values;
+    TqBlockView* views;
+    int tokens,queries,heads,width,padded_width,selected_blocks;
+    bool source_snapshots;
+};
+int tq_batch_causal_views(const PendingBatchCausalViews& batch,cudaStream_t stream);
 int tq_append_pending(const void* key,const void* value,const void* index,bool key_fp16,bool value_fp16,bool index_fp16,
     const std::int64_t* position,float* tail_keys,float* tail_values,float* tail_index,
     float* rotated_tail_keys,float* rotated_tail_values,
@@ -151,6 +181,8 @@ int indexer_affine16_encode(const float* input, std::int16_t* output,
     std::uint16_t* scales, std::int16_t* zero, int rows, int width, cudaStream_t stream);
 int indexer_affine16_append(const float* input,std::int16_t* output,std::uint16_t* scales,
     std::int16_t* zero,const std::int64_t* position,int width,cudaStream_t stream,bool complete_only=false);
+int indexer_affine16_append_archive(const float* input,std::int16_t* output,std::uint16_t* scales,
+    std::int16_t* zero,const std::int64_t* position,int width,std::uint16_t* archive,cudaStream_t stream);
 int indexer_affine16_append_batch(const float* input,std::int16_t* output,std::uint16_t* scales,
     std::int16_t* zero,const std::int64_t* position,int rows,int width,int capacity,cudaStream_t stream);
 int indexer_affine16_scores(const float* query, const std::int16_t* keys,
@@ -199,7 +231,7 @@ int tq_sparse_attention(const void* query, const float* key_signs, const float* 
     std::int64_t query_head_stride, cudaStream_t stream,bool selected_views=false,
     const void* gate=nullptr,bool gate_fp16=false,bool output_fp16=false,
     std::int64_t gate_token_stride=0,std::int64_t gate_head_stride=0,bool query_fp16=false,
-    bool allow_fp16_math=false,bool query_pre_rotated=false);
+    bool allow_fp16_math=false,bool query_pre_rotated=false,void* quantized_output=nullptr);
 
 // Transient FP16 token tiles retain the exact operands of the streaming MMA
 // kernel. Compressed resident/archive images remain unchanged.
@@ -219,6 +251,6 @@ int tq_sparse_attention_staged(const std::uint16_t* staged_keys, const std::uint
     std::int64_t query_head_stride, cudaStream_t stream,bool selected_views=false,
     const void* gate=nullptr,bool gate_fp16=false,bool output_fp16=false,
     std::int64_t gate_token_stride=0,std::int64_t gate_head_stride=0,bool query_fp16=false,
-    bool allow_fp16_math=false,bool query_pre_rotated=false);
+    bool allow_fp16_math=false,bool query_pre_rotated=false,void* quantized_output=nullptr);
 
 } // namespace tyloinfer::qsa

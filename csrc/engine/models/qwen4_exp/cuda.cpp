@@ -1,3 +1,4 @@
+#include "engine/models/replay_plan.h"
 #include "engine/models/session/snapshot.h"
 #include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/executor/executor.h"
@@ -645,7 +646,9 @@ StepSequence<MtpDraft> Predictor::greedy_draft(const CausalModel& target, MtpRow
         row.hidden = cell.output.chain_hidden;
         ::tyloi::ops::copy_into(::tyloi::ops::slice(packet, 1, index + 1, index + 2), row.ids);
     }
-    co_yield MtpDraft{std::move(packet)};
+    // Avoid an owning aggregate temporary at the coroutine yield boundary.
+    MtpDraft result{std::move(packet)};
+    co_yield std::move(result);
 }
 
 namespace {
@@ -1223,7 +1226,7 @@ namespace tyloi::models::qwen4_exp {
 using namespace ::tyloi::cuda;
 struct BatchGraphBuffers {
     BatchDecodeInputs inputs;
-    DenseTensor ids, logits, raw;
+    DenseTensor ids, logits, raw, greedy_host;
     std::vector<DenseTensor> positions, cache_positions;
     std::vector<std::vector<std::shared_ptr<RowStage>>> ple;
     std::vector<std::vector<GraphCheckpoint>> checkpoints;
@@ -1282,6 +1285,10 @@ struct Qwen4BatchDecodeGraph::Impl : BatchGraphBuffers {
             if (weights.qsa) for (auto* tensor : weights.qsa->graph_state(*state.qsa)) owners.push_back(*tensor);
         }
         return owners;
+    }
+    bool matches(const DecodeWindow& target, const tyloi::ops::Qsa::Graph& attention,
+            const std::vector<State*>& rows) {
+        return target.matches(attention.storage(), storage(rows));
     }
     void drop_programs() {
         window.reset();
@@ -1439,6 +1446,43 @@ tyloi::StepSequence<Qwen4BatchDecodeGraph::Plan> Qwen4BatchDecodeGraph::plan(
     co_yield std::move(plan);
 }
 
+void Qwen4BatchDecodeGraph::completed(Plan& plan) {
+    const auto* window = graph_->find(plan.signature);
+    plan.replay_generation = window && window->valid() ? window->binding_generation() : 0;
+    plan.rebuild = false;
+    plan.capacities.clear();
+    plan.growth.clear();
+    plan.pinned_growth.clear();
+}
+bool Qwen4BatchDecodeGraph::refresh(Plan& plan, const std::vector<State*>& requests,
+        bool greedy, bool retain_raw) {
+    auto& graph = *graph_;
+    const auto* window = graph.find(plan.signature);
+    if (!window || !window->valid() || !plan.replay_generation ||
+        plan.replay_generation != window->binding_generation() || graph.requests != requests ||
+        plan.verification || plan.signature.size() != requests.size() * 2 + 2 ||
+        plan.signature[plan.signature.size() - 2] != (greedy ? 1 : 0)) return false;
+    const auto* predictor = graph.model.predictor();
+    const bool taps = retain_raw && predictor && !predictor->target_layers().empty();
+    if (plan.target_taps != taps) return false;
+    std::vector<std::int64_t> positions;
+    positions.reserve(requests.size());
+    for (std::size_t row = 0; row < requests.size(); ++row) {
+        const auto* request = requests[row];
+        if (request->layers.size() != graph.model.layers.size()) return false;
+        positions.push_back(request->position());
+        std::size_t qsa = 0;
+        for (std::size_t layer = 0; layer < graph.model.layers.size(); ++layer)
+            if (const auto& attention = graph.model.layers[layer]->qsa)
+                if (!plan.attention->matches_layer(row, qsa++, attention.get(), request->layers[layer]->qsa.get()))
+                    return false;
+        if (qsa != plan.attention->layer_count(row)) return false;
+    }
+    auto scope = graph.stream.enter();
+    if (!graph.matches(*window, *plan.attention, requests)) return false;
+    return plan.attention->refresh(positions);
+}
+
 tyloi::StepSequence<Qwen4BatchDecodeGraph::Output> Qwen4BatchDecodeGraph::run(
         const std::vector<State*>& requests,
         const ::tyloi::Tensor& host_ids_handle, bool greedy, const Plan& plan, bool prepared) {
@@ -1467,6 +1511,11 @@ tyloi::StepSequence<Qwen4BatchDecodeGraph::Output> Qwen4BatchDecodeGraph::run(
         auto fixed = batch_graph_fixed_growth(device, ::tyloi::cuda::options::layer_timings(),
             std::size_t(host_ids.numel()), plan.experts, &pinned, requested_position_history);
         plan.attention->add_indexer_capture_growth(fixed, pinned);
+        if (!plan.verification && greedy) {
+            const auto bytes = std::size_t(batch) * sizeof(int64_t);
+            add_growth(fixed, Device(kCPU), bytes);
+            add_graph_pinned_growth(&pinned, device, bytes);
+        }
         for (std::size_t i = 0; i < model.layers.size(); ++i) {
             const auto& layer = *model.layers[i];
             for (std::size_t row = 0; row < requests.size(); ++row) {
@@ -1514,6 +1563,9 @@ tyloi::StepSequence<Qwen4BatchDecodeGraph::Output> Qwen4BatchDecodeGraph::run(
     }
     if (plan.rebuild) {
         graph.inputs.allocate(*graph.window, device, layout.tokens(), requested_position_history);
+        if (!plan.verification && greedy)
+            graph.greedy_host = graph.window->buffer({batch, 1},
+                TensorOptions().device(kCPU).dtype(kInt64).pinned_memory(true)).dense();
         const auto& packet = graph.inputs.tensor().dense();
         graph.ids = packet.select(0, 0).reshape(host_ids.sizes());
         graph.ple.resize(batch);
@@ -1698,6 +1750,8 @@ tyloi::StepSequence<Qwen4BatchDecodeGraph::Output> Qwen4BatchDecodeGraph::run(
             else
                 graph.logits = greedy ? qwen4_next_token(model, qwen4_last_hidden(std::move(finalized))).reshape({batch, 1})
                     : qwen4_logits_from_hidden(model, std::move(finalized)).reshape({batch, -1});
+            if (graph.greedy_host.defined())
+                graph.window->publish_readout(graph.logits, graph.greedy_host);
             graph.window->mark(-1,"window_end");
         };
         try {
@@ -1744,7 +1798,7 @@ tyloi::StepSequence<Qwen4BatchDecodeGraph::Output> Qwen4BatchDecodeGraph::run(
             update.checkpoint->ple_conv, std::move(update.prefix), update.position);
     }
     ++graph.replays;
-    bool pending_device_work = !position_history;
+    bool pending_device_work = plan.attention->advance() || !position_history;
     for (std::size_t row=0;row<requests.size();++row) {
         auto& state = *requests[row];
         const auto width = layout.width(row);
@@ -1757,7 +1811,6 @@ tyloi::StepSequence<Qwen4BatchDecodeGraph::Output> Qwen4BatchDecodeGraph::run(
         for (std::size_t i = 0; i < state.layers.size(); ++i) {
             const auto& weights = *model.layers[i];
             auto& layer = *state.layers[i];
-            if (weights.qsa) pending_device_work |= weights.qsa->advance_graph(*layer.qsa, width);
             if (confirmed && weights.gdn) {
                 const auto& checkpoint = graph.checkpoints[row][i];
                 weights.gdn->bind_graph_checkpoint(layer.gdn, checkpoint.gdn_conv,
@@ -1776,12 +1829,15 @@ tyloi::StepSequence<Qwen4BatchDecodeGraph::Output> Qwen4BatchDecodeGraph::run(
             std::fprintf(stderr, "runtime_batch_graph_handoff reuse_completed=1\n");
     }
     stream_scope.reset();
-    co_yield Output{graph.logits, graph.raw};
+    // Keep the owning tensors in a named object across coroutine suspension.
+    // GCC can mismanage aggregate temporaries passed directly to co_yield.
+    Output output{graph.greedy_host.defined() ? graph.greedy_host : graph.logits, graph.raw};
+    co_yield std::move(output);
 }
 
 namespace {
 class CudaBatch final : public Batch {
-    struct GraphPlan final : models::Batch::Plan { Qwen4BatchDecodeGraph::Plan layout; };
+    using GraphPlan = models::ReplayPlan<Qwen4BatchDecodeGraph::Plan>;
 public:
     CudaBatch(Model& model, const BatchConfig& config)
         : Batch(model, config, cuda::options::batch_attention_projections()) {
@@ -1839,6 +1895,12 @@ public:
         plan->rebuild = layout->rebuild;
         plan->restores_routed_on_install = layout->rebuild && !layout->verification;
         plan->layout = std::move(*layout);
+        plan->refresh_layout = [this](auto& layout, std::span<const BatchRow> rows, bool greedy) {
+            const bool retain_raw = std::ranges::any_of(rows,
+                [](const auto& row) { return row.eligible && row.raw_output; });
+            return graph_ && graph_->refresh(layout, active(rows), greedy, retain_raw);
+        };
+        plan->complete_layout = [this](auto& layout) { if (graph_) graph_->completed(layout); };
         co_yield std::unique_ptr<Plan>(std::move(plan));
     }
     StepSequence<std::optional<Tensor>> capture(std::span<const BatchRow> rows,

@@ -66,6 +66,8 @@ std::shared_ptr<const RowReader::Source> RowReader::source(std::vector<Tensor> t
             tables[i].scalar_type() != tables.front().scalar_type() || tables[i].size(0) > rows ||
             (i + 1 < tables.size() && tables[i].size(0) != rows))
             throw std::invalid_argument("Metal row shard geometry differs");
+        if (table->tq() && table->tq()->paired_rows())
+            throw std::invalid_argument("paired-row TQ PLE requires the CUDA row backend");
     }
     return std::make_shared<Source>(Source{kind, std::move(tables), rows});
 }

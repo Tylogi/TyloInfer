@@ -1,0 +1,64 @@
+// Host dispatch and graph lifetime coverage for the HC -> GDN input boundary.
+#include "engine/backends/cuda/executor/executor.h"
+#include "engine/backends/cuda/native/tensor/backend.h"
+#include "engine/backends/cuda/ops/gguf/projection.h"
+#include "engine/backends/cuda/kernels/projection/gguf/linear.h"
+#include "engine/backends/cuda/native/graph.h"
+#include <fstream>
+#include <filesystem>
+#include <chrono>
+#include <iostream>
+#include <cstring>
+#include <cmath>
+#include <algorithm>
+using namespace tyloi;
+namespace g=tyloi::cuda::gguf;
+void ck(cudaError_t e){if(e!=cudaSuccess)throw std::runtime_error(cudaGetErrorString(e));}
+void same(const DenseTensor& a,const DenseTensor& b){auto x=a.cpu(),y=b.cpu();if(x.nbytes()!=y.nbytes() || std::memcmp(x.data_ptr(),y.data_ptr(),x.nbytes()))throw std::runtime_error("eager/replay mismatch");}
+int main(int argc,char** argv)try {
+    int devices=0;if(cudaGetDeviceCount(&devices)!=cudaSuccess || !devices)return 77;
+    const auto directory=argc==2?std::filesystem::path(argv[1]):std::filesystem::temp_directory_path()/
+        ("tyloinfer-hc-gdn-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::filesystem::create_directories(directory);
+    const MfqCudaGuard guard(0);cuda::Executor executor({},0);const auto execution=executor.enter();
+    const auto owner=cuda::stream_from_pool(false,0);const cuda::StreamGuard use(owner);
+    const auto stream=owner.stream();
+    std::ofstream bytes(directory/"dispatch-bytes.bin",std::ios::binary);
+    int checks=0;
+    for(int c=0;c<10;++c) {
+        const int width=c==5?1024:2048,tokens=c==3?2:c==4?4:1;
+        const auto dtype=c==2?kFloat16:c==9?kBFloat16:kFloat32;
+        std::vector<int> rows{8192,4096,32,32};if(c==1)std::rotate(rows.begin(),rows.begin()+2,rows.end());if(c==6)rows.pop_back();if(c==7)rows[3]=33;
+        std::vector<GgmlQuantizedTensor> weights;
+        for(size_t j=0;j<rows.size();++j) {
+            GgmlQuantizedTensor w;w.out=rows[j];w.neuron_len=width;w.type=c==8 && j==3?GGML_TYPE_Q4_0:GGML_TYPE_Q8_0;w.row_bytes=ggml_row_size(w.type,width);
+            auto host=cuda::empty({int64_t(w.out*w.row_bytes)},TensorOptions{}.device(kCPU).dtype(kUInt8));
+            const int block=w.type==GGML_TYPE_Q8_0?34:18;
+            auto* data=host.data_ptr<unsigned char>();for(size_t i=0;i<host.nbytes();i+=block){data[i]=0;data[i+1]=0x18;for(int k=2;k<block;++k)data[i+k]=static_cast<unsigned char>((i*13+k*17+j*7)%255);}
+            w.packed=host.to(kCUDA);weights.push_back(std::move(w));
+        }
+        auto input=cuda::empty({1,tokens,width},TensorOptions{}.device(kCUDA).dtype(dtype));
+        auto refresh=[&](int step){auto host=cuda::empty(input.sizes(),input.options().device(kCPU).dtype(kFloat32));for(int64_t i=0;i<host.numel();++i)host.data_ptr<float>()[i]=std::sin(float(i)*.127f+float(step))*(step==3?50.f:1.f);input.copy_(host.to(dtype).to(kCUDA));};
+        auto run=[&](g::ProjectionInput& packet){packet=g::prepare_input(weights,input);return g::project_input(packet,weights);};
+        cuda::Graph graph;graph.prepare_memory();
+        refresh(0);g::ProjectionInput packet;auto output=run(packet);ck(cudaStreamSynchronize(stream));
+        const auto dot=(directory/("dispatch-"+std::to_string(c)+".dot")).string();
+#ifdef _WIN32
+        _putenv_s("TYLOINFER_NATIVE_CUDA_GRAPH_DOT",dot.c_str());
+#else
+        setenv("TYLOINFER_NATIVE_CUDA_GRAPH_DOT",dot.c_str(),1);
+#endif
+        output.clear();packet={};
+        graph.capture_begin();output=run(packet);graph.capture_end();
+        for(int step=0;step<8;++step) {
+            refresh(step);graph.replay();ck(cudaStreamSynchronize(stream));g::ProjectionInput eager_packet;const auto eager=run(eager_packet);
+            same(packet.native,eager_packet.native);++checks;
+            for(size_t i=0;i<output.size();++i){same(output[i],eager[i]);++checks;}
+            auto save=[&](const DenseTensor& tensor){auto cpu=tensor.cpu();bytes.write(static_cast<const char*>(cpu.data_ptr()),cpu.nbytes());};save(packet.native);for(const auto& value:output)save(value);
+        }
+        graph.reset();
+        std::cout<<"case="<<c<<" tokens="<<tokens<<" columns="<<width<<" dtype="<<int(dtype)<<" PASS\n";
+    }
+    if(!bytes.good())throw std::runtime_error("snapshot write failed");std::cout<<"dispatch_graph_eager_checks="<<checks<<" PASS\n";
+    bytes.close();if(argc!=2)std::filesystem::remove_all(directory);return 0;
+}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}

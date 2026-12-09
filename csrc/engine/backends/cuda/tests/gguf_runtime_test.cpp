@@ -251,6 +251,10 @@ int main(int argc, char** argv) {
             {"--shared-overlap-check", [] { verify_routed_shared_stream(); }},
             {"--shared-stream-check", [] { verify_routed_shared_stream(); }},
             {"--shared-stream-resident-check", [] { verify_routed_shared_stream(); }},
+            {"--shared-f32-stream-check", [] {
+                verify_routed_shared_stream_cases(0, false, {}, true);
+                verify_routed_shared_stream_cases(0, true, {}, true);
+            }},
             {"--cpu-auto-check", [] { verify_gguf_cpu_auto_balance_contract(); }},
             {"--mapped-wait-check", [] { transfer::run_mapped_flag_wait(); transfer::run_timed_mapped_flag_wait(); }},
             {"--cpu-experts-check", [] { verify_gguf_cpu_expert_contract(); }}

@@ -251,7 +251,12 @@ struct Draft final : Mtp {
         auto& cell = s.graphs[depth];
         if (!cell) {
             co_yield GraphPhase::ready;
-            co_yield GraphRequest{GraphPhase::admit, nullptr, {{device, embedded.nbytes() + positions.nbytes()}}};
+            {
+                // Avoid GCC 11/12 coroutine lowering of an initializer list using this.
+                GraphRequest admission{GraphPhase::admit};
+                admission.growth.emplace_back(device, embedded.nbytes() + positions.nbytes());
+                co_yield std::move(admission);
+            }
         }
         const auto consumer = gpu::current_stream(device.index);
         auto scope = s.stream.enter();

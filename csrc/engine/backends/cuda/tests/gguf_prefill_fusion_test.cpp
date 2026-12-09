@@ -45,6 +45,7 @@
 #include "engine/backends/cuda/kernels/elementwise/activation_raw.h"
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <climits>
 #include <cstring>
 #include <cmath>
@@ -237,6 +238,7 @@ void test_expert_staging_reclaim(int device_index) {
     bank->source_id = cache->register_source(bank,
         [](std::uint64_t, std::byte* target, std::size_t count) { std::memset(target, 0, count); }, {});
     const auto before = cuda::tensor_host_bytes.load();
+    const auto pinned_before = cuda::pinned_memory_budget_stats().live_bytes;
     const std::array<std::int64_t, 1> expert{0};
     auto prepared = cache->prepare(*bank, expert);
     prepared.wait();
@@ -244,12 +246,24 @@ void test_expert_staging_reclaim(int device_index) {
     const auto staged = cuda::tensor_host_bytes.load();
     require(staged > before, "expert fixture did not allocate a pinned upload packet");
     const auto bytes = std::size_t(bank->expert_bytes);
+    // The upload packet grows by capacity, not by the logical expert image.
+    // This Q8_0 image is 8704 bytes and therefore retains a 16384-byte packet.
+    const auto capacity = std::bit_ceil(bytes);
+    require(cuda::pinned_memory_budget_stats().live_bytes == pinned_before + capacity,
+        "expert staging did not charge its rounded pinned capacity");
     {
         const cuda::HostRegistrationBlock replay;
         require(cache->reclaim(2 * bytes) <= bytes, "live replay reclaimed pinned expert staging");
+        require(cuda::pinned_memory_budget_stats().live_bytes == pinned_before + capacity,
+            "live replay released expert staging pinned storage");
     }
     const auto retained = cuda::tensor_host_bytes.load();
-    require(cache->reclaim(1) == bytes && cuda::tensor_host_bytes.load() + bytes == retained,
+    const auto released = cache->reclaim(1);
+    const auto host_released = retained - cuda::tensor_host_bytes.load();
+    std::cout << "Expert staging reclaim image_bytes=" << bytes << " capacity=" << capacity
+        << " released=" << released << " host_released=" << host_released << '\n';
+    require(released == capacity && host_released == capacity &&
+        cuda::pinned_memory_budget_stats().live_bytes == pinned_before,
         "idle expert staging did not release its pinned bytes");
 }
 

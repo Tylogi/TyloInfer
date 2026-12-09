@@ -52,10 +52,10 @@ DenseTensor Projector::clamped(const MfeTensor& weight, DenseTensor input,
 DenseTensor Projector::run(const TqMoeBanks& banks, DenseTensor input, DenseTensor ids,
                       DenseTensor weights, float limit, std::int64_t row_offset,
                       std::int64_t row_total, bool independent, bool prefill,
-                      RouteReadback* route_readback) const {
+                      RouteReadback* route_readback, ::tyloi::ops::ExpertIndexedDown indexed_down, ::tyloi::ops::ExpertIndexedShort indexed_short, bool stage_indexed_jobs) const {
     if (banks.slices.empty())
         return banks.forward(tq_, std::move(input), std::move(ids), std::move(weights),
-                             limit, &profiler_, 0, -1, row_offset, row_total, independent, prefill, route_readback);
+                             limit, &profiler_, 0, -1, row_offset, row_total, independent, prefill, route_readback, indexed_down, indexed_short, stage_indexed_jobs);
     if (!banks.gate)
         throw std::invalid_argument("TQ expert parallelism requires a Gate bank");
     std::vector<DenseTensor> partials(banks.slices.size());
@@ -68,7 +68,7 @@ DenseTensor Projector::run(const TqMoeBanks& banks, DenseTensor input, DenseTens
         auto local_weights = collectives_.copy(weights, slice.device);
         partials[index] = banks.forward(tq_, std::move(local_input), std::move(local_ids),
             std::move(local_weights), limit, &profiler_, slice.begin, slice.end,
-            row_offset, row_total, independent, prefill);
+            row_offset, row_total, independent, prefill, nullptr, indexed_down, indexed_short, stage_indexed_jobs);
     }
     return collectives_.sum(std::move(partials), primary_,
                             options_.reduce_to_primary, options_.fp16_reduce);

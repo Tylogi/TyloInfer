@@ -39,11 +39,12 @@ std::vector<tyloi::Executor::Memory> Executor::memory(std::span<const tyloi::Dev
         MfqCudaGuard guard(device.index);
         std::size_t available = 0, total = 0;
         TYLOINFER_CUDA_CHECK(cudaMemGetInfo(&available, &total));
-        const auto stats = mfq_cuda_memory_stats(device.index);
         const auto context = default_context(device.index);
-        result.push_back({device, stats.allocated_bytes, stats.reserved_bytes, available, total,
-                          context->memory_stats().limit, context->resident_memory_usage(),
-                          context->available_memory(), context->workspace_available()});
+        const auto owned = context->memory_stats();
+        const auto resident = context->resident_memory_usage();
+        result.push_back({device, owned.allocated, resident, available, total,
+                          owned.limit, resident, context->available_memory(available, resident),
+                          context->workspace_available()});
     }
     return result;
 }
@@ -116,8 +117,15 @@ void MlaScratch::ensure_decode_workspace(int64_t B, int64_t planned_len) {
 
 std::vector<::tyloi::Tensor> Executor::storage() const {
     std::vector<::tyloi::Tensor> result;
+    visit_storage([&](const DenseTensor& tensor) {
+        result.push_back(std::make_shared<DenseTensor>(tensor));
+    });
+    return result;
+}
+
+void Executor::visit_storage(const std::function<void(const DenseTensor&)>& visitor) const {
     const auto append = [&](const DenseTensor& tensor) {
-        if (tensor.defined()) result.push_back(std::make_shared<DenseTensor>(tensor));
+        if (tensor.defined()) visitor(tensor);
     };
     const auto route = [&](const MoeRoutePlan& value) {
         append(value.ids); append(value.ids_dst); append(value.expert_bounds);
@@ -185,7 +193,6 @@ std::vector<::tyloi::Tensor> Executor::storage() const {
         route(value.transient_head_route);
         append(value.hadamard_signs);
     }
-    return result;
 }
 
 Executor::Executor(Options options, int primary)

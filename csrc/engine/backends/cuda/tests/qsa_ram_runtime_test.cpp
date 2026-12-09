@@ -1,3 +1,4 @@
+#include "batch_plan_reuse_test.h"
 #include "tests/qsa_reader_fixture.h"
 #include "engine/backends/cpu/ops/attention/qsa_indexer.h"
 #include "engine/backends/cuda/executor/qsa/tq_cache.h"
@@ -25,6 +26,7 @@
 #include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/native/resident_allocations.h"
 #include "rotary_yarn_check.h"
+#include "qsa_publication_batch_test.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -60,11 +62,10 @@ void capture(tyloi::cuda::DecodeWindow& window, Forward&& forward) {
 
 
 void setting(const char* name,const std::string& value) {
-#ifdef _WIN32
-    _putenv_s(name,value.c_str());
-#else
-    setenv(name,value.c_str(),1);
-#endif
+    // Empty means clear the override on every platform. A present empty RAM
+    // limit is an explicit zero-byte cap in KvMemoryManager, not a reset.
+    if (value.empty()) tyloi::cuda::env_clear(name);
+    else tyloi::cuda::env_set(name,value.c_str());
 }
 void run(int bits,int heads,int width,std::size_t cache_bytes,int initial_count=11) {
     setting("TYLOINFER_QSA_RAM_KV_BITS",std::to_string(bits));
@@ -82,7 +83,7 @@ void run(int bits,int heads,int width,std::size_t cache_bytes,int initial_count=
             double mean=0,power=0;
             for(int t=0;t<=start+row;++t){const auto x=source[(t*kh+head/(heads/kh))*width+d];mean+=x;power+=x*x;}
             mean*=.5/(start+row+1);power*=.25/(start+row+1);
-            const double difference=actual.data_ptr<float>()[(row*heads+head)*width+d]-mean;
+            const double difference=actual.template data_ptr<float>()[(row*heads+head)*width+d]-mean;
             if(!std::isfinite(difference))throw std::runtime_error("Nonfinite RAM attention output");
             error+=difference*difference;energy+=power;
         }
@@ -985,7 +986,8 @@ void prefill_recall_arena() {
 void packed_spill_cache(const std::string& directory) {
     namespace tq=tyloinfer::qsa;
     setting("TYLOINFER_QSA_RAM_BUDGET_BYTES",std::to_string(2*65536));
-    setting("TYLOINFER_QSA_RAM_VRAM_CACHE_BYTES",std::to_string(1<<20));
+    constexpr std::size_t cache_budget=tq::ram_cache_ways*65552;
+    setting("TYLOINFER_QSA_RAM_VRAM_CACHE_BYTES",std::to_string(cache_budget));
     const auto options=::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kUInt8);
     constexpr int capacity=128,count=16;
     auto live=::tyloi::cuda::zeros({capacity,int64_t(sizeof(tq::TqBlockView))},options);
@@ -1006,14 +1008,17 @@ void packed_spill_cache(const std::string& directory) {
             block.tier=tq::RamKvTier::Ssd;block.backing=backing;
         }
     }
-    // The same payload fits eight full-size images or 24 compact TQ4 images.
-    // Include FP16 images occupying four compact base slots each. Build a
-    // mixed working set whose total slot footprint fits each hash set.
-    std::vector<int> ids{0,1};unsigned used[3]{};
-    for(unsigned id=0;id<2;++id)used[tq::ram_cache_set(id,3)]+=4;
+    // Derive compact sets from the same rounded allocation as the runtime,
+    // including complete-set truncation at both base-slot sizes.
+    constexpr std::size_t full_stride=65552,compact_stride=16784;
+    constexpr auto allocated=(cache_budget/full_stride/tq::ram_cache_ways)*tq::ram_cache_ways*full_stride;
+    constexpr unsigned sets=allocated/compact_stride/tq::ram_cache_ways;
+    static_assert(sets>0);
+    std::vector<int> ids{0,1};std::vector<unsigned> used(sets);
+    for(unsigned id=0;id<2;++id)used[tq::ram_cache_set(id,sets)]+=4;
     for(unsigned id=2;id<capacity && ids.size()<count;++id) {
-        const auto set=tq::ram_cache_set(id,3);
-        if(used[set]<8){++used[set];ids.push_back(int(id));}
+        const auto set=tq::ram_cache_set(id,sets);
+        if(used[set]<tq::ram_cache_ways){++used[set];ids.push_back(int(id));}
     }
     if(ids.size()!=count)throw std::runtime_error("Spill-cache test could not populate its sets");
     auto host=::tyloi::cuda::empty({int64_t(count*sizeof(tq::SelectedBlock))},options.device(::tyloi::kCPU));
@@ -1025,7 +1030,7 @@ void packed_spill_cache(const std::string& directory) {
     const auto verify=[&](const auto& views,unsigned seed) {
         auto records=views.to(::tyloi::kCPU).contiguous();
         for(int at=0;at<count;++at)if(ids[at]>=0) {
-            const auto& view=records.data_ptr<tq::TqBlockView>()[at];
+            const auto& view=records.template data_ptr<tq::TqBlockView>()[at];
             std::vector<std::uint8_t> bytes(ids[at]<2?32768:8380);
             for(const auto* source:{view.key,view.value}) {
                 if(cudaMemcpy(bytes.data(),source,bytes.size(),cudaMemcpyDefault)!=cudaSuccess)
@@ -1463,7 +1468,7 @@ void mixed_prefix_graph(const std::string& directory, std::optional<int> fixed={
     if(cpu_indexer && (!mapped || !unified))
         throw std::runtime_error("CPU Indexer test requires mapped host memory");
     const auto verify_metadata = [&](const tyloi::cuda::QsaTqCache& cache, bool ssd) {
-        const bool host=mapped && unified && host_metadata.value_or(!ssd);
+        const bool host=mapped && unified && host_metadata.value_or(false);
         constexpr auto bytes=64*(sizeof(tq::TqBlockView)+sizeof(tq::RamBlockView));
         const auto usage=cache.ram_memory();
         if(!usage || usage->metadata_ram!=(host?bytes:0) || usage->metadata_device!=(host?0:bytes) ||
@@ -2347,6 +2352,7 @@ int main(int argc,char** argv)try {
         cpu_indexer_prefill();
         return 0;
     }
+    check_batch_plan_reuse();
     if(argc>2 && std::string(argv[2])=="--fixed") {
         const std::filesystem::path directory=argv[1];
         for(int bits : {8,4})
@@ -2375,6 +2381,7 @@ int main(int argc,char** argv)try {
     shared_stage_admission_lifetime((std::filesystem::path(argc>1?argv[1]:"qsa-ram-runtime-ssd-test-data")/"shared-stage").string());
     mixed_prefix_graph((std::filesystem::path(argc>1?argv[1]:"qsa-ram-runtime-ssd-test-data")/"mixed-prefix").string());
     graph_source_transaction();
+    check_qsa_publication_batch();
     for(int bits:{16,8,4})for(std::size_t bytes:{std::size_t(0),std::size_t(1)<<20}) {
         run(bits,6,63,bytes);run(bits,24,256,bytes);run(bits,12,257,bytes);
     }

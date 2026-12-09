@@ -401,6 +401,17 @@ extern "C" int mfq_tq_gemv_tokens(TrellisProjectionView g,const void* x,void* y,
     if(g.input_columns<=0 || g.input_columns>g.stored_columns || g.rows<=0 || g.stored_columns%32 ||
        !g.words || !g.descriptors || !g.scales || !g.relative || !x || !y ||
        (!g.columns && (g.gslog<4 || g.gslog>20)))return -1;
+    // Tiny gates must use the singleton reduction tree during speculative
+    // verification as well. Batch only the independent row offset, so neither
+    // activation packing nor the number of cooperating warps changes.
+    if (tokens <= 8 && g.rows <= TRELLIS_GROUP_ROWS) {
+        const int w = g.rows >= g.input_columns ? 1 : (g.stored_columns <= 2048 ? 2 : 4);
+        const int r = g.rows >= g.input_columns ? 4 : (g.stored_columns <= 2048 ? 2 : 1);
+        if (dtype == 0) return geometry<0,false>(g,g,x,y,w,r,s,nullptr,nullptr,tokens,g.input_columns,g.rows);
+        if (dtype == 1) return geometry<1,false>(g,g,x,y,w,r,s,nullptr,nullptr,tokens,g.input_columns,g.rows);
+        if (dtype == 2) return geometry<2,false>(g,g,x,y,w,r,s,nullptr,nullptr,tokens,g.input_columns,g.rows);
+        return -1;
+    }
     if(dtype==0) {
         if(tokens==3)tq_multi_projection_kernel<3><<<dim3((g.rows+3)/4,1),128,0,s>>>(g,
             static_cast<const uint16_t*>(x),static_cast<uint16_t*>(y),tokens,g.input_columns,g.rows);
@@ -470,7 +481,7 @@ template<int DT,bool Columns,int Bits>
 __device__ __forceinline__ void embedding_row(TrellisProjectionView m,uint64_t descriptor,int row,int col,Scalar<DT>* y) {
     half weight[16];
     decode_vector<16,true,Columns,Bits>(m.words,descriptor,m.scales,static_cast<const half*>(m.relative),
-        nullptr,nullptr,row,col,m.stored_columns,m.gslog,weight);
+        nullptr,nullptr,row,col+m.column_offset,m.stored_columns,m.gslog,weight);
     #pragma unroll
     for(int j=0;j<16;++j)if(col+j<m.input_columns)y[col+j]=scalar_round<DT>(__half2float(weight[j]));
 }
@@ -499,7 +510,9 @@ __global__ void embedding_kernel(TrellisProjectionView m,const int64_t* ids,Scal
 
 extern "C" int mfq_tq_embedding(TrellisProjectionView m,const int64_t* ids,int count,void* output,int dtype,cudaStream_t s) {
     if(count<1 || count>65535 || (!ids && count>m.rows) || m.rows<1 || m.input_columns<1 ||
-       m.input_columns>m.stored_columns || m.stored_columns%32 || !m.words || !m.descriptors ||
+       m.column_offset<0 || m.column_offset%16 || m.column_offset>m.stored_columns ||
+       m.input_columns>m.stored_columns-m.column_offset ||
+       m.stored_columns%32 || !m.words || !m.descriptors ||
        !m.scales || !m.relative || !output || (!m.columns && (m.gslog<4 || m.gslog>20)))return -1;
     const dim3 grid((m.input_columns+511)/512,count);
     if(dtype==0)embedding_kernel<0><<<grid,32,0,s>>>(m,ids,static_cast<Scalar<0>*>(output));

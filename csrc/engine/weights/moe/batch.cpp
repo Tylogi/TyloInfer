@@ -34,7 +34,7 @@ ExpertBatch::ExpertBatch(std::span<const Tensor> banks, const Tensor& down, cons
                          ops::MlpActivation activation, bool prefill)
     : impl_(std::make_unique<Impl>()) {
     if ((banks.size() != 1 && banks.size() != 2) || !down || !ids ||
-        ids.dim() != 2 || !ids.representation<DenseTensor>() || !ids.is_cuda() || ids.scalar_type() != kInt32 ||
+        ids.dim() != 2 || !ids.representation<DenseTensor>() || !ids.is_cuda() || (ids.scalar_type() != kInt32 && ids.scalar_type() != kInt64) ||
         !ids.is_contiguous() || ids.size(0) <= 0 || ids.size(1) <= 0 ||
         ids.size(0) > INT_MAX / ids.size(1))
         throw std::invalid_argument("invalid selected expert banks or route IDs");
@@ -115,11 +115,15 @@ ExpertBatch::ExpertBatch(std::span<const Tensor> banks, const Tensor& down, cons
                         weight->scalar_type() != kFloat32)))
             throw std::invalid_argument("dense expert banks must be contiguous CUDA F16/BF16/F32 on the route device");
     }
+    // Indexed projections accept native narrow or wide IDs. Legacy route
+    // plans retain their required narrow representation at this boundary.
     MfqCudaGuard guard(ids.device().index);
+    if (!b.indexed_images && b.ids.scalar_type() != kInt32)
+        b.ids = Tensor{b.ids.dense().to(kInt32)};
     auto& executor = cuda::Executor::current();
     if (!tq_routed && !b.indexed_images) {
         b.route = executor.profiler().measure("moe.route_map", [&] {
-            return build_moe_route_plan(ids.dense(), static_cast<int>(banks[0].size(0)),
+            return build_moe_route_plan(b.ids.dense(), static_cast<int>(banks[0].size(0)),
                 prefill && bool(b.down && b.down->cached_source));
         });
     }

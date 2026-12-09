@@ -208,6 +208,11 @@ __device__ Destination convert_value(Source value) {
     }
 }
 
+__global__ void copy_contiguous_bytes_kernel(unsigned char* destination,const unsigned char* source,std::size_t bytes) {
+    const auto worker=std::size_t(blockIdx.x)*blockDim.x+threadIdx.x;
+    copy_bytes(destination,source,bytes,worker,std::size_t(blockDim.x)*gridDim.x);
+}
+
 template <typename Destination, typename Source>
 __global__ void convert_contiguous_kernel(
     Destination* __restrict__ output,
@@ -658,6 +663,20 @@ void copy_cuda(DenseTensor& destination, const DenseTensor& source, bool non_blo
     if (source.is_cuda()) source.record_stream(reinterpret_cast<std::uintptr_t>(stream.stream()), stream.lifetime());
     if (destination.scalar_type() == source.scalar_type() &&
         destination.is_contiguous() && source.is_contiguous()) {
+        if(destination.is_cuda() && source.is_cuda()) {
+            cudaStreamCaptureStatus capture;
+            TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamIsCapturing(stream.stream(),&capture));
+            if(capture!=cudaStreamCaptureStatusNone) {
+                // Keep device tensor copies in the graph's compute chain.
+                // A copy-engine node introduces a separate driver submission.
+                const auto bytes=destination.nbytes();
+                const auto blocks=unsigned(std::min<std::size_t>((bytes-1)/4096+1,2147483647u));
+                copy_contiguous_bytes_kernel<<<blocks,256,0,stream.stream()>>>(
+                    destination.data_ptr<unsigned char>(),source.data_ptr<unsigned char>(),bytes);
+                TYLOINFER_NATIVE_CUDA_CHECK(cudaGetLastError());
+                return;
+            }
+        }
         TYLOINFER_NATIVE_CUDA_CHECK(cudaMemcpyAsync(
             destination.data_ptr(),
             source.data_ptr(),

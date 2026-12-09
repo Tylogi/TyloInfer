@@ -274,7 +274,7 @@ void check_routed(TestExecution& execution, std::shared_ptr<const RowResidualFil
 
         for (bool prefill : {false, true}) {
             const auto before = predictor ? payload_bytes() : std::array<double, 2>{};
-            weights::ExpertBatch batch(std::span(banks).first(2), banks[2], ids, 0, tokens,
+            weights::ExpertBatch batch(std::span{banks}.first(2), banks[2], ids, 0, tokens,
                 ops::MlpActivation::silu_gated, prefill);
             const auto fused = ops::Ffn::routed(Tensor(input), Tensor(scores), batch, {.swiglu_limit = .2});
             const auto result = ops::Ffn::combine(fused, Tensor(scores), {}).dense();

@@ -9,6 +9,7 @@
 #include <stdexcept>
 #include <cmath>
 #include <optional>
+#include <array>
 
 namespace tyloi::ops {
 void prepare_ple(const PleWeights&, std::int64_t, std::int64_t, std::int64_t, double) {}
@@ -57,11 +58,21 @@ Tensor ple(const Tensor& input, const Tensor& embeddings, const PleWeights& w,
     const auto native = cuda::options::ple_native_fusion();
     if ((!native || *native) && x.is_contiguous() && t <= 32 && hidden > 128 && hidden <= 8192 &&
         (x.scalar_type() == kFloat16 || x.scalar_type() == kFloat32)) {
-        auto key = mfq_qwen4_exp::grouped_rms_norm(project(rows, w.key).dense(), w.key_norm.dense(), hidden, eps);
-        auto query = mfq_qwen4_exp::grouped_rms_norm(x, w.query_norm.dense(), hidden, eps);
-        auto value = project(rows, w.value).dense();
-        auto prepared = mfq_qwen4_exp::ple_gate_norm_cuda(key, query, value,
-            w.conv_norm.dense().to(kFloat32).contiguous(), hidden, streams, eps);
+        const std::array<Tensor,2> projections{w.key,w.value};
+        auto projected=project_group(embeddings,projections);
+        auto key=projected[0].dense();
+        auto value=projected[1].dense();
+        std::vector<DenseTensor> prepared;
+        if(key.is_contiguous() && (key.scalar_type()==kFloat16 || key.scalar_type()==kFloat32)) {
+            prepared=mfq_qwen4_exp::ple_prepare_cuda(key,x,value,
+                w.key_norm.dense().to(kFloat32).contiguous(),w.query_norm.dense().to(kFloat32).contiguous(),
+                w.conv_norm.dense().to(kFloat32).contiguous(),hidden,streams,eps);
+        }else {
+            auto normalized_key=mfq_qwen4_exp::grouped_rms_norm(key,w.key_norm.dense(),hidden,eps);
+            auto query=mfq_qwen4_exp::grouped_rms_norm(x,w.query_norm.dense(),hidden,eps);
+            prepared=mfq_qwen4_exp::ple_gate_norm_cuda(normalized_key,query,value,
+                w.conv_norm.dense().to(kFloat32).contiguous(),hidden,streams,eps);
+        }
         save_prefixes(prepared[1]);
         auto output = mfq_qwen4_exp::ple_conv_add_cuda(prepared[1], w.conv.dense(),
             cache && conv.defined() ? std::optional<DenseTensor>(conv) : std::nullopt,

@@ -180,6 +180,9 @@ public:
     // Process-owned pages, including idle allocator pages and CUDA libraries.
     std::size_t resident_memory_usage() const;
     std::size_t available_memory() const;
+    // Bound a freshly sampled CUDA free/resident pair using the same physical
+    // and process limits. One telemetry call can reuse its own observations.
+    std::size_t available_memory(std::size_t cuda_free,std::size_t resident) const;
     // Quotes ResidentAllocationScope enabled and disabled, respectively,
     // preserving the current weight/prefill scopes without creating pools.
     AllocationHeadroom allocation_headroom() const;

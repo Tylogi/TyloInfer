@@ -12,6 +12,7 @@
 #include "engine/executor.h"
 #include "engine/generation/batch/batch.h"
 #include "engine/generation/batch/driver.h"
+#include "engine/generation/batch/plan_cache.h"
 #include "engine/generation/decode.h"
 #include "engine/generation/mtp/generation.h"
 #include "engine/generation/mtp/cohort_policy.h"
@@ -686,13 +687,15 @@ public:
             return !request->eligible || (request->sampler->greedy() && !request->sampler->has_penalties() && !request->token_constraint);
         });
         std::optional<Tensor> captured;
-        bool numerical_decode = false;
+        bool numerical_decode = false, reused_plan = false;
         try {
             reserve(growth,std::size_t(64)<<20);
             batch_->prepare_decode(rows);
             measure(2);
             if (config_.cuda_graph) {
-                auto plan=plan_graph(rows,greedy);
+                auto* plan = decode_residency_dirty_ ? nullptr : decode_plan_.reuse(rows, greedy);
+                reused_plan = plan != nullptr;
+                if (!plan) plan = decode_plan_.replace(plan_graph(rows, greedy), rows, greedy);
                 if (plan) {
                     weights_.finish_route_admission();
                     measure(3);
@@ -721,17 +724,21 @@ public:
                         restore_decode_residency(workspace, restore_dense && !dense_replay_growth, !plan->rebuild);
                     }
                     measure(4);
+                    const bool rebuilt = plan->rebuild;
                     numerical_decode = true;
                     captured=capture_batch(*batch_,executor_,weights_,*budget_,device_,rows,host,greedy,*plan,
                         defer_routed_restore, nullptr, dense_replay_growth);
+                    if (captured) decode_plan_.completed();
+                    else decode_plan_.reset();
                     measure(5);
                     if (captured && defer_routed_restore) decode_residency_dirty_ = false;
-                    if (captured && retain_predictor && plan->rebuild)
+                    if (captured && retain_predictor && rebuilt)
                         for (const auto& request : state.active) if (request->eligible && request->speculative)
                             request->verified.initialized = true;
                 }
             }
         } catch (const std::exception& error) {
+            decode_plan_.reset();
             if (numerical_decode) throw;
             const std::string message=error.what();
             if (!dynamic_cast<const MfqResourceExhausted*>(&error) &&
@@ -785,9 +792,9 @@ public:
 #endif
         measure(7);
         if (trace)
-            std::fprintf(stderr, "runtime_batch_decode_step rows=%zu placement_ms=%.6f admission_ms=%.6f "
+            std::fprintf(stderr, "runtime_batch_decode_step rows=%zu plan_reused=%d placement_ms=%.6f admission_ms=%.6f "
                 "prepare_ms=%.6f plan_ms=%.6f restore_ms=%.6f execute_ms=%.6f submit_ms=%.6f sample_ms=%.6f\n",
-                tokens.size(), phase_ms[0], phase_ms[1], phase_ms[2], phase_ms[3],
+                tokens.size(), int(reused_plan), phase_ms[0], phase_ms[1], phase_ms[2], phase_ms[3],
                 phase_ms[4], phase_ms[5], phase_ms[6], phase_ms[7]);
         ++decode_batches_; decode_tokens_+=tokens.size();
         return {std::move(output),std::move(selected)};
@@ -906,6 +913,7 @@ private:
         request.planned_prefill_routes.reset();
     }
     void leave_decode_graph() {
+        decode_plan_.reset();
         const auto growth = batch_->graph_exit_growth();
         if (!growth.empty()) budget_->reserve(growth);
         batch_->clear();
@@ -1943,6 +1951,7 @@ private:
     ContinuousBatchConfig config_;
     Device device_;
     bool packed_;
+    BatchPlanCache decode_plan_;
     bool decode_residency_dirty_ = false;
     bool retain_prefill_workspace_ = false;
     std::unique_ptr<weights::Loan> prefill_workspace_;

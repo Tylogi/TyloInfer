@@ -191,3 +191,70 @@ extern "C" int mfq_tq_float_gemm(TrellisProjectionView m,const void* x,void* y,i
     }
     return int(cudaGetLastError());
 }
+
+extern "C" int mfq_tq_float_gemm_parallel(TrellisProjectionView m,const float* x,float* y,
+        int tokens,void* workspace,uint64_t bytes,int workers,void* const* handles,
+        const cudaStream_t* streams,cudaEvent_t ready,const cudaEvent_t* done,cudaStream_t stream) {
+    if(!x || !y || !workspace || x==y || workspace==x || workspace==y || tokens<128 || tokens>65535 ||
+       m.rows<1 || m.input_columns<1 || m.input_columns>m.stored_columns || m.stored_columns%32 ||
+       !m.words || !m.descriptors || !m.scales || !m.relative ||
+       (!m.columns && (m.gslog<4 || m.gslog>20)) || !handles || !streams || !done || !ready ||
+       workers<1 || workers>8 || (reinterpret_cast<uintptr_t>(workspace)&15))return -1;
+    const uint64_t width=uint64_t(m.input_columns)*sizeof(float);
+    // Preserve the original allocation-derived GEMM shape, including the
+    // mandatory minimum for exceptionally wide rows. Larger scratch only
+    // changes how many independent original subtiles can be in flight.
+    const uint64_t original=std::max(uint64_t(8)<<20,uint64_t(m.input_columns)*8+36);
+    const int tile=int(std::min(uint64_t(std::min(m.rows,65535)),original/width));
+    if(tile<1)return -1;
+    const int parallel=int(std::min(uint64_t(workers),std::min(
+        bytes/(uint64_t(tile)*width),uint64_t(65535/tile))));
+    if(parallel<2 || m.rows<=tile)return -2;
+    for(int i=0;i<parallel;++i)
+        if(!handles[i] || !streams[i] || !done[i] || streams[i]==stream)return -1;
+    cudaStreamCaptureStatus capture=cudaStreamCaptureStatusNone;
+    auto error=cudaStreamIsCapturing(stream,&capture);
+    if(error)return int(error);
+    if(capture!=cudaStreamCaptureStatusNone)return -2;
+    const auto fail=[&](int status) {
+        // An allocation error may occur after another worker has launched.
+        // Finish all users before the caller retries or destroys its tensors.
+        cudaError_t synchronization=cudaSuccess;
+        for(int i=0;i<parallel;++i) {
+            const auto error=cudaStreamSynchronize(streams[i]);
+            if(synchronization==cudaSuccess && error!=cudaSuccess)synchronization=error;
+        }
+        return synchronization==cudaSuccess?status:int(synchronization);
+    };
+    const float alpha=1,beta=0;
+    auto* decoded=static_cast<float*>(workspace);
+    const int wave=tile*parallel;
+    for(int64_t first=0;first<m.rows;first+=wave) {
+        const int count=std::min(wave,int(m.rows-first));
+        tq_decode_float_tile<<<dim3((uint64_t(m.input_columns)+2047)/2048,count),128,0,stream>>>(
+            m,int(first),decoded);
+        error=cudaGetLastError();if(error)return fail(int(error));
+        error=cudaEventRecord(ready,stream);if(error)return fail(int(error));
+        const int active=(count+tile-1)/tile;
+        for(int worker=0;worker<active;++worker) {
+            const int offset=worker*tile,rows=std::min(tile,count-offset);
+            error=cudaStreamWaitEvent(streams[worker],ready,0);if(error)return fail(int(error));
+            const auto status=cublasGemmEx(static_cast<cublasHandle_t>(handles[worker]),
+                CUBLAS_OP_T,CUBLAS_OP_N,rows,tokens,m.input_columns,&alpha,
+                decoded+std::size_t(offset)*m.input_columns,CUDA_R_32F,m.input_columns,
+                x,CUDA_R_32F,m.input_columns,&beta,y+first+offset,CUDA_R_32F,m.rows,
+                CUBLAS_COMPUTE_32F_PEDANTIC,CUBLAS_GEMM_DEFAULT);
+            if(status)return fail(1000+status);
+            if(m.bias) {
+                tq_prefill_float_epilogue<2><<<(uint64_t(rows)*tokens+255)/256,256,0,streams[worker]>>>(
+                    y+first+offset,m.bias,y,int(first)+offset,rows,m.rows,tokens,m.rows);
+                error=cudaGetLastError();if(error)return fail(int(error));
+            }
+            error=cudaEventRecord(done[worker],streams[worker]);if(error)return fail(int(error));
+        }
+        for(int worker=0;worker<active;++worker) {
+            error=cudaStreamWaitEvent(stream,done[worker],0);if(error)return fail(int(error));
+        }
+    }
+    return int(cudaGetLastError());
+}

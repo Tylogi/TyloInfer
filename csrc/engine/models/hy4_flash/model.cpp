@@ -1606,7 +1606,12 @@ public:
                     std::size_t workspace = 0;
                     for (auto i = first; i < end; ++i)
                         workspace = std::max(workspace, batch[i]->prefill_workspace_bytes(width).contiguous_scratch);
-                    co_yield GraphRequest{GraphPhase::admit, nullptr, {{model_.device, workspace}}};
+                    {
+                        // Avoid GCC 11/12 coroutine lowering of an initializer list using this.
+                        GraphRequest admission{GraphPhase::admit};
+                        admission.growth.emplace_back(model_.device, workspace);
+                        co_yield std::move(admission);
+                    }
                     auto fallback_offset = offset;
                     for (auto i = first; i < end; ++i) {
                         auto& request = row(batch[i]).request;
@@ -1626,7 +1631,11 @@ public:
                     std::size_t workspace = 0;
                     for (auto i = first; i < end; ++i)
                         workspace = engine::prefill_budget_add(workspace, batch[i]->prefill_workspace_bytes(width).contiguous_scratch);
-                    co_yield GraphRequest{GraphPhase::admit, nullptr, {{model_.device, workspace}}};
+                    {
+                        GraphRequest admission{GraphPhase::admit};
+                        admission.growth.emplace_back(model_.device, workspace);
+                        co_yield std::move(admission);
+                    }
                     std::vector<Lane> lanes;
                     auto states = active(group);
                     for (auto* request : states) {

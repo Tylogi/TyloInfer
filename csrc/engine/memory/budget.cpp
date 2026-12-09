@@ -148,6 +148,10 @@ void Budget::reclaim_kv(Device device, std::size_t bytes) {
 }
 
 void Budget::reserve_kv(Device device, std::size_t bytes, bool prefill) {
+    require_device(device);
+    // No residency changes are needed when the current allocation fits.
+    // Reclaim and borrowing paths still recheck after changing ownership.
+    if (!prefill && memory(device).allocatable >= bytes) return;
     // The driver's residency budget can move between reclaim and admission.
     // Both attempts occur before the caller allocates.
     std::size_t available = 0;

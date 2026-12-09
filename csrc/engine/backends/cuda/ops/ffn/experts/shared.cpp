@@ -51,8 +51,10 @@ DenseTensor MoeSharedExpert::scale_output(const Projector& project, const DenseT
         const DenseTensor& output, int64_t rows) const {
     const auto fused = ::tyloi::cuda::options::shared_gate_fused();
     const auto* weight = scalar_gate.representation<DenseTensor>();
-    if ((!fused || *fused) && weight && !weight->is_encoded())
+    if ((!fused || *fused) && weight && !weight->is_encoded()) {
+        if(numeric_scale) if(auto result=numeric_scale(source,*weight,output);result.defined())return result;
         if (auto result = try_shared_gate_multiply_cuda(source, *weight, output)) return std::move(*result);
+    }
     auto scale = preserve_rows(source, rows, [&](const DenseTensor& part) {
         if (part.size(0) <= 6) return gate(project, part);
         return ::tyloi::cuda::sigmoid(project.run(scalar_gate, part));

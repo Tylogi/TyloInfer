@@ -1,0 +1,97 @@
+// Local graph-shell contract: synthetic identity embeddings/head, no transformer
+// blocks or checkpoint/model loader. Exercises the actual production batch owner.
+#include "execution_fixture.h"
+#include "engine/models/qwen4/cuda.h"
+#include "engine/models/qwen4_exp/cuda.h"
+#include "engine/ops/residual.h"
+#include "engine/backends/cuda/native/memory.h"
+#include "engine/backends/cuda/native/context.h"
+#include <nlohmann/json.hpp>
+#include <iostream>
+#include <cmath>
+using namespace tyloi;
+namespace tb=tyloi::cuda;
+std::string phase;
+void require(bool ok,const char* message){if(!ok)throw std::runtime_error(message);}
+template<class Model,class State,class Graph> void contract(const char* name,TestExecution& ex){
+ phase=std::string(name)+":initialize";Model model;model.device=ex.device;model.activation_type=kFloat32;model.config={};
+ model.config.maximum=8192;model.config.hidden=32;model.config.vocab=32;
+ model.metadata.hidden_size=32;model.metadata.vocab_size=32;model.metadata.hc_mult=1;
+ std::vector<float> eye(1024);for(int i=0;i<32;++i)eye[i*32+i]=1.f;
+ model.embed=tb::tensor(eye).reshape({32,32}).to(kCUDA);model.lm_head=model.embed;
+ ops::ResidualWeights rw{tb::ones({32},TensorOptions().device(ex.device).dtype(kFloat32)),{},{},{}};
+ model.final_mixer=std::make_unique<ops::Residual>(rw,ops::ResidualConfig{32,1,1e-6,true,ex.device});
+ State first(model),replacement(model),second(model);first.batch=replacement.batch=second.batch=1;
+ auto seed=[&](State& s,int p){s.cache_pos=p;s.positions=tb::arange(p,TensorOptions().device(ex.device).dtype(kInt64));s.speculative_start=-1;};
+ seed(first,1);seed(replacement,1);seed(second,1);
+ Graph graph(model);int checks=0,rebuilds=0,reuses=0;std::vector<std::int64_t> last_expected;
+ std::vector<Tensor> retained;std::vector<std::vector<std::int64_t>> retained_ids;
+ auto handle=[&](const GraphRequest& g){ex.budget.reserve_graph(g.growth,g.measured,g.pinned_growth);if(g.prepared)*g.prepared=true;};
+ auto plan=[&](const std::vector<State*>& rows,bool greedy,int width){
+  auto seq=graph.plan(rows,greedy,width?std::vector<int64_t>(rows.size(),width):std::vector<int64_t>{});
+  std::optional<typename Graph::Plan> value;
+  while(auto step=seq.next()){if(step.graph)handle(*step.graph);if(step.value)value=std::move(step.value);}
+  require(value.has_value(),"missing synthetic graph plan");return std::move(*value);
+ };
+ auto execute=[&](std::vector<State*> rows,bool greedy,int width,int epoch,bool expected_rebuild,int64_t* fixed_cpu=nullptr,int64_t* fixed_pin=nullptr){
+  phase=std::string(name)+":plan epoch="+std::to_string(epoch);auto p=plan(rows,greedy,width);require(p.rebuild==expected_rebuild,"unexpected variant reuse/rebuild");
+  p.rebuild?++rebuilds:++reuses;ex.budget.reserve_graph(p.growth,false,p.pinned_growth);
+  const int tokens=width?width:1;std::vector<int64_t> ids(rows.size()*tokens);
+  for(size_t i=0;i<ids.size();++i)ids[i]=(epoch*7+i*3)%32;
+  Tensor input=tb::tensor(ids,TensorOptions().device(kCPU).dtype(kInt64)).reshape({int64_t(rows.size()),tokens});
+  phase=std::string(name)+":run epoch="+std::to_string(epoch);auto seq=graph.run(rows,input,greedy,p,false);std::optional<typename Graph::Output> out;bool fixed=false;
+  while(auto step=seq.next()){
+   if(step.graph){phase=std::string(name)+":run epoch="+std::to_string(epoch)+" phase="+std::to_string(int(step.graph->phase));if(!fixed && step.graph->phase==GraphPhase::admit){fixed=true;if(fixed_cpu){*fixed_cpu=0;for(auto [d,n]:step.graph->growth)if(d.is_cpu())*fixed_cpu+=n;}if(fixed_pin){*fixed_pin=0;for(auto [d,n]:step.graph->pinned_growth)*fixed_pin+=n;}}handle(*step.graph);}
+   if(step.value)out=std::move(step.value);
+  }
+  require(out.has_value(),"missing batch output");auto& v=out->logits;
+  if(greedy && !width){require(v.device().is_cpu() && v.scalar_type()==kInt64,"greedy output is not host int64");require(ops::read_integers(v)==ids,"stale batch host token");last_expected=ids;}
+  else {
+   require(v.device().is_cuda() && v.scalar_type()==kFloat32,"logits/verification inherited greedy packet");
+   require(v.numel()==int64_t(ids.size()*32),"logits shape");DenseTensor host=v.dense().cpu().contiguous();
+   for(size_t row=0;row<ids.size();++row){int best=0;for(int col=0;col<32;++col){float x=host.data_ptr<float>()[row*32+col];require(std::isfinite(x),"nonfinite graph logits");if(x>host.data_ptr<float>()[row*32+best])best=col;}require(best==ids[row],"logits/verification argmax");}
+  }
+  ++checks;return v;
+ };
+ int64_t logits_cpu=0,logits_pin=0,greedy_cpu=0,greedy_pin=0;
+ execute({&first},false,0,1,true,&logits_cpu,&logits_pin);graph.clear();
+ auto surviving=execute({&first},true,0,2,true,&greedy_cpu,&greedy_pin);
+ require(greedy_cpu-logits_cpu==8 && greedy_pin-logits_pin==8,"greedy pinned admission is not 8 bytes per row");
+ execute({&first},true,0,3,false);
+ execute({&first},false,0,4,true);
+ execute({&first},true,1,5,true);
+ execute({&first},true,0,6,false);
+ execute({&first},false,0,7,false);
+ execute({&first},true,1,8,false);
+ // Wider verification must preserve device logits and its own captured program.
+ execute({&first},true,2,9,true);first.speculative_start=-1;
+ execute({&first},true,0,10,false);retained.push_back(surviving);retained_ids.push_back(last_expected);
+ // Crossing capacity clears variants; old owning host views remain readable.
+ seed(first,256);execute({&first},true,0,11,true);
+ require(ops::read_integers(retained.back())==retained_ids.back(),"capacity replacement freed prior output");
+ surviving=execute({&replacement},true,0,12,true);auto replaced_expected=last_expected;
+ execute({&first,&second},true,0,13,true);
+ require(ops::read_integers(surviving)==replaced_expected,"request replacement freed prior output");
+ execute({&first,&second},false,0,14,true);
+ execute({&first,&second},true,0,15,false);
+ // Invalid input is rejected without a published result or position advance.
+ auto p=plan({&first,&second},true,0);auto before=first.cache_pos;bool rejected=false;
+ std::vector<State*> invalid_rows{&first,&second};Tensor bad_input=tb::zeros({2,1},TensorOptions().device(kCPU).dtype(kFloat32));
+ try{auto seq=graph.run(invalid_rows,bad_input,true,p,false);while(auto s=seq.next())if(s.graph)handle(*s.graph);}catch(const std::invalid_argument&){rejected=true;}
+ require(rejected && first.cache_pos==before,"invalid input changed state or produced success");
+ // Cancel coroutine during admission, then clear and retry using a new plan.
+ graph.clear();auto cancelled=plan({&first},true,0);
+ {std::vector<State*> cancel_rows{&first};Tensor input=tb::tensor(std::vector<int64_t>{17}).reshape({1,1});auto seq=graph.run(cancel_rows,input,true,cancelled,false);auto step=seq.next();require(step.graph.has_value(),"cancel point absent");}
+ graph.clear();execute({&first},true,0,16,true);
+ auto tail=execute({&first},true,0,17,false);auto tail_ids=last_expected;
+ graph.release(first);require(ops::read_integers(tail)==tail_ids,"release invalidated returned packet");
+ graph.clear();require(ops::read_integers(tail)==tail_ids,"clear invalidated returned packet");
+ for(size_t i=0;i<retained.size();++i)require(ops::read_integers(retained[i])==retained_ids[i],"old retained packet mutated");
+ std::cout<<nlohmann::json{{"suite","production_batch_graph_shell"},{"model",name},{"checks",checks},{"rebuilds",rebuilds},{"reuses",reuses},{"captures",graph.captures()},{"replays",graph.replays()},{"greedy_extra_cpu_bytes",greedy_cpu-logits_cpu},{"greedy_extra_pinned_bytes",greedy_pin-logits_pin},{"capacity_replacement",true},{"request_replacement",true},{"invalid_input_rejected",rejected},{"cancel_admission_retry",true},{"status","PASS"},{"model_requests",0}}.dump()<<std::endl;
+}
+int main()try{
+ const MfqCudaGuard guard(0);TestExecution ex;tb::default_context(0)->set_memory_limit(28ULL<<30);
+ contract<models::qwen4::Model,models::qwen4::State,models::qwen4::Qwen4BatchDecodeGraph>("qwen4",ex);
+ contract<models::qwen4_exp::Model,models::qwen4_exp::State,models::qwen4_exp::Qwen4BatchDecodeGraph>("qwen4_exp",ex);
+ return 0;
+}catch(const std::exception& e){std::cerr<<phase<<": "<<e.what()<<'\n';return 1;}

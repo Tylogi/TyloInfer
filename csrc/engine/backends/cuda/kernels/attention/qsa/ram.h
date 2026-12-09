@@ -7,7 +7,10 @@ int tq_publish_indexer_request(const float* query,const std::int64_t* positions,
     int queries,float* mapped_query,std::int64_t* mapped_positions,std::uint32_t* ready,cudaStream_t stream);
 int tq_import_indexer_selection(const SelectedBlock* mapped,SelectedBlock* output,int count,cudaStream_t stream);
 
-inline constexpr int ram_cache_ways=8;
+// Sixteen ways retain cross-layer working sets without conflict thrashing.
+// Set counts are derived from the existing byte budget; payload size and
+// opaque KV encodings are unchanged.
+inline constexpr int ram_cache_ways=16;
 // A live append may change on every graph replay. Stage it for this window
 // without retaining a persistent copy under an immutable block generation.
 inline constexpr std::uint64_t ram_uncached_generation=~std::uint64_t(0);
@@ -49,6 +52,7 @@ struct RamStageCache {
     std::size_t payload_bytes=0,slot_bytes=0;
     int sets=0;
     std::uint64_t owner=0;
+
 };
 // Resolve selected records from an already uploaded layer; copy descriptors
 // only. Payloads remain shared across all prefill query windows.
@@ -58,6 +62,19 @@ int tq_reset_ram_stage_cache(const RamStageCache& cache,cudaStream_t stream);
 int tq_publish_ram_stage_cache(RamStageCache* target, RamStageCache cache, cudaStream_t stream);
 
 // Serialized publication follows prior attention reads on the same stream.
+// Copy small host publication records into kernel parameters. The input arrays
+// are consumed before return and need no mapped-memory lifetime on the GPU.
+inline constexpr int ram_inline_publication_capacity = 32;
+struct RamPublication {
+    RamBlockView* destination;
+    TqBlockView* live;
+    RamBlockView image;
+};
+int tq_publish_ram_batch(const RamPublication* updates,int count,cudaStream_t stream);
+int tq_publish_ram_sources_inline(RamBlockView* sources,int capacity,
+    const std::int32_t* host_ids,const RamBlockView* host_images,int count,
+    cudaStream_t stream,TqBlockView* live=nullptr);
+
 int tq_publish_ram_sources(RamBlockView* sources,int capacity,
     const std::int32_t* ids,const RamBlockView* images,int count,cudaStream_t stream,TqBlockView* live=nullptr);
 
@@ -140,6 +157,17 @@ int tq_stage_ram_selected_cached(const RamBlockView* sources,int capacity,
     void* arena,std::size_t arena_bytes,std::size_t slot_bytes,
     const RamStageCache& envelope,std::uint64_t* copied_bytes,
     std::uint64_t* hit_blocks,cudaStream_t stream,const RamStageCache* device_cache);
+
+// Unique singleton selections with one opaque image per cache slot. A per-layer
+// directory is only a hint: every hit validates owner, ID and generation. The
+// shared descriptor may be empty before the optional cache is activated. This
+// cache must not be shared with the variable-slot set-associative path.
+// directory has capacity entries, initialized to -1; locks[0] is the clock hand.
+int tq_stage_ram_selected_fixed(const RamBlockView* sources,int capacity,
+    const SelectedBlock* selected,int count,TqBlockView* selected_views,
+    void* arena,std::size_t arena_bytes,std::size_t slot_bytes,
+    const RamStageCache* device_cache,std::int32_t* directory,
+    std::uint64_t* copied_bytes,std::uint64_t* hit_blocks,cudaStream_t stream);
 
 enum class RamStageStep {Available,Hydrated};
 // Available copies resident images and packed cache hits, leaving null views

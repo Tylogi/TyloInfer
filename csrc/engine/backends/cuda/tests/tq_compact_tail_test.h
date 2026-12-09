@@ -146,8 +146,10 @@ inline void verify_column_scale_alignment() {
                     // BF16/F32 multi-token kernels have their own reduction
                     // mapping; their existing numerical tests remain in place.
                     if (tile > 1 && dtype != kFloat16) continue;
-                    const bool compact = dtype == kFloat16 && tile == 1;
-                    const int vector = dtype != kFloat16 || tile == 1 ? 16 : tile == 2 ? 8 : 4;
+                    // Every F16 Down tile now retains the singleton V16
+                    // reduction, including its separate compact V4 tail.
+                    const bool compact = dtype == kFloat16;
+                    constexpr int vector = 16;
                     auto indexed_expected = cuda::empty({samples, outputs}, host.dtype(kFloat32));
                     for (int sample = 0; sample < samples; ++sample) for (int row = 0; row < outputs; ++row)
                         indexed_expected.data_ptr<float>()[((sample + 1) % samples) * outputs + row] = reference(
@@ -232,11 +234,10 @@ inline void verify_factored_fp16_edges() {
         const auto table = cuda::from_blob(views.data(), {std::int64_t(sizeof(views))}, host.dtype(kUInt8)).to(device);
         for (const int tile : {0, 1, 2, 3, 4}) {
             const bool resident = tile == 0;
-            const int vector = tile <= 1 ? 16 : tile == 2 ? 8 : 4;
             auto expected = cuda::empty({samples, outputs}, host.dtype(kFloat32));
             for (int sample = 0; sample < samples; ++sample) for (int row = 0; row < outputs; ++row)
                 expected.data_ptr<float>()[sample * outputs + row] = reference(fixture, book, row,
-                    rounded.data_ptr<float>() + sample * columns, columns, true, tile <= 1, vector);
+                    rounded.data_ptr<float>() + sample * columns, columns, true, true, 16);
             expected = expected.to(kFloat16);
             auto output = cuda::empty({samples, outputs}, source.options());
             if (resident) {
@@ -355,7 +356,7 @@ inline void verify_indexed_down_jobs() {
                     for (int row = 0; row < outputs; ++row) {
                         const float value = reference(fixture, book, row,
                             rounded.data_ptr<float>() + offsets[sample], columns, true,
-                            tile == 1, tile == 1 ? 16 : tile == 2 ? 8 : 4);
+                            true, 16);
                         expected[job.output_offsets[t] + row] = ggml_fp32_to_fp16(add(value, bias[row]));
                     }
                 }
@@ -392,7 +393,7 @@ inline void verify_indexed_down_jobs() {
         for (const int scale_mode : {0, 4, 6, 10}) run(columns, scale_mode, 0);
     for (const int columns : {3, 17, 129, 513, 639})
         for (const int mode : {1, 2, 3}) run(columns, 0, mode);
-    std::cout << "TQ indexed Down: bits1..8, M1 compact/M2 V8/M3..4 V4, column/group scales, "
+    std::cout << "TQ indexed Down: bits1..8, M1..4 singleton V16/compact-tail, column/group scales, "
         << "unaligned rows, partial/empty jobs, guards, padded nonfinite " << cases << " cases PASS\n";
 }
 } // namespace tq_tail_detail

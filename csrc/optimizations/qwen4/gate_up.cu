@@ -1,3 +1,4 @@
+#include "dependent.cuh"
 #include "gate_up.h"
 #include "engine/weights/encoding/gguf_quant.h"
 #include "ggml-cuda/common.cuh"
@@ -8,6 +9,7 @@
 #include "engine/backends/cuda/kernels/kernel_dispatch_trace.h"
 #include <climits>
 #include <stdexcept>
+#include <type_traits>
 
 namespace tyloi::optimizations::qwen4 {
 namespace {
@@ -16,7 +18,13 @@ __global__ void paired_gate_up(const std::uint64_t* gate,const std::uint64_t* up
         std::uint64_t gate_stride,std::uint64_t up_stride,int experts,int rows,int columns,
         const std::int64_t* ids,const cuda::RouteGroup* groups,int routes,const block_q8_1* input,
         float* gate_output,float* up_output,block_q8_1* hidden) {
-    using F=tyloi::cuda::gguf::PreparedDot<Format>;
+    cuda::dependent_wait();
+    cuda::dependent_release();
+    // IQ4_XS keeps its original nonlinear codes and integer scale product.
+    // Only activation loads are shared; the reference FP32 addition tree and
+    // FP16 SwiGLU boundaries remain identical to the separate projections.
+    using F=std::conditional_t<Format==GGML_TYPE_IQ4_XS,
+        tyloi::cuda::gguf::M1PreparedDot<Format>,tyloi::cuda::gguf::PreparedDot<Format>>;
     constexpr int Lanes=Fused?16:32,Parts=32/Lanes,Tile=Fused?32:8;
     const int tid=int(threadIdx.x),lane=tid%Lanes,row=int(blockIdx.x)*Tile+tid/Lanes;
     const int group_index=int(blockIdx.y);
@@ -94,11 +102,12 @@ bool gate_up_cuda(ggml_type type,const std::uint64_t* gate,const std::uint64_t* 
         std::uint64_t gate_stride,std::uint64_t up_stride,int experts,int rows,int columns,
         const std::int64_t* ids,const cuda::RouteGroup* groups,int tokens,int routes,const void* input,
         float* gate_output,float* up_output,void* hidden,cudaStream_t stream) {
-    if((type!=GGML_TYPE_Q4_K && type!=GGML_TYPE_Q5_K) || tokens<1 ||
+    if((type!=GGML_TYPE_Q4_K && type!=GGML_TYPE_Q5_K && type!=GGML_TYPE_IQ4_XS) || tokens<1 ||
         (tokens>1 && !groups) || experts<1 || rows<1 || columns<256 || columns%256 ||
         routes<1 || routes>65535/tokens || (hidden && rows%32) ||
         !gate || !up || !ids || !input || (!hidden && (!gate_output || !up_output)))return false;
-    const auto bytes=std::uint64_t(columns/256)*(type==GGML_TYPE_Q4_K?sizeof(block_q4_K):sizeof(block_q5_K));
+    const auto bytes=std::uint64_t(columns/256)*(type==GGML_TYPE_Q4_K?sizeof(block_q4_K):
+        type==GGML_TYPE_Q5_K?sizeof(block_q5_K):sizeof(block_iq4_xs));
     if(gate_stride<bytes || up_stride<bytes)return false;
     const auto launch=[&]<int Format,int Capacity,bool Fused>() {
         constexpr int Lanes=Fused?16:32,Tile=Fused?32:8;
@@ -108,7 +117,7 @@ bool gate_up_cuda(ggml_type type,const std::uint64_t* gate,const std::uint64_t* 
         const auto status=cudaFuncGetAttributes(&attributes,kernel);
         if(status!=cudaSuccess)throw std::runtime_error(cudaGetErrorString(status));
         if(shared>std::size_t(attributes.maxDynamicSharedSizeBytes) || Tile*Lanes>attributes.maxThreadsPerBlock)return false;
-        kernel<<<dim3(unsigned((rows-1)/Tile+1),unsigned(tokens*routes)),Tile*Lanes,shared,stream>>>(
+        launch_dependent(kernel,dim3(unsigned((rows-1)/Tile+1),unsigned(tokens*routes)),Tile*Lanes,shared,stream,
             gate,up,gate_stride,up_stride,experts,rows,columns,ids,groups,routes,
             static_cast<const block_q8_1*>(input),gate_output,up_output,static_cast<block_q8_1*>(hidden));
         if(tyloi::cuda::dispatch_trace::enabled())tyloi::cuda::dispatch_trace::record(stream,
@@ -125,9 +134,12 @@ bool gate_up_cuda(ggml_type type,const std::uint64_t* gate,const std::uint64_t* 
     if(type==GGML_TYPE_Q4_K) {
         if(hidden)return extent.template operator()<GGML_TYPE_Q4_K,true>();
         return extent.template operator()<GGML_TYPE_Q4_K,false>();
-    } else {
+    } else if(type==GGML_TYPE_Q5_K) {
         if(hidden)return extent.template operator()<GGML_TYPE_Q5_K,true>();
         return extent.template operator()<GGML_TYPE_Q5_K,false>();
+    } else {
+        if(hidden)return extent.template operator()<GGML_TYPE_IQ4_XS,true>();
+        return extent.template operator()<GGML_TYPE_IQ4_XS,false>();
     }
 }
 }

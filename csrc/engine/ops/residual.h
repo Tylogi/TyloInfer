@@ -22,6 +22,17 @@ struct ResidualConfig {
     bool native_hyper = false;
     double norm_weight_offset = 0;
     ResidualPrepare prepare = nullptr;
+    // Zero retains unrestricted callback admission. A package can reject wide
+    // inputs before the backend constructs temporary public Tensor handles.
+    std::int64_t prepare_max_tokens = 0;
+    // Optional numerical projection; an empty result retains the backend path.
+    Tensor (*projection)(const Tensor&, const Tensor&) = nullptr;
+    // Model-selected reuse of an immutable wide normalized input. Core owns
+    // the temporary packet and its existing stream lifetime rules.
+    bool reuse_projection_input = false;
+    // Optional model policy evaluated against immutable weights before they
+    // move into the backend. A decline preserves the original packet lifetime.
+    bool (*reuse_projection_input_if)(const ResidualWeights&) = nullptr;
 };
 /** Identify the numerical stage in graph profiling. */
 enum class ResidualRole { none, attention, ffn, final };

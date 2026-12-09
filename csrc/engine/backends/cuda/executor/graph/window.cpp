@@ -1,3 +1,4 @@
+#include "engine/backends/cuda/executor/graph/bindings.h"
 #include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/generation/sequence.h"
@@ -240,6 +241,11 @@ void DecodeWindow::mark(int layer,const char* phase) {
     profile_layer_=layer;
     if (capture_) capture_->mark_cpu(layer, phase);
     if(!layer_profile_)return;
+    // Four boundaries isolate the row/PLE interval without instrumenting every
+    // small kernel. Diagnostic only; ordinary captures add no timestamps.
+    if(const auto* scope=tyloi::cuda::env_lookup("TYLOINFER_TRACE_LAYER_TIMINGS");scope && std::strcmp(scope,"5")==0 &&
+        std::strcmp(phase,"ple_begin")!=0 && std::strcmp(phase,"ple_end")!=0 &&
+        std::strcmp(phase,"window_begin")!=0 && std::strcmp(phase,"window_end")!=0)return;
     if(const auto* scope=tyloi::cuda::env_lookup("TYLOINFER_TRACE_LAYER_TIMINGS");scope && std::strcmp(scope,"4")==0 &&
         std::strncmp(phase,"qsa_cache_",10)!=0 && std::strcmp(phase,"window_begin")!=0 && std::strcmp(phase,"window_end")!=0)return;
     // Scope 2 keeps the MFE phase boundaries. Timing every small operation
@@ -502,6 +508,11 @@ struct DecodeWindow::Sampling {
     }
 };
 struct DecodeWindow::Ownership final : FailedContextOwner {
+    static std::uint64_t next_generation() {
+        static std::atomic<std::uint64_t> next{1};
+        return next.fetch_add(1, std::memory_order_relaxed);
+    }
+    const std::uint64_t generation = next_generation();
     explicit Ownership(cudaStream_t native) {
         const auto current = current_stream();
         stream = current.stream() == native ? current : StreamHandle(current.device_index(), native);
@@ -546,6 +557,7 @@ struct DecodeWindow::Ownership final : FailedContextOwner {
     std::shared_ptr<Context> context;
     std::vector<Tensor> owners;
     std::vector<decode_graph_detail::Layout> layouts;
+    std::optional<DenseGraphBindings> dense_bindings;
     bool has_snapshot = false;
     std::shared_ptr<StreamPool> pool;
     std::vector<std::shared_ptr<StreamPool>> branch_pools;
@@ -928,26 +940,31 @@ void DecodeWindow::set_compact_sampling(bool enabled,const char* role,int rows) 
     std::cerr<<"runtime_mtp_compact_control role="<<role<<" rows="<<rows<<" enabled="<<int(enabled)<<'\n';
     state.previous=int(enabled);
 }
+void DecodeWindow::publish_readout(const Tensor& value, const Tensor& host) {
+    const auto& packets = value.dense();
+    if (!packets.is_cuda() || packets.scalar_type() != kInt64 || !packets.is_contiguous() ||
+        !host.is_cpu() || host.scalar_type() != kInt64 || !host.dense().is_pinned() ||
+        !host.dense().is_contiguous() || packets.sizes() != host.dense().sizes())
+        throw std::invalid_argument("invalid graph readout packet");
+    auto* destination = host.dense().data_ptr<int64_t>();
+    void* mapped = nullptr;
+    if (cudaHostGetDevicePointer(&mapped, destination, 0) == cudaSuccess && mapped) {
+        sample_publish_packets_cuda(packets,static_cast<int64_t*>(mapped));
+        return;
+    }
+    (void)cudaGetLastError();
+    TYLOINFER_NATIVE_CUDA_CHECK(cudaMemcpyAsync(destination,packets.data_ptr(),packets.nbytes(),
+        cudaMemcpyDeviceToHost,stream_));
+}
 Tensor DecodeWindow::sample(const Tensor& logits,const Tensor& greedy_host,const Tensor& compact_host,int rows) {
     auto flat=logits.dense().reshape({rows,-1}).contiguous();
-    const auto publish = [&](const DenseTensor& packets,const Tensor& host) {
-        auto* destination = host.dense().data_ptr<int64_t>();
-        void* mapped = nullptr;
-        if (cudaHostGetDevicePointer(&mapped, destination, 0) == cudaSuccess && mapped) {
-            sample_publish_packets_cuda(packets,static_cast<int64_t*>(mapped));
-            return;
-        }
-        (void)cudaGetLastError();
-        TYLOINFER_NATIVE_CUDA_CHECK(cudaMemcpyAsync(destination,packets.data_ptr(),packets.nbytes(),
-            cudaMemcpyDeviceToHost,stream_));
-    };
     if((rows>1 || sampling_) && logits.size(-1)>=64) {
         if(!sampling_)throw std::logic_error("compact sampling was not configured");
         auto compact=sample_top_k_compact_if_cuda(flat,64,sampling_->control.dense().data_ptr<int32_t>());
-        publish(compact,compact_host);
+        publish_readout(compact,compact_host);
     }
     auto greedy=sample_greedy_cuda(flat);
-    publish(greedy,greedy_host);
+    publish_readout(greedy,greedy_host);
     return Tensor{std::move(greedy)};
 }
 Tensor DecodeWindow::buffer(const std::vector<int64_t>& shape,const TensorOptions& options,bool zero) {
@@ -1066,21 +1083,39 @@ void DecodeWindow::retain(std::span<const DenseTensor* const> dense, std::span<c
     std::vector<decode_graph_detail::Layout> layouts;
     layouts.reserve(retained.size());
     for(const auto& tensor:retained)layouts.push_back(decode_graph_detail::snapshot_layout(tensor));
+    ownership_->dense_bindings = DenseGraphBindings::capture(retained);
     ownership_->owners = std::move(retained);
     ownership_->layouts = std::move(layouts);
     ownership_->has_snapshot = true;
+}
+std::uint64_t DecodeWindow::binding_generation() const noexcept {
+    return ownership_ ? ownership_->generation : 0;
 }
 bool DecodeWindow::matches(std::span<const Tensor> owners) const {
     return matches({}, owners);
 }
 bool DecodeWindow::matches(std::span<const DenseTensor* const> dense, std::span<const Tensor> owners) const {
     if(!ownership_ || !ownership_->has_snapshot)return false;
-    const auto scratch=Executor::current().storage();
     const auto& layouts=ownership_->layouts;
     const bool trace = env_flag("TYLOINFER_TRACE_NATIVE_CUDA_GRAPH", false);
-    if(dense.size()+owners.size()+scratch.size()!=layouts.size()) {
-        if (trace) std::fprintf(stderr, "runtime_graph_storage_miss kind=count dense=%zu owners=%zu scratch=%zu expected=%zu\n",
-            dense.size(), owners.size(), scratch.size(), layouts.size());
+    if (const auto& bindings = ownership_->dense_bindings) {
+        std::size_t index = 0;
+        bool equal = true;
+        for (const auto* tensor : dense) {
+            if (!bindings->matches(index++, *tensor)) { equal = false; break; }
+        }
+        if (equal) for (const auto& tensor : owners) {
+            if (!bindings->matches(index++, tensor)) { equal = false; break; }
+        }
+        if (equal) Executor::current().visit_storage([&](const DenseTensor& tensor) {
+            if (equal && !bindings->matches(index++, tensor)) equal = false;
+        });
+        if (equal && index == bindings->size()) return true;
+        if (!trace) return false;
+    }
+    if(dense.size()+owners.size()>layouts.size()) {
+        if (trace) std::fprintf(stderr, "runtime_graph_storage_miss kind=count dense=%zu owners=%zu expected=%zu\n",
+            dense.size(), owners.size(), layouts.size());
         return false;
     }
     auto layout=layouts.begin();
@@ -1106,12 +1141,20 @@ bool DecodeWindow::matches(std::span<const DenseTensor* const> dense, std::span<
             }
             return false;
         }
-    for (const auto& tensor : scratch)
-        if (!decode_graph_detail::same_layout(*layout++, tensor)) {
-            if (trace) std::fprintf(stderr, "runtime_graph_storage_miss kind=scratch index=%zu\n", std::size_t(layout-layouts.begin()-1));
-            return false;
-        }
-    return true;
+    bool scratch_matches = true;
+    std::size_t scratch_count = 0;
+    Executor::current().visit_storage([&](const DenseTensor& tensor) {
+        ++scratch_count;
+        if (!scratch_matches) return;
+        if (layout == layouts.end() || !decode_graph_detail::same_layout(*layout, tensor)) {
+            if (trace) std::fprintf(stderr, "runtime_graph_storage_miss kind=scratch index=%zu\n", std::size_t(layout-layouts.begin()));
+            scratch_matches = false;
+        } else ++layout;
+    });
+    if (trace && dense.size()+owners.size()+scratch_count!=layouts.size())
+        std::fprintf(stderr, "runtime_graph_storage_miss kind=count dense=%zu owners=%zu scratch=%zu expected=%zu\n",
+            dense.size(), owners.size(), scratch_count, layouts.size());
+    return scratch_matches && layout == layouts.end();
 }
 void DecodeWindow::prepare_pool() {
     if(pool_)return;

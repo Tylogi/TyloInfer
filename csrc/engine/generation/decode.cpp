@@ -235,7 +235,7 @@ std::optional<models::Decoded> run_decode(StepSequence<models::Decoded> job,
             throw std::logic_error("decode job ended without a result");
         const auto finishing = trace.start();
         if (result) {
-            executor.submit(state.storage());
+            if (executor.requires_state_on_submit()) executor.submit(state.storage());
             const std::array<Tensor, 5> outputs{result->hidden, result->raw, result->logits, result->compact, result->ids};
             executor.submit(outputs);
         }

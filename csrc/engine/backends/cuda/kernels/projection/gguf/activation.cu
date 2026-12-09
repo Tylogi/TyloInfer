@@ -17,6 +17,7 @@
 namespace tyloi::cuda::gguf {
 namespace {
 #include "prefill/rms.cuh"
+#include "prefill/gdn.cuh"
 
 struct RmsPrefillLimits {int processors=0,dynamic256=0,dynamic1024=0;};
 const RmsPrefillLimits& rms_prefill_limits(int device) {
@@ -525,6 +526,13 @@ void pack_rms_prefill(const void* input,ggml_type type,const float* weight,int64
     else throw std::invalid_argument("Fused prefill RMS input must be F32, F16 or BF16");
     const auto error=cudaGetLastError();if(error!=cudaSuccess)throw std::runtime_error(cudaGetErrorString(error));
 }
+void pack_gdn_prefill(const float* input,const float* gate,const float* norm,
+        int64_t tokens,int64_t gate_stride,double eps,bool silu,float* normalized,
+        void* packed,int32_t* exponents,cudaStream_t stream) {
+    gdn_prefill_input_kernel<<<unsigned(tokens),256,0,stream>>>(input,gate,norm,
+        tokens,gate_stride,eps,silu,normalized,static_cast<half*>(packed),exponents);
+}
+
 void pack_rms_gated_prefill(const float* input,const float* gate,const float* norm,
         int64_t batch,int64_t heads,int64_t tokens,int64_t width,int64_t gb,int64_t gt,
         float eps,bool silu,void* output,int32_t* exponents,cudaStream_t stream) {

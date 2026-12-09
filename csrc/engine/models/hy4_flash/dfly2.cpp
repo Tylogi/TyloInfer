@@ -324,7 +324,12 @@ StepSequence<std::vector<MtpDraft>> Draft::greedy_draft_batch(const CausalModel&
         const auto selected = geometry_.index_budget + config_.recent_window;
         history_bytes += 2 * std::size_t(selected) * (width * sizeof(std::uint16_t) + sizeof(std::int32_t)) * (layers.size() + 1);
     }
-    co_yield GraphRequest{GraphPhase::admit, nullptr, {{device_, history_bytes}}};
+    {
+        // GCC 11/12 cannot lower a member-dependent initializer list in co_yield.
+        GraphRequest admission{GraphPhase::admit};
+        admission.growth.emplace_back(device_, history_bytes);
+        co_yield std::move(admission);
+    }
     std::vector<MtpDraft> result(rows.size());
     for (const auto& [depth, members] : groups) {
         const auto count = std::int64_t(members.size());
@@ -422,7 +427,11 @@ StepSequence<Tensor> Draft::draft_block(MtpState& value, const Tensor& anchor, i
         const auto bytes = embeddings.nbytes() + positions.nbytes() + state.hidden.nbytes() +
             layers.size() * (std::size_t(capacity) * width * sizeof(std::uint16_t) +
                 std::size_t(index_capacity) * sizeof(std::int32_t));
-        co_yield GraphRequest{GraphPhase::admit, nullptr, {{device, bytes}}};
+        {
+            GraphRequest admission{GraphPhase::admit};
+            admission.growth.emplace_back(device, bytes);
+            co_yield std::move(admission);
+        }
         const gpu::ResidentAllocationScope resident;
         cell = std::make_shared<Graph>(stream, capacity, index_capacity);
         cell->embeddings = gpu::empty_like(embeddings.dense());

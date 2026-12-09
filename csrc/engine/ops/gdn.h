@@ -1,6 +1,8 @@
 #pragma once
+#include <array>
 
 #include "engine/tensor/tensor.h"
+#include "engine/ops/projection_override.h"
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -17,6 +19,9 @@ struct GdnWeights {
     Tensor output, conv, dt_bias, a_log, norm;
     std::size_t qkv_count = 1;
     bool tiled_heads = false;
+    ProjectionOverride projection;
+    // Optional numerical launch inside the existing owned-state decode branch.
+    bool (*decode)(const void*, std::uintptr_t) = nullptr;
 };
 
 /** Own gated delta network numerical policy and execute against request state. */
@@ -90,6 +95,7 @@ public:
     Tensor recurrent_state(const State&) const;
     /** Return stable recurrent slots required by graph capture. */
     std::vector<Tensor*> graph_state(State&) const;
+    std::array<Tensor*, 2> graph_state_view(State&) const;
     /** Enumerate request-owned recurrent and private workspace handles. */
     std::vector<Tensor> storage(const State&) const;
     /** Project input rows using the configured grouped policy. */

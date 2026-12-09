@@ -1,6 +1,8 @@
 
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/kernels/attention/qsa/tq.h"
+#include "engine/backends/cuda/kernels/projection/gguf/linear.h"
+#include <cstdlib>
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/native/tensor/backend.h"
 #include "nlohmann/json.hpp"
@@ -119,7 +121,7 @@ struct Fixture {
         mass = ::tyloi::cuda::zeros({blocks}, f);
         requested = ::tyloi::cuda::empty({blocks}, f.dtype(::tyloi::kInt32));
     }
-    void run(bool staged) {
+    void run(bool staged,const Tensor& packed={}) {
         auto *first = static_cast<uint16_t *>(decoded.data_ptr());
         auto *second = first + decoded.numel() / 2;
         if (staged)
@@ -134,8 +136,8 @@ struct Fixture {
             rotated.data_ptr<float>(), partial.data_ptr<float>(), stats.data_ptr<float>(),
             logmass.data_ptr<float>(), norm.data_ptr<float>(), hits.data_ptr<float>(), mass.data_ptr<float>(),
             queries, heads, kh, width, padded, count, parts, heads * width, width, mfq_current_cuda_stream(),
-            false, gate.data_ptr(), false, false, heads * width, width, query.scalar_type() == ::tyloi::kFloat16,
-            true));
+            false, gate.data_ptr(), false, output.scalar_type()==::tyloi::kFloat16, heads * width, width, query.scalar_type() == ::tyloi::kFloat16,
+            true,false,packed.defined()?packed.data_ptr():nullptr));
     }
     void validate() {
         hits.zero_();
@@ -157,6 +159,43 @@ struct Fixture {
                 throw std::runtime_error("Staged attention changed history mass");
     }
 };
+void check_q8_output() {
+    namespace gguf=tyloi::cuda::gguf;
+    int cases=0,replays=0;
+    for(int width:{32,256,512})for(int format:{0,254,4,255})for(bool half:{false,true}) {
+        Fixture f(1,16,2,width,1025,513,format,half);
+        f.parts=65;
+        f.partial=::tyloi::cuda::empty({f.queries*f.heads*f.parts*f.padded},f.partial.options());
+        f.stats=::tyloi::cuda::empty({f.queries*f.heads*f.parts*2},f.stats.options());
+        if(half)f.output=f.output.to(::tyloi::kFloat16);
+        auto packed=::tyloi::cuda::empty({int64_t(gguf::q8_row_bytes(f.heads*width))},f.output.options().dtype(::tyloi::kUInt8));
+        auto reference=::tyloi::cuda::empty_like(packed);
+        auto selection=f.selected.clone();
+        f.run(false,packed);ck(cudaStreamSynchronize(mfq_current_cuda_stream()));
+        cudaGraph_t graph;cudaGraphExec_t executable;
+        ck(cudaStreamBeginCapture(mfq_current_cuda_stream(),cudaStreamCaptureModeThreadLocal));
+        f.run(false,packed);
+        ck(cudaStreamEndCapture(mfq_current_cuda_stream(),&graph));ck(cudaGraphInstantiate(&executable,graph,0));
+        for(int replay=0;replay<7;++replay) {
+            f.query.copy_(random({1,16,width},31+replay*211).to(f.query.scalar_type()));
+            f.gate.copy_(random({1,16,width},73+replay*109));
+            if(replay==1)f.selected.zero_();else f.selected.copy_(selection);
+            f.pos.fill_(1024+replay*3);
+            f.hits.zero_();f.mass.zero_();f.run(true);
+            if(half)gguf::quantize_input_f16(f.output.data_ptr(),1,16*width,reference.data_ptr(),mfq_current_cuda_stream());
+            else gguf::quantize_input(f.output.data_ptr<float>(),1,16*width,reference.data_ptr(),mfq_current_cuda_stream());
+            auto output=f.output.clone(),norm=f.norm.clone(),logmass=f.logmass.clone(),hits=f.hits.clone(),mass=f.mass.clone();
+            f.hits.zero_();f.mass.zero_();ck(cudaGraphLaunch(executable,mfq_current_cuda_stream()));
+            exact(output,f.output,"fused Q8 graph output");exact(reference,packed,"fused Q8 packet");
+            exact(norm,f.norm,"fused Q8 normalization");exact(logmass,f.logmass,"fused Q8 block history");exact(hits,f.hits,"fused Q8 hit history");
+            auto a=mass.cpu(),b=f.mass.cpu();for(int i=0;i<f.blocks;++i)
+                if(std::abs(a.data_ptr<float>()[i]-b.data_ptr<float>()[i])>1.e-5f)throw std::runtime_error("Fused Q8 observer changed history mass");
+            ++replays;
+        }
+        ck(cudaGraphExecDestroy(executable));ck(cudaGraphDestroy(graph));++cases;
+    }
+    std::cout<<"QSA fused Q8 packet/output/norm/history parity PASS cases="<<cases<<" changing_graph_replays="<<replays<<std::endl;
+}
 int main() try {
     int devices = 0;
     if (cudaGetDeviceCount(&devices) != cudaSuccess || !devices)
@@ -166,6 +205,8 @@ int main() try {
     auto stream = tyloi::cuda::stream_from_pool(false);
     tyloi::cuda::StreamGuard guard(stream);
     ::tyloi::cuda::NoGradGuard nograd;
+    check_q8_output();
+    if(std::getenv("TYLOINFER_TEST_QSA_Q8_ONLY"))return 0;
     int cases = 0;
     for (int w : {17, 257, 1024})
         for (int ratio : {4, 5, 8, 12})

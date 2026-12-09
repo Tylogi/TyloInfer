@@ -1,3 +1,4 @@
+#include "dependent.cuh"
 #include "optimizations/qwen4/repeat.h"
 
 #include <cuda_fp16.h>
@@ -12,6 +13,8 @@ __device__ __forceinline__ __half to_half(float value) { return __float2half_rn(
 template<class T>
 __global__ void repeat_hidden(const T* input, __half* output, std::int64_t count,
         std::int64_t width, std::int64_t streams) {
+    cuda::dependent_release();
+    cuda::dependent_wait();
     for (std::int64_t i = std::int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
             i < count; i += std::int64_t(gridDim.x) * blockDim.x) {
         const __half value = to_half(input[i]);
@@ -37,10 +40,10 @@ void repeat_hidden_cuda(const void* input, void* output, std::int64_t count,
     if (!count) return;
     const auto blocks = int(std::min<std::int64_t>((count - 1) / 256 + 1, 65535));
     if (half_input)
-        repeat_hidden<<<blocks, 256, 0, stream>>>(static_cast<const __half*>(input),
+        launch_dependent(repeat_hidden<__half>,blocks, 256, 0, stream,static_cast<const __half*>(input),
             static_cast<__half*>(output), count, width, streams);
     else
-        repeat_hidden<<<blocks, 256, 0, stream>>>(static_cast<const float*>(input),
+        launch_dependent(repeat_hidden<float>,blocks, 256, 0, stream,static_cast<const float*>(input),
             static_cast<__half*>(output), count, width, streams);
 }
 

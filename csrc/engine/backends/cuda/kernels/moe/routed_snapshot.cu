@@ -270,6 +270,17 @@ bool try_prepare_resident_routes(const std::uint64_t* mapped,std::uint64_t* devi
         groups,admission_ready,start_clock,stream,upload_ready);
 }
 
+bool try_prepare_resident_routes_cached(const std::uint64_t* mapped,std::uint64_t* device,
+    const std::int64_t* ids,std::int64_t slots,std::int64_t experts,int capacity,
+    RouteGroup* groups,cudaStream_t stream,const std::uint64_t* upload_ready,
+    const std::uint64_t* generation,std::uint64_t* cached_generations,RoutePublication publish) {
+    if(generation && cached_generations)
+        return launch_prepare_resident_routes<std::int64_t,true>(mapped,device,ids,nullptr,slots,experts,
+            capacity,groups,nullptr,nullptr,stream,upload_ready,generation,cached_generations,publish);
+    return launch_prepare_resident_routes(mapped,device,ids,nullptr,slots,experts,capacity,
+        groups,nullptr,nullptr,stream,upload_ready,nullptr,nullptr,publish);
+}
+
 bool try_prepare_resident_routes(const std::uint64_t* mapped,std::uint64_t* device,
     const std::int32_t* ids,std::int64_t* wide_ids,std::int64_t slots,std::int64_t experts,
     int capacity,RouteGroup* groups,cudaStream_t stream,const std::uint64_t* upload_ready,

@@ -1,5 +1,9 @@
 #include "tq.h"
 #include "tq_capability.h"
+#include "../../dependent_launch.cuh"
+#define GGML_COMMON_DECL_CUDA
+#include "components/ggml/src/ggml-common.h"
+#include "../../projection/gguf/quantize.cuh"
 #include <cuda_fp16.h>
 #include <math_constants.h>
 #include <mma.h>
@@ -180,6 +184,66 @@ __global__ void publish_graph_batch(PendingBatchPublication b) {
         b.tail.rotated_key[at]=b.rotated_keys[source];b.tail.rotated_value[at]=b.rotated_values[source];
     }
 }
+template<int W> __global__ void prepare_causal_pending(PendingBatchCausalViews b) {
+    const int d=threadIdx.x,head=blockIdx.x,query=blockIdx.y,kind=blockIdx.z;
+    const bool commit=query==b.queries;
+    const auto start=*b.append_position,position=commit?start+b.tokens-1:b.query_positions[query];
+    const int last=int(position&3),prior=int(start&3);
+    if(last==3)return; // Completed blocks keep their canonical representation.
+    const auto block=position/4,first=start/4;
+    const auto* input=kind?b.raw_values:b.raw_keys;
+    const auto* saved=kind?b.previous_rotated_values:b.previous_rotated_keys;
+    const auto* signs=kind?b.value_signs:b.key_signs;
+    __shared__ float work[W];
+    float x[4];
+    for(int t=0;t<4;++t) {
+        if(t>last){x[t]=0.f;continue;}
+        if(block==first && t<prior) {
+            x[t]=saved[(int64_t(t)*b.heads+head)*W+d];
+            continue;
+        }
+        const auto row=(block-first)*4+t;
+        const float value=d<b.width?input[(row*b.heads+head)*b.width+d]:0.f;
+        // Match append_pending's per-token RHT and operation order exactly.
+        // Full-window prepare_modes mixes the four tokens before rotation.
+        float rotated=value*signs[d];
+        for(int stride=1;stride<W;stride*=2) {
+            if(stride<32) {
+                const auto other=__shfl_xor_sync(0xffffffffu,rotated,stride);
+                rotated=(d&stride)?other-rotated:rotated+other;
+            }else {
+                work[d]=rotated;__syncthreads();
+                const auto other=work[d^stride];rotated=(d&stride)?other-rotated:rotated+other;
+                __syncthreads();
+            }
+        }
+        x[t]=rotated*rsqrtf(float(W));
+    }
+    if(commit) {
+        auto* output=kind?b.committed_rotated_values:b.committed_rotated_keys;
+        for(int t=0;t<=last;++t)output[(int64_t(t)*b.heads+head)*W+d]=x[t];
+        return;
+    }
+    auto* pending=reinterpret_cast<half*>(kind?b.values:b.keys);
+    for(int m=0;m<4;++m) {
+        float mode=0;
+        for(int t=0;t<4;++t)mode+=((__popc(unsigned(t&m))&1)?-.5f:.5f)*x[t];
+        pending[((int64_t(query)*b.heads+head)*4+m)*W+d]=__float2half_rn(mode);
+    }
+}
+__global__ void snapshot_causal_pending(PendingBatchCausalViews b) {
+    const auto at=int64_t(blockIdx.x)*blockDim.x+threadIdx.x;
+    if(at>=int64_t(b.queries)*b.selected_blocks)return;
+    const auto selected=b.selected[at];
+    if(selected.id<0 || !selected.token_mask){b.views[at]=TqBlockView{};return;}
+    const auto query=at/b.selected_blocks,position=b.query_positions[query];
+    if((position&3)!=3 && selected.id==position/4) {
+        const auto offset=query*b.heads*4*b.padded_width;
+        b.views[at]={reinterpret_cast<const uint8_t*>(b.keys+offset),
+            reinterpret_cast<const uint8_t*>(b.values+offset),0,0};
+    }else b.views[at]=b.source_views[b.source_snapshots?at:selected.id];
+}
+
 template<int W,bool Query=false> __global__ void append_pending(const void* keys,const void* values,const void* index,bool key_half,bool value_half,bool index_half,
     const int64_t* position,float* tail_k,float* tail_v,float* tail_i,float* rotated_k,float* rotated_v,const float* ks,const float* vs,
     half* pending_k,half* pending_v,TqBlockView* views,int heads,int width,int iw,int64_t khs,int64_t vhs,float* km,float* vm,const void* query,float* rotated_query,int query_heads,int64_t qhs,bool query_half) {
@@ -330,7 +394,7 @@ __device__ __forceinline__ float affine_value(float value) { return value; }
 __device__ __forceinline__ float affine_value(half value) { return __half2float(value); }
 
 template<bool Records,typename Input> __device__ __forceinline__ void affine_encode_row(const Input* input,
-        int16_t* output,uint16_t* scales,int16_t* zero,int width,int64_t row) {
+        int16_t* output,uint16_t* scales,int16_t* zero,int width,int64_t row,uint16_t* archive=nullptr) {
     const int lane=threadIdx.x;
     float lo=0,hi=0;
     for (int d=lane;d<width;d+=32) {
@@ -347,20 +411,22 @@ template<bool Records,typename Input> __device__ __forceinline__ void affine_enc
     if (!lane) {
         if constexpr(Records){output[row*(width+2)+width]=int16_t(__half_as_ushort(scale));output[row*(width+2)+width+1]=int16_t(zp);}
         else {scales[row]=__half_as_ushort(scale);zero[row]=int16_t(zp);}
+        if(archive){archive[width]=__half_as_ushort(scale);archive[width+1]=uint16_t(int16_t(zp));}
     }
     for (int d=lane;d<width;d+=32) {
         const float x=affine_value(input[d]);
         const int code=max(-32768,min(32767,int(nearbyintf(x/s))+zp));
         output[int64_t(row)*(width+(Records?2:0))+d]=int16_t(code);
+        if(archive)archive[d]=uint16_t(int16_t(code));
     }
 }
 
 template<bool Records> __global__ void affine_encode(const float* input,int16_t* output,uint16_t* scales,
-        int16_t* zero,int width,const int64_t* position=nullptr,int capacity=INT_MAX,bool complete_only=false) {
+        int16_t* zero,int width,const int64_t* position=nullptr,int capacity=INT_MAX,bool complete_only=false,uint16_t* archive=nullptr) {
     if(complete_only && ((*position&3)!=3))return;
     const int64_t input_row=blockIdx.x;
     const int64_t row=position?*position/4+input_row:input_row;
-    if(row>=0 && row<capacity)affine_encode_row<Records>(input+input_row*width,output,scales,zero,width,row);
+    if(row>=0 && row<capacity)affine_encode_row<Records>(input+input_row*width,output,scales,zero,width,row,archive);
 }
 
 template<typename Input> __global__ void affine_encode_at(const Input* input,int64_t stride,int16_t* records,
@@ -375,12 +441,13 @@ template<typename Input> __global__ void affine_encode_at(const Input* input,int
 // Multi-query warps retain two keys and one head at a time to bound register
 // lifetimes. Both paths accumulate in FP32 before descending XOR reductions.
 constexpr int affine_score_threads=256;
-template<int QT,bool Records=false,bool Pairs=false,bool Weighted=false> __global__ __launch_bounds__(affine_score_threads,QT==1?4:1)
+template<int QT,bool Records=false,bool Pairs=false,bool Weighted=false,int Threads=affine_score_threads,int SingleRows=4,bool Fixed=false> __global__ __launch_bounds__(Threads,QT==1?4:1)
 void affine_scores(const float* query,const int16_t* keys,const uint16_t* scales,
     const int16_t* zero,const int64_t* positions,float* output,int queries,int heads,int width,int blocks,int pool=4,
     const float* head_weights=nullptr,bool reserve_tail=false) {
-    constexpr int Rows=QT==1?4:2;
-    const int lane=threadIdx.x&31,base=(blockIdx.x*(affine_score_threads/32)+threadIdx.x/32)*Rows,first=blockIdx.y*QT;
+    if constexpr(Fixed){heads=4;width=128;}
+    constexpr int Rows=QT==1?SingleRows:2;
+    const int lane=threadIdx.x&31,base=(blockIdx.x*(Threads/32)+threadIdx.x/32)*Rows,first=blockIdx.y*QT;
     if(base>=blocks)return;
     if constexpr (Weighted) {
         const auto batch=int64_t(blockIdx.z);
@@ -495,8 +562,14 @@ template<bool Records=false> static int launch_affine_scores_pairs(const float* 
     // Every key row and query head must preserve short2/float2 alignment.
     if(queries!=1 || (width&1) || (reinterpret_cast<std::uintptr_t>(keys)&3u) ||
             (reinterpret_cast<std::uintptr_t>(query)&7u))return int(cudaErrorNotSupported);
-    affine_scores<1,Records,true><<<unsigned((int64_t(blocks)+31)/32),affine_score_threads,0,stream>>>(
-        query,keys,scales,zero,positions,output,queries,heads,width,blocks,pool);
+    // Four independent key warps expose the singleton index work to more
+    // SMs while keeping every lane FMA and descending-XOR reduction intact.
+    if(heads==4 && width==128)
+        affine_scores<1,Records,true,false,128,1,true><<<unsigned((int64_t(blocks)+3)/4),128,0,stream>>>(
+            query,keys,scales,zero,positions,output,queries,heads,width,blocks,pool);
+    else
+        affine_scores<1,Records,true,false,128,1><<<unsigned((int64_t(blocks)+3)/4),128,0,stream>>>(
+            query,keys,scales,zero,positions,output,queries,heads,width,blocks,pool);
     const auto status=cudaGetLastError();
     if(status==cudaSuccess)if(const auto* trace=tyloi::cuda::env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH");trace && trace[0]=='1') {
         static std::atomic<bool> reported{false};
@@ -1017,6 +1090,7 @@ template<int W,bool Snapshots> __global__ void sparse_attention_mma(const float*
 }
 
 #include "tq_mma.cuh"
+#include "tq_mma_decode.cuh"
 
 struct MmaCapabilityApi {
     cudaError_t device(int* value) { return cudaGetDevice(value); }
@@ -1093,9 +1167,16 @@ template<int W,bool Snapshots> int attention_partitions(int queries,int heads,in
 
 }
 
-template<int W,bool Half> __global__ void merge_output(const float* partial,const float* stats,const float* signs,
-    void* output,float* log_norm,int width,int parts,const void* gate,bool gate_half,int heads,int64_t gt,int64_t gh) {
+template<int W,bool Half,int PrefetchedParts=0> __global__ void merge_output(const float* partial,const float* stats,const float* signs,
+    void* output,float* log_norm,int width,int parts,const void* gate,bool gate_half,int heads,int64_t gt,int64_t gh,void* quantized_output) {
+    if(quantized_output) {tyloi::cuda::dependent_release();tyloi::cuda::dependent_wait();}
     const int d=threadIdx.x,row=blockIdx.x;
+    float values[PrefetchedParts?PrefetchedParts:1];
+    if constexpr(PrefetchedParts) {
+        #pragma unroll
+        for(int p=0;p<PrefetchedParts;++p)values[p]=partial[(int64_t(row)*parts+p)*W+d];
+        __threadfence_block();
+    }
     __shared__ float work[W],factors[128],denominator;
     if (d<32) {
         float maximum=-CUDART_INF_F;
@@ -1115,7 +1196,10 @@ template<int W,bool Half> __global__ void merge_output(const float* partial,cons
     }
     __syncthreads();
     float sum=0;
-    for (int p=0;p<parts;++p)sum+=factors[p]*partial[(int64_t(row)*parts+p)*W+d];
+    if constexpr(PrefetchedParts) {
+        #pragma unroll
+        for(int p=0;p<PrefetchedParts;++p)sum+=factors[p]*values[p];
+    } else for(int p=0;p<parts;++p)sum+=factors[p]*partial[(int64_t(row)*parts+p)*W+d];
     float x=denominator>0?sum/denominator:0;
     for (int stride=1;stride<W;stride*=2) {
         if(stride<32){const auto other=__shfl_xor_sync(0xffffffff,x,stride);x=(d&stride)?other-x:x+other;}
@@ -1124,13 +1208,18 @@ template<int W,bool Half> __global__ void merge_output(const float* partial,cons
     if (d<width) {
         float value=x*signs[d]*rsqrtf(float(W));
         if(gate)value*=1.f/(1.f+expf(-read_input(gate,gate_half,int64_t(row/heads)*gt+int64_t(row%heads)*gh+d)));
+        if(quantized_output) {
+            const float rounded=Half?__half2float(__float2half_rn(value)):value;
+            tyloi::cuda::gguf::store_q8(rounded,int64_t(row)*width+d,static_cast<block_q8_1*>(quantized_output));
+        }
         if constexpr(Half)reinterpret_cast<half*>(output)[int64_t(row)*width+d]=__float2half_rn(value);
         else reinterpret_cast<float*>(output)[int64_t(row)*width+d]=value;
     }
 }
 
-template<bool Mass> __global__ void observe_selection(const SelectedBlock* selected,const int64_t* positions,const float* block_log_mass,
+template<bool Mass,bool Dependent=false> __global__ void observe_selection(const SelectedBlock* selected,const int64_t* positions,const float* block_log_mass,
     const float* log_norm,float* hits,float* mass,int heads,int count) {
+    if constexpr(Dependent) {tyloi::cuda::dependent_release();tyloi::cuda::dependent_wait();}
     // Each warp reads adjacent blocks for one query head. Four warps share
     // the head reduction, keeping those reads coalesced while shortening
     // the serial head loop and exposing more independent block groups.
@@ -1168,16 +1257,16 @@ template<int W,bool Snapshots> int launch_attention(const void* query,const floa
     const uint16_t* relative,const TqBlockView* blocks,const SelectedBlock* selected,const int64_t* positions,
     void* output,float* rotated,float* partial,float* stats,float* block_log_mass,float* log_norm,
     float* hits,float* mass,int queries,int heads,int kv_heads,int width,int count,int parts,
-    int64_t token_stride,int64_t head_stride,cudaStream_t stream,const void* gate,bool gate_half,bool output_half,int64_t gt,int64_t gh,bool query_half,bool allow_fp16_math,bool query_pre_rotated,const uint16_t* staged_keys=nullptr,const uint16_t* staged_values=nullptr) {
+    int64_t token_stride,int64_t head_stride,cudaStream_t stream,const void* gate,bool gate_half,bool output_half,int64_t gt,int64_t gh,bool query_half,bool allow_fp16_math,bool query_pre_rotated,const uint16_t* staged_keys=nullptr,const uint16_t* staged_values=nullptr,void* quantized_output=nullptr) {
     // Wider GQA groups reuse a decoded microblock across more query heads.
     // This depends on the attention geometry, independent of the GPU model.
 #define ATTEND(SG) sparse_attention<W,Snapshots,SG><<<dim3(parts,kv_heads*((heads/kv_heads+SG-1)/SG),queries),min(heads/kv_heads,SG)*32,0,stream>>>(rotated, \
         reinterpret_cast<const half*>(relative),blocks,selected,positions,partial,stats,block_log_mass,heads,kv_heads,width,count,parts)
     // At least half of either 8/16-head tile must carry useful work. FP32 callers
     // opt into inference math explicitly; normalization often emits FP32.
-    int head_tiles=0;
+    int head_tiles=0,multiprocessors=0;
     if((query_half || allow_fp16_math) && heads/kv_heads>=4) {
-        const auto status=narrow_attention_head_tiles<W,Snapshots>(heads/kv_heads,head_tiles);
+        const auto status=narrow_attention_head_tiles<W,Snapshots>(heads/kv_heads,head_tiles,nullptr,&multiprocessors);
         if(status!=cudaSuccess)return int(status);
     }
     const bool use_narrow_mma=head_tiles!=0;
@@ -1199,7 +1288,26 @@ template<int W,bool Snapshots> int launch_attention(const void* query,const floa
         dim3(parts,kv_heads*((heads/kv_heads+8*TILES-1)/(8*TILES)),queries),256,(W+8)*32+4352*TILES,stream>>>(rotated, \
         reinterpret_cast<const half*>(relative),blocks,selected,positions,partial,stats,block_log_mass,heads,kv_heads,width,count,parts, \
         reinterpret_cast<const half*>(staged_keys),reinterpret_cast<const half*>(staged_values))
-    if(use_narrow_mma) {
+    const bool predecode=use_narrow_mma && W==256 && queries==1 && heads/kv_heads==8 && head_tiles==1 &&
+        count>=256 && std::int64_t(parts)*8>=count &&
+        !(staged_keys && staged_values) && tyloi::cuda::env_flag("TYLOINFER_QSA_PREDECODE",true);
+    if(predecode) {
+        // Extra decoding warps help only when partitions contain a second
+        // four-block tile. Keep the original launch for single-tile work.
+#define PREDECODE(THREADS,STREAM) sparse_attention_mma8_predecode<Snapshots,THREADS,STREAM><<< \
+        dim3(parts,kv_heads*((heads/kv_heads+7)/8)),THREADS,264*128+4352,stream>>>(rotated, \
+        reinterpret_cast<const half*>(relative),blocks,selected,positions,partial,stats,block_log_mass,heads,kv_heads,width,count,parts)
+        if((count+3)/4>parts) {
+            // Retain row streaming only for the validated 1/2/4-KV-head,
+            // one/two-wave grids. Three KV heads and larger grids favor the
+            // original throughput schedule, particularly for compressed KV.
+            // The SM count comes from the capability query already made above.
+            if(kv_heads<=4 && !(kv_heads&(kv_heads-1)) &&
+               std::int64_t(parts)*kv_heads<=2*std::int64_t(multiprocessors)) {PREDECODE(512,true);}
+            else {PREDECODE(512,false);}
+        } else {PREDECODE(256,false);}
+#undef PREDECODE
+    } else if(use_narrow_mma) {
         const bool staged=!Snapshots && staged_keys && staged_values;
         if(head_tiles==2){if(staged){NARROW_ATTEND(2,true);}else {NARROW_ATTEND(2,false);}}
         else {if(staged){NARROW_ATTEND(1,true);}else {NARROW_ATTEND(1,false);}}
@@ -1210,11 +1318,21 @@ template<int W,bool Snapshots> int launch_attention(const void* query,const floa
     else if(heads/kv_heads>4){ATTEND(8);}else {ATTEND(4);}
 #undef NARROW_ATTEND
 #undef ATTEND
-    if(output_half)merge_output<W,true><<<queries*heads,W,0,stream>>>(partial,stats,vs,output,log_norm,width,parts,gate,gate_half,heads,gt,gh);
-    else merge_output<W,false><<<queries*heads,W,0,stream>>>(partial,stats,vs,output,log_norm,width,parts,gate,gate_half,heads,gt,gh);
+    // The standard 2048-token recall plus its causal tail produces 65
+    // partitions. Keep its independent partials in registers; all other
+    // geometries retain the general merge and the same partition plan.
+#define MERGE(P) do { \
+    if(output_half)tyloi::cuda::launch_dependent(quantized_output!=nullptr,merge_output<W,true,P>,queries*heads,W,0,stream,partial,stats,vs,output,log_norm,width,parts,gate,gate_half,heads,gt,gh,quantized_output); \
+    else tyloi::cuda::launch_dependent(quantized_output!=nullptr,merge_output<W,false,P>,queries*heads,W,0,stream,partial,stats,vs,output,log_norm,width,parts,gate,gate_half,heads,gt,gh,quantized_output); \
+} while(false)
+    if constexpr(W==256) {if(parts==65){MERGE(65);}else {MERGE(0);}}
+    else {MERGE(0);}
+#undef MERGE
     if(hits) {
         if(!mass)return tq_observe_selection_hits(selected,positions,hits,queries,count,stream);
-        observe_selection<true><<<dim3((count+31)/32,queries),dim3(32,4),0,stream>>>(
+        if(quantized_output)tyloi::cuda::launch_dependent(true,observe_selection<true,true>,dim3((count+31)/32,queries),dim3(32,4),0,stream,
+            selected,positions,block_log_mass,log_norm,hits,mass,heads,count);
+        else observe_selection<true><<<dim3((count+31)/32,queries),dim3(32,4),0,stream>>>(
             selected,positions,block_log_mass,log_norm,hits,mass,heads,count);
     }
     return int(cudaGetLastError());
@@ -1294,6 +1412,15 @@ int indexer_affine16_append(const float* input,int16_t* output,uint16_t* scales,
     const int64_t* position,int width,cudaStream_t stream,bool complete_only) {
     if(!input || !output || !scales || !zero || !position || width<=0)return int(cudaErrorInvalidValue);
     affine_encode<false><<<1,32,0,stream>>>(input,output,scales,zero,width,position,INT_MAX,complete_only);
+    return int(cudaGetLastError());
+}
+int indexer_affine16_append_archive(const float* input,int16_t* output,uint16_t* scales,int16_t* zero,
+    const int64_t* position,int width,uint16_t* archive,cudaStream_t stream) {
+    if(!input || !output || !scales || !zero || !position || !archive || width<=0)
+        return int(cudaErrorInvalidValue);
+    // The same lane publishes the exact encoded bits to both destinations.
+    // Incomplete blocks leave both the live index and archive untouched.
+    affine_encode<false><<<1,32,0,stream>>>(input,output,scales,zero,width,position,INT_MAX,true,archive);
     return int(cudaGetLastError());
 }
 int indexer_affine16_append_batch(const float* input,int16_t* output,uint16_t* scales,int16_t* zero,
@@ -1455,6 +1582,22 @@ int tq_publish_graph_batch(const PendingBatchPublication& b,cudaStream_t stream)
     if((total+255)/256>INT_MAX)return int(cudaErrorInvalidValue);
     publish_graph_batch<<<unsigned((total+255)/256),256,0,stream>>>(b);return int(cudaGetLastError());
 }
+int tq_batch_causal_views(const PendingBatchCausalViews& b,cudaStream_t stream) {
+    if(!b.append_position || !b.raw_keys || !b.raw_values || !b.previous_rotated_keys || !b.previous_rotated_values ||
+       !b.committed_rotated_keys || !b.committed_rotated_values || !b.key_signs || !b.value_signs ||
+       b.tokens<2 || b.tokens>8 || b.queries<0 || b.queries>b.tokens || b.heads<=0 || b.width<=0 || b.width>b.padded_width ||
+       (b.queries && (!b.query_positions || !b.source_views || !b.selected || !b.keys || !b.values || !b.views || b.selected_blocks<=0)))
+        return int(cudaErrorInvalidValue);
+    const auto total=int64_t(b.queries)*b.selected_blocks;
+    if((total+127)/128>INT_MAX)return int(cudaErrorInvalidValue);
+#define CAUSAL(W) prepare_causal_pending<W><<<dim3(b.heads,b.queries+1,2),W,0,stream>>>(b)
+    switch(b.padded_width){case 256:CAUSAL(256);break;case 512:CAUSAL(512);break;case 1024:CAUSAL(1024);break;default:return int(cudaErrorInvalidValue);}
+#undef CAUSAL
+    const auto error=cudaGetLastError();if(error!=cudaSuccess)return int(error);
+    if(!b.queries)return int(cudaSuccess);
+    snapshot_causal_pending<<<unsigned((total+127)/128),128,0,stream>>>(b);
+    return int(cudaGetLastError());
+}
 int tq_append_pending(const void* key,const void* value,const void* index,bool kh,bool vh,bool ih,
     const int64_t* position,float* tail_k,float* tail_v,float* tail_i,float* rotated_k,float* rotated_v,const float* ks,const float* vs,
     uint16_t* pk,uint16_t* pv,TqBlockView* views,int heads,int width,int padded,int iw,int64_t khs,int64_t vhs,cudaStream_t stream,float* km,float* vm,const PendingQuery* query) {
@@ -1494,12 +1637,12 @@ int tq_sparse_attention_staged(const uint16_t* staged_keys,const uint16_t* stage
     const TqBlockView* blocks,const SelectedBlock* selected,const int64_t* positions,void* output,
     float* rotated,float* partial,float* stats,float* block_log_mass,float* log_norm,float* hits,float* mass,
     int queries,int heads,int kv_heads,int width,int padded,int count,int parts,int64_t ts,int64_t hs,cudaStream_t stream,bool snapshots,
-    const void* gate,bool gate_half,bool output_half,int64_t gt,int64_t gh,bool query_half,bool allow_fp16_math,bool query_pre_rotated) {
+    const void* gate,bool gate_half,bool output_half,int64_t gt,int64_t gh,bool query_half,bool allow_fp16_math,bool query_pre_rotated,void* quantized_output) {
     if (!query || !ks || !vs || !relative || !blocks || !selected || !positions || !output || !rotated ||
-        !partial || !stats || (mass && (!hits || !block_log_mass || !log_norm)) || queries<=0 || heads<=0 || kv_heads<=0 ||
+        !partial || !stats || (quantized_output && (width%32)) || (mass && (!hits || !block_log_mass || !log_norm)) || queries<=0 || heads<=0 || kv_heads<=0 ||
         heads%kv_heads || width<=0 || width>padded || count<=0 || parts<=0 || parts>128 || ts<=0 || hs<=0 || (gate && (gt<=0 || gh<=0)))
         return int(cudaErrorInvalidValue);
-#define CALL(W,S) launch_attention<W,S>(query,ks,vs,relative,blocks,selected,positions,output,rotated,partial,stats,block_log_mass,log_norm,hits,mass,queries,heads,kv_heads,width,count,parts,ts,hs,stream,gate,gate_half,output_half,gt,gh,query_half,allow_fp16_math,query_pre_rotated,staged_keys,staged_values)
+#define CALL(W,S) launch_attention<W,S>(query,ks,vs,relative,blocks,selected,positions,output,rotated,partial,stats,block_log_mass,log_norm,hits,mass,queries,heads,kv_heads,width,count,parts,ts,hs,stream,gate,gate_half,output_half,gt,gh,query_half,allow_fp16_math,query_pre_rotated,staged_keys,staged_values,quantized_output)
     if(snapshots){switch(padded){case 256:return CALL(256,true);case 512:return CALL(512,true);case 1024:return CALL(1024,true);default:return int(cudaErrorInvalidValue);}}
     switch(padded) {case 256:return CALL(256,false);case 512:return CALL(512,false);case 1024:return CALL(1024,false);default:return int(cudaErrorInvalidValue);}
 #undef CALL
@@ -1508,10 +1651,10 @@ int tq_sparse_attention(const void* query,const float* ks,const float* vs,const 
     const TqBlockView* blocks,const SelectedBlock* selected,const int64_t* positions,void* output,
     float* rotated,float* partial,float* stats,float* block_log_mass,float* log_norm,float* hits,float* mass,
     int queries,int heads,int kv_heads,int width,int padded,int count,int parts,int64_t ts,int64_t hs,cudaStream_t stream,bool snapshots,
-    const void* gate,bool gate_half,bool output_half,int64_t gt,int64_t gh,bool query_half,bool allow_fp16_math,bool query_pre_rotated) {
+    const void* gate,bool gate_half,bool output_half,int64_t gt,int64_t gh,bool query_half,bool allow_fp16_math,bool query_pre_rotated,void* quantized_output) {
     return tq_sparse_attention_staged(nullptr,nullptr,query,ks,vs,relative,blocks,selected,positions,output,
         rotated,partial,stats,block_log_mass,log_norm,hits,mass,queries,heads,kv_heads,width,padded,count,parts,
-        ts,hs,stream,snapshots,gate,gate_half,output_half,gt,gh,query_half,allow_fp16_math,query_pre_rotated);
+        ts,hs,stream,snapshots,gate,gate_half,output_half,gt,gh,query_half,allow_fp16_math,query_pre_rotated,quantized_output);
 }
 
 int tq_prefill_staging_available(int heads,int kv_heads,int padded,bool* available) {

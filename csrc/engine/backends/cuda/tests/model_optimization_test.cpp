@@ -1,11 +1,33 @@
+#include "optimizations/qwen4/indexed.h"
+#include "engine/backends/cuda/executor/tq/resources.h"
+#include "engine/backends/cuda/ops/ffn/tq/routed.h"
+#include "engine/backends/cuda/ops/projection/tq/layout.h"
 #include "engine/models/qwen4/factory.h"
 #include "engine/models/qwen4_exp/factory.h"
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/native/tensor/backend.h"
 #include "capture_fixture.h"
+#include "gguf_routed_reduce_test.h"
 #include "optimizations/qwen4/residual.h"
 #include "optimizations/qwen4/gate_up.h"
 #include "optimizations/qwen4/down.h"
+#include "optimizations/qwen4/selection.h"
+#include "optimizations/qwen4/prefill_adapter.h"
+#include "optimizations/qwen4/prefill.h"
+#include "optimizations/qwen4/decode.h"
+#include "optimizations/qwen4/gdn.h"
+#include "optimizations/qwen4/mmq_prepare.h"
+#include "engine/backends/cuda/ops/gguf/prefill_fusion.h"
+#include "engine/backends/cuda/ops/gguf/projection.h"
+#include "engine/backends/cuda/ops/projection/input_scope.h"
+#include "engine/backends/cuda/kernels/projection/gguf/mmq/mmq.h"
+#include "optimizations/qwen4/fixed.h"
+#include "optimizations/qwen4/topk.h"
+#include "engine/backends/cuda/ops/ffn/experts/shared_gate.h"
+#include "engine/backends/cuda/kernels/recurrent/gdn/raw.h"
+#include "engine/backends/cuda/ops/projection/tq/tensor.h"
+#include "engine/weights/tq/image.h"
+#include "tests/packed_tq_fixture.h"
 #include "engine/backends/cuda/kernels/projection/gguf/residual/residual.h"
 #include "engine/backends/cuda/kernels/projection/gguf/residual/residual_prepare.h"
 #include "engine/backends/cuda/kernels/projection/gguf/linear.h"
@@ -30,6 +52,87 @@ using namespace tyloi;
 
 static void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
+}
+static Tensor values(std::vector<int64_t> shape, ScalarType dtype);
+static void same(const Tensor& actual, const Tensor& expected);
+
+struct PackageSource final : ModelSource {
+    std::vector<std::filesystem::path> paths;
+    std::unordered_map<std::string, std::string> properties;
+    std::vector<TensorMetadata> records;
+    std::vector<std::string> blobs;
+    std::string_view architecture() const noexcept override { return "qwen4"; }
+    std::optional<ModelGraph> model_graph() const override { return {}; }
+    const std::vector<std::filesystem::path>& source_paths() const noexcept override { return paths; }
+    const std::unordered_map<std::string, std::string>& metadata() const noexcept override { return properties; }
+    const std::vector<TensorMetadata>& tensors() const noexcept override { return records; }
+    const TensorMetadata* find_tensor(std::string_view) const noexcept override { return nullptr; }
+    void read_range_into(std::string_view, std::uint64_t, std::byte*, std::size_t) const override {
+        throw std::logic_error("package selection fixture has no tensor bytes");
+    }
+    const std::vector<std::string>& assets() const noexcept override { return blobs; }
+    bool has_asset(std::string_view) const noexcept override { return false; }
+    std::vector<std::byte> read_asset(std::string_view) const override { return {}; }
+};
+
+struct PackageEnvironment {
+    std::string name;
+    std::optional<std::string> saved;
+    explicit PackageEnvironment(const char* key) : name(key) {
+        if (const auto* value = std::getenv(key)) saved = value;
+        set("1");
+    }
+    void set(const char* value) const {
+#ifdef _WIN32
+        _putenv_s(name.c_str(), value ? value : "");
+#else
+        if (value) setenv(name.c_str(), value, 1);
+        else unsetenv(name.c_str());
+#endif
+    }
+    ~PackageEnvironment() { set(saved ? saved->c_str() : nullptr); }
+};
+
+static std::shared_ptr<PackageSource> test_format_selection(models::qwen4::Model& model) {
+    using optimizations::qwen4::Format;
+    using optimizations::qwen4::select_format;
+    PackageEnvironment tq("TYLOINFER_QWEN4_TQ"), gguf("TYLOINFER_QWEN4_GGUF");
+    auto source = std::make_shared<PackageSource>();
+    require(select_format(nullptr, "qwen4") == Format::unsupported, "unknown source enabled package");
+    require(select_format(source.get(), "qwen4") == Format::unsupported, "dense source enabled package");
+    source->records.push_back({"projection.weight", "TQ", "TQ"});
+    require(select_format(source.get(), "qwen4") == Format::tq, "TQ source not selected");
+    for (const auto* backbone : {"qwen4_exp", "qwen3", "deepseek_v4", ""})
+        require(select_format(source.get(), backbone) == Format::unsupported, "foreign backbone enabled package");
+    gguf.set("0");
+    require(select_format(source.get(), "qwen4_moe") == Format::tq, "GGUF switch changed TQ");
+    tq.set("0");
+    require(select_format(source.get(), "qwen4") == Format::unsupported, "TQ opt-out ignored");
+    tq.set("invalid");
+    bool rejected = false;
+    try { (void)select_format(source.get(), "qwen4"); }
+    catch (const std::invalid_argument&) { rejected = true; }
+    require(rejected, "invalid format option ignored");
+    tq.set("0"); gguf.set("1");
+    source->records.clear();
+    source->properties["gguf_metadata"] = "{}";
+    require(select_format(source.get(), "qwen4") == Format::gguf, "TQ switch changed GGUF");
+    source->records.push_back({"projection.weight", "TQ", "TQ"});
+    require(select_format(source.get(), "qwen4") == Format::unsupported, "mixed source enabled package");
+    source->records.clear();
+    model.source = source;
+    model.graph.backbone = "qwen4";
+    gguf.set("0");
+    require(!model.layer_factory(), "disabled format installed specialized layers");
+    auto hidden = values({1, 1, 32}, kFloat32);
+    models::qwen4::Model reference;
+    same(model.repeat_hidden(hidden, 2), reference.repeat_hidden(hidden, 2));
+    gguf.set("1");
+    auto layer=model.layer_factory()();layer->device=Device(kCUDA,0);
+    ops::ExpertSpec experts;layer->configure_experts(experts);
+    require(!experts.indexed_down && !experts.indexed_short && !experts.stage_indexed_jobs,
+        "TQ indexed callbacks or staging leaked into GGUF");
+    return source;
 }
 
 static Tensor values(std::vector<int64_t> shape, ScalarType dtype) {
@@ -159,6 +262,7 @@ static Tensor quantized_residual_weight(int rows,int columns,ggml_type type,unsi
     if(type==GGML_TYPE_Q8_0)quantize_row_q8_0_ref(source.data_ptr<float>(),static_cast<block_q8_0*>(host.data_ptr()),source.numel());
     else if(type==GGML_TYPE_Q4_K)quantize_row_q4_K_ref(source.data_ptr<float>(),static_cast<block_q4_K*>(host.data_ptr()),source.numel());
     else if(type==GGML_TYPE_Q6_K)quantize_row_q6_K_ref(source.data_ptr<float>(),static_cast<block_q6_K*>(host.data_ptr()),source.numel());
+    else if(type==GGML_TYPE_IQ4_XS)quantize_row_iq4_xs_ref(source.data_ptr<float>(),static_cast<block_iq4_xs*>(host.data_ptr()),source.numel());
     else quantize_row_q5_K_ref(source.data_ptr<float>(),static_cast<block_q5_K*>(host.data_ptr()),source.numel());
     auto encoded=std::make_shared<GgmlQuantizedTensor>();
     encoded->packed=host.to(kCUDA);encoded->out=rows;encoded->neuron_len=columns;
@@ -229,6 +333,7 @@ static void test_down(const models::qwen4::Layer& layer) {
                     cuda::prepare_route_groups(ids.data_ptr<int64_t>(),tokens*routes,tokens,groups.data_ptr<cuda::RouteGroup>(),stream);
                     baseline(0);graph.run();same(output,expected);
                     if(tokens==1){route_rows.device_groups={};require(integrated(),"single Down route rejected");same(output,expected);}
+                    route_rows.tokens=9;require(!integrated(),"large Down window was accepted");
                     route_rows.tokens=0;require(!integrated(),"unsupported Down window was accepted");
                 }
             }
@@ -247,7 +352,7 @@ static void test_gate_up(const models::qwen4::Layer& layer) {
     layer.configure_experts(spec);
     require(spec.gate_up!=nullptr,"expert optimization was not installed");
     const auto options=TensorOptions{}.device(kCPU);
-    for(auto type:{GGML_TYPE_Q4_K,GGML_TYPE_Q5_K})for(auto shape:{std::array<int,2>{512,2048},{96,256},{37,768}}) {
+    for(auto type:{GGML_TYPE_Q4_K,GGML_TYPE_Q5_K,GGML_TYPE_IQ4_XS})for(auto shape:{std::array<int,2>{512,2048},{96,256},{37,768}}) {
         const auto rows=shape[0],columns=shape[1];
         const int experts=16,routes=8;
         auto wg=quantized_residual_weight(experts*rows,columns,type,11);
@@ -329,6 +434,8 @@ static void test_gate_up(const models::qwen4::Layer& layer) {
                     route_rows.device_groups={};
                     same(integrated(),hidden_expected);
                 }
+                route_rows.tokens=9;
+                require(!integrated().defined(),"large Gate/Up window was accepted");
                 route_rows.tokens=0;
                 require(!integrated().defined(),"unsupported token window did not select the generic implementation");
             }
@@ -339,6 +446,192 @@ static void test_gate_up(const models::qwen4::Layer& layer) {
             }
         }
     }
+}
+
+static int mmq_scope_calls=0;
+static bool decline_mmq_preparation(const float*,void*,int32_t*,int,int64_t,int64_t,cudaStream_t) {
+    ++mmq_scope_calls;return false;
+}
+static void test_gguf_mmq_preparation() {
+    auto small=random_values({9,256},kFloat32,33);
+    const auto fallback=[&] {return cuda::gguf::GgufPrefillInputScope::prepare_mmq(small.dense().clone(),GGML_TYPE_Q8_0);};
+    mmq_scope_calls=0;
+    {
+        cuda::gguf::GgufMmqPreparationScope outer(decline_mmq_preparation);
+        fallback();require(mmq_scope_calls==1,"MMQ scope was not installed");
+        {cuda::gguf::GgufMmqPreparationScope inner(nullptr);fallback();}
+        require(mmq_scope_calls==1,"MMQ nested empty scope was not isolated");
+        fallback();require(mmq_scope_calls==2,"MMQ parent scope was not restored");
+    }
+    fallback();require(mmq_scope_calls==2,"MMQ scope leaked into ordinary projection");
+    if(!optimizations::qwen4::mmq_scaled_available()) {
+        std::cout<<"MMQ scoped override and absent optional tail fallback PASS\n";return;
+    }
+    const auto stream=mfq_current_cuda_stream();
+    for(int rows:{9,128,512})for(int columns:{256,2048,4096,8192})for(auto type:{GGML_TYPE_Q8_0,GGML_TYPE_Q4_K,GGML_TYPE_Q2_K}) {
+        auto input=random_values({rows,columns},kFloat32,29);
+        auto scaled=ops::empty({rows,columns},input.options());
+        const auto bytes=int64_t(cuda::gguf::mmq::activation_bytes(rows,columns));
+        auto expected=ops::empty({bytes},input.options().dtype(kUInt8));auto actual=ops::empty({bytes},input.options().dtype(kUInt8));
+        auto exponents=ops::empty({rows},input.options().dtype(kInt32));auto expected_exponents=ops::empty({rows},input.options().dtype(kInt32));
+        TYLOINFER_CUDA_CHECK(cudaMemsetAsync(expected.dense().data_ptr(),0xa5,bytes,stream));
+        TYLOINFER_CUDA_CHECK(cudaMemsetAsync(actual.dense().data_ptr(),0xa5,bytes,stream));
+        const auto baseline=[&] {
+            cuda::gguf::pack_scaled_f32(input.dense().data_ptr<float>(),scaled.dense().data_ptr<float>(),
+                expected_exponents.dense().data_ptr<int32_t>(),rows,columns,stream);
+            cuda::gguf::mmq::quantize(scaled.dense().data_ptr<float>(),nullptr,expected.dense().data_ptr(),type,columns,rows,stream);
+        };
+        const auto candidate=[&] {
+            require(optimizations::qwen4::mmq_scaled_cuda(input.dense().data_ptr<float>(),actual.dense().data_ptr(),
+                exponents.dense().data_ptr<int32_t>(),cuda::gguf::mmq::activation_layout(type),rows,columns,stream),"MMQ preparation rejected supported geometry");
+        };
+        baseline();candidate();same(actual,expected);same(exponents,expected_exponents);
+        cuda::DecodeWindow graph(stream);cuda::test::capture_test_window(graph,candidate,[]{},[]{});
+        require(graph.valid(),"scaled MMQ did not capture");
+        for(int changed=0;changed<7;++changed) {
+            auto next=random_values({rows,columns},kFloat32,31+changed);input.dense().copy_(next.dense());
+            graph.run();baseline();same(actual,expected);same(exponents,expected_exponents);
+        }
+        require(!optimizations::qwen4::mmq_scaled_cuda(input.dense().data_ptr<float>(),actual.dense().data_ptr(),
+            exponents.dense().data_ptr<int32_t>(),0,1,columns,stream),"MMQ preparation captured decode");
+    }
+    std::cout<<"Scaled MMQ preparation: 36 geometries, three layouts, guard, seven changed graph replays and scope restoration PASS\n";
+}
+
+static int residual_admission_calls=0;
+static Tensor (*residual_reuse_function)(const Tensor&,const Tensor&)=nullptr;
+static int residual_reuse_calls=0,residual_reuse_hits=0;
+static Tensor residual_reuse_probe(const Tensor& input,const Tensor& weight) {
+    const auto rows=input.numel()/input.size(-1);
+    if(input.size(-1)!=8192 || rows!=128)return residual_reuse_function(input,weight);
+    require(cuda::ProjectionInputScope::accepts(input.dense()),"wide normalized residual input has no reuse scope");
+    cuda::ProjectionInputScope inspect(input.dense());
+    const auto before=inspect.packets();
+    auto output=residual_reuse_function(input,weight);
+    require(output && inspect.packets()==1,"wide residual projection did not publish exactly one packet");
+    ++residual_reuse_calls;if(before==1)++residual_reuse_hits;
+    return output;
+}
+static void test_gguf_dense_direct() {
+    if(!optimizations::qwen4::mmq_scaled_available())return;
+    PackageEnvironment tensorcore("TYLOINFER_PREFILL_TENSORCORE");tensorcore.set("0");
+    int cases=0;
+    for(auto type:{GGML_TYPE_Q8_0,GGML_TYPE_Q4_K,GGML_TYPE_Q5_K,GGML_TYPE_Q6_K})
+    for(auto shape:{std::array{256,8192},std::array{8192,256},std::array{2048,2048},
+                   std::array{4,8192},std::array{132,256},std::array{128,512},std::array{256,1024}}) {
+        auto weight=quantized_residual_weight(shape[0],shape[1],type,17);
+        const auto& packed=*weight.representation<GgmlQuantizedTensor>();
+        for(int rows:{128,512}) {
+            auto input=random_values({rows,shape[1]},kFloat32,37);
+            const auto run=[&](bool direct) {
+                const cuda::gguf::GgufMmqPreparationScope scope(optimizations::qwen4::mmq_scaled_cuda,direct);
+                return Tensor{cuda::gguf::project(packed,input.dense())};
+            };
+            same(run(true),run(false));
+            auto changed=random_values({rows,shape[1]},kFloat32,73);input.dense().copy_(changed.dense());
+            same(run(true),run(false));
+            {
+                const cuda::gguf::GgufMmqPreparationScope outer(optimizations::qwen4::mmq_scaled_cuda,true);
+                {const cuda::gguf::GgufMmqPreparationScope inner(nullptr,false);
+                    same(Tensor{cuda::gguf::project(packed,input.dense())},run(false));}
+                same(Tensor{cuda::gguf::project(packed,input.dense())},run(true));
+            }
+            ++cases;
+        }
+    }
+    require(cases==56,"dense direct MMQ shape coverage incomplete");
+    require(!cuda::gguf::mmq::direct_fits(GGML_TYPE_Q8_0,4,8192,0),"partial row tile admitted direct weights");
+    require(!cuda::gguf::mmq::direct_fits(GGML_TYPE_Q8_0,128,288,0),"partial K tile admitted direct weights");
+    std::cout<<"GGUF dense direct: 56 geometries, four formats, changed inputs, partial-tile fallback and nested scope restoration PASS\n";
+}
+static ops::ResidualResult residual_admission_probe(const ops::ResidualWeights&,std::int64_t,double,
+        const Tensor&,const Tensor&,const Tensor&) {
+    ++residual_admission_calls;return {};
+}
+static void test_residual_admission() {
+    ops::ResidualWeights weights{random_values({32},kFloat32,31),{},{},{}};
+    ops::ResidualConfig config{32,1,1e-6,false,Device(kCUDA)};
+    ops::Residual baseline(weights,config);
+    for(int limit:{0,1,8}) {
+        config.prepare=residual_admission_probe;config.prepare_max_tokens=limit;
+        ops::Residual candidate(weights,config);
+        for(int tokens:{1,2,8,9,128}) {
+            auto input=random_values({1,tokens,32},kFloat32,23);
+            auto branch=random_values({1,tokens,32},kFloat32,19);
+            auto gate=random_values({1,tokens,1},kFloat32,7);
+            residual_admission_calls=0;
+            same(candidate.pre(input).mixed,baseline.pre(input).mixed);
+            same(candidate.pre_after(branch,input,gate).mixed,baseline.pre_after(branch,input,gate).mixed);
+            const bool admitted=limit==0 || tokens<=limit;
+            require(admitted ? residual_admission_calls>0 : residual_admission_calls==0,
+                "residual callback token admission did not preserve configured scope");
+        }
+    }
+    std::cout<<"Residual callback admission: wide pre/pre_after skips and default unlimited behavior PASS\n";
+}
+static void test_moe_hc_chain(const models::qwen4::Layer& layer) {
+    gguf_routed_reduce_test::run_fused_expert_reduce();
+    std::cout << "F32 shared reduce: original F16 rounding, mapped CPU masks and tails PASS\n";
+    constexpr int hidden=2048,streams=4,width=8192,rank=256;
+    ops::ResidualWeights weights{random_values({width},kFloat32,6),
+        quantized_residual_weight(rank,width,GGML_TYPE_Q8_0),
+        quantized_residual_weight(width,rank,GGML_TYPE_Q8_0),
+        quantized_residual_weight(streams,width,GGML_TYPE_Q8_0)};
+    ops::ResidualConfig config{hidden,streams,1e-6,false,Device(kCUDA)};
+    ops::Residual generic(weights,config);
+    layer.configure_residual(config);
+    ops::Residual candidate(weights,config);
+    for(int tokens:{1,2,8,9,128}) {
+        auto input=random_values({1,tokens,width},kFloat32,93);
+        require(!generic.can_chain(input),"generic HC changed chaining admission");
+        require(candidate.can_chain(input)==(tokens==1),"package HC singleton admission differs");
+        require(!candidate.can_chain(input.dense().to(kFloat16)),"Half residual changed chaining admission");
+    }
+    auto input=random_values({1,1,width},kFloat32,93);
+    auto wrong=config;wrong.final=true; // Model config never installs final callbacks.
+    wrong.prepare=nullptr;
+    require(!ops::Residual(weights,wrong).can_chain(input),"missing prepare callback admitted chaining");
+    auto mixed=weights;mixed.up=random_values({width,rank},kBFloat16,18);
+    require(!ops::Residual(mixed,config).can_chain(input),"mixed BF16 Up admitted chaining");
+    auto partial=weights;partial.up=quantized_residual_weight(width,rank,GGML_TYPE_Q5_K);
+    require(!ops::Residual(partial,config).can_chain(input),"unverified HC format admitted chaining");
+    require(!candidate.can_chain(ops::reshape(input,{1,8192,1})),"wrong residual feature width admitted chaining");
+    require(!candidate.can_chain(random_values({1,8192,2},kFloat32,9).dense().select(2,0)),
+        "strided residual admitted chaining");
+    for (bool projections : {false,true}) {
+        auto policy=cuda::Executor::current().options();
+        if (projections) policy.residual.fused_projections=false;
+        else policy.residual.fused_post_norm=false;
+        cuda::Executor disabled(policy,0);auto scope=disabled.enter();
+        require(!candidate.can_chain(input),"disabled residual fusion admitted chaining");
+    }
+    const auto compare=[](const auto& a,const auto& b){same(a.mixed,b.mixed);same(a.residual,b.residual);same(a.gate,b.gate);};
+    int replays=0;
+    for(auto branch_type:{kFloat16,kFloat32})for(auto gate_type:{kFloat16,kFloat32}) {
+        auto branch=random_values({1,1,hidden},branch_type,24),gate=random_values({1,1,streams},gate_type,71);
+        ops::ResidualResult actual;
+        cuda::DecodeWindow graph(mfq_current_cuda_stream());
+        cuda::test::capture_test_window(graph,[&]{actual=candidate.pre_after(branch,input,gate);},[]{},[&]{actual={};});
+        require(graph.valid(),"chained HC did not capture");
+        ops::ResidualResult original;
+        cuda::DecodeWindow original_graph(mfq_current_cuda_stream());
+        cuda::test::capture_test_window(original_graph,[&]{original=candidate.pre(candidate.post(branch,input,gate));},
+            []{},[&]{original={};});
+        require(original_graph.valid() && original_graph.nodes()==graph.nodes()+1,
+            "chained HC graph did not remove exactly the separate post node");
+        for(int replay=0;replay<8;++replay) {
+            input.dense().copy_(random_values({1,1,width},kFloat32,94+replay).dense());
+            branch.dense().copy_(random_values({1,1,hidden},branch_type,25+replay).dense());
+            gate.dense().copy_(random_values({1,1,streams},gate_type,72+replay).dense());
+            if(replay==4)branch.dense().fill_(0);
+            if(replay==5)input.dense().fill_(1000);
+            // The oracle materializes the previous post before pre, exactly
+            // as the old non-chaining model path did, including mixed dtypes.
+            auto expected=candidate.pre(candidate.post(branch,input,gate));
+            original_graph.run();graph.run();compare(actual,expected);compare(actual,original);++replays;
+        }
+    }
+    std::cout << "HC chaining: " << replays << " changed-input graph replays, mixed branch/gate dtypes, exact residual/mixed/gate and guarded fallback PASS\n";
 }
 
 static void test_residual_operator(const models::qwen4::Layer& layer) {
@@ -352,15 +645,20 @@ static void test_residual_operator(const models::qwen4::Layer& layer) {
         ops::ResidualConfig config{hidden,streams,1e-6,false,Device(kCUDA)};
         ops::Residual baseline(weights,config);
         layer.configure_residual(config);
+        if(config.reuse_projection_input) {
+            residual_reuse_function=config.projection;config.projection=residual_reuse_probe;
+        }
         ops::Residual optimized(weights,config);
-        for(int tokens:{1,2,3,4,5,6,7,8,9}) {
+        for(int tokens:{1,2,3,4,5,6,7,8,9,128,512}) {
+            if(tokens>9 && !(streams==4 && hidden==2048 && rank==256))continue;
+            residual_reuse_calls=residual_reuse_hits=0;
             auto input=random_values({1,tokens,width},kFloat32,93);
             const auto compare=[&](const auto& a,const auto& b){
                 try { same(a.mixed,b.mixed);same(a.residual,b.residual);same(a.gate,b.gate); }
                 catch (...) {
                     std::cerr<<"GR mismatch streams="<<streams<<" hidden="<<hidden<<" rank="<<rank<<" format="<<type<<" M="<<tokens<<'\n';
                     for(const auto& pair:{std::pair{a.mixed,b.mixed},std::pair{a.residual,b.residual},std::pair{a.gate,b.gate}}) {
-                        auto x=pair.first.dense().to(kFloat32).cpu(),y=pair.second.dense().to(kFloat32).cpu();
+                        DenseTensor x=pair.first.dense().to(kFloat32).cpu(),y=pair.second.dense().to(kFloat32).cpu();
                         float error=0;for(std::int64_t i=0;i<x.numel();++i)error=std::max(error,std::abs(x.data_ptr<float>()[i]-y.data_ptr<float>()[i]));
                         std::cerr<<"max_abs_error="<<error<<'\n';
                     }
@@ -373,6 +671,13 @@ static void test_residual_operator(const models::qwen4::Layer& layer) {
                 auto gate=random_values({1,tokens,streams},dtype,71);
                 compare(optimized.pre_after(branch,input,gate),baseline.pre_after(branch,input,gate));
             }
+            if(tokens==128 && config.reuse_projection_input)
+                require(residual_reuse_calls==6 && residual_reuse_hits==3,
+                    "wide residual did not reuse the down packet for injection");
+            // Ordinary wide prefill retains Core's uncaptured weight-ready
+            // events. Keep the original whole-operator graph range; the new
+            // packet kernel has independent changed-input graph tests above.
+            if(tokens>9)continue;
             cuda::DecodeWindow graph(mfq_current_cuda_stream());
             ops::ResidualResult actual;
             cuda::test::capture_test_window(graph,[&]{actual=optimized.pre(input);},[]{},[&]{actual={};});
@@ -387,6 +692,611 @@ static void test_residual_operator(const models::qwen4::Layer& layer) {
             }
         }
     }
+}
+
+static Tensor residual_no_reuse_probe(const Tensor& input,const Tensor& weight) {
+    if(input.size(-1)==8192 && input.numel()/input.size(-1)==128) {
+        require(!cuda::ProjectionInputScope::accepts(input.dense()),
+            "mixed-format residual unexpectedly enabled packet reuse");
+        ++residual_reuse_calls;
+    }
+    return residual_reuse_function(input,weight);
+}
+
+static void test_residual_dense_up(const models::qwen4::Layer& layer) {
+    // Qwen4 may mix Q8 Down/injection with a BF16 Up. Exercise the packet
+    // admission boundary independently from the all-GGUF residual fixture.
+    const int hidden=2048,streams=4,width=hidden*streams,rank=256;
+    ops::ResidualWeights weights{random_values({width},kFloat32,6),
+        quantized_residual_weight(rank,width,GGML_TYPE_Q8_0),
+        random_values({width,rank},kBFloat16,31),
+        quantized_residual_weight(streams,width,GGML_TYPE_Q8_0)};
+    ops::ResidualConfig config{hidden,streams,1e-6,false,Device(kCUDA)};
+    ops::Residual baseline(weights,config);
+    layer.configure_residual(config);
+    if(config.reuse_projection_input) {
+        residual_reuse_function=config.projection;config.projection=residual_no_reuse_probe;
+    }
+    ops::Residual optimized(weights,config);
+    for(int tokens:{9,33,128,512})for(int seed:{93,19,412}) {
+        auto input=random_values({1,tokens,width},kFloat32,seed);
+        auto branch=random_values({1,tokens,hidden},kFloat16,seed+1);
+        auto gate=random_values({1,tokens,streams},kFloat32,seed+2);
+        const auto compare=[&](const auto& a,const auto& b){
+            same(a.mixed,b.mixed);same(a.residual,b.residual);same(a.gate,b.gate);
+        };
+        residual_reuse_calls=residual_reuse_hits=0;
+        compare(optimized.pre(input),baseline.pre(input));
+        compare(optimized.pre_after(branch,input,gate),baseline.pre_after(branch,input,gate));
+        if(tokens==128 && config.reuse_projection_input)
+            require(residual_reuse_calls==4 && residual_reuse_hits==0,
+                "mixed BF16 Up residual unexpectedly retained an input packet");
+    }
+    std::cout<<"GGUF mixed BF16 Up: 12 changing inputs, pre/pre_after, exact outputs and mixed-format fallback PASS\n";
+}
+
+static void test_tq_prefill(models::qwen4::Model& model) {
+    PackageEnvironment setting("TYLOINFER_QWEN4_TQ_PREFILL");
+    PackageEnvironment tensorcore("TYLOINFER_PREFILL_TENSORCORE"); tensorcore.set("0");
+    const auto saved = model.source;
+    auto source = std::make_shared<PackageSource>();
+    source->records.push_back({"projection.weight", "TQ", "TQ"});
+    model.source = source;
+    auto layer = model.layer_factory()(); layer->device = Device(kCUDA, 0);
+    ops::GdnWeights gdn; ops::QsaWeights qsa;
+    layer->configure_gdn(gdn); layer->configure_qsa(qsa);
+    require(gdn.projection.function && qsa.projection.function, "TQ prefill callbacks missing");
+    struct Shape { int outputs, columns; };
+    for (bool columns : {false, true}) for (const auto shape : {Shape{8192,2048}, Shape{9216,2048}, Shape{12288,2048}, Shape{2048,4096}, Shape{1024,8192}}) {
+        ::tyloi::test::packed_tq::Fixture fixture(shape.outputs, shape.columns, columns, 6, 193);
+        for (auto& descriptor : fixture.descriptors)
+            descriptor = (descriptor & ~(std::uint64_t(0xffff) << 40)) |
+                (std::uint64_t(ggml_fp32_to_fp16(.125f)) << 40);
+        Tensor weight(std::make_shared<encoding::TqTensor>(to_device_tq(fixture.wire(), shape.columns, 0)));
+        auto input = random_values({1,128,shape.columns},kFloat32,74);
+        auto expected = ops::project(input,weight);
+        auto actual = gdn.projection.function(input,weight);
+        require(bool(actual), "supported exact TQ prefill declined"); same(actual,expected);
+        for (int rows : {1,4,127,129})
+            require(!optimizations::qwen4::project_tq_prefill(random_values({1,rows,shape.columns},kFloat32,13),weight),
+                "TQ prefill changed unsupported token count");
+        for (auto dtype : {kFloat16,kBFloat16})
+            require(!gdn.projection.function(ops::cast(input,dtype),weight), "TQ prefill narrowed input");
+        setting.set("0"); require(!gdn.projection.function(input,weight), "TQ prefill opt-out ignored"); setting.set("1");
+        if (shape.outputs == 8192 && shape.columns == 2048 && !columns) {
+            cuda::DecodeWindow graph(mfq_current_cuda_stream());
+            cuda::test::capture_test_window(graph, [&] { actual=gdn.projection.function(input,weight); },
+                [] {}, [&] { actual={}; });
+            require(graph.valid(), "TQ prefill graph capture failed");
+            for (float v : {.017f,-.093f}) {input.dense().fill_(v);graph.run();same(actual,ops::project(input,weight));}
+            const std::array<Tensor,3> mixed{weight,random_values({32,shape.columns},kBFloat16,61),weight};
+            const auto before=ops::project_group(input,mixed,2),after=gdn.projection.group(input,mixed,2);
+            require(before.size()==after.size(), "TQ prefill group join changed");
+            for (std::size_t i=0;i<before.size();++i) same(after[i],before[i]);
+            const auto short_input=random_values({1,4,shape.columns},kFloat32,11);
+            const auto short_before=ops::project_group(short_input,mixed,2),short_after=gdn.projection.group(short_input,mixed,2);
+            for (std::size_t i=0;i<short_before.size();++i) same(short_after[i],short_before[i]);
+        }
+    }
+    model.source=saved;
+    auto gguf_layer=model.layer_factory()();gguf_layer->device=Device(kCUDA,0);
+    ops::GdnWeights gguf_gdn;ops::QsaWeights gguf_qsa;
+    gguf_layer->configure_gdn(gguf_gdn);gguf_layer->configure_qsa(gguf_qsa);
+    const bool gguf_preparation=optimizations::qwen4::mmq_scaled_available();
+    require(bool(gguf_gdn.projection.function)==gguf_preparation &&
+        bool(gguf_qsa.projection.function)==gguf_preparation,"GGUF preparation availability differs");
+    if(gguf_preparation) {
+        require(gguf_gdn.projection.function!=gdn.projection.function &&
+            gguf_qsa.projection.function!=qsa.projection.function,"TQ prefill callback selected for GGUF");
+        auto input=random_values({1,128,2048},kFloat32,73);
+        ::tyloi::test::packed_tq::Fixture fixture(256,2048,true,5,51);
+        Tensor tq_weight(std::make_shared<encoding::TqTensor>(to_device_tq(fixture.wire(),2048,0)));
+        require(!gguf_gdn.projection.function(input,tq_weight),"GGUF preparation admitted TQ weights");
+        auto weight=quantized_residual_weight(256,2048,GGML_TYPE_Q8_0);
+        same(gguf_gdn.projection.function(input,weight),ops::project(input,weight));
+        const std::array<Tensor,3> mixed{weight,random_values({32,2048},kBFloat16,61),weight};
+        const auto before=ops::project_group(input,mixed,2),after=gguf_gdn.projection.group(input,mixed,2);
+        require(before.size()==after.size(),"GGUF preparation changed joined prefix");
+        for(std::size_t i=0;i<before.size();++i)same(after[i],before[i]);
+        PackageEnvironment preparation("TYLOINFER_QWEN4_GGUF_PREPARE");preparation.set("0");
+        ops::GdnWeights disabled_gdn;ops::QsaWeights disabled_qsa;
+        gguf_layer->configure_gdn(disabled_gdn);gguf_layer->configure_qsa(disabled_qsa);
+        require(!disabled_gdn.projection.function && !disabled_qsa.projection.function,"GGUF preparation opt-out ignored");
+        std::cout<<"GGUF preparation: format separation, mixed BF16 group, joined prefix and opt-out PASS\n";
+    }
+    std::cout<<"TQ exact prefill: packed row/column scales, mixed group, opt-out, dtype/shape fallback, changed graph PASS\n";
+}
+
+static void test_tq_decode() {
+    PackageEnvironment setting("TYLOINFER_QWEN4_TQ_DECODE");
+    using optimizations::qwen4::project_tq_decode;
+    for (bool columns : {false, true}) for (int width : {2048,4096,8192}) {
+        ::tyloi::test::packed_tq::Fixture fixture(2048, width, columns, 6, 217);
+        for (auto& descriptor : fixture.descriptors)
+            descriptor = (descriptor & ~(std::uint64_t(0xffff) << 40)) |
+                (std::uint64_t(ggml_fp32_to_fp16(.125f)) << 40);
+        Tensor weight(std::make_shared<encoding::TqTensor>(to_device_tq(fixture.wire(), width, 0)));
+        for (int tokens : {1,2,4}) for (auto dtype : {kFloat32,kFloat16,kBFloat16}) {
+            auto input=random_values({1,tokens,width},dtype,97);
+            auto actual=project_tq_decode(input,weight);
+            const bool supported=columns && width>=4096 && tokens==1 && dtype==kFloat32;
+            require(bool(actual)==supported,"TQ decode admission differs");
+            if (!supported) continue;
+            same(actual,ops::project(input,weight));
+            setting.set("0");require(!project_tq_decode(input,weight),"TQ decode opt-out ignored");setting.set("1");
+            cuda::DecodeWindow graph(mfq_current_cuda_stream());
+            cuda::test::capture_test_window(graph,[&]{actual=project_tq_decode(input,weight);},[] {},[&]{actual={};});
+            require(graph.valid(),"TQ decode graph capture failed");
+            for(float value:{.019f,-.077f,0.f}){input.dense().fill_(value);graph.run();same(actual,ops::project(input,weight));}
+            const std::array<Tensor,3> group{weight,random_values({32,width},kBFloat16,83),weight};
+            ops::ProjectionOverride policy{optimizations::qwen4::project_tq};
+            const auto before=ops::project_group(input,group,2),after=policy.group(input,group,2);
+            require(before.size()==after.size(),"TQ decode mixed group changed length");
+            for(std::size_t i=0;i<before.size();++i)same(after[i],before[i]);
+        }
+    }
+    std::cout<<"TQ static decode: exact real packing, mixed row bits, both widths, changed graph, group and fallback PASS\n";
+}
+
+static void test_tq_wide() {
+    PackageEnvironment setting("TYLOINFER_QWEN4_TQ_WIDE");
+    std::vector<Tensor> packed;
+    for(int rows:{12288,6144,1024}) {
+        ::tyloi::test::packed_tq::Fixture f(rows,2048,true,6,rows+7);
+        packed.emplace_back(std::make_shared<encoding::TqTensor>(to_device_tq(f.wire(),2048,0)));
+    }
+    std::vector<Tensor> weights{packed[0],packed[1],random_values({32,2048},kBFloat16,13),packed[2],random_values({32,2048},kBFloat16,19)};
+    auto input=random_values({1,1,2048},kFloat32,101);
+    ops::ProjectionOverride numeric;numeric.function=optimizations::qwen4::project_tq;
+    numeric.group_function=optimizations::qwen4::project_tq_group;
+    for(std::size_t prefix:{1,2,3}) {
+        auto baseline=ops::project_group(input,weights,prefix),actual=numeric.group(input,weights,prefix);
+        require(baseline.size()==actual.size(),"wide TQ joined output count changed");
+        for(std::size_t i=0;i<baseline.size();++i)same(actual[i],baseline[i]);
+        cuda::DecodeWindow graph(mfq_current_cuda_stream());std::vector<Tensor> captured;
+        cuda::test::capture_test_window(graph,[&]{captured=numeric.group(input,weights,prefix);},[] {},[&]{captured.clear();});
+        require(graph.valid(),"wide TQ mixed group capture failed");
+        for(float value:{.013f,-.023f,0.f}) {
+            input.dense().fill_(value);graph.run();auto expected=ops::project_group(input,weights,prefix);
+            for(std::size_t i=0;i<expected.size();++i)same(captured[i],expected[i]);
+        }
+    }
+    setting.set("0");require(optimizations::qwen4::project_tq_group(input,weights,1).empty(),"wide TQ opt-out ignored");setting.set("1");
+    for(auto bad:{random_values({1,2,2048},kFloat32,3),random_values({1,1,2048},kFloat16,7)})
+        require(optimizations::qwen4::project_tq_group(bad,weights,1).empty(),"wide TQ shape/dtype admission too broad");
+    ::tyloi::test::packed_tq::Fixture fallback(1024,2048,false,6,29);
+    weights[1]=Tensor(std::make_shared<encoding::TqTensor>(to_device_tq(fallback.wire(),2048,0)));
+    auto expected=ops::project_group(input,weights,1),actual=numeric.group(input,weights,1);
+    for(std::size_t i=0;i<expected.size();++i)same(actual[i],expected[i]);
+    std::vector<Tensor> small;
+    for(int rows:{16,32}) {
+        ::tyloi::test::packed_tq::Fixture f(rows,2048,true,6,rows+7);
+        small.emplace_back(std::make_shared<encoding::TqTensor>(to_device_tq(f.wire(),2048,0)));
+    }
+    auto a=numeric.group(input,small,1),b=ops::project_group(input,small,1);
+    for(std::size_t i=0;i<b.size();++i)same(a[i],b[i]);
+    std::cout<<"TQ wide group: real mixed-bit weights, mixed BF16 branch, joined prefixes, graph replay and fallback PASS\n";
+}
+
+static void test_selected_experts(const models::qwen4::Layer& layer) {
+    PackageEnvironment setting("TYLOINFER_QWEN4_TOPK");
+    const auto stream=mfq_current_cuda_stream();
+    models::Moe weights;weights.top_k=8;weights.routing={ops::RouterActivation::softmax,true,false,1.0};
+    for(auto dtype:{kFloat32,kFloat16,kBFloat16}) for(int rows:{1,2,9}) for(int experts:{17,256}) {
+        auto logits=random_values({rows,experts},dtype,71+rows+experts);
+        for(int scenario=0;scenario<5;++scenario) {
+            if(scenario==1)logits.dense().fill_(0.f);
+            if(scenario==2)logits.dense().fill_(-INFINITY);
+            if(scenario==3)logits.dense().fill_(NAN);
+            if(scenario==4)logits=random_values({rows,experts},dtype,19);
+            auto expected=ops::topk(logits,8,weights.routing),actual=layer.select_experts(logits,weights);
+            same(actual.ids,expected.ids);same(actual.weights,expected.weights);
+        }
+        setting.set("0");auto disabled=layer.select_experts(logits,weights);setting.set("1");
+        auto expected=ops::topk(logits,8,weights.routing);same(disabled.ids,expected.ids);same(disabled.weights,expected.weights);
+        if(dtype==kBFloat16 || rows!=1 || experts!=256)continue;
+        ops::SelectedExperts captured;
+        cuda::DecodeWindow graph(stream);cuda::test::capture_test_window(graph,[&]{captured=layer.select_experts(logits,weights);},[] {},[&]{captured={};});
+        require(graph.valid(),"top-8 graph capture failed");
+        for(float value:{.25f,-3.f,0.f}) {
+            logits.dense().fill_(value);graph.run();auto result=ops::topk(logits,8,weights.routing);
+            same(captured.ids,result.ids);same(captured.weights,result.weights);
+        }
+        for(auto route:{ops::MoeRouting{ops::RouterActivation::softmax,false,false,1.},
+                       ops::MoeRouting{ops::RouterActivation::softmax,false,true,1.},
+                       ops::MoeRouting{ops::RouterActivation::sigmoid,true,false,1.}}) {
+            weights.routing=route;auto x=layer.select_experts(logits,weights),y=ops::topk(logits,8,route);
+            same(x.ids,y.ids);same(x.weights,y.weights);
+        }
+        weights.routing={ops::RouterActivation::softmax,true,false,1.0};
+    }
+    std::cout<<"Qwen4 top-8: exact ties/nonfinite, shape/dtype/activation/opt-out fallback and changed graph PASS\n";
+}
+
+static void test_tq_fixed(ops::ExpertFixed override) {
+    require(override!=nullptr,"TQ fixed numeric override missing");
+    PackageEnvironment setting("TYLOINFER_QWEN4_TQ_FIXED");
+    constexpr int experts=8;
+    const auto stream=mfq_current_cuda_stream();
+    for(bool columns:{false,true}) for(bool padded:{false,true}) for(int misaligned:{0,1,2}) {
+        if(!columns && misaligned==2)continue;
+        std::vector<Tensor> retained;
+        std::array<DenseTensor,3> tables;
+        std::array<std::vector<TrellisProjectionView>,3> host;
+        for(int role=0;role<3;++role) {
+            for(int e=0;e<experts;++e) {
+                const int rows=role==2?2048:512,width=role==2?512:2048;
+                ::tyloi::test::packed_tq::Fixture f(rows,width+(padded?256:0),columns,6,101+e+role*17);
+                for(auto& d:f.descriptors)d=(d&~(std::uint64_t(0xffff)<<40))|(std::uint64_t(ggml_fp32_to_fp16(.015625f))<<40);
+                Tensor w(std::make_shared<encoding::TqTensor>(to_device_tq(f.wire(),width,0)));
+                host[role].push_back(cuda::tq::view(*w.representation<encoding::TqTensor>()));retained.push_back(w);
+                if(misaligned==2) {
+                    const auto stored=host[role].back().stored_columns;
+                    auto storage=cuda::empty({int64_t(stored+1)},TensorOptions{}.device(Device(kCUDA,0)).dtype(kFloat16));
+                    auto shifted=storage.narrow(0,1,stored);
+                    TYLOINFER_CUDA_CHECK(cudaMemcpyAsync(shifted.data_ptr(),host[role].back().scales,
+                        stored*sizeof(uint16_t),cudaMemcpyDeviceToDevice,stream));
+                    host[role].back().scales=shifted.data_ptr();retained.emplace_back(std::move(storage));
+                }
+            }
+            tables[role]=cuda::empty({int64_t(experts*sizeof(TrellisProjectionView))},TensorOptions{}.device(Device(kCUDA,0)).dtype(kUInt8));
+            TYLOINFER_CUDA_CHECK(cudaMemcpyAsync(tables[role].data_ptr(),host[role].data(),tables[role].nbytes(),cudaMemcpyHostToDevice,stream));
+        }
+        auto input_storage=random_values({1,2048+(misaligned==1)},kFloat16,43).dense();
+        auto input=input_storage.narrow(1,misaligned==1?1:0,2048);
+        auto coefficients=random_values({1,8},kFloat32,21).dense();
+        auto a=cuda::empty({1,2048},input.options()),b=cuda::empty_like(a);
+        auto ha=cuda::empty({8,512},input.options()),hb=cuda::empty_like(ha);
+        for(auto dtype:{kInt32,kInt64}) for(float limit:{0.f,.05f}) {
+            auto ids=cuda::empty({1,8},input.options().dtype(dtype));
+            const auto run=[&] {return override(tables[0],tables[1],tables[2],ids,input.data_ptr(),
+                coefficients.data_ptr<float>(),hb,b,2048,512,2048,experts,limit,reinterpret_cast<std::uintptr_t>(stream));};
+            const auto baseline=[&] {
+                TYLOINFER_CUDA_CHECK(cudaError_t(mfq_tq_fixed_resident_swiglu_f16(tables[0].data_ptr<TrellisProjectionView>(),
+                    tables[1].data_ptr<TrellisProjectionView>(),tables[2].data_ptr<TrellisProjectionView>(),ids.data_ptr(),int(ids.element_size()),
+                    input.data_ptr(),ha.data_ptr(),8,512,experts,limit,stream)));
+                TYLOINFER_CUDA_CHECK(cudaError_t(mfq_tq_fixed_resident_down_reduce_f16(tables[0].data_ptr<TrellisProjectionView>(),
+                    tables[1].data_ptr<TrellisProjectionView>(),tables[2].data_ptr<TrellisProjectionView>(),ids.data_ptr(),int(ids.element_size()),
+                    ha.data_ptr(),coefficients.data_ptr<float>(),a.data_ptr(),2048,512,experts,stream)));
+            };
+            ids.fill_(0);baseline();require(run(),"supported fixed TQ declined");same(b,a);same(hb,ha);
+            setting.set("0");require(!run(),"TQ fixed opt-out ignored");setting.set("1");
+            require(!override(tables[0],tables[1],tables[2],ids,input.data_ptr(),coefficients.data_ptr<float>(),hb,b,
+                2047,512,2048,experts,limit,reinterpret_cast<std::uintptr_t>(stream)),"TQ fixed shape fallback failed");
+            cuda::DecodeWindow graph(stream);cuda::test::capture_test_window(graph,[&]{require(run(),"TQ fixed capture declined");},[] {},[] {});
+            require(graph.valid(),"TQ fixed graph not captured");
+            for(int replay=0;replay<4;++replay) {
+                std::array<int64_t,8> selected{7,6,5,4,3,2,1,0};
+                if(replay==1)selected.fill(3);
+                if(replay==2)selected={-1,8,2,3,4,5,6,7};
+                if(dtype==kInt32) {
+                    std::array<int32_t,8> small;std::copy(selected.begin(),selected.end(),small.begin());
+                    TYLOINFER_CUDA_CHECK(cudaMemcpyAsync(ids.data_ptr(),small.data(),32,cudaMemcpyHostToDevice,stream));
+                    TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream));
+                } else {
+                    if(replay==3)selected[0]=INT64_MAX;
+                    TYLOINFER_CUDA_CHECK(cudaMemcpyAsync(ids.data_ptr(),selected.data(),64,cudaMemcpyHostToDevice,stream));
+                    TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream));
+                }
+                input.fill_(replay%2?.007f:-.003f);baseline();graph.run();same(b,a);same(hb,ha);
+            }
+        }
+    }
+    std::cout<<"TQ fixed experts: packed mixed-bit weights, both ID widths, changed IDs/input graph, clamp and fallback PASS\n";
+    std::cout<<"TQ fixed alignment: independent unaligned input/column scales, padding and graph replay PASS\n";
+}
+
+static void test_tq_shared_scale(ops::SharedExpertScale function) {
+    require(function!=nullptr,"shared gate numeric callback missing");
+    PackageEnvironment setting("TYLOINFER_QWEN4_TQ_SHARED_GATE");
+    const auto stream=mfq_current_cuda_stream();
+    auto input=random_values({1,2048},kFloat16,19).dense(),weight=random_values({1,2048},kBFloat16,7).dense();
+    auto expert=random_values({1,2048},kFloat16,13).dense();
+    auto baseline=try_shared_gate_multiply_cuda(input,weight,expert);require(bool(baseline),"shared gate baseline declined");
+    auto candidate=function(input,weight,expert);require(candidate.defined(),"shared gate candidate declined");same(candidate,*baseline);
+    setting.set("0");require(!function(input,weight,expert).defined(),"shared gate opt-out ignored");setting.set("1");
+    require(!function(input.to(kFloat32),weight,expert).defined(),"shared gate dtype fallback ignored");
+    auto short_input=random_values({1,1024},kFloat16,7).dense();
+    require(!function(short_input,weight,expert).defined(),"shared gate shape fallback ignored");
+    cuda::DecodeWindow graph(stream);cuda::test::capture_test_window(graph,[&]{candidate=function(input,weight,expert);},[] {},[&]{candidate={};});
+    require(graph.valid(),"shared gate graph capture failed");
+    for(float value:{.013f,-.071f,0.f,INFINITY,NAN}) {
+        input.fill_(value);expert.fill_(-.1f);graph.run();auto expected=try_shared_gate_multiply_cuda(input,weight,expert);same(candidate,*expected);
+    }
+    std::cout<<"TQ shared gate: rounding, NaN/Inf, changed graph and shape/dtype/opt-out fallback PASS\n";
+}
+
+static void test_tq_gdn(const models::qwen4::Layer& layer,const char* option="TYLOINFER_QWEN4_TQ_GDN") {
+    ops::GdnWeights weights;layer.configure_gdn(weights);auto function=weights.decode;
+    require(function!=nullptr,"TQ GDN numeric callback missing");
+    PackageEnvironment setting(option),fixed("TYLOINFER_GDN_FIXED_GEOMETRY"),normalization("TYLOINFER_GDN_BROADCAST_NORMALIZATION");
+    fixed.set("1");normalization.set("2");setting.set("1");
+    const auto stream=mfq_current_cuda_stream();const auto address=reinterpret_cast<std::uintptr_t>(stream);
+    auto input=random_values({1,1,8192},kFloat32,11).dense(),gate=random_values({1,1,4096},kFloat32,12).dense();
+    auto alpha=random_values({1,1,32},kFloat32,13).dense(),beta=random_values({1,1,32},kFloat32,14).dense();
+    auto convolution=random_values({1,3,8192},kFloat32,15).dense(),state=random_values({1,32,128,128},kFloat32,16).dense();
+    auto weight=random_values({8192,4},kFloat32,17).dense(),bias=random_values({32},kFloat32,18).dense();
+    auto alog=random_values({32},kFloat32,19).dense(),norm=random_values({128},kFloat32,20).dense();
+    for(bool tiled:{false,true})for(bool prepared:{false,true}) {
+        auto ca=convolution.clone(),cb=convolution.clone(),sa=state.clone(),sb=state.clone();
+        auto oa=prepared?cuda::empty({4608},input.options().dtype(kUInt8)):
+            cuda::empty({1,1,4096},input.options());auto ob=cuda::empty_like(oa);
+        auto wa=cuda::empty({1,32,129},input.options()),wb=cuda::empty_like(wa);
+        const auto reset=[&]{ca.copy_(convolution);cb.copy_(convolution);sa.copy_(state);sb.copy_(state);wa.fill_(0);wb.fill_(0);};
+        reset();cuda::gdn_raw::Decode a{};
+        a.qkv=input.data_ptr();a.gate=gate.data_ptr();a.alpha=alpha.data_ptr();a.beta=beta.data_ptr();
+        a.conv_state=ca.data_ptr<float>();a.state=sa.data_ptr<float>();a.weight=weight.data_ptr<float>();a.dt_bias=bias.data_ptr<float>();a.a_log=alog.data_ptr<float>();a.norm=norm.data_ptr<float>();
+        a.output=oa.data_ptr();a.conv_out=ca.data_ptr<float>();a.state_out=sa.data_ptr<float>();a.workspace=wa.data_ptr<float>();
+        a.batch=1;a.key_heads=16;a.value_heads=32;a.width=128;a.taps=4;a.tiles=4;a.layout=0;a.conv_eps=1e-6f;a.norm_eps=.013456789123;
+        a.quantize_output=prepared;a.transposed=true;a.inplace_conv=true;a.warp_reductions=true;a.tiled=tiled;a.qkv_float=true;
+        a.alpha_stride0=a.beta_stride0=32;a.alpha_stride2=a.beta_stride2=1;a.qkv_stride0=8192;a.gate_stride0=4096;
+        auto b=a;b.conv_state=cb.data_ptr<float>();b.conv_out=cb.data_ptr<float>();b.state=sb.data_ptr<float>();b.state_out=sb.data_ptr<float>();b.workspace=wb.data_ptr<float>();b.output=ob.data_ptr();
+        const auto launch=[&]{require(function(&b,address),"TQ GDN candidate declined supported input");};
+        cuda::DecodeWindow graph(stream);cuda::test::capture_test_window(graph,launch,reset);require(graph.valid(),"TQ GDN graph capture failed");reset();
+        for(int replay=0;replay<7;++replay) {
+            if(replay==4)input.fill_(0);else if(replay==5)input.fill_(INFINITY);else if(replay==6)input.fill_(NAN);
+            else input.copy_(random_values({1,1,8192},kFloat32,71+replay).dense());
+            cuda::gdn_raw::decode(a,stream);graph.run();
+            same(oa,ob);same(ca,cb);same(sa,sb);same(wa,wb);
+        }
+        setting.set("0");require(!function(&b,address),"GDN package opt-out ignored");setting.set("1");
+        fixed.set("0");require(!function(&b,address),"GDN fixed geometry opt-out ignored");fixed.set("1");
+        normalization.set("0");require(!function(&b,address),"GDN normalization override ignored");normalization.set("2");
+        auto bad=b;bad.batch=2;require(!function(&bad,address),"GDN batch fallback ignored");
+        bad=b;bad.tiles=2;require(!function(&bad,address),"GDN tile fallback ignored");
+        bad=b;bad.gate_half=true;require(!function(&bad,address),"GDN dtype fallback ignored");
+        bad=b;bad.position_major=true;require(!function(&bad,address),"GDN position-major output fallback ignored");
+        bad=b;bad.checkpoint_state=sb.data_ptr<float>();require(!function(&bad,address),"GDN checkpoint fallback ignored");
+        bad=b;bad.state_addresses=reinterpret_cast<int64_t*>(sb.data_ptr());require(!function(&bad,address),"GDN independent state fallback ignored");
+    }
+    std::cout<<"GDN: float and Q8 output/conv/recurrent/workspace bits, 28 changed graph replays, nonfinite and fallback PASS\n";
+}
+
+static void test_tq_indexed_stage(const ops::ExpertSpec& spec) {
+    if(!spec.stage_indexed_jobs)return;
+    ::tyloi::test::packed_tq::Fixture fg(512,2048,true,6,191),fu(512,2048,true,6,193),fd(2048,512,true,6,197);
+    auto gate=to_device_tq(fg.wire(),2048,0),up=to_device_tq(fu.wire(),2048,0),down=to_device_tq(fd.wire(),512,0);
+    std::vector<encoding::TqTensor> gates(8,gate),ups(8,up),downs(8,down);
+    TqGemmResources resources(0);
+    const auto options=TensorOptions{}.device(kCUDA).dtype(kFloat16);
+    for(int round=0;round<2;++round) {
+        std::vector<DenseTensor> inputs,hidden,actual,expected;
+        std::vector<std::vector<std::vector<int64_t>>> routes;
+        for(int batch=0;batch<6;++batch) {
+            const int step=round*6+batch;std::vector<std::vector<int64_t>> slots(8);int cursor=0;
+            for(int e=0;e<8;++e)for(int t=0;t<(e+step)%13;++t)slots[e].push_back((cursor++*17+step*19)%1024);
+            routes.push_back(std::move(slots));
+            inputs.push_back(random_values({128,2048},kFloat16,211+step).dense());
+            hidden.push_back(cuda::empty({128,8,512},options));
+            actual.push_back(cuda::full({128,8,2048},.25,options));
+            expected.push_back(cuda::full({128,8,2048},.25,options));
+        }
+        for(int batch=0;batch<6;++batch)
+            tq_ops::run_indexed(gates,ups,downs,routes[batch],0,8,inputs[batch],hidden[batch],expected[batch],.05f,true);
+        // Queue every changed plan before reading any output, so retirement
+        // cannot depend on an intervening CPU comparison or input upload.
+        for(int batch=0;batch<6;++batch)
+            tq_ops::run_indexed(gates,ups,downs,routes[batch],0,8,inputs[batch],hidden[batch],actual[batch],.05f,true,{},
+                spec.indexed_down,spec.indexed_short,&resources);
+        for(int batch=0;batch<6;++batch)same(actual[batch],expected[batch]);
+    }
+    std::cout<<"TQ indexed staging: 12 queued changed-input/route batches, exact outputs and fenced reuse PASS\n";
+}
+
+static void test_tq_indexed_short(ops::ExpertIndexedShort function) {
+    require(function,"TQ indexed short callback missing");
+    if(!optimizations::qwen4::tq_indexed_short_available()) {
+        DenseTensor input,output;
+        require(!function(nullptr,nullptr,0,input,output,0,0,0,false,0,0),"missing short ABI changed fallback");return;
+    }
+    PackageEnvironment setting("TYLOINFER_QWEN4_TQ_INDEXED_SHORT");
+    const auto stream=mfq_current_cuda_stream();const auto address=reinterpret_cast<std::uintptr_t>(stream);
+    for(bool pair:{false,true})for(bool with_bias:{false,true})for(int tile:{1,2,3,4}) {
+        const int rows=pair?512:2048,width=pair?2048:512;
+        ::tyloi::test::packed_tq::Fixture fixture(rows,width,true,6,179),second(rows,width,true,6,181);
+        auto weight=to_device_tq(fixture.wire(),width,0),up=to_device_tq(second.wire(),width,0);
+        auto view=cuda::tq::view(weight),view2=cuda::tq::view(up);
+        auto bias=random_values({rows},kFloat32,173).dense();if(with_bias)view.bias=bias.data_ptr<float>();
+        std::vector<TrellisIndexedProjectionJob> jobs(16);
+        const auto populate=[&](int step) {
+            for(int j=0;j<16;++j) {
+                jobs[j].weight=view;jobs[j].second=view2;jobs[j].count=(j+step)%(tile+1);
+                for(int t=0;t<4;++t) {
+                    jobs[j].input_offsets[t]=((j*4+t*3+step)%64)*width;
+                    jobs[j].output_offsets[t]=(j*4+t)*rows;
+                }
+            }
+        };
+        populate(0);
+        auto metadata=cuda::from_blob(jobs.data(),{int64_t(jobs.size()*sizeof(jobs[0]))},TensorOptions{}.dtype(kUInt8)).clone().to(kCUDA);
+        auto input=random_values({64,width},kFloat16,51).dense();
+        auto actual=cuda::empty({16,4,rows},input.options()),expected=cuda::empty_like(actual);
+        const float limit=with_bias?.05f:0.f;
+        const auto candidate=[&]{require(function(jobs.data(),metadata.data_ptr(),sizeof(jobs[0]),input,actual,jobs.size(),rows,tile,pair,limit,address),"indexed short declined supported jobs");};
+        TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream));
+        cuda::DecodeWindow graph(stream);cuda::test::capture_test_window(graph,candidate,[]{});
+        require(graph.valid(),"indexed short graph did not capture");
+        for(int replay=0;replay<7;++replay) {
+            populate(replay);
+            metadata.copy_(cuda::from_blob(jobs.data(),{int64_t(jobs.size()*sizeof(jobs[0]))},TensorOptions{}.dtype(kUInt8)));
+            if(replay==4)input.fill_(0);else if(replay==5)input.fill_(INFINITY);else if(replay==6)input.fill_(NAN);
+            else input.copy_(random_values({64,width},kFloat16,52+replay).dense());
+            actual.fill_(.25);expected.fill_(.25);
+            const int status=pair?mfq_tq_indexed_swiglu(metadata.data_ptr<TrellisIndexedProjectionJob>(),input.data_ptr(),expected.data_ptr(),16,rows,0,tile,limit,stream):
+                mfq_tq_indexed(metadata.data_ptr<TrellisIndexedProjectionJob>(),input.data_ptr(),expected.data_ptr(),16,rows,0,tile,stream);
+            require(status==0,"indexed short baseline launch failed");graph.run();same(actual,expected);
+        }
+        const auto saved=jobs;
+        for(int bad=0;bad<8;++bad) {
+            jobs=saved;auto& j=jobs[0];j.count=tile;
+            if(bad==0)j.weight.columns=0;
+            if(bad==1)j.weight.stored_columns+=32;
+            if(bad==2)j.weight.column_offset=16;
+            if(bad==3)j.weight.rows--;
+            if(bad==4)j.input_offsets[0]|=4;
+            if(bad==5){if(pair)j.second.columns=0;else j.weight.scales=nullptr;}
+            if(bad==6)j.count=tile+1;
+            if(bad==7)j.weight.words=nullptr;
+            require(!function(jobs.data(),metadata.data_ptr(),sizeof(jobs[0]),input,actual,jobs.size(),rows,tile,pair,limit,address),"unsupported short job admitted");
+        }
+        jobs=saved;setting.set("0");
+        require(!function(jobs.data(),metadata.data_ptr(),sizeof(jobs[0]),input,actual,jobs.size(),rows,tile,pair,limit,address),"indexed short opt-out ignored");setting.set("1");
+        auto odd=cuda::empty({64*width+1},input.options()).narrow(0,1,64*width);
+        require(!function(jobs.data(),metadata.data_ptr(),sizeof(jobs[0]),odd,actual,jobs.size(),rows,tile,pair,limit,address),"unaligned short input admitted");
+        auto bf16=input.to(kBFloat16);
+        require(!function(jobs.data(),metadata.data_ptr(),sizeof(jobs[0]),bf16,actual,jobs.size(),rows,tile,pair,limit,address),"BF16 short input admitted");
+        require(!function(jobs.data(),metadata.data_ptr(),sizeof(jobs[0])-8,input,actual,jobs.size(),rows,tile,pair,limit,address),"wrong short ABI layout admitted");
+        require(!function(jobs.data(),metadata.data_ptr(),sizeof(jobs[0]),input,actual,jobs.size(),rows,5,pair,limit,address),"unsupported short tile admitted");
+        require(!function(jobs.data(),metadata.data_ptr(),sizeof(jobs[0]),input,actual,jobs.size(),rows,tile,pair,NAN,address),"nonfinite short limit admitted");
+    }
+    std::cout<<"TQ indexed short: mixed 1..8-bit, 112 changed input/offset/count graph replays, bias/limit/nonfinite and fallback PASS\n";
+}
+
+static void test_tq_indexed_down(ops::ExpertIndexedDown function) {
+    require(function,"TQ indexed Down callback missing");
+    if(!optimizations::qwen4::tq_indexed_down_available()) {
+        DenseTensor input,output;
+        require(!function(nullptr,nullptr,0,input,output,0,0,0),"missing indexed ABI changed fallback");
+        return;
+    }
+    PackageEnvironment setting("TYLOINFER_QWEN4_TQ_INDEXED_DOWN");
+    const auto stream=mfq_current_cuda_stream();const auto address=reinterpret_cast<std::uintptr_t>(stream);
+    for(bool with_bias:{false,true}) {
+        ::tyloi::test::packed_tq::Fixture fixture(2048,512,true,6,173);
+        auto weight=to_device_tq(fixture.wire(),512,0);auto view=cuda::tq::view(weight);
+        auto bias=random_values({2048},kFloat32,173).dense();if(with_bias)view.bias=bias.data_ptr<float>();
+        std::vector<TrellisIndexedWideProjectionJob> jobs(16);
+        const auto populate=[&](int step) {
+            for(int j=0;j<16;++j) {
+                jobs[j].weight=view;jobs[j].count=(j+step)%7==0?0:5+(j+step)%4;
+                for(int t=0;t<8;++t) {
+                    jobs[j].input_offsets[t]=((j*8+t*3+step)%128)*512;
+                    jobs[j].output_offsets[t]=(j*8+t)*2048;
+                }
+            }
+        };
+        populate(0);
+        auto metadata=cuda::from_blob(jobs.data(),{int64_t(jobs.size()*sizeof(jobs[0]))},TensorOptions{}.dtype(kUInt8)).clone().to(kCUDA);
+        auto input=random_values({128,512},kFloat16,51).dense();
+        auto actual=cuda::empty({16,8,2048},input.options()),expected=cuda::empty_like(actual);
+        const auto candidate=[&]{require(function(jobs.data(),metadata.data_ptr(),sizeof(jobs[0]),input,actual,jobs.size(),2048,address),"indexed Down declined supported jobs");};
+        TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream));
+        cuda::DecodeWindow graph(stream);cuda::test::capture_test_window(graph,candidate,[]{});
+        require(graph.valid(),"indexed Down graph did not capture");
+        for(int replay=0;replay<7;++replay) {
+            populate(replay);
+            metadata.copy_(cuda::from_blob(jobs.data(),{int64_t(jobs.size()*sizeof(jobs[0]))},TensorOptions{}.dtype(kUInt8)));
+            if(replay==4)input.fill_(0);else if(replay==5)input.fill_(INFINITY);else if(replay==6)input.fill_(NAN);
+            else input.copy_(random_values({128,512},kFloat16,52+replay).dense());
+            actual.fill_(.25);expected.fill_(.25);
+            require(mfq_tq_indexed_wide(metadata.data_ptr<TrellisIndexedWideProjectionJob>(),input.data_ptr(),expected.data_ptr(),16,2048,0,8,stream)==0,"indexed baseline launch failed");
+            graph.run();same(actual,expected);
+        }
+        const auto saved=jobs;
+        for(int bad=0;bad<8;++bad) {
+            jobs=saved;auto& j=jobs[0];j.count=8;
+            if(bad==0)j.weight.columns=0;
+            if(bad==1)j.weight.stored_columns=544;
+            if(bad==2)j.weight.column_offset=16;
+            if(bad==3)j.weight.rows=2047;
+            if(bad==4)j.input_offsets[0]|=1;
+            if(bad==5)j.weight.scales=static_cast<const char*>(j.weight.scales)+2;
+            if(bad==6)j.count=4;
+            if(bad==7)j.weight.words=nullptr;
+            require(!function(jobs.data(),metadata.data_ptr(),sizeof(jobs[0]),input,actual,jobs.size(),2048,address),"unsupported indexed job admitted");
+        }
+        jobs=saved;setting.set("0");
+        require(!function(jobs.data(),metadata.data_ptr(),sizeof(jobs[0]),input,actual,jobs.size(),2048,address),"indexed Down opt-out ignored");setting.set("1");
+        auto odd=cuda::empty({128*512+1},input.options()).narrow(0,1,128*512);
+        require(!function(jobs.data(),metadata.data_ptr(),sizeof(jobs[0]),odd,actual,jobs.size(),2048,address),"odd indexed input admitted");
+    }
+    std::cout<<"TQ indexed Down: mixed 1..8-bit, 14 changed input/offset/count graph replays, bias, nonfinite and fallback PASS\n";
+}
+
+static void test_tq_residual(models::qwen4::Model& model, bool require_new_numeric = true) {
+    const auto saved = model.source;
+    auto source = std::make_shared<PackageSource>();
+    source->records.push_back({"projection.weight", "TQ", "TQ"});
+    model.source = source;
+    auto layer = model.layer_factory()();
+    layer->device = Device(kCUDA, 0);
+    ops::ExpertSpec experts;
+    layer->configure_experts(experts);
+    require(!experts.gate_up && !experts.down, "GGUF expert callbacks leaked into TQ");
+    if(std::getenv("TYLOINFER_TEST_GDN_ONLY")) {
+        test_tq_gdn(*layer);
+        model.source=saved;auto gguf=model.layer_factory()();gguf->device=Device(kCUDA,0);
+        test_tq_gdn(*gguf,"TYLOINFER_QWEN4_GGUF_GDN");
+        return;
+    }
+    if(require_new_numeric) {
+        {
+            PackageEnvironment stage("TYLOINFER_QWEN4_TQ_INDEXED_STAGE");stage.set("0");
+            ops::ExpertSpec disabled;layer->configure_experts(disabled);
+            require(!disabled.stage_indexed_jobs,"indexed staging opt-out ignored");
+        }
+        test_tq_indexed_stage(experts);
+        if(std::getenv("TYLOINFER_TEST_INDEXED_STAGE_ONLY")){model.source=saved;return;}
+        test_tq_indexed_short(experts.indexed_short);
+        if(std::getenv("TYLOINFER_TEST_INDEXED_SHORT_ONLY")){model.source=saved;return;}
+        test_tq_indexed_down(experts.indexed_down);
+        if(std::getenv("TYLOINFER_TEST_INDEXED_DOWN_ONLY")){model.source=saved;return;}
+        test_tq_fixed(experts.fixed);
+        test_tq_shared_scale(experts.shared_scale);
+        test_tq_gdn(*layer);
+    } else if(!optimizations::qwen4::tq_gdn_decode_available()) {
+        ops::GdnWeights gdn;layer->configure_gdn(gdn);cuda::gdn_raw::Decode args{};
+        require(gdn.decode && !gdn.decode(&args,reinterpret_cast<std::uintptr_t>(mfq_current_cuda_stream())),
+            "missing GDN ABI tail did not return Core fallback");
+    }
+    const bool timing = std::getenv("TYLOINFER_TEST_TQ_RESIDUAL_TIMING") != nullptr;
+    for (int hidden : {512, 2048}) {
+        const int width = 4 * hidden;
+        ops::ResidualWeights weights{random_values({width}, kFloat32, 8),
+            random_values({256, width}, kBFloat16, 11), random_values({width, 256}, kBFloat16, 19),
+            random_values({4, width}, kBFloat16, 23)};
+        ops::ResidualConfig config{hidden, 4, 1e-6, false, Device(kCUDA, 0)};
+        ops::Residual baseline(weights, config);
+        layer->configure_residual(config);
+        require(config.prepare != nullptr, "TQ GR callback missing");
+        require(!config.reuse_projection_input,"GGUF residual reuse leaked into TQ");
+        ops::Residual optimized(weights, config);
+        const auto compare = [](const auto& a, const auto& b) {
+            same(a.mixed, b.mixed); same(a.residual, b.residual); same(a.gate, b.gate);
+        };
+        for (int tokens : {1, 2, 7}) for (auto dtype : {kFloat16, kFloat32}) {
+            auto input = random_values({1, tokens, width}, dtype, 67);
+            compare(optimized.pre(input), baseline.pre(input));
+            if (hidden != 2048 || tokens != 1 || dtype != kFloat32)
+                require(!config.prepare(weights, 4, 1e-6, input, {}, {}).mixed,
+                    "TQ GR unsupported shape/dtype did not decline");
+            for (auto branch_type : {kFloat16, kFloat32}) {
+                auto branch = random_values({1, tokens, hidden}, branch_type, 31);
+                auto prior = random_values({1, tokens, 4}, kFloat32, 53);
+                compare(optimized.pre_after(branch, input, prior), baseline.pre_after(branch, input, prior));
+                if (tokens == 1 && hidden == 2048 && dtype == kFloat32) {
+                    cuda::DecodeWindow graph(mfq_current_cuda_stream());
+                    ops::ResidualResult actual;
+                    cuda::test::capture_test_window(graph, [&] { actual = optimized.pre_after(branch, input, prior); },
+                        [] {}, [&] { actual = {}; });
+                    require(graph.valid(), "TQ native GR failed to capture");
+                    for (float value : {.013f, -.071f}) {
+                        input.dense().fill_(value); graph.run();
+                        compare(actual, baseline.pre_after(branch, input, prior));
+                    }
+                    if (timing) {
+                        std::vector<ops::ResidualResult> retained;
+                        const auto before = residual_time([&](int) { retained.push_back(baseline.pre_after(branch, input, prior)); });
+                        retained.clear();
+                        const auto after = residual_time([&](int) { retained.push_back(optimized.pre_after(branch, input, prior)); });
+                        std::cout << "tq_native_gr branch=" << int(branch_type) << " baseline_us=" << before << " package_us=" << after << '\n';
+                    }
+                }
+            }
+        }
+    }
+    model.source = saved;
+    (void)model.layer_factory();
 }
 
 static void test_residual_input() {
@@ -506,10 +1416,13 @@ int main(int argc, char** argv) try {
     auto cpu = make_model(Device(kCPU));
     auto generic = make_model(Device(kCUDA, 0), false);
     auto selected = make_model(Device(kCUDA, 0));
-    const bool legacy = argc > 1 && std::string(argv[1]) == "--legacy";
+    const bool compatibility = argc > 1 && std::string(argv[1]) == "--compat";
+    const bool legacy = compatibility || (argc > 1 && std::string(argv[1]) == "--legacy");
+    if (legacy && !compatibility) require(!optimizations::qwen4::tq_prefill_f32_available(),
+        "legacy package unexpectedly exposed the new prefill tail");
     if (argc > 1) {
         const std::string expected(argv[1]);
-        require(expected == "--present" || expected == "--absent" || expected == "--legacy", "unknown package expectation");
+        require(expected == "--present" || expected == "--absent" || expected == "--legacy" || expected == "--compat", "unknown package expectation");
         require(selected->optimization_package().empty() == (expected == "--absent"),
             "runtime plugin selection did not match the expected installation");
     }
@@ -536,6 +1449,49 @@ int main(int argc, char** argv) try {
 
     cuda::Executor executor({}, 0);
     auto execution = executor.enter();
+    if(std::getenv("TYLOINFER_TEST_MOE_HC_ONLY")) {
+        test_format_selection(*selected);
+        require(selected->layer_factory()!=nullptr,"MoE/HC check requires the package");
+        auto layer=selected->layer_factory()();layer->device=Device(kCUDA,0);
+        test_moe_hc_chain(*layer);return 0;
+    }
+    if(std::getenv("TYLOINFER_TEST_GGUF_MMQ_ONLY")) {
+        require(optimizations::qwen4::mmq_scaled_available(),"focused MMQ check requires the new package");
+        test_gguf_dense_direct();return 0;
+    }
+    if(std::getenv("TYLOINFER_TEST_GDN_ONLY") || std::getenv("TYLOINFER_TEST_INDEXED_DOWN_ONLY") || std::getenv("TYLOINFER_TEST_INDEXED_SHORT_ONLY") || std::getenv("TYLOINFER_TEST_INDEXED_STAGE_ONLY")) {
+        if (!selected->optimization_package().empty())test_format_selection(*selected);
+        test_tq_residual(*selected);return 0;
+    }
+    test_residual_admission();
+    test_gguf_mmq_preparation();
+    test_gguf_dense_direct();
+    if (!selected->optimization_package().empty()) test_format_selection(*selected);
+    if (const auto factory=selected->layer_factory()) {
+        auto layer=factory();layer->device=Device(kCUDA,0);
+        test_residual_dense_up(*layer);
+        if(std::getenv("TYLOINFER_TEST_MIXED_UP_ONLY"))return 0;
+    }
+
+    if(compatibility) {
+        std::cout<<"optional_tails decode="<<optimizations::qwen4::tq_decode_f32_available()
+            <<" fixed="<<optimizations::qwen4::tq_fixed_available()
+            <<" topk="<<optimizations::qwen4::topk256_available()
+            <<" wide="<<optimizations::qwen4::tq_wide_available()<<"\n";
+        test_tq_wide();
+    }
+    if (selected->layer_factory() && legacy) {
+        test_tq_residual(*selected,false);
+        std::cout<<"legacy TQ residual and missing GDN ABI fallback PASS\n";
+    }
+    if (selected->layer_factory() && !legacy) {
+        test_tq_decode();
+        test_tq_wide();
+        test_tq_prefill(*selected);
+        if (std::getenv("TYLOINFER_TEST_TQ_PREFILL_ONLY")) return 0;
+        test_tq_residual(*selected);
+        if (std::getenv("TYLOINFER_TEST_TQ_RESIDUAL_TIMING") || std::getenv("TYLOINFER_TEST_INDEXED_DOWN_ONLY")) return 0;
+    }
     if (selected->layer_factory()) {
         if (!legacy) {
             auto down_layer=selected->layer_factory()();down_layer->device=Device(kCUDA,0);
@@ -552,6 +1508,7 @@ int main(int argc, char** argv) try {
     }
     const auto factory = selected->layer_factory();
     auto optimized_layer = factory ? factory() : std::make_unique<Layer>();
+    test_selected_experts(*optimized_layer);
     Layer original_layer;
     ops::ExpertSpec original_experts;
     original_layer.configure_experts(original_experts);
