@@ -313,7 +313,8 @@ InferenceRequest TextProcessor::prepare(
     if (input.benchmark_prompt_tokens) {
         const auto count = *input.benchmark_prompt_tokens;
         if (count > static_cast<std::size_t>(max_context) ||
-            count + work.sampling.max_tokens > static_cast<std::size_t>(max_context)) {
+            (!input.default_output_limit &&
+                count + work.sampling.max_tokens > static_cast<std::size_t>(max_context))) {
             throw InferenceInputError(InferenceInputErrorCode::Invalid,
                 "benchmark prompt and output exceed the loaded context capacity", "prompt");
         }
@@ -348,6 +349,11 @@ InferenceRequest TextProcessor::prepare(
         if (work.cache_plan.stable_prefix_tokens > 0)
             work.cache_plan.stable_prefix_tokens = work.prompt.size() - suffix_tokens;
         work.vision = std::move(input.media);
+    }
+    if (input.default_output_limit && max_context > 0 &&
+            work.prompt.size() < static_cast<std::size_t>(max_context)) {
+        work.sampling.max_tokens = static_cast<std::int32_t>(std::min<std::int64_t>(
+            work.sampling.max_tokens, max_context - static_cast<std::int64_t>(work.prompt.size())));
     }
     if (max_context > 0 &&
             static_cast<std::int64_t>(work.prompt.size()) +

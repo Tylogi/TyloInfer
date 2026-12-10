@@ -80,12 +80,27 @@ bool compatible(const TyloInferPluginV1* plugin, std::string_view id,
         plugin->id && id == plugin->id && plugin->version &&
         plugin->probe && plugin->get_interface;
 }
+bool loaded(std::string_view id) {
+    auto& state = registry();
+    std::lock_guard lock(state.mutex);
+    return state.modules.count(std::string(id)) != 0;
+}
+bool replace_installation(std::string_view id, const std::function<void()>& commit) {
+    auto& state = registry();
+    std::lock_guard lock(state.mutex);
+    if (state.modules.count(std::string(id))) return false;
+    commit();
+    return true;
+}
 const TyloInferPluginV1* load(std::string_view id, const TyloInferPluginHostV1& host) {
     if (id.empty() || id.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-") != id.npos)
         return nullptr;
     auto& state = registry();
     std::lock_guard lock(state.mutex);
     const std::string key(id);
+    std::error_code disabled_error;
+    if (std::filesystem::exists(directory() / "cuda" / key / ".disabled", disabled_error) || disabled_error)
+        return nullptr;
     if (auto found = state.modules.find(key); found != state.modules.end())
         return compatible(found->second.api, id, host) ? found->second.api : nullptr;
     const auto root = directory();

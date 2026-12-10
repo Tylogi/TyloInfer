@@ -7,6 +7,7 @@
 #include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/kernels/attention/qsa/tq.h"
 #include "engine/backends/cuda/kernels/attention/qsa/tq_capability.h"
+#include "engine/backends/cuda/kernels/projection/gguf/linear.h"
 #include "engine/backends/cuda/kernels/hy4_flash/attention.h"
 #include "engine/backends/cuda/ops/attention/kv/storage.h"
 #include "engine/backends/cuda/ops/qwen4_exp.h"
@@ -143,14 +144,15 @@ void check_attention_partitions() {
 
 void check_mass_observation() {
     namespace tq=tyloinfer::qsa;
-    constexpr int queries=2,count=37,blocks=2*count,width=17,padded=256,parts=4;
+    constexpr int queries=2,padded=256,parts=4;
     const auto f=::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kFloat32);
     const auto bytes=f.dtype(::tyloi::kUInt8);
     const std::vector<int64_t> positions{9,111};
     auto pos=::tyloi::cuda::tensor(positions,f.dtype(::tyloi::kInt64));
-    for(int heads:{1,3,10,24}) {
+    for(const auto [width,count]:{std::pair{17,37},std::pair{32,515},std::pair{256,37}})for(int heads:{1,3,10,24}) {
+        const int blocks=2*count;
         const int kv_heads=heads==10?2:1;
-        auto payload=::tyloi::cuda::zeros({4*kv_heads*padded},f.dtype(::tyloi::kFloat16));
+        auto payload=::tyloi::cuda::ones({4*kv_heads*padded},f.dtype(::tyloi::kFloat16));
         std::vector<tq::TqBlockView> views(blocks);
         for(auto& view:views) {
             view.key=view.value=static_cast<const uint8_t*>(payload.data_ptr());
@@ -182,16 +184,34 @@ void check_mass_observation() {
         auto partial=::tyloi::cuda::empty({queries*heads*parts*padded},f),stats=::tyloi::cuda::empty({queries*heads*parts*2},f);
         auto block_mass=::tyloi::cuda::empty({queries*heads*count},f),norm=::tyloi::cuda::empty({queries*heads},f);
         auto hits=::tyloi::cuda::zeros({blocks},f),mass=::tyloi::cuda::zeros({blocks},f);
+        auto packed=width%32?::tyloi::DenseTensor{} : ::tyloi::cuda::empty(
+            {int64_t(tyloi::cuda::gguf::q8_row_bytes(queries*heads*width))},bytes);
+        ::tyloi::DenseTensor reference,packed_reference;
+        for(bool observe_mass:{true,false}) {
+        hits.zero_();mass.zero_();
         const int status=tq::tq_sparse_attention(query.data_ptr(),signs.data_ptr<float>(),signs.data_ptr<float>(),
             static_cast<const uint16_t*>(relative.data_ptr()),static_cast<const tq::TqBlockView*>(table.data_ptr()),
             static_cast<const tq::SelectedBlock*>(selection.data_ptr()),pos.data_ptr<int64_t>(),output.data_ptr(),
-            rotated.data_ptr<float>(),partial.data_ptr<float>(),stats.data_ptr<float>(),block_mass.data_ptr<float>(),norm.data_ptr<float>(),
-            hits.data_ptr<float>(),mass.data_ptr<float>(),queries,heads,kv_heads,width,padded,count,parts,heads*width,width,mfq_current_cuda_stream());
+            rotated.data_ptr<float>(),partial.data_ptr<float>(),stats.data_ptr<float>(),observe_mass?block_mass.data_ptr<float>():nullptr,observe_mass?norm.data_ptr<float>():nullptr,
+            hits.data_ptr<float>(),observe_mass?mass.data_ptr<float>():nullptr,queries,heads,kv_heads,width,padded,count,parts,heads*width,width,mfq_current_cuda_stream(),
+            false,nullptr,false,false,0,0,false,false,false,packed.defined()?packed.data_ptr():nullptr);
         if(status)throw std::runtime_error(cudaGetErrorString(cudaError_t(status)));
         auto actual_hits=hits.cpu(),actual_mass=mass.cpu();
         for(int b=0;b<blocks;++b)
-            if(actual_hits.data_ptr<float>()[b]!=expected_hits[b] || std::abs(actual_mass.data_ptr<float>()[b]-expected_mass[b])>2e-6)
+            if(actual_hits.data_ptr<float>()[b]!=expected_hits[b] || std::abs(actual_mass.data_ptr<float>()[b]-(observe_mass?expected_mass[b]:0.f))>2e-6)
                 throw std::runtime_error("QSA history mass differs from uniform causal reference");
+        auto result=output.cpu();
+        if(observe_mass)reference=result;
+        else if(std::memcmp(reference.data_ptr(),result.data_ptr(),result.nbytes()))
+            throw std::runtime_error("Selection-only observation changed attention output");
+        if(packed.defined()) {
+            auto actual=packed.cpu();
+            if(observe_mass)packed_reference=actual;
+            else if(std::memcmp(packed_reference.data_ptr(),actual.data_ptr(),actual.nbytes()))
+                throw std::runtime_error("Selection-only observation changed Q8 attention output");
+        }
+        }
+
     }
     std::cerr<<"adaptive QSA history head reduction, partial masks, invalid/future and duplicate blocks PASS\n";
 }
@@ -662,6 +682,87 @@ void measure_canonical_parity() {
     std::cout<<"QSA canonical parity MEASUREMENT_COMPLETE cases="<<cases
         <<" differing_image_pairs="<<differing_image_pairs<<" raw_mode_differing_words="<<raw_mode_differences
         <<" exit_zero_means=measurement_completed\n";
+}
+
+void check_pending_commit() {
+    using namespace tyloi;
+    namespace gpu=tyloi::cuda;
+    namespace tq=tyloinfer::qsa;
+    constexpr int heads=2,query_heads=6,iw=37,slots=3,tokens=16;
+    const auto f=TensorOptions{}.device(Device{kCUDA,mfq_current_cuda_device()}).dtype(kFloat32);
+    const auto bytes=f.dtype(kUInt8),h=f.dtype(kFloat16);
+    const auto checked=[](int error){if(error)throw std::runtime_error(cudaGetErrorString(cudaError_t(error)));};
+    const auto exact=[](const DenseTensor& a,const DenseTensor& b,const char* name) {
+        const auto x=a.to(kCPU),y=b.to(kCPU);
+        if(x.nbytes()!=y.nbytes() || std::memcmp(x.data_ptr(),y.data_ptr(),x.nbytes()))
+            throw std::runtime_error(std::string("QSA fused pending commit differs: ")+name);
+    };
+    for(int width:{17,128,256,257,512,1024})for(bool input_half:{false,true})for(bool image_half:{false,true})for(bool rotate_query:{false,true}) {
+        const int padded=width<=256?256:width<=512?512:1024,rows=heads*4*(padded/256);
+        const int image_bytes=image_half?rows*512:((3*rows+3)&~3)+256*rows;
+        std::vector<float> values(std::max(query_heads*width,4*iw));
+        for(std::size_t i=0;i<values.size();++i)values[i]=std::sin(float(i)*.13f)*std::ldexp(1.f,int(i%17)-8);
+        auto input=gpu::tensor(values,f).to(input_half?h:f);
+        std::vector<float> signs(padded);
+        for(int i=0;i<padded;++i)signs[i]=i%3?1.f:-1.f;
+        const auto ks=gpu::tensor(signs,f);
+        for(int i=0;i<padded;++i)signs[i]=i%5?1.f:-1.f;
+        const auto vs=gpu::tensor(signs,f);
+        auto position=gpu::zeros({1},f.dtype(kInt64));
+        struct State {
+            DenseTensor tail_k,tail_v,tail_i,rotated_k,rotated_v,km,vm,pk,pv,views,image,destinations,archive,query;
+        } state[2];
+        for(auto& s:state) {
+            s.tail_k=gpu::zeros({4,heads,width},f);s.tail_v=gpu::zeros_like(s.tail_k);s.tail_i=gpu::zeros({4,iw},f);
+            s.rotated_k=gpu::zeros({4,heads,padded},f);s.rotated_v=gpu::zeros_like(s.rotated_k);
+            s.km=gpu::zeros({rows*256},f);s.vm=gpu::zeros_like(s.km);
+            s.pk=gpu::zeros({rows*256},h);s.pv=gpu::zeros_like(s.pk);
+            s.views=gpu::zeros({int64_t(tokens/4*sizeof(tq::TqBlockView))},bytes);
+            s.image=gpu::zeros({2*slots*image_bytes},bytes);
+            s.destinations=gpu::empty({int64_t(slots*sizeof(tq::TqBlockView))},bytes);
+            s.archive=gpu::zeros({2*image_bytes+8*iw},bytes);
+            s.query=gpu::zeros({query_heads*padded},f);
+            checked((image_half?tq::tq_initialize_fp16_destinations:tq::tq_initialize_destinations)(
+                s.image.data_ptr<uint8_t>(),s.destinations.data_ptr<tq::TqBlockView>(),image_bytes,slots,mfq_current_cuda_stream()));
+        }
+        gpu::DecodeWindow window[2]{gpu::DecodeWindow(mfq_current_cuda_stream()),gpu::DecodeWindow(mfq_current_cuda_stream())};
+        const auto execute=[&](int path) {
+            auto& s=state[path];
+            const tq::PendingQuery query{input.data_ptr(),s.query.data_ptr<float>(),query_heads,width,input_half};
+            const tq::PendingCommit commit{s.destinations.data_ptr<tq::TqBlockView>(),s.archive.data_ptr<uint8_t>(),slots};
+            checked(tq::tq_append_pending(input.data_ptr(),input.data_ptr(),input.data_ptr(),input_half,input_half,input_half,
+                position.data_ptr<int64_t>(),s.tail_k.data_ptr<float>(),s.tail_v.data_ptr<float>(),s.tail_i.data_ptr<float>(),
+                s.rotated_k.data_ptr<float>(),s.rotated_v.data_ptr<float>(),ks.data_ptr<float>(),vs.data_ptr<float>(),
+                s.pk.data_ptr<uint16_t>(),s.pv.data_ptr<uint16_t>(),s.views.data_ptr<tq::TqBlockView>(),heads,width,padded,iw,
+                width,width,mfq_current_cuda_stream(),s.km.data_ptr<float>(),s.vm.data_ptr<float>(),rotate_query?&query:nullptr,path?commit:tq::PendingCommit{}));
+            if(!path)checked(tq::tq_finalize_pending(s.km.data_ptr<float>(),s.vm.data_ptr<float>(),s.tail_i.data_ptr<float>(),
+                s.destinations.data_ptr<tq::TqBlockView>(),s.views.data_ptr<tq::TqBlockView>(),position.data_ptr<int64_t>(),
+                s.archive.data_ptr<uint8_t>(),rows,iw,slots,mfq_current_cuda_stream(),true));
+        };
+        for(int token=0;token<tokens;++token) {
+            for(std::size_t i=0;i<values.size();++i)values[i]=std::sin(float(i)*.13f+float(token)*.71f)*std::ldexp(1.f,int((i+token)%17)-8);
+            input.copy_(gpu::tensor(values,f).to(input_half?h:f));
+            position.fill_(int64_t(token));
+            for(int path=0;path<2;++path) {
+                if(!window[path].valid())capture(window[path],[&]{execute(path);});
+                window[path].run();
+            }
+            for(auto member:{&State::tail_k,&State::tail_v,&State::tail_i,&State::rotated_k,&State::rotated_v,
+                &State::km,&State::vm,&State::pk,&State::pv,&State::image,&State::archive,&State::query})
+                exact(state[0].*member,state[1].*member,"payload");
+            for(int path=0;path<2;++path) {
+                const auto host=state[path].views.to(kCPU);
+                const auto view=host.data_ptr<tq::TqBlockView>()[token/4];
+                const auto* key=token%4==3?state[path].image.data_ptr<uint8_t>()+2*((token/4)%slots)*image_bytes:
+                    reinterpret_cast<const uint8_t*>(state[path].pk.data_ptr<uint16_t>());
+                const auto* value=token%4==3?key+image_bytes:reinterpret_cast<const uint8_t*>(state[path].pv.data_ptr<uint16_t>());
+                const unsigned bits=token%4==3 && !image_half?254:0;
+                if(view.key!=key || view.value!=value || view.key_bits!=bits || view.value_bits!=bits)
+                    throw std::runtime_error("QSA pending commit published the wrong image");
+            }
+        }
+    }
+    std::cout<<"QSA fused pending commit payloads, queries, ring slots and graph replays PASS\n";
 }
 
 void check_causal_pending_views() {
@@ -1413,6 +1514,8 @@ int main(int argc,char** argv)try {
         measure_canonical_parity();
         return 0;
     }
+    check_pending_commit();
+    if(argc>2 && std::string(argv[2])=="--pending-commit-only")return 0;
     check_shared_ram_kv_growth();
     check_staged_ram_kv_graph();
     check_graph_signal_completion();

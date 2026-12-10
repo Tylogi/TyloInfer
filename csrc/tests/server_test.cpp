@@ -804,17 +804,35 @@ void keys_and_network() {
 void runtime_observation() {
     Fixture f;
     auto server = f.start({}, root_environment);
-    for (const auto* path : {"/api/runtime/resources",
+    for (const auto* path : {"/api/runtime/resources", "/api/runtime/logs", "/api/runtime/metrics",
             "/api/runtime/instances/00000000-0000-4000-8000-000000000001"})
         CHECK(server.get(path).status == 401);
     const auto instances = server.get("/api/runtime/instances", admin).document();
     CHECK(instances.at("data") == json::array() && instances.at("backend").is_string());
     CHECK(server.get("/api/runtime/instances/00000000-0000-4000-8000-000000000001", admin).status == 404);
     CHECK(server.get("/api/runtime/instances/not-a-uuid", admin).status == 400);
+    CHECK(server.get("/api/runtime/logs", admin).document().at("data").is_array());
+    CHECK(server.get("/api/runtime/metrics", admin).document().at("data").empty());
+    {
+        Database database(f.data / "server.sqlite3");
+        database.execute("INSERT INTO serving_requests VALUES ('fixture','request','model',1700000000,64,48,9,16,24,80,30,8)");
+        database.execute("INSERT INTO runtime_logs(instance_id,level,message,fields_json,created_at) "
+            "VALUES ('fixture','info','Model loaded','{}','2023-11-14T22:13:20+00:00')");
+    }
+    const auto history = server.get("/api/runtime/metrics?instance_id=fixture", admin).document().at("data");
+    CHECK(history.size() == 1 && history[0]["values"]["last_request"]["decode_tps"] == 100);
+    CHECK(history[0]["values"]["last_request"]["prefill_tps"] == 2000);
+    CHECK(server.get("/api/runtime/metrics?since=2024-01-01T00:00:00Z", admin).document().at("data").empty());
+    CHECK(server.get("/api/runtime/metrics?since=invalid", admin).status == 400);
+    CHECK(server.get("/api/runtime/logs?after=-1", admin).status == 400);
+    const auto logs = server.get("/api/runtime/logs?instance_id=fixture", admin).document().at("data");
+    CHECK(logs.size() == 1 && logs[0]["message"] == "Model loaded");
+    CHECK(server.get("/api/runtime/logs?instance_id=fixture&level=error", admin).document().at("data").empty());
     const auto resources = server.get("/api/runtime/resources", admin).document();
     CHECK(resources.at("cpu_name").is_null());
     CHECK(resources.at("cpu_cores").get<int>() >= 1);
-    CHECK(resources.at("gpus").empty() && resources.at("disks").empty() && resources.at("weights").empty());
+    CHECK(resources.at("gpus").size() == instances.at("capacity").at("gpu_devices").size());
+    CHECK(resources.at("disks").empty() && resources.at("weights").empty());
     CHECK(resources.at("interval_seconds").is_null() && resources.at("cpu_utilization_percent").is_null());
     CHECK(resources.at("memory_total_bytes").get<std::int64_t>() > 0);
     CHECK(resources.at("memory_available_bytes").get<std::int64_t>() > 0);
@@ -845,9 +863,19 @@ void runtime_policies() {
     const json memory_defaults{{"total_limit_bytes", nullptr}, {"model_limit_bytes", nullptr},
         {"prefix_limit_bytes", nullptr}, {"prefix_disk_limit_bytes", nullptr}, {"prefix_ram_limit_bytes", nullptr},
         {"prefix_directory", nullptr}};
+    const auto memory_document = [&](auto& current) {
+        auto value = current.get("/api/runtime/memory-policy", admin).document();
+        CHECK(value.at("actual_prefix_directory").is_string());
+        CHECK(value.at("effective_prefix_ram_limit_bytes").is_number_unsigned());
+        CHECK(value.at("effective_prefix_disk_limit_bytes").is_number_unsigned());
+        CHECK(value.at("prefix_cache_block_tokens").get<std::uint64_t>() > 0);
+        for (const auto* field : {"actual_prefix_directory", "effective_prefix_ram_limit_bytes",
+                "effective_prefix_disk_limit_bytes", "prefix_cache_block_tokens"}) value.erase(field);
+        return value;
+    };
     CHECK(server.get("/api/runtime/context-policy", admin).document() == context_defaults);
     CHECK(server.get("/api/runtime/inference-policy", admin).document() == inference_defaults);
-    CHECK(server.get("/api/runtime/memory-policy", admin).document() == memory_defaults);
+    CHECK(memory_document(server) == memory_defaults);
 
     const json context{{"fallback_context_size", 8192}, {"max_context_size", 65536},
         {"model_overrides", {{"chat", 4096}}}, {"model_yarn_enabled", {{"chat", true}}},
@@ -907,12 +935,12 @@ void runtime_policies() {
     CHECK(wait_job(accepted.document()).at("status") == "succeeded");
     json memory_saved = memory;
     memory_saved["prefix_directory"] = fs::canonical(prefix).u8string();
-    CHECK(server.get("/api/runtime/memory-policy", admin).document() == memory_saved);
+    CHECK(memory_document(server) == memory_saved);
     CHECK(wait_job(server.send("PUT", "/api/runtime/memory-policy",
         {{"prefix_directory", other.u8string()}}, admin).document()).at("status") == "succeeded");
     json memory_partial = memory_saved;
     memory_partial["prefix_directory"] = fs::canonical(other).u8string();
-    CHECK(server.get("/api/runtime/memory-policy", admin).document() == memory_partial);
+    CHECK(memory_document(server) == memory_partial);
     for (const auto& body : std::vector<json>{{{"total_limit_bytes", 0}}, {{"prefix_limit_bytes", -1}},
             {{"prefix_directory", ""}}, {{"prefix_directory", 5}}})
         CHECK(server.send("PUT", "/api/runtime/memory-policy", body, admin).status == 422);
@@ -933,7 +961,7 @@ void runtime_policies() {
     auto restarted = f.start({}, root_environment);
     CHECK(restarted.get("/api/runtime/context-policy", admin).document() == context_partial);
     CHECK(restarted.get("/api/runtime/inference-policy", admin).document() == inference_defaults);
-    CHECK(restarted.get("/api/runtime/memory-policy", admin).document() == memory_partial);
+    CHECK(memory_document(restarted) == memory_partial);
     restarted.stop();
 }
 
@@ -1087,6 +1115,9 @@ void model_catalog() {
     CHECK(artifacts[0].at("dtypes") == json({"BF16"}));
     CHECK(artifacts[0].at("context_capacity") == 4096);
     CHECK(artifacts[0].at("total_bytes") == fs::file_size(root / "alpha" / "model.safetensors"));
+    // The prepared dense image includes its rank and shape header.
+    CHECK(artifacts[0].at("estimated_resident_weight_bytes") == 14);
+    CHECK(artifacts[0].at("estimated_weight_bytes_by_role").at("embedding") == 14);
     CHECK(artifacts[1].at("name") == "beta");
     CHECK(artifacts[1].at("complete") == true);
     CHECK(artifacts[1].at("tensor_count") == 1);
@@ -1269,6 +1300,15 @@ void model_inspection() {
     CHECK(container.at("warnings").empty());
     CHECK(container.at("layer_count") == 0);
     CHECK(container.at("cache_profile").is_null());
+    write_file(root / "alpha" / "config.json", R"({"model_type":"qwen4_moe","hidden_size":8,"num_attention_heads":2,
+        "num_key_value_heads":1,"head_dim":4,"num_hidden_layers":2,"max_position_embeddings":128,"intermediate_size":16,
+        "layer_types":["linear_attention","full_attention"],"linear_num_key_heads":1,"linear_key_head_dim":4,
+        "linear_num_value_heads":2,"linear_value_head_dim":4,"linear_conv_kernel_dim":4,
+        "indexer_head_dim":4,"indexer_compress_ratio":4,"indexer_budget":16})");
+    const auto recurrent_profile = server.get("/api/models/" + id + "/cache-profile?include_recurrent=true", admin);
+    CHECK(recurrent_profile.status == 200);
+    CHECK(recurrent_profile.document().at("fixed_bytes").get<std::int64_t>() > 0);
+    CHECK(recurrent_profile.document().at("components")[0].at("group") == "QSA");
     // An architecture without a cache model answers with a null profile instead of an error.
     write_file(root / "alpha" / "config.json", R"({"model_type":"unsupported_kind"})");
     const auto unsupported = server.get("/api/models/" + id + "/cache-profile", admin);

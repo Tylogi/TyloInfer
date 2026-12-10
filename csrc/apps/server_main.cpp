@@ -5,6 +5,7 @@
 #include "engine/models/source/model.h"
 
 #include "engine/load.h"
+#include "engine/device_info.h"
 
 #include <algorithm>
 #include <charconv>
@@ -26,8 +27,10 @@ tyloi::server::EngineFactory native_engine_factory() {
 #ifdef TYLOINFER_SERVER_CUDA
     factory.backend = "cuda";
     factory.d1_decisions = true;
+    factory.device_memory = tyloi::cuda::device_memory_info;
 #else
     factory.backend = "metal";
+    factory.device_memory = tyloi::metal::device_memory_info;
 #endif
     factory.unavailable_reason = [](const tyloi::ModelSource& source) -> std::string {
 #ifdef TYLOINFER_SERVER_CUDA
@@ -54,6 +57,8 @@ tyloi::server::EngineFactory native_engine_factory() {
         options.yarn_context_extension = request.yarn_context_extension;
         options.jev_full_vram = request.jev_full_vram;
         options.kv = request.kv;
+        options.prefix_cache = request.prefix_cache;
+        options.load_progress = request.load_progress;
         return tyloi::engine::load(std::move(options));
     };
 #endif

@@ -56,7 +56,7 @@ struct Origin {
     // Model cards and the official Tylogi repository are separate fixtures so downloads stay unaffected.
     std::map<std::string, std::string> cards, tylogi;
     std::vector<std::pair<std::string, std::int64_t>> hits{{"owner/alpha-tq-7b", 30}, {"owner/beta-gguf", 90}, {"owner/gamma-tq-13b", 10}};
-    std::atomic<int> mode{0}, ranges{0}, requests{0}, active{0};
+    std::atomic<int> mode{0}, ranges{0}, requests{0}, active{0}, listings{0};
     std::string revision = std::string(40, 'a');
     // Modes: normal, disconnect, ignore Range, wrong Range, changed ETag, bad bytes, HTTP error, slow.
     Origin() {
@@ -68,15 +68,22 @@ struct Origin {
         files["notes/README.md"] = "fixture notes";
         files["skip.txt"] = "excluded";
         http.Get(R"(/api/models/owner/model/revision/[^/]+)", [&](const auto&, auto& response) {
+            ++listings;
             auto list = Json::array(); for (const auto& [name, bytes] : files)
                 list.push_back({{"rfilename", name}, {"size", bytes.size()}, {"lfs", {{"sha256", digest(bytes)}, {"size", bytes.size()}}}});
-            response.set_content(Json{{"sha", revision}, {"siblings", list}}.dump(), "application/json");
+            response.set_content(Json{{"sha", revision}, {"siblings", list}, {"downloads", 9}, {"likes", 2},
+                {"gguf", {{"architecture", "fixture"}, {"total", 1000}}}, {"pipeline_tag", "text-generation"}}.dump(), "application/json");
         });
         // The two vendor routes below keep ModelScope's own versioned prefix; our routes use /api.
         http.Get("/api/v1/models/owner/model/repo/files", [&](const auto&, auto& response) {
+            ++listings;
             auto list = Json::array(); for (const auto& [name, bytes] : files)
                 list.push_back({{"Path", name}, {"Size", bytes.size()}, {"Sha256", digest(bytes)}, {"Type", "blob"}});
             response.set_content(Json{{"Code", 200}, {"Data", {{"Files", list}}}}.dump(), "application/json");
+        });
+        http.Get("/api/v1/models/owner/model", [&](const auto&, auto& response) {
+            response.set_content(Json{{"Data", {{"ModelInfos", {{"gguf", {{"architecture", "fixture"}, {"model_size", 1000}}}}},
+                {"Tasks", Json::array({{{"Name", "text-generation"}}})}}}}.dump(), "application/json");
         });
         http.Get(R"(/owner/model/resolve/[^/]+/(.+))", [&](const auto& request, auto& response) { serve(request, response, request.matches[1]); });
         http.Get("/api/v1/models/owner/model/repo", [&](const auto& request, auto& response) { serve(request, response, request.get_param_value("FilePath")); });
@@ -160,6 +167,16 @@ Hub::Request request(const std::string& destination, Hub::Provider provider = Hu
 }
 void modules() {
     Directory temporary; Origin origin; origin.start(); Hub hub(temporary.root, origin.network());
+    for (const auto provider : {Hub::Provider::hf, Hub::Provider::ms}) {
+        const auto before = origin.listings.load();
+        const auto first = hub.cached_info({provider, "owner/model", {}});
+        CHECK(first.metadata["architectures"] == Json::array({"fixture"}) && first.metadata["parameter_count"] == 1000);
+        CHECK(first.metadata.contains("attention_profile"));
+        CHECK(hub.cached_info({provider, "owner/model", {}}).source.revision == first.source.revision);
+        CHECK(origin.listings == before + 1);
+        hub.cached_info({provider, "owner/model", {}}, true);
+        CHECK(origin.listings == before + 2);
+    }
     const auto repo = hub.info({Hub::Provider::hf, "owner/model", {}});
     CHECK(repo.source.revision == origin.revision && repo.files.size() == 4);
     const auto first = hub.download(request("first"));
@@ -330,7 +347,8 @@ void routes(const fs::path& executable) {
             CHECK(result && result->status == (std::string(scope) == "inference" ? 200 : 403));
             server.client->set_default_headers({{"Authorization", "Bearer hub-test-root"}});
         }
-        auto info = server.get("/api/hub/models/huggingface/owner/model"); CHECK(info["revision"] == origin.revision && info["variants"].size() == 1 && info["downloads"].is_null());
+        auto info = server.get("/api/hub/models/huggingface/owner/model"); CHECK(info["revision"] == origin.revision && info["variants"].size() == 1 && info["downloads"] == 9);
+        CHECK(info["architectures"] == Json::array({"fixture"}) && info["parameter_count"] == 1000 && info["modalities"] == Json::array({"text"}));
         CHECK(server.post("/api/hub/resolve", {{"reference", "https://modelscope.cn/models/owner/model"}}, 200)["provider"] == "modelscope");
         server.post("/api/hub/resolve", {{"reference", "https://evil.invalid/owner/model"}}, 400);
         // Hub search, the merged browser, the official catalog, model cards and source probes.
@@ -352,9 +370,25 @@ void routes(const fs::path& executable) {
             const auto rejected = server.client->Get("/api/hub/models?" + std::string(bad));
             CHECK(rejected && rejected->status == 400);
         }
+        const auto local_requests = origin.requests.load();
+        const auto local = server.get("/api/hub/official/local");
+        CHECK(local["data"].empty() && local["refreshing"] == false);
+        CHECK(origin.requests == local_requests);
         Json catalog;
         wait([&] { catalog = server.get("/api/hub/official"); return !catalog["refreshing"].get<bool>(); });
-        CHECK(catalog["data"].size() == 1 && catalog["system"]["memory_pools"].size() == 1 && catalog["system"]["cpu_cores"] >= 1);
+        CHECK(catalog["data"].size() == 1 && !catalog["system"]["memory_pools"].empty() && catalog["system"]["cpu_cores"] >= 1);
+        const auto devices = server.get("/api/runtime/instances")["capacity"]["gpu_devices"];
+        const auto discrete = std::count_if(devices.begin(), devices.end(), [](const auto& device) {
+            return !device.at("unified_memory").template get<bool>();
+        });
+        CHECK(catalog["system"]["memory_pools"].size() == 1 + discrete);
+        for (const auto& pool : catalog["system"]["memory_pools"]) {
+            if (pool["kind"] == "vram") {
+                const auto device = std::find_if(devices.begin(), devices.end(), [&](const auto& value) { return value["id"] == pool["device"]; });
+                CHECK(device != devices.end() && pool["capacity_bytes"] == (*device)["memory_total_bytes"]);
+            } else CHECK(pool["capacity_bytes"] == catalog["system"]["physical_memory_bytes"]);
+        }
+        CHECK(server.get("/api/hub/official/local")["data"] == catalog["data"]);
         const auto backend = server.get("/api/runtime/instances").at("backend").get<std::string>();
         const auto expected_backend = backend.empty() ? "cpu" : backend == "hip" ? "rocm" : backend;
         CHECK(catalog["system"]["backend"] == expected_backend && catalog["system"]["physical_memory_bytes"].is_number());

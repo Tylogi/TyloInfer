@@ -2,6 +2,7 @@
 #include "http.h"
 #include "instance.h"
 #include "instance_json.h"
+#include "runtime_capacity.h"
 #include "models/instances.h"
 #include "models/serving.h"
 #include "protocol.h"
@@ -234,12 +235,31 @@ void runtime_serving(const Services& services, const httplib::Request& request, 
     const auto model = request.get_param_value("model");
     const auto activity = services.instances.list();
     auto rows = json::array();
+    const auto progress_json = [](const engine::RequestActivity& value) {
+        return json{{"id", value.id}, {"phase", value.phase}, {"prompt_tokens", value.prompt_tokens},
+            {"processed_tokens", value.processed_tokens}, {"generated_tokens", value.generated_tokens},
+            {"first_step_tokens", value.first_step_tokens}, {"prefill_tps", value.prefill_tps},
+            {"cached_tokens", value.cached_tokens}, {"decode_tps", value.decode_tps}, {"average_decode_tps", value.average_decode_tps},
+            {"peak_decode_tps", value.peak_decode_tps}, {"elapsed_seconds", value.elapsed_seconds},
+            {"updated_at", value.updated_at}};
+    };
     for (const auto& item : activity) {
         if (!model.empty() && item.model != model) continue;
+        auto requests = json::array();
+        std::size_t queued = 0;
+        auto experts = json::array();
+        for (const auto& row : item.execution.experts)
+            experts.push_back({{"id", row.id}, {"layer", row.layer}, {"device", row.device},
+                {"sampled", row.sampled}, {"heat", row.heat}, {"resident", row.resident}});
+        for (const auto& progress : item.execution.activity) {
+            queued += progress.phase == "queued";
+            requests.push_back(progress_json(progress));
+        }
         rows.push_back({{"instance_id", item.id}, {"model", item.model}, {"state", instance_json(item).at("state")},
-            {"active_requests", item.execution.requests}, {"queued_requests", 0},
+            {"active_requests", item.execution.requests - std::min(item.execution.requests, queued)}, {"queued_requests", queued},
             {"sample_age_seconds", std::chrono::duration<double>(engine::Clock::now() - item.execution.captured).count()},
-            {"requests", json::array()}});
+            {"requests", std::move(requests)}, {"experts", std::move(experts)},
+            {"last_request", item.execution.last_request ? progress_json(*item.execution.last_request) : json(nullptr)}});
     }
     std::array<double, 9> values{};
     {
@@ -256,7 +276,7 @@ void runtime_serving(const Services& services, const httplib::Request& request, 
     }
     const auto& [completed, prompt, prefill, generated, cached, pp_ms, decode_ms, ttft_ms, decode] = values;
     const auto rate = [](double numerator, double denominator) -> json { return denominator > 0 ? json(numerator / denominator) : json(nullptr); };
-    set_json(response, {{"scope", scope}, {"started_at", services.started_at}, {"activity", std::move(rows)}, {"totals", {
+    set_json(response, {{"scope", scope}, {"started_at", services.started_at}, {"sampled_at", epoch_seconds()}, {"activity", std::move(rows)}, {"totals", {
         {"completed_requests", completed}, {"prompt_tokens", prompt}, {"prefill_tokens", prefill},
         {"completion_tokens", generated}, {"cached_tokens", cached}, {"prefill_tps", rate(1000 * prefill, pp_ms)},
         {"decode_tps", rate(1000 * decode, decode_ms)}, {"ttft_ms", rate(ttft_ms, completed)}, {"cache_hit_rate", rate(100 * cached, prompt)}}}});
@@ -265,7 +285,8 @@ void runtime_serving(const Services& services, const httplib::Request& request, 
 void runtime_instances(const Services& services, const httplib::Request&, httplib::Response& response) {
     auto data = json::array();
     for (const auto& item : services.instances.list()) data.push_back(instance_json(item));
-    set_json(response, {{"data", std::move(data)}, {"backend", services.backend}});
+    set_json(response, {{"data", std::move(data)}, {"backend", services.backend},
+        {"capacity", runtime_capacity(services.instances)}});
 }
 
 void runtime_instance(const Services& services, const httplib::Request& request, httplib::Response& response) {
@@ -279,7 +300,15 @@ void runtime_instance(const Services& services, const httplib::Request& request,
 
 
 void runtime_resources(const Services& services, const httplib::Request&, httplib::Response& response) {
-    set_json(response, monitor().sample(services.instances.list()));
+    auto result = monitor().sample(services.instances.list());
+    const auto capacity = runtime_capacity(services.instances);
+    for (auto device : capacity.at("gpu_devices")) {
+        device["memory_used_bytes"] = device.at("memory_total_bytes").get<std::uint64_t>() -
+            device.at("memory_available_bytes").get<std::uint64_t>();
+        device["utilization_percent"] = nullptr;
+        result["gpus"].push_back(std::move(device));
+    }
+    set_json(response, result);
 }
 
 void runtime_listener(const Services& services, const httplib::Request&, httplib::Response& response) {

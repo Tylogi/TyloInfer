@@ -2,7 +2,7 @@ import type { JobResource } from '../../shared/api/types';
 
 /** Identify native loads, which report phases rather than measured completion percentages. */
 export function isNativePhaseLoad(job: JobResource): boolean {
-  return job.kind === 'model.load' && typeof job.payload.artifact_id === 'string';
+  return job.kind === 'model.load' && typeof job.payload?.artifact_id === 'string';
 }
 
 /** Describe native load progress and the deferred cancellation boundary. */

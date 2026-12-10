@@ -35,7 +35,7 @@ __global__ void activate_mix_q8_prefetched(const unsigned char* packed,std::uint
     for(int p=0;p<4;++p){int i=local+p*8;weights[p]=F::load(w,i/4,2*(i%4));}
     cuda::dependent_wait();
     __shared__ block_q8_1 input[8];
-    for(int i=tid;i<256;i+=32*Warps){float v=__fdiv_rn(down[i],4.f);tyloi::cuda::gguf::store_q8(__fmul_rn(v,1.f/(1.f+expf(-v))),i,input);}
+    for(int i=tid;i<256;i+=32*Warps){float v=__fdiv_rn(down[i],4.f);tyloi::cuda::gguf::store_q8<true,false>(__fmul_rn(v,1.f/(1.f+expf(-v))),i,input);}
     if constexpr(Injection)if(blockIdx.x==0 && tid<4){float v=__fdiv_rn(injection[tid],4.f);gate[tid]=__fmul_rn(2.f,1.f/(1.f+expf(-v)));}
     __syncthreads();
     float partial[4];
@@ -116,7 +116,7 @@ __global__ void activate_mix_q8_half(const std::uint8_t* packed,std::uint64_t st
         const __half value=__half(__fdiv_rn(float(down[i]),float(Streams)));
         const __half sigmoid=__half(1.f/(1.f+expf(-float(value))));
         const __half activated=__half(__fmul_rn(float(value),float(sigmoid)));
-        tyloi::cuda::gguf::store_q8(float(activated),i,input);
+        tyloi::cuda::gguf::store_q8<true,false>(float(activated),i,input);
     }
     if(blockIdx.x==0)for(int i=thread;i<M*Streams;i+=32*Warps) {
         const __half value=__half(__fdiv_rn(float(injection[i]),float(Streams)));
@@ -143,7 +143,7 @@ __global__ void activate_mix_q8(const std::uint8_t* packed,std::uint64_t stride,
     const int thread=int(threadIdx.y)*32+int(threadIdx.x);
     for(int i=thread;i<M*rank;i+=32*Warps) {
         const float value=__fdiv_rn(down[i],float(Streams));
-        tyloi::cuda::gguf::store_q8(__fmul_rn(value,1.f/(1.f+expf(-value))),i,input);
+        tyloi::cuda::gguf::store_q8<true,false>(__fmul_rn(value,1.f/(1.f+expf(-value))),i,input);
     }
     if constexpr(Injection)if(blockIdx.x==0)for(int i=thread;i<M*Streams;i+=32*Warps) {
         const float value=__fdiv_rn(injection[i],float(Streams));

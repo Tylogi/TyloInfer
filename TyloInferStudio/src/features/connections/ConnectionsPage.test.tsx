@@ -20,7 +20,7 @@ vi.mock('./ApiAuthenticationPanel', () => ({ ApiAuthenticationPanel: () => <span
 vi.mock('./ContextManagementPanel', () => ({ ContextManagementPanel: () => <div className="section-label">Context management</div> }));
 vi.mock('./PrefixCacheSettingsPanel', () => ({ PrefixCacheSettingsPanel: () => <div className="section-label">Persistent prefix cache</div> }));
 vi.mock('./InferenceDefaultsPanel', () => ({ InferenceDefaultsPanel: () => null }));
-vi.mock('./InferencePolicyPanel', () => ({ InferencePolicyPanel: () => null }));
+vi.mock('./InferencePolicyPanel', () => ({ InferencePolicyPanel: () => <div>Inference settings</div> }));
 vi.mock('./RemoteRoutingPanel', () => ({ RemoteRoutingPanel: () => null }));
 vi.mock('../../studio', () => ({ isStudio: () => connection.desktop, studioCredential: async () => '', configureStudio: vi.fn() }));
 
@@ -32,6 +32,16 @@ beforeEach(() => {
   setBrowserServiceUrl('');
   setApiBaseUrl('');
   reloadService.mockResolvedValue(true);
+});
+
+it('exposes native inference and cache settings independently of listener configuration', async () => {
+  connection.runtime = { source: 'native-instances' };
+  render(<MemoryRouter><ConnectionsPage /></MemoryRouter>);
+  expect(screen.getByText('Inference settings')).toBeVisible();
+  fireEvent.click(screen.getByRole('tab', { name: 'Cache', exact: true }));
+  expect(screen.getByText('Persistent prefix cache')).toBeVisible();
+  expect(screen.queryByText(/unavailable on/)).toBeNull();
+  expect(screen.queryByRole('tab', { name: 'Advanced', exact: true })).toBeNull();
 });
 
 it('changes a managed native Studio port through its launcher without requesting HTTP listener APIs', async () => {

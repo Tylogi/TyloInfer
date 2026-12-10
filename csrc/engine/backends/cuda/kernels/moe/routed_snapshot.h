@@ -20,6 +20,7 @@ struct RoutePublication {
     std::int32_t* ids = nullptr;
     std::uint32_t* ready = nullptr;
     std::uint64_t* start_clock = nullptr;
+    bool wide_ids = false;
 };
 // One slot per thread permits a cooperative address/group snapshot. Larger
 // route sets retain the separate kernels when this exceeds the kernel limit.

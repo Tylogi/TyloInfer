@@ -40,10 +40,14 @@ void inference_policy_put(const Services& services, const httplib::Request& requ
     set_json(response, services.policies.put_inference_policy(parse_json(request)));
 }
 
-// shortcut: the engine has no memory budget seam yet, so the job only validates and persists;
-// wire instance planning into it when that work package lands.
 void memory_policy_get(const Services& services, const httplib::Request&, httplib::Response& response) {
-    set_json(response, services.policies.memory_policy());
+    auto policy = services.policies.memory_policy();
+    const auto prefix = services.policies.prefix_options();
+    policy["actual_prefix_directory"] = path_utf8(*prefix.directory);
+    policy["effective_prefix_ram_limit_bytes"] = *prefix.ram_bytes;
+    policy["effective_prefix_disk_limit_bytes"] = *prefix.disk_bytes;
+    policy["prefix_cache_block_tokens"] = engine::resolve_config().prefix_cache.block_tokens;
+    set_json(response, policy);
 }
 
 void memory_policy_put(const Services& services, const httplib::Request& request, httplib::Response& response) {
@@ -51,8 +55,9 @@ void memory_policy_put(const Services& services, const httplib::Request& request
     auto& jobs = services.jobs;
     const auto body = parse_json(request);
     policies.check_memory(body); // field errors reject the request before the job is accepted
+    auto& instances = services.instances;
     const auto operation = jobs.submit("runtime.memory.configure", body,
-        [&policies, body](const Jobs::Control&) { return policies.put_memory_policy(body); });
+        [&instances, body](const Jobs::Control&) { return instances.configure_memory(body); });
     accept(response, operation);
 }
 

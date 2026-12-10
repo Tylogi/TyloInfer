@@ -109,9 +109,22 @@ void decisions(const Services& services, const httplib::Request& request, httpli
 void chat_completions(const Services& services, const httplib::Request& request, httplib::Response& response) {
     auto& models = services.instances;
     const auto active = services.streams;
-    const auto body = parse_json(request);
+    auto body = parse_json(request);
     if (!body.is_object() || !body.contains("model") || !body["model"].is_string())
         throw ApiError(400, "invalid_request", "model must select a registered model or loaded instance");
+    if (request.has_header("x-tyloinfer-output-budget")) {
+        const auto budget = request.get_header_value("x-tyloinfer-output-budget");
+        if (budget == "default") {
+            body.erase("max_tokens");
+            body.erase("max_completion_tokens");
+        } else {
+            std::int32_t limit = 0;
+            const auto parsed = std::from_chars(budget.data(), budget.data() + budget.size(), limit);
+            if (parsed.ec != std::errc{} || parsed.ptr != budget.data() + budget.size() || limit <= 0)
+                throw ApiError(400, "invalid_request", "invalid X-TyloInfer-Output-Budget");
+            body["max_completion_tokens"] = limit;
+        }
+    }
     const auto model = body["model"].get<std::string>();
     MfqSamplingParams validation; validation.temperature = 0; validation.top_p = 1; validation.top_k = 1;
     tyloi::protocol::parse_input(body, true, validation);

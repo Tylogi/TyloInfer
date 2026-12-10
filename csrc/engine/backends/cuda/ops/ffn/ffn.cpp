@@ -463,11 +463,13 @@ Tensor Ffn::routed_shared(const Tensor& input_tensor, const Tensor& route_weight
             }
         }
 
+        if(window)window->mark_current("routed_stage_end");
         auto shared_expert = cuda::MoeSharedExpert(shared_gate_up[0], shared_gate_up[1],
                                                  shared_down, gate_weight);
         shared_expert.numeric_scale=spec.shared_scale;
         const auto shared_input = streamed
             ? shared_expert.prepare_indexed_input(selected.gate_up_weights, source, projection_rows) : DenseTensor{};
+        if(window)window->mark_current("shared_input_end");
         if (shared_input.defined() && streamed->capturing && cuda::env_flag("TYLOINFER_TRACE_KERNEL_DISPATCH", false)) {
             static std::atomic<bool> reported[2]{};
             if (!reported[source.size(0) > 1].exchange(true))
@@ -559,6 +561,7 @@ Tensor Ffn::routed_shared(const Tensor& input_tensor, const Tensor& route_weight
                 const auto& up_bank = streamed->ggml[1]->image;
                 const auto gate_input = paired ? cuda::gguf::prepare_indexed_input(gate_bank, source) : DenseTensor{};
                 const auto up_input = paired ? cuda::gguf::prepare_indexed_input(up_bank, source) : DenseTensor{};
+                window->mark_current("routed_input_end");
                 const auto gate_up = [&](const auto& tables) {
                     if (paired) {
                         if (spec.gate_up) {

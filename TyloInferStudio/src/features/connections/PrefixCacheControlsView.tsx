@@ -5,12 +5,12 @@ import { ApiError } from '../../shared/api/ApiError';
 import { useSettings } from '../settings/SettingsProvider';
 import { SettingRow } from '../../app/display';
 import { errorMessage, formatNumber } from '../../app/formatters';
-import { hasSeparateVram } from '../runtime/memoryArchitecture';
 
 type CacheSettings = { prefix_directory: string | null; prefix_disk_limit_bytes: number | null; prefix_ram_limit_bytes: number | null };
 
 export function PrefixCacheControlsView({ budget, runtime, jobs, connectionRevision, services, connectionScope, addJob, notify, externalError, writeBlocked = false, allowDirectoryEdit = true, directoryControl }: { budget: number; runtime?: RuntimeStatus | null; jobs: JobResource[]; connectionRevision: number; services: { memoryPolicy(): Promise<RuntimeMemoryPolicy>; configureMemoryPolicy(request: Partial<RuntimeMemoryPolicy>): Promise<{ operation_id: string; status?: string } | null>; getJob(id: string): Promise<JobResource> }; connectionScope(): () => boolean; addJob(job: JobResource): void; notify(message: string): void; externalError?: ReactNode; writeBlocked?: boolean; allowDirectoryEdit?: boolean; directoryControl?: ReactNode; }) {
-  const separate = hasSeparateVram(runtime);
+  const separate = runtime?.source === 'native-instances' || runtime?.memory_architecture === 'discrete' || runtime?.unified_memory === false;
+  const [effectiveBudget, setEffectiveBudget] = useState(budget);
   const { tr } = useSettings();
   const [applied, setApplied] = useState<CacheSettings | null>(null);
   const [manualDirectory, setManualDirectory] = useState(false);
@@ -48,13 +48,14 @@ export function PrefixCacheControlsView({ budget, runtime, jobs, connectionRevis
     void services.memoryPolicy().then((policy) => {
       if (disposed) return;
       setActual(policy.actual_prefix_directory || '');
+      setEffectiveBudget(policy.effective_prefix_disk_limit_bytes ?? budget);
       setApplied({ prefix_directory: policy.prefix_directory ?? null, prefix_disk_limit_bytes: policy.prefix_disk_limit_bytes ?? null,
         prefix_ram_limit_bytes: policy.prefix_ram_limit_bytes ?? null });
       setRamAutomatic(policy.effective_prefix_ram_limit_bytes ?? 2 * 2 ** 30);
       setRamManual(policy.prefix_ram_limit_bytes != null);
       setRamDraft(String((policy.prefix_ram_limit_bytes ?? policy.effective_prefix_ram_limit_bytes ?? 2 * 2 ** 30) / 2 ** 30));
       setManualDirectory(policy.prefix_directory != null); setDirectory(policy.prefix_directory || policy.actual_prefix_directory || '');
-      setManualBudget(policy.prefix_disk_limit_bytes != null); setDraft(String((policy.prefix_disk_limit_bytes ?? budget) / 2 ** 30));
+      setManualBudget(policy.prefix_disk_limit_bytes != null); setDraft(String((policy.prefix_disk_limit_bytes ?? policy.effective_prefix_disk_limit_bytes ?? budget) / 2 ** 30));
     }).catch(cause => { if (!disposed) setError(errorMessage(cause, tr)); });
     return () => { disposed = true; };
   }, [pending, connectionRevision, operation?.status]);
@@ -93,8 +94,8 @@ export function PrefixCacheControlsView({ budget, runtime, jobs, connectionRevis
   return <>
     {externalError}
     {separate && <SettingRow title={tr('RAM 前缀缓存配额', 'RAM prefix cache allowance')}
-      detail={tr('所有模型共用，优先让出内存；按 LRU 转存到 SSD，关闭 SSD 时直接销毁。设为 0 可关闭 RAM 层。',
-        'Shared across models and reclaimed first. LRU eviction spills to SSD, or discards blocks when SSD is disabled. Set to 0 to disable RAM.')}
+      detail={tr('优先让出内存；按 LRU 转存到 SSD，关闭 SSD 时直接销毁。设为 0 可关闭 RAM 层。',
+        'Reclaimed first. LRU eviction spills to SSD, or discards blocks when SSD is disabled. Set to 0 to disable RAM.')}
       trailing={<div className="server-row-actions">
         {ramManual ? <div className="server-input-unit"><input aria-label={tr('RAM 前缀缓存上限', 'RAM prefix cache limit')}
           className="server-number-input" type="number" min="0" step="any" disabled={busy} value={ramDraft}
@@ -110,7 +111,7 @@ export function PrefixCacheControlsView({ budget, runtime, jobs, connectionRevis
       trailing={<input aria-label={tr('启用 SSD 层', 'Enable SSD tier')} type="checkbox" disabled={!applied || busy}
         checked={!manualBudget || Number(draft) > 0}
         onChange={event => { setManualBudget(!event.target.checked); if (!event.target.checked) setDraft('0'); setError(''); }} />} />
-    <SettingRow title={tr('目录', 'Directory')} detail={actual || '--'}
+    <SettingRow title={tr('目录', 'Directory')} detail={`${actual || '--'} · ${tr('更改目录前需卸载模型。', 'Unload models before changing the directory.')}`}
       trailing={directoryControl ?? <div className="server-row-actions prefix-directory-controls">
         {allowDirectoryEdit && manualDirectory && <input aria-label={tr('前缀缓存目录', 'Prefix cache directory')} disabled={busy} value={directory}
           onChange={event => { setDirectory(event.target.value); setError(''); }} placeholder={tr('绝对目录路径', 'Absolute directory path')}
@@ -121,14 +122,14 @@ export function PrefixCacheControlsView({ budget, runtime, jobs, connectionRevis
         </select>
       </div>} />
     <SettingRow title={tr('SSD 总配额', 'Total SSD budget')}
-      detail={tr('所有模型共用；自动使用剩余磁盘空间与现有缓存总量的一半，超额按 LRU 回收。',
-        'Shared across models. Automatic uses half of free space plus existing cache; LRU reclaims overflow.')}
+      detail={tr('自动采用服务默认配额，超额按 LRU 回收。',
+        'Automatic uses the server default. LRU reclaims overflow.')}
       trailing={<div className="server-row-actions">
         {manualBudget ? <div className="server-input-unit"><input aria-label={tr('SSD 预算上限', 'SSD budget limit')}
           className="server-number-input" type="number" min="0" step="any" disabled={busy} value={draft}
           onChange={event => { setDraft(event.target.value); setError(''); }}
           onBlur={() => { if (draft.trim() === '' || !Number.isSafeInteger(bytes) || bytes! < 0) { setDraft(String((applied?.prefix_disk_limit_bytes ?? budget) / 2 ** 30)); setError(tr('SSD 配额必须为非负数，已恢复原值。', 'The SSD budget must be nonnegative. The previous value was restored.')); } }} /><span>GiB</span></div>
-          : <span className="server-managed-value">{budget > 0 ? `${formatNumber(budget / 2 ** 30, 0)} GiB` : '--'}</span>}
+          : <span className="server-managed-value">{effectiveBudget > 0 ? `${formatNumber(effectiveBudget / 2 ** 30, 0)} GiB` : '--'}</span>}
         <select aria-label={tr('SSD 配额模式', 'SSD budget mode')} disabled={!applied || busy}
           value={manualBudget ? 'manual' : 'automatic'} onChange={event => { setManualBudget(event.target.value === 'manual'); setError(''); }}>
           <option value="automatic">{tr('自动', 'Automatic')}</option><option value="manual">{tr('手动', 'Manual')}</option>

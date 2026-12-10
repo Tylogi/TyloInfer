@@ -63,8 +63,9 @@ struct LoadCounters {
 
 class LoadFixture final : public Engine {
 public:
-    explicit LoadFixture(std::int64_t context, std::shared_ptr<LoadCounters> counters = {})
-        : context_(context), counters_(std::move(counters)) {
+    explicit LoadFixture(std::int64_t context, std::shared_ptr<LoadCounters> counters = {},
+        tyloi::engine::EngineOptions::PrefixCacheOptions prefix = {})
+        : context_(context), counters_(std::move(counters)), prefix_(std::move(prefix)) {
         start();
         if (counters_) ++counters_->alive;
     }
@@ -159,13 +160,24 @@ protected:
         throw std::invalid_argument("unsupported fixture control request");
     }
     SessionResult session_command(const SessionCommand& command) override {
-        if (command.kind == SessionCommand::Kind::metrics) return {};
+        if (command.kind == SessionCommand::Kind::metrics) {
+            if (!prefix_.ram_bytes) return {};
+            return {0, {{"prefix_cache_supported", 1}, {"prefix_cache_native_hot", 1},
+                {"prefix_cache_max_bytes", 0}, {"prefix_cache_ram_max_bytes", static_cast<double>(*prefix_.ram_bytes)},
+                {"prefix_cache_disk_max_bytes", static_cast<double>(prefix_.disk_bytes.value_or(0))}}};
+        }
+        if (command.kind == SessionCommand::Kind::budget && prefix_.ram_bytes) {
+            if (command.ram_bytes) prefix_.ram_bytes = command.ram_bytes;
+            if (command.disk_bytes) prefix_.disk_bytes = command.disk_bytes;
+            return {};
+        }
         throw std::invalid_argument("unsupported fixture session command");
     }
 private:
     const std::int64_t context_;
     const std::shared_ptr<LoadCounters> counters_;
     std::atomic<bool> ready_{true};
+    tyloi::engine::EngineOptions::PrefixCacheOptions prefix_;
 };
 
 inline int fixture_server(const fs::path& data) {
@@ -185,7 +197,8 @@ inline int fixture_server(const fs::path& data) {
             count.close();
             CHECK(count.good());
         }
-        auto engine = std::make_unique<LoadFixture>(options.context_size ? options.context_size : 128);
+        auto engine = std::make_unique<LoadFixture>(options.context_size ? options.context_size : 128,
+            nullptr, options.prefix_cache);
         if (options.context_size == 15 || fs::exists(path / "wait")) {
             write_file(path / "entered", "");
             const auto deadline = Clock::now() + 10s;

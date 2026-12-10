@@ -558,6 +558,20 @@ void run_checks(const fs::path& executable, const fs::path& real_model) {
     CHECK(statistics.at("completed_requests") == 1);
     CHECK(statistics.at("completion_tokens") == result.at("usage").at("completion_tokens"));
     if (fixture) {
+        auto inspect = body;
+        inspect["messages"][0]["content"] = "inspect";
+        httplib::Client client("127.0.0.1", server.port);
+        for (const auto& budget : {std::string("default"), std::string("131072")}) {
+            const auto response = client.Post("/v1/chat/completions",
+                httplib::Headers{{"x-tyloinfer-output-budget", budget}}, inspect.dump(), "application/json");
+            CHECK(response && response->status == 200);
+            const auto payload = Json::parse(response->body);
+            const auto observed = Json::parse(payload["choices"][0]["message"]["content"].get<std::string>());
+            CHECK(observed["max_tokens"] == (budget == "default" ? 65536 : 131072));
+        }
+        const auto invalid = client.Post("/v1/chat/completions",
+            httplib::Headers{{"x-tyloinfer-output-budget", "-1"}}, inspect.dump(), "application/json");
+        CHECK(invalid && invalid->status == 400);
         const Json decision{{"model", model}, {"state", "test"}, {"questions", {{"approve", {{"type", "noul"}}}}}};
         const auto unavailable = server.post("/v1/systemone", decision);
         CHECK(unavailable && unavailable->status == 501);

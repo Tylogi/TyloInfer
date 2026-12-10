@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "engines": { "dsh": "0.2.2-rc.2" },
+  "engines": { "dsh": "0.2.2-rc.5" },
   "exports": { ".": "./lib/index.js", "./client": "./lib/client.js" },
   "files": ["lib", "cordis.patch.yml", "README.md"],
   "scripts": { "build": "node build.mjs", "test": "node build.mjs && node --test tests/*.test.mjs" },

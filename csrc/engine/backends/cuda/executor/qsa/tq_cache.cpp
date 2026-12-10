@@ -225,7 +225,7 @@ struct QsaTqCache::Impl {
     std::shared_ptr<const AttentionWorkspace> shared_pending_attention;
     std::optional<GraphScratchKey> pending_attention_key;
     GraphScratchKey graph_scratch_key(int parts) const {
-        return {device, reinterpret_cast<std::uintptr_t>(mfq_current_cuda_stream()),
+        return {device, reinterpret_cast<std::uintptr_t>(current_stream(device).stream()),
             capacity, parts, heads, padded, (budget+6)/4, index_heads, index_width};
     }
     static auto& graph_scratch() {
@@ -423,10 +423,20 @@ struct QsaTqCache::Impl {
         auto image=std::make_shared<state::qsa::IndexArchive>();
         if(ssd_cache){image->store=raw_index_store;image->block=raw_index_store->write(std::move(bytes));}
         else {
-            auto resident=std::make_unique<const std::vector<std::uint8_t>>(std::move(bytes));
-            const auto capacity=resident->capacity();charge_tensor_host_bytes(capacity);
-            image->resident=std::shared_ptr<const std::vector<std::uint8_t>>(resident.release(),
-                [capacity](const std::vector<std::uint8_t>* value){delete value;tensor_host_bytes.fetch_sub(capacity);});
+            struct ResidentIndex {
+                std::vector<std::uint8_t> bytes;
+                explicit ResidentIndex(std::vector<std::uint8_t> value):bytes(std::move(value)) {
+                    charge_tensor_host_bytes(bytes.capacity());
+                }
+                ~ResidentIndex(){
+                    const auto capacity=bytes.capacity();
+                    {std::vector<std::uint8_t> released;bytes.swap(released);}
+                    tensor_host_bytes.fetch_sub(capacity);
+                }
+            };
+            auto resident=std::make_shared<ResidentIndex>(std::move(bytes));
+            const auto* data=&resident->bytes;
+            image->resident=std::shared_ptr<const std::vector<std::uint8_t>>(std::move(resident),data);
         }
         index_archive.push_back(std::move(image));
     }
@@ -1206,9 +1216,12 @@ struct QsaTqCache::Impl {
         causal.views=batch.causal_views.data_ptr<qsa_codec::TqBlockView>();
         causal.queries=rows;causal.selected_blocks=count;causal.source_snapshots=bool(ram);
         check(qsa_codec::tq_batch_causal_views(causal,mfq_current_cuda_stream()));
+        // RAM eviction uses selection hits; attention mass is consumed only by
+        // the GPU precision policy. Skip its reductions and logarithms here.
         check(qsa_codec::tq_sparse_attention(q.data_ptr(),ks.data_ptr<float>(),vs.data_ptr<float>(),relative.data_ptr<std::uint16_t>(),batch.causal_views.data_ptr<qsa_codec::TqBlockView>(),
             selected.data_ptr<qsa_codec::SelectedBlock>(),query_positions.data_ptr<int64_t>(),output.data_ptr(),a.rotated.data_ptr<float>(),a.partial.data_ptr<float>(),a.stats.data_ptr<float>(),
-            a.logmass.data_ptr<float>(),a.norm.data_ptr<float>(),observe?hits.data_ptr<float>():nullptr,observe?mass.data_ptr<float>():nullptr,rows,heads,kv_heads,width,padded,count,a.parts,
+            ram?nullptr:a.block_mass_data(),ram?nullptr:a.log_normalizer_data(),
+            observe?hits.data_ptr<float>():nullptr,observe && !ram?mass.data_ptr<float>():nullptr,rows,heads,kv_heads,width,padded,count,a.parts,
             q.stride(2),q.stride(1),mfq_current_cuda_stream(),true,g.data_ptr(),g.scalar_type()==::tyloi::kFloat16,output.scalar_type()==::tyloi::kFloat16,
             g.stride(1),g.stride(2),q.scalar_type()==::tyloi::kFloat16,true,false));
         return output;
@@ -1245,13 +1258,12 @@ struct QsaTqCache::Impl {
             rotated_tail_k.data_ptr<float>(),rotated_tail_v.data_ptr<float>(),
             ks.data_ptr<float>(),vs.data_ptr<float>(),pending_k.data_ptr<std::uint16_t>(),pending_v.data_ptr<std::uint16_t>(),views.data_ptr<qsa_codec::TqBlockView>(),
             kv_heads,width,padded,index_width,k.stride(2),v.stride(2),mfq_current_cuda_stream(),
-            pending_modes_k.data_ptr<float>(),pending_modes_v.data_ptr<float>(),output.defined()?&prepared_query:nullptr));
+            pending_modes_k.data_ptr<float>(),pending_modes_v.data_ptr<float>(),output.defined()?&prepared_query:nullptr,
+            {graph_destination.data_ptr<qsa_codec::TqBlockView>(),
+                graph_archive_mapped?graph_archive_mapped:graph_archive.data_ptr<std::uint8_t>(),destination_slots()}));
         // Capture a single program. The live position gates completed blocks.
         {
             if(!pool)throw std::logic_error("complete QSA graph requires indexer pooling");
-            check(qsa_codec::tq_finalize_pending(pending_modes_k.data_ptr<float>(),pending_modes_v.data_ptr<float>(),tail_storage_index.data_ptr<float>(),
-                graph_destination.data_ptr<qsa_codec::TqBlockView>(),views.data_ptr<qsa_codec::TqBlockView>(),positions.data_ptr<int64_t>(),
-                graph_archive_mapped?graph_archive_mapped:graph_archive.data_ptr<std::uint8_t>(),rows,index_width,destination_slots(),mfq_current_cuda_stream(),true));
             auto starts=absolute_positions.defined()?absolute_positions:positions;
             if(starts.dim()==1)starts=starts.reshape({1,1});
             auto pooled=complete_pool?complete_pool(tail_storage_index,starts,positions,graph_positions->values):Tensor{};
@@ -1297,12 +1309,32 @@ struct QsaTqCache::Impl {
         if(ram)mark("qsa_cache_ram_staging_end");
         check(qsa_codec::tq_sparse_attention(q.data_ptr(),ks.data_ptr<float>(),vs.data_ptr<float>(),relative.data_ptr<std::uint16_t>(),operands.data_ptr<qsa_codec::TqBlockView>(),
             blocks.data_ptr<qsa_codec::SelectedBlock>(),positions.data_ptr<int64_t>(),output.data_ptr(),a.rotated.data_ptr<float>(),a.partial.data_ptr<float>(),a.stats.data_ptr<float>(),
-            a.logmass.data_ptr<float>(),a.norm.data_ptr<float>(),observe?hits.data_ptr<float>():nullptr,observe?mass.data_ptr<float>():nullptr,1,heads,kv_heads,width,padded,count,parts,
+            ram?nullptr:a.block_mass_data(),ram?nullptr:a.log_normalizer_data(),
+            observe?hits.data_ptr<float>():nullptr,observe && !ram?mass.data_ptr<float>():nullptr,1,heads,kv_heads,width,padded,count,parts,
             q.stride(2),q.stride(1),mfq_current_cuda_stream(),bool(ram),g.data_ptr(),g.scalar_type()==::tyloi::kFloat16,output.scalar_type()==::tyloi::kFloat16,
             g.stride(1),g.stride(2),q.scalar_type()==::tyloi::kFloat16,true,true,
             quantized_output.defined()?quantized_output.data_ptr():nullptr));
         mark("qsa_cache_attention_end");
         return output;
+    }
+    bool append_graph_canonical(int count) {
+        if (!ram || (ram_bits != 16 && ram_bits != 8)) return false;
+        // Verification accepts at most eight rows and can complete two blocks.
+        // The joined window keeps the mapped archive valid until the next replay.
+        std::array<qsa_codec::RamKvImage, 2> images;
+        if (count < 1 || std::size_t(count) > images.size())
+            throw std::logic_error("QSA graph archive block count exceeds capacity");
+        const auto stride = 2 * canonical_bytes + index_archive_bytes();
+        const auto* bytes = graph_archive_host.data_ptr<std::uint8_t>();
+        for (int i = 0; i < count; ++i) {
+            auto& image = images[std::size_t(i)];
+            image.key = bytes + std::size_t(i) * stride;
+            image.value = image.key + canonical_bytes;
+            image.key_bytes = image.value_bytes = canonical_bytes;
+            image.key_bits = image.value_bits = ram_bits == 16 ? 0 : qsa_codec::affine8_tag;
+        }
+        ram->append_canonical_views(std::span(images).first(std::size_t(count)), std::uint64_t(tokens / 4) * 4);
+        return true;
     }
     void append_graph_image() {
         finish_history();
@@ -1311,14 +1343,7 @@ struct QsaTqCache::Impl {
         // archive copy. No layer boundary or additional GPU wait is required.
         if(!ram){ensure_owner_slots(id+1);owners[id]=std::move(graph_image);}
         const auto* bytes=graph_archive_host.data_ptr<std::uint8_t>();
-        if(ram && (ram_bits==16 || ram_bits==8)) {
-            // The joined window owns this archive until the next replay.
-            // Copy directly into the normal accounted RAM slab; retaining a
-            // pointer to this reusable mapped archive would corrupt readers.
-            qsa_codec::RamKvImage image;image.key=bytes;image.value=bytes+canonical_bytes;
-            image.key_bytes=image.value_bytes=canonical_bytes;
-            image.key_bits=image.value_bits=ram_bits==16?0:qsa_codec::affine8_tag;
-            ram->append_canonical_views(std::span(&image,1),std::uint64_t(id)*4);
+        if(append_graph_canonical(1)) {
             graph_image.reset();
         } else {
             qsa_codec::MicroblockImage image;image.key.assign(bytes,bytes+canonical_bytes);
@@ -1334,6 +1359,14 @@ struct QsaTqCache::Impl {
         finish_history();
         const auto first=std::size_t(tokens/4),record_bytes=2*canonical_bytes+index_archive_bytes();
         const auto* archived=graph_archive_host.data_ptr<std::uint8_t>();
+        if (append_graph_canonical(graph_blocks)) {
+            for (int i = 0; i < graph_blocks; ++i) {
+                const auto* raw = archived + std::size_t(i) * record_bytes + 2 * canonical_bytes;
+                save_index(std::vector<std::uint8_t>(raw, raw + index_archive_bytes()));
+            }
+            graph_image.reset();
+            return;
+        }
         std::vector<qsa_codec::MicroblockImage> images;images.reserve(graph_blocks);
         for(int i=0;i<graph_blocks;++i) {
             const auto* source=archived+i*record_bytes;qsa_codec::MicroblockImage image;
@@ -2238,11 +2271,14 @@ std::vector<std::pair<tyloi::Device,std::size_t>> QsaTqCache::graph_growth(int64
     bool new_workspace=a.queries<queries || a.pools<s.capacity || a.parts!=parts;
     if(queries==1) {
         const auto key=s.graph_scratch_key(parts);
-        const auto found=Impl::graph_scratch().find(key);
         // Planning can resume on another host thread. The cache still owns
         // its prepared workspace even when that thread's sharing table is empty.
         const bool retained=s.shared_pending_attention && s.pending_attention_key && *s.pending_attention_key==key;
-        const bool exists=retained || (found!=Impl::graph_scratch().end() && !found->second.expired());
+        bool exists=retained;
+        if (!exists) {
+            const auto found=Impl::graph_scratch().find(key);
+            exists=found!=Impl::graph_scratch().end() && !found->second.expired();
+        }
         new_workspace=!exists && (!scratch || scratch->insert(key).second);
     }
     if(new_workspace) {
@@ -2333,8 +2369,10 @@ void QsaTqCache::prepare_decode_tokens_shared(int64_t queries,bool allow_pending
     impl_->rollback_queries=0;
     impl_->finish_history();
     const bool prefill=impl_->prefill_attention.queries>0 || !impl_->append_small;
-    impl_->prefill_attention=Impl::AttentionWorkspace{};
-    if(prefill){impl_->append_k={};impl_->append_v={};impl_->append_index={};impl_->append_capacity=0;impl_->append_small=true;}
+    if(prefill){
+        impl_->prefill_attention=Impl::AttentionWorkspace{};
+        impl_->append_k={};impl_->append_v={};impl_->append_index={};impl_->append_capacity=0;impl_->append_small=true;
+    }
     if(impl_->ram) {
         impl_->retire_device_images();
         // Settle source publications once, before choosing the graph path.

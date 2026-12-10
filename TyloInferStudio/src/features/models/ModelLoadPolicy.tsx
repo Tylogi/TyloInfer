@@ -40,9 +40,9 @@ export function ModelLoadPolicy({ catalog }: { catalog: ReturnType<typeof useMod
         />}
         {artifact?.manual_kv_settings && <SettingRow
           title={tr('批处理并发数', 'Batch concurrency')}
-          detail={tr('限制此模型同时生成的请求数。填 0 使用单请求路径。', 'Maximum concurrent generation requests for this model. Use 0 for the single-request path.')}
+          detail={tr('当前版本在加载时设置同时生成的请求上限，多余请求排队。留空或填 0 时每次处理一个请求；修改上限需重新加载。', 'Sets the concurrent generation limit at load time; additional requests wait in the queue. Empty or 0 processes one request at a time. Changing the limit requires reloading.')}
           trailing={<input type="number" aria-label={tr('批处理并发数', 'Batch concurrency')}
-            min={0} max={2147483647} step={1} value={catalog.loadContext.continuous_batching ?? ''} placeholder="0"
+            min={0} max={2147483647} step={1} value={catalog.loadContext.continuous_batching ?? ''} placeholder={tr('默认 · 单请求', 'Default · Single request')}
             onChange={event => {
               const received = event.currentTarget.value;
               const count = Number(received);

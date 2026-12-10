@@ -57,7 +57,7 @@ export function StudioShell() {
 
   return (
     <TooltipPrimitive.Provider delayDuration={300}>
-      <div className="app-shell agent-first-shell">
+      <div className="app-shell">
         <ToastContainer />
         <a className="skip-link" href="#studio-main">
           {tr('跳到主要内容', 'Skip to main content')}

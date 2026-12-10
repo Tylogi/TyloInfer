@@ -504,6 +504,10 @@ void Engine::unload_model() {
     ledger_.reset(); source_.reset();
 }
 
+weights::ExpertActivitySnapshot Engine::expert_activity() const {
+    return weights_ ? weights_->expert_activity() : weights::ExpertActivitySnapshot{};
+}
+
 ControlResult Engine::control_command(ControlRequest request) {
     if (!ready_) throw std::runtime_error("engine is unloaded");
     auto scope = executor_->enter();

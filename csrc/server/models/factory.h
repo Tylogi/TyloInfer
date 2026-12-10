@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/load.h"
+#include "engine/device_info.h"
 
 #include <filesystem>
 #include <functional>
@@ -24,9 +25,13 @@ struct LoadOptions {
     std::string dflash2_name;
     std::optional<bool> jev_full_vram;
     engine::KvLoadOptions kv;
+    engine::EngineOptions::PrefixCacheOptions prefix_cache;
+    weights::LoadProgress load_progress;
 };
 struct EngineFactory {
+    using DeviceMemory = DeviceMemoryInfo;
     std::string backend;
+    std::function<std::vector<DeviceMemory>()> device_memory;
     bool d1_decisions = false;
     std::function<std::string(const ModelSource&)> unavailable_reason;
     // Loads own independent engines; another instance's failure or close must not invalidate them.

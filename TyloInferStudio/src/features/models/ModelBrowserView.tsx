@@ -29,6 +29,9 @@ import { useJobStore } from '../../stores/jobStore';
 import type { DownloadReuse } from './useDownloadReuse';
 import { downloadPatterns, isSharedEngram } from './downloadPatterns';
 import type { ServerCapabilities } from '../../app/serverCapabilities';
+import { RecommendedModelsView } from './RecommendedModelsView';
+import { recommendedCatalog, repositoryLabel } from './recommendedModels';
+import { RepositoryMetadata, repositoryKey } from './repositoryMetadata';
 
 /** The download sources this build can submit jobs for; mirrors the server's submittable kinds. */
 const DOWNLOAD_PROVIDERS = ['huggingface', 'modelscope'] as const;
@@ -40,7 +43,7 @@ function attentionLabel(profile: ModelAttentionProfile | null | undefined, tr: T
     ...(profile.compressed ? [tr('压缩', 'Compressed')] : []),
     profile.hybrid ? tr('混合', 'Hybrid') : tr('非混合', 'Non-hybrid')].join('·');
 }
-export type ModelBrowserTab = 'official' | 'community' | 'downloads';
+export type ModelBrowserTab = 'official' | 'community' | 'downloads' | 'optimizations';
 export type DownloadOrigin = { x: number; y: number };
 
 export interface ModelBrowserProps {
@@ -52,6 +55,7 @@ export interface ModelBrowserProps {
   tab: ModelBrowserTab;
   onTabChange(tab: ModelBrowserTab): void;
   downloadQueue?: ReactNode;
+  optimizationDownloads?: ReactNode;
   downloadDirectory?: string;
   downloadDirectoryControl?: ReactNode;
   tr: Translate;
@@ -184,6 +188,9 @@ function repositoryDownloadPath(source: Pick<HubModelSummary, 'provider' | 'repo
 }
 
 function ConfigurationDetails({ status, planned = false, rows, tr }: { status: ModelConfigurationStatus; planned?: boolean; rows?: PressureRow[]; tr: Translate }) {
+  if (status.reasons.includes('File-size estimate; tensor metadata is unavailable.')) {
+    return <p className="model-estimate-note" title={tr('尚未扣除文件内的 SSD 流式表，不含运行缓冲区。', 'Embedded SSD-streamed tables have not been deducted; runtime buffers are excluded.')}>{tr('占比暂按权重文件大小估算。', 'Share estimated from weight file sizes.')}</p>;
+  }
   if (rows && rows.some(row => row.kind !== 'shared')) {
     return <div className="configuration-details">{rows.map(row => <div key={row.kind}>
       <span>{row.kind === 'combined' ? tr('最低档预计常驻 / 显存 + 内存容量', 'Smallest tier residency / VRAM + RAM capacity')
@@ -255,9 +262,9 @@ function VariantList({
             </div>
             <ModelPressureBars weights={variant.estimated_resident_weight_bytes ?? variant.resident_weight_bytes
                 ?? (variant.configuration.required_memory_bytes == null ? null : variant.configuration.required_memory_bytes - cacheBytes)}
-              roles={variant.estimated_weight_bytes_by_role} system={system} cacheBytes={cacheBytes} moe={moe} combineMoe showDetails={false}
+              roles={variant.estimated_weight_bytes_by_role} system={system} cacheBytes={cacheBytes} moe={moe} combineMoe useTotalCapacity showDetails={false}
               available={variant.configuration.available_memory_bytes}
-              label={tr("预计占当前推理预算", "Estimated share of runtime budget")}
+              label={tr("预计占硬件容量", "Estimated share of hardware capacity")}
               tr={tr} />
             <button disabled={disabled || downloaded} onClick={(event) => {
               const rect = event.currentTarget.getBoundingClientRect();
@@ -278,20 +285,23 @@ export interface ModelBrowserServices {
   openExternal: (url: string) => Promise<unknown>;
   useDownloadReuse: (payload: import('../../shared/api/types').HubDownloadReuseRequest | null, refreshKey: string) => DownloadReuse;
 }
-export function ModelBrowserView({ capabilities, jobKinds, onError, onJobCreated, tab, onTabChange, downloadQueue, downloadDirectory, downloadDirectoryControl, tr, services, autoLoadCatalog = true, autoSearch = true, allowSourceProbe = true, allowRemoteImages = true, manualMetadataActions = false, actionRevision = 0, initialLocalStateReady = true }: ModelBrowserProps & { services: ModelBrowserServices; autoLoadCatalog?: boolean; autoSearch?: boolean; allowSourceProbe?: boolean; allowRemoteImages?: boolean; manualMetadataActions?: boolean; actionRevision?: number; initialLocalStateReady?: boolean }) {
+export function ModelBrowserView({ capabilities, jobKinds, onError, onJobCreated, tab, onTabChange, downloadQueue, optimizationDownloads, downloadDirectory, downloadDirectoryControl, tr, services, autoLoadCatalog = true, autoSearch = true, allowSourceProbe = true, allowRemoteImages = true, manualMetadataActions = false, actionRevision = 0, initialLocalStateReady = true }: ModelBrowserProps & { services: ModelBrowserServices; autoLoadCatalog?: boolean; autoSearch?: boolean; allowSourceProbe?: boolean; allowRemoteImages?: boolean; manualMetadataActions?: boolean; actionRevision?: number; initialLocalStateReady?: boolean }) {
   const { modelsApi, createJob, useDownloadReuse, openExternal: openStudioExternal } = services;
   const [official, setOfficial] = useState<OfficialModelList | null>(null);
   const [probeApproval, setProbeApproval] = useState('');
   const [probeVersion, setProbeVersion] = useState(0);
   const [reuseApproval, setReuseApproval] = useState({ key: '', version: 0 });
   useEffect(() => { setProbeApproval(''); setReuseApproval({ key: '', version: 0 }); }, [actionRevision]);
-  const [officialSelection, setOfficialSelection] = useState<string | null>(null);
+  const [officialSelection, setOfficialSelection] = useState<string | null>(() => recommendedCatalog([])[0]?.id ?? null);
   const [officialSource, setOfficialSource] = useState<OfficialModelSource | null>(null);
   const [officialSourceInfo, setOfficialSourceInfo] = useState<HubModelInfo | null>(null);
+  const [sourceInfoKey, setSourceInfoKey] = useState('');
+  const repositoryCache = useMemo(() => new RepositoryMetadata(modelsApi.hubModelInfo), [modelsApi.hubModelInfo]);
   const [automaticSource, setAutomaticSource] = useState<OfficialModelSource | null>(null);
   const [sourceProbing, setSourceProbing] = useState(false);
   const [communityModel, setCommunityModel] = useState<HubModelInfo | null>(null);
   const [officialLoading, setOfficialLoading] = useState(false);
+  const [repositoryError, setRepositoryError] = useState('');
   const [catalogLoading, setCatalogLoading] = useState(false);
   const [catalogError, setCatalogError] = useState('');
   const [downloading, setDownloading] = useState<string | null>(null);
@@ -302,10 +312,18 @@ export function ModelBrowserView({ capabilities, jobKinds, onError, onJobCreated
   const catalogTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const catalogController = useRef<AbortController | null>(null);
   const sourceProbeRequest = useRef(0);
+  const repositoryController = useRef<AbortController | null>(null);
+  const catalogModels = useMemo(() => recommendedCatalog(official?.data ?? []), [official]);
+
+  useEffect(() => () => repositoryCache.cancelPending(), [repositoryCache]);
+  useEffect(() => {
+    if (initialLocalStateReady && capabilities?.officialCatalog !== false)
+      repositoryCache.preload(catalogModels.flatMap(model => model.sources));
+  }, [catalogModels, repositoryCache, initialLocalStateReady, capabilities?.officialCatalog]);
 
   const selectedOfficial = useMemo(
-    () => official?.data.find((item) => item.id === officialSelection) ?? official?.data[0] ?? null,
-    [official, officialSelection],
+    () => catalogModels.find((item) => item.id === officialSelection) ?? catalogModels[0] ?? null,
+    [official, officialSelection, catalogModels],
   );
   const selectedSource = selectedOfficial?.sources.find((source) =>
     source.provider === officialSource?.provider && source.repo_id === officialSource.repo_id)
@@ -317,7 +335,7 @@ export function ModelBrowserView({ capabilities, jobKinds, onError, onJobCreated
   useEffect(() => {
     const request = ++sourceProbeRequest.current;
     const controller = new AbortController();
-    const sources = allowSourceProbe && (!manualMetadataActions || probeApproval === sourceProbeKey) ? selectedOfficial?.sources.filter(source => source.available) ?? [] : [];
+    const sources = tab === 'official' && allowSourceProbe && (!manualMetadataActions || probeApproval === sourceProbeKey) ? selectedOfficial?.sources.filter(source => source.available) ?? [] : [];
     if (officialSource || sources.length < 2) { setSourceProbing(false); return; }
     setSourceProbing(true);
     void modelsApi.probeDownloadSources(sources.map(({ provider, repo_id, revision }) => ({ provider, repo_id, revision })), controller.signal)
@@ -331,31 +349,34 @@ export function ModelBrowserView({ capabilities, jobKinds, onError, onJobCreated
         if (request === sourceProbeRequest.current) setSourceProbing(false);
       });
     return () => { controller.abort(); sourceProbeRequest.current += 1; };
-  }, [selectedOfficial?.id, sourceProbeKey, officialSource === null, probeApproval, probeVersion, manualMetadataActions, allowSourceProbe]);
+  }, [selectedOfficial?.id, sourceProbeKey, officialSource === null, probeApproval, probeVersion, manualMetadataActions, allowSourceProbe, tab]);
   const sourceInfoMatches = !!officialSourceInfo && officialSourceInfo.provider === selectedSource?.provider
     && officialSourceInfo?.repo_id === selectedSource?.repo_id
-    && (!selectedSource?.revision || officialSourceInfo?.revision === selectedSource.revision);
+    && !!selectedSource && sourceInfoKey === repositoryKey(selectedSource);
   const officialVariants = sourceInfoMatches ? officialSourceInfo!.variants
-    : selectedSource?.provider === selectedOfficial?.selected_source.provider
+    : selectedSource?.provider === selectedOfficial?.selected_source.provider && selectedSource?.repo_id === selectedOfficial?.selected_source.repo_id
       ? selectedOfficial?.variants ?? [] : [];
   const selectedMetadata = sourceInfoMatches ? officialSourceInfo : selectedSource?.provider === selectedOfficial?.selected_source.provider
     && selectedSource?.repo_id === selectedOfficial?.selected_source.repo_id ? selectedOfficial : null;
   const parameters = selectedMetadata?.parameter_breakdown;
+  const officialMoe = (parameters?.routed_experts ?? 0) > 0 || selectedMetadata?.capabilities?.includes('MoE') === true || selectedOfficial?.capabilities.includes('MoE') === true;
   const mtpSupported = selectedMetadata?.mtp_supported;
   const officialPlanKey = `official:${selectedOfficial?.id}:${selectedSource?.provider}:${selectedSource?.repo_id}`;
   const officialContext = plannedContexts[officialPlanKey];
   const officialCacheBytes = selectedMetadata?.cache_profile && officialContext != null
     ? estimateCacheBytes(selectedMetadata.cache_profile, officialContext) : 0;
   const plannedOfficialVariants = withCacheMemory(officialVariants, officialCacheBytes);
-  const officialConfiguration = selectedOfficial && officialCacheBytes > 0
-    ? plannedConfiguration(plannedOfficialVariants, selectedOfficial.configuration, tr) : selectedOfficial?.configuration;
+  const sourceConfiguration = officialVariants[0]?.configuration ?? selectedOfficial?.configuration;
+  const officialConfiguration = sourceConfiguration && officialCacheBytes > 0
+    ? plannedConfiguration(plannedOfficialVariants, sourceConfiguration, tr) : sourceConfiguration;
   const communityPlanKey = `community:${communityModel?.provider}:${communityModel?.repo_id}`;
   const communityContext = plannedContexts[communityPlanKey];
   const communityCacheBytes = communityModel?.cache_profile && communityContext != null
     ? estimateCacheBytes(communityModel.cache_profile, communityContext) : 0;
   const applyPlan = (key: string, context: number | undefined) => setPlannedContexts((current) => ({ ...current, [key]: context }));
   const canDownload = (targetProvider: HubModelSummary["provider"]) =>
-    (!downloadDirectoryControl || downloadDirectory !== undefined) && DOWNLOAD_PROVIDERS.includes(targetProvider);
+    (!downloadDirectoryControl || downloadDirectory !== undefined) && DOWNLOAD_PROVIDERS.includes(targetProvider)
+      && (!jobKinds || jobKinds.some(item => item.kind === `download.${targetProvider}`));
   const downloadRevision = useJobStore(state => state.jobs.filter(job => job.kind.startsWith('download.'))
     .map(job => `${job.id}:${job.status}`).join('|'));
   const localDownloadRevision = modelsApi.localOfficialHubModels ? downloadRevision : '';
@@ -385,8 +406,12 @@ export function ModelBrowserView({ capabilities, jobKinds, onError, onJobCreated
           : await modelsApi.officialHubModels(force, controller.signal);
         if (request !== catalogRequest.current) return;
         setOfficial(catalog);
-        setOfficialSelection((current) => current && catalog.data.some((item) => item.id === current)
-          ? current : catalog.data[0]?.id ?? null);
+        setOfficialSelection(current => {
+          const next = recommendedCatalog(catalog.data);
+          if (next.some(item => item.id === current)) return current;
+          const previous = catalogModels.find(item => item.id === current)?.selected_source.repo_id;
+          return next.find(item => item.sources.some(source => source.repo_id === previous))?.id ?? next[0]?.id ?? null;
+        });
         if (catalog.refreshing) {
           catalogTimer.current = setTimeout(() => void readCatalog(false), 1000);
         }
@@ -394,7 +419,6 @@ export function ModelBrowserView({ capabilities, jobKinds, onError, onJobCreated
         if (request === catalogRequest.current && !controller.signal.aborted) {
           const message = cause instanceof Error ? cause.message : String(cause);
           setCatalogError(message);
-          onError(message);
         }
       } finally {
         if (request === catalogRequest.current) setCatalogLoading(false);
@@ -414,26 +438,47 @@ export function ModelBrowserView({ capabilities, jobKinds, onError, onJobCreated
       catalogRequest.current += 1;
       officialRequest.current += 1;
       catalogController.current?.abort();
+      repositoryController.current?.abort();
       if (catalogTimer.current !== null) clearTimeout(catalogTimer.current);
     };
   }, [capabilities?.officialCatalog]);
 
   function chooseOfficial(item: OfficialModelInfo) {
+    if (item.id === selectedOfficial?.id) return;
     officialRequest.current += 1;
     setOfficialSelection(item.id);
     setOfficialSource(null);
     setAutomaticSource(null);
     setOfficialSourceInfo(null);
     setOfficialLoading(false);
+    setRepositoryError('');
   }
+
+  useEffect(() => {
+    if (tab === 'official' && (official || catalogError) && selectedOfficial && !sourceInfoMatches && !repositoryError)
+      void chooseOfficialSource(selectedOfficial.selected_source, true);
+    return () => { repositoryController.current?.abort(); officialRequest.current += 1; };
+  }, [selectedOfficial?.id, official !== null || Boolean(catalogError), tab, repositoryCache]);
 
   async function chooseOfficialSource(source: OfficialModelSource, automatic = false) {
     const request = ++officialRequest.current;
+    repositoryController.current?.abort();
+    const controller = new AbortController();
+    repositoryController.current = controller;
+    setRepositoryError('');
     if (automatic) setAutomaticSource(source);
     else {
       sourceProbeRequest.current += 1;
       setSourceProbing(false);
       setOfficialSource(source);
+    }
+    const key = repositoryKey(source);
+    const cached = repositoryCache.peek(source);
+    if (source.available && cached) {
+      setOfficialSourceInfo(cached);
+      setSourceInfoKey(key);
+      setOfficialLoading(false);
+      return;
     }
     setOfficialSourceInfo(null);
     if (!source.available) {
@@ -442,16 +487,15 @@ export function ModelBrowserView({ capabilities, jobKinds, onError, onJobCreated
     }
     setOfficialLoading(true);
     try {
-      const info = await modelsApi.hubModelInfo(
-        source.provider,
-        source.repo_id,
-        source.revision || undefined,
-      );
-      if (request === officialRequest.current) setOfficialSourceInfo(info);
-    } catch (cause) {
+      const info = await repositoryCache.read(source);
       if (request === officialRequest.current) {
-        if (automatic) setAutomaticSource(null); else setOfficialSource(null);
-        onError(cause instanceof Error ? cause.message : String(cause));
+        setOfficialSourceInfo(info);
+        setSourceInfoKey(key);
+      }
+    } catch (cause) {
+      if (request === officialRequest.current && !controller.signal.aborted) {
+        if (automatic) setAutomaticSource(null);
+        setRepositoryError(cause instanceof Error ? cause.message : String(cause));
       }
     } finally {
       if (request === officialRequest.current) setOfficialLoading(false);
@@ -502,6 +546,7 @@ export function ModelBrowserView({ capabilities, jobKinds, onError, onJobCreated
         <div className="model-browser-tabs" role="tablist">
           <button aria-selected={tab === "official"} onClick={() => onTabChange("official")} role="tab" type="button">{tr("推荐模型", "Recommended models")}</button>
           <button aria-selected={tab === "community"} onClick={() => onTabChange("community")} role="tab" type="button">{tr("模型浏览器", "Model browser")}</button>
+          {optimizationDownloads && <button aria-selected={tab === 'optimizations'} onClick={() => onTabChange('optimizations')} role="tab" type="button">{tr('优化包', 'Optimization packages')}</button>}
           <button aria-selected={tab === "downloads"} onClick={() => onTabChange("downloads")} role="tab" type="button">{tr("下载队列", "Download queue")}</button>
         </div>
       </header>
@@ -512,54 +557,47 @@ export function ModelBrowserView({ capabilities, jobKinds, onError, onJobCreated
         <>
           <div className="detected-configuration">
             <div><span>{tr("检测到的配置", "Detected configuration")}</span><div className="detected-hardware-summary"><strong>{system ? hardwareSummary(system, tr) : tr("正在检测", "Detecting")}</strong>{system && <BackendBadge backend={system.backend} />}</div></div>
-            <div><span>{tr("推理预算", "Runtime budget")}</span><MemoryBudget system={system || undefined} tr={tr} /></div>
+            <div><span>{tr("硬件容量", "Hardware capacity")}</span><MemoryBudget system={system || undefined} tr={tr} /></div>
             <button title={manualMetadataActions ? tr('刷新推荐目录会联网读取模型站点元数据，不会下载权重。', 'Refreshing the recommended catalog contacts model hubs for metadata, not weight downloads.') : undefined} disabled={catalogLoading || official?.refreshing} onClick={() => void loadOfficial(true)} type="button">{catalogLoading || official?.refreshing ? tr("刷新中", "Refreshing") : tr("刷新目录", "Refresh")}</button>
           </div>
           <div className="model-browser-layout">
-            <div className="official-model-grid">
-              {official?.data.map((item) => (
-                <button className={selectedOfficial?.id === item.id ? "official-model-card selected" : "official-model-card"} key={item.id} onClick={() => chooseOfficial(item)} type="button">
-                  <div className="official-model-card-title"><span>{item.name.slice(0, 1).toUpperCase()}</span><div><strong>{item.name}</strong><small>{item.family}</small></div><ModelVendorMark name={item.name} architecture={item.architecture} size={28} /></div>
-                  <p>{tr(item.description_zh, item.description)}</p>
-                  <div className="model-chip-row">{item.precision_options.map((value) => <span key={value}>{value}</span>)}</div>
-                </button>
-              ))}
-              {!official && <div className="model-browser-empty" role={catalogError ? 'alert' : 'status'}>{catalogLoading ? tr("正在读取官方目录…", "Loading the official catalog…") : catalogError || tr("点击刷新目录读取推荐模型。", "Click Refresh to read recommended models.")}</div>}
-              {official && official.data.length === 0 && <div className="model-browser-empty" role="status">{official.refreshing ? tr('目录仍在刷新，请稍候。', 'The catalog is still refreshing.') : modelsApi.localOfficialHubModels ? tr('本地尚无缓存的推荐模型。点击刷新目录可联网获取元数据，不会下载权重。', 'No recommended models are cached locally. Click Refresh to fetch metadata online; no weights are downloaded.') : tr('当前目录没有推荐模型。', 'No recommended models are available in the current catalog.')}</div>}
-            </div>
+            {catalogError && <p className="recommended-catalog-error" role="alert">{catalogError}</p>}
+            <RecommendedModelsView models={catalogModels} selected={selectedOfficial?.id} onSelect={chooseOfficial} tr={tr} />
             {selectedOfficial && selectedSource && (
               <aside className="model-detail-panel">
-                <div className="model-detail-heading"><div><small>{selectedOfficial.family}</small><h3>{selectedOfficial.name}</h3></div><div className="model-identity-trailing"><ModelVendorMark name={selectedOfficial.name} architecture={selectedOfficial.architecture} size={30} /></div></div>
-                <p>{tr(selectedOfficial.description_zh, selectedOfficial.description)}</p>
-                <ConfigurationDetails status={officialConfiguration!} planned={officialCacheBytes > 0} tr={tr}
-                  rows={variantMemoryPressureRows(plannedOfficialVariants[0], official?.system, officialCacheBytes,
-                    (parameters?.routed_experts ?? 0) > 0 || selectedOfficial.capabilities.includes('MoE'))} />
+                <div className="model-detail-heading"><div><small>{repositoryLabel(selectedOfficial) === 'TQ' ? tr('官方 TQ', 'Official TQ') : `GGUF · ${repositoryLabel(selectedOfficial)}`}</small><h3>{selectedOfficial.name}</h3></div><div className="model-identity-trailing"><ModelVendorMark name={selectedOfficial.name} architecture={selectedOfficial.architecture} size={30} /></div></div>
+                {officialLoading && <p className="repository-loading" role="status">{tr('正在读取精度版本与文件大小…', 'Loading precisions and file sizes…')}</p>}
+                {repositoryError && <div className="repository-error" role="alert"><p>{repositoryError}</p><button type="button" onClick={() => void chooseOfficialSource(selectedSource)}>{tr('重试', 'Retry')}</button></div>}
+                {(selectedOfficial.description_zh || selectedOfficial.description) && <p>{tr(selectedOfficial.description_zh, selectedOfficial.description)}</p>}
+                <section className="recommended-model-info"><h4>{tr('模型信息', 'Model information')}</h4>
                 <dl className="model-metadata-grid">
-                  <div><dt>{tr("架构", "Architecture")}</dt><dd>{selectedOfficial.architecture}</dd></div>
-                  <div className="model-parameter-row"><dt>{tr("参数", "Parameters")}</dt><dd title={tr("主模型逻辑参数，含视觉模块；不含 MTP 辅助权重与量化元数据。", "Main-model logical parameters, including vision; excludes auxiliary MTP weights and quantization metadata.")}><ParameterValue parameters={parameters} label={selectedOfficial.parameter_label} tr={tr} /></dd></div>
+                  <div><dt>{tr("架构", "Architecture")}</dt><dd>{sourceInfoMatches ? officialSourceInfo!.architectures.join(', ') || '—' : selectedOfficial.architecture === 'unknown' ? '—' : selectedOfficial.architecture}</dd></div>
+                  <div className="model-parameter-row"><dt>{tr("参数", "Parameters")}</dt><dd><ParameterValue parameters={parameters} label={sourceInfoMatches && officialSourceInfo?.parameter_count ? formatParameters(officialSourceInfo.parameter_count) : selectedOfficial.parameter_label} tr={tr} /></dd></div>
                   <div><dt>{tr("激活参数", "Active parameters")}</dt><dd title={tr("主干每 token 的逻辑激活参数，不含词嵌入、输出词表、视觉编码器与 PLE 查表。", "Logical backbone parameters active per token; excludes vocabulary embeddings/output, vision encoder and PLE lookups.")}>{parameters?.active != null ? formatParameters(parameters.active) : selectedOfficial.active_parameter_label || "—"}</dd></div>
                   <div><dt>{tr("模态", "Modalities")}</dt><dd>{modalityLabels(selectedMetadata?.modalities?.length ? selectedMetadata.modalities : selectedOfficial.modalities, tr)}</dd></div>
                   <MtpSupport supported={mtpSupported} tr={tr} />
                   <div><dt>{tr("注意力类型", "Attention type")}</dt><dd>{attentionLabel(selectedMetadata?.attention_profile, tr)}</dd></div>
-                  <div><dt>{tr("下载", "Downloads")}</dt><dd>{formatCount(selectedOfficial.downloads)}</dd></div>
-                  <div><dt>{tr("收藏", "Likes")}</dt><dd>{formatCount(selectedOfficial.likes)}</dd></div>
-                  <div><dt>{tr("发布时间", "Published")}</dt><dd>{formatDate(selectedOfficial.published_at || selectedOfficial.updated_at)}</dd></div>
                 </dl>
+                </section>
                 <KvCachePlanner key={`kv:${officialPlanKey}`} profile={selectedMetadata?.cache_profile} appliedContext={officialContext} onApply={(context) => applyPlan(officialPlanKey, context)} tr={tr} />
+                <div className="model-download-source-row">
                 <label className="model-source-picker"><span>{tr("下载来源", "Download source")}</span><select onChange={(event) => {
                   if (event.target.value === 'auto') { setOfficialSource(null); return; }
                   const source = selectedOfficial.sources[Number(event.target.value)]; if (source) void chooseOfficialSource(source);
                 }} value={officialSource ? String(Math.max(0, selectedOfficial.sources.findIndex((item) => item.provider === selectedSource.provider && item.repo_id === selectedSource.repo_id))) : 'auto'}>
                   <option value="auto">{sourceProbing ? tr('自动 · 正在测速…', 'Auto · testing speed…') : `${tr('自动', 'Auto')} · ${selectedSource.provider === 'huggingface' ? 'Hugging Face' : 'ModelScope'}`}</option>
                   {selectedOfficial.sources.map((source, index) => <option disabled={!source.available} key={`${source.provider}:${source.repo_id}`} value={index}>{source.provider === "huggingface" ? "Hugging Face" : "ModelScope"}{source.available ? "" : ` · ${tr("离线", "unavailable")}`}</option>)}</select></label>
-                <div className="repository-line"><button onClick={() => void openStudioExternal(selectedSource.url).catch((cause) => onError(cause instanceof Error ? cause.message : String(cause)))} type="button">{selectedSource.repo_id}</button><span>{officialVariants.length} {tr("个精度版本", "variants")}</span></div>
-                <p className="model-weight-pressure-note">{tr('下方压力条与百分比表示常驻权重对当前剩余显存、内存或统一内存推理预算的压力，不是磁盘占用。', 'The bars and percentages below show resident-weight pressure on the currently available VRAM, RAM or unified-memory inference budget, not disk usage.')}<br />{tr('基于不同模型架构的推理特性，在非统一内存设备上，MoE 模型的推理预算统计内存 + 显存，Dense 模型的推理预算仅统计显存。', 'Because inference characteristics vary by architecture, on devices without unified memory, MoE inference budgets include RAM + VRAM, while Dense inference budgets include only VRAM.')}</p>
-                {manualMetadataActions && <div className="server-row-actions">
+                {manualMetadataActions && ((allowSourceProbe && selectedOfficial.sources.filter(source => source.available).length > 1) || officialVariants.some(variant => variant.files.some(isSharedEngram))) && <div className="server-row-actions">
                   {allowSourceProbe && selectedOfficial.sources.filter(source => source.available).length > 1 && <button type="button" disabled={sourceProbing || officialLoading} onClick={() => { setOfficialSource(null); setProbeApproval(sourceProbeKey); setProbeVersion(value => value + 1); }}>{tr('检测下载来源速度', 'Test download sources')}</button>}
                   {officialVariants.some(variant => variant.files.some(isSharedEngram)) && <button type="button" disabled={!directoryReady || officialReuse.checking} onClick={() => setReuseApproval(current => ({ key: officialReuseKey, version: current.version + 1 }))}>{tr('检查本地文件复用', 'Check local file reuse')}</button>}
                 </div>}
-                <VariantList disabled={officialLoading || sourceProbing || !selectedSource.available || !canDownload(selectedSource.provider) || downloading !== null} onDownload={(variant, origin) => void download({ provider: selectedSource.provider, repo_id: selectedSource.repo_id, revision: selectedSource.revision || selectedOfficial.revision }, variant, origin)} tr={tr} reuse={officialReuse} variants={plannedOfficialVariants} cacheBytes={officialCacheBytes} system={official?.system} moe={(parameters?.routed_experts ?? 0) > 0 || selectedOfficial.capabilities.includes('MoE')} />
-                {sourceInfoMatches && <RepositoryFiles key={`${selectedSource.provider}:${selectedSource.repo_id}:${officialSourceInfo!.revision}`}
+                </div>
+                <div className="repository-line"><button onClick={() => void openStudioExternal(selectedSource.url).catch((cause) => onError(cause instanceof Error ? cause.message : String(cause)))} type="button">{selectedSource.repo_id}</button><span>{officialVariants.length} {tr("个精度版本", "variants")}</span></div>
+                {(!officialLoading || officialVariants.length > 0) && (!repositoryError || officialVariants.length > 0) && <VariantList disabled={!selectedSource.available || !canDownload(selectedSource.provider) || downloading !== null} onDownload={(variant, origin) => void download({ provider: selectedSource.provider, repo_id: selectedSource.repo_id, revision: sourceInfoMatches ? officialSourceInfo!.revision : selectedSource.revision || selectedOfficial.revision }, variant, origin)} tr={tr} reuse={officialReuse} variants={plannedOfficialVariants} cacheBytes={officialCacheBytes} system={official?.system} moe={officialMoe} />}
+                {plannedOfficialVariants.some(variant => variant.resident_weight_bytes != null || variant.estimated_resident_weight_bytes != null || variant.configuration.required_memory_bytes != null) && <ConfigurationDetails status={officialConfiguration!} planned={officialCacheBytes > 0} tr={tr}
+                  rows={variantMemoryPressureRows(plannedOfficialVariants[0], official?.system, officialCacheBytes,
+                    officialMoe)} />}
+                {sourceInfoMatches && <RepositoryFiles key={`${selectedSource.provider}:${selectedSource.repo_id}:${officialSourceInfo!.revision}`} expanded
                   files={officialSourceInfo!.files} variants={officialSourceInfo!.variants} disabled={officialLoading || !canDownload(selectedSource.provider) || downloading !== null} tr={tr}
                   onDownload={(files, label, origin) => void download(officialSourceInfo!, {
                     id: label, label, format: 'unknown', files: files.map((file) => file.name),
@@ -569,8 +607,9 @@ export function ModelBrowserView({ capabilities, jobKinds, onError, onJobCreated
             )}
           </div>
         </>
-      ) : tab === 'community' ? (
-        <CommunityModelBrowserView services={services} autoSearch={autoSearch} allowRemoteImages={allowRemoteImages} model={communityModel} onSelect={setCommunityModel} tr={tr} backend={system?.backend}
+      ) : tab === 'optimizations' ? optimizationDownloads : tab === 'downloads' ? downloadQueue : null}
+      {initialLocalStateReady && <div hidden={tab !== 'community'}>
+        <CommunityModelBrowserView services={services} repositoryCache={repositoryCache} autoSearch={autoSearch} allowRemoteImages={allowRemoteImages} model={communityModel} onSelect={setCommunityModel} tr={tr} backend={system?.backend}
           searchAvailable={capabilities?.hubSearch} readmeAvailable={capabilities?.hubReadme}
           variants={communityModel ? withCacheMemory(communityModel.variants, communityCacheBytes) : []}
           details={communityModel && <>
@@ -600,7 +639,7 @@ export function ModelBrowserView({ capabilities, jobKinds, onError, onJobCreated
                   }, origin)} />
           }
         />
-      ) : downloadQueue}
+      </div>}
     </section>
   );
 }

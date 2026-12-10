@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { terminalStates } from './model-api.js';
 import { Dialog, Switch } from './shared-primitives.jsx';
 import { ModelMonogram } from '../../../TyloInferStudio/src/app/display.tsx';
+import { ModelLoadProgressView } from '../../../TyloInferStudio/src/features/models/ModelLoadProgressView.tsx';
 import { flashNextDraft } from '../../../TyloInferStudio/src/features/models/DFlash2Controls.tsx';
 import { LoadedModelSettings } from './loaded-model-settings.jsx';
 import { ModelLoadDialog } from './model-load-dialog.jsx';
@@ -12,6 +13,7 @@ export function OperationPanel({ state, actions, t }) {
   const operation = state.operation;
   const error = state.writeError ?? state.operationError ?? operation?.error;
   const previous = useRef(error);
+  const tr = (zh, en) => t('languageCode') === 'zh' ? zh : en;
   return <>
     {state.writePending && <p role="status">{t('submitting')}</p>}
     {error && error !== previous.current && <CoreError error={error} floating />}
@@ -20,12 +22,10 @@ export function OperationPanel({ state, actions, t }) {
       <button type="button" disabled={!state.uncertainty.reviewed || state.loading} onClick={actions.acknowledge}>{t('acknowledgeUnknown')}</button>
     </div>}
     {operation && <section className="tylo-model-operation" aria-label={t('operation')}>
-      <h2>{t(operation.kind === 'model.unload' ? 'unload' : 'load')}{state.operationLabel ? ` · ${state.operationLabel}` : ''}</h2>
-      <p role="status">{t(operation.status)}</p>
+      <div className="tylo-model-operation-heading"><strong>{t(operation.kind === 'model.unload' ? 'unload' : 'load')}{state.operationLabel ? ` · ${state.operationLabel}` : ''}</strong>
+        {terminalStates.has(operation.status) && <span role="status">{t(operation.status)}</span>}</div>
       {operation.cancel_requested && operation.status !== 'cancelling' && !terminalStates.has(operation.status) && <p>{t('cancelPending')}</p>}
-      {!terminalStates.has(operation.status) && <progress aria-label={t('operationProgress')} max={1}
-        value={Number.isFinite(operation.progress) && (operation.kind !== 'model.load' || operation.progress > 0.02)
-          ? Math.max(0, Math.min(1, operation.progress)) : undefined} />}
+      {!terminalStates.has(operation.status) && <ModelLoadProgressView job={operation} label={t('operationProgress')} tr={tr} />}
       {['queued', 'running'].includes(operation.status) && <button type="button" disabled={state.writePending || state.cancelIssued || operation.cancel_requested || Boolean(state.uncertainty)} onClick={() => void actions.cancel()}>{t('cancelOperation')}</button>}
       {state.operationError && !terminalStates.has(operation.status) && <button type="button" disabled={state.writePending} onClick={() => void actions.poll()}>{t('refresh')}</button>}
     </section>}

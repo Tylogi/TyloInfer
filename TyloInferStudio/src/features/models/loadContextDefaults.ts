@@ -18,7 +18,7 @@ export interface LoadContextDefaults {
 export const DEFAULT_LOAD_CONTEXT: LoadContextDefaults = {
   context_size: null, automatic: true, jev_weights: 'stream', ssd_kv: false,
   ram_preallocated: true, vram_preallocated: true,
-  kv_quantization: { enabled: false, bits: 4, algorithm: 'turboquant' },
+  kv_quantization: { enabled: true, bits: 8, algorithm: 'turboquant' },
 };
 
 function key(model?: string) {
@@ -35,7 +35,7 @@ export function readLoadContext(model?: string): LoadContextDefaults {
     for (const field of ['automatic', 'ssd_kv', 'ram_preallocated', 'vram_preallocated'] as const)
       if (typeof value[field] === 'boolean') result[field] = value[field];
     if (typeof value.kv_quantization?.enabled === 'boolean' && [2, 2.5, 3, 3.5, 4, 6, 8].includes(value.kv_quantization.bits))
-      result.kv_quantization = { enabled: value.kv_quantization.enabled, bits: value.kv_quantization.bits, algorithm: 'turboquant' };
+      result.kv_quantization = { enabled: true, bits: value.kv_quantization.enabled ? value.kv_quantization.bits : 8, algorithm: 'turboquant' };
     if (value.jev_weights === 'stream' || value.jev_weights === 'vram') result.jev_weights = value.jev_weights;
     if (Number.isInteger(value.continuous_batching) && value.continuous_batching >= 0 && value.continuous_batching <= 2147483647)
       result.continuous_batching = value.continuous_batching;

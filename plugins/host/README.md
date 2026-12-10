@@ -2,7 +2,7 @@
 
 This local development bundle composes the unmodified official DSH provider
 adapter with a TyloInfer route and a protocol-status plugin. It targets the
-verified DSH `0.2.2-rc.2` composition; it is not a Core fork or a completed
+verified DSH `0.2.2-rc.5` composition; it is not a Core fork or a completed
 redistributable release.
 
 The default provider starts with an empty model list and connects to the local

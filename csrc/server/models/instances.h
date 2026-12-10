@@ -27,11 +27,12 @@ struct InstanceInfo {
     LoadPolicy policy;
     std::int32_t default_max_tokens = 0;
     std::string dflash2_draft;
+    std::string format;
 };
 
 class EngineInstance : public std::enable_shared_from_this<EngineInstance> {
 public:
-    const std::string id, model, artifact_id, backend;
+    const std::string id, model, artifact_id, backend, format;
     EngineInstance(const ModelCatalog::Artifact& artifact, std::string backend, std::unique_ptr<engine::Engine> engine);
     InstanceInfo snapshot() const;
     const MfqSamplingParams& sampling() const { return sampling_; }
@@ -60,6 +61,7 @@ struct LoadControl {
     enum class Phase { resolving, loading, initializing };
     const std::atomic<bool>* cancelled = nullptr;
     std::function<void(Phase)> progress;
+    weights::LoadProgress layers;
     // Native construction is synchronous; cancellation there is observed on return.
     void checkpoint(Phase phase) const;
 };
@@ -80,12 +82,16 @@ public:
         std::optional<std::optional<std::chrono::seconds>> idle_ttl, std::optional<bool> dflash2_enabled = {});
     // Runs a cache/session command on one instance or every loaded instance; returns released units.
     std::size_t cache_control(const std::optional<std::string>& instance_id, const engine::SessionCommand& command);
+    nlohmann::json configure_memory(const nlohmann::json& body);
     // Reclaims on-disk prefix blocks after all loaded instances pass a quiescence barrier.
     cache::PrefixReclaim reclaim_prefix_cache(const std::filesystem::path& directory,
         const std::optional<std::string>& space = {});
     // Re-aims one instance (or every loaded instance) at a context size; the returned snapshots carry the actual size.
     std::vector<InstanceInfo> reload(const std::optional<std::string>& instance_id, std::int64_t context);
     const std::string& backend() const { return factory_.backend; }
+    std::vector<EngineFactory::DeviceMemory> device_memory() const {
+        return factory_.device_memory ? factory_.device_memory() : std::vector<EngineFactory::DeviceMemory>{};
+    }
     std::vector<InstanceInfo> list() const;
     /** True when a loaded, unloading, or in-flight load selects this artifact or model name. */
     bool busy_for(const std::string& artifact_id, const std::string& name) const;
@@ -108,6 +114,7 @@ private:
     std::shared_ptr<EngineInstance> create(const ModelCatalog::Artifact& artifact, LoadOptions options,
         const LoadControl& control, LoadPolicy policy);
     Aliases read_aliases();
+    void apply_prefix_policy(const std::shared_ptr<EngineInstance>& instance);
     ModelCatalog& catalog_;
     Storage& storage_;
     EngineFactory factory_;

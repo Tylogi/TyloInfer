@@ -12,6 +12,8 @@ import { ModelBrowser, type DownloadOrigin, type ModelBrowserTab } from './Model
 import { DownloadQueue, downloadProgress, isActiveDownload, isModelDownload } from './DownloadQueue';
 import { DownloadDirectoryControl } from './DownloadDirectoryControl';
 import { serverCapabilities } from '../../app/serverCapabilities';
+import { useSearchParams } from 'react-router';
+import { OptimizationPackages } from '../connections/OptimizationPackages';
 
 /** Keep repository downloads available while disabling native catalog and search resources. */
 export function ModelHubPage() {
@@ -23,7 +25,11 @@ export function ModelHubPage() {
   const downloads = jobs.filter(isModelDownload);
   const active = downloads.filter(isActiveDownload);
   const progress = active.length ? active.reduce((sum, job) => sum + downloadProgress(job), 0) / active.length : 0;
-  const [tab, setTab] = useState<ModelBrowserTab>(() => capabilities.officialCatalog ? 'official' : 'community');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const requestedTab = searchParams.get('tab');
+  const tab: ModelBrowserTab = requestedTab === 'community' || requestedTab === 'downloads' || requestedTab === 'optimizations'
+    ? requestedTab : capabilities.officialCatalog ? 'official' : 'community';
+  const setTab = (next: ModelBrowserTab) => setSearchParams(previous => { previous.set('tab', next); return previous; }, { replace: true });
   const [downloadDirectory, setDownloadDirectory] = useState<string | undefined>();
   const circle = useRef<HTMLButtonElement>(null);
   const page = useRef<HTMLDivElement>(null);
@@ -56,6 +62,7 @@ export function ModelHubPage() {
         tab={tab}
         onTabChange={setTab}
         downloadQueue={<DownloadQueue jobs={downloads} onJobCreated={trackDownload} />}
+        optimizationDownloads={<OptimizationPackages mode="download" />}
         downloadDirectory={downloadDirectory}
         downloadDirectoryControl={<DownloadDirectoryControl onDirectoryChange={setDownloadDirectory} />}
         tr={tr}

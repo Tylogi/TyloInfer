@@ -14,7 +14,7 @@
 .tylo-page-toolbar { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; margin: 16px 0; }
 .tylo-page-section label:not(.tylo-model-check) { display: grid; gap: 8px; max-width: 100%; margin: 12px 0; font-size: 12px; }
 .tylo-studio-inference .tylo-page-check { display: flex !important; align-items: center; gap: 10px; }
-.tylo-studio-inference :is(input:not([type='checkbox']), select) { box-sizing: border-box; width: 100%; min-width: 0; max-width: 100%; min-height: 36px; padding: 8px 10px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 7px; color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-base); font: inherit; font-size: 12px; }
+.tylo-studio-inference :where(input:not([type='checkbox']):not([type='radio']), select) { box-sizing: border-box; width: 100%; min-width: 0; max-width: 100%; min-height: 36px; padding: 8px 10px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 7px; color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-base); font: inherit; font-size: 12px; }
 .tylo-studio-inference input[type='checkbox'] { accent-color: var(--dsw-alias-brand-primary); }
 .tylo-page-table { max-width: 100%; overflow: auto; overscroll-behavior-inline: contain; }
 .tylo-page-table table { width: 100%; border-collapse: collapse; text-align: left; font-size: 12px; }

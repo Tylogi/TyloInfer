@@ -186,6 +186,22 @@ int dense_reuse_k_warps(std::int64_t rows,std::int64_t columns,std::uint64_t gro
     }
 }
 
+// Streaming Q6 rows favor more independent readers. Cache-resident matrices
+// retain two-row activation reuse; the FP32 reduction tree is identical.
+bool exceeds_l2(std::int64_t rows,std::uint64_t stride) {
+    int device=0;
+    const auto check=[](cudaError_t status) {
+        if(status!=cudaSuccess)throw std::runtime_error(cudaGetErrorString(status));
+    };
+    check(cudaGetDevice(&device));
+    static thread_local int cached_device=-1,bytes=0;
+    if(cached_device!=device) {
+        check(cudaDeviceGetAttribute(&bytes,cudaDevAttrL2CacheSize,device));
+        cached_device=device;
+    }
+    return bytes>0 && stride>0 && std::uint64_t(rows)>std::uint64_t(bytes)/stride;
+}
+
 // A one-warp row leaves only ceil(N/4) CTAs. Cooperating on K gives
 // each output its own CTA when that grid cannot fill the actual resident
 // capacity. Large matrices keep the lower-overhead four-output layout.
@@ -570,7 +586,7 @@ void matvec_group(const DenseProjection* projections,std::size_t count,std::int6
                 packet,static_cast<const block_q8_1*>(native_input));
             if(dispatch_trace::enabled())dispatch_trace::record(stream,"gguf_hc_down_prefetched",
                 reinterpret_cast<const void*>(project_dense_hc_q8_prefetched),
-                "M=1 columns=8192 rows=256+4 warps=4 prefetch_fragments=2");
+                "M=1 columns=8192 rows=256+4 warps=4 prefetch_fragments=8");
             checked_launch();packet={};blocks=0;return;
         }
         const bool single=tokens==1 && std::none_of(packet.entries,packet.entries+packet.count,
@@ -935,10 +951,13 @@ void matvec_q8_typed(ggml_type type, const void* packed, std::uint64_t stride,
 #define TYLOINFER_GGUF_Q8(name) case GGML_TYPE_##name: \
         if(tokens==1 && rows<=INT_MAX && columns<=INT_MAX && dense_m1_row_reuse<GGML_TYPE_##name>) { \
             const int k_warps=dense_reuse_k_warps<GGML_TYPE_##name>(rows,columns); \
-            const auto function=k_warps==3?project_dense_reused_q8<GGML_TYPE_##name,2,3,3>:k_warps==4?project_dense_reused_q8<GGML_TYPE_##name,2,4>:project_dense_reused_q8<GGML_TYPE_##name,2>; \
-            const int outputs=k_warps>1?2:8; \
+            auto function=k_warps==3?project_dense_reused_q8<GGML_TYPE_##name,2,3,3>:k_warps==4?project_dense_reused_q8<GGML_TYPE_##name,2,4>:project_dense_reused_q8<GGML_TYPE_##name,2>; \
+            int outputs=k_warps>1?2:8; \
+            if constexpr(GGML_TYPE_##name==GGML_TYPE_Q6_K)if(k_warps==1 && exceeds_l2(rows,stride)) { \
+                function=project_dense_reused_q8<GGML_TYPE_Q6_K,1>;outputs=4; \
+            } \
             function<<<unsigned((rows+outputs-1)/outputs),dim3(32,k_warps==3?3:4),0,stream>>>(static_cast<const std::uint8_t*>(packed),stride,int(rows),int(columns),static_cast<const block_q8_1*>(input),output,std::is_same_v<Output,half>); \
-            if(tyloi::cuda::dispatch_trace::enabled())tyloi::cuda::dispatch_trace::record(stream,"gguf_dense_reused",reinterpret_cast<const void*>(function),"format="+std::to_string(GGML_TYPE_##name)+" M=1 k_warps="+std::to_string(k_warps)); \
+            if(tyloi::cuda::dispatch_trace::enabled())tyloi::cuda::dispatch_trace::record(stream,"gguf_dense_reused",reinterpret_cast<const void*>(function),"format="+std::to_string(GGML_TYPE_##name)+" M=1 k_warps="+std::to_string(k_warps)+" output_rows="+std::to_string(outputs)); \
         } \
         else if(try_dense_cooperative<GGML_TYPE_##name,Output>(packed,stride,rows,columns,input,tokens,output,stream)) {} \
         else if(shared_rows) { \

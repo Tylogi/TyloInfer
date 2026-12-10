@@ -458,6 +458,9 @@ if(BUILD_TESTING)
         add_test(NAME tyloinfer-model-moe-hc-test COMMAND tyloinfer-model-optimization-test --present)
         set_tests_properties(tyloinfer-model-moe-hc-test PROPERTIES SKIP_RETURN_CODE 77
             ENVIRONMENT "TYLOINFER_PLUGIN_DIR=${CMAKE_BINARY_DIR}/plugins;TYLOINFER_TEST_MOE_HC_ONLY=1")
+        add_test(NAME tyloinfer-model-router-test COMMAND tyloinfer-model-optimization-test --present)
+        set_tests_properties(tyloinfer-model-router-test PROPERTIES SKIP_RETURN_CODE 77
+            ENVIRONMENT "TYLOINFER_PLUGIN_DIR=${CMAKE_BINARY_DIR}/plugins;TYLOINFER_TEST_ROUTER_ONLY=1")
     endif()
 
 
@@ -592,6 +595,16 @@ if(BUILD_TESTING)
         CUDA_ARCHITECTURES "${TYLOINFER_CUDA_ARCHITECTURES}"
         CUDA_RUNTIME_LIBRARY Shared)
     add_test(NAME mfq-cuda-warp-multi-sum-test COMMAND mfq-cuda-warp-multi-sum-test)
+    add_executable(tyloinfer-cuda-q8-quantize-test ${TYLOINFER_CUDA_ROOT}/tests/q8_quantize_test.cu)
+    target_include_directories(tyloinfer-cuda-q8-quantize-test PRIVATE ${PROJECT_SOURCE_DIR})
+    target_link_libraries(tyloinfer-cuda-q8-quantize-test PRIVATE CUDA::cudart mfq-ggml-internal-headers)
+    set_target_properties(tyloinfer-cuda-q8-quantize-test PROPERTIES
+        CUDA_ARCHITECTURES "${TYLOINFER_CUDA_ARCHITECTURES}"
+        CUDA_STANDARD 20
+        CUDA_STANDARD_REQUIRED ON
+        CUDA_RUNTIME_LIBRARY Shared)
+    add_test(NAME tyloinfer-cuda-q8-quantize-test COMMAND tyloinfer-cuda-q8-quantize-test)
+    set_tests_properties(tyloinfer-cuda-q8-quantize-test PROPERTIES SKIP_RETURN_CODE 77)
     add_executable(mfq-gdn-decode-window-test ${TYLOINFER_CUDA_ROOT}/tests/gdn_decode_window_test.cpp)
     mfq_configure_cuda_engine_target(mfq-gdn-decode-window-test)
     target_compile_definitions(mfq-gdn-decode-window-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
@@ -958,6 +971,8 @@ if(BUILD_TESTING)
     add_test(NAME tyloinfer-cuda-gguf-m1-residual COMMAND tyloinfer-cuda-gguf-quant-test --m1-residual-check)
     set_tests_properties(tyloinfer-cuda-gguf-iq-codebooks tyloinfer-cuda-gguf-m1-residual PROPERTIES SKIP_RETURN_CODE 77)
     add_test(NAME tyloinfer-cuda-gguf-runtime-test COMMAND tyloinfer-cuda-gguf-runtime-test)
+    add_test(NAME tyloinfer-cuda-gguf-streamed-q6-test COMMAND tyloinfer-cuda-gguf-runtime-test --streamed-q6-check)
+    set_tests_properties(tyloinfer-cuda-gguf-streamed-q6-test PROPERTIES SKIP_RETURN_CODE 77)
     add_test(NAME tyloinfer-shared-f32-stream-test COMMAND tyloinfer-cuda-gguf-runtime-test --shared-f32-stream-check)
     set_tests_properties(tyloinfer-shared-f32-stream-test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
     add_test(NAME tyloinfer-cuda-gguf-gr-prepare-test COMMAND tyloinfer-cuda-gguf-small-window-fusion-test --residual-pre-check)

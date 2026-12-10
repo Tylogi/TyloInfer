@@ -69,7 +69,7 @@ export function useChatInference(mode: SessionMode) {
     .join(',');
   const sampling: SamplingParams = useMemo(
     () => ({
-      max_tokens: effectiveSettings.maxTokens,
+      ...(!native || !settings.inheritModelDefaults ? { max_tokens: effectiveSettings.maxTokens } : {}),
       temperature: effectiveSettings.temperature,
       top_k: effectiveSettings.topK,
       top_p: effectiveSettings.topP,
@@ -82,7 +82,7 @@ export function useChatInference(mode: SessionMode) {
       enable_mtp: mtpSupported && mtpAvailable && effectiveSettings.enableMtp,
       reasoning_effort: effectiveSettings.reasoningEffort || null,
     }),
-    [effectiveSettings, thinkingSupported, mtpSupported, mtpAvailable],
+    [effectiveSettings, thinkingSupported, mtpSupported, mtpAvailable, native, settings.inheritModelDefaults],
   );
   /** Apply an explicit chat preference and stop inheriting model sampling defaults. */
   const updateGlobalInference = useCallback(

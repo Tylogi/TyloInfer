@@ -313,6 +313,7 @@ void load(Model& model, const tyloi::weights::Loader& weights, LayerPlacementCon
     const auto& c = model.config;
     model.layers.reserve(static_cast<size_t>(c.num_hidden_layers));
     for (int index = 0; index < c.num_hidden_layers; ++index) {
+        const auto progress = weights.track_layer(index, c.num_hidden_layers);
         const int device = placement.device_for_layer(index);
         const auto& type = model.metadata.layer_types.at(static_cast<size_t>(index));
         std::cerr << "loading layer " << index << ' ' << type << " CUDA" << std::endl;

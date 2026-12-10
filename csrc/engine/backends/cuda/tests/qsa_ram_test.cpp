@@ -652,13 +652,15 @@ void shared_cache_owners(int& cases) {
     ++cases;
 }
 
-void fixed_cache_graph(int count,int sets,int& cases) {
+void fixed_cache_graph(int count,int sets,int& cases,bool appended=false) {
     constexpr int capacity=2048,owners=3;
     constexpr std::size_t stride=256;
     const int slots_count=sets*tq::ram_cache_ways;
     Pinned payload(owners*capacity*stride);
     for(std::size_t i=0;i<owners*capacity*stride;++i)payload.host[i]=std::uint8_t(i*13+i/257);
     Device<tq::RamBlockView> sources(capacity);
+    Device<tq::TqBlockView> live(capacity);
+    Device<std::int64_t> position(1);
     Device<tq::SelectedBlock> selected(count);
     Device<tq::TqBlockView> output(count);
     Device<tq::RamCacheSlot> slots(slots_count);
@@ -672,10 +674,13 @@ void fixed_cache_graph(int count,int sets,int& cases) {
     Graph graph;check(cudaError_t(tq::tq_reset_ram_stage_cache(layout,graph.stream)));
     descriptor.put({{}});
     selected.put(std::vector<tq::SelectedBlock>(count));
+    live.put(std::vector<tq::TqBlockView>(capacity,{payload.mapped,payload.mapped+128,0,254}));
+    position.put({0});
     // The stable graph binds its owner's directory; owner IDs still change to
     // exercise stale hints left by eviction, rollback and lazy cache activation.
     auto stage=[&]{check(cudaError_t(tq::tq_stage_ram_selected_fixed(sources.p,capacity,selected.p,count,
-        output.p,arena.p+16,count*stride,stride,descriptor.p,directory.p,copied.p,hits.p,graph.stream)));};
+        output.p,arena.p+16,count*stride,stride,descriptor.p,directory.p,copied.p,hits.p,graph.stream,
+        appended?tq::RamStageAppend{live.p,position.p,0,5,96,64}:tq::RamStageAppend{})));};
     stage();check(cudaStreamSynchronize(graph.stream));
     check(cudaStreamBeginCapture(graph.stream,cudaStreamCaptureModeThreadLocal));stage();
     check(cudaStreamEndCapture(graph.stream,&graph.graph));check(cudaGraphInstantiate(&graph.exec,graph.graph,0));
@@ -702,6 +707,21 @@ void fixed_cache_graph(int count,int sets,int& cases) {
                 for(std::size_t j=0;j<stride;++j)payload.host[base+j]=std::uint8_t(replay*17+j*3);
             }
         }
+        const auto original=records;
+        if(appended) {
+            const int first=std::min(capacity-3,ids.back().id),start=first*4+(replay&3);
+            position.put({start});
+            for(int id=first;id<(start+8)/4;++id) {
+                const auto base=(owner*capacity+id)*stride;
+                records[id]={{payload.mapped+base,payload.mapped+base+128,
+                    unsigned(replay&1?254:0),unsigned(replay&1?0:254)},
+                    unsigned(replay&1?64:96),unsigned(replay&1?96:64),tq::ram_uncached_generation};
+            }
+            std::vector<tq::TqBlockView> images(capacity);
+            for(int id=0;id<capacity;++id)images[id]=records[id].image;
+            live.put(images);
+        }
+        const auto expected=records;
         std::vector<tq::RamCacheSlot> before(slots_count);
         std::vector<int> hints(capacity);
         check(cudaStreamSynchronize(graph.stream));
@@ -716,7 +736,7 @@ void fixed_cache_graph(int count,int sets,int& cases) {
             else if(r.generation!=tq::ram_uncached_generation || (reinterpret_cast<std::uintptr_t>(r.image.key)&15u))
                 expected_copied+=r.key_bytes+r.value_bytes;
         }
-        sources.put(records);selected.put(ids);
+        sources.put(appended?original:records);selected.put(ids);
         check(cudaMemsetAsync(arena.p,0x5a,count*stride+32,graph.stream));
         check(cudaGraphLaunch(graph.exec,graph.stream));check(cudaStreamSynchronize(graph.stream));
         std::uint64_t moved,found;check(cudaMemcpy(&moved,copied.p,8,cudaMemcpyDeviceToHost));check(cudaMemcpy(&found,hits.p,8,cudaMemcpyDeviceToHost));
@@ -727,11 +747,12 @@ void fixed_cache_graph(int count,int sets,int& cases) {
         for(int i=0;i<count;++i) {
             const auto item=ids[i];const auto view=actual[i];
             if(item.id<0 || item.id>=capacity || !item.token_mask) {if(view.key || view.value)throw std::runtime_error("Fixed cache invalid mask");continue;}
-            const auto& r=records[item.id];const auto base=(owner*capacity+item.id)*stride;
+            const auto& r=expected[item.id];
             std::vector<std::uint8_t> k(r.key_bytes),v(r.value_bytes);
             check(cudaMemcpy(k.data(),view.key,k.size(),cudaMemcpyDeviceToHost));check(cudaMemcpy(v.data(),view.value,v.size(),cudaMemcpyDeviceToHost));
             if(view.key_bits!=r.image.key_bits || view.value_bits!=r.image.value_bits ||
-                memcmp(k.data(),payload.host+base+((i==count-1 && !(replay&1))?0:1),k.size()) || memcmp(v.data(),payload.host+base+133,v.size()))
+                memcmp(k.data(),payload.host+(r.image.key-payload.mapped),k.size()) ||
+                memcmp(v.data(),payload.host+(r.image.value-payload.mapped),v.size()))
                 throw std::runtime_error("Fixed cache image mismatch: count="+std::to_string(count)+" sets="+std::to_string(sets)+" replay="+std::to_string(replay)+" selection="+std::to_string(i));
         }
         ++cases;
@@ -747,6 +768,7 @@ int main()try {
     if(std::getenv("TYLOINFER_TEST_RAM_FIXED_ONLY")) {
         // Include exact thread boundaries and a partial final clock-scan tile.
         for(int count:{32,33,512,513,1024})for(int sets:{1,65,128})fixed_cache_graph(count,sets,cases);
+        for(int count:{33,513})for(int sets:{1,65})fixed_cache_graph(count,sets,cases,true);
         std::printf("Fixed QSA RAM graph byte parity PASS cases=%d\n",cases);return 0;
     }
     for(int capacity:{64,65536})for(int count:{1,33,513})for(int queries:{1,2,3,4,5,6,7,8})
@@ -764,6 +786,7 @@ int main()try {
     shared_cache_owners(cases);
     // Include exact thread boundaries and a partial final clock-scan tile.
     for(int count:{32,33,512,513,1024})for(int sets:{1,65,128})fixed_cache_graph(count,sets,cases);
+    for(int count:{33,513})for(int sets:{1,65})fixed_cache_graph(count,sets,cases,true);
     std::printf("QSA RAM union/LRU byte parity, bounds, duplicates, masks, generations and graph replay PASS cases=%d\n",cases);
     return 0;
 }catch(const std::exception& e){std::fprintf(stderr,"%s\n",e.what());return 1;}

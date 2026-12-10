@@ -1,5 +1,6 @@
 #include "hub.h"
 #include "fetch.h"
+#include "metadata.h"
 #include "engine/io/path.h"
 #include "instance.h"
 #include "storage/files.h"
@@ -12,6 +13,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <future>
 #include <limits>
 #include <regex>
 #include <set>
@@ -150,11 +152,28 @@ Hub::Repo Hub::info(Source request, const Control& control, bool direct) const {
         Repo result{request, endpoint.url + (request.provider == Provider::ms ? "/models/" : "/") + repo, {}};
         Json files;
         if (request.provider == Provider::hf) {
+            hub::repository_metadata(result.metadata, document, false);
             result.source.revision = document.at("sha").get<std::string>();
             if ((result.source.revision.size() != 40 && result.source.revision.size() != 64) ||
                 result.source.revision.find_first_not_of("0123456789abcdef") != std::string::npos) throw std::runtime_error("invalid commit");
             source(result.source);
             files = document.at("siblings");
+            for (const auto* key : {"downloads", "likes", "tags", "gated"})
+                if (document.contains(key)) result.metadata[key] = document.at(key);
+            for (const auto& [target, key] : {std::pair{"published_at", "createdAt"}, std::pair{"updated_at", "lastModified"}})
+                if (document.contains(key)) result.metadata[target] = document.at(key);
+            if (const auto config = document.find("config"); config != document.end() && config->is_object() &&
+                    config->contains("architectures") && config->at("architectures").is_array())
+                result.metadata["architectures"] = config->at("architectures");
+            if (const auto gguf = document.find("gguf"); gguf != document.end() && gguf->is_object()) {
+                if (gguf->contains("architecture") && gguf->at("architecture").is_string())
+                    result.metadata["architectures"] = Json::array({gguf->at("architecture")});
+                if (gguf->contains("total") && gguf->at("total").is_number()) result.metadata["parameter_count"] = gguf->at("total");
+            }
+            const auto pipeline = document.contains("pipeline_tag") && document.at("pipeline_tag").is_string()
+                ? document.at("pipeline_tag").get<std::string>() : std::string();
+            if (pipeline == "text-generation") result.metadata["modalities"] = Json::array({"text"});
+            else if (pipeline == "image-text-to-text") result.metadata["modalities"] = Json::array({"text", "image"});
         } else {
             if (document.value("Code", 200) != 200 || !document.value("Success", document.value("success", true)))
                 throw Error(Error::network, "hub_metadata_failed", "repository rejected the file listing");
@@ -195,11 +214,58 @@ Hub::Repo Hub::info(Source request, const Control& control, bool direct) const {
     catch (const Error&) { throw; }
     catch (const std::runtime_error&) { throw Error(Error::integrity, "invalid_hub_metadata", "repository returned invalid file metadata"); }
 }
+Hub::Repo Hub::cached_info(Source request, bool refresh) {
+    source(request);
+    const auto identity = std::string(request.provider == Provider::hf ? "hf:" : "ms:") + request.repo + ":" + request.revision;
+    {
+        std::lock_guard lock(repository_mutex_);
+        const auto found = repository_cache_.find(identity);
+        if (!refresh && found != repository_cache_.end() && found->second.expires > std::chrono::steady_clock::now()) return found->second.repo;
+    }
+    const auto endpoint = remote(request.provider);
+    auto details = std::async(std::launch::async, [&] {
+        if (request.provider != Provider::ms) return Json::object();
+        try { return Json::parse(hub::get({endpoint, network_.ca, false}, "/api/v1/models/" + hub::escape(request.repo, true), {})); }
+        catch (const std::exception&) { return Json::object(); }
+    });
+    auto result = info(request);
+    if (request.provider == Provider::ms) hub::repository_metadata(result.metadata, details.get(), true);
+    Source config_source = result.source;
+    const bool own_config = std::any_of(result.files.begin(), result.files.end(), [](const auto& file) { return file.name == "config.json"; });
+    if (!own_config && result.metadata.contains("base_model") && result.metadata["base_model"].is_string())
+        config_source = {request.provider, result.metadata["base_model"].get<std::string>(), {}};
+    if (own_config || config_source.repo != request.repo) {
+        try {
+            source(config_source);
+            const auto path = config_source.provider == Provider::hf
+                ? "/" + hub::escape(config_source.repo, true) + "/resolve/" + hub::escape(config_source.revision) + "/config.json"
+                : "/api/v1/models/" + hub::escape(config_source.repo, true) + "/repo?Revision=" + hub::escape(config_source.revision) + "&FilePath=config.json";
+            const auto content = hub::get({endpoint, network_.ca, false}, path, {});
+            if (content.size() <= 1024 * 1024) hub::config_metadata(result.metadata, Json::parse(content));
+        } catch (const std::exception&) {}
+    }
+    {
+        std::lock_guard lock(repository_mutex_);
+        if (repository_cache_.size() >= 32 && !repository_cache_.contains(identity)) {
+            const auto oldest = std::min_element(repository_cache_.begin(), repository_cache_.end(), [](const auto& a, const auto& b) { return a.second.expires < b.second.expires; });
+            repository_cache_.erase(oldest);
+        }
+        repository_cache_[identity] = {result, std::chrono::steady_clock::now() + std::chrono::minutes(5)};
+    }
+    return result;
+}
 Hub::Directory Hub::directory() const {
     std::lock_guard lock(mutex_);
     Directory result{selected_, selected_.empty() ? fallback_ : selected_, fallback_, {}};
-    std::error_code error; const auto space = fs::space(result.actual, error);
-    if (!error) result.space = space;
+    std::error_code error;
+    auto existing = result.actual;
+    while (!existing.empty()) {
+        const auto space = fs::space(existing, error);
+        if (!error) { result.space = space; break; }
+        const auto parent = existing.parent_path();
+        if (parent == existing) break;
+        existing = parent;
+    }
     return result;
 }
 Hub::Directory Hub::configure(const std::optional<fs::path>& path) {
@@ -735,14 +801,14 @@ void Hub::refresh_official() {
     snapshot_ = std::move(next);
 }
 
-std::vector<Hub::OfficialModel> Hub::official(bool refresh) {
+std::vector<Hub::OfficialModel> Hub::official(bool refresh, bool local_only) {
     bool stale;
     {
         std::lock_guard lock(official_);
         stale = snapshot_.refreshed == std::chrono::steady_clock::time_point{} ||
             std::chrono::steady_clock::now() - snapshot_.refreshed >= std::chrono::minutes(15);
     }
-    if ((refresh || stale) && !refreshing_.exchange(true)) {
+    if (!local_only && (refresh || stale) && !refreshing_.exchange(true)) {
         if (refresher_.joinable()) refresher_.join();
         refresher_ = std::thread([this] {
             try { refresh_official(); } catch (const Error&) {}

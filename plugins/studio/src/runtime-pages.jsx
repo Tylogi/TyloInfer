@@ -4,7 +4,7 @@ import { OverviewModels, OverviewEndpoints } from '../../../TyloInferStudio/src/
 import { runtimeModelNames } from '../../../TyloInferStudio/src/features/runtime/modelSelection.ts';
 import { ConfirmationDialog } from './shared-primitives.jsx';
 import { terminalStates } from './model-api.js';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ReadOnlyJobDetails, ReadOnlyLogDetails } from './log-details.jsx';
 import { CacheInventory } from './cache-inventory.jsx';
 import { bytes, CoreError, EmptyGuidance, number } from './page-kit.jsx';
@@ -15,6 +15,7 @@ import { MemoryHierarchy } from '../../../TyloInferStudio/src/features/runtime/M
 import { ResourceAllocationView } from '../../../TyloInferStudio/src/features/runtime/ResourceAllocationView.tsx';
 import { ResourceMonitorView } from '../../../TyloInferStudio/src/features/runtime/ResourceMonitorView.tsx';
 import { ServingStatisticsPanel, ServingTotalsPanel } from '../../../TyloInferStudio/src/features/runtime/ServingStatisticsPanel.tsx';
+import { useServingFeed } from '../../../TyloInferStudio/src/features/runtime/useServingFeed.ts';
 import { residentMemoryCapacity } from '../../../TyloInferStudio/src/features/runtime/memoryArchitecture.ts';
 
 export function OverviewContent({ values, inventory, api, tr, go, refreshKey, selectedModel, selectModel, loading }) {
@@ -25,16 +26,9 @@ export function OverviewContent({ values, inventory, api, tr, go, refreshKey, se
     ? { ...status, instance_id: null, model: null, runtime_state: 'idle', max_context: null } : status;
   const currentModel = instances.some(item => item.model === selectedModel && ['ready', 'busy'].includes(item.state)) ? selectedModel : '';
   const [scope, setScope] = useState('session');
-  const [history, setHistory] = useState({});
-  useEffect(() => {
-    if (scope !== 'alltime') return;
-    const controller = new AbortController();
-    setHistory({});
-    void api.read('serving', { scope, ...(currentModel ? { model: currentModel } : {}) }, controller.signal)
-      .then(value => { if (!controller.signal.aborted) setHistory({ value }); }).catch(error => { if (!controller.signal.aborted) setHistory({ error }); });
-    return () => controller.abort();
-  }, [scope, api, refreshKey, currentModel]);
-  const statistics = selectedModel && !currentModel ? undefined : scope === 'session' ? values.serving : history;
+  const readServing = useCallback((scope, model, signal) => api.read('serving', { scope, ...(model ? { model } : {}) }, signal), [api]);
+  const serving = useServingFeed(readServing, scope, currentModel || undefined, refreshKey);
+  const statistics = selectedModel && !currentModel ? undefined : { value: serving.data, error: serving.error ? { message: serving.error } : null };
   const [connection, setConnection] = useState(null);
   const [connectionError, setConnectionError] = useState(null);
   const [copied, setCopied] = useState(null);

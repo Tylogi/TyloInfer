@@ -11,20 +11,28 @@
 #include <cmath>
 namespace tyloi::optimizations::qwen4 {
 namespace {
+template<int Count=32>
 __device__ __forceinline__ float warp_sum(float value) {
 #pragma unroll
-    for (int offset = 16; offset > 0; offset >>= 1) {
+    for (int offset = Count / 2; offset > 0; offset >>= 1) {
         value += __shfl_down_sync(0xffffffffu, value, offset);
     }
     return __shfl_sync(0xffffffffu, value, 0);
 }
 
 __device__ __forceinline__ float warp_max(float value) {
+#if __CUDA_ARCH__ >= 800
+    const int bits = __float_as_int(value);
+    const int ordered = bits < 0 ? bits ^ 0x7fffffff : bits;
+    const int winner = __reduce_max_sync(0xffffffffu, ordered);
+    return __int_as_float(winner < 0 ? winner ^ 0x7fffffff : winner);
+#else
 #pragma unroll
     for (int offset = 16; offset > 0; offset >>= 1) {
         value = fmaxf(value, __shfl_down_sync(0xffffffffu, value, offset));
     }
     return __shfl_sync(0xffffffffu, value, 0);
+#endif
 }
 
 template <typename scalar_t>
@@ -155,7 +163,7 @@ __global__ void __launch_bounds__(32) topk256_kernel(
             }
         }
     }
-    const float denominator = fmaxf(warp_sum(selected), floor);
+    const float denominator = fmaxf(warp_sum<8>(selected), floor);
     if (lane < 8) weights[lane] = (selected / denominator) * scale;
 }
 
@@ -163,13 +171,13 @@ __global__ void __launch_bounds__(32) topk256_kernel(
 bool topk256_cuda(const void* logits, bool half_input, int32_t* ids, float* weights, float scale, cudaStream_t stream) {
     if(!logits || !ids || !weights || !std::isfinite(scale))return false;
     if(half_input)launch_dependent(topk256_kernel<__half,true,true>,1,32,0,stream,static_cast<const __half*>(logits),ids,weights,1e-20f,scale);
-    else launch_dependent(topk256_kernel<float,true,false>,1,32,0,stream,static_cast<const float*>(logits),ids,weights,1e-20f,scale);
+    else launch_dependent(topk256_kernel<float,true,true>,1,32,0,stream,static_cast<const float*>(logits),ids,weights,1e-20f,scale);
     return true;
 }
 bool topk256_wide_cuda(const void* logits,bool half_input,int64_t* ids,float* weights,float scale,cudaStream_t stream) {
     if(!logits || !ids || !weights || !std::isfinite(scale))return false;
     if(half_input)launch_dependent(topk256_kernel<__half,true,true,int64_t>,1,32,0,stream,static_cast<const __half*>(logits),ids,weights,1e-20f,scale);
-    else launch_dependent(topk256_kernel<float,true,false,int64_t>,1,32,0,stream,static_cast<const float*>(logits),ids,weights,1e-20f,scale);
+    else launch_dependent(topk256_kernel<float,true,true,int64_t>,1,32,0,stream,static_cast<const float*>(logits),ids,weights,1e-20f,scale);
     return true;
 }
 

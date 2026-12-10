@@ -6,12 +6,17 @@ import { jobsApi } from '../../shared/api/resources/jobs';
 import { ApiError } from '../../shared/api/client';
 import { useJobStore } from '../../stores/jobStore';
 import { ModelHubPage } from './ModelHubPage';
+import { MemoryRouter } from 'react-router';
 import { DownloadQueue } from './DownloadQueue';
 
 vi.mock('../../shared/api/resources/models', () => ({ modelsApi: { officialHubModels: vi.fn(), downloadDirectory: vi.fn(), modelDirectories: vi.fn(), configureDownloadDirectory: vi.fn(), configureDownloadReclaim: vi.fn(), probeDownloadSources: vi.fn().mockResolvedValue({ data: [] }) } }));
 vi.mock('../../shared/api/resources/jobs', () => ({ jobsApi: { createJob: vi.fn(), cancelJob: vi.fn(), retryJob: vi.fn(), deleteJob: vi.fn() } }));
 vi.mock('../../app/RuntimeProvider', () => ({ useRuntime: () => ({ addJob: (job: JobResource) => useJobStore.getState().addJob(job) }) }));
 vi.mock('../settings/SettingsProvider', () => ({ useSettings: () => ({ tr: (_zh: string, en: string) => en }) }));
+vi.mock('./recommendedModels', async importOriginal => ({
+  ...await importOriginal<typeof import('./recommendedModels')>(),
+  recommendedCatalog: (models: OfficialModelList['data']) => models,
+}));
 
 const configuration = { status: 'unknown' as const, recommendation: 'unknown' as const, reasons: [] };
 const source = { provider: 'modelscope' as const, repo_id: 'example/model', url: 'https://modelscope.cn/models/example/model', available: true };
@@ -45,13 +50,13 @@ it.each(['Q3/model-EW-Q3-00001-of-00043.tq', 'Q3/model-EW-Q3*.tq'])(
 
 it('keeps a submitted download on this page, animates into the circle and opens the third tab', async () => {
   vi.mocked(jobsApi.createJob).mockResolvedValue(download());
-  const { container } = render(<ModelHubPage />);
+  const { container } = render(<MemoryRouter><ModelHubPage /></MemoryRouter>);
   const header = container.querySelector('.model-browser-header')!;
   expect(header.children[0]).toBe(screen.getByRole('heading', { name: 'Model browser' }));
   expect(header.children[1]).toHaveClass('download-concurrency');
   expect(header.children[2]).toHaveClass('model-browser-description');
   expect(header.children[2].querySelector('.download-directory-control')).toBeInTheDocument();
-  expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual(['Recommended models', 'Model browser', 'Download queue']);
+  expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual(['Recommended models', 'Model browser', 'Optimization packages', 'Download queue']);
   const button = await screen.findByRole('button', { name: 'Download' });
   await waitFor(() => expect(button).toBeEnabled());
   fireEvent.click(button);
@@ -75,7 +80,7 @@ it('distinguishes two precisions of one repository by their file paths and lists
     { ...download('s2'), payload: { ...download().payload, include: [first, second, '*.json', 'tokenizer*'] } },
     { ...download('v4'), payload: { ...download().payload, include: [other, 'V4-XS/model-00002-of-00002.tq', '*.json'] } },
   ]);
-  const { container } = render(<ModelHubPage />);
+  const { container } = render(<MemoryRouter><ModelHubPage /></MemoryRouter>);
   fireEvent.click(screen.getByRole('tab', { name: 'Download queue' }));
   expect(Array.from(container.querySelectorAll('.download-item-heading strong'), (title) => title.textContent)).toEqual([first, other]);
   const shards = container.querySelector('[data-job-id="s2"] .download-item-files')!;
@@ -88,7 +93,7 @@ it('displays and changes the real server download folder before submitting anoth
   vi.mocked(modelsApi.modelDirectories).mockResolvedValue({ current_id: 'chosen-folder', current_path: '/chosen/downloads', current_name: 'downloads', parent_id: null, data: [], files: [], model_file_count: 0 });
   vi.mocked(modelsApi.configureDownloadDirectory).mockResolvedValue({ directory: '/chosen/downloads', actual_directory: '/chosen/downloads', default_directory: '/workspace/models', disk_total_bytes: 512 * 2 ** 30, disk_free_bytes: 100 * 2 ** 30 });
   vi.mocked(jobsApi.createJob).mockResolvedValue(download());
-  render(<ModelHubPage />);
+  render(<MemoryRouter><ModelHubPage /></MemoryRouter>);
   await screen.findByText('/workspace/models');
   fireEvent.click(screen.getByRole('button', { name: 'Change' }));
   expect(await screen.findByRole('dialog', { name: 'Choose download folder' })).toBeInTheDocument();
@@ -108,7 +113,7 @@ it('shows remaining download disk capacity and refreshes it while mounted', asyn
   const first = { directory: null, actual_directory: '/workspace/models', default_directory: '/workspace/models', disk_total_bytes: 2048 * 2 ** 30, disk_free_bytes: 200 * 2 ** 30 };
   vi.mocked(modelsApi.downloadDirectory).mockResolvedValueOnce(first).mockResolvedValue({ ...first, disk_free_bytes: 150 * 2 ** 30 });
   let view: ReturnType<typeof render>;
-  await act(async () => { view = render(<ModelHubPage />); });
+  await act(async () => { view = render(<MemoryRouter><ModelHubPage /></MemoryRouter>); });
   expect(screen.getByText('200.0 / 2048.0 GiB')).toBeInTheDocument();
   expect(screen.getByRole('progressbar', { name: 'SSD free space: 9.8%' })).toHaveAttribute('aria-valuenow', '9.765625');
   await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
@@ -122,7 +127,7 @@ it('shows remaining download disk capacity and refreshes it while mounted', asyn
 
 it('keeps download controls usable when disk capacity is not reported', async () => {
   vi.mocked(modelsApi.downloadDirectory).mockResolvedValue({ directory: null, actual_directory: '/workspace/models', default_directory: '/workspace/models' });
-  render(<ModelHubPage />);
+  render(<MemoryRouter><ModelHubPage /></MemoryRouter>);
   await screen.findByText('/workspace/models');
   expect(screen.getByRole('progressbar', { name: 'SSD free space: —' })).not.toHaveAttribute('aria-valuenow');
   expect(screen.getByRole('button', { name: 'Change' })).toBeEnabled();
@@ -130,14 +135,14 @@ it('keeps download controls usable when disk capacity is not reported', async ()
 
 it('filters model-load and quantization jobs, retains downloads across remount and updates live progress', async () => {
   useJobStore.getState().setJobs([download(), { ...download('load'), kind: 'model.load', payload: { repo_id: 'not-a-download' } }]);
-  const first = render(<ModelHubPage />);
+  const first = render(<MemoryRouter><ModelHubPage /></MemoryRouter>);
   fireEvent.click(screen.getByRole('tab', { name: 'Download queue' }));
   expect(screen.queryByText('not-a-download')).not.toBeInTheDocument();
   act(() => useJobStore.getState().updateJob('download-1', { status: 'running', progress: 0.25 }));
   expect(screen.getByText('25%')).toBeInTheDocument();
   expect(screen.getByRole('progressbar', { name: 'Download progress' })).toHaveAttribute('value', '0.25');
   first.unmount();
-  render(<ModelHubPage />);
+  render(<MemoryRouter><ModelHubPage /></MemoryRouter>);
   fireEvent.click(screen.getByRole('button', { name: 'Download queue' }));
   expect(screen.getByText('25%')).toBeInTheDocument();
 });
@@ -145,7 +150,7 @@ it('filters model-load and quantization jobs, retains downloads across remount a
 it('explains a missing folder and restores the last valid location without changing the download folder', async () => {
   vi.mocked(modelsApi.modelDirectories).mockResolvedValueOnce({ current_id: 'current', current_path: '/workspace/models', current_name: 'models', parent_id: null, data: [], files: [], model_file_count: 0 });
   vi.mocked(modelsApi.modelDirectories).mockRejectedValueOnce(new ApiError(404, { error: { code: 'model_directory_not_found', message: 'model directory not found: /missing', retryable: false, details: {} } }));
-  render(<ModelHubPage />);
+  render(<MemoryRouter><ModelHubPage /></MemoryRouter>);
   await screen.findByText('/workspace/models');
   fireEvent.click(screen.getByRole('button', { name: 'Change' }));
   const location = await screen.findByLabelText('Current directory');
@@ -161,7 +166,7 @@ it('cancels and retries only the chosen download through the existing jobs API',
   useJobStore.getState().setJobs([download()]);
   vi.mocked(jobsApi.cancelJob).mockResolvedValue({ ...download(), status: 'cancelled' });
   vi.mocked(jobsApi.retryJob).mockResolvedValue(download());
-  render(<ModelHubPage />);
+  render(<MemoryRouter><ModelHubPage /></MemoryRouter>);
   fireEvent.click(screen.getByRole('tab', { name: 'Download queue' }));
   fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
   await screen.findByText('Cancelled');
@@ -176,7 +181,7 @@ it('cancels and retries only the chosen download through the existing jobs API',
 
 it('shows transfer speed and deletes a completed record without touching files', async () => {
   useJobStore.getState().setJobs([{ ...download(), status: 'running', progress_data: { downloaded_bytes: 1024, bytes_per_second: 2048, files_completed: 1 } }]);
-  render(<ModelHubPage />);
+  render(<MemoryRouter><ModelHubPage /></MemoryRouter>);
   fireEvent.click(screen.getByRole('tab', { name: 'Download queue' }));
   expect(screen.getByText(/2 KiB\/s/)).toBeVisible();
   expect(screen.queryByRole('button', { name: 'Delete download record' })).not.toBeInTheDocument();
@@ -190,7 +195,7 @@ it('shows transfer speed and deletes a completed record without touching files',
 it('updates download ETA from aggregate remaining bytes and hides it after completion', async () => {
   useJobStore.getState().setJobs([{ ...download(), status: 'running',
     progress_data: { downloaded_bytes: 1024, total_bytes: 8192, bytes_per_second: 1024 } }]);
-  render(<ModelHubPage />);
+  render(<MemoryRouter><ModelHubPage /></MemoryRouter>);
   fireEvent.click(screen.getByRole('tab', { name: 'Download queue' }));
   expect(screen.getByLabelText('Estimated time remaining')).toHaveTextContent('7s remaining');
   act(() => useJobStore.getState().updateJob('download-1', {
@@ -209,7 +214,7 @@ it('updates download ETA from aggregate remaining bytes and hides it after compl
 
 it('waits for download size and transfer speed instead of showing an invalid ETA', () => {
   useJobStore.getState().setJobs([{ ...download(), status: 'running' }]);
-  render(<ModelHubPage />);
+  render(<MemoryRouter><ModelHubPage /></MemoryRouter>);
   fireEvent.click(screen.getByRole('tab', { name: 'Download queue' }));
   expect(screen.getByLabelText('Estimated time remaining')).toHaveTextContent('Estimating time remaining…');
   act(() => useJobStore.getState().updateJob('download-1', {
@@ -223,7 +228,7 @@ it('waits for download size and transfer speed instead of showing an invalid ETA
 it('does not put an old download into the active connection after leaving its page', async () => {
   let finish!: (job: JobResource) => void;
   vi.mocked(jobsApi.createJob).mockReturnValue(new Promise((resolve) => { finish = resolve; }));
-  const view = render(<ModelHubPage />);
+  const view = render(<MemoryRouter><ModelHubPage /></MemoryRouter>);
   const button = await screen.findByRole('button', { name: 'Download' });
   await waitFor(() => expect(button).toBeEnabled());
   fireEvent.click(button);

@@ -554,6 +554,9 @@ RequestInput parse_input(
         throw ApiError(400, "invalid_request_error", "max_tokens must be positive", "max_tokens");
     }
     work.sampling.max_tokens = static_cast<int32_t>(max_tokens);
+    work.default_output_limit = body.contains("max_completion_tokens")
+        ? body["max_completion_tokens"].is_null()
+        : !body.contains("max_tokens") || body["max_tokens"].is_null();
     work.sampling.temperature = number_field(
         body, "temperature", defaults.temperature);
     work.sampling.top_p = number_field(body, "top_p", defaults.top_p);
@@ -776,6 +779,7 @@ static json chat_tool_calls_json(
 MfqSamplingParams default_sampling_params(
         const MfqRuntimeProfile & runtime_profile) {
     MfqSamplingParams defaults;
+    defaults.max_tokens = 65536;
     const auto & profile = runtime_profile.chat;
     if (profile.max_tokens) defaults.max_tokens = *profile.max_tokens;
     if (profile.temperature) defaults.temperature = *profile.temperature;

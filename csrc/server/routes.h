@@ -29,6 +29,7 @@ class RuntimePolicies;
 class RuntimeProfiles;
 class PrefixCache;
 class VoiceOutput;
+class OptimizationPackages;
 
 // Every long-lived service the route handlers may touch, assembled once in run().
 struct Services {
@@ -45,6 +46,7 @@ struct Services {
     RuntimeProfiles& profiles;
     PrefixCache& cache;
     VoiceOutput& voice;
+    OptimizationPackages& optimizations;
     std::string host;
     int port;  // the bound listener port; run() fills it in after binding
     std::string backend;

@@ -86,11 +86,10 @@ std::unique_ptr<engine::Engine> load_native_engine(tyloi::engine::EngineOptions 
         const bool dump_env = env_flag("TYLOINFER_CUDA_ENV_DUMP", false);
         env_freeze();
         if (dump_env) std::cerr << "cuda knobs at load:\n" << env_dump();
-        if (!options.context_size) options.context_size = 32768;
         auto [execution_config, numeric_options] = load_cuda_execution_config();
         load = std::move(execution_config);
         configure_load(load, options);
-        config = engine::resolve_config(options.prefill_chunk_size, options.continuous_batching);
+        config = engine::resolve_config(options);
         config.preallocate_kv = options.kv.vram_preallocated.value_or(cuda::options::kv_vram_preallocated());
         if (options.cpu_threads > 0) mfq_set_num_threads(options.cpu_threads);
         root = std::make_unique<Executor>(std::move(numeric_options), options.device.index);
@@ -132,9 +131,10 @@ std::unique_ptr<engine::Engine> load_native_engine(tyloi::engine::EngineOptions 
                 source = tyloi::open_model_source(options.model_path, companions);
                 if (native_draft && !source->find_tensor("predictor.embedding_norm.weight"))
                     throw std::invalid_argument("the MTP GGUF companion has no canonical predictor tensors");
-                auto definition = models::configure_yarn(load.yarn, load.yarn_context_extension,
-                    models::config_json(*source, options.config_path), models::graph(*source).backbone,
-                    options.context_size);
+                auto definition = models::config_json(*source, options.config_path);
+                if (!options.context_size) options.context_size = models::context_defaults(definition).context_size;
+                definition = models::configure_yarn(load.yarn, load.yarn_context_extension,
+                    std::move(definition), models::graph(*source).backbone, options.context_size);
                 const auto& kv = options.kv;
                 if (kv.placement) kv_policy.placement = *kv.placement;
                 if (kv.dynamic) kv_policy.dynamic = *kv.dynamic;
@@ -162,9 +162,10 @@ std::unique_ptr<engine::Engine> load_native_engine(tyloi::engine::EngineOptions 
                 configure_qsa_kv_memory(kv_policy, kv, qsa, quantization.enabled());
                 root->init_kv(kv_policy, kv.placement || kv.dynamic || kv.qsa_mode ||
                     kv.ram_preallocated || kv.gpu_budget_bytes || kv.ram_budget_bytes || !kv.ssd_directory.empty());
-                const auto loader = weights->loader(*source, load.weights,
+                auto loader = weights->loader(*source, load.weights,
                     {Device(kCUDA, load.layer_placement.primary_device()), load.drop_file_cache,
                         load.tensor_parallel, moe_parallel_config(load)});
+                loader.progress = options.load_progress;
                 auto policy = model_options(load, options.context_size, true, root->mode().transposed);
                 policy.kv_quantization = quantization;
                 policy.kv_precision = kv_precision;

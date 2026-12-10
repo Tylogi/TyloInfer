@@ -141,7 +141,7 @@ export function storedPresetFromResource(preset: GenerationPresetResource): Stor
     name: preset.name,
     settings: {
       systemPrompt: preset.settings.system_prompt ?? "",
-      maxTokens: sampling.max_tokens,
+      maxTokens: sampling.max_tokens ?? DEFAULT_SETTINGS.maxTokens,
       temperature: sampling.temperature,
       topP: sampling.top_p,
       topK: sampling.top_k,

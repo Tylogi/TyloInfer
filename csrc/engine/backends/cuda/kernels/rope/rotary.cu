@@ -49,6 +49,31 @@ __device__ float2 normalized_rotary_angles(const void* positions,bool wide_posit
     return make_float2(float(cosine),float(sine));
 }
 
+// The caller publishes one squared sum per thread before this collective.
+__device__ __forceinline__ float pairwise_rms_inverse(float* partial,int active_threads,int width,float eps) {
+    if(threadIdx.x<32) {
+        const int lane=threadIdx.x;
+        float merged;
+        if(active_threads==256) {
+            const float a=__fadd_rn(partial[lane],partial[lane+128]);
+            const float b=__fadd_rn(partial[lane+32],partial[lane+160]);
+            const float c=__fadd_rn(partial[lane+64],partial[lane+192]);
+            const float d=__fadd_rn(partial[lane+96],partial[lane+224]);
+            merged=__fadd_rn(__fadd_rn(a,c),__fadd_rn(b,d));
+        }else if(active_threads==128) {
+            merged=__fadd_rn(__fadd_rn(partial[lane],partial[lane+64]),
+                __fadd_rn(partial[lane+32],partial[lane+96]));
+        }else if(active_threads==64)merged=__fadd_rn(partial[lane],partial[lane+32]);
+        else merged=partial[lane];
+        #pragma unroll
+        for(int offset=16;offset;offset>>=1)
+            merged=__fadd_rn(merged,__shfl_down_sync(0xffffffffu,merged,offset));
+        if(!lane)partial[0]=__fdiv_rn(1.f,__fsqrt_rn(__fadd_rn(__fdiv_rn(merged,float(width)),eps)));
+    }
+    __syncthreads();
+    return partial[0];
+}
+
 template<bool Compact,class Value,bool Affine=false>
 __global__ void qsa_pool_rotary_cache_kernel(const Value* index,const float* weight,const void* positions,
         bool wide_positions,const int64_t* cache,const float* frequencies,const int32_t* selected_axes,Value* output,
@@ -80,11 +105,7 @@ __global__ void qsa_pool_rotary_cache_kernel(const Value* index,const float* wei
     __syncthreads();
     // Retain the normalized rotary kernel's reduction tree and intermediate
     // FP16 rounding, including the rounding before rotate-half.
-    for(int stride=blockDim.x/2;stride>0;stride/=2) {
-        if(column<stride)partial[column]=__fadd_rn(partial[column],partial[column+stride]);
-        __syncthreads();
-    }
-    const float inverse=__fdiv_rn(1.f,__fsqrt_rn(__fadd_rn(__fdiv_rn(partial[0],float(width)),eps)));
+    const float inverse=pairwise_rms_inverse(partial,blockDim.x,width,eps);
     using Normal=std::conditional_t<Affine,float,Value>;
     const auto normalized=[&](int col){return Normal(__fmul_rn(__fmul_rn(means[col],inverse),__fadd_rn(weight[col],1.f)));};
     const auto pool_position=[&](int axis) {
@@ -96,33 +117,41 @@ __global__ void qsa_pool_rotary_cache_kernel(const Value* index,const float* wei
         return cache?absolute-cache[token]%pool:absolute;
     };
     if constexpr(Affine) {
-        float value=0;
-        if(column<width) {
-            if(column>=2*pairs)value=normalized(column);
-            else {
-                const int pair=column%pairs;int axis=selected_axes[pair];if(axis>=axes)axis=0;
-                const auto raw=pool_position(axis);
-                const int pos=max(0,min(rotary_maximum-1,int(raw)));
-                const float angle=__fmul_rn(float(pos),frequencies[pair]);
-                double sine,cosine;::sincos(double(angle),&sine,&cosine);
-                const float cs=float(double(float(cosine))*attention_factor),sn=float(double(float(sine))*attention_factor);
-                const auto first=float(normalized(pair)),second=float(normalized(pair+pairs));
-                value=column<pairs?__fsub_rn(__fmul_rn(first,cs),__fmul_rn(second,sn)):
-                    __fadd_rn(__fmul_rn(second,cs),__fmul_rn(first,sn));
+        __shared__ float rotated[256];
+        if(column<pairs) {
+            int axis=selected_axes[column];if(axis>=axes)axis=0;
+            const auto raw=pool_position(axis);
+            const int pos=max(0,min(rotary_maximum-1,int(raw)));
+            const float angle=__fmul_rn(float(pos),frequencies[column]);
+            double sine,cosine;::sincos(double(angle),&sine,&cosine);
+            const float cs=float(double(float(cosine))*attention_factor),sn=float(double(float(sine))*attention_factor);
+            const auto first=float(normalized(column)),second=float(normalized(column+pairs));
+            rotated[column]=__fsub_rn(__fmul_rn(first,cs),__fmul_rn(second,sn));
+            rotated[column+pairs]=__fadd_rn(__fmul_rn(second,cs),__fmul_rn(first,sn));
+        } else if(column>=2*pairs)rotated[column]=column<width?float(normalized(column)):0.f;
+        // Each pair shares its trigonometric work without changing rounding.
+        __syncthreads();
+        const float value=rotated[column];
+        means[column]=fminf(0.f,value);partial[column]=fmaxf(0.f,value);__syncthreads();
+        if(column<32) {
+            float low=0,high=0;
+            for(int i=column;i<blockDim.x;i+=32){low=fminf(low,means[i]);high=fmaxf(high,partial[i]);}
+            #pragma unroll
+            for(int offset=16;offset;offset>>=1) {
+                low=fminf(low,__shfl_down_sync(0xffffffffu,low,offset));
+                high=fmaxf(high,__shfl_down_sync(0xffffffffu,high,offset));
             }
+            if(!column){means[0]=low;partial[0]=high;}
         }
-        // Finish every reader of the normalized input before reusing its array.
-        __syncthreads();means[column]=value;partial[column]=fminf(0.f,value);__syncthreads();
-        for(int stride=blockDim.x/2;stride;stride/=2){if(column<stride)partial[column]=fminf(partial[column],partial[column+stride]);__syncthreads();}
-        const float lo=partial[0];__syncthreads();partial[column]=fmaxf(0.f,value);__syncthreads();
-        for(int stride=blockDim.x/2;stride;stride/=2){if(column<stride)partial[column]=fmaxf(partial[column],partial[column+stride]);__syncthreads();}
+        __syncthreads();
+        const float lo=means[0];
         const float step=fmaxf(__fmul_rn(__fsub_rn(partial[0],lo),1.f/65535.f),0x1p-24f);
         auto scale=__float2half_rn(step);if(__half2float(scale)<step)scale=__ushort_as_half(__half_as_ushort(scale)+1);
         const float scale_value=__half2float(scale);
         const int zp=max(-32768,min(32767,-32768-int(nearbyintf(lo/scale_value))));
         auto* record=output+block*(width+2);
         if(!column){record[width]=int16_t(__half_as_ushort(scale));record[width+1]=int16_t(zp);}
-        if(column<width)record[column]=int16_t(max(-32768,min(32767,int(nearbyintf(means[column]/scale_value))+zp)));
+        if(column<width)record[column]=int16_t(max(-32768,min(32767,int(nearbyintf(value/scale_value))+zp)));
         return;
     }
     if(column>=width-pairs)return;
@@ -164,32 +193,7 @@ __device__ __forceinline__ void rotary_normalized_row(
     __syncthreads();
     float inverse;
     if constexpr(FusedReduction) {
-        if(threadIdx.x<32) {
-            const int lane=threadIdx.x;
-            float merged;
-            // Preserve the original descending pairwise tree across warps,
-            // then finish within one warp. Compute the inverse only once.
-            if(active_threads==256) {
-                const float a=__fadd_rn(partial[lane],partial[lane+128]);
-                const float b=__fadd_rn(partial[lane+32],partial[lane+160]);
-                const float c=__fadd_rn(partial[lane+64],partial[lane+192]);
-                const float d=__fadd_rn(partial[lane+96],partial[lane+224]);
-                merged=__fadd_rn(__fadd_rn(a,c),__fadd_rn(b,d));
-            }else if(active_threads==128) {
-                merged=__fadd_rn(__fadd_rn(partial[lane],partial[lane+64]),
-                    __fadd_rn(partial[lane+32],partial[lane+96]));
-            }else if(active_threads==64)merged=__fadd_rn(partial[lane],partial[lane+32]);
-            else merged=partial[lane];
-            #pragma unroll
-            for(int offset=16;offset;offset>>=1)
-                merged=__fadd_rn(merged,__shfl_down_sync(0xffffffffu,merged,offset));
-            if(!lane) {
-                const float mean=__fdiv_rn(merged,float(width));
-                partial[0]=__fdiv_rn(1.f,__fsqrt_rn(__fadd_rn(mean,eps)));
-            }
-        }
-        __syncthreads();
-        inverse=partial[0];
+        inverse=pairwise_rms_inverse(partial,active_threads,width,eps);
     }else {
         for (int stride = active_threads / 2; stride > 0; stride /= 2) {
             if (threadIdx.x < stride)

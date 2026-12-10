@@ -2061,7 +2061,10 @@ void load(std::unique_ptr<CausalModel>& owner, std::shared_ptr<const ModelSource
     model->output_route = load_route(*model, loader, "model.mhc.pre.");
     if (config.engram) load_engram(*model, *source, *config.engram);
     model->blocks.reserve(meta.num_hidden_layers);
-    for (int index = 0; index < meta.num_hidden_layers; ++index) model->blocks.push_back(load_layer(*model, loader, index));
+    for (int index = 0; index < meta.num_hidden_layers; ++index) {
+        const auto progress = loader.track_layer(index, meta.num_hidden_layers);
+        model->blocks.push_back(load_layer(*model, loader, index));
+    }
     if (options.optional_components && !options.dflash2_draft_path.empty()) {
         model->draft = load_dfly2(*model, config, model->rope, *source, loader,
             std::filesystem::u8path(options.dflash2_draft_path));

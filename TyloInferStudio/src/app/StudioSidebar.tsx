@@ -25,7 +25,6 @@ export function StudioSidebar() {
   const sidebarOpen = useUiStore((state) => state.sidebarOpen);
   const closeSidebar = useUiStore((state) => state.closeSidebar);
   const openSidebar = useUiStore((state) => state.openSidebar);
-  const [engineOpen, setEngineOpen] = useState(true);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const settingsTrigger = useRef<HTMLButtonElement>(null);
 
@@ -52,49 +51,48 @@ export function StudioSidebar() {
   return (
     <>
       <aside
-        className={`sidebar studio-session-sidebar ${sidebarOpen ? 'open' : ''}`}
+        className={`sidebar ${sidebarOpen ? 'open' : ''}`}
         id="studio-sidebar"
         aria-label={tr('推理 Studio', 'Inference Studio')}
       >
         <button
-          className="studio-brand"
+          className="brand studio-brand"
           type="button"
           onClick={() => open('/')}
           aria-label={tr('返回概览', 'Back to overview')}
         >
           <img src={tyloInferMark} alt="" />
-          <span>TyloInfer</span>
+          <div><strong>TyloInfer</strong></div>
         </button>
-        <div className="studio-sidebar-footer">
+        <div className="sidebar-scroll">
           <nav
             id="studio-inference-navigation"
-            className="studio-inference-navigation"
+            className="sectioned-nav"
             aria-label={tr('推理导航', 'Inference navigation')}
-            hidden={!engineOpen}
           >
-            {inferenceLinks.map((item) => (
+            {[
+              { label: tr('推理', 'Inference'), paths: ['/inference', '/models', '/runtime', '/resources', '/chat'] },
+              { label: tr('工具', 'Tools'), paths: ['/analysis', '/model-hub', '/logs'] },
+            ].map(group => <section key={group.label}>
+              <div className="sidebar-group-label sidebar-section-heading">{group.label}</div>
+              <div className="sidebar-nav-items">
+              {group.paths.map(path => inferenceLinks.find(item => item.path === path)!).map((item) => (
               <button
                 key={item.path}
                 type="button"
+                className={location.pathname.replace(/\/+$/, '') === item.path ? 'active' : ''}
                 aria-current={location.pathname.replace(/\/+$/, '') === item.path ? 'page' : undefined}
                 onClick={() => open(item.path)}
               >
                 <Icon name={item.icon} size={17} />
                 {tr(...item.label)}
               </button>
-            ))}
+              ))}
+              </div>
+            </section>)}
           </nav>
-          <button
-            type="button"
-            className="studio-engine-trigger"
-            aria-controls="studio-inference-navigation"
-            aria-expanded={engineOpen}
-            onClick={() => setEngineOpen((current) => !current)}
-          >
-            <Icon name="server-rack" size={18} />
-            <span>{tr('推理引擎', 'Inference engine')}</span>
-            <span className="studio-engine-triangle" aria-hidden="true" />
-          </button>
+        </div>
+        <div className="studio-sidebar-footer">
           <button
             type="button"
             ref={settingsTrigger}

@@ -1,6 +1,21 @@
 .model-load-context { margin-top: 24px; padding-top: 20px; border-top: 1px solid var(--line-strong); }
 .model-load-context h3 { margin: 0 0 8px; font-size: 14px; color: var(--ink); }
-.model-load-context input[type="number"] { width: 130px; min-height: 34px; padding: 6px 10px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface-control); color: var(--ink); font: inherit; }
+.model-load-simple { margin-top: 0; padding-top: 0; border-top: 0; }
+.model-load-summary { display: flex; align-items: center; gap: 14px; padding: 18px; margin-bottom: 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-subtle); }
+.model-load-summary-mark { display: grid; place-items: center; flex: 0 0 36px; height: 36px; border: 1px solid var(--line); border-radius: 10px; color: var(--ink-soft); font-size: 22px; background: var(--surface); }
+.model-load-summary strong { color: var(--ink); font-size: 13px; font-weight: 550; }
+.model-load-summary p { margin: 4px 0 0; line-height: 1.5; }
+.model-load-primary > .setting-row { padding-block: 17px; }
+.model-load-extras { margin-top: 14px; border-top: 1px solid var(--line); }
+.model-load-extras > summary { padding: 16px 0; color: var(--ink-soft); font-size: 13px; cursor: pointer; }
+.model-load-extras > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 4px; }
+.model-load-extras .model-load-policy { margin: 0; box-shadow: none; }
+.model-load-extras .model-load-policy .panel-heading { display: none; }
+.model-load-actions > button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; white-space: nowrap; }
+.model-load-summary > div { min-width: 0; }
+.model-load-primary .setting-row > div:first-child { flex: 1 1 200px; }
+.model-load-context input[type="number"] { width: 180px; max-width: 100%; min-height: 34px; padding: 6px 10px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface-control); color: var(--ink); font: inherit; }
+.model-load-context input::placeholder { color: var(--muted); font-size: 12px; opacity: 1; }
 .model-load-context input[type="checkbox"] { accent-color: var(--accent); width: 15px; height: 15px; }
 .model-load-context p { color: var(--muted); font-size: 12px; line-height: 1.7; margin: 12px 0; }
 .model-load-context p[role="alert"] { color: var(--danger); }

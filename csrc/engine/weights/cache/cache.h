@@ -3,6 +3,8 @@
 #include "engine/weights/loader.h"
 #include "engine/weights/moe/options.h"
 #include "engine/weights/cache/workspace.h"
+#include "engine/weights/cache/timings.h"
+#include "engine/weights/cache/activity.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -158,6 +160,8 @@ public:
     /** Print the shared routed-weight cache statistics. */
     void report(std::ostream& output) const;
     Activity activity() const;
+    RoutedTimings routed_timings() const;
+    ExpertActivitySnapshot expert_activity() const;
     std::size_t budget() const;
     std::size_t minimum() const;
     bool empty() const;

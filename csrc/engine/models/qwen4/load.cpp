@@ -474,6 +474,7 @@ void load(Model& model, const tyloi::weights::Loader& tensors, LayerPlacementCon
     if (load_layers) {
         model.layers.reserve(static_cast<std::size_t>(model.num_hidden_layers()));
         for (int layer = 0; layer < model.num_hidden_layers(); ++layer) {
+            const auto progress = tensors.track_layer(layer, model.num_hidden_layers());
             const Device device(tensors.placement.target.type, placement.device_for_layer(layer));
             const bool cpu = layer < dense_cpu_layer_count;
             tyloi::ops::DeviceScope layer_guard(cpu ? Device(kCPU) : device);

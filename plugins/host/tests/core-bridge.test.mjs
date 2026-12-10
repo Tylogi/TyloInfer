@@ -7,6 +7,37 @@ const owner = { principal: { kind: 'owner' } };
 const health = { service: 'tyloinfer-server', protocol_version: '1.0' };
 const json = (value, status = 200) => Response.json(value, { status });
 const job = (status = 'running', extra = {}) => ({ id, kind: 'model.load', status, cancel_requested: false, ...extra });
+
+test('native status retains physical memory capacity without a loaded model', async () => {
+  const capacity = { memory_architecture: 'unified', unified_memory: true, host_memory_available_bytes: 12 * 2 ** 30,
+    gpu_devices: [{ id: '0', name: 'GPU', unified_memory: true, memory_available_bytes: 12 * 2 ** 30 }] };
+  const { call } = harness(url => {
+    assert.equal(url.pathname, '/api/runtime/instances');
+    return json({ data: [], backend: 'cuda', capacity });
+  }, { health: { ...health, management_api: '/api' } });
+  const result = await call('core/read', { resource: 'status' });
+  assert.equal(result.ok, true);
+  assert.equal(result.value.memory_architecture, 'unified');
+  assert.deepEqual(result.value.gpu_devices, capacity.gpu_devices);
+  assert.equal(result.value.host_memory_available_bytes, capacity.host_memory_available_bytes);
+});
+test('native status carries the loaded weight format, context and cache telemetry', async () => {
+  const { call } = harness(url => {
+    assert.equal(url.pathname, '/api/runtime/instances');
+    return json({ backend: 'cuda', data: [{ instance_id: id, model: 'Model-Q4_K_XL', state: 'loaded',
+      format: 'gguf', context_size: 262144, active_requests: 0,
+      metrics: [['resident_weight_bytes', 1024]],
+      session_metrics: [['prefix_cache_supported', 1], ['prefix_cache_native_hot', 1], ['prefix_cache_ram_bytes', 512]] }] });
+  }, { health: { ...health, management_api: '/api' } });
+  const result = await call('core/read', { resource: 'status' });
+  assert.equal(result.ok, true);
+  assert.equal(result.value.weight_format, 'gguf');
+  assert.equal(result.value.max_context, 262144);
+  assert.equal(result.value.resident_weight_bytes, 1024);
+  assert.equal(result.value.prefix_cache_supported, 1);
+  assert.equal(result.value.prefix_cache_ram_bytes, 512);
+  assert.equal(result.value.prefix_cache_hot_tier, 'ram');
+});
 test('auto discovery uses native loaded chat instances, aliases and unique selectors', async () => {
   const other = '22222222-2222-4222-8222-222222222222';
   const loaded = (model, instance_id = id) => ({ model, instance_id, state: 'loaded' });

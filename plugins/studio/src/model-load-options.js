@@ -1,6 +1,6 @@
 export const defaultLoadOptions = () => ({ context: { context_size: null, automatic: true, ssd_kv: false,
   ram_preallocated: true, vram_preallocated: true, jev_weights: 'stream',
-  kv_quantization: { enabled: false, bits: 4, algorithm: 'turboquant' } }, pin: false, ttl: null, devices: [] });
+  kv_quantization: { enabled: true, bits: 8, algorithm: 'turboquant' } }, pin: false, ttl: null, devices: [] });
 export function normalizeLoadOptions(value) {
   const result = defaultLoadOptions();
   if (!value || typeof value !== 'object') return result;
@@ -14,7 +14,7 @@ export function normalizeLoadOptions(value) {
     if (typeof context[field] === 'boolean') result.context[field] = context[field];
   if (['stream', 'vram'].includes(context.jev_weights)) result.context.jev_weights = context.jev_weights;
   if (typeof context.kv_quantization?.enabled === 'boolean' && [2, 2.5, 3, 3.5, 4, 6, 8].includes(context.kv_quantization.bits))
-    result.context.kv_quantization = { enabled: context.kv_quantization.enabled, bits: context.kv_quantization.bits, algorithm: 'turboquant' };
+    result.context.kv_quantization = { enabled: true, bits: context.kv_quantization.enabled ? context.kv_quantization.bits : 8, algorithm: 'turboquant' };
   if (['automatic', 'affine8', 'tq4', 'adaptive'].includes(context.qsa_mode)) result.context.qsa_mode = context.qsa_mode;
   if (typeof context.yarn_enabled === 'boolean') result.context.yarn_enabled = context.yarn_enabled;
   if (Number.isSafeInteger(context.continuous_batching) && context.continuous_batching >= 0) result.context.continuous_batching = context.continuous_batching;

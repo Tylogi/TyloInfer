@@ -4,6 +4,7 @@
 #include "nlohmann/json.hpp"
 
 #include <cmath>
+#include <algorithm>
 #include <fstream>
 #include <iterator>
 #include <stdexcept>
@@ -66,6 +67,30 @@ std::int64_t required_positive(const json& object, const char* key) {
 }
 
 } // namespace
+
+ContextDefaults context_defaults(std::string_view config) {
+    const auto root = json::parse(config.begin(), config.end());
+    const auto& text = object_or_self(root, root.contains("text_config") ? "text_config" : "language_config");
+    const auto positive = [](const json& object, const char* key) {
+        const auto found = object.find(key);
+        return found != object.end() && found->is_number_integer() && *found > 0;
+    };
+    ContextDefaults result;
+    const auto pool = text.find("index_pool");
+    result.sparse_attention = (positive(text, "indexer_head_dim") && positive(text, "indexer_compress_ratio"))
+        || positive(text, "index_head_dim")
+        || (pool != text.end() && pool->is_object() && positive(*pool, "key_head_dim")
+            && positive(*pool, "group_size") && positive(*pool, "token_budget"));
+    result.context_size = result.sparse_attention ? 262144 : 32768;
+    for (const auto* source : {&root, &text}) {
+        for (const auto* key : {"max_position_embeddings", "max_seq_len", "max_seq_length", "seq_length", "n_positions"}) {
+            if (!positive(*source, key)) continue;
+            result.context_size = std::min(result.context_size, source->at(key).get<std::int64_t>());
+            return result;
+        }
+    }
+    return result;
+}
 
 ModelConfig ModelConfig::from_json(std::string_view payload) {
     json root;

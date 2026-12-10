@@ -43,6 +43,20 @@ const service = Object.freeze({
 
 /** Resolve explicit page actions into fixed routes without exposing arbitrary jobs or methods. */
 export function resolvePageAction(endpoint, payload) {
+  if (endpoint === 'optimizations/configure' || endpoint === 'optimizations/install') {
+    const install = endpoint.endsWith('/install');
+    if (!fields(payload, ['id', install ? 'version' : 'enabled'], ['id', install ? 'version' : 'enabled']) ||
+        typeof payload.id !== 'string' || !/^[a-z0-9-]{1,64}$/.test(payload.id) ||
+        (install ? !text(payload.version, 1, 64) : typeof payload.enabled !== 'boolean')) return null;
+    return { kind: 'write', path: '/api/v1/runtime/optimizations/' + payload.id + (install ? '/install' : ''),
+      body: body(install ? { version: payload.version } : { enabled: payload.enabled }), method: install ? 'POST' : 'PUT',
+      format: install ? 'job' : 'value', jobKinds: new Set(['optimization.install']),
+      validResult: value => object(value) && value.id === payload.id && typeof value.enabled === 'boolean' };
+  }
+  if (endpoint === 'optimizations/get' || endpoint === 'optimizations/cancel') {
+    if (!fields(payload, ['operation_id'], ['operation_id']) || !uuid(payload.operation_id)) return null;
+    return { kind: endpoint.endsWith('/get') ? 'operation' : 'cancel', id: payload.operation_id, jobKinds: new Set(['optimization.install']) };
+  }
   if (endpoint === 'service/configure-listener') {
     if (!fields(payload, ['port', 'protocol'], ['port', 'protocol']) || !integer(payload.port, 1, 65535)
       || !['openai', 'anthropic'].includes(payload.protocol)) return null;

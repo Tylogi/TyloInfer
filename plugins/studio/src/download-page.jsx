@@ -7,9 +7,12 @@ import { Icon } from '../../../TyloInferStudio/src/app/display.tsx';
 import { bytes, CoreError, Facts, rows } from './page-kit.jsx';
 import { ConfirmationDialog } from './shared-primitives.jsx';
 import { DownloadDirectory } from './download-directory.jsx';
+import { OptimizationPackagesView } from '../../../TyloInferStudio/src/features/connections/OptimizationPackagesView.tsx';
 
-export function DownloadsContent({ values, api, mutation, tr, refreshKey }) {
-  const [tab, setTab] = useState('official');
+export function DownloadsContent({ values, api, mutation, tr, refreshKey, downloadTab = 'official', setDownloadTab }) {
+  const [localTab, setLocalTab] = useState('official');
+  const tab = setDownloadTab ? downloadTab : localTab;
+  const setTab = setDownloadTab || setLocalTab;
   const [error, setError] = useState('');
   const [confirmation, setConfirmation] = useState(null);
   const pending = useRef(null);
@@ -87,8 +90,9 @@ export function DownloadsContent({ values, api, mutation, tr, refreshKey }) {
     {error && <p className="logs-error" role="alert">{error}</p>}
     {values.job_kinds?.value && !kinds.some(item => ['download.huggingface', 'download.modelscope'].includes(item.kind)) && <p className="configuration-effect" role="status">{tr('当前服务未启用下载执行器。可显式浏览模型和队列，但不能提交下载。', 'No download executor is enabled. Explicit model browsing and the queue remain available, but downloads cannot be submitted.')}</p>}
     <ModelBrowserView jobKinds={localReadFailed ? [] : kinds} onError={setError} onJobCreated={() => setTab('downloads')} tab={tab} onTabChange={setTab} downloadQueue={queue}
+      optimizationDownloads={<OptimizationPackagesView services={api} tr={tr} mode="download" disabled={mutation.busy || mutation.unknown} />}
       downloadDirectory={directory} downloadDirectoryControl={<DownloadDirectory entry={values.download_directory} api={api} mutation={downloadMutation} tr={tr} refreshKey={refreshKey} />}
-      tr={tr} services={services} initialLocalStateReady={['download_directory', 'jobs', 'job_kinds'].every(resource => Boolean(values[resource]))} autoLoadCatalog={false} autoSearch={false} allowSourceProbe allowRemoteImages={false} manualMetadataActions actionRevision={refreshKey} />
+      tr={tr} services={services} initialLocalStateReady={['download_directory', 'jobs', 'job_kinds'].every(resource => Boolean(values[resource]))} autoLoadCatalog={false} autoSearch allowSourceProbe allowRemoteImages={false} manualMetadataActions actionRevision={refreshKey} />
     <ConfirmationDialog open={Boolean(confirmation)} tr={tr}
       title={confirmation?.type === 'delete' ? tr('移除下载记录', 'Remove download record') : confirmation?.type === 'retry' ? tr('重试下载', 'Retry download') : tr('确认下载', 'Confirm download')}
       description={confirmation?.type === 'delete' ? tr('移除已结束的任务记录，已下载的文件会保留。', 'Remove this finished job record. Downloaded files are kept.') : tr('下载所选权重和配套文件，完成后可在模型页加载。', 'Download the selected weights and companion files. Load the model from the Models page when ready.')}

@@ -351,13 +351,10 @@ struct MtpOps {
     weights::Cache::Routes target_routes;
 
     std::array<double, 6> target_costs() const {
-        std::array<double, 6> result{};
-        for (const auto& [name, value] : weights.metrics()) {
-            if (name == "gguf_graph_pageable_pack_ms") result[0] = value;
-            else if (name == "expert_cpu_math_ms") result[1] = value;
-            else if (name == "expert_cpu_extra_wait_ms") result[2] = value;
-            else if (name == "routed_unique_d2h_ms") result[3] = value;
-        }
+        const auto timing = weights.routed_timings();
+        std::array<double, 6> result{double(timing.packing_ns) / 1e6,
+            double(timing.cpu_math_ns) / 1e6, double(timing.cpu_wait_ns) / 1e6,
+            double(timing.evacuation_ns) / 1e6};
         if (source) {
             const auto io = source->file_read_stats();
             result[4] = double(io.read_nanoseconds) / 1e6;

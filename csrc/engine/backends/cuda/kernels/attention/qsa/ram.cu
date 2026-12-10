@@ -58,17 +58,20 @@ template<int Count> __global__ void publish_sources_inline(RamBlockView* destina
     }
 }
 
-__global__ void publish_append(RamBlockView* destination,const TqBlockView* live,
-        const std::int64_t* position,std::int64_t host_position,int tokens,
-        unsigned fp16_bytes,unsigned affine8_bytes,int capacity) {
-    const auto start=position?*position:host_position;
-    const auto id=start/4+std::int64_t(blockIdx.x)*blockDim.x+threadIdx.x;
-    if(id>=(start+tokens+3)/4)return;
+__device__ void publish_append_record(RamBlockView* destination,const TqBlockView* live,
+        std::int64_t start,std::int64_t id,unsigned fp16_bytes,unsigned affine8_bytes,int capacity) {
     if(start<0 || id<0 || id>=capacity){asm volatile("trap;");return;}
     const auto image=live[id];
     const unsigned k=image.key_bits&255u,v=image.value_bits&255u;
     if((k!=0 && k!=254) || (v!=0 && v!=254)){asm volatile("trap;");return;}
     destination[id]={image,k?affine8_bytes:fp16_bytes,v?affine8_bytes:fp16_bytes,ram_uncached_generation};
+}
+__global__ void publish_append(RamBlockView* destination,const TqBlockView* live,
+        const std::int64_t* position,std::int64_t host_position,int tokens,
+        unsigned fp16_bytes,unsigned affine8_bytes,int capacity) {
+    const auto start=position?*position:host_position;
+    const auto id=start/4+std::int64_t(blockIdx.x)*blockDim.x+threadIdx.x;
+    if(id<(start+tokens+3)/4)publish_append_record(destination,live,start,id,fp16_bytes,affine8_bytes,capacity);
 }
 __global__ void mark_first_use(const SelectedBlock* selected,std::uint32_t* first,
                               int count,int capacity,std::uint64_t* frame=nullptr) {
@@ -300,9 +303,9 @@ template<bool AllowMissing=false,bool Dynamic=false,bool Unique=false,bool Defer
 
 // Resolve a bounded unique window cooperatively, then copy independent PCIe
 // images in parallel. The directory avoids scanning hash ways on every hit.
-__global__ __launch_bounds__(1024) void plan_fixed_cache(const RamBlockView* source,const SelectedBlock* selected,TqBlockView* output,
+__global__ __launch_bounds__(1024) void plan_fixed_cache(RamBlockView* source,const SelectedBlock* selected,TqBlockView* output,
         std::uint8_t* arena,int count,int capacity,std::size_t stride,const RamStageCache* descriptor,
-        std::int32_t* directory,std::uint64_t* copied,std::uint64_t* hits) {
+        std::int32_t* directory,std::uint64_t* copied,std::uint64_t* hits,RamStageAppend append) {
     const auto cache=*descriptor;
     // A fixed image occupies one slot. All selected hits are protected before
     // allocating any miss, including hits belonging to preceding layer calls.
@@ -315,6 +318,11 @@ __global__ __launch_bounds__(1024) void plan_fixed_cache(const RamBlockView* sou
     __shared__ std::uint64_t frame;
     const int tid=threadIdx.x;
     if(!tid){need=0;frame=cache.frame?++*cache.frame:1;if(copied)*copied=0;if(hits)*hits=0;}
+    if(append.tokens) {
+        const auto start=append.position?*append.position:append.host_position;
+        for(auto id=start/4+tid;id<(start+append.tokens+3)/4;id+=blockDim.x)
+            publish_append_record(source,append.live,start,id,append.fp16_bytes,append.affine8_bytes,capacity);
+    }
     __syncthreads();
     if(tid<count) {
         const auto item=selected[tid];
@@ -712,19 +720,23 @@ int tq_collect_ram_missing(const RamBlockView* sources,int capacity,const Select
     return cudaGetLastError();
 }
 
-int tq_stage_ram_selected_fixed(const RamBlockView* sources,int capacity,
+int tq_stage_ram_selected_fixed(RamBlockView* sources,int capacity,
         const SelectedBlock* selected,int count,TqBlockView* output,
         void* arena,std::size_t arena_bytes,std::size_t stride,
         const RamStageCache* descriptor,std::int32_t* directory,
-        std::uint64_t* copied,std::uint64_t* hits,cudaStream_t stream) {
+        std::uint64_t* copied,std::uint64_t* hits,cudaStream_t stream,RamStageAppend append) {
     if(count<0 || count>1024 || capacity<=0 || !sources || !descriptor || !directory ||
         !stride || (stride&15u))return cudaErrorInvalidValue;
-    if(!count)return cudaSuccess;
+    if(append.tokens<0 || (append.tokens && (!append.live || !append.fp16_bytes || !append.affine8_bytes ||
+        (!append.position && (append.host_position<0 || append.host_position>std::int64_t(capacity)*4-append.tokens)))))
+        return cudaErrorInvalidValue;
+    if(!count)return append.tokens?tq_publish_ram_append(sources,capacity,append.live,append.position,
+        append.host_position,append.tokens,append.fp16_bytes,append.affine8_bytes,stream):cudaSuccess;
     if(!selected || !output || !arena || (reinterpret_cast<std::uintptr_t>(arena)&15u) ||
         stride>std::numeric_limits<std::size_t>::max()/std::size_t(count) ||
         arena_bytes<std::size_t(count)*stride)return cudaErrorInvalidValue;
     plan_fixed_cache<<<1,1024,0,stream>>>(sources,selected,output,static_cast<std::uint8_t*>(arena),
-        count,capacity,stride,descriptor,directory,copied,hits);
+        count,capacity,stride,descriptor,directory,copied,hits,append);
     auto error=cudaGetLastError();if(error!=cudaSuccess)return error;
     copy_planned_images<<<count,256,0,stream>>>(sources,selected,output,count);
     return cudaGetLastError();

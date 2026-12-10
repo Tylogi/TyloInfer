@@ -30,6 +30,7 @@ tyloinfer_server_read_bytes("${_schema_file}" TYLOINFER_SERVER_SCHEMA)
 configure_file(storage/schema.h.in generated/schema.h @ONLY)
 
 add_library(tyloinfer-server-core STATIC server.cpp instance.cpp routes.cpp api/inference.cpp api/anthropic.cpp api/models.cpp
+    plugins/packages.cpp api/optimizations.cpp api/runtime_history.cpp
 
     auth/auth.cpp auth/keys.cpp api/auth.cpp storage/storage.cpp storage/files.cpp models/catalog.cpp models/instances.cpp models/aliases.cpp
     models/analysis.cpp models/deletion.cpp models/policies.cpp models/profiles.cpp models/context.cpp models/components.cpp cache/prefix.cpp
@@ -51,6 +52,11 @@ elseif(TARGET mfq-metal-engine)
     target_compile_definitions(tyloinfer-server PRIVATE TYLOINFER_SERVER_METAL=1)
 endif()
 target_compile_definitions(tyloinfer-server-core PUBLIC TYLOINFER_SERVER_VERSION="${_server_version}")
+if(CUDAToolkit_VERSION_MAJOR)
+    target_compile_definitions(tyloinfer-server-core PRIVATE TYLOINFER_SERVER_CUDA_RUNTIME_MAJOR=${CUDAToolkit_VERSION_MAJOR})
+else()
+    target_compile_definitions(tyloinfer-server-core PRIVATE TYLOINFER_SERVER_CUDA_RUNTIME_MAJOR=0)
+endif()
 if(WIN32)
     target_link_libraries(tyloinfer-server-core PRIVATE bcrypt)
 endif()
@@ -64,6 +70,18 @@ if(MINGW)
 endif()
 
 if(BUILD_TESTING)
+    add_executable(tyloinfer-server-optimization-packages-test ../tests/server_optimization_packages_test.cpp)
+    target_link_libraries(tyloinfer-server-optimization-packages-test PRIVATE tyloinfer-server-core)
+    if(CUDAToolkit_VERSION_MAJOR)
+        target_compile_definitions(tyloinfer-server-optimization-packages-test PRIVATE TYLOINFER_TEST_CUDA_RUNTIME_MAJOR=${CUDAToolkit_VERSION_MAJOR})
+    else()
+        target_compile_definitions(tyloinfer-server-optimization-packages-test PRIVATE TYLOINFER_TEST_CUDA_RUNTIME_MAJOR=0)
+    endif()
+    add_test(NAME tyloinfer-server-optimization-packages-test COMMAND tyloinfer-server-optimization-packages-test)
+    set_tests_properties(tyloinfer-server-optimization-packages-test PROPERTIES TIMEOUT 30 LABELS "native-server;plugins")
+    if(MSVC)
+        target_compile_options(tyloinfer-server-optimization-packages-test PRIVATE /utf-8 /EHsc)
+    endif()
     find_program(TYLOINFER_OPENSSL_TOOL openssl REQUIRED)
     add_executable(tyloinfer-server-hub-test ../tests/server_hub_test.cpp)
     target_link_libraries(tyloinfer-server-hub-test PRIVATE tyloinfer-server-core)

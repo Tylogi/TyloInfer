@@ -45,7 +45,7 @@ export const DEFAULT_SETTINGS: GenerationSettings = {
   codeFontFamily: "",
   inheritModelDefaults: true,
   systemPrompt: "",
-  maxTokens: 4096,
+  maxTokens: 65536,
   temperature: 0.7,
   topP: 0.8,
   topK: 20,
@@ -133,7 +133,7 @@ export function loadSettings(): GenerationSettings {
     if (!['precise', 'balanced', 'creative', 'custom'].includes(settings.preset)) settings.preset = DEFAULT_SETTINGS.preset;
     for (const [key, minimum, maximum, integer] of [
       ['fontSize', 10, 22, true], ['codeFontSize', 10, 16, true],
-      ['maxTokens', 1, 65536, true], ['temperature', 0, 2, false], ['topP', 0.05, 1, false],
+      ['maxTokens', 1, 2147483647, true], ['temperature', 0, 2, false], ['topP', 0.05, 1, false],
       ['topK', 0, 1024, true], ['repetitionPenalty', 0.5, 2, false],
       ['presencePenalty', -2, 2, false], ['frequencyPenalty', -2, 2, false],
     ] as const) {

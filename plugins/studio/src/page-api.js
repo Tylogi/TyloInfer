@@ -2,7 +2,7 @@ import { ModelBridgeError } from './model-api.js';
 import { validateConnectionInfo } from './connection-info.js';
 
 export const pageResources = {
-  overview: ['health', 'status', 'serving', 'instances', 'jobs'],
+  overview: ['health', 'status', 'instances', 'jobs'],
   models: ['status', 'instances', 'jobs', 'job_kinds'],
   service: ['listener', 'memory_policy', 'inference_policy', 'context_policy', 'model_aliases', 'authentication_policy', 'status', 'jobs'],
   resources: ['status', 'resources', 'prefix_cache', 'instances'],
@@ -14,7 +14,10 @@ export function createPageApi(connection) {
   const call = async (method, payload, signal, write = false, allowNull = false) => {
     let reply;
     try { reply = await connection.rpc.call('/tyloinfer', method, payload, signal); }
-    catch { throw new ModelBridgeError(write ? 'tyloinfer/outcome-unknown' : 'tyloinfer/core-unavailable', 'The core request did not complete', { retryable: false }); }
+    catch (error) {
+      if (!write && signal?.aborted) throw error;
+      throw new ModelBridgeError(write ? 'tyloinfer/outcome-unknown' : 'tyloinfer/core-unavailable', 'The core request did not complete', { retryable: false });
+    }
     if (reply?.ok === false && typeof reply.error?.code === 'string' && typeof reply.error?.message === 'string') throw new ModelBridgeError(reply.error.code, reply.error.message, reply.error.details);
     if (reply?.ok !== true || reply.value === undefined || (!allowNull && reply.value === null)) throw new ModelBridgeError(write ? 'tyloinfer/outcome-unknown' : 'tyloinfer/core-invalid-response', 'Invalid core response', { retryable: false });
     return reply.value;
@@ -22,6 +25,10 @@ export function createPageApi(connection) {
   const read = (resource, params, signal) => call('core/read', { resource, ...(params && Object.keys(params).length ? { params } : {}) }, signal);
   return {
     read,
+    optimizations: (refresh, signal) => read('optimizations', { refresh }, signal),
+    installOptimization: (id, version, signal) => call('optimizations/install', { id, version }, signal, true),
+    configureOptimization: (id, enabled, signal) => call('optimizations/configure', { id, enabled }, signal, true),
+    optimizationJob: (operation_id, signal) => call('optimizations/get', { operation_id }, signal),
     connectionInfo: async signal => validateConnectionInfo(await call('connection/info', {}, signal)),
     page: async (view, params = {}, signal) => Object.fromEntries(await Promise.all((pageResources[view] || []).map(async resource => {
       try { return [resource, { value: await read(resource, params[resource], signal) }]; }

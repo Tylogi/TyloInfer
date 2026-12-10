@@ -3,6 +3,10 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { ModelBrowserView, type ModelBrowserServices } from './ModelBrowserView';
 import type { OfficialModelList } from '../../shared/api/types';
 import { useJobStore } from '../../stores/jobStore';
+vi.mock('./recommendedModels', async importOriginal => ({
+  ...await importOriginal<typeof import('./recommendedModels')>(),
+  recommendedCatalog: (models: OfficialModelList['data']) => models,
+}));
 
 const tr = (_zh: string, en: string) => en;
 const configuration = { status: 'unknown' as const, recommendation: 'unknown' as const, reasons: [] };
@@ -15,20 +19,25 @@ function catalog(refreshing = false): OfficialModelList {
 function setup(data = catalog()) {
   const local = vi.fn().mockResolvedValue(data);
   const remote = vi.fn().mockResolvedValue(data);
-  const info = vi.fn(); const probe = vi.fn();
+  const info = vi.fn().mockImplementation(async (provider, repo_id, revision) => ({ provider, repo_id, revision,
+    source_url: '', files: [], variants: [], architectures: [], modalities: [], tags: [], formats: [], gated: false }));
+  const probe = vi.fn();
   const services: ModelBrowserServices = { modelsApi: { localOfficialHubModels: local, officialHubModels: remote, hubModelInfo: info, probeDownloadSources: probe, browseHubModels: vi.fn(), resolveHubModel: vi.fn(), hubModelReadme: vi.fn() }, createJob: vi.fn(), openExternal: vi.fn(), useDownloadReuse: () => ({ checking: false, reusableFiles: {} }) };
   const props = { services, tab: 'official' as const, onTabChange: vi.fn(), jobKinds: [], onError: vi.fn(), onJobCreated: vi.fn(), tr, autoLoadCatalog: false, autoSearch: false, manualMetadataActions: true };
   return { local, remote, info, probe, props };
 }
 afterEach(() => { vi.useRealTimers(); useJobStore.getState().setJobs([]); });
 
-it('automatically reads only the local official snapshot and preserves original model and vendor marks', async () => {
+it('reads the local catalog and preloads repositories without source probes', async () => {
   const { props, local, remote, info, probe } = setup();
   const { container } = render(<ModelBrowserView {...props} />);
   await screen.findByRole('heading', { name: 'Qwen3.5-9B' });
-  expect(local).toHaveBeenCalledTimes(1); expect(remote).not.toHaveBeenCalled(); expect(info).not.toHaveBeenCalled(); expect(probe).not.toHaveBeenCalled();
-  const title = container.querySelector('.official-model-card-title')!;
-  expect(title.firstElementChild).toHaveTextContent('Q');
+  expect(local).toHaveBeenCalledTimes(1); expect(remote).not.toHaveBeenCalled();
+  expect(info).toHaveBeenCalledTimes(2);
+  for (const repo of ['example/model-0', 'example/model-1']) expect(info).toHaveBeenCalledWith('modelscope', repo, 'main', expect.any(AbortSignal));
+  expect(probe).not.toHaveBeenCalled();
+  const title = container.querySelector('.recommended-model-heading')!;
+  expect(title).toHaveTextContent('Qwen3.5-9B');
   expect(title.querySelector('[data-model-vendor="qwen"]')).toBeInTheDocument();
 });
 it('rereads local metadata on manual page refresh without resetting selection or download concurrency', async () => {
@@ -36,6 +45,7 @@ it('rereads local metadata on manual page refresh without resetting selection or
   const view = render(<ModelBrowserView {...props} actionRevision={0} />);
   await screen.findByRole('heading', { name: 'Qwen3.5-9B' });
   fireEvent.click(screen.getByRole('button', { name: /GLM-5.3-Flash/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'example · example/model-1' }));
   fireEvent.change(screen.getByRole('combobox', { name: 'Maximum concurrent downloads' }), { target: { value: '2' } });
   view.rerender(<ModelBrowserView {...props} actionRevision={1} />);
   await waitFor(() => expect(local).toHaveBeenCalledTimes(2));
@@ -88,7 +98,7 @@ it('keeps an unsupported local snapshot as an error without a network fallback',
 it('distinguishes an empty local cache from an online catalog and discloses explicit refresh networking', async () => {
   const { props, local, remote } = setup({ ...catalog(), data: [] });
   render(<ModelBrowserView {...props} />);
-  await screen.findByText(/No recommended models are cached locally/);
+  await screen.findByText('No matching models.');
   expect(local).toHaveBeenCalledTimes(1); expect(remote).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
   await waitFor(() => expect(remote).toHaveBeenCalledWith(true, expect.any(AbortSignal)));

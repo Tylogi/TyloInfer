@@ -50,28 +50,20 @@ function renderShell(overrides: Partial<ReturnType<typeof useRuntime>>, path = '
 describe('StudioShell 持久运行时告警', () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it('expands inference navigation inline by default and keeps settings independent', () => {
+  it('keeps standalone navigation visible without an engine expander', () => {
     renderShell({});
-    const engine = screen.getByRole('button', { name: '推理引擎' });
-    expect(engine).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.queryByRole('button', { name: '推理引擎' })).toBeNull();
     const navigation = screen.getByRole('navigation', { name: '推理导航' });
     expect(within(navigation).getByRole('button', { name: '分析' })).toBeVisible();
     expect(within(navigation).getByRole('button', { name: '聊天' })).toBeVisible();
-    fireEvent.click(engine);
-    expect(engine).toHaveAttribute('aria-expanded', 'false');
-    expect(screen.queryByRole('button', { name: '分析' })).not.toBeInTheDocument();
-    act(() => useUiStore.getState().openSidebar());
     fireEvent.click(screen.getByRole('button', { name: '设置' }));
     const settings = screen.getByRole('dialog');
     expect(settings).toBeVisible();
     fireEvent.keyDown(within(settings).getByRole('button', { name: '关闭' }), { key: 'Escape' });
     expect(screen.queryByRole('dialog')).toBeNull();
-    expect(useUiStore.getState().sidebarOpen).toBe(true);
-    expect(engine).toHaveAttribute('aria-expanded', 'false');
-    fireEvent.click(engine);
+    expect(navigation).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: '模型' }));
     expect(screen.getByText('Models content')).toBeVisible();
-    expect(engine).toHaveAttribute('aria-expanded', 'true');
   });
 
   it('shows explicit connection confirmation instead of a perpetual loading page for CLI servers', () => {

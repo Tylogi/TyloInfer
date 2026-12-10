@@ -43,9 +43,11 @@ export function estimateLoadMemory(model: ModelArtifact, profile: ModelCacheProf
   const requested = settings.context_size ?? 32768;
   const context = Math.min(requested, model.context_capacity ?? profile.max_context, profile.max_context);
   if (!Number.isSafeInteger(context) || context < 1) return null;
-  const quantized = !settings.automatic && settings.kv_quantization.enabled
+  const quantization = settings.automatic && profile.components.some(item => item.group === 'QSA' || item.group === 'GQA')
+    ? { enabled: true, bits: 8 as const, algorithm: 'turboquant' as const } : settings.kv_quantization;
+  const quantized = quantization.enabled
     && profile.components.some(item => item.name === 'raw_kv' && (item.group === 'QSA' || item.group === 'GQA'))
-    ? quantizedCacheProfile(profile, settings.kv_quantization) : profile;
+    ? quantizedCacheProfile(profile, quantization) : profile;
   if (!quantized) return null;
   const caches = estimateCacheBytes(quantized, context);
   return { total: weights + caches, weights, caches, context };

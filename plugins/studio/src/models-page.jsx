@@ -6,12 +6,13 @@ import { CoreError } from './page-kit.jsx';
 import { ModelLibrarySummary } from '../../../TyloInferStudio/src/features/models/ModelLibrarySummary.tsx';
 import { ModelManagement } from './model-panel.jsx';
 import { ModelRegistration } from './model-registration.jsx';
+import { loadedRuntimeModels } from './core-runtime.js';
 
 function ModelLibrary({ state, runtime, tr, openLoad, openUnload, openSettings, openFiles, loadContextForModel, disabled, chooseDirectory, prepareModelDeletion, deletionBusy, refreshKey, folderPath }) {
   const [query, setQuery] = useState('');
   const artifacts = state.inventory.models;
-  const loaded = state.inventory.loadedModels;
-  const unlisted = loaded.filter(item => !artifacts.some(artifact => artifact.name === item.model));
+  const loaded = loadedRuntimeModels(state.inventory.instances);
+  const unlisted = loaded.filter(item => !artifacts.some(artifact => artifact.id === item.artifact_id || artifact.name === item.model));
   const catalog = {
     runtime, artifacts, instances: state.inventory.instances, busy: disabled || deletionBusy, modelFilter: query, setModelFilter: setQuery,
     prepareModelDeletion,

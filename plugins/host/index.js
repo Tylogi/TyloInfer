@@ -59,8 +59,7 @@ export function apply(ctx, config) {
 
     const call = outputBudget.getStore();
     if (call?.model === request.model) {
-      const savedLimit = selected.models?.find(model => model.id === request.model)?.maxTokens;
-      const limit = call.maxTokens ?? savedLimit;
+      const limit = call.maxTokens;
       if (limit === undefined || Number.isSafeInteger(limit) && limit >= 1 && limit <= 2147483647) {
         // Keep the request's limit across pi-ai's approximate context clamp.
         headers.set('x-tyloinfer-output-budget', limit === undefined ? 'default' : String(limit));
@@ -106,6 +105,7 @@ export function apply(ctx, config) {
     const models = discovered.map(model => ({
       ...model, ...existing.get(model.id),
       ...(model.contextWindow !== undefined && { contextWindow: model.contextWindow }),
+      ...(model.maxTokens !== undefined && { maxTokens: model.maxTokens }),
     }));
     if (models.length !== previous.length || models.some((model, index) => {
       const saved = previous[index];

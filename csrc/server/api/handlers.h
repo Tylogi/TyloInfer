@@ -7,6 +7,10 @@
 
 namespace tyloi::server {
 
+void optimizations_list(const Services&, const httplib::Request&, httplib::Response&);
+void optimization_configure(const Services&, const httplib::Request&, httplib::Response&);
+void optimization_install(const Services&, const httplib::Request&, httplib::Response&);
+
 // api/auth.cpp
 void auth_policy_get(const Services&, const httplib::Request&, httplib::Response&);
 void auth_policy_put(const Services&, const httplib::Request&, httplib::Response&);
@@ -36,6 +40,8 @@ void runtime_instances(const Services&, const httplib::Request&, httplib::Respon
 void runtime_instance(const Services&, const httplib::Request&, httplib::Response&);
 void runtime_resources(const Services&, const httplib::Request&, httplib::Response&);
 void runtime_serving(const Services&, const httplib::Request&, httplib::Response&);
+void runtime_logs(const Services&, const httplib::Request&, httplib::Response&);
+void runtime_metrics(const Services&, const httplib::Request&, httplib::Response&);
 void runtime_listener(const Services&, const httplib::Request&, httplib::Response&);
 void runtime_aliases_get(const Services&, const httplib::Request&, httplib::Response&);
 void runtime_aliases_put(const Services&, const httplib::Request&, httplib::Response&);

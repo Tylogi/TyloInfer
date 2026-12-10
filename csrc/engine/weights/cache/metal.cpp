@@ -203,6 +203,8 @@ Cache::Activity Cache::activity() const {
     return {bytes, 0};
 }
 Cache::Routing Cache::routing() const { return {}; }
+RoutedTimings Cache::routed_timings() const { return {}; }
+ExpertActivitySnapshot Cache::expert_activity() const { return {}; }
 bool Cache::legacy_experts_resident() const { return false; }
 bool Cache::needs_finalize() const { return false; }
 void Cache::finalize(std::size_t, std::size_t) {}

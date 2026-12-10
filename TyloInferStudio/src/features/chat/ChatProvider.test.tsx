@@ -19,6 +19,7 @@ import { sessionsApi } from '../../shared/api/resources/sessions';
 import { studioConfirm } from '../../studio';
 import { TooltipProvider } from '../../shared/ui/Tooltip';
 import { useJobStore } from '../../stores/jobStore';
+import { useChatInference } from './hooks/useChatInference';
 
 const mockRuntime = {
   runtime: null as RuntimeStatus | null,
@@ -64,6 +65,21 @@ vi.mock('../settings/SettingsProvider', () => ({
     tr: mockTr,
   }),
 }));
+
+it('native chat inherits the server output budget and preserves an explicit limit', () => {
+  const previous = mockRuntime.runtime;
+  mockRuntime.runtime = { source: 'native-instances' } as RuntimeStatus;
+  try {
+    const { result, rerender } = renderHook(() => useChatInference('text'));
+    expect(result.current.sampling).not.toHaveProperty('max_tokens');
+    mockSettings.inheritModelDefaults = false;
+    rerender();
+    expect(result.current.sampling.max_tokens).toBe(2048);
+  } finally {
+    mockSettings.inheritModelDefaults = true;
+    mockRuntime.runtime = previous;
+  }
+});
 
 vi.mock('../../shared/api/resources/sessions', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../shared/api/resources/sessions')>();

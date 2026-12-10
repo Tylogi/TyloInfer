@@ -26,8 +26,11 @@ static void check_window_compact_sampling() {
             greedy_reference[step] = sample_greedy_cuda(values[step]).cpu().contiguous();
         }
         auto logits = values[0].clone();
-        auto greedy = tb::empty({rows}, options.device(tyloi::kCPU).dtype(tyloi::kInt64).pinned_memory(true));
-        auto compact = tb::empty({rows, 64}, greedy.options());
+        const auto host_options=options.device(tyloi::kCPU).dtype(tyloi::kInt64).pinned_memory(true);
+        auto packet=tb::empty({rows*65},host_options);
+        // Singleton readouts share one allocation; batched readouts may be separate.
+        auto greedy=rows==1?packet.narrow(0,64,1):tb::empty({rows},host_options);
+        auto compact=rows==1?packet.narrow(0,0,64).reshape({1,64}):tb::empty({rows,64},host_options);
         auto compact_saved = tb::empty({3, rows, 64}, options.dtype(tyloi::kInt64));
         auto greedy_saved = tb::empty({3, rows}, options.dtype(tyloi::kInt64));
         auto arena = tb::empty({4096}, options.dtype(tyloi::kUInt8));

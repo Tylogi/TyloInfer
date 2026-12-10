@@ -34,16 +34,30 @@ __global__ void paired_gate_up(const std::uint64_t* gate,const std::uint64_t* up
     const int count=group?group->count:1;
     const auto ga=expert>=0 && expert<experts?gate[expert]:0;
     const auto ua=expert>=0 && expert<experts?up[expert]:0;
-    extern __shared__ unsigned activation_words[];
+    if constexpr(Fused && Capacity==1)if(!ga && !ua) {
+        // Missing projections produce an all-zero packet without staging inputs.
+        constexpr int Words=sizeof(block_q8_1)/sizeof(unsigned);
+        if(tid<count*Words) {
+            const int token=tid/Words;
+            const int slot=group?group->slots[token]:group_index;
+            auto* output=reinterpret_cast<unsigned*>(hidden+std::int64_t(slot)*(rows/32)+blockIdx.x);
+            output[tid%Words]=0;
+        }
+        return;
+    }
+    extern __shared__ __align__(16) unsigned activation_words[];
     const int words=columns/32*int(sizeof(block_q8_1)/sizeof(unsigned));
     for(int t=0;t<count;++t) {
         const int slot=group?group->slots[t]:group_index;
         const auto* source=reinterpret_cast<const unsigned*>(input)+(slot/routes)*words;
-        for(int i=tid;i<words;i+=blockDim.x)activation_words[t*words+i]=source[i];
+        // K is a multiple of 256, so every Q8 row contains whole 16-byte vectors.
+        const auto* vectors=reinterpret_cast<const uint4*>(source);
+        auto* target=reinterpret_cast<uint4*>(activation_words+t*words);
+        for(int i=tid;i<words/4;i+=blockDim.x)target[i]=vectors[i];
     }
     __syncthreads();
     const auto* staged=reinterpret_cast<const block_q8_1*>(activation_words);
-    __shared__ float gate_values[Fused?Capacity*32:1],up_values[Fused?Capacity*32:1];
+    __shared__ __align__(4) half projection_values[Fused?Capacity*64:2];
     const auto compute=[&]<int Count>() {
         const auto project=[&]<bool IsUp>() {
             const auto address=IsUp?ua:ga,stride=IsUp?up_stride:gate_stride;
@@ -68,7 +82,7 @@ __global__ void paired_gate_up(const std::uint64_t* gate,const std::uint64_t* up
             const float value=tyloi::cuda::warp_sums::reduce<Reduction,Lanes>(values,lane);
             const int token=tyloi::cuda::warp_sums::index<Reduction,Lanes>(lane);
             if(token<Count && lane==tyloi::cuda::warp_sums::owner<Reduction,Lanes>(token) && row<rows) {
-                if constexpr(Fused)(IsUp?up_values:gate_values)[token*32+tid/Lanes]=value;
+                if constexpr(Fused)projection_values[2*(token*32+tid/Lanes)+(IsUp?1:0)]=__float2half_rn(value);
                 else {
                     const int slot=group?group->slots[token]:group_index;
                     (IsUp?up_output:gate_output)[std::int64_t(slot)*rows+row]=value;
@@ -82,8 +96,12 @@ __global__ void paired_gate_up(const std::uint64_t* gate,const std::uint64_t* up
             const int token=tid/32,column=tid%32;
             if(token<Count) {
                 const int slot=group?group->slots[token]:group_index;
-                const float value=tyloi::cuda::gguf::swiglu_q8_value<true>(
-                    gate_values[token*32+column],up_values[token*32+column],0);
+                const auto pair=reinterpret_cast<const half2*>(projection_values)[token*32+column];
+                const half g=__low2half(pair),u=__high2half(pair);
+                const half sigmoid=__float2half_rn(1.f/(1.f+expf(-__half2float(g))));
+                // Half operands multiply exactly in FP32, so native half
+                // products preserve both reference rounding boundaries.
+                const float value=__half2float(__hmul(__hmul(g,sigmoid),u));
                 tyloi::cuda::gguf::store_q8(value,std::int64_t(slot)*rows+std::int64_t(blockIdx.x)*32+column,hidden);
             }
         }
@@ -106,6 +124,8 @@ bool gate_up_cuda(ggml_type type,const std::uint64_t* gate,const std::uint64_t* 
         (tokens>1 && !groups) || experts<1 || rows<1 || columns<256 || columns%256 ||
         routes<1 || routes>65535/tokens || (hidden && rows%32) ||
         !gate || !up || !ids || !input || (!hidden && (!gate_output || !up_output)))return false;
+    // Vector staging requires a 16-byte-aligned packet; other views use the generic operator.
+    if(reinterpret_cast<std::uintptr_t>(input)%alignof(uint4))return false;
     const auto bytes=std::uint64_t(columns/256)*(type==GGML_TYPE_Q4_K?sizeof(block_q4_K):
         type==GGML_TYPE_Q5_K?sizeof(block_q5_K):sizeof(block_iq4_xs));
     if(gate_stride<bytes || up_stride<bytes)return false;

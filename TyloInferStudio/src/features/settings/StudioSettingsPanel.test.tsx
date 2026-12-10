@@ -22,24 +22,15 @@ it('applies and persists local font preferences while preserving generation sett
   expect(document.documentElement.style.getPropertyValue('--studio-code-font-size')).toBe('15px');
   expect(document.documentElement.style.getPropertyValue('--studio-code-font-family')).toBe('monospace, monospace');
   expect(loadSettings()).toMatchObject({ fontSize: 18, codeFontSize: 15, temperature: DEFAULT_SETTINGS.temperature });
-  expect(screen.getByRole('spinbutton', { name: 'Terminal size' })).toBeDisabled();
+  expect(screen.queryByRole('spinbutton', { name: 'Terminal size' })).toBeNull();
   expect(normalizeFontFamily('"Example Font", serif, <bad>\\font')).toBe('"Example Font", serif, "badfont"');
 });
 
-it('identifies the independent inference Studio without implying an Agent dependency', () => {
+it('only shows standalone settings without empty Agent sections', () => {
   render(<SettingsProvider><StudioSettingsPanel onOpenVersions={vi.fn()} /></SettingsProvider>);
-  fireEvent.click(screen.getByText('Chat display'));
-  expect(screen.getByRole('combobox', { name: 'Transcript view' })).toBeDisabled();
-  expect(screen.getByRole('combobox', { name: 'Enter while busy' })).toBeDisabled();
-  for (const name of ['Account', 'Models', 'Agent presets', 'Plugins']) {
-    fireEvent.click(screen.getByRole('button', { name }));
-    expect(screen.getByText(/TyloInfer Studio is a standalone inference interface/)).toBeVisible();
-    expect(screen.getByRole('status')).toHaveTextContent('This section belongs to the optional Agent product');
-    expect(screen.queryByText(/transitional interface/)).toBeNull();
-    expect(screen.queryByText(/DSH configuration services are not connected/)).toBeNull();
-    expect(screen.queryByRole('button', { name: /save/i })).toBeNull();
-    expect(screen.queryByRole('textbox')).toBeNull();
-  }
+  for (const name of ['Account', 'Models', 'Agent presets', 'Plugins'])
+    expect(screen.queryByRole('button', { name })).toBeNull();
+  expect(screen.getByRole('combobox', { name: 'Appearance' })).toBeEnabled();
 });
 
 it('keeps standalone display preferences usable offline and restores them without Agent APIs', () => {
@@ -47,7 +38,7 @@ it('keeps standalone display preferences usable offline and restores them withou
   vi.stubGlobal('fetch', network);
   try {
     const view = render(<SettingsProvider><StudioSettingsPanel onOpenVersions={vi.fn()} /></SettingsProvider>);
-    expect(screen.getByText(/without connecting to the inference core or Agent/)).toBeVisible();
+    expect(screen.getByRole('heading', { name: 'Display settings' })).toBeVisible();
     fireEvent.change(screen.getByRole('combobox', { name: 'Appearance' }), { target: { value: 'dark' } });
     fireEvent.change(screen.getByRole('slider', { name: 'Text size' }), { target: { value: '19' } });
     expect(network).not.toHaveBeenCalled();

@@ -53,7 +53,7 @@ node --test tests/plugin.test.mjs tests/core-runtime.test.mjs tests/model-manage
 
 The build uses the monorepo's Vite toolchain and emits a single lazy `window.__ModuleLoader__.load` factory. React is provided by the Host's `require('react')`; no React runtime or ReactDOM root is bundled. The source uses APIs present in React 18.2. The current Node contract smoke uses Studio's development React and verifies factory loading, slot registration, default markup, navigation callbacks and disposal. The isolated official Host browser check also covers native rendering, settings persistence, same-session draft retention during inference navigation, refresh recovery and narrow-screen settings. These checks validate the currently exposed bounded workflows, not every standalone Studio control, real-weight inference, real downloads or final visual acceptance by the user.
 
-The bare package row in `cordis.patch.yml` carries both Host and Client halves. The Host export deliberately has no business implementation. Compatibility is currently limited to the pinned `0.2.2-rc.2` DSH release; broader compatibility is not claimed.
+The bare package row in `cordis.patch.yml` carries both Host and Client halves. The Host export deliberately has no business implementation. Compatibility is currently limited to the pinned `0.2.2-rc.5` DSH release; broader compatibility is not claimed.
 
 ## Linux Agent with the native core
 

@@ -41,7 +41,7 @@ it('reads native aggregate statistics and uses its shared Anthropic endpoint', a
   expect(read).toHaveBeenCalled();
   expect(screen.queryByText(/does not provide aggregate statistics/)).toBeNull();
   expect(screen.getByText(`${window.location.origin}/v1/messages`)).toBeInTheDocument();
-  expect(screen.getByText('Prefill').closest('.metric-tile')).toHaveTextContent('--');
+  expect(screen.getByText('Prefill').closest('.throughput-prefill')).toHaveTextContent('--');
 });
 
 it('renders multiple native instances with reported backend and request counts', async () => {

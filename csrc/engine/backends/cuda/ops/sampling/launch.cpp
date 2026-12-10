@@ -1,4 +1,4 @@
-#include "backend.h"
+#include "launch.h"
 #include "env.h"
 #include "engine/backends/cuda/kernels/sampling/raw.h"
 #include <stdexcept>
@@ -256,16 +256,33 @@ void sample_token_counts_add_cuda(::tyloi::DenseTensor counts, ::tyloi::DenseTen
 }
 
 void sample_publish_packets_cuda(::tyloi::DenseTensor packets,int64_t* mapped_packets) {
+    sample_publish_packets_cuda(std::move(packets),mapped_packets,{},nullptr);
+}
+void sample_publish_packets_cuda(::tyloi::DenseTensor packets,int64_t* mapped_packets,
+        ::tyloi::DenseTensor second,int64_t* second_mapped) {
 
     if (!(packets.is_cuda() && packets.scalar_type()==::tyloi::kInt64 && packets.is_contiguous()))
         throw std::runtime_error("packet publication requires contiguous int64 CUDA packets");
-    const auto count=packets.numel();if(!count)return;
-    if (!(mapped_packets && reinterpret_cast<std::uintptr_t>(mapped_packets)%alignof(int64_t)==0))
+    const auto count=packets.numel(),second_count=second.defined()?second.numel():0;
+    if(second.defined() && !(second.is_cuda() && second.device()==packets.device() &&
+            second.scalar_type()==::tyloi::kInt64 && second.is_contiguous()))
+        throw std::runtime_error("packet publication requires contiguous int64 packets on one CUDA device");
+    if(second_count>INT64_MAX-count)throw std::overflow_error("packet publication count overflows");
+    if(!count && !second_count)return;
+    if ((count && !(mapped_packets && reinterpret_cast<std::uintptr_t>(mapped_packets)%alignof(int64_t)==0)) ||
+            (second_count && !(second_mapped && reinterpret_cast<std::uintptr_t>(second_mapped)%alignof(int64_t)==0)))
         throw std::runtime_error("packet publication requires an aligned mapped output alias");
+    if(count && second_count) {
+        const auto a=reinterpret_cast<std::uintptr_t>(mapped_packets),b=reinterpret_cast<std::uintptr_t>(second_mapped);
+        if(b>=a?b-a<packets.nbytes():a-b<second.nbytes())
+            throw std::invalid_argument("packet publication outputs must not overlap");
+    }
     const MfqCudaGuard guard(packets.get_device());
     const auto stream = mfq_get_current_cuda_stream(packets.get_device());
     mfq_cuda_record_stream(packets, stream);
-    tyloi::cuda::sampling_raw::publish_packets(packets.data_ptr<int64_t>(),mapped_packets,count,stream);
+    if(second_count)mfq_cuda_record_stream(second,stream);
+    tyloi::cuda::sampling_raw::publish_packets(packets.data_ptr<int64_t>(),mapped_packets,count,stream,
+        second_count?second.data_ptr<int64_t>():nullptr,second_mapped,second_count);
     TYLOINFER_CUDA_CHECK(cudaGetLastError());
 }
 

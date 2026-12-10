@@ -29,6 +29,8 @@ bool sample_top_k_top_p_host_cuda(const ::tyloi::DenseTensor& logits, const ::ty
 ::tyloi::DenseTensor sample_top_k_compact_if_cuda(
     ::tyloi::DenseTensor logits,int64_t top_k,const volatile int32_t* enabled,::tyloi::DenseTensor output = {});
 void sample_publish_packets_cuda(::tyloi::DenseTensor packets, int64_t* mapped_packets);
+void sample_publish_packets_cuda(::tyloi::DenseTensor packets, int64_t* mapped_packets,
+    ::tyloi::DenseTensor second, int64_t* second_mapped);
 void sample_token_counts_add_cuda(::tyloi::DenseTensor counts, ::tyloi::DenseTensor tokens);
 ::tyloi::DenseTensor sample_apply_penalties_cuda(
     ::tyloi::DenseTensor logits, ::tyloi::DenseTensor counts,

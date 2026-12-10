@@ -32,6 +32,16 @@ void event(sqlite3* database, const std::string& id, const char* type, const Jso
     insert.bind(1, id); insert.bind(2, type);
     insert.bind(3, data.contains("progress") ? Json(data.at("progress").dump()) : data.value("status", "") == "succeeded" ? Json("1") : Json(nullptr));
     insert.bind(4, data.dump()); insert.bind(5, id); insert.step();
+    if (data.contains("status")) {
+        const auto state = data.value("status", "");
+        Statement log(database, "INSERT INTO runtime_logs(level,message,fields_json,created_at) "
+            "SELECT ?,kind || ': ' || ?,?,strftime('%Y-%m-%dT%H:%M:%f+00:00','now') FROM jobs WHERE id=?");
+        log.bind(1, state == "failed" ? "error" : "info"); log.bind(2, state);
+        Json fields{{"job_id", id}, {"status", state}};
+        if (data.contains("error")) fields["error"] = data.at("error");
+        log.bind(3, fields.dump()); log.bind(4, id); log.step();
+        sqlite::execute(database, "DELETE FROM runtime_logs WHERE sequence <= (SELECT MAX(sequence)-10000 FROM runtime_logs)");
+    }
     Statement trim(database, "DELETE FROM job_events WHERE job_id=? AND sequence <= "
         "(SELECT MAX(sequence)-256 FROM job_events WHERE job_id=?)");
     trim.bind(1, id); trim.bind(2, id); trim.step();

@@ -262,6 +262,7 @@ void DecodeWindow::mark(int layer,const char* phase) {
             "ple_begin","ple_end","gate_up_end","down_end",
             "cpu_merge_begin","cpu_merge_end","resident_gate_up_end","resident_down_end","stream_copy_join","stream_gate_up_join","stream_down_join",
             "gdn_input_end","gdn_recurrence_end","qsa_input_end","qsa_attention_end",
+            "router_projection_end","router_selection_end","routed_stage_end","shared_input_end","routed_input_end",
             "cpu_input_publish_end","route_publish_end","input_fusion_end","head_begin","head_norm_end","head_projection_end"};
         if(std::none_of(std::begin(phases),std::end(phases),
                 [&](const char* allowed){return std::strcmp(phase,allowed)==0;}) &&
@@ -940,31 +941,45 @@ void DecodeWindow::set_compact_sampling(bool enabled,const char* role,int rows) 
     std::cerr<<"runtime_mtp_compact_control role="<<role<<" rows="<<rows<<" enabled="<<int(enabled)<<'\n';
     state.previous=int(enabled);
 }
-void DecodeWindow::publish_readout(const Tensor& value, const Tensor& host) {
-    const auto& packets = value.dense();
-    if (!packets.is_cuda() || packets.scalar_type() != kInt64 || !packets.is_contiguous() ||
-        !host.is_cpu() || host.scalar_type() != kInt64 || !host.dense().is_pinned() ||
-        !host.dense().is_contiguous() || packets.sizes() != host.dense().sizes())
-        throw std::invalid_argument("invalid graph readout packet");
-    auto* destination = host.dense().data_ptr<int64_t>();
-    void* mapped = nullptr;
-    if (cudaHostGetDevicePointer(&mapped, destination, 0) == cudaSuccess && mapped) {
-        sample_publish_packets_cuda(packets,static_cast<int64_t*>(mapped));
+void DecodeWindow::publish_readout(const Tensor& value,const Tensor& host) {
+    publish_readout(value,host,{},{});
+}
+void DecodeWindow::publish_readout(const Tensor& value, const Tensor& host,
+        const Tensor& second,const Tensor& second_host) {
+    if(second && second.device()!=value.device())
+        throw std::invalid_argument("graph readout packets must share one device");
+    const auto map=[](const Tensor& value,const Tensor& host) -> int64_t* {
+        const auto& packets=value.dense();
+        if(!packets.is_cuda() || packets.scalar_type()!=kInt64 || !packets.is_contiguous() ||
+                !host.is_cpu() || host.scalar_type()!=kInt64 || !host.dense().is_pinned() ||
+                !host.dense().is_contiguous() || packets.sizes()!=host.dense().sizes())
+            throw std::invalid_argument("invalid graph readout packet");
+        void* mapped=nullptr;
+        if(cudaHostGetDevicePointer(&mapped,host.dense().data_ptr(),0)==cudaSuccess && mapped)
+            return static_cast<int64_t*>(mapped);
+        (void)cudaGetLastError();
+        return nullptr;
+    };
+    auto* mapped=map(value,host);
+    auto* second_mapped=second?map(second,second_host):nullptr;
+    if(mapped && (!second || second_mapped)) {
+        sample_publish_packets_cuda(value.dense(),mapped,second?second.dense():DenseTensor{},second_mapped);
         return;
     }
-    (void)cudaGetLastError();
-    TYLOINFER_NATIVE_CUDA_CHECK(cudaMemcpyAsync(destination,packets.data_ptr(),packets.nbytes(),
+    TYLOINFER_NATIVE_CUDA_CHECK(cudaMemcpyAsync(host.dense().data_ptr(),value.dense().data_ptr(),value.nbytes(),
         cudaMemcpyDeviceToHost,stream_));
+    if(second)TYLOINFER_NATIVE_CUDA_CHECK(cudaMemcpyAsync(second_host.dense().data_ptr(),second.dense().data_ptr(),
+        second.nbytes(),cudaMemcpyDeviceToHost,stream_));
 }
 Tensor DecodeWindow::sample(const Tensor& logits,const Tensor& greedy_host,const Tensor& compact_host,int rows) {
     auto flat=logits.dense().reshape({rows,-1}).contiguous();
+    Tensor compact;
     if((rows>1 || sampling_) && logits.size(-1)>=64) {
         if(!sampling_)throw std::logic_error("compact sampling was not configured");
-        auto compact=sample_top_k_compact_if_cuda(flat,64,sampling_->control.dense().data_ptr<int32_t>());
-        publish_readout(compact,compact_host);
+        compact=Tensor{sample_top_k_compact_if_cuda(flat,64,sampling_->control.dense().data_ptr<int32_t>())};
     }
     auto greedy=sample_greedy_cuda(flat);
-    publish_readout(greedy,greedy_host);
+    publish_readout(greedy,greedy_host,compact,compact_host);
     return Tensor{std::move(greedy)};
 }
 Tensor DecodeWindow::buffer(const std::vector<int64_t>& shape,const TensorOptions& options,bool zero) {

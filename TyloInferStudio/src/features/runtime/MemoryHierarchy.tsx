@@ -80,8 +80,7 @@ export function MemoryHierarchy({ instances, memoryCapacityBytes, runtime, conne
       { id: 'ram-prefix' as const, title: tr('RAM 前缀缓存', 'RAM prefix cache'),
         detail: tr('低优先级，内存紧张时按 LRU 释放', 'Low priority; reclaimed by LRU under memory pressure') },
     ] : []),
-    { id: 'experts', title: tr('SSD 流式加载权重', 'SSD-streamed weights'), detail: separate && loaded.length && loaded.every(item => item.memory?.ssd_experts === false)
-      ? tr('当前设备尚未支持', 'Not yet supported on this device') : streamedCount('ssd_experts') },
+    { id: 'experts', title: tr('SSD 流式加载权重', 'SSD-streamed weights'), detail: streamedCount('ssd_experts') },
     { id: 'ple', title: tr('SSD 流式加载 PLE 表', 'SSD-streamed PLE tables'), detail: streamedCount('ssd_ple') },
     { id: 'ssd-kv', title: tr('SSD 流式 KV', 'SSD-streamed KV'), detail: streamedCount('ssd_kv') },
   ];
@@ -214,7 +213,7 @@ export function MemoryHierarchy({ instances, memoryCapacityBytes, runtime, conne
                     title={`${item.model} · ${resourceBytes(bytes!)}${unknown || !capacity ? '' : ` · ${formatNumber(bytes! / capacity * 100, 1)}%`}`} />
                 ))}
               </div>
-              {tier.id === 'kv' && <small className="memory-tier-prefix-quota">
+              {tier.id === 'kv' && !ramOnlyPrefix && <small className="memory-tier-prefix-quota">
                 {tr('其中前缀缓存', 'Prefix cache within this tier')}{' '}
                 {groupItems.every((item) => item.memory?.prefix_cache_bytes != null)
                   ? resourceBytes(groupItems.reduce((sum, item) => sum + item.memory!.prefix_cache_bytes!, 0)) : '--'}
@@ -243,7 +242,7 @@ export function MemoryHierarchy({ instances, memoryCapacityBytes, runtime, conne
                       : tier.id === 'ram-experts'
                         ? bytes == null ? tr('未上报', 'Not reported') : bytes > 0 ? tr('按需从 RAM 传入显存', 'Transferred from RAM to VRAM on demand') : tr('无 RAM 流式权重', 'No RAM-streamed weights')
                         : tier.id === 'ram-kv'
-                          ? memory?.ram_kv == null ? tr('未上报', 'Not reported') : memory.ram_kv ? `${tr('RAM 上限', 'RAM limit')} ${memory.ram_kv_limit_bytes == null ? '--' : resourceBytes(memory.ram_kv_limit_bytes)} · ${tr('LRU 淘汰后写入 SSD', 'LRU eviction spills to SSD')}` : tr('未启用 RAM 流式 KV', 'RAM-streamed KV disabled')
+                          ? memory?.ram_kv == null ? tr('未上报', 'Not reported') : memory.ram_kv ? [memory.ram_kv_limit_bytes == null ? tr('共享可用内存', 'Shares available RAM') : `${tr('RAM 上限', 'RAM limit')} ${resourceBytes(memory.ram_kv_limit_bytes)}`, memory.ssd_kv ? tr('LRU 淘汰后写入 SSD', 'LRU eviction spills to SSD') : null].filter(Boolean).join(' · ') : tr('未启用 RAM 流式 KV', 'RAM-streamed KV disabled')
                       : tier.id === 'experts'
                         ? memory?.ssd_experts == null ? tr('未上报', 'Not reported') : memory.ssd_experts ? tr('按需从 SSD 加载', 'Loaded from SSD on demand')
                           : separate ? tr('当前设备尚未支持 SSD 权重流式加载', 'SSD weight streaming is not yet supported on this device') : tr('权重全部常驻', 'All weights resident')

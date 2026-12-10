@@ -2977,6 +2977,45 @@ std::size_t RoutedExpertCache::uncovered_bytes_locked(Device device) const {
     return bytes;
 }
 
+RoutedTimings RoutedExpertCache::timings() const {
+    std::lock_guard lock(mutex_);
+    return {graph_packing_ns_, cpu_math_ns_.load(std::memory_order_relaxed),
+        cpu_extra_wait_ns_.load(std::memory_order_relaxed), unique_d2h_ns_};
+}
+
+ExpertActivitySnapshot RoutedExpertCache::expert_activity() const {
+    std::lock_guard lock(mutex_);
+    ExpertActivitySnapshot result;
+    if (!routes_) return result;
+    for (std::size_t index = 0; index < routes_->bundles.size(); ++index) {
+        const auto& group = routes_->bundles[index];
+        std::vector<std::shared_ptr<const RoutedExpertBank>> banks;
+        for (auto source : group.identity) if (source && source <= sources_.size())
+            if (auto bank = sources_[source - 1].bank.lock()) banks.push_back(std::move(bank));
+        if (banks.empty()) continue;
+        ExpertActivity row;
+        row.id = std::to_string(index);
+        row.layer = routed_startup_layer(banks.front()->name, banks.front()->layer);
+        row.device = banks.front()->target.index;
+        row.sampled = true;
+        row.heat.reserve(group.count);
+        row.resident.reserve(group.count);
+        for (std::size_t expert = 0; expert < group.count; ++expert) {
+            row.heat.push_back(std::max(0.f, routes_->history.total_heat(index, static_cast<int>(expert))));
+            std::size_t bytes = 0, resident = 0;
+            for (const auto& bank : banks) {
+                const auto size = bank->bytes(expert);
+                bytes += size;
+                const auto key = (std::uint64_t(bank->source_id) << 32) | expert;
+                if (bank->resident.defined() || device_.entries().contains(key)) resident += size;
+            }
+            row.resident.push_back(bytes ? static_cast<std::uint8_t>(255.0 * resident / bytes) : 0);
+        }
+        result.push_back(std::move(row));
+    }
+    return result;
+}
+
 std::vector<std::pair<std::string, double>> RoutedExpertCache::metrics() const {
     std::lock_guard lock(mutex_);
     const auto cold = uncovered_bytes_locked();

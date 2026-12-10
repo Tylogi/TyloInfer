@@ -126,6 +126,27 @@ test('renders inventory through the native selector hook contract', () => {
     assert.doesNotMatch(markup, /tylo-model-registration/);
   } finally { scope.dispose(); }
 });
+test('model cards use runtime instances without duplicating model selector entries', () => {
+  const scope = harness();
+  try {
+    const row = scope.registrations.find(item => item.options.name === 'main');
+    const model = { id: 'a'.repeat(32), name: 'Fixture', architecture: 'qwen35', format: 'gguf',
+      complete: true, loadable: true, total_bytes: 1024, shard_count: 1 };
+    const instance = { id: '22222222-2222-4222-8222-222222222222', artifact_id: model.id, model: model.name, state: 'ready' };
+    const render = models => renderToStaticMarkup(React.createElement(row.Component, { t: key => key,
+      useSelection: selector => selector('models'), useModelState: selector => selector({ inventory: {
+        models, instances: [instance], loadedModels: [{ id: model.name }],
+      }, loading: false }), ...row.options.inject() }));
+    const listed = render([model]);
+    assert.match(listed, /model-load-action[^>]*>Unload</);
+    assert.doesNotMatch(listed, />Runtime instances</);
+    const unlisted = render([]);
+    assert.match(unlisted, />Runtime instances</);
+    assert.match(unlisted, /<strong>Fixture<\/strong>/);
+    assert.equal((unlisted.match(/>Unload<\/button>/g) || []).length, 1);
+  } finally { scope.dispose(); }
+});
+
 test('reloading the model page unlocks controls left by a legacy untracked write', () => {
   const legacy = JSON.stringify({ version: 1, id: null, kind: null, unknown: true, label: '' });
   const scope = harness({ getItem: key => key === 'tyloinfer.page-operation.v1' ? legacy : null });
@@ -148,7 +169,7 @@ test('reuses Studio presentation without importing its standalone transport or r
   const scope = harness();
   try {
     const css = [...scope.styles][0].textContent;
-    for (const selector of ['.metric-grid', '.overview-memory-tiers', '.model-library-summary', '.configuration-tabs', '.resource-monitor-grid', '.logs-console', '.model-browser-layout', '.analysis-layout']) assert.ok(css.includes('.tylo-studio-inference ' + selector), selector);
+    for (const selector of ['.metric-grid', '.overview-memory-tiers', '.model-library-summary', '.model-load-progress-track', '.configuration-tabs', '.resource-monitor-grid', '.logs-console', '.model-browser-layout', '.analysis-layout']) assert.ok(css.includes('.tylo-studio-inference ' + selector), selector);
     assert.equal((artifact.match(/(?:var|const|let) PresenterContext =/g) || []).length, 1);
     assert.ok(!/fetch\(|getApiToken|setApiBaseUrl|\/api\/v1\//.test(artifact));
     assert.match(artifact, /function AnalysisPanels/);

@@ -3,6 +3,7 @@
 #include "errors.h"
 #include "runtime_profile.h"
 #include "instance.h"
+#include "policies.h"
 #include "engine/models/source/model.h"
 #include "engine/requests/hf_tokenizer.h"
 
@@ -24,7 +25,7 @@ struct RequestLifetime {
 EngineInstance::EngineInstance(const ModelCatalog::Artifact& artifact, std::string selected_backend,
         std::unique_ptr<engine::Engine> loaded)
     : id(normalize_uuid({})), model(artifact.name), artifact_id(artifact.id),
-      backend(std::move(selected_backend)), engine_(std::move(loaded)) {
+      backend(std::move(selected_backend)), format(artifact.format), engine_(std::move(loaded)) {
     const auto& info = engine_->info();
     if (info.decisions && !info.capabilities.text) return;
     auto source = tyloi::open_model_source(artifact.path);
@@ -39,7 +40,7 @@ InstanceInfo EngineInstance::snapshot() const {
     const auto execution = engine_->snapshot();
     const auto state = close_failed_ || !execution.status.healthy ? InstanceInfo::State::failed :
         stopping_ ? InstanceInfo::State::unloading : InstanceInfo::State::loaded;
-    return {state, id, model, artifact_id, backend, engine_->info(), execution, policy_, sampling_.max_tokens, dflash2_draft_};
+    return {state, id, model, artifact_id, backend, engine_->info(), execution, policy_, sampling_.max_tokens, dflash2_draft_, format};
 }
 
 std::shared_ptr<engine::Output> EngineInstance::submit(engine::EngineRequest request) {
@@ -193,6 +194,11 @@ std::shared_ptr<EngineInstance> EngineInstances::create(const ModelCatalog::Arti
         }
     }
     control.checkpoint(LoadControl::Phase::loading);
+    options.prefix_cache = RuntimePolicies(storage_).prefix_options();
+    auto reporter = std::make_shared<weights::LoadProgress>(control.layers);
+    options.load_progress = [weak = std::weak_ptr(reporter)](std::size_t completed, std::size_t total) {
+        if (const auto callback = weak.lock(); callback && *callback) (*callback)(completed, total);
+    };
     auto engine = factory_.load(artifact.path, options);
     if (!engine) throw std::runtime_error("engine factory returned no engine");
     auto instance = std::make_shared<EngineInstance>(artifact, factory_.backend, std::move(engine));
@@ -302,6 +308,56 @@ std::vector<std::shared_ptr<EngineInstance>> EngineInstances::targets(const std:
     return selected;
 }
 
+void EngineInstances::apply_prefix_policy(const std::shared_ptr<EngineInstance>& instance) {
+    const auto policy = RuntimePolicies(storage_).prefix_options();
+    const auto metrics = instance->engine_->snapshot().session;
+    const auto metric = [&](const char* name) {
+        for (const auto& [key, value] : metrics) if (key == name) return value;
+        return 0.0;
+    };
+    if (!metric("prefix_cache_supported")) return;
+    engine::SessionCommand command{};
+    command.kind = engine::SessionCommand::Kind::budget;
+    command.bytes = static_cast<std::uint64_t>(metric("prefix_cache_max_bytes"));
+    // A paged cache without device snapshots keeps its hot blocks in host memory.
+    const bool paged_host = std::any_of(metrics.begin(), metrics.end(), [](const auto& item) {
+        return item.first == "prefix_cache_native_hot" && item.second == 0;
+    });
+    if (paged_host) command.bytes = *policy.ram_bytes;
+    command.disk_bytes = policy.disk_bytes;
+    command.ram_bytes = policy.ram_bytes;
+    instance->engine_->session(command);
+}
+
+nlohmann::json EngineInstances::configure_memory(const nlohmann::json& body) {
+    std::unique_lock operation(operations_, std::try_to_lock);
+    if (!operation.owns_lock()) throw ModelError(ModelError::Kind::conflict, "model_operation_busy", "another model operation is in progress");
+    const auto selected = targets({});
+    std::vector<std::unique_lock<std::mutex>> admissions;
+    for (const auto& instance : selected) admissions.emplace_back(instance->admission_);
+    RuntimePolicies policies(storage_);
+    const auto previous = policies.memory_policy();
+    const auto next = policies.check_memory(body);
+    if (!selected.empty() && next.at("prefix_directory") != previous.at("prefix_directory"))
+        throw ModelError(ModelError::Kind::conflict, "cache_directory_in_use", "unload models before changing the prefix cache directory");
+    for (const auto& instance : selected) {
+        (void)instance->engine_->status();
+        if (instance->engine_->snapshot().requests)
+            throw ModelError(ModelError::Kind::conflict, "runtime_busy", "wait for active requests to finish before changing cache settings");
+    }
+    const auto saved = policies.put_memory_policy(body);
+    try {
+        for (const auto& instance : selected) apply_prefix_policy(instance);
+    } catch (...) {
+        policies.put_memory_policy(previous);
+        for (const auto& instance : selected) {
+            try { apply_prefix_policy(instance); } catch (...) {}
+        }
+        throw;
+    }
+    return saved;
+}
+
 std::size_t EngineInstances::cache_control(const std::optional<std::string>& instance_id, const engine::SessionCommand& command) {
     std::unique_lock operation(operations_, std::try_to_lock);
     if (!operation.owns_lock()) throw ModelError(ModelError::Kind::conflict, "model_operation_busy", "another model operation is in progress");
@@ -347,6 +403,7 @@ std::vector<InstanceInfo> EngineInstances::reload(const std::optional<std::strin
     std::vector<InstanceInfo> reloaded;
     for (const auto& instance : targets(instance_id)) {
         instance->engine_->reload(context);
+        apply_prefix_policy(instance);
         reloaded.push_back(instance->snapshot());
     }
     return reloaded;

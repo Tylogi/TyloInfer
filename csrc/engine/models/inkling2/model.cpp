@@ -1460,8 +1460,10 @@ void load(std::unique_ptr<CausalModel>& owner, std::shared_ptr<const ModelSource
     model->embedding_norm = loader.tensor("model.token_embedding_norm.weight");
     model->output_norm = loader.tensor("model.output_norm.weight");
     model->output_query = ops::contiguous(loader.tensor("model.residual.output_query.weight"));
-    for (int physical = 0; physical < model->config.plan->weight_layers(); ++physical)
+    for (int physical = 0; physical < model->config.plan->weight_layers(); ++physical) {
+        const auto progress = loader.track_layer(physical, model->config.plan->weight_layers());
         model->weights.push_back(load_block(*model, loader, physical));
+    }
 #if TYLOINFER_HAS_CUDA
     if (!options.dflash2_draft_path.empty())
         model->draft = load_dspark(*model, model->config, model->config.padded_vocab, loader, options.dflash2_draft_path);

@@ -9,6 +9,7 @@ import type { HubModelInfo, HubModelSummary, HubModelVariant } from '../../share
 import { ModelVendorMark } from '../../app/ModelVendorMark';
 import { parseHubReference } from './hubReference';
 import { downloadSize as size } from './repositoryFileGroups';
+import type { RepositoryMetadata } from './repositoryMetadata';
 import './community-model-browser.css';
 
 type Translate = (zh: string, en: string) => string;
@@ -79,7 +80,7 @@ function ModelCard({ model, tr, services, allowRemoteImages }: { model: HubModel
   }} dangerouslySetInnerHTML={markup} />;
 }
 
-export function CommunityModelBrowserView({ model, onSelect, variants, details, files, renderDownload, tr, backend, searchAvailable = true, readmeAvailable = true, services, autoSearch = true, allowRemoteImages = true }: {
+export function CommunityModelBrowserView({ model, onSelect, variants, details, files, renderDownload, tr, backend, searchAvailable = true, readmeAvailable = true, services, autoSearch = true, allowRemoteImages = true, repositoryCache }: {
   model: HubModelInfo | null;
   onSelect(model: HubModelInfo | null): void;
   variants: HubModelVariant[];
@@ -95,6 +96,7 @@ export function CommunityModelBrowserView({ model, onSelect, variants, details, 
   services: ModelBrowserServices;
   autoSearch?: boolean;
   allowRemoteImages?: boolean;
+  repositoryCache?: RepositoryMetadata;
 }) {
   const { modelsApi, openExternal: openStudioExternal } = services;
   const [activated, setActivated] = useState(autoSearch);
@@ -136,7 +138,9 @@ export function CommunityModelBrowserView({ model, onSelect, variants, details, 
     setVariantId('');
     callbacks.current.onSelect(null);
     try {
-      const info = await modelsApi.hubModelInfo(item.provider, item.repo_id, undefined, controller.signal);
+      const source = { provider: item.provider, repo_id: item.repo_id };
+      const info = repositoryCache ? await repositoryCache.read(source)
+        : await modelsApi.hubModelInfo(item.provider, item.repo_id, undefined, controller.signal);
       if (!controller.signal.aborted) callbacks.current.onSelect(info);
     } catch {
       if (!controller.signal.aborted) setDetailError(true);
@@ -190,6 +194,7 @@ export function CommunityModelBrowserView({ model, onSelect, variants, details, 
         });
         setNextCursor(found.next_cursor ?? null);
         if (!append && found.data[0]) void inspect(found.data[0]);
+        repositoryCache?.preload(found.data.map(({ provider, repo_id }) => ({ provider, repo_id })));
       }
     } catch (cause) {
       if (!controller.signal.aborted) setSearchError((cause instanceof ApiError && cause.code === 'search_cursor_expired') || (cause as { details?: { core_error?: { code?: string } } } | null)?.details?.core_error?.code === 'search_cursor_expired' ? 'expired' : 'network');

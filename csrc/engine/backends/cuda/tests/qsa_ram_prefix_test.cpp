@@ -468,6 +468,19 @@ void run(int bits,size_t page,const std::filesystem::path& directory,
     payloads.back()=truncated;bool rejected=false;
     try{(void)SessionOps::decode(payloads,state.tokens,page);}catch(const CudaSessionStateError&){rejected=true;}
     require(rejected,"Truncated packed prefix was accepted");
+    if (!adaptive || adaptive->placement != "auto_ssd") {
+        auto snapshot=runtime.capture_session(prefix+3);
+        auto archive=snapshot->index.back();
+        require(bool(archive->resident),"New index archive did not retain its RAM image");
+        auto reader=archive->read();
+        const auto capacity=reader->capacity(),charged=tyloi::cuda::tensor_host_bytes.load();
+        archive->resident.reset();
+        require(tyloi::cuda::tensor_host_bytes.load()==charged && reader->size()==8*iw+2*(iw+2),
+            "Index archive released its charge while a reader retained the image");
+        reader.reset();
+        require(tyloi::cuda::tensor_host_bytes.load()==charged-capacity,
+            "Index archive did not release its host charge with the last reader");
+    }
     std::cout<<"Packed QSA prefix, exact INT16 index, unaligned pages, retained SSD file and continuation PASS bits="<<bits<<" page="<<page<<"\n";
 }
 void pressure(const std::filesystem::path& directory) {

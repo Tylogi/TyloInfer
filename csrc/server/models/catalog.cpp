@@ -227,6 +227,7 @@ ModelCatalog::Artifact inspect(const fs::path& path, const std::vector<fs::path>
         if (!config.is_object()) throw std::runtime_error("model configuration must be an object");
         result.id = hash(fingerprint);
         result.total_bytes = bytes;
+        result.weight_memory = weight_memory(source->tensors());
         result.shard_count = source->source_paths().size();
         result.missing_shards = 0;
         result.tensor_count = source->tensors().size();
@@ -236,7 +237,9 @@ ModelCatalog::Artifact inspect(const fs::path& path, const std::vector<fs::path>
         result.yarn_context_capacity = yarn_limits(config).extended;
         const auto text = config.find("text_config");
         const auto& decoder = text != config.end() && text->is_object() ? *text : config;
-        result.sparse_attention = decoder.contains("indexer_head_dim") && decoder.contains("indexer_compress_ratio");
+        const auto defaults = tyloi::models::context_defaults(config.dump());
+        result.sparse_attention = defaults.sparse_attention;
+        result.default_context_size = defaults.context_size;
         result.structured_decisions = tyloi::models::decision_spec(*source).has_value();
         if (result.format == "gguf" && architecture == "dflash" &&
                 source->find_tensor("dspark_fuse.weight") && source->find_tensor("markov_w1.weight")) {

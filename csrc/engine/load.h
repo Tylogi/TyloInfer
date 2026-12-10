@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/weights/placement.h"
+#include "engine/weights/load_progress.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -46,6 +47,11 @@ struct KvLoadOptions {
 };
 
 struct EngineOptions : LoadOptions {
+    weights::LoadProgress load_progress;
+    struct PrefixCacheOptions {
+        std::optional<std::filesystem::path> directory;
+        std::optional<std::uint64_t> disk_bytes, ram_bytes;
+    } prefix_cache;
     KvLoadOptions kv;
     int continuous_batching = 0;
     // Zero selects Auto; the resolved runtime limit is always positive.

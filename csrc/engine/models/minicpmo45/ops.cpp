@@ -135,6 +135,7 @@ void load(Model& model, const tyloi::weights::Loader& weights, LayerPlacementCon
         if (load_layers) {
             model.layers.reserve(config.num_hidden_layers);
             for (int index = 0; index < config.num_hidden_layers; ++index) {
+                const auto progress = weights.track_layer(index, config.num_hidden_layers);
                 const int device = placement.device_for_layer(index);
                 const bool cpu = index < cpu_layers;
                 MfqCudaGuard layer_guard(device);

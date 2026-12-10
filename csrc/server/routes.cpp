@@ -28,6 +28,10 @@ const std::vector<Route>& route_table() {
         {"GET", "/health", Scope::inference, health},
         {"GET", "/health/identity", Scope::inference, identity},
 
+        {"GET", "/api/runtime/optimizations", Scope::admin, optimizations_list},
+        {"PUT", "/api/runtime/optimizations/([a-z0-9-]+)", Scope::admin, optimization_configure},
+        {"POST", "/api/runtime/optimizations/([a-z0-9-]+)/install", Scope::admin, optimization_install},
+
         // api/auth.cpp
         {"GET", "/api/auth/policy", Scope::admin, auth_policy_get},
         {"PUT", "/api/auth/policy", Scope::admin, auth_policy_put},
@@ -56,6 +60,8 @@ const std::vector<Route>& route_table() {
         {"GET", "/api/runtime/instances/([^/]+)", Scope::inference, runtime_instance},
         {"GET", "/api/runtime/resources", Scope::inference, runtime_resources},
         {"GET", "/api/runtime/serving", Scope::inference, runtime_serving},
+        {"GET", "/api/runtime/logs", Scope::inference, runtime_logs},
+        {"GET", "/api/runtime/metrics", Scope::inference, runtime_metrics},
         {"GET", "/api/runtime/listener", Scope::inference, runtime_listener},
         {"GET", "/api/runtime/model-aliases", Scope::inference, runtime_aliases_get},
         {"PUT", "/api/runtime/model-aliases", Scope::admin, runtime_aliases_put},
@@ -106,6 +112,7 @@ const std::vector<Route>& route_table() {
         {"PUT", "/api/hub/download-directory", Scope::models, hub_directory_put},
         {"GET", "/api/hub/models", Scope::inference, hub_search},
         {"GET", "/api/hub/official", Scope::inference, hub_official},
+        {"GET", "/api/hub/official/local", Scope::inference, hub_official},
         {"GET", R"(/api/hub/models/([^/]+)/([^/]+)/([^/]+)/readme)", Scope::inference, hub_readme},
         {"GET", "/api/hub/models/([^/]+)/([^/]+)/([^/]+)", Scope::inference, hub_repository},
         {"POST", "/api/hub/resolve", Scope::models, hub_resolve},

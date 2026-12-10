@@ -20,11 +20,12 @@ function Form({ models = [], runtime }: { models?: ModelArtifact[]; runtime?: Ru
 
 it('defers empty context to the server with collapsed automatic settings and remembers explicit context', () => {
   const view = render(<Form />);
-  const context = screen.getByRole('spinbutton', { name: '加载上下文' });
-  expect(context).toHaveAttribute('placeholder', '自动');
+  const context = screen.getByRole('spinbutton', { name: '上下文长度' });
+  expect(context).toHaveAttribute('placeholder', '默认 · 自动');
+  expect(screen.getByText('不手动填写则使用默认值；输入数值可覆盖默认值。')).toBeInTheDocument();
   expect(context).toHaveValue(null);
-  expect(screen.getByRole('button', { name: '高级' })).toHaveAttribute('aria-expanded', 'false');
-  expect(screen.getByRole('checkbox', { name: '自动' })).toBeChecked();
+  expect(screen.getByRole('combobox', { name: 'KV 精度' })).toHaveValue('automatic');
+  expect(screen.queryByRole('checkbox', { name: '自动' })).not.toBeInTheDocument();
   fireEvent.change(context, { target: { value: '65536' } });
   view.unmount(); render(<Form />);
   expect(screen.getByRole('spinbutton')).toHaveValue(65536);
@@ -32,29 +33,26 @@ it('defers empty context to the server with collapsed automatic settings and rem
   expect(readLoadContext().context_size).toBeNull();
 });
 
-it('enforces the sparse RAM/SSD dependency and keeps non-sparse KV in VRAM', () => {
-  render(<Form />);
-  fireEvent.click(screen.getByRole('button', { name: '高级' }));
-  expect(screen.getByRole('checkbox', { name: 'SSD KV' })).toBeDisabled();
-  expect(screen.getByRole('combobox', { name: '默认 KV 量化档位' })).toBeDisabled();
-  fireEvent.click(screen.getByRole('checkbox', { name: '自动' }));
-  fireEvent.click(screen.getByRole('checkbox', { name: 'RAM 预分配' }));
-  expect(screen.getByRole('checkbox', { name: 'SSD KV' })).toBeChecked();
-  fireEvent.click(screen.getByRole('checkbox', { name: 'SSD KV' }));
-  expect(screen.getByRole('checkbox', { name: 'RAM 预分配' })).toBeChecked();
-  fireEvent.click(screen.getByRole('button', { name: '非稀疏注意力模型' }));
-  expect(screen.queryByRole('checkbox', { name: 'SSD KV' })).not.toBeInTheDocument();
-  expect(screen.queryByText(/SSD KV/)).not.toBeInTheDocument();
-  expect(screen.queryByRole('checkbox', { name: 'RAM 预分配' })).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole('checkbox', { name: 'VRAM 预分配' }));
-  expect(readLoadContext().vram_preallocated).toBe(false);
-  fireEvent.change(screen.getByRole('combobox', { name: '默认 KV 量化档位' }), { target: { value: '2.5' } });
-  expect(readLoadContext().kv_quantization).toEqual({ enabled: true, bits: 2.5, algorithm: 'turboquant' });
-  fireEvent.click(screen.getByRole('checkbox', { name: '自动' }));
-  expect(screen.getByRole('combobox', { name: '默认 KV 量化档位' })).toHaveValue('automatic');
-  expect(screen.getByRole('checkbox', { name: 'VRAM 预分配' })).toBeChecked();
-  fireEvent.click(screen.getByRole('checkbox', { name: '自动' }));
-  expect(screen.getByRole('combobox', { name: '默认 KV 量化档位' })).toHaveValue('2.5');
+it('changes sparse precision and SSD spill without exposing allocation budgets', () => {
+  render(<Form models={[{ ...model, sparse_attention: true, manual_kv_settings: true }]}
+    runtime={{ source: 'native-instances', backend: 'cuda' }} />);
+  const spill = screen.getByRole('switch', { name: '允许使用 SSD' });
+  expect(spill).toHaveAttribute('aria-checked', 'true');
+  fireEvent.change(screen.getByRole('combobox', { name: 'KV 精度' }), { target: { value: 'tq4' } });
+  expect(readLoadContext().qsa_mode).toBe('tq4');
+  fireEvent.click(spill);
+  expect(readLoadContext()).toMatchObject({ automatic: false, ssd_kv: false, ram_preallocated: true, qsa_mode: 'tq4' });
+  expect(screen.queryByText('RAM 预分配')).not.toBeInTheDocument();
+});
+
+it('only offers supported controls for non-sparse models', () => {
+  render(<Form models={[{ ...model, sparse_attention: false, manual_kv_settings: true }]}
+    runtime={{ source: 'native-instances', backend: 'cuda' }} />);
+  expect(screen.queryByRole('switch', { name: '允许使用 SSD' })).not.toBeInTheDocument();
+  fireEvent.change(screen.getByRole('combobox', { name: 'KV 精度' }), { target: { value: '4' } });
+  expect(readLoadContext().kv_quantization).toEqual({ enabled: true, bits: 4, algorithm: 'turboquant' });
+  fireEvent.change(screen.getByRole('combobox', { name: 'KV 精度' }), { target: { value: 'automatic' } });
+  expect(readLoadContext().automatic).toBe(true);
 });
 
 const GiB = 2 ** 30;
@@ -80,14 +78,12 @@ it('uses the selected model directly and updates estimates without loading or as
     gpu_devices: [{ id: '0', name: 'GPU', memory_available_bytes: 3 * GiB }] }} />);
   expect(screen.queryByRole('combobox', { name: '估算模型' })).not.toBeInTheDocument();
   expect(screen.getByText(/当前剩余/)).toHaveTextContent('15 GiB');
-  await waitFor(() => expect(screen.getByLabelText('预计总占用')).toHaveTextContent('13 GiB'));
+  await waitFor(() => expect(screen.getByLabelText('预计总占用')).toHaveTextContent('11 GiB'));
   expect(cache).toHaveBeenCalledWith(model.id, expect.any(AbortSignal), true);
   fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '65536' } });
-  expect(screen.getByLabelText('预计总占用')).toHaveTextContent('11 GiB');
-  fireEvent.click(screen.getByRole('checkbox', { name: '自动' }));
+  expect(screen.getByLabelText('预计总占用')).toHaveTextContent('10 GiB');
   expect(screen.queryByRole('button', { name: '稀疏注意力模型' })).not.toBeInTheDocument();
-  expect(screen.getByRole('checkbox', { name: 'SSD KV' })).toBeEnabled();
-  fireEvent.change(screen.getByRole('combobox', { name: '默认 KV 量化档位' }), { target: { value: '4' } });
+  fireEvent.change(screen.getByRole('combobox', { name: 'KV 精度' }), { target: { value: '4' } });
   expect(screen.getByLabelText('预计总占用')).toHaveTextContent('9.5 GiB');
   expect(cache).toHaveBeenCalledTimes(1);
   expect(load).not.toHaveBeenCalled();
@@ -107,6 +103,31 @@ it('does not report a partial total when cache metadata is unavailable', async (
   vi.spyOn(modelsApi, 'modelCacheProfile').mockResolvedValue(null);
   render(<Form models={[model]} />);
   await waitFor(() => expect(screen.getByLabelText('预计总占用')).toHaveTextContent('暂无法估算'));
+});
+
+it('estimates the native default context instead of the maximum supported by the model', async () => {
+  vi.spyOn(modelsApi, 'modelCacheProfile').mockResolvedValue(profile);
+  render(<Form models={[{ ...model, sparse_attention: false }]} runtime={{ source: 'native-instances' }} />);
+  await waitFor(() => expect(screen.getByLabelText('预计总占用')).toHaveAttribute('title', expect.stringContaining('32,768 tokens')));
+  expect(screen.getByLabelText('预计总占用')).toHaveTextContent('9.5 GiB');
+});
+
+it('shows and estimates the sparse default from the core while preserving a manual override', async () => {
+  vi.spyOn(modelsApi, 'modelCacheProfile').mockResolvedValue({ ...profile, max_context: 1048576 });
+  render(<Form models={[{ ...model, sparse_attention: true, context_capacity: 1048576, default_context_size: 262144 }]}
+    runtime={{ source: 'native-instances' }} />);
+  expect(screen.getByRole('spinbutton', { name: '上下文长度' })).toHaveAttribute('placeholder', '默认 262144');
+  await waitFor(() => expect(screen.getByLabelText('预计总占用')).toHaveAttribute('title', expect.stringContaining('262,144 tokens')));
+  fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '65536' } });
+  expect(screen.getByLabelText('预计总占用')).toHaveAttribute('title', expect.stringContaining('65,536 tokens'));
+});
+
+it('uses a configured native context limit when estimating the load', async () => {
+  vi.spyOn(modelsApi, 'modelCacheProfile').mockResolvedValue(profile);
+  vi.mocked(runtimeApi.contextPolicy).mockResolvedValue({ max_context_size: 65536, model_overrides: {}, fallback_context_size: 32768 });
+  render(<Form models={[model]} runtime={{ source: 'native-instances' }} />);
+  await waitFor(() => expect(screen.getByLabelText('预计总占用')).toHaveAttribute('title', expect.stringContaining('65,536 tokens')));
+  expect(screen.getByLabelText('预计总占用')).toHaveTextContent('10 GiB');
 });
 
 it('isolates stored defaults by server and tolerates blocked storage', () => {

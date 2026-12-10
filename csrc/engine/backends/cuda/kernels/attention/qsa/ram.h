@@ -163,11 +163,21 @@ int tq_stage_ram_selected_cached(const RamBlockView* sources,int capacity,
 // shared descriptor may be empty before the optional cache is activated. This
 // cache must not be shared with the variable-slot set-associative path.
 // directory has capacity entries, initialized to -1; locks[0] is the clock hand.
-int tq_stage_ram_selected_fixed(const RamBlockView* sources,int capacity,
+// A live append can be published by the same cooperative planner. The
+// publication remains ordered before every selected descriptor read.
+struct RamStageAppend {
+    const TqBlockView* live=nullptr;
+    const std::int64_t* position=nullptr;
+    std::int64_t host_position=0;
+    int tokens=0;
+    std::uint32_t fp16_bytes=0,affine8_bytes=0;
+};
+int tq_stage_ram_selected_fixed(RamBlockView* sources,int capacity,
     const SelectedBlock* selected,int count,TqBlockView* selected_views,
     void* arena,std::size_t arena_bytes,std::size_t slot_bytes,
     const RamStageCache* device_cache,std::int32_t* directory,
-    std::uint64_t* copied_bytes,std::uint64_t* hit_blocks,cudaStream_t stream);
+    std::uint64_t* copied_bytes,std::uint64_t* hit_blocks,cudaStream_t stream,
+    RamStageAppend append={});
 
 enum class RamStageStep {Available,Hydrated};
 // Available copies resident images and packed cache hits, leaving null views

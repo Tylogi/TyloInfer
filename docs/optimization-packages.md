@@ -5,6 +5,13 @@ The Qwen4 CUDA package is available as an independent DLL on Windows or SO on Li
 
 ## Install
 
+In the standalone WebUI or DSH inference panel, open **Service → Optimizations**.
+Check for updates, install an available package, then enable it. Changes apply when
+the model is loaded again. Updating a package already used by Core requires a restart.
+The catalog only lists packages published for the current platform and CUDA runtime.
+
+For manual installation:
+
 Extract the package ZIP beside `tyloi-engine`. The resulting layout is:
 
 ```text
@@ -35,7 +42,8 @@ A failure after kernel submission is reported as an inference error, without ret
 
 `plugin.json` identifies the platform, architecture, interfaces, compiled GPU targets and binary SHA-256.
 Install packages from a trusted source; a native library executes code in the Core process.
-The manifest supports package selection by a future installer; runtime compatibility checks use the exported interface.
+The installer verifies each downloaded file against its SHA-256 before replacing an installation.
+Runtime compatibility checks use the exported interface.
 
 ## Build a package
 
@@ -60,3 +68,7 @@ python scripts/package_optimization.py --library staging/plugins/cuda/qwen4/tylo
 Use the SO filename on Linux. The ZIP includes the library, compatibility manifest and required licenses.
 The same prebuilt Core can load this ZIP's library without relinking. Package updates must preserve ABI and
 interface contracts; incompatible changes require a new interface version and a matching Core adapter.
+
+To prepare the downloadable catalog, add `--release-url` with the official release's
+download URL. Upload the generated `assets/` contents to that release. The installer
+reads `optimization-packages.json` from the latest release.

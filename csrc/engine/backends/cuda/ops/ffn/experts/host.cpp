@@ -235,7 +235,7 @@ void HostExpertMath::publish_routes(RoutedGraphStage& stage, const DenseTensor& 
     }
     const bool copy_input = host && !exported.defined();
     if (publish_indexed && stage.capturing && stage.resident_table && !copy_input &&
-            ids.scalar_type() == kInt32 && ids.is_contiguous() && ids.numel() <= 1024) {
+            (ids.scalar_type() == kInt32 || ids.scalar_type() == kInt64) && ids.is_contiguous() && ids.numel() <= 1024) {
         publish_indexed();
         return;
     }

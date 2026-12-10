@@ -4,6 +4,7 @@
 #include "engine/weights/bias.h"
 #include "engine/weights/moe/options.h"
 #include "engine/weights/placement.h"
+#include "engine/weights/load_progress.h"
 #include "engine/weights/source/read.h"
 #include "engine/weights/tensor_parallel.h"
 
@@ -56,6 +57,10 @@ struct Loader {
     Options options;
     Placement placement;
     const char* role = "";
+    LoadProgress progress;
+    LayerLoadProgress track_layer(std::size_t completed, std::size_t total) const {
+        return LayerLoadProgress(progress, completed, total);
+    }
 
     Loader for_layer(Device target) const {
         auto result = *this;

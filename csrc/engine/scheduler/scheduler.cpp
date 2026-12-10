@@ -229,13 +229,28 @@ void Scheduler::refresh_snapshot(bool healthy, bool blocked, bool metrics) {
     status.healthy &= healthy;
     if (blocked || !status.healthy) status.available = 0;
     std::optional<Metrics> engine_metrics, session;
+    std::vector<RequestActivity> activity;
+    std::optional<weights::ExpertActivitySnapshot> experts;
     if (metrics) {
+        const auto now = Clock::now();
+        if (now - expert_activity_at_ >= std::chrono::seconds(1)) {
+            experts = engine_.expert_activity();
+            expert_activity_at_ = now;
+        }
+        for (auto& [id, request] : requests_) {
+            if (request.finished) continue;
+            if (request.output) activity.push_back(request_activity(id, request.input.prompt.size(),
+                request.output->result, request.output->metrics, request.decode_rate, false, now));
+            else { RequestActivity queued; queued.id = id; queued.phase = "queued"; activity.push_back(std::move(queued)); }
+        }
         try { engine_metrics = std::get<Metrics>(engine_.control_command(GetMetrics{})); } catch (...) {}
         try { session = engine_.session_command({SessionCommand::Kind::metrics}).metrics; } catch (...) {}
     }
     std::lock_guard lock(mutex_);
     if (stopping_) status.available = 0;
     snapshot_.status = status;
+    if (experts) snapshot_.experts = std::move(*experts);
+    if (metrics) { snapshot_.activity = std::move(activity); snapshot_.last_request = last_activity_; }
     const auto merge = [](Metrics& target, const Metrics& updates) {
         for (const auto& value : updates) {
             auto found = std::find_if(target.begin(), target.end(), [&](const auto& existing) {
@@ -310,6 +325,22 @@ void Scheduler::publish(Request& request, EngineEvent event) {
     }
     if (auto* completed = std::get_if<Completed>(&event.data))
         completed->finish_reason.resize(std::min<std::size_t>(completed->finish_reason.size(), 64));
+    if (end) {
+        std::visit([&](const auto& terminal) {
+            using T = std::decay_t<decltype(terminal)>;
+            if constexpr (std::is_same_v<T, Completed> || std::is_same_v<T, Cancelled>) {
+                InferenceResult result;
+                result.completion_tokens = static_cast<std::int32_t>(terminal.usage.completion_tokens);
+                auto progress = request_activity(event.id, terminal.usage.prompt_tokens, result,
+                    terminal.metrics, request.decode_rate, true);
+                if constexpr (std::is_same_v<T, Cancelled>) progress.phase = "cancelled";
+                last_activity_ = std::move(progress);
+            }
+        }, event.data);
+        std::lock_guard snapshot_lock(mutex_);
+        snapshot_.last_request = last_activity_;
+        snapshot_requested_ = true;
+    }
     const auto bytes = event_bytes(event.data) + event.id.size();
     if (!end && bytes > limits_.bytes - terminal_reserve) {
         request.failure = Failed{"output_limit", "engine output exceeds the request outbox budget"};

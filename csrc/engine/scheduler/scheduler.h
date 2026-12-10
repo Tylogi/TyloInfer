@@ -67,6 +67,8 @@ private:
     mutable std::size_t input_bytes_ = 0, request_count_ = 0;
     EngineInfo info_;
     Engine::Snapshot snapshot_;
+    std::optional<RequestActivity> last_activity_;
+    Clock::time_point expert_activity_at_{};
     mutable bool snapshot_requested_ = false;
     bool stopping_ = false;
     bool reload_enabled_ = false;

@@ -1804,7 +1804,11 @@ bool Qsa::Graph::matches_layer(std::size_t row, std::size_t layer, const Qsa* op
 bool Qsa::Graph::refresh(std::span<const std::int64_t> positions) {
     auto& plan = *impl_;
     if (!plan.admitted || !plan.materialized || positions.size() != plan.requests.size()) return false;
-    if (!eligible(true)) return false;
+    // Adaptive layers validate their current kind and backing below. Avoid a
+    // second traversal of the same cache capabilities on every replay.
+    if (plan.adaptive) {
+        if (!mfq_cuda_graph_capture_supported()) return false;
+    } else if (!eligible(true)) return false;
     if (plan.manager && plan.manager != cuda::Executor::current().kv_memory()) return false;
     std::int64_t required = 0;
     std::vector<cuda::QsaRamCache*> host_tasks;
@@ -1812,7 +1816,7 @@ bool Qsa::Graph::refresh(std::span<const std::int64_t> positions) {
     for (std::size_t row = 0; row < positions.size(); ++row) {
         const auto& request = plan.requests[row];
         const auto position = positions[row], width = plan.width(row);
-        if (position < 0 || position > request.maximum || width > request.maximum - position ||
+        if (position < 0 || position > request.maximum || width <= 0 || width > request.maximum - position ||
             position + width > plan.rows[row].capacity) return false;
         required = std::max(required, position + width);
         int kind = 0;
@@ -1839,6 +1843,10 @@ bool Qsa::Graph::refresh(std::span<const std::int64_t> positions) {
             }
         }
         if (kind != plan.rows[row].pending_kind) return false;
+        if ((kind & 8) && std::ranges::any_of(request.layers, [](const auto& layer) {
+                const auto& cache = layer.second->impl_->cache.adaptive;
+                return !cache || !cache->graph_task_supported();
+            })) return false;
     }
     if (plan.manager && !plan.manager->growth(required).empty()) return false;
     std::size_t expected_ram = 0;

@@ -130,7 +130,9 @@ public:
     bool has_streamed_sources() const override { return host_routes_required(); }
     bool host_routes_required() const;
     std::uint64_t streamed_bytes() const override;
+    RoutedTimings timings() const override;
     std::vector<std::pair<std::string, double>> metrics() const override;
+    ExpertActivitySnapshot expert_activity() const override;
 
 private:
     struct DeviceImage;

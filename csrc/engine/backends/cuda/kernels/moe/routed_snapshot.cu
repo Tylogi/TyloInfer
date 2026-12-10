@@ -37,7 +37,10 @@ __global__ void prepare_resident(const std::uint64_t* mapped,std::uint64_t* devi
     const auto slot=std::int64_t(threadIdx.x);
     const auto expert=slot<slots?ids[slot]:-1;
     if (publish.ready) {
-        if (slot < slots) publish.ids[slot] = static_cast<std::int32_t>(expert);
+        if (slot < slots) {
+            if (publish.wide_ids) reinterpret_cast<std::int64_t*>(publish.ids)[slot] = expert;
+            else publish.ids[slot] = static_cast<std::int32_t>(expert);
+        }
         __syncthreads();
         if (!slot) {
             if (publish.start_clock) {
@@ -58,14 +61,34 @@ __global__ void prepare_resident(const std::uint64_t* mapped,std::uint64_t* devi
     if constexpr (sizeof(Id) < sizeof(std::int64_t))
         if (slot < slots) wide_ids[slot] = expert;
     int previous=0;
+#if __CUDA_ARCH__ >= 700
+    std::uint32_t matching=0;
+    if(blockDim.x==32) {
+        // A warp can group equal IDs without rescanning the route tensor.
+        const auto selected=__ballot_sync(0xffffffffu,slot<slots);
+        if(slot<slots)matching=__match_any_sync(selected,expert);
+        previous=__popc(matching&((std::uint32_t(1)<<slot)-1));
+    } else
+#endif
     if(slot<slots)for(std::int64_t i=0;i<slot;++i)previous+=ids[i]==expert;
-    if(!previous && expert>=0 && expert<experts) {
-        if (!CacheViews || cached_generations[expert] != epoch) {
-            detail::wait_system_ready_at(upload_ready, expert);
-            for(int role=0;role<3;++role)device[role*experts+expert]=mapped[role*experts+expert];
-            if constexpr (CacheViews) cached_generations[expert] = epoch;
+    const bool changed=!previous && expert>=0 && expert<experts &&
+        (!CacheViews || cached_generations[expert]!=epoch);
+    if(changed)detail::wait_system_ready_at(upload_ready,expert);
+    if(blockDim.x==32 && 3*slots<=32) {
+        // A complete three-table packet fits in one warp. Idle route lanes
+        // fetch the other projections concurrently instead of issuing three
+        // serial mapped-memory reads. The ballot joins each owner's upload wait.
+        const auto changed_slots=__ballot_sync(0xffffffffu,changed);
+        const int at=int(threadIdx.x),owner=slots?at%slots:0;
+        const auto selected=__shfl_sync(0xffffffffu,expert,owner);
+        if(at<3*slots && (changed_slots&(1u<<owner))) {
+            const auto index=(at/slots)*experts+selected;
+            device[index]=mapped[index];
         }
+    }else if(changed) {
+        for(int role=0;role<3;++role)device[role*experts+expert]=mapped[role*experts+expert];
     }
+    if constexpr(CacheViews)if(changed)cached_generations[expert]=epoch;
     __syncthreads();
     if(!threadIdx.x) {
         // Keep the CPU/GPU balance clock after the snapshot and before group
@@ -78,6 +101,24 @@ __global__ void prepare_resident(const std::uint64_t* mapped,std::uint64_t* devi
         if(groups)groups[0].count=0;
     }
     if(!groups)return;
+#if __CUDA_ARCH__ >= 700
+    if(blockDim.x==32) {
+        const bool leader=slot<slots && previous%capacity==0;
+        const auto leaders=__ballot_sync(0xffffffffu,leader);
+        if(!slot)groups[0].count=__popc(leaders);
+        if(leader) {
+            auto& group=groups[1+__popc(leaders&((std::uint32_t(1)<<slot)-1))];
+            group.expert=expert;
+            group.count=0;
+            auto remaining=matching&~((std::uint32_t(1)<<slot)-1);
+            while(remaining && group.count<capacity) {
+                group.slots[group.count++]=__ffs(remaining)-1;
+                remaining&=remaining-1;
+            }
+        }
+        return;
+    }
+#endif
     __syncthreads();
     if(slot>=slots || previous%capacity)return;
     auto& group=groups[1+atomicAdd(&groups[0].count,1)];

@@ -5,6 +5,7 @@ export interface ModelArtifact {
   name: string;
   architecture: string;
   format: 'tq' | 'hf' | 'gguf';
+  default_context_size?: number;
   asset_kind?: 'model' | 'ple' | 'engram' | 'dflash2';
   dflash2_target?: string | null;
   owned_file_bytes?: number | null;
@@ -299,6 +300,7 @@ export interface ModelAttentionProfile {
 }
 
 export interface HubModelInfo extends HubModelSummary {
+  capabilities?: string[];
   revision: string;
   files: Array<{ name: string; byte_size: number; sha256?: string | null; weight_bytes?: number | null; weight_bytes_by_dtype?: Record<string, number>; ssd_ple_bytes?: number | null }>;
   tags: string[];

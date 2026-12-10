@@ -67,8 +67,8 @@ json cache_component(const std::string& group, const std::string& name, std::int
         {"head_dimension", nullptr}, {"kv_heads", nullptr}};
 }
 
-bool is_qwen4(const tyloi::ModelGraph& graph) {
-    return graph.backbone == "qwen4_exp";
+bool has_qsa_geometry(const json& text) {
+    return text.contains("indexer_head_dim") && text.contains("indexer_compress_ratio");
 }
 
 bool is_qwen35(const tyloi::ModelGraph& graph) {
@@ -89,13 +89,15 @@ json cache_profile(const json& config, const tyloi::ModelGraph* model_graph,
     const auto text = text_config(config);
     if (!text.is_object()) return nullptr;
     const auto& kind = model_graph->architecture;
-    const bool qwen4 = is_qwen4(*model_graph), qwen35 = is_qwen35(*model_graph);
+    const bool qwen4 = has_qsa_geometry(text);
+    const bool gated_delta = text.contains("linear_num_key_heads") && text.contains("linear_num_value_heads");
     const auto maximum = integer(text, "max_position_embeddings");
     const auto layers = integer(text, "num_hidden_layers");
     if (std::min(maximum, layers) <= 0) return nullptr;
     json fixed = json::array(), components = json::array();
     const auto state = [&](const std::string& group, const std::string& name, std::int64_t count, std::int64_t bytes) {
-        if (auto entry = fixed_component(group, name, count, bytes)) fixed.push_back(entry);
+        auto entry = fixed_component(group, name, count, bytes);
+        if (!entry.is_null()) fixed.push_back(std::move(entry));
     };
     if (is_deepseek_v4(*model_graph)) {
         const auto dim = integer(text, "head_dim"), index = integer(text, "index_head_dim"), window = integer(text, "sliding_window");
@@ -122,7 +124,7 @@ json cache_profile(const json& config, const tyloi::ModelGraph* model_graph,
         }
         for (const auto ratio : ratios)
             if (ratio != 0 && ratio != 4 && ratio != 128) return nullptr;
-    } else if (qwen4 || qwen35) {
+    } else if (qwen4 || gated_delta) {
         json types = json::array();
         if (const auto found = text.find("layer_types"); found != text.end() && found->is_array()) types = *found;
         else {
@@ -343,11 +345,6 @@ std::string remove_suffix(std::string value, const std::string& suffix) {
     return value;
 }
 
-bool always_streamed(const std::string& name) {
-    static const std::regex pattern(R"((?:\.associative_memory\.embedding\.weight|\.engram\.embed\.weight|\.position_embedding\.ngram\.shard\.[0-9]+\.(?:weight|scales|biases))$)");
-    return std::regex_search(name, pattern);
-}
-
 /** Mirrors the Python classifier that turns storage names into analysis categories. */
 void classify(Tensor& tensor) {
     static const std::regex layer(R"(^model\.block\.([0-9]+)\.)");
@@ -360,7 +357,7 @@ void classify(Tensor& tensor) {
     const auto suffix = prefixed ? name.substr(match[0].length()) : name;
     if (name.rfind("predictor.", 0) == 0) tensor.category = "predictor";
     else if (name.rfind("model.", 0) != 0) tensor.category = name.substr(0, name.find('.'));
-    else if (always_streamed(name)) tensor.category = "ple";
+    else if (streamed_weight_table(name)) tensor.category = "ple";
     else if (name.find(".mhc.") != std::string::npos) tensor.category = "mhc";
     else if (name.find(".mlp.experts.") != std::string::npos) tensor.category = "routed_experts";
     else if (name.find(".mlp.shared_expert.") != std::string::npos) tensor.category = "shared_expert";
@@ -475,7 +472,7 @@ json advanced(const json& text, const std::vector<Tensor>& tensors,
     const auto hc_count = config_integer(text, {"hc_count", "hc_mult"});
     const auto hidden = config_integer(text, {"hidden_size"});
     const std::string architecture = model_graph ? model_graph->architecture : std::string{};
-    const bool qwen4 = model_graph && is_qwen4(*model_graph);
+    const bool qwen4 = has_qsa_geometry(text);
     const bool qwen35 = model_graph && is_qwen35(*model_graph);
     const bool deepseek_family = model_graph && is_deepseek_family(*model_graph);
     const auto any_category = [&](std::initializer_list<const char*> names) {

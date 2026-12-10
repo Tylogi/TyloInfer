@@ -9,6 +9,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <memory>
@@ -216,6 +217,142 @@ void run_cached_resident_views() {
             const auto expected = (pass == 2 ? 1 : pass) * 100 + index;
             if (actual[index] != expected) throw std::runtime_error("resident view cache used the wrong generation");
         }
+    }
+}
+
+void run_wide_resident_publication() {
+    using namespace tyloi::cuda;
+    constexpr std::int64_t experts=4;
+    constexpr std::array<std::int64_t,5> initial{1,-1,INT64_C(1)<<35,1,3};
+    constexpr auto table_bytes=3*experts*sizeof(std::uint64_t);
+    constexpr auto route_bytes=sizeof(initial);
+    Stream stream;
+    Mapped source(table_bytes+sizeof(std::uint64_t)),published(route_bytes+8);
+    Device table(table_bytes),cached(experts*sizeof(std::uint64_t)),ids(route_bytes);
+    check(cudaMemsetAsync(cached.value,0,experts*sizeof(std::uint64_t),stream.value));
+    auto* host=reinterpret_cast<std::uint64_t*>(source.host);
+    auto* ready=reinterpret_cast<std::uint32_t*>(published.host+route_bytes);
+    Graph graph;
+    check(cudaStreamBeginCapture(stream.value,cudaStreamCaptureModeGlobal));
+    if(!try_prepare_resident_routes_cached(reinterpret_cast<const std::uint64_t*>(source.device),
+            static_cast<std::uint64_t*>(table.value),static_cast<const std::int64_t*>(ids.value),
+            initial.size(),experts,1,nullptr,stream.value,nullptr,
+            reinterpret_cast<const std::uint64_t*>(source.device+table_bytes),
+            static_cast<std::uint64_t*>(cached.value),
+            {reinterpret_cast<std::int32_t*>(published.device),
+             reinterpret_cast<std::uint32_t*>(published.device+route_bytes),nullptr,true}))
+        throw std::runtime_error("wide resident publication rejected its bounded route set");
+    check(cudaStreamEndCapture(stream.value,&graph.value));
+    check(cudaGraphInstantiate(&graph.executable,graph.value,0));
+    for(int pass=0;pass<16;++pass) {
+        auto routes=initial;routes[0]=pass%experts;routes[1]=-1-pass;
+        routes[2]+=pass;routes[3]=routes[0];
+        host[3*experts]=1+pass/2;
+        for(std::size_t i=0;i<3*experts;++i)host[i]=(1+pass/2)*100+i;
+        std::memset(published.host,0xa5,route_bytes+8);*ready=0;
+        check(cudaMemcpyAsync(ids.value,routes.data(),route_bytes,cudaMemcpyHostToDevice,stream.value));
+        check(cudaGraphLaunch(graph.executable,stream.value));
+        await(std::atomic_ref<std::uint32_t>(*ready),stream.value);
+        if(std::memcmp(published.host,routes.data(),route_bytes) || ready[1]!=0xa5a5a5a5u)
+            throw std::runtime_error("wide resident publication truncated routes or overwrote its guard");
+        std::array<std::uint64_t,3*experts> actual{};
+        check(cudaMemcpyAsync(actual.data(),table.value,table_bytes,cudaMemcpyDeviceToHost,stream.value));
+        check(cudaStreamSynchronize(stream.value));
+        for(const auto expert:routes)if(expert>=0 && expert<experts)
+            for(int role=0;role<3;++role)if(actual[role*experts+expert]!=host[role*experts+expert])
+                throw std::runtime_error("wide resident publication used a stale address generation");
+    }
+}
+
+template<class Id>
+void run_resident_group_geometry(int slots,int capacity,bool timing=false) {
+    using namespace tyloi::cuda;
+    constexpr int experts=37;
+    constexpr std::size_t table_bytes=3*experts*sizeof(std::uint64_t);
+    Stream stream;
+    Mapped mapped(table_bytes+sizeof(std::uint64_t));
+    Device table(table_bytes),cached(experts*sizeof(std::uint64_t));
+    Device ids(std::max(1,slots)*sizeof(Id)),wide(std::max(1,slots)*sizeof(std::int64_t));
+    Device groups((slots+2)*sizeof(RouteGroup));
+    auto* addresses=reinterpret_cast<std::uint64_t*>(mapped.host);
+    const auto prepare=[&] {
+        if constexpr(sizeof(Id)==8)return try_prepare_resident_routes_cached(
+            reinterpret_cast<const std::uint64_t*>(mapped.device),static_cast<std::uint64_t*>(table.value),
+            static_cast<const std::int64_t*>(ids.value),slots,experts,capacity,static_cast<RouteGroup*>(groups.value),
+            stream.value,nullptr,reinterpret_cast<const std::uint64_t*>(mapped.device+table_bytes),
+            static_cast<std::uint64_t*>(cached.value),{});
+        else return try_prepare_resident_routes(reinterpret_cast<const std::uint64_t*>(mapped.device),
+            static_cast<std::uint64_t*>(table.value),static_cast<const std::int32_t*>(ids.value),
+            static_cast<std::int64_t*>(wide.value),slots,experts,capacity,static_cast<RouteGroup*>(groups.value),
+            stream.value,nullptr,reinterpret_cast<const std::uint64_t*>(mapped.device+table_bytes),
+            static_cast<std::uint64_t*>(cached.value));
+    };
+    check(cudaMemsetAsync(cached.value,0,experts*sizeof(std::uint64_t),stream.value));
+    Graph graph;
+    check(cudaStreamBeginCapture(stream.value,cudaStreamCaptureModeGlobal));
+    const int repetitions=timing?128:1;
+    for(int i=0;i<repetitions;++i)if(!prepare())throw std::runtime_error("resident grouping rejected bounded routes");
+    check(cudaStreamEndCapture(stream.value,&graph.value));
+    check(cudaGraphInstantiate(&graph.executable,graph.value,0));
+    for(int pass=0;pass<(timing?1:4);++pass) {
+        std::vector<Id> selected(slots);
+        for(int i=0;i<slots;++i) {
+            selected[i]=pass==0?Id(i):pass==1?Id(3):Id((i*7+pass)%11-1);
+            if constexpr(sizeof(Id)==8)if(pass==3 && i%5==0)selected[i]=Id(1)<<36;
+        }
+        addresses[3*experts]=pass+1;
+        for(int i=0;i<3*experts;++i)addresses[i]=(pass+1)*1000+i;
+        if(slots)check(cudaMemcpyAsync(ids.value,selected.data(),slots*sizeof(Id),cudaMemcpyHostToDevice,stream.value));
+        check(cudaMemsetAsync(groups.value,0xa5,(slots+2)*sizeof(RouteGroup),stream.value));
+        check(cudaMemsetAsync(table.value,0xa5,table_bytes,stream.value));
+        check(cudaGraphLaunch(graph.executable,stream.value));
+        std::vector<RouteGroup> actual(slots+2);
+        std::vector<std::uint64_t> actual_addresses(3*experts);
+        check(cudaMemcpyAsync(actual.data(),groups.value,actual.size()*sizeof(RouteGroup),cudaMemcpyDeviceToHost,stream.value));
+        check(cudaMemcpyAsync(actual_addresses.data(),table.value,table_bytes,cudaMemcpyDeviceToHost,stream.value));
+        check(cudaStreamSynchronize(stream.value));
+        for(std::size_t i=0;i<actual_addresses.size();++i) {
+            const bool selected_expert=std::find(selected.begin(),selected.end(),Id(i%experts))!=selected.end();
+            const auto expected=selected_expert?addresses[i]:UINT64_C(0xa5a5a5a5a5a5a5a5);
+            if(actual_addresses[i]!=expected)
+                throw std::runtime_error("resident grouping changed an unselected address or omitted a projection");
+        }
+        if(actual[0].count<0 || actual[0].count>slots)throw std::runtime_error("resident grouping produced an invalid count");
+        std::vector<std::vector<int>> expected,observed;
+        for(int first=0;first<slots;++first) {
+            int previous=0;
+            for(int i=0;i<first;++i)previous+=selected[i]==selected[first];
+            if(previous%capacity)continue;
+            auto& row=expected.emplace_back();
+            for(int i=first;i<slots && row.size()<std::size_t(capacity);++i)
+                if(selected[i]==selected[first])row.push_back(i);
+        }
+        for(int i=1;i<=actual[0].count;++i) {
+            const auto& row=actual[i];
+            if(row.count<1 || row.count>capacity)throw std::runtime_error("resident grouping overflowed its register tile");
+            auto& result=observed.emplace_back();
+            for(int j=0;j<row.count;++j) {
+                const int slot=row.slots[j];
+                if(slot<0 || slot>=slots || selected[slot]!=row.expert)
+                    throw std::runtime_error("resident grouping changed an expert or route slot");
+                result.push_back(slot);
+            }
+        }
+        std::sort(expected.begin(),expected.end());std::sort(observed.begin(),observed.end());
+        if(expected!=observed)throw std::runtime_error("resident grouping lost or duplicated a route");
+        const auto* guard=reinterpret_cast<const unsigned char*>(&actual.back());
+        for(std::size_t i=0;i<sizeof(RouteGroup);++i)if(guard[i]!=0xa5)
+            throw std::runtime_error("resident grouping overwrote its trailing guard");
+    }
+    if(timing) {
+        cudaEvent_t start,end;check(cudaEventCreate(&start));check(cudaEventCreate(&end));
+        for(int i=0;i<5;++i)check(cudaGraphLaunch(graph.executable,stream.value));
+        check(cudaEventRecord(start,stream.value));
+        for(int i=0;i<20;++i)check(cudaGraphLaunch(graph.executable,stream.value));
+        check(cudaEventRecord(end,stream.value));check(cudaEventSynchronize(end));
+        float ms=0;check(cudaEventElapsedTime(&ms,start,end));
+        check(cudaEventDestroy(start));check(cudaEventDestroy(end));
+        std::cout<<"resident_groups slots="<<slots<<" capacity="<<capacity<<" us="<<ms*1000/(20*repetitions)<<'\n';
     }
 }
 
@@ -645,6 +782,10 @@ int main()try {
     check(status);int device=0,mapped=0;
     check(cudaGetDevice(&device));check(cudaDeviceGetAttribute(&mapped,cudaDevAttrCanMapHostMemory,device));
     if(!mapped){std::cout<<"SKIP: mapped host memory unavailable\n";return 77;}
+    if(std::getenv("TYLOINFER_TEST_RESIDENT_GROUP_TIMING")) {
+        for(int slots:{8,16,32,64})run_resident_group_geometry<std::int64_t>(slots,std::min(4,slots/8),true);
+        return 0;
+    }
     int cases=0;
     for(int input:{0,31,4096,32771})for(int routes:{0,1,10,32,33,80,257}){run(input,routes);++cases;}
     for(int count:{0,1,31,4096,32771})run_acquire(count);
@@ -660,6 +801,11 @@ int main()try {
         run_packing_overlap(threads, wide_ids);
     run_resident_split_m1();
     run_cached_resident_views();
+    run_wide_resident_publication();
+    for(int slots:{0,1,8,10,11,31,32,33,64})for(int capacity:{1,2,3,4,8}) {
+        run_resident_group_geometry<std::int32_t>(slots,capacity);
+        run_resident_group_geometry<std::int64_t>(slots,capacity);
+    }
     run_resident_group_upload();
     std::cout<<"Mapped route/input publication and notification: "<<cases<<" geometries, 16 retained Graph replays each PASS\n";
     std::cout<<"Delayed CPU-to-GPU acquire and payload visibility: 5 geometries, 16 retained Graph replays each PASS\n";

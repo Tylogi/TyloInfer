@@ -89,6 +89,9 @@ struct Config {
     ContinuousBatchConfig continuous_batch;
 };
 
+struct EngineOptions;
+Config resolve_config(const EngineOptions& options);
+
 /** Read a runtime option using the active backend's configuration lifetime. */
 const char* environment_value(const char* name);
 std::uint64_t environment_uint64(const char* name, std::uint64_t fallback);

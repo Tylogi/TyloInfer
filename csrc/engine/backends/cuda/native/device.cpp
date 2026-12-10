@@ -1,5 +1,6 @@
 #include "device.h"
 #include "env.h"
+#include "engine/device_info.h"
 
 #include <sstream>
 #include <string>
@@ -65,6 +66,21 @@ bool separate_memory(int device) {
     TYLOINFER_NATIVE_CUDA_CHECK(cudaDeviceGetAttribute(
         &host_page_tables, cudaDevAttrPageableMemoryAccessUsesHostPageTables, device));
     return !integrated && !host_page_tables;
+}
+
+std::vector<DeviceMemoryInfo> device_memory_info() {
+    std::vector<DeviceMemoryInfo> devices;
+    int count = 0;
+    if (cudaGetDeviceCount(&count) != cudaSuccess) return devices;
+    for (int index = 0; index < count; ++index) {
+        DeviceGuard guard(index);
+        cudaDeviceProp properties{};
+        std::size_t available = 0, total = 0;
+        if (cudaGetDeviceProperties(&properties, index) != cudaSuccess ||
+            cudaMemGetInfo(&available, &total) != cudaSuccess) continue;
+        devices.push_back({std::to_string(index), properties.name, total, available, !separate_memory(index)});
+    }
+    return devices;
 }
 
 DeviceGuard::DeviceGuard(int device) {

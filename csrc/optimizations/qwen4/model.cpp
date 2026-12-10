@@ -23,6 +23,7 @@
 #include "engine/backends/cuda/kernels/projection/gguf/linear.h"
 #include "engine/backends/cuda/kernels/projection/dense.h"
 #include "engine/backends/cuda/executor/executor.h"
+#include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/backends/cuda/executor/options.h"
 #include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/native/tensor/backend.h"
@@ -54,6 +55,7 @@ models::qwen4::Layer::RoutingInput project_router(const Tensor& input, const Ten
         weight.dense().data_ptr<float>(), output.dense().data_ptr<float>(),
         int(input.size(0)), weight.size(0), input.size(1), stream.stream());
     TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
+    if(auto* window=cuda::DecodeWindow::recording())window->mark_current("router_projection_end");
     return {std::move(source), std::move(output)};
 }
 
@@ -287,9 +289,8 @@ bool project_expert_down(const Tensor& weight, const DenseTensor& addresses,
             rows.experts>std::numeric_limits<int>::max() || rows.routes<1 || rows.routes>65535/rows.tokens ||
             (rows.tokens>1 && !rows.device_groups.defined()))return false;
     const auto& image=bank->image;
-    // Q6 single-row and wider Q8 windows favor the original projection tile.
-    if((image.type==GGML_TYPE_Q6_K && rows.tokens==1) ||
-            (image.type==GGML_TYPE_Q8_0 && rows.tokens>4) || image.correction || image.rotation || image.quad_storage_rows ||
+    // Wider Q8 windows favor the original projection tile.
+    if((image.type==GGML_TYPE_Q8_0 && rows.tokens>4) || image.correction || image.rotation || image.quad_storage_rows ||
             !cuda::gguf::supports_indexed_routed(image) || cuda::gguf::original_input(image) ||
             image.out<1 || image.out>std::numeric_limits<int>::max() || image.neuron_len<256 ||
             image.neuron_len%256 || image.neuron_len>std::numeric_limits<int>::max() ||
@@ -530,7 +531,9 @@ public:
             topk256_cuda(logits.dense().data_ptr(),logits.scalar_type()==kFloat16,ids.dense().data_ptr<int32_t>(),
                 selected.dense().data_ptr<float>(),float(weights.routing.scale),stream.stream());
         if(!launched)return fallback();
-        TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();return {std::move(ids),std::move(selected)};
+        TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
+        if(auto* window=cuda::DecodeWindow::recording())window->mark_current("router_selection_end");
+        return {std::move(ids),std::move(selected)};
     }
     Tensor router_logits(const Tensor& input, const Tensor& weight,
             std::int64_t projection_rows) const override {

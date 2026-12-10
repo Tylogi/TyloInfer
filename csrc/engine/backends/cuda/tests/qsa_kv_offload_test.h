@@ -189,6 +189,13 @@ inline void qsa_reserved_staging_case() {
     actual.advance_graph(1);
     equal(single.output,refused.forward(single.x,single.pos,tb::arange(12,history.options()),true),
         "QSA reserved staging replay after a wide verification plan");
+    const std::array<std::int64_t,1> stale_position{11}, current_position{12};
+    if (last.refresh(stale_position) || !last.refresh(current_position) || last.refresh(current_position))
+        throw std::runtime_error("RAM QSA replay plan did not validate its committed position and consumption");
+    last.materialize();
+    actual.truncate(11);
+    if (last.refresh(current_position))
+        throw std::runtime_error("RAM QSA replay plan accepted a rolled-back cache position");
     std::cout<<"QSA optional RAM staging admission, failure fallback and width reuse PASS\n";
 }
 

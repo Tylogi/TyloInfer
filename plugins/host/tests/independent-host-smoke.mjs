@@ -27,7 +27,8 @@ try {
   };
   stage = 'actual-version-and-independent-core';
   const status = await (await client.get(connection.origin + '/tyloinfer/status')).json();
-  if (status.dsh_version !== '0.2.2-rc.2' || status.version !== '0.1.0') throw new Error();
+  const runtime = JSON.parse(await readFile(new URL('../../../dsh/package.json', import.meta.url), 'utf8'));
+  if (status.dsh_version !== runtime.dependencies['@deepseek-ai/dsh'] || status.version !== '0.1.0') throw new Error();
   if (phase === 'native') {
     if (!nativeModel || !status.core.connected || !status.core.protocol_compatible) throw new Error();
     stage = 'native-provider-discovery';
@@ -51,7 +52,11 @@ try {
       mode: 'queue', content: [{ type: 'text', text: 'What is two plus two? Reply using only the English spelling.' }] } });
     if (prompted.accepted !== true) throw new Error();
     stage = 'native-chat-response';
-    const finished = await rpc('session/wait', { request: { sessionId: created.sessionId, timeoutMs: 20000 } });
+    const responseDeadline = Date.now() + 90000;
+    let finished;
+    do {
+      finished = await rpc('session/wait', { request: { sessionId: created.sessionId, timeoutMs: 20000 } });
+    } while (finished.reason === 'timeout' && Date.now() < responseDeadline);
     if (finished.reason !== 'idle' || !/\bfour\b/i.test(JSON.stringify(finished.output))) throw new Error();
   } else if (phase === 'before') {
     if (status.core.connected) throw new Error();

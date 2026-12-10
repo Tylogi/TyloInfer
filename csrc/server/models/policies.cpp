@@ -1,4 +1,5 @@
 #include "policies.h"
+#include "engine/config.h"
 #include "api/errors.h"
 #include "storage/storage.h"
 #include "storage/sqlite.h"
@@ -281,6 +282,19 @@ json RuntimePolicies::memory_policy() const {
     auto access = storage_.access();
     const auto saved = read_policy(access.database, memory_key);
     return saved.is_null() ? validate_memory(json::object()) : saved;
+}
+
+engine::EngineOptions::PrefixCacheOptions RuntimePolicies::prefix_options() const {
+    const auto policy = memory_policy();
+    const auto defaults = engine::resolve_config().prefix_cache;
+    engine::EngineOptions::PrefixCacheOptions result;
+    result.directory = policy.at("prefix_directory").is_null() ? defaults.directory
+        : std::filesystem::u8path(policy.at("prefix_directory").get<std::string>());
+    result.disk_bytes = policy.at("prefix_disk_limit_bytes").is_null() ? defaults.disk_bytes
+        : policy.at("prefix_disk_limit_bytes").get<std::uint64_t>();
+    result.ram_bytes = policy.at("prefix_ram_limit_bytes").is_null() ? defaults.ram_bytes
+        : policy.at("prefix_ram_limit_bytes").get<std::uint64_t>();
+    return result;
 }
 
 json RuntimePolicies::check_memory(const json& body) const {

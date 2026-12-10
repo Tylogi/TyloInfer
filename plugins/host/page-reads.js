@@ -22,6 +22,7 @@ const reads = Object.freeze({
   listener: ['/api/v1/runtime/listener', {}],
   memory_policy: ['/api/v1/runtime/memory-policy', {}],
   inference_policy: ['/api/v1/runtime/inference-policy', {}],
+  optimizations: ['/api/v1/runtime/optimizations', { refresh: value => typeof value === 'boolean' }],
   context_policy: ['/api/v1/runtime/context-policy', {}],
   model_aliases: ['/api/v1/runtime/model-aliases', {}],
   authentication_policy: ['/api/v1/auth/policy', {}],
@@ -51,7 +52,8 @@ export function resolveCoreRead(payload) {
     if (!Object.hasOwn(fields, key) || !fields[key](value)) return null;
     query.set(key, String(value));
   }
-  return { kind: 'read', resource: payload.resource, path, query: query.toString() };
+  return { kind: 'read', resource: payload.resource, path, query: query.toString(),
+    ...(payload.resource === 'optimizations' && params.refresh ? { maintenance: true } : {}) };
 }
 
 /** Resolve analysis by the core's catalog artifact id, not a path or model name. */

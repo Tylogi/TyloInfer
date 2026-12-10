@@ -1,20 +1,20 @@
 import React, { useMemo, useState } from 'react';
 import { InferencePolicyView } from '../../../TyloInferStudio/src/features/connections/InferencePolicyView.tsx';
+import { OptimizationPackagesView } from '../../../TyloInferStudio/src/features/connections/OptimizationPackagesView.tsx';
 import { ModelAliasMappingView } from '../../../TyloInferStudio/src/features/connections/ModelAliasMappingView.tsx';
 import { RemoteRoutingView } from '../../../TyloInferStudio/src/features/connections/RemoteRoutingView.tsx';
 import { runtimeModelNames } from '../../../TyloInferStudio/src/features/runtime/modelSelection.ts';
 import { useServiceConfirmation } from './service-confirmation.jsx';
 import { CoreError } from './page-kit.jsx';
-import { Icon, SectionLabel, SettingRow, TMPanel } from '../../../TyloInferStudio/src/app/display.tsx';
+import { SectionLabel, SettingRow, TMPanel } from '../../../TyloInferStudio/src/app/display.tsx';
 import { PageTabs } from './page-navigation.jsx';
 import { MemoryControls } from './memory-controls.jsx';
-import { GlobalContext } from './global-context.jsx';
 import { AuthenticationControls, ListenerControls } from './service-connection-controls.jsx';
 
 function PolicyPanel({ title, entry, children }) {
   return <><SectionLabel title={title} /><TMPanel className="server-settings-panel"><div className="setting-list">{entry?.error ? <CoreError error={entry.error} /> : entry?.value !== undefined ? children(entry.value) : <p role="status">…</p>}</div></TMPanel></>;
 }
-export function ServiceContent({ values, inventory, api, mutation, tr, openSettings, refreshKey, selectedModel }) {
+export function ServiceContent({ values, inventory, api, mutation, tr, openSettings, refreshKey, selectedModel, onDownloadOptimizations }) {
   const [section, setSection] = useState('general');
   const [visited, setVisited] = useState(['general']);
   const [remoteError, setRemoteError] = useState('');
@@ -28,9 +28,9 @@ export function ServiceContent({ values, inventory, api, mutation, tr, openSetti
     deleteRemoteNode: id => mutation.run(async signal => { await api.deleteRemoteNode(id, signal); return { removed: true }; }),
   };
   const authentication = values.authentication_policy;
-  return <div className="service-view"><PageTabs items={[["general", tr('常用', 'General')], ["cache", tr('缓存', 'Cache')], ["advanced", tr('高级', 'Advanced')]]} value={section} onChange={value => { setSection(value); setVisited(current => current.includes(value) ? current : [...current, value]); }} label={tr('服务设置分类', 'Service settings sections')} />
+  return <div className="service-view"><PageTabs items={[["general", tr('常用', 'General')], ["cache", tr('缓存', 'Cache')], ["optimizations", tr('优化包', 'Optimizations')], ["advanced", tr('高级', 'Advanced')]]} value={section} onChange={value => { setSection(value); setVisited(current => current.includes(value) ? current : [...current, value]); }} label={tr('服务设置分类', 'Service settings sections')} />
+    <div className="server-page" role="tabpanel" aria-label={tr('优化包', 'Optimizations')} hidden={section !== 'optimizations'}>{visited.includes('optimizations') && <OptimizationPackagesView services={api} tr={tr} disabled={disabled} onDownload={onDownloadOptimizations} />}</div>
     <div className="server-page" role="tabpanel" aria-label={tr('服务配置', 'Service configuration')} hidden={section !== 'general'}>
-      <div className="server-active-notice"><Icon name="info" size={15} /><span>{tr('服务连接由 Host 管理；修改推理策略无需重新打开 Agent，也不会自动加载模型。', 'The Host manages the connection. Updating inference policy does not reopen the Agent or automatically load a model.')}</span></div>
       <PolicyPanel title={tr('API 参数', 'API parameters')} entry={values.listener}>{value => <>
         <SettingRow title={tr('模型 ID', 'Model ID')} detail={tr('用于对话补全请求。', 'Used for chat completions.')} trailing={<div className="server-row-actions server-model-control"><ModelAliasMappingView key={refreshKey} models={runtimeModelNames([], inventory?.instances || [])} selectedModel={selectedModel} services={aliasServices} connectionScope={confirmation.connectionScope} notify={() => {}} writeBlocked={disabled} /></div>} />
         {values.model_aliases?.error && <CoreError error={values.model_aliases.error} />}
@@ -38,10 +38,8 @@ export function ServiceContent({ values, inventory, api, mutation, tr, openSetti
         <ListenerControls listener={value} api={api} mutation={mutation} disabled={disabled} tr={tr} />
         <AuthenticationControls entry={authentication} api={api} mutation={mutation} disabled={disabled} tr={tr} />
       </>}</PolicyPanel>
-      <MemoryControls values={values} inventory={inventory} api={api} mutation={mutation} tr={tr} refreshKey={refreshKey} />
       {values.inference_policy?.error && <CoreError error={values.inference_policy.error} />}
       <InferencePolicyView enabled={values.inference_policy?.value?.mtp_enabled} ready={Boolean(values.inference_policy?.value)} busy={disabled} changeMtp={next => save('inference_policy', { mtp_enabled: next })} tr={tr} />
-      <GlobalContext key={refreshKey} values={values} inventory={inventory} confirmation={confirmation} refreshKey={refreshKey} disabled={disabled} tr={tr} api={api} mutation={mutation} />
     </div>
     <div className="server-page" role="tabpanel" aria-label={tr('缓存配置', 'Cache configuration')} hidden={section !== 'cache'}>{visited.includes('cache') && <><MemoryControls cache values={values} inventory={inventory} api={api} mutation={mutation} tr={tr} refreshKey={refreshKey} /><p className="configuration-effect">{tr('前缀清单、分层占用与缓存维护在资源页查看；不会自动清理缓存。', 'Inspect cache inventory, tier usage and maintenance on Resources. No cache is cleared automatically.')}</p></>}</div>
     <div className="server-page" role="tabpanel" aria-label={tr('高级配置', 'Advanced configuration')} hidden={section !== 'advanced'}>{section === 'advanced' && <>

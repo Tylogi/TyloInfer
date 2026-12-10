@@ -204,6 +204,7 @@ int main(int argc, char** argv) {
             {"--m1-affine-k-check", [] { gguf_dense_pairs_test::run_m1_affine_k(); }},
             {"--aligned-m1-check", [] { gguf_dense_pairs_test::run_aligned_m1(); }},
             {"--dense-format-pair-check", [] { gguf_dense_pairs_test::run_dense_format_pairs(); }},
+            {"--streamed-q6-check", [] { gguf_projection_precision_test::check_streamed_q6_rows(); }},
             {"--long-dense-pair-check", [] { gguf_dense_pairs_test::run_long_dense_pairs(); }},
             {"--dense-parallel-projection-check", [&] { gguf_projection_precision_test::check_parallel_projection(executor); }},
             {"--parallel-projection-check", [&] { gguf_projection_precision_test::check_parallel_projection(executor); }},

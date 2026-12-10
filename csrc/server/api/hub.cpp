@@ -1,6 +1,7 @@
 #include "handlers.h"
 #include "hub/hub.h"
 #include "http.h"
+#include "runtime_capacity.h"
 #include "instance.h"
 #include "jobs/jobs.h"
 #include "models/catalog.h"
@@ -71,7 +72,15 @@ Json variant_groups(const char* source, const std::string& repo, const std::vect
         group["files"].push_back(file.name); group["byte_size"] = group["byte_size"].get<std::uint64_t>() + file.size;
     }
     Json variants = Json::array();
-    for (auto& [name, value] : groups) variants.push_back(std::move(value));
+    for (auto& [name, value] : groups) {
+        const auto bytes = value["byte_size"].get<std::uint64_t>();
+        if (bytes > 0) {
+            value["estimated_resident_weight_bytes"] = bytes;
+            value["configuration"]["required_memory_bytes"] = bytes;
+            value["configuration"]["reasons"] = Json::array({"File-size estimate; tensor metadata is unavailable."});
+        }
+        variants.push_back(std::move(value));
+    }
     return variants;
 }
 Json repository(const Hub::Repo& repo) {
@@ -81,11 +90,13 @@ Json repository(const Hub::Repo& repo) {
         total += file.size;
         files.push_back({{"name", file.name}, {"byte_size", file.size}, {"sha256", file.sha256.empty() ? Json(nullptr) : Json(file.sha256)}});
     }
-    return {{"provider", provider(repo.source.provider)}, {"repo_id", repo.source.repo}, {"revision", repo.source.revision},
+    Json result{{"provider", provider(repo.source.provider)}, {"repo_id", repo.source.repo}, {"revision", repo.source.revision},
         {"source_url", repo.url}, {"downloads", nullptr}, {"likes", nullptr}, {"total_bytes", total},
         {"files", files}, {"variants", variant_groups(provider(repo.source.provider), repo.source.repo, repo.files)},
         {"tags", Json::array()}, {"architectures", Json::array()},
         {"modalities", Json::array()}, {"gated", nullptr}, {"runtime_compatible", nullptr}};
+    result.update(repo.metadata);
+    return result;
 }
 // Query parameters follow the Python hub routes: an absent value keeps its documented default.
 std::string parameter(const httplib::Request& request, const char* name, const std::string& fallback, std::size_t limit) {
@@ -133,25 +144,36 @@ Json searched(const Hub::Page& value) {
     for (const auto& item : value.items) data.push_back(summary(item));
     return {{"data", std::move(data)}, {"next_cursor", value.cursor.empty() ? Json(nullptr) : Json(value.cursor)}};
 }
-Json system_profile(const std::string& backend) {
+Json system_profile(const EngineInstances& instances) {
+    const auto& backend = instances.backend();
     const auto [physical, available] = host_memory_bytes();
+    const auto runtime = runtime_capacity(instances);
+    auto pools = Json::array(), names = Json::array();
+    const bool unified = runtime.at("memory_architecture") == "unified";
+    pools.push_back({{"kind", unified ? "uma" : "ram"}, {"device", nullptr},
+        {"capacity_bytes", physical ? Json(physical) : Json(nullptr)}, {"bandwidth_bytes_per_second", nullptr}});
+    for (const auto& device : runtime.at("gpu_devices")) {
+        names.push_back(device.at("name"));
+        if (!device.at("unified_memory").get<bool>())
+            pools.push_back({{"kind", "vram"}, {"device", device.at("id")},
+                {"capacity_bytes", device.at("memory_total_bytes")}, {"bandwidth_bytes_per_second", nullptr}});
+    }
     const char* platform = "unknown";
     const char* machine = "unknown";
 #ifdef _WIN32
     platform = "Windows";
 #else
-    utsname names{};
-    if (uname(&names) == 0) { platform = names.sysname; machine = names.machine; }
+    utsname identity{};
+    if (uname(&identity) == 0) { platform = identity.sysname; machine = identity.machine; }
 #endif
     const auto normalized = backend == "cuda" ? "cuda" : backend == "metal" ? "metal" : backend == "hip" ? "rocm" : backend.empty() ? "cpu" : "unknown";
     const auto capacity = physical ? Json(physical) : Json(nullptr);
     return {{"platform", platform}, {"machine", machine}, {"backend", normalized}, {"cpu_name", nullptr},
         {"cpu_cores", static_cast<int>(std::max(1u, std::thread::hardware_concurrency()))},
-        {"gpu_names", Json::array()}, {"gpu_cores", nullptr}, {"physical_memory_bytes", capacity},
+        {"gpu_names", names}, {"gpu_cores", nullptr}, {"physical_memory_bytes", capacity},
         {"available_memory_bytes", available ? Json(available) : Json(nullptr)},
         {"runtime_memory_budget_bytes", nullptr},
-        {"memory_pools", Json::array({{{"kind", "ram"}, {"device", nullptr}, {"capacity_bytes", capacity},
-            {"bandwidth_bytes_per_second", nullptr}}})}};
+        {"memory_pools", pools}};
 }
 // The official catalog keeps the Python field set; residency estimates stay null natively.
 std::string official_label(const std::string& name) {
@@ -168,7 +190,9 @@ std::string official_label(const std::string& name) {
     return name;
 }
 Json official_model(const std::vector<const Hub::OfficialModel*>& group, const Json& system) {
-    const auto& chosen = *group.front();
+    const auto available = std::find_if(group.begin(), group.end(), [](const auto* model) { return !model->files.empty(); });
+    const auto chosen_index = available == group.end() ? 0 : static_cast<std::size_t>(available - group.begin());
+    const auto& chosen = *group[chosen_index];
     const auto name = chosen.summary.repo.substr(chosen.summary.repo.find('/') + 1);
     const auto display = official_label(name);
     const auto modalities = chosen.summary.modalities.empty() ? std::vector<std::string>{"text"} : chosen.summary.modalities;
@@ -197,7 +221,7 @@ Json official_model(const std::vector<const Hub::OfficialModel*>& group, const J
         {"active_parameter_label", nullptr}, {"parameter_breakdown", nullptr}, {"mtp_supported", nullptr},
         {"cache_profile", nullptr}, {"modalities", modalities}, {"capabilities", capabilities},
         {"precision_options", Json::array()}, {"license", nullptr}, {"supports_ssd_streaming", false},
-        {"sources", sources}, {"selected_source", sources.front()},
+        {"sources", sources}, {"selected_source", sources[chosen_index]},
         {"revision", chosen.source.revision.empty() ? "main" : chosen.source.revision},
         {"downloads", chosen.summary.downloads}, {"likes", chosen.summary.likes},
         {"updated_at", chosen.summary.updated.empty() ? Json(nullptr) : Json(chosen.summary.updated)},
@@ -334,8 +358,8 @@ void hub_search(const Services& services, const httplib::Request& request, httpl
 
 void hub_official(const Services& services, const httplib::Request& request, httplib::Response& response) {
     auto& hub = services.hub;
-    const auto system = system_profile(services.backend);
-    const auto models = hub.official(flag(request, "refresh", false));
+    const auto system = system_profile(services.instances);
+    const auto models = hub.official(flag(request, "refresh", false), request.path.ends_with("/local"));
     std::map<std::string, std::vector<const Hub::OfficialModel*>> groups;
     for (const auto& model : models)
         groups[lowercase(model.summary.repo.substr(model.summary.repo.find('/') + 1))].push_back(&model);
@@ -361,8 +385,8 @@ void hub_readme(const Services& services, const httplib::Request& request, httpl
 }
 
 void hub_repository(const Services& services, const httplib::Request& request, httplib::Response& response) {
-    set_json(response, repository(services.hub.info({provider(request.matches[1]), request.matches[2].str() + "/" + request.matches[3].str(), request.get_param_value("revision")},
-        {request.is_connection_closed, {}})));
+    set_json(response, repository(services.hub.cached_info({provider(request.matches[1]), request.matches[2].str() + "/" + request.matches[3].str(), request.get_param_value("revision")},
+        flag(request, "refresh", false))));
 }
 
 void hub_resolve(const Services& services, const httplib::Request& request, httplib::Response& response) {
@@ -377,7 +401,7 @@ void hub_resolve(const Services& services, const httplib::Request& request, http
         revision = match[3].str();
         name = match[2].str();
     }
-    set_json(response, repository(services.hub.info({selected, name, revision}, {request.is_connection_closed, {}})));
+    set_json(response, repository(services.hub.cached_info({selected, name, revision})));
 }
 
 void hub_reuse(const Services& services, const httplib::Request& request, httplib::Response& response) {

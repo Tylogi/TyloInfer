@@ -4,6 +4,8 @@ import { formatDuration, formatNumber } from '../../app/formatters';
 import type { RuntimeStatus, ServingStatistics } from '../../shared/api/contracts/runtime';
 import { useSettings } from '../settings/SettingsProvider';
 import './serving.css';
+import { LiveThroughputPanel } from './LiveThroughputPanel';
+import { ExpertHeatmap } from './ExpertHeatmap';
 
 type StatisticsProps = { data?: ServingStatistics | null; scope: ServingStatistics['scope']; model?: string };
 
@@ -20,18 +22,15 @@ export function ServingStatisticsPanel({ data, error, unavailable, scope, onScop
   const queued = activity?.reduce((total, item) => total + item.queued_requests, 0);
   return <>
     <div className="serving-heading">
-      <SectionLabel title={tr('服务统计', 'Serving statistics')} subtitle={model || tr('已完成请求 · 所有模型', 'Completed requests · all models')} />
+      <SectionLabel title={tr('服务统计', 'Serving statistics')} subtitle={model || tr('所有模型', 'All models')} />
       <div className="serving-scope" role="group" aria-label={tr('统计范围', 'Statistics scope')}>
         <button type="button" aria-pressed={scope === 'session'} onClick={() => onScopeChange('session')}>{tr('本次运行', 'Session')}</button>
         <button type="button" aria-pressed={scope === 'alltime'} onClick={() => onScopeChange('alltime')}>{tr('全部历史', 'All time')}</button>
       </div>
     </div>
     {unavailable && <p className="configuration-effect" role="status">{unavailable}</p>}
-    <div className="metric-grid">
-      <MetricTile label={tr('预填充', 'Prefill')} value={formatNumber(totals?.prefill_tps ?? undefined, 1)} unit="tok/s"
-        detail={tr('输入处理', 'Prompt processing')} icon="text-forward" />
-      <MetricTile label={tr('解码', 'Decode')} value={formatNumber(totals?.decode_tps ?? undefined, 1)} unit="tok/s"
-        detail={tr('输出生成', 'Token generation')} icon="waveform" />
+    <LiveThroughputPanel data={data} model={model} error={error} />
+    <div className="metric-grid serving-summary">
       <MetricTile label={tr('首字延迟', 'TTFT')} value={formatNumber(totals?.ttft_ms ?? undefined, 1)} unit="ms"
         detail={tr('已完成请求平均值', 'Completed request average')} icon="clock" />
       <MetricTile label={tr('前缀复用', 'Prefix reuse')} value={totals?.cache_hit_rate == null ? '--' : `${formatNumber(totals.cache_hit_rate, 1)}%`}
@@ -39,6 +38,7 @@ export function ServingStatisticsPanel({ data, error, unavailable, scope, onScop
       <MetricTile label={tr('并发数', 'Concurrency')} value={formatNumber(concurrency)}
         detail={queued ? tr(`${formatNumber(queued)} 个排队`, `${formatNumber(queued)} queued`) : tr('当前活动请求', 'Active requests')} icon="queue" />
     </div>
+    <ExpertHeatmap data={data} model={model} />
     {active.length > 0 && <>
       <SectionLabel title={tr('当前请求', 'Current requests')} />
       <TMPanel className="serving-activity-panel">{active.map(item => <div className="serving-model-activity" key={item.instance_id}>
@@ -49,7 +49,7 @@ export function ServingStatisticsPanel({ data, error, unavailable, scope, onScop
         {item.requests.length === 0 && <div className="serving-request"><span>{tr('处理中', 'Processing')}</span></div>}
         {item.requests.map(request => <div className="serving-request" key={request.id}>
           <code title={request.id}>{request.id.slice(-12)}</code>
-          <span className="serving-phase">{request.phase === 'generating' ? tr('生成中', 'Generating') : tr('预填充中', 'Prefilling')}</span>
+          <span className="serving-phase">{request.phase === 'queued' ? tr('排队中', 'Queued') : request.phase === 'generating' ? tr('生成中', 'Generating') : tr('预填充中', 'Prefilling')}</span>
           <span>{formatNumber(request.phase === 'generating' ? request.generated_tokens : request.processed_tokens)} tokens</span>
           <span>{formatNumber(request.phase === 'generating' ? request.decode_tps : request.prefill_tps, 1)} tok/s</span>
           <span>{formatDuration(request.elapsed_seconds)}</span>

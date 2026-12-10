@@ -222,10 +222,10 @@ __global__ void project_dense_group(DenseGroupPacket packet,int columns,const bl
     }
 }
 
-// Original four-warp HC down/injection dot, with two immutable fragments
-// prefetched per lane. Never touch mutable activation/output before the wait.
+// Retain the four-warp dot's addition tree while staging every immutable
+// fragment before the wait. Mutable activation/output is accessed afterwards.
 __global__ void __launch_bounds__(128) project_dense_hc_q8_prefetched(DenseGroupPacket packet,const block_q8_1* input) {
-    constexpr int Prefetch=2;
+    constexpr int Prefetch=8;
     using F=PreparedDot<GGML_TYPE_Q8_0>;
     tyloi::cuda::dependent_release();
     int lane=threadIdx.x,warp=threadIdx.y,tid=warp*32+lane;

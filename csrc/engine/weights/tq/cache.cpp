@@ -458,4 +458,5 @@ bool TqCache::set_learning(bool enabled) { return storage_->set_learning(enabled
 void TqCache::begin_route_warmup() { storage_->begin_route_warmup(); }
 void TqCache::end_route_warmup() noexcept { storage_->end_route_warmup(); }
 std::uint64_t TqCache::streamed_bytes() const { return storage_->streamed_bytes(); }
+::tyloi::weights::RoutedTimings TqCache::timings() const { return storage_->timings(); }
 std::vector<std::pair<std::string, double>> TqCache::metrics() const { return storage_->metrics(); }

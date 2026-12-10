@@ -12,6 +12,24 @@
 namespace {
 using namespace server_test::inference_fixture;
 
+void layer_progress_checks() {
+    std::vector<std::size_t> completed;
+    const auto report = [&](std::size_t count, std::size_t total) {
+        CHECK(total == 4);
+        completed.push_back(count);
+    };
+    { const tyloi::weights::LayerLoadProgress progress(report, 0, 4); }
+    CHECK((completed == std::vector<std::size_t>{0, 1}));
+    try {
+        const tyloi::weights::LayerLoadProgress progress(report, 1, 4);
+        throw std::runtime_error("fixture load failure");
+    } catch (const std::runtime_error&) {}
+    CHECK((completed == std::vector<std::size_t>{0, 1, 1}));
+    { const tyloi::weights::LayerLoadProgress progress(report, 0, 0); }
+    CHECK(completed.size() == 3);
+    { const tyloi::weights::LayerLoadProgress progress([](auto, auto) { throw std::runtime_error("reporting unavailable"); }, 0, 4); }
+}
+
 void jobs_http_checks(const fs::path& executable) {
     Server server(executable);
     fixture_model(server.root / "source");
@@ -184,6 +202,29 @@ void policy_load_checks(const fs::path& executable) {
     CHECK(mtp_enabled() && mtp_enabled(true, true) && !mtp_enabled(true, false));
     put("/api/runtime/inference-policy", {{"mtp_enabled", false}});
     CHECK(!mtp_enabled(false, true) && !mtp_enabled(true));
+    const auto configure_cache = [&](const Json& policy) {
+        const auto response = client.Put("/api/runtime/memory-policy", policy.dump(), "application/json");
+        CHECK(response && response->status == 202);
+        return server.complete(response);
+    };
+    CHECK(configure_cache({{"prefix_ram_limit_bytes", 4096}, {"prefix_disk_limit_bytes", 8192}})["status"] == "succeeded");
+    const auto cache_limits = [&] {
+        Json result = Json::object();
+        const auto observed = server.get("/api/runtime/instances");
+        for (const auto& metric : observed["data"][0]["session_metrics"])
+            result[metric[0].get<std::string>()] = metric[1];
+        return result;
+    };
+    CHECK(cache_limits()["prefix_cache_ram_max_bytes"] == 4096);
+    CHECK(cache_limits()["prefix_cache_disk_max_bytes"] == 8192);
+    CHECK(server.get("/api/runtime/memory-policy")["effective_prefix_ram_limit_bytes"] == 4096);
+    CHECK(configure_cache({{"prefix_directory", path_utf8(server.root / "different-cache")}})["status"] == "failed");
+    CHECK(server.get("/api/runtime/memory-policy")["prefix_directory"].is_null());
+    unload();
+    CHECK(load("sized")["context_size"] == 512);
+    CHECK(cache_limits()["prefix_cache_ram_max_bytes"] == 4096);
+    CHECK(cache_limits()["prefix_cache_disk_max_bytes"] == 8192);
+    CHECK(server.get("/api/runtime/memory-policy")["effective_prefix_disk_limit_bytes"] == 8192);
     unload();
     server.process->close_input(); CHECK(server.process->wait() == 0);
 }
@@ -1252,7 +1293,7 @@ void shutdown_checks(const fs::path& executable) {
 
 int run_tests(const std::vector<fs::path>& args) try {
     if (args.size() == 3 && args[1] == "--fixture-server") return fixture_server(args[2]);
-    if (args.size() == 1) server_test::jobs_checks();
+    if (args.size() == 1) { layer_progress_checks(); server_test::jobs_checks(); }
     else if (args.size() == 2 && args[1] == "--jobs") jobs_http_checks(fs::absolute(args[0]));
     else if (args.size() == 2 && args[1] == "--runtime-observation") runtime_observation_checks(fs::absolute(args[0]));
     else if (args.size() == 2 && args[1] == "--policies") policy_load_checks(fs::absolute(args[0]));

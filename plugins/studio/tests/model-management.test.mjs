@@ -11,19 +11,19 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
 function fixture(options = {}) {
   const calls = [];
   const timers = new Set();
-  let loaded = [];
+  let instances = [];
   let operation = job();
   let handler;
   const connection = { rpc: { call: async (channel, method, payload, signal) => {
     calls.push({ channel, method, payload, signal });
     signal?.throwIfAborted();
     if (handler) { const reply = await handler(method, payload, signal); if (reply !== undefined) return reply; }
-    if (method === 'core/read') return ok({ data: payload.resource === 'models' ? [{ id: 'artifact', name: 'Example', loadable: true }] : payload.resource === 'loaded_models' ? loaded : [] });
+    if (method === 'core/read') return ok({ data: payload.resource === 'models' ? [{ id: 'artifact', name: 'Example', loadable: true }] : payload.resource === 'instances' ? instances : payload.resource === 'loaded_models' ? instances.map(item => ({ id: item.model })) : [] });
     if (method === 'models/load' || method === 'models/unload') return ok({ operation_id: id, status: 'accepted' });
     return ok(operation);
   } } };
   const manager = createModelManager(connection, { schedule: callback => { timers.add(callback); return () => timers.delete(callback); }, ...options });
-  return { manager, connection, calls, timers, setLoaded: value => { loaded = value; }, setJob: value => { operation = value; }, intercept: value => { handler = value; },
+  return { manager, connection, calls, timers, setInstances: value => { instances = value; }, setJob: value => { operation = value; }, intercept: value => { handler = value; },
     writes: () => calls.filter(call => ['models/load', 'models/unload', 'operations/cancel'].includes(call.method)) };
 }
 
@@ -49,11 +49,11 @@ test('retains structured core rejections and rejects non-model jobs', async () =
   await assert.rejects(api.unload({ instance_id: instance, force: false }), error => error.code === rejection.code && error.details.http_status === 422);
   await assert.rejects(createModelApi({ rpc: { call: async () => ok(job('running', { kind: 'download' })) } }).get(id), error => error.code === 'tyloinfer/core-invalid-response');
 });
-test('mount, refresh and navigation read three separate inventories without writes', async () => {
+test('mount, refresh and navigation read artifacts and runtime instances without writes', async () => {
   const f = fixture();
   const stop = f.manager.watch();
   await flush();
-  assert.deepEqual(f.calls.map(call => call.payload.resource), ['models', 'loaded_models', 'instances']);
+  assert.deepEqual(f.calls.map(call => call.payload.resource), ['models', 'instances']);
   assert.equal(f.manager.getSnapshot().inventory.loadedModels.length, 0);
   await f.manager.refresh();
   stop();
@@ -77,7 +77,7 @@ test('guards duplicate submits and refreshes actual inventory only after native 
   await flush();
   assert.equal(f.manager.getSnapshot().operation.status, 'running');
   assert.equal(f.timers.size, 1);
-  f.setLoaded([{ id: 'loaded', model: 'artifact', instance_id: instance, state: 'ready' }]);
+  f.setInstances([{ id: instance, model: 'artifact', state: 'ready' }]);
   f.setJob(job('succeeded', { progress: 1 }));
   await f.manager.poll();
   assert.equal(f.manager.getSnapshot().operation.status, 'succeeded');
@@ -88,7 +88,7 @@ test('guards duplicate submits and refreshes actual inventory only after native 
 });
 test('requires an actual runtime instance for unload and sends force false unless explicitly selected', async () => {
   const f = fixture();
-  f.setLoaded([{ id: 'loaded', model: 'artifact', instance_id: instance, state: 'ready' }]);
+  f.setInstances([{ id: instance, model: 'artifact', state: 'ready' }]);
   await f.manager.refresh();
   assert.equal(await f.manager.unload({ instance_id: 'artifact' }), false);
   assert.equal(await f.manager.unload({ instance_id: instance }), true);

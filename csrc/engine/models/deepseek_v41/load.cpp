@@ -64,6 +64,7 @@ void load_weights(Model& model, const tyloi::weights::Loader& tensors,
         model.tables.engram_parameters = deepseek_v41_runtime::EngramHashState::load_parameters(tensors.source, model.config);
         model.blocks.reserve(static_cast<std::size_t>(model.num_hidden_layers()));
         for (int layer = 0; layer < model.num_hidden_layers(); ++layer) {
+            const auto progress = tensors.track_layer(layer, model.num_hidden_layers());
             const auto type = std::string(model.metadata.layer_types.at(static_cast<std::size_t>(layer)));
             const int device = placement.device_for_layer(layer);
             const bool cpu_offloaded = false;

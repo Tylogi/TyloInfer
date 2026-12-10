@@ -141,7 +141,10 @@ function managedJob(value, id, jobKinds) {
 function nativeInstance(value) {
   if (!record(value) || typeof value.instance_id !== 'string') return value;
   return { ...value, id: value.instance_id, pinned: value.policy?.pin === true, idle_ttl_seconds: value.policy?.idle_ttl_seconds ?? null,
-    state: value.state === 'loaded' ? (value.active_requests > 0 ? 'busy' : 'ready') : value.state, devices: [] };
+    state: value.state === 'loaded' ? (value.active_requests > 0 ? 'busy' : 'ready') : value.state,
+    metrics: Array.isArray(value.metrics) ? Object.fromEntries(value.metrics) : value.metrics,
+    session_metrics: Array.isArray(value.session_metrics) ? Object.fromEntries(value.session_metrics) : value.session_metrics,
+    devices: value.memory?.devices?.map(device => device.device_id) ?? [] };
 }
 
 export function corePathPrefix(base) {
@@ -366,8 +369,11 @@ export function createCoreBridge({ getProvider, resolveCredential, prepareProvid
           if (call.resource === 'capabilities') return { ok: true, value: capabilities ? { model: model.model,
             model_type: capabilities.architecture_family, model_capabilities: capabilities, vision_available: capabilities.features.image_input,
             mtp_available: capabilities.features.mtp, duplex_available: capabilities.features.full_duplex } : null };
-          return { ok: true, value: { backend: snapshot.backend, runtime_state: model?.state ?? 'idle',
-            ...(model ? { model: model.model, instance_id: model.id, max_context: model.context_size,
+          return { ok: true, value: { ...snapshot.capacity, source: 'native-instances', backend: snapshot.backend, runtime_state: model?.state ?? 'idle',
+            ...(model ? { ...model.metrics, ...model.session_metrics,
+              prefix_cache_supported: model.session_metrics?.prefix_cache_supported === 1 ? 1 : 0,
+              prefix_cache_hot_tier: model.session_metrics?.prefix_cache_native_hot === 1 ? 'ram' : undefined,
+              model: model.model, weight_format: model.format, instance_id: model.id, max_context: model.context_size,
               active_requests: model.active_requests, model_capabilities: capabilities } : {}) } };
         }
         const value = call.resource === 'health' ? health : (await request(call.path, 'GET', undefined, call.query, {

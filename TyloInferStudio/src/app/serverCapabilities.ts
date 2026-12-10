@@ -2,7 +2,8 @@
 const nativeCapabilities = {
   resources: true,
   analysis: true,
-  runtimeConfiguration: false, // listener, cache and cluster policy surfaces are not implemented natively
+  runtimeConfiguration: false, // Listener changes require the owning launcher to restart the service.
+  remoteRouting: false,
   officialCatalog: true,
   hubSearch: true,
   hubReadme: true,

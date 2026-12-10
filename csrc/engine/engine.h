@@ -3,6 +3,8 @@
 #include "models/metadata.h"
 #include "requests/request.h"
 #include "requests/result.h"
+#include "requests/progress.h"
+#include "weights/cache/activity.h"
 #include "executor.h"
 #include "generation/sequence.h"
 #include "generation/batch/batch.h"
@@ -76,6 +78,9 @@ public:
         Metrics engine, session;
         Clock::time_point captured;
         std::size_t requests = 0, input_bytes = 0;
+        std::vector<RequestActivity> activity;
+        std::optional<RequestActivity> last_request;
+        weights::ExpertActivitySnapshot experts;
     };
     virtual ~Engine();
     std::shared_ptr<Output> submit(EngineRequest request) const;
@@ -126,6 +131,7 @@ protected:
 
 private:
     friend class Scheduler;
+    weights::ExpertActivitySnapshot expert_activity() const;
     friend std::unique_ptr<Engine> load(EngineOptions options);
     void install(std::unique_ptr<tyloi::Executor::Graph> graph);
     tyloi::StepSequence<EventData> generate_decisions(Request& request);

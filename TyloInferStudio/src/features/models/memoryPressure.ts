@@ -12,11 +12,11 @@ export function variantMemoryPressureRows(variant: HubModelVariant | undefined, 
   if (!variant) return undefined;
   return memoryPressureRows({ weights: variant.estimated_resident_weight_bytes ?? variant.resident_weight_bytes
       ?? (variant.configuration.required_memory_bytes == null ? null : variant.configuration.required_memory_bytes - cacheBytes),
-    roles: variant.estimated_weight_bytes_by_role, system, cacheBytes, moe, combineMoe: true,
+    roles: variant.estimated_weight_bytes_by_role, system, cacheBytes, moe, combineMoe: true, useTotalCapacity: true,
     available: variant.configuration.available_memory_bytes });
 }
 
-export function memoryPressureRows({ weights, roles, system, available, cacheBytes = 0, moe = false, combineMoe = false, combineMemory = false }: {
+export function memoryPressureRows({ weights, roles, system, available, cacheBytes = 0, moe = false, combineMoe = false, combineMemory = false, useTotalCapacity = false }: {
   weights?: number | null;
   roles?: WeightRoles;
   system?: PressureSystem;
@@ -25,12 +25,15 @@ export function memoryPressureRows({ weights, roles, system, available, cacheByt
   moe?: boolean;
   combineMoe?: boolean;
   combineMemory?: boolean;
+  useTotalCapacity?: boolean;
 }): PressureRow[] {
   const pools = system?.memory_pools ?? [];
   const vram = pools.find(pool => pool.kind === 'vram');
   if (!vram || pools.some(pool => pool.kind === 'uma')) {
     return [{ kind: 'shared', required: weights == null ? null : weights + cacheBytes,
-      available: available ?? system?.runtime_memory_budget_bytes ?? system?.physical_memory_bytes }];
+      available: useTotalCapacity
+        ? pools.find(pool => pool.kind === 'uma' || pool.kind === 'ram')?.capacity_bytes ?? system?.physical_memory_bytes
+        : available ?? system?.runtime_memory_budget_bytes ?? system?.physical_memory_bytes }];
   }
   if (moe || (roles?.experts ?? 0) > 0 || combineMemory) {
     if (combineMoe || combineMemory) {

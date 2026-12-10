@@ -6,6 +6,8 @@
 #include "api/failure.h"
 #include "api/models.h"
 #include "hub/hub.h"
+#include "plugins/packages.h"
+#include "engine/plugins/loader.h"
 #include "media/media.h"
 #include "sessions/sessions.h"
 #include "jobs/jobs.h"
@@ -213,6 +215,7 @@ int run(const Config& config, const std::atomic<bool>& stop_requested, EngineFac
         if (const auto* setting = std::getenv(key); setting && *setting) *value = setting;
     if (const auto* ca = std::getenv("SSL_CERT_FILE"); ca && *ca) hub_network.ca = fs::u8path(ca);
     Hub hub(data_dir, std::move(hub_network));
+    OptimizationPackages optimizations(plugins::directory());
     const std::string backend = factory.backend;
     RuntimePolicies policies(storage);
     const auto ssd_kv_directory = data_dir / "qsa-kv";
@@ -228,7 +231,7 @@ int run(const Config& config, const std::atomic<bool>& stop_requested, EngineFac
     Jobs jobs(storage, [](std::exception_ptr exception) { return describe_failure(exception).detail; });
     auto streams = std::make_shared<std::atomic<std::size_t>>(0);
     Services services{instance, auth, storage, models, instances, jobs, sessions, media, hub,
-        policies, profiles, prefix_cache, voice, config.host, config.port, backend, ssd_kv_directory,
+        policies, profiles, prefix_cache, voice, optimizations, config.host, config.port, backend, ssd_kv_directory,
         std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count(), streams};
     httplib::Server http;
     http.set_socket_options([](socket_t socket) {

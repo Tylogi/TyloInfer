@@ -161,6 +161,8 @@ public:
     void set_compact_sampling(bool enabled,const char* role,int rows);
     // The host packet is readable after run(); its owner must outlive replay.
     void publish_readout(const Tensor& packets, const Tensor& host);
+    void publish_readout(const Tensor& packets, const Tensor& host,
+        const Tensor& second, const Tensor& second_host);
     Tensor sample(const Tensor& logits,const Tensor& greedy_host,const Tensor& compact_host,int rows);
     class Signal {
     public:

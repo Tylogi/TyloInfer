@@ -275,7 +275,7 @@ static void test_down(const models::qwen4::Layer& layer) {
     require(spec.down != nullptr, "Down optimization was not installed");
     const bool timing = std::getenv("TYLOINFER_TEST_DOWN_TIMING") != nullptr;
     for (auto type : {GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K, GGML_TYPE_Q8_0})
-    for (auto shape : {std::array<int, 2>{2048, 512}, {71, 256}, {1024, 1024}}) {
+    for (auto shape : {std::array<int, 2>{2048, 512}, {71, 256}, {1024, 1024}, {257, 2048}}) {
         const auto rows = shape[0], columns = shape[1];
         const int experts = 16, routes = 8;
         auto tensor = quantized_residual_weight(experts * rows, columns, type, 27);
@@ -317,7 +317,7 @@ static void test_down(const models::qwen4::Layer& layer) {
             route_rows.tokens=tokens;route_rows.routes=routes;route_rows.experts=experts;
             route_rows.device_ids=ids;route_rows.device_groups=groups;
             const auto integrated=[&] {return spec.down(bank,addresses,route_rows,input,output,masked);};
-            if((type==GGML_TYPE_Q6_K && tokens==1) || (type==GGML_TYPE_Q8_0 && tokens>4))
+            if(type==GGML_TYPE_Q8_0 && tokens>4)
                 require(!integrated(),"preferred generic Down tile was replaced");
             else {
                 require(integrated(),"supported Down operator was rejected");same(output,expected);
@@ -348,6 +348,7 @@ static void test_down(const models::qwen4::Layer& layer) {
 
 static void test_gate_up(const models::qwen4::Layer& layer) {
     const bool timing=std::getenv("TYLOINFER_TEST_GATE_UP_TIMING")!=nullptr;
+    const bool empty_timing=std::getenv("TYLOINFER_TEST_GATE_UP_EMPTY_TIMING")!=nullptr;
     ops::ExpertSpec spec;
     layer.configure_experts(spec);
     require(spec.gate_up!=nullptr,"expert optimization was not installed");
@@ -401,6 +402,13 @@ static void test_gate_up(const models::qwen4::Layer& layer) {
                     true,0,hidden.data_ptr(),stream);
             };
             baseline(0);optimized(0,false);
+            if(tokens==1 && !masked) {
+                const auto* unaligned=static_cast<const std::uint8_t*>(input.data_ptr())+sizeof(std::uint32_t);
+                require(!optimizations::qwen4::gate_up_cuda(type,ga.data_ptr<uint64_t>(),ua.data_ptr<uint64_t>(),
+                    gate_weight.row_bytes,up_weight.row_bytes,experts,rows,columns,ids.data_ptr<int64_t>(),
+                    groups.data_ptr<cuda::RouteGroup>(),tokens,routes,unaligned,gate.data_ptr<float>(),
+                    up.data_ptr<float>(),nullptr,stream),"unaligned Gate/Up packet accepted vector loads");
+            }
             try{same(gate,gate_expected);same(up,up_expected);}
             catch(...){std::cerr<<"pair type="<<int(type)<<" rows="<<rows<<" K="<<columns<<" M="<<tokens<<" masked="<<masked<<'\n';throw;}
             if(rows%32==0){same(hidden,hidden_expected);optimized(0,true);same(hidden,hidden_expected);}
@@ -443,6 +451,12 @@ static void test_gate_up(const models::qwen4::Layer& layer) {
                 const auto before=residual_time(baseline),paired=residual_time([&](int i){optimized(i,false);}),fused=residual_time([&](int i){optimized(i,true);});
                 same(hidden,hidden_expected);
                 std::cout<<"gate_up type="<<int(type)<<" M="<<tokens<<" generic_us="<<before<<" paired_us="<<paired<<" fused_us="<<fused<<'\n';
+            }
+            if(empty_timing && rows==512 && tokens==1 && !masked) {
+                ga.fill_(0);ua.fill_(0);baseline(0);
+                const auto us=residual_time([&](int i){optimized(i,true);});
+                same(hidden,hidden_expected);
+                std::cout<<"gate_up_empty type="<<int(type)<<" us="<<us<<'\n';
             }
         }
     }
@@ -882,6 +896,11 @@ static void test_selected_experts(const models::qwen4::Layer& layer) {
     PackageEnvironment setting("TYLOINFER_QWEN4_TOPK");
     const auto stream=mfq_current_cuda_stream();
     models::Moe weights;weights.top_k=8;weights.routing={ops::RouterActivation::softmax,true,false,1.0};
+    const auto equal=[](const ops::SelectedExperts& actual,const ops::SelectedExperts& expected) {
+        require(actual.ids.scalar_type()==kInt32 || actual.ids.scalar_type()==kInt64,"route IDs are not integers");
+        same(actual.ids.dense().to(kInt64),expected.ids.dense().to(kInt64));
+        same(actual.weights,expected.weights);
+    };
     for(auto dtype:{kFloat32,kFloat16,kBFloat16}) for(int rows:{1,2,9}) for(int experts:{17,256}) {
         auto logits=random_values({rows,experts},dtype,71+rows+experts);
         for(int scenario=0;scenario<5;++scenario) {
@@ -890,23 +909,34 @@ static void test_selected_experts(const models::qwen4::Layer& layer) {
             if(scenario==3)logits.dense().fill_(NAN);
             if(scenario==4)logits=random_values({rows,experts},dtype,19);
             auto expected=ops::topk(logits,8,weights.routing),actual=layer.select_experts(logits,weights);
-            same(actual.ids,expected.ids);same(actual.weights,expected.weights);
+            equal(actual,expected);
         }
         setting.set("0");auto disabled=layer.select_experts(logits,weights);setting.set("1");
-        auto expected=ops::topk(logits,8,weights.routing);same(disabled.ids,expected.ids);same(disabled.weights,expected.weights);
+        auto expected=ops::topk(logits,8,weights.routing);equal(disabled,expected);
         if(dtype==kBFloat16 || rows!=1 || experts!=256)continue;
         ops::SelectedExperts captured;
         cuda::DecodeWindow graph(stream);cuda::test::capture_test_window(graph,[&]{captured=layer.select_experts(logits,weights);},[] {},[&]{captured={};});
         require(graph.valid(),"top-8 graph capture failed");
         for(float value:{.25f,-3.f,0.f}) {
             logits.dense().fill_(value);graph.run();auto result=ops::topk(logits,8,weights.routing);
-            same(captured.ids,result.ids);same(captured.weights,result.weights);
+            equal(captured,result);
+        }
+        if(std::getenv("TYLOINFER_TEST_TOPK_TIMING")) {
+            logits=random_values({rows,experts},dtype,71);
+            const auto us=residual_time([&](int) {
+                require(optimizations::qwen4::topk256_wide_cuda(logits.dense().data_ptr(),dtype==kFloat16,
+                    captured.ids.dense().data_ptr<int64_t>(),captured.weights.dense().data_ptr<float>(),1.f,stream),
+                    "top-8 timing rejected its supported input");
+            });
+            const auto result=ops::topk(logits,8,weights.routing);
+            equal(captured,result);
+            std::cout<<"topk dtype="<<int(dtype)<<" us="<<us<<'\n';
         }
         for(auto route:{ops::MoeRouting{ops::RouterActivation::softmax,false,false,1.},
                        ops::MoeRouting{ops::RouterActivation::softmax,false,true,1.},
                        ops::MoeRouting{ops::RouterActivation::sigmoid,true,false,1.}}) {
             weights.routing=route;auto x=layer.select_experts(logits,weights),y=ops::topk(logits,8,route);
-            same(x.ids,y.ids);same(x.weights,y.weights);
+            equal(x,y);
         }
         weights.routing={ops::RouterActivation::softmax,true,false,1.0};
     }
@@ -1032,6 +1062,12 @@ static void test_tq_gdn(const models::qwen4::Layer& layer,const char* option="TY
         a.alpha_stride0=a.beta_stride0=32;a.alpha_stride2=a.beta_stride2=1;a.qkv_stride0=8192;a.gate_stride0=4096;
         auto b=a;b.conv_state=cb.data_ptr<float>();b.conv_out=cb.data_ptr<float>();b.state=sb.data_ptr<float>();b.state_out=sb.data_ptr<float>();b.workspace=wb.data_ptr<float>();b.output=ob.data_ptr();
         const auto launch=[&]{require(function(&b,address),"TQ GDN candidate declined supported input");};
+        if(std::getenv("TYLOINFER_TEST_GDN_TIMING") && std::string_view(option)=="TYLOINFER_QWEN4_GGUF_GDN") {
+            input.copy_(random_values({1,1,8192},kFloat32,11).dense());reset();
+            const auto us=residual_time([&](int){launch();});
+            std::cout<<"gdn tiled="<<tiled<<" q8="<<prepared<<" package_us="<<us<<'\n';
+            reset();
+        }
         cuda::DecodeWindow graph(stream);cuda::test::capture_test_window(graph,launch,reset);require(graph.valid(),"TQ GDN graph capture failed");reset();
         for(int replay=0;replay<7;++replay) {
             if(replay==4)input.fill_(0);else if(replay==5)input.fill_(INFINITY);else if(replay==6)input.fill_(NAN);
@@ -1328,7 +1364,8 @@ static void test_residual_input() {
             run(false);run(true);
             same(normalized,expected_normalized);same(q8,expected_q8);
             if(mode)same(updated,expected_updated);
-            if(std::getenv("TYLOINFER_TEST_RESIDUAL_TIMING") && streams==4 && hidden==2048 && mode==4) {
+            if((std::getenv("TYLOINFER_TEST_RESIDUAL_TIMING") || std::getenv("TYLOINFER_TEST_RESIDUAL_INPUT_TIMING")) &&
+                    streams==4 && hidden==2048 && mode==4) {
                 const auto before=residual_time([&](int){run(false);});
                 const auto after=residual_time([&](int){run(true);});
                 same(normalized,expected_normalized);same(q8,expected_q8);same(updated,expected_updated);
@@ -1339,7 +1376,8 @@ static void test_residual_input() {
 }
 
 static void test_residual_mix() {
-    const bool benchmark=std::getenv("TYLOINFER_TEST_RESIDUAL_TIMING")!=nullptr;
+    const bool benchmark=std::getenv("TYLOINFER_TEST_RESIDUAL_TIMING")!=nullptr ||
+        std::getenv("TYLOINFER_TEST_RESIDUAL_MIX_TIMING")!=nullptr;
     for(int streams:{1,2,4}) for(int rank:{64,256,512}) for(int tokens:{1,2,3,4,5,6,7,8}) {
         const int hidden=streams==4?2048:71;
         const int stride=rank/32*sizeof(block_q8_0);
@@ -1403,6 +1441,52 @@ static void test_residual_mix() {
     }
 }
 
+static void test_router_projection(const models::qwen4::Layer& optimized_layer) {
+    models::qwen4::Layer original_layer;
+    ops::ExpertSpec original_experts;
+    original_layer.configure_experts(original_experts);
+    require(!original_experts.gate_up,"generic expert kernels changed");
+    for (int width : {37, 2048, 3073}) for (int experts : {17, 256}) for (int rows : {1, 2, 3, 4, 5, 6, 7, 8, 9}) {
+        auto input = random_values({rows, width}, kFloat16, 13 + rows);
+        auto weight = random_values({experts, width}, kFloat32, 37 + experts);
+        const auto expected = original_layer.router_logits(input, weight);
+        const auto actual = optimized_layer.router_logits(input, weight);
+        same(actual, expected);
+        const ops::MoeRouting routing{ops::RouterActivation::softmax, true};
+        const auto before = ops::topk(expected, 8, routing), after = ops::topk(actual, 8, routing);
+        same(after.ids, before.ids);
+        close(after.weights, before.weights);
+        models::Moe weights;
+        weights.router = weight;
+        weights.gate_up = {weight};
+        auto full_input = random_values({1, rows, width}, kFloat32, 71 + rows);
+        const auto prepared = optimized_layer.prepare_routing(full_input, weights);
+        const auto reference = original_layer.prepare_routing(full_input, weights);
+        same(prepared.source, reference.source);
+        same(prepared.logits, reference.logits);
+        if (rows == 4) {
+            auto strided = ops::transpose(random_values({width, rows}, kFloat16, 12), 0, 1);
+            same(optimized_layer.router_logits(strided, weight), original_layer.router_logits(strided, weight));
+        }
+        same(optimized_layer.router_logits(input, weight, 1), original_layer.router_logits(input, weight, 1));
+        for (auto dtype : {kFloat32, kBFloat16}) {
+            auto fallback = ops::cast(input, dtype);
+            same(optimized_layer.router_logits(fallback, weight), original_layer.router_logits(fallback, weight));
+        }
+        if (width == 2048 && experts == 256 && (rows <= 4 || rows == 8)) {
+            const auto baseline = router_time(original_layer, input, weight);
+            const auto optimized = router_time(optimized_layer, input, weight);
+            std::cout << "router M=" << rows << " generic_us=" << baseline
+                      << " package_us=" << optimized << '\n';
+            const auto before_prepare = router_time(original_layer, full_input, weight, true);
+            const auto after_prepare = router_time(optimized_layer, full_input, weight, true);
+            std::cout << "router_prepare M=" << rows << " generic_us=" << before_prepare
+                      << " package_us=" << after_prepare << '\n';
+        }
+    }
+    std::cout<<"Qwen4 router projection, input preparation and fallback PASS\n";
+}
+
 int main(int argc, char** argv) try {
     using namespace models::qwen4;
     int devices = 0;
@@ -1449,11 +1533,43 @@ int main(int argc, char** argv) try {
 
     cuda::Executor executor({}, 0);
     auto execution = executor.enter();
+    if(std::getenv("TYLOINFER_TEST_DOWN_TIMING")) {
+        require(!selected->optimization_package().empty(),"Down check requires the package");
+        test_format_selection(*selected);
+        auto layer=selected->layer_factory()();layer->device=Device(kCUDA,0);
+        test_down(*layer);return 0;
+    }
+    if(std::getenv("TYLOINFER_TEST_ROUTER_ONLY")) {
+        require(!selected->optimization_package().empty(),"router check requires the package");
+        test_format_selection(*selected);
+        auto layer=selected->layer_factory()();layer->device=Device(kCUDA,0);
+        test_router_projection(*layer);return 0;
+    }
+    if(std::getenv("TYLOINFER_TEST_TOPK_TIMING")) {
+        require(!selected->optimization_package().empty(),"top-8 check requires the package");
+        test_format_selection(*selected);
+        auto layer=selected->layer_factory()();layer->device=Device(kCUDA,0);
+        test_selected_experts(*layer);return 0;
+    }
+    if(std::getenv("TYLOINFER_TEST_GATE_UP_TIMING") || std::getenv("TYLOINFER_TEST_GATE_UP_EMPTY_TIMING")) {
+        require(!selected->optimization_package().empty(),"Gate/Up check requires the package");
+        test_format_selection(*selected);
+        auto layer=selected->layer_factory()();layer->device=Device(kCUDA,0);
+        test_gate_up(*layer);return 0;
+    }
     if(std::getenv("TYLOINFER_TEST_MOE_HC_ONLY")) {
         test_format_selection(*selected);
         require(selected->layer_factory()!=nullptr,"MoE/HC check requires the package");
         auto layer=selected->layer_factory()();layer->device=Device(kCUDA,0);
         test_moe_hc_chain(*layer);return 0;
+    }
+    if(std::getenv("TYLOINFER_TEST_RESIDUAL_MIX_TIMING")) {
+        require(!selected->optimization_package().empty(),"residual mix check requires the package");
+        test_residual_mix();return 0;
+    }
+    if(std::getenv("TYLOINFER_TEST_RESIDUAL_INPUT_TIMING")) {
+        require(!selected->optimization_package().empty(),"residual input check requires the package");
+        test_residual_input();return 0;
     }
     if(std::getenv("TYLOINFER_TEST_GGUF_MMQ_ONLY")) {
         require(optimizations::qwen4::mmq_scaled_available(),"focused MMQ check requires the new package");
@@ -1509,48 +1625,7 @@ int main(int argc, char** argv) try {
     const auto factory = selected->layer_factory();
     auto optimized_layer = factory ? factory() : std::make_unique<Layer>();
     test_selected_experts(*optimized_layer);
-    Layer original_layer;
-    ops::ExpertSpec original_experts;
-    original_layer.configure_experts(original_experts);
-    require(!original_experts.gate_up,"generic expert kernels changed");
-    for (int width : {37, 2048, 3073}) for (int experts : {17, 256}) for (int rows : {1, 2, 3, 4, 5, 6, 7, 8, 9}) {
-        auto input = random_values({rows, width}, kFloat16, 13 + rows);
-        auto weight = random_values({experts, width}, kFloat32, 37 + experts);
-        const auto expected = original_layer.router_logits(input, weight);
-        const auto actual = optimized_layer->router_logits(input, weight);
-        same(actual, expected);
-        const ops::MoeRouting routing{ops::RouterActivation::softmax, true};
-        const auto before = ops::topk(expected, 8, routing), after = ops::topk(actual, 8, routing);
-        same(after.ids, before.ids);
-        close(after.weights, before.weights);
-        models::Moe weights;
-        weights.router = weight;
-        weights.gate_up = {weight};
-        auto full_input = random_values({1, rows, width}, kFloat32, 71 + rows);
-        const auto prepared = optimized_layer->prepare_routing(full_input, weights);
-        const auto reference = original_layer.prepare_routing(full_input, weights);
-        same(prepared.source, reference.source);
-        same(prepared.logits, reference.logits);
-        if (rows == 4) {
-            auto strided = ops::transpose(random_values({width, rows}, kFloat16, 12), 0, 1);
-            same(optimized_layer->router_logits(strided, weight), original_layer.router_logits(strided, weight));
-        }
-        same(optimized_layer->router_logits(input, weight, 1), original_layer.router_logits(input, weight, 1));
-        for (auto dtype : {kFloat32, kBFloat16}) {
-            auto fallback = ops::cast(input, dtype);
-            same(optimized_layer->router_logits(fallback, weight), original_layer.router_logits(fallback, weight));
-        }
-        if (width == 2048 && experts == 256 && (rows <= 4 || rows == 8)) {
-            const auto baseline = router_time(original_layer, input, weight);
-            const auto optimized = router_time(*optimized_layer, input, weight);
-            std::cout << "router M=" << rows << " generic_us=" << baseline
-                      << " package_us=" << optimized << '\n';
-            const auto before_prepare = router_time(original_layer, full_input, weight, true);
-            const auto after_prepare = router_time(*optimized_layer, full_input, weight, true);
-            std::cout << "router_prepare M=" << rows << " generic_us=" << before_prepare
-                      << " package_us=" << after_prepare << '\n';
-        }
-    }
+    test_router_projection(*optimized_layer);
     for (int width : {37, 256, 513}) for (int rows : {1, 4, 19})
     for (int streams : {1, 3, 4}) for (auto dtype : {kFloat16, kFloat32, kBFloat16}) {
         auto input = values({2, rows, width}, dtype);

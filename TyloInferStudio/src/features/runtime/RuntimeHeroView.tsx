@@ -23,7 +23,7 @@ export function RuntimeHeroView({ runtime, modelHero, modelHeroStatus, endpoint,
         <p className="runtime-endpoint">{endpoint}</p>
         <small>
           {runtime?.model
-            ? [runtime.model_type, `${formatNumber(runtime.max_context)} ${tr('上下文', 'context')}`,
+            ? [runtime.weight_format?.toUpperCase() || runtime.model_type, `${formatNumber(runtime.max_context)} ${tr('上下文', 'context')}`,
               runtime.uptime_seconds == null ? null : formatDuration(runtime.uptime_seconds)].filter(Boolean).join(' · ')
             : tr('加载本地模型后即可开始推理。', 'Load a local model to begin inference.')}
         </small>

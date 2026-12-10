@@ -14,6 +14,7 @@
 #include <thread>
 #include <utility>
 #include <vector>
+#include <nlohmann/json.hpp>
 
 namespace tyloi::server {
 class Hub {
@@ -26,7 +27,7 @@ public:
     enum class Provider { hf, ms };
     struct Source { Provider provider; std::string repo, revision; };
     struct File { std::string name, sha256; std::uint64_t size = 0; };
-    struct Repo { Source source; std::string url; std::vector<File> files; };
+    struct Repo { Source source; std::string url; std::vector<File> files; nlohmann::json metadata = nlohmann::json::object(); };
     struct Remote { std::string url, token; };
     struct Network {
         Remote hf{"https://huggingface.co", {}}, ms{"https://modelscope.cn", {}};
@@ -64,6 +65,7 @@ public:
     Hub(std::filesystem::path workspace, Network network);
     ~Hub();
     Repo info(Source source, const Control& control = {}, bool direct = false) const;
+    Repo cached_info(Source source, bool refresh = false);
     Result download(const Request& request, const Control& control = {});
     Directory directory() const;
     Directory configure(const std::optional<std::filesystem::path>& path);
@@ -77,12 +79,15 @@ public:
     // Empty result means the repository has no model card.
     std::string readme(Provider provider, const std::string& repo, const std::string& revision) const;
     // Cached official catalog; a stale or forced request starts a background refresh and returns the last snapshot.
-    std::vector<OfficialModel> official(bool refresh);
+    std::vector<OfficialModel> official(bool refresh, bool local_only = false);
     bool refreshing() const;
     std::vector<std::pair<std::string, std::uint64_t>> reusable(const Source& source, const std::string& destination,
         const std::optional<std::filesystem::path>& directory) const;
     Route probe(Provider provider, const Source& source, const std::string& file) const;
 private:
+    struct RepoSnapshot { Repo repo; std::chrono::steady_clock::time_point expires; };
+    std::mutex repository_mutex_;
+    std::map<std::string, RepoSnapshot> repository_cache_;
     struct Stream { std::string format, position; bool exhausted = false; std::vector<Summary> buffer; };
     struct Search {
         Provider provider = Provider::hf;

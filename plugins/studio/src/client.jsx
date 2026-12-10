@@ -90,6 +90,8 @@ function InferencePanel({ t, useSelection, useModelState, watchModels, modelActi
   const [refreshKey, setRefreshKey] = useState(0);
   const [directoryOpen, setDirectoryOpen] = useState(false);
   const [logsPaused, setLogsPaused] = useState(false);
+  const [downloadTab, setDownloadTab] = useState('official');
+  const onDownloadOptimizations = () => { setDownloadTab('optimizations'); showInference('downloads'); };
   const [analysisSelection, setAnalysisSelection] = useState('');
   const [folderPath, setFolderPath] = useState(() => {
     try { return window.localStorage.getItem(modelFolderKey); } catch { return null; }
@@ -125,7 +127,7 @@ function InferencePanel({ t, useSelection, useModelState, watchModels, modelActi
   const inventoryReady = Boolean(state.inventory) && !state.loading && !state.inventoryError;
   const reviewReady = inventoryReady && (view === 'models' || !page.loading && Object.values(page.values).every(entry => !entry.error));
   useEffect(() => watchModels(), [watchModels]);
-  const props = { values: page.values, inventory: state.inventory, api: pageApi, mutation, tr, go: showInference, refreshKey, refresh, directoryOpen, onDirectoryChange: setDirectoryOpen, chooseDirectory, directoryTrigger, selectedModel: selectedName, selectModel: setSelectedModel, loading: page.loading, logsPaused, analysisSelection, setAnalysisSelection, folderPath, rememberFolder, inventoryLoading: state.loading, inventoryError: state.inventoryError };
+  const props = { downloadTab, setDownloadTab, onDownloadOptimizations, values: page.values, inventory: state.inventory, api: pageApi, mutation, tr, go: showInference, refreshKey, refresh, directoryOpen, onDirectoryChange: setDirectoryOpen, chooseDirectory, directoryTrigger, selectedModel: selectedName, selectModel: setSelectedModel, loading: page.loading, logsPaused, analysisSelection, setAnalysisSelection, folderPath, rememberFolder, inventoryLoading: state.loading, inventoryError: state.inventoryError };
   const subtitles = {
     overview: tr('本机推理状态与性能。', 'Local inference status and performance.'), models: tr('管理本地模型与运行实例。', 'Manage local models and runtime instances.'), service: tr('运行服务、连接与模型默认值。', 'Runtime service, connections, and model defaults.'), resources: tr('监视计算占用、权重与 KV 流量、前缀缓存。', 'Monitor compute utilization, weight and KV traffic, and prefix caching.'), downloads: tr('为设备寻找模型与精度档位。', 'Find models and precision tiers for your device.'), analysis: tr('探索检查点架构、参数与精度。', 'Explore checkpoint architecture, parameters and precision.'), logs: tr('查看服务事件、请求性能与任务记录。', 'Inspect service events, request performance, and job records.'),
   };

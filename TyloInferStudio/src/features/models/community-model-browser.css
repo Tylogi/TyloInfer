@@ -43,7 +43,7 @@
 .community-inspector-tabs > button { padding: 10px 1px; border: 0; border-bottom: 2px solid transparent; color: var(--muted); background: transparent; font: inherit; font-size: 12px; }
 .community-inspector-tabs > button[aria-selected=true] { border-bottom-color: var(--accent); color: var(--ink); }
 .community-inspector-tabs .gated-badge { margin-left: auto; }
-.community-inspector-scroll { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 0; gap: 20px; align-content: start; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; padding: 22px; }
+.community-inspector-scroll { display: grid; grid-template-columns: minmax(0, 1fr); grid-auto-rows: max-content; min-height: 0; gap: 20px; align-content: start; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; padding: 22px; }
 .community-description { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.65; }
 .community-inspector .model-metadata-grid { margin: 0; }
 .community-inspector .model-metadata-grid dd { overflow-wrap: anywhere; }
@@ -54,7 +54,7 @@
 .community-variant-option { display: flex; min-width: 0; align-items: center; gap: 10px; padding: 12px; color: var(--ink-soft); cursor: pointer; }
 .community-variant-option + .community-variant-option { border-top: 1px solid var(--panel-line); }
 .community-variant-option:has(input:checked) { background: var(--accent-soft); }
-.community-variant-option input { flex-shrink: 0; margin: 0; accent-color: var(--accent); }
+.community-variant-option input[type=radio] { flex: 0 0 14px; width: 14px; height: 14px; min-width: 14px; min-height: 14px; padding: 0; margin: 0; accent-color: var(--accent); }
 .community-variant-option > div { display: grid; flex: 1; min-width: 0; gap: 4px; }
 .community-variant-option strong, .community-variant-option small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .community-variant-option strong { font-size: 12px; font-weight: 500; }

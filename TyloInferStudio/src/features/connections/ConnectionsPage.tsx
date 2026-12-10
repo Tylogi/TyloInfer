@@ -14,11 +14,10 @@ import { runtimeApi } from '../../shared/api/resources/runtime';
 import { getApiBaseUrl, getApiToken, setApiToken, setBrowserServiceUrl } from '../../shared/api/client';
 import { useSettings } from '../settings/SettingsProvider';
 import { RemoteRoutingPanel } from './RemoteRoutingPanel';
-import { MemorySettingsPanel } from './MemorySettingsPanel';
-import { ContextManagementPanel } from './ContextManagementPanel';
 import { PrefixCacheSettingsPanel } from './PrefixCacheSettingsPanel';
 import { ModelAliasMapping } from './ModelAliasMapping';
 import { InferencePolicyPanel } from './InferencePolicyPanel';
+import { OptimizationPackages } from './OptimizationPackages';
 import { ApiAuthenticationPanel } from './ApiAuthenticationPanel';
 import { toast } from '../../stores/toastStore';
 import { ServerConnectionPage } from '../../app/ServerConnectionPage';
@@ -182,7 +181,8 @@ export function ConnectionsPage() {
       />
       <div className="configuration-tabs" role="tablist" aria-label={tr('服务设置分类', 'Service settings sections')}>
         {[
-          ['general', tr('常用', 'General')], ['cache', tr('缓存', 'Cache')], ['advanced', tr('高级', 'Advanced')],
+          ['general', tr('常用', 'General')], ['cache', tr('缓存', 'Cache')], ['optimizations', tr('优化包', 'Optimizations')],
+          ...(capabilities.remoteRouting ? [['advanced', tr('高级', 'Advanced')]] : []),
         ].map(([value, label], index, sections) => <button key={value} type="button" role="tab"
           id={`service-tab-${value}`} aria-selected={section === value} aria-controls={`service-section-${value}`}
           tabIndex={section === value ? 0 : -1}
@@ -342,15 +342,17 @@ export function ConnectionsPage() {
           </div>
           {applyState && <p className="server-apply-state" role={applyState.error ? 'alert' : 'status'}>{applyState.text}</p>}
         </TMPanel>
-        {capabilities.runtimeConfiguration ? <><MemorySettingsPanel /><InferencePolicyPanel /><ContextManagementPanel /></> :
-          <p role="status">{tr('内存、推理和全局上下文设置暂不可用。可在模型设置中配置下次加载的上下文大小与驻留策略。', 'Memory, inference and global context settings are unavailable. Configure context size and residency for the next load in Models.')}</p>}
+        <InferencePolicyPanel />
       </div>
       <div className="server-page" role="tabpanel" id="service-section-cache" aria-labelledby="service-tab-cache" hidden={section !== 'cache'}>
-        {capabilities.runtimeConfiguration ? visited.includes('cache') && <PrefixCacheSettingsPanel /> : <p role="status">{tr('当前原生服务暂不支持缓存设置。', 'Cache settings are unavailable on the native server.')}</p>}
+        {visited.includes('cache') && <PrefixCacheSettingsPanel />}
       </div>
-      <div className="server-page" role="tabpanel" id="service-section-advanced" aria-labelledby="service-tab-advanced" hidden={section !== 'advanced'}>
-        {capabilities.runtimeConfiguration ? visited.includes('advanced') && <RemoteRoutingPanel /> : <p role="status">{tr('当前原生服务暂不支持集群节点与远程路由。', 'Cluster nodes and remote routing are unavailable on the native server.')}</p>}
+      <div className="server-page" role="tabpanel" id="service-section-optimizations" aria-labelledby="service-tab-optimizations" hidden={section !== 'optimizations'}>
+        {visited.includes('optimizations') && <OptimizationPackages />}
       </div>
+      {capabilities.remoteRouting && <div className="server-page" role="tabpanel" id="service-section-advanced" aria-labelledby="service-tab-advanced" hidden={section !== 'advanced'}>
+        {visited.includes('advanced') && <RemoteRoutingPanel />}
+      </div>}
     </section>
   );
 }

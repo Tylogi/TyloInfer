@@ -271,8 +271,14 @@ ExpertRows group_expert_rows(const DenseTensor& ids, std::int64_t experts, bool 
             if (cuda::try_prepare_resident_routes_cached(snapshot->mapped, snapshot->device, selected,
                     slots, experts, cuda::route_group_capacity(static_cast<int>(result.tokens)),
                     groups, stream.stream(), snapshot->upload_ready, snapshot->generation,
-                    snapshot->cached_generations, {snapshot->publish_ids, snapshot->publish_ready, snapshot->publish_clock}))
+                    snapshot->cached_generations, {snapshot->publish_ids, snapshot->publish_ready, snapshot->publish_clock, ids.scalar_type() == kInt64}))
                 return result;
+            if (snapshot->publish_ready && ids.scalar_type() == kInt64) {
+                cuda::moe_publish_routes(nullptr, reinterpret_cast<const std::int32_t*>(selected), nullptr,
+                    snapshot->publish_ids, snapshot->publish_ready, 0, static_cast<int>(slots * 2), stream.stream(),
+                    snapshot->publish_clock);
+                TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
+            }
             cuda::snapshot_routed_addresses(snapshot->mapped, snapshot->device, selected,
                 slots, experts, stream.stream(), nullptr, 3, nullptr, snapshot->upload_ready);
         }

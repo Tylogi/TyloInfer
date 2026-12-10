@@ -3,6 +3,7 @@
 #include <nlohmann/json.hpp>
 #include <atomic>
 #include <memory>
+#include "engine/load.h"
 
 namespace tyloi::server {
 class Storage;
@@ -25,6 +26,7 @@ public:
     // Field-rule check without saving; the PUT rejects bad bodies before it accepts the job.
     nlohmann::json check_memory(const nlohmann::json& body) const;
     nlohmann::json put_memory_policy(const nlohmann::json& body);
+    engine::EngineOptions::PrefixCacheOptions prefix_options() const;
 
 private:
     Storage& storage_;

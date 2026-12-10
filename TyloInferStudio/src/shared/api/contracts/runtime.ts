@@ -53,6 +53,7 @@ export interface RuntimeRequestMetrics {
 }
 
 export interface RuntimeStatus {
+  weight_format?: string;
   /** Identifies the limited native projection, whose absent telemetry must remain unknown. */
   source?: 'native-instances';
   backend?: string;
@@ -166,9 +167,18 @@ export interface RuntimeListener {
   anthropic_port?: number | null;
 }
 
+export interface ServingRequestActivity {
+  id: string; phase: string; processed_tokens: number;
+  generated_tokens: number; prefill_tps: number; decode_tps: number;
+  elapsed_seconds: number; updated_at: number;
+  prompt_tokens?: number; cached_tokens?: number; first_step_tokens?: number;
+  average_decode_tps?: number; peak_decode_tps?: number;
+}
+
 export interface ServingStatistics {
   scope: 'session' | 'alltime';
   started_at: number;
+  sampled_at?: number;
   totals: {
     completed_requests: number; prompt_tokens: number; prefill_tokens: number;
     completion_tokens: number; cached_tokens: number;
@@ -178,9 +188,9 @@ export interface ServingStatistics {
   activity: {
     instance_id: string; model: string; state: string; active_requests: number;
     queued_requests: number; sample_age_seconds: number | null;
-    requests: { id: string; phase: string; processed_tokens: number;
-      generated_tokens: number; prefill_tps: number; decode_tps: number;
-      elapsed_seconds: number; updated_at: number }[];
+    requests: ServingRequestActivity[];
+    last_request?: ServingRequestActivity | null;
+    experts?: { id: string; layer: number; device: number; sampled: boolean; heat: number[]; resident: number[] }[];
   }[];
 }
 
@@ -261,6 +271,7 @@ export interface RuntimeDeviceMemory {
 }
 
 export interface RuntimeInstance {
+  format?: string;
   id: string;
   model: string;
   state: 'loading' | 'ready' | 'busy' | 'unloading' | 'failed';
@@ -281,6 +292,7 @@ export interface RuntimeInstance {
   kv_bytes?: number | null;
   memory?: RuntimeMemoryResources | null;
   context_size?: number | null;
+  default_max_tokens?: number;
   context_capacity?: number | null;
   started_at?: string | null;
   last_used_at?: string | null;

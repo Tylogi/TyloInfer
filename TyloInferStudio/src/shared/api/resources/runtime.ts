@@ -26,6 +26,8 @@ export interface RuntimeMemoryPolicy {
   prefix_disk_limit_bytes?: number | null;
   prefix_ram_limit_bytes?: number | null;
   effective_prefix_ram_limit_bytes?: number;
+  effective_prefix_disk_limit_bytes?: number;
+  prefix_cache_block_tokens?: number;
   prefix_directory: string | null;
   actual_prefix_directory: string;
 }
@@ -171,8 +173,8 @@ export const runtimeApi = {
   runtimeResources(signal?: AbortSignal): Promise<RuntimeResources> {
     return request('/api/runtime/resources', { signal });
   },
-  servingStatistics(scope: ServingStatistics['scope'], signal?: AbortSignal): Promise<ServingStatistics> {
-    return request(`/api/runtime/serving?scope=${scope}`, { signal });
+  servingStatistics(scope: ServingStatistics['scope'], signal?: AbortSignal, model?: string): Promise<ServingStatistics> {
+    return request(`/api/runtime/serving?scope=${scope}${model ? `&model=${encodeURIComponent(model)}` : ''}`, { signal });
   },
   modelAliases(): Promise<{ aliases: Record<string, string> }> {
     return request('/api/runtime/model-aliases');
@@ -188,9 +190,9 @@ export const runtimeApi = {
   },
 
   /** Read and adapt native instances while preserving unreported telemetry as unknown. */
-  async runtimeInstances(): Promise<{ data: RuntimeInstance[]; backend?: string }> {
-    const { data, backend } = await request<{ data: NativeRuntimeInstance[]; backend?: string }>('/api/runtime/instances');
-    return { data: data.map(adaptNativeInstance), backend };
+  async runtimeInstances(): Promise<{ data: RuntimeInstance[]; backend?: string; capacity?: Partial<RuntimeStatus> }> {
+    const { data, backend, capacity } = await request<{ data: NativeRuntimeInstance[]; backend?: string; capacity?: Partial<RuntimeStatus> }>('/api/runtime/instances');
+    return { data: data.map(adaptNativeInstance), backend, capacity };
   },
 
   async configureInstance(instanceId: string, policy: { pinned?: boolean; idle_ttl_seconds?: number | null; dflash2_enabled?: boolean }): Promise<RuntimeInstance> {

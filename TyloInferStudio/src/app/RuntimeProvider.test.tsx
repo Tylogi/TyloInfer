@@ -71,6 +71,17 @@ describe('RuntimeProvider 故障状态', () => {
     expect(runtimeApi.voiceOutputComponent).not.toHaveBeenCalled();
   });
 
+  it('preserves live capacity before loading and refreshes it after model operations', async () => {
+    const capacity = { memory_architecture: 'discrete' as const, host_memory_available_bytes: 16 * 2 ** 30,
+      gpu_devices: [{ id: '0', name: 'GPU', memory_available_bytes: 8 * 2 ** 30, unified_memory: false }] };
+    vi.mocked(runtimeApi.runtimeInstances).mockResolvedValue({ data: [], capacity });
+    render(<RuntimeProvider><RuntimeFixture /></RuntimeProvider>);
+    await waitFor(() => expect(capturedRuntime.runtime?.gpu_devices).toEqual(capacity.gpu_devices));
+    vi.mocked(runtimeApi.runtimeInstances).mockResolvedValue({ data: [], capacity: { ...capacity, host_memory_available_bytes: 4 * 2 ** 30 } });
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(capturedRuntime.runtime?.host_memory_available_bytes).toBe(4 * 2 ** 30));
+  });
+
   it('首次刷新失败保持未就绪，重连成功后清除错误', async () => {
     vi.mocked(runtimeApi.runtimeInstances).mockRejectedValueOnce(new Error('server offline'));
     render(<RuntimeProvider><RuntimeFixture /></RuntimeProvider>);

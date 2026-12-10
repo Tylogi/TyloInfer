@@ -73,7 +73,7 @@ export interface Message {
 }
 
 export interface SamplingParams {
-  max_tokens: number;
+  max_tokens?: number;
   temperature: number;
   top_k: number;
   top_p: number;

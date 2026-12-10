@@ -11,7 +11,7 @@ __global__ void project_router(const Input* input, __half* prepared, const float
         std::int64_t experts, std::int64_t width) {
     cuda::dependent_release();
     constexpr int Warps = 8;
-    constexpr int Outputs = Tokens == 1 ? 2 : 1;
+    constexpr int Outputs = 1;
     __shared__ float partial[Outputs][Tokens][Warps];
     const auto expert = std::int64_t(blockIdx.x) * Outputs;
     float4 first_weight[Outputs]{};
@@ -105,7 +105,7 @@ void router_projection_cuda(const void* input, bool half_input, void* prepared_i
     const auto launch = [&]<int M>() {
         const auto typed = [&]<class Input>() {
             const auto function = packed ? project_router<M, true, Input> : project_router<M, false, Input>;
-            constexpr int Outputs = M == 1 ? 2 : 1;
+            constexpr int Outputs = 1;
             launch_dependent(function,unsigned((experts + Outputs - 1) / Outputs), 256, 0, stream,
                 static_cast<const Input*>(input), static_cast<__half*>(prepared_input), weight, output, experts, width);
             kernel = reinterpret_cast<const void*>(function);

@@ -37,7 +37,11 @@ json artifacts(const std::vector<ModelCatalog::Artifact>& entries, const EngineI
         data.push_back({{"id", item.id}, {"name", item.name}, {"architecture", item.architecture}, {"format", item.format},
             {"shard_count", item.shard_count}, {"missing_shards", item.missing_shards}, {"total_bytes", item.total_bytes},
             {"tensor_count", item.tensor_count}, {"record_count", item.record_count}, {"dtypes", item.dtypes},
+            {"estimated_resident_weight_bytes", item.weight_memory ? json(item.weight_memory->resident()) : json(nullptr)},
+            {"estimated_weight_bytes_by_role", item.weight_memory ? json{{"dense", item.weight_memory->dense},
+                {"experts", item.weight_memory->experts}, {"embedding", item.weight_memory->embedding}} : json(nullptr)},
             {"context_capacity", item.context_capacity ? json(*item.context_capacity) : json(nullptr)},
+            {"default_context_size", item.default_context_size},
             {"yarn_context_capacity", item.yarn_context_capacity ? json(*item.yarn_context_capacity) : json(nullptr)},
             {"sparse_attention", item.sparse_attention}, {"structured_decisions", item.structured_decisions},
             {"asset_kind", item.asset_kind}, {"gguf_companion_required", item.gguf_companion_required},
@@ -98,7 +102,7 @@ std::int64_t policy_context_size(const ModelCatalog::Artifact& artifact, const j
         }
         return 0;
     }
-    return policy.at("fallback_context_size").get<std::int64_t>();
+    return artifact.sparse_attention ? artifact.default_context_size : policy.at("fallback_context_size").get<std::int64_t>();
 }
 
 std::optional<bool> optional_bool(const json& body, const char* field) {
@@ -241,7 +245,11 @@ std::string submit_model_load(Jobs& jobs, EngineInstances& instances, const std:
                 phase == LoadControl::Phase::loading ? "loading" : "initializing");
         };
         try {
-            const auto loaded = instances.load(artifact_id, options, {&control.cancelled, progress}, policy);
+            const auto layers = [&](std::size_t completed, std::size_t total) {
+                control.progress(total && completed == total ? "initializing" : "loading", total ? double(completed) / double(total) : 0,
+                    {{"completed_layers", completed}, {"total_layers", total}});
+            };
+            const auto loaded = instances.load(artifact_id, options, {&control.cancelled, progress, layers}, policy);
             return instance_json(loaded);
         } catch (const ModelError& error) {
             if (error.kind == ModelError::Kind::cancelled) throw Jobs::Cancelled{};

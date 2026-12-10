@@ -20,7 +20,8 @@ vi.mock('../../stores/toastStore', () => ({ toast: notify }));
 beforeEach(() => {
   vi.restoreAllMocks();
   vi.clearAllMocks();
-  context.runtime = { mtp_service_enabled: true };
+  context.runtime = { source: 'native-instances' };
+  vi.spyOn(runtimeApi, 'inferencePolicy').mockResolvedValue({ mtp_enabled: true });
   context.ready = true;
   context.connectionRevision = 1;
   context.refreshRuntime.mockResolvedValue(true);
@@ -35,7 +36,7 @@ it('saves the service switch remotely without reloading a model', async () => {
   });
   render(<InferencePolicyPanel />);
   const control = screen.getByRole('switch', { name: 'Service MTP' });
-  expect(control).toHaveAttribute('aria-checked', 'true');
+  await waitFor(() => expect(control).toHaveAttribute('aria-checked', 'true'));
   fireEvent.click(control);
   await waitFor(() => expect(save).toHaveBeenCalledExactlyOnceWith(false));
   await waitFor(() => expect(control).toHaveAttribute('aria-checked', 'false'));
@@ -57,28 +58,29 @@ it('does not fake a changed switch when the server rejects the save', async () =
   vi.spyOn(runtimeApi, 'configureInferencePolicy').mockRejectedValue(new Error('save failed'));
   render(<InferencePolicyPanel />);
   const control = screen.getByRole('switch', { name: 'Service MTP' });
+  await waitFor(() => expect(control).toBeEnabled());
   fireEvent.click(control);
   await waitFor(() => expect(notify.error).toHaveBeenCalledWith('save failed'));
   expect(control).toHaveAttribute('aria-checked', 'true');
   expect(notify.success).not.toHaveBeenCalled();
 });
 
-it('requires an actual server-reported value and follows later updates', () => {
+it('reads the native policy and reloads it when switching servers', async () => {
   context.runtime = null;
   const view = render(<InferencePolicyPanel />);
   expect(screen.getByRole('switch', { name: 'Service MTP' })).toBeDisabled();
-  context.runtime = { mtp_service_enabled: false };
+  await waitFor(() => expect(screen.getByRole('switch', { name: 'Service MTP' })).toHaveAttribute('aria-checked', 'true'));
+  vi.mocked(runtimeApi.inferencePolicy).mockResolvedValue({ mtp_enabled: false });
+  context.connectionRevision = 2;
   view.rerender(<InferencePolicyPanel />);
-  expect(screen.getByRole('switch', { name: 'Service MTP' })).toHaveAttribute('aria-checked', 'false');
-  context.runtime = { mtp_service_enabled: true };
-  view.rerender(<InferencePolicyPanel />);
-  expect(screen.getByRole('switch', { name: 'Service MTP' })).toHaveAttribute('aria-checked', 'true');
+  await waitFor(() => expect(screen.getByRole('switch', { name: 'Service MTP' })).toHaveAttribute('aria-checked', 'false'));
 });
 
 it('ignores a late save reply after switching servers', async () => {
   let finish!: (value: { mtp_enabled: boolean }) => void;
   vi.spyOn(runtimeApi, 'configureInferencePolicy').mockReturnValue(new Promise((resolve) => { finish = resolve; }));
   const view = render(<InferencePolicyPanel />);
+  await waitFor(() => expect(screen.getByRole('switch', { name: 'Service MTP' })).toBeEnabled());
   fireEvent.click(screen.getByRole('switch', { name: 'Service MTP' }));
   context.connectionRevision = 2;
   view.rerender(<InferencePolicyPanel />);

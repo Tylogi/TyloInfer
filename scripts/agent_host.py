@@ -12,7 +12,7 @@ import webbrowser
 from pathlib import Path
 from urllib.parse import urlsplit
 
-DSH_VERSION = "0.2.2-rc.2"
+DSH_VERSION = "0.2.2-rc.5"
 PROFILE = "tyloinfer-web"
 OFFICIAL = ("@deepseek-ai/dsh", "@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app")
 PRODUCTS = {"@tyloinfer/dsh-host": "host", "@tyloinfer/dsh-studio": "studio"}
@@ -89,6 +89,45 @@ def isolated_environment(state_root: Path, inherited: dict[str, str]) -> dict[st
     return environment
 
 
+def prepare_runtime_permissions(state_root: Path) -> None:
+    """Let the launch user manage sandbox ACLs on private runtime descendants."""
+    if os.name != "nt":
+        return
+    root = state_root.resolve()
+    directories = [(root / "home" / "tmp").resolve(), (root / "workspace").resolve()]
+    if any(not directory.is_relative_to(root) for directory in directories):
+        raise LauncherError("Agent runtime directories must remain inside the private state directory")
+    script = r"""
+$ErrorActionPreference = 'Stop'
+$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+$inherit = [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
+$full = [System.Security.AccessControl.FileSystemRights]::FullControl
+foreach ($directory in ($env:TYLOINFER_DSH_ACL_DIRECTORIES | ConvertFrom-Json)) {
+    $acl = Get-Acl -LiteralPath $directory
+    $granted = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | Where-Object {
+        $_.IdentityReference -eq $sid -and $_.AccessControlType -eq 'Allow' -and
+        ($_.FileSystemRights -band $full) -eq $full -and
+        ($_.InheritanceFlags -band $inherit) -eq $inherit -and $_.PropagationFlags -eq 'None'
+    }).Count -gt 0
+    if (-not $granted) {
+        $rule = [System.Security.AccessControl.FileSystemAccessRule]::new($sid, $full, $inherit,
+            [System.Security.AccessControl.PropagationFlags]::None, [System.Security.AccessControl.AccessControlType]::Allow)
+        $acl.AddAccessRule($rule)
+        Set-Acl -LiteralPath $directory -AclObject $acl
+    }
+}
+"""
+    environment = dict(os.environ, TYLOINFER_DSH_ACL_DIRECTORIES=json.dumps([str(path) for path in directories]))
+    try:
+        result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+                                env=environment, capture_output=True, timeout=30,
+                                creationflags=subprocess.CREATE_NO_WINDOW, check=False)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise LauncherError("Cannot initialize Windows sandbox directory permissions") from error
+    if result.returncode:
+        raise LauncherError("Cannot grant the launch user inheritable access to the private Agent runtime directories")
+
+
 def check_profile_bindings(state_root: Path, plugins_root: Path) -> None:
     """Reject conflicting installed links before creating or writing profile files."""
     profile = state_root / "home" / "profiles" / PROFILE
@@ -136,6 +175,7 @@ def prepare_profile(state_root: Path, plugins_root: Path, core_url: str) -> None
     profile = home / "profiles" / PROFILE
     for directory in (profile, state_root / "workspace", home / "cache", home / "tmp"):
         directory.mkdir(parents=True, exist_ok=True)
+    prepare_runtime_permissions(state_root)
     manifest = profile / "package.json"
     if not manifest.exists():
         manifest.write_text(json.dumps({

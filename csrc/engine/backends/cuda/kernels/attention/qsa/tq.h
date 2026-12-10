@@ -151,13 +151,19 @@ struct PendingBatchCausalViews {
     bool source_snapshots;
 };
 int tq_batch_causal_views(const PendingBatchCausalViews& batch,cudaStream_t stream);
+struct PendingCommit {
+    const TqBlockView* destinations = nullptr;
+    std::uint8_t* archive = nullptr;
+    int slots = 0;
+};
 int tq_append_pending(const void* key,const void* value,const void* index,bool key_fp16,bool value_fp16,bool index_fp16,
     const std::int64_t* position,float* tail_keys,float* tail_values,float* tail_index,
     float* rotated_tail_keys,float* rotated_tail_values,
     const float* key_signs,const float* value_signs,std::uint16_t* pending_keys,std::uint16_t* pending_values,
     TqBlockView* views,int heads,int width,int padded_width,int index_width,
     std::int64_t key_head_stride,std::int64_t value_head_stride,cudaStream_t stream,
-    float* key_modes=nullptr,float* value_modes=nullptr,const PendingQuery* query=nullptr);
+    float* key_modes=nullptr,float* value_modes=nullptr,const PendingQuery* query=nullptr,
+    PendingCommit commit={});
 // Complete the fourth token in a captured graph. Destinations are indirect so
 // each replay can own a different immutable image without recapturing.
 int tq_finalize_pending(const float* key_modes,const float* value_modes,const float* raw_index,

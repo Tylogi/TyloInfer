@@ -23,6 +23,17 @@ it('preserves unified CUDA memory without adding a second pressure bar', () => {
     .toEqual([{ kind: 'shared', required: 87, available: 96 }]);
 });
 
+it('uses physical capacity for download estimates even when the runtime budget is smaller', () => {
+  expect(memoryPressureRows({ weights: 32, available: 20, useTotalCapacity: true,
+    system: { memory_pools: [{ kind: 'uma', capacity_bytes: 128 }], runtime_memory_budget_bytes: 96 } }))
+    .toEqual([{ kind: 'shared', required: 32, available: 128 }]);
+  expect(memoryPressureRows({ weights: 32, available: 20, useTotalCapacity: true,
+    system: { physical_memory_bytes: 64, runtime_memory_budget_bytes: 48 } }))
+    .toEqual([{ kind: 'shared', required: 32, available: 64 }]);
+  expect(memoryPressureRows({ weights: 32, available: 20, system, moe: true, combineMoe: true, useTotalCapacity: true }))
+    .toEqual([{ kind: 'combined', required: 32, available: 88 }]);
+});
+
 it('does not invent a MoE byte split when tensor metadata is unavailable', () => {
   expect(memoryPressureRows({ weights: 83, system, moe: true }))
     .toEqual([{ kind: 'vram', required: null, available: 24 }, { kind: 'ram', required: null, available: 64 }]);

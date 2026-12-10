@@ -4,6 +4,8 @@
 #define GGML_COMMON_DECL_CUDA
 #include "components/ggml/src/ggml-common.h"
 #include "../../projection/gguf/quantize.cuh"
+#include "../../warp_sums.cuh"
+#include "../../block_hadamard.cuh"
 #include <cuda_fp16.h>
 #include <math_constants.h>
 #include <mma.h>
@@ -60,17 +62,11 @@ template<int W> __global__ void restore_modes(const float* keys,const float* val
     const float* input=kind?values:keys;const float* signs=kind?vs:ks;
     float* output=kind?out_v:out_k;
     __shared__ float work[4*W];
-    for(int m=0;m<4;++m)work[m*W+d]=input[((int64_t(block)*heads+head)*4+m)*W+d];
-    __syncthreads();
-    for(int s=1;s<W;s*=2) {
-        float next[4];
-        for(int m=0;m<4;++m) {
-            const float a=work[m*W+(d&~s)],b=work[m*W+(d|s)];next[m]=(d&s)?a-b:a+b;
-        }
-        __syncthreads();for(int m=0;m<4;++m)work[m*W+d]=next[m];__syncthreads();
-    }
+    float modes[4];
+    for(int m=0;m<4;++m)modes[m]=input[((int64_t(block)*heads+head)*4+m)*W+d];
+    tyloi::cuda::hadamard::transform<W>(modes,work);
     if(d<width)for(int t=0;t<4;++t) {
-        float x=0;for(int m=0;m<4;++m)x+=((__popc(unsigned(t&m))&1)?-.5f:.5f)*work[m*W+d];
+        float x=0;for(int m=0;m<4;++m)x+=((__popc(unsigned(t&m))&1)?-.5f:.5f)*modes[m];
         output[((int64_t(block)*4+t)*heads+head)*width+d]=x*rsqrtf(float(W))*signs[d];
     }
 }
@@ -207,16 +203,8 @@ template<int W> __global__ void prepare_causal_pending(PendingBatchCausalViews b
         // Match append_pending's per-token RHT and operation order exactly.
         // Full-window prepare_modes mixes the four tokens before rotation.
         float rotated=value*signs[d];
-        for(int stride=1;stride<W;stride*=2) {
-            if(stride<32) {
-                const auto other=__shfl_xor_sync(0xffffffffu,rotated,stride);
-                rotated=(d&stride)?other-rotated:rotated+other;
-            }else {
-                work[d]=rotated;__syncthreads();
-                const auto other=work[d^stride];rotated=(d&stride)?other-rotated:rotated+other;
-                __syncthreads();
-            }
-        }
+        rotated=tyloi::cuda::hadamard::transform<W>(rotated,work);
+        if constexpr(W==256)__syncthreads();
         x[t]=rotated*rsqrtf(float(W));
     }
     if(commit) {
@@ -244,18 +232,43 @@ __global__ void snapshot_causal_pending(PendingBatchCausalViews b) {
     }else b.views[at]=b.source_views[b.source_snapshots?at:selected.id];
 }
 
-template<int W,bool Query=false> __global__ void append_pending(const void* keys,const void* values,const void* index,bool key_half,bool value_half,bool index_half,
+__device__ __forceinline__ void pending_ranges(float x,float* ranges,int d) {
+    const float lo=warp_min(fminf(x,0.f)),hi=warp_max(fmaxf(x,0.f));
+    if(!(d&31)){ranges[(d/256)*16+(d%256)/32]=lo;ranges[(d/256)*16+8+(d%256)/32]=hi;}
+}
+__device__ __forceinline__ void store_pending_row(float x,int row,int d,int rows,int kind,
+    const TqBlockView& view,uint8_t* archive,const float* ranges) {
+    if(!(view.key_bits&255u) && !(view.value_bits&255u)) {
+        const auto at=int64_t(row)*256+d;
+        reinterpret_cast<half*>(const_cast<uint8_t*>(kind?view.value:view.key))[at]=__float2half_rn(x);
+        reinterpret_cast<half*>(archive+int64_t(kind)*rows*512)[at]=__float2half_rn(x);
+        return;
+    }
+    const int meta=(3*rows+3)&~3,bytes=meta+256*rows;
+    float low=0,high=0;
+    for(int w=0;w<8;++w){low=fminf(low,ranges[w]);high=fmaxf(high,ranges[8+w]);}
+    const float step=fmaxf((high-low)/255.f,0x1p-24f);auto scale=__float2half_rn(step);
+    if(__half2float(scale)<step)scale=__ushort_as_half(__half_as_ushort(scale)+1);
+    const float s=__half2float(scale);const int zero=max(-128,min(127,-128-int(nearbyintf(low/s))));
+    const auto code=uint8_t(int8_t(max(-128,min(127,int(nearbyintf(x/s))+zero))));
+    auto* image=const_cast<uint8_t*>(kind?view.value:view.key);auto* saved=archive+kind*bytes;
+    image[meta+row*256+d]=code;saved[meta+row*256+d]=code;
+    if(!d) {
+        reinterpret_cast<half*>(image)[row]=scale;reinterpret_cast<half*>(saved)[row]=scale;
+        image[2*rows+row]=uint8_t(int8_t(zero));saved[2*rows+row]=uint8_t(int8_t(zero));
+    }
+    if(!row && d<meta-3*rows){image[3*rows+d]=0;saved[3*rows+d]=0;}
+}
+
+template<int W,bool Query=false,bool Commit=false> __global__ void append_pending(const void* keys,const void* values,const void* index,bool key_half,bool value_half,bool index_half,
     const int64_t* position,float* tail_k,float* tail_v,float* tail_i,float* rotated_k,float* rotated_v,const float* ks,const float* vs,
-    half* pending_k,half* pending_v,TqBlockView* views,int heads,int width,int iw,int64_t khs,int64_t vhs,float* km,float* vm,const void* query,float* rotated_query,int query_heads,int64_t qhs,bool query_half) {
+    half* pending_k,half* pending_v,TqBlockView* views,int heads,int width,int iw,int64_t khs,int64_t vhs,float* km,float* vm,const void* query,float* rotated_query,int query_heads,int64_t qhs,bool query_half,PendingCommit commit) {
     const int d=threadIdx.x;
     if constexpr(Query)if(blockIdx.x>=2*heads) {
         const int head=blockIdx.x-2*heads;
         __shared__ float query_work[W];
         float x=d<width?read_input(query,query_half,int64_t(head)*qhs+d)*ks[d]:0.f;
-        for(int stride=1;stride<W;stride*=2) {
-            if(stride<32){const auto other=__shfl_xor_sync(0xffffffffu,x,stride);x=(d&stride)?other-x:x+other;}
-            else {query_work[d]=x;__syncthreads();const auto other=query_work[d^stride];x=(d&stride)?other-x:x+other;__syncthreads();}
-        }
+        x=tyloi::cuda::hadamard::transform<W>(x,query_work);
         rotated_query[int64_t(head)*W+d]=x*rsqrtf(float(W));
         return;
     }
@@ -272,27 +285,38 @@ template<int W,bool Query=false> __global__ void append_pending(const void* keys
     // idempotent and rollback can replace an incomplete block safely.
     __shared__ float work[W];
     float rotated=value*signs[d];
-    for(int stride=1;stride<W;stride*=2) {
-        if(stride<32) {
-            const auto other=__shfl_xor_sync(0xffffffff,rotated,stride);
-            rotated=(d&stride)?other-rotated:rotated+other;
-        }else {
-            work[d]=rotated;__syncthreads();
-            const auto other=work[d^stride];rotated=(d&stride)?other-rotated:rotated+other;
-            __syncthreads();
-        }
-    }
+    rotated=tyloi::cuda::hadamard::transform<W>(rotated,work);
     rotated*=rsqrtf(float(W));
     auto* saved=kind?rotated_v:rotated_k;
     saved[(int64_t(prior)*heads+head)*W+d]=rotated;
     float x[4];
     for(int t=0;t<4;++t)x[t]=t<prior?saved[(int64_t(t)*heads+head)*W+d]:t==prior?rotated:0.f;
     auto* pending=kind?pending_v:pending_k;
+    float modes[4];
     for(int m=0;m<4;++m) {
         float mode=0;
         for(int t=0;t<4;++t)mode+=((__popc(unsigned(t&m))&1)?-.5f:.5f)*x[t];
         const auto at=(int64_t(head)*4+m)*W+d;
         pending[at]=__float2half_rn(mode);if(prior==3 && km && vm)(kind?vm:km)[at]=mode;
+        if constexpr(Commit)modes[m]=mode;
+    }
+    if constexpr(Commit)if(prior==3) {
+        const auto view=commit.destinations[(*position/4)%commit.slots];
+        const int rows=heads*4*(W/256);
+        const bool half_image=!(view.key_bits&255u) && !(view.value_bits&255u);
+        if(!half_image) {
+            if constexpr(W==256)__syncthreads();
+            for(int m=0;m<4;++m)pending_ranges(modes[m],work+m*(W/16),d);
+            __syncthreads();
+        }
+        for(int m=0;m<4;++m)store_pending_row(modes[m],(head*4+m)*(W/256)+d/256,d%256,
+            rows,kind,view,commit.archive,work+m*(W/16)+(d/256)*16);
+        if(!kind && !head) {
+            const int bytes=half_image?rows*512:((3*rows+3)&~3)+256*rows;
+            for(int i=d;i<4*iw;i+=W)reinterpret_cast<half*>(commit.archive+2*bytes)[i]=__float2half_rn(tail_i[i]);
+            if(!d)views[*position/4]=view;
+        }
+        return;
     }
     if(!kind && !head && !d)views[*position/4]={reinterpret_cast<const uint8_t*>(pending_k),reinterpret_cast<const uint8_t*>(pending_v),0,0};
 }
@@ -300,41 +324,19 @@ template<int W,bool Query=false> __global__ void append_pending(const void* keys
 __global__ void finalize_pending(const float* km,const float* vm,const float* raw,const TqBlockView* destination,
     TqBlockView* views,const int64_t* position,uint8_t* archive,int rows,int iw,int slots,bool complete_only) {
     if(complete_only && ((*position&3)!=3))return;
-    const int row=blockIdx.x,kind=blockIdx.y,d=threadIdx.x,lane=d&31,warp=d/32;
+    const int row=blockIdx.x,kind=blockIdx.y,d=threadIdx.x;
     const auto view=destination[(*position/4)%slots];
-    if((view.key_bits&255u)==0 && (view.value_bits&255u)==0) {
-        const int bytes=rows*512;
-        auto* image=reinterpret_cast<half*>(const_cast<uint8_t*>(kind?view.value:view.key));
-        auto* saved=reinterpret_cast<half*>(archive+kind*bytes);
-        const auto at=int64_t(row)*256+d;const auto x=__float2half_rn((kind?vm:km)[at]);image[at]=x;saved[at]=x;
-        if(!row && !kind) {
-            for(int i=d;i<4*iw;i+=256)reinterpret_cast<half*>(archive+2*bytes)[i]=__float2half_rn(raw[i]);
-            if(!d)views[*position/4]=view;
-        }
-        return;
-    }
-    const int meta=(3*rows+3)&~3,bytes=meta+256*rows;
-    auto* image=const_cast<uint8_t*>(kind?view.value:view.key);auto* saved=archive+kind*bytes;
+    const bool half_image=!(view.key_bits&255u) && !(view.value_bits&255u);
+    const int bytes=half_image?rows*512:((3*rows+3)&~3)+256*rows;
     const float x=(kind?vm:km)[int64_t(row)*256+d];
-    const auto lo=warp_min(fminf(x,0.f)),hi=warp_max(fmaxf(x,0.f));
     __shared__ float ranges[16];
-    if(!lane){ranges[warp]=lo;ranges[8+warp]=hi;}__syncthreads();
-    float low=0,high=0;for(int w=0;w<8;++w){low=fminf(low,ranges[w]);high=fmaxf(high,ranges[8+w]);}
-    const float step=fmaxf((high-low)/255.f,0x1p-24f);auto scale=__float2half_rn(step);
-    if(__half2float(scale)<step)scale=__ushort_as_half(__half_as_ushort(scale)+1);
-    const float s=__half2float(scale);const int zero=max(-128,min(127,-128-int(nearbyintf(low/s))));
-    const auto code=uint8_t(int8_t(max(-128,min(127,int(nearbyintf(x/s))+zero))));
-    image[meta+row*256+d]=code;saved[meta+row*256+d]=code;
-    if(!d) {
-        reinterpret_cast<half*>(image)[row]=scale;reinterpret_cast<half*>(saved)[row]=scale;
-        image[2*rows+row]=uint8_t(int8_t(zero));saved[2*rows+row]=uint8_t(int8_t(zero));
+    if(!half_image) {
+        pending_ranges(x,ranges,d);__syncthreads();
     }
-    if(!row) {
-        if(d< meta-3*rows){image[3*rows+d]=0;saved[3*rows+d]=0;}
-        if(!kind) {
-            for(int i=d;i<4*iw;i+=256)reinterpret_cast<half*>(archive+2*bytes)[i]=__float2half_rn(raw[i]);
-            if(!d)views[*position/4]=view;
-        }
+    store_pending_row(x,row,d,rows,kind,view,archive,ranges);
+    if(!row && !kind) {
+        for(int i=d;i<4*iw;i+=256)reinterpret_cast<half*>(archive+2*bytes)[i]=__float2half_rn(raw[i]);
+        if(!d)views[*position/4]=view;
     }
 }
 __global__ void initialize_destinations(uint8_t* payload,TqBlockView* output,int bytes,int slots,unsigned tag=254) {
@@ -362,30 +364,21 @@ template<int W,bool F16> __global__ void prepare_modes(const void* keys,const vo
             reinterpret_cast<const float*>(input)[at])*signs[d]:0;
     }
     __shared__ float work[4*W];
+    float modes[4];
     for(int mode=0;mode<4;++mode) {
         float value=0;
         for(int t=0;t<4;++t)value+=((__popc(unsigned(t&mode))&1)?-.5f:.5f)*x[t];
-        work[mode*W+d]=value;
+        modes[mode]=value;
     }
-    __syncthreads();
-    for(int stride=1;stride<W;stride*=2) {
-        float next[4];
-        for(int mode=0;mode<4;++mode) {
-            const float a=work[mode*W+(d&~stride)],b=work[mode*W+(d|stride)];
-            next[mode]=(d&stride)?a-b:a+b;
-        }
-        __syncthreads();
-        for(int mode=0;mode<4;++mode)work[mode*W+d]=next[mode];
-        __syncthreads();
-    }
+    tyloi::cuda::hadamard::transform<W>(modes,work);
     for(int mode=0;mode<4;++mode) {
         const auto at=((int64_t(block)*heads+head)*4+mode)*W+d;
-        const auto value=work[mode*W+d]*rsqrtf(float(W));
+        const auto value=modes[mode]*rsqrtf(float(W));
         output[at]=value;if(pending)pending[at]=__float2half_rn(value);
     }
     if(auto* rotated=kind?rotated_v:rotated_k)for(int t=0;t<4;++t) {
         float value=0;
-        for(int m=0;m<4;++m)value+=((__popc(unsigned(t&m))&1)?-.5f:.5f)*work[m*W+d];
+        for(int m=0;m<4;++m)value+=((__popc(unsigned(t&m))&1)?-.5f:.5f)*modes[m];
         rotated[((int64_t(block)*4+t)*heads+head)*W+d]=value*rsqrtf(float(W));
     }
 }
@@ -530,17 +523,37 @@ void affine_scores(const float* query,const int16_t* keys,const uint16_t* scales
                 }
             }
         }
-        #pragma unroll
-        for(int q=0;q<QT;++q){
+        if constexpr(QT==1) {
             #pragma unroll
-            for(int h=0;h<HT;++h)if(QT!=1 || first_head+h<heads){
-                float weight=1.f;
-                if constexpr (Weighted) weight=first+q<queries?head_weights[int64_t(first+q)*heads+first_head+h]:0.f;
+            for(int r=0;r<Rows;++r) {
+                float heads_dot[HT];
                 #pragma unroll
-                for(int r=0;r<Rows;++r) {
-                    const float positive=fmaxf(warp_sum(dot[q][h][r]),0.f);
-                    if constexpr (Weighted) score[q][r]=fmaf(positive,weight,score[q][r]);
-                    else score[q][r]+=positive;
+                for(int h=0;h<HT;++h)heads_dot[h]=dot[0][h][r];
+                const float positive=fmaxf(tyloi::cuda::warp_sums::reduce<HT>(heads_dot,lane),0.f);
+                // Retain the head accumulation order after sharing the
+                // pairwise warp reduction across its independent outputs.
+                #pragma unroll
+                for(int h=0;h<HT;++h)if(first_head+h<heads) {
+                    const float value=__shfl_sync(0xffffffffu,positive,tyloi::cuda::warp_sums::owner<HT>(h));
+                    if constexpr(Weighted) {
+                        const float weight=first<queries?head_weights[int64_t(first)*heads+first_head+h]:0.f;
+                        score[0][r]=fmaf(value,weight,score[0][r]);
+                    }else score[0][r]+=value;
+                }
+            }
+        }else {
+            #pragma unroll
+            for(int q=0;q<QT;++q){
+                #pragma unroll
+                for(int h=0;h<HT;++h)if(QT!=1 || first_head+h<heads){
+                    float weight=1.f;
+                    if constexpr (Weighted) weight=first+q<queries?head_weights[int64_t(first+q)*heads+first_head+h]:0.f;
+                    #pragma unroll
+                    for(int r=0;r<Rows;++r) {
+                        const float positive=fmaxf(warp_sum(dot[q][h][r]),0.f);
+                        if constexpr (Weighted) score[q][r]=fmaf(positive,weight,score[q][r]);
+                        else score[q][r]+=positive;
+                    }
                 }
             }
         }
@@ -860,10 +873,7 @@ template<int W> __global__ void rotate_query(const void* input,const float* sign
     const int d=threadIdx.x,row=blockIdx.x,token=row/heads,head=row%heads;
     __shared__ float work[W];
     float x=d<width?read_input(input,fp16,int64_t(token)*token_stride+int64_t(head)*head_stride+d)*signs[d]:0;
-    for (int stride=1;stride<W;stride*=2) {
-        if(stride<32){const auto other=__shfl_xor_sync(0xffffffff,x,stride);x=(d&stride)?other-x:x+other;}
-        else {work[d]=x;__syncthreads();const auto other=work[d^stride];x=(d&stride)?other-x:x+other;__syncthreads();}
-    }
+    x=tyloi::cuda::hadamard::transform<W>(x,work);
     output[int64_t(row)*W+d]=x*rsqrtf(float(W));
 }
 
@@ -1168,9 +1178,21 @@ template<int W,bool Snapshots> int attention_partitions(int queries,int heads,in
 }
 
 template<int W,bool Half,int PrefetchedParts=0> __global__ void merge_output(const float* partial,const float* stats,const float* signs,
-    void* output,float* log_norm,int width,int parts,const void* gate,bool gate_half,int heads,int64_t gt,int64_t gh,void* quantized_output) {
+    void* output,float* log_norm,int width,int parts,const void* gate,bool gate_half,int heads,int64_t gt,int64_t gh,void* quantized_output,
+    const SelectedBlock* selected,const int64_t* positions,float* hits,int count) {
     if(quantized_output) {tyloi::cuda::dependent_release();tyloi::cuda::dependent_wait();}
     const int d=threadIdx.x,row=blockIdx.x;
+    // Each selection slot has one owner across this query's output heads.
+    // RAM history needs these hits but no attention-mass reduction.
+    if(hits) {
+        const int token=row/heads,head=row%heads;
+        for(int64_t slot=int64_t(head)*W+d;slot<count;slot+=int64_t(heads)*W) {
+            const auto block=selected[int64_t(token)*count+slot];
+            const auto visible=positions[token]-int64_t(block.id)*4+1;
+            const auto mask=visible<=0?0u:visible>=4?15u:(1u<<int(visible))-1;
+            if(block.id>=0 && (block.token_mask&mask))atomicAdd(hits+block.id,1.f);
+        }
+    }
     float values[PrefetchedParts?PrefetchedParts:1];
     if constexpr(PrefetchedParts) {
         #pragma unroll
@@ -1201,10 +1223,7 @@ template<int W,bool Half,int PrefetchedParts=0> __global__ void merge_output(con
         for(int p=0;p<PrefetchedParts;++p)sum+=factors[p]*values[p];
     } else for(int p=0;p<parts;++p)sum+=factors[p]*partial[(int64_t(row)*parts+p)*W+d];
     float x=denominator>0?sum/denominator:0;
-    for (int stride=1;stride<W;stride*=2) {
-        if(stride<32){const auto other=__shfl_xor_sync(0xffffffff,x,stride);x=(d&stride)?other-x:x+other;}
-        else {work[d]=x;__syncthreads();const auto other=work[d^stride];x=(d&stride)?other-x:x+other;__syncthreads();}
-    }
+    x=tyloi::cuda::hadamard::transform<W>(x,work);
     if (d<width) {
         float value=x*signs[d]*rsqrtf(float(W));
         if(gate)value*=1.f/(1.f+expf(-read_input(gate,gate_half,int64_t(row/heads)*gt+int64_t(row%heads)*gh+d)));
@@ -1322,14 +1341,13 @@ template<int W,bool Snapshots> int launch_attention(const void* query,const floa
     // partitions. Keep its independent partials in registers; all other
     // geometries retain the general merge and the same partition plan.
 #define MERGE(P) do { \
-    if(output_half)tyloi::cuda::launch_dependent(quantized_output!=nullptr,merge_output<W,true,P>,queries*heads,W,0,stream,partial,stats,vs,output,log_norm,width,parts,gate,gate_half,heads,gt,gh,quantized_output); \
-    else tyloi::cuda::launch_dependent(quantized_output!=nullptr,merge_output<W,false,P>,queries*heads,W,0,stream,partial,stats,vs,output,log_norm,width,parts,gate,gate_half,heads,gt,gh,quantized_output); \
+    if(output_half)tyloi::cuda::launch_dependent(quantized_output!=nullptr,merge_output<W,true,P>,queries*heads,W,0,stream,partial,stats,vs,output,log_norm,width,parts,gate,gate_half,heads,gt,gh,quantized_output,selected,positions,mass?nullptr:hits,count); \
+    else tyloi::cuda::launch_dependent(quantized_output!=nullptr,merge_output<W,false,P>,queries*heads,W,0,stream,partial,stats,vs,output,log_norm,width,parts,gate,gate_half,heads,gt,gh,quantized_output,selected,positions,mass?nullptr:hits,count); \
 } while(false)
     if constexpr(W==256) {if(parts==65){MERGE(65);}else {MERGE(0);}}
     else {MERGE(0);}
 #undef MERGE
-    if(hits) {
-        if(!mass)return tq_observe_selection_hits(selected,positions,hits,queries,count,stream);
+    if(hits && mass) {
         if(quantized_output)tyloi::cuda::launch_dependent(true,observe_selection<true,true>,dim3((count+31)/32,queries),dim3(32,4),0,stream,
             selected,positions,block_log_mass,log_norm,hits,mass,heads,count);
         else observe_selection<true><<<dim3((count+31)/32,queries),dim3(32,4),0,stream>>>(
@@ -1600,17 +1618,21 @@ int tq_batch_causal_views(const PendingBatchCausalViews& b,cudaStream_t stream) 
 }
 int tq_append_pending(const void* key,const void* value,const void* index,bool kh,bool vh,bool ih,
     const int64_t* position,float* tail_k,float* tail_v,float* tail_i,float* rotated_k,float* rotated_v,const float* ks,const float* vs,
-    uint16_t* pk,uint16_t* pv,TqBlockView* views,int heads,int width,int padded,int iw,int64_t khs,int64_t vhs,cudaStream_t stream,float* km,float* vm,const PendingQuery* query) {
+    uint16_t* pk,uint16_t* pv,TqBlockView* views,int heads,int width,int padded,int iw,int64_t khs,int64_t vhs,cudaStream_t stream,float* km,float* vm,const PendingQuery* query,PendingCommit commit) {
     if(!key || !value || !index || !position || !tail_k || !tail_v || !tail_i || !rotated_k || !rotated_v || !ks || !vs || !pk || !pv || !views ||
        heads<=0 || width<=0 || width>padded || iw<=0 || khs<=0 || vhs<=0)return int(cudaErrorInvalidValue);
     if(query && (!query->input || !query->output || query->heads<=0 || query->head_stride<width ||
         heads>INT_MAX/2 || query->heads>INT_MAX-2*heads))return int(cudaErrorInvalidValue);
-#define PENDING(W) do { \
-    if(query)append_pending<W,true><<<2*heads+query->heads,W,0,stream>>>(key,value,index,kh,vh,ih,position,tail_k,tail_v,tail_i,rotated_k,rotated_v,ks,vs,reinterpret_cast<half*>(pk),reinterpret_cast<half*>(pv),views,heads,width,iw,khs,vhs,km,vm,query->input,query->output,query->heads,query->head_stride,query->fp16); \
-    else append_pending<W,false><<<dim3(heads,2),W,0,stream>>>(key,value,index,kh,vh,ih,position,tail_k,tail_v,tail_i,rotated_k,rotated_v,ks,vs,reinterpret_cast<half*>(pk),reinterpret_cast<half*>(pv),views,heads,width,iw,khs,vhs,km,vm,nullptr,nullptr,0,0,false); \
+    if((commit.destinations || commit.archive || commit.slots) &&
+        (!commit.destinations || !commit.archive || commit.slots<=0))return int(cudaErrorInvalidValue);
+#define PENDING_IMPL(W,C) do { \
+    if(query)append_pending<W,true,C><<<2*heads+query->heads,W,0,stream>>>(key,value,index,kh,vh,ih,position,tail_k,tail_v,tail_i,rotated_k,rotated_v,ks,vs,reinterpret_cast<half*>(pk),reinterpret_cast<half*>(pv),views,heads,width,iw,khs,vhs,km,vm,query->input,query->output,query->heads,query->head_stride,query->fp16,commit); \
+    else append_pending<W,false,C><<<dim3(heads,2),W,0,stream>>>(key,value,index,kh,vh,ih,position,tail_k,tail_v,tail_i,rotated_k,rotated_v,ks,vs,reinterpret_cast<half*>(pk),reinterpret_cast<half*>(pv),views,heads,width,iw,khs,vhs,km,vm,nullptr,nullptr,0,0,false,commit); \
 } while(false)
+#define PENDING(W) do {if(commit.destinations){PENDING_IMPL(W,true);}else{PENDING_IMPL(W,false);}}while(false)
     switch(padded){case 256:PENDING(256);break;case 512:PENDING(512);break;case 1024:PENDING(1024);break;default:return int(cudaErrorInvalidValue);}
 #undef PENDING
+#undef PENDING_IMPL
     return int(cudaGetLastError());
 }
 int tq_finalize_pending(const float* km,const float* vm,const float* raw,const TqBlockView* destination,

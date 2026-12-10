@@ -1,6 +1,8 @@
 #pragma once
 
 #include "engine/memory/host.h"
+#include "engine/weights/cache/timings.h"
+#include "engine/weights/cache/activity.h"
 
 #include <cstdint>
 #include <optional>
@@ -55,6 +57,8 @@ public:
     virtual void commit_routes(std::span<const std::uint8_t> keep, bool single_sequence) = 0;
     virtual void discard_routes() noexcept = 0;
     virtual std::uint64_t streamed_bytes() const = 0;
+    virtual RoutedTimings timings() const { return {}; }
+    virtual ExpertActivitySnapshot expert_activity() const { return {}; }
     virtual std::vector<std::pair<std::string, double>> metrics() const = 0;
 
 protected:

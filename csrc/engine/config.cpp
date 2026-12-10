@@ -1,4 +1,5 @@
 #include "config.h"
+#include "load.h"
 
 #include <algorithm>
 #include <charconv>
@@ -165,6 +166,14 @@ Config resolve_config(std::int64_t prefill_chunk_size, int continuous_batching) 
         "TYLOINFER_CONTINUOUS_PAGED_KV", true);
     config.continuous_batch.cuda_graph_minimum_tokens = graph_minimum(
         "TYLOINFER_CONTINUOUS_BATCH_CUDA_GRAPH_MIN_TOKENS");
+    return config;
+}
+
+Config resolve_config(const EngineOptions& options) {
+    auto config = resolve_config(options.prefill_chunk_size, options.continuous_batching);
+    if (options.prefix_cache.directory) config.prefix_cache.directory = *options.prefix_cache.directory;
+    if (options.prefix_cache.disk_bytes) config.prefix_cache.disk_bytes = *options.prefix_cache.disk_bytes;
+    if (options.prefix_cache.ram_bytes) config.prefix_cache.ram_bytes = *options.prefix_cache.ram_bytes;
     return config;
 }
 
