@@ -1,0 +1,91 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, readdir, rm, symlink, unlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { zipSync, strToU8 } from 'fflate';
+import { Database } from '../../shared/inference/db/database.ts';
+import { Media } from '../../shared/inference/media/media.ts';
+
+async function fixture(t: TestContext) {
+  const directory = await mkdtemp(join(tmpdir(), 'tyloinfer-media-'));
+  const database = new Database(join(directory, 'server.sqlite'));
+  const media = new Media(database, join(directory, 'media'));
+  t.after(async () => { database.close(); await rm(directory, { recursive: true, force: true }); });
+  return { directory, database, media };
+}
+
+test('uploads are content addressed, streamed, and bounded', async (t) => {
+  const { media } = await fixture(t);
+  async function* input() { yield Buffer.from('hello '); yield Buffer.from('world'); }
+  const record = await media.put(input(), { name: '../note.txt', mimeType: 'text/plain' });
+  assert.equal(record.name, 'note.txt');
+  assert.equal(record.size, 11);
+  assert.equal(record.id, 'b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9');
+  assert.equal((await media.read(record.id)).toString(), 'hello world');
+  let streamed = '';
+  for await (const chunk of media.stream(record.id)) streamed += chunk;
+  assert.equal(streamed, 'hello world');
+  assert.equal((await media.put(Buffer.from('hello world'), { name: 'same.txt', mimeType: 'text/plain' })).id, record.id);
+  async function* tooLarge() { const chunk = Buffer.alloc(8 * 1024 * 1024); for (let i = 0; i < 65; i++) yield chunk; }
+  await assert.rejects(media.put(tooLarge(), { name: 'large.bin', mimeType: 'application/octet-stream' }), { code: 'media_too_large' });
+  assert.deepEqual(await readdir(media.directory), [record.id]);
+});
+
+test('media rejects paths, symlinks, and changed contents', async (t) => {
+  const { directory, media } = await fixture(t);
+  assert.throws(() => media.get('../server.sqlite'), { code: 'invalid_media_id' });
+  const record = await media.put(Buffer.from('safe'), { name: 'safe.txt', mimeType: 'text/plain' });
+  await writeFile(join(media.directory, record.id), 'evil');
+  await assert.rejects(media.open(record.id), { code: 'media_corrupt' });
+  await assert.rejects(media.read(record.id), { code: 'media_corrupt' });
+  await unlink(join(media.directory, record.id));
+  await writeFile(join(directory, 'private.txt'), 'safe');
+  await symlink(join(directory, 'private.txt'), join(media.directory, record.id));
+  await assert.rejects(media.read(record.id), { code: 'media_unavailable' });
+});
+
+test('extracts UTF-8, UTF-16, and DOCX text with safe XML handling', async (t) => {
+  const { media } = await fixture(t);
+  const plain = await media.put(Buffer.from(' hello\0 world '), { name: 'test.md', mimeType: 'text/markdown' });
+  assert.equal((await media.extractDocument(plain.id)).text, 'hello world');
+  assert.equal(media.documents.get(plain.id).extractor, 'text');
+  const utf16 = await media.put(Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('你好', 'utf16le')]), { name: 'utf16.txt', mimeType: 'text/plain' });
+  assert.equal((await media.extractDocument(utf16.id)).text, '你好');
+  const xml = '<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>first &amp; second</w:t><w:tab/><w:t>end</w:t></w:r></w:p><w:p><w:r><w:t>next</w:t></w:r></w:p></w:body></w:document>';
+  const docx = await media.put(zipSync({ 'word/document.xml': strToU8(xml) }), { name: 'sample.docx', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
+  assert.equal((await media.extractDocument(docx.id)).text, 'first & second\tend\n\nnext');
+  const malicious = await media.put(zipSync({ 'word/document.xml': strToU8('<!DOCTYPE a SYSTEM "file:///private"><a/>') }), { name: 'bad.docx', mimeType: 'application/zip' });
+  await assert.rejects(media.extractDocument(malicious.id), { code: 'invalid_docx' });
+  const malformed = await media.put(Buffer.from([0xff]), { name: 'bad.txt', mimeType: 'text/plain' });
+  await assert.rejects(media.extractDocument(malformed.id), { code: 'invalid_document' });
+});
+
+function simplePdf(): Buffer {
+  const stream = 'BT /F1 12 Tf 72 720 Td (Hello PDF) Tj ET';
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>',
+    `<< /Length ${Buffer.byteLength(stream)} >>\nstream\n${stream}\nendstream`,
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+  ];
+  let result = '%PDF-1.4\n';
+  const offsets = [0];
+  for (let i = 0; i < objects.length; i++) { offsets.push(Buffer.byteLength(result)); result += `${i + 1} 0 obj\n${objects[i]}\nendobj\n`; }
+  const xref = Buffer.byteLength(result);
+  result += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (const offset of offsets.slice(1)) result += `${String(offset).padStart(10, '0')} 00000 n \n`;
+  result += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`;
+  return Buffer.from(result);
+}
+
+test('extracts PDF text and rejects invalid PDF documents', async (t) => {
+  const { media } = await fixture(t);
+  const file = await media.put(simplePdf(), { name: 'sample.pdf', mimeType: 'application/pdf' });
+  const document = await media.extractDocument(file.id);
+  assert.equal(document.text, 'Hello PDF');
+  assert.equal(document.pages, 1);
+  const invalid = await media.put(Buffer.from('not a PDF'), { name: 'invalid.pdf', mimeType: 'application/pdf' });
+  await assert.rejects(media.extractDocument(invalid.id), { code: 'invalid_document' });
+});

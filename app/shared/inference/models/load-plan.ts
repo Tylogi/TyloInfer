@@ -1,0 +1,338 @@
+import { freemem, totalmem } from 'node:os';
+import { ServerError } from '../errors.ts';
+import type { Hardware } from '../hardware.ts';
+import { KvBudget, type KvTierBudget } from './kv-budget.ts';
+import type { CacheProfile, LoadOptions, LoadPlan } from './types.ts';
+
+export class LoadPlanner {
+  private inspection: Record<string, unknown>;
+  private profile: CacheProfile | null;
+  private hardware: Hardware;
+  private cuda: boolean;
+  private ssdAvailable: number | null;
+  constructor(
+    inspection: Record<string, unknown>,
+    profile: CacheProfile | null,
+    hardware: Hardware | undefined,
+    cuda: boolean,
+    ssdAvailableBytes: number | null = null,
+  ) {
+    this.inspection = inspection;
+    this.profile = profile;
+    this.cuda = cuda;
+    this.ssdAvailable = ssdAvailableBytes;
+    this.hardware = hardware ?? {
+      cpuName: null,
+      cpuCores: null,
+      memoryArchitecture: 'unknown',
+      host: { totalBytes: totalmem(), availableBytes: freemem() },
+      devices: [],
+    };
+  }
+  plan(settings: LoadOptions): LoadPlan {
+    const profile = this.profile,
+      config = this.object(this.inspection.config),
+      text = this.object(config.text_config ?? config),
+      budget = new KvBudget(this.inspection, profile);
+    const mode = budget.mode(settings);
+    if (!this.cuda && mode !== 'legacy')
+      throw new ServerError(
+        422,
+        'qsa_cache_unsupported',
+        'Encoded QSA cache requires a CUDA runtime',
+      );
+    // Validate layout before searching: missing metadata is not a low-memory result.
+    if (mode !== 'legacy') budget.qsa(1, { ...settings, kvGpuBudgetBytes: undefined }, mode);
+    const nativeMaximum = this.number(profile?.max_context ?? text.max_position_embeddings);
+    const maximum =
+      nativeMaximum === null
+        ? (settings.maxContextSize ?? null)
+        : Math.min(nativeMaximum, settings.maxContextSize ?? nativeMaximum);
+    const precision =
+      mode === 'affine8' ? 8 : mode === 'tq4' ? 4 : settings.kvQuantizationBits || 16;
+    const tensors = Object.entries(this.object(this.inspection.tensors));
+    let weights: number | null = tensors.length ? 0 : null,
+      experts = 0;
+    for (const [name, value] of tensors) {
+      const bytes = this.number(this.object(value).nbytes);
+      if (bytes === null) {
+        weights = null;
+        break;
+      }
+      weights = (weights ?? 0) + bytes;
+      if (/experts?[._]|ffn_\w+_exps/.test(name)) experts += bytes;
+    }
+    const unified = this.hardware.memoryArchitecture === 'unified';
+    const gpu = this.hardware.devices.find(
+      (device) => device.id === (settings.deviceIds?.[0] ?? '0'),
+    );
+    let available = unified ? this.hardware.host.availableBytes : (gpu?.availableBytes ?? null);
+    if (settings.residentMemoryBytes !== undefined)
+      available =
+        available === null
+          ? settings.residentMemoryBytes
+          : Math.min(available, settings.residentMemoryBytes);
+    const reserve = (bytes: number) =>
+      Math.max(0, Math.floor((bytes * (100 - (settings.reservePercent ?? 10))) / 100));
+    if (available !== null) available = reserve(available);
+    const hostAvailable = reserve(this.hardware.host.availableBytes ?? 0);
+    const nonResidentExperts = this.hardware.memoryArchitecture === 'discrete' ? experts : 0;
+    const gpuExpertCache =
+      settings.moeGpuCacheGb === undefined
+        ? 0
+        : Math.min(nonResidentExperts, Math.floor(settings.moeGpuCacheGb * 1024 ** 3));
+    const workingWeights = weights === null ? null : weights - nonResidentExperts + gpuExpertCache;
+    const workspace = this.cuda ? 1024 ** 3 : 0;
+    const fixed = mode === 'legacy' ? 0 : (profile?.fixed_bytes ?? 0);
+    const prefixRam = settings.prefixCacheRamBytes ?? 0;
+    const ssd = settings.kvPlacement === 'auto_ssd';
+    if (settings.kvRamPreallocated === false && !ssd)
+      throw new ServerError(422, 'kv_ssd_required', 'Disabling RAM preallocation requires SSD KV');
+
+    const evaluate = (context: number, lowerBound?: KvTierBudget) => {
+      let tier: KvTierBudget;
+      if (lowerBound) tier = lowerBound;
+      else if (mode !== 'legacy') tier = budget.qsa(context, settings, mode);
+      else if (this.cuda) tier = budget.checkpoint(context, settings);
+      else {
+        const bytes = this.components(context, precision).reduce(
+          (sum, item) => sum + item.bytes,
+          0,
+        );
+        tier = {
+          indexerBytes: 0,
+          rawBytes: bytes,
+          gpuBudgetBytes: bytes,
+          ramRequiredBytes: 0,
+          ramWorkingSetBytes: 0,
+          ssdCapacityBytes: 0,
+          fraction: 1,
+          cacheMode: 'legacy',
+        };
+      }
+      const gpuResident = (workingWeights ?? 0) + workspace + fixed + tier.gpuBudgetBytes;
+      const hostRoom = Math.max(
+        0,
+        (unified ? (available ?? 0) - gpuResident : hostAvailable) - prefixRam,
+      );
+      const ramCap = Math.min(settings.kvRamBudgetBytes ?? hostRoom, hostRoom);
+      const ramResident =
+        ssd && mode === 'legacy' ? Math.min(tier.ramRequiredBytes, ramCap) : tier.ramRequiredBytes;
+      const ssdCapacity = !ssd
+        ? 0
+        : mode !== 'legacy'
+          ? tier.ssdCapacityBytes
+          : settings.kvRamPreallocated === false
+            ? tier.ramRequiredBytes
+            : Math.max(0, tier.ramRequiredBytes - ramResident);
+      const ssdRequired =
+        ssdCapacity +
+        (!ssd ? 0 : mode === 'legacy' ? Math.min(64 * 2 ** 20, tier.rawBytes) : 64 * 2 ** 20);
+      const resident = gpuResident + (unified ? ramResident + prefixRam : 0);
+      let reason: string | undefined;
+      if (available === null) reason = 'device_memory_unavailable';
+      else if (resident > available) reason = 'memory_limit';
+      else if (!unified && this.hardware.host.availableBytes === null && ramResident > 0)
+        reason = 'host_memory_unavailable';
+      else if (ramResident > ramCap) reason = 'kv_memory_insufficient';
+      else if (prefixRam > hostAvailable) reason = 'kv_memory_insufficient';
+      else if (ssd && this.ssdAvailable === null) reason = 'kv_ssd_unavailable';
+      else if (ssd && ssdRequired > this.ssdAvailable!) reason = 'kv_ssd_insufficient';
+      return { tier, resident, ramResident, ramCap, ssdCapacity, ssdRequired, reason };
+    };
+    const capacityErrors = new Set([
+      'kv_budget_below_indexer',
+      'kv_vram_insufficient',
+      'kv_dynamic_unavailable',
+    ]);
+    const attempt = (context: number) => {
+      try {
+        return evaluate(context);
+      } catch (error) {
+        if (error instanceof ServerError && capacityErrors.has(error.code))
+          return { reason: error.code };
+        throw error;
+      }
+    };
+    let context = settings.contextSize ?? maximum,
+      fitted = maximum;
+    if (maximum !== null && profile && weights !== null && available !== null) {
+      const curved =
+        this.cuda &&
+        mode === 'legacy' &&
+        settings.kvGpuBudgetBytes === undefined &&
+        settings.kvAllocation !== 'dynamic' &&
+        ['auto', 'auto_ssd'].includes(settings.kvPlacement ?? 'auto');
+      if (curved && maximum > 0) {
+        const rawComponents = profile.components.filter(
+          (item) => item.subgroup !== 'indexer' && !item.name?.startsWith('indexer'),
+        );
+        const fixedIndexer = profile.fixed_components
+          .filter((item) => item.name.startsWith('indexer'))
+          .reduce((sum, item) => sum + item.bytes, 0);
+        const rowBytes =
+          budget.checkpoint(1, settings).rawBytes - profile.fixed_bytes + fixedIndexer;
+        const minimumRow = Math.floor(
+          rowBytes / Math.max(1, ...rawComponents.map((item) => item.tokens_per_row)),
+        );
+        // The resident fraction decreases, but context × fraction has turning points.
+        // Interval bounds preserve that policy while discarding ranges that cannot fit.
+        const search = (lo: number, hi: number): number => {
+          if (!attempt(hi).reason) return hi;
+          if (lo === hi) return 0;
+          const low = budget.checkpoint(lo, settings);
+          const lower = {
+            ...low,
+            gpuBudgetBytes:
+              low.indexerBytes + Math.ceil(low.rawBytes * budget.residentFraction(hi)),
+            ramRequiredBytes:
+              minimumRow > 0 || low.rawBytes >= hi
+                ? Math.max(0, low.rawBytes - Math.ceil(low.rawBytes * low.fraction))
+                : 0,
+          };
+          if (evaluate(lo, lower).reason) return 0;
+          const mid = Math.floor((lo + hi) / 2);
+          return search(mid + 1, hi) || search(lo, mid);
+        };
+        fitted = search(1, maximum);
+      } else {
+        let lo = 0,
+          hi = maximum;
+        while (lo < hi) {
+          const mid = Math.floor((lo + hi + 1) / 2);
+          if (!attempt(mid).reason) lo = mid;
+          else hi = mid - 1;
+        }
+        fitted = lo;
+      }
+      if (settings.automaticContext && settings.contextSize === undefined) context = fitted;
+    }
+    const estimate =
+      context !== null && context > 0 && profile && weights !== null ? attempt(context) : null;
+    const values = estimate && 'tier' in estimate ? estimate : null;
+    const reason =
+      context === null || profile === null || weights === null
+        ? 'metadata_unavailable'
+        : maximum !== null && context > maximum
+          ? 'model_context_limit'
+          : context < 1
+            ? profile && weights !== null
+              ? (attempt(1).reason ?? 'memory_limit')
+              : 'memory_limit'
+            : estimate?.reason;
+    const tier = values?.tier;
+    const planned = { ...settings };
+    if (tier && this.cuda) {
+      planned.kvGpuBudgetBytes = tier.gpuBudgetBytes;
+      planned.kvRamBudgetBytes = Math.min(
+        settings.kvRamBudgetBytes ?? values!.ramResident,
+        values!.ramCap,
+      );
+      planned.qsaMode = mode;
+    }
+    return {
+      contextSize: context,
+      maxContext: fitted,
+      precision,
+      weightsBytes: weights,
+      kvBytes: tier
+        ? mode === 'legacy'
+          ? tier.indexerBytes + tier.rawBytes
+          : fixed + tier.gpuBudgetBytes + tier.ramRequiredBytes + values!.ssdCapacity
+        : null,
+      gpuBudgetBytes: tier?.gpuBudgetBytes ?? null,
+      ramRequiredBytes: tier?.ramRequiredBytes ?? null,
+      ramWorkingSetBytes: tier
+        ? mode === 'legacy'
+          ? values!.ramResident
+          : tier.ramWorkingSetBytes
+        : null,
+      ramBudgetBytes: tier ? (planned.kvRamBudgetBytes ?? values!.ramResident) : null,
+      ssdCapacityBytes: values?.ssdCapacity ?? null,
+      ssdRequiredBytes: values?.ssdRequired ?? null,
+      ssdAvailableBytes: this.ssdAvailable,
+      cacheMode: mode,
+      residentBytes: values?.resident ?? null,
+      availableBytes: available,
+      usable: !reason,
+      ...(reason ? { reason } : {}),
+      components: !tier
+        ? []
+        : mode === 'legacy'
+          ? this.components(context!, precision)
+          : [
+              { name: 'Fixed state', bytes: fixed },
+              { name: 'QSA GPU', bytes: tier.gpuBudgetBytes },
+              { name: 'QSA RAM', bytes: tier.ramRequiredBytes },
+              { name: 'QSA SSD', bytes: values!.ssdCapacity },
+            ],
+      settings: planned,
+    };
+  }
+  private components(context: number, precision: number): Array<{ name: string; bytes: number }> {
+    const profile = this.profile;
+    if (!profile) return [];
+    const result = profile.fixed_components.map((item) => ({
+      name: [item.group, item.name].filter(Boolean).join(' '),
+      bytes: item.bytes,
+    }));
+    for (const item of profile.components) {
+      let rows = this.cuda
+        ? Math.ceil(context / item.tokens_per_row)
+        : context <= item.active_after
+          ? 0
+          : context / item.tokens_per_row;
+      if (!this.cuda) {
+        rows = item.row_rounding === 'floor' ? Math.floor(rows) : Math.ceil(rows);
+        rows = Math.max(rows, item.minimum_rows);
+        if (item.allocation === 'power_of_two' && rows) rows = 2 ** Math.ceil(Math.log2(rows));
+      }
+      let width = item.bytes_per_row;
+      if (
+        precision !== 16 &&
+        item.name === 'raw_kv' &&
+        item.head_dimension &&
+        item.layers &&
+        item.kv_heads
+      ) {
+        const rotated = 2 ** Math.ceil(Math.log2(item.head_dimension));
+        const words = (bits: number) => 1 + Math.ceil((rotated * bits) / 32);
+        width =
+          item.layers *
+          item.kv_heads *
+          (words(Math.floor(precision)) + words(Math.ceil(precision))) *
+          4;
+      } else if (
+        !this.cuda &&
+        precision !== 16 &&
+        item.name === 'latent_kv' &&
+        item.head_dimension &&
+        item.layers
+      ) {
+        const rotary = item.bytes_per_row / (2 * item.layers) - item.head_dimension;
+        if (rotary > 0) {
+          const words = (dimension: number, bits: number) =>
+            1 + Math.ceil((2 ** Math.ceil(Math.log2(dimension)) * bits) / 32);
+          width =
+            item.layers *
+            (words(item.head_dimension, Math.ceil(precision)) +
+              words(rotary, Math.floor(precision))) *
+            4;
+        }
+      }
+      result.push({
+        name: [item.group, item.name].filter(Boolean).join(' '),
+        bytes: Math.ceil(rows * width),
+      });
+    }
+    return result;
+  }
+  private object(value: unknown): Record<string, unknown> {
+    return value && typeof value === 'object' && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : {};
+  }
+  private number(value: unknown): number | null {
+    return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
+  }
+}

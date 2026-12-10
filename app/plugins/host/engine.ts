@@ -1,0 +1,136 @@
+import { LlmAdapter, LlmError, offloadedImageText } from '@deepseek-ai/dsh-llm';
+import type { ImageBlock, TextBlock, ReasoningBlock, ToolCallBlock, GenerateOptions, LlmResolvedModelInfo, StreamChunk, ToolCallId } from '@deepseek-ai/dsh-llm';
+import type { Models } from '../../shared/inference/models/models.ts';
+import type { Message, MessagePart, ToolCall } from '../../shared/inference/types.ts';
+import type { NativeRuntimeStatus } from '../../shared/inference/models/types.ts';
+
+export const PROVIDER = 'tyloinfer-engine';
+type ImageRef = ImageBlock['attachment'];
+type ReadImage = (ref: ImageRef, signal?: AbortSignal) => Promise<{ ref: ImageRef; data: Uint8Array }>;
+
+export class EngineAdapter extends LlmAdapter {
+  private readonly models;
+  private readonly readImage;
+
+  constructor(models: Models, readImage?: ReadImage) {
+    super();
+    this.models = models;
+    this.readImage = readImage;
+  }
+
+  override providerInfo(provider: string) { return { id: provider, name: 'TyloInfer' }; }
+
+  override async listModels(provider: string) {
+    return (await this.models.list()).filter(model => model.state === 'loaded' || model.source === 'remote')
+      .map(model => ({ provider, id: model.id, name: model.name }));
+  }
+
+  override async resolveModel(provider: string, id: string, signal?: AbortSignal): Promise<LlmResolvedModelInfo> {
+    signal?.throwIfAborted();
+    const model = await this.models.get(id);
+    const status = await model.status();
+    signal?.throwIfAborted();
+    const native = status.runtime as NativeRuntimeStatus | undefined;
+    const context = native?.max_context ?? model.describe().settings.contextSize;
+    return {
+      provider, id, name: model.describe().name,
+      ...(typeof native?.vision_available === 'boolean' ? { inputModalities: native.vision_available ? ['text', 'image'] : ['text'] } : {}),
+      ...(context && context > 0 ? { context: { contextWindow: context } } : {}),
+      systemPromptUpdate: 'in-history',
+    };
+  }
+
+  private async messages(options: GenerateOptions) {
+    const result: Message[] = options.system ? [{ role: 'system', content: options.system }] : [];
+    for (const message of options.messages) {
+      options.signal?.throwIfAborted();
+      const content: MessagePart[] = [];
+      const tools: ToolCall[] = [];
+      let reasoning = '';
+      for (const block of message.content) {
+        switch (block.type) {
+          case 'text': content.push({ type: 'text', text: block.text }); break;
+          case 'reasoning': reasoning += block.text; break;
+          case 'tool-call': tools.push({ id: block.id, type: 'function', function: { name: block.name, arguments: block.arguments } }); break;
+          case 'image': {
+            if (block.offloaded) { content.push({ type: 'text', text: offloadedImageText(block.attachment) }); break; }
+            if (!this.readImage) throw new LlmError('Image input requires the attachment service', 'UNSUPPORTED_CONTENT');
+            const image = await this.readImage(block.attachment, options.signal);
+            content.push({ type: 'image_url', image_url: { url: `data:${image.ref.mediaType};base64,${Buffer.from(image.data).toString('base64')}` } });
+            break;
+          }
+          default: throw new LlmError(`Unsupported input block: ${block.type}`, 'UNSUPPORTED_CONTENT');
+        }
+      }
+      result.push({
+        role: message.role === 'developer' ? 'user' : message.role,
+        content: content.every(part => part.type === 'text') ? content.map(part => part.text).join('\n') : content,
+        ...(reasoning ? { reasoning_content: reasoning } : {}),
+        ...(tools.length ? { tool_calls: tools } : {}),
+        ...(message.role === 'tool' ? { tool_call_id: message.toolCallId } : {}),
+      });
+    }
+    return result;
+  }
+
+  override async *stream(options: GenerateOptions): AsyncGenerator<StreamChunk> {
+    if (options.stop !== undefined) throw new LlmError('Stop sequences are not supported by the engine', 'UNSUPPORTED_OPTION');
+    options.signal?.throwIfAborted();
+    const model = await this.models.get(options.model);
+    const messages = await this.messages(options);
+    const blocks: (TextBlock | ReasoningBlock | ToolCallBlock)[] = [];
+    const calls = new Map<number, number>();
+    let textIndex: number | undefined;
+    let finish = 'stop';
+    for await (const event of model.generate(messages, {
+      signal: options.signal, sessionId: options.sessionId,
+      maxTokens: options.maxTokens, temperature: options.temperature,
+      tools: options.tools?.filter(tool => !tool.deferLoading).map(tool => ({ type: 'function', function: { name: tool.name, description: tool.description, parameters: tool.parameters } })),
+    })) {
+      for (const [type, text] of [['reasoning', event.delta?.reasoning_content], ['text', event.delta?.content]] as const) {
+        if (!text) continue;
+        if (textIndex === undefined || blocks[textIndex]!.type !== type) {
+          textIndex = blocks.length;
+          blocks.push({ type, text: '' });
+          yield { type: 'block-start', index: textIndex, blockType: type };
+        }
+        const block = blocks[textIndex]!;
+        if (block.type !== 'tool-call') block.text += text;
+        yield { type: type === 'text' ? 'text-delta' : 'reasoning-delta', index: textIndex, text };
+      }
+      for (const call of event.delta?.tool_calls ?? []) {
+        let index = calls.get(call.index);
+        if (index === undefined) {
+          if (!call.id) throw new LlmError('Native tool call is missing its ID', 'INVALID_RESPONSE');
+          index = blocks.length;
+          calls.set(call.index, index);
+          blocks.push({ type: 'tool-call', id: call.id as ToolCallId, name: '', arguments: '' });
+          textIndex = undefined;
+          yield { type: 'block-start', index, blockType: 'tool-call' };
+        }
+        const block = blocks[index]!;
+        if (block.type !== 'tool-call') throw new Error('Invalid tool block');
+        if (call.id && call.id !== block.id) throw new LlmError('Native tool call ID changed', 'INVALID_RESPONSE');
+        block.name += call.function?.name ?? '';
+        block.arguments += call.function?.arguments ?? '';
+        yield { type: 'tool-call-delta', index, id: block.id, name: block.name || undefined, argumentsDelta: call.function?.arguments ?? '' };
+      }
+      if (event.event === 'complete') finish = event.finish_reason ?? 'stop';
+      if (event.usage) {
+        const details = event.usage.prompt_tokens_details as { cached_tokens?: number } | undefined;
+        const cached = Math.max(0, Math.min(event.usage.prompt_tokens, details?.cached_tokens ?? 0));
+        yield { type: 'usage', usage: {
+          inputTokens: event.usage.prompt_tokens - cached, outputTokens: event.usage.completion_tokens,
+          totalTokens: event.usage.total_tokens, ...(cached ? { cacheReadTokens: cached } : {}),
+        } };
+      }
+    }
+    options.signal?.throwIfAborted();
+    if (finish === 'cancelled') throw new DOMException('Generation canceled', 'AbortError');
+    for (const [index, block] of blocks.entries()) {
+      if (block.type === 'tool-call' && !block.name) throw new LlmError('Native tool call is missing its name', 'INVALID_RESPONSE');
+      yield { type: 'block-end', index, block };
+    }
+    yield { type: 'finish', reason: { kind: finish === 'length' ? 'max-tokens' : calls.size ? 'tool-calls' : 'stop' } };
+  }
+}

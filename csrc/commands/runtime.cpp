@@ -4,8 +4,12 @@
 #include "engine/engine.h"
 #include "engine/generation/mtp/limits.h"
 #include "engine/load.h"
+#if TYLOINFER_CLI_METAL
+#include "engine/backends/metal/native/device.h"
+#endif
 #if TYLOINFER_CLI_CUDA
 #include "cuda_startup.h"
+#include "engine/backends/cuda/executor/qsa/tq_cache.h"
 #include "engine/models/lfm3/serving.h"
 #endif
 #include "engine/models/source/decision.h"
@@ -65,6 +69,9 @@ void print_help() {
         << "  --expert-split WEIGHTS          expert-parallel weights\n"
         << "  --layer-parallel DEVICES        layer-placement devices\n"
         << "  --layer-split WEIGHTS           layer-placement weights\n"
+#endif
+#if TYLOINFER_CLI_METAL
+        << "  --self-test-metal               verify the installed MLX Metal runtime\n"
 #endif
         << "  -h, --help                      show this help\n";
 }
@@ -244,6 +251,14 @@ int execute_runtime(RuntimeOptions options) {
                 {"config", nlohmann::json::parse(tyloi::models::config_json(*source, options.config_path))},
                 {"paths", nlohmann::json::array()}, {"tensors", nlohmann::json::object()}};
             result["structured_decisions"] = tyloi::models::decision_spec(*source).has_value();
+#if TYLOINFER_CLI_CUDA
+            const auto& config = result.at("config");
+            const auto& text = config.contains("text_config") ? config.at("text_config") : config;
+            const auto kind = text.value("model_type", std::string{});
+            if (kind == "qwen4" || kind == "qwen4_text" || kind.starts_with("qwen4_exp")) {
+                result["qsa_cache_layout"] = cuda::qsa_cache_layout();
+            }
+#endif
             for (const auto& path : source->source_paths()) {
                 const auto value = path.generic_u8string();
                 result["paths"].push_back(std::string(value.begin(), value.end()));
@@ -268,6 +283,14 @@ int run_runtime(int argc, char** argv) {
     try {
 #if TYLOINFER_CLI_CUDA
         cuda::configure_cuda_startup();
+#endif
+#if TYLOINFER_CLI_METAL
+        if (argc == 2 && std::string_view(argv[1]) == "--self-test-metal") {
+            return with_command_errors([] {
+                tyloi::metal::self_test();
+                return 0;
+            });
+        }
 #endif
         ArgCursor args(argc, argv);
         auto options = parse_runtime(args);

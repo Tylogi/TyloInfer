@@ -763,6 +763,9 @@ if(TARGET mfq-transport)
         ${PROJECT_SOURCE_DIR}/commands/cli.cpp
     )
     target_link_libraries(tyloi-engine PRIVATE mfq-metal-engine mfq-transport)
+    if(BUILD_TESTING)
+        add_test(NAME tyloi-engine-metal-self-test COMMAND tyloi-engine --self-test-metal)
+    endif()
     target_include_directories(tyloi-engine PRIVATE ${PROJECT_SOURCE_DIR})
     target_compile_definitions(tyloi-engine PRIVATE
         TYLOINFER_CLI_CUDA=0 TYLOINFER_CLI_METAL=1)

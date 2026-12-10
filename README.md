@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="studio/web/src/assets/tylogi-ai-lab-mark.svg" width="72" alt="Tylogi AI Lab">
+  <img src="app/shared/assets/tylogi-ai-lab-mark.svg" width="72" alt="Tylogi AI Lab">
 </p>
 
 <h1 align="center">TyloInfer</h1>
@@ -70,82 +70,27 @@ NVIDIA RTX 3090 Ti · 4K input · 256 output
 
 ## Quick start
 
-### Build and serve
-
-Install [uv](https://docs.astral.sh/uv/), CMake 3.26 or newer, and a C++ toolchain. CUDA builds also need the NVIDIA CUDA Toolkit; the browser UI needs Node.js and pnpm.
+Install Node.js 24.22.3 or newer in the 24.x series, pnpm, uv, Ninja, CMake and a C++ toolchain. CUDA builds also require the NVIDIA CUDA Toolkit.
 
 ```sh
-git clone https://github.com/Tylogi/TyloInfer.git
-cd TyloInfer
-
-# Apple Silicon
-uv sync --project studio --extra metal
-cmake -S csrc -B build -DCMAKE_BUILD_TYPE=Release \
-  -DTYLOINFER_MLX_ROOT="$(uv run --project studio python -c 'import mlx, os; print(os.path.dirname(mlx.__file__))')"
-cmake --build build --target mfq-decode-metal --parallel
-
-# Start the server and discover models in this directory
-uv run --project studio python -m serve --model-dir ./models \
-  --running-executable build/metal/mfq-decode-metal
+make build
+make serve
 ```
 
-For NVIDIA, replace the build steps with:
+Open **http://127.0.0.1:11435/** to download or load a model. Studio uses the TypeScript Server, which launches the native `tyloi-engine` process. OpenAI clients use `/v1` and Anthropic clients use `/v1/messages` on the same port. See the [server guide](docs/guide/server.md) for authentication and API examples.
+
+### Desktop and tests
 
 ```sh
-uv sync --project studio
-cmake -S csrc -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --target mfq-runtime --parallel
+make package studio
+# To package the separate Electron Agent
+make package agent
+
+pnpm --dir app test
+make test engine
 ```
 
-and start it with `--running-executable build/mfq-runtime`. CMake selects Metal, CUDA or HIP from the host toolchain; the [build guide](docs/build.md#backend-requirements) lists the requirements per backend.
-
-Open **http://127.0.0.1:8090/**, download a model, and load it from **Models**. To load an existing model at startup:
-
-```sh
-uv run --project studio python -m serve --model /models/model.gguf \
-  --running-executable build/mfq-runtime
-```
-
-The same command accepts `.tq` checkpoints. For sharded models, select the first shard and keep the complete set in one directory.
-
-For API requests and authentication, see the [serving guide](docs/serve.md#first-api-request).
-
-### Run the tests
-
-```sh
-# Python server
-uv run --project studio --extra dev pytest studio/tests
-
-# Numerical parity against the pinned reference needs PyTorch:
-uv run --project studio --extra dev --extra d1-reference \
-  pytest studio/tests/test_d1_reference.py
-
-# Native runtime: configure and build as above, then
-ctest --test-dir build
-
-# Browser UI (installs its pnpm dependencies on first run)
-pnpm --dir studio/web install --frozen-lockfile
-pnpm --dir studio/web test
-
-# DSH plugins
-node --test plugins/host/tests/*.test.mjs
-npm --prefix plugins/studio test
-```
-
-The C++ cases under `csrc/tests/` run anywhere; the CUDA and Metal cases need that hardware. Full notes are in the [build guide](docs/build.md#testing).
-
-### Connect your tools
-
-| Protocol | Address |
-| --- | --- |
-| OpenAI-compatible base URL | `http://127.0.0.1:8090/v1` |
-| Anthropic Messages endpoint | `http://127.0.0.1:8091/v1/messages` |
-
-Point your coding agent or chat client at the matching address and choose a loaded model. For access from another machine, set `TYLOINFER_SERVER_API_KEY` and start with `--host 0.0.0.0`.
-
-### Desktop
-
-TyloInfer Studio uses the same server and model collection as the browser. [Build a desktop package →](docs/packaging.md)
+See the [build guide](docs/guide/build.md) for platform requirements and packaging instructions.
 
 ## Recommended models
 
@@ -162,6 +107,6 @@ TQ models are produced with [TyloQuant](https://github.com/Tylogi/TyloQuant), wh
 
 ## Documentation
 
-[Build](docs/build.md) · [Serving](docs/serve.md) · [HTTP API](docs/api/http.md) · [TQ](docs/formats/tq.md) · [Runtime support](docs/runtime/support.md) · [Packaging](docs/packaging.md)
+[Build](docs/guide/build.md) · [Serving](docs/guide/server.md) · [HTTP API](docs/api/http.md) · [TQ](docs/formats/tq.md) · [Runtime support](docs/runtime/support.md) · [Packaging](docs/guide/build.md#desktop-packaging)
 
 Licensed under [Apache 2.0](LICENSE). Third-party acknowledgements are in [NOTICE](NOTICE) and [LICENSES](LICENSES).

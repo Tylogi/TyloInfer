@@ -11,6 +11,7 @@
 namespace tyloi::metal {
 // Configure the process-wide MLX runtime before creating streams or loading weights.
 void initialize();
+void self_test();
 int metal_apple_gpu_core_count() noexcept;
 bool metal_supports_nax() noexcept;
 bool metal_threadgroup_supported(std::size_t threads,std::size_t bytes) noexcept;

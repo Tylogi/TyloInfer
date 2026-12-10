@@ -1,0 +1,94 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { createInterface } from "node:readline";
+
+const main = fileURLToPath(new URL("../main.ts", import.meta.url));
+async function start(directory: string) {
+  const child = spawn(
+    process.execPath,
+    [main, "--data-dir", directory, "--port", "0", "--exit-on-stdin-close"],
+    { stdio: "pipe" },
+  );
+  const closed = once(child, "close");
+  const lines = createInterface({ input: child.stdout });
+  let error = "";
+  child.stderr.on("data", (chunk) => {
+    error += chunk;
+  });
+  const listening = await new Promise<{
+    host: string;
+    port: number;
+    server: string;
+  }>((resolve, reject) => {
+    const timeout = setTimeout(() => {
+      child.kill("SIGKILL");
+      reject(new Error("Server startup timed out"));
+    }, 10000);
+    child.once("error", reject);
+    child.once("close", (code) => {
+      clearTimeout(timeout);
+      reject(new Error(`Server exited ${code}: ${error}`));
+    });
+    lines.once("line", (line) => {
+      clearTimeout(timeout);
+      try {
+        resolve(JSON.parse(line));
+      } catch (e) {
+        reject(e);
+      }
+    });
+  });
+  lines.close();
+  return { child, closed, listening };
+}
+
+test("CLI starts TS Server, refuses another owner, and recovers after process exit", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "tylo-cli-"));
+  let running: Awaited<ReturnType<typeof start>> | undefined;
+  try {
+    const help = spawnSync(process.execPath, [main, "--help"], {
+      encoding: "utf8",
+    });
+    assert.equal(help.status, 0);
+    assert.match(help.stdout, /TyloInfer TS Server/);
+    assert.notEqual(
+      spawnSync(process.execPath, [main, "--downloads", "disabled"]).status,
+      0,
+    );
+    running = await start(directory);
+    const health = await fetch(
+      `http://${running.listening.host}:${running.listening.port}/health`,
+    );
+    const identity = await health.json();
+    assert.equal(identity.server, running.listening.server);
+    assert.equal(identity.pid, running.child.pid);
+    const duplicate = spawnSync(
+      process.execPath,
+      [main, "--data-dir", directory, "--port", "0"],
+      { encoding: "utf8", timeout: 10000 },
+    );
+    assert.notEqual(duplicate.status, 0);
+    assert.match(duplicate.stderr, /Another TyloInfer process/);
+    running.child.kill("SIGKILL");
+    await running.closed;
+    running = await start(directory);
+    running.child.kill("SIGTERM");
+    assert.equal((await running.closed)[0], 0);
+    running = await start(directory);
+    running.child.stdin.end();
+    const [code] = await running.closed;
+    assert.equal(code, 0);
+  } finally {
+    if (running?.child.exitCode === null && running.child.signalCode === null) {
+      running.child.kill("SIGKILL");
+      await running.closed;
+    }
+    await rm(directory, { recursive: true, force: true });
+  }
+});

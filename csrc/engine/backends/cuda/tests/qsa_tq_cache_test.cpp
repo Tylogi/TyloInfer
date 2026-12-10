@@ -12,6 +12,7 @@
 #include "engine/backends/cuda/ops/qwen4_exp.h"
 #include "engine/state/kv/offload.h"
 #include "engine/ops/ops.h"
+#include "nlohmann/json.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -984,6 +985,12 @@ void check_latent_windows() {
 }
 
 int main(int argc,char** argv)try {
+    const auto layout = tyloi::cuda::qsa_cache_layout();
+    if (layout.at("version") != 1 || layout.at("tokens_per_block") != 4 ||
+        layout.at("gpu_view_bytes").get<std::size_t>() == 0 ||
+        layout.at("host_block_metadata_bytes").get<std::size_t>() == 0) {
+        throw std::runtime_error("invalid QSA layout for model inspection");
+    }
     check_attention_capability_errors();
     if(argc>1 && std::string(argv[1])=="--capability-only") {
         std::cout<<"QSA capability failure/retry/cache checks PASS\n";

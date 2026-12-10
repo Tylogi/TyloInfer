@@ -25,6 +25,7 @@ htmlcov/
 
 # ---- Node (pnpm) ----
 node_modules/
+*.tsbuildinfo
 .pnpm-store/
 
 # ---- Editors and OS ----

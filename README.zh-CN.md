@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="studio/web/src/assets/tylogi-ai-lab-mark.svg" width="72" alt="Tylogi AI Lab">
+  <img src="app/shared/assets/tylogi-ai-lab-mark.svg" width="72" alt="Tylogi AI Lab">
 </p>
 
 <h1 align="center">TyloInfer</h1>
@@ -70,82 +70,27 @@ NVIDIA RTX 3090 Ti · 4K input · 256 output
 
 ## 快速开始
 
-### 源码构建与部署
-
-先安装 [uv](https://docs.astral.sh/uv/)、CMake 3.26 或更新版本与 C++ 编译工具链。CUDA 构建还需 NVIDIA CUDA Toolkit；浏览器界面需要 Node.js 和 pnpm。
+安装 Node.js 24.x（至少 24.22.3）、pnpm、uv、Ninja、CMake 和 C++ 工具链。CUDA 构建还需要 NVIDIA CUDA Toolkit。
 
 ```sh
-git clone https://github.com/Tylogi/TyloInfer.git
-cd TyloInfer
-
-# Apple Silicon
-uv sync --project studio --extra metal
-cmake -S csrc -B build -DCMAKE_BUILD_TYPE=Release \
-  -DTYLOINFER_MLX_ROOT="$(uv run --project studio python -c 'import mlx, os; print(os.path.dirname(mlx.__file__))')"
-cmake --build build --target mfq-decode-metal --parallel
-
-# 启动服务，从此目录发现模型
-uv run --project studio python -m serve --model-dir ./models \
-  --running-executable build/metal/mfq-decode-metal
+make build
+make serve
 ```
 
-NVIDIA 设备将构建步骤替换为：
+打开 **http://127.0.0.1:11435/** 下载或加载模型。Studio 连接 TypeScript Server，由它启动原生推理进程 `tyloi-engine`。OpenAI 客户端使用同一端口的 `/v1`，Anthropic 客户端使用 `/v1/messages`。鉴权和请求示例见[服务指南](docs/guide/server.md)。
+
+### 桌面端和测试
 
 ```sh
-uv sync --project studio
-cmake -S csrc -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --target mfq-runtime --parallel
+make package studio
+# 打包独立的 Electron Agent
+make package agent
+
+pnpm --dir app test
+make test engine
 ```
 
-启动时改用 `--running-executable build/mfq-runtime`。CMake 会根据本机工具链选择 Metal、CUDA 或 HIP；各后端的依赖见[构建指南](docs/build.md#backend-requirements)。
-
-打开 **http://127.0.0.1:8090/**，下载模型后在「模型」中加载。也可启动时直接加载已有模型：
-
-```sh
-uv run --project studio python -m serve --model /models/model.gguf \
-  --running-executable build/mfq-runtime
-```
-
-`.tq` 模型同样使用此命令。分片模型选择首个分片，并将完整分片放在同一目录。
-
-API 请求与鉴权配置见[服务部署指南](docs/serve.md#first-api-request)。
-
-### 运行测试
-
-```sh
-# Python 服务
-uv run --project studio --extra dev pytest studio/tests
-
-# 与钉住版本的参考实现对拍需要 PyTorch：
-uv run --project studio --extra dev --extra d1-reference \
-  pytest studio/tests/test_d1_reference.py
-
-# 原生运行时：按上文配置并构建后执行
-ctest --test-dir build
-
-# 浏览器界面（首次需安装 studio/web 依赖）
-pnpm --dir studio/web install --frozen-lockfile
-pnpm --dir studio/web test
-
-# DSH 插件
-node --test plugins/host/tests/*.test.mjs
-npm --prefix plugins/studio test
-```
-
-`csrc/tests/` 下的 C++ 用例任意机器都能跑；CUDA 与 Metal 用例需要对应硬件。详见[构建指南](docs/build.md#testing)。
-
-### 接入 Agent 与客户端
-
-| 协议 | 地址 |
-| --- | --- |
-| OpenAI 兼容 Base URL | `http://127.0.0.1:8090/v1` |
-| Anthropic Messages 请求地址 | `http://127.0.0.1:8091/v1/messages` |
-
-在 Agent 或聊天客户端中填写对应地址，选择已加载的模型即可。需要从其它设备访问时，设置 `TYLOINFER_SERVER_API_KEY` 并使用 `--host 0.0.0.0` 启动。
-
-### 桌面端
-
-TyloInfer Studio 与浏览器共用服务和模型目录。[构建桌面安装包 →](docs/packaging.md)
+各平台所需工具和打包命令见[构建指南](docs/guide/build.md)。
 
 ## 推荐模型
 
@@ -162,6 +107,6 @@ TQ 模型由 [TyloQuant](https://github.com/Tylogi/TyloQuant) 生成，可为每
 
 ## 文档
 
-[构建](docs/build.md) · [服务部署](docs/serve.md) · [HTTP API](docs/api/http.md) · [TQ](docs/formats/tq.md) · [运行时支持](docs/runtime/support.md) · [打包](docs/packaging.md)
+[构建](docs/guide/build.md) · [服务部署](docs/guide/server.md) · [HTTP API](docs/api/http.md) · [TQ](docs/formats/tq.md) · [运行时支持](docs/runtime/support.md) · [打包](docs/guide/build.md#desktop-packaging)
 
 采用 [Apache 2.0](LICENSE) 许可；第三方声明见 [NOTICE](NOTICE) 与 [LICENSES](LICENSES)。
