@@ -108,9 +108,9 @@ def inspect_tensor(dtype: str, blob: memoryview, *, rows: bool = False,
         if 4 + 8 * rank + math.prod(shape) * size != len(blob):
             raise ValueError('dense shape does not match payload')
         return TensorInspection(shape, dtype)
-    from formats.compat import LEGACY_DTYPES, canonical_dtype
+    from tyloinfer.formats.compat import LEGACY_DTYPES, canonical_dtype
     if canonical_dtype(dtype) in LEGACY_DTYPES:
-        from formats.mfq.metadata import inspect_tensor as inspect_mfq
+        from tyloinfer.formats.mfq.metadata import inspect_tensor as inspect_mfq
         result = inspect_mfq(dtype, blob, rows=rows)
         if logical_shape and logical_shape != result.shape:
             raise ValueError('MFQ logical shape differs')

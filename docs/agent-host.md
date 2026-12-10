@@ -4,7 +4,7 @@ TyloInfer 推理服务与完整 DSH Host 分别启动。产品启动器位于 `s
 
 ## 两种独立产品形态
 
-TyloInfer Studio持续作为纯推理引擎桌面软件和WebUI保留，不因Agent产品接入而删除或退役。Studio使用自己的 `studio/web/package.json` 构建入口：`pnpm run build` 只执行TypeScript与Vite构建，桌面Tauri入口也只调用这一路径；不要求构建、安装或启动DSH与新版Agent页面。推理核心继续独立提供HTTP API。
+Studio 的 Web UI 和 Electron 桌面入口位于 `app/`。在仓库根目录运行 `pnpm --dir app build:studio` 构建 Web UI。
 
 Agent产品使用完整DSH Host及外部插件；`plugins/studio/` 是Agent中的推理Client插件，不是独立Studio的替代安装。其 `node build.mjs` 单独生成插件产物，允许单向复用Studio的纯展示组件与样式，但不能让Studio反向导入DSH服务、插件运行时或Agent页面。当前插件构建还复用了Studio的Vite工具安装；共享构建工具和源码不等于Studio必须构建Agent。
 
@@ -23,7 +23,7 @@ Agent产品使用完整DSH Host及外部插件；`plugins/studio/` 是Agent中�
 
 ## 使用
 
-准备 Node.js 24.9.0 或更新版本，以及 `studio/web/package.json` 指定的 pnpm 版本。首次使用前在 `dsh/` 下运行 `npm ci`，安装锁定版本的 DSH。在 `studio/web/` 下运行 `pnpm install --frozen-lockfile`，然后回到仓库根目录执行 `node plugins/studio/build.mjs` 构建 Client。
+Node.js 和 pnpm 的版本要求见 `app/package.json`。从仓库根目录运行 `pnpm --dir app install --frozen-lockfile` 安装依赖，再运行 `pnpm --dir app build:plugins` 构建插件。
 
 从仓库根目录运行以下命令。私有状态目录可按部署需求另行指定。
 

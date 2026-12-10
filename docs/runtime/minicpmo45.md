@@ -16,7 +16,7 @@ into the weight file.
 Install the model-specific extra:
 
 ```bash
-pip install -e ".[minicpmo45]"
+pip install -e "./tyloinfer[minicpmo45]"
 ```
 
 The extra pins `transformers==4.51.0` and the official Torch/Torchaudio 2.3–2.8
@@ -26,7 +26,7 @@ Apple realtime serving uses a separate media extra so the native model worker
 does not inherit Python runtime dependencies:
 
 ```bash
-pip install -e ".[metal,minicpmo45-realtime]"
+pip install -e "./tyloinfer[metal,minicpmo45-realtime]"
 ```
 
 ## Load

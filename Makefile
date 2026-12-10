@@ -4,15 +4,16 @@
 BUILD_DIR  ?= build
 BUILD_TYPE ?= Release
 JOBS       ?= $(shell nproc 2>/dev/null || sysctl -n hw.ncpu)
-PYTHON_VENV := app/python/.venv
+PYTHON_PROJECT := tyloinfer
+PYTHON_VENV := $(PYTHON_PROJECT)/.venv
 
 TARGET := tyloi-engine
 
 ifeq ($(shell uname -s),Darwin)
-  # CMake looks for MLX under <repo>/.venv; uv keeps it in the server project.
   RUNTIME   := $(BUILD_DIR)/metal/$(TARGET)
   UV_EXTRA  := --extra metal
-  CONFIGURE = -DTYLOINFER_MLX_ROOT="$(shell $(PYTHON_VENV)/bin/python -c 'import mlx.core,os;print(os.path.dirname(mlx.core.__file__))')"
+  # Rediscover MLX when the managed environment moves.
+  CONFIGURE := -UTYLOINFER_MLX_ROOT -UTYLOINFER_MLX_METALLIB_DEFAULT
 else
   RUNTIME   := $(BUILD_DIR)/$(TARGET)
   UV_EXTRA  :=
@@ -36,7 +37,7 @@ help:
 	@echo "make package agent -- --clean    clean rebuild of Agent"
 	@echo "make clean                       remove $(BUILD_DIR)/"
 
-$(BUILD_DIR)/CMakeCache.txt: $(PYTHON_VENV)/pyvenv.cfg
+$(BUILD_DIR)/CMakeCache.txt: $(PYTHON_VENV)/.synced
 	cmake -S csrc -B $(BUILD_DIR) -G Ninja -DCMAKE_BUILD_TYPE=$(BUILD_TYPE) $(CONFIGURE)
 
 configure: $(BUILD_DIR)/CMakeCache.txt
@@ -52,17 +53,18 @@ build: $(or $(filter $(PARTS),$(MAKECMDGOALS)),$(PARTS))
 # uv run would sync anyway; the target keeps the dependency explicit and re-runs
 # only when the lockfile or pyproject.toml changed. UV_EXTRA carries what the
 # host needs (Apple: MLX for the Metal runtime).
-$(PYTHON_VENV)/pyvenv.cfg: app/python/pyproject.toml app/python/uv.lock
-	uv sync --project app/python $(UV_EXTRA)
+$(PYTHON_VENV)/.synced: $(PYTHON_PROJECT)/pyproject.toml $(PYTHON_PROJECT)/uv.lock $(PYTHON_PROJECT)/setup.py
+	uv sync --project $(PYTHON_PROJECT) --locked $(UV_EXTRA)
+	touch $@
 
-server: $(PYTHON_VENV)/pyvenv.cfg app/node_modules/.modules.yaml
+server: $(PYTHON_VENV)/.synced app/node_modules/.modules.yaml
 	cd app && pnpm build:server
 
 # The development environment: the other two parts, and one Python sync with both
 # the host extra and the dev extra. uv creates the venv when it is missing, so the
 # plain sync above is not a prerequisite; running it first would only prune dev.
 dev: engine server ui
-	uv sync --project app/python --extra dev $(UV_EXTRA)
+	uv sync --project $(PYTHON_PROJECT) --locked --extra dev $(UV_EXTRA)
 
 app/node_modules/.modules.yaml: app/pnpm-lock.yaml app/pnpm-workspace.yaml app/package.json
 	cd app && pnpm install --frozen-lockfile

@@ -8,8 +8,6 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 set(TYLOINFER_REPOSITORY_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/..")
 
-option(TYLOINFER_BUILD_SERVER "Build the native public server" OFF)
-
 set(TYLOINFER_MODEL_OPTIMIZATIONS "" CACHE STRING
     "Standalone runtime plugins to build (semicolon-separated; available: qwen4)")
 foreach(package IN LISTS TYLOINFER_MODEL_OPTIMIZATIONS)
@@ -108,18 +106,15 @@ add_subdirectory(engine/weights/source)
 add_subdirectory(components/ggml)
 add_subdirectory(components/tokenizer)
 
-if(TYLOINFER_BUILD_TRANSPORT OR TYLOINFER_BUILD_SERVER)
+if(TYLOINFER_BUILD_TRANSPORT)
     add_subdirectory(components/http)
 endif()
 
 add_subdirectory(engine)
 add_subdirectory(engine/models)
 
-if(TYLOINFER_BUILD_TRANSPORT OR TYLOINFER_BUILD_SERVER)
-    add_subdirectory(components/protocol)
-endif()
-
 if(TYLOINFER_BUILD_TRANSPORT)
+    add_subdirectory(components/protocol)
     add_subdirectory(transport)
 endif()
 
@@ -155,8 +150,4 @@ target_link_libraries(mfq-core INTERFACE
 
 if(BUILD_TESTING)
     add_subdirectory(tests)
-endif()
-
-if(TYLOINFER_BUILD_SERVER)
-    add_subdirectory(server)
 endif()

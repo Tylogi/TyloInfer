@@ -8,9 +8,10 @@ import { promisify } from 'node:util';
 import { KvBudget } from '../../shared/inference/models/kv-budget.ts';
 import type { CacheProfile, LoadOptions } from '../../shared/inference/models/types.ts';
 
-const pythonRoot = fileURLToPath(new URL('../../python/', import.meta.url));
+const pythonRoot = fileURLToPath(new URL('../../../', import.meta.url));
 const localPython = join(
   pythonRoot,
+  'tyloinfer',
   process.platform === 'win32' ? '.venv/Scripts/python.exe' : '.venv/bin/python',
 );
 const python =
@@ -24,8 +25,8 @@ import json, sys
 from dataclasses import asdict
 from types import SimpleNamespace as NS
 from unittest.mock import patch
-from server.runtime.kv_budget import kv_resident_fraction, kv_tier_budget, checkpoint_kv_budget
-from server.runtime.qsa_cache_policy import qsa_cache_budget
+from tyloinfer.server.runtime.kv_budget import kv_resident_fraction, kv_tier_budget, checkpoint_kv_budget
+from tyloinfer.server.runtime.qsa_cache_policy import qsa_cache_budget
 
 fields = {
     'indexer_bytes': 'indexerBytes', 'raw_bytes': 'rawBytes',
@@ -60,7 +61,7 @@ def run(case):
                     'components': [NS(**{'name': None, 'subgroup': None, 'layers': None,
                         'head_dimension': None, 'kv_heads': None, **entry}) for entry in source['components']],
                 })
-                with patch('server.services.model_memory.checkpoint_cache_profile', return_value=profile):
+                with patch('tyloinfer.server.services.model_memory.checkpoint_cache_profile', return_value=profile):
                     result = checkpoint_kv_budget(artifact, context, settings, quantization)
         return {'value': {fields[key]: value for key, value in asdict(result).items()}}
     except Exception as error:

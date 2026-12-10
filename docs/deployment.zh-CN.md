@@ -12,8 +12,8 @@ Linux 使用 GCC / Clang。详细要求见[构建说明](cli/build.md#backend-re
 ```shell
 git clone https://github.com/Tylogi/TyloInfer.git MFQ
 cd MFQ
-uv sync
-uv run tyloinfer build --backend cuda --build-type Release -j 8
+uv sync --project tyloinfer
+uv run --project tyloinfer tyloinfer build --backend cuda --build-type Release -j 8
 ```
 
 原生 CUDA 推理无需安装 PyTorch。**更新源码后重新执行构建命令**；已有的托管二进制
@@ -24,13 +24,13 @@ uv run tyloinfer build --backend cuda --build-type Release -j 8
 Linux：
 
 ```shell
-uv run tyloinfer serve --backend cuda --model "/models/model-00001-of-00005.gguf" --context-size 32768 --max-runtime-instances 1 --port 8090 --no-web-ui
+uv run --project tyloinfer tyloinfer serve --backend cuda --model "/models/model-00001-of-00005.gguf" --context-size 32768 --max-runtime-instances 1 --port 8090 --no-web-ui
 ```
 
 Windows PowerShell：
 
 ```powershell
-uv run tyloinfer serve --backend cuda --model "./Models/model-00001-of-00005.gguf" --context-size 32768 --max-runtime-instances 1 --port 8090 --no-web-ui
+uv run --project tyloinfer tyloinfer serve --backend cuda --model "./Models/model-00001-of-00005.gguf" --context-size 32768 --max-runtime-instances 1 --port 8090 --no-web-ui
 ```
 
 替换模型路径；分片模型指定第一片，并保留全部配套分片和共享表文件。

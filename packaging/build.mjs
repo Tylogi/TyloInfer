@@ -14,13 +14,12 @@ const PROJECT = dirname(PACKAGING);
 const APP = join(PROJECT, 'app');
 const DESKTOP = join(APP, 'desktop');
 const DESKTOP_DIST = join(APP, 'dist', 'desktop');
-const PYTHON_PROJECT = join(APP, 'python');
 const SERVER_NAME = 'tyloinfer-server';
 const ADAPTER_NAME = 'model-adapter';
 
 const flags = (flag, names) => names.flatMap(name => [flag, name]);
 const PYINSTALLER_ARGS = [
-  ...flags('--collect-data', ['_gyro', 'kernels', 'server']),
+  ...flags('--collect-data', ['tyloinfer.server', 'tyloinfer._gyro']),
   ...flags('--collect-all', [
     'av', 'PIL', 'pydantic', 'pyarrow', 'pandas', 'sympy', 'regex', 'loguru', 'antlr4', 'yaml',
     'huggingface_hub', 'modelscope_hub', 'transformers', 'soundfile', 's3tokenizer', 'stepaudio2',
@@ -217,7 +216,7 @@ function createReleaseEnvironment(context) {
     }
   }
   run(['uv', 'venv', '--clear', '--python', env.TYLOINFER_RELEASE_PYTHON ?? '3.12', venv], { cwd: PROJECT, env });
-  run(['uv', 'sync', '--project', PYTHON_PROJECT, '--locked', '--active', '--no-default-groups',
+  run(['uv', 'sync', '--project', join(PROJECT, 'tyloinfer'), '--locked', '--active', '--no-default-groups',
     '--no-editable', '--group', 'release', ...(windows ? [] : ['--extra', 'metal']),
     '--extra', 'minicpmo45-realtime'], { cwd: PROJECT, env });
   for (const path of [python, pyinstaller]) {
@@ -422,9 +421,9 @@ function buildModelAdapter(context) {
   ];
   if (!windows && signingIdentity !== '-') extras.push('--codesign-identity', signingIdentity);
   run([pyinstaller, '--noconfirm', '--clean', '--onedir', '--name', ADAPTER_NAME,
-    '--paths', PYTHON_PROJECT, ...PYINSTALLER_ARGS, ...extras, '--distpath', dirname(dirname(modelAdapter)),
+    ...PYINSTALLER_ARGS, ...extras, '--distpath', dirname(dirname(modelAdapter)),
     '--workpath', context.pyinstallerBuild, '--specpath', context.spec,
-    join(PYTHON_PROJECT, 'adapters', 'model_worker.py')], { env });
+    join(APP, 'python', 'adapters', 'model_worker.py')], { env });
 
   if (!isFile(modelAdapter)) throw new Error(`PyInstaller did not create ${modelAdapter}`);
   if (!windows) {

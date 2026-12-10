@@ -15,19 +15,19 @@ Sync the dependency set for the current host once:
 
 ```shell
 cd /path/to/MFQ
-uv sync --extra metal
+uv sync --project tyloinfer --extra metal
 ```
 
 On a CUDA host, the native build itself needs no Python accelerator package:
 
 ```shell
-uv sync
+uv sync --project tyloinfer
 ```
 
 Build with automatic backend detection:
 
 ```shell
-uv run tyloinfer build
+uv run --project tyloinfer tyloinfer build
 ```
 
 Automatic backend selection uses:
@@ -39,8 +39,8 @@ Backend detection does not check every compiler dependency. Requirements are
 listed below. Pass the backend explicitly when debugging a build:
 
 ```shell
-uv run tyloinfer build --backend metal
-uv run tyloinfer build --backend cuda
+uv run --project tyloinfer tyloinfer build --backend metal
+uv run --project tyloinfer tyloinfer build --backend cuda
 ```
 
 ## Native format profiles
@@ -53,7 +53,7 @@ unchanged. Use a separate build directory for a
 compatibility runtime:
 
 ```shell
-uv run tyloinfer build --build-dir build/native-compat -- -DTYLOINFER_ENABLE_MFQ_COMPAT=ON
+uv run --project tyloinfer tyloinfer build --build-dir build/native-compat -- -DTYLOINFER_ENABLE_MFQ_COMPAT=ON
 ```
 
 Compatibility adds legacy NINT/NVQ/MFE/SQ inference; it does not add offline
@@ -123,7 +123,7 @@ To inspect a generator-dependent path, read the `executable` field for the
 selected backend in the manifest:
 
 ```shell
-uv run -m json.tool build/tyloi-engine.json
+uv run --project tyloinfer -m json.tool build/tyloi-engine.json
 ```
 
 `tyloinfer serve` reads this manifest automatically. If the executable exists, it is
@@ -136,14 +136,14 @@ Use `--build-dir` when the build tree belongs on another disk:
 
 ```shell
 cd /path/to/MFQ
-uv run tyloinfer build --build-dir /mnt/fast-build/mfq
+uv run --project tyloinfer tyloinfer build --build-dir /mnt/fast-build/mfq
 ```
 
 The manifest records the absolute build directory and executable path. A later
 `tyloinfer serve` command finds this custom build without another option:
 
 ```shell
-uv run tyloinfer serve --model /models/model.gguf
+uv run --project tyloinfer tyloinfer serve --model /models/model.gguf
 ```
 
 Both commands must use the `mfq` installation associated with the same source
@@ -155,7 +155,7 @@ Arguments after `--` are passed to the CMake configure command. The separator
 is required so the arguments are not parsed as `tyloinfer build` options.
 
 ```shell
-uv run tyloinfer build --backend cuda -- \
+uv run --project tyloinfer tyloinfer build --backend cuda -- \
   -DCMAKE_CUDA_ARCHITECTURES=90 \
   -DGGML_CCACHE=OFF
 ```
@@ -189,8 +189,8 @@ missing executable.
 For a source checkout managed by uv:
 
 ```shell
-uv sync --extra metal
-uv run tyloinfer build
+uv sync --project tyloinfer --extra metal
+uv run --project tyloinfer tyloinfer build
 ```
 
 ### CUDA
@@ -223,7 +223,7 @@ produced.
 ### Inspect the exact commands
 
 ```shell
-uv run tyloinfer build --dry-run --backend cuda -- \
+uv run --project tyloinfer tyloinfer build --dry-run --backend cuda -- \
   -DCMAKE_CUDA_ARCHITECTURES=90
 ```
 

@@ -27,7 +27,7 @@ set(TYLOINFER_MLX_ROOT "" CACHE PATH
     "MLX package root containing include/, lib/libmlx.dylib, and lib/mlx.metallib")
 if(NOT TYLOINFER_MLX_ROOT)
     file(GLOB _TYLOINFER_LOCAL_MLX_ROOTS
-        "${TYLOINFER_REPOSITORY_ROOT}/.venv/lib/python*/site-packages/mlx")
+        "${TYLOINFER_REPOSITORY_ROOT}/tyloinfer/.venv/lib/python*/site-packages/mlx")
     list(LENGTH _TYLOINFER_LOCAL_MLX_ROOTS _TYLOINFER_LOCAL_MLX_ROOT_COUNT)
     if(_TYLOINFER_LOCAL_MLX_ROOT_COUNT GREATER 0)
         list(GET _TYLOINFER_LOCAL_MLX_ROOTS 0 TYLOINFER_MLX_ROOT)

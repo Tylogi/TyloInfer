@@ -187,7 +187,7 @@ activation rounding and memory traffic.
 `SwiGLUFFN(gate, up, down)` adds Down projection. Preallocated outputs and
 workspace support allocation-free CUDA graph capture.
 
-The Metal API is `tyloinfer.kernels.metal.tq.Projection`. It consumes the same payload,
+The Metal API is `csrc.engine.backends.metal.python.tq.Projection`. It consumes the same payload,
 supports ordinary and routed projections, and fuses independent Gate/Up tensors
 without precision sorting. Native Metal loading accepts the `TQ` record dtype;
 `tq_shapes` in the MFQ header records logical `[output, input]` or

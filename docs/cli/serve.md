@@ -12,16 +12,16 @@ Sync the server and backend dependencies once:
 
 ```shell
 cd /path/to/MFQ
-uv sync --extra metal
+uv sync --project tyloinfer --extra metal
 ```
 
-On a CUDA host, use `uv sync` instead. Native CUDA inference
+On a CUDA host, use `uv sync --project tyloinfer` instead. Native CUDA inference
 does not require PyTorch or LibTorch.
 
 Start an idle server:
 
 ```shell
-uv run tyloinfer serve
+uv run --project tyloinfer tyloinfer serve
 ```
 
 Open the model catalog in TyloInfer or the Web UI to load a discovered model.
@@ -29,7 +29,7 @@ To load one model before the server becomes available, pass its existing MFQ
 path:
 
 ```shell
-uv run tyloinfer serve --model /models/model.gguf
+uv run --project tyloinfer tyloinfer serve --model /models/model.gguf
 ```
 
 The server listens on `http://127.0.0.1:8090` by default. `Ctrl-C` stops the
@@ -72,7 +72,7 @@ Source installations use the managed build automatically, including a custom
 `--host` and `--port` control only the user-facing FastAPI/Uvicorn listener:
 
 ```shell
-uv run tyloinfer serve \
+uv run --project tyloinfer tyloinfer serve \
   --model /models/model.gguf \
   --host 0.0.0.0 \
   --port 9000
@@ -90,7 +90,7 @@ starting the listener:
 
 ```shell
 TYLOINFER_SERVER_API_KEY='replace-with-a-secret' \
-  uv run tyloinfer serve --model /models/model.gguf --host 0.0.0.0
+  uv run --project tyloinfer tyloinfer serve --model /models/model.gguf --host 0.0.0.0
 ```
 
 `--api-key-env` changes the name of the environment variable read by the
@@ -116,11 +116,11 @@ To use another variable name:
 
 ```shell
 TYLOINFER_PRODUCTION_KEY='replace-with-a-secret' \
-  uv run tyloinfer serve --model /models/model.gguf --api-key-env TYLOINFER_PRODUCTION_KEY
+  uv run --project tyloinfer tyloinfer serve --model /models/model.gguf --api-key-env TYLOINFER_PRODUCTION_KEY
 ```
 
 In PowerShell, set `$env:TYLOINFER_SERVER_API_KEY = 'replace-with-a-secret'` before
-running `uv run tyloinfer serve`. TyloInfer desktop can store this token in its
+running `uv run --project tyloinfer tyloinfer serve`. TyloInfer desktop can store this token in its
 **Remote MFQ Server API key** field. The standalone browser UI currently has no
 credential prompt, so use it without server authentication only on a trusted
 loopback listener, or connect through the desktop application when
@@ -160,10 +160,10 @@ Explicit Web UI modes:
 
 ```shell
 # Serve an existing Web UI build.
-uv run tyloinfer serve --model /models/model.gguf --web-root /srv/mfq-web
+uv run --project tyloinfer tyloinfer serve --model /models/model.gguf --web-root /srv/mfq-web
 
 # Start only the API.
-uv run tyloinfer serve --model /models/model.gguf --no-web-ui
+uv run --project tyloinfer tyloinfer serve --model /models/model.gguf --no-web-ui
 ```
 
 `--web-root` and `--no-web-ui` are mutually exclusive. When neither is given,
@@ -176,7 +176,7 @@ Without it, the server stays idle until Studio, the Web UI, or the model API
 loads a model. Repeat `--model-dir` to add discovery roots:
 
 ```shell
-uv run tyloinfer serve \
+uv run --project tyloinfer tyloinfer serve \
   --model /models/default.mfq \
   --model-dir /models/team-a \
   --model-dir /models/team-b
@@ -214,7 +214,7 @@ files. User-selected tool-job paths remain restricted to the current working
 directory.
 
 ```shell
-uv run tyloinfer serve \
+uv run --project tyloinfer tyloinfer serve \
   --model /models/model.gguf \
   --data-dir /var/lib/mfq \
   --work-dir /srv/mfq-work
@@ -226,7 +226,7 @@ persistent paths. MFQ resolves data, work, and model paths before startup.
 ## Runtime controls
 
 ```shell
-uv run tyloinfer serve \
+uv run --project tyloinfer tyloinfer serve \
   --model /models/model.gguf \
   --context-size 32768 \
   --prefill-chunk-size auto \

@@ -9,7 +9,7 @@ test('analysis reads real per-row TQ expert precision without decoding weights o
     process.env.TYLOINFER_ADAPTER_PYTHON ??
     fileURLToPath(
       new URL(
-        process.platform === 'win32' ? '../../python/.venv/Scripts/python.exe' : '../../python/.venv/bin/python',
+        process.platform === 'win32' ? '../../../tyloinfer/.venv/Scripts/python.exe' : '../../../tyloinfer/.venv/bin/python',
         import.meta.url,
       ),
     );
@@ -17,10 +17,10 @@ test('analysis reads real per-row TQ expert precision without decoding weights o
 import json, tempfile, sys
 from pathlib import Path
 import numpy as np
-from adapters.analysis import analysis
-from formats.header import FileHeader
-from formats.io import save, MMapTensorStore
-from formats.tq import TQTensor, TQExpertTensor
+from tyloinfer.tools.model_analysis import analysis
+from tyloinfer.formats.header import FileHeader
+from tyloinfer.formats.io import save, MMapTensorStore
+from tyloinfer.formats.tq import TQTensor, TQExpertTensor
 q=np.asarray([2,2,8,8],dtype=np.uint64)
 words=q*8
 descriptors=np.r_[np.uint64(0),np.cumsum(words[:-1])]
@@ -33,11 +33,11 @@ with tempfile.TemporaryDirectory() as directory:
     def no_decode(*args): raise AssertionError('Analysis decoded weights')
     MMapTensorStore.__getitem__=no_decode
     result=analysis({'path':str(path),'format':'tq'},{'config':{},'tensors':{}})
-    assert not any(name=='server' or name.startswith('server.') for name in sys.modules)
+    assert not any(name=='tyloinfer.server' or name.startswith('tyloinfer.server.') for name in sys.modules)
     print(json.dumps(result))
 `;
   const { stdout } = await promisify(execFile)(python, ['-c', script], {
-    cwd: fileURLToPath(new URL('../../python/', import.meta.url)),
+    cwd: fileURLToPath(new URL('../../../', import.meta.url)),
   });
   const result = JSON.parse(stdout);
   assert.equal(result.experts.length, 2);

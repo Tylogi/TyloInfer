@@ -8,8 +8,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from server.protocol.models import KvMemorySettings, KvQuantizationSettings
-    from server.state.catalog import DiscoveredModel
+    from tyloinfer.server.protocol.models import KvMemorySettings, KvQuantizationSettings
+    from tyloinfer.server.state.catalog import DiscoveredModel
 
 
 def kv_resident_fraction(context: int) -> float:
@@ -60,9 +60,9 @@ def kv_tier_budget(context: int, indexer_bytes: int, raw_bytes: int,
 def checkpoint_kv_budget(artifact: DiscoveredModel, context: int,
     settings: KvMemorySettings, quantization: KvQuantizationSettings, *, qsa_mode: str = 'legacy') -> KvTierBudget:
     if qsa_mode != 'legacy':
-        from server.runtime.qsa_cache_policy import qsa_cache_budget
+        from tyloinfer.server.runtime.qsa_cache_policy import qsa_cache_budget
         return qsa_cache_budget(artifact, context, settings, qsa_mode)
-    from server.services.model_memory import checkpoint_cache_profile
+    from tyloinfer.server.services.model_memory import checkpoint_cache_profile
 
     if settings.allocation == "dynamic" and settings.placement not in {"auto", "vram"}:
         raise ValueError("kv_dynamic_unavailable: dynamic VRAM requires GPU-resident KV")

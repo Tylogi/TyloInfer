@@ -4,6 +4,7 @@ __pycache__/
 *$py.class
 *.egg
 *.egg-info/
+/tyloinfer/.build-inputs/
 .eggs/
 build/
 dist/

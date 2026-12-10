@@ -288,7 +288,6 @@ def create_build_plan(
         str(output),
         f"-DCMAKE_BUILD_TYPE={build_type}",
         "-DBUILD_TESTING=OFF",
-        "-DTYLOINFER_BUILD_SERVER=OFF",
         "-DTYLOINFER_BUILD_TRANSPORT=ON",
     ]
     selected_generator = generator

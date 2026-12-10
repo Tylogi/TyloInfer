@@ -311,7 +311,7 @@ Executor/Projector or expert caches. Preserve bias/dtype conversion order, softm
 ## Build and Macro Isolation
 
 `csrc` builds the native implementation. Model sources belong to models/CMakeLists.txt, backend sources to their backend;
-apps define entry/link relationships, not model assembly. Default `uv run tyloinfer build` produces Engine; Server is
+apps define entry/link relationships, not model assembly. Default `uv run --project tyloinfer tyloinfer build` produces Engine; Server is
 explicit. Backend SDK dependencies remain private, allowing public-header consumers without CUDA/Metal headers/macros.
 Native configuration/link/package needs no Torch, Python development library or extension auto-build.
 

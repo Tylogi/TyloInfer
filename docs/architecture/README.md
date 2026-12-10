@@ -7,7 +7,8 @@ Studio and the Agent plugin use the TypeScript Server to manage models and run i
 | Directory | Responsibility |
 | --- | --- |
 | [`app/server/`](../../app/server/) | TypeScript API, model lifecycle, sessions, downloads, and native engine control. |
-| [`app/python/`](../../app/python/) | Python tooling and the private numerical adapter used by the TypeScript Server. |
+| [`tyloinfer/`](../../tyloinfer/) | Python numerical tools used by the adapter. |
+| [`app/python/adapters/`](../../app/python/adapters/) | Private model worker launched by the TypeScript Server. |
 | [`app/web/`](../../app/web/) | Studio browser UI and its HTTP client. |
 | [`app/plugins/`](../../app/plugins/) | DSH Host and browser Client, shipped together in the DSH and DS Bot plugin bundles. |
 | [`app/shared/`](../../app/shared/) | Presentation, styles, and contracts reused by Studio and the plugin. |

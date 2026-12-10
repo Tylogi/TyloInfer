@@ -172,13 +172,13 @@ test("realtime PCM and native audio-token frames cross the numerical adapter bou
     fileURLToPath(
       new URL(
         process.platform === "win32"
-          ? "../../python/.venv/Scripts/python.exe"
-          : "../../python/.venv/bin/python",
+          ? "../../../tyloinfer/.venv/Scripts/python.exe"
+          : "../../../tyloinfer/.venv/bin/python",
         import.meta.url,
       ),
     );
   await promisify(execFile)(python, [
-    fileURLToPath(new URL("../../python/tests/fixtures/voice_check.py", import.meta.url)),
+    fileURLToPath(new URL("./fixtures/voice_check.py", import.meta.url)),
   ]);
 });
 

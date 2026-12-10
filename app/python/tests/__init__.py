@@ -1,1 +1,0 @@
-"""MFQ test suite."""

@@ -1,4 +1,4 @@
-// Native ABI numerical-test bridge: studio/tests/test_cuda_flash_next.py supplies the
+// Native ABI numerical-test bridge: tests/test_cuda_flash_next.py supplies the
 // same NumPy oracle cases to this executable and the production Torch module.
 #include "engine/backends/cuda/ops/attention/launch.h"
 #include "engine/backends/cuda/ops/attention/sequence.h"

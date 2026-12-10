@@ -8,8 +8,6 @@ from pathlib import Path
 import sys
 from uuid import uuid4
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
 
 class ModelAdapter:
     def __init__(self):
@@ -21,13 +19,13 @@ class ModelAdapter:
         self.voice = None
 
     def decode(self, request):
-        from server.runtime.prefix_cache_text import decode_prefix_cache_tokens
+        from tyloinfer.server.runtime.prefix_cache_text import decode_prefix_cache_tokens
         return decode_prefix_cache_tokens(Path(request['model']), request['tokens'])
 
     def profile(self, request):
-        from formats.assets import MODEL_CONFIG_ASSET
-        from formats.io import open_mmap
-        from server.services.model_memory import cache_profile
+        from tyloinfer.formats.assets import MODEL_CONFIG_ASSET
+        from tyloinfer.formats.io import open_mmap
+        from tyloinfer.server.services.model_memory import cache_profile
         path = Path(request['model'])
         inspection = request.get('inspection', {})
         names = list(inspection.get('tensors', {}))
@@ -54,7 +52,7 @@ class ModelAdapter:
         return result.model_dump() if result else None
 
     def hardware(self):
-        from server.services.hardware import hardware_identity, memory_topology, gpu_memory_status
+        from tyloinfer.server.services.hardware import hardware_identity, memory_topology, gpu_memory_status
         identity = hardware_identity()
         topology = memory_topology()
         live = {item['id']: item for item in gpu_memory_status()}
@@ -67,7 +65,7 @@ class ModelAdapter:
                 for item in topology['gpu_devices']]}
 
     def runtime(self, request):
-        from server.runtime.native import native_runtime_environment, native_tokenizer_arguments
+        from tyloinfer.server.runtime.native import native_runtime_environment, native_tokenizer_arguments
         model = request['model']
         executable = request['executable']
         backend = request['backend']
@@ -78,9 +76,9 @@ class ModelAdapter:
 
     def prepare(self, request):
         from pydantic import TypeAdapter
-        from server.protocol.input_protocols import render_preformatted_prompt
-        from server.protocol.models import ToolDefinition, ToolChoice, ResponseFormat
-        from server.protocol.output_protocols import output_protocol_for_architecture
+        from tyloinfer.server.protocol.input_protocols import render_preformatted_prompt
+        from tyloinfer.server.protocol.models import ToolDefinition, ToolChoice, ResponseFormat
+        from tyloinfer.server.protocol.output_protocols import output_protocol_for_architecture
         architecture = request['architecture']
         messages = request['messages']
         options = request['options']
@@ -90,7 +88,7 @@ class ModelAdapter:
         choice = TypeAdapter(ToolChoice).validate_python(options.get('toolChoice', 'auto'))
         result = {}
         if any(isinstance(message.get('content'), list) and any(part.get('type') in {'image_url', 'video_url', 'input_audio'} for part in message['content']) for message in messages):
-            from server.vision import multimodal_processor_for_architecture
+            from tyloinfer.server.vision import multimodal_processor_for_architecture
             if options.get('enableVision') is False and any(isinstance(message.get('content'), list) and any(part.get('type') in {'image_url', 'video_url'} for part in message['content']) for message in messages):
                 raise ValueError('Vision is disabled for this request')
             processor = multimodal_processor_for_architecture(architecture, avfoundation_library=os.environ.get('TYLOINFER_AVFOUNDATION_VIDEO_LIBRARY'))
@@ -168,7 +166,7 @@ class VoiceAdapter:
     """Numerical audio transforms around the native realtime channel."""
 
     def __init__(self, request):
-        from runtime.minicpmo45_realtime import MiniCPMOMel, ExactStreamingMel, AppleToken2Wav
+        from tyloinfer.runtime.minicpmo45_realtime import MiniCPMOMel, ExactStreamingMel, AppleToken2Wav
         self.assets = Path(request['assets'])
         self.defaults = request.get('status', {}).get('duplex_sampling_defaults', {})
         steps = request.get('status', {}).get('tts_sampling_defaults', {}).get('token2wav_steps', 10)
@@ -187,7 +185,7 @@ class VoiceAdapter:
         return value
 
     def input(self, frame):
-        from runtime.minicpmo45_realtime import DEFAULT_DUPLEX_CONFIG, SAMPLE_RATE_IN, _decode_f32, _encode_f32, _audio_step_flags, _session_system_prompt
+        from tyloinfer.runtime.minicpmo45_realtime import DEFAULT_DUPLEX_CONFIG, SAMPLE_RATE_IN, _decode_f32, _encode_f32, _audio_step_flags, _session_system_prompt
         kind = frame.get('type')
         if kind == 'session.init':
             self.fields(frame, ('type', 'payload'))
@@ -263,7 +261,7 @@ class VoiceAdapter:
         if event.get('kind') != 'audio_tokens':
             return [event]
         import time
-        from runtime.minicpmo45_realtime import _encode_f32, SAMPLE_RATE_OUT
+        from tyloinfer.runtime.minicpmo45_realtime import _encode_f32, SAMPLE_RATE_OUT
         started = time.perf_counter()
         audio = self.renderer.push(event.get('audio_tokens', []), end_of_turn=bool(event.get('end_of_turn')), force_flush=bool(event.get('force_flush')))
         if not audio.size:
@@ -294,7 +292,7 @@ def main():
                     elif operation == 'profile':
                         value = adapter.profile(request['input'])
                     elif operation == 'analysis':
-                        from adapters.analysis import analysis
+                        from tyloinfer.tools.model_analysis import analysis
                         value = analysis(request['input']['model'], request['input']['inspection'])
                     elif operation == 'hardware':
                         value = adapter.hardware()

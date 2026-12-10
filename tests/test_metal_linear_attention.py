@@ -11,7 +11,7 @@ try:
 except RuntimeError:
     pytest.skip("Metal device unavailable", allow_module_level=True)
 
-from kernels.metal.linear_attention import (  # noqa: E402
+from csrc.engine.backends.metal.python.linear_attention import (  # noqa: E402
     gated_delta_net,
     linear_conv_qkv,
     ssm_conv_silu,

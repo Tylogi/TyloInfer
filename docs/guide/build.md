@@ -23,13 +23,11 @@ node app/server/main.ts --web app/web/dist --models ./models \
 ```
 
 On Apple silicon the target is `tyloi-engine` and the binary lands in
-`build/metal/`. MLX must be located explicitly because CMake searches
-`<repo>/.venv`, while uv keeps the package in the project environment:
+`build/metal/`. CMake finds MLX in the Python project environment at `tyloinfer/.venv`.
 
 ```shell
-uv sync --project app/python --extra metal
-cmake -S csrc -B build -DCMAKE_BUILD_TYPE=Release \
-  -DTYLOINFER_MLX_ROOT="$(uv run --project app/python --no-sync python -c 'import mlx.core, os; print(os.path.dirname(mlx.core.__file__))')"
+uv sync --project tyloinfer --extra metal
+cmake -S csrc -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --target tyloi-engine --parallel
 
 (cd app && pnpm install --frozen-lockfile && pnpm build:studio)
@@ -69,7 +67,7 @@ model.
 | `-DTYLOINFER_BUILD_CUDA_ENGINE=ON/OFF` | Build the CUDA runtime. | `ON` off macOS when `nvcc` is found |
 | `-DTYLOINFER_BUILD_METAL_RUNTIME=ON/OFF` | Build the MLX/Metal runtime. | `ON` on Apple |
 | `-DTYLOINFER_BUILD_HIP_RUNTIME=ON/OFF` | Build the ROCm/HIP runtime. | `ON` when `hipcc` is found and CUDA was not selected |
-| `-DTYLOINFER_MLX_ROOT=PATH` | MLX package root with `include/`, `lib/libmlx.dylib`, and `lib/mlx.metallib`. | first `mlx` under `<repo>/.venv` |
+| `-DTYLOINFER_MLX_ROOT=PATH` | MLX package root with `include/`, `lib/libmlx.dylib`, and `lib/mlx.metallib`. | first `mlx` under `<repo>/tyloinfer/.venv` |
 | `-DTYLOINFER_BUILD_PRECOMPILED_METAL=ON` | Build the bundled Metal libraries for packaging. | `OFF` |
 | `-DTYLOINFER_BUILD_TRANSPORT=ON/OFF` | Build the runtime transport component. | `ON` |
 | `-DBUILD_TESTING=OFF` | Skip the native test executables. | `ON` |
@@ -156,9 +154,9 @@ Electron sources live in `app/desktop/`. Packaging uses the JavaScript emitted
 to `app/dist/desktop/` by the app workspace's TypeScript build. For Studio
 development, start `pnpm --dir app dev:studio` and run `pnpm --dir app electron:studio`.
 
-Both desktop packages include the TypeScript Server, Node.js 24.22.3 or newer
-Node 24, a frozen numerical model adapter, the native runtime, and required
-runtime libraries. Agent also includes DSH and the TyloInfer plugin.
+Both desktop packages include the native engine, its runtime libraries, and the
+model adapter. Studio bundles the TypeScript Server, Node.js and the web UI.
+Agent runs the engine through DSH and the TyloInfer plugin.
 
 ### macOS
 
@@ -280,11 +278,11 @@ shard family.
 
 ## Python tooling
 
-The Python numerical tooling and model adapter live in [app/python](../../app/python/).
+The Python numerical tools live in [tyloinfer](../../tyloinfer/).
 The TypeScript Server calls the adapter for model and media processing. [Model adapter](../../app/python/adapters/model_worker.py) · [Server architecture](../architecture/server.md#5-本地远端和数值适配)
 
-The package uses the [Apache 2.0 license](../../app/python/LICENSE). Third-party
-notices are in [NOTICE](../../app/python/NOTICE) and [LICENSES](../../app/python/LICENSES/).
+The package uses the [Apache 2.0 license](../../LICENSE). Third-party
+notices are in [NOTICE](../../NOTICE) and [LICENSES](../../LICENSES/).
 
 ## Contributing
 
@@ -293,7 +291,7 @@ notices are in [NOTICE](../../app/python/NOTICE) and [LICENSES](../../app/python
 The root `.gitignore` records two kinds of paths, and only those two:
 
 1. Files that this repository's own tooling produces — the Python toolchain in
-   `app/python/pyproject.toml`, the Node toolchain in `app/`, the CMake
+   `tyloinfer/pyproject.toml`, the Node toolchain in `app/`, the CMake
    build in `csrc/`, and the packaging scripts in `packaging/`.
 2. Editor and OS noise that nobody working in this repository can avoid.
 
