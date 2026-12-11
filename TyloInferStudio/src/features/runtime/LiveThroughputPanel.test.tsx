@@ -28,6 +28,85 @@ it('adds simultaneous throughput without adding peaks from unrelated windows', (
   expect(value.generating).toBe(2);
 });
 
+it('shows a total beside smaller per-request rates with one aggregate curve', () => {
+  const { container, rerender } = render(<LiveThroughputPanel data={snapshot([request('one', 40), request('two', 50)])} />);
+  expect(screen.getByText('Decode · Total throughput')).toBeInTheDocument();
+  expect(screen.getByLabelText('Decode speed')).toHaveTextContent('90');
+  expect(screen.getAllByLabelText('Request speed')[0]).toHaveTextContent('40');
+  expect(screen.getAllByLabelText('Request speed')[1]).toHaveTextContent('50');
+  expect(container.querySelector('.throughput-status')).toBeNull();
+  const next = snapshot([request('two', 55), request('one', 45)]);
+  next.sampled_at = 11;
+  rerender(<LiveThroughputPanel data={next} />);
+  expect(screen.getByLabelText('Decode speed')).toHaveTextContent('100');
+  expect(screen.getAllByLabelText('Request speed')[0]).toHaveTextContent('45');
+  expect(screen.getAllByLabelText('Request speed')[1]).toHaveTextContent('55');
+  expect(container.querySelectorAll('.throughput-line')).toHaveLength(1);
+});
+
+it('retains a concurrent run total and its curve after the requests complete separately', () => {
+  const first = snapshot([request('one', 40), request('two', 50)]);
+  const { container, rerender } = render(<LiveThroughputPanel data={first} />);
+  const next = structuredClone(first);
+  next.sampled_at = 11;
+  rerender(<LiveThroughputPanel data={next} />);
+  const remaining = snapshot([request('two', 50)]);
+  remaining.sampled_at = 12;
+  remaining.activity[0].last_request = { ...request('one', 40), phase: 'completed', average_decode_tps: 40 };
+  rerender(<LiveThroughputPanel data={remaining} />);
+  expect(screen.getByLabelText('Decode speed')).toHaveTextContent('50');
+  expect(screen.getAllByLabelText('Request speed')).toHaveLength(2);
+  const done = snapshot([]);
+  done.sampled_at = 13;
+  done.activity[0].last_request = { ...request('two', 50), phase: 'completed', average_decode_tps: 50 };
+  rerender(<LiveThroughputPanel data={done} />);
+  expect(container.querySelector('.throughput-status')).toBeNull();
+  expect(screen.getByLabelText('Decode speed')).toHaveTextContent('76.7');
+  expect(screen.getAllByLabelText('Request speed')[0]).toHaveTextContent('40');
+  expect(screen.getAllByLabelText('Request speed')[1]).toHaveTextContent('50');
+  expect(container.querySelectorAll('.throughput-line')).toHaveLength(1);
+  const single = snapshot([request('three', 110)]);
+  single.sampled_at = 14;
+  rerender(<LiveThroughputPanel data={single} />);
+  expect(screen.queryByText('Decode · Total throughput')).toBeNull();
+  expect(screen.getByLabelText('Decode speed')).toHaveTextContent('110');
+});
+
+it('keeps all three request rates as concurrent requests finish and clears them for a new run', () => {
+  const streams = [request('one', 40), request('two', 50), request('three', 60)];
+  const { container, rerender } = render(<LiveThroughputPanel data={snapshot(streams)} />);
+  expect(screen.getByLabelText('Decode speed')).toHaveTextContent('150');
+  expect(screen.getAllByLabelText('Request speed').map(output => output.textContent)).toEqual(['40', '50', '60']);
+  for (let completed = 1; completed <= 3; completed++) {
+    const data = snapshot(streams.slice(completed));
+    data.sampled_at = 10 + completed;
+    const finished = streams[completed - 1];
+    data.activity[0].last_request = { ...finished, phase: 'completed', average_decode_tps: finished.decode_tps };
+    rerender(<LiveThroughputPanel data={data} />);
+    expect(screen.getAllByLabelText('Request speed').map(output => output.textContent)).toEqual(['40', '50', '60']);
+    expect(container.querySelectorAll('[title="Finished · Average speed"]')).toHaveLength(completed);
+    expect(container.querySelectorAll('[title="Generating · Live speed"]')).toHaveLength(3 - completed);
+    if (completed < 3) expect(screen.getByLabelText('Decode speed')).toHaveTextContent(completed === 1 ? '110' : '60');
+  }
+  const next = snapshot([request('four', 70), request('five', 80)]);
+  next.sampled_at = 14;
+  rerender(<LiveThroughputPanel data={next} />);
+  expect(screen.getAllByLabelText('Request speed').map(output => output.textContent)).toEqual(['70', '80']);
+});
+
+it('does not join the total curve across stale samples', () => {
+  const initial = snapshot([request('one', 40), request('two', 50)]);
+  const { container, rerender } = render(<LiveThroughputPanel data={initial} />);
+  for (let at = 11; at <= 15; ++at) {
+    const next = structuredClone(initial);
+    next.sampled_at = at;
+    if (at === 13) next.activity[0].sample_age_seconds = 4;
+    rerender(<LiveThroughputPanel data={next} />);
+    if (at === 13) expect(screen.getAllByLabelText('Request speed')[0]).toHaveTextContent('--');
+  }
+  expect(container.querySelectorAll('.throughput-line')).toHaveLength(2);
+});
+
 it('keeps current, peak and last-request averages distinct as rates fall', () => {
   const { rerender } = render(<LiveThroughputPanel data={snapshot()} />);
   expect(screen.getByLabelText('Decode speed')).toHaveTextContent('80');
@@ -100,7 +179,7 @@ it('samples every layer at stable positions and exposes every expert in a select
   render(<ExpertHeatmap data={data} model="model" />);
   fireEvent.change(screen.getByRole('combobox', { name: 'Inspect layer' }), { target: { value: rows[3].key } });
   expect(screen.getByText('L3 · 256 experts')).toBeInTheDocument();
-  expect(screen.getByRole('img').querySelectorAll('path')).toHaveLength(256);
+  expect(screen.getByRole('img').querySelectorAll('rect')).toHaveLength(256);
 });
 
 it('does not redraw the mosaic for speed-only updates or pointer inspection', async () => {
@@ -115,7 +194,7 @@ it('does not redraw the mosaic for speed-only updates or pointer inspection', as
   speed.activity[0].requests[0].decode_tps = 120;
   expect(sameExperts(data, speed)).toBe(true);
   rerender(<ExpertHeatmap data={speed} />);
-  fireEvent.pointerMove(mosaic.querySelector('path')!);
+  fireEvent.pointerMove(mosaic.querySelector('rect')!);
   await Promise.resolve();
   expect(mutations).toHaveLength(0);
   observer.disconnect();

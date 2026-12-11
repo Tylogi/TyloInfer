@@ -53,7 +53,7 @@ export function LoadedModels({ catalog, unlistedOnly = false }: { catalog: Retur
                       {tr('配置', 'Configure')}
                     </button>
                     <button
-                      disabled={busy || instance.state !== 'ready'}
+                      disabled={busy || !ready}
                       onClick={() => void unloadInstance(instance.id)}
                       type="button"
                     >

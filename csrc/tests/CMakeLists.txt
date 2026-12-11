@@ -86,6 +86,7 @@ function(tyloinfer_add_core_test target source)
 endfunction()
 
 tyloinfer_add_core_test(tyloinfer-tq-rows-test tq_rows_test.cpp)
+tyloinfer_add_core_test(tyloinfer-engine-memory-metrics-test engine_memory_metrics_test.cpp)
 tyloinfer_add_core_test(tyloinfer-packed-tq-cpu-test packed_tq_cpu_test.cpp)
 target_link_libraries(tyloinfer-packed-tq-cpu-test PRIVATE mfq-cpu-ops mfq-ggml)
 tyloinfer_add_core_test(tyloinfer-qsa-precision-policy-test qsa_precision_policy_test.cpp)

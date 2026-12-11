@@ -52,3 +52,16 @@ it('固定与空闲卸载仍调用对应策略操作', () => {
   expect(state.setLoadPinned).toHaveBeenCalledWith(true);
   expect(state.setLoadIdleTtl).toHaveBeenCalledWith(900);
 });
+
+it.each(['ready', 'busy', 'loading', 'unloading', 'failed'] as const)('allows an unload confirmation for usable instances (%s)', status => {
+  const state = catalog();
+  state.availableModelNames = ['Model'];
+  state.filteredInstances = [{ id: 'instance', model: 'Model', state: status } as typeof state.filteredInstances[number]];
+  render(<LoadedModels catalog={state} />);
+  const button = screen.getByRole('button', { name: '卸载' });
+  if (status === 'ready' || status === 'busy') {
+    expect(button).toBeEnabled();
+    fireEvent.click(button);
+    expect(state.unloadInstance).toHaveBeenCalledWith('instance');
+  } else expect(button).toBeDisabled();
+});

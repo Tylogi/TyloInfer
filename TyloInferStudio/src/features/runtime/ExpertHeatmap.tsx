@@ -6,20 +6,19 @@ import { useSettings } from '../settings/SettingsProvider';
 import { expertCells, expertRows, sameExperts, type ExpertCell } from './expertMap';
 
 type Props = { data?: ServingStatistics | null; model?: string };
-const roundedDiamond = 'M-.9,-5.1 Q0,-6 .9,-5.1 L5.1,-.9 Q6,0 5.1,.9 L.9,5.1 Q0,6 -.9,5.1 L-5.1,.9 Q-6,0 -5.1,-.9 Z';
 
 const ExpertMosaic = memo(function ExpertMosaic({ cells, mode, onSelect }: {
   cells: ExpertCell[]; mode: 'heat' | 'resident'; onSelect: (key: string | null) => void;
 }) {
   const { tr } = useSettings();
-  const pitch = 12.7, rowPitch = pitch / 2;
-  const preferred = Math.max(8, Math.ceil(Math.sqrt(cells.length * 2.7 / 2)));
+  const pitch = 12;
+  const preferred = Math.max(8, Math.ceil(Math.sqrt(cells.length * 2.7)));
   let columns = preferred;
   for (let candidate = Math.max(8, Math.floor(preferred * .75)); candidate <= Math.ceil(preferred * 1.25); candidate++) {
     if (cells.length % candidate === 0 && (cells.length % columns !== 0 || Math.abs(candidate - preferred) < Math.abs(columns - preferred))) columns = candidate;
   }
   const rows = Math.ceil(cells.length / columns);
-  const width = columns * pitch + 7, height = (rows - 1) * rowPitch + 14;
+  const width = (columns - 1) * pitch + 14, height = (rows - 1) * pitch + 14;
   const [focus, setFocus] = useState(0);
   return <svg className="expert-mosaic" viewBox={`0 0 ${width} ${height}`} role="img" tabIndex={0}
     aria-label={tr('专家热力图，方向键可查看具体专家', 'Expert heatmap. Use arrow keys to inspect experts')}
@@ -37,8 +36,8 @@ const ExpertMosaic = memo(function ExpertMosaic({ cells, mode, onSelect }: {
       setFocus(next);
       onSelect(cells[next]?.key ?? null);
     }}>
-    {cells.map((cell, index) => <path key={cell.key} d={roundedDiamond} data-expert={cell.key}
-      transform={`translate(${7 + index % columns * pitch + (Math.floor(index / columns) % 2) * rowPitch},${7 + Math.floor(index / columns) * rowPitch})`}
+    {cells.map((cell, index) => <rect key={cell.key} x={-5} y={-5} width={10} height={10} rx={1.6} data-expert={cell.key}
+      transform={`translate(${7 + index % columns * pitch},${7 + Math.floor(index / columns) * pitch})`}
       className={cell.resident === 255 ? 'is-resident' : cell.resident > 0 ? 'is-partial' : 'is-streamed'}
       fillOpacity={mode === 'resident' ? .8 : .22 + .78 * cell.strength} />)}
   </svg>;

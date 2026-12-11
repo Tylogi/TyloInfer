@@ -165,7 +165,7 @@ export function LocalCheckpoints({ catalog, capabilities: suppliedCapabilities =
                   {capabilities.settings !== false && <button className="model-settings-action" aria-label={tr(`配置模型：${item.name}`, `Configure model: ${item.name}`)}
                     title={tr('模型设置', 'Model settings')} disabled={busy || !item.loadable && !loaded}
                     onClick={() => catalog.openModelSettings(item.name)} type="button"><Icon name="settings" size={14} /></button>}{instance ? (
-                    <button className="model-load-action" disabled={busy || instance.state !== 'ready'}
+                    <button className="model-load-action" disabled={busy || !['ready', 'busy'].includes(instance.state)}
                       onClick={() => void unloadInstance(instance.id)} type="button">
                       {tr('卸载', 'Unload')}
                     </button>

@@ -20,9 +20,13 @@
 .throughput-heading > span:first-child { display: flex; align-items: center; gap: 7px; }
 .throughput-status { display: flex; align-items: center; gap: 6px; font-size: 10px; color: var(--muted); }
 .throughput-status i { width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
-.throughput-status.active { color: var(--accent); }
-.throughput-status.active i { box-shadow: 0 0 0 4px var(--accent-soft); animation: throughput-pulse 2s ease-in-out infinite; }
 .throughput-readout { display: flex; align-items: baseline; gap: 10px; margin: 13px 0 8px; }
+.throughput-readout-row { display: flex; align-items: center; justify-content: space-between; gap: 12px 24px; flex-wrap: wrap; }
+.throughput-streams { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px 18px; margin-block: 10px; }
+.throughput-stream { display: flex; align-items: baseline; gap: 5px; white-space: nowrap; font-size: 11px; color: var(--accent); }
+.throughput-stream i { align-self: center; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.throughput-stream output { font-size: 14px; font-weight: 500; }
+.throughput-stream small { font-size: 10px; color: var(--muted); }
 .throughput-readout output { color: var(--ink-strong); font-size: 23px; font-weight: 500; letter-spacing: -.5px; line-height: 1.4; }
 .throughput-panel.is-live .throughput-readout output { color: var(--accent); }
 .throughput-readout > span, .throughput-prefill-value > span { font-size: 12px; color: var(--muted); }
@@ -51,7 +55,6 @@
 .throughput-prefill-count { margin-top: 10px; color: var(--ink-soft); font-size: 11px; }
 .throughput-cadence { display: block; margin-top: 26px; color: var(--muted); font-size: 9px; }
 .metric-grid.serving-summary { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-@keyframes throughput-pulse { 50% { opacity: .5; } }
 .expert-heatmap { --expert-resident: #58a995; --expert-streamed: #ce965e; --expert-partial: #9b8bc7; padding: 18px 20px 12px; margin-block: 16px; border: 1px solid var(--line-soft); border-radius: 14px; background: var(--surface); }
 .expert-heatmap-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; margin-bottom: 14px; }
 .expert-heatmap-heading h3 { display: flex; align-items: center; gap: 7px; margin: 0; font-size: 12px; font-weight: 500; color: var(--ink-soft); }
@@ -78,11 +81,11 @@
 .expert-location-legend .partial { background: var(--expert-partial); }
 .expert-mosaic-wrap { min-width: 0; }
 .expert-mosaic { display: block; width: 100%; overflow: visible; outline: none; }
-.expert-mosaic path { stroke: transparent; stroke-width: .8px; transition: fill-opacity .2s ease; }
-.expert-mosaic path.is-resident { fill: var(--expert-resident); }
-.expert-mosaic path.is-streamed { fill: var(--expert-streamed); }
-.expert-mosaic path.is-partial { fill: var(--expert-partial); }
-.expert-mosaic path:hover { stroke: var(--ink-strong); }
+.expert-mosaic rect { stroke: transparent; stroke-width: .8px; transition: fill-opacity .2s ease; }
+.expert-mosaic rect.is-resident { fill: var(--expert-resident); }
+.expert-mosaic rect.is-streamed { fill: var(--expert-streamed); }
+.expert-mosaic rect.is-partial { fill: var(--expert-partial); }
+.expert-mosaic rect:hover { stroke: var(--ink-strong); }
 .expert-mosaic:focus-visible { outline: 1px solid var(--line-soft); outline-offset: 4px; border-radius: 6px; }
 .expert-heatmap-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; min-height: 28px; margin-top: 12px; padding-top: 9px; border-top: 1px solid var(--line-soft); color: var(--muted); font-size: 10px; }
 .expert-heatmap-scale { display: inline-flex; align-items: center; gap: 6px; }
@@ -110,9 +113,8 @@
   .throughput-details > div { padding-left: 12px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .throughput-status.active i { animation: none; }
   .throughput-prefill-progress > i { transition: none; }
-  .expert-mosaic path, .expert-residency-bar i { transition: none; }
+  .expert-mosaic rect, .expert-residency-bar i { transition: none; }
 }
 @media (max-width: 640px) {
   .serving-heading { flex-wrap: wrap; gap: 0 12px; }

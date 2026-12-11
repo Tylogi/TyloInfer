@@ -23,7 +23,7 @@ it('shows eight separate VRAM, RAM and SSD tiers without treating unknown RAM te
   expect(container.querySelector('[data-storage="ram"] [data-tier="ram-experts"]')).toBeInTheDocument();
   expect(container.querySelector('[data-storage="ssd"] [data-tier="ple"]')).toBeInTheDocument();
   expect(screen.getByText('VRAM-resident weights and buffers')).toBeInTheDocument();
-  expect(screen.getByText('RAM-streamed weights')).toBeInTheDocument();
+  expect(screen.getByText('RAM-streamed weights or copies')).toBeInTheDocument();
   expect(screen.getByText('RAM-streamed KV')).toBeInTheDocument();
   expect(screen.queryByText('Not yet supported on this device')).not.toBeInTheDocument();
   expect(container.querySelector('[data-tier="experts"] .memory-tier-track')?.children).toHaveLength(0);
@@ -35,7 +35,7 @@ it('shows eight separate VRAM, RAM and SSD tiers without treating unknown RAM te
   rerender(<MemoryHierarchy instances={[item]} runtime={{ memory_architecture: 'unified', backend: 'cuda' }} />);
   expect(container.querySelectorAll('[data-tier]')).toHaveLength(5);
   expect(container.querySelector('[data-storage="vram"]')).not.toBeInTheDocument();
-  expect(screen.queryByText('RAM-streamed weights')).not.toBeInTheDocument();
+  expect(screen.queryByText('RAM-streamed weights or copies')).not.toBeInTheDocument();
 });
 import type { RuntimeInstance } from '../../shared/api/types';
 
@@ -46,7 +46,7 @@ it.each([false, true])('accounts for RAM embeddings and streamed Jev weights in 
   const { container } = render(<MemoryHierarchy instances={[ordinary, jev]} detailed={detailed}
     runtime={{ memory_architecture: 'discrete', host_memory_total_bytes: 16384, host_memory_available_bytes: 8192 }} />);
   expect(screen.getByText('RAM-streamed embedding tables')).toBeInTheDocument();
-  expect(screen.getByText('RAM-streamed weights')).toBeInTheDocument();
+  expect(screen.getByText('RAM-streamed weights or copies')).toBeInTheDocument();
   const embeddings = container.querySelector('[data-tier="ram-embedding"]')!;
   const weights = container.querySelector('[data-tier="ram-experts"]')!;
   expect(embeddings.querySelector('.memory-tier-heading')).toHaveTextContent('2 KiB / 15 KiB');

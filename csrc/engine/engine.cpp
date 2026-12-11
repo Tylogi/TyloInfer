@@ -16,6 +16,7 @@
 #include "engine/metrics.h"
 #include "engine/executor.h"
 #include "engine/memory/budget.h"
+#include "engine/memory/usage_metrics.h"
 #include "engine/state/session/sessions.h"
 #include "engine/weights/cache/cache.h"
 #include "engine/weights/memory.h"
@@ -37,7 +38,7 @@ namespace tyloi::engine {
 
 inline Metrics resource_metrics(
         const Metrics& component_metrics, const Metrics& profile_metrics,
-        std::optional<Metrics> memory, bool streamed_kv,
+        Metrics memory, bool streamed_kv,
         const Metrics& batch_metrics, const Metrics& execution_metrics,
         const Metrics& predictor_metrics,
         const source::Source* source, const weights::Memory& ledger,
@@ -71,32 +72,8 @@ inline Metrics resource_metrics(
         {"resident_weight_bytes", double(resident_weights)},
         {"ssd_ple_enabled", ple > 0 ? 1.0 : 0.0},
         {"ssd_ple_payload_bytes", double(ple)}});
-    if (memory) {
-        std::size_t shared_kv_bytes = 0;
-        bool shared_kv_reported = false;
-        for (const auto& [name, value] : execution_metrics)
-            if (name == "kv_memory_gpu_bytes" || name == "qsa_kv_resident_bytes") {
-                shared_kv_bytes += std::size_t(value);
-                shared_kv_reported = true;
-            }
-        const auto primary_live = "gpu_" + std::to_string(primary.index) + "_live_kv_bytes";
-        bool primary_reported = false;
-        for (auto& [name, value] : *memory) {
-            if (name == "kv_cache_bytes" || name == primary_live)
-                value += double(shared_kv_bytes);
-            if (name == primary_live) primary_reported = true;
-        }
-        if (shared_kv_reported && !primary_reported)
-            memory->emplace_back(primary_live, double(shared_kv_bytes));
-        for (auto& [name, value] : *memory)
-            for (const auto& [batch_name, batch_value] : batch_metrics) {
-                if (name == "kv_cache_bytes" && batch_name == "continuous_batching_request_kv_bytes")
-                    value += batch_value;
-                if (name == "kv_cache_contexts" && batch_name == "continuous_batching_request_contexts")
-                    value += batch_value;
-            }
-        metrics.insert(metrics.end(), memory->begin(), memory->end());
-    }
+    memory = live_memory_metrics(std::move(memory), execution_metrics, batch_metrics, primary.index);
+    metrics.insert(metrics.end(), memory.begin(), memory.end());
     const auto metric_bytes = [&](const std::string& key) {
         for (const auto& [name, value] : metrics)
             if (name == key)
@@ -122,23 +99,17 @@ inline Metrics resource_metrics(
             device_weights += metric_bytes("resident_expert_cache_bytes");
         const auto hot = prefix_bytes[device];
         auto live = metric_bytes(stem + "live_kv_bytes");
-        if (accounting == primary)
-            for (const auto& [name, value] : batch_metrics)
-                if (name == "continuous_batching_request_kv_bytes")
-                    live += std::size_t(value);
         metrics.insert(metrics.end(), {
             {stem + "resident_bytes", double(resident)},
             {stem + "resident_weight_bytes", double(device_weights)},
             {stem + "prefix_cache_bytes", double(hot)},
             {stem + "memory_total_bytes", double(snapshot.total)},
             {stem + "memory_available_bytes", double(snapshot.available)}});
-        if (memory) {
-            const auto categorized = device_weights + live + hot;
-            const auto buffer = resident > categorized ? resident - categorized : 0;
-            metrics.emplace_back(stem + "resident_buffer_bytes", double(buffer));
-            metrics.emplace_back(stem + "kv_bytes", double(live + hot));
-            buffers += buffer;
-        }
+        const auto categorized = device_weights + live + hot;
+        const auto buffer = resident > categorized ? resident - categorized : 0;
+        metrics.emplace_back(stem + "resident_buffer_bytes", double(buffer));
+        metrics.emplace_back(stem + "kv_bytes", double(live + hot));
+        buffers += buffer;
         allocated += snapshot.allocated + external;
         reserved += snapshot.reserved + external;
         free_bytes += snapshot.available;
@@ -163,8 +134,7 @@ inline Metrics resource_metrics(
     if (cuda_devices)
         metrics.insert(metrics.end(), {{"cuda_allocated_bytes", double(cuda_allocated)},
             {"cuda_reserved_bytes", double(cuda_reserved)}});
-    if (memory)
-        metrics.emplace_back("resident_buffer_bytes", double(buffers));
+    metrics.emplace_back("resident_buffer_bytes", double(buffers));
     const auto expert_bytes = metric_bytes("resident_expert_cache_bytes");
     const auto minimum = weights.minimum();
     metrics.insert(metrics.end(), {
@@ -528,7 +498,7 @@ ControlResult Engine::control_command(ControlRequest request) {
         } else if constexpr (std::is_same_v<T, engine::GetMetrics>) {
             Metrics predictor_metrics;
             if (model_->predictor()) mtp::append_generation_metrics(predictor_metrics, mtp_state_.stats);
-            return resource_metrics(model_->metrics(), {}, serial_state_ ? std::optional<Metrics>(serial_state_->metrics()) : std::nullopt,
+            return resource_metrics(model_->metrics(), {}, serial_state_ ? serial_state_->metrics() : Metrics{},
                 model_info_.streamed_kv, batch_ ? batch_->metrics() : Metrics{},
                 executor_->metrics(),
                 predictor_metrics, source_.get(),

@@ -415,17 +415,19 @@ export function useModelCatalog() {
     }
   }
 
-  async function unloadInstance(id: string) {
+  async function unloadInstance(id: string, force = false) {
     const current = connectionScope();
-    if (busy) return;
+    if (busy) return false;
     setBusy(true);
     try {
-      await modelsApi.unloadModel(id);
-      if (!current()) return;
+      await modelsApi.unloadModel(id, force);
+      if (!current()) return false;
       navigate(STUDIO_PATHS.models);
       await refreshRuntime(false);
+      return true;
     } catch (cause) {
       if (current()) reportError(cause);
+      return false;
     } finally {
       if (current()) setBusy(false);
     }

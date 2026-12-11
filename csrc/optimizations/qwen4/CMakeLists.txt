@@ -46,7 +46,7 @@ file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/plugin.json" CONTENT
 "{
   \"schema\": 1,
   \"id\": \"qwen4\",
-  \"version\": \"1.16.0\",
+  \"version\": \"1.17.0\",
   \"abi\": 1,
   \"interface\": \"qwen4.cuda/1\",
   \"backend\": \"cuda\",

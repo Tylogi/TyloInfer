@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { terminalStates } from './model-api.js';
-import { Dialog, Switch } from './shared-primitives.jsx';
-import { ModelMonogram } from '../../../TyloInferStudio/src/app/display.tsx';
+import { ModelUnloadDialogView } from '../../../TyloInferStudio/src/features/models/ModelUnloadDialogView.tsx';
 import { ModelLoadProgressView } from '../../../TyloInferStudio/src/features/models/ModelLoadProgressView.tsx';
 import { flashNextDraft } from '../../../TyloInferStudio/src/features/models/DFlash2Controls.tsx';
 import { LoadedModelSettings } from './loaded-model-settings.jsx';
@@ -61,24 +60,10 @@ export function ModelManagement({ state, actions, t, tr, api, mutation, runtime,
     {selection && selection.kind === 'configure' && loaded && <LoadedModelSettings key={selection.model.id} model={selection.model} inventory={state.inventory} runtime={runtime} api={api} mutation={mutation} refresh={refresh} refreshKey={refreshKey} tr={tr} onClose={close} triggerRef={trigger} disabled={state.writePending || active || Boolean(state.uncertainty) || Boolean(state.inventoryError)}
       draftDownloadAvailable={draftDownloadAvailable} onDownloadDraft={downloadDraft}
       onLoadDraft={draftId => load({ model: selection.model.id, dflash2_artifact_id: draftId }, [])} />}
-    {selection?.kind === 'unload' && <Dialog open title={t('confirmUnload')} closeLabel={tr('关闭', 'Close')} className="model-unload-dialog" returnFocusRef={trigger} onOpenChange={open => { if (!open && !state.writePending) close(); }}>
-      <form aria-label={t('confirmUnload')} onSubmit={unload}>
-        <div className="model-unload-content">
-          <div className="model-unload-identity">
-            <ModelMonogram name={selection.model.model} state="ready" />
-            <div><strong>{selection.model.model}</strong><small>{t('unloadWarning')}</small></div>
-          </div>
-          <div className="model-unload-force">
-            <div><strong>{t('forceUnload')}</strong><small>{t('forceUnloadDetail')}</small></div>
-            <Switch checked={force} onCheckedChange={setForce} label={t('forceUnload')} disabled={Boolean(disabled)} />
-          </div>
-          {state.writeError && state.writeError !== selection.previousError && <CoreError error={state.writeError} />}
-        </div>
-        <footer>
-          <button type="button" disabled={state.writePending} onClick={close}>{t('dismiss')}</button>
-          <button type="submit" className={force ? 'danger' : 'primary'} disabled={Boolean(disabled)}>{t('unload')}</button>
-        </footer>
-      </form>
-    </Dialog>}
+    {selection?.kind === 'unload' && <ModelUnloadDialogView model={selection.model.model} force={force}
+      onForceChange={setForce} disabled={Boolean(disabled)} pending={state.writePending} onClose={close}
+      onSubmit={unload} triggerRef={trigger} tr={tr}>
+      {state.writeError && state.writeError !== selection.previousError && <CoreError error={state.writeError} />}
+    </ModelUnloadDialogView>}
   </div>;
 }

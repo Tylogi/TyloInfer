@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useLocation } from 'react-router';
 import { useSettings } from '../settings/SettingsProvider';
 import { Icon, ScreenHeader } from '../../app/display';
@@ -8,11 +8,21 @@ import { LoadedModels } from './LoadedModels';
 import { ModelSettingsDialog } from './ModelSettingsDialog';
 import { LocalCheckpoints } from './LocalCheckpoints';
 import { ModelLibrarySummary } from './ModelLibrarySummary';
+import { ModelUnloadDialogView } from './ModelUnloadDialogView';
 import '../../shared/styles/configuration-layout.css';
 
 export function ModelsPage() {
   const catalog = useModelCatalog();
   const { tr } = useSettings();
+  const [unloadId, setUnloadId] = useState<string | null>(null);
+  const [force, setForce] = useState(false);
+  const unloadTrigger = useRef<HTMLElement | null>(null);
+  const unloadModel = catalog.instances?.find(instance => instance.id === unloadId);
+  const displayedCatalog = { ...catalog, unloadInstance: async (id: string) => {
+    unloadTrigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setForce(false); setUnloadId(id); return true;
+  } };
+  useEffect(() => { setUnloadId(null); }, [catalog.connectionRevision]);
   const { hash } = useLocation();
   const checkpoints = useRef<HTMLElement | null>(null);
   useEffect(() => {
@@ -40,9 +50,12 @@ export function ModelsPage() {
       <ModelLibrarySummary artifacts={artifacts} instances={catalog.instances || []} folderPath={modelFolderPath} busy={busy}
         onChooseFolder={() => void chooseModelDirectory()} tr={tr} />
       <section id="local-checkpoints" ref={checkpoints}>
-        <LocalCheckpoints catalog={catalog} />
+        <LocalCheckpoints catalog={displayedCatalog} />
       </section>
-      {catalog.instances?.some(instance => !artifacts.some(artifact => artifact.name === instance.model)) && <LoadedModels catalog={catalog} unlistedOnly />}
+      {catalog.instances?.some(instance => !artifacts.some(artifact => artifact.name === instance.model)) && <LoadedModels catalog={displayedCatalog} unlistedOnly />}
+      {unloadModel && <ModelUnloadDialogView model={unloadModel.model} force={force} onForceChange={setForce}
+        disabled={busy} pending={busy} onClose={() => setUnloadId(null)} triggerRef={unloadTrigger} tr={tr}
+        onSubmit={async event => { event.preventDefault(); if (await catalog.unloadInstance(unloadModel.id, force)) setUnloadId(null); }} />}
       <ModelSettingsDialog key={`${catalog.connectionRevision}:${catalog.settingsModel ?? ''}`} catalog={catalog} />
       <ModelDirectoryDialog catalog={catalog} />
     </section>

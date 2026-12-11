@@ -74,7 +74,7 @@ export function MemoryHierarchy({ instances, memoryCapacityBytes, runtime, conne
     { id: 'kv', title: ramOnlyPrefix ? tr('显存常驻 KV Cache', 'VRAM-resident KV cache') : separate ? tr('显存常驻 KV Cache 与前缀缓存', 'VRAM-resident KV and prefix cache') : tr('常驻 KV Cache 与前缀缓存', 'Resident KV and prefix cache'),
       detail: ramOnlyPrefix ? tr(`${contextCount} 组上下文`, `${contextCount} contexts`) : tr(`${contextCount} 组上下文，${cacheBlocks} 个缓存块`, `${contextCount} contexts · ${cacheBlocks} cache blocks`) },
     ...(separate ? [
-      { id: 'ram-experts' as const, title: tr('内存流式加载权重', 'RAM-streamed weights'), detail: streamedCount('ram_experts') },
+      { id: 'ram-experts' as const, title: tr('内存流式加载权重或副本', 'RAM-streamed weights or copies'), detail: streamedCount('ram_experts') },
       ...(loaded.some(item => (item.memory?.ram_embedding_bytes ?? 0) > 0) ? [{ id: 'ram-embedding' as const, title: tr('RAM 流式加载嵌入表', 'RAM-streamed embedding tables'), detail: payloadCount('ram_embedding_bytes') }] : []),
       { id: 'ram-kv' as const, title: tr('内存流式 KV', 'RAM-streamed KV'), detail: streamedCount('ram_kv') },
       { id: 'ram-prefix' as const, title: tr('RAM 前缀缓存', 'RAM prefix cache'),

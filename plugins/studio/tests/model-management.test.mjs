@@ -95,6 +95,15 @@ test('requires an actual runtime instance for unload and sends force false unles
   assert.deepEqual(f.writes()[0].payload, { request: { instance_id: instance, force: false } });
   f.manager.dispose();
 });
+test('allows explicitly forced unload while an instance has active requests', async () => {
+  const f = fixture();
+  f.setInstances([{ id: instance, model: 'artifact', state: 'busy', active_requests: 4 }]);
+  await f.manager.refresh();
+  assert.equal(await f.manager.unload({ instance_id: instance, force: true }), true);
+  assert.deepEqual(f.writes()[0].payload, { request: { instance_id: instance, force: true } });
+  f.manager.dispose();
+});
+
 test('cancellation is single-shot and cancelling is not cancelled', async () => {
   const f = fixture();
   const stop = f.manager.watch();

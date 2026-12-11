@@ -5,14 +5,16 @@ The Qwen4 CUDA package is available as an independent DLL on Windows or SO on Li
 
 ## Install
 
-In the standalone WebUI or DSH inference panel, open **Service → Optimizations**.
-Check for updates, install an available package, then enable it. Changes apply when
-the model is loaded again. Updating a package already used by Core requires a restart.
+In the standalone WebUI or DSH inference panel, open **Downloads → Optimization packages**
+to download or update a package. Use **Service → Optimizations** to enable or disable
+installed packages. Changes apply when the model is loaded again. Updating a package
+already used by Core requires a restart.
 The catalog only lists packages published for the current platform and CUDA runtime.
 
 For manual installation:
 
-Extract the package ZIP beside `tyloi-engine`. The resulting layout is:
+Extract the package ZIP beside the Core executable you run (`tyloi-engine` for the CLI
+or `tyloinfer-server` for the service). For example:
 
 ```text
 tyloi-engine.exe
@@ -71,4 +73,6 @@ interface contracts; incompatible changes require a new interface version and a 
 
 To prepare the downloadable catalog, add `--release-url` with the official release's
 download URL. Upload the generated `assets/` contents to that release. The installer
-reads `optimization-packages.json` from the latest release.
+reads [optimization-packages.json](https://github.com/Tylogi/TyloInfer/releases/latest/download/optimization-packages.json)
+from the latest release. Include this catalog in each new latest release so package
+discovery remains available.

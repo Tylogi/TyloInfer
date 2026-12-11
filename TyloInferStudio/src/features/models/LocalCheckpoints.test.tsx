@@ -95,6 +95,12 @@ it('uses the instance list for unload, reload and deletion while the summary is 
   await userEvent.click(screen.getByRole('button', { name: 'Unload' }));
   expect(catalog.unloadInstance).toHaveBeenCalledExactlyOnceWith('instance');
 
+  catalog.instances[0].state = 'busy';
+  view.rerender(<LocalCheckpoints catalog={catalog} />);
+  expect(screen.getByRole('button', { name: 'Unload' })).toBeEnabled();
+  await userEvent.click(screen.getByRole('button', { name: 'Unload' }));
+  expect(catalog.unloadInstance).toHaveBeenCalledTimes(2);
+
   catalog.instances = [];
   view.rerender(<LocalCheckpoints catalog={catalog} />);
   const load = screen.getByRole('button', { name: 'Load' });

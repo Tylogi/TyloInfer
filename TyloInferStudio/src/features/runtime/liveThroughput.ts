@@ -5,6 +5,12 @@ const rate = (value?: number | null) => value != null && Number.isFinite(value) 
 export function liveThroughput(data?: ServingStatistics | null, model?: string) {
   const activity = data?.activity.filter(item => !model || item.model === model) ?? [];
   const requests = activity.filter(item => item.active_requests > 0).flatMap(item => item.requests);
+  const identify = (item: typeof activity[number], request: typeof requests[number]) => ({
+    ...request, key: JSON.stringify([item.instance_id, request.id]),
+  });
+  const streams = activity.filter(item => item.active_requests > 0).flatMap(item =>
+    item.requests.filter(request => request.phase === 'generating').map(request => identify(item, request)));
+  const finished = activity.flatMap(item => item.last_request ? [identify(item, item.last_request)] : []);
   const generating = requests.filter(item => item.phase === 'generating');
   const prefilling = requests.filter(item => item.phase === 'prefilling');
   const last = activity.map(item => item.last_request).filter(item => item != null)
@@ -19,7 +25,7 @@ export function liveThroughput(data?: ServingStatistics | null, model?: string) 
   const prefill = prefilling.length ? prefilling.reduce((sum, item) => sum + (rate(item.prefill_tps) ?? 0), 0)
     : generating.length ? generating.reduce((sum, item) => sum + (rate(item.prefill_tps) ?? 0), 0)
     : rate(last?.prefill_tps ?? data?.totals.prefill_tps);
-  return { live, stale, current, average, peak, prefill, generating: generating.length,
+  return { live, stale, current, average, peak, prefill, streams, finished, generating: generating.length,
     prefilling: prefilling.length, last,
     tokens: live ? generating.reduce((sum, item) => sum + item.generated_tokens, 0) : last?.generated_tokens,
     processed: prefilling.reduce((sum, item) => sum + item.processed_tokens + (item.cached_tokens ?? 0), 0),
