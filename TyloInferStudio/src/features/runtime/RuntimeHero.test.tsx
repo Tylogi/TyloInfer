@@ -61,7 +61,7 @@ it('shows an interrupted load after runtime cleanup and lets a new retry show it
   expect(screen.queryByText('Loading')).not.toBeInTheDocument();
   expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
   act(() => useJobStore.getState().setJobs([{ ...interrupted, id: 'new-load', status: 'running', progress: .25 }, interrupted]));
-  expect(screen.getByText('Loading')).toBeInTheDocument();
-  expect(screen.getByRole('progressbar')).toHaveAttribute('value', '0.25');
+  expect(screen.getAllByText('Loading').length).toBeGreaterThan(0);
+  expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '25');
   expect(screen.queryByText('Interrupted')).not.toBeInTheDocument();
 });

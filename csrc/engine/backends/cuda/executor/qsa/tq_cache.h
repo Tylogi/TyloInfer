@@ -24,8 +24,9 @@ public:
                const ::tyloi::TensorOptions& options,bool ssd_cache=false,
                std::optional<int> ram_bits={},std::string directory={},bool fixed_precision=false);
     ~QsaTqCache();
+    void preallocate_context();
     int64_t position() const;
-    void reset();
+    void reset(bool retain_graph_storage = false);
     void truncate(int64_t keep);
     void wait();
     // Retire completed GPU append owners without joining background codecs.
@@ -77,12 +78,16 @@ public:
     void append_graph_tensors(int64_t tokens,std::vector<const Tensor*>& tensors) const;
     bool pending_graph_enabled() const;
     bool graph_publication_pending()const;
+    // Completed blocks publish GPU-produced archive bytes to host metadata.
+    bool graph_history_requires_completion() const;
     void prepare_decode(bool allow_pending_graph=false);
     void prepare_decode_tokens(int64_t tokens,bool allow_pending_graph=false,int host_mode=0,const Tensor& history={});
     // Layers of one request may share the prepared block position descriptor.
     void prepare_decode_tokens_shared(int64_t tokens, bool allow_pending_graph, int host_mode,
         const Tensor& history, const QsaTqCache* prepared_positions);
     bool graph_task_supported()const;
+    // Side streams cannot suspend a partially submitted branch for host work.
+    bool graph_branch_safe(bool mapped_indexer) const;
     bool advance_graph(int64_t tokens,int64_t attention_rows=-1);
     Tensor forward_pending_graph(const Tensor& query,const Tensor& key,const Tensor& value,const Tensor& iq,
         const Tensor& raw_index,const Tensor& cache_positions,const Tensor& gate,Tensor output,
@@ -101,7 +106,7 @@ public:
     std::size_t prefill_host_bytes(std::int64_t end, std::int64_t rows) const;
     std::vector<Tensor> resident_tensors()const;
     bool supports_session()const;
-    std::size_t fresh_session_growth() const;
+    std::size_t fresh_session_growth(std::int64_t count=0) const;
     std::size_t session_bytes(std::int64_t count) const;
     void validate_session(const tyloi::state::qsa::Session& state, std::int64_t count) const;
     std::shared_ptr<tyloi::state::qsa::Session> capture_session(std::int64_t tokens);

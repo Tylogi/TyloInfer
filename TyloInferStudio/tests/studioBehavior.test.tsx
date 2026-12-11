@@ -12,6 +12,11 @@ import { modelsApi } from '../src/shared/api/resources/models';
 import { jobsApi } from '../src/shared/api/resources/jobs';
 import { PanelDeck, PANEL_COLLAPSED_KEY } from '../src/app/PanelDeck';
 
+vi.mock('../src/features/models/recommendedModels', async (original) => ({
+  ...await original<typeof import('../src/features/models/recommendedModels')>(),
+  recommendedCatalog: (models: unknown[]) => models,
+}));
+
 const { addJob } = vi.hoisted(() => ({ addJob: vi.fn() }));
 vi.mock('../src/app/RuntimeProvider', () => ({ useRuntime: () => ({ addJob }) }));
 vi.mock('../src/shared/api/resources/jobs', async (importOriginal) => {
@@ -93,7 +98,7 @@ describe('test_model_hub_accepts_repository_links_and_downloads_into_the_model_c
       payload: {}, progress: 0, cancel_requested: false, created_at: '', updated_at: '',
     };
     vi.spyOn(modelsApi, 'officialHubModels').mockResolvedValue({
-      system: { platform: 'test', machine: 'test', backend: 'unknown' },
+      system: { platform: 'test', machine: 'test', backend: 'unknown', physical_memory_bytes: 100 },
       data: [],
     });
     const inspect = vi.spyOn(modelsApi, 'resolveHubModel').mockResolvedValue(info);
@@ -144,7 +149,7 @@ describe('test_model_hub_removes_memory_pressure_grades（行为）', () => {
       available: true,
     };
     vi.spyOn(modelsApi, 'officialHubModels').mockResolvedValue({
-      system: { platform: 'test', machine: 'test', backend: 'unknown' },
+      system: { platform: 'test', machine: 'test', backend: 'unknown', physical_memory_bytes: 100 },
       data: grades.map(([recommendation, status], index) => ({
         id: `model-${index}`,
         name: `Model ${index}`,
@@ -202,7 +207,7 @@ describe('test_model_hub_removes_memory_pressure_grades（行为）', () => {
     expect(view.container.querySelector('.memory-pressure-guide')).toBeNull();
     expect(screen.queryByText('3-star recommendation')).not.toBeInTheDocument();
     expect(screen.queryByText('2-star recommendation')).not.toBeInTheDocument();
-    const tierPressure = screen.getByRole('progressbar', { name: 'Estimated share of runtime budget: 75.0%' });
+    const tierPressure = screen.getByRole('progressbar', { name: 'Estimated share of hardware capacity: 75.0%' });
     expect(tierPressure).toHaveAttribute('aria-valuetext', '75.0%');
     expect(tierPressure.querySelector('span')).toHaveStyle({ width: '75%' });
     expect(screen.getByText('75.0%')).toBeInTheDocument();

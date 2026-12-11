@@ -38,17 +38,30 @@ export function ModelLoadPolicy({ catalog }: { catalog: ReturnType<typeof useMod
             checked={catalog.loadContext.jev_weights === 'vram'}
             onCheckedChange={checked => catalog.setLoadContext({ ...catalog.loadContext, jev_weights: checked ? 'vram' : 'stream' })} />}
         />}
-        {artifact?.manual_kv_settings && <SettingRow
-          title={tr('批处理并发数', 'Batch concurrency')}
-          detail={tr('当前版本在加载时设置同时生成的请求上限，多余请求排队。留空或填 0 时每次处理一个请求；修改上限需重新加载。', 'Sets the concurrent generation limit at load time; additional requests wait in the queue. Empty or 0 processes one request at a time. Changing the limit requires reloading.')}
-          trailing={<input type="number" aria-label={tr('批处理并发数', 'Batch concurrency')}
-            min={0} max={2147483647} step={1} value={catalog.loadContext.continuous_batching ?? ''} placeholder={tr('默认 · 单请求', 'Default · Single request')}
+        {artifact?.manual_kv_settings && !artifact.structured_decisions && <SettingRow
+          title={tr('并发上限', 'Concurrent request limit')}
+          detail={tr('自动合并同时到达的请求，默认最多 4 路，多余请求排队。', 'Requests batch automatically, with up to 4 active requests by default. Additional requests wait.')}
+          trailing={<input type="number" aria-label={tr('并发上限', 'Concurrent request limit')}
+            min={1} max={32} step={1} value={catalog.loadContext.continuous_batching ?? ''} placeholder={tr('默认 4', 'Default 4')}
             onChange={event => {
               const received = event.currentTarget.value;
               const count = Number(received);
-              if (received === '' || Number.isInteger(count) && count >= 0 && count <= 2147483647)
+              if (received === '' || Number.isInteger(count) && count >= 1 && count <= 32)
                 catalog.setLoadContext({ ...catalog.loadContext, continuous_batching: received === '' ? undefined : count });
             }} />}
+        />}
+        {artifact?.manual_kv_settings && !artifact.structured_decisions && <SettingRow
+          title={tr('KV 分配模式', 'KV allocation')}
+          detail={catalog.loadContext.kv_allocation === 'safe'
+            ? tr('加载时为并发上限预留 KV 空间。稀疏注意力使用 RAM 和显存缓存，其它模型使用显存。', 'Reserve KV capacity for the request limit at load. Sparse attention uses RAM and a VRAM cache; other models use VRAM.')
+            : tr('KV 随实际上下文按需增长。', 'KV grows with the actual context.')}
+          trailing={<select aria-label={tr('KV 分配模式', 'KV allocation')}
+            value={catalog.loadContext.kv_allocation ?? 'streaming'}
+            onChange={event => catalog.setLoadContext({ ...catalog.loadContext,
+              kv_allocation: event.target.value as 'safe' | 'streaming' })}>
+            <option value="streaming">{tr('流式模式', 'Streaming')}</option>
+            <option value="safe">{tr('安全模式', 'Safe')}</option>
+          </select>}
         />}
         <SettingRow
           title={tr('固定到内存', 'Pin in memory')}

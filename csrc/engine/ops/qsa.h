@@ -162,6 +162,8 @@ public:
         bool staging_rebind_required() const;
         /** Pending append identity for the admitted window, or zero for dense caches. */
         int pending_kind() const;
+        /** Whether history-only advance reads a GPU-produced completed block on the host. */
+        bool history_requires_completion() const;
         /** Inspect a pending append and borrow its storage until the cache is changed. */
         std::pair<int, std::vector<const DenseTensor*>> pending(std::int64_t tokens, std::int64_t offset = 0) const;
         /** Report per-device backing required by this plan without allocating it. */
@@ -254,7 +256,7 @@ public:
     /** Return graph cache to its ordinary sequence representation. */
     void leave_graph(State&) const;
     /** Reset the request cache and graph views. */
-    void reset(State&) const;
+    void reset(State&, bool retain_graph_storage = false) const;
     /** Prepare graph cache storage and pooled positions. */
     void prepare_graph(State&, const Tensor& positions, std::int64_t capacity,
         std::int64_t pending_tokens = 0, int host_mode = 0) const;

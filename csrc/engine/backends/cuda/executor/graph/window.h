@@ -54,12 +54,25 @@ private:
 class DecodeStream {
 public:
     DecodeStream();
+    explicit DecodeStream(StreamHandle stream);
     ~DecodeStream();
     void require_current() const;
     std::unique_ptr<tyloi::Executor::Scope> enter();
     void publish_to(const StreamHandle& consumer);
 private:
     friend class DecodeWindow;
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+// Publish every submitted stream before its outputs or request state are released.
+class DecodeStreamGroup {
+public:
+    explicit DecodeStreamGroup(const StreamHandle& consumer);
+    ~DecodeStreamGroup();
+    std::unique_ptr<tyloi::Executor::Scope> enter(DecodeStream& stream);
+    void join();
+private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

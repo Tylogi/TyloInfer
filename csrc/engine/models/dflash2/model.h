@@ -5,6 +5,8 @@
 #include <array>
 #include <filesystem>
 
+namespace tyloi::cuda { class DecodeStream; }
+
 namespace tyloi::models::dflash2 {
 
 struct Config {
@@ -30,6 +32,7 @@ struct DraftGraph;
 
 struct State final : MtpState {
     explicit State(const Draft& model);
+    ~State() override;
     std::int64_t position() const noexcept override { return pos; }
     std::vector<Tensor> storage() const override;
     std::unique_ptr<Restore> prepare_restore(const MtpSessionState&) override;
@@ -39,6 +42,7 @@ struct State final : MtpState {
     std::vector<DenseTensor> keys, values;
     DenseTensor compact, selector;
     DenseTensor successor_rows;
+    std::unique_ptr<cuda::DecodeStream> stream;
     std::array<std::shared_ptr<DraftGraph>, 2> graphs;
     std::int64_t pos = 0;
     int row = 0;
@@ -71,7 +75,10 @@ public:
         const MtpState&, std::int64_t, const Tensor&) const override;
     void seed_target_context(MtpState&, const Tensor&, std::int64_t) const override;
     void append_target_context(MtpState&, const Tensor&, std::int64_t) const override;
+    bool batches_target_context() const noexcept override { return true; }
+    void append_target_context_batch(std::span<const MtpContextRow>) const override;
     StepSequence<Tensor> draft_block(MtpState&, const Tensor&, int, bool graph, const Tensor& context) const override;
+    StepSequence<std::vector<Tensor>> draft_blocks(std::span<const MtpBlockRow>, bool graph) const override;
     Tensor draft_next(MtpState&, const Tensor&, const Tensor&) const override;
     StepSequence<MtpDraft> greedy_draft(const CausalModel&, MtpRow, int, const ForwardOptions&) const override;
 
@@ -86,6 +93,7 @@ public:
     std::vector<Layer> layers;
 
 private:
+    StepSequence<Tensor> draft_hidden(MtpState&, const Tensor&, int, bool graph, const Tensor& context) const;
     MtpSessionState capture_snapshot(const MtpState&, std::int64_t, const Tensor&, Device) const;
 };
 

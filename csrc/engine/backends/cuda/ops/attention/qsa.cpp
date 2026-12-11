@@ -16,6 +16,7 @@
 #include "engine/state/kv/qsa/session.h"
 #include "engine/models/session/state.h"
 #include "engine/backends/cuda/native/env.h"
+#include "engine/backends/cuda/native/branches.h"
 #include "engine/backends/cuda/native/resident_allocations.h"
 #include "engine/backends/cuda/ops/qwen4_exp.h"
 #include "engine/backends/cuda/ops/norm/launch.h"
@@ -73,6 +74,7 @@ class QsaCore {
                     c.index_heads,c.index_width,c.budget,model.w_->query_norm.options().device(c.device),
                     manager && manager->ssd_enabled(),bits,manager ? manager->policy().qsa_directory : std::string{},
                     manager && manager->policy().qsa_fixed_precision);
+                if(manager && manager->policy().preallocate_context)adaptive->preallocate_context();
                 if(index_reservation)index_reservation->cache=adaptive;
                 return;
             }
@@ -300,7 +302,7 @@ class QsaCore {
     }
     /** Estimate fresh unmanaged sequence backing; managed allocation has its own admission. */
     std::size_t fresh_session_growth(const State& current, int64_t count) const {
-        if (current.adaptive) return current.adaptive->fresh_session_growth();
+        if (current.adaptive) return current.adaptive->fresh_session_growth(count);
         if (current.memory && !current.offload) {
             if (!managed_memory(current))
                 throw std::runtime_error("Qwen4 managed session storage is not ready");
@@ -424,8 +426,8 @@ class QsaCore {
         request.values.replace_storage((request.graph_values.defined()?request.graph_values.dense():DenseTensor{}).narrow(2,0,n).permute({0,2,1,3}).contiguous().reshape({1,n,c_.kv_heads*value_width()}));
         request.graph_keys={};request.graph_values={};request.graph_pooled={};request.graph_index={};
     }
-    void reset(State& request) {
-        if (request.adaptive) { request.adaptive->reset(); return; }
+    void reset(State& request, bool retain_graph_storage = false) {
+        if (request.adaptive) { request.adaptive->reset(retain_graph_storage); return; }
         if (request.offload) {
             if(request.offloaded_kv)request.offloaded_kv->reset();
             if(request.offloaded_index)request.offloaded_index->reset();
@@ -716,13 +718,52 @@ class QsaCore {
         const auto slice=[&](const DenseTensor& value,std::size_t index,std::int64_t axis=1) {
             return value.defined() ? layout.row(value,index,axis) : DenseTensor{};
         };
-        std::vector<DenseTensor> outputs;
-        outputs.reserve(rows.size());
-        for (std::size_t i=0;i<rows.size();++i) {
+        std::vector<DenseTensor> outputs(rows.size());
+        const auto attend=[&](std::size_t i) {
             Projection projected{slice(all.gate,i),slice(all.query,i,2),slice(all.key,i),
                 slice(all.value,i),slice(all.iq,i),slice(all.raw,i),false};
-            outputs.push_back(forward_graph(*rows[i].state,layout.row(hidden,i),rows[i].positions,
-                rows[i].cache_positions,{},false,false,false,&projected));
+            return forward_graph(*rows[i].state,layout.row(hidden,i),rows[i].positions,
+                rows[i].cache_positions,{},false,false,false,&projected);
+        };
+        std::optional<SideBranch::Scope> fork;
+        auto& executor=::tyloi::cuda::Executor::current();
+        if(auto* window=DecodeWindow::recording();window && rows.size()>1 &&
+                window->allows_managed_branches(executor.options().projection.parallel) &&
+                std::ranges::all_of(rows,[&](const GraphRow& row) {
+                    const auto& state=*row.state;
+                    return state.adaptive ? state.adaptive->graph_branch_safe(window->allows_mapped_qsa_indexer()) :
+                        !state.offload && !(state.memory && state.memory->offload);
+                })) {
+            auto& branch=executor.branches().side(hidden.get_device());
+            const auto parent=current_stream(hidden.get_device());
+            if(parent.stream()!=branch.stream().stream()) {
+                auto pool=branch.pool();
+                window->prepare_branch_stream(branch.stream(),pool);
+                branch.retain_pool(pool);
+                fork.emplace(branch,parent);
+                fork->submit([&](const StreamHandle& stream)->DenseTensor {
+                    const auto address=reinterpret_cast<std::uintptr_t>(stream.stream());
+                    for(const auto* tensor:std::array<const DenseTensor*,7>{&hidden,&all.gate,&all.query,&all.key,&all.value,&all.iq,&all.raw})
+                        if(tensor->defined())tensor->record_stream(address,stream.lifetime());
+                    for(std::size_t i=1;i<rows.size();i+=2) {
+                        rows[i].positions.record_stream(address,stream.lifetime());
+                        rows[i].cache_positions.record_stream(address,stream.lifetime());
+                        outputs[i]=attend(i);
+                    }
+                    return {};
+                });
+            }
+        }
+        for(std::size_t i=0;i<rows.size();i+=fork?2:1)outputs[i]=attend(i);
+        if(fork)for(std::size_t i=1;i<outputs.size();i+=2)fork->join(outputs[i]);
+        if(fork && env_flag("TYLOINFER_TRACE_KERNEL_DISPATCH",false)) {
+            static thread_local bool reported=false;
+            cudaStreamCaptureStatus status{};
+            if(!reported && cudaStreamIsCapturing(current_stream(hidden.get_device()).stream(),&status)==cudaSuccess &&
+                    status==cudaStreamCaptureStatusActive) {
+                std::fprintf(stderr,"native_qsa_request_branches captured=1 requests=%zu\n",rows.size());
+                reported=true;
+            }
         }
         return outputs.size()==1 ? outputs.front() : ::tyloi::cuda::cat(outputs,layout.axis());
     }
@@ -1525,10 +1566,10 @@ void Qsa::leave_graph(State& state) const {
     if (impl_->device.is_cuda()) guard.emplace(impl_->device);
     impl_->core.leave_graph(state.impl_->cache);
 }
-void Qsa::reset(State& state) const {
+void Qsa::reset(State& state, bool retain_graph_storage) const {
     std::optional<MfqCudaGuard> guard;
     if (impl_->device.is_cuda()) guard.emplace(impl_->device);
-    impl_->core.reset(state.impl_->cache);
+    impl_->core.reset(state.impl_->cache, retain_graph_storage);
     state.impl_->failed_trace.clear();
     state.impl_->failed_output = {};
 }
@@ -1873,6 +1914,15 @@ bool Qsa::Graph::refresh(std::span<const std::int64_t> positions) {
 int Qsa::Graph::pending_kind() const {
     if (!impl_->admitted) throw std::logic_error("QSA graph is not admitted");
     return impl_->rows.size() == 1 ? impl_->rows.front().pending_kind : 0;
+}
+bool Qsa::Graph::history_requires_completion() const {
+    if (!impl_->materialized) throw std::logic_error("QSA graph is not materialized");
+    for (const auto& request : impl_->requests)
+        for (const auto& layer : request.layers) {
+            const auto& cache = layer.second->impl_->cache.adaptive;
+            if (cache && cache->graph_history_requires_completion()) return true;
+        }
+    return false;
 }
 std::vector<std::pair<Device, std::size_t>> Qsa::Graph::Impl::growth(const Staging& arena,
         std::vector<std::pair<Device, std::size_t>>* pinned_growth) const {

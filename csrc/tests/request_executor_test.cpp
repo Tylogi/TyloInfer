@@ -1,4 +1,5 @@
 #include "engine/config.h"
+#include "engine/load.h"
 #include "engine/generation/step.h"
 #include "engine/requests/policy.h"
 #include "engine/scheduler/request.h"
@@ -232,11 +233,27 @@ static void check_runtime_config() {
     Environment directory("TYLOINFER_RUNTIME_PREFIX_CACHE_DIR", "cache-example");
     Environment budget("TYLOINFER_CONTINUOUS_BATCH_PREFILL_TOKEN_BUDGET", "7");
     auto config = resolve_config(16);
+    assert(config.continuous_batch.max_sequences == default_concurrent_requests);
+    EngineOptions options;
+    options.device = tyloi::Device(tyloi::kCUDA);
+    assert(resolve_config(options).continuous_batch.max_sequences == default_concurrent_requests);
+    options.continuous_batching = 1;
+    assert(resolve_config(options).continuous_batch.max_sequences == 1);
+    options.continuous_batching = 0;
+    assert(resolve_config(options).continuous_batch.max_sequences == 0);
+    options.continuous_batching = -2;
+    rejects([&] { resolve_config(options); });
+    options.continuous_batching = -1;
+    options.device = tyloi::Device(tyloi::kCPU);
+    assert(resolve_config(options).continuous_batch.max_sequences == 0);
     assert(config.generation.prefill_chunk_size == 16);
     assert(config.session_cache.snapshots.max_sessions == 3);
     assert(config.prefix_cache.block_tokens == 512 && config.prefix_cache.directory == "cache-example");
     auto batch = resolve_batch_config(2, 16);
     assert(batch.max_sequences == 2 && batch.prefill_token_budget == 7);
+    assert(resolve_batch_config(0, 16).max_sequences == 0);
+    assert(resolve_batch_config(32, 16).max_sequences == 32);
+    rejects([] { resolve_batch_config(33, 16); });
     assert(resolve_config(0).prefill_chunk_auto);
     rejects([] { resolve_config(-1); });
     rejects([] { resolve_batch_config(-1, 16); });

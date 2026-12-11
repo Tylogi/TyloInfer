@@ -13,9 +13,11 @@ bool available() noexcept;
 bool avx512_available() noexcept;
 bool input_supported(int type) noexcept;
 bool down_supported(int type) noexcept;
-std::size_t input_bytes(int columns);
+// Equal activation kinds may share the same prepared input across projections.
+int activation_kind(int type) noexcept;
+std::size_t input_bytes(int columns,int type=17);
 std::size_t hidden_bytes(int columns,int type);
-void quantize_input(const float* input,void* packed,int columns);
+void quantize_input(const float* input,void* packed,int columns,int type=17);
 void quantize_hidden(const float* input,void* packed,int columns,int type);
 struct ProjectionDispatch {
     bool avx512=false,trace=false,vnni=false;

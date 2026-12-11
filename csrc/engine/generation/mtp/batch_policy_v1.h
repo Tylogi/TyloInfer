@@ -164,7 +164,19 @@ public:
             } else {
                 for (int candidate = 1; candidate <= maximum_; ++candidate) {
                     if (costs_[candidate].size() >= 3) continue;
+                    // One stable sample is enough when even full acceptance
+                    // cannot match ordinary execution. Wider alternatives can
+                    // still earn their own probe; stale costs remain eligible
+                    // for the periodic refresh below.
+                    if (!costs_[candidate].empty() && score(candidate, true) <= score(0)) continue;
                     if (!can_probe(candidate, depth)) break;
+                    // Draft execution warms the target cache after the first
+                    // ordinary samples. Recheck that baseline before paying
+                    // to install an unmeasured wider verification program.
+                    if (candidate > first_depth_ && costs_[candidate].empty() && !previous_standard_ms_) {
+                        refresh_standard();
+                        return;
+                    }
                     if (costs_[candidate].empty()) last_probe_ms_ = elapsed_ms_;
                     current_ = candidate;
                     return;
@@ -238,7 +250,12 @@ public:
     std::uint64_t cooldown() const noexcept { return cooldown_; }
     std::uint64_t parks() const noexcept { return parks_; }
     bool can_release_verification_workspace() const noexcept {
-        return !verification_release_checked_ && (remaining_ || recheck_without_workspace_);
+        if (verification_release_checked_) return false;
+        if (recheck_without_workspace_) return true;
+        // A temporary ordinary interval will retry the installed verification
+        // program. Keep its allocations until that retry, unless the response
+        // ends before the cooldown. Unknown horizons retain the prior policy.
+        return remaining_ && (!horizon_ || remaining_ >= std::uint64_t(*horizon_));
     }
     void verification_workspace_checked(bool released) noexcept {
         verification_release_checked_ = true;

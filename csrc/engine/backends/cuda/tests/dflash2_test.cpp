@@ -1345,6 +1345,112 @@ decltype(auto) rings(auto& snapshot) {
     return std::get<std::vector<KvSnapshot>>(snapshot.payload);
 }
 
+void batch_draft_reference(const std::filesystem::path& directory, const std::filesystem::path& real_head = {}) {
+    int hidden = 64, vocabulary = 1024, target_layers = 1, features = 64;
+    if (real_head.empty()) fixture(directory, 3, true);
+    else {
+        std::ifstream input(directory / "config.json");
+        nlohmann::json config;
+        require(bool(input >> config), "Batch draft config is missing");
+        hidden = config.at("hidden_size"); vocabulary = config.at("vocab_size");
+        const auto taps = config.at("dflash_config").at("target_layer_ids").get<std::vector<int>>();
+        require(!taps.empty(), "Batch draft target taps are missing");
+        target_layers = taps.back() + 1; features = hidden * int(taps.size());
+    }
+    DraftExecution execution;
+    DraftTarget target;
+    target.table = ::tyloi::cuda::zeros({vocabulary,hidden}, ::tyloi::TensorOptions().device(execution.device).dtype(::tyloi::kFloat16));
+    target.table.dense().narrow(0,0,32).copy_(pattern({32,hidden}, .3f).to(execution.device).to(::tyloi::kFloat16));
+    if (real_head.empty()) target.head = pattern({vocabulary,hidden}, .7f).to(execution.device);
+    else {
+        tyloi::models::GgufSource source(real_head);
+        auto head = tyloi::weights::load_gguf(source, "model.output.weight", execution.device);
+        require(head.out == vocabulary && head.neuron_len == hidden, "Batch draft output head geometry differs");
+        target.head = Tensor{std::make_shared<tyloi::GgmlQuantizedTensor>(std::move(head))};
+    }
+    GraphMode mode("1");
+    auto model = draft_model::load(target, directory, execution.device, hidden, vocabulary, target_layers);
+    const auto compare = [](const DenseTensor& actual, const DenseTensor& expected) {
+        const auto a = actual.cpu().contiguous(), b = expected.cpu().contiguous();
+        require(a.sizes() == b.sizes(), "Batched draft readout changed shape");
+        for (std::int64_t i = 0; i < a.numel(); ++i) {
+            const float x = a.data_ptr<float>()[i], y = b.data_ptr<float>()[i];
+            require(x == y || (std::isfinite(x) && std::isfinite(y) &&
+                std::abs(x-y) <= 2e-4f * (1.f + std::abs(y))), "Batched draft readout differs from serial requests");
+        }
+    };
+    for (const int count : {2, 4}) {
+        std::vector<std::unique_ptr<tyloi::models::MtpState>> serial, batched;
+        std::vector<Tensor> anchors;
+        for (int row = 0; row < count; ++row) {
+            serial.push_back(model->make_state());batched.push_back(model->make_state());
+            model->reset(*serial.back(), 1);model->reset(*batched.back(), 1);
+            auto history = pattern({1,33+row,features}, .1f + .07f*row).to(execution.device);
+            model->seed_target_context(*serial.back(), history, 33+row);
+            model->seed_target_context(*batched.back(), history, 33+row);
+            anchors.emplace_back(::tyloi::cuda::full({1,1}, 3+row, history.options().dtype(::tyloi::kInt64)));
+        }
+        for (int round = 0; round < 4; ++round) {
+            if (round == 2) for (int row = 0; row < count; ++row) {
+                model->reset(*serial[row], 1); model->reset(*batched[row], 1);
+                auto history = pattern({1,37+row,features}, .19f + .08f*row).to(execution.device);
+                model->seed_target_context(*serial[row], history, 37+row);
+                model->seed_target_context(*batched[row], history, 37+row);
+            }
+            if (round % 2) {
+                std::vector<tyloi::models::MtpContextRow> context;
+                for (int row = 0; row < count; ++row) {
+                    auto added = pattern({1,row+1,features}, .05f+.09f*row).to(execution.device);
+                    model->append_target_context(*serial[row], added, serial[row]->position());
+                    context.push_back({batched[row].get(), added, batched[row]->position()});
+                }
+                model->append_target_context_batch(context);
+            }
+            std::vector<tyloi::models::MtpBlockRow> rows;
+            std::vector<DenseTensor> expected, selected;
+            int captures = 0;std::size_t workspace = 0;
+            TYLOINFER_NATIVE_CUDA_CHECK(cudaDeviceSynchronize());
+            const auto serial_started = std::chrono::steady_clock::now();
+            for (int row = 0; row < count; ++row) {
+                const int depth = round ? 7 : 1+2*row;
+                expected.push_back(execution.run(model->draft_block(*serial[row], anchors[row], depth, true, {}), captures, workspace).dense());
+                selected.push_back(model->draft_next(*serial[row], expected.back().narrow(1,0,1), anchors[row]).dense());
+                rows.push_back({batched[row].get(), anchors[row], depth, {}});
+            }
+            TYLOINFER_NATIVE_CUDA_CHECK(cudaDeviceSynchronize());
+            const auto batch_started = std::chrono::steady_clock::now();
+            const auto actual = execution.run(model->draft_blocks(rows, true), captures, workspace);
+            TYLOINFER_NATIVE_CUDA_CHECK(cudaDeviceSynchronize());
+            const auto batch_finished = std::chrono::steady_clock::now();
+            if (!real_head.empty()) std::cout << "batch_draft rows=" << count << " round=" << round
+                << " serial_ms=" << std::chrono::duration<double,std::milli>(batch_started-serial_started).count()
+                << " batch_ms=" << std::chrono::duration<double,std::milli>(batch_finished-batch_started).count() << '\n';
+            if (round == 1) {
+                auto invalid = rows;
+                invalid.back().ids = ops::cast(invalid.back().ids, ::tyloi::kFloat32);
+                bool rejected = false;
+                try { execution.run(model->draft_blocks(invalid, true), captures, workspace); }
+                catch (const std::invalid_argument&) { rejected = true; }
+                require(rejected, "Batched draft accepted an invalid anchor after stream submission");
+                const auto recovered = execution.run(model->draft_blocks(rows, true), captures, workspace);
+                for (std::size_t row = 0; row < recovered.size(); ++row)
+                    compare(recovered[row].dense(), expected[row]);
+            }
+            require(actual.size() == rows.size(), "Batched draft omitted a request");
+            if (round) require(captures == 0, "Batched readout rebuilt stable draft graphs");
+            for (int row = 0; row < count; ++row) {
+                compare(actual[row].dense(), expected[row]);
+                compare(model->draft_next(*batched[row], ops::slice(actual[row],1,0,1), anchors[row]).dense(), selected[row]);
+                require(batched[row]->position() == serial[row]->position(), "Batched draft changed committed history");
+                for (int next = 1; next < rows[row].depth; ++next)
+                    compare(model->draft_next(*batched[row], ops::slice(actual[row],1,next,next+1), anchors[row]).dense(),
+                        model->draft_next(*serial[row], expected[row].narrow(1,next,1), anchors[row]).dense());
+            }
+        }
+    }
+    std::cout << "DFlash2 B2/B4 ragged/full drafts, selectors and reused Graph parity PASS\n";
+}
+
 void context_overlap_reference(const std::filesystem::path& directory) {
     fixture(directory,3,true);
     DraftExecution execution;
@@ -1763,6 +1869,8 @@ int main(int argc, char** argv) {
         if(argc==4 && std::string(argv[1])=="--greedy-packet-bench"){benchmark_greedy_packet(std::stoi(argv[2]),std::stoi(argv[3]));return 0;}
         if(argc==2 && std::string(argv[1])=="--greedy-selector-check"){check_greedy_selector_walk();return 0;}
         if(argc==2 && std::string(argv[1])=="--greedy-probability-check"){check_greedy_probability();check_combined_sampling_packet();check_greedy_packet_export();return 0;}
+        if(argc==3 && std::string(argv[1])=="--batch-draft-check"){batch_draft_reference(argv[2]);return 0;}
+        if(argc==4 && std::string(argv[1])=="--batch-model-check"){batch_draft_reference(argv[2],argv[3]);return 0;}
         if(argc==3 && std::string(argv[1])=="--context-overlap-check"){context_overlap_reference(argv[2]);return 0;}
         if(argc==2 && std::string(argv[1])=="--bf16-kv-check"){check_bf16_context();check_tiled_attention();return 0;}
         if(argc==2 && std::string(argv[1])=="--mapped-codebook-check"){check_mapped_selector();return 0;}

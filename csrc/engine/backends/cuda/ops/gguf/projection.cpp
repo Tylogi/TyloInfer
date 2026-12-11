@@ -1090,23 +1090,33 @@ DenseTensor project_gated(const GgmlQuantizedTensor& weight, const DenseTensor& 
 
 
 DenseTensor project_swiglu(const GgmlQuantizedTensor& weight, const DenseTensor& gate_up) {
-    if (original_input(weight) || !weight.packed.defined() || !gate_up.defined() || !gate_up.is_cuda() ||
-            weight.packed.device() != gate_up.device() || gate_up.dim() != 2 ||
-            gate_up.scalar_type() != kFloat16 || weight.neuron_len <= 0 ||
-            weight.neuron_len > INT_MAX || weight.neuron_len % 32 ||
-            gate_up.size(1) != 2 * weight.neuron_len) return {};
-    const auto rows = gate_up.size(0), width = weight.neuron_len;
+    if (!gate_up.defined() || gate_up.dim() != 2 || weight.neuron_len <= 0 ||
+            weight.neuron_len > INT_MAX || gate_up.size(1) != 2 * weight.neuron_len) return {};
+    return project_swiglu(weight, gate_up.narrow(1, 0, weight.neuron_len),
+        gate_up.narrow(1, weight.neuron_len, weight.neuron_len));
+}
+
+DenseTensor project_swiglu(const GgmlQuantizedTensor& weight, const DenseTensor& gate, const DenseTensor& up) {
+    if (original_input(weight) || !weight.packed.defined() || !gate.defined() || !up.defined() ||
+            !gate.is_cuda() || weight.packed.device() != gate.device() || up.device() != gate.device() ||
+            gate.dim() != 2 || up.sizes() != gate.sizes() || gate.scalar_type() != kFloat16 ||
+            up.scalar_type() != kFloat16 || weight.neuron_len <= 0 || weight.neuron_len > INT_MAX ||
+            weight.neuron_len % 32 || gate.size(1) != weight.neuron_len) return {};
+    const auto rows = gate.size(0), width = weight.neuron_len;
     if (rows < 1 || rows > 32) return {};
-    const cuda::DeviceGuard guard(gate_up.get_device());
-    const auto stream = cuda::current_stream(gate_up.get_device());
-    const auto input = gate_up.contiguous();
+    const cuda::DeviceGuard guard(gate.get_device());
+    const auto stream = cuda::current_stream(gate.get_device());
+    const auto g = gate.stride(1) == 1 && gate.stride(0) >= width ? gate : gate.contiguous();
+    const auto u = up.stride(1) == 1 && up.stride(0) >= width ? up : up.contiguous();
     const auto interleaved = position_major_q8(weight, rows);
     const auto bytes = interleaved ? interleaved_activation_bytes(rows, width) : rows * q8_row_bytes(width);
-    auto activation = cuda::empty({static_cast<std::int64_t>(bytes)}, input.options().dtype(kUInt8));
-    mfq_cuda_record_stream(input, stream);
+    auto activation = cuda::empty({static_cast<std::int64_t>(bytes)}, gate.options().dtype(kUInt8));
+    mfq_cuda_record_stream(g, stream);
+    mfq_cuda_record_stream(u, stream);
     mfq_cuda_record_stream(activation, stream);
-    gate_up_swiglu_q8_f16(input.data_ptr(), rows, width, activation.data_ptr(), interleaved, stream.stream());
-    return project_q8(weight, activation, rows, input.scalar_type(), interleaved);
+    gate_up_swiglu_q8_f16(g.data_ptr(), u.data_ptr(), g.stride(0), u.stride(0), rows, width,
+        activation.data_ptr(), interleaved, stream.stream());
+    return project_q8(weight, activation, rows, gate.scalar_type(), interleaved);
 }
 
 ::tyloi::DenseTensor project_q8(const GgmlQuantizedTensor& w, const ::tyloi::DenseTensor& activation,std::int64_t tokens,::tyloi::ScalarType dtype,bool position_major) {

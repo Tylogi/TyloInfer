@@ -184,6 +184,9 @@ void gate_up_swiglu_f16(const void* gate_up,std::int64_t tokens,std::int64_t wid
 // hidden tensor between them. Width must contain complete Q8 blocks.
 void gate_up_swiglu_q8_f16(const void* gate_up,std::int64_t tokens,std::int64_t width,
     void* quantized,bool position_major,cudaStream_t stream);
+void gate_up_swiglu_q8_f16(const void* gate,const void* up,std::int64_t gate_stride,
+    std::int64_t up_stride,std::int64_t tokens,std::int64_t width,
+    void* quantized,bool position_major,cudaStream_t stream);
 void gate_up_situ_q8(const float* gate_up, std::int64_t rows, std::int64_t width,
     float beta, float linear_beta, void* quantized, cudaStream_t stream);
 void grouped_gather_f16(const GemmJob* jobs,int experts,std::int64_t tokens,std::int64_t columns,

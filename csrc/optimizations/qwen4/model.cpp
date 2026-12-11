@@ -91,7 +91,7 @@ bool activation_mix(const GgmlQuantizedTensor& up, const DenseTensor& down,
 ops::ResidualResult prepare_residual(const ops::ResidualWeights& weights,std::int64_t streams,double eps,
         const Tensor& input,const Tensor& branch,const Tensor& prior_gate) {
     // Wide prefill uses Core from the first guard, before constructing views.
-    if(input.dim()<1 || input.size(-1)<1 || input.numel()/input.size(-1)>8)return {};
+    if(input.dim()<1 || input.size(-1)<1 || input.numel()/input.size(-1)>32)return {};
     const auto* down=weights.down.representation<GgmlQuantizedTensor>();
     const auto* up=weights.up.representation<GgmlQuantizedTensor>();
     const auto* injection=weights.injection.representation<GgmlQuantizedTensor>();
@@ -99,7 +99,8 @@ ops::ResidualResult prepare_residual(const ops::ResidualWeights& weights,std::in
             !input.representation<DenseTensor>() || !weights.norm.representation<DenseTensor>())return {};
     if(input.scalar_type()==kFloat16 && input.is_contiguous() && input.device().is_cuda() && residual_half_available()) {
         const auto width=input.size(-1),tokens=input.numel()/width;
-        if(tokens<1 || tokens>4 || (streams!=1 && streams!=2 && streams!=4) || width%streams ||
+        if(tokens<1 || tokens>32 ||
+            (streams!=1 && streams!=2 && streams!=4) || width%streams ||
             down->neuron_len!=width || up->out!=width || up->neuron_len!=down->out ||
             injection->neuron_len!=width || injection->out!=streams || down->out<32 || down->out%32 ||
             width>std::numeric_limits<int>::max() || down->out>std::numeric_limits<int>::max()/tokens)return {};
@@ -115,6 +116,13 @@ ops::ResidualResult prepare_residual(const ops::ResidualWeights& weights,std::in
             updated=std::move(prepared[0]);normalized=std::move(prepared[1]);
         } else normalized=mfq_qwen4_exp::grouped_rms_norm(input.dense(),weights.norm.dense(),width/streams,eps);
         auto projected=cuda::gguf::project_group({*down,*injection},normalized);
+        if(tokens>8 || (tokens>4 && down->out/32>=64)) {
+            auto low=mfq_qwen4_exp::gated_residual_bottleneck(projected[0],streams);
+            auto inject=mfq_qwen4_exp::gated_residual_injection(projected[1],streams);
+            auto mixing=cuda::gguf::project_group({*up},low).front();
+            auto mixed=mfq_qwen4_exp::gated_residual_mix(mixing,normalized,streams);
+            return {Tensor{std::move(mixed)},Tensor{std::move(updated)},Tensor{std::move(inject)}};
+        }
         auto shape=normalized.sizes().vec();shape.back()/=streams;
         auto mixed=cuda::empty(shape,normalized.options()),gate=cuda::empty_like(projected[1]);
         const auto image=cuda::gguf::canonical_packed(*up);
@@ -128,7 +136,7 @@ ops::ResidualResult prepare_residual(const ops::ResidualWeights& weights,std::in
     }
     auto result=cuda::gguf::gated_residual_pre(input.dense(),weights.norm.dense(),*down,*up,*injection,streams,eps,
         branch.defined()?branch.dense():DenseTensor{},prior_gate.defined()?prior_gate.dense():DenseTensor{},
-        activation_mix,8,residual_prepare_input_cuda);
+        activation_mix,32,residual_prepare_input_cuda);
     if(result.size()!=3)return {};
     return {Tensor{std::move(result[0])},Tensor{std::move(result[1])},Tensor{std::move(result[2])}};
 }
@@ -243,7 +251,7 @@ DenseTensor project_expert_gate_up(const Tensor& gate, const Tensor& up, const T
     const auto* g=gate.representation<GgmlExpertBank>();
     const auto* u=up.representation<GgmlExpertBank>();
     const auto* d=down.representation<GgmlExpertBank>();
-    if(!g || !u || !d || rows.tokens<1 || rows.tokens>8 || rows.experts<1 ||
+    if(!g || !u || !d || rows.tokens<1 || rows.tokens>32 || rows.experts<1 ||
             rows.experts>std::numeric_limits<int>::max() || rows.routes<1 || rows.routes>65535/rows.tokens ||
             (rows.tokens>1 && !rows.device_groups.defined()))return {};
     const auto& gw=g->image;const auto& uw=u->image;const auto& dw=d->image;
@@ -285,12 +293,12 @@ DenseTensor project_expert_gate_up(const Tensor& gate, const Tensor& up, const T
 bool project_expert_down(const Tensor& weight, const DenseTensor& addresses,
         const weights::ExpertRows& rows, const DenseTensor& input, DenseTensor& output, bool preserve) {
     const auto* bank=weight.representation<GgmlExpertBank>();
-    if(!bank || rows.tokens<1 || rows.tokens>8 || rows.experts<1 ||
+    if(!bank || rows.tokens<1 || rows.tokens>32 || rows.experts<1 ||
             rows.experts>std::numeric_limits<int>::max() || rows.routes<1 || rows.routes>65535/rows.tokens ||
             (rows.tokens>1 && !rows.device_groups.defined()))return false;
     const auto& image=bank->image;
-    // Wider Q8 windows favor the original projection tile.
-    if((image.type==GGML_TYPE_Q8_0 && rows.tokens>4) || image.correction || image.rotation || image.quad_storage_rows ||
+    // The shared Q8 tile is faster for five through eight input rows.
+    if((image.type==GGML_TYPE_Q8_0 && rows.tokens>4 && rows.tokens<=8) || image.correction || image.rotation || image.quad_storage_rows ||
             !cuda::gguf::supports_indexed_routed(image) || cuda::gguf::original_input(image) ||
             image.out<1 || image.out>std::numeric_limits<int>::max() || image.neuron_len<256 ||
             image.neuron_len%256 || image.neuron_len>std::numeric_limits<int>::max() ||
@@ -488,7 +496,7 @@ public:
             config.prepare=prepare_final_residual;config.prepare_max_tokens=2;
         }
         if(format_==Format::gguf && config.target.is_cuda() && !config.final) {
-            config.prepare=prepare_residual;config.prepare_max_tokens=8;
+            config.prepare=prepare_residual;config.prepare_max_tokens=32;
             if(gguf_prefill_preparation_enabled()) {
                 config.projection=project_gguf_wide;
                 const auto* reuse=cuda::env_lookup("TYLOINFER_QWEN4_GGUF_RESIDUAL_REUSE");

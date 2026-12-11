@@ -83,9 +83,13 @@ beforeEach(() => {
     const json = (value: unknown) => new Response(JSON.stringify(value));
     if (path === '/api/auth/policy') return json({ enabled: false, has_key: false });
     if (path === '/api/runtime/model-aliases') return json({ aliases: {} });
+    if (path === '/api/runtime/memory-policy') return json({ prefix_directory: null, prefix_disk_limit_bytes: null });
+    if (path === '/api/runtime/inference-policy') return json({});
     if (path === '/api/jobs/kinds') return json({ data: [] });
     if (path === '/api/hub/official') return json({ data: [], refreshing: false });
     if (path === '/api/hub/models') return json({ data: [], next_cursor: null });
+    if (path === '/api/hub/download-sources/probe') return json({ data: [] });
+    if (path.startsWith('/api/hub/models/')) return json({ files: [], variants: [], architectures: [], modalities: [] });
     if (path === '/api/hub/download-directory') return json({ actual_directory: 'D:/isolated/models', default_directory: 'D:/isolated/models', evict_prefix_cache: false });
     if (path === '/api/sessions' && method === 'GET') return json({ data: sessions });
     if (path === '/api/sessions' && method === 'POST') {
@@ -106,19 +110,18 @@ beforeEach(() => {
 
 afterEach(() => { cleanup(); vi.useRealTimers(); setApiBaseUrl(''); vi.unstubAllGlobals(); });
 
-it('retains native authentication and aliases while all runtime settings tabs avoid unsupported APIs', async () => {
+it('retains native authentication and cache settings without unsupported routing controls', async () => {
   setApiBaseUrl('http://127.0.0.1:59421');
   renderApp('/runtime');
   expect(await screen.findByRole('spinbutton', { name: 'OpenAI port' })).toBeDisabled();
   expect(screen.getByRole('spinbutton', { name: 'OpenAI port' })).toHaveValue(59421);
   await waitFor(() => expect(screen.getByRole('combobox', { name: 'Authentication' })).toBeEnabled());
   fireEvent.click(screen.getByRole('tab', { name: 'Cache' }));
-  expect(screen.getByRole('tabpanel')).toHaveTextContent('Cache settings are unavailable');
-  fireEvent.click(screen.getByRole('tab', { name: 'Advanced' }));
-  expect(screen.getByRole('tabpanel')).toHaveTextContent('Cluster nodes and remote routing are unavailable');
+  expect(screen.getByRole('tabpanel')).toHaveTextContent('Persistent prefix cache');
+  expect(screen.queryByRole('tab', { name: 'Advanced' })).not.toBeInTheDocument();
   vi.useFakeTimers();
   await act(async () => { await vi.advanceTimersByTimeAsync(12000); });
-  expect(requests.filter(request => !['/api/sessions', '/api/runtime/model-aliases', '/api/auth/policy'].includes(request.path))).toEqual([]);
+  expect(requests.filter(request => !['/api/sessions', '/api/runtime/model-aliases', '/api/auth/policy', '/api/runtime/memory-policy', '/api/runtime/inference-policy'].includes(request.path))).toEqual([]);
 });
 
 it('searches and browses the native hub while keeping cache reclamation unavailable', async () => {
@@ -133,7 +136,7 @@ it('searches and browses the native hub while keeping cache reclamation unavaila
   await waitFor(() => expect(requests.some(request => request.path === '/api/hub/models')).toBe(true));
   vi.useFakeTimers();
   await act(async () => { await vi.advanceTimersByTimeAsync(12000); });
-  expect(requests.filter(request => !['/api/sessions', '/api/jobs/kinds', '/api/hub/download-directory', '/api/hub/official', '/api/hub/models'].includes(request.path))).toEqual([]);
+  expect(requests.filter(request => !request.path.startsWith('/api/hub/models/') && !['/api/sessions', '/api/jobs/kinds', '/api/hub/download-directory', '/api/hub/official', '/api/hub/models', '/api/hub/download-sources/probe'].includes(request.path))).toEqual([]);
 });
 
 it.each(['/chat', '/chat/'])('renders the real native chat page at %s without redirecting', async path => {

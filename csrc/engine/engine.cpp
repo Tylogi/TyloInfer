@@ -254,6 +254,7 @@ void Engine::install(std::unique_ptr<tyloi::Executor::Graph> graph) {
         executor_->bind_budget(&*budget_);
         if (!batch_ && config_.continuous_batch.max_sequences)
             batch_ = engine::make_batch(*model_, *executor_, *weights_, *budget_, *cache_, config_, forward_options_, predictor_execution_.get());
+        if (!batch_) info.max_requests = 1;
         if (batch_) batch_->bind(*budget_);
         if (const auto bytes = config_.resident_budget_bytes) {
             engine::SessionCommand command; command.kind = engine::SessionCommand::Kind::memory_budget; command.bytes = bytes;
@@ -269,9 +270,12 @@ void Engine::install(std::unique_ptr<tyloi::Executor::Graph> graph) {
                 predictor->reset(*idle_state_->predictor, 1);
             }
         }
+        if(batch_ && config_.preallocate_kv) {
+            drain();discard_idle_serial_state();executor_->reclaim(config_.device);
+        }
         auto decode = engine::model_graph_policy(model_->info(), config_.decode_graph.enabled);
-        const auto batch_workspace = batch_ && decode.enabled ? batch_->warmup() : std::nullopt;
-        if (!batch_workspace)
+        const auto batch_workspace = batch_ && (decode.enabled || config_.preallocate_kv) ? batch_->warmup() : std::nullopt;
+        if (!batch_workspace && idle_state_)
             engine::warmup(*model_, *idle_state_, *executor_, *weights_, *budget_, config_.device, decode);
         weights_->prepare(::tyloi::weights::Cache::Stage::loaded, config_.device, source_.get(), batch_workspace);
         drain();

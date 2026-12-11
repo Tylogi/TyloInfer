@@ -7,6 +7,14 @@ test('leaves automatic context and KV selection to the native runtime', () => {
     model: 'a'.repeat(32), pin: false,
   });
 });
+test('KV allocation and the concurrency limit do not require manual context settings', () => {
+  const options = normalizeLoadOptions({ context: { automatic: true, kv_allocation: 'safe', continuous_batching: 4 } });
+  assert.deepEqual(nativeLoadRequest({ id: 'a'.repeat(32) }, options), {
+    model: 'a'.repeat(32), pin: false, kv_allocation: 'safe', continuous_batching: 4,
+  });
+  assert.equal(normalizeLoadOptions({ context: { continuous_batching: 33 } }).context.continuous_batching, undefined);
+  assert.equal(normalizeLoadOptions({ context: { kv_allocation: 'unknown' } }).context.kv_allocation, undefined);
+});
 test('passes explicit context, KV, device and residency fields', () => {
   const options = defaultLoadOptions();
   options.context.context_size = 65536;

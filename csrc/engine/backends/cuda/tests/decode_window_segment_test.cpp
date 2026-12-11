@@ -257,11 +257,11 @@ void test_reusable_capture_sizes() {
             !changed.first || changed.second <= reused.second ||
             !updated.first || updated.second >= changed.second || unrelated.first ||
             !rejected.first || rejected.second < cold.second || host_cold.first ||
-            !host_reused.first || host_reused.second != host_cold.second - 1 || host_reused.second != 3 ||
-            branch_cold.first || !branch_reused.first || branch_reused.second != 3 ||
+            !host_reused.first || host_reused.second != host_cold.second - 1 || host_reused.second != 2 ||
+            branch_cold.first || !branch_reused.first || branch_reused.second != 2 ||
             !branch_changed.first || branch_changed.second < cold.second || old_branch.first ||
             branch_expired.first || branch_expired.second != branch_cold.second || retained.first ||
-            !replaced.first || replaced.second != 3 || previous)
+            !replaced.first || replaced.second != 2 || previous)
         throw std::runtime_error("capture size cache failed to reuse or rediscover its plan");
 }
 

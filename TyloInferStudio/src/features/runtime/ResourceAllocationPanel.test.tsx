@@ -90,7 +90,7 @@ it('leaves missing budgets unknown and reports the true per-model sizes', async 
   await act(async () => {});
   expect(screen.getByText('2 active sessions · 1 queued requests')).toBeInTheDocument();
   expect(screen.getByText(/Active KV 384 B/)).toBeInTheDocument();
-  expect(within(container.querySelector('.resource-budget-summary')!).getAllByText('--')).toHaveLength(3);
+  expect(within(container.querySelector('.resource-budget-summary')!).getAllByText('--')).toHaveLength(2);
   state.instances = [];
 });
 

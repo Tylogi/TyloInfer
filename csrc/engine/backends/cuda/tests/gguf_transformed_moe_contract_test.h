@@ -6,6 +6,10 @@
 
 namespace tyloi::cuda::test::gguf_runtime_contract {
 inline void verify_compact_moe() {
+    // This oracle compares the historical GPU reduction. Host experts use a
+    // separate FP32 oracle in gguf_cpu_expert_contract_test.h.
+    Settings settings;
+    settings.set("TYLOINFER_MOE_RAM_PCIE_FRACTION", "1");
     int cases = 0;
     for (int format = GGML_TYPE_PTQ1_0; format <= GGML_TYPE_TQK4 + 1; ++format) {
         Source source; source.enable_batches();

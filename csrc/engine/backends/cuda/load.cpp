@@ -91,6 +91,7 @@ std::unique_ptr<engine::Engine> load_native_engine(tyloi::engine::EngineOptions 
         configure_load(load, options);
         config = engine::resolve_config(options);
         config.preallocate_kv = options.kv.vram_preallocated.value_or(cuda::options::kv_vram_preallocated());
+        if(options.kv.allocation)config.preallocate_kv=*options.kv.allocation==engine::KvAllocationMode::safe;
         if (options.cpu_threads > 0) mfq_set_num_threads(options.cpu_threads);
         root = std::make_unique<Executor>(std::move(numeric_options), options.device.index);
         {
@@ -160,7 +161,7 @@ std::unique_ptr<engine::Engine> load_native_engine(tyloi::engine::EngineOptions 
                 const bool qsa = (backbone=="qwen4_exp" || backbone=="qwen4" || backbone=="qwen4_moe") &&
                     text_config.value("indexer_compress_ratio",0)==4 && width>0 && width<=1024;
                 configure_qsa_kv_memory(kv_policy, kv, qsa, quantization.enabled());
-                root->init_kv(kv_policy, kv.placement || kv.dynamic || kv.qsa_mode ||
+                root->init_kv(kv_policy, kv.allocation || kv.placement || kv.dynamic || kv.qsa_mode ||
                     kv.ram_preallocated || kv.gpu_budget_bytes || kv.ram_budget_bytes || !kv.ssd_directory.empty());
                 auto loader = weights->loader(*source, load.weights,
                     {Device(kCUDA, load.layer_placement.primary_device()), load.drop_file_cache,
@@ -182,8 +183,8 @@ std::unique_ptr<engine::Engine> load_native_engine(tyloi::engine::EngineOptions 
                 policy.native_predictor = native_predictor;
                 policy.defer_predictor_weights = true;
                 models::load(model, source, definition, loader, load.layer_placement, policy);
-                if (model->info().streamed_weights && config.continuous_batch.max_sequences)
-                    throw std::invalid_argument("layer weight streaming requires serial inference");
+                if (model->info().streamed_weights)
+                    config.continuous_batch.max_sequences = 0;
                 load.dense_cpu_layer_count = load.n_gpu_layers >= 0
                     ? static_cast<int>(std::max<std::int64_t>(models::graph(*source).topology.text_layers - load.n_gpu_layers, 0)) : 0;
                 if (root->kv_offload() && !model->info().streamed_kv)

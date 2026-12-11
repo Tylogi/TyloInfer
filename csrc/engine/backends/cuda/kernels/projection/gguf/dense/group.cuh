@@ -182,7 +182,7 @@ __device__ __forceinline__ void project_dense_group_entry(const DenseGroupEntry&
 
 // Complete whole-Q8 packets need one float per output and cooperating warp.
 // Other packets retain the mixed kernel and its position-major row layout.
-template<int M,int BlockWarps>
+template<int M,int BlockWarps,int FixedFormat=-1>
 __global__ void __launch_bounds__(32*BlockWarps) project_dense_group_whole(
         DenseGroupPacket packet,int columns,const block_q8_1* input,bool half_output) {
     static_assert(M>=2 && M<=4 && BlockWarps>=1 && BlockWarps<=4);
@@ -190,6 +190,10 @@ __global__ void __launch_bounds__(32*BlockWarps) project_dense_group_whole(
     int index=0;
     while(index+1<packet.count && blockIdx.x>=packet.entries[index].end)++index;
     const auto& entry=packet.entries[index];const unsigned tile=blockIdx.x-entry.begin;
+    if constexpr(FixedFormat>=0) {
+        project_dense_whole_group_entry<FixedFormat,M,BlockWarps>(entry,tile,columns,input,half_output,scratch);
+        return;
+    }
     switch(entry.projection.type) {
 #define TYLOINFER_GGUF_WHOLE_GROUP(Name) case GGML_TYPE_##Name: \
         project_dense_whole_group_entry<GGML_TYPE_##Name,M,BlockWarps>(entry,tile,columns,input,half_output,scratch);break;

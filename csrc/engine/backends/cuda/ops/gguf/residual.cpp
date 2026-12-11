@@ -90,7 +90,7 @@ std::vector<::tyloi::DenseTensor> gated_residual_pre(
             input.scalar_type()!=::tyloi::kFloat32 || streams<1 || streams>INT_MAX ||
             input.size(-1)<1 || input.size(-1)>INT_MAX || input.size(-1)%streams)return {};
     const auto width=input.size(-1),tokens=input.numel()/width,hidden=width/streams;
-    if(tokens<1 || tokens>maximum_tokens || tokens>8 || down.out<1 || down.neuron_len!=width || up.neuron_len!=down.out ||
+    if(tokens<1 || tokens>maximum_tokens || tokens>32 || down.out<1 || down.neuron_len!=width || up.neuron_len!=down.out ||
             up.out!=width || injection.neuron_len!=width || injection.out!=streams ||
             !tyloi::cuda::gguf::residual_mix_supported(up.type))return {};
     for(const auto* weight:{&down,&up,&injection})
@@ -174,9 +174,9 @@ std::vector<::tyloi::DenseTensor> gated_residual_pre(
         cudaStreamCaptureStatus capture{};
         const auto stream=mfq_current_cuda_stream();
         TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamIsCapturing(stream,&capture));
-        static std::atomic<unsigned> seen{};
-        const auto bit=1u<<unsigned(tokens+(capture==cudaStreamCaptureStatusActive?8:0));
-        if(!(seen.fetch_or(bit,std::memory_order_relaxed)&bit))std::fprintf(stderr,
+        static std::atomic<std::uint32_t> seen[2]{};
+        const auto bit=std::uint32_t(1)<<unsigned(tokens-1);
+        if(!(seen[capture==cudaStreamCaptureStatusActive].fetch_or(bit,std::memory_order_relaxed)&bit))std::fprintf(stderr,
             "native_gguf_gr_prepare actual_match=1 M=%lld captured=%d shared_quant=1 matrices=2 original_weights=1 fused_activation=%d fused_input=%d\n",
             static_cast<long long>(tokens),int(capture==cudaStreamCaptureStatusActive),int(fused_activation),int(fused_input));
     }

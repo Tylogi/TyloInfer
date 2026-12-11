@@ -162,6 +162,12 @@ is adapted from Strata's s26_tsum.cuh, with TyloInfer-specific dispatch and pack
 weight integration.
 The Flash-Next expert ranking is derived from Strata's `data/expert-profile.bin`.
 The CUDA runtime uses Strata's direct SSD reader for streamed PLE rows.
+CPU GGUF projection kernels under `csrc/engine/backends/cpu/native/` adapt
+Strata's IQ, K-quant, Q5_1/Q8_0, NVFP4 and trellis dot products and its
+quantization layer's x86 kernels. Their activation layouts and multi-token
+weight reuse are integrated with TyloInfer's shared host expert operator.
+Incorporated ggml dot products retain the ggml MIT terms
+(`LICENSES/llama.cpp-MIT.txt`).
 Copyright (c) 2026 Niko1221 and the Strata contributors
 License: MIT (`LICENSES/Strata-MIT.txt`)
 Source: https://github.com/Niko1221/strata

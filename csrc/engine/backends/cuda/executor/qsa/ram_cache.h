@@ -38,6 +38,8 @@ public:
     QsaRamCache(int capacity,int rows,int selected,int bits,const ::tyloi::TensorOptions& options,const Tensor& live,
                 bool ssd,const std::string& directory,Encode encode,bool adaptive_precision=true);
     ~QsaRamCache();
+    // Reserve canonical storage in the same pool used by subsequent appends.
+    void preallocate_context();
     // Use the cache's owning worker even after loader/request thread handoff.
     std::shared_ptr<void> hold_workspace(std::size_t bytes);
     void reserve_prefill_pinning(std::size_t bytes) const;

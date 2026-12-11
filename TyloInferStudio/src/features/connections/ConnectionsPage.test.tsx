@@ -38,10 +38,10 @@ it('exposes native inference and cache settings independently of listener config
   connection.runtime = { source: 'native-instances' };
   render(<MemoryRouter><ConnectionsPage /></MemoryRouter>);
   expect(screen.getByText('Inference settings')).toBeVisible();
-  fireEvent.click(screen.getByRole('tab', { name: 'Cache', exact: true }));
+  fireEvent.click(screen.getByRole('tab', { name: 'Cache' }));
   expect(screen.getByText('Persistent prefix cache')).toBeVisible();
   expect(screen.queryByText(/unavailable on/)).toBeNull();
-  expect(screen.queryByRole('tab', { name: 'Advanced', exact: true })).toBeNull();
+  expect(screen.queryByRole('tab', { name: 'Advanced' })).toBeNull();
 });
 
 it('changes a managed native Studio port through its launcher without requesting HTTP listener APIs', async () => {

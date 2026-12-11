@@ -7,6 +7,13 @@ import { ModelBrowser } from './ModelBrowser';
 import { useJobStore } from '../../stores/jobStore';
 import { serverCapabilities } from '../../app/serverCapabilities';
 
+// Curated repository selection has separate coverage. These tests supply
+// synthetic repositories to exercise downloads, metadata and cache reuse.
+vi.mock('./recommendedModels', async (original) => ({
+  ...await original<typeof import('./recommendedModels')>(),
+  recommendedCatalog: (models: OfficialModelList['data']) => models,
+}));
+
 it('resolves a native repository and submits a download without keyword search requests', async () => {
   // Use the minimal native repository fields without assuming recommendation or memory analysis support.
   const info = {
@@ -42,6 +49,12 @@ vi.mock('../../shared/api/resources/models', () => ({
   modelsApi: { officialHubModels: vi.fn(), hubModelInfo: vi.fn(), resolveHubModel: vi.fn(), browseHubModels: vi.fn().mockResolvedValue({ data: [] }), probeDownloadSources: vi.fn().mockResolvedValue({ data: [] }), downloadReuse: vi.fn().mockResolvedValue({ reusable_files: {} }) },
 }));
 vi.mock('../../shared/api/resources/jobs', () => ({ jobsApi: { createJob: vi.fn() } }));
+
+function selectRepository(name: string) {
+  const heading = screen.getByRole('button', { name: new RegExp('^' + name + '(?:GGUF|TQ)') });
+  if (heading.getAttribute('aria-expanded') !== 'true') fireEvent.click(heading);
+  fireEvent.click(heading.closest('section')!.querySelector('.recommended-repository')!);
+}
 
 const configuration = {
   status: 'unknown' as const, recommendation: 'unknown' as const, reasons: [],
@@ -116,7 +129,8 @@ function catalog(refreshing: boolean, available: boolean): OfficialModelList {
 
 afterEach(() => {
   vi.useRealTimers();
-  vi.clearAllMocks();
+  vi.resetAllMocks();
+  vi.mocked(modelsApi.browseHubModels).mockResolvedValue({ data: [] });
   vi.mocked(modelsApi.probeDownloadSources).mockResolvedValue({ data: [] });
   vi.mocked(modelsApi.downloadReuse).mockResolvedValue({ reusable_files: {} });
   useJobStore.getState().setJobs([]);
@@ -240,7 +254,7 @@ it('does not show negative resident weights for inconsistent PLE metadata', asyn
   expect(await screen.findByText('TQ · file 10.0 GiB · resident — · SSD PLE 12.0 GiB')).toBeInTheDocument();
 });
 
-it.each([true, false])('shows logical parameter components and the requested nine metadata cells: PLE=%s', async (ple) => {
+it.each([true, false])('shows logical parameter components and the six recommended-model properties: PLE=%s', async (ple) => {
   const data = catalog(false, true);
   data.data[0].parameter_breakdown = {
     total: (ple ? 176.2 : 125) * 1e9, dense: 4.2e9, routed_experts: 120.8e9,
@@ -254,9 +268,9 @@ it.each([true, false])('shows logical parameter components and the requested nin
   render(<ModelBrowser tab="official" onTabChange={vi.fn()} onError={vi.fn()} onJobCreated={vi.fn()} tr={(zh) => zh} />);
   expect(await screen.findByText(ple ? '176.2B（4.2B 稠密 + 120.8B 路由专家 + 51.2B PLE）' : '125B（4.2B 稠密 + 120.8B 路由专家）')).toBeInTheDocument();
   expect(document.querySelector('.model-mtp-support dd')).toHaveTextContent('是');
-  expect([...document.querySelectorAll('.model-metadata-grid > div > dt')].map((item) => item.textContent)).toEqual(['架构', '参数', '激活参数', '模态', 'MTP支持', '注意力类型', '下载', '收藏', '发布时间']);
+  expect([...document.querySelectorAll('.model-metadata-grid > div > dt')].map((item) => item.textContent)).toEqual(['架构', '参数', '激活参数', '模态', 'MTP支持', '注意力类型']);
   expect(screen.getByText(ple ? '稀疏·混合' : '稀疏·压缩·非混合')).toBeInTheDocument();
-  expect(document.querySelector('.model-metadata-grid')!.children).toHaveLength(9);
+  expect(document.querySelector('.model-metadata-grid')!.children).toHaveLength(6);
   expect(screen.queryByText('内存压力')).not.toBeInTheDocument();
   expect(document.querySelector('.configuration-badge')).toBeNull();
   expect(document.querySelector('.memory-pressure-guide')).toBeNull();
@@ -274,13 +288,13 @@ it('keeps exactly one MTP property and calculator after repeated model switches'
   await screen.findByText('first-S4');
   for (let index = 0; index < 8; index += 1) {
     fireEvent.click(screen.getByText('KV Cache curve & calculator'));
-    fireEvent.click(screen.getByRole('button', { name: index % 2 === 0 ? /secondTest/ : /firstTest/ }));
+    selectRepository(index % 2 === 0 ? 'second' : 'first');
     expect(view.container.querySelectorAll('.model-mtp-support')).toHaveLength(1);
     expect(view.container.querySelectorAll('.kv-cache-planner')).toHaveLength(1);
     expect(screen.getAllByText('MTP support')).toHaveLength(1);
     expect(screen.getByText('KV Cache curve & calculator').closest('details')!.open).toBe(false);
     expect(view.container.querySelector('.model-mtp-support dd')).toHaveTextContent(index % 2 === 0 ? 'No' : 'Yes');
-    expect(view.container.querySelector('.model-metadata-grid')!.children).toHaveLength(9);
+    expect(view.container.querySelector('.model-metadata-grid')!.children).toHaveLength(6);
   }
 });
 
@@ -331,6 +345,7 @@ it('uses the same nine-cell layout for third-party models', async () => {
 
 it('applies KV planning to every precision tier and recommendations without changing weight estimates', async () => {
   const data = catalog(false, true);
+  data.system.physical_memory_bytes = 10 * 2 ** 30;
   const first = data.data[0];
   first.cache_profile = { max_context: 32768, fixed_bytes: 0,
     components: [{ bytes_per_row: 2 ** 20, tokens_per_row: 1, minimum_rows: 0, allocation: 'exact' }] };
@@ -342,25 +357,25 @@ it('applies KV planning to every precision tier and recommendations without chan
   vi.mocked(modelsApi.officialHubModels).mockResolvedValue(data);
   render(<ModelBrowser tab="official" onTabChange={vi.fn()} onError={vi.fn()} onJobCreated={vi.fn()} tr={(_, en) => en} />);
   await screen.findByText('S8');
-  expect(screen.getByRole('progressbar', { name: 'Estimated share of runtime budget: 80.0%' })).toBeInTheDocument();
+  expect(screen.getByRole('progressbar', { name: 'Estimated share of hardware capacity: 80.0%' })).toBeInTheDocument();
   fireEvent.click(screen.getByText('KV Cache curve & calculator'));
   fireEvent.change(screen.getByRole('spinbutton', { name: 'Expected ctx' }), { target: { value: '4096' } });
-  expect(screen.getByRole('progressbar', { name: 'Estimated share of runtime budget: 80.0%' })).toBeInTheDocument();
+  expect(screen.getByRole('progressbar', { name: 'Estimated share of hardware capacity: 80.0%' })).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
-  expect(screen.getByRole('progressbar', { name: 'Estimated share of runtime budget: 120.0%' })).toHaveAttribute('aria-valuenow', '100');
-  expect(screen.getByRole('progressbar', { name: 'Estimated share of runtime budget: 130.0%' })).toBeInTheDocument();
+  expect(screen.getByRole('progressbar', { name: 'Estimated share of hardware capacity: 120.0%' })).toHaveAttribute('aria-valuenow', '100');
+  expect(screen.getByRole('progressbar', { name: 'Estimated share of hardware capacity: 130.0%' })).toBeInTheDocument();
   expect(screen.queryByText(/est\. resident weights/)).not.toBeInTheDocument();
   expect(screen.getByText('Planned KV/recurrent state 4.0 GiB · Est. total residency 12.0 GiB')).toBeInTheDocument();
   expect(screen.getByText('Resident weights + planned KV/recurrent state: 0/2 tiers fit the budget.')).toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: /secondTest/ }));
+  selectRepository('second');
   expect(screen.queryByText(/Planned KV\/recurrent state/)).not.toBeInTheDocument();
   expect(screen.getByText('KV Cache curve & calculator').closest('details')!.open).toBe(false);
-  fireEvent.click(screen.getByRole('button', { name: /firstTest/ }));
-  expect(screen.getByRole('progressbar', { name: 'Estimated share of runtime budget: 120.0%' })).toBeInTheDocument();
+  selectRepository('first');
+  expect(screen.getByRole('progressbar', { name: 'Estimated share of hardware capacity: 120.0%' })).toBeInTheDocument();
   fireEvent.click(screen.getByText('KV Cache curve & calculator'));
   fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
-  expect(screen.getByRole('progressbar', { name: 'Estimated share of runtime budget: 80.0%' })).toBeInTheDocument();
-  expect(modelsApi.hubModelInfo).not.toHaveBeenCalled();
+  expect(screen.getByRole('progressbar', { name: 'Estimated share of hardware capacity: 80.0%' })).toBeInTheDocument();
+  expect(modelsApi.hubModelInfo).toHaveBeenCalled();
 });
 
 it('renders immediately and preserves the chosen card while metadata arrives', async () => {
@@ -371,7 +386,7 @@ it('renders immediately and preserves the chosen card while metadata arrives', a
   const view = render(<ModelBrowser tab="official" onTabChange={vi.fn()} onError={vi.fn()} onJobCreated={vi.fn()} tr={(_, en) => en} />);
   await act(async () => {});
   expect(screen.getByRole('button', { name: 'Refreshing' })).toBeDisabled();
-  fireEvent.click(screen.getByRole('button', { name: /secondTest/ }));
+  selectRepository('second');
   await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
   expect(screen.getByRole('heading', { name: 'second' })).toBeInTheDocument();
   expect(screen.getByText('second-S4')).toBeInTheDocument();
@@ -397,13 +412,13 @@ it('refreshes a renamed repository into one card with both current sources', asy
   });
   render(<ModelBrowser tab="official" onTabChange={vi.fn()} onError={vi.fn()} onJobCreated={vi.fn()} tr={(_, en) => en} />);
   await screen.findByText('first-S4');
-  fireEvent.click(screen.getByRole('button', { name: /secondTest/ }));
+  selectRepository('second');
   expect(screen.getByRole('button', { name: oldRepo })).toBeInTheDocument();
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Refresh' })));
   expect(screen.queryByRole('button', { name: oldRepo })).not.toBeInTheDocument();
   expect(screen.getByRole('button', { name: currentRepo })).toBeInTheDocument();
   expect(screen.getByRole('combobox', { name: 'Download source' }).querySelectorAll('option')).toHaveLength(3);
-  expect(document.querySelectorAll('.official-model-card')).toHaveLength(1);
+  expect(document.querySelectorAll('.recommended-model')).toHaveLength(1);
 });
 
 it('cancels catalog requests and polling on unmount', async () => {
@@ -431,7 +446,9 @@ it('does not discard a source detail request when the catalog is updated', async
   const completed = { ...initial, refreshing: false };
   vi.mocked(modelsApi.officialHubModels).mockResolvedValueOnce(initial).mockResolvedValueOnce(completed);
   let finish!: (info: HubModelInfo) => void;
-  vi.mocked(modelsApi.hubModelInfo).mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+  vi.mocked(modelsApi.hubModelInfo).mockImplementation((provider, repo) => new Promise((resolve) => {
+    if (provider === alternate.provider && repo === alternate.repo_id) finish = resolve;
+  }));
   const view = render(<ModelBrowser tab="official" onTabChange={vi.fn()} onError={vi.fn()} onJobCreated={vi.fn()} tr={(_, en) => en} />);
   await act(async () => {});
   fireEvent.change(screen.getByRole('combobox', { name: 'Download source' }), { target: { value: '1' } });

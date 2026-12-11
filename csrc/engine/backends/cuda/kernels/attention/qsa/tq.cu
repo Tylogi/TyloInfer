@@ -87,9 +87,16 @@ __device__ float read_input(const void* x,bool fp16,int64_t at) {
 __global__ void stage_append(const void* keys,const void* values,const void* index,bool kh,bool vh,bool ih,
     const float* old_k,const float* old_v,const float* old_i,float* k,float* v,float* raw,
     int tokens,int prior,int heads,int width,int iw,int64_t kt,int64_t ks,int64_t vt,int64_t vs,int64_t it,
-    const int64_t* position=nullptr,int staged=0) {
+    const int64_t* position=nullptr,int staged=0,PendingPoolPositions pool={}) {
     if(position)prior=int(*position&3);
     const int64_t at=int64_t(blockIdx.x)*blockDim.x+threadIdx.x,channels=int64_t(heads)*width,cols=2*channels+iw;
+    if(pool.starts && at<int64_t(pool.axes)*(staged/4)) {
+        const int blocks=staged/4,axis=int(at)/blocks,block=int(at)%blocks;
+        const int offset=min(max(block*4-prior,0),tokens-1);
+        auto value=pool.absolute[axis*pool.axis_stride+offset*pool.token_stride];
+        if(!block)value=pool.previous[3]>0?pool.previous[axis]:value-prior;
+        pool.starts[at]=value;
+    }
     if(at>=int64_t(position?staged:tokens+prior)*cols)return;
     const auto row=at/cols,col=at%cols;
     if(row>=tokens+prior) {
@@ -1580,14 +1587,16 @@ int tq_copy_pending_tail(PendingTail source,PendingTail destination,int heads,in
 }
 int tq_stage_graph_batch(const void* keys,const void* values,const void* index,bool kh,bool vh,bool ih,
     PendingTail previous,const int64_t* position,float* k,float* v,float* raw,int tokens,int staged,int heads,int width,int iw,
-    int64_t kt,int64_t ks,int64_t vt,int64_t vs,int64_t it,cudaStream_t stream) {
+    int64_t kt,int64_t ks,int64_t vt,int64_t vs,int64_t it,cudaStream_t stream,PendingPoolPositions pool) {
     if(!keys || !values || !index || !position || !previous.key || !previous.value || !previous.index || !k || !v || !raw ||
        tokens<1 || tokens>8 || staged<(tokens+3+3)/4*4 || heads<=0 || width<=0 || iw<=0 || kt<=0 || ks<=0 || vt<=0 || vs<=0 || it<=0)
         return int(cudaErrorInvalidValue);
+    if(pool.starts && (!pool.absolute || !pool.previous || (pool.axes!=1 && pool.axes!=3) ||
+        pool.axis_stride<=0 || pool.token_stride<=0 || staged%4))return int(cudaErrorInvalidValue);
     const auto total=int64_t(staged)*(2LL*heads*width+iw);
     if((total+255)/256>INT_MAX)return int(cudaErrorInvalidValue);
     stage_append<<<unsigned((total+255)/256),256,0,stream>>>(keys,values,index,kh,vh,ih,previous.key,previous.value,previous.index,k,v,raw,
-        tokens,0,heads,width,iw,kt,ks,vt,vs,it,position,staged);return int(cudaGetLastError());
+        tokens,0,heads,width,iw,kt,ks,vt,vs,it,position,staged,pool);return int(cudaGetLastError());
 }
 int tq_publish_graph_batch(const PendingBatchPublication& b,cudaStream_t stream) {
     if(!b.position || !b.keys || !b.values || !b.fp16_keys || !b.fp16_values || !b.raw_keys || !b.raw_values || !b.raw_index ||

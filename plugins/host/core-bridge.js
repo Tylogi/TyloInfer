@@ -190,7 +190,7 @@ export async function discoverProviderModels(read) {
 
 function nativeLoadRequest(input, artifact) {
   const requirements = {};
-  for (const key of ['context_size', 'prefill_chunk_size', 'continuous_batching', 'device_ids', 'jev_weights', 'yarn_enabled',
+  for (const key of ['context_size', 'prefill_chunk_size', 'continuous_batching', 'kv_allocation', 'device_ids', 'jev_weights', 'yarn_enabled',
     'qsa_kv_offload', 'kv_memory', 'kv_quantization', 'gguf_companions']) {
     if (input[key] != null && (!Array.isArray(input[key]) || input[key].length)) requirements[key] = input[key];
   }

@@ -25,7 +25,7 @@ it('allows live residency changes while keeping KV configuration for the next lo
   expect(fetchMock).not.toHaveBeenCalled();
 });
 
-it('retains saved unsupported KV preferences and allows explicitly restoring Automatic', () => {
+it('retains saved KV preferences without offering controls unavailable on the server', () => {
   const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) });
   vi.stubGlobal('fetch', fetchMock);
   const change = vi.fn();
@@ -37,8 +37,8 @@ it('retains saved unsupported KV preferences and allows explicitly restoring Aut
     loadPinned: false, loadIdleTtl: null,
   } as unknown as ReturnType<typeof useModelCatalog>;
   render(<ModelSettingsDialog catalog={catalog} />);
-  expect(screen.getByText(/cannot apply the saved manual KV settings/)).toBeVisible();
-  fireEvent.click(screen.getByRole('checkbox', { name: 'Automatic' }));
-  expect(change).toHaveBeenCalledWith(expect.objectContaining({ automatic: true, ssd_kv: true }));
+  expect(screen.getByRole('spinbutton', { name: 'Context length' })).toBeEnabled();
+  expect(screen.queryByRole('combobox', { name: 'KV precision' })).not.toBeInTheDocument();
+  expect(change).not.toHaveBeenCalled();
   expect(fetchMock.mock.calls.every(([, request]) => !request?.method)).toBe(true);
 });

@@ -209,6 +209,7 @@ struct DecodeStream::Impl {
     }
 };
 DecodeStream::DecodeStream():impl_(std::make_unique<Impl>()) {}
+DecodeStream::DecodeStream(StreamHandle stream):DecodeStream() { impl_->stream = std::move(stream); }
 DecodeStream::~DecodeStream() = default;
 void DecodeStream::require_current() const {
     const auto current=current_stream();
@@ -236,6 +237,30 @@ void DecodeStream::publish_to(const StreamHandle& consumer) {
     if (!impl_->completed) impl_->completed = std::make_unique<Event>();
     impl_->completed->record(impl_->stream.stream());
     TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamWaitEvent(consumer.stream(), impl_->completed->get(), 0));
+}
+struct DecodeStreamGroup::Impl {
+    StreamHandle consumer;
+    std::vector<DecodeStream*> pending;
+    explicit Impl(const StreamHandle& stream):consumer(stream) {}
+};
+DecodeStreamGroup::DecodeStreamGroup(const StreamHandle& consumer):impl_(std::make_unique<Impl>(consumer)) {}
+DecodeStreamGroup::~DecodeStreamGroup() {
+    try { join(); } catch (...) {}
+}
+std::unique_ptr<tyloi::Executor::Scope> DecodeStreamGroup::enter(DecodeStream& stream) {
+    if (std::ranges::find(impl_->pending, &stream) == impl_->pending.end()) impl_->pending.push_back(&stream);
+    return stream.enter();
+}
+void DecodeStreamGroup::join() {
+    std::exception_ptr failure;
+    for (auto* stream : impl_->pending) {
+        try {
+            auto scope = stream->enter();
+            stream->publish_to(impl_->consumer);
+        } catch (...) { if (!failure) failure = std::current_exception(); }
+    }
+    impl_->pending.clear();
+    if (failure) std::rethrow_exception(failure);
 }
 void DecodeWindow::mark(int layer,const char* phase) {
     profile_layer_=layer;
@@ -1359,10 +1384,11 @@ bool DecodeWindow::Capture::finish() {
             window.profile_rows_, "capture_end", state.pass);
     }
     if (state.seeded && (state.pass == 1 || state.pass == 2) && !state.same_branches()) state.rediscover();
-    // With only device work, a successful strict pass has already validated
-    // the allocation plan. Host producers and branch pools keep both passes.
-    if (state.pass == 1 && window.tasks_.empty() && window.barriers_.empty() && window.branch_pools_.empty())
-        state.pass = 2;
+    // A completed strict pass validates allocations on every participating
+    // stream and rebuilds host task descriptors. Repeating it adds another
+    // forward pass without changing the validated allocation sizes.
+    // Allocation misses retry validation before recording is admitted.
+    if (state.pass == 1) state.pass = 2;
     state.finished=true;
     return state.pass!=3;
 }

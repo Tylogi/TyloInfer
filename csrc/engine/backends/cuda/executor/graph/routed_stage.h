@@ -81,7 +81,7 @@ struct RoutedTransferPhase : cuda::RoutedCopyPacket {
                 const DenseTensor& routed_ids, std::int64_t experts,
                 const std::uint64_t* mapped_addresses, std::uint64_t* addresses, int tables,
                 int blocks, int threads, cudaStream_t stream, PublishedWords words = {},
-                PublishedPayload payload = {}) {
+                PublishedPayload payload = {}, const std::uint8_t* resident_ready = nullptr) {
         cuda::StreamPlanSnapshot snapshot;
         snapshot.ready = ready.admission_flag();
         snapshot.mapped = mapped;
@@ -103,7 +103,7 @@ struct RoutedTransferPhase : cuda::RoutedCopyPacket {
         // The immutable packet permits direct H2D while the host packs the
         // suffix. One elected CTA publishes pending consumers after final
         // readiness; all consumers remain behind this grid's done event.
-        cuda::snapshot_staged_copy_plan(snapshot, ready.packet_flag(), stream);
+        cuda::snapshot_staged_copy_plan(snapshot, ready.packet_flag(), resident_ready, stream);
         cuda::moe_copy_mapped_staged(snapshot, blocks, threads, stream);
         TYLOINFER_NATIVE_CUDA_CHECK(cudaGetLastError());
         done.record(stream);
@@ -597,13 +597,14 @@ struct RoutedGraphStage {
         const auto stream = copy.owner.stream();
         TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamWaitEvent(stream, copy_start->get(), 0));
         const auto down = count - 1;
+        const auto* resident_ready = resident_table ? resident_table->mapped_ready() : nullptr;
         gate_up_copy->record(*gate_up_ready, copy.plan, ids, banks[0]->experts,
             paired_address_table ? mapped_addresses[0] : nullptr,
             paired_address_table ? addresses[0].data_ptr<std::uint64_t>() : nullptr, 2,
-            copy.blocks, copy.threads, stream, {}, gate_up);
+            copy.blocks, copy.threads, stream, {}, gate_up, resident_ready);
         down_copy->record(*down_ready, copy.plan, ids, banks[0]->experts,
             mapped_addresses[down], mapped_addresses[down] ? addresses[down].data_ptr<std::uint64_t>() : nullptr, 1,
-            copy.blocks, copy.threads, stream, host_placement(), down_payload);
+            copy.blocks, copy.threads, stream, host_placement(), down_payload, resident_ready);
     }
 
     void join_copy(const std::optional<RoutedTransferPhase>& phase, const DenseTensor& ids) const {

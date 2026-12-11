@@ -63,7 +63,8 @@ void Budget::bind_idle_graph_release(std::function<bool(Device)> release) {
 }
 
 bool Budget::release_idle_graph(Device device, std::size_t bytes) {
-    if (release_idle_graph_ && release_idle_graph_(device)) executor_.reclaim(device);
+    while (memory(device).allocatable < bytes && release_idle_graph_ && release_idle_graph_(device))
+        executor_.reclaim(device);
     return memory(device).allocatable >= bytes;
 }
 

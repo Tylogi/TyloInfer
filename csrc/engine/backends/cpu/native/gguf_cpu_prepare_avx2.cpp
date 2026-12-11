@@ -73,6 +73,15 @@ void hidden_quant_avx2(const float* input,void* packed,int columns,int type) {
             _mm256_storeu_si256(out+3,_mm256_permute2x128_si256(hi01,hi23,0x31));
         }
     }
+    if(type>=GGML_TYPE_TQ2_T && type<=GGML_TYPE_TQK4) {
+        auto* values=reinterpret_cast<int16_t*>(static_cast<uint8_t*>(packed)+trellis_activation_offset(columns));
+        auto* scales=reinterpret_cast<float*>(values+columns);
+        for(int b=0;b<columns/32;++b) {
+            scales[b]=_mm_cvtss_f32(_mm_cvtph_ps(_mm_cvtsi32_si128(q[b].d)));
+            for(int h=0;h<2;++h)_mm256_storeu_si256(reinterpret_cast<__m256i*>(values+32*b+16*h),
+                _mm256_cvtepi8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i*>(q[b].qs+16*h))));
+        }
+    }
 }
 void swiglu_fp16_avx2(const float* gate,const float* up,float* output,std::size_t count,float limit) {
     const auto round=[](__m256 value) {

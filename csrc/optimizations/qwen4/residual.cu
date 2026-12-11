@@ -192,7 +192,8 @@ namespace tyloi::optimizations::qwen4 {
 bool residual_activate_mix_q8_half_cuda(const void* weight,std::uint64_t stride,int hidden,int rank,
         int streams,int tokens,const void* down,const void* injection,const void* normalized,
         void* output,void* gate,cudaStream_t stream) {
-    if(hidden<1 || rank<32 || rank%32 || tokens<1 || tokens>4 || rank>INT_MAX/tokens ||
+    if(hidden<1 || rank<32 || rank%32 || tokens<1 || tokens>8 || rank>INT_MAX/tokens ||
+        (tokens>4 && rank/32>=64) ||
         (streams!=1 && streams!=2 && streams!=4) || stride<std::uint64_t(rank/32)*sizeof(block_q8_0))return false;
     const auto bytes=std::uint64_t(tokens)*(rank/32)*sizeof(block_q8_1);
     const auto launch=[&]<int M,int Streams>() {
@@ -217,7 +218,11 @@ bool residual_activate_mix_q8_half_cuda(const void* weight,std::uint64_t stride,
     if(tokens==1)return dispatch.template operator()<1>();
     if(tokens==2)return dispatch.template operator()<2>();
     if(tokens==3)return dispatch.template operator()<3>();
-    return dispatch.template operator()<4>();
+    if(tokens==4)return dispatch.template operator()<4>();
+    if(tokens==5)return dispatch.template operator()<5>();
+    if(tokens==6)return dispatch.template operator()<6>();
+    if(tokens==7)return dispatch.template operator()<7>();
+    return dispatch.template operator()<8>();
 }
 template<bool Injection>
 bool launch_activate_mix_q8(const void* weight,std::uint64_t stride,int hidden,int rank,

@@ -47,10 +47,10 @@ it('edits aliases without changing names and displays the selected alias', async
 
 it('always displays the actual managed directory and allows a manual location without resetting budgets', async () => {
   render(<PrefixCacheControls budget={100 * 2 ** 30} />);
-  await screen.findByText('/data/tyloinfer/prefix-cache');
+  await screen.findByText(/\/data\/tyloinfer\/prefix-cache/);
   fireEvent.change(screen.getByRole('combobox', { name: 'Prefix cache directory mode' }), { target: { value: 'manual' } });
   fireEvent.change(screen.getByRole('textbox', { name: 'Prefix cache directory' }), { target: { value: '/cache/prefix' } });
-  expect(screen.getByText('/data/tyloinfer/prefix-cache')).toBeVisible();
+  expect(screen.getByText(/\/data\/tyloinfer\/prefix-cache/)).toBeVisible();
   fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
   await waitFor(() => expect(runtimeApi.configureMemoryPolicy).toHaveBeenCalledExactlyOnceWith({ prefix_directory: '/cache/prefix' }));
 });
@@ -84,7 +84,7 @@ it('does not fetch an old cache-directory job from a different server', async ()
   let resolve!: (value: { operation_id: string }) => void;
   vi.mocked(runtimeApi.configureMemoryPolicy).mockReturnValueOnce(new Promise((done) => { resolve = done; }));
   render(<PrefixCacheControls budget={100 * 2 ** 30} />);
-  await screen.findByText('/data/tyloinfer/prefix-cache');
+  await screen.findByText(/\/data\/tyloinfer\/prefix-cache/);
   fireEvent.change(screen.getByLabelText('SSD budget mode'), { target: { value: 'manual' } });
   fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
   await waitFor(() => expect(runtimeApi.configureMemoryPolicy).toHaveBeenCalledOnce());
@@ -99,7 +99,7 @@ it('does not add an old cache-directory job after navigating away', async () => 
   let resolve!: (value: Awaited<ReturnType<typeof jobsApi.getJob>>) => void;
   vi.mocked(jobsApi.getJob).mockReturnValueOnce(new Promise((done) => { resolve = done; }));
   const view = render(<PrefixCacheControls budget={100 * 2 ** 30} />);
-  await screen.findByText('/data/tyloinfer/prefix-cache');
+  await screen.findByText(/\/data\/tyloinfer\/prefix-cache/);
   fireEvent.change(screen.getByLabelText('SSD budget mode'), { target: { value: 'manual' } });
   fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
   await waitFor(() => expect(jobsApi.getJob).toHaveBeenCalledOnce());
@@ -132,7 +132,7 @@ it.each(['aliases', 'directory'])('does not show a stale %s error after leaving 
     fireEvent.click(screen.getByRole('button', { name: 'Alias mapping' }));
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   } else {
-    await screen.findByText('/data/tyloinfer/prefix-cache');
+    await screen.findByText(/\/data\/tyloinfer\/prefix-cache/);
     fireEvent.change(screen.getByLabelText('SSD budget mode'), { target: { value: 'manual' } });
     fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
   }

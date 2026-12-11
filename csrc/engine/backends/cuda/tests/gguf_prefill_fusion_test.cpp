@@ -339,7 +339,7 @@ void test_mixed_projection_inputs(tyloi::cuda::Executor& executor) {
     const auto reference = shared.forward(project, matrix, 1).to(kCPU, kFloat32);
     require(std::equal(reused.data_ptr<float>(), reused.data_ptr<float>() + reused.numel(),
         reference.data_ptr<float>()), "shared expert output changed when reusing the routed packet");
-    for (const int tokens : {1, 2, 5}) {
+    for (const int tokens : {1, 2, 3, 4, 5, 8, 32}) {
         auto host = cuda::empty({tokens, 2 * columns}, cpu.dtype(kFloat32));
         for (std::int64_t i = 0; i < host.numel(); ++i)
             host.data_ptr<float>()[i] = float(.5 * std::sin(i * .031));
@@ -349,6 +349,14 @@ void test_mixed_projection_inputs(tyloi::cuda::Executor& executor) {
         const auto expected = project.run(first, (gate * cuda::sigmoid(gate)) * up).to(kCPU, kFloat32);
         const auto actual = cuda::gguf::project_swiglu(*first.representation<GgmlQuantizedTensor>(), gate_up)
             .to(kCPU, kFloat32);
+        for (const bool separate : {false, true}) {
+            const auto g = separate ? gate.contiguous() : gate;
+            const auto u = separate ? up.contiguous() : up;
+            const auto split = cuda::gguf::project_swiglu(*first.representation<GgmlQuantizedTensor>(), g, u)
+                .to(kCPU, kFloat32);
+            require(std::memcmp(split.data_ptr(), actual.data_ptr(), actual.nbytes()) == 0,
+                "split or strided SwiGLU changed the joined projection result");
+        }
         require(actual.sizes() == expected.sizes(), "shared SwiGLU projection shape differs");
         for (std::int64_t i = 0; i < actual.numel(); ++i)
             require(std::abs(actual.data_ptr<float>()[i] - expected.data_ptr<float>()[i]) < 1e-3f,

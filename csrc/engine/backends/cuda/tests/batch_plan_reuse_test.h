@@ -64,6 +64,37 @@ inline void check_batch_plan_reuse() {
     cache.completed(); require(!cache.reuse(rows, true));
     require(completions >= 7);
 
+    models::VerificationPlanCache<int, int> verification;
+    std::array<int, 3> owners{};
+    std::vector<int*> cohort{&owners[0], &owners[1]};
+    const std::vector<std::int64_t> widths{2, 2}, bounds{4, 4};
+    bool valid = true, fail = false;
+    const auto refresh = [&](int&) {
+        if (fail) throw std::runtime_error("injected verification refresh failure");
+        return valid;
+    };
+    const auto complete = [](int& value) { ++value; };
+    const auto replace = [&] { verification.replace(1, cohort, widths, bounds); };
+    replace(); require(!verification.reuse(cohort, widths, bounds, refresh));
+    replace(); verification.completed(complete);
+    auto* live = verification.reuse(cohort, widths, bounds, refresh);
+    require(live && *live == 2);
+    require(!verification.reuse(cohort, widths, bounds, refresh));
+    replace(); verification.completed(complete); valid = false;
+    require(!verification.reuse(cohort, widths, bounds, refresh)); valid = true;
+    replace(); verification.completed(complete);
+    auto changed_cohort = cohort; changed_cohort[1] = &owners[2];
+    require(!verification.reuse(changed_cohort, widths, bounds, refresh));
+    replace(); verification.completed(complete);
+    require(!verification.reuse(cohort, std::vector<std::int64_t>{2, 1}, bounds, refresh));
+    replace(); verification.completed(complete);
+    require(!verification.reuse(cohort, widths, std::vector<std::int64_t>{3, 4}, refresh));
+    replace(); verification.completed(complete); fail = true; threw = false;
+    try { (void)verification.reuse(cohort, widths, bounds, refresh); }
+    catch (const std::runtime_error&) { threw = true; }
+    require(threw); fail = false;
+    require(!verification.reuse(cohort, widths, bounds, refresh));
+
     using Graph = ops::Qsa::Graph;
     for (std::int64_t width = 1; width <= 8; ++width) {
         Graph::Request request;

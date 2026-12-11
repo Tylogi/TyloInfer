@@ -1,6 +1,7 @@
 #include "engine/backends/cuda/native/env.h"
 #include "tensor.h"
 #include "pinned_copy.h"
+#include "inline_values.h"
 #include "engine/backends/cuda/kernels/copy_bytes.cuh"
 #include "engine/backends/cuda/native/allocation.h"
 
@@ -23,6 +24,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <cstdlib>
 #include <memory>
 #include <mutex>
@@ -35,6 +37,16 @@ void AllocationScope::record(const std::shared_ptr<TensorStorage>& storage) {
         log_->push_back(storage);
 }
 namespace {
+struct InlineValues {
+    unsigned char data[inline_tensor_bytes];
+};
+
+__global__ void copy_inline_values_kernel(unsigned char* destination, InlineValues values,
+                                         unsigned bytes) {
+    const unsigned i = threadIdx.x;
+    if (i < bytes) destination[i] = values.data[i];
+}
+
 struct StateCopyDescriptor {
     void* destination;
     const void* source;
@@ -588,6 +600,24 @@ void copy_pinned_batch(std::span<DenseTensor> destinations, std::span<const Dens
     const auto blocks = unsigned(std::clamp((maximum + bytes_per_block - 1) / bytes_per_block,
         std::size_t{1}, max_blocks_per_range));
     copy_pinned_ranges<<<dim3(blocks, unsigned(sources.size())), 256, 0, stream.stream()>>>(batch);
+    TYLOINFER_NATIVE_CUDA_CHECK(cudaGetLastError());
+}
+
+void copy_inline_values(DenseTensor& destination, std::span<const std::byte> values) {
+    destination.require_dense();
+    if (!destination.is_cuda() || !destination.is_contiguous() ||
+        destination.nbytes() != values.size() || values.size() > inline_tensor_bytes)
+        throw std::invalid_argument("invalid inline tensor copy");
+    if (values.empty()) return;
+    const auto device = destination.device().index;
+    auto context = default_context(device);
+    const auto stream = current_stream(device);
+    DeviceGuard guard(device);
+    InlineValues packet{};
+    std::memcpy(packet.data, values.data(), values.size());
+    destination.record_stream(reinterpret_cast<std::uintptr_t>(stream.stream()), stream.lifetime());
+    copy_inline_values_kernel<<<1, inline_tensor_bytes, 0, stream.stream()>>>(
+        destination.data_ptr<unsigned char>(), packet, unsigned(values.size()));
     TYLOINFER_NATIVE_CUDA_CHECK(cudaGetLastError());
 }
 

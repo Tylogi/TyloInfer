@@ -1027,7 +1027,7 @@ void check_accepted_prefix_rollback(int bits) {
 void check_async_history(int ram_bits=0) {
     constexpr int heads=8,kh=2,width=17,iw=13,length=260;
     const auto f=::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kFloat32);
-    tyloi::cuda::QsaTqCache cache(512,heads,kh,width,3,iw,512,f,false,ram_bits,{},true);
+    tyloi::cuda::QsaTqCache cache(512,heads,kh,width,3,iw,512,f,false,ram_bits,{},ram_bits!=0);
     cache.set_budget(16ULL<<20);
     std::vector<float> source(length*kh*width);
     for(std::size_t i=0;i<source.size();++i)source[i]=.04f*std::sin(float(i)*.13f);

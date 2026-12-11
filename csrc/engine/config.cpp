@@ -170,7 +170,9 @@ Config resolve_config(std::int64_t prefill_chunk_size, int continuous_batching) 
 }
 
 Config resolve_config(const EngineOptions& options) {
-    auto config = resolve_config(options.prefill_chunk_size, options.continuous_batching);
+    const auto capacity = options.continuous_batching == -1
+        ? (options.device.is_cuda() ? default_concurrent_requests : 0) : options.continuous_batching;
+    auto config = resolve_config(options.prefill_chunk_size, capacity);
     if (options.prefix_cache.directory) config.prefix_cache.directory = *options.prefix_cache.directory;
     if (options.prefix_cache.disk_bytes) config.prefix_cache.disk_bytes = *options.prefix_cache.disk_bytes;
     if (options.prefix_cache.ram_bytes) config.prefix_cache.ram_bytes = *options.prefix_cache.ram_bytes;
@@ -178,8 +180,8 @@ Config resolve_config(const EngineOptions& options) {
 }
 
 ContinuousBatchConfig resolve_batch_config(int capacity, std::int64_t prefill_chunk_size) {
-    if (capacity < 0)
-        throw std::invalid_argument("continuous batching capacity must be non-negative");
+    if (capacity < 0 || capacity > static_cast<int>(max_continuous_batch_sequences))
+        throw std::invalid_argument("concurrent request limit must be in [0, 32]");
     if (prefill_chunk_size <= 0)
         throw std::invalid_argument("prefill chunk size must be positive");
     ContinuousBatchConfig config;

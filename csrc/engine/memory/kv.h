@@ -13,6 +13,7 @@ namespace tyloi::engine {
 struct KvOptions {
     std::string placement = "auto";
     bool dynamic = false;
+    bool preallocate_context = false;
     bool budget_policy = false, ram_preallocated = true;
     std::size_t gpu_budget = 0;
     std::size_t gpu_limit = 0, ram_limit = 0;

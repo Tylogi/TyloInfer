@@ -353,7 +353,7 @@ struct Native {
             if (!state.predictor || !state.predictor->belongs_to(*predictor))
                 throw std::invalid_argument("predictor state is unavailable or belongs to another model");
             budget.reserve(predictor->reset_growth(*state.predictor, 1));
-            predictor->reset(*state.predictor, 1);
+            predictor->reset_for_request(*state.predictor, 1);
         }
     }
     void release() {

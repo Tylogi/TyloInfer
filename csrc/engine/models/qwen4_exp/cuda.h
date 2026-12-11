@@ -38,6 +38,8 @@ class Qwen4BatchDecodeGraph {
     void completed(Plan&);
     BatchGrowth exit_growth() const;
     bool pause(State&);
+    bool pause_all();
+    bool evict_cached();
     void release(State&);
     bool release_verification_workspace();
     void clear();

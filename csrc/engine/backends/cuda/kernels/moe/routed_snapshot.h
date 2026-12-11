@@ -81,6 +81,11 @@ void snapshot_stream_plan(const StreamPlanSnapshot&,cudaStream_t stream);
 // in moe_copy_mapped_staged. Consumer targets must not alias live copy ranges.
 void snapshot_staged_copy_plan(const StreamPlanSnapshot&, const std::uint32_t* packet_ready,
     cudaStream_t stream);
+// The resident map belongs to the replay lease and covers all projection roles.
+// A complete resident selection publishes empty streamed consumers without
+// waiting for host packet preparation. Resident kernels own any pending uploads.
+void snapshot_staged_copy_plan(const StreamPlanSnapshot&, const std::uint32_t* packet_ready,
+    const std::uint8_t* resident_ready, cudaStream_t stream);
 // A stable, GPU-readable residency table can prove that no selected expert
 // needs streaming. No CPU slots may be active. The caller still serves the
 // CPU task before reusing its mapped packet, preserving route learning.

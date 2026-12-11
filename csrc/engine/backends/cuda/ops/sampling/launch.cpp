@@ -113,7 +113,8 @@ static tyloi::cuda::NumericType sample_type(const ::tyloi::DenseTensor& x) {
 
 template<bool Conditional>
 static ::tyloi::DenseTensor sample_top_k_compact_impl(
-    ::tyloi::DenseTensor logits,int64_t top_k,const volatile int32_t* enabled, ::tyloi::DenseTensor out = {}) {
+    ::tyloi::DenseTensor logits,int64_t top_k,const volatile int32_t* enabled,
+    ::tyloi::DenseTensor out = {}, bool read_host = false) {
     if (!(logits.is_cuda() && logits.is_contiguous() && logits.dim()==2))
         throw std::runtime_error("sample_top_k_compact: logits must be contiguous CUDA [B,V]");
     if (!(logits.scalar_type()==::tyloi::kFloat32 ||
@@ -122,23 +123,38 @@ static ::tyloi::DenseTensor sample_top_k_compact_impl(
     const int B=int(logits.size(0)),V=int(logits.size(1));
     if (!(B>0 && B<=32 && logits.size(1)<=INT_MAX && top_k>0 && top_k<=V && top_k<=SAMPLE_RADIX_MAX_TOP_K))
         throw std::runtime_error("sample_top_k_compact: unsupported rows, vocab or top-k");
+    const MfqCudaGuard guard(logits.get_device());
     const int items=V<=8192?1:V<=65536?4:8;
     const int blocks=(V+SAMPLE_BD*items-1)/(SAMPLE_BD*items);
     // Explicit types keep these non-dependent for nvcc's MSVC-mode front end.
+    int64_t* host_output=nullptr;
+    if(read_host) {
+        out=::tyloi::cuda::empty({B,top_k},logits.options().device(::tyloi::kCPU)
+            .dtype(::tyloi::kInt64).pinned_memory(true));
+        void* mapped=nullptr;
+        if(cudaHostGetDevicePointer(&mapped,out.data_ptr(),0)==cudaSuccess && mapped)
+            host_output=static_cast<int64_t*>(mapped);
+        else {(void)cudaGetLastError();out={};}
+    }
     if(!out.defined())out=::tyloi::cuda::empty({B,top_k},logits.options().dtype(::tyloi::kInt64));
-    if (!(out.is_cuda() && out.device()==logits.device() && out.is_contiguous() &&
+    if (!((host_output || (out.is_cuda() && out.device()==logits.device())) && out.is_contiguous() &&
         out.scalar_type()==::tyloi::kInt64 && out.dim()==2 && out.size(0)==B && out.size(1)==top_k))
         throw std::runtime_error("sample_top_k_compact: output must be contiguous int64 CUDA [B,K] on the logit device");
-    ::tyloi::DenseTensor a=::tyloi::cuda::empty({int64_t(B)*blocks*top_k},out.options());
+    ::tyloi::DenseTensor a=::tyloi::cuda::empty({int64_t(B)*blocks*top_k},logits.options().dtype(::tyloi::kInt64));
     ::tyloi::DenseTensor b=::tyloi::cuda::empty(a.sizes(),a.options());
-    tyloi::cuda::sampling_raw::compact(logits.data_ptr(), out.data_ptr<int64_t>(), a.data_ptr<int64_t>(),
+    tyloi::cuda::sampling_raw::compact(logits.data_ptr(), host_output?host_output:out.data_ptr<int64_t>(), a.data_ptr<int64_t>(),
         b.data_ptr<int64_t>(), B, V, int(top_k), Conditional ? enabled : nullptr, sample_type(logits), mfq_current_cuda_stream());
     TYLOINFER_CUDA_CHECK(cudaGetLastError());
+    if(host_output)TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(mfq_current_cuda_stream()));
+    else if(read_host)return out.cpu();
     return out;
 }
 
 ::tyloi::DenseTensor sample_top_k_compact_cuda(::tyloi::DenseTensor logits,int64_t top_k) {
     return sample_top_k_compact_impl<false>(std::move(logits),top_k,nullptr);
+}
+::tyloi::DenseTensor sample_top_k_compact_host_cuda(::tyloi::DenseTensor logits,int64_t top_k) {
+    return sample_top_k_compact_impl<false>(std::move(logits),top_k,nullptr,{},true);
 }
 ::tyloi::DenseTensor sample_top_k_compact_if_cuda(
         ::tyloi::DenseTensor logits,int64_t top_k,const volatile int32_t* enabled,::tyloi::DenseTensor output) {

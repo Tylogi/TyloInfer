@@ -107,10 +107,20 @@ public:
     static std::vector<Tensor> prepare_independent_layers(std::span<const IndependentRows> layers);
     /** Run one independent batch using prepared state addresses and project its output. */
     Tensor forward_independent_batch(State&, const Tensor&, const std::vector<Tensor>&, const Tensor&) const;
+    struct GraphRow {
+        State* state;
+        std::span<const Tensor> convolution, recurrent;
+        std::int64_t confirmed;
+    };
+    /** Prepare request and checkpoint addresses for a uniform verification window. */
+    Tensor prepare_graph_addresses(std::span<const GraphRow>, std::int64_t width) const;
+    /** Execute independent windows with optional fused output preparation. */
+    Tensor forward_graph_batch(std::span<const GraphRow>, const Tensor&,
+        const std::vector<Tensor>& projections, const Tensor& addresses, bool project_output = false) const;
     /** Execute a graph window and update its supplied checkpoints. */
     Tensor forward_graph(State&, const Tensor&, std::int64_t confirmed,
         std::vector<Tensor>& checkpoint_conv, std::vector<Tensor>& checkpoint_state,
-        const std::vector<Tensor>& projections = {}) const;
+        const std::vector<Tensor>& projections = {}, bool project_output = true) const;
     bool records_verification(const State&, std::int64_t width) const;
     Tensor verify_readonly(const State&, const Tensor&, VerificationRecord&) const;
     /** Bind graph checkpoints for speculative rollback. */

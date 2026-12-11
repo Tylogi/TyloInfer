@@ -86,7 +86,8 @@ target_link_libraries(mfq-gguf-cpu PRIVATE mfq-ggml mfq-ggml-internal-headers)
 set_target_properties(mfq-gguf-cpu PROPERTIES POSITION_INDEPENDENT_CODE ON)
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|X86_64|i.86)$")
     set(gguf_cpu_avx2 native/gguf_cpu_avx2.cpp native/gguf_cpu_q2_avx2.cpp
-        native/gguf_cpu_prepare_avx2.cpp)
+        native/gguf_cpu_prepare_avx2.cpp native/gguf_cpu_k_avx2.cpp
+        native/gguf_cpu_extended_avx2.cpp native/gguf_cpu_trellis_avx2.cpp)
     target_sources(mfq-gguf-cpu PRIVATE ${gguf_cpu_avx2})
     target_compile_definitions(mfq-gguf-cpu PRIVATE TYLOINFER_GGUF_CPU_AVX2=1)
     if(MSVC)

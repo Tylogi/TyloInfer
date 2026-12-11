@@ -8,6 +8,7 @@
 #include "models/policies.h"
 #include "jobs/jobs.h"
 #include "instance.h"
+#include "engine/config.h"
 
 #include <charconv>
 #include <cmath>
@@ -161,7 +162,7 @@ LoadOptions model_load_options(const ModelCatalog::Artifact& artifact, const Run
     if (const auto chunk = requirements.value("prefill_chunk_size", json{}); !chunk.is_null() && chunk != "auto")
         options.prefill_chunk_size = integer(requirements, "prefill_chunk_size", 0, 0, 8192);
     if (!requirements.value("continuous_batching", json{}).is_null())
-        options.continuous_batching = static_cast<int>(integer(requirements, "continuous_batching", 0, 0, std::numeric_limits<int>::max()));
+        options.continuous_batching = static_cast<int>(integer(requirements, "continuous_batching", 0, 0, engine::max_continuous_batch_sequences));
     if (const auto devices = requirements.value("device_ids", json{}); !devices.is_null()) {
         if (!devices.is_array() || devices.size() != 1 || !devices.front().is_string() || backend != "cuda")
             throw ApiError(400, "invalid_request", "device_ids requires a single CUDA device index");
@@ -191,6 +192,12 @@ LoadOptions model_load_options(const ModelCatalog::Artifact& artifact, const Run
     if (artifact.structured_decisions && !options.jev_full_vram) options.jev_full_vram = false;
 
     auto& kv = options.kv;
+    if(const auto mode=requirements.value("kv_allocation",json{});!mode.is_null()) {
+        if(backend!="cuda")throw ApiError(400,"kv_allocation_unsupported","KV allocation modes require CUDA");
+        if(mode=="safe")kv.allocation=engine::KvAllocationMode::safe;
+        else if(mode=="streaming")kv.allocation=engine::KvAllocationMode::streaming;
+        else throw ApiError(400,"invalid_request","kv_allocation must be safe or streaming");
+    }
     if (backend == "cuda" && artifact.sparse_attention) {
         kv.qsa_mode = engine::QsaCacheMode::automatic;
         kv.ssd_directory = path_utf8(ssd_kv_directory);
@@ -225,6 +232,13 @@ LoadOptions model_load_options(const ModelCatalog::Artifact& artifact, const Run
             } else if (vram) kv.vram_preallocated = vram;
             if (manual.contains("kv_quantization")) apply_quantization(kv, checked_kv_quantization(manual.at("kv_quantization")));
         }
+    }
+    if (kv.allocation == engine::KvAllocationMode::safe) {
+        kv.placement = artifact.sparse_attention ? "ram" : "vram";
+        kv.ram_preallocated = true;
+        kv.vram_preallocated = !artifact.sparse_attention;
+    } else if (kv.allocation == engine::KvAllocationMode::streaming) {
+        kv.vram_preallocated = false;
     }
     if (kv.placement == "auto_ssd" && (backend != "cuda" || !artifact.sparse_attention))
         throw ApiError(400, "qsa_kv_offload_unsupported", "SSD KV requires CUDA sparse attention");
@@ -324,7 +338,7 @@ void models_load(const Services& services, const httplib::Request& request, http
     const auto artifact = catalog.resolve(artifact_id);
     if (artifact.id != artifact_id) throw ApiError(400, "invalid_request", "loading requires an artifact ID");
     const auto requirements = body.value("requirements", json::object());
-    fields(requirements, {"context_size", "prefill_chunk_size", "continuous_batching", "yarn_enabled", "jev_weights",
+    fields(requirements, {"context_size", "prefill_chunk_size", "continuous_batching", "kv_allocation", "yarn_enabled", "jev_weights",
         "context_management", "qsa_kv_offload", "kv_quantization", "kv_memory", "device_ids", "gguf_companions"});
     if (requirements.contains("context_size") && requirements.at("context_size").is_null())
         throw ApiError(400, "invalid_request", "omit context_size to use the model default");

@@ -23,6 +23,7 @@ DenseTensor project(const GgmlQuantizedTensor&, DenseTensor, bool allow_mmq = tr
 DenseTensor project_gated(const GgmlQuantizedTensor&, const DenseTensor& input,
     const DenseTensor& gate, bool silu);
 DenseTensor project_swiglu(const GgmlQuantizedTensor&, const DenseTensor& gate_up);
+DenseTensor project_swiglu(const GgmlQuantizedTensor&, const DenseTensor& gate, const DenseTensor& up);
 bool can_prefill_residual(const GgmlQuantizedTensor&, std::int64_t tokens, const DenseTensor& residual);
 DenseTensor project_prefill_residual(const GgmlQuantizedTensor&, DenseTensor, const DenseTensor& residual);
 std::optional<std::size_t> grouped_routed_scratch(const GgmlQuantizedTensor&, std::size_t rows,

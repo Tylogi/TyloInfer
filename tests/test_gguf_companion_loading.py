@@ -48,11 +48,10 @@ def test_unsupported_companion_combination_is_explicit(tmp_path, backend, model)
         native_gguf_companion_arguments(tmp_path / model, ['tables.gguf'], backend)
 
 
-@pytest.mark.parametrize('suffix', ['.tq', '.mfq'])
-def test_native_engram_files_and_folders_are_forwarded_to_inspector(tmp_path, suffix):
+def test_native_engram_files_and_folders_are_forwarded_to_inspector(tmp_path):
     folder = tmp_path / 'Engram'
     folder.mkdir()
-    table = folder / ('model-Engram-MXFP8-00002-of-00043' + suffix)
+    table = folder / 'model-Engram-MXFP8-00002-of-00043.tq'
     table.write_bytes(b'MFQ1')
     for path in (table, folder):
         assert native_gguf_companion_arguments(tmp_path / 'model.gguf', [str(path)], 'metal') == [

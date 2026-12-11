@@ -347,7 +347,9 @@ inline void qsa_kv_offload_case() {
         equal(actual.forward(x,positions,history,true),oracle.forward(x,positions,history,true),"QSA streamed truncate/replay");
         store->flush();
         if (!metric(store,"qsa_kv_ssd_read_bytes") || !metric(store,"qsa_kv_h2d_bytes"))
-            throw std::runtime_error("QSA parity must exercise RAM and SSD restoration");
+            throw std::runtime_error("QSA parity must exercise RAM and SSD restoration: disk="+
+                std::to_string(metric(store,"qsa_kv_ssd_read_bytes"))+" h2d="+
+                std::to_string(metric(store,"qsa_kv_h2d_bytes"))+" width="+std::to_string(width));
         actual.reset();store->flush();
         // Preallocated arenas belong to the session, while reset releases all
         // logical blocks and cold storage. The non-preallocated case above

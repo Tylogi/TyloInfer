@@ -24,6 +24,8 @@ bool sample_top_k_top_p_host_cuda(const ::tyloi::DenseTensor& logits, const ::ty
     const ::tyloi::DenseTensor& output, double temperature, int64_t top_k, double top_p);
 // [B,top_k] int64 packets: high 32 bits original f32 logit, low 32 bits token ID.
 ::tyloi::DenseTensor sample_top_k_compact_cuda(::tyloi::DenseTensor logits,int64_t top_k);
+// Returns a completed CPU packet, using mapped pinned storage when available.
+::tyloi::DenseTensor sample_top_k_compact_host_cuda(::tyloi::DenseTensor logits,int64_t top_k);
 // A stable device flag selects work at replay time without another graph
 // shape. The owner must publish it before launch and retain it through replay.
 ::tyloi::DenseTensor sample_top_k_compact_if_cuda(

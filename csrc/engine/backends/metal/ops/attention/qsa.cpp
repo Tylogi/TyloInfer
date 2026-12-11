@@ -304,7 +304,7 @@ std::vector<Tensor> Qsa::storage(const State& state) const {
     return result;
 }
 void Qsa::leave_graph(State&) const {}
-void Qsa::reset(State& state) const { state.impl_ = std::make_unique<State::Impl>(*impl_); }
+void Qsa::reset(State& state, bool) const { state.impl_ = std::make_unique<State::Impl>(*impl_); }
 void Qsa::truncate(State& state, std::int64_t keep) const {
     state.impl_->keys.truncate(keep); state.impl_->values.truncate(keep); state.impl_->index.truncate(keep);
     state.impl_->pooled.truncate(std::min(state.impl_->pooled.position(), keep / impl_->config.pool));
@@ -627,6 +627,7 @@ std::optional<GraphRequest> Qsa::Graph::preferred_staging_reservation(bool& acce
 void Qsa::Graph::select_reserved_staging(bool) {}
 bool Qsa::Graph::staging_rebind_required() const { return false; }
 int Qsa::Graph::pending_kind() const { return 0; }
+bool Qsa::Graph::history_requires_completion() const { return false; }
 std::pair<int, std::vector<const DenseTensor*>> Qsa::Graph::pending(std::int64_t, std::int64_t) const { return {}; }
 std::vector<std::pair<Device, std::size_t>> Qsa::Graph::growth(
         std::vector<std::pair<Device, std::size_t>>*) const {

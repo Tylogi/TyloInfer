@@ -34,7 +34,7 @@ __global__ void paired_gate_up(const std::uint64_t* gate,const std::uint64_t* up
     const int count=group?group->count:1;
     const auto ga=expert>=0 && expert<experts?gate[expert]:0;
     const auto ua=expert>=0 && expert<experts?up[expert]:0;
-    if constexpr(Fused && Capacity==1)if(!ga && !ua) {
+    if constexpr(Fused)if(!ga && !ua) {
         // Missing projections produce an all-zero packet without staging inputs.
         constexpr int Words=sizeof(block_q8_1)/sizeof(unsigned);
         if(tid<count*Words) {

@@ -564,6 +564,79 @@ void run_expert_copy_plan(std::size_t descriptors) {
     }
 }
 
+void run_resident_empty_packet(bool wide_ids, int roles) {
+    using namespace tyloi::cuda;
+    constexpr int experts=7, capacity=4, storage=512, mask_offset=256, payload_offset=320;
+    Stream stream;
+    Mapped signals(128), packet(moe_copy_packet_bytes(capacity)), metadata(storage), resident(experts);
+    Device plan(moe_staged_copy_plan_bytes(capacity)), controls(storage), ids(3*8);
+    std::memset(signals.host,0,128);
+    std::memset(packet.host,0,moe_copy_packet_bytes(capacity));
+    auto* flags=reinterpret_cast<std::uint32_t*>(signals.host);
+    struct Cancel {
+        std::uint32_t* flags;
+        cudaStream_t stream;
+        ~Cancel() {
+            for(int i:{10,16})std::atomic_ref<std::uint32_t>(flags[i]).store(2,std::memory_order_seq_cst);
+            (void)cudaStreamSynchronize(stream);
+        }
+    } cancel{flags,stream.value};
+    const std::array<std::int32_t,3> narrow{1,4,1};
+    const std::array<std::int64_t,3> wide{1,4,1};
+    check(cudaMemcpy(ids.value,wide_ids?static_cast<const void*>(wide.data()):narrow.data(),
+        wide_ids?sizeof(wide):sizeof(narrow),cudaMemcpyHostToDevice));
+    StreamPlanSnapshot p;
+    p.ready=reinterpret_cast<const std::uint32_t*>(signals.device)+16;
+    p.mapped=packet.device;
+    p.cancelled=reinterpret_cast<const std::uint32_t*>(packet.device)+4;
+    p.snapshot=plan.value;p.capacity=capacity;p.experts=experts;p.selected_slots=3;p.address_tables=roles;
+    if(wide_ids)p.ids=static_cast<const std::int64_t*>(ids.value);
+    else p.ids32=static_cast<const std::int32_t*>(ids.value);
+    p.mapped_addresses=reinterpret_cast<const std::uint64_t*>(metadata.device);
+    p.addresses=static_cast<std::uint64_t*>(controls.value);
+    p.cpu_slots=reinterpret_cast<const std::int32_t*>(metadata.device+mask_offset);
+    p.device_slots=reinterpret_cast<std::int32_t*>(static_cast<unsigned char*>(controls.value)+mask_offset);
+    p.slots=4;
+    p.operator_payload={metadata.device+payload_offset,static_cast<unsigned char*>(controls.value)+payload_offset,64};
+    Graph graph;
+    check(cudaStreamBeginCapture(stream.value,cudaStreamCaptureModeGlobal));
+    snapshot_staged_copy_plan(p,reinterpret_cast<const std::uint32_t*>(signals.device)+10,resident.device,stream.value);
+    moe_copy_mapped_staged(p,4,128,stream.value);
+    check(cudaStreamEndCapture(stream.value,&graph.value));
+    check(cudaGraphInstantiate(&graph.executable,graph.value,0));
+    for(int replay=0;replay<8;++replay) {
+        const bool all_resident=(replay%2)==0;
+        std::memset(signals.host,0,128);
+        std::memset(resident.host,0,experts);
+        resident.host[1]=1;resident.host[4]=all_resident;
+        std::memset(metadata.host,0x35+replay,storage);
+        check(cudaMemsetAsync(controls.value,0xa5,storage,stream.value));
+        check(cudaGraphLaunch(graph.executable,stream.value));
+        if(!all_resident) {
+            if(cudaStreamQuery(stream.value)==cudaSuccess)
+                throw std::runtime_error("missing expert bypassed host packet publication");
+            std::atomic_ref<std::uint32_t>(flags[16]).store(1,std::memory_order_seq_cst);
+            std::atomic_ref<std::uint32_t>(flags[10]).store(1,std::memory_order_seq_cst);
+        }
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+        while(true) {
+            const auto status=cudaStreamQuery(stream.value);
+            if(status==cudaSuccess)break;
+            if(status!=cudaErrorNotReady)check(status);
+            if(std::chrono::steady_clock::now()>deadline)
+                throw std::runtime_error("resident expert selection waited for an unpublished empty packet");
+        }
+        std::array<unsigned char,storage> actual,expected;
+        actual.fill(0);expected.fill(0xa5);
+        for(int role=0;role<roles;++role)for(int expert:{1,4})
+            std::memset(expected.data()+8*(role*experts+expert),all_resident?0:0x35+replay,8);
+        std::memset(expected.data()+mask_offset,all_resident?0:0x35+replay,16);
+        std::memset(expected.data()+payload_offset,all_resident?0:0x35+replay,64);
+        check(cudaMemcpy(actual.data(),controls.value,storage,cudaMemcpyDeviceToHost));
+        if(actual!=expected)throw std::runtime_error("resident bypass retained stale streamed consumers or CPU masks");
+    }
+}
+
 void run_packing_overlap(int threads, bool wide_ids) {
     using namespace tyloi::cuda;
     constexpr std::size_t storage = 512, capacity = 4, experts = 7, roles = 3;
@@ -799,6 +872,8 @@ int main()try {
     run_expert_copy_plan(5);
     for (const int threads : {32, 128}) for (const bool wide_ids : {false, true})
         run_packing_overlap(threads, wide_ids);
+    for (const bool wide_ids : {false, true}) for (const int roles : {1, 2, 3})
+        run_resident_empty_packet(wide_ids, roles);
     run_resident_split_m1();
     run_cached_resident_views();
     run_wide_resident_publication();

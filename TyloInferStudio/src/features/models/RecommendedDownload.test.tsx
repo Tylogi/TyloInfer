@@ -9,6 +9,7 @@ const first = 'unsloth/Qwen3.5-9B-GGUF';
 const gyro = 'agentionai/Qwen4-35B-A3B-Gyro-GGUF';
 function info(repo: string): HubModelInfo {
   return { provider: 'huggingface', repo_id: repo, revision: 'resolved-version', source_url: `https://huggingface.co/${repo}`,
+    gated: false, downloads: 0, likes: 0, total_bytes: 100,
     files: [{ name: 'Q4/model.gguf', byte_size: 100 }], architectures: [], modalities: ['text'], tags: [], formats: ['gguf'],
     variants: [{ id: 'Q4', label: 'Q4', files: ['Q4/model.gguf'], byte_size: 100, format: 'gguf', configuration: { status: 'unknown', recommendation: 'unknown', reasons: [] } }],
   } as HubModelInfo;
@@ -49,11 +50,11 @@ it('preloads community results and files before opening the tab and retains them
 it('downloads the selected publisher at its resolved revision and keeps files when selected again', async () => {
   const api = services();
   render(browser(api));
-  const download = await screen.findByRole('button', { name: 'Download', exact: true });
+  const download = await screen.findByRole('button', { name: 'Download' });
   fireEvent.click(download);
   expect(api.createJob).toHaveBeenCalledWith('download.huggingface', expect.objectContaining({ repo_id: first, revision: 'resolved-version', include: expect.arrayContaining(['Q4/model.gguf']) }));
   fireEvent.click(screen.getByRole('button', { name: `Unsloth · ${first}` }));
-  expect(screen.getByRole('button', { name: 'Download', exact: true })).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Download' })).toBeVisible();
   expect(vi.mocked(api.modelsApi.hubModelInfo).mock.calls.filter(([provider, repo]) => provider === 'huggingface' && repo === first)).toHaveLength(1);
   expect(screen.getByRole('heading', { name: 'Model information' })).toBeVisible();
   expect(screen.getByText('Model information').closest('details')).toBeNull();
@@ -68,16 +69,16 @@ it('ignores a late response from the previous repository', async () => {
   await waitFor(() => expect(api.modelsApi.hubModelInfo).toHaveBeenCalled());
   fireEvent.click(screen.getByText('Qwen4-35B-A3B').closest('button')!);
   fireEvent.click(screen.getByRole('button', { name: `Gyro · ${gyro}` }));
-  await screen.findByRole('button', { name: 'Download', exact: true });
+  await screen.findByRole('button', { name: 'Download' });
   await act(async () => finish(info(first)));
-  fireEvent.click(screen.getByRole('button', { name: 'Download', exact: true }));
+  fireEvent.click(screen.getByRole('button', { name: 'Download' }));
   expect(api.createJob).toHaveBeenCalledWith('download.huggingface', expect.objectContaining({ repo_id: gyro }));
 });
 
 it('keeps downloads disabled when the connected service has no matching executor', async () => {
   const api = services();
   render(browser(api, []));
-  expect(await screen.findByRole('button', { name: 'Download', exact: true })).toBeDisabled();
+  expect(await screen.findByRole('button', { name: 'Download' })).toBeDisabled();
   expect(api.createJob).not.toHaveBeenCalled();
 });
 
@@ -85,7 +86,7 @@ it('automatically opens precisions and files for the initial repository in the p
   const api = services();
   render(<ModelBrowserView services={api} tr={tr} onError={vi.fn()} onJobCreated={vi.fn()} tab="official" onTabChange={vi.fn()}
     jobKinds={[]} manualMetadataActions />);
-  await screen.findByRole('button', { name: 'Download', exact: true });
+  await screen.findByRole('button', { name: 'Download' });
   expect(vi.mocked(api.modelsApi.hubModelInfo).mock.calls.filter(([provider, repo]) => provider === 'huggingface' && repo === first)).toHaveLength(1);
   expect(screen.queryByRole('button', { name: 'View precisions and files' })).not.toBeInTheDocument();
   expect(screen.getByText(/Files and folders/).closest('details')).toHaveAttribute('open');
@@ -96,14 +97,14 @@ it('automatically opens precisions and files for the initial repository in the p
 it('preloads unselected repositories and reuses them when switching models', async () => {
   const api = services();
   render(browser(api));
-  await screen.findByRole('button', { name: 'Download', exact: true });
+  await screen.findByRole('button', { name: 'Download' });
   await waitFor(() => expect(api.modelsApi.hubModelInfo).toHaveBeenCalledWith('huggingface', gyro, undefined, expect.any(AbortSignal)));
   fireEvent.click(screen.getByText('Qwen4-35B-A3B').closest('button')!);
   fireEvent.click(screen.getByRole('button', { name: `Gyro · ${gyro}` }));
-  await screen.findByRole('button', { name: 'Download', exact: true });
+  await screen.findByRole('button', { name: 'Download' });
   fireEvent.click(screen.getByText('Qwen3.5-9B').closest('button')!);
   fireEvent.click(screen.getByRole('button', { name: `Unsloth · ${first}` }));
-  await screen.findByRole('button', { name: 'Download', exact: true });
+  await screen.findByRole('button', { name: 'Download' });
   for (const repo of [first, gyro]) expect(vi.mocked(api.modelsApi.hubModelInfo).mock.calls.filter(([provider, name]) => provider === 'huggingface' && name === repo)).toHaveLength(1);
 });
 
@@ -124,6 +125,6 @@ it('shows metadata and estimated pressure from either source at its resolved rev
   expect(screen.getByText('MTP support').nextElementSibling).toHaveTextContent('Yes');
   fireEvent.change(screen.getByLabelText('Download source'), { target: { value: '1' } });
   await screen.findByRole('progressbar', { name: 'VRAM pressure: 10.0%' });
-  fireEvent.click(screen.getByRole('button', { name: 'Download', exact: true }));
+  fireEvent.click(screen.getByRole('button', { name: 'Download' }));
   await waitFor(() => expect(api.createJob).toHaveBeenCalledWith('download.modelscope', expect.objectContaining({ revision: 'resolved-version' })));
 });

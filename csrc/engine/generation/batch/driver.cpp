@@ -9,6 +9,9 @@
 #include "engine/weights/moe/residency/retention.h"
 
 #include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <array>
 #include <exception>
 #include <optional>
@@ -71,6 +74,12 @@ std::vector<models::Decoded> prefill_batch(models::Batch& batch, Executor& execu
         Budget& budget, Device device, std::vector<models::BatchState*> states, std::vector<Tensor> ids,
         std::span<const models::VerificationRow> verification, weights::Loan* prefill_loan,
         std::optional<std::size_t>* deferred_workspace) {
+    using Clock = std::chrono::steady_clock;
+    const auto* profile_flag = std::getenv("TYLOINFER_PROFILE_MTP_ALL_STEPS");
+    const bool profile_verification = !verification.empty() && profile_flag && profile_flag[0] == '1';
+    const auto started = profile_verification ? Clock::now() : Clock::time_point{};
+    double planning_ms = 0, graph_ms = 0;
+    std::size_t graph_events = 0;
     const weights::Cache::PinnedRecovery required_pinned(weights, device);
     Capture capture(executor,weights,budget,device);
     auto work=executor.work();
@@ -88,18 +97,27 @@ std::vector<models::Decoded> prefill_batch(models::Batch& batch, Executor& execu
                                    : batch.verify(states, std::move(ids), verification);
         for(;;) {
             StepResult<std::vector<models::Decoded>> step;
+            const auto tick = profile_verification ? Clock::now() : Clock::time_point{};
             {
                 const weights::PrefillExpertResidency residency(verification.empty());
                 auto scope = work->enter();
                 step = job.next();
             }
+            if (profile_verification) planning_ms += std::chrono::duration<double,std::milli>(Clock::now()-tick).count();
             const int events=int(bool(step.value))+int(bool(step.layer))+int(bool(step.workspace))+int(bool(step.graph));
             if(events>1 || (step.state==StepState::complete && events))
                 throw std::logic_error("invalid batch prefill event");
             if(!step)break;
             if(step.state!=StepState::advanced || result)throw std::logic_error("invalid batch prefill event");
             if(step.layer)work->step(*step.layer);
-            else if(step.graph)capture.step(*step.graph, false, deferred_workspace);
+            else if(step.graph) {
+                const auto tick = profile_verification ? Clock::now() : Clock::time_point{};
+                capture.step(*step.graph, false, deferred_workspace);
+                if (profile_verification) {
+                    graph_ms += std::chrono::duration<double,std::milli>(Clock::now()-tick).count();
+                    ++graph_events;
+                }
+            }
             else if(step.workspace) {
                 const auto request=*step.workspace;
                 if(request.bytes) {
@@ -128,6 +146,10 @@ std::vector<models::Decoded> prefill_batch(models::Batch& batch, Executor& execu
                     if (*output) outputs.push_back(output);
             prefill_loan->detach(outputs);
         }
+        if (profile_verification) std::fprintf(stderr,
+            "runtime_verification_driver requests=%zu total_ms=%.6f steps_ms=%.6f graph_events=%zu graph_ms=%.6f\n",
+            states.size(), std::chrono::duration<double,std::milli>(Clock::now()-started).count(),
+            planning_ms, graph_events, graph_ms);
         return std::move(*result);
     } catch(...) {
         auto failure=std::current_exception();

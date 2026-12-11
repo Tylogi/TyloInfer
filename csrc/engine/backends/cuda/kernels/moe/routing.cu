@@ -27,6 +27,7 @@
 #include <cstdint>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include "cache_transfer.h"
@@ -290,6 +291,90 @@ __global__ void __launch_bounds__(128) moe_topk_kernel(
     if (lane < top_k) {
         weights[static_cast<size_t>(row) * top_k + lane] = value * scale;
     }
+}
+
+template <typename scalar_t, int Slots, bool Delayed>
+__global__ void __launch_bounds__(128) moe_topk_softmax_register_kernel(
+        const scalar_t* __restrict__ logits, int32_t* __restrict__ ids,
+        float* __restrict__ weights, int rows, int experts, int top_k,
+        bool normalize, float norm_floor, float scale) {
+    const int row = blockIdx.x * blockDim.y + threadIdx.y;
+    const int lane = threadIdx.x;
+    if (row >= rows) return;
+    float values[Slots];
+    unsigned active = 0;
+    float maximum = -CUDART_INF_F;
+#pragma unroll
+    for (int slot = 0; slot < Slots; ++slot) {
+        const int expert = lane + slot * kWarpSize;
+        float value = expert < experts ? load_float(logits + size_t(row) * experts, expert) : -CUDART_INF_F;
+        value = isnan(value) ? -FLT_MAX : value;
+        values[slot] = value;
+        if (expert < experts) {
+            active |= 1u << slot;
+            maximum = fmaxf(maximum, value);
+        }
+    }
+    if constexpr (!Delayed) {
+        maximum = warp_max(maximum);
+        float sum = 0.f;
+#pragma unroll
+        for (int slot = 0; slot < Slots; ++slot) {
+            values[slot] = (active & (1u << slot)) ? expf(values[slot] - maximum) : 0.f;
+            sum += values[slot];
+        }
+        sum = warp_sum(sum);
+#pragma unroll
+        for (int slot = 0; slot < Slots; ++slot) values[slot] /= sum;
+    }
+    float selected = 0.f;
+    for (int rank = 0; rank < top_k; ++rank) {
+        float best = -CUDART_INF_F;
+        int best_id = INT_MAX;
+#pragma unroll
+        for (int slot = 0; slot < Slots; ++slot) {
+            const int expert = lane + slot * kWarpSize;
+            if ((active & (1u << slot)) &&
+                    (values[slot] > best || (values[slot] == best && expert < best_id))) {
+                best = values[slot];
+                best_id = expert;
+            }
+        }
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+        if constexpr (!Delayed) {
+            // Softmax weights are nonnegative, so their bits preserve ordering.
+            // Native warp reductions require SM80; older targets retain shuffles.
+            const unsigned local_bits = best >= 0.f ? __float_as_uint(best) : 0u;
+            const unsigned best_bits = __reduce_max_sync(0xffffffffu, local_bits);
+            best_id = __reduce_min_sync(0xffffffffu, local_bits == best_bits ? best_id : INT_MAX);
+            best = best_id == INT_MAX ? -CUDART_INF_F : __uint_as_float(best_bits);
+        } else
+#endif
+        {
+#pragma unroll
+            for (int offset = 16; offset; offset >>= 1) {
+                const float other = __shfl_xor_sync(0xffffffffu, best, offset);
+                const int other_id = __shfl_xor_sync(0xffffffffu, best_id, offset);
+                if (other > best || (other == best && other_id < best_id)) {
+                    best = other;
+                    best_id = other_id;
+                }
+            }
+        }
+        if (best_id < experts && (best_id & 31) == lane) active &= ~(1u << (best_id >> 5));
+        if (lane == rank) {
+            ids[size_t(row) * top_k + rank] = best_id;
+            selected = best;
+        }
+    }
+    if constexpr (Delayed) {
+        const float selected_max = warp_max(lane < top_k ? selected : -CUDART_INF_F);
+        selected = lane < top_k ? expf(selected - selected_max) : 0.f;
+        selected /= warp_sum(selected);
+    } else if (normalize) {
+        selected /= fmaxf(warp_sum(selected), norm_floor);
+    }
+    if (lane < top_k) weights[size_t(row) * top_k + lane] = selected * scale;
 }
 
 template <typename scalar_t>
@@ -961,6 +1046,21 @@ template<class T> void general_topk(const Router& a, cudaStream_t stream) {
     if (a.kernel == RouterKernel::fixed_512) {
         topk512_specialized_kernel<T, true, true><<<a.rows, 32, 0, stream>>>(
             static_cast<const T*>(a.logits), a.ids, a.weights, a.norm_floor, a.scale);
+    } else if (a.kernel == RouterKernel::cached && a.experts <= 512 && !a.bias && !a.sigmoid && !a.sqrt_softplus) {
+        const dim3 softmax_block(32, std::min(a.rows, 4));
+        const auto launch = [&](auto slots, auto delayed) {
+            moe_topk_softmax_register_kernel<T, decltype(slots)::value, decltype(delayed)::value>
+                <<<grid, softmax_block, 0, stream>>>(static_cast<const T*>(a.logits), a.ids, a.weights,
+                    a.rows, a.experts, a.top_k, a.normalize, a.norm_floor, a.scale);
+        };
+        const auto select = [&](auto delayed) {
+            if (a.experts <= 32) launch(std::integral_constant<int, 1>{}, delayed);
+            else if (a.experts <= 64) launch(std::integral_constant<int, 2>{}, delayed);
+            else if (a.experts <= 128) launch(std::integral_constant<int, 4>{}, delayed);
+            else if (a.experts <= 256) launch(std::integral_constant<int, 8>{}, delayed);
+            else launch(std::integral_constant<int, 16>{}, delayed);
+        };
+        if (a.delayed_softmax) select(std::true_type{}); else select(std::false_type{});
     } else if (a.kernel == RouterKernel::cached) {
         moe_topk_cached_kernel<T><<<grid, block, 0, stream>>>(
             static_cast<const T*>(a.logits), a.bias, a.ids, a.weights, a.rows, a.experts,

@@ -3,6 +3,8 @@
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/backends/cuda/executor/graph_pool_lease.h"
+#include "engine/backends/cuda/ops/attention/gdn/launch.h"
+#include "engine/backends/cuda/kernels/projection/gguf/linear.h"
 #include "engine/ops/gdn.h"
 #include "engine/weights/memory.h"
 #include <algorithm>
@@ -23,6 +25,92 @@ static void exact(const ::tyloi::DenseTensor& a,const ::tyloi::DenseTensor& b,co
 }
 static void check(cudaError_t e){if(e!=cudaSuccess)throw std::runtime_error(cudaGetErrorString(e));}
 
+template<class Execute,class Restore>
+void capture(tyloi::cuda::DecodeWindow&,Execute,Restore);
+
+static void check_independent_snapshots(bool benchmark=false) {
+ using namespace tyloi;
+ const int nk=benchmark?16:2,nv=benchmark?32:4,channels=(2*nk+nv)*128;
+ for(int batch:{2,4})for(int tokens:{2,4,8})for(bool half:{false,true})for(bool tiled:{false,true})for(int packing:{0,1,2}) {
+  if((benchmark && (batch!=4 || tokens==8 || tiled || packing)) || (packing==2 && batch*tokens>8))continue;
+  auto qkv=data({batch,tokens,channels},.2f,.1f);
+  auto gate=data({batch,tokens,nv*128},.3f,.1f);
+  auto alpha=data({batch,tokens,nv},.4f,.1f),beta=data({batch,tokens,nv},.5f,.1f);
+  if(half){qkv=qkv.to(kFloat16);gate=gate.to(kFloat16);alpha=alpha.to(kFloat16);beta=beta.to(kFloat16);}
+  auto weights=data({channels,1,4},.6f,.1f),bias=data({nv},.7f,.1f);
+  auto a_log=data({nv},.8f,.1f),norm=data({128},.9f,.1f);
+  std::vector<DenseTensor> conv,state,expected,expected_state,expected_conv;
+  std::vector<std::vector<DenseTensor>> snapshots_c(batch),snapshots_s(batch),reference_c(batch),reference_s(batch);
+  auto host=cuda::empty({batch,2+2*(tokens-1)},TensorOptions().device(kCPU).dtype(kInt64));
+  for(int row=0;row<batch;++row) {
+   conv.push_back(data({1,3,channels},.1f*row,.1f));
+   state.push_back(data({1,nv,128,128},.2f*row,.01f));
+   expected_state.push_back(state.back().clone());
+   auto* addresses=host.data_ptr<int64_t>()+row*host.size(1);
+   addresses[0]=reinterpret_cast<int64_t>(conv.back().data_ptr());
+   addresses[1]=reinterpret_cast<int64_t>(state.back().data_ptr());
+   for(int i=0;i<tokens-1;++i) {
+    snapshots_c[row].push_back(cuda::empty_like(conv.back()));
+    snapshots_s[row].push_back(cuda::empty_like(state.back()));
+    reference_c[row].push_back(cuda::empty_like(conv.back()));
+    reference_s[row].push_back(cuda::empty_like(state.back()));
+    addresses[2+2*i]=reinterpret_cast<int64_t>(snapshots_c[row].back().data_ptr());
+    addresses[3+2*i]=reinterpret_cast<int64_t>(snapshots_s[row].back().data_ptr());
+   }
+   auto result=gdn_decode_window_cuda(qkv.narrow(0,row,1),gate.narrow(0,row,1),alpha.narrow(0,row,1),beta.narrow(0,row,1),
+    conv.back(),expected_state.back(),weights,bias,a_log,norm,nk,nv,1,1e-6,1e-6,false,half,true,
+    reference_c[row],reference_s[row],tiled);
+   expected.push_back(result[0]);expected_conv.push_back(result[1]);
+  }
+  auto addresses=host.to(qkv.device());
+  auto actual=gdn_decode_window_cuda(qkv,gate,alpha,beta,conv.front(),state.front(),weights,bias,a_log,norm,
+   nk,nv,1,1e-6,1e-6,false,half,true,snapshots_c.front(),snapshots_s.front(),tiled,packing!=0,packing==2,addresses);
+  if(packing) {
+   const auto joined=cuda::cat(expected,0).contiguous();
+   auto prepared=cuda::empty_like(actual[0]);
+   if(packing==2)cuda::gguf::quantize_input_interleaved(joined.data_ptr(),half,batch*tokens,nv*128,prepared.data_ptr(),nullptr,mfq_current_cuda_stream());
+   else if(half)cuda::gguf::quantize_input_f16(joined.data_ptr(),batch*tokens,nv*128,prepared.data_ptr(),mfq_current_cuda_stream());
+   else cuda::gguf::quantize_input(joined.data_ptr<float>(),batch*tokens,nv*128,prepared.data_ptr(),mfq_current_cuda_stream());
+   exact(actual[0],prepared,"batched GDN prepared Q8 output differs");
+  }
+  for(int row=0;row<batch;++row) {
+   if(!packing)exact(actual[0].narrow(0,row,1),expected[row],"batched GDN snapshot output differs");
+   exact(actual[1].narrow(0,row,1),expected_conv[row],"batched GDN final convolution differs");
+   exact(state[row],expected_state[row],"batched GDN final recurrence differs");
+   for(int i=0;i<tokens-1;++i) {
+    exact(snapshots_c[row][i],reference_c[row][i],"batched GDN convolution checkpoint differs");
+    exact(snapshots_s[row][i],reference_s[row][i],"batched GDN recurrence checkpoint differs");
+   }
+  }
+  if(benchmark) {
+   std::vector<DenseTensor> roots;
+   for(bool packed:{false,true}) {
+    cuda::DecodeWindow graph(mfq_current_cuda_stream());
+    const auto run=[&] {
+     roots.clear();
+     if(packed) {
+      roots=gdn_decode_window_cuda(qkv,gate,alpha,beta,conv.front(),state.front(),weights,bias,a_log,norm,
+       nk,nv,1,1e-6,1e-6,false,half,true,snapshots_c.front(),snapshots_s.front(),false,false,false,addresses);
+      for(int row=0;row<batch;++row)conv[row].copy_(roots[1].narrow(0,row,1));
+     } else for(int row=0;row<batch;++row) {
+      auto result=gdn_decode_window_cuda(qkv.narrow(0,row,1),gate.narrow(0,row,1),alpha.narrow(0,row,1),beta.narrow(0,row,1),
+       conv[row],state[row],weights,bias,a_log,norm,nk,nv,1,1e-6,1e-6,false,half,true,snapshots_c[row],snapshots_s[row]);
+      conv[row].copy_(result[1]);roots.insert(roots.end(),result.begin(),result.end());
+     }
+    };
+    capture(graph,run,[]{});
+    cudaEvent_t begin,end;check(cudaEventCreate(&begin));check(cudaEventCreate(&end));
+    check(cudaEventRecord(begin,mfq_current_cuda_stream()));
+    for(int repeat=0;repeat<128;++repeat)if(!graph.enqueue_if_device_only())throw std::runtime_error("Snapshot benchmark Graph has host work");
+    check(cudaEventRecord(end,mfq_current_cuda_stream()));check(cudaEventSynchronize(end));
+    float ms;check(cudaEventElapsedTime(&ms,begin,end));check(cudaEventDestroy(begin));check(cudaEventDestroy(end));
+    std::cout<<"snapshot_bench batch="<<batch<<" tokens="<<tokens<<" half="<<half<<" packed="<<packed<<" us="<<ms*1000/128<<'\n';
+   }
+  }
+ }
+ std::cout<<"GDN B2/B4 snapshots M2/4/8 FP16/FP32 tiled/contiguous exact parity PASS\n";
+}
+
 static void check_prefill_state_backing() {
     using namespace tyloi;
     const Device device(kCUDA, mfq_current_cuda_device());
@@ -42,6 +130,79 @@ static void check_prefill_state_backing() {
     (void)gdn.forward_chunk(state, data({1, 129, hidden}, .9f, .1f), true);
     if (!state.conv.defined() || state.conv.backing_nbytes() != state.conv.nbytes())
         throw std::runtime_error("GDN convolution state retained the prompt's backing");
+}
+
+static void check_projected_verification() {
+    using namespace tyloi;
+    const Device device(kCUDA, mfq_current_cuda_device());
+    constexpr int hidden = 32, width = 128, channels = 3 * width;
+    ops::GdnWeights weights;
+    weights.input_projection = {data({channels, hidden}, .1f, .01f),
+        data({width, hidden}, .2f, .01f), data({1, hidden}, .3f, .01f), data({1, hidden}, .4f, .01f)};
+    weights.output = data({hidden, width}, .5f, .01f);
+    weights.conv = data({channels, 4}, .6f, .01f);
+    weights.dt_bias = data({1}, .7f, .01f);
+    weights.a_log = data({1}, .8f, .01f);
+    weights.norm = cuda::ones({width}, weights.a_log.options());
+    ops::Gdn gdn(std::move(weights), 1, 1, width, 4, 1e-6, false, device);
+    for (bool snapshots : {false, true}) for (int tokens : {2, 4, 8}) for (int keep : {1, tokens - 1})
+    for (bool project_output : {false, true}) {
+        if(project_output && !snapshots)continue;
+        std::array<ops::Gdn::State, 2> actual, reference;
+        std::vector<ops::Gdn::RequestRow> requests;
+        std::vector<Tensor> expected;
+        for (int lane = 0; lane < 2; ++lane) {
+            const Tensor prefix = data({1, 3, hidden}, .9f + lane, .1f);
+            (void)gdn.forward(actual[lane], prefix, true);
+            (void)gdn.forward(reference[lane], prefix, true);
+            const Tensor input = data({1, tokens, hidden}, 1.2f + lane, .1f);
+            requests.push_back({&actual[lane], input, gdn.project_inputs(input), 1, 3});
+            expected.push_back(gdn.forward(reference[lane], input, true, 1, 3));
+        }
+        std::vector<Tensor> outputs;
+        if (!snapshots) outputs = gdn.forward_batch(requests, false);
+        else {
+            std::array<std::vector<Tensor>,2> conv,state;
+            std::vector<ops::Gdn::GraphRow> rows;
+            std::vector<Tensor> inputs, projections;
+            for (int lane=0;lane<2;++lane) {
+                for(int i=1;i<tokens;++i) {
+                    conv[lane].emplace_back(cuda::empty_like(actual[lane].conv.dense()));
+                    state[lane].emplace_back(cuda::empty_like(actual[lane].recurrent.dense()));
+                }
+                rows.push_back({&actual[lane],conv[lane],state[lane],1});
+                inputs.push_back(requests[lane].input);
+            }
+            for(int i=0;i<4;++i) {
+                const std::array<Tensor,2> values{requests[0].projections[i],requests[1].projections[i]};
+                projections.push_back(ops::cat(values,0));
+            }
+            const auto addresses=gdn.prepare_graph_addresses(rows,tokens);
+            if(!addresses.defined())throw std::runtime_error("GDN independent snapshot dispatch unavailable");
+            const auto packed=gdn.forward_graph_batch(rows,ops::cat(inputs,0),projections,addresses,project_output);
+            for(int lane=0;lane<2;++lane) {
+                outputs.push_back(ops::slice(packed,0,lane,lane+1));
+                gdn.bind_graph_checkpoint(actual[lane],conv[lane],state[lane],4);
+            }
+        }
+        for (int lane = 0; lane < 2; ++lane) {
+            const auto projected = project_output ? outputs[lane] : gdn.project_output(outputs[lane]);
+            if(project_output) {
+                const auto actual=projected.dense().cpu().contiguous(), wanted=expected[lane].dense().cpu().contiguous();
+                if(actual.sizes()!=wanted.sizes() || actual.scalar_type()!=kFloat32 || wanted.scalar_type()!=kFloat32)
+                    throw std::runtime_error("Batched GDN output projection geometry differs");
+                // The packed projection chooses a different GEMM tile width.
+                for(int64_t i=0;i<actual.numel();++i)
+                    if(std::abs(actual.data_ptr<float>()[i]-wanted.data_ptr<float>()[i])>
+                            2e-6f+1e-5f*std::abs(wanted.data_ptr<float>()[i]))
+                        throw std::runtime_error("Batched GDN output projection differs");
+            } else exact(projected.dense(), expected[lane].dense(), "Precomputed GDN verification output differs");
+            gdn.rollback(actual[lane], 3 + keep);
+            gdn.rollback(reference[lane], 3 + keep);
+            exact(actual[lane].conv.dense(), reference[lane].conv.dense(), "Projected GDN rollback convolution differs");
+            exact(actual[lane].recurrent.dense(), reference[lane].recurrent.dense(), "Projected GDN rollback recurrence differs");
+        }
+    }
 }
 struct Fixture {
  std::vector<Batch::Layer> layers;
@@ -270,6 +431,7 @@ int main(int argc,char** argv)try {
  tyloi::cuda::Executor executor({}, mfq_current_cuda_device());
  auto scope = executor.enter();
  const auto stream=mfq_current_cuda_stream();auto pool=tyloi::cuda::GraphPoolLease::acquire(tyloi::cuda::default_context(mfq_current_cuda_device()),stream);::tyloi::cuda::NoGradGuard guard;
+ if(argc==2 && std::string(argv[1])=="--snapshot-bench"){check_independent_snapshots(true);return 0;}
  if(argc==2 && std::string(argv[1])=="--copy-batch-override-check") {
   const auto* option=tyloi::cuda::env_lookup("TYLOINFER_RECURRENT_COPY_BATCH");
   if(!option || option[0]!='0')throw std::runtime_error("Copy batch override test requires disabled batching");
@@ -286,13 +448,16 @@ int main(int argc,char** argv)try {
    copies+=type==cudaGraphNodeTypeMemcpy;kernels+=type==cudaGraphNodeTypeKernel;
   }
   check(cudaGraphDestroy(captured));
-  if(copies!=int(f.layers.size()) || kernels!=2)throw std::runtime_error("Copy batch override did not select individual copies");
+  if(copies!=0 || kernels!=int(f.layers.size())+2)
+      throw std::runtime_error("Copy batch override did not select individual device copy kernels");
   tyloi::cuda::DecodeWindow graph(stream);capture(graph, [&]{batch->run(2);}, [&]{f.reset();});
   for(auto& layer:f.layers)layer.qkv.copy_(layer.qkv*-.25f);
   f.reset();f.reference(2);graph.run();f.verify();
   std::cout<<"Recorded GDN copy batch override PASS exact_states=12 changed_graphs=1\n";return 0;
  }
  check_prefill_state_backing();
+ check_independent_snapshots();
+ check_projected_verification();
  check_replay_growth();
  check_gdn_weight_preparation();
  int cases=0,graph_cases=0,rejections=0;

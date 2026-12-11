@@ -151,6 +151,10 @@ public:
     virtual void release(BatchState&) {}
     /** Leave the replay layout without releasing the captured program. */
     virtual bool pause_decode(BatchState&) { return false; }
+    /** Detach request attention layouts while retaining validated graph variants. */
+    virtual bool pause_graphs() { return false; }
+    /** Evict an inactive graph under runtime memory pressure. */
+    virtual bool release_cached_graph() { return false; }
     /** Resume the aggregate state after prompt processing. */
     virtual void resume(std::int64_t) {}
     /** Update aggregate state after requests are retired. */

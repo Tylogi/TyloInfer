@@ -11,6 +11,18 @@
 
 namespace tyloi::cpu::gguf::simd {
 
+inline size_t trellis_activation_offset(int columns) {
+    return (size_t(columns / 32) * 34 + 31) & ~size_t(31);
+}
+
+void extended_rows(int type,const uint8_t* data,size_t row_bytes,int columns,
+    const void* const* input,int tokens,float* const* output,int begin,int end);
+void trellis_rows(int type,const uint8_t* data,size_t row_bytes,int columns,
+    const void* const* input,int tokens,float* const* output,int begin,int end);
+
+void k256_rows(int type, const std::uint8_t* data, std::size_t row_bytes, int columns,
+    const void* const* input, int tokens, float* const* output, int begin, int end);
+
 // Caller verifies AVX2/F16C; exp remains the scalar library operation so the
 // vector half conversions and arithmetic preserve the original result bits.
 void swiglu_fp16_avx2(const float*,const float*,float*,std::size_t,float);

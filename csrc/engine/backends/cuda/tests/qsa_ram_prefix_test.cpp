@@ -57,6 +57,21 @@ void check_adaptive_qsa_policy() {
     tyloi::cuda::env_clear("TYLOINFER_QSA_RAM_KV_BITS");
     tyloi::cuda::env_clear("TYLOINFER_QSA_ADAPTIVE_TQ");
     KvOptions fixed;
+    KvLoadOptions safe;
+    safe.allocation=tyloi::engine::KvAllocationMode::safe;
+    KvOptions reserved;
+    configure_qsa_kv_memory(reserved,safe,true,false);
+    require(reserved.preallocate_context && reserved.placement=="ram" && reserved.qsa_ram_bits==8,
+        "Safe sparse KV must reserve canonical RAM storage");
+    KvOptions dense;
+    configure_qsa_kv_memory(dense,safe,false,false);
+    require(dense.preallocate_context && dense.placement=="vram" && !dense.qsa_ram_bits,
+        "Safe dense KV must remain in VRAM");
+    safe.allocation=tyloi::engine::KvAllocationMode::streaming;
+    reserved.placement="auto_ssd";
+    configure_qsa_kv_memory(reserved,safe,true,false);
+    require(!reserved.preallocate_context && reserved.placement=="auto_ssd",
+        "Streaming KV must retain its placement without a context reservation");
     configure_qsa_kv_memory(fixed, {}, true, false);
     require(fixed.qsa_ram_bits == 8 && fixed.qsa_fixed_precision &&
         qsa_session_key(fixed) == ";qsa-ram-session-v3=8-fixed", "Default fixed INT8 QSA changed");
@@ -67,6 +82,17 @@ void check_adaptive_qsa_policy() {
     KvOptions vram;
     vram.placement = "vram";
     configure_qsa_kv_memory(vram, {}, true, false);
+    auto inherited_ram = vram;
+    inherited_ram.qsa_ram_bits = 8;
+    inherited_ram.qsa_fixed_precision = true;
+    configure_qsa_kv_memory(inherited_ram, {}, true, false);
+    require(inherited_ram.qsa_ram_bits == 0 && inherited_ram.qsa_fixed_precision,
+        "explicit VRAM placement inherited the RAM-only quantized cache");
+    auto default_int8 = vram;
+    default_int8.relative_kv_int8 = true;
+    configure_qsa_kv_memory(default_int8, {}, true, false);
+    require(default_int8.qsa_ram_bits == 0 && default_int8.qsa_fixed_precision,
+        "default INT8 precision did not reach the resident QSA cache");
     require(vram.placement == "vram" && !vram.qsa_ram_bits, "Default VRAM KV was moved into RAM");
     KvLoadOptions adaptive;
     adaptive.qsa_mode = QsaCacheMode::adaptive;

@@ -13,11 +13,13 @@ export function normalizeLoadOptions(value) {
   for (const field of ['automatic', 'ssd_kv', 'ram_preallocated', 'vram_preallocated'])
     if (typeof context[field] === 'boolean') result.context[field] = context[field];
   if (['stream', 'vram'].includes(context.jev_weights)) result.context.jev_weights = context.jev_weights;
+  if (['safe', 'streaming'].includes(context.kv_allocation)) result.context.kv_allocation = context.kv_allocation;
   if (typeof context.kv_quantization?.enabled === 'boolean' && [2, 2.5, 3, 3.5, 4, 6, 8].includes(context.kv_quantization.bits))
     result.context.kv_quantization = { enabled: true, bits: context.kv_quantization.enabled ? context.kv_quantization.bits : 8, algorithm: 'turboquant' };
   if (['automatic', 'affine8', 'tq4', 'adaptive'].includes(context.qsa_mode)) result.context.qsa_mode = context.qsa_mode;
   if (typeof context.yarn_enabled === 'boolean') result.context.yarn_enabled = context.yarn_enabled;
-  if (Number.isSafeInteger(context.continuous_batching) && context.continuous_batching >= 0) result.context.continuous_batching = context.continuous_batching;
+  if (Number.isSafeInteger(context.continuous_batching) && context.continuous_batching >= 0 && context.continuous_batching <= 32)
+    result.context.continuous_batching = Math.max(1, context.continuous_batching);
   if (!result.context.ssd_kv) result.context.ram_preallocated = true;
   return result;
 }
@@ -38,6 +40,7 @@ export function nativeLoadRequest(model, options) {
     ram_preallocated: context.ram_preallocated, vram_preallocated: context.vram_preallocated,
     kv_quantization: context.kv_quantization, qsa_mode: context.qsa_mode };
   if (context.continuous_batching !== undefined) request.continuous_batching = context.continuous_batching;
+  if (context.kv_allocation) request.kv_allocation = context.kv_allocation;
   if (context.yarn_enabled !== undefined) request.yarn_enabled = context.yarn_enabled;
   if (model.structured_decisions) request.jev_weights = context.jev_weights;
   if (options.devices.length) request.device_ids = options.devices;

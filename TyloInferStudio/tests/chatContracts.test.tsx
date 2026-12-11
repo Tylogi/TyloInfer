@@ -103,7 +103,7 @@ it.each([
   act(() => { sending = result.current.chat.send('hello', accepted); });
   await waitFor(() => expect(mocks.start).toHaveBeenCalledOnce());
   expect(mocks.start.mock.calls[0][1].include_reasoning_history).toBe(!excludeReasoning);
-  expect(mocks.start).toHaveBeenCalledWith(session.id, expect.objectContaining({ expected_revision: 7, system_prompt: prompt.trim(), sampling: expect.objectContaining({ max_tokens: 4096 }), input: [{ type: 'text', text: 'hello' }] }), expect.any(Function));
+  expect(mocks.start).toHaveBeenCalledWith(session.id, expect.objectContaining({ expected_revision: 7, system_prompt: prompt.trim(), sampling: expect.objectContaining({ max_tokens: 65536 }), input: [{ type: 'text', text: 'hello' }] }), expect.any(Function));
   expect(useConversationStore.getState().messages).toEqual([previous, expect.objectContaining({ role: 'user', parent_id: previous.id, parts: [{ type: 'text', text: 'hello' }] })]);
   expect(accepted).not.toHaveBeenCalled();
   await act(async () => { mocks.start.mock.calls[0][2](); pending.resolve(); await sending; });

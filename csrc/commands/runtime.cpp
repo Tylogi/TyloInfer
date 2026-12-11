@@ -47,7 +47,8 @@ void print_help() {
         << "  --model-name NAME               API model name\n"
         << "  --api-key KEY                   API key\n"
         << "  --sampling-profile PATH         sampling profile override\n"
-        << "  --continuous-batching N         maximum concurrent sequences\n"
+        << "  --max-concurrent-requests N     concurrent request limit (CUDA default 4)\n"
+        << "  --kv-allocation safe|streaming reserve KV at load or grow as needed\n"
         << "  --prefill-chunk-size auto|N     compute chunk limit (default auto, max 8192)\n"
         << "  --tokenizer PATH                external tokenizer GGUF\n"
         << "  --ctx-size N                    context size; 0 selects a default\n"
@@ -121,10 +122,16 @@ RuntimeOptions parse_runtime(ArgCursor& args) {
             }
             transport_option = true;
         }
-        else if (option == "--continuous-batching") {
+        else if (option == "--kv-allocation") {
+            const auto mode=args.value(option);
+            if(mode=="safe")result.kv.allocation=tyloi::engine::KvAllocationMode::safe;
+            else if(mode=="streaming")result.kv.allocation=tyloi::engine::KvAllocationMode::streaming;
+            else usage_error("--kv-allocation must be safe or streaming");
+        }
+        else if (option == "--continuous-batching" || option == "--max-concurrent-requests") {
             result.continuous_batching = integer<int>(args.value(option), option);
-            if (result.continuous_batching < 0) {
-                usage_error("--continuous-batching must be non-negative");
+            if (result.continuous_batching < (option == "--continuous-batching" ? 0 : 1) || result.continuous_batching > 32) {
+                usage_error("concurrent request limit must be in [1, 32] (legacy --continuous-batching also accepts 0)");
             }
             transport_option = true;
         }

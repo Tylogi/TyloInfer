@@ -107,16 +107,22 @@ DenseTensor MoeSharedExpert::raw(const Projector& project, const DenseTensor& so
             shared_g.size(0) == shared_u.size(0) && shared_g.representation<GgmlQuantizedTensor>() &&
             shared_u.representation<GgmlQuantizedTensor>()) {
         DenseTensor gate_up;
+        std::vector<DenseTensor> parts;
         if (indexed_input.defined()) {
             const std::vector encoded{*shared_g.representation<GgmlQuantizedTensor>(),
                 *shared_u.representation<GgmlQuantizedTensor>()};
             const gguf::ProjectionInput prepared{indexed_input, {}, {}, source.sizes().vec(),
                 source.size(0), source.scalar_type(), false};
-            auto parts = gguf::project_input(prepared, encoded, &gate_up);
-            if (!gate_up.defined()) gate_up = cuda::cat(parts, -1);
+            parts = gguf::project_input(prepared, encoded, &gate_up);
         } else {
-            gate_up = project.run(weights, source, weights.size()).front().contiguous();
+            parts = project.run(weights, source, source.size(0) == 1 ? weights.size() : 1);
+            if (parts.size() == 1) gate_up = parts.front();
         }
+        if (down && !gate_up.defined() && parts.size() == 2) {
+            auto output = gguf::project_swiglu(*down, parts[0], parts[1]);
+            if (output.defined()) return scale_output(project, source, output);
+        }
+        if (!gate_up.defined()) gate_up = cuda::cat(parts, -1);
         auto output = down ? gguf::project_swiglu(*down, gate_up) : DenseTensor{};
         if (!output.defined()) {
             const auto width = shared_g.size(0);

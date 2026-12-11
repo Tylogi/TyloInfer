@@ -11,10 +11,35 @@
 #include <cstring>
 #include <cmath>
 #include <algorithm>
+#include <limits>
 using namespace tyloi;
 namespace g=tyloi::cuda::gguf;
 void ck(cudaError_t e){if(e!=cudaSuccess)throw std::runtime_error(cudaGetErrorString(e));}
-void same(const DenseTensor& a,const DenseTensor& b){auto x=a.cpu(),y=b.cpu();if(x.nbytes()!=y.nbytes() || std::memcmp(x.data_ptr(),y.data_ptr(),x.nbytes()))throw std::runtime_error("eager/replay mismatch");}
+void same(const DenseTensor& a,const DenseTensor& b,int c,int step,int output){
+    auto x=a.cpu(),y=b.cpu();
+    if(x.nbytes()!=y.nbytes() || std::memcmp(x.data_ptr(),y.data_ptr(),x.nbytes())) {
+        std::size_t changed=0,first=x.nbytes();
+        for(std::size_t i=0;i<std::min(x.nbytes(),y.nbytes());++i)
+            if(x.data_ptr<unsigned char>()[i]!=y.data_ptr<unsigned char>()[i]){++changed;first=std::min(first,i);}
+        double error=0,magnitude=0;
+        if(output>=0 && x.numel()==y.numel()) {
+            const auto xf=x.to(kFloat32),yf=y.to(kFloat32);
+            for(std::int64_t i=0;i<xf.numel();++i) {
+                if(!std::isfinite(xf.data_ptr<float>()[i]) || !std::isfinite(yf.data_ptr<float>()[i]))
+                    throw std::runtime_error("eager/replay produced nonfinite projection output");
+                error=std::max(error,std::abs(double(xf.data_ptr<float>()[i])-yf.data_ptr<float>()[i]));
+                magnitude=std::max(magnitude,std::abs(double(yf.data_ptr<float>()[i])));
+            }
+            // Eager autotuning can choose separate projections while capture
+            // batches them. Their FP32 reductions can differ by a few ULPs.
+            if(x.scalar_type()==kFloat32 && error<=8*std::numeric_limits<float>::epsilon()*std::max(1.,magnitude))return;
+        }
+        throw std::runtime_error("eager/replay mismatch case="+std::to_string(c)+" step="+
+            std::to_string(step)+" output="+std::to_string(output)+" changed_bytes="+
+            std::to_string(changed)+" first_byte="+std::to_string(first)+" max_error="+
+            std::to_string(error)+" magnitude="+std::to_string(magnitude));
+    }
+}
 int main(int argc,char** argv)try {
     int devices=0;if(cudaGetDeviceCount(&devices)!=cudaSuccess || !devices)return 77;
     const auto directory=argc==2?std::filesystem::path(argv[1]):std::filesystem::temp_directory_path()/
@@ -52,8 +77,8 @@ int main(int argc,char** argv)try {
         graph.capture_begin();output=run(packet);graph.capture_end();
         for(int step=0;step<8;++step) {
             refresh(step);graph.replay();ck(cudaStreamSynchronize(stream));g::ProjectionInput eager_packet;const auto eager=run(eager_packet);
-            same(packet.native,eager_packet.native);++checks;
-            for(size_t i=0;i<output.size();++i){same(output[i],eager[i]);++checks;}
+            same(packet.native,eager_packet.native,c,step,-1);++checks;
+            for(size_t i=0;i<output.size();++i){same(output[i],eager[i],c,step,int(i));++checks;}
             auto save=[&](const DenseTensor& tensor){auto cpu=tensor.cpu();bytes.write(static_cast<const char*>(cpu.data_ptr()),cpu.nbytes());};save(packet.native);for(const auto& value:output)save(value);
         }
         graph.reset();

@@ -164,7 +164,7 @@ std::pair<std::vector<float>, std::vector<std::int64_t>> read_topk(
         throw std::invalid_argument("top-k count exceeds the supported logit width or selection capacity");
     const auto* option = cuda::env_lookup("TYLOINFER_MTP_RADIX_TOPK");
     if (logits.size(0) <= 32 && (force_compact || !option || option[0] != '0'))
-        return unpack_topk(owner(::sample_top_k_compact_cuda(logits, count)), count);
+        return unpack_topk(owner(::sample_top_k_compact_host_cuda(logits, count)), count);
     auto selected = ::tyloi::cuda::topk(logits, count, -1, true, true);
     auto values = std::get<0>(selected).to(kCPU, kFloat32).contiguous();
     auto indices = std::get<1>(selected).to(kCPU, kInt64).contiguous();

@@ -1,4 +1,5 @@
 #include "engine/models/qwen4/predictor.h"
+#include "engine/models/common/predictor_reset.h"
 #include "engine/models/qwen4/state.h"
 #include "engine/models/qwen4/layer.h"
 #include "engine/config.h"
@@ -132,16 +133,11 @@ std::size_t Predictor::position_growth(const Tensor& positions, int64_t batch, i
 }
 
 void Predictor::reset(tyloi::models::MtpState& value, int64_t next_batch) const {
-    auto& request=state<PredictorState>(value);
-    if (!(next_batch > 0))
-        throw std::runtime_error("Qwen4-Exp MTP batch must be positive");
-    request.release_graphs();
-    for (std::size_t i=0; i<layers.size(); ++i)
-        request.layer_states[i]->reset(*layers[i]);
-    for (auto &pos : request.positions)
-        pos = {};
-    std::fill(request.lengths.begin(), request.lengths.end(), 0);
-    request.batch = next_batch;
+    reset_layer_predictor(state<PredictorState>(value), layers, next_batch, false);
+}
+
+void Predictor::reset_for_request(tyloi::models::MtpState& value, int64_t next_batch) const {
+    reset_layer_predictor(state<PredictorState>(value), layers, next_batch, true);
 }
 
 std::vector<std::pair<Device, std::size_t>> Predictor::growth(

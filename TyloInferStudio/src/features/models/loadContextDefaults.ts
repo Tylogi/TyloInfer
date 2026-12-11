@@ -7,6 +7,7 @@ export interface LoadContextDefaults {
   automatic: boolean;
   jev_weights?: 'stream' | 'vram';
   continuous_batching?: number;
+  kv_allocation?: 'safe' | 'streaming';
   yarn_enabled?: boolean;
   qsa_mode?: QsaCacheMode;
   ssd_kv: boolean;
@@ -37,8 +38,9 @@ export function readLoadContext(model?: string): LoadContextDefaults {
     if (typeof value.kv_quantization?.enabled === 'boolean' && [2, 2.5, 3, 3.5, 4, 6, 8].includes(value.kv_quantization.bits))
       result.kv_quantization = { enabled: true, bits: value.kv_quantization.enabled ? value.kv_quantization.bits : 8, algorithm: 'turboquant' };
     if (value.jev_weights === 'stream' || value.jev_weights === 'vram') result.jev_weights = value.jev_weights;
-    if (Number.isInteger(value.continuous_batching) && value.continuous_batching >= 0 && value.continuous_batching <= 2147483647)
-      result.continuous_batching = value.continuous_batching;
+    if (value.kv_allocation === 'safe' || value.kv_allocation === 'streaming') result.kv_allocation = value.kv_allocation;
+    if (Number.isInteger(value.continuous_batching) && value.continuous_batching >= 0 && value.continuous_batching <= 32)
+      result.continuous_batching = Math.max(1, value.continuous_batching);
     if (typeof value.yarn_enabled === 'boolean') result.yarn_enabled = value.yarn_enabled;
     if (['automatic', 'affine8', 'tq4', 'adaptive'].includes(value.qsa_mode)) result.qsa_mode = value.qsa_mode;
     if (!result.ssd_kv) result.ram_preallocated = true;

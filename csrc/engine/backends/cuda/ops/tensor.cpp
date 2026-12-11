@@ -1,6 +1,7 @@
 #include "engine/backends/cuda/ops/tensor.h"
 
 #include "engine/backends/cuda/native/tensor/backend.h"
+#include "engine/backends/cuda/native/tensor/inline_values.h"
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/executor/recurrent_copy_batch.h"
 #include "engine/backends/cuda/native/collectives.h"
@@ -66,7 +67,13 @@ void decode_commit(tyloi::DenseTensor next, tyloi::DenseTensor generated, tyloi:
 }
 template <typename Value>
 static tyloi::DenseTensor tensor_values(std::span<const Value> values, Device target) {
-    return ::tyloi::cuda::tensor(values, TensorOptions().dtype(::tyloi::cuda::scalar_type_for<Value>()).device(target));
+    const auto options = TensorOptions().dtype(::tyloi::cuda::scalar_type_for<Value>()).device(target);
+    if (target.is_cuda() && values.size_bytes() <= inline_tensor_bytes) {
+        auto result = ::tyloi::cuda::empty({static_cast<std::int64_t>(values.size())}, options);
+        copy_inline_values(result, std::as_bytes(values));
+        return result;
+    }
+    return ::tyloi::cuda::tensor(values, options);
 }
 tyloi::DenseTensor tensor(std::span<const float> values, Device target) { return tensor_values(values, target); }
 tyloi::DenseTensor tensor(std::span<const std::int32_t> values, Device target) { return tensor_values(values, target); }

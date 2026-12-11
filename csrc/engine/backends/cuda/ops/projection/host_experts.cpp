@@ -119,10 +119,9 @@ HostExpertProjection gguf_projection(const Tensor& weight, const GgmlExpertBank&
     const auto image = bank.image;
     if (!cpu::gguf::available() || image.correction || image.quad_storage_rows ||
             image.neuron_len <= 0 || image.neuron_len > INT_MAX || image.out <= 0 || image.out > INT_MAX ||
-            (down ? !cpu::gguf::down_supported(image.type)
-                  : !cpu::gguf::input_supported(image.type) || image.neuron_len % 256))
+            !cpu::gguf::input_supported(image.type))
         return {};
-    if (down) {
+    {
         try { (void)cpu::gguf::hidden_bytes(int(image.neuron_len), image.type); }
         catch (const std::invalid_argument&) { return {}; }
     }
@@ -131,7 +130,7 @@ HostExpertProjection gguf_projection(const Tensor& weight, const GgmlExpertBank&
     result.outputs = int(image.out);
     result.reserve_workspace = [image, down](HostProjectionInput& input) {
         const auto row_bytes = down ? cpu::gguf::hidden_bytes(int(image.neuron_len), image.type)
-                                    : cpu::gguf::input_bytes(int(image.neuron_len));
+                                    : cpu::gguf::input_bytes(int(image.neuron_len),image.type);
         input.reserve_packed(input.capacity_rows, row_bytes, input.capacity_selected);
     };
     // F16 routed input defines F16 Gate/Up operands. The existing fused
@@ -139,7 +138,7 @@ HostExpertProjection gguf_projection(const Tensor& weight, const GgmlExpertBank&
     result.half_output = !down;
     result.workspace_bytes = [image, down](std::size_t rows, std::size_t selected) {
         const auto packed = down ? cpu::gguf::hidden_bytes(int(image.neuron_len), image.type)
-                                 : cpu::gguf::input_bytes(int(image.neuron_len));
+                                 : cpu::gguf::input_bytes(int(image.neuron_len),image.type);
         const auto rotated = image.rotation ? host_workspace_mul(image.neuron_len, sizeof(float)) : 0;
         return host_workspace_add(host_workspace_mul(rows, host_workspace_add(packed, rotated)),
             host_workspace_mul(selected, sizeof(std::size_t)));
@@ -154,13 +153,14 @@ HostExpertProjection gguf_projection(const Tensor& weight, const GgmlExpertBank&
     result.shares_input = [image, down](const Tensor& other) {
         const auto* next = other.representation<GgmlExpertBank>();
         return !down && next && cpu::gguf::input_supported(next->image.type) &&
+            cpu::gguf::activation_kind(image.type)==cpu::gguf::activation_kind(next->image.type) &&
             gguf::same_input_basis(image, next->image);
     };
     result.prepare = [image, down](const DenseTensor& input, std::span<const int> selected, HostProjectionInput& result) {
         validate_input(input, int(image.neuron_len), selected);
         result.values = image.rotation ? gguf::apply_rotation(*image.rotation, input) : input;
         const auto row_bytes = down ? cpu::gguf::hidden_bytes(int(image.neuron_len), image.type)
-                                    : cpu::gguf::input_bytes(int(image.neuron_len));
+                                    : cpu::gguf::input_bytes(int(image.neuron_len),image.type);
         if (std::uint64_t(input.size(0)) > std::numeric_limits<std::size_t>::max() / row_bytes)
             throw std::overflow_error("host packed projection input overflows");
         result.packed.reserve(std::max(result.capacity_rows, std::size_t(input.size(0))) * row_bytes);
@@ -169,7 +169,7 @@ HostExpertProjection gguf_projection(const Tensor& weight, const GgmlExpertBank&
             const auto* source = result.values.data_ptr<float>() + std::size_t(row) * image.neuron_len;
             auto* target = result.packed.data() + std::size_t(row) * row_bytes;
             if (down) cpu::gguf::quantize_hidden(source, target, int(image.neuron_len), image.type);
-            else cpu::gguf::quantize_input(source, target, int(image.neuron_len));
+            else cpu::gguf::quantize_input(source, target, int(image.neuron_len),image.type);
         }
         const auto rows = selected.empty() ? std::size_t(input.size(0)) : selected.size();
         result.offsets.clear();

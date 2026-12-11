@@ -107,11 +107,13 @@ __global__ void project_dense_q8_rows(const std::uint8_t* packed,std::uint64_t s
 }
 
 template<bool PositionMajor>
-__global__ void swiglu_paired_half_q8(const half* input,int64_t tokens,int64_t width,block_q8_1* output) {
+__global__ void swiglu_paired_half_q8(const half* gate,const half* up,int64_t gate_stride,
+        int64_t up_stride,int64_t tokens,int64_t width,block_q8_1* output) {
     const auto i=int64_t(blockIdx.x)*blockDim.x+threadIdx.x;
     if(i>=tokens*width)return;
-    const auto at=(i/width)*(2*width)+i%width;
-    const float value=swiglu_q8_value<true>(__half2float(input[at]),__half2float(input[at+width]),0.f);
+    const auto row=i/width,column=i%width;
+    const float value=swiglu_q8_value<true>(__half2float(gate[row*gate_stride+column]),
+        __half2float(up[row*up_stride+column]),0.f);
     if constexpr(PositionMajor)store_q8_position_major(value,i,width,int(tokens),output);
     else store_q8(value,i,output);
 }
@@ -681,13 +683,21 @@ void matvec_group(const DenseProjection* projections,std::size_t count,std::int6
             }
             const auto count=[&]<int M>() {
                 const auto launch=[&]<int BlockWarps>() {
-                    const auto function=project_dense_group_whole<M,BlockWarps>;
-                    function<<<next,dim3(32,BlockWarps),0,stream>>>(packet,int(columns),
-                        static_cast<const block_q8_1*>(native_input),half_output);
-                    if(tyloi::cuda::dispatch_trace::enabled())tyloi::cuda::dispatch_trace::record(stream,
-                        "gguf_dense_group_whole",reinterpret_cast<const void*>(function),
-                        "M="+std::to_string(M)+" matrices="+std::to_string(packet.count)+
-                        " block_warps="+std::to_string(BlockWarps)+" whole_q8_groups=1");
+                    const auto emit=[&]<int Format>() {
+                        const auto function=project_dense_group_whole<M,BlockWarps,Format>;
+                        function<<<next,dim3(32,BlockWarps),0,stream>>>(packet,int(columns),
+                            static_cast<const block_q8_1*>(native_input),half_output);
+                        if(tyloi::cuda::dispatch_trace::enabled())tyloi::cuda::dispatch_trace::record(stream,
+                            "gguf_dense_group_whole",reinterpret_cast<const void*>(function),
+                            "M="+std::to_string(M)+" matrices="+std::to_string(packet.count)+
+                            " block_warps="+std::to_string(BlockWarps)+" whole_q8_groups=1 format="+std::to_string(Format));
+                    };
+                    // Homogeneous Q8 packets do not need the register budget
+                    // of the mixed-format operator. Keep the same row and K partitions.
+                    if(std::all_of(packet.entries,packet.entries+packet.count,
+                            [](const auto& e){return e.projection.type==GGML_TYPE_Q8_0;}))
+                        emit.template operator()<GGML_TYPE_Q8_0>();
+                    else emit.template operator()<-1>();
                 };
                 if(block_warps==1)launch.template operator()<1>();
                 else if(block_warps==2)launch.template operator()<2>();
@@ -1010,8 +1020,14 @@ void quantize_moe_hidden(const float* gate,const float* up,std::int64_t rows,std
 
 void gate_up_swiglu_q8_f16(const void* gate_up,int64_t tokens,int64_t width,
         void* quantized,bool position_major,cudaStream_t stream) {
+    gate_up_swiglu_q8_f16(gate_up,static_cast<const half*>(gate_up)+width,2*width,2*width,
+        tokens,width,quantized,position_major,stream);
+}
+
+void gate_up_swiglu_q8_f16(const void* gate,const void* up,int64_t gate_stride,int64_t up_stride,
+        int64_t tokens,int64_t width,void* quantized,bool position_major,cudaStream_t stream) {
     q8_row_bytes(width);
-    if(tokens<0)
+    if(tokens<0 || gate_stride<width || up_stride<width)
         throw std::invalid_argument("GGUF shared SwiGLU Q8 row geometry invalid");
     if(position_major) {
         interleaved_activation_bytes(tokens,width);
@@ -1021,7 +1037,8 @@ void gate_up_swiglu_q8_f16(const void* gate_up,int64_t tokens,int64_t width,
     if(!tokens)return;
     const auto launch=[&](auto interleaved) {
         swiglu_paired_half_q8<decltype(interleaved)::value><<<unsigned((tokens*width+255)/256),256,0,stream>>>(
-            static_cast<const half*>(gate_up),tokens,width,static_cast<block_q8_1*>(quantized));
+            static_cast<const half*>(gate),static_cast<const half*>(up),gate_stride,up_stride,
+            tokens,width,static_cast<block_q8_1*>(quantized));
         if(tyloi::cuda::dispatch_trace::enabled())tyloi::cuda::dispatch_trace::record(stream,"gguf_shared_swiglu_q8",
             reinterpret_cast<const void*>(swiglu_paired_half_q8<decltype(interleaved)::value>),
             "rows="+std::to_string(tokens)+" position_major="+std::to_string(position_major));

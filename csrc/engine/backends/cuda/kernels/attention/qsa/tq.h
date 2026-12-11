@@ -92,13 +92,21 @@ struct PendingTail {
     float* rotated_key;
     float* rotated_value;
 };
+struct PendingPoolPositions {
+    const std::int64_t* absolute = nullptr;
+    const std::int64_t* previous = nullptr;
+    std::int64_t* starts = nullptr;
+    std::int64_t axis_stride = 0, token_stride = 0;
+    int axes = 0;
+};
 // Preserve a replay's committed four-token prefix across capture warmups.
 int tq_copy_pending_tail(PendingTail source,PendingTail destination,int heads,int width,
     int padded_width,int index_width,cudaStream_t stream);
 int tq_stage_graph_batch(const void* keys,const void* values,const void* index,bool key_fp16,bool value_fp16,bool index_fp16,
     PendingTail previous,const std::int64_t* position,float* staged_keys,float* staged_values,float* staged_index,
     int tokens,int staged_tokens,int heads,int width,int index_width,std::int64_t key_token_stride,std::int64_t key_head_stride,
-    std::int64_t value_token_stride,std::int64_t value_head_stride,std::int64_t index_token_stride,cudaStream_t stream);
+    std::int64_t value_token_stride,std::int64_t value_head_stride,std::int64_t index_token_stride,cudaStream_t stream,
+    PendingPoolPositions pool_positions = {});
 struct PendingBatchPublication {
     const std::int64_t* position;
     const std::uint8_t* keys;

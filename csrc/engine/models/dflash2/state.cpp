@@ -1,6 +1,7 @@
 #include "engine/models/dflash2/model.h"
 #include "engine/models/session/snapshot.h"
 #include "engine/ops/ops.h"
+#include "engine/backends/cuda/executor/graph/window.h"
 
 #include <algorithm>
 #include <limits>
@@ -140,6 +141,7 @@ private:
 } // namespace
 
 State::State(const Draft& model) : MtpState(model), model(model) {}
+State::~State() = default;
 
 std::vector<Tensor> State::storage() const {
     std::vector<Tensor> result;

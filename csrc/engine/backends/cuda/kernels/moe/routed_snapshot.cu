@@ -254,9 +254,33 @@ __global__ void snapshot_stream_plan_kernel(StreamPlanSnapshot p,ResidentStreamP
 }
 
 template<bool OperatorPayload>
-__global__ void snapshot_staged_copy_plan_kernel(StreamPlanSnapshot p,const std::uint32_t* packet_ready) {
+__global__ void snapshot_staged_copy_plan_kernel(StreamPlanSnapshot p,const std::uint32_t* packet_ready,
+        const std::uint8_t* resident_ready) {
     __shared__ stream_plan_detail::Header header;
     __shared__ std::uint32_t complete;
+    if(resident_ready && p.selected_slots>0) {
+        bool missing=false;
+        for(auto slot=std::int64_t(threadIdx.x);slot<p.selected_slots;slot+=blockDim.x) {
+            const auto expert=stream_plan_detail::route_id(p,slot);
+            if(expert<0 || expert>=p.experts || !resident_ready[expert])missing=true;
+        }
+        if(!__syncthreads_or(missing)) {
+            if(!threadIdx.x) {
+                // Clear every streamed consumer, including stale CPU masks and
+                // operator payloads, without reading the unpublished packet.
+                header={0,1,0};
+                auto* words=static_cast<std::uint64_t*>(p.snapshot);
+                words[0]=words[1]=words[2]=words[3]=0;
+                auto* state=reinterpret_cast<MoeStagedCopyState*>(
+                    static_cast<unsigned char*>(p.snapshot)+moe_copy_packet_bytes(p.capacity));
+                *state=MoeStagedCopyState{0,3,0,3};
+                if(p.device_groups)p.device_groups[0].count=0;
+            }
+            __syncthreads();
+            stream_plan_detail::copy_consumers<OperatorPayload>(p,header);
+            return;
+        }
+    }
     if(!threadIdx.x) {
         std::uint32_t packet_status;
         while(!(packet_status=detail::load_system_acquire(packet_ready)))detail::system_wait_pause();
@@ -384,18 +408,23 @@ void snapshot_stream_plan(const StreamPlanSnapshot& p,cudaStream_t stream) {
 
 void snapshot_staged_copy_plan(const StreamPlanSnapshot& p,const std::uint32_t* packet_ready,
         cudaStream_t stream) {
+    snapshot_staged_copy_plan(p,packet_ready,nullptr,stream);
+}
+
+void snapshot_staged_copy_plan(const StreamPlanSnapshot& p,const std::uint32_t* packet_ready,
+        const std::uint8_t* resident_ready,cudaStream_t stream) {
     if(!p.ready || !packet_ready || !p.snapshot || !p.mapped || !p.cancelled)
         throw std::invalid_argument("copy publication requires packet and final readiness");
     if(p.operator_payload.bytes && (!p.operator_payload.mapped || !p.operator_payload.device))
         throw std::invalid_argument("operator payload snapshot requires published source and destination");
     const auto launch=[&]<bool OperatorPayload>() {
         const auto kernel=snapshot_staged_copy_plan_kernel<OperatorPayload>;
-        kernel<<<1,256,0,stream>>>(p,packet_ready);
+        kernel<<<1,256,0,stream>>>(p,packet_ready,resident_ready);
         const auto status=cudaGetLastError();
         if(status!=cudaSuccess)throw std::runtime_error(cudaGetErrorString(status));
         if(dispatch_trace::enabled())dispatch_trace::record(stream,"routed_copy_plan_snapshot",
             reinterpret_cast<const void*>(kernel),"staged_copy_mode=1 operator_payload="+
-            std::to_string(OperatorPayload)+" launches=1");
+            std::to_string(OperatorPayload)+" resident_empty="+std::to_string(resident_ready!=nullptr)+" launches=1");
     };
     if(p.operator_payload.bytes)launch.template operator()<true>();
     else launch.template operator()<false>();

@@ -53,7 +53,7 @@ describe('Studio 过渡源码与静态样式契约（非行为测试）', () => 
     expect(sessions).toContain('sessionsApi.createSession(undefined, mode)');
     expect(sessions).toContain('modelAvailable');
     expect(sessions).toContain('historyLoadedId === activeId');
-    expect(runtime).toContain('projectNativeRuntime(nextInstances, selectedRef.current, backend)');
+    expect(runtime).toContain('projectNativeRuntime(nextInstances, selectedRef.current, backend, capacity)');
     expect(runtime).not.toContain('runtimeApi.runtimeStatus(');
     expect(APP).toContain('No model loaded');
   });
@@ -258,8 +258,6 @@ describe('Studio 过渡源码与静态样式契约（非行为测试）', () => 
       expect(connection).toContain(label);
     }
     for (const [component, path, label] of [
-      ['MemorySettingsPanel', 'features/connections/MemorySettingsPanel.tsx', 'Memory plan'],
-      ['ContextManagementPanel', 'features/connections/ContextManagementPanel.tsx', 'Context defaults'],
       ['PrefixCacheSettingsPanel', 'features/connections/PrefixCacheSettingsPanel.tsx', 'Persistent prefix cache'],
       ['InferencePolicyPanel', 'features/connections/InferencePolicyView.tsx', 'Inference controls'],
       ['RemoteRoutingPanel', 'features/connections/RemoteRoutingView.tsx', 'Remote routing'],

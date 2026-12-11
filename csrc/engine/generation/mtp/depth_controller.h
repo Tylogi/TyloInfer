@@ -593,6 +593,7 @@ public:
     virtual ~DepthPolicy() = default;
     virtual int depth() const noexcept = 0;
     virtual int maximum_depth() const noexcept = 0;
+    virtual int fixed_depth() const noexcept { return 0; }
     virtual bool parked() const noexcept = 0;
     virtual std::optional<double> measured_cycle_ms(int depth) const = 0;
     virtual void observe_window(int used, int accepted, Clock::time_point started,
@@ -651,6 +652,7 @@ public:
         if(fixed_depth_)return fixed_depth_;
         return batch_ ? batch_->maximum() : controller_->maximum_depth();
     }
+    int fixed_depth() const noexcept override { return fixed_depth_; }
     bool parked() const noexcept { return !fixed_depth_ && (batch_ ? batch_->remaining()!=0 : park_.parked); }
     std::optional<double> measured_cycle_ms(int depth) const {
         if(fixed_depth_)return depth>=0 && depth<=fixed_depth_ && fixed_samples_[depth]

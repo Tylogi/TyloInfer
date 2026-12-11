@@ -17,7 +17,7 @@ struct LoadOptions {
     // Zero leaves the context default to the native factory.
     std::int64_t context_size = 0;
     std::int64_t prefill_chunk_size = 0;
-    int continuous_batching = 0;
+    int continuous_batching = -1;
     bool yarn_context_extension = false;
     int device_index = 0;
     std::vector<std::filesystem::path> gguf_companions;

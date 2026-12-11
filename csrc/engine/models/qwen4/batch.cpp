@@ -129,9 +129,7 @@ Tensor layer(const Layer& weights, const std::vector<State*>& requests, std::siz
     if (attention_input) *attention_input = mix.mixed;
     const bool any_speculative = confirmed_rows && std::any_of(
         confirmed_rows->begin(), confirmed_rows->end(), [](std::int64_t value) { return value > 0; });
-    // Metal recurrence consumes the grouped rows and retains a per-request journal.
-    const bool project = requests.size() > 1 && batch_projection &&
-        !(weights.gdn && any_speculative && !weights.device.is_metal());
+    const bool project = requests.size() > 1 && batch_projection;
     const auto projections = project ? (weights.gdn ? weights.gdn->project_inputs(mix.mixed)
         : weights.qsa->project_inputs(mix.mixed)) : std::vector<Tensor>{};
     std::vector<Tensor> attended;

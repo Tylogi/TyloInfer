@@ -22,24 +22,63 @@ namespace gguf_cpu_expert_contract_detail {
 using gguf_storage_test::require;
 namespace host_math = cpu::gguf;
 constexpr int width = 256, routes = 3;
+constexpr std::array cpu_formats{GGML_TYPE_Q2_K, GGML_TYPE_Q3_K, GGML_TYPE_Q4_K, GGML_TYPE_Q5_K,
+             GGML_TYPE_Q6_K, GGML_TYPE_Q8_0, GGML_TYPE_Q4_0, GGML_TYPE_Q4_1, GGML_TYPE_Q5_0, GGML_TYPE_Q5_1,
+             GGML_TYPE_IQ1_S, GGML_TYPE_IQ1_M, GGML_TYPE_IQ2_XXS, GGML_TYPE_IQ2_XS, GGML_TYPE_IQ3_XXS,
+             GGML_TYPE_IQ3_S, GGML_TYPE_IQ2_S, GGML_TYPE_IQ4_XS, GGML_TYPE_IQ4_NL, GGML_TYPE_Q2_0,
+             GGML_TYPE_MXFP4, GGML_TYPE_NVFP4, GGML_TYPE_TQ2_T, GGML_TYPE_TQK4, GGML_TYPE_TQK5,
+             GGML_TYPE_TQK6, GGML_TYPE_TQK7, GGML_TYPE_TQP5, GGML_TYPE_TQP6, GGML_TYPE_TQP7};
+
+inline void row_payload(std::span<std::byte> bytes,ggml_type type) {
+    uint32_t seed=0x3f718621;
+    for(auto& value:bytes) { seed=seed*1664525u+1013904223u;value=std::byte(seed>>24); }
+    const auto block=ggml_type_size(type);
+    for(std::size_t i=0;i<bytes.size();i+=block) {
+        auto* p=bytes.data()+i;
+        const float scale[]={.03125f,-.015625f,0.f,.000030517578125f};
+        const auto d=ggml_fp32_to_fp16(scale[(i/block)%4]);
+        const auto put=[&](std::size_t offset) {std::memcpy(p+offset,&d,2);};
+        if(type==GGML_TYPE_Q2_K) {put(offsetof(block_q2_K,d));put(offsetof(block_q2_K,dmin));}
+        else if(type==GGML_TYPE_Q3_K)put(offsetof(block_q3_K,d));
+        else if(type==GGML_TYPE_Q6_K)put(offsetof(block_q6_K,d));
+        else if(type==GGML_TYPE_MXFP4)p[0]=std::byte(120+i/block%8);
+        else if(type==GGML_TYPE_NVFP4) {
+            for(int j=0;j<4;++j)p[j]=std::byte(32+(i/block+j)%16);
+        } else if(type==GGML_TYPE_IQ1_M) {
+            auto* q=reinterpret_cast<block_iq1_m*>(p);
+            for(int j=0;j<4;++j) {
+                uint16_t value;std::memcpy(&value,q->scales+2*j,2);
+                value=(value&0xfff)|(((d>>(4*j))&15)<<12);
+                std::memcpy(q->scales+2*j,&value,2);
+            }
+        } else {
+            put(0);
+            if(type==GGML_TYPE_Q4_K || type==GGML_TYPE_Q5_K ||
+                    type==GGML_TYPE_Q4_1 || type==GGML_TYPE_Q5_1)put(2);
+        }
+    }
+}
 
 inline void row_math() {
     using gguf_storage_test::Source;
     constexpr int rows = 17, tokens = 4;
-    for (const auto type : {GGML_TYPE_IQ2_XXS, GGML_TYPE_IQ2_XS, GGML_TYPE_IQ3_XXS, GGML_TYPE_IQ3_S,
-             GGML_TYPE_IQ2_S, GGML_TYPE_IQ4_XS, GGML_TYPE_IQ4_NL, GGML_TYPE_Q2_0}) {
-        const auto columns_set = type == GGML_TYPE_Q2_0
-            ? std::vector<int>{64, 192, 256, 640} : std::vector<int>{256, 768};
+    for (const auto type : cpu_formats) {
+        const int block = int(ggml_blck_size(type));
+        const std::vector<int> columns_set{block, block * 3, block * 10};
+        std::cerr << "cpu_row_contract format=" << ggml_type_name(type) << '\n';
         for (const int columns : columns_set) {
             Source source;
             source.add("projection", {rows, columns}, type);
             std::vector<std::byte> packed(source.find_tensor("projection")->nbytes);
             source.tensor_reader("projection")(0, packed.data(), packed.size());
+            row_payload(packed,type);
             const auto stride = tyloi::gguf::row_bytes(type, columns);
             const host_math::Projection weights{reinterpret_cast<const std::uint8_t*>(packed.data()),
                 stride, type, rows, columns};
-            const bool iq = host_math::input_supported(type);
-            const auto packet = iq ? host_math::input_bytes(columns) : host_math::hidden_bytes(columns, type);
+            require(host_math::input_supported(type) && host_math::down_supported(type),
+                "CPU projection missing a Gate/Up or Down capability");
+            const int kind = host_math::activation_kind(type);
+            const auto packet = host_math::input_bytes(columns,type);
             std::array<std::vector<std::byte>, tokens> activation;
             std::array<const void*, tokens> inputs;
             std::array<std::array<float, rows>, tokens> out{}, serial{};
@@ -54,12 +93,15 @@ inline void row_math() {
                 activation[token].resize(packet);
                 inputs[token] = activation[token].data();
                 results[token] = out[token].data();
-                if (iq) {
-                    host_math::quantize_input(input.data(), activation[token].data(), columns);
+                host_math::quantize_input(input.data(), activation[token].data(), columns,type);
+                if (kind==GGML_TYPE_Q8_K) {
                     dequantize_row_q8_K(static_cast<const block_q8_K*>(inputs[token]),
                         decoded_input.data() + token * columns, columns);
+                } else if(kind==GGML_TYPE_Q8_1) {
+                    const auto* q=static_cast<const block_q8_1*>(inputs[token]);
+                    for(int i=0;i<columns;++i)decoded_input[token*columns+i]=
+                        ggml_fp16_to_fp32(q[i/32].d)*q[i/32].qs[i%32];
                 } else {
-                    host_math::quantize_hidden(input.data(), activation[token].data(), columns, type);
                     dequantize_row_q8_0(static_cast<const block_q8_0*>(inputs[token]),
                         decoded_input.data() + token * columns, columns);
                 }
@@ -81,7 +123,21 @@ inline void row_math() {
                         dot += term;
                         magnitude += std::abs(term);
                     }
-                    require(std::abs(dot - out[token][row]) < 2e-6 * magnitude + 1e-6,
+                    if(kind==GGML_TYPE_Q8_1) {
+                        const auto* a=static_cast<const block_q8_1*>(inputs[token]);
+                        const auto* w=packed.data()+row*stride;
+                        for(int b=0;b<columns/32;++b) {
+                            const float minimum=type==GGML_TYPE_Q4_1
+                                ?ggml_fp16_to_fp32(reinterpret_cast<const block_q4_1*>(w)[b].m)
+                                :ggml_fp16_to_fp32(reinterpret_cast<const block_q5_1*>(w)[b].m);
+                            int sum=0;for(auto q:a[b].qs)sum+=q;
+                            dot+=minimum*(double(ggml_fp16_to_fp32(a[b].s))-
+                                double(ggml_fp16_to_fp32(a[b].d))*sum);
+                        }
+                    }
+                    // Trellis SIMD uses Strata's 13-fraction-bit codebook.
+                    const double tolerance=type>=GGML_TYPE_TQ2_T?2e-4:2e-6;
+                    require(std::abs(dot - out[token][row]) < tolerance * magnitude + 1e-6,
                         "CPU GGUF row differs from independent decoded FP64 dot");
                 }
             }
@@ -143,9 +199,10 @@ struct Fixture {
     std::array<Tensor, 2> gate_up, shared_gate_up;
     Tensor down, shared_down, shared_gate;
 
-    Fixture(Device target, ggml_type down_type) : device(target) {
+    Fixture(Device target, ggml_type down_type, ggml_type gate_type = GGML_TYPE_IQ2_XS,
+            ggml_type up_type = GGML_TYPE_IQ3_XXS) : device(target) {
         constexpr std::array names{"gate", "up", "down"};
-        const std::array types{GGML_TYPE_IQ2_XS, GGML_TYPE_IQ3_XXS, down_type};
+        const std::array types{gate_type, up_type, down_type};
         for (int role = 0; role < 3; ++role) {
             auto bank = std::make_shared<GgmlExpertBank>();
             bank->cache = cache;
@@ -162,8 +219,10 @@ struct Fixture {
             // Keep distinct nonzero experts and SwiGLU results in finite FP16 range.
             const auto block_bytes = ggml_type_size(types[role]);
             for (std::size_t i = 0; i < image->size(); i += block_bytes) {
-                const auto scale = ggml_fp32_to_fp16((1 + i / block_bytes % 4) * .0078125f);
+                const bool affine = types[role] == GGML_TYPE_Q4_K || types[role] == GGML_TYPE_Q5_K;
+                const auto scale = ggml_fp32_to_fp16((1 + i / block_bytes % 4) * (affine ? .0001220703125f : .0078125f));
                 std::memcpy(image->data() + i, &scale, sizeof(scale));
+                if (affine) std::memcpy(image->data() + i + sizeof(scale), &scale, sizeof(scale));
             }
             bank->source_id = cache->register_source(bank,
                 [image](std::uint64_t offset, std::byte* destination, std::size_t bytes) {
@@ -250,12 +309,15 @@ inline Values cpu_pairs(const Fixture& fixture, const DenseTensor& input,
         const std::vector<std::int32_t>& ids) {
     const auto host = input.to(kFloat32).cpu();
     const auto down_type = fixture.banks[2]->image.type;
-    std::vector<std::byte> in_packet(host_math::input_bytes(width));
+    const auto gate_type = fixture.banks[0]->image.type, up_type = fixture.banks[1]->image.type;
+    std::vector<std::byte> in_packet(host_math::input_bytes(width,gate_type));
+    std::vector<std::byte> up_packet(host_math::input_bytes(width,up_type));
     std::vector<std::byte> down_packet(host_math::hidden_bytes(width, down_type));
     std::array<float, width> gate{}, up{}, hidden{};
     Values pairs(ids.size() * width);
     for (std::size_t pair = 0; pair < ids.size(); ++pair) {
-        host_math::quantize_input(host.data_ptr<float>() + pair / routes * width, in_packet.data(), width);
+        host_math::quantize_input(host.data_ptr<float>() + pair / routes * width, in_packet.data(), width,gate_type);
+        host_math::quantize_input(host.data_ptr<float>() + pair / routes * width, up_packet.data(), width,up_type);
         const auto project = [&](int role, const void* input, float* output) {
             const auto& bank = *fixture.banks[role];
             const auto* data = fixture.images[role]->data() + bank.offset(ids[pair]);
@@ -264,7 +326,7 @@ inline Values cpu_pairs(const Fixture& fixture, const DenseTensor& input,
             host_math::project(projection, &input, 1, &output, 0, width);
         };
         project(0, in_packet.data(), gate.data());
-        project(1, in_packet.data(), up.data());
+        project(1, up_packet.data(), up.data());
         host_math::swiglu(gate.data(), up.data(), hidden.data(), width, true, 0);
         host_math::quantize_hidden(hidden.data(), down_packet.data(), width, down_type);
         project(2, down_packet.data(), pairs.data() + pair * width);
@@ -380,10 +442,27 @@ inline void verify_gguf_cpu_expert_contract() {
     const Environment environment;
     const Device device(kCUDA, mfq_current_cuda_device());
     const auto options = TensorOptions{}.device(device);
+    for (std::size_t index=0;index<cpu_formats.size();++index) {
+        const auto gate=cpu_formats[index], up=cpu_formats[(index+1)%cpu_formats.size()];
+        Fixture fixture(device,gate,gate,up);
+        const auto projection=host_expert_projection(fixture.gate_up[0],false);
+        require(projection.shares_input(fixture.gate_up[1]) ==
+            (host_math::activation_kind(gate)==host_math::activation_kind(up)),
+            "mixed-format projections shared incompatible activation packets");
+        for(int rows:{1,4,7}) {
+            const auto input=input_for(rows,device);
+            const auto ids=pattern_ids(rows,0);
+            cpu_batch_matches_serial(fixture,input,ids,cpu_pairs(fixture,input,ids));
+        }
+    }
     for (const auto [type, native_dma] : {std::pair{GGML_TYPE_IQ4_NL, false},
-             std::pair{GGML_TYPE_Q2_0, false}, std::pair{GGML_TYPE_IQ4_NL, true}}) {
+             std::pair{GGML_TYPE_Q2_0, false}, std::pair{GGML_TYPE_IQ4_NL, true},
+             std::pair{GGML_TYPE_Q5_K, false}, std::pair{GGML_TYPE_Q5_K, true},
+             std::pair{GGML_TYPE_Q6_K, false}, std::pair{GGML_TYPE_Q8_0, true},
+             std::pair{GGML_TYPE_IQ3_S, false}, std::pair{GGML_TYPE_TQK6, true}}) {
         environment.native_dma(native_dma);
-        Fixture fixture(device, type);
+        Fixture fixture(device, type, type == GGML_TYPE_Q5_K ? GGML_TYPE_Q4_K : GGML_TYPE_IQ2_XS,
+            type == GGML_TYPE_Q5_K ? GGML_TYPE_Q4_K : GGML_TYPE_IQ3_XXS);
         const auto expert_bytes = fixture.banks[0]->expert_bytes +
             fixture.banks[1]->expert_bytes + fixture.banks[2]->expert_bytes;
         for (int rows = 1; rows <= (native_dma ? 2 : 4); ++rows) {
@@ -460,7 +539,7 @@ inline void verify_gguf_cpu_expert_contract() {
             }
         }
     }
-    std::cout << "CPU GGUF expert rows: eight encodings, M1-M4, serial bits, quota/merge and zero-weight-H2D PASS\n";
+    std::cout << "CPU GGUF expert rows: 30 encodings, M1-M4 dots, M1/M4/M7 mixed-format experts, Graph quota/merge and zero-weight-H2D PASS\n";
 }
 
 inline void verify_gguf_cpu_auto_balance_contract() {

@@ -93,7 +93,8 @@ std::vector<::tyloi::DenseTensor> gdn_decode_window_cuda(
     bool silu_gate,bool output_half,bool transposed_state,
     const std::vector<::tyloi::DenseTensor>& checkpoint_convolution,
     const std::vector<::tyloi::DenseTensor>& checkpoint_recurrent,
-    bool tiled_heads=false,bool quantize_output=false,bool position_major=false);
+    bool tiled_heads=false,bool quantize_output=false,bool position_major=false,
+    const ::tyloi::DenseTensor& state_addresses={});
 
 std::vector<::tyloi::DenseTensor> gdn_decode_core_checkpoint_cuda(
     ::tyloi::DenseTensor qkv, ::tyloi::DenseTensor output_gate,
