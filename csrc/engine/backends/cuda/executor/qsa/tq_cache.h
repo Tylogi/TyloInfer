@@ -3,6 +3,7 @@
 #include "engine/state/kv/qsa/adaptive_cache.h"
 #include "engine/backends/cuda/executor/qsa/ram_cache.h"
 #include "engine/generation/prefill/budget.h"
+#include "nlohmann/json_fwd.hpp"
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -13,6 +14,7 @@
 namespace tyloi::state::qsa { struct Session; }
 
 namespace tyloi::cuda {
+nlohmann::json qsa_cache_layout();
 std::optional<int> qsa_tq_cache_bits();
 bool qsa_cpu_indexer_requested();
 class QsaTqCache {

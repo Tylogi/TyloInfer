@@ -1,0 +1,107 @@
+import { readFileSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import z from '@deepseek-ai/schemastery';
+import { Runtime } from '../../shared/inference/runtime.ts';
+import { EngineAdapter, PROVIDER } from './engine.ts';
+import { createRpcHandler } from './rpc.ts';
+
+// Cordis declares FiberState.ACTIVE as a compile-time enum, not a JS export.
+const ACTIVE_STATE = 2;
+const manifest = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
+const runtimeVersion = process.env.TYLOINFER_DSH_VERSION;
+const dshVersion = typeof runtimeVersion === 'string' && /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(runtimeVersion) ? runtimeVersion : null;
+
+interface HostConfig { connectionFile: string; requestTimeoutMs: number; maintenanceTimeoutMs: number }
+export const name = 'tyloinfer-host';
+export const inject = ['settings', 'webServer', 'connection', 'loader', 'llm'];
+export const Config = z.object({
+  connectionFile: z.string().default(''),
+  requestTimeoutMs: z.natural().min(1).max(300000).default(5000),
+  maintenanceTimeoutMs: z.natural().min(1).max(300000).default(300000),
+});
+
+// shortcut: ctx is the official Cordis context; type it when Cordis becomes a direct dependency.
+export async function apply(ctx: any, config: HostConfig) {
+  const runtime = await Runtime.open({
+    directory: process.env.TYLOINFER_DATA_DIR || join(homedir(), '.tyloinfer-ts'),
+    executable: process.env.TYLOINFER_RUNTIME,
+  });
+  ctx.effect(() => () => runtime.close());
+  ctx.llm.registerAdapter([PROVIDER], new EngineAdapter(runtime.models, async (ref, signal) => {
+    const attachments = ctx.get('attachments');
+    if (!attachments) throw new Error('Image input requires the attachment service');
+    return attachments.readImage(ref, signal);
+  }));
+  const lifetime = new AbortController();
+  let discoveryTimer: ReturnType<typeof setTimeout> | undefined;
+  let discoveryRunning = false;
+  let discoveryRequested = false;
+  async function syncProviderModels() {
+    const available = (await runtime.models.list()).filter(model => model.state === 'loaded' || model.source === 'remote');
+    const defaults = ctx.get('agentDefaultModel');
+    const selection = defaults?.currentSelection();
+    if (available.length && selection?.provider === PROVIDER && !selection.model) {
+      await defaults.saveSelection({ provider: PROVIDER, model: available[0]!.id });
+    }
+  }
+  function scheduleDiscovery(delay = 0) {
+    if (lifetime.signal.aborted) return;
+    clearTimeout(discoveryTimer);
+    discoveryTimer = setTimeout(async () => {
+      if (discoveryRunning) { discoveryRequested = true; return; }
+      discoveryRunning = true;
+      let nextDelay = 5000;
+      try { await syncProviderModels(); }
+      catch { nextDelay = 15000; }
+      finally {
+        discoveryRunning = false;
+        const delay = discoveryRequested ? 0 : nextDelay;
+        discoveryRequested = false;
+        scheduleDiscovery(delay);
+      }
+    }, delay);
+  }
+  ctx.effect(() => () => { lifetime.abort(); clearTimeout(discoveryTimer); });
+  void ctx.loader.await().then(() => scheduleDiscovery()).catch((error: Error) => ctx.logger.error(error));
+  const status = async () => ({
+    plugin: manifest.name, version: manifest.version, dsh_compatibility: manifest.engines.dsh, dsh_version: dshVersion,
+    core: { connected: true, reason: null }, provider: PROVIDER, configured_models: (await runtime.models.list()).length,
+    settings_namespaces: ctx.settings.describe({ redactSecrets: true }).map((row: any) => row.ns),
+    entries: [...ctx.loader.entries()].map((entry: any) => ({ id: entry.options.id, active: entry.fiber?.state === ACTIVE_STATE })),
+  });
+  const invoke = createRpcHandler(runtime, manifest.version, config.requestTimeoutMs, config.maintenanceTimeoutMs);
+  ctx.effect(() => ctx.connection.rpc.handle('/tyloinfer', async (endpoint: string, payload: any, signal: AbortSignal, peer: any) => {
+    const result = await invoke(endpoint, payload, signal, peer);
+    if (!result.ok) return result;
+    if (endpoint.startsWith('models/') || endpoint.startsWith('aliases/') || endpoint.startsWith('nodes/')) {
+      scheduleDiscovery();
+    }
+    return result;
+  }));
+  ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/tyloinfer/status',
+    async handler(req: any, res: any) {
+      if (req.method !== 'GET') { res.writeHead(405); res.end(); return; }
+      try {
+        const value = await status();
+        res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+        res.end(JSON.stringify(value));
+      } catch { res.writeHead(503); res.end(); }
+    }
+  }));
+  if (config.connectionFile) {
+    let disposed = false;
+    ctx.effect(() => () => { disposed = true; });
+    void ctx.loader.await().then(() => {
+      if (disposed) return;
+      const origin = ctx.webServer.getOrigin();
+      const entries: { open: boolean; url: string }[] = [];
+      ctx.emit(ctx.webServer, 'webserver/entry-url', origin, entries);
+      const entry = entries.find(entry => entry.open);
+      if (!entry) throw new Error('The Web Host did not supply a browser entry URL.');
+      writeFileSync(config.connectionFile, JSON.stringify({
+        url: entry.url, origin, profile: 'tyloinfer-web'
+      }), { mode: 0o600 });
+    }).catch((error: any) => ctx.logger.error('TyloInfer connection handoff failed: %s', error.name));
+  }
+}

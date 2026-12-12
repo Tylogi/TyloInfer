@@ -1,3 +1,8 @@
+/build/
+/dist/
+
+# Staging directories produced by earlier builds.
+/build-agent/
 /sidecars/
 /Frameworks/
 /Resources/

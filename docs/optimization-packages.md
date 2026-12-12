@@ -5,16 +5,14 @@ The Qwen4 CUDA package is available as an independent DLL on Windows or SO on Li
 
 ## Install
 
-In the standalone WebUI or DSH inference panel, open **Downloads → Optimization packages**
+As an administrator in Studio or the DSH inference panel, open **Downloads → Optimization packages**
 to download or update a package. Use **Service → Optimizations** to enable or disable
-installed packages. Changes apply when the model is loaded again. Updating a package
-already used by Core requires a restart.
+installed packages. Changes apply when the model is loaded again. Unload local models before installing or updating packages.
 The catalog only lists packages published for the current platform and CUDA runtime.
 
 For manual installation:
 
-Extract the package ZIP beside the Core executable you run (`tyloi-engine` for the CLI
-or `tyloinfer-server` for the service). For example:
+Extract the package ZIP beside the `tyloi-engine` executable used by the service or CLI.
 
 ```text
 tyloi-engine.exe
@@ -33,7 +31,7 @@ Load Qwen4 to activate it. The Core log reports `model_optimization=qwen4`; othe
 Users need the existing Core runtime and GPU driver, without a compiler or CUDA toolkit.
 
 Set `TYLOINFER_MODEL_OPTIMIZATIONS=off` to disable packages for newly loaded models.
-Already loaded models keep their selection. Restart Core before replacing or removing a loaded package.
+Already loaded models keep their selection. Stop workers using a package before manually replacing or removing it.
 A first installation is detected when loading the model again, without restarting Core.
 
 ## Compatibility
@@ -43,7 +41,7 @@ It probes GPU code support before selecting the package. Missing or incompatible
 A failure after kernel submission is reported as an inference error, without retrying possibly partial work.
 
 `plugin.json` identifies the platform, architecture, interfaces, compiled GPU targets and binary SHA-256.
-Install packages from a trusted source; a native library executes code in the Core process.
+Install packages from a trusted source. A native library executes code in the Core process.
 The installer verifies each downloaded file against its SHA-256 before replacing an installation.
 Runtime compatibility checks use the exported interface.
 

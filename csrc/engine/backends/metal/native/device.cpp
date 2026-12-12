@@ -38,6 +38,22 @@ std::filesystem::path executable_path() {
 }
 }
 
+void self_test() {
+    initialize();
+    using namespace mlx::core;
+    const array left({1.f, 2.f, 3.f, 4.f}, Shape{2, 2});
+    const array right({5.f, 6.f, 7.f, 8.f}, Shape{2, 2});
+    auto result = matmul(left, right);
+    result.eval();
+    const float expected[] = {19.f, 22.f, 43.f, 50.f};
+    const auto* values = result.data<float>();
+    for (size_t i = 0; i < 4; ++i) {
+        if (values[i] != expected[i]) {
+            throw std::runtime_error("MLX Metal self-test returned wrong data");
+        }
+    }
+}
+
 void initialize() {
     static std::once_flag initialized;
     std::call_once(initialized, [] {

@@ -119,7 +119,7 @@ void relative() {
     auto v=ops::cast(tensor(next,{B,1,T,D}),kFloat16);
     auto lengths=ops::tensor(std::array<std::int64_t,B>{5,11},Device{DeviceType::metal});
     auto bias=tensor(std::vector<float>(B*H*T*4),{B,H,T,4}),sinks=tensor(std::vector<float>(B*H*T),{B,H,T});
-    check(ops::relative_attention(q,k,v,lengths,bias,sinks,caches,{},cursors),expected,0.01f);
+    check(ops::relative_attention(q,k,v,lengths,bias,sinks,caches,{},cursors,{}),expected,0.01f);
 }
 }
 int main() {

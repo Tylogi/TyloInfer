@@ -29,5 +29,6 @@ std::unique_ptr<MfqTransport> make_mfq_http_transport(
 // output to stderr. Call before loading a model so startup logs cannot corrupt
 // the protocol stream.
 void prepare_mfq_stdio_transport();
+void report_stdio_load_progress(std::size_t completed, std::size_t total);
 std::unique_ptr<MfqTransport> make_mfq_stdio_transport(
-    MfqRuntimeTransportConfig config);
+    MfqRuntimeTransportConfig config, const tyloi::engine::Engine* jev = nullptr);

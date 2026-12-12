@@ -310,7 +310,12 @@ Tensor cat(std::span<const Tensor> values, std::int64_t dim) {
         if (!value.defined() || value.is_encoded()) throw std::invalid_argument("cat requires defined dense tensors");
     std::vector<Tensor> converted;
     const auto dtype = values.front().scalar_type();
-    if (values.front().device().is_metal() &&
+    const auto floating = [](ScalarType type) {
+        return type == kFloat16 || type == kBFloat16 || type == kFloat32;
+    };
+    const bool mixed_cpu = values.front().device().is_cpu() &&
+        std::all_of(values.begin(), values.end(), [&](const Tensor& value) { return floating(value.scalar_type()); });
+    if ((values.front().device().is_metal() || mixed_cpu) &&
             std::any_of(values.begin(), values.end(), [&](const Tensor& value) { return value.scalar_type() != dtype; })) {
         converted.reserve(values.size());
         for (const auto& value : values) converted.push_back(cast(value, dtype));

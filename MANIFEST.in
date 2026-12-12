@@ -1,1 +1,0 @@
-recursive-include csrc/components/agention-gyro *.c *.h *.inc *.py LICENSE NOTICE

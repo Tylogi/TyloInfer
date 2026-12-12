@@ -216,7 +216,8 @@ The Qwen, DeepSeek, Z.ai and Gemma vector paths in the Studio web UI are
 adapted from LobeHub Icons. Their notice travels with the icons in the web
 bundle.
 Copyright (c) 2023 LobeHub
-License: MIT (`TyloInferStudio/public/model-vendor-icons.LICENSE.txt`)
+License: MIT (`app/web/public/model-vendor-icons.LICENSE.txt` and
+`TyloInferStudio/public/model-vendor-icons.LICENSE.txt`)
 Source: https://github.com/lobehub/lobe-icons
 
 Gyro trellis reference search and codebook

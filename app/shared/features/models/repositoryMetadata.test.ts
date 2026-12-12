@@ -1,0 +1,58 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import type { HubModel, HubReference } from '../../types/contracts/hub';
+import { RepositoryMetadata } from './repositoryMetadata';
+
+const source = (name: string): HubReference => ({ provider: 'huggingface', repository: `example/${name}` });
+const info = (name: string) => ({ provider: 'huggingface', repository: `example/${name}`, revision: 'resolved', files: [], variants: [] }) as unknown as HubModel;
+afterEach(() => vi.useRealTimers());
+
+it('limits background reads, prioritizes selection, and shares pending requests', async () => {
+  const finish = new Map<string, (info: HubModel) => void>();
+  const load = vi.fn((_provider, repo) => new Promise<HubModel>(resolve => finish.set(repo, resolve)));
+  const cache = new RepositoryMetadata(load);
+  cache.preload(['a', 'b', 'c'].map(source));
+  expect(load).toHaveBeenCalledTimes(2);
+  const selected = cache.read(source('c'));
+  expect(load).toHaveBeenCalledTimes(3);
+  expect(cache.read(source('c'))).toBe(selected);
+  const a = cache.read(source('a'));
+  for (const name of ['a', 'b', 'c']) finish.get(`example/${name}`)!(info(name));
+  await Promise.all([selected, a]);
+  expect(cache.peek(source('c'))).toEqual(info('c'));
+  await cache.read(source('a'));
+  expect(load).toHaveBeenCalledTimes(3);
+});
+
+it('cancels queued work and excludes aborted responses from the cache', async () => {
+  const finish: Array<(info: HubModel) => void> = [];
+  const load = vi.fn((_provider, _repo, _revision, _signal) => new Promise<HubModel>(resolve => finish.push(resolve)));
+  const cache = new RepositoryMetadata(load);
+  cache.preload(['a', 'b', 'c'].map(source));
+  const selected = cache.read(source('a'));
+  const cancelled = expect(selected).rejects.toMatchObject({ name: 'AbortError' });
+  cache.cancelPending();
+  await cancelled;
+  expect(load.mock.calls.every(call => call[3].aborted)).toBe(true);
+  finish.forEach(resolve => resolve(info('a')));
+  await Promise.resolve();
+  expect(cache.peek(source('a'))).toBeUndefined();
+  expect(load).toHaveBeenCalledTimes(2);
+  load.mockResolvedValue(info('a'));
+  expect(await cache.read(source('a'))).toEqual(info('a'));
+});
+
+it('refreshes expired metadata and allows an explicit retry after background failure', async () => {
+  vi.useFakeTimers();
+  const load = vi.fn().mockResolvedValue(info('a'));
+  const cache = new RepositoryMetadata(load);
+  await cache.read(source('a'));
+  await cache.read(source('a'));
+  expect(load).toHaveBeenCalledTimes(1);
+  vi.advanceTimersByTime(5 * 60_000 + 1);
+  load.mockRejectedValueOnce(new Error('Unavailable'));
+  cache.preload([source('a')]);
+  await Promise.resolve();
+  cache.preload([source('a')]);
+  expect(load).toHaveBeenCalledTimes(2);
+  expect(await cache.read(source('a'))).toEqual(info('a'));
+});

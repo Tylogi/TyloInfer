@@ -8,7 +8,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 METAL = ROOT / "csrc/backends/metal"
-SCRIPT = ROOT / "packaging/compile_metal_libraries.py"
+SCRIPT = ROOT / "csrc/engine/backends/metal/compile_metal_libraries.py"
 
 
 def test_compilation_uses_all_cpus_bounded_by_jobs(monkeypatch):
@@ -31,13 +31,12 @@ def test_aot_fingerprint_covers_source_options_and_language():
 
 
 def test_release_requires_and_bundles_precompiled_libraries():
-    script = (ROOT / "packaging/build_release_mac.sh").read_text()
-    assert script.index("xcrun --find metal") < script.index("rm -rf")
+    script = (ROOT / "packaging/build.mjs").read_text()
+    assert script.index("preflight(context);") < script.index("initializeStaging(context);")
+    assert "['xcrun', '--find', shader]" in script
     assert "-DTYLOINFER_BUILD_PRECOMPILED_METAL=ON" in script
-    assert "metal/lib/mfq-metal/manifest.json" in script
-    assert '"${mfq_resource_dir}/mfq-metal"' in script
-    config = (ROOT / "TyloInferStudio/src-tauri/tauri.release-macos.conf.json").read_text()
-    assert '"../../packaging/Resources/mfq-metal": "mfq-metal"' in config
+    assert "join(metalSource, 'manifest.json')" in script
+    assert "cpSync(metalSource, metal," in script
 
 
 def test_native_preparation_uses_parallel_cache_for_evaluation_too():

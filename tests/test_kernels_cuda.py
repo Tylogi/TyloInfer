@@ -14,7 +14,7 @@ if shutil.which("cl") is None and shutil.which("cl.exe") is None:
     pytest.skip("MSVC cl 不在 PATH（source vcvars64 或用 Developer Prompt 运行）", allow_module_level=True)
 
 from kernels.cuda.gated_delta_net import gated_delta_net as gdn_cuda  # noqa: E402
-from kernels.gated_delta_net import gated_delta_net as gdn_ref  # noqa: E402
+from tests.numerics.gated_delta_net import gated_delta_net as gdn_ref  # noqa: E402
 from kernels.cuda._ext import ext  # noqa: E402
 import torch.nn.functional as F  # noqa: E402
 from kernels.cuda.norm import rms_norm, l2_norm  # noqa: E402

@@ -74,7 +74,7 @@ def test_worker_and_inspector_forward_the_same_explicit_companion(tmp_path, monk
     arguments = runtime.command(12345)
     assert arguments[-2:] == ['--gguf-companion', str(table)]
     run = Mock(return_value=Mock(returncode=0, stdout=b'{"config":{},"tensors":{}}'))
-    monkeypatch.setattr('server.runtime.native_metadata.subprocess.run', run)
+    monkeypatch.setattr('tyloinfer.server.runtime.native_metadata.subprocess.run', run)
     NativeModelInspector(runtime.executable, 'metal')(model, [str(table)])
     assert run.call_args.args[0][-2:] == arguments[-2:]
 

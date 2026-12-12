@@ -562,7 +562,7 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
         ),
     )
     parser.add_argument("--max-runtime-instances", type=_positive_int, default=2)
-    parser.add_argument("--max-requests-per-runtime", type=_positive_int, default=None)
+    parser.add_argument("--max-requests-per-runtime", type=_positive_int, choices=range(1, 33), metavar="1-32", default=None)
     parser.add_argument(
         "--max-queued-requests-per-runtime",
         type=_nonnegative_int,

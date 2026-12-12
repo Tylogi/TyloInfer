@@ -1,0 +1,114 @@
+import { parseArgs } from "node:util";
+import { resolve, join } from "node:path";
+import { homedir } from "node:os";
+import { Runtime } from "../shared/inference/runtime.ts";
+import { Sessions } from "./sessions/sessions.ts";
+import { Api } from "./api/server.ts";
+
+export async function main(args = process.argv.slice(2)): Promise<void> {
+  const { values } = parseArgs({
+    args,
+    strict: true,
+    options: {
+      id: { type: "string" },
+      host: { type: "string" },
+      port: { type: "string" },
+      "data-dir": { type: "string", default: join(homedir(), ".tyloinfer-ts") },
+      models: { type: "string", multiple: true, default: [] },
+      runtime: { type: "string" },
+      "adapter-python": { type: "string" },
+      "runtime-argument": { type: "string", multiple: true, default: [] },
+      "max-models": { type: "string", default: "1" },
+      "max-requests": { type: "string" },
+      "memory-budget": { type: "string" },
+      "token-env": { type: "string", default: "TYLOINFER_TOKEN" },
+      origin: { type: "string", multiple: true, default: [] },
+      web: { type: "string" },
+      "exit-on-stdin-close": { type: "boolean", default: false },
+      help: { type: "boolean", short: "h" },
+    },
+  });
+  if (values.help) {
+    process.stdout.write(
+      "TyloInfer TS Server\n\nnode main.ts --models /models --runtime /path/to/native-engine\n\n--id UUID --host ADDRESS --port PORT --data-dir DIRECTORY --models DIRECTORY (repeatable)\n--runtime EXECUTABLE --runtime-argument ARGUMENT (repeatable)\n--adapter-python EXECUTABLE\n--max-models COUNT --max-requests COUNT --memory-budget BYTES\n--token-env NAME --origin URL (repeatable) --web DIRECTORY --exit-on-stdin-close\n\nThe TS Server uses a new database. Old private routes and data formats are not supported.\n",
+    );
+    return;
+  }
+  const directory = resolve(values["data-dir"]);
+  let runtime: Runtime | undefined;
+  let api: Api | undefined;
+  let closing: Promise<void> | undefined;
+  const close = (): Promise<void> =>
+    (closing ??= (async () => {
+      if (values["exit-on-stdin-close"]) {
+        process.stdin.pause();
+        process.stdin.destroy();
+      }
+      for (const resource of [api, runtime]) {
+        try { await resource?.close(); }
+        catch (error) { process.stderr.write(`Shutdown: ${String(error)}\n`); }
+      }
+    })());
+  try {
+    runtime = await Runtime.open({
+      directory,
+      roots: values.models,
+      executable: values.runtime,
+      runtimeArguments: values["runtime-argument"],
+      adapterPython: values["adapter-python"],
+      maxInstances: Number(values["max-models"]),
+      maxRequests: values["max-requests"] === undefined ? undefined : Number(values["max-requests"]),
+      memoryBudgetBytes: values["memory-budget"] === undefined ? undefined : Number(values["memory-budget"]),
+    });
+    const { database, models, media, downloads, voice, hardware, hub } = runtime;
+    const sessions = new Sessions(database, media);
+    api = new Api({
+      id: values.id,
+      database,
+      models,
+      media,
+      sessions,
+      downloads,
+      voice,
+      hardware,
+      hub,
+      token: process.env[values["token-env"]],
+      origins: values.origin,
+      webDirectory: values.web,
+    });
+    const listener = database.getSetting("listener", {
+      host: "127.0.0.1",
+      port: 11435,
+    });
+    const address = await api.listen(
+      values.host ?? listener.host,
+      values.port === undefined ? listener.port : Number(values.port),
+    );
+    process.stdout.write(
+      `${JSON.stringify({ event: "listening", server: api.id, ...address })}\n`,
+    );
+    process.once("SIGINT", () => {
+      void close();
+    });
+    process.once("SIGTERM", () => {
+      void close();
+    });
+    if (values["exit-on-stdin-close"]) {
+      process.stdin.resume();
+      process.stdin.once("end", () => {
+        void close();
+      });
+    }
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
+
+if (import.meta.main)
+  main().catch((error) => {
+    process.stderr.write(
+      `${error instanceof Error ? error.message : String(error)}\n`,
+    );
+    process.exitCode = 1;
+  });

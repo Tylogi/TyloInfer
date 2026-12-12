@@ -114,7 +114,7 @@ def candidate(case: Case, root: Path) -> Path:
         or case.data.get('actual_role') != 'candidate'
     ):
         raise ValueError('Unsupported CPU GDN candidate case')
-    from tyloinfer.kernels import gated_delta_net as implementation
+    from tests.numerics import gated_delta_net as implementation
 
     arrays = {name: case.tensor(name) for name in ('q', 'k', 'v', 'g', 'beta', 'state')}
     shapes = {
