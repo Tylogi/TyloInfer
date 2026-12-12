@@ -1,0 +1,8 @@
+allowBuilds:
+  esbuild: true
+  '@deepseek-ai/dsh-subprocess-local': true
+  '@google/genai': true
+  electron-winstaller: false
+  koffi: true
+  node-pty: true
+  protobufjs: true

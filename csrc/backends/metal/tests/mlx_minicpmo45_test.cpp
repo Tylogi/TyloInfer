@@ -5,15 +5,15 @@
 
 int main(int argc, char** argv) {
     try {
-        mfq::metal::detail::test_minicpmo45_metal_profile_dispatch();
-        mfq::metal::detail::test_minicpmo45_qwen3_cache_equivalence();
-        mfq::metal::detail::test_minicpmo45_chunked_prefill_generation();
-        mfq::metal::detail::test_minicpmo45_qk_norm_rope();
-        mfq::metal::detail::test_minicpmo45_gqa_attention();
-        mfq::metal::detail::test_minicpmo45_gqa_reduction();
+        tyloi::metal::detail::test_minicpmo45_metal_profile_dispatch();
+        tyloi::metal::detail::test_minicpmo45_qwen3_cache_equivalence();
+        tyloi::metal::detail::test_minicpmo45_chunked_prefill_generation();
+        tyloi::metal::detail::test_minicpmo45_qk_norm_rope();
+        tyloi::metal::detail::test_minicpmo45_gqa_attention();
+        tyloi::metal::detail::test_minicpmo45_gqa_reduction();
         if (argc == 2) {
-            const mfq::metal::MfqContainer model(argv[1]);
-            auto runtime = mfq::metal::MlxMiniCPMO45Runtime::load(
+            const tyloi::metal::MfqContainer model(argv[1]);
+            auto runtime = tyloi::metal::MlxMiniCPMO45Runtime::load(
                 model, 2048, true);
             if (runtime.layer_count() != 36 ||
                 runtime.maximum_context() != 2048 ||

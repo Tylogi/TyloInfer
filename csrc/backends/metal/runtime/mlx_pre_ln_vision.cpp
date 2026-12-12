@@ -1,3 +1,4 @@
+#include "engine/backends/metal/ops/attention/attention.h"
 #include "mlx_pre_ln_vision.h"
 
 #include "mlx_legacy_tensor_compat.h"
@@ -8,7 +9,7 @@
 #include <string>
 #include <utility>
 
-namespace mfq::metal {
+namespace tyloi::metal {
 namespace {
 
 using mlx::core::Shape;
@@ -219,4 +220,4 @@ array MlxPreLnVisionBlock::forward(
     return hidden_state + down_(branch);
 }
 
-} // namespace mfq::metal
+} // namespace tyloi::metal

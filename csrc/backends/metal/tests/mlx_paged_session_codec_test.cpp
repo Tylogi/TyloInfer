@@ -42,7 +42,7 @@ bool byte_equal(const mlx::core::array& left, const mlx::core::array& right) {
 }
 
 void run_codec_benchmark() {
-    using namespace mfq::metal;
+    using namespace tyloi::metal;
     constexpr int tokens = 1536;
     constexpr int block_size = 256;
     constexpr int layers = 24;
@@ -128,7 +128,7 @@ void run_codec_benchmark() {
 } // namespace
 
 int main() {
-    using namespace mfq::metal;
+    using namespace tyloi::metal;
     require(MlxPagedSessionCodec<MlxDeepseekV41TextSessionState>::available,
         "DeepSeek-V4.1 persistent prefix codec is unavailable");
     MlxMiniCPMO45TextSessionState mini;

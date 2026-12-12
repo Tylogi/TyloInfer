@@ -13,24 +13,24 @@ cd /path/to/TyloInfer
 
 # NVIDIA (Linux or Windows) or AMD (Linux with hipcc): CMake detects the backend
 cmake -S csrc -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --target mfq-runtime --parallel
+cmake --build build --target tyloi-engine --parallel
 
-uv run --project studio python -m serve --model-dir ./models \
-  --running-executable build/mfq-runtime
+(cd app && pnpm install --frozen-lockfile && pnpm build:studio)
+node app/server/main.ts --web app/web/dist --models ./models \
+  --runtime build/tyloi-engine
 ```
 
-On Apple silicon the target is `mfq-decode-metal` and the binary lands in
-`build/metal/`. MLX must be located explicitly because CMake searches
-`<repo>/.venv`, while uv keeps the package in the project environment:
+On Apple silicon the target is `tyloi-engine` and the binary lands in
+`build/metal/`. CMake finds MLX in the Python project environment at `tyloinfer/.venv`.
 
 ```shell
-uv sync --project studio --extra metal
-cmake -S csrc -B build -DCMAKE_BUILD_TYPE=Release \
-  -DTYLOINFER_MLX_ROOT="$(uv run --project studio python -c 'import mlx, os; print(os.path.dirname(mlx.__file__))')"
-cmake --build build --target mfq-decode-metal --parallel
+uv sync --project tyloinfer --extra metal
+cmake -S csrc -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --target tyloi-engine --parallel
 
-uv run --project studio python -m serve --model-dir ./models \
-  --running-executable build/metal/mfq-decode-metal
+(cd app && pnpm install --frozen-lockfile && pnpm build:studio)
+node app/server/main.ts --web app/web/dist --models ./models \
+  --runtime build/metal/tyloi-engine
 ```
 
 ## Backend requirements
@@ -67,7 +67,7 @@ model.
 | `-DTYLOINFER_BUILD_CUDA_RUNTIME=ON/OFF` | Build the CUDA runtime. | `ON` off macOS when `nvcc` is found |
 | `-DTYLOINFER_BUILD_METAL_RUNTIME=ON/OFF` | Build the MLX/Metal runtime. | `ON` on Apple |
 | `-DTYLOINFER_BUILD_HIP_RUNTIME=ON/OFF` | Build the ROCm/HIP runtime. | `ON` when `hipcc` is found and CUDA was not selected |
-| `-DTYLOINFER_MLX_ROOT=PATH` | MLX package root with `include/`, `lib/libmlx.dylib`, and `lib/mlx.metallib`. | first `mlx` under `<repo>/.venv` |
+| `-DTYLOINFER_MLX_ROOT=PATH` | MLX package root with `include/`, `lib/libmlx.dylib`, and `lib/mlx.metallib`. | first `mlx` under `<repo>/tyloinfer/.venv` |
 | `-DTYLOINFER_BUILD_PRECOMPILED_METAL=ON` | Build the bundled Metal libraries for packaging. | `OFF` |
 | `-DTYLOINFER_ENABLE_MFQ_COMPAT=ON` | Include legacy MFQ inference operators. | `OFF` |
 | `-DTYLOINFER_BUILD_RUNTIME_COMMUNICATION=ON/OFF` | Build the runtime transport component. | `ON` off macOS |

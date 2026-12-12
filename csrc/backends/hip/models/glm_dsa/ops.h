@@ -126,20 +126,7 @@ struct GlmDsaBlock : Block {
                                                 const MfeWeight &weight,
                                                 mfq_tensor_backend::Tensor x, int64_t B, int64_t T,
                                                 int64_t heads) const {
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-
-        if (x.dim() != 4 || x.size(0) != B || x.size(1) != T || x.size(2) != heads ||
-            x.size(3) != weight.neuron_len || weight.n_experts != heads) {
-            throw std::runtime_error("GLM head-wise MFE projection shape mismatch");
-        }
-        const int64_t rows = B * T * heads;
-        const auto &route = shared_state->head_route(rows, static_cast<int>(heads));
-        auto y =
-            weight.forward(execution, x.contiguous().reshape({rows, weight.neuron_len}), route);
-        return y.reshape({B, T, heads, weight.out_per_expert});
-#else
         throw std::runtime_error("Legacy head-wise projections require a compatibility build");
-#endif
     }
 
     mfq_tensor_backend::Tensor

@@ -7,7 +7,7 @@ Every third-party component below keeps its own license text; the texts live in
 
 LiquidAI d1 text compatibility and optional reference
 ----------------------------------------------------
-The text prompt/readout compatibility in studio/runtime/d1_reference.py,
+The text prompt/readout compatibility in tyloinfer/runtime/d1_reference.py,
 reused by the native CUDA and managed System One adapters, is adapted from
 LiquidAI/d1-2B prompt.py and api.py at revision
  a6bce774e6dde338dcc3036ceb5d91f78bf4c19e, with a modified text-only API and
@@ -20,6 +20,23 @@ The LFM3 operator reference follows HuggingFace's modeling_lfm3.py carried in
 that snapshot. Copyright 2026 The HuggingFace Team. All rights reserved.
 License: Apache License 2.0 (LICENSE).
 The following integrated components retain their original license terms.
+
+Xolotl
+------
+Xolotl's grouped KV reads and Basalt's tiled Inkling attention informed
+TyloInfer's CUDA relative-attention design.
+License: MIT (`LICENSES/Xolotl-MIT.txt`).
+
+LiquidAI d1
+-----------
+The d1 text prompt and readout in the native CUDA and managed System One
+adapters are adapted from LiquidAI/d1-2B prompt.py and api.py at revision
+a6bce774e6dde338dcc3036ceb5d91f78bf4c19e.
+Source: https://huggingface.co/LiquidAI/d1-2B
+License: LFM Open License v1.0 (`LICENSES/LiquidAI-d1-LFM-Open-License.txt`).
+The LFM3 operators also follow modeling_lfm3.py from that revision.
+Copyright 2026 The HuggingFace Team. All rights reserved.
+License: Apache License 2.0 (`LICENSE`).
 
 zip
 ---
@@ -140,11 +157,17 @@ Source: https://github.com/ml-explore/mlx
 Strata
 ------
 TyloInfer's CUDA multi-row warp reduction in
-`studio/kernels/cuda/warp_multi_sum.cuh`
+`csrc/engine/backends/cuda/kernels/warp_multi_sum.cuh`
 is adapted from Strata's s26_tsum.cuh, with TyloInfer-specific dispatch and packed
 weight integration.
 The Flash-Next expert ranking is derived from Strata's `data/expert-profile.bin`.
 The CUDA runtime uses Strata's direct SSD reader for streamed PLE rows.
+CPU GGUF projection kernels under `csrc/engine/backends/cpu/native/` adapt
+Strata's IQ, K-quant, Q5_1/Q8_0, NVFP4 and trellis dot products and its
+quantization layer's x86 kernels. Their activation layouts and multi-token
+weight reuse are integrated with TyloInfer's shared host expert operator.
+Incorporated ggml dot products retain the ggml MIT terms
+(`LICENSES/llama.cpp-MIT.txt`).
 Copyright (c) 2026 Niko1221 and the Strata contributors
 License: MIT (`LICENSES/Strata-MIT.txt`)
 Source: https://github.com/Niko1221/strata
@@ -152,18 +175,18 @@ Source: https://github.com/Niko1221/strata
 Splash
 ------
 The GPU operators, attention tile and KV geometry headers under
-`csrc/third_party/splash/runtime/` are carried from Splash 1.4.0
+`csrc/components/splash/runtime/` are carried from Splash 1.4.0
 (revision 3135ab45b3da525a8a2dbb8a1aa72ce095dda8a9) and 1.5.0
 (revision cabbad2732b027540f5a141511544e0bb62224b7), and are included by
 TyloInfer's Metal GGUF ops. No Splash server or model runner is included.
 Splash's own third-party material (ggml format tables and decoders) keeps its
 MIT terms in its THIRD_PARTY_NOTICES.
-License: Apache License 2.0 (`csrc/third_party/splash/LICENSE`)
-Source: `csrc/third_party/splash/SOURCE`
+License: Apache License 2.0 (`csrc/components/splash/LICENSE`)
+Source: `csrc/components/splash/SOURCE`
 
 ExLlamaV3
 ---------
-The dflash2 GPU chain scheduling in `csrc/backends/cuda/kernels/dflash2.cu`
+The dflash2 GPU chain scheduling in `csrc/engine/backends/cuda/kernels/dflash2.cu`
 follows ExLlamaV3.
 Copyright (c) 2025 Turboderp
 License: MIT (`LICENSES/exllamav3-MIT.txt`)
@@ -172,7 +195,7 @@ Source: https://github.com/turboderp-org/exllamav3
 ANE
 ---
 The private ANE interface and dynamic MIL matmul layout in
-`csrc/backends/metal/platform/mfq_ane.h` are adapted from maderix/ANE
+`csrc/engine/backends/metal/native/ane.h` are adapted from maderix/ANE
 (training/ane_runtime.h and training/training_dynamic/mil_dynamic.h).
 Copyright (c) 2026 maderix
 License: MIT (`LICENSES/ANE-MIT.txt`)
@@ -193,16 +216,16 @@ The Qwen, DeepSeek, Z.ai and Gemma vector paths in the Studio web UI are
 adapted from LobeHub Icons. Their notice travels with the icons in the web
 bundle.
 Copyright (c) 2023 LobeHub
-License: MIT (`studio/web/public/model-vendor-icons.LICENSE.txt`)
+License: MIT (`app/web/public/model-vendor-icons.LICENSE.txt` and
+`TyloInferStudio/public/model-vendor-icons.LICENSE.txt`)
 Source: https://github.com/lobehub/lobe-icons
 
 Gyro trellis reference search and codebook
 -----------------------------------------
 Copyright 2026 AgentionAI (Laurent Zuijdwijk).
-License: Apache License 2.0 (`csrc/third_party/agention-gyro/LICENSE`).
-See `csrc/third_party/agention-gyro/NOTICE` and
-`studio/_gyro/NOTICE` for the two copies that ship with the native and
-Python packages.
+License: Apache License 2.0 (`csrc/components/agention-gyro/LICENSE`).
+See `csrc/components/agention-gyro/NOTICE`; the Python package carries
+the same notice alongside the portable fitter bindings.
 
 Splash
 ------

@@ -1,5 +1,5 @@
-#include "tyloinfer/qsa_tq_cpu.h"
-#include "ggml.h"
+#include "engine/tensor/encoding/qsa/tq_cpu.h"
+#include "components/ggml/include/ggml.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>

@@ -1,0 +1,438 @@
+#include "engine/scheduler/scheduler.h"
+#include "engine/generation/step.h"
+#include "components/protocol/protocol.h"
+#include <array>
+#include <atomic>
+#include <cassert>
+#include <chrono>
+#include <cmath>
+#include <map>
+#include <thread>
+using namespace tyloi::engine;
+using namespace std::chrono_literals;
+
+struct FakeEngine final : Engine {
+    struct Work { EngineRequest request; int steps = 0; };
+    std::map<std::string, Work> active;
+    std::array<std::atomic<int>, 16> advances{};
+    std::atomic<int> released{0}, reloads{0};
+    std::atomic<bool> blocked{false}, resume{false};
+    std::thread::id owner;
+    std::atomic<int64_t> context{128};
+    std::atomic<bool> loaded{true};
+protected:
+    EngineInfo describe() const override { return {2, context.load(), 64, false, false, true, {}}; }
+    bool ready() const override { return loaded; }
+    bool can_batch(const EngineRequest&) const override { return true; }
+    bool exclusive() const override { return false; }
+    std::unique_ptr<tyloi::Executor::Scope> enter() override { check_thread(); return {}; }
+    void check_thread() {
+        if (owner == std::thread::id{}) owner = std::this_thread::get_id();
+        assert(owner == std::this_thread::get_id());
+    }
+    void prepare_request(Request& request, bool batched) override {
+        check_thread();
+        assert(active.size() < 2);
+        tyloi::engine::prepare_request(request, nullptr, describe(), batched, true);
+        active.emplace(request.submitted.id, Work{request.submitted});
+    }
+    void execute(const std::vector<RequestId>& eligible) override {
+        check_thread();
+        for (const auto& id : eligible) {
+            const auto& work = active.at(id);
+            if (work.request.token_ids == std::vector<int64_t>{59} && !resume.load()) {
+                blocked = true;
+                while (!resume) std::this_thread::sleep_for(1ms);
+            }
+            if (work.request.token_ids == std::vector<int64_t>{63}) throw std::runtime_error("device failure");
+        }
+    }
+    Generation generate(const RequestId& id, Request& request) override {
+        auto& work = active.at(id);
+        auto& output = *request.output;
+        output.metrics.mtp.cycles = std::stoi(id);
+        output.metrics.cached_tokens = 16 + std::stoul(id);
+        // This transport fixture emits three-token quanta. max_tokens retains
+        // its original role here as the number of mock output quanta.
+        const auto end = int(work.request.token_ids.size()) + work.request.input.sampling.max_tokens;
+        while (!output.result.cancelled && work.steps < end) {
+            check_thread();
+            ++advances.at(std::stoi(id));
+            ++work.steps;
+            if (work.steps <= int(work.request.token_ids.size()))
+                co_yield PrefillProgress{{std::size_t(work.steps), 1, 0, 1}};
+            else {
+                OutputDelta delta{{1, 2, 3}, {}};
+                if (work.request.token_ids == std::vector<int64_t>{60} ||
+                        work.request.token_ids == std::vector<int64_t>{61} ||
+                        work.request.token_ids == std::vector<int64_t>{62}) {
+                    common_chat_msg_diff diff;
+                    const auto marker = work.request.token_ids.front();
+                    diff.content_delta.assign(marker == 60 ? (work.steps == 2 ? 2000 : 6000)
+                        : (marker == 61 ? 1024 : 8192), 'x');
+                    delta.diffs.push_back(std::move(diff));
+                }
+                output.result.completion_tokens += 3;
+                output.metrics.mark_token(3);
+                // Exercise a final delta and terminal in the same scheduler
+                // quantum while its consumer's byte budget is exhausted.
+                if (work.request.token_ids == std::vector<int64_t>{60} && work.steps == end)
+                    request.complete();
+                co_yield std::move(delta);
+            }
+        }
+    }
+    void retire_request(Request& request) noexcept override {
+        check_thread();
+        request.generation = {};
+        if (active.erase(request.submitted.id)) ++released;
+    }
+    SessionResult session_command(const SessionCommand&) override { check_thread(); return {7, {}}; }
+    void unload_model() override { check_thread(); assert(active.empty()); loaded = false; }
+    ControlResult control_command(ControlRequest) override { check_thread(); return Metrics{{"released", released.load()}}; }
+};
+
+// The production Scheduler owns execution, while a separate reload consumer
+// supplies the new model. Keep both owners alive until shutdown has joined.
+class TestScheduler final : public Scheduler {
+public:
+    explicit TestScheduler(FakeEngine& engine, Limits limits = {}) : Scheduler(engine, limits),
+        reloader_([this, &engine] {
+            while (auto job = next_reload()) {
+                assert(engine.active.empty());
+                if (job->context == 13) {
+                    job->reply.set_exception(std::make_exception_ptr(std::runtime_error("load failed")));
+                } else {
+                    engine.context = job->context;
+                    engine.loaded = true;
+                    ++engine.reloads;
+                    job->reply.set_value();
+                }
+            }
+        }) { enable_reload(); }
+    ~TestScheduler() { shutdown(); reloader_.join(); }
+private:
+    std::jthread reloader_;
+};
+EngineRequest request(int id, int tokens = 12) {
+    EngineRequest result;
+    result.id = std::to_string(id); result.token_ids = {1, 2};
+    result.input.sampling.max_tokens = tokens; return result;
+}
+int drain(const std::shared_ptr<Output>& handle, bool cancelled = false, bool failed = false) {
+    int terminals = 0;
+    while (!handle->done()) for (const auto& event : handle->wait()) {
+        if (const auto* delta = std::get_if<OutputDelta>(&event.data))
+            assert(delta->token_ids == std::vector<int64_t>({1, 2, 3}));
+        if (terminal(event.data)) {
+            ++terminals;
+            assert(std::holds_alternative<Cancelled>(event.data) == cancelled);
+            assert(std::holds_alternative<Failed>(event.data) == failed);
+            if (const auto* completed = std::get_if<Completed>(&event.data)) {
+                assert(completed->metrics.mtp.available);
+                assert(completed->metrics.mtp.cycles == std::stoul(event.id));
+                assert(completed->metrics.cached_tokens == 16 + std::stoul(event.id));
+            }
+        }
+    }
+    assert(terminals == 1);
+    assert(handle->wait().empty());
+    return terminals;
+}
+void test_decode_timing() {
+    const auto now = InferenceMetrics::Clock::now();
+    InferenceMetrics metrics;
+    metrics.started = now - 80ms;
+    metrics.first_token = now - 70ms;
+    metrics.last_token = now - 20ms;
+    metrics.saw_token = true;
+    InferenceResult result;
+    result.completion_tokens = 6;
+    const auto values = tyloi::protocol::request_metric_values(result, metrics);
+    assert(std::abs(values.ttft_ms - 10.0) < 1e-12);
+    assert(std::abs(values.decode_ms - 50.0) < 1e-12);
+    assert(std::abs(values.decode_tps - 100.0) < 1e-12);
+    assert(values.generation_ms >= 80.0);
+    assert(values.generation_ms - values.ttft_ms - values.decode_ms >= 20.0);
+    result.cancelled = true;
+    assert(tyloi::protocol::request_metric_values(result, metrics).decode_ms == values.decode_ms);
+    InferenceMetrics single;
+    single.mark_token();
+    result.completion_tokens = 1;
+    const auto one = tyloi::protocol::request_metric_values(result, single);
+    assert(one.decode_ms == 0.0 && one.decode_tps == 0.0);
+    result.completion_tokens = 0;
+    const auto empty = tyloi::protocol::request_metric_values(result, InferenceMetrics{});
+    assert(empty.decode_ms == 0.0 && empty.decode_tps == 0.0);
+}
+void test_token_count_contract() {
+    using namespace tyloi::protocol;
+    assert(parse_token_count_request({{"prompt", "raw <s> text"}}).prompt == "raw <s> text");
+    for (const auto& invalid : std::vector<json>{
+            json::array(), json::object(), {{"prompt", ""}}, {{"prompt", 1}},
+            {{"prompt", "a"}, {"parse_special", true}}, {{"prompt", std::string(262145, 'a')}}}) {
+        bool rejected = false;
+        try { (void)parse_token_count_request(invalid); }
+        catch (const ApiError&) { rejected = true; }
+        assert(rejected);
+    }
+    const auto counted = token_count_json(TokenCount{2100, 2048});
+    assert(counted["prompt_tokens"] == 2100 && counted["context_size"] == 2048);
+    assert(counted["tokenization"] == "raw-no-special-tokens");
+}
+
+void test_benchmark_input_contract() {
+    using namespace tyloi::protocol;
+    json params = {{"input", {{"messages", json::array({{{"role", "user"}, {"content", "test input"}}})}, {"preformatted_prompt", "test input"},
+        {"benchmark_prompt_tokens", 32}}}, {"cache", {{"enabled", false}}}};
+    auto body = runtime_generate_body(params);
+    const auto input = parse_input(body, true, {});
+    assert(!input.prefix_cache_enabled && input.benchmark_prompt_tokens == 32);
+    body.erase("mfq_benchmark_prompt_tokens");
+    body.erase("mfq_prefix_cache_enabled");
+    const auto normal = parse_input(body, true, {});
+    assert(normal.prefix_cache_enabled && !normal.benchmark_prompt_tokens);
+    const auto defaults = default_sampling_params({});
+    assert(defaults.max_tokens == 65536);
+    const auto automatic = parse_input(body, true, defaults);
+    assert(automatic.default_output_limit && automatic.sampling.max_tokens == 65536);
+    auto limited = body;
+    limited["max_tokens"] = 8192;
+    assert(!parse_input(limited, true, defaults).default_output_limit);
+    limited["max_completion_tokens"] = 131072;
+    const auto explicit_limit = parse_input(limited, true, defaults);
+    assert(!explicit_limit.default_output_limit && explicit_limit.sampling.max_tokens == 131072);
+    limited["max_completion_tokens"] = nullptr;
+    assert(parse_input(limited, true, defaults).default_output_limit);
+    for (const auto& invalid : std::vector<json>{
+            {{"mfq_benchmark_prompt_tokens", 0}, {"mfq_prefix_cache_enabled", false}, {"mfq_preformatted_prompt", "test"}},
+            {{"mfq_benchmark_prompt_tokens", 32}, {"mfq_prefix_cache_enabled", true}, {"mfq_preformatted_prompt", "test"}},
+            {{"mfq_benchmark_prompt_tokens", 32}, {"mfq_prefix_cache_enabled", false}, {"messages", json::array()}}}) {
+        bool rejected = false;
+        try { parse_input(invalid, true, {}); } catch (const ApiError&) { rejected = true; }
+        assert(rejected);
+    }
+}
+void test_probability_contract() {
+    using namespace tyloi::protocol;
+    const auto request = parse_score_request({{"prompt", "Q:\nA:"}, {"continuations", {"A", "B"}}, {"mode", "next_token"}});
+    assert(request.next_token && request.prompt == "Q:\nA:" && request.continuations.size() == 2);
+    for (const auto& invalid : std::vector<json>{
+            {{"prompt", ""}, {"continuations", {"A"}}},
+            {{"prompt", "x"}, {"continuations", json::array()}},
+            {{"prompt", "x"}, {"continuations", {1}}},
+            {{"prompt", "x"}, {"continuations", {"A"}}, {"mode", 1}},
+            {{"prompt", "x"}, {"continuations", {"A"}}, {"mode", "generate"}},
+            {{"prompt", "x"}, {"continuations", {"A"}}, {"temperature", 1}}}) {
+        bool rejected = false;
+        try { (void)parse_score_request(invalid); } catch (const ApiError& error) { rejected = error.status == 400; }
+        assert(rejected);
+    }
+    const auto result = likelihood_result_json({3, {{{1, 2}, {-1., -2.}, -3.}}});
+    assert(result["log_base"] == "e" && result["scores"][0]["log_likelihood"] == -3);
+}
+
+void test_live_request_metrics() {
+    using namespace tyloi::protocol;
+    RuntimeRequestMetrics store;
+    {
+        ActiveRequest first(store), second(store);
+        first.progress("one", {{"generated_tokens", 6}});
+        second.progress("two", {{"processed_tokens", 2048}});
+        auto value = store.snapshot({}, 512, false);
+        assert(value["live_requests"].size() == 2);
+        assert(value["live_requests"]["one"]["generated_tokens"] == 6);
+        first.complete("one", true, true, 10, {}, {});
+        value = store.snapshot({}, 512, false);
+        assert(value["live_requests"].size() == 1);
+        assert(value["live_requests"].contains("two"));
+    }
+    assert(store.snapshot({}, 512, false)["live_requests"].empty());
+    FakeEngine engine;
+    TestScheduler scheduler(engine);
+    CompletionStream completion(scheduler.submit(request(0, 2)), false,
+        [&] { scheduler.cancel_request("0"); });
+    while (completion.next()) {}
+    assert(completion.progress()["generated_tokens"] == 6);
+    assert(completion.metrics.cached_tokens == 16);
+}
+
+void test_live_decode_rate() {
+    InferenceMetrics metrics;
+    const auto first = Clock::time_point{} + 10s;
+    metrics.started = first - 5s;
+    metrics.first_token = first;
+    metrics.last_token = first + 500ms;
+    metrics.saw_token = true;
+    metrics.first_step_tokens = 3;
+    metrics.prefill_tokens = 1000;
+    metrics.cached_tokens = 100;
+    metrics.prefill_ms = 500;
+    InferenceResult result;
+    result.completion_tokens = 53;
+    DecodeRate rate;
+    auto value = request_activity("request", 1100, result, metrics, rate, false, first + 500ms);
+    assert(value.decode_tps == 100 && value.average_decode_tps == 100 && value.peak_decode_tps == 100);
+    assert(value.prefill_tps == 2000 && value.cached_tokens == 100 && value.elapsed_seconds == 5.5);
+    result.completion_tokens = 128;
+    metrics.last_token = first + 1s;
+    value = request_activity("request", 1100, result, metrics, rate, false, first + 1s);
+    assert(value.decode_tps == 150 && value.average_decode_tps == 125 && value.peak_decode_tps == 150);
+    value = request_activity("request", 1100, result, metrics, rate, false, first + 1500ms);
+    assert(value.decode_tps == 0 && value.peak_decode_tps == 150);
+    value = request_activity("request", 1100, result, metrics, rate, true, first + 6s);
+    assert(value.decode_tps == 125 && value.average_decode_tps == 125 && value.phase == "completed");
+    result.completion_tokens = 3;
+    metrics.last_token = first;
+    DecodeRate single;
+    value = request_activity("single", 1100, result, metrics, single, true, first);
+    assert(value.decode_tps == 0 && value.peak_decode_tps == 0);
+}
+
+int main() {
+    test_live_decode_rate();
+    test_live_request_metrics();
+    test_probability_contract();
+    test_benchmark_input_contract();
+    test_token_count_contract();
+    test_decode_timing();
+    {
+        FakeEngine engine;
+        TestScheduler scheduler(engine);
+        auto input = request(0, 1); input.token_ids = {59};
+        auto handle = scheduler.submit(input);
+        while (!engine.blocked) std::this_thread::yield();
+        const auto started = Clock::now();
+        for (int index = 0; index < 1000; ++index) {
+            const auto snapshot = scheduler.snapshot();
+            assert(snapshot.status.healthy && snapshot.engine == Metrics({{"released", 0}}));
+        }
+        assert(Clock::now() - started < 100ms);
+        assert(engine.advances[0] == 0);
+        engine.resume = true;
+        drain(handle);
+        // A terminal response must already expose post-cleanup resources.
+        // Reading status must not require a later blocking control command.
+        assert(scheduler.snapshot().engine == Metrics({{"released", 1}}));
+        assert(scheduler.snapshot().last_request);
+        assert(scheduler.snapshot().last_request->id == "0");
+        assert(scheduler.snapshot().last_request->phase == "completed");
+    }
+    {
+        FakeEngine engine;
+        TestScheduler scheduler(engine, {8, 4096});
+        auto slow = scheduler.submit(request(0));
+        auto fast = scheduler.submit(request(1));
+        drain(fast);
+        const auto paused = engine.advances[0].load();
+        assert(paused > 0 && paused < 12);
+        auto another = scheduler.submit(request(2, 3));
+        drain(another);
+        assert(engine.advances[0] == paused);
+        drain(slow);
+        auto blocked = scheduler.submit(request(3, 100));
+        while (engine.advances[3] == 0) std::this_thread::yield();
+        assert(scheduler.cancel_request("3"));
+        assert(!scheduler.cancel_request("unknown"));
+        drain(blocked, true);
+        auto session = request(4, 100); session.input.cache_plan.session_id = "session";
+        auto handle = scheduler.submit(session);
+        assert(scheduler.session({SessionCommand::Kind::trim}).count == 7);
+        assert(scheduler.session({SessionCommand::Kind::budget}).count == 7);
+        for (const auto kind : {SessionCommand::Kind::clear, SessionCommand::Kind::memory_budget,
+                SessionCommand::Kind::refresh}) {
+            bool rejected = false;
+            try { scheduler.session({kind}); } catch (const std::runtime_error&) { rejected = true; }
+            assert(rejected);
+        }
+        session.id = "5";
+        bool conflict = false;
+        try { scheduler.submit(session); } catch (const std::invalid_argument&) { conflict = true; }
+        assert(conflict);
+        conflict = false;
+        try { scheduler.session({SessionCommand::Kind::close, "session"}); } catch (const std::runtime_error&) { conflict = true; }
+        assert(conflict);
+        assert(scheduler.cancel_session("session"));
+        drain(handle, true);
+        assert(scheduler.session({SessionCommand::Kind::close, "session"}).count == 7);
+        auto deadline = request(6, 100); deadline.deadline = Clock::now() + 15ms;
+        auto expiring = scheduler.submit(deadline);
+        std::this_thread::sleep_for(30ms);
+        drain(expiring, true);
+        auto active = scheduler.submit(request(7, 100));
+        auto queued = scheduler.submit(request(8, 100));
+        auto waiting = scheduler.submit(request(9, 100));
+        assert(scheduler.cancel_request("9"));
+        drain(waiting, true);
+        assert(scheduler.reload(64) == 64 && engine.reloads == 1);
+        drain(active, true); drain(queued, true);
+        auto shutdown = scheduler.submit(request(10, 100));
+        scheduler.shutdown();
+        drain(shutdown, true);
+    }
+    {
+        FakeEngine engine;
+        TestScheduler scheduler(engine);
+        auto first = scheduler.submit(request(0, 100));
+        auto bad = request(1); bad.token_ids = {63};
+        auto second = scheduler.submit(bad);
+        drain(first, false, true); drain(second, false, true);
+        assert(!scheduler.status().healthy);
+        assert(engine.active.empty());
+    }
+    {
+        FakeEngine engine;
+        TestScheduler scheduler(engine, {64, 4096}); // bytes, not event count, limits progress
+        auto large = request(0, 100); large.token_ids = {61};
+        auto slow = scheduler.submit(large);
+        drain(scheduler.submit(request(1, 4)));
+        const auto paused = engine.advances[0].load();
+        assert(paused >= 2 && paused <= 3);
+        drain(scheduler.submit(request(2, 4)));
+        assert(engine.advances[0] == paused);
+        scheduler.cancel_request("0");
+        drain(slow, true); // reserved terminal space remains available
+        auto oversized = request(3); oversized.token_ids = {62};
+        auto bad = scheduler.submit(oversized);
+        drain(scheduler.submit(request(4, 4)));
+        drain(bad, false, true);
+        assert(engine.released == 5);
+        bool failed = false;
+        try { scheduler.reload(13); } catch (const std::runtime_error&) { failed = true; }
+        assert(failed);
+        failed = false;
+        try { scheduler.submit(request(5)); } catch (const std::runtime_error&) { failed = true; }
+        assert(failed);
+        assert(scheduler.reload(64) == 64);
+        assert(scheduler.status().healthy);
+        drain(scheduler.submit(request(6, 4)));
+    }
+    {
+        FakeEngine engine;
+        TestScheduler scheduler(engine, {64, 8192});
+        auto variable = request(0, 4); variable.token_ids = {60};
+        auto slow = scheduler.submit(variable);
+        drain(scheduler.submit(request(1, 4)));
+        // Both deltas fit individually. Their sum pauses the producer instead
+        // of reporting output_limit or losing the second delta.
+        int outputs = 0, terminals = 0;
+        while (!slow->done()) for (const auto& event : slow->wait()) {
+            outputs += std::holds_alternative<OutputDelta>(event.data);
+            if (terminal(event.data)) {
+                assert(std::holds_alternative<Completed>(event.data));
+                ++terminals;
+            }
+        }
+        assert(outputs == 4 && terminals == 1);
+    }
+    {
+        FakeEngine engine;
+        TestScheduler scheduler(engine, {64, 8192});
+        auto variable = request(0, 2); variable.token_ids = {60};
+        auto slow = scheduler.submit(variable);
+        // The final delta and terminal arrive together, with the delta blocked.
+        while (engine.released == 0) std::this_thread::yield();
+        scheduler.shutdown();
+        drain(slow); // shutdown must not wait for the consumer to drain
+    }
+}

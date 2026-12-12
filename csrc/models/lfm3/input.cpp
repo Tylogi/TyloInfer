@@ -1,5 +1,5 @@
 #include "input.h"
-#include "tyloinfer/hf_safetensors_source.h"
+#include "engine/weights/source/safetensors.h"
 #include "ggml.h"
 #include "gguf.h"
 #include <algorithm>
@@ -52,7 +52,7 @@ std::int64_t elements(const std::vector<std::int64_t>& shape) {
 }
 }
 struct Input::Impl {
-    std::unique_ptr<mfq::HfSafetensorsSource> hf;
+    std::unique_ptr<tyloi::Safetensors> hf;
     gguf_context* gguf = nullptr;
     ggml_context* tensors = nullptr;
     std::ifstream file;
@@ -65,7 +65,7 @@ Input::Input(const std::filesystem::path& assets, const std::filesystem::path& w
     nlohmann::json document; cfg >> document; config = models::lfm3::Config::parse(document);
     if (weights.extension() != ".gguf") {
         if (!std::filesystem::is_directory(weights)) throw std::invalid_argument("HF weights must be a local directory");
-        impl_->hf = std::make_unique<mfq::HfSafetensorsSource>(weights);
+        impl_->hf = std::make_unique<tyloi::Safetensors>(weights);
         format = "hf-bf16";
         return;
     }
@@ -141,10 +141,11 @@ HostWeight Input::load(const std::string& name, const std::vector<std::int64_t>&
     HostWeight result;
     if (impl_->hf) {
         result.values.resize(std::size_t(n));
-        const auto* t = impl_->hf->find_tensor(name);
+        const auto* t = impl_->hf->find(name);
         if (!t || !t->shape || *t->shape != shape || t->dtype != "BF16" || t->nbytes != std::uint64_t(n) * 2)
             throw std::invalid_argument("missing or incompatible HF BF16 weight: " + name);
-        impl_->hf->read_range_into(name, 0, reinterpret_cast<std::byte*>(result.values.data()), std::size_t(n) * 2);
+        const auto& location = impl_->hf->records().at(name).location;
+        impl_->hf->read(location.shard, location.offset, reinterpret_cast<std::byte*>(result.values.data()), std::size_t(n) * 2);
         return result;
     }
     const auto stored = gguf_name(name);

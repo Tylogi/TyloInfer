@@ -13,11 +13,11 @@ namespace {
 
 using mlx::core::Shape;
 using mlx::core::array;
-using mfq::metal::MlxLinear;
-using mfq::metal::MlxQwen35DenseSwiGlu;
-using mfq::metal::MlxQwen35FullAttentionBlock;
-using mfq::metal::MlxRmsNorm;
-using mfq::metal::Qwen35Config;
+using tyloi::metal::MlxLinear;
+using tyloi::metal::MlxQwen35DenseSwiGlu;
+using tyloi::metal::MlxQwen35FullAttentionBlock;
+using tyloi::metal::MlxRmsNorm;
+using tyloi::metal::Qwen35Config;
 
 void require(bool condition, const char* message) {
     if (!condition) {

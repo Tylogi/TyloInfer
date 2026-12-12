@@ -1,47 +1,198 @@
-#include "mlx_indirect_weight_residency.h"
-#include "mlx_tq_expert_cache.h"
+#include "engine/weights/cache/lru.h"
+#include "engine/weights/encoding/tq/rows.h"
+#include "engine/weights/tq/source.h"
+#include "engine/backends/metal/native/memory.h"
+#include "engine/backends/metal/native/indirect.h"
+#include "mlx_tq_expert_cache_internal.h"
+#include "mlx_expert_segment_cache_internal.h"
+#include "engine/backends/metal/native/tensor/tensor.h"
+#include "engine/backends/metal/native/allocation.h"
 #include "mlx_tq_rows.h"
 #include "mlx_moe_ops.h"
-#include "mfq_container.h"
-#include "mlx_weight_residency.h"
+#include "engine/backends/metal/native/resident_allocations.h"
 #include "mlx_resource_telemetry.h"
 #include "mlx_kernel_prepare.h"
-#include "mlx_pinned_pool_storage.h"
-#include "mlx_buffer_view.h"
-#include "tyloinfer/host_parallel.h"
+#include "engine/backends/metal/native/tq_pool.h"
+#include "engine/backends/cpu/native/host_parallel.h"
 
 #include <mlx/allocator.h>
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <climits>
-#include <cstdio>
+#include <cmath>
 #include <cstring>
 #include <future>
-#include <list>
-#include <map>
 #include <mutex>
 #include <numeric>
 #include <optional>
 #include <stdexcept>
-#include <unordered_map>
 #include <unordered_set>
-#include <sys/mman.h>
-#include <unistd.h>
 
-namespace mfq::metal {
+namespace tyloi::metal {
 namespace {
 using namespace mlx::core;
 using Clock = std::chrono::steady_clock;
 
-std::size_t aligned(std::size_t size) {
-    if (size > SIZE_MAX - 255) throw std::overflow_error("TQ cache allocation is too large");
-    return (size + 255) / 256 * 256;
+using tq_cache_detail::aligned;
+
+std::size_t add_bytes(std::size_t left, std::size_t right) {
+    if (left > SIZE_MAX - right) throw std::overflow_error("TQ cache allocation is too large");
+    return left + right;
 }
 
-struct Range { std::size_t offset = 0, bytes = 0; };
+std::size_t page_aligned_bytes(std::size_t bytes, std::size_t page) {
+    return add_bytes(bytes, page - 1) / page * page;
+}
+
+struct SourceBank {
+    std::string name;
+    source::Source::TensorReader reader;
+    source::Source::TensorBatchReader batch_reader;
+    std::vector<MlxMappedTqRows::PackedRows> ranges;
+    std::vector<std::uint64_t> descriptors;
+    std::vector<std::uint8_t> scales;
+    int rows = 0, width = 0, input = 0, experts = 0, group_size = 0, columns = 0;
+    Dtype scale_dtype = uint8;
+    std::size_t nbytes = 0;
+};
+
+void source_metadata(SourceBank& bank,
+        const source::Source::TensorReader& read, std::size_t size,
+        const std::vector<std::int64_t>& shape) {
+    if (shape.size() != 3 || std::any_of(shape.begin(), shape.end(),
+            [](auto value) { return value <= 0 || value > INT_MAX; }) ||
+        shape[0] > INT_MAX / shape[1])
+        throw std::invalid_argument("invalid TQ expert bank geometry");
+    if (size < 64) throw std::invalid_argument("truncated TQ expert bank");
+    std::array<std::uint8_t, 64> header{};
+    read(0, reinterpret_cast<std::byte*>(header.data()), header.size());
+    const bool container = !std::memcmp(header.data(), "RTQEXP01", 8);
+    std::vector<std::pair<std::size_t, std::size_t>> segments;
+    if (container) {
+        const auto count = TqLayout::integer(header.data() + 12, 4);
+        const auto outputs = TqLayout::integer(header.data() + 16, 4);
+        const auto width = TqLayout::integer(header.data() + 20, 4);
+        if (TqLayout::integer(header.data() + 8, 4) != 1 || count != std::uint64_t(shape[0]) ||
+            outputs != std::uint64_t(shape[1]) || width != std::uint64_t(shape[2]) ||
+            count > (size - 64) / 16 || TqLayout::integer(header.data() + 24, 4) != 16 ||
+            TqLayout::integer(header.data() + 28, 4) ||
+            std::any_of(header.begin() + 32, header.end(), [](auto value) { return value != 0; }))
+            throw std::invalid_argument("invalid TQ expert container header");
+        std::vector<std::uint8_t> directory(std::size_t(count) * 16);
+        read(64, reinterpret_cast<std::byte*>(directory.data()), directory.size());
+        std::size_t end = 64 + directory.size();
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto offset = TqLayout::integer(directory.data() + i * 16, 8);
+            const auto bytes = TqLayout::integer(directory.data() + i * 16 + 8, 8);
+            if (offset != end || offset > size || bytes < 64 || bytes > size - offset)
+                throw std::invalid_argument("invalid TQ expert container span");
+            segments.emplace_back(std::size_t(offset), std::size_t(bytes));
+            end = std::size_t(offset + bytes);
+        }
+        if (end != size) throw std::invalid_argument("TQ expert container length differs");
+    } else segments.emplace_back(0, size);
+
+    struct Segment { TqLayout layout; std::vector<std::uint8_t> metadata; };
+    std::vector<Segment> parsed;
+    bank.experts = int(shape[0]); bank.input = int(shape[2]);
+    bank.rows = int(shape[0] * shape[1]);
+    if (bank.rows > INT_MAX - bank.experts)
+        throw std::overflow_error("TQ expert descriptors exceed backend limits");
+    bank.descriptors.reserve(std::size_t(bank.rows) + bank.experts);
+    int stored_width = 0;
+    int group_size = INT_MAX;
+    std::optional<bool> columns;
+    std::size_t payload_bytes = 0;
+    for (const auto& [offset, bytes] : segments) {
+        read(offset, reinterpret_cast<std::byte*>(header.data()), header.size());
+        const TqLayout layout(header.data(), bytes);
+        const auto experts = container ? std::int64_t(1) : shape[0];
+        if (layout.width > INT_MAX || layout.rows > INT_MAX || layout.width < std::uint64_t(shape[2]) ||
+            layout.rows != std::uint64_t(experts) * std::uint64_t(shape[1]) ||
+            (stored_width && stored_width != int(layout.width)))
+            throw std::invalid_argument("TQ expert bank row count differs");
+        stored_width = int(layout.width);
+        if (columns && *columns != layout.columns)
+            throw std::invalid_argument("TQ expert scale layouts differ");
+        columns = layout.columns;
+        if (!layout.columns) group_size = std::min(group_size, int(layout.gs));
+        std::vector<std::uint8_t> metadata(layout.packed);
+        std::memcpy(metadata.data(), header.data(), header.size());
+        read(offset + 64, reinterpret_cast<std::byte*>(metadata.data() + 64), metadata.size() - 64);
+        std::uint64_t next = 0;
+        for (std::int64_t expert = 0; expert < experts; ++expert) {
+            const auto begin = next;
+            for (std::int64_t row = 0; row < shape[1]; ++row) {
+                const auto d = TqLayout::integer(metadata.data() + 64 + std::size_t(expert * shape[1] + row) * 8, 8);
+                if (!layout.valid_descriptor(d) || layout.offset(d) != next)
+                    throw std::invalid_argument("invalid TQ expert row descriptor");
+                bank.descriptors.push_back(layout.rebase(d, next - begin));
+                next += std::uint64_t(layout.width) * (((d >> 32) & 7) + 1) / 32;
+            }
+            if (next > layout.packed_bytes / 4 || offset + layout.packed > SIZE_MAX - begin * 4)
+                throw std::invalid_argument("TQ expert payload range differs");
+            bank.ranges.push_back({offset + layout.packed + std::size_t(begin * 4), std::size_t((next - begin) * 4)});
+        }
+        if (next * 4 != layout.packed_bytes)
+            throw std::invalid_argument("TQ expert payload length differs");
+        payload_bytes = add_bytes(payload_bytes, layout.packed_bytes);
+        parsed.push_back({layout, std::move(metadata)});
+    }
+    bank.width = stored_width;
+    const bool flat = !container;
+    bank.columns = *columns ? (flat ? 1 : 2) : 0;
+    bank.group_size = *columns ? (flat ? 512 : int(shape[1])) : group_size;
+    const auto groups = *columns ? std::size_t(0) : (std::size_t(stored_width) + group_size - 1) / group_size;
+    const bool expanded = !*columns && (!flat || group_size >= 256);
+    const auto factors = *columns ? std::size_t(stored_width) * (flat ? 1 : std::size_t(shape[0]))
+                                 : expanded ? std::size_t(bank.rows) * groups : parsed.front().layout.scale_bytes;
+    if (factors > INT_MAX) throw std::overflow_error("TQ expert scales exceed backend limits");
+    bank.scale_dtype = *columns ? float16 : expanded ? float32 : uint8;
+    const auto element_bytes = *columns ? std::size_t(2) : expanded ? std::size_t(4) : std::size_t(1);
+    bank.scales.resize(factors * element_bytes);
+    static const auto relative = [] {
+        std::array<float, 16> values{};
+        for (int i = 0; i < 16; ++i) values[i] = float(float16_t(std::exp2(-2.f + 4.f * i / 15.f)));
+        return values;
+    }();
+    std::size_t destination_row = 0, destination_scale = 0;
+    for (const auto& segment : parsed) {
+        const auto& layout = segment.layout;
+        const auto* source = segment.metadata.data() + layout.scales;
+        if (*columns) {
+            for (int col = 0; col < stored_width; ++col) {
+                const auto value = TqLayout::integer(source + col * 2, 2);
+                if (!value || (value & 0x8000) || (value & 0x7c00) == 0x7c00)
+                    throw std::invalid_argument("invalid TQ expert column scale");
+            }
+            std::memcpy(bank.scales.data() + destination_scale, source, std::size_t(stored_width) * 2);
+            destination_scale += std::size_t(stored_width) * 2;
+        } else if (!expanded) {
+            std::memcpy(bank.scales.data(), source, layout.scale_bytes);
+        } else {
+            for (std::size_t row = 0; row < layout.rows; ++row) {
+                const auto descriptor = TqLayout::integer(segment.metadata.data() + 64 + row * 8, 8);
+                const float anchor = float(std::bit_cast<float16_t>(std::uint16_t(descriptor >> 40)));
+                for (std::size_t group = 0; group < groups; ++group) {
+                    const auto index = row * layout.groups + group * group_size / layout.gs;
+                    const auto code = (source[index / 2] >> ((index & 1) * 4)) & 15;
+                    const float value = anchor * relative[code];
+                    std::memcpy(bank.scales.data() + ((destination_row + row) * groups + group) * 4,
+                        &value, sizeof(value));
+                }
+            }
+        }
+        destination_row += layout.rows;
+    }
+    bank.descriptors.resize(std::size_t(bank.rows) + bank.experts, 0);
+    bank.nbytes = flat ? add_bytes(add_bytes(size - parsed.front().layout.scale_bytes, bank.scales.size()), std::size_t(bank.experts) * 8)
+        : add_bytes(add_bytes(add_bytes(64, payload_bytes), bank.descriptors.size() * 8), bank.scales.size());
+}
+
 
 std::vector<array> resident_routes(const array& resident, const array& ids, int experts) {
     static const auto kernel = fast::metal_kernel("tyloinfer_tq_resident_routes",
@@ -58,173 +209,6 @@ missing[route] = cached ? -1 : expert;
         {int(ids.size()), 1, 1}, {32, 1, 1}, {{"EXPERTS", experts}}, std::nullopt, false, {});
 }
 
-std::size_t pool_page() {
-    static const auto page = std::max(std::size_t{4096}, std::size_t(getpagesize()));
-    return page;
-}
-
-using PoolStorage = detail::MlxPinnedPoolStorage;
-
-struct PoolBuffer {
-    std::shared_ptr<PoolStorage> storage;
-    allocator::Buffer buffer{nullptr};
-    ~PoolBuffer() { if (buffer.ptr()) allocator::release(buffer); }
-};
-
-struct PoolLifetime {
-    std::vector<array> chunks;
-    array handle = array(0, uint64);
-    std::shared_ptr<MlxWeightResidency> residency;
-};
-
-struct Pool {
-    using Sizes = std::multimap<std::size_t, std::size_t>;
-    struct FreeRange { std::size_t bytes; Sizes::iterator size_entry; };
-    array words = array(0, uint32);
-    std::byte* data = nullptr;
-    std::size_t capacity = 0;
-    std::shared_ptr<PoolStorage> storage;
-    std::size_t chunk_bytes = pool_page();
-    std::vector<array> chunks;
-    std::shared_ptr<PoolLifetime> lifetime;
-    std::map<std::size_t, FreeRange> free;
-    Sizes sizes;
-
-    void insert_free(std::size_t offset, std::size_t bytes) {
-        while(bytes) {
-            const auto part=std::min(bytes,chunk_bytes-offset%chunk_bytes);
-            const auto position=sizes.emplace(part,offset);
-            try { free.emplace(offset,FreeRange{part,position}); }
-            catch (...) { sizes.erase(position);throw; }
-            offset+=part;bytes-=part;
-        }
-    }
-
-    std::uint64_t address(std::size_t offset) const {
-        if(offset>=capacity)throw std::out_of_range("TQ chunk offset exceeds capacity");
-        const auto& chunk=chunks.at(offset/chunk_bytes);
-        const auto buffer=chunk.buffer();
-        const auto address=static_cast<const MTL::Buffer*>(buffer.ptr())->gpuAddress()+offset%chunk_bytes;
-        return address;
-    }
-
-    void erase_free(std::map<std::size_t, FreeRange>::iterator range) {
-        sizes.erase(range->second.size_entry);
-        free.erase(range);
-    }
-
-    void reset_free(std::size_t offset) {
-        free.clear(); sizes.clear();
-        if (offset < capacity) insert_free(offset, capacity - offset);
-    }
-
-    void allocate_storage(std::size_t bytes) {
-        capacity = bytes / pool_page() * pool_page();
-        if (!capacity || capacity / 4096 > std::size_t(INT_MAX))
-            throw std::invalid_argument("invalid TQ expert pool capacity");
-        storage = std::make_shared<PoolStorage>();
-        storage->bytes = capacity;
-        storage->data = mmap(nullptr, capacity, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
-        if (storage->data == MAP_FAILED) throw std::bad_alloc();
-        bind_storage(capacity);
-        reset_free(0);
-    }
-
-    void bind_storage(std::size_t bytes) {
-        if(!storage||!bytes||bytes>storage->bytes||bytes%pool_page())
-            throw std::invalid_argument("invalid TQ expert pool view");
-        if(bytes>capacity)madvise(static_cast<std::byte*>(storage->data)+capacity,bytes-capacity,MADV_FREE_REUSE);
-        const auto count=(bytes+chunk_bytes-1)/chunk_bytes;
-        std::size_t keep=0;
-        while(keep<chunks.size()&&keep<count&&chunks[keep].nbytes()==std::min(chunk_bytes,bytes-keep*chunk_bytes))++keep;
-        chunks.erase(chunks.begin()+keep,chunks.end());
-        for(std::size_t part=keep;part<count;++part) {
-            const auto length=std::min(chunk_bytes,bytes-part*chunk_bytes);
-            auto view=std::make_shared<PoolBuffer>();view->storage=storage;
-            view->buffer=allocator::make_buffer(static_cast<std::byte*>(storage->data)+part*chunk_bytes,length);
-            if(!view->buffer.ptr())throw std::runtime_error("cannot register TQ expert chunk with Metal");
-            chunks.push_back(mlx_buffer_view(view->buffer,Shape{int(length/4096),1024},uint32,view));
-        }
-        lifetime=std::make_shared<PoolLifetime>();lifetime->chunks=chunks;
-        const std::array<std::uint64_t, 8> handle{};
-        lifetime->handle = array(handle.data(), Shape{8}, uint64);
-        words = mlx_buffer_view(lifetime->handle.buffer(), lifetime->handle.shape(), uint64, lifetime);
-        if (!storage->pin_prefix(bytes)) {
-            if (storage->locked_bytes > bytes)
-                throw std::runtime_error("cannot release TQ expert page locks");
-            std::fprintf(stderr, "TQ expert page locking unavailable: requested=%zu locked=%zu error=%d\n",
-                bytes, storage->locked_bytes, storage->lock_error);
-        }
-        capacity=bytes;data=static_cast<std::byte*>(storage->data);
-    }
-
-    bool fits(std::size_t bytes, std::size_t limit = SIZE_MAX) const {
-        auto it = sizes.lower_bound(bytes);
-        if (limit == SIZE_MAX) return it != sizes.end();
-        for (; it != sizes.end(); ++it)
-            if (it->second <= limit && bytes <= limit - it->second) return true;
-        return false;
-    }
-
-    Range take(std::size_t bytes, std::size_t limit = SIZE_MAX) {
-        auto it = sizes.lower_bound(bytes);
-        if (limit != SIZE_MAX) while (it != sizes.end()
-            && (it->second > limit || bytes > limit - it->second)) ++it;
-        if (it == sizes.end()) throw std::runtime_error("TQ expert pool has no contiguous range");
-        const Range result{it->second, bytes};
-        const auto remaining = it->first - bytes;
-        auto size_node = sizes.extract(it);
-        auto range_node = free.extract(result.offset);
-        if (remaining) {
-            size_node.key() = remaining; size_node.mapped() = result.offset + bytes;
-            const auto position = sizes.insert(std::move(size_node));
-            range_node.key() = result.offset + bytes;
-            range_node.mapped() = FreeRange{remaining, position};
-            free.insert(std::move(range_node));
-        }
-        return result;
-    }
-
-    void release(Range range) {
-        auto next = free.lower_bound(range.offset);
-        if (next != free.begin()) {
-            const auto previous = std::prev(next);
-            if (previous->first + previous->second.bytes == range.offset
-                && previous->first/chunk_bytes==range.offset/chunk_bytes) {
-                range.offset = previous->first;
-                range.bytes += previous->second.bytes;
-                erase_free(previous);
-            }
-        }
-        if (next != free.end() && range.offset + range.bytes == next->first
-            && range.offset/chunk_bytes==next->first/chunk_bytes) {
-            range.bytes += next->second.bytes;
-            erase_free(next);
-        }
-        insert_free(range.offset, range.bytes);
-    }
-
-    std::optional<Range> relocate(Range range, std::size_t limit) {
-        if (fits(range.bytes, limit)) {
-            const auto target = take(range.bytes, limit);
-            std::memmove(data + target.offset, data + range.offset, range.bytes);
-            release(range);
-            return target;
-        }
-        const auto next = free.lower_bound(range.offset);
-        if (next == free.begin()) return std::nullopt;
-        const auto previous = std::prev(next);
-        if (previous->first/chunk_bytes!=range.offset/chunk_bytes
-            || previous->first + previous->second.bytes != range.offset
-            || previous->first > limit || range.bytes > limit - previous->first)
-            return std::nullopt;
-        const Range target{previous->first, range.bytes};
-        std::memmove(data + target.offset, data + range.offset, range.bytes);
-        erase_free(previous);
-        release({target.offset + target.bytes, range.offset - target.offset});
-        return target;
-    }
-};
 }
 
 void MlxTqExpertWeights::prepare(int top_k, float limit, bool gelu) const {
@@ -294,11 +278,109 @@ array MlxTqExpertWeights::routed_ffn(const array& input, const array& ids,
         ids, weights, reuse);
 }
 
+
+
+struct MlxTqExpertCache::Plan::Data {
+    struct Layer { std::array<SourceBank, 3> banks; int experts = 0; };
+    std::vector<Layer> layers;
+    std::array<std::size_t, 3> largest{}, capacity{}, chunk{};
+    std::size_t metadata = 0, backing = 0, minimum = 0, maximum = 0;
+    int io_workers = 0;
+    bool parallel_reads = false;
+};
+
+MlxTqExpertCache::Plan::Plan(std::unique_ptr<Data> data) : data_(std::move(data)) {}
+MlxTqExpertCache::Plan::~Plan() = default;
+MlxTqExpertCache::Plan::Plan(Plan&&) noexcept = default;
+MlxTqExpertCache::Plan& MlxTqExpertCache::Plan::operator=(Plan&&) noexcept = default;
+std::size_t MlxTqExpertCache::Plan::minimum() const noexcept { return data_ ? data_->minimum : 0; }
+std::size_t MlxTqExpertCache::Plan::maximum() const noexcept { return data_ ? data_->maximum : 0; }
+
+MlxTqExpertCache::Plan MlxTqExpertCache::plan(const source::Source& source,
+        const std::vector<std::string>& prefixes, int io_workers) {
+    if (prefixes.empty() || prefixes.size() > std::size_t(UINT32_MAX) || io_workers < 1)
+        throw std::invalid_argument("invalid TQ expert cache configuration");
+    auto data = std::make_unique<Plan::Data>();
+    data->io_workers = io_workers;
+    data->parallel_reads = source.supports_parallel_tensor_reads();
+    std::array<nlohmann::json, 2> manifests{nlohmann::json::object(), nlohmann::json::object()};
+    const std::array<const char*, 2> keys{"tq_row_shards", "tq.segments"};
+    for (std::size_t i = 0; i < keys.size(); ++i) {
+        const auto found = source.metadata().find(keys[i]);
+        if (found == source.metadata().end()) continue;
+        manifests[i] = nlohmann::json::parse(found->second);
+        if (!manifests[i].is_object()) throw std::invalid_argument("invalid TQ row-shard manifest");
+    }
+    data->layers.resize(prefixes.size());
+    for (std::size_t i = 0; i < prefixes.size(); ++i) {
+        auto& layer = data->layers[i];
+        for (int p = 0; p < 3; ++p) {
+            auto& bank = layer.banks[p];
+            bank.name = prefixes[i] + ".mlp.experts." + std::array<const char*, 3>{"gate", "up", "down"}[p] + ".weight";
+            for (const auto& manifest : manifests)
+                if (manifest.contains(bank.name))
+                    throw std::invalid_argument("TQ expert cache requires one physical bank per projection");
+            const auto* record = source.find_tensor(bank.name);
+            if (!record || record->dtype != "TQ" || record->nbytes > SIZE_MAX)
+                throw std::invalid_argument("TQ expert cache requires three TQ banks per layer");
+            const auto shape = tyloi::tq_shape(source, bank.name);
+            bank.reader = source.tensor_reader(bank.name);
+            if (!bank.reader) throw TensorReaderUnsupported("TQ expert bank has no retained reader");
+            bank.batch_reader = source.tensor_batch_reader(bank.name);
+            source_metadata(bank, bank.reader, std::size_t(record->nbytes), shape);
+            if (p && layer.experts != bank.experts)
+                throw std::invalid_argument("invalid TQ expert bank geometry");
+            layer.experts = bank.experts;
+            // Reserve MLX's cached-buffer upper bound, then measure actual
+            // backing before admitting the expert pools.
+            data->metadata = add_bytes(data->metadata,
+                add_bytes(segment_metadata_reservation(bank.descriptors.size() * sizeof(std::uint64_t)),
+                          segment_metadata_reservation(bank.scales.size())));
+            data->backing = add_bytes(data->backing, std::size_t(record->nbytes));
+            for (const auto& range : bank.ranges)
+                data->largest[p] = std::max(data->largest[p], aligned(range.bytes));
+        }
+        const auto& gate = layer.banks[0]; const auto& up = layer.banks[1]; const auto& down = layer.banks[2];
+        if (gate.input != up.input || gate.rows != up.rows || down.input != gate.rows / gate.experts ||
+            down.rows / down.experts != gate.input)
+            throw std::invalid_argument("TQ expert Gate/Up/Down dimensions differ");
+    }
+    const auto page = tyloi::metal::pool_page();
+    const auto device_limit = std::size_t(mlx::core::metal::device(mlx::core::Device::gpu).mtl_device()->maxBufferLength()) / page * page;
+    for (int p = 0; p < 3; ++p) {
+        std::size_t layer_max = 0;
+        for (const auto& layer : data->layers) {
+            std::size_t bytes = 0;
+            for (const auto& range : layer.banks[p].ranges) bytes = add_bytes(bytes, aligned(range.bytes));
+            layer_max = std::max(layer_max, bytes);
+        }
+        data->chunk[p] = std::min(device_limit, std::max(page, page_aligned_bytes(layer_max, page)));
+        std::size_t packed = 0;
+        for (const auto& layer : data->layers) for (const auto& range : layer.banks[p].ranges) {
+            const auto size = aligned(range.bytes);
+            if (size > data->chunk[p]) throw std::invalid_argument("TQ expert exceeds the Metal chunk size");
+            if (size > data->chunk[p] - packed % data->chunk[p])
+                packed = add_bytes(packed, data->chunk[p] - packed % data->chunk[p]);
+            packed = add_bytes(packed, size);
+        }
+        data->capacity[p] = page_aligned_bytes(packed, page);
+        data->minimum = add_bytes(data->minimum, page_aligned_bytes(data->largest[p], page));
+        data->maximum = add_bytes(data->maximum, data->capacity[p]);
+    }
+    data->minimum = add_bytes(data->minimum, data->metadata);
+    data->maximum = add_bytes(data->maximum, data->metadata);
+    return Plan(std::move(data));
+}
+
+
+
+
+
 struct MlxTqExpertCache::Impl {
     struct Bank {
         std::string name;
-        MfqMappedBytes mapping;
-        std::unique_ptr<MlxMappedTqRows> rows;
+        source::Source::TensorReader reader;
+        source::Source::TensorBatchReader batch_reader;
         std::vector<MlxMappedTqRows::PackedRows> ranges;
         std::optional<MlxTqWeight> weight;
     };
@@ -310,11 +392,11 @@ struct MlxTqExpertCache::Impl {
     struct Entry {
         std::size_t layer = 0;
         int expert = 0;
-        std::array<Range, 3> allocations;
-        std::list<std::uint64_t>::iterator order;
+        std::array<tyloi::metal::TqRange, 3> allocations;
         bool prefetched = false;
     };
     struct Read {
+        Bank* bank;
         std::string record;
         std::size_t offset;
         std::vector<std::span<std::byte>> destinations;
@@ -325,110 +407,111 @@ struct MlxTqExpertCache::Impl {
     struct HotRoute { std::size_t layer; array ids; };
     struct ResidentWork { array values, routes; bool has_misses = true; };
 
-    Impl(const MfqContainer& source, const std::vector<std::string>& prefixes,
-            std::size_t budget, int io_workers) : source(source), io_workers(io_workers) {
-        if (prefixes.empty() || prefixes.size() > std::size_t(UINT32_MAX) || io_workers < 1)
-            throw std::invalid_argument("invalid TQ expert cache configuration");
-        const auto meta = source.header().extra_json.find("tq_shapes");
-        const auto shapes = meta == source.header().extra_json.end() ? nlohmann::json::object()
-            : nlohmann::json::parse(meta->second);
-        std::array<std::size_t, 3> largest{};
-        layers.resize(prefixes.size());
-        for (std::size_t index = 0; index < layers.size(); ++index) {
-            auto& layer = layers[index];
-            for (int projection = 0; projection < 3; ++projection) {
-                auto& bank = layer.banks[projection];
-                bank.name = prefixes[index] + ".mlp.experts."
-                    + std::array<const char*, 3>{"gate", "up", "down"}[projection] + ".weight";
-                if (source.record(bank.name).dtype != "TQ")
-                    throw std::invalid_argument("TQ expert cache requires three TQ banks per layer");
-                bank.mapping = source.map_record(bank.name, true);
-                std::vector<int> shape;
-                if (shapes.contains(bank.name)) shape = shapes.at(bank.name).get<std::vector<int>>();
-                else {
-                    bank.rows = std::make_unique<MlxMappedTqRows>(bank.mapping.view());
-                    const auto& rows = *bank.rows;
-                    if (!rows.expert_container()) throw std::invalid_argument("TQ expert bank lacks logical shape");
-                    shape = {int(rows.expert_count()), int(rows.rows() / rows.expert_count()), rows.width()};
-                }
-                if (shape.size() != 3 || std::any_of(shape.begin(), shape.end(), [](int x) { return x < 1; })
-                    || (projection && layer.experts != shape[0]))
-                    throw std::invalid_argument("invalid TQ expert bank geometry");
-                layer.experts = shape[0];
-                if (!bank.rows) bank.rows = std::make_unique<MlxMappedTqRows>(bank.mapping.view(), shape[2]);
-                if (bank.rows->rows() != std::int64_t(shape[0]) * shape[1]
-                    || (bank.rows->expert_container() && bank.rows->expert_count() != std::size_t(shape[0])))
-                    throw std::invalid_argument("TQ expert bank row count differs");
-                for (int expert = 0; expert < layer.experts; ++expert) {
-                    const auto span = bank.rows->packed_rows(std::int64_t(expert) * shape[1], shape[1]);
-                    bank.ranges.push_back(span);
-                    bank_capacity[projection] += aligned(span.bytes);
-                    largest[projection] = std::max(largest[projection], aligned(span.bytes));
-                }
-                backing += source.record(bank.name).nbytes;
+    Impl(tq_cache_detail::LegacyPlan data, std::size_t budget)
+        : parallel_reads(true), io_workers(data.io_workers) {
+        backing = data.backing;
+        bank_largest = data.largest;
+        bank_capacity = data.capacity;
+        for (int p = 0; p < 3; ++p) pools[p].chunk_bytes = data.chunk[p];
+        layers.resize(data.layers.size());
+        for (std::size_t i = 0; i < layers.size(); ++i) {
+            auto& layer = layers[i];
+            layer.experts = data.layers[i].experts;
+            for (int p = 0; p < 3; ++p) {
+                auto& bank = layer.banks[p];
+                auto& prepared = data.layers[i].banks[p];
+                bank.name = std::move(prepared.name);
+                bank.batch_reader = std::move(prepared.reader);
+                bank.ranges = std::move(prepared.ranges);
+                bank.weight = std::move(prepared.weight);
             }
         }
-        metadata = 0;
-        for (int projection = 0; projection < 3; ++projection) {
-            const auto words = (largest[projection] + 3) / 4;
-            auto temporary = array(allocator::malloc(words * 4), Shape{int(words)}, uint32);
-            for (auto& layer : layers) {
-                auto& bank = layer.banks[projection];
-                const std::vector<std::uint64_t> offsets(layer.experts, 0);
-                bank.weight.emplace(bank.rows->expert_container()
-                    ? MlxTqWeight::from_expert_rows(*bank.rows, layer.experts, &temporary, offsets)
-                    : MlxTqWeight::from_pool(bank.mapping.view(), temporary, offsets, bank.rows->width()));
-                metadata += bank.weight->descriptors_.nbytes() + bank.weight->scales_.nbytes();
-            }
-        }
-        bank_largest = largest;
-        for(int projection=0;projection<3;++projection) {
-            auto& pool=pools[projection];
-            std::size_t layer_max=0;
-            for(const auto& layer:layers) {
-                std::size_t bytes=0;
-                for(const auto& range:layer.banks[projection].ranges)bytes+=aligned(range.bytes);
-                layer_max=std::max(layer_max,bytes);
-            }
-            const auto device_limit=std::size_t(mlx::core::metal::device(Device::gpu).mtl_device()->maxBufferLength())/pool_page()*pool_page();
-            pool.chunk_bytes=std::min(device_limit,std::max(pool.chunk_bytes,(layer_max+pool_page()-1)/pool_page()*pool_page()));
-            std::size_t packed=0;
-            for(const auto& layer:layers)for(const auto& range:layer.banks[projection].ranges) {
-                const auto size=aligned(range.bytes);
-                if(size>pool.chunk_bytes)throw std::invalid_argument("TQ expert exceeds the Metal chunk size");
-                if(size>pool.chunk_bytes-packed%pool.chunk_bytes)packed=(packed/pool.chunk_bytes+1)*pool.chunk_bytes;
-                packed+=size;
-            }
-            bank_capacity[projection]=packed;
-        }
-        for (auto& capacity : bank_capacity) capacity = (capacity + pool_page() - 1) / pool_page() * pool_page();
+        measure_metadata();
+        metadata = physical_metadata;
         const auto capacities = pool_capacities(budget);
         allocated = metadata;
-        for (int projection = 0; projection < 3; ++projection) {
-            pools[projection].allocate_storage(capacities[projection]);
-            allocated += pools[projection].capacity;
-            for (auto& layer : layers) layer.banks[projection].weight->words_ = pools[projection].words;
+        for (int p = 0; p < 3; ++p) {
+            pools[p].allocate_storage(capacities[p]);
+            allocated += pools[p].capacity;
+            for (auto& layer : layers)
+                layer.banks[p].weight->words_ = tyloi::metal::tensor(pools[p].words);
         }
         for (auto& layer : layers) {
             layer.weights = std::make_unique<MlxTqExpertWeights>(MlxTqExpertWeights{
                 *layer.banks[0].weight, *layer.banks[1].weight, *layer.banks[2].weight});
             const auto& weights = *layer.weights;
-            if (weights.gate.input_size() != weights.up.input_size()
-                || weights.gate.output_size() != weights.up.output_size()
-                || weights.down.input_size() != weights.gate.output_size()
-                || weights.down.output_size() != weights.gate.input_size())
+            if (weights.gate.input_size() != weights.up.input_size() ||
+                weights.gate.output_size() != weights.up.output_size() ||
+                weights.down.input_size() != weights.gate.output_size() ||
+                weights.down.output_size() != weights.gate.input_size())
                 throw std::invalid_argument("TQ expert Gate/Up/Down dimensions differ");
         }
         retain_pools(allocated);
         requested_limit = budget;
         resources.set({0, 0, allocated.load(), backing, 0});
-        preload_complete();
+    }
+
+
+    Impl(Plan::Data data, std::size_t budget)
+        : parallel_reads(data.parallel_reads), io_workers(data.io_workers) {
+        if (budget < data.minimum)
+            throw std::invalid_argument("TQ expert cache budget cannot hold its metadata and one expert");
+        metadata = data.metadata;
+        backing = data.backing;
+        bank_largest = data.largest;
+        bank_capacity = data.capacity;
+        for (int p = 0; p < 3; ++p) pools[p].chunk_bytes = data.chunk[p];
+        layers.resize(data.layers.size());
+        for (std::size_t i = 0; i < layers.size(); ++i) {
+            auto& layer = layers[i];
+            layer.experts = data.layers[i].experts;
+            for (int p = 0; p < 3; ++p) {
+                auto& bank = layer.banks[p];
+                auto& prepared = data.layers[i].banks[p];
+                bank.name = std::move(prepared.name);
+                bank.reader = std::move(prepared.reader);
+                bank.batch_reader = std::move(prepared.batch_reader);
+                bank.ranges = std::move(prepared.ranges);
+                auto descriptors = array(allocator::malloc(prepared.descriptors.size() * 8),
+                    Shape{int(prepared.descriptors.size())}, uint64);
+                std::memcpy(descriptors.data<std::uint64_t>(), prepared.descriptors.data(), prepared.descriptors.size() * 8);
+                const auto scale_bytes = prepared.scale_dtype == float32 ? 4U : prepared.scale_dtype == float16 ? 2U : 1U;
+                auto scales = array(allocator::malloc(prepared.scales.size()),
+                    Shape{int(prepared.scales.size() / scale_bytes)}, prepared.scale_dtype);
+                std::memcpy(scales.data<std::uint8_t>(), prepared.scales.data(), prepared.scales.size());
+                tyloi::metal::AllocationScope::record(descriptors);
+                tyloi::metal::AllocationScope::record(scales);
+                auto placeholder = descriptors;
+                bank.weight = MlxTqWeight(std::move(placeholder), std::move(descriptors), std::move(scales),
+                    prepared.rows, prepared.width, prepared.input, prepared.experts, prepared.group_size,
+                    prepared.columns, prepared.nbytes, true);
+            }
+        }
+        measure_metadata();
+        if (physical_metadata > metadata)
+            throw std::runtime_error("TQ metadata backing exceeds its planned reservation");
+        metadata = physical_metadata;
+        const auto capacities = pool_capacities(budget);
+        allocated = metadata;
+        for (int p = 0; p < 3; ++p) {
+            pools[p].allocate_storage(capacities[p]);
+            allocated += pools[p].capacity;
+            for (auto& layer : layers)
+                layer.banks[p].weight->words_ = tyloi::metal::tensor(pools[p].words);
+        }
+        for (auto& layer : layers) {
+            layer.weights = std::make_unique<MlxTqExpertWeights>(MlxTqExpertWeights{
+                *layer.banks[0].weight, *layer.banks[1].weight, *layer.banks[2].weight});
+        }
+        retain_pools(allocated);
+        requested_limit = budget;
+        resources.set({0, 0, allocated.load(), backing, 0});
     }
 
     std::array<std::size_t, 3> pool_capacities(std::size_t budget) const {
         std::array<std::size_t, 3> smallest{}, capacity{};
-        const auto page = pool_page();
-        const auto device_limit = std::size_t(mlx::core::metal::device(Device::gpu).mtl_device()->maxBufferLength())
+        const auto page = tyloi::metal::pool_page();
+        const auto device_limit = std::size_t(mlx::core::metal::device(mlx::core::Device::gpu).mtl_device()->maxBufferLength())
             / page * page;
         for (int p = 0; p < 3; ++p) {
             smallest[p] = (bank_largest[p] + page - 1) / page * page;
@@ -454,7 +537,7 @@ struct MlxTqExpertCache::Impl {
         std::vector<array> buffers;
         for(const auto& pool:pools)buffers.insert(buffers.end(),pool.chunks.begin(),pool.chunks.end());
         if(pool_residency)pool_residency->update_arrays(buffers,budget);
-        else pool_residency=MlxWeightResidency::retain_arrays(buffers,budget,true);
+        else pool_residency=tyloi::metal::ResidentAllocations::retain_arrays(buffers,budget,true);
         for(auto& pool:pools) {
             pool.lifetime->residency=pool_residency;
             register_indirect_weight_pool(pool.words,pool_residency);
@@ -463,13 +546,16 @@ struct MlxTqExpertCache::Impl {
 
     void bind_pools() {
         for (auto& layer : layers) {
-            for (int p = 0; p < 3; ++p) layer.banks[p].weight->words_ = pools[p].words;
+            for (int p = 0; p < 3; ++p) layer.banks[p].weight->words_ = tyloi::metal::tensor(pools[p].words);
             layer.weights = std::make_unique<MlxTqExpertWeights>(MlxTqExpertWeights{
                 *layer.banks[0].weight, *layer.banks[1].weight, *layer.banks[2].weight});
         }
-        for(const auto& [key,entry]:entries)for(int projection=0;projection<3;++projection)
-            layers[entry.layer].banks[projection].weight->descriptors_.data<std::uint64_t>()[
+        for(const auto& [key,item]:entries.entries())for(int projection=0;projection<3;++projection) {
+            const auto& entry = item.value;
+            auto descriptors = tyloi::metal::as_array(layers[entry.layer].banks[projection].weight->descriptors_);
+            descriptors.data<std::uint64_t>()[
                 layers[entry.layer].banks[projection].weight->rows_+entry.expert]=pools[projection].address(entry.allocations[projection].offset);
+        }
     }
 
     void release_pools() {
@@ -480,7 +566,7 @@ struct MlxTqExpertCache::Impl {
             pool.free.clear(); pool.sizes.clear();
         }
         bind_pools();
-        mlx::core::clear_cache();
+        tyloi::metal::clear_cache();
         allocated = metadata;
         resources.set({0, 0, metadata, backing, 0});
     }
@@ -507,7 +593,7 @@ struct MlxTqExpertCache::Impl {
         std::lock_guard lock(execution);
         if (budget >= allocated) return 0;
         auto minimum = metadata;
-        for (auto bytes : bank_largest) minimum += (bytes + pool_page() - 1) / pool_page() * pool_page();
+        for (auto bytes : bank_largest) minimum += (bytes + tyloi::metal::pool_page() - 1) / tyloi::metal::pool_page() * tyloi::metal::pool_page();
         return resize(std::max(minimum, budget), true);
     }
 
@@ -526,36 +612,37 @@ struct MlxTqExpertCache::Impl {
             reusable &= pools[p].storage && capacities[p] <= pools[p].storage->bytes;
         if (reusable) {
             const auto before = allocated.load();
-            const std::vector<std::uint64_t> priority(order.begin(), order.end());
+            const std::vector<std::uint64_t> priority(entries.keys().begin(), entries.keys().end());
             for (const auto key : priority) {
                 auto entry = entries.find(key);
-                if (entry == entries.end()) continue;
+                if (!entry) continue;
                 for (int p = 0; p < 3; ++p) {
-                    const auto range = entry->second.allocations[p];
+                    const auto range = entry->allocations[p];
                     if (range.offset <= capacities[p] && range.bytes <= capacities[p] - range.offset) continue;
                     auto target = pools[p].relocate(range, capacities[p]);
                     while (!target) {
-                        const auto victim = entries.find(order.back());
-                        const bool current = victim == entry;
+                        const auto victim = *entries.oldest();
+                        const bool current = victim == key;
                         if(current&&compact(p,capacities[p])) {
-                            target=entry->second.allocations[p];
+                            target=entry->allocations[p];
                             break;
                         }
                         erase(victim);
                         evictions.fetch_add(1, std::memory_order_relaxed);
-                        if (current) { entry = entries.end(); break; }
+                        if (current) { entry = nullptr; break; }
                         target = pools[p].relocate(range, capacities[p]);
                     }
-                    if (entry == entries.end()) break;
-                    entry->second.allocations[p] = *target;
-                    layers[entry->second.layer].banks[p].weight->descriptors_.data<std::uint64_t>()[
-                        layers[entry->second.layer].banks[p].weight->rows_+entry->second.expert]=pools[p].address(target->offset);
+                    if (!entry) break;
+                    entry->allocations[p] = *target;
+                    auto descriptors = tyloi::metal::as_array(layers[entry->layer].banks[p].weight->descriptors_);
+                    descriptors.data<std::uint64_t>()[
+                        layers[entry->layer].banks[p].weight->rows_+entry->expert]=pools[p].address(target->offset);
                 }
             }
 
             for (auto& layer : layers) {
                 layer.weights.reset();
-                for (auto& bank : layer.banks) bank.weight->words_ = array(0, uint32);
+                for (auto& bank : layer.banks) bank.weight->words_ = tyloi::metal::tensor(array(0, uint32));
             }
             for (auto& pool : pools) { pool.words=array(0,uint32);pool.lifetime.reset(); }
             try {
@@ -571,15 +658,14 @@ struct MlxTqExpertCache::Impl {
                 std::rethrow_exception(failure);
             }
             rebuild_free_ranges();
-            for (int p = 0; p < 3; ++p) if (capacities[p] < previous[p])
-                madvise(pools[p].data + capacities[p], previous[p] - capacities[p], MADV_FREE_REUSABLE);
+            for (int p = 0; p < 3; ++p) pools[p].discard_tail(previous[p]);
             allocated = metadata + std::accumulate(capacities.begin(), capacities.end(), std::size_t{0});
             resources.set({0, 0, allocated.load(), backing, 0});
             if (!preserve_ceiling) requested_limit = budget;
             preload_complete();
             return before > allocated ? before - allocated : 0;
         }
-        while (!entries.empty()) erase(entries.begin());
+        while (!entries.empty()) erase(*entries.oldest());
         const auto before = allocated.load();
         release_pools();
         try { allocate_pools(capacities); }
@@ -595,8 +681,8 @@ struct MlxTqExpertCache::Impl {
 
     void rebuild_free_ranges() {
         for (int p = 0; p < 3; ++p) {
-            std::vector<Range> live;
-            for (const auto& [key, entry] : entries) live.push_back(entry.allocations[p]);
+            std::vector<tyloi::metal::TqRange> live;
+            for (const auto& [key, entry] : entries.entries()) live.push_back(entry.value.allocations[p]);
             std::sort(live.begin(), live.end(), [](const auto a, const auto b) { return a.offset < b.offset; });
             auto& pool = pools[p];
             pool.free.clear(); pool.sizes.clear();
@@ -609,15 +695,15 @@ struct MlxTqExpertCache::Impl {
         }
     }
 
-    void erase(std::unordered_map<std::uint64_t, Entry>::iterator entry) {
-        --layers[entry->second.layer].cached;
+    void erase(std::uint64_t key) {
+        const auto entry = entries.find(key);
+        --layers[entry->layer].cached;
         for (int p = 0; p < 3; ++p) {
-            pools[p].release(entry->second.allocations[p]);
-            used.fetch_sub(entry->second.allocations[p].bytes, std::memory_order_relaxed);
+            pools[p].release(entry->allocations[p]);
+            used.fetch_sub(entry->allocations[p].bytes, std::memory_order_relaxed);
         }
-        order.erase(entry->second.order);
-        entries.erase(entry);
-        cached.store(entries.size(), std::memory_order_relaxed);
+        entries.erase(key);
+        cached.store(entries.entries().size(), std::memory_order_relaxed);
     }
 
     void record_hot_route(const HotRoute& route) {
@@ -633,9 +719,7 @@ struct MlxTqExpertCache::Impl {
         for (int expert = 0; expert < layer.experts; ++expert) if (selected[expert]) {
             ++count;
             const auto key = (std::uint64_t(route.layer) << 32) | std::uint32_t(expert);
-            const auto found = entries.find(key);
-            if (found == entries.end()) throw std::logic_error("TQ hot route was evicted before completion");
-            order.splice(order.begin(), order, found->second.order);
+            if (!entries.get(key)) throw std::logic_error("TQ hot route was evicted before completion");
         }
         requests.fetch_add(count, std::memory_order_relaxed);
         hits.fetch_add(count, std::memory_order_relaxed);
@@ -666,7 +750,8 @@ struct MlxTqExpertCache::Impl {
         } }
         catch (...) {
             const auto failure = std::current_exception();
-            try { synchronize(default_stream(Device::gpu)); } catch (...) {}
+            try { synchronize(default_stream(mlx::core::Device::gpu)); }
+            catch (...) { std::rethrow_exception(failure); }
             pending_output.reset(); hot_outputs.clear(); hot_routes.clear();
             std::rethrow_exception(failure);
         }
@@ -685,15 +770,18 @@ struct MlxTqExpertCache::Impl {
             }
             finish_pending();
         } catch (...) {
-            while (!entries.empty()) erase(entries.begin());
-            throw;
+            const auto failure = std::current_exception();
+            try { finish_pending(); }
+            catch (...) { std::rethrow_exception(failure); }
+            while (!entries.empty()) erase(*entries.oldest());
+            std::rethrow_exception(failure);
         }
     }
 
     bool compact(int projection,std::size_t limit=SIZE_MAX) {
         if (resident_work) resident_work->values.wait();
         std::vector<Entry*> sorted;
-        for (auto& [key, entry] : entries) sorted.push_back(&entry);
+        for (const auto& [key, entry] : entries.entries()) sorted.push_back(entries.find(key));
         std::sort(sorted.begin(), sorted.end(), [&](auto* a, auto* b) {
             return a->allocations[projection].offset < b->allocations[projection].offset;
         });
@@ -713,7 +801,8 @@ struct MlxTqExpertCache::Impl {
             if(next>pool.capacity||span.bytes>pool.capacity-next)throw std::runtime_error("TQ compacted working set exceeds the chunked pool");
             if (span.offset != next) std::memmove(pool.data + next, pool.data + span.offset, span.bytes);
             span.offset = next;
-            layers[entry->layer].banks[projection].weight->descriptors_.data<std::uint64_t>()[
+            auto descriptors = tyloi::metal::as_array(layers[entry->layer].banks[projection].weight->descriptors_);
+            descriptors.data<std::uint64_t>()[
                 layers[entry->layer].banks[projection].weight->rows_+entry->expert]=pool.address(next);
             next += span.bytes;
         }
@@ -748,15 +837,16 @@ struct MlxTqExpertCache::Impl {
             const std::unordered_set<std::uint64_t>& protected_keys, bool scan, bool preload,
             std::vector<std::uint64_t>& added, bool allow_compact) {
         auto& layer = layers[index];
+        added.reserve(added.size() + active.size());
         for (const int expert : active) {
             if (!preload) requests.fetch_add(1, std::memory_order_relaxed);
             const auto key = (std::uint64_t(index) << 32) | std::uint32_t(expert);
             auto found = entries.find(key);
-            if (found != entries.end()) {
+            if (found) {
                 if (!preload) hits.fetch_add(1, std::memory_order_relaxed);
                 if (allow_compact || !preload) {
-                    if (!(scan && found->second.prefetched)) order.splice(order.begin(), order, found->second.order);
-                    if (!preload) found->second.prefetched = false;
+                    if (!(scan && found->prefetched)) entries.get(key);
+                    if (!preload) found->prefetched = false;
                 }
                 continue;
             }
@@ -768,32 +858,35 @@ struct MlxTqExpertCache::Impl {
                 return true;
             };
             while (!fits()) {
-                auto victim = std::find_if(order.rbegin(), order.rend(), [&](auto key) { return !protected_keys.contains(key); });
-                if (victim == order.rend()) {
+                const auto victim = entries.oldest_unless([&](auto key) { return protected_keys.contains(key); });
+                if (!victim) {
                     if (!allow_compact) return;
                     for (int p = 0; p < 3; ++p) compact(p);
                     if (!fits()) throw std::runtime_error("TQ expert cache working set is fragmented");
                     break;
                 }
-                erase(entries.find(*victim));
+                erase(*victim);
                 evictions.fetch_add(1, std::memory_order_relaxed);
             }
-            const auto position = order.insert(scan ? order.end() : order.begin(), key);
-            Entry entry{index, expert, {}, position};
+            std::size_t bytes = 0;
+            for (const auto size : sizes) {
+                if (size > SIZE_MAX - bytes) throw std::overflow_error("TQ cache allocation is too large");
+                bytes += size;
+            }
+            Entry entry{index, expert, {}};
             int taken = 0;
             try {
                 for (; taken < 3; ++taken) {
                     entry.allocations[taken] = pools[taken].take(sizes[taken]);
                     used.fetch_add(sizes[taken], std::memory_order_relaxed);
                 }
-                entries.emplace(key, entry);
+                entries.put(key, entry, bytes, scan);
                 ++layer.cached;
             } catch (...) {
                 for (int p = 0; p < taken; ++p) {
                     pools[p].release(entry.allocations[p]);
                     used.fetch_sub(sizes[p], std::memory_order_relaxed);
                 }
-                order.erase(position);
                 throw;
             }
             added.push_back(key);
@@ -808,7 +901,7 @@ struct MlxTqExpertCache::Impl {
             const auto& entry = entries.at(key);
             for (int p = 0; p < 3; ++p) {
                 const auto range = layer.banks[p].ranges[entry.expert];
-                pending[p].push_back({layer.banks[p].name, range.offset,
+                pending[p].push_back({&layer.banks[p], layer.banks[p].name, range.offset,
                     {{pools[p].data + entry.allocations[p].offset, range.bytes}}, range.bytes, track ? std::vector<int>{entry.expert} : std::vector<int>{}, p});
             }
         }
@@ -825,6 +918,29 @@ struct MlxTqExpertCache::Impl {
         return reads;
     }
 
+    std::size_t read_packed(const Read& read) {
+        const auto transfer = [&] {
+            std::uint64_t offset = read.offset;
+            if (read.bank->batch_reader) {
+                std::vector<ReadSpan> spans;
+                spans.reserve(read.destinations.size());
+                for (const auto destination : read.destinations) {
+                    spans.push_back({offset, destination.data(), destination.size()});
+                    offset += destination.size();
+                }
+                read.bank->batch_reader(spans);
+            } else {
+                for (const auto destination : read.destinations) {
+                    read.bank->reader(offset, destination.data(), destination.size());
+                    offset += destination.size();
+                }
+            }
+        };
+        if (parallel_reads) transfer();
+        else { std::lock_guard lock(reader_mutex); transfer(); }
+        return read.bank->batch_reader ? 1 : read.destinations.size();
+    }
+
     void finish_prefill(std::size_t current = SIZE_MAX, const std::vector<int>* active = nullptr) {
         if (!prefill_read) return;
         auto job = std::move(*prefill_read);
@@ -836,22 +952,24 @@ struct MlxTqExpertCache::Impl {
             job.done.get();
             for (const auto key : job.added) {
                 auto found = entries.find(key);
-                if (found == entries.end()) throw std::logic_error("in-flight prefetch entry was evicted");
-                if (job.layer != current || !active || !std::binary_search(active->begin(), active->end(), found->second.expert)) {
-                    erase(found);
+                if (!found) throw std::logic_error("in-flight prefetch entry was evicted");
+                if (job.layer != current || !active || !std::binary_search(active->begin(), active->end(), found->expert)) {
+                    erase(key);
                     continue;
                 }
-                const auto& entry = found->second;
+                const auto& entry = *found;
                 for (int p = 0; p < 3; ++p)
                     if (!job.demand->loaded.at(entry.expert*3+p))
                         throw std::logic_error("required expert prefetch was skipped");
-                for (int p = 0; p < 3; ++p)
-                    layers[job.layer].banks[p].weight->descriptors_.data<std::uint64_t>()[
+                for (int p = 0; p < 3; ++p) {
+                    auto descriptors = tyloi::metal::as_array(layers[job.layer].banks[p].weight->descriptors_);
+                    descriptors.data<std::uint64_t>()[
                         layers[job.layer].banks[p].weight->rows_ + entry.expert] = pools[p].address(entry.allocations[p].offset);
+                }
             }
         } catch (...) {
             for (const auto key : job.added)
-                if (auto entry = entries.find(key); entry != entries.end()) erase(entry);
+                if (entries.find(key)) erase(key);
             throw;
         }
     }
@@ -870,7 +988,7 @@ struct MlxTqExpertCache::Impl {
             admit(next, active, protected_keys, true, true, added, false);
             if (added.empty()) return;
             for (const auto key : added) entries.at(key).prefetched = true;
-            cached.store(entries.size(), std::memory_order_relaxed);
+            cached.store(entries.entries().size(), std::memory_order_relaxed);
             auto reads = reads_for(next, added, true);
             auto demand = std::make_shared<PrefillDemand>(layers[next].experts);
             auto done = std::async(std::launch::async, [this, demand, reads = std::move(reads)] {
@@ -881,11 +999,11 @@ struct MlxTqExpertCache::Impl {
                         if (demand->known.load(std::memory_order_acquire)
                             && std::none_of(read.experts.begin(), read.experts.end(),
                                 [&](int expert) { return demand->wanted[expert] != 0; })) continue;
-                        source.readv_range(read.record, read.offset, read.destinations);
+                        const auto calls = read_packed(read);
                         for (const auto expert : read.experts) demand->loaded[expert*3+read.projection] = 1;
                         bytes_read.fetch_add(read.bytes, std::memory_order_relaxed);
                         prefill_bytes_read.fetch_add(read.bytes, std::memory_order_relaxed);
-                        read_calls.fetch_add(1, std::memory_order_relaxed);
+                        read_calls.fetch_add(calls, std::memory_order_relaxed);
                     }
                 });
                 io_ns.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-started).count());
@@ -894,7 +1012,7 @@ struct MlxTqExpertCache::Impl {
             prefill_read_batches.fetch_add(1, std::memory_order_relaxed);
         } catch (...) {
             for (const auto key : added)
-                if (auto entry = entries.find(key); entry != entries.end()) erase(entry);
+                if (entries.find(key)) erase(key);
             throw;
         }
     }
@@ -974,16 +1092,18 @@ struct MlxTqExpertCache::Impl {
             const auto read_range = [&](std::int64_t first, std::int64_t last) {
                 for (auto r = first; r < last; ++r) {
                     const auto& read = reads[r];
-                    source.readv_range(read.record, read.offset, read.destinations);
+                    const auto calls = read_packed(read);
                     bytes_read.fetch_add(read.bytes, std::memory_order_relaxed);
-                    read_calls.fetch_add(1, std::memory_order_relaxed);
+                    read_calls.fetch_add(calls, std::memory_order_relaxed);
                 }
             };
             const auto publish_offsets = [&](int first, int last) {
                 for (const auto key : added) {
                     const auto& entry = entries.at(key);
-                    for (int p = first; p < last; ++p)
-                        layer.banks[p].weight->descriptors_.data<std::uint64_t>()[layer.banks[p].weight->rows_+entry.expert]=pools[p].address(entry.allocations[p].offset);
+                    for (int p = first; p < last; ++p) {
+                        auto descriptors = tyloi::metal::as_array(layer.banks[p].weight->descriptors_);
+                        descriptors.data<std::uint64_t>()[layer.banks[p].weight->rows_+entry.expert]=pools[p].address(entry.allocations[p].offset);
+                    }
                 }
             };
             if (stage && !preload && gate_up_reads < reads.size()) {
@@ -1011,16 +1131,16 @@ struct MlxTqExpertCache::Impl {
                 publish_offsets(0, 3);
             }
             const auto read_done = Clock::now();
-            cached.store(entries.size(), std::memory_order_relaxed);
+            cached.store(entries.entries().size(), std::memory_order_relaxed);
             prepare_ns.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-read_done).count());
         } catch (...) {
             if (stage_started) {
                 const auto failure = std::current_exception();
-                try { synchronize(default_stream(Device::gpu)); } catch (...) {}
-                for (auto key : added) if (auto found = entries.find(key); found != entries.end()) erase(found);
+                try { synchronize(default_stream(mlx::core::Device::gpu)); } catch (...) {}
+                for (auto key : added) if (entries.find(key)) erase(key);
                 std::rethrow_exception(failure);
             }
-            for (auto key : added) if (auto found = entries.find(key); found != entries.end()) erase(found);
+            for (auto key : added) if (entries.find(key)) erase(key);
             throw;
         }
         try {
@@ -1035,7 +1155,7 @@ struct MlxTqExpertCache::Impl {
             return output;
         } catch (...) {
             const auto failure = std::current_exception();
-            try { synchronize(default_stream(Device::gpu)); } catch (...) {}
+            try { synchronize(default_stream(mlx::core::Device::gpu)); } catch (...) {}
             std::rethrow_exception(failure);
         }
     }
@@ -1056,7 +1176,7 @@ struct MlxTqExpertCache::Impl {
             if (partial) {
                 std::vector<std::uint8_t> resident(layer.experts, 0);
                 for (int expert = 0; expert < layer.experts; ++expert)
-                    resident[expert] = entries.contains((std::uint64_t(index) << 32) | std::uint32_t(expert));
+                    resident[expert] = entries.find((std::uint64_t(index) << 32) | std::uint32_t(expert)) != nullptr;
                 auto host = contiguous(astype(ids, int32));
                 auto masks = resident_routes(array(resident.begin(), Shape{layer.experts}, uint8), host, layer.experts);
                 hit_mask = std::move(masks[0]);
@@ -1109,7 +1229,7 @@ struct MlxTqExpertCache::Impl {
             return result;
         } catch (...) {
             const auto failure = std::current_exception();
-            try { if (resident_work) synchronize(default_stream(Device::gpu)); } catch (...) {}
+            try { if (resident_work) synchronize(default_stream(mlx::core::Device::gpu)); } catch (...) {}
             resident_work.reset();
             std::rethrow_exception(failure);
         }
@@ -1117,21 +1237,28 @@ struct MlxTqExpertCache::Impl {
 
     std::optional<PrefillRead> prefill_read;
     std::optional<std::pair<std::size_t, std::size_t>> lookahead;
-    MfqContainer source;
+    bool parallel_reads = true;
+    std::mutex reader_mutex;
     int io_workers;
-    mfq::HostParallelPool workers{{}, false};
+    tyloi::HostParallelPool workers{{}, false};
     std::mutex execution;
     std::vector<Layer> layers;
-    std::array<Pool, 3> pools;
-    std::list<std::uint64_t> order;
-    std::unordered_map<std::uint64_t, Entry> entries;
+    std::array<tyloi::metal::TqPool, 3> pools;
+    tyloi::weights::Lru<std::uint64_t, Entry> entries{std::nullopt};
     std::optional<array> pending_output;
     std::optional<ResidentWork> resident_work;
     std::vector<array> hot_outputs;
     std::vector<HotRoute> hot_routes;
-    std::size_t metadata = 0, backing = 0;
+    void measure_metadata() {
+        physical_metadata = 0;
+        for (const auto& layer : layers) for (const auto& bank : layer.banks) {
+            physical_metadata = add_bytes(physical_metadata, bank.weight->descriptors_.backing_nbytes());
+            physical_metadata = add_bytes(physical_metadata, bank.weight->scales_.backing_nbytes());
+        }
+    }
+    std::size_t metadata = 0, physical_metadata = 0, backing = 0;
     std::array<std::size_t, 3> bank_largest{}, bank_capacity{};
-    std::shared_ptr<MlxWeightResidency> pool_residency;
+    std::shared_ptr<tyloi::metal::ResidentAllocations> pool_residency;
     std::atomic<std::size_t> allocated{0}, requested_limit{0};
     std::atomic<std::uint64_t> requests{0}, hits{0}, misses{0}, evictions{0}, bytes_read{0}, read_calls{0};
     std::atomic<std::uint64_t> overlapped_read_batches{0};
@@ -1141,8 +1268,30 @@ struct MlxTqExpertCache::Impl {
     MlxResourceTelemetry resources;
 };
 
-MlxTqExpertCache::MlxTqExpertCache(const MfqContainer& source, const std::vector<std::string>& prefixes,
-        std::size_t budget, int io_workers) : impl_(std::make_shared<Impl>(source, prefixes, budget, io_workers)) {}
+void MlxTqExpertCache::load_legacy(tq_cache_detail::LegacyPlan data, std::size_t budget) {
+    impl_ = std::make_shared<Impl>(std::move(data), budget);
+    try { impl_->preload_complete(); }
+    catch (...) {
+        const auto failure = std::current_exception();
+        try { drain(); } catch (...) { std::terminate(); }
+        std::rethrow_exception(failure);
+    }
+}
+
+MlxTqExpertCache::MlxTqExpertCache(Plan plan, std::size_t budget) {
+    if (!plan.data_) throw std::invalid_argument("TQ expert cache plan is empty");
+    impl_ = std::make_shared<Impl>(std::move(*plan.data_), budget);
+}
+
+MlxTqExpertCache::MlxTqExpertCache(const source::Source& source, const std::vector<std::string>& prefixes,
+        std::size_t budget, int io_workers) : MlxTqExpertCache(plan(source, prefixes, io_workers), budget) {
+    try { impl_->preload_complete(); }
+    catch (...) {
+        const auto failure = std::current_exception();
+        try { drain(); } catch (...) { std::terminate(); }
+        std::rethrow_exception(failure);
+    }
+}
 
 array MlxTqExpertCache::apply(std::size_t layer, const array& ids,
         const std::function<array(const MlxTqExpertWeights&)>& operation) {
@@ -1181,14 +1330,28 @@ MlxTqExpertCacheStats MlxTqExpertCache::stats() const {
     for (const auto& pool : impl_->pools) if (pool.storage) pinned += pool.storage->locked_bytes;
     return {impl_->requests.load(), impl_->hits.load(), impl_->misses.load(), impl_->evictions.load(),
         impl_->bytes_read.load(), impl_->read_calls.load(), impl_->cached.load(), impl_->used.load(),
-        impl_->allocated.load(), impl_->io_ns.load() * 1e-9, impl_->route_ns.load() * 1e-9,
-        impl_->prepare_ns.load() * 1e-9, impl_->graph_ns.load() * 1e-9, impl_->metadata,
+        impl_->allocated.load() - impl_->metadata + impl_->physical_metadata,
+        impl_->io_ns.load() * 1e-9, impl_->route_ns.load() * 1e-9,
+        impl_->prepare_ns.load() * 1e-9, impl_->graph_ns.load() * 1e-9, impl_->physical_metadata,
         impl_->overlapped_read_batches.load(), pinned,
         impl_->prefill_read_batches.load(), impl_->prefill_bytes_read.load()};
 }
 std::size_t MlxTqExpertCache::limit_bytes() const noexcept { return impl_->requested_limit.load(); }
+std::size_t MlxTqExpertCache::minimum() const {
+    auto bytes = impl_->metadata;
+    for (const auto size : impl_->bank_largest)
+        bytes = add_bytes(bytes, page_aligned_bytes(size, tyloi::metal::pool_page()));
+    return bytes;
+}
+std::size_t MlxTqExpertCache::maximum() const {
+    auto bytes = impl_->metadata;
+    for (const auto size : impl_->bank_capacity) bytes = add_bytes(bytes, size);
+    return bytes;
+}
 std::size_t MlxTqExpertCache::backing_bytes() const noexcept { return impl_->backing; }
-std::size_t MlxTqExpertCache::resident_bytes() const noexcept { return impl_->allocated; }
+std::size_t MlxTqExpertCache::resident_bytes() const noexcept {
+    return impl_->allocated.load() - impl_->metadata + impl_->physical_metadata;
+}
 std::size_t MlxTqExpertCache::set_limit(std::size_t bytes) { return impl_->set_limit(bytes); }
 std::size_t MlxTqExpertCache::trim(std::size_t bytes) { return impl_->trim(bytes); }
 void MlxTqExpertCache::validate_layer(std::size_t layer, int experts, int input, int intermediate) const {
@@ -1203,12 +1366,24 @@ void MlxTqExpertCache::prepare_layer(std::size_t layer, int top_k, float limit, 
     if (layer >= impl_->layers.size()) throw std::invalid_argument("invalid TQ cache layer");
     impl_->layers[layer].weights->prepare(top_k, limit, gelu);
 }
+void MlxTqExpertCache::preload() {
+    std::lock_guard lock(impl_->execution);
+    for (int p = 0; p < 3; ++p)
+        if (impl_->pools[p].capacity < impl_->bank_capacity[p])
+            throw std::invalid_argument("TQ preload requires the complete cache budget");
+    impl_->preload_complete();
+}
+void MlxTqExpertCache::drain() {
+    std::lock_guard lock(impl_->execution);
+    impl_->finish_prefill();
+    impl_->finish_pending();
+}
 void MlxTqExpertCache::clear() {
     std::lock_guard lock(impl_->execution);
     impl_->finish_prefill();
     impl_->finish_pending();
     impl_->lookahead.reset();
-    while (!impl_->entries.empty()) impl_->erase(impl_->entries.begin());
+    while (!impl_->entries.empty()) impl_->erase(*impl_->entries.oldest());
 }
 
 void MlxTqExpertCache::prefill_lookahead(std::size_t layer, std::optional<std::size_t> next) {
@@ -1219,4 +1394,4 @@ void MlxTqExpertCache::prefill_lookahead(std::size_t layer, std::optional<std::s
         ? std::optional(std::pair{layer, *next}) : std::nullopt;
 }
 
-} // namespace mfq::metal
+} // namespace tyloi::metal

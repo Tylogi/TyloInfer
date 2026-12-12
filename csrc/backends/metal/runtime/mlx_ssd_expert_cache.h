@@ -12,7 +12,7 @@
 #include <string>
 #include <vector>
 
-namespace mfq::metal {
+namespace tyloi::metal {
 
 // Shared policy switch for exact device-side expert route transactions.
 // Callers still apply shape and route-confidence eligibility themselves.
@@ -80,17 +80,9 @@ struct MlxSsdExpertRouteTransactionResult {
 
 class MlxSsdPrefetchedExpertLayer {
 public:
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    MlxSsdPrefetchedExpertLayer(
-        MlxSsdPrefetchedExpertLayer&&) noexcept;
-    MlxSsdPrefetchedExpertLayer& operator=(
-        MlxSsdPrefetchedExpertLayer&&) noexcept;
-    ~MlxSsdPrefetchedExpertLayer();
-#else
     MlxSsdPrefetchedExpertLayer(MlxSsdPrefetchedExpertLayer&&) noexcept = default;
     MlxSsdPrefetchedExpertLayer& operator=(MlxSsdPrefetchedExpertLayer&&) noexcept = default;
     ~MlxSsdPrefetchedExpertLayer() = default;
-#endif
 
     MlxSsdPrefetchedExpertLayer(
         const MlxSsdPrefetchedExpertLayer&) = delete;
@@ -103,11 +95,7 @@ public:
 private:
     struct Impl;
     explicit MlxSsdPrefetchedExpertLayer(std::unique_ptr<Impl> impl);
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    std::unique_ptr<Impl> impl_;
-#else
     std::shared_ptr<Impl> impl_;
-#endif
 
     friend class MlxMoeSsdExpertCache;
 };
@@ -170,16 +158,9 @@ private:
 // finish() only after all arrays using the page table have been evaluated.
 class MlxSsdExpertPageTableSnapshot {
 public:
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    MlxSsdExpertPageTableSnapshot(MlxSsdExpertPageTableSnapshot&&) noexcept;
-    MlxSsdExpertPageTableSnapshot& operator=(
-        MlxSsdExpertPageTableSnapshot&&) noexcept;
-    ~MlxSsdExpertPageTableSnapshot();
-#else
     MlxSsdExpertPageTableSnapshot(MlxSsdExpertPageTableSnapshot&&) noexcept = default;
     MlxSsdExpertPageTableSnapshot& operator=(MlxSsdExpertPageTableSnapshot&&) noexcept = default;
     ~MlxSsdExpertPageTableSnapshot() = default;
-#endif
 
     MlxSsdExpertPageTableSnapshot(
         const MlxSsdExpertPageTableSnapshot&) = delete;
@@ -209,11 +190,7 @@ private:
     struct Impl;
     explicit MlxSsdExpertPageTableSnapshot(
         std::unique_ptr<Impl> impl);
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    std::unique_ptr<Impl> impl_;
-#else
     std::shared_ptr<Impl> impl_;
-#endif
 
     friend class MlxMoeSsdExpertCache;
 };
@@ -316,4 +293,4 @@ private:
     friend class MlxSsdExpertPageTableSnapshot;
 };
 
-} // namespace mfq::metal
+} // namespace tyloi::metal

@@ -1,8 +1,11 @@
 #include "mlx_qwen35_causal_lm.h"
 #include "mlx_legacy_tensor_compat.h"
 #include "mlx_mtp.h"
-#include "mlx_eval_timing.h"
+#include "engine/backends/metal/native/profile.h"
 #include "mlx_kernel_prepare.h"
+#include "engine/backends/metal/native/stream.h"
+#include "engine/backends/metal/native/tensor/tensor.h"
+#include "engine/backends/metal/ops/tensor.h"
 
 #include <algorithm>
 #include <array>
@@ -21,7 +24,7 @@
 #include <variant>
 #include <vector>
 
-namespace mfq::metal {
+namespace tyloi::metal {
 namespace {
 
 using mlx::core::Shape;
@@ -102,8 +105,9 @@ array validate_positions(
             "Qwen3.5 positions must use int32 or int64 values");
     }
 
-    auto result = mlx::core::contiguous(positions);
-    result.eval();
+    auto prepared = tyloi::metal::ops::contiguous(tyloi::metal::tensor(positions));
+    auto result = tyloi::metal::as_array(prepared);
+    tyloi::metal::eval(result);
     if (result.dtype() == mlx::core::int32) {
         const auto* values = result.data<std::int32_t>();
         for (std::size_t index = 0; index < result.size(); ++index) {
@@ -135,7 +139,7 @@ array validate_positions(
 std::optional<MlxQwen35MtpModule>
 MlxQwen35MtpModule::load_if_present(
     const MfqContainer& model,
-    const Qwen35Config& config,
+    const Config& config,
     const Qwen35TensorNames&) {
     const bool complete = model.contains("predictor.fusion.weight");
     const bool has_any = complete ||
@@ -162,7 +166,7 @@ MlxQwen35MtpModule::load_if_present(
     if (model.contains("predictor.output.weight"))
         throw std::runtime_error("Qwen3.5 dedicated MTP output heads are not supported");
 
-    Qwen35Config mtp_config = config;
+    Config mtp_config = config;
     const auto mtp_names = Qwen35TensorNames::predictor();
     mtp_config.num_hidden_layers = config.mtp_num_hidden_layers;
     mtp_config.layer_types.assign(
@@ -189,13 +193,13 @@ MlxQwen35MtpModule::load_if_present(
             model,
             "predictor.hidden_norm.weight",
             config.rms_norm_eps,
-            config.norm_weight_offset),
+            config.legacy_tensor_layout.norm_weight_offset),
         load_qwen35_rms_norm(
             model,
             "predictor.embedding_norm.weight",
             config.rms_norm_eps,
-            config.norm_weight_offset),
-        Qwen35Linear::load(
+            config.legacy_tensor_layout.norm_weight_offset),
+        MlxLinear::load(
             model,
             "predictor.fusion.weight"),
         std::move(layers),
@@ -203,14 +207,14 @@ MlxQwen35MtpModule::load_if_present(
             model,
             "predictor.output_norm.weight",
             config.rms_norm_eps,
-            config.norm_weight_offset));
+            config.legacy_tensor_layout.norm_weight_offset));
 }
 
 MlxQwen35MtpModule::MlxQwen35MtpModule(
-    Qwen35Config config,
+    Config config,
     MlxRmsNorm hidden_norm,
     MlxRmsNorm embedding_norm,
-    Qwen35Linear fusion,
+    MlxLinear fusion,
     std::vector<MlxQwen35FullAttentionBlock> layers,
     MlxRmsNorm output_norm)
     : config_(std::move(config)),
@@ -239,7 +243,7 @@ void MlxQwen35MtpModule::validate_components() const {
 array MlxQwen35MtpModule::forward(
     const array& hidden_states,
     const array& next_token_ids,
-    const Qwen35Embedding& embedding,
+    const MlxEmbedding& embedding,
     bool use_cache) {
     return forward_impl(
         hidden_states,
@@ -253,7 +257,7 @@ array MlxQwen35MtpModule::forward(
     const array& hidden_states,
     const array& next_token_ids,
     const array& positions,
-    const Qwen35Embedding& embedding,
+    const MlxEmbedding& embedding,
     bool use_cache) {
     return forward_impl(
         hidden_states,
@@ -267,7 +271,7 @@ array MlxQwen35MtpModule::forward_impl(
     const array& hidden_states,
     const array& next_token_ids,
     const array* positions,
-    const Qwen35Embedding& embedding,
+    const MlxEmbedding& embedding,
     bool use_cache) {
     if (hidden_states.ndim() != 3 || next_token_ids.ndim() != 2 ||
         hidden_states.shape(0) != next_token_ids.shape(0) ||
@@ -367,14 +371,7 @@ MlxQwen35CausalLm MlxQwen35CausalLm::load(
         throw std::runtime_error(
             "model graph does not describe a Qwen3.5 causal runtime");
     }
-    auto config = adapt_qwen35_config_for_storage(
-        Qwen35Config::from_mfq(model),
-        model.legacy_tensor_layout().qwen_gdn_gguf_layout);
-    if (requested_context == 0) requested_context = static_cast<int>(config.max_position_embeddings);
-    const auto rope_context = graph.architecture == "sensenova_loop" ?
-        qwen_yarn_capacity(config.max_position_embeddings, config.yarn_max_factor) : requested_context;
-    config.yarn = qwen_yarn_scaling(config.yarn, config.max_position_embeddings, rope_context, config.yarn_max_factor);
-    config.max_position_embeddings = requested_context;
+    auto config = load_qwen35_config(model).context(requested_context);
     auto runtime = load(model, config, Qwen35TensorNames::canonical());
     const bool predictor_declared = graph.has_component("predictor");
     if (predictor_declared != runtime.mtp_.has_value()) {
@@ -385,14 +382,14 @@ MlxQwen35CausalLm MlxQwen35CausalLm::load(
     }
     if (const auto* vision = graph.component("vision")) {
         if (vision->implementation != "grid_vit" ||
-            !config.vision || !config.image_token_id ||
+            !config.grid_vision || !config.image_token_id ||
             !config.video_token_id) {
             throw std::runtime_error(
                 "model graph Vision component is incompatible with Qwen3.5");
         }
         runtime.vision_.emplace(MlxGridVisionPromptComponent::load(
             model,
-            *config.vision,
+            *config.grid_vision,
             *config.image_token_id,
             *config.video_token_id,
             vision->input_contract,
@@ -403,7 +400,7 @@ MlxQwen35CausalLm MlxQwen35CausalLm::load(
 
 MlxQwen35CausalLm MlxQwen35CausalLm::load(
     const MfqContainer& model,
-    const Qwen35Config& config,
+    const Config& config,
     const Qwen35TensorNames& names) {
     const auto& runtime_config = config;
     const auto* source = model.native_source();
@@ -491,8 +488,8 @@ MlxQwen35CausalLm MlxQwen35CausalLm::load(
     }
 
     auto embedding =
-        Qwen35Embedding::load(model, names.token_embedding);
-    std::optional<Qwen35Linear> output;
+        MlxEmbedding::load(model, names.token_embedding);
+    std::optional<MlxLinear> output;
     if (!runtime_config.tie_word_embeddings && (!trained_readout || model.contains(names.output))) {
         const auto output_access = decision && decision->vocabulary_readout
             ? MlxLinear::GgufAccess::row_lookup : MlxLinear::GgufAccess::general;
@@ -511,7 +508,7 @@ MlxQwen35CausalLm MlxQwen35CausalLm::load(
             model,
             names.output_norm,
             runtime_config.rms_norm_eps,
-            runtime_config.norm_weight_offset),
+            runtime_config.legacy_tensor_layout.norm_weight_offset),
         std::move(output),
         trained_readout ? mlx::core::bfloat16 : mlx::core::float16,
         std::move(mtp),
@@ -523,11 +520,11 @@ MlxQwen35CausalLm MlxQwen35CausalLm::load(
 }
 
 MlxQwen35CausalLm::MlxQwen35CausalLm(
-    Qwen35Config config,
-    Qwen35Embedding embedding,
+    Config config,
+    MlxEmbedding embedding,
     std::vector<MlxQwen35Layer> layers,
     MlxRmsNorm output_norm,
-    std::optional<Qwen35Linear> output,
+    std::optional<MlxLinear> output,
     mlx::core::Dtype activation_dtype,
     std::optional<MlxQwen35MtpModule> mtp,
     std::optional<MlxGridVisionPromptComponent> vision,
@@ -623,7 +620,7 @@ array MlxQwen35CausalLm::score_forward(const array& token_ids, bool last_token_o
     return forward_embeddings_impl(embed_tokens(token_ids), nullptr, false, 0, !last_token_only).first;
 }
 
-mfq::engine::DecisionResult MlxQwen35CausalLm::decide(const mfq::engine::DecisionTokens& request) {
+tyloi::engine::DecisionResult MlxQwen35CausalLm::decide(const tyloi::engine::DecisionTokens& request) {
     namespace mx = mlx::core;
     using Clock = std::chrono::steady_clock;
     if (!decision_) throw std::invalid_argument("decision reads are unavailable for this model");
@@ -652,7 +649,7 @@ mfq::engine::DecisionResult MlxQwen35CausalLm::decide(const mfq::engine::Decisio
         }
         total += tokens;
     }
-    mfq::engine::DecisionResult result;
+    tyloi::engine::DecisionResult result;
     for (const auto& read : request.reads) {
         const auto begin = Clock::now();
         const int tokens = static_cast<int>(read.prompt.size());
@@ -684,7 +681,7 @@ mfq::engine::DecisionResult MlxQwen35CausalLm::decide(const mfq::engine::Decisio
         std::vector<double> scaled;
         scaled.reserve(rows.size());
         for (std::size_t i = 0; i < rows.size(); ++i) scaled.push_back(scores[i] / temperature);
-        auto answer = mfq::engine::normalize_decision(read.labels, scaled);
+        auto answer = tyloi::engine::normalize_decision(read.labels, scaled);
         answer.prompt_tokens = tokens;
         answer.prefill_ms = std::chrono::duration<double, std::milli>(Clock::now() - begin).count();
         result.reads.push_back(std::move(answer));
@@ -865,7 +862,7 @@ array MlxQwen35CausalLm::backbone_forward(
         ? embeddings
         : mlx::core::astype(embeddings, activation_dtype_);
     const bool dispatch_decode = use_cache && batch == 1 && tokens == 1 && position > 0 &&
-        !detail::component_profile_active() && MlxKernelPreparation::current() == nullptr;
+        !tyloi::profiling::active() && MlxKernelPreparation::current() == nullptr;
     std::size_t layer_index = 0;
     std::vector<array> captured;
     if (!hidden_capture_layers_.empty()) hidden_capture_.reset();
@@ -926,7 +923,7 @@ array MlxQwen35CausalLm::backbone_forward(
         if (std::binary_search(hidden_capture_layers_.begin(), hidden_capture_layers_.end(), int(layer_index)))
             captured.push_back(hidden);
         if (dispatch_decode && (layer_index < 6 || layer_index % 3 == 0))
-            mlx::core::async_eval({hidden});
+            tyloi::metal::submit({hidden});
         if (decision_state) hidden.eval();
         ++layer_index;
     }
@@ -1111,7 +1108,7 @@ void MlxQwen35CausalLm::prepare_cache_for_prefill(
 }
 
 void MlxQwen35CausalLm::materialize_prefill_state() {
-    detail::measure_evaluation([this]() {
+    tyloi::profiling::measure([this]() {
         visit_layers(
             layers_,
             [](auto& layer) {
@@ -1413,14 +1410,14 @@ std::int32_t MlxQwen35CausalLm::generate_prepared_impl(
     } stable_restore{*this, stable_snapshot};
 
     const bool profile_prefill =
-        detail::component_profile_requested();
-    detail::ComponentProfile component_profile;
+        tyloi::metal::component_profile_requested();
+    tyloi::profiling::Components component_profile;
     const auto profile_started = std::chrono::steady_clock::now();
     auto logits = [&]() {
-        mfq::engine::PrefillActivity prefill_activity;
-        detail::ScopedComponentProfile component_scope(
+        tyloi::engine::PrefillActivity prefill_activity;
+        tyloi::profiling::ProfileScope component_scope(
             profile_prefill ? &component_profile : nullptr);
-        detail::ScopedMlxEvaluationTiming timing(
+        tyloi::profiling::EvaluationScope timing(
             prefill_callback
                 ? &prefill_evaluation_ms
                 : nullptr);
@@ -1569,11 +1566,11 @@ std::int32_t MlxQwen35CausalLm::generate_prepared_impl(
             return std::move(*stable_logits);
         }();
         if (profile_prefill) {
-            detail::profile_eval("qwen35.output", value);
+            tyloi::metal::profile_eval("qwen35.output", value);
         } else if (prefill_callback) {
             // Build the lazy graph before entering eval_with_timing().
             // Only MLX execution/synchronization contributes to prefill.
-            detail::eval_with_timing(value);
+            tyloi::metal::eval_with_timing(value);
         }
         return value;
     }();
@@ -1739,7 +1736,7 @@ std::int32_t MlxQwen35CausalLm::generate_prepared_impl(
             auto anchor = positions
                 ? mtp_->forward(batch.hidden, batch.token_ids, *positions, embedding_, true)
                 : mtp_->forward(batch.hidden, batch.token_ids, embedding_, true);
-            anchor.eval();
+            tyloi::metal::eval(anchor);
             predictor_history_position += batch.token_ids.shape(1);
         };
         std::optional<MlxMtpDraftContext> terminal_context;
@@ -1758,7 +1755,7 @@ std::int32_t MlxQwen35CausalLm::generate_prepared_impl(
                     Shape{1, accepted, static_cast<int>(config_.hidden_size)});
                 array shifted(context.next_token_ids.begin(), Shape{1, accepted}, mlx::core::int32);
                 auto value = mtp_->forward(rows, shifted, embedding_, true);
-                value.eval();
+                tyloi::metal::eval(value);
                 predictor_history_position += accepted;
                 folded_history = accepted;
             }
@@ -1968,7 +1965,7 @@ std::int32_t MlxQwen35CausalLm::generate_prepared_impl(
                 : sampler.sample(logits);
             std::optional<array> next_logits, next_hidden;
             if (!token_constraint && generated + 1 < generation_limit) {
-                mlx::core::async_eval({sampled});
+                tyloi::metal::submit({sampled});
                 DecodeCheckpoint checkpoint;
                 checkpoint.reserve(layers_.size());
                 for (const auto& layer : layers_) {
@@ -1989,9 +1986,9 @@ std::int32_t MlxQwen35CausalLm::generate_prepared_impl(
                 } else {
                     next_logits = mlx_last_token_logits(forward_decode(ids), vocab);
                 }
-                mlx::core::async_eval({*next_logits});
+                tyloi::metal::submit({*next_logits});
             }
-            sampled.eval();
+            tyloi::metal::eval(sampled);
             auto token = sampled.data<std::int32_t>()[0];
             if (token < 0 || token >= vocab) {
                 throw std::runtime_error("Qwen3.5 sampler returned an out-of-range token");
@@ -1999,12 +1996,12 @@ std::int32_t MlxQwen35CausalLm::generate_prepared_impl(
             if (token_constraint && !token_constraint->allows(token)) {
                 auto adjusted = counts.has_value() ? sampler.apply_penalties(logits, *counts) : logits;
                 adjusted = mlx::core::contiguous(mlx::core::astype(adjusted, mlx::core::float32));
-                adjusted.eval();
+                tyloi::metal::eval(adjusted);
                 std::vector<float> masked(adjusted.data<float>(), adjusted.data<float>() + vocab);
                 token_constraint->apply(masked.data(), masked.size());
                 const array constrained_logits(masked.begin(), Shape{1, vocab}, mlx::core::float32);
                 sampled = sampler.sample(constrained_logits);
-                sampled.eval();
+                tyloi::metal::eval(sampled);
                 token = sampled.data<std::int32_t>()[0];
                 if (token < 0 || token >= vocab || !token_constraint->allows(token)) {
                     throw std::runtime_error("Qwen3.5 constrained sampler returned an invalid token");
@@ -2040,4 +2037,4 @@ std::int32_t MlxQwen35CausalLm::generate_prepared_impl(
     return generated;
 }
 
-} // namespace mfq::metal
+} // namespace tyloi::metal

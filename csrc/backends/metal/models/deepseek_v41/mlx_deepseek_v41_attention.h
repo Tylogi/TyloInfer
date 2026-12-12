@@ -1,5 +1,6 @@
 #pragma once
 
+#include "mlx_projection_batch.h"
 #include "deepseek_v41_model.h"
 #include "mlx_tensor.h"
 #include "mlx_resource_telemetry.h"
@@ -13,7 +14,7 @@
 
 #include <mlx/mlx.h>
 
-namespace mfq::metal {
+namespace tyloi::metal {
 
 struct MlxDeepseekV41AttentionSpeculation;
 
@@ -133,4 +134,4 @@ private:
     std::pair<mlx::core::array, mlx::core::array> rope_;
 };
 
-} // namespace mfq::metal
+} // namespace tyloi::metal

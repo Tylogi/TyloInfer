@@ -35,7 +35,8 @@ void require_close(
     float actual,
     float expected,
     float tolerance = 3e-5f) {
-    if (std::fabs(actual - expected) > tolerance) {
+    if (!std::isfinite(actual) || !std::isfinite(expected) ||
+        std::fabs(actual - expected) > tolerance) {
         throw std::runtime_error(
             "MoE value mismatch: actual=" +
             std::to_string(actual) +
@@ -89,49 +90,49 @@ void test_runtime_row_kernel_reuse() {
     constexpr int width = 64;
     for (const int tokens : {7, 25, 30, 31, 45, 53, 54, 63, 64, 65, 97, 129}) {
         const auto logits = mlx::core::zeros(Shape{tokens, experts});
-        const auto selected = mfq::metal::moe_topk(logits, routes);
+        const auto selected = tyloi::metal::moe_topk(logits, routes);
         check("topk ids", selected.ids);
-        const auto weights = mfq::metal::moe_sqrtsoftplus_weights(
+        const auto weights = tyloi::metal::moe_sqrtsoftplus_weights(
             logits, selected.ids);
         check("sqrt-softplus", weights);
         const auto available = mlx::core::ones(Shape{experts}, mlx::core::bool_);
-        check("repair ids", mfq::metal::moe_repair_hash_ids(
+        check("repair ids", tyloi::metal::moe_repair_hash_ids(
             selected.ids, selected.ids, available));
         const auto pairs = mlx::core::full(Shape{tokens, routes, width}, 0.25f);
         const auto shared = mlx::core::full(Shape{tokens, width}, 0.5f);
         const auto gates = mlx::core::zeros(Shape{tokens});
         const std::string gate_binding = tokens <= 16 ? " inline gates" : "";
-        const auto reduced = mfq::metal::moe_weighted_reduce(pairs, weights);
+        const auto reduced = tyloi::metal::moe_weighted_reduce(pairs, weights);
         check("reduce", reduced);
-        check("shared gate" + gate_binding, mfq::metal::moe_add_shared_gate(
+        check("shared gate" + gate_binding, tyloi::metal::moe_add_shared_gate(
             reduced, shared, gates));
-        const auto fused = mfq::metal::moe_weighted_reduce_shared_gate(
+        const auto fused = tyloi::metal::moe_weighted_reduce_shared_gate(
             pairs, weights, shared, gates);
         check("reduce shared gate" + gate_binding, fused);
         for (const float value : floats(fused)) {
             require_close(value, 0.5f);
         }
         const auto order = mlx::core::arange(tokens * routes, mlx::core::int32);
-        const auto inverse = mfq::metal::moe_inverse_permutation(order);
+        const auto inverse = tyloi::metal::moe_inverse_permutation(order);
         check("inverse permutation", inverse);
         const auto sorted_pairs = mlx::core::reshape(
             pairs, Shape{tokens * routes, width});
-        auto restored = mfq::metal::moe_restore_routed_rows(sorted_pairs,order,selected.ids);
+        auto restored = tyloi::metal::moe_restore_routed_rows(sorted_pairs,order,selected.ids);
         check("restore routed rows", restored.inputs().front());
-        check("sorted reduce", mfq::metal::moe_weighted_reduce_sorted(
+        check("sorted reduce", tyloi::metal::moe_weighted_reduce_sorted(
             sorted_pairs, inverse, weights));
         check("sorted reduce shared gate" + gate_binding,
-            mfq::metal::moe_weighted_reduce_shared_gate_sorted(
+            tyloi::metal::moe_weighted_reduce_shared_gate_sorted(
                 sorted_pairs, inverse, weights, shared, gates));
         const auto gate_up = mlx::core::zeros(Shape{tokens, 2, 2 * width});
-        const auto split = mfq::metal::moe_swiglu_split(gate_up);
+        const auto split = tyloi::metal::moe_swiglu_split(gate_up);
         check("split swiglu", split);
         require(split.shape() == Shape{tokens, 2, width},
             "runtime GLU must preserve leading dimensions");
-        check("split geglu", mfq::metal::moe_geglu_split(gate_up));
+        check("split geglu", tyloi::metal::moe_geglu_split(gate_up));
         const auto gate = mlx::core::zeros(Shape{tokens, 2, width});
-        check("paired swiglu", mfq::metal::moe_swiglu_pair(gate, gate));
-        check("expert scale", mfq::metal::moe_apply_expert_scale(
+        check("paired swiglu", tyloi::metal::moe_swiglu_pair(gate, gate));
+        check("expert scale", tyloi::metal::moe_apply_expert_scale(
             weights, selected.ids, mlx::core::ones(Shape{experts})));
     }
 }
@@ -171,7 +172,7 @@ void test_router_modes() {
         0.5f, -1.0f, 2.0f, 0.25f, 1.5f, -0.4f, 0.9f, 0.1f,
         -0.2f, 0.7f, 0.3f, 1.2f, -1.5f, 2.1f, 0.0f, 0.8f,
     };
-    auto result = mfq::metal::moe_topk(
+    auto result = tyloi::metal::moe_topk(
         array(logits.begin(), Shape{rows, experts}),
         top_k);
     const auto ids = integers(result.ids);
@@ -213,7 +214,7 @@ void test_router_modes() {
     const std::vector<std::uint8_t> available{
         1, 1, 0, 1, 1, 1, 1, 1,
     };
-    auto sigmoid = mfq::metal::moe_topk(
+    auto sigmoid = tyloi::metal::moe_topk(
         array(logits.begin(), Shape{rows, experts}),
         top_k,
         true,
@@ -260,7 +261,7 @@ void test_router_modes() {
         }
     }
 
-    auto delayed = mfq::metal::moe_topk(
+    auto delayed = tyloi::metal::moe_topk(
         array(logits.begin(), Shape{rows, experts}),
         top_k,
         false,
@@ -317,10 +318,10 @@ void test_dense_router_logits() {
         auto weight = mlx::core::contiguous(mlx::core::astype(
             array(weight_values.begin(), Shape{experts, width}), dtype));
         require(
-            mfq::metal::moe_dense_router_logits_supported(input, weight),
+            tyloi::metal::moe_dense_router_logits_supported(input, weight),
             "valid dense router GEMV shape was rejected");
         const auto actual = floats(
-            mfq::metal::moe_dense_router_logits(input, weight));
+            tyloi::metal::moe_dense_router_logits(input, weight));
         const auto expected = floats(mlx::core::matmul(
             input, mlx::core::transpose(weight)));
         require(actual.size() == expected.size(),
@@ -340,7 +341,7 @@ void test_dense_router_logits() {
         array(weight_values.begin(), Shape{experts, width}),
         mlx::core::float16);
     require(
-        !mfq::metal::moe_dense_router_logits_supported(two_rows, weight),
+        !tyloi::metal::moe_dense_router_logits_supported(two_rows, weight),
         "multi-row input unexpectedly accepted dense router GEMV");
 }
 
@@ -352,7 +353,7 @@ void test_single_row_softmax_topk() {
         logits[expert] = static_cast<float>(
             (expert * 97) % 509 - 254) / 64.0f;
     }
-    auto result = mfq::metal::moe_topk(
+    auto result = tyloi::metal::moe_topk(
         mlx::core::astype(
             array(logits.begin(), Shape{1, experts}),
             mlx::core::float16),
@@ -378,7 +379,7 @@ void test_single_row_softmax_topk() {
     }
 
     const std::vector<float> ties(experts, 0.0f);
-    auto tied = mfq::metal::moe_topk(
+    auto tied = tyloi::metal::moe_topk(
         mlx::core::astype(
             array(ties.begin(), Shape{1, experts}),
             mlx::core::bfloat16),
@@ -411,7 +412,7 @@ void test_small_m_softmax_topk() {
                 }
                 auto source = mlx::core::astype(
                     array(logits.begin(), Shape{rows, experts}), dtype);
-                auto result = mfq::metal::moe_topk(
+                auto result = tyloi::metal::moe_topk(
                     source, top_k, false, false, true);
                 const auto ids = integers(result.ids);
                 const auto weights = floats(result.weights);
@@ -442,7 +443,7 @@ void test_small_m_softmax_topk() {
                     for (const int expert : expected) {
                         denominator += std::exp(values[expert] - values[expected.front()]);
                     }
-                    auto single = mfq::metal::moe_topk(
+                    auto single = tyloi::metal::moe_topk(
                         mlx::core::slice(source, Shape{row, 0}, Shape{row + 1, experts}),
                         top_k, false, false, true);
                     const auto single_ids = integers(single.ids);
@@ -467,13 +468,13 @@ void test_small_m_route_group_boundaries() {
     for (int rows : {2, 6, 7, 16}) for (int top_k : {1, 15, 16}) {
         auto logits = mlx::core::reshape(mlx::core::sin(mlx::core::arange(rows * experts,
             mlx::core::float32) * array(.7919f)), Shape{rows, experts});
-        const auto grouped = mfq::metal::moe_topk(logits, top_k, false, false, true);
-        const auto plain = mfq::metal::moe_topk(logits, top_k, false, false, true,
+        const auto grouped = tyloi::metal::moe_topk(logits, top_k, false, false, true);
+        const auto plain = tyloi::metal::moe_topk(logits, top_k, false, false, true,
             false, std::nullopt, std::nullopt, 1e-20f, 1.f, false);
         const auto ids = integers(grouped.ids);
         require(ids == integers(plain.ids) && floats(grouped.weights) == floats(plain.weights),
             "route grouping changes TopK IDs or weights");
-        const auto expected = mfq::metal::moe_route_groups_host(ids, rows, top_k);
+        const auto expected = tyloi::metal::moe_route_groups_host(ids, rows, top_k);
         require(grouped.groups && expected && integers(*grouped.groups) == integers(*expected),
             "route groups differ from the host oracle at the TopK boundary");
     }
@@ -491,7 +492,7 @@ void test_softmax_topk_normalization_parameters() {
         auto source = mlx::core::broadcast_to(
             array(logits.begin(), Shape{1, experts}), Shape{rows, experts});
         for (const int top_k : {1, 16}) {
-            auto result = mfq::metal::moe_topk(
+            auto result = tyloi::metal::moe_topk(
                 source, top_k, false, false, true, false,
                 std::nullopt, std::nullopt, 2.0f, 1.5f);
             const auto ids = integers(result.ids);
@@ -544,7 +545,7 @@ void test_prefill_softmax_topk_shared_reuse() {
                 }
             }
             for (int repeat = 0; repeat < 6; ++repeat) {
-                auto result = mfq::metal::moe_topk(
+                auto result = tyloi::metal::moe_topk(
                     source, top_k, false, false, true);
                 const auto ids = integers(result.ids);
                 const auto weights = floats(result.weights);
@@ -601,12 +602,12 @@ void test_fused_dense_router_topk() {
         array(available.begin(), Shape{experts}),
         mlx::core::bool_);
     require(
-        mfq::metal::moe_dense_router_topk_supported(
+        tyloi::metal::moe_dense_router_topk_supported(
             input,
             weight),
         "valid fused dense router shape was rejected");
     require(
-        !mfq::metal::moe_dense_router_topk_supported(
+        !tyloi::metal::moe_dense_router_topk_supported(
             mlx::core::astype(input, mlx::core::float32),
             weight),
         "float32 input unexpectedly accepted fused dense router");
@@ -615,7 +616,7 @@ void test_fused_dense_router_topk() {
         mlx::core::astype(input, mlx::core::float32),
         mlx::core::transpose(
             mlx::core::astype(weight, mlx::core::float32)));
-    auto reference = mfq::metal::moe_topk(
+    auto reference = tyloi::metal::moe_topk(
         logits,
         routes,
         false,
@@ -626,7 +627,7 @@ void test_fused_dense_router_topk() {
         available_array,
         1e-20f,
         1.5f);
-    auto fused = mfq::metal::moe_dense_router_topk(
+    auto fused = tyloi::metal::moe_dense_router_topk(
         input,
         weight,
         bias_array,
@@ -656,7 +657,7 @@ void test_fused_dense_router_topk() {
             array(weight_values.begin(), Shape{experts, width}),
             mlx::core::bfloat16));
     require(
-        mfq::metal::moe_dense_router_topk_supported(
+        tyloi::metal::moe_dense_router_topk_supported(
             bfloat_input,
             bfloat_weight),
         "valid BF16 fused dense router shape was rejected");
@@ -668,7 +669,7 @@ void test_fused_dense_router_topk() {
             mlx::core::astype(
                 bfloat_weight,
                 mlx::core::float32)));
-    auto bfloat_reference = mfq::metal::moe_topk(
+    auto bfloat_reference = tyloi::metal::moe_topk(
         bfloat_logits,
         routes,
         false,
@@ -679,7 +680,7 @@ void test_fused_dense_router_topk() {
         available_array,
         1e-20f,
         1.5f);
-    auto bfloat_fused = mfq::metal::moe_dense_router_topk(
+    auto bfloat_fused = tyloi::metal::moe_dense_router_topk(
         bfloat_input,
         bfloat_weight,
         bias_array,
@@ -731,7 +732,7 @@ void test_fused_dense_router_topk() {
                     Shape{experts, width}),
                 dtype));
         require(
-            mfq::metal::moe_dense_router_topk_supported(
+            tyloi::metal::moe_dense_router_topk_supported(
                 verifier_input,
                 verifier_weight),
             "M=6 fused dense router shape was rejected");
@@ -741,7 +742,7 @@ void test_fused_dense_router_topk() {
                 mlx::core::astype(
                     verifier_weight,
                     mlx::core::float32)));
-        auto verifier_reference = mfq::metal::moe_topk(
+        auto verifier_reference = tyloi::metal::moe_topk(
             verifier_logits,
             routes,
             false,
@@ -752,7 +753,7 @@ void test_fused_dense_router_topk() {
             available_array,
             1e-20f,
             1.5f);
-        auto verifier_fused = mfq::metal::moe_dense_router_topk(
+        auto verifier_fused = tyloi::metal::moe_dense_router_topk(
             verifier_input,
             verifier_weight,
             bias_array,
@@ -818,7 +819,7 @@ void test_fused_dense_router_topk() {
         array(v41_available.begin(), Shape{v41_experts}),
         mlx::core::bool_);
     require(
-        mfq::metal::moe_dense_router_topk_supported(
+        tyloi::metal::moe_dense_router_topk_supported(
             v41_input,
             v41_weight),
         "valid 384-expert fused dense router shape was rejected");
@@ -826,7 +827,7 @@ void test_fused_dense_router_topk() {
         mlx::core::astype(v41_input, mlx::core::float32),
         mlx::core::transpose(
             mlx::core::astype(v41_weight, mlx::core::float32)));
-    auto v41_reference = mfq::metal::moe_topk(
+    auto v41_reference = tyloi::metal::moe_topk(
         v41_logits,
         routes,
         false,
@@ -837,7 +838,7 @@ void test_fused_dense_router_topk() {
         v41_available_array,
         1e-20f,
         1.5f);
-    auto v41_fused = mfq::metal::moe_dense_router_topk(
+    auto v41_fused = tyloi::metal::moe_dense_router_topk(
         v41_input,
         v41_weight,
         v41_bias_array,
@@ -866,7 +867,7 @@ void test_fused_dense_router_topk() {
     const std::vector<std::int32_t> v41_expert_map(v41_experts, 0);
     bool rejected_wide_packed_ids = false;
     try {
-        (void)mfq::metal::moe_dense_router_topk_packed(
+        (void)tyloi::metal::moe_dense_router_topk_packed(
             v41_input,
             v41_weight,
             array(
@@ -908,7 +909,7 @@ void test_fused_dense_router_topk() {
                 mlx::core::astype(v41_input, mlx::core::float32),
                 mlx::core::transpose(
                     mlx::core::astype(v41_weight, mlx::core::float32)));
-            return mfq::metal::moe_topk(
+            return tyloi::metal::moe_topk(
                 values,
                 routes,
                 false,
@@ -921,7 +922,7 @@ void test_fused_dense_router_topk() {
                 1.5f);
         });
         benchmark("fused", [&]() {
-            return mfq::metal::moe_dense_router_topk(
+            return tyloi::metal::moe_dense_router_topk(
                 v41_input,
                 v41_weight,
                 v41_bias_array,
@@ -945,7 +946,7 @@ void test_sqrtsoftplus_weights() {
         0, 3, 6,
     };
     const auto actual = floats(
-        mfq::metal::moe_sqrtsoftplus_weights(
+        tyloi::metal::moe_sqrtsoftplus_weights(
             mlx::core::astype(
                 array(logits.begin(), Shape{rows, experts}),
                 mlx::core::float16),
@@ -974,7 +975,7 @@ void test_sqrtsoftplus_weights() {
     }
 
     const auto unnormalized = floats(
-        mfq::metal::moe_selected_sqrtsoftplus_weights(
+        tyloi::metal::moe_selected_sqrtsoftplus_weights(
             array(logits.begin(), Shape{rows, experts}),
             array(ids.begin(), Shape{rows, routes}),
             false,
@@ -1056,13 +1057,13 @@ void test_fused_dense_hash_router() {
                 token_values.begin(),
                 Shape{rows});
             require(
-                mfq::metal::moe_dense_hash_router_supported(
+                tyloi::metal::moe_dense_hash_router_supported(
                     input,
                     weight,
                     token_ids,
                     table),
                 "valid fused dense hash router shape was rejected");
-            auto fused = mfq::metal::moe_dense_hash_router(
+            auto fused = tyloi::metal::moe_dense_hash_router(
                 input,
                 weight,
                 token_ids,
@@ -1077,7 +1078,7 @@ void test_fused_dense_hash_router() {
                 mlx::core::transpose(
                     mlx::core::astype(weight, mlx::core::float32)));
             const auto reference_weights = floats(
-                mfq::metal::moe_selected_sqrtsoftplus_weights(
+                tyloi::metal::moe_selected_sqrtsoftplus_weights(
                     logits,
                     array(
                         selected_values.begin(),
@@ -1113,7 +1114,7 @@ void test_fused_dense_hash_router() {
         mlx::core::astype(
             array(weight_values.begin(), Shape{experts, width}),
             mlx::core::float16));
-    auto packed = mfq::metal::moe_dense_hash_router_packed(
+    auto packed = tyloi::metal::moe_dense_hash_router_packed(
         input,
         weight,
         array(token_values.begin(), Shape{1}),
@@ -1157,7 +1158,7 @@ void test_hash_id_repair() {
         available_bytes[index] =
             static_cast<std::uint8_t>(available_host[index]);
     }
-    auto repaired = mfq::metal::moe_repair_hash_ids(
+    auto repaired = tyloi::metal::moe_repair_hash_ids(
         array(static_ids.begin(), Shape{2, 3}),
         array(candidates.begin(), Shape{2, 6}),
         mlx::core::astype(
@@ -1203,7 +1204,7 @@ void test_reduce_and_shared_gate() {
         route_weights.begin(),
         Shape{tokens, routes});
     auto reduced =
-        mfq::metal::moe_weighted_reduce(
+        tyloi::metal::moe_weighted_reduce(
             pair_array,
             weight_array);
     require(
@@ -1244,12 +1245,12 @@ void test_reduce_and_shared_gate() {
         mlx::core::float16);
     const array gate_array(gates.begin(), Shape{tokens, 1});
     const auto separate = floats(
-        mfq::metal::moe_add_shared_gate(
+        tyloi::metal::moe_add_shared_gate(
             reduced,
             shared_array,
             gate_array));
     const auto fused = floats(
-        mfq::metal::moe_weighted_reduce_shared_gate(
+        tyloi::metal::moe_weighted_reduce_shared_gate(
             pair_array,
             weight_array,
             shared_array,
@@ -1270,32 +1271,32 @@ void test_reduce_and_shared_gate() {
             sorted_pairs.begin() + static_cast<std::ptrdiff_t>(sorted * width));
     }
     const auto gpu_inverse_order = integers(
-        mfq::metal::moe_inverse_permutation(
+        tyloi::metal::moe_inverse_permutation(
             array(route_order.begin(), Shape{tokens * routes})));
     require(
         gpu_inverse_order == inverse_order,
         "MoE inverse permutation mismatch");
     const auto sorted_reduced = floats(
-        mfq::metal::moe_weighted_reduce_sorted(
+        tyloi::metal::moe_weighted_reduce_sorted(
             mlx::core::astype(
                 array(
                     sorted_pairs.begin(),
                     Shape{tokens * routes, width}),
                 mlx::core::float16),
-            mfq::metal::moe_inverse_permutation(
+            tyloi::metal::moe_inverse_permutation(
                 array(route_order.begin(), Shape{tokens * routes})),
             weight_array));
     for (std::size_t index = 0; index < reduced_values.size(); ++index) {
         require_close(sorted_reduced[index], reduced_values[index], 1e-6f);
     }
     const auto sorted_fused = floats(
-        mfq::metal::moe_weighted_reduce_shared_gate_sorted(
+        tyloi::metal::moe_weighted_reduce_shared_gate_sorted(
             mlx::core::astype(
                 array(
                     sorted_pairs.begin(),
                     Shape{tokens * routes, width}),
                 mlx::core::float16),
-            mfq::metal::moe_inverse_permutation(
+            tyloi::metal::moe_inverse_permutation(
                 array(route_order.begin(), Shape{tokens * routes})),
             weight_array,
             shared_array,
@@ -1315,13 +1316,13 @@ void test_glu_and_expert_scale() {
     auto input = mlx::core::astype(
         array(values.begin(), Shape{2, 6}),
         mlx::core::float16);
-    auto swiglu = mfq::metal::moe_swiglu_split(input);
-    auto paired_swiglu = mfq::metal::moe_swiglu_pair(
+    auto swiglu = tyloi::metal::moe_swiglu_split(input);
+    auto paired_swiglu = tyloi::metal::moe_swiglu_pair(
         mlx::core::slice(input, {0, 0}, {2, 3}),
         mlx::core::slice(input, {0, 3}, {2, 6}));
     constexpr float swiglu_limit = 0.6f;
     auto limited_swiglu =
-        mfq::metal::moe_limited_swiglu_split(
+        tyloi::metal::moe_limited_swiglu_split(
             input,
             swiglu_limit);
     const std::vector<float> gate_values{
@@ -1332,7 +1333,7 @@ void test_glu_and_expert_scale() {
         0.25f, -0.75f, 1.5f,
         1.0f, 0.4f, -0.5f,
     };
-    auto paired_limited_swiglu = mfq::metal::moe_limited_swiglu_pair(
+    auto paired_limited_swiglu = tyloi::metal::moe_limited_swiglu_pair(
         mlx::core::astype(
             array(gate_values.begin(), Shape{2, 3}),
             mlx::core::float16),
@@ -1340,7 +1341,7 @@ void test_glu_and_expert_scale() {
             array(up_values.begin(), Shape{2, 3}),
             mlx::core::float16),
         swiglu_limit);
-    auto geglu = mfq::metal::moe_geglu_split(input);
+    auto geglu = tyloi::metal::moe_geglu_split(input);
     require(
         swiglu.shape() == Shape{2, 3} &&
             limited_swiglu.shape() == Shape{2, 3} &&
@@ -1423,7 +1424,7 @@ void test_glu_and_expert_scale() {
         0.5f, 1.0f, 1.5f, 2.0f,
     };
     const auto scaled = floats(
-        mfq::metal::moe_apply_expert_scale(
+        tyloi::metal::moe_apply_expert_scale(
             array(weights.begin(), Shape{2, 3}),
             array(ids.begin(), Shape{2, 3}),
             array(scales.begin(), Shape{4})));
@@ -1444,7 +1445,7 @@ void test_restore_routed_rows() {
         auto order = array(order_values.begin(),Shape{rows});
         auto ids = array(ids_values.begin(),Shape{rows});
         auto expected = where(expand_dims(ids>=array(0,int32),-1),take(values,argsort(order),0),zeros({rows,width},dtype));
-        auto actual = mfq::metal::moe_restore_routed_rows(values,order,ids);
+        auto actual = tyloi::metal::moe_restore_routed_rows(values,order,ids);
         auto expected_bytes = view(contiguous(expected),uint8),actual_bytes=view(contiguous(actual),uint8);
         eval(expected_bytes,actual_bytes);
         require(expected.shape()==actual.shape()&&expected.dtype()==actual.dtype(),"restored route shape/dtype mismatch");
@@ -1458,16 +1459,16 @@ void test_activation_precision() {
     for (const auto dtype : {float16, bfloat16, float32}) {
         const auto gate = astype(reshape(sin(arange(2 * 3 * 17, float32) * .13f), {2, 3, 17}), dtype);
         const auto up = astype(cos(astype(gate, float32)), dtype);
-        const auto actual = mfq::metal::moe_swiglu_pair(gate, up);
+        const auto actual = tyloi::metal::moe_swiglu_pair(gate, up);
         require(actual.dtype() == dtype, "SwiGLU changed the activation precision");
         const auto g = astype(gate, float32);
         const auto expected = astype(g * sigmoid(g) * astype(up, float32), dtype);
         require(max(abs(astype(actual, float32) - astype(expected, float32))).item<float>() < .004f,
             "SwiGLU activation precision mismatch");
         const auto weights = full({2, 3}, 1.f / 3.f, float32);
-        const auto reduced = mfq::metal::moe_weighted_reduce(actual, weights);
+        const auto reduced = tyloi::metal::moe_weighted_reduce(actual, weights);
         const auto shared = astype(reshape(sin(arange(2 * 17, float32)), {2, 17}), dtype);
-        const auto combined = mfq::metal::moe_weighted_reduce_shared_gate(actual, weights,
+        const auto combined = tyloi::metal::moe_weighted_reduce_shared_gate(actual, weights,
             shared, zeros({2, 1}, dtype));
         require(reduced.dtype() == dtype && combined.dtype() == dtype,
             "MoE combination changed the activation precision");
@@ -1475,7 +1476,7 @@ void test_activation_precision() {
             + astype(shared, float32) * .5f, dtype);
         require(max(abs(astype(combined, float32) - astype(reference, float32))).item<float>() < .008f,
             "MoE combination precision mismatch");
-        const auto routes = mfq::metal::moe_topk(reshape(gate, {2, 51}), 3);
+        const auto routes = tyloi::metal::moe_topk(reshape(gate, {2, 51}), 3);
         require(routes.ids.shape() == Shape{2, 3}, "native-precision router shape mismatch");
         eval(routes.ids, routes.weights);
     }
@@ -1487,22 +1488,22 @@ void test_shared_gate_native_precision() {
         const auto pairs = astype(reshape(sin(arange(tokens * 3 * 17, float32) * .13f), {tokens, 3, 17}), dtype);
         const auto weights = full({tokens, 3}, 1.f / 3.f, float32);
         const auto shared = astype(reshape(cos(arange(tokens * 17, float32)), {tokens, 17}), dtype);
-        const auto reduced = mfq::metal::moe_weighted_reduce(pairs, weights);
+        const auto reduced = tyloi::metal::moe_weighted_reduce(pairs, weights);
         const auto order = arange(tokens * 3 - 1, -1, -1, int32);
-        const auto inverse = mfq::metal::moe_inverse_permutation(order);
+        const auto inverse = tyloi::metal::moe_inverse_permutation(order);
         const auto sorted = take(reshape(pairs, {tokens * 3, 17}), order, 0);
         for (auto gate_dtype : {float16, bfloat16, float32}) {
             const auto gates = slice(astype(reshape(sin(arange(tokens * 2, float32) + .17f) * 30.f,
                 {tokens, 2}), gate_dtype), {0, 0}, {tokens, 1});
             const auto converted = astype(gates, float32);
             const std::vector<array> actual{
-                mfq::metal::moe_add_shared_gate(reduced, shared, gates),
-                mfq::metal::moe_weighted_reduce_shared_gate(pairs, weights, shared, gates),
-                mfq::metal::moe_weighted_reduce_shared_gate_sorted(sorted, inverse, weights, shared, gates)};
+                tyloi::metal::moe_add_shared_gate(reduced, shared, gates),
+                tyloi::metal::moe_weighted_reduce_shared_gate(pairs, weights, shared, gates),
+                tyloi::metal::moe_weighted_reduce_shared_gate_sorted(sorted, inverse, weights, shared, gates)};
             const std::vector<array> expected{
-                mfq::metal::moe_add_shared_gate(reduced, shared, converted),
-                mfq::metal::moe_weighted_reduce_shared_gate(pairs, weights, shared, converted),
-                mfq::metal::moe_weighted_reduce_shared_gate_sorted(sorted, inverse, weights, shared, converted)};
+                tyloi::metal::moe_add_shared_gate(reduced, shared, converted),
+                tyloi::metal::moe_weighted_reduce_shared_gate(pairs, weights, shared, converted),
+                tyloi::metal::moe_weighted_reduce_shared_gate_sorted(sorted, inverse, weights, shared, converted)};
             for (int i = 0; i < 3; ++i)
                 require(array_equal(actual[i], expected[i]).item<bool>(), "native shared gate changed output bits");
         }

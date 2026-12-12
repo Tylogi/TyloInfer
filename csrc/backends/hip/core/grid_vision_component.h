@@ -9,9 +9,9 @@
 
 #include "core/causal_model.h"
 #include "grid_vision.h"
-#include "tyloinfer/runtime.h"
+#include "engine/requests/media.h"
 #include "mfq_hip_attention_ops.h"
-#include "mfq_paged_prefix_cache.h"
+#include "backends/cpu/storage/prefix_blocks.h"
 
 #include <algorithm>
 #include <cmath>

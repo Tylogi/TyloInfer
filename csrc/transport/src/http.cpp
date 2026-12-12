@@ -1,5 +1,7 @@
-#include "common.h"
-#include "decision_protocol.h"
+#include "protocol.h"
+#include "decision.h"
+#include "transport.h"
+#include "components/error.h"
 
 #include "httplib.h"
 
@@ -17,7 +19,7 @@
 
 namespace {
 
-using namespace mfq::transport_detail;
+using namespace tyloi::protocol;
 
 static json error_body(const std::string & message, const std::string & type, const std::string & param = {}) {
     return {
@@ -49,10 +51,9 @@ static bool authorized(const httplib::Request & req, httplib::Response & res, co
     return false;
 }
 
-template <class Json = json>
-static Json parse_body(const httplib::Request & req) {
+static json parse_body(const httplib::Request & req) {
     try {
-        return Json::parse(req.body);
+        return json::parse(req.body);
     } catch (const json::parse_error & error) {
         throw ApiError(400, "invalid_request_error", std::string("invalid JSON: ") + error.what());
     }
@@ -62,12 +63,12 @@ static void handle_api_error(httplib::Response & res, const ApiError & error) {
     set_json(res, error_body(error.what(), error.type, error.param), error.status);
 }
 
-static ApiError api_error(const mfq::engine::InferenceInputError & error) {
+static ApiError api_error(const tyloi::engine::InferenceInputError & error) {
     const char * type = "invalid_request_error";
-    if (error.code == mfq::engine::InferenceInputErrorCode::Unsupported) {
+    if (error.code == tyloi::engine::InferenceInputErrorCode::Unsupported) {
         type = "unsupported_parameter";
     } else if (error.code ==
-            mfq::engine::InferenceInputErrorCode::ContextLength) {
+            tyloi::engine::InferenceInputErrorCode::ContextLength) {
         type = "context_length_exceeded";
     }
     return ApiError(400, type, error.what(), error.field);
@@ -75,14 +76,14 @@ static ApiError api_error(const mfq::engine::InferenceInputError & error) {
 
 int run_mfq_http_transport(
         const MfqHttpRuntimeTransportConfig & config,
-        const MfqScheduler & scheduler) {
-    const bool duplex = scheduler.info().duplex;
+        const tyloi::engine::Engine & engine) {
+    const bool duplex = engine.info().duplex;
     if (config.port < 1 || config.port > 65535) {
         throw std::runtime_error("runtime transport port must be in [1, 65535]");
     }
 
     const MfqSamplingParams sampling_defaults =
-        default_sampling_params(config);
+        default_sampling_params(config.runtime_profile);
     const json duplex_sampling_defaults =
         duplex_profile_json(config.runtime_profile.duplex);
     const json tts_sampling_defaults =
@@ -91,7 +92,7 @@ int run_mfq_http_transport(
         "cuda";
     const json chat_template_capabilities =
         chat_template_capabilities_json(
-            scheduler.chat_template_capabilities());
+            engine.chat_template_capabilities());
     const auto model_capability_profile = config.model_capabilities
         ? *config.model_capabilities
         : architecture_capability_profile(config.model_type);
@@ -101,10 +102,10 @@ int run_mfq_http_transport(
         model_capability_profile.image_input ||
         model_capability_profile.video_input;
     const bool vision_available =
-        scheduler.supports_multimodal_generation() &&
+        engine.supports_multimodal_generation() &&
         model_capability_profile.image_input;
     const bool video_available =
-        scheduler.supports_multimodal_generation() &&
+        engine.supports_multimodal_generation() &&
         model_capability_profile.video_input;
 
     httplib::Server server;
@@ -136,7 +137,7 @@ int run_mfq_http_transport(
             duplex_socket = nullptr;
             duplex_backend_started = false;
         }
-        if (stop_backend) (void)scheduler.control(mfq::engine::StopDuplex{});
+        if (stop_backend) (void)engine.control(tyloi::engine::StopDuplex{});
         if (close_socket && socket != nullptr && socket->is_open()) {
             socket->close(
                 httplib::ws::CloseStatus::Normal, "session closed");
@@ -144,7 +145,7 @@ int run_mfq_http_transport(
         return true;
     };
     server.set_payload_max_length(
-        (scheduler.supports_multimodal_generation() ? 512ULL : 16ULL) *
+        (engine.supports_multimodal_generation() ? 512ULL : 16ULL) *
         1024ULL * 1024ULL);
     server.set_read_timeout(300, 0);
     server.set_write_timeout(300, 0);
@@ -249,7 +250,7 @@ int run_mfq_http_transport(
                             "system_prompt",
                             config.runtime_profile.duplex.system_prompt.value_or(
                                 "Streaming Omni Conversation."));
-                        scheduler.prepare_duplex_session(
+                        engine.prepare_duplex_session(
                             system_prompt, parameters);
                         if (payload.contains("reference_audio_features")) {
                             if (!payload["reference_audio_features"].is_string()) {
@@ -314,7 +315,7 @@ int run_mfq_http_transport(
                         }
 
                         try {
-                            (void)scheduler.control(parameters);
+                            (void)engine.control(parameters);
                             std::lock_guard<std::mutex> lock(duplex_gate);
                             if (duplex_session_id == owned_session) {
                                 duplex_backend_started = true;
@@ -385,7 +386,7 @@ int run_mfq_http_transport(
                                 400, "invalid_request_error",
                                 "input.text must be a non-empty string", "text");
                         }
-                        scheduler.prepare_duplex_step(
+                        engine.prepare_duplex_step(
                             input["text"].get<std::string>(), step);
                     }
                     step.max_new_speak_tokens = static_cast<int32_t>(
@@ -415,7 +416,7 @@ int run_mfq_http_transport(
                             "force_listen and force_speak are mutually exclusive");
                     }
 
-                    const auto result = std::get<MfqDuplexStepResult>(scheduler.control(step));
+                    const auto result = std::get<MfqDuplexStepResult>(engine.control(step));
                     const std::string response_id = request_id("resp-");
                     json metrics = {
                         {"backend", duplex_backend_name},
@@ -426,7 +427,7 @@ int run_mfq_http_transport(
                         {"audio_chunk_index", result.audio_chunk_index},
                     };
 
-                    const std::string text_delta = scheduler.decode_tokens(
+                    const std::string text_delta = engine.decode_tokens(
                         result.generated_tokens, session_controls);
                     if (!text_delta.empty()) {
                         send_event({
@@ -469,7 +470,7 @@ int run_mfq_http_transport(
                         {"metrics", metrics},
                     });
                 }
-            } catch (const mfq::engine::InferenceInputError & error) {
+            } catch (const tyloi::engine::InferenceInputError & error) {
                 send_event({
                     {"type", "session.closed"},
                     {"session_id", owned_session},
@@ -522,7 +523,7 @@ int run_mfq_http_transport(
             {"name", "MFQ C++ HTTP runtime transport"},
             {"model", config.model_name},
             {"endpoints", {
-                "/runtime/generate", "/runtime/score", "/runtime/decide", "/runtime/models",
+                "/runtime/generate", "/runtime/score", "/runtime/models",
                 "/runtime/health", "/runtime/status", "/runtime/reload",
                 "/runtime/realtime", "/runtime/cache/clear",
                 "/runtime/cache/trim", "/runtime/cache/budget", "/runtime/cache/refresh", "/runtime/memory/budget", "/runtime/sessions/fork",
@@ -534,10 +535,10 @@ int run_mfq_http_transport(
 
     const auto add_runtime_metrics = [&](json & value) {
 
-        const auto snapshot = scheduler.snapshot();
-        const auto& metrics = snapshot.runtime;
+        const auto snapshot = engine.snapshot();
+        const auto& metrics = snapshot.engine;
         value["runtime_metrics_age_ms"] = std::chrono::duration<double, std::milli>(
-            mfq::engine::Clock::now() - snapshot.captured).count();
+            tyloi::engine::Clock::now() - snapshot.captured).count();
 
         for (const auto& item : metrics) {
             value[item.first] = item.second;
@@ -545,24 +546,24 @@ int run_mfq_http_transport(
     };
     const auto add_session_metrics = [&](json & value) {
 
-        for (const auto & item : scheduler.snapshot().session) {
+        for (const auto & item : engine.snapshot().session) {
             value[item.first] = item.second;
         }
     };
 
     server.Get("/runtime/health", [&](const httplib::Request &, httplib::Response & res) {
         json health = {
-            {"status", reloading.load() ? "loading" : (scheduler.snapshot().status.healthy ? "ok" : "unhealthy")},
+            {"status", reloading.load() ? "loading" : (engine.snapshot().status.healthy ? "ok" : "unhealthy")},
             {"model", config.model_name},
             {"model_type", config.model_type},
-            {"probability_available", scheduler.info().probability},
-            {"decisions_available", scheduler.info().decisions},
+            {"probability_available", engine.info().probability},
+            {"decisions_available", engine.info().decisions},
             {"model_capabilities", model_capabilities},
             {"vision_supported", vision_supported},
             {"vision_available", vision_available},
             {"video_available", video_available},
             {"mtp_supported", model_capability_profile.mtp},
-            {"mtp_available", false},
+            {"mtp_available", engine.info().mtp_available},
             {"vision_enabled_default", sampling_defaults.enable_vision},
             {"mtp_enabled_default", sampling_defaults.enable_mtp},
             {"max_context", active_context.load()},
@@ -604,7 +605,7 @@ int run_mfq_http_transport(
         status["vision_available"] = vision_available;
         status["video_available"] = video_available;
         status["mtp_supported"] = model_capability_profile.mtp;
-        status["mtp_available"] = false;
+        status["mtp_available"] = engine.info().mtp_available;
         status["vision_enabled_default"] = sampling_defaults.enable_vision;
         status["mtp_enabled_default"] = sampling_defaults.enable_mtp;
         status["duplex_available"] = static_cast<bool>(duplex);
@@ -620,7 +621,7 @@ int run_mfq_http_transport(
 
 
         try {
-            const size_t released = scheduler.session({mfq::engine::SessionCommand::Kind::clear}).count;
+            const size_t released = engine.session({tyloi::engine::SessionCommand::Kind::clear}).count;
             json result = {
                 {"status", "ok"},
                 {"released_snapshots", released},
@@ -637,7 +638,7 @@ int run_mfq_http_transport(
     server.Post("/runtime/cache/refresh", [&](const httplib::Request&, httplib::Response& res) {
         try {
             json result = {{"status", "ok"},
-                {"removed_blocks", scheduler.session({mfq::engine::SessionCommand::Kind::refresh}).count}};
+                {"removed_blocks", engine.session({tyloi::engine::SessionCommand::Kind::refresh}).count}};
             add_session_metrics(result);
             set_json(res, result);
         } catch (const std::exception& error) {
@@ -650,13 +651,13 @@ int run_mfq_http_transport(
             const auto body = parse_body(req);
             const auto bytes = integer_field(body, "target_bytes", 0);
             if (bytes < 0) throw ApiError(400, "invalid_request_error", "target_bytes must be non-negative");
-            mfq::engine::SessionCommand command{mfq::engine::SessionCommand::Kind::memory_budget, {}, {}, static_cast<uint64_t>(bytes)};
+            tyloi::engine::SessionCommand command{tyloi::engine::SessionCommand::Kind::memory_budget, {}, {}, static_cast<uint64_t>(bytes)};
             if (body.contains("weight_target_bytes")) {
                 const auto weight = integer_field(body, "weight_target_bytes", 0);
                 if (weight < 0) throw ApiError(400, "invalid_request_error", "weight_target_bytes must be non-negative");
                 command.weight_bytes = static_cast<uint64_t>(weight);
             }
-            json result = {{"status", "ok"}, {"released_bytes", scheduler.session(command).count}};
+            json result = {{"status", "ok"}, {"released_bytes", engine.session(command).count}};
             add_session_metrics(result);
             set_json(res, result);
         } catch (const ApiError& error) { handle_api_error(res, error); }
@@ -688,19 +689,19 @@ int run_mfq_http_transport(
                 target_bytes = body["target_bytes"].get<std::uint64_t>();
             }
             const auto kind = req.path == "/runtime/cache/budget"
-                ? mfq::engine::SessionCommand::Kind::budget : mfq::engine::SessionCommand::Kind::trim;
-            mfq::engine::SessionCommand command{kind, {}, {}, target_bytes};
-            if (kind == mfq::engine::SessionCommand::Kind::budget && body.contains("disk_target_bytes")) {
+                ? tyloi::engine::SessionCommand::Kind::budget : tyloi::engine::SessionCommand::Kind::trim;
+            tyloi::engine::SessionCommand command{kind, {}, {}, target_bytes};
+            if (kind == tyloi::engine::SessionCommand::Kind::budget && body.contains("disk_target_bytes")) {
                 const auto disk = integer_field(body, "disk_target_bytes", 0);
                 if (disk < 0) throw ApiError(400, "invalid_request_error", "disk_target_bytes must be non-negative");
                 command.disk_bytes = static_cast<uint64_t>(disk);
             }
-            if (kind == mfq::engine::SessionCommand::Kind::budget && body.contains("ram_target_bytes")) {
+            if (kind == tyloi::engine::SessionCommand::Kind::budget && body.contains("ram_target_bytes")) {
                 const auto ram = integer_field(body, "ram_target_bytes", 0);
                 if (ram < 0) throw ApiError(400, "invalid_request_error", "ram_target_bytes must be non-negative");
                 command.ram_bytes = static_cast<uint64_t>(ram);
             }
-            const auto released = scheduler.session(command).count;
+            const auto released = engine.session(command).count;
             json result = {
                 {"status", "ok"},
                 {"released_bytes", released},
@@ -722,7 +723,7 @@ int run_mfq_http_transport(
             const std::string session_id = req.matches[1].str();
             set_json(res, {
                 {"status", "ok"},
-                {"cancelled", scheduler.cancel_session(session_id)},
+                {"cancelled", engine.cancel_session(session_id)},
             });
         });
 
@@ -758,7 +759,7 @@ int run_mfq_http_transport(
                     "source and target sessions must differ",
                     "target_session_id");
             }
-            const size_t copied = scheduler.session({mfq::engine::SessionCommand::Kind::fork, source_session_id, target_session_id}).count;
+            const size_t copied = engine.session({tyloi::engine::SessionCommand::Kind::fork, source_session_id, target_session_id}).count;
             set_json(res, {
                 {"status", "ok"},
                 {"copied_snapshots", copied},
@@ -777,7 +778,7 @@ int run_mfq_http_transport(
 
             try {
                 const std::string session_id = req.matches[1].str();
-                const size_t released = scheduler.session({mfq::engine::SessionCommand::Kind::close, session_id}).count;
+                const size_t released = engine.session({tyloi::engine::SessionCommand::Kind::close, session_id}).count;
                 set_json(res, {
                     {"status", "ok"},
                     {"released_snapshots", released},
@@ -789,7 +790,7 @@ int run_mfq_http_transport(
 
     server.Post("/runtime/reload", [&](const httplib::Request & req, httplib::Response & res) {
         if (!authorized(req, res, config.api_key)) return;
-        if (!scheduler.supports_reload()) {
+        if (!engine.supports_reload()) {
             set_json(res, error_body(
                 "this runtime does not support model reload",
                 "unsupported_operation"), 501);
@@ -814,7 +815,7 @@ int run_mfq_http_transport(
                     "context_size");
             }
             reloading.store(true);
-            const int64_t loaded_context = scheduler.reload(context_size);
+            const int64_t loaded_context = engine.reload(context_size);
             if (loaded_context < 1 ||
                 (capacity > 0 && loaded_context > capacity)) {
                 throw std::runtime_error(
@@ -851,37 +852,48 @@ int run_mfq_http_transport(
     server.Post("/runtime/count_tokens", [&](const httplib::Request& req, httplib::Response& res) {
         if (!authorized(req, res, config.api_key)) return;
         try {
-            set_json(res, token_count_json(std::get<mfq::engine::TokenCount>(
-                scheduler.control(parse_token_count_request(parse_body(req))))));
+            set_json(res, token_count_json(std::get<tyloi::engine::TokenCount>(
+                engine.control(parse_token_count_request(parse_body(req))))));
         } catch (const ApiError& error) { handle_api_error(res, error); }
         catch (const std::invalid_argument& error) { set_json(res, error_body(error.what(), "invalid_request_error"), 400); }
         catch (const std::exception& error) { set_json(res, error_body(error.what(), "server_error"), 500); }
     });
 
-    const auto decide=[&](const httplib::Request& req,httplib::Response& res) {
-        if(!authorized(req,res,config.api_key))return;
+    const auto decide = [&](const httplib::Request& req, httplib::Response& res) {
+        if (!authorized(req, res, config.api_key)) return;
         try {
-            if(!scheduler.info().decisions)throw ApiError(501,"decisions_unavailable","decision reads are unavailable for this model");
-            auto request=parse_decision_request(parse_body<nlohmann::ordered_json>(req),true);
-            if(!request.model.empty() && request.model!=config.model_name)
-                throw ApiError(404,"model_not_found","the requested decision model is not served","model");
-            const auto result=std::get<mfq::engine::DecisionResult>(scheduler.control(request.input));
-            set_json(res,decision_result_json(request,result,config.model_name));
-        }catch(const mfq::engine::ControlBusyError& error) {set_json(res,error_body(error.what(),"runtime_busy"),409);}
-        catch(const mfq::engine::InferenceInputError& error) {set_json(res,error_body(error.what(),"invalid_request_error",error.field),400);}
-        catch(const ApiError& error) {handle_api_error(res,error);}
-        catch(const std::invalid_argument& error) {set_json(res,error_body(error.what(),"invalid_request_error"),400);}
-        catch(const std::exception& error) {set_json(res,error_body(error.what(),"server_error"),500);}
+            const auto info = engine.info();
+            if (!info.decisions)
+                throw ApiError(501, "decisions_unavailable", "decision reads are unavailable for this model");
+            const auto body = parse_body(req);
+            const bool internal = req.path == "/runtime/decide";
+            auto decision = info.model_type == "lfm3_d1"
+                ? parse_d1_decision_request(nlohmann::ordered_json::parse(req.body), internal)
+                : parse_decision_request(body, internal);
+            if (!decision.model.empty() && decision.model != config.model_name)
+                throw ApiError(404, "model_not_found", "the requested decision model is not served", "model");
+            tyloi::engine::EngineRequest work;
+            const auto id = work.id = request_id("decide-");
+            work.decision = std::move(decision.input);
+            auto output = engine.submit(std::move(work));
+            res.set_header("X-Request-ID", id);
+            auto reads = collect_decisions(*output, req.is_connection_closed, [&] { engine.cancel(id); });
+            set_json(res, decision_result_json(decision, reads, config.model_name));
+        } catch (const ApiError& error) { handle_api_error(res, error); }
+        catch (const std::invalid_argument& error) { set_json(res, error_body(error.what(), "invalid_request_error"), 400); }
+        catch (const std::exception& error) { set_json(res, error_body(error.what(), "server_error"), 500); }
     };
-    server.Post("/runtime/decide",decide);
+    server.Post("/runtime/decide", decide);
+    server.Post("/v1/decisions", decide);
+    server.Post("/v1/systemone", decide);
 
     server.Post("/runtime/score", [&](const httplib::Request& req, httplib::Response& res) {
         if (!authorized(req, res, config.api_key)) return;
         try {
-            if (!scheduler.info().probability)
+            if (!engine.info().probability)
                 throw ApiError(501, "probability_unavailable", "probability scoring is unavailable for this model");
-            set_json(res, likelihood_result_json(std::get<mfq::engine::LikelihoodResult>(
-                scheduler.control(parse_score_request(parse_body(req))))));
+            set_json(res, likelihood_result_json(std::get<tyloi::engine::LikelihoodResult>(
+                engine.control(parse_score_request(parse_body(req))))));
         } catch (const ApiError& error) { handle_api_error(res, error); }
         catch (const std::invalid_argument& error) { set_json(res, error_body(error.what(), "invalid_request_error"), 400); }
         catch (const std::exception& error) { set_json(res, error_body(error.what(), "server_error"), 500); }
@@ -899,7 +911,7 @@ int run_mfq_http_transport(
                         "vision is disabled for this request; set enable_vision=true",
                         "enable_vision");
                 }
-                if (!scheduler.supports_multimodal_generation()) {
+                if (!engine.supports_multimodal_generation()) {
                     throw ApiError(
                         501, "unsupported_parameter",
                         "the loaded model has no native vision runtime",
@@ -912,7 +924,7 @@ int run_mfq_http_transport(
             const int64_t created = unix_time_seconds();
             std::shared_ptr<ActiveRequest> active_request;
             active_request = std::make_shared<ActiveRequest>(request_metrics_store);
-            auto completion = std::make_shared<CompletionStream>(scheduler, work, id);
+            auto completion = std::make_shared<CompletionStream>(engine, work, id);
 
             if (!work.stream) {
                 auto next_progress = std::chrono::steady_clock::time_point{};
@@ -946,7 +958,7 @@ int run_mfq_http_transport(
             res.set_header("X-Accel-Buffering", "no");
             res.set_chunked_content_provider(
                 "text/event-stream; charset=utf-8",
-                [work = std::move(work), id, created, &scheduler,
+                [work = std::move(work), id, created, &engine,
                  &config, active_request, completion]
                 (size_t offset, httplib::DataSink & sink) mutable -> bool {
                     if (offset != 0) {
@@ -997,6 +1009,8 @@ int run_mfq_http_transport(
                         }
                         static constexpr char done[] = "data: [DONE]\n\n";
                         if (!sink.write(done, sizeof(done) - 1)) return false;
+                    } catch (const ApiError& error) {
+                        write_sse(sink, error_body(error.what(), error.type, error.param));
                     } catch (const std::exception & error) {
                         write_sse(sink, error_body(error.what(), "runtime_error"));
                     }
@@ -1005,7 +1019,7 @@ int run_mfq_http_transport(
                 });
         } catch (const ApiError & error) {
             handle_api_error(res, error);
-        } catch (const mfq::engine::InferenceInputError & error) {
+        } catch (const tyloi::engine::InferenceInputError & error) {
             handle_api_error(res, api_error(error));
         } catch (const std::exception & error) {
             set_json(res, error_body(error.what(), "server_error"), 500);
@@ -1034,7 +1048,7 @@ int run_mfq_http_transport(
     std::cout << "MFQ HTTP runtime transport ready: " << endpoint
               << " model=" << config.model_name
               << " context=" << config.max_context
-              << " vocab=" << scheduler.vocab_size() << std::endl;
+              << " vocab=" << engine.vocab_size() << std::endl;
     if (!server.listen_after_bind()) {
         throw std::runtime_error(
             "runtime transport stopped after binding " + config.host + ":" +
@@ -1048,8 +1062,8 @@ public:
     explicit MfqHttpTransport(MfqHttpRuntimeTransportConfig config)
         : config_(std::move(config)) {}
 
-    int run(const MfqScheduler & scheduler) override {
-        return run_mfq_http_transport(config_, scheduler);
+    int run(const tyloi::engine::Engine & engine) override {
+        return run_mfq_http_transport(config_, engine);
     }
 
 private:

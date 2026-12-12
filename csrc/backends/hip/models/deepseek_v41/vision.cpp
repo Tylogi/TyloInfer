@@ -1,6 +1,6 @@
 #include "vision.h"
 #include "core/axial_patch_vision.h"
-#include "mfq_paged_prefix_cache.h"
+#include "backends/cpu/storage/prefix_blocks.h"
 
 namespace mfq::cuda::deepseek_v41_runtime {
 namespace {

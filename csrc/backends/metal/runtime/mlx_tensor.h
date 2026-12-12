@@ -1,6 +1,6 @@
 #pragma once
 
-#include "mfq_container.h"
+#include "engine/tensor/tensor.h"
 #include "mlx_grouped_linear.h"
 #include "mlx_mx.h"
 #include "mlx_tq.h"
@@ -17,9 +17,9 @@
 
 #include <mlx/mlx.h>
 
-namespace mfq::metal {
+namespace tyloi::metal {
 
-class MlxRmsNorm;
+class MfqContainer;
 
 // Opt-in memory-for-bandwidth mode. When enabled before model loading,
 // ordinary packed linear and embedding tensors are materialized once as FP16
@@ -44,6 +44,7 @@ mlx::core::array load_dense_array(
 
 class MlxChannelFp8Weight {
 public:
+    std::vector<std::shared_ptr<tyloi::TensorStorage>> backings() const { return backings_; }
     static MlxChannelFp8Weight from_blob(std::span<const std::uint8_t> blob);
 
     int input_size() const noexcept { return values_.shape(1) * 4; }
@@ -69,10 +70,12 @@ private:
     mlx::core::array unit_scales_;
     mlx::core::array channel_scales_;
     bool dynamic_activations_;
+    std::vector<std::shared_ptr<tyloi::TensorStorage>> backings_;
 };
 
 class MlxLinear {
 public:
+    std::vector<std::shared_ptr<tyloi::TensorStorage>> backings() const;
     enum class GgufAccess { general, projection_only, row_lookup };
 
     static MlxLinear load(
@@ -85,16 +88,9 @@ public:
     explicit MlxLinear(MlxGgufWeight weight);
     explicit MlxLinear(MlxAffineWeight weight);
     explicit MlxLinear(MlxChannelFp8Weight weight);
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    explicit MlxLinear(MlxNintWeight weight);
-    explicit MlxLinear(MlxNint8ZeroWeight weight);
-    explicit MlxLinear(MlxVqWeight weight);
-    explicit MlxLinear(MlxFp8SqWeight weight);
-    explicit MlxLinear(MlxMxfp4SqWeight weight);
-#endif
     explicit MlxLinear(mlx::core::array weight);
-
     mlx::core::array operator()(const mlx::core::array& input) const;
+    mlx::core::array project_rows(const mlx::core::array& input, const mlx::core::array& rows) const;
 
     // Project one shared-expert activation and combine it with routed MoE
     // rows. NINT uses a register-resident projection/reduce/gate epilogue;
@@ -136,14 +132,11 @@ public:
         return output_size_;
     }
     bool packed() const noexcept {
-        return !std::holds_alternative<mlx::core::array>(weight_);
+        return !std::holds_alternative<tyloi::Tensor>(weight_);
     }
     std::optional<MlxGroupedLinearWeightRef>
     grouped_weight_ref() const noexcept;
     const MlxMxWeight* mx_weight_ref() const noexcept;
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    const MlxNintWeight* nint_weight_ref() const noexcept;
-#endif
     const MlxTqWeight* tq_weight_ref() const noexcept;
     const MlxAffineWeight* affine_weight_ref() const noexcept;
     const MlxGgufWeight* gguf_weight_ref() const noexcept;
@@ -155,67 +148,14 @@ public:
 
 private:
     std::variant<
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-        MlxNintWeight,
-        MlxNint8ZeroWeight,
-        MlxVqWeight,
-        MlxFp8SqWeight,
-        MlxMxfp4SqWeight,
-#endif
         MlxMxWeight,
         MlxTqWeight,
         MlxGgufWeight,
         MlxAffineWeight,
         MlxChannelFp8Weight,
-        mlx::core::array> weight_;
+        tyloi::Tensor> weight_;
     int input_size_ = 0;
     int output_size_ = 0;
-};
-
-// Register independent projections over one activation with the backend-wide
-// grouped coordinator. Model adapters only identify the participating
-// tensors; format eligibility and kernel selection remain runtime-owned.
-std::optional<MlxGroupedLinear> mlx_group_linears(
-    std::span<const MlxLinear* const> linears);
-
-// Runtime-owned coordinator for an arbitrary number of independent
-// projections over the same activation. Eligible contiguous projections are
-// partitioned into the largest genuinely fused groups supported by the
-// packed kernel; dense or unsupported members remain exact standalone
-// calls. Model adapters therefore describe topology without duplicating
-// format- or row-count dispatch policy.
-class MlxProjectionBatch {
-public:
-    explicit MlxProjectionBatch(
-        std::vector<const MlxLinear*> linears);
-
-    std::vector<mlx::core::array> operator()(
-        const mlx::core::array& input) const;
-    std::vector<mlx::core::array> forward_normalized(
-        const mlx::core::array& input, const MlxRmsNorm& norm) const;
-
-    // Execute a two-projection Gate/Up batch and apply SwiGLU. When the
-    // registered formats expose a fused small-M implementation, projection
-    // and activation stay in that kernel; otherwise the same coordinator
-    // performs the best grouped/standalone projection partition first.
-    mlx::core::array swiglu(
-        const mlx::core::array& input,
-        float limit = 0.0f) const;
-    bool supports_fused_swiglu(
-        const mlx::core::array& input) const noexcept;
-
-    std::size_t projection_count() const noexcept;
-    std::size_t grouped_projection_count() const noexcept;
-    bool projections_share_group(
-        std::size_t begin,
-        std::size_t count) const noexcept;
-
-private:
-    std::vector<mlx::core::array> project(
-        const mlx::core::array& input,
-        std::optional<mlx::core::Dtype> native_output_dtype) const;
-    struct Impl;
-    std::shared_ptr<const Impl> impl_;
 };
 
 class MlxEmbedding {
@@ -229,24 +169,10 @@ public:
     explicit MlxEmbedding(MlxTqWeight weight);
     explicit MlxEmbedding(MlxGgufWeight weight);
     explicit MlxEmbedding(MlxAffineWeight weight);
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    explicit MlxEmbedding(MlxNintWeight weight);
-    explicit MlxEmbedding(MlxNint8ZeroWeight weight);
-    explicit MlxEmbedding(MlxVqWeight weight);
-    explicit MlxEmbedding(MlxFp8SqWeight weight);
-    explicit MlxEmbedding(MlxMxfp4SqWeight weight);
-#endif
     explicit MlxEmbedding(mlx::core::array weight);
-
-    mlx::core::array operator()(
-        const mlx::core::array& token_ids,
+    mlx::core::array operator()(const mlx::core::array& token_ids,
         mlx::core::Dtype dtype = mlx::core::float16) const;
-
-    // Apply the embedding table as an LM-head projection. This executes
-    // directly against this embedding's dense or packed storage, so tied
-    // embeddings do not require a second weight object or dequantized copy.
-    mlx::core::array project(
-        const mlx::core::array& input) const;
+    mlx::core::array project(const mlx::core::array& input) const;
 
     int vocabulary_size() const noexcept {
         return vocabulary_size_;
@@ -261,21 +187,14 @@ public:
 
 private:
     std::variant<
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-        MlxNintWeight,
-        MlxNint8ZeroWeight,
-        MlxVqWeight,
-        MlxFp8SqWeight,
-        MlxMxfp4SqWeight,
-#endif
         MlxMxWeight,
         MlxTqWeight,
         MlxGgufWeight,
         MlxAffineWeight,
-        mlx::core::array> weight_;
+        tyloi::Tensor> weight_;
     int vocabulary_size_ = 0;
     int hidden_size_ = 0;
     std::optional<mlx::core::Dtype> activation_dtype_;
 };
 
-} // namespace mfq::metal
+} // namespace tyloi::metal

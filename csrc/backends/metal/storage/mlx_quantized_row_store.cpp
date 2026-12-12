@@ -1,7 +1,8 @@
 #include "mlx_quantized_row_store.h"
 #include "mlx_resource_telemetry.h"
 #include "mlx_nint_rows.h"
-#include "tyloinfer/host_parallel.h"
+#include "engine/backends/cpu/native/host_parallel.h"
+#include "engine/weights/cache/lru.h"
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -10,7 +11,6 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
-#include <list>
 #include <mutex>
 #include <stdexcept>
 #include <unordered_map>
@@ -19,7 +19,7 @@
 #include <vector>
 #include <unistd.h>
 
-namespace mfq::metal {
+namespace tyloi::metal {
 namespace {
 
 constexpr std::size_t kMxHeaderBytes = 56;
@@ -89,8 +89,7 @@ float decode_e8m0(std::uint8_t raw) {
 struct MlxQuantizedRowStore::Impl {
     struct CacheEntry {
         std::vector<mlx::core::float16_t> values;
-        std::list<std::int64_t>::iterator recency;
-        mfq::NintRowBatch packed;
+        tyloi::NintRowBatch packed;
         MlxTqRowBatch tq;
     };
 
@@ -98,7 +97,7 @@ struct MlxQuantizedRowStore::Impl {
         std::int64_t row = 0;
         std::vector<mlx::core::float16_t> values;
         bool cold = false;
-        mfq::NintRowBatch packed;
+        tyloi::NintRowBatch packed;
         MlxTqRowBatch tq;
     };
 
@@ -155,12 +154,12 @@ struct MlxQuantizedRowStore::Impl {
             decoded_row_bytes = tq->selected_row_nbytes_bound();
             prepared_names = std::move(names);
         } else if (entry->dtype == "NINT") {
-            nint = std::make_unique<mfq::NintRows>(
+            nint = std::make_unique<tyloi::NintRows>(
                 static_cast<std::size_t>(entry->nbytes),
                 [this](std::size_t offset, std::uint8_t* output, std::size_t count) {
                     model.read_range_into(record, offset, std::as_writable_bytes(
                         std::span(output, count)));
-                }, true, [this](const std::vector<mfq::ReadSpan>& spans) {
+                }, true, [this](const std::vector<tyloi::ReadSpan>& spans) {
                     read_batch(spans);
                 });
             if (nint->rows() != expected_rows || nint->width() != expected_width) {
@@ -195,7 +194,7 @@ struct MlxQuantizedRowStore::Impl {
         if (!tq) backing_bytes = model.record(record).nbytes;
         resources.bind([this] {
             std::lock_guard lock(mutex);
-            return MlxResourceUsage{0, 0, index_bytes + resident_cache_bytes, 0, backing_bytes};
+            return MlxResourceUsage{0, 0, index_bytes + cache.used(), 0, backing_bytes};
         });
         if (tq) for (const auto& name : prepared_names) model.record_prepared(name);
         else model.record_prepared(record);
@@ -263,7 +262,7 @@ struct MlxQuantizedRowStore::Impl {
         }
     }
 
-    void read_batch(const std::vector<mfq::ReadSpan>& spans) const {
+    void read_batch(const std::vector<tyloi::ReadSpan>& spans) const {
         auto sorted = spans;
         const auto source_size = model.record(record).nbytes;
         for (const auto& span : sorted) {
@@ -373,7 +372,7 @@ struct MlxQuantizedRowStore::Impl {
         if (misses.size() > std::numeric_limits<std::size_t>::max() / source_row_bytes)
             throw std::overflow_error("MXFP8 row batch exceeds storage limits");
         std::vector<std::uint8_t> raw(misses.size() * source_row_bytes);
-        std::vector<mfq::ReadSpan> spans;
+        std::vector<tyloi::ReadSpan> spans;
         spans.reserve(misses.size() * 2);
         for (std::size_t item = 0; item < misses.size(); ++item) {
             const auto row = requested[misses[item]].row;
@@ -399,36 +398,17 @@ struct MlxQuantizedRowStore::Impl {
             });
     }
 
-    void touch(
-        typename std::unordered_map<std::int64_t, CacheEntry>::iterator found)
-        const {
-        recency.splice(recency.begin(), recency, found->second.recency);
-        found->second.recency = recency.begin();
-    }
-
     void admit(RequestedRow row) const {
         if (cache_capacity == 0) return;
-        auto found = cache.find(row.row);
-        if (found != cache.end()) {
-            touch(found);
-            return;
+        if (cache.get(row.row)) return;
+        while (cache.entries().size() >= cache_capacity) {
+            cache.erase(*cache.oldest());
         }
-        while (cache.size() >= cache_capacity) {
-            const auto victim = recency.back();
-            recency.pop_back();
-            const auto& entry = cache.at(victim);
-            resident_cache_bytes -= entry.values.size() * sizeof(mlx::core::float16_t)
-                + entry.packed.packed_nbytes() + entry.packed.descriptors().size() * 4
-                + entry.tq.packed_nbytes();
-            cache.erase(victim);
-        }
-        recency.push_front(row.row);
-        resident_cache_bytes += row.values.size() * sizeof(mlx::core::float16_t)
+        const auto bytes = row.values.size() * sizeof(mlx::core::float16_t)
             + row.packed.packed_nbytes() + row.packed.descriptors().size() * 4
             + row.tq.packed_nbytes();
-        cache.emplace(
-            row.row,
-            CacheEntry{std::move(row.values), recency.begin(), std::move(row.packed), std::move(row.tq)});
+        cache.put(row.row,
+            CacheEntry{std::move(row.values), std::move(row.packed), std::move(row.tq)}, bytes);
     }
 
     MlxQuantizedRowBatch prepare_rows(std::span<const std::int64_t> row_ids) const {
@@ -462,13 +442,12 @@ struct MlxQuantizedRowStore::Impl {
                 const auto index = requested.size();
                 unique_index.emplace(row, index);
                 request_sources.push_back(index);
-                auto found = cache.find(row);
-                if (found == cache.end()) {
+                auto* found = cache.get(row);
+                if (!found) {
                     requested.push_back({row, {}, true});
                     misses.push_back(index);
                 } else {
-                    touch(found);
-                    requested.push_back({row, found->second.values, false, found->second.packed, found->second.tq});
+                    requested.push_back({row, found->values, false, found->packed, found->tq});
                 }
             }
         }
@@ -489,7 +468,7 @@ struct MlxQuantizedRowStore::Impl {
             std::vector<std::int64_t> selected;
             selected.reserve(misses.size());
             for (const auto index : misses) selected.push_back(requested[index].row);
-            mfq::NintRowBatch packed;
+            tyloi::NintRowBatch packed;
             nint->append_rows(selected.data(), selected.size(), packed);
             for (std::size_t item = 0; item < misses.size(); ++item)
                 packed.copy_row(item, requested[misses[item]].packed);
@@ -559,16 +538,14 @@ struct MlxQuantizedRowStore::Impl {
     std::size_t cache_capacity = 0;
     std::size_t index_bytes = 0;
     std::size_t backing_bytes = 0;
-    mutable std::size_t resident_cache_bytes = 0;
-    std::unique_ptr<mfq::NintRows> nint;
+    std::unique_ptr<tyloi::NintRows> nint;
     std::vector<MfqMappedBytes> tq_mappings;
     std::unique_ptr<MlxMappedTqTable> tq;
     std::array<mlx::core::float16_t, 1u << 16u> decode_lut{};
-    mutable mfq::HostParallelPool workers;
+    mutable tyloi::HostParallelPool workers;
     int worker_count;
     mutable std::mutex mutex;
-    mutable std::list<std::int64_t> recency;
-    mutable std::unordered_map<std::int64_t, CacheEntry> cache;
+    mutable tyloi::weights::Lru<std::int64_t, CacheEntry> cache{std::nullopt};
     mutable MlxQuantizedRowStoreStats counters;
     MlxResourceTelemetry resources;
 };
@@ -602,9 +579,6 @@ MlxQuantizedRowBatch MlxQuantizedRowStore::prepare_rows(
 
 mlx::core::array MlxQuantizedRowBatch::decode() const {
     if (tq.rows()) return tq.decode();
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    if (packed.rows()) return packed.decode(mlx::core::float16);
-#endif
     if (width <= 0 || values.size() % static_cast<std::size_t>(width) != 0)
         throw std::invalid_argument("invalid quantized row batch");
     return mlx::core::array(values.begin(),
@@ -621,15 +595,15 @@ int MlxQuantizedRowStore::width() const noexcept {
 
 std::size_t MlxQuantizedRowStore::cached_rows() const noexcept {
     std::scoped_lock lock(impl_->mutex);
-    return impl_->cache.size();
+    return impl_->cache.entries().size();
 }
 
 MlxQuantizedRowStoreStats MlxQuantizedRowStore::stats() const {
     std::scoped_lock lock(impl_->mutex);
     auto result = impl_->counters;
-    result.resident_rows = impl_->cache.size();
+    result.resident_rows = impl_->cache.entries().size();
     result.resident_payload_bytes =
-        impl_->index_bytes + impl_->resident_cache_bytes;
+        impl_->index_bytes + impl_->cache.used();
     result.cache_limit_bytes =
         impl_->index_bytes + impl_->cache_capacity * impl_->decoded_row_bytes;
     return result;
@@ -638,8 +612,6 @@ MlxQuantizedRowStoreStats MlxQuantizedRowStore::stats() const {
 void MlxQuantizedRowStore::clear() {
     std::scoped_lock lock(impl_->mutex);
     impl_->cache.clear();
-    impl_->recency.clear();
-    impl_->resident_cache_bytes = 0;
 }
 
-} // namespace mfq::metal
+} // namespace tyloi::metal

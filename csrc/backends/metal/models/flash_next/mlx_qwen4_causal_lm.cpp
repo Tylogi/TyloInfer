@@ -1,16 +1,22 @@
+#include "engine/weights/cache/metal_mfe.h"
+#include "mlx_projection_batch.h"
 #include "mlx_qwen4_causal_lm.h"
-#include "mlx_platform.h"
+#include "engine/backends/metal/ops/attention/attention.h"
+#include "engine/backends/metal/ops/attention/kv.h"
+#include "engine/backends/metal/native/device.h"
+#include "engine/backends/metal/native/env.h"
 #include "native/mlx_native_gguf.h"
 #include "mlx_gguf_rows.h"
 #include "mlx_affine_rows.h"
 #include "mlx_float_rows.h"
 
-#include "mlx_eval_timing.h"
-#include "mlx_detached_copy.h"
+#include "engine/backends/metal/native/profile.h"
+#include "engine/backends/metal/ops/tensor.h"
+#include "engine/backends/metal/native/tensor/tensor.h"
 #include "qwen4_ops.h"
 #include "mlx_legacy_tensor_compat.h"
 #include "mlx_linear_attention.h"
-#include "mlx_moe.h"
+#include "engine/backends/metal/ops/mfq/mlx_moe.h"
 #include "mlx_moe_ops.h"
 #include "mlx_nint_rows.h"
 #include "mlx_tq_rows.h"
@@ -23,12 +29,14 @@
 #include "mlx_sparse_attention.h"
 #include "mlx_tensor.h"
 #include "mlx_kernel_prepare.h"
-#include "mlx_weight_residency.h"
+#include "engine/backends/metal/native/allocation.h"
 #include "mlx_mtp_lora.h"
-#include "runtime_config.h"
-#include "mfq_paged_prefix_cache.h"
+#include "engine/config.h"
+#include "engine/state/sequence.h"
+#include "mlx_resident_budget.h"
+#include "engine/state/session/prefix_blocks.h"
 #include "mlx_transformer.h"
-#include "tyloinfer/host_parallel.h"
+#include "engine/backends/cpu/native/host_parallel.h"
 
 #include "nlohmann/json.hpp"
 #include <mlx/compile.h>
@@ -63,7 +71,7 @@
 #include <variant>
 #include <vector>
 
-namespace mfq::metal {
+namespace tyloi::metal {
 
 namespace {
 
@@ -114,13 +122,13 @@ struct Qwen4RequestLayerCache {
     std::unique_ptr<MlxKvCache> kv;
     std::unique_ptr<MlxQsaKvOffload> offloaded_kv;
     std::unique_ptr<MlxQsaIndexOffload> offloaded_pool;
-    std::optional<MlxSequenceCache> pooled;
+    std::optional<tyloi::state::Sequence> pooled;
     std::optional<array> convolution, recurrent, index_tail, ple_convolution;
     std::vector<std::int64_t> ple_context;
     std::optional<Qwen4PleSpeculativeState> ple_rollback;
     std::optional<MlxGatedDeltaSpeculativeState> gdn_rollback;
     int qsa_speculative_trim = 0;
-    MlxResourceTelemetry attention_resources, ple_resources;
+    MlxResourceTelemetry attention_resources, ple_resources, pooled_resources;
 };
 
 struct Qwen4TreeQsaTape {
@@ -177,10 +185,10 @@ std::string mtp_source_identity(const MfqContainer& model) {
             std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::filesystem::last_write_time(path).time_since_epoch()).count();
     }
-    return mfq::cache::block_hash_hex(mfq::cache::sha256(identity.str()));
+    return tyloi::cache::block_hash_hex(tyloi::cache::sha256(identity.str()));
 }
 
-bool mtp_ttt_requested() { return mfq::engine::environment_enabled("TYLOINFER_MTP_TTT", false); }
+bool mtp_ttt_requested() { return tyloi::engine::environment_enabled("TYLOINFER_MTP_TTT", false); }
 bool mtp_fp16_requested() {
     const auto* source = std::getenv("TYLOINFER_MTP_SOURCE");
     return mtp_ttt_requested() || (source && *source);
@@ -318,16 +326,7 @@ float scalar_float(const MfqContainer& model, const std::string& name) {
 MlxMfeWeight moe_weight(
     const MfqContainer& model,
     const std::string& name) {
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    if (model.record(name).dtype != "MFE") {
-        throw std::runtime_error(
-            "Qwen4 routed expert tensor must use MFE: " + name);
-    }
-    const auto mapped = model.map_record(name);
-    return MlxMfeWeight::from_blob(mapped.view());
-#else
-    throw std::runtime_error("Legacy MFQ inference requires a compatibility build");
-#endif
+    throw std::runtime_error("Legacy MFQ tensor formats are no longer supported");
 }
 
 class Qwen4RoutedWeight {
@@ -340,7 +339,7 @@ public:
         if (affine_) return affine_->packed_nbytes() + (affine_up_ ? affine_up_->packed_nbytes() : 0);
         if (gguf_) return gguf_->packed_nbytes() + (gguf_up_ ? gguf_up_->packed_nbytes() : 0);
         if (tq_) return tq_->packed_nbytes() + (tq_up_ ? tq_up_->packed_nbytes() : 0);
-        return mfq::mfq_compat_enabled && packed_ ? packed_->packed_nbytes() : dense_->nbytes();
+        return tyloi::mfq_compat_enabled && packed_ ? packed_->packed_nbytes() : dense_->nbytes();
     }
     static Qwen4RoutedWeight load(
         const MfqContainer& model,
@@ -373,7 +372,7 @@ public:
         if (model.record(name).dtype == "NINT") {
             const auto mapped = model.map_record(name);
             model.record_prepared(name);
-            return Qwen4RoutedWeight(mfq::with_mfq_compat([&] { return MlxMfeWeight::from_nint_blob(mapped.view()); }));
+            return Qwen4RoutedWeight(tyloi::with_mfq_compat([&] { return MlxMfeWeight::from_nint_blob(mapped.view()); }));
         }
         auto values = dense(model, name);
         if (values.ndim() != 3 || values.shape(0) <= 0 ||
@@ -403,7 +402,7 @@ public:
         if (model.record(gate).dtype == "TQ" && model.record(up).dtype == "TQ")
             return Qwen4RoutedWeight(MlxTqWeight::load(model, gate), MlxTqWeight::load(model, up));
         const bool floating_hf = model.is_hf_source() && prefix.starts_with("predictor.") && mtp_fp16_requested();
-        if (mfq::mfq_compat_enabled && model.record(gate).dtype == "MFE" &&
+        if (tyloi::mfq_compat_enabled && model.record(gate).dtype == "MFE" &&
             model.record(up).dtype == "MFE" && !floating_hf) {
             return Qwen4RoutedWeight(
                 load_routed_gate_up_weight(model, prefix));
@@ -428,7 +427,7 @@ public:
         if (gguf_) return gguf_->routed_matmul(input, expert_ids,
             input.size() / gguf_->input_size() == static_cast<std::size_t>(expert_ids.shape(0)));
         if (tq_) return tq_->routed_matmul(input, expert_ids);
-        if (mfq::mfq_compat_enabled && packed_) return packed_->routed_matmul(input, expert_ids, route_groups);
+        if (tyloi::mfq_compat_enabled && packed_) return packed_->routed_matmul(input, expert_ids, route_groups);
         return dense_matmul(input, expert_ids);
     }
 
@@ -445,7 +444,7 @@ public:
         if (gguf_) return gguf_->routed_weighted_matmul(input, expert_ids, route_weights);
         if (affine_) return moe_weighted_reduce(routed_matmul(input, expert_ids), route_weights);
         if (tq_) return tq_->routed_matmul_reduce(input, expert_ids, route_weights);
-        if (mfq::mfq_compat_enabled && packed_) {
+        if (tyloi::mfq_compat_enabled && packed_) {
             return packed_->routed_matmul_reduce(
                 input, expert_ids, route_weights, route_groups);
         }
@@ -474,7 +473,7 @@ public:
             if (!tq_up_) throw std::runtime_error("TQ Gate/Up pair is incomplete");
             return tq_->swiglu(*tq_up_, input, expert_ids);
         }
-        if (mfq::mfq_compat_enabled && packed_) return packed_->routed_swiglu(input, expert_ids, 0.0f, route_groups);
+        if (tyloi::mfq_compat_enabled && packed_) return packed_->routed_swiglu(input, expert_ids, 0.0f, route_groups);
         return moe_swiglu_split(dense_matmul(input, expert_ids));
     }
 
@@ -516,18 +515,18 @@ public:
     }
 
     bool supports_grouped_mmq() const noexcept {
-        return mfq::mfq_compat_enabled && packed_ && packed_->supports_grouped_mmq();
+        return tyloi::mfq_compat_enabled && packed_ && packed_->supports_grouped_mmq();
     }
 
     bool supports_fused_routed_reduce(const array* route_groups = nullptr) const noexcept {
         if (tq_) return tq_->input_size() < 1024;
-        return mfq::mfq_compat_enabled && packed_ && packed_->supports_fused_routed_reduce(route_groups);
+        return tyloi::mfq_compat_enabled && packed_ && packed_->supports_fused_routed_reduce(route_groups);
     }
 
     int recommended_grouped_mmq_block_rows(
         int route_count,
         bool fused_swiglu) const noexcept {
-        return mfq::mfq_compat_enabled && packed_
+        return tyloi::mfq_compat_enabled && packed_
             ? packed_->recommended_grouped_mmq_block_rows(
                   route_count, fused_swiglu)
             : 0;
@@ -537,16 +536,7 @@ public:
         const array& expert_ids,
         const array& route_order,
         int block_rows) const {
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-        if (!packed_) {
-            throw std::runtime_error(
-                "dense routed projection has no grouped MMQ plan");
-        }
-        return packed_->build_grouped_mmq_plan(
-            expert_ids, route_order, block_rows);
-    #else
-    throw std::runtime_error("Legacy MFQ inference requires a compatibility build");
-#endif
+    throw std::runtime_error("Legacy MFQ tensor formats are no longer supported");
 }
 
     array routed_matmul_sorted(
@@ -557,54 +547,39 @@ public:
         bool fused_swiglu,
         float swiglu_limit,
         const MlxGroupedMmqPlan* plan) const {
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-        if (!packed_) {
-            throw std::runtime_error(
-                "dense routed projection has no grouped MMQ path");
-        }
-        return packed_->routed_matmul_sorted(
-            input,
-            expert_ids,
-            route_order,
-            input_is_sorted,
-            fused_swiglu,
-            swiglu_limit,
-            plan);
-    #else
-    throw std::runtime_error("Legacy MFQ inference requires a compatibility build");
-#endif
+    throw std::runtime_error("Legacy MFQ tensor formats are no longer supported");
 }
 
     int experts() const noexcept {
         if (affine_) return affine_->expert_count();
         if (gguf_) return gguf_->expert_count();
         if (tq_) return tq_->experts();
-        return mfq::mfq_compat_enabled && packed_ ? packed_->experts() : dense_->shape(0);
+        return tyloi::mfq_compat_enabled && packed_ ? packed_->experts() : dense_->shape(0);
     }
     int out_per_expert() const noexcept {
         if (affine_) return affine_->output_size();
         if (gguf_) return gguf_->output_size();
         if (tq_) return tq_->output_size();
-        return mfq::mfq_compat_enabled && packed_ ? packed_->out_per_expert() : dense_->shape(1);
+        return tyloi::mfq_compat_enabled && packed_ ? packed_->out_per_expert() : dense_->shape(1);
     }
     int neuron_len() const noexcept {
         if (affine_) return affine_->input_size();
         if (gguf_) return gguf_->input_size();
         if (tq_) return tq_->input_size();
-        return mfq::mfq_compat_enabled && packed_ ? packed_->neuron_len() : dense_->shape(2);
+        return tyloi::mfq_compat_enabled && packed_ ? packed_->neuron_len() : dense_->shape(2);
     }
     int projections() const noexcept {
         if (affine_) return affine_up_ ? 2 : 1;
         if (gguf_) return gguf_up_ ? 2 : 1;
         if (tq_) return tq_up_ ? 2 : 1;
-        return mfq::mfq_compat_enabled && packed_ ? packed_->projections() : 1;
+        return tyloi::mfq_compat_enabled && packed_ ? packed_->projections() : 1;
     }
     bool uses_tq() const noexcept { return tq_.has_value(); }
     bool uses_gguf() const noexcept { return gguf_.has_value(); }
     bool uses_affine() const noexcept { return affine_.has_value(); }
 
     const MlxMfeWeight* packed_weight_ref() const noexcept {
-        return mfq::mfq_compat_enabled && packed_ ? &*packed_ : nullptr;
+        return tyloi::mfq_compat_enabled && packed_ ? &*packed_ : nullptr;
     }
 
 private:
@@ -867,8 +842,8 @@ private:
                         native_inject_.emplace(weight->dequantize(mlx::core::float32));
                     else native_inject_.emplace(injection_->affine_weight_ref()->dequantize(mlx::core::float32));
                 }
-                native_norm_->eval(); MlxWeightResidency::track(*native_norm_);
-                if (native_inject_) { native_inject_->eval(); MlxWeightResidency::track(*native_inject_); }
+                native_norm_->eval(); tyloi::metal::AllocationScope::record(*native_norm_);
+                if (native_inject_) { native_inject_->eval(); tyloi::metal::AllocationScope::record(*native_inject_); }
             }
         }
         if (auto* preparation = MlxKernelPreparation::current()) {
@@ -1048,7 +1023,7 @@ public:
     }
     void validate_offload(const std::shared_ptr<MlxMfeOffloadCache>& cache) const {
         for (const auto& name : {gate_name_, up_name_.value_or(gate_name_), down_name_}) {
-            if (!cache->can_group_mfe(name)) throw std::runtime_error("expert projection cannot be offloaded: " + name);
+            if (!cache->can_offload(name)) throw std::runtime_error("expert projection cannot be offloaded: " + name);
         }
     }
     void use_offload(const std::shared_ptr<MlxMfeOffloadCache>& cache) {
@@ -1099,9 +1074,9 @@ public:
             ? std::optional<std::string>(expert_prefix + "up.weight")
             : std::nullopt;
         const auto down_name = expert_prefix + "down.weight";
-        if (mfq::mfq_compat_enabled && mfe_offload_cache) {
+        if (tyloi::mfq_compat_enabled && mfe_offload_cache) {
             for (const auto& name : {gate_name, up_name.value_or(gate_name), down_name}) {
-                if (!mfe_offload_cache->can_group_mfe(name)) {
+                if (!mfe_offload_cache->can_offload(name)) {
                     throw std::runtime_error(
                         "Qwen4 expert cache cannot page " + name +
                         "; refusing to bypass the configured cache budget");
@@ -1168,7 +1143,7 @@ public:
     std::optional<MlxSsdPrefetchedExpertLayer> prefetch_routed(
         std::size_t rows) const {
         constexpr std::size_t kFullLayerPrefetchRows = 512;
-        if (mfq::mfq_compat_enabled && ssd_expert_cache_ && rows >= kFullLayerPrefetchRows &&
+        if (tyloi::mfq_compat_enabled && ssd_expert_cache_ && rows >= kFullLayerPrefetchRows &&
             ssd_expert_cache_->prefill_overlap_enabled()) {
             return ssd_expert_cache_->prefetch_layer(
                 expert_cache_layer_);
@@ -1177,19 +1152,7 @@ public:
     }
 
     std::optional<Qwen4CachedRoute> cached_route() const {
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-        if (!mfq::mfq_compat_enabled || !mfe_offload_cache_) return std::nullopt;
-        Qwen4CachedRoute route{mfe_offload_cache_, {}, std::nullopt};
-        for (const auto& name : {gate_name_, up_name_.value_or(down_name_), down_name_}) {
-            if (route.projections.size() == 2 && !up_name_) break;
-            auto projection = mfe_offload_cache_->cached_projection(name);
-            if (!projection) return std::nullopt;
-            route.projections.push_back(std::move(projection));
-        }
-        return route;
-    #else
     return std::nullopt;
-#endif
 }
 
     array operator()(
@@ -1214,8 +1177,8 @@ public:
                     static_cast<std::size_t>(config_.hidden_size)),
                 static_cast<int>(config_.hidden_size)});
         auto router_logits = router_(source);
-        if (detail::component_profile_active()) {
-            detail::profile_eval("qwen4.moe.router", router_logits);
+        if (tyloi::profiling::active()) {
+            tyloi::metal::profile_eval("qwen4.moe.router", router_logits);
         }
         auto routes = moe_topk(
             router_logits,
@@ -1238,8 +1201,8 @@ public:
                     shared_(source), shared_gate_(source)), value.shape());
             }
         }
-        if (detail::component_profile_active()) {
-            detail::profile_eval(
+        if (tyloi::profiling::active()) {
+            tyloi::metal::profile_eval(
                 "qwen4.moe.topk",
                 std::vector<array>{routes.ids, routes.weights});
         }
@@ -1251,7 +1214,7 @@ public:
         if (gate_up_ && down_ && shared_weights[0]) {
             if (auto combined = gate_up_->gguf_prefill_ffn(*down_, source, routes.ids, routes.weights,
                 shared_weights[0], shared_weights[1], shared_weights[2], &shared_gate)) {
-                detail::profile_eval("qwen4.moe.grouped_ffn", *combined);
+                tyloi::metal::profile_eval("qwen4.moe.grouped_ffn", *combined);
                 return mlx::core::reshape(*combined, value.shape());
             }
         }
@@ -1264,9 +1227,9 @@ public:
             if (gate_up_ && gate_up_->uses_affine() && down_->uses_affine()) {
                 const auto plan = MlxAffineRoutePlan::from_topk(routes.ids, gate_up_->experts());
                 auto intermediate = gate_up_->routed_swiglu(source, routes.ids, nullptr, &plan);
-                detail::profile_eval("qwen4.moe.routed_gate_up", intermediate);
+                tyloi::metal::profile_eval("qwen4.moe.routed_gate_up", intermediate);
                 auto output = down_->affine_down(intermediate, plan);
-                detail::profile_eval("qwen4.moe.routed_down", output);
+                tyloi::metal::profile_eval("qwen4.moe.routed_down", output);
                 return plan.restore(output);
             }
             if (native_expert_cache_) {
@@ -1280,18 +1243,18 @@ public:
                 if (tokens == 1) {
                     auto output = tq_expert_cache_->apply_ffn(expert_cache_layer_, source,
                         routes.ids, routes.weights, 0.f, false, parallel_shared ? &*parallel_shared : nullptr);
-                    detail::profile_eval("qwen4.moe.routed_ffn", output);
+                    tyloi::metal::profile_eval("qwen4.moe.routed_ffn", output);
                     return output;
                 }
                 return tq_expert_cache_->apply(expert_cache_layer_, routes.ids, [&](const auto& weights, const array* reuse) {
                     auto intermediate = weights.gate.swiglu(weights.up, source, routes.ids, 0.f, false, reuse);
-                    detail::profile_eval("qwen4.moe.routed_gate_up", intermediate);
+                    tyloi::metal::profile_eval("qwen4.moe.routed_gate_up", intermediate);
                     return intermediate;
                 }, [&](const auto& weights, const array& intermediate, const array* reuse) {
                     auto output = routed_is_reduced
                         ? weights.down.routed_matmul_reduce(intermediate, routes.ids, routes.weights, reuse)
                         : weights.down.routed_matmul(intermediate, routes.ids, reuse);
-                    detail::profile_eval("qwen4.moe.routed_down", output);
+                    tyloi::metal::profile_eval("qwen4.moe.routed_down", output);
                     return output;
                 }, parallel_shared ? &*parallel_shared : nullptr);
             }
@@ -1299,192 +1262,7 @@ public:
                 static_cast<std::size_t>(tokens)
                     * static_cast<std::size_t>(routes.ids.shape(1)),
                 "Qwen4 routed row count");
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-            if (prefetched != nullptr) {
-                if (!ssd_expert_cache_ ||
-                    prefetched->layer() != expert_cache_layer_) {
-                    throw std::invalid_argument(
-                        "Qwen4 SSD prefetch layer mismatch");
-                }
-                const auto& weights = prefetched->wait();
-                auto intermediate = weights.gate_up.swiglu(
-                    source, routes.ids, 0.0f);
-                if (detail::component_profile_active()) {
-                    detail::profile_eval(
-                        "qwen4.moe.routed_gate_up",
-                        intermediate);
-                }
-                auto output = tokens <= 6
-                    ? weights.down.combine(
-                          intermediate,
-                          routes.ids,
-                          routes.weights)
-                    : weights.down(intermediate, routes.ids);
-                routed_is_reduced = tokens <= 6;
-                if (detail::component_profile_active()) {
-                    detail::profile_eval(
-                        "qwen4.moe.routed_down", output);
-                }
-                return output;
-            }
-            if (mfq::mfq_compat_enabled && ssd_expert_cache_) {
-                auto prepared = ssd_expert_cache_->prepare_routes(
-                    expert_cache_layer_, routes.ids);
-                auto intermediate =
-                    prepared.weights().gate_up.swiglu(
-                        source, prepared.expert_ids(), 0.0f);
-                if (detail::component_profile_active()) {
-                    detail::profile_eval(
-                        "qwen4.moe.routed_gate_up",
-                        intermediate);
-                }
-                auto output = tokens <= 6
-                    ? prepared.weights().down.combine(
-                          intermediate,
-                          prepared.expert_ids(),
-                          routes.weights)
-                    : prepared.weights().down(
-                          intermediate, prepared.expert_ids());
-                routed_is_reduced = tokens <= 6;
-                if (detail::component_profile_active()) {
-                    detail::profile_eval(
-                        "qwen4.moe.routed_down", output);
-                }
-                return output;
-            }
-            if (mfq::mfq_compat_enabled && mfe_offload_cache_) {
-                if (tokens == 1 && !detail::component_profile_active()) {
-                    auto local_route = deferred_route ? std::nullopt : cached_route();
-                    auto* cached = deferred_route ? deferred_route : local_route ? &*local_route : nullptr;
-                    if (cached) {
-                        auto output = cached->forward(source, routes.ids);
-                        if (deferred_route) return output;
-                        mlx::core::async_eval({output});
-                        if (cached->resolve()) return output;
-                    }
-                }
-                auto global_ids = mlx::core::contiguous(
-                    mlx::core::astype(routes.ids, mlx::core::int32));
-                global_ids.eval();
-                std::vector<std::int32_t> active;
-                active.reserve(static_cast<std::size_t>(global_ids.size()));
-                std::vector<std::uint32_t> seen(
-                    static_cast<std::size_t>(config_.num_experts), 0);
-                const auto* ids = global_ids.data<std::int32_t>();
-                for (std::size_t index = 0; index < global_ids.size(); ++index) {
-                    const auto expert = ids[index];
-                    if (expert < 0 || expert >= config_.num_experts) {
-                        throw std::runtime_error(
-                            "Qwen4 routed expert ID is out of range");
-                    }
-                    if (seen[static_cast<std::size_t>(expert)] == 0) {
-                        active.push_back(expert);
-                    }
-                    ++seen[static_cast<std::size_t>(expert)];
-                }
-                if (tokens > 6 && !batched_decode) {
-                    std::vector<std::string> names{gate_name_, down_name_};
-                    if (up_name_) names.push_back(*up_name_);
-                    if (auto layer = mfe_offload_cache_->layer_mfe(names, active)) {
-                        auto intermediate = up_name_
-                            ? (*layer)[0].routed_swiglu_pair((*layer)[2], source, global_ids)
-                            : (*layer)[0].routed_swiglu(source, global_ids);
-                        return (*layer)[1].routed_matmul(intermediate, global_ids);
-                    }
-                }
-                std::vector<std::int32_t> global_to_local(
-                    static_cast<std::size_t>(config_.num_experts), -1);
-                for (std::size_t local = 0; local < active.size(); ++local) {
-                    global_to_local[static_cast<std::size_t>(active[local])] =
-                        static_cast<std::int32_t>(local);
-                }
-                std::vector<std::int32_t> local_routes(global_ids.size());
-                for (std::size_t index = 0; index < local_routes.size(); ++index)
-                    local_routes[index] = global_to_local[ids[index]];
-                auto local_ids = array(local_routes.begin(), global_ids.shape(), mlx::core::int32);
-                std::vector<std::uint32_t> activation_counts;
-                activation_counts.reserve(active.size());
-                for (const auto expert : active) activation_counts.push_back(seen[expert]);
-                std::optional<array> groups;
-                if (tokens > 1 && (tokens <= 6 || (batched_decode && tokens <= 24))) {
-                    groups = moe_route_groups_host(local_routes, tokens, global_ids.shape(1));
-                }
-                const auto* local_groups = groups ? &*groups : nullptr;
-                std::optional<MlxMfeWeight> up;
-                const bool prefill_scan = tokens > 6 && !batched_decode;
-                auto gate = [&] {
-                    if (!up_name_) return mfe_offload_cache_->grouped_mfe(gate_name_, active, activation_counts, prefill_scan);
-                    const std::array names{gate_name_, *up_name_};
-                    auto weights = mfe_offload_cache_->grouped_mfe(names, active, activation_counts, prefill_scan);
-                    up.emplace(std::move(weights[1]));
-                    return std::move(weights[0]);
-                }();
-                std::optional<array> sorted_routes;
-                std::optional<MlxGroupedMmqPlan> gate_plan;
-                if (prefill_scan && tokens >= 32 && gate.supports_grouped_mmq()
-                    && (!up || up->supports_grouped_mmq())) {
-                    sorted_routes = mlx::core::contiguous(mlx::core::astype(
-                        mlx::core::argsort(mlx::core::reshape(local_ids, Shape{route_count})), mlx::core::int32));
-                    gate_plan = gate.build_grouped_mmq_plan(local_ids, *sorted_routes,
-                        gate.recommended_grouped_mmq_block_rows(route_count, !up));
-                }
-                auto intermediate = [&]() {
-                    if (sorted_routes) {
-                        auto result = gate.routed_matmul_sorted(source, local_ids,
-                            *sorted_routes, false, !up, 0.0f, &*gate_plan);
-                        if (!up) return result;
-                        const int rows = up->recommended_grouped_mmq_block_rows(route_count, false);
-                        const auto plan = rows == gate_plan->block_rows ? *gate_plan
-                            : up->build_grouped_mmq_plan(local_ids, *sorted_routes, rows);
-                        return moe_swiglu_pair(std::move(result), up->routed_matmul_sorted(
-                            source, local_ids, *sorted_routes, false, false, 0.0f, &plan));
-                    }
-                    if (up) {
-                        return gate.routed_swiglu_pair(
-                            *up, source, local_ids, 0.0f, local_groups);
-                    }
-                    return gate.routed_swiglu(source, local_ids, 0.0f, local_groups);
-                }();
-                if (detail::component_profile_active()) {
-                    detail::profile_eval(
-                        "qwen4.moe.routed_gate_up", intermediate);
-                }
-                if ((tokens <= 6 || batched_decode || sorted_routes) && !detail::component_profile_active())
-                    mlx::core::async_eval({intermediate});
-                auto down = mfe_offload_cache_->grouped_mfe(
-                    down_name_, active, activation_counts, prefill_scan);
-                if (sorted_routes && down.supports_grouped_mmq()) {
-                    const int rows = down.recommended_grouped_mmq_block_rows(route_count, false);
-                    const auto plan = rows == gate_plan->block_rows ? *gate_plan
-                        : down.build_grouped_mmq_plan(local_ids, *sorted_routes, rows);
-                    auto output = down.routed_matmul_sorted(intermediate, local_ids,
-                        *sorted_routes, true, false, 0.0f, &plan);
-                    if (detail::component_profile_active())
-                        detail::profile_eval("qwen4.moe.routed_down", output);
-                    return mlx::core::reshape(mlx::core::take(output,
-                        moe_inverse_permutation(*sorted_routes), 0),
-                        Shape{tokens, global_ids.shape(1), down.out_per_expert()});
-                }
-                if (sorted_routes) intermediate = mlx::core::reshape(mlx::core::take(
-                    intermediate, moe_inverse_permutation(*sorted_routes), 0),
-                    Shape{tokens, global_ids.shape(1), down.neuron_len()});
-                const bool combine_routes = tokens <= 6 &&
-                    down.supports_fused_routed_reduce(local_groups);
-                auto output = combine_routes
-                    ? down.routed_matmul_reduce(
-                          intermediate,
-                          local_ids,
-                          routes.weights, local_groups)
-                    : down.routed_matmul(intermediate, local_ids, local_groups);
-                routed_is_reduced = combine_routes;
-                if (detail::component_profile_active()) {
-                    detail::profile_eval(
-                        "qwen4.moe.routed_down", output);
-                }
-                return output;
-            }
-#endif
-            if (mfq::mfq_compat_enabled && tokens >= 32
+            if (tyloi::mfq_compat_enabled && tokens >= 32
                 && gate_up_->supports_grouped_mmq()
                 && down_->supports_grouped_mmq()) {
                 // Gate/up and down use the same routing. Keep rows in expert
@@ -1510,7 +1288,7 @@ public:
                     routes.ids,
                     route_order,
                     gate_block_rows);
-                std::optional<mfq::metal::MlxGroupedMmqPlan> down_plan;
+                std::optional<tyloi::metal::MlxGroupedMmqPlan> down_plan;
                 if (down_block_rows != gate_block_rows) {
                     down_plan.emplace(
                         down_->build_grouped_mmq_plan(
@@ -1526,8 +1304,8 @@ public:
                     true,
                     0.0f,
                     &gate_plan);
-                if (detail::component_profile_active()) {
-                    detail::profile_eval(
+                if (tyloi::profiling::active()) {
+                    tyloi::metal::profile_eval(
                         "qwen4.moe.routed_gate_up",
                         intermediate);
                 }
@@ -1539,8 +1317,8 @@ public:
                     false,
                     0.0f,
                     down_plan.has_value() ? &*down_plan : &gate_plan);
-                if (detail::component_profile_active()) {
-                    detail::profile_eval(
+                if (tyloi::profiling::active()) {
+                    tyloi::metal::profile_eval(
                         "qwen4.moe.routed_down",
                         sorted);
                 }
@@ -1551,14 +1329,14 @@ public:
             }
             if (auto output = gate_up_->gguf_prefill_ffn(*down_, source, routes.ids, routes.weights)) {
                 routed_is_reduced = true;
-                if (detail::component_profile_active()) detail::profile_eval("qwen4.moe.routed_ffn", *output);
+                if (tyloi::profiling::active()) tyloi::metal::profile_eval("qwen4.moe.routed_ffn", *output);
                 return std::move(*output);
             }
             auto intermediate = gate_up_->routed_swiglu(
                 source,
                 routes.ids, route_groups);
-            if (detail::component_profile_active()) {
-                detail::profile_eval(
+            if (tyloi::profiling::active()) {
+                tyloi::metal::profile_eval(
                     "qwen4.moe.routed_gate_up",
                     intermediate);
             }
@@ -1574,12 +1352,12 @@ public:
                       routes.weights, route_groups)
                 : down_->routed_matmul(intermediate, routes.ids, route_groups);
             routed_is_reduced = combine_routes;
-            if (detail::component_profile_active()) {
-                detail::profile_eval("qwen4.moe.routed_down", output);
+            if (tyloi::profiling::active()) {
+                tyloi::metal::profile_eval("qwen4.moe.routed_down", output);
             }
             return output;
         }();
-        if (!detail::component_profile_active() &&
+        if (!tyloi::profiling::active() &&
             !routed_is_reduced && !pairs_are_sorted) {
             return mlx::core::reshape(
                 shared_.moe_shared(
@@ -1590,11 +1368,11 @@ public:
                 value.shape());
         }
         auto shared = parallel_shared ? *parallel_shared : shared_(source);
-        if (detail::component_profile_active()) {
-            detail::profile_eval("qwen4.moe.shared", shared);
+        if (tyloi::profiling::active()) {
+            tyloi::metal::profile_eval("qwen4.moe.shared", shared);
         }
-        if (detail::component_profile_active()) {
-            detail::profile_eval("qwen4.moe.shared_gate", shared_gate);
+        if (tyloi::profiling::active()) {
+            tyloi::metal::profile_eval("qwen4.moe.shared_gate", shared_gate);
         }
         auto output = routed_is_reduced
             ? moe_add_shared_gate(
@@ -1613,8 +1391,8 @@ public:
                   routes.weights,
                   shared,
                   shared_gate);
-        if (detail::component_profile_active()) {
-            detail::profile_eval("qwen4.moe.reduce", output);
+        if (tyloi::profiling::active()) {
+            tyloi::metal::profile_eval("qwen4.moe.reduce", output);
         }
         return mlx::core::reshape(output, value.shape());
     }
@@ -1662,7 +1440,7 @@ private:
             auto router_values = floating(router_, false), scalar_values = floating(shared_gate_, true);
             auto slots = mlx::core::arange(int(config_.num_experts), mlx::core::uint32);
             mlx::core::eval(router_values, scalar_values, slots);
-            MlxWeightResidency::track(router_values); MlxWeightResidency::track(scalar_values); MlxWeightResidency::track(slots);
+            tyloi::metal::AllocationScope::record(router_values); tyloi::metal::AllocationScope::record(scalar_values); tyloi::metal::AllocationScope::record(slots);
             native_moe_.emplace(MlxNativeGgufMoe{std::move(*native_routed), std::move(*shared),
                 std::move(router_values), std::move(scalar_values), std::move(slots), int(config_.num_experts_per_tok)});
         }
@@ -1687,7 +1465,7 @@ private:
             down_->out_per_expert() != config_.hidden_size)) {
             throw std::runtime_error("Qwen4 routed expert geometry disagrees");
         }
-        if (mfq::mfq_compat_enabled && mfe_offload_cache_) {
+        if (tyloi::mfq_compat_enabled && mfe_offload_cache_) {
             for (const auto& name : {gate_name_, up_name_.value_or(gate_name_), down_name_})
                 mfe_offload_cache_->activate_record(name);
             mfe_offload_cache_->prepare_projection(gate_name_, true, !up_name_);
@@ -1793,7 +1571,7 @@ public:
             const auto name = prefix + ".ngram.shard." +
                 std::to_string(index) + ".weight";
             const auto& record = model.record(name);
-            const bool nint = mfq::mfq_compat_enabled && record.dtype == "NINT";
+            const bool nint = tyloi::mfq_compat_enabled && record.dtype == "NINT";
             const bool tq = record.dtype == "TQ";
             const bool gguf = is_gguf_dtype(record.dtype);
             const bool affine = record.dtype == "MLX-AFFINE";
@@ -2061,7 +1839,7 @@ private:
         if (shards_.front().floating) return mlx::core::reshape(lookup.floating.decode(dtype), shape);
         if (shards_.front().gguf) return mlx::core::reshape(lookup.gguf.decode(), shape);
         if (shards_.front().tq) return mlx::core::reshape(lookup.tq.decode(), shape);
-        if (mfq::mfq_compat_enabled && shards_.front().nint) {
+        if (tyloi::mfq_compat_enabled && shards_.front().nint) {
             return mlx::core::reshape(lookup.selected.decode(), shape);
         }
         return array(lookup.values.begin(), shape);
@@ -2319,7 +2097,7 @@ private:
             row_read_threads_ = static_cast<unsigned>(std::min<std::size_t>(
                 64, base_read_threads_ * std::min<std::size_t>(4, files.size())));
             if (row_read_threads_ > base_read_threads_)
-                row_workers_ = std::make_shared<mfq::HostParallelPool>(std::function<void(std::size_t)>{}, false);
+                row_workers_ = std::make_shared<tyloi::HostParallelPool>(std::function<void(std::size_t)>{}, false);
         }
         resources_.set({0, 0, 0, 0, payload});
     }
@@ -2334,7 +2112,7 @@ private:
     std::vector<std::int64_t> offsets_;
     std::vector<std::int64_t> vocab_;
     unsigned base_read_threads_ = 1, row_read_threads_ = 1;
-    std::shared_ptr<mfq::HostParallelPool> row_workers_;
+    std::shared_ptr<tyloi::HostParallelPool> row_workers_;
     int batch_ = 0;
     std::vector<std::int64_t> context_;
     MlxResourceTelemetry resources_;
@@ -2351,7 +2129,8 @@ public:
     }
     void snapshot(MlxQwen4LayerCacheSnapshot& state) const {
         if (!convolution_state_ || rollback_) throw std::runtime_error("PLE checkpoint is not committed");
-        state.ple_convolution = detached_copy(*convolution_state_);
+        state.ple_convolution = mlx::core::array(tyloi::metal::as_array(
+            tyloi::metal::ops::clone(tyloi::metal::tensor(*convolution_state_))));
         state.ple_convolution->eval();
         state.ple_context = embedding_.context();
     }
@@ -2365,7 +2144,8 @@ public:
             state.ple_convolution->dtype() != mlx::core::float32)
             throw std::runtime_error("PLE checkpoint topology mismatch");
         reset(state.batch);
-        convolution_state_ = detached_copy(*state.ple_convolution);
+        convolution_state_ = mlx::core::array(tyloi::metal::as_array(
+            tyloi::metal::ops::clone(tyloi::metal::tensor(*state.ple_convolution))));
         convolution_state_->eval();
         embedding_.restore_context(state.ple_context);
         resources_.set({cache_bytes(), static_cast<std::size_t>(batch_)});
@@ -2677,7 +2457,7 @@ private:
                         Shape{1, static_cast<int>(config_.ple_conv_kernel_size - 1) *
                             static_cast<int>(config_.ngram_size), input.shape(2)}, mlx::core::float32);
                     if ((rows == 1 || rows == 8) &&
-                        mfq::engine::environment_enabled("TYLOINFER_METAL_DFLASH2_TREES", false)) {
+                        tyloi::engine::environment_enabled("TYLOINFER_METAL_DFLASH2_TREES", false)) {
                         const auto taps = mlx::core::zeros({rows, static_cast<int>(config_.ple_conv_kernel_size)}, mlx::core::int32);
                         preparation->add(tree_depthwise_conv_silu(normalized, convolution_weight_, state, taps));
                     }
@@ -2752,7 +2532,7 @@ public:
         const Qwen4TreeRows* tree = nullptr) {
         const int batch = static_cast<int>(caches.size());
         auto projected = decode_input_projections(grouped);
-        detail::profile_eval("qwen4.batch.attention.inputs", projected);
+        tyloi::metal::profile_eval("qwen4.batch.attention.inputs", projected);
         if (tree) for (auto& value : projected) value = mlx::core::take(value, tree->expand, 1);
         auto inputs_hidden = tree ? mlx::core::take(grouped, tree->expand, 1) : grouped;
         std::vector<array> outputs;
@@ -2774,10 +2554,10 @@ public:
             }
             exchange_cache(*caches[index]);
         }
-        detail::profile_eval("qwen4.batch.attention.core", outputs);
+        tyloi::metal::profile_eval("qwen4.batch.attention.core", outputs);
         auto packed = mlx::core::concatenate(outputs, 1);
         auto output = decode_output_projection(tree ? mlx::core::take(packed, tree->gather, 1) : packed);
-        detail::profile_eval("qwen4.batch.attention.output", output);
+        tyloi::metal::profile_eval("qwen4.batch.attention.output", output);
         return output;
     }
     virtual void trim_cache_to(int) {
@@ -2818,7 +2598,7 @@ public:
         const int batch = hidden.shape(0);
         auto grouped = mlx::core::reshape(hidden, {1, batch * tokens, hidden.shape(2)});
         auto projected = project_inputs(grouped);
-        detail::profile_eval("qwen4.batch.attention.inputs", projected);
+        tyloi::metal::profile_eval("qwen4.batch.attention.inputs", projected);
         if (tokens == 1 && batch >= 2 && batch <= 8) {
             std::vector<MlxGatedDeltaDecodeState> states;
             states.reserve(batch);
@@ -2837,9 +2617,9 @@ public:
                 cache.recurrent = std::move(decoded.states[row].recurrent);
                 ++cache.position;
             }
-            detail::profile_eval("qwen4.batch.attention.core", decoded.output);
+            tyloi::metal::profile_eval("qwen4.batch.attention.core", decoded.output);
             auto output = output_(decoded.output);
-            detail::profile_eval("qwen4.batch.attention.output", output);
+            tyloi::metal::profile_eval("qwen4.batch.attention.output", output);
             return mlx::core::reshape(output, {batch, 1, output.shape(2)});
         }
         std::vector<int> offsets(batch + 1);
@@ -2854,7 +2634,7 @@ public:
         if (!supports_fused_decode() || !confirmed)
             return Qwen4Attention::forward_packed_requests(grouped, caches, positions, offsets, confirmed, tree);
         auto projected = project_inputs(grouped);
-        detail::profile_eval("qwen4.batch.attention.inputs", projected);
+        tyloi::metal::profile_eval("qwen4.batch.attention.inputs", projected);
         if (tree && tree->lanes.size() >= 2 && tree->lanes.size() <= 4) {
             // Submit the request trees together while binding each cache's state directly.
             std::vector<MlxGatedDeltaTreeLane> lanes;
@@ -2955,9 +2735,9 @@ private:
             cache.position += tokens;
             outputs.push_back(std::move(decoded[row].output));
         }
-        detail::profile_eval("qwen4.batch.attention.core", outputs);
+        tyloi::metal::profile_eval("qwen4.batch.attention.core", outputs);
         auto output = output_(mlx::core::astype(mlx::core::concatenate(outputs, 1), grouped.dtype()));
-        detail::profile_eval("qwen4.batch.attention.output", output);
+        tyloi::metal::profile_eval("qwen4.batch.attention.output", output);
         return output;
     }
 
@@ -3002,8 +2782,10 @@ public:
         MlxQwen4LayerCacheSnapshot state;
         state.position = position_;
         state.batch = batch_;
-        state.convolution = detached_copy(*convolution_state_);
-        state.recurrent = detached_copy(*recurrent_state_);
+        state.convolution = mlx::core::array(tyloi::metal::as_array(
+            tyloi::metal::ops::clone(tyloi::metal::tensor(*convolution_state_))));
+        state.recurrent = mlx::core::array(tyloi::metal::as_array(
+            tyloi::metal::ops::clone(tyloi::metal::tensor(*recurrent_state_))));
         mlx::core::eval(*state.convolution, *state.recurrent);
         return state;
     }
@@ -3019,8 +2801,10 @@ public:
                 static_cast<int>(config_.linear_value_head_dim)} ||
             state.convolution->dtype() != mlx::core::float32 || state.recurrent->dtype() != mlx::core::float32)
             throw std::runtime_error("GDN checkpoint topology mismatch");
-        convolution_state_ = detached_copy(*state.convolution);
-        recurrent_state_ = detached_copy(*state.recurrent);
+        convolution_state_ = mlx::core::array(tyloi::metal::as_array(
+            tyloi::metal::ops::clone(tyloi::metal::tensor(*state.convolution))));
+        recurrent_state_ = mlx::core::array(tyloi::metal::as_array(
+            tyloi::metal::ops::clone(tyloi::metal::tensor(*state.recurrent))));
         mlx::core::eval(*convolution_state_, *recurrent_state_);
         batch_ = state.batch;
         position_ = state.position;
@@ -3156,7 +2940,7 @@ public:
         if (fused_decode) {
             const std::vector<array> inputs{
                 hidden, *convolution_state_, *recurrent_state_};
-            auto decoded = detail::component_profile_active()
+            auto decoded = tyloi::profiling::active()
                 ? decode_step(inputs) : compiled_decode_(inputs);
             convolution_state_ = std::move(decoded[1]);
             recurrent_state_ = std::move(decoded[2]);
@@ -3174,7 +2958,7 @@ public:
                     static_cast<int>(config_.linear_value_head_dim)}, mlx::core::float32),
         };
         auto decoded = use_cache && batch == 1 && tokens >= 2 && tokens <= MlxQwen4CausalLm::maximum_verification_rows &&
-                !detail::component_profile_active()
+                !tyloi::profiling::active()
             ? compiled_batch_step_(inputs) : batch_step(inputs);
         if (use_cache && rollback_ && rollback_->position == position_ &&
             rollback_->total_tokens == tokens) {
@@ -3200,7 +2984,7 @@ public:
             throw std::runtime_error(
                 "Qwen4 GDN has no speculative rollback state");
         }
-        auto restored = !detail::component_profile_active()
+        auto restored = !tyloi::profiling::active()
             ? compiled_replay_(*rollback_, accepted_tokens)
             : replay_gated_delta_speculative_prefix(
             *rollback_,
@@ -3330,7 +3114,7 @@ private:
                         output_norm_.eps(), config_.output_gate_silu, config_.linear_tiled_heads, hidden.dtype()).front();
                     for (const auto& output : {decoded.output, decoded.convolution_state,
                             decoded.recurrent_state, *decoded.gate, *decoded.beta}) preparation->add(output);
-                    if (mfq::engine::environment_enabled("TYLOINFER_METAL_DFLASH2_TREES", false)) {
+                    if (tyloi::engine::environment_enabled("TYLOINFER_METAL_DFLASH2_TREES", false)) {
                         const std::array parents{-1, 0, 1, 2, 3, 4, 5, 6, 7, 8};
                         const MlxGatedDeltaTreeLane full_lane{parents, conv, state};
                         const int key_heads = static_cast<int>(config_.linear_num_key_heads);
@@ -3362,8 +3146,7 @@ private:
                         };
                         for (const auto& [count, rows] : layouts) prepare_tree(count, rows, rows);
                         if (config_.hidden_size == 2560 && config_.hc_count == 4 && !config_.ple_layer_ids.empty() &&
-                            mlx_apple_chip_is("Apple M5 Max") &&
-                            mfq::engine::environment_enabled("TYLOINFER_METAL_DFLASH2_AUTO_TREE_ROWS", true)) {
+                            tyloi::engine::environment_enabled("TYLOINFER_METAL_DFLASH2_AUTO_TREE_ROWS", true)) {
                             // A three-request group can spend most of its 16 rows on one lane.
                             prepare_tree(3, 3, 10);
                         }
@@ -3410,8 +3193,8 @@ private:
     std::vector<array> decode_step(const std::vector<array>& inputs,
         const std::vector<array>* projected = nullptr, bool project_output = true) {
         auto projections = projected ? *projected : project_inputs(inputs[0]);
-        detail::profile_eval("qwen4.gdn.qkv", {projections[0], projections[1]});
-        detail::profile_eval("qwen4.gdn.gate", projections[2]);
+        tyloi::metal::profile_eval("qwen4.gdn.qkv", {projections[0], projections[1]});
+        tyloi::metal::profile_eval("qwen4.gdn.gate", projections[2]);
         const Shape gates{1, 1, static_cast<int>(config_.linear_num_value_heads)};
         auto decoded = gated_delta_decode_step(
             projections[0], projections[1], projections[2],
@@ -3423,11 +3206,11 @@ private:
             static_cast<int>(config_.linear_num_value_heads),
             static_cast<int>(config_.linear_value_head_dim),
             1e-6f, output_norm_.eps(), config_.output_gate_silu, config_.linear_tiled_heads, inputs[0].dtype());
-        detail::profile_eval("qwen4.gdn.decode_step",
+        tyloi::metal::profile_eval("qwen4.gdn.decode_step",
             {decoded.output, decoded.convolution_state, decoded.recurrent_state});
         auto normalized = mlx::core::astype(decoded.output, inputs[0].dtype());
         auto output = project_output ? output_(normalized) : std::move(normalized);
-        detail::profile_eval("qwen4.gdn.output", output);
+        tyloi::metal::profile_eval("qwen4.gdn.output", output);
         return {std::move(output), std::move(decoded.convolution_state),
             std::move(decoded.recurrent_state)};
     }
@@ -3440,9 +3223,9 @@ private:
         auto input_projections = projected ? *projected : project_inputs(hidden);
         auto qk = std::move(input_projections[0]);
         auto value = std::move(input_projections[1]);
-        detail::profile_eval("qwen4.gdn.qkv", {qk, value});
+        tyloi::metal::profile_eval("qwen4.gdn.qkv", {qk, value});
         auto z = std::move(input_projections[2]);
-        detail::profile_eval("qwen4.gdn.gate", z);
+        tyloi::metal::profile_eval("qwen4.gdn.gate", z);
         const Shape gate_shape{
             batch, tokens, static_cast<int>(config_.linear_num_value_heads)};
         auto alpha = mlx::core::reshape(input_projections[3], gate_shape);
@@ -3454,7 +3237,7 @@ private:
             decay_scale_);
         auto recurrent_gate = std::move(gates.gate);
         auto recurrent_beta = std::move(gates.beta);
-        detail::profile_eval(
+        tyloi::metal::profile_eval(
             "qwen4.gdn.gates", {recurrent_gate, recurrent_beta});
         auto convolved = linear_conv_qkv(
             inputs[1],
@@ -3467,7 +3250,7 @@ private:
             static_cast<int>(config_.linear_value_head_dim),
             std::nullopt,
             1e-6f);
-        detail::profile_eval(
+        tyloi::metal::profile_eval(
             "qwen4.gdn.conv",
             {
                 convolved.query,
@@ -3483,7 +3266,7 @@ private:
             recurrent_beta,
             inputs[2],
             true, config_.linear_tiled_heads);
-        detail::profile_eval(
+        tyloi::metal::profile_eval(
             "qwen4.gdn.recurrent",
             {recurrent.output, recurrent.state});
         auto normalized = [&]() {
@@ -3514,9 +3297,9 @@ private:
                 Shape{batch, tokens, value_width()});
             return mlx::core::astype(value, hidden.dtype());
         }();
-        detail::profile_eval("qwen4.gdn.output_gate", normalized);
+        tyloi::metal::profile_eval("qwen4.gdn.output_gate", normalized);
         auto output = project_output ? output_(normalized) : std::move(normalized);
-        detail::profile_eval("qwen4.gdn.output", output);
+        tyloi::metal::profile_eval("qwen4.gdn.output", output);
         return {std::move(output), std::move(convolved.state), std::move(recurrent.state),
             std::move(qk), std::move(value), std::move(recurrent_gate), std::move(recurrent_beta)};
     }
@@ -3702,7 +3485,7 @@ public:
 
         auto grouped = mlx::core::reshape(hidden, {1, rows, hidden.shape(2)});
         auto projected = input_projections_(grouped);
-        detail::profile_eval("qwen4.batch.attention.inputs", projected);
+        tyloi::metal::profile_eval("qwen4.batch.attention.inputs", projected);
         for (auto& value : projected) if (value.dtype() != hidden.dtype())
             value = mlx::core::astype(value, hidden.dtype());
         const auto current = array(positions.begin(), {rows}, mlx::core::int32);
@@ -3740,16 +3523,16 @@ public:
         }
         auto gated = mlx::core::depends({qwen4_dense_gqa_decode_batch(packed.query, keys, values, &packed.output_gate)},
             index_updates).front();
-        detail::profile_eval("qwen4.batch.attention.core", gated);
+        tyloi::metal::profile_eval("qwen4.batch.attention.core", gated);
         auto output = output_(gated);
-        detail::profile_eval("qwen4.batch.attention.output", output);
+        tyloi::metal::profile_eval("qwen4.batch.attention.output", output);
         return mlx::core::reshape(output, {rows, 1, output.shape(2)});
     }
     array decode_output_projection(const array& hidden) override { return output_(hidden); }
     void exchange_cache(Qwen4RequestLayerCache& state) override {
         std::swap(speculative_trim_, state.qsa_speculative_trim);
         if (!state.pooled) state.pooled.emplace(maximum_,
-            static_cast<int>(config_.indexer_head_dim), mlx::core::float32);
+            static_cast<int>(config_.indexer_head_dim), tyloi::ScalarType::float32);
         std::swap(batch_, state.batch);
         cache_.swap(state.kv);
         offloaded_kv_.swap(state.offloaded_kv);
@@ -3758,6 +3541,7 @@ public:
         std::swap(index_tail_start_, state.index_start);
         std::swap(index_position_, state.index_position);
         std::swap(pooled_index_cache_, *state.pooled);
+        std::swap(pooled_resources_, state.pooled_resources);
         std::swap(index_resources_, state.attention_resources);
     }
     const std::vector<array>& training_context() const { return training_context_; }
@@ -3860,7 +3644,7 @@ public:
         if (index_position() != position)
             throw std::runtime_error("QSA history caches diverged");
         append_index_keys(raw_key, positions_full);
-        return mlx::core::depends({cache_->key_storage()}, {cache_->value_storage(), *index_tail_, pooled_index_cache_.view()}).at(0);
+        return mlx::core::depends({cache_->key_storage()}, {cache_->value_storage(), *index_tail_, tyloi::metal::as_array(pooled_index_cache_.view())}).at(0);
     }
 
     MlxQwen4LayerCacheSnapshot snapshot(bool detached) const override {
@@ -3871,14 +3655,16 @@ public:
         state.batch = batch_;
         state.index_start = index_tail_start_;
         state.index_ratio = static_cast<int>(config_.indexer_compress_ratio);
-        state.index_keys = detached ? detached_copy(*index_tail_) : *index_tail_;
+        state.index_keys = detached ? mlx::core::array(tyloi::metal::as_array(
+            tyloi::metal::ops::clone(tyloi::metal::tensor(*index_tail_)))) : *index_tail_;
         if (offloaded_kv_) {
             state.offloaded_kv = offloaded_kv_->snapshot();
             if (offloaded_pool_->position()) state.offloaded_pooled_keys = offloaded_pool_->snapshot();
         } else {
             state.kv = cache_->snapshot(detached);
             if (pooled_index_cache_.position() > 0)
-                state.pooled_keys = detached ? detached_copy(pooled_index_cache_.view()) : pooled_index_cache_.view();
+                state.pooled_keys = detached ? mlx::core::array(tyloi::metal::as_array(
+                    tyloi::metal::ops::clone(pooled_index_cache_.view()))) : tyloi::metal::as_array(pooled_index_cache_.view());
         }
         if (state.index_keys) state.index_keys->eval();
         if (state.pooled_keys) state.pooled_keys->eval();
@@ -3904,7 +3690,8 @@ public:
             (pooled && !state.pooled_keys && !state.offloaded_pooled_keys))
             throw std::runtime_error("QSA checkpoint topology mismatch");
         reset(state.batch);
-        index_tail_ = detached_copy(*state.index_keys);
+        index_tail_ = mlx::core::array(tyloi::metal::as_array(
+            tyloi::metal::ops::clone(tyloi::metal::tensor(*state.index_keys))));
         index_tail_start_ = state.index_start;
         index_position_ = state.position;
         index_resources_.set({index_tail_->nbytes() + index_tail_->dtype().size(), static_cast<std::size_t>(state.batch)});
@@ -3916,13 +3703,13 @@ public:
         } else {
             if (!state.kv) throw std::runtime_error("offloaded QSA checkpoint requires KV offload enabled");
             cache_->restore_snapshot(*state.kv);
-            if (state.pooled_keys) pooled_index_cache_.append(*state.pooled_keys);
+            if (state.pooled_keys) append_pooled(*state.pooled_keys);
         }
     }
     std::size_t cache_bytes() const noexcept override {
         return (cache_ ? cache_->key_storage().nbytes() +
             cache_->value_storage().nbytes() : 0) +
-            (index_tail_ ? index_tail_->nbytes() + index_tail_->dtype().size() : 0) + pooled_index_cache_.storage_bytes() +
+            (index_tail_ ? index_tail_->nbytes() + index_tail_->dtype().size() : 0) + (pooled_index_cache_.storage().defined() ? pooled_index_cache_.storage().nbytes() : 0) +
             (offloaded_kv_ ? offloaded_kv_->resident_bytes() : 0);
     }
     std::string_view profile_name() const noexcept override {
@@ -3973,7 +3760,9 @@ public:
             maximum_,
             static_cast<int>(config_.head_dim), 16, mlx::core::float16, true);
         if (!kv_store_) {
-            pooled_index_cache_.reset(batch);
+            MlxResidentBudgetScope::reserve(pooled_index_cache_.reset_bytes(batch));
+            pooled_index_cache_.reset(batch, 16, tyloi::Device{tyloi::DeviceType::metal, 0});
+            report_pooled_resources();
         }
         index_tail_.reset();
         index_tail_start_ = 0;
@@ -3991,7 +3780,8 @@ public:
         index_tail_start_ = 0;
         index_position_ = 0;
         index_resources_.set({});
-        pooled_index_cache_.clear();
+        pooled_index_cache_.reset();
+        report_pooled_resources();
         speculative_trim_ = 0;
         batch_ = 0;
     }
@@ -4173,7 +3963,7 @@ public:
             } else {
                 cache_->append_only(key, value);
                 if (!cache_->quantized()) {
-                    auto cache = cache_->view();
+                    auto cache = mlx_kv_view(cache_->storage(), cache_->position());
                     key_cache = std::move(cache.first);
                     value_cache = std::move(cache.second);
                 }
@@ -4187,7 +3977,7 @@ public:
         }
         const int ratio = static_cast<int>(config_.indexer_compress_ratio);
         const auto pooled_keys = [&]() -> array {
-            return use_cache ? pooled_index_cache_.view() : pool_index_keys(
+            return use_cache ? tyloi::metal::as_array(pooled_index_cache_.view()) : pool_index_keys(
                 raw_key, positions_full, 0, tokens / ratio);
         };
         if (auto* lora = MlxMtpLora::current(); lora && lora->collecting()) {
@@ -4210,7 +4000,12 @@ public:
             if (use_cache && cache_ && cache_->quantized()) {
                 std::optional<array> blocks;
                 if (cache_->position() > config_.indexer_budget) blocks = selected_blocks(index_query, pooled_keys(), query_offset);
-                return cache_->sparse_attention(query, blocks, query_offset, ratio, static_cast<int>(config_.indexer_budget));
+                if (query.ndim() != 4 || query.shape(0) != cache_->storage().batch ||
+                    query.shape(3) != cache_->storage().head_dim)
+                    throw std::invalid_argument("compressed QSA query topology mismatch");
+                return mlx_kv_sparse_attention(query, cache_->key_storage(), cache_->value_storage(),
+                    blocks, cache_->storage().quantization, cache_->position(), query_offset, ratio,
+                    static_cast<int>(config_.indexer_budget));
             }
             if (use_cache && offloaded_kv_) {
                 std::optional<array> blocks;
@@ -4273,7 +4068,7 @@ public:
                 : sparse;
         }();
         if (use_cache) attended = offloaded_kv_ ? mlx::core::depends({attended}, {*index_tail_}).at(0)
-            : mlx::core::depends({attended}, {*index_tail_, pooled_index_cache_.view()}).at(0);
+            : mlx::core::depends({attended}, {*index_tail_, tyloi::metal::as_array(pooled_index_cache_.view())}).at(0);
         const Shape gate_shape{batch, tokens, static_cast<int>(config_.num_attention_heads), static_cast<int>(config_.head_dim)};
         auto output_input = qwen4_qsa_output_gate(mlx::core::reshape(attended, gate_shape),
             mlx::core::reshape(output_gate, gate_shape), hidden.dtype());
@@ -4329,22 +4124,51 @@ private:
     int index_position() const noexcept {
         return index_position_;
     }
+    void report_pooled_resources() {
+        const auto& storage = pooled_index_cache_.storage();
+        if (storage.defined())
+            pooled_resources_.set({storage.nbytes(), static_cast<std::size_t>(storage.size(0))});
+        else
+            pooled_resources_.set({});
+    }
+    void append_pooled(const array& value) {
+        if (value.ndim() != 3 || value.shape(0) <= 0 || value.shape(1) <= 0 ||
+            value.shape(2) != config_.indexer_head_dim)
+            throw std::runtime_error("MLX sequence-cache append mismatch");
+        const int batch = value.shape(0), tokens = value.shape(1);
+        try {
+            if (!pooled_index_cache_.storage().defined() || pooled_index_cache_.storage().size(0) != batch) {
+                const int capacity = std::max(16, tokens);
+                MlxResidentBudgetScope::reserve(pooled_index_cache_.reset_bytes(batch, capacity));
+                pooled_index_cache_.reset(batch, capacity, tyloi::Device{tyloi::DeviceType::metal, 0});
+            }
+            if (const auto bytes = pooled_index_cache_.growth_bytes(batch, tokens))
+                MlxResidentBudgetScope::reserve(bytes);
+            pooled_index_cache_.append(tyloi::metal::tensor(value));
+        } catch (...) {
+            report_pooled_resources();
+            throw;
+        }
+        report_pooled_resources();
+    }
     void append_index_keys(const array& keys, const array& positions_full) {
         const int ratio = static_cast<int>(config_.indexer_compress_ratio);
         const int end = index_position_ + keys.shape(1);
         auto raw = mlx::core::astype(keys, mlx::core::float16);
         if (index_tail_) raw = mlx::core::concatenate({*index_tail_, raw}, 1);
-        const int cached = offloaded_pool_ ? offloaded_pool_->position() : pooled_index_cache_.position();
+        const int cached = offloaded_pool_ ? offloaded_pool_->position() : static_cast<int>(pooled_index_cache_.position());
         const int begin = cached - index_tail_start_ / ratio;
         const int complete = end / ratio - index_tail_start_ / ratio;
         if (begin < complete) {
             auto pooled = pool_index_keys(raw, positions_full, begin, complete, index_tail_start_);
             if (offloaded_pool_) offloaded_pool_->append(pooled);
-            else pooled_index_cache_.append(pooled);
+            else append_pooled(pooled);
         }
         const int keep = std::max(index_tail_start_, std::max(0, end - MlxQwen4CausalLm::maximum_verification_rows) / ratio * ratio);
-        index_tail_ = detached_copy(mlx::core::slice(raw, Shape{0, keep - index_tail_start_, 0},
-            Shape{keys.shape(0), raw.shape(1), keys.shape(2)}));
+        index_tail_ = mlx::core::array(tyloi::metal::as_array(
+            tyloi::metal::ops::clone(tyloi::metal::tensor(mlx::core::slice(
+                raw, Shape{0, keep - index_tail_start_, 0},
+                Shape{keys.shape(0), raw.shape(1), keys.shape(2)})))));
         index_tail_start_ = keep;
         index_position_ = end;
         index_resources_.set({index_tail_->nbytes() + index_tail_->dtype().size(), static_cast<std::size_t>(keys.shape(0))});
@@ -4353,8 +4177,10 @@ private:
         if (position < index_tail_start_ || position > index_position_)
             throw std::runtime_error("QSA rollback exceeds the uncommitted index tail");
         if (position == 0) index_tail_.reset();
-        else index_tail_ = detached_copy(mlx::core::slice(*index_tail_, Shape{0, 0, 0},
-            Shape{batch_, position - index_tail_start_, static_cast<int>(config_.indexer_head_dim)}));
+        else index_tail_ = mlx::core::array(tyloi::metal::as_array(
+            tyloi::metal::ops::clone(tyloi::metal::tensor(mlx::core::slice(
+                *index_tail_, Shape{0, 0, 0},
+                Shape{batch_, position - index_tail_start_, static_cast<int>(config_.indexer_head_dim)})))));
         index_position_ = position;
         index_resources_.set({index_tail_ ? index_tail_->nbytes() + index_tail_->dtype().size() : 0,
             index_tail_ ? static_cast<std::size_t>(batch_) : 0});
@@ -4396,7 +4222,7 @@ private:
               (maximum +
                static_cast<int>(config_.indexer_compress_ratio) - 1) /
                   static_cast<int>(config_.indexer_compress_ratio),
-              static_cast<int>(config_.indexer_head_dim), mlx::core::float32) {
+              static_cast<int>(config_.indexer_head_dim), tyloi::ScalarType::float32) {
         const int width = static_cast<int>(config_.num_attention_heads * config_.head_dim);
         if (query_.output_size() != (gate_ ? width : 2 * width) ||
             (gate_ && (gate_->input_size() != config_.hidden_size || gate_->output_size() != width)))
@@ -4631,8 +4457,7 @@ private:
             return;
         }
         if (pooled_index_cache_.position() > target) {
-            pooled_index_cache_.trim(
-                pooled_index_cache_.position() - target);
+            pooled_index_cache_.truncate(target);
         }
     }
 
@@ -4651,7 +4476,7 @@ private:
     MlxProjectionBatch cache_projections_;
     MlxRmsNorm index_query_norm_;
     MlxRmsNorm index_key_norm_;
-    std::shared_ptr<QsaKvStore> kv_store_ = mlx_qsa_kv_offload_store();
+    std::shared_ptr<tyloi::cache::QsaKvStore> kv_store_ = mlx_qsa_kv_offload_store();
     std::unique_ptr<MlxQsaKvOffload> offloaded_kv_;
     std::unique_ptr<MlxQsaIndexOffload> offloaded_pool_;
     std::unique_ptr<MlxKvCache> cache_;
@@ -4659,7 +4484,8 @@ private:
     int index_tail_start_ = 0;
     int index_position_ = 0;
     MlxResourceTelemetry index_resources_;
-    MlxSequenceCache pooled_index_cache_;
+    tyloi::state::Sequence pooled_index_cache_;
+    MlxResourceTelemetry pooled_resources_;
     int speculative_trim_ = 0;
     int batch_ = 0;
 };
@@ -4722,10 +4548,10 @@ public:
         if (ple_) {
             streams = streams + (tree ? ple_->forward_tree(streams, *prefetched_ple, *tree)
                 : ple_->forward_requests(streams, ids, offsets, caches, confirmed, prefetched_ple));
-            detail::profile_eval("qwen4.ple", streams);
+            tyloi::metal::profile_eval("qwen4.ple", streams);
         }
         auto av = attention_gr_.pre(streams);
-        detail::profile_eval("qwen4.attention_mhc_pre", av.branch);
+        tyloi::metal::profile_eval("qwen4.attention_mhc_pre", av.branch);
         auto attention = [&] {
             if (tree || !decode || !uniform)
                 return attention_->forward_packed_requests(av.branch, caches, positions, offsets, confirmed, tree);
@@ -4735,10 +4561,10 @@ public:
             return mlx::core::reshape(result, {1, batch * tokens, result.shape(2)});
         }();
         auto fv = ffn_gr_.pre_after(attention, av);
-        detail::profile_eval("qwen4.attention_post_ffn_pre", fv.branch);
+        tyloi::metal::profile_eval("qwen4.attention_post_ffn_pre", fv.branch);
         auto result = ffn_gr_.post(moe_(fv.branch, prefetched_routed, decode, nullptr, confirmed > 0,
             tree && tree->tuned_dflash_width >= 3), fv);
-        detail::profile_eval("qwen4.ffn_mhc_post", result);
+        tyloi::metal::profile_eval("qwen4.ffn_mhc_post", result);
         return result;
     }
     void prepare_training(MlxMtpLora& lora) const {
@@ -4936,12 +4762,12 @@ public:
                     use_cache,
                     speculative_confirmed,
                     prefetched_ple);
-            detail::profile_eval("qwen4.ple", hidden_streams);
+            tyloi::metal::profile_eval("qwen4.ple", hidden_streams);
         }
         auto attention_values = residual_state && *residual_state && !ple_
             ? attention_gr_.pre_after((*residual_state)->branch, (*residual_state)->values)
             : attention_gr_.pre(hidden_streams);
-        detail::profile_eval(
+        tyloi::metal::profile_eval(
             "qwen4.attention_mhc_pre",
             attention_values.branch);
         auto branch = attention_->forward(
@@ -4950,14 +4776,14 @@ public:
             positions_full,
             use_cache,
             speculative_confirmed);
-        detail::profile_eval(attention_->profile_name(), branch);
+        tyloi::metal::profile_eval(attention_->profile_name(), branch);
         auto ffn_values = ffn_gr_.pre_after(branch, attention_values);
-        detail::profile_eval(
+        tyloi::metal::profile_eval(
             "qwen4.attention_mhc_post",
             ffn_values.residual);
-        detail::profile_eval("qwen4.ffn_mhc_pre", ffn_values.branch);
+        tyloi::metal::profile_eval("qwen4.ffn_mhc_pre", ffn_values.branch);
         branch = moe_(ffn_values.branch, prefetched, false, deferred_route, speculative_confirmed > 0);
-        detail::profile_eval("qwen4.moe", branch);
+        tyloi::metal::profile_eval("qwen4.moe", branch);
         auto output = ffn_gr_.post(branch, ffn_values);
         if (residual_state) residual_state->emplace(DeferredResidual{branch, ffn_values});
         if (lora) {
@@ -4976,7 +4802,7 @@ public:
                 });
             } else lora->capture({}, {});
         }
-        detail::profile_eval("qwen4.ffn_mhc_post", output);
+        tyloi::metal::profile_eval("qwen4.ffn_mhc_post", output);
         return output;
     }
 
@@ -5051,8 +4877,10 @@ public:
             }
             if (position < state.index_start)
                 throw std::runtime_error("MTP checkpoint exceeds the uncommitted index tail");
-            state.index_keys = detached_copy(mlx::core::slice(*state.index_keys, Shape{0, 0, 0},
-                Shape{state.batch, position - state.index_start, state.index_keys->shape(2)}));
+            state.index_keys = mlx::core::array(tyloi::metal::as_array(
+                tyloi::metal::ops::clone(tyloi::metal::tensor(mlx::core::slice(
+                    *state.index_keys, Shape{0, 0, 0},
+                    Shape{state.batch, position - state.index_start, state.index_keys->shape(2)})))));
             const int pooled = position / static_cast<int>(config_.indexer_compress_ratio);
             if (state.offloaded_pooled_keys) {
                 if (!pooled) state.offloaded_pooled_keys.reset();
@@ -5372,14 +5200,14 @@ struct MlxQwen4RequestCache {
     std::optional<array> draft_hidden, draft_ids, draft_result;
     std::vector<std::int32_t> verified_ids;
     MlxMtpHistoryBuffer pending_history;
-    mfq::engine::mtp::PolicyState policy;
+    tyloi::engine::mtp::PolicyState policy;
     std::shared_ptr<MlxQwen4TreeTransaction> tree;
     std::size_t bytes() const noexcept {
         std::size_t result = 0;
         const auto add_layers = [&](const auto& list) { for (const auto& layer : list) {
             if (layer.kv) result += layer.kv->key_storage().nbytes() + layer.kv->value_storage().nbytes();
             if (layer.offloaded_kv) result += layer.offloaded_kv->resident_bytes();
-            if (layer.pooled) result += layer.pooled->storage_bytes();
+            if (layer.pooled) result += (layer.pooled->storage().defined() ? layer.pooled->storage().nbytes() : 0);
             for (const auto* value : {&layer.convolution, &layer.recurrent, &layer.index_tail, &layer.ple_convolution})
                 if (*value) result += (*value)->nbytes();
         }};
@@ -5701,7 +5529,7 @@ struct MlxQwen4CausalLm::Impl {
             if (config.hidden_size == 2560 && config.hc_count == 4 && !config.ple_layer_ids.empty() &&
                 config.num_attention_heads == 24 && config.num_key_value_heads == 2 && config.head_dim == 256 &&
                 !config.yarn.enabled && qsa_decode_prologue_enabled() &&
-                preparation->activation_dtype() == mlx::core::bfloat16 && mlx_apple_chip_is("Apple M5 Max"))
+                preparation->activation_dtype() == mlx::core::bfloat16 && metal_supports_nax())
                 qwen4_qsa_prepare_batched_tree();
         }
         std::optional<MlxLinear> output;
@@ -5740,7 +5568,7 @@ struct MlxQwen4CausalLm::Impl {
                 model.record("model.block.0.mlp.experts.gate.weight").dtype == "MLX-AFFINE") {
                 native_expert_cache = std::make_shared<MlxAffineExpertCache>(model, prefixes, *expert_cache_bytes, 8);
             } else try {
-                ssd_expert_cache = mfq::with_mfq_compat([&] { return std::make_shared<MlxMoeSsdExpertCache>(
+                ssd_expert_cache = tyloi::with_mfq_compat([&] { return std::make_shared<MlxMoeSsdExpertCache>(
                     model,
                     prefixes,
                     static_cast<std::size_t>(config.hidden_size),
@@ -5750,7 +5578,7 @@ struct MlxQwen4CausalLm::Impl {
                     8,
                     *expert_cache_bytes >= prefill_buffers_minimum); });
             } catch (const MlxMfeMxfp4Unsupported&) {
-                mfe_offload_cache = mfq::with_mfq_compat([&] { return std::make_shared<MlxMfeOffloadCache>(
+                mfe_offload_cache = tyloi::with_mfq_compat([&] { return std::make_shared<MlxMfeOffloadCache>(
                     model,
                     *expert_cache_bytes,
                     static_cast<int>(config.num_experts)); });
@@ -5914,7 +5742,7 @@ struct MlxQwen4CausalLm::Impl {
         auto current_positions = prompt_positions.current(full_positions, start, tokens);
         const bool bounded_prefill = tokens > 1;
         const bool dispatch_decode = batch == 1 && tokens <= maximum_verification_rows && decode_async_enabled() &&
-            !detail::component_profile_active();
+            !tyloi::profiling::active();
         const auto dispatch_interval = static_cast<std::size_t>(decode_async_interval());
         const auto rows = static_cast<std::size_t>(batch) *
             static_cast<std::size_t>(tokens);
@@ -5922,7 +5750,7 @@ struct MlxQwen4CausalLm::Impl {
         std::vector<array> captured;
         std::optional<Qwen4Layer::DeferredResidual> residual_state;
         const bool defer_residual = rows <= 4 && auxiliary_layers.empty() && !MlxMtpLora::current() &&
-            !detail::component_profile_active();
+            !tyloi::profiling::active();
         std::array<
             std::optional<MlxSsdPrefetchedExpertLayer>,
             2> routed_pipeline;
@@ -5934,7 +5762,7 @@ struct MlxQwen4CausalLm::Impl {
         }
         for (std::size_t index = 0; index < layers.size(); ++index) {
             if (use_cache && batch == 1 && tokens == 1 && !speculative_confirmed &&
-                !MlxMtpLora::current() && !detail::component_profile_active()) {
+                !MlxMtpLora::current() && !tyloi::profiling::active()) {
                 std::vector<Qwen4CachedRoute> routes;
                 std::vector<Qwen4Layer::RouteCheckpoint> states;
                 for (auto next = index; next < layers.size() && next < index + 4; ++next) {
@@ -5993,7 +5821,7 @@ struct MlxQwen4CausalLm::Impl {
                 defer_residual ? &residual_state : nullptr);
             if (!auxiliary_layers.empty()) append_hidden_capture(index, streams, captured);
             if (prefetched != nullptr) {
-                detail::eval_with_timing(streams);
+                tyloi::metal::eval_with_timing(streams);
                 residual_state.reset();
                 routed_pipeline[index % 2].reset();
                 if (index + 2 < layers.size()) {
@@ -6009,7 +5837,7 @@ struct MlxQwen4CausalLm::Impl {
         }
         if (!captured.empty()) auxiliary_hidden = mlx::core::concatenate(captured, -1);
         auto output_hidden = mixer.mix(streams);
-        detail::profile_eval("qwen4.final_mhc", output_hidden);
+        tyloi::metal::profile_eval("qwen4.final_mhc", output_hidden);
         if (last_token_only && tokens > 1) {
             output_hidden = mlx::core::slice(
                 output_hidden,
@@ -6129,7 +5957,7 @@ public:
     std::shared_ptr<MlxTqExpertCache> tq_expert_cache;
     std::shared_ptr<MlxPackedExpertCache> native_expert_cache;
     MlxMtpGenerationStats last_mtp_stats;
-    mfq::engine::mtp::PolicyState mtp_policy_state;
+    tyloi::engine::mtp::PolicyState mtp_policy_state;
     int cache_batch = 0;
     int cache_position = 0;
     bool speculative_pending = false;
@@ -6175,7 +6003,7 @@ std::shared_ptr<MlxQwen4RequestCache> MlxQwen4CausalLm::make_request_cache() {
     cache->layers.resize(impl_->layers.size());
     if (impl_->mtp) cache->predictor_layers.resize(impl_->mtp->layer_count());
     for (auto& layer : cache->layers)
-        layer.pooled.emplace(impl_->maximum, static_cast<int>(impl_->config.indexer_head_dim), mlx::core::float32);
+        layer.pooled.emplace(impl_->maximum, static_cast<int>(impl_->config.indexer_head_dim), tyloi::ScalarType::float32);
     std::erase_if(impl_->request_caches, [](const auto& entry) { return entry.expired(); });
     impl_->request_caches.push_back(cache);
     return cache;
@@ -6272,7 +6100,7 @@ std::vector<array> MlxQwen4CausalLm::prefill_requests(
             layer_caches, positions, offsets, false, 0, prefetched, &ple_pipeline[index]);
         if (!impl_->auxiliary_layers.empty()) impl_->append_hidden_capture(index, streams, captured);
         if (prefetched) {
-            detail::eval_with_timing(streams);
+            tyloi::metal::eval_with_timing(streams);
             routed[index % 2].reset();
             if (index + 2 < impl_->layers.size())
                 routed[index % 2] = impl_->layers[index + 2].prefetch_routed(packed.size());
@@ -6480,7 +6308,7 @@ void MlxQwen4CausalLm::set_hidden_capture_layers(std::vector<int> layers) {
                     int(impl_->config.hidden_size), int(impl_->config.hc_count)));
             };
             add(mlx::core::float32);
-            if (mfq::engine::environment_enabled("TYLOINFER_METAL_DFLASH2_TREES", false)) {
+            if (tyloi::engine::environment_enabled("TYLOINFER_METAL_DFLASH2_TREES", false)) {
                 add(mlx::core::bfloat16);
                 const mlx::core::array retained({0, 1}, mlx::core::int32);
                 for (const auto dtype : {mlx::core::float16, mlx::core::bfloat16, mlx::core::float32})
@@ -6746,7 +6574,7 @@ std::vector<std::pair<array, array>> MlxQwen4CausalLm::forward_request_windows(
         const auto& config = impl_->config;
         const bool linear_trees = native_mtp && impl_->mtp && caches.size() >= 2 && caches.size() <= 4 &&
             config.hidden_size == 2560 && config.hc_count == 4 && !config.ple_layer_ids.empty() &&
-            !ssd_expert_payload_bytes() && mlx_apple_chip_is("Apple M5 Max") &&
+            !ssd_expert_payload_bytes() &&
             std::ranges::all_of(windows, [](const auto& window) { return window.size() > 1; }) &&
             std::ranges::all_of(caches, [this](const auto& cache) { return cache && can_verify_request_tree(*cache); });
         if (!linear_trees) return forward_packed_requests(caches, tokens, offsets, true);
@@ -6828,9 +6656,9 @@ std::pair<array, array> MlxQwen4CausalLm::forward_packed_requests(
     }
     if (!captured.empty()) impl_->auxiliary_hidden = mlx::core::concatenate(captured, -1);
     auto output_hidden = impl_->mixer.mix(streams);
-    detail::profile_eval("qwen4.final_mhc", output_hidden);
+    tyloi::metal::profile_eval("qwen4.final_mhc", output_hidden);
     auto logits = project_logits(impl_->output, impl_->embedding, output_hidden);
-    detail::profile_eval("qwen4.output", logits);
+    tyloi::metal::profile_eval("qwen4.output", logits);
     for (std::size_t row = 0; row < caches.size(); ++row) {
         const auto& cache = caches[row];
         const int count = offsets[row + 1] - offsets[row];
@@ -6914,7 +6742,7 @@ std::size_t MlxQwen4CausalLm::kv_cache_bytes() const noexcept {
     return bytes;
 }
 
-std::optional<QsaKvStoreStats> MlxQwen4CausalLm::qsa_kv_offload_stats() const {
+std::optional<tyloi::cache::QsaKvStoreStats> MlxQwen4CausalLm::qsa_kv_offload_stats() const {
     if (kv_offload_store_) return kv_offload_store_->stats();
     return std::nullopt;
 }
@@ -6930,7 +6758,7 @@ std::size_t MlxQwen4CausalLm::dynamic_weight_bytes() const noexcept {
     if (impl_->native_expert_cache) return impl_->native_expert_cache->resident_bytes();
     if (impl_->tq_expert_cache) return impl_->tq_expert_cache->resident_bytes();
     // MXFP4 arenas are preallocated and already part of the load baseline.
-    return (mfq::mfq_compat_enabled && impl_->mfe_offload_cache) ? impl_->mfe_offload_cache->resident_packed_bytes() : 0;
+    return (tyloi::mfq_compat_enabled && impl_->mfe_offload_cache) ? impl_->mfe_offload_cache->resident_packed_bytes() : 0;
 }
 
 std::size_t MlxQwen4CausalLm::set_expert_cache_limit(std::size_t bytes) {
@@ -6982,7 +6810,7 @@ std::size_t MlxQwen4CausalLm::set_expert_cache_limit(std::size_t bytes) {
     }
     if (!impl_->mfe_offload_cache) {
         if (!impl_->ssd_expert_cache && resident_full_expert_bytes() <= bytes) return 0;
-        auto cache = mfq::with_mfq_compat([&] { return std::make_shared<MlxMfeOffloadCache>(*impl_->source, bytes,
+        auto cache = tyloi::with_mfq_compat([&] { return std::make_shared<MlxMfeOffloadCache>(*impl_->source, bytes,
             static_cast<int>(impl_->config.num_experts)); });
         for (const auto& layer : impl_->layers) layer.validate_offload(cache);
         if (impl_->mtp && !impl_->mtp_full_precision) impl_->mtp->validate_offload(cache);
@@ -7022,7 +6850,7 @@ std::size_t MlxQwen4CausalLm::reclaimable_expert_bytes() const noexcept {
     if (impl_->native_expert_cache) return impl_->native_expert_cache->resident_bytes();
     if (impl_->tq_expert_cache) return impl_->tq_expert_cache->resident_bytes();
     if (impl_->ssd_expert_cache) return impl_->ssd_expert_cache->cache_limit_bytes();
-    return resident_full_expert_bytes() + ((mfq::mfq_compat_enabled && impl_->mfe_offload_cache) ? impl_->mfe_offload_cache->resident_packed_bytes() : 0);
+    return resident_full_expert_bytes() + ((tyloi::mfq_compat_enabled && impl_->mfe_offload_cache) ? impl_->mfe_offload_cache->resident_packed_bytes() : 0);
 }
 
 std::size_t MlxQwen4CausalLm::resident_full_expert_bytes() const noexcept {
@@ -7039,7 +6867,7 @@ std::size_t MlxQwen4CausalLm::ssd_expert_payload_bytes() const noexcept {
     if (impl_->native_expert_cache) return impl_->native_expert_cache->backing_bytes();
     if (impl_->tq_expert_cache) return impl_->tq_expert_cache->backing_bytes();
     if (impl_->mfe_offload_cache) return impl_->mfe_offload_cache->backing_payload_bytes();
-    return (mfq::mfq_compat_enabled && impl_->ssd_expert_cache) ? impl_->expert_payload_bytes : 0;
+    return (tyloi::mfq_compat_enabled && impl_->ssd_expert_cache) ? impl_->expert_payload_bytes : 0;
 }
 
 std::int32_t MlxQwen4CausalLm::generate(
@@ -7175,14 +7003,14 @@ std::int32_t MlxQwen4CausalLm::generate_prepared_impl(
     }
     double prefill_ms = 0.0;
     std::optional<array> prefill_hidden;
-    const bool profile_prefill = detail::component_profile_requested();
-    detail::ComponentProfile component_profile;
+    const bool profile_prefill = tyloi::metal::component_profile_requested();
+    tyloi::profiling::Components component_profile;
     const auto profile_started = std::chrono::steady_clock::now();
     auto logits = [&] {
-        mfq::engine::PrefillActivity prefill_activity;
-        detail::ScopedComponentProfile component_scope(
+        tyloi::engine::PrefillActivity prefill_activity;
+        tyloi::profiling::ProfileScope component_scope(
             profile_prefill ? &component_profile : nullptr);
-        detail::ScopedMlxEvaluationTiming timing(
+        tyloi::profiling::EvaluationScope timing(
             prefill_callback ? &prefill_ms : nullptr);
         std::optional<array> last_logits;
         for (std::size_t offset = reused; offset < prompt.size();) {
@@ -7222,9 +7050,9 @@ std::int32_t MlxQwen4CausalLm::generate_prepared_impl(
         auto value = mlx_last_token_logits(
             *last_logits, vocab);
         if (profile_prefill) {
-            detail::profile_eval("qwen4.output", value);
+            tyloi::metal::profile_eval("qwen4.output", value);
         } else if (prefill_callback) {
-            detail::eval_with_timing(value);
+            tyloi::metal::eval_with_timing(value);
         }
         return value;
     }();
@@ -7547,12 +7375,12 @@ std::int32_t MlxQwen4CausalLm::generate_prepared_impl(
         if (callback && !callback(token)) break;
         if (generated == limit) break;
         const int decode_step = generated - 1;
-        const int profile_skip = detail::component_profile_skip_steps();
-        const bool profile_step = detail::component_profile_requested()
+        const int profile_skip = tyloi::metal::component_profile_skip_steps();
+        const bool profile_step = tyloi::metal::component_profile_requested()
             && decode_step >= profile_skip
-            && decode_step - profile_skip < detail::component_profile_steps();
-        detail::ComponentProfile decode_profile;
-        detail::ScopedComponentProfile decode_profile_scope(
+            && decode_step - profile_skip < tyloi::metal::component_profile_steps();
+        tyloi::profiling::Components decode_profile;
+        tyloi::profiling::ProfileScope decode_profile_scope(
             profile_step ? &decode_profile : nullptr);
         const auto decode_started = std::chrono::steady_clock::now();
         if (prefix_cache) {
@@ -7564,7 +7392,7 @@ std::int32_t MlxQwen4CausalLm::generate_prepared_impl(
             logits = mlx_last_token_logits(forward(token_ids, true), vocab);
         }
         if (profile_step) {
-            detail::profile_eval("qwen4.output", logits);
+            tyloi::metal::profile_eval("qwen4.output", logits);
             const double wall_ms = std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - decode_started).count();
             const double evaluated_ms = decode_profile.evaluated_ms();
@@ -7621,7 +7449,7 @@ std::size_t MlxQwen4CausalLm::expert_cache_limit_bytes() const noexcept {
     if (impl_->ssd_expert_cache) {
         return impl_->ssd_expert_cache->cache_limit_bytes();
     }
-    return (mfq::mfq_compat_enabled && impl_->mfe_offload_cache)
+    return (tyloi::mfq_compat_enabled && impl_->mfe_offload_cache)
         ? impl_->mfe_offload_cache->cache_limit_bytes()
         : 0;
 }
@@ -7701,9 +7529,9 @@ const std::string& MlxQwen4CausalLm::mtp_cache_fingerprint() const noexcept { re
 
 void MlxQwen4CausalLm::prepare_mtp_ttt(const std::filesystem::path& directory) {
     if (!mtp_ttt_requested() || !impl_->mtp_full_precision || impl_->mtp_lora) return;
-    const auto hot = mfq::engine::environment_uint64("TYLOINFER_MTP_TTT_RAM_BYTES", 12ULL << 30);
-    const auto disk = mfq::engine::environment_uint64("TYLOINFER_MTP_TTT_DISK_BYTES", 16ULL << 30);
-    const auto key = mfq::cache::block_hash_hex(mfq::cache::sha256(impl_->mtp_base_key));
+    const auto hot = tyloi::engine::environment_uint64("TYLOINFER_MTP_TTT_RAM_BYTES", 12ULL << 30);
+    const auto disk = tyloi::engine::environment_uint64("TYLOINFER_MTP_TTT_DISK_BYTES", 16ULL << 30);
+    const auto key = tyloi::cache::block_hash_hex(tyloi::cache::sha256(impl_->mtp_base_key));
     const auto& config = impl_->config;
     const int h = config.hidden_size, q = config.num_attention_heads * config.head_dim;
     std::vector<MlxMtpLoraProjection> layout{{"attention.q", h, q}, {"attention.gate", h, q}, {"attention.o", q, h}};
@@ -7760,9 +7588,9 @@ MlxQwen4TextSessionState MlxQwen4CausalLm::capture_text_session_state(
     const auto bytes = [&](const MlxQwen4LayerCacheSnapshot& layer) {
         if (layer.kv) state.bytes += layer.kv->nbytes();
         if (layer.offloaded_kv) state.bytes += layer.offloaded_kv->rows.tail.size() +
-            layer.offloaded_kv->rows.blocks.size() * sizeof(QsaKvStore::BlockPtr);
+            layer.offloaded_kv->rows.blocks.size() * sizeof(tyloi::cache::QsaKvStore::BlockPtr);
         if (layer.offloaded_pooled_keys) state.bytes += layer.offloaded_pooled_keys->rows.tail.size() +
-            layer.offloaded_pooled_keys->rows.blocks.size() * sizeof(QsaKvStore::BlockPtr);
+            layer.offloaded_pooled_keys->rows.blocks.size() * sizeof(tyloi::cache::QsaKvStore::BlockPtr);
         for (const auto* value : {&layer.index_keys, &layer.pooled_keys, &layer.convolution,
             &layer.recurrent, &layer.ple_convolution}) if (*value) state.bytes += (*value)->nbytes();
         state.bytes += layer.ple_context.size() * sizeof(std::int64_t);
@@ -7799,4 +7627,4 @@ void MlxQwen4CausalLm::restore_text_session_state(
     }
 }
 
-} // namespace mfq::metal
+} // namespace tyloi::metal

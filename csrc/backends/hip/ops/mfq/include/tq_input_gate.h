@@ -1,5 +1,5 @@
 #pragma once
-#include "mfq_tensor_backend.h"
+#include "backend.h"
 mfq_tensor_backend::Tensor tq_gate_input(mfq_tensor_backend::Tensor input,
     mfq_tensor_backend::Tensor gate,int mode);
 extern "C" int mfq_tq_input_gate(const void* input,const void* gate,void* output,

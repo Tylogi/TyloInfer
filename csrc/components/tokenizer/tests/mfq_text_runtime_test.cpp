@@ -11,8 +11,11 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace {
@@ -45,6 +48,19 @@ void test_jinja_template_arguments() {
         try { render(source); } catch (const std::exception &) { failed = true; }
         require(failed, "Jinja invalid dictionary arguments were accepted");
     }
+}
+
+void test_jinja_string_format() {
+    const std::string source = "{{ 'L{{{}}}.{}'.format(payload, 7) }}";
+    jinja::context context(source);
+    context.set_val("payload", jinja::mk_val<jinja::value_string>(jinja::string("<data>", true)));
+    const auto program = jinja::parse_from_tokens(jinja::lexer().tokenize(source));
+    const auto output = jinja::runtime::gather_string_parts(jinja::runtime(context).execute(program))->as_string();
+    require(output.str() == "L{<data>}.7", "Jinja string format did not expand fields and escaped braces");
+    std::string user_input;
+    for (const auto & part : output.parts)
+        if (part.is_input) user_input += part.val;
+    require(user_input == "<data>", "Jinja string format lost input provenance");
 }
 
 constexpr const char * kTekkenRegex =
@@ -102,6 +118,72 @@ void test_tekken_regex_split() {
         require(mixed[i] == "Ba", "Tekken alternating-case middle tokens changed");
 }
 
+void test_qwen4_pre_tokenizer() {
+    std::vector<std::string> tokens;
+    std::vector<std::string> merges;
+    std::unordered_map<std::string, mfq_text_token> ids;
+    for (int byte = 0; byte < 256; ++byte) {
+        tokens.push_back(unicode_byte_to_utf8(static_cast<uint8_t>(byte)));
+        ids.emplace(std::string(1, static_cast<char>(byte)), byte);
+    }
+    const auto add_word = [&](const std::string & word) {
+        std::string encoded = unicode_byte_to_utf8(static_cast<uint8_t>(word.front()));
+        for (size_t i = 1; i < word.size(); ++i) {
+            const auto next = unicode_byte_to_utf8(static_cast<uint8_t>(word[i]));
+            const auto raw = word.substr(0, i + 1);
+            if (ids.find(raw) == ids.end()) {
+                merges.push_back(encoded + " " + next);
+                ids.emplace(raw, static_cast<mfq_text_token>(tokens.size()));
+                tokens.push_back(encoded + next);
+            }
+            encoded += next;
+        }
+    };
+    // Cross-boundary merges make digit and contraction splitting observable.
+    for (const std::string word : {"123", "I'm", "'m", "'RE", "A\u0301B", "ABCdef", " !\r\n", "\r\n"})
+        add_word(word);
+    const auto special = static_cast<uint32_t>(tokens.size());
+    tokens.emplace_back("<|endoftext|>");
+    std::vector<int32_t> types(tokens.size(), TYLOINFER_TEXT_TOKEN_TYPE_NORMAL);
+    types.back() = TYLOINFER_TEXT_TOKEN_TYPE_CONTROL;
+    std::vector<const char *> token_data, merge_data;
+    for (const auto & value : tokens) token_data.push_back(value.c_str());
+    for (const auto & value : merges) merge_data.push_back(value.c_str());
+    const std::unique_ptr<gguf_context, decltype(&gguf_free)> metadata(gguf_init_empty(), gguf_free);
+    require(metadata != nullptr, "cannot create Qwen tokenizer metadata");
+    gguf_set_val_str(metadata.get(), "general.architecture", "llama");
+    gguf_set_val_str(metadata.get(), "tokenizer.ggml.model", "gpt2");
+    gguf_set_arr_str(metadata.get(), "tokenizer.ggml.tokens", token_data.data(), token_data.size());
+    gguf_set_arr_str(metadata.get(), "tokenizer.ggml.merges", merge_data.data(), merge_data.size());
+    gguf_set_arr_data(metadata.get(), "tokenizer.ggml.token_type", GGUF_TYPE_INT32, types.data(), types.size());
+    gguf_set_val_u32(metadata.get(), "tokenizer.ggml.eos_token_id", special);
+    gguf_set_val_bool(metadata.get(), "tokenizer.ggml.add_bos_token", false);
+    for (const char * pre : {"qwen35", "qwen4"}) {
+        gguf_set_val_str(metadata.get(), "tokenizer.ggml.pre", pre);
+        std::vector<uint8_t> bytes(gguf_get_meta_size(metadata.get()));
+        gguf_get_meta_data(metadata.get(), bytes.data());
+        const std::unique_ptr<mfq_text_context, decltype(&mfq_text_free)> context(
+            mfq_text_load_buffer(bytes.data(), bytes.size()), mfq_text_free);
+        require(context != nullptr, "cannot load Qwen pre-tokenizer alias");
+        const auto check = [&](const std::string & text, const std::vector<std::string> & pieces) {
+            std::vector<mfq_text_token> actual(text.size() + 1), expected;
+            for (const auto & piece : pieces) expected.push_back(ids.at(piece));
+            const auto count = mfq_text_tokenize(mfq_text_get_vocab(context.get()), text.data(),
+                static_cast<int32_t>(text.size()), actual.data(), static_cast<int32_t>(actual.size()), false, false);
+            require(count >= 0, "Qwen pre-tokenization failed");
+            actual.resize(static_cast<size_t>(count));
+            require(actual == expected, "Qwen pre-tokenization changed BPE boundaries");
+        };
+        check("123", {"1", "2", "3"});
+        check("I'm", {"I", "'m"});
+        check("'RE", {"'RE"});
+        check("A\u0301B", {"A\u0301B"});
+        check("ABCdef", {"ABCdef"});
+        check(" !\r\n", {" !\r\n"});
+        check("\r\n", {"\r\n"});
+    }
+}
+
 
 std::filesystem::path write_tokenizer_fixture() {
     std::vector<std::string> token_storage = {"<unk>", "<s>", "</s>"};
@@ -157,11 +239,31 @@ std::filesystem::path write_tokenizer_fixture() {
     return path;
 }
 
+void render_embedded_template(const char * path) {
+    std::unique_ptr<mfq_text_context, decltype(&mfq_text_free)> context(mfq_text_load_file(path), mfq_text_free);
+    require(context != nullptr, "cannot load tokenizer metadata");
+    require(mfq_text_get_chat_template(context.get(), nullptr) != nullptr, "tokenizer has no embedded chat template");
+    auto templates = common_chat_templates_init(context.get(), "");
+    common_chat_templates_inputs inputs;
+    inputs.messages = {{"user", "Suggest a short checklist for a library opening in the morning."}};
+    const auto applied = common_chat_templates_apply(templates.get(), inputs);
+    require(!applied.prompt.empty(), "embedded chat template rendered an empty prompt");
+    std::printf("rendered_prompt_bytes=%zu generation_prompt_bytes=%zu\n",
+        applied.prompt.size(), applied.generation_prompt.size());
+}
+
 }  // namespace
 
-int main() try {
+int main(int argc, char ** argv) try {
+    if (argc == 3 && std::string_view(argv[1]) == "--render-template") {
+        render_embedded_template(argv[2]);
+        return 0;
+    }
+    require(argc == 1, "expected --render-template and a GGUF path");
+    test_jinja_string_format();
     test_jinja_template_arguments();
     test_tekken_regex_split();
+    test_qwen4_pre_tokenizer();
     const auto path = write_tokenizer_fixture();
     std::ifstream input(path, std::ios::binary);
     std::vector<uint8_t> encoded(

@@ -2,7 +2,8 @@
 #include "models/lfm3/layer_weights.h"
 #include "models/lfm3/request.h"
 #include "mlx_gguf.h"
-#include "mlx_platform.h"
+#include "engine/backends/metal/native/device.h"
+#include "engine/backends/metal/native/env.h"
 #include <mlx/backend/metal/metal.h>
 #include <mlx/fast.h>
 
@@ -18,7 +19,7 @@ namespace mfq::models::lfm3::d1 {
 namespace {
 namespace mx = mlx::core;
 using mx::array;
-using metal::MlxGgufWeight;
+using tyloi::metal::MlxGgufWeight;
 using Clock = std::chrono::steady_clock;
 constexpr auto backend_name = "native-metal-mlx-lfm3";
 
@@ -314,7 +315,7 @@ struct Engine::Impl {
         const int unmasked_queries = mixed_groups ? state_tokens : tokens;
         const auto* tf32 = std::getenv("MLX_ENABLE_TF32");
         if (!sliding && dim == 128 && unmasked_queries >= 1024 && (!tf32 || std::atoi(tf32) != 0)
-                && !metal::mlx_metal_nax_disabled() && metal::mlx_apple_chip_starts_with("Apple M5")) {
+                && !tyloi::metal::mlx_metal_nax_disabled() && tyloi::metal::metal_supports_nax()) {
             auto rows = mx::slice(queries, {0, 0, 0}, {config.heads, unmasked_queries, dim});
             auto attended = rounded(mx::squeeze(mx::fast::scaled_dot_product_attention(
                 mx::expand_dims(rows, 0), mx::expand_dims(keys, 0), mx::expand_dims(values, 0), scale), 0));

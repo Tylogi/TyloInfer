@@ -3,7 +3,7 @@
 #include "mlx_mtp.h"
 #include "mlx_prefix_cache.h"
 #include "mlx_sampling.h"
-#include "tyloinfer/token_constraint.h"
+#include "engine/requests/constraint.h"
 
 #include <algorithm>
 #include <chrono>
@@ -13,7 +13,7 @@
 #include <stdexcept>
 #include <vector>
 
-namespace mfq::metal {
+namespace tyloi::metal {
 
 class MfqContainer;
 
@@ -162,4 +162,4 @@ private:
     MlxMtpGenerationStats mtp_stats_;
 };
 
-}  // namespace mfq::metal
+}  // namespace tyloi::metal

@@ -4,7 +4,7 @@
 // that `RadioPatchEmbeddings._interpolate_position_embedding` performs by
 // upsampling to max(rows, columns) and cropping, so it is checked against
 // analytic weights rather than against a second copy of the formula.
-#include "models/nemotron_h/vision.h"
+#include "engine/models/nemotron_h/vision.h"
 
 #include <algorithm>
 #include <cmath>
@@ -14,8 +14,8 @@
 
 namespace {
 
-using mfq::models::nemotron_h::RadioPositionInterpolation;
-using mfq::models::nemotron_h::make_radio_position_interpolation;
+using tyloi::models::nemotron_h::RadioPositionInterpolation;
+using tyloi::models::nemotron_h::make_radio_position_interpolation;
 
 constexpr std::int32_t kSide = 8;
 

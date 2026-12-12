@@ -1,5 +1,5 @@
 #include "tq.h"
-#include "tyloinfer/tq_rows.h"
+#include "formats/tq_rows.h"
 #include <cmath>
 #include <fstream>
 #include <iostream>

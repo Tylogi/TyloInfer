@@ -1,90 +1,64 @@
-# Flash-Next CUDA continuous batching
+# CUDA concurrent requests
 
-The managed CUDA server accepts eight requests per worker by default. Set a
-different limit with `python -m serve --max-requests-per-runtime N`. The native
-runtime exposes `mfq-runtime --continuous-batching N`. Flash-Next supports
-capacities from 1 to 32 on one CUDA device.
+Supported CUDA models automatically accept up to four concurrent requests.
+Set `maxConcurrentRequests` in the model's load settings or use `--max-requests N`
+on the TypeScript server. The native engine accepts `--max-concurrent-requests N`
+and the Python CLI accepts `tyloinfer serve --max-requests-per-runtime N`.
+Limits range from 1 to 32. The TypeScript server returns HTTP 429 when all
+slots are occupied. Models without batched execution run requests serially.
 
-Each request owns its GDN recurrent state, PLE convolution and ngram history,
-QSA caches, token counts and logical position. Pending prefills run in bounded
-chunks. Eligible decode requests share GR, routing and FFN computation, including
-the expert transfer and decode pass. Paused requests do not advance their state.
-Cancellation releases only the cancelled request's state.
-Eligible rows wait for their peers to schedule the next decode, so requests
-with different prefill lengths form a batch instead of alternating single-row
-decodes. A request paused by output backpressure does not hold up other rows.
+Each request owns its KV, recurrent state, token history and logical position.
+The runtime combines eligible requests for shared projections, routing and
+expert transfers. Cancellation releases the cancelled request without clearing
+the other requests. Output backpressure pauses only the affected request.
 
-The decode window captures CUDA Graphs for the active request group. A change in
-membership or cache capacity rebuilds the graph. QSA allocations grow with the
-actual context; selecting a large context limit does not allocate that entire
-limit for every slot. Request-owned KV and recurrent state are included in the
-runtime's KV memory metrics.
+Ordinary generation, native MTP and supported external draft models use CUDA
+Graphs. Adaptive speculation measures the current request group's cost and
+acceptance. Request arrivals, departures and verification widths can require
+additional graphs; compatible graph allocations are reused.
 
-Before growing caches, the runtime checks actual available VRAM, including the
-transient expansion workspace, and can evict prefix hot-cache entries. A prefill
-capacity failure rejects that request. If the active decode group cannot grow,
-the newest eligible request receives a context-capacity error and existing
-requests retain their state. Unexpected CUDA failures still fail the backend.
-This does not resize the resident expert cache or automatically enable KV offload.
+## KV allocation
 
-Explicit continuous batching runs ordinary token decoding. Flash-Next text
-requests without an explicit session ID can reuse the existing persistent prefix
-cache. A cold request saves a stable checkpoint at a configured cache-page
-boundary (or the exact boundary for a shorter prefix); matching requests restore
-independent QSA, exact Indexer, GDN recurrent, PLE convolution/ngram and positional
-state. Immutable snapshot storage may be shared, but mutable request state is not.
-Cancelling one request does not consume the snapshot or change its siblings.
+Set `kvAllocation` in load settings or pass `--kv-allocation` to the native engine:
 
-A cache hit is reported as `usage.prompt_tokens_details.cached_tokens` and
-`mfq_metrics.cached_tokens`; `prefill_tokens` counts only newly computed input.
-`mfq_metrics.prefix_restore_ms` reports request-local restore/setup time, which
-remains inside TTFT. A retained expert-weight cache is not a prefix hit. Reuse
-requires a complete matching checkpoint and enabled cache budgets; it is not
-guaranteed merely because another request previously used similar text.
+- `streaming`: KV storage grows with actual context.
+- `safe`: reserve KV capacity for the context limit and concurrent request limit
+  during loading. Sparse attention reserves RAM KV and uses a shared VRAM cache;
+  other attention reserves VRAM KV.
 
-Batched requests do not use MTP. Explicit session IDs and multimodal requests
-remain exclusive. The default single-request path retains MTP and prefix caching.
-Configured QSA KV offload uses the eager batch path.
+The request limit and context limit both affect the safe-mode reservation.
+Loading fails with a capacity error if that reservation cannot fit. Streaming
+mode admits growth against available memory; SSD KV remains a separate setting.
+Neither mode changes the configured KV precision.
 
-The shared execution test alsoinjects prefill and decode-capacity failures to verify surviving requests, and
-checks staggered request scheduling. The stdio chat-client integration test
-compares simultaneous generations with serial output and verifies that the
-decoder actually processes multiple tokens per batch.
+For compatible QSA layouts, automatic context sizing budgets the CUDA default
+of Affine8 (INT8). An explicit `qsaMode` overrides that default.
 
-## Allocator and cache growth
+For MoE models, the planner counts experts in the configured GPU cache once.
+CUDA can read uncached experts from TQ or GGUF files on demand. These reads
+use the original model files and require no extra KV spill space. With
+`TYLOINFER_MOE_SSD_EXPERTS=0`, the remaining experts must fit in RAM alongside KV
+and the prefix cache.
 
-CUDA Graph scratch uses a separate asynchronous device pool from resident
-weights and reusable quantization workspaces. Request GDN state is allocated
-on first use in a resident pool. Retiring a graph trims its unused pages;
-pool telemetry includes every live and retired pool. Pool handles are reclaimed
-when their remaining tensors are released.
+The shared memory manager accounts for request state, KV and computation
+workspaces. CUDA Graph scratch uses asynchronous device pools, and retiring a
+graph releases unused pool pages. The runtime preserves surviving requests when
+a request exceeds its memory allowance; unexpected CUDA failures can still
+require unloading the model.
 
-QSA keeps one KV layout while a graph is active. It releases the previous
-sequence layout after preparing graph KV, and reconstructs that layout only
-when leaving the graph. Batches above 16 requests grow graph capacity in
-128-token increments after their initial allocation; smaller batches retain
-the previous doubling policy. The configured context limit remains a ceiling,
-with no full-context allocation at admission.
+## Jev decisions
 
-Eligible GDN layers process independent requests in one decode core launch.
-A small address table points to each request's existing convolution, recurrent
-state and counters; recurrence stays in those allocations. One subsequent
-kernel commits convolution rows after all readers finish. Membership changes
-rebuild the table with the graph. No second full batch of recurrent state is
-allocated. `TYLOINFER_GDN_INDEPENDENT_BATCH=0` restores the per-request core calls.
-This dispatch requires batched attention projections and supported fused GDN
-geometry. Unsupported layers retain their per-request path.
-Request decode counters are prepared after prefill, before graph recording,
-and are included in the growth reservation. `TYLOINFER_TRACE_GDN_BATCH=1` reports
-state eligibility, projection dtypes and actual batch core selection.
+Set `jevModelId` to a different local Jev model when loading the primary model.
+The CUDA worker streams Jev weights and shares execution with the primary model.
+Set `jevPriority` to `primary` (default) or `jev` to choose which runs first when
+both have work. Send decisions to `POST /api/models/<primary>/decide`.
+The worker uses Jev's own saved context settings, including automatic sizing,
+`maxContextSize` and YaRN. With no context size configured, Jev keeps its native default.
+For example, to run a 4K primary with a 256K Jev, use
+`--transport stdio --ctx-size 4096 --jev-model PATH --jev-ctx-size 262144 --jev-priority primary`.
+Add `--jev-yarn-context-extension` to enable YaRN for Jev independently.
 
-Quota errors during prefill or graph capture reject the affected request
-without poisoning the backend. Other CUDA failures retain their existing
-fatal-error behavior. Native tests inject failures after transfer submission
-and during graph recording, then check subsequent execution and state.
+## Output budget
 
-For 17–32 rows, large NINT vocabulary projections read packed weights through
-the online Tensor Core path. Other projections keep their existing GEMM path.
-`TYLOINFER_NINT_COMPRESSED_LARGE_BATCH=0` disables this dispatch; `head` selects the
-default, and `1` enables it for other eligible projections as an experiment.
-Decoded expert weights are not kept as persistent expanded allocations.
+For `POST /v1/chat/completions`, use the `X-TyloInfer-Output-Budget` header
+with `default` or a token count from 1 to 2147483647. The context limit still applies.

@@ -300,7 +300,7 @@ void test_hc_pre_post() {
         base.begin(),
         mlx::core::Shape{kMixWidth});
 
-    auto actual = mfq::metal::deepseek_v4_hc_pre(
+    auto actual = tyloi::metal::deepseek_v4_hc_pre(
         residual_array,
         mixes_array,
         scale_array,
@@ -376,9 +376,9 @@ void test_hc_pre_post() {
     const mlx::core::array norm_array(
         norm.begin(),
         mlx::core::Shape{kHidden});
-    mfq::metal::MlxRmsNorm separate_norm(norm_array, kEps);
+    tyloi::metal::MlxRmsNorm separate_norm(norm_array, kEps);
     auto expected_normalized = separate_norm(actual.reduced);
-    auto fused_normalized = mfq::metal::deepseek_v4_hc_pre_norm(
+    auto fused_normalized = tyloi::metal::deepseek_v4_hc_pre_norm(
         residual_array,
         mixes_array,
         scale_array,
@@ -424,7 +424,7 @@ void test_hc_pre_post() {
         kEps);
     auto unnormalized_mixes =
         mixes_array / residual_inverse;
-    auto fully_fused = mfq::metal::deepseek_v4_hc_pre_norm(
+    auto fully_fused = tyloi::metal::deepseek_v4_hc_pre_norm(
         residual_array,
         unnormalized_mixes,
         scale_array,
@@ -462,7 +462,7 @@ void test_hc_pre_post() {
     const mlx::core::array branch_array(
         branch.begin(),
         mlx::core::Shape{kBatch, kTokens, kHidden});
-    auto expanded = mfq::metal::deepseek_v4_hc_post(
+    auto expanded = tyloi::metal::deepseek_v4_hc_post(
         branch_array,
         residual_array,
         actual.post,
@@ -503,13 +503,13 @@ void test_hc_pre_post() {
         "HC post");
 
     auto shared_array = branch_array * 0.25f;
-    auto fused_sum = mfq::metal::deepseek_v4_hc_post_sum(
+    auto fused_sum = tyloi::metal::deepseek_v4_hc_post_sum(
         branch_array,
         shared_array,
         residual_array,
         actual.post,
         actual.combination);
-    auto separate_sum = mfq::metal::deepseek_v4_hc_post(
+    auto separate_sum = tyloi::metal::deepseek_v4_hc_post(
         branch_array + shared_array,
         residual_array,
         actual.post,
@@ -523,7 +523,7 @@ void test_hc_pre_post() {
     auto residual_bfloat = mlx::core::astype(
         residual_array,
         mlx::core::bfloat16);
-    auto bfloat_pre = mfq::metal::deepseek_v4_hc_pre(
+    auto bfloat_pre = tyloi::metal::deepseek_v4_hc_pre(
         residual_bfloat,
         mixes_array,
         scale_array,
@@ -553,7 +553,7 @@ void test_hc_pre_post() {
         "BF16 HC pre Sinkhorn");
 
     auto bfloat_fused_norm =
-        mfq::metal::deepseek_v4_hc_pre_norm(
+        tyloi::metal::deepseek_v4_hc_pre_norm(
             residual_bfloat,
             mixes_array,
             scale_array,
@@ -577,13 +577,13 @@ void test_hc_pre_post() {
     auto bfloat_branch = mlx::core::astype(
         branch_array,
         mlx::core::bfloat16);
-    auto bfloat_post = mfq::metal::deepseek_v4_hc_post(
+    auto bfloat_post = tyloi::metal::deepseek_v4_hc_post(
         bfloat_branch,
         residual_bfloat,
         bfloat_pre.post,
         bfloat_pre.combination);
     auto bfloat_packed_post =
-        mfq::metal::deepseek_v4_hc_post_packed(
+        tyloi::metal::deepseek_v4_hc_post_packed(
             bfloat_branch,
             residual_bfloat,
             *bfloat_pre.packed_metadata);
@@ -600,7 +600,7 @@ void test_hc_pre_post() {
 void test_invalid_shapes() {
     bool rejected = false;
     try {
-        (void)mfq::metal::deepseek_v4_hc_pre(
+        (void)tyloi::metal::deepseek_v4_hc_pre(
             mlx::core::zeros(
                 {1, 1, 3, 64},
                 mlx::core::float16),
@@ -630,13 +630,13 @@ void test_v41_hidden_width() {
     auto scale = mlx::core::ones({3}, mlx::core::float32);
     auto base = mlx::core::zeros({kMixWidth}, mlx::core::float32);
     auto norm = mlx::core::ones({hidden}, mlx::core::float32);
-    auto metadata = mfq::metal::deepseek_v41_hc_metadata_exact(
+    auto metadata = tyloi::metal::deepseek_v41_hc_metadata_exact(
         mixes,
         scale,
         base,
         20,
         kEps);
-    auto reduced = mfq::metal::deepseek_v41_hc_collapse_norm(
+    auto reduced = tyloi::metal::deepseek_v41_hc_collapse_norm(
         residual,
         metadata.pre,
         norm,
@@ -655,7 +655,7 @@ void test_v41_hidden_width() {
     auto branch = mlx::core::ones(
         {1, 1, hidden},
         mlx::core::bfloat16);
-    auto post = mfq::metal::deepseek_v41_hc_post(
+    auto post = tyloi::metal::deepseek_v41_hc_post(
         branch,
         residual,
         metadata.post,
@@ -719,7 +719,7 @@ void test_v41_post_matches_generic_graph() {
     };
 
     require_close(
-        evaluated_float(mfq::metal::deepseek_v41_hc_post(
+        evaluated_float(tyloi::metal::deepseek_v41_hc_post(
             branch_values,
             residual_values,
             post,
@@ -728,7 +728,7 @@ void test_v41_post_matches_generic_graph() {
         0.0f,
         "V4.1 HC post generic equivalence");
     require_close(
-        evaluated_float(mfq::metal::deepseek_v41_hc_post_sum(
+        evaluated_float(tyloi::metal::deepseek_v41_hc_post_sum(
             branch_values,
             shared_values,
             residual_values,
@@ -797,7 +797,7 @@ void test_v41_post_matches_generic_graph() {
                 mlx::core::bfloat16);
         };
         require_close(
-            evaluated_float(mfq::metal::deepseek_v41_hc_post(
+            evaluated_float(tyloi::metal::deepseek_v41_hc_post(
                 branch_case,
                 residual_case,
                 post_case,
@@ -806,7 +806,7 @@ void test_v41_post_matches_generic_graph() {
             0.0f,
             "V4.1 HC post randomized generic equivalence");
         require_close(
-            evaluated_float(mfq::metal::deepseek_v41_hc_post_sum(
+            evaluated_float(tyloi::metal::deepseek_v41_hc_post_sum(
                 branch_case,
                 shared_case,
                 residual_case,
@@ -845,7 +845,7 @@ void test_v41_post_matches_generic_graph() {
             << benchmark([&] { return generic(branch_values); })
             << " fused="
             << benchmark([&] {
-                   return mfq::metal::deepseek_v41_hc_post(
+                   return tyloi::metal::deepseek_v41_hc_post(
                        branch_values,
                        residual_values,
                        post,
@@ -857,7 +857,7 @@ void test_v41_post_matches_generic_graph() {
                })
             << " fused_sum="
             << benchmark([&] {
-                   return mfq::metal::deepseek_v41_hc_post_sum(
+                   return tyloi::metal::deepseek_v41_hc_post_sum(
                        branch_values,
                        shared_values,
                        residual_values,
@@ -885,7 +885,7 @@ void test_v41_fused_projection() {
             auto inverse = rsqrt(mean(x * x, -1, true) + 1e-20f);
             return matmul(x * inverse, transpose(weight));
         };
-        const auto actual = evaluated_float(mfq::metal::deepseek_v41_hc_projection(input, weight));
+        const auto actual = evaluated_float(tyloi::metal::deepseek_v41_hc_projection(input, weight));
         const auto generic = evaluated_float(reference());
         if (rows > 6) require_close(actual, generic, 0, "V4.1 RMS/projection GEMM fallback");
         if (rows <= 6) {
@@ -923,7 +923,7 @@ void test_v41_fused_projection() {
             };
             std::cout << "HC RMS/projection rows=" << rows << " ms/call generic="
                 << benchmark(reference) << " fused="
-                << benchmark([&] { return mfq::metal::deepseek_v41_hc_projection(input, weight); }) << '\n';
+                << benchmark([&] { return tyloi::metal::deepseek_v41_hc_projection(input, weight); }) << '\n';
         }
     }
 }
@@ -970,7 +970,7 @@ void test_v41_metadata_matches_generic_graph() {
         const array scale(scale_values.begin(), Shape{3});
         const array base(base_values.begin(), Shape{kMixWidth});
         auto expected = generic_v41_metadata(mixes, scale, base);
-        auto actual = mfq::metal::deepseek_v41_hc_metadata_exact(
+        auto actual = tyloi::metal::deepseek_v41_hc_metadata_exact(
             mixes,
             scale,
             base,
@@ -1038,7 +1038,7 @@ void test_v41_metadata_matches_generic_graph() {
                 << " fused="
                 << benchmark([&] {
                        auto value =
-                           mfq::metal::deepseek_v41_hc_metadata_exact(
+                           tyloi::metal::deepseek_v41_hc_metadata_exact(
                                mixes,
                                scale,
                                base,
@@ -1080,7 +1080,7 @@ void test_v41_metadata_matches_generic_graph() {
         verifier_base.begin(),
         Shape{kMixWidth});
     auto expected = generic_v41_metadata(mixes, scale, base);
-    auto actual = mfq::metal::deepseek_v41_hc_metadata_exact(
+    auto actual = tyloi::metal::deepseek_v41_hc_metadata_exact(
         mixes,
         scale,
         base,
@@ -1105,7 +1105,7 @@ void test_v41_metadata_matches_generic_graph() {
             entries[index] = std::sin(static_cast<float>(index * 13 + 7) * 0.017f) * 2.3f;
         const array input(entries.begin(), Shape{batch, tokens, kMixWidth});
         auto reference = generic_v41_metadata(input, scale, base);
-        auto fused = mfq::metal::deepseek_v41_hc_metadata_exact(input, scale, base, 20, kEps);
+        auto fused = tyloi::metal::deepseek_v41_hc_metadata_exact(input, scale, base, 20, kEps);
         require_float_bits_equal(fused.pre, reference.pre, "V4.1 HC variable-row pre");
         require_float_bits_equal(fused.post, reference.post, "V4.1 HC variable-row post");
         require_float_bits_equal(fused.combination, reference.combination,
@@ -1115,7 +1115,7 @@ void test_v41_metadata_matches_generic_graph() {
             for (int iteration = 0; iteration < 10; ++iteration) {
                 std::vector<array> outputs;
                 for (int call = 0; call < 32; ++call) {
-                    auto value = mfq::metal::deepseek_v41_hc_metadata_exact(input, scale, base, 20, kEps);
+                    auto value = tyloi::metal::deepseek_v41_hc_metadata_exact(input, scale, base, 20, kEps);
                     outputs.push_back(std::move(value.pre));
                     outputs.push_back(std::move(value.post));
                     outputs.push_back(std::move(value.combination));
@@ -1169,7 +1169,7 @@ void test_v41_collapse_norm_matches_generic_graph() {
             pre_values.begin(),
             Shape{rows, 1, kConnections});
         const array norm(norm_values.begin(), Shape{hidden});
-        mfq::metal::MlxRmsNorm normalizer(norm, kEps);
+        tyloi::metal::MlxRmsNorm normalizer(norm, kEps);
         const auto generic = [&] {
             auto reduced = sum(
                 expand_dims(pre, -1) * astype(residual, float32),
@@ -1179,7 +1179,7 @@ void test_v41_collapse_norm_matches_generic_graph() {
         };
         auto expected = contiguous(generic());
         auto actual = contiguous(
-            mfq::metal::deepseek_v41_hc_collapse_norm(
+            tyloi::metal::deepseek_v41_hc_collapse_norm(
                 residual,
                 pre,
                 norm,
@@ -1213,7 +1213,7 @@ void test_v41_collapse_norm_matches_generic_graph() {
         };
         auto expected_f16 = contiguous(generic_f16());
         auto actual_f16 = contiguous(
-            mfq::metal::deepseek_v41_hc_collapse_norm(
+            tyloi::metal::deepseek_v41_hc_collapse_norm(
                 residual_f16,
                 pre,
                 norm,
@@ -1266,7 +1266,7 @@ void test_v41_collapse_norm_matches_generic_graph() {
                 << benchmark(generic)
                 << " fused="
                 << benchmark([&] {
-                       return mfq::metal::deepseek_v41_hc_collapse_norm(
+                       return tyloi::metal::deepseek_v41_hc_collapse_norm(
                            residual,
                            pre,
                            norm,

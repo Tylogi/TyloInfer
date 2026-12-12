@@ -1,0 +1,160 @@
+#pragma once
+
+#include "config.h"
+#include "engine/ops/ops.h"
+#include "engine/models/metadata.h"
+#include "engine/models/common/load.h"
+
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace tyloi::models::nemotron_h {
+
+// One pre-normed Mamba-2 mixer. The fused projection keeps z, xBC and dt in
+// one matrix; the graph slices them instead of splitting the checkpoint
+// tensor, which would requantize the narrow time-step tail.
+template <class Block, class Loader>
+void load_linear_attention(Block& block, Loader& ops, const Config& config, int layer,
+                           std::string_view tensor_root = "model") {
+    const auto layer_prefix = std::string(tensor_root) + ".block." + std::to_string(layer) + ".";
+    const auto linear = layer_prefix + "linear_attention.";
+    block.layer = layer;
+    block.rms_norm_eps = config.rms_norm_eps;
+    block.mamba_heads = config.mamba_heads;
+    block.mamba_head_dim = config.mamba_head_dim;
+    block.ssm_state_size = config.ssm_state_size;
+    block.mamba_groups = config.mamba_groups;
+    block.conv_kernel = config.conv_kernel;
+    block.time_step_limit_lo = config.time_step_limit_lo;
+    block.time_step_limit_hi = config.time_step_limit_hi;
+    block.mixer_norm = ops.weights.tensor(layer_prefix + "attention.norm.weight");
+    block.in_proj = ops.linear(linear + "in_projection.weight");
+    block.conv_weight = ops.weights.tensor(linear + "conv.weight");
+    if (ops.has(linear + "conv.bias"))
+        block.conv_bias = ops.weights.tensor(linear + "conv.bias");
+    block.a_log = ops.weights.tensor(linear + "a");
+    block.d = ops.weights.tensor(linear + "d");
+    block.dt_bias = ops.weights.tensor(linear + "dt_bias");
+    block.scan_norm = ops.weights.tensor(linear + "norm.weight");
+    block.out_proj = ops.linear(linear + "output.weight");
+    const auto shape = [&](const auto& value) { return ops.shape(value); };
+    const std::vector<int64_t> expected_convolution{config.mamba_conv_width(), 1,
+                                                    config.conv_kernel};
+    if (block.in_proj.size(0) != config.mamba_projection_width() ||
+        block.in_proj.size(1) != config.hidden_size ||
+        shape(block.conv_weight) != expected_convolution ||
+        ops.elements(block.scan_norm) != config.mamba_inner_size() ||
+        block.out_proj.size(0) != config.hidden_size ||
+        block.out_proj.size(1) != config.mamba_inner_size() ||
+        ops.elements(block.mixer_norm) != config.hidden_size ||
+        ops.elements(block.a_log) != config.mamba_heads ||
+        ops.elements(block.d) != config.mamba_heads ||
+        ops.elements(block.dt_bias) != config.mamba_heads ||
+        (config.conv_bias && ops.elements(block.conv_bias) != config.mamba_conv_width())) {
+        throw std::runtime_error("Nemotron-H mamba tensor shapes disagree with config at layer " +
+                                 std::to_string(layer));
+    }
+}
+
+// One pre-normed NoPE attention mixer. The layer keeps the shared full
+// attention block; only the block's FFN tail is absent.
+template <class Block, class Loader>
+void load_attention(Block& block, Loader& ops, const Config& config, int layer,
+                    std::string_view tensor_root = "model") {
+    const auto layer_prefix = std::string(tensor_root) + ".block." + std::to_string(layer) + ".";
+    models::load_attention_mixer(block, ops, config, layer, layer_prefix, 0.0, false);
+}
+
+// One pre-normed latent MoE (or dense relu-squared MLP) mixer. The router and
+// the shared expert read the residual stream; only the routed experts run in
+// the projected latent space.
+template <class Block, class Loader>
+void load_moe(Block& block, Loader& ops, const Config& config, int layer,
+              std::string_view tensor_root = "model") {
+    if (config.num_routed_experts <= 0 || config.moe_latent_size <= 0)
+        throw std::runtime_error("Nemotron-H MoE layer has no routed-expert geometry");
+    const auto layer_prefix = std::string(tensor_root) + ".block." + std::to_string(layer) + ".";
+    const auto mlp = layer_prefix + "mlp.";
+    block.layer = layer;
+    block.rms_norm_eps = config.rms_norm_eps;
+    block.ffn_norm = ops.weights.tensor(layer_prefix + "attention.norm.weight");
+    auto ffn = models::load_moe_weights(ops, mlp, layer, true, true, true);
+    ffn.top_k = static_cast<int>(config.num_experts_per_tok);
+    ffn.routing.activation = tyloi::ops::RouterActivation::sigmoid;
+    ffn.routing.normalize = config.norm_topk_prob;
+    ffn.routing.delayed_softmax = false;
+    ffn.routing.scale = config.routed_scaling_factor;
+    const auto rows = static_cast<int64_t>(config.num_routed_experts);
+    const bool expert_shapes = ffn.gate_up.size() == 1 && ffn.down &&
+        ffn.gate_up[0].dim() == 3 && ffn.down.dim() == 3 &&
+        ffn.gate_up[0].size(0) == rows && ffn.down.size(0) == rows &&
+        ffn.gate_up[0].size(1) == config.moe_intermediate_size &&
+        ffn.gate_up[0].size(2) == config.moe_latent_size &&
+        ffn.down.size(1) == config.moe_latent_size &&
+        ffn.down.size(2) == config.moe_intermediate_size;
+    const auto router_shape = ops.shape(ffn.router);
+    if (!expert_shapes || router_shape.size() != 2 || router_shape[0] != config.num_routed_experts ||
+        router_shape[1] != config.hidden_size || !ffn.latent_in || !ffn.latent_out ||
+        ops.elements(ffn.router_bias) != config.num_routed_experts ||
+        ffn.latent_in.size(0) != config.moe_latent_size ||
+        ffn.latent_in.size(1) != config.hidden_size ||
+        ffn.latent_out.size(0) != config.hidden_size ||
+        ffn.latent_out.size(1) != config.moe_latent_size ||
+        ffn.shared.gate_up().size() != 1 ||
+        ffn.shared.gate_up()[0].size(0) != config.moe_shared_intermediate_size ||
+        ffn.shared.down().size(0) != config.hidden_size ||
+        ffn.shared.down().size(1) != config.moe_shared_intermediate_size ||
+        ops.elements(block.ffn_norm) != config.hidden_size) {
+        throw std::runtime_error("Nemotron-H MoE tensor shapes disagree with config at layer " +
+                                 std::to_string(layer));
+    }
+    block.ffn = std::move(ffn);
+}
+
+// The dense relu-squared MLP block of the same family shares the canonical
+// non-gated MLP graph, so it needs no separate kernel.
+template <class Block, class Loader>
+void load_dense_mlp(Block& block, Loader& ops, const Config& config, int layer,
+                    std::string_view tensor_root = "model") {
+    const auto layer_prefix = std::string(tensor_root) + ".block." + std::to_string(layer) + ".";
+    const auto mlp = layer_prefix + "mlp.";
+    block.layer = layer;
+    block.rms_norm_eps = config.rms_norm_eps;
+    block.ffn_norm = ops.weights.tensor(layer_prefix + "attention.norm.weight");
+    models::Mlp ffn;
+    ffn.down() = ops.linear(mlp + "down.weight");
+    ffn.gate_up() = ops.gate_up({mlp + "up.weight"}, ffn.down());
+    ffn.activation = tyloi::ops::MlpActivation::relu_squared;
+    if (ffn.gate_up().size() != 1 || ffn.gate_up()[0].size(0) != config.intermediate_size ||
+        ffn.down().size(0) != config.hidden_size ||
+        ffn.down().size(1) != config.intermediate_size) {
+        throw std::runtime_error("Nemotron-H dense MLP shapes disagree with config at layer " +
+                                 std::to_string(layer));
+    }
+    block.ffn = std::move(ffn);
+}
+
+inline void load_config(std::string_view payload, const ModelGraph& graph, Config& config,
+                        CausalLmMetadata& metadata) {
+    config = Config::from_json(payload, graph);
+    metadata.vocab_size = config.vocab_size;
+    metadata.hidden_size = config.hidden_size;
+    metadata.num_hidden_layers = config.num_hidden_layers;
+    metadata.num_attention_heads = config.num_attention_heads;
+    metadata.num_key_value_heads = config.num_key_value_heads;
+    metadata.head_dim = config.head_dim;
+    metadata.max_position_embeddings = config.max_position_embeddings;
+    metadata.rotary_dim = 0;
+    metadata.num_experts = config.num_routed_experts;
+    metadata.rope_base = config.rope_base;
+    metadata.rms_norm_eps = config.rms_norm_eps;
+    metadata.norm_weight_offset = 0.0;
+    metadata.tie_word_embeddings = config.tie_word_embeddings;
+    metadata.no_rope = true;
+    metadata.model_type = config.model_type;
+    metadata.layer_types = config.layer_types;
+}
+
+} // namespace tyloi::models::nemotron_h

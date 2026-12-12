@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/weights/cache/metal_mfe.h"
 #include "deepseek_v41_model.h"
 #include "mlx_deepseek_v41_attention.h"
 #include "mlx_deepseek_v41_dspark.h"
@@ -12,7 +13,7 @@
 #include "mlx_tensor.h"
 #include "mlx_transformer.h"
 
-#include "tyloinfer/token_constraint.h"
+#include "engine/requests/constraint.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -24,7 +25,7 @@
 
 #include <mlx/mlx.h>
 
-namespace mfq::metal {
+namespace tyloi::metal {
 
 struct MlxDeepseekV41LayerState {
     MlxDeepseekV41AttentionState attention;
@@ -323,4 +324,4 @@ private:
     MlxMtpGenerationStats last_mtp_stats_;
 };
 
-} // namespace mfq::metal
+} // namespace tyloi::metal

@@ -1,6 +1,7 @@
-#include "runtime_config.h"
+#include "engine/config.h"
 #include "mlx_kernel_prepare.h"
-#include "mfq_mlx_utils_embedded.h"
+#include "engine/backends/metal/native/tensor/tensor.h"
+#include "engine/backends/metal/ops/sampling.h"
 
 #include <algorithm>
 #include <atomic>
@@ -8,16 +9,13 @@
 #include <cstdlib>
 #include <iostream>
 #include <mutex>
-#include <sstream>
 #include <stdexcept>
+#include <string_view>
 #include <thread>
 
-#include <mlx/backend/metal/device.h>
-#include <mlx/fast_primitives.h>
 #include <mlx/primitives.h>
-#include <mlx/version.h>
 
-namespace mfq::metal {
+namespace tyloi::metal {
 namespace {
 
 mlx::core::array preparation_view_input(const mlx::core::array& input, std::string& key, int depth = 0) {
@@ -46,34 +44,6 @@ mlx::core::array preparation_view_input(const mlx::core::array& input, std::stri
 
 }
 
-std::string mlx_kernel_preparation_key(const mlx::core::Primitive& primitive) {
-    if (const auto* native = dynamic_cast<const MlxPreparableKernel*>(&primitive))
-        return native->preparation_key();
-    if (std::string_view(primitive.name()) != "CustomKernel")
-        throw std::invalid_argument("Metal kernel does not support preparation");
-    const auto state = static_cast<const mlx::core::fast::CustomKernel&>(primitive).state();
-    std::ostringstream key;
-    key << std::get<0>(state);
-#if MLX_VERSION_NUMERIC >= 32001
-    key << '_' << std::hex << std::hash<std::string>{}(std::get<1>(state))
-        << '_' << std::dec << std::get<10>(state);
-#endif
-    return key.str();
-}
-
-void prepare_mlx_kernel_gpu(mlx::core::Primitive& primitive) {
-    if (auto* native = dynamic_cast<MlxPreparableKernel*>(&primitive)) {
-        native->prepare_gpu();
-        return;
-    }
-    const auto key = mlx_kernel_preparation_key(primitive);
-    const auto state = static_cast<mlx::core::fast::CustomKernel&>(primitive).state();
-    auto& device = mlx::core::metal::device(primitive.stream().device);
-    auto* library = device.get_library(key, mlx::core::CompileOptions(std::get<10>(state)),
-        [&] { return std::string(detail::kMlxUtilsSource) + std::get<1>(state); });
-    (void)device.get_kernel(std::get<0>(state), library);
-}
-
 thread_local MlxKernelPreparation* MlxKernelPreparation::active_ = nullptr;
 
 MlxKernelPreparation::MlxKernelPreparation(int context, int chunk_size)
@@ -84,7 +54,7 @@ MlxKernelPreparation::MlxKernelPreparation(int context, int chunk_size)
         const int rows = std::min(context, requested);
         if (std::find(rows_.begin(), rows_.end(), rows) == rows_.end()) rows_.push_back(rows);
     }
-    if (mfq::engine::environment_enabled("TYLOINFER_METAL_DFLASH2_TREES", false)) {
+    if (tyloi::engine::environment_enabled("TYLOINFER_METAL_DFLASH2_TREES", true)) {
         // Compact verification trees can choose any of these short row counts.
         // The dense projection groups specialize on the exact count.
         for (const int rows : {9, 10, 11, 13, 14, 15})
@@ -119,9 +89,9 @@ void MlxKernelPreparation::add(const mlx::core::array& output) {
         if (!value.has_primitive()) return;
         const auto primitive = value.primitive_ptr();
         if (!visited.insert(primitive.get()).second) return;
-        if (dynamic_cast<MlxPreparableKernel*>(primitive.get()) || std::string_view(primitive->name()) == "CustomKernel") {
-            if (keys_.insert("kernel:" + mlx_kernel_preparation_key(*primitive)).second)
-                jobs_.push_back([primitive] { prepare_mlx_kernel_gpu(*primitive); });
+        if (dynamic_cast<tyloi::metal::PreparableKernel*>(primitive.get()) || std::string_view(primitive->name()) == "CustomKernel") {
+            if (keys_.insert("kernel:" + tyloi::metal::kernel_key(*primitive)).second)
+                jobs_.push_back([primitive] { tyloi::metal::prepare_kernel(*primitive); });
         } else if (const auto* compiled = dynamic_cast<mlx::core::Compiled*>(primitive.get());
             compiled || std::string_view(primitive->name()) == "ScatterAxis" ||
                 std::string_view(primitive->name()) == "Gather") {
@@ -194,7 +164,9 @@ void MlxKernelPreparation::collect_sampling(int vocab, const MlxSamplingParams& 
                 for (const auto& random : {mlx::core::zeros({rows}, mlx::core::float32),
                         mlx::core::array(random_values.begin(), mlx::core::Shape{rows})}) {
                     add(sample_softmax(logits, random));
-                    add(sample(logits, defaults, random));
+                    if (!defaults.greedy())
+                        add(as_array(ops::sample_stochastic(tensor(logits), tensor(random),
+                            defaults.temperature, defaults.top_k, defaults.top_p)));
                     if (defaults.top_k > 0 && defaults.top_k <= 128)
                         add(sample_top_k_distribution(logits, random, 1.0, std::min(defaults.top_k, vocab)).sampled);
                 }
@@ -287,4 +259,4 @@ void MlxKernelPreparation::finish() {
     active_ = previous_;
 }
 
-} // namespace mfq::metal
+} // namespace tyloi::metal

@@ -2,7 +2,7 @@
 
 #include "chat.h"
 #include "gguf.h"
-#include "token_constraint.h"
+#include "engine/requests/constraint.h"
 #include "tokenizer.h"
 
 #include <map>
@@ -10,7 +10,7 @@
 #include <string>
 #include <vector>
 
-namespace mfq::metal::test {
+namespace tyloi::metal::test {
 
 inline std::vector<uint8_t> tokenizer_bytes(int vocab) {
         std::unique_ptr<gguf_context, decltype(&gguf_free)> metadata(
@@ -49,4 +49,4 @@ inline MfqTokenConstraintPtr grammar_constraint(int vocab, const std::string& gr
     return mfq::engine::make_chat_token_constraint(*tokenizer, params);
 }
 
-} // namespace mfq::metal::test
+} // namespace tyloi::metal::test

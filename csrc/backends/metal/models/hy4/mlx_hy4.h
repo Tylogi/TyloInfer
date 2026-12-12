@@ -8,7 +8,7 @@
 #include <optional>
 #include <vector>
 
-namespace mfq::metal {
+namespace tyloi::metal {
 
 class MfqContainer;
 
@@ -74,4 +74,4 @@ private:
 
 using MlxHy4Runtime = MlxTextBackboneRuntime<MlxHy4Model>;
 
-}  // namespace mfq::metal
+}  // namespace tyloi::metal

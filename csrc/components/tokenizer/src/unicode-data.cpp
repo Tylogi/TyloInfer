@@ -1,5 +1,4 @@
-// generated with scripts/gen-unicode-data.py
-// Letter subclasses: scripts/gen-unicode-letter-categories.py
+// Base table generated with llama.cpp's gen-unicode-data.py.
 
 #include "unicode-data.h"
 

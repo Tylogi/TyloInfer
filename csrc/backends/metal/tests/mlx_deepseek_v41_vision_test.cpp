@@ -91,9 +91,9 @@ void test_official_vision_reference() {
     fixture.affine("vision.aligner.input", 16, 72, 9);
     fixture.affine("vision.aligner.output", 16, 16, 11);
     fixture.write();
-    const mfq::metal::MfqContainer model(fixture.path);
-    const mfq::metal::MlxAxialPatchVisionConfig config{8, 1, 1, 12, 2, 3, 16, 10000.0, 1e-6};
-    auto tower = mfq::metal::MlxAxialPatchVisionTower::load(model, config);
+    const tyloi::metal::MfqContainer model(fixture.path);
+    const tyloi::metal::MlxAxialPatchVisionConfig config{8, 1, 1, 12, 2, 3, 16, 10000.0, 1e-6};
+    auto tower = tyloi::metal::MlxAxialPatchVisionTower::load(model, config);
     const auto patches = values(240, 13);
     auto output = tower.encode(mlx::core::array(patches.begin(), mlx::core::Shape{20, 12}), 4, 5);
     output.eval();

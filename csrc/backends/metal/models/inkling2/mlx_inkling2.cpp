@@ -16,7 +16,7 @@
 #include <stdexcept>
 #include <string>
 
-namespace mfq::metal {
+namespace tyloi::metal {
 namespace {
 using namespace mlx::core;
 using json = nlohmann::json;
@@ -755,4 +755,4 @@ MlxInkling2Cache MlxInkling2Model::restore(const TextSessionState& state) const 
 int MlxInkling2Model::context() const noexcept { return weights_->geometry.context; }
 int MlxInkling2Model::vocabulary() const noexcept { return weights_->geometry.vocab; }
 
-}  // namespace mfq::metal
+}  // namespace tyloi::metal

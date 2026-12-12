@@ -1,5 +1,5 @@
 #pragma once
-#include "tyloinfer/qsa_ram_store.h"
+#include "engine/state/kv/qsa/ram_store.h"
 
 namespace qsa_test {
 // Isolate callback edits to this fake block even when it copied a backing.

@@ -1,7 +1,7 @@
 #pragma once
 
 static void check_resident_depth_policy() {
-    using mfq::engine::mtp::DepthController;
+    using tyloi::engine::mtp::DepthController;
     const auto elapsed=[](int depth){return depth?18.0+1.5*depth:12.0;};
     int cases=0;
     for(bool blockwise:{false,true})for(int maximum:{1,3,7})for(bool periodic:{false,true}) {
@@ -89,6 +89,34 @@ static void check_resident_depth_policy() {
         }
         require(policy.depth()>0);++cases;
     }
+    // A measured wider block should be reconsidered if its cold cost was
+    // close, even when the warm request is too short for a periodic probe.
+    DepthController cold(6, nullptr, 7.0, 1.03, true, 0.0, true, false);
+    const auto cold_cost = [](int depth) { return depth == 6 ? 21.5 : depth == 0 ? 12.0 : 17.0; };
+    for (int step = 0; step < 30; ++step) {
+        const int depth = cold.depth();
+        cold.observe(depth, depth, cold_cost(depth));
+    }
+    DepthController warm(6, &cold, 7.0, 1.03, true, 0.0, true, false);
+    require(warm.depth() == 5);
+    for (int step = 0; warm.warming_up() && step < 8; ++step) {
+        const int depth = warm.depth();
+        warm.observe(depth, depth, depth == 6 ? 17.0 : cold_cost(depth));
+    }
+    require(!warm.warming_up() && warm.depth() == 6);
+    ++cases;
+    // A longer block can change even the first proposal. Samples from the
+    // shorter block must not make the losing width appear equally accurate.
+    DepthController width_yield(6, nullptr, 7.0, 1.03, true, 0.0, true, false);
+    int preferred_rounds = 0;
+    for (int step = 0; step < 120; ++step) {
+        const int depth = width_yield.depth();
+        if (step >= 80 && depth == 5) ++preferred_rounds;
+        width_yield.observe(depth, depth == 6 ? 0 : depth,
+            depth == 0 ? 12.0 : depth == 6 ? 18.1 : 18.0);
+    }
+    require(preferred_rounds >= 35);
+    ++cases;
     std::cout<<"Resident/streamed MTP calibration, warm seeds, cost drift, caps and acceptance cases="
         <<cases<<" PASS\n";
 }

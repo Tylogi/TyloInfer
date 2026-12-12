@@ -185,7 +185,7 @@ void test_basic_container(
         {{"source", "\"metal-test\""}},
         {{"weight", "BLOB", "data"}});
 
-    const mfq::metal::MfqContainer model(path);
+    const tyloi::metal::MfqContainer model(path);
     require(model.header().version == 2, "version mismatch");
     require(
         model.header().architecture == "unit-test",
@@ -204,7 +204,7 @@ void test_basic_container(
                    mapped.view().end()) == "data",
         "mapped payload mismatch");
     const auto random_mapped = model.map_record("weight", true);
-    require(mapped.file_identity() != mfq::metal::MfqMappedBytes::FileIdentity{},
+    require(mapped.file_identity() != tyloi::metal::MfqMappedBytes::FileIdentity{},
         "file mapping has no storage identity");
     require(mapped.file_identity() == random_mapped.file_identity(),
         "mappings of one file have different storage identities");
@@ -213,7 +213,7 @@ void test_basic_container(
         "partial mapping lost its storage identity");
     const auto hardlink = path.parent_path() / "valid-hardlink.mfq";
     std::filesystem::create_hard_link(path, hardlink);
-    const mfq::metal::MfqContainer linked(hardlink);
+    const tyloi::metal::MfqContainer linked(hardlink);
     require(linked.map_record("weight").file_identity() == mapped.file_identity(),
         "hard-linked weights were treated as independent storage");
     require(
@@ -243,7 +243,7 @@ void test_scatter_ranges(const std::filesystem::path& root) {
     for (std::size_t index = 0; index < payload.size(); ++index)
         payload[index] = static_cast<char>(index * 13 % 251);
     write_mfq(path, 2, "unit-test", {}, {{"weight", "BLOB", payload}});
-    mfq::metal::MfqContainer model(path);
+    tyloi::metal::MfqContainer model(path);
     model.install_legacy_aliases({{"alias", "weight"}});
     std::vector<std::byte> bytes(payload.size() + 2, std::byte{0xa5});
     std::vector<std::span<std::byte>> spans(1);
@@ -300,7 +300,7 @@ void test_load_progress(const std::filesystem::path& root) {
         {"first", "BLOB", "first"}, {"second", "BLOB", "second"},
         {"third", "BLOB", "third"}, {"__mfq_asset__/metadata", "BLOB", "asset"},
     });
-    mfq::metal::MfqContainer model(path);
+    tyloi::metal::MfqContainer model(path);
     model.install_legacy_aliases({{"alias", "first"}});
     std::vector<std::pair<std::size_t, std::size_t>> progress;
     model.observe_load_records([&](auto completed, auto total) {
@@ -345,7 +345,7 @@ void test_malformed_tables(
     }
     require_rejected(
         [&] {
-            (void)mfq::metal::MfqContainer(
+            (void)tyloi::metal::MfqContainer(
                 huge_string);
         },
         "huge MFQ string length was accepted");
@@ -365,7 +365,7 @@ void test_malformed_tables(
     }
     require_rejected(
         [&] {
-            (void)mfq::metal::MfqContainer(
+            (void)tyloi::metal::MfqContainer(
                 huge_metadata);
         },
         "huge MFQ metadata count was accepted");
@@ -385,7 +385,7 @@ void test_malformed_tables(
     }
     require_rejected(
         [&] {
-            (void)mfq::metal::MfqContainer(
+            (void)tyloi::metal::MfqContainer(
                 huge_records);
         },
         "huge MFQ record count was accepted");
@@ -405,7 +405,7 @@ void test_malformed_tables(
     }
     require_rejected(
         [&] {
-            (void)mfq::metal::MfqContainer(
+            (void)tyloi::metal::MfqContainer(
                 truncated_table);
         },
         "truncated MFQ record table was accepted");
@@ -428,7 +428,7 @@ void test_malformed_tables(
     }
     require_rejected(
         [&] {
-            (void)mfq::metal::MfqContainer(
+            (void)tyloi::metal::MfqContainer(
                 huge_payload);
         },
         "huge MFQ record length was accepted");
@@ -462,12 +462,12 @@ void test_sharded_ranges_and_source_lifetime(
         shard_metadata(1),
         {{"second", "BLOB", "bravo"}});
 
-    std::unique_ptr<mfq::metal::MfqContainer> model;
+    std::unique_ptr<tyloi::metal::MfqContainer> model;
     {
         CurrentPathGuard cwd(root);
         model =
             std::make_unique<
-                mfq::metal::MfqContainer>(
+                tyloi::metal::MfqContainer>(
                 first.filename());
     }
     require(
@@ -502,7 +502,7 @@ void test_sharded_ranges_and_source_lifetime(
         std::filesystem::rename(first, upper_first);
         std::filesystem::rename(second, upper_second);
         {
-            const mfq::metal::MfqContainer upper(upper_second);
+            const tyloi::metal::MfqContainer upper(upper_second);
             require(upper.source_paths().size() == 2,
                     "case-insensitive shard family was not resolved");
             require(upper.read_text("first") == "alpha" && upper.read_text("second") == "bravo",
@@ -587,7 +587,7 @@ void test_hf_virtual_full_precision_container(
             static_cast<std::streamsize>(payload.size()));
     }
 
-    const mfq::metal::MfqContainer model(hf);
+    const tyloi::metal::MfqContainer model(hf);
     require(model.header().version == 2, "HF virtual version mismatch");
     require(
         model.header().architecture == "qwen3_5-hf-full-mfq",
@@ -713,7 +713,7 @@ void test_hf_schema_sidecar_is_architecture_independent(
         stream << R"({"schema_version":1,"architecture":"future_model","canonical_naming":{"namespace":"mfq.tensor","version":1,"component_roots":["model"]},"topology":{"text_layers":1,"vision_layers":0,"predictor_layers":0},"graph":{"kind":"causal_lm","backbone":"future_backbone"},"components":[{"kind":"text","tensor_root":"model","implementation":"future_backbone","policy":"decoder"}],"capabilities":["text"]})";
     }
 
-    const mfq::metal::MfqContainer model(hf);
+    const tyloi::metal::MfqContainer model(hf);
     require(
         model.contains("model.token_embedding.weight"),
         "schema-generated HF source alias was not installed");
@@ -784,7 +784,7 @@ void test_hf_schema_requires_canonical_mx_scale_binding(
 
     require_rejected(
         [&] {
-            (void)mfq::metal::MfqContainer(hf);
+            (void)tyloi::metal::MfqContainer(hf);
         },
         "schema-backed HF MX tensor accepted an unmapped raw scale");
 }
@@ -836,7 +836,7 @@ void test_hf_virtual_mxfp8_geometries(
             reinterpret_cast<const char*>(payload.data()),
             static_cast<std::streamsize>(payload.size()));
     }
-    const mfq::metal::MfqContainer model(hf);
+    const tyloi::metal::MfqContainer model(hf);
     for (const auto& name :
          {"block128.weight", "block32.weight", "row32.weight"}) {
         require(model.record(name).dtype == "MXFP8",
@@ -925,7 +925,7 @@ void test_hf_virtual_mfe_experts(
             static_cast<std::streamsize>(payload.size()));
     }
 
-    const mfq::metal::MfqContainer model(hf);
+    const tyloi::metal::MfqContainer model(hf);
     constexpr std::string_view gate =
         "model.block.0.mlp.experts.gate.weight";
     constexpr std::string_view up =
@@ -956,7 +956,7 @@ void test_hf_virtual_mfe_experts(
                 gate_tail[2] == 0x71 && gate_tail.back() == 0x72,
             "HF virtual MFE segmented range mismatch");
 
-    const mfq::metal::MlxMfeMxfp4ExpertStore store(
+    const tyloi::metal::MlxMfeMxfp4ExpertStore store(
         model,
         {"model.block.0", "predictor.stage.0"},
         {2, 1},
@@ -980,7 +980,7 @@ void test_hf_virtual_mfe_experts(
                 std::to_integer<std::uint8_t>(view.w3_scale.front()) == 0x74,
             "canonical MFE expert payload mismatch");
 
-    mfq::metal::MlxMoeSsdExpertCache cache(
+    tyloi::metal::MlxMoeSsdExpertCache cache(
         model,
         {"model.block.0", "predictor.stage.0"},
         32,
@@ -1047,7 +1047,7 @@ void test_hf_virtual_mfe_experts(
                 cache_stats.bytes_read == 2 * store.slot_bytes(),
             "canonical SSD expert cache accounting mismatch");
 
-    mfq::metal::MlxMoeSsdExpertCache bounded_overlap_cache(
+    tyloi::metal::MlxMoeSsdExpertCache bounded_overlap_cache(
         model,
         {"model.block.0", "predictor.stage.0"},
         32,
@@ -1066,12 +1066,12 @@ void test_concurrent_file_cache_ownership(const std::filesystem::path& root) {
     const auto path = root / "reader-owner.mfq";
     const auto replacement = root / "reader-replacement.mfq";
     write_mfq(path, 2, "test", {}, {{"weight", "F16", "abcdef"}});
-    mfq::metal::MfqContainer original(path);
+    tyloi::metal::MfqContainer original(path);
     require(original.read_range("weight", 0, 6) == std::vector<std::uint8_t>({'a', 'b', 'c', 'd', 'e', 'f'}),
         "original random-access source was not opened");
     write_mfq(replacement, 2, "test", {}, {{"weight", "F16", "uvwxyz"}});
     std::filesystem::rename(replacement, path);
-    mfq::metal::MfqContainer current(path);
+    tyloi::metal::MfqContainer current(path);
     const auto copy = current;
     std::atomic<bool> failed{false};
     std::vector<std::thread> readers;
@@ -1090,7 +1090,7 @@ void test_concurrent_file_cache_ownership(const std::filesystem::path& root) {
     for (auto& reader : readers) reader.join();
     require(!failed, "thread-local source cache crossed container ownership or changed ranges");
     for (int iteration = 0; iteration < 64; ++iteration) {
-        mfq::metal::MfqContainer reopened(path);
+        tyloi::metal::MfqContainer reopened(path);
         require(reopened.read_range("weight", 0, 6).front() == 'u',
             "expired container retained a stale source cache");
     }

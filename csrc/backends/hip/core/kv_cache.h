@@ -1,6 +1,6 @@
 #pragma once
 
-#include "mfq_tensor_backend.h"
+#include "../../hip/include/backend.h"
 #include "mfq_hip_kv_quantization.h"
 
 #include <cstdint>

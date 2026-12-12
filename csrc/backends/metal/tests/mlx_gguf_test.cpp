@@ -2,11 +2,12 @@
 #include "mlx_gguf_rows.h"
 #include "mlx_gguf_prefill.h"
 #include "mlx_gguf_staged.h"
-#include "mlx_platform.h"
+#include "engine/backends/metal/native/device.h"
+#include "engine/backends/metal/native/env.h"
 #include "native/mlx_native_gguf.h"
 #include "gguf_sources.h"
 #include "mlx_kernel_prepare.h"
-#include "metal_device_info.h"
+#include "engine/backends/metal/native/device.h"
 #include "mlx_tensor.h"
 #include "mlx_transformer.h"
 #include "mlx_affine.h"
@@ -32,7 +33,7 @@
 
 namespace {
 using namespace mlx::core;
-using namespace mfq::metal;
+using namespace tyloi::metal;
 
 void compare(const array& actual, const array& expected, float tolerance, const std::string& label) {
     const auto error = max(abs(astype(actual, float32) - astype(expected, float32))).item<float>();
@@ -292,7 +293,7 @@ void check_wide_mixed_prefill() {
     const array gold(decoded.begin(), Shape{E, N, K});
     auto ids = reshape(remainder(arange(M * R, int32), array(E, int32)), {M, R});
     const auto plan = gguf_route_plan(ids, E, true);
-    if (!mlx_metal_nax_disabled() && mlx_apple_chip_starts_with("Apple M5") && plan.tile_rows != 64)
+    if (!mlx_metal_nax_disabled() && metal_supports_nax() && plan.tile_rows != 64)
         throw std::runtime_error("wide mixed prefill dispatch was not selected");
     for (auto dt : {float16, bfloat16, float32}) for (bool shared : {true, false}) {
         const auto input = astype(reshape(sin(arange(M * (shared ? 1 : R) * K, float32) * .017f),

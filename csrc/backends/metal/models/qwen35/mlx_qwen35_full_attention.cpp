@@ -1,5 +1,7 @@
 #include "mlx_qwen35_full_attention.h"
-#include "mlx_eval_timing.h"
+#include "engine/backends/metal/ops/attention/attention.h"
+#include "engine/backends/metal/ops/attention/kv.h"
+#include "engine/backends/metal/native/profile.h"
 #include "mlx_kernel_prepare.h"
 #include "native/mlx_native_gguf.h"
 
@@ -10,7 +12,7 @@
 #include <utility>
 #include <vector>
 
-namespace mfq::metal {
+namespace tyloi::metal {
 namespace {
 
 using mlx::core::Shape;
@@ -41,7 +43,7 @@ int checked_int(std::int64_t value, const char* name) {
 std::optional<MlxRmsNorm> load_optional_norm(
     const MfqContainer& model,
     const std::string& name,
-    const Qwen35Config& config) {
+    const Config& config) {
     if (!model.contains(name)) {
         return std::nullopt;
     }
@@ -49,7 +51,7 @@ std::optional<MlxRmsNorm> load_optional_norm(
         model,
         name,
         config.rms_norm_eps,
-        config.norm_weight_offset);
+        config.legacy_tensor_layout.norm_weight_offset);
 }
 
 void validate_position_shape(
@@ -171,7 +173,7 @@ array MlxQwen35DenseSwiGlu::forward_normalized(const array& input, const MlxRmsN
 MlxQwen35FullAttentionBlock
 MlxQwen35FullAttentionBlock::load(
     const MfqContainer& model,
-    const Qwen35Config& config,
+    const Config& config,
     const Qwen35TensorNames& names,
     std::size_t layer_index,
     MlxLinear::GgufAccess gguf_access) {
@@ -193,7 +195,7 @@ MlxQwen35FullAttentionBlock::load(
             model,
             resolved.attention_norm,
             config.rms_norm_eps,
-            config.norm_weight_offset),
+            config.legacy_tensor_layout.norm_weight_offset),
         MlxLinear::load(model, resolved.attention_query, gguf_access),
         MlxLinear::load(model, resolved.attention_key, gguf_access),
         MlxLinear::load(model, resolved.attention_value, gguf_access),
@@ -210,12 +212,12 @@ MlxQwen35FullAttentionBlock::load(
             model,
             resolved.ffn_norm,
             config.rms_norm_eps,
-            config.norm_weight_offset),
+            config.legacy_tensor_layout.norm_weight_offset),
         MlxQwen35DenseSwiGlu::load(model, resolved, gguf_access));
 }
 
 MlxQwen35FullAttentionBlock::MlxQwen35FullAttentionBlock(
-    Qwen35Config config,
+    Config config,
     MlxRmsNorm attention_norm,
     MlxLinear query,
     MlxLinear key,
@@ -226,6 +228,10 @@ MlxQwen35FullAttentionBlock::MlxQwen35FullAttentionBlock(
     MlxRmsNorm ffn_norm,
     MlxQwen35DenseSwiGlu ffn)
     : config_(std::move(config)),
+      yarn_(qwen_yarn_scaling(
+          MlxYarnScaling{false, 1.0, config_.yarn.beta_fast, config_.yarn.beta_slow},
+          config_.yarn.original_context > 0 ? config_.yarn.original_context : config_.max_position_embeddings,
+          config_.max_position_embeddings, config_.yarn_max_factor)),
       attention_norm_(std::move(attention_norm)),
       query_(std::move(query)),
       key_(std::move(key)),
@@ -279,13 +285,13 @@ void MlxQwen35FullAttentionBlock::validate_components() const {
         throw std::runtime_error(
             "invalid Qwen3.5 full-attention configuration");
     }
-    if (!config_.rope_sections.empty()) {
-        if (config_.rope_sections.size() != 3) {
+    if (!config_.mrope_sections.empty()) {
+        if (config_.mrope_sections.size() != 3) {
             throw std::runtime_error(
                 "Qwen3.5 MRoPE sections must have three entries");
         }
         std::int64_t section_sum = 0;
-        for (const auto section : config_.rope_sections) {
+        for (const auto section : config_.mrope_sections) {
             if (section < 0) {
                 throw std::runtime_error(
                     "Qwen3.5 MRoPE sections cannot be negative");
@@ -480,9 +486,9 @@ array MlxQwen35FullAttentionBlock::forward_impl(
     bool use_cache,
     int state_tokens) {
     auto residual = input + forward_attention(input, positions, position_offset, use_cache, state_tokens);
-    detail::profile_eval("qwen35.full_attention.output", residual);
+    tyloi::metal::profile_eval("qwen35.full_attention.output", residual);
     residual = residual + forward_feed_forward(residual);
-    detail::profile_eval("qwen35.ffn", residual);
+    tyloi::metal::profile_eval("qwen35.ffn", residual);
     return residual;
 }
 
@@ -545,8 +551,8 @@ array MlxQwen35FullAttentionBlock::forward_attention(
     auto query_full = std::move(projected.at(0));
     auto key_full = std::move(projected.at(1));
     auto value_full = std::move(projected.at(2));
-    if (detail::component_profile_active()) {
-        detail::profile_eval(
+    if (tyloi::profiling::active()) {
+        tyloi::metal::profile_eval(
             "qwen35.full_attention.qkv",
             {query_full, key_full, value_full});
     }
@@ -612,26 +618,26 @@ array MlxQwen35FullAttentionBlock::forward_attention(
             *positions,
             static_cast<int>(config_.rotary_dim),
             static_cast<float>(config_.rope_base),
-            config_.rope_sections,
-            config_.mrope_interleaved, config_.yarn);
+            config_.mrope_sections,
+            config_.mrope_interleaved, yarn_);
         key = apply_rope(
             key,
             *positions,
             static_cast<int>(config_.rotary_dim),
             static_cast<float>(config_.rope_base),
-            config_.rope_sections,
-            config_.mrope_interleaved, config_.yarn);
+            config_.mrope_sections,
+            config_.mrope_interleaved, yarn_);
     } else {
         query = apply_rope(
             query,
             static_cast<int>(config_.rotary_dim),
             static_cast<float>(config_.rope_base),
-            position_offset, config_.yarn);
+            position_offset, yarn_);
         key = apply_rope(
             key,
             static_cast<int>(config_.rotary_dim),
             static_cast<float>(config_.rope_base),
-            position_offset, config_.yarn);
+            position_offset, yarn_);
     }
 
     array key_cache = key;
@@ -639,7 +645,7 @@ array MlxQwen35FullAttentionBlock::forward_attention(
     if (use_cache) {
         cache_->append_only(key, value);
         if (!cache_->quantized()) {
-            auto cached = cache_->view();
+            auto cached = mlx_kv_view(cache_->storage(), cache_->position());
             key_cache = std::move(cached.first);
             value_cache = std::move(cached.second);
         }
@@ -647,7 +653,7 @@ array MlxQwen35FullAttentionBlock::forward_attention(
 
     auto attended = [&] {
         if (state_tokens == 0)
-            return use_cache && cache_->quantized() ? cache_->attention(query)
+            return use_cache && cache_->quantized() ? mlx_kv_attention(query, cache_->storage(), cache_->position())
                 : scaled_dot_product_attention(query, key_cache, value_cache, true);
         const auto bidirectional = [](const array& q, const array& k, const array& v) {
             const int dim = q.shape(3);
@@ -666,7 +672,7 @@ array MlxQwen35FullAttentionBlock::forward_attention(
         auto question = bidirectional(rows(query, state_tokens, tokens), key, value);
         return mlx::core::concatenate({state, question}, 2);
     }();
-    detail::profile_eval("qwen35.full_attention.sdpa", attended);
+    tyloi::metal::profile_eval("qwen35.full_attention.sdpa", attended);
     attended = mlx::core::reshape(
         mlx::core::transpose(attended, {0, 2, 1, 3}),
         Shape{batch, tokens, attention_size});
@@ -680,4 +686,4 @@ array MlxQwen35FullAttentionBlock::forward_attention(
     return output_(attended);
 }
 
-} // namespace mfq::metal
+} // namespace tyloi::metal

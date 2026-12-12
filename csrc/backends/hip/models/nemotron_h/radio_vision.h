@@ -2,15 +2,15 @@
 
 #include "core/block.h"
 #include "core/vision_block.h"
-#include "step_sequence.h"
+#include "engine/generation/sequence.h"
 #include "models/nemotron_h/vision.h"
 #include "storage/weight_loader.h"
 
 #include "hip_execution.h"
-#include "tyloinfer/runtime.h"
+#include "engine/requests/media.h"
 #include "mfq_hip_activation_ops.h"
-#include "mfq_model_graph.h"
-#include "mfq_paged_prefix_cache.h"
+#include "engine/models/common/model_graph.h"
+#include "backends/cpu/storage/prefix_blocks.h"
 
 #include <cstdint>
 #include <stdexcept>

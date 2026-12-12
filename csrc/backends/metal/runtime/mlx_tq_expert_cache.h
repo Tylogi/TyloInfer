@@ -10,7 +10,9 @@
 #include <string>
 #include <vector>
 
-namespace mfq::metal {
+namespace tyloi::source { class Source; }
+namespace tyloi::metal {
+namespace tq_cache_detail { struct LegacyPlan; }
 
 struct MlxTqExpertWeights {
     MlxTqWeight gate, up, down;
@@ -34,8 +36,30 @@ struct MlxTqExpertCacheStats {
 
 class MlxTqExpertCache {
 public:
+    class Plan {
+    public:
+        ~Plan();
+        Plan(Plan&&) noexcept;
+        Plan& operator=(Plan&&) noexcept;
+        Plan(const Plan&) = delete;
+        Plan& operator=(const Plan&) = delete;
+        std::size_t minimum() const noexcept;
+        std::size_t maximum() const noexcept;
+    private:
+        friend class MlxTqExpertCache;
+        struct Data;
+        explicit Plan(std::unique_ptr<Data> data);
+        std::unique_ptr<Data> data_;
+    };
+    static Plan plan(const source::Source& source, const std::vector<std::string>& prefixes,
+        int io_workers = 8);
+    MlxTqExpertCache(Plan plan, std::size_t budget);
     MlxTqExpertCache(const MfqContainer& model, const std::vector<std::string>& prefixes,
         std::size_t budget, int io_workers = 8);
+    MlxTqExpertCache(const source::Source& model, const std::vector<std::string>& prefixes,
+        std::size_t budget, int io_workers = 8);
+    std::size_t minimum() const;
+    std::size_t maximum() const;
     mlx::core::array apply(std::size_t layer, const mlx::core::array& ids,
         const std::function<mlx::core::array(const MlxTqExpertWeights&)>& operation);
     mlx::core::array apply(std::size_t layer, const mlx::core::array& ids,
@@ -58,12 +82,15 @@ public:
     std::size_t trim(std::size_t bytes);
     void validate_layer(std::size_t layer, int experts, int input, int intermediate) const;
     void prepare_layer(std::size_t layer, int top_k, float limit = 0.f, bool gelu = false) const;
+    void preload();
+    void drain();
     void clear();
     void prefill_lookahead(std::size_t layer, std::optional<std::size_t> next);
 
 private:
     struct Impl;
+    void load_legacy(tq_cache_detail::LegacyPlan plan, std::size_t budget);
     std::shared_ptr<Impl> impl_;
 };
 
-} // namespace mfq::metal
+} // namespace tyloi::metal

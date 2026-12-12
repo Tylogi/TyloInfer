@@ -1,6 +1,6 @@
 #pragma once
 
-#include "grid_vision.h"
+#include "engine/models/common/vision/grid_vision.h"
 
 #include <array>
 #include <cstdint>
@@ -10,7 +10,7 @@
 
 #include <mlx/mlx.h>
 
-namespace mfq::metal {
+namespace tyloi::metal {
 
 // Backend-neutral prompt representation after optional input components have
 // transformed it. Text-only callers fill token_ids alone. Vision/audio
@@ -30,7 +30,7 @@ struct MlxPreparedPrompt {
     }
 };
 
-using MlxGridShape = ::mfq::GridShape;
+using MlxGridShape = ::tyloi::GridShape;
 
 // Architecture-neutral output of a patch-grid media processor. Pixel
 // normalization and patchification happen outside the runtime; model adapters
@@ -79,4 +79,4 @@ MlxGridMropePositions build_grid_mrope_positions(
     const std::vector<MlxGridShape>& image_grids,
     const std::vector<MlxGridShape>& video_grids);
 
-} // namespace mfq::metal
+} // namespace tyloi::metal

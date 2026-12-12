@@ -1,0 +1,54 @@
+#pragma once
+
+#include "engine/generation/step.h"
+#include "engine/models/input.h"
+#include <optional>
+
+namespace tyloi {
+class Executor;
+class ModelSource;
+namespace weights { class Cache; }
+namespace models { class CausalModel; struct Info; struct Mtp; struct MtpDraft; struct MtpGreedyRow; struct MtpTree; struct MtpTreeInput; struct MtpRow; struct MtpBlockRow; struct MtpStep; enum class MtpStepMode; class MtpState; class State; }
+namespace engine {
+class Budget;
+namespace mtp {
+std::vector<Tensor> run_block_draft_batch(const models::Mtp&, std::span<const models::MtpBlockRow>, bool,
+    Executor&, weights::Cache&, Budget&, Device, bool& initialized);
+struct State;
+struct DepthCost;
+DepthCost depth_cost(const models::Info&, const weights::Cache&, bool graph_enabled);
+bool rollback_target(models::State&, std::int64_t accepted, bool graph_enabled,
+    Executor&, weights::Cache&, Budget&, Device);
+struct PrimedHistory {
+    std::int64_t rows;
+    double elapsed_ms;
+};
+PrimedHistory prime_history(const models::Mtp&, models::MtpState&, Executor& target_execution, Executor& predictor_execution,
+    weights::Cache&, Budget&, Device, Tensor hidden, Tensor ids, Tensor positions,
+    models::ForwardOptions options, bool measure = false);
+Tensor run_block_draft(const models::Mtp&, models::MtpState&, Executor&, weights::Cache&, Budget&, Device,
+    const Tensor& ids, int depth, bool graph, const Tensor& context, bool& initialized);
+models::MtpDraft run_greedy_draft(const models::CausalModel&, const models::Mtp&, models::MtpRow, int depth,
+    const models::ForwardOptions&, Executor&, weights::Cache&, Budget&, Device);
+std::vector<models::MtpDraft> run_greedy_draft_batch(const models::CausalModel&, const models::Mtp&,
+    std::span<const models::MtpGreedyRow>, const models::ForwardOptions&, Executor&, weights::Cache&, Budget&, Device);
+std::vector<models::MtpTree> run_greedy_tree_batch(const models::CausalModel&, const models::Mtp&,
+    std::span<const models::MtpGreedyRow>, std::span<const models::MtpTreeInput>,
+    const models::ForwardOptions&, Executor&, weights::Cache&, Budget&, Device);
+std::optional<models::MtpStep> run_predictor_graph(const models::CausalModel&, const models::Mtp&,
+    models::MtpRow, models::MtpStepMode, const models::ForwardOptions&, Executor&,
+    weights::Cache&, Budget&, Device, bool& initialized);
+std::optional<std::vector<models::MtpStep>> run_predictor_batch_graph(
+    const models::CausalModel&, const models::Mtp&, std::span<const models::MtpRow>,
+    const models::ForwardOptions&, Executor&, weights::Cache&, Budget&, Device, bool& initialized);
+}
+Generation generate_mtp(const models::CausalModel& model, models::State& state,
+    ::tyloi::Executor& executor, ::tyloi::Executor& predictor_execution,
+    weights::Cache& weights, Budget& budget, const ModelSource* source,
+    mtp::State& mtp_state, InferenceRequest& request, InferenceOutput& output,
+    std::int64_t prefill_chunk_size, std::int64_t prefill_compute_chunk, double prefill_prepare_ms,
+    const models::Prepared* prepared,
+    std::size_t reused_tokens, Tensor restored_last_hidden, Tensor* session_last_hidden,
+    std::size_t stable_prefix_tokens, Device device, models::ForwardOptions options, bool profile, bool graph_enabled);
+}
+}

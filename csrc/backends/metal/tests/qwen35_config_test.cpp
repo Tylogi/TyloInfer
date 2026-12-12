@@ -16,7 +16,7 @@ void require(bool condition, const char* message) {
 } // namespace
 
 void test_synthetic_config() {
-    const auto config = mfq::metal::Qwen35Config::from_json(R"JSON(
+    const auto config = tyloi::metal::Qwen35Config::from_json(R"JSON(
 {
   "model_type": "qwen3_5",
   "image_token_id": 248056,
@@ -104,7 +104,7 @@ void test_synthetic_config() {
         config.video_token_id == std::optional<std::int64_t>(248057),
         "video token ID mismatch");
 
-    const auto names = mfq::metal::Qwen35TensorNames::canonical();
+    const auto names = tyloi::metal::Qwen35TensorNames::canonical();
     const auto layer = names.layer(7);
     require(
         layer.attention_query ==
@@ -117,7 +117,7 @@ void test_synthetic_config() {
         "canonical conv bias name mismatch");
 
     const auto adapted =
-        mfq::metal::adapt_qwen35_config_for_storage(
+        tyloi::metal::adapt_qwen35_config_for_storage(
             config,
             true);
     require(
@@ -130,16 +130,16 @@ void test_synthetic_config() {
         adapted.linear_qkv_gguf_layout,
         "GGUF combined-QKV layout adaptation mismatch");
     require(
-        mfq::metal::adapt_qwen35_config_for_storage(config, false)
+        tyloi::metal::adapt_qwen35_config_for_storage(config, false)
                 .norm_weight_offset == config.norm_weight_offset,
         "canonical storage semantics changed norm weights");
 }
 
 void test_real_model(const std::string& path) {
-    mfq::metal::MfqContainer model(path);
-    mfq::metal::install_legacy_tensor_compatibility(model);
-    const auto config = mfq::metal::Qwen35Config::from_mfq(model);
-    const auto names = mfq::metal::Qwen35TensorNames::canonical();
+    tyloi::metal::MfqContainer model(path);
+    tyloi::metal::install_legacy_tensor_compatibility(model);
+    const auto config = tyloi::metal::Qwen35Config::from_mfq(model);
+    const auto names = tyloi::metal::Qwen35TensorNames::canonical();
 
     require(config.model_type == "qwen3_5", "real model type mismatch");
     require(
@@ -180,9 +180,9 @@ void test_real_model(const std::string& path) {
             "model.block.3.attention.query.weight",
         "real full attention Q binding mismatch");
 
-    mfq::metal::validate_qwen35_model_bindings(model, config, names);
+    tyloi::metal::validate_qwen35_model_bindings(model, config, names);
 
-    const auto qkv = mfq::metal::inspect_qwen35_tensor_metadata(
+    const auto qkv = tyloi::metal::inspect_qwen35_tensor_metadata(
         model,
         linear.linear_qkv);
     require(qkv.dtype == "NINT6", "real linear QKV dtype mismatch");
@@ -190,7 +190,7 @@ void test_real_model(const std::string& path) {
         qkv.shape == std::vector<std::int64_t>({10240, 5120}),
         "real linear QKV shape mismatch");
     const auto linear_output =
-        mfq::metal::inspect_qwen35_tensor_metadata(
+        tyloi::metal::inspect_qwen35_tensor_metadata(
             model,
             linear.linear_output);
     require(
@@ -200,7 +200,7 @@ void test_real_model(const std::string& path) {
         linear_output.shape ==
             std::vector<std::int64_t>({5120, 6144}),
         "real linear output shape mismatch");
-    const auto query = mfq::metal::inspect_qwen35_tensor_metadata(
+    const auto query = tyloi::metal::inspect_qwen35_tensor_metadata(
         model,
         full.attention_query);
     require(query.dtype == "NINT4", "real attention Q dtype mismatch");

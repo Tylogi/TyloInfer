@@ -1,10 +1,13 @@
+#include "engine/weights/cache/metal_mfe.h"
+#include "mlx_projection_batch.h"
 #include "mlx_deepseek_v4_dspark.h"
 
-#include "mlx_detached_copy.h"
+#include "engine/backends/metal/ops/tensor.h"
+#include "engine/backends/metal/native/tensor/tensor.h"
 #include "mlx_deepseek_v4_attention.h"
 #include "mlx_deepseek_v4_hc.h"
 #include "mlx_dsa.h"
-#include "mlx_eval_timing.h"
+#include "engine/backends/metal/native/profile.h"
 #include "mlx_sampling.h"
 #include "mlx_sparse_attention.h"
 #include "mlx_transformer.h"
@@ -20,7 +23,7 @@
 #include <utility>
 #include <vector>
 
-namespace mfq::metal {
+namespace tyloi::metal {
 namespace {
 
 using mlx::core::Dtype;
@@ -330,7 +333,8 @@ const array& MlxDeepseekV4DSparkState::ring(std::size_t stage) const {
 MlxDeepseekV4DSparkState MlxDeepseekV4DSparkState::snapshot() const {
     std::vector<array> rings;
     rings.reserve(rings_.size());
-    for (const auto& ring : rings_) rings.push_back(detached_copy(ring));
+    for (const auto& ring : rings_) rings.push_back(mlx::core::array(tyloi::metal::as_array(
+        tyloi::metal::ops::clone(tyloi::metal::tensor(ring)))));
     return MlxDeepseekV4DSparkState(std::move(rings), position_);
 }
 
@@ -892,7 +896,7 @@ MlxDeepseekV4DSpark::draft_impl(
         state.batch(), physical_width, "routed row count");
     bool use_route_transaction =
         impl_->ssd_expert_cache && routed_rows <= 6 &&
-        (mfq::mfq_compat_enabled && mlx_ssd_route_transactions_enabled());
+        (tyloi::mfq_compat_enabled && mlx_ssd_route_transactions_enabled());
     if (use_route_transaction) {
         for (std::size_t stage = 0; stage < impl_->stages.size(); ++stage) {
             if (!impl_->ssd_expert_cache->route_layer_likely_hit(
@@ -915,7 +919,7 @@ MlxDeepseekV4DSpark::draft_impl(
                  ++attempt) {
                 impl_->ssd_expert_cache->begin_route_transaction();
                 auto trial = run_stages(hidden_checkpoint);
-                detail::eval_with_timing(trial);
+                tyloi::metal::eval_with_timing(trial);
                 auto transaction =
                     impl_->ssd_expert_cache->resolve_route_transaction();
                 if (transaction.all_hit) {
@@ -1048,4 +1052,4 @@ std::size_t MlxDeepseekV4DSpark::stage_count() const noexcept {
     return impl_->stages.size();
 }
 
-} // namespace mfq::metal
+} // namespace tyloi::metal

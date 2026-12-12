@@ -1,0 +1,2 @@
+graft .build-inputs
+global-exclude *.py[cod]

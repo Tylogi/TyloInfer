@@ -3,7 +3,7 @@
 #include "tq.h"
 
 #include "format.h"
-#include "tyloinfer/format_features.h"
+#include "engine/weights/encoding/format_features.h"
 #include "../../mfq/include/fp8_sq.h"
 #include "mx.h"
 #include "../../mfq/include/mxfp4_sq.h"
@@ -11,7 +11,7 @@
 #include "../../mfq/include/vq.h"
 
 #include "hip_execution.h"
-#include "../../../include/mfq_tensor_backend.h"
+#include "../../../include/backend.h"
 
 #include <hip/hip_runtime_api.h>
 

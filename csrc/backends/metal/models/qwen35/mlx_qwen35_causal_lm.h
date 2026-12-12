@@ -1,6 +1,6 @@
 #pragma once
 
-#include "tyloinfer/token_constraint.h"
+#include "engine/requests/constraint.h"
 #include "tyloinfer/decision_model.h"
 #include "decision.h"
 #include "mlx_hyper_connection.h"
@@ -22,7 +22,7 @@
 
 #include <mlx/mlx.h>
 
-namespace mfq::metal {
+namespace tyloi::metal {
 
 using MlxQwen35Layer = std::variant<
     MlxQwen35FullAttentionBlock,
@@ -48,27 +48,27 @@ class MlxQwen35MtpModule {
 public:
     static std::optional<MlxQwen35MtpModule> load_if_present(
         const MfqContainer& model,
-        const Qwen35Config& config,
+        const Config& config,
         const Qwen35TensorNames& names);
 
     MlxQwen35MtpModule(
-        Qwen35Config config,
+        Config config,
         MlxRmsNorm hidden_norm,
         MlxRmsNorm embedding_norm,
-        Qwen35Linear fusion,
+        MlxLinear fusion,
         std::vector<MlxQwen35FullAttentionBlock> layers,
         MlxRmsNorm output_norm);
 
     mlx::core::array forward(
         const mlx::core::array& hidden_states,
         const mlx::core::array& next_token_ids,
-        const Qwen35Embedding& embedding,
+        const MlxEmbedding& embedding,
         bool use_cache = true);
     mlx::core::array forward(
         const mlx::core::array& hidden_states,
         const mlx::core::array& next_token_ids,
         const mlx::core::array& positions,
-        const Qwen35Embedding& embedding,
+        const MlxEmbedding& embedding,
         bool use_cache = true);
     void reset_cache(int batch = 1, int initial_capacity = 16);
     void materialize_cache();
@@ -91,13 +91,13 @@ private:
         const mlx::core::array& hidden_states,
         const mlx::core::array& next_token_ids,
         const mlx::core::array* positions,
-        const Qwen35Embedding& embedding,
+        const MlxEmbedding& embedding,
         bool use_cache);
 
-    Qwen35Config config_;
+    Config config_;
     MlxRmsNorm hidden_norm_;
     MlxRmsNorm embedding_norm_;
-    Qwen35Linear fusion_;
+    MlxLinear fusion_;
     std::vector<MlxQwen35FullAttentionBlock> layers_;
     MlxRmsNorm output_norm_;
 };
@@ -108,15 +108,15 @@ public:
 
     static MlxQwen35CausalLm load(
         const MfqContainer& model,
-        const Qwen35Config& config,
+        const Config& config,
         const Qwen35TensorNames& names);
 
     MlxQwen35CausalLm(
-        Qwen35Config config,
-        Qwen35Embedding embedding,
+        Config config,
+        MlxEmbedding embedding,
         std::vector<MlxQwen35Layer> layers,
         MlxRmsNorm output_norm,
-        std::optional<Qwen35Linear> output,
+        std::optional<MlxLinear> output,
         mlx::core::Dtype activation_dtype = mlx::core::float16,
         std::optional<MlxQwen35MtpModule> mtp = std::nullopt,
         std::optional<MlxGridVisionPromptComponent> vision = std::nullopt,
@@ -178,7 +178,7 @@ public:
     void reset_cache(int batch = 1);
     mlx::core::array score_forward(const mlx::core::array& token_ids, bool last_token_only);
     bool supports_decisions() const noexcept { return decision_.has_value(); }
-    mfq::engine::DecisionResult decide(const mfq::engine::DecisionTokens& request);
+    tyloi::engine::DecisionResult decide(const tyloi::engine::DecisionTokens& request);
     void clear_cache() noexcept;
     void reset_generation_state() noexcept;
 
@@ -234,7 +234,7 @@ public:
         return true;
     }
 
-    const Qwen35Config& config() const noexcept {
+    const Config& config() const noexcept {
         return config_;
     }
     std::size_t layer_count() const noexcept {
@@ -306,8 +306,8 @@ private:
     mlx::core::array project_normalized(
         const mlx::core::array& hidden) const;
 
-    Qwen35Config config_;
-    Qwen35Embedding embedding_;
+    Config config_;
+    MlxEmbedding embedding_;
     std::vector<MlxQwen35Layer> layers_;
     struct LoopHyperConnections {
         MlxHyperConnection attention;
@@ -317,14 +317,14 @@ private:
     };
     std::vector<std::optional<LoopHyperConnections>> loop_hyper_connections_;
     MlxRmsNorm output_norm_;
-    std::optional<Qwen35Linear> output_;
+    std::optional<MlxLinear> output_;
     mlx::core::Dtype activation_dtype_;
     std::optional<MlxQwen35MtpModule> mtp_;
     std::optional<MlxGridVisionPromptComponent> vision_;
     std::optional<DecisionModelSpec> decision_;
     std::optional<mlx::core::array> decision_readout_;
     MlxMtpGenerationStats last_mtp_stats_;
-    mfq::engine::mtp::PolicyState mtp_policy_state_;
+    tyloi::engine::mtp::PolicyState mtp_policy_state_;
     std::vector<std::size_t> last_prefill_chunk_sizes_;
     int cache_position_ = 0;
     int cache_batch_ = 0;
@@ -335,4 +335,4 @@ private:
     std::optional<mlx::core::array> hidden_capture_;
 };
 
-} // namespace mfq::metal
+} // namespace tyloi::metal

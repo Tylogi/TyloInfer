@@ -5,8 +5,9 @@
 #include "mlx_affine_indirect.h"
 #include "mlx_moe_ops.h"
 #include "mlx_weight_residency.h"
-#include "mlx_platform.h"
-#include "tyloinfer/mlx_affine.h"
+#include "engine/backends/metal/native/device.h"
+#include "engine/backends/metal/native/env.h"
+#include "formats/mlx_affine.h"
 #include <mlx/io.h>
 
 #include <cmath>
@@ -17,7 +18,7 @@
 
 namespace {
 using namespace mlx::core;
-using namespace mfq::metal;
+using namespace tyloi::metal;
 void compare(const array& a, const array& b, float tolerance, const std::string& name) {
     const auto error = max(abs(astype(a, float32) - astype(b, float32))).item<float>();
     const auto scale = max(abs(astype(b, float32))).item<float>();
@@ -349,7 +350,7 @@ void check_indirect_staged(bool ragged_only = false) {
             const auto gold = where(expand_dims(ids != 2, -1), expected, zeros(expected.shape(), dtype));
             const auto plan = mlx_expert_route_tiles(ids, experts);
             compare(weight.routed_matmul(input, ids, shared, &plan), gold,
-                !mlx_metal_nax_disabled() && mlx_apple_chip_starts_with("Apple M5")
+                !mlx_metal_nax_disabled() && metal_supports_nax()
                     ? 0.f : dtype == bfloat16 ? .02f : .003f,
                 "MLX staged indirect bounds, missing pool and route restore");
         }

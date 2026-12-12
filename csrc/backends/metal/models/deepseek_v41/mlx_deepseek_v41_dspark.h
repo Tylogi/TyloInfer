@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/weights/cache/metal_mfe.h"
 #include "deepseek_v41_model.h"
 #include "mlx_deepseek_v41_mhc.h"
 #include "mlx_deepseek_v41_moe.h"
@@ -14,7 +15,7 @@
 
 #include <mlx/mlx.h>
 
-namespace mfq::metal {
+namespace tyloi::metal {
 
 class MlxDeepseekV41DSparkState {
 public:
@@ -124,4 +125,4 @@ private:
     std::shared_ptr<Impl> impl_;
 };
 
-} // namespace mfq::metal
+} // namespace tyloi::metal

@@ -17,9 +17,9 @@
 #include "models/qwen4_exp/ops.h"
 #include "storage/session_state.h"
 #include "core/mtp.h"
-#include "mfq_paged_prefix_cache.h"
-#include "paged_session_bindings.h"
-#include "session_cache.h"
+#include "backends/cpu/storage/prefix_blocks.h"
+#include "engine/state/paged.h"
+#include "engine/state/sessions.h"
 
 #include <algorithm>
 #include <chrono>

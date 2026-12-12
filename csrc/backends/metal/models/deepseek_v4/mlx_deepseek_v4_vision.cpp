@@ -1,3 +1,4 @@
+#include "engine/backends/metal/ops/attention/attention.h"
 #include "mlx_deepseek_v4_vision.h"
 
 #include "mlx_multimodal.h"
@@ -9,7 +10,7 @@
 #include <string>
 #include <utility>
 
-namespace mfq::metal {
+namespace tyloi::metal {
 namespace {
 
 using mlx::core::Shape;
@@ -411,4 +412,4 @@ array MlxDeepseekV4Vision::embed_prompt(
     return result;
 }
 
-} // namespace mfq::metal
+} // namespace tyloi::metal

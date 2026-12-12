@@ -5,13 +5,14 @@ TyloInfer provides TQ inference, CUDA/Metal runtimes, and local serving.
 ## Get started
 
 - [Deploy a service and check performance (中文)](deployment.zh-CN.md)
-- [Build the C++ runtime](build.md)
-- [Run TyloInfer Server and Studio](serve.md)
-- [Run the Agent Host or install the DS Bot plugin (中文)](agent-host.md)
-- [Complete the first API request](serve.md#first-api-request)
+- [Build the C++ runtime](guide/build.md)
+- [Run TyloInfer Server and Studio](guide/server.md)
+- [Run the Agent Host or install the DS Bot plugin (中文)](guide/agent.md)
+- [Complete the first API request](guide/server.md#api-access)
 - [Measure inference performance](benchmarking.md)
-- [Create a self-contained release](packaging.md)
+- [Create a self-contained release](guide/build.md#desktop-packaging)
 - [Check model and backend support](runtime/support.md)
+- [Native server migration baseline and remaining work](backend-plan.md)
 
 ## Models and runtimes
 
@@ -26,8 +27,10 @@ TyloInfer provides TQ inference, CUDA/Metal runtimes, and local serving.
 
 ## APIs
 
-TyloInfer provides OpenAI-compatible `/v1/models` and `/v1/chat/completions`,
-Anthropic-compatible `/v1/messages`, and an HTTP control API under `/api/v1`.
+MFQ provides OpenAI-compatible `/v1/models` and `/v1/chat/completions`,
+Anthropic-compatible `/v1/messages`, and an HTTP control API under `/api`.
+That root is the native server contract documented in [HTTP API](api/http.md);
+the Python legacy backend keeps the `/api/v1` prefix.
 Token and job updates stream over SSE; audio and realtime sessions use
 WebSocket. Function tools are executed by the client and their results returned
 through the inference API.

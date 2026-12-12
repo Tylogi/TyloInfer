@@ -1,7 +1,7 @@
 // Nemotron-H Metal correctness bridge.
 //
 // Loads a synthetic MFQ fixture and prints the same JSON documents the CUDA
-// diagnostics emit, so studio/tests/test_metal_nemotron_*.py can compare the native
+// diagnostics emit, so tests/test_metal_nemotron_*.py can compare the native
 // Metal graph against the shared NumPy oracle.
 #include "mlx_nemotron_h_causal_lm.h"
 #include "mlx_linear_attention.h"
@@ -27,8 +27,8 @@ namespace {
 
 using mlx::core::Shape;
 using mlx::core::array;
-using mfq::metal::MlxNemotronHCausalLm;
-using mfq::metal::MlxSamplingParams;
+using tyloi::metal::MlxNemotronHCausalLm;
+using tyloi::metal::MlxSamplingParams;
 
 void require(bool condition, const std::string& message) {
     if (!condition) throw std::runtime_error(message);
@@ -319,7 +319,7 @@ int run_cached_conv_check() {
         }
         reference = reference + reshape(bias, Shape{1, 1, channels});
         reference = reference * sigmoid(reference);
-        auto actual = mfq::metal::cached_depthwise_conv_silu(
+        auto actual = tyloi::metal::cached_depthwise_conv_silu(
             input, weight, state, 1, bias);
         compare(actual.output, reference, "cached depthwise output");
         compare(actual.state,
@@ -362,7 +362,7 @@ int run_vision_check(MlxNemotronHCausalLm& model) {
     for (std::size_t index = 0; index < pixel_values.size(); ++index) {
         pixel_values[index] = vision_pixel(static_cast<std::int64_t>(index));
     }
-    mfq::metal::MlxGridMediaInput media;
+    tyloi::metal::MlxGridMediaInput media;
     media.processor = vision.input_contract();
     media.pixel_values = array(
         pixel_values.begin(),
@@ -481,7 +481,7 @@ int main(int argc, char** argv) {
         if (arguments.check == "--check-cached-conv") {
             return run_cached_conv_check();
         }
-        const mfq::metal::MfqContainer container(arguments.model);
+        const tyloi::metal::MfqContainer container(arguments.model);
         auto model = MlxNemotronHCausalLm::load(container, arguments.context);
         if (arguments.check == "--check-nemotron-h") {
             return run_text_check(model);

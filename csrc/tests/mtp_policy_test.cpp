@@ -1,4 +1,5 @@
-#include "mtp_metrics.h"
+#include "engine/generation/mtp/policy.h"
+#include "engine/generation/mtp/cohort_policy.h"
 #include <array>
 #include <iostream>
 #include <source_location>
@@ -19,11 +20,128 @@ template<class F> void rejects(F&& fn) {
 
 #include "mtp_probability_policy_test.h"
 #include "mtp_resident_policy_test.h"
+#include "mtp_deferred_weights_test.h"
 
 int main() {
+    check_deferred_predictor_weights();
     check_probability_depth_policy();
     check_resident_depth_policy();
-    using namespace mfq::engine::mtp;
+    using namespace tyloi::engine::mtp;
+    {
+        v1::BatchDepthPolicy policy({"unprofitable-width"}, 3);
+        policy.set_probe_horizon(4096, 1);
+        v1::BatchDepthPolicy::Clock::time_point now{};
+        std::array<bool, 4> installed{};
+        std::array<int, 4> samples{};
+        for (int step = 0; step < 100; ++step) {
+            const int depth = policy.depth();
+            const auto started = now;
+            const auto cost = depth == 0 ? 10 : depth == 1 ? 15 : depth == 2 ? 50 : 20;
+            if (depth && !installed[depth]) {
+                installed[depth] = true;
+                now += std::chrono::milliseconds(cost + 40);
+                policy.observe(depth, std::array<int, 1>{depth}, started, now, false, false);
+                continue;
+            }
+            ++samples[depth];
+            now += std::chrono::milliseconds(cost);
+            policy.observe(depth, std::array<int, 1>{depth}, started, now, true, false);
+        }
+        require(samples[1] > 0 && samples[2] == 1 && samples[3] > 0);
+    }
+    {
+        v1::BatchDepthPolicy policy({"warming-target-cache"}, 3);
+        policy.set_probe_horizon(256, 1);
+        v1::BatchDepthPolicy::Clock::time_point now{};
+        bool drafted = false, installed = false;
+        int refreshed = 0;
+        for (int step = 0; step < 50; ++step) {
+            const int depth = policy.depth();
+            require(depth <= 1);
+            const auto started = now;
+            if (depth && !installed) {
+                installed = true;
+                now += std::chrono::milliseconds(72);
+                policy.observe(depth, std::array<int, 1>{1}, started, now, false, false);
+                continue;
+            }
+            if (!depth && drafted) ++refreshed;
+            now += std::chrono::milliseconds(depth ? 22 : drafted ? 10 : 30);
+            policy.observe(depth, std::array<int, 1>{depth ? 1 : 0}, started, now, true, false);
+            drafted |= depth != 0;
+        }
+        require(installed && drafted && refreshed >= 5);
+        require(policy.cost(0) == 10.);
+    }
+    {
+        v1::BatchDepthPolicy policy({"temporary-ordinary"}, 3);
+        policy.set_probe_horizon(256, 1);
+        policy.start_parked(128);
+        require(!policy.can_release_verification_workspace());
+        policy.set_probe_horizon(129, 1);
+        require(!policy.can_release_verification_workspace());
+        policy.set_probe_horizon(128, 1);
+        require(policy.can_release_verification_workspace());
+        policy.verification_workspace_checked(true);
+        require(!policy.can_release_verification_workspace());
+        policy.start_parked(16);
+        policy.set_probe_horizon(64, 1);
+        require(!policy.can_release_verification_workspace());
+        policy.set_probe_horizon(8, 1);
+        require(policy.can_release_verification_workspace());
+    }
+    {
+        using namespace std::chrono_literals;
+        for (const int lanes : {1, 3}) {
+            CohortPolicy resident(std::vector<std::string>(lanes, "resident"), 5, 0, true);
+            CohortPolicy::Clock::time_point now{};
+            const auto observe = [&](int depth, std::chrono::milliseconds elapsed) {
+                const auto start = now;
+                now += elapsed;
+                std::vector<BatchAcceptance> samples(lanes, {depth, depth});
+                resident.observe(depth, samples, start, now, true, false);
+            };
+            for (int step = 0; step < 5; ++step) observe(0, 10ms);
+            require(resident.depth() == 5);
+            // A cold first Metal width must not suppress the predictor for
+            // the rest of a short response, even with a bounded horizon.
+            resident.set_probe_horizon(80, 5);
+            observe(5, 400ms);
+            require(!resident.cost(5) && resident.depth() == 5 && !resident.remaining());
+            for (int step = 0; step < 3; ++step) observe(5, 25ms);
+            require(resident.cost(5) == 25. && resident.depth() == 4 && resident.parks() == 0);
+            require(resident.depth(2) == 2 && resident.depth(0) == 0);
+            require(!resident.can_release_verification_workspace());
+        }
+    }
+    {
+        // The public scheduler adapter preserves CUDA's graph and residency
+        // accounting, including horizon-limited probes and interruption.
+        CohortPolicy shared({"one", "two"}, 5, 1, false);
+        v1::BatchDepthPolicy cuda({"one", "two"}, 5, 1);
+        CohortPolicy::Clock::time_point now{};
+        for (int step = 0; step < 100; ++step) {
+            shared.set_probe_horizon(200 - step, 5);
+            cuda.set_probe_horizon(200 - step, 5);
+            const int depth = shared.depth();
+            require(depth == cuda.depth());
+            const std::array<int, 2> accepted{depth, depth / 2};
+            const std::array<BatchAcceptance, 2> samples{{{depth, accepted[0]}, {depth, accepted[1]}}};
+            const auto start = now;
+            now += std::chrono::milliseconds(12 + 3 * depth);
+            const bool stable = step % 13 != 0, interrupted = step % 23 == 0;
+            shared.observe(depth, samples, start, now, stable, interrupted);
+            cuda.observe(depth, depth ? std::span<const int>(accepted) : std::span<const int>{},
+                start, now, stable, interrupted);
+            require(shared.parks() == cuda.parks() && shared.remaining() == cuda.remaining());
+            require(shared.cost(depth) == cuda.cost(depth));
+            require(shared.can_release_verification_workspace() == cuda.can_release_verification_workspace());
+            if (shared.can_release_verification_workspace()) {
+                shared.verification_workspace_checked(true);
+                cuda.verification_workspace_checked(true);
+            }
+        }
+    }
     {
         BatchDepthPolicy policy({"short", "long"}, 5, 1);
         using namespace std::chrono_literals;
@@ -82,7 +200,8 @@ int main() {
     {
         for(bool batch:{false,true}) {
             PolicyState state;
-            GenerationPolicy<DsparkDepthController> fixed(3,false,&state,true,batch,3);
+            AdaptivePolicy fixed(3, &state, true, batch, 3);
+            require(static_cast<const DepthPolicy&>(fixed).fixed_depth() == 3);
             for(int i=0;i<40;++i) {
                 fixed.observe(3,0,1000.0);
                 fixed.observe_plain(1.0);
@@ -116,6 +235,76 @@ int main() {
         require(batch.maximum()==7 && used_widest && batch.cost(7).has_value());
         BatchDepthPolicy current({"block"},7);
         require(current.maximum()==7);
+    }
+    {
+        using Clock = v1::BatchDepthPolicy::Clock;
+        for (const auto length : {160, 1600}) {
+            v1::BatchDepthPolicy policy({"one", "two", "three", "four"}, 3);
+            Clock::time_point now{};
+            std::array<bool, 4> tried{};
+            int remaining = length;
+            while (remaining > 0) {
+                policy.set_probe_horizon(remaining);
+                const auto depth = policy.depth();
+                const bool capture = depth && !tried[depth];
+                const auto start = now;
+                now += std::chrono::milliseconds(capture ? 350 : depth ? 17 + 10 * depth : 17);
+                tried[depth] = true;
+                const std::array<int, 4> accepted{depth, depth, depth, depth};
+                policy.observe(depth, accepted, start, now, !capture, false);
+                remaining -= depth + 1;
+            }
+            require(tried[0] && tried[1]);
+            require(tried[2] == (length > 160));
+            require(tried[3] == (length > 160));
+        }
+    }
+    {
+        using Clock = v1::BatchDepthPolicy::Clock;
+        const auto test = [](int length, int plain_ms, int wide_ms, int setup_ms,
+                             std::array<int, 4> wide_accepts, int released_plain_ms = 0) {
+            v1::BatchDepthPolicy policy({"one", "two", "three", "four"}, 7);
+            Clock::time_point now{};
+            std::array<int, 8> tried{};
+            bool released_before_parking = false;
+            int remaining = length;
+            while (remaining > 0) {
+                policy.set_probe_horizon(remaining, 7);
+                const auto depth = policy.depth(remaining - 1);
+                if (!policy.remaining() && policy.can_release_verification_workspace()) {
+                    require(depth == 0);
+                    if (!released_before_parking && released_plain_ms) policy.verification_workspace_checked(true);
+                    released_before_parking = true;
+                }
+                const bool cold = depth && !tried[depth];
+                ++tried[depth];
+                const auto start = now;
+                const auto ordinary = released_before_parking && released_plain_ms ? released_plain_ms : plain_ms;
+                const auto ms = depth == 0 ? ordinary : depth == 7 ? wide_ms : 17 + 4 * depth;
+                now += std::chrono::milliseconds(ms + (cold ? setup_ms : 0));
+                auto accepted = wide_accepts;
+                for (auto& count : accepted) count = std::min(count, depth);
+                policy.observe(depth, accepted, start, now, !cold, false);
+                remaining -= 1 + *std::min_element(accepted.begin(), accepted.end());
+            }
+            return std::pair{tried, released_before_parking};
+        };
+        const auto [flash, flash_recheck] = test(80, 47, 350, 1100, {1, 2, 3, 4});
+        require(flash_recheck && flash[0] && flash[7] == 3 &&
+            std::count(flash.begin() + 1, flash.end() - 1, 0) == 6);
+        const auto [too_wide, too_wide_recheck] = test(80, 39, 414, 1100, {7, 7, 7, 7});
+        require(too_wide_recheck && too_wide[0] && too_wide[7] == 2 &&
+            std::count(too_wide.begin() + 1, too_wide.end() - 1, 0) == 6);
+        const auto [retired, retired_recheck] = test(80, 45, 485, 1380, {1, 2, 3, 4}, 145);
+        require(retired_recheck && retired[0] && retired[7] == 2 &&
+            std::count(retired.begin() + 1, retired.end() - 1, 0) == 6);
+        const auto [dense, dense_recheck] = test(160, 16, 56, 180, {2, 3, 3, 4});
+        require(!dense_recheck);
+        require(dense[0] && dense[7] && dense[3]);
+        require(!dense[5] && !dense[6]);
+        const auto [high_acceptance, high_recheck] = test(80, 16, 45, 180, {7, 7, 7, 7});
+        require(!high_recheck && high_acceptance[0] && high_acceptance[7] > 4 &&
+            std::count(high_acceptance.begin() + 1, high_acceptance.end() - 1, 0) == 6);
     }
     {
         // Only the first draft has any acceptance. A few deep failures must
@@ -209,6 +398,12 @@ int main() {
         v1::BatchDepthPolicy next({"next-request"}, 3);
         memory.seed(next);
         require(next.remaining() == 118 && next.cooldown() == 256);
+        require(policy.can_release_verification_workspace() && next.can_release_verification_workspace());
+        policy.verification_workspace_checked(true);
+        next.verification_workspace_checked(false);
+        require(!policy.can_release_verification_workspace() && !next.can_release_verification_workspace());
+        next.start_parked(16);
+        require(next.can_release_verification_workspace());
         for (int i = 0; i < 128; ++i) step(0);
         require(!policy.remaining() && policy.depth() == 3);
         require(!policy.cost(1) && !policy.cost(2) && !policy.cost(3));
@@ -381,7 +576,7 @@ int main() {
         // Keep CUDA on the previously measured policy, including host gaps,
         // excluded maintenance, parking and retry.
         using Clock=BatchDepthPolicy::Clock;
-        GenerationPolicy<DsparkDepthController> policy(3,false,nullptr,true,true);
+        AdaptivePolicy policy(3, nullptr, true, true);
         v1::BatchDepthPolicy previous({"cuda-mtp"},3);
         Clock::time_point cursor{};
         std::uint64_t reentries=0;
@@ -473,7 +668,7 @@ int main() {
             }
             for(int i=0;i<128;++i)seed.observe(1,1,100.0);
             state.remember(seed);
-            GenerationPolicy<DsparkDepthController> policy(1,false,&state,true);
+            AdaptivePolicy policy(1, &state, true);
             for(int cycle=0;cycle<256 && !policy.parked();++cycle) {
                 const int depth=policy.depth();policy.observe(depth,depth,depth?100.0:20.0);
             }
@@ -491,7 +686,7 @@ int main() {
         }
     }
     {
-        GenerationPolicy<DsparkDepthController> policy(3,false,nullptr,true);
+        AdaptivePolicy policy(3, nullptr, true);
         for(int cycle=0;cycle<300 && !policy.parked();++cycle) {
             const auto depth=policy.depth();
             policy.observe(depth,depth,depth?80.0+30.0*depth:20.0);
@@ -570,7 +765,7 @@ int main() {
     }
     {
         PolicyState state;
-        GenerationPolicy<DsparkDepthController> policy(3, false, &state);
+        AdaptivePolicy policy(3, &state);
         for (int cycle = 0; cycle < 64 && !policy.parked(); ++cycle) {
             const int depth = policy.depth();
             policy.observe(depth, 0, depth ? 100.0 : 20.0);
@@ -594,10 +789,18 @@ int main() {
             else policy.observe(policy.depth(), policy.depth(), policy.depth() ? 21.0 : 20.0);
         }
         require(!policy.parked() && policy.depth() > 0);
-        GenerationPolicy<DsparkDepthController> legacy(3, true, &state);
-        for (int cycle = 0; cycle < 100; ++cycle)
-            legacy.observe(legacy.depth(), 0, legacy.depth() ? 100.0 : 20.0);
-        require(!legacy.parked() && legacy.parks() == 0 && legacy.reentries() == 0);
+    }
+    {
+        AdaptivePolicy policy(3);
+        for (int cycle = 0; cycle < 64 && !policy.parked(); ++cycle) {
+            const auto depth = policy.depth();
+            if (depth) policy.observe(depth, 0, 100.0);
+            else policy.observe_plain(20.0);
+        }
+        require(policy.measured_cycle_ms(0).value_or(0) == 20.0);
+        require(policy.parked());
+        for (int token = 0; token < 128; ++token) policy.observe_plain(20.0);
+        require(policy.reentries() == 1 && policy.depth() > 0);
     }
     {
         DepthController latency(3,nullptr,7.0,1.15,true,60.0);
@@ -665,7 +868,7 @@ int main() {
         }
         require(!continuation.warming_up());
         PolicyState state;
-        GenerationPolicy<DsparkDepthController> policy(3,false,&state,true);
+        AdaptivePolicy policy(3, &state, true);
         require(policy.depth()==1);
         for(int cycle=0;cycle<96 && !policy.parked();++cycle)
             policy.observe(policy.depth(),0,policy.depth()?100.0:20.0);
@@ -756,110 +959,14 @@ int main() {
         while (controller.warming_up()) controller.observe(controller.depth(), 0, 30.0);
         ParkState park;
         {
-            mfq::engine::PrefillActivity activity;
-            require(mfq::engine::PrefillActivity::recent());
+            tyloi::engine::PrefillActivity activity;
+            require(tyloi::engine::PrefillActivity::recent());
             park.park(controller);
             require(park.baseline_ms == 0.0);
             park.tokens_remaining = 0;
             require(!park.probe_ready());
         }
-        require(mfq::engine::PrefillActivity::recent() && !park.probe_ready());
-    }
-    {
-        DsparkDepthController controller(3);
-        require(controller.depth() == 2);
-        controller.observe(2, 2, 30.0);
-        controller.observe(2, 2, 29.0);
-        controller.observe(0, 0, 22.0);
-        controller.observe(0, 0, 21.0);
-        controller.observe(0, 0, 23.0);
-        controller.observe(2,2,29.0);
-        for(int cycle=0;cycle<12;++cycle) {
-            const int depth=controller.depth();controller.observe(depth,depth,26.0+depth);
-        }
-        require(controller.depth() == 3);
-        require(controller.measured_cycle_ms(3).has_value());
-        require(controller.conditional_acceptance(0) > 0.6);
-    }
-    {
-        DsparkDepthController controller(1);
-        controller.observe(1, 0, 80.0);
-        controller.observe(1, 0, 75.0);
-        controller.observe(0, 0, 40.0);
-        controller.observe(0, 0, 39.0);
-        controller.observe(0, 0, 41.0);
-        controller.observe(1, 0, 75.0);
-        require(controller.depth() == 0);
-        require(controller.measured_cycle_ms(0).has_value());
-    }
-    {
-        DsparkDepthController controller(3);
-        controller.observe(2, 0, 70.0);
-        controller.observe(2, 0, 65.0);
-        controller.observe(0, 0, 30.0);
-        controller.observe(0, 0, 29.0);
-        controller.observe(0, 0, 31.0);
-        controller.observe(2,0,62.0);
-        require(controller.depth() == 0);
-        // Depth zero is a reversible scheduling choice, not a permanent exit
-        // from the common MTP state machine. Periodic exploration must remain
-        // able to probe speculation again when runtime conditions change.
-        bool probed_speculation = false;
-        for (int cycle = 0; cycle < 240; ++cycle) {
-            const int used_depth = controller.depth();
-            if (used_depth > 0) {
-                probed_speculation = true;
-                break;
-            }
-            controller.observe(0, 0, 30.0);
-        }
-        require(probed_speculation);
-    }
-    {
-        DsparkDepthController controller(3);
-        controller.observe(2,2,9000.0,false);
-        require(controller.depth()==2 && !controller.measured_cycle_ms(2));
-        controller.observe(1,1,20.0);
-        require(controller.depth()==2 && !controller.measured_cycle_ms(2));
-        for (const auto [depth,ms] : std::array<std::pair<int,double>,6>{
-                {{2,700.0},{2,657.0},{0,60.0},{0,30.0},{0,20.0},{2,35.0}}}) {
-            require(controller.depth()==depth);
-            controller.observe(depth,depth,ms);
-        }
-        require(controller.depth()>0 && *controller.measured_cycle_ms(2)==35.0);
-    }
-    {
-        DsparkDepthController controller(5);
-        require(controller.depth()==2 && controller.maximum_depth()==5);
-        bool explored_maximum=false;
-        for(int cycle=0;cycle<1500;++cycle) {
-            const int depth=controller.depth();explored_maximum|=depth==5;
-            controller.observe(depth,depth,depth?24.0+2*depth:20.0);
-        }
-        require(explored_maximum && controller.depth()==5);
-        require(DsparkDepthController(1).depth()==1);
-        require(DsparkDepthController(3,5).depth()==3);
-        require(DsparkDepthController(3,0).depth()==1);
-    }
-    {
-        // SSD verification can cost several ordinary decode cycles. Charge
-        // exploration against the width being probed, keeping costly losing
-        // probes within their time budget while still retrying every width.
-        DsparkDepthController controller(3);
-        constexpr std::array<double,4> cost{200.0,600.0,900.0,1200.0};
-        for(int i=0;i<8;++i) {
-            const int depth=controller.depth();controller.observe(depth,0,cost[depth]);
-        }
-        require(controller.depth()==0);
-        double elapsed=0,probing=0;std::array<int,4> visits{};
-        while(elapsed<120000.0) {
-            const int depth=controller.depth();
-            elapsed+=cost[depth];if(depth)probing+=cost[depth];++visits[depth];
-            controller.observe(depth,0,cost[depth]);
-        }
-        std::cout<<"DSpark costly probe time fraction="<<probing/elapsed<<std::endl;
-        require(probing/elapsed<=0.18);
-        require(visits[1]>=4 && visits[2]>=4 && visits[3]>=4);
+        require(tyloi::engine::PrefillActivity::recent() && !park.probe_ready());
     }
     {
         const std::array<int32_t, 4> drafts{11, 12, 13, 14};

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "tyloinfer/model_graph.h"
+#include "engine/models/common/model_graph.h"
 
 #include <string>
 #include <string_view>

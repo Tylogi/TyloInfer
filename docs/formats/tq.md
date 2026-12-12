@@ -14,9 +14,9 @@ activation rounding and memory traffic.
 `SwiGLUFFN(gate, up, down)` adds Down projection. Preallocated outputs and
 workspace support allocation-free CUDA graph capture.
 
-The Metal API is `tyloinfer.kernels.metal.tq.Projection`. It consumes the same payload,
-supports ordinary and routed projections, and fuses independent Gate/Up tensors
-without precision sorting. Native Metal loading accepts the `TQ` record dtype;
+The native Metal backend uses `tyloi::metal::MlxTqWeight` for dense and routed
+projections. It reads the same packed payload and fuses Gate and Up projections
+without sorting rows by precision. The loader accepts the `TQ` record dtype.
 `tq_shapes` in the MFQ header records logical `[output, input]` or
 `[experts, output, input]` dimensions. Stored rows are expert-major. TQ execution
 does not pass through MFE. The Metal expert cache for Flash-Next and DeepSeek-V4.1 keeps the three

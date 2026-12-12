@@ -1,9 +1,10 @@
 #include "qsa_reader_fixture.h"
-#include "tyloinfer/qsa_ram_store.h"
-#include "tyloinfer/disk_budget.h"
-#include "tyloinfer/file_read_window.h"
+#include "engine/state/kv/qsa/ram_store.h"
+#include "engine/state/kv/qsa_sequence.h"
+#include "engine/state/disk_budget.h"
+#include "engine/weights/encoding/readers/window.h"
 #if defined(TYLOINFER_TEST_PREFIX_BORROW)
-#include "mfq_paged_prefix_cache.h"
+#include "engine/state/session/prefix_cache.h"
 #endif
 #include <algorithm>
 #include <cassert>
@@ -16,6 +17,7 @@
 #include <iostream>
 #include <mutex>
 #include <stdexcept>
+#include <system_error>
 
 namespace tq=tyloinfer::qsa;
 tq::RamKvImagePtr allocate(const tq::MicroblockImage& input) {
@@ -43,9 +45,9 @@ std::vector<tq::RamKvImagePtr> encode(const std::vector<tq::RamKvImagePtr>& inpu
     }
     return result;
 }
-std::shared_ptr<mfq::cache::QsaKvStore> disk(const std::filesystem::path& path) {
-    mfq::cache::QsaKvStoreConfig c;c.directory=path.string();c.buffer_bytes=c.budget_bytes=64<<10;
-    return std::make_shared<mfq::cache::QsaKvStore>(c);
+std::shared_ptr<tyloi::cache::QsaKvStore> disk(const std::filesystem::path& path) {
+    tyloi::cache::QsaKvStoreConfig c;c.directory=path.string();c.buffer_bytes=c.budget_bytes=64<<10;
+    return std::make_shared<tyloi::cache::QsaKvStore>(c);
 }
 void check_backed_eviction(const std::filesystem::path& root) {
     tq::RamKvStoreConfig config;
@@ -192,14 +194,14 @@ void check_deferred_reads(const std::filesystem::path& root) {
     std::cout<<"Deferred SSD reads: no backend allocation/encoding, single read/admission, stale generation and original-precision prefix eligibility PASS\n";
 }
 void check_session_read_window(const std::filesystem::path& root) {
-    mfq::cache::QsaKvStoreConfig cfg;cfg.directory=(root/"windows").string();
+    tyloi::cache::QsaKvStoreConfig cfg;cfg.directory=(root/"windows").string();
     cfg.buffer_bytes=cfg.budget_bytes=8192;
-    mfq::cache::QsaKvStore store(cfg);
-    std::vector<mfq::cache::QsaKvStore::BlockPtr> blocks;
+    tyloi::cache::QsaKvStore store(cfg);
+    std::vector<tyloi::cache::QsaKvStore::BlockPtr> blocks;
     for(unsigned i=0;i<96;++i)blocks.push_back(store.write(std::vector<std::uint8_t>(1024,std::uint8_t(i))));
     store.flush();
     std::vector<std::vector<std::uint8_t>> destinations(49,std::vector<std::uint8_t>(1056,0xc7));
-    std::vector<mfq::cache::QsaKvStore::ReadRequest> requests;
+    std::vector<tyloi::cache::QsaKvStore::ReadRequest> requests;
     for(unsigned i=0;i<48;++i)requests.push_back({blocks[2*i],destinations[i].data()+16,1024});
     requests.push_back({blocks[0],destinations.back().data()+16,1024});
     std::reverse(requests.begin(),requests.end());
@@ -340,7 +342,7 @@ void check_sparse_restore_batches(const std::filesystem::path& root) {
         live+=bytes;peak=std::max(peak,live);
         result->owner=std::shared_ptr<Counted>(new Counted{result->owner,bytes,&live});return result;
     };
-    tq::RamKvStore store(config,counted,[&](const auto& input,tq::RamKvTier tier) {
+    const auto encode_batch=[&](const auto& input,tq::RamKvTier tier) {
         ++codec_calls;largest=std::max(largest,input.size());
         assert(input.size()<=batch);
         std::vector<tq::RamKvImagePtr> result;
@@ -350,7 +352,8 @@ void check_sparse_restore_batches(const std::filesystem::path& root) {
             bytes.key_bits=value->key_bits;bytes.value_bits=value->value_bits;result.push_back(counted(bytes));
         }
         return result;
-    },[&](const auto& changes){if(recording){if(reject)throw std::runtime_error("Sparse restore publication failure");
+    };
+    tq::RamKvStore store(config,counted,encode_batch,[&](const auto& changes){if(recording){if(reject)throw std::runtime_error("Sparse restore publication failure");
         for(const auto& change:changes)assert(change.id==published++);}});
     const auto observer=[&](std::size_t id){assert(id==visited++ && store.stats().blocks<=id);
         if(fail && id==1024)throw std::runtime_error("Sparse restore companion read failure");};
@@ -373,6 +376,30 @@ void check_sparse_restore_batches(const std::filesystem::path& root) {
     fail=false;reject=true;try{restore();assert(false);}catch(const std::runtime_error&){}
     assert(store.stats().blocks==0 && live==0);
     reject=false;restore();assert(store.stats().blocks==blocks);
+    recording=false;store.truncate(0);assert(live==0);
+    // Both foreground callbacks may enter shared resource admission. Reenter
+    // a method that takes both store locks to verify payload staging has left
+    // them, then check that an interrupted batch publishes no images.
+    const auto foreground=[&](bool reject_encode) {
+        visited=published=codec_calls=largest=0;recording=true;
+        std::size_t allocated=0;
+        store.restore_foreground(snapshot,budget,true,observer,
+            [&](const auto& bytes,std::size_t remaining) {
+                assert(remaining && remaining<=batch);
+                if(!allocated++)store.reserve_metadata(blocks);
+                return counted(bytes);
+            },[&](const auto& source,tq::RamKvTier tier) {
+                store.reserve_metadata(blocks);
+                if(reject_encode)throw std::runtime_error("Injected foreground codec failure");
+                return encode_batch(source,tier);
+            },0);
+        assert(allocated==batch);
+    };
+    try{foreground(true);assert(false);}catch(const std::runtime_error&){}
+    assert(!published && !live && !store.stats().blocks);
+    foreground(false);
+    assert(published==blocks && visited==blocks && largest==batch &&
+        store.stats().ram_bytes==budget && store.stats().tokens[3]==(blocks-batch)*4);
     recording=false;store.truncate(0);assert(live==0);
     std::cout<<"Sparse restore batches: bounded codec calls/temporary bytes, ordered observers/publication, exact data and failure/retry PASS\n";
 }
@@ -442,12 +469,13 @@ void check_admit_view(const std::filesystem::path& root) {
         qsa_test::reader(*backing).read_range=[kb,vb](std::size_t,std::size_t){std::vector<std::uint8_t> bytes(kb+vb,31);std::fill(bytes.begin()+kb,bytes.end(),73);return bytes;};
         tq::RamKvStoreConfig config;config.pressure.ssd_enabled=true;
         config.session_ssd=disk(root/std::to_string(tier));
-        unsigned allocations=0;bool fail=false,reject=false;
+        unsigned allocations=0;bool skip=false,fail=false,reject=false;
         tq::RamKvStore store(config,[](const auto&)->tq::RamKvImagePtr {
             throw std::runtime_error("Deferred view admission used temporary K/V arrays");
         },encode,[&](const auto&){if(reject)throw std::runtime_error("View publication failure");},
         [&](const tq::RamKvImage& source)->tq::RamKvImagePtr {
             assert(source.key==view.key && source.value==view.value && source.key_state_bits==14);
+            if(skip)return {};
             ++allocations;if(fail)throw std::runtime_error("View allocator failure");
             auto bytes=std::make_shared<std::vector<std::uint8_t>>(source.bytes());
             std::memcpy(bytes->data(),source.key,kb);std::memcpy(bytes->data()+kb,source.value,vb);
@@ -459,6 +487,9 @@ void check_admit_view(const std::filesystem::path& root) {
         store.admit_read(0,generation,view,size-1);
         store.admit_read(0,generation+1,view,size);
         assert(allocations==0 && !store.resident(0));
+        skip=true;store.admit_read(0,generation,view,size);skip=false;
+        if(allocations || store.resident(0) || store.backing(0)!=backing || store.generation(0)!=generation)
+            throw std::runtime_error("Optional promotion without a reusable slot changed its SSD source");
         fail=true;
         try{store.admit_read(0,generation,view,size);assert(false);}catch(const std::runtime_error&){}
         assert(allocations==1 && !store.resident(0) && store.stats().ram_bytes==0);
@@ -476,10 +507,10 @@ void check_read_views(const std::filesystem::path& root) {
     for(bool borrowed:{false,true}) {
         tq::RamKvStoreConfig cfg;cfg.pressure.canonical_tier=tq::RamKvTier::Tq4;
         cfg.pressure.ssd_enabled=true;cfg.prefix_enabled=borrowed;
-        mfq::cache::QsaKvStoreConfig disk_config;
+        tyloi::cache::QsaKvStoreConfig disk_config;
         disk_config.directory=(root/(borrowed?"prefix":"session")).string();
         disk_config.buffer_bytes=disk_config.budget_bytes=4096;
-        cfg.session_ssd=std::make_shared<mfq::cache::QsaKvStore>(disk_config);
+        cfg.session_ssd=std::make_shared<tyloi::cache::QsaKvStore>(disk_config);
         bool waiting=false,fail=false;unsigned allocations=0;std::size_t backing_capacity=0;
         auto backing=std::make_shared<tq::RamKvBacking>();
         backing->key_bytes=backing->value_bytes=128;backing->key_bits=backing->value_bits=4;
@@ -526,9 +557,9 @@ void check_read_into(const std::filesystem::path& root) {
     for(bool borrowed:{false,true}) {
         tq::RamKvStoreConfig cfg;cfg.pressure.canonical_tier=tq::RamKvTier::Tq4;
         cfg.pressure.ssd_enabled=true;cfg.prefix_enabled=borrowed;
-        mfq::cache::QsaKvStoreConfig file;
+        tyloi::cache::QsaKvStoreConfig file;
         file.directory=(root/(borrowed?"prefix":"session")).string();
-        file.buffer_bytes=file.budget_bytes=4096;cfg.session_ssd=std::make_shared<mfq::cache::QsaKvStore>(file);
+        file.buffer_bytes=file.budget_bytes=4096;cfg.session_ssd=std::make_shared<tyloi::cache::QsaKvStore>(file);
         tq::MicroblockImage raw;raw.key.assign(129,37);raw.value.assign(127,53);
         raw.key_bits=raw.value_bits=4;raw.key_state_bits=14;raw.value_state_bits=12;
         auto original=allocate(raw);unsigned allocations=0,direct_reads=0,vector_reads=0;bool fail=false;
@@ -569,13 +600,13 @@ void check_read_into(const std::filesystem::path& root) {
     std::cout<<"Direct CPU KV reads: session/prefix, padded K/V, bounded writes and allocation-free admission PASS\n";
 }
 void check_batch_reads(const std::filesystem::path& root) {
-    mfq::cache::QsaKvStoreConfig cfg;cfg.directory=root.string();cfg.buffer_bytes=cfg.budget_bytes=4096;
-    auto file=std::make_shared<mfq::cache::QsaKvStore>(cfg);
-    std::vector<mfq::cache::QsaKvStore::BlockPtr> blocks;
+    tyloi::cache::QsaKvStoreConfig cfg;cfg.directory=root.string();cfg.buffer_bytes=cfg.budget_bytes=4096;
+    auto file=std::make_shared<tyloi::cache::QsaKvStore>(cfg);
+    std::vector<tyloi::cache::QsaKvStore::BlockPtr> blocks;
     for(unsigned i=0;i<9;++i)blocks.push_back(file->write(std::vector<std::uint8_t>(129+i,std::uint8_t(31+i))));
     file->flush();const auto before=file->stats();
     std::vector<std::vector<std::uint8_t>> outputs(9,std::vector<std::uint8_t>(160,0xa7));
-    std::vector<mfq::cache::QsaKvStore::ReadRequest> reads;
+    std::vector<tyloi::cache::QsaKvStore::ReadRequest> reads;
     for(unsigned i=9;i-->0;)reads.push_back({blocks[i],outputs[i].data(),129+i});
     auto invalid=reads;invalid.back().bytes--;
     try{file->read_into_batch(invalid);assert(false);}catch(const std::invalid_argument&){}
@@ -594,7 +625,7 @@ void check_batch_reads(const std::filesystem::path& root) {
 
     const auto group_size = std::size_t{4};
     const auto row_bytes = std::size_t{16};
-    mfq::cache::QsaKvSequence sequence(file, row_bytes, group_size);
+    tyloi::cache::QsaKvSequence sequence(file, row_bytes, group_size);
     std::vector<std::uint8_t> rows(19 * row_bytes);
     for (std::size_t row = 0; row < 19; ++row)
         std::fill_n(rows.data() + row * row_bytes, row_bytes, std::uint8_t(row));
@@ -689,7 +720,7 @@ void check_random_prefix_batch() {
     std::vector<std::uint8_t> bytes(1024);for(std::size_t i=0;i<bytes.size();++i)bytes[i]=std::uint8_t(i*13+7);
     unsigned single=0,batches=0;std::size_t transferred=0;
     source->read_range_into=[&](std::size_t offset,std::uint8_t* destination,std::size_t count){++single;transferred+=count;std::memcpy(destination,bytes.data()+offset,count);};
-    const auto read_batch=[&](const std::vector<mfq::ReadSpan>& spans){
+    const auto read_batch=[&](const std::vector<tyloi::ReadSpan>& spans){
         ++batches;for(const auto& span:spans){transferred+=span.size;std::memcpy(span.destination,bytes.data()+span.offset,span.size);}
     };
     source->read_ranges_into=read_batch;
@@ -711,7 +742,7 @@ void check_random_prefix_batch() {
         assert(output[at][51]==0xa5 && output[at].back()==0xa5);
     }
     source->read_ranges_into={};store.read_cpu_into_batch(reads,false);assert(single==3 && batches==1 && transferred==216);
-    const auto before=single;std::vector<mfq::ReadSpan> bad{{0,reinterpret_cast<std::byte*>(output[0].data()),1},{0,nullptr,1}};
+    const auto before=single;std::vector<tyloi::ReadSpan> bad{{0,reinterpret_cast<std::byte*>(output[0].data()),1},{0,nullptr,1}};
     try{source->read_into_batch(bad);assert(false);}catch(const std::invalid_argument&){}
     assert(single==before);
     source->read_ranges_into=[](const auto&){throw std::runtime_error("expected batch source error");};
@@ -738,6 +769,88 @@ void check_random_prefix_batch() {
         assert(image->value[19]==0xa5);
     }
     std::cout<<"Random prefix batch exact ranges/duplicates/padding, prevalidation, legacy fallback and failure propagation PASS\n";
+}
+void check_shared_prefix_restore() {
+    tq::RamKvStoreConfig config;
+    config.pressure.canonical_tier=tq::RamKvTier::Tq4;
+    config.pressure.adaptive_precision=false;
+    config.pressure.quantize_tokens=4;
+    tq::RamKvStore original(config,allocate,encode,[](const auto&){});
+    const std::array<std::size_t,3> sizes{1024,512,256};
+    for(unsigned i=0;i<3;++i)original.append(image(10+i,256,4),sizes,i);
+    auto subset=original.snapshot(2,1);
+    assert(subset->blocks.size()==2 && subset->blocks[0].image==original.resident(1));
+    auto backing=std::make_shared<tq::RamKvBacking>();
+    backing->key_bytes=backing->value_bytes=128;
+    backing->key_bits=backing->value_bits=4;
+    backing->tier=tq::RamKvTier::Tq4;
+    qsa_test::reader(*backing).read_range=[](std::size_t,std::size_t count) {
+        return std::vector<std::uint8_t>(count,0x3a);
+    };
+    subset->bind_prefix(0,backing);
+    assert(!original.backing(0) && original.backing(1)==backing && !original.backing(2));
+    subset=original.snapshot(2,1);
+    std::vector<tq::RamKvImagePtr> shared;
+    for(const auto& block:subset->blocks) {
+        auto lease=std::make_shared<tq::RamKvImage>(*block.image);
+        lease->shared_prefix_allocation=true;
+        shared.push_back(std::move(lease));
+    }
+    unsigned allocations=0,encodes=0,reservations=0;
+    tq::RamKvStore restored(config,[&](const auto& image) {++allocations;return allocate(image);},
+        [&](const auto& images,auto tier) {++encodes;return encode(images,tier);},[](const auto&){});
+    restored.restore_foreground(*subset,0,false,{}, {},
+        [&](const auto& images,auto tier){++encodes;return encode(images,tier);},0,
+        [&](const auto&,std::size_t)->tq::RamKvImagePtr {
+            ++reservations;throw std::runtime_error("Shared prefix requested another allocation");
+        },&shared);
+    assert(!allocations && !encodes && !reservations);
+    assert(restored.resident(0)==shared[0] && restored.resident(1)==shared[1]);
+    assert(restored.stats().ram_bytes==512 && restored.stats().shared_prefix_ram_bytes==512);
+    restored.relocate([](const auto& images) {
+        std::vector<tq::RamKvRelocation> changed;
+        for(std::size_t i=0;i<images.size();++i) {
+            auto lease=std::make_shared<tq::RamKvImage>(*images[i]);
+            lease->shared_prefix_allocation=false;
+            changed.push_back({i,std::move(lease)});
+        }
+        return changed;
+    });
+    assert(restored.stats().ram_bytes==512 && restored.stats().shared_prefix_ram_bytes==0);
+    restored.truncate(0);
+    assert(restored.stats().ram_bytes==0 && restored.stats().shared_prefix_ram_bytes==0);
+    try {original.snapshot(3,1);assert(false);}catch(const std::out_of_range&){}
+}
+void check_shared_prefix_registry(const std::filesystem::path& directory) {
+    std::filesystem::create_directories(directory);
+    const auto path=directory/"prefix.bin";
+    {std::ofstream output(path,std::ios::binary);const std::array<char,512> data{};output.write(data.data(),data.size());}
+    auto reader=std::make_shared<tq::RamKvReadSource>();reader->bytes=512;
+    reader->file_reader=std::make_shared<tyloi::FileRangeReader>(path,tyloi::FileReadMode::Buffered);
+    auto backing=std::make_shared<tq::RamKvBacking>();backing->source=reader;
+    backing->key_bytes=backing->value_bytes=128;backing->key_bits=backing->value_bits=4;
+    backing->tier=tq::RamKvTier::Tq4;
+    tq::RamKvSnapshot source,resident;
+    source.blocks.push_back({{},backing,{1024,512,256},3,0,tq::RamKvTier::Tq4});
+    resident=source;resident.blocks[0].image=image(19,256,4);
+    const std::weak_ptr<const void> allocation=resident.blocks[0].image->owner;
+    tq::RamKvPrefixImages registry;registry.remember(source,resident);
+    auto lease=registry.find(source.blocks[0]);
+    assert(lease && lease!=resident.blocks[0].image && lease->shared_prefix_allocation);
+    assert(lease->key==resident.blocks[0].image->key && lease->owner==resident.blocks[0].image->owner);
+    auto second=source;second.blocks[0].image=lease;registry.remember(source,second);
+    second.blocks.clear();lease.reset();
+    lease=registry.find(source.blocks[0]);
+    assert(lease && lease->key==resident.blocks[0].image->key && lease->shared_prefix_allocation);
+    auto changed=source.blocks[0];auto altered=std::make_shared<tq::RamKvBacking>(*backing);changed.backing=altered;
+    altered->key_state_bits=14;assert(!registry.find(changed));altered->key_state_bits=16;
+    altered->offset=256;assert(!registry.find(changed));altered->offset=0;
+    auto other=std::make_shared<tq::RamKvReadSource>(*reader);
+    other->file_reader=std::make_shared<tyloi::FileRangeReader>(path,tyloi::FileReadMode::Buffered);
+    altered->source=other;assert(!registry.find(changed));
+    resident.blocks.clear();assert(!allocation.expired());
+    assert(lease->key[0]==19);lease.reset();assert(allocation.expired());
+    assert(!registry.find(source.blocks[0]));
 }
 void check_relocation() {
     bool fail=false;std::vector<tq::RamKvChange> published;
@@ -778,7 +891,7 @@ void check_native_file_batch(const std::filesystem::path& root,bool packed=false
         const auto path=root/std::to_string(i);
         {std::ofstream file(path,std::ios::binary);file.write(reinterpret_cast<const char*>(data[i].data()),data[i].size());}
         sources[i]=std::make_shared<tq::RamKvReadSource>();sources[i]->bytes=data[i].size()-31;
-        sources[i]->file_reader=std::make_shared<mfq::FileRangeReader>(path,mfq::FileReadMode::Buffered);
+        sources[i]->file_reader=std::make_shared<tyloi::FileRangeReader>(path,tyloi::FileReadMode::Buffered);
         sources[i]->file_offset=31;
     }
     tq::RamKvStore store({},allocate,encode,[](const auto&){});
@@ -825,7 +938,7 @@ void check_sequential_file_reads(const std::filesystem::path& root,bool packed=f
             stream.write(reinterpret_cast<const char*>(data[file].data()),data[file].size());}
         sources[file]=std::make_shared<tq::RamKvReadSource>();
         sources[file]->bytes=data[file].size()-31;
-        sources[file]->file_reader=std::make_shared<mfq::FileRangeReader>(path,mfq::FileReadMode::Buffered);
+        sources[file]->file_reader=std::make_shared<tyloi::FileRangeReader>(path,tyloi::FileReadMode::Buffered);
         sources[file]->file_offset=31;
     }
     tq::RamKvStore store({},allocate,encode,[](const auto&){});
@@ -863,10 +976,10 @@ void check_sequential_file_reads(const std::filesystem::path& root,bool packed=f
     for(auto& bytes:output)bytes.fill(0xa5);
     read_batch(reads,true);check();
     assert(store.stats().ssd_read_bytes==3*64*36);
-    mfq::FileReadStats file_stats;
-    for(const auto& source:sources)mfq::add_file_read_stats(file_stats,source->file_reader->stats());
+    tyloi::FileReadStats file_stats;
+    for(const auto& source:sources)tyloi::add_file_read_stats(file_stats,source->file_reader->stats());
     assert(file_stats.calls==3 && file_stats.logical_bytes>=3*64*36 && file_stats.logical_bytes<=2*3*64*36);
-    assert(tq::RamKvStore::sequential_read_workspace(reads.size())>=reads.size()*sizeof(mfq::ReadSpan));
+    assert(tq::RamKvStore::sequential_read_workspace(reads.size())>=reads.size()*sizeof(tyloi::ReadSpan));
     try{(void)tq::RamKvStore::sequential_read_workspace(SIZE_MAX);assert(false);}
     catch(const std::overflow_error&){}
     // Unordered destinations use the original serial scatter path.
@@ -895,9 +1008,9 @@ void check_sequential_file_reads(const std::filesystem::path& root,bool packed=f
 void check_batched_ssd(const std::filesystem::path& root) {
     std::vector<std::future<void>> jobs;
     for(unsigned layer=0;layer<3;++layer)jobs.push_back(std::async(std::launch::async,[&,layer]{
-        mfq::cache::QsaKvStoreConfig cfg;cfg.directory=(root/std::to_string(layer)).string();
-        cfg.buffer_bytes=cfg.budget_bytes=8192;mfq::cache::QsaKvStore store(cfg);
-        using Ref=mfq::cache::QsaKvStore::BlockPtr;
+        tyloi::cache::QsaKvStoreConfig cfg;cfg.directory=(root/std::to_string(layer)).string();
+        cfg.buffer_bytes=cfg.budget_bytes=8192;tyloi::cache::QsaKvStore store(cfg);
+        using Ref=tyloi::cache::QsaKvStore::BlockPtr;
         std::vector<Ref> initial,replacements,retained;
         const auto payload=[&](unsigned id){return std::vector<std::uint8_t>(256+128*(id%3),std::uint8_t(id+layer*19));};
         std::size_t total=0;
@@ -922,8 +1035,8 @@ void check_batched_ssd(const std::filesystem::path& root) {
     // An asynchronous batch must propagate that failure through flush().
     const auto budget=root/"blocked-budget";std::filesystem::create_directories(budget);
     const auto lease_path=budget/"blocked.lease";
-    {std::ofstream file(lease_path,std::ios::binary);file<<'#'<<mfq::cache::disk_volume(root)<<' '<<std::numeric_limits<std::uint64_t>::max();}
-    mfq::cache::DiskBudgetLock lease(lease_path);assert(lease.locked());
+    {std::ofstream file(lease_path,std::ios::binary);file<<'#'<<tyloi::cache::disk_volume(root)<<' '<<std::numeric_limits<std::uint64_t>::max();}
+    tyloi::cache::DiskBudgetLock lease(lease_path);assert(lease.locked());
     const auto* previous=std::getenv("TYLOINFER_DISK_BUDGET_DIR");const auto saved=previous?std::string(previous):std::string{};
     const auto set_budget=[](const std::string& value){
 #ifdef _WIN32
@@ -943,25 +1056,25 @@ void check_batched_ssd(const std::filesystem::path& root) {
 }
 #if defined(TYLOINFER_TEST_PREFIX_BORROW)
 void check_prefix_reclamation(const std::filesystem::path& root) {
-    assert(!mfq::cache::make_ram_prefix_reclaimer({}));
+    assert(!tyloi::cache::make_ram_prefix_reclaimer({}));
     for(bool ssd:{false,true}) {
-        mfq::cache::PagedPrefixCacheConfig cfg;
+        tyloi::cache::PrefixBlockStoreConfig cfg;
         cfg.cache_dir=root/(ssd?"ssd":"ram");cfg.compatibility_key="ram-pressure";
         cfg.block_size_tokens=4;cfg.max_hot_bytes=1024;cfg.max_disk_bytes=ssd?1<<20:0;
         cfg.spill_hot_on_eviction=true;cfg.min_disk_free_bytes=0;
-        auto cache=std::make_shared<mfq::cache::PagedPrefixCache>(cfg);
-        auto reclaim=mfq::cache::make_ram_prefix_reclaimer(cache);
-        std::vector<mfq::cache::BlockHash> hashes;
+        auto cache=std::make_shared<tyloi::cache::PagedPrefixCache>(cfg);
+        auto reclaim=tyloi::cache::make_ram_prefix_reclaimer(cache);
+        std::vector<tyloi::cache::BlockHash> hashes;
         for(int i=0;i<4;++i) {
             const std::int64_t tokens[]{i*4,i*4+1,i*4+2,i*4+3};
             hashes.push_back(cache->store({},tokens,4,std::make_shared<std::vector<std::uint8_t>>(256,std::uint8_t(i))));
         }
-        cache->pin(hashes);assert(cache->metrics().hot_bytes==1024);
+        cache->blocks.pin(hashes);assert(cache->metrics().hot_bytes==1024);
         assert(reclaim(0)==0 && cache->metrics().hot_bytes==1024);
         assert(reclaim(300)==512 && cache->metrics().hot_bytes==512);
         assert(reclaim(4096)==512 && cache->metrics().hot_bytes==0);
         for(int i=0;i<4;++i) {
-            const auto bytes=cache->load(hashes[i]);
+            const auto bytes=cache->blocks.load(hashes[i]);
             if(bool(bytes)!=ssd) {
                 const auto state=cache->metrics();
                 throw std::runtime_error("prefix pressure restore mismatch: ssd="+std::to_string(ssd)+
@@ -970,7 +1083,7 @@ void check_prefix_reclamation(const std::filesystem::path& root) {
             }
             if(bytes)assert(*bytes==std::vector<std::uint8_t>(256,std::uint8_t(i)));
         }
-        std::weak_ptr<mfq::cache::PagedPrefixCache> weak=cache;
+        std::weak_ptr<tyloi::cache::PagedPrefixCache> weak=cache;
         cache.reset();assert(weak.expired() && reclaim(1024)==0);
     }
     std::cout<<"RAM prefix pressure: partial/full LRU eviction, SSD spill, RAM-only discard and weak lifetime PASS\n";
@@ -1091,6 +1204,8 @@ int main(int argc,char** argv)try {
     check_read_into(root/"read-into");
     check_batch_reads(root/"batch-reads");
     check_random_prefix_batch();
+    check_shared_prefix_restore();
+    check_shared_prefix_registry(root/"shared-registry");
     check_relocation();
     check_native_file_batch(root/"native-files");
     check_sequential_file_reads(root/"sequential-files");
@@ -1237,6 +1352,39 @@ int main(int argc,char** argv)try {
     assert(no_prefix.backing(0)->store==session);
     assert(no_prefix.read(0,0)->key[0]==9 && !no_prefix.resident(0));
     assert(no_prefix.stats().prefix_reused_bytes==0);
+    {
+        auto affine8=fixed;
+        affine8.pressure.canonical_tier=tq::RamKvTier::Affine8;
+        affine8.pressure.adaptive_precision=false;
+        const auto unexpected_encode=[](const auto&, auto)->std::vector<tq::RamKvImagePtr> {
+            throw std::logic_error("Fixed INT8 KV invoked the re-encoder");
+        };
+        tq::RamKvStore source(affine8,allocate,unexpected_encode,[](const auto&){});
+        for(unsigned i=0;i<4;++i)source.append(image(31+i,512,254),{1024,512,256},i);
+        if(!source.maintain(1024).fits() || source.stats().tokens[1]!=8 || source.stats().tokens[3]!=8)
+            throw std::runtime_error("Fixed INT8 fixture did not fill its RAM and SSD tiers");
+        for(std::size_t id=0;id<2;++id) {
+            source.touch({id},100+id);
+            const auto cold=source.source(id);
+            if(cold.tier!=tq::RamKvTier::Ssd || !cold.backing || cold.backing->tier!=tq::RamKvTier::Affine8)
+                throw std::runtime_error("Fixed INT8 fixture did not retain an Affine8 SSD block");
+            const auto packed=source.read_cpu(cold);
+            source.admit_read(id,cold.generation,packed,1024);
+            const auto hot=source.resident(id);
+            const auto victim=source.source(id+2);
+            const auto usage=source.stats();
+            if(!hot || hot->key[0]!=31+id || hot->key_bits!=254 || victim.image ||
+                    victim.tier!=tq::RamKvTier::Ssd || !victim.backing ||
+                    victim.backing->tier!=tq::RamKvTier::Affine8 || usage.ram_bytes!=1024 ||
+                    usage.tokens!=std::array<std::uint64_t,4>{0,8,0,8} || usage.promoted_blocks!=id+1)
+                throw std::runtime_error("Fixed INT8 admission evicted the wrong LRU entry or changed tier accounting");
+        }
+        const auto snapshot=source.snapshot(4);
+        tq::RamKvStore restored(affine8,allocate,unexpected_encode,[](const auto&){});
+        restored.restore(*snapshot,0,false);
+        const auto recalled=restored.read(3,0,false);
+        assert(restored.stats().tokens[3]==16 && recalled->key_bits==254 && recalled->key[0]==34);
+    }
     // New online blocks accumulate in Affine8. A TQ4 target consumes one
     // complete2048-token batch and leaves the partial next batch untouched.
     tq::RamKvStoreConfig batched;batched.pressure.canonical_tier=tq::RamKvTier::Tq4;
@@ -1294,60 +1442,76 @@ int main(int argc,char** argv)try {
     assert(optional.stats().spilled_blocks==0 && optional.stats().ssd_written_bytes==0);
     assert(optional.maintain(512*256+512).fits());
 #if defined(TYLOINFER_TEST_PREFIX_BORROW)
-    // Borrow an actual paged prefix's packed KV range. The open file lease
-    // survives replacement, cache clear and destruction without a RAM copy
-    // of the complete prefix or any duplicate session SSD write.
-    mfq::cache::PagedPrefixCacheConfig paged_config;
+    // The borrowed range survives replacement and cache destruction. Clear
+    // succeeds after every QSA owner releases the file lease.
+    tyloi::cache::PrefixBlockStoreConfig paged_config;
     paged_config.cache_dir=root/"paged";paged_config.compatibility_key="qsa-ram-range-test";
     paged_config.block_size_tokens=4;paged_config.min_disk_free_bytes=0;
-    auto paged=std::make_unique<mfq::cache::PagedPrefixCache>(paged_config);
-    auto packed_image=image(37,256,4);
-    auto payload=std::make_shared<std::vector<std::uint8_t>>(4096,0x6a);
-    std::memcpy(payload->data()+101,packed_image->key,128);std::memcpy(payload->data()+229,packed_image->value,128);
     const std::int64_t tokens[]{11,12,13,14};
-    const auto hash=paged->store({},tokens,4,payload);paged->flush();
-    auto range=paged->borrow(hash);assert(range && range->payload_bytes==payload->size());
-    assert(range->read_range(101,256)==std::vector<std::uint8_t>(payload->begin()+101,payload->begin()+357));
-    try {range->read_range(4090,7);assert(false);}catch(const std::out_of_range&){}
-    auto borrowed=std::make_shared<tq::RamKvBacking>();borrowed->key_bytes=borrowed->value_bytes=128;
-    borrowed->key_bits=borrowed->value_bits=4;borrowed->tier=tq::RamKvTier::Tq4;
-    qsa_test::reader(*borrowed).read_range=[range](std::size_t,std::size_t){return range->read_range(101,256);};
-    auto borrowed_config=fixed;borrowed_config.prefix_enabled=true;
-    tq::RamKvStore borrowed_store(borrowed_config,allocate,encode,[](const auto&){});
-    borrowed_store.append(packed_image,{1024,512,256},1,borrowed);packed_image.reset();
-    const auto session_bytes=session->stats().written_bytes;
-    assert(borrowed_store.maintain(0).fits() && borrowed_store.stats().prefix_reused_bytes==256);
-    assert(borrowed_store.stats().ssd_written_bytes==0 && session->stats().written_bytes==session_bytes);
-    auto replacement=std::make_shared<std::vector<std::uint8_t>>(4096,0x55);
-    paged->replace({},tokens,4,replacement);paged->flush();
-    assert(paged->borrow(hash)->read_range(101,1)[0]==0x55);
-    std::vector<std::uint8_t> original_key(128),original_value(128);
-    assert(range->read_ranges_into);
-    range->read_ranges_into({{229,reinterpret_cast<std::byte*>(original_value.data()),128},
-        {101,reinterpret_cast<std::byte*>(original_key.data()),128}});
-    assert(original_key[0]==37 && original_value[0]==44);
-    paged->clear();paged.reset();payload.reset();range.reset();borrowed.reset();
-    auto borrowed_image=borrowed_store.read(0,0,false);
-    assert(borrowed_image->key[0]==37 && borrowed_image->value[0]==44);
-    assert(!borrowed_store.resident(0) && borrowed_store.stats().ssd_read_bytes==256);
-    auto snapshot=borrowed_store.snapshot(1);const auto captured_generation=borrowed_store.generation(0);
-    borrowed_store.truncate(0);borrowed_store.restore(*snapshot,0,true);
-    assert(borrowed_store.stats().blocks==1 && borrowed_store.generation(0)>captured_generation);
-    assert(borrowed_store.stats().ssd_written_bytes==0 && borrowed_store.read(0,0,false)->key[0]==37);
-    tq::RamKvStore session_only(fixed,allocate,encode,[](const auto&){});
-    session_only.restore(*snapshot,0,false);
-    assert(session_only.backing(0)->store==session && session_only.stats().ssd_written_bytes==256);
-    assert(session_only.stats().prefix_reused_bytes==0 && session_only.read(0,0,false)->key[0]==37);
-    // Publish a prefix backing to an immutable live version. A later reset
-    // and ID reuse must never attach that old backing to the new KV block.
-    tq::RamKvStore live(fixed,allocate,encode,[](const auto&){});
-    live.append(image(37,256,4),{1024,512,256},1);auto live_snapshot=live.snapshot(1);
-    auto durable=snapshot->blocks[0].backing;
-    live_snapshot->bind_prefix(0,durable);assert(live.backing(0)==durable && !live_snapshot->blocks[0].image);
-    const auto written=session->stats().written_bytes;
-    assert(live.maintain(0).fits() && live.stats().ssd_written_bytes==0 && session->stats().written_bytes==written);
-    live.truncate(0);live.append(image(9,256,4),{1024,512,256},2);
-    live_snapshot->bind_prefix(0,durable);assert(!live.backing(0) && live.resident(0)->key[0]==9);
+    tyloi::cache::BlockHash hash{};
+    {
+        auto paged=std::make_unique<tyloi::cache::PagedPrefixCache>(paged_config);
+        auto packed_image=image(37,256,4);
+        auto payload=std::make_shared<std::vector<std::uint8_t>>(4096,0x6a);
+        std::memcpy(payload->data()+101,packed_image->key,128);std::memcpy(payload->data()+229,packed_image->value,128);
+        hash=paged->store({},tokens,4,payload);paged->blocks.flush();
+        auto range=paged->blocks.borrow(hash);assert(range && range->payload_bytes==payload->size());
+        assert(range->read_range(101,256)==std::vector<std::uint8_t>(payload->begin()+101,payload->begin()+357));
+        try {range->read_range(4090,7);assert(false);}catch(const std::out_of_range&){}
+        auto borrowed=std::make_shared<tq::RamKvBacking>();borrowed->key_bytes=borrowed->value_bytes=128;
+        borrowed->key_bits=borrowed->value_bits=4;borrowed->tier=tq::RamKvTier::Tq4;
+        qsa_test::reader(*borrowed).read_range=[range](std::size_t,std::size_t){return range->read_range(101,256);};
+        auto borrowed_config=fixed;borrowed_config.prefix_enabled=true;
+        tq::RamKvStore borrowed_store(borrowed_config,allocate,encode,[](const auto&){});
+        borrowed_store.append(packed_image,{1024,512,256},1,borrowed);packed_image.reset();
+        const auto session_bytes=session->stats().written_bytes;
+        assert(borrowed_store.maintain(0).fits() && borrowed_store.stats().prefix_reused_bytes==256);
+        assert(borrowed_store.stats().ssd_written_bytes==0 && session->stats().written_bytes==session_bytes);
+        auto replacement=std::make_shared<std::vector<std::uint8_t>>(4096,0x55);
+        paged->replace({},tokens,4,replacement);paged->blocks.flush();
+        assert(paged->blocks.borrow(hash)->read_range(101,1)[0]==0x55);
+        bool clear_blocked=false;
+        try { paged->blocks.clear(); }
+        catch (const std::system_error& error) {
+            if (error.code()!=std::errc::device_or_resource_busy) throw;
+            clear_blocked=true;
+        }
+        assert(clear_blocked);
+        assert(paged->blocks.borrow(hash)->read_range(101,1)[0]==0x55);
+        std::vector<std::uint8_t> original_key(128),original_value(128);
+        assert(range->read_ranges_into);
+        range->read_ranges_into({{229,reinterpret_cast<std::byte*>(original_value.data()),128},
+            {101,reinterpret_cast<std::byte*>(original_key.data()),128}});
+        assert(original_key[0]==37 && original_value[0]==44);
+        assert(std::equal(original_key.begin(),original_key.end(),payload->begin()+101) &&
+            std::equal(original_value.begin(),original_value.end(),payload->begin()+229));
+        paged.reset();payload.reset();range.reset();borrowed.reset();
+        auto borrowed_image=borrowed_store.read(0,0,false);
+        assert(borrowed_image->key[0]==37 && borrowed_image->value[0]==44);
+        assert(!borrowed_store.resident(0) && borrowed_store.stats().ssd_read_bytes==256);
+        auto snapshot=borrowed_store.snapshot(1);const auto captured_generation=borrowed_store.generation(0);
+        borrowed_store.truncate(0);borrowed_store.restore(*snapshot,0,true);
+        assert(borrowed_store.stats().blocks==1 && borrowed_store.generation(0)>captured_generation);
+        assert(borrowed_store.stats().ssd_written_bytes==0 && borrowed_store.read(0,0,false)->key[0]==37);
+        tq::RamKvStore session_only(fixed,allocate,encode,[](const auto&){});
+        session_only.restore(*snapshot,0,false);
+        assert(session_only.backing(0)->store==session && session_only.stats().ssd_written_bytes==256);
+        assert(session_only.stats().prefix_reused_bytes==0 && session_only.read(0,0,false)->key[0]==37);
+        // Publish a prefix backing to an immutable live version. A later reset
+        // and ID reuse must never attach that old backing to the new KV block.
+        tq::RamKvStore live(fixed,allocate,encode,[](const auto&){});
+        live.append(image(37,256,4),{1024,512,256},1);auto live_snapshot=live.snapshot(1);
+        auto durable=snapshot->blocks[0].backing;
+        live_snapshot->bind_prefix(0,durable);assert(live.backing(0)==durable && !live_snapshot->blocks[0].image);
+        const auto written=session->stats().written_bytes;
+        assert(live.maintain(0).fits() && live.stats().ssd_written_bytes==0 && session->stats().written_bytes==written);
+        live.truncate(0);live.append(image(9,256,4),{1024,512,256},2);
+        live_snapshot->bind_prefix(0,durable);assert(!live.backing(0) && live.resident(0)->key[0]==9);
+    }
+    tyloi::cache::PagedPrefixCache reopened(paged_config);
+    assert(reopened.blocks.borrow(hash));
+    reopened.blocks.clear();
+    assert(!reopened.blocks.borrow(hash) && reopened.metrics().disk_blocks==0);
 #endif
     std::cout<<"QSA RAM pressure execution, real SSD/prefix reuse, hot promotion, reader leases, rollback generations and concurrent touch PASS publications="<<publications<<"\n";
     return 0;

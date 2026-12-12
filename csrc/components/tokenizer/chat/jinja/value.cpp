@@ -620,27 +620,6 @@ static bool string_endswith(const std::string & str, const std::string & suffix)
 const func_builtins & value_string_t::get_builtins() const {
     static const func_builtins builtins = {
         {"default", default_value},
-        {"format", [](const func_args & args) -> value {
-            const auto pattern = args.get_pos(0)->as_string().str();
-            std::string result;
-            result.reserve(pattern.size());
-            size_t arg = 1;
-            for (size_t i = 0; i < pattern.size(); ++i) {
-                const char ch = pattern[i];
-                if (ch != '{' && ch != '}') {
-                    result += ch;
-                } else if (i + 1 < pattern.size() && pattern[i + 1] == ch) {
-                    result += ch;
-                    ++i;
-                } else if (ch == '{' && i + 1 < pattern.size() && pattern[i + 1] == '}') {
-                    result += args.get_pos(arg++)->as_string().str();
-                    ++i;
-                } else {
-                    throw raised_exception("format() expects positional {} fields or escaped braces");
-                }
-            }
-            return mk_val<value_string>(result);
-        }},
         {"upper", [](const func_args & args) -> value {
             args.ensure_vals<value_string>();
             jinja::string str = args.get_pos(0)->as_string().uppercase();
@@ -653,31 +632,41 @@ const func_builtins & value_string_t::get_builtins() const {
         }},
         {"format", [](const func_args & args) -> value {
             args.ensure_vals<value_string>();
-            const auto source=args.get_pos(0)->as_string();
-            const auto format=source.str();
-            const bool input=std::any_of(source.parts.begin(),source.parts.end(),
-                [](const auto& part) {return part.is_input;});
+            const auto source = args.get_pos(0)->as_string();
+            const auto pattern = source.str();
             jinja::string result;
-            size_t argument=1;
-            size_t start=0;
-            for (size_t i=0;i<format.size();++i) {
-                const auto ch=format[i];
-                if (ch!='{' && ch!='}') continue;
-                if (i>start) result.parts.push_back({input,format.substr(start,i-start)});
-                if (i+1<format.size() && format[i+1]==ch) {
-                    result.parts.push_back({input,std::string(1,ch)});
-                } else if (ch=='{' && i+1<format.size() && format[i+1]=='}') {
-                    auto replacement=args.get_pos(argument++);
-                    if (replacement->is_undefined()) throw raised_exception("format() has too few positional arguments");
-                    const auto value=replacement->as_string();
-                    result.parts.insert(result.parts.end(),value.parts.begin(),value.parts.end());
-                } else {
-                    throw raised_exception("format() expects {} fields or escaped braces");
+            const auto append_literal = [&](size_t begin, size_t end) {
+                size_t offset = 0;
+                for (const auto & part : source.parts) {
+                    const auto first = std::max(begin, offset);
+                    const auto next = offset + part.val.size();
+                    const auto last = std::min(end, next);
+                    if (first < last) {
+                        result.parts.push_back({part.is_input, part.val.substr(first - offset, last - first)});
+                    }
+                    if (next >= end) break;
+                    offset = next;
                 }
-                start=i+2;
+            };
+            size_t literal = 0, argument = 1;
+            for (size_t i = 0; i < pattern.size(); ++i) {
+                const auto ch = pattern[i];
+                if (ch != '{' && ch != '}') continue;
+                append_literal(literal, i);
+                if (i + 1 < pattern.size() && pattern[i + 1] == ch) {
+                    append_literal(i, i + 1);
+                } else if (ch == '{' && i + 1 < pattern.size() && pattern[i + 1] == '}') {
+                    const auto argument_value = args.get_pos(argument++);
+                    if (argument_value->is_undefined()) throw raised_exception("format() has too few positional arguments");
+                    const auto replacement = argument_value->as_string();
+                    result.parts.insert(result.parts.end(), replacement.parts.begin(), replacement.parts.end());
+                } else {
+                    throw raised_exception("format() expects positional {} fields or escaped braces");
+                }
+                literal = i + 2;
                 ++i;
             }
-            if (start<format.size()) result.parts.push_back({input,format.substr(start)});
+            append_literal(literal, pattern.size());
             return mk_val<value_string>(result);
         }},
         {"strip", [](const func_args & args) -> value {

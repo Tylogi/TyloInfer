@@ -176,7 +176,7 @@ void test_fp4_sim() {
                 scale);
         }
     }
-    auto actual = mfq::metal::mlx_mxfp4_sim(
+    auto actual = tyloi::metal::mlx_mxfp4_sim(
         float_array(input, Shape{2, 32}));
     require(
         actual.shape() == Shape{2, 32},
@@ -251,7 +251,7 @@ array run_compress(
             gate,
             mlx::core::float16);
     }
-    return mfq::metal::mlx_dsa_compress(
+    return tyloi::metal::mlx_dsa_compress(
         kv,
         gate,
         float_array(
@@ -331,7 +331,7 @@ void test_compressor_quantization() {
         "overlap compressor history");
 }
 
-mfq::metal::MlxDsaPoolStep pool_step(
+tyloi::metal::MlxDsaPoolStep pool_step(
     const CompressorFixture& fixture,
     const array& token,
     const array& state_kv,
@@ -341,7 +341,7 @@ mfq::metal::MlxDsaPoolStep pool_step(
         std::nullopt,
     const std::optional<array>& previous_gate =
         std::nullopt) {
-    return mfq::metal::mlx_dsa_decode_pool_step(
+    return tyloi::metal::mlx_dsa_decode_pool_step(
         token,
         token * array(0.0f),
         float_array(
@@ -420,7 +420,7 @@ void test_decode_pool_state_and_bounds() {
         "decode compressor emitted row");
 
     auto valid_update =
-        mfq::metal::mlx_dsa_decode_pool_update(
+        tyloi::metal::mlx_dsa_decode_pool_update(
             token,
             token * array(0.0f),
             float_array(
@@ -457,7 +457,7 @@ void test_decode_pool_state_and_bounds() {
         std::vector<float>(128, 0.25f),
         Shape{1, 1, 128});
     auto bounded_update =
-        mfq::metal::mlx_dsa_decode_pool_update(
+        tyloi::metal::mlx_dsa_decode_pool_update(
             token,
             token * array(0.0f),
             float_array(
@@ -491,7 +491,7 @@ void test_fixed_cache_write() {
         auto cache = mlx::core::zeros(Shape{2, 5, 3}, dtype);
         cache.eval();
         const void* allocation = cache.buffer().ptr();
-        auto updated = mfq::metal::mlx_cache_write_inplace(
+        auto updated = tyloi::metal::mlx_cache_write_inplace(
             cache,
             mlx::core::astype(
                 float_array(
@@ -532,12 +532,12 @@ void test_fixed_cache_snapshot_copy() {
         Shape{1, 4, 2},
         mlx::core::float16);
     cache.eval();
-    auto snapshot = mfq::metal::detached_copy(cache);
+    auto snapshot = tyloi::metal::detached_copy(cache);
     snapshot.eval();
     require(
         snapshot.buffer().ptr() != cache.buffer().ptr(),
         "fixed cache snapshot copy aliases the source allocation");
-    auto updated = mfq::metal::mlx_cache_write_inplace(
+    auto updated = tyloi::metal::mlx_cache_write_inplace(
         cache,
         mlx::core::astype(
             float_array(
@@ -614,7 +614,7 @@ void test_indexer_paths() {
     const std::vector<float> weights(
         queries * 64,
         1.0f / 64.0f);
-    auto scores = mfq::metal::mlx_dsa_indexer_scores(
+    auto scores = tyloi::metal::mlx_dsa_indexer_scores(
         float_array(
             query,
             Shape{1, queries, 64, 128}),
@@ -650,7 +650,7 @@ void test_indexer_paths() {
     }
 
     constexpr int decode_keys = 129;
-    auto decode = mfq::metal::mlx_dsa_indexer_scores_decode(
+    auto decode = tyloi::metal::mlx_dsa_indexer_scores_decode(
         float_array(
             std::vector<float>(64 * 128, 1.0f),
             Shape{1, 1, 64, 128}),
@@ -682,7 +682,7 @@ void test_indexer_paths() {
     }
 
     constexpr int v41_heads = 32;
-    auto v41_scores = mfq::metal::mlx_dsa_indexer_scores(
+    auto v41_scores = tyloi::metal::mlx_dsa_indexer_scores(
         mlx::core::astype(
             float_array(
                 std::vector<float>(queries * v41_heads * 128, 1.0f),
@@ -766,7 +766,7 @@ void test_indexer_paths() {
         }
     }
     const auto patterned_actual = evaluated_float(
-        mfq::metal::mlx_dsa_indexer_scores(
+        tyloi::metal::mlx_dsa_indexer_scores(
             mlx::core::astype(
                 float_array(
                     patterned_query,
@@ -821,7 +821,7 @@ void test_indexer_paths() {
         }
     }
 
-    auto v41_decode = mfq::metal::mlx_dsa_indexer_scores_decode(
+    auto v41_decode = tyloi::metal::mlx_dsa_indexer_scores_decode(
         mlx::core::astype(
             float_array(
                 std::vector<float>(v41_heads * 128, 1.0f),
@@ -865,7 +865,7 @@ void test_indexer_paths() {
 
     constexpr int fixed_capacity = 257;
     constexpr int fixed_prefix = 129;
-    auto fixed_scores = mfq::metal::mlx_dsa_indexer_scores_decode(
+    auto fixed_scores = tyloi::metal::mlx_dsa_indexer_scores_decode(
         float_array(
             std::vector<float>(64 * 128, 1.0f),
             Shape{1, 1, 64, 128}),
@@ -884,7 +884,7 @@ void test_indexer_paths() {
         fixed_scores.shape() == Shape{1, 1, fixed_capacity},
         "fixed decode indexer scratch shape mismatch");
     const auto fixed_topk = evaluated_int(
-        mfq::metal::mlx_dsa_topk512(
+        tyloi::metal::mlx_dsa_topk512(
             fixed_scores,
             true,
             fixed_prefix));
@@ -903,10 +903,10 @@ void test_topk() {
         values[index] = static_cast<float>(index);
     }
     const auto first = evaluated_int(
-        mfq::metal::mlx_dsa_topk512(
+        tyloi::metal::mlx_dsa_topk512(
             float_array(values, Shape{1, 1, keys})));
     const auto second = evaluated_int(
-        mfq::metal::mlx_dsa_topk512(
+        tyloi::metal::mlx_dsa_topk512(
             float_array(values, Shape{1, 1, keys})));
     require(first == second,
             "deterministic top-k changed across launches");
@@ -918,7 +918,7 @@ void test_topk() {
             "top-k membership mismatch");
     }
     auto atomic = evaluated_int(
-        mfq::metal::mlx_dsa_topk512(
+        tyloi::metal::mlx_dsa_topk512(
             float_array(values, Shape{1, 1, keys}),
             false));
     std::sort(atomic.begin(), atomic.end());
@@ -926,7 +926,7 @@ void test_topk() {
         atomic == sorted,
         "atomic top-k membership mismatch");
     const auto tied = evaluated_int(
-        mfq::metal::mlx_dsa_topk512(
+        tyloi::metal::mlx_dsa_topk512(
             float_array(
                 std::vector<float>(keys, 1.0f),
                 Shape{1, 1, keys})));
@@ -937,7 +937,7 @@ void test_topk() {
     }
 
     const auto short_result = evaluated_int(
-        mfq::metal::mlx_dsa_topk512(
+        tyloi::metal::mlx_dsa_topk512(
             float_array(
                 std::vector<float>{
                     0.0f,
@@ -965,7 +965,7 @@ void test_topk() {
             65536.0f + static_cast<float>(index) * 1.0e-8f;
     }
     auto deepselect_selected = evaluated_int(
-        mfq::metal::mlx_deepselect_topk512(
+        tyloi::metal::mlx_deepselect_topk512(
             float_array(deepselect_values, Shape{1, 1, deepselect_keys})));
     std::sort(deepselect_selected.begin(), deepselect_selected.end());
     auto reference = std::vector<int>(deepselect_keys);
@@ -987,7 +987,7 @@ void test_topk() {
 
     const auto valid_counts = int_array({700}, Shape{1, 1});
     auto prefix_selected = evaluated_int(
-        mfq::metal::mlx_deepselect_topk512(
+        tyloi::metal::mlx_deepselect_topk512(
             float_array(deepselect_values, Shape{1, 1, deepselect_keys}),
             valid_counts));
     std::sort(prefix_selected.begin(), prefix_selected.end());
@@ -1009,7 +1009,7 @@ void test_topk() {
         "DeepSelect visible-prefix mismatch");
 
     const auto short_prefix = evaluated_int(
-        mfq::metal::mlx_deepselect_topk512(
+        tyloi::metal::mlx_deepselect_topk512(
             float_array(deepselect_values, Shape{1, 1, deepselect_keys}),
             int_array({7}, Shape{1, 1})));
     for (int index = 0; index < 512; ++index) {
@@ -1033,7 +1033,7 @@ void test_topk() {
         }
     }
     const auto batched_selected = evaluated_int(
-        mfq::metal::mlx_deepselect_topk512(
+        tyloi::metal::mlx_deepselect_topk512(
             float_array(
                 batched_values,
                 Shape{2, 3, batched_keys}),
@@ -1062,7 +1062,7 @@ void test_topk() {
     }
 
     auto tied_deepselect = evaluated_int(
-        mfq::metal::mlx_deepselect_topk512(
+        tyloi::metal::mlx_deepselect_topk512(
             float_array(
                 std::vector<float>(batched_keys, 1.0f),
                 Shape{1, 1, batched_keys})));
@@ -1077,7 +1077,7 @@ void test_topk() {
 }
 
 void test_sparse_plans() {
-    auto prefill = mfq::metal::mlx_dsa_build_prefill_plan(
+    auto prefill = tyloi::metal::mlx_dsa_build_prefill_plan(
         int_array(
             {
                 0,
@@ -1126,7 +1126,7 @@ void test_sparse_plans() {
             "prefill invalid mask mismatch");
     }
 
-    auto decode = mfq::metal::mlx_dsa_build_decode_plan(
+    auto decode = tyloi::metal::mlx_dsa_build_decode_plan(
         int_array(
             {
                 0,
@@ -1337,7 +1337,7 @@ void test_sparse_attention_path(int queries) {
         mask,
         Shape{1, queries, selected});
     auto sink_array = float_array(sinks, Shape{heads});
-    auto output = mfq::metal::mlx_dsa_sparse_attention(
+    auto output = tyloi::metal::mlx_dsa_sparse_attention(
         query_array,
         cache_array,
         index_array,
@@ -1355,7 +1355,7 @@ void test_sparse_attention_path(int queries) {
              query_index < queries;
              ++query_index) {
             serial_rows.push_back(
-                mfq::metal::mlx_dsa_sparse_attention(
+                tyloi::metal::mlx_dsa_sparse_attention(
                     mlx::core::slice(
                         query_array,
                         Shape{0, 0, query_index, 0},
@@ -1440,13 +1440,13 @@ void test_direct_decode_attention_path() {
     auto sink_array = float_array(
         sinks,
         Shape{heads});
-    auto plan = mfq::metal::mlx_dsa_build_decode_plan(
+    auto plan = tyloi::metal::mlx_dsa_build_decode_plan(
         topk,
         int_array({seq_len}, Shape{1}),
         pool_len,
         ratio,
         window);
-    auto legacy = mfq::metal::mlx_dsa_sparse_attention(
+    auto legacy = tyloi::metal::mlx_dsa_sparse_attention(
         float_array(
             query,
             Shape{1, heads, 1, dimension}),
@@ -1456,7 +1456,7 @@ void test_direct_decode_attention_path() {
         plan.first,
         plan.second,
         sink_array);
-    auto direct = mfq::metal::mlx_dsa_sparse_decode_attention(
+    auto direct = tyloi::metal::mlx_dsa_sparse_decode_attention(
         float_array(
             query,
             Shape{1, heads, 1, dimension}),
@@ -1485,13 +1485,13 @@ void test_direct_decode_attention_path() {
     auto bf16_query = mlx::core::astype(
         float_array(query, Shape{1, heads, 1, dimension}),
         mlx::core::bfloat16);
-    auto bf16_legacy = mfq::metal::mlx_dsa_sparse_attention(
+    auto bf16_legacy = tyloi::metal::mlx_dsa_sparse_attention(
         bf16_query,
         mlx::core::concatenate({bf16_local, bf16_pool}, 1),
         plan.first,
         plan.second,
         sink_array);
-    auto bf16_direct = mfq::metal::mlx_dsa_sparse_decode_attention(
+    auto bf16_direct = tyloi::metal::mlx_dsa_sparse_decode_attention(
         bf16_query,
         bf16_local,
         bf16_pool,
@@ -1510,19 +1510,19 @@ void test_direct_decode_attention_path() {
     auto empty_topk = mlx::core::zeros(
         Shape{1, 1, 0},
         mlx::core::int32);
-    auto local_plan = mfq::metal::mlx_dsa_build_decode_plan(
+    auto local_plan = tyloi::metal::mlx_dsa_build_decode_plan(
         empty_topk,
         int_array({seq_len}, Shape{1}),
         0,
         1,
         window);
-    auto selected_local = mfq::metal::mlx_dsa_sparse_attention(
+    auto selected_local = tyloi::metal::mlx_dsa_sparse_attention(
         float_array(query, Shape{1, heads, 1, dimension}),
         local_array,
         local_plan.first,
         local_plan.second,
         sink_array);
-    auto direct_local = mfq::metal::mlx_dsa_sparse_decode_attention(
+    auto direct_local = tyloi::metal::mlx_dsa_sparse_decode_attention(
         float_array(query, Shape{1, heads, 1, dimension}),
         local_array,
         std::nullopt,
@@ -1594,20 +1594,20 @@ void test_direct_multi_attention_matches_reference_plan() {
         topk_values,
         Shape{1, queries, topk_count});
     auto sink_array = float_array(sinks, Shape{heads});
-    auto plan = mfq::metal::mlx_dsa_build_prefill_plan(
+    auto plan = tyloi::metal::mlx_dsa_build_prefill_plan(
         topk,
         history,
         history,
         pool_len,
         ratio,
         window);
-    auto reference = mfq::metal::mlx_dsa_sparse_attention(
+    auto reference = tyloi::metal::mlx_dsa_sparse_attention(
         query_array,
         mlx::core::concatenate({local_array, pool_array}, 1),
         plan.first,
         plan.second,
         sink_array);
-    auto direct = mfq::metal::mlx_dsa_sparse_multi_attention(
+    auto direct = tyloi::metal::mlx_dsa_sparse_multi_attention(
         query_array,
         local_array,
         pool_array,
@@ -1663,7 +1663,7 @@ void test_short_prefill_plan_matches_circular_decode() {
     auto empty_topk = mlx::core::zeros(
         Shape{1, queries, 0},
         mlx::core::int32);
-    auto plan = mfq::metal::mlx_dsa_build_prefill_plan(
+    auto plan = tyloi::metal::mlx_dsa_build_prefill_plan(
         empty_topk,
         history,
         history,
@@ -1673,13 +1673,13 @@ void test_short_prefill_plan_matches_circular_decode() {
     require(
         plan.first.shape() == Shape{1, queries, 32},
         "short verifier plan retained the full local window");
-    auto batched = mfq::metal::mlx_dsa_sparse_attention(
+    auto batched = tyloi::metal::mlx_dsa_sparse_attention(
         query_array,
         visible_cache,
         plan.first,
         plan.second,
         float_array(sinks, Shape{heads}));
-    auto direct = mfq::metal::mlx_dsa_sparse_multi_attention(
+    auto direct = tyloi::metal::mlx_dsa_sparse_multi_attention(
         query_array,
         visible_cache,
         std::nullopt,
@@ -1701,13 +1701,13 @@ void test_short_prefill_plan_matches_circular_decode() {
     auto bf16_cache = mlx::core::astype(
         visible_cache,
         mlx::core::bfloat16);
-    auto bf16_batched = mfq::metal::mlx_dsa_sparse_attention(
+    auto bf16_batched = tyloi::metal::mlx_dsa_sparse_attention(
         bf16_query,
         bf16_cache,
         plan.first,
         plan.second,
         float_array(sinks, Shape{heads}));
-    auto bf16_direct = mfq::metal::mlx_dsa_sparse_multi_attention(
+    auto bf16_direct = tyloi::metal::mlx_dsa_sparse_multi_attention(
         bf16_query,
         bf16_cache,
         std::nullopt,
@@ -1731,14 +1731,14 @@ void test_short_prefill_plan_matches_circular_decode() {
         auto serial_topk = mlx::core::zeros(
             Shape{1, 1, 0},
             mlx::core::int32);
-        auto serial_plan = mfq::metal::mlx_dsa_build_prefill_plan(
+        auto serial_plan = tyloi::metal::mlx_dsa_build_prefill_plan(
             serial_topk,
             history + row,
             history + row,
             0,
             1,
             window);
-        serial.push_back(mfq::metal::mlx_dsa_sparse_attention(
+        serial.push_back(tyloi::metal::mlx_dsa_sparse_attention(
             mlx::core::slice(
                 query_array,
                 Shape{0, 0, row, 0},
@@ -1761,7 +1761,7 @@ void test_short_prefill_plan_matches_circular_decode() {
 void test_invalid_inputs() {
     require_invalid(
         [] {
-            (void)mfq::metal::mlx_mxfp4_sim(
+            (void)tyloi::metal::mlx_mxfp4_sim(
                 mlx::core::zeros(
                     Shape{31},
                     mlx::core::float16));
@@ -1769,7 +1769,7 @@ void test_invalid_inputs() {
         "invalid FP4 width");
     require_invalid(
         [] {
-            (void)mfq::metal::mlx_dsa_compress(
+            (void)tyloi::metal::mlx_dsa_compress(
                 mlx::core::zeros(
                     Shape{1, 1, 1, 128},
                     mlx::core::float16),
@@ -1817,7 +1817,7 @@ void test_invalid_inputs() {
         "missing overlap state");
     require_invalid(
         [] {
-            (void)mfq::metal::mlx_dsa_indexer_scores(
+            (void)tyloi::metal::mlx_dsa_indexer_scores(
                 mlx::core::zeros(
                     Shape{1, 1, 63, 128},
                     mlx::core::float16),
@@ -1833,7 +1833,7 @@ void test_invalid_inputs() {
         "invalid indexer heads");
     require_invalid(
         [] {
-            (void)mfq::metal::mlx_dsa_topk512(
+            (void)tyloi::metal::mlx_dsa_topk512(
                 mlx::core::zeros(
                     Shape{1, 1, 0},
                     mlx::core::float16));
@@ -1841,7 +1841,7 @@ void test_invalid_inputs() {
         "empty top-k input");
     require_invalid(
         [] {
-            (void)mfq::metal::mlx_dsa_build_prefill_plan(
+            (void)tyloi::metal::mlx_dsa_build_prefill_plan(
                 mlx::core::zeros(
                     Shape{1, 1, 1},
                     mlx::core::int32),
@@ -1854,7 +1854,7 @@ void test_invalid_inputs() {
         "invalid prefill window");
     require_invalid(
         [] {
-            (void)mfq::metal::mlx_dsa_sparse_attention(
+            (void)tyloi::metal::mlx_dsa_sparse_attention(
                 mlx::core::zeros(
                     Shape{1, 64, 1, 512},
                     mlx::core::float32),

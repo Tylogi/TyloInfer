@@ -1,4 +1,4 @@
-#include "tyloinfer/mirrored_file_reader.h"
+#include "engine/weights/encoding/readers/mirrored.h"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -29,11 +29,11 @@ void write(const std::filesystem::path& path,const std::vector<std::byte>& data)
     require(bool(file),"cannot write mirror fixture");
 }
 void exercise(const std::filesystem::path& primary,const std::filesystem::path& mirror,
-    const std::vector<std::byte>& expected,mfq::FileReadMode mode) {
-    mfq::MirroredFileReader reader({primary,mirror},mode,512);
+    const std::vector<std::byte>& expected,tyloi::FileReadMode mode) {
+    tyloi::MirroredFileReader reader({primary,mirror},mode,512);
     const auto before=reader.replica_stats();
     std::vector<std::vector<std::byte>> outputs;outputs.reserve(128);
-    std::vector<mfq::ReadSpan> spans;
+    std::vector<tyloi::ReadSpan> spans;
     for(int i=0;i<128;++i) {
         const auto offset=std::size_t(13+i*7919)%(expected.size()-2048);
         const auto bytes=31+(i*7)%513;
@@ -71,19 +71,19 @@ int main() {
         std::vector<std::byte> expected((1u<<20)+333);
         for(std::size_t i=0;i<expected.size();++i)expected[i]=std::byte((i*37+i/257)&255);
         write(primary,expected);write(mirror,expected);
-        for(auto mode:{mfq::FileReadMode::Buffered,mfq::FileReadMode::Direct})exercise(primary,mirror,expected,mode);
+        for(auto mode:{tyloi::FileReadMode::Buffered,tyloi::FileReadMode::Direct})exercise(primary,mirror,expected,mode);
         {
             Setting setting(copy.string()+";"+partial.string()+";"+original.string());
-            require(mfq::model_read_replica_paths(primary).size()==2,"mirror directories did not skip missing/duplicate shards");
+            require(tyloi::model_read_replica_paths(primary).size()==2,"mirror directories did not skip missing/duplicate shards");
         }
         bool rejected=false;
-        try{mfq::MirroredFileReader invalid({primary,primary},mfq::FileReadMode::Buffered,512);}catch(const std::invalid_argument&){rejected=true;}
+        try{tyloi::MirroredFileReader invalid({primary,primary},tyloi::FileReadMode::Buffered,512);}catch(const std::invalid_argument&){rejected=true;}
         require(rejected,"duplicate mirror accepted");
         expected[77]^=std::byte{1};write(mirror,expected);expected[77]^=std::byte{1};rejected=false;
-        try{mfq::MirroredFileReader invalid({primary,mirror},mfq::FileReadMode::Buffered,512);}catch(const std::invalid_argument&){rejected=true;}
+        try{tyloi::MirroredFileReader invalid({primary,mirror},tyloi::FileReadMode::Buffered,512);}catch(const std::invalid_argument&){rejected=true;}
         require(rejected,"different mirror header accepted");
         expected.resize(129);write(mirror,expected);rejected=false;
-        try{mfq::MirroredFileReader invalid({primary,mirror},mfq::FileReadMode::Buffered,512);}catch(const std::invalid_argument&){rejected=true;}
+        try{tyloi::MirroredFileReader invalid({primary,mirror},tyloi::FileReadMode::Buffered,512);}catch(const std::invalid_argument&){rejected=true;}
         require(rejected,"truncated mirror accepted");
         std::cout<<"Mirror buffered/direct bytes, independent batches, bounds, headers, duplicates and partial directories PASS\n";return 0;
     }catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}

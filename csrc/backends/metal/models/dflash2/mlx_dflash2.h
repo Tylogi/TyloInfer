@@ -12,10 +12,10 @@
 #include <string_view>
 #include <vector>
 #include <mlx/mlx.h>
-#include "tyloinfer/token_constraint.h"
+#include "engine/requests/constraint.h"
 
-namespace mfq::engine::mtp { struct ChainVerification; }
-namespace mfq::metal {
+namespace tyloi::engine::mtp { struct ChainVerification; }
+namespace tyloi::metal {
 
 class MlxQwen4CausalLm;
 class MlxQwen35CausalLm;
@@ -25,7 +25,7 @@ struct MlxSamplingParams;
 std::int32_t mlx_dflash2_constrained_token(
     MlxSampler& sampler, const mlx::core::array& logits, std::int32_t token,
     const MfqTokenConstraintPtr& constraint);
-mfq::engine::mtp::ChainVerification mlx_dflash2_verify_constraint(
+tyloi::engine::mtp::ChainVerification mlx_dflash2_verify_constraint(
     MlxSampler& sampler, const mlx::core::array& logits, std::span<const std::int32_t> drafts,
     std::span<const std::int32_t> targets, const MfqTokenConstraintPtr& constraint);
 
@@ -47,6 +47,10 @@ struct MlxDFlash2Context {
     const void* owner = nullptr;
     std::vector<Layer> layers;
     std::size_t bytes() const noexcept;
+};
+
+struct MlxDFlash2Block {
+    mlx::core::array logits, selector, candidates;
 };
 
 struct MlxDFlash2Proposal {
@@ -88,13 +92,20 @@ public:
     void reset(MlxDFlash2Context& context) const;
     void restore_context(MlxDFlash2Context& context, const MlxDFlash2Context& snapshot) const;
     void append_context(MlxDFlash2Context& context, const mlx::core::array& target_hidden,
-        int start_position) const;
+        int start_position, bool submit = true) const;
     struct ContextCommit {
         MlxDFlash2Context* context;
         mlx::core::array features;
         int position;
     };
-    void append_context_batch(std::span<const ContextCommit> commits) const;
+    void append_context_batch(std::span<const ContextCommit> commits, bool submit = true) const;
+    void restore_context(MlxDFlash2Context& context) const;
+    MlxDFlash2Block block(const MlxDFlash2Context& context, const mlx::core::array& embeddings,
+        const std::function<mlx::core::array(const mlx::core::array&)>& output_head,
+        const std::function<void(std::string_view, const mlx::core::array&)>& trace = {}) const;
+    MlxDFlash2Proposal select(const MlxDFlash2Block& block, const mlx::core::array& anchor) const;
+    mlx::core::array selector_logits(const MlxDFlash2Block& block, int row,
+        const mlx::core::array& previous, const mlx::core::array& logits) const;
     MlxDFlash2Proposal propose(const MlxDFlash2Context& context, int anchor,
         const mlx::core::array& embeddings,
         const std::function<mlx::core::array(const mlx::core::array&)>& output_head,

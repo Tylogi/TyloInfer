@@ -1,7 +1,9 @@
+#include "mlx_projection_batch.h"
 #include "mlx_deepseek_v4_attention.h"
-#include "mlx_eval_timing.h"
+#include "engine/backends/metal/native/profile.h"
 
-#include "mlx_detached_copy.h"
+#include "engine/backends/metal/ops/tensor.h"
+#include "engine/backends/metal/native/tensor/tensor.h"
 #include "mlx_grouped_linear.h"
 #include "mlx_transformer.h"
 
@@ -16,7 +18,7 @@
 #include <utility>
 #include <vector>
 
-namespace mfq::metal {
+namespace tyloi::metal {
 namespace {
 
 using mlx::core::CompileOptions;
@@ -846,7 +848,8 @@ MlxDeepseekV4PoolState::snapshot() const {
         const std::optional<array>& value)
         -> std::optional<array> {
         return value
-            ? std::optional<array>(detached_copy(*value))
+            ? std::optional<array>(mlx::core::array(tyloi::metal::as_array(
+                tyloi::metal::ops::clone(tyloi::metal::tensor(*value)))))
             : std::nullopt;
     };
     MlxDeepseekV4PoolState result(
@@ -860,8 +863,10 @@ MlxDeepseekV4PoolState::snapshot() const {
         // Retaining the fixed-capacity pool here would pin one context-sized
         // allocation per historical session snapshot after reset_cache().
         mlx::core::array(0.0f),
-        detached_copy(state_kv_),
-        detached_copy(state_gate_),
+        mlx::core::array(tyloi::metal::as_array(
+            tyloi::metal::ops::clone(tyloi::metal::tensor(state_kv_)))),
+        mlx::core::array(tyloi::metal::as_array(
+            tyloi::metal::ops::clone(tyloi::metal::tensor(state_gate_)))),
         copy_optional(prev_kv_),
         copy_optional(prev_gate_));
     result.pool_len_ = pool_len_;
@@ -870,7 +875,8 @@ MlxDeepseekV4PoolState::snapshot() const {
         const auto& visible_pool = pool_prefix_backup_
             ? *pool_prefix_backup_
             : pool_prefix(*this);
-        result.pool_prefix_backup_ = detached_copy(visible_pool);
+        result.pool_prefix_backup_ = mlx::core::array(tyloi::metal::as_array(
+            tyloi::metal::ops::clone(tyloi::metal::tensor(visible_pool))));
     }
     return result;
 }
@@ -1242,7 +1248,8 @@ struct MlxDeepseekV4LayerSpeculation {
 MlxDeepseekV4LayerState
 MlxDeepseekV4LayerState::snapshot() const {
     MlxDeepseekV4LayerState result(
-        detached_copy(local_),
+        mlx::core::array(tyloi::metal::as_array(
+            tyloi::metal::ops::clone(tyloi::metal::tensor(local_)))),
         main_
             ? std::optional<MlxDeepseekV4PoolState>(
                   main_->snapshot())
@@ -1913,16 +1920,16 @@ struct MlxDeepseekV4Attention::Impl {
                 tokens,
                 groups * rank,
             });
-        if (detail::component_profile_active()) {
-            detail::profile_eval(
+        if (tyloi::profiling::active()) {
+            tyloi::metal::profile_eval(
                 std::string("attention.r")
                     + std::to_string(ratio)
                     + ".output_projection_a",
                 low_rank);
         }
         auto result = components.wo_b(low_rank);
-        if (detail::component_profile_active()) {
-            detail::profile_eval(
+        if (tyloi::profiling::active()) {
+            tyloi::metal::profile_eval(
                 std::string("attention.r")
                     + std::to_string(ratio)
                     + ".output_projection_b",
@@ -2174,8 +2181,8 @@ array MlxDeepseekV4Attention::operator()(
                 + std::to_string(ratio)
                 + "." + component;
         };
-    if (detail::component_profile_active()) {
-        detail::profile_eval(
+    if (tyloi::profiling::active()) {
+        tyloi::metal::profile_eval(
             profile_component("input_projections"),
             projected);
     }
@@ -2183,8 +2190,8 @@ array MlxDeepseekV4Attention::operator()(
     auto q_rank = impl_->q_norm(
         projected.at(output++));
     auto kv = projected.at(output++);
-    if (detail::component_profile_active()) {
-        detail::profile_eval(
+    if (tyloi::profiling::active()) {
+        tyloi::metal::profile_eval(
             profile_component("q_rank_norm"),
             q_rank);
     }
@@ -2215,8 +2222,8 @@ array MlxDeepseekV4Attention::operator()(
     if (speculation != nullptr) {
         speculation->local_kv = kv;
     }
-    if (detail::component_profile_active()) {
-        detail::profile_eval(
+    if (tyloi::profiling::active()) {
+        tyloi::metal::profile_eval(
             profile_component("kv_norm_rope"),
             kv);
     }
@@ -2331,7 +2338,7 @@ array MlxDeepseekV4Attention::operator()(
     }
 
     if (
-        detail::component_profile_active()
+        tyloi::profiling::active()
         && impl_->ratio != 0
     ) {
         std::vector<array> compressor_state;
@@ -2352,7 +2359,7 @@ array MlxDeepseekV4Attention::operator()(
         if (state.indexer_) {
             append_pool(*state.indexer_);
         }
-        detail::profile_eval(
+        tyloi::metal::profile_eval(
             profile_component("compressor_update"),
             std::move(compressor_state));
     }
@@ -2377,12 +2384,12 @@ array MlxDeepseekV4Attention::operator()(
     q_projected = mlx::core::reshape(
         std::move(q_projected),
         Shape{batch, tokens, heads, head_dim});
-    if (detail::component_profile_active()) {
+    if (tyloi::profiling::active()) {
         std::vector<array> query_values{q_projected};
         if (index_query_projection) {
             query_values.push_back(*index_query_projection);
         }
-        detail::profile_eval(
+        tyloi::metal::profile_eval(
             profile_component("q_b_projection"),
             std::move(query_values));
     }
@@ -2398,8 +2405,8 @@ array MlxDeepseekV4Attention::operator()(
         impl_->rms_params,
         false,
         impl_->rms_params);
-    if (detail::component_profile_active()) {
-        detail::profile_eval(
+    if (tyloi::profiling::active()) {
+        tyloi::metal::profile_eval(
             profile_component("q_rms_rope"),
             q);
     }
@@ -2412,8 +2419,8 @@ array MlxDeepseekV4Attention::operator()(
         state,
         positions,
         pos0);
-    if (detail::component_profile_active()) {
-        detail::profile_eval(
+    if (tyloi::profiling::active()) {
+        tyloi::metal::profile_eval(
             profile_component("indexer_topk"),
             topk);
     }
@@ -2603,13 +2610,13 @@ array MlxDeepseekV4Attention::operator()(
             *pending_local_values,
             *pending_local_indices);
     }
-    if (detail::component_profile_active()) {
+    if (tyloi::profiling::active()) {
         if (direct_decode || direct_multi) {
-            detail::profile_eval(
+            tyloi::metal::profile_eval(
                 profile_component("cache_update"),
                 std::vector<array>{state.local_});
         } else {
-            detail::profile_eval(
+            tyloi::metal::profile_eval(
                 profile_component("cache_plan"),
                 std::vector<array>{
                     state.local_,
@@ -2618,7 +2625,7 @@ array MlxDeepseekV4Attention::operator()(
                     plan->second,
                 });
         }
-        detail::profile_eval(
+        tyloi::metal::profile_eval(
             profile_component("sparse_core"),
             attended);
     }
@@ -2748,4 +2755,4 @@ int MlxDeepseekV4Attention::max_context() const noexcept {
     return impl_->maximum_context;
 }
 
-} // namespace mfq::metal
+} // namespace tyloi::metal

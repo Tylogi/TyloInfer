@@ -1,5 +1,7 @@
 #pragma once
 
+#include "engine/weights/cache/metal_mfe.h"
+#include "mlx_projection_batch.h"
 #include "deepseek_v4_model.h"
 #include "mlx_grouped_linear.h"
 #include "mlx_moe.h"
@@ -16,7 +18,7 @@
 
 #include <mlx/mlx.h>
 
-namespace mfq::metal {
+namespace tyloi::metal {
 
 struct MlxDeepseekV4MoeResult {
     mlx::core::array output;
@@ -199,4 +201,4 @@ private:
     int available_count_ = 0;
 };
 
-} // namespace mfq::metal
+} // namespace tyloi::metal

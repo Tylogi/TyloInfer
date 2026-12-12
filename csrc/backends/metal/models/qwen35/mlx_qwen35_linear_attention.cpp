@@ -1,9 +1,12 @@
 #include "mlx_qwen35_linear_attention.h"
 
-#include "mlx_detached_copy.h"
+#include "engine/ops/ops.h"
+#include "engine/backends/metal/native/tensor/tensor.h"
 #include "mlx_gguf.h"
-#include "mlx_eval_timing.h"
+#include "engine/backends/metal/native/profile.h"
 #include "mlx_kernel_prepare.h"
+#include "mlx_resident_budget.h"
+#include "engine/state/recurrent/layout.h"
 
 #include <cmath>
 #include <limits>
@@ -12,7 +15,7 @@
 #include <utility>
 #include <vector>
 
-namespace mfq::metal {
+namespace tyloi::metal {
 namespace {
 
 using mlx::core::Shape;
@@ -117,7 +120,7 @@ void validate_position_shape(
 MlxQwen35LinearAttentionBlock
 MlxQwen35LinearAttentionBlock::load(
     const MfqContainer& model,
-    const Qwen35Config& config,
+    const Config& config,
     const Qwen35TensorNames& names,
     std::size_t layer_index,
     MlxLinear::GgufAccess gguf_access) {
@@ -158,12 +161,12 @@ MlxQwen35LinearAttentionBlock::load(
             resolved.linear_conv_bias);
     return MlxQwen35LinearAttentionBlock(
         config,
-        config.linear_qkv_gguf_layout,
+        config.legacy_tensor_layout.qwen_gdn_gguf_layout,
         load_qwen35_rms_norm(
             model,
             resolved.attention_norm,
             config.rms_norm_eps,
-            config.norm_weight_offset),
+            config.legacy_tensor_layout.norm_weight_offset),
         std::move(combined_qkv),
         std::move(split_qk),
         std::move(split_value),
@@ -182,12 +185,12 @@ MlxQwen35LinearAttentionBlock::load(
             model,
             resolved.ffn_norm,
             config.rms_norm_eps,
-            config.norm_weight_offset),
+            config.legacy_tensor_layout.norm_weight_offset),
         MlxQwen35DenseSwiGlu::load(model, resolved, gguf_access));
 }
 
 MlxQwen35LinearAttentionBlock::MlxQwen35LinearAttentionBlock(
-    Qwen35Config config,
+    Config config,
     bool gguf_layout,
     MlxRmsNorm attention_norm,
     std::optional<MlxLinear> combined_qkv,
@@ -237,13 +240,14 @@ MlxQwen35LinearAttentionBlock::MlxQwen35LinearAttentionBlock(
       output_(std::move(output)),
       ffn_norm_(std::move(ffn_norm)),
       ffn_(std::move(ffn)) {
+    cache_.view().transposed = false;
     validate_components();
 
     // ``a`` is a model constant.  Keeping the log-to-decay conversion in
     // forward() rebuilt 48 Exp/Negative primitives for every decode token.
     // Materialize the converted value once and reuse it across the lifetime
     // of the block instead.
-    if (config_.linear_a_is_log) {
+    if (config_.legacy_tensor_layout.linear_attention_a_is_log) {
         a_ = mlx::core::contiguous(
             -mlx::core::exp(a_));
         a_.eval();
@@ -337,11 +341,11 @@ validate_components() const {
             "linear value head dimension");
     const int key_size =
         checked_int(
-            config_.linear_key_size(),
+            config_.linear_k_size(),
             "linear key size");
     const int value_size =
         checked_int(
-            config_.linear_value_size(),
+            config_.linear_v_size(),
             "linear value size");
     const int channels =
         checked_int(
@@ -443,66 +447,83 @@ void MlxQwen35LinearAttentionBlock::reset_cache(int batch) {
         checked_int(
             config_.linear_value_head_dim,
             "linear value head dimension");
-    if (!zero_convolution_state_ ||
-        !zero_recurrent_state_ ||
+    if (!zero_state_.defined() ||
         zero_cache_batch_ != batch) {
-        zero_convolution_state_ = mlx::core::zeros(
-            Shape{batch, kernel - 1, channels},
-            mlx::core::float32);
-        zero_recurrent_state_ = mlx::core::zeros(
-            Shape{batch, value_heads, dimension, dimension},
-            mlx::core::float32);
+        const auto layout = tyloi::state::recurrent_layout(
+            batch, channels, kernel, value_heads, dimension, dimension, false);
+        MlxResidentBudgetScope::reserve(layout.bytes);
+        tyloi::state::Recurrent::State zero{{}, {}, false};
+        const auto options = tyloi::TensorOptions().device(tyloi::DeviceType::metal).dtype(tyloi::kFloat32);
+        zero.convolution = tyloi::ops::zeros(layout.convolution, options);
+        zero.recurrent = tyloi::ops::zeros(layout.recurrent, options);
+        zero_state_ = std::move(zero);
         zero_cache_batch_ = batch;
     }
-    convolution_state_ = *zero_convolution_state_;
-    recurrent_state_ = *zero_recurrent_state_;
+    tyloi::state::Recurrent::State state{
+        tyloi::metal::tensor(tyloi::metal::as_array(zero_state_.convolution)),
+        tyloi::metal::tensor(tyloi::metal::as_array(zero_state_.recurrent)),
+        zero_state_.transposed};
+    cache_.view() = std::move(state);
     cache_position_ = 0;
     cache_batch_ = batch;
-    speculative_rollback_.reset();
+    commit_speculative();
     report_cache_resources();
+}
+
+std::optional<array> MlxQwen35LinearAttentionBlock::convolution_state() const {
+    if (!cache_.view().convolution.defined()) return std::nullopt;
+    return tyloi::metal::as_array(cache_.view().convolution);
+}
+
+std::optional<array> MlxQwen35LinearAttentionBlock::recurrent_state() const {
+    if (!cache_.view().recurrent.defined()) return std::nullopt;
+    return tyloi::metal::as_array(cache_.view().recurrent);
 }
 
 void MlxQwen35LinearAttentionBlock::report_cache_resources() noexcept {
     std::size_t bytes = 0;
     const auto count = [&bytes](const auto& live, const auto& zero) {
-        if (live) bytes += live->nbytes();
-        if (zero && (!live || live->id() != zero->id())) bytes += zero->nbytes();
+        if (live.defined()) bytes += tyloi::metal::as_array(live).nbytes();
+        if (zero.defined() && (!live.defined() || tyloi::metal::as_array(live).id() != tyloi::metal::as_array(zero).id()))
+            bytes += tyloi::metal::as_array(zero).nbytes();
     };
-    count(convolution_state_, zero_convolution_state_);
-    count(recurrent_state_, zero_recurrent_state_);
+    count(cache_.view().convolution, zero_state_.convolution);
+    count(cache_.view().recurrent, zero_state_.recurrent);
     resources_.set({bytes, bytes ? static_cast<std::size_t>(cache_batch_) : 0});
 }
 
 void MlxQwen35LinearAttentionBlock::materialize_cache() {
-    if (convolution_state_ && recurrent_state_) {
+    if (cache_.view().defined()) {
         mlx::core::eval(
-            *convolution_state_,
-            *recurrent_state_);
+            tyloi::metal::as_array(cache_.view().convolution),
+            tyloi::metal::as_array(cache_.view().recurrent));
     }
 }
 
 void MlxQwen35LinearAttentionBlock::clear_cache() noexcept {
-    convolution_state_.reset();
-    recurrent_state_.reset();
-    zero_convolution_state_.reset();
-    zero_recurrent_state_.reset();
+    cache_.view() = {{}, {}, false};
+    cache_.commit();
+    zero_state_ = {{}, {}, false};
     zero_cache_batch_ = 0;
     cache_position_ = 0;
     cache_batch_ = 0;
-    speculative_rollback_.reset();
+    projected_ = {};
     report_cache_resources();
 }
 
 MlxQwen35LinearAttentionCacheSnapshot
 MlxQwen35LinearAttentionBlock::snapshot_cache(bool detached) const {
-    if (!convolution_state_ || !recurrent_state_ ||
+    if (!cache_.view().defined() ||
         cache_position_ <= 0 || cache_batch_ <= 0) {
         throw std::runtime_error(
             "Qwen3.5 linear-attention cache is unavailable");
     }
-    auto convolution = detached ? detached_copy(*convolution_state_) : *convolution_state_;
-    auto recurrent = detached ? detached_copy(*recurrent_state_) : *recurrent_state_;
-    if (detached) detail::eval_with_timing({convolution, recurrent});
+    const auto snapshot = detached
+        ? (cache_.pending() ? tyloi::state::Recurrent::clone(cache_.view()) : cache_.snapshot())
+        : cache_.view();
+    auto convolution = tyloi::metal::as_array(snapshot.convolution);
+    auto recurrent = tyloi::metal::as_array(snapshot.recurrent);
+    if (detached) tyloi::metal::eval_with_timing({convolution, recurrent});
     return {
         std::move(convolution),
         std::move(recurrent),
@@ -528,14 +549,18 @@ void MlxQwen35LinearAttentionBlock::restore_cache(
         throw std::runtime_error(
             "Qwen3.5 linear-attention cache snapshot topology mismatch");
     }
-    auto convolution = detached ? detached_copy(snapshot.convolution_state) : snapshot.convolution_state;
-    auto recurrent = detached ? detached_copy(snapshot.recurrent_state) : snapshot.recurrent_state;
+    auto convolution = detached ? mlx::core::array(tyloi::metal::as_array(
+        tyloi::ops::clone(tyloi::metal::tensor(snapshot.convolution_state)))) : snapshot.convolution_state;
+    auto recurrent = detached ? mlx::core::array(tyloi::metal::as_array(
+        tyloi::ops::clone(tyloi::metal::tensor(snapshot.recurrent_state)))) : snapshot.recurrent_state;
     if (detached) mlx::core::eval(convolution, recurrent);
-    convolution_state_ = std::move(convolution);
-    recurrent_state_ = std::move(recurrent);
+    tyloi::state::Recurrent::State state{
+        tyloi::metal::tensor(std::move(convolution)),
+        tyloi::metal::tensor(std::move(recurrent)), false};
+    cache_.view() = std::move(state);
     cache_position_ = snapshot.position;
     cache_batch_ = snapshot.batch;
-    speculative_rollback_.reset();
+    commit_speculative();
     report_cache_resources();
 }
 
@@ -550,7 +575,7 @@ array MlxQwen35LinearAttentionBlock::forward(
             "Qwen3.5 linear-attention input must have a non-empty "
             "[batch,tokens,hidden] shape");
     }
-    if (use_cache && !convolution_state_) {
+    if (use_cache && !cache_.view().convolution.defined()) {
         reset_cache(input.shape(0));
     }
     return forward(
@@ -564,9 +589,9 @@ array MlxQwen35LinearAttentionBlock::forward(
     int position_offset,
     bool use_cache) {
     auto residual = input + forward_attention(input, position_offset, use_cache);
-    detail::profile_eval("qwen35.linear_attention.output", residual);
+    tyloi::metal::profile_eval("qwen35.linear_attention.output", residual);
     residual = residual + forward_feed_forward(residual);
-    detail::profile_eval("qwen35.ffn", residual);
+    tyloi::metal::profile_eval("qwen35.ffn", residual);
     return residual;
 }
 
@@ -592,7 +617,7 @@ array MlxQwen35LinearAttentionBlock::forward_attention(
     }
 
     if (use_cache) {
-        if (!convolution_state_ || !recurrent_state_) {
+        if (!cache_.view().defined()) {
             if (position_offset != 0) {
                 throw std::runtime_error(
                     "Qwen3.5 linear-attention cache must start "
@@ -612,9 +637,9 @@ array MlxQwen35LinearAttentionBlock::forward_attention(
     }
 
     const int key_size =
-        static_cast<int>(config_.linear_key_size());
+        static_cast<int>(config_.linear_k_size());
     const int value_size =
-        static_cast<int>(config_.linear_value_size());
+        static_cast<int>(config_.linear_v_size());
     const int channels =
         static_cast<int>(config_.linear_qkv_size());
     const int key_heads =
@@ -675,35 +700,35 @@ array MlxQwen35LinearAttentionBlock::forward_attention(
     }
     if (use_cache && batch == 1 && tokens <= 8 && dimension == 128 &&
         config_.linear_key_head_dim == 128 && kernel == 4 && !convolution_bias_ &&
-        (!speculative_rollback_ || tokens > 1)) {
+        (!cache_.pending() || tokens > 1)) {
         const auto* quantized_output = output_.gguf_weight_ref();
         const bool bf16_projection = tokens == 1 && activation_dtype == mlx::core::float16 && quantized_output &&
             !quantized_output->has_hadamard() && quantized_output->native_weight_ref();
         auto decoded = gated_delta_decode_step(qk, value_input, z, alpha, beta_logits,
-            *convolution_state_, *recurrent_state_, convolution_weight_, dt_bias_, a_,
+            tyloi::metal::as_array(cache_.view().convolution), tyloi::metal::as_array(cache_.view().recurrent), convolution_weight_, dt_bias_, a_,
             linear_norm_.weight(), key_heads, value_heads, dimension,
             static_cast<float>(config_.rms_norm_eps), linear_norm_.eps(), true,
             gguf_layout_, bf16_projection ? mlx::core::bfloat16 : activation_dtype, false, bf16_projection);
-        if (speculative_rollback_ && speculative_rollback_->position == position_offset &&
-            speculative_rollback_->total_tokens == tokens) {
-            speculative_rollback_->qk = qk;
-            speculative_rollback_->value = value_input;
-            speculative_rollback_->gate = std::move(decoded.gate);
-            speculative_rollback_->beta = std::move(decoded.beta);
+        if (cache_.pending() && cache_.checkpoint().start == position_offset &&
+            cache_.checkpoint().tokens == tokens) {
+            projected_.qk = tyloi::metal::tensor(qk);
+            projected_.value = tyloi::metal::tensor(value_input);
+            projected_.gate = decoded.gate ? tyloi::metal::tensor(std::move(*decoded.gate)) : tyloi::Tensor{};
+            projected_.beta = decoded.beta ? tyloi::metal::tensor(std::move(*decoded.beta)) : tyloi::Tensor{};
         }
-        convolution_state_ = std::move(decoded.convolution_state);
-        recurrent_state_ = std::move(decoded.recurrent_state);
+        cache_.view().convolution = tyloi::metal::tensor(std::move(decoded.convolution_state));
+        cache_.view().recurrent = tyloi::metal::tensor(std::move(decoded.recurrent_state));
         cache_position_ += tokens;
         report_cache_resources();
-        detail::profile_eval("qwen35.linear_attention.fused_decode", decoded.output);
+        tyloi::metal::profile_eval("qwen35.linear_attention.fused_decode", decoded.output);
         auto projected = output_(decoded.output);
         if (projected.dtype() != activation_dtype)
             projected = mlx::core::astype(projected, activation_dtype);
         return projected;
     }
     const auto beta = mlx::core::sigmoid(beta_logits);
-    if (detail::component_profile_active()) {
-        detail::profile_eval(
+    if (tyloi::profiling::active()) {
+        tyloi::metal::profile_eval(
             "qwen35.linear_attention.projections",
             {qk, value_input, z, alpha, beta});
     }
@@ -730,13 +755,12 @@ array MlxQwen35LinearAttentionBlock::forward_attention(
     // one chunk.  Keep the already-computed recurrent inputs so rejection
     // can restore the pre-forward state and replay only the retained prefix,
     // without running the transformer block (or the whole backbone) again.
-    if (use_cache && speculative_rollback_ &&
-        speculative_rollback_->position == position_offset &&
-        speculative_rollback_->total_tokens == tokens) {
-        speculative_rollback_->qk = qk;
-        speculative_rollback_->value = value_input;
-        speculative_rollback_->gate = recurrent_gate;
-        speculative_rollback_->beta = recurrent_beta;
+    if (use_cache && cache_.pending() &&
+        cache_.checkpoint().start == position_offset && cache_.checkpoint().tokens == tokens) {
+        projected_.qk = tyloi::metal::tensor(qk);
+        projected_.value = tyloi::metal::tensor(value_input);
+        projected_.gate = tyloi::metal::tensor(recurrent_gate);
+        projected_.beta = tyloi::metal::tensor(recurrent_beta);
     }
 
     const auto zero_convolution_state =
@@ -744,7 +768,7 @@ array MlxQwen35LinearAttentionBlock::forward_attention(
             Shape{batch, kernel - 1, channels},
             mlx::core::float32);
     const auto& convolution_state = use_cache
-        ? *convolution_state_
+        ? tyloi::metal::as_array(cache_.view().convolution)
         : zero_convolution_state;
     auto convolved = linear_conv_qkv(
         convolution_state,
@@ -757,8 +781,8 @@ array MlxQwen35LinearAttentionBlock::forward_attention(
         dimension,
         convolution_bias_,
         static_cast<float>(config_.rms_norm_eps));
-    if (detail::component_profile_active()) {
-        detail::profile_eval(
+    if (tyloi::profiling::active()) {
+        tyloi::metal::profile_eval(
             "qwen35.linear_attention.conv",
             {convolved.query, convolved.key, convolved.value,
              convolved.state});
@@ -769,18 +793,18 @@ array MlxQwen35LinearAttentionBlock::forward_attention(
         convolved.value,
         recurrent_gate,
         recurrent_beta,
-        use_cache ? recurrent_state_ : std::nullopt,
+        use_cache ? recurrent_state() : std::nullopt,
         false,
         gguf_layout_);
-    if (detail::component_profile_active()) {
-        detail::profile_eval(
+    if (tyloi::profiling::active()) {
+        tyloi::metal::profile_eval(
             "qwen35.linear_attention.recurrent",
             {recurrent.output, recurrent.state});
     }
 
     if (use_cache) {
-        convolution_state_ = convolved.state;
-        recurrent_state_ = recurrent.state;
+        cache_.view().convolution = tyloi::metal::tensor(convolved.state);
+        cache_.view().recurrent = tyloi::metal::tensor(recurrent.state);
         cache_position_ += tokens;
         report_cache_resources();
     }
@@ -827,7 +851,7 @@ array MlxQwen35LinearAttentionBlock::forward_speculative_impl(
     }
     const int batch = input.shape(0);
     const int tokens = input.shape(1);
-    if (!convolution_state_ || !recurrent_state_) {
+    if (!cache_.view().defined()) {
         if (position_offset != 0) {
             throw std::runtime_error(
                 "Qwen3.5 speculative cache must start at position zero");
@@ -838,54 +862,59 @@ array MlxQwen35LinearAttentionBlock::forward_speculative_impl(
         throw std::runtime_error(
             "Qwen3.5 speculative cache append must be contiguous");
     }
-    if (!convolution_state_ || !recurrent_state_) {
+    if (!cache_.view().defined()) {
         throw std::runtime_error(
             "Qwen3.5 speculative recurrent checkpoint is unavailable");
     }
-    speculative_rollback_.reset();
-    speculative_rollback_.emplace(
-        MlxQwen35LinearAttentionRollback{
-            *convolution_state_,
-            *recurrent_state_,
-            std::nullopt,
-            std::nullopt,
-            std::nullopt,
-            std::nullopt,
-            cache_position_,
-            cache_batch_,
-            confirmed_tokens,
-            tokens,
-        });
+    commit_speculative();
+    tyloi::state::Recurrent::State checkpoint{
+        tyloi::metal::tensor(tyloi::metal::as_array(cache_.view().convolution)),
+        tyloi::metal::tensor(tyloi::metal::as_array(cache_.view().recurrent)), false};
+    cache_.begin(position_offset, confirmed_tokens, tokens, std::move(checkpoint));
+    projected_.batch = batch;
+    projected_.tokens = tokens;
+    projected_.split = true;
     try {
         return attention_only ? forward_attention(input, position_offset, true)
                               : forward(input, position_offset, true);
     } catch (...) {
-        convolution_state_ = speculative_rollback_->convolution_state;
-        recurrent_state_ = speculative_rollback_->recurrent_state;
-        cache_position_ = speculative_rollback_->position;
-        cache_batch_ = speculative_rollback_->batch;
-        speculative_rollback_.reset();
+        const auto saved = cache_.checkpoint();
+        cache_.view() = saved.state;
+        cache_position_ = static_cast<int>(saved.start);
+        cache_batch_ = static_cast<int>(projected_.batch);
+        commit_speculative();
         report_cache_resources();
         throw;
     }
 }
 
 void MlxQwen35LinearAttentionBlock::commit_speculative() noexcept {
-    speculative_rollback_.reset();
+    cache_.commit();
+    projected_ = {};
 }
 
 void MlxQwen35LinearAttentionBlock::rollback_speculative(
     int accepted_tokens) {
-    if (!speculative_rollback_) {
+    if (!cache_.pending()) {
         throw std::runtime_error(
             "Qwen3.5 speculative recurrent checkpoint is unavailable");
     }
+    const auto saved = cache_.checkpoint();
+    const auto optional_array = [](const tyloi::Tensor& value) -> std::optional<array> {
+        return value.defined() ? std::optional<array>(tyloi::metal::as_array(value)) : std::nullopt;
+    };
+    MlxGatedDeltaSpeculativeState replay{
+        tyloi::metal::as_array(saved.state.convolution), tyloi::metal::as_array(saved.state.recurrent),
+        optional_array(projected_.qk), optional_array(projected_.value),
+        optional_array(projected_.gate), optional_array(projected_.beta),
+        static_cast<int>(saved.start), static_cast<int>(projected_.batch),
+        static_cast<int>(saved.confirmed), static_cast<int>(saved.tokens)};
     const int key_heads = static_cast<int>(config_.linear_key_heads());
     const int value_heads = static_cast<int>(config_.linear_value_heads());
     const int dimension =
         static_cast<int>(config_.linear_value_head_dim);
     auto restored = replay_gated_delta_speculative_prefix(
-        *speculative_rollback_,
+        replay,
         accepted_tokens,
         convolution_weight_,
         key_heads,
@@ -896,11 +925,13 @@ void MlxQwen35LinearAttentionBlock::rollback_speculative(
         static_cast<float>(config_.rms_norm_eps),
         false,
         gguf_layout_);
-    convolution_state_ = std::move(restored.convolution_state);
-    recurrent_state_ = std::move(restored.recurrent_state);
+    tyloi::state::Recurrent::State state{
+        tyloi::metal::tensor(std::move(restored.convolution_state)),
+        tyloi::metal::tensor(std::move(restored.recurrent_state)), false};
+    cache_.view() = std::move(state);
     cache_position_ = restored.position;
-    cache_batch_ = speculative_rollback_->batch;
-    speculative_rollback_.reset();
+    cache_batch_ = static_cast<int>(projected_.batch);
+    commit_speculative();
     report_cache_resources();
 }
 
@@ -917,7 +948,7 @@ array MlxQwen35LinearAttentionBlock::forward(
             "[batch,tokens,hidden] shape");
     }
     validate_position_shape(positions, input.shape(1));
-    if (use_cache && !convolution_state_) {
+    if (use_cache && !cache_.view().convolution.defined()) {
         reset_cache(input.shape(0));
     }
     return forward(
@@ -944,4 +975,4 @@ array MlxQwen35LinearAttentionBlock::forward(
     return forward(input, position_offset, use_cache);
 }
 
-} // namespace mfq::metal
+} // namespace tyloi::metal

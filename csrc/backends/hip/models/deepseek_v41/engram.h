@@ -4,10 +4,10 @@
 
 #include "mfe_expert_store.h"
 #include "models/deepseek_v41/config.h"
-#include "csrc/models/deepseek_v41/engram.h"
+#include "engine/models/deepseek_v41/hash.h"
 #include "models/deepseek_v41/causal_lm.h"
 #include "quant_linear.h"
-#include "studio/kernels/hip/deepseek_v41.h"
+#include "backends/hip/kernels/deepseek_v41.h"
 
 #include <algorithm>
 #include <array>

@@ -36,7 +36,7 @@ struct ProbeState {
     std::atomic<int> active{0}, peak{0}, calls{0};
 };
 
-class PrepareProbe final : public UnaryPrimitive, public mfq::metal::MlxPreparableKernel {
+class PrepareProbe final : public UnaryPrimitive, public tyloi::metal::MlxPreparableKernel {
 public:
     PrepareProbe(std::shared_ptr<ProbeState> state, int key, bool fail)
         : UnaryPrimitive(default_stream(Device::gpu)), state_(std::move(state)), key_(key), fail_(fail) {}
@@ -63,7 +63,7 @@ void test_parallel_jobs() {
     constexpr int jobs = 32;
     auto state = std::make_shared<ProbeState>();
     {
-        mfq::metal::MlxKernelPreparation preparation(128, 128);
+        tyloi::metal::MlxKernelPreparation preparation(128, 128);
         for (int key = 0; key < jobs; ++key) {
             for (int duplicate = 0; duplicate < 2; ++duplicate)
                 preparation.add(array({1}, float32, std::make_shared<PrepareProbe>(state, key, false), {}));
@@ -76,14 +76,14 @@ void test_parallel_jobs() {
         require(state->peak.load() > 1 && state->peak.load() <= std::min<unsigned>(jobs,
             std::thread::hardware_concurrency()), "preparation exceeded available CPU concurrency");
     {
-        mfq::metal::MlxKernelPreparation preparation(128, 128);
+        tyloi::metal::MlxKernelPreparation preparation(128, 128);
         for (int key = 0; key < 8; ++key)
             preparation.add(array({1}, float32, std::make_shared<PrepareProbe>(state, 99 + key, key == 0), {}));
         bool failed = false;
         try { preparation.finish(); }
         catch (const std::runtime_error& e) { failed = std::string(e.what()) == "expected preparation failure"; }
         require(failed && state->active.load() == 0, "preparation did not propagate its worker error");
-        require(mfq::metal::MlxKernelPreparation::current() == nullptr, "failed preparation remained active");
+        require(tyloi::metal::MlxKernelPreparation::current() == nullptr, "failed preparation remained active");
     }
     std::cout << "parallel_prepare_peak=" << state->peak.load() << std::endl;
 }
@@ -92,7 +92,7 @@ void test_shared_compilation() {
     std::atomic<int> builds{0};
     std::vector<std::future<MTL::ComputePipelineState*>> jobs;
     for (int i = 0; i < 8; ++i) jobs.push_back(std::async(std::launch::async, [&] {
-        auto& device = mfq::metal::kernel_device(Device::gpu);
+        auto& device = tyloi::metal::kernel_device(Device::gpu);
         auto* library = device.get_library("mfq_compile_cache_test_v1", [&] {
             ++builds;
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -105,7 +105,7 @@ void test_shared_compilation() {
     for (std::size_t i = 1; i < jobs.size(); ++i)
         require(jobs[i].get() == expected, "concurrent preparation returned different pipelines");
     require(builds.load() == 1, "concurrent preparation compiled a library more than once");
-    auto& device = mfq::metal::kernel_device(Device::gpu);
+    auto& device = tyloi::metal::kernel_device(Device::gpu);
     bool failed = false;
     try {
         device.get_library("mfq_compile_cache_retry_v1", []() -> std::string {
@@ -119,7 +119,7 @@ void test_shared_compilation() {
     require(device.get_kernel("mfq_cache_retry", retry) != nullptr, "compilation failure could not be retried");
 }
 
-mfq::metal::MlxNintWeight weight(int output_size = 2) {
+tyloi::metal::MlxNintWeight weight(int output_size = 2) {
     std::vector<std::uint8_t> blob;
     append<std::uint8_t>(blob, 4);
     append<std::uint8_t>(blob, 1);
@@ -136,21 +136,21 @@ mfq::metal::MlxNintWeight weight(int output_size = 2) {
     blob.insert(blob.end(), (output_size + 7) / 8, 0xff);
     blob.insert(blob.end(), (output_size + 7) / 8, 0);
     blob.insert(blob.end(), output_size * 32, 0x11);
-    return mfq::metal::MlxNintWeight::from_blob(blob);
+    return tyloi::metal::MlxNintWeight::from_blob(blob);
 }
 
 void test_model_projection_paths() {
-    mfq::metal::MlxLinear first(weight(128)), second(weight(128));
+    tyloi::metal::MlxLinear first(weight(128)), second(weight(128));
     std::size_t all = 0;
     {
-        mfq::metal::MlxKernelPreparation preparation(128, 128);
-        mfq::metal::MlxProjectionBatch projections({&first, &second});
+        tyloi::metal::MlxKernelPreparation preparation(128, 128);
+        tyloi::metal::MlxProjectionBatch projections({&first, &second});
         all = preparation.size();
     }
     {
-        mfq::metal::MlxKernelPreparation preparation(128, 128);
+        tyloi::metal::MlxKernelPreparation preparation(128, 128);
         preparation.use_model_paths();
-        mfq::metal::MlxProjectionBatch projections({&first, &second});
+        tyloi::metal::MlxProjectionBatch projections({&first, &second});
         require(preparation.size() == 0, "model projections prepared unused constructor variants");
         const auto outputs = projections(zeros({1, 64}, float16));
         for (const auto& output : outputs) preparation.add(output);
@@ -176,7 +176,7 @@ int main() {
         test_model_projection_paths();
         const auto packed = weight();
         const auto expanded = weight(129);
-        mfq::metal::MlxKernelPreparation preparation(2048, 2048);
+        tyloi::metal::MlxKernelPreparation preparation(2048, 2048);
         const auto memory = get_active_memory();
         mfq_kernel_prepare_phase(1);
         std::vector<array> descriptions;
@@ -193,15 +193,15 @@ int main() {
             }
         }
         const auto logits = zeros({1, 13}, float32);
-        auto counts = mfq::metal::sample_token_counts_add(zeros({13}, int32), zeros({8}, int32));
-        auto adjusted = mfq::metal::sample_apply_penalties(logits, counts, 0.1, 0.1, 1.05);
-        descriptions.push_back(mfq::metal::sample_greedy(adjusted));
+        auto counts = tyloi::metal::sample_token_counts_add(zeros({13}, int32), zeros({8}, int32));
+        auto adjusted = tyloi::metal::sample_apply_penalties(logits, counts, 0.1, 0.1, 1.05);
+        descriptions.push_back(tyloi::metal::sample_greedy(adjusted));
         preparation.add(descriptions.back());
         require(preparation.size() >= 3, "no compilation descriptions collected");
         require(preparation.unsupported().empty(), "native compilation interface missing");
         const auto description_memory = get_active_memory();
         preparation.finish();
-        require(mfq::metal::MlxKernelPreparation::current() == nullptr, "preparation still active after load");
+        require(tyloi::metal::MlxKernelPreparation::current() == nullptr, "preparation still active after load");
         std::cout << "metadata_memory=" << description_memory - memory
                   << " compilation_memory=" << get_active_memory() - description_memory << std::endl;
         require(get_active_memory() == description_memory, "pure compilation allocated tensor buffers");
@@ -217,7 +217,7 @@ int main() {
             }
         }
         {
-            mfq::metal::MlxResidentBudgetScope denied({}, [](std::size_t) { return false; });
+            tyloi::metal::MlxResidentBudgetScope denied({}, [](std::size_t) { return false; });
             for (const auto* projection : {&packed, &expanded}) {
                 const auto fallback = projection->matmul(ones({2048, 64}, float16));
                 require(all(equal(fallback, array(64.0f, float16))).item<bool>(),

@@ -1,0 +1,73 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { Optimizations } from '../../shared/inference/models/optimizations.ts';
+
+test('optimization updates verify release assets and preserve disabled packages on success and failure', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'tylo-optimization-'));
+  let busy = false;
+  const packages = new Optimizations({
+    roots: [], executable: process.execPath,
+    runtimeArguments: ['-e', 'console.log(JSON.stringify({backend:"cuda",abi:1,cuda_runtime_major:12}))', '--'],
+    runtimeEnvironment: { TYLOINFER_PLUGIN_DIR: root },
+  }, () => busy);
+  t.after(async () => {
+    await packages.close();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const library = 'tyloinfer-opt-qwen4' + (process.platform === 'win32' ? '.dll' : '.so');
+  const destination = join(root, 'cuda', 'qwen4', library);
+  const item = {
+    schema: 1, id: 'qwen4', version: '1', library, backend: 'cuda', abi: 1,
+    cuda_runtime_major: 12, platform: process.platform === 'win32' ? 'Windows' : 'Linux',
+    architecture: process.arch === 'arm64' ? 'aarch64' : 'x86_64',
+    files: [library, 'LICENSE'].map(name => ({
+      name, size: name.length, sha256: createHash('sha256').update(name).digest('hex'),
+      url: 'https://github.com/Tylogi/TyloInfer/releases/download/v1/' + name,
+    })),
+  };
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url.endsWith('optimization-packages.json')) return Response.json({ schema: 1, packages: [item] });
+    const file = item.files.find(entry => entry.url === url);
+    assert.ok(file);
+    return new Response(file.name);
+  });
+  async function install() {
+    const job = packages.install(item.id, item.version);
+    for (let attempt = 0; attempt < 200 && packages.status(job.id).status === 'running'; attempt++)
+      await delay(10);
+    return packages.status(job.id).status;
+  }
+
+  assert.equal((await packages.list(true)).data[0]?.available_version, '1');
+  busy = true;
+  assert.throws(() => packages.install('qwen4', '1'), /unload models/);
+  busy = false;
+  assert.equal(await install(), 'succeeded');
+  packages.configure(item.id, false);
+  item.version = '2';
+  await packages.list(true);
+  assert.equal(await install(), 'succeeded');
+  assert.equal((await packages.list(false)).data[0]?.enabled, false);
+  item.version = '3';
+  item.files[0]!.sha256 = '0'.repeat(64);
+  await packages.list(true);
+  assert.equal(await install(), 'failed');
+  assert.equal(await readFile(destination, 'utf8'), library);
+  const current = (await packages.list(false)).data[0];
+  assert.equal(current?.installed_version, '2');
+  assert.equal(current?.enabled, false);
+  const extra = join(root, 'cuda', 'qwen4', 'notes.txt');
+  await writeFile(extra, 'user file');
+  item.files[0]!.sha256 = createHash('sha256').update(library).digest('hex');
+  await packages.list(true);
+  assert.equal(await install(), 'failed');
+  assert.equal(await readFile(extra, 'utf8'), 'user file');
+  item.files[0]!.url = 'https://example.org/untrusted';
+  assert.equal((await packages.list(true)).catalog_error, 'Catalog unavailable');
+});

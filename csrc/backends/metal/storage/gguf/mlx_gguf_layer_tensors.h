@@ -8,7 +8,7 @@
 
 #include <string>
 
-namespace mfq::metal {
+namespace tyloi::metal {
 
 class MlxGgufLayerTensors {
 public:
@@ -45,4 +45,4 @@ private:
     std::string prefix_;
 };
 
-}  // namespace mfq::metal
+}  // namespace tyloi::metal

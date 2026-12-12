@@ -1,3 +1,4 @@
+#include "engine/backends/metal/ops/attention/attention.h"
 #include "mlx_axial_patch_vision.h"
 
 #include "mlx_tensor.h"
@@ -11,7 +12,7 @@
 #include <utility>
 #include <vector>
 
-namespace mfq::metal {
+namespace tyloi::metal {
 namespace {
 
 using mlx::core::Shape;
@@ -380,4 +381,4 @@ MlxAxialPatchVisionTower::config() const noexcept {
     return impl_->config;
 }
 
-} // namespace mfq::metal
+} // namespace tyloi::metal

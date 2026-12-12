@@ -10,7 +10,7 @@
 #include "mfq_hip_context.h"
 #include "mfq_hip_norm_ops.h"
 #include "mfq_hip_selective_state_scan_ops.h"
-#include "mfq_tensor_backend.h"
+#include "backend.h"
 
 #include <algorithm>
 #include <cmath>

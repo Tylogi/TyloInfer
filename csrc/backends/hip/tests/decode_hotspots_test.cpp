@@ -1,4 +1,4 @@
-#include "mfq_tensor_backend.h"
+#include "backend.h"
 #include "mfq_hip_attention_ops.h"
 #include "mfq_hip_sampling_ops.h"
 #include "mfq_hip_norm_ops.h"

@@ -1,7 +1,8 @@
+#include "engine/weights/cache/metal_mfe.h"
 #include "mlx_deepseek_v4_causal_lm.h"
 
 #include "mfe_expert_store.h"
-#include "mlx_eval_timing.h"
+#include "engine/backends/metal/native/profile.h"
 #include "mlx_mtp.h"
 #include "mlx_transformer.h"
 
@@ -23,7 +24,7 @@
 #include <utility>
 #include <vector>
 
-namespace mfq::metal {
+namespace tyloi::metal {
 namespace {
 
 using mlx::core::Dtype;
@@ -639,7 +640,7 @@ array MlxDeepseekV4Layer::forward(
         components_.attention_norm,
         attention_norm_);
     auto branch = attention_hc.reduced;
-    detail::profile_eval(
+    tyloi::metal::profile_eval(
         "layer.attention_hc_pre_norm",
         branch);
     branch = components_.attention(
@@ -657,13 +658,13 @@ array MlxDeepseekV4Layer::forward(
               residual,
               attention_hc.post,
               attention_hc.combination);
-    detail::profile_eval(
+    tyloi::metal::profile_eval(
         "layer.attention_hc_post",
         result);
     if (routed_prefetch != nullptr) {
         // Attention has no dependency on the expert banks. Materialize it
         // while the SSD workers fill the alternating routed buffer.
-        detail::eval_with_timing(result);
+        tyloi::metal::eval_with_timing(result);
     }
 
     residual = result;
@@ -675,7 +676,7 @@ array MlxDeepseekV4Layer::forward(
         components_.ffn_norm,
         ffn_norm_);
     branch = ffn_hc.reduced;
-    detail::profile_eval(
+    tyloi::metal::profile_eval(
         "layer.ffn_hc_pre_norm",
         branch);
     auto moe_branches = components_.moe.forward_branches(
@@ -694,7 +695,7 @@ array MlxDeepseekV4Layer::forward(
               residual,
               ffn_hc.post,
               ffn_hc.combination);
-    detail::profile_eval(
+    tyloi::metal::profile_eval(
         "layer.ffn_hc_post",
         output);
     return output;
@@ -791,7 +792,7 @@ MlxDeepseekV4CausalLm::load(
         } else try {
             constexpr std::size_t prefill_buffers_minimum =
                 std::size_t{7} << 30;
-            ssd_expert_cache = mfq::with_mfq_compat([&] { return std::make_shared<MlxMoeSsdExpertCache>(
+            ssd_expert_cache = tyloi::with_mfq_compat([&] { return std::make_shared<MlxMoeSsdExpertCache>(
                 model,
                 std::move(expert_prefixes),
                 static_cast<std::size_t>(config.hidden),
@@ -802,7 +803,7 @@ MlxDeepseekV4CausalLm::load(
                 *expert_cache_bytes >= prefill_buffers_minimum); });
         } catch (const MlxMfeMxfp4Unsupported&) {
             expert_offload =
-                mfq::with_mfq_compat([&] { return std::make_shared<MlxMfeOffloadCache>(
+                tyloi::with_mfq_compat([&] { return std::make_shared<MlxMfeOffloadCache>(
                     model,
                     *expert_cache_bytes,
                     checked_int(
@@ -1079,7 +1080,7 @@ void MlxDeepseekV4CausalLm::materialize_states(
     for (const auto& state : states) {
         append_state_arrays(state, arrays);
     }
-    detail::eval_with_timing(std::move(arrays));
+    tyloi::metal::eval_with_timing(std::move(arrays));
 }
 
 void MlxDeepseekV4CausalLm::materialize_layer_range(
@@ -1095,7 +1096,7 @@ void MlxDeepseekV4CausalLm::materialize_layer_range(
     for (std::size_t index = begin; index < end; ++index) {
         append_state_arrays(states_[index], outputs);
     }
-    detail::eval_with_timing(std::move(outputs));
+    tyloi::metal::eval_with_timing(std::move(outputs));
 }
 
 void MlxDeepseekV4CausalLm::capture_dspark_target(
@@ -1126,7 +1127,7 @@ array MlxDeepseekV4CausalLm::forward_resident_layers(
         eager_layer_materialization
         && targets == nullptr
         && visibility == nullptr
-        && !detail::component_profile_active();
+        && !tyloi::profiling::active();
     const int eval_group = grouped_prefill
         ? resident_prefill_eval_group_layers()
         : 1;
@@ -1170,7 +1171,7 @@ array MlxDeepseekV4CausalLm::forward_streaming_layers(
         ssd_expert_cache_
         && routed_rows >= 1
         && routed_rows <= 6
-        && (mfq::mfq_compat_enabled && mlx_ssd_route_transactions_enabled());
+        && (tyloi::mfq_compat_enabled && mlx_ssd_route_transactions_enabled());
 
     std::array<
         std::optional<MlxSsdPrefetchedExpertLayer>,
@@ -1212,7 +1213,7 @@ array MlxDeepseekV4CausalLm::forward_streaming_layers(
         return hidden;
     }
 
-    const bool force_transactions = (mfq::mfq_compat_enabled && mlx_ssd_force_route_transactions());
+    const bool force_transactions = (tyloi::mfq_compat_enabled && mlx_ssd_force_route_transactions());
     const auto group_layers = static_cast<std::size_t>(
         mlx_ssd_route_transaction_group_layers(
             static_cast<int>(layers_.size())));
@@ -1278,7 +1279,7 @@ array MlxDeepseekV4CausalLm::forward_streaming_layers(
                         trial,
                         targets != nullptr ? &trial_targets : nullptr);
                 }
-                detail::eval_with_timing(trial);
+                tyloi::metal::eval_with_timing(trial);
                 auto transaction =
                     ssd_expert_cache_->resolve_route_transaction();
                 if (transaction.all_hit) {
@@ -1352,7 +1353,7 @@ void MlxDeepseekV4CausalLm::begin_speculative_target(
     // checkpoint before verification can overwrite those physical rows, but
     // submit the independent layer copies together instead of imposing one
     // host synchronization per layer.
-    detail::eval_with_timing(std::move(checkpoints));
+    tyloi::metal::eval_with_timing(std::move(checkpoints));
 }
 
 void MlxDeepseekV4CausalLm::commit_speculative_target() noexcept {
@@ -1379,7 +1380,7 @@ void MlxDeepseekV4CausalLm::rollback_speculative_target(
     }
     // Keep the restored cache materialized before the next decode cycle while
     // avoiding one synchronization boundary per layer.
-    detail::eval_with_timing(std::move(restored));
+    tyloi::metal::eval_with_timing(std::move(restored));
     cache_position_ -= draft_tokens - accepted_tokens;
 }
 
@@ -1480,7 +1481,7 @@ array MlxDeepseekV4CausalLm::forward_chunk(
         target_hiddens.resize(
             config_.dspark_target_layer_ids.size());
     }
-    detail::profile_eval(
+    tyloi::metal::profile_eval(
         "model.embedding_broadcast",
         hidden_values);
     const bool bounded_prefill = tokens > 1;
@@ -1548,13 +1549,13 @@ array MlxDeepseekV4CausalLm::forward_chunk(
                   hidden,
               });
     auto headed = head(head_input);
-    detail::profile_eval(
+    tyloi::metal::profile_eval(
         "model.final_hc_norm",
         headed);
     auto logits = mlx::core::astype(
         output_(headed),
         mlx::core::float32);
-    detail::profile_eval(
+    tyloi::metal::profile_eval(
         "model.lm_head_cast",
         logits);
     if (!materialize_bounded_prefill) {
@@ -1583,15 +1584,15 @@ array MlxDeepseekV4CausalLm::forward_chunk(
                 append_pool(*state.indexer());
             }
         }
-        if (detail::component_profile_active()) {
-            detail::profile_eval(
+        if (tyloi::profiling::active()) {
+            tyloi::metal::profile_eval(
                 "model.finalize_cache",
                 std::move(outputs));
         } else {
-            detail::eval_with_timing(
+            tyloi::metal::eval_with_timing(
                 std::move(outputs));
         }
-        if (mfq::mfq_compat_enabled && ssd_expert_cache_ &&
+        if (tyloi::mfq_compat_enabled && ssd_expert_cache_ &&
             !ssd_expert_cache_->route_transaction_active()) {
             ssd_expert_cache_->release_deferred();
         }
@@ -1773,10 +1774,10 @@ std::size_t
 MlxDeepseekV4CausalLm::expert_cache_limit_bytes()
     const noexcept {
     if (tq_expert_cache_) return tq_expert_cache_->limit_bytes();
-    if (mfq::mfq_compat_enabled && expert_offload_) {
+    if (tyloi::mfq_compat_enabled && expert_offload_) {
         return expert_offload_->cache_limit_bytes();
     }
-    return (mfq::mfq_compat_enabled && ssd_expert_cache_)
+    return (tyloi::mfq_compat_enabled && ssd_expert_cache_)
         ? ssd_expert_cache_->cache_limit_bytes()
         : 0;
 }
@@ -1785,10 +1786,10 @@ std::size_t
 MlxDeepseekV4CausalLm::expert_resident_packed_bytes()
     const {
     if (tq_expert_cache_) return tq_expert_cache_->resident_bytes();
-    if (mfq::mfq_compat_enabled && expert_offload_) {
+    if (tyloi::mfq_compat_enabled && expert_offload_) {
         return expert_offload_->resident_packed_bytes();
     }
-    return (mfq::mfq_compat_enabled && ssd_expert_cache_)
+    return (tyloi::mfq_compat_enabled && ssd_expert_cache_)
         ? ssd_expert_cache_->stats().resident_bytes
         : 0;
 }
@@ -1796,10 +1797,10 @@ MlxDeepseekV4CausalLm::expert_resident_packed_bytes()
 std::size_t
 MlxDeepseekV4CausalLm::cached_expert_count() const {
     if (tq_expert_cache_) return tq_expert_cache_->stats().cached_experts;
-    if (mfq::mfq_compat_enabled && expert_offload_) {
+    if (tyloi::mfq_compat_enabled && expert_offload_) {
         return expert_offload_->cached_expert_count();
     }
-    return (mfq::mfq_compat_enabled && ssd_expert_cache_)
+    return (tyloi::mfq_compat_enabled && ssd_expert_cache_)
         ? ssd_expert_cache_->stats().resident_experts
         : 0;
 }
@@ -1826,24 +1827,24 @@ MlxDeepseekV4CausalLm::ssd_expert_cache_stats() const {
         result.pinned_cache_bytes = cache.pinned_bytes;
         return result;
     }
-    return (mfq::mfq_compat_enabled && ssd_expert_cache_)
+    return (tyloi::mfq_compat_enabled && ssd_expert_cache_)
         ? std::optional<MlxSsdExpertCacheStats>(
               ssd_expert_cache_->stats())
         : std::nullopt;
 }
 
 void MlxDeepseekV4CausalLm::prewarm_ssd_expert_arena() {
-    if (mfq::mfq_compat_enabled && ssd_expert_cache_) {
+    if (tyloi::mfq_compat_enabled && ssd_expert_cache_) {
         ssd_expert_cache_->prewarm_metal();
     }
 }
 
 void MlxDeepseekV4CausalLm::clear_expert_cache() {
     if (tq_expert_cache_) tq_expert_cache_->clear();
-    if (mfq::mfq_compat_enabled && expert_offload_) {
+    if (tyloi::mfq_compat_enabled && expert_offload_) {
         expert_offload_->clear();
     }
-    if (mfq::mfq_compat_enabled && ssd_expert_cache_) {
+    if (tyloi::mfq_compat_enabled && ssd_expert_cache_) {
         ssd_expert_cache_->clear();
     }
 }
@@ -1877,7 +1878,7 @@ void materialize_deepseek_v4_dspark_state(
     for (std::size_t stage = 0; stage < state.stages(); ++stage) {
         rings.push_back(state.ring(stage));
     }
-    if (!rings.empty()) detail::eval_with_timing(std::move(rings));
+    if (!rings.empty()) tyloi::metal::eval_with_timing(std::move(rings));
 }
 
 } // namespace
@@ -2271,17 +2272,17 @@ std::int32_t MlxDeepseekV4CausalLm::generate_impl(
     double llm_prefill_evaluation_ms = 0.0;
     double multimodal_prefill_evaluation_ms = 0.0;
     const bool profile_prefill =
-        detail::component_profile_requested();
-    detail::ComponentProfile prefill_component_profile;
+        tyloi::metal::component_profile_requested();
+    tyloi::profiling::Components prefill_component_profile;
     const auto prefill_component_started =
         std::chrono::steady_clock::now();
     auto logits = [&]() {
-        mfq::engine::PrefillActivity prefill_activity;
-        detail::ScopedComponentProfile component_scope(
+        tyloi::engine::PrefillActivity prefill_activity;
+        tyloi::profiling::ProfileScope component_scope(
             profile_prefill
                 ? &prefill_component_profile
                 : nullptr);
-        detail::ScopedMlxEvaluationTiming timing(
+        tyloi::profiling::EvaluationScope timing(
             prefill_callback
                 ? &llm_prefill_evaluation_ms
                 : nullptr);
@@ -2341,9 +2342,9 @@ std::int32_t MlxDeepseekV4CausalLm::generate_impl(
                     // MLX is lazy: materialize the vision tower and aligner
                     // before the language model consumes their output so the
                     // server reports both costs in the correct buckets.
-                    detail::ScopedMlxEvaluationTiming multimodal_timing(
+                    tyloi::profiling::EvaluationScope multimodal_timing(
                         &multimodal_prefill_evaluation_ms);
-                    detail::eval_with_timing(embeddings);
+                    tyloi::metal::eval_with_timing(embeddings);
                 }
                 auto visibility = deepseek_v4_image_visibility(
                     prompt,
@@ -2375,7 +2376,7 @@ std::int32_t MlxDeepseekV4CausalLm::generate_impl(
                     requested_stable_count < prompt.size()) {
                     auto prefix_logits = prefill_range(
                         0, requested_stable_count);
-                    detail::eval_with_timing(prefix_logits);
+                    tyloi::metal::eval_with_timing(prefix_logits);
                     materialize_states(states_);
                     return prefill_range(
                         requested_stable_count, prompt.size());
@@ -2415,7 +2416,7 @@ std::int32_t MlxDeepseekV4CausalLm::generate_impl(
             // DeepSeek evaluates layer/state chunks eagerly. Their wrapped
             // eval calls accumulate above; this final eval adds only the
             // remaining output-head graph.
-            detail::eval_with_timing(value);
+            tyloi::metal::eval_with_timing(value);
         }
         if (dspark_active) {
             // DSpark prompt K/V construction belongs to prefill. Submit the
@@ -2428,7 +2429,7 @@ std::int32_t MlxDeepseekV4CausalLm::generate_impl(
                  ++stage) {
                 rings.push_back(dspark_state->ring(stage));
             }
-            detail::eval_with_timing(std::move(rings));
+            tyloi::metal::eval_with_timing(std::move(rings));
         }
         return value;
     }();
@@ -2583,14 +2584,14 @@ std::int32_t MlxDeepseekV4CausalLm::generate_impl(
     while (generated < max_tokens) {
         const int decode_step = generated;
         const int profile_skip =
-            detail::component_profile_skip_steps();
+            tyloi::metal::component_profile_skip_steps();
         const bool profile_this_step =
-            detail::component_profile_requested()
+            tyloi::metal::component_profile_requested()
             && decode_step >= profile_skip
             && decode_step - profile_skip
-                < detail::component_profile_steps();
-        detail::ComponentProfile component_profile;
-        detail::ScopedComponentProfile profile_scope(
+                < tyloi::metal::component_profile_steps();
+        tyloi::profiling::Components component_profile;
+        tyloi::profiling::ProfileScope profile_scope(
             profile_this_step
                 ? &component_profile
                 : nullptr);
@@ -2639,7 +2640,7 @@ std::int32_t MlxDeepseekV4CausalLm::generate_impl(
             ? sampler.sample(logits, *counts)
             : sampler.sample(logits);
         if (profile_this_step) {
-            detail::profile_eval(
+            tyloi::metal::profile_eval(
                 "model.sampling",
                 sampled);
         } else {
@@ -2715,4 +2716,4 @@ std::int32_t MlxDeepseekV4CausalLm::generate_impl(
     return generated;
 }
 
-} // namespace mfq::metal
+} // namespace tyloi::metal

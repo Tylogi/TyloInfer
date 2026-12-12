@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/weights/cache/metal_mfe.h"
 #include "deepseek_v4_model.h"
 #include "mlx_deepseek_v4_moe.h"
 #include "mlx_mtp.h"
@@ -15,7 +16,7 @@
 
 #include <mlx/mlx.h>
 
-namespace mfq::metal {
+namespace tyloi::metal {
 
 // Committed-only DSpark context.  The released drafter never commits draft
 // K/V: every stage owns one physical sliding-window ring containing target
@@ -183,4 +184,4 @@ private:
     std::shared_ptr<Impl> impl_;
 };
 
-} // namespace mfq::metal
+} // namespace tyloi::metal

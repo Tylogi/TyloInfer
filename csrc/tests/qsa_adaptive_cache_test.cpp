@@ -1,7 +1,7 @@
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
-#include "tyloinfer/qsa_adaptive_cache.h"
+#include "engine/state/kv/qsa/adaptive_cache.h"
 #include <cassert>
 #include <condition_variable>
 #include <filesystem>

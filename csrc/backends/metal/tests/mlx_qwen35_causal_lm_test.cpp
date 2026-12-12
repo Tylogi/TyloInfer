@@ -1,6 +1,6 @@
 #include "mlx_qwen35_causal_lm.h"
 #include "grammar_fixture.h"
-#include "mlx_eval_timing.h"
+#include "engine/backends/metal/native/profile.h"
 
 #include <algorithm>
 #include <cmath>
@@ -22,18 +22,18 @@ namespace {
 
 using mlx::core::Shape;
 using mlx::core::array;
-using mfq::metal::MlxEmbedding;
-using mfq::metal::MlxLinear;
-using mfq::metal::MlxQwen35CausalLm;
-using mfq::metal::MlxQwen35DenseSwiGlu;
-using mfq::metal::MlxQwen35FullAttentionBlock;
-using mfq::metal::MlxQwen35Layer;
-using mfq::metal::MlxQwen35LinearAttentionBlock;
-using mfq::metal::MlxQwen35MtpModule;
-using mfq::metal::MlxRmsNorm;
-using mfq::metal::Qwen35Config;
-using mfq::metal::Qwen35Embedding;
-using mfq::metal::Qwen35Linear;
+using tyloi::metal::MlxEmbedding;
+using tyloi::metal::MlxLinear;
+using tyloi::metal::MlxQwen35CausalLm;
+using tyloi::metal::MlxQwen35DenseSwiGlu;
+using tyloi::metal::MlxQwen35FullAttentionBlock;
+using tyloi::metal::MlxQwen35Layer;
+using tyloi::metal::MlxQwen35LinearAttentionBlock;
+using tyloi::metal::MlxQwen35MtpModule;
+using tyloi::metal::MlxRmsNorm;
+using tyloi::metal::Qwen35Config;
+using tyloi::metal::Qwen35Embedding;
+using tyloi::metal::Qwen35Linear;
 
 void require(bool condition, const std::string& message) {
     if (!condition) {
@@ -42,7 +42,7 @@ void require(bool condition, const std::string& message) {
 }
 
 MfqTokenConstraintPtr alternating_constraint() {
-    return mfq::metal::test::grammar_constraint(8, "root ::= \"a\" \"b\" root");
+    return tyloi::metal::test::grammar_constraint(8, "root ::= \"a\" \"b\" root");
 }
 
 std::vector<float> patterned(
@@ -904,7 +904,7 @@ void test_prefill_decode_and_reset() {
 }
 
 void test_mtp_greedy_identity() {
-    mfq::metal::MlxSamplingParams sampling;
+    tyloi::metal::MlxSamplingParams sampling;
     sampling.temperature = 0.0;
     const std::vector<std::int64_t> prompt{1, 4, 2};
 
@@ -934,7 +934,7 @@ void test_mtp_greedy_identity() {
         expected_count == 8 && actual_count == 8 && actual == expected,
         "MTP greedy generation changed the target token sequence");
 
-    mfq::metal::MlxSamplingParams penalized = sampling;
+    tyloi::metal::MlxSamplingParams penalized = sampling;
     penalized.presence_penalty = 0.2;
     penalized.frequency_penalty = 0.1;
     penalized.repetition_penalty = 1.2;
@@ -983,7 +983,7 @@ void test_mtp_greedy_identity() {
             stopped == std::vector<std::int64_t>(expected.begin(), expected.begin() + 3),
         "MTP callback stop semantics changed");
 
-    mfq::metal::MlxSamplingParams stochastic;
+    tyloi::metal::MlxSamplingParams stochastic;
     stochastic.temperature = 0.8;
     stochastic.top_k = 4;
     stochastic.top_p = 0.9;
@@ -1018,7 +1018,7 @@ void test_mtp_greedy_identity() {
 }
 
 void test_chunked_prefill_generation() {
-    mfq::metal::MlxSamplingParams sampling;
+    tyloi::metal::MlxSamplingParams sampling;
     sampling.temperature = 0.0;
     const std::vector<std::int64_t> prompt{1, 4, 2, 5, 3};
 
@@ -1084,7 +1084,7 @@ void test_chunked_prefill_generation() {
 }
 
 void test_mtp_constrained_identity() {
-    mfq::metal::MlxSamplingParams sampling;
+    tyloi::metal::MlxSamplingParams sampling;
     sampling.temperature = 0.0;
     const std::vector<std::int64_t> prompt{1, 4, 2};
 
@@ -1129,13 +1129,13 @@ void test_mtp_prepared_mrope_generation() {
         0, 1, 2,
         0, 1, 2,
     };
-    mfq::metal::MlxPreparedPrompt prepared;
+    tyloi::metal::MlxPreparedPrompt prepared;
     prepared.token_ids = {1, 4, 2};
     prepared.embeddings = model.embed_tokens(ids);
     prepared.positions.emplace(
         position_values.begin(), mlx::core::Shape{3, 3}, mlx::core::int32);
 
-    mfq::metal::MlxSamplingParams sampling;
+    tyloi::metal::MlxSamplingParams sampling;
     sampling.temperature = 0.8;
     sampling.top_k = 4;
     sampling.top_p = 0.9;
@@ -1178,7 +1178,7 @@ void test_stateless_probability_forward() {
 }
 
 void test_text_session_snapshot_restore() {
-    mfq::metal::MlxSamplingParams sampling;
+    tyloi::metal::MlxSamplingParams sampling;
     sampling.temperature = 0.0;
 
     auto cached = make_model();
@@ -1257,7 +1257,7 @@ void test_text_session_snapshot_restore() {
 }
 
 void test_output_prefix_checkpoints() {
-    using namespace mfq::metal;
+    using namespace tyloi::metal;
     require(mlx_prefix_block_size(false, 2048, 128ULL << 30, true, true) == 256 &&
         mlx_prefix_block_size(true, 2048, 128ULL << 30, true, false) == 2048 &&
         mlx_prefix_block_size(true, 2048, 128ULL << 30, true, true) == 8192 &&
@@ -1275,11 +1275,10 @@ void test_output_prefix_checkpoints() {
         double checkpoint_eval_ms = 0.0, prefill_ms = 0.0;
         MlxPrefixCacheHooks hooks{4, prompt.size(), true, [&](std::size_t position) {
             require(position <= tokens.size(), "checkpoint contains an uncommitted token");
-            const auto* evaluation_ms = detail::active_mlx_evaluation_ms;
-            const double before = evaluation_ms ? *evaluation_ms : 0.0;
+            const double before = tyloi::profiling::evaluation_ms();
             snapshots.push_back(model.capture_text_session_state(
                 {tokens.begin(), tokens.begin() + position}));
-            if (evaluation_ms) checkpoint_eval_ms += *evaluation_ms - before;
+            checkpoint_eval_ms += tyloi::profiling::evaluation_ms() - before;
         }};
         const auto generated = model.generate(prompt, sampling, 8, [&](std::int64_t token) {
             tokens.push_back(token);
@@ -1369,7 +1368,7 @@ void test_tied_embedding_forward_cache_and_generate() {
             decode_model.cache_position() == 3,
         "tied embedding cache position mismatch");
 
-    mfq::metal::MlxSamplingParams sampling;
+    tyloi::metal::MlxSamplingParams sampling;
     sampling.temperature = 0.0;
     std::vector<std::int64_t> generated;
     auto generate_model = make_model(false, true);
@@ -1427,9 +1426,9 @@ int uniform_token(float uniform, int vocab) {
 void test_generation_greedy_seed_and_penalties() {
     {
         const auto prompt = token_ids({0, 1, 1});
-        mfq::metal::MlxSamplingParams sampling;
+        tyloi::metal::MlxSamplingParams sampling;
         auto counts =
-            mfq::metal::mlx_generation_token_counts(
+            tyloi::metal::mlx_generation_token_counts(
                     sampling,
                     prompt,
                     8);
@@ -1439,7 +1438,7 @@ void test_generation_greedy_seed_and_penalties() {
 
         sampling.presence_penalty = 0.2;
         counts =
-            mfq::metal::mlx_generation_token_counts(
+            tyloi::metal::mlx_generation_token_counts(
                     sampling,
                     prompt,
                     8);
@@ -1467,7 +1466,7 @@ void test_generation_greedy_seed_and_penalties() {
         sampling = {};
         sampling.frequency_penalty = 0.1;
         require(
-            mfq::metal::mlx_generation_token_counts(
+            tyloi::metal::mlx_generation_token_counts(
                     sampling,
                     prompt,
                     8)
@@ -1477,7 +1476,7 @@ void test_generation_greedy_seed_and_penalties() {
 
     {
         auto model = make_model(true);
-        mfq::metal::MlxSamplingParams sampling;
+        tyloi::metal::MlxSamplingParams sampling;
         sampling.temperature = 0.0;
         std::vector<std::int64_t> generated;
         int prefill_calls = 0;
@@ -1531,7 +1530,7 @@ void test_generation_greedy_seed_and_penalties() {
         constexpr std::uint64_t seed =
             0x51f15eeda55a1234ULL;
         auto model = make_model(true);
-        mfq::metal::MlxSamplingParams sampling;
+        tyloi::metal::MlxSamplingParams sampling;
         sampling.temperature = 1.0;
         sampling.seed = seed;
         std::vector<std::int64_t> generated;
@@ -1571,7 +1570,7 @@ void test_generation_greedy_seed_and_penalties() {
 
     {
         auto model = make_model(true);
-        mfq::metal::MlxSamplingParams sampling;
+        tyloi::metal::MlxSamplingParams sampling;
         sampling.temperature = 0.0;
         sampling.presence_penalty = 0.2;
         sampling.frequency_penalty = 0.1;
@@ -1595,7 +1594,7 @@ void test_generation_greedy_seed_and_penalties() {
 
 void test_callback_stop_count() {
     auto model = make_model(true);
-    mfq::metal::MlxSamplingParams sampling;
+    tyloi::metal::MlxSamplingParams sampling;
     sampling.temperature = 0.0;
     int callback_calls = 0;
     std::int64_t sampled = -1;
@@ -1620,7 +1619,7 @@ void test_callback_stop_count() {
 
 void test_decode_pipeline_rollback() {
     using namespace mlx::core;
-    mfq::metal::MlxSamplingParams sampling;
+    tyloi::metal::MlxSamplingParams sampling;
     sampling.temperature = 0.f;
     const std::vector<std::int64_t> prompt{3, 4, 5};
     for (const bool prefix : {false, true}) for (const bool throwing : {false, true})
@@ -1628,7 +1627,7 @@ void test_decode_pipeline_rollback() {
         auto model = make_model();
         std::vector<std::int64_t> tokens = prompt;
         bool caught = false;
-        mfq::metal::MlxPrefixCacheHooks hooks;
+        tyloi::metal::MlxPrefixCacheHooks hooks;
         if (prefix) hooks = {4, prompt.size(), true, [&](std::size_t position) {
             require(position <= tokens.size(), "decode lookahead checkpoint captured an uncommitted token");
             (void)model.capture_text_session_state({tokens.begin(), tokens.begin() + position});
@@ -1670,7 +1669,7 @@ void test_generation_context_boundary() {
     for (std::size_t index = 0; index < prompt.size(); ++index) {
         prompt[index] = static_cast<std::int64_t>(index % 8);
     }
-    mfq::metal::MlxSamplingParams sampling;
+    tyloi::metal::MlxSamplingParams sampling;
     sampling.temperature = 0.0;
     int callback_calls = 0;
     const auto count = model.generate(
@@ -1752,7 +1751,7 @@ void test_validation() {
     try {
         (void)model.generate(
             {},
-            mfq::metal::MlxSamplingParams{},
+            tyloi::metal::MlxSamplingParams{},
             1);
     } catch (const std::invalid_argument&) {
         empty_prompt_rejected = true;
@@ -1763,7 +1762,7 @@ void test_validation() {
     try {
         (void)model.generate(
             {8},
-            mfq::metal::MlxSamplingParams{},
+            tyloi::metal::MlxSamplingParams{},
             1);
     } catch (const std::invalid_argument&) {
         invalid_token_rejected = true;
@@ -1823,12 +1822,12 @@ int main(int argc, char** argv) {
             mlx::core::Device::gpu);
 #endif
         if (argc == 2) {
-            const mfq::metal::MfqContainer container(argv[1]);
+            const tyloi::metal::MfqContainer container(argv[1]);
             const auto config = Qwen35Config::from_mfq(container);
             auto mtp = MlxQwen35MtpModule::load_if_present(
                 container,
                 config,
-                mfq::metal::Qwen35TensorNames::canonical());
+                tyloi::metal::Qwen35TensorNames::canonical());
             require(mtp.has_value(), "real MFQ MTP head was not loaded");
             require(
                 mtp->layer_count() ==

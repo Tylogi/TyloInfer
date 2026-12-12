@@ -1,8 +1,12 @@
-#include "text_processor.h"
-#include "generation_policy.h"
-#include "gguf.h"
+#include "engine/models/source/model.h"
+#include "engine/requests/processor.h"
+#include "engine/requests/policy.h"
+#include "engine/models/source/decision.h"
+#include "components/ggml/include/gguf.h"
 #include "mfq_text.h"
+#include "nlohmann/json.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
@@ -18,11 +22,11 @@ void require(bool value, const char* message) {
 }
 
 struct TokenizerFixture {
-    std::filesystem::path path = std::filesystem::temp_directory_path() /
+    std::filesystem::path path = std::filesystem::current_path() /
         ("mfq-text-prefix-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".gguf");
     int vocabulary = 0;
 
-    explicit TokenizerFixture(const char* chat_template = "{{ messages[0]['content'] }}") {
+    TokenizerFixture() {
         std::vector<std::string> names{"<unk>", "<s>", "</s>"};
         std::vector<std::int32_t> types{TYLOINFER_TEXT_TOKEN_TYPE_UNKNOWN,
             TYLOINFER_TEXT_TOKEN_TYPE_CONTROL, TYLOINFER_TEXT_TOKEN_TYPE_CONTROL};
@@ -50,7 +54,9 @@ struct TokenizerFixture {
         gguf_set_val_u32(metadata, "tokenizer.ggml.bos_token_id", 1);
         gguf_set_val_u32(metadata, "tokenizer.ggml.eos_token_id", 2);
         gguf_set_val_bool(metadata, "tokenizer.ggml.add_space_prefix", false);
-        gguf_set_val_str(metadata, "tokenizer.chat_template", chat_template);
+        gguf_set_val_str(metadata, "tokenizer.chat_template",
+            "{% for message in messages %}{{ message['role'] + ': ' + message['content'] + '\\n' }}{% endfor %}"
+            "{% if add_generation_prompt %}{{ 'assistant: ' }}{% endif %}");
         const bool written = gguf_write_to_file(metadata, path.string().c_str(), true);
         gguf_free(metadata);
         require(written, "cannot write tokenizer fixture");
@@ -61,83 +67,168 @@ struct TokenizerFixture {
     }
 };
 
+class EmbeddedTokenizerFixture final : public tyloi::ModelSource {
+public:
+    std::unordered_map<std::string, std::string> blobs{
+        {"__mfq_asset__/model_config.json", R"({"model_type":"qwen3_8","text_config":{"vocab_size":8}})"},
+        {"__mfq_asset__/hf/tokenizer.json",
+            R"({"model":{"type":"BPE","vocab":{"h":0,"i":1,"hi":2,"\u010a":5},"merges":[["h","i"]]},"added_tokens":[{"id":3,"content":"<eos>","special":true},{"id":4,"content":"<end>","special":true}]})"},
+        {"__mfq_asset__/hf/tokenizer_config.json", R"({"bos_token":"<end>","eos_token":"<eos>","pad_token":"<end>","add_bos_token":false})"},
+        {"__mfq_asset__/hf/generation_config.json", R"({"eos_token_id":[3,4]})"},
+        {"__mfq_asset__/hf/chat_template.jinja", "{{ messages[0]['content'] }}"},
+    };
+
+    const std::vector<std::filesystem::path>& source_paths() const noexcept override { return paths_; }
+    const std::unordered_map<std::string, std::string>& metadata() const noexcept override { return metadata_; }
+    const std::vector<tyloi::TensorMetadata>& tensors() const noexcept override { return tensors_; }
+    const tyloi::TensorMetadata* find_tensor(std::string_view) const noexcept override { return nullptr; }
+    void read_range_into(std::string_view, std::uint64_t, std::byte*, std::size_t) const override {
+        throw std::out_of_range("fixture has no tensors");
+    }
+    const std::vector<std::string>& assets() const noexcept override { return names_; }
+    bool has_asset(std::string_view name) const noexcept override {
+        return std::any_of(blobs.begin(), blobs.end(), [&](const auto& entry) { return entry.first == name; });
+    }
+    std::vector<std::byte> read_asset(std::string_view name) const override {
+        const auto& value = blobs.at(std::string(name));
+        const auto* begin = reinterpret_cast<const std::byte*>(value.data());
+        return {begin, begin + value.size()};
+    }
+    std::string_view architecture() const noexcept override { return "qwen3_8"; }
+    std::optional<tyloi::ModelGraph> model_graph() const override { return std::nullopt; }
+private:
+    const std::vector<std::filesystem::path> paths_;
+    const std::unordered_map<std::string, std::string> metadata_;
+    const std::vector<tyloi::TensorMetadata> tensors_;
+    const std::vector<std::string> names_;
+};
+
+void test_embedded_hf_tokenizer() {
+    using namespace tyloi::engine;
+    EmbeddedTokenizerFixture source;
+    const auto processor = TextProcessor::load(source, "", 8, "qwen3_8");
+    const auto& tokenizer = processor->tokenizer();
+    require(tokenizer.vocab_size() == 8 && tokenizer.eos_token() == 3 && !tokenizer.add_bos(),
+        "embedded generation settings changed");
+    require(tokenizer.is_eog(3) && tokenizer.is_eog(4), "an embedded stopping ID was lost");
+    require(tokenizer.tokenize("hi", true) == std::vector<std::int64_t>{2}, "embedded BPE merge was lost");
+    require(tokenizer.chat_template() == "{{ messages[0]['content'] }}", "embedded chat template was lost");
+
+    for (const char* family : {"qwen4_exp", "qwen4_exp_text", "qwen4_moe", "qwen4_moe_text"}) {
+        source.blobs["__mfq_asset__/model_config.json"] =
+            nlohmann::json{{"model_type", family}, {"text_config", {{"vocab_size", 8}}}}.dump();
+        const auto compatible = TextProcessor::load(source, "", 8, family);
+        require(compatible->tokenizer().tokenize("hi", true) == std::vector<std::int64_t>{2},
+            "Qwen tokenizer compatibility lost the embedded BPE merge");
+    }
+
+    source.blobs["__mfq_asset__/hf/generation_config.json"] = R"({"eos_token_id":[8]})";
+    bool rejected = false;
+    try { (void)TextProcessor::load(source, "", 8, "qwen3_8"); }
+    catch (const std::invalid_argument&) { rejected = true; }
+    require(rejected, "out-of-vocabulary embedded EOS was accepted");
+}
+
+void test_decision_temperature() {
+    EmbeddedTokenizerFixture source;
+    nlohmann::json config{{"format_version", 1}, {"format_id", "d3-code-readout-v1"},
+        {"prompt_layout", "header-v1"}, {"temperature", 1.3},
+        {"temperature_by_questions", {{"max_questions", {1, 4}}, {"temperature", {1.05, 1.1, 1.2}}}}};
+    for (int i = 0; i < 255; ++i) {
+        config["codes"].push_back("code" + std::to_string(i));
+        config["token_ids"].push_back(i);
+    }
+    auto& asset = source.blobs[tyloi::models::decision_config_asset];
+    asset = config.dump();
+    const auto model = tyloi::models::decision_spec(source);
+    require(model && model->question_header && model->temperature_for("choice", 1) == 1.05 &&
+        model->temperature_for("noul", 4) == 1.1 && model->temperature_for("score", 5) == 1.2,
+        "decision calibration ignored the request's question count");
+    config["validated_length"] = 32768;
+    config["max_length"] = nullptr;
+    asset = config.dump();
+    require(!tyloi::models::decision_spec(source)->max_tokens,
+        "validated length became a hard input limit");
+    config["max_length"] = 262144;
+    asset = config.dump();
+    require(tyloi::models::decision_spec(source)->max_tokens == 262144,
+        "explicit decision input limit was not preserved");
+    config["temperature_by_questions"]["max_questions"] = {4, 1};
+    asset = config.dump();
+    bool rejected = false;
+    try { (void)tyloi::models::decision_spec(source); }
+    catch (const std::invalid_argument&) { rejected = true; }
+    require(rejected, "decision calibration accepted unsorted question limits");
+}
+
 } // namespace
 
 int main() try {
-    using namespace mfq::engine;
-    {
-        TokenizerFixture fixture(R"JINJA({% set efforts = {"none": 0, "high": 1} %}{{ efforts[reasoning_effort | default('high')] }}:{{ messages[0]['content'] }})JINJA");
-        TextProcessor inkling(fixture.path.string(), fixture.vocabulary, "inkling2_loop");
-        require(inkling.chat_template_capabilities().thinking, "Inkling did not advertise its thinking toggle");
-        InferenceInput input;
-        input.chat = true;
-        input.chat_input.emplace();
-        common_chat_msg message;
-        message.role = "user";
-        message.content = "abc";
-        auto& options = input.chat_input->template_inputs;
-        options.messages.push_back(std::move(message));
-        options.enable_thinking = false;
-        std::string rendered;
-        (void)inkling.prepare(input, 1024, &rendered);
-        require(rendered == "0:abc", "Inkling did not select zero reasoning effort when thinking was disabled");
-        options.chat_template_kwargs["reasoning_effort"] = R"("high")";
-        (void)inkling.prepare(input, 1024, &rendered);
-        require(rendered == "1:abc", "Inkling overrode an explicit reasoning effort");
-    }
-    {
-        TokenizerFixture fixture(R"JINJA({% set data = {'z': [{'b': '月', 'a': 1}], 'a': messages[0].content} %}{{ data | tojson(sort_keys=true, ensure_ascii=true, separators=(',', ':')) }}|{{ data | tojson }})JINJA");
-        TextProcessor inkling(fixture.path.string(), fixture.vocabulary, "inkling2_loop");
-        InferenceInput input;
-        input.chat = true;
-        input.chat_input.emplace();
-        common_chat_msg message;
-        message.role = "user";
-        message.content = "Moon";
-        input.chat_input->template_inputs.messages.push_back(std::move(message));
-        std::string rendered;
-        (void)inkling.prepare(input, 1024, &rendered);
-        require(rendered == R"({"a":"Moon","z":[{"a":1,"b":"\u6708"}]}|{"z": [{"b": "月", "a": 1}], "a": "Moon"})",
-            "Jinja tojson did not recursively sort keys or mutated the input order");
-    }
-    {
-        const auto templates = common_chat_templates_init(nullptr, R"JINJA({% if tools %}{{ tools | tojson }}{% endif %}
-            {{ messages[0].content }}{# <|content_invoke_tool_json|> <|content_model_end_sampling|> #})JINJA");
-        common_chat_templates_inputs inputs;
-        inputs.messages = {{"user", "Record the Moon"}};
-        inputs.tools = {{"record_satellite", "Record a satellite",
-            R"({"type":"object","properties":{"body":{"const":"Moon"}},"required":["body"],"additionalProperties":false})"}};
-        inputs.enable_thinking = false;
-        for (const auto selection : {COMMON_CHAT_TOOL_CHOICE_REQUIRED, COMMON_CHAT_TOOL_CHOICE_AUTO}) {
-            inputs.tool_choice = selection;
-            const auto format = common_chat_templates_apply(templates.get(), inputs);
-            require(!format.grammar.empty() && format.grammar_lazy == (selection == COMMON_CHAT_TOOL_CHOICE_AUTO),
-                "Inkling tool grammar does not match the requested tool choice");
-            common_chat_parser_params parser(format);
-            parser.parser.load(format.parser);
-            const std::string call = R"(<|message_model|>record_satellite<|content_invoke_tool_json|>{"name":"record_satellite","args":{"body":"Moon"}}<|end_message|>)";
-            const auto parsed = common_chat_parse(call, false, parser);
-            require(parsed.tool_calls.size() == 1 && parsed.tool_calls[0].name == "record_satellite" &&
-                parsed.tool_calls[0].arguments == R"({"body":"Moon"})", "Inkling tool call was not decoded");
-            if (selection == COMMON_CHAT_TOOL_CHOICE_AUTO) {
-                const auto multi = common_chat_parse("<|message_model|><|content_text|>I will record it. <|end_message|>"
-                    "<|message_model|><|content_text|>Using the satellite name.<|end_message|>" + call, false, parser);
-                require(multi.content == "I will record it. Using the satellite name." && multi.tool_calls.size() == 1,
-                    "Inkling split a sequence of text blocks from the following tool call");
-            }
-        }
-        inputs.tool_choice = COMMON_CHAT_TOOL_CHOICE_NONE;
-        inputs.reasoning_format = COMMON_REASONING_FORMAT_AUTO;
-        const auto format = common_chat_templates_apply(templates.get(), inputs);
-        common_chat_parser_params parser(format);
-        parser.reasoning_format = inputs.reasoning_format;
-        parser.parser.load(format.parser);
-        const auto reply = common_chat_parse("<|message_model|><|content_thinking|>Tool confirmed<|end_message|>"
-            "<|message_model|><|content_text|>Moon<|end_message|>", false, parser);
-        require(format.grammar.empty() && reply.content == "Moon" && reply.reasoning_content == "Tool confirmed",
-            "Inkling tool result reply leaked message control tokens");
-    }
+    test_embedded_hf_tokenizer();
+    test_decision_temperature();
+    using namespace tyloi::engine;
     TokenizerFixture fixture;
+    TextProcessor recurrent(fixture.path.string(), fixture.vocabulary, "qwen4_exp");
+    {
+        InferenceInput input;
+        input.chat = false;
+        input.prompt = "abc";
+        input.sampling.max_tokens = 65536;
+        input.default_output_limit = true;
+        const auto normal = recurrent.prepare(input, 262144);
+        require(normal.sampling.max_tokens == 65536, "default output limit was reduced without context pressure");
+        const auto compact = recurrent.prepare(input, 32);
+        require(compact.prompt.size() + compact.sampling.max_tokens == 32,
+            "default output limit did not use the remaining context");
+        input.default_output_limit = false;
+        bool rejected = false;
+        try { (void)recurrent.prepare(input, 32); }
+        catch (const InferenceInputError& error) { rejected = error.code == InferenceInputErrorCode::ContextLength; }
+        require(rejected, "explicit output limit silently changed");
+        input.sampling.max_tokens = 7;
+        require(recurrent.prepare(input, 32).sampling.max_tokens == 7, "explicit output limit was lost");
+        input.default_output_limit = true;
+        rejected = false;
+        try { (void)recurrent.prepare(input, normal.prompt.size()); }
+        catch (const InferenceInputError& error) { rejected = error.code == InferenceInputErrorCode::ContextLength; }
+        require(rejected, "a full context accepted generation");
+    }
+    const auto prepare = [&](const std::string& user, bool cache = true) {
+        InferenceInput input;
+        input.chat = true;
+        input.prefix_cache_enabled = cache;
+        input.sampling.max_tokens = 1;
+        input.chat_input.emplace();
+        input.chat_input->template_inputs.messages = {
+            common_chat_msg{"system", "Keep this context across requests."},
+            common_chat_msg{"user", user},
+        };
+        return recurrent.prepare(std::move(input), 1024);
+    };
+    const auto first = prepare("How many?");
+    const auto second = prepare("What changed?");
+    const auto shared = first.cache_plan.system_prefix_tokens;
+    const auto expected = recurrent.tokenizer().tokenize("system: Keep this context across requests.\n", true);
+    require(shared == expected.size() && shared == second.cache_plan.system_prefix_tokens,
+        "different user suffixes changed the system prefix boundary");
+    require(std::equal(expected.begin(), expected.end(), first.prompt.begin()) &&
+            std::equal(expected.begin(), expected.end(), second.prompt.begin()) &&
+            shared < first.cache_plan.stable_prefix_tokens && first.prompt != second.prompt,
+        "system checkpoint does not match the exact tokens of both requests");
+    require(prepare("No cache.", false).cache_plan.system_prefix_tokens == 0,
+        "disabled prefix cache retained a system checkpoint");
+    require_cached_prefix(0, 0);
+    require_cached_prefix(shared, shared);
+    require_cached_prefix(shared, shared + 1);
+    for (const auto restored : {std::size_t{0}, shared - 1}) {
+        bool rejected = false;
+        try { require_cached_prefix(shared, restored); }
+        catch (const InferenceInputError& error) {
+            rejected = error.code == InferenceInputErrorCode::PrefixCacheMiss;
+        }
+        require(rejected, "required prefix accepted insufficient restored tokens");
+    }
+
     TextProcessor processor(fixture.path.string(), fixture.vocabulary, "deepseek_v41");
     for (const auto& prompt : std::vector<std::string>{"abc", "<s>abc</s>", std::string(4096, 'a')})
         require(processor.count_tokens(prompt) == processor.tokenizer().tokenize(prompt, false, false).size(),
@@ -152,7 +243,7 @@ int main() try {
     for (int images : {0, 1, 2}) for (bool enabled : {false, true}) {
         InferenceInput input;
         input.chat = true;
-        input.sampling.max_tokens = 128000;
+        input.sampling.max_tokens = 1;
         input.sampling.enable_thinking = false;
         input.prefix_cache_enabled = enabled;
         input.chat_input.emplace();
@@ -172,9 +263,6 @@ int main() try {
                 input.media->vision_grid.insert(input.media->vision_grid.end(), {3, 6, 1, 2});
         }
         const auto result = processor.prepare(std::move(input), 1024);
-        const auto plan = plan_generation(result.prompt, fixture.vocabulary, 1024, result.sampling.max_tokens);
-        require(plan.generation_tokens == 1024 - static_cast<std::int32_t>(result.prompt.size()),
-            "output budget did not fit the remaining context after tokenization");
         require(result.cache_plan.stable_prefix_tokens == (enabled ? result.prompt.size() - 1 : 0),
             "image expansion moved the stable prefix away from its token boundary");
         if (images) {
@@ -185,42 +273,7 @@ int main() try {
                 "stable prefix does not include expanded image spans");
         }
     }
-    InferenceInput chat;
-    chat.chat = true;
-    chat.chat_input.emplace();
-    chat.chat_input->preformatted_prompt = "abc";
-    chat.sampling.max_tokens = 128000;
-    const auto prompt_tokens = processor.prepare(chat, 128000).prompt.size();
-    const auto full = processor.prepare(chat, prompt_tokens);
-    require(plan_generation(full.prompt, fixture.vocabulary, prompt_tokens, full.sampling.max_tokens)
-            .generation_tokens == 0,
-        "a prompt filling the context must allow zero output tokens");
-    bool over_context_rejected = false;
-    try { (void)processor.prepare(chat, prompt_tokens - 1); }
-    catch (const InferenceInputError& error) {
-        over_context_rejected = error.code == InferenceInputErrorCode::ContextLength;
-    }
-    require(over_context_rejected, "an oversized prompt must return a context length error");
-
-    DecisionText decision;
-    decision.reads={{"abc",{"A","B"}},{"xyz",{"0","1"}}};
-    decision.cache_salt="isolated";decision.prefix_cache=false;decision.full_vocabulary=false;
-    const auto prepared=processor.prepare_decisions(decision,1024);
-    require(prepared.reads.size()==2 && prepared.cache_salt=="isolated" &&
-        !prepared.prefix_cache && !prepared.full_vocabulary,"decision read flags changed");
-    for(const auto& read:prepared.reads)
-        require(!read.prompt.empty() && read.labels.size()==2 && read.labels[0]!=read.labels[1],
-            "decision labels lost their reply-boundary token alignment");
-    for(const auto& labels:std::vector<std::vector<std::string>>{{"A","A"},{"several"},{"</s>"},{""},{}}) {
-        auto invalid=decision;invalid.reads[0].labels=labels;
-        bool rejected=false;
-        try {processor.prepare_decisions(invalid,1024);}catch(const std::invalid_argument&){rejected=true;}
-        require(rejected,"decision accepted a duplicate, special or multi-token label");
-    }
-    bool context_rejected=false;
-    try{processor.prepare_decisions(decision,1);}catch(const InferenceInputError&){context_rejected=true;}
-    require(context_rejected,"decision preparation accepted a prompt beyond the loaded context");
-    std::cout << "MFQ text processor media-prefix and decision boundaries passed\n";
+    std::cout << "MFQ text processor media-prefix boundaries passed\n";
     return 0;
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

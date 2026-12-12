@@ -1,8 +1,12 @@
+#include "engine/backends/metal/ops/attention/attention.h"
 #include "qwen4_ops.h"
-#include "mlx_platform.h"
-#include "mlx_nint_metadata.h"
 #include "mlx_kernel_prepare.h"
-#include "mlx_cached_kernel.h"
+#include "engine/backends/metal/native/device.h"
+#include "engine/backends/metal/native/env.h"
+#include "mlx_nint_metadata.h"
+#include "engine/backends/metal/native/kernel.h"
+#include "engine/backends/metal/native/tensor/tensor.h"
+#include "engine/backends/metal/ops/tensor.h"
 
 #include "mlx_transformer.h"
 #include "mlx_sparse_attention.h"
@@ -23,7 +27,7 @@
 #include <utility>
 #include <vector>
 
-namespace mfq::metal {
+namespace tyloi::metal {
 namespace {
 
 using mlx::core::Shape;
@@ -36,7 +40,7 @@ constexpr int kGatedHcUpThreads = 320;
 
 // The online softmax reduction order follows MLX vector SDPA.
 // Copyright © 2024 Apple Inc. See LICENSES/MLX-MIT.txt.
-class QsaDenseDecodeBatch final : public mlx::core::Primitive, public MlxPreparableKernel {
+class QsaDenseDecodeBatch final : public mlx::core::Primitive, public tyloi::metal::PreparableKernel {
 public:
     QsaDenseDecodeBatch(mlx::core::Stream stream, bool gate) : Primitive(stream), gate_(gate) {}
 
@@ -185,7 +189,7 @@ private:
     bool gate_;
 };
 
-class QsaJoinHalfHistory final : public mlx::core::Primitive, public MlxPreparableKernel {
+class QsaJoinHalfHistory final : public mlx::core::Primitive, public tyloi::metal::PreparableKernel {
 public:
     explicit QsaJoinHalfHistory(mlx::core::Stream stream) : Primitive(stream) {}
     std::string preparation_key() const override { return "mfq_qsa_join_half_history"; }
@@ -243,7 +247,7 @@ kernel void mfq_qsa_join_half_history(
     }
 };
 
-class QsaOutputGatePrimitive final : public mlx::core::Primitive, public MlxPreparableKernel {
+class QsaOutputGatePrimitive final : public mlx::core::Primitive, public tyloi::metal::PreparableKernel {
 public:
     QsaOutputGatePrimitive(mlx::core::Stream stream, std::array<mlx::core::Dtype, 3> types,
         int heads, int dimension)
@@ -257,7 +261,7 @@ public:
     void prepare_gpu() override { (void)prepared_kernel(); }
 
     MTL::ComputePipelineState* prepared_kernel() {
-        auto& device = kernel_device(stream().device);
+        auto& device = tyloi::metal::kernel_device(stream().device);
         const auto metal_type = [](mlx::core::Dtype dtype) {
             return dtype == mlx::core::float16 ? "half" : dtype == mlx::core::bfloat16 ? "bfloat" : "float";
         };
@@ -1246,7 +1250,7 @@ const mlx::core::fast::CustomKernelFunction& grouped_rms_affine_kernel() {
     static const auto kernel = [] {
         CompileOptions options;
         options.math_mode = MathMode::Safe;
-        return cached_metal_kernel(
+        return tyloi::metal::custom_kernel(
             "mfq_cpp_qwen_grouped_rms_affine",
             {"input", "weight", "epsilon"},
             {"output"},
@@ -1264,7 +1268,7 @@ grouped_rms_affine_write_kernel() {
     static const auto kernel = [] {
         CompileOptions options;
         options.math_mode = MathMode::Safe;
-        return cached_metal_kernel(
+        return tyloi::metal::custom_kernel(
             "mfq_cpp_qwen_grouped_rms_affine_write",
             {
                 "residual",
@@ -1284,14 +1288,14 @@ grouped_rms_affine_write_kernel() {
 }
 
 const mlx::core::fast::CustomKernelFunction& grouped_rms_projection_kernel() {
-    static const auto kernel = cached_metal_kernel(
+    static const auto kernel = tyloi::metal::custom_kernel(
         "mfq_cpp_qwen_grouped_rms_projection", {"input", "weight", "epsilon"}, {"output", "rms"},
         kGroupedRmsAffineSource, "#define MFQ_HC_REMATERIALIZE\n");
     return kernel;
 }
 
 const mlx::core::fast::CustomKernelFunction& grouped_rms_write_projection_kernel() {
-    static const auto kernel = cached_metal_kernel(
+    static const auto kernel = tyloi::metal::custom_kernel(
         "mfq_cpp_qwen_grouped_rms_write_projection", {"residual", "branch", "injection", "weight", "epsilon"},
         {"updated", "normalized", "rms"}, kGroupedRmsAffineWriteSource, "#define MFQ_HC_REMATERIALIZE\n");
     return kernel;
@@ -1306,7 +1310,7 @@ struct QsaPrologueConfig {
     bool separate_gate;
 };
 
-class QsaProloguePrimitive final : public mlx::core::Primitive, public MlxPreparableKernel {
+class QsaProloguePrimitive final : public mlx::core::Primitive, public tyloi::metal::PreparableKernel {
 public:
     QsaProloguePrimitive(mlx::core::Stream stream, QsaPrologueConfig config)
         : Primitive(stream), config_(config),
@@ -1324,7 +1328,7 @@ public:
     void prepare_gpu() override { (void)prepared_kernel(); }
 
     MTL::ComputePipelineState* prepared_kernel() {
-        auto& device = kernel_device(stream().device);
+        auto& device = tyloi::metal::kernel_device(stream().device);
         CompileOptions options;
         options.math_mode = MathMode::Fast;
         auto* library = device.get_library(
@@ -1433,7 +1437,7 @@ const mlx::core::fast::CustomKernelFunction& gated_hc_post_kernel() {
     static const auto kernel = [] {
         CompileOptions options;
         options.math_mode = MathMode::Safe;
-        return cached_metal_kernel(
+        return tyloi::metal::custom_kernel(
             "mfq_cpp_qwen_gated_hc_post",
             {"branch", "residual", "injection"},
             {"output"},
@@ -1461,7 +1465,7 @@ const mlx::core::fast::CustomKernelFunction& gated_hc_projection_kernel() {
     static const auto kernel = [] {
         CompileOptions options;
         options.math_mode = MathMode::Safe;
-        return cached_metal_kernel(
+        return tyloi::metal::custom_kernel(
             "mfq_cpp_qwen_gated_hc_projection",
             {"normalized", "down_weight", "injection_weight"},
             {"down", "injection"},
@@ -1478,7 +1482,7 @@ const mlx::core::fast::CustomKernelFunction& gated_hc_up_collapse_kernel() {
     static const auto kernel = [] {
         CompileOptions options;
         options.math_mode = MathMode::Fast;
-        return cached_metal_kernel(
+        return tyloi::metal::custom_kernel(
             "mfq_cpp_qwen_gated_hc_up_collapse",
             {"down_projection", "up_weight", "normalized"},
             {"branch"},
@@ -1492,7 +1496,7 @@ const mlx::core::fast::CustomKernelFunction& gated_hc_up_collapse_kernel() {
 }
 
 const mlx::core::fast::CustomKernelFunction& gated_hc_mix_kernel() {
-    static const auto kernel = cached_metal_kernel(
+    static const auto kernel = tyloi::metal::custom_kernel(
         "mfq_cpp_qwen_gated_hc_mix",
         {"logits", "normalized"},
         {"branch"},
@@ -1516,7 +1520,7 @@ const mlx::core::fast::CustomKernelFunction& gated_hc_mix_kernel() {
 }
 
 const mlx::core::fast::CustomKernelFunction& gated_hc_recomputed_mix_kernel() {
-    static const auto kernel = cached_metal_kernel(
+    static const auto kernel = tyloi::metal::custom_kernel(
         "mfq_cpp_qwen_gated_hc_recomputed_mix", {"logits", "residual", "weight", "rms"}, {"branch"}, R"METAL(
 uint index = thread_position_in_grid.x;
 if (index >= uint(residual_shape[0]) * uint(HIDDEN)) return;
@@ -1542,7 +1546,7 @@ const mlx::core::fast::CustomKernelFunction& gated_hc_norm_down_kernel() {
     static const auto kernel = [] {
         CompileOptions options;
         options.math_mode = MathMode::Fast;
-        return cached_metal_kernel(
+        return tyloi::metal::custom_kernel(
             "mfq_cpp_qwen_gated_hc_norm_down",
             {
                 "input",
@@ -1572,7 +1576,7 @@ gated_hc_write_norm_down_kernel() {
     static const auto kernel = [] {
         CompileOptions options;
         options.math_mode = MathMode::Fast;
-        return cached_metal_kernel(
+        return tyloi::metal::custom_kernel(
             "mfq_cpp_qwen_gated_hc_write_norm_down",
             {
                 "previous_residual",
@@ -1604,7 +1608,7 @@ const mlx::core::fast::CustomKernelFunction& gated_hc_parts_up_kernel() {
     static const auto kernel = [] {
         CompileOptions options;
         options.math_mode = MathMode::Fast;
-        return cached_metal_kernel(
+        return tyloi::metal::custom_kernel(
             "mfq_cpp_qwen_gated_hc_parts_up",
             {"normalized", "parts", "up_weight", "up_rows", "up_scales", "up_minima"},
             {"branch", "injection"},
@@ -2149,7 +2153,7 @@ const mlx::core::fast::CustomKernelFunction& gated_hc_activation_kernel() {
     static const auto kernel = [] {
         CompileOptions options;
         options.math_mode = MathMode::Safe;
-        return cached_metal_kernel("mfq_gated_hc_activation",
+        return tyloi::metal::custom_kernel("mfq_gated_hc_activation",
             {"down", "inject"}, {"low", "injection"}, R"METAL(
 uint index = thread_position_in_grid.x;
 if (index < uint(down_shape[0])) {
@@ -2355,23 +2359,9 @@ void require_rank(const array& value, int rank, const char* name) {
 
 array qwen4_stream_mean(const array& streams, int hidden, int count) {
     if (streams.ndim() != 3 || hidden <= 0 || count <= 0 ||
-        std::int64_t(hidden) * count != streams.shape(2) || streams.shape(0) <= 0 || streams.shape(1) <= 0)
+        std::int64_t(hidden) * count != streams.shape(2))
         throw std::invalid_argument("invalid Qwen4 stream capture geometry");
-    static const auto kernel = cached_metal_kernel("tinfer_qwen4_stream_mean_capture",
-        {"input", "params"}, {"output"}, R"METAL(
-uint index = thread_position_in_grid.x;
-uint hidden = params[0], groups = params[1], rows = params[2];
-if (index >= hidden * rows) return;
-uint row = index / hidden, column = index % hidden;
-float total = 0.f;
-for (uint group = 0u; group < groups; ++group) total += float(input[(ulong(row) * groups + group) * hidden + column]);
-output[index] = bfloat(total / float(groups));
-)METAL");
-    const auto rows = streams.size() / streams.shape(2);
-    if (rows * hidden > std::numeric_limits<int>::max()) throw std::invalid_argument("Qwen4 capture exceeds Metal grid limits");
-    return kernel({streams, array({uint32_t(hidden), uint32_t(count), uint32_t(rows)})},
-        {{streams.shape(0), streams.shape(1), hidden}}, {mlx::core::bfloat16},
-        {int(rows * hidden), 1, 1}, {256, 1, 1}, {}, std::nullopt, false, {})[0];
+    return as_array(ops::mean_groups(tensor(streams), count, kBFloat16));
 }
 
 array qwen4_grouped_rms_norm(
@@ -2739,7 +2729,7 @@ array qwen4_qsa_pool_index_keys(const array& raw_keys, const array& norm_weight,
         throw std::invalid_argument("QSA index pool geometry disagrees");
     static const auto kernel = [] {
         CompileOptions options; options.math_mode = MathMode::Fast;
-        return cached_metal_kernel("mfq_qsa_index_pool", {"raw", "weight", "positions", "params", "scalars"},
+        return tyloi::metal::custom_kernel("mfq_qsa_index_pool", {"raw", "weight", "positions", "params", "scalars"},
             {"output"}, R"METAL(
     const uint block = threadgroup_position_in_grid.x, batch = threadgroup_position_in_grid.y;
     const uint lane = thread_index_in_simdgroup;
@@ -2979,8 +2969,8 @@ array qwen4_qsa_tiled_tree_attention(const array& query, std::span<const MlxQsaT
     }
     if (begin != total) throw std::invalid_argument("invalid tiled QSA tree layout");
     const auto layout = array(Shape{width, Params}, uint32,
-        std::make_shared<QsaTreeCacheLayout>(default_stream(Device::gpu),std::move(params)),std::move(cache_inputs));
-    static const auto pack = cached_metal_kernel("tylo_splash_qsa_pack", {"query","layout"}, {"packed"}, R"METAL(
+        std::make_shared<QsaTreeCacheLayout>(default_stream(mlx::core::Device::gpu),std::move(params)),std::move(cache_inputs));
+    static const auto pack = tyloi::metal::custom_kernel("tylo_splash_qsa_pack", {"query","layout"}, {"packed"}, R"METAL(
 constexpr uint D = 256, G = 12, M = 96, P = 19;
 const uint3 g = threadgroup_position_in_grid;
 const uint f = thread_index_in_threadgroup + g.x * 256u;
@@ -3046,7 +3036,7 @@ inline bfloat qsa_combine_splits(
 
 
 )METAL";
-    static const auto split = cached_metal_kernel("tylo_splash_qsa_tiled_split",
+    static const auto split = tyloi::metal::custom_kernel("tylo_splash_qsa_tiled_split",
         {"query","layout","hk0","hk1","hk2","hk3","hv0","hv1","hv2","hv3",
          "pk0","pk1","pk2","pk3","pv0","pv1","pv2","pv3"}, {"partials","statistics"}, R"METAL(
 constexpr ushort M = 96, D = 256, N = 16;
@@ -3162,7 +3152,7 @@ if (tid<M) {
     const auto temp = split(inputs, {{width, KvHeads, MaxSplits, Fused, HeadDim},
         {width, KvHeads, MaxSplits, Fused, 2}}, {float32,float32}, {KvHeads*grid_splits*256,width,1},
         {256,1,1}, {}, std::nullopt, false, {});
-    static const auto reduce = cached_metal_kernel("tylo_splash_qsa_tiled_reduce",
+    static const auto reduce = tyloi::metal::custom_kernel("tylo_splash_qsa_tiled_reduce",
         {"partials","statistics","layout"}, {"output"},R"METAL(
 constexpr uint P=19, M=96, Splits=32, D=256, G=12;
 const uint3 g=threadgroup_position_in_grid;
@@ -3183,7 +3173,9 @@ output[((p[0]+row)*24u+head)*D+dim]=value;
 }
 
 array qwen4_qsa_batched_tree_attention(const array& query, std::span<const MlxQsaTreeAttentionLane> lanes) {
-    if (!mlx_metal_nax_disabled() && mlx_apple_chip_is("Apple M5 Max"))
+    // The matrix tile uses 96 rows, 16 keys and 256 channels.
+    constexpr std::size_t tile_shared_bytes=(16*256+96*16)*sizeof(std::uint16_t)+(96*16+3*96+1)*sizeof(float);
+    if (!mlx_metal_nax_disabled() && metal_supports_nax() && metal_threadgroup_supported(256,tile_shared_bytes))
         return qwen4_qsa_tiled_tree_attention(query, lanes);
     using namespace mlx::core;
     constexpr int Heads = 24, KvHeads = 2, Dim = 256, Words = 19;
@@ -3221,8 +3213,8 @@ array qwen4_qsa_batched_tree_attention(const array& query, std::span<const MlxQs
     }
     if (first != total) throw std::invalid_argument("invalid QSA verification layout");
     const auto layout = array(Shape{width, Words}, uint32,
-        std::make_shared<QsaTreeCacheLayout>(default_stream(Device::gpu), std::move(geometry)), std::move(backing));
-    static const auto pack = cached_metal_kernel("tylo_qsa_pack_for_mlx_attention",
+        std::make_shared<QsaTreeCacheLayout>(default_stream(mlx::core::Device::gpu), std::move(geometry)), std::move(backing));
+    static const auto pack = tyloi::metal::custom_kernel("tylo_qsa_pack_for_mlx_attention",
         {"query","layout","sizes","hk0","hk1","hk2","hk3","hv0","hv1","hv2","hv3",
         "pk0","pk1","pk2","pk3","pv0","pv1","pv2","pv3"}, {"q","k","v","mask"}, R"METAL(
 constexpr uint D=256u, QH=24u, KH=2u, P=19u;
@@ -3288,4 +3280,4 @@ void qwen4_qsa_prepare_batched_tree() {
     });
 }
 
-} // namespace mfq::metal
+} // namespace tyloi::metal

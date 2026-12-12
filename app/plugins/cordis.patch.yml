@@ -1,0 +1,9 @@
+- id: connection
+  inject: [webStartup, webServer]
+- id: agent-default-model
+  config:
+    provider: tyloinfer-engine
+    model: ''
+- insert:
+    - id: tyloinfer-host
+      name: '@tyloinfer/dsh-plugin'

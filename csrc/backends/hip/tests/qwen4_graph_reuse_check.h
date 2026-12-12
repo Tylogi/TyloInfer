@@ -1,5 +1,5 @@
 #pragma once
-#include "mfq_tensor_backend.h"
+#include "backend.h"
 #include <nlohmann/json.hpp>
 #include <vector>
 namespace mfq::cuda::tests {

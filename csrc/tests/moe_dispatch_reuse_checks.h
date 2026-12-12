@@ -1,11 +1,11 @@
 #pragma once
-#include "tyloinfer/moe_dispatch_plan.h"
+#include "engine/weights/moe/host/dispatch_plan.h"
 #include <stdexcept>
 
 inline int dispatch_reuse_checks() {
-    using K=mfq::MoeDispatchKind;
-    mfq::MoeDispatchPlan reused;
-    mfq::MoeDispatchWorkspace workspace;
+    using K=tyloi::MoeDispatchKind;
+    tyloi::MoeDispatchPlan reused;
+    tyloi::MoeDispatchWorkspace workspace;
     const auto equal=[](const auto& a,const auto& b) {
         if(a.kinds!=b.kinds || a.groups.size()!=b.groups.size())return false;
         for(std::size_t i=0;i<a.groups.size();++i)
@@ -23,10 +23,10 @@ inline int dispatch_reuse_checks() {
         const auto eligible=[&](int e) {return (unsigned(e)+unsigned(round))%3!=0;};
         for(std::size_t quota:{std::size_t(0),std::size_t(1),std::size_t(3),std::size_t(1000)}) {
             std::vector<int> old_calls,new_calls;
-            const auto expected=mfq::plan_moe_dispatch(ids,experts,quota,
+            const auto expected=tyloi::plan_moe_dispatch(ids,experts,quota,
                 [&](int e){old_calls.push_back(e);return hot(e);},
                 [&](int e){old_calls.push_back(-e-1);return eligible(e);});
-            mfq::plan_moe_dispatch_reuse(reused,workspace,ids,experts,quota,
+            tyloi::plan_moe_dispatch_reuse(reused,workspace,ids,experts,quota,
                 [&](int e){new_calls.push_back(e);return hot(e);},
                 [&](int e){new_calls.push_back(-e-1);return eligible(e);});
             if(!equal(expected,reused) || old_calls!=new_calls)
@@ -34,13 +34,13 @@ inline int dispatch_reuse_checks() {
             ++cases;
         }
         // The pipeline first classifies resident groups, then knows its quota.
-        const auto initial=mfq::plan_moe_dispatch(ids,experts,0,hot,[](int){return true;});
+        const auto initial=tyloi::plan_moe_dispatch(ids,experts,0,hot,[](int){return true;});
         std::size_t misses=0;for(const auto& g:initial.groups)misses+=g.kind==K::Cpu;
         for(double fraction:{0.0,0.2,0.55,1.0}) {
             const auto quota=std::size_t(misses*fraction);
-            const auto expected=mfq::plan_moe_dispatch(ids,experts,quota,hot,[](int){return true;});
-            mfq::plan_moe_dispatch_reuse(reused,workspace,ids,experts,0,hot,[](int){return true;});
-            mfq::assign_moe_transfer_quota(reused,quota,[](int){return true;});
+            const auto expected=tyloi::plan_moe_dispatch(ids,experts,quota,hot,[](int){return true;});
+            tyloi::plan_moe_dispatch_reuse(reused,workspace,ids,experts,0,hot,[](int){return true;});
+            tyloi::assign_moe_transfer_quota(reused,quota,[](int){return true;});
             if(!equal(expected,reused))throw std::runtime_error("reused cold quota changes fractional dispatch");
             ++cases;
         }
@@ -48,7 +48,7 @@ inline int dispatch_reuse_checks() {
     const auto before=reused;const auto before_map=workspace.group_for;
     for(const auto ids:{std::vector<std::int32_t>{0,-1},std::vector<std::int32_t>{0,512}}) {
         int callbacks=0;bool rejected=false;
-        try {mfq::plan_moe_dispatch_reuse(reused,workspace,ids,512,10,
+        try {tyloi::plan_moe_dispatch_reuse(reused,workspace,ids,512,10,
             [&](int){++callbacks;return true;},[&](int){++callbacks;return true;});}
         catch(const std::out_of_range&) {rejected=true;}
         if(!rejected || callbacks || !equal(before,reused) || workspace.group_for!=before_map)
@@ -57,13 +57,13 @@ inline int dispatch_reuse_checks() {
     }
     std::vector<std::int32_t> ids(10);for(int i=0;i<10;++i)ids[i]=i;
     const auto cold=[](int){return false;};const auto all=[](int){return true;};
-    mfq::plan_moe_dispatch_reuse(reused,workspace,ids,512,10,cold,all);
+    tyloi::plan_moe_dispatch_reuse(reused,workspace,ids,512,10,cold,all);
     const auto* groups=reused.groups.data();const auto* kinds=reused.kinds.data();
     const auto* mapping=workspace.group_for.data();std::vector<const std::size_t*> positions;
     for(const auto& group:reused.groups)positions.push_back(group.positions.data());
     for(int round=0;round<100;++round) {
         for(int i=0;i<10;++i)ids[i]=(i+round*10)%512;
-        mfq::plan_moe_dispatch_reuse(reused,workspace,ids,512,10,cold,all);
+        tyloi::plan_moe_dispatch_reuse(reused,workspace,ids,512,10,cold,all);
         if(groups!=reused.groups.data() || kinds!=reused.kinds.data() || mapping!=workspace.group_for.data())
             throw std::runtime_error("fixed top-k reuse reallocated plan storage");
         for(int i=0;i<10;++i)if(positions[i]!=reused.groups[i].positions.data())

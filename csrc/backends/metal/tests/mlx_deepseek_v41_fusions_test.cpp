@@ -20,7 +20,7 @@
 
 namespace {
 using namespace mlx::core;
-using namespace mfq::metal;
+using namespace tyloi::metal;
 constexpr float eps = 1e-6f;
 
 array sample(const Shape& shape, Dtype dtype, float phase = 0.0f) {

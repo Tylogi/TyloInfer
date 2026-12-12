@@ -14,7 +14,7 @@
 #include <unistd.h>
 
 namespace {
-using namespace mfq::metal;
+using namespace tyloi::metal;
 using namespace mlx::core;
 void require(bool ok, const char* message) { if (!ok) throw std::runtime_error(message); }
 void check(const array& actual, const array& expected) {

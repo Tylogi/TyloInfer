@@ -1,6 +1,6 @@
 #include "mlx_tensor.h"
 #include "mlx_moe_ops.h"
-#include "tyloinfer/channel_fp8.h"
+#include "engine/weights/encoding/fp8/channel.h"
 
 #include <algorithm>
 #include <cmath>
@@ -12,7 +12,7 @@
 namespace {
 
 namespace mx = mlx::core;
-namespace fp8 = mfq::channel_fp8;
+namespace fp8 = tyloi::channel_fp8;
 
 float round_e4m3(float x) {
     const auto magnitude = std::abs(x);
@@ -43,7 +43,7 @@ void check_fused_quantize() {
     }
     std::fill(samples.end() - width, samples.end(), 0.f);
     const auto source = mx::astype(mx::array(samples.data(), {tokens, width}), mx::bfloat16);
-    const auto actual = mfq::metal::MlxChannelFp8Weight::quantize(source);
+    const auto actual = tyloi::metal::MlxChannelFp8Weight::quantize(source);
     const auto x = mx::astype(source, mx::float32);
     const auto scales = mx::maximum(mx::max(mx::abs(x), -1, true), mx::array(1e-12f)) / mx::array(448.f);
     const auto scaled = mx::clip(x / scales, mx::array(-448.f), mx::array(448.f));
@@ -72,7 +72,7 @@ void check_channel_fp8(bool dynamic) {
         scales[row] = (1.f + (row % 4) * .25f) / 256.f;
     }
 
-    const auto weight = mfq::metal::MlxChannelFp8Weight::from_blob(blob);
+    const auto weight = tyloi::metal::MlxChannelFp8Weight::from_blob(blob);
     for (const auto dtype : {mx::float32, mx::bfloat16}) {
         for (const int tokens : {1, 7, 65}) {
             std::vector<float> input(tokens * width);
@@ -115,8 +115,8 @@ void check_channel_fp8(bool dynamic) {
             mx::bfloat16);
         const auto gate = weight.matmul(input);
         blob[layout.scales] ^= 32;
-        const auto up = mfq::metal::MlxChannelFp8Weight::from_blob(blob);
-        const auto expected = mfq::metal::moe_swiglu_pair(gate, up.matmul(input));
+        const auto up = tyloi::metal::MlxChannelFp8Weight::from_blob(blob);
+        const auto expected = tyloi::metal::moe_swiglu_pair(gate, up.matmul(input));
         const auto fused = weight.fused_swiglu(up, input);
         if (!fused || !mx::all(*fused == expected).item<bool>())
             throw std::runtime_error("fused channel FP8 SwiGLU changed output bits");

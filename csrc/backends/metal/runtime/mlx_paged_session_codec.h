@@ -1,6 +1,6 @@
 #pragma once
 
-#include "mfq_paged_prefix_cache.h"
+#include "engine/state/session/prefix_cache.h"
 #include "mlx_minicpmo45.h"
 #include "mlx_inkling2.h"
 #include "mlx_hy4.h"
@@ -14,9 +14,9 @@
 #include <string_view>
 #include <vector>
 
-namespace mfq::metal {
+namespace tyloi::metal {
 
-using MlxPagedPayload = mfq::cache::PagedPrefixPayload;
+using MlxPagedPayload = tyloi::cache::PagedPrefixPayload;
 
 template <typename SessionState>
 struct MlxPagedSessionCodec {
@@ -128,4 +128,4 @@ struct MlxPagedSessionCodec<MlxQwen4TextSessionState> {
     static std::size_t token_count(const MlxPagedPayload& payload);
 };
 
-} // namespace mfq::metal
+} // namespace tyloi::metal

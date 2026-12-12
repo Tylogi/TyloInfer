@@ -92,16 +92,16 @@ std::vector<float> identity(int width) {
 }
 
 void test_canonical_schema() {
-  using mfq::metal::GridVisionTensorRole;
-  require(mfq::metal::grid_vision_canonical_name(
+  using tyloi::metal::GridVisionTensorRole;
+  require(tyloi::metal::grid_vision_canonical_name(
               GridVisionTensorRole::patch_weight) ==
               "vision.patch_embedding.weight",
           "canonical patch role mismatch");
-  require(mfq::metal::grid_vision_canonical_name(
+  require(tyloi::metal::grid_vision_canonical_name(
               GridVisionTensorRole::block_mlp_up_weight, 12) ==
               "vision.block.12.mlp.up.weight",
           "canonical block role mismatch");
-  require(mfq::metal::grid_vision_canonical_name(
+  require(tyloi::metal::grid_vision_canonical_name(
               GridVisionTensorRole::merger_mlp_down_bias) ==
               "vision.merger.mlp.down.bias",
           "canonical merger role mismatch");
@@ -109,8 +109,8 @@ void test_canonical_schema() {
 }
 
 void test_block_major_layout() {
-  const std::vector<mfq::metal::GridThw> grids = {{2, 2, 4}};
-  const auto layout = mfq::metal::make_grid_vision_layout(grids, 2);
+  const std::vector<tyloi::metal::GridThw> grids = {{2, 2, 4}};
+  const auto layout = tyloi::metal::make_grid_vision_layout(grids, 2);
   require(layout.patch_count == 16, "layout patch count mismatch");
   require(layout.segment_lengths == std::vector<std::int32_t>({8, 8}),
           "layout frame segmentation mismatch");
@@ -127,9 +127,9 @@ void test_block_major_layout() {
 }
 
 void test_learned_position_interpolation() {
-  const std::vector<mfq::metal::GridThw> grids = {{1, 2, 4}};
+  const std::vector<tyloi::metal::GridThw> grids = {{1, 2, 4}};
   const auto interpolation =
-      mfq::metal::make_learned_position_interpolation(grids, 2, 3);
+      tyloi::metal::make_learned_position_interpolation(grids, 2, 3);
   require(interpolation.patch_count == 8 &&
               interpolation.indices.size() == 32 &&
               interpolation.weights.size() == 32,
@@ -153,7 +153,7 @@ void test_learned_position_interpolation() {
 }
 
 void test_config_validation() {
-  mfq::metal::GridVisionConfig config;
+  tyloi::metal::GridVisionConfig config;
   config.hidden_size = 1152;
   config.intermediate_size = 4304;
   config.depth = 27;
@@ -170,9 +170,9 @@ void test_config_validation() {
 }
 
 void test_small_canonical_tower() {
-  using mfq::metal::GridVisionTensorRole;
+  using tyloi::metal::GridVisionTensorRole;
   const auto name = [](GridVisionTensorRole role) {
-    return mfq::metal::grid_vision_canonical_name(role, 0);
+    return tyloi::metal::grid_vision_canonical_name(role, 0);
   };
   const std::vector<float> ones(4, 1.0f);
   const std::vector<float> zero4(4, 0.0f);
@@ -206,7 +206,7 @@ void test_small_canonical_tower() {
                     "mfq-grid-vision-canonical-test.mfq";
   write_fixture(path, records);
   try {
-    mfq::metal::GridVisionConfig config;
+    tyloi::metal::GridVisionConfig config;
     config.hidden_size = 4;
     config.intermediate_size = 4;
     config.depth = 1;
@@ -217,9 +217,9 @@ void test_small_canonical_tower() {
     config.spatial_merge_size = 1;
     config.out_hidden_size = 4;
     config.num_position_embeddings = 4;
-    mfq::metal::MfqContainer model(path);
-    auto tower = mfq::metal::MlxQwenVisionTower::load(model, config);
-    mfq::metal::MlxGridMediaInput media;
+    tyloi::metal::MfqContainer model(path);
+    auto tower = tyloi::metal::MlxQwenVisionTower::load(model, config);
+    tyloi::metal::MlxGridMediaInput media;
     media.processor = "unit-grid";
     const std::vector<float> pixels = {1.0f};
     media.pixel_values =
@@ -248,16 +248,16 @@ void test_small_canonical_tower() {
 }
 
 void test_real_legacy_qwen38(const std::filesystem::path &path) {
-  mfq::metal::MfqContainer model(path);
-  const auto config = mfq::metal::Qwen35Config::from_mfq(model);
+  tyloi::metal::MfqContainer model(path);
+  const auto config = tyloi::metal::Qwen35Config::from_mfq(model);
   require(config.has_vision(), "real Qwen artifact has no vision config");
   // The container is the sole legacy-read boundary. Runtime components only
   // request canonical tensor names, even for an old artifact.
-  auto tower = mfq::metal::MlxQwenVisionTower::load(model, *config.vision);
+  auto tower = tyloi::metal::MlxQwenVisionTower::load(model, *config.vision);
   const int patches = 4;
   const int patch_width = static_cast<int>(config.vision->patch_width());
   const auto values = zeros(static_cast<std::size_t>(patches * patch_width));
-  mfq::metal::MlxGridMediaInput media;
+  tyloi::metal::MlxGridMediaInput media;
   media.processor = "qwen-grid-v1";
   media.pixel_values =
       mlx::core::array(values.begin(), mlx::core::Shape{patches, patch_width});
@@ -265,7 +265,7 @@ void test_real_legacy_qwen38(const std::filesystem::path &path) {
   auto one_block_config = *config.vision;
   one_block_config.depth = 1;
   auto one_block =
-      mfq::metal::MlxGridVisionEncoder::load(model, one_block_config)
+      tyloi::metal::MlxGridVisionEncoder::load(model, one_block_config)
           .encode(media);
   auto one_block_float = mlx::core::astype(one_block, mlx::core::float32);
   mlx::core::eval(one_block_float);

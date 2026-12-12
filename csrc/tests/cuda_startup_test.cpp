@@ -1,4 +1,4 @@
-#include "../backends/cuda/apps/cuda_startup.h"
+#include "commands/cuda_startup.h"
 #include <iostream>
 #include <optional>
 #include <string>
@@ -13,7 +13,7 @@ void set_mode(const char* value) {
 #endif
 }
 void expect(const char* mode) {
-    mfq::cuda::configure_cuda_startup();
+    tyloi::cuda::configure_cuda_startup();
     const auto* value=std::getenv("CUDA_MODULE_LOADING");
     if(!value || std::string(value)!=mode)throw std::runtime_error("CUDA startup changed the module loading policy unexpectedly");
 }

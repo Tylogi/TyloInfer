@@ -659,15 +659,7 @@ const char * kl_mmq_mode_name(KlMmqMode mode) {
 mfq_tensor_backend::Tensor KlMmqState::prepare_activation(
         mfq_tensor_backend::Tensor input) {
     if (mode != KlMmqMode::Nint8One) return input;
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    const auto original_shape = input.sizes().vec();
-    auto flat = input.reshape({-1, input.size(-1)}).contiguous();
-    auto quantized = nint8_one_quantize_reconstruct_cuda(flat);
-    ++activation_quantize_calls;
-    return quantized.at(3).reshape(original_shape).contiguous();
-#else
     throw std::runtime_error("NINT diagnostics require a compatibility build");
-#endif
 }
 
 void KlMmqState::reset() noexcept {

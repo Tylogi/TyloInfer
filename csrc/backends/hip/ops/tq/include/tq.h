@@ -1,8 +1,8 @@
 #pragma once
-#include "mfq_tensor_backend.h"
-#include "tyloinfer/model_source.h"
+#include "backend.h"
+#include "source/model_source.h"
 #include "tq_projection.h"
-#include "tyloinfer/tq_rows.h"
+#include "engine/weights/encoding/tq/rows.h"
 #include "runtime/row_stage.h"
 
 struct TqWeight {

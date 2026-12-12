@@ -96,10 +96,10 @@ std::vector<std::uint8_t> make_mxfp8_geometry_blob(
 void test_packed_weight_residency() {
     if (!__builtin_available(macOS 15, *)) return;
     for (const int bits : {4, 8}) {
-        mfq::metal::MlxWeightResidency::begin_load();
-        const auto weight = mfq::metal::MlxMxWeight::from_blob(
+        tyloi::metal::MlxWeightResidency::begin_load();
+        const auto weight = tyloi::metal::MlxMxWeight::from_blob(
             bits == 4 ? "MXFP4" : "MXFP8", make_blob(bits, 128, 256));
-        auto residency = mfq::metal::MlxWeightResidency::finish_load(1u << 20);
+        auto residency = tyloi::metal::MlxWeightResidency::finish_load(1u << 20);
         require(residency && residency->bytes() ==
             weight.packed_values().buffer_size() + weight.block_scales().buffer_size(),
             "MX packed values and scales are missing from weight residency");
@@ -146,7 +146,7 @@ std::vector<std::uint8_t> make_patterned_mxfp8_blob(
     return blob;
 }
 
-mfq::metal::MlxMxWeight make_patterned_block32_mxfp8_weight(
+tyloi::metal::MlxMxWeight make_patterned_block32_mxfp8_weight(
     int outputs,
     int inputs,
     int salt) {
@@ -167,7 +167,7 @@ mfq::metal::MlxMxWeight make_patterned_block32_mxfp8_weight(
         scales[index] = static_cast<std::uint8_t>(
             123 + (index * 5 + static_cast<std::size_t>(salt)) % 7);
     }
-    return mfq::metal::MlxMxWeight::from_arrays(
+    return tyloi::metal::MlxMxWeight::from_arrays(
         "MXFP8",
         array(values.begin(), Shape{outputs, inputs}),
         array(scales.begin(), Shape{scale_rows, scale_columns}),
@@ -175,7 +175,7 @@ mfq::metal::MlxMxWeight make_patterned_block32_mxfp8_weight(
         outputs);
 }
 
-mfq::metal::MlxMxWeight make_patterned_row1x32_mxfp8_weight(
+tyloi::metal::MlxMxWeight make_patterned_row1x32_mxfp8_weight(
     int outputs,
     int inputs,
     int salt) {
@@ -195,7 +195,7 @@ mfq::metal::MlxMxWeight make_patterned_row1x32_mxfp8_weight(
         scales[index] = static_cast<std::uint8_t>(
             123 + (index * 7 + static_cast<std::size_t>(salt)) % 7);
     }
-    return mfq::metal::MlxMxWeight::from_arrays(
+    return tyloi::metal::MlxMxWeight::from_arrays(
         "MXFP8",
         array(values.begin(), Shape{outputs, inputs}),
         array(scales.begin(), Shape{outputs, scale_columns}),
@@ -207,13 +207,13 @@ void test_from_arrays_shape_contract() {
     using namespace mlx::core;
     std::vector<std::uint8_t> mxfp4_values(3 * 32, 0x22);
     std::vector<std::uint8_t> mxfp4_scales(3 * 2, 127);
-    const auto exact_mxfp4 = mfq::metal::MlxMxWeight::from_arrays(
+    const auto exact_mxfp4 = tyloi::metal::MlxMxWeight::from_arrays(
         "MXFP4",
         array(mxfp4_values.begin(), Shape{3, 32}),
         array(mxfp4_scales.begin(), Shape{3, 2}),
         64,
         3);
-    const auto flat_mxfp4 = mfq::metal::MlxMxWeight::from_arrays(
+    const auto flat_mxfp4 = tyloi::metal::MlxMxWeight::from_arrays(
         "MXFP4",
         array(mxfp4_values.begin(), Shape{96}),
         array(mxfp4_scales.begin(), Shape{6}),
@@ -225,7 +225,7 @@ void test_from_arrays_shape_contract() {
         "flat MXFP4 storage did not preserve its logical geometry");
     require_invalid(
         [&] {
-            (void)mfq::metal::MlxMxWeight::from_arrays(
+            (void)tyloi::metal::MlxMxWeight::from_arrays(
                 "MXFP4",
                 array(mxfp4_values.begin(), Shape{32, 3}),
                 array(mxfp4_scales.begin(), Shape{3, 2}),
@@ -235,7 +235,7 @@ void test_from_arrays_shape_contract() {
         "transposed MXFP4 values were accepted");
     require_invalid(
         [&] {
-            (void)mfq::metal::MlxMxWeight::from_arrays(
+            (void)tyloi::metal::MlxMxWeight::from_arrays(
                 "MXFP4",
                 array(mxfp4_values.begin(), Shape{3, 32}),
                 array(mxfp4_scales.begin(), Shape{2, 3}),
@@ -245,7 +245,7 @@ void test_from_arrays_shape_contract() {
         "transposed MXFP4 scales were accepted");
     require_invalid(
         [&] {
-            (void)mfq::metal::MlxMxWeight::from_arrays(
+            (void)tyloi::metal::MlxMxWeight::from_arrays(
                 "MXFP4",
                 array(mxfp4_values.begin(), Shape{96}),
                 array(mxfp4_scales.begin(), Shape{3, 2}),
@@ -256,13 +256,13 @@ void test_from_arrays_shape_contract() {
 
     std::vector<std::uint8_t> mxfp8_values(33 * 64, 0x38);
     std::vector<std::uint8_t> mxfp8_scales(4, 127);
-    const auto exact_block32 = mfq::metal::MlxMxWeight::from_arrays(
+    const auto exact_block32 = tyloi::metal::MlxMxWeight::from_arrays(
         "MXFP8",
         array(mxfp8_values.begin(), Shape{33, 64}),
         array(mxfp8_scales.begin(), Shape{2, 2}),
         64,
         33);
-    const auto flat_block32 = mfq::metal::MlxMxWeight::from_arrays(
+    const auto flat_block32 = tyloi::metal::MlxMxWeight::from_arrays(
         "MXFP8",
         array(mxfp8_values.begin(), Shape{33 * 64}),
         array(mxfp8_scales.begin(), Shape{4}),
@@ -276,7 +276,7 @@ void test_from_arrays_shape_contract() {
         "block-32 MXFP8 storage geometry was not retained");
     require_invalid(
         [&] {
-            (void)mfq::metal::MlxMxWeight::from_arrays(
+            (void)tyloi::metal::MlxMxWeight::from_arrays(
                 "MXFP8",
                 array(mxfp8_values.begin(), Shape{64, 33}),
                 array(mxfp8_scales.begin(), Shape{2, 2}),
@@ -287,7 +287,7 @@ void test_from_arrays_shape_contract() {
 
     std::vector<std::uint8_t> block128_values(129 * 256, 0x38);
     std::vector<std::uint8_t> block128_scales(4, 127);
-    const auto exact_block128 = mfq::metal::MlxMxWeight::from_arrays(
+    const auto exact_block128 = tyloi::metal::MlxMxWeight::from_arrays(
         "MXFP8",
         array(block128_values.begin(), Shape{129, 256}),
         array(block128_scales.begin(), Shape{2, 2}),
@@ -300,7 +300,7 @@ void test_from_arrays_shape_contract() {
 
     std::vector<std::uint8_t> row1x32_values(3 * 64, 0x38);
     std::vector<std::uint8_t> row1x32_scales(3 * 2, 127);
-    const auto exact_row1x32 = mfq::metal::MlxMxWeight::from_arrays(
+    const auto exact_row1x32 = tyloi::metal::MlxMxWeight::from_arrays(
         "MXFP8",
         array(row1x32_values.begin(), Shape{3, 64}),
         array(row1x32_scales.begin(), Shape{3, 2}),
@@ -311,9 +311,9 @@ void test_from_arrays_shape_contract() {
             exact_row1x32.scale_column_block_size() == 32,
         "row-1 x column-32 MXFP8 storage geometry was not retained");
 
-    const auto blob_block32 = mfq::metal::MlxMxWeight::from_blob(
+    const auto blob_block32 = tyloi::metal::MlxMxWeight::from_blob(
         "MXFP8", make_mxfp8_geometry_blob(33, 64, 2, 2));
-    const auto blob_row1x32 = mfq::metal::MlxMxWeight::from_blob(
+    const auto blob_row1x32 = tyloi::metal::MlxMxWeight::from_blob(
         "MXFP8", make_mxfp8_geometry_blob(3, 64, 3, 2));
     require(
         blob_block32.scale_row_block_size() == 32 &&
@@ -348,7 +348,7 @@ void test_matmul(
     using namespace mlx::core;
     constexpr int outputs = 5;
     const int bits = dtype == "MXFP4" ? 4 : 8;
-    const auto weight = mfq::metal::MlxMxWeight::from_blob(
+    const auto weight = tyloi::metal::MlxMxWeight::from_blob(
         dtype, make_blob(bits, outputs, inputs));
     std::vector<float> source_values(
         static_cast<std::size_t>(rows) * inputs);
@@ -385,7 +385,7 @@ void test_embedding(const std::string& dtype, int inputs) {
     using namespace mlx::core;
     constexpr int outputs = 5;
     const int bits = dtype == "MXFP4" ? 4 : 8;
-    const auto weight = mfq::metal::MlxMxWeight::from_blob(
+    const auto weight = tyloi::metal::MlxMxWeight::from_blob(
         dtype, make_blob(bits, outputs, inputs));
     const std::vector<std::int32_t> indices{4, 1};
     auto output = astype(
@@ -408,7 +408,7 @@ void test_native_mxfp8_scale_expansion() {
     using namespace mlx::core;
     constexpr int outputs = 129;
     constexpr int inputs = 256;
-    const auto weight = mfq::metal::MlxMxWeight::from_blob(
+    const auto weight = tyloi::metal::MlxMxWeight::from_blob(
         "MXFP8", make_block_scaled_mxfp8_blob());
     std::vector<float> values(inputs, 1.0f);
     auto output = astype(
@@ -445,7 +445,7 @@ void test_mxfp8_all_codes() {
             expected[code * 32 + column] = scaled;
         }
     }
-    auto weight = mfq::metal::MlxMxWeight::from_arrays("MXFP8",
+    auto weight = tyloi::metal::MlxMxWeight::from_arrays("MXFP8",
         array(codes.begin(), Shape{256, 32}),
         array(scale_codes.begin(), Shape{8, 1}), 32, 256);
     for (auto dtype : {float16, float32}) {
@@ -484,7 +484,7 @@ void test_block_scaled_mxfp8_dequantize() {
             value = std::copysign(value, raw & 128 ? -1.f : 1.f);
             values[at] = std::ldexp(value, int(scales[(row / block) * 2 + col / block]) - 127);
         }
-        auto weight = mfq::metal::MlxMxWeight::from_arrays("MXFP8",
+        auto weight = tyloi::metal::MlxMxWeight::from_arrays("MXFP8",
             array(codes.begin(), Shape{outputs, inputs}),
             array(scales.begin(), Shape{(outputs + block - 1) / block, 2}), inputs, outputs);
         require(weight.scale_row_block_size() == block && weight.scale_column_block_size() == block,
@@ -516,7 +516,7 @@ void test_mxfp8_small_m_matches_decode() {
       for (const bool block32 : {false, true}) {
       const auto weight = block32
           ? make_patterned_block32_mxfp8_weight(outputs, inputs, 3)
-          : mfq::metal::MlxMxWeight::from_blob(
+          : tyloi::metal::MlxMxWeight::from_blob(
                 "MXFP8", make_patterned_mxfp8_blob(outputs, inputs, 3));
       for (const auto dtype : {float16, bfloat16, float32}) {
         for (int rows = 2; rows <= 6; ++rows) {
@@ -563,7 +563,7 @@ void test_native_mxfp8_scale_storage() {
         synchronize();
         clear_cache();
         const auto before = get_active_memory();
-        const auto weight = mfq::metal::MlxMxWeight::from_blob("MXFP8",
+        const auto weight = tyloi::metal::MlxMxWeight::from_blob("MXFP8",
             make_mxfp8_geometry_blob(outputs, inputs,
                 outputs / row_block, inputs / column_block));
         const auto source = ones(Shape{1, inputs}, float16);
@@ -582,11 +582,11 @@ void test_native_mxfp8_scale_storage() {
 void test_grouped_mxfp8() {
     using namespace mlx::core;
     constexpr int inputs = 128;
-    const auto first = mfq::metal::MlxMxWeight::from_blob(
+    const auto first = tyloi::metal::MlxMxWeight::from_blob(
         "MXFP8", make_blob(8, 17, inputs));
-    const auto second = mfq::metal::MlxMxWeight::from_blob(
+    const auto second = tyloi::metal::MlxMxWeight::from_blob(
         "MXFP8", make_blob(8, 9, inputs));
-    const mfq::metal::MlxGroupedLinear grouped({&first, &second});
+    const tyloi::metal::MlxGroupedLinear grouped({&first, &second});
     require(
         grouped.has_single_row_mxfp8_fast_path(),
         "grouped MXFP8 fast path was not selected");
@@ -631,11 +631,11 @@ void test_grouped_mx_small_m(const std::string& dtype) {
     const int inputs = bits == 4 ? 96 : 128;
     constexpr int first_outputs = 17;
     constexpr int second_outputs = 9;
-    const auto first = mfq::metal::MlxMxWeight::from_blob(
+    const auto first = tyloi::metal::MlxMxWeight::from_blob(
         dtype, make_blob(bits, first_outputs, inputs));
-    const auto second = mfq::metal::MlxMxWeight::from_blob(
+    const auto second = tyloi::metal::MlxMxWeight::from_blob(
         dtype, make_blob(bits, second_outputs, inputs));
-    const mfq::metal::MlxGroupedLinear grouped({&first, &second});
+    const tyloi::metal::MlxGroupedLinear grouped({&first, &second});
     for (const auto activation_dtype : {float16, bfloat16, float32}) {
       for (int rows : {1, 2, 3, 4, 5, 6, 7, 16}) {
         std::vector<float> values(
@@ -724,18 +724,18 @@ void test_mxfp4_projection_batch_bf16() {
     constexpr int projections = 7;
     constexpr int inputs = 96;
     constexpr int outputs = 17;
-    std::vector<mfq::metal::MlxLinear> linears;
+    std::vector<tyloi::metal::MlxLinear> linears;
     linears.reserve(projections);
     for (int projection = 0; projection < projections; ++projection) {
-        linears.emplace_back(mfq::metal::MlxMxWeight::from_blob(
+        linears.emplace_back(tyloi::metal::MlxMxWeight::from_blob(
             "MXFP4", make_blob(4, outputs, inputs)));
     }
-    std::vector<const mfq::metal::MlxLinear*> references;
+    std::vector<const tyloi::metal::MlxLinear*> references;
     references.reserve(linears.size());
     for (const auto& linear : linears) {
         references.push_back(&linear);
     }
-    const mfq::metal::MlxProjectionBatch batch(
+    const tyloi::metal::MlxProjectionBatch batch(
         std::move(references));
     require(
         batch.projection_count() == projections &&
@@ -772,11 +772,11 @@ void test_grouped_mxfp8_swiglu() {
     using namespace mlx::core;
     constexpr int inputs = 128;
     constexpr int outputs = 17;
-    const auto gate = mfq::metal::MlxMxWeight::from_blob(
+    const auto gate = tyloi::metal::MlxMxWeight::from_blob(
         "MXFP8", make_blob(8, outputs, inputs));
-    const auto up = mfq::metal::MlxMxWeight::from_blob(
+    const auto up = tyloi::metal::MlxMxWeight::from_blob(
         "MXFP8", make_blob(8, outputs, inputs));
-    const mfq::metal::MlxGroupedLinear grouped({&gate, &up});
+    const tyloi::metal::MlxGroupedLinear grouped({&gate, &up});
     std::vector<float> values(inputs);
     for (int index = 0; index < inputs; ++index) {
         values[static_cast<std::size_t>(index)] =
@@ -847,11 +847,11 @@ void test_grouped_mxfp8_swiglu_small_m_matches_decode() {
     using namespace mlx::core;
     constexpr int inputs = 512;
     constexpr int outputs = 64;
-    const auto gate = mfq::metal::MlxMxWeight::from_blob(
+    const auto gate = tyloi::metal::MlxMxWeight::from_blob(
         "MXFP8", make_patterned_mxfp8_blob(outputs, inputs, 23));
-    const auto up = mfq::metal::MlxMxWeight::from_blob(
+    const auto up = tyloi::metal::MlxMxWeight::from_blob(
         "MXFP8", make_patterned_mxfp8_blob(outputs, inputs, 31));
-    const mfq::metal::MlxGroupedLinear grouped({&gate, &up});
+    const tyloi::metal::MlxGroupedLinear grouped({&gate, &up});
     for (const auto dtype : {float16, bfloat16}) {
         for (int rows = 2; rows <= 6; ++rows) {
             std::vector<float> values(
@@ -904,14 +904,14 @@ void test_projection_batch_mxfp8_swiglu() {
     constexpr int rows = 4;
     constexpr int inputs = 128;
     constexpr int outputs = 32;
-    const mfq::metal::MlxLinear gate(
-        mfq::metal::MlxMxWeight::from_blob(
+    const tyloi::metal::MlxLinear gate(
+        tyloi::metal::MlxMxWeight::from_blob(
             "MXFP8", make_patterned_mxfp8_blob(outputs, inputs, 41)));
-    const mfq::metal::MlxLinear up(
-        mfq::metal::MlxMxWeight::from_blob(
+    const tyloi::metal::MlxLinear up(
+        tyloi::metal::MlxMxWeight::from_blob(
             "MXFP8", make_patterned_mxfp8_blob(outputs, inputs, 47)));
-    const mfq::metal::MlxProjectionBatch batch(
-        std::vector<const mfq::metal::MlxLinear*>{&gate, &up});
+    const tyloi::metal::MlxProjectionBatch batch(
+        std::vector<const tyloi::metal::MlxLinear*>{&gate, &up});
     require(
         batch.projections_share_group(0, 2),
         "MXFP8 SwiGLU projections were not registered as one group");
@@ -934,7 +934,7 @@ void test_projection_batch_mxfp8_swiglu() {
     require(
         gate_ref.has_value() && up_ref.has_value(),
         "MXFP8 SwiGLU grouped references are unavailable");
-    const mfq::metal::MlxGroupedLinear grouped({*gate_ref, *up_ref});
+    const tyloi::metal::MlxGroupedLinear grouped({*gate_ref, *up_ref});
     auto expected = contiguous(grouped.small_m_swiglu(input, 1.75f));
     eval(actual, expected);
     require(
@@ -946,62 +946,12 @@ void test_projection_batch_mxfp8_swiglu() {
         "projection-batch MXFP8 SwiGLU differs from the native kernel");
 }
 
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-void test_grouped_mxfp8_q8() {
-    using namespace mlx::core;
-    constexpr int inputs = 128;
-    const auto first = mfq::metal::MlxMxWeight::from_blob(
-        "MXFP8", make_blob(8, 19, inputs));
-    const auto second = mfq::metal::MlxNint8ZeroWeight::from_blob(
-        make_q8_blob(11, inputs));
-    const auto third = mfq::metal::MlxMxWeight::from_blob(
-        "MXFP8", make_blob(8, 7, inputs));
-    const mfq::metal::MlxGroupedLinear grouped(
-        {&first, &second, &third});
-    require(
-        grouped.has_single_row_mxfp8_fast_path(),
-        "mixed grouped MXFP8 fast path was not selected");
-    std::vector<float> values(inputs);
-    for (int index = 0; index < inputs; ++index) {
-        values[static_cast<std::size_t>(index)] =
-            static_cast<float>((index % 9) - 4) / 16.0f;
-    }
-    auto input = astype(
-        array(values.begin(), Shape{1, inputs}),
-        float16);
-    std::vector<array> expected{
-        astype(first.matmul(input), float32),
-        astype(second.matmul(input), float32),
-        astype(third.matmul(input), float32),
-    };
-    auto actual = grouped(input);
-    for (auto& value : actual) {
-        value = astype(value, float32);
-    }
-    eval(expected);
-    eval(actual);
-    require(actual.size() == expected.size(), "mixed grouped output count");
-    for (std::size_t projection = 0; projection < actual.size(); ++projection) {
-        require(
-            actual[projection].shape() == expected[projection].shape(),
-            "mixed grouped output shape mismatch");
-        for (std::size_t index = 0; index < actual[projection].size(); ++index) {
-            require(
-                std::fabs(
-                    actual[projection].data<float>()[index] -
-                    expected[projection].data<float>()[index]) < 2e-4f,
-                "mixed grouped MXFP8/NINT8-0 projection mismatch");
-        }
-    }
-}
-
-#endif
 
 void test_grouped_mxfp8_inverse_rope() {
     using namespace mlx::core;
     constexpr int inputs = 128;
     constexpr int outputs = 10;
-    const auto weight = mfq::metal::MlxMxWeight::from_blob(
+    const auto weight = tyloi::metal::MlxMxWeight::from_blob(
         "MXFP8", make_blob(8, outputs, inputs));
     std::vector<float> values(2 * inputs, 0.5f);
     std::fill(values.begin() + inputs, values.end(), -0.25f);
@@ -1038,7 +988,7 @@ void test_grouped_mxfp8_inverse_rope_small_m_matches_decode() {
     constexpr int outputs = 16;
     constexpr int head_dimension = 128;
     constexpr int rotary_dimension = 64;
-    const auto weight = mfq::metal::MlxMxWeight::from_blob(
+    const auto weight = tyloi::metal::MlxMxWeight::from_blob(
         "MXFP8", make_patterned_mxfp8_blob(outputs, inputs, 19));
     for (int rows = 2; rows <= 6; ++rows) {
         std::vector<float> values(
@@ -1121,7 +1071,7 @@ void test_grouped_mxfp8_inverse_rope_small_m_matches_decode() {
 }
 
 mlx::core::array block32_inverse_rope_reference(
-    const mfq::metal::MlxMxWeight& weight,
+    const tyloi::metal::MlxMxWeight& weight,
     const mlx::core::array& input,
     int groups,
     const mlx::core::array& cosine,
@@ -1147,7 +1097,7 @@ mlx::core::array block32_inverse_rope_reference(
         concatenate(
             {
                 std::move(prefix),
-                mfq::metal::mlx_rope_adjacent(
+                tyloi::metal::mlx_rope_adjacent(
                     rotary_values,
                     cosine,
                     sine,
@@ -1234,7 +1184,7 @@ void test_grouped_block32_mxfp8_fp16_inverse_rope_dispatch() {
     constexpr int groups = 2, inputs = 512, output_width = 16;
     constexpr int head_dimension = 64, rotary_dimension = 16;
     const auto weight = make_patterned_block32_mxfp8_weight(groups * output_width, inputs, 47);
-    const mfq::metal::MlxLinear operation(weight);
+    const tyloi::metal::MlxLinear operation(weight);
     for (int tokens = 1; tokens <= 6; ++tokens) {
         auto input = astype(reshape(sin(arange(tokens * groups * inputs, float32)) * 0.13f,
             {1, tokens, groups * inputs / head_dimension, head_dimension}), float16);
@@ -1259,7 +1209,7 @@ void test_grouped_block32_mxfp8_fp16_inverse_rope_dispatch() {
         require(fused == (tokens == 1) && separate_rope == (tokens != 1),
             "FP16 inverse-RoPE production dispatch mismatch");
         auto reference = weight.grouped_row_matmul(reshape(
-            mfq::metal::mlx_rope_adjacent(input, rotary_dimension, cosine, sine, true),
+            tyloi::metal::mlx_rope_adjacent(input, rotary_dimension, cosine, sine, true),
             {1, tokens, groups, inputs}), groups);
         actual = contiguous(actual);
         reference = contiguous(reference);
@@ -1374,7 +1324,7 @@ void test_grouped_row_mxfp8_prefill() {
     constexpr int outputs_per_group = 3;
     constexpr int inputs = 128;
     constexpr int tokens = 3;
-    const auto weight = mfq::metal::MlxMxWeight::from_blob(
+    const auto weight = tyloi::metal::MlxMxWeight::from_blob(
         "MXFP8",
         make_blob(
             8,
@@ -1500,7 +1450,7 @@ void test_grouped_row_mxfp8_dense_batch() {
     for (const int block : {32, 128}) {
         const auto weight = block == 32
             ? make_patterned_block32_mxfp8_weight(groups * outputs, inputs, 41)
-            : mfq::metal::MlxMxWeight::from_blob("MXFP8",
+            : tyloi::metal::MlxMxWeight::from_blob("MXFP8",
                 make_patterned_mxfp8_blob(groups * outputs, inputs, 41));
         for (const auto dtype : {float16, float32}) {
             auto input = astype(array(values.begin(), Shape{2, tokens, groups, inputs}), dtype);
@@ -1531,7 +1481,7 @@ void test_grouped_row_mxfp8_verify() {
     constexpr int groups = 2;
     constexpr int outputs_per_group = 8;
     constexpr int inputs = 256;
-    const auto weight = mfq::metal::MlxMxWeight::from_blob(
+    const auto weight = tyloi::metal::MlxMxWeight::from_blob(
         "MXFP8",
         make_blob(
             8,
@@ -1591,13 +1541,13 @@ void test_grouped_mxfp8_small_m_matches_decode() {
     // final FP16 store can hide reduction-order differences which become
     // visible after 4096 products.
     constexpr int inputs = 4096;
-    auto first = mfq::metal::MlxMxWeight::from_blob(
+    auto first = tyloi::metal::MlxMxWeight::from_blob(
         "MXFP8", make_patterned_mxfp8_blob(1024, inputs, 3));
-    auto second = mfq::metal::MlxMxWeight::from_blob(
+    auto second = tyloi::metal::MlxMxWeight::from_blob(
         "MXFP8", make_patterned_mxfp8_blob(512, inputs, 7));
-    auto third = mfq::metal::MlxMxWeight::from_blob(
+    auto third = tyloi::metal::MlxMxWeight::from_blob(
         "MXFP8", make_patterned_mxfp8_blob(64, inputs, 11));
-    const mfq::metal::MlxGroupedLinear grouped({
+    const tyloi::metal::MlxGroupedLinear grouped({
         &first,
         &second,
         &third,
@@ -1656,9 +1606,9 @@ void test_grouped_mxfp8_small_m_matches_decode() {
 
 void test_block32_mxfp8_swiglu_pair() {
     using namespace mlx::core;
-    using mfq::metal::MlxLinear;
-    using mfq::metal::MlxMxWeight;
-    using mfq::metal::MlxProjectionBatch;
+    using tyloi::metal::MlxLinear;
+    using tyloi::metal::MlxMxWeight;
+    using tyloi::metal::MlxProjectionBatch;
     for (const auto& [inputs, outputs] : std::vector<std::pair<int, int>>{
             {32, 7}, {96, 17}, {256, 257}, {5120, 513}}) {
         for (int gate_rows : {1, 32}) for (int up_rows : {1, 32}) {
@@ -1689,8 +1639,8 @@ void test_block32_mxfp8_swiglu_pair() {
                 const auto pair = MlxMxWeight::projection_group_matmul(weights, input);
                 for (float limit : {0.f, .25f, 10.f}) {
                     auto expected = limit > 0.f
-                        ? mfq::metal::moe_limited_swiglu_pair(pair[0], pair[1], limit)
-                        : mfq::metal::moe_swiglu_pair(pair[0], pair[1]);
+                        ? tyloi::metal::moe_limited_swiglu_pair(pair[0], pair[1], limit)
+                        : tyloi::metal::moe_swiglu_pair(pair[0], pair[1]);
                     if (limit == 0.f && dtype == bfloat16) expected = astype(expected, bfloat16);
                     auto actual = contiguous(batch.swiglu(input, limit));
                     eval(expected, actual);
@@ -1711,7 +1661,7 @@ void test_block32_mxfp8_swiglu_pair() {
             auto input = astype(reshape(sin(arange(2 * inputs, float32)), Shape{inputs, 2}), float16);
             input = transpose(input);
             const auto pair = MlxMxWeight::projection_group_matmul(weights, input);
-            auto expected = mfq::metal::moe_limited_swiglu_pair(pair[0], pair[1], 10.f);
+            auto expected = tyloi::metal::moe_limited_swiglu_pair(pair[0], pair[1], 10.f);
             auto actual = contiguous(batch.swiglu(input, 10.f));
             eval(expected, actual);
             require(actual.shape() == Shape{2, outputs} && std::memcmp(actual.data<std::uint8_t>(),
@@ -1736,7 +1686,7 @@ void test_block32_mxfp8_projection_batch() {
     using namespace mlx::core;
     constexpr int inputs = 512;
     const std::array<int, 7> widths{64, 32, 96, 16, 48, 80, 24};
-    std::vector<mfq::metal::MlxLinear> linears;
+    std::vector<tyloi::metal::MlxLinear> linears;
     linears.reserve(widths.size());
     for (std::size_t projection = 0;
          projection < widths.size();
@@ -1752,12 +1702,12 @@ void test_block32_mxfp8_projection_batch() {
                   53 + static_cast<int>(projection) * 3);
         linears.emplace_back(std::move(weight));
     }
-    std::vector<const mfq::metal::MlxLinear*> references;
+    std::vector<const tyloi::metal::MlxLinear*> references;
     references.reserve(linears.size());
     for (const auto& linear : linears) {
         references.push_back(&linear);
     }
-    const mfq::metal::MlxProjectionBatch batch(std::move(references));
+    const tyloi::metal::MlxProjectionBatch batch(std::move(references));
     require(
         batch.grouped_projection_count() == linears.size() &&
             batch.projections_share_group(0, linears.size()),
@@ -1862,9 +1812,6 @@ int main() {
         test_grouped_mxfp8_swiglu();
         test_grouped_mxfp8_swiglu_small_m_matches_decode();
         test_projection_batch_mxfp8_swiglu();
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-        test_grouped_mxfp8_q8();
-#endif
         test_grouped_mxfp8_inverse_rope();
         test_grouped_mxfp8_inverse_rope_small_m_matches_decode();
         test_grouped_block32_mxfp8_inverse_rope_matches_native_qmv();

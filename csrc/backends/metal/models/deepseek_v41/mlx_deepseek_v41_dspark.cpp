@@ -1,6 +1,9 @@
+#include "engine/weights/cache/metal_mfe.h"
+#include "mlx_projection_batch.h"
 #include "mlx_deepseek_v41_dspark.h"
 
-#include "mlx_detached_copy.h"
+#include "engine/backends/metal/ops/tensor.h"
+#include "engine/backends/metal/native/tensor/tensor.h"
 #include "mlx_deepseek_v41_attention.h"
 #include "mlx_dsa.h"
 #include "mlx_mx.h"
@@ -16,7 +19,7 @@
 #include <string_view>
 #include <utility>
 
-namespace mfq::metal {
+namespace tyloi::metal {
 namespace {
 
 using mlx::core::Dtype;
@@ -277,7 +280,8 @@ const array& MlxDeepseekV41DSparkState::ring(std::size_t stage) const {
 MlxDeepseekV41DSparkState MlxDeepseekV41DSparkState::snapshot(bool copy_arrays) const {
     std::vector<array> rings;
     rings.reserve(rings_.size());
-    for (const auto& ring : rings_) rings.push_back(copy_arrays ? detached_copy(ring) : ring);
+    for (const auto& ring : rings_) rings.push_back(copy_arrays ? mlx::core::array(tyloi::metal::as_array(
+        tyloi::metal::ops::clone(tyloi::metal::tensor(ring)))) : ring);
     return MlxDeepseekV41DSparkState(std::move(rings), position_);
 }
 
@@ -880,4 +884,4 @@ void MlxDeepseekV41DSpark::use_tq_offload(const std::shared_ptr<MlxTqExpertCache
     for (auto& stage : impl_->stages) stage.moe.use_tq_offload(cache);
 }
 
-} // namespace mfq::metal
+} // namespace tyloi::metal

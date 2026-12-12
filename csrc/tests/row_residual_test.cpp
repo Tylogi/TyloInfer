@@ -1,8 +1,7 @@
-#include "tyloinfer/model_source.h"
-#include "tyloinfer/gguf_model_source.h"
-#include "tyloinfer/row_residual.h"
+#include "components/ggml/include/gguf.h"
+#include "engine/models/source/gguf_source.h"
+#include "engine/weights/source/row_residual.h"
 #include "row_residual_fixture.h"
-#include "gguf.h"
 #include "nlohmann/json.hpp"
 #include <cstring>
 #include <iostream>
@@ -32,14 +31,14 @@ int main() try {
     ggml_set_name(weight,"blk.0.ffn_gate.weight");
     std::memset(weight->data,17,ggml_nbytes(weight));gguf_add_tensor(header,weight);
     gguf_write_to_file(header,base.string().c_str(),false);gguf_free(header);ggml_free(context);
-    auto original=std::make_shared<mfq::GgufModelSource>(base);
+    auto original=std::make_shared<tyloi::models::GgufSource>(base);
     const std::string name="model.block.0.mlp.gate.weight";
     const auto frozen=original->read(name);
     nlohmann::json document{{"format","tyloinfer-row-residual-v1"},
         {"base",base.filename().string()},
         {"tensors",{{"blk.0.ffn_gate.weight",residual.path().filename().string()}}}};
     const auto write=[&]{std::ofstream output(manifest);output<<document.dump();};write();
-    auto source=mfq::open_model_source(manifest);
+    auto source=tyloi::open_model_source(manifest);
     require(source->read(name)==frozen,"residual source changed original GGUF bytes");
     require(source->metadata()==original->metadata() && source->assets()==original->assets(),
         "residual source lost model metadata or assets");
@@ -60,10 +59,10 @@ int main() try {
         update.seekp(-1,std::ios::end);const char changed=char(row.back()^0xff);update.write(&changed,1);
     }
     require(correction->read_row(7)==row,"publishing a new residual mutated a loaded snapshot");
-    mfq::RowResidualFile newer(residual.path());
+    tyloi::RowResidualFile newer(residual.path());
     require(newer.read_row(7)!=row,"new residual reader did not see the published snapshot");
     document["tensors"][name]=residual.path().filename().string();write();
-    rejected=false;try{mfq::open_model_source(manifest);}catch(const std::invalid_argument&){rejected=true;}
+    rejected=false;try{tyloi::open_model_source(manifest);}catch(const std::invalid_argument&){rejected=true;}
     require(rejected,"duplicate residual alias was accepted");
     require(original->read(name)==frozen,"residual update changed the base checkpoint");
     std::cout<<"PASS: residual manifest, canonical names, immutable snapshots and bounded reads\n";

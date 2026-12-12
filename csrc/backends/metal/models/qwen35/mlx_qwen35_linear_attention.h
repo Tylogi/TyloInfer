@@ -1,6 +1,9 @@
 #pragma once
 
+#include "mlx_projection_batch.h"
 #include "mlx_linear_attention.h"
+#include "engine/state/recurrent/state.h"
+#include "engine/models/common/linear.h"
 #include "mlx_qwen35_full_attention.h"
 #include "qwen35_model.h"
 
@@ -9,7 +12,7 @@
 
 #include <mlx/mlx.h>
 
-namespace mfq::metal {
+namespace tyloi::metal {
 
 struct MlxQwen35LinearAttentionCacheSnapshot {
     mlx::core::array convolution_state = mlx::core::array(0.0f);
@@ -22,9 +25,6 @@ struct MlxQwen35LinearAttentionCacheSnapshot {
     }
 };
 
-using MlxQwen35LinearAttentionRollback =
-    MlxGatedDeltaSpeculativeState;
-
 // Qwen3.5/3.6 Gated DeltaNet decoder block.
 //
 // The block accepts either the combined qkv projection used by GGUF MFQ
@@ -35,13 +35,13 @@ class MlxQwen35LinearAttentionBlock {
 public:
     static MlxQwen35LinearAttentionBlock load(
         const MfqContainer& model,
-        const Qwen35Config& config,
+        const Config& config,
         const Qwen35TensorNames& names,
         std::size_t layer_index,
         MlxLinear::GgufAccess gguf_access = MlxLinear::GgufAccess::general);
 
     MlxQwen35LinearAttentionBlock(
-        Qwen35Config config,
+        Config config,
         bool gguf_layout,
         MlxRmsNorm attention_norm,
         std::optional<MlxLinear> combined_qkv,
@@ -132,15 +132,9 @@ public:
         return alpha_beta_grouped_;
     }
 
-    const std::optional<mlx::core::array>& convolution_state()
-        const noexcept {
-        return convolution_state_;
-    }
-    const std::optional<mlx::core::array>& recurrent_state()
-        const noexcept {
-        return recurrent_state_;
-    }
-    const Qwen35Config& config() const noexcept {
+    std::optional<mlx::core::array> convolution_state() const;
+    std::optional<mlx::core::array> recurrent_state() const;
+    const Config& config() const noexcept {
         return config_;
     }
 
@@ -151,7 +145,7 @@ private:
         const mlx::core::array& input, int position_offset, int confirmed_tokens,
         bool attention_only);
 
-    Qwen35Config config_;
+    Config config_;
     bool gguf_layout_ = false;
     bool split_input_ = false;
     MlxRmsNorm attention_norm_;
@@ -172,16 +166,13 @@ private:
     MlxLinear output_;
     MlxRmsNorm ffn_norm_;
     MlxQwen35DenseSwiGlu ffn_;
-    std::optional<mlx::core::array> convolution_state_;
-    std::optional<mlx::core::array> recurrent_state_;
-    std::optional<mlx::core::array> zero_convolution_state_;
-    std::optional<mlx::core::array> zero_recurrent_state_;
+    tyloi::state::Recurrent cache_;
+    tyloi::state::Recurrent::State zero_state_{{}, {}, false};
     MlxResourceTelemetry resources_;
     int zero_cache_batch_ = 0;
     int cache_position_ = 0;
     int cache_batch_ = 0;
-    std::optional<MlxQwen35LinearAttentionRollback>
-        speculative_rollback_;
+    tyloi::models::LinearInputs projected_;
 };
 
-} // namespace mfq::metal
+} // namespace tyloi::metal

@@ -14,11 +14,11 @@
 namespace {
 
 MfqTokenConstraintPtr alternating_constraint() {
-    return mfq::metal::test::grammar_constraint(3, "root ::= \"a\" \"b\" root");
+    return tyloi::metal::test::grammar_constraint(3, "root ::= \"a\" \"b\" root");
 }
 
 void check_prepared_target_tokens() {
-    using namespace mfq::metal;
+    using namespace tyloi::metal;
     using namespace mlx::core;
     for (int mode = 0; mode < 4; ++mode) {
         std::vector<std::int64_t> reference;
@@ -70,10 +70,10 @@ void check_prepared_target_tokens() {
 } // namespace
 
 int main() {
-    using mfq::metal::verify_greedy_mtp;
-    using mfq::metal::verify_stochastic_mtp;
-    using mfq::metal::verify_stochastic_mtp_top_k_device;
-    using mfq::metal::verify_stochastic_mtp_top_k_chain_device;
+    using tyloi::metal::verify_greedy_mtp;
+    using tyloi::metal::verify_stochastic_mtp;
+    using tyloi::metal::verify_stochastic_mtp_top_k_device;
+    using tyloi::metal::verify_stochastic_mtp_top_k_chain_device;
     try {
         check_prepared_target_tokens();
         {
@@ -93,7 +93,7 @@ int main() {
             }
         }
         {
-            mfq::metal::MlxDsparkDepthController controller(3);
+            tyloi::metal::MlxDsparkDepthController controller(3);
             if (controller.depth() != 2) {
                 throw std::runtime_error(
                     "adaptive MTP controller did not start at depth two");
@@ -112,7 +112,7 @@ int main() {
             }
         }
         {
-            mfq::metal::MlxDsparkDepthController controller(1);
+            tyloi::metal::MlxDsparkDepthController controller(1);
             controller.observe(1, 0, 80.0);
             controller.observe(1, 0, 75.0);
             controller.observe(1, 0, 70.0);
@@ -137,7 +137,7 @@ int main() {
             }
         }
         {
-            mfq::metal::MlxDsparkDepthController controller(3);
+            tyloi::metal::MlxDsparkDepthController controller(3);
             controller.observe(2, 0, 70.0);
             controller.observe(2, 0, 65.0);
             controller.observe(2, 0, 60.0);
@@ -164,7 +164,7 @@ int main() {
             }
         }
         {
-            mfq::metal::MlxDsparkDepthController controller(3, 3);
+            tyloi::metal::MlxDsparkDepthController controller(3, 3);
             controller.observe(3, 3, 45.0);
             controller.observe(3, 3, 44.0);
             controller.observe(3, 3, 43.0);
@@ -177,7 +177,7 @@ int main() {
             }
         }
         {
-            mfq::metal::MlxDsparkDepthController controller(5, 5);
+            tyloi::metal::MlxDsparkDepthController controller(5, 5);
             controller.observe(5, 5, 1104.0);
             controller.observe(5, 5, 721.0);
             controller.observe(5, 5, 235.0);
@@ -193,7 +193,7 @@ int main() {
             }
         }
         {
-            mfq::metal::MlxDsparkDepthController controller(5);
+            tyloi::metal::MlxDsparkDepthController controller(5);
             controller.observe(2, 2, 30.0);
             controller.observe(2, 2, 29.0);
             controller.observe(2, 2, 28.0);
@@ -238,7 +238,7 @@ int main() {
             }
         }
         {
-            mfq::metal::MlxDsparkDepthController controller(1);
+            tyloi::metal::MlxDsparkDepthController controller(1);
             for (int cycle = 0; cycle < 3; ++cycle) controller.observe(1, 0, 70.0);
             for (int cycle = 0; cycle < 3; ++cycle) controller.observe(0, 0, 40.0);
             controller.observe(1, 0, 70.0);
@@ -250,7 +250,7 @@ int main() {
                 throw std::runtime_error("MTP retained an obsolete depth cost after a long observation gap");
         }
         {
-            mfq::metal::MlxDsparkDepthController controller(5);
+            tyloi::metal::MlxDsparkDepthController controller(5);
             for (int cycle = 0; cycle < 3; ++cycle) controller.observe(2, 2, 205.0);
             for (int cycle = 0; cycle < 3; ++cycle) controller.observe(0, 0, 72.0);
             controller.observe(2, 2, 205.0);
@@ -260,7 +260,7 @@ int main() {
             }
         }
         {
-            mfq::metal::MlxDsparkDepthController controller(5);
+            tyloi::metal::MlxDsparkDepthController controller(5);
             for (double cost : {453.228, 247.125, 255.910}) controller.observe(2, 2, cost);
             for (double cost : {98.5095, 87.8225, 82.4464}) controller.observe(0, 0, cost);
             if (controller.depth() != 2) throw std::runtime_error("DSpark omitted its post-baseline cost refresh");
@@ -270,7 +270,7 @@ int main() {
                 throw std::runtime_error("DSpark kept a cold speculative cost after residency changed");
         }
         {
-            mfq::metal::MlxDsparkDepthController controller(3);
+            tyloi::metal::MlxDsparkDepthController controller(3);
             controller.observe(2, 0, 5000.0, false);
             if (controller.depth() != 2) throw std::runtime_error("DSpark counted an invalid timing sample as warmup");
             for (int cycle = 0; cycle < 3; ++cycle) controller.observe(2, 0, 60.0);
@@ -284,19 +284,19 @@ int main() {
         {
             int target_position = 0, verify_calls = 0, decode_calls = 0, resolve_calls = 0;
             mfq::engine::mtp::PolicyState policy_state;
-            mfq::metal::MlxMtpEngineCallbacks callbacks;
-            callbacks.predictor = mfq::metal::MlxMtpPredictorDescriptor::recurrent(3);
+            tyloi::metal::MlxMtpEngineCallbacks callbacks;
+            callbacks.predictor = tyloi::metal::MlxMtpPredictorDescriptor::recurrent(3);
             callbacks.policy_state = &policy_state;
             callbacks.target_cache_position = [&] { return target_position; };
-            callbacks.prepare_draft = [&](const mfq::metal::MlxMtpDraftContext& context,
-                const mfq::metal::MlxMtpTokenSelector& select) {
+            callbacks.prepare_draft = [&](const tyloi::metal::MlxMtpDraftContext& context,
+                const tyloi::metal::MlxMtpTokenSelector& select) {
                 for (int position = 0; position < context.requested_depth; ++position)
                     (void)select(mlx::core::array({0.f, 10.f, 0.f}, mlx::core::Shape{1, 3}));
             };
             const auto target_step = [&](int depth) {
                 target_position += depth+1;
                 std::this_thread::sleep_for(std::chrono::milliseconds(depth ? 12 : 1));
-                return mfq::metal::MlxMtpTargetBatch{
+                return tyloi::metal::MlxMtpTargetBatch{
                     mlx::core::broadcast_to(mlx::core::array({10.f, 0.f, 0.f}, mlx::core::Shape{1, 3}),
                         mlx::core::Shape{depth+1, 3}),
                     mlx::core::zeros(mlx::core::Shape{1, depth+1, 1})};
@@ -313,12 +313,12 @@ int main() {
                 ++resolve_calls;
                 target_position -= depth-accepted;
             };
-            mfq::metal::MlxSamplingParams sampling;
+            tyloi::metal::MlxSamplingParams sampling;
             sampling.temperature = 0;
             sampling.mtp_max_draft_tokens = 3;
-            mfq::metal::MlxMtpGenerationStats stats;
+            tyloi::metal::MlxMtpGenerationStats stats;
             std::vector<std::int64_t> output;
-            const auto generated = mfq::metal::run_mlx_mtp_generation({
+            const auto generated = tyloi::metal::run_mlx_mtp_generation({
                 3, 256, 512, mlx::core::array({10.f, 0.f, 0.f}, mlx::core::Shape{1, 3}),
                 sampling, std::nullopt, {}, [&](std::int64_t token) {
                     output.push_back(token);
@@ -334,7 +334,7 @@ int main() {
             sampling.temperature = 1.0;
             sampling.top_k = 3;
             sampling.repetition_penalty = 1.1;
-            const auto constrained_generated = mfq::metal::run_mlx_mtp_generation({
+            const auto constrained_generated = tyloi::metal::run_mlx_mtp_generation({
                 3, 256, 512, mlx::core::array({10.f, 0.f, 0.f}, mlx::core::Shape{1, 3}),
                 sampling, mlx::core::zeros(mlx::core::Shape{3}, mlx::core::int32), {},
                 [&](std::int64_t token) {
@@ -385,7 +385,7 @@ int main() {
             }
         }
         {
-            auto verification_ids = mfq::metal::mlx_mtp_verification_ids(
+            auto verification_ids = tyloi::metal::mlx_mtp_verification_ids(
                 7,
                 mlx::core::array({8, 9}, mlx::core::int32),
                 2);
@@ -401,10 +401,10 @@ int main() {
                 {1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f},
                 mlx::core::Shape{1, 3, 2},
                 mlx::core::float32);
-            mfq::metal::MlxMtpDraftContext context;
+            tyloi::metal::MlxMtpDraftContext context;
             context.accepted_drafts = 1;
             context.verified_hidden = &verified_hidden;
-            auto committed = mfq::metal::mlx_mtp_committed_hidden(
+            auto committed = tyloi::metal::mlx_mtp_committed_hidden(
                 context, 1, 2);
             committed.eval();
             const auto* hidden = committed.data<float>();
@@ -552,7 +552,7 @@ int main() {
             }
         }
         {
-            mfq::metal::MlxMtpHistoryBuffer history;
+            tyloi::metal::MlxMtpHistoryBuffer history;
             const std::array<std::int32_t, 2> first{10, 11};
             const std::array<std::int32_t, 3> second{12, 13, 14};
             history.append(mlx::core::array({1.0f, 2.0f}, mlx::core::Shape{1, 2, 1}), first);
@@ -604,15 +604,15 @@ int main() {
             int maximum_seen_depth = 0;
             bool delayed_preparation = false;
             std::vector<std::int64_t> emitted;
-            mfq::metal::MlxMtpEngineCallbacks callbacks;
+            tyloi::metal::MlxMtpEngineCallbacks callbacks;
             callbacks.predictor =
-                mfq::metal::MlxMtpPredictorDescriptor::recurrent(2);
+                tyloi::metal::MlxMtpPredictorDescriptor::recurrent(2);
             callbacks.target_cache_position = [&] {
                 return target_position;
             };
             callbacks.prepare_draft = [&](
-                const mfq::metal::MlxMtpDraftContext& context,
-                const mfq::metal::MlxMtpTokenSelector& select_token) {
+                const tyloi::metal::MlxMtpDraftContext& context,
+                const tyloi::metal::MlxMtpTokenSelector& select_token) {
                 if (delayed_preparation)
                     std::this_thread::sleep_for(std::chrono::milliseconds(5));
                 for (int position = 0;
@@ -629,7 +629,7 @@ int main() {
                 int draft_count) {
                 maximum_seen_depth = std::max(maximum_seen_depth, draft_count);
                 target_position += draft_count + 1;
-                return mfq::metal::MlxMtpTargetBatch{
+                return tyloi::metal::MlxMtpTargetBatch{
                     mlx::core::broadcast_to(
                         mlx::core::array(
                             {10.0f, 0.0f, 0.0f},
@@ -645,12 +645,12 @@ int main() {
                 target_position -= drafted - accepted;
                 ++resolved_cycles;
             };
-            mfq::metal::MlxSamplingParams sampling;
+            tyloi::metal::MlxSamplingParams sampling;
             sampling.temperature = 0.0;
             sampling.mtp_max_draft_tokens = 2;
-            mfq::metal::MlxMtpGenerationStats stats;
-            const auto generated = mfq::metal::run_mlx_mtp_generation(
-                mfq::metal::MlxMtpEngineRequest{
+            tyloi::metal::MlxMtpGenerationStats stats;
+            const auto generated = tyloi::metal::run_mlx_mtp_generation(
+                tyloi::metal::MlxMtpEngineRequest{
                     3,
                     5,
                     32,
@@ -680,8 +680,8 @@ int main() {
             const std::array<std::int64_t, 1> eos{0};
             for (const bool warmup : {false, true}) {
                 sampling.warmup = warmup;
-                const auto count = mfq::metal::run_mlx_mtp_generation(
-                    mfq::metal::MlxMtpEngineRequest{
+                const auto count = tyloi::metal::run_mlx_mtp_generation(
+                    tyloi::metal::MlxMtpEngineRequest{
                         3, 5, 32,
                         mlx::core::array({10.0f, 0.0f, 0.0f}, mlx::core::Shape{1, 3}),
                         sampling, std::nullopt, eos,
@@ -695,13 +695,13 @@ int main() {
                 target_position = resolved_cycles = 0;
                 emitted.clear();
             }
-            callbacks.predictor = mfq::metal::MlxMtpPredictorDescriptor::recurrent(5);
+            callbacks.predictor = tyloi::metal::MlxMtpPredictorDescriptor::recurrent(5);
             sampling.warmup = true;
             for (int depth = 1; depth <= 5; ++depth) {
                 sampling.mtp_max_draft_tokens = depth;
                 maximum_seen_depth = 0;
-                const auto count = mfq::metal::run_mlx_mtp_generation(
-                    mfq::metal::MlxMtpEngineRequest{
+                const auto count = tyloi::metal::run_mlx_mtp_generation(
+                    tyloi::metal::MlxMtpEngineRequest{
                         3, depth + 2, 32,
                         mlx::core::array({10.0f, 0.0f, 0.0f}, mlx::core::Shape{1, 3}),
                         sampling, std::nullopt, eos, [](std::int64_t) { return true; },
@@ -710,12 +710,12 @@ int main() {
                     throw std::runtime_error("MTP warmup did not execute the requested verification width");
                 target_position = resolved_cycles = 0;
             }
-            callbacks.predictor = mfq::metal::MlxMtpPredictorDescriptor::recurrent(2);
+            callbacks.predictor = tyloi::metal::MlxMtpPredictorDescriptor::recurrent(2);
             sampling.mtp_max_draft_tokens = 2;
             sampling.warmup = false;
             delayed_preparation = true;
-            const auto timed_generated = mfq::metal::run_mlx_mtp_generation(
-                mfq::metal::MlxMtpEngineRequest{
+            const auto timed_generated = tyloi::metal::run_mlx_mtp_generation(
+                tyloi::metal::MlxMtpEngineRequest{
                     3, 32, 64,
                     mlx::core::array({10.0f, 0.0f, 0.0f}, mlx::core::Shape{1, 3}),
                     sampling, std::nullopt, {},
@@ -737,15 +737,15 @@ int main() {
         {
             int target_position = 0;
             std::vector<std::int64_t> emitted;
-            mfq::metal::MlxMtpEngineCallbacks callbacks;
+            tyloi::metal::MlxMtpEngineCallbacks callbacks;
             callbacks.predictor =
-                mfq::metal::MlxMtpPredictorDescriptor::recurrent(2);
+                tyloi::metal::MlxMtpPredictorDescriptor::recurrent(2);
             callbacks.target_cache_position = [&] {
                 return target_position;
             };
             callbacks.prepare_draft = [](
-                const mfq::metal::MlxMtpDraftContext& context,
-                const mfq::metal::MlxMtpTokenSelector& select_token) {
+                const tyloi::metal::MlxMtpDraftContext& context,
+                const tyloi::metal::MlxMtpTokenSelector& select_token) {
                 for (int position = 0;
                      position < context.requested_depth;
                      ++position) {
@@ -759,7 +759,7 @@ int main() {
                 const mlx::core::array&,
                 int draft_count) {
                 target_position += draft_count + 1;
-                return mfq::metal::MlxMtpTargetBatch{
+                return tyloi::metal::MlxMtpTargetBatch{
                     mlx::core::broadcast_to(
                         mlx::core::array(
                             {10.0f, 0.0f, 0.0f},
@@ -774,12 +774,12 @@ int main() {
                 int drafted) {
                 target_position -= drafted - accepted;
             };
-            mfq::metal::MlxSamplingParams sampling;
+            tyloi::metal::MlxSamplingParams sampling;
             sampling.temperature = 0.0;
             sampling.mtp_max_draft_tokens = 2;
-            mfq::metal::MlxMtpGenerationStats stats;
-            const auto generated = mfq::metal::run_mlx_mtp_generation(
-                mfq::metal::MlxMtpEngineRequest{
+            tyloi::metal::MlxMtpGenerationStats stats;
+            const auto generated = tyloi::metal::run_mlx_mtp_generation(
+                tyloi::metal::MlxMtpEngineRequest{
                     3,
                     6,
                     32,

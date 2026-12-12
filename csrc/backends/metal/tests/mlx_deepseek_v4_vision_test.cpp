@@ -11,14 +11,14 @@
 
 namespace {
 
-using mfq::metal::DeepseekV4Config;
-using mfq::metal::MlxDeepseekV4Affine;
-using mfq::metal::MlxDeepseekV4ImageInput;
-using mfq::metal::MlxDeepseekV4Vision;
-using mfq::metal::MlxDeepseekV4VisionBlock;
-using mfq::metal::MlxEmbedding;
-using mfq::metal::MlxLinear;
-using mfq::metal::MlxRmsNorm;
+using tyloi::metal::DeepseekV4Config;
+using tyloi::metal::MlxDeepseekV4Affine;
+using tyloi::metal::MlxDeepseekV4ImageInput;
+using tyloi::metal::MlxDeepseekV4Vision;
+using tyloi::metal::MlxDeepseekV4VisionBlock;
+using tyloi::metal::MlxEmbedding;
+using tyloi::metal::MlxLinear;
+using tyloi::metal::MlxRmsNorm;
 using mlx::core::Shape;
 using mlx::core::array;
 

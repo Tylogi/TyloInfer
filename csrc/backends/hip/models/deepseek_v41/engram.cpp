@@ -1,8 +1,8 @@
 #include "engram.h"
 #include "mfq_hip_context.h"
-#include "tyloinfer/host_parallel.h"
-#include "tyloinfer/mapped_prefetch_scope.h"
-#include "tyloinfer/nint_row_cache.h"
+#include "backends/cpu/native/host_parallel.h"
+#include "source/mapped_prefetch_scope.h"
+#include "backends/cpu/storage/nint_row_cache.h"
 #include "runtime/nint_row_pipeline.h"
 
 #include <condition_variable>
@@ -63,13 +63,6 @@ struct EngramTable::Impl {
     std::thread worker;
     bool stopping = false;
     std::unique_ptr<RowStage> stage;
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    std::shared_ptr<NintRowPipeline> nint_pipeline;
-    std::shared_ptr<NintRowStage> nint_stage;
-    std::unique_ptr<mfq::cuda::Event> nint_done;
-    bool nint_pending=false;
-    std::size_t nint_stage_rows=0;
-#endif
     std::shared_ptr<TqRowTable> tq_table;
 
     Impl(const mfq::ModelSource& data, std::string tensor, std::uint64_t count,
@@ -82,22 +75,11 @@ struct EngramTable::Impl {
                 throw std::invalid_argument("TQ Engram table shape differs");
             return;
         }
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-        if(nint) {
-            nint_pipeline=std::make_shared<NintRowPipeline>(std::vector{std::move(nint)},
-                std::make_shared<mfq::NintRowCache>(cache_rows));
-            return;
-        }
-#else
         if(nint)throw std::invalid_argument("NINT Engram rows require MFQ compatibility");
-#endif
         read_batch = source.mapped_tensor_batch_reader(name);
         if (!read_batch) read_batch = source.tensor_batch_reader(name);
     }
     ~Impl() {
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-        if(nint_pending)try {nint_done->synchronize();}catch(...) {}
-#endif
         {
             std::lock_guard<std::mutex> lock(mutex);
             stopping = true;
@@ -212,15 +194,6 @@ EngramTable::~EngramTable() = default;
 
 void EngramTable::prefetch(const std::int64_t* rows, std::size_t count) const {
     if(impl_->tq_table)return;
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    if(impl_->nint_pipeline) {
-        if(!rows || !count)throw std::invalid_argument("DeepSeek-V4.1 Engram lookup is empty");
-        for(std::size_t i=0;i<count;++i)if(rows[i]<0 || static_cast<std::uint64_t>(rows[i])>=impl_->rows)
-            throw std::out_of_range("DeepSeek-V4.1 Engram lookup row is outside the table");
-        impl_->nint_pipeline->issue(std::vector<int64_t>(rows,rows+count),{static_cast<int64_t>(count)});
-        return;
-    }
-#endif
     impl_->issue(rows, count);
 }
 
@@ -232,22 +205,6 @@ EngramTensor EngramTable::gather(const std::int64_t* rows, int batch, int tokens
     const auto count = std::size_t(batch) * tokens * columns;
     if(s.tq_table)return s.tq_table->lookup(rows,count,device)
         .reshape({batch,tokens,static_cast<int64_t>(columns)*s.width});
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-    if(s.nint_pipeline) {
-        if(!rows)throw std::invalid_argument("DeepSeek-V4.1 Engram row IDs are missing");
-        const MfqCudaGuard guard(device);
-        if(s.nint_pending) {s.nint_done->synchronize();s.nint_pending=false;}
-        const std::vector<int64_t> shape{static_cast<int64_t>(count)};
-        if(!s.nint_stage || s.nint_stage_rows!=count || s.nint_stage->output().device()!=device) {
-            s.nint_stage=s.nint_pipeline->make_stage(shape,device);s.nint_stage_rows=count;
-        }
-        if(!s.nint_done)s.nint_done=std::make_unique<mfq::cuda::Event>(hipEventDisableTiming);
-        s.nint_pipeline->upload(*s.nint_stage,std::vector<int64_t>(rows,rows+count),shape);
-        s.nint_stage->decode();
-        s.nint_done->record(mfq_current_cuda_stream());s.nint_pending=true;
-        return s.nint_stage->output().reshape({batch,tokens,static_cast<int64_t>(columns)*s.width});
-    }
-#endif
     s.issue(rows, count);
     if (s.pending.valid()) s.ready.emplace(s.pending.get());
     const auto& selected = *s.ready;

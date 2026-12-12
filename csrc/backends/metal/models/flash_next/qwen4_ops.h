@@ -9,7 +9,7 @@
 #include <utility>
 #include <mlx/mlx.h>
 
-namespace mfq::metal {
+namespace tyloi::metal {
 
 struct MlxQwen4GatedResidualPre {
     mlx::core::array branch;
@@ -161,4 +161,4 @@ mlx::core::array qwen4_qsa_batched_tree_attention(const mlx::core::array& query,
     std::span<const MlxQsaTreeAttentionLane> lanes);
 void qwen4_qsa_prepare_batched_tree();
 
-} // namespace mfq::metal
+} // namespace tyloi::metal

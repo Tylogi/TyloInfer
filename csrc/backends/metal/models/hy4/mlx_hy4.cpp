@@ -21,7 +21,7 @@
 #include <string>
 #include <unordered_map>
 
-namespace mfq::metal {
+namespace tyloi::metal {
 namespace {
 using namespace mlx::core;
 using json = nlohmann::json;
@@ -132,7 +132,7 @@ struct LatentRouter {
             return;
         auto bf16 = astype(*weight, bfloat16);
         if (!array_equal(astype(bf16, float32), *weight).item<bool>()) return;
-        MlxWeightResidency::track(bf16);
+        tyloi::metal::AllocationScope::record(bf16);
         projection = MlxLinear(std::move(bf16));
         compact = true;
     }
@@ -1013,7 +1013,7 @@ struct MlxHy4Model::Weights {
             // Finish them before the serving worker can build a proposal.
             eval(loaded);
             draft.emplace(tensors, config, g);
-            for (const auto& tensor : loaded) MlxWeightResidency::track(tensor);
+            for (const auto& tensor : loaded) tyloi::metal::AllocationScope::record(tensor);
         }
     }
 };
@@ -1286,4 +1286,4 @@ MlxHy4Cache MlxHy4Model::restore(const TextSessionState& state) const {
     return restored;
 }
 
-}  // namespace mfq::metal
+}  // namespace tyloi::metal

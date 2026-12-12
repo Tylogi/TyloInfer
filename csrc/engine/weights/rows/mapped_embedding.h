@@ -1,0 +1,61 @@
+#pragma once
+#include <stdexcept>
+#include <atomic>
+#include "engine/backends/cuda/ops/projection/quant_linear.h"
+#include "engine/backends/cuda/native/memory.h"
+#include <cstring>
+#include <memory>
+
+// Storage strategy adapted from Strata NativeEmbed::load/gather_dev:
+// references/strata/src/core/native_head.cpp, MIT license in
+// LICENSES/Strata-MIT.txt. Preserve MFQ's native floating dtype
+// and gather kernel; only the read-only embedding table changes placement.
+namespace tyloi::cuda {
+inline std::atomic<std::uint64_t> mapped_embedding_host_bytes{0};
+}
+inline ::tyloi::DenseTensor map_embedding_storage(const ::tyloi::DenseTensor& cpu,int device,
+        bool device_read_control=false) {
+    if (!(cpu.is_cpu() && cpu.is_contiguous()))
+        throw std::runtime_error("mapped embedding requires contiguous CPU storage");
+    const auto bytes=std::size_t(cpu.numel())*cpu.element_size();
+    if (!(bytes>0))
+        throw std::runtime_error("mapped embedding table is empty");
+    struct Owner {
+        tyloi::cuda::HostBuffer host;
+        ::tyloi::DenseTensor device_copy;
+        std::size_t bytes;
+        explicit Owner(std::size_t count):host(count,true),bytes(count) {
+            tyloi::cuda::charge_tensor_host_bytes(bytes);
+            tyloi::cuda::mapped_embedding_host_bytes.fetch_add(bytes,std::memory_order_relaxed);
+        }
+        ~Owner() {
+            tyloi::cuda::tensor_host_bytes.fetch_sub(bytes);
+            tyloi::cuda::mapped_embedding_host_bytes.fetch_sub(bytes,std::memory_order_relaxed);
+        }
+    };
+    MfqCudaGuard guard(device);
+    auto owner=std::make_shared<Owner>(bytes);
+    std::memcpy(owner->host.data(),cpu.data_ptr(),bytes);
+    void* alias=nullptr;
+    TYLOINFER_CUDA_CHECK(cudaHostGetDevicePointer(&alias,owner->host.data(),0));
+    if (!alias)
+        throw std::runtime_error("mapped embedding has no device alias");
+    const auto gpu_device=::tyloi::Device(::tyloi::kCUDA,device);
+    // Diagnostic control: retain the identical mapped allocation, but gather
+    // from a GPU copy. This separates pinning/placement from remote GPU reads.
+    if(device_read_control) {
+        owner->device_copy=cpu.to(gpu_device);
+        alias=owner->device_copy.data_ptr();
+    }
+    auto storage=std::make_shared<::tyloi::TensorStorage>();
+    storage->owner=std::move(owner);storage->base=alias;storage->bytes=bytes;storage->device=gpu_device;
+    return ::tyloi::DenseTensor(storage,::tyloi::make_contiguous_view(alias,cpu.sizes(),cpu.scalar_type(),gpu_device));
+}
+
+inline ::tyloi::Tensor map_dense_embedding(const ::tyloi::DenseTensor& cpu,int device,
+        bool device_read_control=false) {
+    if (!(cpu.dim()==2 &&
+        (cpu.scalar_type()==::tyloi::kFloat16 || cpu.scalar_type()==::tyloi::kBFloat16 || cpu.scalar_type()==::tyloi::kFloat32)))
+        throw std::runtime_error("mapped embedding requires a rank-2 floating table");
+    return std::make_shared<::tyloi::DenseTensor>(map_embedding_storage(cpu,device,device_read_control));
+}

@@ -168,7 +168,7 @@ void test_qsa_prefill_output_gate() {
                 const Shape shape{batch, rows, heads * dimension};
                 auto expected = astype(reshape(astype(attended, float32), shape) *
                     sigmoid(reshape(astype(gate, float32), shape)), dtype);
-                auto actual = mfq::metal::qwen4_qsa_output_gate(attended, gate);
+                auto actual = tyloi::metal::qwen4_qsa_output_gate(attended, gate);
                 if (dtype == float32)
                     require_close(actual, expected, 1e-7f, "QSA FP32 prefill gate");
                 else
@@ -187,7 +187,7 @@ void test_qsa_prefill_output_gate() {
             const Shape shape{1, rows, heads * dimension};
             auto expected = astype(reshape(astype(attended, float32), shape) *
                 sigmoid(reshape(astype(gate, float32), shape)), dtype);
-            require_bit_exact(mfq::metal::qwen4_qsa_output_gate(attended, gate),
+            require_bit_exact(tyloi::metal::qwen4_qsa_output_gate(attended, gate),
                 expected, "QSA production-width prefill gate");
         }
         const std::vector<float> gates{-INFINITY, -100.0f, -20.0f, -0.0f,
@@ -197,7 +197,7 @@ void test_qsa_prefill_output_gate() {
             0.125f, 0.0f, 1.0f, -0.0f}, Shape{1, 1, 1, 9}), dtype);
         auto expected = astype(reshape(astype(attended, float32) *
             sigmoid(astype(gate, float32)), Shape{1, 1, 9}), dtype);
-        require_bit_exact(mfq::metal::qwen4_qsa_output_gate(attended, gate),
+        require_bit_exact(tyloi::metal::qwen4_qsa_output_gate(attended, gate),
             expected, "QSA saturated prefill gate");
     }
     for (const auto attended_dtype : {float16, bfloat16, float32})
@@ -211,7 +211,7 @@ void test_qsa_prefill_output_gate() {
                     const auto gate = split(packed, 2, -1).at(1);
                     const auto expected = astype(reshape(astype(attended, float32) *
                         sigmoid(astype(gate, float32)), Shape{1, rows, 24 * 256}), output_dtype);
-                    const auto actual = mfq::metal::qwen4_qsa_output_gate(attended, gate, output_dtype);
+                    const auto actual = tyloi::metal::qwen4_qsa_output_gate(attended, gate, output_dtype);
                     if (output_dtype == float32) require_close(actual, expected, 1e-7f, "QSA mixed decode gate");
                     else require_bit_exact(actual, expected, "QSA mixed decode gate");
                 }
@@ -222,7 +222,7 @@ void test_qsa_prefill_output_gate() {
         {reshape(valid, Shape{32, 21}), reshape(valid, Shape{32, 21})},
         {zeros(Shape{1, 0, 3, 7}, float16), zeros(Shape{1, 0, 3, 7}, float16)}}) {
         bool rejected = false;
-        try { mfq::metal::qwen4_qsa_output_gate(pair.first, pair.second); }
+        try { tyloi::metal::qwen4_qsa_output_gate(pair.first, pair.second); }
         catch (const std::invalid_argument&) { rejected = true; }
         if (!rejected) throw std::runtime_error("QSA prefill gate accepted invalid inputs");
     }
@@ -241,7 +241,7 @@ void test_qsa_block_scores() {
                     auto products = matmul(astype(query, float32),
                         expand_dims(transpose(astype(keys, float32), {0, 2, 1}), 1));
                     auto expected = sum(maximum(products, array(0.0f)), -2) / std::sqrt(128.0f);
-                    require_close(mfq::metal::qwen4_qsa_block_scores(query, keys),
+                    require_close(tyloi::metal::qwen4_qsa_block_scores(query, keys),
                         expected, 2e-5f, "QSA flattened indexer scores");
                 }
             }
@@ -275,9 +275,9 @@ void test_qsa_dense_attention_causal_boundaries() {
                         auto mask = expand_dims(expand_dims(
                             reshape(arange(0, keys, 1, int32), Shape{1, keys}) <=
                             reshape(arange(offset, offset + rows, 1, int32), Shape{rows, 1}), 0), 0);
-                        auto expected = transpose(mfq::metal::scaled_dot_product_attention(
+                        auto expected = transpose(tyloi::metal::scaled_dot_product_attention(
                             query, key, value, false, 1.0f / std::sqrt(float(dimension)), mask), {0, 2, 1, 3});
-                        auto actual = mfq::metal::qwen4_dense_gqa_attention(query, key, value, offset);
+                        auto actual = tyloi::metal::qwen4_dense_gqa_attention(query, key, value, offset);
                         require_close(actual, expected, 0.0f,
                             (context + " causal attention").c_str());
                         if (future == 0 && rows > 1) {
@@ -286,7 +286,7 @@ void test_qsa_dense_attention_causal_boundaries() {
                                 auto one_query = slice(query, Shape{0, 0, row, 0}, Shape{batch, query_heads, row + 1, dimension});
                                 auto one_key = slice(key, Shape{0, 0, 0, 0}, Shape{batch, key_heads, offset + row + 1, dimension});
                                 auto one_value = slice(value, Shape{0, 0, 0, 0}, Shape{batch, key_heads, offset + row + 1, dimension});
-                                serial.push_back(mfq::metal::qwen4_dense_gqa_attention(one_query, one_key, one_value, offset + row));
+                                serial.push_back(tyloi::metal::qwen4_dense_gqa_attention(one_query, one_key, one_value, offset + row));
                             }
                             auto serial_output = concatenate(serial, 1);
                             require_close(expected, serial_output, 5e-3f,
@@ -309,7 +309,7 @@ void test_qsa_grouped_decode() {
             {1, heads, rows, dimension}, 37, 1.0f / 257.0f);
         std::vector<array> keys, values, reference;
         for (int row = 0; row < rows; ++row) {
-            const int length = row == 0 ? mfq::metal::kQsaGroupedDecodeMaxKeys : 128 + 51 * row;
+            const int length = row == 0 ? tyloi::metal::kQsaGroupedDecodeMaxKeys : 128 + 51 * row;
             const auto tensor = [&](int seed) {
                 return astype(patterned_bfloat(static_cast<std::size_t>(kv_heads) * capacity * dimension,
                     {1, kv_heads, capacity, dimension}, seed, 1.0f / 257.0f), float16);
@@ -317,14 +317,14 @@ void test_qsa_grouped_decode() {
             keys.push_back(slice(tensor(43 + row), {0, 0, 0, 0}, {1, kv_heads, length, dimension}));
             values.push_back(slice(tensor(53 + row), {0, 0, 0, 0}, {1, kv_heads, length, dimension}));
             const auto one_query = slice(query, {0, 0, row, 0}, {1, heads, row + 1, dimension});
-            reference.push_back(mfq::metal::qwen4_dense_gqa_attention(one_query, keys.back(), values.back(), length - 1));
+            reference.push_back(tyloi::metal::qwen4_dense_gqa_attention(one_query, keys.back(), values.back(), length - 1));
         }
-        const auto actual = mfq::metal::qwen4_dense_gqa_decode_batch(query, keys, values);
+        const auto actual = tyloi::metal::qwen4_dense_gqa_decode_batch(query, keys, values);
         require_close(actual, concatenate(reference, 1), 0.0f, "QSA grouped decode with ragged KV views");
         const auto gate = patterned_bfloat(static_cast<std::size_t>(rows) * heads * dimension,
             {1, rows, heads * dimension}, 71, 1.0f / 97.0f);
-        const auto gated = mfq::metal::qwen4_dense_gqa_decode_batch(query, keys, values, &gate);
-        require_close(gated, mfq::metal::qwen4_qsa_output_gate(actual, reshape(gate, actual.shape()), bfloat16),
+        const auto gated = tyloi::metal::qwen4_dense_gqa_decode_batch(query, keys, values, &gate);
+        require_close(gated, tyloi::metal::qwen4_qsa_output_gate(actual, reshape(gate, actual.shape()), bfloat16),
             0.0f, "QSA grouped decode rounds before applying the output gate");
     }
 }
@@ -339,7 +339,7 @@ void test_qsa_half_history_join() {
     auto history_value = slice(half_values(64, .093f), {0, 0, 2, 0}, {1, 2, 35, 256});
     auto proposal_key = slice(half_values(10, .037f), {0, 0, 1, 0}, {1, 2, 8, 256});
     auto proposal_value = half_values(7, .023f);
-    const auto [keys, values] = mfq::metal::qwen4_qsa_join_half_history(
+    const auto [keys, values] = tyloi::metal::qwen4_qsa_join_half_history(
         history_key, history_value, proposal_key, proposal_value);
     require_close(keys, astype(concatenate({history_key, proposal_key}, 2), bfloat16),
         0.0f, "QSA half-history join preserves strided keys");
@@ -349,7 +349,7 @@ void test_qsa_half_history_join() {
 
 void test_qsa_batched_tree_attention() {
     using namespace mlx::core;
-    using mfq::metal::MlxQsaTreeAttentionLane;
+    using tyloi::metal::MlxQsaTreeAttentionLane;
     constexpr int heads = 24, kv_heads = 2, dim = 256, total_rows = 23;
     const std::array history_lengths{129, 193, 257, 389};
     const std::array row_counts{3, 5, 7, 8};
@@ -370,7 +370,7 @@ void test_qsa_batched_tree_attention() {
         const auto& inputs = lanes.emplace_back(MlxQsaTreeAttentionLane{
             values(history, 11 + lane), values(history, 19 + lane), values(rows, 23 + lane),
             values(rows, 31 + lane), std::span(parents).first(rows)});
-        const auto [key, value] = mfq::metal::qwen4_qsa_join_half_history(
+        const auto [key, value] = tyloi::metal::qwen4_qsa_join_half_history(
             inputs.history_keys, inputs.history_values, inputs.tree_keys, inputs.tree_values);
         std::vector<std::uint8_t> valid(rows * (history + rows));
         for (int row = 0; row < rows; ++row) {
@@ -384,7 +384,7 @@ void test_qsa_batched_tree_attention() {
             {0, 2, 1, 3}));
         start += rows;
     }
-    require_close(mfq::metal::qwen4_qsa_batched_tree_attention(query, lanes), concatenate(reference, 1),
+    require_close(tyloi::metal::qwen4_qsa_batched_tree_attention(query, lanes), concatenate(reference, 1),
         .003f, "QSA batched tree respects each lane's history and ancestor mask");
 }
 
@@ -416,14 +416,14 @@ void test_qsa_canonical_prefill_prefix() {
                     }
                 }
                 array blocks(selected.begin(), Shape{batch, rows, selected_count});
-                auto expected = mfq::metal::mlx_sparse_block_gqa_attention(
+                auto expected = tyloi::metal::mlx_sparse_block_gqa_attention(
                     query, key, value, blocks, offset, block_size);
-                auto prefix = mfq::metal::qwen4_dense_gqa_attention(
+                auto prefix = tyloi::metal::qwen4_dense_gqa_attention(
                     slice(query, Shape{0, 0, 0, 0}, Shape{batch, heads, dense_rows, dimension}),
                     slice(key, Shape{0, 0, 0, 0}, Shape{batch, kv_heads, budget, dimension}),
                     slice(value, Shape{0, 0, 0, 0}, Shape{batch, kv_heads, budget, dimension}),
                     offset);
-                auto tail = mfq::metal::mlx_sparse_block_gqa_attention(
+                auto tail = tyloi::metal::mlx_sparse_block_gqa_attention(
                     slice(query, Shape{0, 0, dense_rows, 0}, query.shape()), key, value,
                     slice(blocks, Shape{0, dense_rows, 0}, blocks.shape()), budget, block_size);
                 require_close(concatenate({prefix, tail}, 1), expected,
@@ -468,22 +468,22 @@ void test_qsa_decode_prologue_matches_reference(
     const auto index_weight = astype(patterned_bfloat(
         index_dimension, Shape{index_dimension}, 23, 1.0f / 4096.0f),
         float32);
-    const mfq::metal::MlxRmsNorm query_norm(query_weight, eps, 1.0f);
-    const mfq::metal::MlxRmsNorm key_norm(key_weight, eps, 1.0f);
-    const mfq::metal::MlxRmsNorm index_norm(index_weight, eps, 1.0f);
+    const tyloi::metal::MlxRmsNorm query_norm(query_weight, eps, 1.0f);
+    const tyloi::metal::MlxRmsNorm key_norm(key_weight, eps, 1.0f);
+    const tyloi::metal::MlxRmsNorm index_norm(index_weight, eps, 1.0f);
     const auto positions = arange(position, position + rows, 1, int32);
 
     auto query_parts = split(reshape(
         query_gate,
         Shape{1, rows, query_heads, 2 * head_dimension}), 2, -1);
-    auto reference_query = mfq::metal::apply_rope(
+    auto reference_query = tyloi::metal::apply_rope(
         transpose(query_norm(query_parts.at(0)), {0, 2, 1, 3}),
         positions,
         rotary_dimension,
         theta,
         sections,
         true);
-    auto reference_key = mfq::metal::apply_rope(
+    auto reference_key = tyloi::metal::apply_rope(
         transpose(key_norm(reshape(
             key_input,
             Shape{1, rows, key_heads, head_dimension})), {0, 2, 1, 3}),
@@ -497,7 +497,7 @@ void test_qsa_decode_prologue_matches_reference(
         Shape{index_heads * index_dimension},
         -1);
     auto reference_index = transpose(
-        mfq::metal::apply_rope(
+        tyloi::metal::apply_rope(
             transpose(index_norm(reshape(
                 index_parts.at(0),
                 Shape{1, rows, index_heads, index_dimension})),
@@ -508,7 +508,7 @@ void test_qsa_decode_prologue_matches_reference(
             sections,
             true),
         {0, 2, 1, 3});
-    auto actual = mfq::metal::qwen4_qsa_decode_prologue(
+    auto actual = tyloi::metal::qwen4_qsa_decode_prologue(
         query_gate,
         key_input,
         index_input,
@@ -533,11 +533,11 @@ void test_qsa_decode_prologue_matches_reference(
             throw std::runtime_error(std::string(name) + " changed output bits");
     };
     for (bool cache : {false, true}) for (bool half_query : {false, true}) {
-        const auto combined = mfq::metal::qwen4_qsa_decode_prologue(query_gate, key_input, index_input,
+        const auto combined = tyloi::metal::qwen4_qsa_decode_prologue(query_gate, key_input, index_input,
             query_norm.weight(), key_norm.weight(), index_norm.weight(), positions, query_heads, key_heads,
             index_heads, head_dimension, index_dimension, rotary_dimension, theta, eps,
             cache ? &key_input : nullptr, half_query);
-        const auto separated = mfq::metal::qwen4_qsa_decode_prologue(separate_query, key_input, index_input,
+        const auto separated = tyloi::metal::qwen4_qsa_decode_prologue(separate_query, key_input, index_input,
             query_norm.weight(), key_norm.weight(), index_norm.weight(), positions, query_heads, key_heads,
             index_heads, head_dimension, index_dimension, rotary_dimension, theta, eps,
             cache ? &key_input : nullptr, half_query, &separate_gate);
@@ -618,16 +618,16 @@ void benchmark_qsa_decode_prologue() {
     const auto index_weight = astype(patterned_bfloat(
         index_dimension, Shape{index_dimension}, 23, 1.0f / 4096.0f),
         float32);
-    const mfq::metal::MlxRmsNorm query_norm(query_weight, eps, 1.0f);
-    const mfq::metal::MlxRmsNorm key_norm(key_weight, eps, 1.0f);
-    const mfq::metal::MlxRmsNorm index_norm(index_weight, eps, 1.0f);
+    const tyloi::metal::MlxRmsNorm query_norm(query_weight, eps, 1.0f);
+    const tyloi::metal::MlxRmsNorm key_norm(key_weight, eps, 1.0f);
+    const tyloi::metal::MlxRmsNorm index_norm(index_weight, eps, 1.0f);
     const array positions({17}, Shape{1}, int32);
     eval(query_gate, key_input, index_input, query_weight, key_weight,
          index_weight, positions);
 
     const auto run = [&](bool fused) {
         if (fused) {
-            auto result = mfq::metal::qwen4_qsa_decode_prologue(
+            auto result = tyloi::metal::qwen4_qsa_decode_prologue(
                 query_gate,
                 key_input,
                 index_input,
@@ -649,14 +649,14 @@ void benchmark_qsa_decode_prologue() {
             auto query_parts = split(reshape(
                 query_gate,
                 Shape{1, 1, query_heads, 2 * head_dimension}), 2, -1);
-            auto query = mfq::metal::apply_rope(
+            auto query = tyloi::metal::apply_rope(
                 transpose(query_norm(query_parts.at(0)), {0, 2, 1, 3}),
                 positions,
                 rotary_dimension,
                 theta,
                 sections,
                 true);
-            auto key = mfq::metal::apply_rope(
+            auto key = tyloi::metal::apply_rope(
                 transpose(key_norm(reshape(
                     key_input,
                     Shape{1, 1, key_heads, head_dimension})),
@@ -671,7 +671,7 @@ void benchmark_qsa_decode_prologue() {
                 Shape{index_heads * index_dimension},
                 -1);
             auto index = transpose(
-                mfq::metal::apply_rope(
+                tyloi::metal::apply_rope(
                     transpose(index_norm(reshape(
                         index_parts.at(0),
                         Shape{1, 1, index_heads, index_dimension})),
@@ -745,14 +745,14 @@ void test_prefill_mixing_epilogue() {
                     Shape{low_rank, width}, 29, 1.0f / 4096.0f), weight_dtype);
                 auto up = astype(patterned_bfloat(width * low_rank,
                     Shape{width, low_rank}, 43, 1.0f / 4096.0f), weight_dtype);
-                auto normalized = mfq::metal::qwen4_grouped_rms_norm(input, norm, hidden);
+                auto normalized = tyloi::metal::qwen4_grouped_rms_norm(input, norm, hidden);
                 auto low = matmul(astype(normalized, weight_dtype), transpose(down)) /
                     array(float(streams), normalized.dtype());
                 low = low * sigmoid(low);
                 auto mixing = sigmoid(matmul(astype(low, weight_dtype), transpose(up)));
                 auto expected = mean(reshape(mixing, Shape{batch, tokens, streams, hidden}) *
                     reshape(normalized, Shape{batch, tokens, streams, hidden}), -2);
-                auto actual = mfq::metal::qwen4_gated_residual_pre(input, norm, down, up,
+                auto actual = tyloi::metal::qwen4_gated_residual_pre(input, norm, down, up,
                     std::nullopt, hidden, streams);
                 require_close(actual.branch, expected,
                     expected.dtype() == bfloat16 ? 1e-2f : expected.dtype() == float16 ? 1e-3f : 2e-5f,
@@ -807,7 +807,7 @@ void test_decode_fast_path_matches_reference() {
             normalized, mlx::core::transpose(injection)) /
         connection_count);
 
-    auto actual = mfq::metal::qwen4_gated_residual_pre(
+    auto actual = tyloi::metal::qwen4_gated_residual_pre(
         input,
         norm,
         down,
@@ -817,7 +817,7 @@ void test_decode_fast_path_matches_reference() {
         streams,
         eps);
     require_bit_exact(
-        mfq::metal::qwen4_grouped_rms_norm(
+        tyloi::metal::qwen4_grouped_rms_norm(
             input, norm, hidden, eps),
         normalized,
         "Qwen grouped RMSNorm");
@@ -862,7 +862,7 @@ void benchmark_decode_path() {
     mlx::core::eval({input, norm, down, up, injection});
 
     auto run = [&] {
-        auto result = mfq::metal::qwen4_gated_residual_pre(
+        auto result = tyloi::metal::qwen4_gated_residual_pre(
             input,
             norm,
             down,
@@ -934,7 +934,7 @@ void benchmark_residual_write_norm_chain() {
     const auto run = [&](bool fused) {
         auto result = [&] {
             if (fused) {
-                return mfq::metal::qwen4_gated_residual_pre_after(
+                return tyloi::metal::qwen4_gated_residual_pre_after(
                     previous_branch,
                     previous_residual,
                     previous_injection,
@@ -946,12 +946,12 @@ void benchmark_residual_write_norm_chain() {
                     streams,
                     1e-6f);
             }
-            auto residual = mfq::metal::qwen4_gated_residual_post(
+            auto residual = tyloi::metal::qwen4_gated_residual_post(
                 previous_branch,
                 previous_residual,
                 previous_injection,
                 streams);
-            return mfq::metal::qwen4_gated_residual_pre(
+            return tyloi::metal::qwen4_gated_residual_pre(
                 residual,
                 norm,
                 down,
@@ -1018,7 +1018,7 @@ void test_mixed_storage_decode_matches_promoted_reference() {
             mlx::core::reshape(normalized, Shape{1, 1, streams, hidden}), -2);
         auto expected_inject = array(2.0f, dtype) * mlx::core::sigmoid(
             mlx::core::matmul(normalized, mlx::core::transpose(inject)) / count);
-        auto actual = mfq::metal::qwen4_gated_residual_pre(
+        auto actual = tyloi::metal::qwen4_gated_residual_pre(
             input, norm, down, up, inject, hidden, streams, 1e-6f);
         const auto check = [](array actual, array reference, const char* name) {
             if (actual.dtype() != reference.dtype() || actual.shape() != reference.shape())
@@ -1033,7 +1033,7 @@ void test_mixed_storage_decode_matches_promoted_reference() {
                         std::to_string(av) + " vs " + std::to_string(bv));
             }
         };
-        check(mfq::metal::qwen4_grouped_rms_norm(input, norm, hidden, 1e-6f),
+        check(tyloi::metal::qwen4_grouped_rms_norm(input, norm, hidden, 1e-6f),
             normalized, "mixed norm");
         check(actual.branch, expected, "mixed branch");
         check(*actual.injection, expected_inject, "mixed injection");
@@ -1056,7 +1056,7 @@ void benchmark_mixed_decode_path() {
     mlx::core::eval(input, norm, down, up, inject);
     auto run = [&](bool fused) {
         if (fused) {
-            auto result = mfq::metal::qwen4_gated_residual_pre(
+            auto result = tyloi::metal::qwen4_gated_residual_pre(
                 input, norm, down, up, inject, hidden, streams, 1e-6f);
             mlx::core::eval(result.branch, *result.injection);
         } else {
@@ -1113,7 +1113,7 @@ void test_residual_post_preserves_rounding() {
             auto update = mlx::core::expand_dims(branch, -2) *
                 mlx::core::expand_dims(injection, -1);
             auto expected = residual + mlx::core::reshape(update, residual.shape());
-            auto actual = mfq::metal::qwen4_gated_residual_post(branch, residual, injection, streams);
+            auto actual = tyloi::metal::qwen4_gated_residual_post(branch, residual, injection, streams);
             if (actual.dtype() != expected.dtype() || actual.shape() != expected.shape() ||
                 !mlx::core::all(mlx::core::equal(actual, expected)).item<bool>()) {
                 throw std::runtime_error("Qwen gated-HC post changed multiply/add rounding");
@@ -1147,12 +1147,12 @@ void test_residual_write_norm_matches_composition() {
         static_cast<std::size_t>(streams) * width,
         Shape{streams, width}, 61, 1.0f / 4096.0f);
 
-    auto expected_residual = mfq::metal::qwen4_gated_residual_post(
+    auto expected_residual = tyloi::metal::qwen4_gated_residual_post(
         previous_branch,
         previous_residual,
         previous_injection,
         streams);
-    auto expected = mfq::metal::qwen4_gated_residual_pre(
+    auto expected = tyloi::metal::qwen4_gated_residual_pre(
         expected_residual,
         norm,
         down,
@@ -1161,7 +1161,7 @@ void test_residual_write_norm_matches_composition() {
         hidden,
         streams,
         eps);
-    auto actual = mfq::metal::qwen4_gated_residual_pre_after(
+    auto actual = tyloi::metal::qwen4_gated_residual_pre_after(
         previous_branch,
         previous_residual,
         previous_injection,
@@ -1190,236 +1190,11 @@ void test_residual_write_norm_matches_composition() {
         "Qwen fused write/RMS injection");
 }
 
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-void test_packed_mhc(const char* path, bool decode_only = false) {
-    using namespace mlx::core;
-    using mfq::metal::MlxLinear;
-    const mfq::metal::MfqContainer model(path);
-    const std::string root = model.contains("test.mhc.pre.down.weight")
-        ? "test.mhc" : "model.block.0.attention.mhc";
-    const auto down = MlxLinear::load(model, root + ".pre.down.weight");
-    const auto up = MlxLinear::load(model, root + ".pre.up.weight");
-    const std::optional<MlxLinear> injection = MlxLinear::load(model, root + ".post.inject.weight");
-    const auto mapped_norm = model.map_record(root + ".pre.norm.weight");
-    const auto norm = mfq::metal::load_dense_array(
-        model.record(root + ".pre.norm.weight").dtype, mapped_norm.view());
-    const auto reference = [](const MlxLinear& weight) {
-        if (const auto* nint = weight.nint_weight_ref()) return nint->dequantize();
-        return *weight.dense_weight_ref();
-    };
-    const auto dense_down = reference(down);
-    const auto dense_up = reference(up);
-    const std::optional<array> dense_injection = reference(*injection);
-    std::size_t packed_bytes = 0, expanded_bytes = 0;
-    for (const auto* weight : {&down, &up, &*injection}) {
-        if (const auto* nint = weight->nint_weight_ref()) {
-            if (weight->dense_weight_ref()) throw std::runtime_error("MHC retained a dense weight copy");
-            packed_bytes += nint->packed_nbytes() + nint->row_metadata().nbytes();
-            expanded_bytes += static_cast<std::size_t>(weight->input_size()) * weight->output_size() * 2;
-        }
-    }
-    if (packed_bytes == 0 || packed_bytes >= expanded_bytes)
-        throw std::runtime_error("MHC packed storage did not reduce resident bytes");
-    constexpr int hidden = 2560, streams = 4, width = hidden * streams;
-    const auto compare = [&](Dtype dtype, int rows) {
-        auto input = astype(patterned_bfloat(
-            static_cast<std::size_t>(rows) * width, Shape{1, rows, width},
-            37, 1.0f / 257.0f), dtype);
-        auto expected = mfq::metal::qwen4_gated_residual_pre(
-            input, norm, dense_down, dense_up, dense_injection, hidden, streams);
-        auto actual = mfq::metal::qwen4_gated_residual_pre(
-            input, norm, down, up, injection, hidden, streams);
-        if (rows <= 16 && down.nint_weight_ref() && up.nint_weight_ref()
-            && injection->nint_weight_ref() && std::getenv("TYLOINFER_METAL_QWEN_GATED_HC_FAST") == nullptr
-            && std::string(actual.branch.primitive().name()) != "PackedHcPrimitive")
-            throw std::runtime_error("packed MHC did not dispatch its native two-stage primitive");
-        if (rows > 16 && std::string(actual.branch.primitive().name()) == "PackedHcPrimitive")
-            throw std::runtime_error("large MHC rows entered the small-batch dispatch");
-        require_close(actual.branch, expected.branch, 5e-3f, "packed MHC branch");
-        require_close(*actual.injection, *expected.injection, 5e-3f, "packed MHC injection");
-        if (rows >= 64) {
-            auto expected_after = mfq::metal::qwen4_gated_residual_pre_after(
-                expected.branch, input, *expected.injection, norm,
-                dense_down, dense_up, dense_injection, hidden, streams);
-            auto actual_after = mfq::metal::qwen4_gated_residual_pre_after(
-                expected.branch, input, *expected.injection, norm,
-                down, up, injection, hidden, streams);
-            require_close(actual_after.residual, expected_after.residual, 0.0f,
-                          "prefill MHC residual");
-            require_close(actual_after.branch, expected_after.branch, 5e-3f,
-                          "prefill MHC chained branch");
-            require_close(*actual_after.injection, *expected_after.injection, 5e-3f,
-                          "prefill MHC chained injection");
-        }
-        if (rows <= 16) {
-            std::vector<array> branches, gates;
-            for (int row = 0; row < rows; ++row) {
-                auto one = mfq::metal::qwen4_gated_residual_pre(
-                    slice(input, Shape{0, row, 0}, Shape{1, row + 1, width}),
-                    norm, down, up, injection, hidden, streams);
-                branches.push_back(one.branch);
-                gates.push_back(*one.injection);
-            }
-            require_close(actual.branch, concatenate(branches, 1), 0.0f,
-                          "packed MHC batch/row branch");
-            require_close(*actual.injection, concatenate(gates, 1), 0.0f,
-                          "packed MHC batch/row injection");
-            auto expected_after = mfq::metal::qwen4_gated_residual_pre_after(
-                expected.branch, input, *expected.injection, norm,
-                dense_down, dense_up, dense_injection, hidden, streams);
-            auto actual_after = mfq::metal::qwen4_gated_residual_pre_after(
-                expected.branch, input, *expected.injection, norm,
-                down, up, injection, hidden, streams);
-            if (std::getenv("TYLOINFER_METAL_QWEN_GATED_HC_FAST") == nullptr &&
-                std::string(actual_after.branch.primitive().name()) != "PackedHcPrimitive")
-                throw std::runtime_error("packed MHC batch chain missed native two-stage dispatch");
-            branches.clear();
-            gates.clear();
-            std::vector<array> residuals;
-            for (int row = 0; row < rows; ++row) {
-                auto one = mfq::metal::qwen4_gated_residual_pre_after(
-                    slice(expected.branch, Shape{0, row, 0}, Shape{1, row + 1, hidden}),
-                    slice(input, Shape{0, row, 0}, Shape{1, row + 1, width}),
-                    slice(*expected.injection, Shape{0, row, 0}, Shape{1, row + 1, streams}),
-                    norm, down, up, injection, hidden, streams);
-                branches.push_back(one.branch);
-                gates.push_back(*one.injection);
-                residuals.push_back(one.residual);
-            }
-            require_close(actual_after.branch, concatenate(branches, 1), 0.0f,
-                          "packed MHC batch/row chained branch");
-            require_close(*actual_after.injection, concatenate(gates, 1), 0.0f,
-                          "packed MHC batch/row chained injection");
-            require_close(actual_after.residual, concatenate(residuals, 1), 0.0f,
-                          "packed MHC batch/row residual");
-            require_close(actual_after.residual, expected_after.residual, 0.0f, "packed MHC residual");
-            require_close(actual_after.branch, expected_after.branch, 5e-3f, "packed MHC chained branch");
-            require_close(*actual_after.injection, *expected_after.injection, 5e-3f, "packed MHC chained injection");
-            auto rounded_branch = astype(expected.branch, dtype);
-            auto rounded_gate = astype(*expected.injection, dtype);
-            auto rounded_expected = mfq::metal::qwen4_gated_residual_pre_after(
-                rounded_branch, input, rounded_gate, norm,
-                dense_down, dense_up, dense_injection, hidden, streams);
-            auto rounded_actual = mfq::metal::qwen4_gated_residual_pre_after(
-                rounded_branch, input, rounded_gate, norm,
-                down, up, injection, hidden, streams);
-            require_close(rounded_actual.residual, rounded_expected.residual, 0.0f,
-                          "packed MHC low-precision residual");
-            require_close(rounded_actual.branch, rounded_expected.branch, 5e-3f,
-                          "packed MHC low-precision chained branch");
-            auto expected_mix = mfq::metal::qwen4_gated_residual_pre(
-                input, norm, dense_down, dense_up, std::nullopt, hidden, streams);
-            auto actual_mix = mfq::metal::qwen4_gated_residual_pre(
-                input, norm, down, up, std::nullopt, hidden, streams);
-            if (actual_mix.injection) throw std::runtime_error("packed final MHC mixer added injection");
-            require_close(actual_mix.branch, expected_mix.branch, 5e-3f, "packed final MHC mixer");
-        }
-    };
-    for (auto dtype : {float16, bfloat16, float32}) {
-        for (int rows : {1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 17, 24, 64, 2048, 4096}) {
-            if (decode_only && rows > 16) continue;
-            try { compare(dtype, rows); }
-            catch (const std::exception& error) {
-                throw std::runtime_error("dtype=" + std::to_string(static_cast<int>(dtype.val())) + " rows=" +
-                    std::to_string(rows) + ": " + error.what());
-            }
-        }
-    }
-    std::cout << "packed MHC decode, chained residual, final mixer"
-              << (decode_only ? " passed: " : " and 4096-row prefill passed: ")
-              << packed_bytes << " packed bytes / " << expanded_bytes << " expanded bytes\n";
-}
-
-void benchmark_packed_mhc(const char* path) {
-    using namespace mlx::core;
-    using mfq::metal::MlxLinear;
-    const mfq::metal::MfqContainer model(path);
-    struct Weights {
-        array norm;
-        MlxLinear down;
-        MlxLinear up;
-        std::optional<MlxLinear> injection;
-        array dense_down;
-        array dense_up;
-        std::optional<array> dense_injection;
-    };
-    std::vector<std::string> names;
-    for (const auto& [name, record] : model.records()) {
-        if (name.find(".mhc.") != std::string::npos &&
-            name.ends_with(".pre.down.weight") && mfq::metal::is_nint_dtype(record.dtype))
-            names.push_back(name);
-    }
-    std::sort(names.begin(), names.end());
-    std::vector<Weights> weights;
-    for (const auto& name : names) {
-        const auto root = name.substr(0, name.size() - std::string(".pre.down.weight").size());
-        auto down = MlxLinear::load(model, name);
-        auto up = MlxLinear::load(model, root + ".pre.up.weight");
-        const auto mapped_norm = model.map_record(root + ".pre.norm.weight");
-        auto norm = mfq::metal::load_dense_array(
-            model.record(root + ".pre.norm.weight").dtype, mapped_norm.view());
-        std::optional<MlxLinear> injection;
-        if (model.contains(root + ".post.inject.weight"))
-            injection = MlxLinear::load(model, root + ".post.inject.weight");
-        const auto reference = [](const MlxLinear& weight) {
-            if (const auto* nint = weight.nint_weight_ref()) return nint->dequantize();
-            return *weight.dense_weight_ref();
-        };
-        auto dense_down = reference(down), dense_up = reference(up);
-        std::optional<array> dense_injection;
-        if (injection) dense_injection = reference(*injection);
-        weights.push_back({std::move(norm), std::move(down), std::move(up), std::move(injection),
-            std::move(dense_down), std::move(dense_up), std::move(dense_injection)});
-    }
-    if (weights.empty()) throw std::runtime_error("no quantized MHC projections to benchmark");
-    const auto input = astype(patterned_bfloat(10240, Shape{1, 1, 10240}, 37, 1.0f / 257.0f), float32);
-    const auto execute = [&](const Weights& w, bool packed) {
-        auto result = packed
-            ? mfq::metal::qwen4_gated_residual_pre(input, w.norm, w.down, w.up, w.injection, 2560, 4)
-            : mfq::metal::qwen4_gated_residual_pre(input, w.norm, w.dense_down, w.dense_up, w.dense_injection, 2560, 4);
-        std::vector<array> outputs{result.branch};
-        if (result.injection) outputs.push_back(*result.injection);
-        eval(outputs);
-        return result;
-    };
-    for (const auto& w : weights) {
-        auto packed = execute(w, true), dense = execute(w, false);
-        require_close(packed.branch, dense.branch, 5e-3f, "rotating real MHC branch");
-        if (packed.injection) require_close(*packed.injection, *dense.injection, 5e-3f, "rotating real MHC injection");
-    }
-    for (int round = 0; round < 3; ++round) {
-        for (int order = 0; order < 2; ++order) {
-            const bool packed = (round + order) % 2 == 0;
-            const auto start = std::chrono::steady_clock::now();
-            for (int repetition = 0; repetition < 4; ++repetition) {
-                for (const auto& w : weights) execute(w, packed);
-            }
-            const auto milliseconds = std::chrono::duration<double, std::milli>(
-                std::chrono::steady_clock::now() - start).count();
-            std::cout << "{\"round\":" << round << ",\"packed\":" << (packed ? "true" : "false")
-                      << ",\"weight_sets\":" << weights.size() << ",\"normal_eval_ms_per_mhc\":"
-                      << milliseconds / (4 * weights.size()) << "}\n";
-        }
-    }
-}
-
-#endif
 
 } // namespace
 
 int main(int argc, char** argv) {
     try {
-#if TYLOINFER_ENABLE_MFQ_COMPAT
-        if (argc == 3 && (std::string(argv[1]) == "--packed-mhc" ||
-                         std::string(argv[1]) == "--packed-mhc-decode")) {
-            test_packed_mhc(argv[2], std::string(argv[1]) == "--packed-mhc-decode");
-            return 0;
-        }
-        if (argc == 3 && std::string(argv[1]) == "--benchmark-packed-mhc") {
-            benchmark_packed_mhc(argv[2]);
-            return 0;
-        }
-#endif
         if (argc == 2 && std::string(argv[1]) == "--prefill-gate-only") {
             test_qsa_prefill_output_gate();
             std::cout << "QSA prefill output gate test passed\n";

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "mlx_projection_batch.h"
 #include "qwen35_model.h"
 
 #include <cstddef>
@@ -8,7 +9,7 @@
 
 #include <mlx/mlx.h>
 
-namespace mfq::metal {
+namespace tyloi::metal {
 
 // Dense or packed Qwen-style SwiGLU feed-forward network:
 // down(silu(gate(x)) * up(x)).
@@ -70,13 +71,13 @@ class MlxQwen35FullAttentionBlock {
 public:
     static MlxQwen35FullAttentionBlock load(
         const MfqContainer& model,
-        const Qwen35Config& config,
+        const Config& config,
         const Qwen35TensorNames& names,
         std::size_t layer_index,
         MlxLinear::GgufAccess gguf_access = MlxLinear::GgufAccess::general);
 
     MlxQwen35FullAttentionBlock(
-        Qwen35Config config,
+        Config config,
         MlxRmsNorm attention_norm,
         MlxLinear query,
         MlxLinear key,
@@ -143,7 +144,7 @@ public:
         return cache_batch_;
     }
 
-    const Qwen35Config& config() const noexcept {
+    const Config& config() const noexcept {
         return config_;
     }
     bool uses_grouped_qkv() const noexcept {
@@ -163,7 +164,8 @@ private:
         bool use_cache,
         int state_tokens = 0);
 
-    Qwen35Config config_;
+    Config config_;
+    MlxYarnScaling yarn_;
     MlxRmsNorm attention_norm_;
     MlxLinear query_;
     MlxLinear key_;
@@ -178,4 +180,4 @@ private:
     int cache_batch_ = 0;
 };
 
-} // namespace mfq::metal
+} // namespace tyloi::metal

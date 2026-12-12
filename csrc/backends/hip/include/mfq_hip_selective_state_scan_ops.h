@@ -1,11 +1,11 @@
 #pragma once
 
-#include "mfq_tensor_backend.h"
+#include "backend.h"
 
 #include <vector>
 
 // Selective state scan (SSD recurrence) shared by linear-attention mixers.
-// See studio/kernels/cuda/selective_state_scan.cu for the recurrence and for the
+// The selective state scan recurrence shares the CUDA backend semantics and
 // dtype contract: the recurrent state, parameters and outputs are float32,
 // while x/dt/B/C may be f32, f16 or bf16 (all four sharing one dtype).
 

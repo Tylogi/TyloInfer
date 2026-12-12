@@ -1,8 +1,8 @@
 #pragma once
-#include "mtp_probability_policy.h"
+#include "engine/generation/mtp/probability_policy.h"
 
 void check_probability_depth_policy() {
-    using namespace mfq::engine::mtp;
+    using namespace tyloi::engine::mtp;
     const std::array<float,3> probabilities{.8f,.8f,.8f};
     DraftProbabilityOptions options;
     require(!options.enabled() && options.prefix(probabilities)==3);
