@@ -1,8 +1,8 @@
 """Metal Flash-Next equations checked independently against NumPy on both CUDA ABIs.
 
-The original seeds and per-operation tolerances from test_metal_flash_next.py
-are retained. Native coverage requires TYLOINFER_FLASH_NEXT_NATIVE_TEST to name the
-native test executable; the validation controller forbids skipped tests.
+The original Metal reference seeds and per-operation tolerances are retained.
+Set TYLOINFER_FLASH_NEXT_NATIVE_TEST to the native test executable.
+The validation controller forbids skipped tests.
 """
 from __future__ import annotations
 
