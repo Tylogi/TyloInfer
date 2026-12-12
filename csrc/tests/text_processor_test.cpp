@@ -144,6 +144,15 @@ void test_decision_temperature() {
     require(model && model->question_header && model->temperature_for("choice", 1) == 1.05 &&
         model->temperature_for("noul", 4) == 1.1 && model->temperature_for("score", 5) == 1.2,
         "decision calibration ignored the request's question count");
+    config["validated_length"] = 32768;
+    config["max_length"] = nullptr;
+    asset = config.dump();
+    require(!tyloi::models::decision_spec(source)->max_tokens,
+        "validated length became a hard input limit");
+    config["max_length"] = 262144;
+    asset = config.dump();
+    require(tyloi::models::decision_spec(source)->max_tokens == 262144,
+        "explicit decision input limit was not preserved");
     config["temperature_by_questions"]["max_questions"] = {4, 1};
     asset = config.dump();
     bool rejected = false;

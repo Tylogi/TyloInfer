@@ -143,6 +143,10 @@ models::Prefill prefill(const models::CausalModel& model, models::State& state, 
         }
         exit_unmanaged_graph(state, weights, budget);
         if (!plan.layered) budget.reserve(state.growth(input, options), true);
+        auto profile = [&] {
+            auto scope = executor.enter();
+            return ops::ProfileCapture::prefill_once(tokens);
+        }();
         job = model.prefill(input, state, options, policy);
         while (!output.stopped()) {
             StepResult<models::Prefill> step;
@@ -229,7 +233,6 @@ models::Prefill prefill(const models::CausalModel& model, models::State& state, 
                 {
                     const weights::PrefillExpertResidency residency;
                     auto scope = executor.enter();
-                    auto profile = ops::ProfileCapture::prefill_once(tokens);
                     result.hidden = model.forward(std::move(input), state, options);
                     if (raw) result.raw = *raw;
                     if (executor.requires_state_on_submit()) executor.submit(state.storage());

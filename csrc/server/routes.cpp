@@ -2,6 +2,7 @@
 #include "api/handlers.h"
 #include "instance.h"
 #include "media/media.h"
+#include "components/protocol/decision.h"
 
 #include <regex>
 #include <stdexcept>
@@ -131,8 +132,8 @@ const std::vector<Route>& route_table() {
         {"GET", "/v1/models/(.+)", Scope::inference, compat_model},
         {"POST", "/api/inference/requests/([0-9a-f-]{36})/cancel", Scope::inference, inference_cancel},
         {"POST", "/v1/chat/completions", Scope::inference, chat_completions},
-        {"POST", "/v1/decisions", Scope::inference, decisions},
-        {"POST", "/v1/systemone", Scope::inference, decisions},
+        {"POST", "/v1/decisions", Scope::inference, decisions, protocol::decision_payload_bytes},
+        {"POST", "/v1/systemone", Scope::inference, decisions, protocol::decision_payload_bytes},
 
         // api/sessions.cpp
         {"POST", "/api/sessions", Scope::inference, sessions_create},

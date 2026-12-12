@@ -86,6 +86,8 @@ std::vector<::tyloi::DenseTensor> rotary_normalized_grouped_cuda(
 ::tyloi::DenseTensor mfq_attention_mma256_cuda(::tyloi::DenseTensor q, ::tyloi::DenseTensor k, ::tyloi::DenseTensor v, double scale);
 ::tyloi::DenseTensor mfq_attention_mma256_prefix_cuda(
     ::tyloi::DenseTensor q, ::tyloi::DenseTensor k, ::tyloi::DenseTensor v, double scale);
+::tyloi::DenseTensor attention_mma256_bidirectional_cuda(
+    ::tyloi::DenseTensor q, ::tyloi::DenseTensor k, ::tyloi::DenseTensor v, double scale);
 ::tyloi::DenseTensor mfq_attention_mma128_cuda(::tyloi::DenseTensor q, ::tyloi::DenseTensor k, ::tyloi::DenseTensor v, double scale);
 ::tyloi::DenseTensor minicpm_flash128_q_cast_cuda(
     ::tyloi::DenseTensor q);

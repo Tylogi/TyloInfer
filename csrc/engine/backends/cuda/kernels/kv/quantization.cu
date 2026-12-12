@@ -1,5 +1,7 @@
 #include "env.h"
 #include "engine/config.h"
+#include "engine/backends/cuda/executor/executor.h"
+#include "engine/backends/cuda/native/resident_allocations.h"
 #include <stdexcept>
 #include <string>
 #include <math_constants.h>
@@ -26,12 +28,18 @@ int rotation_width(int dimension) {
 }
 bool valid_bits(double b) { return b == 0 || b == 2 || b == 2.5 || b == 3 || b == 3.5 || b == 4 || b == 6 || b == 8; }
 struct Tables { ::tyloi::DenseTensor centers, signs; };
+struct TableCache {
+    std::mutex mutex;
+    std::map<std::tuple<int, int, bool>, Tables> values;
+};
 Tables tables(int width, int bits, bool value, const ::tyloi::Device& device) {
-    static std::mutex mutex;
-    static std::map<std::tuple<int,int,bool,int>,Tables> cached;
-    std::lock_guard<std::mutex> guard(mutex);
+    static const auto owner = std::make_shared<const int>(0);
     int ordinal = 0; TYLOINFER_CUDA_CHECK(cudaGetDevice(&ordinal));
-    const auto key = std::make_tuple(width,bits,value,ordinal);
+    auto cache = Executor::current().operator_resources().get<TableCache>(owner, ordinal,
+        [] { return std::make_shared<TableCache>(); });
+    std::lock_guard guard(cache->mutex);
+    auto& cached = cache->values;
+    const auto key = std::make_tuple(width,bits,value);
     if (auto found = cached.find(key); found != cached.end()) return found->second;
     // Same deterministic sphere codebook and signed Hadamard rotation as Metal v1.
     constexpr int grid = 32768;
@@ -68,6 +76,7 @@ Tables tables(int width, int bits, bool value, const ::tyloi::Device& device) {
         std::copy(source.begin(),source.end(),cpu.data_ptr<float>());
         return cpu.to(device);
     };
+    const ResidentAllocationScope resident;
     Tables result{copy(centers),copy(signs)};
     // A cached table can be reused by a different execution stream.
     TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(mfq_get_current_cuda_stream()));

@@ -431,6 +431,9 @@ if(BUILD_TESTING)
     mfq_add_cuda_test(tyloinfer-cuda-build-smoke-test
         ${PROJECT_SOURCE_DIR}/tests/cuda_build_smoke_test.cpp mfq-cuda-engine mfq-engine)
 
+    mfq_add_cuda_test(tyloinfer-bidirectional-attention-test
+        ${PROJECT_SOURCE_DIR}/tests/bidirectional_attention_test.cpp mfq-cuda-engine mfq-engine)
+
     mfq_add_cuda_test(tyloinfer-model-optimization-test
         ${TYLOINFER_CUDA_ROOT}/tests/model_optimization_test.cpp mfq-cuda-engine mfq-engine)
     if(CMAKE_LINK_GROUP_USING_RESCAN_SUPPORTED)

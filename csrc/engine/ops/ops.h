@@ -38,6 +38,11 @@ std::unique_ptr<::tyloi::Executor::Scope> dense_scope(::tyloi::Executor* executo
 void schedule_layer(const Tensor& hidden, std::size_t index);
 void schedule(const Tensor& value);
 
+// Owned by one immutable, complete attention window; release after its last query tile.
+struct AttentionWindow {
+    Tensor key, value;
+};
+
 // Query, key and value are [B,H,T,D]; KV may use fewer heads.
 struct AttentionInput {
     const Tensor &query, &key, &value, &positions, &write_positions;
@@ -49,6 +54,8 @@ struct AttentionInput {
     std::int64_t bidirectional_prefix = 0;
     // The caller generated write positions [cache_position, cache_position + tokens).
     bool sequential_kv = false;
+    std::int64_t complete_kv_length = 0;
+    AttentionWindow* window = nullptr;
 };
 struct AttentionConfig {
     bool bf16 = false, sliding = false;

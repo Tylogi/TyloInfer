@@ -275,9 +275,7 @@ std::unique_ptr<Model> load(std::shared_ptr<const tyloi::ModelSource> source,
         full_attention = true;
         packed_storage &= static_cast<std::int64_t>(index) >= cpu_prefix;
     }
-    const auto persistent_kv = full_attention &&
-        (!model->decision || model->decision->attention == DecisionAttention::causal);
-    const auto capability = !persistent_kv ? state::KvPrecisionCapability::no_persistent_kv :
+    const auto capability = !full_attention ? state::KvPrecisionCapability::no_persistent_kv :
         packed_storage ? state::KvPrecisionCapability::packed :
         state::KvPrecisionCapability::unchanged;
     const auto quantization = options.kv_precision.resolve(capability, options.kv_quantization);
@@ -344,7 +342,7 @@ void load(Model& model, const ::tyloi::weights::Loader& weights,
     if (model.decision) {
         if ((!model.device.is_cuda() && !model.device.is_metal()) ||
             (model.decision->attention != DecisionAttention::causal &&
-                (cpu_layers > 0 || model.kv_quantization.enabled())))
+                (cpu_layers > 0 || (!model.device.is_cuda() && model.kv_quantization.enabled()))))
             throw std::invalid_argument("decision attention is unsupported by the selected placement or KV encoding");
         if (!model.decision->vocabulary_readout) {
             auto matrix = read_decision_matrix(*model.source, config.hidden_size);

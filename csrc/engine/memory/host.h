@@ -43,6 +43,14 @@ inline std::size_t host_memory_headroom(const HostMemorySample& sample,
     return static_cast<std::size_t>(available > maximum ? maximum : available);
 }
 HostMemorySample sample_host_memory();
+// Optional replicas must leave room for ordinary allocations and OS file I/O.
+inline std::size_t optional_host_cache_room(const HostMemorySample& sample,
+        std::uint64_t process_limit, std::size_t working_bytes) noexcept {
+    const auto capacity = process_limit ? std::min(process_limit, sample.total_bytes) : sample.total_bytes;
+    const auto reserve = std::max<std::uint64_t>(working_bytes, capacity / 10);
+    const auto available = sample.headroom(process_limit);
+    return available - std::min<std::uint64_t>(available, reserve);
+}
 // Returns allocator storage physically released; live cache entries are kept.
 std::size_t trim_host_cache() noexcept;
 /** Limit an optional cache while allowing another owner to grow into free RAM. */

@@ -144,7 +144,8 @@ struct LayerStream::Impl {
         if (!file_bytes) return {};
         const auto used = ram->bytes().first;
         if (used > ram_admission_bytes || layer.size > ram_admission_bytes - used) return {};
-        const auto available = sample_host_memory().headroom(host_limit);
+        const auto available = optional_host_cache_room(sample_host_memory(), host_limit,
+            maximum * slot_count);
         if (layer.size > available || staging.allocated_bytes() > available - layer.size) return {};
         auto image = std::make_shared<RamImages::Image>();
         try {
@@ -351,11 +352,11 @@ void LayerStream::materialize() {
     impl_->resident = true;
     if (impl_->ram) {
         const auto used = impl_->ram->bytes().first;
-        const auto available = sample_host_memory().headroom(impl_->host_limit);
+        const auto available = optional_host_cache_room(sample_host_memory(), impl_->host_limit,
+            impl_->maximum * impl_->slot_count);
         // Do not repeatedly spend RAM that the OS recovers by paging earlier
         // images out. Reserve the in-flight layer images before admitting cache.
-        const auto transfer = impl_->maximum * impl_->slot_count;
-        impl_->ram_admission_bytes = used + (available > transfer ? available - transfer : 0);
+        impl_->ram_admission_bytes = used + available;
     }
     rebind();
 }

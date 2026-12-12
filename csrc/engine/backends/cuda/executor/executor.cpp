@@ -335,7 +335,7 @@ void Executor::release_transient_storage() {
 }
 
 std::unique_ptr<tyloi::Executor::MemoryLoan> Executor::lend(
-        weights::Cache& weights, Device device, std::size_t bytes) {
+        weights::Cache& weights, Device device, std::size_t bytes, std::size_t contiguous_bytes) {
     if (!device.is_cuda() || !contexts_.contains(device.index)) return {};
     struct Lending final : tyloi::Executor::MemoryLoan {
         Executor& lender;
@@ -366,7 +366,7 @@ std::unique_ptr<tyloi::Executor::MemoryLoan> Executor::lend(
     };
     auto scope = enter(device.index);
     auto lending = std::make_unique<Lending>(*this, device, weights);
-    if (!lending->loan.begin(bytes, true)) return {};
+    if (!lending->loan.begin(bytes, true, contiguous_bytes)) return {};
     return lending;
 }
 

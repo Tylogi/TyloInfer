@@ -2128,6 +2128,7 @@ static __global__ void flash_attn_ext_f16(
         int query_key_min = -ne11;
         int tile_kb0_start = kb0_start;
         mfq_fattn_runtime_input prefix_input{};
+        if (!implicit_causal && !mask) prefix_input.causal_row_count = ne11;
         if constexpr(logical_prefix){
             const int length=int(max(int64_t(0),min(int64_t(ne11),KV_max_ptr[sequence])));
             if constexpr(ncols1==1) {
@@ -2210,6 +2211,7 @@ static __global__ void flash_attn_ext_f16(
     int query_key_min = -ne11;
     int tile_kb0_start = kb0_start;
     mfq_fattn_runtime_input prefix_input{};
+    if (!implicit_causal && !mask) prefix_input.causal_row_count = ne11;
     if constexpr(logical_prefix){
         const int length=int(max(int64_t(0),min(int64_t(ne11),KV_max_ptr[sequence])));
         if constexpr(ncols1==1) {

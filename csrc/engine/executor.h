@@ -128,7 +128,8 @@ public:
     // Drain and release request state before returning this storage to its lender.
     virtual void release_transient_storage() {}
     // The lender stays quiescent and alive until finish returns its storage.
-    virtual std::unique_ptr<MemoryLoan> lend(weights::Cache&, Device, std::size_t) { return {}; }
+    virtual std::unique_ptr<MemoryLoan> lend(weights::Cache&, Device, std::size_t,
+        std::size_t contiguous_bytes = 0) { return {}; }
 };
 
 } // namespace tyloi

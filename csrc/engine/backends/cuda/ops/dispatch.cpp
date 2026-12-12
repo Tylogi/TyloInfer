@@ -140,11 +140,19 @@ AttentionResult attention(const AttentionInput& request, const state::KvView& kv
     input(request.write_positions);
     if (request.sequence_lengths.defined()) input(request.sequence_lengths);
     if (request.attention_mask.defined()) input(request.attention_mask);
+    const bool completed = request.complete_kv_length > 0 && request.bidirectional_prefix > 0;
+    if (completed && (!kv.defined() || kv.paged() || request.cache_position < 0 ||
+            request.query.dim() != 4 || request.query.size(0) != kv.batch ||
+            request.query.size(3) != kv.head_dim || request.complete_kv_length > kv.physical_key.size(2) ||
+            request.complete_kv_length > kv.physical_value.size(2) ||
+            request.cache_position > request.complete_kv_length - request.query.size(2)))
+        throw std::invalid_argument("complete attention window exceeds its KV storage");
+    const bool packed_window = completed && kv.quantization.enabled();
     if (request.query.dim() != 4 || request.key.dim() != 4 || request.value.dim() != 4 ||
-        dense(request.key).sizes() != dense(request.value).sizes() ||
+        (!packed_window && dense(request.key).sizes() != dense(request.value).sizes()) ||
         request.query.size(0) != request.key.size(0) ||
         request.query.size(2) != request.key.size(2) ||
-        request.query.size(3) != request.key.size(3) || request.key.size(1) <= 0 ||
+        (!packed_window && request.query.size(3) != request.key.size(3)) || request.key.size(1) <= 0 ||
         request.query.size(1) <= 0 || request.query.size(3) <= 0)
         throw std::invalid_argument("attention query, key and value geometry is incompatible");
     for (const auto& tensor : {kv.visible_key, kv.visible_value, kv.physical_key,

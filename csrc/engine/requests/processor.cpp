@@ -403,7 +403,7 @@ DecisionTokens TextProcessor::prepare_decisions(const DecisionText& input, std::
     }
     std::size_t total = 0;
     for (const auto& read : input.reads) {
-        if (read.prompt.empty() || read.prompt.size() > 262144 || read.labels.empty() || read.labels.size() > 255 ||
+        if (read.prompt.empty() || read.labels.empty() || read.labels.size() > 255 ||
             (read.type != "choice" && read.type != "score" && read.type != "noul"))
             throw std::invalid_argument("invalid decision prompt, labels or primitive");
         InferenceInput request;
