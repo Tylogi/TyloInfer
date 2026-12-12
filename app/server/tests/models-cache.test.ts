@@ -86,7 +86,7 @@ test('model disk cache rejects missing ancestors and ignores linked namespaces',
     const cache = new ModelCache(directory, '/model.tq', async () => 'text');
     assert.equal((await cache.entries()).entries[0]?.completeChain, false);
     await assert.rejects(cache.text(namespace, second), { code: 'cache_chain_incomplete' });
-    await symlink(outside, join(directory, 'd'.repeat(64)), 'dir');
+    await symlink(outside, join(directory, 'd'.repeat(64)), process.platform === 'win32' ? 'junction' : 'dir');
     assert.equal((await cache.entries()).count, 1);
     await assert.rejects(cache.entries({ namespace: '../escape' }), { code: 'invalid_cache_id' });
   } finally {

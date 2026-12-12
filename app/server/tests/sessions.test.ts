@@ -145,16 +145,19 @@ test('restart marks unfinished requests interrupted without replaying them', asy
   original.begin(request());
   database.close();
   const reopened = new Database(join(directory, 'server.sqlite'));
-  t.after(() => reopened.close());
-  const restored = new Sessions(reopened, new Media(reopened, join(directory, 'media')));
-  const session = restored.get(original.id);
-  assert.equal(session.request('first').state, 'interrupted');
-  assert.equal(session.begin(request()).started, false);
-  assert.deepEqual(session.messages().map((message) => message.content), ['hello']);
-  const next = session.begin(request({ requestId: 'next', expectedRevision: 1 }));
-  assert.equal(next.started, true);
-  restored.close();
-  assert.equal(next.signal?.aborted, true);
+  try {
+    const restored = new Sessions(reopened, new Media(reopened, join(directory, 'media')));
+    const session = restored.get(original.id);
+    assert.equal(session.request('first').state, 'interrupted');
+    assert.equal(session.begin(request()).started, false);
+    assert.deepEqual(session.messages().map((message) => message.content), ['hello']);
+    const next = session.begin(request({ requestId: 'next', expectedRevision: 1 }));
+    assert.equal(next.started, true);
+    restored.close();
+    assert.equal(next.signal?.aborted, true);
+  } finally {
+    reopened.close();
+  }
 });
 
 test('presets persist and validation rejects unknown media and invalid data', async (t) => {

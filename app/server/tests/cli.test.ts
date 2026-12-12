@@ -79,7 +79,9 @@ test("CLI starts TS Server, refuses another owner, and recovers after process ex
     await running.closed;
     running = await start(directory);
     running.child.kill("SIGTERM");
-    assert.equal((await running.closed)[0], 0);
+    const terminated = await running.closed;
+    if (process.platform === 'win32') assert.equal(terminated[1], 'SIGTERM');
+    else assert.equal(terminated[0], 0);
     running = await start(directory);
     running.child.stdin.end();
     const [code] = await running.closed;
