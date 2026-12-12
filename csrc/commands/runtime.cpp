@@ -55,6 +55,8 @@ void print_help() {
         << "  --sampling-profile PATH         sampling profile override\n"
 #if TYLOINFER_CLI_CUDA
         << "  --jev-model PATH                co-host a streamed Jev decision model (stdio)\n"
+        << "  --jev-ctx-size N                context size for the paired Jev model\n"
+        << "  --jev-yarn-context-extension    enable YaRN for the paired Jev model\n"
         << "  --jev-priority primary|jev      select who runs first when both have work\n"
 #endif
         << "  --max-concurrent-requests N     concurrent request limit (CUDA default 4)\n"
@@ -94,6 +96,8 @@ struct RuntimeOptions : tyloi::engine::EngineOptions {
     bool stdio_mode = false;
     bool inspect_model_json = false;
     std::string jev_model;
+    std::int64_t jev_context_size = 0;
+    bool jev_yarn_context_extension = false;
     bool jev_priority = false;
 };
 
@@ -141,6 +145,11 @@ RuntimeOptions parse_runtime(ArgCursor& args) {
         }
 #if TYLOINFER_CLI_CUDA
         else if (option == "--jev-model") result.jev_model = args.value(option);
+        else if (option == "--jev-ctx-size") {
+            result.jev_context_size = integer<std::int64_t>(args.value(option), option);
+            if (result.jev_context_size <= 0) usage_error("--jev-ctx-size must be positive");
+        }
+        else if (option == "--jev-yarn-context-extension") result.jev_yarn_context_extension = true;
         else if (option == "--jev-priority") {
             const auto priority = args.value(option);
             if (priority != "primary" && priority != "jev") usage_error("invalid Jev priority");
@@ -183,7 +192,8 @@ RuntimeOptions parse_runtime(ArgCursor& args) {
         else usage_error("unknown option: " + std::string(option));
     }
 
-    if ((!result.jev_model.empty() && !result.stdio_mode) || (result.jev_priority && result.jev_model.empty()))
+    const bool jev_options = result.jev_priority || result.jev_context_size || result.jev_yarn_context_extension;
+    if ((!result.jev_model.empty() && !result.stdio_mode) || (jev_options && result.jev_model.empty()))
         usage_error("Jev pairing requires --jev-model and --transport stdio");
     if (result.model_path.empty()) usage_error("--model is required");
     const int modes = static_cast<int>(result.transport_mode) +
@@ -239,6 +249,8 @@ int run_transport_runtime(RuntimeOptions& options) {
         tyloi::engine::EngineOptions auxiliary;
         auxiliary.device = options.device;
         auxiliary.model_path = options.jev_model;
+        auxiliary.context_size = options.jev_context_size;
+        auxiliary.yarn_context_extension = options.jev_yarn_context_extension;
         auxiliary.jev_full_vram = false;
         jev = tyloi::engine::load(std::move(auxiliary));
         if (!jev->info().decisions) throw std::invalid_argument("Expected a Jev decision model");

@@ -219,8 +219,7 @@ export class Model {
     }
   }
 
-  private async loadEngine(settings: LoadOptions): Promise<void> {
-    const savedSettings = settings;
+  private async resolveLoadSettings(settings: LoadOptions) {
     settings = { ...this.models.configuration().defaults, ...settings };
     let qsaWorkingSet = 0;
     if (
@@ -246,6 +245,11 @@ export class Model {
         throw new ServerError(400, 'context_limit', 'Context size exceeds the configured maximum');
       settings = { ...settings, contextSize: settings.contextSize ?? settings.maxContextSize };
     }
+    return { settings, qsaWorkingSet };
+  }
+
+  private async loadEngine(savedSettings: LoadOptions): Promise<void> {
+    const { settings, qsaWorkingSet } = await this.resolveLoadSettings(savedSettings);
     if (!this.record.path)
       throw new ServerError(404, 'model_file_missing', 'Local model path is missing');
     if (!this.models.options.executable)
@@ -256,6 +260,17 @@ export class Model {
       this.models.release(this.id);
     }
     await stat(this.record.path);
+    // Plan both contexts before reserving the single shared worker.
+    const jevArgs: string[] = [];
+    if (settings.jevModelId) {
+      const auxiliary = await this.models.get(settings.jevModelId);
+      if (!auxiliary.record.path || auxiliary.id === this.id || auxiliary.deleting)
+        throw new ServerError(400, 'invalid_jev_model', 'Jev must be a different local model');
+      const { settings: jev } = await auxiliary.resolveLoadSettings(this.models.settings(auxiliary.id));
+      jevArgs.push('--jev-model', auxiliary.record.path, '--jev-priority', settings.jevPriority ?? 'primary');
+      if (jev.contextSize !== undefined) jevArgs.push('--jev-ctx-size', String(jev.contextSize));
+      if (jev.yarn) jevArgs.push('--jev-yarn-context-extension');
+    }
     const reservation = this.models.reserve(this.id, settings.residentMemoryBytes);
     this.progress = undefined;
     this.state = 'loading';
@@ -269,6 +284,7 @@ export class Model {
       'stdio',
       '--model-name',
       this.id,
+      ...jevArgs,
     ];
     if (settings.contextSize !== undefined) args.push('--ctx-size', String(settings.contextSize));
     const capacity = settings.maxConcurrentRequests ?? this.models.configuration().maxRequests;
@@ -283,12 +299,6 @@ export class Model {
       args.push('--moe-gpu-cache-gb', String(settings.moeGpuCacheGb));
     try {
       args.push(...(await this.models.companionArguments(this.record, settings)));
-      if (settings.jevModelId) {
-        const auxiliary = await this.models.get(settings.jevModelId);
-        if (!auxiliary.record.path || auxiliary.id === this.id || auxiliary.deleting)
-          throw new ServerError(400, 'invalid_jev_model', 'Jev must be a different local model');
-        args.push('--jev-model', auxiliary.record.path, '--jev-priority', settings.jevPriority ?? 'primary');
-      }
       if (settings.draftModelId) {
         const draft = await this.models.get(settings.draftModelId);
         if (!draft.record.path || draft.id === this.id)

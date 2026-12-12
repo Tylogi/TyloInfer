@@ -603,7 +603,14 @@ test('Model loads QSA with payload RAM minus mandatory working memory without pe
       dense_shared_vram_cache_bytes: 0,
     },
   };
-  const profile = { max_context: 65536, fixed_bytes: 0, fixed_components: [], components: [] };
+  const profile = {
+    max_context: 65536, fixed_bytes: 0, fixed_components: [],
+    components: [{
+      group: 'QSA', name: 'raw_kv', layers: 1, kv_heads: 2, head_dimension: 256,
+      bytes_per_row: 2048, tokens_per_row: 1, allocation: 'exact' as const,
+      minimum_rows: 0, row_rounding: 'ceil' as const, active_after: 0,
+    }],
+  };
   const tier = new KvBudget(inspection, profile).qsa(8192, { kvPlacement: 'auto_ssd' }, 'affine8');
   const f = await fixture({
     async hardware() {
@@ -650,7 +657,14 @@ test('Model loads QSA with payload RAM minus mandatory working memory without pe
         ),
     );
     const model = await f.models.get('fixture');
+    await model.load({ automaticContext: true });
+    assert.equal(model.describe().state, 'loaded');
+    await model.unload();
+    await assert.rejects(model.load({ automaticContext: false, kvQuantizationBits: 8 }), {
+      code: 'kv_quantization_unavailable',
+    });
     const options = {
+      automaticContext: false,
       contextSize: 8192,
       qsaMode: 'affine8' as const,
       kvPlacement: 'auto_ssd' as const,
@@ -693,6 +707,7 @@ test('a paired worker reports loading, forwards concurrency settings and survive
   assert.equal(args[args.indexOf('--kv-allocation') + 1], 'streaming');
   assert.equal(args[args.indexOf('--jev-model') + 1], await realpath(join(f.directory, 'jev.tq')));
   assert.equal(args[args.indexOf('--jev-priority') + 1], 'jev');
+  assert.equal(args.includes('--jev-ctx-size'), false);
   const controller = new AbortController();
   const decision = model.decide({ state: 'hang' }, { signal: controller.signal });
   for (let i = 0; i < 100 && !(await status()).active; i++) await delay(10);
@@ -701,4 +716,45 @@ test('a paired worker reports loading, forwards concurrency settings and survive
   await assert.rejects(decision, { name: 'AbortError' });
   assert.equal((await status()).active, 0);
   assert.equal((await model.decide({ state: 'ready' })).decision, 'yes');
+});
+
+test('a paired Jev worker keeps its own context independent of the primary model', async t => {
+  const f = await fixture({
+    runtimeEnvironment: { TEST_PAIR: '1' },
+    async hardware() {
+      return {
+        cpuName: null, cpuCores: 1, memoryArchitecture: 'unified', devices: [],
+        host: { totalBytes: 8 * 2 ** 30, availableBytes: 8 * 2 ** 30 },
+      };
+    },
+    inputAdapter: {
+      async prepare(_record, messages) {
+        return { messages, async cleanup() {} };
+      },
+      async profile(record) {
+        assert.match(record.path ?? '', /jev\.tq$/);
+        return { max_context: 262144, fixed_bytes: 0, fixed_components: [], components: [] };
+      },
+    },
+  });
+  t.after(() => f.close());
+  await writeFile(join(f.directory, 'jev.tq'), 'decision weights');
+  const model = await f.models.get('fixture');
+  const jev = await f.models.get('jev');
+  for (const size of [65536, 262144]) {
+    await jev.configure({ contextSize: size, yarn: size === 262144 });
+    await model.load({ contextSize: 4096, jevModelId: jev.id });
+    const { args } = (await model.status()).runtime as { args: string[] };
+    assert.equal(args[args.indexOf('--ctx-size') + 1], '4096');
+    assert.equal(args[args.indexOf('--jev-ctx-size') + 1], String(size));
+    assert.equal(args.includes('--jev-yarn-context-extension'), size === 262144);
+    assert.equal(args.includes('--yarn-context-extension'), false);
+    await model.unload();
+  }
+  await jev.configure({ contextSize: 65536, maxContextSize: 32768 });
+  await assert.rejects(model.load({ jevModelId: jev.id }), { code: 'context_limit' });
+  await jev.configure({ automaticContext: true, maxContextSize: 131072 });
+  await model.load({ jevModelId: jev.id });
+  const { args } = (await model.status()).runtime as { args: string[] };
+  assert.equal(args[args.indexOf('--jev-ctx-size') + 1], '131072');
 });

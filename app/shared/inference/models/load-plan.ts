@@ -42,10 +42,11 @@ export class LoadPlanner {
       const sparse = this.inspection.sparse_attention === true || !!text.indexer_head_dim || !!text.index_head_dim;
       settings = { ...settings, kvPlacement: sparse ? 'ram' : 'vram', kvRamPreallocated: true };
     }
+    // QSA has its own cache encodings and does not report TurboQuant support.
+    const rawKv = profile?.components.filter(item => item.name === 'raw_kv');
     if (settings.automaticContext && settings.kvQuantizationBits === undefined &&
-        (!settings.qsaMode || settings.qsaMode === 'legacy') &&
-        profile?.components.some(item => item.name === 'raw_kv' && ['QSA', 'GQA'].includes(item.group ?? '') &&
-          item.head_dimension && item.kv_heads && item.layers))
+        (!settings.qsaMode || settings.qsaMode === 'legacy') && rawKv?.length &&
+        rawKv.every(item => item.group === 'GQA' && item.head_dimension && item.kv_heads && item.layers))
       settings = { ...settings, kvQuantizationBits: 8 };
     const mode = budget.mode(settings);
     if (!this.cuda && mode !== 'legacy')
@@ -77,7 +78,7 @@ export class LoadPlanner {
         break;
       }
       weights = (weights ?? 0) + bytes;
-      if (/experts?[._]|ffn_\w+_exps/.test(name)) experts += bytes;
+      if (/(?:^|\.)(?:experts?[._]|ffn_\w+_exps)/.test(name)) experts += bytes;
     }
     const unified = this.hardware.memoryArchitecture === 'unified';
     const gpu = this.hardware.devices.find(
@@ -93,15 +94,16 @@ export class LoadPlanner {
       Math.max(0, Math.floor((bytes * (100 - (settings.reservePercent ?? 10))) / 100));
     if (available !== null) available = reserve(available);
     const hostAvailable = reserve(this.hardware.host.availableBytes ?? 0);
-    const nonResidentExperts = this.hardware.memoryArchitecture === 'discrete' ? experts : 0;
+    // Native MoE preload keeps a host copy even for experts mirrored in the GPU cache.
+    const expertRamBytes = this.hardware.memoryArchitecture === 'discrete' ? experts : 0;
     const gpuExpertCache =
       settings.moeGpuCacheGb === undefined
         ? 0
-        : Math.min(nonResidentExperts, Math.floor(settings.moeGpuCacheGb * 1024 ** 3));
-    const workingWeights = weights === null ? null : weights - nonResidentExperts + gpuExpertCache;
+        : Math.min(expertRamBytes, Math.floor(settings.moeGpuCacheGb * 1024 ** 3));
+    const workingWeights = weights === null ? null : weights - expertRamBytes + gpuExpertCache;
     const workspace = this.cuda ? 1024 ** 3 : 0;
     const fixed = mode === 'legacy' ? 0 : (profile?.fixed_bytes ?? 0) * slots;
-    const prefixRam = settings.prefixCacheRamBytes ?? 0;
+    const reservedRam = expertRamBytes + (settings.prefixCacheRamBytes ?? 0);
     const ssd = settings.kvPlacement === 'auto_ssd';
     if (settings.kvRamPreallocated === false && !ssd)
       throw new ServerError(422, 'kv_ssd_required', 'Disabling RAM preallocation requires SSD KV');
@@ -135,7 +137,7 @@ export class LoadPlanner {
       const gpuResident = (workingWeights ?? 0) + workspace + fixed + tier.gpuBudgetBytes;
       const hostRoom = Math.max(
         0,
-        (unified ? (available ?? 0) - gpuResident : hostAvailable) - prefixRam,
+        (unified ? (available ?? 0) - gpuResident : hostAvailable) - reservedRam,
       );
       const ramCap = Math.min(settings.kvRamBudgetBytes ?? hostRoom, hostRoom);
       const ramResident =
@@ -150,14 +152,14 @@ export class LoadPlanner {
       const ssdRequired =
         ssdCapacity +
         (!ssd ? 0 : mode === 'legacy' ? Math.min(64 * 2 ** 20, tier.rawBytes) : 64 * 2 ** 20);
-      const resident = gpuResident + (unified ? ramResident + prefixRam : 0);
+      const resident = gpuResident + (unified ? ramResident + reservedRam : 0);
       let reason: string | undefined;
       if (available === null) reason = 'device_memory_unavailable';
       else if (resident > available) reason = 'memory_limit';
-      else if (!unified && this.hardware.host.availableBytes === null && ramResident > 0)
+      else if (!unified && this.hardware.host.availableBytes === null && ramResident + reservedRam > 0)
         reason = 'host_memory_unavailable';
-      else if (ramResident > ramCap) reason = 'kv_memory_insufficient';
-      else if (prefixRam > hostAvailable) reason = 'kv_memory_insufficient';
+      else if (expertRamBytes > hostAvailable) reason = 'memory_limit';
+      else if (ramResident > ramCap || reservedRam > hostAvailable) reason = 'kv_memory_insufficient';
       else if (ssd && this.ssdAvailable === null) reason = 'kv_ssd_unavailable';
       else if (ssd && ssdRequired > this.ssdAvailable!) reason = 'kv_ssd_insufficient';
       return { tier, resident, ramResident, ramCap, ssdCapacity, ssdRequired, reason };
@@ -259,6 +261,7 @@ export class LoadPlanner {
       maxContext: fitted,
       precision,
       weightsBytes: weights,
+      expertRamBytes: weights === null ? null : expertRamBytes,
       kvBytes: tier
         ? mode === 'legacy'
           ? tier.indexerBytes + tier.rawBytes

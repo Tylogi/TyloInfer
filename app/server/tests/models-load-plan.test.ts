@@ -231,3 +231,59 @@ test('safe CUDA budgets all contexts without duplicating weights or streamed tab
   assert.equal(planner.plan({ ...plan.settings, contextSize: 1000 }).gpuBudgetBytes, 4000);
   assert.equal(planner.plan({ kvAllocation: 'streaming', maxConcurrentRequests: 4 }).kvBytes, 1000);
 });
+
+test('automatic context only selects TurboQuant for GQA, leaving QSA precision to the QSA cache', () => {
+  const component = { ...profile.components[0]!, group: 'GQA', layers: 1, kv_heads: 2,
+    head_dimension: 256, bytes_per_row: 2048 };
+  const gqa = new LoadPlanner(inspection, { ...profile, components: [component] }, hardware, true);
+  assert.equal(gqa.plan({ automaticContext: true }).settings.kvQuantizationBits, 8);
+  const qsa = new LoadPlanner(qsaInspection, {
+    ...profile, components: [{ ...component, group: 'QSA' }],
+  }, hardware, true);
+  const raw = qsa.plan({ automaticContext: true });
+  assert.equal(raw.settings.kvQuantizationBits, undefined);
+  assert.equal(raw.kvBytes, profile.max_context * component.bytes_per_row);
+  const encoded = qsa.plan({ automaticContext: true, qsaMode: 'affine8' });
+  assert.equal(encoded.cacheMode, 'affine8');
+  assert.equal(encoded.precision, 8);
+  assert.equal(encoded.settings.kvQuantizationBits, undefined);
+});
+
+test('discrete MoE plans reserve offloaded experts before fitting KV and prefix cache into RAM', () => {
+  const GiB = 2 ** 30;
+  const model = { ...inspection, tensors: {
+    'model.block.0.mlp.shared_expert.up.weight': { nbytes: 4 * GiB },
+    'model.block.0.mlp.experts.up.weight': { nbytes: 48 * GiB },
+  } };
+  const memory = { ...hardware, host: { totalBytes: 48 * GiB, availableBytes: 48 * GiB } };
+  const cache = { ...profile, components: [{ ...profile.components[0]!, bytes_per_row: 512 * 1024 }] };
+  const planner = new LoadPlanner(model, cache, memory, true);
+  const settings = { kvPlacement: 'ram' as const, reservePercent: 0 };
+  const plan = planner.plan(settings);
+  assert.equal(plan.weightsBytes, 52 * GiB);
+  assert.equal(plan.expertRamBytes, 48 * GiB);
+  assert.equal(plan.ramRequiredBytes, 32 * GiB);
+  assert.equal(plan.usable, false);
+  assert.equal(plan.maxContext, 0);
+
+  const withHost = (availableBytes: number | null) => new LoadPlanner(model, cache, {
+    ...memory, host: { totalBytes: 50 * GiB, availableBytes },
+  }, true);
+  const automatic = withHost(50 * GiB).plan({
+    ...settings, automaticContext: true, moeGpuCacheGb: 2, prefixCacheRamBytes: GiB,
+  });
+  assert.equal(automatic.usable, true);
+  assert.equal(automatic.contextSize, 2048);
+  assert.equal(automatic.expertRamBytes, 48 * GiB);
+  assert.equal(automatic.ramBudgetBytes, GiB);
+  assert.equal(automatic.residentBytes, 7 * GiB);
+  const gpuKv = { kvPlacement: 'vram' as const, contextSize: 1, reservePercent: 0 };
+  assert.equal(planner.plan(gpuKv).usable, true);
+  assert.equal(planner.plan({ ...gpuKv, prefixCacheRamBytes: 1 }).usable, false);
+  assert.equal(withHost(47 * GiB).plan(gpuKv).reason, 'memory_limit');
+  assert.equal(withHost(null).plan(gpuKv).reason, 'host_memory_unavailable');
+
+  const shared = new LoadPlanner(model, cache, { ...memory, memoryArchitecture: 'unified',
+    host: { totalBytes: 56 * GiB, availableBytes: 56 * GiB } }, true);
+  assert.equal(shared.plan({ ...settings, automaticContext: true }).contextSize, 6144);
+});

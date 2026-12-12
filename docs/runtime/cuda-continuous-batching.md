@@ -43,7 +43,11 @@ Set `jevModelId` to a different local Jev model when loading the primary model.
 The CUDA worker streams Jev weights and shares execution with the primary model.
 Set `jevPriority` to `primary` (default) or `jev` to choose which runs first when
 both have work. Send decisions to `POST /api/models/<primary>/decide`.
-The equivalent native options are `--transport stdio --jev-model PATH --jev-priority primary`.
+The worker uses Jev's own saved context settings, including automatic sizing,
+`maxContextSize` and YaRN. With no context size configured, Jev keeps its native default.
+For example, to run a 4K primary with a 256K Jev, use
+`--transport stdio --ctx-size 4096 --jev-model PATH --jev-ctx-size 262144 --jev-priority primary`.
+Add `--jev-yarn-context-extension` to enable YaRN for Jev independently.
 
 ## Output budget
 
