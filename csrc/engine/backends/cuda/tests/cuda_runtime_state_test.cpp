@@ -1,5 +1,6 @@
 #include "execution_fixture.h"
 #include "engine/backends/cuda/executor/graph/window.h"
+#include "engine/backends/cuda/executor/graph/verification_readout.h"
 #include "engine/backends/cuda/executor/graph_pool_lease.h"
 #include "engine/backends/cuda/executor/kv/memory.h"
 #include "engine/backends/cuda/kernels/attention_mma_verify.h"

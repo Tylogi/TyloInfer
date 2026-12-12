@@ -56,6 +56,8 @@ public:
 
     int released() const { return released_; }
     int live() const { return live_; }
+    bool paused() const { return paused_; }
+    void allow_pause(bool allowed) { pausable_ = allowed; }
 
 protected:
     EngineInfo describe() const override {
@@ -107,6 +109,9 @@ protected:
     }
 
     void retire_request(Request& item) noexcept override { item.generation = {}; }
+    void pause_execution() override { paused_ = true; }
+    bool can_pause_execution() const override { return pausable_; }
+    void resume_execution() override { paused_ = false; }
 
     ControlResult control_command(ControlRequest command) override {
         if (std::holds_alternative<GetMetrics>(command))
@@ -123,6 +128,8 @@ private:
     std::atomic<int> context_;
     std::atomic<bool> ready_{true};
     std::atomic<int> live_{0}, released_{0};
+    std::atomic<bool> paused_{false};
+    std::atomic<bool> pausable_{true};
     std::uint64_t executions_ = 0;
     std::uint64_t sessions_ = 3;
     std::jthread reloader_;
@@ -210,6 +217,48 @@ void check_cleanup_failure() {
     rejects([&] { engine.submit(request("after-cleanup-error")); });
 }
 
+void check_cooperative_execution() {
+    using Group = ExecutionGroup;
+    auto group = std::make_shared<Group>();
+    TestEngine primary(64), background(32), urgent(32);
+    primary.coordinate(group, Group::Role::primary);
+    background.coordinate(group, Group::Role::auxiliary, Group::Priority::primary);
+    urgent.coordinate(group, Group::Role::auxiliary, Group::Priority::auxiliary);
+    auto main = primary.submit(request("wait-main"));
+    wait_prefill(main);
+    auto queued = background.submit(request("background"));
+    assert(queued->wait_for(25ms).empty());
+    assert(primary.live() == 1 && primary.released() == 0);
+
+    primary.allow_pause(false);
+    auto decision = urgent.submit(request("wait-decision"));
+    assert(decision->wait_for(25ms).empty());
+    assert(!primary.paused());
+    primary.allow_pause(true);
+    wait_prefill(decision);
+    assert(primary.paused() && primary.live() == 1 && primary.released() == 0);
+    assert(!primary.status().healthy == false);
+    auto metrics = std::async(std::launch::async, [&] { return primary.control(GetMetrics{}); });
+    assert(metrics.wait_for(25ms) == std::future_status::timeout);
+    assert(primary.cancel("wait-main"));
+    assert(main->wait_for(25ms).empty());
+    assert(urgent.cancel("wait-decision"));
+    assert(std::holds_alternative<Cancelled>(finish(decision).back().data));
+    assert(std::holds_alternative<Cancelled>(finish(main).back().data));
+    assert(metrics.wait_for(5s) == std::future_status::ready);
+    (void)metrics.get();
+    assert(std::holds_alternative<Completed>(finish(queued).back().data));
+    assert(primary.released() == 1 && primary.live() == 0);
+    assert(std::holds_alternative<Completed>(finish(primary.submit(request("resumed"))).back().data));
+
+    auto second = primary.submit(request("wait-after-error"));
+    wait_prefill(second);
+    assert(std::holds_alternative<Failed>(finish(urgent.submit(request("backend-error"))).back().data));
+    assert(primary.cancel("wait-after-error"));
+    assert(std::holds_alternative<Cancelled>(finish(second).back().data));
+    assert(primary.status().healthy);
+}
+
 struct Environment {
     const char* name;
     std::optional<std::string> previous;
@@ -286,6 +335,7 @@ void check_prefix_boundary() {
 }
 
 int main() {
+    check_cooperative_execution();
     check_runtime_config();
     check_prefix_boundary();
     check_engine_lifecycle();

@@ -195,6 +195,7 @@ int main(int argc, char** argv) {
             gguf_input_test::bench(std::stoi(argv[2]), std::stoi(argv[3]), std::stoi(argv[4])); return 0;
         }
         const std::map<std::string, std::function<void()>> checks{
+            {"--row-prefetch-check", [] { verify_row_prefetch_contract(); }},
             {"--q2-packed-affine-check", [] { gguf_storage_test::run_q2_packed_affine(); }},
             {"--quad-token-vector-check", [] { gguf_storage_test::run_quad_token_vectors(); }},
             {"--residual-rms-order-check", [] { gguf_storage_test::verify_gguf_residual_rms_order(); }},

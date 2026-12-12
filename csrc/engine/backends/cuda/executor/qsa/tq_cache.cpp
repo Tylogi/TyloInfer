@@ -11,6 +11,7 @@
 #include "engine/memory/budget.h"
 #include "engine/backends/cuda/native/profile.h"
 #include "engine/backends/cuda/executor/graph/window.h"
+#include "engine/backends/cuda/executor/recurrent_copy_batch.h"
 #include "engine/backends/cuda/kernels/moe/pipeline.h"
 #include "engine/backends/cpu/ops/attention/qsa_indexer.h"
 #include "engine/backends/cuda/kernels/attention/qsa/tq.h"
@@ -1106,8 +1107,8 @@ struct QsaTqCache::Impl {
     bool graph_host_boundary=false,graph_ssd_task=false;
     ::tyloi::DenseTensor stage_pending(const ::tyloi::DenseTensor& selected,int queries,int count,const ::tyloi::DenseTensor& positions,int appended) {
         if(!ram)return views;
-        if((graph_ssd_task || graph_host_boundary) && queries!=appended)
-            throw std::logic_error("QSA SSD graph requires matching append and query widths");
+        // History rows are appended together, while a predictor can query only the tail.
+        // RAM publication consumes appended rows; recall consumes selected query rows.
         if(graph_ssd_task)return ram->stage_graph_task(selected,queries,count,views,positions,appended);
         if(!graph_host_boundary)
             return ram->stage(selected,queries,count,views,positions,tokens,appended,false,queries==1);
@@ -1407,6 +1408,10 @@ struct QsaTqCache::Impl {
             std::vector<double>(source+h.pools,source+2*h.pools));
         h.pending=false;
     }
+    void clear_observations() {
+        if (ram || !fixed_precision) hits.zero_();
+        if (!ram && !fixed_precision) mass.zero_();
+    }
     bool update_history(int64_t start,bool prefill=false) {
         if((byte_budget || ram) && tokens/interval!=start/interval) {
             finish_history();
@@ -1425,7 +1430,7 @@ struct QsaTqCache::Impl {
             if(!ram)check(cudaMemcpyAsync(destination+pools,mass.data_ptr(),bytes,cudaMemcpyDeviceToHost,stream));
             check(cudaEventRecord(h.done,stream));
             h.tokens=tokens;h.budget=byte_budget;h.pools=pools;h.pending=true;
-            hits.zero_();mass.zero_();
+            clear_observations();
             if(const auto* trace=tyloi::cuda::env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH");trace && trace[0]=='1') {
                 static std::atomic<bool> printed{false};
                 if(!printed.exchange(true))std::fprintf(stderr,"native_qsa_history_transfer actual_match=1 pinned_async=1 deferred_update=1\n");
@@ -1450,7 +1455,8 @@ struct QsaTqCache::Impl {
         const bool prefill=!append_small && !DecodeWindow::recording();
         // RAM pressure uses selection hits. Attention mass is consumed only by
         // the device cache's precision policy.
-        auto* prefill_mass=ram && !append_small?nullptr:mass.data_ptr<float>();
+        auto* prefill_hits=(ram || !fixed_precision)?hits.data_ptr<float>():nullptr;
+        auto* prefill_mass=(!ram && !fixed_precision)?mass.data_ptr<float>():nullptr;
         if(keys.size(0)!=1 || t<=0 || t>maximum-tokens || keys.size(2)!=kv_heads || keys.size(3)!=width ||
            values.sizes()!=keys.sizes() || raw.size(0)!=1 || raw.size(1)!=t || raw.size(2)!=index_width)
             throw std::invalid_argument("adaptive QSA input geometry mismatch");
@@ -1964,7 +1970,7 @@ struct QsaTqCache::Impl {
                     check(qsa_codec::tq_sparse_attention_staged(nullptr,nullptr,tile_query.data_ptr(),ks.data_ptr<float>(),vs.data_ptr<float>(),
                         relative.data_ptr<std::uint16_t>(),operands.data_ptr<qsa_codec::TqBlockView>(),selected.data_ptr<qsa_codec::SelectedBlock>(),
                         tile_positions.data_ptr<int64_t>(),tile_output.data_ptr(),tile.rotated.data_ptr<float>(),tile.partial.data_ptr<float>(),
-                        tile.stats.data_ptr<float>(),tile.block_mass_data(),tile.log_normalizer_data(),hits.data_ptr<float>(),prefill_mass,
+                        tile.stats.data_ptr<float>(),tile.block_mass_data(),tile.log_normalizer_data(),prefill_hits,prefill_mass,
                         n,heads,kv_heads,width,padded,count,split,tile_query.stride(2),tile_query.stride(1),mfq_current_cuda_stream(),true,
                         tile_gate.defined()?tile_gate.data_ptr():nullptr,tile_gate.defined() && tile_gate.scalar_type()==::tyloi::kFloat16,
                         tile_output.scalar_type()==::tyloi::kFloat16,tile_gate.defined()?tile_gate.stride(1):0,tile_gate.defined()?tile_gate.stride(2):0,
@@ -2014,7 +2020,7 @@ struct QsaTqCache::Impl {
                 a.query=q.data_ptr();a.key_signs=ks.data_ptr<float>();a.value_signs=vs.data_ptr<float>();
                 a.selected=blocks.data_ptr<qsa_codec::SelectedBlock>();a.positions=absolute.data_ptr<int64_t>();a.output=output.data_ptr();
                 a.rotated=scratch.rotated.data_ptr<float>();a.temporary=scratch.partial.data_ptr<float>();a.temporary_bytes=scratch.partial.nbytes();
-                a.logmass=scratch.block_mass_data();a.norm=scratch.log_normalizer_data();a.hits=hits.data_ptr<float>();a.mass=prefill_mass;
+                a.logmass=scratch.block_mass_data();a.norm=scratch.log_normalizer_data();a.hits=prefill_hits;a.mass=prefill_mass;
                 a.queries=int(t);a.heads=heads;a.kv_heads=kv_heads;a.width=width;a.kv_rows=int(block_count*4);a.count=count;
                 a.query_token_stride=q.stride(2);a.query_head_stride=q.stride(1);a.query_half=q.scalar_type()==::tyloi::kFloat16;
                 a.gate=g.defined()?g.data_ptr():nullptr;a.gate_half=g.defined() && g.scalar_type()==::tyloi::kFloat16;a.output_half=output.scalar_type()==::tyloi::kFloat16;
@@ -2036,7 +2042,7 @@ struct QsaTqCache::Impl {
             if(!fa_used)check(qsa_codec::tq_sparse_attention_staged(decoded_operands.defined()?static_cast<const std::uint16_t*>(decoded_operands.data_ptr()):nullptr,
                 decoded_operands.defined()?static_cast<const std::uint16_t*>(decoded_operands.data_ptr())+staged_elements/2:nullptr,q.data_ptr(),ks.data_ptr<float>(),vs.data_ptr<float>(),relative.data_ptr<std::uint16_t>(),operands.data_ptr<qsa_codec::TqBlockView>(),
                 blocks.data_ptr<qsa_codec::SelectedBlock>(),absolute.data_ptr<int64_t>(),output.data_ptr(),scratch.rotated.data_ptr<float>(),scratch.partial.data_ptr<float>(),scratch.stats.data_ptr<float>(),
-                scratch.block_mass_data(),scratch.log_normalizer_data(),hits.data_ptr<float>(),prefill_mass,int(t),heads,kv_heads,width,padded,count,parts,
+                scratch.block_mass_data(),scratch.log_normalizer_data(),prefill_hits,prefill_mass,int(t),heads,kv_heads,width,padded,count,parts,
                 q.stride(2),q.stride(1),mfq_current_cuda_stream(),streamed_ram,g.defined()?g.data_ptr():nullptr,g.defined() && g.scalar_type()==::tyloi::kFloat16,
                 output.scalar_type()==::tyloi::kFloat16,g.defined()?g.stride(1):0,g.defined()?g.stride(2):0,q.scalar_type()==::tyloi::kFloat16,fp16_math));
             if (timing) timing->finish();
@@ -2086,19 +2092,22 @@ struct QsaTqCache::Impl {
         }
         finish_history();
         if(ram)ram->wait();else cache->wait();drain();
-        // Empty reset only retires owners and enqueues zeroes on this stream.
-        // Reconstruction retains the existing completion barrier.
-        if(keep)check(cudaStreamSynchronize(mfq_current_cuda_stream()));
         const auto complete=keep/4,remainder=keep%4;
+        // Tail-only rollback keeps every encoded block owner. Its copies,
+        // zeroes and descriptor publication are ordered on the model stream.
+        // Crossing a block boundary may release RAM backing still read by GPU.
+        if(keep && complete!=tokens/4)check(cudaStreamSynchronize(mfq_current_cuda_stream()));
         if(remainder && rollback_queries>1 && tokens==rollback_end && keep>=rollback_start) {
             const auto& batch=batch_append.at(std::size_t(rollback_queries-2));
             const auto offset=complete*4-(rollback_start/4)*4;
             tail_k=tail_storage_k.narrow(1,0,remainder);
             tail_v=tail_storage_v.narrow(1,0,remainder);
             tail_index=tail_storage_index.narrow(1,0,remainder);
-            tail_k.copy_(batch.key.narrow(1,offset,remainder));
-            tail_v.copy_(batch.value.narrow(1,offset,remainder));
-            tail_index.copy_(batch.index.narrow(1,offset,remainder));
+            RecurrentCopyBatch tail_copies;
+            copy_recurrent_state(tail_k,batch.key.narrow(1,offset,remainder));
+            copy_recurrent_state(tail_v,batch.value.narrow(1,offset,remainder));
+            copy_recurrent_state(tail_index,batch.index.narrow(1,offset,remainder));
+            tail_copies.flush();
         }else if(remainder && keep/4==tokens/4 && tail_k.defined()) {
             tail_k=tail_k.narrow(1,0,remainder).contiguous();tail_v=tail_v.narrow(1,0,remainder).contiguous();tail_index=tail_index.narrow(1,0,remainder).contiguous();
         }else if(remainder) {
@@ -2125,7 +2134,7 @@ struct QsaTqCache::Impl {
         if(rollback_queries>1 && tokens==rollback_end && keep>=rollback_start)
             rollback_end=keep;
         else rollback_queries=0;
-        tokens=keep;hits.zero_();mass.zero_();
+        tokens=keep;clear_observations();
         if(!keep) {
             if(!retain_graph_storage)canonical_slab={};
             canonical_cycle=0;
@@ -2523,7 +2532,15 @@ void QsaTqCache::prepare_decode_tokens_shared(int64_t queries,bool allow_pending
             if(impl_->tail_index.data_ptr()!=impl_->tail_storage_index.data_ptr())impl_->tail_storage_index.narrow(1,0,prior).copy_(impl_->tail_index);
         }
         if(queries>1) {
-            check(qsa_codec::tq_copy_pending_tail(impl_->committed_tail(),impl_->seeded_tail(),impl_->kv_heads,impl_->width,impl_->padded,impl_->index_width,mfq_current_cuda_stream()));
+            if (RecurrentCopyBatch::active()) {
+                copy_recurrent_state(impl_->seed_k, impl_->tail_storage_k);
+                copy_recurrent_state(impl_->seed_v, impl_->tail_storage_v);
+                copy_recurrent_state(impl_->seed_index, impl_->tail_storage_index);
+                copy_recurrent_state(impl_->seed_rotated_k, impl_->rotated_tail_k);
+                copy_recurrent_state(impl_->seed_rotated_v, impl_->rotated_tail_v);
+            } else {
+                check(qsa_codec::tq_copy_pending_tail(impl_->committed_tail(),impl_->seeded_tail(),impl_->kv_heads,impl_->width,impl_->padded,impl_->index_width,mfq_current_cuda_stream()));
+            }
             impl_->batch_prepared=true;
         }
     }
@@ -2790,7 +2807,7 @@ void QsaTqCache::restore_session(const state::qsa::Session& state,bool borrow_pr
             }
         }
         flush();
-        s.tokens=count;s.pending_graph=false;s.graph_image.reset();s.hits.zero_();s.mass.zero_();
+        s.tokens=count;s.pending_graph=false;s.graph_image.reset();s.clear_observations();
         if(remainder) {
             s.tail_k=s.tail_storage_k.narrow(1,0,remainder);
             s.tail_v=s.tail_storage_v.narrow(1,0,remainder);

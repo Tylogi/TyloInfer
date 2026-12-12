@@ -111,7 +111,11 @@ struct RoutedExpertCache::Routes {
     std::optional<std::size_t> register_bundle(RoutedBanks banks);
     engine::RouteHistory history{{}, engine::RouteHistory::HeatMode::count, engine::expert_usage_retention};
     std::vector<Bundle> bundles;
+    std::unordered_set<std::uint32_t> bundle_sources;
+    std::map<std::pair<bool, std::array<std::uint32_t, 3>>, std::size_t> bundle_index;
     std::vector<ExpertRetention> experts;
+    std::vector<Lru<std::uint64_t, DeviceImage>::Touch> recency;
+    std::vector<std::int32_t> observation_ids;
     RoutedAdmission admission;
     ExpertRetentionIndex retained;
 };
@@ -178,21 +182,20 @@ std::optional<std::size_t> RoutedExpertCache::Routes::register_bundle(
     banks = streamed.view();
     if (banks.empty() && !host_only) return std::nullopt;
     for (std::size_t i = 0; i < banks.size(); ++i) sources[i] = banks[i]->source_id;
-    const auto selected = std::find_if(bundles.begin(), bundles.end(),
-        [&](const auto& group) {
-            return sources.front() ? std::is_permutation(group.sources.begin(), group.sources.end(), sources.begin()) :
-                group.sources.front() == 0 && std::is_permutation(group.identity.begin(), group.identity.end(), identity.begin());
-        });
-    if (selected != bundles.end()) return std::size_t(selected - bundles.begin());
-    for (const auto& group : bundles)
-        for (const auto source : sources)
-            if (source && std::find(group.sources.begin(), group.sources.end(), source) != group.sources.end())
-                return std::nullopt;
+    auto keys = sources.front() ? sources : identity;
+    std::sort(keys.begin(), keys.end());
+    const auto key = std::pair{sources.front() != 0, keys};
+    if (const auto found = bundle_index.find(key); found != bundle_index.end()) return found->second;
+    for (const auto source : sources)
+        if (source && bundle_sources.contains(source)) return std::nullopt;
     bundles.reserve(bundles.size() + 1);
     experts.reserve(experts.size() + count);
     retained.reserve(sources);
     history.add_bundle({static_cast<int>(count), true});
     bundles.push_back({sources, experts.size(), count, identity});
+    bundle_index.emplace(key, bundles.size() - 1);
+    for (const auto source : sources)
+        if (source) bundle_sources.insert(source);
     admission.invalidate();
     for (std::size_t expert = 0; expert < count; ++expert) {
         std::size_t bytes = 0;
@@ -387,7 +390,9 @@ std::uint32_t RoutedExpertCache::register_source(const std::shared_ptr<RoutedExp
         const auto images = device_demand ? std::size_t(bank->experts) : 0;
         const bool host_routes = !bank->resident_addresses.defined();
         sources_.push_back({.bank = bank, .read = std::move(read), .read_batch = std::move(read_batch),
-            .changed = std::vector<std::uint64_t>(std::size_t(bank->experts)), .fixed_host = std::move(fixed_host),
+            .changed = std::vector<std::uint64_t>(std::size_t(bank->experts)),
+            .recency = std::vector<Lru<std::uint64_t, DeviceImage>::Lookup>(std::size_t(bank->experts)),
+            .fixed_host = std::move(fixed_host),
             .source_bytes = resident ? 0 : bytes, .permanent_bytes = resident ? bytes : 0,
             .device_demand = device_demand, .device_images = images, .host_only_bytes = reserved_host,
             .host_cap_reduction = host_budget_reduction, .host_routes_required = host_routes});
@@ -521,7 +526,8 @@ void RoutedExpertCache::rollback_source_registrations(std::size_t first) noexcep
 
 void RoutedExpertCache::observe_routes(RoutedBanks banks, const DenseTensor& ids,
         int row_offset, int row_total, bool prefill, std::int64_t visit, std::int64_t visits) {
-    if (banks.size() < 2 || banks.size() > 3 || !ids.defined() || !ids.is_cpu() || ids.scalar_type() != kInt32 ||
+    if (banks.size() < 2 || banks.size() > 3 || !ids.defined() || !ids.is_cpu() ||
+        (ids.scalar_type() != kInt32 && ids.scalar_type() != kInt64) ||
         ids.dim() != 2 || !ids.is_contiguous()) throw std::invalid_argument("invalid routed route sample");
     std::lock_guard lock(mutex_);
     const bool fixed_host = std::ranges::any_of(banks, [](const auto* bank) { return bank && bank->host_only(); });
@@ -539,7 +545,20 @@ void RoutedExpertCache::observe_routes(RoutedBanks banks, const DenseTensor& ids
     const auto& sources = route.bundles[bundle].sources;
     const std::array<std::uint64_t, 3> slots{sources[0], sources[1], sources[2]};
     if (sources.front()) displaced_->register_banks(banks.front()->target.index, slots);
-    const std::span ids_view{ids.data_ptr<std::int32_t>(), std::size_t(ids.numel())};
+    std::span<const std::int32_t> ids_view;
+    if (ids.scalar_type() == kInt32) ids_view = {ids.data_ptr<std::int32_t>(), std::size_t(ids.numel())};
+    else {
+        // Route observations are consumed on the host under this mutex. A
+        // reusable CPU vector avoids allocating another pinned tensor per step.
+        route.observation_ids.resize(std::size_t(ids.numel()));
+        const auto* source = ids.data_ptr<std::int64_t>();
+        for (std::size_t i = 0; i < route.observation_ids.size(); ++i) {
+            if (source[i] < INT32_MIN || source[i] > INT32_MAX)
+                throw std::out_of_range("routed expert identity exceeds the supported range");
+            route.observation_ids[i] = static_cast<std::int32_t>(source[i]);
+        }
+        ids_view = route.observation_ids;
+    }
     if (prefill_) {
         if (ids.size(0) > INT32_MAX) throw std::overflow_error("routed prefill route rows overflow");
         prefill_->observe(bundle, route.bundles[bundle].count, ids_view, static_cast<int>(ids.size(0)),
@@ -583,10 +602,13 @@ void RoutedExpertCache::commit_routes(std::span<const std::uint8_t> keep, bool s
     std::lock_guard lock(mutex_);
     if (!routes_) return;
     auto& route = *routes_;
+    route.recency.clear();
     if (learning_) route.history.publish_recency(keep, single_sequence, [&](auto bundle, auto expert) {
         for (const auto source : route.bundles[bundle].sources)
-            if (source) device_.get((std::uint64_t(source) << 32) | std::uint32_t(expert));
+            if (source) route.recency.push_back({(std::uint64_t(source) << 32) | std::uint32_t(expert),
+                &sources_[source - 1].recency[expert]});
     });
+    device_.touch_all(route.recency);
     if (route.history.commit(keep, single_sequence, learning_).heat_routes) route.admission.sample();
 }
 
@@ -645,7 +667,30 @@ bool RoutedExpertCache::refresh_retention() {
     std::lock_guard lock(mutex_);
     if (!routes_ || !learning_ || prefill_ || workspace_budget_ || routes_->history.pending()) return false;
     auto& route = *routes_;
-    return route.admission.update(route.history, route.experts, *device_.limit(), route.bundles);
+    const bool updated = route.admission.update(route.history, route.experts, *device_.limit(), route.bundles);
+    if (updated && cuda::env_flag("TYLOINFER_TRACE_RESIDENCY_POOLS", false)) {
+        for (std::size_t index = 0; index < route.bundles.size(); ++index) {
+            const auto& bundle = route.bundles[index];
+            std::size_t resident = 0, selected = 0, missing_hot = 0, selected_missing = 0;
+            float missing_heat = 0, resident_heat = std::numeric_limits<float>::max();
+            for (std::size_t i = 0; i < bundle.count; ++i) {
+                const auto& expert = route.experts[bundle.first + i];
+                const bool present = bundle.sources[0] && device_.find(
+                    (std::uint64_t(bundle.sources[0]) << 32) | i);
+                resident += present;
+                selected += expert.retained;
+                selected_missing += expert.retained && !present;
+                missing_hot += !present && expert.heat >= engine::expert_min_admission_heat;
+                if (present) resident_heat = std::min(resident_heat, expert.heat);
+                else missing_heat = std::max(missing_heat, expert.heat);
+            }
+            std::fprintf(stderr, "runtime_routed_heat bundle=%zu experts=%zu resident=%zu selected=%zu "
+                "selected_missing=%zu missing_hot=%zu max_missing_heat=%.4f min_resident_heat=%.4f\n",
+                index, bundle.count, resident, selected, selected_missing, missing_hot,
+                missing_heat, resident ? resident_heat : 0.f);
+        }
+    }
+    return updated;
 }
 
 void RoutedExpertCache::admit_routes(Device device, std::size_t workspace_reserve) {
@@ -858,7 +903,7 @@ void RoutedExpertCache::exchange_resident_slots(Device device, std::size_t works
         image.capacity = routed_upload_stride(bytes);
         if (resident) {
             image.resident = true;
-            image.capacity = resident->slot().nbytes();
+            image.capacity = resident->slot_capacity();
             image.charge = image.capacity;
             image.ready = !resident->completion || !resident->completion->pending(true);
         }
@@ -1235,7 +1280,7 @@ void RoutedExpertCache::exchange_prefill_slots(RoutedBanks banks,
             if (image.resident) {
                 const auto& entry = resident->second;
                 image.charge = entry.bytes;
-                image.capacity = entry.value.slot().nbytes();
+                image.capacity = entry.value.slot_capacity();
                 image.ready = !entry.value.completion || !entry.value.completion->pending(true);
             }
             candidate.images.push_back(image);

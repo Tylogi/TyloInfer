@@ -172,6 +172,9 @@ public:
     bool matches(std::span<const Tensor> owners) const;
     bool matches(std::span<const DenseTensor* const> dense, std::span<const Tensor> owners) const;
     void set_compact_sampling(bool enabled,const char* role,int rows);
+    void prepare_verification_readout(std::int64_t rows);
+    static Tensor copy_completed_readout(const Tensor& host);
+    void record_verification_readout(const Tensor& logits);
     // The host packet is readable after run(); its owner must outlive replay.
     void publish_readout(const Tensor& packets, const Tensor& host);
     void publish_readout(const Tensor& packets, const Tensor& host,
@@ -274,6 +277,9 @@ private:
     std::map<int, std::shared_ptr<SignalPage>> signal_pages_;
     struct Sampling;
     std::unique_ptr<Sampling> sampling_;
+    Tensor verification_control_, verification_host_;
+    std::int64_t verification_rows_ = 0;
+    bool verification_enabled_ = false;
     struct LayerPoint;
     struct ProfileClock;
     std::unique_ptr<ProfileClock> profile_clock_;

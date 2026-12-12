@@ -564,12 +564,12 @@ void run_expert_copy_plan(std::size_t descriptors) {
     }
 }
 
-void run_resident_empty_packet(bool wide_ids, int roles) {
+void run_resident_empty_packet(bool wide_ids, int roles, bool device_views) {
     using namespace tyloi::cuda;
     constexpr int experts=7, capacity=4, storage=512, mask_offset=256, payload_offset=320;
     Stream stream;
     Mapped signals(128), packet(moe_copy_packet_bytes(capacity)), metadata(storage), resident(experts);
-    Device plan(moe_staged_copy_plan_bytes(capacity)), controls(storage), ids(3*8);
+    Device plan(moe_staged_copy_plan_bytes(capacity)), controls(storage), ids(3*8), views(3*experts*8);
     std::memset(signals.host,0,128);
     std::memset(packet.host,0,moe_copy_packet_bytes(capacity));
     auto* flags=reinterpret_cast<std::uint32_t*>(signals.host);
@@ -598,6 +598,8 @@ void run_resident_empty_packet(bool wide_ids, int roles) {
     p.device_slots=reinterpret_cast<std::int32_t*>(static_cast<unsigned char*>(controls.value)+mask_offset);
     p.slots=4;
     p.operator_payload={metadata.device+payload_offset,static_cast<unsigned char*>(controls.value)+payload_offset,64};
+    if(device_views) for(int role=0;role<roles;++role)
+        p.resident_addresses[role]=static_cast<const std::uint64_t*>(views.value)+role*experts;
     Graph graph;
     check(cudaStreamBeginCapture(stream.value,cudaStreamCaptureModeGlobal));
     snapshot_staged_copy_plan(p,reinterpret_cast<const std::uint32_t*>(signals.device)+10,resident.device,stream.value);
@@ -609,6 +611,14 @@ void run_resident_empty_packet(bool wide_ids, int roles) {
         std::memset(signals.host,0,128);
         std::memset(resident.host,0,experts);
         resident.host[1]=1;resident.host[4]=all_resident;
+        if(device_views) {
+            std::array<std::uint64_t,3*experts> addresses{};
+            for(int role=0;role<roles;++role)for(int expert:{1,4})addresses[role*experts+expert]=1;
+            if(!all_resident)addresses[(replay%roles)*experts+4]=0;
+            check(cudaMemcpy(views.value,addresses.data(),sizeof(addresses),cudaMemcpyHostToDevice));
+            // Deliberately disagree: the prepared device views own this replay.
+            std::memset(resident.host,all_resident?0:1,experts);
+        }
         std::memset(metadata.host,0x35+replay,storage);
         check(cudaMemsetAsync(controls.value,0xa5,storage,stream.value));
         check(cudaGraphLaunch(graph.executable,stream.value));
@@ -873,7 +883,7 @@ int main()try {
     for (const int threads : {32, 128}) for (const bool wide_ids : {false, true})
         run_packing_overlap(threads, wide_ids);
     for (const bool wide_ids : {false, true}) for (const int roles : {1, 2, 3})
-        run_resident_empty_packet(wide_ids, roles);
+        for(bool device_views:{false,true})run_resident_empty_packet(wide_ids, roles, device_views);
     run_resident_split_m1();
     run_cached_resident_views();
     run_wide_resident_publication();

@@ -32,11 +32,23 @@ export function ModelLoadPolicy({ catalog }: { catalog: ReturnType<typeof useMod
         />}
         {(artifact?.jev_weight_policy ?? (catalog.runtime?.backend === 'cuda' && artifact?.structured_decisions)) && <SettingRow
           title={tr('全部载入显存', 'Load all Jev weights into VRAM')}
-          detail={tr('默认仅保留两层权重缓冲，按层从 RAM 传入显存。开启后全部权重常驻显存，需要足够的空余显存。',
-            'By default, two layer buffers stream weights from RAM. Enable to keep all weights in VRAM; sufficient free VRAM is required.')}
+          detail={tr('默认在请求期间分配最多两层缓冲，使用空余内存缓存权重，其余从 SSD 读取。开启后全部权重常驻显存。',
+            'By default, requests allocate up to two layer buffers, caching weights in spare RAM and reading the rest from SSD. Enable to keep all weights in VRAM.')}
           trailing={<Switch label={tr('全部载入显存', 'Load all Jev weights into VRAM')}
             checked={catalog.loadContext.jev_weights === 'vram'}
             onCheckedChange={checked => catalog.setLoadContext({ ...catalog.loadContext, jev_weights: checked ? 'vram' : 'stream' })} />}
+        />}
+        {catalog.runtime?.backend === 'cuda' && artifact?.structured_decisions && <SettingRow
+          title={tr('执行优先级', 'Execution priority')}
+          detail={tr('主模型优先时，Jev 等待主模型请求完成；Jev 优先时，主模型暂停，Jev 完成后继续。',
+            'Primary priority queues Jev until primary requests finish. Jev priority pauses primary requests and resumes them afterward.')}
+          trailing={<select aria-label={tr('执行优先级', 'Execution priority')}
+            value={catalog.loadContext.jev_priority ?? 'primary'}
+            onChange={event => catalog.setLoadContext({ ...catalog.loadContext,
+              jev_priority: event.target.value as 'primary' | 'jev' })}>
+            <option value="primary">{tr('主模型优先', 'Primary model first')}</option>
+            <option value="jev">{tr('Jev 优先', 'Jev first')}</option>
+          </select>}
         />}
         {artifact?.manual_kv_settings && !artifact.structured_decisions && <SettingRow
           title={tr('并发上限', 'Concurrent request limit')}

@@ -126,5 +126,6 @@ private:
     std::optional<Load> loading_;
     Aliases aliases_;
     std::atomic<bool> stopping_{false};
+    std::shared_ptr<engine::ExecutionGroup> execution_group_ = std::make_shared<engine::ExecutionGroup>();
 };
 }

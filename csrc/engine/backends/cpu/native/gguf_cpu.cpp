@@ -142,6 +142,13 @@ bool input_supported(int t) noexcept {return activation_kind(t)>=0;}
 } // namespace tyloi::cpu::gguf
 
 namespace tyloi::cpu {
+void copy_f16_rounded(const float* input, float* output, std::size_t count) {
+#if defined(TYLOINFER_GGUF_CPU_AVX2)
+    if (gguf::available()) { gguf::simd::copy_f16_rounded_avx2(input, output, count); return; }
+#endif
+    for (std::size_t i = 0; i < count; ++i)
+        output[i] = ggml_fp16_to_fp32(ggml_fp32_to_fp16(input[i]));
+}
 void swiglu(const float* gate,const float* up,float* output,std::size_t count,bool half,float limit) {
 #if defined(TYLOINFER_GGUF_CPU_AVX2)
     // The gain comes from batching the repeated half conversions. FP32 has
@@ -153,15 +160,11 @@ void swiglu(const float* gate,const float* up,float* output,std::size_t count,bo
 
 void swiglu_fused_f16(const float* gate, const float* up, float* output,
         std::size_t count, float limit) {
-    const auto half = [](float value) { return ggml_fp16_to_fp32(ggml_fp32_to_fp16(value)); };
-    for (std::size_t i = 0; i < count; ++i) {
-        float g = half(gate[i]), u = half(up[i]);
-        if (limit > 0) {
-            g = std::fmin(g, limit);
-            u = std::fmax(-limit, std::fmin(u, limit));
-        }
-        output[i] = half(u * (g / (1.f + std::exp(-g))));
-    }
+#if defined(TYLOINFER_GGUF_CPU_AVX2)
+    if (gguf::available()) { gguf::simd::swiglu_fused_fp16_avx2(gate, up, output, count, limit); return; }
+#endif
+    for (std::size_t i = 0; i < count; ++i)
+        output[i] = gguf::detail::swiglu_fused_f16_scalar(gate[i], up[i], limit);
 }
 } // namespace tyloi::cpu
 

@@ -7,6 +7,9 @@
 #include "engine/weights/cache/cache.h"
 #include "engine/weights/cache/workspace.h"
 #include "engine/weights/moe/residency/retention.h"
+#if TYLOINFER_HAS_CUDA
+#include "engine/backends/cuda/executor/graph/verification_readout.h"
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -77,6 +80,15 @@ std::vector<models::Decoded> prefill_batch(models::Batch& batch, Executor& execu
     using Clock = std::chrono::steady_clock;
     const auto* profile_flag = std::getenv("TYLOINFER_PROFILE_MTP_ALL_STEPS");
     const bool profile_verification = !verification.empty() && profile_flag && profile_flag[0] == '1';
+#if TYLOINFER_HAS_CUDA
+    std::int64_t ranked_rows = 0;
+    if (device.is_cuda() && !verification.empty() &&
+            std::ranges::all_of(verification, [](const auto& row) { return row.compact_sampling; })) {
+        for (const auto& row : verification) ranked_rows += static_cast<std::int64_t>(row.tokens.size());
+        if (ranked_rows > 32) ranked_rows = 0;
+    }
+    cuda::VerificationReadout ranked(ranked_rows);
+#endif
     const auto started = profile_verification ? Clock::now() : Clock::time_point{};
     double planning_ms = 0, graph_ms = 0;
     std::size_t graph_events = 0;
@@ -139,6 +151,19 @@ std::vector<models::Decoded> prefill_batch(models::Batch& batch, Executor& execu
         if(loan)throw std::logic_error("batch prefill ended while workspace is borrowed");
         submit_batch(executor,*result,states);
         capture.finish(); work->finish(); job={};
+#if TYLOINFER_HAS_CUDA
+        std::int64_t captured_rows = 0;
+        for (const auto& packet : ranked.packets()) captured_rows += packet.size(0);
+        if (ranked_rows && captured_rows == ranked_rows && result->size() == verification.size()) {
+            auto packets = ops::cat(ranked.packets(), 0);
+            std::int64_t offset = 0;
+            for (std::size_t i = 0; i < result->size(); ++i) {
+                const auto rows = static_cast<std::int64_t>(verification[i].tokens.size());
+                (*result)[i].compact = ops::slice(packets, 0, offset, offset + rows);
+                offset += rows;
+            }
+        }
+#endif
         if (prefill_loan) {
             std::vector<Tensor*> outputs;
             for (auto& row : *result)

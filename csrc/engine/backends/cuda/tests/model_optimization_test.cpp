@@ -324,6 +324,8 @@ static Tensor quantized_residual_weight(int rows,int columns,ggml_type type,unsi
     encoded->row_bytes=stride;encoded->type=type;return encoded;
 }
 
+static void close_affine_projection(const Tensor& actual, const Tensor& expected);
+
 static void test_down(const models::qwen4::Layer& layer) {
     ops::ExpertSpec spec;
     layer.configure_experts(spec);
@@ -352,6 +354,7 @@ static void test_down(const models::qwen4::Layer& layer) {
             cuda::gguf::quantize_input(source.dense().data_ptr<float>(), tokens * routes, columns, input.data_ptr(), stream);
             auto output = random_values({tokens, routes, rows}, kFloat32, 54).dense();
             auto expected = output.clone();
+            auto single = output.clone();
             const auto baseline = [&](int) {
                 cuda::gguf::grouped_routed_matvec_q8(type, addresses.data_ptr<uint64_t>(), weight.row_bytes, experts,
                     rows, columns, ids.data_ptr<int64_t>(), groups.data_ptr<cuda::RouteGroup>(), tokens, routes,
@@ -367,8 +370,23 @@ static void test_down(const models::qwen4::Layer& layer) {
                 reference_routed_q8(type, addresses.data_ptr<uint64_t>(), weight.row_bytes,
                     experts, rows, columns, ids, groups, tokens, routes, input, true, expected, stream, masked);
             };
+            const auto compare = [&] {
+                if(type==GGML_TYPE_Q4_K || type==GGML_TYPE_Q5_K || type==GGML_TYPE_Q6_K)
+                    close_affine_projection(output,expected);
+                else same(output,expected);
+            };
             reference(); optimized(0);
-            try { same(output, expected); }
+            if(type==GGML_TYPE_Q4_K || type==GGML_TYPE_Q5_K || type==GGML_TYPE_Q6_K) {
+                for(int t=0;t<tokens;++t) {
+                    const auto* x=static_cast<const std::uint8_t*>(input.data_ptr())+
+                        t*routes*cuda::gguf::q8_row_bytes(columns);
+                    require(optimizations::qwen4::down_cuda(type,addresses.data_ptr<uint64_t>(),weight.row_bytes,
+                        experts,rows,columns,ids.data_ptr<int64_t>()+t*routes,nullptr,1,routes,x,
+                        single.data_ptr<float>()+t*routes*rows,masked,stream),"single-token Down projection rejected");
+                }
+                same(output,single);
+            }
+            try { compare(); }
             catch (...) { std::cerr << "down type=" << int(type) << " N=" << rows << " K=" << columns << " M=" << tokens << '\n'; throw; }
             auto bank=std::make_shared<GgmlExpertBank>();bank->image=weight;bank->image.out=rows;
             bank->source_id=1;bank->experts=experts;bank->target=Device(kCUDA,0);
@@ -379,19 +397,19 @@ static void test_down(const models::qwen4::Layer& layer) {
             if(type==GGML_TYPE_Q8_0 && tokens>4 && tokens<=8)
                 require(!integrated(),"preferred generic Down tile was replaced");
             else {
-                require(integrated(),"supported Down operator was rejected");same(output,expected);
+                require(integrated(),"supported Down operator was rejected");compare();
                 if(rows==71 && !masked) {
                     cuda::DecodeWindow graph(stream);
                     cuda::test::capture_test_window(graph,[&]{require(integrated(),"Down capture rejected");},[]{},[]{});
-                    require(graph.valid(),"Down operator did not capture");graph.run();same(output,expected);
+                    require(graph.valid(),"Down operator did not capture");graph.run();compare();
                     std::swap(host.data_ptr<uint64_t>()[0],host.data_ptr<uint64_t>()[1]);
                     host.data_ptr<uint64_t>()[2]=0;
                     TYLOINFER_NATIVE_CUDA_CHECK(cudaMemcpyAsync(addresses.data_ptr(),host.data_ptr(),host.nbytes(),cudaMemcpyHostToDevice,stream));
                     std::swap(ids_host.data_ptr<int64_t>()[0],ids_host.data_ptr<int64_t>()[routes-1]);
                     TYLOINFER_NATIVE_CUDA_CHECK(cudaMemcpyAsync(ids.data_ptr(),ids_host.data_ptr(),ids.nbytes(),cudaMemcpyHostToDevice,stream));
                     cuda::prepare_route_groups(ids.data_ptr<int64_t>(),tokens*routes,tokens,groups.data_ptr<cuda::RouteGroup>(),stream);
-                    reference();graph.run();same(output,expected);
-                    if(tokens==1){route_rows.device_groups={};require(integrated(),"single Down route rejected");same(output,expected);}
+                    reference();graph.run();compare();
+                    if(tokens==1){route_rows.device_groups={};require(integrated(),"single Down route rejected");compare();}
                     route_rows.tokens=33;require(!integrated(),"unsupported Down window was accepted");
                     route_rows.tokens=0;require(!integrated(),"unsupported Down window was accepted");
                 }
@@ -399,7 +417,7 @@ static void test_down(const models::qwen4::Layer& layer) {
             if (timing && rows == 2048 && !masked) {
                 const auto before = residual_time(baseline), after = residual_time(optimized);
                 reference();
-                same(output, expected);
+                compare();
                 std::cout << "down type=" << int(type) << " M=" << tokens << " generic_us=" << before << " package_us=" << after << '\n';
             }
         } catch (...) {
@@ -408,6 +426,41 @@ static void test_down(const models::qwen4::Layer& layer) {
             throw;
         }
     }
+}
+
+static void close_affine_projection(const Tensor& actual, const Tensor& expected) {
+    auto a=actual.dense().cpu(), b=expected.dense().cpu();
+    require(a.sizes()==b.sizes() && a.scalar_type()==kFloat32 && b.scalar_type()==kFloat32,
+        "affine projection shape or dtype changed");
+    double error=0,energy=0;
+    for(int64_t i=0;i<a.numel();++i) {
+        const double x=a.data_ptr<float>()[i],y=b.data_ptr<float>()[i];
+        require(std::isfinite(x) && std::isfinite(y),"affine projection is nonfinite");
+        error+=(x-y)*(x-y);energy+=y*y;
+        require(std::abs(x-y)<=2e-5*(1.+std::abs(y)),"affine projection rounding error is excessive");
+    }
+    require(error<=1e-12*std::max(energy,1e-20),"affine projection error is excessive");
+}
+
+static void close_gate_hidden(const Tensor& actual, const Tensor& expected) {
+    auto a=actual.dense().cpu(),b=expected.dense().cpu();
+    require(a.sizes()==b.sizes() && a.scalar_type()==kUInt8 && b.scalar_type()==kUInt8 &&
+        a.nbytes()%sizeof(block_q8_1)==0,"Gate/Up hidden packet layout changed");
+    const auto* x=static_cast<const block_q8_1*>(a.data_ptr());
+    const auto* y=static_cast<const block_q8_1*>(b.data_ptr());
+    double error=0,energy=0;
+    for(std::size_t i=0;i<a.nbytes()/sizeof(block_q8_1);++i) {
+        const double dx=ggml_fp16_to_fp32(x[i].d),dy=ggml_fp16_to_fp32(y[i].d);
+        require(std::isfinite(dx) && std::isfinite(dy) && std::abs(dx-dy)<=.002*std::abs(dy)+1e-7,
+            "Gate/Up hidden scale changed beyond FP16 rounding");
+        for(int j=0;j<32;++j) {
+            require(std::abs(int(x[i].qs[j])-int(y[i].qs[j]))<=1,
+                "Gate/Up hidden code changed by more than one quantization level");
+            const double v=dx*x[i].qs[j],r=dy*y[i].qs[j];
+            error+=(v-r)*(v-r);energy+=r*r;
+        }
+    }
+    require(error<=1e-6*std::max(energy,1e-20),"Gate/Up hidden quantization error is excessive");
 }
 
 static void test_gate_up(const models::qwen4::Layer& layer) {
@@ -481,9 +534,36 @@ static void test_gate_up(const models::qwen4::Layer& layer) {
                     groups.data_ptr<cuda::RouteGroup>(),tokens,routes,unaligned,gate.data_ptr<float>(),
                     up.data_ptr<float>(),nullptr,stream),"unaligned Gate/Up packet accepted vector loads");
             }
-            try{same(gate,gate_expected);same(up,up_expected);}
+            const auto same_projection=[&](const Tensor& actual,const Tensor& expected) {
+                if(type==GGML_TYPE_IQ4_XS)same(actual,expected);
+                else close_affine_projection(actual,expected);
+            };
+            const auto same_hidden=[&](const Tensor& actual,const Tensor& expected) {
+                if(type==GGML_TYPE_IQ4_XS)same(actual,expected);
+                else close_gate_hidden(actual,expected);
+            };
+            try{same_projection(gate,gate_expected);same_projection(up,up_expected);}
             catch(...){std::cerr<<"pair type="<<int(type)<<" rows="<<rows<<" K="<<columns<<" M="<<tokens<<" masked="<<masked<<'\n';throw;}
-            if(rows%32==0){same(hidden,hidden_expected);optimized(0,true);same(hidden,hidden_expected);}
+            if(rows%32==0){same_hidden(hidden,hidden_expected);optimized(0,true);same_hidden(hidden,hidden_expected);}
+            // MTP verification must match separate one-token projections exactly,
+            // including missing roles, padding and the fused Q8 packet boundary.
+            auto single_gate=cuda::empty_like(gate),single_up=cuda::empty_like(up);
+            auto single_hidden=cuda::empty_like(hidden);
+            const auto input_bytes=cuda::gguf::q8_row_bytes(columns);
+            for(int t=0;t<tokens;++t) {
+                const auto* x=static_cast<const std::uint8_t*>(input.data_ptr())+t*input_bytes;
+                const auto* selected=ids.data_ptr<int64_t>()+t*routes;
+                require(optimizations::qwen4::gate_up_cuda(type,ga.data_ptr<uint64_t>(),ua.data_ptr<uint64_t>(),
+                    gate_weight.row_bytes,up_weight.row_bytes,experts,rows,columns,selected,nullptr,1,routes,x,
+                    single_gate.data_ptr<float>()+t*routes*rows,single_up.data_ptr<float>()+t*routes*rows,nullptr,stream),
+                    "single-token projection rejected");
+                if(rows%32==0)require(optimizations::qwen4::gate_up_cuda(type,ga.data_ptr<uint64_t>(),ua.data_ptr<uint64_t>(),
+                    gate_weight.row_bytes,up_weight.row_bytes,experts,rows,columns,selected,nullptr,1,routes,x,nullptr,nullptr,
+                    static_cast<std::uint8_t*>(single_hidden.data_ptr())+t*routes*cuda::gguf::q8_row_bytes(rows),stream),
+                    "single-token hidden projection rejected");
+            }
+            same(gate,single_gate);same(up,single_up);
+            if(rows%32==0)same(hidden,single_hidden);
             auto make_bank=[&](const GgmlQuantizedTensor& image) {
                 auto bank=std::make_shared<GgmlExpertBank>();bank->image=image;bank->image.out=rows;
                 bank->source_id=1;bank->experts=experts;bank->target=Device(kCUDA,0);return bank;
@@ -495,24 +575,24 @@ static void test_gate_up(const models::qwen4::Layer& layer) {
             route_rows.device_ids=ids;route_rows.device_groups=groups;
             const auto integrated=[&] {return spec.gate_up(gate_bank,up_bank,down_bank,ga,ua,route_rows,input,input);};
             auto result=integrated();
-            if(rows%32==0)same(result,hidden_expected);
+            if(rows%32==0)same_hidden(result,hidden_expected);
             else require(!result.defined(),"unaligned hidden width did not select the generic implementation");
             if(rows==96 && !masked) {
                 cuda::DecodeWindow graph(stream);
                 DenseTensor captured;
                 cuda::test::capture_test_window(graph,[&]{captured=integrated();},[]{},[&]{captured={};});
                 require(graph.valid(),"expert pair did not capture");
-                graph.run();same(captured,hidden_expected);
+                graph.run();same_hidden(captured,hidden_expected);
                 std::swap(ga_host.data_ptr<uint64_t>()[0],ga_host.data_ptr<uint64_t>()[1]);
                 ga_host.data_ptr<uint64_t>()[2]=0;
                 TYLOINFER_NATIVE_CUDA_CHECK(cudaMemcpyAsync(ga.data_ptr(),ga_host.data_ptr(),ga.nbytes(),cudaMemcpyHostToDevice,stream));
                 std::swap(ids_host.data_ptr<int64_t>()[0],ids_host.data_ptr<int64_t>()[routes-1]);
                 TYLOINFER_NATIVE_CUDA_CHECK(cudaMemcpyAsync(ids.data_ptr(),ids_host.data_ptr(),ids.nbytes(),cudaMemcpyHostToDevice,stream));
                 cuda::prepare_route_groups(ids.data_ptr<int64_t>(),tokens*routes,tokens,groups.data_ptr<cuda::RouteGroup>(),stream);
-                reference();graph.run();same(captured,hidden_expected);
+                reference();graph.run();same_hidden(captured,hidden_expected);
                 if(tokens==1) {
                     route_rows.device_groups={};
-                    same(integrated(),hidden_expected);
+                    same_hidden(integrated(),hidden_expected);
                 }
                 route_rows.tokens=33;
                 require(!integrated().defined(),"unsupported Gate/Up window was accepted");
@@ -522,7 +602,7 @@ static void test_gate_up(const models::qwen4::Layer& layer) {
             if(timing && rows==512 && !masked) {
                 const auto before=residual_time(baseline),paired=residual_time([&](int i){optimized(i,false);}),fused=residual_time([&](int i){optimized(i,true);});
                 reference();
-                same(hidden,hidden_expected);
+                same_hidden(hidden,hidden_expected);
                 std::cout<<"gate_up type="<<int(type)<<" M="<<tokens<<" generic_us="<<before<<" paired_us="<<paired<<" fused_us="<<fused<<'\n';
             }
             if(empty_timing && rows==512 && tokens<=4 && !masked) {

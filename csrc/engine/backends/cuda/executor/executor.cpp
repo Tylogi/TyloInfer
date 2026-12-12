@@ -20,6 +20,7 @@
 #include "engine/state/kv/offload.h"
 #include "engine/weights/cache/cache.h"
 #include "engine/weights/layer_stream.h"
+#include "engine/weights/cache/workspace.h"
 #include "engine/backends/cuda/executor/route_stats.h"
 
 #include <algorithm>
@@ -42,10 +43,18 @@ std::vector<tyloi::Executor::Memory> Executor::memory(std::span<const tyloi::Dev
         const auto context = default_context(device.index);
         const auto owned = context->memory_stats();
         const auto resident = context->resident_memory_usage();
+        const auto transient = context->transient_workspace_available();
         result.push_back({device, owned.allocated, resident, available, total,
-                          owned.limit, resident, context->available_memory(available, resident),
-                          context->workspace_available()});
+                          owned.limit, resident, context->available_memory(available, resident) + transient,
+                          transient ? 0 : context->workspace_available()});
     }
+    return result;
+}
+
+std::vector<tyloi::Executor::Memory> Executor::resource_memory(std::span<const tyloi::Device> devices) const {
+    auto result = memory(devices);
+    for (auto& snapshot : result)
+        snapshot.owner_resident = default_context(snapshot.device.index)->owned_memory_usage();
     return result;
 }
 
@@ -279,6 +288,12 @@ void Executor::drain() {
 void Executor::clear() {
     if (env_frozen() && env_flag("TYLOINFER_CUDA_ENV_DUMP", false))
         std::cerr << "cuda knobs in use:\n" << env_dump();
+    clear_working_storage();
+    configure_kv({}, {});
+    drain_failed_contexts(contexts_);
+}
+
+void Executor::clear_working_storage() {
     scratch_.clear();
     operator_resources_.clear();
     route_readbacks_.clear();
@@ -297,8 +312,62 @@ void Executor::clear() {
     }
     tq_->clear();
     branches_.clear();
-    configure_kv({}, {});
-    drain_failed_contexts(contexts_);
+}
+
+std::size_t Executor::transient_storage_bytes() const noexcept {
+    const auto stream = layer_stream_.lock();
+    return stream && stream->transient() ? stream->required_device_bytes() : 0;
+}
+
+bool Executor::can_pause() const {
+    for (const auto& [device, context] : contexts_)
+        if (context->workspace_loan_active()) return false;
+    return true;
+}
+
+void Executor::release_transient_storage() {
+    const auto stream = layer_stream_.lock();
+    if (!stream || !stream->transient()) return;
+    drain();
+    clear_working_storage();
+    stream->release();
+    for (const auto& [device, context] : contexts_) context->reclaim_idle_memory();
+}
+
+std::unique_ptr<tyloi::Executor::MemoryLoan> Executor::lend(
+        weights::Cache& weights, Device device, std::size_t bytes) {
+    if (!device.is_cuda() || !contexts_.contains(device.index)) return {};
+    struct Lending final : tyloi::Executor::MemoryLoan {
+        Executor& lender;
+        Device device;
+        weights::Loan loan;
+        bool finished = false;
+        Lending(Executor& owner, Device target, weights::Cache& weights)
+            : lender(owner), device(target), loan(weights) {}
+        ~Lending() {
+            if (!finished) try { finish(); }
+            catch (const std::exception& error) {
+                std::cerr << "runtime_shared_workspace cleanup_error=" << error.what() << '\n';
+            }
+        }
+        void use(tyloi::Executor& borrower) override {
+            if (!dynamic_cast<Executor*>(&borrower)) throw std::invalid_argument("workspace backend mismatch");
+            auto scope = borrower.enter();
+            loan.transfer_to_current(true);
+        }
+        void finish() override {
+            if (finished) return;
+            auto scope = lender.enter(device.index);
+            loan.transfer_to_current();
+            loan.finish();
+            lender.drain();
+            finished = true;
+        }
+    };
+    auto scope = enter(device.index);
+    auto lending = std::make_unique<Lending>(*this, device, weights);
+    if (!lending->loan.begin(bytes, true)) return {};
+    return lending;
 }
 
 void Executor::join() {

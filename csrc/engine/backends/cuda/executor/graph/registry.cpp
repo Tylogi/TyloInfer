@@ -77,9 +77,9 @@ void retire_graph_resource(GraphRetirement* item)noexcept {
 }
 struct CapturedGraph::Impl {
     std::unique_ptr<HostRegistrationBlock> registration;
+    cudaEvent_t completion=nullptr;
     Graph graph;
     std::size_t node_count=0;
-    Event completion;
     StreamHandle stream;
     struct KernelLaunch {cudaKernelNodeParams params{};bool enabled=true;};
     std::unordered_map<cudaGraphNode_t,KernelLaunch> kernels;
@@ -96,9 +96,12 @@ void CapturedGraph::finish() { finish(false); }
 void CapturedGraph::finish(bool allow_empty) {
     StreamGuard selected(impl_->stream);
     TYLOINFER_NATIVE_CUDA_CHECK(cudaGetLastError());
+    // An external record remains queryable after capture. Its lifetime must
+    // outlive the executable, including an unfinished graph's retirement.
+    impl_->completion=impl_->graph.record_completion_event();
     impl_->graph.capture_end();
     impl_->registration.reset();
-    impl_->node_count=impl_->graph.nodes();
+    impl_->node_count=impl_->graph.nodes()-1;
     if (!allow_empty && !impl_->node_count) throw Error("CUDA graph body produced no work");
 }
 CapturedGraph::~CapturedGraph() = default;
@@ -140,18 +143,18 @@ bool CapturedGraph::launch(void* stream, std::string& error) const {
         if (!valid() || impl_->stream.stream() != static_cast<cudaStream_t>(stream))
             throw Error("CUDA graph replay has no matching capture stream");
         StreamGuard selected(impl_->stream);
-        // An empty segment still fences asynchronous work from the preceding
-        // host callback. Its completion event preserves that stream ordering.
-        if (impl_->node_count) impl_->graph.replay();
-        impl_->completion.record(impl_->stream.stream());
+        // Even an empty body retains its captured completion record, fencing
+        // asynchronous work from the preceding host callback.
+        impl_->graph.replay();
         return true;
     } catch (const std::exception& failure) { error = failure.what(); return false; }
 }
 bool CapturedGraph::wait_ms(int timeout_ms) const {
-    if (!valid() || timeout_ms < 0) return false;
+    if (!valid() || !impl_->completion || timeout_ms < 0) return false;
+    DeviceGuard selected(impl_->stream.device_index());
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
     for (;;) {
-        if (impl_->completion.ready()) return true;
+        if (event_ready(impl_->completion)) return true;
         if (std::chrono::steady_clock::now() >= deadline) return false;
         // Keep short graph waits on the serving thread without an OS reschedule.
         // The deadline remains wall-clock based even when a device stops progressing.

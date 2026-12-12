@@ -6,6 +6,7 @@ export interface LoadContextDefaults {
   context_size: number | null;
   automatic: boolean;
   jev_weights?: 'stream' | 'vram';
+  jev_priority?: 'primary' | 'jev';
   continuous_batching?: number;
   kv_allocation?: 'safe' | 'streaming';
   yarn_enabled?: boolean;
@@ -38,6 +39,7 @@ export function readLoadContext(model?: string): LoadContextDefaults {
     if (typeof value.kv_quantization?.enabled === 'boolean' && [2, 2.5, 3, 3.5, 4, 6, 8].includes(value.kv_quantization.bits))
       result.kv_quantization = { enabled: true, bits: value.kv_quantization.enabled ? value.kv_quantization.bits : 8, algorithm: 'turboquant' };
     if (value.jev_weights === 'stream' || value.jev_weights === 'vram') result.jev_weights = value.jev_weights;
+    if (value.jev_priority === 'primary' || value.jev_priority === 'jev') result.jev_priority = value.jev_priority;
     if (value.kv_allocation === 'safe' || value.kv_allocation === 'streaming') result.kv_allocation = value.kv_allocation;
     if (Number.isInteger(value.continuous_batching) && value.continuous_batching >= 0 && value.continuous_batching <= 32)
       result.continuous_batching = Math.max(1, value.continuous_batching);

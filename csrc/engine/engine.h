@@ -13,6 +13,7 @@
 #include "memory/budget.h"
 #include "generation/decode.h"
 #include "models/causal_model.h"
+#include "scheduler/execution_group.h"
 
 #include <chrono>
 #include <future>
@@ -96,6 +97,9 @@ public:
     void enable_reload();
     std::optional<Reload> next_reload();
     void shutdown();
+    // Join while idle. An auxiliary runs exclusively between primary execution steps.
+    void coordinate(std::shared_ptr<ExecutionGroup> group, ExecutionGroup::Role role,
+        ExecutionGroup::Priority priority = ExecutionGroup::Priority::primary);
 
     bool supports_multimodal_generation() const { return info().multimodal; }
     bool supports_reload() const { return info().reload; }
@@ -118,12 +122,17 @@ protected:
     virtual void prepare_request(Request& request, bool batched);
     virtual tyloi::StepSequence<EventData> generate(const RequestId& id, Request& request);
     virtual void retire_request(Request& request) noexcept;
+    virtual void pause_execution();
+    virtual bool can_pause_execution() const;
+    virtual void resume_execution();
     void reset_states(std::int64_t batch);
     virtual void execute(const std::vector<RequestId>& eligible);
     virtual SessionResult session_command(const SessionCommand& command);
     virtual void unload_model();
     virtual ControlResult control_command(ControlRequest request);
     void drain();
+    void borrow_execution_storage(Device device, std::size_t bytes);
+    void return_execution_storage();
     std::unique_ptr<models::CausalModel> model_;
     std::unique_ptr<tyloi::Executor> executor_;
     models::ForwardOptions forward_options_{};
@@ -142,6 +151,8 @@ private:
     void discard_idle_serial_state();
     void clear_bindings() noexcept;
     std::unique_ptr<tyloi::Executor> predictor_execution_;
+    std::unique_ptr<tyloi::Executor::MemoryLoan> execution_loan_;
+    void borrow_execution_storage(const Request& request);
     mtp::State mtp_state_;
     Config config_;
     std::shared_ptr<const ModelSource> source_;

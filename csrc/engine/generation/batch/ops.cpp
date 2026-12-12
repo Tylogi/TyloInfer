@@ -81,6 +81,7 @@ struct BatchRow : BatchRequest {
     std::int64_t predictor_token = 0;
     std::vector<Tensor> predictor_history;
     std::vector<std::int64_t> predictor_history_ids;
+    Tensor predictor_history_and_anchor;
     std::size_t accepted = 0, route_offset = 0;
     bool draft_initialized = false;
     bool unresolved = false;
@@ -1044,6 +1045,7 @@ private:
         prime(request, std::move(hidden), std::move(ids));
         request->predictor_history.clear();
         request->predictor_history_ids.clear();
+        request->predictor_history_and_anchor = {};
     }
     models::MtpContextRow block_context(const std::shared_ptr<Request>& request, const Tensor& committed) {
         auto& state = predictor(request);
@@ -1065,7 +1067,7 @@ private:
         if (!state.position()) mtp_->seed_target_context(state, row.hidden, position);
         else mtp_->append_target_context(state, row.hidden, row.start);
         if (state.position() != position) throw std::logic_error("batch block predictor boundary mismatch");
-        predictor_execution_->submit(state.storage());
+        if (predictor_execution_->requires_state_on_submit()) predictor_execution_->submit(state.storage());
     }
     bool keep_block_context_batch(std::span<const std::shared_ptr<Request>> requests) {
         if (!mtp_->blockwise_drafting() || !mtp_->batches_target_context() ||
@@ -1160,7 +1162,17 @@ private:
         const bool trace = environment_enabled("TYLOINFER_PROFILE_MTP", false) && (environment_enabled("TYLOINFER_PROFILE_MTP_ALL_STEPS", false) || mtp_batches_ % 32 == 0);
         using Clock = std::chrono::steady_clock;
         const auto started = trace ? Clock::now() : Clock::time_point{};
-        double history_ms = 0;
+        double history_ms = 0, weight_prepare_ms = 0;
+        // The target anchor is already known while the predictor runs. Start
+        // immutable row reads now; verification still owns context advancement.
+        std::vector<models::BatchRow> anchors;
+        anchors.reserve(requests.size());
+        for (const auto& request : requests) if (request->speculative && request->eligible) {
+            anchors.push_back({request->state.get(), request->pending_token, request->cache_length,
+                request->generation_limit - request->produced, true, request->sampler->greedy()});
+        }
+        if (!anchors.empty()) batch_->prefetch_decode_rows(anchors);
+        const auto prefetched = trace ? Clock::now() : Clock::time_point{};
         struct Row {
             std::shared_ptr<Request> request;
             Tensor hidden, ids, counts;
@@ -1191,7 +1203,11 @@ private:
                                             : request->depth->depth();
             const auto depth=std::max(0,int(std::min<std::int64_t>(limit,remaining)));
             if (!depth) continue;
-            if (active.empty()) prepare_mtp_weights();
+            if (active.empty()) {
+                const auto weights_started = trace ? Clock::now() : Clock::time_point{};
+                prepare_mtp_weights();
+                if (trace) weight_prepare_ms += std::chrono::duration<double, std::milli>(Clock::now() - weights_started).count();
+            }
             const auto history_started = trace ? Clock::now() : Clock::time_point{};
             const bool merge_history = config_.cuda_graph && !tree_round_ && !blockwise &&
                 pending > 0 && std::size_t(pending) < mtp_->predictor_history_merge_limit();
@@ -1201,9 +1217,13 @@ private:
             auto hidden = request->raw;
             std::vector<std::int64_t> ids;
             if (merge_history) {
-                auto history = request->predictor_history;
-                history.push_back(hidden);
-                hidden = ops::cat(history, 1);
+                if (request->predictor_history_and_anchor) {
+                    hidden = request->predictor_history_and_anchor;
+                } else {
+                    auto history = request->predictor_history;
+                    history.push_back(hidden);
+                    hidden = ops::cat(history, 1);
+                }
                 ids = request->predictor_history_ids;
             }
             ids.push_back(request->pending_token);
@@ -1377,6 +1397,7 @@ private:
                 for (const auto& row : active) {
                     row.request->predictor_history.clear();
                     row.request->predictor_history_ids.clear();
+                    row.request->predictor_history_and_anchor = {};
                 }
                 if (outputs.size() != rows.size()) throw std::logic_error("invalid batched predictor output count");
                 std::vector<Tensor> roots;
@@ -1479,11 +1500,12 @@ private:
             }
             ++draft_batches_; draft_rows_+=active.size();
             if (trace) std::fprintf(stderr,
-                "batch_mtp_draft rows=%zu depth=%d history_ms=%.3f prepare_ms=%.3f predictor_ms=%.3f sampling_ms=%.3f\n",
+                "batch_mtp_draft rows=%zu depth=%d history_ms=%.3f prepare_ms=%.3f predictor_ms=%.3f sampling_ms=%.3f prefetch_ms=%.3f weight_prepare_ms=%.3f\n",
                 active.size(), depth + 1, history_ms,
                 std::chrono::duration<double,std::milli>(step_started-started).count()-history_ms,
                 std::chrono::duration<double,std::milli>(predictor_finished-step_started).count(),
-                std::chrono::duration<double,std::milli>(Clock::now()-predictor_finished).count());
+                std::chrono::duration<double,std::milli>(Clock::now()-predictor_finished).count(),
+                std::chrono::duration<double,std::milli>(prefetched-started).count(),weight_prepare_ms);
             std::erase_if(active,[&](const auto& row) { return row.depth<=depth+1; });
         }
     }
@@ -1495,13 +1517,21 @@ private:
 
     std::vector<VerificationRanks> rank_verification(const std::vector<std::shared_ptr<Request>>& requests) {
         std::vector<VerificationRanks> ranks(requests.size());
+        for (std::size_t lane = 0; lane < requests.size(); ++lane) {
+            const auto& request = *requests[lane];
+            const auto& packet = request.verified.compact;
+            if (packet && !request.counts && !request.token_constraint && compact(request) &&
+                    packet.dim() == 2 && packet.size(0) == verification_rows(request) &&
+                    request.sampling.top_k <= packet.size(1))
+                ranks[lane].compact = mtp::compact_rows_from_packed(packet, request.sampling);
+        }
         for (const bool greedy : {true, false}) {
             std::vector<std::size_t> lanes;
             std::vector<Tensor> logits;
             std::vector<MfqSamplingParams> parameters;
             for (std::size_t lane = 0; lane < requests.size(); ++lane) {
                 const auto& request = *requests[lane];
-                if (request.counts || request.token_constraint ||
+                if (!ranks[lane].compact.empty() || request.counts || request.token_constraint ||
                     request.sampler->greedy() != greedy ||
                     (!greedy && (request.drafts.empty() || !compact(request)))) continue;
 
@@ -1725,6 +1755,8 @@ private:
             verification.push_back({std::move(window), request->generation_limit-request->produced,
                 maximum_verification_width(*request), request->tree ? request->tree->parents : std::vector<int>{},
                 request->tree && mtp_->calibrated_tree_costs() ? int(request->maximum_tree_width) : 0});
+            verification.back().compact_sampling = !request->counts && !request->token_constraint &&
+                !request->drafts.empty() && compact(*request) && request->sampling.top_k <= 64;
             if (linear_trees) {
                 for (int node = 0; node < int(verification.back().tokens.size()); ++node)
                     verification.back().parents.push_back(node - 1);
@@ -1867,7 +1899,8 @@ private:
             else {
                 if (!target->retains_partial_prefix(accepted))
                     throw std::logic_error("batched MTP target cannot retain the accepted prefix");
-                target->rollback_speculative(accepted);
+                request->verified.initialized |= mtp::rollback_target(*target, accepted, config_.cuda_graph,
+                    executor_, weights_, *budget_, device_);
             }
         }
         request->accepted=accepted;
@@ -1910,6 +1943,8 @@ private:
         if (request->speculative) {
             auto& state=predictor(request);
             const bool blockwise = mtp_->blockwise_drafting();
+            request->predictor_history_and_anchor = {};
+            Tensor retained_raw;
             if (!blockwise) {
                 if (!request->drafts.empty()) {
                     const bool replay_anchor = !accepted && config_.cuda_graph &&
@@ -1924,8 +1959,12 @@ private:
                     if (accepted) {
                         std::vector<std::int64_t> ids(request->drafts.begin(), request->drafts.begin() + accepted);
                         if (config_.cuda_graph && mtp_->predictor_history_merge_limit()) {
-                            request->predictor_history.push_back(ops::clone(ops::slice(request->verified.raw, 1, 0, accepted)));
+                            // History and the next anchor share one owned copy;
+                            // neither may alias the next target graph replay.
+                            retained_raw = ops::clone(ops::slice(request->verified.raw, 1, 0, accepted + 1));
+                            request->predictor_history.push_back(ops::slice(retained_raw, 1, 0, accepted));
                             request->predictor_history_ids.insert(request->predictor_history_ids.end(), ids.begin(), ids.end());
+                            request->predictor_history_and_anchor = retained_raw;
                         } else prime(request, ops::slice(request->verified.raw, 1, 0, accepted), ids_for(std::move(ids)));
                     }
                 } else {
@@ -1937,7 +1976,8 @@ private:
                     if (request->predictor_history_ids.size() >= limit) flush_predictor_history(request);
                 }
             }
-            request->raw = ops::clone(ops::slice(request->verified.raw, 1, accepted, accepted + 1));
+            request->raw = retained_raw ? ops::slice(retained_raw, 1, accepted, accepted + 1)
+                : ops::clone(ops::slice(request->verified.raw, 1, accepted, accepted + 1));
             executor_.submit(std::span<const Tensor>{&request->raw, 1});
             if (blockwise && !context_committed)
                 keep_block_context(request, ops::slice(request->verified.raw, 1, 0, accepted + 1));

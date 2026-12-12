@@ -124,6 +124,34 @@ static void check_prefill_state_backing() {
     weights.a_log = data({1}, .8f, .01f);
     weights.norm = cuda::ones({width}, weights.a_log.options());
     ops::Gdn gdn(std::move(weights), 1, 1, width, 4, 1e-6, false, device);
+    struct PendingCommit final : ops::Gdn::VerificationCommit {
+        int calls = 0;
+        std::int64_t kept = 0;
+        void resolve(std::int64_t tokens) override { ++calls; kept = tokens; }
+    };
+    for (bool retain : {false, true}) {
+        ops::Gdn::State pending;
+        (void)gdn.forward_chunk(pending, data({1, 1, hidden}, .9f, .1f), true);
+        gdn.initialize_request_cache(pending);
+        const auto convolution = pending.conv.dense().clone();
+        const auto recurrent = pending.recurrent.dense().clone();
+        auto commit = std::make_shared<PendingCommit>();
+        gdn.bind_verification_commit(pending, commit, 3, 4);
+        gdn.restore_session(pending, convolution, recurrent, retain);
+        if (commit->calls) throw std::runtime_error("GDN session restore committed discarded verification");
+        exact(pending.conv.dense(), convolution, "GDN session restore changed convolution");
+        exact(pending.recurrent.dense(), recurrent, "GDN session restore changed recurrence");
+        gdn.bind_verification_commit(pending, commit, 3, 4);
+        gdn.reset(pending, retain);
+        if (commit->calls) throw std::runtime_error("GDN reset committed discarded verification");
+        (void)gdn.forward_chunk(pending, data({1, 1, hidden}, .7f, .1f), true);
+        gdn.initialize_request_cache(pending);
+        gdn.bind_verification_commit(pending, commit, 3, 4);
+        gdn.rollback(pending, 5);
+        gdn.commit(pending);
+        if (commit->calls != 1 || commit->kept != 2)
+            throw std::runtime_error("GDN accepted prefix was not committed exactly once");
+    }
     ops::Gdn::State state;
     if (gdn.ordinary_growth_bytes(state, 1, 129).first != gdn.ordinary_growth_bytes(state, 1, 17).first)
         throw std::runtime_error("GDN persistent state was budgeted against the full prompt");
@@ -145,9 +173,9 @@ static void check_projected_verification() {
     weights.a_log = data({1}, .8f, .01f);
     weights.norm = cuda::ones({width}, weights.a_log.options());
     ops::Gdn gdn(std::move(weights), 1, 1, width, 4, 1e-6, false, device);
-    for (bool snapshots : {false, true}) for (int tokens : {2, 4, 8}) for (int keep : {1, tokens - 1})
+    for (int mode : {0,1,2}) for (int tokens : {2, 4, 8}) for (int keep : {1, tokens - 1, tokens})
     for (bool project_output : {false, true}) {
-        if(project_output && !snapshots)continue;
+        if(project_output && !mode)continue;
         std::array<ops::Gdn::State, 2> actual, reference;
         std::vector<ops::Gdn::RequestRow> requests;
         std::vector<Tensor> expected;
@@ -160,7 +188,7 @@ static void check_projected_verification() {
             expected.push_back(gdn.forward(reference[lane], input, true, 1, 3));
         }
         std::vector<Tensor> outputs;
-        if (!snapshots) outputs = gdn.forward_batch(requests, false);
+        if (!mode) outputs = gdn.forward_batch(requests, false);
         else {
             std::array<std::vector<Tensor>,2> conv,state;
             std::vector<ops::Gdn::GraphRow> rows;
@@ -177,12 +205,30 @@ static void check_projected_verification() {
                 const std::array<Tensor,2> values{requests[0].projections[i],requests[1].projections[i]};
                 projections.push_back(ops::cat(values,0));
             }
-            const auto addresses=gdn.prepare_graph_addresses(rows,tokens);
-            if(!addresses.defined())throw std::runtime_error("GDN independent snapshot dispatch unavailable");
-            const auto packed=gdn.forward_graph_batch(rows,ops::cat(inputs,0),projections,addresses,project_output);
+            Tensor packed;
+            std::array<ops::Gdn::VerificationRecord,2> records;
+            if (mode==2) {
+                for(auto& state:actual)gdn.initialize_request_cache(state);
+                std::array<ops::Gdn::IndependentRows,1> layers{{{{&gdn,&actual[0]},{&gdn,&actual[1]}}}};
+                const auto addresses=ops::Gdn::prepare_independent_layers(layers);
+                std::array<ops::Gdn::State*,2> states{&actual[0],&actual[1]};
+                packed=gdn.verify_readonly_batch(states,ops::cat(inputs,0),records,projections,addresses.front(),project_output);
+            } else {
+                const auto addresses=gdn.prepare_graph_addresses(rows,tokens);
+                if(!addresses.defined())throw std::runtime_error("GDN independent snapshot dispatch unavailable");
+                packed=gdn.forward_graph_batch(rows,ops::cat(inputs,0),projections,addresses,project_output);
+            }
             for(int lane=0;lane<2;++lane) {
                 outputs.push_back(ops::slice(packed,0,lane,lane+1));
-                gdn.bind_graph_checkpoint(actual[lane],conv[lane],state[lane],4);
+                if(mode==2) {
+                    const auto& record=records[lane];
+                    auto& target=actual[lane];
+                    std::vector<cuda::RecordedGdnReplayBatch::Layer> layers{{record.qkv.dense(),record.updates.dense(),
+                        target.conv.dense(),target.conv.dense(),target.recurrent.dense(),record.key_heads,record.transposed,record.tiled_heads}};
+                    std::vector<DenseTensor> scratch;
+                    std::shared_ptr<Batch> batch=Batch::create(std::move(layers),scratch);
+                    gdn.bind_verification_commit(target,std::make_shared<cuda::RecordedGdnCommit>(std::move(batch)),3,tokens);
+                } else gdn.bind_graph_checkpoint(actual[lane],conv[lane],state[lane],4);
             }
         }
         for (int lane = 0; lane < 2; ++lane) {
@@ -197,8 +243,8 @@ static void check_projected_verification() {
                             2e-6f+1e-5f*std::abs(wanted.data_ptr<float>()[i]))
                         throw std::runtime_error("Batched GDN output projection differs");
             } else exact(projected.dense(), expected[lane].dense(), "Precomputed GDN verification output differs");
-            gdn.rollback(actual[lane], 3 + keep);
-            gdn.rollback(reference[lane], 3 + keep);
+            if(keep==tokens) {gdn.commit(actual[lane]);gdn.commit(reference[lane]);}
+            else {gdn.rollback(actual[lane], 3 + keep);gdn.rollback(reference[lane], 3 + keep);}
             exact(actual[lane].conv.dense(), reference[lane].conv.dense(), "Projected GDN rollback convolution differs");
             exact(actual[lane].recurrent.dense(), reference[lane].recurrent.dense(), "Projected GDN rollback recurrence differs");
         }
@@ -463,10 +509,12 @@ int main(int argc,char** argv)try {
  int cases=0,graph_cases=0,rejections=0;
  for(int tokens:{1,2,3,4,5,6,7,8}) {
   Fixture f(3,tokens);std::vector<::tyloi::DenseTensor> scratch{f.layers.front().convolution}; // Must replace an aliased workspace.
-  auto batch=Batch::create(f.layers,scratch);if(!batch)throw std::runtime_error("Valid mixed batch rejected");
+  std::shared_ptr<Batch> batch=Batch::create(f.layers,scratch);if(!batch)throw std::runtime_error("Valid mixed batch rejected");
   if(scratch.front().data_ptr()==f.layers.front().convolution.data_ptr())throw std::runtime_error("Aliased scratch reused");
   std::vector<::tyloi::DenseTensor> immutable;for(const auto& x:f.layers)immutable.push_back(x.initial_convolution.clone());
-  for(int keep=1;keep<=tokens;++keep){f.reset();f.reference(keep);batch->run(keep);f.verify();for(size_t i=0;i<f.layers.size();++i)exact(f.layers[i].initial_convolution,immutable[i],"Initial convolution changed");cases+=int(f.layers.size())*2;}
+  for(int keep=1;keep<=tokens;++keep){f.reset();f.reference(keep);tyloi::cuda::RecordedGdnCommit commit(batch);
+   for(size_t i=0;i<f.layers.size();++i)commit.resolve(keep);
+   f.verify();for(size_t i=0;i<f.layers.size();++i)exact(f.layers[i].initial_convolution,immutable[i],"Initial convolution changed");cases+=int(f.layers.size())*2;}
   tyloi::cuda::DecodeWindow graph(stream);capture(graph, [&]{batch->run(std::max(1,tokens-1));}, [&]{f.reset();});
   for(float factor:{.75f,-.25f,0.f}){for(auto& x:f.layers){x.qkv.copy_(x.qkv*factor);x.updates.copy_(x.updates*factor);}f.reset();f.reference(std::max(1,tokens-1));graph.run();f.verify();++graph_cases;}
   // One shared output cannot belong to two layers in a parallel commit.

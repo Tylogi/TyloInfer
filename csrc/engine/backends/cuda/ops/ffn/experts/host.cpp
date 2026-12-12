@@ -393,8 +393,7 @@ void HostExpertMath::run() {
                 const auto* source = values + std::size_t(row) * output + first;
                 auto* target = buffers.values.data_ptr<float>() + std::size_t(job.pairs[row]) * output + first;
                 if (plan.projections[down].half_output) {
-                    for (int column = 0; column < count; ++column)
-                        target[column] = __half2float(__float2half_rn(source[column]));
+                    cpu::copy_f16_rounded(source, target, count);
                 } else std::memcpy(target, source, std::size_t(count) * sizeof(float));
             }
             begin += count;

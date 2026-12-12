@@ -124,8 +124,8 @@ export function LocalCheckpoints({ catalog, capabilities: suppliedCapabilities =
                       ? tr(`${item.shard_count} 个分片，缺 ${item.missing_shards} 片`, `${item.shard_count} shards, ${item.missing_shards} missing`)
                       : tr(`${item.shard_count} 个分片`, `${item.shard_count} shards`)}</small>
                     {!component && <small>{item.structured_decisions
-                      ? <>{tr('预计显存常驻', 'Estimated resident VRAM')} {gib(memory?.vram)}
-                          {placement === 'stream' && <> · {tr('RAM 流式权重', 'RAM-streamed weights')} {gib(memory?.ram)}</>}</>
+                      ? placement === 'stream' ? <>{tr('按需使用 RAM 与 SSD 流式加载', 'Streams from RAM and SSD on demand')}</>
+                        : <>{tr('预计显存常驻', 'Estimated resident VRAM')} {gib(memory?.vram)}</>
                       : <>{tr('预计常驻内存', 'Estimated resident memory')} {gib(item.estimated_resident_weight_bytes)}</>}
                       {(item.ssd_ple_bytes ?? 0) > 0 && ` · SSD PLE ${gib(item.ssd_ple_bytes)}`}</small>}
                     {instance && <small className="model-library-runtime">{instance.state === 'busy' ? tr('使用中', 'Busy')
@@ -152,13 +152,13 @@ export function LocalCheckpoints({ catalog, capabilities: suppliedCapabilities =
                       {!loaded && !item.loadable && <em className="failed" id={`checkpoint-unavailable-${item.id}`} title={item.support_error || item.error || unavailableLabel}>{unavailableLabel}</em>}
                       {streamsExperts && <small className="model-streaming-notice" id={`expert-streaming-${item.id}`} title={streamingNotice}>{streamingNotice}</small>}
                     </div>
-                    <div className="local-checkpoint-memory">
+                    {!(item.structured_decisions && placement === 'stream') && <div className="local-checkpoint-memory">
                     <ModelPressureBars weights={memory?.total} roles={item.estimated_weight_bytes_by_role}
                       combineMemory={item.structured_decisions && placement === 'stream'}
                       system={system} available={available} combineMoe showDetails={false}
                       label={tr('预计占剩余可用内存', 'Estimated share of remaining available memory')}
                       tr={tr} />
-                    </div>
+                    </div>}
                   </div>}
                   <div className="model-row-controls"><div className="model-row-actions"><ModelVendorMark name={item.name} architecture={item.architecture} />{capabilities.files !== false && <button className="model-files-action" disabled={busy} onClick={() => void openModelFiles(item.id)} type="button"><Icon name="folder" size={13} />{tr('模型文件', 'Model files')}</button>}
                   {!component && <>

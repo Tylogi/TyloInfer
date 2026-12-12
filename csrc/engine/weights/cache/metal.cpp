@@ -145,7 +145,8 @@ bool Cache::has_dense_projections() const noexcept { return false; }
 bool Cache::has_borrowed_dense() const noexcept { return false; }
 std::size_t Cache::borrowed_dense_bytes(Device, std::uint64_t) const noexcept { return 0; }
 std::uint64_t Cache::dense_bytes_borrowed() const noexcept { return 0; }
-void Cache::borrow_dense(Device, std::size_t, std::size_t, const std::function<void(std::size_t)>&) {}
+void Cache::borrow_dense(Device, std::size_t, std::size_t, const std::function<void(std::size_t)>&,
+    const std::filesystem::path&) {}
 void Cache::restore_dense(Device, std::size_t, std::uint64_t) {}
 Cache::~Cache() {
     try { retire(); } catch (...) { std::terminate(); }

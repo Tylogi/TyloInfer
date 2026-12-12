@@ -5,6 +5,7 @@
 #include "engine/backends/cuda/executor/options.h"
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/executor/graph/window.h"
+#include "engine/backends/cuda/executor/recurrent_copy_batch.h"
 #include "engine/backends/cuda/native/allocation.h"
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/native/resident_allocations.h"
@@ -29,6 +30,8 @@
 namespace tyloi::ops {
 struct Gdn::State::Impl {
     Tensor core_workspace{DenseTensor{}};
+    std::shared_ptr<Gdn::VerificationCommit> verification;
+    std::int64_t verification_position = 0, verification_tokens = 0;
     // Keep failed graph bridge allocations alive until the runtime drains and resets the request.
     std::vector<DenseTensor> failed_conv, failed_state;
     DenseTensor failed_output;
@@ -51,6 +54,7 @@ class GdnCore {
             throw std::runtime_error("invalid Qwen4 GDN head/convolution geometry");
     }
     void reset(State& request, bool retain_storage=false) {
+        request.impl_->verification.reset();
         request.impl_->failed_conv.clear();
         request.impl_->failed_state.clear();
         request.impl_->failed_output = {};
@@ -66,11 +70,24 @@ class GdnCore {
         commit(request);
     }
     void commit(State& request) {
+        if (request.impl_->verification) {
+            request.impl_->verification->resolve(request.impl_->verification_tokens);
+            request.impl_->verification.reset();
+        }
         request.saved_conv = Tensor{};
         request.saved_state = Tensor{};
         request.saved_prefix_conv.clear();request.saved_prefix_state.clear();request.saved_prefix_position=-1;
     }
     void rollback(State& request, int64_t keep=-1) {
+        if (request.impl_->verification) {
+            const auto count = keep - request.impl_->verification_position;
+            if (count < 1 || count > request.impl_->verification_tokens)
+                throw std::invalid_argument("recorded GDN rollback prefix is out of range");
+            request.impl_->verification->resolve(count);
+            request.impl_->verification.reset();
+            commit(request);
+            return;
+        }
         if (!request.saved_conv.defined())
             throw std::runtime_error("Qwen4 GDN has no speculative checkpoint");
         if(keep>=0 && request.saved_prefix_position>=0) {
@@ -79,8 +96,8 @@ class GdnCore {
                 throw std::runtime_error("Qwen4 GDN prefix checkpoint is out of range");
             request.saved_conv=request.saved_prefix_conv[index];request.saved_state=request.saved_prefix_state[index];
         }
-        if(request.conv.dense().defined())request.conv.dense().copy_(request.saved_conv.dense());else request.conv.dense()=request.saved_conv.dense();
-        if(request.recurrent.dense().defined())request.recurrent.dense().copy_(request.saved_state.dense());else request.recurrent.dense()=request.saved_state.dense();
+        if(request.conv.dense().defined())cuda::copy_recurrent_state(request.conv.dense(),request.saved_conv.dense());else request.conv.dense()=request.saved_conv.dense();
+        if(request.recurrent.dense().defined())cuda::copy_recurrent_state(request.recurrent.dense(),request.saved_state.dense());else request.recurrent.dense()=request.saved_state.dense();
         commit(request);
     }
     const DenseTensor &conv_state(const State& request) const { return request.conv.dense(); }
@@ -160,6 +177,7 @@ class GdnCore {
             ? std::size_t(nv_)*(d_+1)*sizeof(float) : 0);
     }
     void restore_session(State& request, const DenseTensor& convolution,const DenseTensor& recurrent,bool retain_storage=false) {
+        request.impl_->verification.reset();
         if (!(convolution.defined() && recurrent.defined()))
             throw std::runtime_error("missing Qwen4 GDN session state");
         if(retain_storage) {
@@ -256,10 +274,17 @@ class GdnCore {
             request.conv.defined() && request.recurrent.defined() && request.recurrent.is_cuda() &&
             request.recurrent.size(0) == 1;
     }
-    DenseTensor verify_readonly(const State& request, const DenseTensor& x, Gdn::VerificationRecord& record) const {
-        if (!records_verification(request, x.size(1)))
-            throw std::invalid_argument("unsupported GDN verification record geometry");
-        auto inputs = project_inputs(x);
+    DenseTensor verify_readonly_batch(std::span<const State* const> requests, const DenseTensor& x,
+            std::span<Gdn::VerificationRecord> records, std::vector<DenseTensor> inputs,
+            const DenseTensor& addresses, bool project_final) const {
+        if (requests.empty() || x.dim()!=3 || x.size(0)!=int64_t(requests.size()) ||
+                records.size()!=requests.size() || (requests.size()>1 && !addresses.defined()))
+            throw std::invalid_argument("invalid GDN verification batch geometry");
+        for (const auto* request : requests)
+            if (!request || !records_verification(*request, x.size(1)))
+                throw std::invalid_argument("unsupported GDN verification record geometry");
+        if (inputs.empty()) inputs = project_inputs(x);
+        if (inputs.size()!=4) throw std::invalid_argument("GDN verification requires four projections");
         const auto real = [](const DenseTensor& value) {
             return value.scalar_type() == kFloat16 || value.scalar_type() == kFloat32;
         };
@@ -270,16 +295,22 @@ class GdnCore {
         const auto width = x.size(1);
         auto weight = w_->conv.dense();
         if (weight.dim() == 2) weight = weight.reshape({(2 * nk_ + nv_) * d_, 1, kernel_});
-        const auto* output = q8_output_weight(x);
-        const bool position_major = output && cuda::gguf::position_major_q8(*output, width);
-        auto verified = gdn_verify_window_cuda(inputs[0], inputs[1], inputs[2].reshape({1, width, nv_}),
-            inputs[3].reshape({1, width, nv_}), request.conv.dense(), request.recurrent.dense(), weight,
+        const auto batch = x.size(0);
+        const auto* output = project_final ? q8_output_weight(x) : nullptr;
+        const bool position_major = output && cuda::gguf::position_major_q8(*output, batch*width);
+        const auto& request = *requests.front();
+        auto verified = gdn_verify_window_cuda(inputs[0], inputs[1], inputs[2].reshape({batch, width, nv_}),
+            inputs[3].reshape({batch, width, nv_}), request.conv.dense(), request.recurrent.dense(), weight,
             w_->dt_bias.dense(), w_->a_log.dense(),
             w_->norm.dense(), int(nk_), int(nv_), 1e-6, eps_,
-            silu_gate_, x.scalar_type() == kFloat16, transposed_state_, w_->tiled_heads, output != nullptr, position_major);
-        record = {Tensor(inputs[0]), Tensor(verified[3]), int(nk_), transposed_state_, w_->tiled_heads};
+            silu_gate_, x.scalar_type() == kFloat16, transposed_state_, w_->tiled_heads, output != nullptr, position_major, addresses);
+        for (std::size_t row=0;row<requests.size();++row) {
+            auto updates = batch==1 ? verified[3] : verified[3].narrow(0,row,1).reshape({width,nv_,257});
+            records[row] = {Tensor(inputs[0].narrow(0,row,1)), Tensor(updates), int(nk_), transposed_state_, w_->tiled_heads};
+        }
         if (auto* window = tyloi::cuda::DecodeWindow::recording()) window->mark_current("gdn_recurrence_end");
-        return output ? project_output_q8(*output, verified[0], x, position_major) : project_output(verified[0]);
+        return output ? project_output_q8(*output, verified[0], x, position_major)
+            : project_final ? project_output(verified[0]) : verified[0];
     }
     DenseTensor graph_addresses(std::span<const Gdn::GraphRow> rows, int64_t width) const {
         if (rows.size()<2 || rows.size()>65535 || width<2 || width>8 || d_!=128 || kernel_!=4 || nv_>65535 ||
@@ -1154,8 +1185,28 @@ bool Gdn::records_verification(const State& state, std::int64_t width) const {
     return impl_->core.records_verification(state, width);
 }
 Tensor Gdn::verify_readonly(const State& state, const Tensor& input, VerificationRecord& record) const {
+    return verify_readonly(state,input,record,{},true);
+}
+Tensor Gdn::verify_readonly(const State& state, const Tensor& input, VerificationRecord& record,
+        const std::vector<Tensor>& projections, bool project_final) const {
     const MfqCudaGuard guard(impl_->target);
-    return hold(impl_->core.verify_readonly(state, input.dense(), record));
+    const std::array<const State*,1> rows{&state};
+    return hold(impl_->core.verify_readonly_batch(rows,input.dense(),{&record,1},views(projections),{},project_final));
+}
+Tensor Gdn::verify_readonly_batch(std::span<State* const> states, const Tensor& input,
+        std::span<VerificationRecord> records, const std::vector<Tensor>& projections,
+        const Tensor& addresses, bool project_final) const {
+    const MfqCudaGuard guard(impl_->target);
+    const std::vector<const State*> rows(states.begin(),states.end());
+    return hold(impl_->core.verify_readonly_batch(rows,input.dense(),records,views(projections),optional_view(addresses),project_final));
+}
+void Gdn::bind_verification_commit(State& state, std::shared_ptr<VerificationCommit> commit,
+        std::int64_t position, std::int64_t tokens) const {
+    if (!commit || position<0 || tokens<1 || state.saved_conv.defined() || state.impl_->verification)
+        throw std::logic_error("unresolved or invalid GDN verification transaction");
+    state.impl_->verification=std::move(commit);
+    state.impl_->verification_position=position;
+    state.impl_->verification_tokens=tokens;
 }
 std::vector<Tensor> Gdn::forward_batch(std::span<const RequestRow> rows, bool project_output) const {
     std::vector<Tensor> result;

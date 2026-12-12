@@ -184,6 +184,7 @@ private:
         source::Source::TensorBatchReader read_batch;
         std::uint64_t revision = 0;
         std::vector<std::uint64_t> changed;
+        std::vector<Lru<std::uint64_t, DeviceImage>::Lookup> recency;
         // Required RAM sources share this cache's accounting and DMA leases.
         std::vector<std::shared_ptr<const HostImage>> fixed_host;
         std::size_t source_bytes = 0;
@@ -228,6 +229,7 @@ private:
         DenseTensor tensor;
         std::shared_ptr<UploadCompletion> completion;
         std::size_t capacity = 0;
+        std::size_t slot_capacity() const { return capacity ? capacity : tensor.nbytes(); }
         DenseTensor slot() const {
             if (!capacity) return tensor;
             const std::array<std::int64_t, 1> shape{static_cast<std::int64_t>(capacity)};

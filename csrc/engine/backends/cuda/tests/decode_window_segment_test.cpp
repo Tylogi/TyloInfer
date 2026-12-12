@@ -7,6 +7,7 @@
 #include "engine/backends/cuda/native/graph.h"
 #include "engine/backends/cuda/native/memory.h"
 #include "engine/backends/cuda/native/tensor/backend.h"
+#include "engine/backends/cuda/kernels/moe/pipeline.h"
 #include "engine/state/kv/view.h"
 #include <array>
 #include <iostream>
@@ -799,6 +800,27 @@ int main()try{
  test_window_retains_unfenced_resources();
  auto stream = mfq_current_cuda_stream();
  auto options=::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kFloat32);
+ {
+    auto pool=tyloi::cuda::GraphPoolLease::acquire(
+        tyloi::cuda::default_context(mfq_current_cuda_device()),stream);
+    tyloi::cuda::MappedHostExchange flags(options);
+    tyloi::cuda::GraphRegistry graphs(stream);
+    graphs.begin(1,1);
+    flags.request(stream);
+    tyloi::cuda::wait_mapped_flag(flags.ready(),stream);
+    graphs.end(1,1);
+    const auto* graph=graphs.find(1,1);
+    for(int replay=0;replay<128;++replay) {
+        flags.reset();
+        std::string error;
+        if(!graph->launch(stream,error))throw std::runtime_error(error);
+        flags.wait_request(stream);
+        const bool stale=graph->wait_ms(0);
+        flags.publish();
+        if(!graph->wait_ms(1000))throw std::runtime_error("captured completion record did not finish");
+        if(stale)throw std::runtime_error("graph reused a previous replay's completion record");
+    }
+ }
  auto value=::tyloi::cuda::zeros({1},options),two=::tyloi::cuda::full({1},2,options),four=::tyloi::cuda::full({1},4,options),eight=::tyloi::cuda::full({1},8,options);
  {
   tyloi::cuda::DecodeWindow window(stream);int checks=0;

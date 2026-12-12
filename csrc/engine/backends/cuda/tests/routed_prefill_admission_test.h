@@ -2,6 +2,7 @@
 
 #include "engine/weights/cache/routed_cache.h"
 #include "engine/weights/cache/routed_images.h"
+#include "engine/weights/cache/routed_admission.h"
 #include "engine/weights/moe/residency/prefill_routes.h"
 #include "engine/weights/moe/residency/startup_profile.h"
 #include "engine/backends/cuda/native/env.h"
@@ -95,7 +96,53 @@ struct Prompt {
 };
 } // namespace routed_prefill_fixture
 
+inline void verify_cross_layer_slot_admission() {
+    using Admission = weights::RoutedAdmission;
+    const auto candidate = [](std::size_t bundle, bool resident, bool retained, float heat,
+            std::initializer_list<std::size_t> sizes) {
+        Admission::Candidate value{bundle, 0, heat, retained, {}};
+        std::size_t role = 0;
+        for (const auto size : sizes) {
+            Admission::Image image;
+            image.key = std::uint64_t(bundle * 3 + ++role) << 32;
+            image.bytes = image.capacity = size;
+            image.resident = resident;
+            image.ready = image.source = image.mapped = true;
+            value.images.push_back(image);
+        }
+        return value;
+    };
+    const auto verify = [](Admission::Candidate incoming, Admission::Candidate outgoing, bool expected) {
+        Admission policy;
+        std::array candidates{std::move(incoming), std::move(outgoing)};
+        const auto& jobs = policy.plan(candidates, 0, 0, 0, 0, 96, true, 0, [](auto&) {});
+        routed_prefill_fixture::check(jobs.size() == std::size_t(expected),
+            "cross-layer admission ignored retention, capacity or readiness");
+        if (expected) routed_prefill_fixture::check(jobs[0].incoming == 0 && jobs[0].outgoing == 1,
+            "cross-layer admission selected the wrong expert slots");
+    };
+    for (const bool two_roles : {false, true}) {
+        const auto incoming = candidate(1, false, true, 8, two_roles ?
+            std::initializer_list<std::size_t>{64, 96} : std::initializer_list<std::size_t>{32, 64, 96});
+        const auto outgoing = candidate(0, true, false, 0, two_roles ?
+            std::initializer_list<std::size_t>{128, 64} : std::initializer_list<std::size_t>{128, 32, 64});
+        verify(incoming, outgoing, true);
+        auto value = incoming; value.retained = false; verify(value, outgoing, false);
+        value = incoming; value.images[0].source = false; verify(value, outgoing, false);
+        value = outgoing; value.retained = true; verify(incoming, value, false);
+        value = outgoing; value.heat = 7; verify(incoming, value, false);
+        value = outgoing; for (auto& image : value.images) image.capacity = 16;
+        verify(incoming, value, false);
+        value = outgoing; value.images[0].resident = false; verify(incoming, value, false);
+        value = outgoing; value.images[0].ready = false; verify(incoming, value, false);
+        auto local = incoming; local.bundle = outgoing.bundle; local.retained = false;
+        value = outgoing; value.retained = true; verify(local, value, true);
+    }
+    std::cout << "Shared cross-layer slot capacities, retention and readiness PASS\n";
+}
+
 inline void verify_routed_prefill_admission(Device device) {
+    verify_cross_layer_slot_admission();
     using namespace routed_prefill_fixture;
     constexpr std::array<Schema, 8> cases{{
         Schema{{0, 1, 0}, 2, 0}, Schema{{0, 1, 2}, 3, 0}, Schema{{0, 0, 1}, 3, 0},

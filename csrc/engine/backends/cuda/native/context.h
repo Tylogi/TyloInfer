@@ -179,6 +179,8 @@ public:
     std::size_t local_memory_usage() const;
     // Process-owned pages, including idle allocator pages and CUDA libraries.
     std::size_t resident_memory_usage() const;
+    // Storage owned by this execution context, excluding other loaded models.
+    std::size_t owned_memory_usage() const;
     std::size_t available_memory() const;
     // Bound a freshly sampled CUDA free/resident pair using the same physical
     // and process limits. One telemetry call can reuse its own observations.
@@ -195,12 +197,15 @@ public:
                               std::shared_ptr<void> backing = {});
     void suspend_workspace_loan();
     bool resume_workspace_loan(cudaStream_t stream);
+    // Both engines are quiescent; transfer only an empty loan, preserving its backing.
+    void transfer_workspace_loan(Context& target, cudaStream_t stream, bool transient_resident = false);
     void end_workspace_loan();
     // Keep the backing owner until all already-published suballocations retire.
     void retire_workspace_loan() noexcept;
     bool workspace_loan_active() const;
     bool owns_workspace_allocation(void* pointer) const;
     std::size_t workspace_available() const;
+    std::size_t transient_workspace_available() const;
     std::size_t workspace_largest_available(cudaStream_t stream = nullptr) const;
     bool workspace_allocations_fit(const std::vector<std::size_t>& allocations,
                                    std::size_t ordinary,
@@ -269,6 +274,9 @@ private:
     cudaMemPool_t resident_pool_ = nullptr;
     bool async_allocations_ = false;
     std::shared_ptr<AllocationBudget> allocation_budget_;
+    std::atomic_size_t owned_allocated_{0};
+    void charge_allocation(std::size_t bytes);
+    void uncharge_allocation(std::size_t bytes) noexcept;
     struct RoutedSegments;
     std::unique_ptr<RoutedSegments> routed_segments_;
     void reclaim_routed_segments(bool synchronized);
@@ -284,6 +292,7 @@ private:
         std::thread::id thread;
         bool enabled=true;
         bool retiring=false;
+        bool transient_resident=false;
         std::map<std::uintptr_t,std::size_t> free;
         std::unordered_map<void*,std::size_t> live;
         std::vector<std::pair<std::uintptr_t,std::size_t>> touched;

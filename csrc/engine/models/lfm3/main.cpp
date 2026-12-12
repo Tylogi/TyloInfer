@@ -1,4 +1,5 @@
 ﻿#include "engine.h"
+#include "engine/backends/cuda/executor/executor.h"
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -27,6 +28,8 @@ int main(int argc, char** argv) {
         }
         if (assets.empty()) throw std::invalid_argument("d1 native requires local configuration assets");
         if (weights.empty()) weights = assets;
+        tyloi::cuda::Executor executor({}, 0);
+        auto scope = executor.enter();
         tyloi::models::lfm3::d1::Input input(assets, weights);
         tyloi::models::lfm3::d1::Engine engine(input, fused, stream);
         std::cout << engine.ready().dump() << std::endl;
@@ -35,6 +38,7 @@ int main(int argc, char** argv) {
             try {
                 const auto request = nlohmann::json::parse(line);
                 std::cout << engine.evaluate(request).dump() << std::endl;
+                engine.release();
             } catch (const std::exception& error) {
                 std::cout << nlohmann::json({{"error", error.what()}}).dump() << std::endl;
             }

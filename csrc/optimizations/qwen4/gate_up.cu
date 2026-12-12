@@ -4,6 +4,7 @@
 #include "ggml-cuda/common.cuh"
 #include "engine/backends/cuda/kernels/projection/gguf/decode.cuh"
 #include "engine/backends/cuda/kernels/projection/gguf/dot/dot.cuh"
+#include "engine/backends/cuda/kernels/projection/gguf/dot/whole_affine_k.cuh"
 #include "engine/backends/cuda/kernels/projection/gguf/quantize.cuh"
 #include "engine/backends/cuda/kernels/warp_sums.cuh"
 #include "engine/backends/cuda/kernels/kernel_dispatch_trace.h"
@@ -20,11 +21,10 @@ __global__ void paired_gate_up(const std::uint64_t* gate,const std::uint64_t* up
         float* gate_output,float* up_output,block_q8_1* hidden) {
     cuda::dependent_wait();
     cuda::dependent_release();
-    // IQ4_XS keeps its original nonlinear codes and integer scale product.
-    // Only activation loads are shared; the reference FP32 addition tree and
-    // FP16 SwiGLU boundaries remain identical to the separate projections.
+    // Accumulate each Q8 block in integers before applying its scale. Every
+    // token count uses the same reduction tree and FP16 SwiGLU boundaries.
     using F=std::conditional_t<Format==GGML_TYPE_IQ4_XS,
-        tyloi::cuda::gguf::M1PreparedDot<Format>,tyloi::cuda::gguf::PreparedDot<Format>>;
+        tyloi::cuda::gguf::M1PreparedDot<Format>,tyloi::cuda::gguf::WholeAffineK<Format>>;
     constexpr int Lanes=Fused?16:32,Parts=32/Lanes,Tile=Fused?32:8;
     const int tid=int(threadIdx.x),lane=tid%Lanes,row=int(blockIdx.x)*Tile+tid/Lanes;
     const int group_index=int(blockIdx.y);

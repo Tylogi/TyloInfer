@@ -31,7 +31,73 @@ inline bool same_result(float a,float b) {
     // results, including infinities and signed zero, must match bit for bit.
     return bits(a)==bits(b) || (std::isnan(a) && std::isnan(b));
 }
+inline float fused_reference(float gate, float up, float limit) {
+    const auto half = [](float value) { return ggml_fp16_to_fp32(ggml_fp32_to_fp16(value)); };
+    float g = half(gate), u = half(up);
+    if (limit > 0) {
+        g = std::fmin(g, limit);
+        u = std::fmax(-limit, std::fmin(u, limit));
+    }
+    return half(u * (g / (1.f + std::exp(-g))));
+}
+inline void check_fused() {
+    std::vector<float> gate(65537), up(gate.size()), expected(gate.size()), actual(gate.size());
+    for (std::size_t i = 0; i < gate.size(); ++i) {
+        gate[i] = ggml_fp16_to_fp32(static_cast<ggml_fp16_t>(i));
+        up[i] = float(int((i * 41) % 4097) - 2048) * .03125f;
+    }
+    const auto compare = [&](const float* g, const float* u, std::size_t count, float limit) {
+        for (std::size_t i = 0; i < count; ++i) expected[i] = fused_reference(g[i], u[i], limit);
+        tyloi::cpu::swiglu_fused_f16(g, u, actual.data(), count, limit);
+        for (std::size_t i = 0; i < count; ++i) if (!same_result(actual[i], expected[i])) {
+            std::fprintf(stderr, "CPU fused activation differs i=%zu limit=%g gate=%a up=%a got=%08x ref=%08x\n",
+                i, limit, g[i], u[i], bits(actual[i]), bits(expected[i]));
+            throw std::runtime_error("CPU fused activation changed result bits");
+        }
+        auto alias = std::vector<float>(g, g + count);
+        tyloi::cpu::swiglu_fused_f16(alias.data(), u, alias.data(), count, limit);
+        for (std::size_t i = 0; i < count; ++i)
+            if (!same_result(alias[i], expected[i])) throw std::runtime_error("CPU fused activation gate alias");
+        alias.assign(u, u + count);
+        tyloi::cpu::swiglu_fused_f16(g, alias.data(), alias.data(), count, limit);
+        for (std::size_t i = 0; i < count; ++i)
+            if (!same_result(alias[i], expected[i])) throw std::runtime_error("CPU fused activation up alias");
+    };
+    for (float limit : {0.f, .01f, 1.5f, INFINITY})
+        for (int offset : {0, 1}) compare(gate.data() + offset, up.data() + offset, 65536, limit);
+    const float special[] = {0.f, -0.f, 1e-8f, -1e-8f, 0x1p-24f, -0x1p-24f,
+        1.f + 0x1p-11f, 1.f + 3.f * 0x1p-11f, 65504.f, 65520.f, -65520.f,
+        1e38f, -1e38f, INFINITY, -INFINITY, std::numeric_limits<float>::quiet_NaN()};
+    std::size_t count = 0;
+    for (float g : special) for (float u : special) { gate[count] = g; up[count++] = u; }
+    for (float limit : {0.f, .01f, 1.5f, INFINITY}) {
+        compare(gate.data(), up.data(), count, limit);
+        for (std::size_t tail : {0, 1, 7, 8, 17, 31}) compare(gate.data() + 1, up.data() + 1, tail, limit);
+    }
+    std::puts("CPU fused activation all binary16 gates/clipping/tails/alias/special-value bit checks PASS");
+}
+inline void check_rounding() {
+    std::vector<float> input(65537), output(input.size()), expected(input.size());
+    std::uint32_t random = 173;
+    for (std::size_t i = 0; i < input.size(); ++i) {
+        random = random * 1664525u + 1013904223u;
+        std::memcpy(&input[i], &random, sizeof(float));
+        expected[i] = ggml_fp16_to_fp32(ggml_fp32_to_fp16(input[i]));
+    }
+    for (std::size_t offset : {0, 1}) for (std::size_t count : {0, 1, 7, 8, 31, 2048, 65536}) {
+        tyloi::cpu::copy_f16_rounded(input.data() + offset, output.data(), count);
+        for (std::size_t i = 0; i < count; ++i)
+            if (!same_result(output[i], expected[offset + i])) throw std::runtime_error("CPU binary16 output rounding changed");
+        auto alias = input;
+        tyloi::cpu::copy_f16_rounded(alias.data() + offset, alias.data() + offset, count);
+        for (std::size_t i = 0; i < count; ++i)
+            if (!same_result(alias[offset + i], expected[offset + i])) throw std::runtime_error("CPU binary16 in-place rounding changed");
+    }
+    std::puts("CPU binary16 output rounding/tails/alias bit checks PASS");
+}
 inline void check() {
+    check_fused();
+    check_rounding();
     std::vector<float> gate(8193),up(gate.size()),expected(gate.size()),actual(gate.size());
     std::uint32_t random=177;
     for(std::size_t i=0;i<gate.size();++i) {
@@ -91,6 +157,24 @@ inline void bench() {
         }
         std::printf("cpu_activation count=640 tile=32 half=%d limit=%.1f scalar_us=%.6f vector_us=%.6f checksum=%f\n",
             int(half),limit,times[0],times[1],float(checksum));
+    }
+    for (float limit : {0.f, 1.5f}) {
+        tyloi::cpu::swiglu_fused_f16(gate.data(), up.data(), output.data(), gate.size(), limit);
+        double times[2]{};
+        volatile float checksum = 0;
+        for (int mode = 0; mode < 2; ++mode) {
+            const auto begin = std::chrono::steady_clock::now();
+            for (int repeat = 0; repeat < 10000; ++repeat) {
+                for (int at = 0; at < 640; at += 32) {
+                    if (mode) tyloi::cpu::swiglu_fused_f16(gate.data() + at, up.data() + at, output.data() + at, 32, limit);
+                    else for (int i = at; i < at + 32; ++i) output[i] = fused_reference(gate[i], up[i], limit);
+                }
+                checksum = checksum + output[repeat % 640];
+            }
+            times[mode] = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - begin).count() / 10000;
+        }
+        std::printf("cpu_activation_fused count=640 tile=32 limit=%.1f scalar_us=%.6f vector_us=%.6f checksum=%f\n",
+            limit, times[0], times[1], float(checksum));
     }
 }
 }

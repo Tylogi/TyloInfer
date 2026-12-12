@@ -23,6 +23,7 @@
 #include "engine/weights/encoding/gguf_quant.h"
 #include "engine/weights/prepare/gguf_weight.h"
 #include "engine/weights/source/transform.h"
+#include "engine/weights/source/mapped.h"
 #include "engine/backends/cuda/ops/projection/quant.h"
 #include <algorithm>
 #include <array>
@@ -67,7 +68,7 @@ const tyloi::weights::LayerFileRanges& tyloi::weights::Loader::layer_files() con
     return layer_files_ ? *layer_files_ : empty;
 }
 
-tyloi::weights::Loader tyloi::weights::Loader::for_streamed_layers(std::string_view prefix) const {
+tyloi::weights::Loader tyloi::weights::Loader::for_streamed_layers(std::string_view prefix, bool spare_memory_only) const {
     constexpr auto limit = std::numeric_limits<std::size_t>::max();
     std::size_t retained = 0, temporary = 0;
     for (const auto& tensor : source.tensors()) {
@@ -79,10 +80,10 @@ tyloi::weights::Loader tyloi::weights::Loader::for_streamed_layers(std::string_v
     }
     const auto working_set = retained + std::min(temporary, limit - retained);
     auto result = for_layer(Device(kCPU));
-    if (working_set > sample_host_memory().headroom()) {
+    if (spare_memory_only || working_set > sample_host_memory().headroom()) {
         result.layer_files_ = std::make_shared<LayerFileRanges>();
         // Every layer is read on each pass, so cached file pages also benefit from physical headroom.
-        const auto released = reclaim_host_duplicates(working_set);
+        const auto released = spare_memory_only ? 0 : reclaim_host_duplicates(working_set);
         if (released && cuda::env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH"))
             std::fprintf(stderr, "native_layer_stream reclaim_host_bytes=%zu planned_host_bytes=%zu\n", released, working_set);
     }
@@ -421,7 +422,7 @@ static TensorParallelAxis infer_tensor_parallel_axis(
             axis != TensorParallelAxis::Mirrored;
         if (!may_shard) {
             weight = std::make_shared<tyloi::GgmlQuantizedTensor>(
-                tyloi::weights::load_gguf(mfq, name, placement.target));
+                tyloi::weights::load_gguf(mfq, name, placement.target, 0, -1, 0, -1, layer_files_.get()));
         } else {
             const bool output_axis = axis == TensorParallelAxis::Output;
             const int64_t extent = output_axis ? shape[0] : shape[1] / block;
@@ -723,6 +724,20 @@ tyloi::DenseTensor read_native_host(const tyloi::source::Source& source, const t
     const auto& record = tyloi::require_tensor(source, name);
     const auto dtype = native_dense_dtype(record);
     const auto layout = tyloi::read_dense_layout(source, record, tyloi::scalar_size(dtype));
+    if (layer_files_ && placement.target.is_cpu()) {
+        const auto bytes = static_cast<std::size_t>(record.nbytes) - layout.offset;
+        if (const auto range = source.tensor_file_range_at(name, layout.offset, bytes)) {
+            auto mapped = tyloi::mapped_tensor_data(range->path, range->offset, range->nbytes);
+            auto* address = const_cast<std::byte*>(mapped.get());
+            auto storage = std::make_shared<tyloi::TensorStorage>();
+            storage->owner = std::shared_ptr<void>(std::move(mapped), address);
+            storage->base = address;
+            storage->bytes = bytes;
+            layer_files_->emplace(address, *range);
+            return tyloi::DenseTensor(storage,
+                tyloi::make_contiguous_view(address, layout.shape, dtype, storage->device));
+        }
+    }
     auto result = read_native_host(source, record, layout, dtype);
     if (placement.drop_cache) source.drop_file_cache();
     return result;

@@ -92,14 +92,15 @@ int main(int argc,char** argv)try {
  const bool replay_benchmark=argc==2 && std::string(argv[1])=="--replay-bench";
  const bool snapshot_benchmark=argc==2 && std::string(argv[1])=="--snapshot-bench";
  const bool recorded_benchmark=argc==2 && std::string(argv[1])=="--recorded-bench";
+ const bool rank_benchmark=argc==2 && std::string(argv[1])=="--rank-bench";
  tyloi::cuda::Executor executor({}, mfq_current_cuda_device());
  auto scope=executor.enter();
  const auto stream=mfq_current_cuda_stream();
  check_recurrent_snapshot_replay();
  int cases=0,replays=0;
- for(int tokens:{2,3,4,5,6,7,8})for(int combination=0;combination<64;++combination) {
+ for(int tokens:{2,3,4,5,6,7,8})for(int combination=0;combination<128;++combination) {
   const bool tiled=combination&32;
-  const int nk=combination&1?16:2,nv=nk*(combination&2?3:1),channels=(2*nk+nv)*128;
+  const int nk=combination&1?16:2,nv=nk*(combination>=64?2:combination&2?3:1),channels=(2*nk+nv)*128;
   const auto gate_type=combination&4?tyloi::kFloat32:tyloi::kFloat16;
   const bool output_half=!(combination&8),transposed=!(combination&8),silu=combination&2;
   const int confirmed=combination&8?2:1;
@@ -300,6 +301,19 @@ int main(int argc,char** argv)try {
     exact(rank_state,reference_state,"changed-input rank Graph state");++replays;
    }
    qkv.copy_(rank_base);
+   if(rank_benchmark && tokens<=4) {
+    std::vector<float> samples(5);
+    for(auto& sample:samples) {
+     cudaEvent_t begin,end;TYLOINFER_CUDA_CHECK(cudaEventCreate(&begin));TYLOINFER_CUDA_CHECK(cudaEventCreate(&end));
+     TYLOINFER_CUDA_CHECK(cudaEventRecord(begin,stream));for(int i=0;i<100;++i)replay(rank_graph);
+     TYLOINFER_CUDA_CHECK(cudaEventRecord(end,stream));TYLOINFER_CUDA_CHECK(cudaEventSynchronize(end));
+     TYLOINFER_CUDA_CHECK(cudaEventElapsedTime(&sample,begin,end));sample*=10;
+     cudaEventDestroy(begin);cudaEventDestroy(end);
+    }
+    std::sort(samples.begin(),samples.end());
+    std::cout<<"gdn_rank_window tokens="<<tokens<<" keep="<<tokens-1<<" tiled="<<tiled<<" heads="<<nv
+     <<" read_and_commit_us="<<samples[2]<<std::endl;
+   }
    }
    tyloi::cuda::DecodeWindow oldgraph(stream),newgraph(stream);Tensor oldout,newout;
    capture(oldgraph, [&] { oldout=old(); }, [&] { oldout={};reset(0); });

@@ -196,7 +196,13 @@ std::shared_ptr<IndexedExperts> stage_experts(cuda::DecodeWindow& window,
         indexed ? std::function<void()>(publish_indexed) : std::function<void()>{});
     // Submit the route publication before forking the branch that waits for
     // the host to acknowledge those routes.
-    if (stage->capturing && !copy.use_dma) stage->record_copies(ids, stream.stream());
+    if (stage->capturing && !copy.use_dma) {
+        // Only reuse views whose preparation precedes the copy-stream fork.
+        // Other publication paths prepare them later and retain the host map.
+        const auto prepared = indexed && indexed->has_value() && stage->resident_addresses[0].defined()
+            ? std::span{stage->resident_addresses}.first(stage->count) : std::span<DenseTensor>{};
+        stage->record_copies(ids, stream.stream(), {}, {}, prepared);
+    }
     return stage;
 }
 

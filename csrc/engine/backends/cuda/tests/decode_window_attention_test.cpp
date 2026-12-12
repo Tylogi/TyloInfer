@@ -1187,6 +1187,7 @@ void qsa_sparse_gate_benchmark(bool compare_query=false) {
 using tyloi::cuda::test::qsa_offload::qsa_kv_offload_case;
 using tyloi::cuda::test::qsa_offload::qsa_reserved_staging_case;
 using tyloi::cuda::test::qsa_offload::qsa_streamed_graph_case;
+using tyloi::cuda::test::qsa_offload::qsa_tail_graph_case;
 #include "kv_quantization_test.h"
 #include "gdn_prefill_columns_test.h"
 #include "gdn_prefill_pipeline_test.h"
@@ -1338,6 +1339,7 @@ int main(int argc,char** argv)try {
     else if(argc==2 && std::string(argv[1])=="--qsa-pool-write-check")qsa_live_pool_write_case();
     else if(argc==2 && std::string(argv[1])=="--qsa-kv-offload-check") {qsa_kv_offload_case();qsa_reserved_staging_case();}
     else if(argc==2 && std::string(argv[1])=="--qsa-stream-graph-check")qsa_streamed_graph_case();
+    else if(argc==2 && std::string(argv[1])=="--qsa-tail-graph-check")qsa_tail_graph_case();
     else if(argc==2 && std::string(argv[1])=="--turboquant-kv-check")kv_quantization_case();
     else if(argc==2 && std::string(argv[1])=="--turboquant-qsa-check") {qsa_case(8,4,40);qsa_case(256,24,64);qsa_case(128,6,64,64);qsa_kv_offload_case();}
     else if(argc==2 && std::string(argv[1])=="--qsa-sparse-gate-check")qsa_sparse_gate_case();

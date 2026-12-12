@@ -258,11 +258,16 @@ __global__ void snapshot_staged_copy_plan_kernel(StreamPlanSnapshot p,const std:
         const std::uint8_t* resident_ready) {
     __shared__ stream_plan_detail::Header header;
     __shared__ std::uint32_t complete;
-    if(resident_ready && p.selected_slots>0) {
+    if((resident_ready || p.resident_addresses[0]) && p.selected_slots>0) {
         bool missing=false;
         for(auto slot=std::int64_t(threadIdx.x);slot<p.selected_slots;slot+=blockDim.x) {
             const auto expert=stream_plan_detail::route_id(p,slot);
-            if(expert<0 || expert>=p.experts || !resident_ready[expert])missing=true;
+            if(expert<0 || expert>=p.experts) { missing=true; continue; }
+            if(p.resident_addresses[0]) {
+                #pragma unroll
+                for(int role=0;role<3;++role)
+                    if(p.resident_addresses[role] && !p.resident_addresses[role][expert])missing=true;
+            } else if(!resident_ready[expert])missing=true;
         }
         if(!__syncthreads_or(missing)) {
             if(!threadIdx.x) {
@@ -424,7 +429,8 @@ void snapshot_staged_copy_plan(const StreamPlanSnapshot& p,const std::uint32_t* 
         if(status!=cudaSuccess)throw std::runtime_error(cudaGetErrorString(status));
         if(dispatch_trace::enabled())dispatch_trace::record(stream,"routed_copy_plan_snapshot",
             reinterpret_cast<const void*>(kernel),"staged_copy_mode=1 operator_payload="+
-            std::to_string(OperatorPayload)+" resident_empty="+std::to_string(resident_ready!=nullptr)+" launches=1");
+            std::to_string(OperatorPayload)+" resident_empty="+std::to_string(resident_ready!=nullptr)+
+            " resident_device="+std::to_string(p.resident_addresses[0]!=nullptr)+" launches=1");
     };
     if(p.operator_payload.bytes)launch.template operator()<true>();
     else launch.template operator()<false>();

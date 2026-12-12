@@ -18,7 +18,7 @@ inline float expert_usage_decay(std::uint64_t windows) {
 }
 
 inline float expert_prefill_usage(std::uint64_t uses, std::size_t rows) noexcept {
-    return rows ? float(uses) * float(expert_usage_interval) / (.3f * float(rows)) : 0.f;
+    return rows ? float(uses) * float(expert_usage_interval) / ((1.f - expert_usage_retention) * float(rows)) : 0.f;
 }
 
 } // namespace tyloi::engine

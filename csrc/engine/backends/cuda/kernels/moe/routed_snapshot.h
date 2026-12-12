@@ -73,6 +73,9 @@ struct StreamPlanSnapshot {
     const std::int32_t* ids32=nullptr;
     int address_tables=3;
     PublishedPayload operator_payload;
+    // Optional device views prepared on the producer stream before the copy
+    // branch forks. Every supplied role must be resident to bypass streaming.
+    const std::uint64_t* resident_addresses[3]{};
 };
 void snapshot_stream_plan(const StreamPlanSnapshot&,cudaStream_t stream);
 // The device destination reserves moe_staged_copy_plan_bytes(capacity).

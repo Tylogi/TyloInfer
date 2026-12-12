@@ -201,7 +201,8 @@ public:
     std::size_t borrowed_dense_bytes(Device device, std::uint64_t borrowed_after = 0) const noexcept;
     std::uint64_t dense_bytes_borrowed() const noexcept;
     void borrow_dense(Device device, std::size_t required, std::size_t reserved_ram,
-        const std::function<void(std::size_t)>& reserve_ram);
+        const std::function<void(std::size_t)>& reserve_ram,
+        const std::filesystem::path& paused_spill_directory = {});
     void restore_dense(Device device, std::size_t reserve, std::uint64_t borrowed_after = 0);
     void request(bool retire_decode);
     std::size_t storage_workspace_reserve() const;

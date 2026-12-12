@@ -123,7 +123,7 @@ export const modelsApi = {
     artifactId: string,
     contextSize: number | null = null,
     prefillChunkSize: number | 'auto' = 'auto',
-    options: { jev_weights?: 'stream' | 'vram'; pin?: boolean; idle_ttl_seconds?: number | null; device_ids?: string[]; context_management?: ModelLoadContextSettings; gguf_companions?: string[]; continuous_batching?: number; kv_allocation?: 'safe' | 'streaming'; yarn_enabled?: boolean; dflash2_artifact_id?: string } = {},
+    options: { jev_weights?: 'stream' | 'vram'; jev_priority?: 'primary' | 'jev'; pin?: boolean; idle_ttl_seconds?: number | null; device_ids?: string[]; context_management?: ModelLoadContextSettings; gguf_companions?: string[]; continuous_batching?: number; kv_allocation?: 'safe' | 'streaming'; yarn_enabled?: boolean; dflash2_artifact_id?: string } = {},
   ): Promise<{ operation_id: string; status: 'accepted' }> {
     const context = options.context_management;
     return request('/api/models/load', {
@@ -135,6 +135,7 @@ export const modelsApi = {
           ...(contextSize == null ? {} : { context_size: contextSize }),
           ...(prefillChunkSize === 'auto' ? {} : { prefill_chunk_size: prefillChunkSize }),
           jev_weights: options.jev_weights,
+          jev_priority: options.jev_priority,
           continuous_batching: options.continuous_batching,
           kv_allocation: options.kv_allocation,
           yarn_enabled: options.yarn_enabled,

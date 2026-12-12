@@ -10,7 +10,7 @@
 #include <stdexcept>
 
 namespace {
-template<class Input,class Output,int Threads,bool Staged>
+template<class Input,class Output,int Threads,bool Staged,bool TiledOutput=false>
 __global__ void shared_gate_multiply_f32(const Input* input,const float* weight,const Output* expert,
         float* output,int64_t width,int64_t output_width) {
     // Preserve the original 128-lane FMA and reduction order. Extra lanes
@@ -28,7 +28,17 @@ __global__ void shared_gate_multiply_f32(const Input* input,const float* weight,
     }
     float sum=0.f;
     if(threadIdx.x<128) {
-        for(int64_t i=threadIdx.x;i<width;i+=128)sum=__fmaf_rn(dot_weight[i],float(dot_input[i]),sum);
+        int64_t i=threadIdx.x;
+        if constexpr(TiledOutput) {
+            for(;i+3*128<width;i+=4*128) {
+                float w[4],a[4];
+                #pragma unroll
+                for(int u=0;u<4;++u){w[u]=dot_weight[i+u*128];a[u]=float(dot_input[i+u*128]);}
+                #pragma unroll
+                for(int u=0;u<4;++u)sum=__fmaf_rn(w[u],a[u],sum);
+            }
+        }
+        for(;i<width;i+=128)sum=__fmaf_rn(dot_weight[i],float(dot_input[i]),sum);
         for(int offset=16;offset;offset>>=1)sum+=__shfl_down_sync(0xffffffffu,sum,offset);
         if(!lane)partial[warp]=sum;
     }
@@ -40,7 +50,9 @@ __global__ void shared_gate_multiply_f32(const Input* input,const float* weight,
     }
     __syncthreads();
     const auto first=int64_t(blockIdx.x)*output_width;
-    for(int64_t i=threadIdx.x;i<output_width;i+=Threads)
+    const int64_t begin=TiledOutput?int64_t(blockIdx.y)*512:0;
+    const int64_t end=TiledOutput?min(output_width,begin+512):output_width;
+    for(int64_t i=begin+threadIdx.x;i<end;i+=Threads)
         output[first+i]=__fmul_rn(partial[0],float(expert[first+i]));
 }
 }
@@ -90,8 +102,8 @@ std::optional<::tyloi::DenseTensor> try_shared_gate_multiply_cuda(
     const auto launch=[&](auto* source,auto* expert) {
         using Input=std::remove_cv_t<std::remove_pointer_t<decltype(source)>>;
         using Expert=std::remove_cv_t<std::remove_pointer_t<decltype(expert)>>;
-        const auto invoke=[&]<int Threads,bool Staged>() ->bool {
-            const auto function=shared_gate_multiply_f32<Input,Expert,Threads,Staged>;
+        const auto invoke=[&]<int Threads,bool Staged,bool TiledOutput=false>() ->bool {
+            const auto function=shared_gate_multiply_f32<Input,Expert,Threads,Staged,TiledOutput>;
             cudaFuncAttributes attributes{};
             TYLOINFER_NATIVE_CUDA_CHECK(cudaFuncGetAttributes(&attributes,function));
             if(attributes.maxThreadsPerBlock<Threads)return false;
@@ -107,17 +119,28 @@ std::optional<::tyloi::DenseTensor> try_shared_gate_multiply_cuda(
                 if(shared>size_t(attributes.maxDynamicSharedSizeBytes))
                     TYLOINFER_NATIVE_CUDA_CHECK(cudaFuncSetAttribute(function,cudaFuncAttributeMaxDynamicSharedMemorySize,int(shared)));
             }
-            function<<<unsigned(input.size(0)),Threads,shared,stream>>>(source,weight.data_ptr<float>(),expert,
+            const auto tiles=TiledOutput?unsigned((expert_output.size(1)-1)/512+1):1u;
+            function<<<dim3(unsigned(input.size(0)),tiles),Threads,shared,stream>>>(source,weight.data_ptr<float>(),expert,
                 output.data_ptr<float>(),input.size(1),expert_output.size(1));
             if(tyloi::cuda::dispatch_trace::enabled())tyloi::cuda::dispatch_trace::record(stream,"shared_gate_multiply_f32",
                 reinterpret_cast<const void*>(function),"rows="+std::to_string(input.size(0))+" K="+
                 std::to_string(input.size(1))+" output_width="+std::to_string(expert_output.size(1))+
-                " threads="+std::to_string(Threads)+" input_cache="+std::to_string(Staged)+" original_dot_threads=128 output_float=1");
+                " threads="+std::to_string(Threads)+" input_cache="+std::to_string(Staged)+
+                " output_tiles="+std::to_string(tiles)+" original_dot_threads=128 output_float=1");
             return true;
         };
         // Roughly eight input/output coordinates per lane bound the serial
         // work. This depends on work size, not a GPU or checkpoint identity.
         const auto work=std::max(input.size(1),expert_output.size(1));
+        // Replicate the small scalar dot only when spare multiprocessors can
+        // shorten the output pass without adding another wave of blocks.
+        if(expert_output.size(1)>1024) {
+            int processors=0;
+            TYLOINFER_NATIVE_CUDA_CHECK(cudaDeviceGetAttribute(&processors,cudaDevAttrMultiProcessorCount,input.get_device()));
+            const auto tiles=(expert_output.size(1)-1)/512+1;
+            if(tiles<=65535 && input.size(0)<=processors/2/tiles &&
+                    invoke.template operator()<256,true,true>())return;
+        }
         if(work>256*8 && invoke.template operator()<512,true>())return;
         if(work>128*8 && invoke.template operator()<256,true>())return;
         if(!invoke.template operator()<128,false>())throw std::runtime_error("Shared gate exceeds device block resources");

@@ -90,6 +90,7 @@ struct VerificationRow {
     std::int64_t maximum_verification_width = 1;
     std::vector<int> parents;
     int tuned_width = 0;
+    bool compact_sampling = false;
 };
 
 /** Return the number of consecutive requests that can share the first row's verification width. */

@@ -190,6 +190,11 @@ LoadOptions model_load_options(const ModelCatalog::Artifact& artifact, const Run
         options.jev_full_vram = jev == "vram";
     }
     if (artifact.structured_decisions && !options.jev_full_vram) options.jev_full_vram = false;
+    if (const auto priority = requirements.value("jev_priority", json{}); !priority.is_null()) {
+        if (!artifact.structured_decisions || (priority != "primary" && priority != "jev"))
+            throw ApiError(400, "invalid_request", "jev_priority requires primary or jev for a decision model");
+        options.jev_priority = priority == "jev";
+    }
 
     auto& kv = options.kv;
     if(const auto mode=requirements.value("kv_allocation",json{});!mode.is_null()) {
@@ -338,7 +343,7 @@ void models_load(const Services& services, const httplib::Request& request, http
     const auto artifact = catalog.resolve(artifact_id);
     if (artifact.id != artifact_id) throw ApiError(400, "invalid_request", "loading requires an artifact ID");
     const auto requirements = body.value("requirements", json::object());
-    fields(requirements, {"context_size", "prefill_chunk_size", "continuous_batching", "kv_allocation", "yarn_enabled", "jev_weights",
+    fields(requirements, {"context_size", "prefill_chunk_size", "continuous_batching", "kv_allocation", "yarn_enabled", "jev_weights", "jev_priority",
         "context_management", "qsa_kv_offload", "kv_quantization", "kv_memory", "device_ids", "gguf_companions"});
     if (requirements.contains("context_size") && requirements.at("context_size").is_null())
         throw ApiError(400, "invalid_request", "omit context_size to use the model default");

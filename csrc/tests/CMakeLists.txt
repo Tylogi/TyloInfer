@@ -235,6 +235,10 @@ add_executable(tyloinfer-request-executor-test request_executor_test.cpp)
 tyloinfer_link_engine_test(tyloinfer-request-executor-test)
 add_test(NAME tyloinfer-request-executor-test COMMAND tyloinfer-request-executor-test)
 
+add_executable(tyloinfer-execution-group-test execution_group_test.cpp)
+target_link_libraries(tyloinfer-execution-group-test PRIVATE mfq-engine)
+add_test(NAME tyloinfer-execution-group-test COMMAND tyloinfer-execution-group-test)
+
 add_executable(tyloinfer-shared-execution-test batch_execution_test.cpp)
 target_link_libraries(tyloinfer-shared-execution-test PRIVATE mfq-engine)
 add_test(NAME tyloinfer-shared-execution-test COMMAND tyloinfer-shared-execution-test)

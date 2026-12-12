@@ -392,6 +392,35 @@ BlasHandle& Context::blas(cudaStream_t stream) {
     return *handle;
 }
 
+void Context::charge_allocation(std::size_t bytes) {
+    allocation_budget_->acquire(bytes);
+    owned_allocated_.fetch_add(bytes, std::memory_order_relaxed);
+}
+
+void Context::uncharge_allocation(std::size_t bytes) noexcept {
+    owned_allocated_.fetch_sub(bytes, std::memory_order_relaxed);
+    allocation_budget_->release(bytes);
+}
+
+std::size_t Context::owned_memory_usage() const {
+    DeviceGuard guard(device_);
+    auto bytes = owned_allocated_.load(std::memory_order_relaxed);
+    const auto add_idle = [&](cudaMemPool_t pool) {
+        if (!pool) return;
+        std::uint64_t used = 0, reserved = 0;
+        TYLOINFER_NATIVE_CUDA_CHECK(cudaMemPoolGetAttribute(pool, cudaMemPoolAttrUsedMemCurrent, &used));
+        TYLOINFER_NATIVE_CUDA_CHECK(cudaMemPoolGetAttribute(pool, cudaMemPoolAttrReservedMemCurrent, &reserved));
+        if (reserved > used) bytes += reserved - used;
+    };
+    std::lock_guard lock(graph_pool_mutex_);
+    add_idle(pool_);
+    add_idle(resident_pool_);
+    // Spare pages in the shared graph pool belong to the process, not each engine.
+    for (const auto& [stream, pool] : graph_pools_)
+        if (pool.private_memory) add_idle(pool.memory);
+    return bytes;
+}
+
 DeviceMemoryStats Context::memory_stats() const noexcept {
     return {allocation_budget_->limit,allocation_budget_->allocated.load(std::memory_order_relaxed),
         allocation_budget_->peak.load(std::memory_order_relaxed)};
@@ -541,6 +570,7 @@ AllocationHeadroom Context::allocation_headroom() const {
     // budget, including all pools' reserved pages. Read it outside the pool
     // mutex because resident_memory_usage also queries those pools.
     result.free = available_memory();
+    result.free += transient_workspace_available();
     if (!async_allocations_) return result;
     std::lock_guard lock(allocation_budget_->graph_memory_mutex);
     const auto idle = [](cudaMemPool_t memory) -> std::size_t {
@@ -598,11 +628,11 @@ void* Context::try_allocate_routed_segment(std::size_t bytes, cudaStream_t strea
     const auto capacity = segment->address.granularity();
     if (capacity > available_memory()) return nullptr;
     check_memory_limit(capacity);
-    allocation_budget_->acquire(capacity);
+    charge_allocation(capacity);
     try {
         if (!segment->address.map_range(0, 1, [] { return vmm::VmmChunk(0); })) {
             segment.reset();
-            allocation_budget_->release(capacity);
+            uncharge_allocation(capacity);
             return nullptr;
         }
         check_memory_limit();
@@ -615,7 +645,7 @@ void* Context::try_allocate_routed_segment(std::size_t bytes, cudaStream_t strea
         return pointer;
     } catch (...) {
         segment.reset();
-        allocation_budget_->release(capacity);
+        uncharge_allocation(capacity);
         throw;
     }
 }
@@ -658,7 +688,7 @@ void Context::reclaim_routed_segments(bool shutting_down) {
                 (segment.unfenced_ticket && segment.unfenced_ticket <= fenced))) {
             const auto capacity = segment.address.granularity();
             entry = routed_segments_->blocks.erase(entry);
-            allocation_budget_->release(capacity);
+            uncharge_allocation(capacity);
         } else {
             ++entry;
         }
@@ -831,6 +861,30 @@ void Context::end_workspace_loan() {
         released=std::move(workspace_loan_);
     }
     // Backing tensors can release through this Context; destroy them outside the lock.
+}
+void Context::transfer_workspace_loan(Context& target, cudaStream_t stream, bool transient_resident) {
+    check_failure();
+    target.check_failure();
+    if (&target == this) return;
+    if (target.device_ != device_) throw Error("workspace loan cannot cross CUDA devices");
+    std::scoped_lock lock(graph_pool_mutex_, target.graph_pool_mutex_);
+    if (!workspace_loan_ || workspace_loan_->retiring || !workspace_loan_->live.empty())
+        throw Error("workspace loan transfer requires an idle loan");
+    if (target.workspace_loan_) throw Error("workspace loan target already owns a loan");
+    workspace_loan_->stream = stream;
+    workspace_loan_->thread = std::this_thread::get_id();
+    workspace_loan_->enabled = true;
+    workspace_loan_->transient_resident = transient_resident;
+    target.workspace_loan_ = std::move(workspace_loan_);
+}
+
+std::size_t Context::transient_workspace_available() const {
+    std::lock_guard lock(graph_pool_mutex_);
+    if (!workspace_loan_ || !workspace_loan_->transient_resident || !workspace_loan_->enabled ||
+            workspace_loan_->thread != std::this_thread::get_id()) return 0;
+    std::size_t bytes = 0;
+    for (const auto& [pointer, size] : workspace_loan_->free) bytes += size;
+    return bytes;
 }
 void Context::retire_workspace_loan() noexcept {
     std::unique_ptr<WorkspaceLoan> released;
@@ -1202,7 +1256,8 @@ void* Context::allocate(std::size_t bytes, cudaStream_t stream) {
                 }
             }
         }
-        if(!pooled_allocation && !resident_allocations && !GraphAllocationPlan::warming() && workspace_loan_ &&
+        if(!pooled_allocation && !GraphAllocationPlan::warming() && workspace_loan_ &&
+                (!resident_allocations || workspace_loan_->transient_resident) &&
                 workspace_loan_->enabled && workspace_loan_->stream==allocation_stream &&
                 workspace_loan_->thread==std::this_thread::get_id() && bytes<=SIZE_MAX-255) {
             auto& loan=*workspace_loan_;
@@ -1295,7 +1350,7 @@ void* Context::allocate(std::size_t bytes, cudaStream_t stream) {
                 check_memory_limit(bytes);
         }
     }
-    allocation_budget_->acquire(bytes);
+    charge_allocation(bytes);
     try {
         auto result=async ? cudaMallocFromPoolAsync(&pointer,bytes,allocation_pool,allocation_stream)
             : cudaMalloc(&pointer,bytes);
@@ -1326,7 +1381,7 @@ void* Context::allocate(std::size_t bytes, cudaStream_t stream) {
             graph_pools_.at(allocation_stream).owned.erase(pointer);
         }
         if(pointer) {if(async_allocations_)(void)cudaFreeAsync(pointer,allocation_stream);else (void)cudaFree(pointer);}
-        allocation_budget_->release(bytes);throw;
+        uncharge_allocation(bytes);throw;
     }
     if(const auto* trace=tyloi::cuda::env_lookup("TYLOINFER_TRACE_LARGE_ALLOCATIONS");trace && trace[0]=='1' && bytes>=(std::size_t(1)<<20))
         std::cerr<<"cuda_large_allocate pointer="<<pointer<<" bytes="<<bytes
@@ -1429,7 +1484,7 @@ void Context::release(
     });
     if(const auto* trace=tyloi::cuda::env_lookup("TYLOINFER_TRACE_LARGE_ALLOCATIONS");trace && trace[0]=='1' && bytes>=(std::size_t(1)<<20))
         std::cerr<<"cuda_large_release pointer="<<pointer<<" bytes="<<bytes<<'\n';
-    allocation_budget_->release(bytes);
+    uncharge_allocation(bytes);
 }
 
 bool Context::has_graph_pool(cudaStream_t stream) const {
@@ -1576,7 +1631,7 @@ void Context::retire_graph_pool(cudaStream_t stream, bool cleanup) noexcept {
                         for (void* pointer : pointers) {
                             graph_allocation_sizes_.erase(pointer);
                             pool->owned.erase(pointer);
-                            allocation_budget_->release(bytes);
+                            uncharge_allocation(bytes);
                         }
                 }, [&](std::exception_ptr failure) {
                     remember_failure(original ? original : failure, original ? failure : std::exception_ptr{});
@@ -1833,7 +1888,7 @@ void Context::drain_graph_retirements() {
                 for (const auto& [bytes, pointers] : allocations)
                     for (void* pointer : pointers) {
                         graph_allocation_sizes_.erase(pointer);
-                        allocation_budget_->release(bytes);
+                        uncharge_allocation(bytes);
                     }
             }, [&](std::exception_ptr error) { remember_failure(error); });
         if (!done) break;

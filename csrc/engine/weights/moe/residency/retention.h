@@ -83,22 +83,33 @@ inline void select_expert_retention(std::span<ExpertRetention> items, std::size_
         return a->heat != b->heat ? a->heat > b->heat :
             std::tie(a->key, a->device) < std::tie(b->key, b->device);
     };
-    std::vector<ExpertRetention*> candidates, victims;
-    std::size_t used = 0;
+    std::size_t used = 0, candidate_count = 0, victim_count = 0, minimum_bytes = SIZE_MAX;
+    const ExpertRetention* hottest = nullptr;
+    const ExpertRetention* coldest = nullptr;
     for (auto& item : items) {
         // A route may be observed while every role is fixed outside VRAM.
         if (!item.bytes) { item.retained = false; continue; }
         if (item.retained) {
             if (item.bytes > budget - used) rebuild = true;
             else used += item.bytes;
-            victims.push_back(&item);
+            ++victim_count;
+            if (!coldest || item.heat < coldest->heat) coldest = &item;
         } else if (item.heat >= engine::expert_min_admission_heat) {
-            candidates.push_back(&item);
+            ++candidate_count;
+            minimum_bytes = std::min(minimum_bytes, item.bytes);
+            if (!hottest || item.heat > hottest->heat) hottest = &item;
         }
     }
 
+    // A stable placement needs no sorted candidate or victim storage. With
+    // nonnegative heat, every larger eviction costs at least the coldest one.
+    if (!rebuild && (!hottest || (budget - used < minimum_bytes &&
+            (!coldest || (coldest->heat >= 0 &&
+                hottest->heat < coldest->heat + engine::expert_replacement_margin))))) return;
+
+    std::vector<ExpertRetention*> candidates, victims;
     if (rebuild) {
-        candidates.clear();
+        candidates.reserve(items.size());
         for (auto& item : items) {
             if (item.bytes && item.heat >= engine::expert_replacement_margin) candidates.push_back(&item);
             else item.retained = false;
@@ -112,7 +123,21 @@ inline void select_expert_retention(std::span<ExpertRetention> items, std::size_
         return;
     }
 
-    std::stable_sort(candidates.begin(), candidates.end(), hotter);
+    candidates.reserve(candidate_count);
+    victims.reserve(victim_count);
+    for (auto& item : items) {
+        if (!item.bytes) continue;
+        if (item.retained) victims.push_back(&item);
+        else if (item.heat >= engine::expert_min_admission_heat) candidates.push_back(&item);
+    }
+
+    // Extract candidates only as needed. Index order preserves stable ties.
+    const auto cooler = [&](const auto* a, const auto* b) {
+        if (hotter(a, b)) return false;
+        if (hotter(b, a)) return true;
+        return a > b;
+    };
+    std::make_heap(candidates.begin(), candidates.end(), cooler);
     const auto warmer = [&](const auto* a, const auto* b) {
         if (hotter(a, b)) return true;
         if (hotter(b, a)) return false;
@@ -123,8 +148,15 @@ inline void select_expert_retention(std::span<ExpertRetention> items, std::size_
     // the visited prefix so a rejected candidate leaves the same next victim.
     std::vector<ExpertRetention*> ordered;
     std::size_t first = 0, admitted = 0;
-    for (auto* candidate : candidates) {
-        if (admitted == engine::expert_replacements_per_window) break;
+    while (!candidates.empty() && admitted < engine::expert_replacements_per_window) {
+        const auto* coldest = first < ordered.size() ? ordered[first] : victims.empty() ? nullptr : victims.front();
+        // If every remaining candidate needs a victim and cannot pay even
+        // the coldest nonnegative heat, later candidates cannot be admitted.
+        if (budget - used < minimum_bytes && (!coldest || (coldest->heat >= 0 &&
+                candidates.front()->heat < coldest->heat + engine::expert_replacement_margin))) break;
+        std::pop_heap(candidates.begin(), candidates.end(), cooler);
+        auto* candidate = candidates.back();
+        candidates.pop_back();
         std::size_t available = budget - used, end = first;
         float heat = 0;
         while (available < candidate->bytes) {

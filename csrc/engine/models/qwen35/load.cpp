@@ -287,7 +287,8 @@ std::unique_ptr<Model> load(std::shared_ptr<const tyloi::ModelSource> source,
           .recurrent_transposed = options.recurrent_transposed,
           .kv_quantization = quantization,
           .stream_layer_weights = options.stream_layer_weights,
-          .prefetch_layer_weights = options.prefetch_layer_weights});
+          .prefetch_layer_weights = options.prefetch_layer_weights,
+          .transient_layer_weights = options.transient_layer_weights});
     return model;
 }
 
@@ -386,7 +387,8 @@ void load(Model& model, const ::tyloi::weights::Loader& weights,
         }
         if (options.load_layers) {
 #if TYLOINFER_HAS_CUDA
-            const auto layer_weights = streamed ? weights.for_streamed_layers("model.block.") : weights;
+            const auto layer_weights = streamed ? weights.for_streamed_layers(
+                "model.block.", options.transient_layer_weights) : weights;
 #else
             const auto& layer_weights = weights;
 #endif
@@ -436,7 +438,8 @@ void load(Model& model, const ::tyloi::weights::Loader& weights,
 #if TYLOINFER_HAS_CUDA
             if (streamed)
                 model.layer_stream = tyloi::weights::LayerStream::prepare(
-                    model.device, options.prefetch_layer_weights, model.layers, layer_weights.layer_files());
+                    model.device, options.prefetch_layer_weights, model.layers, layer_weights.layer_files(),
+                    options.transient_layer_weights);
 #endif
         }
     } else {

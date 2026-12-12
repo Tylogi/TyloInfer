@@ -201,6 +201,11 @@ std::shared_ptr<EngineInstance> EngineInstances::create(const ModelCatalog::Arti
     };
     auto engine = factory_.load(artifact.path, options);
     if (!engine) throw std::runtime_error("engine factory returned no engine");
+    if (factory_.backend == "cuda") {
+        using Group = engine::ExecutionGroup;
+        engine->coordinate(execution_group_, artifact.structured_decisions ? Group::Role::auxiliary : Group::Role::primary,
+            options.jev_priority ? Group::Priority::auxiliary : Group::Priority::primary);
+    }
     auto instance = std::make_shared<EngineInstance>(artifact, factory_.backend, std::move(engine));
     instance->policy_ = policy;
     instance->dflash2_draft_ = options.dflash2_name.empty() ? path_utf8(options.dflash2_draft.filename()) : options.dflash2_name;

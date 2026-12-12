@@ -17,6 +17,9 @@
 #include "engine/memory/budget.h"
 #include "engine/executor.h"
 #include "engine/ops/ops.h"
+#if TYLOINFER_HAS_CUDA
+#include "engine/backends/cuda/executor/recurrent_copy_batch.h"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -32,6 +35,56 @@
 #include <vector>
 
 namespace tyloi::engine {
+bool mtp::rollback_target(models::State& state, std::int64_t accepted, bool graph_enabled,
+        Executor& executor, weights::Cache& weights, Budget& budget, Device device) {
+    auto scope = executor.enter();
+    if (!graph_enabled) {
+#if TYLOINFER_HAS_CUDA
+        cuda::RecurrentCopyBatch copies(device.is_cuda());
+#endif
+        state.rollback_speculative(accepted);
+#if TYLOINFER_HAS_CUDA
+        copies.flush();
+#endif
+        return false;
+    }
+    Capture capture(executor, weights, budget, device);
+    auto job = state.rollback_steps(accepted);
+    std::optional<bool> result;
+    bool observed = false;
+    try {
+        for (;;) {
+            StepResult<bool> step;
+            {
+#if TYLOINFER_HAS_CUDA
+                cuda::RecurrentCopyBatch copies(device.is_cuda());
+#endif
+                step = job.next();
+#if TYLOINFER_HAS_CUDA
+                copies.flush();
+#endif
+            }
+            if (!step) break;
+            if (result || step.layer || step.workspace || bool(step.graph) == bool(step.value))
+                throw std::logic_error("invalid MTP rollback graph event");
+            observed = true;
+            if (step.graph) capture.step(std::move(*step.graph));
+            else result = *step.value;
+        }
+        if (!result) throw std::logic_error("MTP rollback graph ended without a result");
+        if (executor.requires_state_on_submit()) executor.submit(state.storage());
+        capture.finish();
+        job = {};
+        return *result;
+    } catch (...) {
+        auto failure = std::current_exception();
+        try { capture.drain(); } catch (...) {}
+        job = {};
+        if (observed) try { budget.reserve(state.graph_exit_growth()); state.release_graphs(); } catch (...) {}
+        std::rethrow_exception(failure);
+    }
+}
+
 mtp::PrimedHistory mtp::prime_history(const models::Mtp& model, models::MtpState& state,
         Executor& target_execution, Executor& predictor_execution,
         weights::Cache& weights, Budget& budget, Device device, Tensor hidden, Tensor ids, Tensor positions,
@@ -73,7 +126,7 @@ mtp::PrimedHistory mtp::prime_history(const models::Mtp& model, models::MtpState
     double elapsed = 0;
     {
         auto result = model.prefill(state, ops::copy(hidden, device), ids, positions, options);
-        predictor_execution.submit(state.storage());
+        if (predictor_execution.requires_state_on_submit()) predictor_execution.submit(state.storage());
         if (timer) {
             timer->stop({result.sample_hidden, result.chain_hidden, result.sample_logits, result.sample_compact});
             elapsed = timer->elapsed_ms();
@@ -415,35 +468,9 @@ struct MtpOps {
         return state.retains_partial_prefix(accepted) || mtp.retains_partial_target_prefix();
     }
     void rollback_target(std::int64_t accepted) {
-        if (!graph_enabled) {
-            state.rollback_speculative(accepted);
-            return;
-        }
-        auto scope = executor.enter();
-        Capture capture(executor, weights, budget, device);
-        auto job = state.rollback_steps(accepted);
-        std::optional<bool> result;
-        bool observed = false;
-        try {
-            while (auto step = job.next()) {
-                if (result || step.layer || step.workspace || bool(step.graph) == bool(step.value))
-                    throw std::logic_error("invalid MTP rollback graph event");
-                observed = true;
-                if (step.graph) capture.step(std::move(*step.graph));
-                else result = *step.value;
-            }
-            if (!result) throw std::logic_error("MTP rollback graph ended without a result");
-            executor.submit(state.storage());
-            capture.finish();
-            job = {};
-            target_maintenance = target_maintenance || *result;
-        } catch (...) {
-            auto failure = std::current_exception();
-            try { capture.drain(); } catch (...) {}
-            job = {};
-            if (observed) try { budget.reserve(state.graph_exit_growth()); state.release_graphs(); } catch (...) {}
-            std::rethrow_exception(failure);
-        }
+        const bool initialized = mtp::rollback_target(state, accepted, graph_enabled,
+            executor, weights, budget, device);
+        target_maintenance = target_maintenance || initialized;
     }
     void initialize(const std::vector<int64_t>& prompt, const MfqSamplingParams& sampling) {
         input_ids = ids_for(prompt);
@@ -483,7 +510,7 @@ struct MtpOps {
         auto* raw = input.raw_hidden;
         auto hidden = model.forward(std::move(input), state, options);
         if (!hidden.defined()) throw std::runtime_error("model forward returned no hidden tensor");
-        executor.submit(state.storage());
+        if (executor.requires_state_on_submit()) executor.submit(state.storage());
         const std::array<Tensor, 2> outputs{hidden, raw ? *raw : Tensor{}};
         executor.submit(outputs);
         return hidden;
@@ -571,7 +598,7 @@ struct MtpOps {
         auto scope = executor.enter();
         auto hidden = model.forward(std::move(input), state, options);
         if (!hidden.defined()) throw std::runtime_error("model forward returned no hidden tensor");
-        executor.submit(state.storage());
+        if (executor.requires_state_on_submit()) executor.submit(state.storage());
         const std::array<Tensor, 2> outputs{hidden, raw ? *raw : Tensor{}};
         executor.submit(outputs);
         target_transfer_bytes += weights.activity().streamed_bytes - before;
@@ -633,7 +660,7 @@ struct MtpOps {
             auto scope = ops::dense_scope(&predictor_execution, device);
             hidden = ops::copy(hidden, device);
             result = mtp.step(predictor, hidden, ids, positions, predictor_options);
-            predictor_execution.submit(predictor.storage());
+            if (predictor_execution.requires_state_on_submit()) predictor_execution.submit(predictor.storage());
             const std::array<Tensor, 4> outputs{result.sample_hidden, result.chain_hidden, result.sample_logits,
                 result.sample_compact};
             predictor_execution.submit(outputs);
@@ -825,7 +852,7 @@ Generation speculative_sequence(MtpOps ops, InferenceRequest &request, Inference
         ops.reserve_target_context(start, context.size(1), false);
         auto scope = ops::dense_scope(&ops.predictor_execution, ops.device);
         mtp.append_target_context(predictor,std::move(context),start);
-        ops.predictor_execution.submit(predictor.storage());
+        if (ops.predictor_execution.requires_state_on_submit()) ops.predictor_execution.submit(predictor.storage());
     };
     const auto *prepared = ops.prepared;
     using Clock = std::chrono::steady_clock;
@@ -928,7 +955,7 @@ Generation speculative_sequence(MtpOps ops, InferenceRequest &request, Inference
             auto timer = ops.predictor_execution.timer();
             if (seed) mtp.seed_target_context(predictor, context, position);
             else mtp.append_target_context(predictor, context, start);
-            ops.predictor_execution.submit(predictor.storage());
+            if (ops.predictor_execution.requires_state_on_submit()) ops.predictor_execution.submit(predictor.storage());
             timer->stop();
             const auto elapsed = timer->elapsed_ms();
             prefill_ms += elapsed;

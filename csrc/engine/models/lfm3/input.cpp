@@ -1,5 +1,6 @@
 ﻿#include "input.h"
 #include "engine/weights/source/safetensors.h"
+#include "engine/weights/source/mapped.h"
 #include "ggml.h"
 #include "gguf.h"
 #include <algorithm>
@@ -56,6 +57,7 @@ struct Input::Impl {
     gguf_context* gguf = nullptr;
     ggml_context* tensors = nullptr;
     std::ifstream file;
+    std::filesystem::path path;
     ~Impl() { if (gguf) gguf_free(gguf); if (tensors) ggml_free(tensors); }
 };
 Input::Input(const std::filesystem::path& assets, const std::filesystem::path& weights)
@@ -117,6 +119,7 @@ Input::Input(const std::filesystem::path& assets, const std::filesystem::path& w
         throw std::invalid_argument("GGUF d1 requires noncausal set attention");
     if (config.sliding_factor != 1.0) throw std::invalid_argument("GGUF d1 sliding partial RoPE is unsupported");
     impl_->file.open(weights, std::ios::binary);
+    impl_->path = weights;
     if (!impl_->file) throw std::runtime_error("cannot open GGUF weight payload");
     const auto frequency = gguf_find_tensor(impl_->gguf, "rope_freqs.weight");
     if (frequency < 0 && config.full_factor != 1.0) throw std::invalid_argument("GGUF is missing partial RoPE frequencies");
@@ -136,17 +139,22 @@ Input::Input(const std::filesystem::path& assets, const std::filesystem::path& w
     format = "gguf-q8_0-packed-w8a16";
 }
 Input::~Input() = default;
-HostWeight Input::load(const std::string& name, const std::vector<std::int64_t>& shape) {
+HostWeight Input::load(const std::string& name, const std::vector<std::int64_t>& shape, bool mapped) {
     const auto n = elements(shape);
     HostWeight result;
     if (impl_->hf) {
-        result.values.resize(std::size_t(n));
         const auto stored = impl_->hf->records().find(name);
         if (stored == impl_->hf->records().end()) throw std::invalid_argument("missing HF BF16 weight: " + name);
         const auto& t = stored->second.metadata;
         if (!t.shape || *t.shape != shape || t.dtype != "BF16" || t.nbytes != std::uint64_t(n) * 2)
             throw std::invalid_argument("missing or incompatible HF BF16 weight: " + name);
         const auto& location = stored->second.location;
+        if (mapped) {
+            result.range = {impl_->hf->paths().at(location.shard), location.offset, std::uint64_t(n) * 2};
+            result.mapping = mapped_tensor_data(result.range.path, result.range.offset, result.range.nbytes);
+            return result;
+        }
+        result.values.resize(std::size_t(n));
         impl_->hf->read(location.shard, location.offset, reinterpret_cast<std::byte*>(result.values.data()), std::size_t(n) * 2);
         return result;
     }
@@ -162,6 +170,16 @@ HostWeight Input::load(const std::string& name, const std::vector<std::int64_t>&
     if (type != GGML_TYPE_Q8_0 && type != GGML_TYPE_F32 && type != GGML_TYPE_F16 && type != GGML_TYPE_BF16)
         throw std::invalid_argument("native d1 GGUF loader currently supports Q8_0 and floating auxiliary weights only");
     const auto count = gguf_get_tensor_size(impl_->gguf, i);
+    if (shape.size() == 2 && type != GGML_TYPE_Q8_0)
+        throw std::invalid_argument("GGUF d1 projections and embeddings must stay Q8_0 packed");
+    if (type == GGML_TYPE_Q8_0 && (shape.size() != 2 || shape[1] % 32 || count != std::size_t(n / 32) * 34))
+        throw std::invalid_argument("Q8_0 d1 weights require complete packed matrix rows");
+    if (mapped && (type == GGML_TYPE_Q8_0 || type == GGML_TYPE_BF16)) {
+        result.range = {impl_->path, gguf_get_data_offset(impl_->gguf) + gguf_get_tensor_offset(impl_->gguf, i), count};
+        result.mapping = mapped_tensor_data(result.range.path, result.range.offset, count);
+        result.quantized = type == GGML_TYPE_Q8_0;
+        return result;
+    }
     std::vector<std::uint8_t> bytes(count);
     impl_->file.seekg(gguf_get_data_offset(impl_->gguf) + gguf_get_tensor_offset(impl_->gguf, i));
     impl_->file.read(reinterpret_cast<char*>(bytes.data()), std::streamsize(count));

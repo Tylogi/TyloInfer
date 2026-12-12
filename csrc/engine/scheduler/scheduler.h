@@ -27,6 +27,7 @@ public:
     bool cancel_session(const std::string& id) const;
     void cancel_all() const;
     void shutdown();
+    void coordinate(std::shared_ptr<ExecutionGroup>, ExecutionGroup::Role, ExecutionGroup::Priority);
     EngineInfo info() const;
     EngineStatus status() const;
     Engine::Snapshot snapshot() const;
@@ -44,7 +45,13 @@ private:
     struct Session { SessionCommand request; std::promise<SessionResult> reply; };
     struct Reload { std::int64_t context; std::promise<std::int64_t> reply; };
     struct Status { std::promise<EngineStatus> reply; };
-    using Command = std::variant<Submit, Cancel, Control, Session, Reload, Status>;
+    struct Coordinate {
+        std::shared_ptr<ExecutionGroup> group;
+        ExecutionGroup::Role role;
+        ExecutionGroup::Priority priority;
+        std::promise<void> reply;
+    };
+    using Command = std::variant<Submit, Cancel, Control, Session, Reload, Status, Coordinate>;
     void enqueue(Command command) const;
     void loop() noexcept;
     void publish(Request& request, EngineEvent event);
@@ -77,6 +84,9 @@ private:
     std::thread worker_;
     std::unordered_map<std::string, Request> requests_;
     std::deque<std::string> order_;
+    std::unique_ptr<ExecutionGroup::Member> coordination_;
+    bool owns_turn_ = false;
+    friend class Engine;
 };
 
 } // namespace tyloi::engine

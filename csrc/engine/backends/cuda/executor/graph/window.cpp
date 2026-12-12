@@ -1,6 +1,7 @@
 #include "engine/backends/cuda/executor/graph/bindings.h"
 #include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/executor/graph/window.h"
+#include "engine/backends/cuda/executor/graph/verification_readout.h"
 #include "engine/generation/sequence.h"
 #include "engine/backends/cuda/executor/graph/decode.h"
 #include "engine/backends/cuda/executor/graph/routed_profile.h"
@@ -954,6 +955,36 @@ std::vector<std::pair<Device,std::size_t>> DecodeWindow::fixed_growth(
     if(host)result.emplace_back(Device{kCPU,0},host);
     return result;
 }
+Tensor DecodeWindow::copy_completed_readout(const Tensor& host) {
+    if (!host || host.is_encoded() || !host.device().is_cpu())
+        throw std::invalid_argument("completed graph readout must be a host tensor");
+    const auto& packet=host.dense();
+    auto owned=cuda::empty(packet.sizes(),packet.options().pinned_memory(false));
+    owned.copy_(packet);
+    return Tensor(std::move(owned));
+}
+void DecodeWindow::prepare_verification_readout(std::int64_t rows) {
+    if (rows < 1 || rows > 32) throw std::invalid_argument("invalid verification readout rows");
+    const ResidentAllocationScope resident;
+    const auto options = TensorOptions().device(Device{kCUDA, current_stream().device_index()});
+    verification_control_ = buffer({1}, options.dtype(kInt32));
+    verification_control_.dense().fill_(1);
+    verification_host_ = buffer({rows, 64}, options.device(kCPU).dtype(kInt64).pinned_memory(true));
+    verification_enabled_ = true;
+    verification_rows_ = 0;
+}
+void DecodeWindow::record_verification_readout(const Tensor& logits) {
+    verification_rows_ = 0;
+    if (!verification_host_ || !logits || !logits.device().is_cuda() || logits.dim() < 2 ||
+            logits.size(-1) < 64 || (logits.scalar_type() != kFloat32 &&
+            logits.scalar_type() != kFloat16 && logits.scalar_type() != kBFloat16)) return;
+    const auto rows = logits.numel() / logits.size(-1);
+    if (rows < 1 || rows > verification_host_.size(0)) return;
+    const auto flat = logits.dense().reshape({rows, logits.size(-1)}).contiguous();
+    const Tensor packet = sample_top_k_compact_if_cuda(flat, 64, verification_control_.dense().data_ptr<int32_t>());
+    publish_readout(packet, verification_host_.dense().narrow(0, 0, rows));
+    verification_rows_ = rows;
+}
 void DecodeWindow::set_compact_sampling(bool enabled,const char* role,int rows) {
     const auto stream=current_stream();
     if(stream.stream()!=stream_)throw std::logic_error("sampling control requires its graph stream");
@@ -1535,6 +1566,14 @@ void DecodeWindow::replay_to(DecodeStream& producer, const StreamHandle& consume
 
 bool DecodeWindow::enqueue_if_device_only() {
     if(!tasks_.empty() || !barriers_.empty() || layer_profile_ || mapped_batch_input_)return false;
+    if (verification_rows_) {
+        const auto* readout = VerificationReadout::current();
+        if (readout && readout->rows() > 0) return false;
+        if (verification_enabled_) {
+            verification_control_.dense().fill_(0);
+            verification_enabled_ = false;
+        }
+    }
     if(!valid() || failed_)throw std::logic_error("MFQ device graph is not ready");
     std::string error;
     if(!graphs_.find(0,1)->launch(stream_,error)) {
@@ -1546,6 +1585,12 @@ bool DecodeWindow::enqueue_if_device_only() {
 
 void DecodeWindow::run() {
     if(failed_ || !valid())throw std::runtime_error("MFQ window is unavailable after a failed execution");
+    auto* readout = VerificationReadout::current();
+    const bool ranked = readout && readout->rows() > 0 && verification_rows_ > 0;
+    if (verification_control_ && ranked != verification_enabled_) {
+        verification_control_.dense().fill_(ranked ? 1 : 0);
+        verification_enabled_ = ranked;
+    }
     const auto* trace_option=tyloi::cuda::env_lookup("TYLOINFER_TRACE_MOE_SERVE");
     const bool trace_all=trace_option && trace_option[0]=='3';
     const bool trace=trace_option && trace_option[0] && trace_option[0]!='0' &&
@@ -1630,6 +1675,10 @@ void DecodeWindow::run() {
                 sample(serve_ns_);
                 host_io_ns += serve_ns_ - before;
             }
+        }
+        if (ranked) {
+            const auto packet = verification_host_.dense().narrow(0, 0, verification_rows_);
+            readout->append(copy_completed_readout(packet));
         }
         // Only after all GPU consumers finish may adaptation overwrite L1.
         checkpoint("finish");

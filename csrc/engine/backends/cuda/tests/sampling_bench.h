@@ -122,7 +122,41 @@ static void check_window_compact_sampling() {
     std::cout << "Window compact sampling workspace lifetime and queued toggle checks=" << checks << " PASS\n";
 }
 
+static void check_verification_readout() {
+    for (const int rows : {1, 2, 8, 32}) {
+        const auto options = TensorOptions().device(kCUDA).dtype(kFloat32);
+        auto logits = tyloi::cuda::zeros({rows, 257}, options);
+        DecodeWindow window(mfq_current_cuda_stream(), false);
+        window.prepare_verification_readout(rows);
+        capture_window(window, [&] { window.record_verification_readout(logits); });
+        Tensor retained;
+        std::vector<std::int64_t> previous;
+        for (const bool enabled : {true, false, true, false, true}) {
+            auto values = tyloi::cuda::empty({rows, 257}, options.device(kCPU));
+            for (int i = 0; i < rows * 257; ++i)
+                values.data_ptr<float>()[i] = float((i * 37 + previous.size()) % 71);
+            logits.copy_(values);
+            const auto expected = sample_top_k_compact_cuda(logits, 64).cpu();
+            VerificationReadout readout(enabled ? rows : 0);
+            window.run();
+            check(readout.packets().size() == std::size_t(enabled), "verification readout enablement changed");
+            if (retained) check(!std::memcmp(retained.dense().data_ptr(), previous.data(), retained.nbytes()),
+                "verification replay overwrote an earlier request's packet");
+            if (enabled) {
+                retained = readout.packets().front();
+                check(!retained.dense().options().pinned(), "owned verification results unnecessarily pin host memory");
+                check(!std::memcmp(retained.dense().data_ptr(), expected.data_ptr(), expected.nbytes()),
+                    "verification graph changed top-k IDs or logit bits");
+                const auto* first = retained.dense().data_ptr<std::int64_t>();
+                previous.assign(first, first + rows * 64);
+            }
+        }
+    }
+    std::cout << "Verification readout replay and ownership PASS\n";
+}
+
 static void check_conditional_compact_sampling() {
+    check_verification_readout();
     check_window_compact_sampling();
     namespace tb=tyloi::cuda;
     const auto context=default_context();const auto stream=mfq_current_cuda_stream();

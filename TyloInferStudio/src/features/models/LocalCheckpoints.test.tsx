@@ -9,7 +9,7 @@ import { DEFAULT_LOAD_CONTEXT } from './loadContextDefaults';
 vi.mock('../settings/SettingsProvider', () => ({ useSettings: () => ({ tr: (_zh: string, en: string) => en }) }));
 vi.mock('./ModelLoadProgress', () => ({ ModelLoadProgress: () => null }));
 
-it('shows streamed Jev placement and updates pressure when full VRAM is selected', () => {
+it('hides pressure for streamed Jev and estimates explicit full VRAM placement', () => {
   const GiB = 2 ** 30;
   const artifact = { id: 'decision', name: 'd3-turbo', architecture: 'qwen35', format: 'hf',
     shard_count: 1, total_bytes: 20 * GiB, estimated_resident_weight_bytes: 20 * GiB,
@@ -23,8 +23,8 @@ it('shows streamed Jev placement and updates pressure when full VRAM is selected
     chooseModelDirectory: vi.fn(), openModelFiles: vi.fn(), loadContextForModel: () => DEFAULT_LOAD_CONTEXT,
   } as unknown as ReturnType<typeof useModelCatalog>;
   const { rerender } = render(<LocalCheckpoints catalog={catalog} />);
-  expect(screen.getByText('Estimated resident VRAM', { exact: false })).toHaveTextContent('0.5 GiB · RAM-streamed weights 16 GiB');
-  expect(screen.getByRole('progressbar', { name: 'VRAM + RAM pressure: 25.0%' })).toBeInTheDocument();
+  expect(screen.getByText('Streams from RAM and SSD on demand')).toBeInTheDocument();
+  expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
   rerender(<LocalCheckpoints catalog={{ ...catalog,
     loadContextForModel: () => ({ ...DEFAULT_LOAD_CONTEXT, jev_weights: 'vram' }) }} />);
   expect(screen.getByText('Estimated resident VRAM', { exact: false })).toHaveTextContent('16 GiB');

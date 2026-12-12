@@ -126,17 +126,28 @@ public:
     // A successful single-sequence verification retains recency for the
     // executed experts. A batched commit publishes only its kept rows.
     template<class Touch>
-    void publish_recency(std::span<const std::uint8_t> keep, bool single_sequence, Touch touch) const {
+    void publish_recency(std::span<const std::uint8_t> keep, bool single_sequence, Touch touch) {
         validate_keep(keep);
         if (!pending() || std::ranges::none_of(keep, [](auto row) { return row != 0; })) return;
         for (std::size_t bundle = 0; bundle < histories_.size(); ++bundle) {
             const auto& history = histories_[bundle];
-            for (int row = 0; row < history.rows; ++row) {
+            recency_seen_.assign(history.seen.size(), std::uint64_t(0));
+            recency_.clear();
+            // Only the last touch of each expert affects the resulting LRU
+            // order. Heat and accepted-token counts still use every route.
+            for (int row = history.rows - 1; row >= 0; --row) {
                 if ((!single_sequence && !keep[row]) || !history.published[row] || !history.learning[row])
                     continue;
-                for (int route = 0; route < history.routes; ++route)
-                    touch(bundle, history.ids[std::size_t(row) * history.routes + route]);
+                for (int route = history.routes - 1; route >= 0; --route) {
+                    const auto expert = history.ids[std::size_t(row) * history.routes + route];
+                    auto& word = recency_seen_[unsigned(expert) / 64];
+                    const auto bit = std::uint64_t(1) << (unsigned(expert) % 64);
+                    if (word & bit) continue;
+                    word |= bit;
+                    recency_.push_back(expert);
+                }
             }
+            for (auto expert = recency_.rbegin(); expert != recency_.rend(); ++expert) touch(bundle, *expert);
         }
     }
 
@@ -171,12 +182,13 @@ public:
                         word |= bit;
                     }
                     ++distinct;
+                    if (!unique) history.observations[expert] += 1.0f;
                 }
             }
             // Preserve total token heat while valuing each saved transfer equally.
             const float weight = mode_ == HeatMode::normalized && distinct
                 ? float(count) / float(distinct) : 1.0f;
-            for (int row = 0; row < pending_rows_; ++row) {
+            for (int row = 0; unique && row < pending_rows_; ++row) {
                 if (row >= history.rows || !history.published[std::size_t(row)] ||
                     !learning || !history.learning[std::size_t(row)] ||
                     (!all_rows && !keep[std::size_t(row)])) continue;
@@ -425,6 +437,8 @@ private:
 
     std::vector<History> histories_;
     std::vector<Route> selected_;
+    std::vector<std::uint64_t> recency_seen_;
+    std::vector<std::int32_t> recency_;
     HeatMode mode_;
     float retention_;
     int pending_rows_ = 0;

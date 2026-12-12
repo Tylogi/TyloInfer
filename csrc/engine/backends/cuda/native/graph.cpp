@@ -195,6 +195,16 @@ std::size_t Graph::nodes() const {
     return count;
 }
 
+cudaEvent_t Graph::record_completion_event() {
+    if(!capture_active_ || !retirement_)throw Error("completion event requires an active graph capture");
+    DeviceGuard guard(device_);
+    // Failure retirement appends participant events without allocating.
+    retirement_->events.reserve(retirement_->events.size()+participants_.size()+1);
+    auto& event=retirement_->events.emplace_back();
+    TYLOINFER_NATIVE_CUDA_CHECK(cudaEventRecordWithFlags(event.get(),stream_.stream(),cudaEventRecordExternal));
+    return event.get();
+}
+
 void Graph::capture_end() {
     if (!capture_active_) {
         throw Error("CUDA graph capture_end called without capture_begin");

@@ -67,7 +67,7 @@ struct Loader {
         result.placement.target = target;
         return result;
     }
-    Loader for_streamed_layers(std::string_view tensor_prefix) const;
+    Loader for_streamed_layers(std::string_view tensor_prefix, bool spare_memory_only = false) const;
     const LayerFileRanges& layer_files() const noexcept;
     // The cache must outlive users of the returned reference.
     Cache& cache() const noexcept;

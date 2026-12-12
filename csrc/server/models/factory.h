@@ -24,6 +24,7 @@ struct LoadOptions {
     std::filesystem::path dflash2_draft;
     std::string dflash2_name;
     std::optional<bool> jev_full_vram;
+    bool jev_priority = false;
     engine::KvLoadOptions kv;
     engine::EngineOptions::PrefixCacheOptions prefix_cache;
     weights::LoadProgress load_progress;

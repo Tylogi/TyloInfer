@@ -4,11 +4,13 @@
 #include "ggml-cuda/common.cuh"
 #include "engine/backends/cuda/kernels/projection/gguf/decode.cuh"
 #include "engine/backends/cuda/kernels/projection/gguf/dot/dot.cuh"
+#include "engine/backends/cuda/kernels/projection/gguf/dot/whole_affine_k.cuh"
 #include "engine/backends/cuda/kernels/projection/gguf/routes/rows.cuh"
 #include "engine/backends/cuda/kernels/warp_sums.cuh"
 #include "engine/backends/cuda/kernels/kernel_dispatch_trace.h"
 #include <climits>
 #include <stdexcept>
+#include <type_traits>
 
 namespace tyloi::optimizations::qwen4 {
 namespace {
@@ -19,9 +21,12 @@ __global__ void project_down(const std::uint64_t* addresses, std::uint64_t strid
         const block_q8_1* input, float* output, bool preserve_missing) {
     cuda::dependent_wait();
     cuda::dependent_release();
-    using F = cuda::gguf::PreparedDot<Format>;
-    constexpr int Lanes = Format == GGML_TYPE_Q6_K && Capacity == 1 ? 32 :
-        Format == GGML_TYPE_Q6_K || Format == GGML_TYPE_Q8_0 ? 16 : 8;
+    constexpr bool WholeAffine = Format == GGML_TYPE_Q4_K || Format == GGML_TYPE_Q5_K;
+    constexpr bool WholeQ8 = WholeAffine || Format == GGML_TYPE_Q6_K;
+    using F = std::conditional_t<WholeAffine, cuda::gguf::WholeAffineK<Format>,
+        std::conditional_t<Format == GGML_TYPE_Q6_K, cuda::gguf::M1PreparedDot<Format>,
+            cuda::gguf::PreparedDot<Format>>>;
+    constexpr int Lanes = Format == GGML_TYPE_Q8_0 ? 16 : 8;
     constexpr int Tile = 256 / Lanes, Parts = 32 / Lanes;
     const int tid = int(threadIdx.x), lane = tid % Lanes;
     const int row = int(blockIdx.x) * Tile + tid / Lanes;
@@ -35,18 +40,6 @@ __global__ void project_down(const std::uint64_t* addresses, std::uint64_t strid
         if (!preserve_missing && !lane && row < rows)
             for (int t = 0; t < count; ++t)
                 output[std::int64_t(group ? group->slots[t] : index) * rows + row] = 0.f;
-        return;
-    }
-    if constexpr (Format == GGML_TYPE_Q6_K && Capacity == 1) {
-        if (row >= rows) return;
-        const auto* weight = reinterpret_cast<const std::uint8_t*>(address) + std::uint64_t(row) * stride;
-        const auto* activation = input + std::int64_t(group ? group->slots[0] : index) * (columns / 32);
-        // Match the shared operator's fragment partition on both short and wide K.
-        const int fragments = columns / cuda::gguf::Dot<Format>::qk * cuda::gguf::Dot<Format>::parts;
-        const float value = fragments < 128
-            ? cuda::gguf::q8_dot_subrow<Format,32>(weight, activation, columns, lane)
-            : cuda::gguf::q8_dot<Format>(weight, activation, columns, lane);
-        if (!lane) output[std::int64_t(group ? group->slots[0] : index) * rows + row] = value;
         return;
     }
     extern __shared__ unsigned words[];
@@ -71,8 +64,11 @@ __global__ void project_down(const std::uint64_t* addresses, std::uint64_t strid
                 const int block = i / F::parts, part = F::step * (i % F::parts);
                 const auto w = F::load(weight, block, part);
                 #pragma unroll
-                for (int t = 0; t < Count; ++t)
-                    sums[t][p] += F::apply(w, activation + t * (columns / 32) + block * (F::qk / 32));
+                for (int t = 0; t < Count; ++t) {
+                    const auto* x = activation + t * (columns / 32) + block * (F::qk / 32);
+                    if constexpr (WholeQ8) sums[t][p] += F::apply_activation(w, F::load_activation(x, part));
+                    else sums[t][p] += F::apply(w, x);
+                }
             }
         constexpr int Reduction = cuda::warp_sums::capacity(Count);
         float values[Reduction]{};
@@ -117,8 +113,7 @@ bool down_cuda(ggml_type type, const std::uint64_t* addresses, std::uint64_t str
         const auto status = cudaFuncGetAttributes(&attributes, kernel);
         if (status != cudaSuccess) throw std::runtime_error(cudaGetErrorString(status));
         if (shared > std::size_t(attributes.maxDynamicSharedSizeBytes) || attributes.maxThreadsPerBlock < 256) return false;
-        constexpr int Tile = Format == GGML_TYPE_Q6_K && Capacity == 1 ? 8 :
-            Format == GGML_TYPE_Q6_K || Format == GGML_TYPE_Q8_0 ? 16 : 32;
+        constexpr int Tile = Format == GGML_TYPE_Q8_0 ? 16 : 32;
         launch_dependent(kernel,dim3(unsigned((rows - 1) / Tile + 1), unsigned(tokens * routes)), 256, shared, stream,
             addresses, stride, experts, rows, columns, ids, groups,
             static_cast<const block_q8_1*>(input), output, preserve_missing);

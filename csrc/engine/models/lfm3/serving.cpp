@@ -2,6 +2,7 @@
 #include "engine.h"
 
 #include "engine/backends/cuda/native/device.h"
+#include "engine/backends/cuda/executor/executor.h"
 #include "components/ggml/include/gguf.h"
 #include "engine/engine.h"
 #include "engine/requests/tokenizer.h"
@@ -302,7 +303,9 @@ public:
         if (!cal_.at("temperatures").is_object()) throw std::invalid_argument("invalid d1 temperatures");
         for (const auto& value : cal_["temperatures"]) check_temperature(value.get<double>());
         check_temperature(cal_.value("default", 1.0));
-        cuda::DeviceGuard guard(device_);
+        auto backend = std::make_unique<cuda::Executor>(cuda::Executor::Options{}, device_);
+        executor_ = std::move(backend);
+        auto scope = executor_->enter();
         runtime_ = std::make_unique<d1::Engine>(input, true, streamed);
         const auto weights = runtime_->ready();
         metrics_ = {{"ram_weight_bytes", weights.at("streamed_weight_bytes").get<double>()},
@@ -326,12 +329,16 @@ protected:
         return info;
     }
     bool ready() const override { return static_cast<bool>(runtime_); }
-    std::unique_ptr<Executor::Scope> enter() override {
-        struct Scope final : Executor::Scope {
-            explicit Scope(int device) : device(device) {}
-            cuda::DeviceGuard device;
-        };
-        return std::make_unique<Scope>(device_);
+    std::unique_ptr<Executor::Scope> enter() override { return executor_->enter(); }
+    void retire_request(engine::Request& request) noexcept override {
+        request.generation = {};
+        try {
+            auto scope = enter();
+            if (runtime_) runtime_->release();
+            return_execution_storage();
+        } catch (...) {
+            if (request.output) request.output->cleanup_failure = std::current_exception();
+        }
     }
     void prepare_request(engine::Request& request, bool) override {
         if (!request.submitted.decision)
@@ -363,6 +370,10 @@ protected:
         }
         if (!choices.empty()) finish_pack();
         auto& output = *request.output;
+        const auto longest = std::max_element(packs.begin(), packs.end(),
+            [](const auto& a, const auto& b) { return a.tokens.size() < b.tokens.size(); });
+        if (longest != packs.end() && executor_->transient_storage_bytes())
+            borrow_execution_storage(Device(kCUDA, device_), runtime_->workspace_bytes(longest->tokens.size()));
         for (const auto& group : packs) {
             if (output.stopped()) co_return;
             const auto result = runtime_->evaluate({{"tokens", group.tokens}, {"question_ids", group.groups},
@@ -385,11 +396,20 @@ protected:
         output.result.finish_reason = "stop";
     }
     void unload_model() override {
-        cuda::DeviceGuard device(device_);
+        auto scope = enter();
+        if (runtime_) runtime_->release();
+        return_execution_storage();
         runtime_.reset();
     }
     engine::ControlResult control_command(engine::ControlRequest request) override {
-        if (std::holds_alternative<engine::GetMetrics>(request)) return metrics_;
+        if (std::holds_alternative<engine::GetMetrics>(request)) {
+            const auto current = runtime_->ready();
+            return engine::Metrics{{"ram_weight_bytes", current.at("streamed_weight_bytes").get<double>()},
+                {"file_layer_weight_bytes", current.at("file_layer_weight_bytes").get<double>()},
+                {"resident_weight_bytes", current.at("resident_packed_weight_bytes").get<double>() +
+                    current.at("resident_bf16_weight_bytes").get<double>()},
+                {"resident_buffer_bytes", current.at("layer_buffer_bytes").get<double>()}};
+        }
         return engine::Engine::control_command(std::move(request));
     }
     engine::SessionResult session_command(const engine::SessionCommand& command) override {

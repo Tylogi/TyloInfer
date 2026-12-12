@@ -26,6 +26,8 @@ void k256_rows(int type, const std::uint8_t* data, std::size_t row_bytes, int co
 // Caller verifies AVX2/F16C; exp remains the scalar library operation so the
 // vector half conversions and arithmetic preserve the original result bits.
 void swiglu_fp16_avx2(const float*,const float*,float*,std::size_t,float);
+void swiglu_fused_fp16_avx2(const float*,const float*,float*,std::size_t,float);
+void copy_f16_rounded_avx2(const float*,float*,std::size_t);
 // Original Q8_0 rounding (away from zero), plus the temporary Q2 bit-plane
 // layout when requested. The serialized expert weights are unchanged.
 void hidden_quant_avx2(const float*,void*,int,int);

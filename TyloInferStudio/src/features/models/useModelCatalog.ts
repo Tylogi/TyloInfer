@@ -211,7 +211,7 @@ export function useModelCatalog() {
   function requestLoad(artifact: ModelArtifact, options: LoadPreferences, companions?: string[], draftId?: string) {
     const { context } = options;
     return modelsApi.loadModel(artifact.id, context.context_size, 'auto', {
-      ...(artifact.structured_decisions ? { jev_weights: context.jev_weights } : {}),
+      ...(artifact.structured_decisions ? { jev_weights: context.jev_weights, jev_priority: context.jev_priority } : {}),
       pin: options.pinned, device_ids: options.deviceIds, idle_ttl_seconds: options.idleTtl,
       ...(!context.automatic ? { context_management: context } : {}),
       ...(context.continuous_batching !== undefined ? { continuous_batching: context.continuous_batching } : {}),

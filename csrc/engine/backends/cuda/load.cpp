@@ -161,8 +161,6 @@ std::unique_ptr<engine::Engine> load_native_engine(tyloi::engine::EngineOptions 
                 const bool qsa = (backbone=="qwen4_exp" || backbone=="qwen4" || backbone=="qwen4_moe") &&
                     text_config.value("indexer_compress_ratio",0)==4 && width>0 && width<=1024;
                 configure_qsa_kv_memory(kv_policy, kv, qsa, quantization.enabled());
-                root->init_kv(kv_policy, kv.allocation || kv.placement || kv.dynamic || kv.qsa_mode ||
-                    kv.ram_preallocated || kv.gpu_budget_bytes || kv.ram_budget_bytes || !kv.ssd_directory.empty());
                 auto loader = weights->loader(*source, load.weights,
                     {Device(kCUDA, load.layer_placement.primary_device()), load.drop_file_cache,
                         load.tensor_parallel, moe_parallel_config(load)});
@@ -179,6 +177,15 @@ std::unique_ptr<engine::Engine> load_native_engine(tyloi::engine::EngineOptions 
                     policy.stream_layer_weights = env_int("TYLOINFER_LAYER_WEIGHT_STREAMING", 0, 0, 1) != 0;
                 }
                 policy.prefetch_layer_weights = env_int("TYLOINFER_LAYER_WEIGHT_PREFETCH", 1, 0, 1) != 0;
+                policy.transient_layer_weights = bool(models::decision_spec(*source)) &&
+                    policy.stream_layer_weights.value_or(true);
+                if (policy.transient_layer_weights) {
+                    policy.preallocate = false;
+                    config.preallocate_kv = false;
+                    kv_policy.dynamic = true;
+                }
+                root->init_kv(kv_policy, kv.allocation || kv.placement || kv.dynamic || kv.qsa_mode ||
+                    kv.ram_preallocated || kv.gpu_budget_bytes || kv.ram_budget_bytes || !kv.ssd_directory.empty());
                 policy.dflash2_draft_path = block_draft;
                 policy.native_predictor = native_predictor;
                 policy.defer_predictor_weights = true;

@@ -1,4 +1,5 @@
 #pragma once
+#include "engine/backends/cuda/executor/recurrent_copy_batch.h"
 #include "attention_runtime_fixture.h"
 #include "attention_window_fixture.h"
 #include "qsa_placement_fixture.h"
@@ -264,6 +265,99 @@ inline void qsa_streamed_graph_case() {
         if(!disk_read)throw std::runtime_error("streamed QSA graph oracle did not read SSD");
     }
     std::cout<<"Streamed QSA M=1..8, shared staging across layers, changing positions and rollback oracle PASS\n";
+}
+
+inline void qsa_tail_graph_case() {
+    for (const std::string placement : {"vram", "ram", "auto_ssd"}) {
+        tyloi::cuda::test::qsa_placement::Directory directory("qsa-tail-graph-test");
+        TestExecution execution, reference_execution;
+        constexpr int hidden=32,heads=4,kv=2,width=256,iw=8,ih=2,pool=4,maximum=128,budget=16;
+        const auto norm=data({width},1,0), inorm=data({iw},1,0);
+        auto weights=qsa_weights(linear(hidden,heads*2*width,1),linear(hidden,kv*width,2),linear(hidden,kv*width,3),
+            linear(heads*width,hidden,4),linear(hidden,(ih+1)*iw,5),norm,norm,inorm,inorm);
+        const tyloi::ops::QsaConfig cfg{heads,kv,width,ih,iw,pool,budget,maximum,1e-6,
+            8,10000.,{},false,{},execution.device,cuda_kv_quantization()};
+        tyloi::engine::KvOptions policy;
+        policy.placement=placement;
+        policy.qsa_ram_bits=8;
+        policy.qsa_fixed_precision=true;
+        if (placement=="auto_ssd") {
+            const auto layout=tyloi::cuda::test::qsa_placement::layout(cfg);
+            policy.budget_policy=true;
+            policy.gpu_budget=layout.index_bytes()+4*layout.row_bytes();
+            policy.ram_limit_set=true;
+            policy.ram_limit=256;
+            policy.directory=directory.path.string();
+            policy.qsa_directory=directory.path.string();
+        }
+        execution.executor.init_kv(policy,true);
+        reference_execution.executor.init_kv(policy,true);
+        auto owner_scope=execution.executor.enter();
+        QsaFixture actual(execution.executor,weights,cfg), oracle(reference_execution.executor,weights,cfg);
+        QsaFixture second(execution.executor,weights,cfg), second_oracle(reference_execution.executor,weights,cfg);
+        execution.executor.finalize_kv(execution.weights);
+        reference_execution.executor.finalize_kv(reference_execution.weights);
+        const auto inputs=data({1,maximum,hidden},17,.4f);
+        const auto second_inputs=data({1,maximum,hidden},29,.3f);
+        auto history=tb::arange(6,inputs.options().dtype(tyloi::kInt64));
+        for (auto* fixture : {&actual,&oracle})
+            fixture->forward(inputs.narrow(1,0,6),history,history,true,nullptr,{},false,true);
+        for (auto* fixture : {&second,&second_oracle})
+            fixture->forward(second_inputs.narrow(1,0,6),history,history,true,nullptr,{},false,true);
+        const auto run=[&](int tokens) {
+            using Graph=tyloi::ops::Qsa::Graph;
+            Graph plan({{{{actual.operation.get(),actual.state.get()}, {second.operation.get(),second.state.get()}},actual.position(),maximum,0,1,tokens,1}},false);
+            if (!plan.eligible(true)) throw std::runtime_error("QSA tail graph is ineligible");
+            plan.admit(tokens,0,true);
+            std::vector<std::pair<tyloi::Device,std::size_t>> pinned;
+            const auto growth=plan.growth(&pinned);
+            execution.budget.reserve_graph(growth,false,pinned);
+            plan.materialize();
+            plan.prepare(0,history);
+            Cell cell(tokens,hidden);
+            auto second_input=tb::empty_like(cell.x);
+            DenseTensor second_output;
+            const auto evaluate=[&] {
+                const auto start=actual.position();
+                auto positions=tb::arange(start,start+tokens,history.options());
+                cell.x.copy_(inputs.narrow(1,start,tokens));cell.pos.copy_(positions);
+                second_input.copy_(second_inputs.narrow(1,start,tokens));
+                if (!cell.window.valid()) tyloi::cuda::test::capture_test_window(cell.window,[&] {
+                    cell.output=actual.forward_graph(cell.x,cell.pos,cell.pos,{},true,false,true);
+                    second_output=second.forward_graph(second_input,cell.pos,cell.pos,{},true,false,true);
+                },[]{},[&]{cell.output={};second_output={};});
+                cell.window.run();actual.advance_graph(tokens,1);second.advance_graph(tokens,1);
+                history=tb::arange(start+tokens,history.options());
+                const auto expected=oracle.forward(cell.x,positions,history,true).narrow(1,tokens-1,1);
+                const auto label="QSA history/tail projection reuse "+placement+" tokens="+std::to_string(tokens);
+                equal(cell.output,expected,label.c_str());
+                equal(second_output,second_oracle.forward(second_input,positions,history,true).narrow(1,tokens-1,1),
+                    (label+" second layer").c_str());
+                if (actual.position()!=oracle.position()) throw std::runtime_error("QSA tail cache position mismatch");
+            };
+            evaluate();
+            const std::array<std::int64_t,1> positions{actual.position()};
+            if (!plan.refresh(positions)) throw std::runtime_error("QSA tail replay plan could not be refreshed");
+            plan.materialize();plan.prepare(0,history);evaluate();
+        };
+        for (int tokens : {1,2,3,4,2,7,8}) {
+            run(tokens);
+            if(actual.position()%4) {
+                const auto keep=actual.position()-1;
+                {
+                    tyloi::cuda::RecurrentCopyBatch copies;
+                    actual.truncate(keep);second.truncate(keep);
+                    copies.flush();
+                }
+                oracle.truncate(keep);second_oracle.truncate(keep);
+                history=history.narrow(0,0,keep);
+                run(1);
+            }
+        }
+        for (auto* fixture : {&actual,&oracle,&second,&second_oracle}) fixture->truncate(11);history=history.narrow(0,0,11);
+        run(3);run(1);
+        std::cout<<"QSA history/tail projection reuse, replay and rollback "<<placement<<" PASS\n";
+    }
 }
 
 inline void qsa_kv_offload_case() {

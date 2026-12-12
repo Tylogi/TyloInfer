@@ -10,6 +10,8 @@ public:
     ~Engine();
     nlohmann::json ready() const;
     nlohmann::json evaluate(const nlohmann::json& request);
+    std::size_t workspace_bytes(std::size_t tokens) const;
+    void release();
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

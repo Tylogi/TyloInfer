@@ -17,6 +17,8 @@ std::vector<Tensor> run_block_draft_batch(const models::Mtp&, std::span<const mo
 struct State;
 struct DepthCost;
 DepthCost depth_cost(const models::Info&, const weights::Cache&, bool graph_enabled);
+bool rollback_target(models::State&, std::int64_t accepted, bool graph_enabled,
+    Executor&, weights::Cache&, Budget&, Device);
 struct PrimedHistory {
     std::int64_t rows;
     double elapsed_ms;

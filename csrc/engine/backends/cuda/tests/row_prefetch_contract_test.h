@@ -2,6 +2,7 @@
 
 #include "components/ggml/src/ggml-quants.h"
 #include "engine/backends/cuda/executor/graph/window.h"
+#include "engine/backends/cuda/executor/graph/row_stage.h"
 #include "engine/backends/cuda/native/stream.h"
 #include "engine/backends/cuda/native/tensor/tensor.h"
 #include "engine/weights/encoding/rows.h"
@@ -519,6 +520,47 @@ inline void dense_packets(Device device) {
     source.image->expect({0, 1, 2, 3, 7, 9, 10});
 }
 
+template<class Source, class Check>
+void deferred_stage(Device device, Source& source, Check check) {
+    weights::RowReader reader(source.reader_source());
+    DecodeWindow window(current_stream(device.index).stream());
+    window.prepare_pool();
+    auto stage = graph_row_stage(window, reader.stage({3}, device));
+    const auto address = stage->output().dense().data_ptr();
+    std::vector<std::int64_t> previous{7, 1, 7};
+    reader.prefetch(previous, {3}, false);
+    stage->upload_graph(previous, {3});
+    auto recording = window.begin_capture();
+    while (recording->next()) {
+        stage->decode();
+        if (recording->finish()) { recording->pause(); recording->resume(); }
+    }
+    recording->complete();
+    window.run();
+    check(stage->output(), previous);
+    for (const std::vector<std::int64_t> ids : {
+            std::vector<std::int64_t>{3, 10, 0}, {7, 1, 7}, {2, 9, 2}}) {
+        reader.prefetch(ids, {3}, false);
+        stage->upload_graph(ids, {3});
+        check(stage->output(), previous);
+        window.run();
+        check(stage->output(), ids);
+        require(stage->output().dense().data_ptr() == address, "deferred row stage replaced Graph storage");
+        previous = ids;
+    }
+}
+
+inline void deferred_stages(Device device) {
+    Source quantized({11}, true);
+    deferred_stage(device, quantized, [&](const Tensor& value, const auto& ids) {
+        same_rows(value, quantized, ids, {3});
+    });
+    DenseSource dense(true);
+    deferred_stage(device, dense, [&](const Tensor& value, const auto& ids) {
+        same_dense_rows(value, dense, ids, "deferred dense row replay");
+    });
+}
+
 inline void failed_stage_retirement(Device device) {
     ContextSet contexts;
     const ContextGuard context_scope(contexts);
@@ -568,6 +610,7 @@ inline void failed_stage_retirement(Device device) {
 inline void verify_row_prefetch_contract() {
     const Device device(kCUDA, current_stream().device_index());
     row_prefetch_detail::dense_packets(device);
+    row_prefetch_detail::deferred_stages(device);
     for (const bool batched : {false, true}) {
         row_prefetch_detail::shards(device, batched, false);
         row_prefetch_detail::shards(device, batched, true);

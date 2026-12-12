@@ -123,8 +123,8 @@ void copy_into(tyloi::DenseTensor destination, tyloi::DenseTensor source, bool n
     std::optional<MfqCudaGuard> guard;
     if (destination.device().is_cuda()) guard.emplace(destination.device().index);
     else if (source.device().is_cuda()) guard.emplace(source.device().index);
-    if (!RecurrentCopyBatch::try_copy(destination, source))
-        ::tyloi::cuda::copy_into(destination, source, non_blocking);
+    RecurrentCopyBatch::flush_current();
+    ::tyloi::cuda::copy_into(destination, source, non_blocking);
 }
 tyloi::DenseTensor cast(tyloi::DenseTensor input, ScalarType type) { return ::tyloi::cuda::cast(input, type); }
 tyloi::DenseTensor cast(tyloi::DenseTensor input, ScalarType type, Device target) { return ::tyloi::cuda::cast(input, type, target); }

@@ -30,6 +30,8 @@ public:
     // Record in a pool already owned by a decoder or expert-cache lifetime.
     void capture_begin_shared(const std::vector<StreamHandle>& participants = {});
     void capture_end();
+    // Owned through normal destruction and deferred failed-graph retirement.
+    cudaEvent_t record_completion_event();
     void replay();
     void abort_capture();
     void reset();

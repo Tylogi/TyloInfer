@@ -75,6 +75,8 @@ public:
         copies_.clear();owners_.clear();
     }
     std::size_t batched_copies()const{return batched_;}
+    static void flush_current() { if (current_) current_->flush(); }
+    static bool active() { return current_ && current_->enabled_; }
     static bool try_copy(DenseTensor& destination,const DenseTensor& source) {
         return current_ && current_->append(destination,source);
     }

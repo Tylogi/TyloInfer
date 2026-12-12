@@ -328,43 +328,111 @@ __global__ void __launch_bounds__(128) moe_topk_softmax_register_kernel(
         for (int slot = 0; slot < Slots; ++slot) values[slot] /= sum;
     }
     float selected = 0.f;
-    for (int rank = 0; rank < top_k; ++rank) {
-        float best = -CUDART_INF_F;
-        int best_id = INT_MAX;
+    if constexpr (!Delayed && Slots > 1) {
+        // Positive probability bits and inverse expert IDs form an exact
+        // ordering key, including equal scores and underflowed zeros.
+        unsigned long long keys[Slots];
 #pragma unroll
-        for (int slot = 0; slot < Slots; ++slot) {
-            const int expert = lane + slot * kWarpSize;
-            if ((active & (1u << slot)) &&
-                    (values[slot] > best || (values[slot] == best && expert < best_id))) {
-                best = values[slot];
-                best_id = expert;
-            }
-        }
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
-        if constexpr (!Delayed) {
-            // Softmax weights are nonnegative, so their bits preserve ordering.
-            // Native warp reductions require SM80; older targets retain shuffles.
-            const unsigned local_bits = best >= 0.f ? __float_as_uint(best) : 0u;
-            const unsigned best_bits = __reduce_max_sync(0xffffffffu, local_bits);
-            best_id = __reduce_min_sync(0xffffffffu, local_bits == best_bits ? best_id : INT_MAX);
-            best = best_id == INT_MAX ? -CUDART_INF_F : __uint_as_float(best_bits);
-        } else
-#endif
-        {
+        for (int slot = 0; slot < Slots; ++slot)
+            keys[slot] = (active & (1u << slot)) ?
+                (static_cast<unsigned long long>(__float_as_uint(values[slot]) + 1u) << 32) |
+                    (0xffffffffu - static_cast<unsigned>(lane + kWarpSize * slot)) : 0;
+        // Amortize the register sort across repeated selections. Small top-k
+        // requests retain the cheaper unsorted scan.
+        const bool sorted = top_k >= 8;
+        if (sorted) {
 #pragma unroll
-            for (int offset = 16; offset; offset >>= 1) {
-                const float other = __shfl_xor_sync(0xffffffffu, best, offset);
-                const int other_id = __shfl_xor_sync(0xffffffffu, best_id, offset);
-                if (other > best || (other == best && other_id < best_id)) {
-                    best = other;
-                    best_id = other_id;
+            for (int width = 2; width <= Slots; width <<= 1) {
+#pragma unroll
+                for (int stride = width / 2; stride; stride >>= 1) {
+#pragma unroll
+                    for (int slot = 0; slot < Slots; ++slot) {
+                        const int peer = slot ^ stride;
+                        if (peer > slot) {
+                            const auto a = keys[slot], b = keys[peer];
+                            const auto high = a > b ? a : b, low = a > b ? b : a;
+                            keys[slot] = (slot & width) ? low : high;
+                            keys[peer] = (slot & width) ? high : low;
+                        }
+                    }
                 }
             }
         }
-        if (best_id < experts && (best_id & 31) == lane) active &= ~(1u << (best_id >> 5));
-        if (lane == rank) {
-            ids[size_t(row) * top_k + rank] = best_id;
-            selected = best;
+        for (int rank = 0; rank < top_k; ++rank) {
+            auto best = keys[0];
+            if (!sorted) {
+#pragma unroll
+                for (int slot = 1; slot < Slots; ++slot)
+                    best = keys[slot] > best ? keys[slot] : best;
+            }
+            const auto hi = static_cast<unsigned>(best >> 32), lo = static_cast<unsigned>(best);
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+            const auto max_hi = __reduce_max_sync(0xffffffffu, hi);
+            const auto max_lo = __reduce_max_sync(0xffffffffu, hi == max_hi ? lo : 0u);
+#else
+            unsigned max_hi = hi, max_lo = lo;
+#pragma unroll
+            for (int offset = 16; offset; offset >>= 1) {
+                const auto h = __shfl_xor_sync(0xffffffffu, max_hi, offset);
+                const auto l = __shfl_xor_sync(0xffffffffu, max_lo, offset);
+                if (h > max_hi || (h == max_hi && l > max_lo)) { max_hi = h; max_lo = l; }
+            }
+#endif
+            const auto winner = (static_cast<unsigned long long>(max_hi) << 32) | max_lo;
+            if (sorted) {
+                if (keys[0] == winner) {
+#pragma unroll
+                    for (int slot = 0; slot < Slots - 1; ++slot) keys[slot] = keys[slot + 1];
+                    keys[Slots - 1] = 0;
+                }
+            } else {
+#pragma unroll
+                for (int slot = 0; slot < Slots; ++slot) if (keys[slot] == winner) keys[slot] = 0;
+            }
+            if (lane == rank) {
+                ids[size_t(row) * top_k + rank] = int(0xffffffffu - max_lo);
+                selected = __uint_as_float(max_hi - 1u);
+            }
+        }
+    } else {
+        for (int rank = 0; rank < top_k; ++rank) {
+            float best = -CUDART_INF_F;
+            int best_id = INT_MAX;
+#pragma unroll
+            for (int slot = 0; slot < Slots; ++slot) {
+                const int expert = lane + slot * kWarpSize;
+                if ((active & (1u << slot)) &&
+                        (values[slot] > best || (values[slot] == best && expert < best_id))) {
+                    best = values[slot];
+                    best_id = expert;
+                }
+            }
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+            if constexpr (!Delayed) {
+                // Softmax weights are nonnegative, so their bits preserve ordering.
+                // Native warp reductions require SM80; older targets retain shuffles.
+                const unsigned local_bits = best >= 0.f ? __float_as_uint(best) : 0u;
+                const unsigned best_bits = __reduce_max_sync(0xffffffffu, local_bits);
+                best_id = __reduce_min_sync(0xffffffffu, local_bits == best_bits ? best_id : INT_MAX);
+                best = best_id == INT_MAX ? -CUDART_INF_F : __uint_as_float(best_bits);
+            } else
+#endif
+            {
+#pragma unroll
+                for (int offset = 16; offset; offset >>= 1) {
+                    const float other = __shfl_xor_sync(0xffffffffu, best, offset);
+                    const int other_id = __shfl_xor_sync(0xffffffffu, best_id, offset);
+                    if (other > best || (other == best && other_id < best_id)) {
+                        best = other;
+                        best_id = other_id;
+                    }
+                }
+            }
+            if (best_id < experts && (best_id & 31) == lane) active &= ~(1u << (best_id >> 5));
+            if (lane == rank) {
+                ids[size_t(row) * top_k + rank] = best_id;
+                selected = best;
+            }
         }
     }
     if constexpr (Delayed) {

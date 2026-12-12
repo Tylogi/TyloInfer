@@ -45,6 +45,26 @@ inline void check_recurrent_copy_batch() {
         }
         check(c,a);
         auto destination=::tyloi::cuda::zeros({24},options),ones=::tyloi::cuda::ones({16},options),twos=::tyloi::cuda::full({16},2.f,options);
+        // Ordinary tensor copies can feed a kernel before state restoration
+        // finishes. They must also submit preceding deferred producers.
+        auto immediate=::tyloi::cuda::zeros_like(a);
+        ::tyloi::DenseTensor consumed;
+        {
+            RecurrentCopyBatch copies(enabled);
+            copy_recurrent_state(b,a);
+            immediate.copy_(b);
+            consumed=immediate*2.0;
+            copies.flush();
+        }
+        check(consumed,a*2.0);
+        immediate.zero_();
+        {
+            RecurrentCopyBatch copies(enabled);
+            immediate.copy_(a);
+            consumed=immediate*3.0;
+            copies.flush();
+        }
+        check(consumed,a*3.0);
         auto first=destination.narrow(0,0,16),last=destination.narrow(0,8,16);
         {
             RecurrentCopyBatch copies(enabled);

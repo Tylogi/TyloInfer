@@ -28,6 +28,7 @@ struct LoadOptions {
     tyloi::state::KvQuantization kv_quantization;
     std::optional<bool> stream_layer_weights;
     bool prefetch_layer_weights = true;
+    bool transient_layer_weights = false;
 };
 
 Model read(std::shared_ptr<const tyloi::ModelSource> source,

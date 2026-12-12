@@ -27,6 +27,11 @@ struct GdnWeights {
 /** Own gated delta network numerical policy and execute against request state. */
 class Gdn {
 public:
+    /** Commit one accepted prefix shared by several recurrent layers. */
+    struct VerificationCommit {
+        virtual ~VerificationCommit() = default;
+        virtual void resolve(std::int64_t tokens) = 0;
+    };
     /** Own recurrent values and rollback checkpoints for one request. */
     struct State {
         State();
@@ -123,6 +128,12 @@ public:
         const std::vector<Tensor>& projections = {}, bool project_output = true) const;
     bool records_verification(const State&, std::int64_t width) const;
     Tensor verify_readonly(const State&, const Tensor&, VerificationRecord&) const;
+    Tensor verify_readonly(const State&, const Tensor&, VerificationRecord&,
+        const std::vector<Tensor>& projections, bool project_output) const;
+    Tensor verify_readonly_batch(std::span<State* const>, const Tensor&, std::span<VerificationRecord>,
+        const std::vector<Tensor>& projections, const Tensor& addresses, bool project_output = true) const;
+    void bind_verification_commit(State&, std::shared_ptr<VerificationCommit>,
+        std::int64_t position, std::int64_t tokens) const;
     /** Bind graph checkpoints for speculative rollback. */
     void bind_graph_checkpoint(State&, const std::vector<Tensor>& conv,
         const std::vector<Tensor>& recurrent, std::int64_t position) const;
