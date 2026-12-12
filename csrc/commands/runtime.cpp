@@ -316,7 +316,8 @@ int execute_runtime(RuntimeOptions options) {
             const auto& config = result.at("config");
             const auto& text = config.contains("text_config") ? config.at("text_config") : config;
             const auto kind = text.value("model_type", std::string{});
-            if (kind == "qwen4" || kind == "qwen4_text" || kind.starts_with("qwen4_exp")) {
+            if (kind == "qwen4" || kind == "qwen4_text" || kind == "qwen4_moe" ||
+                kind == "qwen4_moe_text" || kind.starts_with("qwen4_exp")) {
                 result["qsa_cache_layout"] = cuda::qsa_cache_layout();
             }
 #endif

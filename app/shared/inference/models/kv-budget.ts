@@ -22,19 +22,22 @@ export class KvBudget {
     this.profile = profile;
   }
 
-  mode(settings: LoadOptions): KvTierBudget['cacheMode'] {
+  mode(settings: LoadOptions, cuda = true): KvTierBudget['cacheMode'] {
     const config = this.object(this.inspection.config);
     const text = this.object(config.text_config ?? config);
     const kind = String(text.model_type ?? config.model_type ?? '');
-    const requested = settings.qsaMode ?? 'legacy';
+    const requested = settings.qsaMode;
     if (requested === 'legacy') return requested;
-    if (!['qwen4', 'qwen4_text'].includes(kind) && !kind.startsWith('qwen4_exp')) {
-      if (settings.qsaMode !== undefined && requested !== 'auto')
+    // CUDA defaults to fixed Affine8. The explicit "auto" setting is adaptive.
+    if (!requested && (!cuda || this.object(this.inspection.qsa_cache_layout).version !== 1))
+      return 'legacy';
+    if (!['qwen4', 'qwen4_text', 'qwen4_moe', 'qwen4_moe_text'].includes(kind) && !kind.startsWith('qwen4_exp')) {
+      if (requested && requested !== 'auto')
         this.invalid('qsa_cache_unsupported', 'This model does not use the encoded QSA cache');
       return 'legacy';
     }
     const compatible =
-      (settings.kvAllocation === 'safe' || ['auto', 'auto_ssd'].includes(settings.kvPlacement ?? 'auto')) &&
+      ['ram', 'auto', 'auto_ssd'].includes(settings.kvPlacement ?? 'auto') &&
       settings.kvAllocation !== 'dynamic' &&
       !settings.kvQuantizationBits &&
       text.indexer_compress_ratio === 4 &&
@@ -42,14 +45,14 @@ export class KvBudget {
       text.head_dim > 0 &&
       text.head_dim <= 1024;
     if (!compatible) {
-      if (requested !== 'auto')
+      if (requested && requested !== 'auto')
         this.invalid(
           'qsa_cache_unsupported',
-          'Explicit QSA precision requires four-token blocks and automatic RAM placement',
+          'Explicit QSA precision requires four-token blocks and RAM or automatic placement',
         );
       return 'legacy';
     }
-    return requested;
+    return requested ?? 'affine8';
   }
 
   residentFraction(context: number): number {

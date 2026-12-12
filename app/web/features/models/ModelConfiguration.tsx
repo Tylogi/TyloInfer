@@ -350,6 +350,7 @@ export function ModelConfiguration({
             {[
               [tr('KV 显存预算', 'KV GPU budget'), plan.gpuBudgetBytes],
               [tr('专家权重内存需求', 'Expert weights in RAM'), plan.expertRamBytes],
+              [tr('按需读取的专家权重', 'Streamed expert weights'), plan.expertSsdBytes],
               [tr('KV 内存需求', 'KV RAM requirement'), plan.ramRequiredBytes],
               [tr('KV 内存工作集', 'KV RAM working set'), plan.ramWorkingSetBytes],
               [

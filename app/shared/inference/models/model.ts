@@ -954,7 +954,8 @@ export class Model {
         }
       }
     }
-    return new LoadPlanner(inspection, profile, hardware, cuda, ssdAvailable).plan(settings);
+    const environment = { ...process.env, ...this.models.options.runtimeEnvironment };
+    return new LoadPlanner(inspection, profile, hardware, cuda, ssdAvailable, environment).plan(settings);
   }
 
   private diskCache(): ModelCache {

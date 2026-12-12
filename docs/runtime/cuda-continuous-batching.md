@@ -31,6 +31,15 @@ Loading fails with a capacity error if that reservation cannot fit. Streaming
 mode admits growth against available memory; SSD KV remains a separate setting.
 Neither mode changes the configured KV precision.
 
+For compatible QSA layouts, automatic context sizing budgets the CUDA default
+of Affine8 (INT8). An explicit `qsaMode` overrides that default.
+
+For MoE models, the planner counts experts in the configured GPU cache once.
+CUDA can read uncached experts from TQ or GGUF files on demand. These reads
+use the original model files and require no extra KV spill space. With
+`TYLOINFER_MOE_SSD_EXPERTS=0`, the remaining experts must fit in RAM alongside KV
+and the prefix cache.
+
 The shared memory manager accounts for request state, KV and computation
 workspaces. CUDA Graph scratch uses asynchronous device pools, and retiring a
 graph releases unused pool pages. The runtime preserves surviving requests when

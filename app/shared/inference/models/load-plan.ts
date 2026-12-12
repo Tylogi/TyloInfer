@@ -10,17 +10,27 @@ export class LoadPlanner {
   private hardware: Hardware;
   private cuda: boolean;
   private ssdAvailable: number | null;
+  private streamExperts: boolean;
+  private expertHostLimit: number;
   constructor(
     inspection: Record<string, unknown>,
     profile: CacheProfile | null,
     hardware: Hardware | undefined,
     cuda: boolean,
     ssdAvailableBytes: number | null = null,
+    environment: NodeJS.ProcessEnv = process.env,
   ) {
     this.inspection = inspection;
     this.profile = profile;
     this.cuda = cuda;
     this.ssdAvailable = ssdAvailableBytes;
+    // Routed CUDA weights can be read from the checkpoint independently of KV spill.
+    this.streamExperts = cuda && Array.isArray(inspection.paths) &&
+      inspection.paths.some(path => typeof path === 'string' && /\.(tq|gguf)$/i.test(path)) &&
+      environment.TYLOINFER_MOE_SSD_EXPERTS !== '0' &&
+      !Number(environment.TYLOINFER_MOE_ASSERT_RESIDENT);
+    const limit = Number(environment.TYLOINFER_MOE_HOST_CACHE_BYTES);
+    this.expertHostLimit = limit > 0 ? limit : Infinity;
     this.hardware = hardware ?? {
       cpuName: null,
       cpuCores: null,
@@ -43,12 +53,12 @@ export class LoadPlanner {
       settings = { ...settings, kvPlacement: sparse ? 'ram' : 'vram', kvRamPreallocated: true };
     }
     // QSA has its own cache encodings and does not report TurboQuant support.
+    const mode = budget.mode(settings, this.cuda);
     const rawKv = profile?.components.filter(item => item.name === 'raw_kv');
-    if (settings.automaticContext && settings.kvQuantizationBits === undefined &&
+    if (mode === 'legacy' && settings.automaticContext && settings.kvQuantizationBits === undefined &&
         (!settings.qsaMode || settings.qsaMode === 'legacy') && rawKv?.length &&
         rawKv.every(item => item.group === 'GQA' && item.head_dimension && item.kv_heads && item.layers))
       settings = { ...settings, kvQuantizationBits: 8 };
-    const mode = budget.mode(settings);
     if (!this.cuda && mode !== 'legacy')
       throw new ServerError(
         422,
@@ -63,7 +73,7 @@ export class LoadPlanner {
         ? (settings.maxContextSize ?? null)
         : Math.min(nativeMaximum, settings.maxContextSize ?? nativeMaximum);
     const precision =
-      mode === 'affine8' ? 8 : mode === 'tq4' ? 4 : settings.kvQuantizationBits || 16;
+      mode === 'affine8' || mode === 'auto' ? 8 : mode === 'tq4' ? 4 : settings.kvQuantizationBits || 16;
     const storage = this.object(this.inspection.tensors);
     const tensors = Object.entries(storage);
     let weights: number | null = tensors.length ? 0 : null,
@@ -94,16 +104,13 @@ export class LoadPlanner {
       Math.max(0, Math.floor((bytes * (100 - (settings.reservePercent ?? 10))) / 100));
     if (available !== null) available = reserve(available);
     const hostAvailable = reserve(this.hardware.host.availableBytes ?? 0);
-    // Native MoE preload keeps a host copy even for experts mirrored in the GPU cache.
-    const expertRamBytes = this.hardware.memoryArchitecture === 'discrete' ? experts : 0;
-    const gpuExpertCache =
-      settings.moeGpuCacheGb === undefined
-        ? 0
-        : Math.min(expertRamBytes, Math.floor(settings.moeGpuCacheGb * 1024 ** 3));
-    const workingWeights = weights === null ? null : weights - expertRamBytes + gpuExpertCache;
+    const routed = this.hardware.memoryArchitecture === 'discrete' ? experts : 0;
+    const gpuExpertCache = Math.min(routed, Math.floor((settings.moeGpuCacheGb ?? 0) * 1024 ** 3));
+    const coldExperts = routed - gpuExpertCache;
+    const workingWeights = weights === null ? null : weights - coldExperts;
     const workspace = this.cuda ? 1024 ** 3 : 0;
     const fixed = mode === 'legacy' ? 0 : (profile?.fixed_bytes ?? 0) * slots;
-    const reservedRam = expertRamBytes + (settings.prefixCacheRamBytes ?? 0);
+    const reservedRam = (this.streamExperts ? 0 : coldExperts) + (settings.prefixCacheRamBytes ?? 0);
     const ssd = settings.kvPlacement === 'auto_ssd';
     if (settings.kvRamPreallocated === false && !ssd)
       throw new ServerError(422, 'kv_ssd_required', 'Disabling RAM preallocation requires SSD KV');
@@ -156,13 +163,18 @@ export class LoadPlanner {
       let reason: string | undefined;
       if (available === null) reason = 'device_memory_unavailable';
       else if (resident > available) reason = 'memory_limit';
-      else if (!unified && this.hardware.host.availableBytes === null && ramResident + reservedRam > 0)
+      else if (!unified && this.hardware.host.availableBytes === null && (ramResident + reservedRam > 0 || coldExperts > 0))
         reason = 'host_memory_unavailable';
-      else if (expertRamBytes > hostAvailable) reason = 'memory_limit';
+      else if (!this.streamExperts && coldExperts > Math.min(hostAvailable, this.expertHostLimit))
+        reason = 'memory_limit';
       else if (ramResident > ramCap || reservedRam > hostAvailable) reason = 'kv_memory_insufficient';
       else if (ssd && this.ssdAvailable === null) reason = 'kv_ssd_unavailable';
       else if (ssd && ssdRequired > this.ssdAvailable!) reason = 'kv_ssd_insufficient';
-      return { tier, resident, ramResident, ramCap, ssdCapacity, ssdRequired, reason };
+      // KV and prefix allocations take precedence over reclaimable expert images.
+      const expertRamBytes = this.streamExperts
+        ? Math.min(coldExperts, this.expertHostLimit, Math.max(0, hostRoom - ramResident))
+        : coldExperts;
+      return { tier, resident, ramResident, ramCap, ssdCapacity, ssdRequired, expertRamBytes, reason };
     };
     const capacityErrors = new Set([
       'kv_budget_below_indexer',
@@ -254,14 +266,15 @@ export class LoadPlanner {
         settings.kvRamBudgetBytes ?? values!.ramResident,
         values!.ramCap,
       );
-      planned.qsaMode = mode;
+      if (settings.qsaMode !== undefined) planned.qsaMode = mode;
     }
     return {
       contextSize: context,
       maxContext: fitted,
       precision,
       weightsBytes: weights,
-      expertRamBytes: weights === null ? null : expertRamBytes,
+      expertRamBytes: values?.expertRamBytes ?? null,
+      expertSsdBytes: values ? coldExperts - values.expertRamBytes : null,
       kvBytes: tier
         ? mode === 'legacy'
           ? tier.indexerBytes + tier.rawBytes

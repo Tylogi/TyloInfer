@@ -136,6 +136,7 @@ export interface LoadPlan {
   precision: number;
   weightsBytes: number | null;
   expertRamBytes: number | null;
+  expertSsdBytes: number | null;
   kvBytes: number | null;
   gpuBudgetBytes: number | null;
   ramRequiredBytes: number | null;

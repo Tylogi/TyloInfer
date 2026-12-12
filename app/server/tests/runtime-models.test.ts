@@ -640,9 +640,11 @@ test('Model loads QSA with payload RAM minus mandatory working memory without pe
     },
   });
   try {
-    const cudaExecutable = join(f.directory, 'cuda-node');
-    await symlink(process.execPath, cudaExecutable);
-    f.models.options.executable = cudaExecutable;
+    if (process.platform === 'darwin') {
+      const cudaExecutable = join(f.directory, 'cuda-node');
+      await symlink(process.execPath, cudaExecutable);
+      f.models.options.executable = cudaExecutable;
+    }
     f.models.options.cacheDirectory = join(f.directory, 'not-created', 'cache');
     await writeFile(
       f.executable,
@@ -659,6 +661,7 @@ test('Model loads QSA with payload RAM minus mandatory working memory without pe
     const model = await f.models.get('fixture');
     await model.load({ automaticContext: true });
     assert.equal(model.describe().state, 'loaded');
+    assert.equal((await model.status()).runtime?.qsa, undefined);
     await model.unload();
     await assert.rejects(model.load({ automaticContext: false, kvQuantizationBits: 8 }), {
       code: 'kv_quantization_unavailable',

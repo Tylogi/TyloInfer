@@ -240,13 +240,65 @@ test('automatic context only selects TurboQuant for GQA, leaving QSA precision t
   const qsa = new LoadPlanner(qsaInspection, {
     ...profile, components: [{ ...component, group: 'QSA' }],
   }, hardware, true);
-  const raw = qsa.plan({ automaticContext: true });
+  const automatic = qsa.plan({ automaticContext: true });
+  assert.equal(automatic.precision, 8);
+  assert.equal(automatic.cacheMode, 'affine8');
+  assert.equal(automatic.settings.qsaMode, undefined);
+  assert.equal(automatic.settings.kvQuantizationBits, undefined);
+  const raw = qsa.plan({ automaticContext: true, qsaMode: 'legacy' });
+  assert.equal(raw.precision, 16);
+  assert.equal(raw.settings.qsaMode, 'legacy');
   assert.equal(raw.settings.kvQuantizationBits, undefined);
   assert.equal(raw.kvBytes, profile.max_context * component.bytes_per_row);
   const encoded = qsa.plan({ automaticContext: true, qsaMode: 'affine8' });
   assert.equal(encoded.cacheMode, 'affine8');
   assert.equal(encoded.precision, 8);
   assert.equal(encoded.settings.kvQuantizationBits, undefined);
+  assert.equal(automatic.kvBytes, encoded.kvBytes);
+  assert.equal(qsa.plan({ kvPlacement: 'ram' }).cacheMode, 'affine8');
+  assert.equal(qsa.plan({ qsaMode: 'fp16' }).precision, 16);
+  assert.equal(qsa.plan({ qsaMode: 'auto' }).cacheMode, 'auto');
+  const moe = new LoadPlanner({
+    ...qsaInspection, config: { ...qsaInspection.config, model_type: 'qwen4_moe_text' },
+  }, profile, hardware, true);
+  assert.equal(moe.plan({ automaticContext: true, kvAllocation: 'safe' }).precision, 8);
+  const noLayout = new LoadPlanner({ ...qsaInspection, qsa_cache_layout: undefined }, profile, hardware, true);
+  assert.equal(noLayout.plan({ automaticContext: true }).settings.qsaMode, undefined);
+});
+
+test('MoE counts GPU experts once and streams only checkpoint-backed overflow', () => {
+  const GiB = 2 ** 30;
+  const memory = {
+    ...hardware,
+    host: { totalBytes: 32 * GiB, availableBytes: 32 * GiB },
+    devices: [{ ...hardware.devices[0]!, totalBytes: 24 * GiB, availableBytes: 24 * GiB }],
+  };
+  const model = { ...inspection, tensors: {
+    weight: { nbytes: 4 * GiB }, 'layer.mlp.experts.up': { nbytes: 40 * GiB },
+  } };
+  const settings = { automaticContext: true, moeGpuCacheGb: 16, kvPlacement: 'ram' as const };
+  const plan = new LoadPlanner(model, profile, memory, true).plan(settings);
+  assert.equal(plan.usable, true);
+  assert.equal(plan.expertRamBytes, 24 * GiB);
+  assert.equal(plan.residentBytes, 21 * GiB);
+
+  const checkpoint = { ...model, paths: ['model.tq'] };
+  const options = { ...settings, reservePercent: 0, prefixCacheRamBytes: 10 * GiB };
+  const streamed = new LoadPlanner(checkpoint, profile, memory, true, null, {}).plan(options);
+  assert.equal(streamed.usable, true);
+  assert.equal(streamed.expertRamBytes, 22 * GiB - profile.max_context);
+  assert.equal(streamed.expertSsdBytes, 2 * GiB + profile.max_context);
+  assert.equal(streamed.ssdRequiredBytes, 0);
+  const capped = new LoadPlanner(checkpoint, profile, memory, true, null, {
+    TYLOINFER_MOE_HOST_CACHE_BYTES: String(8 * GiB),
+  }).plan(options);
+  assert.equal(capped.expertRamBytes, 8 * GiB);
+  assert.equal(capped.expertSsdBytes, 16 * GiB);
+  const resident = new LoadPlanner(checkpoint, profile, memory, true, null, {
+    TYLOINFER_MOE_SSD_EXPERTS: '0',
+  });
+  assert.equal(resident.plan(options).usable, false);
+  assert.equal(resident.plan(settings).usable, true);
 });
 
 test('discrete MoE plans reserve offloaded experts before fitting KV and prefix cache into RAM', () => {
@@ -273,9 +325,9 @@ test('discrete MoE plans reserve offloaded experts before fitting KV and prefix 
     ...settings, automaticContext: true, moeGpuCacheGb: 2, prefixCacheRamBytes: GiB,
   });
   assert.equal(automatic.usable, true);
-  assert.equal(automatic.contextSize, 2048);
-  assert.equal(automatic.expertRamBytes, 48 * GiB);
-  assert.equal(automatic.ramBudgetBytes, GiB);
+  assert.equal(automatic.contextSize, 6144);
+  assert.equal(automatic.expertRamBytes, 46 * GiB);
+  assert.equal(automatic.ramBudgetBytes, 3 * GiB);
   assert.equal(automatic.residentBytes, 7 * GiB);
   const gpuKv = { kvPlacement: 'vram' as const, contextSize: 1, reservePercent: 0 };
   assert.equal(planner.plan(gpuKv).usable, true);
