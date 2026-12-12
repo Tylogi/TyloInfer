@@ -73,6 +73,16 @@ async function fixture(token?: string) {
   };
 }
 
+test("decision requests accept up to 16 MiB of JSON", async (t) => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const { models } = await (await f.call("/api/models")).json();
+  const path = `/api/models/${models[0].id}/decide`;
+  const state = "x".repeat(16 * 1024 * 1024 - JSON.stringify({ state: "" }).length);
+  assert.equal((await f.call(path, "POST", { state })).status, 200);
+  assert.equal((await f.call(path, "POST", { state: state + "x" })).status, 413);
+});
+
 test("HTTP uses model objects, native generation and standard chat protocols", async () => {
   const f = await fixture();
   try {

@@ -30,15 +30,18 @@ export class HttpRequest {
       throw new ServerError(415, "content_type", "Use application/json");
     const chunks: Buffer[] = [];
     let size = 0;
-    for await (const raw of this.request) {
+    // Keep the request alive so the error handler can send a 413 response.
+    for await (const raw of this.request.iterator({ destroyOnReturn: false })) {
       const chunk = Buffer.from(raw as Uint8Array);
       size += chunk.length;
-      if (size > limit)
+      if (size > limit) {
+        this.request.resume();
         throw new ServerError(
           413,
           "body_too_large",
           "Request body is too large",
         );
+      }
       chunks.push(chunk);
     }
     try {

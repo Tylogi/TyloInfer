@@ -291,22 +291,60 @@ tyloi::ops::AttentionResult ops::attention(const tyloi::ops::AttentionInput& inp
 
     auto attention = profiler.measure("full.attention", [&]() -> ::tyloi::DenseTensor {
         if (const auto prefix = input.bidirectional_prefix; prefix != 0) {
-            if (prefix < 1 || !q.is_cuda() || config.sliding || kv.quantization.enabled() ||
+            const auto complete = input.complete_kv_length;
+            const auto visible = complete > 0 ? complete : request.cache_position + tokens;
+            if (prefix < 1 || !q.is_cuda() || config.sliding ||
                 request.contiguous_tail || request.attention_mask.has_value() ||
-                (request.cache_position == 0 ? prefix > tokens : prefix != request.cache_position))
+                prefix > visible || request.cache_position + tokens > visible ||
+                (complete == 0 && request.cache_position != 0 && prefix != request.cache_position))
                 throw std::invalid_argument("unsupported bidirectional attention geometry");
             auto query = q.to(kFloat16).contiguous();
-            auto key = (request.cache_position ? kv.visible_key : k).to(kFloat16).contiguous();
-            auto value = (request.cache_position ? kv.visible_value : v).to(kFloat16).contiguous();
-            if (request.cache_position != 0 || prefix == tokens)
-                return mfq_scaled_dot_product_attention(query, key, value, mfq_nullopt,
+            const auto decode = [&](bool value) {
+                if (kv.quantization.enabled()) {
+                    const auto bits = value ? kv.quantization.value_bits() : kv.quantization.key_bits();
+                    auto unpacked = kv.paged()
+                        ? cuda_kv_decode_paged(pages, int(batch), int(visible), int(head_dim), bits, value)
+                        : cuda_kv_decode((value ? kv.physical_value : kv.physical_key).narrow(2, 0, visible),
+                            int(head_dim), bits, value);
+                    return unpacked.to(kFloat16).contiguous();
+                }
+                const auto& source = complete > 0 || request.cache_position > 0
+                    ? (value ? kv.visible_value : kv.visible_key) : (value ? v : k);
+                return source.to(kFloat16).contiguous();
+            };
+            auto* window = complete > 0 ? input.window : nullptr;
+            if (window && !window->key) {
+                profiler.measure("full.complete_kv_decode", [&] {
+                    auto key = decode(false), value = decode(true);
+                    window->key = std::move(key);
+                    window->value = std::move(value);
+                    return 0;
+                });
+                if (const auto* trace = engine::environment_value("TYLOINFER_TRACE_KERNEL_DISPATCH"); trace && trace[0] == '1')
+                    std::fprintf(stderr, "native_complete_attention_window tokens=%lld kv_bits=%.1f decoded_once=1\n",
+                        static_cast<long long>(visible), kv.quantization.bits);
+            }
+            auto key = window ? dense(window->key) : decode(false);
+            auto value = window ? dense(window->value) : decode(true);
+            int major = 0;
+            TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, q.get_device()));
+            const bool mma = major >= 7 && head_dim == 256 && config.kernels.mma_prefill;
+            const auto state_rows = std::clamp(prefix - request.cache_position, std::int64_t(0), tokens);
+            const auto attend = [&](std::int64_t first, std::int64_t count, std::int64_t end) {
+                if (mma) {
+                    auto result = attention_mma256_bidirectional_cuda(
+                        query.narrow(2, first, count).to(kFloat32).contiguous(),
+                        key.narrow(2, 0, end).contiguous(), value.narrow(2, 0, end).contiguous(), attn_scale);
+                    return result.transpose(1, 2).contiguous();
+                }
+                return mfq_scaled_dot_product_attention(query.narrow(2, first, count),
+                    key.narrow(2, 0, end), value.narrow(2, 0, end), mfq_nullopt,
                     0.0, false, attn_scale, true);
-            auto state = mfq_scaled_dot_product_attention(query.narrow(2, 0, prefix),
-                key.narrow(2, 0, prefix), value.narrow(2, 0, prefix), mfq_nullopt,
-                0.0, false, attn_scale, true);
-            auto question = mfq_scaled_dot_product_attention(query.narrow(2, prefix, tokens - prefix),
-                key, value, mfq_nullopt, 0.0, false, attn_scale, true);
-            return cuda::cat({state, question}, 2);
+            };
+            if (state_rows == tokens) return attend(0, tokens, prefix);
+            if (state_rows == 0) return attend(0, tokens, visible);
+            return cuda::cat({attend(0, state_rows, prefix),
+                attend(state_rows, tokens - state_rows, visible)}, 2);
         }
         if (request.contiguous_tail && (tokens > 1 || config.official_bf16 || config.kernels.decode_aten)) {
             if (!(request.sequence_lengths.has_value() &&

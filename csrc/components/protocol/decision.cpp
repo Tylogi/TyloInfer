@@ -60,7 +60,7 @@ DecisionRequest parse_fields(const Json &body, bool allow_conditional) {
             request.input.chat_template_kwargs[item.key()] = item.value().dump();
     }
     auto state = body["state"].is_string() ? body["state"].template get<std::string>() : body["state"].dump();
-    if (state.size() > 262144)
+    if (state.size() > decision_payload_bytes)
         throw ApiError(400, "invalid_request_error", "decision state exceeds the text limit", "state");
     std::string prefix;
     if (body.contains("instructions"))
@@ -148,7 +148,7 @@ DecisionRequest parse_fields(const Json &body, bool allow_conditional) {
             throw ApiError(400, "invalid_request_error", "decision type must be choice, noul or score",
                            field + "type");
         read.prompt += "Answer with exactly one option label.";
-        if (read.prompt.size() > 262144)
+        if (read.prompt.size() > decision_payload_bytes)
             throw ApiError(400, "invalid_request_error", "decision read exceeds the text limit", field);
         request.input.reads.push_back(std::move(read));
         request.questions.push_back(std::move(descriptor));

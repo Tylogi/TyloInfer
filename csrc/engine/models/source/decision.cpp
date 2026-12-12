@@ -84,8 +84,8 @@ DecisionSpec trained_spec(const std::vector<std::byte>& bytes) {
         if (found == config.end() || found->is_null()) continue;
         if (!found->is_number_integer() || found->get<std::int64_t>() <= 0)
             throw std::invalid_argument("decision input length must be positive");
-        const auto limit = found->get<std::size_t>();
-        spec.max_tokens = spec.max_tokens ? std::min(*spec.max_tokens, limit) : limit;
+        // Validation coverage is metadata, not an architectural input limit.
+        if (std::string_view(field) == "max_length") spec.max_tokens = found->get<std::size_t>();
     }
     return spec;
 }

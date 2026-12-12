@@ -60,6 +60,9 @@ struct PrefillPlan {
     // Bound the logical advance, independently of each compute chunk.
     std::int64_t max_span = 0;
     bool discard_history = false;
+    // Layer-local tiles limit temporary projections; retained rows span the input.
+    std::int64_t workspace_tokens = 0;
+    std::size_t retained_bytes = 0;
 };
 
 struct Prefill {

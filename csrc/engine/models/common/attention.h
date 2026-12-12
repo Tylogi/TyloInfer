@@ -25,6 +25,9 @@ struct AttentionStep {
     std::int64_t bidirectional_prefix = 0;
     // The caller generated write positions [cache_position, cache_position + tokens).
     bool sequential_kv = false;
+    // A preceding projection pass has populated this complete visible window.
+    std::int64_t complete_kv_length = 0;
+    ops::AttentionWindow* window = nullptr;
 };
 
 struct AttentionRow {
@@ -81,7 +84,8 @@ struct FullAttention {
                                         AttentionRowBatch& batch, ops::Trace* trace = nullptr) const;
 private:
     struct Heads { Tensor residual, query, key, value, gate; };
-    Heads project_heads(const Tensor& input, ops::Trace* trace) const;
+    enum class Projection { all, query, kv };
+    Heads project_heads(const Tensor& input, ops::Trace* trace, Projection selection = Projection::all) const;
     Tensor attend(const Heads& heads, const AttentionStep& step, state::KvView cache,
                   const ops::RopeTable& rope, ops::Trace* trace, bool history_only) const;
     Tensor project_output(const Tensor& values, const Tensor& gate, ops::Trace* trace) const;

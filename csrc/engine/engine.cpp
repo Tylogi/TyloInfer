@@ -445,21 +445,36 @@ void Engine::borrow_execution_storage(const Request& request) {
         [](const auto& a, const auto& b) { return a.prompt.size() < b.prompt.size(); });
     if (longest == request.decisions->reads.end()) return;
     const auto rows = longest->prompt.size();
-    auto demand = idle_state_->prefill_workspace_bytes(static_cast<std::int64_t>(rows));
-    auto bytes = prefill_budget_add(streamed, prefill_budget_add(
-        prefill_budget_add(demand.ordinary, demand.loanable),
-        prefill_budget_mul(rows, model_info_.prefill_row_bytes)));
     models::Input input;
     input.ids = ops::reshape(ops::tensor(std::span(longest->prompt), Device(kCPU)), {1, -1});
     input.advance = true;
     input.bidirectional_prefix = longest->bidirectional_prefix;
-    input.discard_history = std::size_t(longest->bidirectional_prefix) == rows;
+    const bool caching = request.decisions->prefix_cache && cache_->persistent_prefix_enabled() &&
+        idle_state_->supports_text_session_state();
+    input.discard_history = !caching || std::size_t(longest->bidirectional_prefix) == rows;
     idle_state_->reset(1);
+    const auto compute = std::min<std::int64_t>(rows, config_.generation.prefill_chunk_size);
+    models::PrefillOptions policy{static_cast<std::int64_t>(rows), compute};
+    policy.discard_history = input.discard_history;
+    const auto plan = model_->prefill_plan(*idle_state_, policy);
+    const auto workspace_rows = plan.workspace_tokens > 0 ? plan.workspace_tokens : rows;
+    auto demand = idle_state_->prefill_workspace_bytes(workspace_rows);
+    const auto row_workspace = prefill_budget_mul(workspace_rows, model_info_.prefill_row_bytes);
+    auto contiguous = std::max({streamed, plan.retained_bytes, demand.ordinary, demand.loanable, row_workspace});
+    auto bytes = prefill_budget_add(streamed, prefill_budget_add(plan.retained_bytes,
+        prefill_budget_add(prefill_budget_add(demand.ordinary, demand.loanable),
+            row_workspace)));
     for (const auto& [device, growth] : idle_state_->growth(input, forward_options_))
-        if (device == config_.device) bytes = prefill_budget_add(bytes, growth);
+        if (device == config_.device) {
+            bytes = prefill_budget_add(bytes, growth);
+            contiguous = std::max(contiguous, growth);
+        }
     for (const auto& [device, growth] : idle_state_->reset_growth(1))
-        if (device == config_.device) bytes = prefill_budget_add(bytes, growth);
-    borrow_execution_storage(config_.device, bytes);
+        if (device == config_.device) {
+            bytes = prefill_budget_add(bytes, growth);
+            contiguous = std::max(contiguous, growth);
+        }
+    borrow_execution_storage(config_.device, bytes, contiguous);
 }
 
 void Engine::return_execution_storage() {
@@ -468,12 +483,12 @@ void Engine::return_execution_storage() {
     execution_loan_.reset();
 }
 
-void Engine::borrow_execution_storage(Device device, std::size_t bytes) {
+void Engine::borrow_execution_storage(Device device, std::size_t bytes, std::size_t contiguous_bytes) {
     if (!bytes || execution_loan_ || !scheduler_->coordination_) return;
     const auto lenders = scheduler_->coordination_->lenders();
     for (auto* lender : lenders) {
         if (!lender->weights_ || !lender->executor_) continue;
-        auto loan = lender->executor_->lend(*lender->weights_, device, bytes);
+        auto loan = lender->executor_->lend(*lender->weights_, device, bytes, contiguous_bytes);
         if (loan) {
             loan->use(*executor_);
             execution_loan_ = std::move(loan);
@@ -507,6 +522,14 @@ void Engine::borrow_execution_storage(Device device, std::size_t bytes) {
             execution_loan_ = std::move(dense);
             break;
         }
+    }
+    if (!execution_loan_ && !lenders.empty()) {
+        auto scope = executor_->enter();
+        const auto resources = executor_->memory(std::span(&device, 1)).front();
+        if (bytes > resources.allocatable)
+            throw InferenceInputError(InferenceInputErrorCode::ContextLength,
+                "insufficient shared execution workspace: required=" + std::to_string(bytes) +
+                " available=" + std::to_string(resources.allocatable));
     }
 }
 

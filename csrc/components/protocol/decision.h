@@ -4,6 +4,9 @@
 
 namespace tyloi::protocol {
 
+// Transport bytes are independent of the loaded model's token limit.
+inline constexpr std::size_t decision_payload_bytes = 16 * 1024 * 1024;
+
 struct DecisionQuestion {
     std::string id, type;
     std::vector<std::string> options, legend;

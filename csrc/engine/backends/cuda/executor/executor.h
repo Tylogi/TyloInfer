@@ -55,7 +55,8 @@ public:
     std::size_t transient_storage_bytes() const noexcept override;
     bool can_pause() const override;
     void release_transient_storage() override;
-    std::unique_ptr<MemoryLoan> lend(weights::Cache&, Device, std::size_t) override;
+    std::unique_ptr<MemoryLoan> lend(weights::Cache&, Device, std::size_t,
+        std::size_t contiguous_bytes = 0) override;
     // Set the default device during loading, before publication or concurrent submissions.
     void set_primary(int primary) noexcept { primary_ = primary; }
     std::unique_ptr<tyloi::Executor::Scope> enter(int device);

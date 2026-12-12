@@ -131,7 +131,7 @@ protected:
     virtual void unload_model();
     virtual ControlResult control_command(ControlRequest request);
     void drain();
-    void borrow_execution_storage(Device device, std::size_t bytes);
+    void borrow_execution_storage(Device device, std::size_t bytes, std::size_t contiguous_bytes = 0);
     void return_execution_storage();
     std::unique_ptr<models::CausalModel> model_;
     std::unique_ptr<tyloi::Executor> executor_;

@@ -853,7 +853,7 @@ export class Api {
         }
         if (action === "decide" && method === "POST") {
           http.send(
-            await model.decide(object(await http.json()), {
+            await model.decide(object(await http.json(16 * 1024 * 1024)), {
               signal: http.signal,
             }),
           );

@@ -368,7 +368,7 @@ Loan::Loan(Cache& cache) { cache.lend(*this); }
 Loan::Loan(Cache& cache, std::size_t bytes) : Loan(cache) { begin(bytes); }
 Loan::~Loan() = default;
 void Cache::lend(Loan& loan) { loan.impl_ = std::make_unique<Loan::Impl>(Loan::Impl{*this}); }
-std::size_t Loan::begin(std::size_t bytes, bool) { impl_->cache.workspace(bytes); return 0; }
+std::size_t Loan::begin(std::size_t bytes, bool, std::size_t) { impl_->cache.workspace(bytes); return 0; }
 std::size_t Loan::predictor(std::size_t bytes) { impl_->cache.workspace(bytes); return 0; }
 std::size_t Loan::transfer_bytes() const { return 0; }
 void Loan::suspend() {}

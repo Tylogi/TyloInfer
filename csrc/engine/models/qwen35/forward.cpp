@@ -3,6 +3,7 @@
 #include "engine/models/qwen35/state.h"
 #include "engine/models/common/ffn.h"
 #include "engine/models/common/target_taps.h"
+#include "engine/models/common/prefill_rows.h"
 #include "engine/config.h"
 #include "engine/ops/mhc.h"
 #include "engine/weights/cache/workspace.h"
@@ -321,7 +322,8 @@ static bool enters_layer_without_streams(const Model& model, std::size_t index) 
 
 static StepSequence<models::Decoded> forward_one(const Model& model, State& selected, models::Input input,
                                    const models::ForwardOptions& options, bool capture,
-                                   std::span<const state::Recurrent::State> checkpoints = {}) {
+                                   std::span<const state::Recurrent::State> checkpoints = {},
+                                   std::int64_t compute = 0) {
     const Device primary{model.device.type, options.primary};
     std::optional<ops::DeviceScope> scope(std::in_place, primary);
     auto prepared = prepare_row(model, ForwardRow{&selected, std::move(input)}, options, !capture, capture);
@@ -332,6 +334,9 @@ static StepSequence<models::Decoded> forward_one(const Model& model, State& sele
         ? model.mtp->target_layers() : std::span<const std::int64_t>{};
     TargetTaps taps(targets, 1, primary);
     auto hidden = ops::contiguous(ops::copy(prepared.embeddings, primary));
+    prepared.embeddings = {};
+    const bool tiled = compute > 0 && prepared.tokens > compute && !model.config.loop &&
+        !capture && prepared.input.confirmed == 0;
     auto snapshot = [&](const Tensor& value) {
         return ops::clone(ops::contiguous(ops::cast(ops::copy(value, primary), kFloat32)));
     };
@@ -363,10 +368,37 @@ static StepSequence<models::Decoded> forward_one(const Model& model, State& sele
                 }
                 const auto* checkpoint = checkpoints.empty() || !checkpoints[index].defined()
                     ? nullptr : &checkpoints[index];
-                auto attention = forward_attention(layer, *layer_state, hidden,
-                    prepared.step, prepared.input.confirmed, rope_for(model, layer), layer_options, state.transposed(),
-                    true, {}, checkpoint);
-                hidden = finish_layer(layer, std::move(attention), layer_options);
+                if (tiled) {
+                    ops::DeviceScope layer_scope(layer.device);
+                    const auto& rope = rope_for(model, layer);
+                    const auto complete = prepared.step.bidirectional_prefix
+                        ? prepared.step.cache_position + prepared.tokens : 0;
+                    ops::AttentionWindow window;
+                    if (const auto* full = std::get_if<Full>(&layer.weights); full && complete > 0) {
+                        const auto row = full_attention_row(full->attention, *layer_state, prepared.step,
+                            layer_options, layer.device, prepared.batch, prepared.tokens);
+                        for (std::int64_t first = 0; first < prepared.tokens; first += compute) {
+                            const auto last = std::min(first + compute, prepared.tokens);
+                            auto part = ops::contiguous(ops::copy(ops::slice(hidden, 1, first, last), layer.device));
+                            full->attention.forward(part, layer_step(layer,
+                                prefill_row_step(prepared.step, first, last)), row.cache, rope, nullptr, true);
+                        }
+                    }
+                    hidden = map_prefill_rows(hidden, compute,
+                        [&](const Tensor& part, std::int64_t first, std::int64_t last) {
+                            auto step = prefill_row_step(prepared.step, first, last, complete);
+                            if (complete > 0) step.window = &window;
+                            auto attention = forward_attention(layer, *layer_state, part,
+                                step, 0, rope,
+                                layer_options, state.transposed());
+                            return finish_layer(layer, std::move(attention), layer_options);
+                        });
+                } else {
+                    auto attention = forward_attention(layer, *layer_state, hidden,
+                        prepared.step, prepared.input.confirmed, rope_for(model, layer), layer_options, state.transposed(),
+                        true, {}, checkpoint);
+                    hidden = finish_layer(layer, std::move(attention), layer_options);
+                }
             }
             taps.capture(static_cast<std::int64_t>(index), hidden);
             ops::schedule_layer(hidden ? hidden : loop_streams, index);
@@ -405,16 +437,31 @@ Tensor Model::forward(models::Input input, models::State& value, const models::F
 }
 
 models::PrefillPlan Model::prefill_plan(const models::State& state, const models::PrefillOptions& policy) const {
-    return {.discard_history = policy.discard_history && state.position() == 0 && !config.loop};
+    models::PrefillPlan result{
+        .discard_history = policy.discard_history && state.position() == 0 && !config.loop};
+    if (device.is_cuda() && !config.loop && (layer_stream || result.discard_history) &&
+        policy.compute > 0 && policy.tokens > policy.compute) {
+        result.workspace_tokens = policy.compute;
+        result.retained_bytes = prefill_retained_rows_bytes(policy.tokens, metadata.hidden_size, sizeof(float));
+        std::size_t attention_bytes = 0;
+        for (const auto& layer : layers)
+            if (const auto* full = std::get_if<Full>(&layer.weights))
+                attention_bytes = std::max(attention_bytes, prefill_retained_rows_bytes(
+                    policy.tokens + state.position(), full->attention.kv_heads * full->attention.attention_head_dim,
+                    sizeof(float) + 2 * sizeof(std::uint16_t), 1));
+        result.retained_bytes = engine::prefill_budget_add(result.retained_bytes, attention_bytes);
+    }
+    return result;
 }
 
 StepSequence<models::Prefill> Model::prefill(models::Input input, models::State& state,
-        const models::ForwardOptions& options, const models::PrefillOptions&) const {
+        const models::ForwardOptions& options, const models::PrefillOptions& policy) const {
     if (!layer_stream && !input.discard_history) co_return;
     auto* selected = dynamic_cast<State*>(&state);
     if (!(selected && selected->belongs_to(*this)))
         throw std::runtime_error("Qwen3.5 state belongs to another model");
-    auto job = forward_one(*this, *selected, std::move(input), options, false);
+    const auto plan = prefill_plan(state, policy);
+    auto job = forward_one(*this, *selected, std::move(input), options, false, {}, plan.workspace_tokens);
     while (auto step = job.next()) {
         if (step.layer) co_yield *step.layer;
         else if (step.value) {

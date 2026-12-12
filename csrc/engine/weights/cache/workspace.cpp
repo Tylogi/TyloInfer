@@ -643,7 +643,7 @@ Loan::~Loan() {
     }
 }
 
-std::size_t Loan::begin(std::size_t bytes, bool preserve_residency) {
+std::size_t Loan::begin(std::size_t bytes, bool preserve_residency, std::size_t contiguous_bytes) {
     if (active_) throw std::logic_error("prefill workspace loan is already active");
     const auto& pools = impl_->weights.data_->routed_pools;
     const auto* option = preserve_residency ? nullptr : cuda::env_lookup("TYLOINFER_PREFILL_BORROW");
@@ -662,7 +662,7 @@ std::size_t Loan::begin(std::size_t bytes, bool preserve_residency) {
             const auto available = context->available_memory();
             if (!force && available >= bytes) return 0;
             const auto required = bytes > available ? bytes - available : 1;
-            const auto contiguous_demand = preserve_residency ? required :
+            const auto contiguous_demand = contiguous_bytes ? std::min(required, contiguous_bytes) : preserve_residency ? required :
                 std::min(required, impl_->weights.prefill_budget(false).reserve_bytes);
             const auto lease = [&](const std::shared_ptr<RoutedWeightPool>& pool) {
                 const auto trace = cuda::env_flag("TYLOINFER_TRACE_RESIDENCY_POOLS", false);

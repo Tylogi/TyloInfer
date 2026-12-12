@@ -868,8 +868,14 @@ void Context::transfer_workspace_loan(Context& target, cudaStream_t stream, bool
     if (&target == this) return;
     if (target.device_ != device_) throw Error("workspace loan cannot cross CUDA devices");
     std::scoped_lock lock(graph_pool_mutex_, target.graph_pool_mutex_);
-    if (!workspace_loan_ || workspace_loan_->retiring || !workspace_loan_->live.empty())
-        throw Error("workspace loan transfer requires an idle loan");
+    if (!workspace_loan_) throw Error("workspace loan transfer has no active loan");
+    if (workspace_loan_->retiring) throw Error("workspace loan transfer is retiring");
+    if (!workspace_loan_->live.empty()) {
+        std::size_t bytes = 0;
+        for (const auto& [pointer, size] : workspace_loan_->live) bytes += size;
+        throw Error("workspace loan transfer still has live tensors: count=" +
+            std::to_string(workspace_loan_->live.size()) + " bytes=" + std::to_string(bytes));
+    }
     if (target.workspace_loan_) throw Error("workspace loan target already owns a loan");
     workspace_loan_->stream = stream;
     workspace_loan_->thread = std::this_thread::get_id();

@@ -52,7 +52,8 @@ public:
     Loan& operator=(const Loan&) = delete;
     Loan(Loan&&) = delete;
     Loan& operator=(Loan&&) = delete;
-    std::size_t begin(std::size_t bytes, bool preserve_residency = false);
+    std::size_t begin(std::size_t bytes, bool preserve_residency = false,
+        std::size_t contiguous_bytes = 0);
     std::size_t predictor(std::size_t bytes);
     std::size_t transfer_bytes() const;
     void suspend();

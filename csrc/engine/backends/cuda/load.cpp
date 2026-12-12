@@ -168,16 +168,19 @@ std::unique_ptr<engine::Engine> load_native_engine(tyloi::engine::EngineOptions 
                 auto policy = model_options(load, options.context_size, true, root->mode().transposed);
                 policy.kv_quantization = quantization;
                 policy.kv_precision = kv_precision;
+                const auto decision = models::decision_spec(*source);
+                if (decision && policy.kv_precision.raw == state::RawKvPrecision::unspecified)
+                    policy.kv_precision.raw = state::RawKvPrecision::int8;
                 policy.preallocate = config.preallocate_kv;
                 if (options.jev_full_vram) {
-                    if (!models::decision_spec(*source))
+                    if (!decision)
                         throw std::invalid_argument("--jev-weights requires a Jev decision model");
                     policy.stream_layer_weights = !*options.jev_full_vram;
                 } else if (env_value("TYLOINFER_LAYER_WEIGHT_STREAMING")) {
                     policy.stream_layer_weights = env_int("TYLOINFER_LAYER_WEIGHT_STREAMING", 0, 0, 1) != 0;
                 }
                 policy.prefetch_layer_weights = env_int("TYLOINFER_LAYER_WEIGHT_PREFETCH", 1, 0, 1) != 0;
-                policy.transient_layer_weights = bool(models::decision_spec(*source)) &&
+                policy.transient_layer_weights = bool(decision) &&
                     policy.stream_layer_weights.value_or(true);
                 if (policy.transient_layer_weights) {
                     policy.preallocate = false;
