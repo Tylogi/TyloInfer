@@ -44,6 +44,20 @@ std::size_t segment_for(const tyloi::TqTable& table, std::uint64_t row) {
     if (!device.is_cuda() || !count || !ids) {
         throw std::invalid_argument("TQ table lookup requires CUDA and row IDs");
     }
+    if (table.paired_rows()) {
+        // Use the same complete-ring staging path for eager and prefetched
+        // lookups, including odd rows and graph replay.
+        // The lightweight table copy retains readers, without copying weights.
+        const std::vector<std::shared_ptr<tyloi::TqTable>> tables{
+            std::make_shared<tyloi::TqTable>(table)};
+        const std::vector<std::int64_t> shape{static_cast<std::int64_t>(count)};
+        const std::vector<std::int64_t> logical(ids, ids + count);
+        auto reader = std::make_shared<weights::TqRead>(weights::TqRead::source(tables, table.rows()));
+        auto stage = make_row_stage(tables, table.rows(), shape, device, std::move(reader));
+        stage->upload(logical, shape);
+        stage->decode();
+        return stage->output().dense();
+    }
     std::vector<std::int64_t> selected(ids, ids + count);
     std::sort(selected.begin(), selected.end());
     selected.erase(std::unique(selected.begin(), selected.end()), selected.end());
@@ -287,7 +301,7 @@ class TqRowStage final : public RowStage {
         return {reinterpret_cast<const std::uint32_t*>(address + row.image.packed_offset),
                 reinterpret_cast<const std::uint64_t*>(address + 64), address + 72,
                 address + row.image.relative_offset, nullptr, 1, int(row.width),
-                int(columns_), gslog, int(row.column_scales)};
+                int(columns_), gslog, int(row.column_scales), int(row.column_offset)};
     }
 
 public:

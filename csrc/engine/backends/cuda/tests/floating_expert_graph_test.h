@@ -27,7 +27,7 @@
 #include <utility>
 #include <vector>
 
-inline void check_floating_expert_graph() {
+inline void check_floating_expert_graph_type(tyloi::ScalarType route_type) {
     using namespace tyloi;
     namespace gpu = tyloi::cuda;
     struct OverlapOption {
@@ -82,7 +82,7 @@ inline void check_floating_expert_graph() {
     const auto scores = gpu::tensor(std::vector<float>{.75f,.25f,.375f,.625f,.5f,.5f},
         options.dtype(kFloat32)).reshape({rows, routes});
     const std::array selected{std::vector<std::int32_t>{0,1,1,0,0,1}, std::vector<std::int32_t>{3,2,3,2,2,3}};
-    auto ids = gpu::tensor(selected.front(), options.dtype(kInt32)).reshape({rows, routes});
+    auto ids = gpu::tensor(selected.front(), options.dtype(kInt32)).to(route_type).reshape({rows, routes});
     const auto run = [&](const auto& expert_weights) {
         tyloi::weights::ExpertBatch batch(std::span{expert_weights}.first(2), expert_weights[2], ids,
             0, rows, activation);
@@ -104,7 +104,7 @@ inline void check_floating_expert_graph() {
         const std::int64_t hot = step == 0 ? 0 : 2;
         const std::int64_t cold = hot + 1;
         const std::array hot_only{hot};
-        ids.copy_(gpu::tensor(selected[step], options.dtype(kInt32)).reshape({rows, routes}));
+        ids.copy_(gpu::tensor(selected[step], options.dtype(kInt32)).to(route_type).reshape({rows, routes}));
         const auto expected = run(native).to(kFloat32).cpu().contiguous();
         execution.executor.drain();
         cache->resize(0);
@@ -154,4 +154,9 @@ inline void check_floating_expert_graph() {
         previous = output;
     }
     std::cout << "floating routed BF16 Graph, bounded partial residency, changing routes and null projections PASS\n";
+}
+
+inline void check_floating_expert_graph() {
+    check_floating_expert_graph_type(tyloi::kInt32);
+    check_floating_expert_graph_type(tyloi::kInt64);
 }

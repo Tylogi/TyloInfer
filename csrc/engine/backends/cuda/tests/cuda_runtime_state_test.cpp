@@ -1,5 +1,6 @@
 #include "execution_fixture.h"
 #include "engine/backends/cuda/executor/graph/window.h"
+#include "engine/backends/cuda/executor/graph/verification_readout.h"
 #include "engine/backends/cuda/executor/graph_pool_lease.h"
 #include "engine/backends/cuda/executor/kv/memory.h"
 #include "engine/backends/cuda/kernels/attention_mma_verify.h"
@@ -1187,6 +1188,7 @@ static void check_streamed_kv_gather(TestExecution& execution) {
 #include "mapped_copy_bench.h"
 #include "sampling_bench.h"
 #include "transfer_copy_bench.h"
+#include "inline_tensor_test.h"
 
 int main(int argc, char** argv) try {
     int devices = 0;
@@ -1205,6 +1207,7 @@ int main(int argc, char** argv) try {
         else if (option == "--workspace-loan-check") { check_workspace_loan(); check_graph_workspace_reuse(); }
         else if (option == "--sampling-bench") benchmark_sampling_keys();
         else if (option == "--conditional-compact-sampling-check") check_conditional_compact_sampling();
+        else if (option == "--inline-tensor-check") check_inline_tensors(execution.device);
         else if (option == "--sampling-fallback-check") check_sampling_fallback();
         else if (option == "--sampling-check") benchmark_sampling_keys(false);
         else if (option == "--transfer-copy-bench") benchmark_transfer_copy();
@@ -1217,6 +1220,7 @@ int main(int argc, char** argv) try {
     }
     check(argc == 1, "usage: mfq-cuda-engine-state-test [check]");
     check_dma_copy_buckets();
+    check_inline_tensors(execution.device);
     check_workspace_loan();
     check_kv_memory(execution);
     check_exclusive_kv(execution);

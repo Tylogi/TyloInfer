@@ -130,6 +130,7 @@ public:
     void begin_route_warmup() override;
     void end_route_warmup() noexcept override;
     std::uint64_t streamed_bytes() const override;
+    ::tyloi::weights::RoutedTimings timings() const override;
     std::vector<std::pair<std::string, double>> metrics() const override;
 
 private:

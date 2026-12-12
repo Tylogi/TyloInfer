@@ -36,7 +36,7 @@ vi.mock('../../shared/api/resources/modelObjects', () => ({
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(request).mockImplementation(async (path) =>
-    path === '/api/server'
+    path.startsWith('/api/optimizations') ? { data: [] } : path === '/api/server'
       ? { id: 's', version: '1', authentication: true, listener: { host: '127.0.0.1', port: 8090 } }
       : path === '/api/keys'
         ? { keys: [] }

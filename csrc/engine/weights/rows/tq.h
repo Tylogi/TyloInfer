@@ -17,6 +17,7 @@ struct TqRow {
     TqRowImageLayout image;
     std::uint32_t width, group;
     bool column_scales;
+    std::uint32_t column_offset = 0;
 };
 
 struct TqSelection {

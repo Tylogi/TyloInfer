@@ -1,6 +1,7 @@
 #pragma once
 #include "plugins/abi.h"
 #include <filesystem>
+#include <functional>
 #include <string_view>
 
 namespace tyloi::plugins {
@@ -8,6 +9,9 @@ namespace tyloi::plugins {
 // Missing or incompatible files are not cached, allowing installation before model reload.
 const TyloInferPluginV1* load(std::string_view id, const TyloInferPluginHostV1& host);
 std::filesystem::path directory();
+bool loaded(std::string_view id);
+// Serialize the final install with library loading; mapped code cannot be replaced.
+bool replace_installation(std::string_view id, const std::function<void()>& commit);
 bool compatible(const TyloInferPluginV1* plugin, std::string_view id,
     const TyloInferPluginHostV1& host) noexcept;
 }

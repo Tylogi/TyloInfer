@@ -14,6 +14,7 @@ vi.mock('../settings/SettingsProvider', () => ({
 }));
 vi.mock('../../shared/api/resources/modelObjects', () => ({
   modelObjects: {
+    status: vi.fn().mockResolvedValue({ id: 'model-id' }),
     load: vi.fn(),
     unload: vi.fn(),
     register: vi.fn(),
@@ -68,11 +69,14 @@ it('deletion uses the reviewed file list token', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Permanently delete listed files' }));
   await waitFor(() => expect(modelObjects.remove).toHaveBeenCalledWith('model-id', 'review-token'));
 });
-it('blocks unloading or deletion while the model has active requests', () => {
+it('requires confirmation to abort active requests and blocks deletion', async () => {
   state.models = [{ ...model, state: 'loaded', activeRequests: 1 }];
   render(<ModelsPage />);
-  expect(screen.getByRole('button', { name: 'Unload' })).toBeDisabled();
   expect(screen.getByRole('button', { name: 'Delete files' })).toBeDisabled();
+  fireEvent.click(screen.getByRole('button', { name: 'Unload' }));
+  expect(modelObjects.unload).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel requests and unload' }));
+  await waitFor(() => expect(modelObjects.unload).toHaveBeenCalledWith('model-id', true));
 });
 it('does not show a stale deletion plan after switching servers', async () => {
   let finish!: (value: Awaited<ReturnType<typeof modelObjects.deletion>>) => void;

@@ -15,6 +15,7 @@ GgmlQuantizedTensor load_gguf(
     std::int64_t row_begin = 0,
     std::int64_t row_end = -1,
     std::int64_t column_begin = 0,
-    std::int64_t column_end = -1);
+    std::int64_t column_end = -1,
+    LayerFileRanges* files = nullptr);
 
 } // namespace tyloi::weights

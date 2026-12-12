@@ -73,6 +73,67 @@ void hidden_quant_avx2(const float* input,void* packed,int columns,int type) {
             _mm256_storeu_si256(out+3,_mm256_permute2x128_si256(hi01,hi23,0x31));
         }
     }
+    if(type>=GGML_TYPE_TQ2_T && type<=GGML_TYPE_TQK4) {
+        auto* values=reinterpret_cast<int16_t*>(static_cast<uint8_t*>(packed)+trellis_activation_offset(columns));
+        auto* scales=reinterpret_cast<float*>(values+columns);
+        for(int b=0;b<columns/32;++b) {
+            scales[b]=_mm_cvtss_f32(_mm_cvtph_ps(_mm_cvtsi32_si128(q[b].d)));
+            for(int h=0;h<2;++h)_mm256_storeu_si256(reinterpret_cast<__m256i*>(values+32*b+16*h),
+                _mm256_cvtepi8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i*>(q[b].qs+16*h))));
+        }
+    }
+}
+void copy_f16_rounded_avx2(const float* input, float* output, std::size_t count) {
+    std::size_t at = 0;
+    for (; at + 8 <= count; at += 8)
+        _mm256_storeu_ps(output + at, _mm256_cvtph_ps(_mm256_cvtps_ph(
+            _mm256_loadu_ps(input + at), _MM_FROUND_TO_NEAREST_INT)));
+    for (; at < count; ++at)
+        output[at] = ggml_fp16_to_fp32(ggml_fp32_to_fp16(input[at]));
+}
+void swiglu_fused_fp16_avx2(const float* gate, const float* up, float* output,
+        std::size_t count, float limit) {
+    // The rounded gate has only 65536 possible values. Keep the FP32 SiLU
+    // result in the table; the final product is rounded once to binary16.
+    static const auto silu = [] {
+        std::array<float, 1u << 16> values{};
+        for (std::size_t i = 0; i < values.size(); ++i) {
+            if ((i & 0x7c00u) == 0x7c00u) continue;
+            const auto g = ggml_fp16_to_fp32(static_cast<ggml_fp16_t>(i));
+            values[i] = g / (1.f + std::exp(-g));
+        }
+        return values;
+    }();
+    const auto exp_mask = _mm256_set1_epi32(0x7c00);
+    const auto upper = _mm256_set1_ps(limit), lower = _mm256_set1_ps(-limit);
+    const auto clipped = _mm256_set1_ps(limit > 0 ? limit / (1.f + std::exp(-limit)) : 0.f);
+    std::size_t at = 0;
+    for (; at + 8 <= count; at += 8) {
+        const auto gate_half = _mm256_cvtps_ph(_mm256_loadu_ps(gate + at), _MM_FROUND_TO_NEAREST_INT);
+        const auto up_half = _mm256_cvtps_ph(_mm256_loadu_ps(up + at), _MM_FROUND_TO_NEAREST_INT);
+        const auto index = _mm256_cvtepu16_epi32(gate_half);
+        const auto up_index = _mm256_cvtepu16_epi32(up_half);
+        const auto special = _mm256_or_si256(
+            _mm256_cmpeq_epi32(_mm256_and_si256(index, exp_mask), exp_mask),
+            _mm256_cmpeq_epi32(_mm256_and_si256(up_index, exp_mask), exp_mask));
+        if (!_mm256_testz_si256(special, special)) {
+            for (int i = 0; i < 8; ++i)
+                output[at + i] = detail::swiglu_fused_f16_scalar(gate[at + i], up[at + i], limit);
+            continue;
+        }
+        auto activated = _mm256_i32gather_ps(silu.data(), index, sizeof(float));
+        auto u = _mm256_cvtph_ps(up_half);
+        if (limit > 0) {
+            const auto g = _mm256_cvtph_ps(gate_half);
+            activated = _mm256_blendv_ps(activated, clipped, _mm256_cmp_ps(g, upper, _CMP_GT_OQ));
+            u = _mm256_max_ps(lower, _mm256_min_ps(upper, u));
+        }
+        const auto result = _mm256_cvtph_ps(_mm256_cvtps_ph(
+            _mm256_mul_ps(u, activated), _MM_FROUND_TO_NEAREST_INT));
+        _mm256_storeu_ps(output + at, result);
+    }
+    for (; at < count; ++at)
+        output[at] = detail::swiglu_fused_f16_scalar(gate[at], up[at], limit);
 }
 void swiglu_fp16_avx2(const float* gate,const float* up,float* output,std::size_t count,float limit) {
     const auto round=[](__m256 value) {

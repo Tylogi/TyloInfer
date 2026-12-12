@@ -8,6 +8,19 @@
 namespace tyloi::cuda { class ProjectionInputScope; }
 namespace tyloi::cuda::gguf {
 
+// Scoped numerical override; Core owns packets, caching and stream lifetime.
+class GgufMmqPreparationScope {
+public:
+    using Function=bool (*)(const float*,void*,std::int32_t*,int,std::int64_t,std::int64_t,cudaStream_t);
+    explicit GgufMmqPreparationScope(Function, bool direct_weights = false);
+    ~GgufMmqPreparationScope();
+    GgufMmqPreparationScope(const GgufMmqPreparationScope&)=delete;
+    GgufMmqPreparationScope& operator=(const GgufMmqPreparationScope&)=delete;
+private:
+    Function previous_;
+    bool previous_direct_;
+};
+
 class GgufPrefillInputScope {
     std::unique_ptr<ProjectionInputScope> scope_;
     GgufPrefillInputScope();
@@ -18,6 +31,13 @@ public:
     static bool lookup(const ::tyloi::DenseTensor& input,
         ::tyloi::DenseTensor& half,::tyloi::DenseTensor& exponents);
     static MmqInput prepare_mmq(const DenseTensor& input, int type);
+    static std::unique_ptr<GgufPrefillInputScope> prepare_gdn(
+        const DenseTensor& attended,const DenseTensor& gate,const DenseTensor& weight,
+        double eps,bool silu,DenseTensor& normalized);
+    static std::unique_ptr<GgufPrefillInputScope> prepare_hc(
+        const DenseTensor& input,const DenseTensor& weight,double eps,
+        DenseTensor& normalized,DenseTensor& updated,
+        const DenseTensor& branch={},const DenseTensor& injection={});
     static std::unique_ptr<GgufPrefillInputScope> prepare_rms(
         const ::tyloi::DenseTensor& input,const ::tyloi::DenseTensor& weight,
         double eps,double offset,::tyloi::DenseTensor& normalized);

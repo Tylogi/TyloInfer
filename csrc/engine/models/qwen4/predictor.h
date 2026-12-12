@@ -60,6 +60,7 @@ struct Predictor final : tyloi::models::Mtp {
 
     std::unique_ptr<tyloi::models::MtpState> make_state() const override;
     void reset(tyloi::models::MtpState&, int64_t next_batch = 1) const override;
+    void reset_for_request(tyloi::models::MtpState&, int64_t next_batch = 1) const override;
     std::vector<std::pair<Device, std::size_t>> growth(const tyloi::models::MtpState&,
         const Tensor& hidden, const Tensor& ids, const Tensor& positions,
         const tyloi::models::ForwardOptions&) const override;

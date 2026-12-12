@@ -65,6 +65,21 @@ __global__ void reduce_float_pairs(const float* pairs, const float* weights, std
     }
 }
 
+// The routed branch still rounds every expert and the final sum to F16.
+// A shared F32 branch promotes that rounded result before addition; retaining
+// this boundary removes the materialized F16 -> F32 copy without changing it.
+template<bool MultiWordMask>
+__global__ void reduce_half_pairs_shared_float(const float* pairs, const float* weights,
+        std::int64_t tokens, std::int64_t routes, std::int64_t columns, float* output,
+        const volatile float* cpu_values, const std::uint32_t* cpu_masks, const float* shared) {
+    for (auto i = std::int64_t(blockIdx.x) * blockDim.x + threadIdx.x; i < tokens * columns;
+            i += std::int64_t(gridDim.x) * blockDim.x) {
+        const half routed = round<half>(sum_routes<float, half, false, true, MultiWordMask>(
+            pairs, weights, i / columns, i % columns, routes, columns, cpu_values, cpu_masks));
+        output[i] = __fadd_rn(widen(routed), shared[i]);
+    }
+}
+
 template<typename Scalar, bool HostPairs, bool MultiWordMask = false>
 __global__ void reduce_rounded_pairs(const Scalar* pairs, const float* weights, Scalar* output,
         int routes, int columns, const volatile float* cpu_values, const std::uint32_t* cpu_masks) {

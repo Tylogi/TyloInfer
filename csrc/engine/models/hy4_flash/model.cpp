@@ -1606,7 +1606,12 @@ public:
                     std::size_t workspace = 0;
                     for (auto i = first; i < end; ++i)
                         workspace = std::max(workspace, batch[i]->prefill_workspace_bytes(width).contiguous_scratch);
-                    co_yield GraphRequest{GraphPhase::admit, nullptr, {{model_.device, workspace}}};
+                    {
+                        // Avoid GCC 11/12 coroutine lowering of an initializer list using this.
+                        GraphRequest admission{GraphPhase::admit};
+                        admission.growth.emplace_back(model_.device, workspace);
+                        co_yield std::move(admission);
+                    }
                     auto fallback_offset = offset;
                     for (auto i = first; i < end; ++i) {
                         auto& request = row(batch[i]).request;
@@ -1626,7 +1631,11 @@ public:
                     std::size_t workspace = 0;
                     for (auto i = first; i < end; ++i)
                         workspace = engine::prefill_budget_add(workspace, batch[i]->prefill_workspace_bytes(width).contiguous_scratch);
-                    co_yield GraphRequest{GraphPhase::admit, nullptr, {{model_.device, workspace}}};
+                    {
+                        GraphRequest admission{GraphPhase::admit};
+                        admission.growth.emplace_back(model_.device, workspace);
+                        co_yield std::move(admission);
+                    }
                     std::vector<Lane> lanes;
                     auto states = active(group);
                     for (auto* request : states) {
@@ -2052,7 +2061,10 @@ void load(std::unique_ptr<CausalModel>& owner, std::shared_ptr<const ModelSource
     model->output_route = load_route(*model, loader, "model.mhc.pre.");
     if (config.engram) load_engram(*model, *source, *config.engram);
     model->blocks.reserve(meta.num_hidden_layers);
-    for (int index = 0; index < meta.num_hidden_layers; ++index) model->blocks.push_back(load_layer(*model, loader, index));
+    for (int index = 0; index < meta.num_hidden_layers; ++index) {
+        const auto progress = loader.track_layer(index, meta.num_hidden_layers);
+        model->blocks.push_back(load_layer(*model, loader, index));
+    }
     if (options.optional_components && !options.dflash2_draft_path.empty()) {
         model->draft = load_dfly2(*model, config, model->rope, *source, loader,
             std::filesystem::u8path(options.dflash2_draft_path));

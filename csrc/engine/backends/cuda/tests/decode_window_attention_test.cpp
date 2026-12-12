@@ -1187,6 +1187,7 @@ void qsa_sparse_gate_benchmark(bool compare_query=false) {
 using tyloi::cuda::test::qsa_offload::qsa_kv_offload_case;
 using tyloi::cuda::test::qsa_offload::qsa_reserved_staging_case;
 using tyloi::cuda::test::qsa_offload::qsa_streamed_graph_case;
+using tyloi::cuda::test::qsa_offload::qsa_tail_graph_case;
 #include "kv_quantization_test.h"
 #include "gdn_prefill_columns_test.h"
 #include "gdn_prefill_pipeline_test.h"
@@ -1195,7 +1196,8 @@ void qsa_request_projection_graph_case() {
     constexpr int hidden=32,heads=6,kv=2,iw=32,ih=3,maximum=64;
     auto& executor=tyloi::cuda::Executor::current();
     int cases=0;
-    for(bool half:{false,true})for(int width:{32,48})for(int batch:{2,3,4,8})for(int tokens:{1,2}) {
+    for(bool quantized:{false,true})for(bool half:{false,true})for(int width:{32,48,256})
+    for(int batch:{2,3,4,8})for(int tokens:{1,2,3}) {
         const auto dtype=half?tyloi::kFloat16:tyloi::kFloat32;
         const auto weight=[&](int in,int out,int salt)->tyloi::Tensor {
             return data({out,in},salt,.2f).to(dtype);
@@ -1207,10 +1209,11 @@ void qsa_request_projection_graph_case() {
             norm,norm,inorm,inorm);
         weights.index_pre_key_norm=tb::ones({iw},options);
         tyloi::ops::QsaConfig config{heads,kv,width,ih,iw,4,maximum,maximum,1e-6,
-            width/2,10000.,{},false,{},tyloi::Device(tyloi::kCUDA,mfq_current_cuda_device()),{}};
+            std::min(width/2,iw),10000.,{},false,{},tyloi::Device(tyloi::kCUDA,mfq_current_cuda_device()),{}};
+        config.quantization.bits=quantized?8:0;
         std::vector<std::unique_ptr<QsaFixture>> actual,oracle;
         std::vector<tyloi::DenseTensor> positions,cache_positions;
-        std::vector<tyloi::ops::Qsa::GraphRow> rows;
+        std::vector<tyloi::ops::Qsa::GraphRow> rows,serial_rows;
         auto input=data({batch,tokens,hidden},17,.7f).to(dtype);
         for(int row=0;row<batch;++row) {
             positions.push_back(tb::arange(tokens,options.dtype(tyloi::kInt64))+row+3);
@@ -1224,17 +1227,29 @@ void qsa_request_projection_graph_case() {
             actual.back()->prepare_graph(prefix_positions,maximum);
             oracle.back()->prepare_graph(prefix_positions,maximum);
             rows.push_back({actual.back()->state.get(),positions.back(),cache_positions.back()});
+            serial_rows.push_back({oracle.back()->state.get(),positions.back(),cache_positions.back()});
         }
         tyloi::DenseTensor output;
         DecodeWindow window(mfq_current_cuda_stream());
         tyloi::cuda::test::capture_test_window(window,[&] {
             output=actual.front()->operation->forward_independent_graph(input,rows).dense();
         },[]{},[&]{output={};});
+        DenseTensor serial_output;
+        DecodeWindow serial_window(mfq_current_cuda_stream());
+        {
+            auto policy=tyloi::cuda::Executor::current_ffn();policy.batch_serial=true;
+            auto scope=executor.enter(policy);
+            tyloi::cuda::test::capture_test_window(serial_window,[&] {
+                serial_output=oracle.front()->operation->forward_independent_graph(input,serial_rows).dense();
+            },[]{},[&]{serial_output={};});
+        }
         for(int iteration=0;iteration<3;++iteration) {
             input.copy_(data(input.sizes().vec(),23+iteration,.7f).to(dtype));
             for(int row=0;row<batch;++row)
                 positions[row].copy_(tb::arange(tokens,positions[row].options())*(row+iteration+1)+row*3+iteration+7);
             window.run();
+            serial_window.run();
+            equal(output,serial_output,"parallel QSA changed batched attention",0.f,0.f);
             for(int row=0;row<batch;++row) {
                 const auto expected=oracle[row]->forward_graph(input.narrow(0,row,1),positions[row],cache_positions[row],{},false);
                 // Batched and scalar projections use different GEMM reductions.
@@ -1250,7 +1265,7 @@ void qsa_request_projection_graph_case() {
         catch(const std::exception&) { rejected=true; }
         if(!rejected)throw std::runtime_error("QSA independent graph accepted missing request rows");
     }
-    std::cout<<"QSA native independent requests: changing positions, graph input, FP16/FP32 and channel tails cases="<<cases<<" PASS\n";
+    std::cout<<"QSA independent requests: serial/parallel equality, changing positions, FP16/INT8 KV and channel tails cases="<<cases<<" PASS\n";
 }
 
 int main(int argc,char** argv)try {
@@ -1324,6 +1339,7 @@ int main(int argc,char** argv)try {
     else if(argc==2 && std::string(argv[1])=="--qsa-pool-write-check")qsa_live_pool_write_case();
     else if(argc==2 && std::string(argv[1])=="--qsa-kv-offload-check") {qsa_kv_offload_case();qsa_reserved_staging_case();}
     else if(argc==2 && std::string(argv[1])=="--qsa-stream-graph-check")qsa_streamed_graph_case();
+    else if(argc==2 && std::string(argv[1])=="--qsa-tail-graph-check")qsa_tail_graph_case();
     else if(argc==2 && std::string(argv[1])=="--turboquant-kv-check")kv_quantization_case();
     else if(argc==2 && std::string(argv[1])=="--turboquant-qsa-check") {qsa_case(8,4,40);qsa_case(256,24,64);qsa_case(128,6,64,64);qsa_kv_offload_case();}
     else if(argc==2 && std::string(argv[1])=="--qsa-sparse-gate-check")qsa_sparse_gate_case();

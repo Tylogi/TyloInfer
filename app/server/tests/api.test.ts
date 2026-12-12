@@ -264,6 +264,9 @@ test("auth scopes, origin checks and uploaded active content stay isolated", asy
       (await f.call("/api/sessions", "POST", {}, key.token)).status,
       403,
     );
+    assert.equal((await f.call("/api/optimizations", "GET", undefined, key.token)).status, 403);
+    assert.equal((await f.call("/api/optimizations/qwen4", "POST", { version: "1" }, key.token)).status, 403);
+    assert.deepEqual(await (await f.call("/api/optimizations")).json(), { data: [], backend: "metal" });
     const keys = await (await f.call("/api/keys")).text();
     assert.ok(!keys.includes(key.token));
     assert.ok(!keys.includes("root-test"));
@@ -431,4 +434,18 @@ test("malformed request targets do not crash the listener and repository README 
   } finally {
     await f.close();
   }
+});
+
+test("output budget overrides client defaults and rejects invalid limits", async () => {
+  const f = await fixture();
+  try {
+    const [model] = await f.models.list();
+    for (const [budget, expected] of [["default", 200], ["1024", 200], ["0", 400], ["2147483648", 400], ["12x", 400]] as const) {
+      const response = await fetch(f.url + "/v1/chat/completions", {
+        method: "POST", headers: { "content-type": "application/json", "x-tyloinfer-output-budget": budget },
+        body: JSON.stringify({ model: model!.id, messages: [{ role: "user", content: "hello" }], max_tokens: 12, max_completion_tokens: 34 }),
+      });
+      assert.equal(response.status, expected, await response.text());
+    }
+  } finally { await f.close(); }
 });

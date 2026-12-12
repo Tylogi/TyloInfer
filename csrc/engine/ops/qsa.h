@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/ops/ops.h"
+#include "engine/ops/projection_override.h"
 #include "engine/generation/prefill/budget.h"
 #include "engine/generation/sequence.h"
 
@@ -26,6 +27,9 @@ struct QsaWeights {
     // projection remains part of input_projection and keeps its original dtype.
     std::array<Tensor, 2> split_index_projection{};
     Tensor index_pre_key_norm;
+    ProjectionOverride projection;
+    // The model package permits the ordinary GGUF Q8 output projection.
+    bool prepared_q8_output = false;
 
     bool split_indexer() const { return split_index_projection[0].defined(); }
     bool valid_input_projections() const {
@@ -33,10 +37,10 @@ struct QsaWeights {
             input_projection.size() == 3u + !split_indexer() + has_gate;
     }
     Tensor project_indexer(const Tensor& input) const {
-        if (!split_indexer()) return project(input, input_projection[3]);
+        if (!split_indexer()) return projection.project(input, input_projection[3]);
         const auto fp32 = cast(input, kFloat32);
         const std::array<Tensor, 2> parts{
-            project(fp32, split_index_projection[0]), project(fp32, split_index_projection[1])};
+            projection.project(fp32, split_index_projection[0]), projection.project(fp32, split_index_projection[1])};
         return cat(parts, -1);
     }
     Tensor index_key(const Tensor& projected, std::int64_t query_width, std::int64_t width,
@@ -46,7 +50,7 @@ struct QsaWeights {
     Tensor project_index_key(const Tensor& input, std::int64_t query_width, std::int64_t width,
                              double eps) const {
         if (!split_indexer()) return index_key(project_indexer(input), query_width, width, eps);
-        return normalize_index_key(project(cast(input, kFloat32), split_index_projection[1]), eps);
+        return normalize_index_key(projection.project(cast(input, kFloat32), split_index_projection[1]), eps);
     }
 
 private:
@@ -147,6 +151,10 @@ public:
         bool warmup_supported() const;
         /** Plan the window without allocating backend backing. */
         void admit(std::int64_t tokens = 1, std::int64_t previous_capacity = 0, bool hidden = false);
+        // Renew an executed plan only while its layer bindings and backing fit.
+        std::size_t layer_count(std::size_t row) const noexcept;
+        bool matches_layer(std::size_t row, std::size_t layer, const Qsa*, const State*) const noexcept;
+        bool refresh(std::span<const std::int64_t> positions);
         /** Optionally admit a shared RAM staging arena for future verification widths. */
         std::optional<GraphRequest> preferred_staging_reservation(bool& accepted) const;
         void select_reserved_staging(bool accepted);
@@ -154,6 +162,8 @@ public:
         bool staging_rebind_required() const;
         /** Pending append identity for the admitted window, or zero for dense caches. */
         int pending_kind() const;
+        /** Whether history-only advance reads a GPU-produced completed block on the host. */
+        bool history_requires_completion() const;
         /** Inspect a pending append and borrow its storage until the cache is changed. */
         std::pair<int, std::vector<const DenseTensor*>> pending(std::int64_t tokens, std::int64_t offset = 0) const;
         /** Report per-device backing required by this plan without allocating it. */
@@ -166,12 +176,15 @@ public:
         void materialize();
         /** Report whether single-request graph storage must be retired. */
         bool clear_required() const;
+        /** Commit completed request appends and publish their shared cache updates. */
+        bool advance() const;
         /** Complete the numeric layout after any previous graph is retired. */
         void layout();
         /** Return the planned capacity and QSA growth for each request. */
         const std::vector<Row>& rows() const;
         /** Borrow fixed pending cache storage until the cache is changed. */
         std::vector<const DenseTensor*> storage() const;
+        std::vector<const DenseTensor*> storage(std::size_t reserve) const;
         /** Attach optional packed RAM KV replicas after the graph owns its required storage. */
         void activate_ram_cache(std::size_t replay_growth) const;
         /** Prepare one attention layer at its original execution boundary. */
@@ -204,6 +217,7 @@ public:
     std::int64_t graph_capacity(const State&) const;
     /** Borrow stable graph state slots from the request. */
     std::vector<Tensor*> graph_state(State&) const;
+    std::array<Tensor*, 4> graph_state_view(State&) const;
     /** Activate already admitted managed cache storage. */
     void activate_memory(State&) const;
     /** Estimate additional cache backing for a token span. */
@@ -242,7 +256,7 @@ public:
     /** Return graph cache to its ordinary sequence representation. */
     void leave_graph(State&) const;
     /** Reset the request cache and graph views. */
-    void reset(State&) const;
+    void reset(State&, bool retain_graph_storage = false) const;
     /** Prepare graph cache storage and pooled positions. */
     void prepare_graph(State&, const Tensor& positions, std::int64_t capacity,
         std::int64_t pending_tokens = 0, int host_mode = 0) const;

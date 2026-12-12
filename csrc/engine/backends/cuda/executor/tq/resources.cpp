@@ -3,6 +3,7 @@
 #include "engine/backends/cuda/native/tensor/backend.h"
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/native/resident_allocations.h"
+#include "components/error.h"
 
 #include <algorithm>
 #include <bit>
@@ -23,6 +24,84 @@ TqPrefillPlanLease::~TqPrefillPlanLease() noexcept {
     if (cudaEventRecord(plan->done.get(), stream) != cudaSuccess) {
         (void)cudaStreamSynchronize(stream);
     }
+}
+
+namespace {
+void prefill_resource(cudaError_t status) {
+    if (status == cudaErrorMemoryAllocation) {
+        (void)cudaGetLastError();
+        throw MfqResourceExhausted("TQ parallel prefill CUDA resource allocation failed");
+    }
+    TYLOINFER_NATIVE_CUDA_CHECK(status);
+}
+void prefill_resource(cublasStatus_t status) {
+    if (status == CUBLAS_STATUS_ALLOC_FAILED)
+        throw MfqResourceExhausted("TQ parallel prefill cuBLAS allocation failed");
+    TYLOINFER_NATIVE_CUDA_CHECK(status);
+}
+}
+
+TqParallelPrefill::TqParallelPrefill(int device) : device_(device) {
+    const tyloi::cuda::DeviceGuard guard(device_);
+    try {
+        prefill_resource(cudaEventCreateWithFlags(&ready, cudaEventDisableTiming));
+        for (std::size_t i = 0; i < streams.size(); ++i) {
+            prefill_resource(cudaStreamCreateWithFlags(&streams[i], cudaStreamNonBlocking));
+            cublasHandle_t handle = nullptr;
+            const auto status = cublasCreate(&handle);
+            handles[i] = handle;
+            prefill_resource(status);
+            prefill_resource(cublasSetStream(handle, streams[i]));
+            prefill_resource(cublasSetMathMode(handle, CUBLAS_DEFAULT_MATH));
+            prefill_resource(cublasSetPointerMode(handle, CUBLAS_POINTER_MODE_HOST));
+            prefill_resource(cudaEventCreateWithFlags(&done[i], cudaEventDisableTiming));
+        }
+    } catch (...) {
+        release();
+        throw;
+    }
+}
+
+void TqParallelPrefill::release() noexcept {
+    try {
+        const tyloi::cuda::DeviceGuard guard(device_);
+        for (auto stream : streams) if (stream) (void)cudaStreamSynchronize(stream);
+        for (std::size_t i = 0; i < streams.size(); ++i) {
+            if (handles[i]) (void)cublasDestroy(static_cast<cublasHandle_t>(handles[i]));
+            if (done[i]) (void)cudaEventDestroy(done[i]);
+            if (streams[i]) (void)cudaStreamDestroy(streams[i]);
+            handles[i] = nullptr; done[i] = nullptr; streams[i] = nullptr;
+        }
+        if (ready) (void)cudaEventDestroy(ready);
+        ready = nullptr;
+    } catch (...) {
+    }
+}
+TqParallelPrefill::~TqParallelPrefill() noexcept { release(); }
+
+std::shared_ptr<TqParallelPrefill> TqGemmResources::parallel_prefill() {
+    std::lock_guard<std::mutex> guard(mutex_);
+    if (parallel_prefill_unavailable_) return {};
+    if (!parallel_prefill_) {
+        try {
+            parallel_prefill_ = std::make_shared<TqParallelPrefill>(device_);
+        } catch (const MfqResourceExhausted&) {
+            parallel_prefill_unavailable_ = true;
+            return {};
+        }
+    }
+    return parallel_prefill_;
+}
+
+void TqGemmResources::disable_parallel_prefill() {
+    std::shared_ptr<TqParallelPrefill> release;
+    {
+        std::lock_guard<std::mutex> guard(mutex_);
+        parallel_prefill_unavailable_ = true;
+        release = std::move(parallel_prefill_);
+    }
+    // Destruction may wait for outstanding GPU work; never hold the owner
+    // registry mutex during that wait. Other leases retain their own lifetime.
 }
 
 TqGemmResources::TqGemmResources(int device) : device_(device), blas_(device) {

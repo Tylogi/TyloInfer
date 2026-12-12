@@ -20,6 +20,7 @@ struct RoutePublication {
     std::int32_t* ids = nullptr;
     std::uint32_t* ready = nullptr;
     std::uint64_t* start_clock = nullptr;
+    bool wide_ids = false;
 };
 // One slot per thread permits a cooperative address/group snapshot. Larger
 // route sets retain the separate kernels when this exceeds the kernel limit.
@@ -27,6 +28,10 @@ bool try_prepare_resident_routes(const std::uint64_t* mapped, std::uint64_t* dev
     const std::int64_t* ids, std::int64_t slots, std::int64_t experts, int group_capacity,
     RouteGroup* groups, const std::uint32_t* admission_ready, std::uint64_t* start_clock,
     cudaStream_t stream, const std::uint64_t* upload_ready = nullptr);
+bool try_prepare_resident_routes_cached(const std::uint64_t* mapped,std::uint64_t* device,
+    const std::int64_t* ids,std::int64_t slots,std::int64_t experts,int capacity,
+    RouteGroup* groups,cudaStream_t stream,const std::uint64_t* upload_ready,
+    const std::uint64_t* generation,std::uint64_t* cached_generations,RoutePublication publish);
 bool try_prepare_resident_routes(const std::uint64_t* mapped, std::uint64_t* device,
     const std::int32_t* ids, std::int64_t* wide_ids, std::int64_t slots, std::int64_t experts,
     int group_capacity, RouteGroup* groups, cudaStream_t stream, const std::uint64_t* upload_ready,
@@ -68,6 +73,9 @@ struct StreamPlanSnapshot {
     const std::int32_t* ids32=nullptr;
     int address_tables=3;
     PublishedPayload operator_payload;
+    // Optional device views prepared on the producer stream before the copy
+    // branch forks. Every supplied role must be resident to bypass streaming.
+    const std::uint64_t* resident_addresses[3]{};
 };
 void snapshot_stream_plan(const StreamPlanSnapshot&,cudaStream_t stream);
 // The device destination reserves moe_staged_copy_plan_bytes(capacity).
@@ -76,6 +84,11 @@ void snapshot_stream_plan(const StreamPlanSnapshot&,cudaStream_t stream);
 // in moe_copy_mapped_staged. Consumer targets must not alias live copy ranges.
 void snapshot_staged_copy_plan(const StreamPlanSnapshot&, const std::uint32_t* packet_ready,
     cudaStream_t stream);
+// The resident map belongs to the replay lease and covers all projection roles.
+// A complete resident selection publishes empty streamed consumers without
+// waiting for host packet preparation. Resident kernels own any pending uploads.
+void snapshot_staged_copy_plan(const StreamPlanSnapshot&, const std::uint32_t* packet_ready,
+    const std::uint8_t* resident_ready, cudaStream_t stream);
 // A stable, GPU-readable residency table can prove that no selected expert
 // needs streaming. No CPU slots may be active. The caller still serves the
 // CPU task before reusing its mapped packet, preserving route learning.

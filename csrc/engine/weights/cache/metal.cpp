@@ -145,7 +145,8 @@ bool Cache::has_dense_projections() const noexcept { return false; }
 bool Cache::has_borrowed_dense() const noexcept { return false; }
 std::size_t Cache::borrowed_dense_bytes(Device, std::uint64_t) const noexcept { return 0; }
 std::uint64_t Cache::dense_bytes_borrowed() const noexcept { return 0; }
-void Cache::borrow_dense(Device, std::size_t, std::size_t, const std::function<void(std::size_t)>&) {}
+void Cache::borrow_dense(Device, std::size_t, std::size_t, const std::function<void(std::size_t)>&,
+    const std::filesystem::path&) {}
 void Cache::restore_dense(Device, std::size_t, std::uint64_t) {}
 Cache::~Cache() {
     try { retire(); } catch (...) { std::terminate(); }
@@ -203,6 +204,8 @@ Cache::Activity Cache::activity() const {
     return {bytes, 0};
 }
 Cache::Routing Cache::routing() const { return {}; }
+RoutedTimings Cache::routed_timings() const { return {}; }
+ExpertActivitySnapshot Cache::expert_activity() const { return {}; }
 bool Cache::legacy_experts_resident() const { return false; }
 bool Cache::needs_finalize() const { return false; }
 void Cache::finalize(std::size_t, std::size_t) {}
@@ -365,7 +368,7 @@ Loan::Loan(Cache& cache) { cache.lend(*this); }
 Loan::Loan(Cache& cache, std::size_t bytes) : Loan(cache) { begin(bytes); }
 Loan::~Loan() = default;
 void Cache::lend(Loan& loan) { loan.impl_ = std::make_unique<Loan::Impl>(Loan::Impl{*this}); }
-std::size_t Loan::begin(std::size_t bytes) { impl_->cache.workspace(bytes); return 0; }
+std::size_t Loan::begin(std::size_t bytes, bool) { impl_->cache.workspace(bytes); return 0; }
 std::size_t Loan::predictor(std::size_t bytes) { impl_->cache.workspace(bytes); return 0; }
 std::size_t Loan::transfer_bytes() const { return 0; }
 void Loan::suspend() {}

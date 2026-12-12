@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react';
+import { optimizationApi } from '../../shared/api/resources/optimizations';
+import { OptimizationPackagesView } from '@shared/features/connections/OptimizationPackagesView';
 import { ScreenHeader } from '@shared/ui/display';
 import { errorMessage } from '@shared/formatters';
 import { useRuntime } from '../../app/RuntimeProvider';
@@ -516,6 +518,7 @@ export function ConnectionsPage() {
           </li>
         ))}
       </ul>
+      <OptimizationPackagesView key={connectionRevision} services={optimizationApi} tr={tr} disabled={busy} />
     </section>
   );
 }

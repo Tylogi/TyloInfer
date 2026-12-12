@@ -1,4 +1,5 @@
 export interface LoadOptions {
+  maxConcurrentRequests?: number;
   contextSize?: number;
   prefillChunkSize?: number;
   yarn?: boolean;
@@ -14,10 +15,12 @@ export interface LoadOptions {
   qsaKvBudgetBytes?: number;
   qsaKvRamBudgetBytes?: number;
   draftModelId?: string;
+  jevModelId?: string;
+  jevPriority?: 'primary' | 'jev';
   pinned?: boolean;
   idleTimeoutSeconds?: number;
   residentMemoryBytes?: number;
-  kvAllocation?: 'dynamic' | 'preallocated';
+  kvAllocation?: 'dynamic' | 'preallocated' | 'safe' | 'streaming';
   kvRamPreallocated?: boolean;
   qsaMode?: 'auto' | 'legacy' | 'fp16' | 'affine8' | 'tq4';
   automaticContext?: boolean;
@@ -35,6 +38,7 @@ export interface ModelDescription {
   bytes: number;
   state: 'unloaded' | 'loading' | 'loaded' | 'unloading' | 'failed' | 'deleted';
   activeRequests: number;
+  loadProgress?: { completed: number; total: number };
   settings: LoadOptions;
   error?: string;
 }
@@ -45,6 +49,8 @@ export interface NativeRuntimeStatus {
   status?: string;
   max_context?: number;
   active_requests?: number;
+  started_at?: number;
+  activity?: import('../../types/contracts/serving').ServingStatistics['activity'][number];
   requests?: number;
   sampling_defaults?: Record<string, unknown>;
   duplex_sampling_defaults?: Record<string, unknown>;

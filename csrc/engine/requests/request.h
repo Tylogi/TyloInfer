@@ -66,6 +66,7 @@ struct InferenceInput {
     std::optional<MfqMultimodalInput> media;
     bool prefix_cache_enabled = true;
     std::optional<std::size_t> benchmark_prompt_tokens;
+    bool default_output_limit = false;
 };
 
 struct ChatTemplateCapabilities {

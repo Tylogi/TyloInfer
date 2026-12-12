@@ -44,6 +44,7 @@ struct LoadOptions {
     std::string dflash2_draft_path;
     std::optional<bool> stream_layer_weights;
     bool prefetch_layer_weights = true;
+    bool transient_layer_weights = false;
 };
 
 /** Assemble the model into an owner retained by the caller. */

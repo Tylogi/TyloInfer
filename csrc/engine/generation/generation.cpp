@@ -250,7 +250,7 @@ struct Plain {
                 ? engine::prefill(model, state, executor, weights, budget, forward_options,
                     std::move(model_input), 1, output).hidden
                 : model.forward(std::move(model_input), state, forward_options);
-            executor.submit(state.storage());
+            if (executor.requires_state_on_submit()) executor.submit(state.storage());
             pending = sample_logits(sampler,
                 project(hidden, !(sampler.greedy() && !penalties && !input.token_constraint)),
                 graph.counts, input.token_constraint);
@@ -353,7 +353,7 @@ struct Native {
             if (!state.predictor || !state.predictor->belongs_to(*predictor))
                 throw std::invalid_argument("predictor state is unavailable or belongs to another model");
             budget.reserve(predictor->reset_growth(*state.predictor, 1));
-            predictor->reset(*state.predictor, 1);
+            predictor->reset_for_request(*state.predictor, 1);
         }
     }
     void release() {

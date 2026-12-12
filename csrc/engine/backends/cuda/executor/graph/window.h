@@ -54,12 +54,25 @@ private:
 class DecodeStream {
 public:
     DecodeStream();
+    explicit DecodeStream(StreamHandle stream);
     ~DecodeStream();
     void require_current() const;
     std::unique_ptr<tyloi::Executor::Scope> enter();
     void publish_to(const StreamHandle& consumer);
 private:
     friend class DecodeWindow;
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+// Publish every submitted stream before its outputs or request state are released.
+class DecodeStreamGroup {
+public:
+    explicit DecodeStreamGroup(const StreamHandle& consumer);
+    ~DecodeStreamGroup();
+    std::unique_ptr<tyloi::Executor::Scope> enter(DecodeStream& stream);
+    void join();
+private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
@@ -155,9 +168,17 @@ public:
     void retain(std::span<const Tensor> owners);
     void retain(std::span<const DenseTensor* const> dense, std::span<const Tensor> owners);
     void retain_result(Tensor value);
+    std::uint64_t binding_generation() const noexcept;
     bool matches(std::span<const Tensor> owners) const;
     bool matches(std::span<const DenseTensor* const> dense, std::span<const Tensor> owners) const;
     void set_compact_sampling(bool enabled,const char* role,int rows);
+    void prepare_verification_readout(std::int64_t rows);
+    static Tensor copy_completed_readout(const Tensor& host);
+    void record_verification_readout(const Tensor& logits);
+    // The host packet is readable after run(); its owner must outlive replay.
+    void publish_readout(const Tensor& packets, const Tensor& host);
+    void publish_readout(const Tensor& packets, const Tensor& host,
+        const Tensor& second, const Tensor& second_host);
     Tensor sample(const Tensor& logits,const Tensor& greedy_host,const Tensor& compact_host,int rows);
     class Signal {
     public:
@@ -226,6 +247,10 @@ public:
     void set_profile_geometry(const char* role,int rows) {profile_role_=role;profile_rows_=rows;}
     void set_profile_layer_kind(int layer,const char* kind) {if(layer_profile_)profile_kinds_[layer]=kind;}
     std::vector<GpuPhase> gpu_phases() const;
+    // Read existing cumulative wall counters without enabling trace I/O or GPU nodes.
+    std::array<std::int64_t, 7> replay_wall_ns() const noexcept {
+        return {reset_ns_, launch_ns_, serve_ns_, wait_ns_, finish_ns_, profile_ns_, replay_ns_};
+    }
     double capture_ms() const {return capture_ns_/1e6;}
     std::size_t nodes() const;
     std::size_t segments() const {return barriers_.size()+1;}
@@ -252,6 +277,9 @@ private:
     std::map<int, std::shared_ptr<SignalPage>> signal_pages_;
     struct Sampling;
     std::unique_ptr<Sampling> sampling_;
+    Tensor verification_control_, verification_host_;
+    std::int64_t verification_rows_ = 0;
+    bool verification_enabled_ = false;
     struct LayerPoint;
     struct ProfileClock;
     std::unique_ptr<ProfileClock> profile_clock_;

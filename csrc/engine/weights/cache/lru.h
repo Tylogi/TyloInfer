@@ -2,17 +2,23 @@
 
 #include <cassert>
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
 #include <limits>
 #include <list>
+#include <memory>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
+#if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
+#include <xmmintrin.h>
+#endif
 
 namespace tyloi::weights {
 
@@ -59,6 +65,16 @@ template<class Key, class Value, class Hash = std::hash<Key>> class Lru {
     }
 
 public:
+    // Retain a lookup only while this cache's membership revision is unchanged.
+    // The handle cannot outlive its cache; recency updates do not invalidate it.
+    class Lookup {
+        friend class Lru;
+        const Lru* owner_ = nullptr;
+        Entry* entry_ = nullptr;
+        std::optional<Key> key_;
+        std::size_t revision_ = 0;
+    };
+
     explicit Lru(std::optional<std::size_t> limit) : limit_(limit) {}
     Lru(const Lru&) = delete;
     Lru& operator=(const Lru&) = delete;
@@ -140,12 +156,71 @@ public:
     Value* get(const Key& key) {
         const auto entry = entries_.find(key);
         if (entry == entries_.end()) return nullptr;
-        entry->second.order = next_order();
-        recent_.splice(recent_.begin(), recent_, entry->second.recent);
-        if (entry->second.prefer)
-            preferred_.splice(preferred_.begin(), preferred_, entry->second.preferred);
-        return &entry->second.value;
+        return touch(entry->second);
     }
+
+    Value* get(const Key& key, Lookup& lookup) {
+        const auto entry = lookup_entry(key, lookup);
+        return entry ? touch(*entry) : nullptr;
+    }
+
+    struct Touch { Key key; Lookup* lookup; };
+
+    // Resolve and prefetch independent entries ahead of their ordered touches.
+    // No membership changes occur inside this operation, so all pointers stay
+    // valid and duplicates preserve the same order as individual get calls.
+    void touch_all(std::span<const Touch> requests) {
+        if (requests.empty()) return;
+        constexpr std::size_t ahead = 32;
+        std::array<Entry*, ahead> pending{};
+        for (std::size_t step = 0; step < requests.size() + ahead; ++step) {
+            if (step >= ahead) {
+                if (auto* entry = pending[step % ahead]) touch(*entry);
+            }
+            if (step < requests.size()) {
+                const auto& request = requests[step];
+                assert(request.lookup);
+                auto* entry = lookup_entry(request.key, *request.lookup);
+                pending[step % ahead] = entry;
+                if (entry) prefetch(&entry->recent);
+            }
+            if (step >= ahead / 2 && step - ahead / 2 < requests.size()) {
+                if (const auto* entry = pending[(step - ahead / 2) % ahead]) {
+                    prefetch(std::addressof(*entry->recent));
+                    if (entry->prefer) prefetch(std::addressof(*entry->preferred));
+                }
+            }
+        }
+    }
+
+private:
+    static void prefetch(const void* address) {
+#if defined(__GNUC__) || defined(__clang__)
+        __builtin_prefetch(address, 1, 3);
+#elif defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
+        _mm_prefetch(static_cast<const char*>(address), _MM_HINT_T0);
+#else
+        (void)address;
+#endif
+    }
+    Entry* lookup_entry(const Key& key, Lookup& lookup) {
+        if (lookup.owner_ != this || lookup.revision_ != revision_ || !lookup.key_ || *lookup.key_ != key) {
+            const auto entry = entries_.find(key);
+            lookup.entry_ = entry == entries_.end() ? nullptr : &entry->second;
+            lookup.owner_ = this;
+            lookup.revision_ = revision_;
+            lookup.key_ = key;
+        }
+        return lookup.entry_;
+    }
+
+    Value* touch(Entry& entry) {
+        entry.order = next_order();
+        recent_.splice(recent_.begin(), recent_, entry.recent);
+        if (entry.prefer) preferred_.splice(preferred_.begin(), preferred_, entry.preferred);
+        return &entry.value;
+    }
+public:
 
     // Placement changes rebuild this index once. Ordinary host insertions and
     // touches preserve its order without another cache-wide scan.

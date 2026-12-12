@@ -116,8 +116,8 @@ export const modelObjects = {
       { method: 'DELETE' },
     );
   },
-  status(id: string): Promise<ModelStatus> {
-    return request(`${endpoint(id)}/status`);
+  status(id: string, signal?: AbortSignal): Promise<ModelStatus> {
+    return request(`${endpoint(id)}/status`, { signal });
   },
   capabilities(id: string): Promise<NativeRuntimeStatus> {
     return request(`${endpoint(id)}/capabilities`);

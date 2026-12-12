@@ -2,8 +2,10 @@
 #include "engine/models/session/snapshot.h"
 
 #include "engine/models/qwen35/model.h"
+#include "engine/models/common/ffn.h"
 #include "engine/models/input.h"
 #include "engine/ops/ops.h"
+#include "engine/ops/state_copy.h"
 #include "engine/state/recurrent/layout.h"
 #include "engine/state/kv/precision.h"
 #if TYLOINFER_HAS_CUDA
@@ -261,6 +263,18 @@ std::vector<std::pair<tyloi::Device, std::size_t>> State::preallocate_growth() c
     return result;
 }
 
+engine::PrefillWorkspaceBytes State::prefill_workspace_bytes(std::int64_t tokens) const {
+    engine::PrefillWorkspaceBytes peak;
+    for (const auto& layer : owner_->layers) {
+        if (layer.device != owner_->device) continue;
+        std::visit([&](const auto& block) {
+            if (const auto* mlp = std::get_if<Mlp>(&block.ffn))
+                peak.loanable = std::max(peak.loanable, dense_ffn_prefill_bytes(*mlp, tokens));
+        }, layer.weights);
+    }
+    return peak;
+}
+
 std::vector<std::pair<tyloi::Device, std::size_t>> State::growth(
         const tyloi::models::Input& input, const tyloi::models::ForwardOptions& options) const {
     const auto [next_batch, tokens] = input.shape();
@@ -429,7 +443,7 @@ void State::finish_speculative(bool accept_all) {
 #endif
         for (auto& layer : layers) {
             if (auto* linear = std::get_if<LinearState>(&layer); linear && linear->projected.next_recurrent)
-                tyloi::ops::copy_into(linear->mixer.view().recurrent, linear->projected.next_recurrent);
+                tyloi::ops::copy_state_into(linear->mixer.view().recurrent, linear->projected.next_recurrent);
         }
 #if TYLOINFER_HAS_CUDA
         copies.flush();

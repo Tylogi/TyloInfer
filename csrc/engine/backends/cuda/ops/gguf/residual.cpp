@@ -1,5 +1,8 @@
 #include "residual.h"
 #include "projection.h"
+#include "prefill_fusion.h"
+#include "engine/backends/cuda/ops/projection/prefill.h"
+#include "components/error.h"
 #include "../../kernels/projection/gguf/linear.h"
 #include "../../kernels/projection/gguf/residual/residual.h"
 #include "../../kernels/projection/gguf/residual/residual_prepare.h"
@@ -25,8 +28,43 @@ namespace tyloi::cuda::gguf {
             weight.neuron_len<1 || weight.neuron_len>INT_MAX || weight.out>INT_MAX || streams<1 ||
             streams>INT_MAX || weight.out<streams || weight.out%streams || normalized.size(-1)!=weight.out)return {};
     const auto tokens=input.numel()/weight.neuron_len;
-    if(tokens<1 || tokens>4 || normalized.numel()!=tokens*weight.out)return {};
+    if(normalized.numel()!=tokens*weight.out)return {};
     const MfqCudaGuard guard(input.get_device());
+    if(tokens>=512 && tokens<=8192 && streams==4 && weight.type==GGML_TYPE_Q8_0 &&
+            weight.out==8192 && weight.neuron_len==256 && input.is_contiguous() && normalized.is_contiguous() &&
+            (reinterpret_cast<std::uintptr_t>(normalized.data_ptr())%16)==0) {
+        const auto* setting=prefill_tensorcore_setting();
+        if(!setting || setting[0]=='1' || setting[0]=='a') {
+            try {
+                auto product=gguf_prefill_product(weight,input);
+                if(product.defined()) {
+                    // Prove the ordinary FP32-output path can use the same
+                    // full-row GEMM, after its cached exponents exist. Keeping
+                    // the product live makes this admission conservative.
+                    bool full=false;
+                    {
+                        auto ordinary_output=cuda::empty({tokens,weight.out},input.options().dtype(kFloat32));
+                        full=prefill_weight_rows(weight.out,uint64_t(weight.neuron_len)*2+uint64_t(tokens)*2,
+                            32,input.get_device(),true)==weight.out;
+                    }
+                    if(full) {
+                        auto shape=normalized.sizes().vec();shape.back()/=streams;
+                        auto output=cuda::empty(shape,input.options());
+                        const auto stream=mfq_get_current_cuda_stream(input.get_device());
+                        for(const auto& tensor:{product.values,product.row_exponents,product.column_exponents,normalized,output})
+                            mfq_cuda_record_stream(tensor,stream);
+                        mix_scaled_hc_f16(product.values.data_ptr(),product.row_exponents.data_ptr<int32_t>(),
+                            product.column_exponents.data_ptr<int32_t>(),normalized.data_ptr<float>(),
+                            output.data_ptr<float>(),tokens,stream.stream());
+                        return output;
+                    }
+                }
+            } catch(const MfqResourceExhausted&) {
+                // All temporary owners have unwound before ordinary projection.
+            }
+        }
+    }
+    if(tokens<1 || tokens>4)return {};
     const auto source=input.reshape({tokens,weight.neuron_len}).contiguous();
     const auto values=normalized.contiguous();
     auto shape=normalized.sizes().vec();shape.back()/=streams;
@@ -52,7 +90,7 @@ std::vector<::tyloi::DenseTensor> gated_residual_pre(
             input.scalar_type()!=::tyloi::kFloat32 || streams<1 || streams>INT_MAX ||
             input.size(-1)<1 || input.size(-1)>INT_MAX || input.size(-1)%streams)return {};
     const auto width=input.size(-1),tokens=input.numel()/width,hidden=width/streams;
-    if(tokens<1 || tokens>maximum_tokens || tokens>8 || down.out<1 || down.neuron_len!=width || up.neuron_len!=down.out ||
+    if(tokens<1 || tokens>maximum_tokens || tokens>32 || down.out<1 || down.neuron_len!=width || up.neuron_len!=down.out ||
             up.out!=width || injection.neuron_len!=width || injection.out!=streams ||
             !tyloi::cuda::gguf::residual_mix_supported(up.type))return {};
     for(const auto* weight:{&down,&up,&injection})
@@ -136,9 +174,9 @@ std::vector<::tyloi::DenseTensor> gated_residual_pre(
         cudaStreamCaptureStatus capture{};
         const auto stream=mfq_current_cuda_stream();
         TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamIsCapturing(stream,&capture));
-        static std::atomic<unsigned> seen{};
-        const auto bit=1u<<unsigned(tokens+(capture==cudaStreamCaptureStatusActive?8:0));
-        if(!(seen.fetch_or(bit,std::memory_order_relaxed)&bit))std::fprintf(stderr,
+        static std::atomic<std::uint32_t> seen[2]{};
+        const auto bit=std::uint32_t(1)<<unsigned(tokens-1);
+        if(!(seen[capture==cudaStreamCaptureStatusActive].fetch_or(bit,std::memory_order_relaxed)&bit))std::fprintf(stderr,
             "native_gguf_gr_prepare actual_match=1 M=%lld captured=%d shared_quant=1 matrices=2 original_weights=1 fused_activation=%d fused_input=%d\n",
             static_cast<long long>(tokens),int(capture==cudaStreamCaptureStatusActive),int(fused_activation),int(fused_input));
     }

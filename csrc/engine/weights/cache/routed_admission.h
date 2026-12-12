@@ -1472,7 +1472,8 @@ private:
             const auto resident = std::ranges::count_if(images, &Image::resident);
             const bool hot = std::size_t(resident) == images.size();
             if (!hot && (resident || candidate.heat < engine::expert_min_admission_heat)) continue;
-            RankedCandidate entry{{candidate.bundle, images.size(), 0, 0, 0}, i, hot ? 1 : 0};
+            // Encoded images share paid slots across layers when their capacities fit.
+            RankedCandidate entry{{0, images.size(), 0, 0, 0}, i, hot ? 1 : 0};
             ranked_candidates_.push_back(entry);
         }
         const auto earlier = [](const RankedCandidate& a, const RankedCandidate& b) {
@@ -1482,6 +1483,7 @@ private:
         const auto compatible = [&](const auto& incoming, const auto& outgoing) {
             const auto& source = candidates[incoming.bundle];
             auto& target = candidates[outgoing.bundle];
+            if (source.bundle != target.bundle && (!source.retained || target.retained)) return false;
             if (!role_slot_mapping(source, target)) {
                 if (diagnostic) ++diagnostic->capacity_pair_rejections;
                 return false;

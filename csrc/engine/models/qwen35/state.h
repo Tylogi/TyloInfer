@@ -83,6 +83,7 @@ public:
     std::vector<std::pair<tyloi::Device, std::size_t>> preallocate_growth() const override;
     std::vector<std::pair<tyloi::Device, std::size_t>> growth(
         const tyloi::models::Input&, const tyloi::models::ForwardOptions&) const override;
+    engine::PrefillWorkspaceBytes prefill_workspace_bytes(std::int64_t tokens) const override;
     std::vector<std::pair<tyloi::Device, std::size_t>> growth_for(
         std::int64_t batch, std::int64_t tokens,
         const tyloi::models::ForwardOptions&) const;

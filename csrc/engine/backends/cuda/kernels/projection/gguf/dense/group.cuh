@@ -46,6 +46,52 @@ __global__ void __launch_bounds__(128,8) project_dense_group_single(DenseGroupPa
     }
 }
 
+// Homogeneous Q8 groups avoid the register budget and instruction footprint
+// of inactive mixed-format cases. Each row retains the original Q8 fragments,
+// FP32 accumulation order and output conversion.
+template<int Rows=2>
+__global__ void __launch_bounds__(128) project_dense_group_q8_single(DenseGroupPacket packet,int columns,
+        const block_q8_1* input,bool half_output) {
+    int index=0;
+    while(index+1<packet.count && blockIdx.x>=packet.entries[index].end)++index;
+    const auto& entry=packet.entries[index];const auto& p=entry.projection;
+    project_dense_reused_q8_body<GGML_TYPE_Q8_0,Rows>(static_cast<const uint8_t*>(p.packed),p.stride,
+        int(p.rows),columns,input,p.output,half_output,blockIdx.x-entry.begin);
+}
+
+// Two rows per warp increase the number of independent memory readers.
+// Prefetch four immutable fragments while retaining the Q8 addition tree.
+__global__ void __launch_bounds__(128) project_dense_group_q8_prefetched(DenseGroupPacket packet,const block_q8_1* input) {
+    constexpr int Prefetch=4,Rows=2;
+    tyloi::cuda::dependent_release();
+    int index=0;while(index+1<packet.count && blockIdx.x>=packet.entries[index].end)++index;
+    const auto& e=packet.entries[index];const auto& p=e.projection;
+    using F=PreparedDot<GGML_TYPE_Q8_0>;
+    const int lane=threadIdx.x,row0=((blockIdx.x-e.begin)*4+threadIdx.y)*Rows;
+    typename F::Weight weights[Prefetch][Rows];
+    #pragma unroll
+    for(int j=0;j<Prefetch;++j) {
+        const int frag=lane+j*32;
+        #pragma unroll
+        for(int r=0;r<Rows;++r)weights[j][r]=F::load(static_cast<const unsigned char*>(p.packed)+size_t(min(row0+r,int(p.rows)-1))*p.stride,frag/4,2*(frag%4));
+    }
+    tyloi::cuda::dependent_wait();
+    if(row0>=p.rows)return;
+    float sums[Rows]{};
+    #pragma unroll
+    for(int j=0;j<8;++j) {
+        const int frag=lane+j*32;
+        #pragma unroll
+        for(int r=0;r<Rows;++r) {
+            const auto w=j<Prefetch?weights[j][r]:F::load(static_cast<const unsigned char*>(p.packed)+size_t(min(row0+r,int(p.rows)-1))*p.stride,frag/4,2*(frag%4));
+            sums[r]+=F::apply(w,input+frag/4);
+        }
+    }
+    const float sum=tyloi::cuda::warp_sums::reduce<Rows>(sums,lane);
+    const int r=tyloi::cuda::warp_sums::index<Rows>(lane);
+    if(lane==tyloi::cuda::warp_sums::owner<Rows>(r) && row0+r<p.rows)static_cast<float*>(p.output)[row0+r]=sum;
+}
+
 // Keep long-K cooperation outside the ordinary mixed-format instruction body.
 __global__ void __launch_bounds__(128) project_dense_group_single_long(DenseGroupPacket packet,int columns,
         const block_q8_1* input,bool half_output) {
@@ -136,7 +182,7 @@ __device__ __forceinline__ void project_dense_group_entry(const DenseGroupEntry&
 
 // Complete whole-Q8 packets need one float per output and cooperating warp.
 // Other packets retain the mixed kernel and its position-major row layout.
-template<int M,int BlockWarps>
+template<int M,int BlockWarps,int FixedFormat=-1>
 __global__ void __launch_bounds__(32*BlockWarps) project_dense_group_whole(
         DenseGroupPacket packet,int columns,const block_q8_1* input,bool half_output) {
     static_assert(M>=2 && M<=4 && BlockWarps>=1 && BlockWarps<=4);
@@ -144,6 +190,10 @@ __global__ void __launch_bounds__(32*BlockWarps) project_dense_group_whole(
     int index=0;
     while(index+1<packet.count && blockIdx.x>=packet.entries[index].end)++index;
     const auto& entry=packet.entries[index];const unsigned tile=blockIdx.x-entry.begin;
+    if constexpr(FixedFormat>=0) {
+        project_dense_whole_group_entry<FixedFormat,M,BlockWarps>(entry,tile,columns,input,half_output,scratch);
+        return;
+    }
     switch(entry.projection.type) {
 #define TYLOINFER_GGUF_WHOLE_GROUP(Name) case GGML_TYPE_##Name: \
         project_dense_whole_group_entry<GGML_TYPE_##Name,M,BlockWarps>(entry,tile,columns,input,half_output,scratch);break;
@@ -174,4 +224,31 @@ __global__ void project_dense_group(DenseGroupPacket packet,int columns,const bl
 #undef TYLOINFER_GGUF_BATCH
     default:break;
     }
+}
+
+// Retain the four-warp dot's addition tree while staging every immutable
+// fragment before the wait. Mutable activation/output is accessed afterwards.
+__global__ void __launch_bounds__(128) project_dense_hc_q8_prefetched(DenseGroupPacket packet,const block_q8_1* input) {
+    constexpr int Prefetch=8;
+    using F=PreparedDot<GGML_TYPE_Q8_0>;
+    tyloi::cuda::dependent_release();
+    int lane=threadIdx.x,warp=threadIdx.y,tid=warp*32+lane;
+    const auto& entry=packet.entries[blockIdx.x>=packet.entries[0].end];
+    const auto& p=entry.projection;
+    const int row_id=blockIdx.x-entry.begin;
+    const auto* row=static_cast<const unsigned char*>(p.packed)+size_t(row_id)*p.stride;
+    typename F::Weight weights[Prefetch?Prefetch:1];
+    #pragma unroll
+    for(int j=0;j<Prefetch;++j){int f=tid+128*j;weights[j]=F::load(row,f/4,2*(f%4));}
+    tyloi::cuda::dependent_wait();
+    float sum=0;
+    #pragma unroll
+    for(int j=0;j<8;++j){int f=tid+128*j;auto w=j<Prefetch?weights[j]:F::load(row,f/4,2*(f%4));sum+=F::apply(w,input+f/4);}
+    __shared__ float partial[3][32];
+    if(warp)partial[warp-1][lane]=sum;
+    __syncthreads();if(warp)return;
+    #pragma unroll
+    for(int w=0;w<3;++w)sum+=partial[w][lane];
+    float v[1]{sum};sum=tyloi::cuda::warp_sums::reduce<1>(v,lane);
+    if(!lane)static_cast<float*>(p.output)[row_id]=sum;
 }

@@ -38,6 +38,8 @@ public:
     QsaRamCache(int capacity,int rows,int selected,int bits,const ::tyloi::TensorOptions& options,const Tensor& live,
                 bool ssd,const std::string& directory,Encode encode,bool adaptive_precision=true);
     ~QsaRamCache();
+    // Reserve canonical storage in the same pool used by subsequent appends.
+    void preallocate_context();
     // Use the cache's owning worker even after loader/request thread handoff.
     std::shared_ptr<void> hold_workspace(std::size_t bytes);
     void reserve_prefill_pinning(std::size_t bytes) const;
@@ -62,6 +64,11 @@ public:
     Tensor stage_graph_task(const Tensor& selected,int queries,int count,const Tensor& live,const Tensor& positions,int appended);
     void append(std::vector<tyloinfer::qsa::MicroblockImage> images,std::uint64_t epoch,
         bool fresh=false);
+    // Consume completed FP16/Affine8 archive views synchronously. The caller
+    // retains the archive; the cache copies into its normal accounted slabs.
+    void append_canonical_views(std::span<const tyloinfer::qsa::RamKvImage> images,std::uint64_t epoch);
+    // Batch only completed graph appends. Publish before any subsequent reader.
+    static void publish_together(std::span<QsaRamCache* const> caches,const std::function<void()>& append);
     void drain();
     // Use the cache's owning worker even when execution moved from the loader
     // thread to the request thread. Called after reset, outside graph capture.
@@ -84,7 +91,9 @@ public:
     void wait();
     void truncate(std::size_t blocks);
     bool graph_safe()const;
-    void activate_graph_cache(const std::shared_ptr<KvMemoryManager>& manager, std::size_t replay_growth);
+    std::pair<int,std::size_t> graph_cache_metadata() const;
+    void activate_graph_cache(const std::shared_ptr<KvMemoryManager>& manager, std::size_t replay_growth,
+        std::size_t directory_reserve);
     bool encoding_urgent()const;
     std::shared_ptr<tyloinfer::qsa::RamKvSnapshot> snapshot(std::size_t blocks);
     // Hold all incoming layer targets before hydrating the first layer. The

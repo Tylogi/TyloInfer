@@ -12,6 +12,7 @@ endif()
 set_target_properties(mfq-tensor PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 add_library(mfq-engine STATIC
+    plugins/loader.cpp
     config.cpp
     ops/storage.cpp
     ops/math.cpp
@@ -127,7 +128,7 @@ target_include_directories(mfq-engine
         ${PROJECT_SOURCE_DIR}/components/tokenizer/src
 )
 target_compile_features(mfq-engine PUBLIC cxx_std_20)
-target_link_libraries(mfq-engine PRIVATE mfq-host-memory Threads::Threads)
+target_link_libraries(mfq-engine PRIVATE mfq-host-memory Threads::Threads ${CMAKE_DL_LIBS})
 target_link_libraries(mfq-engine PUBLIC
     mfq-tensor
     mfq-model-source

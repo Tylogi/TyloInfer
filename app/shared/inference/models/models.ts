@@ -3,6 +3,7 @@ import { execFile } from 'node:child_process';
 import { readdir, readFile, realpath, stat, lstat, rm, rmdir } from 'node:fs/promises';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
+import { Optimizations } from './optimizations.ts';
 import { Database } from '../db/database.ts';
 import { ServerError } from '../errors.ts';
 import { Model, type LoadOptions, type ModelDescription } from './model.ts';
@@ -101,6 +102,7 @@ interface FileEntry {
 
 export class Models {
   readonly database: Database;
+  readonly optimizations: Optimizations;
   readonly options: ModelsOptions;
   private instances = new Map<string, Model>();
   private reservations = new Map<string, number | null>();
@@ -112,6 +114,7 @@ export class Models {
 
   constructor(database: Database, options: ModelsOptions) {
     this.database = database;
+    this.optimizations = new Optimizations(options, () => this.reservations.size > 0);
     this.options = {
       ...options,
       roots: [
@@ -129,6 +132,9 @@ export class Models {
       if (value !== undefined && (!Number.isSafeInteger(value) || value < 1))
         throw new ServerError(400, 'invalid_configuration', `${name} must be a positive integer`);
     }
+    if (
+      options.maxRequests !== undefined && options.maxRequests > 32
+    ) throw new ServerError(400, 'invalid_configuration', 'maxRequests must be 1–32');
     if (
       options.memoryBudgetBytes !== undefined &&
       (!Number.isSafeInteger(options.memoryBudgetBytes) || options.memoryBudgetBytes < 0)
@@ -362,7 +368,7 @@ export class Models {
   }
 
   configuration(): ModelsConfiguration {
-    return this.database.getSetting('modelsConfiguration', {
+    const settings = this.database.getSetting<ModelsConfiguration>('modelsConfiguration', {
       defaults: {},
       maxModels: this.options.maxInstances ?? 1,
       maxRequests: this.options.maxRequests ?? 1,
@@ -370,6 +376,7 @@ export class Models {
       preferRemote: true,
       localFallback: true,
     });
+    return { ...settings, maxRequests: Math.min(32, settings.maxRequests) };
   }
 
   configure(input: Partial<ModelsConfiguration>): ModelsConfiguration {
@@ -395,8 +402,8 @@ export class Models {
       next.defaults,
     );
     for (const key of ['maxModels', 'maxRequests'] as const)
-      if (!Number.isSafeInteger(next[key]) || next[key] < 1 || next[key] > 1024)
-        throw new ServerError(400, 'invalid_configuration', `${key} must be 1–1024`);
+      if (!Number.isSafeInteger(next[key]) || next[key] < 1 || next[key] > (key === 'maxRequests' ? 32 : 1024))
+        throw new ServerError(400, 'invalid_configuration', `${key} must be 1–${key === 'maxRequests' ? 32 : 1024}`);
     if (
       next.memoryBudgetBytes !== null &&
       (!Number.isSafeInteger(next.memoryBudgetBytes) || next.memoryBudgetBytes < 1)
@@ -647,7 +654,10 @@ export class Models {
         'Other registered models reference these files',
       );
     for (const other of this.records().filter((item) => item.id !== record.id)) {
-      for (const companion of this.effectiveSettings(other.id).companionPaths ?? []) {
+      const settings = this.effectiveSettings(other.id);
+      if (settings.jevModelId === record.id || settings.draftModelId === record.id)
+        throw new ServerError(409, 'model_files_shared', 'Remove the model pairing before deleting these files');
+      for (const companion of settings.companionPaths ?? []) {
         const path = await realpath(companion).catch(() => undefined);
         if (path && plan.files.some((file) => file.path === path || inside(path, file.path)))
           throw new ServerError(
@@ -958,6 +968,7 @@ export class Models {
 
   async close(): Promise<void> {
     this.closed = true;
+    await this.optimizations.close();
     await Promise.all([...this.instances.values()].map((model) => model.unload({ force: true })));
   }
 }

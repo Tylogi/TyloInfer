@@ -1,6 +1,14 @@
 import type { RpcCall } from './types.js';
 import { validPayload, fields, id, loadOptions, object, text } from './validation.js';
 export function resolvePageAction(endpoint: string, payload: any): RpcCall | null {
+  if (endpoint === 'optimizations/list' && fields(payload, ['refresh']) && typeof payload.refresh === 'boolean')
+    return { kind: 'query', maintenance: true, validResult: value => Array.isArray(value?.data) };
+  if (endpoint === 'optimizations/job' && fields(payload, ['id']) && id(payload.id))
+    return { kind: 'read', validResult: value => value?.id === payload.id && text(value.status) };
+  if (endpoint === 'optimizations/install' && fields(payload, ['id', 'version']) && id(payload.id) && text(payload.version, 128))
+    return { kind: 'write', validResult: value => id(value?.id) && text(value.status) };
+  if (endpoint === 'optimizations/configure' && fields(payload, ['id', 'enabled']) && id(payload.id) && typeof payload.enabled === 'boolean')
+    return { kind: 'write', validResult: value => value?.id === payload.id && value.enabled === payload.enabled };
   if (endpoint === 'aliases/set' && fields(payload, ['alias', 'model'], ['alias', 'model']) && text(payload.alias, 128) && /^[\w][\w./:-]{0,127}$/.test(payload.alias) && id(payload.model)) return { kind: 'write', validResult: value => value?.alias === payload.alias && value.model === payload.model };
   if (endpoint === 'aliases/delete' && fields(payload, ['alias', 'confirmed'], ['alias', 'confirmed']) && text(payload.alias, 128) && /^[\w][\w./:-]{0,127}$/.test(payload.alias) && payload.confirmed === true) return { kind: 'write', validResult: value => value?.deleted === payload.alias };
   if (endpoint === 'nodes/save') {

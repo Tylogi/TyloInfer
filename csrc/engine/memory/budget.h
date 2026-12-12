@@ -78,6 +78,8 @@ public:
         std::span<const std::pair<Device, std::size_t>> pinned_growth = {});
     bool place_graph_snapshots(std::span<const std::pair<Device, std::size_t>> growth);
     void workspace(Device device, std::size_t bytes);
+    void borrow_dense_workspace(Device device, std::size_t bytes,
+        const std::filesystem::path& paused_spill_directory = {});
     std::int64_t tiled_workspace(Device device, weights::Loan& loan, const Workspace& request,
         bool allow_dense_loan = true);
     struct BatchWorkspace {
@@ -103,7 +105,6 @@ private:
     ::tyloi::Executor::Memory memory(Device device) const;
     std::size_t trim_prefix(std::size_t bytes, Device device);
     void prefill_workspace(Device device, std::size_t bytes);
-    void prefill_borrow_dense(Device device, std::size_t bytes);
     ::tyloi::Executor& executor_;
     ::tyloi::weights::Memory& weight_memory_;
     ::tyloi::weights::Cache& weights_;

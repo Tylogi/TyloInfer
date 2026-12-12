@@ -93,6 +93,8 @@ __global__ __launch_bounds__(128) void gdn_prefill_keyhead_kernel(
     }
 }
 
+#include "prefill_warp.inc"
+
 template<bool Transposed,bool Tiled,bool Prepared>
 bool launch_gdn_prefill_keyhead(int B,int Hq,int Hv,int T,const float* q,const float* k,const float* v,
         const float* g,const float* beta,const float* state,float* out,float* next,cudaStream_t stream) {
@@ -113,6 +115,24 @@ bool launch_gdn_prefill_keyhead(int B,int Hq,int Hv,int T,const float* q,const f
         auto kernel=(Hv/Hq)%Values==0
             ?gdn_prefill_keyhead_kernel<Values,Transposed,Tiled,Prepared,true>
             :gdn_prefill_keyhead_kernel<Values,Transposed,Tiled,Prepared,false>;
+        // A single value head does not amortize cross-warp barriers. Keep the
+        // same four contiguous FP32 partial sums inside each warp instead.
+        if constexpr(Values==1) {
+            auto warp_kernel=gdn_prefill_warp_kernel<1,Transposed,Tiled,Prepared,true,16>;
+            int resident=0;gdn_check(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&resident,warp_kernel,64,0));
+            if(resident>0) {
+                warp_kernel<<<dim3(B*Hv,8),64,0,stream>>>(q,k,v,g,beta,state,out,next,Hq,Hv,T);
+                if(const auto* trace=std::getenv("TYLOINFER_TRACE_KERNEL_DISPATCH");trace && trace[0]=='1') {
+                    static std::atomic<bool> reported{false};
+                    if(!reported.exchange(true)) {
+                        cudaFuncAttributes attributes{};gdn_check(cudaFuncGetAttributes(&attributes,warp_kernel));
+                        std::fprintf(stderr,"native_gdn_prefill_warp actual_match=1 heads=%d tokens=%d registers=%d local_bytes=%zu blocks=%lld sms=%d\n",
+                            Hv,T,attributes.numRegs,attributes.localSizeBytes,8ll*B*Hv,cached_sms);
+                    }
+                }
+                return true;
+            }
+        }
         int resident=0;gdn_check(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&resident,kernel,128,0));
         if(resident<=0)return false;
         kernel<<<dim3(B*Hq*groups,4),dim3(32,4),0,stream>>>(q,k,v,g,beta,state,out,next,Hq,Hv,T);

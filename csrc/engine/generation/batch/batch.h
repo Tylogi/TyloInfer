@@ -2,7 +2,10 @@
 #include "../step.h"
 #include "../prefill/activity.h"
 #include "../../requests/policy.h"
+#include "../../config.h"
 #include "components/error.h"
+#include <chrono>
+#include <cstdio>
 #include <deque>
 #include <exception>
 #include <functional>
@@ -287,6 +290,20 @@ template <class Ops> class ContinuousBatch : public Batch {
     }
 
     void step(const std::vector<std::string>& eligible) override {
+        using ProfileClock = std::chrono::steady_clock;
+        const bool profile = environment_enabled("TYLOINFER_PROFILE_BATCH_STEPS", false);
+        auto previous = profile ? ProfileClock::now() : ProfileClock::time_point{};
+        const auto started = previous;
+        double sync_ms=0, decode_ms=0, publish_ms=0, report_ms=0;
+        std::int64_t emitted=0, input_tokens=0;
+        const auto active_before=state.active.size();
+        const auto elapsed = [&] {
+            if (!profile) return 0.0;
+            const auto now=ProfileClock::now();
+            const auto ms=std::chrono::duration<double,std::milli>(now-previous).count();
+            previous=now;
+            return ms;
+        };
         for (const auto& request : state.active) {
             const auto& work = *requests.at(request->id);
             request->eligible = work.decode &&
@@ -317,21 +334,27 @@ template <class Ops> class ContinuousBatch : public Batch {
             if constexpr (requires { operations.release_prefill_workspace(); })
                 if (!run_decode && prefill == requests.end()) operations.release_prefill_workspace();
             if constexpr (requires { operations.synchronize(state); }) operations.synchronize(state);
+            sync_ms=elapsed();
             if (run_decode) {
                 decoding_operation = true;
                 auto decoded = operations.decode(state);
+                decode_ms=elapsed();
                 decoding_operation = false;
                 for (const auto& request : state.active) if (request->eligible) {
                     auto& work = *requests.at(request->id);
+                    const auto produced=request->produced;
                     work.result = operations.sample(request, decoded);
                     if (!work.custom) publish(work, false);
+                    emitted+=request->produced-produced;
                     request->cache_length = operations.cache_length(request);
                     work.decode = false;
                 }
+                publish_ms=elapsed();
                 for (const auto& request : state.active) if (request->eligible) {
                     const auto& work = *requests.at(request->id);
                     if (!work.custom) operations.report(request, *work.output);
                 }
+                report_ms=elapsed();
             } else if (prefill != requests.end()) {
                 prefill_work.push_back(prefill->second);
                 using Item = std::pair<std::shared_ptr<Request>, PrefillChunk>;
@@ -408,6 +431,7 @@ template <class Ops> class ContinuousBatch : public Batch {
                     work.prefill.reset();
                 }
                 operations.resume_decode(cache_position());
+                for(const auto& item:items)input_tokens+=item.second.count;
                 for (std::size_t row = 0; row < samples.size(); ++row)
                     if (samples[row].publish_routes) {
                         const auto* output = prefill_work[row]->output;
@@ -479,6 +503,15 @@ template <class Ops> class ContinuousBatch : public Batch {
             }
             recover(error);
             throw;
+        }
+        if(profile && (run_decode || input_tokens)) {
+            const auto finished=ProfileClock::now();
+            std::fprintf(stderr,"runtime_batch_step_profile kind=%s active_before=%zu active_after=%zu input=%lld emitted=%lld start_us=%lld end_us=%lld total_ms=%.6f sync_ms=%.6f decode_ms=%.6f publish_ms=%.6f report_ms=%.6f\n",
+                run_decode?"decode":"prefill",active_before,state.active.size(),
+                static_cast<long long>(input_tokens),static_cast<long long>(emitted),
+                static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(started.time_since_epoch()).count()),
+                static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(finished.time_since_epoch()).count()),
+                std::chrono::duration<double,std::milli>(finished-started).count(),sync_ms,decode_ms,publish_ms,report_ms);
         }
     }
 

@@ -426,6 +426,23 @@ using ExpertGateUp = DenseTensor (*)(const Tensor& gate, const Tensor& up, const
 using ExpertDown = bool (*)(const Tensor& weight, const DenseTensor& addresses,
     const weights::ExpertRows& rows, const DenseTensor& input, DenseTensor& output, bool preserve_missing);
 
+// Optional numeric override for immutable, backend-prepared expert view tables.
+// It borrows Core-owned buffers; false retains the ordinary kernels.
+using ExpertFixed = bool (*)(const DenseTensor& gate, const DenseTensor& up, const DenseTensor& down,
+    const DenseTensor& ids, const void* input, const float* weights, DenseTensor& hidden, DenseTensor& output,
+    int input_width, int hidden_width, int output_width, int experts, float limit, std::uintptr_t stream);
+
+// Optional arithmetic for an immutable CPU/device pair of indexed job arrays.
+// Core owns job construction, residency, input/output buffers and stream life.
+using ExpertIndexedDown = bool (*)(const void* host_jobs, const void* device_jobs,
+    std::size_t job_size, const DenseTensor& input, DenseTensor& output,
+    std::size_t count, std::int64_t rows, std::uintptr_t stream);
+
+using ExpertIndexedShort = bool (*)(const void* host_jobs, const void* device_jobs,
+    std::size_t job_size, const DenseTensor& input, DenseTensor& output,
+    std::size_t count, std::int64_t rows, int tile, bool pair, float limit, std::uintptr_t stream);
+
+using SharedExpertScale = DenseTensor (*)(const DenseTensor& input,const DenseTensor& weight,const DenseTensor& output);
 struct ExpertSpec {
     MlpActivation activation = MlpActivation::silu_gated;
     double swiglu_limit = 0;
@@ -433,6 +450,11 @@ struct ExpertSpec {
     ExpertGateUp gate_up = nullptr;
     ExpertDown down = nullptr;
     bool unique_per_token = false;
+    ExpertFixed fixed = nullptr;
+    SharedExpertScale shared_scale = nullptr;
+    ExpertIndexedDown indexed_down = nullptr;
+    ExpertIndexedShort indexed_short = nullptr;
+    bool stage_indexed_jobs = false;
 };
 struct RoutedExperts { Tensor values; bool reduced = false; };
 struct SelectedExperts { Tensor ids, weights; };

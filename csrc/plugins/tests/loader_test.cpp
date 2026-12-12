@@ -2,6 +2,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
+#include <fstream>
 #include <stdexcept>
 #include <string>
 namespace fs = std::filesystem;
@@ -30,6 +31,15 @@ int main(int argc, char** argv) try {
     fs::copy_file(argv[2], file, fs::copy_options::overwrite_existing);
     const auto* api = load("fixture", host);
     require(api, "installation after a failed lookup was ignored");
+    require(loaded("fixture"), "mapped package was not reported");
+    bool replaced = false;
+    require(!replace_installation("fixture", [&] { replaced = true; }) && !replaced,
+        "mapped library was replaced");
+    { std::ofstream disabled(folder / ".disabled"); }
+    require(!load("fixture", host), "disabled package selected for a new model");
+    require(api->probe(nullptr, 0) == 1, "disabling a package invalidated an existing model");
+    fs::remove(folder / ".disabled");
+    require(load("fixture", host) == api, "re-enabling a mapped package failed");
     auto invalid = *api;
     invalid.struct_size = 0;
     require(!compatible(&invalid, "fixture", host), "truncated table accepted");

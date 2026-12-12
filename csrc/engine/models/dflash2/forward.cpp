@@ -279,7 +279,55 @@ void Draft::seed_target_context(MtpState& value, const Tensor& hidden, std::int6
     append_target_context(value, hidden, count - hidden.size(1));
 }
 
-StepSequence<Tensor> Draft::draft_block(MtpState& value, const Tensor& anchor, int requested,
+void Draft::append_target_context_batch(std::span<const MtpContextRow> rows) const {
+    if (rows.size() < 2) {
+        for (const auto& row : rows) {
+            if (!row.state) throw std::invalid_argument("DFlash2 context batch state is missing");
+            append_target_context(*row.state, row.hidden, row.start);
+        }
+        return;
+    }
+    const auto stream = cuda::current_stream(device.index);
+    std::vector<State*> states;
+    std::vector<Tensor> inputs, positions;
+    std::vector<std::int64_t> offsets{0}, ends;
+    for (const auto& row : rows) {
+        if (!row.state) throw std::invalid_argument("DFlash2 context batch state is missing");
+        auto& request = state<State>(*row.state);
+        if (std::ranges::find(states, &request) != states.end())
+            throw std::invalid_argument("DFlash2 context batch repeats a request");
+        validate_context(config, request, row.hidden, row.start);
+        const auto count = row.hidden.size(1);
+        const auto retained = std::min<std::int64_t>(count, config.window);
+        states.push_back(&request);
+        inputs.push_back(ops::slice(row.hidden, 1, count-retained, count));
+        positions.push_back(ops::arange(row.start+count-retained, row.start+count, device));
+        offsets.push_back(offsets.back()+retained);
+        ends.push_back(row.start+count);
+    }
+    const auto input = ops::contiguous(ops::cast(ops::cat(inputs,1), kFloat32, device)).dense();
+    const auto selected = ops::cat(positions,0).dense();
+    auto projected = project(context_projection, input, stream);
+    auto norm = normalize(projected, hidden_norm, config.epsilon, stream);
+    auto rotary = table(selected, config, stream);
+    for (int layer = 0; layer < config.layers; ++layer) {
+        auto kv = project({&layers[layer].k, &layers[layer].v}, norm.values, stream, &norm);
+        for (std::size_t row = 0; row < rows.size(); ++row) {
+            auto& request = *states[row];
+            const auto count = offsets[row+1]-offsets[row];
+            auto k = kv[0].narrow(1,offsets[row],count), v = kv[1].narrow(1,offsets[row],count);
+            auto rotation = rotary.narrow(0,offsets[row],count), position = selected.narrow(0,offsets[row],count);
+            record(stream, {k,v,rotation,position,request.keys[layer],request.values[layer]});
+            raw::store_context(k.data_ptr<float>(), v.data_ptr<float>(), layers[layer].k_norm.data_ptr<float>(),
+                rotation.data_ptr<float>(), position.data_ptr<std::int64_t>(), request.keys[layer].data_ptr(),
+                request.values[layer].data_ptr(), int(count), config.kv_heads, config.dimension, config.window,
+                config.epsilon, stream.stream(), compact_kv);
+        }
+    }
+    for (std::size_t row = 0; row < rows.size(); ++row) commit_context(*states[row], ends[row]);
+}
+
+StepSequence<Tensor> Draft::draft_hidden(MtpState& value, const Tensor& anchor, int requested,
         bool graph, const Tensor& features) const {
     auto& s = state<State>(value);
     const auto& c = config;
@@ -378,20 +426,36 @@ StepSequence<Tensor> Draft::draft_block(MtpState& value, const Tensor& anchor, i
         ids.narrow(1, 0, 1).copy_(anchor.dense().reshape({1, 1}));
         hidden = block_hidden(*this, s, ids, positions, stream);
     }
-    auto norm = normalize(hidden.narrow(1, 1, requested), final_norm, c.epsilon, stream);
-    auto logits = ops::contiguous(ops::cast(target.logits(norm.values, true, LogitPrecision::input), ScalarType::float32)).dense();
+    co_yield Tensor{std::move(hidden)};
+}
+
+namespace {
+std::vector<Tensor> finish_blocks(const Draft& model, std::span<const MtpBlockRow> rows,
+        const std::vector<Tensor>& hidden_rows) {
+    const auto& c = model.config;
+    const auto device = model.device;
+    const auto stream = cuda::current_stream(device.index);
+    ops::ProfileRange readout("dflash2.readout", device);
+    auto hidden = (hidden_rows.size() == 1 ? hidden_rows.front() : ops::cat(hidden_rows, 1)).dense();
+    const auto requested = hidden.size(1);
+    auto norm = normalize(hidden, model.final_norm, c.epsilon, stream);
+    auto logits = ops::contiguous(ops::cast(model.target.logits(norm.values, true, LogitPrecision::input), ScalarType::float32)).dense();
     if (logits.numel() != std::int64_t(requested) * c.vocabulary || logits.device() != device)
         throw std::invalid_argument("DFlash2 target logits differ");
     logits = logits.reshape({1, requested, c.vocabulary});
-    auto compact = sample_top_k_compact_cuda(logits.reshape({requested, c.vocabulary}), c.candidates);
-    auto selector = project(selector_projection, norm.values, stream);
+    auto compact = ops::measure("dflash2.candidates", device, [&] {
+        return sample_top_k_compact_cuda(logits.reshape({requested, c.vocabulary}), c.candidates);
+    });
+    auto selector = ops::measure("dflash2.selector_projection", device, [&] {
+        return project(model.selector_projection, norm.values, stream);
+    });
     DenseTensor successor_rows;
-    if (successor.is_cpu()) {
+    if (model.successor.is_cpu()) {
         const auto candidates = compact.cpu();
         const auto rows = std::int64_t(requested) * c.candidates;
-        auto host = empty({rows, c.rank}, successor.options());
+        auto host = empty({rows, c.rank}, model.successor.options());
         const auto* indices = candidates.data_ptr<std::int64_t>();
-        const auto* table = successor.data_ptr<std::uint16_t>();
+        const auto* table = model.successor.data_ptr<std::uint16_t>();
         auto* destination = host.data_ptr<std::uint16_t>();
         for (std::int64_t row = 0; row < rows; ++row) {
             const auto token = std::uint32_t(indices[row]);
@@ -402,11 +466,83 @@ StepSequence<Tensor> Draft::draft_block(MtpState& value, const Tensor& anchor, i
         }
         successor_rows = host.to(device);
     }
-    s.compact = std::move(compact);
-    s.selector = std::move(selector);
-    s.successor_rows = std::move(successor_rows);
-    s.row = 0;
-    co_yield Tensor{std::move(logits)};
+    std::vector<Tensor> result;
+    std::int64_t offset = 0;
+    for (const auto& row : rows) {
+        auto& state = static_cast<State&>(*row.state);
+        state.compact = compact.narrow(0, offset, row.depth);
+        state.selector = selector.narrow(1, offset, row.depth);
+        state.successor_rows = successor_rows.defined()
+            ? successor_rows.narrow(0, offset * c.candidates, row.depth * c.candidates) : DenseTensor{};
+        state.row = 0;
+        result.emplace_back(logits.narrow(1, offset, row.depth));
+        offset += row.depth;
+    }
+    if (offset != requested) throw std::logic_error("DFlash2 batched readout row count differs");
+    return result;
+}
+}
+
+StepSequence<Tensor> Draft::draft_block(MtpState& value, const Tensor& anchor, int requested,
+        bool graph, const Tensor& features) const {
+    auto& request = state<State>(value);
+    const auto consumer = cuda::current_stream(device.index);
+    std::vector<Tensor> hidden;
+    cuda::DecodeStreamGroup pending(consumer);
+    auto scope = request.stream ? pending.enter(*request.stream) : nullptr;
+    auto job = draft_hidden(value, anchor, requested, graph, features);
+    while (auto step = job.next()) {
+        if (step.graph) {
+            scope.reset();
+            pending.join();
+            co_yield std::move(*step.graph);
+            scope = request.stream ? pending.enter(*request.stream) : nullptr;
+        }
+        else if (step.value) hidden.push_back(ops::slice(*step.value, 1, 1, requested + 1));
+    }
+    scope.reset();
+    pending.join();
+    if (hidden.size() != 1) throw std::logic_error("DFlash2 hidden draft is missing");
+    const std::array<MtpBlockRow, 1> rows{{{&value, anchor, requested, features}}};
+    auto result = finish_blocks(*this, rows, hidden);
+    co_yield std::move(result.front());
+}
+
+StepSequence<std::vector<Tensor>> Draft::draft_blocks(std::span<const MtpBlockRow> rows, bool graph) const {
+    if (rows.size() < 2) co_return;
+    std::vector<State*> states;
+    for (const auto& row : rows) {
+        if (!row.state || row.depth < 1 || row.depth > maximum_draft_depth())
+            throw std::invalid_argument("DFlash2 batch depth or state differs");
+        auto* request = &state<State>(*row.state);
+        if (std::ranges::find(states, request) != states.end())
+            throw std::invalid_argument("DFlash2 batch repeats a request");
+        if (!request->stream)
+            request->stream = std::make_unique<cuda::DecodeStream>(cuda::stream_from_pool(false, device.index));
+        states.push_back(request);
+    }
+    const auto consumer = cuda::current_stream(device.index);
+    std::vector<Tensor> hidden;
+    cuda::DecodeStreamGroup pending(consumer);
+    for (const auto& row : rows) {
+        auto& request = state<State>(*row.state);
+        auto scope = pending.enter(*request.stream);
+        auto job = draft_hidden(*row.state, row.ids, row.depth, graph, row.context);
+        const auto previous = hidden.size();
+        while (auto step = job.next()) {
+            if (step.graph) {
+                scope.reset();
+                pending.join();
+                co_yield std::move(*step.graph);
+                scope = pending.enter(*request.stream);
+            }
+            else if (step.value) hidden.push_back(ops::clone(ops::slice(*step.value, 1, 1, row.depth + 1)));
+        }
+        scope.reset();
+        if (hidden.size() != previous + 1) throw std::logic_error("DFlash2 batch hidden draft is missing");
+    }
+    pending.join();
+    co_yield finish_blocks(*this, rows, hidden);
 }
 
 Tensor Draft::draft_next(MtpState& value, const Tensor& logits, const Tensor& previous) const {

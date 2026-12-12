@@ -83,7 +83,7 @@ export function ModelsConfiguration() {
             <input
               type="number"
               min="1"
-              max="1024"
+              max="32"
               value={configuration.maxRequests}
               onChange={(event) =>
                 setConfiguration({ ...configuration, maxRequests: Number(event.target.value) })

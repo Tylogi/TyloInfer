@@ -13,6 +13,10 @@
 namespace tyloi::cuda {
 namespace {
 
+struct StringHash {
+    using is_transparent=void;
+    std::size_t operator()(std::string_view value) const noexcept { return std::hash<std::string_view>{}(value); }
+};
 // Retired knob names that still steer their renamed successor.  Consulted only
 // when the current name is unset, so an existing launch script keeps working.
 const char* retired_alias(const char* name) {
@@ -30,7 +34,7 @@ struct State {
     std::vector<std::string> order;
     std::unordered_set<std::string> seen;
     // Present only while frozen: nullopt means "looked up, not set".
-    std::unordered_map<std::string, std::optional<std::string>> memo;
+    std::unordered_map<std::string, std::optional<std::string>, StringHash, std::equal_to<>> memo;
 };
 
 State& state() {

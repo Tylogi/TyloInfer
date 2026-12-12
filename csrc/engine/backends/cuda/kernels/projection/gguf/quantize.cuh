@@ -10,17 +10,31 @@ __device__ __forceinline__ void store_projection(void* output,std::int64_t at,fl
 __device__ float finite_half(float value) {
     return fabsf(value) > 65504.f ? copysignf(65504.f, value) : value;
 }
+template<bool IntegerMaximum=false,bool StoreSum=true>
 __device__ __forceinline__ void store_q8(float value,std::int64_t i,block_q8_1* output) {
     float maximum = fabsf(value), sum = value;
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__>=800
+    if constexpr(IntegerMaximum) {
+        const unsigned bits=__reduce_max_sync(0xffffffffu,__float_as_uint(maximum));
+        // Positive finite floats and infinity have the same unsigned ordering.
+        // Preserve fmaxf's NaN behavior through the original reduction.
+        if(bits<=0x7f800000u)maximum=__uint_as_float(bits);
+        else for(int offset=16;offset;offset>>=1)
+            maximum=fmaxf(maximum,__shfl_xor_sync(0xffffffffu,maximum,offset));
+        if constexpr(StoreSum)for(int offset=16;offset;offset>>=1)
+            sum+=__shfl_xor_sync(0xffffffffu,sum,offset);
+    } else
+#endif
     for (int offset = 16; offset; offset >>= 1) {
         maximum = fmaxf(maximum, __shfl_xor_sync(0xffffffffu, maximum, offset));
-        sum += __shfl_xor_sync(0xffffffffu, sum, offset);
+        if constexpr(StoreSum)sum += __shfl_xor_sync(0xffffffffu, sum, offset);
     }
     // Keep extreme activation blocks finite, as in Strata q8_1_finite.hpp.
     const float scale = finite_half(maximum / 127.f);
     const float q = maximum == 0 ? 0 : roundf(value / scale);
     output[i / 32].qs[i % 32] = std::int8_t(fminf(127.f, fmaxf(-127.f, q)));
-    if (i % 32 == 0) output[i / 32].ds = __floats2half2_rn(scale, finite_half(sum));
+    // Symmetric consumers use only the scale; keep the unused word deterministic.
+    if (i % 32 == 0) output[i / 32].ds = __floats2half2_rn(scale, StoreSum ? finite_half(sum) : 0.f);
 }
 // Internal M=1 packet: aligned int8 coordinates, then the original half2
 // scale/sum words. Quantization and total packet size match Q8_1 exactly.

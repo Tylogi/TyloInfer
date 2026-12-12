@@ -160,6 +160,30 @@ int main() try {
     using namespace tyloi::engine;
     TokenizerFixture fixture;
     TextProcessor recurrent(fixture.path.string(), fixture.vocabulary, "qwen4_exp");
+    {
+        InferenceInput input;
+        input.chat = false;
+        input.prompt = "abc";
+        input.sampling.max_tokens = 65536;
+        input.default_output_limit = true;
+        const auto normal = recurrent.prepare(input, 262144);
+        require(normal.sampling.max_tokens == 65536, "default output limit was reduced without context pressure");
+        const auto compact = recurrent.prepare(input, 32);
+        require(compact.prompt.size() + compact.sampling.max_tokens == 32,
+            "default output limit did not use the remaining context");
+        input.default_output_limit = false;
+        bool rejected = false;
+        try { (void)recurrent.prepare(input, 32); }
+        catch (const InferenceInputError& error) { rejected = error.code == InferenceInputErrorCode::ContextLength; }
+        require(rejected, "explicit output limit silently changed");
+        input.sampling.max_tokens = 7;
+        require(recurrent.prepare(input, 32).sampling.max_tokens == 7, "explicit output limit was lost");
+        input.default_output_limit = true;
+        rejected = false;
+        try { (void)recurrent.prepare(input, normal.prompt.size()); }
+        catch (const InferenceInputError& error) { rejected = error.code == InferenceInputErrorCode::ContextLength; }
+        require(rejected, "a full context accepted generation");
+    }
     const auto prepare = [&](const std::string& user, bool cache = true) {
         InferenceInput input;
         input.chat = true;

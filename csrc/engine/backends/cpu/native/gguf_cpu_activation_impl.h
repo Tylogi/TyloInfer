@@ -4,6 +4,15 @@
 #include <cmath>
 
 namespace tyloi::cpu::gguf::detail {
+inline float swiglu_fused_f16_scalar(float gate, float up, float limit) {
+    const auto half = [](float value) { return ggml_fp16_to_fp32(ggml_fp32_to_fp16(value)); };
+    float g = half(gate), u = half(up);
+    if (limit > 0) {
+        g = std::fmin(g, limit);
+        u = std::fmax(-limit, std::fmin(u, limit));
+    }
+    return half(u * (g / (1.f + std::exp(-g))));
+}
 inline float swiglu_scalar(float gate,float up,bool half,float limit) {
     const auto round=[half](float value) {
         return half?ggml_fp16_to_fp32(ggml_fp32_to_fp16(value)):value;

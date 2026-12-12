@@ -280,10 +280,11 @@ void benchmark_prefill_mix(int hidden,int rank,int streams,int rows,int sets,int
         after?"read_after":full?"read":"mix",rows,hidden,rank,streams,sets,iterations,times[0][2],
         full?"runtime":"fused",times[1][2]);
 }
-void check_shared_gate_multiply(int width,int rows,::tyloi::ScalarType input_type,::tyloi::ScalarType expert_type,bool graph) {
+void check_shared_gate_multiply(int width,int rows,::tyloi::ScalarType input_type,::tyloi::ScalarType expert_type,bool graph,int output_width=259) {
     auto x=pattern(int64_t(rows)*width+1,.29f).to(input_type).narrow(0,1,int64_t(rows)*width).reshape({rows,width});
     auto weight=pattern(width+1,.57f).narrow(0,1,width).reshape({1,width});
-    auto expert=pattern(int64_t(rows)*259+1,.41f).to(expert_type).narrow(0,1,int64_t(rows)*259).reshape({rows,259});
+    auto expert=pattern(int64_t(rows)*output_width+1,.41f).to(expert_type)
+        .narrow(0,1,int64_t(rows)*output_width).reshape({rows,output_width});
     const auto compute=[&] {
         auto result=try_shared_gate_multiply_cuda(x,weight,expert);
         if(!result || result->scalar_type()!=::tyloi::kFloat32 || result->sizes()!=expert.sizes())
@@ -659,8 +660,12 @@ int main(int argc,char** argv) {
         if(argc==2 && std::string(argv[1])=="--shared-gate-multiply-check") {
             for(int width:{1,127,257,2560,4097,8193})for(int rows:{1,2,3,4,6,8,32,97})
                 for(auto input:{::tyloi::kFloat16,::tyloi::kFloat32})for(auto expert:{::tyloi::kFloat16,::tyloi::kFloat32})
-                    check_shared_gate_multiply(width,rows,input,expert,(width==257 && rows==4) || (width==4097 && rows==32));
-            std::cout<<"FP32 shared gate192cases+changinggraphs+overflow/views/precision checks PASS\n";return 0;
+                    check_shared_gate_multiply(width,rows,input,expert,(width==257 && rows==4) ||
+                        (width==2560 && rows==4) || (width==4097 && (rows==2 || rows==32)));
+            for(int width:{2048,4097})for(int rows:{1,2,8,32})
+                for(auto input:{::tyloi::kFloat16,::tyloi::kFloat32})for(auto expert:{::tyloi::kFloat16,::tyloi::kFloat32})
+                    check_shared_gate_multiply(width,rows,input,expert,true,width+3);
+            std::cout<<"FP32 shared gate224cases+changinggraphs+overflow/views/precision checks PASS\n";return 0;
         }
         if(argc==2 && std::string(argv[1])=="--shared-gate-check") {
             for(int width:{1,127,257,2560,4097,8193})for(int rows:{1,2,3,4,6,8,32,97})

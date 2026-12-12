@@ -121,9 +121,12 @@ std::shared_ptr<TqTable> tq_table(
         storage_bytes += record->nbytes;
         for (auto& rows : physical) { segments.push_back(std::move(rows)); origins.push_back(origin); }
     }
-    return std::make_shared<TqTable>(
+    auto table = std::make_shared<TqTable>(
         std::move(segments), columns, expected_rows(shape, name), storage_bytes,
         std::move(readers), std::move(origins), parallel_reads);
+    if (table->paired_rows() && shape.size() != 2)
+        throw std::invalid_argument("paired TQ rows require a logical matrix: " + std::string(name));
+    return table;
 }
 
 bool is_tq_table(

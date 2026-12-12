@@ -23,10 +23,16 @@ constexpr int SAMPLE_BD = tyloi::cuda::sampling_raw::block_size;
 constexpr int SAMPLE_MAX_TOP_K = 1024;
 constexpr int SAMPLE_RADIX_MAX_TOP_K = tyloi::cuda::sampling_raw::radix_max_top_k;
 
-__global__ void sample_publish_packets(const int64_t* packets,int64_t* mapped,int64_t count) {
-    for(auto i=int64_t(blockIdx.x)*blockDim.x+threadIdx.x;i<count;i+=int64_t(gridDim.x)*blockDim.x) {
-        ::cuda::atomic_ref<int64_t,::cuda::thread_scope_system> published(mapped[i]);
-        published.store(packets[i],::cuda::std::memory_order_release);
+template<bool Pair>
+__global__ void sample_publish_packets(const int64_t* packets,int64_t* mapped,int64_t count,
+        const int64_t* second,int64_t* second_mapped,int64_t second_count) {
+    const auto total=count+(Pair?second_count:0);
+    for(auto i=int64_t(blockIdx.x)*blockDim.x+threadIdx.x;i<total;i+=int64_t(gridDim.x)*blockDim.x) {
+        const auto slot=Pair && i>=count?i-count:i;
+        const auto* source=Pair && i>=count?second:packets;
+        auto* destination=Pair && i>=count?second_mapped:mapped;
+        ::cuda::atomic_ref<int64_t,::cuda::thread_scope_system> published(destination[slot]);
+        published.store(source[slot],::cuda::std::memory_order_release);
     }
 }
 
@@ -733,12 +739,22 @@ void counts(int32_t* c,const int64_t* tokens,int64_t n,int V,cudaStream_t s) {
 void penalties(void* x,const int32_t* c,int V,float p,float f,float r,NumericType type,cudaStream_t s) {
     if(type==NumericType::f16)penalties_t<__half>(x,c,V,p,f,r,s);else if(type==NumericType::bf16)penalties_t<__nv_bfloat16>(x,c,V,p,f,r,s);else penalties_t<float>(x,c,V,p,f,r,s);
 }
-void publish_packets(const int64_t* packets, int64_t* mapped, int64_t count, cudaStream_t stream) {
-    const int threads=count<=32?32:128;
-    const auto blocks=unsigned(std::min<int64_t>(65535,(count+threads-1)/threads));
-    sample_publish_packets<<<blocks,threads,0,stream>>>(packets,mapped,count);
-    if(dispatch_trace::enabled()) dispatch_trace::record(stream, "sample_publish_packets",
-        reinterpret_cast<const void*>(sample_publish_packets), "words="+std::to_string(count));
+void publish_packets(const int64_t* packets,int64_t* mapped,int64_t count,cudaStream_t stream) {
+    publish_packets(packets,mapped,count,stream,nullptr,nullptr,0);
+}
+void publish_packets(const int64_t* packets, int64_t* mapped, int64_t count, cudaStream_t stream,
+        const int64_t* second,int64_t* second_mapped,int64_t second_count) {
+    const auto total=count+second_count;
+    const int threads=total<=32?32:128;
+    const auto blocks=unsigned(std::min<int64_t>(65535,(total-1)/threads+1));
+    const auto launch=[&]<bool Pair>() {
+        const auto kernel=sample_publish_packets<Pair>;
+        kernel<<<blocks,threads,0,stream>>>(packets,mapped,count,second,second_mapped,second_count);
+        if(dispatch_trace::enabled())dispatch_trace::record(stream,"sample_publish_packets",
+            reinterpret_cast<const void*>(kernel),"words="+std::to_string(total)+" packets="+std::to_string(Pair?2:1));
+    };
+    if(second_count)launch.template operator()<true>();
+    else launch.template operator()<false>();
 }
 void export_greedy_ids(const int64_t* packets, int64_t* ids, int32_t* mapped, int64_t count, cudaStream_t stream) {
     const int threads=count<=32?32:256;

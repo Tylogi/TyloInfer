@@ -92,6 +92,7 @@ void load(Model& model, const tyloi::weights::Loader& weights, const LayerPlacem
             ? weights.weight("model.token_embedding.weight", TensorParallelAxis::Output) : model.embed;
     model.layers.reserve(config.num_hidden_layers);
     for (int index = 0; index < config.num_hidden_layers; ++index) {
+        const auto progress = weights.track_layer(index, config.num_hidden_layers);
         auto& layer = model.layers.emplace_back();
         layer.device = placement.device_for_layer(index);
         layer.cpu = index < cpu_layers;

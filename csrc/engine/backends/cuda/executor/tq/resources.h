@@ -6,6 +6,7 @@
 #include "engine/backends/cuda/native/blas.h"
 #include "engine/backends/cuda/ops/projection/tq/tensor.h"
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -26,6 +27,25 @@ struct TqPrefillPlanLease {
     ~TqPrefillPlanLease() noexcept;
 };
 
+// Executor-owned resources for exact, independent TQ FP32 prefill tiles.
+// One host lease serializes event/handle updates; each worker retains its own
+// cuBLAS state. Destruction drains workers before releasing their resources.
+struct TqParallelPrefill {
+    explicit TqParallelPrefill(int device);
+    ~TqParallelPrefill() noexcept;
+    TqParallelPrefill(const TqParallelPrefill&) = delete;
+    TqParallelPrefill& operator=(const TqParallelPrefill&) = delete;
+
+    std::mutex mutex;
+    std::array<cudaStream_t, 8> streams{};
+    std::array<void*, 8> handles{};
+    std::array<cudaEvent_t, 8> done{};
+    cudaEvent_t ready = nullptr;
+private:
+    int device_;
+    void release() noexcept;
+};
+
 class TqGemmResources {
 public:
     explicit TqGemmResources(int device);
@@ -38,6 +58,8 @@ public:
     bool prefill_mma() const noexcept;
     int device() const noexcept;
     std::shared_ptr<TqPrefillPlan> prefill_plan(std::int64_t bytes);
+    std::shared_ptr<TqParallelPrefill> parallel_prefill();
+    void disable_parallel_prefill();
     void retain(const MfqCudaStream& stream);
     cublasHandle_t get();
     TqProjectionGroup group(std::vector<::tyloi::encoding::TqTensor> weights);
@@ -49,6 +71,8 @@ private:
     bool prefill_mma_ = false;
     mutable std::mutex mutex_;
     tyloi::cuda::BlasResources blas_;
+    std::shared_ptr<TqParallelPrefill> parallel_prefill_;
+    bool parallel_prefill_unavailable_ = false;
     std::vector<std::shared_ptr<TqPrefillPlan>> prefill_plans_;
     std::vector<std::shared_ptr<const TqProjectionGroup::Plan>> plans_;
 };

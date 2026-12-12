@@ -3,6 +3,7 @@
 #include "layout.h"
 #include "engine/weights/tq/image.h"
 #include "engine/backends/cuda/executor/graph/window.h"
+#include "engine/backends/cuda/executor/tq/resources.h"
 #include "engine/backends/cuda/native/blas.h"
 #include "engine/backends/cuda/native/resident_allocations.h"
 #include "engine/backends/cuda/ops/activation.h"
@@ -60,8 +61,10 @@ ProjectionScratch projection_scratch(std::int64_t outputs, std::int64_t columns,
     if (outputs <= 0 || columns <= 0 || tokens < 0 || groups <= 0)
         throw std::invalid_argument("invalid TQ projection workspace geometry");
     if (!tokens) return {};
-    // A single output tile can reuse the direct GEMV without packing Q8 first.
-    if (tokens == 1 && outputs <= TRELLIS_GROUP_ROWS) return {};
+    // Keep small-output decode projections in the same arithmetic family for
+    // singleton and speculative rows. Packing only M2..4 to Q8 quantizes their
+    // activations while M1 reads the original values (notably GR injection).
+    if (outputs <= TRELLIS_GROUP_ROWS && (tokens == 1 || (groups == 1 && tokens <= 4))) return {};
     if (short_q8(type, tokens) && groups <= 65535) {
         const auto bytes = q8_workspace_bytes(columns, tokens, groups);
         return {bytes, bytes};
@@ -71,7 +74,11 @@ ProjectionScratch projection_scratch(std::int64_t outputs, std::int64_t columns,
     const auto row_bytes = prefill_budget_mul(columns, half ? 2 : 8);
     const auto minimum = std::max(minimum_gemm_workspace,
         prefill_budget_add(row_bytes, half ? 15 : 36));
-    const auto preferred = half && tokens >= 256
+    // A larger FP32 decoded wave serves independent original-size GEMMs.
+    // Operand precision and each mathematical subtile remain unchanged.
+    const bool parallel_float = type == tyloi::kFloat32 && groups == 1 && tokens >= 128 &&
+        tyloi::cuda::env_flag("TYLOINFER_TQ_PARALLEL_PREFILL", true);
+    const auto preferred = (half && tokens >= 256) || parallel_float
         ? std::max(minimum, std::min(maximum_gemm_workspace,
             prefill_budget_add(prefill_budget_mul(std::min<std::int64_t>(outputs / groups, 65535), row_bytes), 15)))
         : minimum;
@@ -135,11 +142,12 @@ void project_tokens(const TrellisProjectionView& view,tyloi::cuda::BlasResources
     }else tq_detail::status(mfq_tq_gemv_tokens(view,input,output,tokens,type,mfq_current_cuda_stream()));
 }
 
-::tyloi::DenseTensor projection_workspace(const ::tyloi::encoding::TqTensor& weight,int tokens,::tyloi::ScalarType type,int groups=1) {
+::tyloi::DenseTensor projection_workspace(const ::tyloi::encoding::TqTensor& weight,int tokens,::tyloi::ScalarType type,
+        int groups=1,bool parallel_resources=false) {
     const auto required = projection_scratch(weight.size(0), weight.size(1), tokens, type, groups);
     if (!required.minimum) return {};
     auto bytes = required.minimum;
-    if (required.preferred > bytes) {
+    if (required.preferred > bytes && (type != tyloi::kFloat32 || parallel_resources)) {
         std::size_t available = 0, total = 0;
         TYLOINFER_CUDA_CHECK(cudaMemGetInfo(&available, &total));
         bytes = std::max(bytes, std::min(required.preferred, available / 16));
@@ -148,7 +156,15 @@ void project_tokens(const TrellisProjectionView& view,tyloi::cuda::BlasResources
         std::fprintf(stderr,"tq_projection_workspace tokens=%d K=%lld N=%lld groups=%d bytes=%llu\n",
             tokens,static_cast<long long>(weight.size(1)),static_cast<long long>(weight.size(0)),groups,
             static_cast<unsigned long long>(bytes));
-    return ::tyloi::cuda::empty({workspace_length(bytes)},weight.options().dtype(::tyloi::kUInt8));
+    try {
+        return ::tyloi::cuda::empty({workspace_length(bytes)},weight.options().dtype(::tyloi::kUInt8));
+    } catch (const MfqResourceExhausted&) {
+        if (bytes == required.minimum) throw;
+        // Physical free memory does not imply room in the managed budget.
+        // A larger tile is optional; preserve the original minimum fallback.
+        (void)cudaGetLastError();
+        return ::tyloi::cuda::empty({workspace_length(required.minimum)},weight.options().dtype(::tyloi::kUInt8));
+    }
 }
 
 bool scaled_prefill(const tyloi::encoding::TqTensor& weight,
@@ -286,11 +302,11 @@ std::vector<tyloi::DenseTensor> tyloi::cuda::tq::residual_down(const encoding::T
     return {std::move(output),std::move(gates)};
 }
 
-::tyloi::DenseTensor tyloi::cuda::tq::project(const ::tyloi::encoding::TqTensor& weight, BlasResources* blas,DenseTensor input) {
+::tyloi::DenseTensor tyloi::cuda::tq::project(const ::tyloi::encoding::TqTensor& weight, BlasResources* blas,DenseTensor input,TqGemmResources* execution) {
     input.require_dense();
     if(!weight.is_cuda() && input.is_cuda()) {
         const auto promoted=promote_tq(weight,input.device());
-        return project(promoted,blas,std::move(input));
+        return project(promoted,blas,std::move(input),execution);
     }
     const auto out=weight.size(0),neuron_len=weight.size(1);
     if(input.size(-1)!=neuron_len || !input.is_cuda() || input.get_device()!=weight.get_device())
@@ -302,13 +318,80 @@ std::vector<tyloi::DenseTensor> tyloi::cuda::tq::residual_down(const encoding::T
     if(blas && scaled_prefill(weight,source,result))return result;
     const auto kernel_view=view(weight);
     const auto element=source.element_size();
-    const auto workspace=projection_workspace(weight,static_cast<int>(std::min<std::int64_t>(tokens,65535)),source.scalar_type());
+    const auto workspace_tokens=static_cast<int>(std::min<std::int64_t>(tokens,65535));
     auto* gemm = tokens >= tq_detail::gemm_min_tokens(source.scalar_type()) ? blas : nullptr;
+    const bool parallel_requested = source.scalar_type() == kFloat32 && tokens >= 128 &&
+        cuda::env_flag("TYLOINFER_TQ_PARALLEL_PREFILL", true);
+    const auto original_bytes = std::max(minimum_gemm_workspace,
+        prefill_budget_add(prefill_budget_mul(std::size_t(neuron_len), 8), 36));
+    const auto decoded_row_bytes = prefill_budget_mul(std::size_t(neuron_len), sizeof(float));
+    const auto original_tile = std::min({std::size_t(out), std::size_t{65535}, original_bytes / decoded_row_bytes});
+    const auto tile_bytes = prefill_budget_mul(original_tile, decoded_row_bytes);
+    std::shared_ptr<TqParallelPrefill> parallel;
+    // Every old GEMM reads A at an allocation base. Preserve that 256-byte
+    // alignment for each worker as well as the mathematical tile dimensions.
+    if (parallel_requested && execution && gemm && std::size_t(out) > original_tile &&
+        original_bytes < maximum_gemm_workspace && original_tile <= 65535 / 2 &&
+        tile_bytes % 256 == 0 && !GraphAllocationPlan::warming()) {
+        cudaStreamCaptureStatus capture = cudaStreamCaptureStatusNone;
+        TYLOINFER_CUDA_CHECK(cudaStreamIsCapturing(mfq_current_cuda_stream(), &capture));
+        if (capture == cudaStreamCaptureStatusNone) parallel = execution->parallel_prefill();
+    }
+    // Admit resources before reserving a larger wave. Unavailable owners,
+    // capture and unaligned geometry never acquire optional FP32 capacity.
+    DenseTensor workspace;
+    const auto release_parallel = [&] {
+        if (parallel) {
+            execution->disable_parallel_prefill();
+            parallel.reset();
+        }
+    };
+    const auto minimum_workspace = [&] {
+        workspace = {};
+        // release() returns the managed charge immediately, but cudaFreeAsync
+        // pages may still be cached. Only the optional-resource failure path
+        // waits and trims them before retrying the original allocation.
+        default_context(weight.get_device())->reclaim_idle_memory();
+        workspace = projection_workspace(weight, workspace_tokens, source.scalar_type());
+    };
+    try {
+        workspace = projection_workspace(weight, workspace_tokens, source.scalar_type(), 1, bool(parallel));
+    } catch (const MfqResourceExhausted&) {
+        if (!parallel) throw;
+        release_parallel();
+        (void)cudaGetLastError();
+        minimum_workspace();
+    }
+    if (parallel && workspace.nbytes() / tile_bytes < 2) {
+        release_parallel();
+        if (workspace.nbytes() > original_bytes) minimum_workspace();
+    }
     for(std::int64_t start=0;start<tokens;start+=65535) {
         const int count=static_cast<int>(std::min<std::int64_t>(65535,tokens-start));
+        if (parallel && count >= 128) {
+            int status;
+            {
+                std::lock_guard<std::mutex> lease(parallel->mutex);
+                status = mfq_tq_float_gemm_parallel(kernel_view,
+                    source.data_ptr<float>() + start * neuron_len, result.data_ptr<float>() + start * out,
+                    count, workspace.data_ptr(), workspace.nbytes(), int(parallel->streams.size()),
+                    parallel->handles.data(), parallel->streams.data(), parallel->ready,
+                    parallel->done.data(), mfq_current_cuda_stream());
+            }
+            if (status == 0) continue;
+            if (status != -2 && status != cudaErrorMemoryAllocation && status != 1000 + CUBLAS_STATUS_ALLOC_FAILED)
+                tq_detail::status(status);
+            release_parallel();
+            (void)cudaGetLastError();
+            minimum_workspace();
+        }
+        // Even a capture, resource failure or insufficient free-memory cap
+        // keeps the original SGEMM shape when the exact parallel mode is on.
+        const auto bytes = workspace.defined() ? workspace.nbytes() : std::size_t{0};
         project_tokens(kernel_view,gemm,static_cast<const std::uint8_t*>(source.data_ptr())+start*neuron_len*element,
             static_cast<std::uint8_t*>(result.data_ptr())+start*out*element,count,tq_detail::dtype(input.scalar_type()),
-            workspace.defined()?workspace.data_ptr():nullptr,workspace.defined()?workspace.nbytes():0);
+            workspace.defined()?workspace.data_ptr():nullptr,
+            parallel_requested ? std::min(bytes, original_bytes) : bytes);
     }
     return result;
 }
@@ -361,6 +444,13 @@ std::vector<tyloi::DenseTensor> tyloi::cuda::tq::residual_down(const encoding::T
     auto shape=input.sizes().vec();shape.pop_back();shape.back()=out;
     auto result=::tyloi::cuda::empty(shape,input.options());
     const auto workspace=projection_workspace(weight,static_cast<int>(std::min<std::int64_t>(tokens,65535)),source.scalar_type(),static_cast<int>(groups));
+    const bool exact_parallel_setting = source.scalar_type() == kFloat32 && groups == 1 && tokens >= 128 &&
+        cuda::env_flag("TYLOINFER_TQ_PARALLEL_PREFILL", true);
+    const auto original_bytes = std::max(minimum_gemm_workspace,
+        prefill_budget_add(prefill_budget_mul(std::size_t(neuron_len), 8), 36));
+    const auto available_bytes = workspace.defined() ? workspace.nbytes() : std::size_t{0};
+    const auto gemm_bytes = exact_parallel_setting
+        ? std::min(available_bytes, original_bytes) : available_bytes;
     auto* gemm = tokens >= tq_detail::gemm_min_tokens(source.scalar_type()) ? blas : nullptr;
     for(std::int64_t start=0;start<tokens;start+=65535) {
         const int count=static_cast<int>(std::min<std::int64_t>(65535,tokens-start));
@@ -374,7 +464,7 @@ std::vector<tyloi::DenseTensor> tyloi::cuda::tq::residual_down(const encoding::T
             if(source.scalar_type()==::tyloi::kFloat16)tq_detail::status(mfq_tq_grouped_gemm(kernel_view,x,y,count,static_cast<int>(groups),workspace.data_ptr(),
                 workspace.nbytes(),gemm->get(),mfq_current_cuda_stream()));
             else tq_detail::status(mfq_tq_float_gemm(kernel_view,x,y,count,static_cast<int>(groups),tq_detail::dtype(source.scalar_type()),workspace.data_ptr(),
-                workspace.nbytes(),gemm->get(),mfq_current_cuda_stream()));
+                gemm_bytes,gemm->get(),mfq_current_cuda_stream()));
         }
         else tq_detail::status(mfq_tq_grouped_tokens(kernel_view,x,y,count,static_cast<int>(groups),tq_detail::dtype(source.scalar_type()),mfq_current_cuda_stream()));
     }
@@ -505,7 +595,7 @@ void TqProjectionGroup::join_prefix(std::size_t count) {
     for(std::size_t i=0;i<count;++i)joined_rows_+=weights_[i].size(0);
 }
 
-std::vector<::tyloi::DenseTensor> TqProjectionGroup::forward(tyloi::cuda::BlasResources* blas,::tyloi::DenseTensor input)const {
+std::vector<::tyloi::DenseTensor> TqProjectionGroup::forward(tyloi::cuda::BlasResources* blas,::tyloi::DenseTensor input,TqGemmResources* execution)const {
     input.require_dense();
     if(!defined() || !input.is_cuda() || input.device()!=plan_->device.device() || input.size(-1)!=plan_->input)
         throw std::invalid_argument("TQ group input shape or device differs");
@@ -524,7 +614,7 @@ std::vector<::tyloi::DenseTensor> TqProjectionGroup::forward(tyloi::cuda::BlasRe
     };
     if(tokens>=tq_detail::gemm_min_tokens(source.scalar_type())) {
         std::vector<::tyloi::DenseTensor> result;result.reserve(weights_.size());
-        for(const auto& weight:weights_)result.push_back(tyloi::cuda::tq::project(weight,blas,source));
+        for(const auto& weight:weights_)result.push_back(tyloi::cuda::tq::project(weight,blas,source,execution));
         return join(std::move(result));
     }
     if(tokens>1 || short_q8(source.scalar_type(),tokens)) {
@@ -578,7 +668,7 @@ std::vector<::tyloi::DenseTensor> TqProjectionGroup::forward(tyloi::cuda::BlasRe
     return result;
 }
 
-::tyloi::DenseTensor TqProjectionGroup::swiglu(tyloi::cuda::BlasResources* blas,::tyloi::DenseTensor input)const {
+::tyloi::DenseTensor TqProjectionGroup::swiglu(tyloi::cuda::BlasResources* blas,::tyloi::DenseTensor input,TqGemmResources* execution)const {
     input.require_dense();
     if(weights_.size()!=2 || weights_[0].size(0)!=weights_[1].size(0) || !input.is_cuda() ||
        input.device()!=plan_->device.device() || input.size(-1)!=plan_->input)
@@ -588,7 +678,7 @@ std::vector<::tyloi::DenseTensor> TqProjectionGroup::forward(tyloi::cuda::BlasRe
     const auto input_width=plan_->input;
     const auto source=input.contiguous();
     if(source.numel()/input_width>=tq_detail::gemm_min_tokens(source.scalar_type())) {
-        const auto gate=tyloi::cuda::tq::project(weights_[0],blas,source),up=tyloi::cuda::tq::project(weights_[1],blas,source);
+        const auto gate=tyloi::cuda::tq::project(weights_[0],blas,source,execution),up=tyloi::cuda::tq::project(weights_[1],blas,source,execution);
         return silu_mul_cuda(gate,up);
     }
     const auto rows=weights_[0].size(0);

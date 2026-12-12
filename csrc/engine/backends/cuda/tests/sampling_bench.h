@@ -26,8 +26,11 @@ static void check_window_compact_sampling() {
             greedy_reference[step] = sample_greedy_cuda(values[step]).cpu().contiguous();
         }
         auto logits = values[0].clone();
-        auto greedy = tb::empty({rows}, options.device(tyloi::kCPU).dtype(tyloi::kInt64).pinned_memory(true));
-        auto compact = tb::empty({rows, 64}, greedy.options());
+        const auto host_options=options.device(tyloi::kCPU).dtype(tyloi::kInt64).pinned_memory(true);
+        auto packet=tb::empty({rows*65},host_options);
+        // Singleton readouts share one allocation; batched readouts may be separate.
+        auto greedy=rows==1?packet.narrow(0,64,1):tb::empty({rows},host_options);
+        auto compact=rows==1?packet.narrow(0,0,64).reshape({1,64}):tb::empty({rows,64},host_options);
         auto compact_saved = tb::empty({3, rows, 64}, options.dtype(tyloi::kInt64));
         auto greedy_saved = tb::empty({3, rows}, options.dtype(tyloi::kInt64));
         auto arena = tb::empty({4096}, options.dtype(tyloi::kUInt8));
@@ -119,7 +122,41 @@ static void check_window_compact_sampling() {
     std::cout << "Window compact sampling workspace lifetime and queued toggle checks=" << checks << " PASS\n";
 }
 
+static void check_verification_readout() {
+    for (const int rows : {1, 2, 8, 32}) {
+        const auto options = TensorOptions().device(kCUDA).dtype(kFloat32);
+        auto logits = tyloi::cuda::zeros({rows, 257}, options);
+        DecodeWindow window(mfq_current_cuda_stream(), false);
+        window.prepare_verification_readout(rows);
+        capture_window(window, [&] { window.record_verification_readout(logits); });
+        Tensor retained;
+        std::vector<std::int64_t> previous;
+        for (const bool enabled : {true, false, true, false, true}) {
+            auto values = tyloi::cuda::empty({rows, 257}, options.device(kCPU));
+            for (int i = 0; i < rows * 257; ++i)
+                values.data_ptr<float>()[i] = float((i * 37 + previous.size()) % 71);
+            logits.copy_(values);
+            const auto expected = sample_top_k_compact_cuda(logits, 64).cpu();
+            VerificationReadout readout(enabled ? rows : 0);
+            window.run();
+            check(readout.packets().size() == std::size_t(enabled), "verification readout enablement changed");
+            if (retained) check(!std::memcmp(retained.dense().data_ptr(), previous.data(), retained.nbytes()),
+                "verification replay overwrote an earlier request's packet");
+            if (enabled) {
+                retained = readout.packets().front();
+                check(!retained.dense().options().pinned(), "owned verification results unnecessarily pin host memory");
+                check(!std::memcmp(retained.dense().data_ptr(), expected.data_ptr(), expected.nbytes()),
+                    "verification graph changed top-k IDs or logit bits");
+                const auto* first = retained.dense().data_ptr<std::int64_t>();
+                previous.assign(first, first + rows * 64);
+            }
+        }
+    }
+    std::cout << "Verification readout replay and ownership PASS\n";
+}
+
 static void check_conditional_compact_sampling() {
+    check_verification_readout();
     check_window_compact_sampling();
     namespace tb=tyloi::cuda;
     const auto context=default_context();const auto stream=mfq_current_cuda_stream();

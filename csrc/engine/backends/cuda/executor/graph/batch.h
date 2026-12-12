@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/backends/cuda/executor/graph/window.h"
+#include "engine/backends/cuda/executor/graph/verification_readout.h"
 #include "engine/backends/cuda/ops/ffn/graph.h"
 #include "engine/generation/prefill/budget.h"
 #include "engine/generation/sequence.h"
@@ -63,8 +64,8 @@ inline void add_routed_graph_growth(std::vector<std::pair<Device, std::size_t>>&
 inline auto batch_graph_fixed_growth(Device device, bool timings, std::size_t tokens,
         const RoutedGraphRequirements& experts,
         std::vector<std::pair<Device, std::size_t>>* pinned_growth = nullptr,
-        bool position_history = false) {
-    auto growth = DecodeWindow::fixed_growth(device, timings, false, 0, pinned_growth);
+        bool position_history = false, std::size_t row_signals = 0) {
+    auto growth = DecodeWindow::fixed_growth(device, timings, false, row_signals, pinned_growth);
     add_graph_growth(growth, device, tokens, 3 * sizeof(std::int64_t));
     const auto host_stride = (position_history ? 4 : 3) * sizeof(std::int64_t);
     add_graph_growth(growth, Device{kCPU}, tokens, host_stride);
@@ -131,6 +132,13 @@ StepSequence<bool> record_forward(DecodeWindow& window, Output& output, Forward 
     const Device device{kCUDA, current_stream().device_index()};
     std::vector<std::pair<Device, std::size_t>> pending;
     std::vector<std::pair<Device, std::size_t>> pinned;
+    const auto* readout = batch ? VerificationReadout::current() : nullptr;
+    const auto readout_rows = readout ? readout->rows() : 0;
+    if (readout_rows) {
+        pending.emplace_back(device, sizeof(std::int32_t));
+        pending.emplace_back(Device{kCPU}, std::size_t(readout_rows) * 64 * sizeof(std::int64_t));
+        add_graph_pinned_growth(&pinned, device, std::size_t(readout_rows) * 64 * sizeof(std::int64_t));
+    }
     if (const auto bytes = window.routed_upload_growth(routed_upload_bytes)) {
         // Growing the packet keeps its old allocation live until replacement.
         pending.emplace_back(device, bytes);
@@ -140,6 +148,7 @@ StepSequence<bool> record_forward(DecodeWindow& window, Output& output, Forward 
     if (batch) batch->scope.reset();
     co_yield GraphRequest{GraphPhase::before_discovery, nullptr, std::move(pending), false, std::move(pinned)};
     if (batch) batch->scope = batch->stream.enter();
+    if (readout_rows) window.prepare_verification_readout(readout_rows);
     std::unique_ptr<DecodeWindow::Capture> record;
     try {
         if (routed_upload_bytes) window.reserve_routed_upload(routed_upload_bytes, device);
@@ -167,6 +176,23 @@ StepSequence<bool> record_forward(DecodeWindow& window, Output& output, Forward 
             try {
                 if constexpr (std::is_void_v<std::invoke_result_t<Forward>>) forward();
                 else output = forward();
+                if (readout_rows) {
+                    if constexpr (std::is_same_v<Output, Tensor> || std::is_same_v<Output, DenseTensor>)
+                        window.record_verification_readout(Tensor{output});
+                    else if constexpr (requires { output.decoded.logits; })
+                        window.record_verification_readout(output.decoded.logits);
+                    else if constexpr (requires { output.lanes; }) {
+                        std::vector<Tensor> logits;
+                        for (const auto& lane : output.lanes)
+                            if (lane.logits) logits.push_back(lane.logits);
+                        if (!logits.empty()) {
+                            std::vector<DenseTensor> rows;
+                            for (const auto& values : logits)
+                                rows.push_back(values.dense().reshape({-1, values.size(-1)}));
+                            window.record_verification_readout(cuda::cat(rows, 0));
+                        }
+                    }
+                }
                 warm = record->finish();
             } catch (...) { failure = std::current_exception(); }
             if (failure) {

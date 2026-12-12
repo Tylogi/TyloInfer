@@ -88,9 +88,12 @@ public:
         const MoeRoutePlan& route) const;
     ::tyloi::DenseTensor run(const ::tyloi::Tensor& weight, ::tyloi::DenseTensor input,
         const weights::ExpertRows& rows) const;
+    // A model may replace only TQ group arithmetic, inside the original mixed
+    // projection branch. Ownership, dense branches and join ordering stay here.
+    using TqGroupNumeric = std::vector<DenseTensor> (*)(const DenseTensor&,std::span<const Tensor>,std::size_t);
     std::vector<::tyloi::DenseTensor> run(
         std::span<const ::tyloi::Tensor> weights,
-        ::tyloi::DenseTensor input, size_t prefix = 1) const;
+        ::tyloi::DenseTensor input, size_t prefix = 1, TqGroupNumeric tq_numeric = nullptr) const;
     std::vector<::tyloi::DenseTensor> run(
         const QuantLinearGroup& group, ::tyloi::DenseTensor input) const;
     ::tyloi::DenseTensor gated(const ::tyloi::Tensor& weight, ::tyloi::DenseTensor input,
@@ -118,7 +121,9 @@ public:
         ::tyloi::DenseTensor ids, ::tyloi::DenseTensor weights,
         float swiglu_limit = 0, std::int64_t row_offset = 0,
         std::int64_t row_total = 0, bool independent = false, bool prefill = false,
-        RouteReadback* route_readback = nullptr) const;
+        RouteReadback* route_readback = nullptr,
+        ::tyloi::ops::ExpertIndexedDown indexed_down = nullptr,
+    ::tyloi::ops::ExpertIndexedShort indexed_short = nullptr, bool stage_indexed_jobs = false) const;
 
 private:
     CudaProfiler& profiler_;

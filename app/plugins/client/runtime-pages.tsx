@@ -1,3 +1,4 @@
+import { ModelActivity } from '@shared/features/runtime/ModelActivity';
 import { CacheBrowser } from './cache-browser.tsx';
 import React, { useEffect, useState } from 'react';
 import { bytes, CoreError, Facts, ResourceDetails } from './page-kit.tsx';
@@ -20,6 +21,7 @@ export function OverviewContent({ values, models, api, tr, go, refreshKey, selec
   const loaded = models.filter(model => model.state === 'loaded');
   return <><section className="tylo-page-section"><h2>{tr('推理引擎', 'Inference engine')}</h2><Facts entries={[[tr('已加载模型', 'Loaded models'), loaded.length], [tr('活动请求', 'Active requests'), models.reduce((sum, model) => sum + model.activeRequests, 0)], [tr('引擎版本', 'Engine version'), values.engine?.value?.version]]} /><button onClick={() => go('models')}>{tr('管理模型', 'Manage models')}</button></section>
     <ModelSelection models={models} selected={selectedModel} onSelect={selectModel} tr={tr} />{status.error && <CoreError error={status.error} />}{status.value && <ResourceDetails value={status.value} />}
+    {loaded.some(model => model.id === selectedModel) && <ModelActivity key={selectedModel} id={selectedModel} read={api.modelStatus} />}
     <section className="tylo-page-section"><h2>{tr('请求统计', 'Request statistics')}</h2>{values.metrics?.error ? <CoreError error={values.metrics.error} /> : <ResourceDetails value={values.metrics?.value?.metrics} />}</section>
   </>;
 }

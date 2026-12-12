@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <memory>
 #include <stdexcept>
 
@@ -51,6 +52,20 @@ inline void run_fused_expert_reduce() {
             const auto expected=moe_weighted_reduce_cuda(host.to(dtype).to(::tyloi::kCUDA),coefficients);
             if ((actual.to(::tyloi::kFloat32)-expected.to(::tyloi::kFloat32)).abs().max().item<float>() != 0)
                 throw std::runtime_error("fused GGUF expert reduction changed FP16 rounding, CPU slots or output tails");
+            if (half) {
+                auto shared_host = ::tyloi::cuda::empty({tokens,columns},options);
+                for (int i=0;i<tokens*columns;++i) shared_host.data_ptr<float>()[i]=.03125f*std::sin(float(i)*.13f);
+                const auto shared = shared_host.to(::tyloi::kCUDA);
+                auto combined = ::tyloi::cuda::empty_like(shared);
+                // The preceding original reducer already joined the CPU flag.
+                tyloi::cuda::gguf::reduce_moe_output_shared_f32(pairs.data_ptr<float>(),coefficients.data_ptr<float>(),
+                    tokens,routes,columns,combined.data_ptr<float>(),shared.data_ptr<float>(),
+                    cpu?reinterpret_cast<const float*>(base+values_offset):nullptr,
+                    cpu?reinterpret_cast<const std::uint32_t*>(base+64):nullptr,mfq_current_cuda_stream());
+                const auto original = (actual.to(::tyloi::kFloat32)+shared).cpu(), fused = combined.cpu();
+                if (std::memcmp(original.data_ptr(),fused.data_ptr(),original.nbytes()))
+                    throw std::runtime_error("F32 shared reduction changed routed rounding, CPU masks or tail bytes");
+            }
         }
     }
 
@@ -75,5 +90,12 @@ inline void run_fused_expert_reduce() {
     // Column one reaches its midpoint after adding and rounds to the even value above it.
     if (result.data_ptr<float>()[0] != 0.f || result.data_ptr<float>()[1] != 1.f + 4 * half_ulp_at_one)
         throw std::runtime_error("fused GGUF shared output changed FP16 rounding order");
+    auto combined = cuda::empty({1,2},pairs.options());
+    const auto shared_f32=shared_host.to(kCUDA);
+    cuda::gguf::reduce_moe_output_shared_f32(pairs.data_ptr<float>(),weights.data_ptr<float>(),1,2,2,
+        combined.data_ptr<float>(),shared_f32.data_ptr<float>(),nullptr,nullptr,stream);
+    const auto promoted=combined.cpu();
+    if (promoted.data_ptr<float>()[0] != 0.f || promoted.data_ptr<float>()[1] != 1.f+3*half_ulp_at_one)
+        throw std::runtime_error("F32 shared reduction removed routed midpoint rounding or added output rounding");
 }
 } // namespace gguf_routed_reduce_test

@@ -1,4 +1,8 @@
 import { createInterface } from 'node:readline';
+if (process.argv.includes('--runtime-info-json')) {
+  console.log(JSON.stringify({ backend: 'metal' }));
+  process.exit(0);
+}
 const model = process.argv[process.argv.indexOf('--model-name') + 1];
 const pending = new Set();
 const send = frame => process.stdout.write(JSON.stringify({ v: 1, ...frame }) + '\n');

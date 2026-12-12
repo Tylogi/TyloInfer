@@ -1,3 +1,4 @@
+#include "dependent.cuh"
 #include "optimizations/qwen4/router.h"
 #include <cuda_fp16.h>
 #include <type_traits>
@@ -8,10 +9,18 @@ namespace {
 template<int Tokens, bool Packed, class Input>
 __global__ void project_router(const Input* input, __half* prepared, const float* weight, float* output,
         std::int64_t experts, std::int64_t width) {
+    cuda::dependent_release();
     constexpr int Warps = 8;
-    constexpr int Outputs = Tokens == 1 ? 2 : 1;
+    constexpr int Outputs = 1;
     __shared__ float partial[Outputs][Tokens][Warps];
     const auto expert = std::int64_t(blockIdx.x) * Outputs;
+    float4 first_weight[Outputs]{};
+    if constexpr (Packed) {
+        #pragma unroll
+        for (int r = 0; r < Outputs; ++r) if (expert + r < experts && threadIdx.x < width / 4)
+            first_weight[r] = reinterpret_cast<const float4*>(weight + (expert + r) * width)[threadIdx.x];
+    }
+    cuda::dependent_wait();
     float sums[Outputs][Tokens]{};
     // Keep the generic F32 projection's per-thread FMA and reduction order.
     // Convert half values in registers and share each weight across queries.
@@ -20,7 +29,7 @@ __global__ void project_router(const Input* input, __half* prepared, const float
             float4 w[Outputs]{};
             #pragma unroll
             for (int r = 0; r < Outputs; ++r) if (expert + r < experts)
-                w[r] = reinterpret_cast<const float4*>(weight + (expert + r) * width)[i];
+                w[r] = i == threadIdx.x ? first_weight[r] : reinterpret_cast<const float4*>(weight + (expert + r) * width)[i];
             #pragma unroll
             for (int t = 0; t < Tokens; ++t) {
                 __half2 first, second;
@@ -96,8 +105,8 @@ void router_projection_cuda(const void* input, bool half_input, void* prepared_i
     const auto launch = [&]<int M>() {
         const auto typed = [&]<class Input>() {
             const auto function = packed ? project_router<M, true, Input> : project_router<M, false, Input>;
-            constexpr int Outputs = M == 1 ? 2 : 1;
-            function<<<unsigned((experts + Outputs - 1) / Outputs), 256, 0, stream>>>(
+            constexpr int Outputs = 1;
+            launch_dependent(function,unsigned((experts + Outputs - 1) / Outputs), 256, 0, stream,
                 static_cast<const Input*>(input), static_cast<__half*>(prepared_input), weight, output, experts, width);
             kernel = reinterpret_cast<const void*>(function);
         };

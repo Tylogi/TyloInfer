@@ -241,9 +241,9 @@ uv run --project tyloinfer tyloinfer serve \
   buffers before growing the tile. Ordinary and MTP prefill share this policy.
   Explicit integers from `1` to `8192` set a smaller limit and are always passed
   to the worker. On Metal and HIP, `auto` preserves their native default policy.
-- `--max-requests-per-runtime N` enables continuous batching on supported
-  native paths; capacity limits and scheduling behavior are documented in
-  [Flash-Next continuous batching](../runtime/cuda-continuous-batching.md).
+- `--max-requests-per-runtime N` sets the active request limit. Supported CUDA
+  models default to four requests. Additional requests wait. See
+  [CUDA concurrent requests](../runtime/cuda-continuous-batching.md).
 - `--runtime-startup-timeout` covers native worker startup and model loading.
 
 Persistent Session KV caching is configured with `--prefix-cache-dir`,
@@ -282,7 +282,7 @@ unpinned models; instances may override it through the runtime API.
 | `--work-dir PATH` | Workspace boundary for tool jobs. | Current directory |
 | `--api-key-env NAME` | Environment variable containing the administrator API key. | `TYLOINFER_SERVER_API_KEY` |
 | `--max-runtime-instances N` | Maximum managed native workers. | `2` |
-| `--max-requests-per-runtime N` | Concurrent requests per worker. | CUDA/HIP: `1`; Metal: `8` |
+| `--max-requests-per-runtime N` | Concurrent requests per worker. | CUDA `4`, HIP `1`, Metal `8` |
 | `--max-queued-requests-per-runtime N` | Waiting requests per worker. | `max(32, 4 × concurrency)` |
 | `--max-runtime-memory SIZE` | Aggregate resident-model admission budget, such as `96G`. | None |
 | `--moe-gpu-cache-gb N` | Resident routed-expert cache in GiB; `0` keeps experts resident. | Automatic where supported |

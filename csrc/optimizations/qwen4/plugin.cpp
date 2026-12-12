@@ -1,4 +1,13 @@
+#include "optimizations/qwen4/indexed.h"
 #include "optimizations/qwen4/repeat.h"
+#include "optimizations/qwen4/prefill.h"
+#include "optimizations/qwen4/decode.h"
+#include "optimizations/qwen4/fixed.h"
+#include "optimizations/qwen4/topk.h"
+#include "optimizations/qwen4/tail.h"
+#include "optimizations/qwen4/gdn.h"
+#include "optimizations/qwen4/mmq_prepare.h"
+#include "engine/backends/cuda/kernels/projection/tq/ops.h"
 #include "optimizations/qwen4/router.h"
 #include "optimizations/qwen4/residual.h"
 #include "optimizations/qwen4/gate_up.h"
@@ -38,6 +47,21 @@ bool probe_cuda();
 namespace {
 using namespace tyloi::optimizations::qwen4;
 static_assert(sizeof(tyloi::cuda::RouteGroup) == sizeof(TyloInferRouteGroupV1));
+int32_t TYLOINFER_PLUGIN_CALL launch_tq_wide_cuda(const void* views,int32_t view_bytes,int32_t count,
+        const float* input,uint32_t* scratch,float* output,void* stream,char* error,size_t capacity) noexcept {
+    return protect(error,capacity,[&]{return view_bytes==sizeof(TrellisProjectionView) &&
+        tq_wide_cuda(views,count,input,scratch,output,static_cast<cudaStream_t>(stream));});
+}
+int32_t TYLOINFER_PLUGIN_CALL launch_tq_shared_gate_cuda(const void* input,const void* weight,const void* expert,void* output,void* stream,char* error,size_t capacity) noexcept {
+    return protect(error,capacity,[&]{return tq_shared_gate_cuda(input,weight,expert,output,static_cast<cudaStream_t>(stream));});
+}
+int32_t TYLOINFER_PLUGIN_CALL launch_tq_gr_up_cuda(const float* input,const float* normalized,const void* weight,float* output,void* stream,char* error,size_t capacity) noexcept {
+    return protect(error,capacity,[&]{return tq_gr_up_cuda(input,normalized,weight,output,static_cast<cudaStream_t>(stream));});
+}
+int32_t TYLOINFER_PLUGIN_CALL launch_topk256_cuda(const void* logits,int32_t half_input,int32_t* ids,float* weights,
+        float scale,void* stream,char* error,size_t capacity) noexcept {
+    return protect(error,capacity,[&]{return topk256_cuda(logits,half_input,ids,weights,scale,static_cast<cudaStream_t>(stream));});
+}
 int32_t TYLOINFER_PLUGIN_CALL launch_repeat_hidden_cuda(
     const void* input, void* output, int64_t count, int64_t width, int64_t streams, int32_t half_input, void* stream, char* error, size_t capacity) noexcept {
     return protect(error, capacity, [&] {
@@ -97,6 +121,92 @@ int32_t TYLOINFER_PLUGIN_CALL launch_residual_prepare_input_cuda(
             tokens,hidden,streams,eps,updated,normalized,native_q8,static_cast<cudaStream_t>(stream));
     });
 }
+int32_t TYLOINFER_PLUGIN_CALL launch_tq_residual_input_cuda(
+        const float* residual, const void* branch, int32_t half_branch,
+        const float* prior, const float* norm, int32_t tokens, int32_t hidden, int32_t streams, float eps,
+        float* updated, float* normalized, void* stream, char* error, size_t capacity) noexcept {
+    return protect(error, capacity, [&] {
+        return tq_residual_input_cuda(residual, branch, half_branch, prior, norm, tokens, hidden, streams,
+            eps, updated, normalized, static_cast<cudaStream_t>(stream));
+    });
+}
+int32_t TYLOINFER_PLUGIN_CALL launch_tq_prefill_f32_cuda(
+        const void* decoded_half, const float* input, float* partial, float* output,
+        int32_t rows, int32_t columns, int32_t tokens, int32_t output_stride,
+        void* stream, char* error, size_t capacity) noexcept {
+    return protect(error, capacity, [&] {
+        return tq_prefill_f32_cuda(decoded_half, input, partial, output, rows, columns,
+            tokens, output_stride, static_cast<cudaStream_t>(stream));
+    });
+}
+int32_t TYLOINFER_PLUGIN_CALL launch_tq_decode_f32_cuda(
+        const uint32_t* words, const uint64_t* descriptors, const void* scales, const float* bias,
+        int32_t rows, int32_t columns, const float* input, uint32_t* scratch, float* output,
+        void* stream, char* error, size_t capacity) noexcept {
+    return protect(error, capacity, [&] {
+        return tq_decode_f32_cuda(words, descriptors, scales, bias, rows, columns, input,
+            scratch, output, static_cast<cudaStream_t>(stream));
+    });
+}
+static_assert(sizeof(TrellisProjectionView)==64 && alignof(TrellisProjectionView)==8);
+static_assert(offsetof(TrellisProjectionView,words)==0 && offsetof(TrellisProjectionView,descriptors)==8 &&
+    offsetof(TrellisProjectionView,scales)==16 && offsetof(TrellisProjectionView,relative)==24 &&
+    offsetof(TrellisProjectionView,bias)==32 && offsetof(TrellisProjectionView,rows)==40 &&
+    offsetof(TrellisProjectionView,stored_columns)==44 && offsetof(TrellisProjectionView,input_columns)==48 &&
+    offsetof(TrellisProjectionView,gslog)==52 && offsetof(TrellisProjectionView,columns)==56 &&
+    offsetof(TrellisProjectionView,column_offset)==60);
+int32_t TYLOINFER_PLUGIN_CALL launch_tq_fixed_cuda(
+        const void* gate, const void* up, const void* down, int32_t view_bytes,
+        const void* ids, int32_t id_bytes, const void* input, const float* weights,
+        void* hidden, void* output, int32_t experts, float limit,
+        void* stream, char* error, size_t capacity) noexcept {
+    if(view_bytes!=sizeof(TrellisProjectionView))return 0;
+    return protect(error,capacity,[&]{return tq_fixed_cuda(gate,up,down,ids,id_bytes,input,weights,hidden,output,
+        experts,limit,static_cast<cudaStream_t>(stream));});
+}
+int32_t TYLOINFER_PLUGIN_CALL launch_tq_gr_down_cuda(const float* input,const void* down,const void* injection,
+        float* output,float* gates,void* stream,char* error,size_t capacity) noexcept {
+    return protect(error,capacity,[&]{return tq_gr_down_cuda(input,down,injection,output,gates,static_cast<cudaStream_t>(stream));});
+}
+int32_t TYLOINFER_PLUGIN_CALL launch_tq_gdn_decode_cuda(const TyloInferQwen4GdnDecodeV1* args,
+        void* stream,char* error,size_t capacity) noexcept {
+    if(!args || args->struct_size!=sizeof(*args))return 0;
+    return protect(error,capacity,[&]{return tq_gdn_decode_cuda(*args,static_cast<cudaStream_t>(stream));});
+}
+int32_t TYLOINFER_PLUGIN_CALL launch_mmq_scaled_cuda(const float* input,void* packet,int32_t* exponents,
+        int32_t layout,int64_t rows,int64_t columns,void* stream,char* error,size_t capacity) noexcept {
+    return protect(error,capacity,[&]{return mmq_scaled_cuda(input,packet,exponents,layout,rows,columns,static_cast<cudaStream_t>(stream));});
+}
+int32_t TYLOINFER_PLUGIN_CALL launch_tq_indexed_down_cuda(const void* host_jobs,const void* device_jobs,
+        uint32_t job_bytes,const void* input,void* output,int32_t count,int32_t rows,
+        void* stream,char* error,size_t capacity) noexcept {
+    return protect(error,capacity,[&]{return tq_indexed_down_cuda(host_jobs,device_jobs,job_bytes,
+        input,output,count,rows,static_cast<cudaStream_t>(stream));});
+}
+int32_t TYLOINFER_PLUGIN_CALL launch_tq_indexed_short_cuda(const void* host_jobs,const void* device_jobs,
+        uint32_t job_bytes,const void* input,void* output,int32_t count,int32_t rows,
+        int32_t tile,int32_t pair,float limit,void* stream,char* error,size_t capacity) noexcept {
+    if(pair<0 || pair>1)return 0;
+    return protect(error,capacity,[&]{return tq_indexed_short_cuda(host_jobs,device_jobs,job_bytes,
+        input,output,count,rows,tile,bool(pair),limit,static_cast<cudaStream_t>(stream));});
+}
+int32_t TYLOINFER_PLUGIN_CALL launch_residual_activate_mix_q8_half_cuda(const void* weight,
+        uint64_t stride,int32_t hidden,int32_t rank,int32_t streams,int32_t tokens,
+        const void* down,const void* injection,const void* normalized,void* output,
+        void* gate,void* stream,char* error,size_t capacity) noexcept {
+    return protect(error,capacity,[&]{return residual_activate_mix_q8_half_cuda(weight,stride,
+        hidden,rank,streams,tokens,down,injection,normalized,output,gate,static_cast<cudaStream_t>(stream));});
+}
+int32_t TYLOINFER_PLUGIN_CALL launch_residual_finalize_q8_cuda(const void* weight,uint64_t stride,
+        int32_t hidden,int32_t rank,int32_t streams,int32_t tokens,const float* down,const float* normalized,
+        float* output,void* stream,char* error,size_t capacity) noexcept {
+    return protect(error,capacity,[&]{return residual_finalize_q8_cuda(weight,stride,hidden,rank,streams,tokens,
+        down,normalized,output,static_cast<cudaStream_t>(stream));});
+}
+int32_t TYLOINFER_PLUGIN_CALL launch_topk256_wide_cuda(const void* logits,int32_t half_input,int64_t* ids,
+        float* weights,float scale,void* stream,char* error,size_t capacity) noexcept {
+    return protect(error,capacity,[&]{return topk256_wide_cuda(logits,half_input,ids,weights,scale,static_cast<cudaStream_t>(stream));});
+}
 const TyloInferQwen4V1 functions{sizeof(TyloInferQwen4V1), TYLOINFER_QWEN4_INTERFACE_VERSION,
     launch_repeat_hidden_cuda,
     launch_router_projection_cuda,
@@ -104,13 +214,18 @@ const TyloInferQwen4V1 functions{sizeof(TyloInferQwen4V1), TYLOINFER_QWEN4_INTER
     launch_residual_activate_mix_q8_cuda,
     launch_gate_up_cuda,
     launch_down_cuda,
-    launch_residual_prepare_input_cuda};
+    launch_residual_prepare_input_cuda,
+    launch_tq_residual_input_cuda,
+    launch_tq_prefill_f32_cuda,
+    launch_tq_decode_f32_cuda,
+    launch_tq_fixed_cuda, launch_topk256_cuda, launch_tq_wide_cuda,launch_tq_shared_gate_cuda,launch_tq_gr_up_cuda,launch_tq_gr_down_cuda,launch_tq_gdn_decode_cuda,launch_mmq_scaled_cuda,launch_tq_indexed_down_cuda,launch_tq_indexed_short_cuda,
+    launch_residual_activate_mix_q8_half_cuda,launch_residual_finalize_q8_cuda,launch_topk256_wide_cuda};
 const void* TYLOINFER_PLUGIN_CALL get_interface(const char* name, uint32_t version) noexcept {
     return name && std::strcmp(name, TYLOINFER_QWEN4_INTERFACE) == 0 &&
         version == TYLOINFER_QWEN4_INTERFACE_VERSION ? &functions : nullptr;
 }
 const TyloInferPluginV1 plugin{sizeof(TyloInferPluginV1), TYLOINFER_PLUGIN_ABI,
-    TYLOINFER_PLUGIN_CUDA, CUDART_VERSION / 1000, "qwen4", "1.0.0", probe, get_interface};
+    TYLOINFER_PLUGIN_CUDA, CUDART_VERSION / 1000, "qwen4", "1.17.0", probe, get_interface};
 }
 extern "C" TYLOINFER_PLUGIN_EXPORT const TyloInferPluginV1* TYLOINFER_PLUGIN_CALL
 tyloinfer_optimization_query(const TyloInferPluginHostV1* host) noexcept {

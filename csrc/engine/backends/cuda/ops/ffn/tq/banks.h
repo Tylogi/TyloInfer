@@ -3,6 +3,7 @@
 #include "engine/weights/tq/routed.h"
 #include "engine/backends/cuda/ops/projection/tq/tensor.h"
 #include "backend.h"
+#include "engine/ops/ops.h"
 #include "engine/weights/tensor_parallel.h"
 
 #include <cstdint>
@@ -28,7 +29,8 @@ struct TqMoeBanks {
 
     PreparedGraph prepare_graph(TqExec&, const ::tyloi::DenseTensor& input, const ::tyloi::DenseTensor& ids,
         const ::tyloi::DenseTensor& weights, float limit, ::tyloi::cuda::DecodeWindow&,
-        std::int64_t row_offset, std::int64_t row_total, bool prefill) const;
+        std::int64_t row_offset, std::int64_t row_total, bool prefill,
+        ::tyloi::ops::ExpertFixed fixed = nullptr) const;
 
     ::tyloi::DenseTensor forward(
         TqExec&, ::tyloi::DenseTensor input,
@@ -37,7 +39,9 @@ struct TqMoeBanks {
         std::int64_t expert_begin = 0, std::int64_t expert_end = -1,
         std::int64_t row_offset = 0, std::int64_t row_total = 0,
         bool independent = false, bool prefill = false,
-        ::tyloi::cuda::RouteReadback* route_readback = nullptr) const;
+        ::tyloi::cuda::RouteReadback* route_readback = nullptr,
+        ::tyloi::ops::ExpertIndexedDown indexed_down = nullptr,
+    ::tyloi::ops::ExpertIndexedShort indexed_short = nullptr, bool stage_indexed_jobs = false) const;
 };
 
 TqMoeBanks tq_banks(::tyloi::Tensor gate,

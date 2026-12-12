@@ -3,6 +3,8 @@
 #include "engine/weights/loader.h"
 #include "engine/weights/moe/options.h"
 #include "engine/weights/cache/workspace.h"
+#include "engine/weights/cache/timings.h"
+#include "engine/weights/cache/activity.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -158,6 +160,8 @@ public:
     /** Print the shared routed-weight cache statistics. */
     void report(std::ostream& output) const;
     Activity activity() const;
+    RoutedTimings routed_timings() const;
+    ExpertActivitySnapshot expert_activity() const;
     std::size_t budget() const;
     std::size_t minimum() const;
     bool empty() const;
@@ -197,7 +201,8 @@ public:
     std::size_t borrowed_dense_bytes(Device device, std::uint64_t borrowed_after = 0) const noexcept;
     std::uint64_t dense_bytes_borrowed() const noexcept;
     void borrow_dense(Device device, std::size_t required, std::size_t reserved_ram,
-        const std::function<void(std::size_t)>& reserve_ram);
+        const std::function<void(std::size_t)>& reserve_ram,
+        const std::filesystem::path& paused_spill_directory = {});
     void restore_dense(Device device, std::size_t reserve, std::uint64_t borrowed_after = 0);
     void request(bool retire_decode);
     std::size_t storage_workspace_reserve() const;

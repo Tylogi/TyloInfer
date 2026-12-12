@@ -14,6 +14,7 @@ export interface EngineOptions {
   cancelTimeoutMs?: number;
   maxFrameBytes?: number;
   maxPendingEvents?: number;
+  onProgress?: (completed: number, total: number) => void;
   onLog?: (entry: { time: string; message: string }) => void;
 }
 
@@ -169,6 +170,14 @@ export class Engine {
         const frame = value as Frame;
         if (frame.v !== 1 || typeof frame.type !== 'string')
           throw new Error('Runtime frame requires protocol version 1 and a type');
+        if (frame.type === 'load_progress' && frame.id === undefined) {
+          const { completed, total } = value as Record<string, number>;
+          if (completed === undefined || total === undefined || !Number.isSafeInteger(completed) ||
+              !Number.isSafeInteger(total) || completed < 0 || total <= 0 || completed > total)
+            throw new Error('Invalid layer progress');
+          this.options.onProgress?.(completed, total);
+          continue;
+        }
         if (frame.type === 'ready' && frame.id === undefined) {
           this.readyResolve?.();
           continue;
@@ -284,14 +293,21 @@ export class Engine {
     op: string,
     params: JsonObject = {},
     timeoutMs = this.options.controlTimeoutMs ?? 30_000,
+    signal?: AbortSignal,
   ): Promise<JsonObject> {
+    signal?.throwIfAborted();
     const reply = await this.open(op, params);
+    const abort = () => { void this.cancel(reply); };
+    signal?.addEventListener('abort', abort, { once: true });
+    if (signal?.aborted) abort();
     const timer = setTimeout(
       () => this.fail(new ServerError(504, 'runtime_timeout', `Runtime ${op} timed out`)),
       timeoutMs,
     );
     try {
       const frame = await reply.next();
+      if (frame.type === 'result') reply.end();
+      signal?.throwIfAborted();
       if (frame.type === 'error') throw this.error(frame);
       if (
         frame.type !== 'result' ||
@@ -300,9 +316,9 @@ export class Engine {
         Array.isArray(frame.data)
       )
         throw new ServerError(502, 'runtime_protocol', `Unexpected ${op} reply`);
-      reply.end();
       return frame.data as JsonObject;
     } finally {
+      signal?.removeEventListener('abort', abort);
       clearTimeout(timer);
       this.pending.delete(reply.id);
       if (this.fatal) await this.exited;

@@ -16,6 +16,7 @@
 #include "engine/metrics.h"
 #include "engine/executor.h"
 #include "engine/memory/budget.h"
+#include "engine/memory/usage_metrics.h"
 #include "engine/state/session/sessions.h"
 #include "engine/weights/cache/cache.h"
 #include "engine/weights/memory.h"
@@ -37,7 +38,7 @@ namespace tyloi::engine {
 
 inline Metrics resource_metrics(
         const Metrics& component_metrics, const Metrics& profile_metrics,
-        std::optional<Metrics> memory, bool streamed_kv,
+        Metrics memory, bool streamed_kv,
         const Metrics& batch_metrics, const Metrics& execution_metrics,
         const Metrics& predictor_metrics,
         const source::Source* source, const weights::Memory& ledger,
@@ -62,41 +63,13 @@ inline Metrics resource_metrics(
             {"model_io_staging_allocations", double(io.staging_allocations)}});
     }
     metrics.insert(metrics.end(), execution_metrics.begin(), execution_metrics.end());
-    std::size_t resident_weights = ledger.resident_bytes();
-    for (const auto& metric : experts)
-        if (metric.first == "resident_expert_cache_bytes")
-            resident_weights += std::size_t(metric.second);
+    std::size_t resident_weights = 0;
     const auto ple = ledger.ple_bytes();
     metrics.insert(metrics.end(), {
-        {"resident_weight_bytes", double(resident_weights)},
         {"ssd_ple_enabled", ple > 0 ? 1.0 : 0.0},
         {"ssd_ple_payload_bytes", double(ple)}});
-    if (memory) {
-        std::size_t shared_kv_bytes = 0;
-        bool shared_kv_reported = false;
-        for (const auto& [name, value] : execution_metrics)
-            if (name == "kv_memory_gpu_bytes" || name == "qsa_kv_resident_bytes") {
-                shared_kv_bytes += std::size_t(value);
-                shared_kv_reported = true;
-            }
-        const auto primary_live = "gpu_" + std::to_string(primary.index) + "_live_kv_bytes";
-        bool primary_reported = false;
-        for (auto& [name, value] : *memory) {
-            if (name == "kv_cache_bytes" || name == primary_live)
-                value += double(shared_kv_bytes);
-            if (name == primary_live) primary_reported = true;
-        }
-        if (shared_kv_reported && !primary_reported)
-            memory->emplace_back(primary_live, double(shared_kv_bytes));
-        for (auto& [name, value] : *memory)
-            for (const auto& [batch_name, batch_value] : batch_metrics) {
-                if (name == "kv_cache_bytes" && batch_name == "continuous_batching_request_kv_bytes")
-                    value += batch_value;
-                if (name == "kv_cache_contexts" && batch_name == "continuous_batching_request_contexts")
-                    value += batch_value;
-            }
-        metrics.insert(metrics.end(), memory->begin(), memory->end());
-    }
+    memory = live_memory_metrics(std::move(memory), execution_metrics, batch_metrics, primary.index);
+    metrics.insert(metrics.end(), memory.begin(), memory.end());
     const auto metric_bytes = [&](const std::string& key) {
         for (const auto& [name, value] : metrics)
             if (name == key)
@@ -106,7 +79,7 @@ inline Metrics resource_metrics(
     auto prefix_bytes = cache.device_hot_bytes();
     std::size_t allocated = 0, reserved = 0, free_bytes = 0, total_bytes = 0, buffers = 0;
     std::size_t charged = 0, wired = 0, cached = 0, cuda_allocated = 0, cuda_reserved = 0;
-    bool shared_pool = false, cuda_devices = false;
+    bool cuda_devices = false;
     std::set<std::pair<DeviceType, int>> pools;
     for (const auto& snapshot : devices) {
         const auto accounting = snapshot.pool.value_or(snapshot.device);
@@ -115,30 +88,25 @@ inline Metrics resource_metrics(
         const auto external = !snapshot.pool && accounting == primary ? metric_bytes("kv_memory_vmm_bytes") : 0;
         const auto resident = snapshot.pool
             ? std::max(snapshot.resident, std::max(snapshot.reserved, snapshot.allocated))
-            : std::max(snapshot.reserved, snapshot.allocated) + external;
+            : snapshot.owner_resident.value_or(std::max(snapshot.reserved, snapshot.allocated)) + external;
         const auto stem = "gpu_" + std::to_string(device) + "_";
-        auto device_weights = snapshot.pool ? ledger.resident_bytes() : ledger.resident_bytes(device);
+        auto device_weights = snapshot.pool ? ledger.resident_bytes() : ledger.resident_bytes(accounting);
         if (accounting == primary)
             device_weights += metric_bytes("resident_expert_cache_bytes");
+        resident_weights += device_weights;
         const auto hot = prefix_bytes[device];
         auto live = metric_bytes(stem + "live_kv_bytes");
-        if (accounting == primary)
-            for (const auto& [name, value] : batch_metrics)
-                if (name == "continuous_batching_request_kv_bytes")
-                    live += std::size_t(value);
         metrics.insert(metrics.end(), {
             {stem + "resident_bytes", double(resident)},
             {stem + "resident_weight_bytes", double(device_weights)},
             {stem + "prefix_cache_bytes", double(hot)},
             {stem + "memory_total_bytes", double(snapshot.total)},
             {stem + "memory_available_bytes", double(snapshot.available)}});
-        if (memory) {
-            const auto categorized = device_weights + live + hot;
-            const auto buffer = resident > categorized ? resident - categorized : 0;
-            metrics.emplace_back(stem + "resident_buffer_bytes", double(buffer));
-            metrics.emplace_back(stem + "kv_bytes", double(live + hot));
-            buffers += buffer;
-        }
+        const auto categorized = device_weights + live + hot;
+        const auto buffer = resident > categorized ? resident - categorized : 0;
+        metrics.emplace_back(stem + "resident_buffer_bytes", double(buffer));
+        metrics.emplace_back(stem + "kv_bytes", double(live + hot));
+        buffers += buffer;
         allocated += snapshot.allocated + external;
         reserved += snapshot.reserved + external;
         free_bytes += snapshot.available;
@@ -146,7 +114,6 @@ inline Metrics resource_metrics(
         charged += resident;
         wired += snapshot.wired;
         cached += snapshot.reserved > snapshot.allocated ? snapshot.reserved - snapshot.allocated : 0;
-        shared_pool = shared_pool || snapshot.pool.has_value();
         if (accounting.is_cuda()) {
             cuda_devices = true;
             cuda_allocated += snapshot.allocated + external;
@@ -154,6 +121,7 @@ inline Metrics resource_metrics(
         }
     }
     metrics.insert(metrics.end(), {
+        {"resident_weight_bytes", double(resident_weights)},
         {"device_free_bytes", double(free_bytes)},
         {"device_total_bytes", double(total_bytes)},
         {"device_allocated_bytes", double(allocated)},
@@ -163,8 +131,7 @@ inline Metrics resource_metrics(
     if (cuda_devices)
         metrics.insert(metrics.end(), {{"cuda_allocated_bytes", double(cuda_allocated)},
             {"cuda_reserved_bytes", double(cuda_reserved)}});
-    if (memory)
-        metrics.emplace_back("resident_buffer_bytes", double(buffers));
+    metrics.emplace_back("resident_buffer_bytes", double(buffers));
     const auto expert_bytes = metric_bytes("resident_expert_cache_bytes");
     const auto minimum = weights.minimum();
     metrics.insert(metrics.end(), {
@@ -172,7 +139,7 @@ inline Metrics resource_metrics(
         {"resident_weight_dynamic_budget", online_budget_supported ? 1.0 : 0.0},
         {"resident_memory_budget_bytes", double(budget.resident())},
         {"resident_weight_budget_bytes", double(budget.weights())},
-        {"resident_memory_used_bytes", double(shared_pool ? charged : std::max(allocated, reserved))},
+        {"resident_memory_used_bytes", double(charged)},
         {"resident_reclaimable_weight_bytes", double(expert_bytes > minimum ? expert_bytes - minimum : 0)}});
     metrics.emplace_back("qsa_kv_offload_supported", streamed_kv ? 1.0 : 0.0);
     const bool has_offload = std::any_of(execution_metrics.begin(), execution_metrics.end(),
@@ -254,6 +221,7 @@ void Engine::install(std::unique_ptr<tyloi::Executor::Graph> graph) {
         executor_->bind_budget(&*budget_);
         if (!batch_ && config_.continuous_batch.max_sequences)
             batch_ = engine::make_batch(*model_, *executor_, *weights_, *budget_, *cache_, config_, forward_options_, predictor_execution_.get());
+        if (!batch_) info.max_requests = 1;
         if (batch_) batch_->bind(*budget_);
         if (const auto bytes = config_.resident_budget_bytes) {
             engine::SessionCommand command; command.kind = engine::SessionCommand::Kind::memory_budget; command.bytes = bytes;
@@ -269,9 +237,12 @@ void Engine::install(std::unique_ptr<tyloi::Executor::Graph> graph) {
                 predictor->reset(*idle_state_->predictor, 1);
             }
         }
+        if(batch_ && config_.preallocate_kv) {
+            drain();discard_idle_serial_state();executor_->reclaim(config_.device);
+        }
         auto decode = engine::model_graph_policy(model_->info(), config_.decode_graph.enabled);
-        const auto batch_workspace = batch_ && decode.enabled ? batch_->warmup() : std::nullopt;
-        if (!batch_workspace)
+        const auto batch_workspace = batch_ && (decode.enabled || config_.preallocate_kv) ? batch_->warmup() : std::nullopt;
+        if (!batch_workspace && idle_state_)
             engine::warmup(*model_, *idle_state_, *executor_, *weights_, *budget_, config_.device, decode);
         weights_->prepare(::tyloi::weights::Cache::Stage::loaded, config_.device, source_.get(), batch_workspace);
         drain();
@@ -343,8 +314,9 @@ void Engine::discard_idle_serial_state() {
     idle_state_.reset();
 }
 
-void Engine::prepare_request(Request& request, bool batched) {
+void Engine::prepare_request(Request& request, bool batched) try {
     engine::prepare_request(request, text_.get(), info_, batched, model_->predictor() != nullptr);
+    borrow_execution_storage(request);
     if (auto* predictor = model_->predictor(); predictor && !predictor->weights_ready() &&
             request.input.sampling.enable_mtp && request.input.sampling.max_tokens > 1) {
         const bool trace = environment_enabled("TYLOINFER_TRACE_RESIDENCY_POOLS", false);
@@ -427,15 +399,31 @@ void Engine::prepare_request(Request& request, bool batched) {
         }
     }
     request.state = std::move(idle_state_);
+} catch (...) {
+    if (execution_loan_ || executor_->transient_storage_bytes()) retire_request(request);
+    throw;
 }
 
 void Engine::retire_request(Request& request) noexcept {
     request.generation = {};
-    if (!request.state) return;
-    idle_state_ = std::move(request.state);
+    if (!request.state && !execution_loan_ && !executor_->transient_storage_bytes()) return;
+    if (request.state) idle_state_ = std::move(request.state);
     try {
         drain();
         weights_->discard_prefill();
+        if (executor_->transient_storage_bytes()) {
+            auto scope = executor_->enter();
+            if (graph_) graph_->invalidate();
+            serial_state_ = nullptr;
+            idle_state_.reset();
+            executor_->release_transient_storage();
+            if (execution_loan_) {
+                execution_loan_->finish();
+                execution_loan_.reset();
+            }
+            idle_state_ = model_->make_state();
+            serial_state_ = idle_state_.get();
+        }
         if (batch_ && config_.preallocate_kv) {
             auto scope = executor_->enter();
             discard_idle_serial_state();
@@ -445,6 +433,80 @@ void Engine::retire_request(Request& request) noexcept {
         ready_ = false;
         if (request.output && !request.output->cleanup_failure)
             request.output->cleanup_failure = std::current_exception();
+    }
+}
+
+void Engine::borrow_execution_storage(const Request& request) {
+    const auto streamed = executor_->transient_storage_bytes();
+    if (!streamed || execution_loan_ || !scheduler_->coordination_ || !idle_state_ || !request.decisions) return;
+    const auto lenders = scheduler_->coordination_->lenders();
+    if (lenders.empty()) return;
+    const auto longest = std::max_element(request.decisions->reads.begin(), request.decisions->reads.end(),
+        [](const auto& a, const auto& b) { return a.prompt.size() < b.prompt.size(); });
+    if (longest == request.decisions->reads.end()) return;
+    const auto rows = longest->prompt.size();
+    auto demand = idle_state_->prefill_workspace_bytes(static_cast<std::int64_t>(rows));
+    auto bytes = prefill_budget_add(streamed, prefill_budget_add(
+        prefill_budget_add(demand.ordinary, demand.loanable),
+        prefill_budget_mul(rows, model_info_.prefill_row_bytes)));
+    models::Input input;
+    input.ids = ops::reshape(ops::tensor(std::span(longest->prompt), Device(kCPU)), {1, -1});
+    input.advance = true;
+    input.bidirectional_prefix = longest->bidirectional_prefix;
+    input.discard_history = std::size_t(longest->bidirectional_prefix) == rows;
+    idle_state_->reset(1);
+    for (const auto& [device, growth] : idle_state_->growth(input, forward_options_))
+        if (device == config_.device) bytes = prefill_budget_add(bytes, growth);
+    for (const auto& [device, growth] : idle_state_->reset_growth(1))
+        if (device == config_.device) bytes = prefill_budget_add(bytes, growth);
+    borrow_execution_storage(config_.device, bytes);
+}
+
+void Engine::return_execution_storage() {
+    if (!execution_loan_) return;
+    execution_loan_->finish();
+    execution_loan_.reset();
+}
+
+void Engine::borrow_execution_storage(Device device, std::size_t bytes) {
+    if (!bytes || execution_loan_ || !scheduler_->coordination_) return;
+    const auto lenders = scheduler_->coordination_->lenders();
+    for (auto* lender : lenders) {
+        if (!lender->weights_ || !lender->executor_) continue;
+        auto loan = lender->executor_->lend(*lender->weights_, device, bytes);
+        if (loan) {
+            loan->use(*executor_);
+            execution_loan_ = std::move(loan);
+            break;
+        }
+        if (!lender->budget_ || !lender->weights_->has_dense_projections()) continue;
+        auto scope = lender->enter();
+        const auto marker = lender->weights_->dense_bytes_borrowed();
+        const auto restore = [lender, device, marker] {
+            auto scope = lender->enter();
+            lender->budget_->restore_dense(device, 0, marker);
+            if (lender->weights_->borrowed_dense_bytes(device, marker))
+                throw std::runtime_error("shared workspace did not return all borrowed dense weights");
+            lender->drain();
+        };
+        struct DenseLoan final : tyloi::Executor::MemoryLoan {
+            std::function<void()> restore;
+            explicit DenseLoan(std::function<void()> callback) : restore(std::move(callback)) {}
+            ~DenseLoan() {
+                if (restore) try { finish(); }
+                catch (const std::exception& error) {
+                    std::cerr << "runtime_shared_workspace cleanup_error=" << error.what() << '\n';
+                }
+            }
+            void use(tyloi::Executor&) override {}
+            void finish() override { if (restore) { restore(); restore = {}; } }
+        };
+        auto dense = std::make_unique<DenseLoan>(restore);
+        lender->budget_->borrow_dense_workspace(device, bytes, std::filesystem::temp_directory_path());
+        if (lender->weights_->borrowed_dense_bytes(device, marker)) {
+            execution_loan_ = std::move(dense);
+            break;
+        }
     }
 }
 
@@ -486,6 +548,11 @@ void Engine::unload_model() {
         serial_state_ = nullptr;
         idle_state_.reset();
         if (weights_) weights_->clear_workspace();
+        executor_->release_transient_storage();
+        if (execution_loan_) {
+            execution_loan_->finish();
+            execution_loan_.reset();
+        }
         budget_.reset(); cache_.reset();
         model_.reset();
         text_.reset();
@@ -504,6 +571,10 @@ void Engine::unload_model() {
     ledger_.reset(); source_.reset();
 }
 
+weights::ExpertActivitySnapshot Engine::expert_activity() const {
+    return weights_ ? weights_->expert_activity() : weights::ExpertActivitySnapshot{};
+}
+
 ControlResult Engine::control_command(ControlRequest request) {
     if (!ready_) throw std::runtime_error("engine is unloaded");
     auto scope = executor_->enter();
@@ -520,12 +591,12 @@ ControlResult Engine::control_command(ControlRequest request) {
         } else if constexpr (std::is_same_v<T, engine::GetMetrics>) {
             Metrics predictor_metrics;
             if (model_->predictor()) mtp::append_generation_metrics(predictor_metrics, mtp_state_.stats);
-            return resource_metrics(model_->metrics(), {}, serial_state_ ? std::optional<Metrics>(serial_state_->metrics()) : std::nullopt,
+            return resource_metrics(model_->metrics(), {}, serial_state_ ? serial_state_->metrics() : Metrics{},
                 model_info_.streamed_kv, batch_ ? batch_->metrics() : Metrics{},
                 executor_->metrics(),
                 predictor_metrics, source_.get(),
                 *ledger_, *weights_, *cache_, *budget_,
-                executor_->memory(config_.devices), config_.device, config_.online_budget);
+                executor_->resource_memory(config_.devices), config_.device, config_.online_budget);
         } else throw std::invalid_argument("model has no duplex component");
     }, std::move(request));
 }

@@ -1,5 +1,5 @@
-import { spawn } from 'node:child_process';
-import { closeSync, mkdirSync, openSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { closeSync, mkdirSync, openSync, realpathSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { createInterface } from 'node:readline';
 
@@ -20,6 +20,38 @@ export function readyMessage(line: string): HostReady | undefined {
   if (url?.port && url.port !== '0' && url.searchParams.size === 1 && url.searchParams.get('token')) return { url };
 }
 
+function prepareWindowsTemp(home: string) {
+  const root = realpathSync(home);
+  const temp = join(root, 'tmp');
+  mkdirSync(temp, { recursive: true });
+  if (realpathSync(temp) !== temp) throw new Error('Agent temporary directory must stay inside DSH_HOME');
+  // The working directory is the user's home. Only grant inheritance inside the private DSH directory.
+  const script = String.raw`
+$ErrorActionPreference = 'Stop'
+$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+$inherit = [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
+$full = [System.Security.AccessControl.FileSystemRights]::FullControl
+$directory = $env:TYLOINFER_DSH_TEMP
+    $acl = Get-Acl -LiteralPath $directory
+    $granted = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | Where-Object {
+        $_.IdentityReference -eq $sid -and $_.AccessControlType -eq 'Allow' -and
+        ($_.FileSystemRights -band $full) -eq $full -and
+        ($_.InheritanceFlags -band $inherit) -eq $inherit -and $_.PropagationFlags -eq 'None'
+    }).Count -gt 0
+    if (-not $granted) {
+        $rule = [System.Security.AccessControl.FileSystemAccessRule]::new($sid, $full, $inherit,
+            [System.Security.AccessControl.PropagationFlags]::None, [System.Security.AccessControl.AccessControlType]::Allow)
+        $acl.AddAccessRule($rule)
+        Set-Acl -LiteralPath $directory -AclObject $acl
+    }
+`;
+  const powershell = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  execFileSync(powershell, ['-NoProfile', '-NonInteractive', '-Command', script], {
+    env: { ...process.env, TYLOINFER_DSH_TEMP: temp }, windowsHide: true, timeout: 30_000,
+  });
+  return temp;
+}
+
 export function startHost(runtime: string, home: string, workspace: string, baseEnv: NodeJS.ProcessEnv = process.env) {
   mkdirSync(home, { recursive: true });
   const windows = process.platform === 'win32';
@@ -28,6 +60,7 @@ export function startHost(runtime: string, home: string, workspace: string, base
   const inheritedPath = Object.entries(baseEnv).find(([key]) => key.toUpperCase() === 'PATH')?.[1];
   env.PATH = inheritedPath ? runtime + delimiter + inheritedPath : runtime;
   env.DSH_HOME = home;
+  if (windows) env.TEMP = env.TMP = prepareWindowsTemp(home);
   const diagnostics = openSync(join(home, 'agent-startup.log'), 'w', 0o600);
   let child;
   try {

@@ -15,7 +15,7 @@ class RoutedExpertCache;
 class RoutedWeightPool;
 struct PrefillWorkspace;
 struct KvLoanState;
-struct DensePinnedWeight;
+struct DenseWeightBackup;
 struct Cache::Resources {
     Resources();
     ~Resources();
@@ -43,7 +43,7 @@ struct Cache::Resources {
         std::size_t index;
         std::size_t buffer_index;
         Device device;
-        std::shared_ptr<DensePinnedWeight> host;
+        std::shared_ptr<DenseWeightBackup> host;
         std::uint64_t borrowed_at;
     };
     std::vector<BorrowedDense> borrowed_dense;

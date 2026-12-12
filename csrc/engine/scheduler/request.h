@@ -17,6 +17,7 @@ struct Request {
     InferenceRequest input;
     std::optional<DecisionTokens> decisions;
     std::optional<InferenceOutput> output;
+    DecodeRate decode_rate;
     std::unique_ptr<tyloi::models::State> state;
     Generation generation;
     std::exception_ptr error;

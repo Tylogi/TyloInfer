@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/weights/encoding/mfe.h"
+#include "engine/ops/ops.h"
 #include "engine/weights/moe/prepare/dispatch.h"
 #include "engine/backends/cuda/ops/ffn/activation.h"
 #include "engine/backends/cuda/ops/ffn/experts/routes.h"
@@ -82,6 +83,7 @@ public:
     ::tyloi::DenseTensor gate(const Projector&, const ::tyloi::DenseTensor&) const;
     std::array<::tyloi::Tensor,3> projections;
     ::tyloi::Tensor scalar_gate;
+    ::tyloi::ops::SharedExpertScale numeric_scale = nullptr;
 private:
     DenseTensor raw(const Projector&, const DenseTensor&, const DenseTensor& indexed_input = {}) const;
     ::tyloi::DenseTensor scale_output(const Projector&, const ::tyloi::DenseTensor& source,

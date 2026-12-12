@@ -64,8 +64,7 @@ std::unique_ptr<Engine> assemble(EngineOptions options, Engine* target) {
         ? "tq-v1-k" + std::to_string(quantization.key_bits()) +
             "v" + std::to_string(quantization.value_bits())
         : std::string{};
-    if (!options.context_size) options.context_size = 32768;
-    auto config = resolve_config(options.prefill_chunk_size, options.continuous_batching);
+    auto config = resolve_config(options);
     config.device = options.device;
     config.devices = {options.device};
     config.decode_graph.enabled = false;
@@ -91,11 +90,13 @@ std::unique_ptr<Engine> assemble(EngineOptions options, Engine* target) {
                 weights->configure(static_cast<std::size_t>(bytes), {}, false, {});
             }
             source = open_model_source(options.model_path, options.gguf_companions);
+            auto definition = models::config_json(*source, options.config_path);
+            if (!options.context_size) options.context_size = models::context_defaults(definition).context_size;
             MlxKernelPreparation preparation(int(options.context_size),
                 int(options.prefill_chunk_size > 0 ? options.prefill_chunk_size : 512));
             preparation.set_activation_dtype(mlx::core::bfloat16);
-            auto definition = models::config_json(*source, options.config_path);
             auto loader = weights->loader(*source, {}, {.target = options.device});
+            loader.progress = options.load_progress;
             LayerPlacementConfig placement;
             models::LoadOptions policy;
             policy.context = options.context_size;

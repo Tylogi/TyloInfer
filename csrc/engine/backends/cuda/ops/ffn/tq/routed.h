@@ -1,5 +1,6 @@
 #pragma once
 #include "engine/weights/encoding/tq/tensor.h"
+#include "engine/ops/ops.h"
 
 #include "engine/backends/cuda/ops/projection/tq/tensor.h"
 
@@ -13,6 +14,8 @@
 namespace tyloi::cuda { class BlasResources; }
 namespace tyloi { class TqBank; }
 namespace tyloi::weights { struct ExpertRows; }
+
+class TqGemmResources;
 
 namespace tq_ops {
 
@@ -93,6 +96,8 @@ void run_indexed(
     const ::tyloi::DenseTensor& source,
     ::tyloi::DenseTensor activated,
     ::tyloi::DenseTensor pairs, float limit, bool wide,
-    std::span<const std::int64_t> hidden_offsets = {});
+    std::span<const std::int64_t> hidden_offsets = {},
+    ::tyloi::ops::ExpertIndexedDown indexed_down = nullptr,
+    ::tyloi::ops::ExpertIndexedShort indexed_short = nullptr, TqGemmResources* staging = nullptr);
 
 } // namespace tq_ops

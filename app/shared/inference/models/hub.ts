@@ -18,6 +18,7 @@ export class Hub {
   private readonly endpoints: Record<HubProvider, string>;
   private readonly request: typeof fetch;
   private readonly database?: Database;
+  private repositories = new Map<string, { expires: number; model: Promise<HubModel> }>();
   private officialCache: OfficialModels;
   private officialRequest?: Promise<OfficialModels>;
 
@@ -154,6 +155,20 @@ export class Hub {
     this.provider(provider);
     this.repository(repository);
     const selectedRevision = this.revision(revision ?? (provider === 'huggingface' ? 'main' : 'master'));
+    const key = JSON.stringify([provider, repository, selectedRevision]);
+    const hit = this.repositories.get(key);
+    if (hit && hit.expires > Date.now()) return structuredClone(await hit.model);
+    const model = this.repositoryInfo(provider, repository, selectedRevision);
+    if (this.repositories.size >= 64) this.repositories.delete(this.repositories.keys().next().value!);
+    this.repositories.set(key, { model, expires: Date.now() + 300_000 });
+    try { return structuredClone(await model); }
+    catch (error) {
+      if (this.repositories.get(key)?.model === model) this.repositories.delete(key);
+      throw error;
+    }
+  }
+
+  private async repositoryInfo(provider: HubProvider, repository: string, selectedRevision: string): Promise<HubModel> {
     const endpoint = this.endpoints[provider];
     if (provider === 'huggingface') {
       const url = new URL(`${endpoint}/api/models/${repository}/revision/${encodeURIComponent(selectedRevision)}`);
@@ -169,8 +184,10 @@ export class Hub {
         const sha256 = typeof lfs.sha256 === 'string' && hashPattern.test(lfs.sha256) ? lfs.sha256.toLowerCase() : undefined;
         return { path, url: this.fileUrl(provider, repository, pinnedRevision, path), ...(typeof size === 'number' && Number.isSafeInteger(size) && size >= 0 ? { size } : {}), ...(sha256 ? { sha256 } : {}) };
       });
-      const parameterCount = this.object(metadata.safetensors).total;
-      const architecture = this.object(metadata.config).model_type;
+      const gguf = this.object(metadata.gguf);
+      const parameterCount = gguf.total ?? this.object(metadata.safetensors).total;
+      const config = this.object(metadata.config);
+      const architecture = gguf.architecture ?? config.model_type ?? (Array.isArray(config.architectures) ? config.architectures[0] : undefined);
       const license = this.object(metadata.cardData).license;
       return { provider, repository, revision: pinnedRevision, description: typeof metadata.description === 'string' ? metadata.description : '', downloads: this.number(metadata.downloads), likes: this.number(metadata.likes), tags: Array.isArray(metadata.tags) ? metadata.tags.filter((tag): tag is string => typeof tag === 'string') : [], files, ...(typeof parameterCount === 'number' && parameterCount > 0 ? { parameters: parameterCount } : {}), ...(typeof architecture === 'string' ? { architecture } : {}), ...(typeof license === 'string' ? { license } : {}) };
     }

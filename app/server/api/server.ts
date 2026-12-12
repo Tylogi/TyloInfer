@@ -612,6 +612,26 @@ export class Api {
       )
     )
       throw new ServerError(404, "not_found", "Route not found");
+    if (resource === "optimizations" && !action) {
+      this.scope(request, "admin");
+      if (method === "GET") {
+        http.send(id ? models.optimizations.status(id) :
+          await models.optimizations.list(http.url.searchParams.get("refresh") === "true"));
+        return;
+      }
+      if (id && method === "POST") {
+        const body = object(await http.json(), ["version"]);
+        http.send(models.optimizations.install(id, string(body.version, "version", 128)), 202);
+        return;
+      }
+      if (id && method === "PUT") {
+        const body = object(await http.json(), ["enabled"]);
+        if (typeof body.enabled !== "boolean")
+          throw new ServerError(400, "invalid_setting", "enabled must be boolean");
+        http.send(models.optimizations.configure(id, body.enabled));
+        return;
+      }
+    }
     if (resource === "hardware" && !id && method === "GET") {
       this.scope(request, "models:read");
       if (!this.#options.hardware)

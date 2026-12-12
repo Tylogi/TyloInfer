@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstring>
 #include <iostream>
+#include <set>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -66,7 +67,12 @@ inline void exact_journal_matrix() {
                 for (int row = 0; row < (single_sequence ? rows : accepted); ++row)
                     for (int route = 0; route < routes; ++route)
                         expected_touches.emplace_back(bundle, ids[bundle][row * routes + route]);
-        check(touched == expected_touches, "public route journal lost executed-rejected recency or touched cancelled rows");
+        std::set<std::pair<std::size_t, std::int32_t>> last_seen;
+        std::vector<std::pair<std::size_t, std::int32_t>> final_order;
+        for (auto touch = expected_touches.rbegin(); touch != expected_touches.rend(); ++touch)
+            if (last_seen.insert(*touch).second) final_order.push_back(*touch);
+        std::reverse(final_order.begin(), final_order.end());
+        check(touched == final_order, "public route journal changed the final recency order or touched cancelled rows");
 
         History::Stats expected;
         std::array<std::vector<float>, bundles> heat;
@@ -127,7 +133,7 @@ inline void publication_and_learning() {
             "disabled-learning rows leaked into the accepted cache transaction");
         std::vector<std::int32_t> touched;
         history.publish_recency(keep, single, [&](auto, auto expert) { touched.push_back(expert); });
-        check(touched == (single ? std::vector<std::int32_t>{4, 5, 6, 6} : std::vector<std::int32_t>{4, 5}),
+        check(touched == (single ? std::vector<std::int32_t>{4, 5, 6} : std::vector<std::int32_t>{4, 5}),
             "split route publication lost replacement rows or learned disabled rows");
         const auto result = history.commit(keep, single);
         check(result.routes == 4 && result.heat_routes == std::uint64_t(single ? 4 : 2),
@@ -173,10 +179,13 @@ inline void publication_and_learning() {
 
 inline void pending_consumers(Device device) {
     using routed_coverage_fixture::Fixture;
-    for (int roles : {2, 3}) {
+    for (auto dtype : {kInt32, kInt64}) for (int roles : {2, 3}) {
         Fixture fixture(device, roles, roles * 3, roles * 3, 3);
-        auto sample = cuda::empty({3, 1}, TensorOptions{}.device(kCPU).dtype(kInt32));
-        for (int expert = 0; expert < 3; ++expert) sample.data_ptr<std::int32_t>()[expert] = expert;
+        auto sample = cuda::empty({3, 1}, TensorOptions{}.device(kCPU).dtype(dtype));
+        for (int expert = 0; expert < 3; ++expert) {
+            if(dtype==kInt32)sample.data_ptr<std::int32_t>()[expert]=expert;
+            else sample.data_ptr<std::int64_t>()[expert]=expert;
+        }
         std::uint64_t reads = 0;
         // A warmup commit, cancellation and zero acceptance must all leave
         // the cache empty even when consumers explicitly request admission.

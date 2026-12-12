@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <chrono>
 #include <cstdlib>
 #include <iostream>
 #include <stdexcept>
@@ -55,7 +56,7 @@ void check_compact_rankings(tyloi::Device device) {
     namespace ops = tyloi::ops;
     constexpr int vocabulary = 4099;
     for (const auto dtype : {tyloi::kFloat32, tyloi::kFloat16, tyloi::kBFloat16}) {
-        for (const int rows : {1, 4}) {
+        for (const int rows : {1, 4, 32}) {
             std::vector<float> values(rows * vocabulary);
             for (int i = 0; i < int(values.size()); ++i)
                 values[i] = float((i * 37) % 257 - 128) / 32.f;
@@ -75,6 +76,33 @@ void check_compact_rankings(tyloi::Device device) {
         }
     }
     setting("TYLOINFER_MTP_RADIX_TOPK", "1");
+}
+
+void time_host_rankings() {
+    if (!std::getenv("TYLOINFER_TEST_TOPK_TIMING")) return;
+    constexpr int vocabulary=131072, count=64, repeats=100;
+    const auto options=tyloi::TensorOptions().device(tyloi::kCPU).dtype(tyloi::kFloat32);
+    for (const int rows : {1,2,4,16,32}) {
+        auto values=tyloi::cuda::empty({rows,vocabulary},options);
+        for (int i=0;i<rows*vocabulary;++i) values.data_ptr<float>()[i]=std::sin(float(i)*.031f);
+        const auto logits=values.to(tyloi::kCUDA).to(tyloi::kFloat16);
+        const auto reference=sample_top_k_compact_cuda(logits,count).cpu();
+        const auto mapped=sample_top_k_compact_host_cuda(logits,count);
+        if(!std::equal(reference.data_ptr<std::int64_t>(),reference.data_ptr<std::int64_t>()+rows*count,
+                mapped.data_ptr<std::int64_t>())) throw std::runtime_error("mapped top-k changed packed values");
+        double elapsed[2]{};
+        for(int round=0;round<4;++round)for(int pass=0;pass<2;++pass) {
+            const int mode=pass^(round&1);
+            const auto start=std::chrono::steady_clock::now();
+            for(int i=0;i<repeats;++i) {
+                const auto output=mode?sample_top_k_compact_host_cuda(logits,count):sample_top_k_compact_cuda(logits,count).cpu();
+                if(output.numel()!=rows*count)throw std::runtime_error("top-k output shape changed");
+            }
+            elapsed[mode]+=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-start).count();
+        }
+        std::cout<<"Top-k host read rows="<<rows<<" copied_us="<<elapsed[0]/(4*repeats)
+                 <<" mapped_us="<<elapsed[1]/(4*repeats)<<'\n';
+    }
 }
 }
 
@@ -141,6 +169,7 @@ int main() try {
             }
         }
     }
+    time_host_rankings();
     return 0;
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

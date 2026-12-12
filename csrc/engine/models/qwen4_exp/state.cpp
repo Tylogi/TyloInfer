@@ -137,7 +137,7 @@ void LayerState::reset(const Layer& layer) {
     if (layer.gdn)
         layer.gdn->reset(gdn, retain_graph_storage);
     if (layer.qsa)
-        layer.qsa->reset(*qsa);
+        layer.qsa->reset(*qsa, retain_graph_storage);
     if (layer.ple)
         layer.ple->reset(ple, retain_graph_storage);
 }

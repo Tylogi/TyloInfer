@@ -1,3 +1,4 @@
+import { ModelActivity } from '@shared/features/runtime/ModelActivity';
 import { useEffect, useState } from 'react';
 import { useConnectionScope } from '../../app/useConnectionScope';
 import { useRuntime } from '../../app/RuntimeProvider';
@@ -21,11 +22,13 @@ export function ModelsPage() {
   const [path, setPath] = useState('');
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
+  const [unloading, setUnloading] = useState<ModelDescription | null>(null);
   const [settings, setSettings] = useState<ModelDescription | null>(null);
   const [deletion, setDeletion] = useState<{ model: ModelDescription; plan: ModelDeletion } | null>(
     null,
   );
   useEffect(() => {
+    setUnloading(null);
     setBusy('');
     setError('');
     setDeletion(null);
@@ -140,6 +143,8 @@ export function ModelsPage() {
                   <td>
                     {model.state}
                     {model.activeRequests > 0 ? ` · ${model.activeRequests}` : ''}
+                    {(model.state === 'loading' || (busy === model.id && model.state === 'unloaded')) &&
+                      <ModelActivity id={model.id} read={modelObjects.status} loading />}
                     {model.error && <span role="alert">{model.error}</span>}
                   </td>
                   <td>
@@ -147,10 +152,8 @@ export function ModelsPage() {
                       <>
                         {model.state === 'loaded' ? (
                           <button
-                            disabled={!!busy || model.activeRequests > 0}
-                            onClick={() =>
-                              void perform(model.id, () => modelObjects.unload(model.id))
-                            }
+                            disabled={!!busy}
+                            onClick={() => setUnloading(model)}
                           >
                             {tr('卸载', 'Unload')}
                           </button>
@@ -193,6 +196,16 @@ export function ModelsPage() {
             </tbody>
           </table>
         </div>
+      )}
+      {unloading && (
+        <Dialog open title={tr('卸载模型', 'Unload model')} closeLabel={tr('关闭', 'Close')}
+          onOpenChange={open => { if (!open) setUnloading(null); }}>
+          <p>{unloading.name} · {tr('活动请求', 'Active requests')} {unloading.activeRequests}</p>
+          <button disabled={!!busy} onClick={() => {
+            setUnloading(null);
+            void perform(unloading.id, () => modelObjects.unload(unloading.id, unloading.activeRequests > 0));
+          }}>{unloading.activeRequests ? tr('中止请求并卸载', 'Cancel requests and unload') : tr('确认卸载', 'Confirm unload')}</button>
+        </Dialog>
       )}
       {settings && (
         <Dialog

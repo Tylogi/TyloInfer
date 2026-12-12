@@ -63,7 +63,8 @@ void Budget::bind_idle_graph_release(std::function<bool(Device)> release) {
 }
 
 bool Budget::release_idle_graph(Device device, std::size_t bytes) {
-    if (release_idle_graph_ && release_idle_graph_(device)) executor_.reclaim(device);
+    while (memory(device).allocatable < bytes && release_idle_graph_ && release_idle_graph_(device))
+        executor_.reclaim(device);
     return memory(device).allocatable >= bytes;
 }
 
@@ -148,12 +149,16 @@ void Budget::reclaim_kv(Device device, std::size_t bytes) {
 }
 
 void Budget::reserve_kv(Device device, std::size_t bytes, bool prefill) {
+    require_device(device);
+    // No residency changes are needed when the current allocation fits.
+    // Reclaim and borrowing paths still recheck after changing ownership.
+    if (!prefill && memory(device).allocatable >= bytes) return;
     // The driver's residency budget can move between reclaim and admission.
     // Both attempts occur before the caller allocates.
     std::size_t available = 0;
     for (int attempt = 0; attempt < 2; ++attempt) {
         reclaim_kv(device, bytes);
-        if (prefill) prefill_borrow_dense(device, bytes);
+        if (prefill) borrow_dense_workspace(device, bytes);
         available = memory(device).allocatable;
         if (available >= bytes) return;
     }
@@ -336,10 +341,11 @@ void Budget::workspace(Device device, std::size_t bytes) {
 
 void Budget::prefill_workspace(Device device, std::size_t bytes) {
     workspace(device, bytes);
-    prefill_borrow_dense(device, bytes);
+    borrow_dense_workspace(device, bytes);
 }
 
-void Budget::prefill_borrow_dense(Device device, std::size_t bytes) {
+void Budget::borrow_dense_workspace(Device device, std::size_t bytes,
+        const std::filesystem::path& paused_spill_directory) {
     if (!device.is_cuda() || !retire_dense_graphs_ || !weights_.has_dense_projections() ||
         memory(device).allocatable >= bytes)
         return;
@@ -347,7 +353,8 @@ void Budget::prefill_borrow_dense(Device device, std::size_t bytes) {
     executor_.reclaim(device);
     std::size_t reserved_ram = 0;
     for (const auto& [_, share] : ram_shares_) reserved_ram = prefill_budget_add(reserved_ram, share);
-    weights_.borrow_dense(device, bytes, reserved_ram, [this](std::size_t host) { reserve_ram(host); });
+    weights_.borrow_dense(device, bytes, reserved_ram, [this](std::size_t host) { reserve_ram(host); },
+        paused_spill_directory);
 }
 
 std::int64_t Budget::tiled_workspace(Device device, weights::Loan& loan, const Workspace& request,
@@ -562,7 +569,8 @@ Budget::Change Budget::change(const engine::SessionCommand& command) {
 Budget::Change::Change(Budget& budget, const engine::SessionCommand& command)
     : budget_(budget), bytes(command.bytes) {
     const auto resources = budget.memory(budget.primary_);
-    dense = budget.weight_memory_.resident_bytes();
+    dense = resources.pool ? budget.weight_memory_.resident_bytes() :
+        budget.weight_memory_.resident_bytes(budget.primary_);
     minimum = budget.weights_.minimum();
     requested_weights = command.weight_bytes.value_or(budget.weight_budget_);
     if (requested_weights && requested_weights < dense + minimum)

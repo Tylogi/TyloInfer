@@ -19,7 +19,7 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
       "adapter-python": { type: "string" },
       "runtime-argument": { type: "string", multiple: true, default: [] },
       "max-models": { type: "string", default: "1" },
-      "max-requests": { type: "string", default: "8" },
+      "max-requests": { type: "string" },
       "memory-budget": { type: "string" },
       "token-env": { type: "string", default: "TYLOINFER_TOKEN" },
       origin: { type: "string", multiple: true, default: [] },
@@ -57,7 +57,7 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
       runtimeArguments: values["runtime-argument"],
       adapterPython: values["adapter-python"],
       maxInstances: Number(values["max-models"]),
-      maxRequests: Number(values["max-requests"]),
+      maxRequests: values["max-requests"] === undefined ? undefined : Number(values["max-requests"]),
       memoryBudgetBytes: values["memory-budget"] === undefined ? undefined : Number(values["memory-budget"]),
     });
     const { database, models, media, downloads, voice, hardware, hub } = runtime;

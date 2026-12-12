@@ -77,7 +77,7 @@ export function DownloadsContent({ values, api, tr, refreshKey, refresh, write }
   }
   return <div className="model-download-page">
     {values.downloads?.error && <CoreError error={values.downloads.error} />}{values.download_directory?.error && <CoreError error={values.download_directory.error} />}{error && <p role="alert" className="logs-error">{error}</p>}
-    <ModelBrowserView downloads={downloads} enabled={ready && !blocked} onError={setError} onDownloadCreated={() => setTab('downloads')} tab={tab} onTabChange={setTab}
+    <ModelBrowserView optimizations={api} downloads={downloads} enabled={ready && !blocked} onError={setError} onDownloadCreated={() => setTab('downloads')} tab={tab} onTabChange={setTab}
       downloadQueue={<DownloadQueueView downloads={downloads} busyId={write?.unknown ? '*' : busy} onAction={(download, retry) => { void act(download, retry ? 'retry' : 'cancel'); }} onRemove={download => { void act(download, 'delete'); }} tr={tr} />}
       downloadDirectory={location?.path} downloadDirectoryControl={<div className="download-directory-control">{location && <><span>{location.path}</span><small>{formatBytes(location.availableBytes)} {tr('可用', 'available')}</small></>}<input aria-label={tr('新下载目录', 'New download directory')} value={directoryInput} onChange={event => setDirectoryInput(event.target.value)} /><button type="button" disabled={!directoryInput || blocked || Boolean(activeIds)} onClick={() => { void setDirectory(); }}>{tr('保存目录', 'Save directory')}</button></div>}
       tr={tr} services={services} initialLocalStateReady={ready} autoLoadCatalog={false} autoSearch={false} allowRemoteImages={false} manualMetadataActions actionRevision={refreshKey} />

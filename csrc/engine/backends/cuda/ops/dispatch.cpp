@@ -381,7 +381,7 @@ RoutedExperts Ffn::routed(const Tensor& input_tensor, const Tensor& weights_tens
     compatible(input_tensor, b.ids);
     require_cuda(input_tensor);
     if (x.dim() != 2 || x.scalar_type() != kFloat16 || !x.is_contiguous() ||
-        ids.dim() != 2 || ids.scalar_type() != kInt32 || ids.size(0) != x.size(0) ||
+        ids.dim() != 2 || (ids.scalar_type() != kInt32 && ids.scalar_type() != kInt64) || ids.size(0) != x.size(0) ||
         ids.size(1) <= 0 || weights.sizes() != ids.sizes() || weights.scalar_type() != kFloat32 ||
         !ids.is_contiguous() || !weights.is_contiguous() || x.size(0) <= 0 || x.size(1) <= 0 ||
         (spec.activation == MlpActivation::relu_squared) != b.ungated)

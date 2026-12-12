@@ -73,6 +73,12 @@ __global__ void quantize_q8(const Input* input, std::int64_t count, block_q8_1* 
     const auto i = std::int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
     if (i < count)store_q8(input[i],i,output); // complete 32-lane blocks
 }
+__global__ void quantize_gdn_q8(const float* input,block_q8_1* output) {
+    dependent_release();
+    dependent_wait();
+    const int i=blockIdx.x*256+threadIdx.x;
+    store_q8(input[i],i,output);
+}
 template<bool Half, bool Masked>
 __global__ void swiglu_q8(const float* gate,const float* up,std::int64_t count,float limit,block_q8_1* output,
         std::int64_t columns,const std::uint32_t* active_slots) {
@@ -101,11 +107,13 @@ __global__ void project_dense_q8_rows(const std::uint8_t* packed,std::uint64_t s
 }
 
 template<bool PositionMajor>
-__global__ void swiglu_paired_half_q8(const half* input,int64_t tokens,int64_t width,block_q8_1* output) {
+__global__ void swiglu_paired_half_q8(const half* gate,const half* up,int64_t gate_stride,
+        int64_t up_stride,int64_t tokens,int64_t width,block_q8_1* output) {
     const auto i=int64_t(blockIdx.x)*blockDim.x+threadIdx.x;
     if(i>=tokens*width)return;
-    const auto at=(i/width)*(2*width)+i%width;
-    const float value=swiglu_q8_value<true>(__half2float(input[at]),__half2float(input[at+width]),0.f);
+    const auto row=i/width,column=i%width;
+    const float value=swiglu_q8_value<true>(__half2float(gate[row*gate_stride+column]),
+        __half2float(up[row*up_stride+column]),0.f);
     if constexpr(PositionMajor)store_q8_position_major(value,i,width,int(tokens),output);
     else store_q8(value,i,output);
 }
@@ -178,6 +186,22 @@ int dense_reuse_k_warps(std::int64_t rows,std::int64_t columns,std::uint64_t gro
         const auto blocks=group_reused_blocks?group_reused_blocks:std::uint64_t((rows+7)/8);
         return active>0 && blocks<std::uint64_t(sms)*unsigned(active)?cooperative_warps:1;
     }
+}
+
+// Streaming Q6 rows favor more independent readers. Cache-resident matrices
+// retain two-row activation reuse; the FP32 reduction tree is identical.
+bool exceeds_l2(std::int64_t rows,std::uint64_t stride) {
+    int device=0;
+    const auto check=[](cudaError_t status) {
+        if(status!=cudaSuccess)throw std::runtime_error(cudaGetErrorString(status));
+    };
+    check(cudaGetDevice(&device));
+    static thread_local int cached_device=-1,bytes=0;
+    if(cached_device!=device) {
+        check(cudaDeviceGetAttribute(&bytes,cudaDevAttrL2CacheSize,device));
+        cached_device=device;
+    }
+    return bytes>0 && stride>0 && std::uint64_t(rows)>std::uint64_t(bytes)/stride;
 }
 
 // A one-warp row leaves only ceil(N/4) CTAs. Cooperating on K gives
@@ -383,6 +407,24 @@ void reduce_moe_output(const float* pairs,const float* weights,std::int64_t toke
     if(half_output)launch.template operator()<true>();else launch.template operator()<false>();
     checked_launch();
 }
+void reduce_moe_output_shared_f32(const float* pairs,const float* weights,std::int64_t tokens,
+        std::int64_t routes,std::int64_t columns,float* output,const float* shared,
+        const float* cpu_values,const std::uint32_t* cpu_masks,cudaStream_t stream) {
+    if (!tokens || !columns) return;
+    if (tokens < 0 || routes <= 0 || columns < 0 || tokens > INT64_MAX / columns ||
+        !pairs || !weights || !output || !shared || ((cpu_values == nullptr) != (cpu_masks == nullptr)))
+        throw std::invalid_argument("GGUF shared F32 routed output geometry");
+    const auto blocks = unsigned(std::min<std::int64_t>(65535,(tokens*columns+255)/256));
+    const auto launch = [&]<bool MultiWordMask>() {
+        const auto function = moe_reduce_detail::reduce_half_pairs_shared_float<MultiWordMask>;
+        function<<<blocks,256,0,stream>>>(pairs,weights,tokens,routes,columns,output,cpu_values,cpu_masks,shared);
+        if (dispatch_trace::enabled()) dispatch_trace::record(stream,"gguf_routed_reduce_shared_f32",
+            reinterpret_cast<const void*>(function),"routed_rounding=f16 shared=f32");
+    };
+    if (cpu_masks && routes > 32) launch.template operator()<true>();
+    else launch.template operator()<false>();
+    checked_launch();
+}
 void staged_rows(const void* packet, std::int64_t rows, std::int64_t columns,
     void* output, bool half_output, cudaStream_t stream) {
     if (!rows) return;
@@ -443,6 +485,10 @@ void quantize_input(const float* input, std::int64_t tokens, std::int64_t column
     if (!tokens) return;
     quantize_q8<<<static_cast<unsigned>((tokens * columns + 255) / 256), 256, 0, stream>>>(
         input, tokens * columns, static_cast<block_q8_1*>(packed));
+    checked_launch();
+}
+void quantize_gdn_input(const float* input,void* packed,cudaStream_t stream) {
+    launch_dependent(true,quantize_gdn_q8,8,256,0,stream,input,static_cast<block_q8_1*>(packed));
     checked_launch();
 }
 void quantize_input_f16(const void* input,std::int64_t tokens,std::int64_t columns,void* packed,cudaStream_t stream) {
@@ -531,6 +577,20 @@ void matvec_group(const DenseProjection* projections,std::size_t count,std::int6
     DenseGroupPacket packet{};unsigned blocks=0;
     const auto submit=[&] {
         if(!packet.count)return;
+        const bool hc=tokens==1 && columns==8192 && !half_output && packet.count==2 &&
+            ((packet.entries[0].projection.rows==256 && packet.entries[1].projection.rows==4) ||
+             (packet.entries[0].projection.rows==4 && packet.entries[1].projection.rows==256)) &&
+            std::all_of(packet.entries,packet.entries+packet.count,[](const auto& e) {
+                return e.projection.type==GGML_TYPE_Q8_0 && e.cooperative && e.warps==4;
+            });
+        if(hc) {
+            launch_dependent(true,project_dense_hc_q8_prefetched,blocks,dim3(32,4),0,stream,
+                packet,static_cast<const block_q8_1*>(native_input));
+            if(dispatch_trace::enabled())dispatch_trace::record(stream,"gguf_hc_down_prefetched",
+                reinterpret_cast<const void*>(project_dense_hc_q8_prefetched),
+                "M=1 columns=8192 rows=256+4 warps=4 prefetch_fragments=8");
+            checked_launch();packet={};blocks=0;return;
+        }
         const bool single=tokens==1 && std::none_of(packet.entries,packet.entries+packet.count,
             [](const auto& entry){return entry.cooperative;});
         if(single) {
@@ -555,6 +615,41 @@ void matvec_group(const DenseProjection* projections,std::size_t count,std::int6
             }
             // The long-reduction kernel keeps its own K-cooperative layout.
             if(!long_k && try_dense_pair_single(packet,int(columns),static_cast<const block_q8_1*>(native_input),half_output,stream)) {
+                checked_launch();packet={};blocks=0;return;
+            }
+            if(!long_k && columns==2048 && blocks>=1024 &&
+                    std::all_of(packet.entries,packet.entries+packet.count,
+                        [](const auto& e){return e.projection.type==GGML_TYPE_Q8_0;})) {
+                unsigned end=0;
+                for(int i=0;i<packet.count;++i) {
+                    auto& e=packet.entries[i];e.begin=end;
+                    end+=unsigned((e.projection.rows+15)/16);e.end=end;
+                }
+                // Complete 2048-column groups retain the same four-row reduction.
+                const bool gdn=packet.count==4 && !half_output &&
+                    packet.entries[0].projection.rows==32 && packet.entries[1].projection.rows==32 &&
+                    packet.entries[2].projection.rows==4096 && packet.entries[3].projection.rows==8192;
+                const bool qsa=packet.count==3 && !half_output &&
+                    packet.entries[0].projection.rows==512 && packet.entries[1].projection.rows==512 &&
+                    packet.entries[2].projection.rows==8192;
+                if(gdn || qsa) {
+                    end=0;
+                    for(int i=0;i<packet.count;++i) {
+                        auto& e=packet.entries[i];e.begin=end;
+                        end+=unsigned((e.projection.rows+7)/8);e.end=end;
+                    }
+                    launch_dependent(true,project_dense_group_q8_prefetched,end,dim3(32,4),0,stream,
+                        packet,static_cast<const block_q8_1*>(native_input));
+                    if(dispatch_trace::enabled())dispatch_trace::record(stream,qsa?"gguf_qsa_input_prefetched":"gguf_gdn_input_prefetched",
+                        reinterpret_cast<const void*>(project_dense_group_q8_prefetched),
+                        "M=1 columns=2048 outputs=8 prefetch_fragments=4");
+                    checked_launch();packet={};blocks=0;return;
+                }
+                project_dense_group_q8_single<4><<<end,dim3(32,4),0,stream>>>(packet,int(columns),
+                    static_cast<const block_q8_1*>(native_input),half_output);
+                if(tyloi::cuda::dispatch_trace::enabled())tyloi::cuda::dispatch_trace::record(stream,
+                    "gguf_dense_group_q8_reuse",reinterpret_cast<const void*>(project_dense_group_q8_single<4>),
+                    "M=1 matrices="+std::to_string(packet.count)+" outputs=16");
                 checked_launch();packet={};blocks=0;return;
             }
             const auto function=long_k?project_dense_group_single_long:project_dense_group_single;
@@ -588,13 +683,21 @@ void matvec_group(const DenseProjection* projections,std::size_t count,std::int6
             }
             const auto count=[&]<int M>() {
                 const auto launch=[&]<int BlockWarps>() {
-                    const auto function=project_dense_group_whole<M,BlockWarps>;
-                    function<<<next,dim3(32,BlockWarps),0,stream>>>(packet,int(columns),
-                        static_cast<const block_q8_1*>(native_input),half_output);
-                    if(tyloi::cuda::dispatch_trace::enabled())tyloi::cuda::dispatch_trace::record(stream,
-                        "gguf_dense_group_whole",reinterpret_cast<const void*>(function),
-                        "M="+std::to_string(M)+" matrices="+std::to_string(packet.count)+
-                        " block_warps="+std::to_string(BlockWarps)+" whole_q8_groups=1");
+                    const auto emit=[&]<int Format>() {
+                        const auto function=project_dense_group_whole<M,BlockWarps,Format>;
+                        function<<<next,dim3(32,BlockWarps),0,stream>>>(packet,int(columns),
+                            static_cast<const block_q8_1*>(native_input),half_output);
+                        if(tyloi::cuda::dispatch_trace::enabled())tyloi::cuda::dispatch_trace::record(stream,
+                            "gguf_dense_group_whole",reinterpret_cast<const void*>(function),
+                            "M="+std::to_string(M)+" matrices="+std::to_string(packet.count)+
+                            " block_warps="+std::to_string(BlockWarps)+" whole_q8_groups=1 format="+std::to_string(Format));
+                    };
+                    // Homogeneous Q8 packets do not need the register budget
+                    // of the mixed-format operator. Keep the same row and K partitions.
+                    if(std::all_of(packet.entries,packet.entries+packet.count,
+                            [](const auto& e){return e.projection.type==GGML_TYPE_Q8_0;}))
+                        emit.template operator()<GGML_TYPE_Q8_0>();
+                    else emit.template operator()<-1>();
                 };
                 if(block_warps==1)launch.template operator()<1>();
                 else if(block_warps==2)launch.template operator()<2>();
@@ -758,6 +861,29 @@ bool try_dense_cooperative(const void* packed,std::uint64_t stride,std::int64_t 
             constexpr int Outputs=WholeQ8 || (Count>1 && Count<=4 && (Format!=GGML_TYPE_Q6_K || Count>2))?2:1;
             using Prepared=std::conditional_t<WholeQ8,WholeWindowDot<Format>,PreparedDot<Format>>;
             const auto run=[&]<int Warps>() {
+                if constexpr(Format==GGML_TYPE_Q8_0 && Count==1 && Warps==4)if(columns==4096) {
+                    const auto* option=tyloi::cuda::env_lookup("TYLOINFER_GGUF_Q8_PREFETCH");
+                    if(!option || option[0]!='0') {
+                        // Two rows amortize scheduling and activation reads. The
+                        // fragment, cross-warp and shuffle sums stay unchanged.
+                        if(rows==2048) {
+                            tyloi::cuda::launch_dependent(true,project_dense_q8_rows_prefetched<2>,unsigned(rows/2),dim3(32,4),0,stream,
+                                static_cast<const std::uint8_t*>(packed),stride,static_cast<const block_q8_1*>(input),
+                                static_cast<void*>(output),std::is_same_v<Output,half>);
+                            if(tyloi::cuda::dispatch_trace::enabled())tyloi::cuda::dispatch_trace::record(stream,
+                                "gguf_dense_q8_pair_prefetched",reinterpret_cast<const void*>(project_dense_q8_rows_prefetched<2>),
+                                "M=1 columns=4096 rows=2048 outputs=2 immutable_weight_prefetch=1");
+                            return;
+                        }
+                        tyloi::cuda::launch_dependent(true,project_dense_q8_prefetched,unsigned(rows),dim3(32,4),0,stream,
+                            static_cast<const std::uint8_t*>(packed),stride,static_cast<const block_q8_1*>(input),
+                            static_cast<void*>(output),std::is_same_v<Output,half>);
+                        if(tyloi::cuda::dispatch_trace::enabled())tyloi::cuda::dispatch_trace::record(stream,
+                            "gguf_dense_q8_prefetched",reinterpret_cast<const void*>(project_dense_q8_prefetched),
+                            "M=1 columns=4096 warps=4 immutable_weight_prefetch=1");
+                        return;
+                    }
+                }
                 const auto function=project_dense_cooperative_q8<Format,Count,Outputs,Warps,Prepared,Format==GGML_TYPE_IQ4_XS || WholeQ8>;
                 function<<<unsigned((rows+Outputs-1)/Outputs),dim3(32,Warps),0,stream>>>(
                     static_cast<const std::uint8_t*>(packed),int(stride),int(rows),int(columns),int(tokens),
@@ -835,10 +961,13 @@ void matvec_q8_typed(ggml_type type, const void* packed, std::uint64_t stride,
 #define TYLOINFER_GGUF_Q8(name) case GGML_TYPE_##name: \
         if(tokens==1 && rows<=INT_MAX && columns<=INT_MAX && dense_m1_row_reuse<GGML_TYPE_##name>) { \
             const int k_warps=dense_reuse_k_warps<GGML_TYPE_##name>(rows,columns); \
-            const auto function=k_warps==3?project_dense_reused_q8<GGML_TYPE_##name,2,3,3>:k_warps==4?project_dense_reused_q8<GGML_TYPE_##name,2,4>:project_dense_reused_q8<GGML_TYPE_##name,2>; \
-            const int outputs=k_warps>1?2:8; \
+            auto function=k_warps==3?project_dense_reused_q8<GGML_TYPE_##name,2,3,3>:k_warps==4?project_dense_reused_q8<GGML_TYPE_##name,2,4>:project_dense_reused_q8<GGML_TYPE_##name,2>; \
+            int outputs=k_warps>1?2:8; \
+            if constexpr(GGML_TYPE_##name==GGML_TYPE_Q6_K)if(k_warps==1 && exceeds_l2(rows,stride)) { \
+                function=project_dense_reused_q8<GGML_TYPE_Q6_K,1>;outputs=4; \
+            } \
             function<<<unsigned((rows+outputs-1)/outputs),dim3(32,k_warps==3?3:4),0,stream>>>(static_cast<const std::uint8_t*>(packed),stride,int(rows),int(columns),static_cast<const block_q8_1*>(input),output,std::is_same_v<Output,half>); \
-            if(tyloi::cuda::dispatch_trace::enabled())tyloi::cuda::dispatch_trace::record(stream,"gguf_dense_reused",reinterpret_cast<const void*>(function),"format="+std::to_string(GGML_TYPE_##name)+" M=1 k_warps="+std::to_string(k_warps)); \
+            if(tyloi::cuda::dispatch_trace::enabled())tyloi::cuda::dispatch_trace::record(stream,"gguf_dense_reused",reinterpret_cast<const void*>(function),"format="+std::to_string(GGML_TYPE_##name)+" M=1 k_warps="+std::to_string(k_warps)+" output_rows="+std::to_string(outputs)); \
         } \
         else if(try_dense_cooperative<GGML_TYPE_##name,Output>(packed,stride,rows,columns,input,tokens,output,stream)) {} \
         else if(shared_rows) { \
@@ -891,8 +1020,14 @@ void quantize_moe_hidden(const float* gate,const float* up,std::int64_t rows,std
 
 void gate_up_swiglu_q8_f16(const void* gate_up,int64_t tokens,int64_t width,
         void* quantized,bool position_major,cudaStream_t stream) {
+    gate_up_swiglu_q8_f16(gate_up,static_cast<const half*>(gate_up)+width,2*width,2*width,
+        tokens,width,quantized,position_major,stream);
+}
+
+void gate_up_swiglu_q8_f16(const void* gate,const void* up,int64_t gate_stride,int64_t up_stride,
+        int64_t tokens,int64_t width,void* quantized,bool position_major,cudaStream_t stream) {
     q8_row_bytes(width);
-    if(tokens<0)
+    if(tokens<0 || gate_stride<width || up_stride<width)
         throw std::invalid_argument("GGUF shared SwiGLU Q8 row geometry invalid");
     if(position_major) {
         interleaved_activation_bytes(tokens,width);
@@ -902,7 +1037,8 @@ void gate_up_swiglu_q8_f16(const void* gate_up,int64_t tokens,int64_t width,
     if(!tokens)return;
     const auto launch=[&](auto interleaved) {
         swiglu_paired_half_q8<decltype(interleaved)::value><<<unsigned((tokens*width+255)/256),256,0,stream>>>(
-            static_cast<const half*>(gate_up),tokens,width,static_cast<block_q8_1*>(quantized));
+            static_cast<const half*>(gate),static_cast<const half*>(up),gate_stride,up_stride,
+            tokens,width,static_cast<block_q8_1*>(quantized));
         if(tyloi::cuda::dispatch_trace::enabled())tyloi::cuda::dispatch_trace::record(stream,"gguf_shared_swiglu_q8",
             reinterpret_cast<const void*>(swiglu_paired_half_q8<decltype(interleaved)::value>),
             "rows="+std::to_string(tokens)+" position_major="+std::to_string(position_major));

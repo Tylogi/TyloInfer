@@ -27,6 +27,7 @@ class TqTable {
     std::int64_t columns_ = 0;
     std::uint64_t storage_bytes_ = 0;
     bool parallel_reads_ = false;
+    bool paired_rows_ = false;
 
 public:
     TqTable(std::vector<std::shared_ptr<TqRows>> segments,
@@ -36,6 +37,13 @@ public:
 
     std::uint64_t rows() const noexcept { return ends_.back(); }
     std::int64_t width() const noexcept { return columns_; }
+    bool paired_rows() const noexcept { return paired_rows_; }
+    std::uint64_t physical_row(std::uint64_t local) const noexcept {
+        return paired_rows_ ? local / 2 : local;
+    }
+    std::uint32_t column_offset(std::uint64_t local) const noexcept {
+        return paired_rows_ ? std::uint32_t(local % 2) * 128 : 0;
+    }
     std::uint64_t storage_bytes() const noexcept { return storage_bytes_; }
     bool parallel_reads() const noexcept { return parallel_reads_; }
     // Prepare before publishing the table to concurrent readers.

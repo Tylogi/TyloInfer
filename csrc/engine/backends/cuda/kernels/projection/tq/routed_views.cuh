@@ -171,3 +171,134 @@ extern "C" int mfq_tq_resident_slot_down(const TrellisProjectionView* down,const
     #undef RESIDENT_SLOT_DOWN
     return int(cudaGetLastError());
 }
+
+// Only fixed pinned image tables use this path. Dynamic admission keeps its
+// snapshot/publication fence and speculative windows keep indexed plans.
+__device__ __forceinline__ bool tq_fixed_view_present(TrellisProjectionView m) {
+    return m.words && m.descriptors && m.scales && m.relative && m.rows>0 && m.input_columns>0;
+}
+template<class Id>
+__device__ __forceinline__ bool tq_fixed_route(const TrellisProjectionView* gate,
+        const TrellisProjectionView* up,const TrellisProjectionView* down,
+        const Id* ids,int experts,int64_t& expert) {
+    expert=ids[blockIdx.y];
+    return expert>=0 && expert<experts && tq_fixed_view_present(gate[expert]) &&
+        tq_fixed_view_present(up[expert]) && tq_fixed_view_present(down[expert]);
+}
+
+template<class Id>
+__global__ __launch_bounds__(128)
+void tq_fixed_resident_gu(const TrellisProjectionView* gate,const TrellisProjectionView* up,
+        const TrellisProjectionView* down,const Id* ids,const uint16_t* input,uint16_t* output,
+        int rows,int experts,float limit) {
+    const int warp=threadIdx.x/32,role=warp&1,slot=warp/2,row=blockIdx.x*2+slot,lane=threadIdx.x&31;
+    int64_t expert=0;
+    if(!tq_fixed_route(gate,up,down,ids,experts,expert)) {
+        if(!role && !lane && row<rows)output[size_t(blockIdx.y)*rows+row]=0;
+        return;
+    }
+    const auto m=role?up[expert]:gate[expert];
+    float value[1]{};
+    if(row<m.rows && row<rows) {
+        if(m.columns)multi_dispatch<1,true>(m,row,input,0,1,0,value);
+        else multi_dispatch<1,false>(m,row,input,0,1,0,value);
+    }
+    #pragma unroll
+    for(int step=16;step;step/=2)value[0]+=__shfl_down_sync(0xffffffff,value[0],step);
+    __shared__ float joined[2][2];
+    if(!lane) {
+        if(row<m.rows && m.bias)value[0]+=__ldg(m.bias+row);
+        joined[slot][role]=__half2float(__float2half_rn(value[0]));
+    }
+    __syncthreads();
+    if(!role && !lane && row<rows) {
+        float g=joined[slot][0],u=joined[slot][1];
+        if(limit>0){g=fminf(g,limit);u=fmaxf(-limit,fminf(u,limit));}
+        output[size_t(blockIdx.y)*rows+row]=__half_as_ushort(__float2half_rn(u*(g/(1.f+expf(-g)))));
+    }
+}
+
+template<class Id>
+__global__ __launch_bounds__(128)
+void tq_fixed_resident_down(const TrellisProjectionView* gate,const TrellisProjectionView* up,
+        const TrellisProjectionView* down,const Id* ids,const uint16_t* hidden,uint16_t* output,
+        int rows,int width,int experts) {
+    const int row=blockIdx.x*4+threadIdx.x/32,lane=threadIdx.x&31;
+    if(row>=rows)return;
+    int64_t expert=0;
+    if(!tq_fixed_route(gate,up,down,ids,experts,expert)) {
+        if(!lane)output[size_t(blockIdx.y)*rows+row]=0;
+        return;
+    }
+    const auto m=down[expert];
+    float value=row<m.rows?matrix_dot<0,1,true>(m,row,hidden+size_t(blockIdx.y)*width):0.f;
+    #pragma unroll
+    for(int step=16;step;step/=2)value+=__shfl_down_sync(0xffffffff,value,step);
+    if(!lane) {
+        if(row<m.rows && m.bias)value+=__ldg(m.bias+row);
+        output[size_t(blockIdx.y)*rows+row]=__half_as_ushort(__float2half_rn(value));
+    }
+}
+
+extern "C" int mfq_tq_fixed_resident_swiglu_f16(const TrellisProjectionView* gate,
+        const TrellisProjectionView* up,const TrellisProjectionView* down,const void* ids,int id_bytes,
+        const void* input,void* hidden,int routes,int rows,int experts,float limit,cudaStream_t stream) {
+    if(!gate || !up || !down || !ids || !input || !hidden || input==hidden ||
+       routes<1 || routes>65535 || rows<1 || experts<1 || !std::isfinite(limit) || limit<0)return -1;
+    #define FIXED_GU(Id) tq_fixed_resident_gu<Id><<<dim3((uint64_t(rows)+1)/2,routes),128,0,stream>>>(gate,up,down,static_cast<const Id*>(ids),static_cast<const uint16_t*>(input),static_cast<uint16_t*>(hidden),rows,experts,limit)
+    if(id_bytes==4){FIXED_GU(int32_t);}else if(id_bytes==8){FIXED_GU(int64_t);}else return -1;
+    #undef FIXED_GU
+    return int(cudaGetLastError());
+}
+extern "C" int mfq_tq_fixed_resident_down_f16(const TrellisProjectionView* gate,
+        const TrellisProjectionView* up,const TrellisProjectionView* down,const void* ids,int id_bytes,
+        const void* hidden,void* output,int routes,int rows,int width,int experts,cudaStream_t stream) {
+    if(!gate || !up || !down || !ids || !hidden || !output || hidden==output ||
+       routes<1 || routes>65535 || rows<1 || width<1 || experts<1)return -1;
+    #define FIXED_DOWN(Id) tq_fixed_resident_down<Id><<<dim3((uint64_t(rows)+3)/4,routes),128,0,stream>>>(gate,up,down,static_cast<const Id*>(ids),static_cast<const uint16_t*>(hidden),static_cast<uint16_t*>(output),rows,width,experts)
+    if(id_bytes==4){FIXED_DOWN(int32_t);}else if(id_bytes==8){FIXED_DOWN(int64_t);}else return -1;
+    #undef FIXED_DOWN
+    return int(cudaGetLastError());
+}
+
+// Eight routes share one CTA per output column. Keep each pair's FP16
+// rounding and the reduction operator's ordered FP32 multiply/add sequence.
+template<class Id>
+__global__ __launch_bounds__(256)
+void tq_fixed_resident_down_reduce(const TrellisProjectionView* gate,const TrellisProjectionView* up,
+        const TrellisProjectionView* down,const Id* ids,const uint16_t* hidden,const float* weights,
+        uint16_t* output,int width,int experts) {
+    const int row=blockIdx.x,route=threadIdx.x/32,lane=threadIdx.x&31;
+    const int64_t expert=ids[route];
+    const bool valid=expert>=0 && expert<experts && tq_fixed_view_present(gate[expert]) &&
+        tq_fixed_view_present(up[expert]) && tq_fixed_view_present(down[expert]);
+    float value=0.f;
+    if(valid) {
+        const auto m=down[expert];
+        if(row<m.rows)value=matrix_dot<0,1,true>(m,row,hidden+size_t(route)*width);
+    }
+    #pragma unroll
+    for(int step=16;step;step/=2)value+=__shfl_down_sync(0xffffffff,value,step);
+    __shared__ float pairs[8];
+    if(!lane) {
+        if(valid && row<down[expert].rows && down[expert].bias)value+=__ldg(down[expert].bias+row);
+        pairs[route]=__half2float(__float2half_rn(value));
+    }
+    __syncthreads();
+    if(!threadIdx.x) {
+        float sum=0.f;
+        #pragma unroll
+        for(int r=0;r<8;++r)sum=__fadd_rn(sum,__fmul_rn(__ldg(weights+r),pairs[r]));
+        output[row]=__half_as_ushort(__float2half_rn(sum));
+    }
+}
+extern "C" int mfq_tq_fixed_resident_down_reduce_f16(const TrellisProjectionView* gate,
+        const TrellisProjectionView* up,const TrellisProjectionView* down,const void* ids,int id_bytes,
+        const void* hidden,const float* weights,void* output,int rows,int width,int experts,cudaStream_t stream) {
+    if(!gate || !up || !down || !ids || !hidden || !weights || !output || hidden==output ||
+       rows<1 || width<1 || experts<1)return -1;
+    #define FIXED_REDUCE(Id) tq_fixed_resident_down_reduce<Id><<<unsigned(rows),256,0,stream>>>(gate,up,down,static_cast<const Id*>(ids),static_cast<const uint16_t*>(hidden),weights,static_cast<uint16_t*>(output),width,experts)
+    if(id_bytes==4){FIXED_REDUCE(int32_t);}else if(id_bytes==8){FIXED_REDUCE(int64_t);}else return -1;
+    #undef FIXED_REDUCE
+    return int(cudaGetLastError());
+}

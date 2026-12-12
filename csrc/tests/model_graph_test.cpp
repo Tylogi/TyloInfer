@@ -1,4 +1,5 @@
 #include "engine/models/source/model_graph.h"
+#include "engine/models/source/model_config.h"
 #include "engine/models/source/legacy_graph.h"
 #include "engine/models/source/legacy_names.h"
 
@@ -27,6 +28,14 @@ void require_invalid(Callable&& callable, const char* message) {
 
 int main() {
     try {
+        using tyloi::models::context_defaults;
+        require(context_defaults(R"({"max_position_embeddings":1048576})").context_size == 32768, "dense context default");
+        require(context_defaults(R"({"text_config":{"indexer_head_dim":128,"indexer_compress_ratio":4,"max_position_embeddings":1048576}})").context_size == 262144, "pooled sparse context default");
+        require(context_defaults(R"({"index_head_dim":128,"max_position_embeddings":1048576})").context_size == 262144, "sparse indexer context default");
+        require(context_defaults(R"({"index_head_dim":128,"max_position_embeddings":131072})").context_size == 131072, "default respects model capacity");
+        require(!context_defaults(R"({"index_head_dim":0})").sparse_attention, "disabled indexer is not sparse");
+        require(context_defaults(R"({"index_pool":{"key_head_dim":128,"group_size":4,"token_budget":2048}})").context_size == 262144, "indexed pool context default");
+        require(context_defaults(R"({"max_seq_length":8192,"language_config":{"index_head_dim":128}})").context_size == 8192, "outer capacity limits nested sparse default");
         const auto graph = tyloi::ModelGraph::from_json(R"json({
           "schema_version": 1,
           "architecture": "qwen3_5",

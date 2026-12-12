@@ -21,6 +21,7 @@ std::unique_ptr<Engine> load(EngineOptions options) {
     if (!options.dflash2_draft_path.empty() && !options.device.is_cuda() && !options.device.is_metal())
         throw std::invalid_argument("--dflash2-draft requires CUDA or Metal");
     auto reload_options = options;
+    reload_options.load_progress = {};
     std::unique_ptr<Engine> result;
 #if TYLOINFER_HAS_CUDA
     if (options.device.is_cuda()) result = cuda::load(std::move(options));

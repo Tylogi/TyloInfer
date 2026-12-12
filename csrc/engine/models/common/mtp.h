@@ -41,6 +41,13 @@ struct MtpRow {
     bool compact_sampling = false;
 };
 
+struct MtpBlockRow {
+    MtpState* state = nullptr;
+    Tensor ids;
+    int depth = 0;
+    Tensor context;
+};
+
 struct MtpDraft {
     // The last history ID followed by the device-generated proposals.
     Tensor ids;
@@ -124,6 +131,9 @@ struct Mtp {
         return {};
     }
     virtual void reset(MtpState& state, int64_t batch = 1) const = 0;
+    // Request reuse clears history while retaining reusable execution storage.
+    // Explicit resets and memory reclamation still release graphs.
+    virtual void reset_for_request(MtpState& state, int64_t batch = 1) const { reset(state, batch); }
     // Additional predictor state backing required by the next step or prefill.
     virtual std::vector<std::pair<Device, std::size_t>> growth(
             const MtpState&, const Tensor&, const Tensor&, const Tensor&, const ForwardOptions&) const {
@@ -256,6 +266,9 @@ struct Mtp {
         const Tensor&) const {
         throw std::runtime_error(
             "this CUDA MTP predictor has no block-draft adapter");
+    }
+    virtual StepSequence<std::vector<Tensor>> draft_blocks(std::span<const MtpBlockRow>, bool) const {
+        co_return;
     }
     virtual Tensor draft_next(
         MtpState&,

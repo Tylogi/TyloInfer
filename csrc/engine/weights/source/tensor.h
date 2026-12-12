@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -22,6 +23,8 @@ struct TensorFileRange {
     std::filesystem::path path;
     std::uint64_t offset = 0;
     std::uint64_t nbytes = 0;
+    // Encoded sources may provide bounded reads without an intermediate file.
+    std::function<void(std::uint64_t, std::byte*, std::size_t)> read;
 };
 
 namespace weights {

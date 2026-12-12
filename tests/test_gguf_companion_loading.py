@@ -48,11 +48,10 @@ def test_unsupported_companion_combination_is_explicit(tmp_path, backend, model)
         native_gguf_companion_arguments(tmp_path / model, ['tables.gguf'], backend)
 
 
-@pytest.mark.parametrize('suffix', ['.tq', '.mfq'])
-def test_native_engram_files_and_folders_are_forwarded_to_inspector(tmp_path, suffix):
+def test_native_engram_files_and_folders_are_forwarded_to_inspector(tmp_path):
     folder = tmp_path / 'Engram'
     folder.mkdir()
-    table = folder / ('model-Engram-MXFP8-00002-of-00043' + suffix)
+    table = folder / 'model-Engram-MXFP8-00002-of-00043.tq'
     table.write_bytes(b'MFQ1')
     for path in (table, folder):
         assert native_gguf_companion_arguments(tmp_path / 'model.gguf', [str(path)], 'metal') == [
@@ -75,7 +74,7 @@ def test_worker_and_inspector_forward_the_same_explicit_companion(tmp_path, monk
     arguments = runtime.command(12345)
     assert arguments[-2:] == ['--gguf-companion', str(table)]
     run = Mock(return_value=Mock(returncode=0, stdout=b'{"config":{},"tensors":{}}'))
-    monkeypatch.setattr('server.runtime.native_metadata.subprocess.run', run)
+    monkeypatch.setattr('tyloinfer.server.runtime.native_metadata.subprocess.run', run)
     NativeModelInspector(runtime.executable, 'metal')(model, [str(table)])
     assert run.call_args.args[0][-2:] == arguments[-2:]
 

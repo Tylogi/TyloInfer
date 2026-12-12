@@ -9,6 +9,7 @@
 #include "engine/backends/cuda/executor/route_readback.h"
 #include "engine/executor.h"
 
+#include <functional>
 #include <memory>
 #include <map>
 #include <mutex>
@@ -41,6 +42,7 @@ public:
     std::unique_ptr<tyloi::Executor::Graph> graph() override;
     bool requires_state_on_submit() const noexcept override { return false; }
     std::vector<tyloi::Executor::Memory> memory(std::span<const tyloi::Device> devices) const override;
+    std::vector<tyloi::Executor::Memory> resource_memory(std::span<const tyloi::Device> devices) const override;
     void reclaim(tyloi::Device device) override;
     void set_memory_limit(tyloi::Device device, std::size_t bytes) override;
     void bind_budget(tyloi::engine::Budget* budget) override;
@@ -50,6 +52,10 @@ public:
     tyloi::engine::Metrics metrics() const override;
     void drain() override;
     void clear() override;
+    std::size_t transient_storage_bytes() const noexcept override;
+    bool can_pause() const override;
+    void release_transient_storage() override;
+    std::unique_ptr<MemoryLoan> lend(weights::Cache&, Device, std::size_t) override;
     // Set the default device during loading, before publication or concurrent submissions.
     void set_primary(int primary) noexcept { primary_ = primary; }
     std::unique_ptr<tyloi::Executor::Scope> enter(int device);
@@ -129,6 +135,9 @@ public:
     const ContextSet& contexts() const noexcept { return contexts_; }
 
     std::vector<::tyloi::Tensor> storage() const;
+    // The callback borrows each current buffer while its scratch lock is held.
+    // It must not mutate or re-enter the executor.
+    void visit_storage(const std::function<void(const DenseTensor&)>& visitor) const;
     Projector projector(const FfnMode& mode);
     Projector projector(const FfnMode& mode, int primary);
     OperatorResources& operator_resources() noexcept { return operator_resources_; }
@@ -156,6 +165,7 @@ public:
     MlaScratch& mla_scratch(int device) { return mla_scratch_[device]; }
 
 private:
+    void clear_working_storage();
     void configure_kv(std::shared_ptr<KvMemoryManager> memory, std::shared_ptr<state::KvOffloadStore> offload);
     Executor(ContextSet& contexts, CudaProfiler& profiler, KlMmqState& mmq, const std::shared_ptr<TqExec>& tq,
              Branches& branches, Collectives& collectives, RouteStats& routes,

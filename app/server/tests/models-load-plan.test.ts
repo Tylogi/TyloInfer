@@ -216,3 +216,18 @@ test('curved-budget interval pruning allows cold RAM to spill to SSD', () => {
   assert.equal(plan.ramBudgetBytes, 0);
   assert.equal(plan.ssdCapacityBytes, plan.ramRequiredBytes);
 });
+
+test('safe CUDA budgets all contexts without duplicating weights or streamed tables', () => {
+  const planner = new LoadPlanner({ ...inspection, default_context_size: 1000, tensors: {
+    ...inspection.tensors, 'layer.mlp.experts.up': { nbytes: 20 },
+    'layer.mlp.experts.0.up': { nbytes: 20 }, 'layer.engram.embed.weight': { nbytes: 1000000 },
+  } }, profile, hardware, true);
+  const plan = planner.plan({ kvAllocation: 'safe', maxConcurrentRequests: 4 });
+  assert.equal(plan.contextSize, 1000);
+  assert.equal(plan.kvBytes, 4000);
+  assert.equal(plan.gpuBudgetBytes, 4000);
+  assert.equal(plan.weightsBytes, 120);
+  assert.equal(plan.residentBytes, 2 ** 30 + 100 + 4000);
+  assert.equal(planner.plan({ ...plan.settings, contextSize: 1000 }).gpuBudgetBytes, 4000);
+  assert.equal(planner.plan({ kvAllocation: 'streaming', maxConcurrentRequests: 4 }).kvBytes, 1000);
+});

@@ -7,6 +7,7 @@
 #include "engine/backends/cuda/native/memory.h"
 #include "engine/backends/cuda/native/tensor/backend.h"
 #include "engine/weights/memory.h"
+#include "graph_device_copy_test.h"
 #include <cstring>
 
 #include <cuda_runtime_api.h>
@@ -635,6 +636,7 @@ using namespace tyloi;
     require(index_host.data_ptr<std::int64_t>()[0] == 2, "topk first index");
     require(index_host.data_ptr<std::int64_t>()[1] == 0, "topk second index");
 
+    check_graph_device_copy();
     auto usage_stream = stream_from_pool(false, 0);
     auto cross_stream = input.square();
     Event producer_ready;

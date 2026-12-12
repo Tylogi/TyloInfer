@@ -26,7 +26,7 @@ export function useChatInference(mode: SessionMode) {
     features.audio_input ? 'audio/*' : '', DOCUMENT_ACCEPT,
   ].filter(Boolean).join(',');
   const sampling: SamplingParams = useMemo(() => ({
-    max_tokens: effectiveSettings.maxTokens, temperature: effectiveSettings.temperature,
+    ...(selected?.source === 'local' && settings.inheritModelDefaults ? {} : { max_tokens: effectiveSettings.maxTokens }), temperature: effectiveSettings.temperature,
     top_k: effectiveSettings.topK, top_p: effectiveSettings.topP,
     presence_penalty: effectiveSettings.presencePenalty, frequency_penalty: effectiveSettings.frequencyPenalty,
     repetition_penalty: effectiveSettings.repetitionPenalty, seed: effectiveSettings.seed,
@@ -34,7 +34,7 @@ export function useChatInference(mode: SessionMode) {
     enable_vision: effectiveSettings.enableVision,
     enable_mtp: mtpSupported && mtpAvailable && effectiveSettings.enableMtp,
     reasoning_effort: effectiveSettings.reasoningEffort || null,
-  }), [effectiveSettings, thinkingSupported, mtpSupported, mtpAvailable]);
+  }), [effectiveSettings, selected?.source, settings.inheritModelDefaults, thinkingSupported, mtpSupported, mtpAvailable]);
   const updateGlobalInference = useCallback((patch: Partial<GenerationSettings>) => {
     updateSettings({ ...effectiveSettings, ...patch, inheritModelDefaults: false, preset: 'custom' });
   }, [updateSettings, effectiveSettings]);

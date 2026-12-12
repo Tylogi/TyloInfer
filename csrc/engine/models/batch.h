@@ -90,6 +90,7 @@ struct VerificationRow {
     std::int64_t maximum_verification_width = 1;
     std::vector<int> parents;
     int tuned_width = 0;
+    bool compact_sampling = false;
 };
 
 /** Return the number of consecutive requests that can share the first row's verification width. */
@@ -151,6 +152,10 @@ public:
     virtual void release(BatchState&) {}
     /** Leave the replay layout without releasing the captured program. */
     virtual bool pause_decode(BatchState&) { return false; }
+    /** Detach request attention layouts while retaining validated graph variants. */
+    virtual bool pause_graphs() { return false; }
+    /** Evict an inactive graph under runtime memory pressure. */
+    virtual bool release_cached_graph() { return false; }
     /** Resume the aggregate state after prompt processing. */
     virtual void resume(std::int64_t) {}
     /** Update aggregate state after requests are retired. */

@@ -225,7 +225,7 @@ void HostExpertMath::attach(RoutedGraphStage& stage, DecodeWindow& window,
 
 void HostExpertMath::publish_routes(RoutedGraphStage& stage, const DenseTensor& ids,
         const DenseTensor* input, const std::function<void()>& publish_indexed) {
-    const auto* host = stage.capturing && stage.cpu_experts ? &stage.cpu_experts->buffers : nullptr;
+    const auto* host = stage.cpu_experts ? &stage.cpu_experts->buffers : nullptr;
     if (host && !input) throw std::logic_error("routed host math has no input to publish");
     const auto exported = host ? stage.cpu_experts->prepare_input_export(*input) : DenseTensor{};
     if (exported.defined() && cuda::env_flag("TYLOINFER_TRACE_KERNEL_DISPATCH", false)) {
@@ -233,9 +233,11 @@ void HostExpertMath::publish_routes(RoutedGraphStage& stage, const DenseTensor& 
         if (!reported.test_and_set(std::memory_order_relaxed))
             std::fprintf(stderr, "native_routed_prepare_input actual_match=1 shared_host_export=1\n");
     }
-    const bool copy_input = host && !exported.defined();
+    // Warmup must reserve the same prepared input as capture. Host consumers
+    // run only during replay, but their input preparation owns graph scratch.
+    const bool copy_input = stage.capturing && host && !exported.defined();
     if (publish_indexed && stage.capturing && stage.resident_table && !copy_input &&
-            ids.scalar_type() == kInt32 && ids.is_contiguous() && ids.numel() <= 1024) {
+            (ids.scalar_type() == kInt32 || ids.scalar_type() == kInt64) && ids.is_contiguous() && ids.numel() <= 1024) {
         publish_indexed();
         return;
     }
@@ -391,8 +393,7 @@ void HostExpertMath::run() {
                 const auto* source = values + std::size_t(row) * output + first;
                 auto* target = buffers.values.data_ptr<float>() + std::size_t(job.pairs[row]) * output + first;
                 if (plan.projections[down].half_output) {
-                    for (int column = 0; column < count; ++column)
-                        target[column] = __half2float(__float2half_rn(source[column]));
+                    cpu::copy_f16_rounded(source, target, count);
                 } else std::memcpy(target, source, std::size_t(count) * sizeof(float));
             }
             begin += count;

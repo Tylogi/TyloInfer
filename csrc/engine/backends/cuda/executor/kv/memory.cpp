@@ -69,6 +69,14 @@ engine::KvOptions kv_memory_options(const state::KvPrecisionPolicy* precision) {
 void configure_qsa_kv_memory(engine::KvOptions& policy, const engine::KvLoadOptions& load,
         bool supported_layout, bool packed_kv) {
     using Mode = engine::QsaCacheMode;
+    if(load.allocation) {
+        policy.preallocate_context=*load.allocation==engine::KvAllocationMode::safe;
+        policy.dynamic=false;
+        if(policy.preallocate_context) {
+            policy.placement=supported_layout?"ram":"vram";
+            policy.ram_preallocated=true;
+        }
+    }
     const bool compact = supported_layout && !packed_kv && !policy.dynamic &&
         (policy.placement == "ram" || policy.placement == "auto" || policy.placement == "auto_ssd");
     const auto* env_setting = env_lookup("TYLOINFER_QSA_CACHE_MODE");
@@ -80,8 +88,18 @@ void configure_qsa_kv_memory(engine::KvOptions& policy, const engine::KvLoadOpti
         mode = Mode::adaptive;
     if (!mode && compact && !legacy_override) mode = Mode::automatic;
 
+    if (!compact && supported_layout && !packed_kv && policy.placement == "vram" &&
+            (!mode || *mode == Mode::automatic || *mode == Mode::affine8) &&
+            (policy.qsa_ram_bits == 8 || (!legacy_override && policy.relative_kv_int8))) {
+        // The resident store uses the same canonical Affine8 images without a RAM archive.
+        policy.qsa_ram_bits = 0;
+        policy.qsa_fixed_precision = true;
+        return;
+    }
+
     if (!mode) {
-        if (!supported_layout) policy.qsa_ram_bits.reset();
+        if (!supported_layout || (!compact && policy.qsa_ram_bits.value_or(0) > 0))
+            policy.qsa_ram_bits.reset();
         return;
     }
     if (!compact && *mode != Mode::automatic && *mode != Mode::legacy)
@@ -94,7 +112,7 @@ void configure_qsa_kv_memory(engine::KvOptions& policy, const engine::KvLoadOpti
         else if (!policy.qsa_ram_bits) {
             policy.qsa_ram_bits = 8;
             policy.qsa_fixed_precision = true;
-            if (load.qsa_mode && !load.placement && !env_lookup("TYLOINFER_KV_PLACEMENT") &&
+            if (!policy.preallocate_context && load.qsa_mode && !load.placement && !env_lookup("TYLOINFER_KV_PLACEMENT") &&
                 !policy.qsa_directory.empty())
                 policy.placement = "auto_ssd";
         }

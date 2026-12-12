@@ -37,7 +37,10 @@ __global__ void prepare_resident(const std::uint64_t* mapped,std::uint64_t* devi
     const auto slot=std::int64_t(threadIdx.x);
     const auto expert=slot<slots?ids[slot]:-1;
     if (publish.ready) {
-        if (slot < slots) publish.ids[slot] = static_cast<std::int32_t>(expert);
+        if (slot < slots) {
+            if (publish.wide_ids) reinterpret_cast<std::int64_t*>(publish.ids)[slot] = expert;
+            else publish.ids[slot] = static_cast<std::int32_t>(expert);
+        }
         __syncthreads();
         if (!slot) {
             if (publish.start_clock) {
@@ -58,14 +61,34 @@ __global__ void prepare_resident(const std::uint64_t* mapped,std::uint64_t* devi
     if constexpr (sizeof(Id) < sizeof(std::int64_t))
         if (slot < slots) wide_ids[slot] = expert;
     int previous=0;
+#if __CUDA_ARCH__ >= 700
+    std::uint32_t matching=0;
+    if(blockDim.x==32) {
+        // A warp can group equal IDs without rescanning the route tensor.
+        const auto selected=__ballot_sync(0xffffffffu,slot<slots);
+        if(slot<slots)matching=__match_any_sync(selected,expert);
+        previous=__popc(matching&((std::uint32_t(1)<<slot)-1));
+    } else
+#endif
     if(slot<slots)for(std::int64_t i=0;i<slot;++i)previous+=ids[i]==expert;
-    if(!previous && expert>=0 && expert<experts) {
-        if (!CacheViews || cached_generations[expert] != epoch) {
-            detail::wait_system_ready_at(upload_ready, expert);
-            for(int role=0;role<3;++role)device[role*experts+expert]=mapped[role*experts+expert];
-            if constexpr (CacheViews) cached_generations[expert] = epoch;
+    const bool changed=!previous && expert>=0 && expert<experts &&
+        (!CacheViews || cached_generations[expert]!=epoch);
+    if(changed)detail::wait_system_ready_at(upload_ready,expert);
+    if(blockDim.x==32 && 3*slots<=32) {
+        // A complete three-table packet fits in one warp. Idle route lanes
+        // fetch the other projections concurrently instead of issuing three
+        // serial mapped-memory reads. The ballot joins each owner's upload wait.
+        const auto changed_slots=__ballot_sync(0xffffffffu,changed);
+        const int at=int(threadIdx.x),owner=slots?at%slots:0;
+        const auto selected=__shfl_sync(0xffffffffu,expert,owner);
+        if(at<3*slots && (changed_slots&(1u<<owner))) {
+            const auto index=(at/slots)*experts+selected;
+            device[index]=mapped[index];
         }
+    }else if(changed) {
+        for(int role=0;role<3;++role)device[role*experts+expert]=mapped[role*experts+expert];
     }
+    if constexpr(CacheViews)if(changed)cached_generations[expert]=epoch;
     __syncthreads();
     if(!threadIdx.x) {
         // Keep the CPU/GPU balance clock after the snapshot and before group
@@ -78,6 +101,24 @@ __global__ void prepare_resident(const std::uint64_t* mapped,std::uint64_t* devi
         if(groups)groups[0].count=0;
     }
     if(!groups)return;
+#if __CUDA_ARCH__ >= 700
+    if(blockDim.x==32) {
+        const bool leader=slot<slots && previous%capacity==0;
+        const auto leaders=__ballot_sync(0xffffffffu,leader);
+        if(!slot)groups[0].count=__popc(leaders);
+        if(leader) {
+            auto& group=groups[1+__popc(leaders&((std::uint32_t(1)<<slot)-1))];
+            group.expert=expert;
+            group.count=0;
+            auto remaining=matching&~((std::uint32_t(1)<<slot)-1);
+            while(remaining && group.count<capacity) {
+                group.slots[group.count++]=__ffs(remaining)-1;
+                remaining&=remaining-1;
+            }
+        }
+        return;
+    }
+#endif
     __syncthreads();
     if(slot>=slots || previous%capacity)return;
     auto& group=groups[1+atomicAdd(&groups[0].count,1)];
@@ -213,9 +254,38 @@ __global__ void snapshot_stream_plan_kernel(StreamPlanSnapshot p,ResidentStreamP
 }
 
 template<bool OperatorPayload>
-__global__ void snapshot_staged_copy_plan_kernel(StreamPlanSnapshot p,const std::uint32_t* packet_ready) {
+__global__ void snapshot_staged_copy_plan_kernel(StreamPlanSnapshot p,const std::uint32_t* packet_ready,
+        const std::uint8_t* resident_ready) {
     __shared__ stream_plan_detail::Header header;
     __shared__ std::uint32_t complete;
+    if((resident_ready || p.resident_addresses[0]) && p.selected_slots>0) {
+        bool missing=false;
+        for(auto slot=std::int64_t(threadIdx.x);slot<p.selected_slots;slot+=blockDim.x) {
+            const auto expert=stream_plan_detail::route_id(p,slot);
+            if(expert<0 || expert>=p.experts) { missing=true; continue; }
+            if(p.resident_addresses[0]) {
+                #pragma unroll
+                for(int role=0;role<3;++role)
+                    if(p.resident_addresses[role] && !p.resident_addresses[role][expert])missing=true;
+            } else if(!resident_ready[expert])missing=true;
+        }
+        if(!__syncthreads_or(missing)) {
+            if(!threadIdx.x) {
+                // Clear every streamed consumer, including stale CPU masks and
+                // operator payloads, without reading the unpublished packet.
+                header={0,1,0};
+                auto* words=static_cast<std::uint64_t*>(p.snapshot);
+                words[0]=words[1]=words[2]=words[3]=0;
+                auto* state=reinterpret_cast<MoeStagedCopyState*>(
+                    static_cast<unsigned char*>(p.snapshot)+moe_copy_packet_bytes(p.capacity));
+                *state=MoeStagedCopyState{0,3,0,3};
+                if(p.device_groups)p.device_groups[0].count=0;
+            }
+            __syncthreads();
+            stream_plan_detail::copy_consumers<OperatorPayload>(p,header);
+            return;
+        }
+    }
     if(!threadIdx.x) {
         std::uint32_t packet_status;
         while(!(packet_status=detail::load_system_acquire(packet_ready)))detail::system_wait_pause();
@@ -268,6 +338,17 @@ bool try_prepare_resident_routes(const std::uint64_t* mapped,std::uint64_t* devi
     cudaStream_t stream, const std::uint64_t* upload_ready) {
     return launch_prepare_resident_routes(mapped,device,ids,nullptr,slots,experts,capacity,
         groups,admission_ready,start_clock,stream,upload_ready);
+}
+
+bool try_prepare_resident_routes_cached(const std::uint64_t* mapped,std::uint64_t* device,
+    const std::int64_t* ids,std::int64_t slots,std::int64_t experts,int capacity,
+    RouteGroup* groups,cudaStream_t stream,const std::uint64_t* upload_ready,
+    const std::uint64_t* generation,std::uint64_t* cached_generations,RoutePublication publish) {
+    if(generation && cached_generations)
+        return launch_prepare_resident_routes<std::int64_t,true>(mapped,device,ids,nullptr,slots,experts,
+            capacity,groups,nullptr,nullptr,stream,upload_ready,generation,cached_generations,publish);
+    return launch_prepare_resident_routes(mapped,device,ids,nullptr,slots,experts,capacity,
+        groups,nullptr,nullptr,stream,upload_ready,nullptr,nullptr,publish);
 }
 
 bool try_prepare_resident_routes(const std::uint64_t* mapped,std::uint64_t* device,
@@ -332,18 +413,24 @@ void snapshot_stream_plan(const StreamPlanSnapshot& p,cudaStream_t stream) {
 
 void snapshot_staged_copy_plan(const StreamPlanSnapshot& p,const std::uint32_t* packet_ready,
         cudaStream_t stream) {
+    snapshot_staged_copy_plan(p,packet_ready,nullptr,stream);
+}
+
+void snapshot_staged_copy_plan(const StreamPlanSnapshot& p,const std::uint32_t* packet_ready,
+        const std::uint8_t* resident_ready,cudaStream_t stream) {
     if(!p.ready || !packet_ready || !p.snapshot || !p.mapped || !p.cancelled)
         throw std::invalid_argument("copy publication requires packet and final readiness");
     if(p.operator_payload.bytes && (!p.operator_payload.mapped || !p.operator_payload.device))
         throw std::invalid_argument("operator payload snapshot requires published source and destination");
     const auto launch=[&]<bool OperatorPayload>() {
         const auto kernel=snapshot_staged_copy_plan_kernel<OperatorPayload>;
-        kernel<<<1,256,0,stream>>>(p,packet_ready);
+        kernel<<<1,256,0,stream>>>(p,packet_ready,resident_ready);
         const auto status=cudaGetLastError();
         if(status!=cudaSuccess)throw std::runtime_error(cudaGetErrorString(status));
         if(dispatch_trace::enabled())dispatch_trace::record(stream,"routed_copy_plan_snapshot",
             reinterpret_cast<const void*>(kernel),"staged_copy_mode=1 operator_payload="+
-            std::to_string(OperatorPayload)+" launches=1");
+            std::to_string(OperatorPayload)+" resident_empty="+std::to_string(resident_ready!=nullptr)+
+            " resident_device="+std::to_string(p.resident_addresses[0]!=nullptr)+" launches=1");
     };
     if(p.operator_payload.bytes)launch.template operator()<true>();
     else launch.template operator()<false>();

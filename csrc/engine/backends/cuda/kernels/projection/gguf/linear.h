@@ -8,9 +8,16 @@
 #include <memory>
 
 namespace tyloi::cuda::gguf {
+// Exact four-stream HC normalization and its scaled FP16 projection packet.
+void pack_hc_prefill(const float* input,const float* branch,const float* injection,const float* weight,
+    std::int64_t tokens,float eps,float* updated,float* normalized,void* packed,
+    std::int32_t* exponents,cudaStream_t);
 // Match the FP32 projection path's arithmetic and its final FP16 conversion,
 // without materializing separate activation/result conversion buffers.
 void quantize_input_f16(const void*,std::int64_t tokens,std::int64_t columns,void*,cudaStream_t);
+// Singleton 2048-column F32 GDN input: original Q8_1 quantization with
+// an early dependent launch. Mutable input is read only after the PDL wait.
+void quantize_gdn_input(const float* input,void* packed,cudaStream_t);
 // Sigmoid/SiLU, multiplication and Q8 packing with the ordinary dtype rounding.
 void quantize_gated_input(const void* up,const void* gate,bool half,std::int64_t tokens,
     std::int64_t columns,bool silu,void* output,cudaStream_t);
@@ -121,6 +128,11 @@ void reduce_moe_output(const float* pairs,const float* weights,std::int64_t toke
     std::int64_t routes,std::int64_t columns,bool half_output,void* output,
     const float* cpu_values,const std::uint32_t* cpu_masks,const std::uint32_t* cpu_ready,cudaStream_t stream,
     std::uint64_t* cpu_waited_until=nullptr,const void* shared_f16=nullptr);
+// F16 expert values and final routed sum, promoted to F32 before the shared
+// F32 addition. The caller joins CPU writers and the shared branch first.
+void reduce_moe_output_shared_f32(const float* pairs,const float* weights,std::int64_t tokens,
+    std::int64_t routes,std::int64_t columns,float* output,const float* shared,
+    const float* cpu_values,const std::uint32_t* cpu_masks,cudaStream_t stream);
 struct StagedRow {
     std::uint64_t offset;
     std::int32_t type;
@@ -171,6 +183,9 @@ void gate_up_swiglu_f16(const void* gate_up,std::int64_t tokens,std::int64_t wid
 // The ordinary half-rounded SwiGLU followed by Q8 packing, without a half
 // hidden tensor between them. Width must contain complete Q8 blocks.
 void gate_up_swiglu_q8_f16(const void* gate_up,std::int64_t tokens,std::int64_t width,
+    void* quantized,bool position_major,cudaStream_t stream);
+void gate_up_swiglu_q8_f16(const void* gate,const void* up,std::int64_t gate_stride,
+    std::int64_t up_stride,std::int64_t tokens,std::int64_t width,
     void* quantized,bool position_major,cudaStream_t stream);
 void gate_up_situ_q8(const float* gate_up, std::int64_t rows, std::int64_t width,
     float beta, float linear_beta, void* quantized, cudaStream_t stream);
@@ -257,6 +272,9 @@ void dequantize_rows_scaled(ggml_type type, const void* packed, std::uint64_t st
 
 namespace tyloi::cuda::gguf {
 bool rms_gated_prefill_available(int64_t columns,int device);
+void pack_gdn_prefill(const float* input,const float* gate,const float* norm,
+    int64_t tokens,int64_t gate_stride,double eps,bool silu,float* normalized,
+    void* packed,int32_t* exponents,cudaStream_t stream);
 void pack_rms_gated_prefill(const float* input,const float* gate,const float* norm,
     int64_t batch,int64_t heads,int64_t tokens,int64_t width,int64_t gate_batch_stride,
     int64_t gate_token_stride,float eps,bool silu,void* output,int32_t* exponents,cudaStream_t stream);
@@ -268,6 +286,10 @@ void pack_rms_scaled_gate_prefill(const float* input,const void* gate,const floa
 }
 
 namespace tyloi::cuda::gguf {
+// Restore each FP16 HC Up product at its FP32 sigmoid/mix consumer.
+void mix_scaled_hc_f16(const void* product,const std::int32_t* row_exponents,
+    const std::int32_t* column_exponents,const float* normalized,float* output,
+    std::int64_t tokens,cudaStream_t stream);
 void restore_scaled_f16(const void* input,void* output,bool half_output,
     const int32_t* row_exponents,const int32_t* column_exponents,
     int64_t rows,int64_t columns,int64_t stride,cudaStream_t stream);

@@ -5,7 +5,14 @@ The Qwen4 CUDA package is available as an independent DLL on Windows or SO on Li
 
 ## Install
 
-Extract the package ZIP beside `tyloi-engine`. The resulting layout is:
+As an administrator in Studio or the DSH inference panel, open **Downloads → Optimization packages**
+to download or update a package. Use **Service → Optimizations** to enable or disable
+installed packages. Changes apply when the model is loaded again. Unload local models before installing or updating packages.
+The catalog only lists packages published for the current platform and CUDA runtime.
+
+For manual installation:
+
+Extract the package ZIP beside the `tyloi-engine` executable used by the service or CLI.
 
 ```text
 tyloi-engine.exe
@@ -24,7 +31,7 @@ Load Qwen4 to activate it. The Core log reports `model_optimization=qwen4`; othe
 Users need the existing Core runtime and GPU driver, without a compiler or CUDA toolkit.
 
 Set `TYLOINFER_MODEL_OPTIMIZATIONS=off` to disable packages for newly loaded models.
-Already loaded models keep their selection. Restart Core before replacing or removing a loaded package.
+Already loaded models keep their selection. Stop workers using a package before manually replacing or removing it.
 A first installation is detected when loading the model again, without restarting Core.
 
 ## Compatibility
@@ -34,8 +41,9 @@ It probes GPU code support before selecting the package. Missing or incompatible
 A failure after kernel submission is reported as an inference error, without retrying possibly partial work.
 
 `plugin.json` identifies the platform, architecture, interfaces, compiled GPU targets and binary SHA-256.
-Install packages from a trusted source; a native library executes code in the Core process.
-The manifest supports package selection by a future installer; runtime compatibility checks use the exported interface.
+Install packages from a trusted source. A native library executes code in the Core process.
+The installer verifies each downloaded file against its SHA-256 before replacing an installation.
+Runtime compatibility checks use the exported interface.
 
 ## Build a package
 
@@ -60,3 +68,9 @@ python scripts/package_optimization.py --library staging/plugins/cuda/qwen4/tylo
 Use the SO filename on Linux. The ZIP includes the library, compatibility manifest and required licenses.
 The same prebuilt Core can load this ZIP's library without relinking. Package updates must preserve ABI and
 interface contracts; incompatible changes require a new interface version and a matching Core adapter.
+
+To prepare the downloadable catalog, add `--release-url` with the official release's
+download URL. Upload the generated `assets/` contents to that release. The installer
+reads [optimization-packages.json](https://github.com/Tylogi/TyloInfer/releases/latest/download/optimization-packages.json)
+from the latest release. Include this catalog in each new latest release so package
+discovery remains available.

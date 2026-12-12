@@ -52,11 +52,13 @@ public:
     Loan& operator=(const Loan&) = delete;
     Loan(Loan&&) = delete;
     Loan& operator=(Loan&&) = delete;
-    std::size_t begin(std::size_t bytes);
+    std::size_t begin(std::size_t bytes, bool preserve_residency = false);
     std::size_t predictor(std::size_t bytes);
     std::size_t transfer_bytes() const;
     void suspend();
     bool resume();
+    // Both owners have drained; all borrowed tensors must retire before transfer.
+    void transfer_to_current(bool transient_resident = false);
     void set_route_hint(const std::shared_ptr<RoutedWeightPool>& pool,
         std::shared_ptr<const PrefillRouteJournal> hint);
     /** Move any borrowed outputs to independent storage before stopping the compute timer. */

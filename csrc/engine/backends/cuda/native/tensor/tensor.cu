@@ -1,6 +1,7 @@
 #include "engine/backends/cuda/native/env.h"
 #include "tensor.h"
 #include "pinned_copy.h"
+#include "inline_values.h"
 #include "engine/backends/cuda/kernels/copy_bytes.cuh"
 #include "engine/backends/cuda/native/allocation.h"
 
@@ -23,6 +24,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <cstdlib>
 #include <memory>
 #include <mutex>
@@ -35,6 +37,16 @@ void AllocationScope::record(const std::shared_ptr<TensorStorage>& storage) {
         log_->push_back(storage);
 }
 namespace {
+struct InlineValues {
+    unsigned char data[inline_tensor_bytes];
+};
+
+__global__ void copy_inline_values_kernel(unsigned char* destination, InlineValues values,
+                                         unsigned bytes) {
+    const unsigned i = threadIdx.x;
+    if (i < bytes) destination[i] = values.data[i];
+}
+
 struct StateCopyDescriptor {
     void* destination;
     const void* source;
@@ -206,6 +218,11 @@ __device__ Destination convert_value(Source value) {
     } else {
         return static_cast<Destination>(promoted);
     }
+}
+
+__global__ void copy_contiguous_bytes_kernel(unsigned char* destination,const unsigned char* source,std::size_t bytes) {
+    const auto worker=std::size_t(blockIdx.x)*blockDim.x+threadIdx.x;
+    copy_bytes(destination,source,bytes,worker,std::size_t(blockDim.x)*gridDim.x);
 }
 
 template <typename Destination, typename Source>
@@ -586,6 +603,24 @@ void copy_pinned_batch(std::span<DenseTensor> destinations, std::span<const Dens
     TYLOINFER_NATIVE_CUDA_CHECK(cudaGetLastError());
 }
 
+void copy_inline_values(DenseTensor& destination, std::span<const std::byte> values) {
+    destination.require_dense();
+    if (!destination.is_cuda() || !destination.is_contiguous() ||
+        destination.nbytes() != values.size() || values.size() > inline_tensor_bytes)
+        throw std::invalid_argument("invalid inline tensor copy");
+    if (values.empty()) return;
+    const auto device = destination.device().index;
+    auto context = default_context(device);
+    const auto stream = current_stream(device);
+    DeviceGuard guard(device);
+    InlineValues packet{};
+    std::memcpy(packet.data, values.data(), values.size());
+    destination.record_stream(reinterpret_cast<std::uintptr_t>(stream.stream()), stream.lifetime());
+    copy_inline_values_kernel<<<1, inline_tensor_bytes, 0, stream.stream()>>>(
+        destination.data_ptr<unsigned char>(), packet, unsigned(values.size()));
+    TYLOINFER_NATIVE_CUDA_CHECK(cudaGetLastError());
+}
+
 void copy_cuda(DenseTensor& destination, const DenseTensor& source, bool non_blocking) {
     destination.require_dense(); source.require_dense();
     if (destination.numel() != source.numel()) {
@@ -658,6 +693,20 @@ void copy_cuda(DenseTensor& destination, const DenseTensor& source, bool non_blo
     if (source.is_cuda()) source.record_stream(reinterpret_cast<std::uintptr_t>(stream.stream()), stream.lifetime());
     if (destination.scalar_type() == source.scalar_type() &&
         destination.is_contiguous() && source.is_contiguous()) {
+        if(destination.is_cuda() && source.is_cuda()) {
+            cudaStreamCaptureStatus capture;
+            TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamIsCapturing(stream.stream(),&capture));
+            if(capture!=cudaStreamCaptureStatusNone) {
+                // Keep device tensor copies in the graph's compute chain.
+                // A copy-engine node introduces a separate driver submission.
+                const auto bytes=destination.nbytes();
+                const auto blocks=unsigned(std::min<std::size_t>((bytes-1)/4096+1,2147483647u));
+                copy_contiguous_bytes_kernel<<<blocks,256,0,stream.stream()>>>(
+                    destination.data_ptr<unsigned char>(),source.data_ptr<unsigned char>(),bytes);
+                TYLOINFER_NATIVE_CUDA_CHECK(cudaGetLastError());
+                return;
+            }
+        }
         TYLOINFER_NATIVE_CUDA_CHECK(cudaMemcpyAsync(
             destination.data_ptr(),
             source.data_ptr(),

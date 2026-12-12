@@ -90,6 +90,19 @@ std::shared_ptr<Output> Engine::submit(EngineRequest request) const { return sch
 bool Engine::cancel(const std::string& id) const { return scheduler_->cancel_request(id); }
 bool Engine::cancel_session(const std::string& id) const { return scheduler_->cancel_session(id); }
 void Engine::cancel_all() const { scheduler_->cancel_all(); }
+void Engine::coordinate(std::shared_ptr<ExecutionGroup> group, ExecutionGroup::Role role,
+        ExecutionGroup::Priority priority) {
+    scheduler_->coordinate(std::move(group), role, priority);
+}
+void Engine::pause_execution() {
+    auto scope = enter();
+    if (weights_) weights_->drain();
+    if (executor_) executor_->drain();
+}
+bool Engine::can_pause_execution() const {
+    return !executor_ || executor_->can_pause();
+}
+void Engine::resume_execution() {}
 EngineInfo Engine::info() const { return scheduler_->info(); }
 EngineStatus Engine::status() const { return scheduler_->status(); }
 Engine::Snapshot Engine::snapshot() const { return scheduler_->snapshot(); }
@@ -229,13 +242,28 @@ void Scheduler::refresh_snapshot(bool healthy, bool blocked, bool metrics) {
     status.healthy &= healthy;
     if (blocked || !status.healthy) status.available = 0;
     std::optional<Metrics> engine_metrics, session;
+    std::vector<RequestActivity> activity;
+    std::optional<weights::ExpertActivitySnapshot> experts;
     if (metrics) {
+        const auto now = Clock::now();
+        if (now - expert_activity_at_ >= std::chrono::seconds(1)) {
+            experts = engine_.expert_activity();
+            expert_activity_at_ = now;
+        }
+        for (auto& [id, request] : requests_) {
+            if (request.finished) continue;
+            if (request.output) activity.push_back(request_activity(id, request.input.prompt.size(),
+                request.output->result, request.output->metrics, request.decode_rate, false, now));
+            else { RequestActivity queued; queued.id = id; queued.phase = "queued"; activity.push_back(std::move(queued)); }
+        }
         try { engine_metrics = std::get<Metrics>(engine_.control_command(GetMetrics{})); } catch (...) {}
         try { session = engine_.session_command({SessionCommand::Kind::metrics}).metrics; } catch (...) {}
     }
     std::lock_guard lock(mutex_);
     if (stopping_) status.available = 0;
     snapshot_.status = status;
+    if (experts) snapshot_.experts = std::move(*experts);
+    if (metrics) { snapshot_.activity = std::move(activity); snapshot_.last_request = last_activity_; }
     const auto merge = [](Metrics& target, const Metrics& updates) {
         for (const auto& value : updates) {
             auto found = std::find_if(target.begin(), target.end(), [&](const auto& existing) {
@@ -272,6 +300,13 @@ bool Scheduler::cancel_session(const std::string& id) const {
 void Scheduler::cancel_all() const {
     Cancel command{{}, false, true, {}};
     auto result = command.reply.get_future(); enqueue(std::move(command)); result.get();
+}
+void Scheduler::coordinate(std::shared_ptr<ExecutionGroup> group, ExecutionGroup::Role role,
+        ExecutionGroup::Priority priority) {
+    Coordinate command{std::move(group), role, priority, {}};
+    auto result = command.reply.get_future();
+    enqueue(std::move(command));
+    result.get();
 }
 ControlResult Scheduler::control(ControlRequest request) const {
     Control command{std::move(request), {}};
@@ -310,6 +345,22 @@ void Scheduler::publish(Request& request, EngineEvent event) {
     }
     if (auto* completed = std::get_if<Completed>(&event.data))
         completed->finish_reason.resize(std::min<std::size_t>(completed->finish_reason.size(), 64));
+    if (end) {
+        std::visit([&](const auto& terminal) {
+            using T = std::decay_t<decltype(terminal)>;
+            if constexpr (std::is_same_v<T, Completed> || std::is_same_v<T, Cancelled>) {
+                InferenceResult result;
+                result.completion_tokens = static_cast<std::int32_t>(terminal.usage.completion_tokens);
+                auto progress = request_activity(event.id, terminal.usage.prompt_tokens, result,
+                    terminal.metrics, request.decode_rate, true);
+                if constexpr (std::is_same_v<T, Cancelled>) progress.phase = "cancelled";
+                last_activity_ = std::move(progress);
+            }
+        }, event.data);
+        std::lock_guard snapshot_lock(mutex_);
+        snapshot_.last_request = last_activity_;
+        snapshot_requested_ = true;
+    }
     const auto bytes = event_bytes(event.data) + event.id.size();
     if (!end && bytes > limits_.bytes - terminal_reserve) {
         request.failure = Failed{"output_limit", "engine output exceeds the request outbox budget"};
@@ -467,11 +518,12 @@ void Scheduler::retire_failed() noexcept {
 void Scheduler::loop() noexcept {
     std::optional<Reload> reload;
     bool duplex_active = false;
+    std::deque<Command> deferred;
     for (;;) {
         std::deque<Command> commands;
         bool stopping;
         { std::lock_guard lock(mutex_); commands.swap(mailbox_); stopping = stopping_; }
-        for (auto& command : commands) std::visit([&](auto& value) {
+        const auto process = [&](Command& command) { std::visit([&](auto& value) {
             using T = std::decay_t<decltype(value)>;
             try {
                 if constexpr (std::is_same_v<T, Submit>) {
@@ -534,6 +586,17 @@ void Scheduler::loop() noexcept {
                     auto status = execution_status();
                     if (!status.healthy || reload || duplex_active || stopping) status.available = 0;
                     value.reply.set_value(status);
+                } else if constexpr (std::is_same_v<T, Coordinate>) {
+                    if (coordination_ && (has_active() || !requests_.empty() || reload || duplex_active || !deferred.empty()))
+                        throw std::runtime_error("execution group changes require an idle runtime");
+                    if (owns_turn_) {
+                        engine_.pause_execution();
+                        coordination_->release();
+                        owns_turn_ = false;
+                    }
+                    coordination_ = value.group ? value.group->join(value.role, value.priority, wake_, &engine_) : nullptr;
+                    owns_turn_ = coordination_ && value.role == ExecutionGroup::Role::primary;
+                    value.reply.set_value();
                 } else {
                     if (reload) throw std::runtime_error("reload already pending");
                     if (duplex_active) {
@@ -551,10 +614,44 @@ void Scheduler::loop() noexcept {
                 }
                 value.reply.set_exception(std::current_exception());
             }
-        }, command);
+        }, command); };
+        for (auto& command : commands) {
+            const bool execution = std::holds_alternative<Control>(command) ||
+                std::holds_alternative<Reload>(command) ||
+                (std::holds_alternative<Session>(command) &&
+                    std::get<Session>(command).request.kind != SessionCommand::Kind::metrics);
+            if (coordination_ && execution) {
+                if (deferred.size() >= limits_.commands) {
+                    const auto failure = std::make_exception_ptr(MfqResourceExhausted("execution command queue is full"));
+                    std::visit([&](auto& value) { value.reply.set_exception(failure); }, command);
+                } else deferred.push_back(std::move(command));
+            } else process(command);
+        }
         bool executable = false;
         auto wake_at = Clock::time_point::max();
         try {
+            bool allowed = true;
+            if (coordination_) {
+                const bool pending = stopping || reload || duplex_active || !deferred.empty() ||
+                    std::any_of(requests_.begin(), requests_.end(),
+                        [](const auto& entry) { return !entry.second.finished; });
+                coordination_->demand(pending);
+                allowed = coordination_->acquire();
+                if (!allowed && owns_turn_ && !engine_.can_pause_execution()) allowed = true;
+                if (!allowed && owns_turn_) {
+                    engine_.pause_execution();
+                    coordination_->release();
+                    owns_turn_ = false;
+                } else if (allowed && !owns_turn_) {
+                    owns_turn_ = true;
+                    engine_.resume_execution();
+                }
+            }
+            if (allowed) {
+                auto work = std::move(deferred);
+                deferred.clear();
+                for (auto& command : work) process(command);
+            }
             std::vector<RequestId> eligible;
             std::vector<RequestId> ordered(order_.begin(), order_.end());
             std::stable_sort(ordered.begin(), ordered.end(), [&](const auto& a, const auto& b) {
@@ -567,7 +664,8 @@ void Scheduler::loop() noexcept {
                 if (stopping || (request.submitted.deadline && *request.submitted.deadline <= Clock::now())) cancel(request);
                 if (request.finished) continue;
                 if (request.submitted.deadline && !request.cancelling) wake_at = std::min(wake_at, *request.submitted.deadline);
-                if (request.cancelling) { executable |= bool(request.output); continue; }
+                if (request.cancelling) { executable |= allowed && bool(request.output); continue; }
+                if (!allowed) continue;
                 if (!request.output && !reload && !admission_blocked && execution_status().available > 0) {
                     try {
                         auto scope = engine_.enter();
@@ -640,7 +738,7 @@ void Scheduler::loop() noexcept {
             }
             else ++it;
         }
-        if (reload && requests_.empty()) {
+        if (reload && requests_.empty() && (!coordination_ || owns_turn_)) {
             bool unloading = false;
             try {
                 if (reload->context < 1) throw std::invalid_argument("reload context must be positive");
@@ -677,7 +775,7 @@ void Scheduler::loop() noexcept {
             reload.reset();
         }
         if (!order_.empty()) { order_.push_back(order_.front()); order_.pop_front(); }
-        if (stopping && requests_.empty()) {
+        if (stopping && requests_.empty() && (!coordination_ || owns_turn_)) {
             try { engine_.unload_model(); }
             catch (...) {
                 shutdown_failure_ = std::current_exception();
@@ -686,11 +784,17 @@ void Scheduler::loop() noexcept {
                 snapshot_.status.healthy = false;
                 snapshot_.status.available = 0;
             }
+            if (coordination_) {
+                coordination_->demand(false);
+                coordination_->release();
+                coordination_.reset();
+                owns_turn_ = false;
+            }
             return;
         }
         if (!executable) {
             std::unique_lock lock(mutex_);
-            if (mailbox_.empty() && !stopping_) {
+            if (mailbox_.empty() && (!stopping_ || (coordination_ && !owns_turn_))) {
                 // A timed recheck also covers a drain racing the wait setup.
                 wake_->wait_until(lock, std::min(wake_at, Clock::now() + std::chrono::milliseconds(10)));
             }

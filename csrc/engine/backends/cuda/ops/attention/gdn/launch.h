@@ -76,7 +76,8 @@ std::vector<::tyloi::DenseTensor> gdn_decode_core_cuda(
     double convolution_eps, double norm_eps, bool silu_gate, bool output_half,
     bool transposed_state,
     ::tyloi::DenseTensor workspace={},bool inplace_state=false,
-    ::tyloi::DenseTensor state_addresses={},bool tiled_heads=false,bool quantize_output=false,bool position_major=false);
+    ::tyloi::DenseTensor state_addresses={},bool tiled_heads=false,bool quantize_output=false,bool position_major=false,
+    bool (*numeric)(const void*,std::uintptr_t)=nullptr);
 // Write speculative prefix snapshots with the producing core; no state-copy launches.
 // Batch one speculative sequence (2..8 rows, width128/taps4). The recurrence
 // stays in registers; prefix snapshots retain the existing rollback contract.
@@ -92,7 +93,8 @@ std::vector<::tyloi::DenseTensor> gdn_decode_window_cuda(
     bool silu_gate,bool output_half,bool transposed_state,
     const std::vector<::tyloi::DenseTensor>& checkpoint_convolution,
     const std::vector<::tyloi::DenseTensor>& checkpoint_recurrent,
-    bool tiled_heads=false,bool quantize_output=false,bool position_major=false);
+    bool tiled_heads=false,bool quantize_output=false,bool position_major=false,
+    const ::tyloi::DenseTensor& state_addresses={});
 
 std::vector<::tyloi::DenseTensor> gdn_decode_core_checkpoint_cuda(
     ::tyloi::DenseTensor qkv, ::tyloi::DenseTensor output_gate,

@@ -1,4 +1,5 @@
 #include "engine/ops/ops.h"
+#include "engine/ops/state_copy.h"
 #include "engine/backends/cpu/ops/tensor.h"
 
 #include <algorithm>
@@ -8,6 +9,7 @@
 
 #if TYLOINFER_HAS_CUDA
 #include "engine/backends/cuda/executor/executor.h"
+#include "engine/backends/cuda/executor/recurrent_copy_batch.h"
 #include "engine/backends/cuda/ops/tensor.h"
 #include "engine/backends/cuda/native/tensor/tensor.h"
 #include "engine/backends/cuda/native/device.h"
@@ -131,6 +133,17 @@ void copy_into(Tensor destination_tensor, const Tensor& source_tensor) {
 #else
     cpu::ops::copy_into(destination_tensor, source_tensor);
 #endif
+}
+
+void copy_state_into(Tensor destination, const Tensor& source) {
+#if TYLOINFER_HAS_CUDA
+    if (destination.is_cuda() && source.is_cuda()) {
+        DeviceScope guard(destination.device());
+        cuda::copy_recurrent_state(dense(destination), dense(source));
+        return;
+    }
+#endif
+    copy_into(std::move(destination), source);
 }
 
 Tensor clone(const Tensor& value_tensor) {
@@ -297,7 +310,12 @@ Tensor cat(std::span<const Tensor> values, std::int64_t dim) {
         if (!value.defined() || value.is_encoded()) throw std::invalid_argument("cat requires defined dense tensors");
     std::vector<Tensor> converted;
     const auto dtype = values.front().scalar_type();
-    if (values.front().device().is_metal() &&
+    const auto floating = [](ScalarType type) {
+        return type == kFloat16 || type == kBFloat16 || type == kFloat32;
+    };
+    const bool mixed_cpu = values.front().device().is_cpu() &&
+        std::all_of(values.begin(), values.end(), [&](const Tensor& value) { return floating(value.scalar_type()); });
+    if ((values.front().device().is_metal() || mixed_cpu) &&
             std::any_of(values.begin(), values.end(), [&](const Tensor& value) { return value.scalar_type() != dtype; })) {
         converted.reserve(values.size());
         for (const auto& value : values) converted.push_back(cast(value, dtype));

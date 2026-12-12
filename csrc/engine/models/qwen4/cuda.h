@@ -23,6 +23,7 @@ class Qwen4BatchDecodeGraph {
         std::unique_ptr<tyloi::ops::Qsa::Graph> attention;
         ::tyloi::cuda::BatchTokenLayout tokens;
         bool rebuild = false, verification = false, target_taps = false;
+        std::uint64_t replay_generation = 0;
     };
     struct Output { Tensor logits, raw; };
     explicit Qwen4BatchDecodeGraph(Model&);
@@ -33,8 +34,12 @@ class Qwen4BatchDecodeGraph {
     tyloi::StepSequence<Output> run(
         const std::vector<State*>&,
         const ::tyloi::Tensor& host_ids, bool greedy, const Plan&, bool prepared);
+    bool refresh(Plan&, const std::vector<State*>&, bool greedy, bool retain_raw);
+    void completed(Plan&);
     BatchGrowth exit_growth() const;
     bool pause(State&);
+    bool pause_all();
+    bool evict_cached();
     void release(State&);
     bool release_verification_workspace();
     void clear();

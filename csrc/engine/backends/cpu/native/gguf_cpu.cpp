@@ -121,10 +121,34 @@ int simd::vnni_encoding() noexcept {
         return 0;
     }();return result;
 }
-bool input_supported(int t) noexcept {return t==16 || t==17 || t==18 || t==21 || t==22 || t==23;}
+int activation_kind(int t) noexcept {
+    switch(t) {
+    case GGML_TYPE_Q2_K: case GGML_TYPE_Q3_K: case GGML_TYPE_Q4_K:
+    case GGML_TYPE_Q5_K: case GGML_TYPE_Q6_K: case GGML_TYPE_IQ1_S:
+    case GGML_TYPE_IQ1_M: case GGML_TYPE_IQ2_XXS: case GGML_TYPE_IQ2_XS:
+    case GGML_TYPE_IQ2_S: case GGML_TYPE_IQ3_XXS: case GGML_TYPE_IQ3_S:
+    case GGML_TYPE_IQ4_XS: return GGML_TYPE_Q8_K;
+    case GGML_TYPE_Q4_1: case GGML_TYPE_Q5_1: return GGML_TYPE_Q8_1;
+    case GGML_TYPE_Q4_0: case GGML_TYPE_Q5_0: case GGML_TYPE_Q8_0:
+    case GGML_TYPE_IQ4_NL: case GGML_TYPE_MXFP4: case GGML_TYPE_NVFP4: return GGML_TYPE_Q8_0;
+    case GGML_TYPE_TQ2_T: case GGML_TYPE_TQK4: case GGML_TYPE_TQK5:
+    case GGML_TYPE_TQK6: case GGML_TYPE_TQK7: case GGML_TYPE_TQP5:
+    case GGML_TYPE_TQP6: case GGML_TYPE_TQP7: return GGML_TYPE_TQ2_T;
+    case GGML_TYPE_Q2_0: return GGML_TYPE_Q2_0; // Q8_0 plus prepared bit planes.
+    default:return -1;
+    }
+}
+bool input_supported(int t) noexcept {return activation_kind(t)>=0;}
 } // namespace tyloi::cpu::gguf
 
 namespace tyloi::cpu {
+void copy_f16_rounded(const float* input, float* output, std::size_t count) {
+#if defined(TYLOINFER_GGUF_CPU_AVX2)
+    if (gguf::available()) { gguf::simd::copy_f16_rounded_avx2(input, output, count); return; }
+#endif
+    for (std::size_t i = 0; i < count; ++i)
+        output[i] = ggml_fp16_to_fp32(ggml_fp32_to_fp16(input[i]));
+}
 void swiglu(const float* gate,const float* up,float* output,std::size_t count,bool half,float limit) {
 #if defined(TYLOINFER_GGUF_CPU_AVX2)
     // The gain comes from batching the repeated half conversions. FP32 has
@@ -136,46 +160,60 @@ void swiglu(const float* gate,const float* up,float* output,std::size_t count,bo
 
 void swiglu_fused_f16(const float* gate, const float* up, float* output,
         std::size_t count, float limit) {
-    const auto half = [](float value) { return ggml_fp16_to_fp32(ggml_fp32_to_fp16(value)); };
-    for (std::size_t i = 0; i < count; ++i) {
-        float g = half(gate[i]), u = half(up[i]);
-        if (limit > 0) {
-            g = std::fmin(g, limit);
-            u = std::fmax(-limit, std::fmin(u, limit));
-        }
-        output[i] = half(u * (g / (1.f + std::exp(-g))));
-    }
+#if defined(TYLOINFER_GGUF_CPU_AVX2)
+    if (gguf::available()) { gguf::simd::swiglu_fused_fp16_avx2(gate, up, output, count, limit); return; }
+#endif
+    for (std::size_t i = 0; i < count; ++i)
+        output[i] = gguf::detail::swiglu_fused_f16_scalar(gate[i], up[i], limit);
 }
 } // namespace tyloi::cpu
 
 namespace tyloi::cpu::gguf {
-bool down_supported(int t) noexcept {return t==20 || t==42;}
-std::size_t input_bytes(int columns) {
-    if(columns<=0 || columns%256)throw std::invalid_argument("CPU IQ rows require complete 256-value blocks");
-    return std::size_t(columns/256)*sizeof(block_q8_K);
-}
+bool down_supported(int t) noexcept {return input_supported(t);}
+std::size_t input_bytes(int columns,int type) {return hidden_bytes(columns,type);}
 std::size_t hidden_bytes(int columns,int type) {
-    if(columns<=0 || columns%32)throw std::invalid_argument("CPU down rows require complete 32-value blocks");
+    const int kind=activation_kind(type);
+    if(kind<0)throw std::invalid_argument("unsupported CPU projection format");
+    if(columns<=0 || columns%ggml_blck_size(static_cast<ggml_type>(type)))
+        throw std::invalid_argument("CPU projection requires complete weight blocks");
+    if(kind==GGML_TYPE_Q8_K)return std::size_t(columns/256)*sizeof(block_q8_K);
+    if(columns%32)throw std::invalid_argument("CPU projection requires complete activation blocks");
+    if(kind==GGML_TYPE_Q8_1)return std::size_t(columns/32)*sizeof(block_q8_1);
+    if(kind==GGML_TYPE_TQ2_T)return simd::trellis_activation_offset(columns)+
+        std::size_t(columns)*sizeof(int16_t)+std::size_t(columns/32)*sizeof(float);
     if(type==42) {
         if(columns%64)throw std::invalid_argument("CPU Q2_0 rows require complete 64-value blocks");
         return simd::q2_activation_offset(columns)+std::size_t((columns+127)/128)*sizeof(simd::Q2Activation);
     }
-    if(type!=20)throw std::invalid_argument("unsupported CPU down activation format");
     return std::size_t(columns/32)*sizeof(block_q8_0);
 }
-void quantize_input(const float* x,void* y,int n) {
-    (void)input_bytes(n);
+void quantize_input(const float* x,void* y,int n,int type) {
+    (void)input_bytes(n,type);
+    if(activation_kind(type)!=GGML_TYPE_Q8_K){quantize_hidden(x,y,n,type);return;}
 #if defined(TYLOINFER_GGUF_CPU_AVX2)
     if(available()){simd::q8k_quant_avx2(x,y,n);return;}
 #endif
     quantize_row_q8_K_ref(x,static_cast<block_q8_K*>(y),n);
 }
 void quantize_hidden(const float* x,void* y,int n,int type) {
+    if(activation_kind(type)==GGML_TYPE_Q8_K){quantize_input(x,y,n,type);return;}
     (void)hidden_bytes(n,type);
+    if(activation_kind(type)==GGML_TYPE_Q8_1) {
+        quantize_row_q8_1_ref(x,static_cast<block_q8_1*>(y),n);return;
+    }
 #if defined(TYLOINFER_GGUF_CPU_AVX2)
     if(available()){simd::hidden_quant_avx2(x,y,n,type);return;}
 #endif
     auto* q=static_cast<block_q8_0*>(y);quantize_row_q8_0_ref(x,q,n);
+    if(activation_kind(type)==GGML_TYPE_TQ2_T) {
+        auto* values=reinterpret_cast<int16_t*>(static_cast<uint8_t*>(y)+simd::trellis_activation_offset(n));
+        auto* scales=reinterpret_cast<float*>(values+n);
+        for(int b=0;b<n/32;++b) {
+            scales[b]=ggml_fp16_to_fp32(q[b].d);
+            for(int j=0;j<32;++j)values[32*b+j]=q[b].qs[j];
+        }
+        return;
+    }
     if(type!=42)return;
     auto* prepared=reinterpret_cast<simd::Q2Activation*>(static_cast<std::uint8_t*>(y)+simd::q2_activation_offset(n));
     for(int block=0;block<(n+127)/128;++block) {
@@ -212,8 +250,26 @@ void project(const Projection& p,const void* const* input,int tokens,float* cons
     if(!available())throw std::runtime_error("CPU GGUF rows require AVX2, FMA and F16C");
     if(!p.data || !input || !output || begin<0 || end<begin || end>p.rows || tokens<1 || tokens>4)
         throw std::invalid_argument("CPU GGUF projection geometry");
+    (void)input_bytes(p.columns,p.type);
+    if(p.row_bytes<ggml_row_size(static_cast<ggml_type>(p.type),p.columns))
+        throw std::invalid_argument("CPU GGUF projection row stride");
+#if defined(TYLOINFER_GGUF_CPU_AVX2)
+    if(p.type==12 || p.type==13 || p.type==14) {
+        (void)input_bytes(p.columns);
+        simd::k256_rows(p.type,p.data,p.row_bytes,p.columns,input,tokens,output,begin,end);
+        return;
+    }
+    if(p.type>=GGML_TYPE_TQ2_T && p.type<=GGML_TYPE_TQK4) {
+        simd::trellis_rows(p.type,p.data,p.row_bytes,p.columns,input,tokens,output,begin,end);
+        return;
+    }
+    if(p.type==GGML_TYPE_IQ1_M) {
+        simd::iq256x_rows(p.type,p.data,p.row_bytes,p.columns,input,tokens,output,begin,end);
+        return;
+    }
+#endif
     const int variant=dispatch.vnni && simd::vnni_encoding()?simd::kIq256Vnni:0;
-    if(input_supported(p.type)) {
+    if(p.type==16 || p.type==17 || p.type==18 || p.type==21 || p.type==22 || p.type==23) {
         (void)input_bytes(p.columns);
 #if defined(TYLOINFER_GGUF_CPU_IQ3_REGISTER)
         if(dispatch.iq3_register && (p.type==GGML_TYPE_IQ3_XXS || p.type==GGML_TYPE_IQ3_S) &&
@@ -243,7 +299,7 @@ void project(const Projection& p,const void* const* input,int tokens,float* cons
 #endif
         simd::iq256_rows_v(variant,p.type,p.data,p.row_bytes,p.columns,input,tokens,output,begin,end);return;
 #endif
-    } else if(down_supported(p.type)) {
+    } else if(p.type==20 || p.type==42) {
         (void)hidden_bytes(p.columns,p.type);
         if(p.type==42 && p.columns%64)throw std::invalid_argument("CPU Q2_0 rows require complete 64-value blocks");
 #if defined(TYLOINFER_GGUF_CPU_AVX2)
@@ -259,6 +315,12 @@ void project(const Projection& p,const void* const* input,int tokens,float* cons
         return;
 #endif
     }
+#if defined(TYLOINFER_GGUF_CPU_AVX2)
+    if(input_supported(p.type)) {
+        simd::extended_rows(p.type,p.data,p.row_bytes,p.columns,input,tokens,output,begin,end);
+        return;
+    }
+#endif
     throw std::invalid_argument("unsupported CPU GGUF expert format");
 }
 }

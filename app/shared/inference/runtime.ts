@@ -40,6 +40,7 @@ export class Runtime {
       this.hardware = options.hardware ?? (() => adapter.hardware());
       this.models = new Models(database, {
         ...options,
+        maxRequests: options.maxRequests ?? (process.platform === 'darwin' ? 8 : /hip/i.test(options.executable ?? '') ? 1 : 4),
         roots: options.roots?.length ? options.roots : [join(directory, 'models')],
         cacheDirectory: options.cacheDirectory ?? join(directory, 'cache'),
         inputAdapter: options.inputAdapter ?? adapter,

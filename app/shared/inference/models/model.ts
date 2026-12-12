@@ -15,6 +15,7 @@ export class Model {
   private models: Models;
   private record: ModelRecord;
   private engine: Engine | undefined;
+  private progress: ModelDescription['loadProgress'];
   private loading: Promise<void> | undefined;
   private unloading: Promise<void> | undefined;
   private state: ModelDescription['state'] = 'unloaded';
@@ -51,6 +52,7 @@ export class Model {
       bytes: this.record.bytes,
       state: this.state,
       activeRequests: this.active.size,
+      ...(this.state === 'loading' && this.progress ? { loadProgress: this.progress } : {}),
       settings:
         this.state === 'deleted' || this.record.source === 'remote'
           ? {}
@@ -70,6 +72,7 @@ export class Model {
   validateSettings(options: LoadOptions): void {
     const allowed = new Set([
       'contextSize',
+      'maxConcurrentRequests',
       'prefillChunkSize',
       'yarn',
       'deviceIds',
@@ -84,6 +87,8 @@ export class Model {
       'qsaKvBudgetBytes',
       'qsaKvRamBudgetBytes',
       'draftModelId',
+      'jevModelId',
+      'jevPriority',
       'pinned',
       'idleTimeoutSeconds',
       'residentMemoryBytes',
@@ -143,7 +148,9 @@ export class Model {
           'invalid_model_setting',
           'Unsupported KV quantization precision',
         );
-      if (key === 'kvAllocation' && !['dynamic', 'preallocated'].includes(value as string))
+      if (key === 'maxConcurrentRequests' && (!Number.isSafeInteger(value) || (value as number) < 1 || (value as number) > 32))
+        throw new ServerError(400, 'invalid_model_setting', 'Concurrent request limit must be 1–32');
+      if (key === 'kvAllocation' && !['dynamic', 'preallocated', 'safe', 'streaming'].includes(value as string))
         throw new ServerError(400, 'invalid_model_setting', 'Invalid KV allocation');
       if (
         key === 'qsaMode' &&
@@ -162,6 +169,10 @@ export class Model {
           'invalid_model_setting',
           'deviceIds must contain device identifiers',
         );
+      if (key === 'jevModelId' && (typeof value !== 'string' || !value || value === this.id))
+        throw new ServerError(400, 'invalid_model_setting', 'Jev requires another local model');
+      if (key === 'jevPriority' && (value !== 'primary' && value !== 'jev' || !options.jevModelId))
+        throw new ServerError(400, 'invalid_model_setting', 'Jev priority requires a paired model and primary or jev');
       if (key === 'draftModelId' && typeof value !== 'string')
         throw new ServerError(400, 'invalid_model_setting', 'draftModelId must be a string');
       if (
@@ -217,12 +228,7 @@ export class Model {
       settings.kvPlacement === 'auto_ssd' ||
       (settings.qsaMode !== undefined && settings.qsaMode !== 'legacy')
     ) {
-      const plan = await this.loadPlan({
-        ...settings,
-        ...(!settings.automaticContext && settings.contextSize === undefined
-          ? { contextSize: settings.maxContextSize ?? 32768 }
-          : {}),
-      });
+      const plan = await this.loadPlan(settings);
       if (!plan.usable || !plan.contextSize)
         throw new ServerError(
           422,
@@ -251,6 +257,7 @@ export class Model {
     }
     await stat(this.record.path);
     const reservation = this.models.reserve(this.id, settings.residentMemoryBytes);
+    this.progress = undefined;
     this.state = 'loading';
     this.error = undefined;
     const command = this.models.options.executable;
@@ -264,8 +271,11 @@ export class Model {
       this.id,
     ];
     if (settings.contextSize !== undefined) args.push('--ctx-size', String(settings.contextSize));
-    if (this.models.configuration().maxRequests > 1)
-      args.push('--continuous-batching', String(this.models.configuration().maxRequests));
+    const capacity = settings.maxConcurrentRequests ?? this.models.configuration().maxRequests;
+    args.push('--continuous-batching', String(capacity));
+    const allocation = settings.kvAllocation;
+    if (allocation === 'safe' || allocation === 'streaming')
+      args.push('--kv-allocation', allocation);
     if (settings.prefillChunkSize !== undefined)
       args.push('--prefill-chunk-size', String(settings.prefillChunkSize));
     if (settings.yarn) args.push('--yarn-context-extension');
@@ -273,6 +283,12 @@ export class Model {
       args.push('--moe-gpu-cache-gb', String(settings.moeGpuCacheGb));
     try {
       args.push(...(await this.models.companionArguments(this.record, settings)));
+      if (settings.jevModelId) {
+        const auxiliary = await this.models.get(settings.jevModelId);
+        if (!auxiliary.record.path || auxiliary.id === this.id || auxiliary.deleting)
+          throw new ServerError(400, 'invalid_jev_model', 'Jev must be a different local model');
+        args.push('--jev-model', auxiliary.record.path, '--jev-priority', settings.jevPriority ?? 'primary');
+      }
       if (settings.draftModelId) {
         const draft = await this.models.get(settings.draftModelId);
         if (!draft.record.path || draft.id === this.id)
@@ -298,7 +314,8 @@ export class Model {
           settings.kvRamBudgetBytes === undefined
             ? undefined
             : Math.max(0, settings.kvRamBudgetBytes - qsaWorkingSet),
-        TYLOINFER_KV_ALLOCATION: settings.kvAllocation,
+        TYLOINFER_REPORT_LOAD_PROGRESS: 1,
+        TYLOINFER_KV_ALLOCATION: allocation === 'dynamic' || allocation === 'preallocated' ? allocation : undefined,
         TYLOINFER_KV_RAM_PREALLOCATED:
           settings.kvRamPreallocated === undefined ? undefined : settings.kvRamPreallocated ? 1 : 0,
         TYLOINFER_KV_VRAM_PREALLOCATED:
@@ -327,6 +344,7 @@ export class Model {
         environment,
         startupTimeoutMs: this.models.options.startupTimeoutMs,
         cancelTimeoutMs: this.models.options.cancelTimeoutMs,
+        onProgress: (completed, total) => { this.progress = { completed, total }; },
         onLog: (entry) => this.models.recordLog(this.id, entry),
       });
       await this.engine.start();
@@ -612,7 +630,8 @@ export class Model {
 
   private admit(signal?: AbortSignal): AbortController {
     signal?.throwIfAborted();
-    if (this.active.size >= this.models.configuration().maxRequests)
+    const limit = this.record.source === 'remote' ? undefined : this.models.effectiveSettings(this.id).maxConcurrentRequests;
+    if (this.active.size >= (limit ?? this.models.configuration().maxRequests))
       throw new ServerError(429, 'model_busy', 'Model request capacity is exhausted');
     clearTimeout(this.idleTimer);
     const controller = new AbortController();
@@ -800,15 +819,7 @@ export class Model {
       }
       await this.load();
       controller.signal.throwIfAborted();
-      const abort = () => {
-        void this.engine?.close();
-      };
-      controller.signal.addEventListener('abort', abort, { once: true });
-      try {
-        return await this.engine!.request('decide', { ...input, model: this.id }, 1_800_000);
-      } finally {
-        controller.signal.removeEventListener('abort', abort);
-      }
+      return await this.engine!.request('decide', { ...input, model: this.id }, 1_800_000, controller.signal);
     } finally {
       this.release(controller);
     }
@@ -847,12 +858,12 @@ export class Model {
 
   async status(): Promise<Record<string, unknown>> {
     const description = this.describe();
-    if (!this.engine?.alive) return { ...description };
+    if (description.state !== 'loaded' || !this.engine?.alive) return { ...description };
     return { ...description, runtime: await this.engine.request('status') };
   }
 
   async capabilities(): Promise<Record<string, unknown>> {
-    if (!this.engine?.alive) return { loaded: false };
+    if (this.state !== 'loaded' || !this.engine?.alive) return { loaded: false };
     return await this.engine.request('health');
   }
 
@@ -906,6 +917,7 @@ export class Model {
   async loadPlan(options: LoadOptions = {}) {
     this.validateSettings(options);
     const settings = { ...this.models.effectiveSettings(this.id), ...options };
+    if (settings.kvAllocation === 'safe') settings.maxConcurrentRequests ??= this.models.configuration().maxRequests;
     const reservation = this.models.plannedReservation(this.id, settings.residentMemoryBytes);
     if (reservation !== null) settings.residentMemoryBytes = reservation;
     const inspection = await this.models.inspect(this.record);

@@ -12,6 +12,9 @@ struct Precision {
 };
 
 inline constexpr std::uint8_t affine8_tag = 254;
+inline std::size_t ram_tq4_image_bytes(std::size_t rows) {
+    return ((2*rows+(rows+1)/2+(3*rows+7)/8+3)&~std::size_t(3))+rows*128;
+}
 enum class RowPrecisionAllocation { Energy, Uniform };
 
 struct MicroblockImage {

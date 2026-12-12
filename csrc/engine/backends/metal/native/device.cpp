@@ -1,5 +1,6 @@
 #include "device.h"
 #include "memory.h"
+#include "engine/device_info.h"
 
 #include <mlx/mlx.h>
 #include <mlx/backend/metal/device.h>
@@ -16,6 +17,12 @@
 #include <IOKit/IOKitLib.h>
 
 namespace tyloi::metal {
+std::vector<DeviceMemoryInfo> device_memory_info() {
+    if (!mlx::core::metal::is_available()) return {};
+    const auto value = memory();
+    const auto* device = mlx::core::metal::device(mlx::core::Device::gpu).mtl_device();
+    return {{"0", mlx_apple_chip_name(), value.total, value.available, device->hasUnifiedMemory()}};
+}
 namespace {
 std::filesystem::path executable_path() {
     std::uint32_t size = 0;

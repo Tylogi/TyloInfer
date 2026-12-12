@@ -5,6 +5,7 @@
 #include "row_correction.h"
 #include "components/error.h"
 #include "engine/backends/cuda/executor/executor.h"
+#include "engine/backends/cuda/executor/route_plan_staging.h"
 #include "engine/backends/cuda/ops/ffn/mlp.h"
 #include "engine/backends/cuda/ops/projection/prefill.h"
 #include "engine/backends/cuda/ops/projection/input_scope.h"
@@ -131,11 +132,91 @@ struct PrefillRowScale {
 
 namespace {
 const char scaled_input_layout{}, mmq_input_layout{}, indexed_input_layout{}, indexed_float_layout{};
+thread_local GgufMmqPreparationScope::Function customized_mmq_preparation=nullptr;
+thread_local bool customized_mmq_direct_weights=false;
 bool compatible_mmq_input(std::int64_t first, std::int64_t second) {
     return mmq::same_activation_layout(static_cast<int>(first), static_cast<int>(second));
 }
 }
+GgufMmqPreparationScope::GgufMmqPreparationScope(Function function,bool direct_weights)
+    :previous_(customized_mmq_preparation),previous_direct_(customized_mmq_direct_weights) {
+    customized_mmq_preparation=function;customized_mmq_direct_weights=direct_weights;
+}
+GgufMmqPreparationScope::~GgufMmqPreparationScope() {
+    customized_mmq_preparation=previous_;customized_mmq_direct_weights=previous_direct_;
+}
 GgufPrefillInputScope::GgufPrefillInputScope()=default;
+std::unique_ptr<GgufPrefillInputScope> GgufPrefillInputScope::prepare_gdn(
+        const DenseTensor& attended,const DenseTensor& gate,const DenseTensor& weight,
+        double eps,bool silu,DenseTensor& normalized) {
+    normalized={};
+    const auto* setting=tyloi::cuda::prefill_tensorcore_setting();
+    if(!attended.defined() || !attended.is_cuda() || !attended.is_contiguous() ||
+            attended.scalar_type()!=kFloat32 || attended.dim()!=4 || attended.size(0)!=1 ||
+            attended.size(1)!=32 || attended.size(3)!=128 || !std::isfinite(eps) || eps<=0 ||
+            (setting && setting[0]!='1' && setting[0]!='a'))return {};
+    const auto tokens=attended.size(2);
+    if(tokens<512 || tokens>8192 || !gate.defined() || gate.device()!=attended.device() ||
+            gate.scalar_type()!=kFloat32 || gate.dim()!=3 || gate.size(0)!=1 ||
+            gate.size(1)!=tokens || gate.size(2)!=4096 || gate.stride(2)!=1 || gate.stride(1)<4096 ||
+            !weight.defined() || weight.device()!=attended.device() || weight.scalar_type()!=kFloat32 ||
+            weight.dim()!=1 || weight.numel()!=128 || !weight.is_contiguous())return {};
+    const MfqCudaGuard guard(attended.get_device());
+    if(!grouped_f16_available(attended.get_device()))return {};
+    try {
+        auto result=std::unique_ptr<GgufPrefillInputScope>(new GgufPrefillInputScope);
+        auto out=cuda::empty({1,tokens,4096},attended.options());
+        auto half=cuda::empty({tokens,4096},attended.options().dtype(kFloat16));
+        auto exponents=cuda::empty({tokens},attended.options().dtype(kInt32));
+        result->scope_=std::make_unique<ProjectionInputScope>(out,true);
+        const auto stream=mfq_get_current_cuda_stream(attended.get_device());
+        for(const auto& tensor:{attended,gate,weight,out,half,exponents})mfq_cuda_record_stream(tensor,stream);
+        pack_gdn_prefill(attended.data_ptr<float>(),gate.data_ptr<float>(),weight.data_ptr<float>(),
+            tokens,gate.stride(1),eps,silu,out.data_ptr<float>(),half.data_ptr(),exponents.data_ptr<int32_t>(),stream.stream());
+        ProjectionInputScope::publish(out,{&scaled_input_layout},{std::move(half),std::move(exponents)});
+        normalized=std::move(out);return result;
+    } catch(const MfqResourceExhausted&) {return {};}
+}
+std::unique_ptr<GgufPrefillInputScope> GgufPrefillInputScope::prepare_hc(
+        const DenseTensor& input,const DenseTensor& weight,double eps,
+        DenseTensor& normalized,DenseTensor& updated,const DenseTensor& branch,const DenseTensor& injection) {
+    normalized={};updated={};
+    const auto* setting=tyloi::cuda::prefill_tensorcore_setting();
+    if(!input.is_cuda() || !input.is_contiguous() || input.dim()<1 || input.size(-1)!=8192 ||
+            input.scalar_type()!=kFloat32 || !std::isfinite(eps) || eps<=0 ||
+            (setting && setting[0]!='1' && setting[0]!='a'))return {};
+    const auto rows=input.numel()/8192;
+    if(rows<512 || rows>8192 || !weight.defined() || weight.dim()!=1 || !weight.is_contiguous() || weight.numel()!=8192 ||
+            weight.device()!=input.device() || weight.scalar_type()!=kFloat32)return {};
+    if(branch.defined()!=injection.defined())return {};
+    if(branch.defined()) {
+        auto shape=input.sizes().vec();shape.back()=2048;
+        if(branch.sizes().vec()!=shape)return {};
+        shape.back()=4;if(injection.sizes().vec()!=shape)return {};
+    }
+    if(branch.defined())for(const auto* tensor:{&branch,&injection})
+        if(tensor->device()!=input.device() || tensor->scalar_type()!=kFloat32 || !tensor->is_contiguous() ||
+                tensor->numel()!=rows*(tensor==&branch?2048:4))return {};
+    const MfqCudaGuard guard(input.get_device());
+    if(!grouped_f16_available(input.get_device()))return {};
+    try {
+        auto result=std::unique_ptr<GgufPrefillInputScope>(new GgufPrefillInputScope);
+        auto out=cuda::empty_like(input);
+        auto sum=branch.defined()?cuda::empty_like(input):input;
+        auto half=cuda::empty(input.sizes(),input.options().dtype(kFloat16));
+        auto exponents=cuda::empty({rows},input.options().dtype(kInt32));
+        result->scope_=std::make_unique<ProjectionInputScope>(out,true);
+        const auto stream=mfq_get_current_cuda_stream(input.get_device());
+        for(const auto& tensor:{input,branch,injection,weight,out,sum,half,exponents})
+            if(tensor.defined())mfq_cuda_record_stream(tensor,stream);
+        pack_hc_prefill(input.data_ptr<float>(),branch.defined()?branch.data_ptr<float>():nullptr,
+            injection.defined()?injection.data_ptr<float>():nullptr,weight.data_ptr<float>(),rows,float(eps),
+            branch.defined()?sum.data_ptr<float>():nullptr,out.data_ptr<float>(),half.data_ptr(),
+            exponents.data_ptr<int32_t>(),stream.stream());
+        ProjectionInputScope::publish(out,{&scaled_input_layout},{std::move(half),std::move(exponents)});
+        normalized=std::move(out);updated=std::move(sum);return result;
+    } catch(const MfqResourceExhausted&) {return {};}
+}
 std::unique_ptr<GgufPrefillInputScope> GgufPrefillInputScope::prepare_rms(
         const ::tyloi::DenseTensor& input,const ::tyloi::DenseTensor& weight,double eps,double offset,::tyloi::DenseTensor& normalized) {
     normalized={};const auto* setting=tyloi::cuda::prefill_tensorcore_setting();
@@ -234,15 +315,26 @@ GgufPrefillInputScope::MmqInput GgufPrefillInputScope::prepare_mmq(const DenseTe
     } else {
         auto fp32 = input.to(kFloat32).contiguous();
         mfq_cuda_record_stream(fp32, stream);
+        bool prepared=false;
         if (input.scalar_type() == kFloat32) {
-            auto scaled = cuda::empty_like(fp32);
-            result.exponents = cuda::empty({rows}, input.options().dtype(kInt32));
-            mfq_cuda_record_stream(result.exponents, stream);
-            pack_scaled_f32(fp32.data_ptr<float>(), scaled.data_ptr<float>(),
-                result.exponents.data_ptr<std::int32_t>(), rows, width, stream.stream());
-            fp32 = std::move(scaled);
+            if(customized_mmq_preparation) {
+                result.exponents = cuda::empty({rows}, input.options().dtype(kInt32));
+                mfq_cuda_record_stream(result.exponents, stream);
+                prepared=customized_mmq_preparation(fp32.data_ptr<float>(),result.activation.data_ptr(),
+                    result.exponents.data_ptr<std::int32_t>(),mmq::activation_layout(type),rows,width,stream.stream());
+            }
+            if(!prepared) {
+                auto scaled = cuda::empty_like(fp32);
+                if(!result.exponents.defined()) {
+                    result.exponents = cuda::empty({rows}, input.options().dtype(kInt32));
+                    mfq_cuda_record_stream(result.exponents, stream);
+                }
+                pack_scaled_f32(fp32.data_ptr<float>(), scaled.data_ptr<float>(),
+                    result.exponents.data_ptr<std::int32_t>(), rows, width, stream.stream());
+                fp32 = std::move(scaled);
+            }
         }
-        mmq::quantize(fp32.data_ptr<float>(), nullptr, result.activation.data_ptr(), type, width, rows, stream.stream());
+        if(!prepared)mmq::quantize(fp32.data_ptr<float>(), nullptr, result.activation.data_ptr(), type, width, rows, stream.stream());
     }
     ProjectionInputScope::publish(input,key,{result.activation,result.exponents});
     return result;
@@ -582,7 +674,20 @@ ProjectionInput prepare_input(const std::vector<GgmlQuantizedTensor>& weights,::
             position_major.data_ptr(),activation.defined()?activation.data_ptr():nullptr,stream);
     else if(native && source.scalar_type()==::tyloi::kFloat16)
         tyloi::cuda::gguf::quantize_input_f16(source.data_ptr(),tokens,columns,activation.data_ptr(),stream);
-    else if(native)tyloi::cuda::gguf::quantize_input(source.data_ptr<float>(),tokens,columns,activation.data_ptr(),stream);
+    else if(native) {
+        // The complete singleton GDN group consumes native Q8 only. Preserve
+        // FP16/first-layer, mixed-format and wider-window preparation paths.
+        bool gdn=tokens==1 && columns==2048 && input.scalar_type()==kFloat32 &&
+            weights.size()==4 && !keep_original;
+        std::array<int64_t,4> outputs{};
+        if(gdn) {
+            for(size_t i=0;i<4;++i) {gdn &= weights[i].type==GGML_TYPE_Q8_0;outputs[i]=weights[i].out;}
+            std::sort(outputs.begin(),outputs.end());
+            gdn &= outputs==std::array<int64_t,4>{32,32,4096,8192};
+        }
+        if(gdn)tyloi::cuda::gguf::quantize_gdn_input(source.data_ptr<float>(),activation.data_ptr(),stream);
+        else tyloi::cuda::gguf::quantize_input(source.data_ptr<float>(),tokens,columns,activation.data_ptr(),stream);
+    }
     return {std::move(activation),std::move(position_major),keep_original?std::move(original): ::tyloi::DenseTensor{},input.sizes().vec(),tokens,dtype,aligned_m1};
 }
 
@@ -985,23 +1090,33 @@ DenseTensor project_gated(const GgmlQuantizedTensor& weight, const DenseTensor& 
 
 
 DenseTensor project_swiglu(const GgmlQuantizedTensor& weight, const DenseTensor& gate_up) {
-    if (original_input(weight) || !weight.packed.defined() || !gate_up.defined() || !gate_up.is_cuda() ||
-            weight.packed.device() != gate_up.device() || gate_up.dim() != 2 ||
-            gate_up.scalar_type() != kFloat16 || weight.neuron_len <= 0 ||
-            weight.neuron_len > INT_MAX || weight.neuron_len % 32 ||
-            gate_up.size(1) != 2 * weight.neuron_len) return {};
-    const auto rows = gate_up.size(0), width = weight.neuron_len;
+    if (!gate_up.defined() || gate_up.dim() != 2 || weight.neuron_len <= 0 ||
+            weight.neuron_len > INT_MAX || gate_up.size(1) != 2 * weight.neuron_len) return {};
+    return project_swiglu(weight, gate_up.narrow(1, 0, weight.neuron_len),
+        gate_up.narrow(1, weight.neuron_len, weight.neuron_len));
+}
+
+DenseTensor project_swiglu(const GgmlQuantizedTensor& weight, const DenseTensor& gate, const DenseTensor& up) {
+    if (original_input(weight) || !weight.packed.defined() || !gate.defined() || !up.defined() ||
+            !gate.is_cuda() || weight.packed.device() != gate.device() || up.device() != gate.device() ||
+            gate.dim() != 2 || up.sizes() != gate.sizes() || gate.scalar_type() != kFloat16 ||
+            up.scalar_type() != kFloat16 || weight.neuron_len <= 0 || weight.neuron_len > INT_MAX ||
+            weight.neuron_len % 32 || gate.size(1) != weight.neuron_len) return {};
+    const auto rows = gate.size(0), width = weight.neuron_len;
     if (rows < 1 || rows > 32) return {};
-    const cuda::DeviceGuard guard(gate_up.get_device());
-    const auto stream = cuda::current_stream(gate_up.get_device());
-    const auto input = gate_up.contiguous();
+    const cuda::DeviceGuard guard(gate.get_device());
+    const auto stream = cuda::current_stream(gate.get_device());
+    const auto g = gate.stride(1) == 1 && gate.stride(0) >= width ? gate : gate.contiguous();
+    const auto u = up.stride(1) == 1 && up.stride(0) >= width ? up : up.contiguous();
     const auto interleaved = position_major_q8(weight, rows);
     const auto bytes = interleaved ? interleaved_activation_bytes(rows, width) : rows * q8_row_bytes(width);
-    auto activation = cuda::empty({static_cast<std::int64_t>(bytes)}, input.options().dtype(kUInt8));
-    mfq_cuda_record_stream(input, stream);
+    auto activation = cuda::empty({static_cast<std::int64_t>(bytes)}, gate.options().dtype(kUInt8));
+    mfq_cuda_record_stream(g, stream);
+    mfq_cuda_record_stream(u, stream);
     mfq_cuda_record_stream(activation, stream);
-    gate_up_swiglu_q8_f16(input.data_ptr(), rows, width, activation.data_ptr(), interleaved, stream.stream());
-    return project_q8(weight, activation, rows, input.scalar_type(), interleaved);
+    gate_up_swiglu_q8_f16(g.data_ptr(), u.data_ptr(), g.stride(0), u.stride(0), rows, width,
+        activation.data_ptr(), interleaved, stream.stream());
+    return project_q8(weight, activation, rows, gate.scalar_type(), interleaved);
 }
 
 ::tyloi::DenseTensor project_q8(const GgmlQuantizedTensor& w, const ::tyloi::DenseTensor& activation,std::int64_t tokens,::tyloi::ScalarType dtype,bool position_major) {
@@ -1068,6 +1183,18 @@ static bool direct_mmq_prefill(const GgmlQuantizedTensor& weight, int device) {
         mmq::direct_fits(weight.type, weight.out, weight.neuron_len, device);
 }
 
+static DenseTensor host_route_plan(std::int64_t elements, int device) {
+    // One bounded staging block per executor/device, shared by serial layers.
+    // Executor::clear drops it; host-pressure reclamation can drop it sooner.
+    static const auto owner = std::make_shared<const char>();
+    auto pool = Executor::current().operator_resources().get<RoutePlanStaging>(owner, device, [&] {
+        auto value = std::make_shared<RoutePlanStaging>(device);
+        register_host_cache(value);
+        return value;
+    });
+    return pool->acquire(elements);
+}
+
 static bool project_routed_mmq(std::span<const GgmlQuantizedTensor> images, const weights::ExpertRows& rows,
         std::size_t first, const DenseTensor& source, const DenseTensor& indexes, DenseTensor& output) {
     const auto type = source.scalar_type();
@@ -1101,7 +1228,7 @@ static bool project_routed_mmq(std::span<const GgmlQuantizedTensor> images, cons
         if (!device_scatter) plan_size += count + mmq::id_guard;
         max_rows = std::max(max_rows, count);
     }
-    auto host = cuda::empty({plan_size}, source.options().device(kCPU).dtype(kInt32).pinned_memory(true));
+    auto host = host_route_plan(plan_size, source.get_device());
     for (auto& wave : waves) {
         auto* bounds = host.data_ptr<std::int32_t>() + wave.plan;
         for (std::size_t i = 0; i < wave.experts; ++i) {
@@ -1268,8 +1395,7 @@ public:
           destinations_(slots_), identities_(2 * slots_), bounds_(3 * slots_ + mmq::id_guard),
           stream_(mfq_current_cuda_stream()), direct_(direct) {
         constexpr auto bound_stride = mmq::group_capacity + 1;
-        auto host = cuda::empty({bounds_ + int64_t(order.size()) * bound_stride},
-            source.options().device(kCPU).dtype(kInt32).pinned_memory(true));
+        auto host = host_route_plan(bounds_ + int64_t(order.size()) * bound_stride, source.get_device());
         auto* plan = host.data_ptr<std::int32_t>();
         std::vector<std::int32_t> cursor(std::size_t(rows.experts), -1);
         for (std::size_t i = 0; i < order.size(); ++i) {
@@ -1279,10 +1405,12 @@ public:
         }
         if (offsets_.back() != slots_)
             throw std::invalid_argument("GGUF MMQ route plan does not cover its token slots");
-        const auto ids = rows.host_ids.to(kInt64);
-        const auto* id = ids.data_ptr<std::int64_t>();
+        const auto& ids = rows.host_ids;
+        const auto* id32 = ids.scalar_type() == kInt32 ? ids.data_ptr<std::int32_t>() : nullptr;
+        const auto* id64 = ids.scalar_type() == kInt64 ? ids.data_ptr<std::int64_t>() : nullptr;
+        if (!id32 && !id64) throw std::invalid_argument("GGUF MMQ route IDs must be I32 or I64");
         for (std::int64_t slot = 0; slot < slots_; ++slot) {
-            const auto packed = cursor.at(std::size_t(id[slot]))++;
+            const auto packed = cursor.at(std::size_t(id32 ? id32[slot] : id64[slot]))++;
             if (packed < 0 || packed >= slots_)
                 throw std::invalid_argument("GGUF MMQ route is missing its compact position");
             plan[slot] = packed;
@@ -2064,19 +2192,30 @@ DenseTensor project_prefill_residual(const GgmlQuantizedTensor& weight, DenseTen
             const auto [activation, exponents] = GgufPrefillInputScope::prepare_mmq(x, int(w.type));
             auto result=output_dtype==::tyloi::kFloat32?output: ::tyloi::cuda::empty({tokens,w.out},w.packed.options().dtype(::tyloi::kFloat32));
             const auto guard_bytes=std::size_t(128)*ggml_type_size(w.type);
-            auto weight=::tyloi::cuda::empty({std::int64_t(mmq_rows*w.row_bytes+guard_bytes)},w.packed.options());
-            for(const auto& tensor:{result,weight})mfq_cuda_record_stream(tensor,stream);
+            // The package may reuse an unchanged canonical weight image only
+            // when the existing MMQ predicate proves complete row/K tiles.
+            // Tile geometry, arithmetic, result layout and fixup remain exact.
+            const bool direct=customized_mmq_direct_weights && !w.quad_storage_rows &&
+                w.row_bytes==ggml_row_size(w.type,w.neuron_len) &&
+                mmq::direct_fits(w.type,std::min(mmq_rows,w.out),w.neuron_len,w.packed.get_device()) &&
+                (!final_rows || mmq::direct_fits(w.type,final_rows,w.neuron_len,w.packed.get_device()));
+            auto weight=direct?DenseTensor{}: ::tyloi::cuda::empty({std::int64_t(mmq_rows*w.row_bytes+guard_bytes)},w.packed.options());
+            for(const auto& tensor:{result,weight})if(tensor.defined())mfq_cuda_record_stream(tensor,stream);
             mmq::Context context;
             for(std::int64_t begin=0;begin<w.out;begin+=mmq_rows) {
                 const auto count=std::min(mmq_rows,w.out-begin);
                 const auto bytes=std::uint64_t(count)*w.row_bytes;
-                if(w.quad_storage_rows)tyloi::cuda::gguf::unpack_quad_storage(w.type,w.packed.data_ptr(),
-                    w.quad_storage_rows,w.neuron_len,w.quad_row_begin+begin,count,nullptr,count,
-                    weight.data_ptr(),w.row_bytes,mfq_current_cuda_stream());
-                else TYLOINFER_CUDA_CHECK(cudaMemcpyAsync(weight.data_ptr(),w.packed.data_ptr<std::uint8_t>()+begin*w.row_bytes,
-                    bytes,cudaMemcpyDeviceToDevice,mfq_current_cuda_stream()));
-                TYLOINFER_CUDA_CHECK(cudaMemsetAsync(weight.data_ptr<std::uint8_t>()+bytes,0,guard_bytes,mfq_current_cuda_stream()));
-                context.run({weight.data_ptr(),int(w.type),count,w.neuron_len,std::size_t(bytes),1,activation.data_ptr(),nullptr,nullptr,
+                const void* matrix=w.packed.data_ptr<std::uint8_t>()+begin*w.row_bytes;
+                if(!direct) {
+                    if(w.quad_storage_rows)tyloi::cuda::gguf::unpack_quad_storage(w.type,w.packed.data_ptr(),
+                        w.quad_storage_rows,w.neuron_len,w.quad_row_begin+begin,count,nullptr,count,
+                        weight.data_ptr(),w.row_bytes,mfq_current_cuda_stream());
+                    else TYLOINFER_CUDA_CHECK(cudaMemcpyAsync(weight.data_ptr(),matrix,
+                        bytes,cudaMemcpyDeviceToDevice,mfq_current_cuda_stream()));
+                    TYLOINFER_CUDA_CHECK(cudaMemsetAsync(weight.data_ptr<std::uint8_t>()+bytes,0,guard_bytes,mfq_current_cuda_stream()));
+                    matrix=weight.data_ptr();
+                }
+                context.run({matrix,int(w.type),count,w.neuron_len,std::size_t(bytes),1,activation.data_ptr(),nullptr,nullptr,
                     tokens,tokens,result.data_ptr<float>()+begin,w.out},mfq_current_cuda_stream());
             }
             if(exponents.defined())tyloi::cuda::gguf::rescale_f32(result.data_ptr<float>(),exponents.data_ptr<std::int32_t>(),

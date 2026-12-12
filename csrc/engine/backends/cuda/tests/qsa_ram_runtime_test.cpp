@@ -1,3 +1,4 @@
+#include "batch_plan_reuse_test.h"
 #include "tests/qsa_reader_fixture.h"
 #include "engine/backends/cpu/ops/attention/qsa_indexer.h"
 #include "engine/backends/cuda/executor/qsa/tq_cache.h"
@@ -25,6 +26,7 @@
 #include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/native/resident_allocations.h"
 #include "rotary_yarn_check.h"
+#include "qsa_publication_batch_test.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -60,18 +62,19 @@ void capture(tyloi::cuda::DecodeWindow& window, Forward&& forward) {
 
 
 void setting(const char* name,const std::string& value) {
-#ifdef _WIN32
-    _putenv_s(name,value.c_str());
-#else
-    setenv(name,value.c_str(),1);
-#endif
+    // Empty means clear the override on every platform. A present empty RAM
+    // limit is an explicit zero-byte cap in KvMemoryManager, not a reset.
+    if (value.empty()) tyloi::cuda::env_clear(name);
+    else tyloi::cuda::env_set(name,value.c_str());
 }
-void run(int bits,int heads,int width,std::size_t cache_bytes,int initial_count=11) {
+void run(int bits,int heads,int width,std::size_t cache_bytes,int initial_count=11,bool resident=false,bool async_history=false) {
     setting("TYLOINFER_QSA_RAM_KV_BITS",std::to_string(bits));
     setting("TYLOINFER_QSA_RAM_VRAM_CACHE_BYTES",std::to_string(cache_bytes));
     const auto f=::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kFloat32),h=f.dtype(::tyloi::kFloat16);
     constexpr int kh=2,iw=13,length=192;
-    tyloi::cuda::QsaTqCache cache(192,heads,kh,width,3,iw,192,f,false);
+    tyloi::cuda::QsaTqCache cache(192,heads,kh,width,3,iw,192,f,false,
+        resident?std::optional<int>(0):std::nullopt,{},resident);
+    if(resident)cache.set_budget(1);
     std::vector<float> source(length*kh*width);
     for(std::size_t i=0;i<source.size();++i)source[i]=.04f*std::sin(float(i)*.13f)+.01f*std::cos(float(i)*.007f);
     auto values=::tyloi::cuda::tensor(source,f).reshape({1,length,kh,width});
@@ -82,7 +85,7 @@ void run(int bits,int heads,int width,std::size_t cache_bytes,int initial_count=
             double mean=0,power=0;
             for(int t=0;t<=start+row;++t){const auto x=source[(t*kh+head/(heads/kh))*width+d];mean+=x;power+=x*x;}
             mean*=.5/(start+row+1);power*=.25/(start+row+1);
-            const double difference=actual.data_ptr<float>()[(row*heads+head)*width+d]-mean;
+            const double difference=actual.template data_ptr<float>()[(row*heads+head)*width+d]-mean;
             if(!std::isfinite(difference))throw std::runtime_error("Nonfinite RAM attention output");
             error+=difference*difference;energy+=power;
         }
@@ -104,27 +107,99 @@ void run(int bits,int heads,int width,std::size_t cache_bytes,int initial_count=
     auto query=::tyloi::cuda::zeros({1,heads,1,width},h),raw=::tyloi::cuda::zeros({1,1,iw},f),iq=::tyloi::cuda::zeros({1,1,3,iw},f);
     auto gate=::tyloi::cuda::zeros({1,1,heads,width},h),destination=::tyloi::cuda::empty({1,heads,width},h);
     auto v=::tyloi::cuda::empty({1,1,kh,width},f),positions=::tyloi::cuda::empty({1,1},f.dtype(::tyloi::kInt64));
+    int enqueued=0;
     for(int i=0;i<9;++i,++token) {
         v.copy_(values.narrow(1,token,1));positions.copy_(::tyloi::cuda::tensor(std::vector<int64_t>{token},f.dtype(::tyloi::kInt64)).reshape({1,1}));
         cache.prepare_decode(true);const auto kind=cache.device_graph_kind(1);
         if(kind!=1)throw std::runtime_error("All-RAM decode did not reuse its single-token graph");
         if(!graph.valid())capture(graph,[&]{cache.forward_pending_graph(query,v,v,iq,raw,positions,gate,destination,pool);});
-        graph.run();cache.advance_graph(1);verify(destination,token,1);
+        if(cache.graph_history_requires_completion()!=(token%4==3))
+            throw std::runtime_error("History completion guard missed a block publication boundary");
+        if(async_history && !cache.graph_history_requires_completion() && graph.enqueue_if_device_only())++enqueued;
+        else graph.run();
+        cache.advance_graph(1,async_history?0:-1);verify(destination,token,1);
+    }
+    if(async_history && resident && !enqueued)throw std::runtime_error("Resident history graph never enqueued asynchronously");
+    if(bits==8) {
+        cache.wait();
+        cache.reset(true);
+        for(auto& value:source)value=-.7f*value+.013f;
+        values.copy_(::tyloi::cuda::tensor(source,f).reshape({1,length,kh,width}));
+        append(0,3);
+        for(token=3;token<12;++token) {
+            v.copy_(values.narrow(1,token,1));
+            positions.fill_(token);
+            cache.prepare_decode(true);
+            graph.run();
+            cache.advance_graph(1);
+            verify(destination,token,1);
+        }
     }
     cache.wait();const auto before=cache.stats();
     const auto memory=cache.ram_memory();
-    if(!memory || memory->payload!=before.resident_bytes || memory->allocated<memory->payload || memory->disk)
+    if(resident) {
+        if(memory || cache.ram() || before.demotions || before.blocks_per_tier.back()!=before.blocks)
+            throw std::runtime_error("Resident INT8 cache changed placement or precision");
+    } else if(!memory || memory->payload!=before.resident_bytes || memory->allocated<memory->payload || memory->disk)
         throw std::runtime_error("QSA RAM telemetry lost payload, physical pages or placement");
     if(before.blocks!=std::size_t(token/4) || !before.resident_bytes)throw std::runtime_error("RAM cache accounting lost completed blocks");
+    if(resident) {
+        auto snapshot=cache.capture_session(token);
+        cache.reset();cache.restore_session(*snapshot,false);append(token,2);
+    }
     cache.truncate(5);append(5,7);cache.reset();append(0,3);append(3,5);cache.wait();
+    if(resident && bits==8) {
+        cache.prepare_decode(true);
+        cache.reset(true);
+        const auto bytes=[&] {
+            std::size_t result=0;
+            for(const auto& tensor:cache.resident_tensors())if(tensor.defined())result+=tensor.nbytes();
+            return result;
+        };
+        const auto retained=bytes();
+        cache.reset();
+        if(bytes()>=retained)throw std::runtime_error("Empty explicit reset retained the graph encoding buffer");
+    }
     std::cout<<"QSA RAM runtime causal M1..8, FP16 gate, immutable archive, Graph phases and rollback PASS bits="<<bits<<" heads="<<heads<<" width="<<width<<" cache="<<cache_bytes<<"\n";
 }
-void snapshot_roundtrip(int bits) {
+void batch_pool_positions() {
+    namespace qsa=tyloinfer::qsa;
+    const auto f=tyloi::TensorOptions().device(tyloi::kCUDA).dtype(tyloi::kFloat32);
+    const auto integer=f.dtype(tyloi::kInt64);
+    auto input=tyloi::cuda::zeros({8,2},f),tail=tyloi::cuda::zeros({4,2},f);
+    auto staged=tyloi::cuda::empty({3,12,2},f);
+    for(int n=1;n<=8;++n)for(int phase=0;phase<4;++phase)for(int axes:{1,3})for(bool previous:{false,true}) {
+        const int count=(n+6)/4,axis_stride=2*n+3;
+        std::vector<int64_t> absolute(axes*axis_stride,-1);
+        for(int a=0;a<axes;++a)for(int i=0;i<n;++i)absolute[a*axis_stride+2*i]=100*a+7*i+phase;
+        const std::vector<int64_t> prior{71,83,97,previous?1:0};
+        auto values=tyloi::cuda::tensor(absolute,integer),history=tyloi::cuda::tensor(prior,integer);
+        auto position=tyloi::cuda::tensor(std::vector<int64_t>{phase},integer);
+        auto starts=tyloi::cuda::empty({axes,count},integer);
+        qsa::PendingTail old{tail.data_ptr<float>(),tail.data_ptr<float>(),tail.data_ptr<float>(),nullptr,nullptr};
+        const qsa::PendingPoolPositions pool{values.data_ptr<int64_t>(),history.data_ptr<int64_t>(),
+            starts.data_ptr<int64_t>(),axis_stride,2,axes};
+        const auto status=qsa::tq_stage_graph_batch(input.data_ptr(),input.data_ptr(),input.data_ptr(),false,false,false,
+            old,position.data_ptr<int64_t>(),staged.data_ptr<float>(),staged.data_ptr<float>()+24,staged.data_ptr<float>()+48,
+            n,4*count,1,1,1,2,1,2,1,2,mfq_current_cuda_stream(),pool);
+        if(status)throw std::runtime_error(cudaGetErrorString(cudaError_t(status)));
+        const auto actual=starts.cpu();
+        for(int a=0;a<axes;++a)for(int b=0;b<count;++b) {
+            const auto offset=std::clamp(4*b-phase,0,n-1);
+            const auto expected=b?absolute[a*axis_stride+2*offset]:previous?prior[a]:absolute[a*axis_stride]-phase;
+            if(actual.data_ptr<int64_t>()[a*count+b]!=expected)
+                throw std::runtime_error("Fused QSA block positions changed absolute axes or pending history");
+        }
+    }
+    std::cout<<"QSA fused batch positions M1..8, all phases, strided axes and history PASS\n";
+}
+void snapshot_roundtrip(int bits,bool resident=false) {
     setting("TYLOINFER_QSA_RAM_KV_BITS",std::to_string(bits));setting("TYLOINFER_QSA_RAM_BUDGET_BYTES","0");
     setting("TYLOINFER_QSA_RAM_VRAM_CACHE_BYTES",std::to_string(1<<20));
     const auto f=::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kFloat32);
     constexpr int heads=6,kh=2,width=63,iw=7,length=160;
-    tyloi::cuda::QsaTqCache cache(length,heads,kh,width,1,iw,32,f,false);
+    tyloi::cuda::QsaTqCache cache(length,heads,kh,width,1,iw,32,f,false,
+        resident?std::optional<int>(0):std::nullopt,{},resident);
     std::vector<float> kv(length*kh*width),raw_values(length*iw),queries(length*heads*width),iq_values(length*iw);
     for(std::size_t i=0;i<kv.size();++i)kv[i]=.13f*std::sin(float(i)*.017f);
     for(std::size_t i=0;i<raw_values.size();++i){raw_values[i]=std::sin(float(i)*.071f);iq_values[i]=std::cos(float(i)*.029f);}
@@ -985,7 +1060,8 @@ void prefill_recall_arena() {
 void packed_spill_cache(const std::string& directory) {
     namespace tq=tyloinfer::qsa;
     setting("TYLOINFER_QSA_RAM_BUDGET_BYTES",std::to_string(2*65536));
-    setting("TYLOINFER_QSA_RAM_VRAM_CACHE_BYTES",std::to_string(1<<20));
+    constexpr std::size_t cache_budget=tq::ram_cache_ways*65552;
+    setting("TYLOINFER_QSA_RAM_VRAM_CACHE_BYTES",std::to_string(cache_budget));
     const auto options=::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kUInt8);
     constexpr int capacity=128,count=16;
     auto live=::tyloi::cuda::zeros({capacity,int64_t(sizeof(tq::TqBlockView))},options);
@@ -1006,14 +1082,17 @@ void packed_spill_cache(const std::string& directory) {
             block.tier=tq::RamKvTier::Ssd;block.backing=backing;
         }
     }
-    // The same payload fits eight full-size images or 24 compact TQ4 images.
-    // Include FP16 images occupying four compact base slots each. Build a
-    // mixed working set whose total slot footprint fits each hash set.
-    std::vector<int> ids{0,1};unsigned used[3]{};
-    for(unsigned id=0;id<2;++id)used[tq::ram_cache_set(id,3)]+=4;
+    // Derive compact sets from the same rounded allocation as the runtime,
+    // including complete-set truncation at both base-slot sizes.
+    constexpr std::size_t full_stride=65552,compact_stride=16784;
+    constexpr auto allocated=(cache_budget/full_stride/tq::ram_cache_ways)*tq::ram_cache_ways*full_stride;
+    constexpr unsigned sets=allocated/compact_stride/tq::ram_cache_ways;
+    static_assert(sets>0);
+    std::vector<int> ids{0,1};std::vector<unsigned> used(sets);
+    for(unsigned id=0;id<2;++id)used[tq::ram_cache_set(id,sets)]+=4;
     for(unsigned id=2;id<capacity && ids.size()<count;++id) {
-        const auto set=tq::ram_cache_set(id,3);
-        if(used[set]<8){++used[set];ids.push_back(int(id));}
+        const auto set=tq::ram_cache_set(id,sets);
+        if(used[set]<tq::ram_cache_ways){++used[set];ids.push_back(int(id));}
     }
     if(ids.size()!=count)throw std::runtime_error("Spill-cache test could not populate its sets");
     auto host=::tyloi::cuda::empty({int64_t(count*sizeof(tq::SelectedBlock))},options.device(::tyloi::kCPU));
@@ -1025,7 +1104,7 @@ void packed_spill_cache(const std::string& directory) {
     const auto verify=[&](const auto& views,unsigned seed) {
         auto records=views.to(::tyloi::kCPU).contiguous();
         for(int at=0;at<count;++at)if(ids[at]>=0) {
-            const auto& view=records.data_ptr<tq::TqBlockView>()[at];
+            const auto& view=records.template data_ptr<tq::TqBlockView>()[at];
             std::vector<std::uint8_t> bytes(ids[at]<2?32768:8380);
             for(const auto* source:{view.key,view.value}) {
                 if(cudaMemcpy(bytes.data(),source,bytes.size(),cudaMemcpyDefault)!=cudaSuccess)
@@ -1169,6 +1248,49 @@ void ram_pressure_retained_graph() {
     }
     setting("TYLOINFER_QSA_RAM_BUDGET_BYTES","0");
     std::cout<<"RAM-only16/8/4 pressure, no SSD, retained M4 Graph across slot shrink and idle metadata release PASS\n";
+}
+
+void context_preallocation() {
+    namespace tq=tyloinfer::qsa;
+    using namespace tyloi;
+    setting("TYLOINFER_KV_RAM_LIMIT_BYTES","");
+    setting("TYLOINFER_QSA_RAM_VRAM_CACHE_BYTES","0");
+    constexpr int capacity=32,rows=37;
+    const auto options=TensorOptions{}.device(kCUDA).dtype(kUInt8);
+    auto live=cuda::zeros({capacity,int64_t(sizeof(tq::TqBlockView))},options);
+    cuda::QsaRamCache cache(capacity,rows,4,8,options,live,false,"",
+        [](const auto&,const auto&)->std::vector<tq::MicroblockImage>{
+            throw std::runtime_error("fixed KV unexpectedly invoked encoding");
+        },false);
+    const auto initial=cache.memory().allocated;
+    const auto bytes=((3*rows+3)&~3)+std::size_t(rows)*256;
+    const auto stride=2*((bytes+15)&~std::size_t(15));
+    cache.preallocate_context();
+    const auto reserved=cache.memory().allocated;
+    if(reserved<initial+capacity*stride || cache.memory().payload)
+        throw std::runtime_error("KV preallocation did not reserve unused canonical capacity");
+    cache.preallocate_context();cache.release_idle();
+    if(cache.memory().allocated!=reserved)
+        throw std::runtime_error("KV preallocation repeated or idle cleanup released reserved pages");
+    std::vector<std::uint8_t> payload(2*bytes,0x21);
+    tq::RamKvImage image;image.key=payload.data();image.value=payload.data()+bytes;
+    image.key_bytes=image.value_bytes=bytes;image.key_bits=image.value_bits=tq::affine8_tag;
+    std::vector<tq::RamKvImage> images(capacity,image);
+    cache.append_canonical_views(images,0);cache.wait();
+    const auto publication_bytes=capacity*(sizeof(std::int32_t)+sizeof(tq::RamBlockView));
+    const auto published=cache.memory().allocated;
+    if(cache.stats().blocks!=capacity || published>reserved+publication_bytes)
+        throw std::runtime_error("canonical appends allocated payload beyond the reserved KV storage");
+    auto reader=cache.snapshot(capacity);
+    cache.truncate(0);cache.release_idle();
+    if(reader->blocks.front().read().key!=std::vector<std::uint8_t>(bytes,0x21))
+        throw std::runtime_error("KV reset corrupted a retained prefix reader");
+    reader.reset();cache.release_idle();
+    if(cache.memory().allocated<reserved || cache.memory().allocated>published || cache.memory().payload)
+        throw std::runtime_error("KV reset did not preserve reusable preallocated storage: reserved="+
+            std::to_string(reserved)+" published="+std::to_string(published)+" allocated="+
+            std::to_string(cache.memory().allocated)+" payload="+std::to_string(cache.memory().payload));
+    std::cout<<"QSA context preallocation, reuse, reset and prefix lifetime PASS\n";
 }
 
 void restore_reservation_and_idle_release() {
@@ -1463,7 +1585,7 @@ void mixed_prefix_graph(const std::string& directory, std::optional<int> fixed={
     if(cpu_indexer && (!mapped || !unified))
         throw std::runtime_error("CPU Indexer test requires mapped host memory");
     const auto verify_metadata = [&](const tyloi::cuda::QsaTqCache& cache, bool ssd) {
-        const bool host=mapped && unified && host_metadata.value_or(!ssd);
+        const bool host=mapped && unified && host_metadata.value_or(false);
         constexpr auto bytes=64*(sizeof(tq::TqBlockView)+sizeof(tq::RamBlockView));
         const auto usage=cache.ram_memory();
         if(!usage || usage->metadata_ram!=(host?bytes:0) || usage->metadata_device!=(host?0:bytes) ||
@@ -2317,6 +2439,33 @@ int main(int argc,char** argv)try {
     if(cudaGetDeviceCount(&devices)!=cudaSuccess || !devices){std::cout<<"SKIP: CUDA unavailable\n";return 77;}
     tyloi::cuda::Executor executor({}, mfq_current_cuda_device());
     auto scope=executor.enter();
+    if(argc==2 && std::string(argv[1])=="--plan-reuse-check") {
+        check_batch_plan_reuse();
+        std::cout << "Batch decode and verification plan reuse PASS\n";
+        return 0;
+    }
+    if(argc==2 && std::string(argv[1])=="--batch-pool-check") {
+        batch_pool_positions();
+        return 0;
+    }
+    if(argc==2 && std::string(argv[1])=="--resident-int8-check") {
+        run(8,8,64,0,11,true);
+        run(8,16,256,0,11,true);
+        snapshot_roundtrip(8,true);
+        return 0;
+    }
+    if(argc==2 && std::string(argv[1])=="--async-history-check") {
+        run(8,8,64,0,11,true,true);
+        run(8,16,256,0,11,true,true);
+        run(8,8,64,0,11,false,true);
+        run(4,8,64,0,11,false,true);
+        return 0;
+    }
+    if(argc==2 && std::string(argv[1])=="--preallocation-check") {
+        context_preallocation();
+        restore_reservation_and_idle_release();
+        return 0;
+    }
     if(argc==2 && std::string(argv[1])=="--prefill-pinning-check") {
         prefill_pinning();
         return 0;
@@ -2347,6 +2496,7 @@ int main(int argc,char** argv)try {
         cpu_indexer_prefill();
         return 0;
     }
+    check_batch_plan_reuse();
     if(argc>2 && std::string(argv[2])=="--fixed") {
         const std::filesystem::path directory=argv[1];
         for(int bits : {8,4})
@@ -2375,6 +2525,7 @@ int main(int argc,char** argv)try {
     shared_stage_admission_lifetime((std::filesystem::path(argc>1?argv[1]:"qsa-ram-runtime-ssd-test-data")/"shared-stage").string());
     mixed_prefix_graph((std::filesystem::path(argc>1?argv[1]:"qsa-ram-runtime-ssd-test-data")/"mixed-prefix").string());
     graph_source_transaction();
+    check_qsa_publication_batch();
     for(int bits:{16,8,4})for(std::size_t bytes:{std::size_t(0),std::size_t(1)<<20}) {
         run(bits,6,63,bytes);run(bits,24,256,bytes);run(bits,12,257,bytes);
     }

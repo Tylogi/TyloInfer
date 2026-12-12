@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/weights/placement.h"
+#include "engine/weights/load_progress.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -35,8 +36,10 @@ struct LoadOptions {
 };
 
 enum class QsaCacheMode { automatic, legacy, fp16, affine8, tq4, adaptive };
+enum class KvAllocationMode { safe, streaming };
 
 struct KvLoadOptions {
+    std::optional<KvAllocationMode> allocation;
     std::optional<std::string> placement;
     std::optional<bool> dynamic, ram_preallocated, vram_preallocated;
     std::optional<std::size_t> gpu_budget_bytes, ram_budget_bytes;
@@ -46,8 +49,14 @@ struct KvLoadOptions {
 };
 
 struct EngineOptions : LoadOptions {
+    weights::LoadProgress load_progress;
+    struct PrefixCacheOptions {
+        std::optional<std::filesystem::path> directory;
+        std::optional<std::uint64_t> disk_bytes, ram_bytes;
+    } prefix_cache;
     KvLoadOptions kv;
-    int continuous_batching = 0;
+    // An omitted limit selects automatic admission; zero retains serial compatibility.
+    int continuous_batching = -1;
     // Zero selects Auto; the resolved runtime limit is always positive.
     int64_t prefill_chunk_size = 0;
 };

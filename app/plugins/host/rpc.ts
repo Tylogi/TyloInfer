@@ -30,6 +30,10 @@ export function createRpcHandler(runtime: Runtime, version: string, timeoutMs = 
       }
     }
     switch (endpoint) {
+      case 'optimizations/list': return models.optimizations.list(payload.refresh);
+      case 'optimizations/job': return models.optimizations.status(payload.id);
+      case 'optimizations/install': return models.optimizations.install(payload.id, payload.version);
+      case 'optimizations/configure': return models.optimizations.configure(payload.id, payload.enabled);
       case 'models/configuration-get': return models.configuration();
       case 'models/configuration-set': return models.configure(payload);
       case 'models/discover': return { models: await models.discover(payload.directory) };

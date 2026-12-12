@@ -8,13 +8,17 @@ namespace tyloi {
 class Executor;
 class ModelSource;
 namespace weights { class Cache; }
-namespace models { class CausalModel; struct Info; struct Mtp; struct MtpDraft; struct MtpGreedyRow; struct MtpTree; struct MtpTreeInput; struct MtpRow; struct MtpStep; enum class MtpStepMode; class MtpState; class State; }
+namespace models { class CausalModel; struct Info; struct Mtp; struct MtpDraft; struct MtpGreedyRow; struct MtpTree; struct MtpTreeInput; struct MtpRow; struct MtpBlockRow; struct MtpStep; enum class MtpStepMode; class MtpState; class State; }
 namespace engine {
 class Budget;
 namespace mtp {
+std::vector<Tensor> run_block_draft_batch(const models::Mtp&, std::span<const models::MtpBlockRow>, bool,
+    Executor&, weights::Cache&, Budget&, Device, bool& initialized);
 struct State;
 struct DepthCost;
 DepthCost depth_cost(const models::Info&, const weights::Cache&, bool graph_enabled);
+bool rollback_target(models::State&, std::int64_t accepted, bool graph_enabled,
+    Executor&, weights::Cache&, Budget&, Device);
 struct PrimedHistory {
     std::int64_t rows;
     double elapsed_ms;

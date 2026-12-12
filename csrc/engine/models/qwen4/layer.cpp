@@ -30,7 +30,7 @@ Tensor feed_forward(const Layer& layer, const Tensor& input, std::int64_t projec
         if (auto output = weights.fused->forward(ops::reshape(input, {-1, input.size(-1)}), execution))
             return ops::reshape(*output, shape);
     auto [source, logits] = layer.prepare_routing(input, weights, projection_rows);
-    auto selected = ops::topk(logits, weights.top_k, weights.routing);
+    auto selected = layer.select_experts(logits, weights);
     tyloi::weights::ExpertBatch batch(weights.gate_up, weights.down, selected.ids,
         prefill_offset, prefill_rows ? prefill_rows : source.size(0), weights.activation, prefill_rows != 0);
     ops::ExpertSpec spec{weights.activation, weights.swiglu_limit, weights.layer};

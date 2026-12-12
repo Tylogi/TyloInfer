@@ -1,6 +1,7 @@
 #include "engine/state/recurrent/state.h"
 
 #include "engine/ops/ops.h"
+#include "engine/ops/state_copy.h"
 
 #include <stdexcept>
 #include <utility>
@@ -54,8 +55,8 @@ void Recurrent::copy(const State& source) {
     // Prepare both allocations before changing either live tensor.
     auto convolution = storage(state_.convolution, source.convolution);
     auto recurrent = storage(state_.recurrent, source.recurrent);
-    ::tyloi::ops::copy_into(convolution, source.convolution);
-    ::tyloi::ops::copy_into(recurrent, source.recurrent);
+    ::tyloi::ops::copy_state_into(convolution, source.convolution);
+    ::tyloi::ops::copy_state_into(recurrent, source.recurrent);
     state_ = {std::move(convolution), std::move(recurrent), source.transposed};
 }
 
@@ -106,7 +107,7 @@ int64_t Recurrent::rewind(int64_t position, bool recurrence_unchanged) {
     if (!(pending() && position >= start_ &&
         position - start_ >= confirmed_ && position - start_ < tokens_))
         throw std::runtime_error("invalid recurrent rollback position");
-    if (recurrence_unchanged) ::tyloi::ops::copy_into(state_.convolution, saved_.convolution);
+    if (recurrence_unchanged) ::tyloi::ops::copy_state_into(state_.convolution, saved_.convolution);
     else copy(saved_);
     return position - start_;
 }

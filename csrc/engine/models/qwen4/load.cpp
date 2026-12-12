@@ -61,9 +61,10 @@ struct LayerLoader : tyloi::weights::Loader {
                 placement.target.is_metal() && source.metadata().contains("gguf_metadata"),
                 c.norm_weight_offset};
         if (layer) layer->configure_residual(config);
+        else if (final && factory) factory()->configure_residual(config);
         return ops::Residual(std::move(values), config);
     }
-    std::unique_ptr<ops::Gdn> gdn(const std::string& p, const Config& c) const {
+    std::unique_ptr<ops::Gdn> gdn(const std::string& p, const Config& c, const Layer& layer) const {
         const bool independent = has(p + ".query.weight") || has(p + ".key.weight") || has(p + ".value.weight");
         if (independent && has(p + ".qkv.weight"))
             throw std::runtime_error("ambiguous Qwen4 GDN input projections");
@@ -83,10 +84,11 @@ struct LayerLoader : tyloi::weights::Loader {
         w.tiled_heads = c.linear_tiled_heads;
         w.input_projection = weights::pack_projections(
             std::move(w.input_projection), options.grouped, placement.target.is_cpu());
+        layer.configure_gdn(w);
         return std::make_unique<ops::Gdn>(std::move(w), c.key_heads, c.value_heads,
             c.linear_width, c.kernel, c.eps, c.silu_gate, placement.target);
     }
-    std::unique_ptr<ops::Qsa> qsa(const std::string& p, const Config& c) const {
+    std::unique_ptr<ops::Qsa> qsa(const std::string& p, const Config& c, const Layer& layer) const {
         tyloi::ops::QsaWeights w;
         for(const auto* name:{"query","key","value"})
             w.input_projection.push_back(weight(p+"."+name+".weight"));
@@ -115,6 +117,7 @@ struct LayerLoader : tyloi::weights::Loader {
         tyloi::ops::QsaConfig geometry{c.heads, c.kv_heads, c.width, c.index_heads, c.index_width,
             c.pool, c.budget, c.maximum, c.eps, c.rotary, c.rope_base, c.sections, c.interleaved,
             yarn, placement.target, kv_quantization};
+        layer.configure_qsa(w);
         return std::make_unique<ops::Qsa>(std::move(w), std::move(geometry));
     }
     Ffn ffn(const std::string& root, const Config& c, int layer, DenseFfnRole role) const {
@@ -199,8 +202,8 @@ std::unique_ptr<Layer> LayerLoader::layer(const Config& c, int layer, bool predi
     result->ffn_gr = residual(root + ".mlp", c, false, result.get());
     result->ffn = ffn(root + ".mlp", c, layer,
         predictor ? DenseFfnRole::predictor : DenseFfnRole::target_layer);
-    if (c.linear_layer(layer, predictor)) result->gdn = gdn(root + ".linear_attention", c);
-    else result->qsa = qsa(root + ".attention", c);
+    if (c.linear_layer(layer, predictor)) result->gdn = gdn(root + ".linear_attention", c, *result);
+    else result->qsa = qsa(root + ".attention", c, *result);
     if (c.position_embedding_layer(layer, predictor)) result->ple = ple(root + ".position_embedding", c);
     if (const auto* routed = std::get_if<Moe>(&result->ffn))
         tyloi::weights::prepare_experts(routed->gate_up, routed->down, routed->top_k, routed->swiglu_limit);
@@ -471,6 +474,7 @@ void load(Model& model, const tyloi::weights::Loader& tensors, LayerPlacementCon
     if (load_layers) {
         model.layers.reserve(static_cast<std::size_t>(model.num_hidden_layers()));
         for (int layer = 0; layer < model.num_hidden_layers(); ++layer) {
+            const auto progress = tensors.track_layer(layer, model.num_hidden_layers());
             const Device device(tensors.placement.target.type, placement.device_for_layer(layer));
             const bool cpu = layer < dense_cpu_layer_count;
             tyloi::ops::DeviceScope layer_guard(cpu ? Device(kCPU) : device);

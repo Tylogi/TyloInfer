@@ -1,6 +1,9 @@
 #include "engine.h"
 #include "layer_weights.h"
 #include "request.h"
+#include "engine/backends/cuda/executor/executor.h"
+#include "engine/backends/cuda/native/tensor/tensor.h"
+#include "engine/weights/layer_stream.h"
 #include <cuda_runtime.h>
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
@@ -22,8 +25,15 @@ using B = __nv_bfloat16;
 using Clock = std::chrono::steady_clock;
 void check(cudaError_t e) { if (e != cudaSuccess) throw std::runtime_error(cudaGetErrorString(e)); }
 void blas(cublasStatus_t e) { if (e != CUBLAS_STATUS_SUCCESS) throw std::runtime_error("d1 cuBLAS failure: " + std::to_string(int(e))); }
+cudaStream_t stream() { int device = 0; check(cudaGetDevice(&device)); return cuda::current_stream(device).stream(); }
+DenseTensor allocate_bytes(std::size_t bytes) {
+    int device = 0; check(cudaGetDevice(&device));
+    return cuda::empty({static_cast<std::int64_t>(bytes)}, TensorOptions{}.device(Device(kCUDA, device)).dtype(kUInt8));
+}
 struct Tensor {
     std::shared_ptr<void> owner;
+    ::tyloi::Tensor backing;
+    std::vector<DenseTensor> fragments;
     B* data = nullptr;
     std::size_t count = 0, storage_bytes = 0;
     bool packed = false, host = false;
@@ -40,32 +50,24 @@ struct Tensor {
     }
     static Tensor packed_weight(std::size_t elements, std::size_t bytes) {
         Tensor result;
-        void* p = nullptr; check(cudaMalloc(&p, bytes));
-        result.owner = std::shared_ptr<void>(p, [](void* x) { cudaFree(x); });
+        auto buffer = allocate_bytes(bytes);
+        void* p = buffer.data_ptr();
+        result.backing = std::move(buffer);
         result.data = static_cast<B*>(p); result.count = elements;
         result.storage_bytes = bytes; result.packed = true;
         return result;
     }
     explicit Tensor(std::size_t n, bool asynchronous = true) : count(n), storage_bytes(n * sizeof(B)) {
         if (!n || n > SIZE_MAX / sizeof(B)) throw std::invalid_argument("invalid d1 allocation size");
-        void* p = nullptr;
-        bool pooled = asynchronous;
-        auto error = asynchronous ? cudaMallocAsync(&p, n * sizeof(B), nullptr) : cudaMalloc(&p, n * sizeof(B));
-        if (error == cudaErrorNotSupported) { cudaGetLastError(); pooled = false; error = cudaMalloc(&p, n * sizeof(B)); }
-        check(error);
-        owner = std::shared_ptr<void>(p, [pooled](void* x) { if (pooled) cudaFreeAsync(x, nullptr); else cudaFree(x); });
-        data = static_cast<B*>(p);
+        auto buffer = allocate_bytes(storage_bytes);
+        data = static_cast<B*>(buffer.data_ptr());
+        backing = std::move(buffer);
     }
 };
 struct Raw {
+    DenseTensor backing;
     void* p = nullptr;
-    bool pooled = true;
-    explicit Raw(std::size_t bytes) {
-        auto error = cudaMallocAsync(&p, bytes, nullptr);
-        if (error == cudaErrorNotSupported) { cudaGetLastError(); pooled = false; error = cudaMalloc(&p, bytes); }
-        check(error);
-    }
-    ~Raw() { if (p) { if (pooled) cudaFreeAsync(p, nullptr); else cudaFree(p); } }
+    explicit Raw(std::size_t bytes) : backing(allocate_bytes(bytes)), p(backing.data_ptr()) {}
     Raw(const Raw&) = delete;
     Raw& operator=(const Raw&) = delete;
 };
@@ -85,11 +87,6 @@ struct Event {
     ~Event() { cudaEventDestroy(value); }
     Event(const Event&) = delete;
     Event& operator=(const Event&) = delete;
-};
-struct CopyStream {
-    cudaStream_t value{};
-    CopyStream() { check(cudaStreamCreateWithFlags(&value, cudaStreamNonBlocking)); }
-    ~CopyStream() { cudaStreamDestroy(value); }
 };
 __device__ float value(B x) { return __bfloat162float(x); }
 __device__ B rounded(float x) { return __float2bfloat16_rn(x); }
@@ -242,43 +239,49 @@ struct Engine::Impl {
     std::map<std::string, std::uint64_t> packed_dispatch, packed_kernel_dispatch;
     std::uint64_t bf16_gemm_calls = 0, packed_embedding_rows = 0;
     std::size_t resident_packed_bytes = 0, resident_bf16_bytes = 0;
-    struct Layer {
-        Pinned image;
-        std::vector<std::pair<Tensor*, std::size_t>> fields;
-    };
-    struct Slot {
-        Tensor image;
-        Event ready, done;
-        std::size_t layer = SIZE_MAX;
-        bool used = false;
-    };
-    std::vector<Layer> layers;
-    std::array<Slot, 2> slots;
-    CopyStream copy;
+    weights::LayerStream::PackedLayers layers;
+    std::shared_ptr<weights::LayerStream> layer_stream;
+    weights::LayerFileRanges files;
     Pinned embedding_stage;
     Event embedding_copied;
     bool embedding_copy_pending = false;
-    std::size_t active_layer = SIZE_MAX, host_bytes = 0, buffer_bytes = 0;
+    std::size_t host_bytes = 0, buffer_bytes = 0;
     std::size_t layer_h2d_bytes = 0, embedding_h2d_bytes = 0;
     nlohmann::json tensor_manifest;
     std::size_t ready_device_used = 0;
-    Impl(Input& input, bool fuse, bool stream) : c(input.config), fused(fuse), streaming(stream), format(input.format) {
+    Impl(Input& input, bool fuse, bool streamed) : c(input.config), fused(fuse), streaming(streamed), format(input.format) {
         int device_id = 0; check(cudaGetDevice(&device_id));
         cudaDeviceProp device{}; check(cudaGetDeviceProperties(&device, device_id));
         if (device.major < 8) throw std::invalid_argument("native BF16 cuBLAS execution requires BF16-capable CUDA hardware");
         blas(cublasCreate(&handle));
         blas(cublasSetMathMode(handle, CUBLAS_DEFAULT_MATH));
+        blas(cublasSetStream(handle, stream()));
         const auto start = Clock::now();
         const auto load = [&](const std::string& key, const std::vector<std::int64_t>& shape) {
-            auto host = input.load("model.language_model." + key, shape);
+            auto host = input.load("model.language_model." + key, shape, streaming && key != "embedding_norm.weight");
             std::size_t n = 1; for (auto d : shape) n *= std::size_t(d);
-            const bool quantized = !host.packed.empty();
-            const auto bytes = quantized ? host.packed.size() : n * sizeof(B);
-            Tensor tensor = streaming && key != "embedding_norm.weight" ? Tensor::host_weight(n, bytes, quantized)
-                : quantized ? Tensor::packed_weight(n, bytes) : Tensor(n, false);
-            const void* data = tensor.packed ? static_cast<const void*>(host.packed.data()) : static_cast<const void*>(host.values.data());
-            if (tensor.host) std::memcpy(tensor.data, data, tensor.storage_bytes);
-            else check(cudaMemcpy(tensor.data, data, tensor.storage_bytes, cudaMemcpyHostToDevice));
+            const bool quantized = host.quantized || !host.packed.empty();
+            const auto bytes = host.mapping ? std::size_t(host.range.nbytes) : quantized ? host.packed.size() : n * sizeof(B);
+            Tensor tensor;
+            if (host.mapping) {
+                tensor.owner = std::shared_ptr<void>(host.mapping, const_cast<std::byte*>(host.mapping.get()));
+                tensor.data = reinterpret_cast<B*>(const_cast<std::byte*>(host.mapping.get()));
+                tensor.count = n; tensor.storage_bytes = bytes;
+                tensor.packed = quantized; tensor.host = true;
+                files.emplace(tensor.data, host.range);
+            } else {
+                tensor = streaming && key != "embedding_norm.weight" ? Tensor::host_weight(n, bytes, quantized)
+                    : quantized ? Tensor::packed_weight(n, bytes) : Tensor(n, false);
+                const void* data = quantized ? static_cast<const void*>(host.packed.data()) : static_cast<const void*>(host.values.data());
+                if (tensor.host) std::memcpy(tensor.data, data, tensor.storage_bytes);
+                else { check(cudaMemcpyAsync(tensor.data, data, bytes, cudaMemcpyHostToDevice, stream())); check(cudaStreamSynchronize(stream())); }
+            }
+            if (tensor.host) {
+                auto storage = std::make_shared<TensorStorage>();
+                storage->owner = tensor.owner; storage->base = tensor.data; storage->bytes = bytes; storage->device = Device(kCPU);
+                const std::array dims{static_cast<std::int64_t>(bytes)};
+                tensor.fragments.emplace_back(storage, make_contiguous_view(tensor.data, dims, kUInt8, Device(kCPU)));
+            }
             tensor.label = key;
             if (shape.size() == 2) { tensor.weight_rows = int(shape[0]); tensor.weight_columns = int(shape[1]); }
             weights.emplace(key, std::move(tensor));
@@ -298,7 +301,7 @@ struct Engine::Impl {
                 }
             }
         }
-        check(cudaDeviceSynchronize());
+        check(cudaStreamSynchronize(stream()));
         if (streaming) prepare_stream();
         tensor_manifest = nlohmann::json::array();
         for (const auto& item : weights) {
@@ -314,69 +317,34 @@ struct Engine::Impl {
         load_ms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
     }
     ~Impl() {
-        cudaStreamSynchronize(copy.value); cudaStreamSynchronize(nullptr);
+        cudaStreamSynchronize(stream());
         if (handle) cublasDestroy(handle);
     }
     void prepare_stream() {
         layers.resize(c.layers.size());
-        std::size_t maximum = 0;
         for (std::size_t index = 0; index < layers.size(); ++index) {
-            auto& layer = layers[index];
-            const auto name = prefix(index); std::size_t bytes = 0;
-            for (auto& item : weights) if (item.first.rfind(name, 0) == 0) {
-                if (bytes > SIZE_MAX - 255 || item.second.storage_bytes > SIZE_MAX - ((bytes + 255) & ~std::size_t(255)))
-                    throw std::overflow_error("d1 streamed layer size overflow");
-                bytes = (bytes + 255) & ~std::size_t(255);
-                layer.fields.emplace_back(&item.second, bytes); bytes += item.second.storage_bytes;
-            }
-            if (!bytes) throw std::invalid_argument("d1 streamed layer is empty");
-            layer.image.allocate(bytes);
-            for (auto [weight, offset] : layer.fields) {
-                std::memcpy(layer.image.data() + offset, weight->data, weight->storage_bytes);
-                weight->owner = layer.image.owner;
-                weight->data = reinterpret_cast<B*>(layer.image.data() + offset);
-            }
-            host_bytes += bytes; maximum = std::max(maximum, bytes);
+            const auto name = prefix(index);
+            for (auto& [key, weight] : weights) if (key.rfind(name, 0) == 0)
+                layers[index].push_back({&weight.backing, std::move(weight.fragments)});
         }
-        host_bytes += weights.at("embed_tokens.weight").storage_bytes;
-        for (auto& slot : slots) slot.image = Tensor((maximum + 1) / 2, false);
-        buffer_bytes = slots.size() * ((maximum + 1) / 2) * 2;
+        int device = 0; check(cudaGetDevice(&device));
+        layer_stream = weights::LayerStream::prepare_payloads(Device(kCUDA, device), true, layers, files, true);
+        buffer_bytes = layer_stream->required_device_bytes();
+        for (auto& [key, weight] : weights) if (key.rfind("layers.", 0) == 0) { weight.owner.reset(); weight.data = nullptr; }
+        layers.clear(); files.clear();
+        host_bytes = weights.at("embed_tokens.weight").storage_bytes;
     }
-    void queue_layer(std::size_t index) {
-        if (!streaming || index >= layers.size()) return;
-        auto& slot = slots[index % slots.size()];
-        if (slot.layer == index) return;
-        if (slot.used) check(cudaStreamWaitEvent(copy.value, slot.done.value, 0));
-        const auto& source = layers[index].image;
-        constexpr std::size_t quantum = 4u << 20;
-        for (std::size_t offset = 0; offset < source.bytes; offset += quantum)
-            check(cudaMemcpyAsync(reinterpret_cast<std::uint8_t*>(slot.image.data) + offset, source.data() + offset,
-                std::min(quantum, source.bytes - offset), cudaMemcpyHostToDevice, copy.value));
-        check(cudaEventRecord(slot.ready.value, copy.value));
-        slot.layer = index; layer_h2d_bytes += source.bytes;
-    }
-    struct LayerLease {
-        Impl* owner;
-        ~LayerLease() { if (owner) owner->leave_layer(); }
-        LayerLease(const LayerLease&) = delete;
-        explicit LayerLease(Impl* value) : owner(value) {}
-    };
+    struct LayerLease { explicit LayerLease(Impl*) {} };
     LayerLease enter_layer(std::size_t index) {
-        if (!streaming) return LayerLease(nullptr);
-        queue_layer(index);
-        auto& slot = slots[index % slots.size()];
-        check(cudaStreamWaitEvent(nullptr, slot.ready.value, 0));
-        for (auto [weight, offset] : layers[index].fields)
-            weight->data = reinterpret_cast<B*>(reinterpret_cast<std::uint8_t*>(slot.image.data) + offset);
-        active_layer = index;
+        if (streaming) {
+            cuda::Executor::current().stage_layer(index);
+            const auto name = prefix(index);
+            for (auto& [key, weight] : weights) if (key.rfind(name, 0) == 0) {
+                weight.data = static_cast<B*>(weight.backing.dense().data_ptr());
+                layer_h2d_bytes += weight.storage_bytes;
+            }
+        }
         return LayerLease(this);
-    }
-    void leave_layer() noexcept {
-        if (active_layer == SIZE_MAX) return;
-        auto& slot = slots[active_layer % slots.size()];
-        const auto result = cudaEventRecord(slot.done.value, nullptr);
-        if (result != cudaSuccess) std::fprintf(stderr, "d1 layer fence failed: %s\n", cudaGetErrorString(result));
-        slot.used = true; active_layer = SIZE_MAX;
     }
     void pack(const std::string& key, const std::vector<std::string>& names) {
         std::size_t count = 0, bytes = 0;
@@ -387,16 +355,25 @@ struct Engine::Impl {
             if (source.packed != packed || source.weight_columns != columns) throw std::invalid_argument("incompatible d1 fused weight storage");
             count += source.count; bytes += source.storage_bytes;
         }
-        Tensor merged = streaming ? Tensor::host_weight(count, bytes, packed)
-            : packed ? Tensor::packed_weight(count, bytes) : Tensor(count, false);
-        merged.label = key; merged.weight_columns = columns; merged.weight_rows = int(count / columns);
-        std::size_t offset = 0;
-        for (const auto& name : names) {
-            const auto& source = weights.at(name);
-            if (streaming) std::memcpy(reinterpret_cast<std::uint8_t*>(merged.data) + offset, source.data, source.storage_bytes);
-            else check(cudaMemcpy(reinterpret_cast<std::uint8_t*>(merged.data) + offset, source.data, source.storage_bytes, cudaMemcpyDeviceToDevice));
-            offset += source.storage_bytes;
+        Tensor merged;
+        if (streaming) {
+            merged.host = true; merged.count = count; merged.storage_bytes = bytes; merged.packed = packed;
+            for (const auto& name : names) {
+                const auto& source = weights.at(name);
+                merged.fragments.insert(merged.fragments.end(), source.fragments.begin(), source.fragments.end());
+            }
+        } else {
+            merged = packed ? Tensor::packed_weight(count, bytes) : Tensor(count, false);
+            std::size_t offset = 0;
+            for (const auto& name : names) {
+                const auto& source = weights.at(name);
+                check(cudaMemcpyAsync(reinterpret_cast<std::uint8_t*>(merged.data) + offset, source.data,
+                    source.storage_bytes, cudaMemcpyDeviceToDevice, stream()));
+                offset += source.storage_bytes;
+            }
+            check(cudaStreamSynchronize(stream()));
         }
+        merged.label = key; merged.weight_columns = columns; merged.weight_rows = int(count / columns);
         for (const auto& name : names) weights.erase(name);
         weights.emplace(key, std::move(merged));
     }
@@ -409,7 +386,7 @@ struct Engine::Impl {
             if (in % 32 || w.weight_columns != in || w.weight_rows != out)
                 throw std::invalid_argument("unsupported packed d1 projection geometry");
             if (projection_workspace.count < w.count) projection_workspace = Tensor(w.count);
-            unpack_q8_weights<<<blocks(w.count), 256>>>(reinterpret_cast<const std::uint8_t*>(w.data),
+            unpack_q8_weights<<<blocks(w.count), 256, 0, stream()>>>(reinterpret_cast<const std::uint8_t*>(w.data),
                 projection_workspace.data, w.count);
             check(cudaGetLastError());
             weight = projection_workspace.data;
@@ -419,26 +396,25 @@ struct Engine::Impl {
         const float one = 1, zero = 0;
         blas(cublasGemmEx(handle, CUBLAS_OP_T, CUBLAS_OP_N, out, rows, in, &one, weight, CUDA_R_16BF, in,
             x.data, CUDA_R_16BF, in, &zero, y.data, CUDA_R_16BF, out, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT));
-        if (active_layer != SIZE_MAX) queue_layer(active_layer + 1);
         return y;
     }
     Tensor norm(const Tensor& x, const Tensor& weight) {
         Tensor y(x.count);
-        norm_kernel<<<tokens, 256>>>(x.data, weight.data, y.data, c.hidden, c.epsilon);
+        norm_kernel<<<tokens, 256, 0, stream()>>>(x.data, weight.data, y.data, c.hidden, c.epsilon);
         check(cudaGetLastError()); return y;
     }
     Tensor normalize(const Tensor& x, std::size_t layer, const char* name) { return norm(x, weights.at(prefix(layer) + name + ".weight")); }
     Tensor finalize(const Tensor& x) { return norm(x, weights.at("embedding_norm.weight")); }
     void finish_layer(const Tensor&) {}
     Tensor add(const Tensor& x, const Tensor& y) {
-        Tensor out(x.count); add_kernel<<<blocks(x.count), 256>>>(x.data, y.data, out.data, x.count); check(cudaGetLastError()); return out;
+        Tensor out(x.count); add_kernel<<<blocks(x.count), 256, 0, stream()>>>(x.data, y.data, out.data, x.count); check(cudaGetLastError()); return out;
     }
     Tensor convolve(const Tensor& x, std::size_t layer) {
         const auto p = prefix(layer) + "conv.";
         auto projected = linear(x, weights.at(p + "in_proj.weight"), 3 * c.hidden, c.hidden);
         Tensor signal(std::size_t(tokens) * c.hidden), mixed(signal.count);
-        signal_kernel<<<blocks(signal.count), 256>>>(projected.data, signal.data, c.hidden, tokens);
-        convolution_kernel<<<blocks(mixed.count), 256>>>(signal.data, projected.data, weights.at(p + "conv.weight").data, mixed.data, c.hidden, tokens, c.convolution);
+        signal_kernel<<<blocks(signal.count), 256, 0, stream()>>>(projected.data, signal.data, c.hidden, tokens);
+        convolution_kernel<<<blocks(mixed.count), 256, 0, stream()>>>(signal.data, projected.data, weights.at(p + "conv.weight").data, mixed.data, c.hidden, tokens, c.convolution);
         check(cudaGetLastError());
         return linear(mixed, weights.at(p + "out_proj.weight"), c.hidden, c.hidden);
     }
@@ -449,7 +425,7 @@ struct Engine::Impl {
         if (fused) { projected = linear(x, weights.at(p + "fused"), 2 * c.intermediate, c.hidden); g = projected.data; u = g + c.intermediate; stride = 2 * c.intermediate; }
         else { gate = linear(x, weights.at(p + "w1.weight"), c.intermediate, c.hidden); up = linear(x, weights.at(p + "w3.weight"), c.intermediate, c.hidden); g = gate.data; u = up.data; stride = c.intermediate; }
         Tensor activated(std::size_t(tokens) * c.intermediate);
-        swiglu_kernel<<<blocks(activated.count), 256>>>(g, u, activated.data, c.intermediate, stride, tokens);
+        swiglu_kernel<<<blocks(activated.count), 256, 0, stream()>>>(g, u, activated.data, c.intermediate, stride, tokens);
         check(cudaGetLastError());
         return linear(activated, weights.at(p + "w2.weight"), c.hidden, c.intermediate);
     }
@@ -474,9 +450,9 @@ struct Engine::Impl {
         Raw v(count * sizeof(float)), attended(count * sizeof(float));
         const bool sliding = c.layers[layer] == "sliding_attention";
         const double theta = sliding ? c.sliding_theta : c.full_theta, factor = sliding ? c.sliding_factor : c.full_factor;
-        prepare_qk_kernel<<<c.heads * tokens, 256>>>(qp, weights.at(p + "q_norm.weight").data, q.data, tokens, fused ? stride : qn, c.heads, c.heads, c.head_dim, c.epsilon, theta, factor);
-        prepare_qk_kernel<<<c.heads * tokens, 256>>>(kp, weights.at(p + "k_norm.weight").data, k.data, tokens, fused ? stride : kn, c.heads, c.kv_heads, c.head_dim, c.epsilon, theta, factor);
-        prepare_v_kernel<<<blocks(count), 256>>>(vp, static_cast<float*>(v.p), tokens, fused ? stride : kn, c.heads, c.kv_heads, c.head_dim);
+        prepare_qk_kernel<<<c.heads * tokens, 256, 0, stream()>>>(qp, weights.at(p + "q_norm.weight").data, q.data, tokens, fused ? stride : qn, c.heads, c.heads, c.head_dim, c.epsilon, theta, factor);
+        prepare_qk_kernel<<<c.heads * tokens, 256, 0, stream()>>>(kp, weights.at(p + "k_norm.weight").data, k.data, tokens, fused ? stride : kn, c.heads, c.kv_heads, c.head_dim, c.epsilon, theta, factor);
+        prepare_v_kernel<<<blocks(count), 256, 0, stream()>>>(vp, static_cast<float*>(v.p), tokens, fused ? stride : kn, c.heads, c.kv_heads, c.head_dim);
         const int tile = std::min(256, tokens);
         Raw scores(std::size_t(c.heads) * tile * tokens * sizeof(float));
         // Do not round probabilities to BF16: SDPA accumulates PV before its
@@ -490,12 +466,12 @@ struct Engine::Impl {
             blas(cublasGemmStridedBatchedEx(handle, CUBLAS_OP_T, CUBLAS_OP_N, tokens, chunk, c.head_dim, &one,
                 k.data, CUDA_R_16BF, c.head_dim, head_stride, q.data + std::size_t(start) * c.head_dim, CUDA_R_16BF, c.head_dim, head_stride,
                 &zero, scores.p, CUDA_R_32F, tokens, score_stride, c.heads, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT));
-            softmax_kernel<<<c.heads * chunk, 256>>>(static_cast<float*>(scores.p), static_cast<float*>(probability.p), groups, tokens, chunk, start, state, sliding ? c.window : 0, 1.0f / std::sqrt(float(c.head_dim)));
+            softmax_kernel<<<c.heads * chunk, 256, 0, stream()>>>(static_cast<float*>(scores.p), static_cast<float*>(probability.p), groups, tokens, chunk, start, state, sliding ? c.window : 0, 1.0f / std::sqrt(float(c.head_dim)));
             blas(cublasGemmStridedBatchedEx(handle, CUBLAS_OP_N, CUBLAS_OP_N, c.head_dim, chunk, tokens, &one,
                 v.p, CUDA_R_32F, c.head_dim, head_stride, probability.p, CUDA_R_32F, tokens, score_stride,
                 &zero, static_cast<float*>(attended.p) + std::size_t(start) * c.head_dim, CUDA_R_32F, c.head_dim, head_stride, c.heads, CUBLAS_COMPUTE_32F_PEDANTIC, CUBLAS_GEMM_DEFAULT));
         }
-        gate_output_kernel<<<blocks(count), 256>>>(static_cast<float*>(attended.p), gp, flattened.data, tokens, c.heads, c.head_dim, gate_stride);
+        gate_output_kernel<<<blocks(count), 256, 0, stream()>>>(static_cast<float*>(attended.p), gp, flattened.data, tokens, c.heads, c.head_dim, gate_stride);
         check(cudaGetLastError());
         return linear(flattened, weights.at(p + "o_proj.weight"), c.hidden, qn);
     }
@@ -512,23 +488,23 @@ struct Engine::Impl {
                     reinterpret_cast<const std::uint8_t*>(table.data) + std::size_t(host_ids[row]) * stride, stride);
             if (table.packed) {
                 Raw gathered(bytes);
-                check(cudaMemcpyAsync(gathered.p, embedding_stage.data(), bytes, cudaMemcpyHostToDevice, nullptr));
-                check(cudaEventRecord(embedding_copied.value, nullptr));
-                packed_embedding_kernel<<<blocks((output.count + 7) / 8), 256>>>(static_cast<const std::uint8_t*>(gathered.p), nullptr,
+                check(cudaMemcpyAsync(gathered.p, embedding_stage.data(), bytes, cudaMemcpyHostToDevice, stream()));
+                check(cudaEventRecord(embedding_copied.value, stream()));
+                packed_embedding_kernel<<<blocks((output.count + 7) / 8), 256, 0, stream()>>>(static_cast<const std::uint8_t*>(gathered.p), nullptr,
                     output.data, c.hidden, rows);
                 packed_embedding_rows += rows;
             } else {
-                check(cudaMemcpyAsync(output.data, embedding_stage.data(), bytes, cudaMemcpyHostToDevice, nullptr));
-                check(cudaEventRecord(embedding_copied.value, nullptr));
+                check(cudaMemcpyAsync(output.data, embedding_stage.data(), bytes, cudaMemcpyHostToDevice, stream()));
+                check(cudaEventRecord(embedding_copied.value, stream()));
             }
             embedding_copy_pending = true; embedding_h2d_bytes += bytes;
             check(cudaGetLastError()); return output;
         }
         if (table.packed) {
-            packed_embedding_kernel<<<blocks((output.count + 7) / 8), 256>>>(reinterpret_cast<const std::uint8_t*>(table.data), ids,
+            packed_embedding_kernel<<<blocks((output.count + 7) / 8), 256, 0, stream()>>>(reinterpret_cast<const std::uint8_t*>(table.data), ids,
                 output.data, c.hidden, rows);
             packed_embedding_rows += rows;
-        } else embedding_kernel<<<blocks(output.count), 256>>>(table.data, ids, output.data, c.hidden, rows);
+        } else embedding_kernel<<<blocks(output.count), 256, 0, stream()>>>(table.data, ids, output.data, c.hidden, rows);
         check(cudaGetLastError()); return output;
     }
     Tensor run(const int* ids, const std::vector<int>& host_ids, const std::vector<int>& slots, const std::vector<int>& candidates, const int* dslots, const int* dcandidates) {
@@ -538,25 +514,45 @@ struct Engine::Impl {
         auto hidden = models::lfm3::forward(c, *this, std::move(x));
         Tensor chosen(std::size_t(slots.size()) * c.hidden);
         auto output_weights = embedding(dcandidates, int(candidates.size()), candidates);
-        gather_slots_kernel<<<blocks(chosen.count), 256>>>(hidden.data, dslots, chosen.data, int(slots.size()), c.hidden);
+        gather_slots_kernel<<<blocks(chosen.count), 256, 0, stream()>>>(hidden.data, dslots, chosen.data, int(slots.size()), c.hidden);
         check(cudaGetLastError());
         return linear(chosen, output_weights, int(candidates.size()), c.hidden, int(slots.size()));
     }
 };
 Engine::Engine(Input& input, bool fused, bool streaming) : impl_(std::make_unique<Impl>(input, fused, streaming)) {}
 Engine::~Engine() = default;
+void Engine::release() {
+    check(cudaStreamSynchronize(stream()));
+    impl_->projection_workspace = {};
+    impl_->embedding_stage = {};
+    impl_->embedding_copy_pending = false;
+    cuda::Executor::current().release_transient_storage();
+}
+std::size_t Engine::workspace_bytes(std::size_t tokens) const {
+    const auto& c = impl_->c;
+    const auto h = std::size_t(c.hidden), q = std::size_t(c.heads) * c.head_dim;
+    const auto attention = tokens * (16 * q + 2 * (q + 2 * c.kv_heads * c.head_dim + c.heads))
+        + std::size_t(c.heads) * std::min<std::size_t>(256, tokens) * tokens * 8;
+    const auto ffn = tokens * (8 * h + 6 * std::size_t(c.intermediate));
+    std::size_t decoded = 0;
+    for (const auto& [key, weight] : impl_->weights)
+        if (weight.packed && key.rfind("layers.", 0) == 0) decoded = std::max(decoded, weight.count * 2);
+    return impl_->buffer_bytes + std::max(attention, ffn) + decoded + tokens * h * 4;
+}
 nlohmann::json Engine::ready() const {
     return {{"ready", true}, {"backend", "native-cuda-cublas-lfm3"}, {"native_runtime", true},
         {"weight_format", impl_->format}, {"fused_projections", impl_->fused}, {"load_ms", impl_->load_ms},
         {"weight_conversion_ms", impl_->conversion_ms},
         {"resident_packed_weight_bytes", impl_->resident_packed_bytes},
         {"resident_bf16_weight_bytes", impl_->resident_bf16_bytes}, {"full_matrix_dequant_cache_bytes", 0},
-        {"weight_placement", impl_->streaming ? "stream" : "vram"}, {"streamed_weight_bytes", impl_->host_bytes},
-        {"layer_buffer_bytes", impl_->buffer_bytes}, {"layer_buffer_count", impl_->streaming ? 2 : 0},
+        {"weight_placement", impl_->streaming ? "stream" : "vram"}, {"streamed_weight_bytes", impl_->host_bytes + (impl_->layer_stream ? impl_->layer_stream->host_bytes() : 0)},
+        {"file_layer_weight_bytes", impl_->layer_stream ? impl_->layer_stream->file_bytes() : 0},
+        {"layer_buffer_bytes", impl_->layer_stream ? impl_->layer_stream->device_bytes() : 0}, {"layer_buffer_count", impl_->streaming ? 2 : 0},
         {"device_used_after_load_bytes", impl_->ready_device_used}, {"tensors", impl_->tensor_manifest}};
 }
 nlohmann::json Engine::evaluate(const nlohmann::json& request) {
     auto& m = *impl_;
+    blas(cublasSetStream(m.handle, stream()));
     const auto input = Request::parse(request, m.c);
     const auto& ids = input.tokens;
     const auto& groups = input.groups;
@@ -565,24 +561,24 @@ nlohmann::json Engine::evaluate(const nlohmann::json& request) {
     const int state = input.state_tokens;
     const int iterations = input.iterations, warmup = input.warmup;
     Raw dids(ids.size() * 4), dgroups(groups.size() * 4), dslots(slots.size() * 4), dcandidates(candidates.size() * 4);
-    check(cudaMemcpy(dids.p, ids.data(), ids.size() * 4, cudaMemcpyHostToDevice));
-    check(cudaMemcpy(dgroups.p, groups.data(), groups.size() * 4, cudaMemcpyHostToDevice));
-    check(cudaMemcpy(dslots.p, slots.data(), slots.size() * 4, cudaMemcpyHostToDevice));
-    check(cudaMemcpy(dcandidates.p, candidates.data(), candidates.size() * 4, cudaMemcpyHostToDevice));
+    check(cudaMemcpyAsync(dids.p, ids.data(), ids.size() * 4, cudaMemcpyHostToDevice, stream())); check(cudaStreamSynchronize(stream()));
+    check(cudaMemcpyAsync(dgroups.p, groups.data(), groups.size() * 4, cudaMemcpyHostToDevice, stream())); check(cudaStreamSynchronize(stream()));
+    check(cudaMemcpyAsync(dslots.p, slots.data(), slots.size() * 4, cudaMemcpyHostToDevice, stream())); check(cudaStreamSynchronize(stream()));
+    check(cudaMemcpyAsync(dcandidates.p, candidates.data(), candidates.size() * 4, cudaMemcpyHostToDevice, stream())); check(cudaStreamSynchronize(stream()));
     m.tokens = int(ids.size()); m.state = state; m.groups = static_cast<const int*>(dgroups.p);
     cudaEvent_t begin{}, end{}; check(cudaEventCreate(&begin)); check(cudaEventCreate(&end));
     struct Events { cudaEvent_t a, b; ~Events() { cudaEventDestroy(a); cudaEventDestroy(b); } } events{begin, end};
     Tensor result; std::vector<float> milliseconds;
     const auto wall = Clock::now();
     for (int i = -warmup; i < iterations; ++i) {
-        check(cudaEventRecord(begin));
+        check(cudaEventRecord(begin, stream()));
         result = m.run(static_cast<const int*>(dids.p), ids, slots, candidates, static_cast<const int*>(dslots.p), static_cast<const int*>(dcandidates.p));
-        check(cudaEventRecord(end)); check(cudaEventSynchronize(end));
+        check(cudaEventRecord(end, stream())); check(cudaEventSynchronize(end));
         float elapsed = 0; check(cudaEventElapsedTime(&elapsed, begin, end));
         if (i >= 0) milliseconds.push_back(elapsed);
     }
     std::vector<std::uint16_t> output(result.count);
-    check(cudaMemcpy(output.data(), result.data, result.count * 2, cudaMemcpyDeviceToHost));
+    check(cudaMemcpyAsync(output.data(), result.data, result.count * 2, cudaMemcpyDeviceToHost, stream())); check(cudaStreamSynchronize(stream()));
     std::size_t free = 0, total = 0; check(cudaMemGetInfo(&free, &total));
     std::uint64_t pool_reserved_high = 0, pool_used_high = 0;
     cudaMemPool_t pool{};

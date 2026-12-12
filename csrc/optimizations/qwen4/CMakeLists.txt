@@ -1,4 +1,4 @@
-add_library(tyloinfer-opt-qwen4 MODULE plugin.cpp repeat.cu router.cu residual.cu gate_up.cu down.cu)
+add_library(tyloinfer-opt-qwen4 MODULE plugin.cpp mmq_prepare.cu repeat.cu router.cu residual.cu native_residual.cu prefill.cu indexed.cu indexed_short.cu decode.cu fixed.cu topk.cu tail.cu gdn.cu gate_up.cu down.cu)
 set(TYLOINFER_PLUGIN_CUDA_ARCHITECTURES "" CACHE STRING
     "CUDA architectures for standalone plugins; empty inherits the Core build")
 set(plugin_architectures "${TYLOINFER_PLUGIN_CUDA_ARCHITECTURES}")
@@ -46,7 +46,7 @@ file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/plugin.json" CONTENT
 "{
   \"schema\": 1,
   \"id\": \"qwen4\",
-  \"version\": \"1.0.0\",
+  \"version\": \"1.17.0\",
   \"abi\": 1,
   \"interface\": \"qwen4.cuda/1\",
   \"backend\": \"cuda\",

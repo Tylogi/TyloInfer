@@ -5,6 +5,7 @@
 #include "../../kernel_dispatch_trace.h"
 #include "../../parameter.h"
 #include <climits>
+#include "env.h"
 
 // The fixed book before its final FP16 rounding is affine in the byte sum
 // of state*0x83dcd12d. Center at 510: integers fit signed 10 bits. This avoids
@@ -54,7 +55,7 @@ template<int T>struct Q8DotConsumer {
         }
     }
 };
-template<int T,int Bits>
+template<int T,int Bits,bool ColumnScaled=false>
 __device__ __forceinline__ void q8_tile_terms(TrellisProjectionView m,uint64_t d,int row,const uint32_t* input,
         int col,float (&terms)[T],float& scale) {
     const int tile=col/512,group=(col%512)/16;
@@ -68,7 +69,7 @@ __device__ __forceinline__ void q8_tile_terms(TrellisProjectionView m,uint64_t d
     }
     q8_integer_book<Bits>(m,d,col,consumer);
     scale=__half2float(__ushort_as_half(uint16_t(d>>40)));
-    if(!m.columns) {
+    if constexpr(!ColumnScaled) if(!m.columns) {
         const size_t ng=(size_t(m.stored_columns)+(1<<m.gslog)-1)>>m.gslog;
         const size_t index=size_t(row)*ng+(col>>m.gslog);
         const uint8_t code=__ldg(static_cast<const uint8_t*>(m.scales)+(index>>1));
@@ -81,7 +82,7 @@ __device__ __forceinline__ void q8_tile_terms(TrellisProjectionView m,uint64_t d
     }
 }
 
-template<int T,int Bits>
+template<int T,int Bits,bool ColumnScaled=false>
 __device__ __forceinline__ void q8_row(TrellisProjectionView m,int row,const uint32_t* input,
         int qcolumns,float (&result)[T]) {
     const auto d=__ldg(m.descriptors+row);const int lane=threadIdx.x&31;
@@ -89,16 +90,16 @@ __device__ __forceinline__ void q8_row(TrellisProjectionView m,int row,const uin
     // gain/offset planes. Constant tile strides avoid retaining three
     // independent input pointers and their token strides in registers.
     for(int col=lane*16;col<m.input_columns;col+=512) {
-        float terms[T],scale;q8_tile_terms<T,Bits>(m,d,row,input,col,terms,scale);
+        float terms[T],scale;q8_tile_terms<T,Bits,ColumnScaled>(m,d,row,input,col,terms,scale);
         #pragma unroll
         for(int t=0;t<T;++t)result[t]=__fmaf_rn(scale,terms[t],result[t]);
     }
 }
-template<int T>
+template<int T,bool ColumnScaled=false>
 __device__ __forceinline__ void q8_dispatch(TrellisProjectionView m,int row,const uint32_t* input,
         int qcolumns,float (&result)[T]) {
     const auto d=__ldg(m.descriptors+row);
-    #define CASE(B) case B-1:q8_row<T,B>(m,row,input,qcolumns,result);return
+    #define CASE(B) case B-1:q8_row<T,B,ColumnScaled>(m,row,input,qcolumns,result);return
     switch((d>>32)&7){CASE(1);CASE(2);CASE(3);CASE(4);CASE(5);CASE(6);CASE(7);CASE(8);}
     #undef CASE
 }
@@ -153,6 +154,62 @@ __global__ __launch_bounds__(256)
 void q8_contraction_projection(TrellisProjectionView m,const uint32_t* input,Scalar<DT>* output,
         int qcolumns,int groups) {
     q8_contraction_row<DT,T>(m,input,output,qcolumns,groups,1,int(blockIdx.x),0);
+}
+
+// Column scales are folded into the Q8 input. The remaining per-row
+// anchor is constant across tiles: avoid its shared-memory round trip while
+// retaining the ordered contraction's exact FMA and warp reduction sequence.
+template<int DT,int T>
+__device__ __forceinline__ void q8_column_ordered_row(TrellisProjectionView m,const uint32_t* input,Scalar<DT>* output,
+        int qcolumns,int groups,int streams,int row,int activation) {
+    constexpr int warps=8,batch=32;
+    const int warp=threadIdx.x/32,lane=threadIdx.x&31;
+    const int tiles=(m.input_columns+511)/512;
+    const auto d=__ldg(m.descriptors+row);
+    input+=size_t(row/(m.rows/groups))*T*(qcolumns/16)*6;
+    const float anchor=__half2float(__ushort_as_half(uint16_t(d>>40)));
+    __shared__ float partial[T][batch][32];
+    float result[T]{};
+    for(int base=0;base<tiles;base+=batch) {
+        const int count=min(batch,tiles-base);
+        for(int tile=warp;tile<count;tile+=warps) {
+            const int col=(base+tile)*512+lane*16;
+            if(col<m.input_columns) {
+                float values[T],scale;
+                #define CASE(B) case B-1:q8_tile_terms<T,B,true>(m,d,row,input,col,values,scale);break
+                switch((d>>32)&7){CASE(1);CASE(2);CASE(3);CASE(4);CASE(5);CASE(6);CASE(7);CASE(8);}
+                #undef CASE
+                #pragma unroll
+                for(int t=0;t<T;++t)partial[t][tile][lane]=values[t];
+            }
+        }
+        __syncthreads();
+        if(warp==0)for(int tile=0;tile<count;++tile)if((base+tile)*512+lane*16<m.input_columns) {
+            const float scale=anchor;
+            #pragma unroll
+            for(int t=0;t<T;++t)result[t]=__fmaf_rn(scale,partial[t][tile][lane],result[t]);
+        }
+        __syncthreads();
+    }
+    if(warp==0) {
+        #pragma unroll
+        for(int t=0;t<T;++t) {
+            #pragma unroll
+            for(int step=16;step;step/=2)result[t]+=__shfl_down_sync(0xffffffff,result[t],step);
+            if(lane==0) {
+                if(m.bias)result[t]+=__ldg(m.bias+row);
+                if(activation)result[t]=tyloi::cuda::detail::gr_activate(result[t],streams,activation==2);
+                output[size_t(t)*m.rows+row]=scalar_round<DT>(result[t]);
+            }
+        }
+    }
+}
+
+template<int DT,int T>
+__global__ __launch_bounds__(256)
+void q8_column_ordered_projection(TrellisProjectionView m,const uint32_t* input,Scalar<DT>* output,
+        int qcolumns,int groups) {
+    q8_column_ordered_row<DT,T>(m,input,output,qcolumns,groups,1,int(blockIdx.x),0);
 }
 
 static int tq_q8_contraction(TrellisProjectionView m,bool& enabled) {
@@ -254,7 +311,7 @@ void q8_projection(TrellisProjectionView plain,const TrellisProjectionJob* jobs,
 // image without making a local copy. Older targets read the existing device
 // plan. 32 descriptors plus other arguments fit the 4-KiB parameter limit.
 struct TqInlineProjectionPlan {TrellisProjectionJob jobs[32];};
-template<int DT,int T>
+template<int DT,int T,bool ColumnScaled=false>
 __global__ __launch_bounds__(128)
 void q8_inline_projection(TYLOINFER_CUDA_GRID_CONSTANT const TqInlineProjectionPlan plan,const TrellisProjectionJob* device_jobs,int count,int first,int begin_block,int common_slot,
         const uint32_t* input,Scalar<DT>* output,int qc,int joined,int joined_rows) {
@@ -274,7 +331,7 @@ void q8_inline_projection(TYLOINFER_CUDA_GRID_CONSTANT const TqInlineProjectionP
     const int slot=m.columns?projection:common_slot;
     float value[T]{};
     const uint64_t slot_words=uint64_t(T)*(qc/16)*6;
-    q8_dispatch<T>(m,row,input+size_t(slot)*slot_words,qc,value);
+    q8_dispatch<T,ColumnScaled>(m,row,input+size_t(slot)*slot_words,qc,value);
     #pragma unroll
     for(int t=0;t<T;++t) {
         #pragma unroll
@@ -313,6 +370,12 @@ extern "C" int mfq_tq_q8_tokens(TrellisProjectionView m,const void* x,void* y,
     const auto* quant=static_cast<const uint32_t*>(scratch);
     bool contraction=false;
     if(const int status=tq_q8_contraction(m,contraction))return status;
+    if(contraction && dtype==2 && tokens==1 && m.columns &&
+            tyloi::cuda::env_flag("TYLOINFER_TQ_Q8_COLUMN_CONTRACTION",true)) {
+        q8_column_ordered_projection<2,1><<<unsigned(m.rows),256,0,stream>>>(
+            m,quant,static_cast<float*>(y),qc,groups);
+        return int(cudaGetLastError());
+    }
     #define RUN(D,T) do { \
         if(contraction)q8_contraction_projection<D,T><<<unsigned(m.rows),256,0,stream>>>(m,quant,static_cast<Scalar<D>*>(y),qc,groups); \
         else q8_projection<D,T,false><<<(uint64_t(m.rows)+3)/4,128,0,stream>>>(m,nullptr,0,quant,static_cast<Scalar<D>*>(y),qc,groups); \
@@ -481,6 +544,15 @@ extern "C" int mfq_tq_q8_parallel_tokens(const TrellisProjectionJob* host_jobs,c
         const int begin=first?host_jobs[first-1].block_end:0;
         const int end=host_jobs[first+batch-1].block_end;
         if(end<=begin || end>blocks)return -1;
+        const bool specialize_columns=tyloi::cuda::env_flag("TYLOINFER_TQ_Q8_COLUMN_INLINE",true);
+        bool all_columns=true;
+        for(int i=0;i<batch;++i)all_columns&=plan.jobs[i].weight.columns!=0;
+        if(specialize_columns && dtype==2 && tokens==1 && all_columns) {
+            q8_inline_projection<2,1,true><<<end-begin,128,0,stream>>>(plan,jobs,batch,
+                first,begin,column_scaled?count:0,quant,static_cast<float*>(y),qc,joined_count,joined_rows);
+            const auto error=cudaGetLastError();if(error!=cudaSuccess)return int(error);
+            continue;
+        }
         #define RUN(D,T) q8_inline_projection<D,T><<<end-begin,128,0,stream>>>(plan,jobs,batch,first,begin,column_scaled?count:0,quant,static_cast<Scalar<D>*>(y),qc,joined_count,joined_rows)
         #define TOKENS(D) if(tokens==1){RUN(D,1);}else if(tokens==2){RUN(D,2);}else if(tokens==3){RUN(D,3);}else {RUN(D,4);}
         if(dtype==0){TOKENS(0);}else{TOKENS(2);}

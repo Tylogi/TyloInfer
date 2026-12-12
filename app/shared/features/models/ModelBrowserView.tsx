@@ -1,4 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { recommendedCatalog } from './recommendedModels';
+import { RecommendedModelsView } from './RecommendedModelsView';
+import { RepositoryMetadata } from './repositoryMetadata';
+import type { OptimizationServices } from '../../types/contracts/optimizations';
+import { OptimizationPackagesView } from '../connections/OptimizationPackagesView';
 import DOMPurify from 'dompurify';
 import { marked } from 'marked';
 import type { Download, DownloadRequest } from '@shared/types/contracts/downloads';
@@ -6,7 +11,7 @@ import type { HubFile, HubModel, HubProvider, HubReference, HubSummary, Official
 import { ModelVendorMark } from '@shared/ui/ModelVendorMark';
 import { formatBytes, formatNumber } from '@shared/formatters';
 
-export type ModelBrowserTab = 'official' | 'community' | 'downloads';
+export type ModelBrowserTab = 'official' | 'community' | 'downloads' | 'optimizations';
 export type DownloadOrigin = { x: number; y: number };
 type Translate = (chinese: string, english: string) => string;
 export interface ModelBrowserProps {
@@ -48,8 +53,8 @@ function precision(file: HubFile): string {
   return quantization ?? name.replace(/-\d{5}-of-\d{5}/, '');
 }
 
-export function ModelBrowserView({ onError, onDownloadCreated, downloads = [], enabled = true, tab, onTabChange, downloadQueue, downloadDirectory, downloadDirectoryControl, tr, services, autoLoadCatalog = true, autoSearch = true, allowSourceProbe = true, allowRemoteImages = true, manualMetadataActions = false, actionRevision = 0, initialLocalStateReady = true }: ModelBrowserProps & {
-  services: ModelBrowserServices; autoLoadCatalog?: boolean; autoSearch?: boolean; allowSourceProbe?: boolean; allowRemoteImages?: boolean; manualMetadataActions?: boolean; actionRevision?: number; initialLocalStateReady?: boolean;
+export function ModelBrowserView({ onError, onDownloadCreated, downloads = [], enabled = true, tab, onTabChange, downloadQueue, downloadDirectory, downloadDirectoryControl, tr, services, optimizations, autoLoadCatalog = true, autoSearch = true, allowSourceProbe = true, allowRemoteImages = true, manualMetadataActions = false, actionRevision = 0, initialLocalStateReady = true }: ModelBrowserProps & {
+  services: ModelBrowserServices; optimizations?: OptimizationServices; autoLoadCatalog?: boolean; autoSearch?: boolean; allowSourceProbe?: boolean; allowRemoteImages?: boolean; manualMetadataActions?: boolean; actionRevision?: number; initialLocalStateReady?: boolean;
 }) {
   const [provider, setProvider] = useState<HubProvider>('huggingface');
   const [query, setQuery] = useState('');
@@ -72,6 +77,21 @@ export function ModelBrowserView({ onError, onDownloadCreated, downloads = [], e
   const request = useRef<AbortController | null>(null);
   const alive = useRef(true);
   const servicesRef = useRef(services); servicesRef.current = services;
+  const metadata = useMemo(() => new RepositoryMetadata((...args) => servicesRef.current.hub.get(...args)), [actionRevision]);
+  const recommended = useMemo(() => recommendedCatalog(official.models), [official.models]);
+  useEffect(() => {
+    if (tab === 'official' && autoLoadCatalog && !manualMetadataActions && enabled)
+      metadata.preload(recommended.map(item => ({ ...item, provider: item.mirrored ? provider : item.provider })));
+  }, [metadata, recommended, tab, autoLoadCatalog, manualMetadataActions, enabled, provider]);
+  useEffect(() => () => metadata.cancelPending(), [metadata, provider, enabled]);
+  function changeProvider(nextProvider: HubProvider) {
+    request.current?.abort();
+    setLoading(false);
+    setResults([]);
+    setNext(null);
+    setModel(null);
+    setProvider(nextProvider);
+  }
   const onErrorRef = useRef(onError); onErrorRef.current = onError;
   const revision = downloads.map(download => `${download.id}:${download.status}`).join('|');
   const variants = useMemo(() => {
@@ -141,9 +161,9 @@ export function ModelBrowserView({ onError, onDownloadCreated, downloads = [], e
     finally { if (!controller.signal.aborted) setLoading(false); }
   }
   function choose(detail: HubModel) { setModel(detail); setSelected([]); setVariant(''); setDirectory(`${detail.provider}/${detail.repository}`); setShowReadme(false); setProbe(null); }
-  async function inspect(item: HubSummary) {
+  async function inspect(item: HubReference) {
     request.current?.abort(); const controller = new AbortController(); request.current = controller; setLoading(true);
-    try { const detail = await services.hub.get(item.provider, item.repository, undefined, controller.signal); if (!controller.signal.aborted) choose(detail); }
+    try { const detail = await metadata.read(item); if (!controller.signal.aborted) choose(detail); }
     catch (error) { if (!controller.signal.aborted) onError(error instanceof Error ? error.message : String(error)); }
     finally { if (!controller.signal.aborted) setLoading(false); }
   }
@@ -174,21 +194,23 @@ export function ModelBrowserView({ onError, onDownloadCreated, downloads = [], e
     catch (error) { if (alive.current) onError(error instanceof Error ? error.message : String(error)); }
     finally { if (alive.current) setChecking(false); }
   }
-  const visible = tab === 'official' ? official.models : results;
+  const visible = tab === 'official' ? official.models.filter(item => !recommended.some(repo => repo.repository === item.repository)) : results;
   return <section className="model-browser">
     <header className="model-browser-header"><h2>{tr('模型下载', 'Model browser')}</h2><div className="model-browser-description">{downloadDirectoryControl ?? downloadDirectory}</div></header>
-    <div className="model-browser-tabs" role="tablist">{(['official', 'community', 'downloads'] as const).map(value => <button key={value} role="tab" type="button" aria-selected={tab === value} onClick={() => onTabChange(value)}>{value === 'official' ? tr('推荐模型', 'Recommended models') : value === 'community' ? tr('模型浏览', 'Model browser') : tr('下载队列', 'Download queue')}</button>)}</div>
-    {tab === 'downloads' ? downloadQueue : <div className="community-browser">
-      {tab === 'official' ? <div className="community-search"><button type="button" disabled={loading} onClick={() => { void refreshOfficial(); }}>{tr('刷新官方目录', 'Refresh official catalog')}</button>{official.errors.length > 0 && <p role="status">{tr('部分来源暂不可用，保留缓存目录：', 'Some sources are unavailable; showing cached entries: ')}{official.errors.join(', ')}</p>}</div> : <form className="community-search" onSubmit={event => { event.preventDefault(); void search(false); }}>
-        <label>{tr('模型来源', 'Model source')}<select value={provider} onChange={event => setProvider(event.target.value as HubProvider)}><option value="huggingface">Hugging Face</option><option value="modelscope">ModelScope</option></select></label>
+    <div className="model-browser-tabs" role="tablist">{(['official', 'community', 'downloads', 'optimizations'] as const).map(value => value === 'optimizations' && !optimizations ? null : <button key={value} role="tab" type="button" aria-selected={tab === value} onClick={() => onTabChange(value)}>{value === 'official' ? tr('推荐模型', 'Recommended models') : value === 'community' ? tr('模型浏览', 'Model browser') : value === 'optimizations' ? tr('优化包', 'Optimization packages') : tr('下载队列', 'Download queue')}</button>)}</div>
+    {tab === 'optimizations' && optimizations ? <OptimizationPackagesView services={optimizations} tr={tr} mode="download" disabled={!enabled} /> : tab === 'downloads' ? downloadQueue : <div className="community-browser">
+      {tab === 'official' ? <div className="community-search"><label>{tr('模型来源', 'Model source')}<select value={provider} onChange={event => changeProvider(event.target.value as HubProvider)}><option value="huggingface">Hugging Face</option><option value="modelscope">ModelScope</option></select></label><button type="button" disabled={loading} onClick={() => { void refreshOfficial(); }}>{tr('刷新官方目录', 'Refresh official catalog')}</button>{official.errors.length > 0 && <p role="status">{tr('部分来源暂不可用，保留缓存目录：', 'Some sources are unavailable; showing cached entries: ')}{official.errors.join(', ')}</p>}</div> : <form className="community-search" onSubmit={event => { event.preventDefault(); void search(false); }}>
+        <label>{tr('模型来源', 'Model source')}<select value={provider} onChange={event => changeProvider(event.target.value as HubProvider)}><option value="huggingface">Hugging Face</option><option value="modelscope">ModelScope</option></select></label>
         <label>{tr('搜索模型', 'Search models')}<input value={query} onChange={event => setQuery(event.target.value)} placeholder={tr('名称或仓库链接', 'Model name or repository URL')} /></label>
         <label>{tr('格式', 'Format')}<select value={format} onChange={event => setFormat(event.target.value)}><option value="">{tr('全部', 'All')}</option><option value="tq">TQ</option><option value="gguf">GGUF</option><option value="hf">Safetensors</option><option value="mlx">MLX</option></select></label>
         <label>{tr('排序', 'Sort')}<select value={sort} onChange={event => setSort(event.target.value)}><option value="downloads">{tr('下载量', 'Downloads')}</option><option value="likes">{tr('点赞', 'Likes')}</option><option value="updated">{tr('更新时间', 'Updated')}</option></select></label>
         <button type="submit" disabled={loading}>{tr('搜索', 'Search')}</button>
       </form>}
       <div className="community-workspace"><div className="community-results" aria-label={tr('搜索结果', 'Model results')}>
+        {tab === 'official' && <RecommendedModelsView models={recommended} selected={model?.repository} tr={tr}
+          onSelect={item => void inspect({ ...item, provider: item.mirrored ? provider : item.provider })} />}
         {visible.map(item => <button className="community-result" type="button" key={`${item.provider}:${item.repository}`} disabled={loading} aria-pressed={model?.provider === item.provider && model.repository === item.repository} onClick={() => { void inspect(item); }}><div className="community-result-heading"><strong>{item.repository.split('/').at(-1)}</strong><ModelVendorMark name={item.repository} /></div><span>{item.repository} · {item.provider === 'huggingface' ? 'Hugging Face' : 'ModelScope'}</span><small>{formatNumber(item.downloads)} ↓ · {formatNumber(item.likes)} ♥</small></button>)}
-        {!visible.length && !loading && <p>{tr('暂无模型', 'No models found')}</p>}{loading && <p role="status">{tr('正在读取', 'Loading')}</p>}
+        {tab === 'community' && !visible.length && !loading && <p>{tr('暂无模型', 'No models found')}</p>}{loading && <p role="status">{tr('正在读取', 'Loading')}</p>}
         {tab === 'community' && next && <button type="button" disabled={loading} onClick={() => { void search(true); }}>{tr('加载更多', 'Load more')}</button>}
       </div>{model && <article className="community-inspector">
         <header className="community-inspector-header"><h3>{model.repository}</h3><ModelVendorMark name={model.repository} /><button type="button" onClick={() => { void services.openExternal(`${model.provider === 'huggingface' ? 'https://huggingface.co/' : 'https://modelscope.cn/models/'}${model.repository}`).catch(onError); }}>{tr('打开仓库', 'Open repository')}</button></header>

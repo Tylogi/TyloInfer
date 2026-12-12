@@ -7,6 +7,7 @@
 #include "engine/backends/cuda/native/env.h"
 #include "tq_fa.h"
 #include "tq_fa_sparse.cuh"
+#include "../../block_hadamard.cuh"
 #include <cstdio>
 #include <cstdlib>
 #include <atomic>
@@ -279,19 +280,13 @@ __global__ void qsa_fa_rotate(tyloinfer::qsa::TqPrefillAttention a) {
         return;
     }
     float x=d<a.width?qsa_fa_read(a.query,a.query_half,int64_t(t)*a.query_token_stride+int64_t(h)*a.query_head_stride+d)*a.key_signs[d]:0.f;
-    for(int stride=1;stride<256;stride*=2) {
-        if(stride<32){const float other=__shfl_xor_sync(0xffffffffu,x,stride);x=(d&stride)?other-x:x+other;}
-        else{work[d]=x;__syncthreads();const float other=work[d^stride];x=(d&stride)?other-x:x+other;__syncthreads();}
-    }
+    x=tyloi::cuda::hadamard::transform<256>(x,work);
     a.rotated[int64_t(row)*256+d]=x*(1.f/16);
 }
 __global__ void qsa_fa_restore(tyloinfer::qsa::TqPrefillAttention a) {
     const int d=threadIdx.x,row=blockIdx.x,t=row/a.heads,h=row%a.heads;__shared__ float work[256];
     float x=a.temporary[int64_t(row)*256+d];
-    for(int stride=1;stride<256;stride*=2) {
-        if(stride<32){const float other=__shfl_xor_sync(0xffffffffu,x,stride);x=(d&stride)?other-x:x+other;}
-        else{work[d]=x;__syncthreads();const float other=work[d^stride];x=(d&stride)?other-x:x+other;__syncthreads();}
-    }
+    x=tyloi::cuda::hadamard::transform<256>(x,work);
     if(d<a.width) {
         float v=x*a.value_signs[d]*(1.f/16);
         if(a.gate)v*=1.f/(1.f+expf(-qsa_fa_read(a.gate,a.gate_half,int64_t(t)*a.gate_token_stride+int64_t(h)*a.gate_head_stride+d)));

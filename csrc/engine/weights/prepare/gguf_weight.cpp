@@ -12,10 +12,12 @@
 #include "engine/weights/encoding/gguf_quant.h"
 #include "engine/weights/source/row_residual.h"
 #include "engine/weights/source/transform.h"
+#include "engine/weights/source/mapped.h"
 
 #include <cuda_runtime_api.h>
 
 #include <algorithm>
+#include <array>
 #include <climits>
 #include <cstdint>
 #include <cstring>
@@ -26,7 +28,34 @@ namespace tyloi::weights {
 namespace {
 
 DenseTensor read_bytes(const source::Source& source, const std::string& name,
-        std::uint64_t offset, std::size_t bytes) {
+        std::uint64_t offset, std::size_t bytes, LayerFileRanges* files) {
+    if (files && bytes) {
+        if (const auto range = source.tensor_file_range_at(name, offset, bytes)) {
+            auto mapped = mapped_tensor_data(range->path, range->offset, range->nbytes);
+            auto* data = const_cast<std::byte*>(mapped.get());
+            auto storage = std::make_shared<TensorStorage>();
+            storage->owner = std::shared_ptr<void>(std::move(mapped), data);
+            storage->base = data;
+            storage->bytes = bytes;
+            const std::array shape{static_cast<std::int64_t>(bytes)};
+            auto result = DenseTensor(storage, make_contiguous_view(data, shape, kUInt8, Device(kCPU)));
+            files->emplace(data, *range);
+            return result;
+        }
+        auto marker = std::make_shared<std::byte>();
+        auto storage = std::make_shared<TensorStorage>();
+        storage->owner = marker;
+        storage->base = marker.get();
+        const std::array shape{static_cast<std::int64_t>(bytes)};
+        source::Source::TensorReader reader;
+        try { reader = source.tensor_reader(name); }
+        catch (const TensorReaderUnsupported&) {}
+        if (!reader) reader = [&source, name](std::uint64_t start, std::byte* target, std::size_t count) {
+            source.read_range_into(name, start, target, count);
+        };
+        files->emplace(marker.get(), TensorFileRange{{}, offset, bytes, std::move(reader)});
+        return DenseTensor(storage, make_contiguous_view(marker.get(), shape, kUInt8, Device(kCPU)));
+    }
     auto result = cuda::empty(
         {static_cast<std::int64_t>(std::max<std::size_t>(bytes, 1))},
         TensorOptions{}.device(kCPU).dtype(kUInt8));
@@ -172,7 +201,7 @@ namespace tyloi::weights {
 
 GgmlQuantizedTensor load_gguf(const source::Source& source, const std::string& name,
         Device target, std::int64_t row_begin, std::int64_t row_end,
-        std::int64_t column_begin, std::int64_t column_end) {
+        std::int64_t column_begin, std::int64_t column_end, LayerFileRanges* files) {
     if (!target.is_cpu() && !target.is_cuda())
         throw std::invalid_argument("GGUF weights require CPU or CUDA");
     const auto* record = source.find_tensor(name);
@@ -204,7 +233,7 @@ GgmlQuantizedTensor load_gguf(const source::Source& source, const std::string& n
     if (column_begin == 0 && column_end == columns) {
         packed = read_bytes(source, name,
             static_cast<std::uint64_t>(row_begin) * source_stride,
-            static_cast<std::size_t>(source_stride * static_cast<std::uint64_t>(out)));
+            static_cast<std::size_t>(source_stride * static_cast<std::uint64_t>(out)), target.is_cpu() ? files : nullptr);
     } else {
         packed = cuda::empty(
             {static_cast<std::int64_t>(bytes * static_cast<std::uint64_t>(out))},

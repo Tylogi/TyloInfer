@@ -81,7 +81,8 @@ struct RoutedTransferPhase : cuda::RoutedCopyPacket {
                 const DenseTensor& routed_ids, std::int64_t experts,
                 const std::uint64_t* mapped_addresses, std::uint64_t* addresses, int tables,
                 int blocks, int threads, cudaStream_t stream, PublishedWords words = {},
-                PublishedPayload payload = {}) {
+                PublishedPayload payload = {}, const std::uint8_t* resident_ready = nullptr,
+                std::span<const DenseTensor> resident_addresses = {}) {
         cuda::StreamPlanSnapshot snapshot;
         snapshot.ready = ready.admission_flag();
         snapshot.mapped = mapped;
@@ -100,10 +101,12 @@ struct RoutedTransferPhase : cuda::RoutedCopyPacket {
         snapshot.device_slots = reinterpret_cast<std::int32_t*>(words.device);
         snapshot.slots = words.count;
         snapshot.operator_payload = payload;
+        for (std::size_t role = 0; role < resident_addresses.size(); ++role)
+            snapshot.resident_addresses[role] = resident_addresses[role].data_ptr<std::uint64_t>();
         // The immutable packet permits direct H2D while the host packs the
         // suffix. One elected CTA publishes pending consumers after final
         // readiness; all consumers remain behind this grid's done event.
-        cuda::snapshot_staged_copy_plan(snapshot, ready.packet_flag(), stream);
+        cuda::snapshot_staged_copy_plan(snapshot, ready.packet_flag(), resident_ready, stream);
         cuda::moe_copy_mapped_staged(snapshot, blocks, threads, stream);
         TYLOINFER_NATIVE_CUDA_CHECK(cudaGetLastError());
         done.record(stream);
@@ -590,20 +593,22 @@ struct RoutedGraphStage {
     }
 
     void record_copies(const DenseTensor& ids, cudaStream_t compute,
-            PublishedPayload gate_up = {}, PublishedPayload down_payload = {}) {
+            PublishedPayload gate_up = {}, PublishedPayload down_payload = {},
+            std::span<const DenseTensor> resident_views = {}) {
         auto& copy = *workspace->copy;
         if (!capturing || copy.use_dma) return;
         copy_start->record(compute);
         const auto stream = copy.owner.stream();
         TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamWaitEvent(stream, copy_start->get(), 0));
         const auto down = count - 1;
+        const auto* resident_ready = resident_table ? resident_table->mapped_ready() : nullptr;
         gate_up_copy->record(*gate_up_ready, copy.plan, ids, banks[0]->experts,
             paired_address_table ? mapped_addresses[0] : nullptr,
             paired_address_table ? addresses[0].data_ptr<std::uint64_t>() : nullptr, 2,
-            copy.blocks, copy.threads, stream, {}, gate_up);
+            copy.blocks, copy.threads, stream, {}, gate_up, resident_ready, resident_views);
         down_copy->record(*down_ready, copy.plan, ids, banks[0]->experts,
             mapped_addresses[down], mapped_addresses[down] ? addresses[down].data_ptr<std::uint64_t>() : nullptr, 1,
-            copy.blocks, copy.threads, stream, host_placement(), down_payload);
+            copy.blocks, copy.threads, stream, host_placement(), down_payload, resident_ready, resident_views);
     }
 
     void join_copy(const std::optional<RoutedTransferPhase>& phase, const DenseTensor& ids) const {
@@ -771,10 +776,8 @@ inline void prepare_routed_stage(DecodeWindow& window, const std::shared_ptr<Rou
         [stage] {
             stage->finish_cpu_observation();
             if (!stage->observe_routes) return;
-            auto ids = stage->host_ids;
-            if (ids.scalar_type() != kInt32) ids = ids.to(kInt32);
             stage->banks[0]->cache->observe_routes(std::span{stage->banks}.first(stage->count),
-                ids, stage->row_offset, stage->row_total, stage->route_prefill, stage->visit, stage->visits);
+                stage->host_ids, stage->row_offset, stage->row_total, stage->route_prefill, stage->visit, stage->visits);
         }, stage->dependency_count
             ? std::function<std::shared_ptr<void>()>([stage, &window] { return stage->retain_residency(window); })
             : std::function<std::shared_ptr<void>()>{});

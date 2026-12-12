@@ -195,6 +195,7 @@ int main(int argc, char** argv) {
             gguf_input_test::bench(std::stoi(argv[2]), std::stoi(argv[3]), std::stoi(argv[4])); return 0;
         }
         const std::map<std::string, std::function<void()>> checks{
+            {"--row-prefetch-check", [] { verify_row_prefetch_contract(); }},
             {"--q2-packed-affine-check", [] { gguf_storage_test::run_q2_packed_affine(); }},
             {"--quad-token-vector-check", [] { gguf_storage_test::run_quad_token_vectors(); }},
             {"--residual-rms-order-check", [] { gguf_storage_test::verify_gguf_residual_rms_order(); }},
@@ -204,6 +205,7 @@ int main(int argc, char** argv) {
             {"--m1-affine-k-check", [] { gguf_dense_pairs_test::run_m1_affine_k(); }},
             {"--aligned-m1-check", [] { gguf_dense_pairs_test::run_aligned_m1(); }},
             {"--dense-format-pair-check", [] { gguf_dense_pairs_test::run_dense_format_pairs(); }},
+            {"--streamed-q6-check", [] { gguf_projection_precision_test::check_streamed_q6_rows(); }},
             {"--long-dense-pair-check", [] { gguf_dense_pairs_test::run_long_dense_pairs(); }},
             {"--dense-parallel-projection-check", [&] { gguf_projection_precision_test::check_parallel_projection(executor); }},
             {"--parallel-projection-check", [&] { gguf_projection_precision_test::check_parallel_projection(executor); }},
@@ -251,6 +253,10 @@ int main(int argc, char** argv) {
             {"--shared-overlap-check", [] { verify_routed_shared_stream(); }},
             {"--shared-stream-check", [] { verify_routed_shared_stream(); }},
             {"--shared-stream-resident-check", [] { verify_routed_shared_stream(); }},
+            {"--shared-f32-stream-check", [] {
+                verify_routed_shared_stream_cases(0, false, {}, true);
+                verify_routed_shared_stream_cases(0, true, {}, true);
+            }},
             {"--cpu-auto-check", [] { verify_gguf_cpu_auto_balance_contract(); }},
             {"--mapped-wait-check", [] { transfer::run_mapped_flag_wait(); transfer::run_timed_mapped_flag_wait(); }},
             {"--cpu-experts-check", [] { verify_gguf_cpu_expert_contract(); }}

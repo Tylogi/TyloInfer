@@ -81,9 +81,25 @@ decode_graph_detail::Layout decode_graph_detail::snapshot_layout(
 bool decode_graph_detail::same_layout(const Layout& expected,
                                       const ::tyloi::DenseTensor& candidate) {
     if (expected.defined != candidate.defined()) return false;
-    return !expected.defined || (same_logical_layout(expected, candidate) &&
-        expected.buffers.size() == 1 && expected.buffers.front() &&
-        same_tensor_layout(*expected.buffers.front(), candidate));
+    if (!expected.defined) return true;
+    if (expected.buffers.size() != 1 || !expected.buffers.front()) return false;
+    const auto& buffer = *expected.buffers.front();
+    if (!buffer.defined()) return false;
+    const auto& left = buffer.storage();
+    const auto& right = candidate.storage();
+    const auto& saved = buffer.view_descriptor();
+    const auto& current = candidate.view_descriptor();
+    if (left.get() != right.get() || left.owner_before(right) || right.owner_before(left) ||
+        saved.data != current.data || saved.device != current.device ||
+        saved.scalar_type != current.scalar_type || saved.rank != current.rank ||
+        expected.dtype != current.scalar_type || expected.device != current.device ||
+        expected.shape.size() != current.rank) return false;
+    // Check logical and backing geometry together without repeating axis
+    // normalization. Composite snapshots may have a different logical shape.
+    for (std::size_t axis = 0; axis < current.rank; ++axis)
+        if (expected.shape[axis] != current.sizes[axis] || saved.sizes[axis] != current.sizes[axis] ||
+            saved.strides[axis] != current.strides[axis]) return false;
+    return true;
 }
 
 bool decode_graph_detail::same_layout(const Layout& expected,

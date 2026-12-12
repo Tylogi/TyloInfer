@@ -13,6 +13,12 @@ std::string config_json(
     const ModelSource& source,
     const std::string& external_path = {});
 
+struct ContextDefaults {
+    bool sparse_attention = false;
+    std::int64_t context_size = 32768;
+};
+ContextDefaults context_defaults(std::string_view config);
+
 // How the model positions attention queries and keys.
 enum class PositionalEncoding { rope, none };
 

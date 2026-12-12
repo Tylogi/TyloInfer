@@ -98,7 +98,13 @@ TqTable::TqTable(std::vector<std::shared_ptr<TqRows>> segments,
         ends_.push_back(end);
     }
     if (end != expected_rows) {
-        throw std::invalid_argument("TQ table row count differs");
+        paired_rows_ = columns_ == 128 && end <= UINT64_MAX / 2 && end * 2 == expected_rows &&
+            std::all_of(segments_.begin(), segments_.end(), [](const auto& segment) {
+                const auto& layout = segment->layout();
+                return layout.paired_rows(std::uint64_t(layout.rows) * 2, 128);
+            });
+        if (!paired_rows_) throw std::invalid_argument("TQ table row count differs");
+        for (auto& logical_end : ends_) logical_end *= 2;
     }
 }
 
@@ -120,6 +126,7 @@ std::size_t TqTable::routed_image_storage_bound(std::uint64_t experts) const {
 
 std::vector<std::uint8_t> TqTable::slice_rows(
         std::uint64_t begin, std::uint64_t end) const {
+    if (paired_rows_) throw std::invalid_argument("paired TQ rows require sparse lookup with column phase");
     if (begin >= end || end > rows()) {
         throw std::out_of_range("invalid TQ table row range");
     }
@@ -139,6 +146,7 @@ std::vector<std::uint8_t> TqTable::slice_rows(
 }
 
 TqLayout TqTable::expert_layout(std::uint64_t expert, std::uint64_t count) const {
+    if (paired_rows_) throw std::invalid_argument("paired TQ rows cannot be routed experts");
     if (!count || rows() % count || expert >= rows() / count)
         throw std::out_of_range("invalid TQ expert image range");
     const auto begin = expert * count, end = begin + count;
@@ -181,6 +189,7 @@ std::size_t TqTable::expert_image_bytes(std::uint64_t expert, std::uint64_t coun
 
 std::vector<std::vector<std::uint8_t>> TqTable::slice_experts(
         const std::vector<std::int64_t>& experts, std::uint64_t rows_per_expert) const {
+    if (paired_rows_) throw std::invalid_argument("paired TQ rows cannot be routed experts");
     if (!rows_per_expert || rows() % rows_per_expert)
         throw std::invalid_argument("invalid TQ expert row count");
     std::vector<std::vector<std::vector<std::uint8_t>>> pieces(experts.size());

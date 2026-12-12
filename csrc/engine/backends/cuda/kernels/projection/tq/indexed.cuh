@@ -17,8 +17,21 @@ void tq_indexed_kernel(const TrellisIndexedProjectionJob* jobs,
     const int row=blockIdx.x*R+slot;
     float value[T]{};
     if(row<m.rows) {
-        if constexpr(DT==0 && !Pair && T==1) {
-            value[0]=matrix_dot<DT,1,true>(m,row,input+job.input_offsets[0]);
+        if constexpr(DT==0 && !Pair) {
+            // Preserve the singleton Down reduction for every verification
+            // row. Reuse decoded weights in full V16 tiles; a compact tail
+            // needs the singleton's separate V4 sum and final addition.
+            const int tail=m.input_columns%512;
+            if constexpr(T==1) {
+                value[0]=matrix_dot<DT,1,true>(m,row,input+job.input_offsets[0]);
+            } else if(tail>0 && tail<=128) {
+                #pragma unroll
+                for(int t=0;t<T;++t)if(t<job.count)
+                    value[t]=matrix_dot<DT,1,true>(m,row,input+job.input_offsets[t]);
+            } else {
+                if(m.columns)multi_dispatch<T,true,true,16>(m,row,input,0,job.count,0,value,job.input_offsets);
+                else multi_dispatch<T,false,true,16>(m,row,input,0,job.count,0,value,job.input_offsets);
+            }
         }else if constexpr(DT==0) {
             // Short Down vectors bound live activations across reused rows.
             constexpr int V=Pair?16:T<=2?8:4;
@@ -78,8 +91,8 @@ int tq_indexed_launch(const TrellisIndexedProjectionJob* jobs,const void* x,
                 tyloi::cuda::dispatch_trace::record(stream,Pair?"tq_indexed_gate_up":"tq_indexed_down", \
                     reinterpret_cast<const void*>(tq_indexed_kernel<D,Pair,T>), \
                     "M="+std::to_string(T)+" dtype="+std::to_string(D)+" rows="+std::to_string(rows)+ \
-                    " compact_tail="+std::to_string(D==0 && !Pair && T==1)+ \
-                    " fp16_vector="+std::to_string(D!=0?0:Pair || T==1?16:T==2?8:4)); \
+                    " compact_tail="+std::to_string(D==0 && !Pair)+ \
+                    " fp16_vector="+std::to_string(D!=0?0:16)); \
         } while(false)
         if(dtype==0){INDEXED(0);}
         else if(dtype==1){INDEXED(1);}

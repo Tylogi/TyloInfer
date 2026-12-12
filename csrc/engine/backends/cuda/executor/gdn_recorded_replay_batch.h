@@ -2,6 +2,7 @@
 
 #include "engine/backends/cuda/ops/attention/gdn/replay.h"
 #include "engine/backends/cuda/executor/recurrent_copy_kernel.h"
+#include "engine/ops/gdn.h"
 
 #include <stdexcept>
 #include <algorithm>
@@ -231,6 +232,23 @@ public:
         }
         gdn_replay_commit_layers_cuda(descriptors_, int(layers_.size()), maximum_heads_,
             maximum_channels_, int(retained_tokens), true);
+    }
+};
+
+class RecordedGdnCommit final : public ::tyloi::ops::Gdn::VerificationCommit {
+    std::shared_ptr<RecordedGdnReplayBatch> batch_;
+    std::int64_t resolved_ = 0;
+public:
+    explicit RecordedGdnCommit(std::shared_ptr<RecordedGdnReplayBatch> batch) : batch_(std::move(batch)) {
+        if (!batch_) throw std::invalid_argument("missing recorded GDN replay batch");
+    }
+    void resolve(std::int64_t tokens) override {
+        if (resolved_) {
+            if (resolved_ != tokens) throw std::logic_error("inconsistent recorded GDN prefix across layers");
+            return;
+        }
+        batch_->run(tokens);
+        resolved_ = tokens;
     }
 };
 } // namespace tyloi::cuda

@@ -192,6 +192,18 @@ void test_benchmark_input_contract() {
     body.erase("mfq_prefix_cache_enabled");
     const auto normal = parse_input(body, true, {});
     assert(normal.prefix_cache_enabled && !normal.benchmark_prompt_tokens);
+    const auto defaults = default_sampling_params({});
+    assert(defaults.max_tokens == 65536);
+    const auto automatic = parse_input(body, true, defaults);
+    assert(automatic.default_output_limit && automatic.sampling.max_tokens == 65536);
+    auto limited = body;
+    limited["max_tokens"] = 8192;
+    assert(!parse_input(limited, true, defaults).default_output_limit);
+    limited["max_completion_tokens"] = 131072;
+    const auto explicit_limit = parse_input(limited, true, defaults);
+    assert(!explicit_limit.default_output_limit && explicit_limit.sampling.max_tokens == 131072);
+    limited["max_completion_tokens"] = nullptr;
+    assert(parse_input(limited, true, defaults).default_output_limit);
     for (const auto& invalid : std::vector<json>{
             {{"mfq_benchmark_prompt_tokens", 0}, {"mfq_prefix_cache_enabled", false}, {"mfq_preformatted_prompt", "test"}},
             {{"mfq_benchmark_prompt_tokens", 32}, {"mfq_prefix_cache_enabled", true}, {"mfq_preformatted_prompt", "test"}},
@@ -245,7 +257,40 @@ void test_live_request_metrics() {
     assert(completion.metrics.cached_tokens == 16);
 }
 
+void test_live_decode_rate() {
+    InferenceMetrics metrics;
+    const auto first = Clock::time_point{} + 10s;
+    metrics.started = first - 5s;
+    metrics.first_token = first;
+    metrics.last_token = first + 500ms;
+    metrics.saw_token = true;
+    metrics.first_step_tokens = 3;
+    metrics.prefill_tokens = 1000;
+    metrics.cached_tokens = 100;
+    metrics.prefill_ms = 500;
+    InferenceResult result;
+    result.completion_tokens = 53;
+    DecodeRate rate;
+    auto value = request_activity("request", 1100, result, metrics, rate, false, first + 500ms);
+    assert(value.decode_tps == 100 && value.average_decode_tps == 100 && value.peak_decode_tps == 100);
+    assert(value.prefill_tps == 2000 && value.cached_tokens == 100 && value.elapsed_seconds == 5.5);
+    result.completion_tokens = 128;
+    metrics.last_token = first + 1s;
+    value = request_activity("request", 1100, result, metrics, rate, false, first + 1s);
+    assert(value.decode_tps == 150 && value.average_decode_tps == 125 && value.peak_decode_tps == 150);
+    value = request_activity("request", 1100, result, metrics, rate, false, first + 1500ms);
+    assert(value.decode_tps == 0 && value.peak_decode_tps == 150);
+    value = request_activity("request", 1100, result, metrics, rate, true, first + 6s);
+    assert(value.decode_tps == 125 && value.average_decode_tps == 125 && value.phase == "completed");
+    result.completion_tokens = 3;
+    metrics.last_token = first;
+    DecodeRate single;
+    value = request_activity("single", 1100, result, metrics, single, true, first);
+    assert(value.decode_tps == 0 && value.peak_decode_tps == 0);
+}
+
 int main() {
+    test_live_decode_rate();
     test_live_request_metrics();
     test_probability_contract();
     test_benchmark_input_contract();
@@ -269,6 +314,9 @@ int main() {
         // A terminal response must already expose post-cleanup resources.
         // Reading status must not require a later blocking control command.
         assert(scheduler.snapshot().engine == Metrics({{"released", 1}}));
+        assert(scheduler.snapshot().last_request);
+        assert(scheduler.snapshot().last_request->id == "0");
+        assert(scheduler.snapshot().last_request->phase == "completed");
     }
     {
         FakeEngine engine;

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, writeFile, rm, stat, symlink } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile, rm, stat, symlink, realpath } from 'node:fs/promises';
+import { setTimeout as delay } from 'node:timers/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
@@ -22,12 +23,14 @@ if(process.argv.includes('--inspect-model-json')) {
 const active = new Map();
 const refuseCancel = new Set();
 const send = value => process.stdout.write(JSON.stringify({v:1,...value})+'\n');
-send({type:'ready'});
+if(process.env.TYLOINFER_REPORT_LOAD_PROGRESS) send({type:'load_progress',completed:1,total:2});
+if(process.env.TEST_PAIR) setTimeout(()=>send({type:'ready'}),200);
+else send({type:'ready'});
 const finish = id => {const timer=active.get(id);clearTimeout(timer);active.delete(id);send({id,type:'done'});};
 readline.createInterface({input:process.stdin}).on('line',line => {
  const {id,op,params={}}=JSON.parse(line);
  if(op==='health') send({id,type:'result',data:{status:'ok',model:name,model_type:'fixture'}});
- else if(op==='status') send({id,type:'result',data:{active:active.size}});
+ else if(op==='status') send({id,type:'result',data:{active:active.size,args:process.env.TEST_PAIR?process.argv.slice(2):undefined}});
  else if(op==='generate') {
   const text = params.input.messages.at(-1).content;
   if(text==='badjson') {process.stdout.write('bad\n');return;}
@@ -55,6 +58,7 @@ readline.createInterface({input:process.stdin}).on('line',line => {
   }
   if(id) send({id,type:'result',data:{cancelled:true}});
  }
+ else if(op==='decide' && params.state==='hang') active.set(id,null);
  else if(op==='decide') send({id,type:'result',data:{decision:'yes',probability:0.9}});
  else if(op==='realtime.open') send({id,type:'result',data:{status:'ok'}});
  else if(op==='realtime.send') {
@@ -641,7 +645,7 @@ test('Model loads QSA with payload RAM minus mandatory working memory without pe
           JSON.stringify(inspection),
         )
         .replace(
-          'data:{active:active.size}',
+          'data:{active:active.size,args:process.env.TEST_PAIR?process.argv.slice(2):undefined}',
           'data:{active:active.size,gpu:process.env.TYLOINFER_KV_GPU_BUDGET_BYTES,ram:process.env.TYLOINFER_KV_RAM_LIMIT_BYTES,qsa:process.env.TYLOINFER_QSA_CACHE_MODE,directory:process.env.TYLOINFER_QSA_TQ_DIRECTORY}',
         ),
     );
@@ -667,4 +671,34 @@ test('Model loads QSA with payload RAM minus mandatory working memory without pe
   } finally {
     await f.close();
   }
+});
+
+test('a paired worker reports loading, forwards concurrency settings and survives a cancelled Jev decision', async t => {
+  const f = await fixture({ runtimeEnvironment: { TEST_PAIR: '1' } });
+  t.after(() => f.close());
+  await writeFile(join(f.directory, 'jev.tq'), 'decision weights');
+  const model = await f.models.get('fixture');
+  await assert.rejects(model.load({ maxConcurrentRequests: 33 }), /1–32/);
+  await assert.rejects(model.load({ jevModelId: 'fixture' }), /Jev/);
+  const loading = model.load({
+    maxConcurrentRequests: 3, kvAllocation: 'streaming', jevModelId: 'jev', jevPriority: 'jev',
+  });
+  for (let i = 0; i < 100 && !model.describe().loadProgress; i++) await delay(10);
+  assert.deepEqual((await model.status()).loadProgress, { completed: 1, total: 2 });
+  await loading;
+  assert.equal(model.describe().loadProgress, undefined);
+  const status = async () => (await model.status()).runtime as { args: string[]; active: number };
+  const { args } = await status();
+  assert.equal(args[args.indexOf('--continuous-batching') + 1], '3');
+  assert.equal(args[args.indexOf('--kv-allocation') + 1], 'streaming');
+  assert.equal(args[args.indexOf('--jev-model') + 1], await realpath(join(f.directory, 'jev.tq')));
+  assert.equal(args[args.indexOf('--jev-priority') + 1], 'jev');
+  const controller = new AbortController();
+  const decision = model.decide({ state: 'hang' }, { signal: controller.signal });
+  for (let i = 0; i < 100 && !(await status()).active; i++) await delay(10);
+  assert.equal((await status()).active, 1);
+  controller.abort();
+  await assert.rejects(decision, { name: 'AbortError' });
+  assert.equal((await status()).active, 0);
+  assert.equal((await model.decide({ state: 'ready' })).decision, 'yes');
 });

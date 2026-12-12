@@ -24,7 +24,6 @@ export function StudioSidebar() {
   const sidebarOpen = useUiStore((state) => state.sidebarOpen);
   const closeSidebar = useUiStore((state) => state.closeSidebar);
   const openSidebar = useUiStore((state) => state.openSidebar);
-  const [engineOpen, setEngineOpen] = useState(true);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const settingsTrigger = useRef<HTMLButtonElement>(null);
 
@@ -64,14 +63,15 @@ export function StudioSidebar() {
           <img src={tyloInferMark} alt="" />
           <span>TyloInfer</span>
         </button>
-        <div className="studio-sidebar-footer">
           <nav
             id="studio-inference-navigation"
             className="studio-inference-navigation"
             aria-label={tr('推理导航', 'Inference navigation')}
-            hidden={!engineOpen}
           >
-            {inferenceLinks.map((item) => (
+            {([[tr('推理', 'Inference'), inferenceLinks.slice(0, 4)], [tr('工具', 'Tools'), inferenceLinks.slice(4)]] as const).map(([label, links]) => (
+              <section key={label}>
+                <h3>{label}</h3>
+                {links.map((item) => (
               <button
                 key={item.path}
                 type="button"
@@ -81,19 +81,11 @@ export function StudioSidebar() {
                 <Icon name={item.icon} size={17} />
                 {tr(...item.label)}
               </button>
+                ))}
+              </section>
             ))}
           </nav>
-          <button
-            type="button"
-            className="studio-engine-trigger"
-            aria-controls="studio-inference-navigation"
-            aria-expanded={engineOpen}
-            onClick={() => setEngineOpen((current) => !current)}
-          >
-            <Icon name="server-rack" size={18} />
-            <span>{tr('推理引擎', 'Inference engine')}</span>
-            <span className="studio-engine-triangle" aria-hidden="true" />
-          </button>
+        <div className="studio-sidebar-footer">
           <button
             type="button"
             ref={settingsTrigger}

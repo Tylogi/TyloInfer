@@ -117,3 +117,17 @@ test('official catalog caches successful providers and preserves a failed provid
     const restored = new Hub({ database, fetch: request }); assert.deepEqual(restored.officialLocal(), next); assert.equal(calls, 4);
   } finally { database.close(); }
 });
+
+test('repository cache isolates revisions, retries failures and preserves GGUF metadata', async () => {
+  let calls = 0;
+  const hub = new Hub({ fetch: async () => ++calls === 1 ? new Response('', { status: 503 }) :
+    response({ siblings: [], gguf: { architecture: 'qwen4', total: 35000000000 } }) });
+  await assert.rejects(hub.get('huggingface', 'owner/model'));
+  const [first, second] = await Promise.all([hub.get('huggingface', 'owner/model'), hub.get('huggingface', 'owner/model', 'main')]);
+  first.files.push({ path: 'bad', url: '' });
+  assert.equal(second.files.length, 0);
+  assert.equal(second.architecture, 'qwen4');
+  assert.equal(second.parameters, 35000000000);
+  await hub.get('huggingface', 'owner/model', 'next');
+  assert.equal(calls, 3);
+});

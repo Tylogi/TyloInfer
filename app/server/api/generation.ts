@@ -216,6 +216,15 @@ export class GenerationController {
       "chat_template_kwargs",
       "n",
     ]);
+    const budget = http.request.headers["x-tyloinfer-output-budget"];
+    if (budget !== undefined) {
+      if (typeof budget !== "string" || (budget !== "default" &&
+          (!/^[0-9]+$/.test(budget) || Number(budget) < 1 || Number(budget) > 2147483647)))
+        throw new ServerError(400, "invalid_output_budget", "Invalid X-TyloInfer-Output-Budget");
+      delete input.max_tokens;
+      delete input.max_completion_tokens;
+      if (budget !== "default") input.max_completion_tokens = Number(budget);
+    }
     if (input.n !== undefined && input.n !== 1)
       throw new ServerError(
         400,

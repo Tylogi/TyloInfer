@@ -4,6 +4,7 @@
 #include "engine/weights/bias.h"
 #include "engine/weights/moe/options.h"
 #include "engine/weights/placement.h"
+#include "engine/weights/load_progress.h"
 #include "engine/weights/source/read.h"
 #include "engine/weights/tensor_parallel.h"
 
@@ -56,13 +57,17 @@ struct Loader {
     Options options;
     Placement placement;
     const char* role = "";
+    LoadProgress progress;
+    LayerLoadProgress track_layer(std::size_t completed, std::size_t total) const {
+        return LayerLoadProgress(progress, completed, total);
+    }
 
     Loader for_layer(Device target) const {
         auto result = *this;
         result.placement.target = target;
         return result;
     }
-    Loader for_streamed_layers(std::string_view tensor_prefix) const;
+    Loader for_streamed_layers(std::string_view tensor_prefix, bool spare_memory_only = false) const;
     const LayerFileRanges& layer_files() const noexcept;
     // The cache must outlive users of the returned reference.
     Cache& cache() const noexcept;

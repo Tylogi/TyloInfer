@@ -1,5 +1,7 @@
+#include "engine/backends/cuda/executor/graph/bindings.h"
 #include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/executor/graph/window.h"
+#include "engine/backends/cuda/executor/graph/verification_readout.h"
 #include "engine/generation/sequence.h"
 #include "engine/backends/cuda/executor/graph/decode.h"
 #include "engine/backends/cuda/executor/graph/routed_profile.h"
@@ -208,6 +210,7 @@ struct DecodeStream::Impl {
     }
 };
 DecodeStream::DecodeStream():impl_(std::make_unique<Impl>()) {}
+DecodeStream::DecodeStream(StreamHandle stream):DecodeStream() { impl_->stream = std::move(stream); }
 DecodeStream::~DecodeStream() = default;
 void DecodeStream::require_current() const {
     const auto current=current_stream();
@@ -236,10 +239,39 @@ void DecodeStream::publish_to(const StreamHandle& consumer) {
     impl_->completed->record(impl_->stream.stream());
     TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamWaitEvent(consumer.stream(), impl_->completed->get(), 0));
 }
+struct DecodeStreamGroup::Impl {
+    StreamHandle consumer;
+    std::vector<DecodeStream*> pending;
+    explicit Impl(const StreamHandle& stream):consumer(stream) {}
+};
+DecodeStreamGroup::DecodeStreamGroup(const StreamHandle& consumer):impl_(std::make_unique<Impl>(consumer)) {}
+DecodeStreamGroup::~DecodeStreamGroup() {
+    try { join(); } catch (...) {}
+}
+std::unique_ptr<tyloi::Executor::Scope> DecodeStreamGroup::enter(DecodeStream& stream) {
+    if (std::ranges::find(impl_->pending, &stream) == impl_->pending.end()) impl_->pending.push_back(&stream);
+    return stream.enter();
+}
+void DecodeStreamGroup::join() {
+    std::exception_ptr failure;
+    for (auto* stream : impl_->pending) {
+        try {
+            auto scope = stream->enter();
+            stream->publish_to(impl_->consumer);
+        } catch (...) { if (!failure) failure = std::current_exception(); }
+    }
+    impl_->pending.clear();
+    if (failure) std::rethrow_exception(failure);
+}
 void DecodeWindow::mark(int layer,const char* phase) {
     profile_layer_=layer;
     if (capture_) capture_->mark_cpu(layer, phase);
     if(!layer_profile_)return;
+    // Four boundaries isolate the row/PLE interval without instrumenting every
+    // small kernel. Diagnostic only; ordinary captures add no timestamps.
+    if(const auto* scope=tyloi::cuda::env_lookup("TYLOINFER_TRACE_LAYER_TIMINGS");scope && std::strcmp(scope,"5")==0 &&
+        std::strcmp(phase,"ple_begin")!=0 && std::strcmp(phase,"ple_end")!=0 &&
+        std::strcmp(phase,"window_begin")!=0 && std::strcmp(phase,"window_end")!=0)return;
     if(const auto* scope=tyloi::cuda::env_lookup("TYLOINFER_TRACE_LAYER_TIMINGS");scope && std::strcmp(scope,"4")==0 &&
         std::strncmp(phase,"qsa_cache_",10)!=0 && std::strcmp(phase,"window_begin")!=0 && std::strcmp(phase,"window_end")!=0)return;
     // Scope 2 keeps the MFE phase boundaries. Timing every small operation
@@ -256,6 +288,7 @@ void DecodeWindow::mark(int layer,const char* phase) {
             "ple_begin","ple_end","gate_up_end","down_end",
             "cpu_merge_begin","cpu_merge_end","resident_gate_up_end","resident_down_end","stream_copy_join","stream_gate_up_join","stream_down_join",
             "gdn_input_end","gdn_recurrence_end","qsa_input_end","qsa_attention_end",
+            "router_projection_end","router_selection_end","routed_stage_end","shared_input_end","routed_input_end",
             "cpu_input_publish_end","route_publish_end","input_fusion_end","head_begin","head_norm_end","head_projection_end"};
         if(std::none_of(std::begin(phases),std::end(phases),
                 [&](const char* allowed){return std::strcmp(phase,allowed)==0;}) &&
@@ -502,6 +535,11 @@ struct DecodeWindow::Sampling {
     }
 };
 struct DecodeWindow::Ownership final : FailedContextOwner {
+    static std::uint64_t next_generation() {
+        static std::atomic<std::uint64_t> next{1};
+        return next.fetch_add(1, std::memory_order_relaxed);
+    }
+    const std::uint64_t generation = next_generation();
     explicit Ownership(cudaStream_t native) {
         const auto current = current_stream();
         stream = current.stream() == native ? current : StreamHandle(current.device_index(), native);
@@ -546,6 +584,7 @@ struct DecodeWindow::Ownership final : FailedContextOwner {
     std::shared_ptr<Context> context;
     std::vector<Tensor> owners;
     std::vector<decode_graph_detail::Layout> layouts;
+    std::optional<DenseGraphBindings> dense_bindings;
     bool has_snapshot = false;
     std::shared_ptr<StreamPool> pool;
     std::vector<std::shared_ptr<StreamPool>> branch_pools;
@@ -916,6 +955,36 @@ std::vector<std::pair<Device,std::size_t>> DecodeWindow::fixed_growth(
     if(host)result.emplace_back(Device{kCPU,0},host);
     return result;
 }
+Tensor DecodeWindow::copy_completed_readout(const Tensor& host) {
+    if (!host || host.is_encoded() || !host.device().is_cpu())
+        throw std::invalid_argument("completed graph readout must be a host tensor");
+    const auto& packet=host.dense();
+    auto owned=cuda::empty(packet.sizes(),packet.options().pinned_memory(false));
+    owned.copy_(packet);
+    return Tensor(std::move(owned));
+}
+void DecodeWindow::prepare_verification_readout(std::int64_t rows) {
+    if (rows < 1 || rows > 32) throw std::invalid_argument("invalid verification readout rows");
+    const ResidentAllocationScope resident;
+    const auto options = TensorOptions().device(Device{kCUDA, current_stream().device_index()});
+    verification_control_ = buffer({1}, options.dtype(kInt32));
+    verification_control_.dense().fill_(1);
+    verification_host_ = buffer({rows, 64}, options.device(kCPU).dtype(kInt64).pinned_memory(true));
+    verification_enabled_ = true;
+    verification_rows_ = 0;
+}
+void DecodeWindow::record_verification_readout(const Tensor& logits) {
+    verification_rows_ = 0;
+    if (!verification_host_ || !logits || !logits.device().is_cuda() || logits.dim() < 2 ||
+            logits.size(-1) < 64 || (logits.scalar_type() != kFloat32 &&
+            logits.scalar_type() != kFloat16 && logits.scalar_type() != kBFloat16)) return;
+    const auto rows = logits.numel() / logits.size(-1);
+    if (rows < 1 || rows > verification_host_.size(0)) return;
+    const auto flat = logits.dense().reshape({rows, logits.size(-1)}).contiguous();
+    const Tensor packet = sample_top_k_compact_if_cuda(flat, 64, verification_control_.dense().data_ptr<int32_t>());
+    publish_readout(packet, verification_host_.dense().narrow(0, 0, rows));
+    verification_rows_ = rows;
+}
 void DecodeWindow::set_compact_sampling(bool enabled,const char* role,int rows) {
     const auto stream=current_stream();
     if(stream.stream()!=stream_)throw std::logic_error("sampling control requires its graph stream");
@@ -928,26 +997,45 @@ void DecodeWindow::set_compact_sampling(bool enabled,const char* role,int rows) 
     std::cerr<<"runtime_mtp_compact_control role="<<role<<" rows="<<rows<<" enabled="<<int(enabled)<<'\n';
     state.previous=int(enabled);
 }
+void DecodeWindow::publish_readout(const Tensor& value,const Tensor& host) {
+    publish_readout(value,host,{},{});
+}
+void DecodeWindow::publish_readout(const Tensor& value, const Tensor& host,
+        const Tensor& second,const Tensor& second_host) {
+    if(second && second.device()!=value.device())
+        throw std::invalid_argument("graph readout packets must share one device");
+    const auto map=[](const Tensor& value,const Tensor& host) -> int64_t* {
+        const auto& packets=value.dense();
+        if(!packets.is_cuda() || packets.scalar_type()!=kInt64 || !packets.is_contiguous() ||
+                !host.is_cpu() || host.scalar_type()!=kInt64 || !host.dense().is_pinned() ||
+                !host.dense().is_contiguous() || packets.sizes()!=host.dense().sizes())
+            throw std::invalid_argument("invalid graph readout packet");
+        void* mapped=nullptr;
+        if(cudaHostGetDevicePointer(&mapped,host.dense().data_ptr(),0)==cudaSuccess && mapped)
+            return static_cast<int64_t*>(mapped);
+        (void)cudaGetLastError();
+        return nullptr;
+    };
+    auto* mapped=map(value,host);
+    auto* second_mapped=second?map(second,second_host):nullptr;
+    if(mapped && (!second || second_mapped)) {
+        sample_publish_packets_cuda(value.dense(),mapped,second?second.dense():DenseTensor{},second_mapped);
+        return;
+    }
+    TYLOINFER_NATIVE_CUDA_CHECK(cudaMemcpyAsync(host.dense().data_ptr(),value.dense().data_ptr(),value.nbytes(),
+        cudaMemcpyDeviceToHost,stream_));
+    if(second)TYLOINFER_NATIVE_CUDA_CHECK(cudaMemcpyAsync(second_host.dense().data_ptr(),second.dense().data_ptr(),
+        second.nbytes(),cudaMemcpyDeviceToHost,stream_));
+}
 Tensor DecodeWindow::sample(const Tensor& logits,const Tensor& greedy_host,const Tensor& compact_host,int rows) {
     auto flat=logits.dense().reshape({rows,-1}).contiguous();
-    const auto publish = [&](const DenseTensor& packets,const Tensor& host) {
-        auto* destination = host.dense().data_ptr<int64_t>();
-        void* mapped = nullptr;
-        if (cudaHostGetDevicePointer(&mapped, destination, 0) == cudaSuccess && mapped) {
-            sample_publish_packets_cuda(packets,static_cast<int64_t*>(mapped));
-            return;
-        }
-        (void)cudaGetLastError();
-        TYLOINFER_NATIVE_CUDA_CHECK(cudaMemcpyAsync(destination,packets.data_ptr(),packets.nbytes(),
-            cudaMemcpyDeviceToHost,stream_));
-    };
+    Tensor compact;
     if((rows>1 || sampling_) && logits.size(-1)>=64) {
         if(!sampling_)throw std::logic_error("compact sampling was not configured");
-        auto compact=sample_top_k_compact_if_cuda(flat,64,sampling_->control.dense().data_ptr<int32_t>());
-        publish(compact,compact_host);
+        compact=Tensor{sample_top_k_compact_if_cuda(flat,64,sampling_->control.dense().data_ptr<int32_t>())};
     }
     auto greedy=sample_greedy_cuda(flat);
-    publish(greedy,greedy_host);
+    publish_readout(greedy,greedy_host,compact,compact_host);
     return Tensor{std::move(greedy)};
 }
 Tensor DecodeWindow::buffer(const std::vector<int64_t>& shape,const TensorOptions& options,bool zero) {
@@ -1066,21 +1154,39 @@ void DecodeWindow::retain(std::span<const DenseTensor* const> dense, std::span<c
     std::vector<decode_graph_detail::Layout> layouts;
     layouts.reserve(retained.size());
     for(const auto& tensor:retained)layouts.push_back(decode_graph_detail::snapshot_layout(tensor));
+    ownership_->dense_bindings = DenseGraphBindings::capture(retained);
     ownership_->owners = std::move(retained);
     ownership_->layouts = std::move(layouts);
     ownership_->has_snapshot = true;
+}
+std::uint64_t DecodeWindow::binding_generation() const noexcept {
+    return ownership_ ? ownership_->generation : 0;
 }
 bool DecodeWindow::matches(std::span<const Tensor> owners) const {
     return matches({}, owners);
 }
 bool DecodeWindow::matches(std::span<const DenseTensor* const> dense, std::span<const Tensor> owners) const {
     if(!ownership_ || !ownership_->has_snapshot)return false;
-    const auto scratch=Executor::current().storage();
     const auto& layouts=ownership_->layouts;
     const bool trace = env_flag("TYLOINFER_TRACE_NATIVE_CUDA_GRAPH", false);
-    if(dense.size()+owners.size()+scratch.size()!=layouts.size()) {
-        if (trace) std::fprintf(stderr, "runtime_graph_storage_miss kind=count dense=%zu owners=%zu scratch=%zu expected=%zu\n",
-            dense.size(), owners.size(), scratch.size(), layouts.size());
+    if (const auto& bindings = ownership_->dense_bindings) {
+        std::size_t index = 0;
+        bool equal = true;
+        for (const auto* tensor : dense) {
+            if (!bindings->matches(index++, *tensor)) { equal = false; break; }
+        }
+        if (equal) for (const auto& tensor : owners) {
+            if (!bindings->matches(index++, tensor)) { equal = false; break; }
+        }
+        if (equal) Executor::current().visit_storage([&](const DenseTensor& tensor) {
+            if (equal && !bindings->matches(index++, tensor)) equal = false;
+        });
+        if (equal && index == bindings->size()) return true;
+        if (!trace) return false;
+    }
+    if(dense.size()+owners.size()>layouts.size()) {
+        if (trace) std::fprintf(stderr, "runtime_graph_storage_miss kind=count dense=%zu owners=%zu expected=%zu\n",
+            dense.size(), owners.size(), layouts.size());
         return false;
     }
     auto layout=layouts.begin();
@@ -1106,12 +1212,20 @@ bool DecodeWindow::matches(std::span<const DenseTensor* const> dense, std::span<
             }
             return false;
         }
-    for (const auto& tensor : scratch)
-        if (!decode_graph_detail::same_layout(*layout++, tensor)) {
-            if (trace) std::fprintf(stderr, "runtime_graph_storage_miss kind=scratch index=%zu\n", std::size_t(layout-layouts.begin()-1));
-            return false;
-        }
-    return true;
+    bool scratch_matches = true;
+    std::size_t scratch_count = 0;
+    Executor::current().visit_storage([&](const DenseTensor& tensor) {
+        ++scratch_count;
+        if (!scratch_matches) return;
+        if (layout == layouts.end() || !decode_graph_detail::same_layout(*layout, tensor)) {
+            if (trace) std::fprintf(stderr, "runtime_graph_storage_miss kind=scratch index=%zu\n", std::size_t(layout-layouts.begin()));
+            scratch_matches = false;
+        } else ++layout;
+    });
+    if (trace && dense.size()+owners.size()+scratch_count!=layouts.size())
+        std::fprintf(stderr, "runtime_graph_storage_miss kind=count dense=%zu owners=%zu scratch=%zu expected=%zu\n",
+            dense.size(), owners.size(), scratch_count, layouts.size());
+    return scratch_matches && layout == layouts.end();
 }
 void DecodeWindow::prepare_pool() {
     if(pool_)return;
@@ -1301,10 +1415,11 @@ bool DecodeWindow::Capture::finish() {
             window.profile_rows_, "capture_end", state.pass);
     }
     if (state.seeded && (state.pass == 1 || state.pass == 2) && !state.same_branches()) state.rediscover();
-    // With only device work, a successful strict pass has already validated
-    // the allocation plan. Host producers and branch pools keep both passes.
-    if (state.pass == 1 && window.tasks_.empty() && window.barriers_.empty() && window.branch_pools_.empty())
-        state.pass = 2;
+    // A completed strict pass validates allocations on every participating
+    // stream and rebuilds host task descriptors. Repeating it adds another
+    // forward pass without changing the validated allocation sizes.
+    // Allocation misses retry validation before recording is admitted.
+    if (state.pass == 1) state.pass = 2;
     state.finished=true;
     return state.pass!=3;
 }
@@ -1451,6 +1566,14 @@ void DecodeWindow::replay_to(DecodeStream& producer, const StreamHandle& consume
 
 bool DecodeWindow::enqueue_if_device_only() {
     if(!tasks_.empty() || !barriers_.empty() || layer_profile_ || mapped_batch_input_)return false;
+    if (verification_rows_) {
+        const auto* readout = VerificationReadout::current();
+        if (readout && readout->rows() > 0) return false;
+        if (verification_enabled_) {
+            verification_control_.dense().fill_(0);
+            verification_enabled_ = false;
+        }
+    }
     if(!valid() || failed_)throw std::logic_error("MFQ device graph is not ready");
     std::string error;
     if(!graphs_.find(0,1)->launch(stream_,error)) {
@@ -1462,6 +1585,12 @@ bool DecodeWindow::enqueue_if_device_only() {
 
 void DecodeWindow::run() {
     if(failed_ || !valid())throw std::runtime_error("MFQ window is unavailable after a failed execution");
+    auto* readout = VerificationReadout::current();
+    const bool ranked = readout && readout->rows() > 0 && verification_rows_ > 0;
+    if (verification_control_ && ranked != verification_enabled_) {
+        verification_control_.dense().fill_(ranked ? 1 : 0);
+        verification_enabled_ = ranked;
+    }
     const auto* trace_option=tyloi::cuda::env_lookup("TYLOINFER_TRACE_MOE_SERVE");
     const bool trace_all=trace_option && trace_option[0]=='3';
     const bool trace=trace_option && trace_option[0] && trace_option[0]!='0' &&
@@ -1546,6 +1675,10 @@ void DecodeWindow::run() {
                 sample(serve_ns_);
                 host_io_ns += serve_ns_ - before;
             }
+        }
+        if (ranked) {
+            const auto packet = verification_host_.dense().narrow(0, 0, verification_rows_);
+            readout->append(copy_completed_readout(packet));
         }
         // Only after all GPU consumers finish may adaptation overwrite L1.
         checkpoint("finish");

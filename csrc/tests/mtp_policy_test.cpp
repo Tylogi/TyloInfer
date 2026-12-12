@@ -28,6 +28,69 @@ int main() {
     check_resident_depth_policy();
     using namespace tyloi::engine::mtp;
     {
+        v1::BatchDepthPolicy policy({"unprofitable-width"}, 3);
+        policy.set_probe_horizon(4096, 1);
+        v1::BatchDepthPolicy::Clock::time_point now{};
+        std::array<bool, 4> installed{};
+        std::array<int, 4> samples{};
+        for (int step = 0; step < 100; ++step) {
+            const int depth = policy.depth();
+            const auto started = now;
+            const auto cost = depth == 0 ? 10 : depth == 1 ? 15 : depth == 2 ? 50 : 20;
+            if (depth && !installed[depth]) {
+                installed[depth] = true;
+                now += std::chrono::milliseconds(cost + 40);
+                policy.observe(depth, std::array<int, 1>{depth}, started, now, false, false);
+                continue;
+            }
+            ++samples[depth];
+            now += std::chrono::milliseconds(cost);
+            policy.observe(depth, std::array<int, 1>{depth}, started, now, true, false);
+        }
+        require(samples[1] > 0 && samples[2] == 1 && samples[3] > 0);
+    }
+    {
+        v1::BatchDepthPolicy policy({"warming-target-cache"}, 3);
+        policy.set_probe_horizon(256, 1);
+        v1::BatchDepthPolicy::Clock::time_point now{};
+        bool drafted = false, installed = false;
+        int refreshed = 0;
+        for (int step = 0; step < 50; ++step) {
+            const int depth = policy.depth();
+            require(depth <= 1);
+            const auto started = now;
+            if (depth && !installed) {
+                installed = true;
+                now += std::chrono::milliseconds(72);
+                policy.observe(depth, std::array<int, 1>{1}, started, now, false, false);
+                continue;
+            }
+            if (!depth && drafted) ++refreshed;
+            now += std::chrono::milliseconds(depth ? 22 : drafted ? 10 : 30);
+            policy.observe(depth, std::array<int, 1>{depth ? 1 : 0}, started, now, true, false);
+            drafted |= depth != 0;
+        }
+        require(installed && drafted && refreshed >= 5);
+        require(policy.cost(0) == 10.);
+    }
+    {
+        v1::BatchDepthPolicy policy({"temporary-ordinary"}, 3);
+        policy.set_probe_horizon(256, 1);
+        policy.start_parked(128);
+        require(!policy.can_release_verification_workspace());
+        policy.set_probe_horizon(129, 1);
+        require(!policy.can_release_verification_workspace());
+        policy.set_probe_horizon(128, 1);
+        require(policy.can_release_verification_workspace());
+        policy.verification_workspace_checked(true);
+        require(!policy.can_release_verification_workspace());
+        policy.start_parked(16);
+        policy.set_probe_horizon(64, 1);
+        require(!policy.can_release_verification_workspace());
+        policy.set_probe_horizon(8, 1);
+        require(policy.can_release_verification_workspace());
+    }
+    {
         using namespace std::chrono_literals;
         for (const int lanes : {1, 3}) {
             CohortPolicy resident(std::vector<std::string>(lanes, "resident"), 5, 0, true);
@@ -138,6 +201,7 @@ int main() {
         for(bool batch:{false,true}) {
             PolicyState state;
             AdaptivePolicy fixed(3, &state, true, batch, 3);
+            require(static_cast<const DepthPolicy&>(fixed).fixed_depth() == 3);
             for(int i=0;i<40;++i) {
                 fixed.observe(3,0,1000.0);
                 fixed.observe_plain(1.0);

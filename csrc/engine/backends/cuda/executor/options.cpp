@@ -438,7 +438,8 @@ std::int64_t continuous_ffn_tile() {
     const auto* value = tyloi::cuda::env_lookup("TYLOINFER_CONTINUOUS_FFN_TILE");
     if (!value || std::string_view(value) == "16") return 16;
     if (std::string_view(value) == "8") return 8;
-    throw std::runtime_error("continuous FFN tile must be 8 or 16 rows");
+    if (std::string_view(value) == "32") return 32;
+    throw std::runtime_error("continuous FFN tile must be 8, 16 or 32 rows");
 }
 std::optional<bool> gdn_packed_qkv() {
     if (const auto* value = tyloi::cuda::env_lookup("TYLOINFER_GDN_PACKED_QKV")) return value[0] != '0';

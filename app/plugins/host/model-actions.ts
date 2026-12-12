@@ -3,7 +3,7 @@ import { validPayload, fields, id, integer, loadOptions, model, object, text } f
 export function resolveModelAction(endpoint: string, payload: any): RpcCall | null {
   if (endpoint === 'models/configuration-get' && fields(payload, [])) return { kind: 'read', validResult: object };
   if (endpoint === 'models/configuration-set') {
-    if (!fields(payload, ['defaults', 'maxModels', 'maxRequests', 'memoryBudgetBytes', 'preferRemote', 'localFallback']) || payload.defaults !== undefined && !loadOptions(payload.defaults) || ['maxModels', 'maxRequests'].some(key => payload[key] !== undefined && !integer(payload[key], 1, 1024)) || payload.memoryBudgetBytes !== undefined && payload.memoryBudgetBytes !== null && !integer(payload.memoryBudgetBytes, 1) || ['preferRemote', 'localFallback'].some(key => payload[key] !== undefined && typeof payload[key] !== 'boolean')) return null;
+    if (!fields(payload, ['defaults', 'maxModels', 'maxRequests', 'memoryBudgetBytes', 'preferRemote', 'localFallback']) || payload.defaults !== undefined && !loadOptions(payload.defaults) || ['maxModels', 'maxRequests'].some(key => payload[key] !== undefined && !integer(payload[key], 1, key === 'maxRequests' ? 32 : 1024)) || payload.memoryBudgetBytes !== undefined && payload.memoryBudgetBytes !== null && !integer(payload.memoryBudgetBytes, 1) || ['preferRemote', 'localFallback'].some(key => payload[key] !== undefined && typeof payload[key] !== 'boolean')) return null;
     const encoded = validPayload(payload); if (!encoded) return null;
     return { kind: 'write', validResult: object };
   }

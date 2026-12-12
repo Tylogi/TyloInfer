@@ -73,10 +73,11 @@ static bool write_stdio_protocol(const json & frame) {
 
 class MfqStdioTransport final : public MfqTransport {
 public:
-    explicit MfqStdioTransport(MfqRuntimeTransportConfig config)
-        : config_(std::move(config)) {}
+    MfqStdioTransport(MfqRuntimeTransportConfig config, const tyloi::engine::Engine* jev)
+        : config_(std::move(config)), jev_(jev) {}
 
     int run(const tyloi::engine::Engine & engine) override {
+        const auto& decisions = jev_ ? *jev_ : engine;
         const bool duplex = engine.info().duplex;
         if (stdio_protocol_fd < 0) {
             throw std::runtime_error(
@@ -164,7 +165,7 @@ public:
                 }},
             });
         };
-        const auto add_runtime_metrics = [&](json & value) {
+        const auto add_runtime_metrics = [&](json & value, bool include_activity = false) {
 
             const auto snapshot = engine.snapshot();
             const auto& metrics = snapshot.engine;
@@ -174,12 +175,33 @@ public:
             for (const auto& item : metrics) {
                 value[item.first] = item.second;
             }
+            for (const auto & item : snapshot.session) value[item.first] = item.second;
+            if (!include_activity) return;
+            const auto progress_json = [](const tyloi::engine::RequestActivity& value) {
+                return json{{"id", value.id}, {"phase", value.phase}, {"prompt_tokens", value.prompt_tokens},
+                    {"processed_tokens", value.processed_tokens}, {"generated_tokens", value.generated_tokens},
+                    {"first_step_tokens", value.first_step_tokens}, {"prefill_tps", value.prefill_tps},
+                    {"cached_tokens", value.cached_tokens}, {"decode_tps", value.decode_tps}, {"average_decode_tps", value.average_decode_tps},
+                    {"peak_decode_tps", value.peak_decode_tps}, {"elapsed_seconds", value.elapsed_seconds},
+                    {"updated_at", value.updated_at}};
+            };
+            auto requests = json::array(), experts = json::array();
+            std::size_t queued = 0;
+            for (const auto& progress : snapshot.activity) {
+                queued += progress.phase == "queued";
+                requests.push_back(progress_json(progress));
+            }
+            for (const auto& row : snapshot.experts)
+                experts.push_back({{"id", row.id}, {"layer", row.layer}, {"device", row.device},
+                    {"sampled", row.sampled}, {"heat", row.heat}, {"resident", row.resident}});
+            value["activity"] = {{"model", config_.model_name}, {"instance_id", config_.model_name},
+                {"state", "loaded"}, {"active_requests", snapshot.requests - std::min(snapshot.requests, queued)},
+                {"queued_requests", queued}, {"sample_age_seconds", value["runtime_metrics_age_ms"].get<double>() / 1000},
+                {"requests", std::move(requests)}, {"experts", std::move(experts)},
+                {"last_request", snapshot.last_request ? progress_json(*snapshot.last_request) : json(nullptr)}};
         };
         const auto add_session_metrics = [&](json & value) {
-
-            for (const auto & item : engine.snapshot().session) {
-                value[item.first] = item.second;
-            }
+            for (const auto& item : engine.snapshot().session) value[item.first] = item.second;
         };
         const auto health = [&] {
             json value = {
@@ -187,7 +209,7 @@ public:
                 {"model", config_.model_name},
                 {"model_type", config_.model_type},
                 {"probability_available", engine.info().probability},
-                {"decisions_available", engine.info().decisions},
+                {"decisions_available", decisions.info().decisions},
                 {"model_capabilities", model_capabilities},
                 {"vision_supported", vision_supported},
                 {"vision_available", vision_available},
@@ -206,7 +228,6 @@ public:
                 {"chat_template_capabilities", chat_template_capabilities},
             };
             add_runtime_metrics(value);
-            add_session_metrics(value);
             return value;
         };
         const auto status = [&] {
@@ -230,8 +251,7 @@ public:
             value["mtp_enabled_default"] = sampling_defaults.enable_mtp;
             value["duplex_available"] = static_cast<bool>(duplex);
             value["duplex_active"] = duplex_active();
-            add_runtime_metrics(value);
-            add_session_metrics(value);
+            add_runtime_metrics(value, true);
             return value;
         };
         const auto reap_tasks = [&](bool all) {
@@ -322,7 +342,7 @@ public:
                         "target_id", std::string());
                     for(const auto& task:tasks) if(task.id==target)
                         task.submitted->wait(false,std::memory_order_acquire);
-                    const bool cancelled = engine.cancel(target);
+                    const bool cancelled = engine.cancel(target) || (jev_ && jev_->cancel(target));
                     if (!id.empty()) {
                         send_result(id, {
                             {"status", "ok"},
@@ -832,7 +852,7 @@ public:
                     continue;
                 }
                 if (op == "decide") {
-                    const auto info = engine.info();
+                    const auto info = decisions.info();
                     if (!info.decisions)
                         throw ApiError(501, "decisions_unavailable", "decision reads are unavailable for this model");
                     auto decision = info.model_type == "lfm3_d1"
@@ -847,7 +867,7 @@ public:
                             tyloi::engine::EngineRequest work;
                             work.id = id;
                             work.decision = std::move(decision.input);
-                            auto output = engine.submit(std::move(work));
+                            auto output = decisions.submit(std::move(work));
                             submitted->store(true, std::memory_order_release);
                             submitted->notify_all();
                             auto reads = collect_decisions(*output);
@@ -1003,6 +1023,7 @@ public:
         }
 
         for(const auto& task:tasks)task.submitted->wait(false,std::memory_order_acquire);
+        if (jev_) jev_->cancel_all();
         engine.cancel_all();
         close_realtime("");
         reap_tasks(true);
@@ -1011,9 +1032,14 @@ public:
 
 private:
     MfqRuntimeTransportConfig config_;
+    const tyloi::engine::Engine* jev_;
 };
 
 } // namespace
+
+void report_stdio_load_progress(std::size_t completed, std::size_t total) {
+    write_stdio_protocol({{"v", 1}, {"type", "load_progress"}, {"completed", completed}, {"total", total}});
+}
 
 void prepare_mfq_stdio_transport() {
     std::lock_guard<std::mutex> lock(stdio_protocol_mutex);
@@ -1057,6 +1083,6 @@ void prepare_mfq_stdio_transport() {
 }
 
 std::unique_ptr<MfqTransport> make_mfq_stdio_transport(
-        MfqRuntimeTransportConfig config) {
-    return std::make_unique<MfqStdioTransport>(std::move(config));
+        MfqRuntimeTransportConfig config, const tyloi::engine::Engine* jev) {
+    return std::make_unique<MfqStdioTransport>(std::move(config), jev);
 }

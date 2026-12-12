@@ -8,6 +8,7 @@
 #include <memory>
 #include <vector>
 
+class TqGemmResources;
 namespace tyloi::cuda { class BlasResources; }
 namespace tyloi::cuda::gguf { struct GgufPrefillProduct; }
 
@@ -16,7 +17,7 @@ TrellisProjectionView view(const ::tyloi::encoding::TqTensor& weight);
 // Temporary arithmetic storage only; image residency and activations are separate.
 std::size_t projection_scratch_bytes(std::int64_t outputs, std::int64_t columns,
     std::int64_t tokens, ScalarType type, std::int64_t groups = 1);
-DenseTensor project(const ::tyloi::encoding::TqTensor& weight, BlasResources*, DenseTensor input);
+DenseTensor project(const ::tyloi::encoding::TqTensor& weight, BlasResources*, DenseTensor input, TqGemmResources* = nullptr);
 gguf::GgufPrefillProduct prefill_product(const encoding::TqTensor& weight, const DenseTensor& input,
     const DenseTensor& input_exponents = {});
 DenseTensor project_prefill_residual(const ::tyloi::encoding::TqTensor& weight,
@@ -47,6 +48,6 @@ public:
     explicit TqProjectionGroup(std::vector<::tyloi::encoding::TqTensor>);
     void join_prefix(std::size_t count);
     bool defined()const noexcept{return !weights_.empty();}
-    std::vector<::tyloi::DenseTensor> forward(tyloi::cuda::BlasResources*,::tyloi::DenseTensor)const;
-    ::tyloi::DenseTensor swiglu(tyloi::cuda::BlasResources*,::tyloi::DenseTensor)const;
+    std::vector<::tyloi::DenseTensor> forward(tyloi::cuda::BlasResources*,::tyloi::DenseTensor, TqGemmResources* = nullptr)const;
+    ::tyloi::DenseTensor swiglu(tyloi::cuda::BlasResources*,::tyloi::DenseTensor, TqGemmResources* = nullptr)const;
 };

@@ -76,6 +76,12 @@ struct TqLayout {
         if(words&~mask)throw std::overflow_error("TQ row word offset exceeds format capacity");
         return (d&~mask)|words;
     }
+    // A published PLE table may pair two logical 128-value rows in one
+    // column-scaled 256-value ring. Never infer this from padding alone.
+    bool paired_rows(std::uint64_t logical_rows, std::uint64_t logical_width) const noexcept {
+        return !compact && columns && width == 256 && logical_width == 128 &&
+            std::uint64_t(rows) * 2 == logical_rows;
+    }
     TqLayout()=default;
     TqLayout(const std::uint8_t* p,std::size_t size) {
         if(size<64)throw std::invalid_argument("truncated TQ header");
@@ -363,7 +369,8 @@ inline std::vector<std::int64_t> tq_tensor_shape(std::size_t bytes,
     const auto rows=std::uint64_t(logical[logical.size()-2]);
     const auto experts=logical.size()==3?std::uint64_t(logical.front()):1;
     if ((expert_container && (segments.size()!=experts || segments.front()->layout().rows!=rows)) ||
-        (!expert_container && segments.front()->layout().rows!=experts*rows))
+        (!expert_container && segments.front()->layout().rows!=experts*rows &&
+            !(logical.size()==2 && segments.front()->layout().paired_rows(rows, logical.back()))))
         throw std::invalid_argument("TQ logical rows differ");
     return logical;
 }

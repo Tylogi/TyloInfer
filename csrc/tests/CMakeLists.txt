@@ -86,6 +86,7 @@ function(tyloinfer_add_core_test target source)
 endfunction()
 
 tyloinfer_add_core_test(tyloinfer-tq-rows-test tq_rows_test.cpp)
+tyloinfer_add_core_test(tyloinfer-engine-memory-metrics-test engine_memory_metrics_test.cpp)
 tyloinfer_add_core_test(tyloinfer-packed-tq-cpu-test packed_tq_cpu_test.cpp)
 target_link_libraries(tyloinfer-packed-tq-cpu-test PRIVATE mfq-cpu-ops mfq-ggml)
 tyloinfer_add_core_test(tyloinfer-qsa-precision-policy-test qsa_precision_policy_test.cpp)
@@ -233,6 +234,10 @@ add_test(NAME tyloinfer-inference-test COMMAND tyloinfer-inference-test)
 add_executable(tyloinfer-request-executor-test request_executor_test.cpp)
 tyloinfer_link_engine_test(tyloinfer-request-executor-test)
 add_test(NAME tyloinfer-request-executor-test COMMAND tyloinfer-request-executor-test)
+
+add_executable(tyloinfer-execution-group-test execution_group_test.cpp)
+target_link_libraries(tyloinfer-execution-group-test PRIVATE mfq-engine)
+add_test(NAME tyloinfer-execution-group-test COMMAND tyloinfer-execution-group-test)
 
 add_executable(tyloinfer-shared-execution-test batch_execution_test.cpp)
 target_link_libraries(tyloinfer-shared-execution-test PRIVATE mfq-engine)

@@ -9,6 +9,8 @@
 #endif
 #if TYLOINFER_CLI_CUDA
 #include "cuda_startup.h"
+#include <cuda_runtime_api.h>
+#include "plugins/abi.h"
 #include "engine/backends/cuda/executor/qsa/tq_cache.h"
 #include "engine/models/lfm3/serving.h"
 #endif
@@ -51,7 +53,14 @@ void print_help() {
         << "  --model-name NAME               API model name\n"
         << "  --api-key KEY                   API key\n"
         << "  --sampling-profile PATH         sampling profile override\n"
-        << "  --continuous-batching N         maximum concurrent sequences\n"
+#if TYLOINFER_CLI_CUDA
+        << "  --jev-model PATH                co-host a streamed Jev decision model (stdio)\n"
+        << "  --jev-priority primary|jev      select who runs first when both have work\n"
+#endif
+        << "  --max-concurrent-requests N     concurrent request limit (CUDA default 4)\n"
+#if TYLOINFER_CLI_CUDA
+        << "  --kv-allocation safe|streaming  reserve KV at load or grow as needed\n"
+#endif
         << "  --prefill-chunk-size auto|N     compute chunk limit (default auto, max 8192)\n"
         << "  --tokenizer PATH                external tokenizer GGUF\n"
         << "  --ctx-size N                    context size; 0 selects a default\n"
@@ -84,6 +93,8 @@ struct RuntimeOptions : tyloi::engine::EngineOptions {
     bool transport_mode = false;
     bool stdio_mode = false;
     bool inspect_model_json = false;
+    std::string jev_model;
+    bool jev_priority = false;
 };
 
 RuntimeOptions parse_runtime(ArgCursor& args) {
@@ -128,10 +139,24 @@ RuntimeOptions parse_runtime(ArgCursor& args) {
             }
             transport_option = true;
         }
-        else if (option == "--continuous-batching") {
+#if TYLOINFER_CLI_CUDA
+        else if (option == "--jev-model") result.jev_model = args.value(option);
+        else if (option == "--jev-priority") {
+            const auto priority = args.value(option);
+            if (priority != "primary" && priority != "jev") usage_error("invalid Jev priority");
+            result.jev_priority = priority == "jev";
+        }
+        else if (option == "--kv-allocation") {
+            const auto mode=args.value(option);
+            if(mode=="safe")result.kv.allocation=tyloi::engine::KvAllocationMode::safe;
+            else if(mode=="streaming")result.kv.allocation=tyloi::engine::KvAllocationMode::streaming;
+            else usage_error("--kv-allocation must be safe or streaming");
+        }
+#endif
+        else if (option == "--continuous-batching" || option == "--max-concurrent-requests") {
             result.continuous_batching = integer<int>(args.value(option), option);
-            if (result.continuous_batching < 0) {
-                usage_error("--continuous-batching must be non-negative");
+            if (result.continuous_batching < (option == "--continuous-batching" ? 0 : 1) || result.continuous_batching > 32) {
+                usage_error("concurrent request limit must be in [1, 32] (legacy --continuous-batching also accepts 0)");
             }
             transport_option = true;
         }
@@ -158,6 +183,8 @@ RuntimeOptions parse_runtime(ArgCursor& args) {
         else usage_error("unknown option: " + std::string(option));
     }
 
+    if ((!result.jev_model.empty() && !result.stdio_mode) || (result.jev_priority && result.jev_model.empty()))
+        usage_error("Jev pairing requires --jev-model and --transport stdio");
     if (result.model_path.empty()) usage_error("--model is required");
     const int modes = static_cast<int>(result.transport_mode) +
         static_cast<int>(result.inspect_model_json);
@@ -202,7 +229,26 @@ int run_transport_runtime(RuntimeOptions& options) {
         }
     }
 
+    if (options.stdio_mode && tyloi::engine::environment_value("TYLOINFER_REPORT_LOAD_PROGRESS"))
+        options.load_progress = report_stdio_load_progress;
     auto engine = tyloi::engine::load(options);
+    std::unique_ptr<tyloi::engine::Engine> jev;
+#if TYLOINFER_CLI_CUDA
+    if (!options.jev_model.empty()) {
+        if (engine->info().decisions) throw std::invalid_argument("Jev requires a primary generation model");
+        tyloi::engine::EngineOptions auxiliary;
+        auxiliary.device = options.device;
+        auxiliary.model_path = options.jev_model;
+        auxiliary.jev_full_vram = false;
+        jev = tyloi::engine::load(std::move(auxiliary));
+        if (!jev->info().decisions) throw std::invalid_argument("Expected a Jev decision model");
+        using Group = tyloi::engine::ExecutionGroup;
+        auto group = std::make_shared<Group>();
+        engine->coordinate(group, Group::Role::primary);
+        jev->coordinate(group, Group::Role::auxiliary,
+            options.jev_priority ? Group::Priority::auxiliary : Group::Priority::primary);
+    }
+#endif
     const auto info = engine->info();
     if (options.transport_api_key.empty()) {
         const char* env_key = tyloi::engine::environment_value("TYLOINFER_API_KEY");
@@ -238,7 +284,7 @@ int run_transport_runtime(RuntimeOptions& options) {
             tyloi::engine::mtp::kMaximumBlockwiseDraftDepth;
 
     auto transport = options.stdio_mode
-        ? make_mfq_stdio_transport(transport_config)
+        ? make_mfq_stdio_transport(transport_config, jev.get())
         : make_mfq_http_transport(transport_config);
     return transport->run(*engine);
 }
@@ -250,6 +296,9 @@ int execute_runtime(RuntimeOptions options) {
             nlohmann::json result{{"architecture", source->architecture()},
                 {"config", nlohmann::json::parse(tyloi::models::config_json(*source, options.config_path))},
                 {"paths", nlohmann::json::array()}, {"tensors", nlohmann::json::object()}};
+            const auto defaults = models::context_defaults(result.at("config").dump());
+            result["default_context_size"] = defaults.context_size;
+            result["sparse_attention"] = defaults.sparse_attention;
             result["structured_decisions"] = tyloi::models::decision_spec(*source).has_value();
 #if TYLOINFER_CLI_CUDA
             const auto& config = result.at("config");
@@ -282,9 +331,18 @@ int execute_runtime(RuntimeOptions options) {
 int run_runtime(int argc, char** argv) {
     try {
 #if TYLOINFER_CLI_CUDA
+        if (argc == 2 && std::string_view(argv[1]) == "--runtime-info-json") {
+            std::cout << nlohmann::json{{"backend", "cuda"}, {"abi", TYLOINFER_PLUGIN_ABI},
+                {"cuda_runtime_major", CUDART_VERSION / 1000}}.dump() << '\n';
+            return 0;
+        }
         cuda::configure_cuda_startup();
 #endif
 #if TYLOINFER_CLI_METAL
+        if (argc == 2 && std::string_view(argv[1]) == "--runtime-info-json") {
+            std::cout << R"({"backend":"metal"})" << '\n';
+            return 0;
+        }
         if (argc == 2 && std::string_view(argv[1]) == "--self-test-metal") {
             return with_command_errors([] {
                 tyloi::metal::self_test();

@@ -21,6 +21,7 @@ struct TrellisProjectionView {
     int input_columns;   // Logical input width; padding is masked in the kernel.
     int gslog;
     int columns;         // 0: subgroup selectors; 1: FP16 input-column scales.
+    int column_offset = 0; // Sparse embedding phase in an intact encoded ring.
 };
 
 // dtype=0: FP16; dtype=1: BF16; dtype=2: FP32 input/output. FP32 accumulation;
@@ -47,6 +48,22 @@ extern "C" TYLOINFER_TRELLIS_API int mfq_tq_gemv_batch(const TrellisProjectionVi
 extern "C" TYLOINFER_TRELLIS_API int mfq_tq_swiglu_batch(const TrellisProjectionView* gate,
     const TrellisProjectionView* up,const void* x,void* hidden,int count,int max_rows,
     int input_stride,int output_stride,int dtype,int warps,int rows_per_block,cudaStream_t stream);
+// Fixed pinned resident views: singleton FP16 routes, native int32/int64 IDs.
+// Invalid IDs or missing projection views write zero for the complete route.
+extern "C" TYLOINFER_TRELLIS_API int mfq_tq_fixed_resident_swiglu_f16(
+    const TrellisProjectionView* gate,const TrellisProjectionView* up,const TrellisProjectionView* down,
+    const void* ids,int id_bytes,const void* input,void* hidden,int routes,int rows,int experts,
+    float limit,cudaStream_t stream);
+extern "C" TYLOINFER_TRELLIS_API int mfq_tq_fixed_resident_down_f16(
+    const TrellisProjectionView* gate,const TrellisProjectionView* up,const TrellisProjectionView* down,
+    const void* ids,int id_bytes,const void* hidden,void* output,int routes,int rows,int width,int experts,
+    cudaStream_t stream);
+// Exactly eight singleton routes; preserves rounded-pair weighted summation.
+extern "C" TYLOINFER_TRELLIS_API int mfq_tq_fixed_resident_down_reduce_f16(
+    const TrellisProjectionView* gate,const TrellisProjectionView* up,const TrellisProjectionView* down,
+    const void* ids,int id_bytes,const void* hidden,const float* weights,void* output,
+    int rows,int width,int experts,cudaStream_t stream);
+
 // Runtime view tables indexed by device expert IDs. Callers publish selected
 // immutable views on this stream and retain their images until completion.
 // This avoids rebuilding/uploading a selected-view array for every token.
@@ -252,6 +269,13 @@ extern "C" TYLOINFER_TRELLIS_API int mfq_tq_grouped_gemm(TrellisProjectionView w
 extern "C" TYLOINFER_TRELLIS_API int mfq_tq_float_gemm(TrellisProjectionView weight,
     const void* x,void* output,int tokens,int groups,int dtype,void* workspace,
     uint64_t workspace_bytes,void* blas,cudaStream_t stream);
+// Exact FP32 prefill: decode a larger wave, then run the original minimum-
+// workspace GEMM subtiles on independent owned streams/handles. Fan-in is
+// enqueued on stream before returning; failures drain all workers.
+extern "C" TYLOINFER_TRELLIS_API int mfq_tq_float_gemm_parallel(TrellisProjectionView weight,
+    const float* x,float* output,int tokens,void* workspace,uint64_t workspace_bytes,
+    int workers,void* const* handles,const cudaStream_t* streams,
+    cudaEvent_t ready,const cudaEvent_t* done,cudaStream_t stream);
 extern "C" TYLOINFER_TRELLIS_API int mfq_tq_swiglu_tokens(TrellisProjectionView gate,
     TrellisProjectionView up,const void* x,void* output,int tokens,int dtype,cudaStream_t stream);
 // Contiguous [tokens, routes, width] expert outputs and FP32 [tokens, routes]

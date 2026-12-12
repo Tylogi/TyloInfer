@@ -387,6 +387,22 @@ Cache::Activity Cache::activity() const {
     return {bytes, 0};
 }
 
+RoutedTimings Cache::routed_timings() const {
+    RoutedTimings result;
+    for (const auto& pool : data_->routed_pools) result += pool->timings();
+    return result;
+}
+
+ExpertActivitySnapshot Cache::expert_activity() const {
+    ExpertActivitySnapshot result;
+    for (std::size_t index = 0; index < data_->routed_pools.size(); ++index)
+        for (auto row : data_->routed_pools[index]->expert_activity()) {
+            row.id = std::to_string(index) + ":" + row.id;
+            result.push_back(std::move(row));
+        }
+    return result;
+}
+
 std::size_t Cache::budget() const {
     return routed_bytes(data_->routed_pools, &RoutedWeightPool::budget);
 }

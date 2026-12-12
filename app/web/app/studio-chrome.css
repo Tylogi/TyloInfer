@@ -182,16 +182,16 @@
   display: grid;
   flex: 0 1 auto;
   min-height: 0;
-  max-height: 42dvh;
+  align-content: start;
+  flex: 1;
   width: 100%;
   gap: 2px;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
-.studio-inference-navigation[hidden] {
-  display: none;
-}
-.studio-inference-navigation > button {
+.studio-inference-navigation h3 { margin: 16px 10px 6px; color: var(--ink-muted); font-size: 12px; }
+.studio-inference-navigation section { display: grid; gap: 2px; }
+.studio-inference-navigation button {
   display: flex;
   min-height: 37px;
   align-items: center;
@@ -205,8 +205,8 @@
   font-size: 13px;
   text-align: left;
 }
-.studio-inference-navigation > button:hover,
-.studio-inference-navigation > button[aria-current='page'] {
+.studio-inference-navigation button:hover,
+.studio-inference-navigation button[aria-current='page'] {
   background: var(--surface-hover);
   color: var(--ink);
 }

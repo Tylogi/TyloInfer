@@ -68,5 +68,17 @@ inline void verify_shared_projection_inputs(int columns = 256) {
         for (std::size_t i = 0; i < weights.size(); ++i)
             same(result[i], gg::project(weights[i], input), "shared Q8 group changed a mixed-format result");
     }
+    const auto q8 = std::find_if(weights.begin(), weights.end(),
+        [](const auto& weight) { return weight.type == GGML_TYPE_Q8_0; });
+    require(q8 != weights.end(), "Q8 projection fixture is absent");
+    const std::vector<GgmlQuantizedTensor> homogeneous{*q8, *q8, *q8};
+    for (int rows : {2, 3, 4}) for (auto type : {kFloat16, kFloat32, kBFloat16}) {
+        const auto input = values({1, rows, columns}, type, .3f);
+        const auto expected = gg::project(*q8, input);
+        const auto result = gg::project_group(homogeneous, input);
+        require(result.size() == homogeneous.size(), "homogeneous Q8 group lost a projection");
+        for (const auto& output : result)
+            same(output, expected, "homogeneous Q8 group changed the projection result");
+    }
 }
 } // namespace tyloi::cuda::test::gguf_shared_projection_contract

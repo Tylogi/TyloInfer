@@ -96,11 +96,11 @@ struct QsaFixture {
             std::move(projected),output,history_only);return result?result.dense():DenseTensor{};
     }
     DenseTensor forward_graph(const DenseTensor& hidden,const DenseTensor& positions,const DenseTensor& cache_positions,
-        std::vector<Tensor> projected={},bool output=true,bool history_only=false) {
+        std::vector<Tensor> projected={},bool output=true,bool history_only=false,bool query_tail=false) {
         const auto caller=current_stream();
         auto scope=executor.enter();StreamGuard stream(caller);
         auto result=operation->forward_graph(*state,hidden,positions,cache_positions,
-            std::move(projected),output,history_only);return result?result.dense():DenseTensor{};
+            std::move(projected),output,history_only,query_tail);return result?result.dense():DenseTensor{};
     }
     std::vector<Tensor> project_inputs(const DenseTensor& input) {
         const auto caller=current_stream();
@@ -118,9 +118,9 @@ struct QsaFixture {
         const auto caller=current_stream();
         auto scope=executor.enter();StreamGuard stream(caller);operation->prepare_graph(*state,positions,capacity);
     }
-    void advance_graph(int64_t tokens) {
+    void advance_graph(int64_t tokens,int64_t attention_rows=-1) {
         const auto caller=current_stream();
-        auto scope=executor.enter();StreamGuard stream(caller);operation->advance_graph(*state,tokens);
+        auto scope=executor.enter();StreamGuard stream(caller);operation->advance_graph(*state,tokens,attention_rows);
     }
     void leave_graph() {
         const auto caller=current_stream();

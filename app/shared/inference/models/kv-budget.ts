@@ -34,7 +34,7 @@ export class KvBudget {
       return 'legacy';
     }
     const compatible =
-      ['auto', 'auto_ssd'].includes(settings.kvPlacement ?? 'auto') &&
+      (settings.kvAllocation === 'safe' || ['auto', 'auto_ssd'].includes(settings.kvPlacement ?? 'auto')) &&
       settings.kvAllocation !== 'dynamic' &&
       !settings.kvQuantizationBits &&
       text.indexer_compress_ratio === 4 &&

@@ -596,6 +596,7 @@ void load(Model& model, const ::tyloi::weights::Loader& weights,
         if (load_layers) {
             model.layers.reserve(static_cast<std::size_t>(config.num_hidden_layers));
             for (int index = 0; index < config.num_hidden_layers; ++index) {
+                const auto progress = weights.track_layer(index, config.num_hidden_layers);
                 const int device = placement.device_for_layer(index);
                 MfqCudaGuard layer_guard(device);
                 const auto& type = model.metadata.layer_types.at(static_cast<std::size_t>(index));

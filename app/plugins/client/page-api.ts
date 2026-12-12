@@ -12,6 +12,10 @@ export function createPageApi(connection: RpcConnection) {
   return {
     read,
     page: async (view: PageView, params: RpcPayload = {}, signal?: AbortSignal) => Object.fromEntries(await Promise.all((pageResources[view] || []).map(async resource => { try { return [resource, { value: await read(resource, params[resource], signal) }]; } catch (error) { return [resource, { error }]; } }))),
+    optimizations: (refresh: boolean, signal?: AbortSignal) => call('optimizations/list', { refresh }, signal),
+    optimizationJob: (id: string, signal?: AbortSignal) => call('optimizations/job', { id }, signal),
+    configureOptimization: (id: string, enabled: boolean, signal?: AbortSignal) => call('optimizations/configure', { id, enabled }, signal, true),
+    installOptimization: (id: string, version: string, signal?: AbortSignal) => call('optimizations/install', { id, version }, signal, true),
     configureModels: (request: RpcPayload, signal?: AbortSignal) => call('models/configuration-set', request, signal, true),
     loadPlan: (id: string, options: RpcPayload, signal?: AbortSignal) => call('models/load-plan', { id, options }, signal),
     discover: (directory: string, signal?: AbortSignal) => call('models/discover', { directory }, signal, true),

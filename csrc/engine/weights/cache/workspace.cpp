@@ -7,6 +7,7 @@
 #include "env.h"
 #include "resident_allocations.h"
 #include "engine/weights/source/source.h"
+#include "engine/weights/source/owned.h"
 #include "engine/backends/cuda/executor/graph/registry.h"
 #include "engine/backends/cuda/native/memory.h"
 #include "engine/backends/cuda/native/tensor/tensor.h"
@@ -121,16 +122,51 @@ Cache::Resources::~Resources() = default;
 Cache::Cache() : data_(std::make_unique<Resources>()) {}
 Cache::~Cache() { reset(); }
 
-struct DensePinnedWeight {
+struct DenseWeightBackup {
     std::optional<cuda::HostBuffer> buffer;
+    std::unique_ptr<source::OwnedRanges> file;
     std::size_t bytes = 0;
+    std::size_t charged = 0;
 
     void allocate(std::size_t count) {
         buffer.emplace(count, true);
         bytes = count;
         cuda::charge_tensor_host_bytes(bytes);
+        charged = bytes;
     }
-    ~DensePinnedWeight() { cuda::tensor_host_bytes.fetch_sub(bytes); }
+    void save_file(const void* input, std::size_t count, cudaStream_t stream,
+            const std::filesystem::path& directory) {
+        auto backing = std::make_unique<source::OwnedRanges>(directory);
+        cuda::HostBuffer staging(std::min(count, std::size_t(8) << 20), true);
+        for (std::size_t offset = 0; offset < count;) {
+            const auto size = std::min(count - offset, std::size_t(8) << 20);
+            TYLOINFER_CUDA_CHECK(cudaMemcpyAsync(staging.data(),
+                static_cast<const std::byte*>(input) + offset, size, cudaMemcpyDeviceToHost, stream));
+            TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream));
+            backing->append(static_cast<const std::byte*>(staging.data()), size);
+            offset += size;
+        }
+        backing->seal();
+        file = std::move(backing);
+        bytes = count;
+    }
+    void restore(void* destination, cudaStream_t stream) const {
+        if (buffer) {
+            TYLOINFER_CUDA_CHECK(cudaMemcpyAsync(destination, buffer->data(), bytes, cudaMemcpyHostToDevice, stream));
+            return;
+        }
+        const auto read = file->reader();
+        cuda::HostBuffer staging(std::min(bytes, std::size_t(8) << 20), true);
+        for (std::size_t offset = 0; offset < bytes;) {
+            const auto size = std::min(bytes - offset, std::size_t(8) << 20);
+            read(offset, static_cast<std::byte*>(staging.data()), size);
+            TYLOINFER_CUDA_CHECK(cudaMemcpyAsync(static_cast<std::byte*>(destination) + offset,
+                staging.data(), size, cudaMemcpyHostToDevice, stream));
+            TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream));
+            offset += size;
+        }
+    }
+    ~DenseWeightBackup() { cuda::tensor_host_bytes.fetch_sub(charged); }
 };
 
 namespace {
@@ -190,7 +226,8 @@ std::size_t Cache::borrowed_dense_bytes(Device device, std::uint64_t borrowed_af
 std::uint64_t Cache::dense_bytes_borrowed() const noexcept { return data_->dense_bytes_borrowed; }
 
 void Cache::borrow_dense(Device device, std::size_t required, std::size_t reserved_ram,
-                        const std::function<void(std::size_t)>& reserve_ram) {
+                        const std::function<void(std::size_t)>& reserve_ram,
+                        const std::filesystem::path& paused_spill_directory) {
     if (!device.is_cuda() || !required || !has_dense_projections()) return;
     const cuda::DeviceGuard guard(device.index);
     int can_map = 0;
@@ -215,14 +252,18 @@ void Cache::borrow_dense(Device device, std::size_t required, std::size_t reserv
                 if (!image) continue;
                 const auto bytes = image->nbytes();
                 if (bytes > std::numeric_limits<std::size_t>::max() - reserved_ram) continue;
-                reserve_ram(bytes + reserved_ram);
-                if (cuda::routed_host_pinning_room(device.index, sample_host_memory().headroom(data_->host_limit),
-                                                  reserved_ram) < bytes) continue;
-                std::shared_ptr<DensePinnedWeight> host;
+                const auto room = [&] { return cuda::routed_host_pinning_room(device.index,
+                    sample_host_memory().headroom(data_->host_limit), reserved_ram); };
+                if (paused_spill_directory.empty() || room() >= bytes) reserve_ram(bytes + reserved_ram);
+                const bool spill = room() < bytes;
+                if (spill && paused_spill_directory.empty()) continue;
+                std::shared_ptr<DenseWeightBackup> host;
                 try {
                     void* address = nullptr;
-                    host = cuda::make_graph_resource<DensePinnedWeight>();
-                    {
+                    host = cuda::make_graph_resource<DenseWeightBackup>();
+                    if (spill) {
+                        host->save_file(image->data_ptr(), bytes, stream, paused_spill_directory);
+                    } else {
                         auto registration = cuda::try_host_registration();
                         if (!registration.owns_lock()) return;
                         host->allocate(bytes);
@@ -236,13 +277,16 @@ void Cache::borrow_dense(Device device, std::size_t required, std::size_t reserv
                     auto storage = std::make_shared<TensorStorage>();
                     storage->base = address;
                     storage->owner = host;
-                    storage->bytes = bytes;
+                    // Paused owners cannot execute the unbacked file views.
+                    storage->bytes = spill ? 0 : bytes;
                     storage->device = Device(kCPU);
-                    storage->pinned = true;
+                    storage->pinned = !spill;
                     auto mapped = rebind_dense_projection(weight, buffer_index, DenseTensor(storage, image->view_descriptor()));
-                    TYLOINFER_CUDA_CHECK(cudaMemcpyAsync(host->buffer->data(), image->data_ptr(), bytes,
-                                                         cudaMemcpyDeviceToHost, stream));
-                    TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream));
+                    if (!spill) {
+                        TYLOINFER_CUDA_CHECK(cudaMemcpyAsync(host->buffer->data(), image->data_ptr(), bytes,
+                                                             cudaMemcpyDeviceToHost, stream));
+                        TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream));
+                    }
                     const auto borrowed_at = data_->dense_bytes_borrowed + bytes;
                     data_->borrowed_dense.push_back({projections, index, buffer_index, device, std::move(host), borrowed_at});
                     weight = std::move(mapped);
@@ -324,8 +368,7 @@ void Cache::restore_dense(Device device, std::size_t reserve, std::uint64_t borr
         try {
             for (const auto& entry : ready) {
                 const auto& host = *loans[entry.loan_index].host;
-                TYLOINFER_CUDA_CHECK(cudaMemcpyAsync(entry.image.data_ptr(), host.buffer->data(), host.bytes,
-                    cudaMemcpyHostToDevice, stream));
+                host.restore(entry.image.data_ptr(), stream);
             }
             TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream));
             context->check_memory_limit(reserve);
@@ -536,9 +579,13 @@ void Cache::append_workspace_metrics(
         {"prefill_workspace_expert_used_bytes", double(prefill_used)},
         {"prefill_workspace_expert_reclaimed_used_bytes", double(prefill_reclaimed_used)}});
     if (has_dense_projections()) {
-        std::size_t borrowed = 0;
-        for (const auto& loan : data_->borrowed_dense) borrowed += loan.host->bytes;
+        std::size_t borrowed = 0, spilled = 0;
+        for (const auto& loan : data_->borrowed_dense) {
+            if (loan.host->file) spilled += loan.host->bytes;
+            else borrowed += loan.host->bytes;
+        }
         metrics.emplace_back("dense_ram_weight_bytes", double(borrowed));
+        metrics.emplace_back("dense_spilled_weight_bytes", double(spilled));
         metrics.emplace_back("dense_prefill_borrowed_bytes", double(data_->dense_bytes_borrowed));
         metrics.emplace_back("dense_decode_restored_bytes", double(data_->dense_bytes_restored));
     }
@@ -596,10 +643,10 @@ Loan::~Loan() {
     }
 }
 
-std::size_t Loan::begin(std::size_t bytes) {
+std::size_t Loan::begin(std::size_t bytes, bool preserve_residency) {
     if (active_) throw std::logic_error("prefill workspace loan is already active");
     const auto& pools = impl_->weights.data_->routed_pools;
-    const auto* option = cuda::env_lookup("TYLOINFER_PREFILL_BORROW");
+    const auto* option = preserve_residency ? nullptr : cuda::env_lookup("TYLOINFER_PREFILL_BORROW");
     const bool force = option && std::string_view(option) == "force";
     if (bytes && !pools.empty() && (!option || option[0] != '0')) {
         const auto device = mfq_current_cuda_device();
@@ -615,7 +662,8 @@ std::size_t Loan::begin(std::size_t bytes) {
             const auto available = context->available_memory();
             if (!force && available >= bytes) return 0;
             const auto required = bytes > available ? bytes - available : 1;
-            const auto contiguous_demand = std::min(required, impl_->weights.prefill_budget(false).reserve_bytes);
+            const auto contiguous_demand = preserve_residency ? required :
+                std::min(required, impl_->weights.prefill_budget(false).reserve_bytes);
             const auto lease = [&](const std::shared_ptr<RoutedWeightPool>& pool) {
                 const auto trace = cuda::env_flag("TYLOINFER_TRACE_RESIDENCY_POOLS", false);
                 const auto started = trace ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
@@ -666,7 +714,7 @@ std::size_t Loan::begin(std::size_t bytes) {
                     active_ = true;
                     return borrowed;
                 }
-                impl_->weights.workspace(bytes);
+                if (!preserve_residency) impl_->weights.workspace(bytes);
                 return 0;
             }
             struct Lender {
@@ -688,7 +736,7 @@ std::size_t Loan::begin(std::size_t bytes) {
             }
         }
     }
-    impl_->weights.workspace(bytes);
+    if (!preserve_residency) impl_->weights.workspace(bytes);
     return 0;
 }
 
@@ -707,6 +755,18 @@ void Loan::suspend() {
 bool Loan::resume() {
     return active_ && impl_->context && impl_->context->resume_workspace_loan(
         cuda::current_stream(impl_->compute.device_index()).stream());
+}
+
+void Loan::transfer_to_current(bool transient_resident) {
+    if (!active_ || !impl_->context) return;
+    const auto device = impl_->compute.device_index();
+    const auto target = cuda::default_context(device);
+    const auto stream = cuda::current_stream(device);
+    if (target == impl_->context) return;
+    TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(impl_->compute.stream()));
+    impl_->context->transfer_workspace_loan(*target, stream.stream(), transient_resident);
+    impl_->context = target;
+    impl_->compute = stream;
 }
 
 void Loan::set_route_hint(const std::shared_ptr<RoutedWeightPool>& pool,

@@ -243,6 +243,54 @@ void test_retention_ranks_only_required_victims() {
         "retention index matched an unregistered image");
 }
 
+void test_retention_stable_placement() {
+    using tyloi::weights::ExpertRetention;
+    using tyloi::weights::select_expert_retention;
+    const auto margin = tyloi::engine::expert_replacement_margin;
+    std::vector<ExpertRetention> items{{1, 0, 2, 3.f, true}, {2, 0, 2, 4.f, true},
+        {3, 0, 2, 3.f + margin - .01f, false}, {4, 0, 0, 9.f, true}};
+    select_expert_retention(items, 4, false);
+    require(items[0].retained && items[1].retained && !items[2].retained && !items[3].retained,
+        "unprofitable retention changed a stable placement");
+    items[2].heat = 3.f + margin;
+    select_expert_retention(items, 4, false);
+    require(!items[0].retained && items[1].retained && items[2].retained,
+        "retention rejected an exchange at its exact margin");
+    items = {{1, 0, 1, 10.f, true}, {2, 0, 1, 2.f, false}};
+    select_expert_retention(items, 2, false);
+    require(items[0].retained && items[1].retained, "free capacity incorrectly required an eviction");
+    items = {{1, 0, 1, -2.f, true}, {2, 0, 1, -1.f, true}, {3, 0, 2, 2.f, false}};
+    select_expert_retention(items, 2, false);
+    require(!items[0].retained && !items[1].retained && items[2].retained,
+        "retention rejected a profitable combined eviction");
+}
+
+void test_retention_candidate_order() {
+    using tyloi::weights::ExpertRetention;
+    std::vector<ExpertRetention> ties{
+        {10, 0, 2, 0.f, true}, {21, 0, 2, 2.f, false},
+        {21, 0, 2, 2.f, false}, {1, 0, 0, 10.f, true}};
+    tyloi::weights::select_expert_retention(ties, 2, false);
+    require(!ties[0].retained && ties[1].retained && !ties[2].retained && !ties[3].retained,
+        "equal candidates lost stable order or a zero-byte image remained retained");
+
+    // A larger candidate can be rejected while a smaller, cooler one fits.
+    std::vector<ExpertRetention> sizes{
+        {1, 0, 2, 3.f, true}, {2, 0, 2, 3.f, true},
+        {3, 0, 4, 6.f, false}, {4, 0, 2, 4.5f, false}};
+    tyloi::weights::select_expert_retention(sizes, 4, false);
+    require(sizes[0].retained && !sizes[1].retained && !sizes[2].retained && sizes[3].retained,
+        "a rejected large candidate blocked an affordable smaller candidate");
+
+    std::vector<ExpertRetention> capped;
+    const auto limit = tyloi::engine::expert_replacements_per_window;
+    for (std::size_t i = 0; i < limit + 3; ++i)
+        capped.push_back({i, 0, 1, 2.f, false});
+    tyloi::weights::select_expert_retention(capped, capped.size(), false);
+    for (std::size_t i = 0; i < capped.size(); ++i)
+        require(capped[i].retained == (i < limit), "candidate selection changed the per-window admission cap");
+}
+
 void test_distinct_routed_host_sources() {
     using tyloi::weights::Lru;
     using tyloi::weights::reserve_distinct_routed_sources;
@@ -666,6 +714,69 @@ void test_budget_planner_caps_registered_experts() {
 
 }  // namespace
 
+namespace {
+struct CountLookupHash {
+    inline static std::size_t calls = 0;
+    std::size_t operator()(int key) const { ++calls; return std::hash<int>{}(key); }
+};
+void test_retained_lru_lookup() {
+    using Cache = tyloi::weights::Lru<int, int, CountLookupHash>;
+    Cache cache(2), other(2);
+    Cache::Lookup lookup;
+    cache.put(1, 11, 1); cache.put(2, 22, 1);
+    require(*cache.get(1, lookup) == 11, "retained lookup lost its value");
+    const auto hashes = CountLookupHash::calls;
+    require(*cache.get(1, lookup) == 11 && CountLookupHash::calls == hashes,
+        "unchanged retained lookup repeated its hash search");
+    cache.put(3, 33, 1);
+    require(!cache.find(2) && *cache.get(1, lookup) == 11,
+        "retained lookup changed eviction recency");
+    cache.erase(1);
+    require(!cache.get(1, lookup), "retained lookup survived an erased entry");
+    cache.put(1, 44, 1);
+    require(*cache.get(1, lookup) == 44 && *cache.get(3, lookup) == 33,
+        "retained lookup reused a replaced key or payload");
+    cache.clear();
+    require(!cache.get(3, lookup), "retained lookup survived cache clear");
+    other.put(3, 55, 1);
+    require(*other.get(3, lookup) == 55, "retained lookup crossed cache ownership");
+}
+
+void test_batched_lru_recency() {
+    using Cache = tyloi::weights::Lru<int, int>;
+    Cache expected(128), actual(128);
+    std::array<Cache::Lookup, 160> lookups;
+    std::vector<Cache::Touch> touches;
+    const auto compare = [&] {
+        require(expected.keys() == actual.keys() && expected.used() == actual.used() &&
+            expected.evictions() == actual.evictions(), "batched LRU touches changed ordering or accounting");
+    };
+    for (int i = 0; i < 128; ++i) { expected.put(i, i, 1); actual.put(i, i, 1); }
+    for (int round = 0; round < 12; ++round) {
+        if (round == 6) {
+            expected.clear(); actual.clear();
+            for (int i = 32; i < 128; ++i) { expected.put(i, i, 1); actual.put(i, i, 1); }
+        }
+        for (int count : {0, 1, 15, 16, 31, 32, 33, 65, 129, 768}) {
+            touches.clear();
+            for (int i = 0; i < count; ++i) {
+                const auto key = (i * 23 + round * 7) % 160;
+                expected.get(key);
+                touches.push_back({key, &lookups[key]});
+            }
+            actual.touch_all(touches);
+            compare();
+        }
+        for (int i = 0; i < 16; ++i) {
+            const auto key = (round * 13 + i) % 160;
+            expected.erase(key); actual.erase(key);
+            expected.put(key, round, 1); actual.put(key, round, 1);
+        }
+        compare();
+    }
+}
+} // namespace
+
 int main() {
     try {
         {
@@ -708,6 +819,8 @@ int main() {
             require(fresh.replaced==encoder,"decode did not restore ordinary GPU LRU");
         }
         test_lru_replaces_oldest_non_inflight_slot();
+        test_retained_lru_lookup();
+        test_batched_lru_recency();
         test_routed_linear_eviction_plan();
         test_pinned_batch_return_hint();
         test_routed_candidate_cursor();
@@ -718,13 +831,15 @@ int main() {
         test_workspace_loan_restores_the_complete_expert();
         test_accepted_prefills_share_one_decode_boundary();
         test_retention_ranks_only_required_victims();
+        test_retention_candidate_order();
+        test_retention_stable_placement();
         test_inflight_slot_is_not_replaced();
         test_all_inflight_slots_reject_replacement();
         test_failed_lease_can_be_discarded();
         test_budget_planner_honors_minimums_and_hard_limit();
         test_budget_planner_rejects_insufficient_budget();
         test_budget_planner_caps_registered_experts();
-        std::cout << "moe_cache_policy_tests=19 passed=19\n";
+        std::cout << "moe_cache_policy_tests=21 passed=21\n";
         return 0;
     } catch (const std::exception & error) {
         std::cerr << "moe_cache_policy_test failure=" << error.what() << "\n";

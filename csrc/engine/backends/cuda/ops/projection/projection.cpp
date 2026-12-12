@@ -323,7 +323,7 @@ tyloi::DenseTensor tyloi::cuda::ops::sigmoid_project(tyloi::DenseTensor input, t
         }
         return profiler.measure("tq.tensor_parallel", [&] {
             const auto resources = tq.get(shard.device);
-            return tyloi::cuda::tq::project(*tq_weight, &resources->blas(), std::move(x));
+            return tyloi::cuda::tq::project(*tq_weight, &resources->blas(), std::move(x), resources.get());
         });
     }
     if (const auto* sq8 = weight.representation<tyloi::Fp8SqTensor>()) {
@@ -621,7 +621,7 @@ Projector::grouped(
     if (const auto* tq = local_format<tyloi::encoding::TqTensor>(weight); tq != nullptr)
         return profiler_.measure("tq.linear", [&] {
             const auto resources = tq_.get(x.get_device());
-            return tyloi::cuda::tq::project(*tq, &resources->blas(), std::move(x));
+            return tyloi::cuda::tq::project(*tq, &resources->blas(), std::move(x), resources.get());
         });
     if (const auto* sharded_weight = weight.representation<tyloi::ShardedTensor>()) {
         auto shape = x.sizes().vec();
@@ -734,7 +734,7 @@ ExpertPrefillOperator expert_prefill_operator(const Tensor& weight, Device devic
         const auto source = bank->source_id;
         return {0,
             [cache, source, resources](std::int64_t expert, const DenseTensor& image, const DenseTensor& input) {
-                return tq::project(cache->view_image(source, expert, image), &resources->blas(), input);
+                return tq::project(cache->view_image(source, expert, image), &resources->blas(), input, resources.get());
             }, [bank, owner = weight.implementation()](std::span<const DenseTensor> images,
                     std::span<const std::int64_t> experts, const weights::ExpertRows& rows,
                     std::size_t first, const DenseTensor& input, DenseTensor& output, bool grouped_only) {
@@ -864,7 +864,7 @@ bool Projector::grouped(std::span<const ::tyloi::Tensor> weights) const {
 
 std::vector<::tyloi::DenseTensor> Projector::run(
         std::span<const ::tyloi::Tensor> weights,
-        ::tyloi::DenseTensor x, size_t prefix) const {
+        ::tyloi::DenseTensor x, size_t prefix, TqGroupNumeric tq_numeric) const {
     const ProjectionInputScope prepared_input(x, true);
     if (!(prefix >= 1 && prefix <= weights.size()))
         throw std::runtime_error("invalid grouped projection prefix");
@@ -922,7 +922,10 @@ std::vector<::tyloi::DenseTensor> Projector::run(
         std::vector<::tyloi::DenseTensor> outputs(projections.weights.size());
         project_mixed_groups(x, projections.weights, outputs, branches_, options_.parallel,
             has_dense_bf16_group(projections.weights), [&] {
-                auto grouped = run(projections.group, x);
+                auto grouped = tq_numeric ? tq_numeric(x,tq_weights,projections.joined?prefix:1) : std::vector<DenseTensor>{};
+                if(grouped.empty())grouped=run(projections.group,x);
+                if(grouped.size()!=tq_weights.size()-(projections.joined?prefix-1:0))
+                    throw std::runtime_error("TQ numeric group changed output boundaries");
                 for (size_t i = 0, j = 0; i < projections.indices.size(); ++i) {
                     outputs[projections.indices[i]] = std::move(grouped[j++]);
                     if (projections.joined && i == 0) i += projections.prefix - 1;
@@ -1068,7 +1071,7 @@ std::vector<::tyloi::DenseTensor> Projector::run(
     check_projection(group, x);
     if(group.tq.defined())return profiler_.measure("tq.parallel",[&] {
         const auto resources=tq_.get(x.get_device());
-        return group.tq.forward(&resources->blas(),std::move(x));
+        return group.tq.forward(&resources->blas(),std::move(x),resources.get());
     });
     const bool default_mmq =
         mmq_.mode == KlMmqMode::Default;
@@ -1148,7 +1151,7 @@ std::vector<::tyloi::DenseTensor> Projector::run(
     if(group.tq.defined() && group.outs.size()==2 && group.outs[0]==group.outs[1])
         return profiler_.measure("tq.swiglu",[&] {
             const auto resources=tq_.get(x.get_device());
-            return group.tq.swiglu(&resources->blas(),std::move(x));
+            return group.tq.swiglu(&resources->blas(),std::move(x),resources.get());
         });
     const bool default_mmq =
         mmq_.mode == KlMmqMode::Default;

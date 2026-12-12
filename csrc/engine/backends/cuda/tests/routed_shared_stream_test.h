@@ -7,10 +7,10 @@ namespace tyloi::cuda::test {
 namespace routed_shared_stream_detail {
 
 struct OptionsScope {
-    std::array<const char*, 5> names{"TYLOINFER_MOE_DIRECT_RAM", "TYLOINFER_ROUTED_RESIDENT_OVERLAP",
+    std::array<const char*, 6> names{"TYLOINFER_MOE_DIRECT_RAM", "TYLOINFER_ROUTED_RESIDENT_OVERLAP",
         "TYLOINFER_MOE_RAM_PCIE_FRACTION", "TYLOINFER_TRACE_LAYER_TIMINGS",
-        "TYLOINFER_TRACE_LAYER_TIMINGS_CLOCK"};
-    std::array<std::optional<std::string>, 5> values;
+        "TYLOINFER_TRACE_LAYER_TIMINGS_CLOCK", "TYLOINFER_MOE_FUSED_SHARED_REDUCE"};
+    std::array<std::optional<std::string>, 6> values;
     OptionsScope() { for (std::size_t i = 0; i < names.size(); ++i) values[i] = env_value(names[i]); }
     ~OptionsScope() {
         for (std::size_t i = 0; i < names.size(); ++i)
@@ -93,12 +93,14 @@ inline void branch_types(Executor& executor, Device device) {
 } // namespace routed_shared_stream_detail
 
 inline void verify_routed_shared_stream_cases(int kind, bool profiling,
-        const std::shared_ptr<TqTable>& table = {}) {
+        const std::shared_ptr<TqTable>& table = {}, bool fp32_shared = false,
+        ScalarType route_type = kInt32) {
     using namespace resident_overlap_detail;
     using routed_shared_stream_detail::capture;
     const Device device(kCUDA, mfq_current_cuda_device());
     Executor::current().drain();
     routed_shared_stream_detail::OptionsScope restore;
+    if (fp32_shared) env_clear("TYLOINFER_MOE_FUSED_SHARED_REDUCE");
     env_set("TYLOINFER_MOE_RAM_PCIE_FRACTION", "1");
     if (profiling) {
         env_set("TYLOINFER_TRACE_LAYER_TIMINGS", "3");
@@ -142,14 +144,16 @@ inline void verify_routed_shared_stream_cases(int kind, bool profiling,
                 const std::array shared_gate_up{Tensor(cuda::full({width, width}, .01, options)),
                     Tensor(cuda::full({width, width}, .015, options))};
                 const Tensor shared_down(cuda::full({width, width}, .005, options));
-                const Tensor shared_gate(cuda::full({1, width}, .01, options));
+                const Tensor shared_gate(cuda::full({1, width}, .01,
+                    fp32_shared ? options.dtype(kFloat32) : options));
                 for (int rows = 1; rows <= 4; ++rows) for (const auto input_type : {kFloat16, kFloat32}) {
                     if (profiling && ((rows != 1 && rows != 3) || input_type != kFloat16)) continue;
                     auto input = cuda::full({rows, width}, .0125, options.dtype(input_type));
-                    auto ids = cuda::zeros({rows, routes}, options.dtype(kInt32));
+                    auto ids = cuda::zeros({rows, routes}, options.dtype(route_type));
                     auto scores = cuda::full({rows, routes}, .3, options.dtype(kFloat32));
                     std::array<DenseTensor, 3> output;
-                    for (auto& value : output) value = cuda::empty({rows, width}, options);
+                    for (auto& value : output) value = cuda::empty({rows, width},
+                        fp32_shared ? options.dtype(kFloat32) : options);
                     const auto run = [&] {
                         // The public FFN consumes F16. Model inputs in F32
                         // follow its declared conversion before expert math.
@@ -167,6 +171,7 @@ inline void verify_routed_shared_stream_cases(int kind, bool profiling,
                                 current = kind == 1
                                     ? source + (previous / (previous.abs() + 1.f)) * .004f
                                     : source + previous * .125f;
+                                if (fp32_shared) current = current.to(kFloat16);
                             }
                             weights::ExpertBatch batch(layers[layer].gate_up, layers[layer].down, Tensor(ids), 0, rows);
                             values[layer] = ::tyloi::ops::Ffn::routed_shared(Tensor(current), Tensor(scores), batch,
@@ -179,6 +184,8 @@ inline void verify_routed_shared_stream_cases(int kind, bool profiling,
                         for (std::size_t layer = 0; layer < values.size(); ++layer) {
                             require(values[layer].sizes() == input.sizes(),
                                 "shared FFN eager output geometry changed");
+                            if (fp32_shared) require(values[layer].scalar_type() == kFloat32,
+                                "F32 shared gate failed to exercise promoted routed output");
                             const auto host = values[layer].to(kFloat32).cpu();
                             float peak = 0;
                             for (std::int64_t i = 0; i < host.numel(); ++i) {
@@ -207,6 +214,26 @@ inline void verify_routed_shared_stream_cases(int kind, bool profiling,
                             for (std::size_t layer = 0; layer < output.size(); ++layer) output[layer].copy_(values[layer]);
                             if (profiling) window.mark(-1, "window_end");
                         });
+                        std::array<DenseTensor, 3> original;
+                        std::unique_ptr<DecodeWindow> original_window;
+                        if (fp32_shared) {
+                            // A separate graph retains the exact old materialized
+                            // reduce/cast/add path, with the same stream policy.
+                            for (auto& value : original) value = cuda::empty({rows,width},options.dtype(kFloat32));
+                            env_set("TYLOINFER_MOE_FUSED_SHARED_REDUCE","0");
+                            original_window=std::make_unique<DecodeWindow>(mfq_current_cuda_stream(),profiling);
+                            capture(*original_window,[&] {
+                                const auto values=run();
+                                for (std::size_t layer=0;layer<original.size();++layer) original[layer].copy_(values[layer]);
+                            });
+                            env_clear("TYLOINFER_MOE_FUSED_SHARED_REDUCE");
+                            if (permanent && !profiling) {
+                                std::cout << "shared F32 graph nodes rows=" << rows << " parallel=" << parallel
+                                    << " original=" << original_window->nodes() << " candidate=" << window.nodes() << '\n';
+                                require(original_window->nodes()==window.nodes()+(rows==1?6:0),
+                                    "shared F32 graph did not remove exactly two nodes per singleton layer");
+                            }
+                        }
                         pool_lifetime = executor.branches().side(device.index).pool();
                         require(pool_lifetime.expired() != parallel,
                             "shared FFN graph did not follow the public parallel projection option");
@@ -219,18 +246,24 @@ inline void verify_routed_shared_stream_cases(int kind, bool profiling,
                             scores.fill_(.1 + .1 * replay);
                             std::vector<std::int32_t> selected(rows * routes);
                             for (std::size_t i = 0; i < selected.size(); ++i) selected[i] = (i + replay * 2) % experts;
-                            ids.copy_(cuda::tensor(selected, options.dtype(kInt32)).reshape({rows, routes}));
+                            ids.copy_(cuda::tensor(selected, options.dtype(kInt32)).to(route_type).reshape({rows, routes}));
                             storage->resize(budget);
                             const auto expected = run();
                             validate_reference(expected, replay);
                             executor.drain();
                             if (!permanent) { storage->resize(0); storage->resize(replay == 1 ? 0 : budget); }
                             const auto transferred = storage->streamed_bytes();
+                            if (original_window) original_window->run();
                             window.run();
                             if (!permanent && replay == 1)
                                 require(storage->streamed_bytes() > transferred,
                                     "zero-budget shared FFN replay did not exercise streamed expert uploads");
                             for (std::size_t layer = 0; layer < output.size(); ++layer) close(output[layer], expected[layer]);
+                            if (original_window) for (std::size_t layer=0;layer<output.size();++layer) {
+                                const auto a=output[layer].cpu(),b=original[layer].cpu();
+                                require(a.nbytes()==b.nbytes() && !std::memcmp(a.data_ptr(),b.data_ptr(),a.nbytes()),
+                                    "shared F32 fusion differs from the original captured reduce/cast/add graph");
+                            }
                             if (profiling) {
                                 const auto phases = window.gpu_phases();
                                 require(!phases.empty() && phases.front().from == "window_begin" &&
@@ -274,11 +307,13 @@ inline void verify_routed_shared_stream_cases(int kind, bool profiling,
         executor.drain(); executor.clear();
     }
     std::cout << "public shared FFN/SideBranch: M1..4, F16/F32 conversion, serial/parallel, resident/streamed/pageable, three layers, changing routes/inputs, owner release cases="
-        << cases << " kind=" << kind << " profile=" << profiling << " PASS\n";
+        << cases << " kind=" << kind << " profile=" << profiling << " shared_f32=" << fp32_shared
+        << " route_bytes=" << (route_type==kInt64?8:4) << " PASS\n";
 }
 
 inline void verify_routed_shared_stream(const std::shared_ptr<TqTable>& table = {}) {
     verify_routed_shared_stream_cases(0, false);
+    verify_routed_shared_stream_cases(0, false, {}, false, kInt64);
     verify_routed_shared_stream_cases(0, true);
     if (table) verify_routed_shared_stream_cases(1, true, table);
 }

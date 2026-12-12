@@ -32,7 +32,7 @@ tyloi::DenseTensor prefill_pairs(TqExec& exec, const TqMoeBanks& banks,
         const tyloi::DenseTensor& input, const tyloi::DenseTensor& ids,
         std::span<const std::int64_t> experts,
         const std::vector<std::vector<std::int64_t>>& slots, float limit, bool partitioned,
-        CudaProfiler* profiler, tyloi::cuda::RoutedPrefillStats* execution_stats) {
+        CudaProfiler* profiler, tyloi::cuda::RoutedPrefillStats* execution_stats, tyloi::ops::ExpertIndexedDown indexed_down, tyloi::ops::ExpertIndexedShort indexed_short, bool stage_indexed_jobs) {
     using namespace tyloi;
     const auto phase = [&](const char* name, auto&& operation) {
         return profiler ? profiler->measure(name, operation) : operation();
@@ -221,7 +221,9 @@ tyloi::DenseTensor prefill_pairs(TqExec& exec, const TqMoeBanks& banks,
                 const std::span<const encoding::TqTensor> empty;
                 run_indexed(down ? empty : part(0), down ? empty : part(1), down ? part(2) : empty,
                     wave_slots, i, routes, input, indexed_hidden, pairs, limit, type == 0 && resources->indexed_mma(),
-                    std::span<const std::int64_t>(hidden_offsets).subspan(i, count));
+                    std::span<const std::int64_t>(hidden_offsets).subspan(i, count), indexed_down, indexed_short,
+                    stage_indexed_jobs && type == 0 && columns == 2048 && hidden == 512 && output == 2048
+                        ? resources.get() : nullptr);
             } else if (tile.kind == Math::compact) {
                 tq_detail::status(mfq_tq_prefill_moe_compact_phase(jobs, device_slots,
                     reinterpret_cast<const std::int64_t*>(device + bounds_offset) + i,

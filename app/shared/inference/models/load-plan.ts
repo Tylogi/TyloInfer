@@ -34,6 +34,19 @@ export class LoadPlanner {
       config = this.object(this.inspection.config),
       text = this.object(config.text_config ?? config),
       budget = new KvBudget(this.inspection, profile);
+    const safe = settings.kvAllocation === 'safe';
+    if ((safe || settings.kvAllocation === 'streaming') && !this.cuda)
+      throw new ServerError(422, 'kv_allocation_unsupported', 'Safe and streaming KV require CUDA');
+    const slots = safe ? settings.maxConcurrentRequests ?? 4 : 1;
+    if (safe) {
+      const sparse = this.inspection.sparse_attention === true || !!text.indexer_head_dim || !!text.index_head_dim;
+      settings = { ...settings, kvPlacement: sparse ? 'ram' : 'vram', kvRamPreallocated: true };
+    }
+    if (settings.automaticContext && settings.kvQuantizationBits === undefined &&
+        (!settings.qsaMode || settings.qsaMode === 'legacy') &&
+        profile?.components.some(item => item.name === 'raw_kv' && ['QSA', 'GQA'].includes(item.group ?? '') &&
+          item.head_dimension && item.kv_heads && item.layers))
+      settings = { ...settings, kvQuantizationBits: 8 };
     const mode = budget.mode(settings);
     if (!this.cuda && mode !== 'legacy')
       throw new ServerError(
@@ -50,10 +63,14 @@ export class LoadPlanner {
         : Math.min(nativeMaximum, settings.maxContextSize ?? nativeMaximum);
     const precision =
       mode === 'affine8' ? 8 : mode === 'tq4' ? 4 : settings.kvQuantizationBits || 16;
-    const tensors = Object.entries(this.object(this.inspection.tensors));
+    const storage = this.object(this.inspection.tensors);
+    const tensors = Object.entries(storage);
     let weights: number | null = tensors.length ? 0 : null,
       experts = 0;
     for (const [name, value] of tensors) {
+      const member = /^(.*\.mlp\.experts\.)\d+\.(.+)$/.exec(name);
+      if (member && Object.hasOwn(storage, member[1]! + member[2]!)) continue;
+      if (/(?:\.associative_memory\.embedding\.weight|\.engram\.embed\.weight|\.position_embedding\.ngram\.shard\.\d+\.(?:weight|scales|biases))$/.test(name)) continue;
       const bytes = this.number(this.object(value).nbytes);
       if (bytes === null) {
         weights = null;
@@ -83,7 +100,7 @@ export class LoadPlanner {
         : Math.min(nonResidentExperts, Math.floor(settings.moeGpuCacheGb * 1024 ** 3));
     const workingWeights = weights === null ? null : weights - nonResidentExperts + gpuExpertCache;
     const workspace = this.cuda ? 1024 ** 3 : 0;
-    const fixed = mode === 'legacy' ? 0 : (profile?.fixed_bytes ?? 0);
+    const fixed = mode === 'legacy' ? 0 : (profile?.fixed_bytes ?? 0) * slots;
     const prefixRam = settings.prefixCacheRamBytes ?? 0;
     const ssd = settings.kvPlacement === 'auto_ssd';
     if (settings.kvRamPreallocated === false && !ssd)
@@ -109,6 +126,11 @@ export class LoadPlanner {
           fraction: 1,
           cacheMode: 'legacy',
         };
+      }
+      if (slots > 1) {
+        tier = { ...tier, indexerBytes: tier.indexerBytes * slots, rawBytes: tier.rawBytes * slots,
+          gpuBudgetBytes: tier.gpuBudgetBytes * slots, ramRequiredBytes: tier.ramRequiredBytes * slots,
+          ramWorkingSetBytes: tier.ramWorkingSetBytes * slots };
       }
       const gpuResident = (workingWeights ?? 0) + workspace + fixed + tier.gpuBudgetBytes;
       const hostRoom = Math.max(
@@ -154,7 +176,9 @@ export class LoadPlanner {
         throw error;
       }
     };
-    let context = settings.contextSize ?? maximum,
+    const nativeDefault = this.number(this.inspection.default_context_size);
+    let context = settings.contextSize ?? (nativeDefault && !settings.automaticContext
+      ? Math.min(nativeDefault, maximum ?? nativeDefault) : maximum),
       fitted = maximum;
     if (maximum !== null && profile && weights !== null && available !== null) {
       const curved =
@@ -223,7 +247,7 @@ export class LoadPlanner {
     const tier = values?.tier;
     const planned = { ...settings };
     if (tier && this.cuda) {
-      planned.kvGpuBudgetBytes = tier.gpuBudgetBytes;
+      if (!safe) planned.kvGpuBudgetBytes = tier.gpuBudgetBytes;
       planned.kvRamBudgetBytes = Math.min(
         settings.kvRamBudgetBytes ?? values!.ramResident,
         values!.ramCap,
@@ -259,7 +283,7 @@ export class LoadPlanner {
       components: !tier
         ? []
         : mode === 'legacy'
-          ? this.components(context!, precision)
+          ? this.components(context!, precision).map(item => ({ ...item, bytes: item.bytes * slots }))
           : [
               { name: 'Fixed state', bytes: fixed },
               { name: 'QSA GPU', bytes: tier.gpuBudgetBytes },

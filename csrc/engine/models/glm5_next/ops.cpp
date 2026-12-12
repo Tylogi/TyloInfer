@@ -188,6 +188,7 @@ void load(Model& model, const ::tyloi::weights::Loader& weights,
         if (load_layers) {
             model.layers.reserve(static_cast<size_t>(model.config.layers));
             for (int index = 0; index < model.config.layers; ++index) {
+                const auto progress = weights.track_layer(index, model.config.layers);
                 model.layers.emplace_back();
                 load_layer(model.layers.back(), weights.for_layer(::tyloi::Device(::tyloi::kCUDA, placement.device_for_layer(index))),
                            model.config, index);

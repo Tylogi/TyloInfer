@@ -1,5 +1,6 @@
 #include "engine/backends/cuda/ops/ffn/tq/routed.h"
 #include "engine/weights/tq/routed.h"
+#include "engine/backends/cuda/executor/tq/resources.h"
 #include "engine/weights/tq/cache.h"
 #include "engine/weights/moe/prepare/projection.h"
 #include "backend.h"
@@ -356,7 +357,7 @@ void run_indexed(std::span<const ::tyloi::encoding::TqTensor> gate,
         std::span<const ::tyloi::encoding::TqTensor> up, std::span<const ::tyloi::encoding::TqTensor> down,
         const std::vector<std::vector<std::int64_t>>& slots, std::size_t begin,
         std::int64_t routes, const ::tyloi::DenseTensor& source, ::tyloi::DenseTensor activated,
-        ::tyloi::DenseTensor pairs, float limit, bool wide, std::span<const std::int64_t> hidden_offsets) {
+        ::tyloi::DenseTensor pairs, float limit, bool wide, std::span<const std::int64_t> hidden_offsets, ::tyloi::ops::ExpertIndexedDown indexed_down, ::tyloi::ops::ExpertIndexedShort indexed_short, TqGemmResources* staging) {
     source.require_dense(); activated.require_dense(); pairs.require_dense();
     const auto input = source.size(-1);
     const auto hidden = activated.size(-1);
@@ -371,9 +372,31 @@ void run_indexed(std::span<const ::tyloi::encoding::TqTensor> gate,
         down_jobs.insert(down_jobs.end(), jobs.down[tile].begin(), jobs.down[tile].end());
         wide_jobs.insert(wide_jobs.end(), jobs.wide[tile].begin(), jobs.wide[tile].end());
     }
+    // Optional execution-owned staging joins these immutable descriptor planes
+    // in one pinned upload. The lease fences both host and device storage until
+    // all consumers finish; expert residency, arithmetic and wave budgets stay
+    // owned by the ordinary prefill scheduler.
+    const auto plan_bytes = [](const auto& values) {
+        if (values.size() > INT_MAX) throw std::overflow_error("too many TQ indexed jobs");
+        return (values.size() * sizeof(values[0]) + 15) & ~std::size_t{15};
+    };
+    const auto capacity = plan_bytes(gate_up_jobs) + plan_bytes(down_jobs) +
+        plan_bytes(wide_jobs) + plan_bytes(jobs.wide_gate_up);
+    TqPrefillPlanLease staged;
+    if (staging && capacity) {
+        staged.plan = staging->prefill_plan(static_cast<std::int64_t>(capacity));
+        staged.stream = mfq_current_cuda_stream();
+    }
+    std::size_t plan_offset = 0;
     const auto upload_plan = [&](const auto& values) {
         if (values.empty()) return ::tyloi::DenseTensor{};
         const auto bytes = static_cast<std::int64_t>(values.size() * sizeof(values[0]));
+        if (staged.plan) {
+            std::memcpy(staged.plan->host.data_ptr<std::uint8_t>() + plan_offset, values.data(), bytes);
+            auto result = staged.plan->device.narrow(0, static_cast<std::int64_t>(plan_offset), bytes);
+            plan_offset += plan_bytes(values);
+            return result;
+        }
         return ::tyloi::cuda::from_blob(const_cast<void*>(static_cast<const void*>(values.data())),
             {bytes}, ::tyloi::TensorOptions().dtype(::tyloi::kUInt8))
             .clone().to(source.device(), false, false).contiguous();
@@ -384,6 +407,9 @@ void run_indexed(std::span<const ::tyloi::encoding::TqTensor> gate,
     const auto down_plan = upload_plan(down_jobs);
     const auto wide_plan = upload_plan(wide_jobs);
     const auto wide_gate_up_plan = upload_plan(jobs.wide_gate_up);
+    if (staged.plan)
+        TYLOINFER_CUDA_CHECK(cudaMemcpyAsync(staged.plan->device.data_ptr(), staged.plan->host.data_ptr(),
+            capacity, cudaMemcpyHostToDevice, staged.stream));
     const auto* gate_ptr = gate_plan.defined()
         ? reinterpret_cast<const TrellisIndexedProjectionJob*>(gate_plan.data_ptr()) : nullptr;
     const auto* down_ptr = down_plan.defined()
@@ -394,7 +420,11 @@ void run_indexed(std::span<const ::tyloi::encoding::TqTensor> gate,
     for (int tile = 0; tile < 4; ++tile) {
         const auto count = static_cast<int>(jobs.gate_up[tile].size());
         if (!count) continue;
-        tq_detail::status(mfq_tq_indexed_swiglu(gate_ptr + first, source.data_ptr(),
+        const bool used = indexed_short && indexed_short(gate_up_jobs.data() + first,
+            gate_ptr + first, sizeof(TrellisIndexedProjectionJob), source, activated,
+            count, hidden, tile + 1, true, limit,
+            reinterpret_cast<std::uintptr_t>(mfq_current_cuda_stream()));
+        if (!used) tq_detail::status(mfq_tq_indexed_swiglu(gate_ptr + first, source.data_ptr(),
             activated.data_ptr(), count, static_cast<int>(hidden), type, tile + 1,
             limit, mfq_current_cuda_stream()));
         first += jobs.gate_up[tile].size();
@@ -408,11 +438,20 @@ void run_indexed(std::span<const ::tyloi::encoding::TqTensor> gate,
     for (int tile = 0; tile < 4; ++tile) {
         const auto count = static_cast<int>(jobs.down[tile].size());
         if (!count) continue;
-        tq_detail::status(mfq_tq_indexed(down_ptr + first, activated.data_ptr(),
+        const bool used = indexed_short && indexed_short(down_jobs.data() + first,
+            down_ptr + first, sizeof(TrellisIndexedProjectionJob), activated, pairs,
+            count, output, tile + 1, false, 0.f,
+            reinterpret_cast<std::uintptr_t>(mfq_current_cuda_stream()));
+        if (!used) tq_detail::status(mfq_tq_indexed(down_ptr + first, activated.data_ptr(),
             pairs.data_ptr(), count, static_cast<int>(output), type, tile + 1,
             mfq_current_cuda_stream()));
         first += jobs.down[tile].size();
     }
+    // The optional model callback can batch the equivalent 5..8-row jobs.
+    // It receives the same immutable metadata and cannot change route planning.
+    if (indexed_down && !wide_jobs.empty() && indexed_down(wide_jobs.data(), wide_ptr,
+            sizeof(TrellisIndexedWideProjectionJob), activated, pairs, wide_jobs.size(), output,
+            reinterpret_cast<std::uintptr_t>(mfq_current_cuda_stream()))) return;
     first = 0;
     for (int tile = 0; tile < 4; ++tile) {
         const auto count = static_cast<int>(jobs.wide[tile].size());

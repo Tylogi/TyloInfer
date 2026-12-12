@@ -14,6 +14,7 @@ const numericFields: Array<{
   minimum: number;
   scale?: number;
 }> = [
+  { key: 'maxConcurrentRequests', label: ['并发请求上限（1–32）', 'Concurrent requests (1–32)'], minimum: 1 },
   { key: 'contextSize', label: ['上下文长度', 'Context length'], minimum: 1 },
   { key: 'maxContextSize', label: ['上下文上限', 'Context limit'], minimum: 1 },
   { key: 'reservePercent', label: ['预留内存（%）', 'Memory reserve (%)'], minimum: 0 },
@@ -98,6 +99,7 @@ export function LoadSettingsFields({
           <input
             type="number"
             min={field.minimum}
+            max={field.key === 'maxConcurrentRequests' ? 32 : undefined}
             step={field.key === 'moeGpuCacheGb' || field.scale ? 'any' : 1}
             disabled={busy}
             placeholder={tr('由引擎决定', 'Engine default')}
@@ -182,6 +184,8 @@ export function LoadSettingsFields({
           }
         >
           <option value="preallocated">{tr('预分配', 'Preallocated')}</option>
+          <option value="safe">{tr('安全预留（CUDA）', 'Safe reservation (CUDA)')}</option>
+          <option value="streaming">{tr('按需增长（CUDA）', 'Streaming (CUDA)')}</option>
           <option value="dynamic">{tr('动态', 'Dynamic')}</option>
         </select>
       </label>
@@ -219,6 +223,22 @@ export function LoadSettingsFields({
           ))}
         </select>
       </label>
+      <label className="setting-row">
+        <span>{tr('配对 Jev 决策模型（CUDA）', 'Paired Jev decision model (CUDA)')}</span>
+        <select value={draft.jevModelId ?? ''} disabled={busy} onChange={event =>
+          setDraft(current => ({ ...current, jevModelId: event.target.value || undefined, jevPriority: undefined }))}>
+          <option value="">{tr('无', 'None')}</option>
+          {models.filter(item => item.id !== modelId && item.source === 'local').map(item =>
+            <option key={item.id} value={item.id}>{item.name}</option>)}
+        </select>
+      </label>
+      {draft.jevModelId && <label className="setting-row">
+        <span>{tr('优先执行', 'Execution priority')}</span>
+        <select value={draft.jevPriority ?? 'primary'} disabled={busy} onChange={event =>
+          setDraft(current => ({ ...current, jevPriority: event.target.value === 'jev' ? 'jev' : 'primary' }))}>
+          <option value="primary">{tr('主模型', 'Primary model')}</option><option value="jev">Jev</option>
+        </select>
+      </label>}
       <label className="setting-row">
         <span>{tr('DFlash2 草稿模型', 'DFlash2 draft model')}</span>
         <select

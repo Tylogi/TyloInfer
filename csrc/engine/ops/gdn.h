@@ -1,6 +1,8 @@
 #pragma once
+#include <array>
 
 #include "engine/tensor/tensor.h"
+#include "engine/ops/projection_override.h"
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -17,11 +19,19 @@ struct GdnWeights {
     Tensor output, conv, dt_bias, a_log, norm;
     std::size_t qkv_count = 1;
     bool tiled_heads = false;
+    ProjectionOverride projection;
+    // Optional numerical launch inside the existing owned-state decode branch.
+    bool (*decode)(const void*, std::uintptr_t) = nullptr;
 };
 
 /** Own gated delta network numerical policy and execute against request state. */
 class Gdn {
 public:
+    /** Commit one accepted prefix shared by several recurrent layers. */
+    struct VerificationCommit {
+        virtual ~VerificationCommit() = default;
+        virtual void resolve(std::int64_t tokens) = 0;
+    };
     /** Own recurrent values and rollback checkpoints for one request. */
     struct State {
         State();
@@ -90,6 +100,7 @@ public:
     Tensor recurrent_state(const State&) const;
     /** Return stable recurrent slots required by graph capture. */
     std::vector<Tensor*> graph_state(State&) const;
+    std::array<Tensor*, 2> graph_state_view(State&) const;
     /** Enumerate request-owned recurrent and private workspace handles. */
     std::vector<Tensor> storage(const State&) const;
     /** Project input rows using the configured grouped policy. */
@@ -101,12 +112,28 @@ public:
     static std::vector<Tensor> prepare_independent_layers(std::span<const IndependentRows> layers);
     /** Run one independent batch using prepared state addresses and project its output. */
     Tensor forward_independent_batch(State&, const Tensor&, const std::vector<Tensor>&, const Tensor&) const;
+    struct GraphRow {
+        State* state;
+        std::span<const Tensor> convolution, recurrent;
+        std::int64_t confirmed;
+    };
+    /** Prepare request and checkpoint addresses for a uniform verification window. */
+    Tensor prepare_graph_addresses(std::span<const GraphRow>, std::int64_t width) const;
+    /** Execute independent windows with optional fused output preparation. */
+    Tensor forward_graph_batch(std::span<const GraphRow>, const Tensor&,
+        const std::vector<Tensor>& projections, const Tensor& addresses, bool project_output = false) const;
     /** Execute a graph window and update its supplied checkpoints. */
     Tensor forward_graph(State&, const Tensor&, std::int64_t confirmed,
         std::vector<Tensor>& checkpoint_conv, std::vector<Tensor>& checkpoint_state,
-        const std::vector<Tensor>& projections = {}) const;
+        const std::vector<Tensor>& projections = {}, bool project_output = true) const;
     bool records_verification(const State&, std::int64_t width) const;
     Tensor verify_readonly(const State&, const Tensor&, VerificationRecord&) const;
+    Tensor verify_readonly(const State&, const Tensor&, VerificationRecord&,
+        const std::vector<Tensor>& projections, bool project_output) const;
+    Tensor verify_readonly_batch(std::span<State* const>, const Tensor&, std::span<VerificationRecord>,
+        const std::vector<Tensor>& projections, const Tensor& addresses, bool project_output = true) const;
+    void bind_verification_commit(State&, std::shared_ptr<VerificationCommit>,
+        std::int64_t position, std::int64_t tokens) const;
     /** Bind graph checkpoints for speculative rollback. */
     void bind_graph_checkpoint(State&, const std::vector<Tensor>& conv,
         const std::vector<Tensor>& recurrent, std::int64_t position) const;

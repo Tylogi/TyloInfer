@@ -150,6 +150,21 @@ inline void verify_routed_host_execution(int device) {
                     "zero CPU quota retained completion masks");
         }
         require(tensor_host_bytes.load() == baseline, "host expert math retained charged scratch after destruction");
+        const auto before = cache->timings();
+        cache->record_cpu_execution(1, 1234567);
+        cache->record_cpu_observation(true, 7654321);
+        const auto after = cache->timings();
+        require(after.cpu_math_ns - before.cpu_math_ns == 1234567 &&
+                after.cpu_wait_ns - before.cpu_wait_ns == 7654321,
+            "lightweight routed timings lost execution costs");
+        for (const auto& [name, value] : cache->metrics()) {
+            if (name == "expert_cpu_math_ms")
+                require(std::abs(value - double(after.cpu_math_ns) / 1e6) < 1e-8,
+                    "routed CPU time differs between diagnostic and resource counters");
+            if (name == "expert_cpu_extra_wait_ms")
+                require(std::abs(value - double(after.cpu_wait_ns) / 1e6) < 1e-8,
+                    "routed wait time differs between diagnostic and resource counters");
+        }
     }
     require(cache_lifetime.expired(), "host expert jobs retained their cache after completion");
     std::cout << "public CPU expert workers: exception recovery, 32 IQ3/IQ4 batches, duplicate slots, scratch/owner release PASS\n";

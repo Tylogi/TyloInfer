@@ -36,6 +36,7 @@ struct PrefixCacheConfig {
 };
 
 inline constexpr std::size_t max_continuous_batch_sequences = 32;
+inline constexpr int default_concurrent_requests = 4;
 
 struct ContinuousBatchConfig {
     std::size_t max_sequences = 0;
@@ -89,12 +90,15 @@ struct Config {
     ContinuousBatchConfig continuous_batch;
 };
 
+struct EngineOptions;
+Config resolve_config(const EngineOptions& options);
+
 /** Read a runtime option using the active backend's configuration lifetime. */
 const char* environment_value(const char* name);
 std::uint64_t environment_uint64(const char* name, std::uint64_t fallback);
 bool environment_enabled(const char* name, bool fallback = true);
 /** Resolve runtime settings; zero prefill size selects automatic chunking. */
-Config resolve_config(std::int64_t prefill_chunk_size = 0, int continuous_batching = 0);
+Config resolve_config(std::int64_t prefill_chunk_size = 0, int continuous_batching = default_concurrent_requests);
 ContinuousBatchConfig resolve_batch_config(int capacity, std::int64_t prefill_chunk_size);
 
 } // namespace tyloi::engine

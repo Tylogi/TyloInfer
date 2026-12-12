@@ -10,19 +10,70 @@ namespace mfq_qwen4_exp {
 namespace {
 // Match the native serial score sum exactly. Coalesced product loads replace
 // the old four-thread reduction's repeated global loads; no reassociation.
-template<class Key,class Query,class Value>
+template<class Key,class Query,class Value,bool Normalize=false>
 __global__ void ple_gate_norm_kernel(const Key* key,const Query* query,const Value* value,
-        const float* norm,float* gated,float* normalized,int hidden,int streams,double divisor,float eps) {
-    extern __shared__ float products[];
+        const float* norm,float* gated,float* normalized,int hidden,int streams,double divisor,float eps,
+        const float* key_norm=nullptr,const float* query_norm=nullptr) {
+    extern __shared__ __align__(16) float products[];
     __shared__ float partial[256],gate,inverse;
     const int tid=threadIdx.x,row=blockIdx.x,s=row%streams;
     const size_t base=size_t(row)*hidden,value_base=size_t(row/streams)*hidden;
-    for(int column=tid;column<hidden;column+=256)
-        products[column]=__fmul_rn(float(key[base+column]),float(query[base+column]));
+    if constexpr(Normalize) {
+        __shared__ float query_partial[256];
+        float key_sum=0.f,query_sum=0.f;
+        for(int column=tid;column<hidden;column+=256) {
+            const float k=float(key[base+column]),q=float(query[base+column]);
+            key_sum=__fadd_rn(key_sum,__fmul_rn(k,k));
+            query_sum=__fadd_rn(query_sum,__fmul_rn(q,q));
+        }
+        partial[tid]=key_sum;query_partial[tid]=query_sum;__syncthreads();
+        for(int stride=128;stride;stride>>=1) {
+            if(tid<stride) {
+                partial[tid]=__fadd_rn(partial[tid],partial[tid+stride]);
+                query_partial[tid]=__fadd_rn(query_partial[tid],query_partial[tid+stride]);
+            }
+            __syncthreads();
+        }
+        const float ki=__fdiv_rn(1.f,__fsqrt_rn(__fadd_rn(__fdiv_rn(partial[0],float(hidden)),eps)));
+        const float qi=__fdiv_rn(1.f,__fsqrt_rn(__fadd_rn(__fdiv_rn(query_partial[0],float(hidden)),eps)));
+        for(int column=tid;column<hidden;column+=256) {
+            const auto offset=s*hidden+column;
+            const Key k=Key(__fmul_rn(__fmul_rn(float(key[base+column]),ki),__fadd_rn(key_norm[offset],1.f)));
+            const Query q=Query(__fmul_rn(__fmul_rn(float(query[base+column]),qi),__fadd_rn(query_norm[offset],1.f)));
+            products[column]=__fmul_rn(float(k),float(q));
+        }
+    }else {
+        for(int column=tid;column<hidden;column+=256)
+            products[column]=__fmul_rn(float(key[base+column]),float(query[base+column]));
+    }
     __syncthreads();
     if(tid==0) {
         float score=0.f;
-        for(int column=0;column<hidden;++column)score=__fadd_rn(score,products[column]);
+        // Fetch the next products while adding the current group. Keep the
+        // serial FP32 order of the unfused score calculation.
+        const auto load=[&](int column) {
+            float4 v;
+            const auto address=static_cast<unsigned>(__cvta_generic_to_shared(products+column));
+            asm volatile("ld.shared.v4.f32 {%0,%1,%2,%3},[%4];"
+                : "=f"(v.x),"=f"(v.y),"=f"(v.z),"=f"(v.w) : "r"(address) : "memory");
+            return v;
+        };
+        const auto add=[&](float4 a,float4 b) {
+            score=__fadd_rn(score,a.x);score=__fadd_rn(score,a.y);
+            score=__fadd_rn(score,a.z);score=__fadd_rn(score,a.w);
+            score=__fadd_rn(score,b.x);score=__fadd_rn(score,b.y);
+            score=__fadd_rn(score,b.z);score=__fadd_rn(score,b.w);
+        };
+        const int complete=hidden/8*8;
+        if(complete) {
+            auto a=load(0),b=load(4);
+            for(int column=8;column<complete;column+=8) {
+                const auto next_a=load(column),next_b=load(column+4);
+                add(a,b);a=next_a;b=next_b;
+            }
+            add(a,b);
+        }
+        for(int column=complete;column<hidden;++column)score=__fadd_rn(score,products[column]);
         // The native scalar fallback divides by the original double constant.
         score=float(double(score)/divisor);
         const float sign=float(score>0.f)-float(score<0.f);
@@ -79,8 +130,10 @@ __global__ void ple_conv_add_kernel(const float* input,const float* weight,const
 }
 }
 
-std::vector<DenseTensor> ple_gate_norm_cuda(const DenseTensor& key,const DenseTensor& query,const DenseTensor& value,
-        const DenseTensor& norm,int64_t hidden,int64_t streams,double eps) {
+template<bool Normalize>
+static std::vector<DenseTensor> prepare_ple(const DenseTensor& key,const DenseTensor& query,const DenseTensor& value,
+        const DenseTensor& norm,int64_t hidden,int64_t streams,double eps,
+        const DenseTensor& key_norm={},const DenseTensor& query_norm={}) {
     const auto valid=[](const DenseTensor& x) {return x.is_cuda() && x.is_contiguous() &&
         (x.scalar_type()==::tyloi::kFloat16 || x.scalar_type()==::tyloi::kBFloat16 ||
          x.scalar_type()==::tyloi::kFloat32);};
@@ -90,6 +143,15 @@ std::vector<DenseTensor> ple_gate_norm_cuda(const DenseTensor& key,const DenseTe
         norm.is_cuda() && norm.is_contiguous() && norm.scalar_type()==::tyloi::kFloat32 &&
         norm.numel()==hidden*streams && norm.device()==key.device()))
         throw std::runtime_error("PLE fused gate geometry/dtype invalid");
+    if constexpr(Normalize) {
+        const auto valid_norm=[&](const DenseTensor& weight) {
+            return weight.is_cuda() && weight.is_contiguous() && weight.scalar_type()==::tyloi::kFloat32 &&
+                weight.device()==key.device() && weight.numel()==hidden*streams;
+        };
+        if(hidden<=128 || key.scalar_type()==::tyloi::kBFloat16 || query.scalar_type()==::tyloi::kBFloat16 ||
+                !valid_norm(key_norm) || !valid_norm(query_norm))
+            throw std::runtime_error("PLE fused input normalization geometry/dtype invalid");
+    }
     MfqCudaGuard guard(key.device());
     auto gated=::tyloi::cuda::empty(key.sizes(),key.options().dtype(::tyloi::kFloat32));
     auto normalized=::tyloi::cuda::empty(key.sizes(),key.options().dtype(::tyloi::kFloat32));
@@ -97,10 +159,11 @@ std::vector<DenseTensor> ple_gate_norm_cuda(const DenseTensor& key,const DenseTe
       const auto launch_query=[&](auto q) {
         const auto launch_value=[&](auto v) {
             using K=decltype(k);using Q=decltype(q);using V=decltype(v);
-            ple_gate_norm_kernel<K,Q,V><<<unsigned(key.numel()/hidden),256,unsigned(hidden*sizeof(float)),mfq_current_cuda_stream()>>>(
+            ple_gate_norm_kernel<K,Q,V,Normalize><<<unsigned(key.numel()/hidden),256,unsigned(hidden*sizeof(float)),mfq_current_cuda_stream()>>>(
                 reinterpret_cast<const K*>(key.data_ptr()),reinterpret_cast<const Q*>(query.data_ptr()),
                 reinterpret_cast<const V*>(value.data_ptr()),norm.data_ptr<float>(),gated.data_ptr<float>(),
-                normalized.data_ptr<float>(),int(hidden),int(streams),std::sqrt(double(hidden)),float(eps));
+                normalized.data_ptr<float>(),int(hidden),int(streams),std::sqrt(double(hidden)),float(eps),
+                Normalize?key_norm.data_ptr<float>():nullptr,Normalize?query_norm.data_ptr<float>():nullptr);
         };
         if(value.scalar_type()==::tyloi::kFloat16)launch_value(__half{});
         else if(value.scalar_type()==::tyloi::kBFloat16)launch_value(__nv_bfloat16{});
@@ -115,6 +178,16 @@ std::vector<DenseTensor> ple_gate_norm_cuda(const DenseTensor& key,const DenseTe
     else launch(float{});
     TYLOINFER_CUDA_CHECK(cudaGetLastError());
     return {gated,normalized};
+}
+
+std::vector<DenseTensor> ple_gate_norm_cuda(const DenseTensor& key,const DenseTensor& query,const DenseTensor& value,
+        const DenseTensor& norm,int64_t hidden,int64_t streams,double eps) {
+    return prepare_ple<false>(key,query,value,norm,hidden,streams,eps);
+}
+std::vector<DenseTensor> ple_prepare_cuda(const DenseTensor& key,const DenseTensor& query,const DenseTensor& value,
+        const DenseTensor& key_norm,const DenseTensor& query_norm,const DenseTensor& norm,
+        int64_t hidden,int64_t streams,double eps) {
+    return prepare_ple<true>(key,query,value,norm,hidden,streams,eps,key_norm,query_norm);
 }
 
 std::vector<DenseTensor> ple_conv_add_cuda(const DenseTensor& input,const DenseTensor& source_weight,

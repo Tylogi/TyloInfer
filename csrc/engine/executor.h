@@ -18,6 +18,7 @@ namespace tyloi {
 
 struct LayerEvent;
 namespace engine { class Budget; }
+namespace weights { class Cache; }
 
 class Executor {
 public:
@@ -30,11 +31,20 @@ public:
         // Shared CPU/accelerator RAM reports the same canonical device for both views.
         std::optional<Device> pool = {};
         std::size_t wired = 0;
+        // Optional ownership accounting for independent executors on one device.
+        std::optional<std::size_t> owner_resident;
     };
 
     class Scope {
     public:
         virtual ~Scope() = default;
+    };
+
+    class MemoryLoan {
+    public:
+        virtual ~MemoryLoan() = default;
+        virtual void use(Executor& borrower) = 0;
+        virtual void finish() = 0;
     };
 
     // The executor outlives this working set; enter only while resuming its job.
@@ -97,6 +107,10 @@ public:
     virtual void submit(std::span<const Tensor> outputs);
     // Query within this executor's scope; one snapshot per requested device, in the same order.
     virtual std::vector<Memory> memory(std::span<const Device> devices) const = 0;
+    // Detailed ownership is for reporting, not allocation admission on the execution path.
+    virtual std::vector<Memory> resource_memory(std::span<const Device> devices) const {
+        return memory(devices);
+    }
     // Call within this executor's scope; stop submissions before changing a limit.
     virtual void reclaim(Device device) = 0;
     virtual void set_memory_limit(Device device, std::size_t bytes) = 0;
@@ -108,6 +122,13 @@ public:
     virtual void drain() = 0;
     // After draining and destroying graphs, clear execution caches within the scope.
     virtual void clear() = 0;
+    // Request-scoped streaming storage; zero leaves persistent execution unchanged.
+    virtual std::size_t transient_storage_bytes() const noexcept { return 0; }
+    virtual bool can_pause() const { return true; }
+    // Drain and release request state before returning this storage to its lender.
+    virtual void release_transient_storage() {}
+    // The lender stays quiescent and alive until finish returns its storage.
+    virtual std::unique_ptr<MemoryLoan> lend(weights::Cache&, Device, std::size_t) { return {}; }
 };
 
 } // namespace tyloi

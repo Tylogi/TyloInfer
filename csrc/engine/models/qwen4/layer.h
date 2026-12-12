@@ -21,11 +21,16 @@ struct Layer {
     virtual ~Layer() = default;
     virtual void configure_residual(ops::ResidualConfig&) const {}
     virtual void configure_experts(ops::ExpertSpec&) const {}
+    virtual void configure_gdn(ops::GdnWeights&) const {}
+    virtual void configure_qsa(ops::QsaWeights&) const {}
     virtual RoutingInput prepare_routing(const Tensor& input, const Moe& weights,
         std::int64_t projection_rows = 0) const;
     virtual Tensor router_logits(const Tensor& input, const Tensor& weight,
         std::int64_t projection_rows = 0) const {
         return ops::Ffn::project(input, weight, projection_rows);
+    }
+    virtual ops::SelectedExperts select_experts(const Tensor& logits, const Moe& weights) const {
+        return ops::topk(logits, weights.top_k, weights.routing);
     }
     // Placement, as the layer loop sets it for CPU-offloaded layers.
     ::tyloi::Device device;

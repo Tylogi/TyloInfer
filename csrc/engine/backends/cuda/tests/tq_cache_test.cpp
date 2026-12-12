@@ -9,6 +9,7 @@
 #include "engine/backends/cuda/ops/ffn/tq/banks.h"
 #include "engine/backends/cuda/ops/ffn/tq/prefill.h"
 #include "tq_projection_scratch_test.h"
+#include "tq_indexed_precision_test.h"
 #include "routed_prefill_admission_test.h"
 #include "routed_backup_host_copy_test.h"
 #include "routed_prefill_sources_test.h"
@@ -2540,6 +2541,20 @@ int main(int argc, char** argv) {
         auto table = std::make_shared<tyloi::TqTable>(std::move(rows), 256, 8 * 256, payload);
         tyloi::cuda::Executor executor({}, 0);
         auto scope = executor.enter();
+        if (argc == 2 && std::string_view(argv[1]) == "--tq-parallel-prefill-check") {
+            tyloi::cuda::test::verify_tq_projection_scratch();
+            tyloi::cuda::test::verify_tq_parallel_prefill();
+            tyloi::cuda::test::verify_tq_parallel_prefill_budget();
+            return 0;
+        }
+        if (argc == 2 && std::string_view(argv[1]) == "--tq-indexed-precision-check") {
+            tyloi::cuda::test::verify_tq_indexed_down_precision();
+            return 0;
+        }
+        if (argc == 2 && std::string_view(argv[1]) == "--tq-small-output-check") {
+            tyloi::cuda::test::verify_tq_small_output_rows();
+            return 0;
+        }
         if (argc == 2 && std::string_view(argv[1]) == "--backup-host-copy-check") {
             tyloi::cuda::test::verify_routed_backup_host_copy(tyloi::Device(tyloi::kCUDA, mfq_current_cuda_device()));
             return 0;

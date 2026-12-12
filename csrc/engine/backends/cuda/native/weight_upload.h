@@ -86,6 +86,12 @@ public:
         for (auto& slot : slots_) wait(slot);
     }
 
+    void reset() {
+        finish();
+        for (auto& slot : slots_) slot = {};
+        slot_count_ = next_ = 0;
+    }
+
 private:
     struct Slot {
         DenseTensor bytes;

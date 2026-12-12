@@ -180,7 +180,8 @@ static std::vector<::tyloi::DenseTensor> gdn_decode_core_impl(
     double convolution_eps,double norm_eps,bool silu_gate,bool output_half,
     bool transposed_state,::tyloi::DenseTensor workspace,bool inplace_state,
     ::tyloi::DenseTensor state_addresses,
-    ::tyloi::DenseTensor checkpoint_convolution={},::tyloi::DenseTensor checkpoint_recurrent={},bool tiled_heads=false,bool quantize_output=false,bool position_major=false) {
+    ::tyloi::DenseTensor checkpoint_convolution={},::tyloi::DenseTensor checkpoint_recurrent={},bool tiled_heads=false,bool quantize_output=false,bool position_major=false,
+    bool (*numeric)(const void*,std::uintptr_t)=nullptr) {
     constexpr int threads=256;
     if (!(width==32 || width==64 || width==128))
         throw std::runtime_error("GDN decode core width unsupported");
@@ -274,7 +275,8 @@ static std::vector<::tyloi::DenseTensor> gdn_decode_core_impl(
     args.alpha_stride0=alpha.stride(0);args.alpha_stride2=alpha.stride(2);
     args.beta_stride0=beta.stride(0);args.beta_stride2=beta.stride(2);
     args.qkv_stride0=qkv.stride(0);args.gate_stride0=output_gate.stride(0);
-    raw::decode(args,mfq_current_cuda_stream());
+    const auto stream=mfq_current_cuda_stream();
+    if(!numeric || !numeric(&args,reinterpret_cast<std::uintptr_t>(stream)))raw::decode(args,stream);
     return {output,conv,state};
 }
 
@@ -288,9 +290,9 @@ std::vector<::tyloi::DenseTensor> gdn_decode_core_cuda(
     double convolution_eps, double norm_eps, bool silu_gate, bool output_half,
     bool transposed_state,
     ::tyloi::DenseTensor workspace,bool inplace_state,
-    ::tyloi::DenseTensor state_addresses,bool tiled_heads,bool quantize_output,bool position_major) {
+    ::tyloi::DenseTensor state_addresses,bool tiled_heads,bool quantize_output,bool position_major, bool (*numeric)(const void*,std::uintptr_t)) {
     return gdn_decode_core_impl(qkv,output_gate,alpha,beta,convolution_state,recurrent_state,convolution_weight,dt_bias,a_log,norm_weight,
-        key_heads,value_heads,width,convolution_eps,norm_eps,silu_gate,output_half,transposed_state,workspace,inplace_state,state_addresses,{}, {},tiled_heads,quantize_output,position_major);
+        key_heads,value_heads,width,convolution_eps,norm_eps,silu_gate,output_half,transposed_state,workspace,inplace_state,state_addresses,{}, {},tiled_heads,quantize_output,position_major,numeric);
 }
 
 std::vector<::tyloi::DenseTensor> gdn_decode_core_checkpoint_cuda(

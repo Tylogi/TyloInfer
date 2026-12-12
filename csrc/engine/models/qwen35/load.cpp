@@ -287,7 +287,8 @@ std::unique_ptr<Model> load(std::shared_ptr<const tyloi::ModelSource> source,
           .recurrent_transposed = options.recurrent_transposed,
           .kv_quantization = quantization,
           .stream_layer_weights = options.stream_layer_weights,
-          .prefetch_layer_weights = options.prefetch_layer_weights});
+          .prefetch_layer_weights = options.prefetch_layer_weights,
+          .transient_layer_weights = options.transient_layer_weights});
     return model;
 }
 
@@ -386,13 +387,15 @@ void load(Model& model, const ::tyloi::weights::Loader& weights,
         }
         if (options.load_layers) {
 #if TYLOINFER_HAS_CUDA
-            const auto layer_weights = streamed ? weights.for_streamed_layers("model.block.") : weights;
+            const auto layer_weights = streamed ? weights.for_streamed_layers(
+                "model.block.", options.transient_layer_weights) : weights;
 #else
             const auto& layer_weights = weights;
 #endif
             model.layers.reserve(static_cast<std::size_t>(config.num_hidden_layers));
             std::map<std::pair<int, int>, int> loop_sources;
             for (int index = 0; index < config.num_hidden_layers; ++index) {
+                const auto progress = weights.track_layer(index, config.num_hidden_layers);
                 const int device = placement.device_for_layer(index);
                 const bool cpu = index < cpu_layers;
                 std::cerr << "loading layer " << index << ' '
@@ -435,7 +438,8 @@ void load(Model& model, const ::tyloi::weights::Loader& weights,
 #if TYLOINFER_HAS_CUDA
             if (streamed)
                 model.layer_stream = tyloi::weights::LayerStream::prepare(
-                    model.device, options.prefetch_layer_weights, model.layers, layer_weights.layer_files());
+                    model.device, options.prefetch_layer_weights, model.layers, layer_weights.layer_files(),
+                    options.transient_layer_weights);
 #endif
         }
     } else {

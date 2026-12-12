@@ -267,6 +267,37 @@ struct TqMoeGraphStage : tyloi::cuda::RoutedGraphStage {
             routes, int(banks[2]->out), int(banks[1]->out), type, native));
         window.mark_current("resident_down_end");
     }
+    bool compute_fixed_resident(const void* input_values,const tyloi::DenseTensor& device_ids,
+            const float* route_weights,float limit,tyloi::cuda::DecodeWindow& window,
+            tyloi::ops::ExpertFixed fixed_experts = nullptr) {
+        if (fixed_experts && routes == 8 && !cpu_experts &&
+                tyloi::cuda::env_flag("TYLOINFER_TQ_FIXED_RESIDENT_FUSED_DOWN",true) &&
+                fixed_experts(views[0],views[1],views[2],device_ids,input_values,route_weights,hidden,result,
+                    int(banks[0]->input),int(banks[1]->out),int(banks[2]->out),int(banks[0]->experts),
+                    limit,reinterpret_cast<std::uintptr_t>(stream.stream()))) {
+            window.mark_current("fixed_experts_override_end");
+            return true;
+        }
+        // Fixed views are pinned by fixed_views for this stage's lifetime.
+        // Kernels resolve the current GPU route IDs at every graph replay.
+        const auto* gate=views[0].data_ptr<TrellisProjectionView>();
+        const auto* up=views[1].data_ptr<TrellisProjectionView>();
+        const auto* down=views[2].data_ptr<TrellisProjectionView>();
+        tq_detail::status(mfq_tq_fixed_resident_swiglu_f16(gate,up,down,device_ids.data_ptr(),
+            int(device_ids.element_size()),input_values,hidden.data_ptr(),routes,
+            int(banks[1]->out),int(banks[0]->experts),limit,stream.stream()));
+        window.mark_current("gate_up_end");
+        if(routes==8 && !cpu_experts && tyloi::cuda::env_flag("TYLOINFER_TQ_FIXED_RESIDENT_FUSED_DOWN",true)) {
+            tq_detail::status(mfq_tq_fixed_resident_down_reduce_f16(gate,up,down,device_ids.data_ptr(),
+                int(device_ids.element_size()),hidden.data_ptr(),route_weights,result.data_ptr(),
+                int(banks[2]->out),int(banks[1]->out),int(banks[0]->experts),stream.stream()));
+            return true;
+        }
+        tq_detail::status(mfq_tq_fixed_resident_down_f16(gate,up,down,device_ids.data_ptr(),
+            int(device_ids.element_size()),hidden.data_ptr(),pairs.data_ptr(),routes,
+            int(banks[2]->out),int(banks[1]->out),int(banks[0]->experts),stream.stream()));
+        return false;
+    }
     void compute_resident_indexed(const void* input_values,const tyloi::DenseTensor& device_ids,float limit,
                                   tyloi::cuda::DecodeWindow& window) {
         const auto* mapped = resident_table ? resident_table->mapped_views<TrellisProjectionView>() : nullptr;
@@ -332,7 +363,7 @@ struct TqMoeGraphStage : tyloi::cuda::RoutedGraphStage {
 TqMoeBanks::PreparedGraph prepare_tq_graph(TqExec& exec, const TqMoeBanks& banks,
         const tyloi::DenseTensor& source, const tyloi::DenseTensor& ids, const tyloi::DenseTensor& weights,
         float limit, tyloi::cuda::DecodeWindow& window, int row_offset, int row_total,
-        bool prefill, bool observe) {
+        bool prefill, bool observe, tyloi::ops::ExpertFixed fixed = nullptr) {
     window.mark_current("expert_begin");
     if (ids.scalar_type() != tyloi::kInt32 && ids.scalar_type() != tyloi::kInt64)
         throw std::invalid_argument("TQ routed graph requires integer expert IDs");
@@ -368,7 +399,7 @@ TqMoeBanks::PreparedGraph prepare_tq_graph(TqExec& exec, const TqMoeBanks& banks
         window.mark_current("cpu_wait_begin");
         tyloi::cuda::prepare_routed_stage(window, stage);
     }
-    return [stage, source, routes, weights, limit, &window] {
+    return [stage, source, routes, weights, limit, fixed, &window] {
         tyloi::cuda::warmup_routed_stage(*stage);
         const bool views = tyloi::cuda::options::window_input_views() && source.is_contiguous() &&
             weights.is_contiguous() && weights.scalar_type() == tyloi::kFloat32;
@@ -388,7 +419,15 @@ TqMoeBanks::PreparedGraph prepare_tq_graph(TqExec& exec, const TqMoeBanks& banks
         };
         if (stage->resident) {
             window.mark_current("hot_begin");
-            stage->compute_resident_indexed(input_values, routes, limit, window);
+            if(stage->tokens==1 && stage->type==0 && !stage->resident_table &&
+                    tyloi::cuda::env_flag("TYLOINFER_TQ_FIXED_RESIDENT_DIRECT",true)) {
+                if(stage->compute_fixed_resident(input_values,routes,
+                        views?weights.data_ptr<float>():stage->weights.data_ptr<float>(),limit,window,fixed)) {
+                    window.mark_current("down_end");
+                    window.mark_current("hot_end");
+                    return stage->result;
+                }
+            } else stage->compute_resident_indexed(input_values, routes, limit, window);
             return reduce();
         }
         stage->pairs.zero_();
@@ -449,17 +488,18 @@ void TqMoeBanks::graph_requirements(tyloi::Device device, std::int64_t rows,
 
 TqMoeBanks::PreparedGraph TqMoeBanks::prepare_graph(TqExec& exec, const tyloi::DenseTensor& input,
         const tyloi::DenseTensor& ids, const tyloi::DenseTensor& weights, float limit,
-        tyloi::cuda::DecodeWindow& window, std::int64_t row_offset, std::int64_t row_total, bool prefill) const {
+        tyloi::cuda::DecodeWindow& window, std::int64_t row_offset, std::int64_t row_total, bool prefill,
+        tyloi::ops::ExpertFixed fixed) const {
     validate_tq_moe(*this, input, ids, weights, limit, row_offset, row_total);
     if (!slices.empty() || !tq_graph_supports_tokens(ids.size(0)) || ids.device() != input.device()) return {};
     return prepare_tq_graph(exec, *this, input.contiguous(), ids, weights, limit, window,
-        static_cast<int>(row_offset), static_cast<int>(row_total), prefill, true);
+        static_cast<int>(row_offset), static_cast<int>(row_total), prefill, true, fixed);
 }
 
 ::tyloi::DenseTensor TqMoeBanks::forward(TqExec& exec,::tyloi::DenseTensor input_value,::tyloi::DenseTensor ids,
         ::tyloi::DenseTensor weights,float limit,CudaProfiler* profiler,std::int64_t expert_begin,std::int64_t expert_end,
         std::int64_t row_offset,std::int64_t row_total,bool independent,bool prefill,
-        ::tyloi::cuda::RouteReadback* route_readback)const {
+        ::tyloi::cuda::RouteReadback* route_readback, ::tyloi::ops::ExpertIndexedDown indexed_down, ::tyloi::ops::ExpertIndexedShort indexed_short, bool stage_indexed_jobs)const {
     const auto phase=[&](const char* name,auto&& operation) {
         return profiler?profiler->measure(name,operation):operation();
     };
@@ -493,7 +533,7 @@ TqMoeBanks::PreparedGraph TqMoeBanks::prepare_graph(TqExec& exec, const tyloi::D
         {gate->source_id,up->source_id,down->source_id},host,int(tokens),
         int(row_offset),int(row_total),source.get_device(),independent,prefill);
     if(unique.empty())return ::tyloi::cuda::zeros({tokens,width},source.options());
-    const auto pairs = tq_ops::prefill_pairs(exec, *this, source, ids, unique, slots, limit, partitioned, profiler);
+    const auto pairs = tq_ops::prefill_pairs(exec, *this, source, ids, unique, slots, limit, partitioned, profiler, nullptr, indexed_down, indexed_short, stage_indexed_jobs);
     phase("tq.moe.reduce", [&] {
         tyloi::cuda::moe_raw::reduce_rounded_pairs(pairs.data_ptr(), coefficients.data_ptr<float>(), result.data_ptr(),
             static_cast<int>(tokens), static_cast<int>(routes), static_cast<int>(width), type, mfq_current_cuda_stream());

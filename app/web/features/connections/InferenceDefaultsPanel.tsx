@@ -45,7 +45,7 @@ export function InferenceDefaultsPanel() {
                   <input
                     aria-label={tr('最大输出', 'Maximum output')}
                     className="server-number-input"
-                    max={65536}
+                    max={2147483647}
                     min={1}
                     onChange={(event) => updateInference({ maxTokens: Number(event.target.value) })}
                     type="number"

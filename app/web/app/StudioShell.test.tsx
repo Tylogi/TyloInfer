@@ -47,19 +47,15 @@ function renderShell(overrides: Partial<ReturnType<typeof useRuntime>>, path = '
 describe('StudioShell 持久运行时告警', () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it('expands inference navigation inline by default and keeps settings independent', () => {
+  it('groups inference and tools and keeps settings independent', () => {
     renderShell({});
     expect(screen.queryByRole('button', { name: '新建会话' })).toBeNull();
     expect(screen.getByRole('complementary', { name: '推理 Studio' })).toBeVisible();
-    const engine = screen.getByRole('button', { name: '推理引擎' });
     const navigation = screen.getByRole('navigation', { name: '推理导航' });
-    expect(engine).toHaveAttribute('aria-expanded', 'true');
+    expect(within(navigation).getByRole('heading', { name: '推理' })).toBeVisible();
+    expect(within(navigation).getByRole('heading', { name: '工具' })).toBeVisible();
     expect(within(navigation).getByRole('button', { name: '分析' })).toBeVisible();
-    expect(navigation.compareDocumentPosition(engine) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.queryByRole('dialog')).toBeNull();
-    fireEvent.click(engine);
-    expect(engine).toHaveAttribute('aria-expanded', 'false');
-    expect(screen.queryByRole('button', { name: '分析' })).not.toBeInTheDocument();
     act(() => useUiStore.getState().openSidebar());
     fireEvent.click(screen.getByRole('button', { name: '设置' }));
     const settings = screen.getByRole('dialog');
@@ -67,11 +63,8 @@ describe('StudioShell 持久运行时告警', () => {
     fireEvent.keyDown(within(settings).getByRole('button', { name: '关闭' }), { key: 'Escape' });
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(useUiStore.getState().sidebarOpen).toBe(true);
-    expect(engine).toHaveAttribute('aria-expanded', 'false');
-    fireEvent.click(engine);
     fireEvent.click(screen.getByRole('button', { name: '模型' }));
     expect(screen.getByText('Models content')).toBeVisible();
-    expect(engine).toHaveAttribute('aria-expanded', 'true');
   });
 
   it('shows explicit connection confirmation instead of a perpetual loading page for CLI servers', () => {

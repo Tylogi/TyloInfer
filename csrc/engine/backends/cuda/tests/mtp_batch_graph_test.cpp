@@ -121,6 +121,82 @@ int main(int argc, char** argv) try {
         check(false, 1, dtype);
         check(false, 2, dtype);
     }
+    // Compare mixed accepted-history lengths against independently executed
+    // history and next-token steps, including repeated layout reuse.
+    for (const auto widths : {std::array{1, 2}, std::array{2, 1}, std::array{2, 2},
+                              std::array{1, 2}, std::array{2, 1}, std::array{2, 2}}) {
+        std::vector<MtpRow> rows;
+        std::vector<MtpStep> expected;
+        for (int lane = 0; lane < 2; ++lane) {
+            const auto h = ops::slice(hidden, 1, 4, 4 + widths[lane]);
+            const auto t = ops::slice(ids, 1, 4, 4 + widths[lane]);
+            execution.budget.reserve(predictor->growth(*eager[lane], h, t, {}, options));
+            if (widths[lane] > 1)
+                predictor->prefill(*eager[lane], ops::slice(h, 1, 0, widths[lane] - 1),
+                    ops::slice(t, 1, 0, widths[lane] - 1), {}, options);
+            expected.push_back(predictor->step(*eager[lane],
+                ops::slice(h, 1, widths[lane] - 1, widths[lane]),
+                ops::slice(t, 1, widths[lane] - 1, widths[lane]), {}, options));
+            rows.push_back({graph[lane].get(), h, t, {}});
+        }
+        bool initialized = false;
+        const auto actual = engine::mtp::run_predictor_batch_graph(*model, *predictor, rows,
+            options, execution.executor, execution.weights, execution.budget, execution.device, initialized);
+        require(actual && actual->size() == expected.size(), "Combined predictor graph was declined");
+        captures += initialized;
+        replays += !initialized;
+        for (std::size_t row = 0; row < rows.size(); ++row) {
+            maximum_error = std::max(maximum_error, close(actual->at(row).sample_hidden, expected[row].sample_hidden));
+            maximum_error = std::max(maximum_error, close(actual->at(row).chain_hidden, expected[row].chain_hidden));
+            const auto scores = expected[row].sample_logits ? expected[row].sample_logits : model->logits(expected[row].sample_hidden);
+            maximum_error = std::max(maximum_error, close(actual->at(row).sample_logits, scores));
+            require(eager[row]->position() == graph[row]->position(), "Combined predictor history position differs");
+        }
+    }
+    // A rejected proposal can replay the last committed anchor together with
+    // the next token. It must reproduce advancing the untouched state once.
+    {
+        std::vector<MtpRow> rows;
+        std::vector<MtpStep> expected;
+        for (int lane = 0; lane < 2; ++lane) {
+            const auto h = ops::slice(hidden, 1, 5, 7);
+            const auto t = ops::slice(ids, 1, 5, 7);
+            expected.push_back(predictor->step(*eager[lane], ops::slice(h, 1, 1, 2),
+                ops::slice(t, 1, 1, 2), {}, options));
+            predictor->trim_cache_to(*graph[lane], graph[lane]->position() - 1);
+            rows.push_back({graph[lane].get(), h, t, {}});
+        }
+        bool initialized = false;
+        const auto actual = engine::mtp::run_predictor_batch_graph(*model, *predictor, rows,
+            options, execution.executor, execution.weights, execution.budget, execution.device, initialized);
+        require(actual && actual->size() == expected.size(), "Anchor replay graph was declined");
+        for (std::size_t row = 0; row < rows.size(); ++row) {
+            maximum_error = std::max(maximum_error, close(actual->at(row).sample_hidden, expected[row].sample_hidden));
+            maximum_error = std::max(maximum_error, close(actual->at(row).chain_hidden, expected[row].chain_hidden));
+            const auto scores = expected[row].sample_logits ? expected[row].sample_logits : model->logits(expected[row].sample_hidden);
+            maximum_error = std::max(maximum_error, close(actual->at(row).sample_logits, scores));
+            require(eager[row]->position() == graph[row]->position(), "Replayed anchor changed predictor position");
+        }
+    }
+    const auto previous_replays = replays;
+    for (int round = 0; round < 3; ++round) {
+        for (int lane = 0; lane < 2; ++lane) {
+            predictor->reset(*eager[lane], 1);
+            predictor->reset_for_request(*graph[lane], 1);
+            const auto first = (round + lane) % 3;
+            const auto h = ops::slice(hidden, 1, first, first + 3);
+            const auto t = ops::slice(ids, 1, first, first + 3);
+            for (auto* state : {eager[lane].get(), graph[lane].get()}) {
+                execution.budget.reserve(predictor->growth(*state, h, t, {}, options));
+                predictor->prefill(*state, h, t, {}, options);
+            }
+        }
+        check(false, 2, kFloat32);
+        check(false, 2, kFloat32);
+        check(false, 1, kFloat32);
+        check(true, 2, kFloat32);
+    }
+    require(replays > previous_replays, "Request reset did not retain a reusable predictor graph");
     require(captures > 0 && replays > 0, "Test did not exercise capture and replay");
     std::cout << "Batched predictor graph matches eager: captures=" << captures
         << " replays=" << replays << " max_abs_error=" << maximum_error << '\n';

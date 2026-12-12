@@ -431,6 +431,56 @@ int pinned_recovery_contract_case() {
     return 0;
 }
 
+int transferred_workspace_case() {
+    using namespace tyloi::cuda;
+    auto lender = std::make_shared<Context>(0);
+    auto borrower = std::make_shared<Context>(0);
+    auto backing = std::make_shared<Buffer>(lender, 8192);
+    if (!lender->owned_memory_usage() || borrower->owned_memory_usage())
+        throw std::runtime_error("per-context accounting included another model's storage");
+    const auto charged = borrower->memory_stats().allocated;
+    std::weak_ptr<Buffer> retained = backing;
+    lender->begin_workspace_loan({{backing->data(), backing->size()}}, lender->stream().get(), backing);
+    backing.reset();
+    std::exception_ptr failed;
+    std::thread request([&] {
+        try {
+            ContextSet contexts{{0, borrower}};
+            ContextGuard owner(contexts);
+            StreamGuard stream(StreamHandle(0, borrower->stream().get()));
+            lender->transfer_workspace_loan(*borrower, borrower->stream().get(), true);
+            if (lender->workspace_loan_active() || borrower->transient_workspace_available() != 8192)
+                throw std::runtime_error("transferred workspace was not available to its new owner");
+            {
+                ResidentAllocationScope resident;
+                Buffer allocation(borrower, 4096);
+                if (!borrower->owns_workspace_allocation(allocation.data()) || borrower->memory_stats().allocated != charged)
+                    throw std::runtime_error("request state escaped its temporary workspace");
+                TYLOINFER_NATIVE_CUDA_CHECK(cudaMemsetAsync(allocation.data(), 0x2a, allocation.size(), borrower->stream().get()));
+                bool refused = false;
+                try { borrower->transfer_workspace_loan(*lender, lender->stream().get()); }
+                catch (const Error&) { refused = true; }
+                if (!refused) throw std::runtime_error("workspace transfer accepted live request state");
+                borrower->stream().synchronize();
+            }
+            borrower->stream().synchronize();
+            if (borrower->transient_workspace_available() != 8192)
+                throw std::runtime_error("request retirement leaked temporary workspace");
+        } catch (...) { failed = std::current_exception(); }
+    });
+    request.join();
+    if (failed) std::rethrow_exception(failed);
+    borrower->transfer_workspace_loan(*lender, lender->stream().get());
+    if (lender->workspace_touched_regions().empty() || lender->transient_workspace_available())
+        throw std::runtime_error("workspace return lost write tracking or retained request allocation policy");
+    lender->end_workspace_loan();
+    lender->stream().synchronize();
+    if (!retained.expired() || lender->workspace_loan_active() || borrower->workspace_loan_active())
+        throw std::runtime_error("workspace return retained its backing");
+    std::cout << "transferred_workspace owner=PASS state=PASS live_refusal=PASS write_tracking=PASS release=PASS\n";
+    return 0;
+}
+
 int main(int argc,char** argv) {
     if(argc==2 && std::string(argv[1])=="--pinned-recovery-contract")return pinned_recovery_contract_case();
     if(argc==2 && std::string(argv[1])=="--graph-retirement-contract")return graph_retirement_contract_case();
@@ -444,6 +494,10 @@ int main(int argc,char** argv) {
         catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}
     }
     if(argc==2 && std::string(argv[1])=="--memory-limit")return memory_limit_cases();
+    if(argc==2 && std::string(argv[1])=="--transferred-workspace") {
+        try { return transferred_workspace_case(); }
+        catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
+    }
     if(argc==2 && std::string(argv[1])=="--memory-pool-reuse")return memory_pool_reuse_case();
     if(argc==2 && std::string(argv[1])=="--memory-telemetry")return memory_telemetry_case();
     if(argc==2 && std::string(argv[1])=="--graph-pool-isolation") {

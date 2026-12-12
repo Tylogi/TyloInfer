@@ -2,6 +2,7 @@
 
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/executor/graph/batch.h"
+#include "engine/backends/cuda/kernels/projection/gguf/linear.h"
 #include "engine/backends/cuda/kernels/projection/gguf/quad/storage.h"
 #include "engine/backends/cuda/native/branches.h"
 #include "engine/backends/cuda/ops/gguf/projection.h"
@@ -136,6 +137,39 @@ inline DenseTensor test_input(int rows, int columns, float scale = .1f, float fr
     for (std::int64_t i = 0; i < input.numel(); ++i)
         input.data_ptr<float>()[i] = scale * std::sin(static_cast<float>(i) * frequency);
     return input;
+}
+
+inline void check_streamed_q6_rows() {
+    const auto stream = cuda::current_stream();
+    int l2 = 0;
+    TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&l2, cudaDevAttrL2CacheSize, stream.device_index()));
+    for (int columns : {1024, 2048, 3072}) {
+        const auto stride = gguf::row_bytes(GGML_TYPE_Q6_K, columns);
+        const int rows = int(std::max(0, l2) / stride) + 3;
+        const auto weight = fixture_weight(fixture_image(GGML_TYPE_Q6_K, rows, columns),
+            GGML_TYPE_Q6_K, rows, columns);
+        const auto input = test_input(1, columns).to(kCUDA);
+        auto packet = cuda::empty({std::int64_t(gg::q8_row_bytes(columns))}, input.options().dtype(kUInt8));
+        gg::quantize_input(input.data_ptr<float>(), 1, columns, packet.data_ptr(), stream.stream());
+        for (auto type : {kFloat32, kFloat16}) {
+            auto actual = cuda::empty({1, rows}, input.options().dtype(type));
+            auto expected = cuda::empty_like(actual);
+            gg::DenseProjection projection{weight.packed.data_ptr(), stride, rows,
+                expected.data_ptr(), GGML_TYPE_Q6_K};
+            gg::matvec_group(&projection, 1, columns, packet.data_ptr(), nullptr, 1,
+                type == kFloat16, stream.stream());
+            if (type == kFloat16)
+                gg::matvec_q8_f16(GGML_TYPE_Q6_K, weight.packed.data_ptr(), stride, rows, columns,
+                    packet.data_ptr(), 1, actual.data_ptr(), stream.stream());
+            else
+                gg::matvec_q8(GGML_TYPE_Q6_K, weight.packed.data_ptr(), stride, rows, columns,
+                    packet.data_ptr(), 1, actual.data_ptr<float>(), stream.stream());
+            const auto result = actual.cpu(), reference = expected.cpu();
+            require(std::memcmp(result.data_ptr(), reference.data_ptr(), result.nbytes()) == 0,
+                "streamed Q6 row tiling changed projection output");
+        }
+    }
+    std::cout << "GGUF streamed Q6 rows, partial tiles and FP16/FP32 output PASS\n";
 }
 
 inline void run_scaled_dense_prefill() {
