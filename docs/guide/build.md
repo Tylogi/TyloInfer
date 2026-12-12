@@ -13,26 +13,29 @@ Install CMake 3.26 or newer and a C++ toolchain.
 ```shell
 cd /path/to/TyloInfer
 
-# NVIDIA (Linux or Windows) or AMD (Linux with hipcc): CMake detects the backend
+# NVIDIA (Linux or Windows)
 cmake -S csrc -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --target tyloi-engine --parallel
+cmake --build build --target tyloi-host --parallel
 
 (cd app && pnpm install --frozen-lockfile && pnpm build:studio)
 node app/server/main.ts --web app/web/dist --models ./models \
-  --runtime build/tyloi-engine
+  --runtime build/tyloi-host
 ```
 
-On Apple silicon the target is `tyloi-engine` and the binary lands in
+For Linux HIP builds use the separate `tyloi-engine` target and executable.
+For CUDA and Metal, keep the `tyloi-engine` worker next to `tyloi-host`.
+
+On Apple silicon the target is `tyloi-host` and the binary lands in
 `build/metal/`. CMake finds MLX in the Python project environment at `tyloinfer/.venv`.
 
 ```shell
 uv sync --project tyloinfer --extra metal
 cmake -S csrc -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --target tyloi-engine --parallel
+cmake --build build --target tyloi-host --parallel
 
 (cd app && pnpm install --frozen-lockfile && pnpm build:studio)
 node app/server/main.ts --web app/web/dist --models ./models \
-  --runtime build/metal/tyloi-engine
+  --runtime build/metal/tyloi-host
 ```
 
 ## Backend requirements
@@ -79,11 +82,12 @@ CUDA architectures follow `CMAKE_CUDA_ARCHITECTURES`, for example
 
 | Backend | Executable |
 | --- | --- |
-| Metal | `<build>/metal/tyloi-engine` |
-| CUDA, HIP | `<build>/tyloi-engine` |
-| CUDA on Windows | usually `<build>\tyloi-engine.exe`; multi-configuration generators may add `Release\` |
+| Metal | `<build>/metal/tyloi-host` |
+| CUDA | `<build>/tyloi-host` |
+| HIP | `<build>/tyloi-engine` |
+| CUDA on Windows | usually `<build>\tyloi-host.exe`; multi-configuration generators may add `Release\` |
 
-`tyloi-engine` runs inference and service mode. Multi-configuration generators may
+`tyloi-host` runs inference and service mode. Multi-configuration generators may
 place the executable in a configuration subdirectory, so pass the path you built
 to the Server with `--runtime`.
 
@@ -161,12 +165,12 @@ Agent runs the engine through DSH and the TyloInfer plugin.
 ### macOS
 
 The macOS release packages the TyloInfer service (`tyloinfer-server`), the
-private native `tyloi-engine` sidecar and Studio into an Apple Silicon DMG.
+native `tyloi-host` and `tyloi-engine` executables and Studio into an Apple Silicon DMG.
 It includes:
 
 - Node and `tyloinfer-server/dist/main.js`, started by Studio for local mode;
 - the private `model-adapter` process for model and media numerical operations;
-- the private native `tyloi-engine` sidecar;
+- the native `tyloi-host` and `tyloi-engine` executables;
 - `libmlx`, `libjaccl`, `mlx.metallib`, and the AVFoundation video bridge;
 - TyloInfer and its production Web UI, plus Token2Wav numerical dependencies.
 
@@ -183,7 +187,7 @@ code signatures, then copies the DMG to `packaging/dist/`.
 ### Windows
 
 The Windows release packages the TyloInfer service (`node.exe` and `dist/main.js`),
-Studio, and the native CUDA `tyloi-engine` sidecar
+Studio, and the native CUDA `tyloi-host` and `tyloi-engine` executables
 into a single x64 NSIS installer. The package
 includes the private model adapter and its `minicpmo45-realtime` dependencies.
 The CUDA, cuBLAS, MSVC, and optional OpenMP runtime DLLs are

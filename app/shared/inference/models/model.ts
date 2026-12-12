@@ -222,6 +222,7 @@ export class Model {
   private async resolveLoadSettings(settings: LoadOptions) {
     settings = { ...this.models.configuration().defaults, ...settings };
     let qsaWorkingSet = 0;
+    let estimate: number | undefined;
     if (
       settings.automaticContext ||
       settings.kvPlacement === 'auto_ssd' ||
@@ -238,6 +239,7 @@ export class Model {
         ...plan.settings,
         contextSize: plan.contextSize,
       };
+      estimate = plan.residentBytes ?? undefined;
       if (plan.cacheMode !== 'legacy') qsaWorkingSet = plan.ramWorkingSetBytes ?? 0;
     }
     if (settings.maxContextSize !== undefined) {
@@ -245,11 +247,11 @@ export class Model {
         throw new ServerError(400, 'context_limit', 'Context size exceeds the configured maximum');
       settings = { ...settings, contextSize: settings.contextSize ?? settings.maxContextSize };
     }
-    return { settings, qsaWorkingSet };
+    return { settings, qsaWorkingSet, estimate };
   }
 
   private async loadEngine(savedSettings: LoadOptions): Promise<void> {
-    const { settings, qsaWorkingSet } = await this.resolveLoadSettings(savedSettings);
+    const { settings, qsaWorkingSet, estimate } = await this.resolveLoadSettings(savedSettings);
     if (!this.record.path)
       throw new ServerError(404, 'model_file_missing', 'Local model path is missing');
     if (!this.models.options.executable)
@@ -280,8 +282,7 @@ export class Model {
       ...(this.models.options.runtimeArguments ?? []),
       '--model',
       this.record.path,
-      '--transport',
-      'stdio',
+      ...(this.models.options.host ? [] : ['--transport', 'stdio']),
       '--model-name',
       this.id,
       ...jevArgs,
@@ -348,7 +349,11 @@ export class Model {
       };
       for (const [key, value] of Object.entries(variables))
         if (value !== undefined) environment[key] = String(value);
+      const host = this.models.options.host;
+      const policy = this.models.configuration();
       this.engine = new Engine({
+        managed: host ? { host, model: this.id, bytes: reservation,
+          estimate, devices: settings.deviceIds, maxModels: policy.maxModels, budget: policy.memoryBudgetBytes } : undefined,
         command,
         args,
         environment,

@@ -28,6 +28,7 @@ The [app workspace](../../app/package.json) owns the frontend lockfile, TypeScri
 ## Native runtime
 
 - [Native runtime](runtime.md) covers transport, scheduling, tokenizer, sampling profiles, TQ, and model execution.
+- [Native Host and Engine IPC design (中文)](native-host.md) describes hardware inspection before loading, process ownership, and concurrent control and inference.
 - [CUDA runtime](cuda.md) covers KV memory, speculative decoding, expert residency, and continuous batching.
 
 ## Historical design

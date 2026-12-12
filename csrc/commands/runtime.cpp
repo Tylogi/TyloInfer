@@ -1,3 +1,4 @@
+#include "host/host.h"
 #include "cli.h"
 #include "run.h"
 #include "engine/config.h"
@@ -33,6 +34,40 @@
 #include <utility>
 #include <vector>
 
+namespace tyloi::host {
+nlohmann::json inspect(const std::string& path, const std::vector<std::filesystem::path>& companions,
+                       const std::string& config_path) {
+    const auto source = tyloi::open_model_source(path, companions);
+    nlohmann::json result{{"architecture", source->architecture()},
+        {"config", nlohmann::json::parse(tyloi::models::config_json(*source, config_path))},
+        {"paths", nlohmann::json::array()}, {"tensors", nlohmann::json::object()}};
+    const auto defaults = models::context_defaults(result.at("config").dump());
+    result["default_context_size"] = defaults.context_size;
+    result["sparse_attention"] = defaults.sparse_attention;
+    result["structured_decisions"] = tyloi::models::decision_spec(*source).has_value();
+#if TYLOINFER_CLI_CUDA
+    const auto& config = result.at("config");
+    const auto& text = config.contains("text_config") ? config.at("text_config") : config;
+    const auto kind = text.value("model_type", std::string{});
+    if (kind == "qwen4" || kind == "qwen4_text" || kind == "qwen4_moe" ||
+        kind == "qwen4_moe_text" || kind.starts_with("qwen4_exp")) {
+        result["qsa_cache_layout"] = cuda::qsa_cache_layout();
+    }
+#endif
+    for (const auto& path : source->source_paths()) {
+        const auto value = path.generic_u8string();
+        result["paths"].push_back(std::string(value.begin(), value.end()));
+    }
+    for (const auto& tensor : source->tensors()) {
+        if (tensor.name.starts_with("__mfq_asset__/")) continue;
+        auto& record = result["tensors"][tensor.name];
+        record = {{"dtype", tensor.dtype}, {"nbytes", tensor.nbytes}};
+        if (tensor.shape) record["shape"] = *tensor.shape;
+    }
+    return result;
+}
+}
+
 namespace tyloi::commands {
 namespace {
 
@@ -40,8 +75,10 @@ void print_help() {
     std::cout
         << "TyloInfer runtime\n\n"
         << "Usage:\n"
-        << "  tyloi-engine --model MODEL --transport stdio|http [OPTIONS]\n"
+        << "  tyloi-host --model MODEL --transport stdio|http [OPTIONS]\n"
         << '\n'
+        << "  tyloi-host --hardware-json\n"
+        << "  tyloi-host --model MODEL --inspect-model-json\n"
         << "Runtime options:\n"
         << "  --model PATH                    model or split-model shard\n"
         << "  --gguf-companion PATH           additional GGUF tensors (repeatable)\n"
@@ -101,8 +138,9 @@ struct RuntimeOptions : tyloi::engine::EngineOptions {
     bool jev_priority = false;
 };
 
-RuntimeOptions parse_runtime(ArgCursor& args) {
+RuntimeOptions parse_runtime(ArgCursor& args, bool managed) {
     RuntimeOptions result;
+    result.transport_mode = result.stdio_mode = managed;
 #if TYLOINFER_CLI_CUDA
     result.device = tyloi::Device(tyloi::DeviceType::cuda);
 #elif TYLOINFER_CLI_METAL
@@ -304,33 +342,7 @@ int run_transport_runtime(RuntimeOptions& options) {
 int execute_runtime(RuntimeOptions options) {
     return with_command_errors([&]() -> int {
         if (options.inspect_model_json) {
-            const auto source = tyloi::open_model_source(options.model_path, options.gguf_companions);
-            nlohmann::json result{{"architecture", source->architecture()},
-                {"config", nlohmann::json::parse(tyloi::models::config_json(*source, options.config_path))},
-                {"paths", nlohmann::json::array()}, {"tensors", nlohmann::json::object()}};
-            const auto defaults = models::context_defaults(result.at("config").dump());
-            result["default_context_size"] = defaults.context_size;
-            result["sparse_attention"] = defaults.sparse_attention;
-            result["structured_decisions"] = tyloi::models::decision_spec(*source).has_value();
-#if TYLOINFER_CLI_CUDA
-            const auto& config = result.at("config");
-            const auto& text = config.contains("text_config") ? config.at("text_config") : config;
-            const auto kind = text.value("model_type", std::string{});
-            if (kind == "qwen4" || kind == "qwen4_text" || kind == "qwen4_moe" ||
-                kind == "qwen4_moe_text" || kind.starts_with("qwen4_exp")) {
-                result["qsa_cache_layout"] = cuda::qsa_cache_layout();
-            }
-#endif
-            for (const auto& path : source->source_paths()) {
-                const auto value = path.generic_u8string();
-                result["paths"].push_back(std::string(value.begin(), value.end()));
-            }
-            for (const auto& tensor : source->tensors()) {
-                if (tensor.name.starts_with("__mfq_asset__/")) continue;
-                auto& record = result["tensors"][tensor.name];
-                record = {{"dtype", tensor.dtype}, {"nbytes", tensor.nbytes}};
-                if (tensor.shape) record["shape"] = *tensor.shape;
-            }
+            const auto result = host::inspect(options.model_path, options.gguf_companions, options.config_path);
             std::cout << result.dump() << '\n';
             return 0;
         }
@@ -341,7 +353,7 @@ int execute_runtime(RuntimeOptions options) {
 
 } // namespace
 
-int run_runtime(int argc, char** argv) {
+int run_runtime(int argc, char** argv, bool managed) {
     try {
 #if TYLOINFER_CLI_CUDA
         if (argc == 2 && std::string_view(argv[1]) == "--runtime-info-json") {
@@ -364,7 +376,7 @@ int run_runtime(int argc, char** argv) {
         }
 #endif
         ArgCursor args(argc, argv);
-        auto options = parse_runtime(args);
+        auto options = parse_runtime(args, managed);
         return execute_runtime(std::move(options));
     } catch (const HelpRequested&) {
         return 0;

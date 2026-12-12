@@ -63,6 +63,7 @@ export function newContext({ app, target, clean }, environment = process.env) {
   const venvBin = join(venv, windows ? 'Scripts' : 'bin');
   const suffix = windows ? '.exe' : '';
   const nativeTarget = 'tyloi-engine';
+  const hostTarget = 'tyloi-host';
   // The largest CUDA translation units need several GiB each.
   const cpus = availableParallelism();
   const jobs = env.TYLOINFER_RELEASE_JOBS ||
@@ -76,8 +77,9 @@ export function newContext({ app, target, clean }, environment = process.env) {
     venv, venvBin, python: join(venvBin, `python${suffix}`), pyinstaller: join(venvBin, `pyinstaller${suffix}`),
     server: join(serverDir, `node${suffix}`), serverEntry: join(serverDir, 'dist', 'main.js'),
     modelAdapter: join(app === 'agent' ? resources : serverDir, ADAPTER_NAME, `${ADAPTER_NAME}${suffix}`),
-    nativeBuild: join(build, 'runtime'), nativeTarget,
+    nativeBuild: join(build, 'runtime'), nativeTarget, hostTarget,
     sidecar: join(windows ? windowsRuntime : sidecars, `${nativeTarget}${suffix}`),
+    hostSidecar: join(windows ? windowsRuntime : sidecars, `${hostTarget}${suffix}`),
     pyinstallerBuild: join(build, 'pyinstaller'), spec: join(build, 'spec'),
     deploymentTarget: env.TYLOINFER_RELEASE_MACOS_DEPLOYMENT_TARGET ?? '26.2',
     signingIdentity: env.TYLOINFER_RELEASE_SIGNING_IDENTITY || env.APPLE_SIGNING_IDENTITY || '-',
@@ -302,7 +304,7 @@ function mlxRoot(context) {
 }
 
 function buildNative(context, mlx) {
-  const { windows, env, nativeBuild, nativeTarget } = context;
+  const { windows, env, nativeBuild, hostTarget } = context;
   const options = windows ? [
     `-DCMAKE_CUDA_FLAGS=${env.CUDAFLAGS ?? ''}`,
     `-DCMAKE_CUDA_COMPILER=${join(context.cuda, 'bin', 'nvcc.exe')}`,
@@ -318,7 +320,7 @@ function buildNative(context, mlx) {
   run(['cmake', '-S', join(PROJECT, 'csrc'), '-B', nativeBuild, '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release',
     `-DCMAKE_C_FLAGS=${env.CFLAGS}`, `-DCMAKE_CXX_FLAGS=${env.CXXFLAGS}`,
     '-DTYLOINFER_BUILD_TRANSPORT=ON', ...options], { env });
-  run(['cmake', '--build', nativeBuild, '--target', nativeTarget,
+  run(['cmake', '--build', nativeBuild, '--target', hostTarget,
     ...(windows ? ['--config', 'Release'] : []), '--parallel', context.jobs], { env });
 }
 
@@ -333,12 +335,15 @@ function copyMatching(source, destination, pattern) {
 }
 
 function stageWindowsRuntime(context) {
-  const { nativeBuild, nativeTarget, windowsRuntime, sidecar, cuda, env } = context;
+  const { nativeBuild, nativeTarget, hostTarget, windowsRuntime, sidecar, hostSidecar, cuda, env } = context;
   const executable = join(nativeBuild, `${nativeTarget}.exe`);
+  const host = join(nativeBuild, `${hostTarget}.exe`);
   if (!isFile(executable)) throw new Error(`native build did not create ${executable}`);
+  if (!isFile(host)) throw new Error(`native build did not create ${host}`);
   removeDirectory(windowsRuntime);
   mkdir(windowsRuntime);
   copyFileSync(executable, sidecar);
+  copyFileSync(host, hostSidecar);
   copyMatching(nativeBuild, windowsRuntime, /\.dll$/i);
 
   const cudaLibraries = [/^cudart64_.*\.dll$/i, /^cublas64_.*\.dll$/i, /^cublasLt64_.*\.dll$/i];
@@ -370,12 +375,16 @@ function selfTestMetal(sidecar, metallib, environment, frameworks) {
 const MAC_LIBRARIES = ['libmlx.dylib', 'libjaccl.dylib', 'libmfq_avfoundation_video.dylib'];
 
 function stageMacRuntime(context, mlx) {
-  const { env, nativeBuild, sidecar, frameworks, resources, signingIdentity } = context;
+  const { env, nativeBuild, hostTarget, sidecar, hostSidecar, frameworks, resources, signingIdentity } = context;
   const backend = join(nativeBuild, 'metal');
   const executable = join(backend, 'tyloi-engine');
+  const host = join(backend, hostTarget);
   accessSync(executable, constants.X_OK);
   copyFileSync(executable, sidecar);
   chmodSync(sidecar, 0o755);
+  accessSync(host, constants.X_OK);
+  copyFileSync(host, hostSidecar);
+  chmodSync(hostSidecar, 0o755);
   for (const name of MAC_LIBRARIES) {
     const video = name === 'libmfq_avfoundation_video.dylib';
     const target = join(frameworks, name);
@@ -393,15 +402,18 @@ function stageMacRuntime(context, mlx) {
   removeDirectory(metal);
   cpSync(metalSource, metal, { recursive: true, dereference: true });
 
-  run(['install_name_tool', '-add_rpath', '@executable_path/../Frameworks', sidecar], { env });
-  for (const binary of [...MAC_LIBRARIES.map(name => join(frameworks, name)), sidecar]) {
+  for (const binary of [sidecar, hostSidecar]) {
+    run(['install_name_tool', '-add_rpath', '@executable_path/../Frameworks', binary], { env });
+  }
+  for (const binary of [...MAC_LIBRARIES.map(name => join(frameworks, name)), sidecar, hostSidecar]) {
     run(['codesign', '--force', '--sign', signingIdentity, binary], { env });
     run(['codesign', '--verify', '--strict', '--verbose=2', binary], { env });
   }
-  if (!run(['lipo', '-archs', sidecar], { env, capture: true }).split(/\s+/).includes('arm64')) {
-    throw new Error(`${sidecar} is not arm64`);
+  for (const binary of [sidecar, hostSidecar]) {
+    if (!run(['lipo', '-archs', binary], { env, capture: true }).split(/\s+/).includes('arm64'))
+      throw new Error(`${binary} is not arm64`);
   }
-  selfTestMetal(sidecar, metallib, env, frameworks);
+  selfTestMetal(hostSidecar, metallib, env, frameworks);
 }
 
 function buildServer(context) {
@@ -490,6 +502,7 @@ export function desktopConfig(context, electronVersion) {
     config.extraResources.push(...['mlx.metallib', 'mfq-metal'].map(name => resource(join(context.resources, name), name)));
     config.extraFiles = [
       resource(context.sidecar, `MacOS/${basename(context.sidecar)}`),
+      resource(context.hostSidecar, `MacOS/${basename(context.hostSidecar)}`),
       ...MAC_LIBRARIES.map(name => resource(join(context.frameworks, name), `Frameworks/${name}`)),
     ];
   }
@@ -557,7 +570,8 @@ function collectInstaller(context, artifact) {
       try {
         const contents = join(mount, context.app === 'agent' ? 'TyloInfer Agent.app' : 'TyloInfer.app', 'Contents');
         run(['codesign', '--verify', '--deep', '--strict', '--verbose=2', dirname(contents)], { env });
-        selfTestMetal(join(contents, 'MacOS', 'tyloi-engine'), join(contents, 'Resources', 'mlx.metallib'), env);
+        selfTestMetal(join(contents, 'MacOS', 'tyloi-host'), join(contents, 'Resources', 'mlx.metallib'), env);
+        if (!isFile(join(contents, 'MacOS', 'tyloi-engine'))) throw new Error('The native worker is missing');
         const resources = join(contents, 'Resources');
         if (context.app === 'agent') {
           const runtime = join(resources, 'agent-runtime');
@@ -591,6 +605,7 @@ export function portablePayload(unpacked) {
     }
   }
   for (const required of ['tyloinfer.exe', 'resources/app.asar', 'resources/runtime/tyloi-engine.exe',
+    'resources/runtime/tyloi-host.exe',
     'resources/tyloinfer-server/node.exe', 'resources/tyloinfer-server/dist/main.js',
     'resources/tyloinfer-server/model-adapter/model-adapter.exe', 'resources/web-ui/index.html']) {
     if (!files.has(required)) throw new Error(`missing portable resource: ${required}`);

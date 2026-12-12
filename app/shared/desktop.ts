@@ -25,7 +25,7 @@ export function usableProgram({ fs }: { fs: FileSystem }, candidate: string, exe
 }
 
 export function packagedRuntime({ fs, platform, execPath, resourceDir, development = false }: RuntimeLookup) {
-  const name = platform === 'win32' ? 'tyloi-engine.exe' : 'tyloi-engine';
+  const name = platform === 'win32' ? 'tyloi-host.exe' : 'tyloi-host';
   const directories = [`${resourceDir}/runtime`, resourceDir];
   if (execPath) directories.unshift(dirnameOf(execPath));
   if (development) {

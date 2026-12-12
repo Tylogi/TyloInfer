@@ -11,26 +11,29 @@ Install CMake 3.26 or newer and a C++ toolchain.
 ```shell
 cd /path/to/TyloInfer
 
-# NVIDIA (Linux or Windows) or AMD (Linux with hipcc): CMake detects the backend
+# NVIDIA (Linux or Windows)
 cmake -S csrc -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --target tyloi-engine --parallel
+cmake --build build --target tyloi-host --parallel
 
 (cd app && pnpm install --frozen-lockfile && pnpm build:studio)
 node app/server/main.ts --web app/web/dist --models ./models \
-  --runtime build/tyloi-engine
+  --runtime build/tyloi-host
 ```
 
-On Apple silicon the target is `tyloi-engine` and the binary lands in
+For Linux HIP builds use the separate `tyloi-engine` target and executable.
+For CUDA and Metal, keep the `tyloi-engine` worker next to `tyloi-host`.
+
+On Apple silicon the target is `tyloi-host` and the binary lands in
 `build/metal/`. CMake finds MLX in the Python project environment at `tyloinfer/.venv`.
 
 ```shell
 uv sync --project tyloinfer --extra metal
 cmake -S csrc -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --target tyloi-engine --parallel
+cmake --build build --target tyloi-host --parallel
 
 (cd app && pnpm install --frozen-lockfile && pnpm build:studio)
 node app/server/main.ts --web app/web/dist --models ./models \
-  --runtime build/metal/tyloi-engine
+  --runtime build/metal/tyloi-host
 ```
 
 ## Backend requirements
@@ -94,21 +97,16 @@ this switch does not add a TQ HIP implementation.
 
 ## Output
 
-| Backend | Executable |
-| --- | --- |
-| Metal | `<build>/metal/mfq-decode-metal` |
-| CUDA, HIP | `<build>/mfq-runtime` |
-| CUDA on Windows | usually `<build>\mfq-runtime.exe`; multi-configuration generators may add `Release\` |
+| Backend | CLI | Managed worker |
+| --- | --- | --- |
+| Metal | `<build>/metal/tyloi-host` | `<build>/metal/tyloi-engine` |
+| CUDA | `<build>/tyloi-host` | `<build>/tyloi-engine` |
+| HIP | `<build>/tyloi-engine` | Direct stdio |
 
-`mfq-runtime` runs inference and service mode. Multi-configuration generators may
-place the executable in a configuration subdirectory, so pass the path you built
-to `python -m serve --running-executable`.
-
-`python -m serve` also reads `<repo>/build/mfq-runtime.json`, a managed-build
-record left by older installations, and uses the executable it names when that
-file is present, current, and points at an existing binary. Nothing in this
-repository writes that file: after a plain CMake build, pass
-`--running-executable`.
+On Windows, append `.exe` to both names. Multi-configuration generators may add
+a configuration subdirectory such as `Release`. Pass the CLI path to the
+TypeScript Server with `--runtime`. See [Native Host](architecture/native-host.md)
+for protocol details and [CLI builds](cli/build.md) for the Python build manifest.
 
 ## Testing
 

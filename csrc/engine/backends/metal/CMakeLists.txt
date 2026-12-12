@@ -762,19 +762,22 @@ if(TARGET mfq-transport)
         ${PROJECT_SOURCE_DIR}/commands/runtime.cpp
         ${PROJECT_SOURCE_DIR}/commands/cli.cpp
     )
-    target_link_libraries(tyloi-engine PRIVATE mfq-metal-engine mfq-transport)
+    include(${PROJECT_SOURCE_DIR}/host/targets.cmake)
+    foreach(runtime IN ITEMS tyloi-engine tyloi-host)
+        target_link_libraries(${runtime} PRIVATE mfq-metal-engine mfq-transport)
+        target_include_directories(${runtime} PRIVATE ${PROJECT_SOURCE_DIR})
+        target_compile_definitions(${runtime} PRIVATE
+            TYLOINFER_CLI_CUDA=0 TYLOINFER_CLI_METAL=1)
+        target_compile_features(${runtime} PRIVATE cxx_std_20)
+        target_link_options(${runtime} PRIVATE -Wl,-dead_strip)
+        set_target_properties(${runtime} PROPERTIES
+            BUILD_RPATH "@executable_path/lib"
+            BUILD_WITH_INSTALL_RPATH ON
+            INSTALL_RPATH "@executable_path/lib")
+    endforeach()
     if(BUILD_TESTING)
-        add_test(NAME tyloi-engine-metal-self-test COMMAND tyloi-engine --self-test-metal)
+        add_test(NAME tyloi-host-metal-self-test COMMAND tyloi-host --self-test-metal)
     endif()
-    target_include_directories(tyloi-engine PRIVATE ${PROJECT_SOURCE_DIR})
-    target_compile_definitions(tyloi-engine PRIVATE
-        TYLOINFER_CLI_CUDA=0 TYLOINFER_CLI_METAL=1)
-    target_compile_features(tyloi-engine PRIVATE cxx_std_20)
-    target_link_options(tyloi-engine PRIVATE -Wl,-dead_strip)
-    set_target_properties(tyloi-engine PROPERTIES
-        BUILD_RPATH "@executable_path/lib"
-        BUILD_WITH_INSTALL_RPATH ON
-        INSTALL_RPATH "@executable_path/lib")
 endif()
 if(TYLOINFER_BUILD_LEGACY_METAL_TOOLS)
 

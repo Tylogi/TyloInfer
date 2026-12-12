@@ -77,7 +77,7 @@ make build
 make serve
 ```
 
-打开 **http://127.0.0.1:11435/** 下载或加载模型。Studio 连接 TypeScript Server，由它启动原生推理进程 `tyloi-engine`。OpenAI 客户端使用同一端口的 `/v1`，Anthropic 客户端使用 `/v1/messages`。鉴权和请求示例见[服务指南](docs/guide/server.md)。
+打开 **http://127.0.0.1:11435/** 下载或加载模型。Studio 连接 TypeScript Server，由它启动 `tyloi-host` 管理本地推理进程 `tyloi-engine`。OpenAI 客户端使用同一端口的 `/v1`，Anthropic 客户端使用 `/v1/messages`。鉴权和请求示例见[服务指南](docs/guide/server.md)。
 
 ### 桌面端和测试
 

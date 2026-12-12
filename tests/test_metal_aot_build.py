@@ -8,7 +8,8 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 METAL = ROOT / "csrc/backends/metal"
-SCRIPT = ROOT / "csrc/engine/backends/metal/compile_metal_libraries.py"
+ENGINE_METAL = ROOT / "csrc/engine/backends/metal"
+SCRIPT = ENGINE_METAL / "compile_metal_libraries.py"
 
 
 def test_compilation_uses_all_cpus_bounded_by_jobs(monkeypatch):
@@ -40,14 +41,21 @@ def test_release_requires_and_bundles_precompiled_libraries():
 
 
 def test_native_preparation_uses_parallel_cache_for_evaluation_too():
-    for path in ["ops/mfq/mlx_nint.cpp", "ops/mfq/mlx_moe.cpp", "ops/mfq/mlx_grouped_linear_mfq.cpp",
-        "ops/common/mlx_linear_attention.cpp", "ops/common/mlx_sparse_attention.cpp", "models/flash_next/qwen4_ops.cpp"]:
-        source = (METAL / path).read_text()
+    for path in [
+        ENGINE_METAL / "ops/gguf/mlx_gguf.cpp",
+        ENGINE_METAL / "ops/gguf/native/mlx_native_gguf.cpp",
+        ENGINE_METAL / "ops/common/mlx_csa2.cpp",
+        ENGINE_METAL / "ops/common/mlx_dsa_cache_ops.cpp",
+        ENGINE_METAL / "ops/common/mlx_linear_attention.cpp",
+        ENGINE_METAL / "ops/common/mlx_sparse_attention.cpp",
+        METAL / "models/flash_next/qwen4_ops.cpp",
+    ]:
+        source = path.read_text()
         assert "kernel_device(" in source
         assert not re.search(r'mlx::core::metal::device\([^\n]+\)\.get_library\(', source)
-    sparse = (METAL / 'ops/common/mlx_sparse_attention.cpp').read_text()
+    sparse = (ENGINE_METAL / 'ops/common/mlx_sparse_attention.cpp').read_text()
     assert 'void prepare_gpu() override { (void)prepared_kernel(); }' in sparse
-    source = (METAL / "runtime/mlx_kernel_cache.cpp").read_text()
+    source = (ENGINE_METAL / "native/kernel.cpp").read_text()
     assert source.index("precompiled_library(device_") < source.index("auto config =")
     assert "promise.set_exception(std::current_exception())" in source
 
@@ -86,7 +94,7 @@ def test_native_gguf_exports_use_metal4_and_source_fingerprints(tmp_path, monkey
 
 def test_native_gguf_pair_kernel_has_its_own_export():
     exporter = (METAL / "apps/mfq_metal_source_export.cpp").read_text()
-    header = (METAL / "ops/gguf/native/gguf_sources.h.in").read_text()
+    header = (ENGINE_METAL / "ops/gguf/native/gguf_sources.h.in").read_text()
     assert '"tinfer_gguf_moe_pair"' in exporter
     assert "native_gguf::pair_moe_source" in exporter
     assert "char pair_moe_source[]" in header
@@ -94,7 +102,7 @@ def test_native_gguf_pair_kernel_has_its_own_export():
 
 def test_native_gguf_vector_kernel_has_its_own_export():
     exporter = (METAL / "apps/mfq_metal_source_export.cpp").read_text()
-    header = (METAL / "ops/gguf/native/gguf_sources.h.in").read_text()
+    header = (ENGINE_METAL / "ops/gguf/native/gguf_sources.h.in").read_text()
     assert '"tinfer_gguf_vector"' in exporter
     assert "native_gguf::vector_source" in exporter
     assert "char vector_source[]" in header

@@ -30,7 +30,7 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
   });
   if (values.help) {
     process.stdout.write(
-      "TyloInfer TS Server\n\nnode main.ts --models /models --runtime /path/to/native-engine\n\n--id UUID --host ADDRESS --port PORT --data-dir DIRECTORY --models DIRECTORY (repeatable)\n--runtime EXECUTABLE --runtime-argument ARGUMENT (repeatable)\n--adapter-python EXECUTABLE\n--max-models COUNT --max-requests COUNT --memory-budget BYTES\n--token-env NAME --origin URL (repeatable) --web DIRECTORY --exit-on-stdin-close\n\nThe TS Server uses a new database. Old private routes and data formats are not supported.\n",
+      "TyloInfer TS Server\n\nnode main.ts --models /models --runtime /path/to/tyloi-host\n\n--id UUID --host ADDRESS --port PORT --data-dir DIRECTORY --models DIRECTORY (repeatable)\n--runtime EXECUTABLE --runtime-argument ARGUMENT (repeatable)\n--adapter-python EXECUTABLE\n--max-models COUNT --max-requests COUNT --memory-budget BYTES\n--token-env NAME --origin URL (repeatable) --web DIRECTORY --exit-on-stdin-close\n\nThe TS Server uses a new database. Old private routes and data formats are not supported.\n",
     );
     return;
   }

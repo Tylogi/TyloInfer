@@ -15,10 +15,10 @@ node server/main.ts --help
 For a local service:
 
 ```sh
-node server/main.ts --models /absolute/models --runtime /absolute/path/to/native-engine
+node server/main.ts --models /absolute/models --runtime /absolute/path/to/tyloi-host
 ```
 
-The executable must support the current native NDJSON stdio protocol. `--runtime-argument` can be repeated for additional engine arguments. Select the Python environment for the private numerical adapter with `--adapter-python /absolute/path/to/python`. Development uses `tyloinfer/.venv` when available. Media and voice require the corresponding numerical dependencies; voice uses the `minicpmo45-realtime` Python extra.
+Keep the matching `tyloi-engine` worker next to `tyloi-host`. Custom runtimes use the private NDJSON stdio protocol. `--runtime-argument` can be repeated for additional engine arguments. Select the Python environment for the private numerical adapter with `--adapter-python /absolute/path/to/python`. Development uses `tyloinfer/.venv` when available. Media and voice require the corresponding numerical dependencies; voice uses the `minicpmo45-realtime` Python extra.
 
 The default data directory is `~/.tyloinfer-ts`. Use `--data-dir` to select another directory.
 

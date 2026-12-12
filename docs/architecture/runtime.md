@@ -4,12 +4,12 @@
 
 ## Transport and request lifecycle
 
-The TypeScript Server owns the public API and uses stdio to control its C++
-engine. The native executable also offers a private HTTP transport for direct
-diagnostics. [Shared engine transport](../../app/shared/inference/engine.ts)
+The TypeScript Server owns the public API. Studio and Agent use the
+[resident native host](native-host.md) on Metal and CUDA. The Host CLI also
+supports standalone stdio and HTTP for tools and diagnostics. [Shared engine transport](../../app/shared/inference/engine.ts)
 
 ```text
-TypeScript Server -> stdio -> C++ Transport -> Scheduler -> Engine
+TypeScript Runtime -> dual IPC -> C++ Host -> dual IPC -> Engine transport -> Scheduler
 ```
 
 The transport only speaks the private protocol; scheduling owns request

@@ -59,7 +59,7 @@ def repository_root() -> Path:
 def build_manifest_path() -> Path:
     """Return the CLI-owned native build manifest for this source checkout."""
 
-    return repository_root() / "build" / "tyloi-engine.json"
+    return repository_root() / "build" / "tyloi-host.json"
 
 
 def _empty_manifest() -> dict[str, object]:
@@ -142,8 +142,8 @@ def load_managed_build(backend: str) -> ManagedBuild | None:
     if source_dir != (root / "csrc").resolve():
         return None
     if backend in {"cuda", "metal"} and (
-        record["target"] != "tyloi-engine"
-        or Path(record["executable"]).name != "tyloi-engine" + (".exe" if os.name == "nt" else "")
+        record["target"] != "tyloi-host"
+        or Path(record["executable"]).name != "tyloi-host" + (".exe" if os.name == "nt" else "")
     ):
         return None
     return ManagedBuild(
@@ -246,9 +246,9 @@ def _mlx_root() -> Path:
 
 def runtime_executable(build_dir: Path, backend: str) -> Path:
     if backend == "metal":
-        return build_dir / "metal" / "tyloi-engine"
+        return build_dir / "metal" / "tyloi-host"
     suffix = ".exe" if os.name == "nt" else ""
-    return build_dir / f"tyloi-engine{suffix}"
+    return build_dir / (("tyloi-engine" if backend == "hip" else "tyloi-host") + suffix)
 
 
 def _find_built_executable(plan: BuildPlan) -> Path | None:
@@ -279,7 +279,7 @@ def create_build_plan(
         raise BuildError("cmake was not found; install CMake 3.26 or newer")
     output = (build_dir or root / "build" / "csrc").expanduser().resolve()
     source = root / "csrc"
-    target = "tyloi-engine"
+    target = "tyloi-engine" if selected == "hip" else "tyloi-host"
     configure = [
         cmake,
         "-S",

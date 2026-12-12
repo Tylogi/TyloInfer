@@ -1123,23 +1123,23 @@ if(BUILD_TESTING)
 endif()
 
 if(BUILD_TESTING AND TARGET tyloi-engine)
-    add_test(NAME tyloi-engine-help COMMAND tyloi-engine --help)
-    add_test(NAME tyloi-engine-cli-options COMMAND tyloi-engine --transport stdio --continuous-batching 2 --help)
+    add_test(NAME tyloi-engine-help COMMAND tyloi-host --help)
+    add_test(NAME tyloi-engine-cli-options COMMAND tyloi-host --transport stdio --continuous-batching 2 --help)
     add_test(NAME tyloi-engine-jev-options
-        COMMAND tyloi-engine --transport stdio --ctx-size 4096 --jev-model jev.tq
+        COMMAND tyloi-host --transport stdio --ctx-size 4096 --jev-model jev.tq
                 --jev-ctx-size 262144 --jev-yarn-context-extension --help)
     add_test(NAME tyloi-engine-rejects-bad-jev-context
-        COMMAND tyloi-engine --jev-ctx-size 0 --help)
+        COMMAND tyloi-host --jev-ctx-size 0 --help)
     add_test(NAME tyloi-engine-rejects-check
-        COMMAND tyloi-engine --check-mfq-container)
+        COMMAND tyloi-host --check-mfq-container)
     add_test(NAME tyloi-engine-rejects-kl
-        COMMAND tyloi-engine --kl-base reference.bin)
+        COMMAND tyloi-host --kl-base reference.bin)
     add_test(NAME tyloi-engine-rejects-bad-number
-        COMMAND tyloi-engine --port 3x --help)
+        COMMAND tyloi-host --port 3x --help)
     add_test(NAME tyloi-engine-rejects-missing-value
-        COMMAND tyloi-engine --model --help)
+        COMMAND tyloi-host --model --help)
     add_test(NAME tyloi-engine-rejects-token-input
-        COMMAND tyloi-engine --ids 1,2 --help)
+        COMMAND tyloi-host --ids 1,2 --help)
     set_tests_properties(
         tyloi-engine-rejects-check tyloi-engine-rejects-kl
         tyloi-engine-rejects-bad-number tyloi-engine-rejects-missing-value

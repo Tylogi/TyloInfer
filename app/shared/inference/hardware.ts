@@ -1,4 +1,8 @@
 export interface Hardware {
+  sample_age_ms?: number;
+  sequence?: number;
+  stale?: boolean;
+  engines?: number;
   cpuName: string | null;
   cpuCores: number | null;
   memoryArchitecture: "unified" | "discrete" | "unknown";

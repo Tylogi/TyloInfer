@@ -14,6 +14,7 @@ for (const target of ['macos', 'windows']) {
     assert.equal(resources.get('model-adapter'), dirname(context.modelAdapter));
     assert.equal(resources.has('tyloinfer-server'), false);
     assert.equal(resources.has('web-ui'), false);
+    if (target === 'macos') assert.ok(config.extraFiles.some(item => item.to === 'MacOS/tyloi-host'));
     assert.ok(target === 'windows' ? resources.has('runtime') : config.extraFiles.some(item => item.to.endsWith('tyloi-engine')));
   });
   test(`${target} Studio retains its Server and web UI`, () => {
@@ -32,7 +33,7 @@ test('portable Studio requires the native engine alongside the Node server and w
   t.after(() => rm(root, { recursive: true, force: true }));
   const files = ['tyloinfer.exe', 'resources/app.asar', 'resources/tyloinfer-server/node.exe',
     'resources/tyloinfer-server/dist/main.js', 'resources/tyloinfer-server/model-adapter/model-adapter.exe',
-    'resources/web-ui/index.html', 'resources/runtime/tyloi-engine.exe'];
+    'resources/web-ui/index.html', 'resources/runtime/tyloi-host.exe', 'resources/runtime/tyloi-engine.exe'];
   for (const file of files) {
     await mkdir(dirname(join(root, file)), { recursive: true });
     await writeFile(join(root, file), '');

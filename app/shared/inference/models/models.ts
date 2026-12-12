@@ -1,3 +1,4 @@
+import type { NativeHost } from '../native-host.ts';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { readdir, readFile, realpath, stat, lstat, rm, rmdir } from 'node:fs/promises';
@@ -61,6 +62,7 @@ export interface ModelsOptions {
     extractDocument(id: string): Promise<{ text: string }>;
   };
   executable?: string;
+  host?: NativeHost;
   runtimeArguments?: string[];
   runtimeEnvironment?: Record<string, string>;
   maxInstances?: number;
@@ -105,7 +107,10 @@ export class Models {
   readonly optimizations: Optimizations;
   readonly options: ModelsOptions;
   private instances = new Map<string, Model>();
-  private reservations = new Map<string, number | null>();
+  private localReservations = new Map<string, number | null>();
+  private get reservations() {
+    return this.options.host?.reservations ?? this.localReservations;
+  }
   private refreshPromise: Promise<void> | undefined;
   private initialized = false;
   private closed = false;
@@ -461,12 +466,12 @@ export class Models {
 
   reserve(id: string, requested?: number): number | null {
     const bytes = this.plannedReservation(id, requested);
-    this.reservations.set(id, bytes);
+    if (!this.options.host) this.localReservations.set(id, bytes);
     return bytes;
   }
 
   release(id: string): void {
-    this.reservations.delete(id);
+    this.localReservations.delete(id);
   }
 
   recordLog(id: string, entry: { time: string; message: string }): void {
@@ -509,6 +514,15 @@ export class Models {
         'Configure a native engine executable for model analysis',
       );
     try {
+      const companions = await this.companionArguments(record, this.effectiveSettings(record.id));
+      if (this.options.host) {
+        const args = this.options.runtimeArguments ?? [];
+        const config = args.indexOf('--config');
+        return await this.options.host.request('model.inspect', {
+          path: record.path, include_tensors: true, companions: companions.filter((_,i) => i % 2 === 1),
+          config: config >= 0 ? args[config + 1] : undefined,
+        });
+      }
       const result = await execute(
         this.options.executable,
         [
@@ -516,7 +530,7 @@ export class Models {
           '--model',
           record.path,
           '--inspect-model-json',
-          ...(await this.companionArguments(record, this.effectiveSettings(record.id))),
+          ...companions,
         ],
         {
           env: { ...process.env, ...this.options.runtimeEnvironment },

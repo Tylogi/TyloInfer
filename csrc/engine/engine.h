@@ -86,6 +86,7 @@ public:
     virtual ~Engine();
     std::shared_ptr<Output> submit(EngineRequest request) const;
     bool cancel(const std::string& id) const;
+    void cancel_async(const std::string& id) const;
     bool cancel_session(const std::string& id) const;
     void cancel_all() const;
     EngineInfo info() const;

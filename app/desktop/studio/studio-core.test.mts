@@ -162,7 +162,7 @@ test('runtime and environment follow the packaged layout', () => {
   fs.mkdirSync(resourceDir, { recursive: true });
   const execPath = path.join(appDir, 'TyloInfer');
   fs.writeFileSync(execPath, 'studio');
-  const runtime = path.join(appDir, 'tyloi-engine');
+  const runtime = path.join(appDir, 'tyloi-host');
   fs.writeFileSync(runtime, 'runtime');
   fs.writeFileSync(path.join(resourceDir, 'mlx.metallib'), 'metal');
   fs.writeFileSync(path.join(frameworks, 'libmfq_avfoundation_video.dylib'), 'dylib');
@@ -177,7 +177,7 @@ test('runtime and environment follow the packaged layout', () => {
 
   const winEnv = engineEnvironment({
     fs, platform: 'win32', pathSeparator: ';', baseEnv: { Path: 'C:\\Windows' },
-    resourceDir, execPath: 'C:\\apps\\TyloInfer.exe', runtimePath: 'C:\\resources\\tyloi-engine.exe',
+    resourceDir, execPath: 'C:\\apps\\TyloInfer.exe', runtimePath: 'C:\\resources\\tyloi-host.exe',
   });
   assert.equal(winEnv.Path, 'C:\\resources;C:\\Windows');
   fs.rmSync(directory, { recursive: true, force: true });
@@ -186,7 +186,7 @@ test('runtime and environment follow the packaged layout', () => {
 test('desktop development can use the native engine from the repository build', t => {
   const root = tempDir();
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const runtime = path.join(root, 'build', 'metal', 'tyloi-engine');
+  const runtime = path.join(root, 'build', 'metal', 'tyloi-host');
   fs.mkdirSync(path.dirname(runtime), { recursive: true });
   fs.writeFileSync(runtime, 'fixture');
   const deps = { fs, platform: 'darwin', resourceDir: path.join(root, 'app'), execPath: process.execPath };

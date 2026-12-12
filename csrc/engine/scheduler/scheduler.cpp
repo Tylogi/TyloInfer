@@ -88,6 +88,7 @@ void Engine::start() {
 }
 std::shared_ptr<Output> Engine::submit(EngineRequest request) const { return scheduler_->submit(std::move(request)); }
 bool Engine::cancel(const std::string& id) const { return scheduler_->cancel_request(id); }
+void Engine::cancel_async(const std::string& id) const { scheduler_->cancel_async(id); }
 bool Engine::cancel_session(const std::string& id) const { return scheduler_->cancel_session(id); }
 void Engine::cancel_all() const { scheduler_->cancel_all(); }
 void Engine::coordinate(std::shared_ptr<ExecutionGroup> group, ExecutionGroup::Role role,
@@ -288,6 +289,9 @@ std::shared_ptr<Output> Scheduler::submit(EngineRequest input) const {
     enqueue(std::move(command));
     result.get();
     return outbox;
+}
+void Scheduler::cancel_async(const std::string& id) const {
+    enqueue(Cancel{id, false, false, {}});
 }
 bool Scheduler::cancel_request(const std::string& id) const {
     Cancel command{id, false, false, {}};

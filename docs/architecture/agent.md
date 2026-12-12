@@ -5,8 +5,8 @@
 The Agent runs the official DSH Host with one TyloInfer plugin containing the Host code and browser Client. DSH owns conversations, settings, permissions and credentials. The plugin uses the native engine through the same model code as the standalone Server. The desktop launcher starts DSH; the plugin owns engine startup and shutdown. [Plugin](../../app/plugins/host/index.ts) · [Desktop launcher](../../app/desktop/agent/main.mts)
 
 ```text
-Plugin → shared/inference → native engine (stdio)
-Server → shared/inference → native engine (stdio)
+Plugin → shared/inference → tyloi-host → tyloi-engine (dual IPC channels)
+Server → shared/inference → tyloi-host → tyloi-engine (dual IPC channels)
 Web    → Server
 ```
 

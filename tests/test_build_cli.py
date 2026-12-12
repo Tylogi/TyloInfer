@@ -102,7 +102,7 @@ def test_build_plan_selects_only_the_metal_server_target_and_forwards_cmake_args
     )
 
     assert plan.backend == "metal"
-    assert plan.target == "tyloi-engine"
+    assert plan.target == "tyloi-host"
     assert "-DTYLOINFER_BUILD_TRANSPORT=ON" in plan.configure_command
     assert "-DTYLOINFER_BUILD_METAL_RUNTIME=ON" in plan.configure_command
     assert "-DTYLOINFER_EXPERIMENTAL_KERNEL=ON" in plan.configure_command
@@ -130,13 +130,13 @@ def test_cuda_build_plan_is_native_and_does_not_import_or_configure_torch(
     )
 
     command = " ".join(plan.configure_command)
-    assert plan.target == "tyloi-engine"
+    assert plan.target == "tyloi-host"
     assert plan.build_command[plan.build_command.index("--target") + 1 : -2] == (
-        "tyloi-engine",
+        "tyloi-host",
         "tyloinfer-d1-native",
     )
     assert "-DTYLOINFER_BUILD_CUDA_ENGINE=ON" in command
-    assert plan.executable == tmp_path / "output" / ("tyloi-engine.exe" if sys.platform == "win32" else "tyloi-engine")
+    assert plan.executable == tmp_path / "output" / ("tyloi-host.exe" if sys.platform == "win32" else "tyloi-host")
     assert "CMAKE_PREFIX_PATH" not in command
     assert "Python_EXECUTABLE" not in command
     source = (ROOT / "tyloinfer" / "commands" / "build.py").read_text(encoding="utf-8")
@@ -277,7 +277,7 @@ def test_custom_build_is_recorded_and_loaded_for_serve(tmp_path: Path, monkeypat
         lambda name: f"/usr/bin/{name}" if name in {"cmake", "ninja"} else None,
     )
     custom_build = tmp_path / "custom-native-output"
-    executable = custom_build / ("tyloi-engine.exe" if sys.platform == "win32" else "tyloi-engine")
+    executable = custom_build / ("tyloi-host.exe" if sys.platform == "win32" else "tyloi-host")
     executable.parent.mkdir(parents=True)
     executable.write_bytes(b"runtime")
     plan = build.create_build_plan(
@@ -291,7 +291,7 @@ def test_custom_build_is_recorded_and_loaded_for_serve(tmp_path: Path, monkeypat
     manifest = build.record_managed_build(plan, executable)
     managed = build.load_managed_build("metal")
 
-    assert manifest == root / "build" / "tyloi-engine.json"
+    assert manifest == root / "build" / "tyloi-host.json"
     assert managed is not None
     assert managed.executable == executable.resolve()
     assert managed.build_dir == custom_build.resolve()

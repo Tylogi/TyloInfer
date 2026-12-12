@@ -91,9 +91,6 @@ Engine HTTP and stdio use `TYLOINFER_BUILD_TRANSPORT=ON`. Enable the separate
 CUDA kernels have one source root: `csrc/engine/backends/cuda/kernels`.
 The CUDA and HIP backends retain native raw kernel launchers where used.
 
-The Linux CUDA 13.2 build compiled and linked both `tyloi-engine` and
-`tyloinfer-server`. Model execution, Metal and distribution checks remain pending.
-
 ## Output and build manifest
 
 The default CMake build directory is `<repo>/build/csrc`. Executable
@@ -101,18 +98,19 @@ paths:
 
 | Backend | Executable |
 | --- | --- |
-| Metal | `<repo>/build/csrc/metal/tyloi-engine` |
-| CUDA | `<repo>/build/csrc/tyloi-engine` |
-| CUDA on Windows | Usually `<repo>\build\csrc\tyloi-engine.exe`; multi-configuration generators may add `Release\` |
+| Metal | `<repo>/build/csrc/metal/tyloi-host` |
+| CUDA | `<repo>/build/csrc/tyloi-host` |
+| HIP | `<repo>/build/csrc/tyloi-engine` |
+| CUDA on Windows | Usually `<repo>\build\csrc\tyloi-host.exe`; multi-configuration generators may add `Release\` |
 
-`tyloi-engine` runs inference and service mode. `tyloinfer build` defaults to
-the Engine target with `BUILD_TESTING=OFF`. Some native test targets still
+`tyloi-host` runs inference and service mode. `tyloinfer build` defaults to
+the Host target, which also builds the private `tyloi-engine` worker, with `BUILD_TESTING=OFF`. Some native test targets still
 reference old source paths or removed diagnostics and bindings.
 
 MFQ searches the build tree after compilation, so generators may place the
 executable in a configuration subdirectory.
 
-A successful build writes `<repo>/build/tyloi-engine.json`. This location is
+A successful build writes `<repo>/build/tyloi-host.json`. This location is
 fixed relative to the source checkout even when `--build-dir` points elsewhere.
 The manifest stores the backend, source directory, build directory, build type,
 generator, forwarded CMake arguments, target, and the actual absolute
@@ -123,7 +121,7 @@ To inspect a generator-dependent path, read the `executable` field for the
 selected backend in the manifest:
 
 ```shell
-uv run --project tyloinfer -m json.tool build/tyloi-engine.json
+uv run --project tyloinfer -m json.tool build/tyloi-host.json
 ```
 
 `tyloinfer serve` reads this manifest automatically. If the executable exists, it is

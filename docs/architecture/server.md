@@ -40,7 +40,8 @@ flowchart LR
     session -->|"orders"| message["Message"]
     message -->|"references"| media["Media"]
     model -->|"controls"| serverEngine["TypeScript Engine"]
-    serverEngine -->|"sends NDJSON to"| engine["C++ Engine"]
+    serverEngine -->|"双通道 NDJSON"| nativeHost["C++ Host"]
+    nativeHost -->|"双通道 NDJSON"| engine["C++ Engine"]
     model -->|"prepares input with"| adapter["Model Adapter"]
     model -->|"sends HTTP requests to"| remote["Remote Server"]
     api -->|"creates and queries"| download["Download"]
@@ -57,7 +58,7 @@ flowchart LR
 | `media/` | 上传、哈希验证、文件读取、文档提取 | 图像或音频的模型张量 |
 | `db/` | SQLite 连接、事务、目录独占锁 | 通用任务执行器 |
 
-`Models` 内部负责跨模型预算和远端选择。目前不再增加独立的 Router、Resources 或通用操作中心。`Model` 决定何时加载和卸载模型，由 Server 层的 `Engine` 管理子进程、NDJSON 帧和取消确认。`ModelCache` 隐藏缓存文件格式。`LoadPlanner` 计算加载估算。
+`Models` 内部负责跨模型预算和远端选择。目前不再增加独立的 Router、Resources 或通用操作中心。`Model` 决定何时加载和卸载模型，由 [Native Host](native-host.md) 管理本地子进程和资源预留。TS 层的 `Engine` 处理消息分发与取消确认。`ModelCache` 隐藏缓存文件格式。`LoadPlanner` 计算加载估算。
 
 每个模块自己写对应业务表。SQLite 事务可以嵌套。事务内部不得执行异步网络请求。
 

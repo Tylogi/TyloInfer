@@ -1,3 +1,4 @@
+#include "host/ipc.h"
 #include "protocol.h"
 #include "decision.h"
 #include "transport.h"
@@ -35,6 +36,50 @@ using namespace tyloi::protocol;
 std::mutex stdio_protocol_mutex;
 int stdio_protocol_fd = -1;
 
+// The worker owns both descriptors for its whole lifetime, including model load.
+struct WorkerChannels {
+    std::mutex control, requests;
+    std::map<std::string, std::shared_ptr<std::atomic<bool>>> cancelled;
+    std::function<void(const json&)> dispatch;
+    tyloi::ipc::Writer output{stdio_protocol_fd, [] { std::_Exit(1); }};
+
+    void send(const json& frame) {
+        std::lock_guard lock(control);
+        if (!tyloi::ipc::write_line(0, frame.dump())) std::_Exit(1);
+    }
+    void notify(const std::string& id, const char* event) {
+        send({{"v",1},{"id",id},{"type","event"},{"data",{{"event",event}}}});
+    }
+    void listen() {
+        tyloi::ipc::Reader reader(0);
+        std::string line;
+        while (reader.next(line)) {
+            const auto frame = json::parse(line);
+            if (frame.at("v") != 1) break;
+            if (frame.at("op") == "shutdown") std::_Exit(0);
+            std::function<void(const json&)> handle;
+            { std::lock_guard lock(requests); handle = dispatch; }
+            if (!handle) break;
+            handle(frame);
+        }
+        std::_Exit(1);
+    }
+};
+WorkerChannels* worker = nullptr;
+
+struct Registration {
+    std::string id;
+    std::shared_ptr<std::atomic<bool>> cancelled = std::make_shared<std::atomic<bool>>(false);
+    explicit Registration(const std::string& request) : id(request) {
+        { std::lock_guard lock(worker->requests); worker->cancelled.emplace(id, cancelled); }
+        worker->notify(id, "request.registered");
+    }
+    ~Registration() {
+        { std::lock_guard lock(worker->requests); worker->cancelled.erase(id); }
+        worker->notify(id, "request.released");
+    }
+};
+
 static const char * input_error_type(
         tyloi::engine::InferenceInputErrorCode code) {
     if (code == tyloi::engine::InferenceInputErrorCode::Unsupported) {
@@ -47,6 +92,10 @@ static const char * input_error_type(
 }
 
 static bool write_stdio_protocol(const json & frame) {
+    if (worker) {
+        if (!frame.contains("id")) { worker->send(frame); return true; }
+        return worker->output.send(frame);
+    }
     const std::string line = frame.dump() + "\n";
     std::lock_guard<std::mutex> lock(stdio_protocol_mutex);
     if (stdio_protocol_fd < 0) return false;
@@ -293,12 +342,49 @@ public:
             return send_event(channel_id, event.dump());
         };
 
-        send({{"type", "ready"}});
+        if (worker) {
+            std::lock_guard lock(worker->requests);
+            worker->dispatch = [&](const json& frame) {
+                const auto id = frame.at("id").get<std::string>();
+                const auto op = frame.at("op").get<std::string>();
+                json data;
+                if (op == "request.cancel") {
+                    const auto target = frame.at("params").at("target_id").get<std::string>();
+                    bool accepted = false;
+                    {
+                        std::lock_guard lock(worker->requests);
+                        auto it = worker->cancelled.find(target);
+                        if (it != worker->cancelled.end()) {
+                            *it->second = true;
+                            accepted = true;
+                        }
+                    }
+                    data = {{"accepted",accepted}};
+                    if (accepted) {
+                        try {
+                            engine.cancel_async(target);
+                            if (jev_) jev_->cancel_async(target);
+                        } catch (const std::exception& e) {
+                            worker->send({{"v",1},{"id",id},{"type","error"},{"error",{
+                                {"code","runtime_cancel_failed"},{"message",e.what()},{"status_code",503}}}});
+                            return;
+                        }
+                    }
+                } else if (op == "health") data = health();
+                else if (op == "status") data = status();
+                else throw std::runtime_error("Unsupported worker control command");
+                worker->send({{"v",1},{"id",id},{"type","result"},{"data",std::move(data)}});
+            };
+        }
+        if (worker) send({{"type", "ready"}, {"transport", "dual"}});
+        else send({{"type", "ready"}});
         bool running = true;
         std::string line;
-        while (running && std::getline(std::cin, line)) {
+        tyloi::ipc::Reader input_channel(stdio_protocol_fd);
+        while (running && (worker ? input_channel.next(line) : bool(std::getline(std::cin, line)))) {
             reap_tasks(false);
             std::string id;
+            std::shared_ptr<Registration> registration;
             try {
                 if (line.size() > 64ULL * 1024ULL * 1024ULL) {
                     throw ApiError(
@@ -332,6 +418,8 @@ public:
                         "stdio params must be an object");
                 }
 
+                if (worker && (op == "decide" || op == "generate"))
+                    registration = std::make_shared<Registration>(id);
                 if (op == "shutdown") {
                     if (!id.empty()) send_result(id, {{"status", "ok"}});
                     running = false;
@@ -862,12 +950,15 @@ public:
                         throw ApiError(404, "model_not_found", "the requested decision model is not served", "model");
                     auto done = std::make_shared<std::atomic<bool>>(false);
                     auto submitted = std::make_shared<std::atomic<bool>>(false);
-                    tasks.push_back({std::thread([&, id, decision = std::move(decision), done, submitted]() mutable {
+                    tasks.push_back({std::thread([&, id, decision = std::move(decision), done, submitted, registration]() mutable {
                         try {
                             tyloi::engine::EngineRequest work;
                             work.id = id;
                             work.decision = std::move(decision.input);
+                            if (registration && *registration->cancelled)
+                                throw ApiError(499, "cancelled", "Cancelled before submission");
                             auto output = decisions.submit(std::move(work));
+                            if (registration && *registration->cancelled) decisions.cancel(id);
                             submitted->store(true, std::memory_order_release);
                             submitted->notify_all();
                             auto reads = collect_decisions(*output);
@@ -917,12 +1008,15 @@ public:
                 auto submitted = std::make_shared<std::atomic<bool>>(false);
                 tasks.push_back({
                     std::thread([
-                        &, id, work = std::move(work), done, submitted
+                        &, id, work = std::move(work), done, submitted, registration
                     ]() mutable {
                         try {
                             // Admission can wait for a GPU quantum. Keep the
                             // protocol reader available for concurrent arrivals.
+                            if (registration && *registration->cancelled)
+                                throw ApiError(499, "cancelled", "Cancelled before submission");
                             auto completion = std::make_shared<CompletionStream>(engine, work, id);
+                            if (registration && *registration->cancelled) completion->cancel();
                             submitted->store(true,std::memory_order_release);
                             submitted->notify_all();
                             const std::string response_id =
@@ -1022,6 +1116,7 @@ public:
             }
         }
 
+        if (worker) std::_Exit(0);
         for(const auto& task:tasks)task.submitted->wait(false,std::memory_order_acquire);
         if (jev_) jev_->cancel_all();
         engine.cancel_all();
@@ -1036,6 +1131,18 @@ private:
 };
 
 } // namespace
+
+void prepare_mfq_ipc_transport() {
+    prepare_mfq_stdio_transport();
+    worker = new WorkerChannels;
+    std::thread([] {
+        try { worker->listen(); }
+        catch (const std::exception& error) {
+            std::cerr << error.what() << '\n';
+            std::_Exit(1);
+        }
+    }).detach();
+}
 
 void report_stdio_load_progress(std::size_t completed, std::size_t total) {
     write_stdio_protocol({{"v", 1}, {"type", "load_progress"}, {"completed", completed}, {"total", total}});

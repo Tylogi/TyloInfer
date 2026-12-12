@@ -24,6 +24,7 @@ public:
     ~Scheduler();
     std::shared_ptr<Output> submit(EngineRequest request) const;
     bool cancel_request(const std::string& id) const;
+    void cancel_async(const std::string& id) const;
     bool cancel_session(const std::string& id) const;
     void cancel_all() const;
     void shutdown();

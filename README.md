@@ -77,7 +77,7 @@ make build
 make serve
 ```
 
-Open **http://127.0.0.1:11435/** to download or load a model. Studio uses the TypeScript Server, which launches the native `tyloi-engine` process. OpenAI clients use `/v1` and Anthropic clients use `/v1/messages` on the same port. See the [server guide](docs/guide/server.md) for authentication and API examples.
+Open **http://127.0.0.1:11435/** to download or load a model. Studio uses the TypeScript Server, which starts `tyloi-host` to manage local `tyloi-engine` processes. OpenAI clients use `/v1` and Anthropic clients use `/v1/messages` on the same port. See the [server guide](docs/guide/server.md) for authentication and API examples.
 
 ### Desktop and tests
 

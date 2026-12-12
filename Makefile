@@ -7,7 +7,7 @@ JOBS       ?= $(shell nproc 2>/dev/null || sysctl -n hw.ncpu)
 PYTHON_PROJECT := tyloinfer
 PYTHON_VENV := $(PYTHON_PROJECT)/.venv
 
-TARGET := tyloi-engine
+TARGET := tyloi-host
 
 ifeq ($(shell uname -s),Darwin)
   RUNTIME   := $(BUILD_DIR)/metal/$(TARGET)

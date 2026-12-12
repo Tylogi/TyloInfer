@@ -52,6 +52,7 @@ Section
   IfFileExists "$CachePath\tyloinfer.exe" 0 extract
   IfFileExists "$CachePath\resources\app.asar" 0 extract
   IfFileExists "$CachePath\resources\runtime\tyloi-engine.exe" 0 extract
+  IfFileExists "$CachePath\resources\runtime\tyloi-host.exe" 0 extract
   IfFileExists "$CachePath\resources\tyloinfer-server\node.exe" 0 extract
   IfFileExists "$CachePath\resources\tyloinfer-server\dist\main.js" 0 extract
   IfFileExists "$CachePath\resources\tyloinfer-server\model-adapter\model-adapter.exe" 0 extract

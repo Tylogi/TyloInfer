@@ -1,0 +1,542 @@
+#include "host.h"
+#include "child.h"
+#include "ipc.h"
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <csignal>
+#include <cstring>
+#include <iostream>
+#include <optional>
+#ifdef _WIN32
+#include <fcntl.h>
+#else
+#include <fcntl.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#endif
+
+namespace tyloi::host {
+namespace {
+using namespace std::chrono_literals;
+using Clock = std::chrono::steady_clock;
+using nlohmann::json;
+
+int connect_channel(const json& hello, const std::string& role) {
+    const auto path = hello.at(role).get<std::string>();
+#ifdef _WIN32
+    HANDLE pipe = CreateFileA(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
+                              FILE_FLAG_OVERLAPPED, nullptr);
+    if (pipe == INVALID_HANDLE_VALUE)
+        throw std::runtime_error("Cannot open host pipe");
+    int fd = _open_osfhandle(reinterpret_cast<intptr_t>(pipe), _O_BINARY | _O_RDWR);
+#else
+    sockaddr_un address{};
+    address.sun_family = AF_UNIX;
+    if (path.size() >= sizeof(address.sun_path))
+        throw std::runtime_error("Host socket path too long");
+    std::memcpy(address.sun_path, path.c_str(), path.size() + 1);
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0 || fcntl(fd, F_SETFD, FD_CLOEXEC) < 0 ||
+        connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0)
+        throw std::runtime_error("Cannot connect to host socket");
+#endif
+    json frame{{"v", 1},
+               {"type", "ready"},
+               {"role", role},
+               {"token", hello.at("token")},
+               {"capabilities", {"request.registered", "request.released"}}};
+    if (fd < 0 || !ipc::write_line(fd, frame.dump()))
+        throw std::runtime_error("Host handshake failed");
+    return fd;
+}
+
+struct Instance {
+    std::unique_ptr<Child> child;
+    std::optional<ipc::Writer> control, inference;
+    std::string id, model, load, unload;
+    uint64_t bytes, estimate;
+    std::vector<std::string> devices;
+    bool ready = false, stopping = false;
+    struct Request {
+        bool registered = false, cancelled = false;
+        Clock::time_point since = Clock::now();
+    };
+    std::map<std::string, Request> active;
+    void cancel(const std::string& id) {
+        auto found = active.find(id);
+        if (found == active.end() || found->second.cancelled)
+            return;
+        auto& request = found->second;
+        request.cancelled = true;
+        request.since = Clock::now();
+        if (request.registered)
+            control->send(
+                {{"v", 1}, {"op", "request.cancel"}, {"id", "@cancel"}, {"params", {{"target_id", id}}}});
+    }
+    json snapshot;
+    Clock::time_point captured, loaded;
+    uint64_t sequence = 0;
+    Instance(const json& params, const std::string& request)
+        : id("e-" + request), model(params.at("model")), load(request),
+          bytes(params.value("bytes", uint64_t{})), estimate(params.value("estimate", uint64_t{})),
+          devices(params.value("devices", std::vector<std::string>{})) {}
+};
+using Worker = std::shared_ptr<Instance>;
+
+class Host {
+    const std::string engine;
+    const int control_fd, inference_fd;
+    std::mutex mutex;
+    std::map<std::string, Worker> instances;
+    std::atomic<bool> stopping{false};
+    std::atomic<int> inspections{0};
+    ipc::Writer control, inference;
+    json machine;
+    Clock::time_point sampled;
+    uint64_t sample_sequence = 0;
+
+    void reply(const std::string& id, json data) {
+        control.send({{"v", 1}, {"type", "result"}, {"id", id}, {"data", std::move(data)}});
+    }
+    void error(const std::string& id, const std::string& code, const std::string& message, int status = 409) {
+        control.send(
+            {{"v", 1},
+             {"type", "error"},
+             {"id", id},
+             {"error",
+              {{"code", code}, {"message", message}, {"status_code", status}, {"retryable", status >= 500}}}});
+    }
+    [[noreturn]] void stop() {
+        if (!stopping.exchange(true)) {
+            std::lock_guard lock(mutex);
+            for (auto& [id, w] : instances)
+                if (w->child)
+                    w->child->kill();
+        }
+        for (;;) {
+            {
+                std::lock_guard lock(mutex);
+                if (instances.empty())
+                    std::_Exit(0);
+            }
+            std::this_thread::sleep_for(10ms);
+        }
+    }
+    void read_worker(const Worker& w, bool commands) {
+        ipc::Reader reader(commands ? w->child->control : w->child->inference);
+        std::string line;
+        try {
+            while (reader.next(line)) {
+                auto frame = json::parse(line);
+                if (frame.at("v") != 1)
+                    break;
+                const auto id = frame.value("id", "");
+                const auto type = frame.at("type").get<std::string>();
+                frame["instance_id"] = w->id;
+                if (!commands) {
+                    if (!inference.send(frame) && type == "event") {
+                        std::lock_guard lock(mutex);
+                        w->cancel(id);
+                    }
+                    continue;
+                }
+                std::lock_guard lock(mutex);
+                if (type == "ready") {
+                    if (frame.value("transport", "") != "dual" || w->ready)
+                        break;
+                    w->control->send({{"v", 1}, {"op", "health"}, {"id", "@health"}});
+                } else if (type == "load_progress") {
+                    frame["id"] = w->load;
+                    control.send(frame);
+                } else if (id == "@health") {
+                    const auto& data = frame.at("data");
+                    if (data.at("model") != w->model || data.at("status") != "ok")
+                        break;
+                    if (w->stopping)
+                        break;
+                    w->control->send({{"v", 1}, {"op", "status"}, {"id", "@snapshot"}});
+                } else if (id == "@snapshot") {
+                    w->snapshot = std::move(frame.at("data"));
+                    w->captured = Clock::now();
+                    ++w->sequence;
+                    if (!w->ready && !w->stopping) {
+                        w->ready = true;
+                        w->loaded = Clock::now();
+                        reply(w->load, {{"instance_id", w->id}, {"pid", w->child->pid}});
+                    }
+                } else if (id != "@cancel") {
+                    if (type == "event") {
+                        const auto event = frame.at("data").at("event").get<std::string>();
+                        if (event == "request.registered") {
+                            auto& request = w->active.at(id);
+                            request.registered = true;
+                            if (request.cancelled)
+                                w->control->send({{"v", 1},
+                                                  {"op", "request.cancel"},
+                                                  {"id", "@cancel"},
+                                                  {"params", {{"target_id", id}}}});
+                            continue;
+                        }
+                        if (event == "request.released") {
+                            frame["data"]["instance_id"] = w->id;
+                            w->active.erase(id);
+                            if (w->stopping && w->active.empty())
+                                w->control->send({{"v", 1}, {"op", "shutdown"}});
+                        }
+                    }
+                    control.send(frame);
+                }
+            }
+        } catch (const std::exception& e) {
+            std::cerr << e.what() << '\n';
+        }
+        w->child->kill();
+    }
+    void publish_reservations() {
+        auto data = json::object();
+        for (const auto& [key, w] : instances)
+            data[w->model] = w->bytes ? json(w->bytes) : json(nullptr);
+        control.send({{"v", 1}, {"type", "reservations"}, {"data", std::move(data)}});
+    }
+    void supervise(Worker w, json params) {
+        try {
+            auto args = params.at("args").get<std::vector<std::string>>();
+            args.insert(args.begin(), "--worker");
+            auto child = std::make_unique<Child>(
+                engine, args, params.at("environment").get<std::map<std::string, std::string>>());
+            std::lock_guard lock(mutex);
+            w->child = std::move(child);
+            w->control.emplace(w->child->control, [ptr = w->child.get()] { ptr->kill(); });
+            w->inference.emplace(w->child->inference, [ptr = w->child.get()] { ptr->kill(); });
+            if (stopping || w->stopping)
+                w->child->kill();
+        } catch (const std::exception& e) {
+            if (w->child) {
+                w->child->kill();
+                w->child->wait();
+            }
+            std::lock_guard lock(mutex);
+            instances.erase(w->id);
+            publish_reservations();
+            error(w->load, "runtime_start_failed", e.what(), 503);
+            if (!w->unload.empty())
+                reply(w->unload, {{"status", "ok"}});
+            return;
+        }
+        std::thread commands([&] { read_worker(w, true); });
+        std::thread output([&] { read_worker(w, false); });
+        std::thread logs([&] {
+            char buffer[8192];
+            for (;;) {
+                int count = ipc::receive(w->child->logs, buffer, sizeof buffer);
+                if (count <= 0)
+                    return;
+
+                control.send({{"v", 1},
+                              {"type", "log"},
+                              {"id", w->load},
+                              {"instance_id", w->id},
+                              {"data", std::string(buffer, count)}});
+            }
+        });
+        const int code = w->child->wait();
+        commands.join();
+        output.join();
+        logs.join();
+        std::lock_guard lock(mutex);
+        instances.erase(w->id);
+        publish_reservations();
+        if (!w->ready)
+            error(w->load, "runtime_start_failed", "Engine failed to start or confirm model identity", 503);
+        else
+            control.send({{"v", 1}, {"type", "exit"}, {"instance_id", w->id}, {"code", code}});
+        if (!w->unload.empty())
+            reply(w->unload, {{"status", "ok"}});
+    }
+    void load(const std::string& id, const json& params) {
+        const auto model = params.at("model").get<std::string>();
+        const auto& args = params.at("args");
+        if (!args.is_array() || args.empty() || model.empty())
+            return error(id, "invalid_load", "Invalid worker arguments", 400);
+        const auto budget = params.value("budget", uint64_t{});
+        auto remaining = budget;
+        for (const auto& [key, w] : instances) {
+            if (w->model == model)
+                return error(id, "model_loaded", "Model is already loading or loaded");
+            remaining -= std::min(remaining, w->bytes);
+        }
+        if (instances.size() >= params.at("maxModels").get<size_t>())
+            return error(id, "model_capacity", "Unload a model before loading another");
+        auto bytes = params.value("bytes", uint64_t{});
+        if (budget && (!bytes || bytes > remaining))
+            return error(id, "model_memory_budget", "Model memory reservation exceeds the configured budget");
+        // Device samples already include live allocations. Count other pending loads once.
+        const auto estimate = params.value("estimate", uint64_t{});
+        const auto devices = params.value("devices", std::vector<std::string>{});
+        if (estimate) {
+            if (Clock::now() - sampled > 1s)
+                return error(id, "hardware_stale", "Device memory sample expired", 503);
+            auto fits = [&](const json& available, const std::string& device) {
+                if (!available.is_number_unsigned())
+                    return true;
+                auto free = available.get<uint64_t>();
+                for (auto& [key, w] : instances) {
+                    if (w->ready && w->loaded < sampled)
+                        continue;
+                    if (!device.empty() && !w->devices.empty() &&
+                        std::find(w->devices.begin(), w->devices.end(), device) == w->devices.end())
+                        continue;
+                    free -= std::min(free, w->estimate / std::max<size_t>(1, w->devices.size()));
+                }
+                return estimate / std::max<size_t>(1, devices.size()) <= free;
+            };
+            if (machine.at("memoryArchitecture") == "unified") {
+                if (!fits(machine.at("host").at("availableBytes"), ""))
+                    return error(id, "model_memory_budget", "Insufficient unified memory");
+            } else
+                for (const auto& device : machine.at("devices")) {
+                    const auto key = device.at("id").get<std::string>();
+                    if (!devices.empty() && std::find(devices.begin(), devices.end(), key) == devices.end())
+                        continue;
+                    if (!fits(device.at("availableBytes"), key))
+                        return error(id, "model_memory_budget", "Insufficient memory on device " + key);
+                    if (devices.empty())
+                        break;
+                }
+        }
+        auto w = std::make_shared<Instance>(params, id);
+        instances.emplace(w->id, w);
+        publish_reservations();
+        std::thread(&Host::supervise, this, w, params).detach();
+    }
+    void inspect_model(const std::string& id, const json& params) {
+        if (inspections >= 2)
+            return error(id, "inspection_busy", "Too many model inspections", 429);
+        ++inspections;
+        std::thread([this, id, params] {
+            try {
+                std::vector<std::filesystem::path> companions;
+                for (auto& path : params.at("companions"))
+                    companions.emplace_back(std::filesystem::u8path(path.get<std::string>()));
+                auto result = inspect(params.at("path"), companions, params.value("config", ""));
+                auto& tensors = result.at("tensors");
+                result["tensor_count"] = tensors.size();
+                if (!params.value("include_tensors", false)) {
+                    if (params.contains("limit")) {
+                        auto offset = params.value("offset", size_t{});
+                        auto limit = std::min(params.at("limit").get<size_t>(), size_t{1024});
+                        auto page = json::object();
+                        for (auto& [name, record] : tensors.items()) {
+                            if (offset) {
+                                --offset;
+                                continue;
+                            }
+                            if (page.size() == limit)
+                                break;
+                            page[name] = std::move(record);
+                        }
+                        tensors = std::move(page);
+                    } else
+                        result.erase("tensors");
+                }
+                if (result.dump().size() > (16u << 20))
+                    throw std::runtime_error("Model metadata exceeds 16 MiB");
+                reply(id, std::move(result));
+            } catch (const std::exception& e) {
+                error(id, "model_inspection_failed", e.what(), 422);
+            }
+            --inspections;
+        }).detach();
+    }
+    void dispatch(json frame, bool commands, std::string ordered) {
+        const auto id = frame.at("id").get<std::string>();
+        const auto op = frame.at("op").get<std::string>();
+        auto& params = frame.at("params");
+        if (frame.at("v") != 1 || id.empty() || id.front() == '@' || !params.is_object())
+            return error(id, "runtime_protocol", "Invalid host request", 400);
+        if (!commands && (op == "request.cancel" || op == "shutdown"))
+            return error(id, "runtime_protocol", "Control command on inference channel", 400);
+        if (commands && op == "model.inspect")
+            return inspect_model(id, params);
+        std::lock_guard lock(mutex);
+        if (stopping)
+            return;
+        if (commands && op == "hardware.status") {
+            auto result = machine;
+            const auto age =
+                std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - sampled).count();
+            result["sample_age_ms"] = age;
+            result["sequence"] = sample_sequence;
+            result["stale"] = age > 1000;
+            result["engines"] = instances.size();
+            return reply(id, std::move(result));
+        }
+        if (commands && op == "engine.load")
+            return load(id, params);
+        if (commands && op == "engine.abort_load") {
+            for (auto& [key, w] : instances) {
+                if (w->load == params.at("target_id").get<std::string>()) {
+                    w->stopping = true;
+                    w->unload = id;
+                    if (w->child)
+                        w->child->kill();
+                    return;
+                }
+            }
+            return reply(id, {{"status", "gone"}});
+        }
+        auto found = instances.find(params.value("instance_id", ""));
+        if (found == instances.end())
+            return error(id, "instance_unavailable", "Unknown engine instance", 404);
+        auto& w = found->second;
+        if (!w->ready || w->stopping)
+            return error(id, "instance_unavailable", "Engine unavailable", 503);
+        if (commands && op == "engine.unload") {
+            if (!w->active.empty() && !params.value("force", false))
+                return error(id, "model_busy", "Engine is busy");
+            w->stopping = true;
+            w->unload = id;
+            if (w->active.empty())
+                w->control->send({{"v", 1}, {"op", "shutdown"}});
+            else
+                for (const auto& [target, request] : w->active)
+                    w->cancel(target);
+            std::thread([weak = std::weak_ptr(w)] {
+                std::this_thread::sleep_for(5s);
+                if (auto w = weak.lock())
+                    w->child->kill();
+            }).detach();
+            return;
+        }
+        params.erase("instance_id");
+        if (commands) {
+            if (op == "request.cancel") {
+                const auto target = params.at("target_id").get<std::string>();
+                w->cancel(target);
+                return reply(id, {{"accepted", w->active.contains(target)}});
+            }
+            if (op == "engine.status" || op == "status") {
+                auto data = w->snapshot;
+                auto age =
+                    std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - w->captured).count() +
+                    data.value("runtime_metrics_age_ms", 0.0);
+                data["instance_id"] = w->id;
+                data["sequence"] = w->sequence;
+                data["sample_age_ms"] = age;
+                data["stale"] = age > 500;
+                if (data.contains("activity"))
+                    data["activity"]["instance_id"] = w->id;
+                control.send({{"v", 1},
+                              {"type", "result"},
+                              {"id", id},
+                              {"instance_id", w->id},
+                              {"data", std::move(data)}});
+                return;
+            } else if (op != "health")
+                return error(id, "unsupported_operation", "Invalid control operation", 400);
+        } else if (op == "generate" || op == "decide") {
+            if (!w->active.try_emplace(id).second)
+                return error(id, "duplicate_request", "Duplicate request ID");
+            control.send({{"v", 1},
+                          {"id", id},
+                          {"type", "event"},
+                          {"instance_id", w->id},
+                          {"data", {{"event", "request.registered"}, {"instance_id", w->id}}}});
+        }
+        if (!(commands ? w->control : w->inference)->send(frame, std::move(ordered))) {
+            w->active.erase(id);
+            control.send({{"v", 1},
+                          {"type", "error"},
+                          {"id", id},
+                          {"instance_id", w->id},
+                          {"rejected", true},
+                          {"error",
+                           {{"code", "runtime_backpressure"},
+                            {"message", "Worker input queue full"},
+                            {"status_code", 503}}}});
+        }
+    }
+    void read_client(bool commands) {
+        ipc::Reader reader(commands ? control_fd : inference_fd);
+        std::string line;
+        while (reader.next(line)) {
+            std::string id;
+            try {
+                auto frame = json::parse(line);
+                id = frame.at("id").get<std::string>();
+                std::string ordered;
+                if (!commands && frame.at("op") == "decide") {
+                    // D1 decisions use the caller's field order.
+                    auto decision = nlohmann::ordered_json::parse(line);
+                    decision.at("params").erase("instance_id");
+                    ordered = decision.dump();
+                }
+                dispatch(std::move(frame), commands, std::move(ordered));
+            } catch (const std::exception& e) {
+                if (id.empty())
+                    break;
+                error(id, "runtime_protocol", e.what(), 400);
+            }
+        }
+        stop();
+    }
+
+public:
+    Host(std::string engine, const json& hello)
+        : engine(std::move(engine)), control_fd(connect_channel(hello, "control")),
+          inference_fd(connect_channel(hello, "inference")), control(control_fd, [this] { stop(); }),
+          inference(inference_fd, [this] { stop(); }), machine(hardware()), sampled(Clock::now()) {}
+    [[noreturn]] void run() {
+        std::thread([this] {
+            std::cin.get();
+            stop();
+        }).detach();
+        std::thread([this] { read_client(false); }).detach();
+        std::thread([this] {
+            for (;;) {
+                std::this_thread::sleep_for(250ms);
+                bool refresh;
+                {
+                    std::lock_guard lock(mutex);
+                    for (auto& [key, w] : instances) {
+                        if (!w->ready || w->stopping)
+                            continue;
+                        for (const auto& [id, r] : w->active) {
+                            if ((!r.registered || r.cancelled) && Clock::now() - r.since > 10s) {
+                                w->child->kill();
+                                break;
+                            }
+                        }
+                        w->control->send({{"v", 1}, {"op", "status"}, {"id", "@snapshot"}});
+                    }
+                    refresh = Clock::now() - sampled >= 500ms;
+                }
+                if (refresh) {
+                    auto next = hardware();
+                    std::lock_guard lock(mutex);
+                    machine = std::move(next);
+                    sampled = Clock::now();
+                    ++sample_sequence;
+                }
+            }
+        }).detach();
+        read_client(true);
+        std::abort();
+    }
+};
+} // namespace
+
+int serve(const std::string& engine) {
+#ifndef _WIN32
+    std::signal(SIGPIPE, SIG_IGN);
+#endif
+    std::string line;
+    if (!std::getline(std::cin, line))
+        return 1;
+    auto hello = json::parse(line);
+    if (hello.at("v") != 1)
+        throw std::runtime_error("Unsupported host protocol");
+    Host(engine, hello).run();
+}
+} // namespace tyloi::host

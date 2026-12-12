@@ -1,4 +1,5 @@
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
+import { NativeHost } from './native-host.ts';
 import { Database } from './db/database.ts';
 import { DirectoryLock } from './db/lock.ts';
 import { Models, type ModelsOptions } from './models/models.ts';
@@ -23,6 +24,7 @@ export class Runtime {
   readonly voice;
   readonly hardware;
   private readonly lock;
+  private readonly host?: NativeHost;
   private closing?: Promise<void>;
 
   private constructor(options: RuntimeOptions) {
@@ -37,13 +39,16 @@ export class Runtime {
       });
       this.voice = new Voice(database, this.downloads);
       const adapter = new ModelAdapter(options.adapterPython, () => this.voice.assets());
-      this.hardware = options.hardware ?? (() => adapter.hardware());
+      if (options.executable && /^tyloi-host(?:\.exe)?$/i.test(basename(options.executable)))
+        this.host = new NativeHost();
+      this.hardware = options.hardware ?? (() => this.host?.hardware() ?? adapter.hardware());
       this.models = new Models(database, {
         ...options,
         maxRequests: options.maxRequests ?? (process.platform === 'darwin' ? 8 : /hip/i.test(options.executable ?? '') ? 1 : 4),
         roots: options.roots?.length ? options.roots : [join(directory, 'models')],
         cacheDirectory: options.cacheDirectory ?? join(directory, 'cache'),
         inputAdapter: options.inputAdapter ?? adapter,
+        host: this.host,
         hardware: this.hardware,
         media: this.media,
       });
@@ -58,6 +63,7 @@ export class Runtime {
   static async open(options: RuntimeOptions) {
     const runtime = new Runtime(options);
     try {
+      await runtime.host?.start(options.executable!,options.runtimeEnvironment);
       await runtime.downloads.start();
       return runtime;
     } catch (error) {
@@ -69,6 +75,7 @@ export class Runtime {
   close() {
     return this.closing ??= (async () => {
       const results = await Promise.allSettled([this.models.close(), this.downloads.close()]);
+      if (this.host) results.push(...await Promise.allSettled([this.host.close()]));
       try { this.database.close(); }
       finally { this.lock.release(); }
       const failures = results.filter(result => result.status === 'rejected');

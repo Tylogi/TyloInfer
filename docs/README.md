@@ -19,6 +19,7 @@ TyloInfer provides TQ inference, CUDA/Metal runtimes, and local serving.
 - [TQ format and execution](formats/tq.md)
 - [Runtime sampling profiles](runtime/sampling-profiles.md)
 - [Runtime support matrix](runtime/support.md)
+- [常驻 C++ Host 与推理进程通信设计](architecture/native-host.md)
 - [Python/C++ runtime transport](runtime/transport.md)
 - [CUDA KV memory policies](runtime/cuda-kv-memory.md)
 - [CUDA Flash-Next continuous batching](runtime/cuda-continuous-batching.md)
