@@ -129,6 +129,11 @@ export interface CacheProfile {
   fixed_bytes: number;
   fixed_components: Array<{ group: string; name: string; layers?: number | null; bytes: number }>;
   components: CacheComponent[];
+  weight_memory?: {
+    stream_vram_bytes: number;
+    stream_ram_bytes: number;
+    resident_vram_bytes: number;
+  };
 }
 export interface LoadPlan {
   contextSize: number | null;

@@ -283,7 +283,7 @@ test('Model generates tool events and preserves independent concurrent inputs', 
   }
 });
 
-test('aborted model requests release slots only after engine cleanup', async () => {
+test('aborted model requests remain tracked until engine cleanup without rejecting new work', async () => {
   const f = await fixture({ maxRequests: 1 });
   try {
     const model = await f.models.get('fixture');
@@ -293,10 +293,11 @@ test('aborted model requests release slots only after engine cleanup', async () 
     });
     await output.next();
     controller.abort();
-    await assert.rejects(async () => {
-      for await (const _ of model.generate([{ role: 'user', content: 'queued' }])) {
-      }
-    }, /capacity/);
+    assert.equal(model.describe().activeRequests, 1);
+    const next = model.generate([{ role: 'user', content: 'next' }]);
+    assert.equal((await next.next()).value?.delta?.content, 'next');
+    assert.equal(model.describe().activeRequests, 2);
+    for await (const _ of next) { /* Drain the independent request. */ }
     await assert.rejects(output.next(), /cancelled/);
     assert.equal(model.describe().activeRequests, 0);
     assert.equal(
@@ -307,6 +308,91 @@ test('aborted model requests release slots only after engine cleanup', async () 
   } finally {
     await f.close();
   }
+});
+
+const queuedEngine = String.raw`
+import readline from 'node:readline';
+const name = process.argv[process.argv.indexOf('--model-name') + 1];
+const limit = Number(process.argv[process.argv.indexOf('--continuous-batching') + 1]);
+const active = new Map(), waiting = new Map();
+const send = value => process.stdout.write(JSON.stringify({v:1,...value})+'\n');
+function finish(id) {
+ clearTimeout(active.get(id));
+ active.delete(id); waiting.delete(id); send({id,type:'done'}); pump();
+}
+function pump() {
+ while(active.size < limit && waiting.size) {
+  const [id,text] = waiting.entries().next().value;
+  waiting.delete(id); active.set(id,null);
+  send({id,type:'event',data:{event:'delta',delta:{content:text}}});
+  if(text !== 'hold') active.set(id,setTimeout(()=>{
+   send({id,type:'event',data:{event:'complete',finish_reason:'stop'}}); finish(id);
+  },20));
+ }
+}
+send({type:'ready'});
+readline.createInterface({input:process.stdin}).on('line',line=>{
+ const {id,op,params={}}=JSON.parse(line);
+ if(op==='health') send({id,type:'result',data:{status:'ok',model:name,model_type:'fixture'}});
+ else if(op==='status') send({id,type:'result',data:{active:active.size,queued:waiting.size,limit}});
+ else if(op==='generate') {waiting.set(id,params.input.messages.at(-1).content); pump();}
+ else if(op==='request.cancel') {
+  const target=params.target_id;
+  if(active.has(target)) {clearTimeout(active.get(target));setTimeout(()=>finish(target),50);}
+  else if(waiting.has(target)) finish(target);
+  if(id) send({id,type:'result',data:{cancelled:true}});
+ } else if(op==='shutdown') process.exit(0);
+});
+`;
+
+test('requests above the execution limit reach the native queue and resume after cleanup', async t => {
+  const f = await fixture({ maxRequests: 4 });
+  t.after(() => f.close());
+  await writeFile(f.executable, queuedEngine);
+  const model = await f.models.get('fixture');
+  await model.load({ maxConcurrentRequests: 1 });
+  const first = model.generate([{ role: 'user', content: 'hold' }]);
+  await first.next();
+  const second = model.generate([{ role: 'user', content: 'next' }]);
+  let emitted = false;
+  const pending = second.next().then(value => { emitted = true; return value; });
+  for (let i = 0; i < 100 && (await model.status()).runtime?.queued !== 1; i++) await delay(10);
+  assert.equal((await model.status()).runtime?.queued, 1);
+  assert.equal((await model.status()).runtime?.limit, 1);
+  assert.equal(emitted, false);
+  const retiring = first.return(undefined);
+  assert.equal(model.describe().activeRequests, 2);
+  await retiring;
+  assert.equal((await pending).value?.delta?.content, 'next');
+  for await (const _ of second) { /* Drain completion. */ }
+  assert.equal(model.describe().activeRequests, 0);
+});
+
+test('queued requests can be cancelled and forced unload cancels all outstanding work', async t => {
+  const f = await fixture({ maxRequests: 1 });
+  t.after(() => f.close());
+  await writeFile(f.executable, queuedEngine);
+  const model = await f.models.get('fixture');
+  const first = model.generate([{ role: 'user', content: 'hold' }]);
+  await first.next();
+  const controller = new AbortController();
+  const second = model.generate([{ role: 'user', content: 'cancelled' }], { signal: controller.signal });
+  const cancelled = assert.rejects(second.next(), /cancelled/);
+  for (let i = 0; i < 100 && (await model.status()).runtime?.queued !== 1; i++) await delay(10);
+  assert.equal((await model.status()).runtime?.queued, 1);
+  controller.abort();
+  await cancelled;
+  assert.equal((await model.status()).runtime?.active, 1);
+  assert.equal((await model.status()).runtime?.queued, 0);
+  const third = model.generate([{ role: 'user', content: 'unloaded' }]);
+  const unloading = assert.rejects(third.next(), /cancelled|closed|exited/);
+  for (let i = 0; i < 100 && (await model.status()).runtime?.queued !== 1; i++) await delay(10);
+  assert.equal((await model.status()).runtime?.queued, 1);
+  await model.unload({ force: true });
+  await unloading;
+  await first.return(undefined);
+  assert.equal(model.describe().activeRequests, 0);
+  assert.equal(model.describe().state, 'unloaded');
 });
 
 test('a missing complete frame is not recorded as a successful generation', async () => {
@@ -760,4 +846,39 @@ test('a paired Jev worker keeps its own context independent of the primary model
   await model.load({ jevModelId: jev.id });
   const { args } = (await model.status()).runtime as { args: string[] };
   assert.equal(args[args.indexOf('--jev-ctx-size') + 1], '131072');
+});
+
+test('automatic context loads standalone and paired streamed weights larger than VRAM', async t => {
+  const GiB = 2 ** 30;
+  const f = await fixture({
+    runtimeEnvironment: { TEST_PAIR: '1', TYLOINFER_LAYER_WEIGHT_STREAMING: '0' },
+    async hardware() {
+      return {
+        cpuName: null, cpuCores: 1, memoryArchitecture: 'discrete',
+        host: { totalBytes: 16 * GiB, availableBytes: 16 * GiB },
+        devices: [{ id: '0', name: 'fixture', totalBytes: 8 * GiB, availableBytes: 8 * GiB, unified: false }],
+      };
+    },
+    inputAdapter: {
+      async prepare(_record, messages) { return { messages, async cleanup() {} }; },
+      async profile() {
+        return { max_context: 262144, fixed_bytes: 0, fixed_components: [], components: [],
+          weight_memory: { stream_vram_bytes: 2 * GiB, stream_ram_bytes: 40 * GiB, resident_vram_bytes: 40 * GiB } };
+      },
+    },
+  });
+  t.after(() => f.close());
+  await writeFile(join(f.directory, 'jev.tq'), 'decision weights');
+  const model = await f.models.get('fixture');
+  const jev = await f.models.get('jev');
+  await jev.configure({ automaticContext: true, maxContextSize: 262144 });
+  await assert.rejects(jev.load(), { code: 'load_plan_unavailable' });
+  // Paired workers explicitly stream even when standalone loading is configured as resident.
+  await model.load({ contextSize: 4096, jevModelId: jev.id });
+  const { args } = (await model.status()).runtime as { args: string[] };
+  assert.equal(args[args.indexOf('--jev-ctx-size') + 1], '262144');
+  await model.unload();
+  f.models.options.runtimeEnvironment!.TYLOINFER_LAYER_WEIGHT_STREAMING = '1';
+  await jev.load();
+  assert.equal(jev.describe().state, 'loaded');
 });

@@ -26,6 +26,7 @@ class ModelAdapter:
         from tyloinfer.formats.assets import MODEL_CONFIG_ASSET
         from tyloinfer.formats.io import open_mmap
         from tyloinfer.server.services.model_memory import cache_profile
+        from tyloinfer.server.state.model_weights import jev_weight_memory
         path = Path(request['model'])
         inspection = request.get('inspection', {})
         names = list(inspection.get('tensors', {}))
@@ -49,7 +50,15 @@ class ModelAdapter:
         text = config.get('text_config', config)
         predictor = text.get('mtp_num_hidden_layers', 1) if any(name.startswith(('predictor.block.', 'mtp.')) for name in names) else 0
         result = cache_profile(config, predictor_layers=predictor, cuda=sys.platform != 'darwin')
-        return result.model_dump() if result else None
+        if result is None:
+            return None
+        profile = result.model_dump()
+        if inspection.get('structured_decisions'):
+            memory = jev_weight_memory(inspection.get('tensors', {}), config,
+                trained_readout=not inspection.get('decision_vocabulary_readout', False))
+            if memory is not None:
+                profile['weight_memory'] = memory
+        return profile
 
     def hardware(self):
         from tyloinfer.server.services.hardware import hardware_identity, memory_topology, gpu_memory_status

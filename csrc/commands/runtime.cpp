@@ -311,7 +311,9 @@ int execute_runtime(RuntimeOptions options) {
             const auto defaults = models::context_defaults(result.at("config").dump());
             result["default_context_size"] = defaults.context_size;
             result["sparse_attention"] = defaults.sparse_attention;
-            result["structured_decisions"] = tyloi::models::decision_spec(*source).has_value();
+            const auto decision = tyloi::models::decision_spec(*source);
+            result["structured_decisions"] = decision.has_value();
+            if (decision) result["decision_vocabulary_readout"] = decision->vocabulary_readout;
 #if TYLOINFER_CLI_CUDA
             const auto& config = result.at("config");
             const auto& text = config.contains("text_config") ? config.at("text_config") : config;

@@ -62,6 +62,31 @@ const qsaInspection = {
   },
 };
 
+test('streamed layer plans budget reusable buffers while keeping resident loads unchanged', () => {
+  const GiB = 2 ** 30;
+  const model = { ...inspection, structured_decisions: true, tensors: { weight: { nbytes: 40 * GiB } } };
+  const cache = { ...profile, weight_memory: {
+    stream_vram_bytes: 2 * GiB, stream_ram_bytes: 40 * GiB, resident_vram_bytes: 40 * GiB,
+  } };
+  const settings = { automaticContext: true, reservePercent: 0 };
+  const planner = new LoadPlanner(model, cache, hardware, true, null, {});
+  const stream = planner.plan(settings);
+  assert.equal(stream.usable, true);
+  assert.equal(stream.contextSize, profile.max_context);
+  assert.equal(stream.weightsBytes, 40 * GiB);
+  assert.equal(stream.residentBytes, 3 * GiB + stream.gpuBudgetBytes!);
+  assert.equal(new LoadPlanner(model, cache, hardware, true, null, {
+    TYLOINFER_LAYER_WEIGHT_STREAMING: '0',
+  }).plan(settings).usable, false);
+  assert.equal(new LoadPlanner(model, profile, hardware, true).plan(settings).usable, false);
+  const shortHost = { ...hardware, host: { totalBytes: GiB, availableBytes: GiB } };
+  assert.equal(new LoadPlanner(model, cache, shortHost, true, null, {}).plan(settings).reason, 'kv_memory_insufficient');
+  assert.equal(new LoadPlanner(model, cache, hardware, false).plan(settings).usable, false);
+  assert.throws(() => new LoadPlanner(model, { ...cache, weight_memory: {
+    ...cache.weight_memory, stream_vram_bytes: NaN,
+  } }, hardware, true).plan(settings), { code: 'weight_memory_unsupported' });
+});
+
 test('automatic CUDA context fits the RAM tier and the global GPU share independently', () => {
   const device = { ...hardware, host: { totalBytes: 1000, availableBytes: 1000 } };
   const planner = new LoadPlanner(inspection, profile, device, true);
