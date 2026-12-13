@@ -733,11 +733,6 @@ MlxDFlash2Proposal MlxDFlash2::propose_batch(std::span<const MlxDFlash2Context* 
         lattice.maximum_depth, config());
 }
 
-struct MlxDFlash2::TreeProposals {
-    array ids, edges;
-    std::vector<int> offsets;
-};
-
 MlxDFlash2::TreeProposals MlxDFlash2::tree_proposals(
     std::span<const MlxDFlash2Context* const> contexts, std::span<const std::int32_t> anchors,
     const array& embeddings, const std::function<array(const array&)>& output_head,

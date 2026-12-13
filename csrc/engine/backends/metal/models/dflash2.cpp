@@ -1,6 +1,7 @@
 #include "engine/backends/metal/native/device.h"
 #include "engine/backends/metal/models/dflash2.h"
 #include "engine/backends/metal/models/dflash2_tree_policy.h"
+#include "engine/backends/metal/models/dflash2_sampling.h"
 #include "engine/backends/metal/native/tensor/tensor.h"
 #include "engine/models/causal_model.h"
 #include "engine/ops/ops.h"
@@ -25,6 +26,7 @@ struct Request final : MtpState {
     std::optional<MlxDFlash2Block> block;
     int row = 0;
     std::size_t tree_batch_width = 0;
+    std::shared_ptr<dflash2::SampleHistory> sampling;
     std::int64_t position() const noexcept override { return context.position; }
     std::vector<Tensor> storage() const override {
         std::vector<Tensor> result;
@@ -83,7 +85,7 @@ public:
     void reset(MtpState& value, std::int64_t batch) const override {
         (void)reset_growth(value, batch);
         auto& request = state<Request>(value);
-        core.reset(request.context); request.block.reset(); request.row = 0; request.tree_batch_width = 0;
+        core.reset(request.context); request.block.reset(); request.row = 0; request.tree_batch_width = 0; request.sampling.reset();
     }
     MtpStep step(MtpState&, const Tensor&, const Tensor&, const Tensor&, const ForwardOptions&) const override {
         throw std::logic_error("DFlash2 uses block drafting");
@@ -98,6 +100,9 @@ public:
     bool blockwise_drafting() const noexcept override { return true; }
     bool queues_greedy_draft() const noexcept override { return true; }
     bool queues_greedy_tree() const noexcept override { return true; }
+    bool queues_sampled_tree() const noexcept override {
+        return core.config().block_size == 8;
+    }
     std::unique_ptr<MtpTreePolicy> make_tree_policy() const override {
         return std::make_unique<DFlash2TreePolicy>();
     }
@@ -257,9 +262,30 @@ public:
         const auto count = int(rows.size());
         auto ids = mx::concatenate({mx::astype(mx::array(anchors.data(), {count, 1}), mx::int64),
             mx::full({count, config.block_size - 1}, config.mask_token, mx::int64)}, 1);
-        auto proposals = core.propose_tree_batch(contexts, anchors, as_array(target.embedding(tensor(std::move(ids)))),
-            [&](const mx::array& hidden) { return as_array(target.logits(tensor(hidden))); }, plans);
+        auto embedding = as_array(target.embedding(tensor(std::move(ids))));
+        auto head = [&](const mx::array& hidden) { return as_array(target.logits(tensor(hidden))); };
         std::vector<MtpTree> result;
+        if (input.front().uniform) {
+            // Rank the entire draft and evaluate predecessor-conditioned scores
+            // in one GPU submission for all positions and lanes.
+            auto lattice = core.tree_proposals(contexts, anchors, embedding, head, plans);
+            eval(lattice.ids, lattice.edges);
+            for (std::size_t i = 0; i < rows.size(); ++i) {
+                auto& request = state<Request>(*rows[i].state);
+                if (!request.sampling) request.sampling = std::make_shared<dflash2::SampleHistory>();
+                const std::size_t begin = lattice.offsets[i], count = lattice.offsets[i + 1] - begin;
+                auto tree = dflash2::sampled_tree(anchors[i], input[i],
+                    {lattice.ids.data<std::uint32_t>() + begin * 16, count * 16},
+                    {lattice.edges.data<float>() + begin * 256, count * 256}, request.sampling);
+                tree.initialized = request.tree_batch_width != rows.size();
+                request.tree_batch_width = rows.size();
+                request.block.reset(); request.row = rows[i].depth;
+                result.push_back(std::move(tree));
+            }
+            co_yield std::move(result);
+            co_return;
+        }
+        auto proposals = core.propose_tree_batch(contexts, anchors, embedding, head, plans);
         for (std::size_t i = 0; i < proposals.size(); ++i) {
             auto& request = state<Request>(*rows[i].state);
             request.block.reset(); request.row = rows[i].depth;
@@ -347,7 +373,7 @@ public:
     Tensor target_hidden() const override { return hidden; }
     void publish() noexcept override {
         if (!staged) return;
-        request.context = std::move(candidate); request.block.reset(); request.row = 0; request.tree_batch_width = 0;
+        request.context = std::move(candidate); request.block.reset(); request.row = 0; request.tree_batch_width = 0; request.sampling.reset();
         staged = false;
     }
 private:

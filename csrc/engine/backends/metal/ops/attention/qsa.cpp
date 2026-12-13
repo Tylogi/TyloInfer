@@ -6,6 +6,8 @@
 #include "engine/models/session/state.h"
 #include "engine/state/sequence.h"
 #include "engine/backends/metal/native/tensor/tensor.h"
+#include "engine/backends/metal/native/device.h"
+#include "engine/backends/metal/native/env.h"
 #include "engine/backends/metal/ops/attention/attention.h"
 #include "engine/backends/metal/ops/attention/kv.h"
 #include "engine/backends/metal/ops/common/mlx_sparse_attention.h"
@@ -162,10 +164,24 @@ Qsa::Qsa(QsaWeights weights, QsaConfig config) : impl_(std::make_unique<Impl>(st
         // The short shape buckets below never cross the sparse attention budget.
         // Collect both the split decode and prefill kernels without executing a prompt.
         const auto& c = impl_->config;
-        if (c.heads == 16 && c.kv_heads == 2 && c.width == 256 && c.pool == 4 &&
+        if ((c.heads == 16 || c.heads == 24) && c.kv_heads == 2 && c.width == 256 && c.pool == 4 &&
             c.budget == 2048 && c.maximum > c.budget && !c.quantization.enabled()) {
             const int length = int(std::min<std::int64_t>(c.maximum, 4096));
             const auto cache = mx::zeros({1, int(c.kv_heads), length, int(c.width)}, mx::float16);
+            if (impl_->block_drafting && c.index_width == 128 && !c.yarn.enabled() &&
+                    !metal::mlx_metal_nax_disabled() && metal::metal_supports_nax()) {
+                // Sparse tree verification has its own KV addressing kernel.
+                // Compile it during loading, before the first decode cycle.
+                auto query = mx::zeros({1, int(c.heads), 1, 256}, mx::float16);
+                auto leaf = mx::zeros({1, 2, 1, 256}, mx::float16);
+                const auto pools = mx::zeros({1, length / 4 + 2, 128}, mx::float32);
+                const std::array<int, 9> path{1, 0};
+                for (const auto type : {mx::bfloat16, mx::float16}) {
+                    auto index = mx::zeros({1, 1, int(c.index_heads), 128}, type);
+                    auto scores = metal::mlx_sparse_indexer_head_scores(index, pools);
+                    preparation->add(metal::mlx_sparse_tree_attention(query, cache, cache, leaf, leaf, scores, path));
+                }
+            }
             for (int rows : {1, 32}) {
                 const auto query = mx::zeros({1, int(c.heads), rows, int(c.width)}, mx::float16);
                 if (!metal::mlx_sparse_block_gqa_supported(query, cache, cache, int(c.pool))) break;
@@ -494,7 +510,12 @@ Tensor Qsa::forward(State& state, const Tensor& hidden, const Tensor& positions,
 bool Qsa::supports_tree(const State& state, std::int64_t maximum_path) const noexcept {
     const auto& c = impl_->config;
     const auto start = position(state);
-    return maximum_path > 0 && start > 0 && maximum_path <= std::min(c.budget, c.maximum) - start &&
+    const bool sparse = start >= c.budget && c.budget == 2048 && c.pool == 4 && c.index_width == 128 &&
+        c.rotary > 0 && c.rotary % 2 == 0 && c.kv_heads == 2 && (c.heads == 16 || c.heads == 24) &&
+        c.width == 256 && maximum_path <= 8 && start / 4 + 2 <= 32768 &&
+        !metal::mlx_metal_nax_disabled() && metal::metal_supports_nax();
+    return maximum_path > 0 && start > 0 && maximum_path <= c.maximum - start &&
+        (maximum_path <= c.budget - start || sparse) &&
         !state.impl_->tree && state.impl_->values.position() == start && state.impl_->index.position() == start &&
         !c.quantization.enabled() && !c.yarn.enabled() && c.width <= 256 && c.index_width <= 256 &&
         c.rotary <= std::min(c.width, c.index_width);
@@ -553,6 +574,7 @@ std::vector<Tensor> Qsa::forward_tree_batch(std::span<const TreeRow> rows, bool 
         prologue.query.dtype() == mx::bfloat16 && c.kv_heads == 2 && c.width == 256 &&
         std::ranges::all_of(rows, [&](const auto& row) {
             return row.parents.size() >= 3 && row.parents.size() <= 8 &&
+                position(*row.state) < c.budget &&
                 position(*row.state) + std::int64_t(row.parents.size()) <= metal::kQsaGroupedDecodeMaxKeys;
         });
     std::vector<metal::MlxQsaTreeAttentionLane> lanes;
@@ -575,6 +597,45 @@ std::vector<Tensor> Qsa::forward_tree_batch(std::span<const TreeRow> rows, bool 
             tensor(mx::reshape(mx::transpose(keys, {0, 2, 1, 3}), {1, count, int(c.kv_heads * c.width)})),
             tensor(mx::reshape(mx::transpose(current_values, {0, 2, 1, 3}), {1, count, int(c.kv_heads * c.width)})),
             tensor(mx::slice(raw_index, {0, first, 0}, {1, last, int(c.index_width)}))});
+        if (history >= c.budget) {
+            // Only committed complete pools can be shared. The remainder of
+            // the last block and up to eight ancestors form two more pools.
+            auto& state = *row.state->impl_;
+            const int full = history / 4, base = 4 * full, suffix = history - base;
+            const auto norm = as_array(impl_->norm_weights[3]);
+            const auto pool = [&](const mx::array& raw, int begin, int end, int start) {
+                auto pos = mx::arange(start, start + end * 4, mx::int32);
+                return metal::qwen4_qsa_pool_index_keys(raw, norm, pos, begin, end, 0,
+                    int(c.rotary), float(c.rope_base), float(c.eps));
+            };
+            if (state.pooled.position() < full) {
+                const int begin = int(state.pooled.position());
+                auto raw = as_array(slice(state.index.view(), 1, begin * 4, base));
+                state.pooled.append(tensor(pool(raw, 0, full - begin, begin * 4 + int(row.position_delta))));
+            }
+            auto iq = mx::slice(prologue.index_query, {0, first, 0, 0}, {1, last, int(c.index_heads), 128});
+            auto scores = metal::mlx_sparse_indexer_head_scores(iq, as_array(state.pooled.view()));
+            std::vector<int> paths(count * 9), gather(count * 8);
+            for (int node = 0; node < count; ++node) {
+                const auto path = tree_path(row.parents, node);
+                paths[node * 9] = int(path.size());
+                std::copy(path.begin(), path.end(), paths.begin() + node * 9 + 1);
+                for (int j = 0; j < 8; ++j)
+                    gather[node * 8 + j] = j < suffix ? j :
+                        (j - suffix < int(path.size()) ? suffix + path[j - suffix] : 0);
+            }
+            auto raw = mx::astype(as_array(tapes.back().index), mx::float16);
+            if (suffix) raw = mx::concatenate({as_array(slice(state.index.view(), 1, base, history)), raw}, 1);
+            auto tail = mx::take(mx::reshape(raw, {suffix + count, 128}),
+                mx::array(gather.data(), {count, 8}, mx::int32), 0);
+            auto extra = pool(tail, 0, 2, base + int(row.position_delta));
+            auto extra_scores = metal::mlx_sparse_indexer_head_scores(
+                mx::reshape(iq, {count, 1, int(c.index_heads), 128}), extra);
+            scores = mx::concatenate({scores, mx::reshape(extra_scores, {1, count, int(c.index_heads), 2})}, 3);
+            outputs.push_back(metal::mlx_sparse_tree_attention(part(prologue.query), history_keys, history_values,
+                keys, current_values, scores, paths));
+            continue;
+        }
         if (grouped) {
             lanes.push_back({history_keys, history_values, keys, current_values, row.parents});
             continue;

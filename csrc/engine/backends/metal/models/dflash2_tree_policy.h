@@ -13,11 +13,12 @@ public:
         std::span<const double> weights = {}) override {
         const int lanes = static_cast<int>(trees.size());
         if (lanes == 0 || lanes > static_cast<int>(costs_.size())) return;
-        auto& cost = costs_[lanes - 1];
+        sampling_ = bool(trees.front().sample);
+        auto& cost = (sampling_ ? sampled_costs_ : costs_)[lanes - 1];
         cost.initializing = std::any_of(trees.begin(), trees.end(), [](const auto& tree) { return tree.initialized; });
         // Decisions continue when every tree is trimmed to its anchor. Sample
         // counts do not: those rounds use ordinary decode and send no feedback.
-        const bool probe = !calibrated && (cost.samples < 4 || ++cost.decisions % 16 == 0);
+        const bool probe = !calibrated && (cost.samples < (sampling_ ? 1 : 4) || ++cost.decisions % 16 == 0);
         if (probe && !price_wide_rows) return;
         const auto step_cost = [&](int rows) {
             if (calibrated) return row_bucket_price(lanes, rows);
@@ -52,6 +53,9 @@ public:
             if (candidate > rate) { rate = candidate; best = kept; }
         }
         for (int lane = 0; lane < lanes; ++lane) {
+            // With a sampled tree the draft is already paid for. Keep its
+            // first child so we also get a cost and acceptance observation.
+            if (sampling_) best[lane] = std::max<std::size_t>(2, best[lane]);
             trees[lane].tokens.resize(best[lane]);
             trees[lane].parents.resize(best[lane]);
             trees[lane].reach.resize(best[lane]);
@@ -60,7 +64,7 @@ public:
 
     void observe(int lanes, int rows, double ms, bool price_wide_rows = false) override {
         if (lanes < 1 || lanes > static_cast<int>(costs_.size()) || ms <= 0.0) return;
-        auto& c = costs_[lanes - 1];
+        auto& c = (sampling_ ? sampled_costs_ : costs_)[lanes - 1];
         // Kernel initialization belongs to Metal and is not a steady-state
         // estimate of the additional verification rows.
         if (c.initializing || !std::isfinite(ms)) return;
@@ -118,7 +122,8 @@ private:
         return mean + slope * (rows - pivot);
     }
 
-    std::array<Cost, 8> costs_{};
+    bool sampling_ = false;
+    std::array<Cost, 8> costs_{}, sampled_costs_{};
 };
 
 

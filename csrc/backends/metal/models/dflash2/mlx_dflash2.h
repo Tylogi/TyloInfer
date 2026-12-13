@@ -151,12 +151,16 @@ public:
         MlxDFlash2GenerationStats* stats = nullptr, int maximum_drafts = 7,
         const MfqTokenConstraintPtr& constraint = {}) const;
 
-private:
-    struct TreeProposals;
+    // The same ranked candidates and conditional edge scores feed either tree walk.
+    struct TreeProposals {
+        mlx::core::array ids, edges;
+        std::vector<int> offsets;
+    };
     TreeProposals tree_proposals(std::span<const MlxDFlash2Context* const> contexts,
         std::span<const std::int32_t> anchors, const mlx::core::array& embeddings,
         const std::function<mlx::core::array(const mlx::core::array&)>& output_head,
         std::span<const MlxDFlash2TreeInput> inputs) const;
+private:
     struct ProposalLattice;
     ProposalLattice proposal_lattice(std::span<const MlxDFlash2Context* const> contexts,
         std::span<const std::int32_t> anchors, const mlx::core::array& embeddings,

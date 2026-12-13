@@ -66,12 +66,17 @@ struct MtpTreeInput {
     int depth = 0, rows = 0;
     std::vector<std::int32_t> lookup;
     std::vector<std::array<float, 4>> lookup_rates;
+    double temperature = 0.;
+    std::function<double()> uniform = {};
 };
 struct MtpTree {
     std::vector<std::int64_t> tokens;
     std::vector<int> parents;
     std::vector<float> reach;
     bool initialized = false;
+    // A predictor that draws siblings also owns their conditional verification.
+    std::function<std::vector<std::int32_t>(std::span<const tyloi::engine::mtp::CompactDistribution>,
+        const std::function<double()>&)> sample = {};
 };
 
 // A predictor may own a per-batch tree selection policy. The runtime only
@@ -165,6 +170,7 @@ struct Mtp {
     virtual StepSequence<std::vector<MtpDraft>> greedy_draft_batch(
         const CausalModel&, std::span<const MtpGreedyRow>, const ForwardOptions&) const { return {}; }
     virtual bool queues_greedy_tree() const noexcept { return false; }
+    virtual bool queues_sampled_tree() const noexcept { return false; }
     virtual bool calibrated_tree_costs() const noexcept { return false; }
     virtual std::unique_ptr<MtpTreePolicy> make_tree_policy() const { return {}; }
     virtual StepSequence<std::vector<MtpTree>> greedy_tree_batch(
