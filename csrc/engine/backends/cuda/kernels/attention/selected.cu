@@ -318,6 +318,7 @@ __global__ void mma_reduce_gate_serial_kernel(const float* partial, const float2
     }
 }
 
+template<bool WarpParts>
 __global__ void mma_reduce_gate_kernel(const float* partial,const float2* metadata,
     const void* gate,void* output,AttentionLayout gate_layout,int tokens,int heads,
     int kv_heads,int width,int total_blocks,int parts,int query_columns,int head_columns,
@@ -345,7 +346,38 @@ __global__ void mma_reduce_gate_kernel(const float* partial,const float2* metada
         const int block=tile*parts+part;
         return metadata[size_t(part==parts-1?block:total_blocks+block)*columns+tile_column];
     };
-    if(parts>1) {
+    if constexpr (WarpParts) {
+        // The last part starts the reverse accumulation. A warp can form all
+        // remaining factors with a suffix scan, keeping the sum order intact.
+        if (threadIdx.x < 32) {
+            const int lane = int(threadIdx.x);
+            const auto last = statistics_at(parts - 1);
+            const auto current = statistics_at(min(lane, parts - 1));
+            float peak = fmaxf(last.x, current.x);
+            #pragma unroll
+            for (int offset = 1; offset < 32; offset *= 2)
+                peak = fmaxf(peak, __shfl_down_sync(0xffffffffu, peak, offset));
+            const float following = __shfl_down_sync(0xffffffffu, peak, 1);
+            if (lane < parts - 1) {
+                const float previous = (lane == 31 ? last.x : following) - peak;
+                const float incoming = current.x - peak;
+                factors[lane] = make_float2(previous >= -20.f ? expf(previous) : 0.f,
+                    incoming >= -20.f ? expf(incoming) : 0.f);
+                suffix[lane] = current.y;
+            }
+            __syncwarp();
+            if (!lane) {
+                float denominator = last.y;
+                #pragma unroll 8
+                for (int part = parts - 2; part >= 0; --part) {
+                    const auto weights = factors[part];
+                    denominator = denominator * weights.x + suffix[part] * weights.y;
+                }
+                normalizer = denominator;
+            }
+        }
+        __syncthreads();
+    } else if(parts>1) {
         for(int part=threadIdx.x;part<parts;part+=blockDim.x)
             suffix[part]=statistics_at(part).x;
         __syncthreads();
@@ -378,6 +410,7 @@ __global__ void mma_reduce_gate_kernel(const float* partial,const float2* metada
     for(int column=threadIdx.x;column<width;column+=blockDim.x) {
         float result=partial[output_base+column];
         if(parts>1) {
+            #pragma unroll 8
             for(int part=parts-2;part>=0;--part) {
                 const int block=tile*parts+part;
                 const float incoming=contributions[(size_t(block)*columns+tile_column)*width+column];
@@ -497,7 +530,8 @@ void reduce_gated(const float* partial, const void* metadata, const void* gate,
     if (!rows) return;
     if (rows > INT_MAX) throw std::invalid_argument("MMA gate reduction exceeds CUDA geometry");
     const size_t shared = parallel ? size_t(parts) * 4 * sizeof(float) : size_t(parts - 1) * sizeof(float2);
-    const auto kernel = parallel ? mma_reduce_gate_kernel : mma_reduce_gate_serial_kernel;
+    const auto kernel = !parallel ? mma_reduce_gate_serial_kernel :
+        parts <= 33 ? mma_reduce_gate_kernel<true> : mma_reduce_gate_kernel<false>;
     kernel<<<unsigned(rows),256,shared,stream>>>(partial, static_cast<const float2*>(metadata),
         gate, output, gate_layout, tokens, heads, kv_heads, width, total_blocks, parts,
         query_columns, head_columns, float_gate, half_output);
