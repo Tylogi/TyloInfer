@@ -1,4 +1,5 @@
 #include "engine.h"
+#include "engine/io/path.h"
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -16,7 +17,7 @@ int main(int argc, char** argv) {
                 stream = value == "stream";
             }
             else if ((arg == "--assets" || arg == "--weights") && i + 1 < argc) {
-                auto value = std::filesystem::u8path(argv[++i]);
+                auto value = tyloi::path_from_utf8(argv[++i]);
                 if (arg == "--assets") assets = std::move(value); else weights = std::move(value);
             } else throw std::invalid_argument("usage: tyloinfer-d1-native --assets <HF-directory> [--weights <HF-directory-or-GGUF>] [--weights-placement stream|vram] [--unfused]");
         }

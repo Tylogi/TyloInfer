@@ -1,4 +1,5 @@
 #include "residual.h"
+#include "engine/io/path.h"
 
 #include "engine/models/source/gguf.h"
 #include "engine/models/source/gguf_source.h"
@@ -26,7 +27,7 @@ public:
         if (!document.contains("base") || !document.at("base").is_string())
             throw std::invalid_argument("row residual manifest has no base model");
         const auto base = path.parent_path() /
-            std::filesystem::u8path(document.at("base").get<std::string>());
+            path_from_utf8(document.at("base").get<std::string>());
         if (base.extension() == ".json")
             throw std::invalid_argument("residual manifests cannot reference another manifest");
         base_ = open_model_source(base);
@@ -49,7 +50,7 @@ public:
             if (!item.value().is_string())
                 throw std::invalid_argument("residual target path must be a string: " + item.key());
             const auto residual_path = path.parent_path() /
-                std::filesystem::u8path(item.value().get<std::string>());
+                path_from_utf8(item.value().get<std::string>());
             auto residual = std::make_shared<RowResidualFile>(residual_path);
             std::uint64_t rows = 1;
             for (std::size_t index = 0; index + 1 < tensor->shape->size(); ++index) {

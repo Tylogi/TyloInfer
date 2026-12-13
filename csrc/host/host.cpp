@@ -2,6 +2,7 @@
 #include "engine/requests/media/prepare.h"
 #include "child.h"
 #include "ipc.h"
+#include "engine/io/path.h"
 #include "engine/models/source/model.h"
 #include "engine/requests/processor.h"
 #include <algorithm>
@@ -31,7 +32,7 @@ json decode_cache(const json& params) {
     const auto& ids = params.at("tokens");
     if (!ids.is_array() || ids.size() > (1u << 22))
         throw std::invalid_argument("Invalid cache token list");
-    const auto source = open_model_source(std::filesystem::u8path(params.at("path").get<std::string>()));
+    const auto source = open_model_source(path_from_utf8(params.at("path").get<std::string>()));
     const auto processor = engine::TextProcessor::load(*source, "", 0, "");
     const auto& tokenizer = processor->tokenizer();
     std::string text;
@@ -352,8 +353,8 @@ class Host {
     json inspect_model(const json& params) {
         std::vector<std::filesystem::path> companions;
         for (auto& path : params.at("companions"))
-            companions.emplace_back(std::filesystem::u8path(path.get<std::string>()));
-        const auto source = open_model_source(std::filesystem::u8path(params.at("path").get<std::string>()),
+            companions.emplace_back(path_from_utf8(path.get<std::string>()));
+        const auto source = open_model_source(path_from_utf8(params.at("path").get<std::string>()),
                                               std::move(companions));
         auto result = inspect(*source, params.value("config", ""));
         if (params.value("analysis", false)) analyze(*source, result);

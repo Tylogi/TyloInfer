@@ -1,6 +1,7 @@
 #include "engine/io/file_range_reader.h"
 #include "engine/io/file_read_retry.h"
 #include "engine/io/async_range_reader.h"
+#include "engine/io/path.h"
 
 #include <algorithm>
 #include <array>
@@ -718,8 +719,11 @@ int main(int argc, char** argv) {
     const bool large_range = argc == 2 && std::string_view(argv[1]) == "--large-range";
     if (argc != 1 && !large_range) return 2;
     const auto nonce=std::chrono::steady_clock::now().time_since_epoch().count();
-    const auto path=std::filesystem::temp_directory_path()/std::filesystem::u8path("mfq-file-读取-"+std::to_string(nonce)+".bin");
+    const auto name = "mfq-file-读取-" + std::to_string(nonce) + ".bin";
+    const auto path = std::filesystem::temp_directory_path() / tyloi::path_from_utf8(name);
     try {
+        const auto utf8 = path.filename().u8string();
+        require(std::string(utf8.begin(), utf8.end()) == name, "UTF-8 filename changed");
         if (large_range) {
             constexpr std::size_t boundary = std::size_t(1) << 30;
             constexpr std::size_t bytes = boundary + 4099;

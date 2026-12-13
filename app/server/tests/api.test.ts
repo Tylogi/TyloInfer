@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile, rm, mkdir } from "node:fs/promises";
+import { mkdtemp, writeFile, rm, mkdir, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -101,7 +101,7 @@ test("directory browsing allows empty folders and reports native model files", a
   assert.ok(catalog.files.some((d: { name: string }) => d.name === 'fixture.gguf'));
   const listing = await (await f.call('/api/directories?path=' + encodeURIComponent(empty))).json();
   assert.equal(listing.modelCount, 0);
-  assert.equal(listing.parent, f.directory);
+  assert.equal(listing.parent, await realpath(f.directory));
   assert.equal((await f.call('/api/directories?path=' + encodeURIComponent(join(empty, 'missing')))).status, 404);
 });
 

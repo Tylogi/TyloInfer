@@ -22,11 +22,7 @@ std::vector<std::filesystem::path> model_read_replica_paths(const std::filesyste
     for(std::size_t begin=0;begin<settings.size();) {
         const auto end=settings.find(';',begin);
         const auto segment=settings.substr(begin,end==settings.npos?end:end-begin);
-#if defined(_WIN32)
         const auto directory=std::filesystem::path(segment);
-#else
-        const auto directory=std::filesystem::u8path(segment);
-#endif
         if(directory.empty() || !std::filesystem::is_directory(directory))
             throw std::invalid_argument("TYLOINFER_MODEL_MIRROR_DIRS requires existing directories");
         const auto candidate=directory/primary.filename();

@@ -1,4 +1,5 @@
 #include "commands/run.h"
+#include "engine/io/path.h"
 #include "host.h"
 #include <iostream>
 #include <string_view>
@@ -10,7 +11,7 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (argc == 2 && std::string_view(argv[1]) == "--serve") {
-            auto path = std::filesystem::canonical(std::filesystem::u8path(argv[0])).parent_path();
+            auto path = std::filesystem::canonical(tyloi::path_from_utf8(argv[0])).parent_path();
 #ifdef _WIN32
             path /= "tyloi-engine.exe";
 #else
