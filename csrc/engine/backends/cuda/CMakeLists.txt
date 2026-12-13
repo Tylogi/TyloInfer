@@ -614,6 +614,7 @@ if(BUILD_TESTING)
     mfq_configure_cuda_engine_target(tyloinfer-cuda-qsa-kv-offload-test)
     target_compile_definitions(tyloinfer-cuda-qsa-kv-offload-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
     target_link_libraries(tyloinfer-cuda-qsa-kv-offload-test PRIVATE mfq-cuda-engine)
+    tyloinfer_rescan_cuda_test(tyloinfer-cuda-qsa-kv-offload-test)
     add_test(NAME mfq-cuda-qsa-kv-offload-test COMMAND tyloinfer-cuda-qsa-kv-offload-test)
     set_tests_properties(mfq-cuda-qsa-kv-offload-test PROPERTIES SKIP_RETURN_CODE 77)
     # Other QSA/turboquant variants retain their legacy fixture and opt-in gate.

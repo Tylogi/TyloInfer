@@ -1024,7 +1024,7 @@ class QsaCore {
             };
         const auto output = [&](DenseTensor attended, const Projection &p) {
                 auto gated = short_gate?std::move(attended):
-                    attended.to(::tyloi::kFloat32) * ::tyloi::cuda::sigmoid(p.gate.to(::tyloi::kFloat32));
+                    mfq_qwen4_exp::attention_gate(attended,p.gate,hidden.scalar_type()==::tyloi::kFloat16);
                 auto result = gated.reshape({b, t, c_.heads * c_.width}).to(hidden.scalar_type());
                 return project_output ? this->project_output(result) : result;
             };
@@ -1300,7 +1300,7 @@ class QsaCore {
         if(!quantization_.enabled() && fused_projection_ && rotary_->fused() && (output_type==::tyloi::kFloat16 || output_type==::tyloi::kFloat32))
             return mfq_qwen4_exp::sparse_gqa_attention_gate(p.query,keys,values,stage.indices,p.gate,output_type==::tyloi::kFloat16);
         auto attended=attend(request,p.query,keys,values,stage.indices,rows);
-        return (attended.to(::tyloi::kFloat32)*::tyloi::cuda::sigmoid(p.gate.to(::tyloi::kFloat32))).to(output_type);
+        return mfq_qwen4_exp::attention_gate(attended,p.gate,output_type==::tyloi::kFloat16).to(output_type);
     }
     DenseTensor forward_offloaded(State& request, const DenseTensor& hidden,
         const DenseTensor& positions, const DenseTensor& full_positions, std::vector<DenseTensor>* trace,
@@ -1364,7 +1364,7 @@ class QsaCore {
                     if (trace) *trace = {scores,ids,p.iq,qsa_indexer::decode(pooled)};
                 }
                 auto attended = attend(request,p.query, key, value, ids, offset);
-                auto gated = attended.to(::tyloi::kFloat32) * ::tyloi::cuda::sigmoid(p.gate.to(::tyloi::kFloat32));
+                auto gated = mfq_qwen4_exp::attention_gate(attended,p.gate,hidden.scalar_type()==::tyloi::kFloat16);
                 auto result = gated.reshape({1,tokens,c_.heads*c_.width}).to(hidden.scalar_type());
                 return project_output ? this->project_output(result) : result;
             }
@@ -1424,7 +1424,7 @@ class QsaCore {
                 outputs.push_back(attend(request,p.query.narrow(2,begin,count),key,value,cpu_ids.to(selected.device()),n));
             }
             auto attended = ::tyloi::cuda::cat(outputs, 1);
-            auto gated = attended.to(::tyloi::kFloat32) * ::tyloi::cuda::sigmoid(p.gate.to(::tyloi::kFloat32));
+            auto gated = mfq_qwen4_exp::attention_gate(attended,p.gate,hidden.scalar_type()==::tyloi::kFloat16);
             auto result=gated.reshape({1, tokens, c_.heads * c_.width}).to(hidden.scalar_type());
             return project_output?this->project_output(result):result;
         } catch (...) { truncate(request,offset); throw; }
