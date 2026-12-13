@@ -60,6 +60,7 @@ __device__ float apply_attention_gate(float value, float gate) {
     return value * sigmoid;
 }
 
+template<bool WideSigmoid = false>
 __device__ void store_attention(float value, float* output, int64_t offset,
     int64_t batch, int64_t token, int64_t head, int64_t column,
     const AttentionEpilogue& epilogue) {
@@ -68,7 +69,8 @@ __device__ void store_attention(float value, float* output, int64_t offset,
         head * epilogue.layout.head + column * epilogue.layout.column;
     const float gate = epilogue.float_gate ? static_cast<const float*>(epilogue.gate)[at]
         : __half2float(static_cast<const half*>(epilogue.gate)[at]);
-    value = apply_attention_gate(value, gate);
+    if constexpr (WideSigmoid) value *= float(1.0 / (1.0 + ::exp(-double(gate))));
+    else value = apply_attention_gate(value, gate);
     if (epilogue.half_output) static_cast<half*>(epilogue.output)[offset] = __float2half_rn(value);
     else static_cast<float*>(epilogue.output)[offset] = value;
 }
@@ -181,16 +183,18 @@ __global__ void sparse_attention_kernel(
 
 // Contiguous attention rows and regularly spaced gate rows share a flattened
 // head index. A gate may be the second half of an interleaved query projection.
+template<bool WideSigmoid>
 __global__ void attention_gated_rows(const void* attended,bool half_input,
         AttentionEpilogue epilogue,int64_t count,unsigned width) {
     for(int64_t i=int64_t(blockIdx.x)*blockDim.x+threadIdx.x;i<count;i+=int64_t(gridDim.x)*blockDim.x) {
         const auto row=unsigned(i)/width;
         const float value=half_input?__half2float(static_cast<const half*>(attended)[i]):
             static_cast<const float*>(attended)[i];
-        store_attention(value,nullptr,i,0,0,row,unsigned(i)-row*width,epilogue);
+        store_attention<WideSigmoid>(value,nullptr,i,0,0,row,unsigned(i)-row*width,epilogue);
     }
 }
 
+template<bool WideSigmoid>
 __global__ void attention_gated_kernel(const void* attended, bool half_input,
     AttentionLayout layout, AttentionEpilogue epilogue, int64_t count,
     int64_t heads, int64_t tokens, int64_t width) {
@@ -202,7 +206,7 @@ __global__ void attention_gated_kernel(const void* attended, bool half_input,
         const auto at = batch * layout.batch + token * layout.token + head * layout.head + column * layout.column;
         const float value = half_input ? __half2float(static_cast<const half*>(attended)[at])
             : static_cast<const float*>(attended)[at];
-        store_attention(value, nullptr, linear, batch, token, head, column, epilogue);
+        store_attention<WideSigmoid>(value, nullptr, linear, batch, token, head, column, epilogue);
     }
 }
 
@@ -435,19 +439,23 @@ void sparse(const void* query, const void* key, const void* value, const int32_t
 }
 
 void gated(const void* attended, bool half_input, Layout layout, Epilogue epilogue,
-    int64_t count, int64_t heads, int64_t tokens, int64_t width, cudaStream_t stream) {
+    int64_t count, int64_t heads, int64_t tokens, int64_t width, cudaStream_t stream,
+    bool wide_sigmoid) {
     if (!count) return;
     const auto flat=[&](const Layout& x) {
         return x.column==1 && (tokens==1 || x.token==heads*x.head) &&
             (heads*tokens*width==count || x.batch==tokens*heads*x.head);
     };
-    if(count<=UINT_MAX && width>0 && layout.head==width && flat(layout) && flat(epilogue.layout)) {
-        attention_gated_rows<<<grid_for(count),256,0,stream>>>(attended,half_input,epilogue,count,unsigned(width));
-        check_launch();
-        return;
-    }
-    attention_gated_kernel<<<grid_for(count), 256, 0, stream>>>(attended, half_input,
-        layout, epilogue, count, heads, tokens, width);
+    const auto launch = [&]<bool Wide>() {
+        if (count <= UINT_MAX && width > 0 && layout.head == width && flat(layout) && flat(epilogue.layout))
+            attention_gated_rows<Wide><<<grid_for(count), 256, 0, stream>>>(
+                attended, half_input, epilogue, count, unsigned(width));
+        else
+            attention_gated_kernel<Wide><<<grid_for(count), 256, 0, stream>>>(
+                attended, half_input, layout, epilogue, count, heads, tokens, width);
+    };
+    if (wide_sigmoid) launch.template operator()<true>();
+    else launch.template operator()<false>();
     check_launch();
 }
 

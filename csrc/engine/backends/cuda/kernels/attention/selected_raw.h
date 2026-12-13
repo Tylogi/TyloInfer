@@ -33,7 +33,8 @@ void sparse(const void* query, const void* key, const void* value, const int32_t
 
 /** Apply the attention gate to strided floating-point inputs. */
 void gated(const void* attended, bool half_input, Layout layout, Epilogue epilogue,
-    int64_t count, int64_t heads, int64_t tokens, int64_t width, cudaStream_t stream);
+    int64_t count, int64_t heads, int64_t tokens, int64_t width, cudaStream_t stream,
+    bool wide_sigmoid);
 
 /** Expand block selections into token indices. */
 void block_indices(const void* blocks, bool blocks_i64, const void* positions,

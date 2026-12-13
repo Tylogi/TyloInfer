@@ -1,4 +1,5 @@
 #include "capture_fixture.h"
+#include "engine/backends/cuda/kernels/attention/selected.h"
 #include "attention_window_fixture.h"
 #include "execution_fixture.h"
 #include "components/error.h"
@@ -1135,6 +1136,15 @@ void qsa_sparse_gate_case() {
             std::memcmp(x.data_ptr(),y.data_ptr(),x.numel()*x.element_size()))
             throw std::runtime_error("QSA sparse fused gate dtype/shape/bytes differ");
     };
+    for (const bool half_output : {false, true}) {
+        auto x = data({2, 17, 5, 96}, 379, .75f).to(tyloi::kFloat32);
+        auto pair = data({2, 17, 5, 192}, 380, 6.f).to(tyloi::kFloat32);
+        for (auto gate : {pair.narrow(-1, 96, 96), pair.slice(-1, 0, 192, 2)}) {
+            auto expected = x * tyloi::cuda::sigmoid(gate);
+            bits(mfq_selected_attention::gated(x, gate, half_output, true),
+                expected.to(half_output ? tyloi::kFloat16 : tyloi::kFloat32));
+        }
+    }
     for(int tokens:{1,3,8})for(int count:{1,31,32,33,127,512,2051})for(int mode=0;mode<8;++mode) {
         const int batch=tokens==3?2:1,heads=count<127 || count==2051?24:48,kv=2,width=256,capacity=257;
         const auto gate_dtype=mode&1?tyloi::kFloat32:tyloi::kFloat16;
