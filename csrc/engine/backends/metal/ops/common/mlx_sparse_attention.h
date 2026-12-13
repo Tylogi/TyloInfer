@@ -47,6 +47,8 @@ mlx::core::array mlx_qsa_prefill_attention(
 // adapters own index construction and cache semantics; this operator owns the
 // direct indexed GQA execution. Blocks identify fixed-width, chronological
 // cache blocks. The incomplete causal tail is appended inside the kernel.
+bool mlx_sparse_block_gqa_supported(const mlx::core::array& query, const mlx::core::array& key,
+    const mlx::core::array& value, int block_size);
 mlx::core::array mlx_sparse_block_gqa_attention(
     const mlx::core::array& query,
     const mlx::core::array& key,

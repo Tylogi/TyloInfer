@@ -1,5 +1,6 @@
 #include "engine/backends/metal/native/device.h"
 #include "engine/backends/metal/models/dflash2.h"
+#include "engine/backends/metal/models/dflash2_tree_policy.h"
 #include "engine/backends/metal/native/tensor/tensor.h"
 #include "engine/models/causal_model.h"
 #include "engine/ops/ops.h"
@@ -23,6 +24,7 @@ struct Request final : MtpState {
     MlxDFlash2Context context;
     std::optional<MlxDFlash2Block> block;
     int row = 0;
+    std::size_t tree_batch_width = 0;
     std::int64_t position() const noexcept override { return context.position; }
     std::vector<Tensor> storage() const override {
         std::vector<Tensor> result;
@@ -81,7 +83,7 @@ public:
     void reset(MtpState& value, std::int64_t batch) const override {
         (void)reset_growth(value, batch);
         auto& request = state<Request>(value);
-        core.reset(request.context); request.block.reset(); request.row = 0;
+        core.reset(request.context); request.block.reset(); request.row = 0; request.tree_batch_width = 0;
     }
     MtpStep step(MtpState&, const Tensor&, const Tensor&, const Tensor&, const ForwardOptions&) const override {
         throw std::logic_error("DFlash2 uses block drafting");
@@ -96,6 +98,9 @@ public:
     bool blockwise_drafting() const noexcept override { return true; }
     bool queues_greedy_draft() const noexcept override { return true; }
     bool queues_greedy_tree() const noexcept override { return true; }
+    std::unique_ptr<MtpTreePolicy> make_tree_policy() const override {
+        return std::make_unique<DFlash2TreePolicy>();
+    }
     bool calibrated_tree_costs() const noexcept override {
         return core.config().hidden == 2560 && core.config().target_layers.size() == 5 &&
             mlx_apple_chip_is("Apple M5 Max");
@@ -259,7 +264,9 @@ public:
             auto& request = state<Request>(*rows[i].state);
             request.block.reset(); request.row = rows[i].depth;
             auto& tree = proposals[i];
-            result.push_back({std::move(tree.tokens), std::move(tree.parents), std::move(tree.reach)});
+            const bool initializing = request.tree_batch_width != rows.size();
+            request.tree_batch_width = rows.size();
+            result.push_back({std::move(tree.tokens), std::move(tree.parents), std::move(tree.reach), initializing});
         }
         co_yield std::move(result);
     }
@@ -340,7 +347,7 @@ public:
     Tensor target_hidden() const override { return hidden; }
     void publish() noexcept override {
         if (!staged) return;
-        request.context = std::move(candidate); request.block.reset(); request.row = 0;
+        request.context = std::move(candidate); request.block.reset(); request.row = 0; request.tree_batch_width = 0;
         staged = false;
     }
 private:

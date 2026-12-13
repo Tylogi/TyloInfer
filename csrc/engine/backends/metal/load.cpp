@@ -95,6 +95,7 @@ std::unique_ptr<Engine> assemble(EngineOptions options, Engine* target) {
             MlxKernelPreparation preparation(int(options.context_size),
                 int(options.prefill_chunk_size > 0 ? options.prefill_chunk_size : 512));
             preparation.set_activation_dtype(mlx::core::bfloat16);
+            preparation.set_block_drafting(!options.dflash2_draft_path.empty());
             auto loader = weights->loader(*source, {}, {.target = options.device});
             loader.progress = options.load_progress;
             LayerPlacementConfig placement;

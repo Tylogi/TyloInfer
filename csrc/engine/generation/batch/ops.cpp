@@ -1266,7 +1266,8 @@ private:
                     if (total > 0) for (const auto& row : requests)
                         weights.push_back(std::clamp((limit - row->produced) * requests.size() / total, .75, 1.25));
                 }
-                tree_budget_.choose(trees, tree_calibrated_ || four, tree_price_wide_, weights);
+                if (!tree_budget_) tree_budget_ = mtp_->make_tree_policy();
+                if (tree_budget_) tree_budget_->choose(trees, tree_calibrated_ || four, tree_price_wide_, weights);
             }
             for (std::size_t lane = 0; lane < active.size(); ++lane) {
                 auto& request = *active[lane].request;
@@ -1811,7 +1812,7 @@ private:
                     tree_branch_rows_ += seen[parent]; seen[parent] = true;
                 }
             }
-            if (tree_adaptive_ && !tree_calibrated_) tree_budget_.observe(int(requests.size()), int(tokens),
+            if (tree_adaptive_ && !tree_calibrated_ && tree_budget_) tree_budget_->observe(int(requests.size()), int(tokens),
                 std::chrono::duration<double, std::milli>(mtp::DepthPolicy::Clock::now() - cohort_started_).count(), tree_price_wide_);
         }
         ++mtp_batches_; ++decode_batches_; decode_tokens_+=tokens;
@@ -2178,7 +2179,7 @@ private:
     models::ForwardOptions forward_;
     models::Mtp* mtp_;
     Executor* predictor_execution_;
-    mtp::TreeBudget tree_budget_;
+    std::unique_ptr<models::MtpTreePolicy> tree_budget_;
     bool tree_round_ = false, tree_adaptive_ = false, tree_calibrated_ = false, tree_price_wide_ = false;
     std::int64_t tree_batches_ = 0, tree_branch_rows_ = 0, linear_tree_batches_ = 0;
     std::optional<mtp::CohortPolicy> mtp_cohort_;

@@ -108,6 +108,7 @@ struct Qsa::Impl {
     RopeTable rotary;
     int key_width, value_width;
     ScalarType cache_type;
+    bool block_drafting = false;
     std::array<Tensor, 4> norm_weights;
     Impl(QsaWeights value, QsaConfig geometry)
         : weights(std::move(value)), config(std::move(geometry)),
@@ -121,6 +122,8 @@ struct Qsa::Impl {
             config.budget <= 0 || config.budget % config.pool || config.maximum <= 0 ||
             !tyloi::state::kv_bits_valid(config.quantization.bits) || !weights.valid_input_projections())
             throw std::invalid_argument("invalid Metal QSA configuration");
+        if (const auto* preparation = metal::MlxKernelPreparation::current())
+            block_drafting = preparation->block_drafting();
         std::array<Tensor, 4> source{weights.query_norm, weights.key_norm,
             weights.index_query_norm, weights.index_key_norm};
         for (std::size_t i = 0; i < source.size(); ++i) {
@@ -156,6 +159,21 @@ void Qsa::HostLoan::collect() {}
 Qsa::Qsa(QsaWeights weights, QsaConfig config) : impl_(std::make_unique<Impl>(std::move(weights), std::move(config))) {
     if (auto* preparation = metal::MlxKernelPreparation::current()) preparation->collect([&] {
         const auto hidden = int(impl_->weights.input_projection.front().size(-1));
+        // The short shape buckets below never cross the sparse attention budget.
+        // Collect both the split decode and prefill kernels without executing a prompt.
+        const auto& c = impl_->config;
+        if (c.heads == 16 && c.kv_heads == 2 && c.width == 256 && c.pool == 4 &&
+            c.budget == 2048 && c.maximum > c.budget && !c.quantization.enabled()) {
+            const int length = int(std::min<std::int64_t>(c.maximum, 4096));
+            const auto cache = mx::zeros({1, int(c.kv_heads), length, int(c.width)}, mx::float16);
+            for (int rows : {1, 32}) {
+                const auto query = mx::zeros({1, int(c.heads), rows, int(c.width)}, mx::float16);
+                if (!metal::mlx_sparse_block_gqa_supported(query, cache, cache, int(c.pool))) break;
+                const auto blocks = mx::zeros({1, rows, int(c.budget / c.pool)}, mx::int32);
+                preparation->add(metal::mlx_sparse_block_gqa_attention(
+                    query, cache, cache, blocks, length - rows, int(c.pool)));
+            }
+        }
         for (const auto dtype : {mx::float16, mx::bfloat16}) {
             for (const auto tokens : preparation->row_buckets()) {
                 if (tokens > impl_->config.maximum) continue;
@@ -443,8 +461,10 @@ Tensor Qsa::forward(State& state, const Tensor& hidden, const Tensor& positions,
                 scores = tensor(metal::qwen4_qsa_block_scores(as_array(iq), as_array(pooled)));
                 blocks = select_blocks(as_array(scores), int(offset), int(c.pool), int(c.budget));
             }
-            selected = token_selection(*blocks, int(offset), int(length), int(c.pool), int(c.budget));
-            if (selection_trace) *selection_trace = {scores, tensor(*selected), iq, pooled};
+            if (selection_trace) {
+                selected = token_selection(*blocks, int(offset), int(length), int(c.pool), int(c.budget));
+                *selection_trace = {scores, tensor(*selected), iq, pooled};
+            }
         }
         mx::array attended = [&] {
             if (c.quantization.enabled())
@@ -452,10 +472,12 @@ Tensor Qsa::forward(State& state, const Tensor& hidden, const Tensor& positions,
                     blocks, c.quantization, int(length), int(offset), int(c.pool), int(c.budget));
             if (!blocks)
                 return metal::qwen4_dense_gqa_attention(as_array(query), as_array(packed_keys), as_array(packed_values), int(offset));
-            if (blocks && c.heads == 24 && c.kv_heads == 2 && c.width == 256)
+            if (metal::mlx_sparse_block_gqa_supported(as_array(query), as_array(packed_keys),
+                    as_array(packed_values), int(c.pool)))
                 return metal::mlx_sparse_block_gqa_attention(as_array(query), as_array(packed_keys), as_array(packed_values),
                                                              *blocks, int(offset), int(c.pool));
-            auto mask = mx::astype(attention_mask(selected ? &*selected : nullptr, int(b), int(t), int(length), int(offset)),
+            if (!selected) selected = token_selection(*blocks, int(offset), int(length), int(c.pool), int(c.budget));
+            auto mask = mx::astype(attention_mask(&*selected, int(b), int(t), int(length), int(offset)),
                                    as_array(query).dtype());
             return mx::transpose(metal::scaled_dot_product_attention(as_array(query), as_array(packed_keys), as_array(packed_values),
                                                                        false, 0.f, mask), {0, 2, 1, 3});
@@ -526,8 +548,9 @@ std::vector<Tensor> Qsa::forward_tree_batch(std::span<const TreeRow> rows, bool 
         ? as_array(impl_->weights.index_key(tensor(projections[3]),
             c.index_heads * c.index_width, c.index_width, c.eps))
         : *prologue.cache_index_key;
-    const bool grouped = tuned_width == 4 && rows.size() >= 2 && rows.size() <= 4 &&
-        prologue.query.dtype() == mx::bfloat16 && c.heads == 24 && c.kv_heads == 2 && c.width == 256 &&
+    const bool grouped = ((c.heads == 16 && impl_->block_drafting && rows.size() >= 3) || (c.heads == 24 && tuned_width == 4)) &&
+        rows.size() >= 2 && rows.size() <= 4 &&
+        prologue.query.dtype() == mx::bfloat16 && c.kv_heads == 2 && c.width == 256 &&
         std::ranges::all_of(rows, [&](const auto& row) {
             return row.parents.size() >= 3 && row.parents.size() <= 8 &&
                 position(*row.state) + std::int64_t(row.parents.size()) <= metal::kQsaGroupedDecodeMaxKeys;

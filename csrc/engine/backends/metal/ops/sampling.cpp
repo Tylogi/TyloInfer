@@ -28,7 +28,6 @@ struct MlxTopKDistribution { array sampled; array indices; array probabilities; 
 constexpr int kThreads = 256;
 constexpr int kMaxTopK = 1024;
 constexpr int kDirectTopK = 64;
-constexpr int kHierarchicalTopK = 128;
 constexpr int kTopKBlock = 1024;
 constexpr int kGreedyBlock = 4096;
 
@@ -969,17 +968,9 @@ array run_sorted(
     return mlx::core::reshape(outputs.front(), view.prefix, gpu_stream());
 }
 
-MlxTopKDistribution run_hierarchical_top_k_distribution(
-    const LogitsView& view,
-    const array& random,
-    double temperature,
-    int top_k,
-    double top_p) {
-    if (top_k < 1 ||
-        top_k > kHierarchicalTopK) {
-        throw std::invalid_argument(
-            "hierarchical top-k requires top_k <= 128");
-    }
+// The sampler finishes the last tile with temperature and top-p. MTP
+// needs the ranked logits themselves to construct both proposal and target.
+std::pair<array, array> ranked_candidates(const LogitsView& view, int remaining) {
     int count = view.vocab;
     int groups = (count + kTopKBlock - 1) / kTopKBlock;
     auto selected = hierarchical_top_k_first_kernel()(
@@ -999,7 +990,7 @@ MlxTopKDistribution run_hierarchical_top_k_distribution(
     auto indices = std::move(selected.at(1));
     count = groups * kHierarchicalTopK;
 
-    while (count > kTopKBlock) {
+    while (count > remaining) {
         groups = (count + kTopKBlock - 1) / kTopKBlock;
         selected = hierarchical_top_k_merge_kernel()(
             {scores, indices},
@@ -1019,6 +1010,22 @@ MlxTopKDistribution run_hierarchical_top_k_distribution(
         count = groups * kHierarchicalTopK;
     }
 
+    return {std::move(scores), std::move(indices)};
+}
+
+MlxTopKDistribution run_hierarchical_top_k_distribution(
+    const LogitsView& view,
+    const array& random,
+    double temperature,
+    int top_k,
+    double top_p) {
+    if (top_k < 1 ||
+        top_k > kHierarchicalTopK) {
+        throw std::invalid_argument(
+            "hierarchical top-k requires top_k <= 128");
+    }
+    auto [scores, indices] = ranked_candidates(view, kTopKBlock);
+    const int count = scores.shape(1);
     const array params(
         {
             static_cast<float>(temperature),
@@ -1350,19 +1357,21 @@ std::pair<std::vector<float>, std::vector<std::int64_t>> read_topk(
         const Tensor& logits, std::int64_t count, bool force_compact) {
     (void)force_compact;
     const auto& values = checked_logits(logits);
-    if (count < 1 || count > 64 || count > logits.size(1))
-        throw std::invalid_argument("top-k count must be in [1,min(vocab,64)]");
-    const int rows = checked_int(static_cast<std::size_t>(logits.size(0)), "row count");
-    const int k = static_cast<int>(count);
-    auto scores = mlx::core::astype(values, mlx::core::float32, gpu_stream());
-    auto order = mlx::core::argsort(mlx::core::negative(scores, gpu_stream()), -1, gpu_stream());
-    order = mlx::core::slice(order, Shape{0, 0}, Shape{rows, k}, gpu_stream());
-    auto selected = mlx::core::contiguous(mlx::core::take_along_axis(scores, order, -1, gpu_stream()), false, gpu_stream());
-    auto indices = mlx::core::contiguous(mlx::core::astype(order, mlx::core::int64, gpu_stream()), false, gpu_stream());
-    metal::eval(std::vector<array>{selected, indices});
-    const auto size = static_cast<std::size_t>(rows) * static_cast<std::size_t>(k);
-    return {{selected.data<float>(), selected.data<float>() + size},
-            {indices.data<std::int64_t>(), indices.data<std::int64_t>() + size}};
+    if (count < 1 || count > kHierarchicalTopK || count > logits.size(1))
+        throw std::invalid_argument("top-k count must be in [1,min(vocab,128)]");
+    const auto view = normalize_logits(values);
+    auto [scores, ids] = ranked_candidates(view, kHierarchicalTopK);
+    metal::eval(std::vector<array>{scores, ids});
+    const auto size = static_cast<std::size_t>(view.rows) * count;
+    std::pair<std::vector<float>, std::vector<std::int64_t>> result;
+    result.first.resize(size);
+    result.second.resize(size);
+    for (int row = 0; row < view.rows; ++row) {
+        const auto offset = static_cast<std::size_t>(row) * kHierarchicalTopK;
+        std::copy_n(scores.data<float>() + offset, count, result.first.data() + row * count);
+        std::copy_n(ids.data<std::int32_t>() + offset, count, result.second.data() + row * count);
+    }
+    return result;
 }
 } // namespace tyloi::metal::ops
 

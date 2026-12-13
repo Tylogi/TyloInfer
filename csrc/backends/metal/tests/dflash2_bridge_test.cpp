@@ -1,12 +1,16 @@
 #include "qwen35_native_fixture.h"
 #include "engine/backends/metal/executor/executor.h"
 #include "engine/backends/metal/native/stream.h"
+#include "engine/generation/mtp/sampling.h"
 #include "engine/models/dflash2/load.h"
+#include "engine/backends/metal/models/dflash2_tree_policy.h"
 #include "backends/metal/models/dflash2/mlx_dflash2.h"
 #include "engine/weights/memory.h"
 #include <mlx/io.h>
 #include <nlohmann/json.hpp>
+#include <algorithm>
 #include <array>
+#include <numeric>
 #include <fstream>
 #include <iostream>
 #include <unistd.h>
@@ -31,6 +35,139 @@ Tensor greedy(const models::Mtp& draft, const models::CausalModel& target,
     require(result.defined(), "Metal block draft returned no proposals");
     return result;
 }
+
+
+void check_compact_sampling() {
+    namespace mtp = tyloi::engine::mtp;
+    MfqSamplingParams params;
+    params.temperature = 1.;
+    params.top_p = .95;
+    for (int k : {64, 65, 100, 128, 129}) {
+        params.top_k = k;
+        require(mtp::compact_sampling(params, device) == (k <= 128),
+            "Metal speculative top-k capability mismatch");
+    }
+    // Exercise a partial tile, multiple reduction passes, ties, and a
+    // verification batch whose rows have different sampling parameters.
+    constexpr int rows = 3, vocab = 16391;
+    std::vector<float> data(rows * vocab);
+    for (int i = 0; i < rows * vocab; ++i) data[i] = float((i * 97 + i / 31) % 997) / 64;
+    const std::array<int, rows> widths{64, 100, 128};
+    std::array<MfqSamplingParams, rows> sampling;
+    for (int r = 0; r < rows; ++r) {
+        sampling[r] = params;
+        sampling[r].top_k = widths[r];
+    }
+    const auto logits = metal::tensor(mx::array(data.data(), {rows, vocab}));
+    const auto compact = mtp::compact_rows(logits, sampling);
+    const auto [values, ids] = ops::read_topk(logits, 100);
+    for (int r = 0; r < rows; ++r) {
+        const auto* row = data.data() + r * vocab;
+        std::vector<int> sorted(vocab);
+        std::iota(sorted.begin(), sorted.end(), 0);
+        std::partial_sort(sorted.begin(), sorted.begin() + 100, sorted.end(), [&](int a, int b) {
+            return row[a] != row[b] ? row[a] > row[b] : a < b;
+        });
+        for (int i = 0; i < 100; ++i)
+            require(ids[r * 100 + i] == sorted[i] && values[r * 100 + i] == row[sorted[i]],
+                "Metal top-k rank or tie mismatch");
+        const auto expected = mtp::distribution(std::vector<float>(row, row + vocab),
+            params.temperature, widths[r], params.top_p);
+        for (int token = 0; token < vocab; ++token)
+            require(std::abs(compact[r].probability(token) - expected[token]) < 1e-6f,
+                "Metal compact verification changed sampling probabilities");
+    }
+}
+
+void check_tree_policy() {
+    const auto trees = [](float probability, bool initialized = false) {
+        std::vector<tyloi::models::MtpTree> result(3);
+        for (auto& tree : result) {
+            tree.tokens = {0, 1, 2, 3, 4, 5, 6, 7};
+            tree.parents = {-1, 0, 1, 2, 3, 4, 5, 6};
+            tree.reach = {1, probability, probability, probability, probability, probability, probability, probability};
+            tree.initialized = initialized;
+        }
+        return result;
+    };
+    metal::DFlash2TreePolicy clean, cold;
+    auto initializing = trees(.5f, true);
+    cold.choose(initializing, false, false, {});
+    cold.observe(3, 24, 500., false);
+    for (int step = 0; step < 32; ++step) {
+        auto expected = trees(.5f), actual = trees(.5f);
+        clean.choose(expected, false, false, {});
+        cold.choose(actual, false, false, {});
+        int rows = 0;
+        for (int lane = 0; lane < 3; ++lane) {
+            require(expected[lane].tokens == actual[lane].tokens, "initialization polluted Metal tree costs");
+            rows += int(actual[lane].tokens.size());
+        }
+        clean.observe(3, rows, 18. + rows * .3, false);
+        cold.observe(3, rows, 18. + rows * .3, false);
+    }
+    metal::DFlash2TreePolicy retry;
+    for (int step = 0; step < 4; ++step) {
+        auto batch = trees(.0001f);
+        retry.choose(batch, false, false, {}); retry.observe(3, 24, 30., false);
+    }
+    bool plain = false, reprobed = false;
+    for (int step = 0; step < 16; ++step) {
+        auto batch = trees(.0001f);
+        retry.choose(batch, false, false, {});
+        const bool anchor_only = batch.front().tokens.size() == 1;
+        plain |= anchor_only; reprobed |= plain && !anchor_only;
+        // Anchor-only decode deliberately supplies no tree observation.
+    }
+    require(plain && reprobed, "Metal tree policy cannot leave anchor-only decode");
+}
+
+void check_ring_attention() {
+    for (const int heads : {16, 32}) for (const int lanes : {2, 3, 4, 8}) {
+        const int kv = heads == 16 ? 2 : 8;
+        const auto signal = [](mx::Shape shape, float offset) {
+            int count = 1; for (const int size : shape) count *= size;
+            return mx::astype(mx::reshape(mx::sin(mx::arange(count, mx::float32) * .013f + offset), shape), mx::bfloat16);
+        };
+        const auto query = signal({lanes, heads, 8, 128}, .2f);
+        const auto key = signal({lanes, kv, 8, 128}, .5f);
+        const auto value = signal({lanes, kv, 8, 128}, .9f);
+        std::vector<mx::array> keys, values;
+        for (int lane = 0; lane < lanes; ++lane) {
+            keys.push_back(signal({1, kv, 2048, 128}, lane * .3f));
+            values.push_back(signal({1, kv, 2048, 128}, lane * .2f + 1.f));
+        }
+        for (const int position : {0, 167, 2047}) {
+            if (lanes > 4 && position > 512) continue;
+            std::vector<int> offsets;
+            std::vector<mx::array> masks;
+            for (int lane = 0; lane < lanes; ++lane) {
+                const int end = std::max(0, position - lane * 7);
+                offsets.push_back(end);
+                const auto lower = mx::reshape(mx::maximum(mx::arange(8, mx::int32) + end - 2047, mx::array(0)), {8, 1});
+                const auto slots = mx::expand_dims(mx::arange(2048, mx::int32), 0);
+                masks.push_back(mx::reshape(mx::concatenate({(slots >= lower) & (slots < mx::array(end)),
+                    mx::ones({8, 8}, mx::bool_)}, 1), {1, 1, 8, 2056}));
+            }
+            const auto actual = metal::detail::dflash2_ring_attention(query, key, value, keys, values,
+                mx::array(offsets.begin(), {lanes}, mx::int32));
+            auto expected = mx::fast::scaled_dot_product_attention(query,
+                mx::concatenate({mx::concatenate(keys, 0), key}, 2),
+                mx::concatenate({mx::concatenate(values, 0), value}, 2),
+                1.f / std::sqrt(128.f), "", mx::concatenate(masks, 0));
+            expected = mx::reshape(mx::transpose(expected, {0, 2, 1, 3}), {lanes, 8, heads * 128});
+            const auto error = mx::abs(mx::astype(actual, mx::float32) - mx::astype(expected, mx::float32));
+            const float peak = mx::max(error).item<float>();
+            const float rms = std::sqrt(mx::mean(error * error).item<float>());
+            if (!std::isfinite(peak) || peak > .012f || rms > .002f) {
+                std::cerr << "ring attention heads=" << heads << " lanes=" << lanes << " position=" << position
+                          << " peak=" << peak << " rms=" << rms << '\n';
+                require(false, "DFlash2 ring attention differs from masked reference");
+            }
+        }
+    }
+}
+
 void write_fixture(const std::filesystem::path& directory) {
     std::filesystem::create_directories(directory);
     nlohmann::json config{{"model_type", "qwen3"}, {"hidden_size", 64}, {"vocab_size", 19}, {"num_hidden_layers", 1},
@@ -238,11 +375,13 @@ void check(const std::filesystem::path& directory, metal::Executor& executor) {
 int main() {
     const auto directory = std::filesystem::temp_directory_path() / ("tyloinfer-dflash2-bridge-" + std::to_string(getpid()));
     try {
+        check_tree_policy();
         mx::set_default_device(mx::Device::gpu);
         auto stream = std::make_shared<tyloi::metal::Stream>(mx::default_stream(mx::Device::gpu));
         tyloi::metal::Executor executor(stream);
         auto scope = executor.enter();
-        write_fixture(directory); check(directory, executor); executor.drain();
+        check_compact_sampling();
+        check_ring_attention(); write_fixture(directory); check(directory, executor); executor.drain();
         std::filesystem::remove_all(directory);
         std::cout << "Metal DFlash2 shared factory: selector, request isolation and host/device prefix restore PASS\n";
     } catch (const std::exception& error) {

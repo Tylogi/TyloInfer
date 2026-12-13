@@ -2,10 +2,13 @@
 #include "engine/backends/metal/native/stream.h"
 #include "engine/backends/metal/native/tensor/tensor.h"
 #include "engine/ops/qsa.h"
+#include "engine/backends/metal/ops/common/mlx_sparse_attention.h"
 #include "engine/ops/tree.h"
 #include "backends/metal/runtime/mlx_kernel_prepare.h"
+#include <algorithm>
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include <numeric>
 
 namespace {
@@ -28,6 +31,35 @@ void compare(const Tensor& actual, const Tensor& expected, const char* message) 
             std::abs(a.data<float>()[i] - b.data<float>()[i]) > 5e-3f * (1 + std::abs(b.data<float>()[i])))
             throw std::runtime_error(message);
 }
+void sparse16(int offset, int count) {
+    constexpr int heads = 16, width = 256, budget = 512;
+    const int length = offset + count;
+    auto input = [](mx::Shape shape, float phase) {
+        return mx::astype(metal::as_array(data(shape, phase)) * mx::array(9.f), mx::float16);
+    };
+    auto q = input({1, heads, count, width}, .5f);
+    auto k = input({1, 2, length, width}, .2f);
+    auto v = input({1, 2, length, width}, .7f);
+    if (!metal::mlx_sparse_block_gqa_supported(q, k, v, 4)) return;
+    std::vector<int> selected(count * budget);
+    std::vector<float> mask(count * length, -std::numeric_limits<float>::infinity());
+    for (int row = 0; row < count; ++row) {
+        const int visible = offset + row + 1, full = visible / 4;
+        for (int col = 0; col < budget; ++col) {
+            const int block = full <= budget ? col : (col + row * 7 + 13) % full;
+            selected[row * budget + col] = block;
+            if (block < full) std::fill_n(mask.begin() + row * length + block * 4, 4, 0.f);
+        }
+        std::fill(mask.begin() + row * length + full * 4, mask.begin() + row * length + visible, 0.f);
+    }
+    auto blocks = mx::array(selected.data(), {1, count, budget});
+    auto out = metal::mlx_sparse_block_gqa_attention(q, k, v, blocks, offset, 4);
+    auto bias = mx::astype(mx::array(mask.data(), {1, 1, count, length}), mx::float16);
+    auto reference = mx::fast::scaled_dot_product_attention(q, k, v, 1.f / 16, "", bias);
+    compare(metal::tensor(out), metal::tensor(mx::transpose(reference, {0, 2, 1, 3})),
+        "16-head sparse attention differs from the masked reference");
+}
+
 void check(int index_width) {
     constexpr int hidden = 16, heads = 4, kv = 2, width = 64, index_heads = 2;
     ops::QsaWeights weights;
@@ -115,7 +147,7 @@ void check(int index_width) {
     compare(grid_model.forward(grouped, duplicate(hidden_rows), four_axes, four_axes, false),
         ops::cat(expected, 0), "four-axis QSA positions retained the non-rotary axis");
 }
-void trees(int heads, int width, mx::Dtype dtype) {
+void trees(int heads, int width, mx::Dtype dtype, bool block_drafting = true) {
     constexpr int hidden = 16, kv = 2, index_heads = 2, index_width = 32;
     const auto weight = [&](mx::Shape shape, float phase) {
         return metal::tensor(mx::astype(metal::as_array(data(std::move(shape), phase)), dtype));
@@ -128,9 +160,13 @@ void trees(int heads, int width, mx::Dtype dtype) {
     weights.index_query_norm = data({index_width}, .8f); weights.index_key_norm = data({index_width}, .9f);
     ops::QsaConfig config{heads, kv, width, index_heads, index_width, 4, 128, 256, 1e-6, 32, 10000,
         {}, false, {}, Device{DeviceType::metal}};
+    metal::MlxKernelPreparation preparation(32, 16);
+    preparation.set_block_drafting(block_drafting);
     Qsa model(weights, config);
-    const std::array<std::vector<int>, 3> parents{{{-1, 0, 0, 1, 2, 3}, {-1, 0, 1}, {-1, 0, 0, 2}}};
-    for (int lanes : {1, 3}) {
+    preparation.finish();
+    const std::array<std::vector<int>, 4> parents{{{-1, 0, 0, 1, 2, 3}, {-1, 0, 1},
+        {-1, 0, 0, 2}, {-1, 0, 0, 2, 0, 4, 3, 5}}};
+    for (int lanes : {1, 2, 3, 4}) {
         std::vector<Qsa::State> states;
         std::vector<Tensor> prefix, input;
         for (int lane = 0; lane < lanes; ++lane) {
@@ -144,7 +180,7 @@ void trees(int heads, int width, mx::Dtype dtype) {
         for (int lane = 0; lane < lanes; ++lane) rows.push_back({&states[lane], input[lane], {}, parents[lane]});
         const auto packed = lanes > 1 ? model.project_inputs(ops::cat(input, 1)) : std::vector<Tensor>{};
         Tensor packed_output;
-        const auto output = model.forward_tree_batch(rows, true, 4, packed, &packed_output);
+        const auto output = model.forward_tree_batch(rows, true, heads == 16 ? 0 : 4, packed, &packed_output);
         compare(packed_output, ops::cat(output, 1), "packed QSA tree output lost request rows");
         for (int lane = 0; lane < lanes; ++lane) {
             const int start = 19 + lane;
@@ -184,7 +220,8 @@ int main() {
         auto stream = std::make_shared<tyloi::metal::Stream>(mx::default_stream(mx::Device::gpu));
         tyloi::metal::Executor executor(stream);
         auto scope = executor.enter();
-        check(32); check(128); trees(4, 64, mx::float16); trees(24, 256, mx::bfloat16); executor.drain();
+        sparse16(2039, 35); sparse16(4093, 37); sparse16(4096, 1); sparse16(4097, 8);
+        check(32); check(128); trees(4, 64, mx::float16); trees(24, 256, mx::bfloat16); trees(16, 256, mx::bfloat16); trees(16, 256, mx::bfloat16, false); executor.drain();
         std::cout << "Metal QSA: fused decode, incremental pools, truncation and prefix restore PASS\n";
     } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

@@ -74,6 +74,15 @@ struct MtpTree {
     bool initialized = false;
 };
 
+// A predictor may own a per-batch tree selection policy. The runtime only
+// forwards proposals and elapsed-step observations to that owner.
+struct MtpTreePolicy {
+    virtual ~MtpTreePolicy() = default;
+    virtual void choose(std::span<MtpTree>, bool calibrated, bool price_wide_rows,
+        std::span<const double> weights) = 0;
+    virtual void observe(int lanes, int rows, double milliseconds, bool price_wide_rows) = 0;
+};
+
 struct MtpContextRow {
     MtpState* state = nullptr;
     Tensor hidden;
@@ -157,6 +166,7 @@ struct Mtp {
         const CausalModel&, std::span<const MtpGreedyRow>, const ForwardOptions&) const { return {}; }
     virtual bool queues_greedy_tree() const noexcept { return false; }
     virtual bool calibrated_tree_costs() const noexcept { return false; }
+    virtual std::unique_ptr<MtpTreePolicy> make_tree_policy() const { return {}; }
     virtual StepSequence<std::vector<MtpTree>> greedy_tree_batch(
         const CausalModel&, std::span<const MtpGreedyRow>, std::span<const MtpTreeInput>,
         const ForwardOptions&) const { return {}; }

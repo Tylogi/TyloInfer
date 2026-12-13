@@ -8,6 +8,8 @@
 
 namespace tyloi::metal::ops {
 
+inline constexpr int kHierarchicalTopK = 128;
+
 void decode_commit(const Tensor& next, Tensor& generated, Tensor& step, Tensor& input, Tensor& position, Tensor& length);
 Tensor sample_greedy(const Tensor& logits);
 Tensor sample_stochastic(const Tensor& logits, const Tensor& random, double temperature, std::int64_t top_k, double top_p);
