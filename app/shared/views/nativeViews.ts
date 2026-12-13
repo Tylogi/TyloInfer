@@ -1,0 +1,140 @@
+﻿import type { ModelDescription, LoadOptions } from '../inference/models/types';
+
+import { isNativeMtpHead } from '../inference/models/components.ts';
+
+export type ObjectValue = Record<string, unknown>;
+export const record = (value: unknown): ObjectValue => value && typeof value === 'object' && !Array.isArray(value) ? value as ObjectValue : {};
+export const numeric = (value: unknown, fallback = 0): number => typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+export const text = (value: unknown, fallback = ''): string => typeof value === 'string' ? value : fallback;
+
+function storedTensors(value: ObjectValue): [string, ObjectValue][] {
+  const storage = record(value.tensors);
+  return Object.entries(storage).filter(([name]) => {
+    const member = /^(.*\.mlp\.experts\.)\d+\.(.+)$/.exec(name);
+    return !member?.[1] || !member[2] || !Object.hasOwn(storage, member[1] + member[2]);
+  }).map(([name, tensor]) => [name, record(tensor)]);
+}
+
+export function loadOptions(body: ObjectValue): LoadOptions {
+  const context = record(body.context_management), memory = record(body.kv_memory);
+  const quant = record(body.kv_quantization ?? context.kv_quantization), qsa = record(body.qsa_kv_offload);
+  const result: LoadOptions = {};
+  const assign = (key: keyof LoadOptions, value: unknown) => { if (value !== undefined && value !== null) Object.assign(result, { [key]: value }); };
+  assign('contextSize', body.context_size);
+  if (body.prefill_chunk_size !== 'auto') assign('prefillChunkSize', body.prefill_chunk_size);
+  assign('pinned', body.pin ?? body.pinned);
+  assign('idleTimeoutSeconds', body.idle_ttl_seconds === null ? 0 : body.idle_ttl_seconds);
+  assign('deviceIds', body.device_ids);
+  if (Object.hasOwn(body, 'dflash2_artifact_id')) result.draftModelId = body.dflash2_artifact_id as string | null;
+  if (Object.hasOwn(body, 'mtp_artifact_id')) result.mtpModelId = body.mtp_artifact_id as string | null;
+  assign('draftEnabled', body.mtp_enabled ?? body.dflash2_enabled);
+  assign('loadNativeMtp', body.load_native_mtp);
+  assign('companionPaths', body.gguf_companions);
+  assign('yarn', body.yarn_enabled);
+  assign('maxConcurrentRequests', body.continuous_batching);
+  assign('jevPriority', body.jev_priority);
+  if (body.jev_weights !== undefined) assign('streamLayerWeights', body.jev_weights === 'stream');
+  if (Object.hasOwn(body, 'context_size')) assign('automaticContext', body.context_size == null);
+  assign('reservePercent', context.reserve_percent);
+  assign('kvRamPreallocated', context.ram_preallocated ?? memory.ram_preallocated);
+  assign('kvVramPreallocated', context.vram_preallocated);
+  assign('kvAllocation', body.kv_allocation ?? memory.allocation);
+  assign('kvPlacement', memory.placement ?? (context.ssd_kv === true ? 'auto_ssd' : context.ssd_kv === false ? 'auto' : undefined));
+  assign('kvQuantizationBits', context.precision ?? (quant.enabled === false ? 0 : quant.bits));
+  if (context.qsa_mode) assign('qsaMode', context.qsa_mode === 'adaptive' ? 'auto' : context.qsa_mode === 'automatic' ? 'affine8' : context.qsa_mode);
+  assign('qsaKvBudgetBytes', qsa.budget_bytes);
+  assign('qsaKvRamBudgetBytes', qsa.ram_budget_bytes);
+  return result;
+}
+
+export function analysisView(model: ModelDescription, value: ObjectValue) {
+  const config = record(value.config), c = record(config.text_config ?? config);
+  const tensors = storedTensors(value).map(([name, raw]) => {
+    const t = record(raw), shape = Array.isArray(t.shape) ? t.shape as number[] : [];
+    const parameters = numeric(t.parameters, shape.reduce((a, b) => a * b, 1));
+    const bytes = numeric(t.nbytes);
+    return { name, shape, category: text(t.category, 'other'), projection: text(t.projection, name),
+      layer: typeof t.layer === 'number' ? t.layer : null, parameters, stored_bytes: bytes,
+      bpw: parameters ? 8 * bytes / parameters : null, format: text(t.dtype ?? t.encoding, model.format) };
+  });
+  const parameters = tensors.reduce((n, t) => n + t.parameters, 0), bytes = tensors.reduce((n, t) => n + t.stored_bytes, 0);
+  const projections = new Map<string, { name: string; category: string; parameters: number; stored_bytes: number; average_bpw: number | null; tensor_count: number; formats: string[] }>();
+  const layers = new Map<number, { layer: number; attention_type: string; parameters: number; stored_bytes: number; average_bpw: number | null }>();
+  for (const t of tensors) {
+    const key = `${t.category}:${t.projection}`;
+    const p = projections.get(key) ?? { name: t.projection, category: t.category, parameters: 0, stored_bytes: 0, average_bpw: null, tensor_count: 0, formats: [] };
+    p.parameters += t.parameters; p.stored_bytes += t.stored_bytes; p.tensor_count++;
+    p.average_bpw = p.parameters ? p.stored_bytes * 8 / p.parameters : null;
+    if (!p.formats.includes(t.format)) p.formats.push(t.format);
+    projections.set(key, p);
+    if (t.layer !== null) {
+      const l = layers.get(t.layer) ?? { layer: t.layer, attention_type: '', parameters: 0, stored_bytes: 0, average_bpw: null };
+      l.parameters += t.parameters; l.stored_bytes += t.stored_bytes;
+      if (t.category === 'gdn') l.attention_type = 'GDN';
+      if (t.category === 'attention') l.attention_type = value.sparse_attention ? 'QSA'
+        : c.num_key_value_heads === 1 ? 'MQA' : c.num_key_value_heads === c.num_attention_heads ? 'MHA' : 'GQA';
+      l.average_bpw = l.parameters ? l.stored_bytes * 8 / l.parameters : null; layers.set(t.layer, l);
+    }
+  }
+  const experts = (Array.isArray(value.experts) ? value.experts : []).map(raw => { const e = record(raw); return {
+    layer: numeric(e.layer), expert: numeric(e.expert), projection: text(e.projection), parameters: numeric(e.parameters),
+    granularity: text(e.granularity), stored_bytes: numeric(e.storedBytes), bpw: numeric(e.bitsPerWeight), format: text(record(record(value.tensors)[text(e.tensor)]).dtype),
+  }; });
+  return { model_id: model.id, name: model.name, architecture: text(c.model_type ?? value.architecture), format: model.format ?? '',
+    complete: true, layer_count: numeric(c.num_hidden_layers, layers.size), hidden_size: c.hidden_size ?? null,
+    attention_heads: c.num_attention_heads ?? null, kv_heads: c.num_key_value_heads ?? null, head_dim: c.head_dim ?? null,
+    linear_key_heads: c.linear_num_key_heads ?? null, linear_value_heads: c.linear_num_value_heads ?? null,
+    expert_count: numeric(c.num_experts ?? c.n_routed_experts), experts_per_token: c.num_experts_per_tok ?? null,
+    parameters, stored_bytes: bytes || model.bytes, average_bpw: parameters ? bytes * 8 / parameters : null,
+    attention_distribution: Object.fromEntries([...new Set([...layers.values()].map(l => l.attention_type).filter(Boolean))]
+      .map(kind => [kind, [...layers.values()].filter(l => l.attention_type === kind).map(l => l.layer)])),
+    projections: [...projections.values()], layers: [...layers.values()].sort((a, b) => a.layer - b.layer), experts, tensors,
+    graph: { ...record(value.graph), hc_count: c.hc_count, has_ple: tensors.some(t => t.category === 'ple'), has_shared_expert: tensors.some(t => t.category === 'shared_expert') },
+    advanced: { max_context: c.max_position_embeddings, vocab_size: c.vocab_size, ffn_hidden_size: c.intermediate_size, rope_theta: c.rope_theta,
+      expert_hidden_size: c.moe_intermediate_size, shared_expert_hidden_size: c.shared_expert_intermediate_size,
+      hc_count: c.hc_count, hc_lowrank: c.hc_lowrank, ffn_activation: c.hidden_act,
+      indexer_query_heads: c.indexer_n_heads, indexer_kv_heads: c.indexer_kv_heads, indexer_head_dim: c.indexer_head_dim ?? c.index_head_dim,
+      compression_stride: c.indexer_compress_ratio, active_tokens: c.indexer_budget,
+      linear_key_head_dim: c.linear_key_head_dim, linear_value_head_dim: c.linear_value_head_dim,
+      linear_conv_kernel: c.linear_conv_kernel_dim, ple_layer_ids: c.ple_layer_ids,
+      rms_norm_eps: c.rms_norm_eps, rope_partial_factor: c.partial_rotary_factor },
+    warnings: Array.isArray(value.warnings) ? value.warnings.map(String) : [] };
+}
+
+export function artifactView(model: ModelDescription, inspection: ObjectValue = {}) {
+  const config = record(inspection.config), c = record(config.text_config ?? config);
+  const draft = /(?:^|[-_])(dflash2?|dspark|dfly2)(?:[-_]|$)/i.exec(model.name);
+  const declaredKind = text(inspection.asset_kind);
+  const assetKind = isNativeMtpHead(inspection) ? 'mtp'
+    : ['model', 'ple', 'engram', 'dflash2', 'mtp'].includes(declaredKind) ? declaredKind
+    : draft ? 'dflash2' : /(?:^|[-_])engram(?:[-_]|$)/i.test(model.name) ? 'engram'
+      : /^(?:ngram|ple)(?:[-_]|$)/i.test(model.name) ? 'ple' : 'model';
+  const target = text(inspection.dflash2_target ?? config.target_model_name ?? config.target_model,
+    draft ? model.name.slice(0, draft.index) : '');
+  const tensors = storedTensors(inspection).map(([, tensor]) => tensor);
+  const byRole = { dense: 0, experts: 0, embedding: 0 };
+  let ple = 0;
+  for (const t of tensors) {
+    const bytes = numeric(t.nbytes), role = text(t.category);
+    if (role === 'ple') ple += bytes;
+    else if (role === 'routed_experts') byRole.experts += bytes;
+    else if (role === 'embedding') byRole.embedding += bytes;
+    else if (role !== 'predictor') byRole.dense += bytes;
+  }
+  return { id: model.id, name: model.name, architecture: text(c.model_type ?? inspection.architecture),
+    format: model.format === 'safetensors' ? 'hf' : model.format, asset_kind: assetKind, dflash2_target: target || null,
+    native_mtp_draft: model.settings.mtpModelId,
+    dflash2_draft: model.settings.draftModelId,
+    native_mtp_loading: model.settings.loadNativeMtp,
+    has_native_mtp: assetKind === 'model' && !model.settings.mtpModelId && Object.keys(record(inspection.tensors)).some(name => /^predictor\.block\.\d+\./.test(name)),
+    gguf_companion_required: inspection.gguf_companion_required === true, total_bytes: model.bytes,
+    shard_count: Array.isArray(inspection.paths) ? inspection.paths.length : 1, tensor_count: tensors.length,
+    record_count: tensors.length, dtypes: [...new Set(tensors.map(t => text(t.dtype)).filter(Boolean))],
+    complete: true, loadable: model.source === 'local' && assetKind === 'model', modified_at: '',
+    context_capacity: c.max_position_embeddings ?? null, ssd_ple_bytes: tensors.length ? ple : null,
+    sparse_attention: inspection.sparse_attention === true, qsa_cache_layout_version: record(inspection.qsa_cache_layout).version,
+    default_context_size: numeric(inspection.default_context_size, inspection.sparse_attention ? 262144 : 32768),
+    manual_kv_settings: true, jev_weight_policy: inspection.structured_decisions === true,
+    estimated_resident_weight_bytes: tensors.length ? Object.values(byRole).reduce((a, b) => a + b, 0) : null,
+    estimated_weight_bytes_by_role: tensors.length ? byRole : undefined, error: model.error ?? null };
+}

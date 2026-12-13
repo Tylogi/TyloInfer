@@ -1,18 +1,18 @@
 import { useMemo, useState } from 'react';
-import type { Recommendation } from './recommendedModels';
-import { ModelVendorMark } from '../../ui/ModelVendorMark';
-import { groupRecommendations, recommendationManufacturers, repositoryLabel } from './recommendedModels';
+import type { OfficialModelInfo } from '@shared/types/api';
+import { ModelVendorMark } from '@shared/ui/ModelVendorMark';
+import { groupRecommendations, recommendationManufacturers, repositoryLabel } from '@shared/features/models/recommendedModels';
 
 export function RecommendedModelsView({ models, selected, onSelect, tr }: {
-  models: Recommendation[];
+  models: OfficialModelInfo[];
   selected: string | undefined;
-  onSelect: (model: Recommendation) => void;
+  onSelect: (model: OfficialModelInfo) => void;
   tr: (zh: string, en: string) => string;
 }) {
   const [query, setQuery] = useState('');
   const groups = useMemo(() => groupRecommendations(models), [models]);
   const [expanded, setExpanded] = useState<string | null>(null);
-  const selectedGroup = groups.find(group => [...group.gguf, ...group.tq].some(model => model.repository === selected));
+  const selectedGroup = groups.find(group => [...group.gguf, ...group.tq].some(model => model.id === selected));
   const open = expanded ?? selectedGroup?.key ?? groups[0]?.key;
   const visible = groups.filter(group => group.name.toLowerCase().includes(query.trim().toLowerCase()));
   const manufacturers = recommendationManufacturers(visible);
@@ -34,10 +34,10 @@ export function RecommendedModelsView({ models, selected, onSelect, tr }: {
         {([['GGUF', group.gguf], ['TQ', group.tq]] as const).filter(([, repos]) => repos.length > 0).map(([format, repos]) =>
           <div className="recommended-format" key={format}>
             <h4>{format === 'TQ' ? tr('官方 TQ', 'Official TQ') : tr('推荐 GGUF', 'Recommended GGUF')}</h4>
-            {repos.map(repo => <button type="button" key={repo.repository} className="recommended-repository" aria-pressed={repo.repository === selected}
-              aria-label={`${repositoryLabel(repo)} · ${repo.repository}`}
+            {repos.map(repo => <button type="button" key={repo.id} className="recommended-repository" aria-pressed={repo.id === selected}
+              aria-label={`${repositoryLabel(repo)} · ${repo.selected_source.repo_id}`}
               onClick={() => onSelect(repo)}>
-              <span><strong>{repositoryLabel(repo)}</strong><small>{repo.repository}</small></span>
+              <span><strong>{repositoryLabel(repo)}</strong><small>{repo.selected_source.repo_id}</small></span>
               <span className="recommended-repository-arrow" aria-hidden="true">↗</span>
             </button>)}
           </div>)}

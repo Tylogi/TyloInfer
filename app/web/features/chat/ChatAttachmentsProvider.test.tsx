@@ -39,7 +39,7 @@ it('上传失败时保留原附件，供下一次发送重试', async () => {
   await act(async () => {
     await expect(actions.uploadAttachments()).rejects.toThrow('upload failed');
   });
-  expect(actions.getAttachments()[0]!.file).toBe(file);
+  expect(actions.getAttachments()[0].file).toBe(file);
   expect(screen.getByText('1')).toBeInTheDocument();
 });
 
@@ -65,7 +65,7 @@ it('选择附件时只更新附件订阅者，切会话和切服务释放预览 
   act(() => actions.selectAttachments([image] as unknown as FileList));
   expect(screen.getByText('1')).toBeInTheDocument();
   expect(actionRenders).toBe(1);
-  expect(actions.getAttachments()[0]!.file).toBe(image);
+  expect(actions.getAttachments()[0].file).toBe(image);
 
   act(() => useConversationStore.getState().setActiveId('session-b'));
   expect(screen.getByText('0')).toBeInTheDocument();

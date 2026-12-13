@@ -5,9 +5,13 @@ import { Icon } from '@shared/ui/display.tsx';
 import { formatBytes } from '@shared/formatters.ts';
 import { CoreError } from './page-kit.tsx';
 import { ConfirmationDialog } from './shared-primitives.tsx';
+import { SharedPresenters } from './shared-presenters.tsx';
+import { downloadServices } from './download-services';
+import { downloadJob } from '@shared/catalog/downloadPresentation';
+import { OptimizationPackagesView } from '@shared/features/connections/OptimizationPackagesView';
 
-export function DownloadsContent({ values, api, tr, refreshKey, refresh, write }) {
-  const [tab, setTab] = useState('official');
+export function DownloadsContent({ values, api, tr, refreshKey, refresh, write, initialTab = 'official' }) {
+  const [tab, setTab] = useState(initialTab);
   const [error, setError] = useState('');
   const [downloads, setDownloads] = useState([]);
   const [busy, setBusy] = useState(null);
@@ -27,7 +31,8 @@ export function DownloadsContent({ values, api, tr, refreshKey, refresh, write }
   useEffect(() => {
     pending.current?.resolve(null); pending.current = null; setConfirmation(null);
   }, [refreshKey]);
-  const activeIds = downloads.filter(isActiveDownload).map(item => item.id).join('|');
+  const jobs = downloads.map(downloadJob);
+  const activeIds = jobs.filter(isActiveDownload).map(item => item.id).join('|');
   useEffect(() => {
     if (!activeIds) return;
     const controller = new AbortController();
@@ -38,20 +43,10 @@ export function DownloadsContent({ values, api, tr, refreshKey, refresh, write }
     }, 1000);
     return () => { clearInterval(timer); controller.abort(); };
   }, [api, activeIds]);
-  const services = useMemo(() => ({
-    hub: {
-      search: (provider, query, options) => api.search({ provider, query, ...(options?.cursor ? { cursor: options.cursor } : {}), ...(options?.format ? { format: options.format } : {}), ...(options?.sort ? { sort: options.sort } : {}) }, options?.signal),
-      get: (provider, repository, revision, signal) => api.info({ provider, repository, ...(revision ? { revision } : {}) }, signal),
-      resolve: (reference, provider, signal) => api.resolve({ reference, provider }, signal),
-      readme: (model, signal) => api.readme({ provider: model.provider, repository: model.repository, revision: model.revision }, signal).then(value => value.text),
-      official: (refresh, signal) => api.official({ refresh }, signal),
-      officialLocal: signal => api.officialLocal(signal),
-      probe: (model, paths, signal) => api.probeSources({ provider: model.provider, repository: model.repository, revision: model.revision, ...(paths ? { paths } : {}) }, signal),
-    },
-    createDownload: request => new Promise(resolve => { if (pending.current) { resolve(null); return; } pending.current = { request, resolve }; setConfirmation({ type: 'create', request }); }),
-    reuse: (request, signal) => api.reuse(request, signal).then(value => value.files),
-    openExternal: async value => { const url = new URL(value); if (!['https:', 'http:'].includes(url.protocol)) throw new Error('Invalid repository URL'); window.open(url.href, '_blank', 'noopener,noreferrer'); },
-  }), [api]);
+  const services = useMemo(() => downloadServices(api, request => new Promise(resolve => {
+    if (pending.current) { resolve(null); return; }
+    pending.current = { request, resolve }; setConfirmation({ type: 'create', request });
+  })), [api]);
   async function act(download, action) {
     if (blocked) return;
     setBusy(download.id); setError('');
@@ -75,15 +70,16 @@ export function DownloadsContent({ values, api, tr, refreshKey, refresh, write }
     catch (cause) { if (alive.current) setError(cause.message); }
     finally { if (alive.current) setBusy(null); }
   }
-  return <div className="model-download-page">
+  return <SharedPresenters tr={tr} jobs={jobs}><div className="model-download-page">
     {values.downloads?.error && <CoreError error={values.downloads.error} />}{values.download_directory?.error && <CoreError error={values.download_directory.error} />}{error && <p role="alert" className="logs-error">{error}</p>}
-    <ModelBrowserView optimizations={api} downloads={downloads} enabled={ready && !blocked} onError={setError} onDownloadCreated={() => setTab('downloads')} tab={tab} onTabChange={setTab}
-      downloadQueue={<DownloadQueueView downloads={downloads} busyId={write?.unknown ? '*' : busy} onAction={(download, retry) => { void act(download, retry ? 'retry' : 'cancel'); }} onRemove={download => { void act(download, 'delete'); }} tr={tr} />}
+    <ModelBrowserView onError={setError} onJobCreated={() => setTab('downloads')} tab={tab} onTabChange={setTab}
+      optimizationDownloads={<OptimizationPackagesView services={api} tr={tr} disabled={blocked} mode="download" />}
+      downloadQueue={<DownloadQueueView jobs={jobs} busyId={write?.unknown ? '*' : busy} onAction={(download, retry) => { void act(download, retry ? 'retry' : 'cancel'); }} onRemove={download => { void act(download, 'delete'); }} tr={tr} />}
       downloadDirectory={location?.path} downloadDirectoryControl={<div className="download-directory-control">{location && <><span>{location.path}</span><small>{formatBytes(location.availableBytes)} {tr('可用', 'available')}</small></>}<input aria-label={tr('新下载目录', 'New download directory')} value={directoryInput} onChange={event => setDirectoryInput(event.target.value)} /><button type="button" disabled={!directoryInput || blocked || Boolean(activeIds)} onClick={() => { void setDirectory(); }}>{tr('保存目录', 'Save directory')}</button></div>}
-      tr={tr} services={services} initialLocalStateReady={ready} autoLoadCatalog={false} autoSearch={false} allowRemoteImages={false} manualMetadataActions actionRevision={refreshKey} />
+      tr={tr} services={services} initialLocalStateReady={ready} autoLoadCatalog={false} autoSearch={false} allowSourceProbe={false} allowRemoteImages={false} manualMetadataActions actionRevision={refreshKey} />
     <ConfirmationDialog open={Boolean(confirmation)} tr={tr} title={tr('确认下载', 'Confirm download')} description={tr('下载所选文件到当前下载目录。', 'Download the selected files into the current download directory.')} confirmLabel={tr('开始下载', 'Start download')} onCancel={cancelConfirmation} onConfirm={submit} disabled={blocked}>
       <p>{confirmation?.request.repository}</p><p>{location?.path}/{confirmation?.request.directory}</p><ul>{confirmation?.request.files?.map(path => <li key={path}>{path}</li>)}</ul>
     </ConfirmationDialog>
-    <button className="download-circle" type="button" aria-label={tr('转到下载队列', 'Go to download queue')} onClick={() => setTab('downloads')}><Icon name="download" size={22} />{activeIds && <span className="download-circle-count">{downloads.filter(isActiveDownload).length}</span>}</button>
-  </div>;
+    <button className="download-circle" type="button" aria-label={tr('转到下载队列', 'Go to download queue')} onClick={() => setTab('downloads')}><Icon name="download" size={22} />{activeIds && <span className="download-circle-count">{jobs.filter(isActiveDownload).length}</span>}</button>
+  </div></SharedPresenters>;
 }

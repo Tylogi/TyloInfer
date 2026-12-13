@@ -1,0 +1,6 @@
+.model-load-progress { display: grid; gap: 8px; min-width: 0; width: 100%; }
+.model-load-progress-meta { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 16px; color: var(--muted, #797b80); font-size: 12px; line-height: 1.5; }
+.model-load-progress-count { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.model-load-progress-track { height: 4px; overflow: hidden; border-radius: 999px; background: var(--line, #dedee2); }
+.model-load-progress-track > span { display: block; height: 100%; border-radius: inherit; background: var(--accent, #6489d8); transition: width 180ms ease-out; }
+@media (prefers-reduced-motion: reduce) { .model-load-progress-track > span { transition: none; } }

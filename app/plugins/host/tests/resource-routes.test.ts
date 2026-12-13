@@ -35,6 +35,7 @@ test('aliases nodes and profiles validate identity and results', () => {
   assert.equal(resolvePageAction('nodes/delete', { id: 'node' }), null);
 });
 test('global configuration and memory plans validate settings directly', () => {
+  assert.equal(resolveModelAction('models/load', { id: 'model', options: { draftEnabled: true, streamLayerWeights: true, jevPriority: 'primary' } })?.kind, 'write');
   const config = resolveModelAction('models/configuration-set', { defaults: { kvQuantizationBits: 2.5, automaticContext: true, kvAllocation: 'preallocated' }, maxModels: 2 });
   assert.equal(config?.kind, 'write');
   assert.equal(resolveModelAction('models/configuration-set', { defaults: { context_size: 2048 } }), null);

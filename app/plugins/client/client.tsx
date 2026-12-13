@@ -4,6 +4,7 @@ import settingsStyles from './settings.css?inline';
 import pagesStyles from './pages.css?inline';
 import productStyles from './product-shell.css?inline';
 import { createModelManager } from './model-manager.ts';
+import { loadContext, loadingJob } from './model-presentation.ts';
 import sharedStudioStyles from 'tyloinfer:studio-styles';
 import restoredStyles from './restored-pages.css?inline';
 import { SharedPresenters } from './shared-presenters.tsx';
@@ -81,27 +82,43 @@ function InferencePanel({ t, useSelection, useModelState, watchModels, modelActi
   const view = useSelection(value => value); const state = useModelState(value => value); const pageElement = useRef(null);
   const [refreshKey, setRefreshKey] = useState(0); const [directoryOpen, setDirectoryOpen] = useState(false); const [logsPaused, setLogsPaused] = useState(false);
   const [analysisSelection, setAnalysisSelection] = useState(''); const [selectedModel, setSelectedModel] = useState('');
+  const [downloadTab, setDownloadTab] = useState('official');
+  const navigate = (page, tab) => { if (page === 'downloads') setDownloadTab(tab || 'official'); showInference(page); };
+  const [loadProgress, setLoadProgress] = useState(null);
+  useEffect(() => {
+    const controller = new AbortController(); let timer;
+    setLoadProgress(null);
+    async function poll() {
+      if (!state.pending) return;
+      try { const value = await pageApi.modelStatus(state.pending, controller.signal); if (!controller.signal.aborted) setLoadProgress(value); }
+      catch {} finally { if (!controller.signal.aborted) timer = setTimeout(poll, 500); }
+    }
+    void poll(); return () => { controller.abort(); clearTimeout(timer); };
+  }, [state.pending, pageApi]);
+  const loadingModels = loadProgress?.state === 'loading' ? [loadProgress] : state.models.filter(model => model.state === 'loading');
+  const jobs = loadingModels.map(loadingJob);
+  const readLoadContext = useCallback(name => loadContext(state.models.find(model => model.name === name)?.settings), [state.models]);
   const language = t('languageCode'); const tr = useCallback((zh, en) => language === 'zh' ? zh : en, [language]);
   const refresh = useCallback(() => { void modelActions.refresh(); setRefreshKey(value => value + 1); }, [modelActions]);
   useEffect(() => watchModels(), [watchModels]);
   useEffect(() => { pageElement.current?.scrollTo({ top: 0 }); setDirectoryOpen(false); }, [view]);
   useEffect(() => { if (!state.models.some(model => model.id === selectedModel)) setSelectedModel(state.models.find(model => model.state === 'loaded')?.id || state.models[0]?.id || ''); }, [state.models, selectedModel]);
-  const page = usePageRead(pageApi, view, { metrics: { ...(selectedModel ? { model: selectedModel } : {}), limit: 100 }, nodes: { refresh: true } }, refreshKey);
+  const page = usePageRead(pageApi, view, { status: selectedModel ? { model: selectedModel } : {}, metrics: { ...(selectedModel ? { model: selectedModel } : {}), limit: 100 }, nodes: { refresh: true } }, refreshKey);
   const write = useWrite(refresh, refreshKey);
-  const props = { values: page.values, models: state.models, api: pageApi, write, tr, go: showInference, refreshKey, refresh, directoryOpen, onDirectoryChange: setDirectoryOpen, selectedModel, selectModel: setSelectedModel, loading: page.loading, logsPaused, analysisSelection, setAnalysisSelection };
+  const props = { values: { ...page.values, jobs: { value: { data: jobs } } }, models: state.models, api: pageApi, write, tr, go: navigate, refreshKey, refresh, directoryOpen, onDirectoryChange: setDirectoryOpen, selectedModel, selectModel: setSelectedModel, loading: page.loading, logsPaused, analysisSelection, setAnalysisSelection };
   const subtitles = {
     overview: tr('模型状态、请求统计和 API 地址。', 'Model state, request metrics and API addresses.'), models: tr('管理模型的文件、加载状态和配置。', 'Manage model files, loading and configuration.'),
     service: tr('服务器连接、模型别名和远程节点。', 'Server connection, model aliases and remote nodes.'), resources: tr('查看服务器容量和模型缓存。', 'Inspect server capacity and model caches.'),
     downloads: tr('浏览模型仓库，下载所选文件。', 'Browse model repositories and download selected files.'), analysis: tr('检查模型结构和权重信息。', 'Inspect model structure and weights.'), logs: tr('查看模型日志和请求性能。', 'Inspect model logs and request metrics.'),
   };
   return <section ref={pageElement} className="tylo-studio-inference" aria-label={t('engine')} data-inference-page={view} data-studio-theme={appearance.active?.colorScheme || appearance.preference}>
-    <SharedPresenters tr={tr}><div className="tylo-restored-page">
+    <SharedPresenters tr={tr} jobs={jobs} readLoadContext={readLoadContext}><div className="tylo-restored-page">
     <ScreenHeader title={view === 'downloads' ? tr('模型下载', 'Model downloads') : t(view)} subtitle={subtitles[view]} trailing={<>{view === 'logs' && <LogUpdateControl paused={logsPaused} onChange={setLogsPaused} tr={tr} />}{view === 'models' && <><button onClick={() => showInference('downloads')}><Icon name="download" size={14} />{tr('模型下载', 'Model downloads')}</button><button className="primary" onClick={() => setDirectoryOpen(true)}><Icon name="folder" size={14} />{tr('添加模型', 'Add model')}</button></>}<button onClick={backToChat}>{t('back')}</button><button disabled={state.loading || page.loading} onClick={refresh}><Icon name="refresh" size={14} />{t('refresh')}</button></>} />
     {(state.loading || page.loading) && <p role="status">{t('loading')}</p>}{state.error && <p role="alert">{state.error.message}</p>}
     <WriteStatus write={write} tr={tr} refreshKey={refreshKey} ready={!page.loading && !state.loading && !state.error && Object.values(page.values).every(entry => !entry.error)} />
     {view === 'overview' && <OverviewContent {...props} />}{view === 'models' && <ModelsContent {...props} state={state} actions={modelActions} />}
     {view === 'service' && <ServiceContent {...props} openSettings={openProductSettings} />}{view === 'resources' && <ResourcesContent {...props} />}
-    {view === 'downloads' && <DownloadsContent {...props} />}{view === 'analysis' && <AnalysisContent {...props} />}{view === 'logs' && <LogsContent {...props} />}
+    {view === 'downloads' && <DownloadsContent {...props} initialTab={downloadTab} />}{view === 'analysis' && <AnalysisContent {...props} />}{view === 'logs' && <LogsContent {...props} />}
     </div></SharedPresenters>
   </section>;
 }

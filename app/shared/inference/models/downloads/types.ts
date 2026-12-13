@@ -48,5 +48,6 @@ export interface DownloadsOptions {
   reserveBytes?: number;
   allowHttp?: boolean;
   onComplete?: (directory: string) => void | Promise<void>;
+  reclaimSpace?: (directory: string, required: number) => Promise<void>;
 }
 

@@ -1,0 +1,252 @@
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { beforeAll, expect, it, vi } from 'vitest';
+import { SharedPresenters } from '../../plugins/client/shared-presenters';
+import { OverviewContent, ResourcesContent, LogsContent } from '../../plugins/client/runtime-pages';
+import { AnalysisContent } from '../../plugins/client/analysis-page';
+import { ModelsContent } from '../../plugins/client/models-page';
+import { ServiceContent } from '../../plugins/client/service-page';
+import { ModelLoadProgress } from '../../shared/features/models/ModelLoadProgress';
+import { artifactView, analysisView } from '../../shared/views/nativeViews';
+import { statusView, instanceView } from '../../shared/views/runtimeViews';
+import { resourceView, servingView } from '../../shared/views/telemetry';
+import { loadingJob } from '../../plugins/client/model-presentation';
+
+const tr = (_zh: string, en: string) => en;
+const GiB = 2 ** 30;
+const model = { id: 'sample', name: 'Sample-QSA', source: 'local', format: 'gguf', state: 'loaded', bytes: 6 * GiB, activeRequests: 0, settings: {} };
+const native = { ...model, runtime: { backend: 'cuda', max_context: 262144, resident_weight_bytes: 4 * GiB, resident_buffer_bytes: GiB,
+  ram_expert_payload_bytes: 2 * GiB, ram_expert_enabled: true, kv_cache_bytes: GiB, qsa_kv_ram_bytes: 3 * GiB, qsa_kv_ram_enabled: true } };
+const hardware = { cpuName: 'CPU', cpuCores: 8, memoryArchitecture: 'discrete', host: { totalBytes: 32 * GiB, availableBytes: 20 * GiB }, devices: [{ id: '0', name: 'GPU', totalBytes: 12 * GiB, availableBytes: 6 * GiB }] };
+const status = { ...statusView(native, hardware), source: 'native-instances' };
+const inspection = { config: { model_type: 'qwen4', num_hidden_layers: 2, hidden_size: 256, num_attention_heads: 4, num_key_value_heads: 2, max_position_embeddings: 262144 }, sparse_attention: true,
+  tensors: { 'layers.0.self_attn.q_proj.weight': { shape: [256, 256], nbytes: 32768, dtype: 'Q4_K', category: 'attention', projection: 'q', layer: 0 } }, paths: ['sample.gguf'] };
+const catalog = { data: [artifactView(model, inspection)] };
+const values = { status: { value: status }, instances: { value: { data: [instanceView(native)] } }, catalog: { value: catalog }, resources: { value: resourceView(hardware, { sampledAt: Date.now(), intervalMs: 1000, cpuPercent: 18, gpuPercent: { '0': 42 } }) } };
+const wrap = (child, jobs = []) => <SharedPresenters tr={tr} jobs={jobs}>{child}</SharedPresenters>;
+beforeAll(() => {
+  Object.defineProperty(HTMLDialogElement.prototype, 'showModal', { configurable: true, value() { this.setAttribute('open', ''); } });
+  Object.defineProperty(HTMLDialogElement.prototype, 'close', { configurable: true, value() { this.removeAttribute('open'); } });
+});
+
+it('renders serving charts and memory tiers from native model data', async () => {
+  const read = vi.fn().mockResolvedValue(servingView({ requests: 2, promptTokens: 1024, cachedTokens: 512, prefillTokens: 512, prefillMs: 500, completionTokens: 80, decodeTokens: 78, decodeMs: 1000 }, [native], 'session', new Date().toISOString()));
+  render(wrap(<OverviewContent values={values} models={[model]} api={{ read }} tr={tr} go={vi.fn()} refreshKey={0} selectedModel="sample" selectModel={vi.fn()} />));
+  await waitFor(() => expect(read).toHaveBeenCalledWith('serving', { scope: 'session', model: 'sample' }, expect.any(AbortSignal)));
+  await waitFor(() => expect(screen.getByText('50%')).toBeInTheDocument());
+  expect(screen.getByText('Serving statistics')).toBeVisible();
+  expect(document.querySelector('.overview-memory-tiers')).not.toBeNull();
+  expect(document.querySelector('.tylo-page-facts')).toBeNull();
+});
+
+it('renders resource budgets and monitored GPU utilization', () => {
+  render(wrap(<ResourcesContent values={values} models={[model]} api={{ cacheEntries: async () => ({ entries: [], namespaces: [], count: 0, bytes: 0 }) }} write={{}} tr={tr} refreshKey={0} selectedModel="sample" selectModel={vi.fn()} />));
+  expect(screen.getByText('Resource breakdown')).toBeVisible();
+  expect(screen.getByText('Resource monitoring')).toBeVisible();
+  expect(screen.getByText('42%')).toBeVisible();
+  expect(screen.getAllByText(/GPU 0/).length).toBeGreaterThan(0);
+});
+
+it('reads analysis using the selected model ID and renders the full workspace', async () => {
+  const analysis = vi.fn().mockResolvedValue(analysisView(model, inspection));
+  render(wrap(<AnalysisContent values={values} models={[model]} api={{ analysis }} tr={tr} refreshKey={0} refresh={vi.fn()} analysisSelection="sample" setAnalysisSelection={vi.fn()} />));
+  await waitFor(() => expect(analysis).toHaveBeenCalledWith('sample', expect.any(AbortSignal)));
+  await waitFor(() => expect(document.querySelector('.analysis-loading')).toBeNull());
+  expect(document.querySelector('.analysis-page')).not.toBeNull();
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(document.querySelector('.architecture-flow')).not.toBeNull();
+});
+
+it('unloads the actual selected model and refreshes capacity immediately', async () => {
+  const unload = vi.fn().mockResolvedValue({ ...model, state: 'unloaded' }), refresh = vi.fn();
+  render(wrap(<ModelsContent state={{ models: [model] }} actions={{ unload }} api={{}} write={{}} refresh={refresh} tr={tr}
+    directoryOpen={false} onDirectoryChange={vi.fn()} values={values} />));
+  fireEvent.click(screen.getByRole('button', { name: 'Unload', exact: true }));
+  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Unload', exact: true }));
+  await waitFor(() => expect(unload).toHaveBeenCalledWith('sample', false));
+  expect(refresh).toHaveBeenCalled();
+});
+
+it('updates loading progress from measured layer counts', () => {
+  const view = render(wrap(<ModelLoadProgress model={model.name} />, [loadingJob({ ...model, loadProgress: { completed: 2, total: 8 } })]));
+  expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '25');
+  view.rerender(wrap(<ModelLoadProgress model={model.name} />, [loadingJob({ ...model, loadProgress: { completed: 6, total: 8 } })]));
+  expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '75');
+});
+
+it('renders native request metrics in the accepted log panel', async () => {
+  const row = { id: 1, modelId: model.id, createdAt: new Date().toISOString(), usage: { prompt_tokens: 512, completion_tokens: 65 }, metrics: { decode_ms: 1000, prefill_ms: 500, prefill_tokens: 512, first_step_tokens: 1 } };
+  render(wrap(<LogsContent models={[model]} api={{ read: async () => ({ metrics: [row] }), logs: async () => ({ logs: [] }) }} tr={tr} refreshKey={0} logsPaused={false} />));
+  await waitFor(() => expect(screen.getByRole('tab', { name: /Requests/ })).toHaveTextContent('1'));
+  fireEvent.click(screen.getByRole('tab', { name: /Requests/ }));
+  expect(screen.getByText('64 tok/s')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: /64 tok\/s/ }));
+  expect(screen.getByText('64 tok/s · 1,000 ms')).toBeVisible();
+});
+
+it('uses the shared service controls and sends MTP policy changes to the runtime', async () => {
+  const configurePolicy = vi.fn().mockResolvedValue({ mtpEnabled: false });
+  const api = { read: async () => ({ aliases: [] }), configurePolicy };
+  const write = { run: async run => run() };
+  render(wrap(<ServiceContent values={{ ...values, policy: { value: { mtpEnabled: true } } }} models={[model]} api={api} write={write} tr={tr}
+    selectedModel={model.id} refreshKey={0} go={vi.fn()} />));
+  const mtp = screen.getByRole('switch', { name: 'Service MTP' }); expect(mtp).toBeEnabled();
+  fireEvent.click(mtp); await waitFor(() => expect(configurePolicy).toHaveBeenCalledWith({ mtpEnabled: false }));
+  expect(screen.getByRole('tab', { name: 'Cache' })).toBeVisible();
+  expect(screen.getByRole('tab', { name: 'Optimizations' })).toBeVisible();
+});
+
+it('exposes API listener and authentication controls and reports accepted changes', async () => {
+  const configureListener = vi.fn().mockResolvedValue({ port: 18091 });
+  const configureAuthentication = vi.fn().mockResolvedValue({ enabled: true, token: 'test-only-generated-token' });
+  render(wrap(<ServiceContent values={{ ...values, service: { value: { port: 18090, openai_base_url: 'http://127.0.0.1:18090/v1', authentication: { enabled: false } } } }}
+    models={[model]} api={{ read: async () => ({ aliases: [] }), configureListener, configureAuthentication }} write={{ run: async action => action() }} tr={tr}
+    selectedModel={model.id} refreshKey={0} go={vi.fn()} />));
+  fireEvent.change(screen.getByRole('spinbutton', { name: 'OpenAI port' }), { target: { value: '18091' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Apply', exact: true }));
+  await waitFor(() => expect(configureListener).toHaveBeenCalledWith(18091));
+  fireEvent.change(screen.getByRole('combobox', { name: 'Authentication', exact: true }), { target: { value: 'api-key' } });
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Apply authentication' })).toBeEnabled());
+  fireEvent.click(screen.getByRole('button', { name: 'Apply authentication' }));
+  await waitFor(() => expect(configureAuthentication).toHaveBeenCalledWith(true));
+  expect(screen.getByLabelText('API Key')).toHaveAttribute('type', 'password');
+});
+
+it('retains loading options when toggling the draft on a loaded model', async () => {
+  const loaded = { ...model, settings: { contextSize: 262144, maxConcurrentRequests: 4, draftModelId: 'draft', draftEnabled: true } };
+  const data = { ...values, catalog: { value: { data: [{ ...catalog.data[0], architecture: 'qwen4_exp' }] } },
+    instances: { value: { data: [instanceView({ ...native, ...loaded, runtime: { ...native.runtime, mtp_available: 1 } })] } } };
+  const configure = vi.fn().mockResolvedValue(loaded);
+  render(wrap(<ModelsContent state={{ models: [loaded] }} actions={{ configure }} api={{ cacheProfile: async () => null }} write={{}} refresh={vi.fn()} tr={tr}
+    directoryOpen={false} onDirectoryChange={vi.fn()} values={data} />));
+  fireEvent.click(screen.getByRole('button', { name: 'Configure model: Sample-QSA' }));
+  fireEvent.click(screen.getByRole('switch', { name: 'Enable MTP acceleration' }));
+  await waitFor(() => expect(configure).toHaveBeenCalledWith('sample', { ...loaded.settings, draftEnabled: false }));
+  expect(screen.getByRole('spinbutton', { name: 'Context length' })).toHaveValue(262144);
+  expect(screen.getByRole('button', { name: 'Apply and reload' })).toBeVisible();
+  expect(screen.queryByText(/cannot change context/)).toBeNull();
+});
+
+it.each([false, true])('only sends decision-model streaming settings when supported (%s)', async structured => {
+  const unloaded = { ...model, state: 'unloaded' };
+  const artifact = { ...catalog.data[0], structured_decisions: structured, jev_weight_policy: structured,
+    qsa_cache_layout_version: 1 };
+  const load = vi.fn().mockResolvedValue(true);
+  render(wrap(<ModelsContent state={{ models: [unloaded] }} actions={{ load }} api={{ cacheProfile: async () => null }} write={{}}
+    refresh={vi.fn()} tr={tr} directoryOpen={false} onDirectoryChange={vi.fn()}
+    values={{ ...values, catalog: { value: { data: [artifact] } }, instances: { value: { data: [] } } }} />));
+  fireEvent.click(screen.getByRole('button', { name: 'Configure model: Sample-QSA' }));
+  if (!structured) fireEvent.click(screen.getByRole('switch', { name: 'Allow SSD spill' }));
+  else fireEvent.click(screen.getByRole('tab', { name: 'Context and KV' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Load model', exact: true }));
+  await waitFor(() => expect(load).toHaveBeenCalledTimes(1));
+  const [id, settings] = load.mock.calls[0];
+  expect(id).toBe('sample');
+  if (structured) expect(settings.streamLayerWeights).toBe(true);
+  else {
+    expect(settings.draftEnabled).not.toBe(false);
+    expect(settings).not.toHaveProperty('streamLayerWeights');
+    expect(settings).not.toHaveProperty('jevPriority');
+    expect(settings).toMatchObject({ contextSize: 262144, kvPlacement: 'auto', qsaMode: 'affine8' });
+  }
+});
+
+it('classifies separate native MTP heads and loads them without retaining a previous external draft', async () => {
+  const headModel = { ...model, id: 'mtp-head', name: 'Separate head', state: 'unloaded' };
+  const head = artifactView(headModel, { tensors: { 'predictor.block.0.attention.key.weight': { shape: [2, 2], nbytes: 8 } } });
+  expect(head.asset_kind).toBe('mtp'); expect(head.loadable).toBe(false);
+  const unloaded = { ...model, state: 'unloaded', settings: { draftModelId: 'old-draft', draftEnabled: false } };
+  const load = vi.fn().mockResolvedValue(true);
+  render(wrap(<ModelsContent state={{ models: [unloaded, headModel] }} actions={{ load }} api={{ cacheProfile: async () => null }} write={{}}
+    refresh={vi.fn()} tr={tr} directoryOpen={false} onDirectoryChange={vi.fn()}
+    values={{ ...values, catalog: { value: { data: [catalog.data[0], head] } }, instances: { value: { data: [] } } }} />));
+  fireEvent.click(screen.getByRole('button', { name: 'Configure model: Sample-QSA' }));
+  fireEvent.change(screen.getByRole('combobox', { name: 'Draft head' }), { target: { value: 'mtp:mtp-head' } });
+  expect(load).not.toHaveBeenCalled();
+  expect(screen.queryByRole('button', { name: 'Load model with MTP' })).toBeNull();
+  expect(within(screen.getByRole('dialog')).getAllByRole('button', { name: 'Load model', exact: true })).toHaveLength(1);
+  fireEvent.click(screen.getByRole('button', { name: 'Load model', exact: true }));
+  await waitFor(() => expect(load).toHaveBeenCalledWith('sample', expect.objectContaining({ mtpModelId: 'mtp-head', draftModelId: null, draftEnabled: true })));
+});
+
+it.each([false, true])('closes immediately while loading and preserves the next dialog (failure: %s)', async failure => {
+  let finish!: () => void;
+  const load = vi.fn(() => new Promise<boolean>((resolve, reject) => {
+    finish = () => failure ? reject(new Error('Load failed')) : resolve(true);
+  }));
+  render(wrap(<ModelsContent state={{ models: [{ ...model, state: 'unloaded' }] }} actions={{ load }} api={{ cacheProfile: async () => null }} write={{}}
+    refresh={vi.fn()} tr={tr} directoryOpen={false} onDirectoryChange={vi.fn()}
+    values={{ ...values, instances: { value: { data: [] } } }} />));
+  fireEvent.click(screen.getByRole('button', { name: 'Configure model: Sample-QSA' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Load model', exact: true }));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  await waitFor(() => expect(load).toHaveBeenCalledOnce());
+  fireEvent.click(screen.getByRole('button', { name: 'Configure model: Sample-QSA' }));
+  finish();
+  if (failure) await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Load failed'));
+  await waitFor(() => expect(screen.getByRole('dialog')).toBeVisible());
+});
+
+it('switches from native MTP to an external draft and submits once from the dialog footer', async () => {
+  const unloaded = { ...model, state: 'unloaded', settings: { mtpModelId: 'mtp-head' } };
+  const main = { ...catalog.data[0], architecture: 'qwen4_exp_text' };
+  const draft = { ...main, id: 'external-head', name: 'Draft', asset_kind: 'dflash2', dflash2_target: 'Qwen3.8-Flash-Next', loadable: false };
+  const head = { ...main, id: 'mtp-head', name: 'Native head', asset_kind: 'mtp', loadable: false };
+  const load = vi.fn().mockResolvedValue(true);
+  render(wrap(<ModelsContent state={{ models: [unloaded] }} actions={{ load }} api={{ cacheProfile: async () => null }} write={{}}
+    refresh={vi.fn()} tr={tr} directoryOpen={false} onDirectoryChange={vi.fn()}
+    values={{ ...values, catalog: { value: { data: [main, head, draft] } }, instances: { value: { data: [] } } }} />));
+  fireEvent.click(screen.getByRole('button', { name: 'Configure model: Sample-QSA' }));
+  fireEvent.change(screen.getByRole('combobox', { name: 'Draft head' }), { target: { value: 'draft:external-head' } });
+  expect(load).not.toHaveBeenCalled();
+  expect(screen.getByRole('combobox', { name: 'Draft head' })).toHaveValue('draft:external-head');
+  fireEvent.click(screen.getByRole('tab', { name: 'Residency and device' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Load model', exact: true }));
+  await waitFor(() => expect(load).toHaveBeenCalledExactlyOnceWith('sample', expect.objectContaining({ mtpModelId: null, draftModelId: 'external-head', draftEnabled: true })));
+});
+
+it.each(['save', 'load'])('submits no draft head through the %s button beside the main load action', async action => {
+  const unloaded = { ...model, state: 'unloaded', settings: { mtpModelId: 'old-head', draftEnabled: true, loadNativeMtp: true } };
+  const load = vi.fn().mockResolvedValue(true), configure = vi.fn().mockResolvedValue(true);
+  render(wrap(<ModelsContent state={{ models: [unloaded] }} actions={{ load, configure }} api={{ cacheProfile: async () => null }} write={{}}
+    refresh={vi.fn()} tr={tr} directoryOpen={false} onDirectoryChange={vi.fn()}
+    values={{ ...values, instances: { value: { data: [] } } }} />));
+  fireEvent.click(screen.getByRole('button', { name: 'Configure model: Sample-QSA' }));
+  fireEvent.change(screen.getByRole('combobox', { name: 'Draft head' }), { target: { value: 'none' } });
+  expect(load).not.toHaveBeenCalled(); expect(configure).not.toHaveBeenCalled();
+  const save = screen.getByRole('button', { name: 'Save settings' });
+  const start = screen.getByRole('button', { name: 'Load model', exact: true });
+  expect(save.nextElementSibling).toBe(start);
+  fireEvent.click(action === 'save' ? save : start);
+  await waitFor(() => expect(action === 'save' ? configure : load).toHaveBeenCalledExactlyOnceWith('sample',
+    expect.objectContaining({ mtpModelId: null, draftModelId: null, draftEnabled: false, loadNativeMtp: false })));
+  expect(action === 'save' ? load : configure).not.toHaveBeenCalled();
+});
+
+it('queues DFlash2 and opens the downloads progress tab', async () => {
+  const downloadDraft = vi.fn().mockResolvedValue({ id: 'queued' }), go = vi.fn();
+  const main = { ...catalog.data[0], architecture: 'qwen4_exp_text' };
+  render(wrap(<ModelsContent state={{ models: [{ ...model, state: 'unloaded' }] }} actions={{}} api={{ downloadDraft, cacheProfile: async () => null }} write={{}}
+    refresh={vi.fn()} tr={tr} directoryOpen={false} onDirectoryChange={vi.fn()} go={go}
+    values={{ ...values, catalog: { value: { data: [main] } }, instances: { value: { data: [] } } }} />));
+  fireEvent.click(screen.getByRole('button', { name: 'Configure model: Sample-QSA' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Download DFlash2' }));
+  await waitFor(() => expect(go).toHaveBeenCalledWith('downloads', 'downloads'));
+  expect(downloadDraft).toHaveBeenCalledOnce();
+});
+
+it('retains job history, time filters, export confirmation and archive actions', async () => {
+  const job = { id: 'load-job', kind: 'model.load', payload: { instance_id: 'sample' }, status: 'succeeded', progress: 1, updated_at: new Date().toISOString() };
+  const archiveJob = vi.fn().mockResolvedValue(null);
+  render(wrap(<LogsContent models={[model]} api={{ read: async () => ({ metrics: [] }), logs: async () => ({ logs: [] }), jobs: async () => [job], archiveJob }}
+    write={{ run: async action => action() }} tr={tr} refreshKey={0} logsPaused={false} />));
+  await waitFor(() => expect(screen.getByRole('tab', { name: /Jobs/ })).toHaveTextContent('1'));
+  fireEvent.click(screen.getByRole('tab', { name: /Jobs/ }));
+  expect(screen.getByRole('combobox', { name: 'Time' })).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: 'Export' }));
+  expect(screen.getByRole('dialog', { name: 'Export logs' })).toBeVisible();
+  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }));
+  fireEvent.click(screen.getByRole('button', { name: /Load model/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Archive record' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm archive' }));
+  await waitFor(() => expect(archiveJob).toHaveBeenCalledWith(job, undefined));
+});

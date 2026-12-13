@@ -1,25 +1,77 @@
+import React, { useMemo, useRef, useState, useEffect } from 'react';
+import { InferencePolicyView } from '@shared/features/connections/InferencePolicyView';
 import { OptimizationPackagesView } from '@shared/features/connections/OptimizationPackagesView';
-import React, { useEffect, useState } from 'react';
-import { ConfirmationDialog } from './shared-primitives.tsx';
-import { CoreError, ResourceDetails } from './page-kit.tsx';
-import { ModelSettings } from './model-settings.tsx';
-export function ServiceContent({ values, models, api, write, tr, openSettings }) {
-  const [configuration, setConfiguration] = useState(null);
-  useEffect(() => { if (values.configuration?.value) setConfiguration(values.configuration.value); }, [values.configuration?.value]);
-  const [confirm, setConfirm] = useState(null);
-  const [alias, setAlias] = useState(''); const [modelId, setModelId] = useState(''); const [profileName, setProfileName] = useState(''); const [options, setOptions] = useState({});
-  const [node, setNode] = useState({ id: '', name: '', url: '', enabled: true, keyEnvironment: '', models: '{}' }); const [error, setError] = useState(null);
+import { ModelAliasMappingView } from '@shared/features/connections/ModelAliasMappingView';
+import { RemoteRoutingView } from '@shared/features/connections/RemoteRoutingView';
+import { MemoryBudgetControlsView } from '@shared/features/connections/MemoryBudgetControlsView';
+import { PrefixCacheControlsView } from '@shared/features/connections/PrefixCacheControlsView';
+import { ApiListenerControls } from '@shared/features/connections/ApiListenerControls';
+import { memoryPolicyFields } from '@shared/views/policyViews';
+import { SectionLabel, SettingRow, TMPanel } from '@shared/ui/display';
+import { CoreError } from './page-kit';
+import { PageTabs } from './page-navigation';
+
+export function ServiceContent({ values, models, api, write, tr, openSettings, go, refreshKey, selectedModel }) {
+  const [section, setSection] = useState('general'); const [error, setError] = useState(''); const [message, setMessage] = useState('');
+  const [jobs, setJobs] = useState([]), completed = useRef(new Map());
+  const alive = useRef(true); useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  const connectionScope = () => () => alive.current;
   const blocked = write.busy || write.unknown;
-  const save = async () => { const result = await write.run(confirm.run); if (result) setConfirm(null); };
-  const request = (label, run, detail) => setConfirm({ label, run, detail });
-  const profile = () => request(tr('保存配置预设', 'Save configuration profile'), () => api.saveProfile({ name: profileName, modelId, options }), { name: profileName, modelId, options });
-  const saveNode = () => { try { const mapping = JSON.parse(node.models); if (!mapping || typeof mapping !== 'object' || Array.isArray(mapping)) throw new Error('Model mapping must be an object'); const value = { ...node, models: mapping }; if (!value.keyEnvironment) delete value.keyEnvironment; request(tr('保存远程节点', 'Save remote node'), () => api.saveNode(value), value); } catch (error) { setError(error); } };
-  return <>
-    <OptimizationPackagesView services={api} tr={tr} disabled={blocked} />
-    <section className="tylo-page-section"><h2>{tr('模型别名', 'Model aliases')}</h2>{values.aliases?.error && <CoreError error={values.aliases.error} />}{(values.aliases?.value?.aliases || []).map(({ alias: name, modelId: id }) => <div key={name}>{name} → {id}<button disabled={blocked} onClick={() => request(tr('删除别名', 'Delete alias'), () => api.deleteAlias(name), { alias: name })}>{tr('删除', 'Delete')}</button></div>)}<label>{tr('别名', 'Alias')}<input value={alias} onChange={event => setAlias(event.target.value)} /></label><label>{tr('模型', 'Model')}<select value={modelId} onChange={event => { setModelId(event.target.value); setOptions(models.find(model => model.id === event.target.value)?.settings || {}); }}><option value="">—</option>{models.map(model => <option key={model.id} value={model.id}>{model.name}</option>)}</select></label><button disabled={blocked || !alias || !modelId} onClick={() => request(tr('保存别名', 'Save alias'), () => api.setAlias(alias, modelId), { alias, model: modelId })}>{tr('保存别名', 'Save alias')}</button></section>
-    <section className="tylo-page-section"><h2>{tr('全局模型配置', 'Global model configuration')}</h2>{values.configuration?.error && <CoreError error={values.configuration.error} />}{configuration && <><p>{tr('卸载模型后可更新全局配置。默认值用于后续模型加载。', 'Unload models before changing global configuration. Defaults apply to subsequent model loads.')}</p>{[['maxModels', '同时加载模型数', 'Maximum loaded models'], ['maxRequests', '每个模型并发请求数', 'Concurrent requests per model'], ['memoryBudgetBytes', '总内存预算（字节）', 'Total memory budget (bytes)']].map(([key, zh, en]) => <label key={key}>{tr(zh, en)}<input type="number" min="1" max={key === 'maxRequests' ? 32 : undefined} value={configuration[key] ?? ''} onChange={event => setConfiguration(current => ({ ...current, [key]: event.target.value ? Number(event.target.value) : null }))} /></label>)}{[['preferRemote', '优先远程节点', 'Prefer remote nodes'], ['localFallback', '允许本地回退', 'Allow local fallback']].map(([key, zh, en]) => <label key={key}><input type="checkbox" checked={configuration[key]} onChange={event => setConfiguration(current => ({ ...current, [key]: event.target.checked }))} />{tr(zh, en)}</label>)}<ModelSettings value={configuration.defaults} onChange={defaults => setConfiguration(current => ({ ...current, defaults }))} models={models} tr={tr} disabled={blocked} /><button disabled={blocked || models.some(model => model.state === 'loaded')} onClick={() => request(tr('保存全局模型配置', 'Save global model configuration'), () => api.configureModels(configuration), configuration)}>{tr('保存全局配置', 'Save global configuration')}</button></>}</section>
-    <section className="tylo-page-section"><h2>{tr('配置预设', 'Configuration profiles')}</h2>{values.profiles?.error && <CoreError error={values.profiles.error} />}{values.profiles?.value?.profiles.map(profile => <div key={profile.id}><button onClick={() => { setModelId(profile.modelId); setOptions(profile.options); setProfileName(profile.name); }}>{profile.name}</button><button disabled={blocked} onClick={() => request(tr('删除预设', 'Delete profile'), () => api.deleteProfile(profile.id), profile)}>{tr('删除', 'Delete')}</button></div>)}<label>{tr('预设名称', 'Profile name')}<input value={profileName} onChange={event => setProfileName(event.target.value)} /></label><ModelSettings value={options} onChange={setOptions} models={models.filter(model => model.id !== modelId)} tr={tr} disabled={blocked} /><button disabled={blocked || !profileName || !modelId} onClick={profile}>{tr('保存预设', 'Save profile')}</button></section>
-    <section className="tylo-page-section"><h2>{tr('远程节点', 'Remote nodes')}</h2>{values.nodes?.error && <CoreError error={values.nodes.error} />}{values.nodes?.value?.nodes.map(item => <article key={item.id}><ResourceDetails value={item} /><button disabled={blocked} onClick={() => setNode({ ...item, keyEnvironment: item.keyEnvironment || '', models: JSON.stringify(item.models || {}) })}>{tr('编辑', 'Edit')}</button><button disabled={blocked} onClick={() => request(tr('删除远程节点', 'Delete remote node'), () => api.deleteNode(item.id), item)}>{tr('删除', 'Delete')}</button></article>)}{[['id', '节点 ID', 'Node ID'], ['name', '名称', 'Name'], ['url', 'API 地址', 'API address'], ['keyEnvironment', '凭证环境变量', 'Credential environment variable'], ['models', '模型映射（JSON）', 'Model mapping (JSON)']].map(([key, zh, en]) => <label key={key}>{tr(zh, en)}<input value={node[key]} onChange={event => setNode(current => ({ ...current, [key]: event.target.value }))} /></label>)}<label><input type="checkbox" checked={node.enabled} onChange={event => setNode(current => ({ ...current, enabled: event.target.checked }))} />{tr('启用', 'Enabled')}</label><button disabled={blocked || !node.id || !node.name || !node.url} onClick={saveNode}>{tr('保存节点', 'Save node')}</button></section>
-    {error && <CoreError error={error} />}<ConfirmationDialog open={Boolean(confirm)} title={confirm?.label || ''} confirmLabel={tr('确认保存', 'Confirm')} tr={tr} onCancel={() => setConfirm(null)} onConfirm={save} disabled={blocked}><ResourceDetails value={confirm?.detail} /></ConfirmationDialog>
-  </>;
+  const runtime = values.status?.value;
+  const aliasServices = useMemo(() => ({
+    modelAliases: async () => { const result = await api.read('aliases'); return { aliases: Object.fromEntries(result.aliases.flatMap(item => {
+      const model = models.find(m => m.id === item.modelId); return model ? [[model.name, item.alias]] : []; })) }; },
+    configureModelAliases: async aliases => write.run(async () => {
+      const previous = (await api.read('aliases')).aliases;
+      for (const [name, alias] of Object.entries(aliases)) { const model = models.find(m => m.name === name); if (model && alias && alias !== name) await api.setAlias(alias, model.id); }
+      for (const old of previous) { const model = models.find(m => m.id === old.modelId); if (model && aliases[model.name] !== old.alias) await api.deleteAlias(old.alias); }
+      return { aliases };
+    }),
+  }), [api, models, write.run]);
+  const memoryServices = {
+    memoryPolicy: () => api.read('memory_policy'),
+    configureMemoryPolicy: async input => {
+      const patch = Object.fromEntries(Object.entries(memoryPolicyFields).filter(([field]) => Object.hasOwn(input, field)).map(([field, target]) => [target, input[field]]));
+      const result = await write.run(() => api.configurePolicy(patch)); if (!result) return null;
+      const id = crypto.randomUUID(), now = new Date().toISOString();
+      completed.current.set(id, { id, kind: 'runtime.memory.configure', status: 'succeeded', payload: input, result, progress: 1, created_at: now, updated_at: now });
+      return { operation_id: id, status: 'succeeded' };
+    },
+    getJob: async id => { const job = completed.current.get(id); if (!job) throw new Error('Unknown local operation'); return job; },
+  };
+  const remoteServices = {
+    remoteNodes: async refresh => (await api.read('nodes', { refresh })).nodes.map(n => ({ ...n, api_key_env: n.keyEnvironment, healthy: n.health?.healthy ?? false,
+      models: Object.keys(n.models ?? {}), active_requests: 0, metrics: {}, last_checked_at: n.health?.checkedAt, error: n.health?.error, created_at: '', updated_at: '' })),
+    createRemoteNode: n => write.run(() => api.saveNode({ id: crypto.randomUUID(), name: n.name, url: n.url, enabled: n.enabled, keyEnvironment: n.api_key_env || undefined })),
+    deleteRemoteNode: id => write.run(() => api.deleteNode(id)),
+  };
+  const controls = { runtime, jobs, services: memoryServices, connectionScope, addJob: job => setJobs(previous => [job, ...previous].slice(0, 8)), notify: setMessage, writeBlocked: blocked };
+  return <div className="service-view">
+    <PageTabs items={[["general", tr('常用', 'General')], ["cache", tr('缓存', 'Cache')], ["optimizations", tr('优化包', 'Optimizations')], ["advanced", tr('高级', 'Advanced')]]}
+      value={section} onChange={value => { setSection(value); setMessage(''); setError(''); }} label={tr('服务设置分类', 'Service settings sections')} />
+    {values.policy?.error && <CoreError error={values.policy.error} />}{error && <CoreError error={{ message: error }} floating />}
+    {message && <p className="server-apply-state" role="status">{message}</p>}
+    {section === 'general' && <div className="server-page">
+      <SectionLabel title={tr('API 参数', 'API parameters')} /><TMPanel className="server-settings-panel"><div className="setting-list">
+        <SettingRow title={tr('模型 ID', 'Model ID')} detail={tr('管理模型的对外名称。', 'Manage model names exposed to clients.')}
+          trailing={<div className="server-row-actions server-model-control"><ModelAliasMappingView key={refreshKey} models={models.map(m => m.name)}
+            selectedModel={models.find(m => m.id === selectedModel)?.name || ''} services={aliasServices} connectionScope={connectionScope} notify={setMessage} writeBlocked={blocked} /></div>} />
+        {openSettings && <SettingRow title={tr('Agent 连接', 'Agent connection')} trailing={<button onClick={openSettings}>{tr('提供商设置', 'Provider settings')}</button>} />}
+        {values.service?.error && <CoreError error={values.service.error} />}
+        <ApiListenerControls value={values.service?.value} disabled={blocked} tr={tr}
+          configureListener={port => write.run(() => api.configureListener(port))}
+          configureAuthentication={enabled => write.run(() => api.configureAuthentication(enabled))} />
+      </div></TMPanel>
+      <InferencePolicyView enabled={values.policy?.value?.mtpEnabled} ready={!!values.policy?.value} busy={blocked} tr={tr}
+        changeMtp={mtpEnabled => void write.run(() => api.configurePolicy({ mtpEnabled }))} />
+    </div>}
+    {section === 'cache' && <div className="server-page"><SectionLabel title={tr('内存与缓存', 'Memory and cache')} />
+      <TMPanel className="server-settings-panel"><div className="setting-list">
+        <MemoryBudgetControlsView residency={runtime?.memory_architecture === 'discrete' ? tr('显存', 'VRAM') : tr('内存', 'RAM')} {...controls} />
+        <PrefixCacheControlsView budget={100 * 2 ** 30} connectionRevision={refreshKey} {...controls} />
+      </div></TMPanel><p className="configuration-effect">{tr('前缀清单、分层占用与缓存维护在资源页查看。', 'Inspect prefix inventory, tier usage and cache maintenance on Resources.')}</p></div>}
+    {section === 'optimizations' && <div className="server-page"><OptimizationPackagesView services={api} tr={tr} disabled={blocked} onDownload={() => go('downloads', 'optimizations')} /></div>}
+    {section === 'advanced' && <div className="server-page"><RemoteRoutingView ready={true} connectionRevision={refreshKey} connectionScope={connectionScope} services={remoteServices}
+      writeBlocked={blocked} reportError={setError} autoRefresh={false} /></div>}
+  </div>;
 }

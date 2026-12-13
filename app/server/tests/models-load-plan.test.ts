@@ -166,6 +166,22 @@ test('QSA automatic context checks host working memory and unified GPU plus RAM 
   );
 });
 
+test('QSA estimates leave automatic runtime limits open and retain explicit limits', () => {
+  const planner = new LoadPlanner(qsaInspection, profile, hardware, true);
+  const settings = { contextSize: 8192, qsaMode: 'affine8' as const, maxConcurrentRequests: 4 };
+  const automatic = planner.plan(settings);
+  assert.equal(automatic.usable, true);
+  assert.ok(automatic.gpuBudgetBytes! > 0);
+  assert.ok(automatic.ramBudgetBytes! > 0);
+  assert.equal(automatic.settings.kvGpuBudgetBytes, undefined);
+  assert.equal(automatic.settings.kvRamBudgetBytes, undefined);
+  const explicit = planner.plan({ ...settings, kvGpuBudgetBytes: automatic.gpuBudgetBytes!,
+    kvRamBudgetBytes: automatic.ramBudgetBytes! });
+  assert.equal(explicit.settings.kvGpuBudgetBytes, automatic.gpuBudgetBytes);
+  assert.equal(explicit.settings.kvRamBudgetBytes, automatic.ramBudgetBytes);
+  assert.equal(planner.plan({ ...settings, kvGpuBudgetBytes: 1 }).reason, 'kv_budget_below_indexer');
+});
+
 test('legacy SSD distinguishes preallocated RAM from RAM that may release all cold blocks', () => {
   const settings = {
     contextSize: 10000,

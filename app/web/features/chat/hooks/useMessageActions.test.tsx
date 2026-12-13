@@ -2,23 +2,23 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { sessionsApi } from '../../../shared/api/resources/sessions';
-import type { ContentPart, Message, Session } from '@shared/types/api';
+import type { Message, Session } from '@shared/types/api';
 import { useMessageActions } from './useMessageActions';
 import type { useConversationSessions } from './useConversationSessions';
 
-const session = { id: 'session-1', title: 'Session', metadata: {}, archived: false, createdAt: '', updatedAt: '', revision: 1 } as Session;
+const session = { id: 'session-1', model: 'model-a', revision: 1 } as Session;
 const message = {
   id: 'message-1',
   role: 'user',
-  content: [{ type: 'text', text: 'original' }],
+  parts: [{ type: 'text', text: 'original' }],
 } as Message;
 
 afterEach(() => vi.restoreAllMocks());
 
 it('编辑保留媒体和文档，截断后续历史并使用回退版本继续生成', async () => {
-  const media = { type: 'image', mediaId: 'image-1' };
-  const document = { type: 'document', mediaId: 'document-1' };
-  const edited = { ...message, content: [...message.content as ContentPart[], media, document] } as Message;
+  const media = { type: 'image', media: { id: 'image-1' } };
+  const document = { type: 'document', media: { id: 'document-1' }, name: 'notes.txt' };
+  const edited = { ...message, parts: [...message.parts, media, document] } as Message;
   const previous = { ...message, id: 'previous' };
   const later = { ...message, id: 'later' };
   const rewound = { ...session, revision: 9 };
@@ -26,22 +26,22 @@ it('编辑保留媒体和文档，截断后续历史并使用回退版本继续�
   const generate = vi.fn().mockResolvedValue(undefined);
   const setMessages = vi.fn();
   const setSessions = vi.fn();
-  const setGenerations = vi.fn();
-  const conversation = { active: session, activeIdRef: { current: session.id }, messages: [previous, edited, later], setMessages, setSessions, setGenerations, setError: vi.fn() } as unknown as ReturnType<typeof useConversationSessions>;
+  const setResponses = vi.fn();
+  const conversation = { active: session, activeIdRef: { current: session.id }, messages: [previous, edited, later], setMessages, setSessions, setResponses, setError: vi.fn() } as unknown as ReturnType<typeof useConversationSessions>;
   const { result } = renderHook(() => useMessageActions({ conversation, blocked: false, generate, setBusy: vi.fn() }));
   await act(async () => expect(await result.current.saveEdit(edited, '  revised  ', vi.fn())).toBe(true));
   const parts = [{ type: 'text', text: 'revised' }, media, document];
-  expect(sessionsApi.rewindSession).toHaveBeenCalledExactlyOnceWith(session.id, session.revision, previous.id);
-  expect(setMessages).toHaveBeenCalledExactlyOnceWith([previous, { ...edited, content: parts }]);
-  expect(setSessions.mock.calls[0]![0]!([session])).toEqual([rewound]);
-  expect(setGenerations.mock.calls[0]![0]!({ previous: 'keep', later: 'drop' })).toEqual({ previous: 'keep' });
+  expect(sessionsApi.rewindSession).toHaveBeenCalledExactlyOnceWith(session.id, session.revision, edited.id, false);
+  expect(setMessages).toHaveBeenCalledExactlyOnceWith([previous, { ...edited, parts }]);
+  expect(setSessions.mock.calls[0][0]([session])).toEqual([rewound]);
+  expect(setResponses.mock.calls[0][0]({ previous: 'keep', later: 'drop' })).toEqual({ previous: 'keep' });
   expect(generate).toHaveBeenCalledExactlyOnceWith(rewound, parts, false);
 });
 
 it('重新生成回退到目标回答前的用户消息，保留附件并使用新会话版本', async () => {
   const user = {
     ...message,
-    content: [...message.content as ContentPart[], { type: 'image', mediaId: 'image-1' }],
+    parts: [...message.parts, { type: 'image', media: { id: 'image-1' } }],
   } as Message;
   const assistant = { ...message, id: 'assistant-1', role: 'assistant' } as Message;
   const laterUser = { ...message, id: 'later-user' };
@@ -55,7 +55,7 @@ it('重新生成回退到目标回答前的用户消息，保留附件并使用�
     messages: [user, assistant, laterUser],
     setMessages,
     setSessions: vi.fn(),
-    setGenerations: vi.fn(),
+    setResponses: vi.fn(),
     setError: vi.fn(),
   } as unknown as ReturnType<typeof useConversationSessions>;
   const { result } = renderHook(() => useMessageActions({
@@ -63,10 +63,10 @@ it('重新生成回退到目标回答前的用户消息，保留附件并使用�
   }));
   await act(async () => result.current.regenerate(assistant));
   expect(sessionsApi.rewindSession).toHaveBeenCalledExactlyOnceWith(
-    session.id, session.revision, null,
+    session.id, session.revision, user.id, false,
   );
   expect(setMessages).toHaveBeenCalledExactlyOnceWith([user]);
-  expect(generate).toHaveBeenCalledExactlyOnceWith(rewound, user.content, false);
+  expect(generate).toHaveBeenCalledExactlyOnceWith(rewound, user.parts, false);
 });
 
 it('重新生成回退失败时不修改历史也不发起生成', async () => {
@@ -81,7 +81,7 @@ it('重新生成回退失败时不修改历史也不发起生成', async () => {
     messages: [message, assistant],
     setMessages,
     setSessions: vi.fn(),
-    setGenerations: vi.fn(),
+    setResponses: vi.fn(),
     setError,
   } as unknown as ReturnType<typeof useConversationSessions>;
   const { result } = renderHook(() => useMessageActions({
@@ -109,7 +109,7 @@ it('回退成功时立即结束编辑，不等待生成流完成', async () => {
     messages: [message],
     setMessages: vi.fn(),
     setSessions: vi.fn(),
-    setGenerations: vi.fn(),
+    setResponses: vi.fn(),
     setError: vi.fn(),
   } as unknown as ReturnType<typeof useConversationSessions>;
   const { result } = renderHook(() =>
@@ -143,7 +143,7 @@ it('回退失败时不清除编辑草稿', async () => {
     messages: [message],
     setMessages: vi.fn(),
     setSessions: vi.fn(),
-    setGenerations: vi.fn(),
+    setResponses: vi.fn(),
     setError,
   } as unknown as ReturnType<typeof useConversationSessions>;
   const { result } = renderHook(() =>

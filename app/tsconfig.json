@@ -34,17 +34,14 @@
     "noUncheckedIndexedAccess": true
   },
   "include": [
-    "web/**/*.ts",
-    "web/**/*.tsx",
-    "shared/**/*.ts",
-    "shared/**/*.tsx",
     "plugins/client/*.ts",
     "plugins/client/tests",
     "*.config.ts",
     "desktop/**/*.mts",
     "desktop/**/*.cts",
     "server/**/*.ts",
-    "plugins/host/*.ts"
+    "plugins/host/*.ts",
+    "shared/inference/**/*.ts"
   ],
   "exclude": [
     "web/dist",

@@ -10,7 +10,8 @@ export function useChatGeneration(callbacks: GenerationCallbacks) {
     () =>
       new GenerationController({
         onSynchronized: (value) => callbacksRef.current.onSynchronized(value),
-        onSessionChanged: (session) => callbacksRef.current.onSessionChanged(session),
+        onSessionState: (sessionId, state, revision) =>
+          callbacksRef.current.onSessionState(sessionId, state, revision),
       }),
   );
   const phase = useSyncExternalStore(controller.subscribe, controller.getPhase);

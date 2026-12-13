@@ -16,7 +16,7 @@ vi.mock('./useChatAutoScroll', () => ({ useChatAutoScroll: () => ({
 const selectSession = vi.fn();
 const createSession = vi.fn().mockResolvedValue(undefined);
 const saveEdit = vi.fn().mockResolvedValue(undefined);
-const state = { activeId: 'first', sessions: [{ id: 'first', metadata: { mode: 'text' } }] };
+const state = { activeId: 'first', sessions: [{ id: 'first', mode: 'text' }] };
 
 beforeEach(() => {
   state.activeId = 'first';
@@ -31,7 +31,7 @@ beforeEach(() => {
   vi.mocked(useChat).mockReturnValue({
     busy: false,
     conversation: { selectSession, createSession },
-    inference: { setSelectedModel: vi.fn(), availableModelIds: ['model-a', 'model-b'] },
+    inference: { setSelectedModel: vi.fn(), availableModelNames: ['model-a', 'model-b'] },
     messageActions: { saveEdit },
   } as unknown as ReturnType<typeof useChat>);
 });

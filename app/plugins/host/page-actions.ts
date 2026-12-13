@@ -1,6 +1,10 @@
 import type { RpcCall } from './types.js';
 import { validPayload, fields, id, loadOptions, object, text } from './validation.js';
 export function resolvePageAction(endpoint: string, payload: any): RpcCall | null {
+  if (endpoint === 'policy/configure' && fields(payload, ['mtpEnabled', 'residentBytes', 'weightBytes', 'prefixHotBytes', 'prefixRamBytes', 'prefixDiskBytes', 'cacheDirectory'])
+    && Object.entries(payload).every(([key, value]) => key === 'mtpEnabled' ? typeof value === 'boolean'
+      : key === 'cacheDirectory' ? value === null || text(value) : value === null || Number.isSafeInteger(value) && Number(value) >= 0))
+    return { kind: 'write', maintenance: true, validResult: object };
   if (endpoint === 'optimizations/list' && fields(payload, ['refresh']) && typeof payload.refresh === 'boolean')
     return { kind: 'query', maintenance: true, validResult: value => Array.isArray(value?.data) };
   if (endpoint === 'optimizations/job' && fields(payload, ['id']) && id(payload.id))

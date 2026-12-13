@@ -3,7 +3,7 @@
 
 export async function readEventStream<T>(
   response: Response,
-  onEvent: (event: T, eventName: string) => void,
+  onEvent: (event: T) => void,
   signal?: AbortSignal,
 ): Promise<void> {
   if (!response.body || !response.headers.get('content-type')?.includes('text/event-stream')) {
@@ -13,7 +13,6 @@ export async function readEventStream<T>(
   const decoder = new TextDecoder();
   let line = '';
   let data: string[] = [];
-  let eventName = 'message';
   let afterCarriageReturn = false;
   let ended = false;
   const finishLine = () => {
@@ -22,13 +21,10 @@ export async function readEventStream<T>(
         const payload = data.join('\n');
         data = [];
         if (payload) {
-          onEvent(JSON.parse(payload) as T, eventName);
+          onEvent(JSON.parse(payload) as T);
           signal?.throwIfAborted();
         }
       }
-      eventName = 'message';
-    } else if (line.startsWith('event:')) {
-      eventName = line.slice(6).trim();
     } else if (line === 'data' || line.startsWith('data:')) {
       const value = line === 'data' ? '' : line.slice(5);
       data.push(value.startsWith(' ') ? value.slice(1) : value);

@@ -228,6 +228,26 @@ export class Hub {
     }));
   }
 
+  async measure(provider: HubProvider, repository: string, revision?: string): Promise<{ bytesPerSecond: number }> {
+    const files = await this.files(provider, repository, revision);
+    const file = files.filter(file => /\.(gguf|tq|safetensors)$/i.test(file.path)).sort((a, b) => (b.size ?? 0) - (a.size ?? 0))[0];
+    if (!file) return { bytesPerSecond: 0 };
+    const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 5000);
+    const started = performance.now();
+    let bytes = 0;
+    try {
+      const token = provider === 'huggingface' ? process.env.HF_TOKEN : process.env.MODELSCOPE_API_TOKEN;
+      const response = await this.request(file.url, { headers: { Range: 'bytes=0-1048575', ...(token ? { Authorization: `Bearer ${token}` } : {}) }, signal: controller.signal });
+      if (!response.ok || !response.body) { await response.body?.cancel(); return { bytesPerSecond: 0 }; }
+      const reader = response.body.getReader();
+      try {
+        while (bytes < 1048576) { const chunk = await reader.read(); if (chunk.done) break; bytes += chunk.value.byteLength; }
+      } finally { await reader.cancel().catch(() => {}); }
+      return { bytesPerSecond: bytes * 1000 / Math.max(1, performance.now() - started) };
+    } catch { return { bytesPerSecond: 0 }; }
+    finally { clearTimeout(timer); controller.abort(); }
+  }
+
   async readme(provider: HubProvider, repository: string, revision?: string): Promise<string | null> {
     this.provider(provider);
     this.repository(repository);

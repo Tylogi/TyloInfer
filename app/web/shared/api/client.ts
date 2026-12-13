@@ -28,7 +28,7 @@ export function setApiServerInstance(value: string): void {
 export async function verifyApiToken(token: string, signal?: AbortSignal): Promise<void> {
   const headers = new Headers({ Authorization: `Bearer ${token.trim()}` });
   if (apiServerInstance) headers.set('X-TyloInfer-Server', apiServerInstance);
-  const response = await fetch(apiUrl('/api/server'), {
+  const response = await fetch(apiUrl('/api/models'), {
     headers,
     cache: 'no-store',
     signal,
@@ -87,12 +87,12 @@ export function runtimeRealtimeUrl(modelId: string): string {
   return url.toString();
 }
 
-export function realtimeProtocols(): string[] {
+export function runtimeRealtimeProtocols(): string[] {
   if (!apiToken) return ['tyloinfer'];
-  const bytes = new TextEncoder().encode(apiToken);
-  const credential = btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-  return ['tyloinfer', `auth.${credential}`];
+  const encoded = btoa(String.fromCharCode(...new TextEncoder().encode(apiToken))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  return ['tyloinfer', `auth.${encoded}`];
 }
+
 
 export async function errorFromResponse(response: Response): Promise<ApiError> {
   try {
@@ -102,6 +102,8 @@ export async function errorFromResponse(response: Response): Promise<ApiError> {
       error: {
         code: `http_${response.status}`,
         message: response.statusText || 'Request failed',
+        retryable: false,
+        details: {},
       },
     });
   }
@@ -124,7 +126,7 @@ export async function requestResponse(path: string, init?: RequestInit): Promise
   });
   if (!response.ok) {
     const error = await errorFromResponse(response);
-    if (error.code === 'server_changed' && endpoint === apiBaseUrl && instance === apiServerInstance && !init?.signal?.aborted) {
+    if ((error.code === 'server_instance_changed' || error.code === 'server_changed') && endpoint === apiBaseUrl && instance === apiServerInstance && !init?.signal?.aborted) {
       instanceChangeListeners.forEach((listener) => listener());
     }
     if (error.status === 401 && endpoint === apiBaseUrl && token === apiToken && !init?.signal?.aborted) {

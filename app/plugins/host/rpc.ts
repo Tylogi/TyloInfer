@@ -1,4 +1,4 @@
-import { validPayload } from './validation.js';
+import { validPayload, fields, id, object } from './validation.js';
 import { randomUUID } from 'node:crypto';
 import type { Runtime } from '../../shared/inference/runtime.ts';
 import { ServerError } from '../../shared/inference/errors.ts';
@@ -8,12 +8,26 @@ import { resolveMaintenanceCall } from './maintenance-routes.js';
 import { resolveModelAction } from './model-actions.js';
 import { resolveDownloadCall } from './download-routes.js';
 import type { RpcHandler } from './types.js';
+import { resolveStudioRead, studioReads } from './studio-reads.js';
+import { resolveServiceCall, type PluginService } from './service.js';
+import { Operations } from './operations.js';
 
-export function createRpcHandler(runtime: Runtime, version: string, timeoutMs = 5000, maintenanceTimeoutMs = 300000): RpcHandler {
+export function createRpcHandler(runtime: Runtime, version: string, timeoutMs = 5000, maintenanceTimeoutMs = 300000, service?: PluginService): RpcHandler {
   const identity = { id: randomUUID(), version };
   const { models, downloads, hub } = runtime;
+  const studio = studioReads(runtime);
+  const operations = new Operations(runtime);
 
   async function dispatch(endpoint: string, payload: any) {
+    if (endpoint === 'operations/list') return { jobs: await operations.list() };
+    if (endpoint === 'operations/remove') return operations.remove(payload.id);
+    if (endpoint.startsWith('service/')) {
+      if (!service) throw new ServerError(503, 'service_unavailable', 'The HTTP listener is not running');
+      if (endpoint === 'service/get') return service.snapshot();
+      if (endpoint === 'service/listen') return service.configure(payload.port);
+      if (endpoint === 'service/authentication') return service.api.auth.configure(payload.enabled);
+    }
+    if (endpoint === 'studio/read') return studio(payload);
     if (endpoint === 'core/read') {
       const params = payload.params ?? {};
       switch (payload.resource) {
@@ -30,6 +44,7 @@ export function createRpcHandler(runtime: Runtime, version: string, timeoutMs = 
       }
     }
     switch (endpoint) {
+      case 'policy/configure': return models.policy.configure(payload);
       case 'optimizations/list': return models.optimizations.list(payload.refresh);
       case 'optimizations/job': return models.optimizations.status(payload.id);
       case 'optimizations/install': return models.optimizations.install(payload.id, payload.version);
@@ -91,19 +106,23 @@ export function createRpcHandler(runtime: Runtime, version: string, timeoutMs = 
     let submitted = false;
     try {
       const call = typeof endpoint !== 'string' || !validPayload(payload) ? null
+        : endpoint === 'operations/list' && fields(payload, []) ? { kind: 'read', validResult: object }
+        : endpoint === 'operations/remove' && fields(payload, ['id', 'confirmed'], ['confirmed']) && payload.confirmed === true && (payload.id === undefined || id(payload.id)) ? { kind: 'write', validResult: object }
+        : endpoint.startsWith('service/') ? resolveServiceCall(endpoint, payload)
+        : endpoint === 'studio/read' ? resolveStudioRead(payload)
         : endpoint === 'core/read' ? resolveCoreRead(payload)
         : endpoint.startsWith('downloads/') || endpoint.startsWith('hub/') ? resolveDownloadCall(endpoint, payload)
         : endpoint.startsWith('models/cache') ? resolveMaintenanceCall(endpoint, payload)
         : endpoint.startsWith('models/') ? resolveModelAction(endpoint, payload)
         : resolvePageAction(endpoint, payload);
       if (!call) return { ok: false, error: { code: 'tyloinfer/bad-request', message: 'Choose a supported resource and request', details: {} } };
-      const signal = AbortSignal.any([callerSignal ?? new AbortController().signal, AbortSignal.timeout(call.maintenance ? maintenanceTimeoutMs : timeoutMs)]);
+      const signal = AbortSignal.any([callerSignal ?? new AbortController().signal, AbortSignal.timeout('maintenance' in call && call.maintenance ? maintenanceTimeoutMs : timeoutMs)]);
       signal.throwIfAborted();
       runtime.models.assertOpen();
       submitted = call.kind === 'write';
-      const value = await untilAborted(dispatch(endpoint, payload), signal);
+      const value = await untilAborted(operations.run(endpoint, payload, () => dispatch(endpoint, payload)), signal);
       if (!call.validResult(value)) throw new Error('Invalid local inference result');
-      const limit = call.resource === 'model_analysis' ? 32 * 1024 * 1024 : 4 * 1024 * 1024;
+      const limit = 'resource' in call && call.resource === 'model_analysis' ? 32 * 1024 * 1024 : 4 * 1024 * 1024;
       if (Buffer.byteLength(JSON.stringify(value)) > limit) throw new Error('Local inference result exceeded its limit');
       return { ok: true, value };
     } catch (error) {

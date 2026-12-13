@@ -1,8 +1,8 @@
-import { optimizationApi } from '../../shared/api/resources/optimizations';
-import { downloadsApi } from '../../shared/api/resources/downloads';
-import { hubApi } from '../../shared/api/resources/hub';
+import { modelsApi } from '../../shared/api/resources/models';
+import { jobsApi } from '../../shared/api/resources/jobs';
 import { openStudioExternal } from '../../shared/platform/studio';
+import { useDownloadReuse } from './useDownloadReuse';
 import { ModelBrowserView, type ModelBrowserProps } from '@shared/features/models/ModelBrowserView';
 export type { ModelBrowserTab, DownloadOrigin } from '@shared/features/models/ModelBrowserView';
-const services = { hub: hubApi, createDownload: downloadsApi.create, reuse: downloadsApi.reuse, openExternal: openStudioExternal };
-export function ModelBrowser(props: ModelBrowserProps) { return <ModelBrowserView {...props} services={services} optimizations={optimizationApi} />; }
+const services = { modelsApi, createJob: jobsApi.createJob, openExternal: openStudioExternal, useDownloadReuse };
+export function ModelBrowser(props: ModelBrowserProps) { return <ModelBrowserView {...props} services={services} />; }

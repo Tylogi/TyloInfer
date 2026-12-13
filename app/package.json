@@ -24,7 +24,7 @@
     "typecheck:plugins": "pnpm typecheck",
     "test:plugins": "pnpm build:plugins && node --test plugins/host/tests/*.test.ts plugins/client/tests/*.test.ts",
     "build": "pnpm build:studio && pnpm build:plugins",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.web.json",
     "test": "pnpm test:server && pnpm test:studio && pnpm test:plugins && pnpm test:electron",
     "build:node": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc --noEmit false && node -e \"require('node:fs').cpSync('shared/inference/voice','dist/shared/inference/voice',{recursive:true})\"",
     "test:electron": "node --test desktop/studio/studio-core.test.mts desktop/studio/updates.test.mts desktop/agent/host.test.mts",

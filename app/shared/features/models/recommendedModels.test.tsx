@@ -2,17 +2,24 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import { recommendedCatalog, groupRecommendations, recommendationManufacturers, repositoryLabel } from './recommendedModels';
 import { RecommendedModelsView } from './RecommendedModelsView';
-import type { HubSummary } from '../../types/contracts/hub';
+import type { OfficialModelInfo } from '@shared/types/api';
 
 const tr = (_zh: string, en: string) => en;
-const tq: HubSummary = { provider: 'modelscope', repository: 'Tylogi/Qwen4-35B-A3B-TQ', description: '', likes: 0, downloads: 0, tags: [] };
+const tq: OfficialModelInfo = {
+  ...recommendedCatalog([])[0], id: 'official-qwen4', name: 'Qwen4-35B-A3B-TQ',
+  sources: [
+    { provider: 'huggingface', repo_id: 'Tylogi/Qwen4-35B-A3B-TQ', available: true, url: 'https://huggingface.co/Tylogi/Qwen4-35B-A3B-TQ' },
+    { provider: 'modelscope', repo_id: 'Tylogi/Qwen4-35B-A3B-TQ', available: true, url: 'https://modelscope.cn/models/Tylogi/Qwen4-35B-A3B-TQ' },
+  ],
+  selected_source: { provider: 'huggingface', repo_id: 'Tylogi/Qwen4-35B-A3B-TQ', available: true, url: 'https://huggingface.co/Tylogi/Qwen4-35B-A3B-TQ' },
+};
 
 it('groups publishers by model and keeps two TQ download sites as one repository', () => {
   const group = groupRecommendations(recommendedCatalog([tq])).find(item => item.name === 'Qwen4-35B-A3B')!;
   expect(group.gguf.map(repositoryLabel)).toEqual(['GSQ-RCO', 'Gyro', 'Unsloth']);
   expect(group.tq).toHaveLength(1);
-  expect(group.tq[0]!.mirrored).toBe(true);
-  expect(new Set(group.gguf.map(item => item.repository)).size).toBe(3);
+  expect(group.tq[0].sources).toHaveLength(2);
+  expect(new Set(group.gguf.map(item => item.id)).size).toBe(3);
 });
 
 it('offers only Unsloth for a model without curated GSQ-RCO or Gyro repositories', () => {
@@ -22,23 +29,23 @@ it('offers only Unsloth for a model without curated GSQ-RCO or Gyro repositories
 });
 
 it('keeps six models and orders each manufacturer by parameter count', () => {
-  const unrelated = { ...tq, repository: 'DeepSeek-V4.1-Flash-1017-TQ' };
+  const unrelated = { ...tq, id: 'deepseek', name: 'DeepSeek-V4.1-Flash-1017-TQ' };
   const groups = groupRecommendations(recommendedCatalog([unrelated]));
   expect(groups).toHaveLength(6);
   const families = recommendationManufacturers(groups);
   expect(families.map(group => group.id)).toEqual(['qwen', 'sensenova', 'thinkingmachines']);
-  expect(families[0]!.models.map(model => model.name)).toEqual(['Qwen3.8-Flash-Next', 'Qwen4-35B-A3B', 'Qwen3.8-27B', 'Qwen3.5-9B']);
+  expect(families[0].models.map(model => model.name)).toEqual(['Qwen3.8-Flash-Next', 'Qwen4-35B-A3B', 'Qwen3.8-27B', 'Qwen3.5-9B']);
   expect(groups.every(model => model.description.every(text => text.length > 0))).toBe(true);
 });
 
 it('selects a repository without mixing files or provider mirrors from another publisher', () => {
   const models = recommendedCatalog([tq]);
   const onSelect = vi.fn();
-  render(<RecommendedModelsView models={models} selected={tq.repository} onSelect={onSelect} tr={tr} />);
+  render(<RecommendedModelsView models={models} selected={tq.id} onSelect={onSelect} tr={tr} />);
   expect(screen.getByText('Official TQ')).toBeVisible();
   fireEvent.click(screen.getByRole('button', { name: /Gyro · agentionai\/Qwen4-35B-A3B-Gyro-GGUF/ }));
   expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({
-    repository: 'agentionai/Qwen4-35B-A3B-Gyro-GGUF',
+    selected_source: expect.objectContaining({ repo_id: 'agentionai/Qwen4-35B-A3B-Gyro-GGUF' }), variants: [],
   }));
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Inkling' } });
   expect(screen.queryByText('Qwen4-35B-A3B')).not.toBeInTheDocument();

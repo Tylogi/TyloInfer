@@ -35,25 +35,26 @@ export function ChatToolbar() {
     effectiveSettings,
     mtpSupported,
     mtpAvailable,
+    mtpServiceEnabled,
     thinkingSupported,
     reasoningValues,
     updateGlobalInference,
   } = inference;
   const { voiceState } = voice;
-  const mode = active?.metadata.mode ?? 'text';
+  const mode = active?.mode ?? 'text';
   return (
     <>
       {capabilities &&
-        (capabilities.model_capabilities?.features?.audio_input ||
-          capabilities.model_capabilities?.features?.full_duplex) && (
+        (capabilities.model_capabilities.features.audio_input ||
+          capabilities.model_capabilities.features.full_duplex) && (
           <select
             aria-label={tr('交互模式', 'Interaction mode')}
             disabled={!conversationReady || busy || voiceState !== 'idle'}
             onChange={(event) => void selectInteractionMode(event.target.value as SessionMode)}
-            value={active?.metadata.mode ?? mode}
+            value={active?.mode ?? mode}
           >
             {(['text', 'voice', 'full_duplex'] as SessionMode[]).map((item) => {
-              const feature = capabilities.model_capabilities?.features ?? {};
+              const feature = capabilities.model_capabilities.features;
               const disabled =
                 item === 'voice'
                   ? !feature.audio_input
@@ -73,11 +74,11 @@ export function ChatToolbar() {
           aria-label={tr('语音输入', 'Voice input')}
           aria-pressed={voiceState !== 'idle' && voiceState !== 'error'}
           className="voice-button"
-          disabled={!conversationReady || mode === 'text' || busy}
+          disabled={!conversationReady || active?.mode === 'text' || busy}
           onClick={() => void toggleVoice()}
           style={{ '--voice-level': voiceLevel } as CSSProperties}
           title={
-            mode === 'text'
+            active?.mode === 'text'
               ? tr('请先选择语音或全双工模式', 'Select voice or full duplex mode first')
               : voiceState === 'processing'
                 ? tr('语音处理中', 'Processing voice')
@@ -88,14 +89,14 @@ export function ChatToolbar() {
           <span />
         </button>
       )}
-      {realtimeAvailable && mode !== 'text' && (
+      {realtimeAvailable && active?.mode !== 'text' && (
         <Switch
           label={tr('语音播放', 'Voice playback')}
           checked={settings.playbackEnabled}
           onCheckedChange={(playbackEnabled) => updateSettings({ playbackEnabled })}
         />
       )}
-      {mode === 'text' && visionSupported && (
+      {active?.mode === 'text' && visionSupported && (
         <button
           aria-label={tr('视觉输入', 'Vision input')}
           aria-pressed={visionAvailable && effectiveSettings.enableVision}
@@ -112,14 +113,16 @@ export function ChatToolbar() {
           {tr('视觉', 'Vision')}
         </button>
       )}
-      {mode === 'text' && mtpSupported && (
+      {active?.mode === 'text' && mtpSupported && (
         <button
           aria-label="MTP"
           aria-pressed={mtpAvailable && effectiveSettings.enableMtp}
           disabled={!mtpAvailable}
           onClick={() => updateGlobalInference({ enableMtp: !effectiveSettings.enableMtp })}
           title={
-            mtpAvailable
+            !mtpServiceEnabled
+              ? tr('服务已关闭 MTP', 'MTP is disabled by the service')
+              : mtpAvailable
               ? 'MTP'
               : tr(
                   '当前模型文件没有完整 MTP 权重',
@@ -132,7 +135,7 @@ export function ChatToolbar() {
           MTP
         </button>
       )}
-      {mode === 'text' && (
+      {active?.mode === 'text' && (
         <button
           aria-pressed={thinkingSupported && effectiveSettings.enableThinking}
           disabled={!thinkingSupported}
@@ -145,7 +148,7 @@ export function ChatToolbar() {
           {tr('思考', 'Thinking')}
         </button>
       )}
-      {mode === 'text' &&
+      {active?.mode === 'text' &&
         thinkingSupported &&
         effectiveSettings.enableThinking &&
         reasoningValues.length > 0 && (

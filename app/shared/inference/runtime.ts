@@ -36,6 +36,7 @@ export class Runtime {
       this.media = new Media(database, join(directory, 'media'));
       this.downloads = new Downloads(database, join(directory, 'models'), {
         onComplete: async path => { await this.models.discover(path); },
+        reclaimSpace: (path, required): Promise<void> => this.models.reclaimPrefixSpace(path, required),
       });
       this.voice = new Voice(database, this.downloads);
       if (options.executable && /^tyloi-host(?:\.exe)?$/i.test(basename(options.executable)))

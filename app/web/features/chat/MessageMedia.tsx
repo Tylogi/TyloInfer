@@ -1,7 +1,7 @@
 
 import { useEffect, useState } from 'react';
 import { mediaApi } from '../../shared/api/resources/media';
-import type { ContentPart, MediaRecord } from '@shared/types/api';
+import type { ContentPart } from '@shared/types/api';
 import { formatNumber } from '@shared/formatters';
 
 
@@ -56,7 +56,7 @@ export function VideoWithFirstFrame({
 }
 
 
-export function MediaPartView({ part }: { part: Extract<ContentPart, { mediaId: string }> }) {
+export function MediaPartView({ part }: { part: Extract<ContentPart, { media: unknown }> }) {
   const [src, setSrc] = useState<string | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
 
@@ -65,7 +65,7 @@ export function MediaPartView({ part }: { part: Extract<ContentPart, { mediaId: 
     let objectUrl: string | null = null;
     setSrc(null);
     setLoadFailed(false);
-    void mediaApi.fetchMedia(part.mediaId, controller.signal).then((blob) => {
+    void mediaApi.fetchMedia(part.media.id, controller.signal).then((blob) => {
       if (controller.signal.aborted) return;
       objectUrl = URL.createObjectURL(blob);
       setSrc(objectUrl);
@@ -79,7 +79,7 @@ export function MediaPartView({ part }: { part: Extract<ContentPart, { mediaId: 
       controller.abort();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [part.mediaId]);
+  }, [part.media.id]);
 
   if (loadFailed) {
     return <span className="message-media-status" role="alert">Unable to load attachment</span>;
@@ -96,25 +96,17 @@ export function MediaPartView({ part }: { part: Extract<ContentPart, { mediaId: 
 
 
 export function DocumentPartView({ part }: { part: Extract<ContentPart, { type: "document" }> }) {
-  const [metadata, setMetadata] = useState<MediaRecord | null>(null);
-  useEffect(() => {
-    const controller = new AbortController();
-    setMetadata(null);
-    void mediaApi.metadata(part.mediaId, controller.signal).then(setMetadata).catch(() => {});
-    return () => controller.abort();
-  }, [part.mediaId]);
   const [downloadState, setDownloadState] = useState<"idle" | "loading" | "failed">("idle");
 
   async function downloadDocument() {
     if (downloadState === "loading") return;
     setDownloadState("loading");
     try {
-      const record = metadata ?? await mediaApi.metadata(part.mediaId);
-      const blob = await mediaApi.fetchMedia(part.mediaId);
+      const blob = await mediaApi.fetchMedia(part.media.id);
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement("a");
       anchor.href = url;
-      anchor.download = record.name;
+      anchor.download = part.name;
       anchor.hidden = true;
       document.body.appendChild(anchor);
       anchor.click();
@@ -131,6 +123,6 @@ export function DocumentPartView({ part }: { part: Extract<ContentPart, { type: 
     ? "Downloading…"
     : downloadState === "failed"
       ? "Download failed — click to retry"
-      : `${formatNumber(metadata?.size ?? 0)} B`;
-  return <button className="message-document" disabled={downloadState === "loading"} onClick={() => void downloadDocument()} type="button"><span>DOC</span><div><strong>{metadata?.name ?? 'Document'}</strong><small>{detail}</small></div></button>;
+      : `${formatNumber(part.media.byte_size)} B`;
+  return <button className="message-document" disabled={downloadState === "loading"} onClick={() => void downloadDocument()} type="button"><span>DOC</span><div><strong>{part.name}</strong><small>{detail}</small></div></button>;
 }

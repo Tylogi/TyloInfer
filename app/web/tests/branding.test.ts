@@ -12,20 +12,16 @@ it('uses the TyloInfer mark across the desktop and web shell', () => {
   expect(read('index.html')).toContain('../shared/assets/tylogi-ai-lab-mark.svg');
   expect(read('app/StudioSidebar.tsx')).toMatch(/>TyloInfer<\//);
   expect(read('../shared/ui/display.tsx')).toContain('assets/tylogi-ai-lab-mark.svg');
-  for (const component of [
-    'StudioSidebar',
-    'LoadingPage',
-    'NotFoundPage',
-    'DesktopWindowFrame',
-    'LoginPage',
-    'FailurePage',
-  ]) {
+  for (const component of ['StudioSidebar', 'LoadingPage', 'NotFoundPage', 'DesktopWindowFrame', 'LoginPage', 'FailurePage']) {
     const source = read(`app/${component}.tsx`);
     expect(source).toContain('assets/tylogi-ai-lab-mark.svg');
     expect(source).not.toContain('mfq-mark.svg');
   }
 });
 
-it('uses TyloInfer for exported server logs', () => {
-  expect(read('features/runtime/LogsPage.tsx')).toContain('tyloinfer-logs-');
+it('uses TyloInfer in context-management descriptions and exported filenames', () => {
+  const context = read('../shared/features/runtime/ModelContextSettingsView.tsx');
+  expect(context).toContain('留空由 TyloInfer 管理');
+  expect(context).not.toContain('由 MFQ 管理');
+  expect(read('features/runtime/LogsPage.tsx')).toContain('`tyloinfer-${tab}-');
 });

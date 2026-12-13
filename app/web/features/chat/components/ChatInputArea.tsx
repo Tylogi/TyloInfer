@@ -1,23 +1,32 @@
 
 import { ArrowDownIcon } from '@phosphor-icons/react';
 import { useSettings } from '../../settings/SettingsProvider';
-import { errorMessage } from '@shared/formatters';
+import { useJobStore } from '../../../stores/jobStore';
+import { formatNumber, errorMessage } from '@shared/formatters';
 import { ChatComposer } from './ChatComposer';
 import { ChatToolbar } from './ChatToolbar';
-import { VoiceInstallation } from './VoiceInstallation';
 import type { ChatPageState } from '../hooks/useChatPageState';
 
 
 export function ChatInputArea({ page }: { page: ChatPageState }) {
   const { tr } = useSettings();
-  const { chat, activeId, scroll } = page;
+  const { chat, active, activeId, scroll } = page;
   const {
     conversation, inference, generation, generationPhase, busy, recoveryNeeded,
-    send,
+    voiceComponentBusy, installOrEnableVoiceOutput, send,
   } = chat;
+  const voiceComponentJob = useJobStore((state) =>
+    state.jobs.find((job) =>
+      job.kind === 'component.voice_output.install' &&
+      ['queued', 'running', 'cancelling'].includes(job.status)),
+  );
+  const voiceComponent = inference.voiceComponent;
+  const needsVoiceOutputComponent =
+    active?.mode === 'full_duplex' &&
+    Boolean(inference.capabilities?.model_capabilities.features.audio_output) &&
+    !inference.realtimeAvailable;
   return (
     <div className="composer-region">
-      {page.active?.metadata.mode === 'full_duplex' && inference.capabilities?.model_capabilities?.features?.audio_output && <VoiceInstallation />}
       {!scroll.following && (
         <button
           className="chat-scroll-bottom"
@@ -28,6 +37,35 @@ export function ChatInputArea({ page }: { page: ChatPageState }) {
         >
           <ArrowDownIcon size={16} aria-hidden="true" />
         </button>
+      )}
+      {needsVoiceOutputComponent && voiceComponent && (
+        <div className="voice-component-banner">
+          <div>
+            <strong>{voiceComponent.ready
+              ? tr('语音组件已下载', 'Voice component downloaded')
+              : tr('此模型还缺少语音输出组件', 'This model needs the voice output component')}</strong>
+            <span>{voiceComponentJob
+              ? tr(`正在下载并校验 · ${formatNumber(voiceComponentJob.progress * 100)}%`,
+                `Downloading and verifying · ${formatNumber(voiceComponentJob.progress * 100)}%`)
+              : voiceComponent.error
+                ? voiceComponent.error
+                : tr('Token2Wav 独立安装，不会重复占用每个模型的空间。',
+                  'Token2Wav is installed once and shared by all compatible models.')}</span>
+          </div>
+          {voiceComponentJob && <progress max={1} value={voiceComponentJob.progress} />}
+          <button
+            disabled={voiceComponentBusy || Boolean(voiceComponentJob)}
+            onClick={() => void installOrEnableVoiceOutput()}
+            type="button"
+          >
+            {voiceComponentJob
+              ? tr('正在下载…', 'Downloading…')
+              : voiceComponent.ready
+                ? tr('启用语音输出', 'Enable voice output')
+                : tr(`下载组件 · ${formatNumber(voiceComponent.total_bytes / 1e9, 2)} GB`,
+                  `Download · ${formatNumber(voiceComponent.total_bytes / 1e9, 2)} GB`)}
+          </button>
+        </div>
       )}
       <ChatComposer
         sessionId={activeId ?? 'new'}

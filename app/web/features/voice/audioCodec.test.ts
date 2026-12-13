@@ -41,14 +41,14 @@ describe('StreamingLinearResampler', () => {
     let offset = 0;
     let block = 0;
     while (offset < input.length) {
-      const end = Math.min(input.length, offset + sizes[block % sizes.length]!);
+      const end = Math.min(input.length, offset + sizes[block % sizes.length]);
       actual.push(...resampler.push(input.subarray(offset, end)));
       expect(resampler.push(new Float32Array(0))).toHaveLength(0);
       offset = end;
       block += 1;
     }
     expect(actual).toHaveLength(expected.length);
-    actual.forEach((sample, index) => expect(sample).toBeCloseTo(expected[index]!, 5));
+    actual.forEach((sample, index) => expect(sample).toBeCloseTo(expected[index], 5));
   });
 
   it('插值会保留块尾样本，等待下一块到达后继续输出', () => {

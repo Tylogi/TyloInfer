@@ -1,4 +1,4 @@
-@import '../../styles/numeric-values.css';
+@import '@shared/styles/numeric-values.css';
 
 .service-view > * { width: min(1040px, 100%); }
 .service-view .remote-routing-grid .cluster-panel .panel-heading > b { font-family: var(--small-numerals-font); font-weight: 400; font-variant-numeric: tabular-nums; }

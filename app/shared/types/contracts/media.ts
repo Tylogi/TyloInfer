@@ -1,14 +1,22 @@
-export interface MediaRecord {
+
+
+export interface MediaRef {
   id: string;
-  name: string;
-  mimeType: string;
-  size: number;
-  createdAt: string;
+  sha256: string;
+  mime_type: string;
+  byte_size: number;
 }
 
-export interface DocumentRecord {
-  mediaId: string;
+export interface MediaResource {
+  media: MediaRef;
+  created_at: string;
+}
+
+export interface DocumentResource {
+  media: MediaRef;
+  name: string;
   text: string;
-  pages: number | null;
-  extractor: 'text' | 'docx' | 'pdf';
+  page_count?: number | null;
+  extractor: string;
+  created_at: string;
 }

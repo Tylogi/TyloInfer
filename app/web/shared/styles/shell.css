@@ -77,8 +77,6 @@
 .appearance-controls > div > button[aria-pressed=true] { color: var(--ink); background: var(--surface-hover); }
 .appearance-controls-divider { flex: 0 0 1px; height: 18px; margin: 0 5px; background: var(--line); }
 #dashboard-overview > .screen-header > .screen-header-trailing { justify-content: flex-end; margin-left: auto; }
-.server-endpoint { min-width: 0; margin: 0; overflow-wrap: anywhere; }
-.server-endpoint code { white-space: normal; }
 .sectioned-nav .sidebar-group-label {
   padding: 0 12px 6px;
   color: var(--sidebar-ink);

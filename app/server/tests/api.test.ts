@@ -56,6 +56,7 @@ async function fixture(token?: string) {
       body: value === undefined ? undefined : JSON.stringify(value),
     });
   return {
+    directory,
     database,
     models,
     sessions,
@@ -72,6 +73,59 @@ async function fixture(token?: string) {
     },
   };
 }
+
+test("runtime policy validates, persists and protects active allocations", async t => {
+  const f = await fixture(); t.after(() => f.close());
+  assert.equal((await (await f.call('/api/server/policy')).json()).mtpEnabled, true);
+  const update = await f.call('/api/server/policy', 'PUT', { mtpEnabled: false, prefixRamBytes: 8192, prefixDiskBytes: 16384 });
+  assert.equal(update.status, 200);
+  assert.equal((await update.json()).prefixRamBytes, 8192);
+  assert.equal(f.models.policy.mtpEnabled, false);
+  assert.equal(f.models.policy.defaults().prefixCacheRamBytes, 8192);
+  assert.equal((await f.call('/api/server/policy', 'PUT', { prefixRamBytes: -1 })).status, 400);
+  assert.equal((await f.call('/api/server/policy', 'PUT', { arbitrary: true })).status, 400);
+  const [model] = (await (await f.call('/api/models')).json()).models;
+  assert.equal((await f.call(`/api/models/${model.id}/load`, 'POST', {})).status, 200);
+  assert.equal((await f.call('/api/server/policy', 'PUT', { residentBytes: 1024 })).status, 409);
+  assert.equal((await (await f.call('/api/server/policy')).json()).residentBytes, null);
+  assert.equal((await f.call('/api/server/policy', 'PUT', { mtpEnabled: true })).status, 200);
+});
+
+test("directory browsing allows empty folders and reports native model files", async t => {
+  const f = await fixture(); t.after(() => f.close());
+  const empty = join(f.directory, 'empty'); await mkdir(empty);
+  const response = await f.call('/api/directories?path=' + encodeURIComponent(f.directory));
+  assert.equal(response.status, 200);
+  const catalog = await response.json();
+  assert.ok(catalog.directories.some((d: { name: string }) => d.name === 'empty'));
+  assert.ok(catalog.files.some((d: { name: string }) => d.name === 'fixture.gguf'));
+  const listing = await (await f.call('/api/directories?path=' + encodeURIComponent(empty))).json();
+  assert.equal(listing.modelCount, 0);
+  assert.equal(listing.parent, f.directory);
+  assert.equal((await f.call('/api/directories?path=' + encodeURIComponent(join(empty, 'missing')))).status, 404);
+});
+
+test("download storage reports capacity and validates the eviction switch", async t => {
+  const f = await fixture(); t.after(() => f.close());
+  const d = (await (await f.call('/api/downloads/directory')).json()).directory;
+  assert.ok(d.totalBytes >= d.freeBytes);
+  assert.ok(d.freeBytes >= d.availableBytes);
+  assert.equal(d.evictPrefixCache, false);
+  assert.equal((await f.call('/api/downloads/storage', 'PUT', { evictPrefixCache: 'yes' })).status, 400);
+  const changed = await f.call('/api/downloads/storage', 'PUT', { evictPrefixCache: true });
+  assert.equal(changed.status, 200);
+  assert.equal((await changed.json()).directory.evictPrefixCache, true);
+});
+
+test("metric totals include more than the recent 100 requests", async t => {
+  const f = await fixture(); t.after(() => f.close());
+  const [model] = (await (await f.call('/api/models')).json()).models;
+  for (let i = 0; i < 120; i++) f.models.recordMetrics(model.id, { prompt_tokens: 8, completion_tokens: 4 }, { prefill_tokens: 8, prefill_ms: 2, decode_ms: 10, ttft_ms: 3 });
+  const totals = await (await f.call('/api/metrics/summary')).json();
+  assert.equal(totals.requests, 120); assert.equal(totals.completionTokens, 480);
+  assert.equal(totals.prefillMs, 240);
+  assert.equal((await f.call('/api/metrics/summary?since=invalid')).status, 400);
+});
 
 test("decision requests accept up to 16 MiB of JSON", async (t) => {
   const f = await fixture();

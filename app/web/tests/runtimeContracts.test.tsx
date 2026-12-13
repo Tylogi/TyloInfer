@@ -10,13 +10,16 @@ import { useChatInference } from '../features/chat/hooks/useChatInference';
 import { ChatToolbar } from '../features/chat/components/ChatToolbar';
 import { useConversationSelector } from '../features/chat/state/conversationStore';
 import { DOCUMENT_ACCEPT } from '../features/chat/attachments';
-import type { NativeRuntimeStatus, ModelDescription } from '../shared/api/resources/modelObjects';
+import type { RuntimeCapabilities, RuntimeInstance } from '@shared/types/api';
 
 vi.mock('../app/RuntimeProvider', () => ({ useRuntime: vi.fn() }));
 vi.mock('../features/settings/SettingsProvider', () => ({ useSettings: vi.fn() }));
 vi.mock('../features/chat/ChatProvider', () => ({ useChat: vi.fn() }));
 vi.mock('../features/chat/state/conversationStore', () => ({ useConversationSelector: vi.fn() }));
 vi.mock('../features/voice/voiceLevelStore', () => ({ useVoiceLevel: () => 0 }));
+vi.mock('../stores/jobStore', () => ({
+  useJobStore: (selector: (state: { jobs: never[] }) => unknown) => selector({ jobs: [] }),
+}));
 
 let runtime: ReturnType<typeof useRuntime>;
 let settings: ReturnType<typeof useSettings>['settings'];
@@ -24,16 +27,25 @@ const updateSettings = vi.fn();
 const selectInteractionMode = vi.fn();
 
 
-function capabilities(features: Record<string, boolean> = {}): NativeRuntimeStatus {
+function capabilities(features: Partial<RuntimeCapabilities['model_capabilities']['features']> = {}): RuntimeCapabilities {
   return {
     model: 'selected', model_type: 'test', vision_available: false,
     mtp_available: false, duplex_available: false,
     model_capabilities: {
+      architecture_family: 'test', source: 'test',
       features: {
         text: true, image_input: false, video_input: false, audio_input: false,
         audio_output: false, full_duplex: false, mtp: false, ...features,
       },
     },
+  };
+}
+
+
+function instance(overrides: Partial<RuntimeInstance> = {}): RuntimeInstance {
+  return {
+    id: 'selected-instance', model: 'selected', state: 'ready', devices: [],
+    active_sessions: 0, queued_requests: 0, ...overrides,
   };
 }
 
@@ -51,8 +63,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   settings = { ...DEFAULT_SETTINGS, inheritModelDefaults: false };
   runtime = {
-    runtime: { model: 'selected' }, realtime: null,
-    selectedModel: 'selected', models: [{id: 'selected', state: 'loaded'} as ModelDescription], capabilities: capabilities(),
+    runtime: { instance_id: 'selected-instance' }, realtime: null,
+    selectedModel: 'selected', instances: [], models: [], capabilities: capabilities(),
   } as unknown as ReturnType<typeof useRuntime>;
   vi.mocked(useRuntime).mockImplementation(() => runtime);
   updateSettings.mockImplementation((patch) => { settings = { ...settings, ...patch }; });
@@ -61,7 +73,7 @@ beforeEach(() => {
     replaceSettings: vi.fn(), contextSize: 32768, setContextSize: vi.fn(), persistenceError: false,
   }));
   vi.mocked(useConversationSelector).mockImplementation((selector) => selector({
-    activeId: 'session', sessions: [{ id: 'session', metadata: { mode: 'text' } }],
+    activeId: 'session', sessions: [{ id: 'session', mode: 'text' }],
   } as never));
 });
 
@@ -97,8 +109,13 @@ describe('useChatInference', () => {
   it.each([
     [true, true, true, true], [false, true, true, false],
     [true, false, true, false], [true, true, false, false],
-  ])('模型原生能力 MTP supported=%s available=%s enabled=%s 时请求为 %s', (supported, available, enabled, expected) => {
-    runtime.capabilities = { ...capabilities({ mtp: supported }), mtp_available: available };
+  ])('选中实例 MTP supported=%s available=%s enabled=%s 时请求为 %s', (supported, available, enabled, expected) => {
+    runtime.capabilities = { ...capabilities({ mtp: !supported }), mtp_available: !available };
+    runtime.instances = [
+      instance({ model: 'other', mtp_supported: true, mtp_available: true }),
+      instance({ state: 'failed', mtp_supported: true, mtp_available: true }),
+      instance({ mtp_supported: supported, mtp_available: available }),
+    ];
     settings = { ...settings, enableMtp: enabled };
     const { result } = renderHook(() => useChatInference('text'));
     expect(result.current.mtpSupported).toBe(supported);
@@ -106,12 +123,12 @@ describe('useChatInference', () => {
     expect(result.current.sampling.enable_mtp).toBe(expected);
   });
 
-  it('切换到未提供 MTP 的模型时禁用 MTP', () => {
+  it('MTP 字段缺失时回退到选中模型能力，切换后不借用其他模型能力', () => {
+    runtime.instances = [instance()];
     runtime.capabilities = { ...capabilities({ mtp: true }), mtp_available: true };
     const { result, rerender } = renderHook(() => useChatInference('text'));
     expect(result.current.sampling.enable_mtp).toBe(true);
     runtime.selectedModel = 'other';
-    runtime.capabilities = { model: 'other' };
     rerender();
     expect(result.current.mtpSupported).toBe(false);
     expect(result.current.mtpAvailable).toBe(false);
@@ -159,7 +176,8 @@ describe('ChatToolbar', () => {
   });
 
   it('点击视觉和 MTP 更新设置并反映开关状态', async () => {
-    runtime.capabilities = { ...capabilities({ image_input: true, mtp: true }), mtp_available: true, vision_available: true };
+    runtime.capabilities = capabilities({ image_input: true });
+    runtime.instances = [instance({ mtp_supported: true, mtp_available: true })];
     const user = userEvent.setup();
     const view = render(<ToolbarHarness />);
     for (const [name, key] of [['Vision input', 'enableVision'], ['MTP', 'enableMtp']] as const) {
@@ -176,7 +194,7 @@ describe('ChatToolbar', () => {
   });
 
   it('MTP 缺少可用权重时禁用按钮且点击不更新设置', async () => {
-    runtime.capabilities = { ...capabilities({ mtp: true }), mtp_available: false };
+    runtime.instances = [instance({ mtp_supported: true, mtp_available: false })];
     const user = userEvent.setup();
     render(<ToolbarHarness />);
     expect(screen.getByRole('button', { name: 'MTP' })).toBeDisabled();

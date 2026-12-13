@@ -11,8 +11,8 @@ it('未加载会话时使用文本模式，加载及切换后读取实际模式'
   const { result } = renderHook(useActiveSessionMode);
   expect(result.current).toBe('text');
 
-  const voice = { id: 'voice', metadata: { mode: 'voice' } } as Session;
-  const duplex = { id: 'duplex', metadata: { mode: 'full_duplex' } } as Session;
+  const voice = { id: 'voice', mode: 'voice' } as Session;
+  const duplex = { id: 'duplex', mode: 'full_duplex' } as Session;
   act(() => {
     const store = useConversationStore.getState();
     store.loadSessions(store.epoch, [voice, duplex]);

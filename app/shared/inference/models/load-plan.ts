@@ -271,11 +271,15 @@ export class LoadPlanner {
     const tier = values?.tier;
     const planned = { ...settings };
     if (tier && this.cuda) {
-      if (!safe) planned.kvGpuBudgetBytes = tier.gpuBudgetBytes;
-      planned.kvRamBudgetBytes = Math.min(
-        settings.kvRamBudgetBytes ?? values!.ramResident,
-        values!.ramCap,
-      );
+      // Encoded QSA admits live sessions in the native runtime. A one-session
+      // estimate must not become a shared limit for warmup and concurrent requests.
+      if (!safe && (mode === 'legacy' || settings.kvGpuBudgetBytes !== undefined))
+        planned.kvGpuBudgetBytes = tier.gpuBudgetBytes;
+      if (mode === 'legacy' || safe || settings.kvRamBudgetBytes !== undefined)
+        planned.kvRamBudgetBytes = Math.min(
+          settings.kvRamBudgetBytes ?? values!.ramResident,
+          values!.ramCap,
+        );
       if (settings.qsaMode !== undefined) planned.qsaMode = mode;
     }
     return {

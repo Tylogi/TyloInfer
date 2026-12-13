@@ -16,7 +16,7 @@ const SavedMessageList = lazy(() =>
 export function ChatMessageList({ page }: { page: ChatPageState }) {
   const { tr } = useSettings();
   const messages = useConversationSelector((state) => state.messages);
-  const generations = useConversationSelector((state) => state.generations);
+  const responses = useConversationSelector((state) => state.responses);
   const {
     active, activeId, chat, editDraft, setEditDraft, saveCurrentEdit,
     createSession, chooseModelDirectory, scroll,
@@ -63,7 +63,7 @@ export function ChatMessageList({ page }: { page: ChatPageState }) {
         <Suspense fallback={<p role="status">{tr('正在加载消息…', 'Loading messages…')}</p>}>
           <SavedMessageList
             messages={messages}
-            generations={generations}
+            responses={responses}
             busy={busy}
             tr={tr}
             editDraft={editDraft}

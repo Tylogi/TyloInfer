@@ -1,0 +1,51 @@
+import type { JobResource, JobEventResource, JobKindResource, RuntimeLogEntry } from '@shared/types/api';
+import type { Download, DownloadEvent } from '@shared/types/contracts/downloads';
+import { downloadsApi } from './downloads';
+import { getOperation, operationList, removeOperation } from '../operations';
+import { getApiBaseUrl, getApiToken, request } from '../client';
+import { hubApi } from './hub';
+
+import { downloadJob, selectDownloadFiles } from '@shared/catalog/downloadPresentation';
+export { downloadJob, selectDownloadFiles } from '@shared/catalog/downloadPresentation';
+export const jobsApi = {
+  async getJob(id: string): Promise<JobResource> { return await getOperation(id) ?? downloadJob(await downloadsApi.get(id)); },
+  async jobs(limit = 100): Promise<JobResource[]> { return [...operationList(), ...(await downloadsApi.list()).map(downloadJob)].slice(-limit); },
+  async jobKinds(): Promise<JobKindResource[]> { return ['huggingface', 'modelscope'].map(provider => ({ kind: `download.${provider}`, payload_schema: {} } as JobKindResource)); },
+  async createJob(kind: string, p: Record<string, unknown>): Promise<JobResource> {
+    if (!/^download\.(huggingface|modelscope)$/.test(kind)) throw new Error('Unknown download source.');
+    const provider = kind.slice(9) as 'huggingface' | 'modelscope';
+    const repository = String(p.repo_id), revision = typeof p.revision === 'string' ? p.revision : undefined;
+    let files: string[] | undefined;
+    if (Array.isArray(p.include) && p.include.length) {
+      const model = await hubApi.get(provider, repository, revision);
+      files = selectDownloadFiles(model.files.map(file => file.path), p.include as string[]);
+      if (!files.length) throw new Error('No matching files in this repository.');
+    }
+    return downloadJob(await downloadsApi.create({ provider, repository, directory: String(p.destination ?? repository.replace('/', '--')), revision, files }));
+  },
+  async cancelJob(id: string) { return downloadJob(await downloadsApi.cancel(id)); },
+  async retryJob(id: string) { return downloadJob(await downloadsApi.retry(id)); },
+  async deleteJob(id: string) { if (!removeOperation(id)) await downloadsApi.remove(id); },
+  async clearCompletedJobs() { for (const job of await jobsApi.jobs()) if (['succeeded', 'failed', 'cancelled'].includes(job.status)) await jobsApi.deleteJob(job.id); },
+  async jobEvents(id: string, signal?: AbortSignal): Promise<RuntimeLogEntry[]> {
+    const local = await getOperation(id);
+    if (local) return local.error ? [{ sequence: 1, level: 'error', message: local.error.message, fields: {}, created_at: local.updated_at }] : [];
+    const { events } = await request<{ events: DownloadEvent[] }>(`/api/downloads/${encodeURIComponent(id)}/events`, { signal });
+    return events.map(event => ({ sequence: event.sequence, level: event.type === 'failed' ? 'error' : 'info',
+      message: event.download.error ?? event.type, fields: { downloaded_bytes: event.download.bytesDownloaded, total_bytes: event.download.totalBytes }, created_at: event.time }));
+  },
+  async streamJobEvents(id: string, onEvent: (event: JobEventResource) => void, signal: AbortSignal, after = 0) {
+    const endpoint = getApiBaseUrl(), token = getApiToken(); let sequence = after;
+    while (!signal.aborted && endpoint === getApiBaseUrl() && token === getApiToken()) {
+      const job = await jobsApi.getJob(id);
+      if (signal.aborted) return;
+      onEvent({ job_id: id, sequence: ++sequence, type: 'state', level: 'info', progress: job.progress,
+        data: { status: job.status, job }, created_at: new Date().toISOString() });
+      if (!['running', 'queued', 'cancelling'].includes(job.status)) return;
+      await new Promise<void>(resolve => {
+        const done = () => { clearTimeout(timer); signal.removeEventListener('abort', done); resolve(); };
+        const timer = setTimeout(done, 350); signal.addEventListener('abort', done, { once: true });
+      });
+    }
+  },
+};

@@ -25,16 +25,10 @@ export class StreamingLinearResampler {
 
   private position = 0;
 
-  private readonly sourceRate: number;
-  private readonly targetRate: number;
-
   constructor(
-    sourceRate: number,
-    targetRate: number,
-  ) {
-    this.sourceRate = sourceRate;
-    this.targetRate = targetRate;
-  }
+    private readonly sourceRate: number,
+    private readonly targetRate: number,
+  ) {}
 
 
   push(input: Float32Array): Float32Array {
@@ -54,7 +48,7 @@ export class StreamingLinearResampler {
     for (let index = 0; index < count; index += 1) {
       const left = Math.floor(this.position / this.targetRate);
       const mix = (this.position % this.targetRate) / this.targetRate;
-      output[index] = joined[left]! * (1 - mix) + joined[left + 1]! * mix;
+      output[index] = joined[left] * (1 - mix) + joined[left + 1] * mix;
       this.position += this.sourceRate;
     }
 

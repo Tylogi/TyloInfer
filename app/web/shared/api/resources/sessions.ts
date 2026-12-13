@@ -1,42 +1,64 @@
-import type { Session, SessionArchive, Message, MessageInput, GenerationRecord } from '@shared/types/api';
+import type { SessionMode, MessageRole, ContentPart, Session, SessionArchive, Message, ResponseResource } from '@shared/types/api';
+import type { SessionSummary, StoredMessage, GenerationRecord, SessionArchive as NativeArchive } from '../../../../server/sessions/types';
 import { request } from '../client';
-
+import { sessionView, messageView, inputMessage, responseView } from '../sessionViews';
+const endpoint = (id: string) => `/api/sessions/${encodeURIComponent(id)}`;
 export const sessionsApi = {
-  async listSessions(offset = 0): Promise<Session[]> {
-    return (await request<{ sessions: Session[] }>(`/api/sessions?limit=200&offset=${offset}`)).sessions;
+  async listSessions(offset = 0): Promise<Session[]> { return (await request<{ sessions: SessionSummary[] }>(`/api/sessions?limit=200&offset=${offset}`)).sessions.map(sessionView); },
+  async createSession(model?: string, mode: SessionMode = 'text', title?: string, metadata: Record<string, unknown> = {}): Promise<Session> {
+    return sessionView(await request<SessionSummary>('/api/sessions', { method: 'POST', body: JSON.stringify({ title, metadata: { ...metadata, model, mode } }) }));
   },
-  createSession(input: { title?: string; metadata?: Record<string, unknown> } = {}): Promise<Session> {
-    return request('/api/sessions', { method: 'POST', body: JSON.stringify(input) });
-  },
-  getSession(id: string, signal?: AbortSignal): Promise<Session> {
-    return request(`/api/sessions/${encodeURIComponent(id)}`, { signal });
-  },
-  updateSession(id: string, update: { title?: string; metadata?: Record<string, unknown> }): Promise<Session> {
-    return request(`/api/sessions/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(update) });
+  async getSession(id: string, signal?: AbortSignal): Promise<Session> { return sessionView(await request<SessionSummary>(endpoint(id), { signal })); },
+  async updateSession(id: string, update: { title?: string | null; mode?: SessionMode; metadata?: Record<string, unknown> }): Promise<Session> {
+    const before = await sessionsApi.getSession(id);
+    return sessionView(await request<SessionSummary>(endpoint(id), { method: 'PATCH', body: JSON.stringify({ ...(update.title != null ? { title: update.title } : {}), metadata: { ...before.metadata, ...update.metadata, ...(update.mode ? { mode: update.mode } : {}) } }) }));
   },
   async listMessages(id: string, signal?: AbortSignal): Promise<Message[]> {
-    return (await request<{ messages: Message[] }>(`/api/sessions/${encodeURIComponent(id)}/messages`, { signal })).messages;
+    const list = (await request<{ messages: StoredMessage[] }>(`${endpoint(id)}/messages`, { signal })).messages;
+    const messages = list.map((m, i) => messageView(m, list[i - 1]?.id ?? null));
+    const ids = [...new Set(messages.flatMap(m => m.parts.flatMap(p => 'media' in p ? [p.media.id] : [])))];
+    const assets = new Map(await Promise.all(ids.map(async id => {
+      const value = await request<{ mimeType: string; size: number }>(`/api/media/${encodeURIComponent(id)}/metadata`, { signal });
+      return [id, value] as const;
+    })));
+    for (const message of messages) for (const part of message.parts) if ('media' in part) {
+      const value = assets.get(part.media.id)!;
+      part.media.mime_type = value.mimeType; part.media.byte_size = value.size;
+    }
+    return messages;
   },
-  async listGenerations(id: string, signal?: AbortSignal): Promise<GenerationRecord[]> {
-    return (await request<{ requests: GenerationRecord[] }>(`/api/sessions/${encodeURIComponent(id)}/requests`, { signal })).requests;
+  async listResponses(id: string, signal?: AbortSignal): Promise<ResponseResource[]> {
+    const [list, messages] = await Promise.all([request<{ requests: GenerationRecord[] }>(`${endpoint(id)}/requests`, { signal }), sessionsApi.listMessages(id, signal)]);
+    return list.requests.map(r => responseView(id, r, messages));
   },
-  cancelGeneration(id: string, requestId: string, signal?: AbortSignal): Promise<GenerationRecord> {
-    return request(`/api/sessions/${encodeURIComponent(id)}/requests/${encodeURIComponent(requestId)}/cancel`, { method: 'POST', signal });
+  async cancelResponse(id: string, signal?: AbortSignal): Promise<ResponseResource> {
+    const active = (await sessionsApi.listResponses(id, signal)).find(r => r.status === 'running');
+    if (!active) throw new Error('No generation is running.');
+    return responseView(id, await request<GenerationRecord>(`${endpoint(id)}/requests/${encodeURIComponent(active.request_id)}/cancel`, { method: 'POST', signal }));
   },
-  appendMessages(id: string, expectedRevision: number, messages: MessageInput[]): Promise<{ session: Session; messages: Message[] }> {
-    return request(`/api/sessions/${encodeURIComponent(id)}/messages`, { method: 'POST', body: JSON.stringify({ expectedRevision, messages }) });
+  async appendMessage(id: string, expectedRevision: number, role: MessageRole, parts: ContentPart[]): Promise<{ session: Session; message: Message }> {
+    const r = await request<{ session: SessionSummary; messages: StoredMessage[] }>(`${endpoint(id)}/messages`, { method: 'POST', body: JSON.stringify({ expectedRevision, messages: [inputMessage(role, parts)] }) });
+    return { session: sessionView(r.session), message: messageView(r.messages[0]) };
   },
-  forkSession(id: string, messageId: string, expectedRevision: number, title?: string): Promise<Session> {
-    return request(`/api/sessions/${encodeURIComponent(id)}/fork`, { method: 'POST', body: JSON.stringify({ messageId, expectedRevision, title }) });
+  async forkSession(id: string, atMessageId: string | null, includeMessage = true, title?: string | null, model?: string): Promise<Session> {
+    const [before, list] = await Promise.all([sessionsApi.getSession(id), sessionsApi.listMessages(id)]);
+    const at = includeMessage ? atMessageId : list[list.findIndex(m => m.id === atMessageId) - 1]?.id ?? null;
+    if (!at) return sessionsApi.createSession(model ?? before.model, before.mode, title ?? undefined, before.metadata);
+    const fork = sessionView(await request<SessionSummary>(`${endpoint(id)}/fork`, { method: 'POST', body: JSON.stringify({ messageId: at, expectedRevision: before.revision, title: title ?? undefined }) }));
+    return model ? sessionsApi.updateSession(fork.id, { metadata: { model } }) : fork;
   },
-  rewindSession(id: string, expectedRevision: number, messageId: string | null): Promise<Session> {
-    return request(`/api/sessions/${encodeURIComponent(id)}/rewind`, { method: 'POST', body: JSON.stringify({ expectedRevision, messageId }) });
+  async rewindSession(id: string, expectedRevision: number, atMessageId: string, includeMessage = true): Promise<Session> {
+    const list = includeMessage ? [] : await sessionsApi.listMessages(id);
+    return sessionView(await request<SessionSummary>(`${endpoint(id)}/rewind`, { method: 'POST', body: JSON.stringify({ expectedRevision, messageId: includeMessage ? atMessageId : list[list.findIndex(m => m.id === atMessageId) - 1]?.id ?? null }) }));
   },
-  async deleteSession(id: string): Promise<void> {
-    await request(`/api/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  async deleteSession(id: string) { await request(endpoint(id), { method: 'DELETE' }); },
+  async exportSession(id: string): Promise<SessionArchive> {
+    const [archive, session, messages] = await Promise.all([request<NativeArchive>(`${endpoint(id)}/export`), sessionsApi.getSession(id), sessionsApi.listMessages(id)]);
+    return { format: 'mfq-session-v1', session, messages, media: archive.media.map(m => ({ sha256: m.id, mime_type: m.mimeType, data_base64: m.data })) };
   },
-  exportSession(id: string): Promise<SessionArchive> { return request(`/api/sessions/${encodeURIComponent(id)}/export`); },
-  importSession(archive: SessionArchive): Promise<Session> {
-    return request('/api/sessions/import', { method: 'POST', body: JSON.stringify(archive) });
+  async importSession(archive: SessionArchive): Promise<{ session: Session; messages_imported: number; media_imported: number }> {
+    const converted: NativeArchive = { format: 'tyloinfer.session', version: 1, session: { title: archive.session.title ?? '', metadata: { ...archive.session.metadata, model: archive.session.model, mode: archive.session.mode } },
+      messages: archive.messages.map(m => inputMessage(m.role, m.parts)), media: archive.media.map(m => ({ id: m.sha256, name: 'attachment', mimeType: m.mime_type, data: m.data_base64 })) };
+    return { session: sessionView(await request<SessionSummary>('/api/sessions/import', { method: 'POST', body: JSON.stringify(converted) })), messages_imported: archive.messages.length, media_imported: archive.media.length };
   },
 };

@@ -1,0 +1,23 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noUncheckedIndexedAccess": false,
+    "verbatimModuleSyntax": false,
+    "erasableSyntaxOnly": false
+  },
+  "include": [
+    "web/**/*.ts",
+    "web/**/*.tsx",
+    "shared/**/*.ts",
+    "shared/**/*.tsx"
+  ],
+  "exclude": [
+    "web/dist",
+    "web/e2e",
+    "web/tests",
+    "**/*.test.ts",
+    "**/*.test.tsx",
+    "**/node_modules",
+    "shared/inference"
+  ]
+}

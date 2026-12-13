@@ -1,49 +1,23 @@
-import { afterEach, expect, it, vi } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
+import { runtimeApi } from '../shared/api/resources/runtime';
 import { modelObjects } from '../shared/api/resources/modelObjects';
+import { invalidateNativeState } from '../shared/api/nativeState';
 import { setApiBaseUrl, setApiToken } from '../shared/api/client';
 
-afterEach(() => {
-  setApiBaseUrl('');
-  setApiToken('');
-  vi.unstubAllGlobals();
+beforeEach(() => { vi.restoreAllMocks(); invalidateNativeState(); setApiBaseUrl(''); setApiToken(''); });
+const model = { id: 'instance-a', name: 'Sample', source: 'local', state: 'loaded', activeRequests: 0, settings: { kvQuantizationBits: 8 } } as any;
+it('reloads the selected model while retaining its other settings', async () => {
+  vi.spyOn(modelObjects, 'list').mockResolvedValue([model]);
+  vi.spyOn(modelObjects, 'configure').mockResolvedValue(model);
+  vi.spyOn(modelObjects, 'status').mockResolvedValue({ ...model, runtime: { max_context: 8192 } });
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => new Response(JSON.stringify(url === '/api/hardware' ? { host: {}, devices: [] } : { mtpEnabled: true }))));
+  const result = await runtimeApi.reloadRuntime(8192, 'instance-a');
+  expect(modelObjects.configure).toHaveBeenCalledExactlyOnceWith('instance-a', { kvQuantizationBits: 8, contextSize: 8192 });
+  expect(result.model).toBe('Sample');
 });
-it('loads a model by its ID with one direct request and preserves the resulting model', async () => {
-  const model = {
-    id: 'model-a',
-    name: 'Model A',
-    state: 'loaded',
-    source: 'local',
-    bytes: 20,
-    activeRequests: 0,
-    settings: { contextSize: 8192 },
-  };
-  const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify(model)));
-  vi.stubGlobal('fetch', fetchMock);
-  setApiBaseUrl('https://test.invalid');
-  setApiToken('test-token');
-  await expect(modelObjects.load('model-a', { contextSize: 8192 })).resolves.toEqual(model);
-  const [url, init] = fetchMock.mock.calls[0]!;
-  expect(url).toBe('https://test.invalid/api/models/model-a/load');
-  expect(init.method).toBe('POST');
-  expect(JSON.parse(init.body)).toEqual({ contextSize: 8192 });
-  expect(init.headers.get('Authorization')).toBe('Bearer test-token');
-  expect(fetchMock).toHaveBeenCalledOnce();
-});
-it('does not retry rejected model settings', async () => {
-  const fetchMock = vi
-    .fn()
-    .mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          error: { code: 'invalid_model_setting', message: 'Context must be positive' },
-        }),
-        { status: 400 },
-      ),
-    );
-  vi.stubGlobal('fetch', fetchMock);
-  await expect(modelObjects.configure('one', { contextSize: 0 })).rejects.toThrow(
-    'Context must be positive',
-  );
-  expect(fetchMock).toHaveBeenCalledOnce();
-  expect(JSON.parse(fetchMock.mock.calls[0]![1]!.body)).toEqual({ contextSize: 0 });
+it('propagates a rejected configuration without retry or fabricated model ID', async () => {
+  vi.spyOn(modelObjects, 'list').mockResolvedValue([model]);
+  vi.spyOn(modelObjects, 'configure').mockRejectedValue(new Error('invalid context'));
+  await expect(runtimeApi.reloadRuntime(0)).rejects.toThrow('invalid context');
+  expect(modelObjects.configure).toHaveBeenCalledExactlyOnceWith('instance-a', { kvQuantizationBits: 8, contextSize: 0 });
 });

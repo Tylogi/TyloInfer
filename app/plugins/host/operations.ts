@@ -1,0 +1,47 @@
+import { randomUUID } from 'node:crypto';
+import type { Runtime } from '../../shared/inference/runtime.ts';
+import { ServerError } from '../../shared/inference/errors.ts';
+
+const kinds: Record<string, string> = { 'models/load': 'model.load', 'models/unload': 'model.unload',
+  'models/configure': 'model.configure', 'models/register': 'model.register', 'models/discover': 'model.discover',
+  'policy/configure': 'runtime.memory.configure' };
+type Operation = { id: string; kind: string; status: string; progress: number; payload: Record<string, unknown>;
+  created_at: string; updated_at: string; error?: { message: string }; progress_data?: Record<string, number> };
+
+/** Keeps bounded maintenance history without storing prompts or credentials. */
+export class Operations {
+  private readonly records = new Map<string, Operation>();
+  private readonly runtime: Runtime;
+  constructor(runtime: Runtime) { this.runtime = runtime; }
+  async run<T>(endpoint: string, payload: Record<string, unknown>, work: () => Promise<T>): Promise<T> {
+    const kind = kinds[endpoint];
+    if (!kind) return work();
+    const now = new Date().toISOString();
+    const job: Operation = { id: randomUUID(), kind, status: 'running', progress: 0,
+      payload: { instance_id: payload.id }, created_at: now, updated_at: now };
+    this.records.set(job.id, job);
+    try { const result = await work(); job.status = 'succeeded'; job.progress = 1; return result; }
+    catch (error) { job.status = 'failed'; job.error = { message: error instanceof Error ? error.message : String(error) }; throw error; }
+    finally {
+      job.updated_at = new Date().toISOString();
+      for (const [id, item] of this.records) {
+        if (this.records.size <= 100) break;
+        if (item.status !== 'running') this.records.delete(id);
+      }
+    }
+  }
+  async list() {
+    return Promise.all([...this.records.values()].map(async job => {
+      if (job.kind === 'model.load' && job.status === 'running' && typeof job.payload.instance_id === 'string') {
+        const value = (await this.runtime.models.get(job.payload.instance_id)).describe().loadProgress;
+        if (value) { job.progress = value.total ? value.completed / value.total : 0; job.progress_data = { completed_layers: value.completed, total_layers: value.total }; }
+      }
+      return { ...job };
+    }));
+  }
+  remove(id?: string) {
+    if (id && this.records.get(id)?.status === 'running') throw new ServerError(409, 'operation_running', 'Wait for the operation to finish');
+    for (const [key, job] of this.records) if ((!id || key === id) && job.status !== 'running') this.records.delete(key);
+    return { removed: true };
+  }
+}

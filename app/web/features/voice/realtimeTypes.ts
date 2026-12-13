@@ -4,7 +4,7 @@ export type VoiceState = "idle" | "connecting" | "listening" | "processing" | "e
 
 
 export interface RealtimeSessionConfig {
-  modelId: string;
+  model?: string;
   sessionId: string;
   systemPrompt: string;
   temperature: number;

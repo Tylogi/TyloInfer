@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import { anthropicEndpoint, jevEndpoint, openAIEndpoint } from './endpoint';
 
 it.each([
-  [null, 'http://127.0.0.1:8090/v1'],
+  [null, `${window.location.origin}/v1`],
   ['http://localhost:8090/', 'http://localhost:8090/v1'],
   ['https://example.com/v1/', 'https://example.com/v1'],
   ['https://example.com/tyloinfer///', 'https://example.com/tyloinfer/v1'],
@@ -25,7 +25,7 @@ it.each([null, undefined, 0, 65536, 1.5])('never invents an endpoint for an inva
 });
 
 it.each([
-  [null, 8091, 'http://127.0.0.1:8091/v1/messages'],
+  [null, 8091, `${window.location.protocol}//${window.location.hostname}:8091/v1/messages`],
   ['http://127.0.0.1:9000/v1/', 9001, 'http://127.0.0.1:9001/v1/messages'],
   ['https://remote.example/tyloinfer/v1?key=discard#fragment', 9443, 'https://remote.example:9443/tyloinfer/v1/messages'],
   ['http://[::1]:8090', 8091, 'http://[::1]:8091/v1/messages'],

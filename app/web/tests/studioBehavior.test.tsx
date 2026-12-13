@@ -6,14 +6,31 @@ import { MemoryRouter } from 'react-router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderMarkdown } from '../features/chat/MessageMarkdown';
 import { ModelBrowser } from '../features/models/ModelBrowser';
-import { hubApi } from '../shared/api/resources/hub';
+import { ModelHubPage } from '../features/models/ModelHubPage';
+import { modelsApi } from '../shared/api/resources/models';
+import { jobsApi } from '../shared/api/resources/jobs';
 import { PanelDeck, PANEL_COLLAPSED_KEY } from '../app/PanelDeck';
+vi.mock('@shared/features/models/recommendedModels', async importOriginal => ({
+  ...await importOriginal<typeof import('@shared/features/models/recommendedModels')>(),
+  recommendedCatalog: (models: unknown[]) => models,
+}));
 
+const { addJob } = vi.hoisted(() => ({ addJob: vi.fn() }));
+vi.mock('../app/RuntimeProvider', () => ({ useRuntime: () => ({ addJob }) }));
+vi.mock('../shared/api/resources/jobs', async (importOriginal) => {
+  const { jobsApi } = await importOriginal<typeof import('../shared/api/resources/jobs')>();
+  return { jobsApi: { ...jobsApi, createJob: vi.fn() } };
+});
 vi.mock('../features/settings/SettingsProvider', () => ({
   useSettings: () => ({ tr: (_zh: string, en: string) => en }),
 }));
 
-beforeEach(() => { vi.restoreAllMocks(); });
+beforeEach(() => {
+  vi.restoreAllMocks();
+  addJob.mockReset();
+  vi.mocked(jobsApi.createJob).mockReset();
+  vi.spyOn(modelsApi, 'downloadDirectory').mockResolvedValue({ directory: null, actual_directory: '/workspace/models', default_directory: '/workspace/models' });
+});
 
 describe('test_assistant_markdown_recovers_fully_escaped_structural_line_breaks', () => {
   it('行为：通过真实消息渲染入口恢复助手列表，关闭修复则保留字面换行', async () => {
@@ -43,18 +60,146 @@ describe('test_assistant_markdown_recovers_fully_escaped_structural_line_breaks'
   });
 });
 
-describe('model Hub displays source facts', () => {
-  it('shows repository metadata without fabricated memory pressure grades', async () => {
-    const model = { provider: 'huggingface' as const, repository: 'Tylogi/Example-TQ', revision: 'main', description: 'Repository description', downloads: 12, likes: 2, tags: ['tq'], files: [{ path: 'model-Q4.tq', url: 'https://huggingface.co/Tylogi/Example-TQ/resolve/main/model-Q4.tq', size: 4096 }] };
-    vi.spyOn(hubApi, 'official').mockResolvedValue({ models: [model], fetchedAt: '2026-01-01', errors: [] });
-    vi.spyOn(hubApi, 'get').mockResolvedValue(model);
-    vi.spyOn(hubApi, 'readme').mockResolvedValue(null);
-    const view = render(<MemoryRouter><ModelBrowser tab="official" onTabChange={vi.fn()} onError={vi.fn()} onDownloadCreated={vi.fn()} tr={(_zh, en) => en} /></MemoryRouter>);
-    fireEvent.click(await screen.findByRole('button', { name: /Example-TQ.*Hugging Face/ }));
-    await screen.findByText('Repository description');
+describe('test_model_hub_accepts_repository_links_and_downloads_into_the_model_catalog（行为）', () => {
+  it.each(['huggingface', 'modelscope'] as const)('%s 链接经页面提交下载至模型目录并登记任务', async (provider) => {
+    const host = provider === 'huggingface' ? 'huggingface.co' : 'modelscope.cn/models';
+    const configuration = {
+      status: 'recommended' as const,
+      recommendation: 'three_stars' as const,
+      required_memory_bytes: 4096,
+      available_memory_bytes: 16384,
+      reasons: ['fits'],
+    };
+    const info = {
+      provider, repo_id: 'team/model', revision: 'main', files: [], tags: [], downloads: 10, likes: 1, total_bytes: 4096,
+      source_url: `https://${host}/team/model`, architectures: [], modalities: ['text'],
+      gated: false, runtime_compatible: true,
+      variants: [{
+        id: 'mfq:model', label: 'model', format: 'tq' as const,
+        files: ['model.tq'], byte_size: 4096, configuration,
+      }],
+    };
+    const job = {
+      id: 'download-job', kind: `download.${provider}`, status: 'queued' as const,
+      payload: {}, progress: 0, cancel_requested: false, created_at: '', updated_at: '',
+    };
+    vi.spyOn(modelsApi, 'officialHubModels').mockResolvedValue({
+      system: { platform: 'test', machine: 'test', backend: 'unknown', physical_memory_bytes: 100 },
+      data: [],
+    });
+    vi.spyOn(jobsApi, 'jobKinds').mockResolvedValue([{ kind: `download.${provider}`, payload_schema: {} }]);
+    const inspect = vi.spyOn(modelsApi, 'resolveHubModel').mockResolvedValue(info);
+    const createJob = vi.mocked(jobsApi.createJob).mockResolvedValue(job);
+    render(<MemoryRouter><ModelHubPage /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('tab', { name: 'Model browser' }));
+    fireEvent.change(screen.getByPlaceholderText('Model name, owner/repo, or repository URL'), { target: { value: `https://${host}/team/model/tree/main` } });
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+    const download = await screen.findByRole('button', { name: 'Download' });
+    await waitFor(() => expect(download).toBeEnabled());
+    expect(inspect).toHaveBeenCalledExactlyOnceWith(
+      `https://${host}/team/model/tree/main`,
+      'huggingface',
+      expect.any(AbortSignal),
+    );
+    fireEvent.click(download);
+    await waitFor(() => expect(createJob).toHaveBeenCalledExactlyOnceWith(`download.${provider}`, {
+      repo_id: 'team/model',
+      max_workers: 8,
+      destination: `models/${provider}/team/model/model`,
+      download_directory: '/workspace/models',
+      revision: 'main',
+      include: [
+        'model.tq', '*.json', '*.txt', '*.model', '*.tiktoken', '*.jinja',
+        'tokenizer*', 'processor*', 'preprocessor*',
+      ],
+      expected_bytes: 4096,
+    }));
+    expect(addJob).toHaveBeenCalledWith(job);
+  });
+});
+
+describe('test_model_hub_removes_memory_pressure_grades（行为）', () => {
+  it('删除内存压力说明与推荐星标，保留各版本的实际预算占比', async () => {
+    const grades = [
+      ['three_stars', 'recommended', '★★★', 'Low memory pressure: all tier estimates fit the budget', 'three-stars'],
+      ['two_stars', 'recommended', '★★', 'Moderate memory pressure: most tier estimates fit the budget', 'two-stars'],
+      ['one_star', 'recommended', '★', 'High memory pressure: only some tier estimates fit the budget', 'one-star'],
+      ['caution', 'warning', '▲', 'Memory budget near limit: the smallest tier estimate nearly fits', 'caution'],
+      ['not_recommended', 'warning', '✕', 'Insufficient memory budget: the smallest tier estimate exceeds it', 'not-recommended'],
+      ['unknown', 'unknown', '?', 'Memory pressure unknown', 'unknown'],
+    ] as const;
+    const source = {
+      provider: 'huggingface' as const,
+      repo_id: 'team/model',
+      revision: 'main',
+      url: 'https://huggingface.co/team/model',
+      available: true,
+    };
+    vi.spyOn(modelsApi, 'officialHubModels').mockResolvedValue({
+      system: { platform: 'test', machine: 'test', backend: 'unknown', physical_memory_bytes: 100 },
+      data: grades.map(([recommendation, status], index) => ({
+        id: `model-${index}`,
+        name: `Model ${index}`,
+        family: 'MFQ',
+        architecture: 'test',
+        description: 'test model',
+        description_zh: '测试模型',
+        modalities: ['text'],
+        capabilities: [],
+        precision_options: [],
+        supports_ssd_streaming: false,
+        sources: [source],
+        selected_source: source,
+        revision: 'main',
+        downloads: 0,
+        likes: 0,
+        variants: index === 0 ? [{
+          id: 'mfq:tier',
+          label: 'tier',
+          format: 'tq' as const,
+          precision: 'S4',
+          files: ['tier.tq'],
+          byte_size: 75,
+          configuration: {
+            status: 'recommended' as const,
+            recommendation: 'three_stars' as const,
+            required_memory_bytes: 75,
+            available_memory_bytes: 100,
+            reasons: [],
+          },
+        }] : [],
+        configuration: {
+          status,
+          recommendation,
+          required_memory_bytes: 100,
+          available_memory_bytes: 100,
+          reasons: [],
+        },
+      })),
+    });
+    const view = render(
+      <MemoryRouter>
+        <ModelBrowser
+          tab="official"
+          onTabChange={vi.fn()}
+          jobKinds={[]}
+          onError={vi.fn()}
+          onJobCreated={vi.fn()}
+          tr={(_zh, en) => en}
+        />
+      </MemoryRouter>,
+    );
+
+    await screen.findByText('tier');
+    expect(screen.queryByText('Memory pressure')).not.toBeInTheDocument();
     expect(view.container.querySelector('.memory-pressure-guide')).toBeNull();
     expect(screen.queryByText('3-star recommendation')).not.toBeInTheDocument();
-    expect(screen.getByLabelText('Precision and weights')).toBeInTheDocument();
+    expect(screen.queryByText('2-star recommendation')).not.toBeInTheDocument();
+    const tierPressure = screen.getByRole('progressbar', { name: 'Estimated share of hardware capacity: 75.0%' });
+    expect(tierPressure).toHaveAttribute('aria-valuetext', '75.0%');
+    expect(tierPressure.querySelector('span')).toHaveStyle({ width: '75%' });
+    expect(screen.getByText('75.0%')).toBeInTheDocument();
+    expect(view.container.querySelector('.configuration-badge')).toBeNull();
   });
 });
 

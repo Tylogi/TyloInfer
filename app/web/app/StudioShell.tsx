@@ -38,14 +38,14 @@ class PageErrorBoundary extends Component<{ children: ReactNode }, { detail: str
 export function StudioShell() {
   const location = useLocation();
   const { tr } = useSettings();
-  const { connectionError, refreshError, ready, reloadService, connectionRevision, authenticationRequired, studio } = useRuntime();
+  const { connectionError, refreshError, jobStreamErrors, ready, reloadService, connectionRevision, authenticationRequired, studio } = useRuntime();
   const currentLocation = resolveStudioLocation(location.pathname);
   const view = isStudioPath(location.pathname) ? currentLocation.view : 'not-found';
   const pageAvailable = ready || view === 'not-found' ||
     location.pathname === '/runtime' || view === 'versions';
   const connectionProblem = ready ? connectionError : connectionError ?? refreshError;
   const hasAlerts = pageAvailable && Boolean(
-    connectionProblem || (ready && refreshError),
+    connectionProblem || (ready && (refreshError || Object.keys(jobStreamErrors).length)),
   );
   useEffect(() => {
     const title = location.pathname === '/'

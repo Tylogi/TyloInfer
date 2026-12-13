@@ -1,5 +1,6 @@
 
-import { realtimeProtocols, runtimeRealtimeUrl } from '../../shared/api/client';
+import { runtimeRealtimeUrl, runtimeRealtimeProtocols } from '../../shared/api/client';
+import { selectModel } from '../../shared/api/nativeState';
 import { base64ToFloat32, float32ToBase64, wavBlob } from './audioCodec';
 import { AudioDevices } from './AudioDevices';
 import type { BufferedVoiceTurn, RealtimeCallbacks, RealtimeSessionConfig } from './realtimeTypes';
@@ -39,7 +40,6 @@ export class RealtimeAudioController {
   private currentStepWasListen = false;
   private sessionReady = false;
   private clientSessionId: string | null = null;
-  private clientModelId: string | null = null;
   private stopping = false;
   private stopPromise: Promise<void> | null = null;
   private activeTurn: BufferedVoiceTurn | null = null;
@@ -54,19 +54,11 @@ export class RealtimeAudioController {
   private speechAboveSamples = 0;
   private speechSilenceSamples = 0;
 
-  private readonly callbacks: RealtimeCallbacks;
-  private playbackEnabled: boolean;
-  private fullDuplexEnabled: boolean;
-
   constructor(
-    callbacks: RealtimeCallbacks,
-    playbackEnabled: boolean,
-    fullDuplexEnabled: boolean,
-  ) {
-    this.callbacks = callbacks;
-    this.playbackEnabled = playbackEnabled;
-    this.fullDuplexEnabled = fullDuplexEnabled;
-  }
+    private readonly callbacks: RealtimeCallbacks,
+    private playbackEnabled: boolean,
+    private fullDuplexEnabled: boolean,
+  ) {}
 
 
   get active(): boolean {
@@ -110,12 +102,11 @@ export class RealtimeAudioController {
   }
 
   private async connect(config: RealtimeSessionConfig, capture: boolean): Promise<void> {
-    if (this.clientSessionId && (this.clientSessionId !== config.sessionId || this.clientModelId !== config.modelId)) {
+    if (this.clientSessionId && this.clientSessionId !== config.sessionId) {
       await this.stop();
     }
     if (this.audio.capturing || this.awaitingHalfDuplexResponse) return;
     this.clientSessionId = config.sessionId;
-    this.clientModelId = config.modelId;
     if (this.socket?.readyState === WebSocket.OPEN && this.sessionReady) {
       if (capture) {
         await this.startAudio();
@@ -131,7 +122,8 @@ export class RealtimeAudioController {
       } else {
         await this.audio.ensureOutput();
       }
-      const socket = new WebSocket(runtimeRealtimeUrl(config.modelId), realtimeProtocols());
+      const model = await selectModel(config.model);
+      const socket = new WebSocket(runtimeRealtimeUrl(model.id), runtimeRealtimeProtocols());
       this.socket = socket;
       socket.onmessage = (message) => {
         try {
@@ -230,7 +222,6 @@ export class RealtimeAudioController {
     this.completedTurnOrder = [];
     this.lastCompletedByInputTurn.clear();
     this.clientSessionId = null;
-    this.clientModelId = null;
     this.resetSpeechDetector();
     this.callbacks.onLevel(0);
     this.callbacks.onState("idle");
@@ -355,7 +346,6 @@ export class RealtimeAudioController {
     let offset = 0;
     while (offset < CHUNK_SAMPLES) {
       const head = this.pending[0];
-      if (!head) throw new Error("Incomplete audio chunk");
       const count = Math.min(head.length, CHUNK_SAMPLES - offset);
       chunk.set(head.subarray(0, count), offset);
       offset += count;

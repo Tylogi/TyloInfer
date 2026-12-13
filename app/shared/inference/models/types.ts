@@ -14,7 +14,10 @@ export interface LoadOptions {
   prefixCacheDiskBytes?: number;
   qsaKvBudgetBytes?: number;
   qsaKvRamBudgetBytes?: number;
-  draftModelId?: string;
+  draftModelId?: string | null;
+  mtpModelId?: string | null;
+  draftEnabled?: boolean;
+  loadNativeMtp?: boolean;
   jevModelId?: string;
   jevPriority?: 'primary' | 'jev';
   pinned?: boolean;
@@ -28,6 +31,7 @@ export interface LoadOptions {
   reservePercent?: number;
   kvVramPreallocated?: boolean;
   companionPaths?: string[];
+  streamLayerWeights?: boolean;
 }
 
 export interface ModelDescription {

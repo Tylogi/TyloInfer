@@ -6,7 +6,7 @@
 .configuration-disclosure { margin-top: 4px; border-top: 1px solid var(--line-soft); padding-top: 12px; }
 .configuration-disclosure > summary { width: fit-content; padding: 4px 0; color: var(--ink-soft); font-size: 12px; cursor: pointer; }
 .configuration-disclosure > p, .configuration-effect { margin: 8px 0 14px; color: var(--muted); font-size: 12px; line-height: 1.7; }
-.model-library-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 0 0 22px; color: var(--muted); font-size: 12px; }
+.model-library-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 0 auto 22px; color: var(--muted); font-size: 12px; }
 .model-library-summary > span { display: grid; min-width: 0; align-content: center; gap: 6px; border: 1px solid var(--panel-line); border-radius: 10px; padding: 12px 16px; background: var(--panel-surface); }
 .model-library-summary strong { overflow: hidden; color: var(--ink-soft); font-size: 20px; line-height: 1.2; font-weight: 550; font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
 .checkpoint-available-memory { color: var(--muted); font-size: 11px; line-height: 1.5; }
@@ -47,6 +47,11 @@
 .model-settings-dialog label.qsa-kv-toggle { display: flex; margin: 0; }
 .model-settings-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 12px; margin-top: 20px; border-top: 1px solid var(--line-soft); padding-top: 16px; }
 .model-settings-actions > span { color: var(--muted); font-size: 12px; }
+.model-settings-body .mtp-acceleration-panel { margin-bottom: 20px; }
+.mtp-head-selection { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 10px; min-width: 0; }
+.mtp-head-selection select { max-width: min(340px, 100%); min-width: 0; }
+.mtp-head-selection .mtp-download-link { padding: 4px 0; min-height: 0; border: 0; background: transparent; box-shadow: none; color: var(--accent); font-size: 12px; white-space: nowrap; }
+.mtp-head-selection .mtp-download-link:hover { text-decoration: underline; }
 .model-settings-body .dflash2-panel { margin-bottom: 20px; }
 .dflash2-panel .setting-row small { overflow-wrap: anywhere; }
 .dflash2-panel .model-settings-actions { gap: 8px; margin-top: 0; padding: 12px 0; }

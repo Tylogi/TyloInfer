@@ -35,7 +35,7 @@ describe('SSE 传输', () => {
       eventResponse('event: message\ndata: {"text":\ndata: "hello"}\n\n'),
       onEvent,
     );
-    expect(onEvent).toHaveBeenCalledExactlyOnceWith({ text: 'hello' }, 'message');
+    expect(onEvent).toHaveBeenCalledExactlyOnceWith({ text: 'hello' });
   });
 
   it.each(['data: {"text":"unfinished"}', 'data: {"text":"unfinished"}\n'])(

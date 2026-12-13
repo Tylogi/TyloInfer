@@ -39,19 +39,19 @@ export function ChatPageHeader({ page }: { page: ChatPageState }) {
       </div>
       <div className="chat-screen-actions">
         <div className="chat-model-summary">
-          {inference.availableModelIds.length > 1 ? (
+          {inference.availableModelNames.length > 1 ? (
             <select
               aria-label={tr('对话模型', 'Chat model')}
               disabled={conversation.transitioning}
               onChange={(event) => selectModel(event.target.value)}
               value={inference.selectedModel}
             >
-              {inference.availableModelIds.map((name) => (
-                <option key={name} value={name}>{inference.models.find((model) => model.id === name)?.name ?? name}</option>
+              {inference.availableModelNames.map((name) => (
+                <option key={name} value={name}>{name}</option>
               ))}
             </select>
           ) : (
-            <strong>{inference.selected?.name || tr('尚未选择模型', 'No model selected')}</strong>
+            <strong>{inference.selectedModel || tr('尚未加载模型', 'No model loaded')}</strong>
           )}
           <small>
             {tr(
@@ -62,7 +62,8 @@ export function ChatPageHeader({ page }: { page: ChatPageState }) {
             {tr('流式', 'streaming')}
           </small>
         </div>
-        <ModelVendorMark name={inference.selected?.name ?? inference.selectedModel} />
+        <ModelVendorMark name={inference.selectedModel}
+          architecture={inference.selectedModel === inference.runtime?.model ? inference.runtime.model_capabilities?.architecture_family || inference.runtime.model_type : undefined} />
         <span className={'runtime-status-pill ' + (conversation.conversationReady ? 'running' : 'stopped')}>
           <i />
           {conversation.conversationReady

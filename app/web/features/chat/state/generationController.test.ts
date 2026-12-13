@@ -1,10 +1,10 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { GenerationRecord, Session, GenerationRequest } from '@shared/types/api';
+import type { ResponseResource, Session, StreamRequest } from '@shared/types/api';
 import { GenerationController, type ConversationSnapshot } from './generationController';
-import type { GenerationFrame } from '../../../shared/api/generationProtocol';
+import type { ResponseFrame } from '../../../shared/api/responseProtocol';
 
-const request = { requestId: 'request-a', stream: true } as GenerationRequest;
+const request = { request_id: 'request-a', stream: true } as StreamRequest;
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -16,40 +16,48 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-function persisted(status: GenerationRecord['state'] = 'completed'): ConversationSnapshot {
+function persisted(status: ResponseResource['status'] = 'completed'): ConversationSnapshot {
   return {
-    session: { id: 'session-a', title: 'Session', metadata: {}, archived: false, createdAt: '', updatedAt: '', revision: 2 } as Session,
+    session: { id: 'session-a', state: 'idle', revision: 2 } as Session,
     messages:
       status === 'completed'
         ? [
             {
               id: 'answer',
               role: 'assistant',
-              content: [{ type: 'text', text: 'Hello' }],
-
-              createdAt: '',
+              parts: [{ type: 'text', text: 'Hello' }],
+              parent_id: null,
+              created_at: '',
             },
           ]
         : [],
-    generations: [
+    responses: [
       {
-        model: 'model', inputMessageIds: [], createdAt: '',
-        requestId: 'request-a',
-        state: status,
-        outputMessageIds: status === 'completed' ? ['answer'] : [],
+        id: 'response-a',
+        request_id: 'request-a',
+        status,
+        output_message_id: status === 'completed' ? 'answer' : null,
       },
-    ] as GenerationRecord[],
+    ] as ResponseResource[],
   };
 }
 
-function delta(text: string): GenerationFrame { return { type: 'delta', delta: { content: text } }; }
+function delta(text: string): ResponseFrame {
+  return {
+    protocol_version: '1.0',
+    session_id: 'session-a',
+    sequence: 1,
+    timestamp: '',
+    payload: { type: 'response.text.delta', response_id: 'response-a', delta: text },
+  };
+}
 
 function setup() {
   const transport = deferred<void>();
   const history = deferred<ConversationSnapshot>();
-  let receive!: (frame: GenerationFrame) => void;
+  let receive!: (frame: ResponseFrame) => void;
   const onSynchronized = vi.fn();
-  const onSessionChanged = vi.fn();
+  const onSessionState = vi.fn();
   const stream = vi.fn((_id, _body, callback, signal: AbortSignal, _onAccepted?: () => void) => {
     receive = callback;
     signal.addEventListener(
@@ -62,14 +70,14 @@ function setup() {
   const synchronize = vi.fn(() => history.promise);
   const cancel = vi.fn(async () => undefined);
   const controller = new GenerationController(
-    { onSynchronized, onSessionChanged },
+    { onSynchronized, onSessionState },
     { stream, synchronize, cancel },
   );
   return {
     controller,
     transport,
     history,
-    receive: (frame: GenerationFrame) => receive(frame),
+    receive: (frame: ResponseFrame) => receive(frame),
     onSynchronized,
     stream,
     synchronize,
@@ -145,7 +153,7 @@ describe('GenerationController', () => {
     const onAccepted = vi.fn();
     const running = ctx.controller.start('session-a', request, onAccepted);
     ctx.transport.reject(new Error('HTTP 503'));
-    ctx.history.resolve({ ...persisted('failed'), messages: [], generations: [] });
+    ctx.history.resolve({ ...persisted('failed'), messages: [], responses: [] });
     await running;
     expect(onAccepted).not.toHaveBeenCalled();
     expect(ctx.controller.getSnapshot()).toMatchObject({ phase: 'failed', recoveryNeeded: false });
@@ -190,7 +198,7 @@ describe('GenerationController', () => {
     ctx.controller.reset();
     const nextTransport = deferred<void>();
     ctx.stream.mockImplementationOnce(() => nextTransport.promise);
-    const next = ctx.controller.start('session-b', { ...request, requestId: 'request-b' });
+    const next = ctx.controller.start('session-b', { ...request, request_id: 'request-b' });
     ctx.history.resolve(persisted());
     await old;
     expect(ctx.onSynchronized).not.toHaveBeenCalled();

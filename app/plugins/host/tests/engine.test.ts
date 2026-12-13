@@ -8,6 +8,40 @@ import { fileURLToPath } from 'node:url';
 import { Runtime } from '../../dist/dsh/shared/inference/runtime.js';
 import { EngineAdapter, PROVIDER } from '../../dist/dsh/lib/host/engine.js';
 import { createRpcHandler } from '../../dist/dsh/lib/host/rpc.js';
+import { PluginService } from '../../dist/dsh/lib/host/service.js';
+
+test('plugin HTTP API shares models, listener changes, and authentication with the owner controls', async t => {
+  const f = await fixture(t);
+  const service = new PluginService(f.runtime);
+  await service.api.listen('127.0.0.1', 0);
+  t.after(() => service.close());
+  const rpc = createRpcHandler(f.runtime, 'test', 5000, 300000, service);
+  const call = (endpoint: string, payload = {}, peer: any = owner) => rpc(endpoint, payload, undefined, peer);
+  const info = await call('service/get'); assert.equal(info.ok, true); if (!info.ok) return;
+  const base = info.value.openai_base_url;
+  await f.model.load({ contextSize: 512 });
+  const list = await (await fetch(base + '/models')).json() as any;
+  assert.ok(list.data.some((model: any) => model.id === f.model.id));
+  const enabled = await call('service/authentication', { enabled: true }); assert.equal(enabled.ok, true); if (!enabled.ok) return;
+  assert.equal((await fetch(base + '/models')).status, 401);
+  assert.equal((await fetch(base + '/models', { headers: { Authorization: 'Bearer ' + enabled.value.token } })).status, 200);
+  assert.equal((await call('service/authentication', { enabled: false }, { principal: { kind: 'guest' } })).ok, false);
+  assert.equal((await call('service/authentication', { enabled: false })).ok, true);
+  assert.equal((await fetch(base + '/models')).status, 200);
+  const occupied = new PluginService(f.runtime);
+  await occupied.api.listen('127.0.0.1', 0); t.after(() => occupied.close());
+  const rejected = await call('service/listen', { port: occupied.api.address.port });
+  assert.equal(rejected.ok, false); assert.equal(service.api.address.port, info.value.port);
+  assert.equal((await fetch(base + '/models')).status, 200);
+  assert.equal((await call('service/listen', { port: 70000 })).ok, false);
+  await f.model.unload();
+  await call('models/load', { id: f.model.id, options: { contextSize: 512 } });
+  const jobs = await call('operations/list'); assert.equal(jobs.ok, true); if (!jobs.ok) return;
+  assert.equal(jobs.value.jobs.length, 1); assert.equal(jobs.value.jobs[0].status, 'succeeded');
+  assert.equal(JSON.stringify(jobs.value).includes(enabled.value.token), false);
+  await call('operations/remove', { id: jobs.value.jobs[0].id, confirmed: true });
+  assert.equal(f.model.describe().state, 'loaded');
+});
 
 const owner = { principal: { kind: 'owner' } };
 const hardware = async () => ({ cpuName: 'fixture', cpuCores: 1, memoryArchitecture: 'unknown' as const, host: { totalBytes: 2 ** 30, availableBytes: 2 ** 30 }, devices: [] });
@@ -35,6 +69,36 @@ async function fixture(t: any) {
 }
 const request = (model: string, text: string) => ({ provider: PROVIDER, model, messages: [{ role: 'user' as const, content: [{ type: 'text' as const, text }] }] });
 async function collect(stream: AsyncIterable<any>) { const result = []; for await (const item of stream) result.push(item); return result; }
+
+test('Studio reads provide complete page data through the owner RPC', async t => {
+  const f = await fixture(t); let inspections = 0;
+  t.mock.method(f.model, 'analysis', async () => { inspections++; return { config: { model_type: 'qwen4', num_hidden_layers: 2, hidden_size: 256, num_attention_heads: 4, num_key_value_heads: 2, max_position_embeddings: 32768 },
+    paths: [f.path], tensors: { 'layers.0.q_proj.weight': { shape: [256, 256], nbytes: 32768, dtype: 'Q4_K', category: 'attention', projection: 'q', layer: 0 } } }; });
+  t.mock.method(f.model, 'capabilities', async () => ({ backend: 'cuda', mtp_available: true }));
+  const catalog = await f.call('studio/read', { resource: 'catalog' });
+  assert.equal(catalog.ok, true); if (!catalog.ok) return;
+  assert.equal(catalog.value.data[0].id, f.model.id); assert.equal(catalog.value.data[0].tensor_count, 1);
+  assert.equal(catalog.value.data[0].estimated_resident_weight_bytes, 32768);
+  await f.call('studio/read', { resource: 'catalog' }); assert.equal(inspections, 1);
+  await f.model.load({ contextSize: 512 });
+  for (const resource of ['status', 'instances', 'serving', 'analysis', 'cache_profile']) {
+    const result = await f.call('studio/read', { resource, model: f.model.id });
+    assert.equal(result.ok, true, resource); if (!result.ok) continue;
+    if (resource === 'status') { assert.equal(result.value.backend, 'cuda'); assert.equal(result.value.instance_id, f.model.id); }
+    if (resource === 'instances') { assert.equal(result.value.data[0].state, 'ready'); assert.equal(result.value.data[0].model, f.model.describe().name); }
+    if (resource === 'analysis') { assert.equal(result.value.layer_count, 2); assert.equal(result.value.tensors[0].format, 'Q4_K'); }
+    if (resource === 'serving') assert.equal(result.value.activity[0].model, f.model.describe().name);
+  }
+  const folder = await f.call('studio/read', { resource: 'directory', path: f.options.directory });
+  assert.equal(folder.ok, true); if (folder.ok) assert.ok(folder.value.files.some(file => file.name === 'fixture.tq'));
+  assert.equal((await f.call('studio/read', { resource: 'catalog' }, undefined, { principal: { kind: 'guest' } })).ok, false);
+  assert.equal((await f.call('studio/read', { resource: 'analysis', model: '../escape' })).ok, false);
+  const changed = await f.call('policy/configure', { mtpEnabled: false }); assert.equal(changed.ok, true);
+  assert.equal(f.runtime.models.policy.mtpEnabled, false);
+  const policy = await f.call('studio/read', { resource: 'policy' }); if (policy.ok) assert.equal(policy.value.mtpEnabled, false);
+  assert.equal((await f.call('policy/configure', { arbitrary: 1 })).ok, false);
+  assert.equal((await f.call('policy/configure', { mtpEnabled: true }, undefined, { principal: { kind: 'guest' } })).ok, false);
+});
 
 test('plugin manages models and generates through stdio with HTTP unavailable', async t => {
   t.mock.method(globalThis, 'fetch', () => { throw new Error('HTTP must not be used'); });

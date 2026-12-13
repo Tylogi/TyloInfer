@@ -16,6 +16,8 @@ export class Downloads {
   private readonly reserveBytes: number;
   readonly allowHttp: boolean;
   readonly onComplete?: (directory: string) => void | Promise<void>;
+  private readonly reclaimSpace?: DownloadsOptions['reclaimSpace'];
+  private reservationUpdate: Promise<void> = Promise.resolve();
   private readonly objects = new Map<string, Download>();
   private readonly running = new Set<string>();
   private readonly reservations = new Map<string, number>();
@@ -29,6 +31,7 @@ export class Downloads {
     this.reserveBytes = options.reserveBytes ?? 64 * 1024 * 1024;
     this.allowHttp = options.allowHttp ?? false;
     this.onComplete = options.onComplete;
+    this.reclaimSpace = options.reclaimSpace;
     if (!Number.isSafeInteger(this.concurrency) || this.concurrency < 1 || this.concurrency > 16 || !Number.isSafeInteger(this.reserveBytes) || this.reserveBytes < 0) throw new ServerError(400, 'download_configuration', 'Download concurrency or free space reservation is invalid.');
     this.root = this.rootDirectory(database.getSetting('downloads.directory', resolve(root)));
     database.connection.exec(`
@@ -51,8 +54,18 @@ export class Downloads {
     this.schedule();
   }
 
-  directory(): { path: string; availableBytes: number } {
-    return { path: this.root, availableBytes: this.available(this.root) };
+  directory() {
+    const volume = statfsSync(this.root);
+    const reservedBytes = [...this.reservations.values()].reduce((sum, n) => sum + n, 0);
+    return { path: this.root, availableBytes: Math.max(0, this.available(this.root) - reservedBytes),
+      freeBytes: volume.bfree * volume.bsize, totalBytes: volume.blocks * volume.bsize, reservedBytes,
+      evictPrefixCache: this.database.getSetting('downloads.evictPrefixCache', false) };
+  }
+
+  configureStorage(evictPrefixCache: boolean) {
+    if (typeof evictPrefixCache !== 'boolean') throw new ServerError(400, 'invalid_configuration', 'evictPrefixCache must be boolean');
+    this.database.setSetting('downloads.evictPrefixCache', evictPrefixCache);
+    return this.directory();
   }
 
   setDirectory(path: string): { path: string; availableBytes: number } {
@@ -209,9 +222,17 @@ export class Downloads {
     return target;
   }
 
-  reserve(record: RecordData): void {
+  async reserve(record: RecordData): Promise<void> {
+    const update = this.reservationUpdate.then(() => this.updateReservation(record));
+    this.reservationUpdate = update.catch(() => {});
+    return update;
+  }
+
+  private async updateReservation(record: RecordData): Promise<void> {
     const remaining = record.files.reduce((sum, file) => sum + Math.max(0, (file.size ?? 0) - file.downloaded), 0);
     const reserved = [...this.reservations.entries()].reduce((sum, [id, bytes]) => sum + (id === record.id ? 0 : bytes), 0);
+    const shortage = remaining - (this.available(record.root) - this.reserveBytes - reserved);
+    if (shortage > 0 && this.database.getSetting('downloads.evictPrefixCache', false)) await this.reclaimSpace?.(record.root, shortage);
     if (this.available(record.root) - this.reserveBytes - reserved < remaining) throw new ServerError(507, 'disk_full', 'There is not enough free disk space for the download.');
     this.reservations.set(record.id, remaining);
   }
@@ -358,7 +379,7 @@ export class Download {
     record.bytesPerSecond = 0;
     this.downloads.save(record, 'started');
     try {
-      this.downloads.reserve(record);
+      await this.downloads.reserve(record);
       for (const file of record.files) {
         this.controller.signal.throwIfAborted();
         await this.file(record, file, this.controller.signal);
@@ -421,7 +442,7 @@ export class Download {
         }
         const etag = response.headers.get('etag');
         file.etag = etag && !etag.startsWith('W/') ? etag : undefined;
-        this.downloads.reserve(record);
+        await this.downloads.reserve(record);
         this.downloads.save(record);
         if (!response.body) throw new ServerError(502, 'download_body', 'The download source returned no body.');
         const reader = response.body.getReader();

@@ -13,7 +13,8 @@ const productVersion = app.version;
 const manifest = {
   name: '@tyloinfer/dsh-plugin', version: productVersion, type: 'module', private: true,
   license: 'Apache-2.0', engines: { dsh: app.dependencies['@deepseek-ai/dsh'], node: app.engines.node },
-  dependencies: Object.fromEntries((['@deepseek-ai/schemastery', '@deepseek-ai/dsh-llm', 'onnxruntime-node', 'fflate', 'pdfjs-dist', 'saxes'] as const).map(name => [name, app.dependencies[name]])),
+  dependencies: Object.fromEntries((['@deepseek-ai/schemastery', '@deepseek-ai/dsh-llm', 'onnxruntime-node', 'fflate', 'pdfjs-dist', 'saxes', 'ws'] as const).map(name => [name, app.dependencies[name]])),
+  imports: { '#manifest': './package.json' },
   exports: { '.': { types: './lib/host/index.d.ts', default: './lib/host/index.js' },
     './client': './lib/client.js', './locale/*.json': './host/locale/*.json', './package.json': './package.json' },
   dsh: {
@@ -37,7 +38,7 @@ const manifest = {
 };
 // The Client shows the Studio presentation inside the host shell, so the shared
 // styles are scoped to one class instead of leaking onto the host document.
-const stylePaths = ['styles/tokens.css', 'styles/base.css', 'styles/components.css', 'styles/lists.css', 'styles/dialogs.css', 'ui/primitives.css', 'features/models/model-workbench.css', 'styles/configuration-layout.css', 'features/models/model-load-context.css', 'features/models/model-delete.css', 'features/runtime/runtime.css', 'features/runtime/serving.css', 'features/runtime/cache.css', 'features/runtime/logs.css', 'features/connections/connections.css', 'features/connections/service-layout.css', 'features/models/model-browser.css', 'features/models/community-model-browser.css', 'features/analysis/analysis.css', 'styles/model-vendor.css', 'styles/responsive.css', 'styles/selects.css', 'styles/numeric-values.css', 'styles/typography.css'];
+const stylePaths = ['styles/tokens.css', 'styles/base.css', 'styles/components.css', 'styles/lists.css', 'styles/dialogs.css', 'ui/primitives.css', 'features/models/model-workbench.css', 'styles/configuration-layout.css', 'features/models/model-load-context.css', 'features/models/model-load-progress.css', 'features/models/model-delete.css', 'features/runtime/runtime.css', 'features/runtime/serving.css', 'features/runtime/cache.css', 'features/runtime/logs.css', 'features/connections/connections.css', 'features/connections/service-layout.css', 'features/models/model-browser.css', 'features/models/community-model-browser.css', 'features/analysis/analysis.css', 'styles/model-vendor.css', 'styles/responsive.css', 'styles/selects.css', 'styles/numeric-values.css', 'styles/typography.css'];
 const scopedStyles = [];
 for (const path of stylePaths) {
   const tree = postcss.parse(await readFile(new URL(path, sharedSource), 'utf8'));
@@ -85,6 +86,8 @@ await writeFile(new URL(manifest.exports['./client'], output), `window.__ModuleL
 
 await cp(new URL('../dist/plugins/host/', import.meta.url), new URL('lib/host/', output), { recursive: true });
 await cp(new URL('../dist/shared/inference/', import.meta.url), new URL('shared/inference/', output), { recursive: true });
+await cp(new URL('../dist/shared/views/', import.meta.url), new URL('shared/views/', output), { recursive: true });
+await cp(new URL('../dist/server/', import.meta.url), new URL('server/', output), { recursive: true, filter: source => !/[\\/]tests(?:[\\/]|$)/.test(source) && !source.endsWith('main.js') });
 await cp(new URL('./host/locale/', import.meta.url), new URL('host/locale/', output), { recursive: true });
 await copyFile(new URL(dsbot ? 'dsbot.patch.yml' : 'cordis.patch.yml', import.meta.url), new URL('cordis.patch.yml', output));
 await writeFile(new URL('package.json', output), JSON.stringify(manifest, null, 2) + '\n');

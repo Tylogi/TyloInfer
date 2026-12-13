@@ -14,21 +14,25 @@ import { setVoiceLevel } from '../voice/voiceLevelStore';
 import { ChatComposer } from './components/ChatComposer';
 import { ChatToolbar } from './components/ChatToolbar';
 import { SavedMessageList } from './SavedMessageList';
-import type { Message, Session } from '@shared/types/api';
+import type { JobResource, Message, RuntimeModel, Session } from '@shared/types/api';
 import { sessionsApi } from '../../shared/api/resources/sessions';
 import { studioConfirm } from '../../studio';
 import { TooltipProvider } from '../../shared/ui/Tooltip';
-import type { ModelDescription } from '../../shared/api/resources/modelObjects';
+import { useJobStore } from '../../stores/jobStore';
 
 const mockRuntime = {
   runtime: null,
-  models: [] as ModelDescription[],
+  models: [] as RuntimeModel[],
+  instances: [],
+  jobs: [],
   capabilities: null,
   realtime: null,
+  voiceComponent: null,
   studio: null,
   selectedModel: '',
   setSelectedModel: vi.fn(),
   refreshRuntime: vi.fn().mockResolvedValue(undefined),
+  addJob: vi.fn(),
   reloadService: vi.fn().mockResolvedValue(undefined),
   connectionRevision: 1,
   ready: true,
@@ -68,13 +72,13 @@ vi.mock('../../shared/api/resources/sessions', async (importOriginal) => {
       ...actual.sessionsApi,
       listSessions: vi.fn().mockResolvedValue([]),
       listMessages: vi.fn().mockResolvedValue([]),
-      listGenerations: vi.fn().mockResolvedValue([]),
+      listResponses: vi.fn().mockResolvedValue([]),
     },
   };
 });
 
 describe('ChatProvider conversation deletion confirmation', () => {
-  const first = { id: 'a', title: 'First chat', archived: false, createdAt: '', updatedAt: '', metadata: { mode: 'text' }, revision: 0 } as Session;
+  const first = { id: 'a', title: 'First chat', model: 'model-a', mode: 'text', revision: 0 } as Session;
   const second = { ...first, id: 'b', title: 'Second chat' };
   const wrapper = ({ children }: { children: ReactNode }) => (
     <MemoryRouter initialEntries={['/chat']}><ChatProvider>{children}</ChatProvider></MemoryRouter>
@@ -133,14 +137,14 @@ vi.mock('../../studio', () => ({
 }));
 
 describe('ChatProvider model-independent conversations', () => {
-  const session = { id: 'old-chat', title: 'Old chat', archived: false, createdAt: '', updatedAt: '', metadata: { mode: 'text' }, revision: 0 } as Session;
+  const session = { id: 'old-chat', title: 'Old chat', model: 'unloaded-model', mode: 'text', revision: 0 } as Session;
   const wrapper = ({ children }: { children: ReactNode }) => (
     <MemoryRouter initialEntries={['/chat']}><ChatProvider>{children}</ChatProvider></MemoryRouter>
   );
   beforeEach(() => {
     vi.clearAllMocks();
     useConversationStore.getState().reset();
-    mockRuntime.models = [{ id: 'model-a' }, { id: 'model-b' }] as ModelDescription[];
+    mockRuntime.models = [{ id: 'model-a' }, { id: 'model-b' }] as RuntimeModel[];
     mockRuntime.selectedModel = 'model-a';
     vi.mocked(sessionsApi.listSessions).mockResolvedValue([session]);
   });
@@ -187,6 +191,7 @@ describe('ChatProvider Context 重渲染拦截与缓存', () => {
     useConversationStore.getState().reset();
     useDraftStore.setState({ drafts: {} });
     setVoiceLevel(0);
+    useJobStore.getState().setJobs([]);
   });
 
   it('Profiler 计数表明草稿与音量更新不会提交无关历史列表', async () => {
@@ -200,7 +205,7 @@ describe('ChatProvider Context 重渲染拦截与缓存', () => {
       return (
         <SavedMessageList
           messages={messages}
-          generations={{}}
+          responses={{}}
           busy={busy}
           tr={mockTr}
           editDraft={null}
@@ -242,7 +247,7 @@ describe('ChatProvider Context 重渲染拦截与缓存', () => {
     expect(commits).toEqual(baseline);
 
     const message = {
-      id: 'history-1', role: 'user', content: [{ type: 'text', text: 'saved' }], createdAt: '2026-09-23T00:00:00Z',
+      id: 'history-1', role: 'user', parts: [{ type: 'text', text: 'saved' }], created_at: '2026-09-23T00:00:00Z',
     } as Message;
     act(() => useConversationStore.getState().setMessages([message]));
     expect(commits.history).toBeGreaterThan(baseline.history);
@@ -254,7 +259,12 @@ describe('ChatProvider Context 重渲染拦截与缓存', () => {
     expect(commits.toolbar - afterHistory.toolbar).toBe(10);
     expect(commits.history).toBe(afterHistory.history);
 
-
+    const afterVoice = { ...commits };
+    for (let index = 1; index <= 10; index += 1)
+      act(() => useJobStore.getState().setJobs([{
+        id: 'job-a', kind: 'quantization', status: 'running', payload: {}, progress: index / 10,
+      } as JobResource]));
+    expect(commits).toEqual(afterVoice);
   });
 
   it('消息写入 store 时不会更新只订阅聊天命令的 Context 消费者', async () => {

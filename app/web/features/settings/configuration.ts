@@ -1,6 +1,5 @@
 
-import type { SessionMode } from '@shared/types/api';
-import type { NativeRuntimeStatus } from '../../shared/api/resources/modelObjects';
+import { RealtimeCapabilities, RuntimeStatus, SessionMode } from '@shared/types/api';
 
 export type UiLanguage = "system" | "zh-CN" | "en";
 
@@ -74,8 +73,8 @@ export const PRESETS: Record<Exclude<PresetName, "custom">, Partial<GenerationSe
 export function modeTemplateSettings(
   current: GenerationSettings,
   mode: SessionMode,
-  runtime: NativeRuntimeStatus | null,
-  realtime: { available?: boolean; defaults?: Record<string, unknown> } | null,
+  runtime: RuntimeStatus | null,
+  realtime: RealtimeCapabilities | null,
 ): GenerationSettings {
   const voice = mode !== "text";
   const defaults = (voice

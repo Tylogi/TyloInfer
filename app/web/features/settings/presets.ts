@@ -1,6 +1,6 @@
 
-import type { Preset, SessionMode } from '@shared/types/api';
-import { type GenerationSettings, DEFAULT_SETTINGS } from './configuration';
+import { GenerationPresetResource, SessionMode } from '@shared/types/api';
+import { GenerationSettings, DEFAULT_SETTINGS } from './configuration';
 
 export type StoredPresetSettings = Pick<
   GenerationSettings,
@@ -134,60 +134,75 @@ export function loadStoredPresets(key = STORED_PRESETS_KEY): StoredPreset[] {
 }
 
 
-export function storedPresetFromResource(preset: Preset): StoredPreset {
-  const options = preset.options;
+export function storedPresetFromResource(preset: GenerationPresetResource): StoredPreset {
+  const sampling = preset.settings.sampling;
   return {
     id: preset.id,
     name: preset.name,
     settings: {
-      systemPrompt: preset.systemPrompt ?? '',
-      maxTokens: options.maxTokens ?? DEFAULT_SETTINGS.maxTokens,
-      temperature: options.temperature ?? DEFAULT_SETTINGS.temperature,
-      topP: options.topP ?? DEFAULT_SETTINGS.topP,
-      topK: options.topK ?? DEFAULT_SETTINGS.topK,
-      repetitionPenalty: options.repetitionPenalty ?? DEFAULT_SETTINGS.repetitionPenalty,
-      presencePenalty: options.presencePenalty ?? DEFAULT_SETTINGS.presencePenalty,
-      frequencyPenalty: options.frequencyPenalty ?? DEFAULT_SETTINGS.frequencyPenalty,
-      enableThinking: options.template?.enable_thinking === true,
-      enableVision: options.enableVision ?? DEFAULT_SETTINGS.enableVision,
-      enableMtp: options.enableMtp ?? DEFAULT_SETTINGS.enableMtp,
-      reasoningEffort: typeof options.template?.reasoning_effort === 'string' ? options.template.reasoning_effort : '',
-      excludeReasoning: options.includeReasoningHistory === false,
-      seed: options.seed ?? null,
+      systemPrompt: preset.settings.system_prompt ?? "",
+      maxTokens: sampling.max_tokens ?? DEFAULT_SETTINGS.maxTokens,
+      temperature: sampling.temperature,
+      topP: sampling.top_p,
+      topK: sampling.top_k,
+      repetitionPenalty: sampling.repetition_penalty,
+      presencePenalty: sampling.presence_penalty,
+      frequencyPenalty: sampling.frequency_penalty,
+      enableThinking: sampling.enable_thinking,
+      enableVision: sampling.enable_vision,
+      enableMtp: sampling.enable_mtp,
+      reasoningEffort: sampling.reasoning_effort ?? "",
+      excludeReasoning: !preset.settings.include_reasoning_history,
+      seed: sampling.seed ?? null,
     },
-    inheritGlobalSettings: preset.metadata.inheritGlobalSettings !== false,
-    contextSize: typeof preset.metadata.contextSize === 'number' ? preset.metadata.contextSize : null,
+    inheritGlobalSettings:
+      typeof preset.metadata?.inherit_global_settings === "boolean"
+        ? preset.metadata.inherit_global_settings
+        : true,
+    contextSize: preset.context_size,
     model: preset.model,
-    mode: ['text', 'voice', 'full_duplex'].includes(String(preset.metadata.mode)) ? preset.metadata.mode as SessionMode : null,
-    icon: typeof preset.metadata.icon === 'string' ? preset.metadata.icon : undefined,
-    updatedAt: preset.updatedAt,
+    mode: preset.mode,
+    icon: typeof preset.metadata?.icon === "string" ? preset.metadata.icon : undefined,
+    updatedAt: preset.updated_at,
   };
 }
 
-export function presetResourceBody(preset: StoredPreset, fallbackModel: string, fallbackMode: SessionMode): Omit<Preset, 'id' | 'createdAt' | 'updatedAt'> {
+
+export function presetResourceBody(
+  preset: StoredPreset,
+  fallbackModel: string,
+  fallbackMode: SessionMode,
+): Omit<GenerationPresetResource, "id" | "created_at" | "updated_at"> {
   return {
     name: preset.name,
     model: preset.model ?? fallbackModel,
-    systemPrompt: preset.settings.systemPrompt,
-    options: {
-      maxTokens: preset.settings.maxTokens,
-      temperature: preset.settings.temperature,
-      topK: preset.settings.topK,
-      topP: preset.settings.topP,
-      presencePenalty: preset.settings.presencePenalty,
-      frequencyPenalty: preset.settings.frequencyPenalty,
-      repetitionPenalty: preset.settings.repetitionPenalty,
-      ...(preset.settings.seed === null ? {} : { seed: preset.settings.seed }),
-      enableVision: preset.settings.enableVision,
-      enableMtp: preset.settings.enableMtp,
-      template: { enable_thinking: preset.settings.enableThinking, reasoning_effort: preset.settings.reasoningEffort },
-      includeReasoningHistory: !preset.settings.excludeReasoning,
+    mode: preset.mode ?? fallbackMode,
+    settings: {
+      sampling: {
+        max_tokens: preset.settings.maxTokens,
+        temperature: preset.settings.temperature,
+        top_k: preset.settings.topK,
+        top_p: preset.settings.topP,
+        presence_penalty: preset.settings.presencePenalty,
+        frequency_penalty: preset.settings.frequencyPenalty,
+        repetition_penalty: preset.settings.repetitionPenalty,
+        seed: preset.settings.seed,
+        enable_thinking: preset.settings.enableThinking,
+        enable_vision: preset.settings.enableVision,
+        enable_mtp: preset.settings.enableMtp,
+        reasoning_effort: preset.settings.reasoningEffort || null,
+      },
+      system_prompt: preset.settings.systemPrompt || null,
+      include_reasoning_history: !preset.settings.excludeReasoning,
+      input_role: "user",
+      tools: [],
+      tool_choice: "auto",
+      response_format: { type: "text" },
     },
+    context_size: preset.contextSize,
     metadata: {
-      mode: preset.mode ?? fallbackMode,
-      contextSize: preset.contextSize,
       icon: preset.icon || preset.name.slice(0, 1).toLocaleUpperCase(),
-      inheritGlobalSettings: preset.inheritGlobalSettings,
+      inherit_global_settings: preset.inheritGlobalSettings,
     },
   };
 }

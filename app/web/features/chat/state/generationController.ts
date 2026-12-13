@@ -1,9 +1,9 @@
 
 import { sessionsApi } from '../../../shared/api/resources/sessions';
 import { ApiError } from '../../../shared/api/client';
-import { streamGeneration } from '../../../shared/api/generations';
-import type { Message, GenerationRecord, Session, GenerationRequest } from '@shared/types/api';
-import type { GenerationFrame } from '../../../shared/api/generationProtocol';
+import { streamResponse } from '../../../shared/api/responses';
+import type { Message, ResponseResource, Session, StreamRequest } from '@shared/types/api';
+import type { ResponseFrame } from '../../../shared/api/responseProtocol';
 
 export type GenerationPhase =
   | 'idle'
@@ -33,18 +33,18 @@ export interface GenerationSnapshot {
 export interface ConversationSnapshot {
   session: Session;
   messages: Message[];
-  generations: GenerationRecord[];
+  responses: ResponseResource[];
 }
 
 interface GenerationServices {
   stream: (
     sessionId: string,
-    request: GenerationRequest,
-    onFrame: (frame: GenerationFrame) => void,
+    request: StreamRequest,
+    onFrame: (frame: ResponseFrame) => void,
     signal: AbortSignal,
     onAccepted?: () => void,
   ) => Promise<void>;
-  cancel: (sessionId: string, requestId: string, signal: AbortSignal) => Promise<unknown>;
+  cancel: (sessionId: string, signal: AbortSignal) => Promise<unknown>;
   synchronize: (sessionId: string, signal: AbortSignal) => Promise<ConversationSnapshot>;
 }
 
@@ -52,7 +52,7 @@ export interface GenerationCallbacks {
 
   onSynchronized: (snapshot: ConversationSnapshot) => void;
 
-  onSessionChanged: (session: Session) => void;
+  onSessionState: (sessionId: string, state: Session['state'], revision: number) => void;
 }
 
 interface GenerationRun {
@@ -71,15 +71,15 @@ interface GenerationRun {
 }
 
 const services: GenerationServices = {
-  stream: streamGeneration,
-  cancel: (sessionId, requestId, signal) => sessionsApi.cancelGeneration(sessionId, requestId, signal),
+  stream: streamResponse,
+  cancel: (sessionId, signal) => sessionsApi.cancelResponse(sessionId, signal),
   synchronize: async (sessionId, signal) => {
-    const [session, messages, generations] = await Promise.all([
+    const [session, messages, responses] = await Promise.all([
       sessionsApi.getSession(sessionId, signal),
       sessionsApi.listMessages(sessionId, signal),
-      sessionsApi.listGenerations(sessionId, signal),
+      sessionsApi.listResponses(sessionId, signal),
     ]);
-    return { session, messages, generations };
+    return { session, messages, responses };
   },
 };
 
@@ -107,16 +107,10 @@ export class GenerationController {
   private active: GenerationRun | null = null;
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
 
-  private callbacks: GenerationCallbacks;
-  private dependencies: GenerationServices;
-
   constructor(
-    callbacks: GenerationCallbacks,
-    dependencies: GenerationServices = services,
-  ) {
-    this.callbacks = callbacks;
-    this.dependencies = dependencies;
-  }
+    private callbacks: GenerationCallbacks,
+    private dependencies: GenerationServices = services,
+  ) {}
 
 
   subscribe = (listener: () => void): (() => void) => {
@@ -144,25 +138,22 @@ export class GenerationController {
     this.publish({ live: { ...run.output, tools: [...run.output.tools] } });
   }
 
-  private receive(run: GenerationRun, frame: GenerationFrame): void {
-    if (this.active !== run || run.controller.signal.aborted) return;
-    if (frame.type === 'accepted') {
-      this.callbacks.onSessionChanged(frame.session);
+  private receive(run: GenerationRun, frame: ResponseFrame): void {
+    if (this.active !== run || run.controller.signal.aborted || frame.session_id !== run.sessionId)
+      return;
+    const payload = frame.payload;
+    if (payload.type === 'session.state') {
+      this.callbacks.onSessionState(run.sessionId, payload.state, payload.revision);
       return;
     }
-    if (frame.type === 'complete') {
-      run.completed = frame.request.state === 'completed';
-      run.cancelled = frame.request.state === 'cancelled';
-      if (frame.request.error) run.error = frame.request.error;
-      this.callbacks.onSessionChanged(frame.session);
-      return;
-    }
-    if (frame.type !== 'delta') return;
-    run.output.text += frame.delta.content ?? '';
-    run.output.reasoning += frame.delta.reasoning_content ?? '';
-    for (const call of frame.delta.tool_calls ?? []) {
-      run.output.tools[call.index] = (run.output.tools[call.index] ?? '') + (call.function?.arguments ?? '');
-    }
+    if (payload.type === 'response.interrupted') run.cancelled = true;
+    if (payload.type === 'response.completed') run.completed = true;
+    if (payload.type === 'response.text.delta') run.output.text += payload.delta;
+    else if (payload.type === 'response.reasoning.delta') run.output.reasoning += payload.delta;
+    else if (payload.type === 'response.tool_call.delta') {
+      run.output.tools[payload.index] =
+        (run.output.tools[payload.index] ?? '') + payload.arguments_delta;
+    } else return;
     if (this.snapshot.phase === 'submitting') this.publish({ phase: 'streaming' });
     if (this.flushTimer === null) this.flushTimer = setTimeout(() => this.flush(run), 32);
   }
@@ -174,12 +165,12 @@ export class GenerationController {
   }
 
 
-  async start(sessionId: string, request: GenerationRequest, onAccepted?: () => void): Promise<void> {
+  async start(sessionId: string, request: StreamRequest, onAccepted?: () => void): Promise<void> {
     if (isGenerationBusy(this.snapshot.phase) || this.snapshot.recoveryNeeded) {
       throw new Error('Wait for the current response to synchronize before sending again');
     }
     const run: GenerationRun = {
-      id: request.requestId,
+      id: request.request_id,
       sessionId,
       accepted: false,
       onAccepted,
@@ -238,7 +229,7 @@ export class GenerationController {
         5000,
       );
       try {
-        await this.dependencies.cancel(run.sessionId, run.id, controller.signal);
+        await this.dependencies.cancel(run.sessionId, controller.signal);
       } catch (error) {
         if (!(error instanceof ApiError && error.status === 409)) run.error = describeError(error);
       } finally {
@@ -262,22 +253,22 @@ export class GenerationController {
     try {
       const persisted = await this.dependencies.synchronize(run.sessionId, controller.signal);
       if (this.active !== run) return;
-      const response = persisted.generations.find((item) => item.requestId === run.id);
+      const response = persisted.responses.find((item) => item.request_id === run.id);
       if (run.completed && !response)
         throw new Error('The completed response is not yet available in history');
-      if (response?.state === 'running') {
+      if (response?.status === 'running' || persisted.session.state === 'processing') {
         throw new Error(
           'The server is still processing this response. Synchronize again before sending.',
         );
       }
       const storedOutput = Boolean(
-        response?.outputMessageIds.length &&
-        response.outputMessageIds.every((id) => persisted.messages.some((item) => item.id === id)),
+        response?.output_message_id &&
+        persisted.messages.some((item) => item.id === response.output_message_id),
       );
-      if (response?.state === 'completed' && !storedOutput)
+      if (response?.status === 'completed' && !storedOutput)
         throw new Error('The completed response is not yet available in history');
-      if ((response?.state === 'failed' || response?.state === 'interrupted') && !run.error)
-        run.error = response.error ?? 'The server could not complete this generation';
+      if (response?.status === 'failed' && !run.error)
+        run.error = 'The server could not complete this response';
       if (response) this.accept(run);
       this.callbacks.onSynchronized(persisted);
       const hasPartial = Boolean(
@@ -285,15 +276,15 @@ export class GenerationController {
       );
       this.publish({
         phase:
-          storedOutput && response?.state === 'completed'
+          storedOutput && response?.status === 'completed'
             ? 'completed'
-            : response?.state === 'cancelled' || run.cancelled
+            : response?.status === 'cancelled' || run.cancelled
               ? 'cancelled'
               : run.error
                 ? 'failed'
                 : 'completed',
         live: storedOutput || !hasPartial ? null : this.snapshot.live,
-        error: response?.state === 'completed' ? null : run.error,
+        error: response?.status === 'completed' ? null : run.error,
         recoveryNeeded: false,
       });
     } catch (error) {

@@ -1,15 +1,19 @@
-import type { Preset } from '@shared/types/api';
+import type { GenerationPresetResource } from '@shared/types/api';
+import type { Preset } from '../../../../server/sessions/types';
 import { request } from '../client';
-
-type PresetInput = Omit<Preset, 'id' | 'createdAt' | 'updatedAt'>;
-
+import { presetView } from '../sessionViews';
+import { generationOptions } from '../nativeSampling';
+const input = (p: Omit<GenerationPresetResource, 'id' | 'created_at' | 'updated_at'>) => ({ name: p.name, model: p.model ?? undefined,
+  systemPrompt: p.settings.system_prompt ?? undefined,
+  options: { ...generationOptions(p.settings.sampling), includeReasoningHistory: p.settings.include_reasoning_history, tools: p.settings.tools, toolChoice: p.settings.tool_choice, responseFormat: p.settings.response_format },
+  metadata: { ...p.metadata, mode: p.mode, context_size: p.context_size, settings: p.settings } });
 export const presetsApi = {
-  async generationPresets(): Promise<Preset[]> { return (await request<{ presets: Preset[] }>('/api/presets')).presets; },
-  createGenerationPreset(body: PresetInput): Promise<Preset> {
-    return request('/api/presets', { method: 'POST', body: JSON.stringify(body) });
+  async generationPresets() { return (await request<{ presets: Preset[] }>('/api/presets')).presets.map(presetView); },
+  async createGenerationPreset(p: Omit<GenerationPresetResource, 'id' | 'created_at' | 'updated_at'>) {
+    return presetView(await request<Preset>('/api/presets', { method: 'POST', body: JSON.stringify(input(p)) }));
   },
-  updateGenerationPreset(id: string, body: PresetInput): Promise<Preset> {
-    return request(`/api/presets/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(body) });
+  async updateGenerationPreset(id: string, p: Omit<GenerationPresetResource, 'id' | 'created_at' | 'updated_at'>) {
+    return presetView(await request<Preset>(`/api/presets/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(input(p)) }));
   },
-  async deleteGenerationPreset(id: string): Promise<void> { await request(`/api/presets/${encodeURIComponent(id)}`, { method: 'DELETE' }); },
+  async deleteGenerationPreset(id: string) { await request(`/api/presets/${encodeURIComponent(id)}`, { method: 'DELETE' }); },
 };

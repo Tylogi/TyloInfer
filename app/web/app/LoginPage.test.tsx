@@ -2,8 +2,10 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ApiError, getApiToken, request, setApiBaseUrl, setApiToken, setBrowserServiceUrl } from '../shared/api/client';
-import { modelObjects } from '../shared/api/resources/modelObjects';
+import { runtimeApi } from '../shared/api/resources/runtime';
 import { saveStudioCredential } from '../studio';
+import { useJobStore } from '../stores/jobStore';
+import { invalidateNativeState } from '../shared/api/nativeState';
 import { RuntimeProvider } from './RuntimeProvider';
 import { StudioShell } from './StudioShell';
 
@@ -44,16 +46,20 @@ function submit(key = validKey) {
 
 beforeEach(() => {
   enabled = true;
+  invalidateNativeState();
   setApiBaseUrl(''); setApiToken(''); setBrowserServiceUrl('');
+  useJobStore.getState().setJobs([]);
   vi.mocked(saveStudioCredential).mockResolvedValue(undefined);
   fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
-    if (url === '/health') return response({status:'ok',server:'server-id',version:'0.1.0',pid:1});
     if (enabled && new Headers(init?.headers).get('Authorization') !== `Bearer ${validKey}`) {
-      return response({ error: { code: 'unauthorized', message: 'invalid API credential' } }, 401);
+      return response({ error: { code: 'unauthorized', message: 'invalid API credential', retryable: false, details: {} } }, 401);
     }
-    if (url === '/api/server') return response({id:'server-id'});
-    if (url === '/api/models') return response({models:[]});
-    throw new Error(`Unexpected route ${url}`);
+    if (url === '/api/models') return response({ models: [] });
+    if (url === '/api/downloads') return response({ downloads: [] });
+    if (url === '/api/hardware') return response({ host: {}, devices: [], memoryArchitecture: 'discrete' });
+    if (url === '/api/server/policy') return response({ mtpEnabled: true });
+    if (url === '/api/voice') return response({ state: 'missing' });
+    return response({});
   });
   vi.stubGlobal('fetch', fetchMock);
 });
@@ -113,10 +119,10 @@ it('keeps network failures separate from authentication failures', async () => {
 
 it('does not mistake insufficient scope for an invalid or missing key', async () => {
   fetchMock.mockImplementation(async () => response({ error: {
-    code: 'insufficient_scope', message: 'Missing models:read scope',
+    code: 'insufficient_scope', message: 'Missing jobs scope', retryable: false, details: {},
   } }, 403));
   mount('/runtime');
-  await screen.findByText(/Missing models:read scope/);
+  await screen.findByText(/Missing jobs scope/);
   expect(screen.queryByRole('heading', { name: 'Sign in' })).not.toBeInTheDocument();
 });
 
@@ -125,7 +131,7 @@ it('returns to sign-in when a currently open page receives a 401', async () => {
   mount();
   await screen.findByText('Overview content');
   enabled = true;
-  await act(async () => { await expect(request('/api/models')).rejects.toBeInstanceOf(ApiError); });
+  await act(async () => { await expect(request('/api/v1/models')).rejects.toBeInstanceOf(ApiError); });
   await screen.findByRole('heading', { name: 'Sign in' });
   submit();
   await screen.findByText('Overview content');
@@ -168,10 +174,9 @@ it('keeps a failed credential-vault write on the sign-in page without applying t
   expect(getApiToken()).toBe('');
 });
 
-it('handles structured 401 errors from model refreshes too', async () => {
-  enabled = false;
-  vi.spyOn(modelObjects, 'list').mockRejectedValue(new ApiError(401, { error: {
-    code: 'unauthorized', message: 'invalid API credential',
+it('handles structured 401 errors from runtime refreshes too', async () => {
+  vi.spyOn(runtimeApi, 'runtimeInstances').mockRejectedValue(new ApiError(401, { error: {
+    code: 'unauthorized', message: 'invalid API credential', retryable: false, details: {},
   } }));
   mount();
   await screen.findByRole('heading', { name: 'Sign in' });

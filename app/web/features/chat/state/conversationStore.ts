@@ -1,16 +1,16 @@
 
 import { create } from 'zustand';
 import type { Dispatch, SetStateAction } from 'react';
-import type { Message, GenerationRecord, Session } from '@shared/types/api';
+import type { Message, ResponseResource, Session } from '@shared/types/api';
 
-type Generations = Record<string, GenerationRecord>;
+type Responses = Record<string, ResponseResource>;
 
 
 export interface ConversationState {
   sessions: Session[];
   activeId: string | null;
   messages: Message[];
-  generations: Generations;
+  responses: Responses;
   historyLoadedId: string | null;
   epoch: number;
 
@@ -22,7 +22,7 @@ export interface ConversationState {
 
   setMessages: Dispatch<SetStateAction<Message[]>>;
 
-  setGenerations: Dispatch<SetStateAction<Generations>>;
+  setResponses: Dispatch<SetStateAction<Responses>>;
 
   loadSessions: (epoch: number, sessions: Session[]) => boolean;
 
@@ -32,16 +32,18 @@ export interface ConversationState {
     epoch: number,
     id: string,
     messages: Message[],
-    generations: GenerationRecord[],
+    responses: ResponseResource[],
   ) => void;
 
-  applySynchronized: (session: Session, messages: Message[], generations: GenerationRecord[]) => void;
+  applySynchronized: (session: Session, messages: Message[], responses: ResponseResource[]) => void;
 }
 
 
-function indexGenerations(generations: GenerationRecord[]): Generations {
+function indexResponses(responses: ResponseResource[]): Responses {
   return Object.fromEntries(
-    generations.flatMap((generation) => generation.outputMessageIds.map((id) => [id, generation])),
+    responses
+      .filter((response) => response.output_message_id)
+      .map((response) => [response.output_message_id!, response]),
   );
 }
 
@@ -50,7 +52,7 @@ export const useConversationStore = create<ConversationState>()((set) => ({
   sessions: [],
   activeId: null,
   messages: [],
-  generations: {},
+  responses: {},
   historyLoadedId: null,
   epoch: 0,
   reset: () =>
@@ -58,7 +60,7 @@ export const useConversationStore = create<ConversationState>()((set) => ({
       sessions: [],
       activeId: null,
       messages: [],
-      generations: {},
+      responses: {},
       historyLoadedId: null,
       epoch: state.epoch + 1,
     })),
@@ -74,7 +76,7 @@ export const useConversationStore = create<ConversationState>()((set) => ({
         : {
             activeId,
             messages: [],
-            generations: {},
+            responses: {},
             historyLoadedId: null,
           };
     }),
@@ -82,9 +84,9 @@ export const useConversationStore = create<ConversationState>()((set) => ({
     set((state) => ({
       messages: typeof value === 'function' ? value(state.messages) : value,
     })),
-  setGenerations: (value) =>
+  setResponses: (value) =>
     set((state) => ({
-      generations: typeof value === 'function' ? value(state.generations) : value,
+      responses: typeof value === 'function' ? value(state.responses) : value,
     })),
   loadSessions: (epoch, sessions) => {
     if (useConversationStore.getState().epoch !== epoch) return false;
@@ -92,25 +94,25 @@ export const useConversationStore = create<ConversationState>()((set) => ({
       sessions,
       activeId: sessions[0]?.id ?? null,
       messages: [],
-      generations: {},
+      responses: {},
       historyLoadedId: null,
     });
     return true;
   },
   beginHistory: (id) =>
     set((state) =>
-      state.activeId === id ? { messages: [], generations: {}, historyLoadedId: null } : state,
+      state.activeId === id ? { messages: [], responses: {}, historyLoadedId: null } : state,
     ),
-  applyHistory: (epoch, id, messages, generations) =>
+  applyHistory: (epoch, id, messages, responses) =>
     set((state) =>
       state.epoch === epoch && state.activeId === id
-        ? { messages, generations: indexGenerations(generations), historyLoadedId: id }
+        ? { messages, responses: indexResponses(responses), historyLoadedId: id }
         : state,
     ),
-  applySynchronized: (session, messages, generations) =>
+  applySynchronized: (session, messages, responses) =>
     set((state) => ({
       sessions: state.sessions.map((item) => (item.id === session.id ? session : item)),
-      ...(state.activeId === session.id ? { messages, generations: indexGenerations(generations) } : {}),
+      ...(state.activeId === session.id ? { messages, responses: indexResponses(responses) } : {}),
     })),
 }));
 
@@ -127,5 +129,5 @@ export const conversationActions = {
   setSessions: useConversationStore.getState().setSessions,
   setActiveId: useConversationStore.getState().setActiveId,
   setMessages: useConversationStore.getState().setMessages,
-  setGenerations: useConversationStore.getState().setGenerations,
+  setResponses: useConversationStore.getState().setResponses,
 };

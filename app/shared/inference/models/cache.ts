@@ -355,11 +355,14 @@ export class ModelCache {
 
   async purge(
     namespace?: string,
+    releaseBytes = Infinity,
   ): Promise<{ releasedBytes: number; removed: number; failed: number }> {
     let releasedBytes = 0,
       removed = 0,
       failed = 0;
-    for (const block of await this.scan(namespace)) {
+    const blocks = (await this.scan(namespace)).sort((a, b) => a.stat.mtimeMs - b.stat.mtimeMs);
+    for (const block of blocks) {
+      if (releasedBytes >= releaseBytes) break;
       try {
         const now = await lstat(block.path);
         if (!same(now, block.stat)) {

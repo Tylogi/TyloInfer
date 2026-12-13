@@ -50,7 +50,7 @@ export function useChatPageState() {
 
 
   async function createSession() {
-    await chat.conversation.createSession(active?.metadata.mode);
+    await chat.conversation.createSession(active?.mode);
     if (window.matchMedia('(max-width: 680px)').matches) setChatSessionsOpen(false);
   }
 
@@ -60,7 +60,7 @@ export function useChatPageState() {
   }
 
   function selectModel(value: string) {
-    if (chat.inference.availableModelIds.includes(value)) chat.inference.setSelectedModel(value);
+    if (chat.inference.availableModelNames.includes(value)) chat.inference.setSelectedModel(value);
   }
 
   return {

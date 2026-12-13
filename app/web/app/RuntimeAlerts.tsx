@@ -6,8 +6,9 @@ import { Icon } from '@shared/ui/display';
 
 export function RuntimeAlerts({ connectionProblem }: { connectionProblem: string | null }) {
   const { tr } = useSettings();
-  const { ready, refreshError, loading: selectedModelLoading,
-    reloadService, refreshRuntime } = useRuntime();
+  const { ready, refreshError, jobStreamErrors, loading: selectedModelLoading,
+    reloadService, refreshRuntime, retryJobStreams } = useRuntime();
+  const streamFailures = Object.entries(jobStreamErrors);
   return (
     <div className="runtime-alerts">
       {connectionProblem && (
@@ -34,7 +35,17 @@ export function RuntimeAlerts({ connectionProblem }: { connectionProblem: string
           </button>
         </div>
       )}
-
+      {ready && streamFailures.length > 0 && (
+        <div className="runtime-alert" role="alert">
+          <div>
+            <strong>{tr('任务进度暂时无法更新', 'Task progress is not updating')}</strong>
+            <span>{streamFailures.map(([id, message]) => `${id}: ${message}`).join('; ')}</span>
+          </div>
+          <button onClick={retryJobStreams} type="button">
+            <Icon name="refresh" size={14} />{tr('重新连接任务流', 'Reconnect task streams')}
+          </button>
+        </div>
+      )}
     </div>
   );
 }

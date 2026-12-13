@@ -1,18 +1,18 @@
 
 import { beforeEach, expect, it } from 'vitest';
-import type { Message, GenerationRecord, Session } from '@shared/types/api';
+import type { Message, ResponseResource, Session } from '@shared/types/api';
 import { useConversationStore } from './conversationStore';
 
-const first = { id: 'a', title: 'A', archived: false, createdAt: '', updatedAt: '', metadata: { mode: 'text' }, revision: 0 } as Session;
+const first = { id: 'a', model: 'model-a', title: 'A', mode: 'text', revision: 0 } as Session;
 const second = { ...first, id: 'b', title: 'B' };
 const message = {
   id: 'reply',
   role: 'assistant',
-  content: [],
-
-  createdAt: '',
+  parts: [],
+  parent_id: null,
+  created_at: '',
 } as Message;
-const response = { outputMessageIds: ['reply'], requestId: 'request' } as GenerationRecord;
+const response = { output_message_id: 'reply', id: 'response' } as ResponseResource;
 
 beforeEach(() => useConversationStore.getState().reset());
 
@@ -25,7 +25,7 @@ it('替换活动会话时立即清空历史、响应和就绪标记', () => {
   expect(useConversationStore.getState()).toMatchObject({
     activeId: second.id,
     messages: [],
-    generations: {},
+    responses: {},
     historyLoadedId: null,
   });
 });
@@ -43,7 +43,7 @@ it('重置所有会话数据并拒绝旧连接的列表与历史回写', () => {
     sessions: [],
     activeId: null,
     messages: [],
-    generations: {},
+    responses: {},
     historyLoadedId: null,
   });
 });
@@ -56,7 +56,7 @@ it('切换会话后拒绝迟到的旧历史，即使连接版本没有变化', (
   store.applyHistory(epoch, 'a', [message], [response]);
   expect(useConversationStore.getState().messages).toEqual([]);
   store.applyHistory(epoch, 'b', [message], [response]);
-  expect(useConversationStore.getState().generations.reply).toBe(response);
+  expect(useConversationStore.getState().responses.reply).toBe(response);
   expect(useConversationStore.getState().historyLoadedId).toBe('b');
 });
 
@@ -64,12 +64,12 @@ it('同步更新仅替换目标会话，并只为当前会话写入消息与响�
   const store = useConversationStore.getState();
   store.loadSessions(store.epoch, [first, second]);
   store.applySynchronized({ ...second, revision: 2 }, [message], [response]);
-  expect(useConversationStore.getState().sessions[1]!.revision).toBe(2);
+  expect(useConversationStore.getState().sessions[1].revision).toBe(2);
   expect(useConversationStore.getState().messages).toEqual([]);
   store.applySynchronized({ ...first, revision: 3 }, [message], [response]);
   expect(useConversationStore.getState()).toMatchObject({
     messages: [message],
-    generations: { reply: response },
+    responses: { reply: response },
     historyLoadedId: null,
   });
 });

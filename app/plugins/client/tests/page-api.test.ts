@@ -2,8 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createPageApi, pageResources } from '../page-api.ts';
 test('all pages read concrete resources and errors stay attached to the failing resource', async () => {
-  const calls: any[] = []; const api = createPageApi({ rpc: { call: async (_channel, endpoint, payload) => { calls.push({ endpoint, payload }); if (payload.resource === 'configuration') return { ok: false, error: { code: 'denied', message: 'Denied' } }; return { ok: true, value: {} }; } } });
-  const result = await api.page('service'); assert.ok(result.configuration.error); assert.ok(result.aliases.value); assert.ok(calls.every(call => call.endpoint === 'core/read')); assert.ok(Object.values(pageResources).flat().every(resource => !['jobs', 'instances', 'status', 'job_kinds'].includes(resource)));
+  const calls: any[] = []; const api = createPageApi({ rpc: { call: async (_channel, endpoint, payload) => { calls.push({ endpoint, payload }); if (payload.resource === 'policy') return { ok: false, error: { code: 'denied', message: 'Denied' } }; return { ok: true, value: {} }; } } });
+  const result = await api.page('service'); assert.ok(result.policy.error); assert.ok(result.aliases.value);
+  assert.ok(calls.some(call => call.endpoint === 'studio/read' && call.payload.resource === 'policy'));
+  calls.length = 0;
+  await api.page('models'); await api.page('overview'); await api.page('analysis');
+  assert.ok(calls.every(call => call.endpoint === 'studio/read'));
+  for (const resource of ['catalog', 'instances', 'status']) assert.ok(calls.some(call => call.payload.resource === resource));
 });
 test('download actions preserve their dedicated resource identity and delete acknowledgment', async () => {
   const calls: any[] = []; const api = createPageApi({ rpc: { call: async (_channel, endpoint, payload) => { calls.push({ endpoint, payload }); return { ok: true, value: endpoint === 'downloads/delete' ? { deleted: payload.id } : { id: payload.id ?? 'download' } }; } } });

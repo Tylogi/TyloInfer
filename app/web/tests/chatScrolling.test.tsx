@@ -47,19 +47,19 @@ it('仅距尾部 80px 内跟随，内容增长合帧，向上阅读时不抢滚�
   render(<ScrollSurface />);
   const scroller = screen.getByTestId('scroller');
   Object.defineProperties(scroller, { scrollHeight: { configurable: true, value: 1000 }, clientHeight: { value: 200 } });
-  expect(observers[0]!.observe.mock.calls).toEqual([[scroller], [scroller.firstElementChild]]);
+  expect(observers[0].observe.mock.calls).toEqual([[scroller], [scroller.firstElementChild]]);
   flushFrames();
   expect(scroller.scrollTop).toBe(1000);
   scroller.scrollTop = 719;
   fireEvent.scroll(scroller);
-  act(() => observers[0]!.resize());
+  act(() => observers[0].resize());
   expect(scroll.following).toBe(false);
   expect(frames.size).toBe(0);
   expect(scroller.scrollTop).toBe(719);
   scroller.scrollTop = 720;
   fireEvent.scroll(scroller);
   expect(scroll.following).toBe(true);
-  act(() => { observers[0]!.resize(); observers[0]!.resize(); });
+  act(() => { observers[0].resize(); observers[0].resize(); });
   expect(frames.size).toBe(1);
   flushFrames();
   expect(scroller.scrollTop).toBe(1000);
@@ -77,7 +77,7 @@ it('待执行帧尊重用户暂停，回到底部恢复后续跟随', () => {
   expect(scroll.following).toBe(true);
   expect(scroller.scrollTop).toBe(1000);
   Object.defineProperty(scroller, 'scrollHeight', { value: 1200 });
-  act(() => observers[0]!.resize());
+  act(() => observers[0].resize());
   flushFrames();
   expect(scroller.scrollTop).toBe(1200);
 });
@@ -88,25 +88,25 @@ it('切会话、禁用和卸载断开观察并取消待执行帧，重新启用�
   view.rerender(<ScrollSurface />);
   expect(frames.size).toBe(1);
   view.rerender(<ScrollSurface sessionId="b" />);
-  expect(observers[0]!.disconnect).toHaveBeenCalledOnce();
+  expect(observers[0].disconnect).toHaveBeenCalledOnce();
   expect(cancelAnimationFrame).toHaveBeenCalledWith(1);
   expect(frames.size).toBe(1);
   view.rerender(<ScrollSurface sessionId="b" enabled={false} />);
-  expect(observers[1]!.disconnect).toHaveBeenCalledOnce();
+  expect(observers[1].disconnect).toHaveBeenCalledOnce();
   expect(frames.size).toBe(0);
   view.rerender(<ScrollSurface sessionId="b" />);
   expect(scroll.following).toBe(true);
   view.unmount();
-  expect(observers[2]!.disconnect).toHaveBeenCalledOnce();
+  expect(observers[2].disconnect).toHaveBeenCalledOnce();
   expect(frames.size).toBe(0);
 });
 
 it('历史消息编辑展示草稿与保存入口，助手消息提供重新生成', () => {
-  const user = { id: 'user', role: 'user', content: [{ type: 'text', text: 'original' }], createdAt: '' } as Message;
+  const user = { id: 'user', role: 'user', parts: [{ type: 'text', text: 'original' }], created_at: '' } as Message;
   const assistant = { ...user, id: 'assistant', role: 'assistant' } as Message;
   const setEditDraft = vi.fn();
   const actions = { saveEdit: vi.fn(), copyMessage: vi.fn(), regenerate: vi.fn() };
-  const props = { messages: [user, assistant], generations: {}, busy: false, tr: (_zh: string, en: string) => en, setEditDraft, actions };
+  const props = { messages: [user, assistant], responses: {}, busy: false, tr: (_zh: string, en: string) => en, setEditDraft, actions };
   const view = render(<TooltipProvider><SavedMessageList {...props} editDraft={null} /></TooltipProvider>);
   expect(screen.getAllByRole('button', { name: 'Edit' })).toHaveLength(1);
   expect(screen.getAllByRole('button', { name: 'Regenerate' })).toHaveLength(1);
@@ -122,12 +122,12 @@ it('历史消息编辑展示草稿与保存入口，助手消息提供重新生�
 });
 
 it('历史推理默认折叠，流式推理默认展开且只显示当前会话', () => {
-  const controller = new GenerationController({ onSynchronized: vi.fn(), onSessionChanged: vi.fn() });
+  const controller = new GenerationController({ onSynchronized: vi.fn(), onSessionState: vi.fn() });
   vi.spyOn(controller, 'getSnapshot').mockReturnValue({ phase: 'streaming', sessionId: 'a', live: { reasoning: 'live reasoning', text: '', tools: [] }, error: null, recoveryNeeded: false });
-  const message = { id: 'answer', role: 'assistant', content: '', reasoning_content: 'saved reasoning', createdAt: '' } as Message;
+  const message = { id: 'answer', role: 'assistant', parts: [{ type: 'reasoning', text: 'saved reasoning' }], created_at: '' } as Message;
   const tr = (_zh: string, en: string) => en;
   const view = render(<TooltipProvider>
-    <SavedMessageList messages={[message]} generations={{}} busy={false} tr={tr} editDraft={null} setEditDraft={vi.fn()} actions={{ saveEdit: vi.fn(), copyMessage: vi.fn(), regenerate: vi.fn() }} />
+    <SavedMessageList messages={[message]} responses={{}} busy={false} tr={tr} editDraft={null} setEditDraft={vi.fn()} actions={{ saveEdit: vi.fn(), copyMessage: vi.fn(), regenerate: vi.fn() }} />
     <StreamingMessage controller={controller} sessionId="a" tr={tr} />
   </TooltipProvider>);
   expect(screen.getByText('Reasoning').closest('details')).not.toHaveAttribute('open');

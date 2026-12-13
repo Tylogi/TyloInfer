@@ -1,0 +1,56 @@
+import { hubSummary, hubInfo, officialCatalog } from '@shared/catalog/presentation';
+import { downloadJob, selectDownloadFiles } from '@shared/catalog/downloadPresentation';
+import { useDownloadReuseView } from '@shared/features/models/useDownloadReuseView';
+import type { ModelBrowserServices } from '@shared/features/models/modelBrowserServices';
+import type { createPageApi } from './page-api';
+import type { DownloadRequest, Download } from '@shared/types/contracts/downloads';
+import type { HubModel, HubProvider, HubSummary } from '@shared/types/contracts/hub';
+import type { HubDownloadReuseRequest } from '@shared/types/api';
+
+export function downloadServices(api: ReturnType<typeof createPageApi>, create: (request: DownloadRequest) => Promise<Download | null>): ModelBrowserServices {
+  const info = (provider: HubProvider, repository: string, revision?: string, signal?: AbortSignal): Promise<HubModel> => api.info({ provider, repository, ...(revision ? { revision } : {}) }, signal);
+  const reuse = async (request: HubDownloadReuseRequest, signal?: AbortSignal) => {
+    const result: { files: { path: string; bytes: number; reusable: boolean }[] } = await api.reuse({ provider: request.provider, repository: request.repo_id,
+      ...(request.revision ? { revision: request.revision } : {}), directory: request.destination }, signal);
+    return { reusable_files: Object.fromEntries(result.files.filter(file => file.reusable).map(file => [file.path, file.bytes])) };
+  };
+  return {
+    modelsApi: {
+      hubModelInfo: async (provider, repository, revision, signal) => hubInfo(await info(provider, repository, revision, signal)),
+      officialHubModels: async (refresh, signal) => officialCatalog(await api.official({ refresh: Boolean(refresh) }, signal)),
+      localOfficialHubModels: async signal => officialCatalog(await api.officialLocal(signal)),
+      resolveHubModel: async (reference, provider, signal) => {
+        const resolved = await api.resolve({ reference, provider }, signal);
+        return hubInfo(await info(resolved.provider, resolved.repository, resolved.revision, signal));
+      },
+      hubModelReadme: async (model, signal) => ({ content: (await api.readme({ provider: model.provider,
+        repository: model.repo_id, revision: model.revision }, signal)).text }),
+      browseHubModels: async (provider, query, options) => {
+        const result: { models: HubSummary[]; next: string | null } = await api.search({ provider, query, ...(options.formats.length === 1 ? { format: options.formats[0] } : {}),
+          ...(options.sort !== 'relevance' ? { sort: options.sort } : {}), ...(options.cursor ? { cursor: options.cursor } : {}) }, options.signal);
+        const models = result.models.filter(model => options.formats.length !== 2 || options.formats.some(format =>
+          model.tags.includes(format) || model.repository.toLowerCase().endsWith(`-${format}`)));
+        return { data: (options.direction === 'asc' ? [...models].reverse() : models).map(hubSummary), next_cursor: result.next };
+      },
+      probeDownloadSources: async () => { throw new Error('Automatic source speed checks are unavailable.'); },
+    },
+    createJob: async (kind, payload) => {
+      if (!/^download\.(huggingface|modelscope)$/.test(kind)) throw new Error('Unknown download source.');
+      const provider = kind.slice(9) as DownloadRequest['provider'];
+      const repository = String(payload.repo_id), revision = typeof payload.revision === 'string' ? payload.revision : undefined;
+      const model = await info(provider, repository, revision);
+      const files = Array.isArray(payload.include) && payload.include.length
+        ? selectDownloadFiles(model.files.map(file => file.path), payload.include as string[]) : undefined;
+      if (files && !files.length) throw new Error('No matching files in this repository.');
+      const result = await create({ provider, repository, ...(revision ? { revision } : {}),
+        directory: String(payload.destination ?? repository.replace('/', '--')), ...(files ? { files } : {}) });
+      return result ? downloadJob(result) : null;
+    },
+    useDownloadReuse: (payload, refreshKey) => useDownloadReuseView(payload, refreshKey, reuse),
+    openExternal: async value => {
+      const url = new URL(value);
+      if (!['https:', 'http:'].includes(url.protocol)) throw new Error('Invalid repository URL');
+      window.open(url.href, '_blank', 'noopener,noreferrer');
+    },
+  };
+}

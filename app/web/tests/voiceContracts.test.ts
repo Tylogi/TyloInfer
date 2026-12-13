@@ -22,6 +22,17 @@ const REALTIME_AUDIO = readSources('realtimeAudio.ts', 'features/voice');
 const APP = readSources('features/chat/ChatProvider.tsx', 'features/chat/hooks', 'features/settings', 'features/voice/useVoiceConversation.ts');
 
 describe('语音过渡源码契约（非行为测试）', () => {
+  it('test_voice_component_prompt_requires_an_explicit_full_duplex_selection', () => {
+    const chat = readSources('features/chat/components/ChatInputArea.tsx');
+    const toolbar = readSources('features/chat/components/ChatToolbar.tsx');
+    expect(chat).toContain('active?.mode === \'full_duplex\'');
+    expect(chat).toContain('model_capabilities.features.audio_output');
+    expect(chat).toContain('!inference.realtimeAvailable');
+    expect(chat).toContain('needsVoiceOutputComponent && voiceComponent');
+    expect(toolbar).toContain('features.audio_input');
+    expect(toolbar).toContain('features.full_duplex');
+  });
+
   it('test_studio_drains_duplex_output_after_microphone_capture_stops', () => {
     expect(REALTIME_AUDIO).toContain('MAX_RESPONSE_DRAIN_STEPS');
     expect(REALTIME_AUDIO).toContain('event.end_of_turn === true');

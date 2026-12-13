@@ -1,4 +1,4 @@
-@import '../../styles/numeric-values.css';
+@import '@shared/styles/numeric-values.css';
 
 
 .lab-view:has(> .model-download-page) > .screen-header { margin-bottom: 16px; }

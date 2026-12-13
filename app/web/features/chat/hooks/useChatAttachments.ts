@@ -6,6 +6,7 @@ import {
   isTextDocument,
   MAX_DOCUMENT_BYTES,
   documentMimeType,
+  mediaMetadata,
   type PendingAttachment,
 } from '../attachments';
 
@@ -50,7 +51,7 @@ export function useChatAttachments(
           continue;
         }
         if (kind === 'document' && file.size > MAX_DOCUMENT_BYTES) {
-          onError(`Document exceeds 32 MiB: ${file.name}`);
+          onError(`Document exceeds 64 MiB: ${file.name}`);
           continue;
         }
         next.push({
@@ -82,11 +83,12 @@ export function useChatAttachments(
               attachment.file,
               documentMimeType(attachment.file),
             );
-            await mediaApi.createDocument(uploaded.id);
-            return { type: 'document', mediaId: uploaded.id };
+            const document = await mediaApi.createDocument(uploaded.media.id, attachment.file.name);
+            return { type: 'document', media: document.media, name: document.name };
           }
+          const metadata = await mediaMetadata(attachment.file, attachment.kind);
           const resource = await mediaApi.uploadMedia(attachment.file);
-          return { type: attachment.kind, mediaId: resource.id };
+          return { type: attachment.kind, media: resource.media, ...metadata } as ContentPart;
         }),
       ),
     [],

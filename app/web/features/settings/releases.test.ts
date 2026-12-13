@@ -10,7 +10,7 @@ it('only lists Releases and sorts semantic versions, not lexical strings', () =>
     { ...release, tag_name: 'v0.4.0a1' }, { ...release, tag_name: 'v0.4.0', prerelease: true },
     { ...release, tag_name: 'v0.5.0', draft: true }, { ...release, tag_name: 'nightly' }]);
   expect(catalog.map(item => item.version)).toEqual(['0.10.0', '0.3.3']);
-  expect(catalog[1]!.notes).toBe('Version notes');
+  expect(catalog[1].notes).toBe('Version notes');
   expect(compareVersions('0.3.3', '0.3.2+dev.12345678.modified')).toBeGreaterThan(0);
 });
 
@@ -22,7 +22,7 @@ it('caches online releases and retains them when a forced check fails', async ()
   expect(fetch).toHaveBeenCalledOnce();
   fetch.mockRejectedValueOnce(new Error('offline'));
   const offline = await browserUpdateStatus(true);
-  expect(offline.releases[0]!.version).toBe('0.3.3');
+  expect(offline.releases[0].version).toBe('0.3.3');
   expect(offline.error).toBe('offline');
 });
 

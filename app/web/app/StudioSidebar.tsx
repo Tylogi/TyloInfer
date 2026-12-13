@@ -8,6 +8,7 @@ import { Dialog } from '../shared/ui/Dialog';
 import tyloInferMark from '@shared/assets/tylogi-ai-lab-mark.svg';
 
 const inferenceLinks: { path: string; label: [string, string]; icon: IconName }[] = [
+  { path: '/chat', label: ['聊天', 'Chat'], icon: 'chat' },
   { path: '/inference', label: ['概览', 'Overview'], icon: 'gauge' },
   { path: '/models', label: ['模型', 'Models'], icon: 'folder' },
   { path: '/runtime', label: ['服务', 'Service'], icon: 'server-rack' },
@@ -50,41 +51,47 @@ export function StudioSidebar() {
   return (
     <>
       <aside
-        className={`sidebar studio-session-sidebar ${sidebarOpen ? 'open' : ''}`}
+        className={`sidebar ${sidebarOpen ? 'open' : ''}`}
         id="studio-sidebar"
         aria-label={tr('推理 Studio', 'Inference Studio')}
       >
         <button
-          className="studio-brand"
+          className="brand studio-brand"
           type="button"
           onClick={() => open('/')}
           aria-label={tr('返回概览', 'Back to overview')}
         >
           <img src={tyloInferMark} alt="" />
-          <span>TyloInfer</span>
+          <div><strong>TyloInfer</strong></div>
         </button>
+        <div className="sidebar-scroll">
           <nav
             id="studio-inference-navigation"
-            className="studio-inference-navigation"
+            className="sectioned-nav"
             aria-label={tr('推理导航', 'Inference navigation')}
           >
-            {([[tr('推理', 'Inference'), inferenceLinks.slice(0, 4)], [tr('工具', 'Tools'), inferenceLinks.slice(4)]] as const).map(([label, links]) => (
-              <section key={label}>
-                <h3>{label}</h3>
-                {links.map((item) => (
+            {[
+              { label: tr('推理', 'Inference'), paths: ['/inference', '/models', '/runtime', '/resources', '/chat'] },
+              { label: tr('工具', 'Tools'), paths: ['/analysis', '/model-hub', '/logs'] },
+            ].map(group => <section key={group.label}>
+              <div className="sidebar-group-label sidebar-section-heading">{group.label}</div>
+              <div className="sidebar-nav-items">
+              {group.paths.map(path => inferenceLinks.find(item => item.path === path)!).map((item) => (
               <button
                 key={item.path}
                 type="button"
-                aria-current={location.pathname === item.path ? 'page' : undefined}
+                className={location.pathname.replace(/\/+$/, '') === item.path ? 'active' : ''}
+                aria-current={location.pathname.replace(/\/+$/, '') === item.path ? 'page' : undefined}
                 onClick={() => open(item.path)}
               >
                 <Icon name={item.icon} size={17} />
                 {tr(...item.label)}
               </button>
-                ))}
-              </section>
-            ))}
+              ))}
+              </div>
+            </section>)}
           </nav>
+        </div>
         <div className="studio-sidebar-footer">
           <button
             type="button"

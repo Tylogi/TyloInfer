@@ -1,14 +1,14 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import type { HubModel, HubReference } from '../../types/contracts/hub';
+import type { HubModelInfo, OfficialModelSource } from '@shared/types/api';
 import { RepositoryMetadata } from './repositoryMetadata';
 
-const source = (name: string): HubReference => ({ provider: 'huggingface', repository: `example/${name}` });
-const info = (name: string) => ({ provider: 'huggingface', repository: `example/${name}`, revision: 'resolved', files: [], variants: [] }) as unknown as HubModel;
+const source = (name: string): OfficialModelSource => ({ provider: 'huggingface', repo_id: `example/${name}`, available: true, url: '' });
+const info = (name: string) => ({ provider: 'huggingface', repo_id: `example/${name}`, revision: 'resolved', files: [], variants: [] }) as unknown as HubModelInfo;
 afterEach(() => vi.useRealTimers());
 
 it('limits background reads, prioritizes selection, and shares pending requests', async () => {
-  const finish = new Map<string, (info: HubModel) => void>();
-  const load = vi.fn((_provider, repo) => new Promise<HubModel>(resolve => finish.set(repo, resolve)));
+  const finish = new Map<string, (info: HubModelInfo) => void>();
+  const load = vi.fn((_provider, repo) => new Promise<HubModelInfo>(resolve => finish.set(repo, resolve)));
   const cache = new RepositoryMetadata(load);
   cache.preload(['a', 'b', 'c'].map(source));
   expect(load).toHaveBeenCalledTimes(2);
@@ -24,8 +24,8 @@ it('limits background reads, prioritizes selection, and shares pending requests'
 });
 
 it('cancels queued work and excludes aborted responses from the cache', async () => {
-  const finish: Array<(info: HubModel) => void> = [];
-  const load = vi.fn((_provider, _repo, _revision, _signal) => new Promise<HubModel>(resolve => finish.push(resolve)));
+  const finish: Array<(info: HubModelInfo) => void> = [];
+  const load = vi.fn((_provider, _repo, _revision, _signal) => new Promise<HubModelInfo>(resolve => finish.push(resolve)));
   const cache = new RepositoryMetadata(load);
   cache.preload(['a', 'b', 'c'].map(source));
   const selected = cache.read(source('a'));

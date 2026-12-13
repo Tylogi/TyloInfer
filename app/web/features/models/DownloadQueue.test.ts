@@ -1,19 +1,30 @@
-import { expect, it } from 'vitest';
-import type { Download } from '@shared/types/contracts/downloads';
-import { isActiveDownload, downloadProgress, downloadEtaSeconds } from './DownloadQueue';
+import { describe, expect, it } from 'vitest';
+import type { JobResource } from '@shared/types/api';
+import { downloadEtaSeconds } from './DownloadQueue';
 
-function download(overrides: Partial<Download> = {}): Download {
-  return { id: 'download', directory: 'model', status: 'downloading', bytesDownloaded: 20, bytesPerSecond: 10, totalBytes: 100, createdAt: '', updatedAt: '', files: [], error: null, ...overrides };
-}
-it('derives progress and remaining time from download bytes', () => {
-  expect(downloadProgress(download())).toBe(0.2);
-  expect(downloadEtaSeconds(download())).toBe(8);
-  expect(isActiveDownload(download())).toBe(true);
-});
-it('does not report an ETA without known size or speed, or after completion', () => {
-  expect(downloadEtaSeconds(download({ totalBytes: null }))).toBeNull();
-  expect(downloadEtaSeconds(download({ bytesPerSecond: 0 }))).toBeNull();
-  expect(downloadEtaSeconds(download({ status: 'completed' }))).toBeNull();
-  expect(downloadProgress(download({ bytesDownloaded: 200 }))).toBe(1);
-  expect(isActiveDownload(download({ status: 'canceled' }))).toBe(false);
+const job: JobResource = { id: 'download', kind: 'download.modelscope', status: 'running', payload: {},
+  progress: 0.25, cancel_requested: false, created_at: '', updated_at: '',
+  progress_data: { downloaded_bytes: 25, total_bytes: 100, bytes_per_second: 10 } };
+
+describe('downloadEtaSeconds', () => {
+  it('uses remaining bytes and rounds fractional seconds up', () => {
+    expect(downloadEtaSeconds(job)).toBe(8);
+  });
+
+  it.each(['queued', 'cancelling', 'succeeded', 'failed', 'cancelled', 'interrupted'] as const)(
+    'does not predict for %s tasks', status => expect(downloadEtaSeconds({ ...job, status })).toBeNull());
+
+  it.each([
+    {}, { downloaded_bytes: 25 }, { downloaded_bytes: 25, total_bytes: 100 },
+    { downloaded_bytes: 25, total_bytes: 100, bytes_per_second: 0 },
+    { downloaded_bytes: 25, total_bytes: 100, bytes_per_second: 0.1 },
+    { downloaded_bytes: -1, total_bytes: 100, bytes_per_second: 10 },
+    { downloaded_bytes: 100, total_bytes: 100, bytes_per_second: 10 },
+    { downloaded_bytes: 101, total_bytes: 100, bytes_per_second: 10 },
+    { downloaded_bytes: 25, total_bytes: Infinity, bytes_per_second: 10 },
+    { downloaded_bytes: NaN, total_bytes: 100, bytes_per_second: 10 },
+    { downloaded_bytes: 25, total_bytes: 100, bytes_per_second: NaN },
+  ])('rejects unavailable, stalled or invalid counters: %j', progress_data => {
+    expect(downloadEtaSeconds({ ...job, progress_data })).toBeNull();
+  });
 });

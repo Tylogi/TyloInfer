@@ -6,14 +6,7 @@ import { describe, expect, it } from 'vitest';
 const root = resolve(import.meta.dirname, '..');
 function source(path: string) { return readFileSync(join(root, path), 'utf8'); }
 function files(path: string): string[] {
-  return readdirSync(path, { withFileTypes: true }).flatMap((entry) => {
-    const file = join(path, entry.name);
-    if (entry.isDirectory()) {
-      if (['node_modules', 'lib', 'dist', 'tests', 'e2e', 'artifacts'].includes(entry.name)) return [];
-      return files(file);
-    }
-    return /\.tsx?$/.test(entry.name) && !entry.name.includes('.test.') ? [file] : [];
-  });
+  return readdirSync(path, { withFileTypes: true }).flatMap((entry) => entry.isDirectory() ? files(join(path, entry.name)) : /\.tsx?$/.test(entry.name) && !entry.name.includes('.test.') ? [join(path, entry.name)] : []);
 }
 
 const sharedRoot = resolve(import.meta.dirname, '../../shared');
@@ -24,10 +17,10 @@ function insideRoot(path: string, directory: string): boolean {
   return delta !== '' && !isAbsolute(delta) && delta !== '..' && !delta.startsWith(`..${sep}`);
 }
 
-// Resolve import targets before checking boundaries, including parent traversal.
+// 方向规则看解析后的目标，所以拼接多级 ../ 的相对路径不能绕过检查。
 function importTargets(file: string): string[] {
   return [...readFileSync(file, 'utf8').matchAll(/(?:from|import)\s*['"](\.[^'"]+)['"]/g)]
-    .map((match) => resolve(dirname(file), match[1]!));
+    .map((match) => resolve(dirname(file), match[1]));
 }
 
 function directionViolations(directory: string, forbidden: string[]): string[] {

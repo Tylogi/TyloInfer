@@ -122,8 +122,8 @@ test('renders inventory through the native selector hook contract', () => {
     const state = { models: [], loading: false, pending: null, uncertainty: null, error: null };
     const markup = renderToStaticMarkup(React.createElement(row.Component, { t: (key: any) => key,
       useSelection: (selector: any) => selector('models'), useModelState: (selector: any) => selector(state), ...row.options.inject() }));
-    assert.match(markup, /Filter models/);
-    assert.match(markup, /No registered model/);
+    assert.match(markup, /Search local checkpoints/);
+    assert.match(markup, /No local models yet/);
     assert.match(markup, /screen-header/);
     assert.doesNotMatch(markup, /Track an existing operation|Operation ID|tylo-model-restore/);
     assert.doesNotMatch(markup, /tylo-model-registration/);
@@ -136,7 +136,7 @@ test('the model page shows model identity and state directly', () => {
     const model = { id: 'model-id', name: 'Fixture', source: 'local', state: 'loaded', bytes: 1024, activeRequests: 0, settings: {} };
     const state = { models: [model], loading: false, pending: null, uncertainty: null, error: null };
     const markup = renderToStaticMarkup(React.createElement(row.Component, { t: (key: any) => key, useSelection: (selector: any) => selector('models'), useModelState: (selector: any) => selector(state), ...row.options.inject() }));
-    assert.match(markup, /Fixture/); assert.match(markup, /model-id/); assert.match(markup, /loaded/); assert.match(markup, /Unload/); assert.match(markup, /Configure/);
+    assert.match(markup, /Fixture/); assert.match(markup, /model-state active/); assert.match(markup, /Unload/); assert.match(markup, /Configure/);
     assert.doesNotMatch(markup, /Operation ID|Runtime instance/);
   } finally { scope.dispose(); }
 });
@@ -160,7 +160,7 @@ test('keeps all seven restored page structures inside the native main slot', () 
   const scope = harness();
   try {
     const row = scope.registrations.find((row: any) => row.options.name === 'main');
-    const expected = { overview: 'Inference engine', models: 'Filter models', service: 'Model aliases', resources: 'Available resources', downloads: 'model-browser-tabs', analysis: 'Analyze model', logs: 'Model logs' };
+    const expected = { overview: 'Serving statistics', models: 'Local checkpoints', service: 'Inference controls', resources: 'Resource breakdown', downloads: 'model-browser-tabs', analysis: 'analysis-checkpoint-bar', logs: 'Service events' };
     for (const [view, marker] of Object.entries(expected)) {
       const state = { models: [], loading: false, pending: null, uncertainty: null, error: null };
       const markup = renderToStaticMarkup(React.createElement(row.Component, { t: (key: any) => key, useSelection: (selector: any) => selector(view), useModelState: (selector: any) => selector(state), ...row.options.inject() }));

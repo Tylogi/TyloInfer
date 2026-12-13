@@ -49,7 +49,9 @@ export function InferenceDefaultsPanel() {
                     min={1}
                     onChange={(event) => updateInference({ maxTokens: Number(event.target.value) })}
                     type="number"
-                    value={settings.maxTokens}
+                    value={settings.inheritModelDefaults
+                      ? modeTemplateSettings(settings, 'text', runtime, realtime).maxTokens
+                      : settings.maxTokens}
                   />
                   <span>tokens</span>
                 </div>

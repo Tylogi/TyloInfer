@@ -1,5 +1,5 @@
 
-import { Children, isValidElement, type ReactNode, useState } from 'react';
+import { Children, isValidElement, ReactNode, useState } from 'react';
 
 export const PANEL_COLLAPSED_KEY = 'tyloinfer.studio.panel-collapsed.v2';
 

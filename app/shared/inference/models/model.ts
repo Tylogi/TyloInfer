@@ -7,8 +7,15 @@ import type { ModelRecord, Models, RemoteNode, PreparedInput, RealtimeAdapter } 
 import { ModelCache } from './cache.ts';
 import { LoadPlanner } from './load-plan.ts';
 
-import type { LoadOptions, ModelDescription, CacheQuery } from './types.ts';
+import type { LoadOptions, ModelDescription, ModelStatus, CacheQuery } from './types.ts';
 export type { LoadOptions, ModelDescription } from './types.ts';
+
+function mergeLoadSettings(saved: LoadOptions, options: LoadOptions): LoadOptions {
+  const settings = { ...saved, ...options };
+  if (options.automaticContext === true && options.contextSize === undefined)
+    delete settings.contextSize;
+  return settings;
+}
 
 export class Model {
   readonly id: string;
@@ -87,6 +94,9 @@ export class Model {
       'qsaKvBudgetBytes',
       'qsaKvRamBudgetBytes',
       'draftModelId',
+      'mtpModelId',
+      'draftEnabled',
+      'loadNativeMtp',
       'jevModelId',
       'jevPriority',
       'pinned',
@@ -100,6 +110,7 @@ export class Model {
       'reservePercent',
       'kvVramPreallocated',
       'companionPaths',
+      'streamLayerWeights',
     ]);
     for (const [key, value] of Object.entries(options)) {
       if (!allowed.has(key))
@@ -133,6 +144,9 @@ export class Model {
           'kvRamPreallocated',
           'kvVramPreallocated',
           'automaticContext',
+          'draftEnabled',
+          'loadNativeMtp',
+          'streamLayerWeights',
         ].includes(key) &&
         typeof value !== 'boolean'
       )
@@ -173,8 +187,9 @@ export class Model {
         throw new ServerError(400, 'invalid_model_setting', 'Jev requires another local model');
       if (key === 'jevPriority' && (value !== 'primary' && value !== 'jev' || !options.jevModelId))
         throw new ServerError(400, 'invalid_model_setting', 'Jev priority requires a paired model and primary or jev');
-      if (key === 'draftModelId' && typeof value !== 'string')
-        throw new ServerError(400, 'invalid_model_setting', 'draftModelId must be a string');
+      if (['draftModelId', 'mtpModelId'].includes(key) && value !== null &&
+          (typeof value !== 'string' || !value || value === this.id))
+        throw new ServerError(400, 'invalid_model_setting', `${key} requires another registered model`);
       if (
         key === 'companionPaths' &&
         (!Array.isArray(value) ||
@@ -189,6 +204,10 @@ export class Model {
           'Companions must be at most 64 server paths',
         );
     }
+    if (options.mtpModelId && options.draftModelId)
+      throw new ServerError(400, 'conflicting_drafts', 'Select either native MTP or an external draft model');
+    if (options.mtpModelId && options.loadNativeMtp === false)
+      throw new ServerError(400, 'conflicting_drafts', 'A native MTP head requires native MTP loading');
   }
 
   async load(options: LoadOptions = {}): Promise<void> {
@@ -205,7 +224,7 @@ export class Model {
       if (Object.keys(options).length) await this.load(options);
       return;
     }
-    const settings = { ...this.models.settings(this.id), ...options };
+    const settings = mergeLoadSettings(this.models.settings(this.id), options);
     if (this.engine?.alive) {
       if (JSON.stringify(settings) !== JSON.stringify(this.models.settings(this.id)))
         throw new ServerError(409, 'model_loaded', 'Use configure to change a loaded model');
@@ -220,7 +239,9 @@ export class Model {
   }
 
   private async resolveLoadSettings(settings: LoadOptions, streamLayerWeights?: boolean) {
-    settings = { ...this.models.configuration().defaults, ...settings };
+    if (this.models.policy.busy) throw new ServerError(409, 'configuration_busy', 'A settings update is running');
+    settings = mergeLoadSettings({ ...this.models.policy.defaults(), ...this.models.configuration().defaults }, settings);
+    this.validateSettings(settings);
     let qsaWorkingSet = 0;
     let estimate: number | undefined;
     if (
@@ -229,18 +250,25 @@ export class Model {
       (settings.qsaMode !== undefined && settings.qsaMode !== 'legacy')
     ) {
       const plan = await this.loadPlan(settings, streamLayerWeights);
-      if (!plan.usable || !plan.contextSize)
+      if (!plan.usable || !plan.contextSize) {
+        const capacity = (bytes: number | null) =>
+          bytes === null ? 'unknown' : `${(bytes / 2 ** 30).toFixed(2)} GiB`;
         throw new ServerError(
           422,
           'load_plan_unavailable',
-          `Model load planning failed: ${plan.reason ?? 'unknown'}`,
+          plan.reason === 'kv_ssd_insufficient'
+            ? `SSD KV needs ${capacity(plan.ssdRequiredBytes)} of free disk space; only ${capacity(plan.ssdAvailableBytes)} is available. Free disk space, change the cache directory, or disable SSD KV if RAM is sufficient.`
+            : `Model load planning failed: ${plan.reason ?? 'unknown'}`,
         );
+      }
       settings = {
         ...plan.settings,
         contextSize: plan.contextSize,
       };
       estimate = plan.residentBytes ?? undefined;
       if (plan.cacheMode !== 'legacy') qsaWorkingSet = plan.ramWorkingSetBytes ?? 0;
+    } else if (settings.mtpModelId) {
+      await this.models.inspect(this.record, false, settings);
     }
     if (settings.maxContextSize !== undefined) {
       if (settings.contextSize !== undefined && settings.contextSize > settings.maxContextSize)
@@ -313,11 +341,13 @@ export class Model {
       const prepared = await this.models.options.inputAdapter?.runtime?.(this.record, command);
       if (prepared?.arguments) args.push(...prepared.arguments);
       const environment: NodeJS.ProcessEnv = {
+        ...this.models.policy.environment(),
         ...prepared?.environment,
         ...this.models.options.runtimeEnvironment,
       };
       if (settings.deviceIds) environment.CUDA_VISIBLE_DEVICES = settings.deviceIds.join(',');
       const variables: Record<string, unknown> = {
+        TYLOINFER_LOAD_NATIVE_MTP: settings.loadNativeMtp === undefined ? undefined : settings.loadNativeMtp ? 1 : 0,
         TYLOINFER_KV_TURBOQUANT_BITS: settings.kvQuantizationBits,
         TYLOINFER_KV_PLACEMENT: settings.kvPlacement,
         TYLOINFER_KV_GPU_BUDGET_BYTES: settings.kvGpuBudgetBytes,
@@ -326,6 +356,7 @@ export class Model {
             ? undefined
             : Math.max(0, settings.kvRamBudgetBytes - qsaWorkingSet),
         TYLOINFER_REPORT_LOAD_PROGRESS: 1,
+        TYLOINFER_LAYER_WEIGHT_STREAMING: settings.streamLayerWeights === undefined ? undefined : settings.streamLayerWeights ? 1 : 0,
         TYLOINFER_KV_ALLOCATION: allocation === 'dynamic' || allocation === 'preallocated' ? allocation : undefined,
         TYLOINFER_KV_RAM_PREALLOCATED:
           settings.kvRamPreallocated === undefined ? undefined : settings.kvRamPreallocated ? 1 : 0,
@@ -396,6 +427,7 @@ export class Model {
         this.record = { ...this.record, architecture: health.model_type };
       this.models.saveSettings(this.id, savedSettings);
       this.state = 'loaded';
+      await this.models.policy.applyWeightBudget(this.id);
       this.scheduleIdleUnload();
     } catch (error) {
       if (this.engine) {
@@ -449,11 +481,19 @@ export class Model {
   async configure(options: LoadOptions): Promise<ModelDescription> {
     this.usable();
     this.validateSettings(options);
+    const previous = this.models.settings(this.id);
+    const operational = new Set(['pinned', 'idleTimeoutSeconds', 'draftEnabled']);
+    const reload = [...new Set([...Object.keys(previous), ...Object.keys(options)])]
+      .some(key => !operational.has(key) && JSON.stringify(previous[key as keyof LoadOptions]) !== JSON.stringify(options[key as keyof LoadOptions]));
+    if (!reload && this.record.source === 'local' && !this.loading && !this.configuring) {
+      this.models.saveSettings(this.id, { ...options });
+      this.scheduleIdleUnload();
+      return this.describe();
+    }
     if (this.active.size || this.loading)
       throw new ServerError(409, 'model_busy', 'Model has active work');
     if (this.record.source === 'remote')
       throw new ServerError(409, 'remote_model', 'Remote model settings are owned by its server');
-    const previous = this.models.settings(this.id);
     const settings = { ...options };
     const loaded = this.engine?.alive === true;
     this.configuring = true;
@@ -482,6 +522,8 @@ export class Model {
     options: GenerationOptions = {},
   ): AsyncGenerator<GenerationEvent> {
     this.usable();
+    if (this.models.policy.busy) throw new ServerError(409, 'configuration_busy', 'A settings update is running');
+    if (!this.models.policy.mtpEnabled || this.models.settings(this.id).draftEnabled === false) options = { ...options, enableMtp: false };
     const controller = this.admit(options.signal);
     let usage: Usage | undefined;
     let metrics: Record<string, unknown> | undefined;
@@ -870,7 +912,7 @@ export class Model {
     }
   }
 
-  async status(): Promise<Record<string, unknown>> {
+  async status(): Promise<ModelStatus> {
     const description = this.describe();
     if (description.state !== 'loaded' || !this.engine?.alive) return { ...description };
     return { ...description, runtime: await this.engine.request('status') };
@@ -930,11 +972,11 @@ export class Model {
 
   async loadPlan(options: LoadOptions = {}, streamLayerWeights?: boolean) {
     this.validateSettings(options);
-    const settings = { ...this.models.effectiveSettings(this.id), ...options };
+    const settings = mergeLoadSettings(this.models.effectiveSettings(this.id), options);
     if (settings.kvAllocation === 'safe') settings.maxConcurrentRequests ??= this.models.configuration().maxRequests;
     const reservation = this.models.plannedReservation(this.id, settings.residentMemoryBytes);
     if (reservation !== null) settings.residentMemoryBytes = reservation;
-    const inspection = await this.models.inspect(this.record);
+    const inspection = await this.models.inspect(this.record, false, settings);
     const profile =
       (await this.models.options.inputAdapter?.profile?.(this.record, inspection)) ?? null;
     const hardware = await this.models.options.hardware?.();
@@ -959,8 +1001,9 @@ export class Model {
       }
     }
     const environment = { ...process.env, ...this.models.options.runtimeEnvironment };
-    if (streamLayerWeights !== undefined)
-      environment.TYLOINFER_LAYER_WEIGHT_STREAMING = streamLayerWeights ? '1' : '0';
+    const stream = streamLayerWeights ?? settings.streamLayerWeights;
+    if (stream !== undefined)
+      environment.TYLOINFER_LAYER_WEIGHT_STREAMING = stream ? '1' : '0';
     return new LoadPlanner(inspection, profile, hardware, cuda, ssdAvailable, environment).plan(settings);
   }
 
@@ -987,11 +1030,13 @@ export class Model {
   cacheText(namespace: string, id: string, offset?: number, limit?: number) {
     return this.diskCache().text(namespace, id, offset, limit);
   }
-  async purgeCache(namespace?: string) {
+  async purgeCache(namespace?: string, releaseBytes = Infinity) {
     this.usable();
     if (this.active.size || this.loading || this.engine?.alive)
       throw new ServerError(409, 'model_busy', 'Unload the model before removing its disk cache');
-    return await this.diskCache().purge(namespace);
+    this.deleting = true;
+    try { return await this.diskCache().purge(namespace, releaseBytes); }
+    finally { this.deleting = false; }
   }
   async files(): Promise<unknown[]> {
     if (!this.record.path)

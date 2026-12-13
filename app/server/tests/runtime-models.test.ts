@@ -268,6 +268,37 @@ test('directory discovery persists roots without inventing directory identities'
   }
 });
 
+test('registering any GGUF shard imports one complete checkpoint without a shard suffix', async () => {
+  const f = await fixture();
+  try {
+    const first = join(f.directory, 'Sample-Q4_K_M-00001-of-00002.gguf');
+    const second = join(f.directory, 'Sample-Q4_K_M-00002-of-00002.gguf');
+    await writeFile(first, 'first');
+    await writeFile(second, 'second');
+    const selectedSecond = await f.models.register(second);
+    const selectedFirst = await f.models.register(first);
+    assert.equal(selectedSecond.id, selectedFirst.id);
+    assert.equal(selectedFirst.describe().name, 'Sample-Q4_K_M');
+    assert.equal(selectedFirst.describe().bytes, 11);
+    assert.deepEqual((await f.models.files(second)).map(file => file.path), [first, second]);
+    const discovered = (await f.models.discover(f.directory)).filter(model => model.format === 'gguf');
+    assert.equal(discovered.length, 1);
+    assert.equal(discovered[0]!.id, selectedFirst.id);
+    const custom = await f.models.register(second, 'Custom model name');
+    assert.equal(custom.describe().name, 'Custom model name');
+  } finally { await f.close(); }
+});
+
+test('registering a later GGUF shard rejects a missing first shard', async () => {
+  const f = await fixture();
+  try {
+    const path = join(f.directory, 'Incomplete-00002-of-00002.gguf');
+    await writeFile(path, 'second');
+    await assert.rejects(f.models.register(path), { code: 'model_shard_missing' });
+    assert.equal((await f.models.list()).filter(model => model.format === 'gguf').length, 0);
+  } finally { await f.close(); }
+});
+
 test('Model generates tool events and preserves independent concurrent inputs', async () => {
   const f = await fixture();
   try {
@@ -748,8 +779,13 @@ test('Model loads QSA with payload RAM minus mandatory working memory without pe
         ),
     );
     const model = await f.models.get('fixture');
+    await model.configure({ contextSize: 4096 });
+    const automaticPlan = await model.loadPlan({ automaticContext: true });
+    assert.equal(automaticPlan.contextSize, profile.max_context);
+    assert.equal(automaticPlan.settings.contextSize, undefined);
     await model.load({ automaticContext: true });
     assert.equal(model.describe().state, 'loaded');
+    assert.equal(f.models.settings(model.id).contextSize, undefined);
     assert.equal((await model.status()).runtime?.qsa, undefined);
     await model.unload();
     await assert.rejects(model.load({ automaticContext: false, kvQuantizationBits: 8 }), {
@@ -768,7 +804,7 @@ test('Model loads QSA with payload RAM minus mandatory working memory without pe
     await model.load(options);
     const status = await model.status();
     assert.equal(status.runtime?.ram, '1234');
-    assert.equal(status.runtime?.gpu, String(tier.gpuBudgetBytes));
+    assert.equal(status.runtime?.gpu, undefined);
     assert.equal(status.runtime?.qsa, 'affine8');
     assert.equal(status.runtime?.directory, join(f.models.options.cacheDirectory, 'qsa-kv'));
     assert.equal(f.models.settings(model.id).kvRamBudgetBytes, tier.ramRequiredBytes + 1234);
@@ -777,6 +813,31 @@ test('Model loads QSA with payload RAM minus mandatory working memory without pe
   } finally {
     await f.close();
   }
+});
+
+test('native MTP companions are validated, forwarded and can replace an external draft', async t => {
+  const f = await fixture({ runtimeEnvironment: { TEST_PAIR: '1' } });
+  t.after(() => f.close());
+  await writeFile(f.executable, fakeEngine.replace(
+    "{config:{model_type:'fixture'},tensors:{weight:{shape:[2,2],nbytes:4}}}",
+    "{config:{model_type:'fixture'},tensors:process.argv[process.argv.indexOf('--model')+1].endsWith('head.gguf')?{'predictor.block.0.attention.key.weight':{shape:[2,2],nbytes:4}}:{'model.block.0.attention.key.weight':{shape:[2,2],nbytes:4}}}",
+  ));
+  for (const name of ['main.gguf', 'head.gguf', 'other.gguf']) await writeFile(join(f.directory, name), 'weights');
+  const main = await f.models.get('main'), head = await f.models.get('head'), other = await f.models.get('other');
+  await assert.rejects(main.load({ mtpModelId: other.id }), /not a native MTP head/);
+  await assert.rejects(main.load({ mtpModelId: head.id, draftModelId: other.id }), /either native MTP/);
+  await main.configure({ draftModelId: other.id });
+  await main.load({ mtpModelId: head.id, draftModelId: null });
+  const runtime = (await main.status()).runtime as { args: string[] };
+  assert.equal(runtime.args[runtime.args.indexOf('--gguf-companion') + 1], await realpath(join(f.directory, 'head.gguf')));
+  assert.equal(runtime.args.includes('--dflash2-model'), false);
+  assert.equal(main.describe().settings.mtpModelId, head.id);
+  assert.equal(main.describe().settings.draftEnabled, undefined);
+  await main.unload();
+  await writeFile(f.executable, (await readFile(f.executable, 'utf8')).replace("active:active.size,args:", "nativeMtpLoading:process.env.TYLOINFER_LOAD_NATIVE_MTP,active:active.size,args:"));
+  await main.load({ mtpModelId: null, draftEnabled: false, loadNativeMtp: false });
+  assert.equal(((await main.status()).runtime as { args: string[] }).args.includes('--gguf-companion'), false);
+  assert.equal((await main.status()).runtime?.nativeMtpLoading, '0');
 });
 
 test('a paired worker reports loading, forwards concurrency settings and survives a cancelled Jev decision', async t => {

@@ -13,6 +13,7 @@ import {
 } from 'react';
 import { useLocation } from 'react-router';
 import { sessionsApi } from '../../shared/api/resources/sessions';
+import { runtimeApi } from '../../shared/api/resources/runtime';
 import type { ContentPart, Session, SessionMode } from '@shared/types/api';
 import { studioConfirm } from '../../studio';
 import { useRuntime } from '../../app/RuntimeProvider';
@@ -39,12 +40,12 @@ function useChatDomain() {
     if (location.pathname === '/chat') setVisited(true);
   }, [location.pathname]);
   const { controller: generation, phase: generationPhase } = useChatGeneration({
-    onSessionChanged: (updated) =>
+    onSessionState: (id, state, revision) =>
       conversationActions.setSessions((current) =>
-        current.map((session) => (session.id === updated.id ? updated : session)),
+        current.map((session) => (session.id === id ? { ...session, state, revision } : session)),
       ),
-    onSynchronized: ({ session, messages, generations }) =>
-      conversationActions.applySynchronized(session, messages, generations),
+    onSynchronized: ({ session, messages, responses }) =>
+      conversationActions.applySynchronized(session, messages, responses),
   });
   const conversation = useConversationSessions(
     visited || location.pathname === '/chat',
@@ -56,24 +57,24 @@ function useChatDomain() {
     activeIdRef,
     setSessions,
     setMessages,
-    setGenerations,
+    setResponses,
     setError,
     setActiveId,
   } = conversation;
   const { settings, tr } = useSettings();
   const runtimeContext = useRuntime();
-  const { connectionRevision, ready, refreshRuntime } = runtimeContext;
-  const activeMode = active?.metadata.mode ?? 'text';
-  const inference = useChatInference(activeMode);
+  const { connectionRevision, ready, refreshRuntime, voiceComponent } = runtimeContext;
+  const inference = useChatInference(active?.mode ?? 'text');
   const voice = useVoiceConversation(activeId, connectionRevision, setError, inference.selectedModel);
   useEffect(() => {
     const controller = voice.voiceRef.current;
     if (controller && !controller.active)
-      void controller.setFullDuplex(activeMode === 'full_duplex');
-  }, [activeMode, connectionRevision, voice.voiceRef]);
+      void controller.setFullDuplex(active?.mode === 'full_duplex');
+  }, [active?.mode, connectionRevision, voice.voiceRef]);
   const attachments = useChatAttachmentActions();
   const attachmentError = useChatAttachmentError();
   const [operationBusy, setBusy] = useState(false);
+  const [voiceComponentBusy, setVoiceComponentBusy] = useState(false);
   const revisionRef = useRef(connectionRevision);
   revisionRef.current = connectionRevision;
   const busy = operationBusy || isGenerationBusy(generationPhase);
@@ -99,7 +100,7 @@ function useChatDomain() {
       const value = inferenceRef.current.effectiveSettings;
       return {
         sessionId,
-        modelId: inferenceRef.current.selectedModel,
+        model: inferenceRef.current.selectedModel,
         systemPrompt: value.systemPrompt.trim(),
         temperature: value.temperature,
         topP: value.topP,
@@ -126,7 +127,7 @@ function useChatDomain() {
       )
         return;
       const inference = inferenceRef.current;
-      if (!inference.availableModelIds.includes(inference.selectedModel)) return;
+      if (!inference.availableModelNames.includes(inference.selectedModel)) return;
       setError(null);
       if (optimistic)
         setMessages((current) => [
@@ -134,33 +135,22 @@ function useChatDomain() {
           {
             id: crypto.randomUUID(),
             role: 'user',
-            content: input,
-            createdAt: new Date().toISOString(),
+            parts: input,
+            parent_id: current.at(-1)?.id ?? null,
+            created_at: new Date().toISOString(),
           },
         ]);
-      const sampling = inference.sampling;
       await generation.start(session.id, {
-        requestId: crypto.randomUUID(),
+        request_id: crypto.randomUUID(),
         model: inference.selectedModel,
-        expectedRevision: session.revision,
-        messages: [{ role, content: input }],
-        options: {
-          maxTokens: sampling.max_tokens,
-          temperature: sampling.temperature,
-          topP: sampling.top_p,
-          topK: sampling.top_k,
-          repetitionPenalty: sampling.repetition_penalty,
-          presencePenalty: sampling.presence_penalty,
-          frequencyPenalty: sampling.frequency_penalty,
-          ...(sampling.seed == null ? {} : { seed: sampling.seed }),
-          enableVision: sampling.enable_vision,
-          enableMtp: sampling.enable_mtp,
-          template: { enable_thinking: sampling.enable_thinking, reasoning_effort: sampling.reasoning_effort },
-          systemPrompt: inference.effectiveSettings.systemPrompt.trim(),
-          includeReasoningHistory: !inference.effectiveSettings.excludeReasoning,
-          tools: [],
-          toolChoice: 'none',
-        },
+        expected_revision: session.revision,
+        input,
+        input_role: role,
+        sampling: inference.sampling,
+        system_prompt: inference.effectiveSettings.systemPrompt.trim(),
+        include_reasoning_history: !inference.effectiveSettings.excludeReasoning,
+        tools: [],
+        tool_choice: 'none',
         stream: true,
       }, onAccepted);
       void refreshRuntime();
@@ -187,7 +177,7 @@ function useChatDomain() {
       const currentInference = inferenceRef.current;
       try {
         if (
-          activeMode !== 'text' &&
+          active.mode !== 'text' &&
           currentInference.realtimeAvailable &&
           controller &&
           !attachments.getAttachments().length
@@ -208,7 +198,7 @@ function useChatDomain() {
           ]);
           return;
         }
-        if (activeMode !== 'text' && controller?.active) await controller.stop();
+        if (active.mode !== 'text' && controller?.active) await controller.stop();
         const parts = await attachments.uploadAttachments();
         if (!isCurrent()) return;
         if (text) parts.push({ type: 'text', text });
@@ -317,7 +307,7 @@ function useChatDomain() {
       return;
     setBusy(true);
     try {
-      const replacement = await sessionsApi.createSession({ metadata: { mode: activeMode ?? 'text' } });
+      const replacement = await sessionsApi.createSession(undefined, active.mode);
       await sessionsApi.deleteSession(active.id);
       if (activeIdRef.current !== active.id) return;
       setSessions((current) => [
@@ -347,11 +337,11 @@ function useChatDomain() {
 
   const selectInteractionMode = useCallback(
     async (mode: SessionMode) => {
-      if (!active || busy || activeMode === mode) return;
+      if (!active || busy || active.mode === mode) return;
       setBusy(true);
       try {
         await voiceRef.current?.stop();
-        const updated = await sessionsApi.updateSession(active.id, { metadata: { ...active.metadata, mode } });
+        const updated = await sessionsApi.updateSession(active.id, { mode });
         setSessions((current) =>
           current.map((session) => (session.id === updated.id ? updated : session)),
         );
@@ -366,13 +356,29 @@ function useChatDomain() {
 
 
   const toggleVoice = useCallback(async () => {
-    if (!active || activeMode === 'text' || !inferenceRef.current.realtimeAvailable || busy) return;
+    if (!active || active.mode === 'text' || !inferenceRef.current.realtimeAvailable || busy) return;
     await voiceRef.current
       ?.toggleCapture(realtimeSessionConfig(active.id))
       .catch((cause) => setError(errorMessage(cause)));
   }, [active, busy, voiceRef, realtimeSessionConfig, setError]);
 
 
+  const installOrEnableVoiceOutput = useCallback(async () => {
+    if (voiceComponentBusy) return;
+    setVoiceComponentBusy(true);
+    try {
+      if (voiceComponent?.ready) {
+        const result = await runtimeApi.activateVoiceOutputComponent();
+        if (!result.active)
+          throw new Error(result.error || result.reason || 'Voice output activation failed');
+      } else await runtimeApi.installVoiceOutputComponent();
+      await refreshRuntime(false);
+    } catch (cause) {
+      setError(errorMessage(cause));
+    } finally {
+      setVoiceComponentBusy(false);
+    }
+  }, [voiceComponentBusy, voiceComponent?.ready, refreshRuntime, setError]);
 
   return useMemo(
     () => ({
@@ -390,6 +396,8 @@ function useChatDomain() {
       deleteAllConversations,
       selectInteractionMode,
       toggleVoice,
+      voiceComponentBusy,
+      installOrEnableVoiceOutput,
     }),
     [
       conversationView,
@@ -406,6 +414,8 @@ function useChatDomain() {
       deleteAllConversations,
       selectInteractionMode,
       toggleVoice,
+      voiceComponentBusy,
+      installOrEnableVoiceOutput,
     ],
   );
 }

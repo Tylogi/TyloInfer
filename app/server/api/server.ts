@@ -8,7 +8,7 @@ import {
 import { randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { stat, realpath } from "node:fs/promises";
-import { resolve, sep, extname } from "node:path";
+import { resolve, sep, extname, dirname } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { WebSocketServer, WebSocket } from "ws";
 import type { Duplex } from "node:stream";
@@ -28,6 +28,8 @@ import { Auth, type Scope } from "./auth.ts";
 import { HttpRequest } from "./http.ts";
 import { GenerationController } from "./generation.ts";
 import { integer, messages, object, string } from "./validation.ts";
+import { Directories } from "../directories.ts";
+import { ResourceMonitor } from "../monitor.ts";
 
 export interface ApiOptions {
   id?: string;
@@ -49,6 +51,9 @@ export class Api {
   readonly auth: Auth;
   readonly #options: ApiOptions;
   readonly #generation: GenerationController;
+  readonly #directories: Directories;
+  readonly #monitor = new ResourceMonitor();
+  readonly #startedAt = new Date().toISOString();
   readonly #connections = new Set<AbortController>();
   readonly #webSockets = new WebSocketServer({
     noServer: true,
@@ -75,6 +80,7 @@ export class Api {
       );
     this.id = options.id ?? randomUUID();
     this.#options = options;
+    this.#directories = new Directories(() => options.models.options.roots);
     this.auth = new Auth(options.database, options.token);
     this.#generation = new GenerationController(
       options.models,
@@ -510,6 +516,22 @@ export class Api {
       });
       return;
     }
+    if (path === "/api/server/policy" && (method === "GET" || method === "PUT")) {
+      this.scope(request, method === "GET" ? "models:read" : "admin");
+      http.send(method === "GET" ? models.policy.snapshot() : await models.policy.configure(object(await http.json())));
+      return;
+    }
+    if (path === "/api/directories" && method === "GET") {
+      this.scope(request, "admin");
+      http.send(await this.#directories.browse(http.url.searchParams.get("path") ?? undefined));
+      return;
+    }
+    if (path === "/api/directories/open" && method === "POST") {
+      this.scope(request, "admin");
+      const body = object(await http.json(), ["path"]);
+      http.send(await this.#directories.open(string(body.path, "path")));
+      return;
+    }
     if (path === "/api/server/authentication" && method === "PUT") {
       this.scope(request, "admin");
       const body = object(await http.json(), ["enabled"]);
@@ -777,6 +799,13 @@ export class Api {
           http.send({ files: await model.files() });
           return;
         }
+        if (action === "directory" && method === "GET") {
+          this.scope(request, "admin");
+          const files = await model.files() as Array<{ path: string }>;
+          if (!files[0]) throw new ServerError(404, "model_files_missing", "Model files are unavailable");
+          http.send(await this.#directories.browse(dirname(files[0].path)));
+          return;
+        }
         if (action === "capabilities" && method === "GET") {
           http.send(await model.capabilities());
           return;
@@ -910,9 +939,20 @@ export class Api {
         return;
       }
     }
+    if (resource === "resources" && id === "monitor" && method === "GET") {
+      this.scope(request, "models:read");
+      http.send(await this.#monitor.sample());
+      return;
+    }
     if (resource === "resources" && !id && method === "GET") {
       this.scope(request, "models:read");
       http.send(models.resources());
+      return;
+    }
+    if (resource === "metrics" && id === "summary" && method === "GET") {
+      this.scope(request, "models:read");
+      const since = http.url.searchParams.get("since") ?? (http.url.searchParams.get("scope") === "session" ? this.#startedAt : undefined);
+      http.send({ ...models.metricTotals(since), sessionStartedAt: this.#startedAt });
       return;
     }
     if (resource === "metrics" && !id && method === "GET") {
@@ -1209,6 +1249,11 @@ export class Api {
         });
         return;
       }
+      if (id === "storage" && !action && method === "PUT") {
+        const body = object(await http.json(), ["evictPrefixCache"]);
+        http.send({ directory: downloads.configureStorage(body.evictPrefixCache as boolean) });
+        return;
+      }
       if (id === "directory" && !action) {
         if (method === "GET") {
           http.send({ directory: downloads.directory() });
@@ -1311,6 +1356,12 @@ export class Api {
             body.paths as string[] | undefined,
           ),
         });
+        return;
+      }
+      if (id === "speed" && !action && method === "POST") {
+        const body = object(await http.json(), ["provider", "repository", "revision"]);
+        http.send(await hub.measure(this.provider(body.provider), string(body.repository, "repository"),
+          body.revision === undefined ? undefined : string(body.revision, "revision")));
         return;
       }
       if ((id === "huggingface" || id === "modelscope") && method === "GET") {

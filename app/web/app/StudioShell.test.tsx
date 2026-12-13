@@ -19,12 +19,15 @@ function renderShell(overrides: Partial<ReturnType<typeof useRuntime>>, path = '
     runtime: null,
     selectedModel: '',
     models: [],
+    instances: [],
     loading: false,
     connectionError: null,
     refreshError: null,
+    jobStreamErrors: {},
     ready: true,
     reloadService: vi.fn(),
     refreshRuntime: vi.fn(),
+    retryJobStreams: vi.fn(),
     ...overrides,
   } as unknown as ReturnType<typeof useRuntime>;
   vi.mocked(useRuntime).mockReturnValue(runtime);
@@ -47,23 +50,20 @@ function renderShell(overrides: Partial<ReturnType<typeof useRuntime>>, path = '
 describe('StudioShell 持久运行时告警', () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it('groups inference and tools and keeps settings independent', () => {
+  it('shows the independent Studio navigation and keeps settings accessible', () => {
     renderShell({});
     expect(screen.queryByRole('button', { name: '新建会话' })).toBeNull();
     expect(screen.getByRole('complementary', { name: '推理 Studio' })).toBeVisible();
     const navigation = screen.getByRole('navigation', { name: '推理导航' });
-    expect(within(navigation).getByRole('heading', { name: '推理' })).toBeVisible();
-    expect(within(navigation).getByRole('heading', { name: '工具' })).toBeVisible();
     expect(within(navigation).getByRole('button', { name: '分析' })).toBeVisible();
-    expect(screen.queryByRole('dialog')).toBeNull();
-    act(() => useUiStore.getState().openSidebar());
+    expect(within(navigation).getByRole('button', { name: '模型' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: '推理引擎' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '设置' }));
     const settings = screen.getByRole('dialog');
     expect(settings).toBeVisible();
     fireEvent.keyDown(within(settings).getByRole('button', { name: '关闭' }), { key: 'Escape' });
     expect(screen.queryByRole('dialog')).toBeNull();
-    expect(useUiStore.getState().sidebarOpen).toBe(true);
-    fireEvent.click(screen.getByRole('button', { name: '模型' }));
+    fireEvent.click(within(navigation).getByRole('button', { name: '模型' }));
     expect(screen.getByText('Models content')).toBeVisible();
   });
 
@@ -93,9 +93,9 @@ describe('StudioShell 持久运行时告警', () => {
       useEffect(() => { mounted(); return disposed; }, []);
       return <input aria-label="Server-owned draft" value={value} onChange={(event) => setValue(event.target.value)} />;
     }
-    const state = { runtime: null, selectedModel: '', models: [], loading: false,
-      connectionError: null, refreshError: null, ready: true, connectionRevision: 1,
-      reloadService: vi.fn(), refreshRuntime: vi.fn() } as unknown as ReturnType<typeof useRuntime>;
+    const state = { runtime: null, selectedModel: '', models: [], instances: [], loading: false,
+      connectionError: null, refreshError: null, jobStreamErrors: {}, ready: true, connectionRevision: 1,
+      reloadService: vi.fn(), refreshRuntime: vi.fn(), retryJobStreams: vi.fn() } as unknown as ReturnType<typeof useRuntime>;
     vi.mocked(useRuntime).mockImplementation(() => state);
     const tree = () => <MemoryRouter initialEntries={['/runtime']}><Routes><Route element={<StudioShell />}>
       <Route path="runtime" element={<ServerForm />} /></Route></Routes></MemoryRouter>;
@@ -118,12 +118,18 @@ describe('StudioShell 持久运行时告警', () => {
     expect(runtime.reloadService).toHaveBeenCalledOnce();
   });
 
-  it('运行状态刷新失败时允许重试', () => {
-    const runtime = renderShell({ refreshError: 'refresh offline' });
-    expect(screen.getAllByRole('alert')).toHaveLength(1);
+  it('运行时刷新与任务流错误分开展示，并分别重试', () => {
+    const runtime = renderShell({
+      refreshError: 'refresh offline',
+      jobStreamErrors: { 'job-1': 'stream offline' },
+    });
+    expect(screen.getAllByRole('alert')).toHaveLength(2);
     expect(screen.getByText('refresh offline')).toBeTruthy();
+    expect(screen.getByText('job-1: stream offline')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '重新刷新' }));
     expect(runtime.refreshRuntime).toHaveBeenCalledWith(false);
+    fireEvent.click(screen.getByRole('button', { name: '重新连接任务流' }));
+    expect(runtime.retryJobStreams).toHaveBeenCalledOnce();
   });
 
   it('未就绪的业务页面显示独立断连页，允许重试或打开连接设置', () => {
@@ -159,9 +165,9 @@ describe('StudioShell 持久运行时告警', () => {
       throw new Error('page render failed');
     }
     vi.mocked(useRuntime).mockReturnValue({
-      runtime: null, selectedModel: '', models: [], loading: false,
-      connectionError: null, refreshError: null, ready: true,
-      reloadService: vi.fn(), refreshRuntime: vi.fn(),
+      runtime: null, selectedModel: '', models: [], instances: [], loading: false,
+      connectionError: null, refreshError: null, jobStreamErrors: {}, ready: true,
+      reloadService: vi.fn(), refreshRuntime: vi.fn(), retryJobStreams: vi.fn(),
     } as unknown as ReturnType<typeof useRuntime>);
     render(
       <MemoryRouter initialEntries={['/chat']}>

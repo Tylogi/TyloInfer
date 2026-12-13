@@ -8,6 +8,7 @@ import { Optimizations } from './optimizations.ts';
 import { Database } from '../db/database.ts';
 import { ServerError } from '../errors.ts';
 import { Model, type LoadOptions, type ModelDescription } from './model.ts';
+import { ModelPolicy } from './policy.ts';
 import type { GenerationEvent, GenerationOptions, Message } from '../types.ts';
 import type {
   CacheProfile,
@@ -16,6 +17,8 @@ import type {
   NativeRuntimeStatus,
 } from './types.ts';
 import type { Hardware } from '../hardware.ts';
+import { ggufShard } from './gguf-shard.ts';
+import { isNativeMtpHead } from './components.ts';
 
 const execute = promisify(execFile);
 
@@ -103,6 +106,7 @@ interface FileEntry {
 }
 
 export class Models {
+  readonly policy: ModelPolicy;
   readonly database: Database;
   readonly optimizations: Optimizations;
   readonly options: ModelsOptions;
@@ -157,6 +161,7 @@ export class Models {
       CREATE TABLE IF NOT EXISTS model_metrics (id INTEGER PRIMARY KEY AUTOINCREMENT, model_id TEXT NOT NULL, created_at TEXT NOT NULL, usage TEXT, metrics TEXT);
       CREATE TABLE IF NOT EXISTS model_logs (id INTEGER PRIMARY KEY AUTOINCREMENT, model_id TEXT NOT NULL, time TEXT NOT NULL, message TEXT NOT NULL);
     `);
+    this.policy = new ModelPolicy(this);
   }
 
   async list(options: { refresh?: boolean } = {}): Promise<ModelDescription[]> {
@@ -276,15 +281,15 @@ export class Models {
       const path = join(directory, entry.name);
       if (entry.isDirectory()) await this.scanDirectory(path, depth + 1);
       else if (entry.isFile() && ['.tq', '.gguf'].includes(extname(entry.name).toLowerCase())) {
-        const shard = entry.name.match(/-(\d{5})-of-\d{5}\.gguf$/i);
-        if (!shard || shard[1] === '00001') await this.register(path);
+        const shard = extname(entry.name).toLowerCase() === '.gguf' ? ggufShard(entry.name) : null;
+        if (!shard || shard.index === 1) await this.register(path);
       }
     }
   }
 
   async register(path: string, name?: string): Promise<Model> {
     if (this.closed) throw new ServerError(503, 'models_closed', 'Models are shutting down');
-    const canonical = await realpath(path);
+    let canonical = await realpath(path);
     const info = await stat(canonical);
     let format: ModelRecord['format'];
     if (info.isDirectory()) {
@@ -304,10 +309,12 @@ export class Models {
         'Expected a TQ/GGUF file or a safetensors model directory',
       );
     const manifest = await this.files(canonical);
+    const shard = format === 'gguf' ? ggufShard(basename(canonical)) : null;
+    if (shard) canonical = manifest[0]!.path;
     const id = createHash('sha256').update(`local:${canonical}`).digest('hex').slice(0, 24);
     const record: ModelRecord = {
       id,
-      name: name?.trim() || basename(canonical, extname(canonical)),
+      name: name?.trim() || shard?.stem || basename(canonical, extname(canonical)),
       path: canonical,
       source: 'local',
       format,
@@ -437,7 +444,7 @@ export class Models {
   }
 
   effectiveSettings(id: string): LoadOptions {
-    return { ...this.configuration().defaults, ...this.settings(id) };
+    return { ...this.policy.defaults(), ...this.configuration().defaults, ...this.settings(id) };
   }
 
   plannedReservation(id: string, requested?: number): number | null {
@@ -504,7 +511,7 @@ export class Models {
     };
   }
 
-  async inspect(record: ModelRecord, analysis = false): Promise<Record<string, unknown>> {
+  async inspect(record: ModelRecord, analysis = false, settings = this.effectiveSettings(record.id)): Promise<Record<string, unknown>> {
     if (!record.path)
       throw new ServerError(409, 'remote_model', 'File analysis is available for local models');
     if (!this.options.executable)
@@ -514,7 +521,7 @@ export class Models {
         'Configure a native engine executable for model analysis',
       );
     try {
-      const companions = await this.companionArguments(record, this.effectiveSettings(record.id));
+      const companions = await this.companionArguments(record, settings);
       if (this.options.host) {
         const args = this.options.runtimeArguments ?? [];
         const config = args.indexOf('--config');
@@ -553,18 +560,25 @@ export class Models {
   }
 
   async companionArguments(record: ModelRecord, settings: LoadOptions): Promise<string[]> {
-    if (!settings.companionPaths?.length) return [];
-    const metal =
-      /metal|mlx/i.test(this.options.executable ?? '') ||
-      (process.platform === 'darwin' && !/cuda|hip/i.test(this.options.executable ?? ''));
-    if (!metal || record.format !== 'gguf')
+    if (!settings.companionPaths?.length && !settings.mtpModelId) return [];
+    if (record.format !== 'gguf')
       throw new ServerError(
         422,
         'companion_unsupported',
-        'External tables require a GGUF model on Metal',
+        'External GGUF companions require a GGUF model',
       );
     const paths = new Set<string>();
-    for (const path of settings.companionPaths) {
+    if (settings.mtpModelId) {
+      if (settings.draftModelId)
+        throw new ServerError(400, 'conflicting_drafts', 'Select either native MTP or an external draft model');
+      const head = this.record(settings.mtpModelId);
+      if (!head?.path || head.source !== 'local' || head.format !== 'gguf' || head.id === record.id)
+        throw new ServerError(400, 'invalid_mtp_model', 'Native MTP requires a separate registered GGUF head');
+      if (!isNativeMtpHead(await this.inspect(head, false, {})))
+        throw new ServerError(422, 'invalid_mtp_model', 'The selected checkpoint is not a native MTP head');
+      paths.add(await realpath(head.path));
+    }
+    for (const path of settings.companionPaths ?? []) {
       const canonical = await realpath(path),
         info = await stat(canonical);
       const registered = this.records().some(
@@ -610,15 +624,19 @@ export class Models {
     }
     if (!info.isFile())
       throw new ServerError(409, 'model_file_type', 'Model contains a non-regular file');
-    const match = basename(path).match(/^(.*)-(\d{5})-of-(\d{5})\.gguf$/i);
-    if (match && match[2] === '00001') {
+    const match = extname(path).toLowerCase() === '.gguf' ? ggufShard(basename(path)) : null;
+    if (match) {
       const result: FileEntry[] = [];
-      for (let index = 1; index <= Number(match[3]); index++) {
+      for (let index = 1; index <= match.count; index++) {
         const shard = join(
           dirname(path),
-          `${match[1]}-${String(index).padStart(5, '0')}-of-${match[3]}.gguf`,
+          `${match.stem}-${String(index).padStart(5, '0')}-of-${match.total}${match.extension}`,
         );
-        const item = await lstat(shard);
+        const item = await lstat(shard).catch(error => {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT')
+            throw new ServerError(409, 'model_shard_missing', 'One or more GGUF shards are missing');
+          throw error;
+        });
         if (!item.isFile() || item.isSymbolicLink())
           throw new ServerError(
             409,
@@ -669,7 +687,7 @@ export class Models {
       );
     for (const other of this.records().filter((item) => item.id !== record.id)) {
       const settings = this.effectiveSettings(other.id);
-      if (settings.jevModelId === record.id || settings.draftModelId === record.id)
+      if (settings.jevModelId === record.id || settings.draftModelId === record.id || settings.mtpModelId === record.id)
         throw new ServerError(409, 'model_files_shared', 'Remove the model pairing before deleting these files');
       for (const companion of settings.companionPaths ?? []) {
         const path = await realpath(companion).catch(() => undefined);
@@ -951,6 +969,35 @@ export class Models {
         JSON.stringify(usage ?? null),
         JSON.stringify(metrics ?? null),
       );
+  }
+
+  async reclaimPrefixSpace(directory: string, required: number): Promise<void> {
+    const cache = this.options.cacheDirectory;
+    if (!cache || required <= 0) return;
+    const [target, source] = await Promise.all([stat(directory), stat(cache).catch(() => null)]);
+    if (!source || target.dev !== source.dev) return;
+    for (const entry of await this.list()) {
+      if (required <= 0) break;
+      if (entry.source !== 'local' || !['unloaded', 'failed'].includes(entry.state)) continue;
+      try { required -= (await (await this.get(entry.id)).purgeCache(undefined, required)).releasedBytes; }
+      catch (error) { if (!(error instanceof ServerError && error.code === 'model_busy')) throw error; }
+    }
+  }
+
+  metricTotals(since?: string) {
+    if (since !== undefined && !Number.isFinite(Date.parse(since))) throw new ServerError(400, 'invalid_since', 'Use an ISO timestamp');
+    return this.database.connection.prepare(`SELECT COUNT(*) AS requests,
+      MIN(created_at) AS startedAt,
+      COALESCE(SUM(json_extract(usage, '$.prompt_tokens')), 0) AS promptTokens,
+      COALESCE(SUM(json_extract(usage, '$.completion_tokens')), 0) AS completionTokens,
+      COALESCE(SUM(MAX(0, COALESCE(json_extract(usage, '$.completion_tokens'), 0) - COALESCE(json_extract(metrics, '$.first_step_tokens'), 0))), 0) AS decodeTokens,
+      COALESCE(SUM(COALESCE(json_extract(metrics, '$.prefill_tokens'), json_extract(usage, '$.prompt_tokens'))), 0) AS prefillTokens,
+      COALESCE(SUM(json_extract(usage, '$.prompt_tokens_details.cached_tokens')), 0) AS cachedTokens,
+      COALESCE(SUM(json_extract(metrics, '$.prefill_ms')), 0) AS prefillMs,
+      COALESCE(SUM(json_extract(metrics, '$.decode_ms')), 0) AS decodeMs,
+      AVG(json_extract(metrics, '$.ttft_ms')) AS ttftMs
+      FROM model_metrics WHERE (? IS NULL OR created_at >= ?)`)
+      .get(since ?? null, since ?? null);
   }
 
   metrics(modelId?: string, limit = 100): unknown[] {
