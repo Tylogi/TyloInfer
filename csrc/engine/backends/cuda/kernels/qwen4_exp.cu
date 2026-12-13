@@ -3,6 +3,7 @@
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 #include <cub/block/block_scan.cuh>
+#include <cub/block/block_merge_sort.cuh>
 #include <cub/block/block_radix_sort.cuh>
 #include <math_constants.h>
 #include <algorithm>
@@ -215,6 +216,33 @@ __device__ void live_topk_sort(const float* source,const int64_t* ids,float* out
         if(rank<count){if(!emit_tokens)output[out+rank]=keys[i];selected_ids[rank]=indices[i];}
     }
 }
+struct HigherScore {
+    __device__ bool operator()(uint32_t a, uint32_t b) const { return a > b; }
+};
+
+// A partial tile only needs the ordered IDs. Stable merging keeps equal
+// scores in the same order as the full radix pass, including signed zeros.
+template<int Items>
+__device__ void merge_selected_tokens(const float* source, const int64_t* ids,
+        int64_t start, int available, int count, unsigned char* temporary) {
+    using Sort = cub::BlockMergeSort<uint32_t, 256, Items, int32_t>;
+    uint32_t keys[Items];
+    int32_t indices[Items];
+    #pragma unroll
+    for (int i = 0; i < Items; ++i) {
+        const int col = threadIdx.x * Items + i;
+        keys[i] = col < available ? qsa_score_key(source[start + col]) : 0;
+        indices[i] = col < available && ids ? int32_t(ids[start + col]) : col;
+    }
+    Sort(*reinterpret_cast<typename Sort::TempStorage*>(temporary)).StableSort(keys, indices, HigherScore{});
+    __syncthreads();
+    #pragma unroll
+    for (int i = 0; i < Items; ++i) {
+        const int rank = threadIdx.x * Items + i;
+        if (rank < count) reinterpret_cast<int64_t*>(temporary)[rank] = indices[i];
+    }
+}
+
 template<bool Blocks,int Items=16>
 __global__ void live_topk_blocks_kernel(const float* source,const int64_t* ids,
         float* output,int64_t* out_ids,const int64_t* positions,int columns,
@@ -257,6 +285,10 @@ __global__ void live_topk_blocks_kernel(const float* source,const int64_t* ids,
         live_topk_sort<1>(source,ids,output,out_ids,row,columns,begin,live,pools,count,out,temporary,selected!=nullptr);
     else if(compact && available<=512)
         live_topk_sort<2>(source,ids,output,out_ids,row,columns,begin,live,pools,count,out,temporary,selected!=nullptr);
+    else if (selected && compact && available <= 4 * 256)
+        merge_selected_tokens<4>(source, ids, int64_t(row) * columns, available, count, temporary);
+    else if (selected && compact && available <= 6 * 256)
+        merge_selected_tokens<6>(source, ids, int64_t(row) * columns, available, count, temporary);
     else if(compact && available<=1024)
         live_topk_sort<4>(source,ids,output,out_ids,row,columns,begin,live,pools,count,out,temporary,selected!=nullptr);
     else if(compact && available<=2048)
@@ -394,13 +426,16 @@ void live_topk(const float* keys,const int64_t* ids,float* out,int64_t* out_ids,
     const int tiles=int((int64_t(columns)+4095)/4096);
     const auto sort_bytes=blocks?std::size_t(0):compact && columns<=1024?sizeof(cub::BlockRadixSort<float,256,4,int32_t>::TempStorage):
         compact && columns<=2048?sizeof(cub::BlockRadixSort<float,256,8,int32_t>::TempStorage):sizeof(cub::BlockRadixSort<float,256,16,int32_t>::TempStorage);
-    const auto bytes=std::max(std::max(sort_bytes,blocks?std::size_t(8192):std::size_t(0)),budget?std::size_t(count)*sizeof(int64_t):std::size_t(0));
+    const auto merge_bytes = selected && !blocks && compact && tiles == 1
+        ? sizeof(cub::BlockMergeSort<uint32_t, 256, 6, int32_t>::TempStorage) : 0;
+    const auto bytes=std::max({sort_bytes, merge_bytes, blocks?std::size_t(8192):std::size_t(0),
+        budget?std::size_t(count)*sizeof(int64_t):std::size_t(0)});
     const auto launch=[&]<bool Blocks,int Items=16>() {
         live_topk_blocks_kernel<Blocks,Items><<<dim3(tiles,rows),256,bytes,stream>>>(keys,ids,out,out_ids,positions,columns,pools,pool,count,stage,compact,tiles==1?selected:nullptr,budget);
         if(dispatch_trace::enabled())dispatch_trace::record(stream,"qsa_live_topk",reinterpret_cast<const void*>(live_topk_blocks_kernel<Blocks,Items>),
             "M="+std::to_string(rows)+" candidate_columns="+std::to_string(columns)+" count="+std::to_string(count)+
             " selection_fused="+std::to_string(tiles==1 && selected)+" block_output="+std::to_string(Blocks)+
-            " selection_algorithm="+std::string(Blocks?"radix_threshold":"radix_sort")+
+            " selection_algorithm="+std::string(Blocks?"radix_threshold":merge_bytes?"stable_merge_or_radix":"radix_sort")+
             " minimum_sort_items="+std::to_string(compact?1:16)+" shared_bytes="+std::to_string(bytes));
     };
     if(blocks) {

@@ -26,10 +26,13 @@ void topk_block_reference(bool sanitizer=false) {
     const auto run=[&](int pools,int rows,int pool,int count) {
         auto scores=data({1,rows,pools},737,.7f);
         auto positions=::tyloi::cuda::zeros({rows},scores.options().dtype(::tyloi::kInt64));
-        Tensor output;Graph graph;
-        const auto compute=[&]{output=mfq_qwen4_exp::live_topk_selected_blocks(scores,positions,pool,count,count*pool);};
+        Tensor output, tokens;Graph graph;
+        const auto compute=[&]{
+            output=mfq_qwen4_exp::live_topk_selected_blocks(scores,positions,pool,count,count*pool);
+            tokens=mfq_qwen4_exp::live_topk_selected_tokens(scores,positions,pool,count,count*pool);
+        };
         {GraphWarmupScope warm(default_context(mfq_current_cuda_device()),stream);compute();}
-        TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamSynchronize(stream));output={};
+        TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamSynchronize(stream));output={};tokens={};
         graph.capture_begin_shared();compute();graph.capture_end();
         for(int mode=0;mode<4;++mode)for(int64_t start:{int64_t(-1),int64_t(0),int64_t(count)*pool-1,
                 int64_t(count)*pool,int64_t(pools)*pool/2,int64_t(pools)*pool-2,
@@ -46,6 +49,7 @@ void topk_block_reference(bool sanitizer=false) {
             for(int row=0;row<rows;++row)live[row]=std::min(int64_t(pools)*pool-1,std::max(int64_t(-1),start+row));
             positions.copy_(::tyloi::cuda::tensor(live).to(::tyloi::kCUDA));
             output.fill_(-123456);graph.replay();auto actual=output.cpu().contiguous();
+            const auto selected = tokens.cpu().contiguous();
             const auto* blocks=actual.data_ptr<int32_t>();const int slots=int(actual.size(2));
             for(int row=0;row<rows;++row) {
                 const int visible=int((live[row]+1)/pool);
@@ -54,6 +58,11 @@ void topk_block_reference(bool sanitizer=false) {
                 order.resize(std::min(count,visible));std::vector<int64_t> expected,expanded;
                 for(auto id:order)for(int t=0;t<pool;++t)expected.push_back(int64_t(id)*pool+t);
                 for(int64_t t=int64_t(visible)*pool;t<=live[row];++t)expected.push_back(t);
+                if (visible > count) {
+                    const auto* ids = selected.data_ptr<int32_t>() + row * selected.size(2);
+                    if (!std::equal(expected.begin(), expected.end(), ids))
+                        throw std::runtime_error("Token top-k changed the stable attention reduction order");
+                }
                 for(int slot=0;slot<slots;++slot) {
                     const int id=blocks[(row*slots+slot)*2];const auto mask=uint32_t(blocks[(row*slots+slot)*2+1]);
                     if(id<0){if(mask)throw std::runtime_error("Invalid block has nonempty token mask");continue;}
