@@ -617,7 +617,7 @@ public:
         }
     }
 
-    std::string preparation_key() const override { return "mfq_sparse_block_gqa_" + mlx::core::type_to_name(dtype_) + "_" + std::to_string(vector_decode_) + "_" + std::to_string(partitions_) + "_bs" + std::to_string(params_.block_size) + "_nax" + std::to_string(nax_decode_); }
+    std::string preparation_key() const override { return "mfq_sparse_block_gqa_" + mlx::core::type_to_name(dtype_) + "_" + std::to_string(vector_decode_) + "_" + std::to_string(partitions_) + "_bs" + std::to_string(params_.block_size) + "_nax" + std::to_string(nax_decode_) + "_gqa" + std::to_string(params_.gqa_factor); }
     void prepare_gpu() override { (void)prepared_kernel(); }
 
     MTL::ComputePipelineState* prepared_kernel() {
@@ -774,12 +774,13 @@ private:
         auto& device = tyloi::metal::kernel_device(stream().device);
         CompileOptions options;
         options.math_mode = MathMode::Fast;
-        const std::string name = "mfq_sparse_block_gqa_split_nax_f32_" + mlx::core::type_to_name(dtype_);
+        const std::string name = "mfq_sparse_block_gqa_split_nax_f32_" + mlx::core::type_to_name(dtype_) +
+            "_gqa" + std::to_string(params_.gqa_factor);
         auto* library = device.get_library(name, options, [this, name] {
             std::string source = "#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>\n";
             source += sparse_attention_source();
             source += "\n#define UNROLL _Pragma(\"clang loop unroll(full)\")\n"
-                "#define TYLOINFER_QSA_SPLIT_PARTITIONS 64\n#define GQA 12\n"
+                "#define TYLOINFER_QSA_SPLIT_PARTITIONS 64\n#define GQA " + std::to_string(params_.gqa_factor) + "\n"
                 "#define TOPK configuration.selected_blocks\n";
             source += "template<typename T> [[kernel, max_total_threads_per_threadgroup(64)]] void "
                 + name + "(const device T* q_data [[buffer(0)]], const device T* k_data [[buffer(1)]], "
@@ -1084,6 +1085,22 @@ array mlx_deepselect_topk512(
     return std::move(outputs.front());
 }
 
+static bool sparse_gqa_aligned(const array& value) {
+    if (value.ndim() != 4 || value.strides(3) != 1 || value.offset() % 16 != 0) return false;
+    for (int axis = 0; axis < 3; ++axis)
+        if (value.strides(axis) % 8 != 0) return false;
+    return true;
+}
+
+bool mlx_sparse_block_gqa_supported(const array& query, const array& key, const array& value, int block_size) {
+    if (query.ndim() != 4 || key.ndim() != 4 || value.shape() != key.shape() ||
+        key.shape(1) != 2 || query.shape(3) != 256 || key.shape(3) != 256) return false;
+    // The legacy non-NAX kernel is specialized for twelve query heads per KV head.
+    return query.shape(1) == 24 || (query.shape(1) == 16 && block_size == 4 &&
+        sparse_block_nax_available() && sparse_gqa_aligned(query) &&
+        sparse_gqa_aligned(key) && sparse_gqa_aligned(value));
+}
+
 static array sparse_block_gqa_attention_impl(
     const array& query,
     const array& key,
@@ -1093,13 +1110,7 @@ static array sparse_block_gqa_attention_impl(
     int block_size,
     std::optional<float> scale,
     bool prefill) {
-    const auto aligned = [](const array& value) {
-        if (value.ndim() != 4 || value.strides(3) != 1 || value.offset() % 16 != 0) return false;
-        for (int axis = 0; axis < 3; ++axis) {
-            if (value.strides(axis) % 8 != 0) return false;
-        }
-        return true;
-    };
+    const auto aligned = sparse_gqa_aligned;
     const Dtype attention_dtype =
         query.dtype() == mlx::core::bfloat16 &&
         key.dtype() == mlx::core::bfloat16 &&
@@ -1117,8 +1128,7 @@ static array sparse_block_gqa_attention_impl(
         selected_query.shape(0) != selected_key.shape(0) ||
         selected_query.shape(0) != blocks.shape(0) ||
         selected_query.shape(2) != blocks.shape(1) ||
-        selected_query.shape(1) != 24 || selected_key.shape(1) != 2 ||
-        selected_query.shape(3) != 256 || selected_key.shape(3) != 256 ||
+        !mlx_sparse_block_gqa_supported(selected_query, selected_key, selected_value, block_size) ||
         blocks.shape(2) <= 0 || query_offset < 0 ||
         query_offset + selected_query.shape(2) > selected_key.shape(2) ||
         block_size <= 0) {
@@ -1189,10 +1199,10 @@ static array sparse_block_gqa_attention_impl(
         }
     }
 
-    if (params.batch > 0 && params.queries >= (prefill ? 24 : 32) && block_size == 4 &&
-        sparse_block_nax_available() &&
-        aligned(selected_query) && aligned(selected_key) && aligned(selected_value)) {
-        if (prefill && params.batch == 1 && params.queries >= 256 && params.selected_blocks == 512 &&
+    if (params.gqa_factor == 8 || (params.batch > 0 && params.queries >= (prefill ? 24 : 32) &&
+        block_size == 4 && sparse_block_nax_available() &&
+        aligned(selected_query) && aligned(selected_key) && aligned(selected_value))) {
+        if (params.gqa_factor == 12 && prefill && params.batch == 1 && params.queries >= 256 && params.selected_blocks == 512 &&
             attention_dtype == mlx::core::float16)
             return mlx_sparse_block_gqa_prefill_tiles(selected_query, selected_key, selected_value,
                 blocks, query_offset, selected_scale, attention_dtype);

@@ -144,7 +144,7 @@ std::int64_t compact_topk_limit(Device device) noexcept {
     if (device.is_cuda()) return cuda::sampling_raw::radix_max_top_k;
 #endif
 #if TYLOINFER_HAS_METAL
-    if (device.is_metal()) return 64;
+    if (device.is_metal()) return metal::ops::kHierarchicalTopK;
 #endif
     return 0;
 }

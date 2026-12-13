@@ -186,6 +186,7 @@ public:
     std::array<metal::MlxNativeGgufWeight, 3> shared;
     mx::array router, scalar_gate, slots;
     int top_k;
+    bool block_verification_tiles = false;
 
     NativeMoe(std::shared_ptr<metal::MlxGgufExpertCache> cache, std::size_t layer,
             std::array<metal::MlxNativeGgufWeight, 3> shared, mx::array router,
@@ -193,6 +194,10 @@ public:
         : cache(std::move(cache)), layer(layer), shared(std::move(shared)),
           router(std::move(router)), scalar_gate(std::move(scalar_gate)),
           slots(mx::arange(this->router.shape(0), mx::uint32)), top_k(top_k) {
+        const auto* preparation = metal::MlxKernelPreparation::current();
+        block_verification_tiles = preparation && preparation->block_drafting() &&
+            this->router.shape(1) == 2048 && this->router.shape(0) == 256 &&
+            this->shared[0].outputs == 512 && top_k == 8;
         mx::eval(this->router, this->scalar_gate, slots);
         for (const auto& value : {this->router, this->scalar_gate, slots})
             weights::observe_weight(metal::tensor(value));
@@ -201,7 +206,7 @@ public:
     std::optional<Tensor> forward(const Tensor& input, MoeExecution execution = {}) const override {
         if (auto output = cache->apply_fused(layer, metal::as_array(input), shared,
                 router, scalar_gate, slots, top_k, execution.uniform_expert_rows,
-                execution.short_expert_tiles)) return metal::tensor(std::move(*output));
+                execution.short_expert_tiles || block_verification_tiles)) return metal::tensor(std::move(*output));
         return std::nullopt;
     }
 };

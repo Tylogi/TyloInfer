@@ -39,9 +39,12 @@ array rotated(const array& value, int dimension, float theta, int offset) {
     return fast::rope(value, dimension, false, theta, 1.f, offset);
 }
 
-array draft_ring_attention(const array& query, const array& key, const array& value,
+} // namespace
+
+array detail::dflash2_ring_attention(const array& query, const array& key, const array& value,
     const std::vector<array>& past_keys, const std::vector<array>& past_values, const array& positions) {
     const int lanes = query.shape(0);
+    const int query_heads = query.shape(1), kv_heads = key.shape(1);
     const int blocks = lanes > 4 ? 32 : 128;
     // Read the ring and proposal rows directly in four-token order. The
     // wider path uses fewer splits for short contexts. See NOTICE.
@@ -59,9 +62,9 @@ array draft_ring_attention(const array& query, const array& key, const array& va
             std::string source = R"METAL(
       const uint3 group = threadgroup_position_in_grid;
       const uint3 local = thread_position_in_threadgroup;
-      constexpr uint D = 128, KV = 8, Q = 32, Rows = 8, Window = 2048;
-      const uint h = group.x, b = group.y, block = group.z, lane = thread_index_in_simdgroup;
-      const uint row = local.z, qhead = h * 4 + local.y;
+      constexpr uint D = 128, KV = KVHeads, Q = QueryHeads, Rows = 8, Window = 2048;
+      const uint h = group.x / (Q / KV / 4), b = group.y, block = group.z, lane = thread_index_in_simdgroup;
+      const uint row = local.z, qhead = group.x * 4 + local.y;
       const ulong q_offset = (ulong(b * Q + qhead) * Rows + row) * D + lane * 4;
       RING_POINTERS
       old_k += ulong(h) * Window * D + lane * 4;
@@ -130,7 +133,7 @@ array draft_ring_attention(const array& query, const array& key, const array& va
     }();
     static const auto reduce = tyloi::metal::custom_kernel("tinfer_draft_vector_ring_reduce",
         {"partials", "sums", "maxs"}, {"out"}, R"METAL(
-      constexpr uint D = 128, Rows = 8, Q = 32, BN = 32;
+      constexpr uint D = 128, Rows = 8, Q = QueryHeads, BN = 32;
       const uint sg = simdgroup_index_in_threadgroup, lane = thread_index_in_simdgroup;
       const uint h = threadgroup_position_in_grid.x, row = threadgroup_position_in_grid.y;
       const ulong q = ulong(h) * Rows + row;
@@ -168,15 +171,17 @@ array draft_ring_attention(const array& query, const array& key, const array& va
         for (int lane = 0; lane < slots; ++lane)
             inputs.push_back((*ring)[lane < lanes ? lane : 0]);
     inputs.push_back(positions);
-    const Shape partial_shape{lanes, 32, 8, blocks, 128};
-    const Shape statistics_shape{lanes, 32, 8, blocks};
-    const std::vector<std::pair<std::string, fast::TemplateArg>> parameters{{"Blocks", blocks}};
+    const Shape partial_shape{lanes, query_heads, 8, blocks, 128};
+    const Shape statistics_shape{lanes, query_heads, 8, blocks};
+    const std::vector<std::pair<std::string, fast::TemplateArg>> parameters{{"Blocks", blocks}, {"QueryHeads", query_heads}, {"KVHeads", kv_heads}};
     const auto partials = splits[wide](inputs, {partial_shape, statistics_shape, statistics_shape},
-        {bfloat16, float32, float32}, {8 * 32, lanes * 4, blocks * 8}, {32, 4, 8},
+        {bfloat16, float32, float32}, {query_heads / 4 * 32, lanes * 4, blocks * 8}, {32, 4, 8},
         parameters, std::nullopt, false, {});
-    return reduce(partials, {{lanes, 8, 4096}}, {bfloat16}, {lanes * 32 * 1024, 8, 1},
+    return reduce(partials, {{lanes, 8, query_heads * 128}}, {bfloat16}, {lanes * query_heads * 1024, 8, 1},
         {1024, 1, 1}, parameters, std::nullopt, false, {}).front();
 }
+
+namespace {
 
 array dynamic_convolution(const array& input, const array& dynamic, const array& base,
     const array& residual, int group, bool finish) {
@@ -589,7 +594,8 @@ MlxDFlash2::ProposalLattice MlxDFlash2::proposal_lattice(std::span<const MlxDFla
     std::vector<int> row_offsets{0};
     int maximum_depth = 0;
     const bool direct_ring = batch >= 2 && batch <= 8 && c.block_size == 8 && c.window == 2048 &&
-        c.query_heads == 32 && c.kv_heads == 8 && c.head_dimension == 128 &&
+        ((c.query_heads == 32 && c.kv_heads == 8) || (batch == 2 && c.query_heads == 16 && c.kv_heads == 2)) &&
+        c.head_dimension == 128 &&
         metal_threadgroup_supported(1024,4096) && !std::getenv("MLX_SDPA_BLOCKS") &&
         std::all_of(contexts.begin(), contexts.end(), [&](const auto* context) {
             return context && (batch <= 4 ? context->position < c.window : context->position <= 512);
@@ -649,7 +655,7 @@ MlxDFlash2::ProposalLattice MlxDFlash2::proposal_lattice(std::span<const MlxDFla
             values.push_back(*context->layers[index].values);
         }
         auto attention = [&] {
-            if (direct_ring) return draft_ring_attention(query, key, value, keys, values, offsets);
+            if (direct_ring) return detail::dflash2_ring_attention(query, key, value, keys, values, offsets);
             auto attended = fast::scaled_dot_product_attention(query,
                 concatenate({batch == 1 ? keys.front() : concatenate(keys, 0), key}, 2),
                 concatenate({batch == 1 ? values.front() : concatenate(values, 0), value}, 2),
@@ -895,23 +901,27 @@ void MlxDFlash2::prepare(const std::function<array(const array&)>& output_head, 
             if (c.block_size == 8 && c.window == 2048 &&
                 c.query_heads == 32 && c.kv_heads == 8 && c.head_dimension == 128 &&
                 metal_threadgroup_supported(1024,4096) && !std::getenv("MLX_SDPA_BLOCKS")) {
-                const auto ring = zeros({1, 8, 2048, 128}, bfloat16);
+                const auto ring = zeros({1, c.kv_heads, 2048, 128}, bfloat16);
                 const std::vector<array> past(8, ring);
-                const auto kv = zeros({8, 8, 8, 128}, bfloat16);
-                preparation->add(draft_ring_attention(zeros({8, 32, 8, 128}, bfloat16), kv, kv,
+                const auto kv = zeros({8, c.kv_heads, 8, 128}, bfloat16);
+                preparation->add(detail::dflash2_ring_attention(zeros({8, c.query_heads, 8, 128}, bfloat16), kv, kv,
                     past, past, zeros({8}, int32)));
             }
-            MlxDFlash2Context second;
-            reset(second);
+            std::array<MlxDFlash2Context, 4> state;
+            std::array<const MlxDFlash2Context*, 4> contexts;
+            std::array<std::int32_t, 4> anchors{};
+            std::array<MlxDFlash2TreeInput, 4> inputs;
+            std::vector<ContextCommit> commits;
             const auto features = zeros({1, c.block_size, c.hidden * int(c.target_layers.size())}, bfloat16);
-            const std::array<ContextCommit, 2> commits{{{&context, features, context.position}, {&second, features, 0}}};
-            append_context_batch(commits);
-            const std::array<std::int32_t, 2> anchors{0, 0};
-            const std::array<const MlxDFlash2Context*, 2> contexts{&context, &second};
             const int depth = std::min(7, c.block_size - 1);
-            const MlxDFlash2TreeInput tree{depth, depth + 1, {}, {}};
-            const std::array<MlxDFlash2TreeInput, 2> inputs{tree, tree};
-            for (int lanes : {1, 2}) {
+            for (std::size_t lane = 0; lane < state.size(); ++lane) {
+                reset(state[lane]);
+                contexts[lane] = &state[lane];
+                inputs[lane] = {depth, depth + 1, {}, {}};
+                commits.push_back({&state[lane], features, 0});
+            }
+            append_context_batch(commits);
+            for (int lanes : {1, 2, 3, 4}) {
                 const auto batch = tree_proposals(std::span(contexts).first(lanes), std::span(anchors).first(lanes),
                     zeros({lanes, c.block_size, c.hidden}, bfloat16), output_head, std::span(inputs).first(lanes));
                 preparation->add(batch.edges);
