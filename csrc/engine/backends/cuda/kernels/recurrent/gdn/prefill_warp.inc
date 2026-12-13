@@ -64,25 +64,28 @@ __global__ __launch_bounds__(Columns*4) void gdn_prefill_warp_kernel(
         if(tile+1<tiles)stage(tile+1);
         gdn_prefill_cp_commit();gdn_prefill_cp_wait();__syncthreads();
         const int bb=tile&1,count=min(TB,T-tile*TB);
-        float following_kv[Values]={};
-        for(int i=0;i<count;++i) {
-            float key[RPG],decay[Values],kv[Values]={},delta[Values],out[Values]={};
+        // Seed the recurrence once per tile. Keep the following key used by
+        // the lookahead dot in registers for the next state update.
+        float key[RPG],following_kv[Values]={};
+        #pragma unroll
+        for(int r=0;r<RPG;r+=4) {
+            const float4 value=*reinterpret_cast<const float4*>(&sk[bb][0][rg*(RPG+4)+r]);
+            key[r]=value.x;key[r+1]=value.y;key[r+2]=value.z;key[r+3]=value.w;
+        }
+        #pragma unroll
+        for(int r=0;r<RPG;++r)
             #pragma unroll
-            for(int r=0;r<RPG;r+=4) {
-                const float4 value=*reinterpret_cast<const float4*>(&sk[bb][i][rg*(RPG+4)+r]);
-                key[r]=value.x;key[r+1]=value.y;key[r+2]=value.z;key[r+3]=value.w;
-            }
+            for(int j=0;j<Values;++j)following_kv[j]=fmaf(state[j][r],key[r],following_kv[j]);
+        #pragma unroll 8
+        for(int i=0;i<TB;++i) {
+            if(i>=count)break;
+            float decay[Values],delta[Values],out[Values]={};
             #pragma unroll
             for(int j=0;j<Values;++j)decay[j]=(!FullHeads && head[j]<0)?0.f:Prepared?sg[bb][i][j]:expf(sg[bb][i][j]);
             #pragma unroll
-            for(int r=0;r<RPG;++r)
-                #pragma unroll
-                for(int j=0;j<Values;++j)if(i==0)kv[j]=fmaf(state[j][r],key[r],kv[j]);
-            #pragma unroll
-            for(int j=0;j<Values;++j)if(i>0)kv[j]=following_kv[j];
-            #pragma unroll
             for(int j=0;j<Values;++j) {
-                const float dot=__shfl_sync(0xffffffffu,kv[j],tid%8)+__shfl_sync(0xffffffffu,kv[j],8+tid%8)+__shfl_sync(0xffffffffu,kv[j],16+tid%8)+__shfl_sync(0xffffffffu,kv[j],24+tid%8);
+                const float kv=following_kv[j];
+                const float dot=__shfl_sync(0xffffffffu,kv,tid%8)+__shfl_sync(0xffffffffu,kv,8+tid%8)+__shfl_sync(0xffffffffu,kv,16+tid%8)+__shfl_sync(0xffffffffu,kv,24+tid%8);
                 delta[j]=(!FullHeads && head[j]<0)?0.f:(sv[bb][i][j][c]-decay[j]*dot)*sb[bb][i][j];
             }
             // This token's output and the following token's state/key product
@@ -105,6 +108,7 @@ __global__ __launch_bounds__(Columns*4) void gdn_prefill_warp_kernel(
                             make_float2(key[r],key[r+1]),delta[j]);
                         state[j][r]=value.x;state[j][r+1]=value.y;
                     }
+                    key[r]=next_values[pair*2];key[r+1]=next_values[pair*2+1];
                     #pragma unroll
                     for(int k=0;k<2;++k) {
                         const int ri=pair*2+k;
