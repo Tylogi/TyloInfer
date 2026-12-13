@@ -52,13 +52,16 @@ void staging_contract() {
     {
         auto stream=cuda::stream_from_pool(false,0);cuda::StreamGuard guard(stream);
         cuda::RoutePlanStaging pool(0);auto lease=pool.acquire(127);lease.fill_(43);
-        auto source=lease.to(Device(kCUDA,0));auto target=cuda::empty_like(source);
+        auto source=pool.upload(lease);auto target=cuda::empty_like(source);
+        lease={};
+        pool.reclaim(SIZE_MAX);
+        auto writer=pool.acquire(127);writer.fill_(77);writer={};
         cudaGraph_t graph=nullptr;cudaGraphExec_t replay=nullptr;
         TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamBeginCapture(stream.stream(),cudaStreamCaptureModeThreadLocal));
         TYLOINFER_NATIVE_CUDA_CHECK(cudaMemcpyAsync(target.data_ptr(),source.data_ptr(),source.nbytes(),cudaMemcpyDeviceToDevice,stream.stream()));
         TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamEndCapture(stream.stream(),&graph));
         TYLOINFER_NATIVE_CUDA_CHECK(cudaGraphInstantiate(&replay,graph,0));
-        lease={};pool.reclaim(SIZE_MAX);
+        pool.reclaim(SIZE_MAX);
         for(int i=0;i<5;++i){auto changed=pool.acquire(127);changed.fill_(100+i);
             TYLOINFER_NATIVE_CUDA_CHECK(cudaGraphLaunch(replay,stream.stream()));
             auto read=target.cpu();for(int j=0;j<127;++j)require(read.data_ptr<int32_t>()[j]==43);}
