@@ -137,17 +137,16 @@ bool project_dense_window_q8(ggml_type type, const void* packed, std::uint64_t s
     // Cover a whole Q8 group before applying scales, reusing the same
     // contiguous decoder as M=1. Eight-value fragments repeat metadata and
     // normalization four times across a full verification window.
-    else if (type == GGML_TYPE_Q6_K) launch.template operator()<GGML_TYPE_Q6_K,M1PreparedDot<GGML_TYPE_Q6_K>,4,2,true>();
+    else if (type == GGML_TYPE_Q6_K) dispatch_k_warps(active_q8_k_warps(columns),[&]<int Warps>() {
+        launch.template operator()<GGML_TYPE_Q6_K,M1PreparedDot<GGML_TYPE_Q6_K>,Warps,2,true>();
+    });
     else {
         const int warps=whole_q8_k_warps(columns);
         const auto q5 = [&]<int Warps>() {
             if (tokens == 8) launch.template operator()<GGML_TYPE_Q5_K,DirectQ5Group,Warps,4,true>();
             else launch.template operator()<GGML_TYPE_Q5_K,Q5Group32Prepared,Warps>();
         };
-        if (warps == 1) q5.template operator()<1>();
-        else if (warps == 2) q5.template operator()<2>();
-        else if (warps == 3) q5.template operator()<3>();
-        else q5.template operator()<4>();
+        dispatch_k_warps(warps,q5);
     }
     const auto status = cudaGetLastError();
     if (status != cudaSuccess) throw std::runtime_error(cudaGetErrorString(status));
@@ -204,7 +203,9 @@ bool project_dense_split_window_q8(ggml_type type,const void* packed,std::uint64
         else if(type==GGML_TYPE_Q3_K)format.template operator()<GGML_TYPE_Q3_K>();
         else format.template operator()<GGML_TYPE_IQ4_NL>();
     }
-    else if(type==GGML_TYPE_Q6_K)launch.template operator()<Count,GGML_TYPE_Q6_K,M1PreparedDot<GGML_TYPE_Q6_K>,4,2,true>();
+    else if(type==GGML_TYPE_Q6_K)dispatch_k_warps(active_q8_k_warps(columns),[&]<int Warps>() {
+        launch.template operator()<Count,GGML_TYPE_Q6_K,M1PreparedDot<GGML_TYPE_Q6_K>,Warps,2,true>();
+    });
     // Four output rows amortize activation reads across the wider window.
     // Count<=8 keeps the warp reduction within its 32-output capacity.
     else if(type==GGML_TYPE_Q4_K)launch.template operator()<Count,GGML_TYPE_Q4_K,M1PreparedDot<GGML_TYPE_Q4_K>,1,4,true>();
@@ -228,7 +229,7 @@ bool project_dense_split_window_q8(ggml_type type,const void* packed,std::uint64
             if constexpr(Count==8)launch.template operator()<Count,GGML_TYPE_Q5_K,DirectQ5Group,Warps,4,true>();
             else launch.template operator()<Count,GGML_TYPE_Q5_K,DirectQ5Group,Warps,2,false>();
         };
-        if(warps==1)q5.template operator()<1>();else if(warps==2)q5.template operator()<2>();else if(warps==3)q5.template operator()<3>();else q5.template operator()<4>();
+        dispatch_k_warps(warps,q5);
     }
     };
     if(tokens==5)count.template operator()<5>();else if(tokens==6)count.template operator()<6>();

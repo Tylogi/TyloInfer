@@ -765,7 +765,7 @@ void matvec_group(const DenseProjection* projections,std::size_t count,std::int6
                 if(tokens>1 && p.rows<=INT_MAX/tokens && p.stride<=INT_MAX &&
                         !((reinterpret_cast<std::uintptr_t>(p.packed)|p.stride)&(Format==GGML_TYPE_Q5_K?15u:Format==GGML_TYPE_Q4_K?3u:1u))) {
                     entry.whole_group=true;entry.cooperative=true;
-                    entry.warps=Format==GGML_TYPE_Q4_K?1:Format==GGML_TYPE_Q6_K?4:whole_q8_k_warps(columns);
+                    entry.warps=Format==GGML_TYPE_Q4_K?1:Format==GGML_TYPE_Q6_K?active_q8_k_warps(columns):whole_q8_k_warps(columns);
                 }
             }
             if(entry.position_major) {
@@ -814,7 +814,7 @@ bool try_dense_cooperative(const void* packed,std::uint64_t stride,std::int64_t 
             // Whole 32-value groups amortize code decoding and normalization
             // over the token window. Q5's uint4 gathers need vector alignment;
             // Q6 reconstructs aligned words from its halfword-aligned blocks.
-            const int warps=Format==GGML_TYPE_Q6_K?4:whole_q8_k_warps(columns);
+            const int warps=Format==GGML_TYPE_Q6_K?active_q8_k_warps(columns):whole_q8_k_warps(columns);
             const auto count=[&]<int Count>() {
                 constexpr int Outputs=Format==GGML_TYPE_Q6_K || Count<=4?2:1;
                 const auto run=[&]<int Warps>() {
@@ -834,11 +834,7 @@ bool try_dense_cooperative(const void* packed,std::uint64_t stride,std::int64_t 
                         "format="+std::to_string(Format)+" M="+std::to_string(tokens)+" outputs="+std::to_string(Outputs)+
                         " warps="+std::to_string(Warps)+" affine_group=32 direct_weight_gather=1 warp_first="+std::to_string(WarpFirst));
                 };
-                if constexpr(Format==GGML_TYPE_Q6_K)run.template operator()<4>();
-                else {
-                    if(warps==1)run.template operator()<1>();else if(warps==2)run.template operator()<2>();
-                    else if(warps==3)run.template operator()<3>();else run.template operator()<4>();
-                }
+                dispatch_k_warps(warps,run);
             };
             if(tokens==2)count.template operator()<2>();else if(tokens==3)count.template operator()<3>();
             else if(tokens==4)count.template operator()<4>();else count.template operator()<8>();

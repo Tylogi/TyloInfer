@@ -16,6 +16,21 @@ inline int canonical_iq4_k_warps(std::int64_t columns) {
     return parts%96==0 && parts%128!=0?3:4;
 }
 
+// Remove only empty warps to preserve the original four-way reduction
+// order, including when a long row requires multiple iterations.
+constexpr int active_q8_k_warps(std::int64_t columns) {
+    const auto warps=(columns/32+31)/32;
+    return int(warps<4?warps:4);
+}
+
+template<typename Launch>
+inline void dispatch_k_warps(int warps,Launch launch) {
+    if(warps==1)launch.template operator()<1>();
+    else if(warps==2)launch.template operator()<2>();
+    else if(warps==3)launch.template operator()<3>();
+    else launch.template operator()<4>();
+}
+
 // Minimize padded whole-Q8 fragments; ties expose more independent K warps.
 inline int whole_q8_k_warps(std::int64_t columns) {
     const auto parts=columns/32;int warps=parts<=32?1:2;

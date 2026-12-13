@@ -178,11 +178,11 @@ static void check_prepared_projection() {
     using namespace tyloi;
     const auto stream = cuda::current_stream().stream();
     for (auto format : {GGML_TYPE_IQ3_S, GGML_TYPE_IQ4_XS, GGML_TYPE_Q8_0, GGML_TYPE_Q6_K}) {
-        for (int columns : {256, 3072}) {
+        for (int columns : {256, 1536, 2048, 3072, 5120}) {
             const auto weight = quantized_weight(format, 17, columns, false);
             const std::vector<GgmlQuantizedTensor> weights{weight};
             for (auto dtype : {kFloat16, kFloat32}) {
-                for (int tokens : {1, 2, 3, 4, 8, 16, 32}) {
+                for (int tokens : {1, 2, 3, 4, 5, 6, 7, 8, 16, 32}) {
                     const auto input = values({tokens, columns}, dtype);
                     const auto packet = gg::prepare_input(weights, input);
                     const auto prepared = gg::project_input(packet, weights).front();
