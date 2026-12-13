@@ -727,7 +727,33 @@ void gdn_short_preparation_benchmark() {
         }
     }
 }
+void gdn_scaled_conv_case() {
+    constexpr int batch=2,tokens=513,width=128,nk=2,nv=4,channels=(2*nk+nv)*width;
+    auto product=data({batch,tokens,channels},341).to(kFloat16);
+    auto state=data({batch,3,channels},342).to(kFloat32);
+    auto filter=data({channels,1,4},343).to(kFloat32);
+    auto a=data({batch,tokens,nv},344).to(kFloat32),b=data({batch,tokens,nv},345).to(kFloat32);
+    auto dt=data({nv},346).to(kFloat32),log=data({nv},347).to(kFloat32);
+    auto restored=product.to(kFloat32).cpu().contiguous();
+    const auto host=TensorOptions().device(kCPU).dtype(kInt32);
+    auto rows=tb::empty({batch*tokens},host),columns=tb::empty({channels},host);
+    auto* re=rows.data_ptr<int32_t>();
+    auto* ce=columns.data_ptr<int32_t>();
+    auto* values=restored.data_ptr<float>();
+    for(int c=0;c<channels;++c)ce[c]=c%9-4;
+    for(int r=0;r<batch*tokens;++r) {
+        re[r]=r%7-3;
+        for(int c=0;c<channels;++c)
+            values[r*channels+c]=std::ldexp(values[r*channels+c],re[r]+ce[c]);
+    }
+    const auto reference=linear_conv_qkv_gate_prefill_cuda(state.clone(),restored.to(product.device()),
+        filter,a,b,dt,log,nk,nv,width,1e-6);
+    const auto scaled=linear_conv_qkv_gate_scaled_prefill_cuda(state,product,rows.to(product.device()),
+        columns.to(product.device()),filter,a,b,dt,log,nk,nv,width,1e-6,true);
+    for(int i=0;i<6;++i)equal(scaled.at(i),reference.at(i),"GDN scaled convolution, state and gates",0,0);
+}
 void gdn_prefill_case() {
+    gdn_scaled_conv_case();
     int cases=0;
     for(int width:{32,64,128})for(bool model_shape:{false,true}) {
         if(model_shape && width!=128)continue;
@@ -739,6 +765,15 @@ void gdn_prefill_case() {
         GdnFixture actual(weights,nk,nv,width,4,1e-6,true,true,true,true,false,true),
             oracle(weights,nk,nv,width,4,1e-6,true,false,false,false,false,false);
         TestExecution execution;
+        // Compare the recurrence without rounding split-K partial sums to FP16
+        // inside the dense projections. Each fixture owns its cuBLAS handles.
+        const auto stream=mfq_current_cuda_stream();
+        for(auto* fixture:{&actual,&oracle}) {
+            auto scope=fixture->executor.enter();
+            auto context=tb::default_context(mfq_current_cuda_device());
+            TYLOINFER_NATIVE_CUDA_CHECK(cublasSetMathMode(context->blas(stream).get(),
+                CUBLAS_MATH_DISALLOW_REDUCED_PRECISION_REDUCTION));
+        }
         for(int tokens:{31,256,1024,1,257}) {
             auto input=data({1,tokens,hidden},337+tokens,.13f);
             auto expected=oracle.forward_chunk(input,true);
