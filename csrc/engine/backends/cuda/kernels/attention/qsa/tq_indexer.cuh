@@ -40,10 +40,12 @@ template<bool Accumulate> __device__ __forceinline__ void store_affine_indexer_s
     if(key<blocks)output[at]=key<limit?(Accumulate?output[at]:0.f)+score0*scale:-CUDART_INF_F;
     if(key+1<blocks)output[at+1]=key+1<limit?(Accumulate?output[at+1]:0.f)+score1*scale:-CUDART_INF_F;
 }
-template<bool Records,int Columns=2,int Rows=1> __global__ void affine_scores_tensor(const float* query,const std::int16_t* keys,
+template<bool Records,int Columns=2,int Rows=1,int FixedHeads=0>
+__global__ void affine_scores_tensor(const float* query,const std::int16_t* keys,
         const std::uint16_t* scales,const std::int16_t* zero,const std::int64_t* positions,
         float* output,int queries,int heads,int width,int blocks,int pooling) {
 #if __CUDA_ARCH__ >= 800
+    if constexpr(FixedHeads)heads=FixedHeads;
     const int lane=threadIdx.x&31,group=lane>>2,sub=lane&3;
     const int key_base=(blockIdx.x*(blockDim.x/32)+threadIdx.x/32)*8*Columns;
     if(key_base>=blocks)return;
@@ -68,6 +70,7 @@ template<bool Records,int Columns=2,int Rows=1> __global__ void affine_scores_te
     }
     for(int hbase=0;hbase<heads;hbase+=16) {
         float accum[Rows][Columns][4]={};
+        #pragma unroll (FixedHeads?4:1)
         for(int dbase=0;dbase<width;dbase+=8) {
             float bh[Columns][2],bl[Columns][2];
             #pragma unroll
@@ -159,17 +162,19 @@ template<bool Records=false> static int launch_affine_scores_tensor(const float*
     int queries,int heads,int width,int blocks,cudaStream_t stream,int pool=4) {
     // A single query avoids padding with the existing FP32 warp reduction.
     if(queries<2)return int(cudaErrorNotSupported);
-    struct Configuration {int device=-1,grid_y=0;bool supported=false;};
+    struct Configuration {int device=-1,grid_y=0,sms=0;bool supported=false;};
     static thread_local Configuration configurations[2];
     const int per_fragment=heads<=16?16/heads:1;
     const int rows=queries>per_fragment?2:1;
     auto& config=configurations[rows-1];
     int device=0;auto status=cudaGetDevice(&device);if(status!=cudaSuccess)return int(status);
     if(config.device!=device) {
-        int major=0,grid_y=0;
+        int major=0,grid_y=0,sms=0;
         status=cudaDeviceGetAttribute(&major,cudaDevAttrComputeCapabilityMajor,device);
         if(status!=cudaSuccess)return int(status);
         status=cudaDeviceGetAttribute(&grid_y,cudaDevAttrMaxGridDimY,device);
+        if(status!=cudaSuccess)return int(status);
+        status=cudaDeviceGetAttribute(&sms,cudaDevAttrMultiProcessorCount,device);
         if(status!=cudaSuccess)return int(status);
         bool supported=false;
         // TF32 mma and cvt.rna.tf32 require SM80. Check the compiled virtual
@@ -183,23 +188,33 @@ template<bool Records=false> static int launch_affine_scores_tensor(const float*
             }else if(status!=cudaSuccess)return int(status);
             else supported=image.ptxVersion>=80 && image.maxThreadsPerBlock>=128;
         }
-        config={device,grid_y,supported};
+        config={device,grid_y,sms,supported};
     }
     if(!config.supported)return int(cudaErrorNotSupported);
     const int query_tile=rows*per_fragment;
     const auto grid_y=(int64_t(queries)+query_tile-1)/query_tile;
     if(grid_y>config.grid_y)return int(cudaErrorNotSupported);
-    const dim3 grid(unsigned((int64_t(blocks)+63)/64),unsigned(grid_y));
-    if(rows==2)affine_scores_tensor<Records,2,2><<<grid,128,0,stream>>>(
-        query,keys,scales,zero,positions,output,queries,heads,width,blocks,Records?pool:4);
-    else affine_scores_tensor<Records,2,1><<<grid,128,0,stream>>>(
-        query,keys,scales,zero,positions,output,queries,heads,width,blocks,Records?pool:4);
+    // A single MMA fragment can hold several complete queries. Spread its
+    // keys over more warps until there are eight four-warp blocks per SM.
+    const bool compact=rows==1 && heads<=4 && 8%heads==0;
+    const int tile=compact && blocks<=std::int64_t(config.sms)*8*32?32:64;
+    const dim3 grid(unsigned((int64_t(blocks)+tile-1)/tile),unsigned(grid_y));
+    const auto small=[&]<int Heads>() {
+        return tile==32?affine_scores_tensor<Records,1,1,Heads>:affine_scores_tensor<Records,2,1,Heads>;
+    };
+    auto kernel=rows==2?affine_scores_tensor<Records,2,2>:affine_scores_tensor<Records,2,1>;
+    if(compact) {
+        if(heads==1)kernel=small.template operator()<1>();
+        else if(heads==2)kernel=small.template operator()<2>();
+        else kernel=small.template operator()<4>();
+    }
+    kernel<<<grid,128,0,stream>>>(query,keys,scales,zero,positions,output,queries,heads,width,blocks,Records?pool:4);
     status=cudaGetLastError();
     if(status==cudaSuccess)if(const auto* trace=tyloi::cuda::env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH");trace && trace[0]=='1') {
         static std::atomic<unsigned> reported{0};const unsigned bit=queries<=8?1u<<(queries-2):128u;
         if(!(reported.fetch_or(bit,std::memory_order_relaxed)&bit))std::fprintf(stderr,
-            "native_indexer_affine16_tensor actual_match=1 queries=%d blocks=%d heads=%d width=%d records=%d tile_keys=64 tile_query_heads=%d tf32_products=3 fp32_accum=1\n",
-            queries,blocks,heads,width,int(Records),16*rows);
+            "native_indexer_affine16_tensor actual_match=1 queries=%d blocks=%d heads=%d width=%d records=%d tile_keys=%d tile_query_heads=%d tf32_products=3 fp32_accum=1\n",
+            queries,blocks,heads,width,int(Records),tile,16*rows);
     }
     return int(status);
 }
