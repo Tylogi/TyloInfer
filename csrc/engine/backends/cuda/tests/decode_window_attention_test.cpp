@@ -13,6 +13,8 @@
 #include "engine/backends/cuda/ops/norm/launch.h"
 #include "engine/backends/cuda/ops/norm/rms.h"
 #include "engine/backends/cuda/ops/attention/kv/quantization.h"
+#include "engine/backends/cuda/kernels/attention/qsa/resident_append.h"
+#include "engine/backends/cuda/kernels/attention/qsa/tq.h"
 #include "engine/backends/cuda/ops/qwen4_exp.h"
 #include "engine/weights/tq/image.h"
 #include "engine/weights/encoding/tq/table.h"
@@ -1235,7 +1237,48 @@ using tyloi::cuda::test::qsa_offload::qsa_tail_graph_case;
 #include "gdn_prefill_columns_test.h"
 #include "gdn_prefill_pipeline_test.h"
 #include "gdn_core_q8_test.h"
+void qsa_resident_append_case() {
+    using namespace tyloinfer::qsa;
+    constexpr int batch=3,heads=2,tokens=3,width=144,iw=48,capacity=11;
+    for(bool half:{false,true}) {
+        auto keys=data({batch,tokens,heads,width+4},103).narrow(3,0,width).to(half?kFloat16:kFloat32);
+        auto values=data({batch,tokens,heads,width+8},107).narrow(3,0,width).to(half?kFloat32:kFloat16);
+        auto raw=data({batch,tokens,iw+4},111).narrow(2,0,iw).to(half?kFloat32:kFloat16);
+        const auto options=keys.options().dtype(kFloat16);
+        auto k=tb::zeros({batch,heads,capacity+1,width},options),v=tb::zeros({batch,heads,capacity,width},options);
+        auto records=tb::zeros({batch,capacity,iw+2},options.dtype(kInt16));
+        auto ref_k=tb::zeros(k.sizes().vec(),options),ref_v=tb::zeros(v.sizes().vec(),options);
+        auto ref_records=tb::zeros(records.sizes().vec(),records.options());
+        ResidentAppend packet{};
+        packet.heads=heads;packet.width=width;packet.index_width=iw;
+        packet.kt=keys.stride(1);packet.kh=keys.stride(2);
+        packet.vt=values.stride(1);packet.vh=values.stride(2);packet.index_pitch=raw.stride(1);
+        packet.half_keys=half;packet.half_values=!half;packet.half_index=!half;
+        std::vector<DenseTensor> positions;
+        for(int i=0;i<batch;++i) {
+            const int count=i+1;
+            positions.push_back(tb::arange(count,options.dtype(kInt64))*2+i+1);
+            auto key=keys.narrow(0,i,1).narrow(1,0,count),value=values.narrow(0,i,1).narrow(1,0,count);
+            auto index=raw.narrow(0,i,1);
+            packet.lanes[i]={key.data_ptr(),value.data_ptr(),index.data_ptr(),positions.back().data_ptr<int64_t>(),
+                static_cast<uint16_t*>(k.narrow(0,i,1).data_ptr()),static_cast<uint16_t*>(v.narrow(0,i,1).data_ptr()),
+                records.narrow(0,i,1).data_ptr<int16_t>(),k.stride(1),v.stride(1),count,capacity,capacity};
+            ref_k.narrow(0,i,1).index_copy_(2,positions.back(),key.to(kFloat16).permute({0,2,1,3}));
+            ref_v.narrow(0,i,1).index_copy_(2,positions.back(),value.to(kFloat16).permute({0,2,1,3}));
+            if(indexer_affine16_pack_at(index.data_ptr(),!half,packet.index_pitch,
+                    ref_records.narrow(0,i,1).data_ptr<int16_t>(),positions.back().data_ptr(),true,count,iw,capacity,
+                    mfq_current_cuda_stream()))throw std::runtime_error("QSA index reference failed");
+        }
+        if(append_resident(packet,batch,tokens,mfq_current_cuda_stream()))
+            throw std::runtime_error("QSA multi-request append failed");
+        equal(k,ref_k,"QSA resident keys",0,0);
+        equal(v,ref_v,"QSA resident values",0,0);
+        equal(records.to(kFloat32),ref_records.to(kFloat32),"QSA resident index records",0,0);
+    }
+}
+
 void qsa_request_projection_graph_case() {
+    qsa_resident_append_case();
     constexpr int hidden=32,heads=6,kv=2,iw=32,ih=3,maximum=64;
     auto& executor=tyloi::cuda::Executor::current();
     int cases=0;

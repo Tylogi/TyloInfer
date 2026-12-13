@@ -1,4 +1,5 @@
 #include "tq.h"
+#include "resident_append.h"
 #include "tq_capability.h"
 #include "../../dependent_launch.cuh"
 #define GGML_COMMON_DECL_CUDA
@@ -427,6 +428,37 @@ template<bool Records> __global__ void affine_encode(const float* input,int16_t*
     const int64_t input_row=blockIdx.x;
     const int64_t row=position?*position/4+input_row:input_row;
     if(row>=0 && row<capacity)affine_encode_row<Records>(input+input_row*width,output,scales,zero,width,row,archive);
+}
+
+// Use one grid for the projected keys, values and affine index records.
+// A lane owns its destination and may have a different sequence length.
+__global__ void append_resident_kernel(ResidentAppend packet) {
+    const auto& lane=packet.lanes[blockIdx.z];
+    const int token=int(blockIdx.y);
+    if(token>=lane.tokens)return;
+    const int64_t position=lane.positions[token];
+    if(position<0 || position>=lane.capacity || position>=lane.index_capacity)return;
+    if(!blockIdx.x) {
+        if(threadIdx.x>=32)return;
+        const auto first=token*packet.index_pitch;
+        if(packet.half_index)
+            affine_encode_row<true>(static_cast<const half*>(lane.index)+first,lane.records,
+                nullptr,nullptr,packet.index_width,position);
+        else
+            affine_encode_row<true>(static_cast<const float*>(lane.index)+first,lane.records,
+                nullptr,nullptr,packet.index_width,position);
+        return;
+    }
+    const bool key=int(blockIdx.x)<=packet.heads;
+    const int head=int(blockIdx.x)-1-(key?0:packet.heads);
+    const auto* source=key?lane.keys:lane.values;
+    const bool half_input=key?packet.half_keys:packet.half_values;
+    const auto from=token*(key?packet.kt:packet.vt)+head*(key?packet.kh:packet.vh);
+    auto* target=(key?lane.key_cache:lane.value_cache)+
+        head*(key?lane.key_head_pitch:lane.value_head_pitch)+position*packet.width;
+    for(int d=threadIdx.x;d<packet.width;d+=blockDim.x)
+        target[d]=half_input?static_cast<const uint16_t*>(source)[from+d]:
+            __half_as_ushort(__float2half_rn(static_cast<const float*>(source)[from+d]));
 }
 
 template<typename Input> __global__ void affine_encode_at(const Input* input,int64_t stride,int16_t* records,
@@ -1468,6 +1500,15 @@ int indexer_affine16_scores(const float* query,const int16_t* keys,const uint16_
 #undef SCORES
     return int(cudaGetLastError());
 }
+int append_resident(const ResidentAppend& packet,int lanes,int tokens,cudaStream_t stream) {
+    static_assert(sizeof(ResidentAppend)<=4096);
+    if(lanes<1 || lanes>ResidentAppend::capacity || tokens<1 || tokens>65535 ||
+            packet.heads<1 || packet.heads>(INT_MAX-1)/2 || packet.width<1 || packet.index_width<1)
+        return int(cudaErrorInvalidValue);
+    append_resident_kernel<<<dim3(1+packet.heads*2,tokens,lanes),128,0,stream>>>(packet);
+    return int(cudaGetLastError());
+}
+
 int indexer_affine16_pack(const float* input,int16_t* output,int rows,int width,cudaStream_t stream) {
     if(!input || !output || rows<=0 || width<=0)return int(cudaErrorInvalidValue);
     affine_encode<true><<<rows,32,0,stream>>>(input,output,nullptr,nullptr,width);return int(cudaGetLastError());
