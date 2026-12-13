@@ -365,6 +365,39 @@ public:
         const std::array<Tensor, 2> parts{prefix, suffix};
         return ops::cat(parts, 1);
     }
+    struct GraphRow {
+        State* state;
+        Tensor input, ids, embeddings;
+        int64_t confirmed;
+        std::vector<Tensor>* checkpoints;
+    };
+    Tensor forward_graph_rows(const Tensor& input, std::span<const GraphRow> rows, int64_t axis) const {
+        if (rows.empty()) throw std::invalid_argument("empty PLE graph batch");
+        // The existing batched projection and gate share the weights across
+        // lanes. Keep independent convolution buffers at their captured addresses.
+        if (axis == 0 && rows.size() > 1 && input.size(0) == int64_t(rows.size()) &&
+                std::ranges::all_of(rows, [](const auto& r) { return !r.confirmed && r.state->conv; })) {
+            std::vector<Tensor> embeddings, histories;
+            for (const auto& row : rows) {
+                embeddings.push_back(row.embeddings);
+                histories.push_back(row.state->conv);
+            }
+            auto history = ops::cat(histories, 0);
+            auto result = ops::ple(input, ops::cat(embeddings, 0), w_, history, true, hidden_, streams_, dilation_, eps_);
+            for (int64_t i = 0; i < input.size(0); ++i)
+                ops::copy_into(histories[i], ops::slice(history, 0, i, i + 1));
+            return result;
+        }
+        std::vector<Tensor> output;
+        for (const auto& row : rows) {
+            if (row.confirmed && !row.checkpoints)
+                throw std::invalid_argument("missing PLE verification checkpoints");
+            output.push_back(row.confirmed
+                ? forward_graph(*row.state, row.input, row.ids, row.embeddings, row.confirmed, *row.checkpoints)
+                : forward_chunk(*row.state, row.input, row.ids, true, {}, row.embeddings));
+        }
+        return output.size() == 1 ? output.front() : ops::cat(output, axis);
+    }
     void prefetch_tokens(State& state, const Tensor& ids, bool early_prefix = false,
             weights::RowPrefetchGroup* group = nullptr) const {
         embedding_.prefetch(state.embedding, ids, early_prefix, group);

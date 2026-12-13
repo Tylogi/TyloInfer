@@ -1662,7 +1662,7 @@ tyloi::StepSequence<Qwen4BatchDecodeGraph::Output> Qwen4BatchDecodeGraph::run(
                 graph.window->set_profile_layer_kind(static_cast<int>(i),block.gdn?"gdn":"qsa");
                 if (block.ple) {
                     graph.window->mark(static_cast<int>(i),"ple_begin");
-                    std::vector<::tyloi::DenseTensor> positional;
+                    std::vector<common::Ple::GraphRow> lanes;
                     for (int64_t row = 0; row < batch; ++row) {
                         const auto width = layout.width(row);
                         const auto confirmed = confirmed_tokens(row);
@@ -1671,12 +1671,10 @@ tyloi::StepSequence<Qwen4BatchDecodeGraph::Output> Qwen4BatchDecodeGraph::run(
                         graph.ple[row][i]->decode();
                         auto rows = graph.ple[row][i]->output().dense().reshape({1, width, model.hidden_size()});
                         auto ids = layout.row(graph.ids, row);
-                        auto output = confirmed
-                            ? block.ple->forward_graph(layer.ple, x, ids, rows, confirmed, graph.checkpoints[row][i].ple_conv)
-                            : block.ple->forward_chunk(layer.ple, x, ids, true, {}, rows);
-                        positional.push_back(x + output.dense());
+                        lanes.push_back({&layer.ple, x, ids, rows, confirmed,
+                            confirmed ? &graph.checkpoints[row][i].ple_conv : nullptr});
                     }
-                    hidden = join_request_outputs(positional, layout.axis());
+                    hidden = hidden + block.ple->forward_graph_rows(hidden, lanes, layout.axis()).dense();
                     graph.window->mark(static_cast<int>(i),"ple_end");
                 }
                 auto mix = pending_residual

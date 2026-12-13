@@ -98,7 +98,50 @@ void ple_prefix_context_case() {
     }
     std::cout<<"MFQ PLE early-prefix ngram context and EOS exact PASS cases="<<cases<<'\n';
 }
+void ple_graph_batch_case() {
+    const auto fixture=ple_tq_fixture();
+    constexpr int hidden=256,streams=2,width=hidden*streams,history=4;
+    NgramEmbedding embedding({fixture.rows},529,160,3,2,999,
+        {1237,8713,16381},{0,100,200,300},{97,97,97,97});
+    PleWeights weights{data({width,hidden},1).to(kBFloat16),data({hidden,hidden},2).to(kBFloat16),
+        data({width},3),data({width},4),data({width},5),data({width,3},6)};
+    Ple block(std::move(embedding),std::move(weights),hidden,streams,2,1e-6);
+    for(int batch:{2,4}) {
+        std::vector<Ple::State> states(batch),reference(batch);
+        std::vector<Ple::GraphRow> lanes;
+        std::vector<DenseTensor> original;
+        auto x=data({batch,1,width},17),rows=data({batch,1,hidden},18),out=tb::empty_like(x);
+        for(int i=0;i<batch;++i) {
+            original.push_back(data({1,history,width},19+i).to(kFloat32));
+            states[i].conv=original.back();
+            reference[i].conv=original.back().clone();
+            lanes.push_back({&states[i],x.narrow(0,i,1),{},rows.narrow(0,i,1),0,nullptr});
+        }
+        DecodeWindow window(mfq_current_cuda_stream());
+        const auto restore=[&] {
+            for(int i=0;i<batch;++i)original[i].copy_(reference[i].conv.dense());
+        };
+        tyloi::cuda::test::capture_test_window(window,[&] {
+            out.copy_(block.forward_graph_rows(x,lanes,0).dense());
+        },restore);
+        restore();
+        for(int step=0;step<history+2;++step) {
+            x.copy_(data({batch,1,width},29+step));
+            rows.copy_(data({batch,1,hidden},51+step));
+            window.run();
+            for(int i=0;i<batch;++i) {
+                const auto expected=block.forward_chunk(reference[i],lanes[i].input,{},true,{},lanes[i].embeddings);
+                equal(out.narrow(0,i,1),expected.dense(),"PLE batch output",0,0);
+                equal(states[i].conv.dense(),reference[i].conv.dense(),"PLE batch history",0,0);
+                if(states[i].conv.dense().data_ptr()!=original[i].data_ptr())
+                    throw std::runtime_error("PLE graph replaced a lane history");
+            }
+        }
+    }
+    std::cout<<"PLE graph changing inputs and independent histories exact PASS\n";
+}
 void ple_hash_lifecycle_case() {
+    ple_graph_batch_case();
     const auto fixture = ple_tq_fixture();
     const std::vector<int64_t> multipliers={1237,8713,16381},offsets={0,100,200,300},vocab(4,97);
     const tyloi::Device device{tyloi::kCUDA,mfq_current_cuda_device()};int cases=0;
