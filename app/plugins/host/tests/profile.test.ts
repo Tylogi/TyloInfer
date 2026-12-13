@@ -4,7 +4,17 @@ import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { startHost } from '../../../desktop/agent/host.mts';
+import { agentBootDependencies } from '../../../../packaging/staging/dependencies.ts';
 import { DirectoryLock } from '../../../shared/inference/db/lock.ts';
+
+test('the plugin manifest includes lazy imports and excludes client-only dependencies', async () => {
+  const plugin = JSON.parse(await readFile(new URL('../../dist/dsh/package.json', import.meta.url), 'utf8'));
+  const app = JSON.parse(await readFile(new URL('../../../package.json', import.meta.url), 'utf8'));
+  for (const name of ['pdfjs-dist', 'fflate', 'ws', '@deepseek-ai/dsh-llm']) {
+    assert.equal(plugin.dependencies[name], app.dependencies[name], name);
+  }
+  assert.ok(!('react' in plugin.dependencies));
+});
 
 test('official DSH boots with the engine plugin and releases the catalog on exit', { timeout: 45000 }, async () => {
   const app = resolve(import.meta.dirname, '../../..');
@@ -14,7 +24,7 @@ test('official DSH boots with the engine plugin and releases the catalog on exit
   let host: ReturnType<typeof startHost> | undefined;
   try {
     const manifest = JSON.parse(await readFile(join(app, 'package.json'), 'utf8'));
-    const dependencies = Object.fromEntries(['@deepseek-ai/dsh', '@deepseek-ai/dsh-app-boot', '@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'].map(name => [name, manifest.dependencies[name]]));
+    const dependencies = agentBootDependencies();
     dependencies['@tyloinfer/dsh-plugin'] = manifest.version;
     await writeFile(join(directory, 'package.json'), JSON.stringify({ type: 'module', dependencies }));
     for (const name of Object.keys(dependencies)) {

@@ -160,7 +160,7 @@ output lists the backend that was selected.
 Run from the repository root.
 
 ```sh
-node packaging/staging/server.mjs /absolute/staging/tyloinfer-server
+node packaging/staging/server.ts /absolute/staging/tyloinfer-server
 ```
 
 Staging copies Node from the running official distribution and requires its LICENSE. The destination must be named `tyloinfer-server`. Staging replaces that directory.
@@ -168,15 +168,26 @@ Staging copies Node from the running official distribution and requires its LICE
 ## Desktop packaging
 
 TyloInfer Studio and Agent desktop releases support macOS and Windows. Run
-`node packaging/build.mjs` with `--app studio` (default) or `--app agent`.
+`node packaging/build.ts` with `--app studio` (default) or `--app agent`.
 Electron packages Studio and Agent. Studio installers and portable
 artifacts go to `packaging/dist/` by default. Agent installers go to
 `packaging/dist/agent/`.
 
-Runtime staging scripts live in `packaging/staging/`. Platform icons, the macOS
+Build helpers live in `packaging/lib/` and runtime staging scripts live in
+`packaging/staging/`. Platform icons, the macOS
 signing entitlements and the Windows installer template live in `packaging/macos/`
 and `packaging/windows/`. Build intermediates go under `packaging/build/` in
 `shared/`, `studio/` and `agent/`.
+
+Run `make package` for Studio or `make package agent` for Agent. Both reuse
+the native build by default. To start from scratch, run `make package -- --clean`
+or `make package agent -- --clean`. Only one release build can run per checkout
+because both products write to `app/dist` and the same native build directory.
+
+Packaging checks the official Node distribution (`^24.22.3` or `>=26.13.1`) and
+its license before compiling. It runs the product's test suites with
+`TYLOINFER_TEST_HOST` pointing to the staged executable. Runtime packages are
+selected from compiled imports and installed from the workspace lockfile.
 
 Electron sources live in `app/desktop/`. Packaging uses the JavaScript emitted
 to `app/dist/desktop/` by the app workspace's TypeScript build. For Studio
@@ -200,7 +211,7 @@ It includes:
 Build from a clean checkout on Apple Silicon:
 
 ```shell
-node packaging/build.mjs --target macos
+node packaging/build.ts --target macos
 ```
 
 The script builds from the canonical `csrc` source tree, validates the
@@ -219,7 +230,7 @@ native build environment.
 Build on 64-bit Windows:
 
 ```shell
-node packaging/build.mjs --target windows
+node packaging/build.ts --target windows
 ```
 
 Prepare Visual Studio Build Tools with the C++ x64 workload, a CUDA Toolkit,
@@ -241,11 +252,9 @@ $env:CUDA_PATH
 $env:VCToolsRedistDir
 ```
 
-The script still owns build-local isolation: its release venv, temporary files,
-Electron staging, and compiler/signing options. It only changes its private child
-process environment. C/C++ overrides use `CFLAGS`/`CXXFLAGS`; CUDA overrides,
-including custom NVCC host options, use `CUDAFLAGS` rather than implicitly
-copying C++ flags into NVCC.
+The script keeps temporary files and Electron staging under the build directory.
+Compiler and signing options apply to child processes. C and C++ overrides use
+`CFLAGS` and `CXXFLAGS`. CUDA overrides, including NVCC host options, use `CUDAFLAGS`.
 
 Override release inputs when needed, and pass `--clean` to rebuild the native
 sidecar from scratch:
@@ -253,11 +262,12 @@ sidecar from scratch:
 ```powershell
 $env:TYLOINFER_RELEASE_CUDA_ARCHITECTURES = '89'
 $env:TYLOINFER_RELEASE_JOBS = '2'
-node packaging/build.mjs --target windows --clean
+node packaging/build.ts --target windows --clean
 ```
 
-Installer collection uses the expected artifact name for the selected product
-and version.
+The build checks the unpacked Electron application and runs its bundled Node
+entry point. For portable Studio it also extracts the launcher to a temporary
+directory and repeats the checks before publishing the executable and ZIP.
 
 The installer supports 64-bit Windows with a compatible NVIDIA GPU and driver.
 It bundles CUDA runtime DLLs from the build machine, so users do not need the
@@ -268,16 +278,16 @@ CUDA Toolkit.
 Build on the target OS (Windows x64 or Apple Silicon):
 
 ```shell
-node packaging/build.mjs --app agent --target windows
+node packaging/build.ts --app agent --target windows
 # On macOS, use --target macos.
 ```
 
 Agent uses the same Core build prerequisites as Studio, including the
 CUDA Toolkit on Windows or the Metal toolchain on macOS.
-Both products require the official Node.js 24 archive (24.22.3 or newer, with its
-LICENSE).
+Both products require an official Node.js archive matching `app/package.json`
+(`^24.22.3` or `>=26.13.1`, with its LICENSE).
 
-The Agent staging script (`packaging/staging/agent.mts`) deploys the locked DSH production dependencies and checks
+The Agent staging script (`packaging/staging/agent.ts`) deploys the locked DSH production dependencies and checks
 the bundled manifests before Electron assembles the installer.
 
 Agent packages Electron, one Node runtime for DSH, the TyloInfer plugin with

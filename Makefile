@@ -55,7 +55,7 @@ ui: app/node_modules/.modules.yaml
 	cd app && pnpm build:studio
 
 package:
-	node packaging/build.mjs --app "$(or $(filter studio agent,$(MAKECMDGOALS)),studio)" $(if $(filter --clean,$(MAKECMDGOALS)),--clean)
+	node packaging/build.ts --app "$(or $(filter studio agent,$(MAKECMDGOALS)),studio)" $(if $(filter --clean,$(MAKECMDGOALS)),--clean)
 
 # Start only; run make build first so the runtime and Web UI exist.
 serve:

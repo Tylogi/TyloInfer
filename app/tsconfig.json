@@ -34,6 +34,7 @@
     "noUncheckedIndexedAccess": true
   },
   "include": [
+    "plugins/build.ts",
     "plugins/client/*.ts",
     "plugins/client/tests",
     "*.config.ts",
