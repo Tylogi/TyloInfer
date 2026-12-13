@@ -833,6 +833,11 @@ void experts(bool combined, ggml_type type = GGML_TYPE_Q8_0) {
     const float scores[tokens * top]{.3f, .7f, .6f, .4f, .2f, .8f};
     auto weights = metal::tensor(mx::array(scores, {tokens, top}));
     const auto full_budget = owner.budget();
+    require(!owner.reserve(2 * sizeof(std::int64_t)) && owner.budget() == full_budget && !weights::cached(d),
+        "restoring small session metadata switched a resident expert bank to streaming");
+    owner.release_workspace(2 * sizeof(std::int64_t), "kv_growth");
+    require(weights::cached(d), "explicit device pressure failed to release expert storage");
+    owner.resize(full_budget);
     for (int round = 0; round < 5; ++round) {
         if (round == 1) owner.resize(owner.minimum());
         if (round == 4) owner.resize(full_budget);

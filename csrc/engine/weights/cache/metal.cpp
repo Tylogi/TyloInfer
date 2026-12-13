@@ -49,6 +49,7 @@ struct Cache::Resources {
     bool preload = false;
     engine::Budget* budget = nullptr;
     metal::Executor* budget_executor = nullptr;
+    std::size_t shrink_experts(Cache& owner, std::size_t bytes);
 };
 
 Cache::SourceRegistration Cache::begin_source_registration() {
@@ -267,19 +268,29 @@ void Cache::resize(std::size_t bytes) {
     }
     data_->configured = bytes;
 }
-std::size_t Cache::reserve(std::size_t bytes) {
-    reclaim_host(bytes);
-    std::size_t before = 0;
-    for (const auto& group : data_->groups) before = add(before, resident(group.cache));
+std::size_t Cache::Resources::shrink_experts(Cache& owner, std::size_t bytes) {
+    const auto floor = owner.minimum();
     std::size_t current = 0;
-    for (const auto& group : data_->groups) current = add(current, group.limit);
-    if (current <= minimum()) return 0;
-    const auto configured = data_->configured;
-    resize(current - std::min(bytes, current - minimum()));
-    data_->configured = configured;
+    for (const auto& group : groups) current = add(current, group.limit);
+    if (!bytes || current <= floor) return 0;
+    std::size_t before = 0;
+    for (const auto& group : groups) before = add(before, resident(group.cache));
+    const auto previous = configured;
+    owner.resize(current - std::min(bytes, current - floor));
+    configured = previous;
     std::size_t after = 0;
-    for (const auto& group : data_->groups) after = add(after, resident(group.cache));
+    for (const auto& group : groups) after = add(after, resident(group.cache));
     return before > after ? before - after : 0;
+}
+std::size_t Cache::reserve(std::size_t bytes) {
+    if (!bytes) return 0;
+    // This is a free host memory target. Even a few bytes of session
+    // metadata would otherwise switch a full GGUF bank to streaming.
+    if (sample_host_memory().headroom() >= bytes) return 0;
+    reclaim_host(bytes);
+    if (data_->groups.empty()) return 0;
+    const auto available = sample_host_memory().headroom();
+    return available >= bytes ? 0 : data_->shrink_experts(*this, bytes - available);
 }
 std::size_t Cache::reclaim_host_duplicates(std::size_t) { return 0; }
 std::size_t Cache::reserve_host_capacity(std::size_t bytes) { return reserve(bytes); }
@@ -292,7 +303,10 @@ void Cache::workspace(std::size_t bytes) {
     }
 }
 void Cache::release_workspace(std::size_t bytes, const char*) {
-    if (bytes != std::numeric_limits<std::size_t>::max()) (void)reserve(bytes);
+    if (bytes == std::numeric_limits<std::size_t>::max()) return;
+    // Explicit device pressure can exist despite ample host headroom.
+    reclaim_host(bytes);
+    data_->shrink_experts(*this, bytes);
 }
 void Cache::clear_workspace() noexcept {}
 void Cache::drain() const {
