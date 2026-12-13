@@ -168,6 +168,25 @@ inline void scatter() {
         const auto sh=scattered.cpu(),gh=gathered.cpu();
         require(sh.nbytes()==gh.nbytes() && !std::memcmp(sh.data_ptr(),gh.data_ptr(),sh.nbytes()),
             "GGUF single-token scatter changed a Q8 code, scale, sum, padding or route permutation");
+        auto output_ids=::tyloi::cuda::full({2*slots+mmq::id_guard},-1,inverse.options());
+        mmq::scatter_output_ids(inverse.data_ptr<int32_t>(),output_ids.data_ptr<int32_t>(),slots,mfq_current_cuda_stream());
+        const auto ids=output_ids.cpu();
+        for(int slot=0;slot<slots;++slot) {
+            require(ids.data_ptr<int32_t>()[(slot*13+5)%slots]==slot,"Incorrect routed output slot");
+            require(ids.data_ptr<int32_t>()[slots+slot]==slot,"Incorrect local output slot");
+        }
+        for(int i=0;i<mmq::id_guard;++i)
+            require(!ids.data_ptr<int32_t>()[2*slots+i],"Nonzero routed output guard");
+        auto x16=x.to(::tyloi::kFloat16);
+        auto widened=x16.to(::tyloi::kFloat32);
+        auto direct16=::tyloi::cuda::full(scattered.sizes(),0xa5,qoptions);
+        auto widened32=::tyloi::cuda::full(scattered.sizes(),0xa5,qoptions);
+        mmq::quantize_scatter(x16.data_ptr(),inverse.data_ptr<int32_t>(),direct16.data_ptr(),
+            int(format),columns,tokens,routes,mfq_current_cuda_stream(),true);
+        mmq::quantize(widened.data_ptr<float>(),indices.data_ptr<int32_t>(),widened32.data_ptr(),
+            int(format),columns,slots,mfq_current_cuda_stream());
+        require(!std::memcmp(direct16.cpu().data_ptr(),widened32.cpu().data_ptr(),direct16.nbytes()),
+            "Direct FP16 scatter changed a routed Q8 packet");
         const auto row_bytes=mmq::activation_bytes(2,columns)-mmq::activation_bytes(1,columns);
         for(auto at=std::size_t(slots)*row_bytes;at<sh.nbytes();++at)
             require(sh.data_ptr<std::uint8_t>()[at]==0 && gh.data_ptr<std::uint8_t>()[at]==0,

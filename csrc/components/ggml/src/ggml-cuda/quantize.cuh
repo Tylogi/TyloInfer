@@ -66,6 +66,10 @@ void quantize_scatter_mmq_fp4_cuda(const float *   x,
                                    int             n_expert_used,
                                    cudaStream_t    stream);
 
+void quantize_scatter_mmq_q8_1_cuda_f16(
+        const half * x, const int32_t * inverse, void * output, ggml_type type,
+        int64_t width, int64_t stride, int64_t padded, int64_t tokens, int64_t rows, int routes, cudaStream_t stream);
+
 void quantize_scatter_mmq_q8_1_cuda(const float *   x,
                                     const int32_t * ids_src1_inv,
                                     void *          vy,

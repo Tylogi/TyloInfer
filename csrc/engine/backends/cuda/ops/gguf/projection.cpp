@@ -1392,11 +1392,10 @@ public:
             const DenseTensor& source, const DenseTensor& gate_input, const DenseTensor& up_input,
             std::array<bool, 3> direct)
         : slots_(rows.tokens * rows.routes), offsets_(order.size() + 1),
-          destinations_(slots_), identities_(2 * slots_), bounds_(3 * slots_ + mmq::id_guard),
           stream_(mfq_current_cuda_stream()), direct_(direct) {
         constexpr auto bound_stride = mmq::group_capacity + 1;
         auto staging = route_plan_staging(source.get_device());
-        auto host = staging->acquire(bounds_ + int64_t(order.size()) * bound_stride);
+        auto host = staging->acquire(slots_ + int64_t(order.size()) * bound_stride);
         auto* plan = host.data_ptr<std::int32_t>();
         std::vector<std::int32_t> cursor(std::size_t(rows.experts), -1);
         for (std::size_t i = 0; i < order.size(); ++i) {
@@ -1415,23 +1414,24 @@ public:
             if (packed < 0 || packed >= slots_)
                 throw std::invalid_argument("GGUF MMQ route is missing its compact position");
             plan[slot] = packed;
-            plan[destinations_ + packed] = static_cast<std::int32_t>(slot);
-            plan[identities_ + slot] = static_cast<std::int32_t>(slot);
         }
-        std::fill_n(plan + identities_ + slots_, mmq::id_guard, 0);
         // Each group has a relative bounds vector for any following MMQ tile.
         // The upload waves can choose their size after this plan is submitted.
         for (std::size_t start = 0; start < order.size(); ++start)
             for (int i = 0; i < bound_stride; ++i)
-                plan[bounds_ + start * bound_stride + i] =
+                plan[slots_ + start * bound_stride + i] =
                     static_cast<std::int32_t>(offsets_[std::min(start + std::size_t(i), order.size())] - offsets_[start]);
         route_plan_ = staging->upload(host);
+        output_ids_ = cuda::empty({2 * slots_ + mmq::id_guard}, route_plan_.options());
+        mmq::scatter_output_ids(route_plan_.data_ptr<std::int32_t>(), output_ids_.data_ptr<std::int32_t>(), slots_, stream_);
         const auto quantize = [&](const GgmlQuantizedTensor& weight, const DenseTensor& input) {
-            auto values = input.to(kFloat32).contiguous();
+            const bool half_input = input.scalar_type() == kFloat16 &&
+                reinterpret_cast<std::uintptr_t>(input.data_ptr()) % 8 == 0;
+            auto values = half_input ? input.contiguous() : input.to(kFloat32).contiguous();
             auto packet = cuda::empty({int64_t(mmq::activation_bytes(slots_, weight.neuron_len))},
                 source.options().dtype(kUInt8));
-            mmq::quantize_scatter(values.data_ptr<float>(), route_plan_.data_ptr<std::int32_t>(), packet.data_ptr(),
-                weight.type, weight.neuron_len, rows.tokens, static_cast<int>(rows.routes), stream_);
+            mmq::quantize_scatter(values.data_ptr(), route_plan_.data_ptr<std::int32_t>(), packet.data_ptr(),
+                weight.type, weight.neuron_len, rows.tokens, static_cast<int>(rows.routes), stream_, half_input);
             return packet;
         };
         gate_input_ = quantize(gate, gate_input);
@@ -1508,7 +1508,7 @@ public:
             direct_output);
         if (!direct_output)
             mmq::scatter(output.data_ptr<float>(), pairs.data_ptr(),
-                route_plan_.data_ptr<std::int32_t>() + destinations_ + offsets_[first], count, weight.out, stream_);
+                output_ids_.data_ptr<std::int32_t>() + offsets_[first], count, weight.out, stream_);
     }
 
 private:
@@ -1548,18 +1548,17 @@ private:
         const auto* plan = route_plan_.data_ptr<std::int32_t>();
         mmq_.run({direct ? nullptr : packed_.data_ptr(), weight.type, weight.out, weight.neuron_len, expert_bytes,
             static_cast<int>(images.size()), activation.data_ptr(),
-            plan + bounds_ + first * (mmq::group_capacity + 1),
-            plan + (direct_output ? destinations_ + offsets_[first] : identities_),
+            plan + slots_ + first * (mmq::group_capacity + 1),
+            output_ids_.data_ptr<std::int32_t>() + (direct_output ? offsets_[first] : slots_),
             rows(first, images.size()), max_rows, output, stride, direct ? addresses.data() : nullptr,
             layer_packet ? slots_ : 0, layer_packet ? offsets_[first] : 0}, stream_);
     }
 
     std::int64_t slots_;
     std::vector<std::int64_t> offsets_;
-    std::int64_t destinations_, identities_, bounds_;
     cudaStream_t stream_;
     std::array<bool, 3> direct_;
-    DenseTensor route_plan_, gate_input_, up_input_, products_, hidden_, packed_;
+    DenseTensor route_plan_, output_ids_, gate_input_, up_input_, products_, hidden_, packed_;
     mmq::Context mmq_;
 };
 }

@@ -177,15 +177,33 @@ void quantize_f16(const void* input,void* output,int type,std::int64_t columns,s
             static_cast<long long>(rows),static_cast<long long>(columns),int(gate!=nullptr));
     }
 }
-void quantize_scatter(const float* input,const std::int32_t* inverse,void* output,int type,
-        std::int64_t columns,std::int64_t tokens,int routes,cudaStream_t stream) {
+static __global__ void scatter_output_ids_kernel(const std::int32_t* inverse,std::int32_t* output,std::int64_t slots) {
+    const auto slot=std::int64_t(blockIdx.x)*blockDim.x+threadIdx.x;
+    if(slot<slots) {
+        output[inverse[slot]]=static_cast<std::int32_t>(slot);
+        output[slots+slot]=static_cast<std::int32_t>(slot);
+    } else if(slot<slots+id_guard) output[slots+slot]=0;
+}
+void scatter_output_ids(const std::int32_t* inverse,std::int32_t* output,std::int64_t slots,cudaStream_t stream) {
+    if(!inverse || !output || slots<=0 || slots>INT_MAX)
+        throw std::invalid_argument("MMQ route permutation size differs");
+    scatter_output_ids_kernel<<<unsigned((slots+id_guard+255)/256),256,0,stream>>>(inverse,output,slots);
+    check();
+}
+void quantize_scatter(const void* input,const std::int32_t* inverse,void* output,int type,
+        std::int64_t columns,std::int64_t tokens,int routes,cudaStream_t stream,bool half_input) {
     if(!supported(type) || columns%ggml_blck_size(ggml_type(type)) || tokens<=0 || routes<=0 ||
             tokens>INT_MAX/routes || !inverse)
         throw std::invalid_argument("GGUF MMQ scatter geometry differs");
     const auto rows=tokens*routes;
     clear_activation_guard(output,activation_bytes(rows,columns),stream);
-    quantize_scatter_mmq_q8_1_cuda(input,inverse,output,ggml_type(type),columns,columns,
-        pad_columns(columns),tokens,rows,routes,stream);check();
+    if(half_input)
+        quantize_scatter_mmq_q8_1_cuda_f16(static_cast<const half*>(input),inverse,output,ggml_type(type),
+            columns,columns,pad_columns(columns),tokens,rows,routes,stream);
+    else
+        quantize_scatter_mmq_q8_1_cuda(static_cast<const float*>(input),inverse,output,ggml_type(type),
+            columns,columns,pad_columns(columns),tokens,rows,routes,stream);
+    check();
 }
 bool same_activation_layout(int first,int second) {
     return supported(first) && supported(second) &&

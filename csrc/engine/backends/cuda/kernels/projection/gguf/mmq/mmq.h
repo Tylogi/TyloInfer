@@ -24,8 +24,10 @@ void swiglu_quantize(const float* gate_up,void* output,int type,
 bool same_activation_layout(int first,int second);
 // Quantize a physical token once, then write identical Q8 rows to its routed
 // compact positions. inverse[physical_token * routes + route] is a permutation.
-void quantize_scatter(const float* input,const std::int32_t* inverse,void* output,int type,
-    std::int64_t columns,std::int64_t tokens,int routes,cudaStream_t stream);
+void quantize_scatter(const void* input,const std::int32_t* inverse,void* output,int type,
+    std::int64_t columns,std::int64_t tokens,int routes,cudaStream_t stream,bool half_input=false);
+// Output contains compact-to-slot, identity, and id_guard padding in that order.
+void scatter_output_ids(const std::int32_t* inverse,std::int32_t* output,std::int64_t slots,cudaStream_t stream);
 struct Product {
     const void* weights;
     int type;
