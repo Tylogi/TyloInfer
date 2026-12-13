@@ -1,6 +1,8 @@
 #pragma once
 
 #include "engine/backends/cuda/executor/graph/window.h"
+#include "engine/backends/cuda/kernels/moe/pipeline.h"
+#include "engine/backends/cuda/native/tensor/backend.h"
 #include "engine/weights/rows/stage.h"
 #include <memory>
 #include <stdexcept>
@@ -8,8 +10,8 @@
 
 namespace tyloi::cuda {
 
-// A window publishes table rows when their GPU consumer reaches the layer.
-// Source prefetch can overlap all preceding layers without blocking launch.
+// Row IDs are already on the host before replay. Only the device consumer
+// needs to wait for the transfer, unlike routes produced by a GPU kernel.
 class GraphRowStage final : public RowStage, public std::enable_shared_from_this<GraphRowStage> {
 public:
     GraphRowStage(DecodeWindow& window, std::shared_ptr<RowStage> stage)
@@ -36,12 +38,12 @@ public:
         window_.enroll({this,
             [owner] { owner->signal_->reset(); },
             [owner] {
-                owner->signal_->wait_route();
+                owner->signal_->begin_upload_timing();
                 auto scope = owner->window_.transfer_scope();
                 owner->stage_->upload_graph(owner->ids_, owner->shape_);
                 owner->signal_->publish(owner->stage_->mapped_rows());
             }, {}, [owner] { owner->signal_->cancel(); }});
-        signal_->wait_device();
+        wait_mapped_flag(signal_->admission_flag(), mfq_current_cuda_stream());
         stage_->decode();
     }
 private:
