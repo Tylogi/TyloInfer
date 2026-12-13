@@ -153,7 +153,7 @@ test('path traversal, duplicate paths and symbolic-link directories are rejected
   assert.throws(() => downloads.create({ ...input(url), directory: '../escape' }), /relative/);
   assert.throws(() => downloads.create(input(url, 'x/../../escape')), /relative/);
   assert.throws(() => downloads.create({ ...input(url), files: [input(url).files[0]!, input(url).files[0]!] }), /unique/);
-  await symlink(root, join(root, 'models/link'));
+  await symlink(root, join(root, 'models/link'), process.platform === 'win32' ? 'junction' : 'dir');
   const download = downloads.create({ ...input(url), directory: 'link/escape' });
   downloads.start();
   assert.equal((await download.wait()).status, 'failed');
@@ -179,7 +179,7 @@ test('existing unverified destination files are never overwritten', { timeout: 5
   await writeFile(join(directory, 'weights.gguf'), 'my file');
   const download = downloads.create({ directory: 'another', files: input(url).files });
   // A competing path is created after acceptance, before the download starts.
-  await symlink(directory, join(directory, 'another'));
+  await symlink(directory, join(directory, 'another'), process.platform === 'win32' ? 'junction' : 'dir');
   downloads.start();
   assert.equal((await download.wait()).status, 'failed');
   assert.equal(await readFile(join(root, 'models/weights.gguf'), 'utf8'), 'my file');

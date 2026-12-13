@@ -219,7 +219,7 @@ export class Model {
     }
   }
 
-  private async resolveLoadSettings(settings: LoadOptions) {
+  private async resolveLoadSettings(settings: LoadOptions, streamLayerWeights?: boolean) {
     settings = { ...this.models.configuration().defaults, ...settings };
     let qsaWorkingSet = 0;
     let estimate: number | undefined;
@@ -228,7 +228,7 @@ export class Model {
       settings.kvPlacement === 'auto_ssd' ||
       (settings.qsaMode !== undefined && settings.qsaMode !== 'legacy')
     ) {
-      const plan = await this.loadPlan(settings);
+      const plan = await this.loadPlan(settings, streamLayerWeights);
       if (!plan.usable || !plan.contextSize)
         throw new ServerError(
           422,
@@ -268,7 +268,7 @@ export class Model {
       const auxiliary = await this.models.get(settings.jevModelId);
       if (!auxiliary.record.path || auxiliary.id === this.id || auxiliary.deleting)
         throw new ServerError(400, 'invalid_jev_model', 'Jev must be a different local model');
-      const { settings: jev } = await auxiliary.resolveLoadSettings(this.models.settings(auxiliary.id));
+      const { settings: jev } = await auxiliary.resolveLoadSettings(this.models.settings(auxiliary.id), true);
       jevArgs.push('--jev-model', auxiliary.record.path, '--jev-priority', settings.jevPriority ?? 'primary');
       if (jev.contextSize !== undefined) jevArgs.push('--jev-ctx-size', String(jev.contextSize));
       if (jev.yarn) jevArgs.push('--jev-yarn-context-extension');
@@ -645,9 +645,8 @@ export class Model {
 
   private admit(signal?: AbortSignal): AbortController {
     signal?.throwIfAborted();
-    const limit = this.record.source === 'remote' ? undefined : this.models.effectiveSettings(this.id).maxConcurrentRequests;
-    if (this.active.size >= (limit ?? this.models.configuration().maxRequests))
-      throw new ServerError(429, 'model_busy', 'Model request capacity is exhausted');
+    // The native scheduler owns execution slots and its bounded waiting queue.
+    // Keep every submitted request here until cancellation or completion finishes.
     clearTimeout(this.idleTimer);
     const controller = new AbortController();
     if (signal) {
@@ -929,7 +928,7 @@ export class Model {
       : inspection;
   }
 
-  async loadPlan(options: LoadOptions = {}) {
+  async loadPlan(options: LoadOptions = {}, streamLayerWeights?: boolean) {
     this.validateSettings(options);
     const settings = { ...this.models.effectiveSettings(this.id), ...options };
     if (settings.kvAllocation === 'safe') settings.maxConcurrentRequests ??= this.models.configuration().maxRequests;
@@ -960,6 +959,8 @@ export class Model {
       }
     }
     const environment = { ...process.env, ...this.models.options.runtimeEnvironment };
+    if (streamLayerWeights !== undefined)
+      environment.TYLOINFER_LAYER_WEIGHT_STREAMING = streamLayerWeights ? '1' : '0';
     return new LoadPlanner(inspection, profile, hardware, cuda, ssdAvailable, environment).plan(settings);
   }
 

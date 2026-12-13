@@ -24,7 +24,7 @@ function insideRoot(path: string, directory: string): boolean {
   return delta !== '' && !isAbsolute(delta) && delta !== '..' && !delta.startsWith(`..${sep}`);
 }
 
-// 方向规则看解析后的目标，所以拼接多级 ../ 的相对路径不能绕过检查。
+// Resolve import targets before checking boundaries, including parent traversal.
 function importTargets(file: string): string[] {
   return [...readFileSync(file, 'utf8').matchAll(/(?:from|import)\s*['"](\.[^'"]+)['"]/g)]
     .map((match) => resolve(dirname(file), match[1]!));

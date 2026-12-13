@@ -42,7 +42,9 @@ nlohmann::json inspect(const ModelSource& source, const std::string& config_path
     const auto defaults = models::context_defaults(result.at("config").dump());
     result["default_context_size"] = defaults.context_size;
     result["sparse_attention"] = defaults.sparse_attention;
-    result["structured_decisions"] = tyloi::models::decision_spec(source).has_value();
+    const auto decision = models::decision_spec(source);
+    result["structured_decisions"] = decision.has_value();
+    if (decision) result["decision_vocabulary_readout"] = decision->vocabulary_readout;
 #if TYLOINFER_CLI_CUDA
     const auto& config = result.at("config");
     const auto& text = config.contains("text_config") ? config.at("text_config") : config;
@@ -281,13 +283,22 @@ int run_transport_runtime(RuntimeOptions& options) {
     std::unique_ptr<tyloi::engine::Engine> jev;
 #if TYLOINFER_CLI_CUDA
     if (!options.jev_model.empty()) {
-        if (engine->info().decisions) throw std::invalid_argument("Jev requires a primary generation model");
+        if (d1 || (source && models::decision_spec(*source)))
+            throw std::invalid_argument("Jev requires a primary generation model");
         tyloi::engine::EngineOptions auxiliary;
         auxiliary.device = options.device;
         auxiliary.model_path = options.jev_model;
         auxiliary.context_size = options.jev_context_size;
         auxiliary.yarn_context_extension = options.jev_yarn_context_extension;
         auxiliary.jev_full_vram = false;
+        // The paired worker owns its KV policy independently of the primary model.
+        auxiliary.kv.placement = "vram";
+        auxiliary.kv.qsa_mode = tyloi::engine::QsaCacheMode::legacy;
+        auxiliary.kv.gpu_budget_bytes = 0;
+        auxiliary.kv.ram_budget_bytes = 0;
+        auxiliary.kv.ram_preallocated = true;
+        auxiliary.kv.turboquant_k_bits = 8;
+        auxiliary.kv.turboquant_v_bits = 8;
         jev = tyloi::engine::load(std::move(auxiliary));
         if (!jev->info().decisions) throw std::invalid_argument("Expected a Jev decision model");
         using Group = tyloi::engine::ExecutionGroup;

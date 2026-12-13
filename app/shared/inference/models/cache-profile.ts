@@ -19,6 +19,51 @@ function layerCounts(types: unknown, layers: number, allowed: string[]) {
   return (kind: string) => types.filter((t) => t === kind).length;
 }
 
+export function decisionWeightMemory(config: unknown, inspection: Config): CacheProfile['weight_memory'] {
+  if (!object(config) || !object(inspection.tensors)) return;
+  const d1 = Array.isArray(config.architectures) && config.architectures.length === 1 &&
+    config.architectures[0] === 'D1Model';
+  const layers = new Map<string, number>();
+  let tables = 0, resident = 0;
+  for (const [key, tensor] of Object.entries(inspection.tensors)) {
+    let name = key;
+    if (d1) {
+      name = name.replace(/^model\.language_model\./, '').replace(/^(?:layers|blk)\.(\d+)\./, 'model.block.$1.');
+      if (name === 'embed_tokens.weight' || name === 'token_embd.weight') name = 'model.token_embedding.weight';
+      if (name === 'embedding_norm.weight' || name === 'output_norm.weight') name = 'model.output_norm.weight';
+    }
+    const layer = /^model\.block\.(\d+)\./.exec(name)?.[1];
+    const table = name === 'model.token_embedding.weight' || name === 'model.output.weight';
+    if (!layer && !table && name !== 'model.output_norm.weight') continue;
+    if (!object(tensor)) return;
+    let size = integer(tensor.nbytes, 0);
+    const { shape, dtype } = tensor;
+    if (Array.isArray(shape) && shape.length && (dtype === 'BF16' || dtype === 'F16' || dtype === 'F32')) {
+      const fp32 = dtype === 'F32' || name.includes('norm') || /\.linear_attention\..*\b(a|dt_bias)$/.test(name);
+      size = shape.reduce((count, dim) => integer(count * integer(dim)), !d1 && fp32 ? 4 : 2);
+    }
+    if (layer) layers.set(layer, Math.ceil((layers.get(layer) ?? 0) / 256) * 256 + size);
+    else if (table) tables += size;
+    else resident += size;
+  }
+  if (!layers.size) return;
+  if (!inspection.decision_vocabulary_readout) {
+    const text = object(config.text_config) ? config.text_config : config;
+    if (!Number.isSafeInteger(text.hidden_size) || Number(text.hidden_size) <= 0) return;
+    resident += 255 * Number(text.hidden_size) * 4; // Trained readout has 255 FP32 rows.
+  }
+  let largest = 0, streamed = tables;
+  for (const size of layers.values()) {
+    largest = Math.max(largest, size);
+    streamed += size;
+  }
+  return {
+    stream_vram_bytes: 2 * largest + resident,
+    stream_ram_bytes: streamed,
+    resident_vram_bytes: streamed + resident,
+  };
+}
+
 /** Derive fixed state and per-row storage from the native inspector, without loading weights. */
 export function cacheProfile(config: unknown, names: string[], cuda: boolean): CacheProfile | null {
   if (!object(config)) return null;

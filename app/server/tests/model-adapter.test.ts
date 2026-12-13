@@ -154,3 +154,43 @@ test("cache sizing uses the numerical profile", async () => {
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test("decision profiles reuse the layer streaming estimate for buffers, tables and readout", async () => {
+  const adapter = new ModelAdapter();
+  const record = { id: "decision", name: "decision", path: "decision.gguf", source: "local" as const, bytes: 0 };
+  const inspection = {
+    structured_decisions: true,
+    decision_vocabulary_readout: false,
+    config: { model_type: "qwen3", num_attention_heads: 4, num_key_value_heads: 2,
+      head_dim: 64, hidden_size: 256, num_hidden_layers: 2, max_position_embeddings: 65536 },
+    tensors: {
+      "model.block.0.mlp.up.weight": { dtype: "F8_E4M3", nbytes: 4096 },
+      "model.block.1.mlp.up.weight": { dtype: "F8_E4M3", nbytes: 8192 },
+      "model.token_embedding.weight": { dtype: "Q4_K", nbytes: 16384 },
+      "model.output_norm.weight": { dtype: "F16", shape: [256], nbytes: 512 },
+    },
+  };
+  const trained = await adapter.profile(record, inspection);
+  assert.deepEqual(trained?.weight_memory, {
+    stream_vram_bytes: 278528, stream_ram_bytes: 28672, resident_vram_bytes: 290816,
+  });
+  const vocabulary = await adapter.profile(record, { ...inspection, decision_vocabulary_readout: true });
+  assert.deepEqual(vocabulary?.weight_memory, {
+    stream_vram_bytes: 17408, stream_ram_bytes: 28672, resident_vram_bytes: 29696,
+  });
+  const d1 = await adapter.profile(record, {
+    ...inspection, decision_vocabulary_readout: true,
+    config: { ...inspection.config, architectures: ["D1Model"] },
+    tensors: {
+      "model.language_model.layers.0.up.weight": { dtype: "F32", shape: [4], nbytes: 16 },
+      "blk.0.down.weight": { dtype: "F16", shape: [8], nbytes: 16 },
+      "token_embd.weight": { dtype: "Q4_K", nbytes: 1024 },
+      "embedding_norm.weight": { dtype: "F32", shape: [256], nbytes: 1024 },
+    },
+  });
+  assert.deepEqual(d1?.weight_memory, {
+    stream_vram_bytes: 1056, stream_ram_bytes: 1296, resident_vram_bytes: 1808,
+  });
+  const ordinary = await adapter.profile(record, { ...inspection, structured_decisions: false });
+  assert.equal(ordinary?.weight_memory, undefined);
+});

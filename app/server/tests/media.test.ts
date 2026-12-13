@@ -41,8 +41,18 @@ test('media rejects paths, symlinks, and changed contents', async (t) => {
   await assert.rejects(media.read(record.id), { code: 'media_corrupt' });
   await unlink(join(media.directory, record.id));
   await writeFile(join(directory, 'private.txt'), 'safe');
-  await symlink(join(directory, 'private.txt'), join(media.directory, record.id));
-  await assert.rejects(media.read(record.id), { code: 'media_unavailable' });
+  await t.test('symbolic links are rejected', async t => {
+    try {
+      await symlink(join(directory, 'private.txt'), join(media.directory, record.id));
+    } catch (error) {
+      if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM') {
+        t.skip('Creating file symlinks requires Windows developer mode or elevated privileges');
+        return;
+      }
+      throw error;
+    }
+    await assert.rejects(media.read(record.id), { code: 'media_unavailable' });
+  });
 });
 
 test('extracts UTF-8, UTF-16, and DOCX text with safe XML handling', async (t) => {

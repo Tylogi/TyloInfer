@@ -105,11 +105,12 @@ export class Documents {
   private async pdf(data: Uint8Array): Promise<Omit<DocumentRecord, 'mediaId'>> {
     const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
     const packageUrl = import.meta.resolve('pdfjs-dist/package.json');
+    const assetDirectory = (name: string) => fileURLToPath(new URL(`./${name}/`, packageUrl)).replaceAll('\\', '/');
     const task = getDocument({
       data: new Uint8Array(data), disableFontFace: true, useSystemFonts: false, useWorkerFetch: false,
-      standardFontDataUrl: fileURLToPath(new URL('./standard_fonts/', packageUrl)),
-      cMapUrl: fileURLToPath(new URL('./cmaps/', packageUrl)),
-      wasmUrl: fileURLToPath(new URL('./wasm/', packageUrl)),
+      standardFontDataUrl: assetDirectory('standard_fonts'),
+      cMapUrl: assetDirectory('cmaps'),
+      wasmUrl: assetDirectory('wasm'),
     });
     try {
       const document = await task.promise;

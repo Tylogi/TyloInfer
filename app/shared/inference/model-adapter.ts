@@ -4,7 +4,7 @@ import { prepareMedia } from "./media/prepare.ts";
 import { realtimeAudio } from "./realtime-audio.ts";
 import { ServerError } from "./errors.ts";
 import { analyzeInspection } from "./models/analysis.ts";
-import { cacheProfile } from "./models/cache-profile.ts";
+import { cacheProfile, decisionWeightMemory } from "./models/cache-profile.ts";
 import { modelOutput, outputDialect } from "./model-output.ts";
 import type { GenerationOptions, Message } from "./types.ts";
 import type {
@@ -77,11 +77,16 @@ export class ModelAdapter implements ModelInputAdapter {
       if (!record.path || format === "gguf" || format === "tq") return null;
       config = await directoryConfig(record.path);
     }
-    return cacheProfile(
+    const profile = cacheProfile(
       config,
       Object.keys(inspection.tensors ?? {}),
       process.platform !== "darwin",
     );
+    if (profile && inspection.structured_decisions) {
+      const memory = decisionWeightMemory(config, inspection);
+      if (memory) profile.weight_memory = memory;
+    }
+    return profile;
   }
 
   async realtime(_record: ModelRecord, status: NativeRuntimeStatus) {

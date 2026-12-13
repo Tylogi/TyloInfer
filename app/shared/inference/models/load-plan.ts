@@ -12,6 +12,7 @@ export class LoadPlanner {
   private ssdAvailable: number | null;
   private streamExperts: boolean;
   private expertHostLimit: number;
+  private streamLayers: boolean;
   constructor(
     inspection: Record<string, unknown>,
     profile: CacheProfile | null,
@@ -31,6 +32,7 @@ export class LoadPlanner {
       !Number(environment.TYLOINFER_MOE_ASSERT_RESIDENT);
     const limit = Number(environment.TYLOINFER_MOE_HOST_CACHE_BYTES);
     this.expertHostLimit = limit > 0 ? limit : Infinity;
+    this.streamLayers = cuda && environment.TYLOINFER_LAYER_WEIGHT_STREAMING !== '0';
     this.hardware = hardware ?? {
       cpuName: null,
       cpuCores: null,
@@ -107,10 +109,18 @@ export class LoadPlanner {
     const routed = this.hardware.memoryArchitecture === 'discrete' ? experts : 0;
     const gpuExpertCache = Math.min(routed, Math.floor((settings.moeGpuCacheGb ?? 0) * 1024 ** 3));
     const coldExperts = routed - gpuExpertCache;
-    const workingWeights = weights === null ? null : weights - coldExperts;
+    const weightMemory = this.cuda ? profile?.weight_memory : undefined;
+    if (weightMemory && [weightMemory.stream_vram_bytes, weightMemory.stream_ram_bytes,
+        weightMemory.resident_vram_bytes].some(value => !Number.isSafeInteger(value) || value < 0))
+      throw new ServerError(422, 'weight_memory_unsupported', 'Invalid streamed weight memory estimate');
+    const streamed = this.streamLayers ? weightMemory : undefined;
+    const workingWeights = weights === null ? null :
+      streamed?.stream_vram_bytes ?? weightMemory?.resident_vram_bytes ?? weights - coldExperts;
     const workspace = this.cuda ? 1024 ** 3 : 0;
     const fixed = mode === 'legacy' ? 0 : (profile?.fixed_bytes ?? 0) * slots;
-    const reservedRam = (this.streamExperts ? 0 : coldExperts) + (settings.prefixCacheRamBytes ?? 0);
+    // File-backed layer images are reclaimable; reserve the bounded staging set.
+    const layerStaging = streamed ? Math.min(streamed.stream_ram_bytes, streamed.stream_vram_bytes) : 0;
+    const reservedRam = layerStaging + (this.streamExperts ? 0 : coldExperts) + (settings.prefixCacheRamBytes ?? 0);
     const ssd = settings.kvPlacement === 'auto_ssd';
     if (settings.kvRamPreallocated === false && !ssd)
       throw new ServerError(422, 'kv_ssd_required', 'Disabling RAM preallocation requires SSD KV');
