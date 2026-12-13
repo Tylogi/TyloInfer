@@ -169,8 +169,9 @@ test('changing the download directory publishes only persisted settings', async 
   assert.equal(downloads.directory().path, original);
   persist.mock.restore();
   const canonical = await realpath(next);
-  assert.equal(downloads.setDirectory(next).path, canonical);
-  assert.equal(db.getSetting('downloads.directory', ''), canonical);
+  const selected = downloads.setDirectory(next).path;
+  assert.equal(await realpath(selected), canonical);
+  assert.equal(db.getSetting('downloads.directory', ''), selected);
 });
 
 test('existing unverified destination files are never overwritten', { timeout: 5000 }, async t => {

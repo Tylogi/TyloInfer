@@ -95,15 +95,18 @@ test(
   native,
   async (t) => {
     const root = await mkdtemp(join(tmpdir(), 'tylo-host-'));
-    t.after(() => rm(root, { recursive: true, force: true }));
+    let runtime: Runtime | undefined;
+    t.after(async () => {
+      try { await runtime?.close(); }
+      finally { await rm(root, { recursive: true, force: true }); }
+    });
     const path = join(root, '小模型');
     await checkpoint(path);
-    const runtime = await Runtime.open({
+    runtime = await Runtime.open({
       directory: root,
       executable,
       maxRequests: 2,
     });
-    t.after(() => runtime.close());
     const model = await runtime.models.register(path);
     const metadata = await runtime.models.inspect(model.record);
     const cli = JSON.parse(
@@ -146,12 +149,14 @@ test(
   native,
   async (t) => {
     const root = await mkdtemp(join(tmpdir(), 'tylo-host-'));
-    t.after(() => rm(root, { recursive: true, force: true }));
+    const host = new NativeHost();
+    t.after(async () => {
+      try { await host.close(); }
+      finally { await rm(root, { recursive: true, force: true }); }
+    });
     const path = join(root, 'tiny');
     await checkpoint(path);
-    const host = new NativeHost();
     await host.start(executable);
-    t.after(() => host.close());
     const summary = await host.request('model.inspect', { path, companions: [] });
     assert.ok(summary.tensor_count > 1);
     assert.equal(summary.tensors, undefined);
@@ -202,15 +207,21 @@ test(
 
 test('live acceptance checks the Server and unloads only the model it started', native, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'tylo-live-'));
-  t.after(() => rm(directory, { recursive: true, force: true }));
+  let runtime: Runtime | undefined;
+  let api: Api | undefined;
+  t.after(async () => {
+    try { await api?.close(); }
+    finally {
+      try { await runtime?.close(); }
+      finally { await rm(directory, { recursive: true, force: true }); }
+    }
+  });
   const path = join(directory, 'tiny');
   await checkpoint(path);
-  const runtime = await Runtime.open({ directory, executable });
-  t.after(() => runtime.close());
+  runtime = await Runtime.open({ directory, executable });
   const model = await runtime.models.register(path);
   const { database, models, media, downloads, hub } = runtime;
-  const api = new Api({ database, models, media, downloads, hub, sessions: new Sessions(database, media) });
-  t.after(() => api.close());
+  api = new Api({ database, models, media, downloads, hub, sessions: new Sessions(database, media) });
   const { port } = await api.listen('127.0.0.1', 0);
   const script = fileURLToPath(new URL('../../../bench/live_api_test.mjs', import.meta.url));
   const args = [script, '--url', 'http://127.0.0.1:' + port, '--model', model.id, '--load',
