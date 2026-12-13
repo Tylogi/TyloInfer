@@ -908,6 +908,52 @@ void prefill_pressure_recheck(const std::string& directory) {
     cache.truncate(0);cache.wait();
     std::cout<<"Prefill rechecks reduced RAM budget, spills cold KV and retains exact original bytes PASS\n";
 }
+void shared_cache_late_session() {
+    namespace tq=tyloinfer::qsa;
+    setting("TYLOINFER_QSA_RAM_VRAM_CACHE_BYTES","");
+    setting("TYLOINFER_QSA_RAM_SHARED_VRAM_CACHE_BYTES",std::to_string(1<<20));
+    setting("TYLOINFER_QSA_FIXED_CACHE","1");
+    tyloi::cuda::Executor executor({},mfq_current_cuda_device());
+    auto scope=executor.enter();
+    executor.init_kv({},true);
+    const auto options=::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kUInt8);
+    auto host=::tyloi::cuda::empty({1,int64_t(sizeof(tq::SelectedBlock))},options.device(::tyloi::kCPU));
+    *host.data_ptr<tq::SelectedBlock>()={0,15};
+    const auto selected=host.to(options);
+    constexpr int capacity=16,rows=4;
+    const auto live=::tyloi::cuda::zeros({capacity,int64_t(sizeof(tq::TqBlockView))},options);
+    const auto stage=[&](tyloi::cuda::QsaRamCache& cache) {
+        const auto view=cache.stage(selected,1,1,live,{},4,0,false,true).to(::tyloi::kCPU);
+        return *view.data_ptr<tq::TqBlockView>();
+    };
+    const auto bind=[&](tyloi::cuda::QsaRamCache& cache,std::uint8_t value) {
+        std::vector<tq::MicroblockImage> images(1);
+        images[0].key.assign(rows*512,value);
+        images[0].value.assign(rows*512,value+1);
+        images[0].key_bits=images[0].value_bits=0;
+        cache.append(std::move(images),1);
+        cache.wait();
+        cache.prepare();
+        const auto transient=stage(cache);
+        cache.activate_graph_cache(executor.kv_memory(),0,cache.graph_cache_metadata().second);
+        const auto cached=stage(cache);
+        if(!cached.key || cached.key==transient.key || cached.key!=stage(cache).key)
+            throw std::runtime_error("A later QSA session did not reuse the shared stage cache");
+        return cached.key;
+    };
+    tyloi::cuda::QsaRamCache first(capacity,rows,1,16,options,live,false,{},{},false);
+    const auto* a=bind(first,11);
+    tyloi::cuda::QsaRamCache second(capacity,rows,1,16,options,live,false,{},{},false);
+    const auto* b=bind(second,29);
+    std::uint8_t values[2]{};
+    TYLOINFER_CUDA_CHECK(cudaMemcpy(values,a,1,cudaMemcpyDeviceToHost));
+    TYLOINFER_CUDA_CHECK(cudaMemcpy(values+1,b,1,cudaMemcpyDeviceToHost));
+    if(a==b || stage(first).key!=a || values[0]!=11 || values[1]!=29)
+        throw std::runtime_error("Shared QSA owners aliased the same block");
+    setting("TYLOINFER_QSA_RAM_SHARED_VRAM_CACHE_BYTES","");
+    setting("TYLOINFER_QSA_FIXED_CACHE","");
+    std::cout<<"Shared QSA cache accepts later sessions with independent block identities PASS\n";
+}
 void prefill_recall_arena() {
     namespace tq=tyloinfer::qsa;
     constexpr int query_rows=8,count=4,capacity=16,blocks=6,block_rows=4;
@@ -2446,6 +2492,7 @@ int main(int argc,char** argv)try {
     }
     if(argc==2 && std::string(argv[1])=="--batch-pool-check") {
         batch_pool_positions();
+        shared_cache_late_session();
         return 0;
     }
     if(argc==2 && std::string(argv[1])=="--resident-int8-check") {
@@ -2519,6 +2566,7 @@ int main(int argc,char** argv)try {
     prefill_layer_bytes((std::filesystem::path(argc>1?argv[1]:"qsa-ram-runtime-ssd-test-data")/"prefill-layer").string());
     prefill_pressure_recheck((std::filesystem::path(argc>1?argv[1]:"qsa-ram-runtime-ssd-test-data")/"prefill-pressure").string());
     prefill_recall_arena();
+    shared_cache_late_session();
     const auto graph_pool=tyloi::cuda::GraphPoolLease::acquire(
         tyloi::cuda::default_context(mfq_current_cuda_device()),mfq_current_cuda_stream());
     graph_capability_is_read_only((std::filesystem::path(argc>1?argv[1]:"qsa-ram-runtime-ssd-test-data")/"capability").string());

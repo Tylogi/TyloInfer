@@ -21,38 +21,14 @@ bool residual_prepare_input_cuda(const float* residual,const void* branch,bool h
     return true;
 }
 namespace {
-// Singleton HC: preload only immutable Up fragments before waiting for Down.
-// The four fragment sums, eight-lane tree and ordered stream mix are unchanged.
-template<bool Injection>
-__global__ void activate_mix_q8_prefetched(const unsigned char* packed,std::uint64_t stride, const float* down, const float* injection,const float* normalized,float* output,float* gate){
-    constexpr int Warps=8;
-    using F=tyloi::cuda::gguf::PreparedDot<GGML_TYPE_Q8_0>;
-    cuda::dependent_release();
-    const int lane=threadIdx.x, local=lane%8, sid=lane/8, row=blockIdx.x*Warps+threadIdx.y, tid=threadIdx.y*32+lane;
-    const auto* w=packed+size_t(sid*2048+row)*stride;
-    typename F::Weight weights[4];
-    #pragma unroll
-    for(int p=0;p<4;++p){int i=local+p*8;weights[p]=F::load(w,i/4,2*(i%4));}
-    cuda::dependent_wait();
-    __shared__ block_q8_1 input[8];
-    for(int i=tid;i<256;i+=32*Warps){float v=__fdiv_rn(down[i],4.f);tyloi::cuda::gguf::store_q8<true,false>(__fmul_rn(v,1.f/(1.f+expf(-v))),i,input);}
-    if constexpr(Injection)if(blockIdx.x==0 && tid<4){float v=__fdiv_rn(injection[tid],4.f);gate[tid]=__fmul_rn(2.f,1.f/(1.f+expf(-v)));}
-    __syncthreads();
-    float partial[4];
-    #pragma unroll
-    for(int p=0;p<4;++p)partial[p]=0.f+F::apply(weights[p],input+(local+p*8)/4);
-    float values[1]{(partial[0]+partial[2])+(partial[1]+partial[3])};
-    float sum=cuda::warp_sums::reduce<1,8>(values,local),value=0;
-    if(local==0)value=__fmul_rn(1.f/(1.f+expf(-sum)),normalized[sid*2048+row]);
-    float mixed=0;
-    #pragma unroll
-    for(int s=0;s<4;++s){float v=__shfl_sync(0xffffffffu,value,s*8);if(lane==0)mixed=__fadd_rn(mixed,v);}
-    if(lane==0)output[row]=mixed/4;
-}
+using Q8Fragment = tyloi::cuda::gguf::PreparedDot<GGML_TYPE_Q8_0>;
+// A warp can keep one fragment per stream and lane live across the dependency.
+constexpr int PrefetchRank = 32 / Q8Fragment::parts * Q8Fragment::qk;
 
-template<int M, int Streams, int Warps = 4, class Value = float, bool Whole = (M > 4)>
+template<int M, int Streams, int Warps = 4, class Value = float, bool Whole = (M > 4), bool Prefetch = false>
 __device__ __forceinline__ void mix_q8_body(const std::uint8_t* packed, std::uint64_t stride,
-        int hidden, int rank, const block_q8_1* input, const Value* normalized, Value* output) {
+        int hidden, int rank, const block_q8_1* input, const Value* normalized, Value* output,
+        const Q8Fragment::Weight* prefetched = nullptr) {
     using F = std::conditional_t<Whole, tyloi::cuda::gguf::WholeQ8Prepared,
         tyloi::cuda::gguf::PreparedDot<GGML_TYPE_Q8_0>>;
     constexpr int Lanes = 32 / Streams;
@@ -68,7 +44,10 @@ __device__ __forceinline__ void mix_q8_body(const std::uint8_t* packed, std::uin
     for (int p = 0; p < Streams; ++p) {
         for (int i = local + p * Lanes; i < rank / F::qk * F::parts; i += 32) {
             const int block = i / F::parts, part = F::step * (i % F::parts);
-            const auto decoded = F::load(weight, block, part);
+            const auto decoded = [&] {
+                if constexpr (Prefetch) return prefetched[p];
+                else return F::load(weight, block, part);
+            }();
             #pragma unroll
             for (int m = 0; m < M; ++m) {
                 const auto* activation = input + m * (rank / 32) + block;
@@ -139,10 +118,26 @@ __global__ void mix_q8(const std::uint8_t* packed,std::uint64_t stride,int hidde
     cuda::dependent_wait();
     mix_q8_body<M,Streams,2>(packed,stride,hidden,rank,input,normalized,output);
 }
-template<int M,int Streams,int Warps=8,bool Injection=true>
+template<int M,int Streams,int Warps=8,bool Injection=true,bool Prefetch=false>
 __global__ void activate_mix_q8(const std::uint8_t* packed,std::uint64_t stride,int hidden,int rank,
         const float* down,const float* injection,const float* normalized,float* output,float* gate) {
     cuda::dependent_release();
+    Q8Fragment::Weight fragments[Streams];
+    if constexpr (Prefetch) {
+        static_assert(M <= 4);
+        rank = PrefetchRank;
+        const int lane = int(threadIdx.x), row = int(blockIdx.x) * Warps + int(threadIdx.y);
+        constexpr int Lanes = 32 / Streams;
+        if (row < hidden) {
+            const auto* weight = packed + (std::int64_t(lane / Lanes) * hidden + row) * stride;
+            #pragma unroll
+            for (int p = 0; p < Streams; ++p) {
+                const int i = lane % Lanes + p * Lanes;
+                fragments[p] = Q8Fragment::load(weight, i / Q8Fragment::parts,
+                    Q8Fragment::step * (i % Q8Fragment::parts));
+            }
+        }
+    }
     cuda::dependent_wait();
     extern __shared__ unsigned char shared[];
     auto* input=reinterpret_cast<block_q8_1*>(shared);
@@ -156,7 +151,8 @@ __global__ void activate_mix_q8(const std::uint8_t* packed,std::uint64_t stride,
         gate[i]=__fmul_rn(2.f,1.f/(1.f+expf(-value)));
     }
     __syncthreads();
-    mix_q8_body<M,Streams,Warps>(packed,stride,hidden,rank,input,normalized,output);
+    mix_q8_body<M,Streams,Warps,float,(M>4),Prefetch>(
+        packed,stride,hidden,rank,input,normalized,output,fragments);
 }
 }
 
@@ -237,18 +233,12 @@ bool launch_activate_mix_q8(const void* weight,std::uint64_t stride,int hidden,i
     if(hidden<1 || rank<32 || rank%32 || tokens<1 || tokens>8 || rank>INT_MAX/tokens ||
         (tokens>4 && rank/32>=64) ||
         (streams!=1 && streams!=2 && streams!=4) || stride<std::uint64_t(rank/32)*sizeof(block_q8_0))return false;
-    if(tokens==1 && hidden==2048 && rank==256 && streams==4) {
-        const auto kernel=activate_mix_q8_prefetched<Injection>;
-        launch_dependent(kernel,256,dim3(32,8),0,stream,
-            static_cast<const unsigned char*>(weight),stride,down,injection,normalized,output,gate);
-        if(tyloi::cuda::dispatch_trace::enabled())tyloi::cuda::dispatch_trace::record(stream,
-            "qwen4_package_gr_mix_prefetched",reinterpret_cast<const void*>(kernel),
-            "M=1 hidden=2048 rank=256 streams=4");
-        return true;
-    }
     const auto bytes=std::uint64_t(tokens)*(rank/32)*sizeof(block_q8_1);
     const auto launch=[&]<int M,int Streams>() {
-        const auto kernel=activate_mix_q8<M,Streams,8,Injection>;
+        auto kernel=activate_mix_q8<M,Streams,8,Injection>;
+        if constexpr(M<=4) {
+            if(rank==PrefetchRank)kernel=activate_mix_q8<M,Streams,8,Injection,true>;
+        }
         cudaFuncAttributes attributes{};
         const auto status=cudaFuncGetAttributes(&attributes,reinterpret_cast<const void*>(kernel));
         if(status!=cudaSuccess)throw std::runtime_error(cudaGetErrorString(status));
@@ -256,7 +246,8 @@ bool launch_activate_mix_q8(const void* weight,std::uint64_t stride,int hidden,i
         launch_dependent(kernel,unsigned((hidden-1)/8+1),dim3(32,8),std::size_t(bytes),stream,
             static_cast<const std::uint8_t*>(weight),stride,hidden,rank,down,injection,normalized,output,gate);
         if(tyloi::cuda::dispatch_trace::enabled())tyloi::cuda::dispatch_trace::record(stream,
-            "qwen4_package_gr_activate_mix",reinterpret_cast<const void*>(kernel),
+            M<=4 && rank==PrefetchRank ? "qwen4_package_gr_mix_prefetched" : "qwen4_package_gr_activate_mix",
+            reinterpret_cast<const void*>(kernel),
             "M="+std::to_string(M)+" streams="+std::to_string(Streams)+" rank="+std::to_string(rank));
         return true;
     };

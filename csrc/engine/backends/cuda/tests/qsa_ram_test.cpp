@@ -757,6 +757,30 @@ void fixed_cache_graph(int count,int sets,int& cases,bool appended=false) {
         }
         ++cases;
     }
+    if(!appended && sets>owners && slots_count>=count && slots_count<=count*(owners-1)) {
+        // Interleaved layers share a pool smaller than their combined selections.
+        check(cudaError_t(tq::tq_reset_ram_stage_cache(layout,graph.stream)));
+        check(cudaStreamSynchronize(graph.stream));
+        directory.put(std::vector<std::int32_t>(owners*capacity,-1));
+        std::vector<tq::SelectedBlock> ids(count);
+        for(int i=0;i<count;++i)ids[i]={i,15};
+        selected.put(ids);
+        sources.put(std::vector<tq::RamBlockView>(capacity,{{payload.mapped,payload.mapped+128,0,0},64,64,1}));
+        for(int visit=0;visit<=owners;++visit) {
+            const int owner=visit%owners;
+            auto current=layout;
+            current.owner=owner+1;
+            descriptor.put({current});
+            check(cudaError_t(tq::tq_stage_ram_selected_fixed(sources.p,capacity,selected.p,count,
+                output.p,arena.p+16,count*stride,stride,descriptor.p,directory.p+owner*capacity,
+                copied.p,hits.p,graph.stream)));
+            check(cudaStreamSynchronize(graph.stream));
+        }
+        std::uint64_t reused=0;
+        check(cudaMemcpy(&reused,hits.p,sizeof(reused),cudaMemcpyDeviceToHost));
+        if(!reused)throw std::runtime_error("Interleaved QSA selections evicted every reusable block");
+        ++cases;
+    }
 }
 
 int main()try {

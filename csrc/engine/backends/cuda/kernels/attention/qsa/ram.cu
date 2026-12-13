@@ -316,8 +316,22 @@ __global__ __launch_bounds__(1024) void plan_fixed_cache(RamBlockView* source,co
     __shared__ typename Scan::TempStorage scan;
     __shared__ int miss[1024],need,cut;
     __shared__ std::uint64_t frame;
+    __shared__ unsigned revisit;
     const int tid=threadIdx.x;
-    if(!tid){need=0;frame=cache.frame?++*cache.frame:1;if(copied)*copied=0;if(hits)*hits=0;}
+    if(!tid) {
+        need=0;frame=cache.frame?++*cache.frame:1;
+        if(copied)*copied=0;
+        if(hits)*hits=0;
+        revisit=1;
+        // Fixed staging needs only the first list head for the clock hand.
+        // Estimate the reuse interval of this layer across interleaved requests.
+        // Collisions affect eviction age only; hits still check the full owner.
+        if(cache.owner && cache.sets>1) {
+            auto& last=hand[1+cache.owner%unsigned(cache.sets-1)];
+            revisit=unsigned(frame)-last;
+            last=unsigned(frame);
+        }
+    }
     if(append.tokens) {
         const auto start=append.position?*append.position:append.host_position;
         for(auto id=start/4+tid;id<(start+append.tokens+3)/4;id+=blockDim.x)
@@ -366,12 +380,17 @@ __global__ __launch_bounds__(1024) void plan_fixed_cache(RamBlockView* source,co
     const unsigned state=slots?*hand:0;
     bool full=state&full_bit;
     int cursor=slots?int((state&~full_bit)%unsigned(slots)):0;
-    // Frame-aged clock: empty, older-than-previous-frame, then any slot not
-    // protected by this selection. Overflow remains in the transient arena.
-    for(int pass=full?1:0;pass<3 && placed<need;++pass)for(int scanned=0;scanned<slots && placed<need;scanned+=1024) {
+    // Keep blocks through the owner's next visit. Once full, inspect one
+    // page of candidates and stage excess misses transiently. An unbounded
+    // sweep would cycle the entire pool before earlier layers can reuse it.
+    const int limit=full?min(1024,slots):slots;
+    for(int scanned=0;scanned<limit && placed<need;scanned+=1024) {
         const int at=(cursor+tid)%slots,active=min(1024,slots-scanned);
         bool eligible=false;
-        if(tid<active){const auto entry=cache.slots[at];eligible=entry.last_frame!=frame && (pass==0?entry.id<0:pass==1?entry.last_frame+1<frame:true);}
+        if(tid<active) {
+            const auto entry=cache.slots[at];
+            eligible=full?frame-entry.last_frame>revisit:entry.id<0;
+        }
         int rank,total;Scan(scan).ExclusiveSum(int(eligible),rank,total);
         __syncthreads();if(!tid)cut=active;__syncthreads();
         if(eligible && rank==need-placed-1)cut=tid+1;
@@ -383,7 +402,7 @@ __global__ __launch_bounds__(1024) void plan_fixed_cache(RamBlockView* source,co
             output[chosen]={reinterpret_cast<const std::uint8_t*>(reinterpret_cast<std::uintptr_t>(key)|1),key+extent,record.image.key_bits,record.image.value_bits};
             cache.slots[at]={item.id,record.generation,frame,cache.owner};directory[item.id]=at;
         }
-        if(pass==0 && scanned+active==slots && total<=need-placed)full=true;
+        if(scanned+active==slots && total<=need-placed)full=true;
         placed+=min(total,need-placed);cursor=(cursor+cut)%slots;
         __syncthreads();
     }

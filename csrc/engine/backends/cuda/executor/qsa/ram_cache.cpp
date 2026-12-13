@@ -842,8 +842,8 @@ struct QsaSharedRamStageCache {
         return std::min<std::size_t>(INT_MAX/qsa::ram_cache_ways,bytes>8?(bytes-8)/unit:0);
     }
 
-    QsaSharedRamStageCache(int sets,std::size_t stride,cudaStream_t stream,const TensorOptions& options,bool fixed,std::size_t reserve)
-        : stream(stream),fixed(fixed),directory_reserve(reserve) {
+    QsaSharedRamStageCache(int sets,std::size_t stride,cudaStream_t stream,const TensorOptions& options,bool fixed)
+        : stream(stream),fixed(fixed) {
         const ResidentAllocationScope resident;
         const auto ways=int64_t(sets)*qsa::ram_cache_ways;
         slots=::tyloi::cuda::empty({ways*int64_t(sizeof(qsa::RamCacheSlot))},options.dtype(::tyloi::kUInt8));
@@ -860,8 +860,6 @@ struct QsaSharedRamStageCache {
     qsa::RamStageCache layout;
     std::uint64_t next_owner=0;
     bool fixed=false;
-    std::size_t directory_reserve=0;
-    std::atomic<std::size_t> directory_used{0};
 };
 
 static std::shared_ptr<void> hold_worker_workspace(std::shared_ptr<RamWorker> owner,std::size_t bytes) {
@@ -1040,7 +1038,6 @@ struct QsaRamCache::Impl {
         (void)cudaStreamSynchronize(mfq_current_cuda_stream());
         if(shared_cache && *shared_cache_stream!=mfq_current_cuda_stream())
             (void)cudaStreamSynchronize(*shared_cache_stream);
-        if(shared_cache && cache_directory.defined())shared_cache->directory_used.fetch_sub(cache_directory.nbytes());
         try {worker->collect();}catch(...){}
     }
     RamPinDemand codec_demand(std::size_t count,qsa::RamKvTier tier)const {
@@ -1671,18 +1668,19 @@ std::pair<int,std::size_t> QsaRamCache::graph_cache_metadata() const {
 void QsaRamCache::activate_graph_cache(const std::shared_ptr<KvMemoryManager>& manager, std::size_t replay_growth,
         std::size_t directory_reserve) {
     auto& s=*impl_;
-    if(!s.shared_cache_stream || *s.shared_cache_stream!=mfq_current_cuda_stream() || s.shared_cache_attempted)return;
-    s.shared_cache_attempted=true;
+    if(!s.shared_cache_stream || *s.shared_cache_stream!=mfq_current_cuda_stream() || s.shared_cache)return;
     const auto stride=std::min(s.cache_stride,s.spill_stride);
     std::lock_guard lock(manager->qsa_stage_mutex_);
     auto& entry=manager->qsa_stage_caches_[s.device];
     auto cache=entry.lock();
     if(!cache) {
+        if(s.shared_cache_attempted)return;
+        s.shared_cache_attempted=true;
         const auto context=default_context(s.device);
         auto available=context->available_memory();
         available-=std::min(available,replay_growth);
-        // The directories are already charged as resident tensors. Reserve their
-        // bytes inside the configured shared-cache budget as well.
+        // Deduct live directories when sizing the pool. Later sessions already
+        // own their directories, so binding another owner needs no allocation.
         const auto reserved=s.cache_directory.defined()?directory_reserve:0;
         const auto cache_budget=s.shared_cache_bytes-std::min(s.shared_cache_bytes,reserved);
         const auto sets=QsaSharedRamStageCache::set_count(std::min(available,cache_budget),stride);
@@ -1691,7 +1689,7 @@ void QsaRamCache::activate_graph_cache(const std::shared_ptr<KvMemoryManager>& m
             std::fprintf(stderr, "native_qsa_shared_vram_cache allocation=begin sets=%zu available_bytes=%zu\n",
                 sets, available);
         try {
-            auto candidate=std::make_shared<QsaSharedRamStageCache>(int(sets),stride,*s.shared_cache_stream,s.options,s.cache_directory.defined(),reserved);
+            auto candidate=std::make_shared<QsaSharedRamStageCache>(int(sets),stride,*s.shared_cache_stream,s.options,s.cache_directory.defined());
             // Publish the optional cache only after its pool pages have been charged.
             check(cudaStreamSynchronize(*s.shared_cache_stream));
             context->check_memory_limit(replay_growth);
@@ -1709,9 +1707,6 @@ void QsaRamCache::activate_graph_cache(const std::shared_ptr<KvMemoryManager>& m
     }
     if(cache->stream!=*s.shared_cache_stream || cache->layout.slot_bytes!=stride ||
         cache->fixed!=s.cache_directory.defined() || cache->next_owner==UINT64_MAX)return;
-    const auto directory_bytes=s.cache_directory.defined()?s.cache_directory.nbytes():0;
-    if(directory_bytes>cache->directory_reserve-cache->directory_used.load())return;
-    cache->directory_used.fetch_add(directory_bytes);
     auto layout=cache->layout;
     layout.owner=++cache->next_owner;
     s.shared_cache=std::move(cache);
