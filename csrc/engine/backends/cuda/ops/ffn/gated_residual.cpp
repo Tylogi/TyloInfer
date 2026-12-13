@@ -271,8 +271,16 @@ bool ResidualCore::can_chain(const DenseTensor& input) const {
         return w && w->type == GGML_TYPE_Q8_0 && w->out == rows && w->neuron_len == columns &&
             w->packed.device() == input.device() && !gguf::original_input(*w);
     };
-    return matches(down.weight, 256, 8192) && matches(up.weight, 8192, 256) &&
+    const bool chain=matches(down.weight, 256, 8192) && matches(up.weight, 8192, 256) &&
         matches(injection.weight, 4, 8192);
+    if(chain && rows>1 && cuda::env_flag("TYLOINFER_TRACE_KERNEL_DISPATCH",false)) {
+        static thread_local std::int64_t reported=0;
+        if(reported!=rows) {
+            reported=rows;
+            std::fprintf(stderr,"native_residual_prefill chain=1 rows=%lld\n",static_cast<long long>(rows));
+        }
+    }
+    return chain;
 }
 ResidualCore::Result ResidualCore::fused(const DenseTensor& input,const DenseTensor& residual,const DenseTensor& gate,bool after)const {
     throw std::runtime_error("Legacy MFQ tensor formats are no longer supported");

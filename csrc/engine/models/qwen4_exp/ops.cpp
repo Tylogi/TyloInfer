@@ -109,7 +109,9 @@ Tensor Model::forward(Input input, models::State& state_value, const ForwardOpti
         auto local_full = ops::copy(full_positions, layer.device);
         hidden = ops::contiguous(ops::copy(hidden, layer.device));
         std::optional<ops::Residual::Result> next;
-        if (layer.device.is_metal() && !input.trace && !profiling::active() && batch * tokens <= 64 && i + 1 < layers.size() &&
+        if (!input.trace && !profiling::active() &&
+            (layer.device.is_cuda() || (layer.device.is_metal() && batch * tokens <= 64)) &&
+            i + 1 < layers.size() &&
             !taps.contains(i) && !layers[i + 1]->ple && layers[i + 1]->device == layer.device &&
             layers[i + 1]->attention_gr.can_chain(pending ? pending->residual : hidden)) next.emplace();
         hidden = qwen4_exp::forward(layer, *state->layers[i], std::move(hidden),

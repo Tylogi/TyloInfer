@@ -324,7 +324,9 @@ StepSequence<std::vector<Decoded>> Batch::forward(std::vector<BatchState*> batch
         co_yield LayerEvent{LayerEvent::Phase::begin, requests.size() > 1 ? LayerEvent::Mode::packed : LayerEvent::Mode::single};
         if (ple_prefetch && !verify) prefetch_ple(i + 1);
         std::optional<ops::Residual::Result> next;
-        if (model_.device.is_metal() && !profiling::active() && rows.offsets.back() <= 64 && i + 1 < model_.layers.size() &&
+        if (!profiling::active() &&
+            (model_.device.is_cuda() || (model_.device.is_metal() && rows.offsets.back() <= 64)) &&
+            i + 1 < model_.layers.size() &&
             !taps.contains(i) && !model_.layers[i + 1]->ple &&
             model_.layers[i + 1]->attention_gr.can_chain(pending ? pending->residual : hidden)) next.emplace();
         hidden = layer(*model_.layers[i], requests, i, ids, host, rows,
