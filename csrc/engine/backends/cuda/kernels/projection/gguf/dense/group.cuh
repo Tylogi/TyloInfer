@@ -190,7 +190,15 @@ __global__ void __launch_bounds__(32*BlockWarps) project_dense_group_whole(
     int index=0;
     while(index+1<packet.count && blockIdx.x>=packet.entries[index].end)++index;
     const auto& entry=packet.entries[index];const unsigned tile=blockIdx.x-entry.begin;
-    if constexpr(FixedFormat>=0) {
+    if constexpr(FixedFormat==GGML_TYPE_Q8_0) {
+        // All Q8 members have the same reduction width. Prefetch the first
+        // two immutable row fragments before consuming the activation.
+        const auto& p=entry.projection;
+        project_dense_cooperative_q8_body<FixedFormat,M,2,BlockWarps,WholeQ8Prepared,true,BlockWarps,true>(
+            static_cast<const uint8_t*>(p.packed),int(p.stride),int(p.rows),columns,M,input,p.output,
+            half_output,tile,scratch);
+        return;
+    }else if constexpr(FixedFormat>=0) {
         project_dense_whole_group_entry<FixedFormat,M,BlockWarps>(entry,tile,columns,input,half_output,scratch);
         return;
     }

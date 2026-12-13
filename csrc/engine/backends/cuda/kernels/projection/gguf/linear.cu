@@ -685,7 +685,7 @@ void matvec_group(const DenseProjection* projections,std::size_t count,std::int6
                 const auto launch=[&]<int BlockWarps>() {
                     const auto emit=[&]<int Format>() {
                         const auto function=project_dense_group_whole<M,BlockWarps,Format>;
-                        function<<<next,dim3(32,BlockWarps),0,stream>>>(packet,int(columns),
+                        launch_dependent(Format==GGML_TYPE_Q8_0,function,next,dim3(32,BlockWarps),0,stream,packet,int(columns),
                             static_cast<const block_q8_1*>(native_input),half_output);
                         if(tyloi::cuda::dispatch_trace::enabled())tyloi::cuda::dispatch_trace::record(stream,
                             "gguf_dense_group_whole",reinterpret_cast<const void*>(function),
@@ -695,7 +695,7 @@ void matvec_group(const DenseProjection* projections,std::size_t count,std::int6
                     // Homogeneous Q8 packets do not need the register budget
                     // of the mixed-format operator. Keep the same row and K partitions.
                     if(std::all_of(packet.entries,packet.entries+packet.count,
-                            [](const auto& e){return e.projection.type==GGML_TYPE_Q8_0;}))
+                            [](const auto& e){return e.projection.type==GGML_TYPE_Q8_0 && e.warps==BlockWarps;}))
                         emit.template operator()<GGML_TYPE_Q8_0>();
                     else emit.template operator()<-1>();
                 };

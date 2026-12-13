@@ -222,7 +222,7 @@ template<class F>__device__ __forceinline__ typename F::Activation window_activa
     else return F::load_activation(input+token*(columns/32)+block*(F::qk/32),part);
 }
 
-template<int Format,int Tokens,int OutputRows,int Warps=4,class Prepared=PreparedDot<Format>,bool WarpFirst=false,int BlockWarps=Warps>
+template<int Format,int Tokens,int OutputRows,int Warps=4,class Prepared=PreparedDot<Format>,bool WarpFirst=false,int BlockWarps=Warps,bool Prefetch=false>
 __device__ __forceinline__ void project_dense_cooperative_q8_body(
         const std::uint8_t* packed,int stride,int rows,int columns,int tokens,
         const block_q8_1* input,void* output,bool half_output,unsigned tile,float* scratch) {
@@ -241,6 +241,12 @@ __device__ __forceinline__ void project_dense_cooperative_q8_body(
     const int group=active?block_warp/Warps:0,warp=Groups>1?block_warp%Warps:block_warp;
     const int row0=(int(tile)*Groups+group)*OutputRows;
     if constexpr(Groups>1)scratch+=group*Warps*warp_sums::capacity(OutputRows*Tokens);
+    if constexpr(Prefetch) {
+        static_assert(OutputRows==2 && Format==GGML_TYPE_Q8_0 && Groups==1 && Warps==BlockWarps);
+        dependent_release();
+        // A partial K tile still needs every lane to wait before reduction.
+        if(warp*32+lane>=columns/F::qk)dependent_wait();
+    }
     float sums[OutputRows][Tokens]{};
     for(int i=warp*32+lane;active && (Groups==1 || row0<rows) && i<columns/F::qk*F::parts;i+=32*Warps) {
         const int block=i/F::parts,part=F::step*(i%F::parts);
@@ -279,6 +285,7 @@ __device__ __forceinline__ void project_dense_cooperative_q8_body(
             // its accumulator and store remain masked.
             const auto first=F::load(packed+std::uint64_t(row0)*stride,block,part);
             const auto second=F::load(packed+std::uint64_t(min(row0+1,rows-1))*stride,block,part);
+            if constexpr(Prefetch)if(i<32*Warps)dependent_wait();
             #pragma unroll
             for(int t=0;t<Tokens;++t)if(t<tokens) {
                 const auto activation=window_activation<F>(input,columns,t,block,part);
