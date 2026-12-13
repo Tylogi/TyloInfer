@@ -106,6 +106,18 @@ __global__ void scatter_rows(const float* source, T* pairs, const std::int32_t* 
     const auto i = std::int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
     if (i < count) pairs[std::int64_t(ids[i / width]) * width + i % width] = T(source[i]);
 }
+// Process complete row fragments together. Keep the destination offset wide
+// because the route can refer to a row outside the current expert tile.
+struct alignas(8) Half4 {half2 lo,hi;};
+__global__ void scatter_rows_f16x4(const float4* source,Half4* output,const int32_t* ids,
+        unsigned count,unsigned width) {
+    const unsigned i=blockIdx.x*blockDim.x+threadIdx.x;
+    if(i>=count)return;
+    const auto v=source[i];
+    const unsigned row=i/width;
+    const auto dst=std::int64_t(ids[row])*width+(i-row*width);
+    output[dst]={__floats2half2_rn(v.x,v.y),__floats2half2_rn(v.z,v.w)};
+}
 }
 bool fits(int type,std::int64_t rows,int device) {
     if(!supported(type) || rows<=0 || rows>INT_MAX || device<0 || device>=ggml_cuda_info().device_count)return false;
@@ -300,7 +312,12 @@ void scatter(const float* source, void* pairs, const std::int32_t* ids, std::int
         std::int64_t width, cudaStream_t stream, bool output_f16) {
     const auto count = tokens * width;
     const auto blocks = unsigned((count + 255) / 256);
-    if (output_f16) scatter_rows<<<blocks, 256, 0, stream>>>(source, static_cast<half*>(pairs), ids, count, width);
+    if (output_f16 && width%4==0 && count/4<=UINT_MAX &&
+            reinterpret_cast<std::uintptr_t>(source)%alignof(float4)==0 &&
+            reinterpret_cast<std::uintptr_t>(pairs)%alignof(Half4)==0) {
+        scatter_rows_f16x4<<<unsigned((count/4+255)/256),256,0,stream>>>(reinterpret_cast<const float4*>(source),
+            static_cast<Half4*>(pairs),ids,unsigned(count/4),unsigned(width/4));
+    } else if (output_f16) scatter_rows<<<blocks, 256, 0, stream>>>(source, static_cast<half*>(pairs), ids, count, width);
     else scatter_rows<<<blocks, 256, 0, stream>>>(source, static_cast<float*>(pairs), ids, count, width);
     check();
 }

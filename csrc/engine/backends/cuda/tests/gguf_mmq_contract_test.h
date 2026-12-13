@@ -116,6 +116,27 @@ inline void products() {
     }
 }
 
+inline void scatter_output() {
+    const auto device=Device(kCUDA,mfq_current_cuda_device());
+    const auto host=TensorOptions().device(kCPU);
+    constexpr int rows=19,slots=31;
+    auto ids=cuda::empty({rows},host.dtype(kInt32));
+    for(int i=0;i<rows;++i)ids.data_ptr<int32_t>()[i]=(17*i+7)%slots;
+    ids=ids.to(device);
+    for(int width:{132,139})for(int offset:{0,1}) {
+        auto x=cuda::empty({rows*width+offset},host.dtype(kFloat32));
+        for(int i=0;i<x.numel();++i)x.data_ptr<float>()[i]=std::sin(.113f*i);
+        auto source=x.to(device).narrow(0,offset,rows*width).reshape({rows,width});
+        auto result=cuda::zeros({slots,width},source.options().dtype(kFloat16));
+        auto expected=cuda::zeros({slots,width},result.options());
+        expected.index_copy_(0,ids.to(kInt64),source.to(kFloat16));
+        gguf::mmq::scatter(source.data_ptr<float>(),result.data_ptr(),ids.data_ptr<int32_t>(),
+            rows,width,mfq_current_cuda_stream(),true);
+        require(std::memcmp(expected.cpu().data_ptr(),result.cpu().data_ptr(),slots*width*2)==0,
+            "MMQ scattered output differs from FP16 indexed copy");
+    }
+}
+
 inline void scatter() {
     namespace mmq=tyloi::cuda::gguf::mmq;
     const auto options=::tyloi::TensorOptions().device(::tyloi::Device(::tyloi::kCUDA,mfq_current_cuda_device())).dtype(::tyloi::kFloat32);
@@ -362,6 +383,7 @@ inline void inplace_prefill(Executor& executor) {
 inline void verify_gguf_mmq_contract(Executor& executor) {
     gguf_mmq_contract_detail::products();
     gguf_mmq_contract_detail::scatter();
+    gguf_mmq_contract_detail::scatter_output();
     gguf_mmq_contract_detail::compact_gather();
     gguf_mmq_contract_detail::inplace_prefill(executor);
     std::cout << "GGUF strict MMQ products, scatter, compact gather and resident direct contracts PASS\n";
