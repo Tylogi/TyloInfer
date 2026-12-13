@@ -30,13 +30,18 @@ __global__ void shared_gate_multiply_f32(const Input* input,const float* weight,
     if(threadIdx.x<128) {
         int64_t i=threadIdx.x;
         if constexpr(TiledOutput) {
-            for(;i+3*128<width;i+=4*128) {
-                float w[4],a[4];
-                #pragma unroll
-                for(int u=0;u<4;++u){w[u]=dot_weight[i+u*128];a[u]=float(dot_input[i+u*128]);}
-                #pragma unroll
-                for(int u=0;u<4;++u)sum=__fmaf_rn(w[u],a[u],sum);
-            }
+            // Independent loads for a full dot segment, in the same FMA order.
+            const auto consume=[&]<int N>() {
+                for(;i+(N-1)*128<width;i+=N*128) {
+                    float w[N],a[N];
+                    #pragma unroll
+                    for(int u=0;u<N;++u){w[u]=dot_weight[i+u*128];a[u]=float(dot_input[i+u*128]);}
+                    #pragma unroll
+                    for(int u=0;u<N;++u)sum=__fmaf_rn(w[u],a[u],sum);
+                }
+            };
+            consume.template operator()<16>();
+            consume.template operator()<4>();
         }
         for(;i<width;i+=128)sum=__fmaf_rn(dot_weight[i],float(dot_input[i]),sum);
         for(int offset=16;offset;offset>>=1)sum+=__shfl_down_sync(0xffffffffu,sum,offset);
@@ -139,7 +144,7 @@ std::optional<::tyloi::DenseTensor> try_shared_gate_multiply_cuda(
             TYLOINFER_NATIVE_CUDA_CHECK(cudaDeviceGetAttribute(&processors,cudaDevAttrMultiProcessorCount,input.get_device()));
             const auto tiles=(expert_output.size(1)-1)/512+1;
             if(tiles<=65535 && input.size(0)<=processors/2/tiles &&
-                    invoke.template operator()<256,true,true>())return;
+                    invoke.template operator()<256,false,true>())return;
         }
         if(work>256*8 && invoke.template operator()<512,true>())return;
         if(work>128*8 && invoke.template operator()<256,true>())return;
