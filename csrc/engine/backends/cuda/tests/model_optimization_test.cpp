@@ -874,7 +874,7 @@ static void test_verification_residual(const models::qwen4::Layer& layer) {
     ops::Residual baseline(weights,config);
     layer.configure_residual(config);
     ops::Residual optimized(weights,config);
-    for(auto dtype:{kFloat16,kFloat32})for(int tokens:{4,5,7,8,9,12,16,31,32,33}) {
+    for(auto dtype:{kFloat16,kFloat32})for(int tokens:{2,3,4,5,6,7,8,9,12,16,31,32,33}) {
         auto input=random_values({1,tokens,width},dtype,93);
         auto branch=random_values({1,tokens,hidden},dtype,24);
         auto prior=random_values({1,tokens,streams},dtype,71);
@@ -1130,11 +1130,12 @@ static void test_selected_experts(const models::qwen4::Layer& layer) {
     };
     for(auto dtype:{kFloat32,kFloat16,kBFloat16}) for(int rows:{1,2,9}) for(int experts:{17,256}) {
         auto logits=random_values({rows,experts},dtype,71+rows+experts);
-        for(int scenario=0;scenario<5;++scenario) {
+        for(int scenario=0;scenario<6;++scenario) {
             if(scenario==1)logits.dense().fill_(0.f);
             if(scenario==2)logits.dense().fill_(-INFINITY);
             if(scenario==3)logits.dense().fill_(NAN);
-            if(scenario==4)logits=random_values({rows,experts},dtype,19);
+            if(scenario==4)logits.dense().fill_(INFINITY);
+            if(scenario==5)logits=random_values({rows,experts},dtype,19);
             auto expected=ops::topk(logits,8,weights.routing),actual=layer.select_experts(logits,weights);
             equal(actual,expected);
         }

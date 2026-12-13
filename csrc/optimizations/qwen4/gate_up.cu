@@ -14,6 +14,11 @@
 
 namespace tyloi::optimizations::qwen4 {
 namespace {
+// A single affine projection can keep four partial sums in registers.
+// Indexed codebooks and multiple activations need more lanes for their live data.
+template<int Format,int Capacity,bool Fused>
+constexpr int projection_lanes=!Fused?32:(Capacity==1 && Format!=GGML_TYPE_IQ4_XS?8:16);
+
 template<int Format,int Capacity,bool Fused>
 __global__ void paired_gate_up(const std::uint64_t* gate,const std::uint64_t* up,
         std::uint64_t gate_stride,std::uint64_t up_stride,int experts,int rows,int columns,
@@ -25,7 +30,7 @@ __global__ void paired_gate_up(const std::uint64_t* gate,const std::uint64_t* up
     // token count uses the same reduction tree and FP16 SwiGLU boundaries.
     using F=std::conditional_t<Format==GGML_TYPE_IQ4_XS,
         tyloi::cuda::gguf::M1PreparedDot<Format>,tyloi::cuda::gguf::WholeAffineK<Format>>;
-    constexpr int Lanes=Fused?16:32,Parts=32/Lanes,Tile=Fused?32:8;
+    constexpr int Lanes=projection_lanes<Format,Capacity,Fused>,Parts=32/Lanes,Tile=Fused?32:8;
     const int tid=int(threadIdx.x),lane=tid%Lanes,row=int(blockIdx.x)*Tile+tid/Lanes;
     const int group_index=int(blockIdx.y);
     if(groups && group_index>=groups[0].count)return;
@@ -76,7 +81,9 @@ __global__ void paired_gate_up(const std::uint64_t* gate,const std::uint64_t* up
             float values[Reduction]{};
             #pragma unroll
             for(int t=0;t<Count;++t) {
-                if constexpr(Parts==2)values[t]=sums[t][0]+sums[t][1];
+                // Fold offsets 16 then 8 before the warp reduction to preserve rounding.
+                if constexpr(Parts==4)values[t]=(sums[t][0]+sums[t][2])+(sums[t][1]+sums[t][3]);
+                else if constexpr(Parts==2)values[t]=sums[t][0]+sums[t][1];
                 else values[t]=sums[t][0];
             }
             const float value=tyloi::cuda::warp_sums::reduce<Reduction,Lanes>(values,lane);
@@ -130,7 +137,7 @@ bool gate_up_cuda(ggml_type type,const std::uint64_t* gate,const std::uint64_t* 
         type==GGML_TYPE_Q5_K?sizeof(block_q5_K):sizeof(block_iq4_xs));
     if(gate_stride<bytes || up_stride<bytes)return false;
     const auto launch=[&]<int Format,int Capacity,bool Fused>() {
-        constexpr int Lanes=Fused?16:32,Tile=Fused?32:8;
+        constexpr int Lanes=projection_lanes<Format,Capacity,Fused>,Tile=Fused?32:8;
         const auto kernel=paired_gate_up<Format,Capacity,Fused>;
         const auto shared=std::size_t(Capacity)*(columns/32)*sizeof(block_q8_1);
         cudaFuncAttributes attributes{};

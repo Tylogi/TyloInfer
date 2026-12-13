@@ -116,7 +116,7 @@ ops::ResidualResult prepare_residual(const ops::ResidualWeights& weights,std::in
             updated=std::move(prepared[0]);normalized=std::move(prepared[1]);
         } else normalized=mfq_qwen4_exp::grouped_rms_norm(input.dense(),weights.norm.dense(),width/streams,eps);
         auto projected=cuda::gguf::project_group({*down,*injection},normalized);
-        if(tokens>8 || (tokens>4 && down->out/32>=64)) {
+        if(tokens>8 || (tokens>1 && down->out/32>=64)) {
             auto low=mfq_qwen4_exp::gated_residual_bottleneck(projected[0],streams);
             auto inject=mfq_qwen4_exp::gated_residual_injection(projected[1],streams);
             auto mixing=cuda::gguf::project_group({*up},low).front();

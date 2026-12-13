@@ -50,10 +50,10 @@ __global__ void activate_mix_q8_prefetched(const unsigned char* packed,std::uint
     if(lane==0)output[row]=mixed/4;
 }
 
-template<int M, int Streams, int Warps = 4, class Value = float>
+template<int M, int Streams, int Warps = 4, class Value = float, bool Whole = (M > 4)>
 __device__ __forceinline__ void mix_q8_body(const std::uint8_t* packed, std::uint64_t stride,
         int hidden, int rank, const block_q8_1* input, const Value* normalized, Value* output) {
-    using F = std::conditional_t<(M > 4), tyloi::cuda::gguf::WholeQ8Prepared,
+    using F = std::conditional_t<Whole, tyloi::cuda::gguf::WholeQ8Prepared,
         tyloi::cuda::gguf::PreparedDot<GGML_TYPE_Q8_0>>;
     constexpr int Lanes = 32 / Streams;
     constexpr int Capacity = tyloi::cuda::warp_sums::capacity(M);
@@ -72,7 +72,7 @@ __device__ __forceinline__ void mix_q8_body(const std::uint8_t* packed, std::uin
             #pragma unroll
             for (int m = 0; m < M; ++m) {
                 const auto* activation = input + m * (rank / 32) + block;
-                if constexpr (M > 4)
+                if constexpr (Whole)
                     partial[p][m] += F::apply_activation(decoded, F::load_activation(activation, 0));
                 else partial[p][m] += F::apply(decoded, activation);
             }
@@ -124,7 +124,13 @@ __global__ void activate_mix_q8_half(const std::uint8_t* packed,std::uint64_t st
         gate[i]=__half(__fmul_rn(2.f,float(sigmoid)));
     }
     __syncthreads();
-    mix_q8_body<M,Streams,Warps,__half>(packed,stride,hidden,rank,input,normalized,output);
+    // The half path replaces a dense projection. Match its switch from
+    // fragment sums to complete Q8 dots before rounding the sigmoid input.
+    using Dot=tyloi::cuda::gguf::PreparedDot<GGML_TYPE_Q8_0>;
+    if(M>4 || (M>1 && rank/Dot::qk*Dot::parts>=64))
+        mix_q8_body<M,Streams,Warps,__half,true>(packed,stride,hidden,rank,input,normalized,output);
+    else
+        mix_q8_body<M,Streams,Warps,__half,false>(packed,stride,hidden,rank,input,normalized,output);
 }
 template<int M, int Streams>
 __global__ void mix_q8(const std::uint8_t* packed,std::uint64_t stride,int hidden,int rank,
@@ -193,7 +199,7 @@ bool residual_activate_mix_q8_half_cuda(const void* weight,std::uint64_t stride,
         int streams,int tokens,const void* down,const void* injection,const void* normalized,
         void* output,void* gate,cudaStream_t stream) {
     if(hidden<1 || rank<32 || rank%32 || tokens<1 || tokens>8 || rank>INT_MAX/tokens ||
-        (tokens>4 && rank/32>=64) ||
+        (tokens>1 && rank/32>=64) ||
         (streams!=1 && streams!=2 && streams!=4) || stride<std::uint64_t(rank/32)*sizeof(block_q8_0))return false;
     const auto bytes=std::uint64_t(tokens)*(rank/32)*sizeof(block_q8_1);
     const auto launch=[&]<int M,int Streams>() {

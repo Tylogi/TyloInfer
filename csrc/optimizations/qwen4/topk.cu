@@ -80,14 +80,20 @@ __global__ void __launch_bounds__(32) topk256_kernel(
         sum += values[slot];
     }
     sum = warp_sum(sum);
+    // An infinite maximum makes every normalized score NaN. The shared
+    // router resolves this tie by ID and propagates the NaN weights.
+    if (isnan(sum)) {
+        if (lane < 8) {
+            ids[lane] = lane;
+            weights[lane] = sum;
+        }
+        return;
+    }
     int expert_ids[8];
 #pragma unroll
     for (int slot = 0; slot < 8; ++slot) {
         values[slot] /= sum;
         expert_ids[slot] = lane + slot * 32;
-        if constexpr (Sorted) {
-            if (isnan(values[slot])) { values[slot] = -CUDART_INF_F; expert_ids[slot] = INT_MAX; }
-        }
     }
     if constexpr (Sorted) {
         // Fully unrolled register sorting network: no dynamically indexed
