@@ -680,11 +680,12 @@ void test_resident_slot_exchange() {
         cache->observe_routes(layer_banks(layer), observed, 0, 4, false, 0, 1);
     cache->admit_routes(device, SIZE_MAX);
     require(cache->resident_bytes() == layers * projections * bytes, "slot exchange changed the resident byte budget");
+    std::array<const void*, layers * projections> assigned{};
     for (std::size_t role = 0; role < banks.size(); ++role) {
         auto current = cache->prepare(*banks[role], {&incoming, 1});
         current.wait();
         const auto& packed = current.images.front();
-        require(packed.data_ptr() == previous_addresses[role], "expert exchange allocated a different slot");
+        assigned[role] = packed.data_ptr();
         const auto host = packed.cpu();
         const auto* values = host.data_ptr<std::byte>();
         require(std::all_of(values, values + bytes, [&](std::byte value) {
@@ -692,11 +693,15 @@ void test_resident_slot_exchange() {
         }), "expert exchange published incomplete or wrong bytes");
         current.retire();
     }
+    // Equal-capacity slots can move across layers, but every paid slot must
+    // be reused exactly once and mapped to the image it actually received.
+    require(std::is_permutation(assigned.begin(), assigned.end(), previous_addresses.begin()),
+        "expert exchange duplicated a slot or allocated a new one");
     for (int layer = 0; layer < layers; ++layer)
         cache->refresh_resident(layer_banks(layer), layer_table(layer), snapshots[layer]);
     for (std::size_t role = 0; role < banks.size(); ++role)
         require(refreshed[2 * role] == 0 && refreshed[2 * role + 1] ==
-            reinterpret_cast<std::uintptr_t>(previous_addresses[role]),
+            reinterpret_cast<std::uintptr_t>(assigned[role]),
             "address table contains a stale expert after slot reuse");
 
 }

@@ -1250,7 +1250,7 @@ static bool project_routed_mmq(std::span<const GgmlQuantizedTensor> images, cons
     input_float = input_float.to(kFloat32);
     const auto stream = cuda::current_stream(source.get_device());
     const auto gpu_indexes = indexes.to(kInt32);
-    const auto slots = rows.slots.to(kInt32);
+    const auto slots = rows.indices().slots.to(kInt32);
     auto gpu_slots = slots;
     if (device_scatter) {
         // MMQ can target the actual route destinations directly. Its tile
@@ -1334,7 +1334,7 @@ static bool project_routed_compact(std::span<const GgmlQuantizedTensor> images,
         for (const auto index : selected) {
             const auto& group = groups[index];
             jobs.push_back({images[index].packed.data_ptr(),
-                rows.slots.data_ptr<std::int64_t>() + group.begin, group.count});
+                rows.indices().slots.data_ptr<std::int64_t>() + group.begin, group.count});
         }
         const auto batch = static_cast<std::int64_t>(jobs.size());
         auto plan = cuda::empty({static_cast<std::int64_t>(jobs.size() * sizeof(GemmJob))},
@@ -1678,7 +1678,7 @@ static DenseTensor project_prefill_moe_impl(const GgmlExpertBank& gate, const Gg
         for (std::size_t i = 0; i < current.indices.size(); ++i) {
             const auto& group = groups[current.indices[i]];
             jobs.push_back({weights.ggml[i].packed.data_ptr(),
-                rows.slots.data_ptr<std::int64_t>() + group.begin, group.count});
+                rows.indices().slots.data_ptr<std::int64_t>() + group.begin, group.count});
         }
         auto plan = cuda::empty({static_cast<std::int64_t>(jobs.size() * sizeof(GemmJob))},
             source.options().dtype(kUInt8));
@@ -1791,14 +1791,14 @@ DenseTensor project_prefill_moe(const GgmlExpertBank& joined_gate_up, const Ggml
 
 bool project_routed(std::span<const GgmlQuantizedTensor> images, const weights::ExpertRows& rows,
         std::size_t first, const DenseTensor& input, DenseTensor& output, bool grouped_only) {
-    const auto& indexes = input.dim() == 3 ? rows.slots : rows.inputs;
+    const auto& indexes = input.dim() == 3 ? rows.indices().slots : rows.indices().inputs;
     const auto source = input.reshape({-1, input.size(-1)});
     if (project_routed_mmq(images, rows, first, source, indexes, output) ||
         project_routed_compact(images, rows, first, source, input.dim() == 3, output)) return true;
     const auto project_one = [&](std::size_t i) {
         const auto& group = rows.groups[first + i];
         auto value = project(images[i], source.index_select(0, indexes.narrow(0, group.begin, group.count)));
-        output.index_copy_(0, rows.slots.narrow(0, group.begin, group.count), value);
+        output.index_copy_(0, rows.indices().slots.narrow(0, group.begin, group.count), value);
     };
     if (input.scalar_type() == kFloat16 && rows.tokens > 32 && images.size() > 1 &&
         images.size() <= 65535 && source.is_contiguous() &&
@@ -1815,7 +1815,7 @@ bool project_routed(std::span<const GgmlQuantizedTensor> images, const weights::
                 fallback.push_back(i);
                 continue;
             }
-            jobs.push_back({image.packed.data_ptr(), rows.slots.data_ptr<std::int64_t>() + group.begin, group.count});
+            jobs.push_back({image.packed.data_ptr(), rows.indices().slots.data_ptr<std::int64_t>() + group.begin, group.count});
             maximum = std::max(maximum, group.count);
         }
         if (jobs.size() > 1 && (!grouped_only || fallback.empty())) {

@@ -113,6 +113,27 @@ int main(int argc,char**argv) try {
             std::cerr<<"LOCAL_END\n";
         }
     }
+    // A packed consumer needs counts only. Subsequent gather consumers
+    // must see the original slot order even after a staging lease ends.
+    for (auto type : {kInt32, kInt64}) {
+        const std::vector<int32_t> selection{4, 1, 3, 3, 2, 4, 3, 4, 1};
+        auto cpu = cuda::tensor(selection, host.dtype(kInt32)).to(type).reshape({3, 3});
+        auto ids = cpu.to(device);
+        weights::ExpertRouteStage stage{cpu, cuda::empty({2, 16}, host.dtype(kInt64).pinned_memory(true))};
+        for (bool staged : {false, true}) {
+            auto rows = weights::group_expert_rows(ids, 5, false, staged ? &stage : nullptr);
+            if (rows.grouped.slots.defined() || rows.groups.size() != 4 || rows.groups[0].expert != 4 ||
+                    rows.groups[2].expert != 3 || rows.groups[2].begin != 5 || rows.groups[2].count != 3)
+                throw std::runtime_error("packed route plan changed first-use order or built unused indices");
+            stage.host_indices.fill_(-1);
+            auto slots = rows.indices().slots.cpu();
+            auto inputs = rows.indices().inputs.cpu();
+            const int order[] = {0, 5, 7, 1, 8, 2, 3, 6, 4};
+            for (int i = 0; i < 9; ++i)
+                if (slots.data_ptr<int64_t>()[i] != order[i] || inputs.data_ptr<int64_t>()[i] != order[i] / 3)
+                    throw std::runtime_error("routed gather and scatter indices disagree");
+        }
+    }
     // A surviving CPU reader must keep its readback immutable while another
     // route is submitted. Cancellation must not retain a partial route plan.
     for(auto type:{kInt32,kInt64}) {

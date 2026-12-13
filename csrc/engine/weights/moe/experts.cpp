@@ -230,6 +230,53 @@ PreparedExperts prepare_cached_projection(
     throw std::runtime_error("Legacy MFQ tensor formats are no longer supported");
 }
 
+// Build a stable histogram directly from the readback, retaining first-use
+// order. The device indices are optional; the counts and IDs never are.
+template<class Id>
+static void count_expert_rows(ExpertRows& rows, const Id* ids) {
+    std::vector<std::int64_t> counts(std::size_t(rows.experts));
+    rows.groups.reserve(counts.size());
+    const auto slots = rows.host_ids.numel();
+    for (std::int64_t i = 0; i < slots; ++i) {
+        const auto id = ids[i];
+        if (id < 0 || id >= rows.experts)
+            throw std::out_of_range("routed expert ID is out of bounds");
+        if (!counts[id]++) rows.groups.push_back({id, 0, 0});
+    }
+    std::int64_t begin = 0;
+    for (auto& group : rows.groups) {
+        group.begin = begin;
+        group.count = counts[group.expert];
+        begin += group.count;
+    }
+}
+
+void ExpertRows::build_indices() const {
+    if (!index_device.is_cuda() || !host_ids.defined() || groups.empty())
+        throw std::logic_error("routed index map requires a host routing plan");
+    const cuda::DeviceGuard guard(index_device.index);
+    const auto count = host_ids.numel();
+    auto host = cuda::empty({2, count}, TensorOptions{}.device(kCPU).dtype(kInt64));
+    auto* inputs = host.data_ptr<std::int64_t>();
+    auto* slots = inputs + count;
+    std::vector<std::int64_t> cursor(static_cast<std::size_t>(experts));
+    for (const auto& group : groups) cursor[group.expert] = group.begin;
+    const auto scatter = [&](const auto* ids) {
+        std::int64_t slot = 0;
+        for (std::int64_t token = 0; token < tokens; ++token) {
+            for (std::int64_t route = 0; route < routes; ++route, ++slot) {
+                const auto position = cursor[ids[slot]]++;
+                inputs[position] = token;
+                slots[position] = slot;
+            }
+        }
+    };
+    if (host_ids.scalar_type() == kInt32) scatter(host_ids.data_ptr<std::int32_t>());
+    else scatter(host_ids.data_ptr<std::int64_t>());
+    auto packed = host.to(index_device);
+    grouped = {packed.select(0, 0), packed.select(0, 1)};
+}
+
 ExpertRows group_expert_rows(const DenseTensor& ids, std::int64_t experts, bool device_resident,
         const ExpertRouteStage* stage, const ExpertAddressSnapshot* snapshot) {
     if (!ids.is_cuda() || ids.dim() != 2 || ids.size(1) <= 0 || experts <= 0 ||
@@ -305,6 +352,14 @@ ExpertRows group_expert_rows(const DenseTensor& ids, std::int64_t experts, bool 
         result.host_ids = readback->host_ids();
     } else result.host_ids = ids.contiguous().cpu();
     const auto host_ids = result.host_ids;
+    // Both direct and staged readbacks own their IDs. A deferred projection
+    // never touches the staging scratch after its upload fence is recorded.
+    if (experts <= host_ids.numel()) {
+        result.index_device = device;
+        if (host_ids.scalar_type() == kInt32) count_expert_rows(result, host_ids.data_ptr<std::int32_t>());
+        else count_expert_rows(result, host_ids.data_ptr<std::int64_t>());
+        return result;
+    }
     std::vector<std::int64_t> unique;
     std::vector<std::vector<std::int64_t>> groups;
     // Keep the established I64 grouping implementation. Instantiating it for
@@ -341,8 +396,8 @@ ExpertRows group_expert_rows(const DenseTensor& ids, std::int64_t experts, bool 
         return cuda::from_blob(values.data(), {count},
             TensorOptions{}.device(kCPU).dtype(kInt64)).to(device, false, false);
     };
-    result.inputs = upload(inputs, 0);
-    result.slots = upload(slots, 1);
+    result.grouped.inputs = upload(inputs, 0);
+    result.grouped.slots = upload(slots, 1);
     return result;
 }
 

@@ -283,7 +283,7 @@ inline void inplace_prefill(Executor& executor) {
     const auto input_float = input.to(kFloat32);
     auto quantized = cuda::empty({std::int64_t(mmq::activation_bytes(tokens * routes, width))},
         options.dtype(kUInt8));
-    auto indexes = rows.inputs.to(kInt32);
+    auto indexes = rows.indices().inputs.to(kInt32);
     mmq::quantize(input_float.data_ptr<float>(), indexes.data_ptr<std::int32_t>(), quantized.data_ptr(),
         gate.type, width, tokens * routes, mfq_current_cuda_stream());
     auto host_bounds = cuda::empty({experts + 1}, options.device(kCPU).dtype(kInt32));

@@ -272,7 +272,8 @@ __global__ void copy_strided_inner_kernel(TensorView source,void* destination,
         }
         offset=__shfl_sync(0xffffffffu,offset,0);
         const auto* input=reinterpret_cast<const uint4*>(static_cast<const char*>(source.data)+offset*element_bytes);
-        for(auto p=std::int64_t(lane);p<packs;p+=32)output[row*packs+p]=input[p];
+        for(auto p=std::int64_t(blockIdx.y)*32+lane;p<packs;p+=std::int64_t(gridDim.y)*32)
+            output[row*packs+p]=input[p];
     }
 }
 
@@ -465,8 +466,12 @@ void launch_convert(
             if(aligned) {
                 const auto rows=source.numel()/elements;
                 const auto packs=elements*sizeof(Source)/sizeof(uint4);
-                const auto grid=unsigned(std::min<std::int64_t>(4096,(rows+3)/4));
-                copy_strided_inner_kernel<<<grid,128,0,stream>>>(source.view_descriptor(),destination.data_ptr(),rows,packs,inner,sizeof(Source));
+                // A narrowed cache can have only a handful of rows, each
+                // spanning many pages. Split long rows across the idle blocks.
+                constexpr unsigned max_blocks=4096;
+                const auto x=unsigned(std::min<std::int64_t>(max_blocks,(rows+3)/4));
+                const auto y=unsigned(std::min<std::int64_t>(max_blocks/x,(packs+31)/32));
+                copy_strided_inner_kernel<<<dim3(x,y),128,0,stream>>>(source.view_descriptor(),destination.data_ptr(),rows,packs,inner,sizeof(Source));
                 TYLOINFER_NATIVE_CUDA_CHECK(cudaGetLastError());
                 return;
             }

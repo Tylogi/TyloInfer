@@ -25,11 +25,22 @@ enum class ExpertProjection { project, prequantized, glu, clamp };
 
 struct ExpertRows {
     struct Group { std::int64_t expert, begin, count; };
+    struct Indices { DenseTensor inputs, slots; };
     std::int64_t tokens, routes, experts;
-    DenseTensor inputs, slots;
+    mutable Indices grouped;
     std::vector<Group> groups;
     DenseTensor host_ids;
     DenseTensor device_ids, device_groups;
+    Device index_device;
+
+    // The owning batch builds the gather/scatter map only for projections
+    // that consume it. Packed kernels already construct their own row order.
+    const Indices& indices() const {
+        if (!grouped.slots.defined()) build_indices();
+        return grouped;
+    }
+private:
+    void build_indices() const;
 };
 
 struct ExpertRouteStage {

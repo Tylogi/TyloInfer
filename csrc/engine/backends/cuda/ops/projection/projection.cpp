@@ -777,7 +777,7 @@ DenseTensor Projector::run(const ::tyloi::Tensor& weight, DenseTensor input,
     if (!bank || !weight.defined() || (input.dim() != 2 && input.dim() != 3) ||
         rows.experts != bank->experts || input.size(0) != rows.tokens || input.size(-1) != weight.size(2) ||
         (input.dim() == 3 && input.size(1) != rows.routes) ||
-        (rows.tokens && (rows.device_ids.defined() ? rows.device_ids.device() : rows.slots.device()) != input.device()))
+        (rows.tokens && (rows.device_ids.defined() ? rows.device_ids.device() : rows.indices().slots.device()) != input.device()))
         throw std::invalid_argument("invalid routed projection geometry");
     const cuda::DeviceGuard guard(input.device().index);
     if (rows.device_ids.defined())
@@ -812,12 +812,12 @@ DenseTensor Projector::run(const ::tyloi::Tensor& weight, DenseTensor input,
             return;
         if (use_projection) {
             const auto source = input.reshape({-1, input.size(-1)});
-            const auto& indices = input.dim() == 3 ? rows.slots : rows.inputs;
+            const auto& indices = input.dim() == 3 ? rows.indices().slots : rows.indices().inputs;
             for (std::size_t i = 0; i < images.images.size(); ++i) {
                 const auto& group = rows.groups[wave.indices[i]];
                 auto value = arithmetic.project(group.expert, images.images[i],
                     source.index_select(0, indices.narrow(0, group.begin, group.count)));
-                output.index_copy_(0, rows.slots.narrow(0, group.begin, group.count), value);
+                output.index_copy_(0, rows.indices().slots.narrow(0, group.begin, group.count), value);
             }
         } else {
             auto host = cuda::zeros({bank->experts}, TensorOptions{}.device(kCPU).dtype(kInt64));
