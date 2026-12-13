@@ -1,4 +1,5 @@
 import { basename, join, resolve } from 'node:path';
+import { standaloneHardware } from './hardware.ts';
 import { NativeHost } from './native-host.ts';
 import { Database } from './db/database.ts';
 import { DirectoryLock } from './db/lock.ts';
@@ -11,7 +12,6 @@ import { Voice } from './voice.ts';
 
 export interface RuntimeOptions extends Partial<ModelsOptions> {
   directory: string;
-  adapterPython?: string;
 }
 
 /** Owns one catalog and its native workers, independently of HTTP or DSH. */
@@ -38,10 +38,11 @@ export class Runtime {
         onComplete: async path => { await this.models.discover(path); },
       });
       this.voice = new Voice(database, this.downloads);
-      const adapter = new ModelAdapter(options.adapterPython, () => this.voice.assets());
       if (options.executable && /^tyloi-host(?:\.exe)?$/i.test(basename(options.executable)))
         this.host = new NativeHost();
-      this.hardware = options.hardware ?? (() => this.host?.hardware() ?? adapter.hardware());
+      const adapter = new ModelAdapter(this.host, () => this.voice.assets());
+      this.hardware = options.hardware ?? (() =>
+        this.host?.hardware() ?? standaloneHardware(options.executable, options.runtimeEnvironment));
       this.models = new Models(database, {
         ...options,
         maxRequests: options.maxRequests ?? (process.platform === 'darwin' ? 8 : /hip/i.test(options.executable ?? '') ? 1 : 4),

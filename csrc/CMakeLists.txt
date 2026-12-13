@@ -119,6 +119,11 @@ if(TYLOINFER_BUILD_TRANSPORT)
 endif()
 
 if(TYLOINFER_BUILD_METAL_RUNTIME)
+    # MLX defaults to the host version. Use it for every Metal consumer, including tests.
+    if(NOT CMAKE_OSX_DEPLOYMENT_TARGET AND NOT TYLOINFER_MLX_ROOT AND NOT DEFINED ENV{TYLOINFER_MLX_ROOT})
+        execute_process(COMMAND sw_vers -productVersion OUTPUT_VARIABLE CMAKE_OSX_DEPLOYMENT_TARGET
+            OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+    endif()
     enable_language(OBJCXX)
     # Keep the established build output path and executable locations.
     add_subdirectory(engine/backends/metal metal)
@@ -150,4 +155,11 @@ target_link_libraries(mfq-core INTERFACE
 
 if(BUILD_TESTING)
     add_subdirectory(tests)
+endif()
+
+add_executable(tyloi-fit-residual tools/fit_residual.cpp)
+target_link_libraries(tyloi-fit-residual PRIVATE mfq-weight-source mfq-json)
+target_compile_features(tyloi-fit-residual PRIVATE cxx_std_20)
+if(BUILD_TESTING)
+    add_test(NAME tyloi-fit-residual COMMAND tyloi-fit-residual --self-test)
 endif()

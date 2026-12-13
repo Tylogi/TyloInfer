@@ -13,7 +13,7 @@ const productVersion = app.version;
 const manifest = {
   name: '@tyloinfer/dsh-plugin', version: productVersion, type: 'module', private: true,
   license: 'Apache-2.0', engines: { dsh: app.dependencies['@deepseek-ai/dsh'], node: app.engines.node },
-  dependencies: Object.fromEntries((['@deepseek-ai/schemastery', '@deepseek-ai/dsh-llm', 'fflate', 'pdfjs-dist', 'saxes'] as const).map(name => [name, app.dependencies[name]])),
+  dependencies: Object.fromEntries((['@deepseek-ai/schemastery', '@deepseek-ai/dsh-llm', 'onnxruntime-node', 'fflate', 'pdfjs-dist', 'saxes'] as const).map(name => [name, app.dependencies[name]])),
   exports: { '.': { types: './lib/host/index.d.ts', default: './lib/host/index.js' },
     './client': './lib/client.js', './locale/*.json': './host/locale/*.json', './package.json': './package.json' },
   dsh: {

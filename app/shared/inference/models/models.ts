@@ -504,7 +504,7 @@ export class Models {
     };
   }
 
-  async inspect(record: ModelRecord): Promise<Record<string, unknown>> {
+  async inspect(record: ModelRecord, analysis = false): Promise<Record<string, unknown>> {
     if (!record.path)
       throw new ServerError(409, 'remote_model', 'File analysis is available for local models');
     if (!this.options.executable)
@@ -519,7 +519,7 @@ export class Models {
         const args = this.options.runtimeArguments ?? [];
         const config = args.indexOf('--config');
         return await this.options.host.request('model.inspect', {
-          path: record.path, include_tensors: true, companions: companions.filter((_,i) => i % 2 === 1),
+          path: record.path, include_tensors: true, analysis, companions: companions.filter((_,i) => i % 2 === 1),
           config: config >= 0 ? args[config + 1] : undefined,
         });
       }

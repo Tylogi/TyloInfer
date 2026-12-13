@@ -923,7 +923,7 @@ export class Model {
     return this.models.logs(this.id);
   }
   async analysis(): Promise<Record<string, unknown>> {
-    const inspection = await this.models.inspect(this.record);
+    const inspection = await this.models.inspect(this.record, true);
     return this.models.options.inputAdapter?.analysis
       ? await this.models.options.inputAdapter.analysis(this.record, inspection)
       : inspection;

@@ -173,13 +173,12 @@ export function resolveServerProgram({ fs, platform, execPath, resourceDir, deve
   const directory = `${resourceDir}/tyloinfer-server`;
   const program = `${directory}/node${suffix}`;
   const entry = `${directory}/dist/main.js`;
-  const adapter = `${directory}/model-adapter/model-adapter${suffix}`;
-  if ([program, entry, adapter].every(file => usableProgram({ fs }, file, execPath))) {
-    return { program, entry, adapter };
+  if ([program, entry].every(file => usableProgram({ fs }, file, execPath))) {
+    return { program, entry };
   }
   const source = `${resourceDir}/server/main.ts`;
   if (development && fs.existsSync(source)) return { program: `node${suffix}`, entry: source };
-  throw new Error('The package is missing TyloInfer Server, its Node runtime, or its model adapter.');
+  throw new Error('The package is missing TyloInfer Server or its Node runtime.');
 }
 
 export function createLock() {
@@ -302,7 +301,7 @@ export async function startLocal(
   const dataDir = join(paths.dataDir, 'ts');
   await checkLocalPort(deps.net, config.local_service_port);
   signal?.throwIfAborted();
-  const { program, entry, adapter } = resolveServerProgram({
+  const { program, entry } = resolveServerProgram({
     fs, platform, ...paths, development: deps.development,
   });
   fs.mkdirSync(dataDir, { recursive: true });
@@ -322,7 +321,6 @@ export async function startLocal(
     fs, platform, pathSeparator: deps.pathSeparator || ':', baseEnv: deps.env,
     resourceDir: paths.resourceDir, execPath: paths.execPath, runtimePath: runtime,
   });
-  if (adapter) env.TYLOINFER_MODEL_ADAPTER = adapter;
 
   const child = spawn(program, args, {
     cwd: dataDir, env,

@@ -287,14 +287,22 @@ set_target_properties(mfq-hip-runtime PROPERTIES
 add_executable(tyloi-engine
     ${TYLOINFER_HIP_ROOT}/apps/runtime_main.cpp
     ${TYLOINFER_HIP_ROOT}/commands/runtime.cpp
+    # Shared host hardware sampler for the one-shot --hardware-json query.
+    ${PROJECT_SOURCE_DIR}/host/hardware.cpp
 )
 target_link_libraries(tyloi-engine PRIVATE
-    mfq-hip-runtime mfq-runtime-communication)
+    mfq-hip-runtime mfq-runtime-communication hip::host mfq-json mfq-host-memory)
+if(WIN32)
+    target_link_libraries(tyloi-engine PRIVATE advapi32)
+endif()
 target_include_directories(tyloi-engine PRIVATE
     ${TYLOINFER_HIP_ROOT}
     ${TYLOINFER_HIP_ROOT}/include
     ${TYLOINFER_HIP_ROOT}/engine
+    ${PROJECT_SOURCE_DIR}
 )
+# __HIP_PLATFORM_AMD__ lets host-only C++ sources include hip_runtime.h.
+target_compile_definitions(tyloi-engine PRIVATE TYLOINFER_CLI_HIP=1 __HIP_PLATFORM_AMD__=1)
 target_compile_features(tyloi-engine PRIVATE cxx_std_20)
 set_target_properties(tyloi-engine PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}"

@@ -16,7 +16,6 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
       "data-dir": { type: "string", default: join(homedir(), ".tyloinfer-ts") },
       models: { type: "string", multiple: true, default: [] },
       runtime: { type: "string" },
-      "adapter-python": { type: "string" },
       "runtime-argument": { type: "string", multiple: true, default: [] },
       "max-models": { type: "string", default: "1" },
       "max-requests": { type: "string" },
@@ -30,7 +29,7 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
   });
   if (values.help) {
     process.stdout.write(
-      "TyloInfer TS Server\n\nnode main.ts --models /models --runtime /path/to/tyloi-host\n\n--id UUID --host ADDRESS --port PORT --data-dir DIRECTORY --models DIRECTORY (repeatable)\n--runtime EXECUTABLE --runtime-argument ARGUMENT (repeatable)\n--adapter-python EXECUTABLE\n--max-models COUNT --max-requests COUNT --memory-budget BYTES\n--token-env NAME --origin URL (repeatable) --web DIRECTORY --exit-on-stdin-close\n\nThe TS Server uses a new database. Old private routes and data formats are not supported.\n",
+      "TyloInfer TS Server\n\nnode main.ts --models /models --runtime /path/to/tyloi-host\n\n--id UUID --host ADDRESS --port PORT --data-dir DIRECTORY --models DIRECTORY (repeatable)\n--runtime EXECUTABLE --runtime-argument ARGUMENT (repeatable)\n--max-models COUNT --max-requests COUNT --memory-budget BYTES\n--token-env NAME --origin URL (repeatable) --web DIRECTORY --exit-on-stdin-close\n\nThe TS Server uses a new database. Old private routes and data formats are not supported.\n",
     );
     return;
   }
@@ -55,7 +54,6 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
       roots: values.models,
       executable: values.runtime,
       runtimeArguments: values["runtime-argument"],
-      adapterPython: values["adapter-python"],
       maxInstances: Number(values["max-models"]),
       maxRequests: values["max-requests"] === undefined ? undefined : Number(values["max-requests"]),
       memoryBudgetBytes: values["memory-budget"] === undefined ? undefined : Number(values["memory-budget"]),

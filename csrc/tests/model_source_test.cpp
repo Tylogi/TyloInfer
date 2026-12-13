@@ -1,3 +1,4 @@
+#include "engine/models/source/generated_assets.h"
 #include "engine/weights/encoding/sq/fp8_blob.h"
 #include "engine/models/source/hf_source.h"
 #include "engine/models/source/mfq.h"
@@ -28,6 +29,22 @@ namespace {
 
 void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
+}
+
+void test_generated_assets() {
+    const auto positions = tyloi::models::minicpmo45_resampler_position_asset(2, 2, 8);
+    const std::uint16_t last[] = {0x3f57, 0x3c24, 0x3f0a, 0x3f80, 0x3f57, 0x3c24, 0x3f0a, 0x3f80};
+    require(positions.size() == 84 && !std::memcmp(positions.data(), "MFQRSPB1", 8) &&
+        !std::memcmp(positions.data()+68, last, sizeof(last)), "resampler position cache changed");
+    const auto hashes = tyloi::models::deepseek_v41_engram_asset(
+        R"({"engram_compressed_vocab_size":5,"engram_layer_ids":[0,3],"engram_num_embeddings":[60,120],
+            "engram_max_ngram_size":3,"engram_n_heads":2,"engram_vocab_size":10,"engram_pad_token_id":0})",
+        R"({"decoder":{"type":"ByteLevel"},"model":{"vocab":{"a":0,"A":1,"b":2,"Ġ":3,"Ã©":4,"e":5,"ï¼¡":6,"Ã":7}}})");
+    const std::int64_t multipliers[] = {1174986923077707427, 497668646328925161, 75582810984899603,
+        545540622125872003, 1618355506490183527, 215583191526232045};
+    const std::int32_t map[] = {0,0,1,2,3,3,0,4};
+    require(hashes.size() == 264 && !std::memcmp(hashes.data()+184, multipliers, sizeof(multipliers)) &&
+        !std::memcmp(hashes.data()+232, map, sizeof(map)), "Engram tokenizer map or hash changed");
 }
 
 void test_checkpoint_profile_identity() {
@@ -172,6 +189,36 @@ void test_tq_archive_and_retired_formats(const std::filesystem::path& root) {
         catch (const tyloi::UnsupportedTensorFormat& error) { rejected = error.dtype() == dtype; }
         require(rejected, "retired MFQ encoding was accepted as a TQ archive");
     }
+}
+
+void test_legacy_hf_config(const std::filesystem::path& root) {
+    const auto write = [&](const std::filesystem::path& path, std::string_view config) {
+        std::ofstream stream(path, std::ios::binary);
+        stream.write("MFQ1", 4);
+        write_scalar<std::uint32_t>(stream, 2);
+        write_string(stream, "qwen3_5");
+        write_scalar<std::uint32_t>(stream, 1);
+        write_string(stream, "hf_config");
+        write_string(stream, config);
+        write_scalar<std::uint32_t>(stream, 1);
+        write_string(stream, "model.token_embedding.weight");
+        write_string(stream, "BF16");
+        write_scalar<std::uint64_t>(stream, 2);
+        stream.write("\x12\x34", 2);
+    };
+    const auto legacy = root / "legacy-hf-config.tq";
+    write(legacy, R"({"model_type":"qwen3_5"})");
+    tyloi::models::MfqSource source(legacy);
+    require(tyloi::models::config_json(source) == R"({"model_type":"qwen3_5"})",
+        "legacy header hf_config was not returned as the model config");
+    const auto oversized = root / "legacy-hf-config-oversized.tq";
+    write(oversized, std::string((4u << 20) + 1, ' '));
+    bool rejected = false;
+    try { tyloi::models::MfqSource oversized_source(oversized); }
+    catch (const std::runtime_error& error) {
+        rejected = std::string(error.what()).find("4 MiB") != std::string::npos;
+    }
+    require(rejected, "legacy hf_config above 4 MiB was not rejected");
 }
 
 void write_hf(const std::filesystem::path& root) {
@@ -388,6 +435,7 @@ int main() {
         ("mfq-model-source-test-" + std::to_string(nonce));
     try {
         std::filesystem::create_directories(root);
+        test_generated_assets();
         test_checkpoint_profile_identity();
         test_shared_engram_shards(root / "shared-mfq", ".mfq");
         test_shared_engram_shards(root / "shared-tq", ".tq");
@@ -395,6 +443,7 @@ int main() {
         test_tinfer_assets(root);
         test_tq_reserved_descriptor_bits();
         test_tq_archive_and_retired_formats(root);
+        test_legacy_hf_config(root);
         const auto mfq_path = root / "model.mfq";
         const auto legacy_mfq_path = root / "legacy-model.mfq";
         const auto legacy_gguf_path = root / "legacy-gguf-model.mfq";

@@ -46,6 +46,7 @@ function signMacRuntime(stage: string, node: string) {
     }
   }
   signNative(join(stage, 'node_modules'));
+  if (process.env.TYLOINFER_MEDIA_BIN) for (const tool of ['ffmpeg','ffprobe']) sign(join(stage,tool));
   sign(node, ['--entitlements', join(packaging, 'macos', 'node-entitlements.plist')]);
 }
 
@@ -54,7 +55,11 @@ mkdirSync(build, { recursive: true });
 const stage = mkdtempSync(join(build, '.stage-'));
 try {
   run('pnpm', ['run', 'build:plugins'], app);
-  stageDependencies(stage, ['@deepseek-ai/dsh', '@deepseek-ai/dsh-app-boot', '@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', '@deepseek-ai/schemastery', '@deepseek-ai/dsh-llm', 'fflate', 'pdfjs-dist', 'saxes'], run);
+  stageDependencies(stage, ['@deepseek-ai/dsh', '@deepseek-ai/dsh-app-boot', '@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', '@deepseek-ai/schemastery', '@deepseek-ai/dsh-llm', 'onnxruntime-node', 'fflate', 'pdfjs-dist', 'saxes'], run);
+  // The installed DSH helper uses native/bin. Its source-only builder and tests are unused.
+  const helper = join(stage, 'node_modules/@deepseek-ai/dsh-cua-macos/native');
+  rmSync(join(helper, 'build_app.py'), { force: true });
+  rmSync(join(helper, 'tests'), { recursive: true, force: true });
   const pluginDirectory = join(app, 'plugins/dist/dsh');
   const plugin = JSON.parse(readFileSync(join(pluginDirectory, 'package.json'), 'utf8')) as { name: string; version: string };
   cpSync(pluginDirectory, join(stage, 'node_modules', plugin.name), { recursive: true });

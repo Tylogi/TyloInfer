@@ -136,7 +136,7 @@ json tts_profile_json(const MfqTtsSamplingProfile & value);
 json chat_template_capabilities_json(
     const tyloi::engine::ChatTemplateCapabilities & capabilities);
 bool valid_mfq_session_id(const std::string & session_id);
-json runtime_generate_body(const json & params);
+json runtime_generate_body(const json & params, const std::string & model_type = {});
 tyloi::engine::CountTokens parse_token_count_request(const json& body);
 json token_count_json(const tyloi::engine::TokenCount& result);
 tyloi::engine::ScoreText parse_score_request(const json& body);

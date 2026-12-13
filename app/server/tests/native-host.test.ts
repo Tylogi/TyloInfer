@@ -1,30 +1,18 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { execFile, execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { Api } from '../api/server.ts';
+import { Sessions } from '../sessions/sessions.ts';
+import { executable, native } from './fixtures/native-host.ts';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Runtime } from '../../shared/inference/runtime.ts';
 import { NativeHost } from '../../shared/inference/native-host.ts';
 import { Engine } from '../../shared/inference/engine.ts';
-
-const executable =
-  process.env.TYLOINFER_TEST_HOST ??
-  fileURLToPath(
-    new URL(
-      '../../../build/' +
-        (process.platform === 'darwin'
-          ? 'metal/tyloi-host'
-          : process.platform === 'win32'
-            ? 'tyloi-host.exe'
-            : 'tyloi-host'),
-      import.meta.url,
-    ),
-  );
-const native = { skip: !existsSync(executable) && !process.env.TYLOINFER_TEST_HOST, timeout: 45_000 };
 
 // One full-attention layer with a tiny vocabulary, no downloads or Python.
 async function checkpoint(path: string) {
@@ -114,20 +102,19 @@ test(
       directory: root,
       executable,
       maxRequests: 2,
-      inputAdapter: {
-        async prepare(_, messages) {
-          return { messages, async cleanup() {} };
-        },
-      },
     });
     t.after(() => runtime.close());
     const model = await runtime.models.register(path);
-    const metadata = await model.analysis();
+    const metadata = await runtime.models.inspect(model.record);
     const cli = JSON.parse(
       execFileSync(executable, ['--model', path, '--inspect-model-json'], { encoding: 'utf8' }),
     );
     assert.deepEqual(metadata.tensors, cli.tensors);
     assert.ok(metadata.config);
+    const analysis = await model.analysis();
+    const tensors = analysis.tensors as Record<string, { parameters: number }>;
+    assert.equal(tensors['model.block.0.attention.query.weight']?.parameters, 128 * 64);
+    assert.equal((analysis.graph as { topology: { text_layers: number } }).topology.text_layers, 1);
     const machine = await runtime.hardware();
     assert.equal(machine.engines, 0);
     assert.equal(typeof machine.sample_age_ms, 'number');
@@ -144,6 +131,9 @@ test(
     assert.equal(first.instance_id, first.activity.instance_id);
     await model.unload();
     assert.equal(runtime.models.resources().loadedModels, 0);
+    const adapter = runtime.models.options.inputAdapter!;
+    assert.equal(await adapter.decode!(model.record, [3, 2, 0, 4]), '<bos>aba<eos>');
+    await assert.rejects(adapter.decode!(model.record, [32]), { code: 'cache_decode_failed' });
     assert.equal((await runtime.hardware()).engines, 0);
     await model.load();
     await sleep(550);
@@ -209,3 +199,32 @@ test(
     assert.equal((await host.hardware()).engines, 0);
   },
 );
+
+test('live acceptance checks the Server and unloads only the model it started', native, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'tylo-live-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, 'tiny');
+  await checkpoint(path);
+  const runtime = await Runtime.open({ directory, executable });
+  t.after(() => runtime.close());
+  const model = await runtime.models.register(path);
+  const { database, models, media, downloads, hub } = runtime;
+  const api = new Api({ database, models, media, downloads, hub, sessions: new Sessions(database, media) });
+  t.after(() => api.close());
+  const { port } = await api.listen('127.0.0.1', 0);
+  const script = fileURLToPath(new URL('../../../bench/live_api_test.mjs', import.meta.url));
+  const args = [script, '--url', 'http://127.0.0.1:' + port, '--model', model.id, '--load',
+    '--backend', process.platform === 'darwin' ? 'metal' : 'cuda', '--output-tokens', '5',
+    '--requirements', '{"contextSize":512}'];
+  for (const preloaded of [false, true]) {
+    if (preloaded) await model.load();
+    const { stdout } = await promisify(execFile)(process.execPath, args);
+    const report = JSON.parse(stdout);
+    assert.equal(report.status, 'pass');
+    const passed = report.checks.filter((item: { status: string }) => item.status === 'pass')
+      .map((item: { check: string }) => item.check);
+    for (const name of ['chat_cold', 'chat_warm_sse', 'agent_anthropic_sse']) assert.ok(passed.includes(name));
+    assert.equal(passed.includes('model_unload'), !preloaded);
+    assert.equal(model.describe().state, preloaded ? 'loaded' : 'unloaded');
+  }
+});

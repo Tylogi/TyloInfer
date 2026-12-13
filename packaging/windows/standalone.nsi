@@ -55,7 +55,6 @@ Section
   IfFileExists "$CachePath\resources\runtime\tyloi-host.exe" 0 extract
   IfFileExists "$CachePath\resources\tyloinfer-server\node.exe" 0 extract
   IfFileExists "$CachePath\resources\tyloinfer-server\dist\main.js" 0 extract
-  IfFileExists "$CachePath\resources\tyloinfer-server\model-adapter\model-adapter.exe" 0 extract
   IfFileExists "$CachePath\resources\web-ui\index.html" cached extract
 
 extract:

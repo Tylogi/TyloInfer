@@ -185,6 +185,19 @@ void test_benchmark_input_contract() {
     using namespace tyloi::protocol;
     json params = {{"input", {{"messages", json::array({{{"role", "user"}, {"content", "test input"}}})}, {"preformatted_prompt", "test input"},
         {"benchmark_prompt_tokens", 32}}}, {"cache", {{"enabled", false}}}};
+    json chat = {{"input", {{"messages", params["input"]["messages"]}}},
+                   {"tools", json::array({{{"type","function"},{"function",{{"name","weather"}}}}})},
+                   {"tool_choice","none"}};
+    for (const auto* architecture : {"deepseek_v4", "deepseek_v41"}) {
+        auto prompt = runtime_generate_body(chat,architecture).at("mfq_preformatted_prompt").get<std::string>();
+        assert(prompt.find("weather") == std::string::npos);
+        assert(prompt.find("test input") != std::string::npos);
+    }
+    chat["input"]["messages"].push_back({{"role","assistant"},{"reasoning_content","private"},{"content","answer"}});
+    chat["input"]["messages"].push_back({{"role","user"},{"content","followup"}});
+    auto prompt = runtime_generate_body(chat,"deepseek_v4").at("mfq_preformatted_prompt").get<std::string>();
+    assert(prompt.find("private") == std::string::npos && prompt.find("answer") != std::string::npos);
+    assert(runtime_generate_body(params,"deepseek_v4").at("mfq_preformatted_prompt") == "test input");
     auto body = runtime_generate_body(params);
     const auto input = parse_input(body, true, {});
     assert(!input.prefix_cache_enabled && input.benchmark_prompt_tokens == 32);

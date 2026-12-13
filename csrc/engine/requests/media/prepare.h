@@ -1,0 +1,54 @@
+#pragma once
+
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <nlohmann/json.hpp>
+#include <span>
+#include <string>
+#include <vector>
+
+namespace tyloi::media {
+using Json = nlohmann::ordered_json;
+
+// Decoded frames use interleaved RGB, in [0, 255].
+struct Image {
+    int width, height;
+    std::vector<float> rgb;
+};
+struct Input {
+    std::string type;           // image_url, video_url or input_audio
+    std::filesystem::path path; // RGB24 frames or mono f32le samples at 16 kHz
+    int width = 0, height = 0;
+    double fps = 0, duration = 0;
+    std::vector<int> indices;
+    std::vector<double> timestamps;
+    Image frame(size_t index = 0) const;
+    std::vector<float> audio() const;
+};
+
+// Float resize matches ATen. Setting quantize rounds each pass to uint8 like PIL.
+Image resize(const Image& image, int width, int height, bool quantize = true);
+std::vector<float> mel(std::span<const float> samples, bool fixed_floor);
+
+struct Output {
+    Output(const std::filesystem::path& path, const std::string& token);
+    Json tensors;
+    std::vector<std::string> placeholders; // one per Input, in order
+    void add(const std::string& name, std::vector<int64_t> shape, const std::vector<float>& values);
+    void add(const std::string& name, std::vector<int64_t> shape, const std::vector<int32_t>& values);
+    void add(const std::string& name, std::vector<int64_t> shape, const std::vector<int64_t>& values);
+    void add(const std::string& name, std::vector<int64_t> shape, const std::vector<uint8_t>& values);
+    void finish();
+
+  private:
+    std::ofstream file;
+    void write(const std::string&, std::vector<int64_t>, const char*, const void*, size_t, size_t);
+};
+
+void grid(const std::string& architecture, const std::vector<Input>& inputs, Output& output);
+void deepseek(bool v41, const std::vector<Input>& inputs, Output& output);
+void radio(const std::vector<Input>& inputs, Output& output);
+void minicpm(const std::vector<Input>& inputs, Output& output);
+Json prepare(const Json& request);
+} // namespace tyloi::media

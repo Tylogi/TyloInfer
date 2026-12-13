@@ -113,7 +113,8 @@ export interface ModelsConfiguration {
 export interface CacheComponent {
   group?: string;
   name?: string;
-  subgroup?: string;
+  subgroup?: string | null;
+  max_read_rows_per_token?: number | null;
   layers?: number | null;
   bytes_per_row: number;
   tokens_per_row: number;

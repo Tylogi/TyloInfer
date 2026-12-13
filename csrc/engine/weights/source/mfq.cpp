@@ -61,8 +61,10 @@ public:
         return value;
     }
 
-    std::string string(const char* what) {
+    std::string string(const char* what, bool model_config = false) {
         const auto size = scalar<std::uint32_t>("string length");
+        if (model_config && size > (4u << 20))
+            throw std::runtime_error("Model configuration exceeds 4 MiB");
         if (size > kMaxStringBytes) {
             throw std::runtime_error(std::string("MFQ ") + what +
                                      " exceeds the supported string length: " +
@@ -154,7 +156,7 @@ File read(const std::filesystem::path& requested) {
                        input.remaining(), "metadata count", path);
         for (std::uint32_t index = 0; index < count; ++index) {
             auto key = input.string("metadata key");
-            auto value = input.string("metadata value");
+            auto value = input.string("metadata value", key == "hf_config");
             if (!result.header.metadata.emplace(std::move(key), std::move(value)).second) {
                 throw std::runtime_error("duplicate MFQ metadata key: " + path.string());
             }

@@ -35,16 +35,14 @@
 #include <vector>
 
 namespace tyloi::host {
-nlohmann::json inspect(const std::string& path, const std::vector<std::filesystem::path>& companions,
-                       const std::string& config_path) {
-    const auto source = tyloi::open_model_source(path, companions);
-    nlohmann::json result{{"architecture", source->architecture()},
-        {"config", nlohmann::json::parse(tyloi::models::config_json(*source, config_path))},
+nlohmann::json inspect(const ModelSource& source, const std::string& config_path) {
+    nlohmann::json result{{"architecture", source.architecture()},
+        {"config", nlohmann::json::parse(tyloi::models::config_json(source, config_path))},
         {"paths", nlohmann::json::array()}, {"tensors", nlohmann::json::object()}};
     const auto defaults = models::context_defaults(result.at("config").dump());
     result["default_context_size"] = defaults.context_size;
     result["sparse_attention"] = defaults.sparse_attention;
-    result["structured_decisions"] = tyloi::models::decision_spec(*source).has_value();
+    result["structured_decisions"] = tyloi::models::decision_spec(source).has_value();
 #if TYLOINFER_CLI_CUDA
     const auto& config = result.at("config");
     const auto& text = config.contains("text_config") ? config.at("text_config") : config;
@@ -54,11 +52,11 @@ nlohmann::json inspect(const std::string& path, const std::vector<std::filesyste
         result["qsa_cache_layout"] = cuda::qsa_cache_layout();
     }
 #endif
-    for (const auto& path : source->source_paths()) {
+    for (const auto& path : source.source_paths()) {
         const auto value = path.generic_u8string();
         result["paths"].push_back(std::string(value.begin(), value.end()));
     }
-    for (const auto& tensor : source->tensors()) {
+    for (const auto& tensor : source.tensors()) {
         if (tensor.name.starts_with("__mfq_asset__/")) continue;
         auto& record = result["tensors"][tensor.name];
         record = {{"dtype", tensor.dtype}, {"nbytes", tensor.nbytes}};
@@ -310,6 +308,7 @@ int run_transport_runtime(RuntimeOptions& options) {
     transport_config.port = options.transport_port;
     transport_config.model_name = options.runtime_model_name;
     transport_config.model_type = info.model_type;
+    transport_config.backend = options.device.is_cuda() ? "cuda" : options.device.is_metal() ? "metal" : "cpu";
     transport_config.api_key = options.transport_api_key;
     transport_config.max_context = info.max_context;
     transport_config.vocab_size = info.vocab_size;
@@ -342,7 +341,7 @@ int run_transport_runtime(RuntimeOptions& options) {
 int execute_runtime(RuntimeOptions options) {
     return with_command_errors([&]() -> int {
         if (options.inspect_model_json) {
-            const auto result = host::inspect(options.model_path, options.gguf_companions, options.config_path);
+            const auto result = host::inspect(*open_model_source(options.model_path, options.gguf_companions), options.config_path);
             std::cout << result.dump() << '\n';
             return 0;
         }

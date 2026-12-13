@@ -556,6 +556,8 @@ int run_mfq_http_transport(
             {"status", reloading.load() ? "loading" : (engine.snapshot().status.healthy ? "ok" : "unhealthy")},
             {"model", config.model_name},
             {"model_type", config.model_type},
+            {"backend", config.backend},
+            {"max_requests", engine.info().max_requests},
             {"probability_available", engine.info().probability},
             {"decisions_available", engine.info().decisions},
             {"model_capabilities", model_capabilities},
@@ -902,7 +904,7 @@ int run_mfq_http_transport(
     auto runtime_generate_handler = [&](const httplib::Request & req, httplib::Response & res) {
         if (!authorized(req, res, config.api_key)) return;
         try {
-            const json body = runtime_generate_body(parse_body(req));
+            const json body = runtime_generate_body(parse_body(req), config.model_type);
             auto input = parse_input(body, true, sampling_defaults);
             if (body.contains("mfq_multimodal")) {
                 if (!input.sampling.enable_vision) {

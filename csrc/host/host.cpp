@@ -1,6 +1,9 @@
 #include "host.h"
+#include "engine/requests/media/prepare.h"
 #include "child.h"
 #include "ipc.h"
+#include "engine/models/source/model.h"
+#include "engine/requests/processor.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -21,6 +24,26 @@ namespace {
 using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
 using nlohmann::json;
+
+// Cache browsing also works after the worker has been unloaded. Keep control
+// tokens visible here without changing normal generation's decoding policy.
+json decode_cache(const json& params) {
+    const auto& ids = params.at("tokens");
+    if (!ids.is_array() || ids.size() > (1u << 22))
+        throw std::invalid_argument("Invalid cache token list");
+    const auto source = open_model_source(std::filesystem::u8path(params.at("path").get<std::string>()));
+    const auto processor = engine::TextProcessor::load(*source, "", 0, "");
+    const auto& tokenizer = processor->tokenizer();
+    std::string text;
+    for (const auto& id : ids) {
+        if (!id.is_number_integer() || id < 0 || id >= tokenizer.vocab_size())
+            throw std::invalid_argument("Cache token is outside the vocabulary");
+        text += tokenizer.piece(id.get<int64_t>(), true);
+        if (text.size() > (8u << 20))
+            throw std::length_error("Cache text exceeds 8 MiB");
+    }
+    return {{"text", std::move(text)}};
+}
 
 int connect_channel(const json& hello, const std::string& role) {
     const auto path = hello.at(role).get<std::string>();
@@ -310,44 +333,53 @@ class Host {
         publish_reservations();
         std::thread(&Host::supervise, this, w, params).detach();
     }
-    void inspect_model(const std::string& id, const json& params) {
+    void model_request(const std::string& id, const json& params, const std::string& op) {
         if (inspections >= 2)
             return error(id, "inspection_busy", "Too many model inspections", 429);
         ++inspections;
-        std::thread([this, id, params] {
+        std::thread([this, id, params, op] {
             try {
-                std::vector<std::filesystem::path> companions;
-                for (auto& path : params.at("companions"))
-                    companions.emplace_back(std::filesystem::u8path(path.get<std::string>()));
-                auto result = inspect(params.at("path"), companions, params.value("config", ""));
-                auto& tensors = result.at("tensors");
-                result["tensor_count"] = tensors.size();
-                if (!params.value("include_tensors", false)) {
-                    if (params.contains("limit")) {
-                        auto offset = params.value("offset", size_t{});
-                        auto limit = std::min(params.at("limit").get<size_t>(), size_t{1024});
-                        auto page = json::object();
-                        for (auto& [name, record] : tensors.items()) {
-                            if (offset) {
-                                --offset;
-                                continue;
-                            }
-                            if (page.size() == limit)
-                                break;
-                            page[name] = std::move(record);
-                        }
-                        tensors = std::move(page);
-                    } else
-                        result.erase("tensors");
-                }
-                if (result.dump().size() > (16u << 20))
-                    throw std::runtime_error("Model metadata exceeds 16 MiB");
-                reply(id, std::move(result));
+                if (op == "model.prepare") reply(id, media::prepare(params));
+                else if (op == "model.decode_tokens") reply(id, decode_cache(params));
+                else reply(id, inspect_model(params));
             } catch (const std::exception& e) {
-                error(id, "model_inspection_failed", e.what(), 422);
+                error(id, op == "model.prepare" ? "media_invalid" :
+                          op == "model.decode_tokens" ? "cache_decode_failed" : "model_inspection_failed", e.what(), 422);
             }
             --inspections;
         }).detach();
+    }
+    json inspect_model(const json& params) {
+        std::vector<std::filesystem::path> companions;
+        for (auto& path : params.at("companions"))
+            companions.emplace_back(std::filesystem::u8path(path.get<std::string>()));
+        const auto source = open_model_source(std::filesystem::u8path(params.at("path").get<std::string>()),
+                                              std::move(companions));
+        auto result = inspect(*source, params.value("config", ""));
+        if (params.value("analysis", false)) analyze(*source, result);
+        auto& tensors = result.at("tensors");
+        result["tensor_count"] = tensors.size();
+        if (!params.value("include_tensors", false)) {
+            if (params.contains("limit")) {
+                auto offset = params.value("offset", size_t{});
+                auto limit = std::min(params.at("limit").get<size_t>(), size_t{1024});
+                auto page = json::object();
+                for (auto& [name, record] : tensors.items()) {
+                    if (offset) {
+                        --offset;
+                        continue;
+                    }
+                    if (page.size() == limit)
+                        break;
+                    page[name] = std::move(record);
+                }
+                tensors = std::move(page);
+            } else
+                result.erase("tensors");
+        }
+        if (result.dump().size() > (16u << 20))
+            throw std::runtime_error("Model metadata exceeds 16 MiB");
+        return result;
     }
     void dispatch(json frame, bool commands, std::string ordered) {
         const auto id = frame.at("id").get<std::string>();
@@ -357,8 +389,8 @@ class Host {
             return error(id, "runtime_protocol", "Invalid host request", 400);
         if (!commands && (op == "request.cancel" || op == "shutdown"))
             return error(id, "runtime_protocol", "Control command on inference channel", 400);
-        if (commands && op == "model.inspect")
-            return inspect_model(id, params);
+        if (commands && (op == "model.prepare" || op == "model.inspect" || op == "model.decode_tokens"))
+            return model_request(id, params, op);
         std::lock_guard lock(mutex);
         if (stopping)
             return;

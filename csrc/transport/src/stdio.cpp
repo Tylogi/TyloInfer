@@ -257,6 +257,8 @@ public:
                 {"status", reloading.load() ? "loading" : (engine.snapshot().status.healthy ? "ok" : "unhealthy")},
                 {"model", config_.model_name},
                 {"model_type", config_.model_type},
+                {"backend", config_.backend},
+                {"max_requests", engine.info().max_requests},
                 {"probability_available", engine.info().probability},
                 {"decisions_available", decisions.info().decisions},
                 {"model_capabilities", model_capabilities},
@@ -986,7 +988,7 @@ public:
                         404, "unsupported_operation",
                         "unsupported stdio operation: " + op);
                 }
-                const json body = runtime_generate_body(params);
+                const json body = runtime_generate_body(params, config_.model_type);
                 auto input = parse_input(
                     body, true, sampling_defaults);
                 if (body.contains("mfq_multimodal")) {

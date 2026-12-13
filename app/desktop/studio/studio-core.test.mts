@@ -128,22 +128,21 @@ function bundleServer(resourceDir: string, suffix = '') {
   const root = `${resourceDir}/tyloinfer-server`;
   const program = `${root}/node${suffix}`;
   const entry = `${root}/dist/main.js`;
-  const adapter = `${root}/model-adapter/model-adapter${suffix}`;
-  for (const file of [program, entry, adapter]) {
+  for (const file of [program, entry]) {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, 'fixture');
   }
-  return { program, entry, adapter };
+  return { program, entry };
 }
 
-test('program discovery requires the packaged Node, TS entry and adapter', t => {
+test('program discovery requires the packaged Node and TS entry', t => {
   const resourceDir = tempDir();
   t.after(() => fs.rmSync(resourceDir, { recursive: true, force: true }));
   const execPath = `${resourceDir}/TyloInfer`;
   const deps = { fs, platform: 'win32', execPath, resourceDir };
   const bundled = bundleServer(resourceDir, '.exe');
   assert.deepEqual(resolveServerProgram(deps), bundled);
-  fs.unlinkSync(bundled.adapter);
+  fs.unlinkSync(bundled.entry);
   assert.throws(() => resolveServerProgram(deps), /missing TyloInfer Server/);
   fs.mkdirSync(`${resourceDir}/server`);
   fs.writeFileSync(`${resourceDir}/server/main.ts`, 'fixture');
@@ -256,7 +255,7 @@ test('Studio starts and stops its bundled Server', async () => {
   assert.equal(deps.spawnSeen.args.includes('--origin'), true);
   assert.equal(deps.spawnSeen.program, bundled.program);
   assert.equal(deps.spawnSeen.args[0], bundled.entry);
-  assert.equal(deps.spawnSeen.options.env.TYLOINFER_MODEL_ADAPTER, bundled.adapter);
+  assert.equal(deps.spawnSeen.options.env.TYLOINFER_MODEL_ADAPTER, undefined);
   assert.equal(deps.spawnSeen.options.cwd, path.join(dataDir, 'ts'));
   assert.ok(deps.spawnSeen.args.includes('--exit-on-stdin-close'));
   assert.ok(deps.spawnSeen.args.includes('22f0c4a2-9a5e-4c73-b3a8-8f0a1f6e1c11'));

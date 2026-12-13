@@ -54,6 +54,7 @@ struct MfqRuntimeTransportConfig {
     int64_t vocab_size = 0;
     std::optional<MfqModelCapabilities> model_capabilities;
     MfqRuntimeProfile runtime_profile;
+    std::string backend;
 };
 
 MfqRuntimeProfile resolve_mfq_runtime_profile(

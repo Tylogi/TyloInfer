@@ -23,50 +23,47 @@ set(TYLOINFER_METAL_INCLUDE_DIRS
     ${PROJECT_SOURCE_DIR}/backends/metal/models/nemotron_h
 )
 
-set(TYLOINFER_MLX_ROOT "" CACHE PATH
-    "MLX package root containing include/, lib/libmlx.dylib, and lib/mlx.metallib")
+set(TYLOINFER_MLX_ROOT "$ENV{TYLOINFER_MLX_ROOT}" CACHE PATH "Native MLX include/ and lib/ directory")
 if(NOT TYLOINFER_MLX_ROOT)
-    file(GLOB _TYLOINFER_LOCAL_MLX_ROOTS
-        "${TYLOINFER_REPOSITORY_ROOT}/tyloinfer/.venv/lib/python*/site-packages/mlx")
-    list(LENGTH _TYLOINFER_LOCAL_MLX_ROOTS _TYLOINFER_LOCAL_MLX_ROOT_COUNT)
-    if(_TYLOINFER_LOCAL_MLX_ROOT_COUNT GREATER 0)
-        list(GET _TYLOINFER_LOCAL_MLX_ROOTS 0 TYLOINFER_MLX_ROOT)
+    include("${CMAKE_CURRENT_LIST_DIR}/mlx.cmake")
+else()
+    set(TYLOINFER_MLX_INCLUDE "${TYLOINFER_MLX_ROOT}/include")
+    foreach(_TYLOINFER_MLX_REQUIRED
+            "${TYLOINFER_MLX_ROOT}/include/mlx/mlx.h"
+            "${TYLOINFER_MLX_ROOT}/lib/libmlx.dylib"
+            "${TYLOINFER_MLX_ROOT}/lib/mlx.metallib")
+        if(NOT EXISTS "${_TYLOINFER_MLX_REQUIRED}")
+            message(FATAL_ERROR
+                "MLX native runtime file not found: ${_TYLOINFER_MLX_REQUIRED}. "
+                "Set -DTYLOINFER_MLX_ROOT=/path/to/mlx")
+        endif()
+    endforeach()
+
+    add_library(mfq-mlx SHARED IMPORTED GLOBAL)
+    set_target_properties(mfq-mlx PROPERTIES
+        IMPORTED_LOCATION "${TYLOINFER_MLX_ROOT}/lib/libmlx.dylib"
+        INTERFACE_INCLUDE_DIRECTORIES
+            "${TYLOINFER_MLX_ROOT}/include;${TYLOINFER_MLX_ROOT}/include/metal_cpp"
+        INTERFACE_COMPILE_DEFINITIONS
+            "_METAL_;ACCELERATE_NEW_LAPACK"
+    )
+    if(EXISTS "${TYLOINFER_MLX_ROOT}/include/mlx/backend/metal/kernels/metal_3_1")
+        set_property(TARGET mfq-mlx APPEND PROPERTY
+            INTERFACE_INCLUDE_DIRECTORIES
+            "${TYLOINFER_MLX_ROOT}/include/mlx/backend/metal/kernels/metal_3_1")
+    endif()
+
+    if(EXISTS "${TYLOINFER_MLX_ROOT}/lib/libjaccl.dylib")
+        add_library(mfq-jaccl SHARED IMPORTED GLOBAL)
+        set_target_properties(mfq-jaccl PROPERTIES IMPORTED_LOCATION "${TYLOINFER_MLX_ROOT}/lib/libjaccl.dylib")
     endif()
 endif()
-
-set(TYLOINFER_MLX_METALLIB_DEFAULT "${TYLOINFER_MLX_ROOT}/lib/mlx.metallib" CACHE STRING
+set(TYLOINFER_MLX_METALLIB_DEFAULT "AUTO" CACHE STRING
     "Default mlx.metallib path embedded in the native Metal runtime; leave empty for relocatable packages")
 
-foreach(_TYLOINFER_MLX_REQUIRED
-        "${TYLOINFER_MLX_ROOT}/include/mlx/mlx.h"
-        "${TYLOINFER_MLX_ROOT}/lib/libmlx.dylib"
-        "${TYLOINFER_MLX_ROOT}/lib/libjaccl.dylib"
-        "${TYLOINFER_MLX_ROOT}/lib/mlx.metallib")
-    if(NOT EXISTS "${_TYLOINFER_MLX_REQUIRED}")
-        message(FATAL_ERROR
-            "MLX native runtime file not found: ${_TYLOINFER_MLX_REQUIRED}. "
-            "Set -DTYLOINFER_MLX_ROOT=/path/to/site-packages/mlx")
-    endif()
-endforeach()
-
-add_library(mfq-mlx SHARED IMPORTED GLOBAL)
-set_target_properties(mfq-mlx PROPERTIES
-    IMPORTED_LOCATION "${TYLOINFER_MLX_ROOT}/lib/libmlx.dylib"
-    INTERFACE_INCLUDE_DIRECTORIES
-        "${TYLOINFER_MLX_ROOT}/include;${TYLOINFER_MLX_ROOT}/include/metal_cpp"
-    INTERFACE_COMPILE_DEFINITIONS
-        "_METAL_;ACCELERATE_NEW_LAPACK"
-)
-if(EXISTS "${TYLOINFER_MLX_ROOT}/include/mlx/backend/metal/kernels/metal_3_1")
-    set_property(TARGET mfq-mlx APPEND PROPERTY
-        INTERFACE_INCLUDE_DIRECTORIES
-        "${TYLOINFER_MLX_ROOT}/include/mlx/backend/metal/kernels/metal_3_1")
+if(TYLOINFER_MLX_METALLIB_DEFAULT STREQUAL "AUTO")
+    set(TYLOINFER_MLX_METALLIB_DEFAULT "${TYLOINFER_MLX_ROOT}/lib/mlx.metallib")
 endif()
-
-add_library(mfq-jaccl SHARED IMPORTED GLOBAL)
-set_target_properties(mfq-jaccl PROPERTIES
-    IMPORTED_LOCATION "${TYLOINFER_MLX_ROOT}/lib/libjaccl.dylib"
-)
 
 find_library(TYLOINFER_METAL_FRAMEWORK Metal REQUIRED)
 find_library(TYLOINFER_FOUNDATION_FRAMEWORK Foundation REQUIRED)
@@ -149,7 +146,7 @@ set(_TYLOINFER_STEEL_ENTRY
     "${CMAKE_CURRENT_BINARY_DIR}/mfq_steel_mma_entry.h")
 set(TYLOINFER_MLX_UTILS_SOURCE "#define MLX_METAL_JIT\n")
 foreach(_TYLOINFER_UTILS_HEADER bf16.h bf16_math.h complex.h defines.h logging.h utils.h)
-    set(_TYLOINFER_UTILS_PATH "${TYLOINFER_MLX_ROOT}/include/mlx/backend/metal/kernels/${_TYLOINFER_UTILS_HEADER}")
+    set(_TYLOINFER_UTILS_PATH "${TYLOINFER_MLX_INCLUDE}/mlx/backend/metal/kernels/${_TYLOINFER_UTILS_HEADER}")
     file(READ "${_TYLOINFER_UTILS_PATH}" _TYLOINFER_UTILS_CONTENT)
     string(REGEX REPLACE "#[ \t]*include[ \t]+\"[^\"]*\"" "" _TYLOINFER_UTILS_CONTENT "${_TYLOINFER_UTILS_CONTENT}")
     string(REPLACE "#pragma once" "" _TYLOINFER_UTILS_CONTENT "${_TYLOINFER_UTILS_CONTENT}")
@@ -167,7 +164,7 @@ execute_process(
     COMMAND "${CMAKE_CXX_COMPILER}" -E -P -x c++
         -D__METAL_VERSION__=310
         -DMLX_METAL_JIT
-        "-I${TYLOINFER_MLX_ROOT}/include"
+        "-I${TYLOINFER_MLX_INCLUDE}"
         "-I${_TYLOINFER_STEEL_STUB_DIR}"
         "${_TYLOINFER_STEEL_ENTRY}"
     RESULT_VARIABLE _TYLOINFER_STEEL_EXPAND_RESULT
@@ -187,7 +184,7 @@ file(WRITE "${_TYLOINFER_STEEL_NAX_ENTRY}"
 execute_process(
     COMMAND "${CMAKE_CXX_COMPILER}" -E -P -x c++
         -D__METAL_VERSION__=320
-        "-I${TYLOINFER_MLX_ROOT}/include"
+        "-I${TYLOINFER_MLX_INCLUDE}"
         "-I${_TYLOINFER_STEEL_STUB_DIR}"
         "${_TYLOINFER_STEEL_NAX_ENTRY}"
     RESULT_VARIABLE _TYLOINFER_STEEL_NAX_EXPAND_RESULT
@@ -207,7 +204,7 @@ execute_process(
     COMMAND "${CMAKE_CXX_COMPILER}" -E -P -x c++
         -D__METAL_VERSION__=310
         -DMLX_METAL_JIT
-        "-I${TYLOINFER_MLX_ROOT}/include"
+        "-I${TYLOINFER_MLX_INCLUDE}"
         "-I${_TYLOINFER_STEEL_STUB_DIR}"
         "${_TYLOINFER_STEEL_ATTN_ENTRY}"
     RESULT_VARIABLE _TYLOINFER_STEEL_ATTN_EXPAND_RESULT
@@ -248,13 +245,13 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${_TYLOINFER_NINT_PREFILL_METAL}"
     "${_TYLOINFER_DSA_SPARSE_PREFILL_METAL}"
     "${_TYLOINFER_SPARSE_BLOCK_GQA_METAL}"
-    "${TYLOINFER_MLX_ROOT}/include/mlx/backend/metal/kernels/fp_quantized.h"
-    "${TYLOINFER_MLX_ROOT}/include/mlx/backend/metal/kernels/quantized_utils.h"
-    "${TYLOINFER_MLX_ROOT}/include/mlx/backend/metal/kernels/utils.h"
-    "${TYLOINFER_MLX_ROOT}/include/mlx/backend/metal/kernels/steel/attn/attn.h"
-    "${TYLOINFER_MLX_ROOT}/include/mlx/backend/metal/kernels/steel/gemm/gemm.h"
-    "${TYLOINFER_MLX_ROOT}/include/mlx/backend/metal/kernels/steel/gemm/mma.h"
-    "${TYLOINFER_MLX_ROOT}/include/mlx/backend/metal/kernels/steel/gemm/nax.h")
+    "${TYLOINFER_MLX_INCLUDE}/mlx/backend/metal/kernels/fp_quantized.h"
+    "${TYLOINFER_MLX_INCLUDE}/mlx/backend/metal/kernels/quantized_utils.h"
+    "${TYLOINFER_MLX_INCLUDE}/mlx/backend/metal/kernels/utils.h"
+    "${TYLOINFER_MLX_INCLUDE}/mlx/backend/metal/kernels/steel/attn/attn.h"
+    "${TYLOINFER_MLX_INCLUDE}/mlx/backend/metal/kernels/steel/gemm/gemm.h"
+    "${TYLOINFER_MLX_INCLUDE}/mlx/backend/metal/kernels/steel/gemm/mma.h"
+    "${TYLOINFER_MLX_INCLUDE}/mlx/backend/metal/kernels/steel/gemm/nax.h")
 configure_file(
     "${TYLOINFER_METAL_ROOT}/kernels/common/mfq_mfe_prefill_embedded.h.in"
     "${CMAKE_CURRENT_BINARY_DIR}/mfq_mfe_prefill_embedded.h"
@@ -268,7 +265,7 @@ file(WRITE "${_TYLOINFER_NAX_FRAGMENT_ENTRY}"
 execute_process(
     COMMAND "${CMAKE_CXX_COMPILER}" -E -P -x c++
         -D__METAL_VERSION__=320
-        "-I${TYLOINFER_MLX_ROOT}/include"
+        "-I${TYLOINFER_MLX_INCLUDE}"
         "-I${_TYLOINFER_STEEL_STUB_DIR}"
         "${_TYLOINFER_NAX_FRAGMENT_ENTRY}"
     RESULT_VARIABLE _TYLOINFER_NAX_FRAGMENT_EXPAND_RESULT
@@ -417,7 +414,7 @@ mfq_configure_metal(mfq-metal-engine)
 target_compile_definitions(mfq-metal-engine PRIVATE
     TYLOINFER_MLX_METALLIB_DEFAULT="${TYLOINFER_MLX_METALLIB_DEFAULT}")
 target_link_libraries(mfq-metal-engine PUBLIC mfq-engine mfq-metal-ops
-    PRIVATE mfq-jaccl mfq-host-memory
+    PRIVATE $<TARGET_NAME_IF_EXISTS:mfq-jaccl> mfq-host-memory
     ${TYLOINFER_METAL_FRAMEWORK} ${TYLOINFER_FOUNDATION_FRAMEWORK}
     ${TYLOINFER_QUARTZCORE_FRAMEWORK} ${TYLOINFER_ACCELERATE_FRAMEWORK}
     ${TYLOINFER_IOKIT_FRAMEWORK})
@@ -672,7 +669,7 @@ target_link_libraries(mfq-metal-runtime PRIVATE
     mfq-core
     mfq-engine
     mfq-mlx
-    mfq-jaccl
+    $<TARGET_NAME_IF_EXISTS:mfq-jaccl>
     mfq-ane
     Threads::Threads
     ${TYLOINFER_METAL_FRAMEWORK}
@@ -816,7 +813,7 @@ target_include_directories(mfq-metal-source-export PRIVATE
     "${PROJECT_SOURCE_DIR}/backends/metal/runtime" "${TYLOINFER_METAL_ROOT}/ops/common" "${TYLOINFER_METAL_ROOT}/ops/tq" "${TYLOINFER_METAL_ROOT}/ops/mfq" "${CMAKE_CURRENT_BINARY_DIR}")
 target_compile_features(mfq-metal-source-export PRIVATE cxx_std_20)
 if(TYLOINFER_BUILD_PRECOMPILED_METAL)
-    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    find_program(TYLOINFER_NODE_EXECUTABLE node REQUIRED)
     execute_process(COMMAND xcrun --find metal OUTPUT_VARIABLE _TYLOINFER_METAL_COMPILER
         RESULT_VARIABLE _TYLOINFER_METAL_COMPILER_RESULT OUTPUT_STRIP_TRAILING_WHITESPACE)
     execute_process(COMMAND xcrun --find metallib OUTPUT_VARIABLE _TYLOINFER_METALLIB_COMPILER
@@ -830,10 +827,10 @@ if(TYLOINFER_BUILD_PRECOMPILED_METAL)
     set(_TYLOINFER_AOT_ROOT "${_TYLOINFER_METAL_RUNTIME_BUNDLE_DIR}/mfq-metal")
     add_custom_command(OUTPUT "${_TYLOINFER_AOT_ROOT}/manifest.json"
         COMMAND $<TARGET_FILE:mfq-metal-source-export> "${CMAKE_CURRENT_BINARY_DIR}/metal-sources"
-        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_LIST_DIR}/compile_metal_libraries.py"
+        COMMAND "${TYLOINFER_NODE_EXECUTABLE}" "${TYLOINFER_REPOSITORY_ROOT}/scripts/compile_metal_libraries.mjs"
             "${CMAKE_CURRENT_BINARY_DIR}/metal-sources" "${_TYLOINFER_AOT_ROOT}"
             --metal "${_TYLOINFER_METAL_COMPILER}" --metallib "${_TYLOINFER_METALLIB_COMPILER}" --sdk "${_TYLOINFER_METAL_SDK}"
-        DEPENDS mfq-metal-source-export "${CMAKE_CURRENT_LIST_DIR}/compile_metal_libraries.py"
+        DEPENDS mfq-metal-source-export "${TYLOINFER_REPOSITORY_ROOT}/scripts/compile_metal_libraries.mjs"
         VERBATIM)
     add_custom_target(mfq-metal-precompiled DEPENDS "${_TYLOINFER_AOT_ROOT}/manifest.json")
     if(TARGET tyloi-engine)
@@ -850,18 +847,22 @@ add_custom_command(
         "${TYLOINFER_MLX_ROOT}/lib/libmlx.dylib"
         "${_TYLOINFER_METAL_RUNTIME_BUNDLE_DIR}/libmlx.dylib"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${TYLOINFER_MLX_ROOT}/lib/libjaccl.dylib"
-        "${_TYLOINFER_METAL_RUNTIME_BUNDLE_DIR}/libjaccl.dylib"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${TYLOINFER_MLX_ROOT}/lib/mlx.metallib"
         "${_TYLOINFER_METAL_RUNTIME_BUNDLE_DIR}/mlx.metallib"
     DEPENDS
         "${TYLOINFER_MLX_ROOT}/lib/libmlx.dylib"
-        "${TYLOINFER_MLX_ROOT}/lib/libjaccl.dylib"
         "${TYLOINFER_MLX_ROOT}/lib/mlx.metallib"
     COMMAND_EXPAND_LISTS
     COMMENT "Building the shared native Metal runtime bundle"
 )
+if(TARGET mfq-jaccl)
+    add_custom_command(OUTPUT "${_TYLOINFER_METAL_RUNTIME_BUNDLE_STAMP}" APPEND
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:mfq-jaccl>" "${_TYLOINFER_METAL_RUNTIME_BUNDLE_DIR}/libjaccl.dylib"
+        DEPENDS mfq-jaccl)
+else()
+    add_custom_command(OUTPUT "${_TYLOINFER_METAL_RUNTIME_BUNDLE_STAMP}" APPEND
+        COMMAND ${CMAKE_COMMAND} -E rm -f "${_TYLOINFER_METAL_RUNTIME_BUNDLE_DIR}/libjaccl.dylib")
+endif()
 
 
 add_custom_command(
@@ -951,7 +952,7 @@ target_link_libraries(mfq-metal-dense-smallm-benchmark PRIVATE
     mfq-metal-runtime
 )
 target_include_directories(mfq-metal-dense-smallm-benchmark PRIVATE
-    ${PROJECT_SOURCE_DIR}/bench
+    ${PROJECT_SOURCE_DIR}/backends/bench
 )
 set_target_properties(mfq-metal-dense-smallm-benchmark PROPERTIES
     BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib"

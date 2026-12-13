@@ -51,7 +51,7 @@ run("pnpm", ["build:server"]);
 mkdirSync(dirname(destination), { recursive: true });
 rmSync(destination, { recursive: true, force: true });
 mkdirSync(destination, { recursive: true });
-stageDependencies(destination, ["fflate", "pdfjs-dist", "saxes", "ws"], run);
+stageDependencies(destination, ["onnxruntime-node", "fflate", "pdfjs-dist", "saxes", "ws"], run);
 cpSync(join(app, "dist/server"), join(destination, "dist"), { recursive: true });
 cpSync(join(app, "dist/shared/inference"), join(destination, "shared/inference"), { recursive: true });
 const node = join(destination, windows ? "node.exe" : "node");
@@ -91,6 +91,9 @@ if (process.platform === "darwin" && identity && identity !== "-") {
     }
   };
   visit(join(destination, "node_modules"));
+  if (process.env.TYLOINFER_MEDIA_BIN) {
+    for (const tool of ["ffmpeg", "ffprobe"]) sign(join(destination, tool));
+  }
   sign(node, [
     "--entitlements",
     join(packaging, "macos/node-entitlements.plist"),

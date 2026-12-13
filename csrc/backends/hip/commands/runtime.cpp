@@ -184,6 +184,7 @@ int run_transport_runtime(RuntimeOptions& options) {
     transport_config.port = options.transport_port;
     transport_config.model_name = options.runtime_model_name;
     transport_config.model_type = info.model_type;
+    transport_config.backend = "hip";
     transport_config.api_key = options.transport_api_key;
     transport_config.max_context = info.max_context;
     transport_config.vocab_size = info.vocab_size;

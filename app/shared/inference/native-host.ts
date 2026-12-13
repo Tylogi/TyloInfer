@@ -50,7 +50,7 @@ export class NativeHost {
 
   async request(op: string, params: Json = {}, timeout?: number, listener?: Listener) {
     if (this.closing) throw failure('Host closed');
-    if (['hardware.status', 'model.inspect', 'engine.load'].includes(op)) {
+    if (['hardware.status', 'model.inspect', 'model.decode_tokens', 'model.prepare', 'engine.load'].includes(op)) {
       if (this.session.failed && !this.restarting) {
         this.restarting = this.restart().finally(() => {
           this.restarting = undefined;
@@ -243,6 +243,7 @@ class HostSession {
       'engine.abort_load',
       'engine.unload',
       'model.inspect',
+      'model.decode_tokens', 'model.prepare',
       'hardware.status',
     ].includes(op)
       ? 'control'

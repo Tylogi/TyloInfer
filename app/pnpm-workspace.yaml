@@ -1,4 +1,5 @@
 allowBuilds:
+  onnxruntime-node: false
   esbuild: true
   '@deepseek-ai/dsh-subprocess-local': true
   '@google/genai': true

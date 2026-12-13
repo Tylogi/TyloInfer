@@ -1,14 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { ModelAdapter } from "../../shared/inference/model-adapter.ts";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 
-test("DeepSeek input and reasoning use the private model adapter without a Python Server", async () => {
+test("DeepSeek hands messages to the engine and separates streamed reasoning", async () => {
   const prepared = await new ModelAdapter().prepare(
     {
       id: "deepseek",
@@ -21,7 +18,7 @@ test("DeepSeek input and reasoning use the private model adapter without a Pytho
     {},
   );
   try {
-    assert.match(prepared.prompt!, /hello/);
+    assert.equal(prepared.messages[0]?.content, "hello");
     assert.equal(prepared.reasoningFormat, "none");
     const first = await prepared.transform!({
       event: "delta",
@@ -100,7 +97,7 @@ test("model XML output is parsed into structured tool calls", async () => {
   }
 });
 
-test("cache sizing uses the numerical profile and hardware reports unknowns explicitly", async () => {
+test("cache sizing uses the numerical profile", async () => {
   const directory = await mkdtemp(join(tmpdir(), "tylo-profile-"));
   try {
     await writeFile(
@@ -153,66 +150,7 @@ test("cache sizing uses the numerical profile and hardware reports unknowns expl
       gguf?.components[0]?.bytes_per_row,
       profile?.components[0]?.bytes_per_row,
     );
-    const hardware = await adapter.hardware();
-    assert.ok(
-      ["unified", "discrete", "unknown"].includes(hardware.memoryArchitecture),
-    );
-    assert.ok(
-      hardware.host.totalBytes === null || hardware.host.totalBytes > 0,
-    );
-    assert.ok(Array.isArray(hardware.devices));
   } finally {
-    await rm(directory, { recursive: true, force: true });
-  }
-});
-
-test("realtime PCM and native audio-token frames cross the numerical adapter boundary", async () => {
-  const python =
-    process.env.TYLOINFER_ADAPTER_PYTHON ??
-    fileURLToPath(
-      new URL(
-        process.platform === "win32"
-          ? "../../../tyloinfer/.venv/Scripts/python.exe"
-          : "../../../tyloinfer/.venv/bin/python",
-        import.meta.url,
-      ),
-    );
-  await promisify(execFile)(python, [
-    fileURLToPath(new URL("./fixtures/voice_check.py", import.meta.url)),
-  ]);
-});
-
-test("a malformed adapter reply rejects instead of stranding its pending command", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "tylo-adapter-invalid-"));
-  const script = join(directory, "invalid-worker.cjs");
-  const environment = {
-    NODE_OPTIONS: process.env.NODE_OPTIONS,
-    TYLOINFER_MODEL_ADAPTER: process.env.TYLOINFER_MODEL_ADAPTER,
-  };
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    await writeFile(
-      script,
-      "process.stdout.write('null\\n', () => process.exit());\n",
-    );
-    process.env.NODE_OPTIONS = `--require ${JSON.stringify(script)}`;
-    process.env.TYLOINFER_MODEL_ADAPTER = process.execPath;
-    const result = Promise.race([
-      new ModelAdapter().hardware(),
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(
-          () => reject(new Error("Reply remained pending")),
-          2000,
-        );
-      }),
-    ]);
-    await assert.rejects(result, /Invalid model adapter reply/);
-  } finally {
-    clearTimeout(timer);
-    for (const [key, value] of Object.entries(environment)) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
     await rm(directory, { recursive: true, force: true });
   }
 });

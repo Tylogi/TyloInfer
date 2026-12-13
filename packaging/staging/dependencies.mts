@@ -1,5 +1,5 @@
 // Install a product's runtime dependencies from the app's verified lockfile.
-import { copyFileSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
 import app from '../../app/package.json' with { type: 'json' };
@@ -29,6 +29,22 @@ export function stageDependencies(
   writeFileSync(join(directory, 'pnpm-lock.yaml'), stringify(lock));
   copyFileSync(new URL('../../app/pnpm-workspace.yaml', import.meta.url), join(directory, 'pnpm-workspace.yaml'));
   run('pnpm', ['--config.node-linker=hoisted', '--config.package-import-method=copy', 'install', '--prod', '--frozen-lockfile', '--ignore-scripts'], directory);
+  const ort = join(directory, 'node_modules/onnxruntime-node/bin/napi-v6');
+  for (const platform of ['linux','darwin','win32']) {
+    if (platform !== process.platform) rmSync(join(ort,platform), {recursive:true, force:true});
+    else for (const arch of ['arm64','x64'])
+      if (arch !== process.arch) rmSync(join(ort,platform,arch), {recursive:true, force:true});
+  }
+  // Release builders may supply redistributable standalone FFmpeg binaries and notices.
+  const media = process.env.TYLOINFER_MEDIA_BIN;
+  if (media) {
+    for (const tool of ['ffmpeg','ffprobe']) {
+      const file = process.platform === 'win32' ? tool + '.exe' : tool;
+      copyFileSync(join(media,file),join(directory,file));
+      if (process.platform !== 'win32') chmodSync(join(directory,file),0o755);
+    }
+    copyFileSync(join(media,'LICENSE.ffmpeg'),join(directory,'LICENSE.ffmpeg'));
+  }
   for (const file of ['pnpm-lock.yaml', 'pnpm-workspace.yaml', 'node_modules/.bin'])
     rmSync(join(directory, file), { recursive: true, force: true });
 }

@@ -7,6 +7,7 @@
 #include "engine/weights/source/read.h"
 
 #include "engine/models/source/hf.h"
+#include "engine/models/source/generated_assets.h"
 #include "engine/models/source/mlx_names.h"
 #include "engine/weights/prepare/hf.h"
 #include "nlohmann/json.hpp"
@@ -44,6 +45,7 @@ struct HfSource::Impl {
     Safetensors files;
     source::Assets asset_data;
     std::vector<std::string> asset_names;
+    std::string_view generated_asset;
     std::string arch;
     std::unordered_map<std::string, std::string> metadata;
     TensorLayout layout;
@@ -160,6 +162,16 @@ HfSource::HfSource(std::filesystem::path root, std::string source_prefix)
         impl_->asset_data.add_directory(configured);
     }
     impl_->asset_names = impl_->asset_data.names();
+    // Defer the position cache and tokenizer scan until a model actually reads them.
+    if (impl_->arch.starts_with("minicpmo") && !has_asset(kMiniCPMResamplerPositionAsset)) {
+        impl_->generated_asset = kMiniCPMResamplerPositionAsset;
+    } else if (impl_->arch == "deepseek_v41-hf-full-mfq" && !has_asset(kDeepSeekV41EngramAsset)) {
+        impl_->generated_asset = kDeepSeekV41EngramAsset;
+    }
+    if (!impl_->generated_asset.empty()) {
+        impl_->asset_names.emplace_back(impl_->generated_asset);
+        std::sort(impl_->asset_names.begin(), impl_->asset_names.end());
+    }
     const bool has_explicit_source_map = has_asset(kHfSourceMapAsset);
     std::optional<std::string> source_map;
     std::optional<std::string> config_text;
@@ -412,9 +424,17 @@ const std::vector<std::string>& HfSource::assets() const noexcept {
     return impl_->asset_names;
 }
 bool HfSource::has_asset(std::string_view name) const noexcept {
-    return impl_->asset_data.has(name);
+    return (!name.empty() && name == impl_->generated_asset) || impl_->asset_data.has(name);
 }
 std::vector<std::byte> HfSource::read_asset(std::string_view name) const {
+    if (name == impl_->generated_asset && name == kMiniCPMResamplerPositionAsset)
+        return minicpmo45_resampler_position_asset(70, 70, 4096);
+    if (name == impl_->generated_asset && name == kDeepSeekV41EngramAsset) {
+        const auto config = json::parse(read_asset_text(*this, kModelConfigAsset));
+        const auto& text = config.contains("text_config") ? config.at("text_config") : config;
+        return deepseek_v41_engram_asset(text.dump(),
+            read_asset_text(*this, "__mfq_asset__/hf/tokenizer.json"));
+    }
     return impl_->asset_data.read(name, decision_asset_limit(name));
 }
 std::optional<ModelGraph> HfSource::model_graph() const {

@@ -7,7 +7,7 @@ import { Database } from "../../shared/inference/db/database.ts";
 import { Downloads } from "../../shared/inference/models/downloads/index.ts";
 import { Voice } from "../../shared/inference/voice.ts";
 
-test("voice installation uses the completed Download's directory", async () => {
+test("voice installation validates pinned files and repairs missing assets", async () => {
   const directory = await mkdtemp(join(tmpdir(), "tylo-voice-"));
   const db = new Database(join(directory, "server.sqlite"));
   const downloads = new Downloads(db, join(directory, "files"));
@@ -20,8 +20,8 @@ test("voice installation uses the completed Download's directory", async () => {
       voice.download(),
     ]);
     assert.equal(first.id, duplicate.id);
-    assert.equal(first.files.length, 6);
-    assert.ok(first.files.every((file) => file.sha256 === undefined));
+    assert.equal(first.files.length, 5);
+    assert.ok(first.files.every((file) => file.sha256?.length === 64));
     assert.equal(
       first.source!.revision,
       "503e754207c94da6bb26850b4469f367c9ea3582",
@@ -33,9 +33,9 @@ test("voice installation uses the completed Download's directory", async () => {
     record.status = "completed";
     downloads.save(record, "completed");
     const reopened = new Voice(db, downloads);
-    assert.equal(reopened.status().state, "ready");
-    assert.equal(reopened.assets(), join(record.root, record.directory));
-    assert.equal((await reopened.download()).id, first.id);
+    assert.equal(reopened.status().state, "missing");
+    assert.throws(() => reopened.assets(), /Install the voice/);
+    assert.notEqual((await reopened.download()).id, first.id);
   } finally {
     await downloads.close();
     db.close();

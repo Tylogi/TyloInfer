@@ -30,6 +30,10 @@
 #endif
 #endif
 
+#if TYLOINFER_CLI_HIP
+#include <hip/hip_runtime.h>
+#endif
+
 namespace tyloi::host {
 namespace {
 
@@ -124,7 +128,6 @@ CpuInfo sample_cpu_details() {
 }
 
 const CpuInfo& sample_cpu() {
-    // Static, like the Python worker's cached hardware_identity(): CPU identity does not change.
     static const CpuInfo info = sample_cpu_details();
     return info;
 }
@@ -200,7 +203,7 @@ bool nvml_device_free(const Nvml& nvml, CUdevice device, std::uint64_t& free_byt
     return true;
 }
 
-json sample_cuda_devices() {
+json sample_devices() {
     json devices = json::array();
     // Driver API without creating a context, so the host never reserves GPU memory.
     if (cuInit(0) != CUDA_SUCCESS)
@@ -232,8 +235,33 @@ json sample_cuda_devices() {
     }
     return devices;
 }
+#elif TYLOINFER_CLI_HIP
+json sample_devices() {
+    json devices = json::array();
+    int count = 0;
+    if (hipGetDeviceCount(&count) != hipSuccess)
+        return devices;
+    for (int index = 0; index < count; ++index) {
+        hipDeviceProp_t props{};
+        if (hipGetDeviceProperties(&props, index) != hipSuccess)
+            continue;
+        json entry{{"id", std::to_string(index)},
+                   {"name", props.name},
+                   {"totalBytes", nullptr},
+                   {"availableBytes", nullptr},
+                   {"unified", is_unified_gpu(props.name)}};
+        if (props.totalGlobalMem > 0)
+            entry["totalBytes"] = static_cast<std::uint64_t>(props.totalGlobalMem);
+        // hipMemGetInfo lazily initializes a context; acceptable for a one-shot query.
+        std::size_t free_bytes = 0, total_bytes = 0;
+        if (hipSetDevice(index) == hipSuccess && hipMemGetInfo(&free_bytes, &total_bytes) == hipSuccess)
+            entry["availableBytes"] = free_bytes;
+        devices.push_back(std::move(entry));
+    }
+    return devices;
+}
 #else
-json sample_cuda_devices() {
+json sample_devices() {
     return json::array();
 }
 #endif
@@ -243,7 +271,7 @@ json sample_cuda_devices() {
 // Shape follows app/shared/inference/hardware.ts; unknown values are null.
 json hardware() {
     const auto& cpu = sample_cpu();
-    auto devices = sample_cuda_devices();
+    auto devices = sample_devices();
     std::string architecture = "unknown";
     if (!devices.empty()) {
         bool unified = true;

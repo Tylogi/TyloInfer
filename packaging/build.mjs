@@ -15,19 +15,6 @@ const APP = join(PROJECT, 'app');
 const DESKTOP = join(APP, 'desktop');
 const DESKTOP_DIST = join(APP, 'dist', 'desktop');
 const SERVER_NAME = 'tyloinfer-server';
-const ADAPTER_NAME = 'model-adapter';
-
-const flags = (flag, names) => names.flatMap(name => [flag, name]);
-const PYINSTALLER_ARGS = [
-  ...flags('--collect-data', ['tyloinfer.server', 'tyloinfer._gyro']),
-  ...flags('--collect-all', [
-    'av', 'PIL', 'pydantic', 'pyarrow', 'pandas', 'sympy', 'regex', 'loguru', 'antlr4', 'yaml',
-    'huggingface_hub', 'modelscope_hub', 'transformers', 'soundfile', 's3tokenizer', 'stepaudio2',
-    'hyperpyyaml', 'onnxruntime',
-  ]),
-  ...flags('--copy-metadata', ['huggingface-hub', 'modelscope-hub']),
-  ...flags('--exclude-module', ['tiktoken', 'minicpmo_utils']),
-];
 
 export function parseArguments(args, platform = process.platform) {
   const { values } = parseArgs({
@@ -59,8 +46,6 @@ export function newContext({ app, target, clean }, environment = process.env) {
   const sidecars = join(build, 'sidecars');
   const frameworks = join(build, 'Frameworks');
   const windowsRuntime = join(build, 'windows-runtime');
-  const venv = resolve(env.TYLOINFER_RELEASE_VENV || join(PACKAGING, '.venv'));
-  const venvBin = join(venv, windows ? 'Scripts' : 'bin');
   const suffix = windows ? '.exe' : '';
   const nativeTarget = 'tyloi-engine';
   const hostTarget = 'tyloi-host';
@@ -74,13 +59,10 @@ export function newContext({ app, target, clean }, environment = process.env) {
     output: resolve(env.TYLOINFER_RELEASE_OUTPUT_DIR ||
       join(PACKAGING, 'dist', app === 'agent' ? 'agent' : '')),
     desktopBuild: join(buildRoot, app),
-    venv, venvBin, python: join(venvBin, `python${suffix}`), pyinstaller: join(venvBin, `pyinstaller${suffix}`),
     server: join(serverDir, `node${suffix}`), serverEntry: join(serverDir, 'dist', 'main.js'),
-    modelAdapter: join(app === 'agent' ? resources : serverDir, ADAPTER_NAME, `${ADAPTER_NAME}${suffix}`),
     nativeBuild: join(build, 'runtime'), nativeTarget, hostTarget,
     sidecar: join(windows ? windowsRuntime : sidecars, `${nativeTarget}${suffix}`),
     hostSidecar: join(windows ? windowsRuntime : sidecars, `${hostTarget}${suffix}`),
-    pyinstallerBuild: join(build, 'pyinstaller'), spec: join(build, 'spec'),
     deploymentTarget: env.TYLOINFER_RELEASE_MACOS_DEPLOYMENT_TARGET ?? '26.2',
     signingIdentity: env.TYLOINFER_RELEASE_SIGNING_IDENTITY || env.APPLE_SIGNING_IDENTITY || '-',
     cudaArchitectures: env.TYLOINFER_RELEASE_CUDA_ARCHITECTURES || '80-real;86-real;89',
@@ -151,9 +133,9 @@ function preflight(context) {
   }
 
   const commands = windows ? [
-    'uv.exe', 'cmake.exe', 'ninja.exe', 'pnpm.cmd', 'powershell.exe', 'cl.exe', 'nvcc.exe',
+    'cmake.exe', 'ninja.exe', 'pnpm.cmd', 'powershell.exe', 'cl.exe', 'nvcc.exe',
     ...(context.app === 'studio' ? ['makensis.exe'] : []),
-  ] : ['uv', 'cmake', 'ninja', 'pnpm', 'codesign', 'hdiutil', 'install_name_tool', 'lipo', 'xcrun'];
+  ] : ['cmake', 'ninja', 'pnpm', 'codesign', 'hdiutil', 'install_name_tool', 'lipo', 'xcrun'];
   for (const name of commands) {
     if (!findCommand(name, context)) throw new Error(`${name} is required on PATH; prepare the build toolchain`);
   }
@@ -182,47 +164,13 @@ function initializeStaging(context) {
     removeDirectory(build);
     removeDirectory(context.desktopBuild);
   }
-  for (const path of [context.nativeBuild, context.pyinstallerBuild, context.spec,
+  for (const path of [context.nativeBuild,
     sidecars, resources, context.output, windows ? windowsRuntime : frameworks]) mkdir(path);
   if (windows) {
     const temporary = join(build, 'tmp');
     mkdir(temporary);
     env.TEMP = temporary;
     env.TMP = temporary;
-    env.PYINSTALLER_CONFIG_DIR = join(build, 'pyinstaller-cache');
-  }
-}
-
-function createReleaseEnvironment(context) {
-  const { env, python, venv, venvBin, windows, pyinstaller } = context;
-  env.VIRTUAL_ENV = venv;
-  env.TYLOINFER_ADAPTER_PYTHON = python;
-  addToPath(env, venvBin);
-  if (env.TYLOINFER_RELEASE_REUSE_VENV === '1') {
-    for (const path of [python, pyinstaller]) {
-      try {
-        accessSync(path, windows ? constants.R_OK : constants.X_OK);
-      } catch {
-        throw new Error(`reused release environment has no usable ${basename(path)}: ${path}`);
-      }
-    }
-    return;
-  }
-  if (windows && isFile(python)) {
-    // Exclusive write access detects a running release Python before uv clears the environment.
-    try {
-      powerShell("[IO.File]::Open($env:TYLOINFER_CHECK_FILE, 'Open', 'Write', 'None').Dispose()",
-        { ...env, TYLOINFER_CHECK_FILE: python }, true);
-    } catch (error) {
-      throw new Error(`release Python environment is in use or not writable: ${venv}\n${error.message}`);
-    }
-  }
-  run(['uv', 'venv', '--clear', '--python', env.TYLOINFER_RELEASE_PYTHON ?? '3.12', venv], { cwd: PROJECT, env });
-  run(['uv', 'sync', '--project', join(PROJECT, 'tyloinfer'), '--locked', '--active', '--no-default-groups',
-    '--no-editable', '--group', 'release', ...(windows ? [] : ['--extra', 'metal']),
-    '--extra', 'minicpmo45-realtime'], { cwd: PROJECT, env });
-  for (const path of [python, pyinstaller]) {
-    if (!isFile(path)) throw new Error(`uv did not install ${basename(path)} into the release environment`);
   }
 }
 
@@ -265,9 +213,7 @@ function configureReleasePaths(context) {
     env.CUDAFLAGS = [env.CUDAFLAGS, ...native.map(cudaHostOption)].filter(Boolean).join(' ');
     native = native.map(flag => `"${flag}"`);
   } else {
-    const pythonRoot = run([context.python, '-c', 'import sys; print(sys.base_prefix)'], { env, capture: true });
-    for (const [source, target] of [[env.HOME, '/mfq-build/home'], [pythonRoot, '/mfq-build/python'],
-      [context.venv, '/mfq-build/venv'], [PROJECT, '/mfq-src']]) {
+    for (const [source, target] of [[env.HOME, '/mfq-build/home'], [PROJECT, '/mfq-src']]) {
       if (!source) continue;
       const resolved = realPathOrResolved(source);
       if (resolved === parse(resolved).root) throw new Error('refusing to remap the filesystem root');
@@ -292,18 +238,7 @@ function stageLicenses(context) {
   }
 }
 
-function mlxRoot(context) {
-  const root = run([context.python, '-c', 'import mlx; print(next(iter(mlx.__path__)))'], {
-    env: context.env, capture: true,
-  });
-  for (const name of ['libmlx.dylib', 'libjaccl.dylib', 'mlx.metallib']) {
-    const file = join(root, 'lib', name);
-    if (!isFile(file)) throw new Error(`missing MLX runtime file: ${file}`);
-  }
-  return root;
-}
-
-function buildNative(context, mlx) {
+function buildNative(context) {
   const { windows, env, nativeBuild, hostTarget } = context;
   const options = windows ? [
     `-DCMAKE_CUDA_FLAGS=${env.CUDAFLAGS ?? ''}`,
@@ -315,7 +250,7 @@ function buildNative(context, mlx) {
     `-DCMAKE_OBJCXX_FLAGS=${env.OBJCXXFLAGS}`, '-DCMAKE_OSX_ARCHITECTURES=arm64',
     `-DCMAKE_OSX_DEPLOYMENT_TARGET=${context.deploymentTarget}`,
     '-DTYLOINFER_BUILD_METAL_RUNTIME=ON', '-DTYLOINFER_BUILD_PRECOMPILED_METAL=ON',
-    `-DTYLOINFER_MLX_ROOT=${mlx}`, '-DTYLOINFER_MLX_METALLIB_DEFAULT:STRING=',
+    '-UTYLOINFER_MLX_ROOT', '-DTYLOINFER_MLX_METALLIB_DEFAULT:STRING=',
   ];
   run(['cmake', '-S', join(PROJECT, 'csrc'), '-B', nativeBuild, '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release',
     `-DCMAKE_C_FLAGS=${env.CFLAGS}`, `-DCMAKE_CXX_FLAGS=${env.CXXFLAGS}`,
@@ -372,9 +307,14 @@ function selfTestMetal(sidecar, metallib, environment, frameworks) {
   run([sidecar, '--self-test-metal'], { env });
 }
 
-const MAC_LIBRARIES = ['libmlx.dylib', 'libjaccl.dylib', 'libmfq_avfoundation_video.dylib'];
+function macLibraries(context) {
+  const libraries = ['libmlx.dylib', 'libmfq_avfoundation_video.dylib'];
+  if (statSync(join(context.nativeBuild, 'metal/lib/libjaccl.dylib'), { throwIfNoEntry: false })?.isFile())
+    libraries.push('libjaccl.dylib');
+  return libraries;
+}
 
-function stageMacRuntime(context, mlx) {
+function stageMacRuntime(context) {
   const { env, nativeBuild, hostTarget, sidecar, hostSidecar, frameworks, resources, signingIdentity } = context;
   const backend = join(nativeBuild, 'metal');
   const executable = join(backend, 'tyloi-engine');
@@ -385,14 +325,14 @@ function stageMacRuntime(context, mlx) {
   accessSync(host, constants.X_OK);
   copyFileSync(host, hostSidecar);
   chmodSync(hostSidecar, 0o755);
-  for (const name of MAC_LIBRARIES) {
+  for (const name of macLibraries(context)) {
     const video = name === 'libmfq_avfoundation_video.dylib';
     const target = join(frameworks, name);
-    copyFileSync(join(video ? backend : join(mlx, 'lib'), name), target);
+    copyFileSync(join(video ? backend : join(backend, 'lib'), name), target);
     chmodSync(target, video ? 0o755 : 0o644);
   }
   const metallib = join(resources, 'mlx.metallib');
-  copyFileSync(join(mlx, 'lib', 'mlx.metallib'), metallib);
+  copyFileSync(join(backend, 'lib', 'mlx.metallib'), metallib);
   const metalSource = join(backend, 'lib', 'mfq-metal');
   const manifest = statSync(join(metalSource, 'manifest.json'), { throwIfNoEntry: false });
   if (!manifest?.isFile() || !manifest.size) {
@@ -405,7 +345,7 @@ function stageMacRuntime(context, mlx) {
   for (const binary of [sidecar, hostSidecar]) {
     run(['install_name_tool', '-add_rpath', '@executable_path/../Frameworks', binary], { env });
   }
-  for (const binary of [...MAC_LIBRARIES.map(name => join(frameworks, name)), sidecar, hostSidecar]) {
+  for (const binary of [...macLibraries(context).map(name => join(frameworks, name)), sidecar, hostSidecar]) {
     run(['codesign', '--force', '--sign', signingIdentity, binary], { env });
     run(['codesign', '--verify', '--strict', '--verbose=2', binary], { env });
   }
@@ -423,30 +363,6 @@ function buildServer(context) {
   });
   run([server, serverEntry, '--help'], { env });
   console.log(`built ${server}`);
-}
-
-function buildModelAdapter(context) {
-  const { env, windows, signingIdentity, pyinstaller, modelAdapter } = context;
-  const extras = windows ? ['--collect-all', 'tokenizers'] : [
-    '--target-architecture', 'arm64', ...flags('--collect-all', ['mlx', 'mlx_lm', 'socksio']),
-    '--copy-metadata', 'requests',
-  ];
-  if (!windows && signingIdentity !== '-') extras.push('--codesign-identity', signingIdentity);
-  run([pyinstaller, '--noconfirm', '--clean', '--onedir', '--name', ADAPTER_NAME,
-    ...PYINSTALLER_ARGS, ...extras, '--distpath', dirname(dirname(modelAdapter)),
-    '--workpath', context.pyinstallerBuild, '--specpath', context.spec,
-    join(APP, 'python', 'adapters', 'model_worker.py')], { env });
-
-  if (!isFile(modelAdapter)) throw new Error(`PyInstaller did not create ${modelAdapter}`);
-  if (!windows) {
-    // libmlx resolves its metallib next to the dylib, which PyInstaller hoists to _internal.
-    const internal = join(dirname(modelAdapter), '_internal');
-    const metallib = join(internal, 'mlx', 'lib', 'mlx.metallib');
-    if (!isFile(metallib)) throw new Error('PyInstaller did not collect the MLX default metallib');
-    renameSync(metallib, join(internal, 'mlx.metallib'));
-    run(['codesign', '--verify', '--strict', '--verbose=2', modelAdapter], { env });
-  }
-  console.log(`built ${modelAdapter}`);
 }
 
 function studioVersion(version) {
@@ -472,7 +388,7 @@ export function desktopConfig(context, electronVersion) {
     npmRebuild: false,
     directories: { output: join(context.desktopBuild, 'out'), buildResources: assets },
     extraResources: [
-      agent ? resource(dirname(context.modelAdapter), ADAPTER_NAME) : resource(context.serverDir, SERVER_NAME),
+      ...(agent ? [] : [resource(context.serverDir, SERVER_NAME)]),
       resource(join(context.resources, 'licenses'), 'licenses'),
       agent ? resource(join(context.desktopBuild, 'runtime'), 'agent-runtime') : resource(join(APP, 'web', 'dist'), 'web-ui'),
     ],
@@ -496,14 +412,14 @@ export function desktopConfig(context, electronVersion) {
       notarize: signed,
       minimumSystemVersion: context.deploymentTarget,
       // Staging has already signed the standalone Node runtimes with their JIT entitlements.
-      signIgnore: agent ? ['/Resources/agent-runtime/', `/Resources/${ADAPTER_NAME}/`] : [`/Resources/${SERVER_NAME}/`],
+      signIgnore: agent ? ['/Resources/agent-runtime/'] : [`/Resources/${SERVER_NAME}/`],
     };
     config.dmg = { artifactName: product + '_${version}_arm64.dmg' };
     config.extraResources.push(...['mlx.metallib', 'mfq-metal'].map(name => resource(join(context.resources, name), name)));
     config.extraFiles = [
       resource(context.sidecar, `MacOS/${basename(context.sidecar)}`),
       resource(context.hostSidecar, `MacOS/${basename(context.hostSidecar)}`),
-      ...MAC_LIBRARIES.map(name => resource(join(context.frameworks, name), `Frameworks/${name}`)),
+      ...macLibraries(context).map(name => resource(join(context.frameworks, name), `Frameworks/${name}`)),
     ];
   }
   return config;
@@ -520,7 +436,6 @@ function buildDesktop(context) {
   if (!windows) env.APPLE_SIGNING_IDENTITY = context.signingIdentity;
   if (agent) run([process.execPath, join(PACKAGING, 'staging', 'agent.mts')], { cwd: APP, env });
   else runPnpm(context, ['run', 'build:studio'], env);
-  if (windows) removeDirectory(context.pyinstallerBuild);
 
   const stage = join(desktopBuild, 'app');
   removeDirectory(stage);
@@ -576,7 +491,6 @@ function collectInstaller(context, artifact) {
         if (context.app === 'agent') {
           const runtime = join(resources, 'agent-runtime');
           run([join(runtime, 'node'), join(runtime, 'boot.mjs')], { env, capture: true });
-          if (!isFile(join(resources, ADAPTER_NAME, ADAPTER_NAME))) throw new Error('The Agent model adapter is missing');
         } else {
           const server = join(resources, SERVER_NAME);
           run([join(server, 'node'), join(server, 'dist', 'main.js'), '--help'], { env, capture: true });
@@ -607,7 +521,7 @@ export function portablePayload(unpacked) {
   for (const required of ['tyloinfer.exe', 'resources/app.asar', 'resources/runtime/tyloi-engine.exe',
     'resources/runtime/tyloi-host.exe',
     'resources/tyloinfer-server/node.exe', 'resources/tyloinfer-server/dist/main.js',
-    'resources/tyloinfer-server/model-adapter/model-adapter.exe', 'resources/web-ui/index.html']) {
+    'resources/web-ui/index.html']) {
     if (!files.has(required)) throw new Error(`missing portable resource: ${required}`);
   }
   return files;
@@ -693,18 +607,15 @@ async function buildRelease(context) {
   addToPath(context.env, dirname(process.execPath));
   preflight(context);
   initializeStaging(context);
-  createReleaseEnvironment(context);
   configureReleasePaths(context);
   stageLicenses(context);
-  const mlx = context.windows ? undefined : mlxRoot(context);
-  buildNative(context, mlx);
+  buildNative(context);
   if (context.windows) stageWindowsRuntime(context);
-  else stageMacRuntime(context, mlx);
+  else stageMacRuntime(context);
   runPnpm(context, ['install', '--frozen-lockfile', '--prod=false'], { ...context.env, CI: 'true' });
   runPnpm(context, ['run', 'check:server']);
   runPnpm(context, ['run', 'test:server']);
   if (context.app === 'studio') buildServer(context);
-  buildModelAdapter(context);
   const { artifact, version } = buildDesktop(context);
   console.log(`built ${collectInstaller(context, artifact)}`);
   if (context.windows && context.app === 'studio') await buildPortable(context, version);

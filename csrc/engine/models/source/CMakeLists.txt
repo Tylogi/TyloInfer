@@ -18,7 +18,13 @@ target_link_libraries(mfq-model-graph PRIVATE mfq-json)
 target_compile_features(mfq-model-graph PUBLIC cxx_std_17)
 set_target_properties(mfq-model-graph PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
+find_program(TYLOINFER_NODE_EXECUTABLE node REQUIRED)
+set(_normalizer "${TYLOINFER_REPOSITORY_ROOT}/scripts/engram_normalization.mjs")
+add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/engram_normalization.inc"
+    COMMAND "${TYLOINFER_NODE_EXECUTABLE}" "${_normalizer}" "${CMAKE_CURRENT_BINARY_DIR}/engram_normalization.inc"
+    DEPENDS "${_normalizer}" VERBATIM)
 add_library(mfq-model-source STATIC
+    "${CMAKE_CURRENT_BINARY_DIR}/engram_normalization.inc"
     model.cpp
     model.h
     decision.cpp
@@ -29,6 +35,8 @@ add_library(mfq-model-source STATIC
     mfq.cpp
     hf_source.cpp
     gguf_source.cpp
+    generated_assets.cpp
+    generated_assets.h
     residual.cpp
     residual.h
     gguf_source.h
@@ -37,9 +45,9 @@ add_library(mfq-model-source STATIC
     hf_source.h
 )
 add_library(mfq::model-source ALIAS mfq-model-source)
-target_include_directories(mfq-model-source PUBLIC ${PROJECT_SOURCE_DIR})
+target_include_directories(mfq-model-source PUBLIC ${PROJECT_SOURCE_DIR} PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 target_link_libraries(mfq-model-source PUBLIC mfq-model-graph mfq-weight-source
-    PRIVATE mfq-json)
+    PRIVATE mfq-json mfq-tokenizer)
 target_compile_features(mfq-model-source PUBLIC cxx_std_20)
 set_target_properties(mfq-model-source PROPERTIES POSITION_INDEPENDENT_CODE ON)
 if(MSVC)

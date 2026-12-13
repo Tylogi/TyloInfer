@@ -88,17 +88,25 @@ MfqSource::MfqSource(std::filesystem::path requested, std::optional<FileReadMode
         if (!io.buffered_fallback) throw;
         impl_->files = std::make_unique<source::Files>(std::move(source_paths), FileReadMode::Buffered);
     }
+    constexpr auto max_config = 4u << 20;
     std::vector<std::string> stored_names;
     for (const auto& record : impl_->index.records) {
         if (record.asset) {
+            if (record.tensor.name == kModelConfigAsset && record.tensor.nbytes > max_config)
+                throw std::runtime_error("Model configuration exceeds 4 MiB");
             impl_->assets.push_back(record.tensor.name);
         } else {
             stored_names.push_back(record.tensor.name);
         }
     }
+    impl_->metadata = impl_->index.header.metadata;
+    // Older TQ files store the same JSON in the header. Expose it through the
+    // asset interface so inspection, name mapping and loading agree.
+    if (!impl_->index.names.contains(std::string(kModelConfigAsset)) && impl_->metadata.contains("hf_config")) {
+        impl_->assets.emplace_back(kModelConfigAsset);
+    }
     std::sort(impl_->assets.begin(), impl_->assets.end());
 
-    impl_->metadata = impl_->index.header.metadata;
     std::unordered_map<std::string, json> tensor_metadata;
     std::unordered_set<std::string> logical_names;
     for (const auto* key : {"tensor_shapes", "tq_shapes", "gguf_mixed_experts", "gguf_hadamard",
@@ -307,12 +315,18 @@ const std::vector<std::string>& MfqSource::assets() const noexcept {
 
 bool MfqSource::has_asset(std::string_view name) const noexcept {
     const auto found = impl_->index.names.find(std::string(name));
-    return found != impl_->index.names.end() &&
-           impl_->index.records[found->second].asset;
+    if (found == impl_->index.names.end())
+        return name == kModelConfigAsset && impl_->metadata.contains("hf_config");
+    return impl_->index.records[found->second].asset;
 }
 
 std::vector<std::byte> MfqSource::read_asset(std::string_view name) const {
     const auto found = impl_->index.names.find(std::string(name));
+    if (found == impl_->index.names.end() && name == kModelConfigAsset && impl_->metadata.contains("hf_config")) {
+        const auto& config = impl_->metadata.at("hf_config");
+        const auto* data = reinterpret_cast<const std::byte*>(config.data());
+        return {data, data + config.size()};
+    }
     if (found == impl_->index.names.end() ||
         !impl_->index.records[found->second].asset) {
         throw std::runtime_error("model asset not found: " + std::string(name));

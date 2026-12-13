@@ -1,4 +1,5 @@
 #include "protocol.h"
+#include "engine/requests/dsml.h"
 
 #include "nlohmann/json.hpp"
 #include "chat.h"
@@ -422,7 +423,7 @@ json likelihood_result_json(const tyloi::engine::LikelihoodResult& result) {
     return {{"prompt_tokens", result.prompt_tokens}, {"scores", scores}, {"log_base", "e"}, {"tokenization", "raw-no-special-tokens"}};
 }
 
-json runtime_generate_body(const json & params) {
+json runtime_generate_body(const json & params, const std::string & model_type) {
     if (!params.is_object()) {
         throw ApiError(
             400, "invalid_request_error",
@@ -439,6 +440,15 @@ json runtime_generate_body(const json & params) {
     if (input.contains("messages")) body["messages"] = input["messages"];
     if (input.contains("preformatted_prompt")) {
         body["mfq_preformatted_prompt"] = input["preformatted_prompt"];
+    }
+    if (!input.contains("preformatted_prompt") && input.contains("messages") &&
+        (model_type.rfind("deepseek_v4", 0) == 0 || model_type.rfind("deepseekv4", 0) == 0)) {
+        json options = json::object();
+        if (params.contains("template")) options["template"] = params["template"];
+        if (params.contains("tools")) options["tools"] = params["tools"];
+        if (params.contains("tool_choice")) options["toolChoice"] = params["tool_choice"];
+        if (params.contains("response_format")) options["responseFormat"] = params["response_format"];
+        body["mfq_preformatted_prompt"] = engine::render_dsml(model_type, input["messages"], options);
     }
     if (input.contains("benchmark_prompt_tokens")) {
         body["mfq_benchmark_prompt_tokens"] = input["benchmark_prompt_tokens"];

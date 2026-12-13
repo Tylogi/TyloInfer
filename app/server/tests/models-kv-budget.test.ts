@@ -1,73 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
 import { KvBudget } from '../../shared/inference/models/kv-budget.ts';
 import type { CacheProfile, LoadOptions } from '../../shared/inference/models/types.ts';
-
-const pythonRoot = fileURLToPath(new URL('../../../', import.meta.url));
-const localPython = join(
-  pythonRoot,
-  'tyloinfer',
-  process.platform === 'win32' ? '.venv/Scripts/python.exe' : '.venv/bin/python',
-);
-const python =
-  process.env.TYLOINFER_ADAPTER_PYTHON ?? (existsSync(localPython) ? localPython : 'python3');
-const execute = promisify(execFile);
-
-// This is a test oracle only. The TypeScript implementation must not import the
-// Python Server. Keep byte values exact; only interpolation permits float epsilon.
-const oracleScript = String.raw`
-import json, sys
-from dataclasses import asdict
-from types import SimpleNamespace as NS
-from unittest.mock import patch
-from tyloinfer.server.runtime.kv_budget import kv_resident_fraction, kv_tier_budget, checkpoint_kv_budget
-from tyloinfer.server.runtime.qsa_cache_policy import qsa_cache_budget
-
-fields = {
-    'indexer_bytes': 'indexerBytes', 'raw_bytes': 'rawBytes',
-    'gpu_budget_bytes': 'gpuBudgetBytes', 'ram_required_bytes': 'ramRequiredBytes',
-    'fraction': 'fraction', 'cache_mode': 'cacheMode',
-    'ram_working_set_bytes': 'ramWorkingSetBytes', 'ssd_capacity_bytes': 'ssdCapacityBytes',
-}
-def run(case):
-    try:
-        operation, context = case['operation'], case['context']
-        if operation == 'fraction':
-            return {'value': kv_resident_fraction(context)}
-        if operation == 'tier':
-            result = kv_tier_budget(context, case['indexer'], case['raw'], case.get('gpu'))
-        else:
-            inspection, options = case.get('inspection', {}), case.get('settings', {})
-            artifact = NS(source_config=inspection.get('config', {}),
-                source_cache_layout=inspection.get('qsa_cache_layout'),
-                source_tensors=inspection.get('tensors', {}))
-            settings = NS(placement=options.get('kvPlacement', 'auto'),
-                allocation=options.get('kvAllocation', 'preallocated'),
-                gpu_budget_bytes=options.get('kvGpuBudgetBytes'))
-            bits = options.get('kvQuantizationBits', 0)
-            quantization = NS(enabled=bits > 0, bits=bits or 4)
-            if operation == 'qsa':
-                result = qsa_cache_budget(artifact, context, settings, case['mode'])
-            else:
-                source = case.get('profile')
-                profile = None if source is None else NS(**{
-                    **source,
-                    'fixed_components': [NS(**entry) for entry in source['fixed_components']],
-                    'components': [NS(**{'name': None, 'subgroup': None, 'layers': None,
-                        'head_dimension': None, 'kv_heads': None, **entry}) for entry in source['components']],
-                })
-                with patch('tyloinfer.server.services.model_memory.checkpoint_cache_profile', return_value=profile):
-                    result = checkpoint_kv_budget(artifact, context, settings, quantization)
-        return {'value': {fields[key]: value for key, value in asdict(result).items()}}
-    except Exception as error:
-        return {'error': str(error)}
-print(json.dumps([run(case) for case in json.load(sys.stdin)], allow_nan=False))
-`;
 
 type Budget = {
   indexerBytes: number;
@@ -92,19 +29,31 @@ type OracleCase = {
 };
 type OracleResult = { value: Budget | number; error?: never } | { error: string; value?: never };
 
+// Reference results were produced by the Python oracle (kv_budget/qsa_cache_policy)
+// before the Python Server was retired; regenerate from Python history if inputs change.
+const fixtures = new Map(
+  (
+    JSON.parse(
+      readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'models-kv-budget.fixtures.json'), 'utf8'),
+    ) as Array<{ case: OracleCase; result: OracleResult }>
+  ).map((entry) => [caseKey(entry.case), entry.result]),
+);
+
+// Stable key: object property order must not matter.
+function caseKey(input: OracleCase): string {
+  return JSON.stringify(input, (_key, value) =>
+    value !== null && typeof value === 'object' && !Array.isArray(value)
+      ? Object.fromEntries(Object.entries(value).sort())
+      : value,
+  );
+}
+
 async function oracle(cases: OracleCase[]): Promise<OracleResult[]> {
-  const subprocess = execute(python, ['-c', oracleScript], {
-    cwd: pythonRoot,
-    env: { ...process.env, PYTHONPATH: pythonRoot },
-    timeout: 30_000,
-    maxBuffer: 8 * 1024 * 1024,
+  return cases.map((input) => {
+    const result = fixtures.get(caseKey(input));
+    assert.ok(result !== undefined, `missing fixture for ${JSON.stringify(input)}`);
+    return result!;
   });
-  subprocess.child.stdin?.on('error', () => {
-    /* execFile reports an early oracle exit. */
-  });
-  subprocess.child.stdin?.end(JSON.stringify(cases));
-  const { stdout } = await subprocess;
-  return JSON.parse(stdout) as OracleResult[];
 }
 
 function actual(input: OracleCase): Budget {

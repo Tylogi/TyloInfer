@@ -1,28 +1,5 @@
-# ---- Python ----
-__pycache__/
-*.py[cod]
-*$py.class
-*.egg
-*.egg-info/
-/tyloinfer/.build-inputs/
-.eggs/
 build/
 dist/
-develop-eggs/
-pip-wheel-metadata/
-wheels/
-MANIFEST
-.venv/
-venv/
-env/
-ENV/
-.pytest_cache/
-.mypy_cache/
-.ruff_cache/
-.coverage
-.coverage.*
-htmlcov/
-.tox/
 
 # ---- Node (pnpm) ----
 node_modules/

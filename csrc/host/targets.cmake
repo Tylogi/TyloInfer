@@ -1,6 +1,12 @@
 add_executable(tyloi-host
     ${PROJECT_SOURCE_DIR}/host/main.cpp
     ${PROJECT_SOURCE_DIR}/host/host.cpp
+    ${PROJECT_SOURCE_DIR}/engine/requests/media/prepare.cpp
+    ${PROJECT_SOURCE_DIR}/engine/requests/media/grid.cpp
+    ${PROJECT_SOURCE_DIR}/engine/requests/media/images.cpp
+    ${PROJECT_SOURCE_DIR}/engine/requests/media/minicpm.cpp
+    ${PROJECT_SOURCE_DIR}/engine/requests/media/mel.cpp
+    ${PROJECT_SOURCE_DIR}/host/analysis.cpp
     ${PROJECT_SOURCE_DIR}/host/child.cpp
     ${PROJECT_SOURCE_DIR}/host/hardware.cpp
     ${PROJECT_SOURCE_DIR}/commands/runtime.cpp

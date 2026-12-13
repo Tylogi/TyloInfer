@@ -55,11 +55,6 @@ try {
       pathSeparator: delimiter, baseEnv: process.env, runtimePath: engine });
     env.TYLOINFER_DATA_DIR = join(coreDataDir(app), 'ts');
     if (engine) env.TYLOINFER_RUNTIME = engine;
-    if (app.isPackaged) {
-      const adapter = join(resourceDir, 'model-adapter', process.platform === 'win32' ? 'model-adapter.exe' : 'model-adapter');
-      if (!fs.existsSync(adapter)) throw new Error('The package is missing the model adapter.');
-      env.TYLOINFER_MODEL_ADAPTER = adapter;
-    }
     host = startHost(runtime, home, app.getPath('home'), env);
     const { url } = await host.ready;
     if (!window.isDestroyed() && !quitting) {
