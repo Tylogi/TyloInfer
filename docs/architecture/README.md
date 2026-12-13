@@ -1,14 +1,12 @@
 # TyloInfer architecture
 
-Studio and the Agent plugin use the TypeScript Server to manage models and run inference. The Server starts a C++ engine for local inference and uses a private Python worker to prepare model inputs and parse model-specific outputs. [Run the TypeScript Server](../guide/server.md)
+Studio's TypeScript Server and the Agent plugin both use [the shared Runtime](../../app/shared/inference/runtime.ts) to manage models and run inference. It connects to [Native Host](native-host.md) for inspection, media preparation and inference. [Run the TypeScript Server](../guide/server.md)
 
 ## Application layout
 
 | Directory | Responsibility |
 | --- | --- |
 | [`app/server/`](../../app/server/) | TypeScript API, model lifecycle, sessions, downloads, and native engine control. |
-| [`tyloinfer/`](../../tyloinfer/) | Python numerical tools used by the adapter. |
-| [`app/python/adapters/`](../../app/python/adapters/) | Private model worker launched by the TypeScript Server. |
 | [`app/web/`](../../app/web/) | Studio browser UI and its HTTP client. |
 | [`app/plugins/`](../../app/plugins/) | DSH Host and browser Client, shipped together in the DSH and DS Bot plugin bundles. |
 | [`app/shared/`](../../app/shared/) | Presentation, styles, and contracts reused by Studio and the plugin. |
@@ -16,9 +14,9 @@ Studio and the Agent plugin use the TypeScript Server to manage models and run i
 | [`app/desktop/agent/`](../../app/desktop/agent/) | Agent desktop launcher and DSH host startup. |
 | [`csrc/`](../../csrc/) | Native inference engine, scheduler, transport, and CUDA, Metal, and HIP backends. |
 
-Studio and the plugin use separate entry points and transports. Both may import shared code via `@shared`. Shared code has no dependency on either product's private code. Studio uses HTTP directly. The plugin Client calls its Host over DSH RPC, and the Host makes the HTTP requests.
+Studio and the plugin use separate entry points and transports. Both may import shared code via `@shared`. Shared code has no dependency on either product's private code. Studio uses HTTP directly. The plugin Client calls its DSH Host over RPC. The plugin Host invokes the shared Runtime directly for local inference.
 
-The [app workspace](../../app/package.json) owns the frontend lockfile, TypeScript configuration, and build scripts. `build:studio` produces Studio's web assets. `build:plugins` and `build:dsbot` produce the plugin bundles. Python and C++ each have their own build configuration. [Build the plugin](../guide/agent.md#构建插件) · [Package a release](../guide/build.md#desktop-packaging)
+The [app workspace](../../app/package.json) owns the frontend lockfile, TypeScript configuration, and build scripts. `build:studio` produces Studio's web assets. `build:plugins` and `build:dsbot` produce the plugin bundles. CMake builds the native components. [Build the plugin](../guide/agent.md#build-the-plugin) · [Package a release](../guide/build.md#desktop-packaging)
 
 ## Server and Agent
 
@@ -27,10 +25,7 @@ The [app workspace](../../app/package.json) owns the frontend lockfile, TypeScri
 
 ## Native runtime
 
+- [Native engine](engine.md) defines the module layout, tensor contract, executor scope, weight residency and numerical verification.
 - [Native runtime](runtime.md) covers transport, scheduling, tokenizer, sampling profiles, TQ, and model execution.
-- [Native Host and Engine IPC design (中文)](native-host.md) describes hardware inspection before loading, process ownership, and concurrent control and inference.
+- [Native Host and Engine IPC design](native-host.md) describes hardware inspection before loading, process ownership, and concurrent control and inference.
 - [CUDA runtime](cuda.md) covers KV memory, speculative decoding, expert residency, and continuous batching.
-
-## Historical design
-
-- [Torch reference computation migration plan](history/torch-plan.md)

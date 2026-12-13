@@ -2,8 +2,7 @@
 
 Supported CUDA models automatically accept up to four concurrent requests.
 Set `maxConcurrentRequests` in the model's load settings or use `--max-requests N`
-on the TypeScript server. The native engine accepts `--max-concurrent-requests N`
-and the Python CLI accepts `tyloinfer serve --max-requests-per-runtime N`.
+on the TypeScript server. The native engine accepts `--max-concurrent-requests N`.
 Limits range from 1 to 32. The TypeScript server returns HTTP 429 when all
 slots are occupied. Models without batched execution run requests serially.
 

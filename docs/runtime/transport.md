@@ -1,12 +1,6 @@
 # Native runtime transport
 
-`python -m serve` owns the public API. Each managed C++ inference runtime only exposes
-its private runtime control surface through one selected communication module:
-
-```text
-Python Server -> RuntimeClient -> stdio or private HTTP -> C++ Runtime
-                                              Transport -> Scheduler -> Engine
-```
+The TypeScript Server and Agent connect to [Native Host](../architecture/native-host.md) over private local sockets. The host starts one worker per model instance. The worker protocol below also supports standalone runtimes.
 
 The transport only speaks the private protocol; scheduling owns request
 lifecycle and dispatches work to the backend inference engine.
@@ -43,11 +37,11 @@ physical slot cleanup. The executor destroys the suspended flow, observes any
 cleanup failure, and only then publishes a terminal event. Cleanup errors mark
 the engine unhealthy, including errors encountered during explicit shutdown.
 
-Select it with:
+For standalone worker tests, select a transport on the native executable.
 
 ```bash
-python -m serve --transport stdio   # default
-python -m serve --transport http
+tyloi-host --model MODEL --transport stdio
+tyloi-host --model MODEL --transport http
 ```
 
 CUDA runtime tuning uses `TYLOINFER_RUNTIME_*` environment variables.
@@ -86,7 +80,7 @@ out of band in the existing controlled temporary files.
 HTTP mode exposes the same runtime concepts under `/runtime/*`, including
 `/runtime/generate`, `/runtime/count_tokens`, `/runtime/score`, `/runtime/health`, `/runtime/status`, `/runtime/models`,
 cache/session controls, and `/runtime/realtime`. It does not expose public
-`/v1/*` or OpenAI-compatible routes; Python performs that translation.
+`/v1/*` or OpenAI-compatible routes. The TypeScript Server performs that translation.
 
 `count_tokens` (`POST /runtime/count_tokens`) accepts only a nonempty `prompt`
 string of at most 262144 UTF-8 bytes. It returns `prompt_tokens`, the loaded

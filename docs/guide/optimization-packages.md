@@ -62,7 +62,7 @@ toolkit. This option affects only plugin compilation. A local `native` build sup
 Create the ZIP with:
 
 ```sh
-python scripts/package_optimization.py --library staging/plugins/cuda/qwen4/tyloinfer-opt-qwen4.dll --manifest staging/plugins/cuda/qwen4/plugin.json --output qwen4-plugin.zip
+node scripts/package_optimization.mjs --library staging/plugins/cuda/qwen4/tyloinfer-opt-qwen4.dll --manifest staging/plugins/cuda/qwen4/plugin.json --output qwen4-plugin.zip
 ```
 
 Use the SO filename on Linux. The ZIP includes the library, compatibility manifest and required licenses.

@@ -4,11 +4,11 @@ CMake builds the native inference runtime in `csrc/` and selects Metal, CUDA or
 HIP from the host toolchain. Run the result with
 the [TypeScript Server](server.md) and `--runtime`.
 
-[Native build](#quick-start) · [Testing](#testing) · [Stage the Server](#stage-the-typescript-server) · [Desktop packaging](#desktop-packaging) · [Python tooling](#python-tooling) · [Contributing](#contributing)
+[Native build](#quick-start) · [Testing](#testing) · [Stage the Server](#stage-the-typescript-server) · [Desktop packaging](#desktop-packaging) · [Contributing](#contributing)
 
 ## Quick start
 
-Install CMake 3.26 or newer and a C++ toolchain.
+Install CMake 3.26 or newer, a C++ toolchain, Node.js 24 and pnpm. CMake uses Node to generate the Unicode table for DeepSeek Engram.
 
 ```shell
 cd /path/to/TyloInfer
@@ -22,14 +22,22 @@ node app/server/main.ts --web app/web/dist --models ./models \
   --runtime build/tyloi-host
 ```
 
+From the repository root the same build is available through the Makefile:
+
+```sh
+make build                             # engine, server and web assets
+make build engine                      # one component only (also: server, ui)
+make test engine                       # build and run the engine tests
+make build engine BUILD_DIR=build/native  # separate build directory
+```
+
 For Linux HIP builds use the separate `tyloi-engine` target and executable.
 For CUDA and Metal, keep the `tyloi-engine` worker next to `tyloi-host`.
 
 On Apple silicon the target is `tyloi-host` and the binary lands in
-`build/metal/`. CMake finds MLX in the Python project environment at `tyloinfer/.venv`.
+`build/metal/`. CMake verifies the SHA-256 hashes of the MLX 0.32.4 source and its dependencies, then builds the C++ library and Metal kernels. For an offline build, set `-DTYLOINFER_MLX_ROOT=/path/to/mlx` to an existing native SDK.
 
 ```shell
-uv sync --project tyloinfer --extra metal
 cmake -S csrc -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --target tyloi-host --parallel
 
@@ -44,7 +52,7 @@ node app/server/main.ts --web app/web/dist --models ./models \
 
 - Apple silicon macOS;
 - CMake 3.26 or newer and a C++ toolchain;
-- the `metal` optional dependency, which provides MLX and its native assets.
+- Xcode with the Metal toolchain (`xcrun metal` and `xcrun metallib`) for source builds.
 
 ### CUDA
 
@@ -70,13 +78,29 @@ model.
 | `-DTYLOINFER_BUILD_CUDA_ENGINE=ON/OFF` | Build the CUDA runtime. | `ON` off macOS when `nvcc` is found |
 | `-DTYLOINFER_BUILD_METAL_RUNTIME=ON/OFF` | Build the MLX/Metal runtime. | `ON` on Apple |
 | `-DTYLOINFER_BUILD_HIP_RUNTIME=ON/OFF` | Build the ROCm/HIP runtime. | `ON` when `hipcc` is found and CUDA was not selected |
-| `-DTYLOINFER_MLX_ROOT=PATH` | MLX package root with `include/`, `lib/libmlx.dylib`, and `lib/mlx.metallib`. | first `mlx` under `<repo>/tyloinfer/.venv` |
+| `-DTYLOINFER_MLX_ROOT=PATH` | MLX C++ SDK root with `include/`, `lib/libmlx.dylib`, and `lib/mlx.metallib`. | MLX 0.32.4 built from source |
 | `-DTYLOINFER_BUILD_PRECOMPILED_METAL=ON` | Build the bundled Metal libraries for packaging. | `OFF` |
 | `-DTYLOINFER_BUILD_TRANSPORT=ON/OFF` | Build the runtime transport component. | `ON` |
 | `-DBUILD_TESTING=OFF` | Skip the native test executables. | `ON` |
 
 CUDA architectures follow `CMAKE_CUDA_ARCHITECTURES`, for example
 `-DCMAKE_CUDA_ARCHITECTURES=90`.
+
+## Native format profiles
+
+The default build includes shared floating-point/FP8/MX operators and TQ.
+Legacy MFQ inference operators are kept under each backend's `ops/mfq/` and
+excluded from the ordinary build. Use a separate build directory for a
+compatibility runtime:
+
+```shell
+cmake -S csrc -B build/native-compat -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DTYLOINFER_ENABLE_MFQ_COMPAT=ON
+```
+
+Compatibility adds legacy NINT/NVQ/MFE/SQ inference; it does not add offline
+quantization or calibration. ROCm's existing model/format coverage is unchanged;
+this switch does not add a TQ HIP implementation.
 
 ## Output
 
@@ -114,7 +138,7 @@ ctest --test-dir build --output-on-failure        # everything that was built
 
 ### TypeScript Server checks
 
-Run `pnpm --dir app check:server` and `pnpm --dir app test:server` from the repository root. The tests use a native protocol fixture for lifecycle and HTTP checks and exercise the available Python prompt parsers and numerical boundary checks. GPU inference, Token2Wav quality, and installer behavior require model weights and release hardware.
+Run `pnpm --dir app check:server` and `pnpm --dir app test:server` from the repository root. The tests use a native protocol fixture for lifecycle and HTTP checks and exercise the native prompt parsers and numerical fixtures. GPU inference, Token2Wav quality, and installer behavior require model weights and release hardware.
 
 ## Troubleshooting
 
@@ -139,7 +163,7 @@ Run from the repository root.
 node packaging/staging/server.mjs /absolute/staging/tyloinfer-server
 ```
 
-Staging copies Node from the running official distribution and requires its LICENSE. The destination must be named `tyloinfer-server`. Staging replaces that directory. Desktop packaging also freezes the private numerical adapter.
+Staging copies Node from the running official distribution and requires its LICENSE. The destination must be named `tyloinfer-server`. Staging replaces that directory.
 
 ## Desktop packaging
 
@@ -158,8 +182,7 @@ Electron sources live in `app/desktop/`. Packaging uses the JavaScript emitted
 to `app/dist/desktop/` by the app workspace's TypeScript build. For Studio
 development, start `pnpm --dir app dev:studio` and run `pnpm --dir app electron:studio`.
 
-Both desktop packages include the native engine, its runtime libraries, and the
-model adapter. Studio bundles the TypeScript Server, Node.js and the web UI.
+Both desktop packages include the native host, engine and runtime libraries. Studio bundles the TypeScript Server, Node.js and the web UI.
 Agent runs the engine through DSH and the TyloInfer plugin.
 
 ### macOS
@@ -169,7 +192,7 @@ native `tyloi-host` and `tyloi-engine` executables and Studio into an Apple Sili
 It includes:
 
 - Node and `tyloinfer-server/dist/main.js`, started by Studio for local mode;
-- the private `model-adapter` process for model and media numerical operations;
+- ONNX Runtime and the MiniCPM-o voice graphs for optional voice inference;
 - the native `tyloi-host` and `tyloi-engine` executables;
 - `libmlx`, `libjaccl`, `mlx.metallib`, and the AVFoundation video bridge;
 - TyloInfer and its production Web UI, plus Token2Wav numerical dependencies.
@@ -188,8 +211,7 @@ code signatures, then copies the DMG to `packaging/dist/`.
 
 The Windows release packages the TyloInfer service (`node.exe` and `dist/main.js`),
 Studio, and the native CUDA `tyloi-host` and `tyloi-engine` executables
-into a single x64 NSIS installer. The package
-includes the private model adapter and its `minicpmo45-realtime` dependencies.
+into a single x64 NSIS installer.
 The CUDA, cuBLAS, MSVC, and optional OpenMP runtime DLLs are
 bundled with the sidecar, so end users do not need Python, the CUDA Toolkit, or a
 native build environment.
@@ -201,7 +223,7 @@ node packaging/build.mjs --target windows
 ```
 
 Prepare Visual Studio Build Tools with the C++ x64 workload, a CUDA Toolkit,
-`uv`, CMake, Ninja, and Node.js/pnpm. Packaging uses the built-in Windows
+CMake, Ninja, and Node.js/pnpm. Packaging uses the built-in Windows
 PowerShell (`powershell.exe`). Studio portable builds also require NSIS
 (`makensis` on PATH).
 Run from an **x64 Native Tools Command Prompt** or an x64-configured Developer
@@ -214,7 +236,7 @@ environment and `VCToolsRedistDir` with x64 redistributables. Missing prerequisi
 fail before building. For example, check the prepared terminal with:
 
 ```powershell
-Get-Command cl, nvcc, uv, cmake, ninja, node, pnpm.cmd
+Get-Command cl, nvcc, cmake, ninja, node, pnpm.cmd
 $env:CUDA_PATH
 $env:VCToolsRedistDir
 ```
@@ -250,8 +272,8 @@ node packaging/build.mjs --app agent --target windows
 # On macOS, use --target macos.
 ```
 
-Agent uses the same Core build prerequisites as Studio, including the release
-Python environment and CUDA Toolkit on Windows or the Metal toolchain on macOS.
+Agent uses the same Core build prerequisites as Studio, including the
+CUDA Toolkit on Windows or the Metal toolchain on macOS.
 Both products require the official Node.js 24 archive (24.22.3 or newer, with its
 LICENSE).
 
@@ -259,9 +281,9 @@ The Agent staging script (`packaging/staging/agent.mts`) deploys the locked DSH 
 the bundled manifests before Electron assembles the installer.
 
 Agent packages Electron, one Node runtime for DSH, the TyloInfer plugin with
-`shared/inference`, the native engine, the frozen model adapter and platform
+`shared/inference`, the native host, engine and platform
 libraries. It does not stage or include `tyloinfer-server` or Studio's Web UI.
-The plugin calls the engine over stdio and closes its workers when DSH stops.
+The plugin connects to the local host over sockets and closes its workers when DSH stops.
 
 Agent uses the existing Studio model catalog and data directory. A directory
 lock prevents concurrent access; close Studio before opening Agent with the
@@ -280,13 +302,27 @@ recognized). Architecture and tensor-format coverage still follows the
 paths without copying files; selecting one shard registers the full sibling
 shard family.
 
-## Python tooling
+## Media support
 
-The Python numerical tools live in [tyloinfer](../../tyloinfer/).
-The TypeScript Server calls the adapter for model and media processing. [Model adapter](../../app/python/adapters/model_worker.py) · [Server architecture](../architecture/server.md#5-本地远端和数值适配)
+Install FFmpeg and ffprobe for media input. To bundle them for Studio and Agent, point `TYLOINFER_MEDIA_BIN` at a directory with both standalone executables and their `LICENSE.ffmpeg` notice. Otherwise both commands must be on the runtime PATH. The [voice component](../runtime/minicpmo45.md) uses ONNX Runtime through the app workspace.
 
 The package uses the [Apache 2.0 license](../../LICENSE). Third-party
 notices are in [NOTICE](../../NOTICE) and [LICENSES](../../LICENSES/).
+
+## Fit row residuals
+
+Build the optional native fitter with `make engine R=tyloi-fit-residual`. To generate a correction file and a runtime manifest for a GGUF tensor, run
+
+```sh
+build/tyloi-fit-residual --base base.gguf --tensor blk.0.ffn_up.weight \
+  --reference reference.gguf --format TQK6 --output up.bin --manifest residual.json
+```
+
+Use `--reference-tensor` when names differ. The fitter also reads little-endian, C-order
+float16, float32 and float64 NPY matrices. A runtime manifest requires a named GGUF base.
+An optional `--row-formats` JSON array selects TQ2_T, TQK4 through TQK7, TQP5 through TQP7
+or `null` per row. Use `--importance weights.npy` for weighting. The fitter keeps a
+correction only if it reduces the error.
 
 ## Contributing
 
@@ -294,8 +330,7 @@ notices are in [NOTICE](../../NOTICE) and [LICENSES](../../LICENSES/).
 
 The root `.gitignore` records two kinds of paths, and only those two:
 
-1. Files that this repository's own tooling produces — the Python toolchain in
-   `tyloinfer/pyproject.toml`, the Node toolchain in `app/`, the CMake
+1. Files that this repository's own tooling produces — the Node toolchain in `app/`, the CMake
    build in `csrc/`, and the packaging scripts in `packaging/`.
 2. Editor and OS noise that nobody working in this repository can avoid.
 
@@ -305,7 +340,6 @@ Everything else is the developer's own environment policy, not the repository's.
 
 | Block | Entries |
 | --- | --- |
-| Python | `__pycache__/`, `*.py[cod]`, `*$py.class`, `*.egg`, `*.egg-info/`, `.eggs/`, `build/`, `dist/`, `develop-eggs/`, `pip-wheel-metadata/`, `wheels/`, `MANIFEST`, `.venv/`, `venv/`, `env/`, `ENV/`, `.pytest_cache/`, `.mypy_cache/`, `.ruff_cache/`, `.coverage`, `.coverage.*`, `htmlcov/`, `.tox/` |
 | Node | `node_modules/`, `.pnpm-store/` |
 | Native build | `CMakeFiles/`, `CMakeCache.txt`, `cmake_install.cmake`, `compile_commands.json`, `*.o`, `*.obj`, `*.a`, `*.lib`, `*.dll`, `*.dylib`, `*.so`, `*.metallib` |
 | Runtime output of this project | `.tyloinfer/` |

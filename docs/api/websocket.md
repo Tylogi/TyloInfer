@@ -13,8 +13,8 @@ ws://127.0.0.1:8090
 OpenAPI does not list either path as an operation. Its `x-mfq-websocket`
 extension records the legacy `/api/v1/realtime` frame schema and events.
 `/api/v1/runtime/realtime` is an untyped proxy and follows the active native
-backend's protocol. HTTP endpoints and SSE are documented in the
-[HTTP API](http.md).
+backend's protocol. HTTP endpoints and SSE are covered in the
+[serving guide](../guide/server.md#api-access).
 
 ## 1. Connection and authentication
 
@@ -191,5 +191,5 @@ backend is available.
 5. Refresh or correct credentials after code `1008`. Back off after code `1011`
    and inspect the HTTP runtime-status endpoints before reconnecting.
 
-Session creation, media upload, response SSE, and common errors are documented
-in the [HTTP API](http.md).
+Session creation, media upload, response SSE, and common errors are covered
+in the [serving guide](../guide/server.md#api-access).

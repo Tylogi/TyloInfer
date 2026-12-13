@@ -395,8 +395,8 @@ exactly. `reset()` destroys the duplex state and clears all modality caches.
 ### Realtime audio
 
 Clients connect to the TypeScript Server at `/api/models/{id}/realtime`. The
-private numerical adapter converts 16 kHz mono PCM input into streaming Mel
-features. The native model produces text and S3 audio codes. The adapter
-uses the installed Token2Wav assets and reference audio to render those codes
-as 24 kHz mono PCM. The native runtime reports the resolved duplex and TTS
-sampling defaults. [Server integration](server.md#5-本地远端和数值适配) · [Numerical audio adapter](../../app/python/adapters/model_worker.py) · [Sampling profiles](#runtime-sampling-profiles)
+C++ Host converts 16 kHz mono PCM into streaming Mel features. The model
+produces text and S3 audio codes. The [TypeScript renderer](../../app/shared/inference/token2wav.ts)
+runs the [Token2Wav graphs](../runtime/minicpmo45.md) through ONNX Runtime to
+produce 24 kHz mono PCM. The native runtime reports the resolved duplex and TTS
+[sampling defaults](#runtime-sampling-profiles).

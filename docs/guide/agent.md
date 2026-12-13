@@ -1,90 +1,89 @@
-# Agent 安装与维护
+# Agent installation and maintenance
 
-[桌面 Agent 安装包](build.md#agent)自带 DSH Host、TyloInfer 插件、原生 engine 和模型适配程序。插件直接管理模型和调用 engine，不启动 TyloInfer Server。
+The [desktop Agent package](build.md#agent) ships the DSH Host, the TyloInfer plugin, the native Host, and the Engine. The plugin manages models and calls the engine directly and does not start the TyloInfer Server.
 
-[构建插件](#构建插件) · [启动 Host](#使用) · [DS Bot](#在-ds-bot-中使用) · [模型与输出预算](#模型登记和输出预算) · [升级与回退](#升级与回退)
+[Build the plugin](#build-the-plugin) · [Start the Host](#usage) · [DS Bot](#use-in-ds-bot) · [Models and output budget](#model-registration-and-output-budget) · [Upgrade and rollback](#upgrade-and-rollback)
 
-本文其余步骤适用于直接使用官方 `dsh` CLI 的部署。profile 的创建、bundle 安装和 patch 叠加由官方 CLI 完成。
+The remaining steps in this document apply to deployments that use the official `dsh` CLI directly. Profile creation, bundle installation, and patch stacking are done by the official CLI.
 
-## 启动方式
+## Startup
 
-使用 CLI 时，通过 `TYLOINFER_RUNTIME` 指定原生 engine，通过 `TYLOINFER_MODEL_ADAPTER` 指定构建好的模型适配程序。engine 使用 stdio 通信；`dsh --port` 只设置 DSH 网页端口。[Agent 架构](../architecture/agent.md#host)
+With the CLI, specify the native Host through `TYLOINFER_RUNTIME`. The plugin connects to the Host over a local socket. `dsh --port` only sets the DSH web port. [Agent architecture](../architecture/agent.md#host)
 
-## 构建插件
+## Build the plugin
 
-从仓库根目录安装依赖并构建 DSH 插件。
+Install dependencies and build the DSH plugin from the repository root.
 
 ```sh
 pnpm --dir app install --frozen-lockfile
 pnpm --dir app build:plugins
 ```
 
-DSH 产物位于 `app/plugins/dist/dsh/`。DS Bot 使用 `pnpm --dir app build:dsbot`，产物位于 `app/plugins/dist/dsbot/`。两个构建都会生成包含 Host 和 Client 入口的清单。
+DSH artifacts are in `app/plugins/dist/dsh/`. DS Bot uses `pnpm --dir app build:dsbot`, with artifacts in `app/plugins/dist/dsbot/`. Both builds produce a manifest containing the Host and Client entry points.
 
-运行 `pnpm --dir app test:plugins` 可以构建并测试 DSH 插件。Studio、插件测试和插件清单使用应用清单里的 React 版本。DSH `0.2.3-alpha.3` 的官方前端提供 React `19.3.1`。[应用清单](../../app/package.json) · [Agent 架构](../architecture/agent.md)
+Run `pnpm --dir app test:plugins` to build and test the DSH plugin. Studio, plugin tests, and the plugin manifest use the React version from the app manifest. The official DSH `0.2.3-alpha.3` frontend provides React `19.3.1`. [App manifest](../../app/package.json) · [Agent architecture](../architecture/agent.md)
 
-## 安装布局与版本
+## Installation layout and versions
 
-插件包名为 `@tyloinfer/dsh-plugin`。`lib/host/index.js` 和 `lib/client.js` 分别是 Host 和 Client 的入口。用 `DSH_HOME` 指定私有 profile、缓存和临时目录。
+The plugin package is named `@tyloinfer/dsh-plugin`. `lib/host/index.js` and `lib/client.js` are the Host and Client entry points. Use `DSH_HOME` to designate the private profile, cache, and temporary directories.
 
-启动前必须核对三项。官方 CLI 不做这些核对，会照常启动并给出难定位的失败（Web 空白或 bundle 未加载）：
+Three checks must pass before startup. The official CLI does not perform these checks; it starts as usual and produces hard-to-locate failures (a blank web page or an unloaded bundle):
 
-1. `@deepseek-ai/dsh`、`@deepseek-ai/dsh-base`、`@deepseek-ai/dsh-web-app` 三个包版本完全一致：`(cd app && pnpm list --depth=0)`。
-2. `app/plugins/dist/dsh/package.json` 的 `engines.dsh` 等于 CLI 版本：`./app/node_modules/.bin/dsh --version`。当前插件只声明已验证的 DSH `0.2.3-alpha.3`；模拟未来版本元数据只验证声明机制，不能当作真实新发行版的兼容证据。
-3. `app/plugins/dist/dsh/lib/client.js` 已构建。缺失时不得从另一安装补读产物。
+1. The three packages `@deepseek-ai/dsh`, `@deepseek-ai/dsh-base`, and `@deepseek-ai/dsh-web-app` have exactly matching versions: `(cd app && pnpm list --depth=0)`.
+2. `engines.dsh` in `app/plugins/dist/dsh/package.json` equals the CLI version: `./app/node_modules/.bin/dsh --version`. The current plugin only declares the verified DSH `0.2.3-alpha.3`; simulating future-version metadata only validates the declaration mechanism and is not compatibility evidence for a real new release.
+3. `app/plugins/dist/dsh/lib/client.js` is built. When it is missing, do not borrow artifacts from another installation.
 
-上游版本由 `app/package.json` 固定到官方 `0.2.3-alpha.3` 发布包，官方源码不随本仓库分发，无本地 Core 补丁；运行包仍来自官方发布产物，未验证从源码逐位重现二进制。
+Upstream versions are pinned by `app/package.json` to the official `0.2.3-alpha.3` release package. The official source is not distributed with this repository and there are no local Core patches; the runtime package still comes from the official release artifacts, and byte-for-byte reproduction from source is not verified.
 
-## 使用
+## Usage
 
-构建插件后，从仓库根目录运行以下命令。按部署需要设置私有目录。
+After building the plugin, run the following commands from the repository root. Set private directories as your deployment requires.
 
 ```sh
 export DSH_HOME=$PWD/.tyloinfer/agent/home
 export TYLOINFER_DATA_DIR=$PWD/.tyloinfer/agent/models
-export TYLOINFER_RUNTIME=/absolute/path/to/mfq-decode-metal
-export TYLOINFER_MODEL_ADAPTER=/absolute/path/to/model-adapter
+export TYLOINFER_RUNTIME=/absolute/path/to/tyloi-host
 ./app/node_modules/.bin/dsh --profile tyloinfer-web --from-default-profile web --dump-config
 ./app/node_modules/.bin/dsh plugin --profile tyloinfer-web add file:$PWD/app/plugins/dist/dsh
 ./app/node_modules/.bin/dsh --profile tyloinfer-web --host 127.0.0.1 --port 8092
 ```
 
-`--from-default-profile web` 只在需要新建 profile 时使用，它用官方 Web 模板替换同名 profile。`--dump-config` 只打印组合出来的 profile 树，不挂载、不写用户设置。`dsh plugin` 把其余参数原样转给 profile 目录里的 pnpm，上面一行把本仓库 `app/plugins/dist/dsh/` 作为 `file:` 依赖装入 profile；这一步需要网络和 pnpm。上面的命令形式来自 `dsh --help` 与 `dsh plugin --help`；本次文档改动没有执行过这一步安装。
+`--from-default-profile web` is only used when a new profile must be created; it replaces the same-named profile with the official Web template. `--dump-config` only prints the composed profile tree; it does not mount or write user settings. `dsh plugin` passes the remaining arguments verbatim to the pnpm in the profile directory; the line above installs this repository's `app/plugins/dist/dsh/` into the profile as a `file:` dependency; this step requires network access and pnpm. The command forms above come from `dsh --help` and `dsh plugin --help`; this documentation change did not execute the installation step.
 
-已有独立官方安装时，把 `./app/node_modules/.bin/dsh` 换成该安装的 CLI 路径即可，`DSH_HOME` 仍决定 profile 落在哪里。不要复用你已有的 DS Bot profile 目录。
+When an independent official installation already exists, replace `./app/node_modules/.bin/dsh` with that installation's CLI path; `DSH_HOME` still decides where the profile lands. Do not reuse your existing DS Bot profile directory.
 
-bundle 在 DSH 中注册 `tyloinfer-engine`。模型加载后可在对话的模型选择器中使用。它不需要 `llm-pi-ai` 的 `baseURL` 配置。Windows 的 engine 为 `mfq-runtime.exe`；macOS 为 `mfq-decode-metal`。模型适配程序及平台动态库由[桌面构建](build.md#agent)生成，桌面 Agent 会自动设置这些路径。
+The bundle registers `tyloinfer-engine` in DSH. After a model is loaded it becomes available in the conversation model selector. It does not need the `llm-pi-ai` `baseURL` configuration. On Windows the engine is `mfq-runtime.exe`; on macOS it is `mfq-decode-metal`. The model adapter and platform dynamic libraries are produced by the [desktop build](build.md#agent); the desktop Agent sets these paths automatically.
 
-模型目录由 `TYLOINFER_DATA_DIR` 指定，CLI 默认值为 `~/.tyloinfer-ts`。桌面 Agent 沿用 Studio 的模型目录；两者不能同时打开同一个目录。切换前关闭另一个应用。现有目录中的模型、配置和下载记录会保留。
+The model directory is specified by `TYLOINFER_DATA_DIR`; the CLI default is `~/.tyloinfer-ts`. The desktop Agent reuses the Studio model directory; the two must not open the same directory at the same time. Close the other application before switching. Models, configuration, and download records in the existing directory are preserved.
 
-私有 profile、缓存与临时文件都落在 `DSH_HOME` 下。Web 首次连接的认证入口由官方 Web 输出提供，不得作为公开链接、日志或发布资源传播。
+Private profiles, caches, and temporary files all live under `DSH_HOME`. The authentication entry for the first Web connection is provided by the official Web output and must not be spread as a public link, in logs, or in release resources.
 
-Host 插件的 `connectionFile` 是可选项。只有在 profile 或叠加层里显式给出 `tyloinfer-host` 的 `connectionFile`，Host 才把私有认证入口写到该路径；未给出时不写任何连接文件。检查兼容性与保留私有状态的方法见[升级说明](#升级与回退)。
+The Host plugin's `connectionFile` is optional. Only when `tyloinfer-host`'s `connectionFile` is explicitly given in the profile or an overlay does the Host write the private authentication entry to that path; otherwise no connection file is written. See [upgrade notes](#upgrade-and-rollback) for checking compatibility and preserving private state.
 
-## 在 DS Bot 中使用
+## Use in DS Bot
 
-使用同一套 Client 构建依赖，从仓库根目录生成 DS Bot 安装包，再将产物安装到现有的 DS Bot profile。将 `my-dsbot` 换成该 profile 的名称。
+Using the same Client build dependencies, generate the DS Bot installer from the repository root, then install the artifact into an existing DS Bot profile. Replace `my-dsbot` with that profile's name.
 
 ```sh
 pnpm --dir app build:dsbot
 dsh plugin --profile my-dsbot add "file:$PWD/app/plugins/dist/dsbot"
 ```
 
-DS Bot 的侧栏会显示「推理引擎」入口。启动 DS Bot 前同样设置 engine、模型适配程序和数据目录。插件注册 `tyloinfer-engine`，保留 DS Bot 原有的默认模型选择。
+The DS Bot sidebar shows an "Inference engine" entry. Before starting DS Bot, set the engine, model adapter, and data directory the same way. The plugin registers `tyloinfer-engine` and keeps DS Bot's original default model selection.
 
-## 模型登记和输出预算
+## Model registration and output budget
 
-Agent 和 DS Bot 通过公共模型代码读取模型列表。先在推理引擎页面登记并加载模型，再从对话的模型选择器中选用。模型加载页设置上下文大小；对话请求中的 `maxTokens` 和 `temperature` 直接交给 engine。
+Agent and DS Bot read the model list through the shared model code. Register and load a model on the inference engine page first, then select it from the conversation model selector. The model loading page sets the context size; `maxTokens` and `temperature` in conversation requests are passed directly to the engine.
 
-`tyloinfer-engine` 使用模型自身的加载配置。已有 profile 需要在模型选择器中选择 `tyloinfer-engine`；插件不读取或迁移旧 Server 提供方配置。
+`tyloinfer-engine` uses the model's own loading configuration. Existing profiles need to select `tyloinfer-engine` in the model selector; the plugin does not read or migrate old Server provider configuration.
 
-## 升级与回退
+## Upgrade and rollback
 
-TyloInfer推理核心、完整官方DSH运行包、外部产品插件是三个独立更新单元。升级动作全部由官方 `dsh` CLI 和 npm/pnpm 完成：插件升级不搬移模型文件或会话数据。独立Studio继续使用自己的构建与设置，不因DSH升级而要求构建Agent Client。
+The TyloInfer inference core, the complete official DSH runtime package, and the external product plugin are three independent update units. All upgrade actions are performed by the official `dsh` CLI and npm/pnpm: a plugin upgrade does not move model files or session data. Standalone Studio keeps using its own build and settings and is not required to build the Agent Client because of a DSH upgrade.
 
-### 更新前的只读预检
+### Read-only pre-check before updating
 
-从项目根目录执行；下面的路径是使用者选择的安装与私有状态位置。预检只用只读入口：
+Run from the project root; the paths below are the installation and private-state locations chosen by the user. The pre-check uses read-only entry points only:
 
 ```sh
 DSH_HOME=<private-state>/home ./app/node_modules/.bin/dsh --version
@@ -92,13 +91,12 @@ DSH_HOME=<private-state>/home ./app/node_modules/.bin/dsh --profile tyloinfer-we
 (cd app && pnpm list --depth=0)
 ```
 
-用这些输出核对 CLI、base 和 Web 的版本，再按上面的检查项确认 `engines.dsh` 和产物入口。官方 CLI 仍会启动版本不符或缺少 Client 产物的安装。核对失败时停止升级。缺少客户端产物时重新构建。[版本与产物检查](#安装布局与版本)
+Use these outputs to check the CLI, base, and Web versions, then confirm `engines.dsh` and the artifact entry points with the checks above. The official CLI still starts installations with mismatched versions or a missing Client artifact. Stop the upgrade when a check fails. Rebuild when the client artifact is missing. [Version and artifact checks](#installation-layout-and-versions)
 
+### State and rollback
 
-### 状态与回退
-
-- 替换运行包前先停止对应Host；不得把活动服务的普通目录复制冒充一致的恢复快照。当前工具没有自动停止、快照或恢复入口。
-- 私有状态独立于安装目录（`DSH_HOME`）。需要备份时应保留完整的原生会话、设置、凭据、媒体和工作区状态；仅保留浏览器连接文件不能恢复会话或授权。
-- 升级前先复制一份私有状态，在副本上演练新运行包与新插件安装。核对不一致时回到原运行包与原插件安装；不需要为一次核对失败重建profile或清空用户设置。
-- profile 已绑定某个插件安装、而你想改用另一个安装时，不要删掉旧链接来强行通过：先在私有副本里演练。跨插件安装的原子改绑／回退仍未实现。
-- 真正的新发行版运行过后，是否能读回旧版本、是否需要恢复备份，必须由该发行版的数据兼容证据决定。升级前应在隔离状态副本中检查会话、设置和凭据能否恢复。
+- Stop the corresponding Host before replacing the runtime package; do not pass off a copy of a live service's plain directory as a consistent recovery snapshot. The current tooling has no automatic stop, snapshot, or restore entry point.
+- Private state is independent of the installation directory (`DSH_HOME`). When backing up, keep the complete native sessions, settings, credentials, media, and workspace state; keeping only the browser connection file cannot restore sessions or authorization.
+- Before upgrading, copy the private state and rehearse the new runtime package and new plugin installation on the copy. When checks disagree, return to the original runtime package and plugin installation; a failed check does not require rebuilding the profile or clearing user settings.
+- When a profile is already bound to one plugin installation and you want to switch to another, do not delete the old link to force it through: rehearse in a private copy first. Atomic re-binding/rollback across plugin installations is not implemented yet.
+- After a genuinely new release has run, whether old versions can read back the data and whether backups must be restored is decided by that release's data-compatibility evidence. Before upgrading, check in an isolated state copy whether sessions, settings, and credentials can be recovered.

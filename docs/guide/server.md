@@ -8,7 +8,6 @@ Start the HTTP Server with [app/server/main.ts](../../app/server/main.ts). Use N
 
 ```sh
 pnpm install --frozen-lockfile
-uv sync --project ../tyloinfer --locked
 node server/main.ts --help
 ```
 
@@ -18,11 +17,20 @@ For a local service:
 node server/main.ts --models /absolute/models --runtime /absolute/path/to/tyloi-host
 ```
 
-Keep the matching `tyloi-engine` worker next to `tyloi-host`. Custom runtimes use the private NDJSON stdio protocol. `--runtime-argument` can be repeated for additional engine arguments. Select the Python environment for the private numerical adapter with `--adapter-python /absolute/path/to/python`. Development uses `tyloinfer/.venv` when available. Media and voice require the corresponding numerical dependencies; voice uses the `minicpmo45-realtime` Python extra.
+Keep the matching `tyloi-engine` worker next to `tyloi-host`. Custom runtimes use the private NDJSON stdio protocol. `--runtime-argument` can be repeated for additional engine arguments. For media input install FFmpeg with ffprobe. Realtime audio also uses [the voice component](../runtime/minicpmo45.md).
+
+For local Studio after `make build`, `make serve` starts the built Server. A built process runs from `app/dist`:
+
+```sh
+node app/dist/server/main.js --runtime "$PWD/build/metal/tyloi-host" \
+  --models /path/to/models --host 127.0.0.1 --port 11435 --web app/web/dist
+```
+
+Use `build/tyloi-host` on Linux and `build/tyloi-host.exe` on Windows. Omit `--web` for an API-only process. Use `--token-env NAME` to read a key from an environment variable.
 
 The default data directory is `~/.tyloinfer-ts`. Use `--data-dir` to select another directory.
 
-Load plans estimate GPU, RAM, and SSD requirements. The native engine reports actual allocation failures. [Load planning design](../architecture/server.md#6-下载与模型操作)
+Load plans estimate GPU, RAM, and SSD requirements. The native engine reports actual allocation failures. [Load planning design](../architecture/server.md#6-downloads-and-model-operations)
 
 ## Listener and authentication
 
@@ -34,7 +42,7 @@ The default address is `127.0.0.1:11435`. `--host`, `--port`, `--origin`, and `-
 
 Private clients use `/api/models`, `/api/sessions`, `/api/downloads`, and `/api/media`. Session generation requires `requestId`, `expectedRevision`, `model`, and `messages`. Download progress and retry belong to the Download resource.
 
-The OpenAI and Anthropic endpoints are `/v1/chat/completions` and `/v1/messages`. Both use the same listener and reject unsupported request fields. [API overview](../architecture/server.md#7-接口)
+The OpenAI and Anthropic endpoints are `/v1/chat/completions` and `/v1/messages`. Both use the same listener and reject unsupported request fields. [API overview](../architecture/server.md#7-interfaces)
 
 ## Model and backend support
 
@@ -87,8 +95,7 @@ the backbone from loading.
   architecture/backend combinations still require exact-artifact validation.
 - Model configuration, model graph, tokenizer data, chat templates,
   special-token metadata, and sampling profiles can be embedded as runtime
-  assets. Numbered MFQ shards are loaded directly by both Python tooling and
-  C++ workers.
+  assets. Numbered MFQ shards are loaded directly by C++ workers.
 
 ### Shared runtime capabilities
 

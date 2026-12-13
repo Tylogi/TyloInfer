@@ -1,19 +1,21 @@
 # 服务部署与性能设置
 
 以下以 **Windows / Linux、单张 NVIDIA GPU、MFQ 权重**为例，推荐配置针对
-Qwen3.8-Flash-Next 等需要 RAM 流式专家的模型。完整参数见 [`tyloinfer serve`](cli/serve.md)。
+Qwen3.8-Flash-Next 等需要 RAM 流式专家的模型。完整参数见 [TS Server](server.md)。
 
 ## 1. 构建当前版本
 
-准备 Git、uv、CMake 3.26+、CUDA Toolkit 和 C++ 编译器。Windows 使用安装了
+准备 Git、Node.js、pnpm、CMake 3.26+、CUDA Toolkit 和 C++ 编译器。Windows 使用安装了
 “使用 C++ 的桌面开发”的 Visual Studio 2022，并在 **x64 Native Tools** 终端执行；
-Linux 使用 GCC / Clang。详细要求见[构建说明](cli/build.md#backend-requirements)。
+Linux 使用 GCC / Clang。详细要求见[构建说明](build.md#backend-requirements)。
 
 ```shell
 git clone https://github.com/Tylogi/TyloInfer.git MFQ
 cd MFQ
-uv sync --project tyloinfer
-uv run --project tyloinfer tyloinfer build --backend cuda --build-type Release -j 8
+cmake -S csrc -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DTYLOINFER_BUILD_CUDA_ENGINE=ON
+cmake --build build --target tyloi-host --parallel 8
+pnpm --dir app install --frozen-lockfile
+pnpm --dir app build:server
 ```
 
 原生 CUDA 推理无需安装 PyTorch。**更新源码后重新执行构建命令**；已有的托管二进制
@@ -24,30 +26,28 @@ uv run --project tyloinfer tyloinfer build --backend cuda --build-type Release -
 Linux：
 
 ```shell
-uv run --project tyloinfer tyloinfer serve --backend cuda --model "/models/model-00001-of-00005.gguf" --context-size 32768 --max-runtime-instances 1 --port 8090 --no-web-ui
+node app/dist/server/main.js --runtime ./build/tyloi-host --models /models --max-models 1 --port 8090
 ```
 
 Windows PowerShell：
 
 ```powershell
-uv run --project tyloinfer tyloinfer serve --backend cuda --model "./Models/model-00001-of-00005.gguf" --context-size 32768 --max-runtime-instances 1 --port 8090 --no-web-ui
+node app/dist/server/main.js --runtime ./build/tyloi-host.exe --models ./Models --max-models 1 --port 8090
 ```
 
-替换模型路径；分片模型指定第一片，并保留全部配套分片和共享表文件。
-`--no-web-ui` 适合 API 部署，不需要 Node.js。需要网页界面时去掉它，按提示安装
-Node.js/npm；推理后端相同。
+指定模型目录后通过管理 API 加载模型。分片模型保留全部配套分片和共享表文件。需要网页界面时构建 Studio 并传入 `--web app/web/dist`。
 
 客户端填写 OpenAI Base URL：`http://127.0.0.1:8090/v1`。
 使用 `GET /v1/models` 返回的 `id` 作为模型名，分片序号不属于模型名。
 
-默认只接受本机连接。需要局域网访问时，设置 `TYLOINFER_SERVER_API_KEY`，再加
+默认只接受本机连接。需要局域网访问时，设置 `TYLOINFER_TOKEN`，再加
 `--host 0.0.0.0`；客户端使用服务器实际 IP 和对应 API key。
 
 ```powershell
-$env:TYLOINFER_SERVER_API_KEY = 'replace-with-your-secret'
+$env:TYLOINFER_TOKEN = 'replace-with-your-secret'
 ```
 
-Linux 用 `export TYLOINFER_SERVER_API_KEY='replace-with-your-secret'`。
+Linux 用 `export TYLOINFER_TOKEN='replace-with-your-secret'`。
 
 ## 3. 影响速度的几个设置
 
@@ -57,7 +57,7 @@ Linux 用 `export TYLOINFER_SERVER_API_KEY='replace-with-your-secret'`。
 | PP 分块 `--prefill-chunk-size` | 默认 `auto`；CUDA 按待处理输入和当前工作区预算选择，最大 `8192` | 通常省略。需要限制峰值时可设 `4096` 等较小上限；预算不足时仍会缩小 |
 | GPU 专家缓存 `--moe-gpu-cache-gb` | 在受支持路径上按显存和模型自动规划 | 通常省略。`0` 表示专家全部常驻，并非关闭专家缓存；不要直接填显卡总容量 |
 | 专家 RAM / SSD | CUDA TQ 专家优先进入显存，其余进入有界 RAM 缓存；两级都放不下的专家从 SSD 读取 | 通常保留自动预算。GPU / RAM 不长期保存同一专家的重复副本；SSD 模式优先使用本机 NVMe |
-| KV | CUDA 默认预分配，KV 量化和 SSD KV 默认关闭 | 保持默认作为起点；需要长上下文时再配置[KV 内存策略](runtime/cuda-kv-memory.md) |
+| KV | CUDA 默认预分配，KV 量化和 SSD KV 默认关闭 | 保持默认作为起点；需要长上下文时再配置[KV 内存策略](../runtime/cuda-kv-memory.md) |
 | 并发 | CUDA 每个模型默认 1 个请求 | 有并发需求再加 `--max-requests-per-runtime 2`；更多并发会增加 KV 和工作区需求 |
 | 前缀缓存 | 默认开启 | 多轮对话保留它；SSD 前缀缓存与 SSD KV 是不同功能 |
 
@@ -90,13 +90,11 @@ PowerShell 使用 `curl.exe`。加载返回 `202` 和操作 ID，通过
 
 ## 4. 快路径是否需要手工开启？
 
-**通过 `tyloinfer serve` 加载受支持的 CUDA MoE 模型时，大部分已自动配置。**
+**通过 TS Server 加载受支持的 CUDA MoE 模型时，大部分已自动配置。**
 服务会选择专家缓存、RAM 锁页、两阶段 FFN、传输复用、整层 prefill 和异步上传；
 CUDA Graph、主要融合算子默认开启。通常不需要复制一长串环境变量。
 
-直接执行 `tyloi-host` 不会经过 Python 服务的缓存和内存规划，部分原生默认值不同。
-部署应使用 `tyloinfer serve`；`--running-executable` 仅在明确需要使用匹配的预编译运行时
-时指定，避免误用另一份旧二进制。
+直接执行 `tyloi-host` 会跳过 TS Server 的缓存和内存规划。部署时通过 `--runtime` 指定同版本的 Host。
 
 旧的实验环境变量会覆盖服务默认配置。速度异常时，检查启动环境中是否遗留
 `TYLOINFER_MOE_PREFILL_LAYER=0`、`TYLOINFER_MOE_PIPELINE=0`、`TYLOINFER_RUNTIME_CUDA_GRAPH=0`、
@@ -157,4 +155,4 @@ decode 不包含首 token 出来前的等待。
 
 这份指南参考了 [Strata 的部署说明](https://github.com/Niko1221/Strata/blob/main/docs/INSTALL.md)
 和[分块、专家缓存说明](https://github.com/Niko1221/Strata/blob/main/docs/DETAILS.md)。
-参数和默认值以 MFQ 自身为准；其他后端参见[支持矩阵](runtime/support.md)和[构建说明](cli/build.md)。
+参数和默认值以 MFQ 自身为准；其他后端参见[支持矩阵](../runtime/support.md)和[构建说明](build.md)。

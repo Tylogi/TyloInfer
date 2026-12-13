@@ -1,15 +1,15 @@
-# TyloInfer Architecture
+# Native engine architecture
 
-This document defines stable responsibilities and contracts. [plan.md](plan.md) lists exact change locations, remaining
-work and acceptance; [refactor.md](refactor.md) gives implementation conventions. Source history belongs in Git.
-Target ownership does not imply that every source path has migrated or passed device verification.
+This document defines the native engine's responsibilities, module contracts and invariants. The
+[architecture overview](README.md) indexes the other design records; transport and request flow live in
+[runtime.md](runtime.md), device details in [cuda.md](cuda.md). Source history belongs in Git.
+Target ownership does not imply that every source path has passed device verification.
 
 ## Overall Structure
 
-There is one inference library, used by native Engine CLI (`tyloi-engine`) and Server (`tyloinfer-server`). Server calls
-Engine in process; Studio is a service client. Diagnostics, project Torch C++ bindings and a LibTorch reference engine
-are not products. Independent offline reference generation remains separate. Python consumer migration and HIP work
-retain the explicit scope limits in the plan.
+Studio connects to the TypeScript Server. The Server and Agent plugin use the
+[Native Host](native-host.md) over local sockets. Each model instance
+runs in its own `tyloi-engine` worker. HIP also supports a standalone worker.
 
 | Owner | Responsibility | Does not own |
 | --- | --- | --- |
@@ -50,7 +50,7 @@ Packages are standalone DLL/SO libraries loaded through the versioned C ABI in `
 Core contains the model adapter and the shared loader, but does not link package kernels or require an installed package.
 Configure with `-DTYLOINFER_MODEL_OPTIMIZATIONS=qwen4` to build the separate library; an empty value builds Core alone.
 The plugin can be added to an existing Core installation without recompiling Core. See
-[optimization packages](optimization-packages.md) for installation and compatibility.
+[optimization packages](../guide/optimization-packages.md) for installation and compatibility.
 At runtime, `TYLOINFER_MODEL_OPTIMIZATIONS=off` selects the generic model; the default `auto` uses a compatible
 installed package. Missing libraries, unsupported GPUs and incompatible interfaces select the generic implementation.
 Host adapters retain allocation and stream ownership. Only pointers, fixed-width scalars and versioned function
@@ -160,8 +160,7 @@ Prefix storage owns parsing, format identity, leases, index publication and recl
 admission while storage drains short IO/queued writes; retained readers return busy. All local Stores receive updated
 indexes. Server does not implement busy-check/delete/refresh independently. Unrelated files and identity files survive.
 
-Schema/version/migrations belong to server/storage. While the Python reader is frozen, both consumers use the single
-SQL resource at its existing path. Resource movement must preserve transaction and database compatibility.
+The shared TypeScript database layer owns schema versions, migrations and transaction compatibility.
 
 ### Request progression
 
@@ -311,7 +310,7 @@ Executor/Projector or expert caches. Preserve bias/dtype conversion order, softm
 ## Build and Macro Isolation
 
 `csrc` builds the native implementation. Model sources belong to models/CMakeLists.txt, backend sources to their backend;
-apps define entry/link relationships, not model assembly. Default `uv run --project tyloinfer tyloinfer build` produces Engine; Server is
+apps define entry/link relationships, not model assembly. Default `make build engine` produces Engine; Server is
 explicit. Backend SDK dependencies remain private, allowing public-header consumers without CUDA/Metal headers/macros.
 Native configuration/link/package needs no Torch, Python development library or extension auto-build.
 
@@ -368,18 +367,14 @@ Fixed reference results ──┴─→ Comparison report
 | --- | --- |
 | `tests/numerics/` | Case and result contract, standalone reference generation scripts, fixed samples, comparison and reporting; the reference framework is imported only in the corresponding generation script |
 | `csrc/tests/`, `engine/backends/<device>/tests/` | Reuse the existing test entry points to run native op, state and backend cases; simple ops keep an independent CPU math formula as reference |
-| `tyloinfer/evaluation/` | Existing model quality evaluation; Python migration remains excluded |
 
-Native test interfaces cover larger compute-block and model cases and their observation points. Pending consumer
-migrations and verification are tracked in [plan.md](plan.md).
+Native test interfaces cover larger compute-block and model cases and their observation points.
 
 The reference generator uses PyTorch ops, upstream model implementations or simple CPU math implementations; each case
 states its reference source and support scope, and rewriting every model is not required. An independent numeric
 comparison must not produce expected values by calling the native op, kernel or the same decode implementation under
 test.
-Comparison between native paths is implementation-consistency verification. The existing `reference_cuda.py` calls
-TyloInfer native programs and can serve as a regression or quality evaluation baseline, but it is not an independent
-numeric reference just because it is named reference.
+Comparison between native paths is implementation-consistency verification. An independent reference must use a different implementation.
 
 ### Case and Result Contracts
 
@@ -450,7 +445,6 @@ and fixed regressions run once their native test interfaces are migrated. Source
 
 ## Documentation maintenance
 
-Architecture records a contract once under its owner. Plan records next actions with file/symbol, change and acceptance;
-completed source work retains only its pending verification. Do not append commit narratives, competing priority lists
-or repeated prohibitions. Update an existing statement when evidence changes; keep supported numerical/lifetime
+Architecture records a contract once under its owner; completed source work retains only its pending
+verification. Do not append commit narratives, competing priority lists or repeated prohibitions. Update an existing statement when evidence changes; keep supported numerical/lifetime
 constraints and explicit scope exclusions. File movement and compilation are not numerical acceptance.

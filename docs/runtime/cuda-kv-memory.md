@@ -366,4 +366,4 @@ Grid vision weights remain in RAM by default and move to VRAM for each encoder
 stage. Its workspace estimate includes decoded projection weights and MLP
 activations. Fused tanh GELU avoids retaining a chain of full-sized temporaries.
 Windows image requests support the authenticated binary tensor-file transport
-used by the Python server, with file ownership, shape and token validation.
+used by the TypeScript Server, with file ownership, shape and token validation.

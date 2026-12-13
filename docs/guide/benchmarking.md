@@ -11,9 +11,7 @@ using token counts, not characters.
 Start a single-model, single-request server:
 
 ```sh
-uv run --project tyloinfer tyloinfer serve --model /models/model.gguf \
-  --context-size 32768 --max-runtime-instances 1 \
-  --max-requests-per-runtime 1 --no-web-ui
+node app/dist/server/main.js --runtime build/metal/tyloi-host --models /models --max-models 1 --max-requests 1
 ```
 
 Get the loaded model's ID from `/v1/models`. Save a public or synthetic test
@@ -40,10 +38,10 @@ curl --fail-with-body http://127.0.0.1:8090/v1/chat/completions \
 ```
 
 In PowerShell, use `curl.exe` and put the command on one line. Authentication
-and curl compatibility are covered in the [serving guide](serve.md#first-api-request).
+and curl compatibility are covered in the [serving guide](server.md#api-access).
 
 For native MTP or DFlash2, configure a matching
-[companion](serve.md#speculative-decoding-mtp--dflash2) before launch, then
+[companion](../architecture/runtime.md#speculative-decoding) before launch, then
 set `"enable_mtp": true` and choose `mtp_max_draft_tokens`. Run each mode in a
 fresh process and check the returned `mfq_metrics` for the mode actually used.
 
@@ -66,4 +64,4 @@ directory and measure its first request again. Keep later requests and
 prefix-hit measurements separate. Preserve each
 sample and use a consistent summary, such as the median. Match expert residency,
 KV settings and concurrency across engines; measure
-[continuous batching](runtime/cuda-continuous-batching.md) separately.
+[continuous batching](../runtime/cuda-continuous-batching.md) separately.

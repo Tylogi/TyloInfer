@@ -40,7 +40,7 @@ the backbone from loading.
 - GGUF and TQ checkpoints are public model-file inputs; `.mfq` remains a
   recognized suffix for the shared `MFQ1` container. File recognition does not
   imply support for every tensor type or graph. Legacy NINT/NVQ/MFE/SQ operators
-  require an explicit [compatibility build](../build.md#native-format-profiles)
+  require an explicit [compatibility build](../guide/build.md#native-format-profiles)
   and must not be assumed present in the default runtime.
 - A backend-neutral model-source contract exposes direct TQ/MFQ-container and
   native HF Safetensors loading to CUDA and Metal. CUDA directly consumes native MXFP8
@@ -49,8 +49,7 @@ the backbone from loading.
   architecture/backend combinations still require exact-artifact validation.
 - Model configuration, model graph, tokenizer data, chat templates,
   special-token metadata, and sampling profiles can be embedded as runtime
-  assets. Numbered MFQ shards are loaded directly by both Python tooling and
-  C++ workers.
+  assets. C++ workers load numbered MFQ shards directly.
 
 ## Shared runtime capabilities
 
@@ -93,7 +92,7 @@ the internal SSD.
 
 The native Metal worker continuously batches eligible Flash-Next requests,
 including ordinary decode, native MTP, and DFlash2. See
-[Metal native serving](../serve.md#metal-native-serving) for the required
+[Metal native serving](../architecture/runtime.md#speculative-decoding) for the required
 weights, setup, and request parameters.
 
 ### AMD GPUs and ROCm (HIP)
@@ -110,5 +109,5 @@ stubbed.
 MiniCPM-o setup and modality details are in the
 [MiniCPM-o 4.5 runtime guide](minicpmo45.md).
 
-Build requirements and backend selection: [build the C++ runtime](../build.md).
-Serving and model-pool configuration: [`python -m serve`](../serve.md).
+Build requirements and backend selection: [build the C++ runtime](../guide/build.md).
+Serving and model-pool configuration: [TypeScript Server](../guide/server.md).

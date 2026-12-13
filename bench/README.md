@@ -3,13 +3,13 @@
 使用独立服务和真实模型运行验收。复用生产配置中的加载参数、显存与内存预算、KV 精度及放置策略。速度对比使用相同模型、提示词、采样参数和输出上限。
 
 ```sh
-python bench/live_api_test.py --url http://127.0.0.1:8090 --backend cuda --model benchmark-model --prefix-min 256 --concurrent 2
-python bench/api_bench.py bench/api_bench.example.json --only 4k-vram-hot --output results.json
+node bench/live_api_test.mjs --url http://127.0.0.1:8090 --backend cuda --model benchmark-model --prefix-min 256 --concurrent 2
+node bench/api_bench.mjs bench/api_bench.example.json --only 4k-vram-hot --output results.json
 ```
 
-`live_api_test.py` 通过服务验证加载、普通生成、流式输出、前缀复用和合批。使用 `--kind d1` 或 `--kind jev` 验证决策请求。`--native-url` 可检查实际生成的推测草稿和视觉输入，`--dsh-url` 与 `--dsbot-url` 可检查 Agent 宿主连接。未提供的可选模型和宿主显示为跳过。
+`live_api_test.mjs` 通过服务验证加载、普通生成、流式输出、前缀复用和合批。使用 `--kind d1` 或 `--kind jev` 验证决策请求。`--native-url` 可检查实际生成的推测草稿和视觉输入，`--dsh-url` 与 `--dsbot-url` 可检查 Agent 宿主连接。未提供的可选模型和宿主显示为跳过。
 
-`api_bench.py` 使用运行中的引擎，按配置验证 KV 放置。每路记录首 token 延迟、预填充和稳定生成速度。并发合计使用所有请求共用的实测时间，扣除各路首个生成组的 token。已有同条件基线可写入 `accept`，每个条件独立判定。
+`api_bench.mjs` 使用运行中的引擎，按配置验证 KV 放置。每路记录首 token 延迟、预填充和稳定生成速度。并发合计使用所有请求共用的实测时间，扣除各路首个生成组的 token。已有同条件基线可写入 `accept`，每个条件独立判定。
 
 | 场景 | 需要核验 |
 | --- | --- |
