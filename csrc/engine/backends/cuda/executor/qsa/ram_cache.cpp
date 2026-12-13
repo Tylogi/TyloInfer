@@ -2346,7 +2346,9 @@ QsaRamCache::Tensor QsaRamCache::stage(const Tensor& selected,int queries,int co
     // New GPU appends are not immutable RAM records yet. They bypass the
     // persistent LRU until their archive has completed and been published.
     const bool unique=!prefill_stage && unique_selection && queries==1 && !has_ssd && !selection_ready;
-    const auto shared_sets=unique?QsaSharedRamStageCache::set_count(s.shared_cache_bytes,std::min(s.cache_stride,s.spill_stride)):0;
+    const bool window=!prefill_stage && !has_ssd && !selection_ready && queries>1 &&
+        queries<=32 && count<=1024 && s.cache_directory.defined();
+    const auto shared_sets=(unique || window)?QsaSharedRamStageCache::set_count(s.shared_cache_bytes,std::min(s.cache_stride,s.spill_stride)):0;
     if(shared_sets && !s.shared_cache_stream) {
         const auto* executor=Executor::active();
         if(executor && executor->kv_memory())s.shared_cache_stream=stream;
@@ -2360,12 +2362,13 @@ QsaRamCache::Tensor QsaRamCache::stage(const Tensor& selected,int queries,int co
         static_cast<const qsa::RamStageCache*>(s.cache_parameters.data_ptr())));
     else if(shared_sets && s.shared_cache_stream && *s.shared_cache_stream==stream) {
         if(s.cache_directory.defined())check(qsa::tq_stage_ram_selected_fixed(
-            s.sources.data_ptr<qsa::RamBlockView>(),s.capacity,selected.data_ptr<qsa::SelectedBlock>(),count,
+            s.sources.data_ptr<qsa::RamBlockView>(),s.capacity,selected.data_ptr<qsa::SelectedBlock>(),queries*count,
             a.views.data_ptr<qsa::TqBlockView>(),a.payload.data_ptr(),a.payload.numel(),a.stride,
             s.cache_parameters.data_ptr<qsa::RamStageCache>(),s.cache_directory.data_ptr<std::int32_t>(),
             nullptr,nullptr,stream,appended>0?qsa::RamStageAppend{live.data_ptr<qsa::TqBlockView>(),
                 position.defined()?position.data_ptr<int64_t>():nullptr,host_position,appended,
-                unsigned(s.fp16_bytes),unsigned(s.affine_bytes)}:qsa::RamStageAppend{}));
+                unsigned(s.fp16_bytes),unsigned(s.affine_bytes)}:qsa::RamStageAppend{},
+                window?a.first.data_ptr<std::uint32_t>():nullptr));
         else {
         qsa::RamStageCache envelope;
         envelope.sets=int(shared_sets);
