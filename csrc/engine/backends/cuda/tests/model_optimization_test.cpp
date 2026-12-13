@@ -605,11 +605,13 @@ static void test_gate_up(const models::qwen4::Layer& layer) {
                 same_hidden(hidden,hidden_expected);
                 std::cout<<"gate_up type="<<int(type)<<" M="<<tokens<<" generic_us="<<before<<" paired_us="<<paired<<" fused_us="<<fused<<'\n';
             }
-            if(empty_timing && rows==512 && tokens<=4 && !masked) {
+            if(empty_timing && rows==512 && !masked) {
                 ga.fill_(0);ua.fill_(0);baseline(0);
+                const auto paired=residual_time([&](int i){optimized(i,false);});
+                same(gate,gate_expected);same(up,up_expected);same(hidden,hidden_expected);
                 const auto us=residual_time([&](int i){optimized(i,true);});
                 same(hidden,hidden_expected);
-                std::cout<<"gate_up_empty type="<<int(type)<<" M="<<tokens<<" us="<<us<<'\n';
+                std::cout<<"gate_up_empty type="<<int(type)<<" M="<<tokens<<" us="<<us<<" paired_us="<<paired<<'\n';
             }
         }
     }

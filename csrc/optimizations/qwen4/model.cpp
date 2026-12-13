@@ -271,11 +271,9 @@ DenseTensor project_expert_gate_up(const Tensor& gate, const Tensor& up, const T
     const auto pairs=rows.tokens*rows.routes;
     auto hidden=cuda::empty({std::int64_t(pairs*cuda::gguf::q8_row_bytes(gw.out))},gate_input.options());
     DenseTensor output;
-    // The larger fused tile wins for one or two tokens; wider windows keep
-    // the projection tile small and run the Q8 epilogue separately.
-    // IQ4's two-token grouped path favors the smaller paired tile. The
-    // singleton path benefits from eliminating the separate Q8 epilogue.
-    const bool fused=rows.tokens<=2 && (gw.type!=GGML_TYPE_IQ4_XS || rows.tokens==1);
+    // Pack the hidden block directly, including slots masked out of the
+    // streamed pass. Two IQ4 rows favor the smaller paired projection tile.
+    const bool fused=rows.tokens!=2 || gw.type!=GGML_TYPE_IQ4_XS;
     if(!fused)output=cuda::empty({2,pairs,gw.out},gate_input.options().dtype(kFloat32));
     for(const auto& value:{gate_input,up_input,gate_addresses,up_addresses,rows.device_ids,rows.device_groups,hidden,output})
         if(value.defined())value.record_stream(reinterpret_cast<std::uintptr_t>(stream.stream()),stream.lifetime());

@@ -39,14 +39,24 @@ __global__ void paired_gate_up(const std::uint64_t* gate,const std::uint64_t* up
     const int count=group?group->count:1;
     const auto ga=expert>=0 && expert<experts?gate[expert]:0;
     const auto ua=expert>=0 && expert<experts?up[expert]:0;
-    if constexpr(Fused)if(!ga && !ua) {
-        // Missing projections produce an all-zero packet without staging inputs.
-        constexpr int Words=sizeof(block_q8_1)/sizeof(unsigned);
-        if(tid<count*Words) {
-            const int token=tid/Words;
-            const int slot=group?group->slots[token]:group_index;
-            auto* output=reinterpret_cast<unsigned*>(hidden+std::int64_t(slot)*(rows/32)+blockIdx.x);
-            output[tid%Words]=0;
+    if(!ga && !ua) {
+        // A resident hit leaves both streamed addresses empty. Clear the
+        // matching slots without fetching their inputs or reducing zero dots.
+        if constexpr(Fused) {
+            constexpr int Words=sizeof(block_q8_1)/sizeof(unsigned);
+            if(tid<count*Words) {
+                const int token=tid/Words;
+                const int slot=group?group->slots[token]:group_index;
+                auto* output=reinterpret_cast<unsigned*>(hidden+std::int64_t(slot)*(rows/32)+blockIdx.x);
+                output[tid%Words]=0;
+            }
+        } else if(tid<count*Tile) {
+            const int column=int(blockIdx.x)*Tile+tid%Tile;
+            const int slot=group?group->slots[tid/Tile]:group_index;
+            if(column<rows) {
+                const auto index=std::int64_t(slot)*rows+column;
+                gate_output[index]=up_output[index]=0.f;
+            }
         }
         return;
     }
