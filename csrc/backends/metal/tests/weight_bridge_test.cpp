@@ -822,8 +822,9 @@ void experts(bool combined, ggml_type type = GGML_TYPE_Q8_0) {
     source.add(prefix + "down.weight", {count, width, hidden}, down, type);
     weights::Cache owner;
     const auto loader = owner.loader(source, {}, {.target = device});
-    auto gu = loader.routed_gate_up("model.layers.0.mlp", 0, count, hidden, width);
-    auto d = loader.routed(prefix + "down.weight", 0, count, width, hidden);
+    // The slot and model layer need not agree (sparse prefixes, lexical sorting).
+    auto gu = loader.routed_gate_up("model.layers.0.mlp", 7, count, hidden, width);
+    auto d = loader.routed(prefix + "down.weight", 7, count, width, hidden);
     weights::prepare_experts(gu, d, top, 0);
     auto g = source.decoded(prefix + (combined ? "gate_up.weight" : "gate.weight"));
     auto u = combined ? g : source.decoded(prefix + "up.weight");
@@ -866,6 +867,17 @@ void experts(bool combined, ggml_type type = GGML_TYPE_Q8_0) {
                 expected[r * width + o] += scores[r * top + k] * mid[h] * dw[(e * width + o) * hidden + h];
         }
         compare(result.values, expected, 8e-4f, "expert segments differ from decoded CPU FFN");
+        const auto activity = owner.expert_activity();
+        require(activity.size() == 1 && activity.front().layer == 7 && activity.front().device == 0,
+            "Metal expert telemetry used a physical slot as the model layer");
+        const auto& row = activity.front();
+        require(row.sampled && row.heat.size() == count && row.resident.size() == count,
+            "Metal expert telemetry is missing a route or resident row");
+        for (int id : routes) require(row.heat[id] > 0, "routed expert was not counted");
+        const auto present = std::count(row.resident.begin(), row.resident.end(), 255);
+        require(round == 0 || round == 4 ? present == count : present > 0 && present < count,
+            "expert telemetry did not follow the cache budget");
+        require(owner.expert_activity().front().heat == row.heat, "snapshot recounted a route");
         const auto unique = ops::Ffn::routed(input, weights, batch, {.unique_per_token = true});
         compare(unique.values, expected, 8e-4f, "unique expert routes differ from decoded CPU FFN");
         owner.drain();
@@ -917,6 +929,13 @@ void fused_moe(bool combined) {
         require(bool(output), "resident fused MoE declined an eligible row count");
         auto actual = mx::astype(metal::as_array(*output), mx::float32); actual.eval();
         std::vector<float> expected(actual.data<float>(), actual.data<float>() + actual.size());
+        const auto activity = owner.expert_activity();
+        require(activity.size() == 1 && activity[0].sampled && activity[0].heat.size() == count,
+            "fused GGUF routing was not sampled");
+        require(std::accumulate(activity[0].heat.begin(), activity[0].heat.end(), 0.f) == rows * top,
+            "fused GGUF telemetry lost routes or counted the shared expert");
+        require(std::count(activity[0].resident.begin(), activity[0].resident.end(), 255) == count,
+            "native GGUF bank reported as streamed");
         output.reset();
         for (const ops::MoeExecution execution : {ops::MoeExecution{true, false}, ops::MoeExecution{true, true}}) {
             auto verified = plan->forward(input, execution);

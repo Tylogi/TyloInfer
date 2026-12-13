@@ -43,6 +43,7 @@ public:
     std::size_t backing_bytes() const noexcept override;
     std::size_t resident_bytes() const noexcept override;
     std::size_t set_limit(std::size_t bytes) override;
+    weights::ExpertActivitySnapshot expert_activity() const override;
     MlxSsdExpertCacheStats stats() const override;
     void clear() override;
 private:

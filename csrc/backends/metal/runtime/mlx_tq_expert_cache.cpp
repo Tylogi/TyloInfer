@@ -12,6 +12,7 @@
 #include "engine/backends/metal/native/resident_allocations.h"
 #include "mlx_resource_telemetry.h"
 #include "mlx_kernel_prepare.h"
+#include "mlx_expert_activity.h"
 #include "engine/backends/metal/native/tq_pool.h"
 #include "engine/backends/cpu/native/host_parallel.h"
 
@@ -388,6 +389,7 @@ struct MlxTqExpertCache::Impl {
         std::array<Bank, 3> banks;
         std::unique_ptr<MlxTqExpertWeights> weights;
         int experts = 0, cached = 0;
+        ExpertHeat heat;
     };
     struct Entry {
         std::size_t layer = 0;
@@ -708,6 +710,7 @@ struct MlxTqExpertCache::Impl {
 
     void record_hot_route(const HotRoute& route) {
         auto& layer = layers[route.layer];
+        layer.heat.observe(route.ids, layer.experts);
         std::array<bool, 1024> selected{};
         const auto* ids = route.ids.data<int>();
         for (int row = 0; row < route.ids.shape(0); ++row)
@@ -1058,6 +1061,7 @@ struct MlxTqExpertCache::Impl {
         const auto sync_start = Clock::now();
         auto host = resident_work ? resident_work->routes : contiguous(astype(route_ids, int32));
         finish_pending(&host);
+        if (!preload) layer.heat.observe(host, layer.experts);
         route_ns.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-sync_start).count());
         const auto prepared_from = Clock::now();
         std::vector<int> active;
@@ -1323,6 +1327,17 @@ array MlxTqExpertCache::apply_ffn(std::size_t layer, const array& input,
     return impl_->apply_ffn(layer, input, ids, weights, limit, gelu, parallel);
 }
 
+weights::ExpertActivitySnapshot MlxTqExpertCache::expert_activity() const {
+    std::lock_guard lock(impl_->execution);
+    impl_->drain_completed();
+    weights::ExpertActivitySnapshot rows;
+    rows.reserve(impl_->layers.size());
+    for (const auto& layer : impl_->layers) rows.push_back(layer.heat.snapshot(layer.experts));
+    for (const auto& [key, entry] : impl_->entries.entries())
+        rows[key >> 32].resident[std::uint32_t(key)] = 255;
+    return rows;
+}
+
 MlxTqExpertCacheStats MlxTqExpertCache::stats() const {
     std::lock_guard lock(impl_->execution);
     impl_->drain_completed();
@@ -1383,6 +1398,7 @@ void MlxTqExpertCache::clear() {
     impl_->finish_prefill();
     impl_->finish_pending();
     impl_->lookahead.reset();
+    for (auto& layer : impl_->layers) layer.heat = {};
     while (!impl_->entries.empty()) impl_->erase(*impl_->entries.oldest());
 }
 

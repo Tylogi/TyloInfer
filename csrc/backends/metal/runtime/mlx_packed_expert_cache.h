@@ -1,5 +1,7 @@
 #pragma once
 
+#include "engine/weights/cache/activity.h"
+
 #include "mlx_ssd_expert_cache.h"
 
 namespace tyloi::metal {
@@ -24,6 +26,7 @@ public:
     virtual std::size_t resident_bytes() const noexcept = 0;
     virtual std::size_t set_limit(std::size_t bytes) = 0;
     std::size_t trim(std::size_t bytes) { return set_limit(bytes); }
+    virtual weights::ExpertActivitySnapshot expert_activity() const = 0;
     virtual MlxSsdExpertCacheStats stats() const = 0;
     virtual void clear() = 0;
 };

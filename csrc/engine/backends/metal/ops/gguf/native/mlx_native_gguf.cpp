@@ -131,6 +131,7 @@ struct Graph {
     std::vector<std::shared_ptr<Pipeline>> pipelines;
     std::size_t inputs = 0;
     std::uint64_t sparse_weight_inputs = 0;
+    std::size_t route_slot = 0;
     bool pooled = false;
     bool specialize_moe_columns = false;
     std::uint32_t direct_tile_bound = 0;
@@ -269,6 +270,14 @@ public:
         for (std::size_t i = 0; i < graph_->scratch.size(); ++i) {
             const auto bytes = graph_->scratch[i];
             auto value = [&] {
+                // A sampled router writes its usual IDs directly to an MLX output.
+                // The next layer may overwrite pooled scratch before CPU inspection.
+                if (outputs.size() == 2 && storage.size() == graph_->route_slot) {
+                    auto& routes = outputs[1];
+                    if (routes.nbytes() != bytes) throw std::logic_error("Metal route output size mismatch");
+                    routes.set_data(allocator::malloc(bytes));
+                    return routes;
+                }
                 if (pool && !graph_->clear[i]) {
                     auto& slot = pool->buffers[i];
                     const auto previous = slot ? slot->nbytes() : 0;
@@ -842,7 +851,7 @@ array mlx_native_gguf_ffn(const MlxNativeGgufWeight& gate, const MlxNativeGgufWe
 }
 
 array mlx_native_gguf_moe(const MlxNativeGgufMoe& weights, const array& input,
-    bool uniform_expert_rows, bool use_short_expert_tiles) {
+    bool uniform_expert_rows, bool use_short_expert_tiles, std::optional<array>* selected_experts) {
     const int width = weights.routed[0].width, actual = int(input.size() / width);
     if (input.ndim() < 2 || input.shape(-1) != width || actual < 1)
         throw std::invalid_argument("native GGUF MoE input shape differs");
@@ -852,7 +861,7 @@ array mlx_native_gguf_moe(const MlxNativeGgufMoe& weights, const array& input,
         for (int begin = 0; begin < actual; begin += SPLASH_PREFILL_TOKEN_BUDGET)
             chunks.push_back(mlx_native_gguf_moe(weights,
                 slice(flat, {begin, 0}, {std::min(actual, begin + int(SPLASH_PREFILL_TOKEN_BUDGET)), width}),
-                uniform_expert_rows));
+                uniform_expert_rows, false, begin == 0 ? selected_experts : nullptr));
         return reshape(concatenate(chunks, 0), input.shape());
     }
     const bool short_expert_tiles = uniform_expert_rows && use_short_expert_tiles && actual <= 32;
@@ -915,6 +924,7 @@ array mlx_native_gguf_moe(const MlxNativeGgufMoe& weights, const array& input,
             const auto scores = result->temporary(std::size_t(actual) * shape.routerWidth() * 4);
             const auto ids = result->temporary(std::size_t(actual) * routes * 4), probabilities = result->temporary(std::size_t(actual) * routes * 4);
             const auto middle = result->temporary(std::size_t(actual) * (pair ? 2 : 1) * routes * intermediate * 2);
+            result->route_slot = ids.slot();
             MoE::addRoutes(result->commands, {0, x.nbytes()}, block.router, block.sharedScalarGate, scores,
                 ids, probabilities, actual, shape, configuration.ggufRouterTile);
             const auto fields = [](const BlockExpertProjection& p) {
@@ -982,12 +992,20 @@ array mlx_native_gguf_moe(const MlxNativeGgufMoe& weights, const array& input,
         MoeScratch work;
         for (const auto& field : kMoeScratchFields)
             work.*field.buffer = result->temporary(plan.workspace().*field.bytes, field.buffer == &MoeScratch::routeRows);
+        result->route_slot = work.selectedExperts.slot();
         const auto residual = result->temporary(std::size_t(rows) * width * 2, true);
         MoE::add(result->commands, {.input = {0, x.nbytes()}, .residual = residual,
             .output = {result->inputs, std::uint64_t(rows) * width * 2}, .scratch = work}, block, plan);
         return result;
     });
-    auto result = execute(graph, std::move(inputs), {rows, width}, bfloat16);
+    auto result = [&] {
+        if (!selected_experts) return execute(graph, std::move(inputs), {rows, width}, bfloat16);
+        graph->finish();
+        auto outputs = array::make_arrays({{rows, width}, {rows, weights.top_k + 1}}, {bfloat16, uint32},
+            std::make_shared<NativeGraph>(default_stream(Device::gpu), graph), inputs);
+        *selected_experts = std::move(outputs[1]);
+        return std::move(outputs[0]);
+    }();
     return reshape(astype(result, input.dtype()), input.shape());
 }
 

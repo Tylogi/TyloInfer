@@ -27,7 +27,8 @@ std::array<mlx::core::array, 2> mlx_native_gguf_hyper(const mlx::core::array& st
     const mlx::core::array* inject);
 MlxNativeGgufWeight mlx_native_gguf_float(const mlx::core::array& weight);
 mlx::core::array mlx_native_gguf_moe(const MlxNativeGgufMoe& weights, const mlx::core::array& input,
-    bool uniform_expert_rows = false, bool use_short_expert_tiles = false);
+    bool uniform_expert_rows = false, bool use_short_expert_tiles = false,
+    std::optional<mlx::core::array>* selected_experts = nullptr);
 bool mlx_native_gguf_supported(int ggml_type, int rows, int width) noexcept;
 std::optional<std::size_t> mlx_native_gguf_packed_bytes(int ggml_type, int rows, int width) noexcept;
 MlxNativeGgufWeight mlx_native_gguf_pack(const mlx::core::array& packed,

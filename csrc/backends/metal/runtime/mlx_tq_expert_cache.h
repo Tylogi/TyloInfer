@@ -1,5 +1,7 @@
 #pragma once
 
+#include "engine/weights/cache/activity.h"
+
 #include "mlx_tq.h"
 
 #include <cstddef>
@@ -74,6 +76,7 @@ public:
     mlx::core::array apply_ffn(std::size_t layer, const mlx::core::array& input,
         const mlx::core::array& ids, const mlx::core::array& weights,
         float limit = 0.f, bool gelu = false, const mlx::core::array* parallel = nullptr);
+    weights::ExpertActivitySnapshot expert_activity() const;
     MlxTqExpertCacheStats stats() const;
     std::size_t limit_bytes() const noexcept;
     std::size_t backing_bytes() const noexcept;
