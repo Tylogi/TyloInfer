@@ -110,13 +110,32 @@ void MlxAffineExpertCache::prepare_layer(std::size_t index, int top_k, float lim
                 zeros({rows, top_k}, int32), zeros({rows, top_k}, float32), limit));
     });
 }
+bool MlxAffineExpertCache::requires_row_admission() const noexcept { return !impl_->cache->preloaded(); }
+
+array MlxAffineExpertCache::apply_unique_ffn(std::size_t index, const array& input, const array& ids,
+        const array& scores, float limit) {
+    return apply_ffn_impl(index, input, ids, scores, nullptr, limit, true);
+}
+
 array MlxAffineExpertCache::apply_ffn(std::size_t index, const array& input, const array& ids, const array& weights,
     const array* parallel, float swiglu_limit) {
+    return apply_ffn_impl(index, input, ids, weights, parallel, swiglu_limit, false);
+}
+
+array MlxAffineExpertCache::apply_ffn_impl(std::size_t index, const array& input, const array& ids, const array& weights,
+    const array* parallel, float swiglu_limit, bool unique_per_token) {
     if (!std::isfinite(swiglu_limit) || swiglu_limit < 0.f) throw std::invalid_argument("invalid MLX SwiGLU limit");
     const auto& shape = impl_->layers.at(index)[0].shape;
     if (ids.ndim() != 2 || weights.shape() != ids.shape() || input.ndim() < 1 || input.shape(-1) != shape[2] ||
         input.size() / shape[2] != std::size_t(ids.shape(0)))
         throw std::invalid_argument("MLX expert FFN inputs disagree");
+    // Only the router's own top-k path guarantees valid, distinct ids.
+    // Arbitrary ids and partial residency still need CPU admission.
+    if (unique_per_token && impl_->cache->preloaded()) {
+        if (auto output = impl_->cache->apply_preloaded(index, ids, [&] {
+                return ffn(impl_->layer_weights(index), input, ids, weights, swiglu_limit);
+            })) return astype(*output, input.dtype());
+    }
     std::optional<MlxExpertRouteTiles> plan;
     auto result = impl_->cache->apply(index, ids, 6, [&] {
         const auto& layer = impl_->layer_weights(index);
@@ -129,7 +148,7 @@ array MlxAffineExpertCache::apply_ffn(std::size_t index, const array& input, con
     return result.dtype() == input.dtype() ? result : astype(result, input.dtype());
 }
 std::size_t MlxAffineExpertCache::limit_bytes() const noexcept { return impl_->cache->limit_bytes(); }
-void MlxAffineExpertCache::preload() { impl_->cache->preload(); }
+void MlxAffineExpertCache::preload() { impl_->cache->preload(true); }
 void MlxAffineExpertCache::drain() { impl_->cache->drain(); }
 std::size_t MlxAffineExpertCache::backing_bytes() const noexcept { return impl_->cache->backing_bytes(); }
 std::size_t MlxAffineExpertCache::resident_bytes() const noexcept { return impl_->cache->resident_bytes(); }

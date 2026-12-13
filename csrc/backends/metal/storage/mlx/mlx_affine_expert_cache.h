@@ -34,6 +34,9 @@ public:
     mlx::core::array apply_ffn(std::size_t layer, const mlx::core::array& input,
         const mlx::core::array& ids, const mlx::core::array& weights,
         const mlx::core::array* parallel = nullptr, float swiglu_limit = 0.f) override;
+    mlx::core::array apply_unique_ffn(std::size_t layer, const mlx::core::array& input,
+        const mlx::core::array& ids, const mlx::core::array& weights, float swiglu_limit = 0.f) override;
+    bool requires_row_admission() const noexcept override;
     void validate_layer(std::size_t layer, int experts, int input, int intermediate) const override;
     void prepare_layer(std::size_t layer, int top_k, float limit = 0.f) const override;
     void preload() override;
@@ -47,6 +50,9 @@ public:
     MlxSsdExpertCacheStats stats() const override;
     void clear() override;
 private:
+    mlx::core::array apply_ffn_impl(std::size_t layer, const mlx::core::array& input,
+        const mlx::core::array& ids, const mlx::core::array& weights, const mlx::core::array* parallel,
+        float swiglu_limit, bool unique_per_token);
     static Plan plan_legacy(const MfqContainer& model, const std::vector<std::string>& prefixes);
     struct Impl;
     std::shared_ptr<Impl> impl_;

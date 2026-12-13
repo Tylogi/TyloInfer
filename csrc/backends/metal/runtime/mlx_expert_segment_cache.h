@@ -6,6 +6,7 @@
 #include "engine/weights/moe/residency/segments.h"
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -64,6 +65,10 @@ private:
     static Plan plan_legacy(const MfqContainer& model, std::vector<tyloi::weights::Segments> layers);
     friend class MlxGgufExpertCache;
     friend class MlxAffineExpertCache;
+    void preload(bool keep_routes);
+    bool preloaded() const noexcept;
+    std::optional<mlx::core::array> apply_preloaded(std::size_t layer, const mlx::core::array& ids,
+        const std::function<mlx::core::array()>& project);
     struct Impl;
     std::shared_ptr<Impl> impl_;
 };

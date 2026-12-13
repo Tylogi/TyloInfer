@@ -12,6 +12,7 @@
 #include "backends/metal/runtime/mlx_projection_batch.h"
 #include "backends/metal/runtime/mlx_tq_expert_cache.h"
 #include "backends/metal/storage/gguf/mlx_gguf_expert_cache.h"
+#include "backends/metal/storage/mlx/mlx_affine_expert_cache.h"
 #include "backends/metal/runtime/mlx_kernel_prepare.h"
 #include "engine/weights/memory.h"
 
@@ -363,7 +364,8 @@ RoutedExperts Ffn::routed(const Tensor& input, const Tensor& route_weights,
                 return cache->apply_ffn(gate->layer(), metal::as_array(input), ids, weights,
                                         static_cast<float>(spec.swiglu_limit), false);
             } else {
-                if (spec.unique_per_token)
+                if (spec.unique_per_token || (metal::is_topk_ids(b.ids, b.down.size(0)) &&
+                        dynamic_cast<const metal::MlxAffineExpertCache*>(cache.get())))
                     return cache->apply_unique_ffn(gate->layer(), metal::as_array(input), ids, weights,
                                                    static_cast<float>(spec.swiglu_limit));
                 return cache->apply_ffn(gate->layer(), metal::as_array(input), ids, weights, nullptr,

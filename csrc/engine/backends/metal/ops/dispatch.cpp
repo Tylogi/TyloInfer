@@ -377,7 +377,7 @@ SelectedExperts topk(const Tensor& logits, std::int64_t count, const MoeRouting&
         routing.activation == RouterActivation::sqrt_softplus,
         routing.normalize, routing.delayed_softmax, b, std::nullopt, 1e-20f,
         static_cast<float>(routing.scale), false);
-    return {tensor(std::move(result.ids)), tensor(std::move(result.weights))};
+    return {metal::topk_ids(std::move(result.ids), logits.size(-1)), tensor(std::move(result.weights))};
 }
 
 SelectedExperts hash_route(const Tensor&, const Tensor&, const Tensor&, double) {
