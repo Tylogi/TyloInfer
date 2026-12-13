@@ -1450,8 +1450,10 @@ public:
             maximum = std::max(maximum, rows(start, end - start));
             start = end;
         }
-        (void)scratch(gate_up_, maximum, joined ? gate.out : 2 * gate.out);
-        if (!float_output) (void)scratch(output_, maximum, down.out);
+        // Down consumes the quantized activation only after the last Gate/Up
+        // tile has read its products. The two phases use the same CUDA stream.
+        const auto width = joined ? gate.out : 2 * gate.out;
+        (void)scratch(maximum, float_output ? width : std::max(width, down.out));
     }
 
     const DenseTensor& hidden_workspace(std::int64_t bytes) {
@@ -1469,7 +1471,7 @@ public:
             const std::function<DenseTensor(const DenseTensor&)>& joined_activation) {
         const auto count = rows(first, gate_images.size());
         const auto width = joined_activation ? gate.out : 2 * gate.out;
-        auto gu = scratch(gate_up_, count, width);
+        auto gu = scratch(count, width);
         product(gate, gate_images, first, max_rows, gate_input_, gu.data_ptr<float>(), width, true, direct_[0]);
         if (joined_activation) {
             auto hidden = joined_activation(gu);
@@ -1500,7 +1502,7 @@ public:
             std::size_t first, std::int64_t max_rows, const DenseTensor& activation, DenseTensor& pairs) {
         const auto count = rows(first, images.size());
         const bool direct_output = pairs.scalar_type() == kFloat32;
-        auto output = direct_output ? pairs : scratch(output_, count, weight.out);
+        auto output = direct_output ? pairs : scratch(count, weight.out);
         product(weight, images, first, max_rows, activation, output.data_ptr<float>(), weight.out, false, direct_[2],
             direct_output);
         if (!direct_output)
@@ -1513,12 +1515,13 @@ private:
         return offsets_[first + experts] - offsets_[first];
     }
 
-    DenseTensor scratch(DenseTensor& storage, std::int64_t count, std::int64_t width) {
-        if (!storage.defined() || storage.size(0) < count) {
-            storage = {};
-            storage = cuda::empty({count, width}, gate_input_.options().dtype(kFloat32));
+    DenseTensor scratch(std::int64_t count, std::int64_t width) {
+        if (!products_.defined() || products_.numel() / width < count) {
+            products_ = {};
+            products_ = cuda::empty({count, width}, gate_input_.options().dtype(kFloat32));
         }
-        return storage.narrow(0, 0, count);
+        if (products_.size(1) == width) return products_.narrow(0, 0, count);
+        return products_.reshape({-1}).narrow(0, 0, count * width).reshape({count, width});
     }
 
     void product(const GgmlQuantizedTensor& weight, std::span<const GgmlQuantizedTensor> images,
@@ -1555,7 +1558,7 @@ private:
     std::int64_t destinations_, identities_, bounds_;
     cudaStream_t stream_;
     std::array<bool, 3> direct_;
-    DenseTensor route_plan_, gate_input_, up_input_, gate_up_, hidden_, output_, packed_;
+    DenseTensor route_plan_, gate_input_, up_input_, products_, hidden_, packed_;
     mmq::Context mmq_;
 };
 }

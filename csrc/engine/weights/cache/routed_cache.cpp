@@ -1373,11 +1373,22 @@ std::size_t RoutedExpertCache::refine_startup_prefill(RoutedBanks banks,
                 bank->experts != first.experts;
         })) return 0;
     const AdmissibleBanks streamed(banks);
+    const bool host_only = std::ranges::any_of(banks, [](const auto* bank) { return bank->host_only(); });
     banks = streamed.view();
     if (banks.empty()) return 0;
 
     std::unique_lock resident(residency_);
     std::lock_guard lock(mutex_);
+    const auto key = [](const RoutedExpertBank* bank, std::int64_t expert) {
+        return (std::uint64_t(bank->source_id) << 32) | std::uint32_t(expert);
+    };
+    // Residency and free cache space are independent. A full cache can serve
+    // the entire wave without reserving upload arenas. Normal image preparation
+    // still retains each allocation and waits for any pending copy.
+    if (!host_only && std::ranges::all_of(ordered_ids, [&](std::int64_t expert) {
+            return expert >= 0 && expert < first.experts && std::ranges::all_of(banks,
+                [&](const auto* bank) { return device_.find(key(bank, expert)); });
+        })) return ordered_ids.size();
     const bool prompt = prefill_ && !prefill_->empty();
     if (workspace_budget_) {
         if (prompt && learning_) try {
@@ -1390,9 +1401,6 @@ std::size_t RoutedExpertCache::refine_startup_prefill(RoutedBanks banks,
     if (!can_refine_startup_prefill(prompt, learning_, false))
         return 0;
 
-    const auto key = [](const RoutedExpertBank* bank, std::int64_t expert) {
-        return (std::uint64_t(bank->source_id) << 32) | std::uint32_t(expert);
-    };
     const auto plan = plan_startup_prefill(first.experts, ordered_ids, device_.available(),
         [&](std::int64_t expert) {
             return std::ranges::all_of(banks, [&](const auto* bank) { return device_.find(key(bank, expert)); });
