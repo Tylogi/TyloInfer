@@ -16,6 +16,13 @@ std::optional<::tyloi::DenseTensor> try_shared_gate_multiply_cuda(
     const ::tyloi::DenseTensor& weight,
     const ::tyloi::DenseTensor& expert_output);
 
+// The shared branch has not yet applied its scalar sigmoid. The routed
+// branch uses FP32 pairs with FP16 expert and sum rounding.
+void reduce_gated_experts_cuda(const ::tyloi::DenseTensor& input, const ::tyloi::DenseTensor& weight,
+    const ::tyloi::DenseTensor& expert, const ::tyloi::DenseTensor& pairs,
+    const ::tyloi::DenseTensor& coefficients, ::tyloi::DenseTensor& output,
+    const float* host_values, const std::uint32_t* host_masks);
+
 namespace tyloi { class NintTensor; }
 std::optional<::tyloi::DenseTensor> try_nint_shared_gate_sigmoid_cuda(
     const ::tyloi::DenseTensor& input,const tyloi::NintTensor& weight,

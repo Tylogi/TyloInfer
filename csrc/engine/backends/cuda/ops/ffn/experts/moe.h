@@ -80,14 +80,15 @@ public:
         const DenseTensor& indexed_input = {}) const;
     DenseTensor forward(const DenseTensor&, std::int64_t rows,
         const DenseTensor& indexed_input = {}) const;
+    DenseTensor unscaled(const Projector&, const DenseTensor& source, const DenseTensor& indexed_input) const;
+    ::tyloi::DenseTensor scale_output(const Projector&, const ::tyloi::DenseTensor& source,
+        const ::tyloi::DenseTensor& output, std::int64_t rows = 0) const;
     ::tyloi::DenseTensor gate(const Projector&, const ::tyloi::DenseTensor&) const;
     std::array<::tyloi::Tensor,3> projections;
     ::tyloi::Tensor scalar_gate;
     ::tyloi::ops::SharedExpertScale numeric_scale = nullptr;
 private:
     DenseTensor raw(const Projector&, const DenseTensor&, const DenseTensor& indexed_input = {}) const;
-    ::tyloi::DenseTensor scale_output(const Projector&, const ::tyloi::DenseTensor& source,
-        const ::tyloi::DenseTensor& output, std::int64_t rows = 0) const;
     bool tq = false, row_parallel = false;
 };
 

@@ -93,14 +93,18 @@ DenseTensor MoeSharedExpert::prepare_indexed_input(std::span<const Tensor> route
 
 DenseTensor MoeSharedExpert::raw(const Projector& project, const DenseTensor& source,
         const DenseTensor& indexed_input) const {
+    return scale_output(project, source, unscaled(project, source, indexed_input));
+}
+
+DenseTensor MoeSharedExpert::unscaled(const Projector& project, const DenseTensor& source,
+        const DenseTensor& indexed_input) const {
     const auto& shared_g=projections[0];
     const auto& shared_u=projections[1];
     const auto& shared_d=projections[2];
     const std::array<::tyloi::Tensor, 2> weights{shared_g, shared_u};
     if(tq) {
         const auto group = project.group(weights);
-        auto output=project.run(shared_d,project.swiglu(group,source));
-        return scale_output(project, source, output);
+        return project.run(shared_d,project.swiglu(group,source));
     }
     const auto* down = shared_d.representation<GgmlQuantizedTensor>();
     if (source.is_cuda() && source.size(0) >= 1 && source.size(0) <= 32 && source.scalar_type() == kFloat16 &&
@@ -120,7 +124,7 @@ DenseTensor MoeSharedExpert::raw(const Projector& project, const DenseTensor& so
         }
         if (down && !gate_up.defined() && parts.size() == 2) {
             auto output = gguf::project_swiglu(*down, parts[0], parts[1]);
-            if (output.defined()) return scale_output(project, source, output);
+            if (output.defined()) return output;
         }
         if (!gate_up.defined()) gate_up = cuda::cat(parts, -1);
         auto output = down ? gguf::project_swiglu(*down, gate_up) : DenseTensor{};
@@ -133,7 +137,7 @@ DenseTensor MoeSharedExpert::raw(const Projector& project, const DenseTensor& so
             gguf::gate_up_swiglu_f16(gate_up.data_ptr(), source.size(0), width, hidden.data_ptr(), 0.f, stream.stream());
             output = project.run(shared_d, hidden);
         }
-        return scale_output(project, source, output);
+        return output;
     }
     DenseTensor hidden;
     {
@@ -141,9 +145,7 @@ DenseTensor MoeSharedExpert::raw(const Projector& project, const DenseTensor& so
         auto u=project.run(shared_u,source);
         hidden=(g*::tyloi::cuda::sigmoid(g))*u;
     }
-    auto output=project.run(shared_d,hidden);
-    hidden={};
-    return scale_output(project, source, output);
+    return project.run(shared_d,hidden);
 }
 
 DenseTensor MoeSharedExpert::forward(const Projector& project, const DenseTensor& source,

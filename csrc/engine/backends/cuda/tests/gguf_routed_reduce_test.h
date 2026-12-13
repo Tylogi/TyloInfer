@@ -3,6 +3,7 @@
 #include "engine/backends/cuda/native/memory.h"
 #include "engine/backends/cuda/native/tensor/tensor.h"
 #include "engine/backends/cuda/ops/ffn/experts/launch.h"
+#include "engine/backends/cuda/ops/ffn/experts/shared_gate.h"
 
 #include <algorithm>
 #include <cmath>
@@ -13,7 +14,7 @@
 namespace gguf_routed_reduce_test {
 
 inline void run_fused_expert_reduce() {
-    int can_map=0;TYLOINFER_NATIVE_CUDA_CHECK(cudaDeviceGetAttribute(&can_map,cudaDevAttrCanMapHostMemory,0));
+    int can_map=0;TYLOINFER_NATIVE_CUDA_CHECK(cudaDeviceGetAttribute(&can_map,cudaDevAttrCanMapHostMemory,mfq_current_cuda_device()));
     for(int tokens:{1,2,4})for(int routes:{1,3,10,33})for(int columns:{7,257,640})for(bool half:{false,true}) {
         const auto options=::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(::tyloi::kFloat32);
         auto host=::tyloi::cuda::empty({tokens,routes,columns},options),weights=::tyloi::cuda::empty({tokens,routes},options);
@@ -65,6 +66,19 @@ inline void run_fused_expert_reduce() {
                 const auto original = (actual.to(::tyloi::kFloat32)+shared).cpu(), fused = combined.cpu();
                 if (std::memcmp(original.data_ptr(),fused.data_ptr(),original.nbytes()))
                     throw std::runtime_error("F32 shared reduction changed routed rounding, CPU masks or tail bytes");
+                const auto input=shared.to(::tyloi::kFloat16);
+                const auto scalar=host.reshape({tokens*routes,columns}).narrow(0,0,1).to(::tyloi::kCUDA);
+                for (const auto& expert:{input,shared}) {
+                    const auto scaled=try_shared_gate_multiply_cuda(input,scalar,expert);
+                    if (!scaled) throw std::runtime_error("missing shared gate reference");
+                    const auto reference=(actual.to(::tyloi::kFloat32)+*scaled).cpu();
+                    reduce_gated_experts_cuda(input,scalar,expert,pairs,coefficients,combined,
+                        cpu?reinterpret_cast<const float*>(base+values_offset):nullptr,
+                        cpu?reinterpret_cast<const std::uint32_t*>(base+64):nullptr);
+                    const auto reduced=combined.cpu();
+                    if (std::memcmp(reference.data_ptr(),reduced.data_ptr(),reference.nbytes()))
+                        throw std::runtime_error("gated expert reduction differs from separate gate and sum");
+                }
             }
         }
     }

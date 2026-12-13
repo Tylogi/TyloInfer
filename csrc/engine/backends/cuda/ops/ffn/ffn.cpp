@@ -19,6 +19,7 @@
 #include "engine/backends/cuda/ops/ffn/experts/launch.h"
 #include "engine/backends/cuda/ops/ffn/experts/prefill.h"
 #include "engine/backends/cuda/ops/ffn/experts/moe.h"
+#include "engine/backends/cuda/ops/ffn/experts/shared_gate.h"
 #include "engine/backends/cuda/ops/ffn/graph.h"
 #include "engine/backends/cuda/ops/gguf/projection.h"
 #include "engine/backends/cuda/kernels/projection/gguf/input.h"
@@ -482,6 +483,23 @@ Tensor Ffn::routed_shared(const Tensor& input_tensor, const Tensor& route_weight
                 std::fprintf(stderr, "native_shared_indexed_input rows=%lld captured=1\n",
                     static_cast<long long>(source.size(0)));
         }
+        const bool reduce_pairs = streamed && selected.ggml && !selected.tq.gate;
+        const auto* scalar = gate_weight.representation<DenseTensor>();
+        const auto gate_fused = cuda::options::shared_gate_fused();
+        bool defer_gate = reduce_pairs && shared_input.defined() && !spec.shared_scale &&
+            (!gate_fused || *gate_fused) && cuda::env_flag("TYLOINFER_MOE_FUSED_SHARED_REDUCE", true) &&
+            scalar && !scalar->is_encoded() && scalar->scalar_type()==kFloat32 && scalar->is_contiguous() &&
+            scalar->device()==source.device() && shared_source.is_contiguous() &&
+            shared_source.size(1)==selected.down_weight.size(1);
+        const auto project_shared = [&] {
+            if (!defer_gate) return shared_expert.forward(shared_source, projection_rows, shared_input);
+            auto projector = executor.projector(cuda::Executor::current_ffn());
+            auto output = shared_expert.unscaled(projector, shared_source, shared_input);
+            if (output.is_contiguous() && output.sizes()==shared_source.sizes() && output.device()==source.device() &&
+                (output.scalar_type()==kFloat16 || output.scalar_type()==kFloat32)) return output;
+            defer_gate = false;
+            return shared_expert.scale_output(projector, shared_source, output);
+        };
         DenseTensor shared;
         std::optional<cuda::SideBranch::Scope> shared_branch;
         if (window && !selected.route.prefill &&
@@ -503,10 +521,10 @@ Tensor Ffn::routed_shared(const Tensor& input_tensor, const Tensor& route_weight
                 for (const auto& weight : shared_gate_up) weight.record_stream(address, owner);
                 shared_down.record_stream(address, owner);
                 gate_weight.record_stream(address, owner);
-                return shared_expert.forward(shared_source, projection_rows, shared_input);
+                return project_shared();
             });
         } else {
-            shared = shared_expert.forward(shared_source, projection_rows, shared_input);
+            shared = project_shared();
         }
         const auto join_shared = [&] {
             if (!shared_branch) return;
@@ -554,7 +572,7 @@ Tensor Ffn::routed_shared(const Tensor& input_tensor, const Tensor& route_weight
                 return project.run(bank, std::move(value), selected_ids);
             };
             const auto width = selected.down_weight.size(2);
-            if (streamed && selected.ggml) {
+            if (reduce_pairs) {
                 const auto down = streamed->count - 1;
                 const auto& down_bank = streamed->ggml[down]->image;
                 const bool overlap = streamed->resident_addresses[0].defined();
@@ -614,11 +632,11 @@ Tensor Ffn::routed_shared(const Tensor& input_tensor, const Tensor& route_weight
                     // The F32 shared branch used to materialize both the F16
                     // routed result and its F32 cast before adding. Keep both
                     // F16 rounding boundaries inside the ordered reducer.
-                    const bool shared_f32 = indexed_rows->tokens == 1 &&
+                    const bool shared_f32 = defer_gate || (indexed_rows->tokens == 1 &&
                         cuda::env_flag("TYLOINFER_MOE_FUSED_SHARED_REDUCE", true) && source.scalar_type() == kFloat16 &&
                         shared.scalar_type() == kFloat32 && shared.dim() == 2 &&
                         shared.size(0) == indexed_rows->tokens && shared.size(1) == down_bank.out &&
-                        shared.is_contiguous() && shared.device() == source.device();
+                        shared.is_contiguous() && shared.device() == source.device());
                     auto result = cuda::empty({indexed_rows->tokens, down_bank.out},
                         shared_f32 ? source.options().dtype(kFloat32) : source.options());
                     const auto stream = cuda::current_stream(result.get_device());
@@ -630,7 +648,9 @@ Tensor Ffn::routed_shared(const Tensor& input_tensor, const Tensor& route_weight
                         shared.record_stream(reinterpret_cast<std::uintptr_t>(stream.stream()), stream.lifetime());
                     }
                     const auto* host = cuda::HostExpertMath::join(*streamed, stream.stream());
-                    if (shared_f32) cuda::gguf::reduce_moe_output_shared_f32(values.data_ptr<float>(),route_weights.data_ptr<float>(),
+                    if (defer_gate) reduce_gated_experts_cuda(shared_source, *scalar, shared, values, route_weights, result,
+                        host ? host->mapped_values : nullptr, host ? host->joined_masks() : nullptr);
+                    else if (shared_f32) cuda::gguf::reduce_moe_output_shared_f32(values.data_ptr<float>(),route_weights.data_ptr<float>(),
                         indexed_rows->tokens,indexed_rows->routes,down_bank.out,result.data_ptr<float>(),shared.data_ptr<float>(),
                         host ? host->mapped_values : nullptr,host ? host->joined_masks() : nullptr,stream.stream());
                     else cuda::gguf::reduce_moe_output(values.data_ptr<float>(), route_weights.data_ptr<float>(),

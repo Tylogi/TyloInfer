@@ -3,6 +3,7 @@
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/native/device.h"
 #include "shared_gate.cuh"
+#include "../moe/reduce.cuh"
 #include "../kernel_dispatch_trace.h"
 #include "engine/weights/prepare/nint.h"
 #include <cstdlib>
@@ -10,13 +11,48 @@
 #include <stdexcept>
 
 namespace {
+// Four warps keep the scalar dot in the original 128-lane FMA order.
+template<bool TiledOutput, class Input>
+__device__ __forceinline__ void shared_dot(const Input* input, const float* weight,
+        int64_t width, float* partial) {
+    const int lane=threadIdx.x%32,warp=threadIdx.x/32;
+    float sum=0.f;
+    int64_t i=threadIdx.x;
+    if constexpr(TiledOutput) {
+        // Independent loads for a full dot segment, in the same FMA order.
+        const auto consume=[&]<int N>() {
+            for(;i+(N-1)*128<width;i+=N*128) {
+                float w[N],a[N];
+                #pragma unroll
+                for(int u=0;u<N;++u){w[u]=weight[i+u*128];a[u]=float(input[i+u*128]);}
+                #pragma unroll
+                for(int u=0;u<N;++u)sum=__fmaf_rn(w[u],a[u],sum);
+            }
+        };
+        consume.template operator()<16>();
+        consume.template operator()<4>();
+    }
+    for(;i<width;i+=128)sum=__fmaf_rn(weight[i],float(input[i]),sum);
+    for(int offset=16;offset;offset>>=1)sum+=__shfl_down_sync(0xffffffffu,sum,offset);
+    if(!lane)partial[warp]=sum;
+}
+
+__device__ __forceinline__ float finish_shared_dot(float* partial) {
+    __syncthreads();
+    if(threadIdx.x<32) {
+        const int lane=threadIdx.x;
+        float sum=lane<4?partial[lane]:0.f;
+        for(int offset=16;offset;offset>>=1)sum+=__shfl_down_sync(0xffffffffu,sum,offset);
+        if(!lane)partial[0]=1.f/(1.f+expf(-sum));
+    }
+    __syncthreads();
+    return partial[0];
+}
+
 template<class Input,class Output,int Threads,bool Staged,bool TiledOutput=false>
 __global__ void shared_gate_multiply_f32(const Input* input,const float* weight,const Output* expert,
         float* output,int64_t width,int64_t output_width) {
-    // Preserve the original 128-lane FMA and reduction order. Extra lanes
-    // cooperate on the loads and output pass, without re-associating dots.
     __shared__ float partial[4];
-    const int lane=threadIdx.x%32,warp=threadIdx.x/32;
     const auto* x=input+int64_t(blockIdx.x)*width;
     const float* dot_weight=weight;const Input* dot_input=x;
     if constexpr(Staged) {
@@ -26,40 +62,83 @@ __global__ void shared_gate_multiply_f32(const Input* input,const float* weight,
         for(int64_t i=threadIdx.x;i<width;i+=Threads){staged_weight[i]=weight[i];staged_input[i]=x[i];}
         __syncthreads();dot_weight=staged_weight;dot_input=staged_input;
     }
-    float sum=0.f;
-    if(threadIdx.x<128) {
-        int64_t i=threadIdx.x;
-        if constexpr(TiledOutput) {
-            // Independent loads for a full dot segment, in the same FMA order.
-            const auto consume=[&]<int N>() {
-                for(;i+(N-1)*128<width;i+=N*128) {
-                    float w[N],a[N];
-                    #pragma unroll
-                    for(int u=0;u<N;++u){w[u]=dot_weight[i+u*128];a[u]=float(dot_input[i+u*128]);}
-                    #pragma unroll
-                    for(int u=0;u<N;++u)sum=__fmaf_rn(w[u],a[u],sum);
-                }
-            };
-            consume.template operator()<16>();
-            consume.template operator()<4>();
-        }
-        for(;i<width;i+=128)sum=__fmaf_rn(dot_weight[i],float(dot_input[i]),sum);
-        for(int offset=16;offset;offset>>=1)sum+=__shfl_down_sync(0xffffffffu,sum,offset);
-        if(!lane)partial[warp]=sum;
-    }
-    __syncthreads();
-    if(!warp) {
-        sum=lane<4?partial[lane]:0.f;
-        for(int offset=16;offset;offset>>=1)sum+=__shfl_down_sync(0xffffffffu,sum,offset);
-        if(!lane)partial[0]=1.f/(1.f+expf(-sum));
-    }
-    __syncthreads();
+    if(threadIdx.x<128) shared_dot<TiledOutput>(dot_input,dot_weight,width,partial);
+    const float gate=finish_shared_dot(partial);
     const auto first=int64_t(blockIdx.x)*output_width;
     const int64_t begin=TiledOutput?int64_t(blockIdx.y)*512:0;
     const int64_t end=TiledOutput?min(output_width,begin+512):output_width;
     for(int64_t i=begin+threadIdx.x;i<end;i+=Threads)
-        output[first+i]=__fmul_rn(partial[0],float(expert[first+i]));
+        output[first+i]=__fmul_rn(gate,float(expert[first+i]));
 }
+
+constexpr int output_lanes=256;
+template<class Expert,bool Host>
+__global__ void reduce_gated_experts(const half* input,const float* weight,const Expert* expert,
+        const float* pairs,const float* coefficients,float* output,int64_t routes,int64_t columns,
+        const volatile float* host_values,const std::uint32_t* host_masks) {
+    using namespace tyloi::cuda::moe_reduce_detail;
+    __shared__ float partial[4];
+    const int64_t token=blockIdx.y;
+    const int64_t column=int64_t(blockIdx.x)*output_lanes+int(threadIdx.x)-128;
+    const int64_t index=token*columns+column;
+    float routed=0.f,value=0.f;
+    // The other warps reduce experts while the first four compute the gate.
+    if(threadIdx.x<128) {
+        shared_dot<true>(input+token*columns,weight,columns,partial);
+    } else if(column<columns) {
+        value=widen(expert[index]);
+        const float sum=sum_routes<float,half,false,Host,Host>(
+            pairs,coefficients,token,column,routes,columns,host_values,host_masks);
+        routed=__half2float(__float2half_rn(sum));
+    }
+    const float gate=finish_shared_dot(partial);
+    if(threadIdx.x>=128 && column<columns)
+        output[index]=__fadd_rn(routed,__fmul_rn(gate,value));
+}
+}
+
+void reduce_gated_experts_cuda(const ::tyloi::DenseTensor& input, const ::tyloi::DenseTensor& weight,
+        const ::tyloi::DenseTensor& expert, const ::tyloi::DenseTensor& pairs,
+        const ::tyloi::DenseTensor& coefficients, ::tyloi::DenseTensor& output,
+        const float* host_values, const std::uint32_t* host_masks) {
+    using namespace tyloi;
+    const auto valid=[&](const DenseTensor& value) {
+        return value.is_contiguous() && value.device()==input.device();
+    };
+    if (!input.is_cuda() || input.dim()!=2 || input.scalar_type()!=kFloat16 || !valid(input) ||
+        input.size(0)<1 || input.size(0)>65535 || input.size(1)<1 || input.size(1)>INT_MAX ||
+        !valid(weight) || weight.dim()!=2 || weight.size(0)!=1 || weight.size(1)!=input.size(1) ||
+        weight.scalar_type()!=kFloat32 || !valid(expert) || expert.sizes()!=input.sizes() ||
+        (expert.scalar_type()!=kFloat16 && expert.scalar_type()!=kFloat32) ||
+        !valid(output) || output.sizes()!=input.sizes() || output.scalar_type()!=kFloat32 ||
+        !valid(coefficients) || coefficients.scalar_type()!=kFloat32 || coefficients.dim()!=2 ||
+        coefficients.size(0)!=input.size(0) || coefficients.size(1)<1 ||
+        !valid(pairs) || pairs.dim()!=3 || pairs.size(0)!=input.size(0) ||
+        pairs.size(1)!=coefficients.size(1) || pairs.size(2)!=input.size(1) ||
+        pairs.scalar_type()!=kFloat32 || bool(host_values)!=bool(host_masks))
+        throw std::invalid_argument("invalid gated expert reduction");
+    const MfqCudaGuard guard(input.device());
+    const auto stream=tyloi::cuda::current_stream(input.get_device());
+    for (const auto* tensor:{&input,&weight,&expert,&pairs,&coefficients}) mfq_cuda_record_stream(*tensor,stream);
+    mfq_cuda_record_stream(output,stream);
+    const auto columns=input.size(1);
+    const dim3 grid((columns+output_lanes-1)/output_lanes,input.size(0));
+    const auto launch=[&]<typename Expert,bool Host>() {
+        const auto function=reduce_gated_experts<Expert,Host>;
+        function<<<grid,128+output_lanes,0,stream.stream()>>>(static_cast<const half*>(input.data_ptr()),
+            weight.data_ptr<float>(),static_cast<const Expert*>(expert.data_ptr()),pairs.data_ptr<float>(),
+            coefficients.data_ptr<float>(),output.data_ptr<float>(),coefficients.size(1),columns,host_values,host_masks);
+        TYLOINFER_NATIVE_CUDA_CHECK(cudaGetLastError());
+        if(tyloi::cuda::dispatch_trace::enabled())tyloi::cuda::dispatch_trace::record(stream.stream(),"reduce_gated_experts",
+            reinterpret_cast<const void*>(function),"rows="+std::to_string(input.size(0))+" routes="+
+            std::to_string(coefficients.size(1))+" host="+std::to_string(Host));
+    };
+    const auto run=[&]<typename Expert>() {
+        if (host_masks) launch.template operator()<Expert,true>();
+        else launch.template operator()<Expert,false>();
+    };
+    if (expert.scalar_type()==kFloat16) run.template operator()<half>();
+    else run.template operator()<float>();
 }
 
 std::optional<::tyloi::DenseTensor> try_shared_gate_multiply_cuda(
