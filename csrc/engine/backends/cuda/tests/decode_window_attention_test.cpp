@@ -109,6 +109,26 @@ void ple_graph_batch_case() {
     PleWeights weights{data({width,hidden},1).to(kBFloat16),data({hidden,hidden},2).to(kBFloat16),
         data({width},3),data({width},4),data({width},5),data({width,3},6)};
     Ple block(std::move(embedding),std::move(weights),hidden,streams,2,1e-6);
+    constexpr auto fusion="TYLOINFER_PLE_NATIVE_FUSION";
+    const auto previous=tb::env_value(fusion);
+    for(auto dtype:{kFloat16,kFloat32})for(int tokens:{33,257,513}) {
+        Ple::State reference,candidate;
+        reference.conv=data({1,history,width},31).to(kFloat32);
+        candidate.conv=reference.conv.dense().clone();
+        for(int length:{tokens,1}) {
+            auto x=data({1,length,width},17).to(dtype);
+            auto rows=data({1,length,hidden},18);
+            tb::env_set(fusion,"0");
+            const auto expected=block.forward_chunk(reference,x,{},true,{},rows);
+            tb::env_set(fusion,"1");
+            const auto actual=block.forward_chunk(candidate,x,{},true,{},rows);
+            if(previous) tb::env_set(fusion,previous->c_str());
+            else tb::env_clear(fusion);
+            const auto tolerance=dtype==kFloat16?1e-3:1e-5;
+            equal(actual.dense(),expected.dense(),"PLE prefill and append",tolerance,tolerance);
+            equal(candidate.conv.dense(),reference.conv.dense(),"PLE retained state",1e-5,1e-5);
+        }
+    }
     for(int batch:{2,4}) {
         std::vector<Ple::State> states(batch),reference(batch);
         std::vector<Ple::GraphRow> lanes;

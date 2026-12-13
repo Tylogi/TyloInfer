@@ -10,6 +10,7 @@
 #include <cmath>
 #include <optional>
 #include <array>
+#include <climits>
 
 namespace tyloi::ops {
 void prepare_ple(const PleWeights&, std::int64_t, std::int64_t, std::int64_t, double) {}
@@ -56,12 +57,20 @@ Tensor ple(const Tensor& input, const Tensor& embeddings, const PleWeights& w,
         }
     };
     const auto native = cuda::options::ple_native_fusion();
-    if ((!native || *native) && x.is_contiguous() && t <= 32 && hidden > 128 && hidden <= 8192 &&
+    // The gate runs one block per stream row and the convolution reads the
+    // complete normalized sequence. Neither launch depends on a decode window.
+    const auto taps = w.conv.dense().size(-1);
+    const bool compatible_state = !cache || !conv.defined() ||
+        (conv.is_contiguous() && conv.scalar_type() == kFloat32);
+    if ((!native || *native) && x.is_contiguous() && hidden > 128 && hidden <= 8192 &&
+        compatible_state && t > 0 && t <= INT_MAX && b > 0 && x.numel() / hidden <= INT_MAX &&
+        taps > 0 && taps <= 32 && dilation > 0 && dilation <= INT_MAX &&
+        (taps - 1) * dilation <= INT_MAX - t && x.size(2) <= INT_MAX / taps &&
         (x.scalar_type() == kFloat16 || x.scalar_type() == kFloat32)) {
         const std::array<Tensor,2> projections{w.key,w.value};
         auto projected=project_group(embeddings,projections);
         auto key=projected[0].dense();
-        auto value=projected[1].dense();
+        auto value=projected[1].dense().contiguous();
         std::vector<DenseTensor> prepared;
         if(key.is_contiguous() && (key.scalar_type()==kFloat16 || key.scalar_type()==kFloat32)) {
             prepared=mfq_qwen4_exp::ple_prepare_cuda(key,x,value,
