@@ -560,7 +560,7 @@ void matvec_interleaved(ggml_type type,const void* packed,std::uint64_t stride,s
 void matvec_group(const DenseProjection* projections,std::size_t count,std::int64_t columns,
         const void* native_input,const void* interleaved_input,std::int64_t tokens,
         bool half_output,cudaStream_t stream) {
-    if(tokens<1 || tokens>4 || columns<1 || columns>INT_MAX || (!projections && count))
+    if(tokens<1 || tokens>32 || (tokens>4 && tokens%4) || columns<1 || columns>INT_MAX || (!projections && count))
         throw std::invalid_argument("GGUF dense group geometry differs");
     if(try_underfilled_q6_group(projections,count,columns,native_input,tokens,half_output,stream))return;
     // Judge M1 against all submitted matrices, so a tiny projection beside
@@ -685,11 +685,12 @@ void matvec_group(const DenseProjection* projections,std::size_t count,std::int6
                 const auto launch=[&]<int BlockWarps>() {
                     const auto emit=[&]<int Format>() {
                         const auto function=project_dense_group_whole<M,BlockWarps,Format>;
-                        launch_dependent(Format==GGML_TYPE_Q8_0,function,next,dim3(32,BlockWarps),0,stream,packet,int(columns),
+                        const dim3 grid(next,unsigned(tokens/M));
+                        launch_dependent(Format==GGML_TYPE_Q8_0,function,grid,dim3(32,BlockWarps),0,stream,packet,int(columns),
                             static_cast<const block_q8_1*>(native_input),half_output);
                         if(tyloi::cuda::dispatch_trace::enabled())tyloi::cuda::dispatch_trace::record(stream,
                             "gguf_dense_group_whole",reinterpret_cast<const void*>(function),
-                            "M="+std::to_string(M)+" matrices="+std::to_string(packet.count)+
+                            "M="+std::to_string(tokens)+" matrices="+std::to_string(packet.count)+
                             " block_warps="+std::to_string(BlockWarps)+" whole_q8_groups=1 format="+std::to_string(Format));
                     };
                     // Homogeneous Q8 packets do not need the register budget
@@ -768,6 +769,8 @@ void matvec_group(const DenseProjection* projections,std::size_t count,std::int6
                     entry.warps=Format==GGML_TYPE_Q4_K?1:Format==GGML_TYPE_Q6_K?active_q8_k_warps(columns):whole_q8_k_warps(columns);
                 }
             }
+            if(tokens>4 && (p.type!=GGML_TYPE_Q8_0 || !entry.whole_group || entry.position_major))
+                throw std::invalid_argument("GGUF tiled group requires native whole Q8 rows");
             if(entry.position_major) {
                 if constexpr(Format==GGML_TYPE_IQ4_XS)if(entry.warps>1)outputs=2;
             }else if(entry.whole_group)outputs=2*(4/entry.warps);

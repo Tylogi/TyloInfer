@@ -62,6 +62,7 @@ bool same_input_basis(const GgmlQuantizedTensor&, const GgmlQuantizedTensor&);
 bool original_input(const GgmlQuantizedTensor&);
 DenseTensor project_q8(const GgmlQuantizedTensor&, const DenseTensor&, std::int64_t, ScalarType, bool);
 bool position_major_q8(const GgmlQuantizedTensor&, std::int64_t);
+bool tiled_native_q8_group(const std::vector<GgmlQuantizedTensor>&, std::int64_t);
 bool m1_aligned(const std::vector<GgmlQuantizedTensor>&, std::int64_t);
 DenseTensor canonical_packed(const GgmlQuantizedTensor&);
 ProjectionInput prepare_input(const std::vector<GgmlQuantizedTensor>&, DenseTensor);

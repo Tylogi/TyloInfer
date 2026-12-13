@@ -64,7 +64,8 @@ bool activation_mix(const GgmlQuantizedTensor& up, const DenseTensor& down,
         DenseTensor& mixed, DenseTensor& gate) {
     const auto rank=up.neuron_len,tokens=down.numel()/rank,hidden=up.out/streams;
     if(up.type!=GGML_TYPE_Q8_0 || rank<32 || rank%32 || rank>std::numeric_limits<int>::max() ||
-        tokens<1 || tokens>8 || rank>std::numeric_limits<int>::max()/tokens ||
+        tokens<1 || tokens>32 || (tokens>8 && (tokens%4 || rank/32*4>=64)) ||
+        rank>std::numeric_limits<int>::max()/tokens ||
         (tokens>4 && rank/32>=64) ||
         (streams!=1 && streams!=2 && streams!=4))return false;
     const auto image=cuda::gguf::canonical_packed(up);

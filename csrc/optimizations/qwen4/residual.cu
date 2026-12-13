@@ -136,7 +136,9 @@ __global__ void mix_q8(const std::uint8_t* packed,std::uint64_t stride,int hidde
         prefetch_mix_rows<Streams,2>(packed,stride,hidden,fragments);
     }
     cuda::dependent_wait();
-    mix_q8_body<M,Streams,2,float,(M>4),Prefetch>(packed,stride,hidden,rank,input,normalized,output,fragments);
+    const auto first=std::int64_t(blockIdx.y)*M;
+    mix_q8_body<M,Streams,2,float,(M>4),Prefetch>(packed,stride,hidden,rank,input+first*(rank/32),
+        normalized+first*hidden*Streams,output+first*hidden,fragments);
 }
 template<int M,int Streams,int Warps=8,bool Injection=true,bool Prefetch=false>
 __global__ void activate_mix_q8(const std::uint8_t* packed,std::uint64_t stride,int hidden,int rank,
@@ -169,7 +171,10 @@ __global__ void activate_mix_q8(const std::uint8_t* packed,std::uint64_t stride,
 bool residual_mix_q8_cuda(const void* weight, std::uint64_t stride, int hidden, int rank,
         int streams, int tokens, const void* activation, const float* normalized,
         float* output, cudaStream_t stream) {
-    if (hidden < 1 || rank < 32 || rank % 32 || tokens < 1 || tokens > 8 || rank > INT_MAX / tokens ||
+    // Above eight tokens the native short-axis projection uses fragment
+    // dots. Four rows per block retain that order without rereading activations.
+    const bool tiled=tokens>8 && tokens<=32 && tokens%4==0 && rank/Q8Fragment::qk*Q8Fragment::parts<64;
+    if (hidden < 1 || rank < 32 || rank % 32 || tokens < 1 || (tokens > 8 && !tiled) || rank > INT_MAX / tokens ||
         // Wider windows use the generic whole-block dot's single-warp reduction.
         (tokens > 4 && rank / 32 >= 64) ||
         (streams != 1 && streams != 2 && streams != 4) ||
@@ -179,13 +184,13 @@ bool residual_mix_q8_cuda(const void* weight, std::uint64_t stride, int hidden, 
         if constexpr (M<=4) {
             if (rank==PrefetchRank) kernel=mix_q8<M,Streams,true>;
         }
-        launch_dependent(kernel,unsigned((hidden - 1) / 2 + 1), dim3(32, 2), 0, stream,
+        launch_dependent(kernel,dim3(unsigned((hidden - 1) / 2 + 1),unsigned(tokens/M)), dim3(32, 2), 0, stream,
             static_cast<const std::uint8_t*>(weight), stride, hidden, rank,
             static_cast<const block_q8_1*>(activation), normalized, output);
         if (tyloi::cuda::dispatch_trace::enabled()) tyloi::cuda::dispatch_trace::record(stream,
             M<=4 && rank==PrefetchRank ? "qwen4_package_gr_prepared_prefetched" : "qwen4_package_gr_mix",
             reinterpret_cast<const void*>(kernel),
-            "M=" + std::to_string(M) + " streams=" + std::to_string(Streams) + " rank=" + std::to_string(rank));
+            "M=" + std::to_string(tokens) + " streams=" + std::to_string(Streams) + " rank=" + std::to_string(rank));
     };
     const auto dispatch = [&]<int M>() {
         if (streams == 1) launch.template operator()<M, 1>();
@@ -195,7 +200,7 @@ bool residual_mix_q8_cuda(const void* weight, std::uint64_t stride, int hidden, 
     if (tokens == 1) dispatch.template operator()<1>();
     else if (tokens == 2) dispatch.template operator()<2>();
     else if (tokens == 3) dispatch.template operator()<3>();
-    else if (tokens == 4) dispatch.template operator()<4>();
+    else if (tokens == 4 || tiled) dispatch.template operator()<4>();
     else if (tokens == 5) dispatch.template operator()<5>();
     else if (tokens == 6) dispatch.template operator()<6>();
     else if (tokens == 7) dispatch.template operator()<7>();

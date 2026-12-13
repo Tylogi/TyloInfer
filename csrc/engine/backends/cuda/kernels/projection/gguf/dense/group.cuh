@@ -194,8 +194,10 @@ __global__ void __launch_bounds__(32*BlockWarps) project_dense_group_whole(
         // All Q8 members have the same reduction width. Prefetch the first
         // two immutable row fragments before consuming the activation.
         const auto& p=entry.projection;
+        const auto first=std::int64_t(blockIdx.y)*M;
+        auto* output=static_cast<std::uint8_t*>(p.output)+first*p.rows*(half_output?sizeof(half):sizeof(float));
         project_dense_cooperative_q8_body<FixedFormat,M,2,BlockWarps,WholeQ8Prepared,true,BlockWarps,true>(
-            static_cast<const uint8_t*>(p.packed),int(p.stride),int(p.rows),columns,M,input,p.output,
+            static_cast<const uint8_t*>(p.packed),int(p.stride),int(p.rows),columns,M,input+first*(columns/32),output,
             half_output,tile,scratch);
         return;
     }else if constexpr(FixedFormat>=0) {

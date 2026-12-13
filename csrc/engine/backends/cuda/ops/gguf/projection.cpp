@@ -815,6 +815,18 @@ std::vector<::tyloi::DenseTensor> project_group(const std::vector<GgmlQuantizedT
     return project_input(prepared,weights,joined);
 }
 
+// Let small projections share the same grid as their wider siblings. Each
+// four-token tile keeps the whole-block Q8 projection's reduction order.
+bool tiled_native_q8_group(const std::vector<GgmlQuantizedTensor>& weights,std::int64_t tokens) {
+    if(tokens<=4 || tokens>32 || tokens%4 || weights.size()<2)return false;
+    const auto columns=weights.front().neuron_len;
+    if(columns<512 || columns>INT_MAX || columns%32)return false;
+    return std::all_of(weights.begin(),weights.end(),[&](const auto& w){
+        return w.type==GGML_TYPE_Q8_0 && !w.quad_storage_rows && !original_input(w) &&
+            w.neuron_len==columns && w.out>0 && w.out<=INT_MAX/tokens && w.row_bytes<=INT_MAX;
+    });
+}
+
 std::vector<::tyloi::DenseTensor> project_input(const ProjectionInput& prepared,
         const std::vector<GgmlQuantizedTensor>& weights, DenseTensor* joined) {
     std::vector<::tyloi::DenseTensor> output;output.reserve(weights.size());
@@ -883,7 +895,8 @@ std::vector<::tyloi::DenseTensor> project_input(const ProjectionInput& prepared,
     const bool direct_small_m=std::any_of(weights.begin(),weights.end(),[&](const auto& weight){
         return quad_ready(weight) && tyloi::cuda::gguf::supports_quad_small_m(weight.type,prepared.tokens);
     });
-    if(weights.size()<2 || !prepared.tokens || prepared.tokens>4 || direct_small_m) {
+    const bool tiled=prepared.native.defined() && tiled_native_q8_group(weights,prepared.tokens);
+    if(weights.size()<2 || !prepared.tokens || (prepared.tokens>4 && !tiled) || direct_small_m) {
         for(const auto& weight:weights)output.push_back(project_prepared(prepared,weight));
         return output;
     }
@@ -984,8 +997,7 @@ std::vector<::tyloi::DenseTensor> project_input(const ProjectionInput& prepared,
             prepared.native.defined()?prepared.native.data_ptr():nullptr,prepared.interleaved.defined()?prepared.interleaved.data_ptr():nullptr,
             prepared.tokens,result_type==::tyloi::kFloat16,stream.stream());
     };
-    bool selected=false;
-    selected=mfq_gguf_dense_schedule::choose_batch(projections,weights.front().packed.get_device(),
+    const bool selected=tiled || mfq_gguf_dense_schedule::choose_batch(projections,weights.front().packed.get_device(),
         weights.front().neuron_len,prepared.tokens,result_type==::tyloi::kFloat16,stream.stream(),separate,batch,prepared.aligned_m1);
     if(selected)batch();else separate();
     if(const auto* trace=tyloi::cuda::env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH");trace && trace[0]=='1') {
