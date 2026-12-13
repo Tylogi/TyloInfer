@@ -1,4 +1,5 @@
 #include "mlx_expert_segment_cache.h"
+#include "mlx_expert_activity.h"
 #include "mlx_expert_segment_cache_internal.h"
 #include "mlx_resource_telemetry.h"
 #include "engine/backends/metal/native/pool.h"
@@ -141,6 +142,7 @@ struct MlxExpertSegmentCache::Impl {
     long double total_entry_bytes = 0, maximum_layer_bytes = 0;
     tyloi::weights::Lru<std::uint64_t, Entry> entries{std::nullopt};
     MlxSsdExpertCacheStats counters;
+    std::vector<ExpertHeat> heat;
     std::optional<array> pending;
     MlxResourceTelemetry resources;
     std::unique_ptr<tyloi::metal::Pool> pool;
@@ -192,6 +194,7 @@ struct MlxExpertSegmentCache::Impl {
         }
         if (metadata_bytes > plan->table_reserve)
             throw std::runtime_error("expert address tables exceed their admitted metadata reservation");
+        heat.resize(layers.size());
         prefill_next_rows.assign(layers.size(), SIZE_MAX);
         pool = std::make_unique<tyloi::metal::Pool>(budget, maximum_entry, reserve_capacity ? plan->capacity : 0);
         resources.set({0, 0, metadata_bytes.load(std::memory_order_relaxed), backing, 0});
@@ -573,6 +576,7 @@ array MlxExpertSegmentCache::apply(std::size_t index, const array& ids, std::siz
     std::sort(selected.begin(), selected.end()); selected.erase(std::unique(selected.begin(), selected.end()), selected.end());
     if (selected.front() < 0 || selected.back() >= layer.source.experts)
         throw std::invalid_argument("expert routes are outside the model");
+    impl_->heat[index].observe(routes, layer.source.experts);
     if (parallel && !parallel->is_available() && std::any_of(selected.begin(), selected.end(), [&](auto expert) {
             return !impl_->entries.find((std::uint64_t(index) << 32) | std::uint32_t(expert));
         })) async_eval({*parallel});
@@ -661,6 +665,18 @@ std::size_t MlxExpertSegmentCache::set_limit(std::size_t bytes) {
     impl_->pool->set_limit(pool_budget); impl_->budget = pool_budget; impl_->total_limit = bytes; impl_->evict(0);
     return before - impl_->pool->capacity();
 }
+weights::ExpertActivitySnapshot MlxExpertSegmentCache::expert_activity() const {
+    std::lock_guard lock(impl_->mutex);
+    weights::ExpertActivitySnapshot rows;
+    rows.reserve(impl_->layers.size());
+    for (std::size_t i = 0; i < impl_->layers.size(); ++i)
+        rows.push_back(impl_->heat[i].snapshot(impl_->layers[i].source.experts));
+    // A cache slot contains all fields for a single expert.
+    for (const auto& [key, entry] : impl_->entries.entries())
+        rows[key >> 32].resident[std::uint32_t(key)] = 255;
+    return rows;
+}
+
 MlxSsdExpertCacheStats MlxExpertSegmentCache::stats() const {
     std::lock_guard lock(impl_->mutex);
     auto result = impl_->counters;
@@ -677,6 +693,7 @@ void MlxExpertSegmentCache::clear() {
     impl_->finish_prefetch();
     impl_->end_prefill_priority();
     impl_->entries.clear(); impl_->resident = 0;
+    for (auto& heat : impl_->heat) heat = {};
     for (auto& layer : impl_->layers) for (auto& table : layer.tables)
         std::fill_n(table.data<std::uint64_t>(), layer.source.experts, std::uint64_t{0});
     impl_->pool->clear(); impl_->resources.set({0, 0, impl_->metadata_bytes.load(std::memory_order_relaxed), impl_->backing, 0});

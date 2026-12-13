@@ -6,6 +6,7 @@
 #include "mlx_expert_segment_cache.h"
 #include "mlx_expert_segment_cache_internal.h"
 #include "mlx_kernel_prepare.h"
+#include "mlx_expert_activity.h"
 #include "mlx_resource_telemetry.h"
 #include "mlx_moe_ops.h"
 #include "engine/backends/metal/native/resident_allocations.h"
@@ -130,6 +131,26 @@ array ffn(const std::array<MlxGgufWeight, 3>& w, const array& input,
 
 
 struct MlxGgufExpertCache::Impl {
+    struct RouteSample {
+        ExpertHeat heat;
+        std::optional<array> ids;
+        unsigned calls = 0;
+
+        void collect(int experts) {
+            if (ids && ids->is_available()) {
+                heat.observe(*ids, experts);
+                ids.reset();
+            }
+        }
+        std::optional<array>* capture(int experts) {
+            // Bound the retained samples to one per layer. Never evaluate or
+            // wait for an MLX graph to satisfy a monitoring request.
+            if (MlxKernelPreparation::collecting() || calls++ % 4) return nullptr;
+            collect(experts);
+            return &ids;
+        }
+    };
+    std::vector<RouteSample> samples;
     std::vector<Layer> layers;
     std::vector<std::optional<std::array<MlxGgufWeight, 3>>> weights;
     std::vector<std::optional<std::array<MlxNativeGgufWeight, 3>>> native;
@@ -147,6 +168,7 @@ struct MlxGgufExpertCache::Impl {
             std::size_t budget, int workers)
         : layers(std::move(value)), source(std::make_unique<SegmentPlan>(*plan.impl_)), limit(budget),
           resident_capacity(capacity), workers(workers) {
+        samples.resize(layers.size());
         weights.resize(layers.size());
         native.resize(layers.size());
         uniform = std::all_of(layers.begin(), layers.end(), [](const auto& layer) {
@@ -160,6 +182,7 @@ struct MlxGgufExpertCache::Impl {
         if (pending) { pending->eval(); pending.reset(); }
     }
     void clear_weights() {
+        for (auto& sample : samples) sample = {};
         weights.assign(layers.size(), std::nullopt);
         native.assign(layers.size(), std::nullopt);
         resident_bytes = 0;
@@ -389,8 +412,7 @@ array MlxGgufExpertCache::apply_ffn_impl(std::size_t layer_index, const array& i
         auto output = unique_per_token
             ? gguf_routed_ffn(weights, input, ids, route_weights, limit, true)
             : ffn(weights, input, ids, route_weights, false, limit);
-        // A full-resident bank never reads route IDs back to the CPU or
-        // submits each layer independently. The caller evaluates the model.
+        if (auto* sample = impl_->samples[layer_index].capture(layer[0].shape[0])) *sample = ids;
         impl_->pending = output;
         impl_->counters.requests += ids.size();
         impl_->counters.hits += ids.size();
@@ -427,7 +449,8 @@ std::optional<array> MlxGgufExpertCache::apply_fused(std::size_t layer, const ar
     std::lock_guard lock(impl_->mutex);
     if (!impl_->prepare_fused(layer)) return std::nullopt;
     auto output = mlx_native_gguf_moe({*impl_->native[layer], shared, router, scalar_gate, slots, top_k},
-        input, uniform_expert_rows, short_expert_tiles);
+        input, uniform_expert_rows, short_expert_tiles,
+        impl_->samples[layer].capture(impl_->layers[layer][0].shape[0]));
     if (!MlxKernelPreparation::collecting()) {
         impl_->pending = output;
         const auto routes = input.size() / input.shape(-1) * top_k;
@@ -475,6 +498,20 @@ std::size_t MlxGgufExpertCache::set_limit(std::size_t bytes) {
     const auto after = resident_bytes();
     return before > after ? before - after : 0;
 }
+weights::ExpertActivitySnapshot MlxGgufExpertCache::expert_activity() const {
+    std::lock_guard lock(impl_->mutex);
+    if (impl_->cache) return impl_->cache->expert_activity();
+    weights::ExpertActivitySnapshot rows;
+    rows.reserve(impl_->layers.size());
+    for (std::size_t i = 0; i < impl_->layers.size(); ++i) {
+        const int count = impl_->layers[i][0].shape[0];
+        auto& sample = impl_->samples[i];
+        sample.collect(count);
+        rows.push_back(sample.heat.snapshot(count, impl_->weights[i] || impl_->native[i]));
+    }
+    return rows;
+}
+
 MlxSsdExpertCacheStats MlxGgufExpertCache::stats() const {
     std::lock_guard lock(impl_->mutex);
     if (impl_->cache) return impl_->cache->stats();

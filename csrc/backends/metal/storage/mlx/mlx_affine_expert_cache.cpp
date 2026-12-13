@@ -134,6 +134,9 @@ void MlxAffineExpertCache::drain() { impl_->cache->drain(); }
 std::size_t MlxAffineExpertCache::backing_bytes() const noexcept { return impl_->cache->backing_bytes(); }
 std::size_t MlxAffineExpertCache::resident_bytes() const noexcept { return impl_->cache->resident_bytes(); }
 std::size_t MlxAffineExpertCache::set_limit(std::size_t bytes) { return impl_->cache->set_limit(bytes); }
+weights::ExpertActivitySnapshot MlxAffineExpertCache::expert_activity() const {
+    return impl_->cache->expert_activity();
+}
 MlxSsdExpertCacheStats MlxAffineExpertCache::stats() const { return impl_->cache->stats(); }
 void MlxAffineExpertCache::clear() { impl_->cache->clear(); }
 } // namespace tyloi::metal

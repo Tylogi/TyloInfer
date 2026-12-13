@@ -1,5 +1,7 @@
 #pragma once
 
+#include "engine/weights/cache/activity.h"
+
 #include "mlx_ssd_expert_cache.h"
 #include "engine/weights/moe/residency/segments.h"
 #include <functional>
@@ -55,6 +57,7 @@ public:
     std::size_t backing_bytes() const noexcept;
     std::size_t resident_bytes() const noexcept;
     std::size_t set_limit(std::size_t bytes);
+    weights::ExpertActivitySnapshot expert_activity() const;
     MlxSsdExpertCacheStats stats() const;
     void clear();
 private:
