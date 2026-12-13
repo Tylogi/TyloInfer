@@ -364,13 +364,13 @@ __device__ __forceinline__ void project_dense_cooperative_q8_body(
     if(index<Count && row0+r<rows && t<tokens && lane==warp_sums::owner<Capacity>(index))
         store_projection(output,t*rows+row0+r,sum,half_output);
 }
-template<int Format,int Tokens,int OutputRows,int Warps=4,class Prepared=PreparedDot<Format>,bool WarpFirst=false>
+template<int Format,int Tokens,int OutputRows,int Warps=4,class Prepared=PreparedDot<Format>,bool WarpFirst=false,bool Prefetch=false>
 __global__ void __launch_bounds__(32*Warps) project_dense_cooperative_q8(
         const std::uint8_t* packed,int stride,int rows,int columns,int tokens,
         const block_q8_1* input,void* output,bool half_output) {
     __shared__ float partial[WarpFirst?Warps*warp_sums::capacity(OutputRows*Tokens):
         (Warps>1?Warps-1:1)*OutputRows*Tokens*32];
-    project_dense_cooperative_q8_body<Format,Tokens,OutputRows,Warps,Prepared,WarpFirst>(packed,stride,rows,columns,tokens,
+    project_dense_cooperative_q8_body<Format,Tokens,OutputRows,Warps,Prepared,WarpFirst,Warps,Prefetch>(packed,stride,rows,columns,tokens,
         input,output,half_output,blockIdx.x,partial);
 }
 }

@@ -884,14 +884,16 @@ bool try_dense_cooperative(const void* packed,std::uint64_t stride,std::int64_t 
                         return;
                     }
                 }
-                const auto function=project_dense_cooperative_q8<Format,Count,Outputs,Warps,Prepared,Format==GGML_TYPE_IQ4_XS || WholeQ8>;
-                function<<<unsigned((rows+Outputs-1)/Outputs),dim3(32,Warps),0,stream>>>(
+                constexpr bool Prefetch=Format==GGML_TYPE_Q8_0 && WholeQ8;
+                const auto function=project_dense_cooperative_q8<Format,Count,Outputs,Warps,Prepared,Format==GGML_TYPE_IQ4_XS || WholeQ8,Prefetch>;
+                tyloi::cuda::launch_dependent(Prefetch,function,unsigned((rows+Outputs-1)/Outputs),dim3(32,Warps),0,stream,
                     static_cast<const std::uint8_t*>(packed),int(stride),int(rows),int(columns),int(tokens),
-                    static_cast<const block_q8_1*>(input),output,std::is_same_v<Output,half>);
+                    static_cast<const block_q8_1*>(input),static_cast<void*>(output),std::is_same_v<Output,half>);
                 if(tyloi::cuda::dispatch_trace::enabled())tyloi::cuda::dispatch_trace::record(stream,
                     "gguf_dense_cooperative",reinterpret_cast<const void*>(function),
                     "format="+std::to_string(Format)+" M="+std::to_string(tokens)+" outputs="+std::to_string(Outputs)+
-                    " warps="+std::to_string(Warps)+" whole_q8_group="+std::to_string(WholeQ8));
+                    " warps="+std::to_string(Warps)+" whole_q8_group="+std::to_string(WholeQ8)+
+                    " immutable_weight_prefetch="+std::to_string(Prefetch));
             };
             const int warps=Format==GGML_TYPE_IQ4_XS?canonical_iq4_k_warps(columns):projection_reduction_warps(columns/Prepared::qk*Prepared::parts);
             if constexpr(WholeQ8)if(warps==1){run.template operator()<1>();return;}
