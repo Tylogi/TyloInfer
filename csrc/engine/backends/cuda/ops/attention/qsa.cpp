@@ -13,6 +13,8 @@
 #include "engine/backends/cuda/executor/graph/batch.h"
 #include "engine/backends/cuda/executor/recurrent_copy_batch.h"
 #include "engine/backends/cuda/executor/qsa/tq_cache.h"
+#include "engine/backends/cuda/kernels/attention/qsa/tq_fa.h"
+#include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/executor/qsa_indexer.h"
 #include "engine/state/kv/qsa/session.h"
 #include "engine/models/session/state.h"
@@ -976,6 +978,11 @@ class QsaCore {
             auto attended=[&] {
                 if(offset+t<=c_.budget)return dense(qkv);
                 auto pooled=pool(qkv);
+                if(t>=32 && !selection_trace && !(managed_memory(request) && request.memory->hot.defined()) &&
+                   ::tyloi::cuda::options::qsa_select_fused().value_or(true)) {
+                    auto result=resident_prefill(qkv,pooled,offset);
+                    if(result.defined())return result;
+                }
                 auto scores=score(qkv,pooled);
                 auto selected=select(scores,qkv,pooled);
                 return sparse(qkv,std::move(selected));
@@ -988,6 +995,58 @@ class QsaCore {
     }
 
   private:
+    DenseTensor resident_prefill(const Projection& p,const DenseTensor& pooled,int64_t offset) const {
+        namespace fa=tyloinfer::qsa;
+        const auto& query=p.query;
+        auto keys=p.key.permute({0,2,1,3}),values=p.value.permute({0,2,1,3});
+        const auto rows=keys.size(2), t=query.size(2), heads=query.size(1), kv_heads=keys.size(1);
+        constexpr auto imax=std::numeric_limits<int>::max();
+        if(c_.pool!=4 || c_.width!=256 || query.size(0)!=1 || t<32 || query.stride(3)!=1 ||
+           rows!=offset+t || rows%4 || rows>imax/512 || t>imax/heads || t>imax/rows ||
+           (query.scalar_type()!=::tyloi::kFloat16 && query.scalar_type()!=::tyloi::kFloat32) ||
+           keys.scalar_type()!=::tyloi::kFloat16 || values.scalar_type()!=::tyloi::kFloat16 ||
+           c_.budget<=0 || c_.budget%4 || c_.budget>imax-8)return {};
+        const auto* setting=env_lookup("TYLOINFER_QSA_PREFILL_FA");
+        if(setting && setting[0]=='0')return {};
+        const auto stream=mfq_current_cuda_stream();
+        const auto context=default_context(mfq_current_cuda_device());
+        const auto pools=rows/4, top=c_.budget/4;
+        const auto workspace=mfq_qwen4_exp::live_topk_selected_blocks_workspace(t,pools,top);
+        if(!workspace.known)return {};
+        const auto count=int(top+1);
+        const auto bytes=fa::tq_prefill_attention_scratch(int(t),int(heads),int(rows));
+        const auto block_bytes=std::size_t(t)*count*sizeof(fa::SelectedBlock);
+        std::vector<std::size_t> allocations{block_bytes,std::size_t(t)*sizeof(int64_t),
+            std::size_t(t*pools)*sizeof(float),std::size_t(query.numel())*sizeof(float),bytes};
+        for(auto extra:workspace.allocations)if(extra)allocations.push_back(extra);
+        if(!keys.is_contiguous())allocations.push_back(keys.nbytes());
+        if(!values.is_contiguous())allocations.push_back(values.nbytes());
+        if(!context->workspace_allocations_fit(allocations,context->available_memory(),stream))return {};
+
+        const auto fp32=query.options().dtype(::tyloi::kFloat32);
+        auto positions=::tyloi::cuda::arange(offset,offset+t,query.options().dtype(::tyloi::kInt64));
+        // Mask future pools during scoring and pass selected microblocks
+        // directly to attention, including each query's partial causal tail.
+        auto ranked=qsa_indexer::scores(p.iq,pooled,positions,c_.pool);
+        auto blocks=mfq_qwen4_exp::live_topk_selected_blocks(ranked,positions,c_.pool,top,c_.budget);
+        auto rotated=::tyloi::cuda::empty({query.numel()},fp32);
+        auto scratch=::tyloi::cuda::empty({int64_t(bytes/sizeof(float))},fp32);
+        auto k=keys.contiguous(),v=values.contiguous();
+        fa::TqPrefillAttention a;
+        a.keys=static_cast<const uint16_t*>(k.data_ptr());
+        a.values=static_cast<const uint16_t*>(v.data_ptr());
+        a.query=query.data_ptr();a.query_half=query.scalar_type()==::tyloi::kFloat16;
+        a.query_token_stride=query.stride(2);a.query_head_stride=query.stride(1);
+        a.selected=blocks.data_ptr<fa::SelectedBlock>();a.positions=positions.data_ptr<int64_t>();
+        a.rotated=rotated.data_ptr<float>();a.output=a.temporary=scratch.data_ptr<float>();
+        a.temporary_bytes=scratch.nbytes();a.stream=stream;a.resident_kv=true;
+        a.queries=int(t);a.heads=int(heads);a.kv_heads=int(kv_heads);
+        a.width=int(c_.width);a.kv_rows=int(rows);a.count=count;
+        const auto status=fa::tq_sparse_attention_prefill(a);
+        if(status==int(cudaErrorNotSupported))return {};
+        TYLOINFER_CUDA_CHECK(cudaError_t(status));
+        return scratch.narrow(0,0,query.numel()).reshape({1,t,heads,c_.width});
+    }
     HotKvView prepare_hot(State& request,const DenseTensor& selected,const DenseTensor& positions={},int64_t columns=0,bool epoch_ready=false) const {
         if(!managed_memory(request) || !request.memory->hot.defined())return {};
         auto graph_keys = (request.graph_keys.defined()?request.graph_keys.dense():DenseTensor{});
