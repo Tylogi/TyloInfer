@@ -748,9 +748,14 @@ void fixed_cache_graph(int count,int sets,int& cases,bool appended=false,bool wi
         std::vector<tq::TqBlockView> actual(count);check(cudaMemcpy(actual.data(),output.p,count*sizeof(actual[0]),cudaMemcpyDeviceToHost));
         std::uint8_t guard[16];check(cudaMemcpy(guard,arena.p,16,cudaMemcpyDeviceToHost));for(auto b:guard)if(b!=0x5a)throw std::runtime_error("Fixed cache leading guard");
         check(cudaMemcpy(guard,arena.p+16+count*stride,16,cudaMemcpyDeviceToHost));for(auto b:guard)if(b!=0x5a)throw std::runtime_error("Fixed cache trailing guard");
+        std::vector<tq::TqBlockView> resolved(capacity);
         for(int i=0;i<count;++i) {
             const auto item=ids[i];const auto view=actual[i];
             if(item.id<0 || item.id>=capacity || !item.token_mask) {if(view.key || view.value)throw std::runtime_error("Fixed cache invalid mask");continue;}
+            auto& first=resolved[item.id];
+            if(first.key && (first.key!=view.key || first.value!=view.value))
+                throw std::runtime_error("Repeated fixed selections used different destinations");
+            first=view;
             const auto& r=expected[item.id];
             std::vector<std::uint8_t> k(r.key_bytes),v(r.value_bytes);
             check(cudaMemcpy(k.data(),view.key,k.size(),cudaMemcpyDeviceToHost));check(cudaMemcpy(v.data(),view.value,v.size(),cudaMemcpyDeviceToHost));

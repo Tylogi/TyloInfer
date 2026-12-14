@@ -315,12 +315,12 @@ __global__ __launch_bounds__(1024) void plan_fixed_cache(RamBlockView* source,co
     auto* hand=cache.locks;
     using Scan=cub::BlockScan<int,1024>;
     __shared__ typename Scan::TempStorage scan;
-    __shared__ int miss[1024],need,cut;
+    __shared__ int miss[1024],requested,cut;
     __shared__ std::uint64_t frame;
     __shared__ unsigned revisit;
     const int tid=threadIdx.x;
     if(!tid) {
-        need=0;frame=cache.frame?++*cache.frame:1;
+        requested=0;frame=cache.frame?++*cache.frame:1;
         if(copied)*copied=0;
         if(hits)*hits=0;
         revisit=1;
@@ -351,7 +351,7 @@ __global__ __launch_bounds__(1024) void plan_fixed_cache(RamBlockView* source,co
         const auto item=selected[at];
         if(item.id<0 || item.id>=capacity || !item.token_mask)output[at]={};
         else {
-            if constexpr(Multi)if(owners[item.id]!=unsigned(at)){output[at]={};continue;}
+            if constexpr(Multi)if(owners[item.id]!=unsigned(at))continue;
             const auto record=source[item.id];const auto extent=(std::size_t(record.key_bytes)+15)&~std::size_t(15);
             if(extent+record.value_bytes>stride){asm volatile("trap;");return;}
             const int sl=directory[item.id];
@@ -375,7 +375,7 @@ __global__ __launch_bounds__(1024) void plan_fixed_cache(RamBlockView* source,co
                 if(copied)atomicAdd(reinterpret_cast<unsigned long long*>(copied),static_cast<unsigned long long>(record.key_bytes)+record.value_bytes);
                 if(cache.sets && record.generation!=ram_uncached_generation &&
                         extent+record.value_bytes<=cache.slot_bytes) {
-                    const int slot=atomicAdd(&need,1);
+                    const int slot=atomicAdd(&requested,1);
                     if(!Multi || slot<1024)miss[slot]=at;
                 }
             }
@@ -384,11 +384,8 @@ __global__ __launch_bounds__(1024) void plan_fixed_cache(RamBlockView* source,co
     __syncthreads();
     // Extra misses already have transient arena slots. Admit at most one
     // page per window, after marking hits from every query as protected.
-    if constexpr(Multi) {
-        if(!tid)need=min(need,1024);
-        __syncthreads();
-    }
-    if(!need)return;
+    const int need=Multi?min(requested,1024):requested;
+    if(!Multi && !need)return;
     // Fixed slots never become empty except at cache reset. Remember a
     // completed empty-slot sweep in the high bit of the existing clock hand;
     // a full cache can then start at the age pass without rescanning all slots.
@@ -425,7 +422,21 @@ __global__ __launch_bounds__(1024) void plan_fixed_cache(RamBlockView* source,co
         placed+=min(total,need-placed);cursor=(cursor+cut)%slots;
         __syncthreads();
     }
-    if(!tid && slots)*hand=unsigned(cursor)|(full?full_bit:0u);
+    if(!tid && slots && need)*hand=unsigned(cursor)|(full?full_bit:0u);
+    if constexpr(Multi) {
+        // Both the initial lookup and each placement round end in a block
+        // barrier. All destinations are now final. Only the owner keeps the
+        // copy bit, so duplicates can point directly at its destination.
+        for(int at=tid;at<count;at+=blockDim.x) {
+            const auto item=selected[at];
+            if(item.id<0 || item.id>=capacity || !item.token_mask)continue;
+            const unsigned owner=owners[item.id];
+            if(owner==unsigned(at))continue;
+            auto view=output[owner];
+            view.key=reinterpret_cast<const std::uint8_t*>(reinterpret_cast<std::uintptr_t>(view.key)&~std::uintptr_t(1));
+            output[at]=view;
+        }
+    }
 }
 
 __global__ void copy_planned_images(const RamBlockView* source,const SelectedBlock* selected,
@@ -778,11 +789,9 @@ int tq_stage_ram_selected_fixed(RamBlockView* sources,int capacity,
     plan<<<1,1024,0,stream>>>(sources,selected,output,static_cast<std::uint8_t*>(arena),
         count,capacity,stride,descriptor,directory,copied,hits,append,owners);
     auto error=cudaGetLastError();if(error!=cudaSuccess)return error;
-    copy_planned_images<<<count,256,0,stream>>>(sources,selected,output,count);
-    if(owners) {
-        error=cudaGetLastError();if(error!=cudaSuccess)return error;
-        resolve_cached_views<<<unsigned((count+255)/256),256,0,stream>>>(selected,owners,output,count,capacity);
-    }
+    // Two warps per block keep independent mapped reads in flight even
+    // when only a small fraction of the selected images missed the cache.
+    copy_planned_images<<<count,64,0,stream>>>(sources,selected,output,count);
     return cudaGetLastError();
 }
 
