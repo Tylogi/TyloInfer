@@ -752,10 +752,10 @@ static void test_moe_hc_chain(const models::qwen4::Layer& layer) {
     ops::Residual generic(weights,config);
     layer.configure_residual(config);
     ops::Residual candidate(weights,config);
-    for(int tokens:{1,2,8,9,128}) {
+    for(int tokens:{1,2,3,4,8,9,16,32,33,128}) {
         auto input=random_values({1,tokens,width},kFloat32,93);
         require(!generic.can_chain(input),"generic HC changed chaining admission");
-        require(candidate.can_chain(input)==(tokens==1),"package HC singleton admission differs");
+        require(candidate.can_chain(input)==(tokens<=config.prepare_max_tokens),"package HC window admission differs");
         require(!candidate.can_chain(input.dense().to(kFloat16)),"Half residual changed chaining admission");
     }
     auto input=random_values({1,1,width},kFloat32,93);
@@ -778,8 +778,9 @@ static void test_moe_hc_chain(const models::qwen4::Layer& layer) {
     }
     const auto compare=[](const auto& a,const auto& b){same(a.mixed,b.mixed);same(a.residual,b.residual);same(a.gate,b.gate);};
     int replays=0;
-    for(auto branch_type:{kFloat16,kFloat32})for(auto gate_type:{kFloat16,kFloat32}) {
-        auto branch=random_values({1,1,hidden},branch_type,24),gate=random_values({1,1,streams},gate_type,71);
+    for(int rows:{1,2,3,4,8,12,16,32})for(auto branch_type:{kFloat16,kFloat32})for(auto gate_type:{kFloat16,kFloat32}) {
+        input=random_values({1,rows,width},kFloat32,93);
+        auto branch=random_values({1,rows,hidden},branch_type,24),gate=random_values({1,rows,streams},gate_type,71);
         ops::ResidualResult actual;
         cuda::DecodeWindow graph(mfq_current_cuda_stream());
         cuda::test::capture_test_window(graph,[&]{actual=candidate.pre_after(branch,input,gate);},[]{},[&]{actual={};});
@@ -791,9 +792,9 @@ static void test_moe_hc_chain(const models::qwen4::Layer& layer) {
         require(original_graph.valid() && original_graph.nodes()==graph.nodes()+1,
             "chained HC graph did not remove exactly the separate post node");
         for(int replay=0;replay<8;++replay) {
-            input.dense().copy_(random_values({1,1,width},kFloat32,94+replay).dense());
-            branch.dense().copy_(random_values({1,1,hidden},branch_type,25+replay).dense());
-            gate.dense().copy_(random_values({1,1,streams},gate_type,72+replay).dense());
+            input.dense().copy_(random_values({1,rows,width},kFloat32,94+replay).dense());
+            branch.dense().copy_(random_values({1,rows,hidden},branch_type,25+replay).dense());
+            gate.dense().copy_(random_values({1,rows,streams},gate_type,72+replay).dense());
             if(replay==4)branch.dense().fill_(0);
             if(replay==5)input.dense().fill_(1000);
             // The oracle materializes the previous post before pre, exactly

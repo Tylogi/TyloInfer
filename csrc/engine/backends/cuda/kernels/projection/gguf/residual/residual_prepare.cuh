@@ -94,16 +94,16 @@ template<class Branch,class Injection,bool Post,int Threads,bool WarpReduce>
 void submit_gr(const float* residual,const void* branch,const void* injection,const float* norm,
         int groups,int hidden,int streams,float eps,float* updated,float* normalized,void* q8,cudaStream_t stream,bool dependent=false) {
     const int replicas=residual_prepare_replicas(groups,hidden,Threads);
-    // Only the package's exact singleton HC geometry opts into the next
-    // projection's immutable-weight prefetch. Other norm launches are unchanged.
+    // Groups index independent token/stream pairs. All rows can overlap
+    // normalization with the next projection's immutable weight reads.
     constexpr int width=2048,stream_count=4;
-    if constexpr(WarpReduce && Threads==256) if(dependent && groups==stream_count && hidden==width && streams==stream_count) {
+    if constexpr(WarpReduce && Threads==256) if(dependent && hidden==width && streams==stream_count) {
         const auto function=prepare_gr_input<Branch,Injection,Post,Threads,WarpReduce,width,stream_count>;
         launch_dependent(true,function,dim3(replicas,groups),Threads,0,stream,residual,
             static_cast<const Branch*>(branch),static_cast<const Injection*>(injection),
             norm,updated,normalized,static_cast<block_q8_1*>(q8),hidden,streams,eps);
         if(dispatch_trace::enabled())dispatch_trace::record(stream,"gguf_gr_input_q8_dependent",
-            reinterpret_cast<const void*>(function),"groups=4 hidden=2048 post="+std::to_string(Post));
+            reinterpret_cast<const void*>(function),"groups="+std::to_string(groups)+" hidden=2048 post="+std::to_string(Post));
         return;
     }
     const auto function=prepare_gr_input<Branch,Injection,Post,Threads,WarpReduce>;
