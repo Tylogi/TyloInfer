@@ -1275,21 +1275,25 @@ struct QsaTqCache::Impl {
         auto& a=pending_attention;
         ::tyloi::DenseTensor q,g;
         qsa_codec::PendingQuery prepared_query{};
+        // The consumer writes the result only after reading every rotated
+        // query. A full-width FP32 destination stays private to this lane
+        // while the producer is already appending the next lane.
+        const bool local_rotation=ready && output.defined() && width==padded &&
+            output.scalar_type()==::tyloi::kFloat32 && output.is_contiguous();
+        const bool rotate_on_append=!ready || local_rotation;
         if(output.defined()) {
             if(output.dim()!=3 || output.numel()!=int64_t(heads)*width ||
                !query.defined() || query.dim()!=4 || query.size(2)!=1 || !gate.defined() || gate.dim()!=4 || gate.size(1)!=1 ||
                !iq.defined() || iq.dim()!=4 || iq.size(1)!=1)throw std::invalid_argument("QSA graph query geometry mismatch");
             q=convert(query);g=convert(gate);
-            prepared_query={q.data_ptr(),a.rotated.data_ptr<float>(),heads,q.stride(1),q.scalar_type()==::tyloi::kFloat16};
+            prepared_query={q.data_ptr(),local_rotation?output.data_ptr<float>():a.rotated.data_ptr<float>(),heads,q.stride(1),q.scalar_type()==::tyloi::kFloat16};
         }
         check(qsa_codec::tq_append_pending(k.data_ptr(),v.data_ptr(),r.data_ptr(),k.scalar_type()==::tyloi::kFloat16,v.scalar_type()==::tyloi::kFloat16,r.scalar_type()==::tyloi::kFloat16,
             positions.data_ptr<int64_t>(),tail_storage_k.data_ptr<float>(),tail_storage_v.data_ptr<float>(),tail_storage_index.data_ptr<float>(),
             rotated_tail_k.data_ptr<float>(),rotated_tail_v.data_ptr<float>(),
             ks.data_ptr<float>(),vs.data_ptr<float>(),pending_k.data_ptr<std::uint16_t>(),pending_v.data_ptr<std::uint16_t>(),views.data_ptr<qsa_codec::TqBlockView>(),
             kv_heads,width,padded,index_width,k.stride(2),v.stride(2),mfq_current_cuda_stream(),
-            // Single-query rows share the rotated-query scratch. Rotate on
-            // the consumer stream when later appends can run concurrently.
-            pending_modes_k.data_ptr<float>(),pending_modes_v.data_ptr<float>(),output.defined() && !ready?&prepared_query:nullptr,
+            pending_modes_k.data_ptr<float>(),pending_modes_v.data_ptr<float>(),output.defined() && rotate_on_append?&prepared_query:nullptr,
             {graph_destination.data_ptr<qsa_codec::TqBlockView>(),
                 graph_archive_mapped?graph_archive_mapped:graph_archive.data_ptr<std::uint8_t>(),destination_slots()}));
         // Capture a single program. The live position gates completed blocks.
@@ -1340,11 +1344,11 @@ struct QsaTqCache::Impl {
         const auto operands=stage_pending(blocks,1,count,positions,1);
         if(ram)mark("qsa_cache_ram_staging_end");
         check(qsa_codec::tq_sparse_attention(q.data_ptr(),ks.data_ptr<float>(),vs.data_ptr<float>(),relative.data_ptr<std::uint16_t>(),operands.data_ptr<qsa_codec::TqBlockView>(),
-            blocks.data_ptr<qsa_codec::SelectedBlock>(),positions.data_ptr<int64_t>(),output.data_ptr(),a.rotated.data_ptr<float>(),a.partial.data_ptr<float>(),a.stats.data_ptr<float>(),
+            blocks.data_ptr<qsa_codec::SelectedBlock>(),positions.data_ptr<int64_t>(),output.data_ptr(),prepared_query.output,a.partial.data_ptr<float>(),a.stats.data_ptr<float>(),
             (ram || fixed_precision)?nullptr:a.block_mass_data(),(ram || fixed_precision)?nullptr:a.log_normalizer_data(),
             observe && (ram || !fixed_precision)?hits.data_ptr<float>():nullptr,observe && !ram && !fixed_precision?mass.data_ptr<float>():nullptr,1,heads,kv_heads,width,padded,count,parts,
             q.stride(2),q.stride(1),mfq_current_cuda_stream(),bool(ram),g.data_ptr(),g.scalar_type()==::tyloi::kFloat16,output.scalar_type()==::tyloi::kFloat16,
-            g.stride(1),g.stride(2),q.scalar_type()==::tyloi::kFloat16,true,!ready,
+            g.stride(1),g.stride(2),q.scalar_type()==::tyloi::kFloat16,true,rotate_on_append,
             quantized_output.defined()?quantized_output.data_ptr():nullptr));
         mark("qsa_cache_attention_end");
         return output;

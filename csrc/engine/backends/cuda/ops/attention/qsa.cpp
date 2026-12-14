@@ -496,7 +496,7 @@ class QsaCore {
                          const DenseTensor& positions,const DenseTensor& cache_positions,
                          std::vector<DenseTensor> projections,bool project_output,bool history_only,bool query_tail,
                          const Projection* prepared=nullptr,const DenseTensor& pool_positions={},
-                         const QsaTqCache::SelectionReady& ready={}) {
+                         const QsaTqCache::SelectionReady& ready={},DenseTensor output_row={}) {
         if (!(!prepared || (!history_only && !query_tail && hidden.size(0)==1)))
             throw std::runtime_error("QSA prepared graph projection requires a complete independent row");
         const auto tail_prefix = query_tail ? hidden.size(1) - 1 : 0;
@@ -545,8 +545,10 @@ class QsaCore {
             const auto* fused_q8=tyloi::cuda::env_lookup("TYLOINFER_QSA_OUTPUT_Q8");
             if(fused_q8 && fused_q8[0]=='0')q8_weight=nullptr;
             auto packed=q8_weight?::tyloi::cuda::empty({int64_t(gguf::q8_row_bytes(c_.heads*c_.width))},hidden.options().dtype(::tyloi::kUInt8)):DenseTensor{};
-            auto output=history_only ? DenseTensor{} : ::tyloi::cuda::empty({1,rows,c_.heads*c_.width},hidden.options().dtype(
-                hidden.scalar_type()==::tyloi::kFloat16 ? ::tyloi::kFloat16 : ::tyloi::kFloat32));
+            auto output=std::move(output_row);
+            if(!history_only && !output.defined())
+                output=::tyloi::cuda::empty({1,rows,c_.heads*c_.width},hidden.options().dtype(
+                    hidden.scalar_type()==::tyloi::kFloat16 ? ::tyloi::kFloat16 : ::tyloi::kFloat32));
             output=request.adaptive->forward_pending_graph(p.query,p.key,p.value,p.iq,p.raw,cache_positions,p.gate,
                 std::move(output),[this](const DenseTensor& raw,const DenseTensor& starts) {
                     return pool_index(raw,starts);
@@ -799,11 +801,17 @@ class QsaCore {
             return value.defined() ? layout.row(value,index,axis) : DenseTensor{};
         };
         std::vector<DenseTensor> outputs(rows.size());
+        // Pending attention accepts a destination. Let each lane write
+        // its final slice, including ragged verification windows.
+        DenseTensor joined;
+        if(rows.size()>1 && (hidden.scalar_type()==::tyloi::kFloat32 || hidden.scalar_type()==::tyloi::kFloat16) &&
+                std::ranges::all_of(rows,[](const GraphRow& row){return bool(row.state->adaptive);}))
+            joined=::tyloi::cuda::empty({layout.batch(),layout.width(),c_.heads*c_.width},hidden.options());
         const auto attend=[&](std::size_t i,const QsaTqCache::SelectionReady& ready={}) {
             Projection projected{slice(all.gate,i),slice(all.query,i,2),slice(all.key,i),
                 slice(all.value,i),slice(all.iq,i),slice(all.raw,i),appended,appended};
             return forward_graph(*rows[i].state,layout.row(hidden,i),rows[i].positions,
-                rows[i].cache_positions,{},false,false,false,&projected,{},ready);
+                rows[i].cache_positions,{},false,false,false,&projected,{},ready,slice(joined,i));
         };
         std::optional<SideBranch::Scope> fork;
         auto& executor=::tyloi::cuda::Executor::current();
@@ -828,7 +836,7 @@ class QsaCore {
                 fork.emplace(branch,parent);
                 fork->submit([&](const StreamHandle& stream)->DenseTensor {
                     const auto address=reinterpret_cast<std::uintptr_t>(stream.stream());
-                    for(const auto* tensor:std::array<const DenseTensor*,7>{&hidden,&all.gate,&all.query,&all.key,&all.value,&all.iq,&all.raw})
+                    for(const auto* tensor:std::array<const DenseTensor*,8>{&hidden,&all.gate,&all.query,&all.key,&all.value,&all.iq,&all.raw,&joined})
                         if(tensor->defined())tensor->record_stream(address,stream.lifetime());
                     // Keep the indexer on the producer stream. Only the
                     // parent may use the shared KV staging arena and LRU.
@@ -868,6 +876,7 @@ class QsaCore {
                 reported=true;
             }
         }
+        if(joined.defined())return joined;
         return outputs.size()==1 ? outputs.front() : ::tyloi::cuda::cat(outputs,layout.axis());
     }
     bool advance_graph(State& request,int64_t tokens,int64_t attention_rows) {

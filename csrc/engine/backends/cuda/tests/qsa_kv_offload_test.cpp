@@ -70,6 +70,10 @@ static void selection_pipeline_case(const std::vector<std::int64_t>& widths) {
         input.copy_(data(input.sizes().vec(), 73+i, .65f));
         parallel.window.run();
         serial.window.run();
+        if (!parallel.output.is_contiguous() || parallel.output.dim() != 3 ||
+            parallel.output.size(0) != layout.batch() || parallel.output.size(1) != layout.width() ||
+            parallel.output.size(2) != heads * width)
+            throw std::runtime_error("RAM QSA output lost its batch layout");
         equal(parallel.output, serial.output, "RAM QSA selection pipeline changed attention", 0.f, 0.f);
     }
 }
@@ -86,6 +90,8 @@ int main() try {
     tyloi::cuda::test::qsa_offload::qsa_reserved_staging_case();
     for (int tokens : {1, 2, 3, 4})
         tyloi::cuda::test::qsa_offload::selection_pipeline_case({tokens, tokens, tokens, tokens});
+    tyloi::cuda::test::qsa_offload::selection_pipeline_case({1, 1});
+    tyloi::cuda::test::qsa_offload::selection_pipeline_case({2, 1, 1});
     tyloi::cuda::test::qsa_offload::selection_pipeline_case({1, 4, 2, 1});
     TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream));
     std::cout.flush();
