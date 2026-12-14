@@ -560,7 +560,7 @@ void matvec_interleaved(ggml_type type,const void* packed,std::uint64_t stride,s
 void matvec_group(const DenseProjection* projections,std::size_t count,std::int64_t columns,
         const void* native_input,const void* interleaved_input,std::int64_t tokens,
         bool half_output,cudaStream_t stream) {
-    if(tokens<1 || tokens>32 || (tokens>4 && tokens%4) || columns<1 || columns>INT_MAX || (!projections && count))
+    if(tokens<1 || tokens>32 || (tokens>4 && tokens%2) || columns<1 || columns>INT_MAX || (!projections && count))
         throw std::invalid_argument("GGUF dense group geometry differs");
     if(try_underfilled_q6_group(projections,count,columns,native_input,tokens,half_output,stream))return;
     // Judge M1 against all submitted matrices, so a tiny projection beside
@@ -705,9 +705,9 @@ void matvec_group(const DenseProjection* projections,std::size_t count,std::int6
                 else if(block_warps==3)launch.template operator()<3>();
                 else launch.template operator()<4>();
             };
-            if(tokens==2)count.template operator()<2>();
-            else if(tokens==3)count.template operator()<3>();
-            else count.template operator()<4>();
+            if(tokens%4==0)count.template operator()<4>();
+            else if(tokens%3==0)count.template operator()<3>();
+            else count.template operator()<2>();
             checked_launch();packet={};blocks=0;return;
         }
         const auto launch=[&]<int M>() {

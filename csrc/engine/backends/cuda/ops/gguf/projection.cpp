@@ -815,10 +815,10 @@ std::vector<::tyloi::DenseTensor> project_group(const std::vector<GgmlQuantizedT
     return project_input(prepared,weights,joined);
 }
 
-// Let small projections share the same grid as their wider siblings. Each
-// four-token tile keeps the whole-block Q8 projection's reduction order.
+// Even windows split into complete two-, three- or four-token tiles.
+// A one-token tail would require the single-row reduction order.
 bool tiled_native_q8_group(const std::vector<GgmlQuantizedTensor>& weights,std::int64_t tokens) {
-    if(tokens<=4 || tokens>32 || tokens%4 || weights.size()<2)return false;
+    if(tokens<=4 || tokens>32 || tokens%2 || weights.size()<2)return false;
     const auto columns=weights.front().neuron_len;
     if(columns<512 || columns>INT_MAX || columns%32)return false;
     return std::all_of(weights.begin(),weights.end(),[&](const auto& w){

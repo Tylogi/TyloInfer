@@ -289,7 +289,7 @@ int main(int argc,char** argv)try {
     for(int columns:{256,512,768,1280,2560,4096,6144,10240})
         for(int rows:{1,33})for(bool half:{false,true})
             run(GGML_TYPE_IQ4_XS,rows,columns,1,half,cases);
-    for(int columns:{512,2048,3072,4096})for(int tokens:{8,12,16,32})for(bool half:{false,true})
+    for(int columns:{512,2048,3072,4096})for(int tokens:{6,8,10,12,14,16,18,32})for(bool half:{false,true})
         run(GGML_TYPE_Q8_0,33,columns,tokens,half,cases,0,false,true);
     for(bool half:{false,true})run(GGML_TYPE_IQ4_XS,33,1280,1,half,cases,4);
     for(int columns:{256,1280,4096,6144,10240})for(int rows:{1,33})
