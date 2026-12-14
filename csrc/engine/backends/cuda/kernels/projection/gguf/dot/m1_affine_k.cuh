@@ -5,9 +5,16 @@ template<int Format>struct M1PreparedAffineK {
     static constexpr int qk=256,parts=8,step=1;
     struct Weight {int codes[8];int scale0,scale1;float2 dm;};
     struct Activation {int codes[8];int lo_sum,hi_sum;float scale;};
-    __device__ static Weight load(const void* data,int block,int part) {
+    template<bool Streaming>
+    __device__ static Weight load_impl(const void* data,int block,int part) {
         Weight w;
         if constexpr(Format==GGML_TYPE_Q6_K) {
+            // Neighboring Q6 fragments share low and high words. Keep these
+            // lines cacheable in a window and stream them for single-row reuse.
+            const auto read=[](const auto* p) {
+                if constexpr(Streaming)return __ldcs(p);
+                else return *p;
+            };
             const auto* b=static_cast<const block_q6_K*>(data)+block;
             // Q6_K blocks are 210 bytes and preserve only halfword alignment.
             // Read aligned words and reconstruct the two-byte-shifted words.
@@ -19,19 +26,19 @@ template<int Format>struct M1PreparedAffineK {
             const unsigned shift=8*skew;
             const auto* low_words=reinterpret_cast<const unsigned*>(low+skew);
             const auto* high_words=reinterpret_cast<const unsigned*>(high+skew);
-            unsigned previous_low=unsigned(__ldcs(reinterpret_cast<const unsigned short*>(low)))<<16;
-            unsigned previous_high=unsigned(__ldcs(reinterpret_cast<const unsigned short*>(high)))<<16;
+            unsigned previous_low=unsigned(read(reinterpret_cast<const unsigned short*>(low)))<<16;
+            unsigned previous_high=unsigned(read(reinterpret_cast<const unsigned short*>(high)))<<16;
             #pragma unroll
             for(int j=0;j<8;++j) {
-                const unsigned next_low=__ldcs(low_words+j),next_high=__ldcs(high_words+j);
+                const unsigned next_low=read(low_words+j),next_high=read(high_words+j);
                 const unsigned lo=__funnelshift_l(previous_low,next_low,shift);
                 const unsigned hi=__funnelshift_l(previous_high,next_high,shift);
                 previous_low=next_low;previous_high=next_high;
                 const unsigned code=((lo>>(4*((part/2)&1)))&0x0f0f0f0fu)|(((hi>>(2*(part&3)))<<4)&0x30303030u);
                 w.codes[j]=int((code+0x60606060u)^0x80808080u);
             }
-            w.scale0=__ldcs(b->scales+2*part);w.scale1=__ldcs(b->scales+2*part+1);
-            w.dm=make_float2(__half2float(__ldcs(&b->d)),0.f);
+            w.scale0=read(b->scales+2*part);w.scale1=read(b->scales+2*part+1);
+            w.dm=make_float2(__half2float(read(&b->d)),0.f);
         }else {
             using Block=std::conditional_t<Format==GGML_TYPE_Q4_K,block_q4_K,block_q5_K>;
             const auto* b=static_cast<const Block*>(data)+block;
@@ -49,7 +56,8 @@ template<int Format>struct M1PreparedAffineK {
         }
         return w;
     }
-    __device__ static Weight load_streaming(const void* data,int block,int part){return load(data,block,part);}
+    __device__ static Weight load(const void* data,int block,int part){return load_impl<false>(data,block,part);}
+    __device__ static Weight load_streaming(const void* data,int block,int part){return load_impl<true>(data,block,part);}
     __device__ static Activation load_activation(const block_q8_1* x,int part) {
         Activation a;const auto& v=x[part];a.scale=__low2float(v.ds);a.lo_sum=0;a.hi_sum=0;
         #pragma unroll
