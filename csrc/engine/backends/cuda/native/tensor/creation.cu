@@ -1,8 +1,10 @@
 #include "host.h"
 #include "ops_common.cuh"
+#include "engine/backends/cuda/kernels/copy_bytes.cuh"
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/native/device.h"
 
+#include <algorithm>
 #include <cmath>
 #include <random>
 #include <stdexcept>
@@ -50,6 +52,67 @@ __global__ void where_kernel(
     }
 }
 
+// The pointers and byte offsets become graph kernel parameters. Keeping them
+// inline avoids a device-side descriptor buffer and a host copy on replay.
+struct CatPacket {
+    static constexpr std::size_t capacity = 32;
+    const unsigned char* inputs[capacity];
+    std::size_t offsets[capacity + 1];
+};
+
+__global__ void cat_contiguous_kernel(unsigned char* output, CatPacket packet) {
+    const auto row = blockIdx.y;
+    const auto begin = packet.offsets[row];
+    const auto bytes = packet.offsets[row + 1] - begin;
+    if (bytes) copy_bytes(output + begin, packet.inputs[row], bytes,
+        static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x,
+        static_cast<std::size_t>(blockDim.x) * gridDim.x);
+}
+
+bool capture_contiguous_cat(DenseTensor& output, std::span<const DenseTensor> tensors,
+                            std::int64_t dimension) {
+    if (!output.is_cuda() || tensors.size() < 2 || !output.numel()) return false;
+    for (std::int64_t axis = 0; axis < dimension; ++axis)
+        if (output.size(axis) != 1) return false;
+    for (const auto& tensor : tensors)
+        if (tensor.device() != output.device() || tensor.scalar_type() != output.scalar_type() ||
+            !tensor.is_contiguous()) return false;
+    DeviceGuard guard(output.get_device());
+    const auto stream = current_stream(output.get_device());
+    cudaStreamCaptureStatus capture;
+    TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamIsCapturing(stream.stream(), &capture));
+    if (capture == cudaStreamCaptureStatusNone) return false;
+
+    const auto address = reinterpret_cast<std::uintptr_t>(stream.stream());
+    output.record_stream(address, stream.lifetime());
+    std::size_t offset = 0;
+    while (!tensors.empty()) {
+        const auto count = std::min(tensors.size(), CatPacket::capacity);
+        CatPacket packet{};
+        packet.offsets[0] = offset;
+        std::size_t largest = 0;
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto& input = tensors[i];
+            const std::size_t bytes = input.nbytes();
+            if (bytes) {
+                input.record_stream(address, stream.lifetime());
+                packet.inputs[i] = input.data_ptr<unsigned char>();
+                largest = std::max(largest, bytes);
+            }
+            offset += bytes;
+            packet.offsets[i + 1] = offset;
+        }
+        if (largest) {
+            const auto blocks = std::min<std::size_t>((largest - 1) / 4096 + 1, 2147483647u);
+            const dim3 grid(static_cast<unsigned>(blocks), static_cast<unsigned>(count));
+            cat_contiguous_kernel<<<grid, 256, 0, stream.stream()>>>(output.data_ptr<unsigned char>(), packet);
+            TYLOINFER_NATIVE_CUDA_CHECK(cudaGetLastError());
+        }
+        tensors = tensors.subspan(count);
+    }
+    return true;
+}
+
 }  // namespace
 
 void manual_seed(std::int64_t seed) {
@@ -75,6 +138,7 @@ DenseTensor cat(std::span<const DenseTensor> tensors, std::int64_t dimension) {
         shape[selected] += tensor.size(static_cast<std::int64_t>(selected));
     }
     auto output = empty(shape, tensors.front().options());
+    if (capture_contiguous_cat(output, tensors, selected)) return output;
     std::int64_t offset = 0;
     for (const auto& tensor : tensors) {
         auto value = tensor.device() == output.device() &&
